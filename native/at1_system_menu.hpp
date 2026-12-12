@@ -194,8 +194,9 @@ struct PointerSnapshot {
     std::shared_ptr<const PreparedPage> page; // same immutable owner as native captions
 };
 bool pointer_live();
-bool pointer_collect(std::uint64_t frame, std::uint64_t viewport, PointerSnapshot &);
-void record_pointer_source(std::uint64_t frame,std::uint64_t viewport,bool viewport_matches);
+// Consumes the source once, even if the submission queue has no free slot.
+// The caller copies a valid snapshot before the next draw.
+const PointerSnapshot *pointer_collect(std::uint64_t frame,std::uint64_t viewport,bool viewport_matches);
 std::uint64_t recover_pointer_source(std::uint64_t frame,std::uint64_t displayed,std::uint64_t viewport,PointerSnapshot &);
 bool pointer_present(const PointerSnapshot &, std::uint64_t surface,std::uint64_t equivalent_through=0);
 void pointer_revoke();

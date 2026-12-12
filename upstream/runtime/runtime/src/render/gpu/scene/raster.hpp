@@ -34,8 +34,7 @@ Split split_mb();
 }  // namespace memlog
 
 namespace internal {
-inline constexpr std::uint32_t kSetupWords = kSceneRasterWords, kHwSetup = 60;
-inline constexpr std::uint32_t kHwReplacement = 53;
+inline constexpr std::uint32_t kHwSetup = raster_word::count;
 
 inline float f(std::uint32_t u) {
     float v;
@@ -129,12 +128,6 @@ struct Look {
 // One pipeline for the proven opaque, flat, untextured Screen replacement.
 Look fork_alpha_look();
 
-// On byte color targets, only integer coefficients in {-1,0,1}
-// can go through UNORM blending without approximating GS division or
-// clamping an intermediate. Destination alpha on CT24 is exactly 0x80.
-// A=B and FIX=0 cancel even when the source alpha exceeds 0x80.
-bool exact_unit_blend(const std::uint32_t *s, Look &l);
-
 // The ordinary byte source has RGB/alpha in [0,255]. For unit coefficients,
 // or a source-only product followed by +/- destination, native UNORM blend
 // can exactly do the final ordered operation. Preclamping a nonnegative
@@ -154,7 +147,7 @@ Look classify(const std::uint32_t *s, bool decodable);
 // the same byte at every covered sample. Select the existing ALWAYS/NEVER
 // material so color and depth writes use the ordinary single-pass masks.
 bool resolve_screen_alpha(const ScenePrimitive &r,const SceneRasterState &source,
-                         std::array<std::uint32_t,kSetupWords> &resolved);
+                         std::array<std::uint32_t,kSceneRasterWords> &resolved);
 
 struct Rect {
     int x0 = 1 << 30, y0 = 1 << 30, x1 = -1, y1 = -1;
@@ -328,8 +321,6 @@ extern Gpu g_gpu;
 
 At1VkBuffer make_buffer(Context &c, std::uint64_t size, At1VkBufferUsage usage);
 
-At1VkBlendFactor factor_of(std::uint32_t f);
-
 inline std::uint64_t pipe_key(const Look &l, bool depth_only,bool local_color=false) {
     return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | (std::uint32_t(l.direct_color)<<19) | (l.premul << 20) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (std::uint32_t(l.sloped_depth) << 28) | (std::uint32_t(l.native_compose)<<29) | (std::uint32_t(l.fused_afail)<<30) | (std::uint32_t(l.hardware_z)<<31) | (std::uint64_t(l.live_exact_depth)<<32) |
         (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.ct24_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38) | (std::uint64_t(l.stock_level_zero)<<39) | (std::uint64_t(l.captured_band)<<40) | (std::uint64_t(l.ct24_pair)<<41) | (std::uint64_t(l.surface_sampling)<<42) | (std::uint64_t(l.translated_effect)<<44) | (std::uint64_t(l.morphed_effect)<<45) | (std::uint64_t(l.perspective_effect)<<46) | (std::uint64_t(l.camera_effect)<<47);
@@ -443,7 +434,6 @@ struct RasterProgram {
 };
 extern std::vector<RasterProgram> raster_programs;
 using RasterParameters=std::array<std::uint32_t,AT1_VK_RASTER_PARAMETER_WORDS>;
-const char *stock_fragment(std::string_view entry);
 
 // A source material is a small immutable value. Only initialization creates
 // Vulkan programs; recording selects a precompiled signature and copies values.
@@ -465,17 +455,8 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
 
 enum class FieldPipeline { gather, gather_d32, gather_world, gather_world_stock, fold, fold_d32, ordered };
 
-At1VkRenderPipeline build_field_pipeline(FieldPipeline field,PipelineUse use,At1VkShaderModule shader=nullptr);
-
 At1VkRenderPipeline pipeline_for(const Look &l, bool depth_only,
                                 WorldPath path=WorldPath::none,bool local_color=false);
-
-At1VkBlendFactor pc_factor(pc_material::Factor factor,bool dual);
-
-// Every key describes a PC pipeline, independently of the source register
-// encoding. References and fixed fade values remain material parameters.
-std::uint64_t pc_pipeline_key(const pc_material::Material &material,
-        const pc_material::CoveragePass &pass,WorldPath path,bool replacement);
 
 enum class PairedMaterial : unsigned { none, ordinary, coverage, signed_over };
 

@@ -21,7 +21,8 @@ At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device, const At1VkText
 }
 At1VkBuffer __real_at1VkDeviceCreateBuffer(At1VkDevice, const At1VkBufferDescriptor *);
 At1VkBuffer __wrap_at1VkDeviceCreateBuffer(At1VkDevice device, const At1VkBufferDescriptor *desc) {
-    if (refuse_vertex && (desc->usage & At1VkBufferUsage_Vertex)) {
+    // A mesh uploads vertices. A procedural sprite uploads only its vertex uniforms.
+    if (refuse_vertex && (desc->usage & (At1VkBufferUsage_Vertex | At1VkBufferUsage_Uniform))) {
         ++effect_test::vertex_refusals;
         return nullptr;
     }

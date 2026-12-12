@@ -63,11 +63,15 @@ struct Layer {
     float sx{}, sy{};
     std::uint8_t alpha{};
 };
-struct WaveInput {
+struct Input {
+    Author author{};
     Actor actor;
     std::int8_t count{};
     std::uint64_t flags{};
-    std::uint8_t blend{};
+    // The surface selector tests the full word. Actor +131 takes only its low byte.
+    std::uint32_t blend_word{};
+    std::array<std::uint8_t,3> rgb{};
+    std::int32_t stage{}, rotation_phase{};
     std::array<Layer,wave_slots> layers{};
     std::uint32_t mode{17}, subtype{};
 };
@@ -99,25 +103,38 @@ inline float scaled(float a, float b) noexcept {
 }
 }
 
-// The binding owner has already read and validated the source pointer A+8;
-// actor_bytes is the owned snapshot of that 160-byte HSE template. It must
-// not be a pointer into a deferred packet, nor a copy seized from an AOT stack.
-namespace detail {
-inline std::optional<WaveInput> read_wave(std::span<const std::uint8_t> effect_bytes,
-                                          std::span<const std::uint8_t> actor_bytes,
-                                          std::uint32_t expected_mode,
-                                          bool bounded_layers=true) noexcept {
+// The synchronous binding supplies two stable RAM spans. No live pointer
+// escapes this decoder and no deferred lookup can read a different actor.
+inline std::optional<Input> read_input(Author author, std::span<const std::uint8_t> effect_bytes,
+                                       std::span<const std::uint8_t> actor_bytes) noexcept {
     using detail::le;
-    if (effect_bytes.size()<264 || actor_bytes.size()<160 || !le<std::uint32_t>(effect_bytes,8) ||
-        le<std::uint32_t>(effect_bytes,20)!=expected_mode ||
-        !detail::bit(le<std::uint64_t>(effect_bytes,256),8)) return {};
-    WaveInput in;
+    if (effect_bytes.size()<264 || actor_bytes.size()<160 || !le<std::uint32_t>(effect_bytes,8)) return {};
+    Input in;
+    in.author=author;
     in.mode=le<std::uint32_t>(effect_bytes,20);
     in.subtype=le<std::uint32_t>(effect_bytes,24);
-    in.count=le<std::int8_t>(effect_bytes,44);
-    if (bounded_layers && in.count>static_cast<int>(wave_slots)) return {};
     in.flags=le<std::uint64_t>(effect_bytes,256);
-    in.blend=le<std::uint8_t>(effect_bytes,40);
+    in.count=le<std::int8_t>(effect_bytes,44);
+    if (!detail::bit(in.flags,8) || (author!=Author::plain && in.count>int(wave_slots))) return {};
+    switch (author) {
+    case Author::wave:
+        if (!wave_mode(in.mode,in.subtype)) return {};
+        break;
+    case Author::mode5:
+        if (in.mode!=5) return {};
+        break;
+    case Author::plain:
+        if (!plain_mode(in.mode)) return {};
+        in.rotation_phase=le<std::int32_t>(effect_bytes,36);
+        break;
+    case Author::layered:
+        if (!layered_mode(in.mode,in.subtype)) return {};
+        in.stage=le<std::int32_t>(effect_bytes,28);
+        break;
+    }
+    in.blend_word=le<std::uint32_t>(effect_bytes,40);
+    if (author==Author::layered || author==Author::mode5)
+        std::copy_n(effect_bytes.data()+(author==Author::mode5 ? 188 : 184),3,in.rgb.begin());
     auto &a=in.actor;
     a.animation_table=le<std::uint32_t>(actor_bytes,8);
     a.x=le<std::int16_t>(actor_bytes,12);
@@ -136,92 +153,157 @@ inline std::optional<WaveInput> read_wave(std::span<const std::uint8_t> effect_b
     a.sx=le<float>(actor_bytes,140);
     a.sy=le<float>(actor_bytes,144);
     a.flags=le<std::uint32_t>(actor_bytes,148);
-    for (unsigned i=0; i<in.layers.size(); ++i) {
+    if (author==Author::plain) return in;
+    // The middle wave still consumes slot zero for a negative count.
+    const int slots=std::max(int(in.count),author==Author::wave ? 1 : 0);
+    for (int i=0; i<slots; ++i) {
         in.layers[i]={le<std::int32_t>(effect_bytes,88+4*i),le<std::int32_t>(effect_bytes,56+4*i),
-            le<float>(effect_bytes,120+4*i),le<float>(effect_bytes,152+4*i),le<std::uint8_t>(effect_bytes,45+i)};
+            le<float>(effect_bytes,120+4*i),le<float>(effect_bytes,152+4*i),effect_bytes[45+i]};
     }
     return in;
 }
-} // namespace detail
 
-inline std::optional<WaveInput> read_wave(std::span<const std::uint8_t> effect_bytes,
-                                         std::span<const std::uint8_t> actor_bytes) noexcept {
-    if (effect_bytes.size()<28) return {};
-    const auto mode=detail::le<std::uint32_t>(effect_bytes,20);
-    if (!wave_mode(mode,detail::le<std::uint32_t>(effect_bytes,24))) return {};
-    return detail::read_wave(effect_bytes,actor_bytes,mode);
-}
-
-struct LayerWave {
+// One ordered program. A paint starts a fresh scratch surface, while a
+// direct part consumes the camera left by the preceding draw. Neither
+// transparent layers nor skipped wrappers renumber motion channels.
+enum class Op { paint, direct, plain, coverage, wave };
+struct Draw {
+    Op op;
     Actor actor;
-    std::int32_t phase{}, amplitude{};
-    static constexpr std::int32_t half_period=32;
-    effect_wave::Axis axis{effect_wave::Axis::horizontal_bands};
+    std::int32_t phase{}, amplitude{}, half_period{};
+    effect_wave::Axis axis{};
 };
-struct Generation {
-    std::optional<Actor> paint; // present iff this call clears its own surface
-    std::vector<LayerWave> waves; // same surface, in holder order
-};
-struct WaveRecipe {
-    Generation leading, middle, trailing;
-    enum class SurfaceLayout { full, half_scale } layout{};
-    // Ordered writes to the live effect object, NOT its HSE template.
-    // 0x17e848 then 0x17e84c: +88 u32=0, +56 u32=0, before middle call.
-    bool reset_first_wave{};
-    // 0x17e8b8: +256 u8 only, after middle return even on alpha=0.
-    std::optional<std::uint8_t> publish_middle_alpha;
-    // The dispatcher has separate 0x17f128/0x17f28c packet/state calls.
-    bool dispatcher_bracket{};
-};
+using Plan=std::vector<Draw>;
 
-// scene_output is the caller's byte gp-26616; the normal 0x1db8e0 route
-// sets it before dispatch. It gates the middle consumer, not wrapper strips.
-inline std::optional<WaveRecipe> plan_wave(const WaveInput &in, bool scene_output) {
-    using detail::bit;
-    const auto route=wave_route(in.mode,in.subtype);
-    if (route==WaveRoute::none || !bit(in.flags,8) ||
-        in.count>static_cast<int>(wave_slots)) return {};
-    WaveRecipe out;
-    const auto axis=route==WaveRoute::vertical ? effect_wave::Axis::vertical_bands : effect_wave::Axis::horizontal_bands;
-    out.layout=bit(in.flags,9) ? WaveRecipe::SurfaceLayout::half_scale : WaveRecipe::SurfaceLayout::full;
-    out.dispatcher_bracket=bit(in.flags,14);
-    const bool half=out.layout==WaveRecipe::SurfaceLayout::half_scale;
-    const auto wrapper=[&](Generation &gen, bool trailing) {
-        if (bit(in.flags,12) || in.count<=0) return true;
-        for (int i=0; i<in.count; ++i) {
-            auto a=in.actor;
-            const auto &layer=in.layers[i];
-            a.material.rgba[3]=static_cast<std::uint8_t>(trailing ? layer.alpha>>1 : layer.alpha);
-            a.material.blend=in.blend;
-            a.sx=detail::scaled(a.sx,layer.sx);
-            a.sy=detail::scaled(a.sy,layer.sy);
-            const int cel=int(a.cel)-i;
-            a.cel=static_cast<std::int16_t>(std::max(cel,0));
-            if (i==0) gen.paint=detail::surface_paint(a,half); // paint even when every wave alpha is zero
-            if (!a.material.rgba[3]) continue;
-            if (!std::isfinite(a.sx) || !std::isfinite(a.sy)) return false;
-            a.motion_layer=layer_id(trailing ? LayerPhase::wave_trailing : LayerPhase::wave_leading,i);
-            gen.waves.push_back({a,layer.phase,layer.amplitude,axis});
-        }
-        return true;
+namespace detail {
+inline void mode5(const Input &in,Plan &out,bool half,bool layers) {
+    const auto offset=[](Actor &a,int delta) {
+        a.y=std::bit_cast<std::int16_t>(static_cast<std::uint16_t>(int(a.y)+delta));
     };
-    if (!wrapper(out.leading,false)) return {};
+    // Leading and trailing waves paint the same neutral actor. The first
+    // paint happens even if every consumer is transparent.
+    if (layers || bit(in.flags,10)) out.push_back({Op::paint,surface_paint(in.actor,half)});
+    if (layers) for (bool trailing:{false,true}) {
+        for (int i=0;i<in.count;++i) {
+            const auto &layer=in.layers[i];
+            auto a=in.actor;
+            a.material.blend=3;
+            a.material.rgba=trailing ? std::array<std::uint8_t,4>{255,255,255,layer.alpha} :
+                std::array<std::uint8_t,4>{in.rgb[0],in.rgb[1],in.rgb[2],std::uint8_t(layer.alpha*2)};
+            if (!a.material.rgba[3]) continue;
+            a.sx=scaled(a.sx,layer.sx);
+            a.sy=scaled(scaled(a.sy,layer.sy),trailing ? 0.94f : 0.98f);
+            offset(a,-i-8);
+            const int divisor=trailing ? (half ? 28 : 18) : (half ? 32 : 20);
+            const int phase=layer.phase/divisor;
+            a.motion_layer=layer_id(trailing ? LayerPhase::mode5_trailing : LayerPhase::mode5_leading,i);
+            out.push_back({Op::wave,a,i&1 ? 360-phase : phase,layer.amplitude,
+                           half ? (trailing ? 32 : 42) : 16,effect_wave::Axis::vertical_bands});
+        }
+    }
+    const auto sprite=[&](Actor a,LayerPhase phase) {
+        if (!a.material.rgba[3]) return;
+        a.motion_layer=layer_id(phase);
+        out.push_back({a.material.rgba[3]==128 ? Op::direct : Op::plain,a});
+    };
     if (bit(in.flags,10)) {
         auto a=in.actor;
-        if (bit(in.flags,11) || bit(in.flags,13)) a.material.rgba[3]=128;
-        out.reset_first_wave=in.count==0;
-        out.publish_middle_alpha=a.material.rgba[3];
-        if (a.material.rgba[3]) {
-            out.middle.paint=detail::surface_paint(a,half);
-            if (scene_output) {
-                if (!std::isfinite(a.sx) || !std::isfinite(a.sy)) return {};
-                a.motion_layer=layer_id(LayerPhase::wave_middle);
-                out.middle.waves.push_back({a,out.reset_first_wave ? 0 : in.layers[0].phase,
-                    out.reset_first_wave ? 0 : in.layers[0].amplitude,axis});
+        if (bit(in.flags,13)) a.material.rgba[3]=128;
+        sprite(a,LayerPhase::mode5_middle);
+    }
+    if (layers) {
+        auto a=in.actor;
+        a.material.blend=3;
+        a.material.rgba[3]=in.layers[0].alpha;
+        a.sx=scaled(a.sx,in.layers[0].sx);
+        a.sy=0.95f;
+        offset(a,-4);
+        sprite(a,LayerPhase::mode5_tail);
+    }
+}
+
+inline std::uint8_t middle_alpha(const Input &in) noexcept {
+    if (in.mode!=0 && bit(in.flags,13)) return 128;
+    if (bit(in.flags,11)) {
+        if (in.author==Author::wave) return 128;
+        if (in.author==Author::layered) {
+            const auto stage=std::bit_cast<std::uint32_t>(in.stage);
+            if (in.subtype==13 || in.subtype==14)
+                return static_cast<std::uint8_t>(std::bit_cast<std::int32_t>(stage-1u)/2+128);
+            if (in.subtype==15 || in.subtype==16) {
+                const auto alpha=std::bit_cast<std::int32_t>(in.stage<64 ? stage+128u : 256u-stage);
+                return static_cast<std::uint8_t>(std::max(alpha,128));
             }
         }
     }
-    if (!wrapper(out.trailing,true)) return {};
+    return in.actor.material.rgba[3];
+}
+} // namespace detail
+
+inline Plan plan(const Input &in) {
+    using detail::bit;
+    const bool half=bit(in.flags,9);
+    const bool layers=in.author!=Author::plain && !bit(in.flags,12) && in.count>0;
+    Plan out;
+    out.reserve(layers ? 2*in.count+4 : 2);
+    if (in.author==Author::mode5) {
+        detail::mode5(in,out,half,layers);
+        return out;
+    }
+    const bool wave=in.author==Author::wave;
+    const auto axis=horizontal_wave_mode(in.mode,in.subtype) ?
+        effect_wave::Axis::horizontal_bands : effect_wave::Axis::vertical_bands;
+    // Consecutive wave generations can share an immutable neutral cel.
+    // Compare after the wrapper clamps negative cel numbers. Plain paints must stay distinct.
+    std::optional<std::int16_t> painted;
+    const auto paint=[&](const Actor &actor) {
+        if (wave && painted==actor.cel) return;
+        out.push_back({Op::paint,detail::surface_paint(actor,half)});
+        painted=actor.cel;
+    };
+    const auto wrapper=[&](bool trailing) {
+        if (!layers) return;
+        bool first=true;
+        for (int i=0;i<in.count;++i) {
+            const auto &layer=in.layers[i];
+            if (!wave && (in.subtype==15 || in.subtype==16) && layer.phase<0) continue;
+            auto a=in.actor;
+            a.cel=static_cast<std::int16_t>(std::max(int(a.cel)-i,0));
+            if (first) paint(a);
+            first=false;
+            const auto alpha=static_cast<std::uint8_t>(trailing ? layer.alpha>>1 : layer.alpha);
+            if (!alpha) continue;
+            a.material.blend=static_cast<std::uint8_t>(in.blend_word);
+            a.sx=detail::scaled(a.sx,layer.sx);
+            a.sy=detail::scaled(a.sy,layer.sy);
+            if (wave) {
+                a.material.rgba[3]=alpha;
+                a.motion_layer=layer_id(trailing ? LayerPhase::wave_trailing : LayerPhase::wave_leading,i);
+                out.push_back({Op::wave,a,layer.phase,layer.amplitude,32,axis});
+            } else {
+                a.material.rgba={in.rgb[0],in.rgb[1],in.rgb[2],alpha};
+                a.motion_layer=layer_id(trailing ? LayerPhase::plain_trailing : LayerPhase::plain_leading,i);
+                out.push_back({in.blend_word!=3 ? Op::coverage : alpha==128 ? Op::direct : Op::plain,a});
+            }
+        }
+    };
+    wrapper(false);
+    if (bit(in.flags,10)) {
+        auto a=in.actor;
+        const auto alpha=detail::middle_alpha(in);
+        a.material.rgba[3]=alpha;
+        if (wave && alpha) {
+            paint(a);
+            a.motion_layer=layer_id(LayerPhase::wave_middle);
+            const auto &layer=in.layers[0];
+            out.push_back({Op::wave,a,in.count ? layer.phase : 0,in.count ? layer.amplitude : 0,32,axis});
+        } else if (alpha) {
+            if (alpha!=128) out.push_back({Op::paint,detail::surface_paint(a,half)});
+            a.motion_layer=layer_id(LayerPhase::plain_middle);
+            out.push_back({alpha==128 ? Op::direct : Op::plain,a});
+        }
+    }
+    wrapper(true);
     return out;
 }
 
@@ -235,7 +317,8 @@ struct Source {
     // of the live resource table. No GIF-/GS-derived resource lookup.
     void *resources{};
     std::shared_ptr<const hse_source::Pose> (*pose)(void *, const Actor &){};
-    std::shared_ptr<const hse_source::IndexedImage> (*image)(void *, std::uint16_t){};
+    using Atlas = hse_source::Atlas;
+    Atlas (*image)(void *, std::uint16_t){};
     struct HseProjection {
         effect_projection::Matrix matrix; // source context +208, before per-actor scale
         bool sprites{}; // context +1156 selects two-corner axis parts
@@ -243,7 +326,6 @@ struct Source {
             effect_projection::Matrix model{},view{},projection{};
             bool billboard{};
         };
-        std::optional<World> world{}; // exact source camera, basis and world anchor
     };
     std::optional<HseProjection> hse_projection{};
     std::optional<model::Scissor> inherited_scissor{}; // direct HSE bypasses the helper's scissor setup

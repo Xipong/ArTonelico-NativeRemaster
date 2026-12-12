@@ -30,7 +30,7 @@ void scene_party_record(const ScenePartyPart &part, const PartyPiece *piece) {
     }
 }
 
-LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32_t width,
+static LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32_t width,
                       std::uint32_t height) {
     auto *target = writable_scene(&original,SceneForkReason::canvas);
     if (!target) return nullptr;
@@ -52,7 +52,10 @@ LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32
     return &op;
 }
 
-std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::uint64_t epoch,const OutlineCapture *outline,bool &reuse) {
+// Source recording and its later samples share these short-lived texture
+// leases. A recycled tile's preceding encoders have all been handed off to
+// the same queue before the new capture can overwrite its contents.
+static std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::uint64_t epoch,const OutlineCapture *outline,bool &reuse) {
     auto &pool=LV.canvas_storage;
     if (pool.epoch!=epoch) {
         pool.slots.clear();
@@ -107,9 +110,9 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
 
 const HeldCanvasInk *retain_scene_canvas(const LOp &op,const SceneCanvasData &data,bool &reuse) {
     auto &gen=*op.g;
-    if (!gen.motion) return nullptr;
-    auto *tape=gen.motion->native.get();
-    if (!op.ui_canvas || !tape || op.motion_epoch!=LV.motion_epoch || gen.motion->epoch!=op.motion_epoch ||
+    auto *tape=gen.motion.get();
+    if (!tape) return nullptr;
+    if (!op.ui_canvas || op.motion_epoch!=LV.motion_epoch || tape->continuity!=op.motion_epoch ||
         !g_gpu.canvas_capture || !g_gpu.canvas_replay || !op.rect[2] || !op.rect[3])
         throw std::runtime_error("native canvas has no valid scene owner");
     const auto row=op.param/sizeof(ScenePartyParam);
@@ -180,10 +183,13 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
     // The canvas has no Z dependency. An intervening offscreen draw can
     // leave its exact color bank resident without making that bank current.
     // Party geometry still binds to the current ordered group.
-    auto *retained=!current && !party ? scene_retained_target(target.color_resource,0,false) : nullptr;
-    auto *gen=current ? SC.target().gen.get() : retained ? retained->gen.get() : nullptr;
-    if (!gen) return {};
-    gen=demand_chart(*gen);
+    if (!current) {
+        if (party || !target.color_resource || !can_resume()) return {};
+        if (!saved_colors.empty()) admit_saved_color(target.color_resource);
+    }
+    auto *bank=surface_target(target.color_resource);
+    if (!bank || (!current && !compatible_scale(*bank->gen))) return {};
+    auto *gen=demand_chart(*bank->gen);
     const auto logical_w=gen->logical_w,logical_h=gen->logical_h;
     const auto physical_w=std::uint32_t(gen->w),physical_h=std::uint32_t(gen->h);
     const bool wide=gen->widescreen;
@@ -223,7 +229,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
         const auto left = std::max(x,target.left), right = std::min(x+source_width,target.right+1);
         if (left>=right) return std::pair{0u,0u};
         const auto project = [&](std::uint32_t at) { return scene_project_x(float(at),logical_w,scale); };
-        const auto edge = [&](std::uint32_t at) { return scene_projected_edge(project(at),physical_w,logical_w); };
+        const auto edge = [&](std::uint32_t at) { return projected_sample_start(project(at),physical_w,logical_w); };
         const auto floor_sample = std::uint32_t(std::max(0.0,std::floor(double(project(x))*physical_w/logical_w)));
         const auto ceil_sample = std::uint32_t(std::min(double(physical_w),std::ceil(double(project(x+source_width))*physical_w/logical_w)));
         return std::pair{std::max(floor_sample,edge(target.left)),std::min(ceil_sample,edge(target.right+1))};
@@ -276,7 +282,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
         observe.piece=PartyPiece{{int(x)*u,int(y)*u,int(x+source_width)*u,int(y+canvas.height)*u},LV.ops.size()-1};
         observe.piece->canvas=true;
     }
-    ++(current ? SC.target() : *retained).canvases;
+    ++bank->canvases;
     return {x0,y0,width,height,logical_w,logical_h,wide,x,y,scale,physical_w,physical_h};
 }
 
@@ -315,7 +321,7 @@ void scene_finish_hud(const at1::hud_source::FrameRoster &hud,bool wide) {
     for (auto &bank:std::views::values(native_targets)) bind(bank.gen.get());
 }
 
-void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::span<ScenePartyParam> params) {
+static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::span<ScenePartyParam> params) {
     using namespace live;
     struct Clear { PartyRecording &g; ~Clear() { g.discard(); } } clear{g};
     if (!prepare || !g.attachment || g.end<=LV.cursor || g.end>LV.ops.size()) return;
@@ -406,7 +412,7 @@ void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::span<Sce
         } else {
             if (!owns(op,LOp::Draw) || op.src ||
                 (op.destination_snapshot && member.copy==no_party_field) ||
-                member.run<op.run_first || member.run-op.run_first>=op.run_count || member.run>=LV.runs.size() ||
+                member.run!=op.run || member.run>=LV.runs.size() ||
                 member.vertex<last_vertex || member.vertex+6>LV.vertices.size()) return;
             const auto &run=LV.runs[member.run];
             if (member.vertex<run.first_vertex || member.vertex+6>std::size_t(run.first_vertex)+run.vertices ||
@@ -414,13 +420,13 @@ void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::span<Sce
             if (member.phase!=no_party_field) {
                 if (member.phase<6 || member.phase>=LV.setups.size() || LV.setups.size()-member.phase<=3 ||
                     LV.setups[member.phase]!=1 || LV.setups[member.phase+3]!=scene_x_projection(x_scale)) return;
-                for (unsigned k=0;k<6;++k) if (std::size_t(LV.vertices[member.vertex+k].si)*kHwSetup+47!=member.phase) return;
+                for (unsigned k=0;k<6;++k) if (std::size_t(LV.vertices[member.vertex+k].si)*kHwSetup+raster_word::chart+5!=member.phase) return;
             }
             if (member.copy!=no_party_field) {
                 // Destination-dependent labels and bars read only their
                 // immediately preceding same-surface snapshot. Move the
                 // snapshot with the sprite so the blend sees its new pixels.
-                if (member.copy<LV.cursor || member.copy+1!=member.op || op.run_count!=1 ||
+                if (member.copy<LV.cursor || member.copy+1!=member.op ||
                     !owns(LV.ops[member.copy],LOp::Copy) ||
                     LV.ops[member.copy].after!=op.after) return;
                 const auto x=placement_for(i).snapshot(project(std::floor(r.left/double(u))),

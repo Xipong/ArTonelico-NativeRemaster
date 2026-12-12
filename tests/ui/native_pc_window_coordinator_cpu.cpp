@@ -320,11 +320,12 @@ int main() {
         const auto event=h.dispatched.back();
         assert(event.command.action==desktop_input::PointerAction::position&&event.command.target==5);
         assert(h.bridge.submit(event,ps2::pc_frame));
-        unsigned row=99;bool cancel=true;int step=0,level=-1;
-        assert(page::pointer_take(row,cancel,&step,&level)&&row==5&&!cancel&&step==1&&level==50);
+        const auto meter=page::pointer_take();
+        assert(meter&&meter->row==4&&!meter->cancel&&meter->step==1&&meter->level==50);
         draw_root_meters(h.f);const auto fresh=h.submit();assert(h.ack(fresh));h.drain();
         assert(h.bridge.submit(h.click_row(fresh,0),ps2::pc_frame));
-        assert(page::pointer_take(row,cancel)&&row==0&&!cancel);
+        const auto entry=page::pointer_take();
+        assert(entry&&entry->row==6&&!entry->cancel);
         if(wide) {
             draw_root_meters(h.f);const auto mismatched=h.submit();assert(h.ack(mismatched,true,false));h.drain();
             assert(!page::pointer_surface&&h.keys());h.no_dispatch();

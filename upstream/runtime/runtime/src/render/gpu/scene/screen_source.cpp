@@ -20,14 +20,16 @@ void scene_refuse(const char *reason) {
     SC.reason = reason;
 }
 
-unsigned scene_static_sprite_scale(const std::uint32_t *s,const ScenePrimitive &r,bool replacement,
+static unsigned scene_static_sprite_scale(const std::uint32_t *s,const ScenePrimitive &r,bool replacement,
                                    std::array<std::uint32_t,2> &bounds) {
     if(r.effect || replacement || !(r.provenance&hw::kSceneStaticSprite))return 0;
     return native_sprite_sampling::unit_texel_centers(s,r,bounds) ? 1u :
         native_sprite_sampling::doubled_point_texel_centers(s,r,bounds) ? 2u : 0u;
 }
 
-bool scene_discrete_shape_ok(const std::uint32_t *,const ScenePrimitive &r) {
+// Points and lines cover discrete logical cells. Their texture coordinates,
+// fog and integer depth are carried by those cells into the normal painter.
+static bool scene_discrete_shape_ok(const ScenePrimitive &r) {
     if (r.kind()!=ScenePrimitive::Kind::line) return true;
     const auto &line=r.line();
     const float x0=line.first[0],y0=line.first[1],dx=line.last[0]-x0,dy=line.last[1]-y0;
@@ -80,7 +82,8 @@ bool scene_replacement_payload(const SceneReplacement &replacement) {
     return words==image.blocks.size();
 }
 
-Gen *scene_native_source(const std::uint32_t *s, bool replacement,std::uint64_t resource) {
+// A textured surface material names its current native owner directly.
+static Gen *scene_native_source(const std::uint32_t *s, bool replacement,std::uint64_t resource) {
     if(!resource || replacement || !(s[0]&2u) || (s[14]!=0 && s[14]!=1 && s[14]!=2 && s[14]!=0x0au &&
        s[14]!=0x30u && s[14]!=0x31u && s[14]!=0x32u && s[14]!=0x3au)) return nullptr;
     if(!saved_colors.empty())admit_saved_color(resource);
@@ -100,7 +103,7 @@ Gen *scene_native_source(const std::uint32_t *s, bool replacement,std::uint64_t 
     return nullptr;
 }
 
-bool scene_surface_only_source(const std::uint32_t *s,const ScenePrimitive &r,
+static bool scene_surface_only_source(const std::uint32_t *s,const ScenePrimitive &r,
                                const Gen &source,bool mip_selection,
                                const std::array<std::uint32_t,2> *cells,std::uint32_t *copy_rect) {
     // Convex FST sprite coordinates stay inside this resource at every
@@ -140,16 +143,19 @@ bool scene_surface_only_source(const std::uint32_t *s,const ScenePrimitive &r,
     return true;
 }
 
-bool scene_sprite_destination(const ScenePrimitive &r, bool full_surface,
-                              const std::uint32_t (&sc)[4], std::uint32_t (&dst)[4], float portrait_dx) {
+// Bound a sprite's snapshot to its rasterized geometry and scissor. Keep
+// one logical-cell envelope and one physical pixel of slack for GS cell
+// coverage (feedback only) and hardware subpixel rounding.
+static bool scene_sprite_destination(const ScenePrimitive &r, bool full_surface,
+                              const std::uint32_t (&sc)[4], std::uint32_t (&dst)[4]) {
     for (unsigned axis = 0; axis < 2; ++axis) {
         const double first=r.rectangle().origin[axis],last=first+double(r.rectangle().extent[axis]);
         if(!std::isfinite(first)||!std::isfinite(last)) return false;
         double lo = std::floor(std::min(first,last));
         double hi = std::ceil(std::max(first,last));
         if (!axis && !full_surface) {
-            lo = ::at1::camera::project_x(lo,SC.chart().logical_w,SC.chart().x_scale) + portrait_dx;
-            hi = ::at1::camera::project_x(hi,SC.chart().logical_w,SC.chart().x_scale) + portrait_dx;
+            lo = ::at1::camera::project_x(lo,SC.chart().logical_w,SC.chart().x_scale);
+            hi = ::at1::camera::project_x(hi,SC.chart().logical_w,SC.chart().x_scale);
         }
         const auto logical = axis ? SC.chart().logical_h : SC.chart().logical_w;
         const auto physical = axis ? SC.chart().height : SC.chart().width;
@@ -162,10 +168,10 @@ bool scene_sprite_destination(const ScenePrimitive &r, bool full_surface,
     return true;
 }
 
-bool scene_primitive_destination(const ScenePrimitive &r,bool full_surface,
+static bool scene_primitive_destination(const ScenePrimitive &r,bool full_surface,
                                  const std::uint32_t (&sc)[4],std::uint32_t (&dst)[4]) {
     const auto kind=unsigned(r.kind());
-    if (kind==1) return scene_sprite_destination(r,full_surface,sc,dst,0);
+    if (kind==1) return scene_sprite_destination(r,full_surface,sc,dst);
     for(unsigned axis=0;axis<2;++axis) {
         double lo=0,hi=0;
         if(kind==0) {
@@ -210,14 +216,14 @@ void stock_triangle_address(std::array<std::uint32_t,kHwSetup> &words) {
         const auto limits=words[18+axis],lo=limits&65535u,hi=limits>>16;
         const auto mask=mode==0 ? size-1 : mode==3 ? lo : 0xffffffffu;
         const auto bounds=mode==1 ? (size-1)<<16 : mode==2 ? limits : 0xffff0000u;
-        words[42+axis]=mask;
-        words[44+axis]=bounds;
+        words[raster_word::chart+axis]=mask;
+        words[raster_word::chart+2+axis]=bounds;
         if (mode==3) bits|=hi<<(16*axis);
         if (mode==2) regions|=2u<<axis;
         if (mode==3 || (mode==2 && (lo>hi || hi>=size))) eligible=0;
     }
-    words[46]=bits;
-    words[47]=eligible|regions;
+    words[raster_word::chart+4]=bits;
+    words[raster_word::chart+5]=eligible|regions;
 }
 
 bool scene_feedback_target_edges(std::size_t begin,const ScenePrimitive &r,bool viewport_space) {
@@ -318,11 +324,10 @@ SceneWrites scene_attachment_writes(const std::uint32_t *s) noexcept {
     return {color_write,depth,depth || (color_write && depth_test)};
 }
 
-bool scene_no_attachment_write(const std::uint32_t *s) noexcept {
-    return !scene_attachment_writes(s).any();
-}
-
-SceneWrites scene_batch_writes(const SceneBatch &b) noexcept {
+// Classify the actual source roster, not the broad physical address range
+// of a target that might be masked. Special typed owners use their separate
+// proof and are not elided by this ordinary-raster rule.
+static SceneWrites scene_batch_writes(const SceneBatch &b) noexcept {
     SceneWrites result;
     if (b.primitives.empty() || b.materials.empty()) return {true,true,true,false};
     std::uint32_t last=~0u;
@@ -341,7 +346,7 @@ SceneWrites scene_batch_writes(const SceneBatch &b) noexcept {
     return result;
 }
 
-bool scene_full_opaque_rect(const live::Gen &g, const ScenePrimitive &r,
+static bool scene_full_opaque_rect(const live::Gen &g, const ScenePrimitive &r,
                                    const std::uint32_t *s, unsigned color_format) {
     using namespace live;
     constexpr unsigned allowed=32u|512u|2048u; // depth mask/test, color clamp
@@ -366,7 +371,7 @@ bool scene_full_opaque_rect(const live::Gen &g, const ScenePrimitive &r,
         g.logical_w==SC.chart().logical_w && g.logical_h==SC.chart().logical_h && g.color;
 }
 
-bool scene_full_ct32_backdrop(const live::Gen &g,const ScenePrimitive &r,const std::uint32_t *s) {
+static bool scene_full_ct32_backdrop(const live::Gen &g,const ScenePrimitive &r,const std::uint32_t *s) {
     using namespace live;
     // Z32 ALWAYS can also omit the destination snapshot and seed exact Z.
     return s[0]==(512u|2048u) && s[6]==0x30u && SC.target().gen->surface_layout.depth_format==0x30u && SC.target().depth &&
@@ -375,21 +380,12 @@ bool scene_full_ct32_backdrop(const live::Gen &g,const ScenePrimitive &r,const s
         scene_full_opaque_rect(g,r,s,0u);
 }
 
-bool scene_color_fork_compatible(const live::Gen *g,std::uint32_t logical_w,
-                                       std::uint32_t logical_h,bool wide,float x_scale,
-                                       std::uint32_t width,std::uint32_t height,std::uint64_t resource) {
-    return g && resource && g->color_resource==resource &&
-        g->logical_w==logical_w && g->logical_h==logical_h &&
-        g->widescreen==wide && g->x_scale==x_scale &&
-        g->w==int(width) && g->h==int(height);
-}
-
 void scene_batch(const SceneBatch &b, bool mipmapped) {
     using namespace live;
     PortraitIntake portraits{b.portraits,0,b.portrait_ordinals_valid};
     PartyIntake party{b.party,b.party_ordinals_valid};
-    if(!b.primitives.size()) return;
-    if(!SC.on || b.primitives.empty() || b.materials.empty() || !b.width || !b.height ||
+    if(b.primitives.empty()) return;
+    if(!SC.on || b.materials.empty() || !b.width || !b.height ||
        (b.color_format!=0 && b.color_format!=1 && b.color_format!=2 && b.color_format!=0x0au &&
         b.color_format!=0x30u && b.color_format!=0x31u && b.color_format!=0x32u && b.color_format!=0x3au))
         throw std::runtime_error("Native draw has an invalid target or unavailable renderer");
@@ -424,69 +420,19 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
     const bool detach_backdrop=backdrop && LV.ops.size()!=fork_at;
     SC.target().gen->surface_layout.color=effects.color;
     SC.target().gen->surface_layout.depth=effects.depth;
-    const auto full_clear=[&](const ScenePrimitive &r,const std::uint32_t *s,const Look &l) {
-        const auto color_mask=b.color_format==1 ? 7u : 15u;
-        return !r.effect && !l.native_compose && unsigned(r.kind())==1 && !(s[0]&(2u|4u|8u|64u)) && l.ztest==0 &&
-            !(s[7]&(2u<<28)) && l.mask==color_mask && !(s[10]&65535u) && !(s[11]&65535u) &&
-            (s[10]>>16)>=SC.chart().logical_w-1 && (s[11]>>16)>=SC.chart().logical_h-1 &&
-            r.rectangle().origin[0]<=0 && r.rectangle().origin[1]<=0 && r.rectangle().origin[0]+r.rectangle().extent[0]>=SC.chart().logical_w && r.rectangle().origin[1]+r.rectangle().extent[1]>=SC.chart().logical_h;
-    };
-    bool opened=false,pending_depth=false,wrote_depth=false;
-    const std::uint32_t first=0;
+    bool wrote_depth=false;
     const auto v0 = LV.vertices.size(), s0 = LV.setups.size(), r0 = LV.runs.size(), o0 = LV.ops.size();
     const auto fail = [&](const char *why) {
         LV.vertices.resize(v0); LV.setups.resize(s0); LV.material_sources.resize(s0/kHwSetup);
         LV.runs.resize(r0); LV.ops.resize(o0);
         refuse(why);
     };
-    std::size_t pending = r0, extendible_bank_end=0;
-    bool pending_backdrop = false, pending_color_overwrite=false, pending_rgb_overwrite=false;
-    std::size_t backdrop_at=~std::size_t(0);
-    const auto emit = [&](bool snapshot, Gen *bank = nullptr,
-                          const ::at1::display_resources::RasterBand &capture={}) {
-        if (pending == LV.runs.size()) return;
-        LOp &o = push_op(LOp::Draw, SC.target().gen.get());
-        o.destination_snapshot=std::any_of(LV.runs.begin()+pending,LV.runs.end(),
-            [](const Run &run) {
-                const auto si=LV.vertices[run.first_vertex].si&0x3fffffffu;
-                return run.look.native_compose &&
-                    (scene_copy_exact_depth(run.look) || !LV.setups[std::size_t(si)*kHwSetup+51]);
-            });
-        o.clear = opened;
-        o.surface_layout.depth=pending_depth || opened;
-        wrote_depth|=o.surface_layout.depth;
-        pending_depth=false;
-        o.backdrop = pending_backdrop;
-        o.full_color_overwrite=pending_color_overwrite;
-        o.full_rgb_overwrite=pending_rgb_overwrite;
-        // Only the one actual constant-color draw with proven full RGBA
-        // coverage and Z=0 can stand for a native attachment clear. Never
-        // reinterpret positions, materials or arbitrary GIF/GS primitives.
-        // The backdrop specialization may use the native composition shader
-        // without a destination read (`w[51]`), so its pipeline tag is not a
-        // reason to reject this independently certified overwrite.
-        if (o.motion_epoch && pending_backdrop && !snapshot && !bank &&
-            LV.runs.size()==pending+1 && LV.runs[pending].shapes==1 && !b.primitives.front().depth) {
-            const auto color=b.primitives.front().rgba[1];
-            o.motion_clear={{std::uint8_t(color),std::uint8_t(color>>8),std::uint8_t(color>>16),std::uint8_t(color>>24)}};
-            o.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
-        }
-        if (pending_backdrop) backdrop_at=LV.ops.size()-1;
-        o.src = snapshot ? SC.target().gen.get() : bank;
-        o.src_frozen = snapshot;
-        o.sampled_color = capture;
-
-        o.run_first = static_cast<std::uint32_t>(pending);
-        o.run_count = static_cast<std::uint32_t>(LV.runs.size() - pending);
-        pending = LV.runs.size(); opened = false;
-        pending_backdrop = pending_color_overwrite = pending_rgb_overwrite = false;
-    };
+    std::size_t extendible_bank_end=0, backdrop_at=~std::size_t(0);
     std::uint32_t rgba8_draws = 0;
-    bool color_initialized = !opened;
     std::bitset<at1::presented_geometry::parts_capacity> pointer_recorded;
     const std::uint32_t *last_classified_setup = nullptr;
     Look classified;
-    for (std::uint32_t i = first; i < b.primitives.size(); ++i) {
+    for (std::uint32_t i = 0; i < b.primitives.size(); ++i) {
         const auto *portrait = portraits.at(i);
         const auto *part = party.at(i);
         const auto &r=b.primitives[i];
@@ -513,8 +459,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         SC.culprit[3] = s[15]; SC.culprit[4] = s[14]; SC.culprit[5] = b.primitives.size();
         // A proven non-writer needs no texture, depth attachment, pipeline or
         // replacement even when its effective material is supported.
-        if (ordinary && scene_no_attachment_write(s)) continue;
-        std::array<std::uint32_t,kSetupWords> resolved;
+        if (ordinary && !scene_attachment_writes(s).any()) continue;
+        std::array<std::uint32_t,kSceneRasterWords> resolved;
         const bool resolved_alpha=!r.effect && resolve_screen_alpha(r,material.raster,resolved);
         if (resolved_alpha) s=resolved.data();
         if (resolved_alpha || s != last_classified_setup) {
@@ -532,15 +478,13 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const auto rgba8=replacement ? std::span<const std::uint32_t>(replacement.descriptor) :
             std::span<const std::uint32_t>{};
         l.scene_rgba8=bool(replacement);
-        if (!scene_discrete_shape_ok(s,r)) return fail("invalid discrete primitive");
+        if (!scene_discrete_shape_ok(r)) return fail("invalid discrete primitive");
         const bool triangle = unsigned(r.kind()) == 0;
         const auto primitive_kind=unsigned(r.kind());
         l.sloped_depth=(s[0]&512u) && (r.effect || s[6]==0x30u || r.depth>s[23] ||
             (triangle && (r.depth_delta[0]!=0 || r.depth_delta[1]!=0)) || (primitive_kind==2 && r.depth_delta[0]!=0));
         if ((l.ztest || l.zwrite) && (!SC.target().depth || !SC.target().gen->depth_owner ||
             SC.target().gen->depth_owner->resource!=b.depth_resource)) return fail("unowned depth");
-        std::int32_t feedback_offset[2]{};
-        std::uint32_t feedback_phase[2]{};
         Gen *native_source=owned_image ? nullptr : scene_native_source(s,!rgba8.empty(),surface_source);
         if(surface_source && rgba8.empty() && !native_source) {
             const auto reason="native surface source unavailable (texture surface="+std::to_string(surface_source)+
@@ -563,7 +507,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                 const scene_bank_copy::Chart source_chart{g.logical_w,g.logical_h,unsigned(g.w),unsigned(g.h),g.widescreen,g.x_scale};
                 const scene_bank_copy::Source source{retained->gen->surface_layout.color_format,source_chart,true,
                     g.color_resource!=SC.target().gen->color_resource,g.color_resource};
-                physical_bank_copy=scene_bank_copy::plan(r,s,chart,source,color_initialized,mipmapped,false,
+                physical_bank_copy=scene_bank_copy::plan(r,s,chart,source,true,mipmapped,false,
                     hw::kSceneRenderedTexture,l.native_compose || (s[0]&8u),SC.target().gen->color_resource).admit;
             }
         }
@@ -646,7 +590,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const bool copy_destination = l.native_compose && !backdrop_draw &&
             (!depth_snapshot_only || scene_copy_exact_depth(l));
         const bool snapshot = feedback || copy_destination;
-        if (bank_copy) emit(false); // unlike self feedback, no copy needed
 
         if (!sc[2] || !sc[3]) continue;
         const bool full_surface = !r.effect && unsigned(r.kind())==1 && scene_full_x_scissor(s[10]) &&
@@ -656,7 +599,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const bool authored_viewport = (r.provenance & kSceneViewportSpace) &&
             SC.chart().logical_w==640 && SC.chart().logical_h==448 && scene_full_x_scissor(s[10]);
         const bool viewport_space=full_surface || authored_viewport;
-        const bool overwrite = full_clear(r, s, l);
+        const bool overwrite = full_surface && !l.native_compose && !(s[0]&(2u|4u|8u|64u)) &&
+            !l.ztest && !(s[7]&(2u<<28)) && l.mask==(b.color_format==1 ? 7u : 15u);
         if (overwrite) { scene_portrait_discard(PortraitDiscard::Current); scene_party.discard_unfinished_picture(); }
         // The authenticated portrait/stone packets set PRIM.ABE. Their
         // color-only CT24 source-over also owns an ordered destination copy.
@@ -670,34 +614,14 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             ? portrait_shift(portrait->source.family,SC.target().gen->logical_w,SC.target().gen->x_scale) : 0.f;
         PortraitPiece shifted;
 
-        std::size_t first_snapshot{};
-        if (snapshot) {
-            std::uint32_t destination[4]{};
-            if(r.effect)std::copy_n(sc,4,destination);
-            else if (!l.native_compose && !scene_primitive_destination(r,viewport_space,sc,destination)) {
-                if (!dx) continue;
-                std::fill_n(destination,4,0u);
-            }
-            if (dx && !l.native_compose) {
-                std::uint32_t moved[4];
-                if (scene_sprite_destination(r,false,sc,moved,dx))
-                    std::copy_n(moved,4,shifted.copy_rect.begin());
-            }
-            emit(false); // all earlier draws must execute before the snapshot
-            first_snapshot=LV.ops.size();
-            if (feedback) {
-                auto &source_copy=push_op(LOp::SourceCopy,SC.target().gen.get());
-                source_copy.rect[0]=source_copy.rect[1]=0;
-                source_copy.rect[2]=SC.chart().width;source_copy.rect[3]=SC.chart().height;
-            }
-            if (copy_destination && !l.native_compose) {
-                shifted.copy = LV.ops.size();
-                LOp &copy = push_op(LOp::Copy, SC.target().gen.get());
-                copy.copy_exact_depth = scene_copy_exact_depth(l);
-                std::memcpy(copy.rect,destination,sizeof destination);
-            }
-            // Pure feedback binds the frozen source and reads live hardware Z;
-            // it does not need either of the separate destination planes.
+        const auto first_snapshot=LV.ops.size();
+        std::uint32_t feedback_bounds[4]{};
+        if (feedback) {
+            if (!r.effect && !l.native_compose &&
+                !scene_primitive_destination(r,viewport_space,sc,feedback_bounds)) continue;
+            auto &source_copy=push_op(LOp::SourceCopy,SC.target().gen.get());
+            source_copy.rect[2]=SC.chart().width;
+            source_copy.rect[3]=SC.chart().height;
         }
         const bool indexed_sprite = !r.effect && scene_indexed_point_sprite(s, r, false);
         const bool atlas_bounds = indexed_sprite && !l.scene_rgba8;
@@ -719,34 +643,30 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         if(replacement)LV.material_sources.back()=replacement.image;
         else if(owned_image)LV.material_sources.back()=owned_image;
         auto *w = LV.setups.data() + std::size_t(si) * kHwSetup;
-        std::memcpy(w, s, kSetupWords * 4);
-        w[40] = 0;
-        w[48]=r.depth;
-        w[49]=l.sloped_depth;
-        w[50]=authored_viewport ? 0u : scene_x_projection(SC.chart().x_scale);
-        w[51]=attachment_color ? attachment_color : unsigned(backdrop_draw || depth_snapshot_only);
-        w[52] = material.mip_policy;
-        if(replacement)std::ranges::copy(replacement.descriptor,w+kHwReplacement);
+        std::copy_n(s,kSceneRasterWords,w);
+        w[raster_word::depth]=r.depth;
+        w[raster_word::sloped_depth]=l.sloped_depth;
+        w[raster_word::projection]=authored_viewport ? 0u : scene_x_projection(SC.chart().x_scale);
+        w[raster_word::attachment]=attachment_color ? attachment_color : unsigned(backdrop_draw || depth_snapshot_only);
+        w[raster_word::mip_policy] = material.mip_policy;
+        if(replacement)std::ranges::copy(replacement.descriptor,w+raster_word::replacement);
         if (band && band.grid==::at1::display_resources::RasterGrid::physical) {
-            w[41]=4194304u;
-            w[44]=band.top;
-            w[45]=band.padding;
-            w[46]=scene_x_projection(band.raster->x_scale);
-            w[47]=band.raster->scale;
+            w[raster_word::source_flags]=4194304u;
+            w[raster_word::chart+2]=band.top;
+            w[raster_word::chart+3]=band.padding;
+            w[raster_word::chart+4]=scene_x_projection(band.raster->x_scale);
+            w[raster_word::chart+5]=band.raster->scale;
         } else if (charted_source && !physical_bank_copy) {
-            w[41]=4096u;
+            w[raster_word::source_flags]=4096u;
             if(surface_source && scene_surface_only_source(s,r,*native_source,mipmapped,
-                surface_cell_centers ? &surface_cells : nullptr, feedback ? LV.ops[first_snapshot].rect : nullptr))w[41]|=kSurfaceOnlySource;
-            w[44]=native_source->logical_w;
-            w[45]=native_source->logical_h;
-            w[46]=scene_x_projection(native_source->x_scale);
-            w[47]=native_source->surface_layout.color_format;
-        } else if (feedback || bank_copy) {
-            w[41] = 8u; // exact physical sample from an ordered native color view
-            w[44] = static_cast<std::uint32_t>(feedback_offset[0]);
-            w[45] = static_cast<std::uint32_t>(feedback_offset[1]);
-            w[46] = feedback_phase[0]; // exact bilinear X phase / 256
-            w[47] = feedback_phase[1]; // exact bilinear Y phase / 256
+                surface_cell_centers ? &surface_cells : nullptr, feedback ? LV.ops[first_snapshot].rect : nullptr))
+                w[raster_word::source_flags]|=kSurfaceOnlySource;
+            w[raster_word::chart+2]=native_source->logical_w;
+            w[raster_word::chart+3]=native_source->logical_h;
+            w[raster_word::chart+4]=scene_x_projection(native_source->x_scale);
+            w[raster_word::chart+5]=native_source->surface_layout.color_format;
+        } else if (physical_bank_copy) {
+            w[raster_word::source_flags] = 8u; // exact physical sample from an ordered native color view
         } else if (material.sample_u) {
             using namespace native_sprite_sampling;
             const auto upper_center=(material.sample_u>>16)-1u;
@@ -785,6 +705,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                                        point_span(r.rectangle().origin[1],r.rectangle().extent[1],r.stq[0][1],r.stq[1][1])},Chart::replacement_samples};
             footprint.apply(w);
         }
+        const auto source_flags=w[raster_word::source_flags];
         // An unmodulated RGB copy between CT24 surfaces observes neither
         // alpha nor depth. The source chart has already excluded wrapping,
         // alternate mip levels and texture replacement.
@@ -793,7 +714,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             (s[0]&(2u|16u))==(2u|16u) && !(s[0]&~surface_sprite_flags) &&
             !l.zwrite && !l.ztest && !l.native_compose && !l.blend && l.mask==7u &&
             !((modes>>20)&3u) && (modes>>28)<2 && (r.rgba[1]&0xffffffu)==0x808080u &&
-            !w[52] && (physical_bank_copy || ((s[0]&16384u) && (w[41]&kSurfaceOnlySource)));
+            !material.mip_policy && (physical_bank_copy || ((s[0]&16384u) && (source_flags&kSurfaceOnlySource)));
         // CT24 fades and decoded HUD sprites share the same exact color
         // equation and flat Z. Only a textured sprite needs fixed UVs.
         constexpr unsigned blend_flags=8u|512u|2048u|8192u;
@@ -802,19 +723,19 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const auto sprite_modes=modes&0xf0ffffffu; // wrap modes stay material inputs
         const bool ct24_over_sprite=g_native_color_state && ordinary && primitive_kind==1 && plain_material &&
             l.native_compose && !l.sloped_depth && !l.ztest && l.mask==7 &&
-            s[3]==PSMCT24 && !s[4] && !w[40] && !(w[41]&~sprite_charts) && !w[52] &&
+            s[3]==PSMCT24 && !s[4] && !(source_flags&~sprite_charts) && !material.mip_policy &&
             (s[0]&~(32u|16384u|32768u))==(blend_flags|texture_flags) &&
-            ((sprite_modes==0x44100u && !w[51]) || (sprite_modes==0x48100u && w[51]==3u));
+            ((sprite_modes==0x44100u && !w[raster_word::attachment]) || (sprite_modes==0x48100u && w[raster_word::attachment]==3u));
         l.ct24_sprite=ct24_over_sprite && !l.zwrite;
         // A flat untextured fade still writes Z at zero opacity. Keep its
         // ordered destination read and export both depth representations.
-        l.ct24_depth_sprite=ct24_over_sprite && l.zwrite && !texture_flags && !w[51];
+        l.ct24_depth_sprite=ct24_over_sprite && l.zwrite && !texture_flags && !w[raster_word::attachment];
         const bool material_af=!feedback && scene_material_af(s,r,rgba8);
-        l.captured_band=g_native_color_state && bool(band) && w[41]==4194304u && !w[52];
+        l.captured_band=g_native_color_state && bool(band) && source_flags==4194304u && !material.mip_policy;
         l.stock_level_zero=screen_uses_decoded_level_zero(w,l.scene_rgba8,material_af);
         // These charts already select a native framebuffer sample, including
         // the GS addressing for taps outside its physical aperture.
-        if (!l.scene_rgba8 && !w[52] && (w[41]==8u || (w[41]&~kSurfaceOnlySource)==4096u)) {
+        if (!l.scene_rgba8 && !material.mip_policy && (source_flags==8u || (source_flags&~kSurfaceOnlySource)==4096u)) {
             // Fixed UV point samples cannot use either projective coordinates
             // or neighboring taps in the selected native-surface program.
             l.surface_sampling=(w[0]&(16u|16384u))==16u ?
@@ -839,9 +760,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             w-=kHwSetup;
             LV.setups.resize(LV.setups.size()-kHwSetup);
             LV.material_sources.pop_back();
-        } else if (r.effect || LV.runs.size() == pending || LV.runs.back().effect || !(LV.runs.back().look == l) ||
-            (LV.vertices[LV.runs.back().first_vertex].si&0x3fffffffu)!=si ||
-            std::memcmp(LV.runs.back().scissor, sc, sizeof sc)) {
+        } else {
             Run &run = LV.runs.emplace_back();
             run.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
             run.look = l;
@@ -992,7 +911,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             }
         }
         Run &run = LV.runs.back();
-        if (!extend) pending_depth|=LV.vertices.size()>vertex_begin && run.look.zwrite;
         const auto count = triangle ? 3u : 6u;
         run.append_shapes(static_cast<unsigned>(LV.vertices.size()-vertex_begin),count);
         if (i==b.actor_tip_ordinal && scene_dialogue.ticket.actor_tip && SC.on &&
@@ -1002,36 +920,31 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             scene_dialogue.actor_tip_first=vertex_begin;
             ++scene_dialogue.actor_tips;
         }
-        // The ordinary full-clear search selected `first`, but only here do
-        // we know that shape made it through admission and recorded a draw.
-        // Bind only this batch's opening, never an already reopened target
-        // or a clear at/after the original neighbour's ordinal.
-
+        const bool writes_color=scene_attachment_writes(s).color;
         // Every full overwrite retires prior detail evidence. The opening
         // clear itself is a sprite, but only an exact solid overwrite can
         // independently qualify a classified wide scene with no other draws.
         if (overwrite) {
             SC.target().gen->pointer_author.reset();SC.target().gen->pointer_roster={};pointer_recorded.reset();
             SC.target().gen->dialogue_paint={};
-            color_initialized = true;
             SC.target().gen->encounter_field=0;
             SC.target().gen->portrait_paint={};
             // Certify actual recorded solid color, not a background texture,
             // a planned clear that got refused, or merely the 16:9 setting.
-            SC.target().wide_clear = SC.chart().widescreen && full_surface && !(s[0] & 2u);
+            SC.target().wide_clear = SC.chart().widescreen;
             SC.target().triangles = SC.target().sprites = SC.target().canvases = SC.target().rgba8_draws = 0;
             rgba8_draws = 0;
-        } else if (!ordinary || scene_attachment_writes(s).color) {
+        } else if (!ordinary || writes_color) {
             SC.target().triangles += triangle;
             SC.target().sprites += !triangle;
         }
-        if (!ordinary || scene_attachment_writes(s).color) {
+        if (!ordinary || writes_color) {
             rgba8_draws += l.scene_rgba8;
         }
         // Match the passive, exact XYZ pair to the admitted source chart.
         // Culled/rewritten/shifted pieces do not authorize source hit bounds.
         if (!dx && primitive_kind==1 && LV.vertices.size()==vertex_begin+6 &&
-            scene_attachment_writes(s).color && SC.chart().logical_w==640 && SC.chart().logical_h==448 &&
+            writes_color && SC.chart().logical_w==640 && SC.chart().logical_h==448 &&
             !(s[10]&65535u) && (s[10]>>16)>=639 && !(s[11]&65535u) && (s[11]>>16)>=447) {
             for(unsigned n=0;n<b.pointer_parts.size() && n<pointer_recorded.size();++n) {
                 const auto &p=b.pointer_parts[n];
@@ -1046,8 +959,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             shifted.vertex = vertex_begin;
             shifted.run = LV.runs.size() - 1;
             shifted.draw = LV.ops.size(); // emit() appends this Draw, after the optional Copy
-            if (w[41]&64u) {
-                shifted.phase=std::size_t(si)*kHwSetup+47;
+            if (w[raster_word::source_flags]&64u) {
+                shifted.phase=std::size_t(si)*kHwSetup+raster_word::chart+5;
                 shifted.sampling_phase=portrait_sampling_phase(dx,SC.target().gen->x_scale);
             }
             for (unsigned k = 0; k < shifted.x.size(); ++k) shifted.x[k] = LV.vertices[vertex_begin+k].x + dx;
@@ -1065,27 +978,47 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             const auto l=fixed(x), t=fixed(y), end_x=fixed(x+w), end_y=fixed(y+h);
             if (l && t && end_x && end_y && *l<*end_x && *t<*end_y) {
                 PartyPiece piece{{*l,*t,*end_x,*end_y},LV.ops.size(),LV.runs.size()-1,vertex_begin};
-                if (point_cells) piece.phase=std::size_t(si)*kHwSetup+47;
+                if (point_cells) piece.phase=std::size_t(si)*kHwSetup+raster_word::chart+5;
                 if (copy_destination) piece.copy=LV.ops.size()-1;
                 party.admit(piece);
             }
         }
-        pending_backdrop |= backdrop_draw;
-        if (LV.runs.size()==pending+1 && run.shapes==1) {
+        // Each admitted primitive owns one operation, except consecutive
+        // triangles that extended an already published external read.
+        if (extend) continue;
+        auto &draw=push_op(LOp::Draw,SC.target().gen.get());
+        draw.run=static_cast<std::uint32_t>(LV.runs.size()-1);
+        draw.surface_layout.depth=run.look.zwrite;
+        wrote_depth|=run.look.zwrite;
+        draw.src=native_source;
+        draw.sampled_color=band;
+        draw.destination_snapshot=run.look.native_compose && (scene_copy_exact_depth(run.look) || !w[raster_word::attachment]);
+        draw.backdrop=backdrop_draw;
+        if (backdrop_draw) {
+            backdrop_at=LV.ops.size()-1;
+            // Only a certified constant RGBA overwrite at Z=0 may stand for
+            // an attachment clear, even with a destination-free native shader.
+            if (draw.motion_epoch && !feedback && !bank_copy && run.shapes==1 && !r.depth) {
+                const auto color=r.rgba[1];
+                draw.motion_clear={{std::uint8_t(color),std::uint8_t(color>>8),
+                                    std::uint8_t(color>>16),std::uint8_t(color>>24)}};
+            }
+        }
+        if (run.shapes==1) {
             // The first raster must cover the entire physical target without
             // reading old RGB. CT24 still owns only the three color channels.
             const bool fills_target=ordinary && !b.wide_only && !snapshot && !bank_copy &&
                 full_surface && !l.ztest && !l.two_pass &&
                 !sc[0] && !sc[1] && sc[2]==SC.chart().width && sc[3]==SC.chart().height && LV.vertices.size()==vertex_begin+6;
             if (fills_target && l.mask==15u)
-                pending_color_overwrite=scene_full_opaque_rect(*SC.target().gen,r,s,0u);
+                draw.full_color_overwrite=scene_full_opaque_rect(*SC.target().gen,r,s,0u);
             // The specialized vertex/fragment pair consumes only constant
             // byte RGB, flat Z and the previous alpha. Reject every material
             // variant that could require shading, coverage or composition.
             if (fills_target && l.mask==7u && l.zwrite && !l.blend && !l.native_compose &&
                 !l.sloped_depth && !l.scene_rgba8 && !l.direct_color &&
                 !l.premul && !l.fused_afail && !l.hardware_z && !l.live_exact_depth)
-                pending_rgb_overwrite=scene_full_opaque_rect(*SC.target().gen,r,s,1u);
+                draw.full_rgb_overwrite=scene_full_opaque_rect(*SC.target().gen,r,s,1u);
         }
         const bool motion_seed=!backdrop_draw && full_surface && primitive_kind==1 &&
             !feedback && !bank_copy &&
@@ -1101,43 +1034,36 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const unsigned color_mask=s[3]==1u ? 7u : 15u, bits=s[3]==1u ? 0xffffffu : ~0u;
         const bool replaces_rgb=!(s[0]&8u) ||
             (((s[7]>>12)&255u)==0x44u && (r.rgba[1]>>24)==128u && (s[0]&2048u));
-        const bool motion_solid=solid;
-        const bool motion_reset_color=motion_solid && replaces_rgb && (l.mask&color_mask)==color_mask && !(s[4]&bits);
+        const bool motion_reset_color=solid && replaces_rgb && (l.mask&color_mask)==color_mask && !(s[4]&bits);
         const bool solid_depth=solid && l.zwrite && SC.target().depth && s[6]==SC.target().gen->surface_layout.depth_format && (s[7]&(3u<<8))==(1u<<8);
-        const bool motion_reset_z=solid_depth;
         // A logical full rectangle extends over the entire physical plane
         // only on this chart. The emitted run must also cover the matching
         // physical scissor and execute the ordinary unconditional Z write.
         const bool full_exact_depth_write=solid_depth && SC.chart().x_scale==1.f && LV.vertices.size()==vertex_begin+6 &&
             !sc[0] && !sc[1] && sc[2]==SC.chart().width && sc[3]==SC.chart().height;
-        emit(feedback,bank_copy,band); // source and destination bindings have independent ownership
         extendible_bank_end=external_triangles ? LV.ops.size() : 0;
-        if (feedback && (w[41]&kSurfaceOnlySource) && !copy_destination && primitive_kind==1)
-            scene_sprite_destination(r,viewport_space,sc,LV.ops.back().rect,0);
-        if (snapshot) {
-            // Admission emits at most the frozen source and destination copy
-            // for this draw. Other readers have their own ordered operations.
-            const auto draw=LV.ops.size()-1;
-            for (auto i=first_snapshot;i<draw;++i)
-                LV.ops[i].snapshot_consumer_distance=static_cast<std::uint8_t>(draw-i);
+        if (feedback && (w[raster_word::source_flags]&kSurfaceOnlySource) && !copy_destination && primitive_kind==1) {
+            if (r.effect || l.native_compose) scene_sprite_destination(r,viewport_space,sc,draw.rect);
+            else std::copy_n(feedback_bounds,4,draw.rect);
         }
-        if ((motion_solid || motion_seed || backdrop_draw || full_exact_depth_write) && !LV.ops.empty() &&
-            LV.ops.back().kind==LOp::Draw && LV.ops.back().run_count==1) {
-            auto &seed=LV.ops.back();
-            seed.motion_seed=motion_seed;
-            seed.full_exact_depth_write=full_exact_depth_write;
-            seed.motion_full_solid=motion_solid;
-            seed.motion_reset_color=motion_reset_color || motion_seed || bool(seed.motion_clear);
-            seed.motion_reset_z=motion_reset_z || motion_seed || bool(seed.motion_clear);
-            seed.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
+        // Admission emits at most one frozen source and one destination copy
+        // for this draw. Other readers have their own ordered operations.
+        const auto draw_index=LV.ops.size()-1;
+        for (auto j=first_snapshot;j<draw_index;++j)
+            LV.ops[j].snapshot_consumer_distance=static_cast<std::uint8_t>(draw_index-j);
+        if (solid || motion_seed || backdrop_draw) {
+            draw.motion_seed=motion_seed;
+            draw.full_exact_depth_write=full_exact_depth_write;
+            draw.motion_full_solid=solid;
+            draw.motion_reset_color=motion_reset_color || motion_seed || bool(draw.motion_clear);
+            draw.motion_reset_z=solid_depth || motion_seed || bool(draw.motion_clear);
+            draw.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
         }
     }
-    if (LV.runs.size() != r0) {
+    if (LV.runs.size()!=r0) {
         SC.target().rgba8_draws += rgba8_draws;
-        emit(false);
+        publish_depth_write(wrote_depth);
     }
-    // Publish shared depth only after recording the actual native writer.
-    if (LV.runs.size()!=r0)publish_depth_write(wrote_depth);
     if (wrote_depth)publish_shared_depth();
     portraits.accepted = true;
     party.accepted = true;

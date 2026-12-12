@@ -6,6 +6,7 @@
 #include <cstring>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ps2::state {
@@ -96,9 +97,29 @@ void write32(std::uint32_t a, std::uint32_t v);
 extern std::uint32_t g_watch_lo, g_watch_hi;
 void watch_copy(const char *what, std::uint32_t dst, std::uint32_t src, std::uint32_t bytes, std::uint32_t caller);
 
-using HleFunction = std::function<void(Cpu &)>;
-std::uint32_t register_hle(const std::string &library, std::uint32_t index, HleFunction function);
-void call_hle(Cpu &c, std::uint32_t id);
+using HleFunction = void (*)(Cpu &);
+namespace kernel {
+using Import = std::pair<std::string, std::uint32_t>;
+struct Binding {
+    std::uint32_t id;
+    const char *name;
+    HleFunction target;
+};
+// An ordinary guest call only needs invoke. A null slot selects the
+// diagnostic path for a missing import or a traced function.
+struct Handler {
+    HleFunction invoke;
+    const std::pair<const Import, Binding> *binding;
+};
+extern std::vector<Handler> g_hle;
+extern bool g_trace_hle;
+void report_hle(Cpu &c, std::uint32_t id);
+}
+inline void call_hle(Cpu &c, std::uint32_t id) {
+    if (id >= kernel::g_hle.size() || !kernel::g_hle[id].invoke) [[unlikely]]
+        return kernel::report_hle(c, id);
+    kernel::g_hle[id].invoke(c);
+}
 
 void reset();
 // The IOP starts again with only its own (native) modules, as after SIF command 0x80000003 with no image: every module, thread,

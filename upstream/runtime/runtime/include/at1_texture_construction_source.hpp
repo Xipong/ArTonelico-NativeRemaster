@@ -5,7 +5,7 @@
 
 namespace ps2::texture_construction_source {
 inline void authenticate() {
-    if (!source_witness::matches<source_witness::Proof::texture_construction>())
+    if (!source_witness::matches(source_witness::Proof::texture_construction))
         throw std::runtime_error("Native texture constructor source changed");
 }
 inline unsigned descriptor(unsigned address) {

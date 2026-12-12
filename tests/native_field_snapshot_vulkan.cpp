@@ -75,7 +75,7 @@ void run_field_planner() {
             const auto ordered=live::local::plan_held_fields(actions,sampled,admitted,transient,true);
             need(ordered.size()==1 && ordered.front().batches.size()==1 &&
                  ordered.front().batches.front().action==0 && ordered.front().batches.front().count==count &&
-                 ordered.front().shapes.size()==count && ordered.front().pixels==box.area()*count,
+                 ordered.front().size()==count && ordered.front().pixels==box.area()*count,
                  "a dense contiguous Interlock run must have one depth publication regardless of gather capacity");
             const auto gathered=live::local::plan_held_fields(actions,sampled,admitted,transient,false);
             std::size_t next=0;
@@ -114,7 +114,8 @@ void run_field_planner() {
         need(ordered.size()==1 && ordered.front().batches.front().count==count,
              "distant Field clusters must share the ordered pass without a fold-stack density limit");
         hw::scene_snapshot_batch::DisjointRects publication;
-        for(const auto &shape:ordered.front().shapes)publication.include({shape[0],shape[1],shape[2],shape[3]});
+        const auto &batch=ordered.front().batches.front();
+        for(auto box:std::span(sampled).subspan(batch.raster,batch.count))publication.include(box);
         need(publication.parts().size()==2 && publication.area()==128 && publication.bounds().area()>publication.area(),
              "disconnected Field clusters must keep the untouched gap out of depth publication");
     }
@@ -155,11 +156,11 @@ void run_field_planner() {
         marks.push_back({248,120,8,8});
         std::vector<std::uint8_t> supported(edits.size(),1);
         const auto padded=live::local::plan_held_fields(edits,marks,supported,false,true);
-        need(padded.size()==1 && padded[0].shapes.size()==marks.size() && padded[0].pixels==640,
+        need(padded.size()==1 && padded[0].size()==marks.size() && padded[0].pixels==640,
              "one overlapping mark pays for a short gap without a second publication");
-        for(unsigned i=0;i<marks.size();++i)
-            need(padded[0].shapes[i][0]==marks[i].x && padded[0].shapes[i][1]==marks[i].y,
-                 "compaction must preserve the authored draw coordinates and order");
+        const auto &batch=padded[0].batches.front();
+        need(batch.raster==0 && batch.action==0 && batch.count==marks.size(),
+             "compaction must preserve the authored draw coordinates and order");
     }
     // A long sparse tape keeps up to eight disjoint regions in each ordered
     // pass. With no overlap to pay for padding the ninth starts a new pass.
@@ -174,10 +175,11 @@ void run_field_planner() {
     std::size_t next=0;
     for(const auto &wave:sparse) {
         need(wave.batches.size()==1 && wave.batches.front().action==next &&
-             wave.batches.front().count==capacity && wave.shapes.size()==capacity,
+             wave.batches.front().count==capacity && wave.size()==capacity,
              "sparse region capacity must split only between consecutive Field draws");
         hw::scene_snapshot_batch::DisjointRects publication;
-        for(const auto &shape:wave.shapes)publication.include({shape[0],shape[1],shape[2],shape[3]});
+        const auto &batch=wave.batches.front();
+        for(auto box:std::span(sampled).subspan(batch.raster,batch.count))publication.include(box);
         need(publication.parts().size()==capacity && publication.area()==wave.pixels &&
              publication.bounds().area()>publication.area(),
              "sparse Field publication must cover only the admitted boxes, preserving gaps");
@@ -317,7 +319,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
     const scene_source::PaletteSource palette{{palette_id,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
     auto setup=compiled_material(draw_state,draw_state.prim).setup;
-    const auto image=bind_native_image(setup.data(),nullptr,{image_id,0,0},palette);
+    const auto image=bind_native_image(setup.data(),0,{image_id,0,0},palette);
     need(bool(image),"field owns indexed image and palette");
     const auto aref=[varied](unsigned i) {
         constexpr unsigned refs[]{0,64,255,96,128,170,0,255};
@@ -380,14 +382,14 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     opening.motion_epoch=live::LV.motion_epoch;
     source.motion_clean_color=source.depth_owner->motion_clean_z={opening.motion_epoch,opening.picture_layout};
     live::motion_prefix_before_draw(enc,opening);
-    need(source.motion && source.motion->native && source.motion->native->seed,"capture field prefix before its first draw");
+    need(source.motion && source.motion->seed,"capture field prefix before its first draw");
     for(auto &op:live::LV.ops)if(op.after>1) {
         op.picture=opening.picture;op.picture_layout=opening.picture_layout;op.motion_epoch=opening.motion_epoch;
     }
     if (requested_field_path=="raw")source.depth_owner->ensure_integer(enc,w,h,source.depth);
     hw::scene_encode(enc,~0u);
-    need(source.motion && source.motion->native,"retain the ordered field tape");
-    const auto retained=source.motion->native;
+    need(bool(source.motion),"retain the ordered field tape");
+    const auto retained=source.motion;
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
     const vulkan_test::Readback buf(g_device,bytes*plane_count);
     copy_native_planes(enc,buf.get());

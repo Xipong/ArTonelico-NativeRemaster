@@ -18,7 +18,7 @@ static std::vector<std::uint32_t> pixels(const TextureLease &texture,unsigned le
     auto result=decode(*texture->images[level],texture->palette.get(),
         (texture->texa&255u)|(std::uint64_t(texture->texa>>8)<<32),texture->aem,
         1u+((texture->width-1)>>level),1u+((texture->height-1)>>level),
-        texture->palette_format,texture->palette_first);
+        texture->palette_format);
     check(result.has_value(),"admitted image cannot be sampled");
     return *result;
 }
@@ -37,17 +37,14 @@ static void unrelated_publications() {
     registry.upload({1},{2,2,0},source);
     const TextureSelection selected{.image={1},.width=2,.height=2};
     const auto retained=views.resolve(selected);
-    std::uint64_t old_generation=registry.image_generation(),global_rebuilds=1;
     for(unsigned frame=0;frame<256;++frame) {
         auto changed=source;changed[0]=frame;
         registry.upload({frame+2u},{2,2,0},changed);
         for(unsigned object=0;object<32;++object) {
-            if(old_generation!=registry.image_generation()) {old_generation=registry.image_generation();++global_rebuilds;}
             check(views.resolve(selected)==retained,"unrelated publication rebuilt the selected image view");
         }
     }
     check(pixels(retained)==std::vector(expected.begin(),expected.end()),"reused material lost its texels");
-    std::cout<<"global_generation_baseline_resolves="<<global_rebuilds<<'\n';
     report(views);
 }
 
@@ -60,10 +57,15 @@ static void palette_and_mips() {
     registry.upload({2},{1,1,0x13},std::array<std::uint8_t,1>{7});
     registry.upload({3},{256,1,0},bytes(palette));
     TextureSelection selection{.image={1},.palette={{3},0,256,0,0,PaletteOrder::linear},
-        .mips={SourceKey{2}},.width=2,.height=2,.format=0x13,.levels=2};
+        .mips={ImageSource{2}},.width=2,.height=2,.format=0x13,.levels=2};
     const auto old=views.resolve(selection);
     check(pixels(old)==std::vector<std::uint32_t>{palette[0],palette[1],palette[2],palette[3]} &&
           pixels(old,1)==std::vector<std::uint32_t>{palette[7]},"source palette or mip selection changed");
+    selection.palette.first=256;
+    check(views.resolve(selection)==old,"guest bank changed the same source region");
+    selection.palette.first=512;
+    check(!views.resolve(selection),"cached view accepted an invalid guest bank");
+    selection.palette.first=0;
     palette[1]=0x4000ff00;
     registry.upload({3},{256,1,0},bytes(palette));
     const auto changed_palette=views.resolve(selection);
@@ -116,7 +118,7 @@ static void retirement_and_restore() {
     check(!views.resolve(selection) && pixels(held)[0]==0x80123456u,"retirement broke frame lifetime");
     registry.upload({1},{1,1,0},source);
     const auto reloaded=views.resolve(selection);
-    check(reloaded!=held && reloaded->images[0]->id!=held->images[0]->id,
+    check(reloaded!=held && reloaded->images[0]->revision!=held->images[0]->revision,
           "new source lifetime reused its old publication");
     registry.restore(saved);
     const auto restored=views.resolve(selection);

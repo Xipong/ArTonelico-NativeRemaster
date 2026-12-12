@@ -44,7 +44,6 @@ void demand() {
         auto *next=demand_chart(*old);
         need(next!=old && next->w==2*int(w) && next->h==2*int(h),"demand a distinct native chart");
         auto &replace=push_op(LOp::Draw,next);
-        replace.clear=scenario.color && scenario.depth;
         replace.clear_color=scenario.color;
         replace.clear_depth=scenario.depth;
         replace.clear_rgba=replacement;

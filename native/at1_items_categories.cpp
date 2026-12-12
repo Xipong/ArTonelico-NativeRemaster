@@ -64,9 +64,7 @@ bool Bridge::finish(Ram r,unsigned sp,unsigned object,Snapshot &out){
  out=staged_;return true;
 }
 int Bridge::hit(Ram r,Binding b,const Snapshot&p,double x,double y,std::uint64_t revision)const{
- Snapshot now{};if(!supported_||b!=p.binding||revision!=p.viewport.revision||!::at1::ui_coordinates::source::valid(p.viewport)||!std::isfinite(x)||!std::isfinite(y)||!state(r,b,now)||!identity(p,now))return -1;
- const auto point=::at1::ui_coordinates::source::to_logical(p.viewport,{x,y});x=point.x;y=point.y;
- int hit=-1;for(int i=0;i<8;++i){const auto &a=p.tabs[i];if(x>=a.left&&x<a.right&&y>=a.top&&y<a.bottom){if(hit>=0)return -1;hit=i;}}
- return hit>=0&&(p.enabled[hit]&1)?hit:-1;
+ if(!supported_ || b!=p.binding || !matches(r,p))return -1;
+ return at1_pointer::hit_enabled(p.tabs,p.enabled,p.viewport,x,y,revision);
 }
 }

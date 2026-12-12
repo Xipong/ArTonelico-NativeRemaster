@@ -381,7 +381,7 @@ RasterVertex floor_vertex(uint vertex_index, float clip_z) {
     pose.pos=world_xy(clip);pose.z=float(int(world_depth(clip))-int(origin));
     pose.col=vec4(128.0)*world_view.tint;pose.fog=255.0*world_view.parameters.x;
     pose.st=field_texcoord(stq,clip.w);
-    pose.si=((setups[world_setup_base+41u]&1048576u)!=0u?MATERIAL_AF:0u);
+    pose.si=((setups[world_setup_base+25u]&1048576u)!=0u?MATERIAL_AF:0u);
     result_vertex=vertex_in_rect(pose,clip_z,world_view.rect.xy);
     result_vertex.world_depth_origin_plus_one=origin+1u;
     return result_vertex;
@@ -438,7 +438,7 @@ RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bo
     pose.st=vec3(stq.xy*world_view.uv_transform.xy+world_view.uv_transform.zw*stq.z,stq.z);
     pose.z=float(int(z)-int(origin));
     pose.fog=255.0*world_view.parameters.x;
-    pose.si=(setups[setup+41u]&1048576u)!=0u?MATERIAL_AF:0u;
+    pose.si=(setups[setup+25u]&1048576u)!=0u?MATERIAL_AF:0u;
     if((flags&(F_ATE|1u))==(F_ATE|1u) && (setups[setup+7u]&7u)>1u) {
         precise float av=world_vertex_alpha(indices.x);
         precise float bv=world_vertex_alpha(indices.y);
@@ -464,8 +464,8 @@ RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bo
             uint extent=setups[setup+15u];
             vec2 size=vec2(1u<<(extent&255u),1u<<(extent>>8u));
             repeat_bounds.xy=(flags&2u)!=0u ? vec2(1e30)/size : vec2(0.0);
-            if ((flags&2u)!=0u && setups[setup+53u]==3u) {
-                uint rgba=setups[setup+54u];
+            if ((flags&2u)!=0u && setups[setup+37u]==3u) {
+                uint rgba=setups[setup+38u];
                 repeat_bounds.xy=vec2(-1.0-float(rgba&65535u),float(rgba>>16u));
             }
             repeat_bounds.z=float(maximum);
@@ -498,7 +498,7 @@ RasterVertex panorama_vertex(uint index,uint instance,bool conservative_depth) {
     pose.st=(setups[world_setup_base]&F_FST)!=0u ? vec3(uv*16.0,1.0) : vec3(uv*corner.w,source.z*corner.w);
     pose.col=unpack_source_color(world_local_word(count*16u))*world_view.tint;
     pose.fog=uintBitsToFloat(world_local_word(count*17u+index))*world_view.parameters.x;
-    pose.si=(setups[world_setup_base+41u]&1048576u)!=0u ? MATERIAL_AF : 0u;
+    pose.si=(setups[world_setup_base+25u]&1048576u)!=0u ? MATERIAL_AF : 0u;
     precise float clip_z=conservative_depth ? min(1.0,(corner.z+32.0)*(1.0/16777216.0)) : 0.5;
     RasterVertex result=vertex_in_rect(pose,clip_z,world_view.rect.xy);
     result.world_depth_origin_plus_one=uint(corner.z)+1u;
@@ -602,7 +602,7 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     pose.pos=xy;
     pose.z=float(int(vertex_z)-int(z_origin));
     pose.col=source.color;pose.fog=source.fog;pose.st=source.stq;
-    pose.si=((setups[world_setup_base+41u]&1048576u)!=0u?MATERIAL_AF:0u);
+    pose.si=((setups[world_setup_base+25u]&1048576u)!=0u?MATERIAL_AF:0u);
     if(!rectangle && !world_uniform_rgba() && (setups[world_setup_base]&(F_ATE|1u))==(F_ATE|1u) && (setups[world_setup_base+7u]&7u)>1u) {
         precise float a=world_vertex_alpha(first_index);
         precise float b=world_vertex_alpha(second_index);

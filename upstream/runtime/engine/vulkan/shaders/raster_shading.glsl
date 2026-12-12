@@ -32,7 +32,7 @@ bool alpha_passes(uint alpha, uint b) {
 Shaded native_shaded(uint b, ivec4 rgba, uvec4 previous, bool keep_alpha, bool keep_depth) {
     uint flags=setups[b];
     uint modes=setups[b+7u];
-    uint native_color=setups[b+51u];
+    uint native_color=setups[b+35u];
     uint native_color_mode=native_color&7u;
     bool native_alpha_fail_depth=(native_color&8u)!=0u;
     int r=rgba.r; int g=rgba.g; int bl=rgba.b; int a=rgba.a;
@@ -72,7 +72,7 @@ Shaded shade_screen(RasterVertex frag, bool local, vec4 attachment) {
     // 0: exact ordered destination read; 1: destination-independent
     // integer result_value; 2: unit attachment blend; 3/4: integer source product
     // for attachment add/reverse subtract. Z remains independent.
-    uint native_color=setups[b+51u];
+    uint native_color=setups[b+35u];
     uint native_color_mode=native_color&7u;
     bool native_alpha_fail_depth=(native_color&8u)!=0u;
     uvec4 previous=uvec4(0u);

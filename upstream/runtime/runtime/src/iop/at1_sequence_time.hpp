@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2/state.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <limits>
@@ -39,10 +41,8 @@ struct SequenceTime {
         unused_credit = quantum_credit;
     }
 
-    template <class Stream>
-    void state(Stream &stream) {
-        stream.pod(quantum);
-        stream.pod(unused_credit);
+    void state(ps2::state::Stream &stream) {
+        stream.fields(quantum, unused_credit);
     }
 };
 

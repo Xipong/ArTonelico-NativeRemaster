@@ -70,7 +70,7 @@ int main() {
             (cmd==C::fullscreen||cmd==C::render_percent||cmd==C::fps||
              (cmd==C::resolution&&!candidate.fullscreen)||cmd==C::aspect||cmd==C::cursor||cmd==C::language||
               cmd==C::audio_output||cmd==C::background_audio||cmd==C::soundtrack||cmd==C::wall_textures);
-        const auto scene=menu::chrome_scene(binding,menu::prepared_page->model,0,0,c);
+        const auto scene=menu::page_scene(c,binding,*menu::prepared_page,0,0).sprites;
         assert(std::count_if(scene.begin(),scene.end(),[](const auto &s){
             return s.source.width==16 && s.source.height==20;
         })==(adjust?2:0));
@@ -90,7 +90,7 @@ int main() {
     assert(line(4)=="> Present cap: Unlimited");
     std::u32string translated;assert(at1::pc_settings::russian_line(4,menu::prepared_page->model,translated) && translated==U"> Лимит FPS: выкл.");
     put64(h+24,4);menu::decorate_page(c,binding);assert(line(8)=="Waiting for host...");
-    assert(!menu::child_adjustable(host,3,true));
+    assert(!menu::child_adjustable(host,menu::prepared_page->model.controls,3,true));
     put64(h+24,0);host.note={at1::settings::StatusCode::diagnostic,"REVERT FAILED: error"};
     menu::host_publish(host);menu::decorate_page(c,binding);assert(line(8)=="REVERT FAILED: error");
     g_ram[owner+20]=2;host.widescreen=true;menu::host_publish(host);menu::decorate_page(c,binding);
@@ -108,10 +108,10 @@ int main() {
     assert(menu::child_plate(0,false).x==56 && menu::child_plate(0,false).width==322);
     binding.widget_bytes=47*48;
     g_ram[owner+20]=6;put32(h+12,1);put32(owner,h+menu::root_offset);menu::decorate_page(c,binding);
-    auto entry_scene=menu::chrome_scene(binding,menu::prepared_page->model,0,0,c);
+    auto entry_scene=menu::page_scene(c,binding,*menu::prepared_page,0,0).sprites;
     assert(entry_scene.size()==9 && entry_scene.front().additive && line(9)=="  PC settings");
     g_ram[owner+20]=5;menu::decorate_page(c,binding);
-    entry_scene=menu::chrome_scene(binding,menu::prepared_page->model,0,0,c);
+    entry_scene=menu::page_scene(c,binding,*menu::prepared_page,0,0).sprites;
     assert(entry_scene.size()==9 && !entry_scene.front().additive && line(9)=="  PC settings");
     g_ram[owner+20]=6;menu::decorate_page(c,binding);
     const auto before=std::vector<std::uint8_t>(g_ram+h,g_ram+h+menu::extra_bytes);
@@ -211,8 +211,8 @@ int main() {
         menu::decorate_page(decoration,binding);
         candidate.page=menu::prepared_page;
         menu::pointer_draw=candidate;menu::pointer_binding=binding;menu::pointer_pending_draw=true;
-        menu::PointerSnapshot presented{};
-        assert(menu::pointer_collect(10,1,presented) && menu::pointer_present(presented,100));
+        const auto *presented=menu::pointer_collect(10,1,true);
+        assert(presented && menu::pointer_present(*presented,100));
         bridge.publish({desktop_input::SurfaceKind::menu,100,10,false,true,true});
         assert(bridge.click(10,32768,32768,false).owned);
         c={};c.r[16].d[0]=owner;c.r[29].d[0]=owner-32;

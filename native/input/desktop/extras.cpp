@@ -70,16 +70,10 @@ void Coordinator::observe_media(Cpu &c,std::uint32_t pc,SourceRam ram,MediaPage<
         }
     }
     if (pc!=menu.draw_end) frame_boundary(ram);
-    if (pc==menu.callbacks[3]) {
-        page.evidence.clear_candidate();
+    if (pc==menu.callbacks[3] || pc==menu.draw_end) {
         const auto binding=media_binding(ram,page);
-        if (owner_==menu.owner && binding.object && c.r[5].w[0]==binding.object && c.r[31].w[0]==0x13cd50 &&
-            std::uint64_t(sp)+48==binding.object) page.evidence.begin(binding,sp);
-    } else if (pc==menu.draw_end) {
-        const auto binding=media_binding(ram,page);
-        if (owner_==menu.owner && binding.object && page.evidence.candidate()==binding && c.r[16].w[0]==binding.object+1040 &&
-            std::uint64_t(sp)+32==page.evidence.marker() && ram.u32(sp+16)==0x13cd50) page.evidence.collect(binding,collection_token_);
-        page.evidence.clear_candidate();
+        if(pc==menu.callbacks[3])begin_menu_draw(c,menu.owner,binding,binding.object);
+        else finish_menu_draw(c,ram,menu.owner,binding,binding.object+1040);
     }
 }
 void Coordinator::music_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
@@ -146,32 +140,17 @@ void Coordinator::reyvateil_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     } else if(pc==0x2d56ac&&c.r[2].sw[0]==1) {reyvateil_detail_scope_=0;revoke();}
     // Original update has hidden the option popup before any child dispatch.
     if(pc==0x2d5044)revoke();
-    if(pc!=0x1345e8 && pc!=0x1348a4 && pc!=0x2d4b60)frame_boundary(ram);
+    if(pc!=0x2d4b60)frame_boundary(ram);
     if(pc==0x2d4928) {
         extra_popup_={};
-        reyvateil_draw_={};reyvateil_image_entered_=reyvateil_image_complete_=false;
         const auto b=reyvateil_binding(ram);
-        if(owner_==Owner::reyvateil&&b.source.object&&c.r[5].w[0]==b.source.object&&c.r[31].w[0]==0x13cd50&&std::uint64_t(sp)+(b.phase==4?208u:b.phase?128u:48u)==b.source.object) {
-            reyvateil_draw_=b;reyvateil_draw_frame_=collection_token_;reyvateil_draw_stack_=sp;reyvateil_draw_context_=c.r[4].w[0];
-        }
-    } else if(pc==0x1345e8) {
+        begin_menu_draw(c,Owner::reyvateil,b,b.source.object,b.phase==4?208:b.phase?128:48);
+    } else if(pc==0x2d4b60 && owner_==Owner::reyvateil) {
         const auto b=reyvateil_binding(ram);
-        if(owner_==Owner::reyvateil&&b.source.object&&reyvateil_draw_==b&&reyvateil_draw_frame_==collection_token_&&std::uint64_t(sp)+96==reyvateil_draw_stack_&&
-           c.r[31].w[0]==0x134ca0&&c.r[4].w[0]==reyvateil_draw_context_&&ram.u32(sp+16)==0x2d494c&&ram.u32(sp+80)==0x13cd50)
-            reyvateil_image_entered_=true;
-    } else if(pc==0x1348a4) {
-        const auto b=reyvateil_binding(ram);
-        if(reyvateil_image_entered_&&owner_==Owner::reyvateil&&b.source.object&&reyvateil_draw_==b&&reyvateil_draw_frame_==collection_token_&&std::uint64_t(sp)+176==reyvateil_draw_stack_&&
-           c.r[18].w[0]==reyvateil_draw_context_&&ram.u32(sp+72)==0x134ca0&&ram.u32(sp+96)==0x2d494c&&ram.u32(sp+160)==0x13cd50)
-            reyvateil_image_complete_=true;
-        reyvateil_image_entered_=false;
-    } else if(pc==0x2d4b60) {
-        const auto b=reyvateil_binding(ram);
-        if(owner_==Owner::reyvateil&&b.source.object&&reyvateil_draw_==b&&reyvateil_draw_frame_==collection_token_&&reyvateil_image_complete_&&
-           c.r[17].w[0]==b.source.object&&std::uint64_t(sp)+64==reyvateil_draw_stack_&&ram.u32(sp+48)==0x13cd50) {
-            reyvateil_collected_=b;reyvateil_collected_frame_=collection_token_;
-        }
-        reyvateil_draw_={};reyvateil_image_entered_=reyvateil_image_complete_=false;
+        if(draw_.candidate==Navigation{b} && draw_.token==collection_token_ && draw_.image_complete &&
+           c.r[17].w[0]==b.source.object && std::uint64_t(sp)+64==draw_.stack && ram.u32(sp+48)==0x13cd50)
+            drawn_navigation_=b;
+        draw_={};
     }
 }
 Coordinator::GrathnodeBinding Coordinator::grathnode_binding(SourceRam ram) const {
@@ -196,22 +175,12 @@ Coordinator::GrathnodeBinding Coordinator::grathnode_binding(SourceRam ram) cons
     return {{o,grathnode_generation_,f.scope,parent.phase},category,count,selected,id};
 }
 void Coordinator::grathnode_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
-    const auto sp=c.r[29].w[0];
     update_extra_child(c,pc,ram,::at1::source_ui::grathnode_sites,grathnode_frame_,grathnode_generation_);
     if(pc!=0x2d66a0)frame_boundary(ram);
-    if(pc==0x2d663c) {
-        grathnode_evidence_.clear_candidate();
+    if(pc==0x2d663c || pc==0x2d66a0) {
         const auto b=grathnode_binding(ram);
-        if(owner_==Owner::grathnode&&b.source.object&&c.r[5].w[0]==b.source.object&&c.r[31].w[0]==0x13cd50&&std::uint64_t(sp)+48==b.source.object) {
-            grathnode_evidence_.begin(b,{sp,collection_token_});
-        }
-    } else if(pc==0x2d66a0) {
-        const auto b=grathnode_binding(ram);
-        if(owner_==Owner::grathnode&&b.source.object&&grathnode_evidence_.candidate()==b&&grathnode_evidence_.marker().token==collection_token_&&
-           c.r[16].w[0]==b.source.object+24880&&std::uint64_t(sp)+32==grathnode_evidence_.marker().stack&&ram.u32(sp+16)==0x13cd50) {
-            grathnode_evidence_.collect(b,collection_token_);
-        }
-        grathnode_evidence_.clear_candidate();
+        if(pc==0x2d663c)begin_menu_draw(c,Owner::grathnode,b,b.source.object);
+        else finish_menu_draw(c,ram,Owner::grathnode,b,b.source.object+24880);
     }
 }
 Coordinator::GalleryBinding Coordinator::gallery_binding(SourceRam ram,bool require_map) const {
@@ -255,36 +224,40 @@ void Coordinator::gallery_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
             }
         }
     }
-    if(pc!=0x1345e8 && pc!=0x1348a4 && pc!=0x2d73cc && pc!=0x2d73d0)frame_boundary(ram);
+    if(pc!=0x2d73cc && pc!=0x2d73d0)frame_boundary(ram);
     if(pc==0x2d7340) {
-        gallery_evidence_.clear_candidate();gallery_image_entered_=gallery_image_complete_=gallery_overlay_complete_=false;
         const auto b=gallery_binding(ram);
-        if(owner_==Owner::gallery&&b.source.object&&c.r[5].w[0]==b.source.object&&c.r[31].w[0]==0x13cd50&&std::uint64_t(sp)+48==b.source.object) {
-            gallery_evidence_.begin(b,{sp,collection_token_});gallery_draw_context_=c.r[4].w[0];
+        begin_menu_draw(c,Owner::gallery,b,b.source.object);
+    } else if((pc==0x2d73cc || pc==0x2d73d0) && owner_==Owner::gallery) {
+        const auto b=gallery_binding(ram);
+        const bool image=draw_.candidate==Navigation{b} && draw_.token==collection_token_ && draw_.image_complete &&
+            std::uint64_t(sp)+32==draw_.stack && ram.u32(sp+16)==0x13cd50;
+        if(pc==0x2d73cc) {
+            if(image && !b.overlay_hidden && c.r[16].w[0]==b.source.object)draw_.overlay_complete=true;
+        } else {
+            if(image && (b.overlay_hidden || draw_.overlay_complete))drawn_navigation_=b;
+            draw_={};
         }
-    } else if(pc==0x1345e8) {
-        const auto b=gallery_binding(ram);
-        if(owner_==Owner::gallery&&b.source.object&&gallery_evidence_.candidate()==b&&gallery_evidence_.marker().token==collection_token_&&std::uint64_t(sp)+64==gallery_evidence_.marker().stack&&
-           c.r[31].w[0]==0x134ca0&&c.r[4].w[0]==gallery_draw_context_&&ram.u32(sp+16)==0x2d7364&&ram.u32(sp+48)==0x13cd50)
-            gallery_image_entered_=true;
+    }
+}
+
+void Coordinator::menu_window_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
+    // Both viewers call the same image renderer from differently sized frames.
+    const bool viewer=owner_==Owner::reyvateil;
+    if((!viewer && owner_!=Owner::gallery) || draw_.token!=collection_token_)return;
+    const auto binding=viewer?Navigation{reyvateil_binding(ram)}:Navigation{gallery_binding(ram)};
+    const auto sp=c.r[29].w[0];
+    const unsigned outer=viewer?64:32,caller=viewer?0x2d494c:0x2d7364;
+    const bool current=draw_.candidate==binding;
+    if(pc==0x1345e8) {
+        if(current && std::uint64_t(sp)+outer+32==draw_.stack && c.r[31].w[0]==0x134ca0 &&
+           c.r[4].w[0]==draw_.context && ram.u32(sp+16)==caller && ram.u32(sp+outer+16)==0x13cd50)
+            draw_.image_entered=true;
     } else if(pc==0x1348a4) {
-        const auto b=gallery_binding(ram);
-        if(gallery_image_entered_&&owner_==Owner::gallery&&b.source.object&&gallery_evidence_.candidate()==b&&gallery_evidence_.marker().token==collection_token_&&std::uint64_t(sp)+144==gallery_evidence_.marker().stack&&
-           c.r[18].w[0]==gallery_draw_context_&&ram.u32(sp+72)==0x134ca0&&ram.u32(sp+96)==0x2d7364&&ram.u32(sp+128)==0x13cd50)
-            gallery_image_complete_=true;
-        gallery_image_entered_=false;
-    } else if(pc==0x2d73cc) {
-        const auto b=gallery_binding(ram);
-        if(owner_==Owner::gallery&&b.source.object&&gallery_evidence_.candidate()==b&&gallery_evidence_.marker().token==collection_token_&&!b.overlay_hidden&&gallery_image_complete_&&
-           c.r[16].w[0]==b.source.object&&std::uint64_t(sp)+32==gallery_evidence_.marker().stack&&ram.u32(sp+16)==0x13cd50)
-            gallery_overlay_complete_=true;
-    } else if(pc==0x2d73d0) {
-        const auto b=gallery_binding(ram);
-        if(owner_==Owner::gallery&&b.source.object&&gallery_evidence_.candidate()==b&&gallery_evidence_.marker().token==collection_token_&&gallery_image_complete_&&(b.overlay_hidden||gallery_overlay_complete_)&&
-           std::uint64_t(sp)+32==gallery_evidence_.marker().stack&&ram.u32(sp+16)==0x13cd50) {
-            gallery_evidence_.collect(b,collection_token_);
-        }
-        gallery_evidence_.clear_candidate();gallery_image_entered_=gallery_image_complete_=gallery_overlay_complete_=false;
+        if(current && draw_.image_entered && std::uint64_t(sp)+outer+112==draw_.stack &&
+           c.r[18].w[0]==draw_.context && ram.u32(sp+72)==0x134ca0 && ram.u32(sp+96)==caller &&
+           ram.u32(sp+outer+96)==0x13cd50)draw_.image_complete=true;
+        draw_.image_entered=false;
     }
 }
 void Coordinator::movie_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
@@ -302,16 +275,19 @@ void Coordinator::movie_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
 void Coordinator::capture_extra_popup(const Cpu &c, SourceRam ram) {
     const auto sp = c.r[29].w[0], widget = c.r[16].w[0];
     const bool viewer = owner_==Owner::reyvateil;
-    const auto binding = viewer ? reyvateil_draw_.source : extra_evidence_.candidate();
+    const auto *portrait=std::get_if<ReyvateilBinding>(&draw_.candidate);
+    const auto *extra=std::get_if<KeyboardMenuBinding>(&draw_.candidate);
+    if((viewer && !portrait) || (!viewer && !extra))return;
+    const auto binding=viewer?portrait->source:*extra;
     const unsigned count = viewer ? 3 : 7;
-    if (!binding.object || widget!=binding.object+(viewer && reyvateil_draw_.phase ? 2532 : 1452) ||
+    if (!binding.object || widget!=binding.object+(viewer && portrait->phase ? 2532 : 1452) ||
         c.r[17].w[0]!=count || ram[widget+1070]!=128 || ram.u32(widget+1076)!=0x3f800000) return;
     if (viewer) {
         // The root and option list use the same popup renderer. Its caller
         // must be this portrait draw, with the original 64-byte frame.
         const auto ret=ram.u32(sp+88);
-        if (reyvateil_draw_.phase>1 || reyvateil_draw_frame_!=collection_token_ ||
-            std::uint64_t(sp)+96+64!=reyvateil_draw_stack_ || reyvateil_binding(ram)!=reyvateil_draw_ ||
+        if (portrait->phase>1 || draw_.token!=collection_token_ ||
+            std::uint64_t(sp)+96+64!=draw_.stack || reyvateil_binding(ram)!=*portrait ||
             ret<0x2d4930 || ret>0x2d4b60 || ram.u32(ret-8)!=(0x0c000000u | (0x2bec78u>>2))) return;
     } else if (binding!=extra_binding(ram) || std::uint64_t(sp)+176!=binding.object ||
                ram.u32(sp+88)!=0x2d41b4) return;
@@ -326,7 +302,7 @@ void Coordinator::capture_extra_popup(const Cpu &c, SourceRam ram) {
         pitch != height + 1 || x < 0 || x > 640 - width || y < 0 || y > 448 - int(count-1)*pitch - height) return;
     extra_popup_.binding = binding;
     extra_popup_.count = count;
-    if (viewer) extra_popup_.viewer = reyvateil_draw_;
+    if (viewer) extra_popup_.viewer = *portrait;
     for (unsigned i = 0; i < count; ++i) {
         const int top = y + int(i)*pitch;
         extra_popup_.rows[i] = {x,top,x+width,top+height};
@@ -357,12 +333,11 @@ void Coordinator::extra_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     if(pc!=0x2d41b4)frame_boundary(ram);
     if(pc==0x2d4168) {
         extra_popup_={};
-        extra_evidence_.clear_candidate();const auto b=extra_binding(ram);
-        if(owner_==Owner::title_extra&&b.object&&c.r[5].w[0]==b.object&&c.r[31].w[0]==0x13cd50&&std::uint64_t(sp)+48==b.object){extra_evidence_.begin(b,sp);}
+        const auto b=extra_binding(ram);
+        begin_menu_draw(c,Owner::title_extra,b,b.object);
     } else if(pc==0x2d41b4) {
         const auto b=extra_binding(ram);
-        if(owner_==Owner::title_extra&&b.object&&extra_evidence_.candidate()==b&&c.r[16].w[0]==b.object+1452&&std::uint64_t(sp)+32==extra_evidence_.marker()&&ram.u32(sp+16)==0x13cd50){extra_evidence_.collect(b,collection_token_);}
-        extra_evidence_.clear_candidate();
+        finish_menu_draw(c,ram,Owner::title_extra,b,b.object+1452);
     }
 }
 } // namespace ps2::at1_desktop_pointer

@@ -721,7 +721,7 @@ def graph_unit(name, text, *, original=None):
         finish=f'ps2::at1_effect_graph_cut::finish(c, {route});'
         changed=exact(block,'if (depth < kMaxDepth) '+call,
             'if (depth < kMaxDepth) { ps2::at1_effect_graph_cut::Scoped effect_cut(c, '
-            f'ps2::at1_authored_effect_ingress::stage_{author}(c), {route}); {call} '
+            f'ps2::at1_authored_effect_ingress::stage(c, {route}), {route}); {call} '
             f'if (c.pc == 0x{return_pc:08X}u) {finish} }}')
         text=text.replace(block,changed,1)
     if name=='unit_001F.cpp':

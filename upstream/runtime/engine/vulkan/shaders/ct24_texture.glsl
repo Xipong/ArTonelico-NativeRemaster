@@ -17,11 +17,11 @@ struct SpriteAddress {
     vec2 uv;
 };
 SpriteAddress address() {
-    uint source=setups[setup+41u],descriptor=setups[setup+15u],wrap=setups[setup+7u]>>24u;
+    uint source=setups[setup+25u],descriptor=setups[setup+15u],wrap=setups[setup+7u]>>24u;
     uvec2 region=uvec2(setups[setup+18u],setups[setup+19u]);
     vec2 uv=fixed_uv/16.0;
     if((source&32u)!=0u) {
-        uvec2 bound=uvec2(setups[setup+42u],setups[setup+43u]);
+        uvec2 bound=uvec2(setups[setup+26u],setups[setup+27u]);
         uv=clamp(uv,vec2(bound&65535u)+0.5,vec2(bound>>16u)+0.5);
     }
     return SpriteAddress(source,ivec2(uvec2(1u)<<uvec2(descriptor&255u,descriptor>>8u)),
@@ -56,4 +56,4 @@ vec4 ct24_source(ivec4 rgba,uint mode) {
     if(mode==3u) return vec4(vec3(min((rgba.rgb*rgba.a)>>7,ivec3(255))),float(rgba.a))/255.0;
     return vec4(rgba)/255.0;
 }
-uint ct24_depth() { return min(setups[setup+48u],setups[setup+23u]); }
+uint ct24_depth() { return min(setups[setup+32u],setups[setup+23u]); }

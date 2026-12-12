@@ -78,7 +78,7 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     // values unless this output still owns the preceding exact plane.
     if (seed.exact && previous_suffix && !retain_exact) {
         if(patch.area())throw std::logic_error("A clipped prefix repair requires the same exact depth owner");
-        copy_seed_plane(encoder,seed.exact,scratch.integer,{output.layout().width,output.layout().height,1});
+        copy_seed_attachments(encoder,{output.layout().width,output.layout().height,1},{{{seed.exact,scratch.integer}}});
     }
     scratch.exact_float_view=seed.exact_float_view;
     scratch.z16_range=seed.z16_range;
@@ -101,24 +101,8 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     // existing exclusive output and raw replay scratch, never the sources.
     if (previous_suffix && retain_exact && !area.area()) return true;
     const auto known=*seed.known_depth;
-    auto exact=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    exact.view=scratch.integer;exact.loadOp=At1VkLoadOp_Clear;exact.storeOp=At1VkStoreOp_Store;
-    exact.clearValue.r=double(known.raw);
-    auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-    depth.view=output.views().depth;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
-    depth.depthClearValue=float(known.raw)/16777216.f;
-    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-    desc.colorAttachmentCount=scratch.integer ? 1 : 0;desc.colorAttachments=&exact;
-    if(known.float_known) desc.depthStencilAttachment=&depth;
-    if(!scratch.integer && !known.float_known)return true;
-    if(previous_suffix && retain_exact) {
-        desc.renderArea[0]=area.x;desc.renderArea[1]=area.y;
-        desc.renderArea[2]=area.w;desc.renderArea[3]=area.h;
-    }
-    const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
-    if(!pass) return false;
-    at1VkRenderPassEnd(pass);
-    return true;
+    return clear_depth_planes(encoder,scratch.integer,known.float_known ? output.depth() : nullptr,known.raw,
+                              previous_suffix && retain_exact ? area : scene_snapshot_batch::Rect{});
 }
 
 bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
@@ -184,13 +168,17 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     assert(!effect_actions || (execution && !source_raster));
     std::vector<EffectDrawSample> effect_draws;
     effect_draws.reserve(effect_actions);
-    std::vector<EffectUpload::Entry> pending_effects;
+    EffectUpload::Inputs pending_effects;
     pending_effects.reserve(effect_actions);
+    const auto same_material=[](const Draw &x,const Draw &y) {
+        return !y.self_source && x.destination==y.destination && x.texture==y.texture &&
+            x.source==y.source && x.material==y.material &&
+            !std::memcmp(x.run.scissor,y.run.scissor,sizeof x.run.scissor);
+    };
     const auto direct_neighbors=[&](std::size_t a,std::size_t b) {
         const auto &x=std::get<Draw>(actions[a]),&y=std::get<Draw>(actions[b]);
-        return a+1==b && !x.destination && !y.destination && !x.self_source && !y.self_source &&
-            !x.run.look.two_pass && x.run.look==y.run.look && x.texture==y.texture && x.source==y.source &&
-            x.material==y.material && !std::memcmp(x.run.scissor,y.run.scissor,sizeof x.run.scissor);
+        return a+1==b && !x.destination && !x.self_source && !x.run.look.two_pass &&
+            x.run.look==y.run.look && same_material(x,y);
     };
     const auto direct_gpu=[&](const Draw &draw) {
         const auto &look=draw.run.look;
@@ -355,6 +343,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if(!camera_buffer)throw std::runtime_error("Cannot upload oversized effect camera table");
         }
     }
+    std::vector<Box> sampled_storage;
+    std::span<const Box> sampled=geometry->bounds;
+    auto screen_writes=geometry->screen_writes;
     const auto previous_effects=effect_actions ? (effect_upload ? effect_upload : geometry->sampled_effects.lock()) : nullptr;
     auto selected_effects=pending_effects.empty() ? nullptr : std::make_shared<EffectUpload>();
     std::uint64_t effect_upload_bytes=0,effect_upload_pages=0,effect_reused_pages=0,effect_culled=0,effect_translated_shapes=0,effect_morphed_shapes=0,effect_perspective_shapes=0,effect_camera_shapes=0;
@@ -369,55 +360,64 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if(!line(pending_effects[first]))
             while(end<pending_effects.size() && end-first<EffectUpload::page_shapes &&
                   !line(pending_effects[end]) && layout(pending_effects[end])==mode)++end;
-        const bool morph_page=mode==2,perspective_page=mode==3,camera_page=mode==4;
+        const bool perspective_page=mode==3,camera_page=mode==4;
         const auto inputs=std::span(pending_effects).subspan(first,end-first);
         const auto page_index=selected_effects->pages.size();
-        std::shared_ptr<const EffectUpload::Page> page;
+        auto &page=selected_effects->pages.emplace_back(first,inputs.size());
+        bool reused=false;
         if(previous_effects && page_index<previous_effects->pages.size()) {
             const auto &prior=previous_effects->pages[page_index];
-            if(std::ranges::equal(prior->inputs,inputs,[](const auto &a,const auto &b) {
-                // Compact GPU parameters can move an unchanged key into the
-                // viewport. An empty page has no bytes for that consumer;
-                // a complete resident page remains usable while offscreen.
+            const auto previous=std::span(*previous_effects->inputs).subspan(prior.first,prior.count);
+            // Compact GPU parameters can move an unchanged key into the
+            // viewport. An empty page has no bytes for that consumer.
+            reused=std::ranges::equal(previous,inputs,[](const auto &a,const auto &b) {
                 return a.same_upload(b) && (a.vertices || !b.gpu_mode() || !b.bounds.area());
-            })) {
-                page=prior;
+            });
+            if(reused) {
+                page.buffer=prior.buffer;
                 ++effect_reused_pages;
+                for(std::size_t j=0;j<inputs.size();++j) {
+                    auto &input=inputs[j];
+                    const auto &stored=previous[j];
+                    input.first=stored.first;
+                    input.vertices=stored.vertices;
+                    input.field_triangle=stored.field_triangle;
+                    if(!input.gpu_mode())input.bounds=stored.bounds;
+                }
             }
         }
-        if(!page) {
-            auto compiled=std::make_shared<EffectUpload::Page>();
-            compiled->inputs.assign(inputs.begin(),inputs.end());
+        const auto upload=[&](const auto &vertices) {
+            if(vertices.empty())return;
+            const auto bytes=std::as_bytes(std::span(vertices));
+            page.buffer=upload_scene_range(device,bytes,At1VkBufferUsage_Vertex);
+            if(!page.buffer)throw std::runtime_error("Cannot upload sampled effect vertices");
+            effect_upload_bytes+=bytes.size_bytes();
+            ++effect_upload_pages;
+        };
+        if(!reused && mode>1) {
+            // Every specialized layout emits one triangle. Invisible camera
+            // keys retain their receipt without allocating unused vertices.
+            const auto triangles=[&](auto emit) {
+                using Triangle=decltype(emit(inputs.front()));
+                static_assert(sizeof(Triangle)==3*sizeof(typename Triangle::value_type));
+                std::vector<Triangle> vertices;
+                vertices.reserve(inputs.size());
+                for(auto &input:inputs) {
+                    if(camera_page && !input.bounds.area())continue;
+                    input.first=static_cast<unsigned>(vertices.size()*3);
+                    input.vertices=3;
+                    vertices.push_back(emit(input));
+                }
+                upload(vertices);
+            };
+            if(camera_page)triangles([](const auto &v){return v.source->camera_vertices(*v.camera,v.setup);});
+            else if(perspective_page)triangles([](const auto &v){return v.source->perspective_vertices(*v.morph,v.setup);});
+            else triangles([](const auto &v){return v.source->morph_vertices(*v.morph->segment,v.setup);});
+        } else if(!reused) {
             std::vector<Vtx> effect_vertices;
-            std::vector<EffectMorphVertex> morph_vertices;
-            std::vector<EffectPerspectiveVertex> perspective_vertices;
-            std::vector<EffectCameraVertex> camera_vertices;
-            if(camera_page)camera_vertices.reserve(inputs.size()*3);
-            else if(perspective_page)perspective_vertices.reserve(inputs.size()*3);
-            else if(morph_page)morph_vertices.reserve(inputs.size()*3);
-            else effect_vertices.reserve(inputs.size()*6);
-            for(auto &input:compiled->inputs) {
+            effect_vertices.reserve(inputs.size()*6);
+            for(auto &input:inputs) {
                 const auto &effect=*input.source;
-                const auto append=[&](auto &page_vertices,const auto &vertices) {
-                    input.first=static_cast<unsigned>(page_vertices.size());
-                    input.vertices=vertices.size();
-                    page_vertices.insert(page_vertices.end(),vertices.begin(),vertices.end());
-                };
-                if(camera_page) {
-                    // An invisible key still owns a receipt. Re-entry requires
-                    // a complete page before the first raster consumer.
-                    if(input.bounds.area())
-                        append(camera_vertices,effect.camera_vertices(*input.camera,input.setup));
-                    continue;
-                }
-                if(perspective_page) {
-                    append(perspective_vertices,effect.perspective_vertices(*input.morph,input.setup));
-                    continue;
-                }
-                if(morph_page) {
-                    append(morph_vertices,effect.morph_vertices(*input.morph->segment,input.setup));
-                    continue;
-                }
                 input.first=static_cast<unsigned>(effect_vertices.size());
                 if(input.endpoint || input.translation) {
                     effect_vertices.insert(effect_vertices.end(),effect.authored_vertices.begin(),effect.authored_vertices.end());
@@ -437,27 +437,15 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                     input.vertices=0;
                 }
             }
-            const auto bytes=camera_page ? std::as_bytes(std::span(camera_vertices)) :
-                perspective_page ? std::as_bytes(std::span(perspective_vertices)) :
-                morph_page ? std::as_bytes(std::span(morph_vertices)) : std::as_bytes(std::span(effect_vertices));
-            if(!bytes.empty()) {
-                compiled->buffer=upload_scene_range(device,bytes,At1VkBufferUsage_Vertex);
-                if(!compiled->buffer)throw std::runtime_error("Cannot upload sampled effect vertices");
-                effect_upload_bytes+=bytes.size_bytes();
-                ++effect_upload_pages;
-            }
-            page=std::move(compiled);
+            upload(effect_vertices);
         }
-        // The upload page can be reused at another output shift. Its byte
-        // ranges are immutable; the actual current sample and bounds belong
-        // to the current pending entry, not to that older page's receipt.
-        for(std::size_t j=0;j<page->inputs.size();++j) {
-            const auto &stored=page->inputs[j];
-            auto &input=pending_effects[first+j];
-            input.first=stored.first;input.vertices=stored.vertices;
-            if(!input.gpu_mode())input.bounds=stored.bounds;
-            input.field_triangle=stored.field_triangle;
-            auto &changed=effect_draws.emplace_back(std::get<Draw>(actions[input.action]).run,page->buffer.get(),
+        for(const auto &input:inputs) {
+            if(input.bounds.area())screen_writes=scene_snapshot_batch::unite(screen_writes,input.bounds);
+            if(input.bounds!=geometry->bounds[input.raster]) {
+                if(sampled_storage.empty())sampled_storage=geometry->bounds;
+                sampled_storage[input.raster]=input.bounds;
+            }
+            auto &changed=effect_draws.emplace_back(std::get<Draw>(actions[input.action]).run,page.buffer.get(),
                 input.parameter());
             changed.run.look.translated_effect=bool(input.translation);
             changed.run.look.morphed_effect=input.gpu_mode()==2;
@@ -474,15 +462,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             changed.run.counts.clear(); // Every sampled effect has a fixed shape stride.
             effect_culled+=!input.vertices;
         }
-        selected_effects->pages.push_back(std::move(page));
         first=end;
     }
-    // A changed page gets its own allocation. Shared pages are immutable
-    // and may be referenced by an earlier submission or another scene.
-    if(selected_effects) {
-        effect_upload=selected_effects;
-        geometry->sampled_effects=selected_effects;
-    }
+    if(!sampled_storage.empty())sampled=sampled_storage;
     if(stats) {
         stats->effect_upload_pages+=effect_upload_pages;
         stats->effect_reused_pages+=effect_reused_pages;
@@ -494,24 +476,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         stats->effect_camera_shapes+=effect_camera_shapes;
         stats->effect_camera_groups+=effect_camera_groups;
         stats->effect_camera_bytes+=camera_projectors.size()*sizeof(EffectCameraUniform);
-    }
-    // The publication keeps conservative scissors, but one output knows the
-    // actual raster footprint. Every copy, depth dependency and background
-    // repair must use this same selected footprint, not an earlier endpoint.
-    std::vector<Box> sampled_storage;
-    std::span<const Box> sampled=geometry->bounds;
-    auto screen_writes=geometry->screen_writes;
-    if(selected_effects) {
-        for(const auto &input:pending_effects) {
-            if(sampled[input.raster]==input.bounds)continue;
-            if(sampled_storage.empty())sampled_storage=geometry->bounds;
-            sampled_storage[input.raster]=input.bounds;
-        }
-        if(!sampled_storage.empty()) {
-            sampled=sampled_storage;
-            screen_writes={};
-            for(const auto box:sampled)if(box.area())screen_writes=scene_snapshot_batch::unite(screen_writes,box);
-        }
     }
     if (!physical && !applied && !seed && !clear[0] && !clear[1] && !clear[2] &&
         geometry->bounded_writers && geometry->canvas_actions.empty() && world_actions<=64 &&
@@ -628,7 +592,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // We proved the selected single triangle above. Reapply the
             // exact material-family proof to this draw, including FB_ONLY.
             if(!draw.destination || draw.self_source || draw.source || draw.material ||
-               ((words[0]&2u) && !draw.texture) || words[41] || words[51] || words[6]!=PSMZ16S ||
+               ((words[0]&2u) && !draw.texture) || words[raster_word::source_flags] || words[raster_word::attachment] || words[6]!=PSMZ16S ||
                !internal::field_capture_material(draw.run.look,words.data()))continue;
             if(admission.empty())admission=geometry->field_admission;
             admission[input.raster]=1;
@@ -638,7 +602,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             sampled_fields=local::plan_held_fields(actions,sampled,admission,false,true,
                 geometry->field_prefix ? geometry->field_prefix : std::numeric_limits<std::size_t>::max());
     }
-    if(paint)paint->effects=std::move(pending_effects);
+    if(selected_effects) {
+        selected_effects->inputs=std::make_shared<const EffectUpload::Inputs>(std::move(pending_effects));
+        effect_upload=selected_effects;
+        geometry->sampled_effects=selected_effects;
+    }
+    if(paint)paint->effects=selected_effects ? selected_effects->inputs : nullptr;
     const auto &waves=use_sampled_fields ? sampled_fields : geometry->fields;
     const Seed *initial=seed.get();
     // Both physical and display outputs own their exact-depth history.
@@ -777,14 +746,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (rp) { at1VkRenderPassEnd(rp); rp=nullptr; }
     };
 
-    const auto copy_box=[&](At1VkTexture src,At1VkTexture dst,Box box,At1VkTextureAspect aspect) {
-        auto a=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,b=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-        a.texture=src;b.texture=dst;
-        a.aspect=b.aspect=aspect;
-        a.origin=b.origin={box.x,box.y,0};
-        const At1VkExtent3D extent{box.w,box.h,1};
-        at1VkEncoderCopyTextureToTexture(encoder,&a,&b,&extent);
-    };
     RecordingBindings transient;
     auto &bindings=source_paint ? source_paint->bindings : paint ? paint->bindings : transient;
     if (!source_raster) bindings.use(geometry);
@@ -963,7 +924,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // This continuation starts with captured color. Its Screen and
             // Canvas suffix has no Z consumers. Keep the current shared Z,
             // which can already belong to a newer bank.
-            copy_seed_plane(encoder,initial->color,output.color(),{width,height,1});
+            copy_seed_attachments(encoder,{width,height,1},{{{initial->color,output.color()}}});
         } else if (initial) {
             if (!record_motion_seed(encoder,*initial,output,replay_depth,patch,previous_suffix,retained_depth)) throw std::runtime_error("Cannot restore retained motion seed");
         }
@@ -982,7 +943,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const bool complete=complete_depth_write(draw,run,bounds);
             // Z32 uses the raw/sloped program even for a flat rectangle.
             // This complete-rectangle proof also owns its constant origin.
-            const auto upper_bound=complete ? std::min(setup[48],setup[23]) : screen_depth_upper_bound(setup);
+            const auto upper_bound=complete ? std::min(setup[raster_word::depth],setup[23]) : screen_depth_upper_bound(setup);
             replay_depth.native_write(look.sloped_depth || screen_writes_zero_depth(run,setup),
                 upper_bound,complete);
         }
@@ -1096,37 +1057,32 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 scene_copy_exact_depth(draw.run.look) && !(planes[slot]&snapshot::depth) ? 1u : 0u;
             stats->snapshot(i+slot,planes[slot],compare);
         }
-        if (count==1 && planes[0]==(snapshot::color|snapshot::depth)) {
-            feedback_planes(true,true);
+        // Preserve the single transfer boundary for a paired read. Multiple
+        // readers can merge regions independently for color and depth.
+        const auto snapshot_regions=[&](std::span<Box> regions,bool color,bool depth) {
+            feedback_planes(color,depth);
             finish_pass();
-            for_replay(boxes[0],[&](Box region) {
-                replay_depth.ensure_integer(encoder,width,height,actual.depth,region);
-                copy_snapshot_box(encoder,region,output.color(),color_snapshot,
-                                  target.depth_owner->integer,depth_snapshot);
-                if (stats) for (unsigned plane=1;plane<=2;++plane) {
-                    ++stats->copies[plane];stats->copy_bytes[plane]+=region.area()*4;
-                }
-                cached_depth[next_depth++ % cached_depth.size()]=region;
+            snapshot::emit_copy_regions(regions,[&](Box bounds) {
+                for_replay(bounds,[&](Box region) {
+                    if (depth) replay_depth.ensure_integer(encoder,width,height,actual.depth,region);
+                    copy_snapshot_box(encoder,region,color ? output.color() : replay_depth.integer,
+                        color ? color_snapshot : depth_snapshot,color && depth ? replay_depth.integer : nullptr,
+                        color && depth ? depth_snapshot : nullptr);
+                    if (stats) for (unsigned plane=color ? 1 : 2;plane<=(depth ? 2 : 1);++plane) {
+                        ++stats->copies[plane];stats->copy_bytes[plane]+=region.area()*4;
+                    }
+                    if (depth) cached_depth[next_depth++ % cached_depth.size()]=region;
+                });
             });
-            return true;
-        }
-        std::array<Box,128> regions;
-        for (unsigned plane=0;plane<2;++plane) {
+        };
+        if (count==1 && planes[0]==(snapshot::color|snapshot::depth))
+            snapshot_regions(std::span(boxes).first(1),true,true);
+        else for (unsigned plane=0;plane<2;++plane) {
+            std::array<Box,128> regions;
             unsigned used=0;
             for (unsigned slot=0;slot<count;++slot)
                 if (planes[slot]&(1u<<plane)) regions[used++]=boxes[slot];
-            if (!used) continue;
-            feedback_planes(!plane,plane);
-            finish_pass();
-            scene_snapshot_batch::emit_copy_regions(std::span(regions).first(used),[&](Box bounds) {
-                for_replay(bounds,[&](Box region) {
-                    if (plane) replay_depth.ensure_integer(encoder,width,height,actual.depth,region);
-                    copy_box(plane ? target.depth_owner->integer : output.color(),
-                             plane ? depth_snapshot : color_snapshot,region,At1VkTextureAspect_All);
-                    if (stats) {++stats->copies[plane+1];stats->copy_bytes[plane+1]+=region.area()*4;}
-                    if (plane) cached_depth[next_depth++ % cached_depth.size()]=region;
-                });
-            });
+            if (used) snapshot_regions(std::span(regions).first(used),!plane,plane);
         }
         snapshot_groups+=count>1;
         if (stats && count>1) stats->snapshot_shapes+=count;
@@ -1178,7 +1134,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 if(planes.prepare(device,extent,{{},derive})) {
                     if(!derive && !replay_depth.integer)
                         replay_depth.ensure_integer(encoder,width,height,actual.depth);
-                    if (!replay_depth.independent_writes.empty())
+                    if (replay_depth.has_independent_writes())
                         replay_depth.ensure_integer(encoder,width,height,actual.depth);
                     capture->description=geometry->describe_prefix();
                     capture->speculative=!cached_prefix;
@@ -1222,7 +1178,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             source_copies=source_copies.subspan(1);
             auto &pool=replay_feedback(physical!=nullptr,width,height);
             frozen_source=pool.image(encoder,pool.frozen,At1VkTextureFormat_RGBA8Unorm,false);
-            copy_box(output.color(),frozen_source,c->source,At1VkTextureAspect_All);
+            copy_snapshot_box(encoder,c->source,output.color(),frozen_source);
             continue;
         }
         if (const auto a=std::get_if<Authored>(&action)) {
@@ -1326,7 +1282,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         }
         const bool exact_depth=scene_copy_exact_depth(look) && !look.hardware_z && !look.live_exact_depth;
         const bool local=!under && ((color_readable && sprites) || local_screen(draw,run,look) || (color_readable && draw.destination && !draw.self_source && run.vertices==6 &&
-            (look.ct24_sprite || look.ct24_depth_sprite) && !exact_depth && !setup_for(draw)[51]));
+            (look.ct24_sprite || look.ct24_depth_sprite) && !exact_depth && !setup_for(draw)[raster_word::attachment]));
         const bool snapshots=(draw.destination && !local && !ordered && !under) || exact_depth;
         const auto draw_bounds=sampled[n];
         if (!draw_bounds.area()) {
@@ -1361,8 +1317,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto &wave=waves[wave_index];
             scene_snapshot_batch::DisjointRects publication;
             if(g_gpu.field_ordered) {
-                for(const auto &shape:std::span(wave.shapes).subspan(batch->first,batch->count))
-                    publication.include({shape[0],shape[1],shape[2],shape[3]});
+                for(const auto box:sampled.subspan(batch->raster,batch->count)) publication.include(box);
                 // The live R32 input needs only the cells the ordered pass can
                 // read. Preserve pending D32 authority in the untouched gaps.
                 for(const auto region:publication.parts())
@@ -1406,7 +1361,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                     if (!bind_field(wave.binding))throw std::runtime_error("Cannot bind Field gather metadata");
                     at1VkEncoderClearBuffer(encoder,g_gpu.field_samples,0,wave.pixels*sizeof(std::uint32_t));
                     std::size_t next_batch=0;
-                    record_field_gather(encoder,width,height,field_binding,field_offset,inputs.get(),raster_depth,vb,wave.shapes.size(),
+                    record_field_gather(encoder,width,height,field_binding,field_offset,inputs.get(),raster_depth,vb,wave.size(),
                         [&](unsigned index) {
                             while(index>=wave.batches[next_batch].first+wave.batches[next_batch].count)++next_batch;
                             const auto &b=wave.batches[next_batch];
@@ -1422,10 +1377,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             ++field_groups;field_members+=batch->count;
             if (stats) {
                 stats->passes+=1+unsigned(g_gpu.field_ordered || !batch_index);
-                stats->draws+=g_gpu.field_ordered ? batch->count+publication.parts().size() : 1+(!batch_index ? wave.shapes.size() : 0);
+                stats->draws+=g_gpu.field_ordered ? batch->count+publication.parts().size() : 1+(!batch_index ? wave.size() : 0);
                 if(!g_gpu.field_ordered)
-                    for (const auto &shape:std::span(wave.shapes).subspan(batch->first,batch->count))
-                        stats->field_bytes+=std::uint64_t(shape[2])*shape[3]*8;
+                    for (const auto box:sampled.subspan(batch->raster,batch->count))
+                        stats->field_bytes+=box.area()*8;
                 if (stats->snapshot) for (unsigned slot=0;slot<batch->count;++slot)
                     stats->snapshot(i+slot,0,0);
             }
@@ -1473,47 +1428,35 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         auto count=run.vertices;
         Look shader=look;
         if (!look.two_pass) {
-            if (!run.effect && !under && !damage.area() && !snapshots && !draw.self_source && !look.hardware_z && (!local || look.ct24_sprite)) for (;i+1<actions.size();++i,++n,++joined) {
-                const auto *next=std::get_if<Draw>(&actions[i+1]);
-                if (!next || next->run.effect || (omit_depth && i+1>=zero_sprite_end) || !sampled[n].area() || next->destination!=draw.destination ||
-                    (sprites ? i+1>=sprites->end : local && (next->run.vertices!=6 || setup_for(*next)[51])) || next->self_source || next->texture!=draw.texture || next->source!=draw.source || next->material!=draw.material ||
-                    !(next->run.look==(omit_depth ? run.look : look)) || next->run.first_vertex!=at+count ||
-                    next->run.look.live_exact_depth!=look.live_exact_depth ||
-                    std::memcmp(run.scissor,next->run.scissor,sizeof run.scissor)) break;
-                if (stats && stats->snapshot) stats->snapshot(i+1,0,look.live_exact_depth ? 3u : 0u);
-                after_draw_depth(look,*next,next->run,sampled[n]);
-                raw_depth_write(next->run,sampled[n]);
-                count+=next->run.vertices;
-            }
-            // A native effect page contains an ordinary triangle list, not
-            // an independent render pass per source effect. Extend a direct
-            // draw across adjacent compatible ranges of that very same page.
-            // Retain every destination-read, pass, depth and material
-            // boundary; no snapshot or input attachment is moved.
-            if(selected && !source_raster && !under && !damage.area() && !snapshots &&
-               !local && !ordered && !draw.destination && !draw.self_source &&
-               !look.hardware_z && !look.live_exact_depth && !look.reads_fork_alpha &&
-               !look.fused_afail && !omit_depth) {
-                while(i+1<actions.size() && (!bounded_pass_end || i+1<bounded_pass_end)) {
+            // Both static Screen geometry and sampled effects join only
+            // consecutive ranges of the same buffer, pass and material.
+            const bool joinable=selected ?
+                !local && !ordered && !draw.destination && !look.live_exact_depth &&
+                !look.reads_fork_alpha && !look.fused_afail && !omit_depth :
+                !run.effect && (!local || look.ct24_sprite);
+            if(joinable && !under && !damage.area() && !snapshots && !draw.self_source && !look.hardware_z) {
+                for(;i+1<actions.size();++i,++n,++joined) {
+                    if(selected && bounded_pass_end && i+1>=bounded_pass_end)break;
                     const auto *next=std::get_if<Draw>(&actions[i+1]);
-                    if(!next || !next->run.effect || !sampled[n].area())break;
-                    const auto &next_sample=*effect_at(*next);
-                    const auto &next_run=next_sample.run;
-                    if(next_sample.buffer!=selected->buffer || next_sample.first_instance!=selected->first_instance ||
-                       next->destination || next->self_source || next->texture!=draw.texture ||
-                       next->source!=draw.source || next->material!=draw.material ||
-                       !(next_run.look==look) || next_run.look.fused_afail || next_run.look.live_exact_depth ||
-                       next_run.look.reads_fork_alpha || next_run.look.hardware_z ||
-                       !next_run.vertices || next_run.first_vertex!=at+count ||
-                       flat_attachment_compare(next_run,replay_depth.exact_float_view,replay_depth.raw_upper_bound()) ||
-                       std::memcmp(run.scissor,next_run.scissor,sizeof run.scissor) ||
-                       (replay_depth.integer_pending() && next_run.look.zwrite) ||
-                       bind_for(*next,false,false,nullptr,projectors)!=bind)break;
-                    if(stats && stats->snapshot)stats->snapshot(i+1,0,0);
-                    after_draw_depth(look,*next,next_run,sampled[n]);
-                    raw_depth_write(next_run,sampled[n]);
-                    count+=next_run.vertices;
-                    ++i;++n;++joined;
+                    if(!next || bool(next->run.effect)!=bool(selected) || !sampled[n].area() ||
+                       !same_material(draw,*next))break;
+                    const auto *sample=effect_at(*next);
+                    const auto &range=sample ? sample->run : next->run;
+                    if(range.first_vertex!=at+count || !(range.look==(omit_depth ? run.look : look)) ||
+                       range.look.live_exact_depth!=look.live_exact_depth)break;
+                    if(selected) {
+                        if(sample->buffer!=selected->buffer ||
+                           sample->first_instance!=selected->first_instance || !range.vertices || range.look.fused_afail ||
+                           range.look.reads_fork_alpha || range.look.hardware_z ||
+                           flat_attachment_compare(range,replay_depth.exact_float_view,replay_depth.raw_upper_bound()) ||
+                           (replay_depth.integer_pending() && range.look.zwrite) ||
+                           bind_for(*next,false,false,nullptr,projectors)!=bind)break;
+                    } else if((omit_depth && i+1>=zero_sprite_end) ||
+                              (sprites ? i+1>=sprites->end : local && (range.vertices!=6 || setup_for(*next)[raster_word::attachment])))break;
+                    if(stats && stats->snapshot)stats->snapshot(i+1,0,look.live_exact_depth ? 3u : 0u);
+                    after_draw_depth(look,*next,range,sampled[n]);
+                    raw_depth_write(range,sampled[n]);
+                    count+=range.vertices;
                 }
             }
             // Screen vertices already carry the interpolated source color. An
@@ -1527,7 +1470,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 // IIP chooses vertex colors upstream. FST, TEX1 filtering and
                 // TEXA have no effect with the texture unit disabled.
                 constexpr unsigned irrelevant=1u|16u|32u|8192u|16384u|32768u;
-                shader.ct24_sprite=w[3]==PSMCT24 && !w[4] && !w[40] && !w[51] &&
+                shader.ct24_sprite=w[3]==PSMCT24 && !w[4] && !w[raster_word::attachment] &&
                     (w[0]&~irrelevant)==(8u|512u|2048u) && (w[7]&0xf0ffffffu)==0x44100u;
             }
         }
@@ -1592,7 +1535,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         // FIFO paints enter queue order before their sealed color can be published.
         paint->submitted=physical!=nullptr;
         if (can_reuse) paint->seed=seed;
-        else { paint->canvases.clear();paint->worlds.clear();paint->effects.clear(); }
+        else { paint->canvases.clear();paint->worlds.clear();paint->effects.reset(); }
         if (!paint_owner.lifetime)paint_owner.lifetime=std::make_shared<const unsigned char>(0);
         paint->lifetime=paint_owner.lifetime;
     }
@@ -1677,14 +1620,8 @@ static void copy_recorded_source_depth(At1VkEncoder encoder,const OwnedScene::Ta
         // This scalar is independent of fractional D32. Initialize the
         // destination directly; the submitted source remains virtual and
         // reusable even if this reader's command buffer is abandoned.
-        auto raw=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        raw.view=target.integer;raw.loadOp=At1VkLoadOp_Clear;raw.storeOp=At1VkStoreOp_Store;
-        raw.clearValue.r=double(*uniform);
-        auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-        desc.colorAttachmentCount=1;desc.colorAttachments=&raw;
-        const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
-        if(!pass)throw std::runtime_error("Cannot import independent uniform depth");
-        at1VkRenderPassEnd(pass);
+        if (!clear_depth_planes(encoder,target.integer,nullptr,*uniform))
+            throw std::runtime_error("Cannot import independent uniform depth");
     }
     target.adopt_copied_depth(depth);
     if(derive) {
@@ -1693,7 +1630,11 @@ static void copy_recorded_source_depth(At1VkEncoder encoder,const OwnedScene::Ta
     }
 }
 
-static bool restore_recorded_source_depth(At1VkEncoder encoder,const OwnedScene &scene,SceneDepth &depth,
+// A still-pending color and shared Z may be read together or separately.
+// Probe one submitted paint for precisely the attachments requested. A miss
+// leaves its numerical observation available to the actual recorder.
+static bool restore_source(At1VkEncoder encoder,const OwnedScene &scene,SceneDepth *depth,
+        const ::at1::vulkan_scene::VisualTarget *output,OwnedScene::SourcePaint *color,
         const OwnedScene::Execution *execution) {
     const auto *previous=&scene;
     auto submitted=scene.paint_owner.submitted_output.lock();
@@ -1701,64 +1642,52 @@ static bool restore_recorded_source_depth(At1VkEncoder encoder,const OwnedScene 
         previous=scene.fixed_publication.get();
         submitted=previous->paint_owner.submitted_output.lock();
     }
-    if (!submitted || tail_trace::includes(scene.picture) ||
-        submitted->layout()!=::at1::vulkan_scene::VisualLayout{scene.layout_generation,scene.width,scene.height} ||
-        submitted->views().x_scale!=scene.projection || !depth.texture || submitted->depth()==depth.texture ||
-        !(at1VkTextureGetUsage(submitted->depth())&At1VkTextureUsage_CopySrc))return false;
+    const auto layout=output ? output->layout() :
+        ::at1::vulkan_scene::VisualLayout{scene.layout_generation,scene.width,scene.height};
+    const auto projection=output ? output->views().x_scale : scene.projection;
+    const auto transferable=[](At1VkTexture from,At1VkTexture to) {
+        return to && from!=to && (at1VkTextureGetUsage(from)&At1VkTextureUsage_CopySrc);
+    };
+    const auto floating=output ? output->depth() : depth->texture;
+    if (!submitted || tail_trace::includes(scene.picture) || layout!=submitted->layout() ||
+        projection!=submitted->views().x_scale ||
+        (output && !transferable(submitted->color(),output->color())) ||
+        (depth && !transferable(submitted->depth(),floating)))return false;
     const auto *paint=previous->paint_for(*submitted);
-    if (!paint || !paint->planes || !scene.match_paint(*previous,*submitted,scene.source_time_ns,true,execution))
-        return false;
-    copy_recorded_source_depth(encoder,*paint,*submitted,depth,depth.texture);
-    return true;
-}
-
-bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
-        const ::at1::vulkan_scene::VisualTarget &output,bool publish_depth,const Execution *execution) const {
-    const auto *previous=this;
-    auto submitted=paint_owner.submitted_output.lock();
-    if (!submitted && fixed_publication) {
-        previous=fixed_publication.get();
-        submitted=previous->paint_owner.submitted_output.lock();
-    }
-    const bool uses_depth=publish_depth && uses_shared_source_depth();
-    if (!submitted || tail_trace::includes(picture) ||
-        output.layout()!=submitted->layout() || output.views().x_scale!=submitted->views().x_scale ||
-        submitted->color()==output.color() ||
-        !(at1VkTextureGetUsage(submitted->color())&At1VkTextureUsage_CopySrc) ||
-        (uses_depth && (submitted->depth()==output.depth() ||
-            !(at1VkTextureGetUsage(submitted->depth())&At1VkTextureUsage_CopySrc)))) return false;
-    const auto *paint=previous->paint_for(*submitted);
-    if (!paint || (uses_depth && !paint->planes)) return false;
-    const auto sample=match_paint(*previous,*submitted,source_time_ns,true,execution);
-    if (!sample) return false;
-
-    if (uses_depth) {
-        copy_recorded_source_depth(encoder,*paint,*submitted,*surface.depth_owner,output.depth(),
-            submitted->color(),output.color());
-    } else copy_seed_plane(encoder,submitted->color(),output.color(),{width,height,1});
+    if (!paint || (depth && !paint->planes))return false;
+    const auto sample=scene.match_paint(*previous,*submitted,scene.source_time_ns,true,execution);
+    if (!sample)return false;
+    if (depth) {
+        copy_recorded_source_depth(encoder,*paint,*submitted,*depth,floating,
+            output ? submitted->color() : nullptr,output ? output->color() : nullptr);
+        if (!output)return true;
+    } else copy_seed_attachments(encoder,{scene.width,scene.height,1},{{{submitted->color(),output->color()}}});
     // The slot can now be overwritten. Keep just the evidence that describes
     // the copied pixels, independent of its bindings and damage history.
-    auto copy=std::make_unique<TargetPaint>();
+    auto copy=std::make_unique<OwnedScene::TargetPaint>();
     copy->sample=*sample;copy->time=paint->time;copy->seed=paint->seed;
     copy->canvases=paint->canvases;copy->worlds=paint->worlds;copy->effects=paint->effects;
-    if (!paint_owner.lifetime) paint_owner.lifetime=std::make_shared<const unsigned char>(0);
-    copy->lifetime=paint_owner.lifetime;copy->submitted=copy->reusable=true;
-    output.recording=std::move(copy);
-    surface.source_paint.content=sample->content;
-    surface.source_paint.raster_current=geometry->raster_only;
+    if (!scene.paint_owner.lifetime) scene.paint_owner.lifetime=std::make_shared<const unsigned char>(0);
+    copy->lifetime=scene.paint_owner.lifetime;copy->submitted=copy->reusable=true;
+    output->recording=std::move(copy);
+    color->content=sample->content;
+    color->raster_current=scene.geometry->raster_only;
     return true;
 }
 
-void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed,bool depth_requested,
-        const OwnedScene::Execution *prepared,bool allow_restore) {
+static auto source_output(const OwnedScene &scene,const Gen &surface) {
+    return ::at1::vulkan_scene::VisualTarget::retain(
+        {scene.layout_generation,std::uint32_t(surface.w),std::uint32_t(surface.h)},
+        surface.id,surface.color,surface.depth,0xffffffu,surface.x_scale);
+}
+
+static void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed,bool depth_requested) {
     const auto scene=surface.pending_visual;
     if (!scene)throw std::runtime_error("Missing visual surface owner");
     surface.checkpoint_color={};
     LV.encoded_work=true;
     scene->prepare_source();
-    auto output=::at1::vulkan_scene::VisualTarget::retain(
-        {scene->layout_generation,std::uint32_t(surface.w),std::uint32_t(surface.h)},
-        surface.id,surface.color,surface.depth,0xffffffu,surface.x_scale);
+    auto output=source_output(*scene,surface);
     // A stream consisting entirely of static Screen draws has one bounds
     // entry per action. A World, source snapshot or timed event must replay
     // from its authored seed, as must a gather wave spanning the boundary.
@@ -1775,16 +1704,15 @@ void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed,bool dept
     // Restore and replay are alternatives for the same source demand.
     // Keep every numerical operand already inspected by a failed probe.
     std::optional<OwnedScene::Execution> observation;
-    if(!prepared && !scene->geometry->raster_only)observation.emplace(*scene,scene->source_time_ns,true);
-    const auto *execution=prepared ? prepared : observation ? &*observation : nullptr;
+    if(!scene->geometry->raster_only)observation.emplace(*scene,scene->source_time_ns,true);
+    const auto *execution=observation ? &*observation : nullptr;
     bool published_depth=depth_requested && owns_depth;
-    if (!allow_restore || !scene->restore_source(encoder,surface,*output,published_depth,execution)) {
+    if (!restore_source(encoder,*scene,published_depth ? surface.depth_owner.get() : nullptr,
+                        output.get(),&surface.source_paint,execution)) {
         // The superseded color owns a complete clear/seed. Its original Z is
         // an intermediate for that color, not the current shared depth value.
         auto &target=owns_tuple ? surface : private_source_planes(encoder,surface);
-        if (!owns_tuple)output=::at1::vulkan_scene::VisualTarget::retain(
-            {scene->layout_generation,std::uint32_t(surface.w),std::uint32_t(surface.h)},
-            surface.id,surface.color,target.depth,0xffffffu,surface.x_scale);
+        if (!owns_tuple)output=source_output(*scene,target);
         if (!scene->record(scene->source_time_ns,encoder,*output,&target,applied,nullptr,
                 &surface.source_paint,nullptr,seed_current,execution))
             throw std::runtime_error("Native visual surface materialization failed");
@@ -1813,9 +1741,7 @@ void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed,bool dept
 }
 
 void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed) {
-    if (!surface.visual_dirty) return;
-    if (!surface.pending_visual) throw std::runtime_error("Missing visual surface owner");
-    paint_source_bank(encoder,surface,observed,false);
+    if (surface.visual_dirty)paint_source_bank(encoder,surface,observed,false);
 }
 
 void materialize_shared_depth(At1VkEncoder encoder,SceneDepth &depth) {
@@ -1824,20 +1750,8 @@ void materialize_shared_depth(At1VkEncoder encoder,SceneDepth &depth) {
     if (!scene->seed && scene->actions.empty()) {
         // An empty recipe defines Z=0 without inspecting any color lane.
         // Keep its color lazy and avoid a private RGBA allocation after RGB24.
-        auto raw=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        raw.view=depth.integer;raw.loadOp=At1VkLoadOp_Clear;raw.storeOp=At1VkStoreOp_Store;
-        auto floating=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        floating.view=depth.texture;
-        floating.depthLoadOp=At1VkLoadOp_Clear;floating.depthStoreOp=At1VkStoreOp_Store;
-        floating.depthClearValue=0;
-        auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-        desc.label=sv("pending source depth clear");
-        desc.colorAttachmentCount=depth.integer ? 1 : 0;
-        desc.colorAttachments=depth.integer ? &raw : nullptr;
-        desc.depthStencilAttachment=&floating;
-        const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
-        if (!pass)throw std::runtime_error("Cannot clear pending source depth");
-        at1VkRenderPassEnd(pass);
+        if (!clear_depth_planes(encoder,depth.integer,depth.texture,0,{},sv("pending source depth clear")))
+            throw std::runtime_error("Cannot clear pending source depth");
         LV.encoded_work=true;LV.applied_raster={};
         depth.native_clear();depth.backdrop_depth_clear=true;depth.clear_pending();
         return;
@@ -1854,7 +1768,7 @@ void materialize_shared_depth(At1VkEncoder encoder,SceneDepth &depth) {
     if(!scene->geometry->raster_only)observation.emplace(*scene,scene->source_time_ns,true);
     const auto *execution=observation ? &*observation : nullptr;
     LV.applied_raster={};
-    if (restore_recorded_source_depth(encoder,*scene,depth,execution)) {
+    if (restore_source(encoder,*scene,&depth,nullptr,nullptr,execution)) {
         depth.clear_pending();
         return;
     }
@@ -1867,9 +1781,15 @@ void materialize_shared_depth(At1VkEncoder encoder,SceneDepth &depth) {
     target.id=storage.id;target.color=storage.color;target.depth=depth.texture;
     // The caller owns depth throughout this synchronous recording. Neither
     // the temporary Gen nor a recorded image lease retains this alias.
-    target.depth_owner=std::shared_ptr<SceneDepth>(&depth,[](SceneDepth *){});
-    target.pending_visual=scene;target.visual_dirty=true;
-    paint_source_bank(encoder,target,false,true,execution,false);
+    target.depth_owner=std::shared_ptr<SceneDepth>(std::shared_ptr<SceneDepth>{},&depth);
+    const auto output=source_output(*scene,target);
+    LV.encoded_work=true;
+    // The transient color has no reader or publication. Record directly
+    // without building paint receipts for the discarded RGBA attachment.
+    if (!scene->record(scene->source_time_ns,encoder,*output,&target,{},nullptr,nullptr,nullptr,false,execution))
+        throw std::runtime_error("Native depth materialization failed");
+    depth.backdrop_depth_clear=false;
+    depth.clear_pending();
 }
 } // namespace live
 } // namespace ps2::renderer::gpu::hw

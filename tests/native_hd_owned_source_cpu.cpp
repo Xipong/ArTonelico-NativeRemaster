@@ -70,7 +70,7 @@ void fixture(const std::filesystem::path &root,unsigned format,unsigned tw,unsig
     owned::Registry registry;
     auto changed=value.bytes;for (auto &byte:changed) byte^=0x5b;
     auto next=image(registry,value.request,changed,serial);
-    next.palette=texture.palette;next.palette_format=texture.palette_format;next.palette_first=texture.palette_first;
+    next.palette=texture.palette;next.palette_format=texture.palette_format;
     std::string next_key;consumer.lookup_native(value.request,next,&next_key);
     check(!next_key.empty() && next_key!=first && consumer.lookup_native(value.request,texture)==selected,
           "new revision replaced a retained source material");
@@ -78,7 +78,7 @@ void fixture(const std::filesystem::path &root,unsigned format,unsigned tw,unsig
     check(consumer.lookup_native(value.request,texture)==selected && original->pixels.size()>0,
           "source retirement damaged an immutable image or snapshot");
     if (texture.palette) {
-        auto incomplete=texture;auto valid=texture.palette->valid;valid.reset(texture.palette_first);
+        auto incomplete=texture;auto valid=texture.palette->valid;valid.reset(0);
         incomplete.palette=registry.intern_palette(texture.palette->entries,valid);
         check(!consumer.lookup_native(value.request,incomplete,&next_key) && next_key.empty(),
               "incomplete palette borrowed missing values from another owner");

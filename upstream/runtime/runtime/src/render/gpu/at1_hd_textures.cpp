@@ -780,7 +780,7 @@ std::uint64_t native_texa(const owned_image::Texture &texture) {
 bool native_shape(const Request &r,const owned_image::Texture &texture) {
     const auto tw=std::uint32_t((r.tex0>>26)&15),th=std::uint32_t((r.tex0>>30)&15);
     const auto &image=texture.images[0];
-    return texture.levels==1 && image && image->id && image->revision &&
+    return texture.levels==1 && image && image->revision &&
         image->format==((r.tex0>>20)&63u) && tw<=10 && th<=10 &&
         texture.width>=(1u<<tw) && texture.height>=(1u<<th) &&
         image->width>=texture.width && image->height>=texture.height &&
@@ -818,11 +818,8 @@ std::string Consumer::native_hash(const Request &r,const owned_image::Texture &t
     std::uint64_t palette_hash=0;
     const auto texa=native_texa(texture);
     if (count) {
-        if (!texture.palette || texture.palette_first>512u-count) { ++stats_.incoherent; return {}; }
-        const auto &palette=*texture.palette;
-        for (unsigned i=0;i<count;++i)
-            if (!palette.valid[texture.palette_first+i]) { ++stats_.incoherent; return {}; }
-        const auto *values=palette.entries.data()+texture.palette_first;
+        if (!texture.palette || !texture.palette->covers(count)) { ++stats_.incoherent; return {}; }
+        const auto *values=texture.palette->entries.data();
         if (cpsm==2 || cpsm==10) {
             const auto ta0=texture.texa&255u,ta1=(texture.texa>>8)&255u;
             std::array<std::uint32_t,256> expanded;
@@ -842,9 +839,8 @@ bool same_source_pixels(const owned_image::Texture &texture,unsigned width,unsig
                         std::span<const std::uint8_t> pixels,std::span<const std::uint8_t> clut) {
     const auto count=bits==4 ? 16u : bits==8 ? 256u : 0u;
     for(unsigned k=0;k<count;++k) {
-        const auto logical=texture.palette_first+k;
-        const auto stored=count==256 ? (k&~24u)|((k&8u)<<1)|((k&16u)>>1) : k;
-        if(!texture.palette->valid[logical] || texture.palette->entries[logical]!=u32(clut,stored*4))return false;
+        const auto stored=count==256 ? owned_image::index8_position(k) : k;
+        if(!texture.palette->valid[k] || texture.palette->entries[k]!=u32(clut,stored*4))return false;
     }
     const auto &image=*texture.images[0];
     const auto source=image.source_bytes();
@@ -871,7 +867,7 @@ bool source_matches_native(const Request &r,const owned_image::Texture &texture,
     if(!source || tim2_shape(source->psm,source->tw,source->th)!=
         tim2_shape(tim2_psm_class(unsigned(r.tex0>>20)&63u),unsigned(r.tex0>>26)&15u,unsigned(r.tex0>>30)&15u))return false;
     const auto count=stream::palette_entries(unsigned(r.tex0>>20)&63u);
-    if(count && (!texture.palette || texture.palette_format!=0 || texture.palette_first>512u-count))return false;
+    if(count && (!texture.palette || texture.palette_format!=0))return false;
     // The source author already names the complete asset. Only the complete
     // original image and latched CLUT can certify the selected artwork.
     return same_source_pixels(texture,1u<<source->tw,1u<<source->th,source->bits,source->image,source->clut);
@@ -882,7 +878,7 @@ SourceMatch Consumer::native_source_match(const Request &r,const owned_image::Te
     const auto count=stream::palette_entries(psm);
     const bool color16=psm==2 || psm==10;
     if ((!count && !color16 && psm!=0 && psm!=1) || tw>10 || th>10 ||
-        (count && (!texture.palette || texture.palette_format!=0 || texture.palette_first>512u-count))) return {};
+        (count && (!texture.palette || texture.palette_format!=0))) return {};
     const auto region=stream::source_region(r.tex0,r.clamp);
     if (region.x || region.y || region.width || region.height) return {}; // no inferred crop
     const auto width=1u<<tw,height=1u<<th;
@@ -937,7 +933,7 @@ Consumer::NativeMemo &Consumer::native_memo(const Request &r,const owned_image::
     const bool expand_palette=palette && (texture.palette_format==2 || texture.palette_format==10);
     const NativeKey key{source[0],source[1],source[2]|(std::uint64_t(r.mipmapped)<<14),source[3],
         palette ? palette->revision : 0,
-        (std::uint64_t(texture.palette_format)<<32)|texture.palette_first,expand_palette ? native_texa(texture) : 0};
+        texture.palette_format,expand_palette ? native_texa(texture) : 0};
     auto &memo=native_memo_.get(key);
     // Addresses select a bucket; only the same immutable ownership can reuse
     // its answer. Allocator address reuse after retirement is always a miss.
@@ -1178,7 +1174,7 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot_native_region(const Re
     const auto tw=std::uint32_t((r.tex0>>26)&15),th=std::uint32_t((r.tex0>>30)&15);
     if (tw>10 || th>10) return fail(SnapshotStatus::invalid_dimensions);
     if (!native_shape(r,texture)) return fail(SnapshotStatus::unknown_texel);
-    if (count && (!texture.palette || texture.palette_first>512u-count)) return fail(SnapshotStatus::invalid_palette);
+    if (count && !texture.palette) return fail(SnapshotStatus::invalid_palette);
     const auto source_width=1u<<tw,source_height=1u<<th;
     if (required && (!required->width || !required->height ||
         required->x>=source_width || required->y>=source_height ||
@@ -1243,7 +1239,7 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot_native_region(const Re
             for (unsigned y=0;y<used.height;++y) for (unsigned x=0;x<used.width;++x) {
                 auto value=image.sample(std::size_t(used.y+y)*image.width+used.x+x);
                 if (count) {
-                    const auto index=texture.palette_first+(value&(count-1));
+                    const auto index=value&(count-1);
                     if (!texture.palette->valid[index]) return fail(SnapshotStatus::unknown_palette);
                     value=texture.palette->entries[index];
                     if (cpsm==2 || cpsm==10) value=expand16(value);

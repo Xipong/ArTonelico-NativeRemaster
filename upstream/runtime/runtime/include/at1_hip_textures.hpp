@@ -52,7 +52,7 @@ inline bool indexed(unsigned format) { return format==0x13 || format==0x14 || fo
 inline bool four_bit(unsigned format) { return format==0x14 || format==0x24 || format==0x2c; }
 
 inline bool source_matches() {
-    return source_witness::matches<source_witness::Proof::hip_textures>();
+    return source_witness::matches(source_witness::Proof::hip_textures);
 }
 inline void require_source() {
     if(!source_matches())unsupported("HiP texture source author changed");
@@ -481,7 +481,7 @@ inline void flush(Cpu &c) {
             source.published_revision=0;
         }
         const auto revision=source.input->value;
-        const bool ready=at1_tim2_transfer::published({source.id.object,source.id.part,source.id.bank});
+        const bool ready=at1_tim2_transfer::published(source.id);
         if(ready && revision && source.published_revision==revision)return;
         auto value=capture(source);
         if(ready && value.pixels==source.published_pixels) {
@@ -509,7 +509,7 @@ inline void flush(Cpu &c) {
         if (op.retired) { if (!retire) unsupported("HiP native image retirement consumer is not installed"); }
         else {
             const auto &v=op.image;
-            const at1_tim2_transfer::Upload upload{{v.id.object,v.id.part,v.id.bank},v.width,v.height,v.format,v.pixels};
+            const at1_tim2_transfer::Upload upload{v.id,v.width,v.height,v.format,v.pixels};
             if (!submit || !upload.valid()) unsupported("HiP native image publication has no valid consumer");
         }
     }
@@ -517,7 +517,7 @@ inline void flush(Cpu &c) {
         if (op.retired) {at1_tim2_transfer::invalidate(op.retired);retire(c,op.retired);}
         else {
             const auto &v=op.image;
-            if (!at1_tim2_transfer::publish(c,0,{{v.id.object,v.id.part,v.id.bank},v.width,v.height,v.format,v.pixels}))
+            if (!at1_tim2_transfer::publish(c,0,{v.id,v.width,v.height,v.format,v.pixels}))
                 unsupported("HiP native image publication was not accepted");
             if(op.source) {
                 op.source->published_revision=op.revision;

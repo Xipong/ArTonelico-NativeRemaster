@@ -56,7 +56,7 @@ inline unsigned indexed_descriptor(unsigned index) {
     return descriptors+index*stride;
 }
 inline void require_manager_source() {
-    if (!source_witness::matches<source_witness::Proof::texture_lifecycle>())
+    if (!source_witness::matches(source_witness::Proof::texture_lifecycle))
         throw std::runtime_error("Native texture lifecycle source changed");
 }
 
@@ -76,8 +76,7 @@ inline bool surface_ready(unsigned address) {
 inline bool image_ready(unsigned address) {
     address=ram_address::offset(address);
     if(surface_ready(address))return true;
-    const auto source=image_source(address);
-    return at1_tim2_transfer::published({source.object,source.part,source.bank});
+    return at1_tim2_transfer::published(image_source(address));
 }
 inline void resume_image_author(Cpu &c,std::uint64_t source) {c.r[4].d[0]=source;}
 inline void resume_image_from_stack(Cpu &c) {set32(c.r[4],ld32(c.r[29].w[0]+240u));}
@@ -179,7 +178,7 @@ inline void ensure(Cpu &c,unsigned address,bool palette,unsigned bank,unsigned d
                    unsigned source_pc=0) {
     if(surface_ready(ram_address::offset(address)))return;
     const auto owner=image_source(address);
-    const at1_tim2_transfer::SourceIdentity identity{owner.object,unsigned(palette),palette?bank:0u};
+    const scene_source::ImageSource identity{owner.object,unsigned(palette),palette?bank:0u};
     if(!at1_tim2_transfer::published(identity)) {
         auto payload=image_payload(address,palette,bank,source_pc,c.r[31].w[0]);
         const auto paint=address==battle_turn_descriptor && !palette ?

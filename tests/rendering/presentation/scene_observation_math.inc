@@ -39,8 +39,11 @@ std::shared_ptr<const scene_source::WorldAnimation> skeleton(unsigned actor) {
         const auto &normal=joint.parent==~0u ? identity : exact[joint.parent].normal;
         exact[joint.ordinal]=hip::compose_joint(to[joint.ordinal],joint.pivot,parent,normal,0);
     }
-    return std::make_shared<hip::VisualSkeletonPose>(topology,std::move(to),std::move(exact),
-        identity,0,hip::AnimationClock{},ending,std::nullopt,std::move(from),beginning);
+    return std::make_shared<const hip::VisualSkeletonTimeline>(hip::VisualSkeletonPose{
+        topology,std::make_shared<const std::vector<hip::LocalJoint>>(std::move(to)),
+        std::make_shared<const hip::ExactClipPose>(std::move(exact)),{},
+        std::make_shared<const std::vector<hip::LocalJoint>>(std::move(from)),
+        beginning,ending,{ending,ending,identity,identity},{},0});
 }
 
 struct Fixture {
@@ -122,17 +125,19 @@ void verify(Fixture &fixture) {
     for(unsigned phase=0;phase<sample_times.size();++phase) {
         visual_state::SceneSampleScope scope(nullptr,false,{}, {},sample_times[phase]);
         OwnedScene::Execution execution(fixture.scene,sample_times[phase]);
+        static_assert(!std::is_move_constructible_v<OwnedScene::Execution::WorldValue>);
+        const auto &first=execution.world(0);
+        const auto &program=execution.model(first);
         for(unsigned i=0;i<fixture.scene.actions.size();++i) {
             const auto &value=execution.world(i);
             equal(value,fixture.expected[phase].values[i]);
             need(execution.model(value)==fixture.expected[phase].models[i],"sampled model coefficients equal direct evaluation");
         }
-        // Force relocation while skin, normal and camera values are alive.
-        // A stored view must follow its owner, never the old vector payload.
-        std::vector<OwnedScene::Execution::WorldValue> moved;
-        moved.push_back(std::move(execution.storage->worlds[0]));
-        moved.reserve(17);
-        equal(moved[0],fixture.expected[phase].values[0]);
+        // Growing the page tables must leave both borrowed views intact.
+        need(&execution.world(0)==&first && &execution.model(first)==&program,
+             "camera, pose and coefficient storage is stable through roster growth");
+        equal(first,fixture.expected[phase].values[0]);
+        need(program==fixture.expected[phase].models[0],"first model is still the selected one");
     }
 }
 
@@ -243,6 +248,6 @@ void run() {
             std::pair{Fixture::Kind::curves,"curves"},std::pair{Fixture::Kind::skin,"skin"}}) {
         Fixture fixture(kind);verify(fixture);benchmark(fixture,label);
     }
-    std::puts("PASS scene observations: real camera/actor/HiP math, skin palettes, relocated values and exact paint evidence.");
+    std::puts("PASS scene observations: real camera/actor/HiP math, skin palettes, stable observation pages and exact paint evidence.");
 }
 } // namespace scene_observation_test

@@ -120,12 +120,8 @@ struct Gen {
     std::optional<std::uint8_t> uniform_alpha;
     // Canvas can paint a physical color bank while keeping its alpha uniform.
     bool masked_canvas_ink{};
-    struct MotionHistory {
-        std::shared_ptr<OwnedScene> native;
-        std::uint64_t epoch{},layout{},depth_revision{};
-        std::size_t bytes{};
-    };
-    std::optional<MotionHistory> motion;
+    // The writable tape itself carries its epoch, chart and depth frontier.
+    std::shared_ptr<OwnedScene> motion;
     OwnedScene::SourcePaint source_paint;
     std::shared_ptr<const OwnedScene> published_scene;
     std::shared_ptr<const OwnedScene> pending_visual;
@@ -280,7 +276,8 @@ struct LOp {
     std::uint64_t picture{}, picture_layout{}; // only SceneSeal, before scene_extent
     std::uint64_t motion_epoch{};
     std::optional<std::array<std::uint8_t,4>> motion_clear; // full RGBA + Z=0 overwrite
-    std::uint32_t param = 0, run_first = 0, run_count = 0;
+    std::uint32_t param = 0;
+    std::optional<std::uint32_t> run; // Draw owns one raster run or only attachment clears.
     bool read_shared_depth = false; // VisualResolve orders a read of both resource identities
     bool motion_marked = false, motion_owner_written = false;
     bool motion_seed = false;
@@ -292,8 +289,6 @@ struct LOp {
     at1::native_ui::VisualOwner canvas_owner{};
     bool ui_canvas = false; // authored color-only ink, independent of packed source memory
     std::uint32_t rect[4] = {};
-    bool clear = false;
-    bool src_frozen = false;
     bool destination_snapshot = false;
     std::uint8_t snapshot_consumer_distance{}; // Copy/SourceCopy to its owning Draw
     bool copy_color = true, copy_exact_depth = false; // Copy only; independent destination planes
@@ -315,8 +310,8 @@ bool retains_raster_draw(const LOp &op);
 
 inline bool owns_motion_prefix(const LOp &op) noexcept {
     const auto &g=*op.g;
-    return g.motion && g.motion->native && g.depth_owner && g.motion->epoch==op.motion_epoch &&
-        g.motion->depth_revision==g.depth_owner->motion_revision && g.motion->layout==op.picture_layout;
+    return g.motion && g.depth_owner && g.motion->continuity==op.motion_epoch &&
+        g.motion->depth_revision==g.depth_owner->motion_revision && g.motion->layout_generation==op.picture_layout;
 }
 
 // Conditions are checked at the ordered cursor, after the operations that
@@ -384,8 +379,6 @@ struct SceneWork {
     std::vector<Run> runs;
     std::vector<LOp> ops;
     std::size_t planned_clears{}, device_work_end{};
-    std::uint32_t frozen_frontier=~0u;
-    std::unordered_map<std::uint64_t,std::unordered_map<std::uint32_t,std::shared_ptr<DecodedTexture>>> frozen_sources;
     struct WorldResourceKey {
         std::uint64_t lifetime{},resource{},variant{};
         auto operator<=>(const WorldResourceKey &) const = default;
@@ -396,8 +389,8 @@ struct SceneWork {
         std::uint64_t resource{};
         std::shared_ptr<const WorldProgram> program;
         std::shared_ptr<WorldMaterial> material;
-        std::array<std::uint32_t,kSetupWords> material_setup{};
-        std::array<std::uint32_t,8> material_mips{};
+        std::array<std::uint32_t,kSceneRasterWords> material_setup{};
+        std::uint32_t material_mip_policy{};
         std::optional<std::array<std::int32_t,4>> material_atlas_cell;
         std::shared_ptr<const scene_source::WorldGeometry> material_geometry;
         bool material_qmap{},material_authored_chart{};

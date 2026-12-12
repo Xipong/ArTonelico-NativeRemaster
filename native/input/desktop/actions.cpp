@@ -85,26 +85,26 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
         }
         return original;
     }
-    if(owner_==Owner::shop) {
-        const bool cancel_pending=shop_confirm_pending_==-2||(shop_pending_&&shop_.cancel_pending());
-        // Native input wins even if its confirm branch returns before the cancel read.
-        if((shop_confirm_pending_!=-1||shop_pending_)&&(original||native_pad_activity(ram))){revoke();return original;}
-        if(cancelling!=cancel_pending)return original;
-        if(shop_confirm_pending_!=-1){
-            const auto b=shop_binding(ShopWidget::confirmation);const auto sp=c.r[29].w[0];
-            const int target=shop_confirm_pending_;shop_confirm_pending_=-1;
-            const bool valid=b.active && b==shop_confirm_presented_.binding && shop_confirm_presented_valid_ && image_fresh(shop_confirm_presented_.frame) &&
-                c.r[4].w[0]==b.owner+1076 && c.r[31].w[0]==0x2bec6c && std::uint64_t(sp)+96==b.stack && ram.range(sp,64) &&
-                ram.u32(sp+16)==(b.phase==1?0x2dbfe8u:b.phase==7?0x2dc788u:0x2dd13cu) && ram.u32(sp+40)==0x13cd18 &&
-                input_fresh(pending_input_frame_) &&
-                at1_shop_pointer::confirmation_matches(ram,shop_confirm_presented_,target==-2?shop_confirm_presented_.selected:target);
-            return commit_modal_input(target, valid, original);
+    if (confirm_pending_!=-1) {
+        // Native input wins even when its confirm branch skips the cancel read.
+        if (original || native_pad_activity(ram)) {revoke();return original;}
+        if (cancelling!=(confirm_pending_==-2)) return original;
+        const auto sp=c.r[29].w[0];
+        const auto &image=confirm_presented_;
+        bool caller=false;
+        if (owner_==Owner::shop) {
+            const auto b=shop_binding(ShopWidget::confirmation);
+            caller=b.active && image.binding==at1_confirmation::Binding{b} &&
+                c.r[4].w[0]==b.owner+1076 && c.r[31].w[0]==0x2bec6c && std::uint64_t(sp)+96==b.stack &&
+                ram.range(sp,64) && ram.u32(sp+16)==at1_confirmation::update_return(b) && ram.u32(sp+40)==0x13cd18;
+        } else {
+            const auto b=items_.binding();
+            if (c.r[4].w[0]!=b.owner+28252 || c.r[31].w[0]!=0x2bec6c || std::uint64_t(sp)+208!=b.owner) return original;
+            caller=ram.u32(sp+16)==0x2c5224 && ram.u32(sp+48)==0x13cd18;
         }
-        if(!shop_pending_)return original;
-        const auto b=shop_binding(ShopWidget::list);
-        if(!b.active || !shop_presented_valid_ || !image_fresh(shop_presented_.frame) || !input_fresh(shop_pending_frame_)){revoke();return original;}
-        const auto result=shop_.pressed_read(ram,b,{cancelling?0x11e900u:0x11e870u,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},original);
-        shop_pending_=false;shop_.cancel();shop_presented_valid_=false;transport_.clear();return result;
+        const bool valid=caller && confirm_presented_valid_ && image_fresh(image.frame) &&
+            input_fresh(pending_input_frame_) && at1_confirmation::matches(ram,image,cancelling?image.selected:confirm_pending_);
+        return commit_modal_input(confirm_pending_,valid,original);
     }
     if(owner_==Owner::items_target){
         if(item_target_pending_==-1)return original;
@@ -118,54 +118,44 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
             at1_items_target::matches_after_focus(ram,item_target_presented_,target==-2?item_target_presented_.selected:target);
         return commit_modal_input(target, valid, original);
     }
-    if(owner_==Owner::items_confirmation) {
-        if(item_confirm_pending_==-1)return original;
-        const auto b=items_.binding();const auto sp=c.r[29].w[0];
-        if(original||native_pad_activity(ram)){revoke();return original;}
-        if(cancelling!=(item_confirm_pending_==-2))return original;
-        if(c.r[4].w[0]!=b.owner+28252||c.r[31].w[0]!=0x2bec6c||std::uint64_t(sp)+208!=b.owner)return original;
-        const int target=item_confirm_pending_;item_confirm_pending_=-1;
-        const bool valid=item_confirm_presented_valid_&&image_fresh(item_confirm_presented_.frame)&&input_fresh(pending_input_frame_)&&
-            ram.u32(sp+16)==0x2c5224&&ram.u32(sp+48)==0x13cd18&&
-            at1_items_confirmation::matches_after_focus(ram,item_confirm_presented_,target==-2?item_confirm_presented_.selected:target);
-        return commit_modal_input(target, valid, original);
-    }
-    if (owner_==Owner::items) {
-        if(!items_pending_) return original;
-        if(original || native_pad_activity(ram)) { revoke(); return original; }
-        if(cancelling!=items_.cancel_pending())return original;
-        // The category selector executes first in the same Items main update.
-        // It must not consume the list's pending pulse. Only the authenticated
-        // generic-list read is the one-shot consumer.
-        const auto binding=items_.binding();
-        if(c.r[4].w[0]!=binding.owner+2762 || c.r[31].w[0]!=0x1422b0 ||
-           std::uint64_t(c.r[29].w[0])+128!=binding.owner) return original;
-        items_pending_=false;
-        if(!items_presented_valid_ || !image_fresh(items_presented_.frame) || (items_presented_.count==0&&(!item_tabs_presented_valid_||!at1_items_categories::matches(ram,item_tabs_presented_))) ||
-           !input_fresh(items_pending_frame_)) { revoke(); return original; }
-        const auto operand=items_.pressed_read(ram,items_.binding(),
-            {cancelling?0x11e900u:0x11e870u,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},original);
-        items_.cancel(); items_presented_valid_=false; transport_.clear();
-        return operand;
-    }
+    if (owner_==Owner::items_confirmation) return original;
     if (owner_==Owner::battle) return battle_selector_operand(c,ram,original,cancelling,0);
-    if (owner_==Owner::recipe) {
-        if (!recipe_pending_) return original;
+    const auto list_operand=[&](auto &list,const auto &image,bool &presented) {
+        if (!list.pending()) return original;
         // Native confirm may return before the separate cancel read.
-        if(original || native_pad_activity(ram)){revoke();return original;}
-        if(cancelling!=recipe_.cancel_pending())return original;
-        recipe_pending_=false;
-        const auto b=recipe_.binding();
-        if (!recipe_presented_valid_ || !image_fresh(recipe_presented_.frame) ||
-            !input_fresh(pending_input_frame_) ||
-            c.r[19].w[0]!=b.owner || std::uint64_t(c.r[29].w[0])+64!=recipe_update_sp_) { revoke(); return original; }
-        const auto operand=recipe_.pressed_read(ram,b,{cancelling?0x11e900u:0x11e870u,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},original);
-        if (operand!=original) {
-            consumed_recipe_=b.generation;
-            at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
+        if (original || native_pad_activity(ram)) {revoke();return original;}
+        if (cancelling!=list.cancel_pending()) return original;
+        const auto binding=list.binding();
+        const auto sp=c.r[29].w[0];
+        const at1_pointer::Read read{cancelling?0x11e900u:0x11e870u,c.r[4].w[0],sp,c.r[31].w[0]};
+        // The Items category selector runs first and must leave this pulse alone.
+        if (owner_==Owner::items && (read.selector!=binding.owner+2762 ||
+            read.return_pc!=0x1422b0 || std::uint64_t(sp)+128!=binding.owner)) return original;
+        if (!presented || !image_fresh(image.frame) || !input_fresh(pending_input_frame_) ||
+            (owner_==Owner::shop && !shop_binding(ShopWidget::list).active) ||
+            (owner_==Owner::items && !image.count && (!item_tabs_presented_valid_ ||
+                !at1_items_categories::matches(ram,item_tabs_presented_))) ||
+            (owner_==Owner::recipe && (c.r[19].w[0]!=binding.owner || std::uint64_t(sp)+64!=recipe_update_sp_))) {
+            revoke();
+            return original;
         }
-        revoke(); return operand;
-    }
+        const auto operand=list.pressed_read(ram,binding,read,original);
+        if (owner_==Owner::recipe) {
+            if (operand!=original) {
+                consumed_recipe_=binding.generation;
+                at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
+            }
+            revoke();
+        } else {
+            list.cancel();
+            presented=false;
+            transport_.clear();
+        }
+        return operand;
+    };
+    if (owner_==Owner::shop) return list_operand(shop_,shop_presented_,shop_presented_valid_);
+    if (owner_==Owner::items) return list_operand(items_,items_presented_,items_presented_valid_);
+    if (owner_==Owner::recipe) return list_operand(recipe_,recipe_presented_,recipe_presented_valid_);
     if (owner_==Owner::choice) {
         const auto binding=choice_.binding();
         if (!choice_presented_valid_ || c.r[4].w[0]!=choice_presented_.menu+28 ||

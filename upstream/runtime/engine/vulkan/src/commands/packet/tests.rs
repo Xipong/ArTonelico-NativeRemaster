@@ -269,7 +269,16 @@ fn interleaved_transfers_preserve_pixels_subresources_and_cancelled_recorders() 
             assert_ne!(transfer::at1VkUploadTexture(handle, &region(texture, 0),
                 values.as_ptr().cast(), 16, &At1VkTexelCopyBufferLayout::default(), &extent), 0);
         };
-        upload(source, &pixels);
+        // Upload from nonzero offset with a gap between rows. Staging owns
+        // the bytes by the time the caller reuses its memory, before submit.
+        let mut staging = [0xaaaa_aaaa, pixels[0], pixels[1], 0xbbbb_bbbb, pixels[2], pixels[3]];
+        let layout = At1VkTexelCopyBufferLayout { offset: 4, bytesPerRow: 12, rowsPerImage: 2 };
+        let bytes = std::mem::size_of_val(&staging);
+        assert_eq!(transfer::at1VkUploadTexture(handle, &region(source, 0),
+            staging.as_ptr().cast(), bytes - 1, &layout, &extent), 0);
+        assert_eq!(transfer::at1VkUploadTexture(handle, &region(source, 0),
+            staging.as_ptr().cast(), bytes, &layout, &extent), 1);
+        staging.fill(0);
         let input = resources::create_buffer_named(device.clone(), 16,
             At1VkBufferUsage_CopySrc, At1VkMemory_Upload, "transfer source").unwrap();
         ptr::copy_nonoverlapping(pixels.as_ptr(), input.mapped_ptr().unwrap().as_ptr().cast(), 4);
@@ -341,7 +350,9 @@ fn interleaved_transfers_preserve_pixels_subresources_and_cancelled_recorders() 
             let fence = queue::submit(&device, &[commands, after]);
             assert_ne!(fence, 0);
             assert!(queue::poll(&device, true, Some(fence)));
-            output.invalidate(0, 128).unwrap();
+            assert_eq!(resources::at1VkBufferFlush(output_handle, 0, 128), 0);
+            assert_eq!(resources::at1VkBufferInvalidate(output_handle, 1, 128), 0);
+            assert_eq!(resources::at1VkBufferInvalidate(output_handle, 0, 128), 1);
             let actual = &*output.mapped_ptr().unwrap().as_ptr().cast::<[[u32; 4]; 8]>();
             assert_eq!(actual, &[prior, pixels, pixels, pixels, pixels, pixels, [0; 4], pixels]);
             at1VkCommandBufferRelease(commands);

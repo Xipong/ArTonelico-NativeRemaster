@@ -329,7 +329,7 @@ extern CaptureReadback g_capture_readback;
 
 void reset_native_images();
 
-owned_image::TextureLease bind_native_image(const std::uint32_t *,const std::uint32_t *,scene_source::ImageSource={},
+owned_image::TextureLease bind_native_image(const std::uint32_t *,unsigned mip_top,scene_source::ImageSource={},
                                           const scene_source::PaletteSource & = {},
                                           std::span<const scene_source::ImageSource> = {});
 
@@ -548,11 +548,6 @@ enum class SourceStage { unprepared, prepared, uploaded };
 
 extern SourceStage source_stage;
 
-// Match native_mip_pick and its conditional second tap. A varying LOD can
-// reach the authored ceiling. A fixed LOD reaches only its active taps.
-
-std::uint32_t mip_top_of(const std::uint32_t *mip);
-
 At1VkDescriptorSetLayout create_window_layout();
 extern at1::ui_canvas::Hud g_hud_builder;
 
@@ -576,19 +571,7 @@ namespace ps2::renderer::gpu {
 
 using namespace detail;
 
-class SurfaceCapabilities {
-    At1VkSurfaceCapabilities value_ = AT1_VK_SURFACE_CAPABILITIES_INIT;
-
-public:
-    SurfaceCapabilities() = default;
-    SurfaceCapabilities(const SurfaceCapabilities &)=delete;
-    ~SurfaceCapabilities();
-
-    bool query();
-    std::span<const At1VkTextureFormat> formats() const {return {value_.formats,value_.formatCount};}
-    std::span<const At1VkPresentMode> modes() const {return {value_.presentModes,value_.presentModeCount};}
-    At1VkTextureUsage usages() const {return value_.usages;}
-};
+std::optional<At1VkSurfaceCapabilities> query_surface(At1VkTextureFormat preferred=At1VkTextureFormat_Undefined);
 
 void collect_surface_replacement();
 

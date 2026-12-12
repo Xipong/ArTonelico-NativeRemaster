@@ -1,5 +1,6 @@
 #pragma once
 
+#include "at1_image_source.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
 #include "source_memory_revision.hpp"
@@ -14,27 +15,7 @@
 
 namespace ps2::at1_tim2_transfer {
 
-inline constexpr std::uint64_t kNativeSourceBit=std::uint64_t{1}<<63;
 inline constexpr unsigned battle_atlas_descriptor=0xadeae0+785*320;
-
-// The authenticated descriptor is the source object's handle, independent of
-// render-side texture placement. A descriptor can be reused by the game:
-// this identifies the owner, never certifies unchanged bytes or their lifetime.
-// The render owner must retain the queued payload and publish a new immutable
-// image revision whenever its contents change.
-struct SourceIdentity {
-    std::uint64_t object{};
-    std::uint32_t part{}, bank{}; // image=0, palette=1; selected palette bank
-    bool operator==(const SourceIdentity &) const = default;
-    bool native() const { return (object&kNativeSourceBit)!=0; }
-    bool valid() const {
-        if (!object) return !part && !bank;
-        const bool owner=native() ? (object&~kNativeSourceBit)!=0 :
-            !(object&15u) && object<=kRamSize-320u;
-        return owner && part<=1u && bank<=0xffffu && (part || !bank);
-    }
-    explicit operator bool() const { return object != 0; }
-};
 
 inline unsigned transfer_bits(unsigned format) {
     switch (format) {
@@ -50,7 +31,7 @@ inline unsigned transfer_bits(unsigned format) {
 // A source upload is an image value, not a graphics command. The receiver
 // copies pixels before returning; a guest pointer cannot retain a revision.
 struct Upload {
-    SourceIdentity source{};
+    scene_source::ImageSource source{};
     std::uint32_t width{},height{},format{};
     std::span<const std::uint8_t> pixels;
     bool valid(std::size_t extent) const {
@@ -149,7 +130,7 @@ struct BattleAtlasProof {
         }
         return result;
     }
-    void publish(SourceIdentity source,std::optional<Payload> payload) {
+    void publish(scene_source::ImageSource source,std::optional<Payload> payload) {
         if(!source.part) {
             columns=std::move(payload);
             for(auto &[bank,palette]:palettes)palette.compatible.reset();
@@ -199,12 +180,12 @@ struct Publications {
     };
     std::unordered_map<std::uint64_t,Object> objects;
     BattleAtlasProof battle_atlas;
-    bool contains(SourceIdentity source) const {
+    bool contains(scene_source::ImageSource source) const {
         const auto found=objects.find(source.object);
         return found!=objects.end() && (source.part==0 ? !source.bank && found->second.image :
             source.part==1 && found->second.palettes.contains(source.bank));
     }
-    void remember(SourceIdentity source,std::optional<BattleAtlasProof::Payload> proof) {
+    void remember(scene_source::ImageSource source,std::optional<BattleAtlasProof::Payload> proof) {
         auto &entry=objects[source.object];
         if(source.part)entry.palettes.insert(source.bank);
         else entry.image=true;
@@ -231,13 +212,13 @@ inline auto &publications() {
     }
     return values;
 }
-inline bool published(SourceIdentity source) {
+inline bool published(scene_source::ImageSource source) {
     if (!source_memory_revision::ram_generation || !publication_epoch.load(std::memory_order_acquire)) return false;
     return publications().contains(source);
 }
-inline bool battle_atlas_ready(SourceIdentity image,SourceIdentity palette) {
+inline bool battle_atlas_ready(scene_source::ImageSource image,scene_source::ImageSource palette) {
     const auto epoch=publication_epoch.load(std::memory_order_acquire);
-    if (image!=SourceIdentity{battle_atlas_descriptor,0,0} ||
+    if (image!=scene_source::ImageSource{battle_atlas_descriptor,0,0} ||
         palette.object!=image.object || palette.part!=1 || !source_memory_revision::ram_generation || !epoch)
         return false;
     return publications().battle_atlas.ready(palette.bank) && epoch==publication_epoch.load(std::memory_order_acquire);

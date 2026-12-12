@@ -101,7 +101,7 @@ add_library(ps2runtime STATIC
     "${AT1_NATIVE_SOURCE_DIR}/at1_items_categories.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_items_target.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_shop_pointer.cpp"
-    "${AT1_NATIVE_SOURCE_DIR}/at1_items_confirmation.cpp"
+    "${AT1_NATIVE_SOURCE_DIR}/at1_confirmation.cpp"
 "${AT1_NATIVE_SOURCE_DIR}/at1_items_pointer.cpp"
 "${AT1_NATIVE_SOURCE_DIR}/at1_recipe_pointer.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_battle_pointer.cpp"

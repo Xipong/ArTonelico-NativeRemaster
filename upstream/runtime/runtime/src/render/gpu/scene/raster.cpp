@@ -15,7 +15,11 @@ Look fork_alpha_look() {
     return look;
 }
 
-bool exact_unit_blend(const std::uint32_t *s, Look &l) {
+// On byte color targets, only integer coefficients in {-1,0,1}
+// can go through UNORM blending without approximating GS division or
+// clamping an intermediate. Destination alpha on CT24 is exactly 0x80.
+// A=B and FIX=0 cancel even when the source alpha exceeds 0x80.
+static bool exact_unit_blend(const std::uint32_t *s, Look &l) {
     const auto modes=s[7], a=(modes>>12)&3u, b=(modes>>14)&3u;
     const auto c=(modes>>16)&3u, d=(modes>>18)&3u, fix=s[9]&255u;
     if (!(s[0]&2048u) || (s[0]&(128u|1024u)) || s[3]>1 || a==3 || b==3 || c==3 || d==3)
@@ -130,7 +134,7 @@ Look classify(const std::uint32_t *s, bool decodable) {
 }
 
 bool resolve_screen_alpha(const ScenePrimitive &r,const SceneRasterState &source,
-                         std::array<std::uint32_t,kSetupWords> &resolved) {
+                         std::array<std::uint32_t,kSceneRasterWords> &resolved) {
     const auto *s=source.data();
     const auto primitive=unsigned(r.kind()), comparison=s[7]&7u;
     if ((s[0]&(64u|2u))!=64u || comparison<=1 || primitive>1) return false;
@@ -168,7 +172,7 @@ At1VkBuffer make_buffer(Context &c, std::uint64_t size, At1VkBufferUsage usage) 
     return at1VkDeviceCreateBuffer(c.device, &d);
 }
 
-At1VkBlendFactor factor_of(std::uint32_t f) {
+static At1VkBlendFactor factor_of(std::uint32_t f) {
     switch (f) {
     case kZero: return At1VkBlendFactor_Zero;
     case kOne: return At1VkBlendFactor_One;
@@ -176,7 +180,7 @@ At1VkBlendFactor factor_of(std::uint32_t f) {
     }
 }
 
-const char *stock_fragment(std::string_view entry) {
+static const char *stock_fragment(std::string_view entry) {
     if(entry=="fs") return "fs_stock";
     if(entry=="fs_color") return "fs_color_stock";
     if(entry=="fs_color_depth") return "fs_color_depth_stock";
@@ -439,7 +443,7 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
     return raster_material(d,parameters,use);
 }
 
-At1VkRenderPipeline build_field_pipeline(FieldPipeline field,PipelineUse use,At1VkShaderModule shader) {
+static At1VkRenderPipeline build_field_pipeline(FieldPipeline field,PipelineUse use,At1VkShaderModule shader=nullptr) {
     const bool stock=field==FieldPipeline::gather_world_stock;
     const bool world=stock || field==FieldPipeline::gather_world;
     const bool gather=world || field==FieldPipeline::gather || field==FieldPipeline::gather_d32;
@@ -474,7 +478,7 @@ At1VkRenderPipeline pipeline_for(const Look &l, bool depth_only,
     return pipeline;
 }
 
-At1VkBlendFactor pc_factor(pc_material::Factor factor,bool dual) {
+static At1VkBlendFactor pc_factor(pc_material::Factor factor,bool dual) {
     using F=pc_material::Factor;
     switch(factor) {
     case F::zero:return At1VkBlendFactor_Zero;
@@ -487,7 +491,9 @@ At1VkBlendFactor pc_factor(pc_material::Factor factor,bool dual) {
     return At1VkBlendFactor_Zero;
 }
 
-std::uint64_t pc_pipeline_key(const pc_material::Material &material,
+// Every key describes a PC pipeline, independently of the source register
+// encoding. References and fixed fade values remain material parameters.
+static std::uint64_t pc_pipeline_key(const pc_material::Material &material,
         const pc_material::CoveragePass &pass,WorldPath path,bool replacement) {
     // The alpha-only pass has no attachment blend and returns raw opacity.
     // Its RGB factors and premultiplication are not pipeline inputs. Retaining

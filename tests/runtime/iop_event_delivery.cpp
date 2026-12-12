@@ -63,6 +63,25 @@ void checkpoint() {
     }
 }
 
+void alarm_reuse() {
+    events.clear();
+    register_job(kJobAlarm, mark);
+    const auto at = now() + 1;
+    schedule(at, Job{kJobAlarm, 10});
+    schedule(at, Job{kJobAlarm, 11});
+    schedule(at, Job{kJobAlarm, 10});
+    cancel_alarms(10, 0);
+    schedule(at, Job{kJobAlarm, 10});
+    ps2::state::Writer saved;
+    ps2::iop::kernel::state(saved);
+    cancel_alarms(11, 0);
+    ps2::state::Reader restore(saved.out.data(), saved.out.size());
+    ps2::iop::kernel::state(restore);
+    restore.require_end();
+    advance(2);
+    assert((events == std::vector<unsigned>{11, 10}));
+}
+
 void running_thread_lifetime() {
     const auto original = current()->id;
     ps2::state::Writer saved;
@@ -98,7 +117,8 @@ void masked_deadlines() {
     events.clear();
 
     // Changing the mask in the first callback also holds its due sibling.
-    schedule(now(), [] { interrupt_state(true); });
+    register_job(kJobAlarm, [](const Job &) { interrupt_state(true); });
+    schedule(now(), Job{kJobAlarm});
     schedule(now(), Job{kJobFsvComplete, 4});
     schedule(now(), Job{kJobDmaDone, 5});
     advance(1);
@@ -116,7 +136,8 @@ void immediate_wakeup() {
     g_cpu.r[2] = 0;
     block(g_cpu, kWaitSema, 7);
     constexpr auto deleted = static_cast<std::uint32_t>(-425);
-    schedule(now(), [waiting] { wake(*waiting, deleted); });
+    register_job(kJobDelayWake, [](const Job &job) { wake(*thread(job.a), job.b); });
+    schedule(now(), Job{kJobDelayWake, static_cast<unsigned>(waiting->id), deleted});
     advance(1);
     assert(current() == waiting && g_cpu.r[2] == deleted);
 }
@@ -128,7 +149,7 @@ void exercise(bool masked) {
     constexpr unsigned count = 32;
     for (unsigned i = 0; i < count; ++i) {
         if (i % 2 == 0) schedule(at, Job{kJobFsvComplete, i});
-        else schedule(at, [i] { events.push_back(i); });
+        else schedule(at, Job{kJobSifReply, i});
     }
     schedule(at, Job{kJobSpuTick, count, count + 2});
     schedule(at, Job{kJobDmaDone, count + 1});
@@ -152,12 +173,14 @@ void exercise(bool masked) {
 int main(int argc, char **) {
     events.reserve(40);
     register_job(kJobFsvComplete, mark);
+    register_job(kJobSifReply, mark);
     register_job(kJobSpuTick, mark);
     register_job(kJobDmaDone, mark);
     start_thread(create_thread(0x1000, 0x400, 8, 0, 0, 0), 0);
     advance(1);
     running_thread_lifetime();
     checkpoint();
+    alarm_reuse();
     masked_deadlines();
     immediate_wakeup();
     const unsigned samples = argc > 1 ? 12000 : 8;

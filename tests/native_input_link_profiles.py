@@ -17,7 +17,7 @@ DESKTOP_COORDINATOR_LINK_MODULES = (
 PC_MOUSE_LINK_MODULES = (
     'at1_pointer', 'at1_pointer_runtime', 'at1_dialogue_pointer',
     'at1_crafting_pointer', 'at1_recipe_pointer', 'at1_items_pointer',
-    'at1_items_categories', 'at1_items_confirmation', 'at1_items_target',
+    'at1_items_categories', 'at1_confirmation', 'at1_items_target',
     'at1_shop_pointer', 'at1_battle_pointer', 'at1_input_prompts',
     *DESKTOP_COORDINATOR_LINK_MODULES,
     'at1_widescreen',

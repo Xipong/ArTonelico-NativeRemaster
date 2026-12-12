@@ -22,36 +22,35 @@ struct Binding {
  bool active{};
  bool operator==(const Binding&) const = default;
 };
-using at1_pointer::RowDraw;
-using at1_pointer::FinishDraw;
-struct Update {std::uint32_t pc{},owner{},stack{},return_pc{};};
+// All three Shop widgets belong to the same live framework invocation.
+inline bool owns(SourceRamView ram,const Binding &b,Widget expected) {
+    const auto o=b.owner;
+    return b.active && b.generation && b.scope && b.stack && !(b.stack&15) &&
+        !(o&15) && ram.range(o,73584) && widget(b.phase)==expected &&
+        ram.u16(o)==b.phase && ram.u16(o+2)==b.phase && !(ram.u32(o+4)&1) && ram.u32(o+8)==o &&
+        ram.u16(o+1038)==b.shop_id && ram.u32(o+28)==17 && ram.u32(o+24)==0x2dbba8;
+}
+inline bool read_item(SourceRamView ram,unsigned o,std::array<std::uint32_t,3> &item) {
+    item={ram.u16(o+1044),ram.u16(o+3312),ram.u16(o+70750)};
+    return item[0]<566 && item[2]<=566 && item[1]<item[2] && ram.u16(o+63376+item[1]*2)==item[0];
+}
+using at1_pointer::Update;
 using at1_pointer::Read;
-using Row = at1_pointer::ListRow;
-struct ListState {
-    Binding binding{};
-    int count{}, scroll{}, visible{}, selected{};
-    std::uint16_t selector_flags{};
-    std::array<std::uint32_t, 2> layout{};
-};
-struct Snapshot : at1_pointer::ListSnapshot<ListState,5> {};
-bool same_surface(const Snapshot&,const Snapshot&);
-struct Action {ActionKind kind{};int ordinal{-1},item_id{-1};std::uint32_t setter_pc{},widget{};};
-using LiveList=at1_pointer::InventoryView<ListState>;
+using Action=at1_pointer::ListAction;
+using Snapshot=at1_pointer::ListSnapshot<Binding,5>;
+using LiveList=at1_pointer::InventoryView<Binding>;
+inline at1_pointer::ListReturns draw_returns(Binding b) {
+    return {0x2e62e4,b.phase==3 ? 0x2dbc14u : 0x2dbc58u};
+}
 bool read_list(SourceRamView,Binding,LiveList &,bool allow_empty=false);
-bool same_header(const ListState &,const ListState &);
 bool valid_update(Binding,Update);
 bool selector_ready(SourceRamView,Binding,Read,const LiveList &,bool cancelling,unsigned original);
-class Bridge : public at1_pointer::ListBridge<ListState,Snapshot,Action,Update,2224> {
+class Bridge : public at1_pointer::ListBridge<Binding,5,2224> {
 public:
     using ListBridge::ListBridge;
- void bind(Binding);
- bool active(SourceRamView) const;
- bool row_draw(SourceRamView,RowDraw);
- bool finish_draw(SourceRamView,FinishDraw,Snapshot&);
+    bool active(SourceRamView) const;
 };
-}
 
-namespace ps2::at1_shop_pointer {
 // Modal quantity adjustment only. This never accepts a purchase or sale.
 struct QuantitySnapshot {
  Binding binding{};Viewport viewport{};std::uint64_t frame{};
@@ -72,33 +71,5 @@ public:
  unsigned direction(SourceRamView,const QuantitySnapshot&,double x,double y,int action,std::uint64_t revision) const;
 private:
  bool supported_{},drawing_{},seen_{},failed_{};QuantitySnapshot staged_{};
-};
-}
-
-namespace ps2::at1_shop_pointer {
-struct ConfirmationSnapshot {
- Binding binding{};Viewport viewport{};std::uint64_t frame{};
- int selected{};std::uint16_t selector_flags{},selector_status{};
- std::array<std::uint8_t,2> enabled{};
- std::array<std::uint16_t,2> results{};
- std::array<std::uint8_t,88> quantity{};
- std::array<std::uint8_t,16> labels{};
- std::array<std::uint32_t,3> item{};
- std::array<std::uint32_t,2> layout{};
- std::array<Rect,2> rows{};
-};
-bool confirmation_rows_match(SourceRamView,const ConfirmationSnapshot&);
-bool confirmation_matches(SourceRamView,const ConfirmationSnapshot&,int selected);
-bool same_surface(const ConfirmationSnapshot&,const ConfirmationSnapshot&);
-class ConfirmationBridge {
-public:
- explicit ConfirmationBridge(std::string_view hash={}):supported_(hash==retail_sha256){}
- void cancel();
- bool begin(SourceRamView,Binding,std::uint64_t,Viewport,unsigned object,unsigned caller);
- bool row(SourceRamView,unsigned stack,unsigned descriptor);
- bool finish(SourceRamView,unsigned stack,unsigned object,ConfirmationSnapshot&);
- int hit(SourceRamView,const ConfirmationSnapshot&,double x,double y,std::uint64_t revision) const;
-private:
- bool supported_{},drawing_{},failed_{};std::array<bool,2> seen_{};ConfirmationSnapshot staged_{};
 };
 }

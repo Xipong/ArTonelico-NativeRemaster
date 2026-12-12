@@ -158,8 +158,8 @@ void clear_retained_fixture(live::Gen &target,unsigned clear_color) {
     // Match the fixture's explicit attachment clear in the owner's
     // composition. In particular don't replay the last test's World
     // objects over this new background on the next read.
-    if(target.motion && target.motion->native && !target.motion->native->actions.empty()) {
-        LOp opening{};opening.picture_layout=target.motion->layout;
+    if(target.motion && !target.motion->actions.empty()) {
+        LOp opening{};opening.picture_layout=target.motion->layout_generation;
         opening.motion_clear=std::array<std::uint8_t,4>{
             std::uint8_t(clear_color),std::uint8_t(clear_color>>8),
             std::uint8_t(clear_color>>16),std::uint8_t(clear_color>>24)};
@@ -726,7 +726,7 @@ void draw_sample_telemetry(unsigned frame_id) {
     opening.motion_clear=std::array<std::uint8_t,4>{
         background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
     motion_begin_native(*staging,opening);
-    auto &left=*staging->motion->native;left.picture=frame_id;
+    auto &left=*staging->motion;left.picture=frame_id;
     auto right=left;right.picture=frame_id+1;
     need(tail_trace::includes(left.picture) || tail_trace::includes(right.picture),
          "sample telemetry fixture needs a selected trace range");
@@ -770,10 +770,10 @@ void start_world_capture() {
 }
 
 std::shared_ptr<OwnedScene> take_world_capture(unsigned picture) {
-    need(SC.target().gen->motion && SC.target().gen->motion->native,"source encoder retained the original World frame");
+    need(bool(SC.target().gen->motion),"source encoder retained the original World frame");
     // Keep an independent publication for the readback oracle; stealing the
     // scene would leave the live surface with a history but no owner.
-    auto frame=std::make_shared<OwnedScene>(*SC.target().gen->motion->native);
+    auto frame=std::make_shared<OwnedScene>(*SC.target().gen->motion);
     frame->picture=picture;
     return frame;
 }
@@ -1284,7 +1284,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                         alternate.setup=material.setup;alternate.native_image=material.native_image;
                         alternate.replacement=std::make_shared<WorldImage>();
                         need(!can_use_stock_level_zero(alternate),"replacement keeps its own sampling chart");
-                        alternate.replacement.reset();alternate.setup[52]=1;
+                        alternate.replacement.reset();alternate.setup[36]=1;
                         need(!can_use_stock_level_zero(alternate),"active mip policy keeps the full sampler");
                     }
                 }
@@ -3340,14 +3340,14 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
                 need(material.native_image && can_use_stock_level_zero(material),
                      "stock texture in ordered Qmap coverage uses the level-zero program");
                 live::WorldMaterial probe;probe.native_image=material.native_image;
-                probe.setup=material.setup;probe.setup[52]=1;
+                probe.setup=material.setup;probe.setup[36]=1;
                 need(!can_use_stock_level_zero(probe),"mipped images keep the general sampler");
-                probe.setup[52]=0;
+                probe.setup[36]=0;
                 for (unsigned flag:{8u,16u,4096u,4194304u}) {
-                    probe.setup[41]=flag;
+                    probe.setup[25]=flag;
                     need(!can_use_stock_level_zero(probe),"framebuffer sources keep their native address chart");
                 }
-                probe.setup[0]|=16384u;probe.setup[41]=1048576u;probe.setup[14]=PSMCT32;
+                probe.setup[0]|=16384u;probe.setup[25]=1048576u;probe.setup[14]=PSMCT32;
                 need(!can_use_stock_level_zero(probe),"direct-color anisotropic footprints keep all samples");
                 probe.setup[14]=PSMT8;
                 need(can_use_stock_level_zero(probe),"indexed textures retain their authored bilinear taps");
@@ -3409,7 +3409,7 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
                 layered.clear=scene.clear;
                 OwnedScene::RasterSetup setup{};
                 setup[0]=512u|2048u;setup[3]=PSMCT24;setup[6]=PSMZ16S;
-                setup[7]=1u<<8;setup[23]=0xffffu;setup[48]=origin;
+                setup[7]=1u<<8;setup[23]=0xffffu;setup[32]=origin;
                 OwnedScene::Draw tile{};
                 tile.run.look.zwrite=true;tile.run.look.mask=7;
                 tile.run.shapes=1;tile.run.vertices=6;
@@ -3628,7 +3628,7 @@ void opaque_screen_depth() {
             const auto z=seeded ? 0u : i==1 ? 0xf001u : 0x79abu;
             OwnedScene::RasterSetup setup{};
             setup[0]=fade ? 0xaa08u : 0xaa1au;setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[7]=0x44100;
-            setup[23]=0xffffu;setup[48]=z;
+            setup[23]=0xffffu;setup[32]=z;
             OwnedScene::Draw draw{};
             if (!fade)draw.texture=image;
             draw.destination=true;draw.run.shapes=1;draw.run.vertices=6;
@@ -3729,7 +3729,7 @@ void opaque_screen_depth() {
             const unsigned z=depth_test ? 514u-i*157u : 200u+i*157u;
             OwnedScene::RasterSetup setup{};
             setup[0]=0xaa1au;setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[7]=0x44100;
-            setup[23]=0xffffu;setup[48]=z;
+            setup[23]=0xffffu;setup[32]=z;
             if (depth_test) { setup[0]|=64u;setup[7]=0x44215;setup[8]=64; } // GEQUAL Z and framebuffer-only alpha failure
             OwnedScene::Draw draw{};
             draw.texture=texture;draw.destination=true;draw.run.shapes=1;draw.run.vertices=3;
@@ -3838,15 +3838,15 @@ void opaque_screen_depth() {
 
 void screen_level_zero_pixels() {
     OwnedScene::RasterSetup setup{};
-    setup[0]=2u;setup[41]=4u|32u;
+    setup[0]=2u;setup[25]=4u|32u;
     need(screen_uses_decoded_level_zero(setup.data(),false,false),"point atlas and bounded linear charts retain level zero");
     for (unsigned chart:{4194304u,4096u,8u,16u}) {
-        setup[41]=chart;
+        setup[25]=chart;
         need(!screen_uses_decoded_level_zero(setup.data(),false,false),"attachment and feedback charts retain their own sampler");
     }
-    setup[41]=0;setup[52]=1;
+    setup[25]=0;setup[36]=1;
     need(!screen_uses_decoded_level_zero(setup.data(),false,false),"mip filtering retains all levels");
-    setup[52]=0;
+    setup[36]=0;
     need(!screen_uses_decoded_level_zero(setup.data(),true,false) &&
          !screen_uses_decoded_level_zero(setup.data(),false,true),"replacement and anisotropic sampling retain their full footprints");
     auto planes=make_gen(width,height,width,height);
@@ -3867,13 +3867,13 @@ void screen_level_zero_pixels() {
         if (fixed_uv) setup[0]|=16u;
         if (!depth_write) setup[0]|=32u;
         setup[3]=PSMCT24;setup[6]=PSMZ16;setup[7]=0x44215u;setup[8]=64u;
-        setup[14]=19;setup[15]=0x102;setup[21]=0x805036;setup[23]=0xffffu;setup[48]=245u;
+        setup[14]=19;setup[15]=0x102;setup[21]=0x805036;setup[23]=0xffffu;setup[32]=245u;
         OwnedScene scene;scene.device=g_device;scene.continuity=1;scene.projection=1.f;
         scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;scene.seed=seed;
         OwnedScene::Draw draw{};draw.texture=image;draw.destination=true;
         auto &run=draw.run;run.shapes=1;run.vertices=3;run.scissor[2]=width;run.scissor[3]=height;
         run.look=classify(setup.data(),true);run.look.stock_level_zero=stock;
-        run.look.sloped_depth=linear && depth_write;setup[49]=run.look.sloped_depth;
+        run.look.sloped_depth=linear && depth_write;setup[33]=run.look.sloped_depth;
         if (run.look.two_pass) run.counts={3};
         const auto vertex=[&](float x,float y,float u,float v,float fog) {
             const float q=fixed_uv ? 1.f : 0.75f;
@@ -3934,7 +3934,7 @@ void canvas_damage_pixels(DamageFixture fixture) {
     const auto raster=[&](OwnedScene &scene,std::array<float,4> rect,unsigned rgb,unsigned z,bool blend=false) {
         OwnedScene::RasterSetup setup{};
         setup[0]=blend ? 0xaa29u : 512u|2048u;
-        setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[23]=0xffffu;setup[48]=z;
+        setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[23]=0xffffu;setup[32]=z;
         setup[7]=blend ? 0x44100u : 1u<<8;
         OwnedScene::Draw tile{};
         tile.destination=blend;
@@ -4062,8 +4062,8 @@ void retained_canvas_backdrop_pixels() {
         label_pixels(0x8077a123u);
         need(draw_native_ui(gpu::canvas_target(state.ctx[0]),label),"publish second piece of the same canvas author");
         gpu::wait_idle();
-        need(SC.target().gen->motion && SC.target().gen->motion->native->actions.size()==2,"both label pieces captured independently");
-        if (publish) SC.target().gen->motion->native->publish_events(1);
+        need(SC.target().gen->motion && SC.target().gen->motion->actions.size()==2,"both label pieces captured independently");
+        if (publish) SC.target().gen->motion->publish_events(1);
     };
     const auto physical=[&](bool observe) {
         auto encoder=at1VkBeginEncoding(g_device);
@@ -4474,7 +4474,7 @@ void texture_motion() {
     LOp opening{};opening.picture_layout=0x50434d;opening.motion_clear=std::array<std::uint8_t,4>{
         background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
     motion_begin_native(*staging,opening);
-    auto &frame=*staging->motion->native;frame.picture=1;
+    auto &frame=*staging->motion;frame.picture=1;
     frame.actions={OwnedScene::World{left}};
     auto next=frame;next.picture=2;next.actions={OwnedScene::World{right}};
     const auto output=::at1::vulkan_scene::VisualTarget::retain({0x50434d,width,height},0x50434d,

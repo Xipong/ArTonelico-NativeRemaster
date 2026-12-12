@@ -1,6 +1,7 @@
 #pragma once
 // Native PCM source: PCM16 exact, PCM24 rounded into existing PCM16 mixer.
 // No transport/device/guest-state ownership.
+#include <compare>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -10,7 +11,10 @@
 #include <vector>
 
 namespace ps2::iop::native_music {
-struct TrackKey { std::uint32_t archive, member; };
+struct TrackKey {
+    std::uint32_t archive, member;
+    auto operator<=>(const TrackKey&) const = default;
+};
 struct FrameLoop { std::uint64_t begin, end; }; // end-exclusive logical frames
 struct TrackDescription {
     std::uint32_t sample_rate;

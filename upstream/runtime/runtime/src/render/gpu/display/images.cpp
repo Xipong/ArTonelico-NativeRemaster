@@ -32,21 +32,12 @@ void materialize_band_image() {
     publish_image({{descriptor,0,0},band.width,band_height,PSMCT24,pixels});
 }
 
-owned_image::PaletteSelection palette_selection(const scene_source::PaletteSource &source) {
-    using Order=scene_source::PaletteSource::Order;
-    const auto order=source.order==Order::linear ? owned_image::PaletteOrder::linear :
-        source.order==Order::index4 ? owned_image::PaletteOrder::csm1_4 :
-        source.order==Order::index8 ? owned_image::PaletteOrder::csm1_8 : static_cast<owned_image::PaletteOrder>(~0u);
-    const auto &image=source.image;
-    return {{image.object,image.part,image.bank},source.first,source.count,source.column,source.row,order};
-}
-
 std::shared_ptr<const owned_image::Palette> native_palette_view(
         const std::shared_ptr<const owned_image::Image> &image,const scene_source::PaletteSource &source) {
-    return g_texture_views.palette(image,palette_selection(source));
+    return g_texture_views.palette(image,source);
 }
 
-owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::uint32_t *mip,scene_source::ImageSource source,
+owned_image::TextureLease bind_native_image(const std::uint32_t *s,unsigned mip_top,scene_source::ImageSource source,
                                            const scene_source::PaletteSource &palette_source,
                                            std::span<const scene_source::ImageSource> mip_sources) {
     if(!(s[0]&2u) || !source)return {};
@@ -57,15 +48,12 @@ owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::ui
     const auto psm=s[14];
     const bool four=psm==PSMT4 || psm==PSMT4HL || psm==PSMT4HH;
     const bool indexed=four || psm==PSMT8 || psm==PSMT8H;
-    owned_image::TextureSelection selection{{source.object,source.part,source.bank},
-        indexed ? palette_selection(palette_source) : owned_image::PaletteSelection{}, {},
-        width,height,psm,indexed ? s[16] : 0u,mip ? 1+mip_top_of(mip) : 1,s[20],bool(s[0]&32768u)};
+    owned_image::TextureSelection selection{source,
+        indexed ? palette_source : scene_source::PaletteSource{}, {},
+        width,height,psm,indexed ? s[16] : 0u,1+mip_top,s[20],bool(s[0]&32768u)};
     const auto extra_levels=selection.levels-1;
     if(extra_levels>selection.mips.size() || extra_levels>mip_sources.size())return refuse();
-    for(unsigned i=0;i<extra_levels;++i) {
-        const auto &image=mip_sources[i];
-        selection.mips[i]={image.object,image.part,image.bank};
-    }
+    std::copy_n(mip_sources.begin(),extra_levels,selection.mips.begin());
     if(g_band_image.band.tiles && (is_band_image(source) || is_band_image(palette_source.image) ||
        std::ranges::any_of(mip_sources.first(extra_levels),is_band_image)))
         materialize_band_image();
@@ -98,12 +86,12 @@ bool publish_image_step(const at1_tim2_transfer::Upload &source,std::vector<std:
     if(!cursor) {
         if(!source.valid() || !initialized || source.width>2048 || source.height>2048)
             throw std::runtime_error("Invalid native image publication");
-        cursor=g_native_images.begin_upload({source.source.object,source.source.part,source.source.bank},
+        cursor=g_native_images.begin_upload(source.source,
             {source.width,source.height,source.format},source.pixels,[] {},owned_words,owned_bytes);
     }
     if(!cursor.advance())return false;
     if(!cursor.result())throw std::runtime_error("Cannot publish native image resource");
-    if(source.source==at1_tim2_transfer::SourceIdentity{::at1::backdrop::descriptor,0,0})g_band_image={};
+    if(is_band_image(source.source))g_band_image={};
     if(++g_image_publications==64) {
         prune_expired_image_views();
         g_image_publications=0;
@@ -129,7 +117,7 @@ bool select_palette(const scene_source::PaletteSource &source) {
     if(!source)return false;
     const auto &key=source.image;
     if(g_band_image.band.tiles && is_band_image(key))materialize_band_image();
-    const auto image=g_native_images.find({key.object,key.part,key.bank});
+    const auto image=g_native_images.find(key);
     if(!image)return false;
     return bool(native_palette_view(image,source));
 }
@@ -143,7 +131,7 @@ void image_state(ps2::state::Stream &state,at1_tim2_transfer::Publications *rece
     state.tag("images");
     state.vec(images,[&](auto &image) {
         state.pod(image.source);state.pod(image.layout);state.vec(image.pixels);
-        const at1_tim2_transfer::SourceIdentity key{image.source.object,image.source.part,image.source.bank};
+        const auto &key=image.source;
         const auto bits=owned_image::bits_per_sample(image.layout.format);
         if(!key || !key.valid() || !bits || !image.layout.width || !image.layout.height ||
            image.layout.width>2048 || image.layout.height>2048 ||

@@ -185,12 +185,11 @@ void write8(std::uint32_t a, std::uint8_t v) {
 }
 void bad_span(const char *, std::uint32_t, std::uint64_t, const char *) {}
 void fill_ram(const char *, std::uint32_t, std::uint8_t, std::uint64_t) {}
-std::uint32_t register_hle(const std::string &lib, std::uint32_t index, HleFunction body) {
+std::uint32_t kernel::def(const std::string &lib, std::uint32_t index, const char *, HleFunction body) {
     fixture::hles[{lib, index}] = std::move(body); return index;
 }
 namespace kernel {
 bool g_trace_hle = false;
-void trace_hle(const char *, const char *, const Cpu &) {}
 std::uint64_t now() { return fixture::clock; }
 // Identity conversion gives the fixture a readable clock unit; production job
 // scheduling still calls the original usec_to_cycles expressions unchanged.

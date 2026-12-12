@@ -30,7 +30,7 @@ void ensure_source_raster_upload() {
     LV.raster_views.clear();
     const auto alignment=g_gpu.raster_view_alignment;
     for (const auto &op:LV.ops) {
-        if (op.kind!=LOp::Draw || !op.run_count) continue;
+        if (op.kind!=LOp::Draw || !op.run) continue;
         auto &gen=*op.g;
         const auto existing=std::ranges::find(LV.raster_views,gen.raster_view,&SceneWork::RasterView::values);
         if (existing!=LV.raster_views.end()) {
@@ -96,7 +96,7 @@ void record_field_resolve(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDes
 }
 } // namespace internal
 
-std::shared_ptr<DecodedTexture> guest_band_texture(At1VkEncoder encoder,
+static std::shared_ptr<DecodedTexture> guest_band_texture(At1VkEncoder encoder,
         const ::at1::display_resources::RasterBand &band,const std::uint32_t *setup) {
     const auto &raster=*band.raster;
     const auto [width,height]=source_texture_extent(setup);
@@ -121,9 +121,10 @@ std::shared_ptr<DecodedTexture> guest_band_texture(At1VkEncoder encoder,
     return texture;
 }
 
-bool source_needs_decode(const std::uint32_t *setup,bool replacement) {
-    if(!(setup[0]&2u) || replacement) return false;
-    return !(setup[41]&(8u|4096u|4194304u));
+static bool source_needs_decode(const std::uint32_t *setup) {
+    // Surface views, including all self-feedback reads, sample the native
+    // image directly. Only an owned guest image can require a decode.
+    return (setup[0]&2u) && !(setup[raster_word::source_flags]&(8u|4096u|4194304u));
 }
 namespace internal {
 
@@ -154,7 +155,7 @@ struct SnapshotCensus {
         const auto bytes=std::uint64_t(w)*h*4;
         const auto color_bytes=planes&1u ? bytes : 0u, z_bytes=planes&2u ? bytes : 0u;
         rgb+=color_bytes; depth+=z_bytes;
-        const unsigned source=(draw.src ? (draw.src_frozen ? 2u : 1u) : 0u) |
+        const unsigned source=(draw.src ? (draw.src==draw.g ? 2u : 1u) : 0u) |
             (unsigned(run.look.scene_rgba8)<<2);
         const unsigned state=run.look.mask | (unsigned(run.look.zwrite)<<4) | (unsigned(run.look.two_pass)<<5) |
             (unsigned(run.look.sloped_depth)<<6) | (unsigned(run.look.native_compose)<<7) |
@@ -162,7 +163,8 @@ struct SnapshotCensus {
             (unsigned(draw.g->depth_owner->z16_range)<<13);
         const Key key{draw.surface_layout.color_resource,draw.surface_layout.depth_resource,
             draw.surface_layout.logical_w,draw.surface_layout.logical_h,s[3],s[6],s[23],s[4],s[0],s[7],s[8]&255u,s[9]&255u,
-            s[14],s[15],s[41],source,state,flat,copy.snapshot_probe&3u,unsigned(copy.snapshot_probe>>2),s[51],
+            s[14],s[15],s[raster_word::source_flags],source,state,flat,copy.snapshot_probe&3u,
+            unsigned(copy.snapshot_probe>>2),s[raster_word::attachment],
             unsigned(std::bit_width(w)),unsigned(std::bit_width(h)),planes};
         auto at=rows.lower_bound(key);
         if (at==rows.end() || at->first!=key) {
@@ -172,7 +174,7 @@ struct SnapshotCensus {
         }
         auto &row=at->second;
         ++row.count;
-        row.z_min=std::min(row.z_min,s[48]); row.z_max=std::max(row.z_max,s[48]);
+        row.z_min=std::min(row.z_min,s[raster_word::depth]); row.z_max=std::max(row.z_max,s[raster_word::depth]);
         row.width=std::max(row.width,w); row.height=std::max(row.height,h);
         row.rgb+=color_bytes; row.depth+=z_bytes;
     }
@@ -196,8 +198,7 @@ struct SnapshotCensus {
 class SceneEncodeTime {
     using Clock=tail_trace::Clock;
 public:
-    enum Phase { texture_proof, texture_cache, texture_import, material_bind, raster,
-                 memory_import, snapshot, publish, phase_count };
+    enum Phase { material_bind, raster, snapshot, phase_count };
 private:
     struct Measure {
         Clock::duration total{}, longest{};
@@ -230,8 +231,7 @@ public:
         Scope(const Scope &)=delete;
     };
     void report(std::uint64_t frame) const {
-        constexpr const char *names[]{"scene-host-texture-proof","scene-host-texture-cache","scene-host-texture-import",
-            "scene-host-material-bind","scene-host-raster","scene-host-memory-import","scene-host-snapshot","scene-host-publish"};
+        constexpr const char *names[]{"scene-host-material-bind","scene-host-raster","scene-host-snapshot"};
         static_assert(std::size(names)==phase_count);
         for (unsigned i=0;i<phase_count;++i) {
             const auto &m=phases_[i];
@@ -277,13 +277,13 @@ void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
         }
         case LOp::Draw: {
             if(op.motion_clear) { alpha=(*op.motion_clear)[3];ink=false;break; }
-            if(op.clear || op.clear_color) { alpha=std::uint8_t(op.clear_rgba>>24);ink=false; }
+            if(op.clear_color) { alpha=std::uint8_t(op.clear_rgba>>24);ink=false; }
             if(op.motion_seed && op.full_rgb_overwrite && op.motion_epoch==LV.motion_epoch &&
-               op.picture_layout && op.run_count==1 && alpha) {
-                const auto &run=LV.runs[op.run_first];
+               op.picture_layout && op.run && alpha) {
+                const auto &run=LV.runs[*op.run];
                 const auto &v=LV.vertices[run.first_vertex];
                 const auto *setup=LV.setups.data()+std::size_t(v.si&0x3fffffffu)*kHwSetup;
-                if(!setup[48]) {
+                if(!setup[raster_word::depth]) {
                     op.motion_clear={{std::uint8_t(v.r),std::uint8_t(v.g),std::uint8_t(v.b),*alpha}};
                     op.overwrite_canvas_bank=ink;
                     // The proven full RGB overwrite consumes any previous canvas ink.
@@ -297,11 +297,7 @@ void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
             // exclude motion_seed. Consume its ink at this ordered frontier,
             // before a later Canvas can establish a new obligation.
             if(op.motion_seed && op.full_rgb_overwrite)ink=false;
-            if (alpha) {
-                const auto runs=std::span(LV.runs).subspan(op.run_first,op.run_count);
-                if(std::ranges::any_of(runs,[](const Run &r) { return (r.look.mask&8u); }))
-                    alpha.reset();
-            }
+            if (alpha && op.run && (LV.runs[*op.run].look.mask&8u)) alpha.reset();
             break;
         }
         case LOp::SceneCanvas: {
@@ -361,9 +357,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     if (scene_before(upto)) scene_commit_party(false);
     if (!scene_plan_until(upto,scene_data.rows,deadline))return false;
     WorldGeometryReads geometry_reads(enc);
-    // Immutable native-density/decoded operands live through all writers
-    // of the source primitive batch, including command-buffer boundaries.
-    auto &frozen_sources=LV.frozen_sources;
     if (enc) draw_trace::watch(enc);
     const auto trace_frame = tail_trace::source_frame;
     const bool trace_copies = tail_trace::includes(trace_frame);
@@ -371,7 +364,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     auto *const scene_time=trace_copies ? &timings.emplace() : nullptr;
     auto *snapshot_census=trace_copies ? SnapshotCensus::for_frame(trace_frame) : nullptr;
     const auto trace_start = trace_copies ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
-    std::uint64_t copy_count[6]{}, copy_bytes[6]{};
+    OwnedScene::RasterStats stats;
     constexpr const char *fork_event_names[]{"scene-fork-target-rebind","scene-fork-world-color","scene-fork-world-motion-depth",
         "scene-fork-raster-color","scene-fork-raster-auxiliary","scene-fork-raster-motion-depth","scene-fork-canvas",
         "scene-fork-rgb24","scene-fork-authored","scene-fork-dead-color","scene-fork-ct24-elided"};
@@ -386,11 +379,9 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     std::array<std::uint64_t,std::size(fork_barrier_names)> fork_barriers{},fork_barrier_bytes{};
     constexpr const char *depth_event_names[]{"scene-authored-depth-deferred"};
     std::array<std::uint64_t,std::size(depth_event_names)> depth_calls{},depth_pixels{};
-    std::uint64_t binding_creates=0, binding_hits=0, render_passes=0, batched_ops=0, draw_calls=0, joined_runs=0;
+    std::uint64_t batched_ops=0,fork_copies=0,fork_copy_bytes=0;
     std::uint64_t backdrop_copies=0, backdrop_bytes=0;
     std::uint64_t depth_only_copies=0, skipped_color_bytes=0;
-    std::uint64_t snapshot_groups=0, snapshot_shapes=0;
-    std::uint64_t field_groups=0,field_shapes=0,field_elided_bytes=0;
     SceneBindings bindings;
     OwnedScene raster_program;
     ::at1::vulkan_scene::VisualTarget::Lease raster_output;
@@ -403,16 +394,20 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     const auto prepare_raster=[&] {
         ensure_source_raster_upload();source_bindings.begin_source(LV.render_gen);
     };
-    const auto image_source=[&](const std::uint32_t *setup) -> const native_image::Texture & {
-        const auto address=reinterpret_cast<std::uintptr_t>(setup);
-        const auto begin=reinterpret_cast<std::uintptr_t>(LV.setups.data());
-        if(address>=begin && address<begin+LV.setups.size()*4) {
-            const auto index=(address-begin)/(kHwSetup*4);
-            if(index<LV.material_sources.size())
-                if(const auto *image=std::get_if<native_image::TextureLease>(&LV.material_sources[index]))
-                    return **image;
+    const auto raster_texture=[](const Run &run,std::uint32_t si,const std::uint32_t *setup,
+                                 At1VkEncoder upload) -> std::shared_ptr<DecodedTexture> {
+        // Retained draws only publish a recipe. The first recorder that
+        // samples the image owns the upload.
+        if (run.look.scene_rgba8) {
+            const auto &image=std::get<std::shared_ptr<const ::at1::image::Data>>(LV.material_sources.at(si));
+            const bool exact=replacement_requires_exact_alpha(setup);
+            return upload ? native_texture_decoder.acquire_replacement(image,exact,upload)
+                          : native_texture_decoder.prepare_replacement(image,exact);
         }
-        throw std::runtime_error("Textured native draw has no owned image or surface");
+        if (!source_needs_decode(setup)) return {};
+        const auto *image=std::get_if<native_image::TextureLease>(&LV.material_sources.at(si));
+        if (!image || !*image) throw std::runtime_error("Textured native draw has no owned image or surface");
+        return upload ? native_texture_decoder.acquire(**image,upload) : native_texture_decoder.prepare(**image);
     };
     const auto texture_setup=[](const Run &run) {
         if (run.first_vertex>=LV.vertices.size())
@@ -421,6 +416,19 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         if (std::size_t(si)*kHwSetup+kHwSetup>LV.setups.size())
             throw std::runtime_error("Native material descriptor is out of range");
         return std::pair{si,LV.setups.data()+std::size_t(si)*kHwSetup};
+    };
+    const auto hold_raster=[&](const LOp &draw,const OwnedScene::Draw *recorded=nullptr) {
+        if (!draw.run) return;
+        const auto &run=LV.runs[*draw.run];
+        const auto [si,setup]=texture_setup(run);
+        const auto vertices=std::span(LV.vertices).subspan(run.first_vertex,run.vertices);
+        if (recorded && ((draw.src && recorded->texture) ||
+            !std::ranges::all_of(vertices,[si](const Vtx &v) { return (v.si&0x3fffffffu)==si; })))
+            throw std::runtime_error("Native raster resource has no complete scene binding");
+        auto texture=recorded ? recorded->texture : raster_texture(run,si,setup,nullptr);
+        const bool destination=run.look.native_compose && !setup[raster_word::attachment];
+        draw.g->motion->hold_draw({run,0,std::move(texture),draw.src!=nullptr,destination},setup,vertices,
+                                  draw.full_exact_depth_write);
     };
     const auto same_planes=[](const auto &x,const auto &y) {
         return x.key()==y.key() && x.color_format==y.color_format && x.depth_format==y.depth_format && x.logical_w==y.logical_w && x.logical_h==y.logical_h &&
@@ -440,12 +448,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
            !fork_alpha_group && Clock::now()>=deadline)break;
         if (!enc && !scene_has_logical_prefix(upto)) break;
         const LOp &op = LV.ops[LV.cursor++];
-        if (op.after!=LV.frozen_frontier) {
-            // Frozen decodes belong to the original primitive batch even
-            // when neighboring scene markers share a command encoder.
-            frozen_sources.clear();
-            LV.frozen_frontier=op.after;
-        }
         if (op.g) switch (op.kind) {
         case LOp::SceneFork:
             // Color COW transfers the recipe only if its physical depth
@@ -462,7 +464,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             }
             op.g->motion_clean_color=op.src->motion_clean_color;
             op.g->motion_alpha_from_mover=op.src->motion_alpha_from_mover;
-            op.src->motion.reset();
             break;
         default: break;
         }
@@ -478,7 +479,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 // The retained draw takes its destination snapshot against
                 // the target it actually paints. Materializing the growing
                 // prefix here would replay it once per feedback primitive.
-                if (op.kind==LOp::SourceCopy) retain_source_copy(*op.g->motion->native,op);
+                if (op.kind==LOp::SourceCopy) retain_source_copy(*op.g->motion,op);
                 continue;
             }
         }
@@ -543,15 +544,12 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 const auto group=effect->resident->authored_group();
                 auto &surface=*op.g;
                 surface.requires_visual_scene=true;
-                if (!surface.motion) {
-                    motion_begin_native(surface,op);
-                    if (!motion_snapshot_seed(enc,surface)) throw std::runtime_error("Cannot retain authored surface dependency");
-                }
+                ensure_motion(enc,op);
                 record_motion_authored(op,*effect,*group);
-                if (!surface.motion || !surface.motion->native) throw std::runtime_error("Authored visual owner unavailable");
-                auto &scene=*surface.motion->native;
+                if (!surface.motion) throw std::runtime_error("Authored visual owner unavailable");
+                auto &scene=*surface.motion;
                 scene.source_time_ns=std::max(scene.source_time_ns,group->time_ns);
-                surface.defer_visual(surface.motion->native);
+                surface.defer_visual(surface.motion);
                 break;
             }
             resolve_depth(op.g);
@@ -593,8 +591,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             LV.encoded_work=true;
             if (op.kind==LOp::Copy && op.snapshot_consumer_distance) break;
 
-            if (op.kind==LOp::SourceCopy && op.g->motion && op.g->motion->native) {
-                retain_source_copy(*op.g->motion->native,op);
+            if (op.kind==LOp::SourceCopy && op.g->motion) {
+                retain_source_copy(*op.g->motion,op);
             }
             namespace batch = scene_snapshot_batch;
             const auto rect=[](const LOp &copy) {
@@ -626,8 +624,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 }
                 copy_snapshot_box(enc,r,from,to,with_depth ? depth->integer : nullptr,with_depth ? depth->snapshot_destination() : nullptr);
                 if (trace_copies) {
-                    ++copy_count[plane]; copy_bytes[plane]+=r.area()*4;
-                    if (with_depth) { ++copy_count[2]; copy_bytes[2]+=r.area()*4; }
+                    ++stats.copies[plane]; stats.copy_bytes[plane]+=r.area()*4;
+                    if (with_depth) { ++stats.copies[2]; stats.copy_bytes[2]+=r.area()*4; }
                 }
             };
             const auto begin=LV.cursor-1;
@@ -642,8 +640,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     const auto &copy=LV.ops[at], &draw=LV.ops[at+1];
                     if(copy.kind!=LOp::SourceCopy || copy.snapshot_consumer_distance!=1 ||
                        copy.g!=op.g || copy.after!=op.after || draw.kind!=LOp::Draw || draw.after!=op.after ||
-                       draw.g!=op.g || draw.src!=op.g || !draw.src_frozen || draw.run_count!=1 ||
-                       draw.clear || draw.clear_color || draw.clear_depth || draw.motion_marked ||
+                       draw.g!=op.g || draw.src!=op.g || !draw.run ||
+                       draw.clear_color || draw.clear_depth || draw.motion_marked ||
                        draw.motion_clear || draw.motion_seed || draw.motion_reset_color || draw.motion_reset_z ||
                        draw.destination_snapshot || draw.initialize_replaced_color || !rect(draw).area() ||
                        !same_planes(draw.surface_layout,op.surface_layout))break;
@@ -654,19 +652,10 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     reads[members]=read;
                     writes[members++]=rect(draw);
                 }
-                // An additional consumer without its own source event can
-                // require a decoded continuation of the last frozen image.
-                for(auto at=begin+2*members;members>1 && at<LV.ops.size() && LV.ops[at].after==op.after;++at) {
-                    const auto &next=LV.ops[at];
-                    if(next.kind==LOp::SourceCopy && next.g==op.g)break;
-                    if(next.kind==LOp::Draw && next.src==op.g && next.src_frozen)members=0;
-                }
                 if(members>1) {
                     snapshot_group_end=begin+2*members;
                     batch::emit_copy_regions(std::span(reads).first(members),[&](batch::Rect read){emit_copy(read,0);});
-                    if(trace_copies){++snapshot_groups;snapshot_shapes+=members;}
-                    // Every admitted chart samples the frozen surface directly.
-                    frozen_sources.erase(op.g->id);
+                    if(trace_copies){++stats.snapshot_groups;stats.snapshot_shapes+=members;}
                     break;
                 }
             }
@@ -676,24 +665,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 // source-side observer. Draw-owned reads are planned by the program.
                 if (op.copy_color) emit_copy(rect(op),1,op.copy_exact_depth);
                 else if (op.copy_exact_depth) emit_copy(rect(op),2);
-            }
-            if (op.kind==LOp::SourceCopy) {
-                auto &frozen=frozen_sources[op.g->id];
-                frozen.clear();
-                for(auto at=LV.cursor;at<LV.ops.size() && LV.ops[at].after==op.after;++at) {
-                    const auto &next=LV.ops[at];
-                    if(next.kind==LOp::SourceCopy && next.g==op.g) break;
-                    if(next.kind!=LOp::Draw || next.src!=op.g || !next.src_frozen) continue;
-                    for(unsigned ri=0;ri<next.run_count;++ri) {
-                        const auto &run=LV.runs[next.run_first+ri];
-                        const auto si=LV.vertices.at(run.first_vertex).si&0x3fffffffu;
-                        if(std::size_t(si)*kHwSetup+kHwSetup>LV.setups.size())
-                            throw std::runtime_error("Frozen native source descriptor is out of range");
-                        const auto *setup=LV.setups.data()+std::size_t(si)*kHwSetup;
-                        if(!source_needs_decode(setup,run.look.scene_rgba8) || frozen.contains(si)) continue;
-                        frozen.emplace(si,native_texture_decoder.acquire(image_source(setup),enc));
-                    }
-                }
             }
             break;
         }
@@ -705,16 +676,12 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             // Color-only offscreen producers keep their direct resource write.
             if(op.canvas_owner && surface.depth_owner && surface.depth) {
                 surface.requires_visual_scene=true;
-                if(!surface.motion) {
-                    motion_begin_native(surface,op);
-                    if(!motion_snapshot_seed(enc,surface,SeedRole::color_continuation))
-                        throw std::runtime_error("cannot retain native canvas surface dependency");
-                }
+                ensure_motion(enc,op,SeedRole::color_continuation);
             }
             bool reuse=false;
             const auto capture=retain_scene_canvas(op,scene_data,reuse);
             if (capture) {
-                surface.defer_visual(surface.motion->native);
+                surface.defer_visual(surface.motion);
                 if (reuse)break;
             } else {
                 // Only direct ink writes this physical color bank. Capturing
@@ -757,7 +724,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             const auto chart=[](const Gen &g) {
                 return SurfaceResampler::Chart{std::uint32_t(g.w),std::uint32_t(g.h),g.x_scale};
             };
-            if (source && !source->depth_owner->independent_writes.empty())
+            if (source && source->depth_owner->has_independent_writes())
                 source->depth_owner->ensure_integer(enc,source->w,source->h,source->depth);
             surface_resampler.draw(LV.ctx.device,enc,
                 {color ? color->color : nullptr,source ? source->depth_owner->integer : nullptr,source ? source->depth : nullptr},
@@ -878,8 +845,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             at1VkEncoderCopyTextureToTexture(enc,&from,&to,&size);
             op.g->discard_deferred();
             if (trace_copies) {
-                ++copy_count[5];
-                copy_bytes[5] += pixels*4;
+                ++fork_copies;
+                fork_copy_bytes += pixels*4;
             }
             break;
         }
@@ -893,21 +860,15 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             g.requires_visual_scene=true;
             auto &node=*op.world;
             auto &material=*node.material;
-            if(!material.native_image && !material.replacement && source_needs_decode(material.setup.data(),false)) {
+            if(!material.native_image && !material.replacement && source_needs_decode(material.setup.data())) {
                 throw std::runtime_error("World material has no owned image");
             }
             motion_prefix_before_draw(enc,op);
-            if (!g.motion) {
-                motion_begin_native(g,op);
-                if (!motion_snapshot_seed(enc,g)) throw std::runtime_error("Cannot retain native surface resource");
-            }
-            if (!g.motion || !g.motion->native) {
-                throw std::runtime_error("World visual owner unavailable");
-            }
-            if (!motion_write(op,op.surface_layout.depth) || !g.motion || !g.motion->native)
+            ensure_motion(enc,op);
+            if (!motion_write(op,op.surface_layout.depth) || !g.motion)
                 throw std::runtime_error("World owner lost its ordered resource dependency");
             motion_mark_written(op);
-            auto &frame=*g.motion->native;
+            auto &frame=*g.motion;
             frame.authored_depth_actions=true;
             frame.actions.emplace_back(std::shared_ptr<const WorldInstance>(op.world));frame.actions_changed();
             for (const auto &state:{node.source.object.visual,node.source.object.placement_visual}) {
@@ -916,22 +877,18 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 visual_state::remember_camera(frame.camera_sources,*state);
             }
             frame.source_time_ns=std::max(frame.source_time_ns,node.source.object.source.camera.time.time_ns);
-            g.defer_visual(g.motion->native);
+            g.defer_visual(g.motion);
             break;
         }
         case LOp::Draw: {
             Gen &g = *op.g;
             const auto uses_depth=[&](const LOp *draw) {
-                if (draw->clear || draw->clear_depth || draw->surface_layout.depth) return true;
-                const auto runs=std::span(LV.runs).subspan(draw->run_first,draw->run_count);
-                return std::ranges::any_of(runs,[&](const Run &run) {
-                    return scene_attachment_writes(texture_setup(run).second).needs_depth;
-                });
+                if (draw->clear_depth || draw->surface_layout.depth) return true;
+                return draw->run && scene_attachment_writes(texture_setup(LV.runs[*draw->run]).second).needs_depth;
             };
-            const bool depth_only_clear=op.clear_depth && !op.clear && !op.clear_color &&
-                !op.initialize_replaced_color && !op.run_count && !op.surface_layout.color;
-            const bool replaces_depth=op.clear || op.clear_depth ||
-                (op.full_exact_depth_write && op.run_count==1);
+            const bool depth_only_clear=op.clear_depth && !op.clear_color &&
+                !op.initialize_replaced_color && !op.run && !op.surface_layout.color;
+            const bool replaces_depth=op.clear_depth || (op.run && op.full_exact_depth_write);
             if (op.motion_clear) {
                 g.discard_deferred();g.pending_visual.reset();
                 if(!motion_write(op,op.surface_layout.depth))throw std::runtime_error("Stale visual clear");
@@ -955,37 +912,23 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     at1VkRenderPassEnd(pass);
                     g.depth_owner->native_clear();
                     g.depth_owner->clear_pending();
-                    g.motion->native->source_depth_initialized=true;
+                    g.motion->source_depth_initialized=true;
                     g.backdrop_pixels={};
                     g.depth_owner->backdrop_depth_clear=true;
                     LV.encoded_work=true;
-                    LV.applied_raster={enc,g,g.motion->native.get(),0};
+                    LV.applied_raster={enc,g,g.motion.get(),0};
                 }
-                g.defer_visual(g.motion->native);
+                g.defer_visual(g.motion);
                 const ResourcePrefixStamp prefix{op.motion_epoch,op.picture_layout};
                 g.motion_clean_color=prefix;g.depth_owner->motion_clean_z=prefix;g.motion_alpha_from_mover=false;
                 break;
             } else if (retains_raster_draw(op)) {
-                auto &scene=*g.motion->native;
+                auto &scene=*g.motion;
                 if (op.src && !scene.has_source_copy) throw std::runtime_error("Missing scene feedback dependency");
                 if (!motion_write(op,op.surface_layout.depth)) throw std::runtime_error("Stale visual surface write");
                 motion_mark_written(op);
-                for (unsigned index=0;index<op.run_count;++index) {
-                    const auto &run=LV.runs[op.run_first+index];
-                    const auto [si,setup]=texture_setup(run);
-                    // This op publishes a recipe. Only a physical or visual
-                    // recorder that samples it needs the Vulkan image.
-                    std::shared_ptr<DecodedTexture> texture;
-                    if (run.look.scene_rgba8) {
-                        const auto &image=std::get<std::shared_ptr<const ::at1::image::Data>>(LV.material_sources[si]);
-                        texture=native_texture_decoder.prepare_replacement(image,replacement_requires_exact_alpha(setup));
-                    } else if (source_needs_decode(setup,false)) texture=native_texture_decoder.prepare(image_source(setup));
-                    const auto vertices=std::span(LV.vertices).subspan(run.first_vertex,run.vertices);
-                    const bool destination=run.look.native_compose && !setup[51];
-                    scene.hold_draw({run,0,std::move(texture),op.src!=nullptr,destination},setup,vertices,
-                        op.full_exact_depth_write && op.run_count==1);
-                }
-                g.defer_visual(g.motion->native);
+                hold_raster(op);
+                g.defer_visual(g.motion);
                 break;
             } else if(depth_only_clear) {
                 // A depth-only replacement leaves the prior color recipe live.
@@ -994,10 +937,10 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 // A proved full color replacement need not consume the old
                 // color. Its independent depth recipe remains live until a
                 // reader or a proved full Z replacement consumes it.
-                const bool replaces_color=op.clear || op.clear_color || op.full_color_overwrite;
+                const bool replaces_color=op.clear_color || op.full_color_overwrite;
                 const bool replaces_deferred=replaces_color && !op.src && !op.sampled_color &&
                     !op.destination_snapshot;
-                if(!replaces_depth && op.run_count && uses_depth(&op))resolve_depth(&g);
+                if(!replaces_depth && op.run && uses_depth(&op))resolve_depth(&g);
                 if(!replaces_deferred)resolve(&g);
             }
             // Only a physical color writer replaces the previous publication
@@ -1013,12 +956,12 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             // stop the group. A following reader observes each earlier write
             // to its explicit color or depth resource.
             std::array<const LOp*,max_group_ops> ordered{&op};
-            unsigned op_count=1,run_count=op.run_count;
+            unsigned op_count=1;
             const auto shares_source=[&](const LOp &draw) {
                 if (draw.src!=op.src) return false;
                 // The first draw resolved this external color before opening the
                 // pass. Consecutive readers leave it untouched while writing g.
-                return !draw.src || (!draw.src_frozen && !draw.reads_fork_alpha && !draw.initialize_replaced_color &&
+                return !draw.src || (draw.src!=draw.g && !draw.reads_fork_alpha && !draw.initialize_replaced_color &&
                     !draw.sampled_color && !draw.src->visual_dirty && draw.src->color &&
                     draw.src->color!=g.color && draw.src->color_resource!=g.color_resource);
             };
@@ -1026,50 +969,50 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 // The Copy case already hoisted these proven snapshots.
                 for (;LV.cursor<snapshot_group_end;LV.cursor+=2)
                     ordered[op_count++]=&LV.ops[LV.cursor+1];
-                run_count=op_count; // one run per admitted pair
             } else if (!depth_only_clear && !op.motion_seed && !op.motion_reset_color && !op.motion_reset_z && shares_source(op) &&
                        op.surface_layout.valid()) {
-                // Compute target pages lazily; untextured/replacement runs do
-                // not need a page walk at all.
                 while (op_count<ordered.size() && LV.cursor<LV.ops.size()) {
                     const auto paired=LV.ops[LV.cursor].kind==LOp::Copy &&
                         LV.ops[LV.cursor].snapshot_consumer_distance==1 && LV.cursor+1<LV.ops.size();
                     const auto &next=LV.ops[LV.cursor+unsigned(paired)];
                     if (next.kind!=LOp::Draw || next.after!=op.after || next.g!=op.g ||
-                        next.clear || next.clear_color || next.clear_depth || next.initialize_replaced_color ||
+                        next.clear_color || next.clear_depth || next.initialize_replaced_color ||
                         next.motion_seed || next.motion_reset_color || next.motion_reset_z ||
-                        (paired ? next.src!=op.src || next.src_frozen || next.sampled_color || next.reads_fork_alpha : !shares_source(next)) ||
-                        !same_planes(next.surface_layout,op.surface_layout) || run_count>=max_group_ops || next.run_count>max_group_ops-run_count)
+                        (paired ? next.src!=op.src || (next.src && next.src==next.g) || next.sampled_color || next.reads_fork_alpha : !shares_source(next)) ||
+                        !next.run || !same_planes(next.surface_layout,op.surface_layout))
                         break;
                     if (next.motion_marked && !op.motion_marked &&
-                        (!g.motion || !g.motion->native || g.motion->depth_revision!=g.depth_owner->motion_revision)) break;
-                    for (unsigned n=0;n<next.run_count;++n)
-                        (void)texture_setup(LV.runs[next.run_first+n]);
+                        (!g.motion || g.motion->depth_revision!=g.depth_owner->motion_revision)) break;
+                    (void)texture_setup(LV.runs[*next.run]);
                     ordered[op_count++]=&next;
-                    run_count+=next.run_count;
                     LV.cursor+=1+unsigned(paired);
                 }
             }
+            // Only the opening operation can be a drawless clear. Each
+            // subsequent member contributes exactly one raster action.
+            const auto group=std::span(ordered).first(op_count);
+            const unsigned first_draw=op.run ? 0 : 1;
+            const auto draws=group.subspan(first_draw);
             // A drawless color clear has no depth consumer. Binding either
             // depth plane would add a load/store and synchronize unrelated Z.
-            const bool color_only_clear=!run_count && op.clear_color && !op.clear && !op.clear_depth;
+            const bool color_only_clear=draws.empty() && op.clear_color && !op.clear_depth;
             if (g.depth_owner && !color_only_clear)g.depth_owner->backdrop_depth_clear=false;
             if (g.depth_owner && !replaces_depth && g.depth_owner->pending_recipe) {
-                if (std::ranges::any_of(std::span(ordered).first(op_count),uses_depth))
+                if (std::ranges::any_of(group,uses_depth))
                     resolve_depth(&g);
             }
             if (op.motion_marked) motion_prefix_before_draw(enc,op);
             // A newly captured seed is about to be consumed by this physical
             // draw, rather than left untouched for deferred materialization.
             LV.applied_raster={};
-            if (!run_count && (op.clear || op.clear_color || op.clear_depth || op.initialize_replaced_color)) {
+            if (draws.empty() && (op.clear_color || op.clear_depth || op.initialize_replaced_color)) {
                 std::array<At1VkRenderPassColorAttachment,2> colors{
                     AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
                 auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
                 const WorldAttachments target{g.color,g.depth_owner->integer,g.depth};
                 auto pass=target.pass(colors,depth);
-                colors[0].loadOp=op.clear || op.clear_color || op.initialize_replaced_color ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
-                colors[1].loadOp=depth.depthLoadOp=op.clear || op.clear_depth ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
+                colors[0].loadOp=op.clear_color || op.initialize_replaced_color ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
+                colors[1].loadOp=depth.depthLoadOp=op.clear_depth ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
                 colors[0].clearValue={double(op.clear_rgba&255u)/255.,double((op.clear_rgba>>8)&255u)/255.,
                     double((op.clear_rgba>>16)&255u)/255.,double(op.clear_rgba>>24)/255.};
                 depth.depthClearValue=0;
@@ -1078,8 +1021,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 const auto clear=memlog::begin_render(enc,&pass);
                 if (!clear) throw std::runtime_error("Cannot begin source clear");
                 at1VkRenderPassEnd(clear);
-                if (op.clear || op.clear_depth) g.depth_owner->native_clear();
-                if (trace_copies) ++render_passes;
+                if (op.clear_depth) g.depth_owner->native_clear();
+                if (trace_copies) ++stats.passes;
             }
             auto &program=raster_program;
             auto plan=program.source_raster ? program.source_raster->plan : std::make_shared<OwnedScene::Geometry>();
@@ -1090,20 +1033,20 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             for (unsigned channel=0;channel<4;++channel)program.clear[channel]=std::uint8_t(op.clear_rgba>>(channel*8));
             program.source_raster=OwnedScene::RasterInputs{LV.vertices,LV.setups,LV.vbuf,LV.sbuf,
                 LV.raster_setup_bytes,g.raster_view_offset,&bindings,std::move(plan),
-                op.clear || op.clear_color || op.initialize_replaced_color,op.clear || op.clear_depth};
+                op.clear_color || op.initialize_replaced_color,op.clear_depth};
             // Source admission already proved the frozen sprites' destination
             // rectangles. Preserve that load/store footprint in the executor.
-            if (op.src_frozen && op.rect[2] && op.rect[3] &&
-                !op.clear && !op.clear_color && !op.clear_depth && !op.initialize_replaced_color) {
+            if (op.src && op.src==op.g && op.rect[2] && op.rect[3] &&
+                !op.clear_color && !op.clear_depth && !op.initialize_replaced_color) {
                 auto &area=program.source_raster->render_area;
-                for (const auto *draw:std::span(ordered).first(op_count))
+                for (const auto *draw:group)
                     area=scene_snapshot_batch::unite(area,{draw->rect[0],draw->rect[1],draw->rect[2],draw->rect[3]});
             }
-            program.actions.reserve(run_count);
-            const bool seed_fragment_z=op.motion_reset_z && op.motion_full_solid && run_count==1 &&
-                (LV.runs[op.run_first].look.sloped_depth ||
-                 flat_attachment_compare(LV.runs[op.run_first],g.depth_owner->exact_float_view,g.depth_owner->raw_upper_bound()));
-            if (trace_copies) for (const auto *draw:std::span(ordered).first(op_count)) {
+            program.actions.reserve(draws.size());
+            const bool seed_fragment_z=op.motion_reset_z && op.motion_full_solid && op.run && draws.size()==1 &&
+                (LV.runs[*op.run].look.sloped_depth ||
+                 flat_attachment_compare(LV.runs[*op.run],g.depth_owner->exact_float_view,g.depth_owner->raw_upper_bound()));
+            if (trace_copies) for (const auto *draw:group) {
                 if (draw->backdrop) {
                     const auto saved=1u+unsigned(draw->clear_color);
                     backdrop_copies+=saved;backdrop_bytes+=std::uint64_t(g.w)*g.h*4*saved;
@@ -1113,33 +1056,22 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     skipped_color_bytes+=std::uint64_t((draw-1)->rect[2])*(draw-1)->rect[3]*4;
                 }
             }
-            for (const auto *draw:std::span(ordered).first(op_count)) for (unsigned n=0;n<draw->run_count;++n) {
-                const auto &run=LV.runs[draw->run_first+n];
+            for (const auto *draw:draws) {
+                const auto &run=LV.runs[*draw->run];
                 const auto [si,setup]=texture_setup(run);
-                std::shared_ptr<DecodedTexture> texture;
                 const bool guest_band=draw->sampled_color && draw->sampled_color.grid==::at1::display_resources::RasterGrid::guest;
-                if (guest_band) texture=guest_band_texture(enc,draw->sampled_color,setup);
-                else if (run.look.scene_rgba8) {
-                    const auto &replacement=std::get<std::shared_ptr<const ::at1::image::Data>>(LV.material_sources[si]);
-                    texture=native_texture_decoder.acquire_replacement(replacement,replacement_requires_exact_alpha(setup),enc);
-                } else if (source_needs_decode(setup,false)) {
-                    if (draw->src && draw->src_frozen) {
-                        const auto source=frozen_sources.find(draw->src->id);
-                        if (source==frozen_sources.end() || !source->second.contains(si))
-                            throw std::runtime_error("Native feedback has no frozen decoded source");
-                        texture=source->second.at(si);
-                    } else texture=native_texture_decoder.acquire(image_source(setup),enc);
-                }
+                auto texture=guest_band ? guest_band_texture(enc,draw->sampled_color,setup)
+                                        : raster_texture(run,si,setup,enc);
                 const auto source=draw->sampled_color && !guest_band ? draw->sampled_color.raster->color :
-                    draw->src ? (draw->src_frozen ? draw->src->source_snapshot : draw->src->color) : nullptr;
-                OwnedScene::Draw command{run,si,std::move(texture),false,run.look.native_compose && !setup[51],false,source};
-                command.full_depth_overwrite=draw->full_exact_depth_write && draw->run_count==1 && !run.effect;
+                    draw->src ? (draw->src==draw->g ? draw->src->source_snapshot : draw->src->color) : nullptr;
+                OwnedScene::Draw command{run,si,std::move(texture),false,run.look.native_compose && !setup[raster_word::attachment],false,source};
+                command.full_depth_overwrite=draw->full_exact_depth_write && !run.effect;
                 if (draw->reads_fork_alpha) {
                     command.run.look=fork_alpha_look();command.material=fork_alpha_group.get();
                     command.destination=false;
                 } else if (draw->destination_snapshot && scene_copy_exact_depth(run.look) && run.shapes==1 &&
                     ((!run.look.zwrite && !run.look.two_pass) ||
-                     (op_count==1 && run_count==1 && !command.destination && run.flat_zero_depth && g.depth_owner->raw_fits_mask(setup[23]))))
+                     (op_count==1 && !command.destination && run.flat_zero_depth && g.depth_owner->raw_fits_mask(setup[23]))))
                     command.run.look.live_exact_depth=true;
                 program.actions.emplace_back(std::move(command));
             }
@@ -1148,37 +1080,21 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 if (!raster_output || raster_output->layout()!=layout || raster_output->generation()!=g.id ||
                     raster_output->color()!=g.color || raster_output->depth()!=g.depth || raster_output->views().x_scale!=g.x_scale)
                     raster_output=::at1::vulkan_scene::VisualTarget::retain(layout,g.id,g.color,g.depth,0xffffffu,g.x_scale);
-                OwnedScene::RasterStats stats;
                 if (snapshot_census) stats.snapshot=[&](std::size_t action,unsigned planes,unsigned compare) {
-                    unsigned first=0;
-                    for (const auto *draw:std::span(ordered).first(op_count)) {
-                        if (action>=first+draw->run_count) { first+=draw->run_count;continue; }
-                        if (draw==LV.ops.data() || (draw-1)->kind!=LOp::Copy) return;
-                        const auto &copy=*(draw-1);
-                        const auto &run=LV.runs[draw->run_first+action-first];
-                        const auto *setup=texture_setup(run).second;
-                        const auto vertices=std::span(LV.vertices).subspan(run.first_vertex,run.vertices);
-                        const bool flat=!vertices.empty() && std::ranges::all_of(vertices,
-                            [&](const auto &v){return v.z==vertices.front().z;});
-                        snapshot_census->add(copy,*draw,run,setup,flat,planes,compare);
-                        return;
-                    }
+                    const auto *draw=draws[action];
+                    if (draw==LV.ops.data() || (draw-1)->kind!=LOp::Copy) return;
+                    const auto &run=LV.runs[*draw->run];
+                    const auto vertices=std::span(LV.vertices).subspan(run.first_vertex,run.vertices);
+                    const bool flat=!vertices.empty() && std::ranges::all_of(vertices,
+                        [&](const auto &v){return v.z==vertices.front().z;});
+                    snapshot_census->add(*(draw-1),*draw,run,texture_setup(run).second,flat,planes,compare);
                 };
                 {
                     const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::raster);
                     if (!program.record(0,enc,*raster_output,&g,0,nullptr,nullptr,trace_copies ? &stats : nullptr))
                         throw std::runtime_error("Cannot execute ordered source program");
                 }
-                if (trace_copies) {
-                    render_passes+=stats.passes;draw_calls+=stats.draws;joined_runs+=stats.joined;
-                    binding_creates+=stats.binding_creates;binding_hits+=stats.binding_hits;
-                    snapshot_groups+=stats.snapshot_groups;snapshot_shapes+=stats.snapshot_shapes;
-                    field_groups+=stats.field_groups;
-                    field_shapes+=stats.field_shapes;field_elided_bytes+=stats.field_bytes;
-                    for (unsigned plane=0;plane<3;++plane) {
-                        copy_count[plane]+=stats.copies[plane];copy_bytes[plane]+=stats.copy_bytes[plane];
-                    }
-                }
+                stats.snapshot={};
             }
             // Replacement has no dependency on the old Z, but a failed
             // recorder has not replaced it. Keep another bank's producer
@@ -1186,65 +1102,45 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             if (g.depth_owner && replaces_depth)g.depth_owner->clear_pending();
             fork_alpha_group.reset();
             if (trace_copies) batched_ops+=op_count;
-            if (op_count==1 && !run_count && op.clear_color && op.clear_depth)
+            if (draws.empty() && op.clear_color && op.clear_depth)
                 LV.applied_raster={enc,g,nullptr,0};
-            {
-                unsigned slot=0;
-                for (unsigned i=0;i<op_count;++i) {
-                    const auto &draw=*ordered[i];
-                    const auto start=std::exchange(slot,slot+draw.run_count);
-                    if (!motion_write(draw,draw.surface_layout.depth || draw.clear)) continue;
-                    const ResourcePrefixStamp prefix{draw.motion_epoch,draw.picture_layout};
-                    if (draw.motion_reset_color) {
-                        if (draw.surface_layout.color_format==0) g.motion_alpha_from_mover=false;
-                        g.motion_clean_color=g.motion_alpha_from_mover ? ResourcePrefixStamp{} : prefix;
+            for (unsigned i=0;i<op_count;++i) {
+                const auto &draw=*ordered[i];
+                if (!motion_write(draw,draw.surface_layout.depth)) continue;
+                const ResourcePrefixStamp prefix{draw.motion_epoch,draw.picture_layout};
+                if (draw.motion_reset_color) {
+                    if (draw.surface_layout.color_format==0) g.motion_alpha_from_mover=false;
+                    g.motion_clean_color=g.motion_alpha_from_mover ? ResourcePrefixStamp{} : prefix;
+                }
+                if (draw.motion_reset_z) g.depth_owner->motion_clean_z=prefix;
+                if(draw.motion_reset_z && draw.motion_full_solid && draw.run) {
+                    const auto &run=LV.runs[*draw.run];
+                    if((run.look.zwrite || run.look.two_pass) && run.shapes==1) {
+                        const auto *s=texture_setup(run).second;
+                        g.depth_owner->seed_depth_prefix={prefix,g.depth_owner->motion_revision,
+                            full_z16s_seed(std::span(LV.vertices).subspan(run.first_vertex,run.vertices),
+                                run.scissor,g.w,g.h,g.logical_w,g.logical_h,s[6],s[23],s[raster_word::depth],
+                                s[raster_word::sloped_depth]!=0,seed_fragment_z)};
                     }
-                    if (draw.motion_reset_z) g.depth_owner->motion_clean_z=prefix;
-                    if(draw.motion_reset_z && draw.motion_full_solid && draw.run_count==1) {
-                        const auto &run=LV.runs[draw.run_first];
-                        if((run.look.zwrite || run.look.two_pass) && run.shapes==1) {
-                            const auto *s=texture_setup(run).second;
-                            g.depth_owner->seed_depth_prefix={prefix,g.depth_owner->motion_revision,
-                                full_z16s_seed(std::span(LV.vertices).subspan(run.first_vertex,run.vertices),
-                                    run.scissor,g.w,g.h,g.logical_w,g.logical_h,s[6],s[23],s[48],
-                                    s[49]!=0,seed_fragment_z)};
-                        }
-                    }
-                    if (draw.src && draw.src!=&g && draw.src->motion_clean_color.epoch!=draw.motion_epoch) {
-                        // A foreign frozen bank may still contain an earlier
-                        // pose. Its pixels cannot certify the next prefix.
-                        if (draw.surface_layout.color) g.motion_clean_color={};
-                        if (draw.surface_layout.depth) g.depth_owner->motion_clean_z={};
-                    }
-                    motion_mark_written(draw);
-                    {
-                        if (draw.motion_clear) { motion_begin_native(g,draw); continue; }
-                        if (draw.motion_seed && op_count==1) {
-                            motion_begin_native(g,draw);
-                            if(!motion_snapshot_seed(enc,g))throw std::runtime_error("Cannot own a raster feedback prefix");
-                            continue;
-                        }
-                        if (!g.motion || !g.motion->native || draw.clear || draw.clear_color || draw.clear_depth ||
-                            draw.sampled_color || (draw.src && (draw.src!=draw.g || !draw.src_frozen))) {
-                            g.motion.reset(); continue;
-                        }
-                        auto &t=*g.motion->native;
-                        if (draw.src && !t.has_source_copy) {
-                            g.motion.reset(); continue;
-                        }
-                        for (auto j=start;j<slot;++j) {
-                            const auto &item=std::get<OwnedScene::Draw>(program.actions[j]);
-                            const auto &run=LV.runs[draw.run_first+j-start];
-                            const auto [si,setup]=texture_setup(run);
-                            auto vertices=std::span(LV.vertices).subspan(run.first_vertex,run.vertices);
-                            if ((draw.src && item.texture) ||
-                                !std::ranges::all_of(vertices,[si](const Vtx &v) { return (v.si&0x3fffffffu)==si; })) {
-                                throw std::runtime_error("Native raster resource has no complete scene binding");
-                            }
-                            const bool destination=run.look.native_compose && !setup[51];
-                            t.hold_draw({run,0,item.texture,draw.src!=nullptr,destination},setup,vertices,
-                                draw.full_exact_depth_write && draw.run_count==1);
-                        }
+                }
+                if (draw.src && draw.src!=&g && draw.src->motion_clean_color.epoch!=draw.motion_epoch) {
+                    // A foreign frozen bank may still contain an earlier
+                    // pose. Its pixels cannot certify the next prefix.
+                    if (draw.surface_layout.color) g.motion_clean_color={};
+                    if (draw.surface_layout.depth) g.depth_owner->motion_clean_z={};
+                }
+                motion_mark_written(draw);
+                if (draw.motion_clear) {
+                    motion_begin_native(g,draw);
+                } else if (draw.motion_seed && op_count==1) {
+                    motion_begin_native(g,draw);
+                    if(!motion_snapshot_seed(enc,g))throw std::runtime_error("Cannot own a raster feedback prefix");
+                } else if (g.motion) {
+                    if (draw.clear_color || draw.clear_depth || draw.sampled_color ||
+                        (draw.src && (draw.src!=draw.g || !g.motion->has_source_copy))) {
+                        g.motion.reset();
+                    } else if (draw.run) {
+                        hold_raster(draw,&std::get<OwnedScene::Draw>(program.actions[i-first_draw]));
                     }
                 }
             }
@@ -1256,32 +1152,32 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     if (trace_copies) {
         const auto end=tail_trace::Clock::now();
         scene_time->report(trace_frame);
-        constexpr const char *names[]{"scene-source-copy","scene-destination-copy","scene-exact-z-copy",
-                                      "scene-masked-import-copy","scene-authored-z-copy","scene-fork-copy"};
+        constexpr const char *names[]{"scene-source-copy","scene-destination-copy","scene-exact-z-copy"};
         for (unsigned i=0;i<std::size(names);++i)
-            if (copy_count[i]) tail_trace::event(names[i],trace_frame,copy_count[i],copy_bytes[i],trace_start,end);
+            if (stats.copies[i]) tail_trace::event(names[i],trace_frame,stats.copies[i],stats.copy_bytes[i],trace_start,end);
+        if (fork_copies) tail_trace::event("scene-fork-copy",trace_frame,fork_copies,fork_copy_bytes,trace_start,end);
         for (unsigned i=0;i<fork_calls.size();++i)
             if (fork_calls[i]) tail_trace::event(fork_event_names[i],trace_frame,fork_calls[i],fork_bytes[i],trace_start,end);
         for (unsigned i=0;i<fork_barriers.size();++i)
             if (fork_barriers[i]) tail_trace::event(fork_barrier_names[i],trace_frame,fork_barriers[i],fork_barrier_bytes[i],trace_start,end);
         for (unsigned i=0;i<depth_calls.size();++i)
             if (depth_calls[i]) tail_trace::event(depth_event_names[i],trace_frame,depth_calls[i],depth_pixels[i],trace_start,end);
-        if (render_passes)
-            tail_trace::event("scene-render-passes",trace_frame,render_passes,batched_ops,trace_start,end);
-        if (draw_calls)
-            tail_trace::event("scene-draw-calls",trace_frame,draw_calls,joined_runs,trace_start,end);
+        if (stats.passes)
+            tail_trace::event("scene-render-passes",trace_frame,stats.passes,batched_ops,trace_start,end);
+        if (stats.draws)
+            tail_trace::event("scene-draw-calls",trace_frame,stats.draws,stats.joined,trace_start,end);
         if (backdrop_copies)
             tail_trace::event("scene-backdrop-copies-skipped",trace_frame,backdrop_copies,backdrop_bytes,trace_start,end);
         if (depth_only_copies)
             tail_trace::event("scene-destination-rgb-skipped",trace_frame,depth_only_copies,skipped_color_bytes,trace_start,end);
-        if (snapshot_groups)
-            tail_trace::event("scene-snapshot-groups",trace_frame,snapshot_groups,snapshot_shapes,trace_start,end);
-        if (field_groups) {
-            tail_trace::event("scene-ordered-field-groups",trace_frame,field_groups,field_shapes,trace_start,end);
-            tail_trace::event("scene-ordered-field-snapshot-bytes-elided",trace_frame,field_groups,field_elided_bytes,trace_start,end);
+        if (stats.snapshot_groups)
+            tail_trace::event("scene-snapshot-groups",trace_frame,stats.snapshot_groups,stats.snapshot_shapes,trace_start,end);
+        if (stats.field_groups) {
+            tail_trace::event("scene-ordered-field-groups",trace_frame,stats.field_groups,stats.field_shapes,trace_start,end);
+            tail_trace::event("scene-ordered-field-snapshot-bytes-elided",trace_frame,stats.field_groups,stats.field_bytes,trace_start,end);
         }
-        if (binding_creates || binding_hits)
-            tail_trace::event("scene-bind-groups",trace_frame,binding_creates,binding_hits,trace_start,end);
+        if (stats.binding_creates || stats.binding_hits)
+            tail_trace::event("scene-bind-groups",trace_frame,stats.binding_creates,stats.binding_hits,trace_start,end);
 
     }
     const bool finished=!scene_before(upto);

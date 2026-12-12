@@ -52,8 +52,7 @@ SourceSceneBindings &world_candidate_bindings() {
 }
 
 FieldMetadataGroups &source_field_metadata_groups() {
-    // Only the arena page descriptor is persistent; FieldBatch itself
-    // contains raw pointers into the current tape and must stay local.
+    // The page descriptor outlives one field recording and its dynamic offsets.
     static FieldMetadataGroups instance;
     return instance;
 }
@@ -98,7 +97,7 @@ At1VkDescriptorSet create_fork_alpha_group(std::uint64_t view_offset,At1VkTextur
     return make_group(g_gpu.ctx->device,g_gpu.fork_alpha_layout,entries);
 }
 
-std::shared_ptr<WorldUvResident> resident_world_uv_words(std::array<std::uint32_t,2> words,bool source_visible) {
+static std::shared_ptr<WorldUvResident> resident_world_uv_words(std::array<std::uint32_t,2> words,bool source_visible=false) {
     auto result=source_visible ? world_uv_releases.make<WorldUvResident>() : std::make_shared<WorldUvResident>();
     result->device=LV.ctx.device;
     auto &entry=world_uv_literals[words];
@@ -121,7 +120,7 @@ std::shared_ptr<WorldUvResident> resident_world_uv_words(std::array<std::uint32_
     return result;
 }
 
-std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
+static std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
         const scene_source::WorldUvExpression &expression,WorldModelUniform program,
         const scene_source::Matrix &model,const std::shared_ptr<const WorldUvResident> &dependency,
         const std::function<void()> &before_compute) {

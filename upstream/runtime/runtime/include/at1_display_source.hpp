@@ -46,7 +46,7 @@ inline bool source_matches(const Binding &binding) noexcept {
 // Reserved source descriptors are bound by their authenticated counter
 // author, never reconstructed from a framebuffer or texture address.
 inline bool texture_source_matches() noexcept {
-    return source_witness::matches<source_witness::Proof::display_texture>();
+    return source_witness::matches(source_witness::Proof::display_texture);
 }
 inline model::SurfaceId texture_descriptor(unsigned index) noexcept {
     const auto &resources=owner.current();

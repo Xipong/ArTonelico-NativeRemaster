@@ -191,10 +191,16 @@ void exercise_stage_environment(unsigned context) {
            ld32(0xc26534)==13);
     field_camera::cameras[0].camera.sample++;
     assert(draw_list(panorama,decor,0x1ddaac)==first && stage_clamps==1);
+    // A literal tint matching this frame's fade must stay literal when
+    // the next frame changes only the inherited tint.
+    st32(env::stage_tint,0x80656667);
+    const auto matching=draw_list(panorama,decor,0x1ddaac);
+    assert(matching->front()->tint==matching->back()->tint);
     st32(env::stage_tint,0x80706040);
     const auto faded=draw_list(panorama,decor,0x1ddaac);
     assert((*faded)[0]->tint==0x80706040 && (*faded)[0]->geometry==(*first)[0]->geometry);
     assert((*faded)[1]->tint==0x80656667);
+    assert(matching->front()->tint==0x80656667 && first->front()->tint==0x80706050);
     assert(draw_list(panorama,backdrop,0x12fbd4)->front()->panorama_edge==scene_source::PanoramaEdge::none);
     assert(draw_list(decor_list,decor,0x1dd904)->size()==1);
     st32(context+1152,1);

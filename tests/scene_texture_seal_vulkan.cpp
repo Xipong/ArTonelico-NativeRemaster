@@ -81,7 +81,7 @@ owned_image::TextureLease seal_texture_source(std::uint64_t object,unsigned rgba
         {reinterpret_cast<const std::uint8_t *>(&rgba),sizeof rgba}});
     auto s=state(0,PSMCT32);s.ctx[0].tex0=(1ull<<14)|(1ull<<34)|(1ull<<35);
     auto setup=compiled_material(s,0x116).setup;
-    return bind_native_image(setup.data(),nullptr,{object,0,0});
+    return bind_native_image(setup.data(),0,{object,0,0});
 }
 std::vector<unsigned> seal_depth_read(std::uint64_t resource=fixture_color,bool floating=false) {
     const auto source=hw::scene_read_surface(resource);need(bool(source),"read native exact depth");

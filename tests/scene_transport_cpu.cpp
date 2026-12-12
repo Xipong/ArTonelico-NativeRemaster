@@ -12,7 +12,6 @@ namespace effect = at1::effect_author;
 using transport::Delivery;
 using transport::Stamp;
 namespace live = ps2::renderer::authored_scene;
-using Payload = std::variant<std::monostate, live::Marker>;
 
 effect::Group group(unsigned id) {
     effect::Group value;
@@ -49,11 +48,10 @@ void bus_order() {
     std::thread consumer([&] {
         bus::role() = bus::Role::Render;
         bus::Header h;
-        const std::uint8_t *bytes;
         const auto receive = [&](bus::Type type, unsigned id) {
             for (;;) {
                 const auto wake = render.wake_ticket();
-                if (render.peek(h, bytes)) break;
+                if (render.peek(h)) break;
                 render.wait_for_work(1,wake);
             }
             assert(h.type == type && h.arg0 == id);
@@ -68,7 +66,7 @@ void bus_order() {
             receive(bus::kWorldScene, i);
             render.pop();
             receive(bus::kAuthoredScene, 0);
-            auto &payload = render.front_operand<Payload>();
+            auto &payload = render.front_operand<live::Marker>();
             const auto result = live::receive(payload, current,
                 [&](std::shared_ptr<const effect::Group> work, auto scene, auto, auto) {
                     assert(scene == current.scene && i != count / 2);
@@ -88,7 +86,7 @@ void bus_order() {
         render.hold();
         bus::render().post({bus::kWorldScene, i, 0});
         auto packet = group(i);
-        while (!live::publish<Payload>(render, source, std::move(packet)))
+        while (!live::publish(render, source, std::move(packet)))
             std::this_thread::yield();
         if (i == count / 2) ++source.scene;
         bus::render().post_boundary({bus::kPresent, i, 0});
@@ -101,20 +99,20 @@ void held_boundaries() {
     auto &render = bus::render();
     for (const auto boundary : {bus::kReset, bus::kSoftReset, bus::kVblank, bus::kState, bus::kProfileBoundary, bus::kPresent}) {
         // The producer can reuse its source as soon as the marker is posted.
-        std::uint8_t owned[16];
-        std::memset(owned, 0x7d, sizeof owned);
+        std::array<std::uint8_t,16> owned;
+        owned.fill(0x7d);
         render.hold();
-        bus::render().post({bus::kWorldScene, 41, 0, owned});
+        bus::render().prepare_operand<decltype(owned)>()=owned;
+        bus::render().post({bus::kWorldScene, 41, 0});
         assert(render.empty());
-        std::memset(owned, 0, sizeof owned);
+        owned.fill(0);
         bus::render().post_boundary({boundary, 42, 0});
 
         bus::Header h;
-        const std::uint8_t *bytes;
-        assert(render.peek(h, bytes) && h.type == bus::kWorldScene && h.arg0 == 41 && h.bytes == sizeof owned);
-        for (std::size_t i = 0; i < sizeof owned; ++i) assert(bytes[i] == 0x7d);
+        assert(render.peek(h) && h.type == bus::kWorldScene && h.arg0 == 41);
+        for (auto byte : render.front_operand<decltype(owned)>()) assert(byte==0x7d);
         render.pop();
-        assert(render.peek(h, bytes) && h.type == boundary && h.arg0 == 42);
+        assert(render.peek(h) && h.type == boundary && h.arg0 == 42);
         render.pop();
         assert(render.empty());
     }
@@ -125,11 +123,11 @@ void cutover_admission() {
     const auto stamp=live::source_stamp(551);
     bus::role()=bus::Role::Render;
     auto refused=group(9);
-    assert(!live::publish<Payload>(render,stamp,std::move(refused)) && !refused.passes.empty() && render.empty());
+    assert(!live::publish(render,stamp,std::move(refused)) && !refused.passes.empty() && render.empty());
     bus::role()=bus::Role::Emulation;
     auto without_passes=group(0);
     without_passes.passes.clear();
-    assert(!live::publish<Payload>(render,stamp,std::move(without_passes)));
+    assert(!live::publish(render,stamp,std::move(without_passes)));
     assert(!without_passes.images.empty());
 
     // Independent guest work can cross the publication frontier with a fully
@@ -139,17 +137,16 @@ void cutover_admission() {
     for(unsigned i=1;i<=receipts.size();++i) {
         auto value=group(i);
         if(i==1)source_allocation=value.passes.data();
-        receipts[i-1]=live::publish<Payload>(render,stamp,std::move(value),{40+i,60+i});
+        receipts[i-1]=live::publish(render,stamp,std::move(value),{40+i,60+i});
         assert(receipts[i-1]);
     }
     std::shared_ptr<const effect::Group> retained;
     std::thread consumer([&] {
         bus::role()=bus::Role::Render;
         bus::Header h;
-        const std::uint8_t *bytes;
         for(unsigned i=1;i<=receipts.size();++i) {
-            assert(render.peek(h,bytes) && h.type==bus::kAuthoredScene && !h.bytes);
-            auto &slot=render.front_operand<Payload>();
+            assert(render.peek(h) && h.type==bus::kAuthoredScene);
+            auto &slot=render.front_operand<live::Marker>();
             try {
                 const auto result=live::receive(slot,i==3 ? Stamp{} : stamp,[&](std::shared_ptr<const effect::Group> group,std::uint64_t scene,std::uint64_t serial,live::Target destination) {
                     assert((destination==live::Target{40+i,60+i}));
@@ -166,7 +163,7 @@ void cutover_admission() {
             } catch(const std::runtime_error &error) {
                 assert(i==4 && std::string_view(error.what())=="controlled renderer admission failure");
             }
-            assert(std::holds_alternative<std::monostate>(slot));
+            assert(!slot.request);
             render.pop();
         }
     });
@@ -200,17 +197,16 @@ void cutover_after_saturated_prefix() {
     // A stopped renderer leaves the admission decision pending. The EE can
     // publish both forms and dispatch the next source writer immediately.
     auto work=group(12);
-    auto receipt=live::publish<Payload>(render,stamp,std::move(work));
+    auto receipt=live::publish(render,stamp,std::move(work));
     assert(receipt);
     bus::role()=bus::Role::Render;
     bus::Header h;
-    const std::uint8_t *bytes;
     for(unsigned i=0;i<count;++i) {
-        assert(render.peek(h,bytes) && h.type==bus::kWorldScene && h.arg0==i);
+        assert(render.peek(h) && h.type==bus::kWorldScene && h.arg0==i);
         render.pop();
     }
-    assert(render.peek(h,bytes) && h.type==bus::kAuthoredScene && !h.bytes);
-    auto &slot=render.front_operand<Payload>();
+    assert(render.peek(h) && h.type==bus::kAuthoredScene);
+    auto &slot=render.front_operand<live::Marker>();
     assert(live::receive(slot,stamp,[&](std::shared_ptr<const effect::Group> group,std::uint64_t scene,std::uint64_t serial,live::Target) {
         assert(scene==stamp.scene && serial==receipt->serial);
         check(*group,12);
@@ -225,10 +221,10 @@ void cutover_after_saturated_prefix() {
     bounded.post({bus::kWorldScene,0,0});
     bounded.post({bus::kWorldScene,1,0});
     auto refused=group(13);
-    assert(!live::publish<Payload>(bounded,stamp,std::move(refused)));
+    assert(!live::publish(bounded,stamp,std::move(refused)));
     check(refused,13);
     for(unsigned i=0;i<2;++i) {
-        assert(bounded.peek(h,bytes) && h.type==bus::kWorldScene && h.arg0==i);
+        assert(bounded.peek(h) && h.type==bus::kWorldScene && h.arg0==i);
         bounded.pop();
     }
     assert(bounded.empty());
@@ -237,7 +233,7 @@ void cutover_after_saturated_prefix() {
     {
         bus::Ring retired;
         retired.start(2);
-        abandoned=live::publish<Payload>(retired,stamp,std::move(refused));
+        abandoned=live::publish(retired,stamp,std::move(refused));
         assert(abandoned);
     }
     try { (void)abandoned->accepted(); assert(false); }
@@ -286,8 +282,7 @@ void wake_aware_deadline() {
         assert(Clock::now()-begin<1s); // notification, not the two-second timer
         if (held) {
             bus::Header h;
-            const std::uint8_t *bytes;
-            assert(ring.peek(h,bytes) && h.type==bus::kPresent && h.arg0==71 && h.arg1==3);
+            assert(ring.peek(h) && h.type==bus::kPresent && h.arg0==71 && h.arg1==3);
             ring.pop();
         }
     }
@@ -297,8 +292,7 @@ void wake_aware_deadline() {
     assert(ring.wait_for_deadline(begin+2s,ring.wake_ticket(),false));
     assert(Clock::now()-begin<1s);
     bus::Header h;
-    const std::uint8_t *bytes;
-    assert(ring.peek(h,bytes) && h.arg0==90);
+    assert(ring.peek(h) && h.arg0==90);
     ring.pop();
     const auto due=Clock::now()+2ms;
     assert(ring.wait_for_deadline(due,ring.wake_ticket(),false));

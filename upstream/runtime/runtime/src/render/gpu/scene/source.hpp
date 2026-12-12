@@ -13,8 +13,6 @@ void reset_physical_prefix() noexcept;
 // inherit proof for a different color target whose depth was overwritten.
 bool motion_write(const LOp &op,bool depth) noexcept;
 
-void motion_begin(Gen &g,std::uint64_t layout);
-
 inline std::shared_ptr<OwnedScene> acquire_composition() {
     for (const auto &slot:LV.visual_compositions)
         if (slot.use_count()==1)return slot;
@@ -23,8 +21,9 @@ inline std::shared_ptr<OwnedScene> acquire_composition() {
 
 void motion_begin_native(Gen &g,const LOp &draw);
 
-void copy_seed_plane(At1VkEncoder enc,At1VkTexture src,At1VkTexture dst,At1VkExtent3D extent,
-                     At1VkTextureAspect aspect=At1VkTextureAspect_All,At1VkOrigin3D source={},At1VkOrigin3D destination={});
+// A scalar depth seed may initialize either representation independently.
+bool clear_depth_planes(At1VkEncoder,At1VkTexture raw,At1VkTexture floating,std::uint32_t value,
+                        scene_snapshot_batch::Rect area={},At1VkStringView label=AT1_VK_STRING_VIEW_INIT);
 
 // A snapshot is one dependency on the attachment tuple. Optional planes
 // are selected by the seed's storage contract, never by the driver.
@@ -42,6 +41,13 @@ enum class SeedRole { attachment_tuple, color_continuation };
 
 bool motion_snapshot_seed(At1VkEncoder enc,Gen &g,SeedRole role=SeedRole::attachment_tuple);
 
+inline void ensure_motion(At1VkEncoder encoder,const LOp &op,SeedRole role=SeedRole::attachment_tuple) {
+    auto &g=*op.g;
+    if (g.motion) return;
+    motion_begin_native(g,op);
+    motion_snapshot_seed(encoder,g,role);
+}
+
 // This is an optimization of a source-owned prefix, not a fall back to
 // blending endpoints. Only a complete native overwrite can authorize a
 // plane, and a written mover permanently consumes that authorization until
@@ -51,7 +57,7 @@ void motion_mark_written(const LOp &op) noexcept;
 inline void motion_prefix_before_draw(At1VkEncoder enc,const LOp &op) {
     auto &g=*op.g;
     if (!op.picture_layout || op.motion_epoch!=LV.motion_epoch || !g.depth_owner ||
-        op.clear || op.clear_color || op.clear_depth || op.motion_seed || op.motion_clear ||
+        op.clear_color || op.clear_depth || op.motion_seed || op.motion_clear ||
         owns_motion_prefix(op)) return;
     // Never seed over an unsupported suffix or an already-drawn mover.
     const ResourcePrefixStamp prefix{op.motion_epoch,op.picture_layout};
@@ -65,8 +71,6 @@ void publish_visual_scene(const LOp &op);
 
 void record_motion_authored(const LOp &op,const SceneWork::Effect &work,const ::at1::effect_author::Group &group);
 
-void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0);
-
 std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::uint32_t logical_h = 0,
                               bool depth = true,std::uint64_t trace_source=0,
                               SceneColorStorage retained_color={});
@@ -74,8 +78,6 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
 // A leased present owns color. Recorded operations retain the old Gen and
 // its exact views, while the new generation shares the working depth plane.
 Gen *writable_scene(Gen *old, SceneForkReason reason,std::uint64_t trace_source=0);
-
-bool create_shadow(SceneShadow &shadow,int width,int height);
 
 inline void release_idle_source_snapshots() {
     for (auto &slot:LV.free_sources) slot.storage.reset();
@@ -85,8 +87,6 @@ inline void release_idle_source_snapshots() {
 // encoded views, and the next source is ordered behind that handoff. No
 // published color, decoded texture or motion recipe owns the scratch pixels.
 void recycle_source_snapshot(Gen *g);
-
-void retire_idle_shadows(SceneWork::ShadowExtent drawable);
 
 // The source recorder queues each copy before its readers and drains the
 // previous handoff before recording the next. Published colors and frozen
@@ -125,43 +125,18 @@ inline bool scene_indexed_point_sprite(const std::uint32_t *s, const ScenePrimit
     return !rgba8 && r.kind()==ScenePrimitive::Kind::rectangle && (s[0]&(texture|fixed_uv|bilinear))==(texture|fixed_uv) && scene_indexed_psm(s[14]);
 }
 
-unsigned scene_static_sprite_scale(const std::uint32_t *s,const ScenePrimitive &r,bool replacement,
-                                   std::array<std::uint32_t,2> &bounds);
-
-// Points and lines cover discrete logical cells. Their texture coordinates,
-// fog and integer depth are carried by those cells into the normal painter.
-bool scene_discrete_shape_ok(const std::uint32_t *s, const ScenePrimitive &r);
-
 void scene_discrete_shape_vertices(const ScenePrimitive &r, std::uint32_t si, bool raw_depth=false);
 
 void scene_shape_vertices(const ScenePrimitive &r, std::uint32_t si, bool raw_depth=false);
 
 bool scene_replacement_payload(const SceneReplacement &replacement);
 
-Gen *demand_chart(Gen &bank);
-void admit_saved_color(std::uint64_t resource);
-
-// A textured surface material names its current native owner directly.
-Gen *scene_native_source(const std::uint32_t *s, bool replacement,std::uint64_t resource=0);
-
 inline constexpr unsigned kSurfaceOnlySource=2097152u;
-bool scene_surface_only_source(const std::uint32_t *s,const ScenePrimitive &r,
-                               const Gen &source,bool mip_selection,
-                               const std::array<std::uint32_t,2> *cells,std::uint32_t *copy_rect);
-
-// Bound a sprite's snapshot to its rasterized geometry and scissor. Keep
-// one logical-cell envelope and one physical pixel of slack for GS cell
-// coverage (feedback only) and hardware subpixel rounding.
-bool scene_sprite_destination(const ScenePrimitive &r, bool full_surface,
-                              const std::uint32_t (&sc)[4], std::uint32_t (&dst)[4], float portrait_dx);
-
-bool scene_primitive_destination(const ScenePrimitive &r,bool full_surface,
-                                 const std::uint32_t (&sc)[4],std::uint32_t (&dst)[4]);
 
 bool scene_material_af(const std::uint32_t *s, const ScenePrimitive &r,
                        std::span<const std::uint32_t> replacement);
 
-// Texture charts occupy words 42..47 according to the material's source.
+// The source selects how to interpret the six texture chart words.
 // Native level-zero triangles have neither a framebuffer nor a sprite chart.
 // Compile WMS/WMT once alongside the resident setup shared by all its poses.
 void stock_triangle_address(std::array<std::uint32_t,kHwSetup> &words);
@@ -170,7 +145,8 @@ inline constexpr unsigned surface_sampling_charts=4194304u|4096u|8u|16u;
 inline bool screen_uses_decoded_level_zero(const std::uint32_t *words,bool replacement,bool anisotropic) {
     // Point/linear addressing, atlas bounds, modulation, fog and exact alpha
     // filtering are shared by both programs. Only their texture owners differ.
-    return !(words[0]&2u) || (!replacement && !anisotropic && !words[52] && !(words[41]&surface_sampling_charts));
+    return !(words[0]&2u) || (!replacement && !anisotropic && !words[raster_word::mip_policy] &&
+        !(words[raster_word::source_flags]&surface_sampling_charts));
 }
 
 // Native projection is applied only to owned PC vertices. Original GS
@@ -180,11 +156,8 @@ inline float scene_project_x(float x, std::uint32_t logical_w = SC.chart().logic
     if (x_scale == ::at1::camera::wide_x_scale) return at1_scene_visibility::project_x(x,float(logical_w));
     return float(::at1::camera::project_x(x,logical_w,x_scale));
 }
-inline std::uint32_t scene_projected_edge(float edge, std::uint32_t size, std::uint32_t logical) {
-    return projected_sample_start(edge,size,logical);
-}
 inline std::uint32_t scene_x_edge(float edge) {
-    return scene_projected_edge(scene_project_x(edge), SC.chart().width, SC.chart().logical_w);
+    return projected_sample_start(scene_project_x(edge), SC.chart().width, SC.chart().logical_w);
 }
 // A whole source viewport is the native world viewport. A smaller explicit
 // scissor remains a source-space UI/scene clip and follows the same projection.
@@ -213,8 +186,6 @@ void scene_discrete_target_edges(std::size_t begin, unsigned width, unsigned hei
 
 } // namespace live
 
-void make_scene_canvas_pipeline(Context &ctx);
-
 // Finite shader/attachment signatures, derived from the renderer's semantic
 // states. Material numbers, fades, gates and texture replacements are values.
 void prepare_scene_pipelines();
@@ -230,54 +201,19 @@ void prepare_sprite_inputs(Context &ctx,FixedRasterInputs &inputs);
 
 void sprite_materials(const FixedRasterInputs &inputs, PipelineUse use);
 
-bool scene_init(Context &ctx);
-
-void scene_reset_work();
-
-namespace live { void reset_scene_binding_caches(); }
-
-void scene_reset(bool source_replaced);
-
-void scene_release_writer();
-
-// Reactivate the actual still-owned color bank at the writer's ordered
-// frontier. No screen copy, temporal hold or extra draw. Depth-dependent
-// work may resume only with a current exact depth lease. Old seal commands
-// retain their Gen; writable_scene will fork RGB if a present leases it.
-live::SceneTarget *scene_retained_target(std::uint64_t resource,std::uint64_t depth_resource,
-                                                   bool needs_depth);
-bool scene_resume_retained(live::SceneTarget *target);
-
-void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h,
-                  bool widescreen, float x_scale);
-
-void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h,
-                  bool widescreen);
-
-void scene_audit_wide_refusal(WideRefusal stage, const char *reason, std::uint64_t ingress_frame,
-                              std::uint32_t command, const SceneSurfaceBinding &requested);
-
-bool scene_unclipped_visible(const std::uint32_t *s, const ScenePrimitive &r, int portrait_dx,
-                             const char **refusal);
-
 namespace live {
-LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32_t width,
-                      std::uint32_t height);
 
-// Source recording and its later samples share these short-lived texture
-// leases. A recycled tile's preceding encoders have all been handed off to
-// the same queue before the new capture can overwrite its contents.
-std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::uint64_t epoch,const OutlineCapture *outline,bool &reuse);
+// The source tape may resume a retained color writer only before encoding.
+inline bool can_resume() { return !SC.selection && !LV.prepared && !LV.cursor; }
+
+inline bool compatible_scale(const Gen &g) {
+    return g.admitted_layout!=authored_scene::layout.load(std::memory_order_relaxed) ||
+        g.chart_pending || g.scale==LV.ctx.scale;
+}
 
 const HeldCanvasInk *retain_scene_canvas(const LOp &op,const SceneCanvasData &data,bool &reuse);
 
 } // namespace live
-
-SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::native_ui::Canvas &canvas,
-                         std::uint32_t param_offset);
-
-SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::native_ui::Canvas &canvas,
-                         std::uint32_t param_offset, const ScenePartyPart *party);
 
 // Tests that reject every fragment, or mask both attachments, do not
 // require a texture; their original place in source order is unchanged.
@@ -286,63 +222,20 @@ struct SceneWrites {
     bool any() const noexcept { return color||depth; }
 };
 SceneWrites scene_attachment_writes(const std::uint32_t *s) noexcept;
-bool scene_no_attachment_write(const std::uint32_t *s) noexcept;
-
-// Classify the actual source roster, not the broad physical address range
-// of a target that might be masked. Special typed owners use their separate
-// proof and are not elided by this ordinary-raster rule.
-SceneWrites scene_batch_writes(const SceneBatch &b) noexcept;
-
-bool scene_full_opaque_rect(const live::Gen &g, const ScenePrimitive &r,
-                                   const std::uint32_t *s, unsigned color_format);
-
-bool scene_full_ct32_backdrop(const live::Gen &g,const ScenePrimitive &r,const std::uint32_t *s);
-
-bool scene_color_fork_compatible(const live::Gen *g,std::uint32_t logical_w,
-                                       std::uint32_t logical_h,bool wide,float x_scale,
-                                       std::uint32_t width,std::uint32_t height,std::uint64_t resource);
-
-std::array<std::uint32_t,2> scene_target_extent(const SceneBatch &b);
-
-std::optional<scene_source::RoomViewport> scene_room_viewport(std::uint64_t color,std::uint64_t depth,
-                                                              unsigned width,unsigned height) noexcept;
-
-void scene_surface_bindings(const std::array<SceneSurfaceBinding,2> &bindings);
-void scene_surface_binding(const SceneSurfaceBinding &binding);
-void scene_surface_owner(std::uint64_t resource,std::weak_ptr<const void> owner);
-void scene_display_bindings(const ::at1::display_resources::Lease &owner,
-                            const std::array<SceneSurfaceBinding,2> &bindings);
-std::vector<SceneSurfaceBinding> scene_surface_bindings();
-
-std::pair<std::uint64_t,std::uint64_t> scene_surface_identity(const SceneBatch &b);
 
 namespace live {
-SceneOutput target_chart(const SceneSurfaceBinding &binding,unsigned color_format);
 
 inline static bool matches_chart(const Gen &g,const SceneOutput &chart) {
     return g.w==int(chart.width) && g.h==int(chart.height) && g.scale==LV.ctx.scale &&
         g.x_scale==chart.x_scale && g.widescreen==chart.widescreen;
 }
 
-Gen *depth_producer(std::uint64_t resource,const SceneOutput &chart);
-
-// A checkpoint has one saved value per color and per shared Z. Only a real
-// consumer creates storage. A new color can acquire its saved Z even when
-// none of the colors serialized alongside it have been requested.
-Gen *saved_depth_source(std::uint64_t resource);
-
 void admit_saved_color(std::uint64_t resource);
-
-void publish_chart_depth(const Gen &owner);
 
 Gen *demand_chart(Gen &old);
 }
 
 void scene_bind_target(const SceneBatch &b,live::LOp **color_init=nullptr);
-
-void scene_display_target(const SceneBatch &target);
-
-void scene_clear_offscreen_rgba5551(const SceneBatch &target,std::uint32_t rgba);
 
 namespace internal {
 // These Upload allocations are immutable after publication. Queue order cannot change a
@@ -420,13 +313,7 @@ std::shared_ptr<const live::WorldMesh> resident_mesh(
         const std::shared_ptr<const scene_source::WorldGeometry> &geometry);
 }
 
-void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue> value);
-
-void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired);
-
 void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc);
-
-void scene_world_draw(SceneWorldDraw draw);
 
 namespace internal {
 struct DialogueCapture {
@@ -438,9 +325,6 @@ struct DialogueCapture {
 };
 extern DialogueCapture scene_dialogue;
 }
-void scene_batch(const SceneBatch &b, bool mipmapped);
-
-ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool audit);
 
 namespace internal {
 using SceneCanvasX=at1::ui_coordinates::source::CanvasSpan;
@@ -458,83 +342,19 @@ struct DialogueHorizontalEdit {
     SceneCanvasX x;
 };
 }
-bool scene_dialogue_begin(const at1::dialogue_scene::Ticket &ticket);
-void scene_dialogue_cancel();
-void scene_dialogue_retire();
-at1::dialogue_scene::Receipt scene_dialogue_selected();
-
-at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticket &ticket,
-        std::span<ScenePartyParam> params, bool empty_body);
-
-void scene_party_finish(const ScenePartyTicket &ticket, unsigned count);
-
-void scene_finish_hud(const at1::hud_source::FrameRoster &hud,bool wide);
-
-void scene_seal_selection();
 
 namespace internal {
 live::Gen *surface_generation(std::uint64_t resource,bool consume=true);
 std::shared_ptr<const void> color_lease(live::Gen &generation);
 }
 
-void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
-                         std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround,
-                         ::at1::display_resources::RasterLease raster,::at1::display_resources::RasterGrid grid);
-
 void queue_visual_read(live::Gen &g,bool depth=false);
-
-SceneColorRead ordered_color_read(live::Gen &bank,bool depth);
-
-SceneColorRead scene_read_color(std::uint64_t resource);
-
-SceneSurfaceRead scene_read_surface(std::uint64_t resource);
-
-SceneCheckpointPlanes scene_checkpoint_planes(const SceneSurfaceRead &surface);
-
-void scene_publish_checkpoint_planes(const SceneSurfaceRead &surface,const SceneCheckpointPlanes &value);
 
 namespace live {
 void restore_saved_planes(At1VkEncoder encoder,Gen &g,bool color,bool depth);
 }
-void scene_export_depth(At1VkEncoder encoder,std::uint64_t resource);
-
-SceneSavedSurface scene_saved_surface(std::uint64_t resource);
-
-// Imported planes can differ. Grant the exact-grid proof only for the restored samples.
-bool checkpoint_has_exact_float(const SceneSurfaceValue &value);
-
-void scene_restore_surface_values(std::vector<SceneSurfaceValue> values);
-
-SceneTexture scene_seal_texture(SceneTextureDestination destination, void *context);
-
-std::uint64_t scene_encounter_field(std::uint64_t resource);
-
-void scene_position(std::uint32_t commands);
-
-SceneAttachment scene_attachment(std::uint32_t logical_w,std::uint32_t logical_h,std::uint64_t color,std::uint64_t depth);
-
-SceneAttachment scene_attachment_for_color(std::uint64_t resource);
-
-void scene_visual_audit(std::uint64_t picture) noexcept;
-
-void scene_close_visual_roster(std::int64_t game_ns);
-
-std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_ns);
-
-bool scene_accepts_authored(std::uint64_t generation) noexcept;
-
-bool scene_pending();
-bool scene_needs_encoder() noexcept;
-bool scene_has_logical_prefix(std::uint32_t upto) noexcept;
-bool scene_encoded_work() noexcept;
-
-bool scene_before(std::uint32_t command);
-
-void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::span<ScenePartyParam> params);
 
 void scene_commit_party(bool prepare,std::span<ScenePartyParam> params={});
-
-void scene_prepare(std::span<ScenePartyParam> params);
 
 // Only explicit native-resource draws consume the source raster buffers.
 // A visual publication keeps its own persistent geometry and never uploads

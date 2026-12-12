@@ -51,9 +51,8 @@ int run(std::size_t capacity, std::uint32_t messages, std::uint32_t seed) {
         bool expect_seal = true, expect_clock = true;
         while (expect < messages) {
             Header h;
-            const std::uint8_t *payload = nullptr;
             const auto wake = ring.wake_ticket();
-            if (!ring.peek(h, payload)) {
+            if (!ring.peek(h)) {
                 const auto t0 = std::chrono::steady_clock::now();
                 ring.wait_for_work(2000,wake);
                 sleeps.fetch_add(1);
@@ -79,11 +78,14 @@ int run(std::size_t capacity, std::uint32_t messages, std::uint32_t seed) {
                 continue;
             }
             expect_clock = expect_seal = true;
-            const std::uint32_t n = h.arg0, bytes = h.bytes;
-            const unsigned expected_bytes = n % 3 == 2 ? Message::max_payload : n % 3 == 1 ? 16 : 0;
-            bool ok = bytes == expected_bytes && n == expect && h.type == static_cast<std::uint32_t>(kWorldScene) + (n % 3) && h.arg1 == (n ^ 0x5A5A5A5Au);
-            for (std::uint32_t i = 0; ok && i < bytes; ++i) ok = payload[i] == pattern(n, i);
-            if (!ok && errors.fetch_add(1) < 5) std::fprintf(stderr, "wrong message: expected %u, got %u (%u bytes, type %u)\n", expect, n, bytes, h.type);
+            const auto n=h.arg0;
+            const auto *small=ring.front_operand_if<std::array<std::uint8_t,16>>();
+            const auto *large=ring.front_operand_if<std::array<std::uint8_t,96>>();
+            bool ok = n==expect && h.type==kWorldScene+n%3 && h.arg1==(n^0x5A5A5A5Au) &&
+                      bool(small)==(n%3==1) && bool(large)==(n%3==2);
+            if (small) for (unsigned i=0;i<small->size();++i) ok &= (*small)[i]==pattern(n,i);
+            if (large) for (unsigned i=0;i<large->size();++i) ok &= (*large)[i]==pattern(n,i);
+            if (!ok && errors.fetch_add(1)<5) std::fprintf(stderr,"wrong message: expected %u, got %u (type %u)\n",expect,n,h.type);
             ring.pop();
             ++expect;
             if (rng() % 4096 == 0) std::this_thread::sleep_for(std::chrono::microseconds(rng() % 3000));   // let the ring fill up
@@ -100,7 +102,7 @@ int run(std::size_t capacity, std::uint32_t messages, std::uint32_t seed) {
 
     std::mt19937 rng(seed);
     std::array<std::uint8_t, 16> ticket;
-    std::array<std::uint8_t, Message::max_payload> picture;
+    std::array<std::uint8_t, 96> picture;
     for (std::uint32_t n = 0; n < messages; ++n) {
         if (n % 137 == 0) {
             ring.seal(std::make_unique<Ring::Picture>(n, 0));
@@ -111,7 +113,8 @@ int run(std::size_t capacity, std::uint32_t messages, std::uint32_t seed) {
         const auto stamp = n ^ 0x5A5A5A5Au;
         auto send = [&](auto &payload) {
             for (unsigned i = 0; i < payload.size(); ++i) payload[i] = pattern(n, i);
-            ring.post({type, n, stamp, payload});
+            ring.prepare_operand<std::decay_t<decltype(payload)>>()=payload;
+            ring.post({type, n, stamp});
         };
         switch (n % 3) {
         case 0: ring.post({type, n, stamp}); break;
@@ -155,23 +158,22 @@ void check_source_frontier() {
     }
     ee.join();
     Header h;
-    const std::uint8_t *payload;
     if (ring.pending_pictures()!=2) std::abort();
     for (auto value : {1u,2u}) {
-        if (!ring.peek(h,payload) || h.type!=kWorldScene || h.arg0!=value) std::abort();
+        if (!ring.peek(h) || h.type!=kWorldScene || h.arg0!=value) std::abort();
         ring.pop();
         if (ring.pending_pictures()!=2) std::abort();
     }
     for (auto frame : {1927u,1928u}) {
-        if (!ring.peek(h,payload) || h.type!=kVblank || h.arg0!=frame || ring.vblank_intervals()!=1) std::abort();
+        if (!ring.peek(h) || h.type!=kVblank || h.arg0!=frame || ring.vblank_intervals()!=1) std::abort();
         ring.pop();
-        if (!ring.peek(h,payload) || h.type!=kPresent || h.arg0!=frame) std::abort();
+        if (!ring.peek(h) || h.type!=kPresent || h.arg0!=frame) std::abort();
         auto *receipt=ring.front_picture();
-        if (!ring.peek(h,payload) || ring.front_picture()!=receipt || receipt->header.arg1!=frame+1) std::abort();
+        if (!ring.peek(h) || ring.front_picture()!=receipt || receipt->header.arg1!=frame+1) std::abort();
         if (ring.pending_pictures()!=1929u-frame) std::abort();
         ring.pop();
     }
-    if (ring.pending_pictures()!=0 || !ring.empty() || ring.peek(h,payload)) std::abort();
+    if (ring.pending_pictures()!=0 || !ring.empty() || ring.peek(h)) std::abort();
 
     // Exact captures can accumulate without a single draw. Check concurrent
     // publication, retirement, and page rollover on the source cursor.
@@ -181,7 +183,7 @@ void check_source_frontier() {
     for (unsigned n=0;n<10000;++n) {
         for (;;) {
             const auto wake = ring.wake_ticket();
-            if (ring.peek(h,payload)) break;
+            if (ring.peek(h)) break;
             ring.wait_for_work(100,wake);
         }
         if (h.type!=kPresent || h.arg0!=n || ring.front_picture()->header.arg1!=n+1 ||
@@ -207,11 +209,10 @@ void check_elastic_frontier() {
         for (unsigned n=0;n<count;++n) {
             ring.hold();
             auto &operand=ring.prepare_operand<Operand>();
-            const auto receipt=ring.defer_post({kScreenPrimitive,n,0});
+            const auto receipt=ring.defer_post({kScreenPrimitive,n,n+1});
             if(!receipt || !ring.can_extend(receipt)) std::abort();
             operand.value=std::make_unique<unsigned>(n^0xdeadbeefu);
             if(&ring.deferred_operand<Operand>(receipt)!=&operand) std::abort();
-            if(!ring.replace_deferred(receipt,{kScreenPrimitive,n,n+1})) std::abort();
             ring.finish_deferred(receipt);
             ring.publish_vblank(n);
             ring.seal(std::make_unique<Ring::Picture>(n,n+2));
@@ -228,33 +229,32 @@ void check_elastic_frontier() {
     }
     ee.join();
     Header h;
-    const std::uint8_t *payload;
     for(unsigned n=0;n<count;++n) {
-        if(!ring.peek(h,payload) || h.type!=kScreenPrimitive || h.arg0!=n || h.arg1!=n+1)
+        if(!ring.peek(h) || h.type!=kScreenPrimitive || h.arg0!=n || h.arg1!=n+1)
             std::abort();
         auto &operand=ring.front_operand<Operand>();
         if(!operand.value || *operand.value!=(n^0xdeadbeefu))std::abort();
-        if(!ring.peek(h,payload) || &ring.front_operand<Operand>()!=&operand)std::abort();
+        if(!ring.peek(h) || &ring.front_operand<Operand>()!=&operand)std::abort();
         operand.value.reset();
         ring.pop();
-        if(!ring.peek(h,payload) || h.type!=kVblank || h.arg0!=n || ring.vblank_intervals()!=1)
+        if(!ring.peek(h) || h.type!=kVblank || h.arg0!=n || ring.vblank_intervals()!=1)
             std::abort();
         ring.pop();
-        if(!ring.peek(h,payload) || h.type!=kPresent || h.arg0!=n ||
+        if(!ring.peek(h) || h.type!=kPresent || h.arg0!=n ||
            !ring.front_picture() || ring.front_picture()->header.arg1!=n+2)std::abort();
         ring.pop();
     }
-    if(!ring.empty() || ring.peek(h,payload))std::abort();
+    if(!ring.empty() || ring.peek(h))std::abort();
     // Admission reopens after retirement, without reusing an old page index.
     if(!ring.try_post({kNativeDialogue,1,2}) ||
-       !ring.peek(h,payload) || h.type!=kNativeDialogue || h.arg0!=1)std::abort();
+       !ring.peek(h) || h.type!=kNativeDialogue || h.arg0!=1)std::abort();
     ring.pop();
     if(!ring.empty())std::abort();
 
     // A picture-only burst must also finish before any consumer runs.
     for(unsigned n=0;n<count;++n)ring.seal(std::make_unique<Ring::Picture>(n,n+3));
     for(unsigned n=0;n<count;++n) {
-        if(!ring.peek(h,payload) || h.type!=kPresent || h.arg0!=n || h.arg1!=n+3)std::abort();
+        if(!ring.peek(h) || h.type!=kPresent || h.arg0!=n || h.arg1!=n+3)std::abort();
         ring.pop();
     }
     if(!ring.empty())std::abort();
@@ -272,39 +272,33 @@ void check_refused_prepared_operand() {
     auto &next=ring.prepare_operand<Operand>();
     next.value=42;
     if(ring.try_post({kScreenPrimitive,2,0}) || !ring.can_extend(first))std::abort();
-    std::array<std::uint8_t,Message::max_payload> extended;
-    for(unsigned i=0;i<extended.size();++i)extended[i]=pattern(41,i);
     if(ring.deferred_operand<Operand>(first).value!=41 ||
-       !ring.replace_deferred(first,{kScreenPrimitive,1,11,extended}))std::abort();
+       !ring.replace_deferred_operand(first,{kScreenPrimitive,1,11},Operand{41}))std::abort();
     const auto second=ring.defer_post({kScreenPrimitive,2,22});
     if(&ring.deferred_operand<Operand>(second)!=&next)std::abort();
     ring.flush();
 
     Header h;
-    const std::uint8_t *payload;
     for(unsigned n=1;n<=2;++n) {
-        if(!ring.peek(h,payload) || h.type!=kScreenPrimitive || h.arg0!=n ||
+        if(!ring.peek(h) || h.type!=kScreenPrimitive || h.arg0!=n ||
            h.arg1!=11*n || ring.front_operand<Operand>().value!=40+n)std::abort();
-        if(n==1 && (h.bytes!=extended.size() || std::memcmp(payload,extended.data(),h.bytes)))std::abort();
         ring.pop();
     }
-    // Growing the same held retirement across inline and extended storage
-    // preserves each ID, including while a following page is prepared.
-    const auto retire=ring.defer_post({kImageRetire,0,0,std::uint64_t{0}});
+    // A following page can be prepared without invalidating the open batch.
+    ring.prepare_operand<ImageRetirements>()={{0},1};
+    const auto retire=ring.defer_post({kImageRetire,0,0});
     ring.prepare_operand<Operand>().value=55;
-    constexpr unsigned ids=Message::max_payload/sizeof(std::uint64_t);
-    for(unsigned i=1;i<ids;++i)if(!ring.append_image_retirement(retire,i))std::abort();
-    if(ring.append_image_retirement(retire,ids))std::abort();
+    auto &batch=ring.deferred_operand<ImageRetirements>(retire);
+    for(unsigned i=1;i<12;++i)if(!batch.append(i))std::abort();
+    if(batch.append(12))std::abort();
     ring.post({kScreenPrimitive,3,0});
     ring.flush();
-    if(!ring.peek(h,payload) || h.type!=kImageRetire || h.bytes!=ids*sizeof(std::uint64_t))std::abort();
-    for(unsigned i=0;i<ids;++i) {
-        std::uint64_t id;
-        std::memcpy(&id,payload+i*sizeof id,sizeof id);
-        if(id!=i)std::abort();
-    }
+    if(!ring.peek(h) || h.type!=kImageRetire)std::abort();
+    const auto &received=ring.front_operand<ImageRetirements>();
+    if(received.count!=12)std::abort();
+    for(unsigned i=0;i<received.count;++i)if(received.objects[i]!=i)std::abort();
     ring.pop();
-    if(!ring.peek(h,payload) || h.arg0!=3 || ring.front_operand<Operand>().value!=55)std::abort();
+    if(!ring.peek(h) || h.arg0!=3 || ring.front_operand<Operand>().value!=55)std::abort();
     ring.pop();
     if(!ring.empty())std::abort();
 }
@@ -317,11 +311,11 @@ void check_steady_transport() {
         OwnedPicture(unsigned frame,std::shared_ptr<unsigned> value)
             :Picture(frame,0),owner(std::move(value)) {}
     };
-    using Lease=std::shared_ptr<unsigned>;
+    struct Lease { std::shared_ptr<unsigned> owner; std::array<std::uint8_t,96> bytes; };
     Ring ring;
     ring.start(128,true);
     auto owner=std::make_shared<unsigned>();
-    std::array<std::uint8_t,Message::max_payload> bytes{};
+    std::array<std::uint8_t,96> bytes{};
     std::size_t allocations{};
     for(unsigned frame=0;frame<4352;++frame) {
         auto picture=std::make_unique<OwnedPicture>(frame,owner);
@@ -329,20 +323,19 @@ void check_steady_transport() {
         ring.hold();
         for(unsigned n=0;n<16;++n) {
             bytes.back()=pattern(frame,n);
-            ring.prepare_operand<Lease>()=owner;
-            ring.post({kWorldScene,frame,n,bytes});
+            ring.prepare_operand<Lease>()={owner,bytes};
+            ring.post({kWorldScene,frame,n});
         }
         ring.seal(std::move(picture));
         Header header;
-        const std::uint8_t *payload;
         for(unsigned n=0;n<16;++n) {
-            if(!ring.peek(header,payload) || header.type!=kWorldScene ||
-               header.arg0!=frame || header.arg1!=n || header.bytes!=bytes.size() ||
-               payload[bytes.size()-1]!=pattern(frame,n) || ring.front_operand<Lease>()!=owner)
+            if(!ring.peek(header) || header.type!=kWorldScene ||
+               header.arg0!=frame || header.arg1!=n ||
+               ring.front_operand<Lease>().bytes.back()!=pattern(frame,n) || ring.front_operand<Lease>().owner!=owner)
                 std::abort();
             ring.pop();
         }
-        if(!ring.peek(header,payload) || header.type!=kPresent || header.arg0!=frame ||
+        if(!ring.peek(header) || header.type!=kPresent || header.arg0!=frame ||
            owner.use_count()!=2)std::abort();
         ring.pop();
         if(owner.use_count()!=1 || !ring.empty())std::abort();
@@ -364,18 +357,17 @@ void check_sparse_operand_lifetimes() {
     const auto typed=[](unsigned n){return n%131==0 || n%131==25;};
     std::thread consumer([&] {
         Header header;
-        const std::uint8_t *payload;
         for(unsigned n=0;n<count;++n) {
             const auto wake=ring.wake_ticket();
-            if(!ring.peek(header,payload))ring.wait_for_work(1,wake);
-            while(!ring.peek(header,payload))std::this_thread::yield();
+            if(!ring.peek(header))ring.wait_for_work(1,wake);
+            while(!ring.peek(header))std::this_thread::yield();
             if(header.arg0!=n || header.type!=(typed(n)?kScreenPrimitive:kState))std::abort();
             std::weak_ptr<unsigned> lifetime;
             if(typed(n)) {
                 auto &operand=ring.front_operand<Operand>();
                 if(!operand.value || *operand.value!=n)std::abort();
                 lifetime=operand.value;
-                if(!ring.peek(header,payload) || lifetime.expired())std::abort();
+                if(!ring.peek(header) || lifetime.expired())std::abort();
             }
             ring.pop();
             if(!lifetime.expired())std::abort();
@@ -431,13 +423,13 @@ void check_mixed_operand_types() {
             return header.arg0==2 && value && value->lifetime && *value->lifetime==12 && !operand.get<Small>();
         }) || visited!=2)std::abort();
         ring.flush();
-        Header header;const std::uint8_t *payload;
-        if(!ring.peek(header,payload) || header.type!=kAuthoredScene)std::abort();
+        Header header;
+        if(!ring.peek(header) || header.type!=kAuthoredScene)std::abort();
         ring.pop();
-        if(!ring.peek(header,payload) || ring.front_operand_if<Large>() ||
+        if(!ring.peek(header) || ring.front_operand_if<Large>() ||
            *ring.front_operand<Small>()!=11)std::abort();
         ring.pop();
-        if(!ring.peek(header,payload) || ring.front_operand_if<Small>() ||
+        if(!ring.peek(header) || ring.front_operand_if<Small>() ||
            *ring.front_operand<Large>().lifetime!=12)std::abort();
         ring.pop();
         if(!ring.empty())std::abort();
@@ -464,9 +456,9 @@ void check_mixed_operand_types() {
             ring.flush();
         };
         const auto consume=[&] {
-            Header header;const std::uint8_t *payload;
+            Header header;
             for(unsigned n=0;n<count;++n) {
-                while(!ring.peek(header,payload))std::this_thread::yield();
+                while(!ring.peek(header))std::this_thread::yield();
                 if(header.arg0!=n)std::abort();
                 std::weak_ptr<unsigned> lifetime;
                 if(n%5==0) {
@@ -526,11 +518,11 @@ void check_retyped_operands() {
             }
         };
         const auto consume=[&] {
-            Header header;const std::uint8_t *payload;
+            Header header;
             for(unsigned n=0;n<count;++n) {
-                while(!ring.peek(header,payload))std::this_thread::yield();
+                while(!ring.peek(header))std::this_thread::yield();
                 if(header.type!=kScreenPrimitive || header.arg0!=n || header.arg1!=3 ||
-                   header.bytes || ring.front_operand_if<Large>())std::abort();
+                   ring.front_operand_if<Large>())std::abort();
                 auto &value=ring.front_operand<Small>();
                 if(!value.lifetime || *value.lifetime!=n+4)std::abort();
                 std::weak_ptr<unsigned> lifetime=value.lifetime;
@@ -549,21 +541,19 @@ int check_pressure_journal() {
     auto &ring=render();
     ring.start(32);
     ring.hold();
-    std::array<std::uint8_t,16> ticket{};
-    while (ring.try_post({kWorldScene,0,0,ticket})) {}
+    while (ring.try_post({kWorldScene,0,0})) {}
     std::thread consumer([&] {
         Header h;
-        const std::uint8_t *payload;
         // The batch cannot be seen until waiting for space forces publication.
         for (;;) {
             const auto wake = ring.wake_ticket();
-            if (ring.peek(h,payload)) break;
+            if (ring.peek(h)) break;
             ring.wait_for_work(1000,wake);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         ring.pop();
     });
-    ring.post({kWorldScene,0,0,ticket});
+    ring.post({kWorldScene,0,0});
     consumer.join();
     ring.flush();
     auto *file=std::tmpfile();

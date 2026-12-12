@@ -93,7 +93,7 @@ void Ring::start(std::size_t slots, bool elastic) {
 }
 
 template<bool WaitForSpace, bool Defer>
-bool Ring::put(Message message) {
+bool Ring::put(Header message) {
     if (!active()) return false;
     if constexpr (!WaitForSpace) {
         if (write_ - tail_seen_ >= capacity_) [[unlikely]] {
@@ -105,19 +105,15 @@ bool Ring::put(Message message) {
         if (write_ - tail_seen_ >= capacity_)
             wait_for_space(write_ - capacity_ + 1);
     }
-    // All fallible storage preparation precedes committing a new page.
-    auto *extended=message.header.bytes>Slot::inline_size ? prepare_extended(write_) : nullptr;
     auto &slot = commands_.producer_at(write_);
-    slot.extended=extended;
     slot.operand=std::exchange(prepared_,Operand{});
     slot.clock = producer_clock_;
-    slot.header = message.header;
-    if (message.header.bytes) std::memcpy(slot.bytes(), message.data, message.header.bytes);
+    slot.header = message;
     ++write_;
     ++producer_position_;
     if (this == &g_render && qs_on()) {
         g_qs.posts.fetch_add(1, std::memory_order_relaxed);
-        g_qs.bytes.fetch_add(sizeof(Header) + message.header.bytes, std::memory_order_relaxed);
+        g_qs.bytes.fetch_add(sizeof(Slot), std::memory_order_relaxed);
     }
     if constexpr (!Defer) {
         if (!holding_ || write_ - published_ >= kBatchMessages) publish();
@@ -125,11 +121,11 @@ bool Ring::put(Message message) {
     return true;
 }
 
-void Ring::post(Message message) {
+void Ring::post(Header message) {
     if (!put<true>(message)) throw std::logic_error("render queue has not started");
 }
 
-bool Ring::try_post(Message message,Admission admission) noexcept {
+bool Ring::try_post(Header message,Admission admission) noexcept {
     // A new page can allocate even below the admission limit. Refusal must
     // not publish anything, including on allocation failure. On an elastic
     // journal the required put never enters wait_for_space.
@@ -137,7 +133,7 @@ bool Ring::try_post(Message message,Admission admission) noexcept {
     catch (const std::bad_alloc &) { return false; }
 }
 
-Ring::HeldMarker Ring::try_hold_owned(Message message) noexcept {
+Ring::HeldMarker Ring::try_hold_owned(Header message) noexcept {
     try {
         if(!(elastic_ ? put<true,true>(message) : put<false,true>(message)))return {};
     } catch(const std::bad_alloc &) {return {};}
@@ -145,22 +141,8 @@ Ring::HeldMarker Ring::try_hold_owned(Message message) noexcept {
     return {write_,commands_.producer_cursor()};
 }
 
-std::uint64_t Ring::defer_post(Message message) {
+std::uint64_t Ring::defer_post(Header message) {
     return put<true, true>(message) ? write_ : 0;
-}
-
-bool Ring::replace_deferred(std::uint64_t receipt,Message message) noexcept {
-    if(!can_extend(receipt))return false;
-    auto &slot=commands_.producer_existing(receipt-1);
-    if(slot.header.bytes)return false;
-    if(message.header.bytes>Slot::inline_size) {
-        try {slot.extended=prepare_extended(receipt-1);}
-        catch(const std::bad_alloc &) {return false;}
-    }
-    slot.header=message.header;
-    if(message.header.bytes)std::memcpy(slot.bytes(),message.data,message.header.bytes);
-    if(this==&g_render && qs_on())g_qs.bytes.fetch_add(message.header.bytes,std::memory_order_relaxed);
-    return true;
 }
 
 void Ring::publish_vblank(std::uint32_t frame) {
@@ -189,23 +171,6 @@ void Ring::seal(std::unique_ptr<Picture> picture) {
     ++producer_position_;
     pictures_.store(++sealed_pictures_, std::memory_order_release);
     wake();
-}
-
-bool Ring::append_image_retirement(std::uint64_t receipt,std::uint64_t object) noexcept {
-    if (!can_extend(receipt)) return false;
-    auto &slot=commands_.producer_existing(receipt-1);
-    const auto prior=slot.header.bytes;
-    const auto total=prior+sizeof object;
-    if (slot.header.type!=kImageRetire || total>Message::max_payload) return false;
-    if(prior<=Slot::inline_size && total>Slot::inline_size) {
-        try {slot.extended=prepare_extended(receipt-1);}
-        catch(const std::bad_alloc &) {return false;}
-        std::memcpy(slot.extended,slot.small.data(),prior);
-    }
-    slot.header.bytes=static_cast<std::uint32_t>(total);
-    std::memcpy(slot.bytes()+prior,&object,sizeof object);
-    if (this==&g_render && qs_on()) g_qs.bytes.fetch_add(sizeof object,std::memory_order_relaxed);
-    return true;
 }
 
 void Ring::publish() {
@@ -267,7 +232,7 @@ void Ring::wake_producer() {
     }
 }
 
-bool Ring::peek(Header &header, const std::uint8_t *&payload) {
+bool Ring::peek(Header &header) {
     if (!active()) return false;
     if (!serving_clock_ && !serving_picture_) {
         Clock clock{clock_seen_,0};
@@ -297,22 +262,18 @@ bool Ring::peek(Header &header, const std::uint8_t *&payload) {
         else serving_picture_ = picture;
     }
     if (serving_clock_) {
-        header = {kVblank, 0, serving_clock_->frame, 0};
-        payload = nullptr;
+        header = {kVblank, serving_clock_->frame, 0};
         return true;
     }
     if (serving_picture_) {
         header = serving_picture_->header;
-        payload = nullptr;
         return true;
     }
     if (read_ == head_seen_) {
         if (producer_waiting_.load(std::memory_order_relaxed)) [[unlikely]] wake_producer();
         return false;
     }
-    auto &slot = commands_.consumer_at(read_);
-    header = slot.header;
-    payload = slot.bytes();
+    header = commands_.consumer_at(read_).header;
     return true;
 }
 

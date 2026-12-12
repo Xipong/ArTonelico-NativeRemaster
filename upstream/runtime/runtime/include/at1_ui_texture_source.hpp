@@ -5,42 +5,19 @@
 #include "at1_texture_manager.hpp"
 #include "at1_window_ui.hpp"
 #include "ps2/cpu.hpp"
-#include "source_memory_revision.hpp"
+#include "at1_source_witness.hpp"
 
 namespace ps2::at1_ui_texture_source {
 enum class Writer : unsigned { sprite, stretched, mirrored, tiled, burst, quad, record_sprite };
-struct Source {unsigned first,bytes,hash;source_memory_revision::Proof proof;};
-inline constexpr Source sources[]{
-    {0x1147e8,0x240,0xed6e6f28,source_memory_revision::Proof::ui_texture},
-    {0x114ccc,0x278,0x65ff0902,source_memory_revision::Proof::ui_stretched_texture},
-    {0x11449c,0x284,0x73396676,source_memory_revision::Proof::ui_mirrored_texture},
-    {0x11fdd0,0x1154,0x49d34a2e,source_memory_revision::Proof::ui_tiled_texture},
-    {0x115a28,0x294,0xb90b1810,source_memory_revision::Proof::ui_burst_texture},
-    {0x113e98,0x604,0x2f9fae05,source_memory_revision::Proof::ui_quad_texture},
-    {0x111844,0x1ac,0x710fa58d,source_memory_revision::Proof::ui_record_texture},
+using source_witness::Proof;
+inline constexpr Proof sources[]{
+    Proof::ui_texture,Proof::ui_stretched_texture,Proof::ui_mirrored_texture,
+    Proof::ui_tiled_texture,Proof::ui_burst_texture,Proof::ui_quad_texture,
+    Proof::ui_record_texture,
 };
-inline constexpr std::uint64_t quad_tag=0xa0aa400000008001ull,quad_regs=0xffffff5353535316ull;
-static_assert(source_memory_revision::covers_data(source_memory_revision::Proof::ui_quad_texture,0x968090,24));
-static_assert([] {for (const auto &s:sources) if (!source_memory_revision::covers_code(s.proof,s.first,s.bytes)) return false;return true;}());
-// Every writer owns its material/residency calls and complete sprite stores.
-// Code writes invalidate only the corresponding cold proof.
 inline bool source_matches(Writer writer=Writer::sprite) noexcept {
-    const auto index=static_cast<unsigned>(writer);
-    if(index>=std::size(sources))return false;
-    const auto source=sources[index];
-    static std::array<source_memory_revision::CachedCheck,std::size(sources)> checks;
-    return checks[index].matches(source_memory_revision::revision(ram_identity(),source.proof),[source] {
-        unsigned hash=ram_source_hash(source.first,source.bytes);
-        if(source.proof==source_memory_revision::Proof::ui_quad_texture) {
-            unsigned transform=ram_source_hash(0x113784,0x1137f4-0x113784);
-            if(transform!=0xd4f0527cu)return false;
-        }
-        return hash==source.hash && (source.proof!=source_memory_revision::Proof::ui_quad_texture ||
-            (ld64(0x968090)==quad_tag && ld64(0x968098)==quad_regs &&
-             ld32(0x9680a0)==0x45000000u && ld32(0x9680a4)==0x41800000u)) &&
-            (source.proof!=source_memory_revision::Proof::ui_record_texture ||
-            (ld64(0x94b530)==0x60ab400000008001ull && ld64(0x94b538)==0xffffffffff535361ull));
-    });
+    const auto index=unsigned(writer);
+    return index<std::size(sources) && source_witness::matches(sources[index]);
 }
 inline ::at1::hud_source::TextureSource capture(std::uint32_t index,std::uint64_t tex0,Writer writer=Writer::sprite) noexcept {
     constexpr auto first=at1_texture_manager::descriptors, stride=at1_texture_manager::stride;

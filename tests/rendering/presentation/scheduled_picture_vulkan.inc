@@ -18,13 +18,11 @@ extern "C" At1VkSurface at1VkCreateSurface(At1VkInstance,const At1VkSurfaceDescr
 }
 extern "C" void at1VkSurfaceRelease(At1VkSurface surface) { delete surface; }
 extern "C" void at1VkSurfaceUnconfigure(At1VkSurface) {}
-extern "C" At1VkStatus at1VkSurfaceGetCapabilities(At1VkSurface,At1VkDevice,At1VkSurfaceCapabilities *out) {
-    static constexpr auto mode=At1VkPresentMode_Fifo;
-    static constexpr auto alpha=At1VkCompositeAlphaMode_Opaque;
-    *out={At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc,1,&scheduled_format,1,&mode,1,&alpha};
+extern "C" At1VkStatus at1VkSurfaceGetCapabilities(At1VkSurface,At1VkDevice,At1VkTextureFormat,At1VkSurfaceCapabilities *out) {
+    *out={At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc,scheduled_format,1,
+          {At1VkPresentMode_Fifo},At1VkCompositeAlphaMode_Opaque};
     return At1VkStatus_Success;
 }
-extern "C" void at1VkSurfaceCapabilitiesFreeMembers(At1VkSurfaceCapabilities) {}
 extern "C" void at1VkSurfaceConfigurePreservingContents(At1VkSurface surface,const At1VkSurfaceConfiguration *config) {
     surface->width=config->width;
     surface->height=config->height;
@@ -113,7 +111,7 @@ static void source_raster_upload_retry() {
     auto &source=hw::live::LV;
     need(source.ops.empty() && source.vertices.empty() && source.setups.empty(),"empty source before raster upload");
     source.vertices.resize(3);
-    source.setups.resize(kSetupWords);
+    source.setups.resize(hw::internal::kHwSetup);
     const auto bytes=source.vertices.size()*sizeof(source.vertices.front())+source.setups.size()*sizeof(std::uint32_t);
     hw::ensure_source_raster_upload();
     need(source.vbuf && source.sbuf,"allocate source raster buffers");
@@ -124,7 +122,7 @@ static void source_raster_upload_retry() {
         try { hw::ensure_source_raster_upload(); }
         catch (const std::runtime_error &) { refused=true; }
         rejected_upload=nullptr;
-        need(refused && !source.source_raster_uploaded && source.setups.size()==kSetupWords,
+        need(refused && !source.source_raster_uploaded && source.setups.size()==hw::internal::kHwSetup,
              "failed raster upload cannot publish a partial pair");
         AdmissionWork work;
         AdmissionMeasure measure(work);

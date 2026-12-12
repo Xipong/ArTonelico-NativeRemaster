@@ -57,7 +57,7 @@ std::shared_ptr<HeldCanvasInk> ink(unsigned w,unsigned h,unsigned color) {
 void raster(OwnedScene &scene,unsigned x,unsigned y,unsigned w,unsigned h,unsigned rgb,unsigned z) {
     OwnedScene::RasterSetup setup{};
     setup[0]=512u|2048u;setup[3]=PSMCT24;setup[6]=PSMZ16S;
-    setup[23]=0xffffu;setup[48]=z;setup[7]=1u<<8;
+    setup[23]=0xffffu;setup[32]=z;setup[7]=1u<<8;
     OwnedScene::Draw draw{};
     draw.run.look.zwrite=true;draw.run.look.mask=7;draw.run.shapes=1;draw.run.vertices=6;
     draw.run.scissor[2]=scene.width;draw.run.scissor[3]=scene.height;

@@ -43,13 +43,12 @@ void write8(std::uint32_t a, std::uint8_t v) {
     if (phys(a) < 0x00800000u) *ram_ptr(a) = v;
     else fixture::routed.push_back({a, v});
 }
-std::uint32_t register_hle(const std::string &library, std::uint32_t index, HleFunction body) {
+std::uint32_t kernel::def(const std::string &library, std::uint32_t index, const char *, HleFunction body) {
     fixture::hles[{library, index}] = std::move(body);
     return static_cast<std::uint32_t>(fixture::hles.size());
 }
 namespace kernel {
 bool g_trace_hle = false;
-void trace_hle(const char *, const char *, const Cpu &) {}
 }
 }
 namespace {
@@ -121,6 +120,7 @@ void ordinary(const char *image, const std::vector<std::uint8_t> &data) {
     ps2::state::Writer saved; io::state(saved);
     ps2::state::Reader fields(saved.out.data(), saved.out.size());
     fields.tag("files");
+    check(fields.count(0) == 0, "no registered ioman devices in the fixture");
     check(fields.count(0) == 1, "single serialized file descriptor");
     int handle{};
     std::string name;

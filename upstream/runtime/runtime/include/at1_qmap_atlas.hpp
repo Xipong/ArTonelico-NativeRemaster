@@ -391,18 +391,16 @@ inline bool submit_room_segment(Cpu &c,unsigned depth) {
     }
     scene_source::WorldRoomView view;
     std::memcpy(view.billboard.data(),ram_access_range(context+336,sizeof view.billboard),sizeof view.billboard);
-    view.visibility=segment.visibility;
     for(unsigned i=0;i<4;++i)view.rgba|=(ld32(0xc265d0+4*i)&255u)<<(8*i);
     view.authored_alpha=ld32(0xc265dc)==128;
     const auto ambient=ld32(0x58eba8);
     const bool active_lights=segment.lighting && !field_light::inactive();
     const auto start=entry.member;
-    const auto stop=segment.effects.next(start,unsigned(segment.tiles.size()));
+    const auto &tile=segment.tiles[start];
     unsigned count=1;
     auto charge=segment.costs[start+1]-segment.costs[start];
-    const bool batch=!ambient && !active_lights && start!=stop;
+    const bool batch=!ambient && !active_lights && tile.fog()>>24==255;
     if(!batch) {
-        const auto &tile=segment.tiles[start];
         const auto light=active_lights && tile.kind<2 ? room_light() : RoomLight{};
         if(tile.kind<2)charge=charge+light.cost[tile.kind]-field_light::inactive_light_costs[tile.kind];
         auto fog=room_fog(c,tile,light);
@@ -418,14 +416,17 @@ inline bool submit_room_segment(Cpu &c,unsigned depth) {
         }
     }
     const auto &roster=segment.bind(c,ld32(context),start);
+    view.visibility=roster->room;
     if(batch) {
-        const auto limit=segment.pending_textures.next(start+1,stop);
+        // Binding resolves the first tile. Later fog changes and unbound
+        // textures share one stop list, regardless of which changed last.
+        const auto limit=segment.boundaries.next(start+1,unsigned(segment.tiles.size()));
         const auto available=segment.costs[start]+unsigned(std::max(c.budget,0));
         const auto end=std::upper_bound(segment.costs.begin()+start+1,segment.costs.begin()+limit,available);
         count=unsigned(end-(segment.costs.begin()+start));
         charge=segment.costs[start+count]-segment.costs[start];
     }
-    if(!submit(c,at1_field_rooms::rooms.visual_directory(),c.r[17].w[0],roster,*camera,start,count,view))
+    if(!submit(c,roster,*camera,start,count,view))
         throw std::runtime_error("room Qmap submission failed");
     c.budget-=int(charge)-4; // 1B02D8 charges the final cursor step.
     set32(c.r[16],slot+48*(count-1));
@@ -451,13 +452,12 @@ inline void render_world(Cpu &c,unsigned pc,unsigned depth) {
         if(depth<kMaxDepth)dispatch(c,0,depth+1);
         return c.pc==resume;
     };
-    const auto table=[&] {
-        r[14].sd[0]=std::int16_t(ld16(r[16].w[0]+handle_at));
+    const auto table=[&](int index) {
+        r[14].sd[0]=index;
         set32(r[15],320);mmi::mult(c,0,r[14].w[0],r[15].w[0]);
         r[14].d[0]=c.lo.d[0];set32(r[15],0xadeae0);
         set32(r[14],r[14].w[0]+r[15].w[0]);return r[14].w[0];
     };
-    const auto surface=[&] {const auto index=std::int16_t(ld16(r[16].w[0]+handle_at));return index>=2 && index<=4;};
     if(pc==flow.entry) {
         set32(r[29],r[29].w[0]-frame);
         const auto sp=r[29].w[0];
@@ -486,8 +486,7 @@ inline void render_world(Cpu &c,unsigned pc,unsigned depth) {
     if(pc==flow.light_return)goto select_fog;
     if(pc==flow.callback_alternate || pc==flow.callback_base)goto apply_fog;
     if(pc==flow.fog_callback || pc==flow.fog_alternate || pc==flow.fog_base)goto material;
-    if(pc==flow.clut)goto texture;
-    if(pc==flow.upload)goto palette;
+    if(pc==flow.clut || pc==flow.upload)goto material;
     if(pc==flow.palette)goto submit;
     if(pc==flow.epilogue)goto epilogue;
     if(pc==flow.restore)goto restore;
@@ -515,32 +514,7 @@ apply_fog: {
         }
     }
 material:
-    if(surface())goto submit;
-    if(ld16(table()+16)>=2) {
-        r[4].d[0]=r[display_reg].d[0];
-        r[5].sd[0]=std::int8_t(ld8(r[16].w[0]+handle_at+2));
-        if(!invoke(0x10e194,flow.clut))return;
-    }
-texture: {
-        if(surface())goto submit;
-        const auto texture=table();
-        if(!at1_texture_manager::image_ready(texture)) {
-            // The retail uploader indexes the texture table by a1, not by
-            // the preceding fog channel or CLUT selector left in that register.
-            r[4].d[0]=r[display_reg].d[0];
-            r[5].sd[0]=std::int16_t(ld16(r[16].w[0]+handle_at));
-            if(!invoke(0x10cbd4,flow.upload))return;
-        }
-    }
-palette: {
-        if(surface())goto submit;
-        const auto texture=table();
-        if(ld16(texture+16) && (!at1_texture_manager::palette_ready(texture) || ld16(texture+304)!=ld16(texture+306))) {
-            r[4].d[0]=r[display_reg].d[0];
-            r[5].sd[0]=std::int16_t(ld16(r[16].w[0]+handle_at));
-            if(!invoke(0x10cd80,flow.palette))return;
-        }
-    }
+    if(!at1_qmap_material::prepare_texture(c,pc,flow,display_reg,16,handle_at,handle_at+2,table,invoke))return;
 submit: {
         const auto sp=r[29].w[0],data=r[16].w[0],context=r[context_reg].w[0];
         const auto *camera=field_camera::resolve_lease(context);
@@ -571,19 +545,20 @@ submit: {
             draw.tint=color;draw.fog=fog;draw.prim=prim;
             return draw;
         };
-        if(surface()) {
+        const auto handle=std::int16_t(ld16(data+handle_at));
+        if(at1_qmap_material::is_surface(handle)) {
             // Bank selections and captured surfaces are ordered per draw. The
             // location must never retain a capture after its source is retired.
             auto draw=make_placement(at1_geometry::world_resources.lifetime(data));
             if(cell)draw.atlas_cell=atlas_bounds(*geometry,*cell,rectangle);
             draw.source.camera=**camera;draw.frame=(*camera)->sample;
-            at1_capture_source::texture(draw,ld16(data+handle_at),ctx);
+            at1_capture_source::texture(draw,handle,ctx);
             const auto consumer=at1_geometry::world_submit.load(std::memory_order_acquire);
             if(!consumer || !consumer(c,r[display_reg].w[0],draw))
                 throw std::runtime_error("Qmap native surface submission failed");
         } else {
-            const auto texture=table();
-            if(std::int16_t(ld16(data+handle_at))<0 || !field_camera::span(texture,320))
+            const auto texture=table(handle);
+            if(handle<0 || !field_camera::span(texture,at1_texture_manager::stride))
                 throw std::runtime_error("Invalid Qmap texture descriptor");
             const auto tex0=ld64(texture+32);
             const auto image=at1_texture_manager::image_source(texture);

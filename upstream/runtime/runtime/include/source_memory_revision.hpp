@@ -22,7 +22,7 @@ enum class Proof : unsigned {
     ui_mirrored_texture, ui_stretched_texture, ui_tiled_texture, ui_burst_texture, texture_upload, display_texture,
     ui_quad_texture, glyph_upload, glyph_text, glyph_record, backdrop_source, ui_record_texture,
     font_numbers, font_rectangle, ui_bar, screen_material, ui_border, ui_strip, ui_stq, graphics_boot, field_material, speaker_name, projected_source,
-    effect_surface, surface_geometry, texture_construction, capture_surface, screen_record, ui_leaf, ribbon_source, callback_screen, graphics_sdk, effect_mesh, texture_lifecycle, result_captions, charge_captions, camp_footer, count,
+    effect_surface, surface_rectangle, surface_strip, surface_fan, texture_construction, capture_surface, screen_record, ui_leaf, ribbon_source, callback_screen, graphics_sdk, effect_mesh, texture_lifecycle, result_captions, charge_captions, camp_footer, count,
 };
 static_assert(static_cast<unsigned>(Proof::count) <= 64);
 struct BoundRange {
@@ -40,6 +40,7 @@ constexpr Range envelope(const BoundRange (&ranges)[N]) noexcept {
     }
     return result;
 }
+#define AT1_SOURCE_LITERAL(proof, address, bytes, ...) AT1_SOURCE_WATCH(DATA, proof, address, bytes)
 inline constexpr BoundRange code_ranges[] = {
 #define AT1_SOURCE_CODE(proof, address, bytes) {{address, address + bytes}, Proof::proof},
 #define AT1_SOURCE_DATA(proof, address, bytes)
@@ -71,6 +72,7 @@ inline constexpr BoundRange data_ranges[] = {
 #undef AT1_SOURCE_CODE
 #undef AT1_SOURCE_DATA
 };
+#undef AT1_SOURCE_LITERAL
 inline constexpr bool covers_data(Proof proof, unsigned address, unsigned bytes) noexcept {
     for (const auto &range : data_ranges)
         if (range.proof == proof && range.span.begin <= address &&

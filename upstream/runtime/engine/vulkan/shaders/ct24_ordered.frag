@@ -11,7 +11,7 @@ void main() {
     // Source filtering and all material-only arithmetic stay outside the
     // ordered section. The admitted CT24 sprites have no depth side effects.
     ivec4 rgba=ct24_sprite_rgba();
-    uint mode=setups[setup+51u];
+    uint mode=setups[setup+35u];
     ivec3 source_term;
     int destination_factor;
     if(mode==0u) {

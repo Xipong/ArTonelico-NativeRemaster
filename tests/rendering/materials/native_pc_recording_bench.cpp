@@ -252,7 +252,7 @@ int recording_benchmark(int argc,char **argv) {
     opening.motion_clear=std::array<std::uint8_t,4>{
         background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
     motion_begin_native(*staging,opening);
-    auto &frame=*staging->motion->native;frame.picture=1;
+    auto &frame=*staging->motion;frame.picture=1;
     for(const auto &node:left)frame.actions.emplace_back(OwnedScene::World{node});
     auto next=frame;next.picture=2;next.actions.clear();
     for(const auto &node:right)next.actions.emplace_back(OwnedScene::World{node});

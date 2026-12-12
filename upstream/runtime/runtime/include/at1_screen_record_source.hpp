@@ -9,7 +9,7 @@
 
 namespace ps2::screen_record_source {
 inline void authenticate() {
-    if (!source_witness::matches<source_witness::Proof::screen_record>())
+    if (!source_witness::matches(source_witness::Proof::screen_record))
         throw std::runtime_error("Native screen record source changed");
 }
 inline unsigned address(unsigned at,unsigned bytes) {

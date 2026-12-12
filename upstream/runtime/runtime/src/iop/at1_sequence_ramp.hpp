@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2/state.hpp"
+
 #include <algorithm>
 #include <cstdint>
 
@@ -28,13 +30,8 @@ struct NoteRamp {
         return std::int64_t(target) * scale;
     }
 
-    template <class Stream>
-    void state(Stream &stream) {
-        stream.pod(first_quantum);
-        stream.pod(from);
-        stream.pod(target);
-        stream.pod(velocity);
-        stream.pod(duration);
+    void state(ps2::state::Stream &stream) {
+        stream.fields(first_quantum, from, target, velocity, duration);
     }
 };
 

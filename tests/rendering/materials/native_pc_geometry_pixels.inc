@@ -25,7 +25,7 @@ auto motion_target() {
     opening.motion_clear=std::array<std::uint8_t,4>{
         background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
     motion_begin_native(*staging,opening);
-    staging->motion->native->picture=1;
+    staging->motion->picture=1;
     return staging;
 }
 
@@ -82,7 +82,7 @@ void floor_clips() {
     moving.source.floor_planes[0][3]=-80;
     const auto right=queue(moving);submit(encode());
     auto staging=motion_target();
-    auto &frame=*staging->motion->native;
+    auto &frame=*staging->motion;
     frame.actions={OwnedScene::World{left}};
     auto next=frame;next.picture=2;next.actions={OwnedScene::World{right}};
     const auto output=::at1::vulkan_scene::VisualTarget::retain({0x504347,width,height},0x504347,
@@ -111,7 +111,7 @@ void authored_depth() {
         Layer top=bottom;top.z=150;top.color=0x80952d17u;
         auto source0=recipe(bottom,PSMCT32,0x5201),source1=recipe(top,PSMCT32,0x5202);
         const auto base=queue(source0);const auto probe=queue(source1);submit(encode());
-        auto staging=motion_target();auto &frame=*staging->motion->native;
+        auto staging=motion_target();auto &frame=*staging->motion;
         const auto append=[&](const std::shared_ptr<const WorldInstance> &node) {
 
             frame.actions.emplace_back(node);

@@ -71,10 +71,10 @@ int main(int argc,char**argv){try{
  render(3,0);Cpu extra{};extra.r[29].w[0]=0x1d20000;
  st32(0x1d20000+104,0x421260+3*48);st32(0x1d20000+136,0x117e68);
  const auto x=(1728+20)*16,y=(1824+30)*16,left=ld16(0x413318+10)*16;
- p.category_panel_xyz(extra,0x413318,(std::uint64_t(y)<<16)|x);
- p.category_panel_xyz(extra,0x413318,(std::uint64_t(y+46*16)<<16)|(x+left));
+ p.party_panel_xyz(extra,0x413318,(std::uint64_t(y)<<16)|x);
+ p.party_panel_xyz(extra,0x413318,(std::uint64_t(y+46*16)<<16)|(x+left));
  check(!p.consume_category_row(x,y,42*16),"duplicate pair accepted as last two");
- p.begin_category_capture();Cpu missing{};p.panel_xyz(missing,0x413318,0);
+ p.begin_category_capture();Cpu missing{};p.party_panel_xyz(missing,0x413318,0);
  check(!p.consume_category_row((1728+20)*16,(1824+30)*16,42*16),"legacy producer witness");
  render(3,0);p.finish_frame(1);
  check(!p.consume_category_row((1728+20)*16,(1824+30)*16,42*16),"sealed witness");for(const auto&t:cases)check(render(t.record,t.mode)==t.original,"inactive transform");

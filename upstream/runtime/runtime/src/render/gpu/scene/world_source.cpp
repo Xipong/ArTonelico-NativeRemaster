@@ -651,17 +651,6 @@ void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc) {
         axis(s[11],SC.chart().logical_h,SC.chart().height,sc+1,sc+3);
 }
 
-// Attachment addresses never enter a material. Admission, attachment blend and
-// the scissor read none of these words either, so a swapped target keeps the
-// resident classification, material words, compiled plans and pipelines.
-constexpr std::array<unsigned,5> world_attachment_words{1,5,22,30,35};
-
-static std::array<std::uint32_t,kSetupWords> world_material_setup(const std::array<std::uint32_t,kSetupWords> &setup) {
-    auto key=setup;
-    for (const auto word:world_attachment_words) key[word]=0;
-    return key;
-}
-
 // Classify a pooled instance's next publication against the draw it still
 // owns. That draw keeps its leases alive, so an equal address is the same
 // immutable source. Only particles bake view and projection into the pose.
@@ -721,7 +710,7 @@ void scene_world_draw(SceneWorldDraw draw) {
     const decltype(LV.world_states)::key_type instance_key{object.lifetime,object.instance};
     const auto previous=LV.world_states.lower_bound(instance_key);
     const bool known=previous!=LV.world_states.end() && previous->first==instance_key;
-    const auto material_setup=world_material_setup(draw.setup);
+    const auto &material_setup=draw.setup; // Attachment identity is separate from the source program.
     const bool known_setup=known && previous->second.material &&
         previous->second.material_setup==material_setup;
     const auto admission=known_setup ? previous->second.admission_look : classify(setup,decodable_of(setup));
@@ -778,9 +767,9 @@ void scene_world_draw(SceneWorldDraw draw) {
     const auto same_surface_chart=[&] {
         if (!parameters.material) return false;
         const auto &words=parameters.material->setup;
-        return bool(words[41]&4096u)==bool(surface) &&
-            (!surface || (words[44]==surface.logical_w && words[45]==surface.logical_h &&
-                          words[46]==surface_projection && words[47]==surface.color_format));
+        return bool(words[raster_word::source_flags]&4096u)==bool(surface) &&
+            (!surface || (words[raster_word::chart+2]==surface.logical_w && words[raster_word::chart+3]==surface.logical_h &&
+                          words[raster_word::chart+4]==surface_projection && words[raster_word::chart+5]==surface.color_format));
     }();
     const bool qmap=(object.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&
         object.source.version==scene_source::qmap_version &&
@@ -792,7 +781,7 @@ void scene_world_draw(SceneWorldDraw draw) {
     // independently selected skin prefix. Preserve the canonical mesh proof
     // instead of rebuilding these operands for equivalent lazy snapshots.
     const bool same_material=known_setup && same_image && same_surface_chart && parameters.material->native_image==draw.native_image &&
-        parameters.material_projection==projection && parameters.material_mips==draw.mipmaps &&
+        parameters.material_projection==projection && parameters.material_mip_policy==draw.mip_policy &&
         parameters.material_geometry==mesh->source && parameters.material_atlas_cell==object.atlas_cell &&
         parameters.material_qmap==qmap && parameters.material_authored_chart==authored_chart &&
         parameters.static_texture==draw.static_texture;
@@ -801,15 +790,15 @@ void scene_world_draw(SceneWorldDraw draw) {
         look.sloped_depth=true; // source integer Z is evaluated after GPU projection
         std::array<std::uint32_t,kHwSetup> words{};
         std::ranges::copy(material_setup,words.begin());
-        words[40]=0;
-        words[49]=1;
+        words[raster_word::sloped_depth]=1;
         const auto modes=setup[7];
         const auto a=(modes>>12)&3u,b=(modes>>14)&3u,c=(modes>>16)&3u,d=(modes>>18)&3u;
         const bool source_rgb=!(setup[0]&8u) || (a<3u && b<3u && c<3u && d==0u &&
             (a==b || (c==2u && (setup[9]&255u)==0u)));
         const auto blend_source=mesh->byte_fog ? BlendSource::world_byte_fog : BlendSource::world;
-        words[51]=native_attachment_blend(setup,look,blend_source);
-        if (g_native_color_state && !words[51] && look.native_compose && setup[3]<=1 && !(setup[0]&128u)) {
+        auto &attachment=words[raster_word::attachment];
+        attachment=native_attachment_blend(setup,look,blend_source);
+        if (g_native_color_state && !attachment && look.native_compose && setup[3]<=1 && !(setup[0]&128u)) {
             // Source-only color and whole-byte FBMSK can use the native
             // attachment mask independently of the depth path. CT24 never
             // writes physical alpha. CT32 RGB_ONLY conditionally preserves it.
@@ -825,34 +814,33 @@ void scene_world_draw(SceneWorldDraw draw) {
             const bool conditional_alpha=alpha_test>1u && alpha_fail==3u && (channels&8u);
             if (!look.mask || (source_rgb && whole_bytes && !conditional_alpha)) {
                 look.mask&=channels;
-                words[51]=1;
+                attachment=1;
             }
         }
         // ZB_ONLY writes depth on both alpha outcomes. With RGB as the only
         // writable color, failed samples can contribute zero through the
         // attachment blender while still emitting their exact integer depth.
-        const bool replace_rgb=(source_rgb && (!look.native_compose || words[51]==1u)) ||
-            (words[51]==2u && !look.blend);
-        const bool preserve_rgb=words[51]>=2u && look.blend && look.dst==kOne && look.op!=1u;
+        const bool replace_rgb=(source_rgb && (!look.native_compose || attachment==1u)) ||
+            (attachment==2u && !look.blend);
+        const bool preserve_rgb=attachment>=2u && look.blend && look.dst==kOne && look.op!=1u;
         if (look.mask && !(look.mask&8u) && look.two_pass && ((modes>>4)&3u)==2u &&
             (replace_rgb || preserve_rgb)) {
             if (replace_rgb) {
                 look.blend=true;look.src=kOne;look.dst=kInvSrcA;look.op=0;
-                words[51]=1;
+                attachment=1;
             }
             look.two_pass=false;
-            words[51]|=8u; // shader emits a neutral RGB contribution on AFAIL
+            attachment|=8u; // shader emits a neutral RGB contribution on AFAIL
         }
-        look.direct_color=look.native_compose && words[51]!=0;
-        words[50]=projection;
-        std::ranges::copy(draw.mipmaps,words.begin()+52);
-        if (!draw.replacement && !words[52]) words[53]=words[54]=0;
+        look.direct_color=look.native_compose && attachment!=0;
+        words[raster_word::projection]=projection;
+        words[raster_word::mip_policy]=draw.mip_policy;
         if(surface) {
-            words[41]|=4096u;
-            words[44]=surface.logical_w;words[45]=surface.logical_h;
-            words[46]=surface_projection;words[47]=surface.color_format;
-            words[52]=0; // Rendered surfaces own level zero.
-        } else if(object.atlas_cell && !draw.mipmaps[0]) {
+            words[raster_word::source_flags]|=4096u;
+            words[raster_word::chart+2]=surface.logical_w;words[raster_word::chart+3]=surface.logical_h;
+            words[raster_word::chart+4]=surface_projection;words[raster_word::chart+5]=surface.color_format;
+            words[raster_word::mip_policy]=0; // Rendered surfaces own level zero.
+        } else if(object.atlas_cell && !draw.mip_policy) {
             const auto &cell=*object.atlas_cell;
             std::uint32_t bounds{};
             // Only the author-certified U cell is bounded; V keeps its sampler.
@@ -867,7 +855,7 @@ void scene_world_draw(SceneWorldDraw draw) {
             footprint.apply(words.data());
         }
         if(draw.replacement) {
-            std::ranges::copy(draw.replacement.descriptor,words.begin()+kHwReplacement);
+            std::ranges::copy(draw.replacement.descriptor,words.begin()+raster_word::replacement);
             look.scene_rgba8=true;
         }
         if(object.geometry->topology==scene_source::WorldTopology::triangles ||
@@ -877,8 +865,8 @@ void scene_world_draw(SceneWorldDraw draw) {
             if(draw.static_texture)primitive.provenance=kSceneStaticTexture;
             const auto image=draw.replacement ? std::span<const std::uint32_t>(draw.replacement.descriptor) :
                 std::span<const std::uint32_t>{};
-            if(scene_material_af(words.data(),primitive,image))words[41]|=1048576u;
-            if (draw.native_image && !surface && !draw.replacement && !words[52] && (words[0]&2u))
+            if(scene_material_af(words.data(),primitive,image))words[raster_word::source_flags]|=1048576u;
+            if (draw.native_image && !surface && !draw.replacement && !words[raster_word::mip_policy] && (words[0]&2u))
                 stock_triangle_address(words);
         }
         std::optional<std::array<unsigned,4>> atlas_taps;
@@ -927,7 +915,7 @@ void scene_world_draw(SceneWorldDraw draw) {
         }
         parameters.admission_look=admission;
         parameters.material_setup=material_setup;
-        parameters.material_mips=draw.mipmaps;
+        parameters.material_mip_policy=draw.mip_policy;
         parameters.material_geometry=mesh->source;
         parameters.material_qmap=qmap;parameters.material_authored_chart=authored_chart;
         parameters.material_atlas_cell=object.atlas_cell;

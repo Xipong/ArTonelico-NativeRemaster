@@ -12,7 +12,8 @@
 
 namespace {
 constexpr unsigned side = 16, row = 256;
-constexpr std::array<unsigned, 3> words{120, 1, 4};
+constexpr unsigned setup_words = 44;
+constexpr std::array<unsigned, 3> words{2 * setup_words, 1, 4};
 constexpr std::array<unsigned,8> slots{0,1,2,4,5,6,7,8};
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 void message(At1VkStringView s) { std::cerr.write(s.data, s.length) << '\n'; }
@@ -162,7 +163,7 @@ int main(int argc, char **argv) try {
         }
         std::array<char, 6*48> v;
         read(v.data(), v.size()); at1VkUploadBuffer(d, vertices, 0, v.data(), v.size());
-        std::array<std::uint32_t,120> setups;
+        std::array<std::uint32_t,words[0]> setups;
         read(setups.data(),sizeof setups);
         at1VkUploadBuffer(d,buffers[0],0,setups.data(),sizeof setups);
         for(unsigned i=1;i<words.size();++i) {
@@ -185,7 +186,7 @@ int main(int argc, char **argv) try {
         auto sampler=AT1_VK_SAMPLER_DESCRIPTOR_INIT;
         sampler.minFilter=sampler.magFilter=At1VkFilterMode_Linear;
         sampler.addressModeU=At1VkAddressMode_Repeat;
-        sampler.addressModeV=setups[67]&(1u<<26) ? At1VkAddressMode_ClampToEdge : At1VkAddressMode_Repeat;
+        sampler.addressModeV=setups[setup_words + 7]&(1u<<26) ? At1VkAddressMode_ClampToEdge : At1VkAddressMode_Repeat;
         bindings[4].sampler=at1VkDeviceCreateSampler(d,&sampler);
         const auto case_group=at1VkDeviceCreateDescriptorSet(d,&gd);
         check(case_group,"case source bind group");

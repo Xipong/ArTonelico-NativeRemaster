@@ -70,12 +70,11 @@ void write32(std::uint32_t a, std::uint32_t v) { set_ram32(a, v); }
 void write8(std::uint32_t a, std::uint8_t v) { ++fixture::stores; *ram_ptr(a) = v; }
 void bad_span(const char *, std::uint32_t, std::uint64_t, const char *) {}
 void fill_ram(const char *, std::uint32_t, std::uint8_t, std::uint64_t) {}
-std::uint32_t register_hle(const std::string &lib, std::uint32_t index, HleFunction body) {
+std::uint32_t kernel::def(const std::string &lib, std::uint32_t index, const char *, HleFunction body) {
     fixture::hles[{lib, index}] = std::move(body); return index;
 }
 namespace kernel {
 bool g_trace_hle = false;
-void trace_hle(const char *, const char *, const Cpu &) {}
 std::uint64_t now() { return 10000; }
 std::uint64_t usec_to_cycles(std::uint64_t us) { return us; }
 void register_job(std::uint32_t kind, JobHandler handler) { fixture::jobs[kind] = handler; }

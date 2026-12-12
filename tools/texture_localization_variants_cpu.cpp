@@ -38,8 +38,8 @@ int main(int argc, char **argv) {
         auto texture=image(registry,req,raw);
         const auto palette_source=registry.upload({1,1,0},{eight?16u:8u,eight?16u:2u,PSMCT32},pal);
         check(bool(palette_source),"TIM2 palette publication failed");
-        texture.palette=registry.load_palette({},*palette_source,{0,colors,0,0,
-            eight?owned::PaletteOrder::csm1_8:owned::PaletteOrder::csm1_4});
+        texture.palette=registry.load_palette(*palette_source,{{},0,colors,0,0,
+            eight?owned::PaletteOrder::index8:owned::PaletteOrder::index4});
         std::string key; auto im=consumer.lookup_native(req,texture,&key);
         check(!key.empty(), "actual native source key is empty");
         std::cout << "SOURCE_UPLOAD_KEY " << key << " indexed_match=" << bool(im) << " source=" << w << 'x' << h << '\n';

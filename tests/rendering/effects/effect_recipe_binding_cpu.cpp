@@ -101,13 +101,13 @@ int main(int argc,char **argv) {
         ++o.calls;
         assert(cpu.r[31].w[0]!=0x17f24c); // JAL has not executed, even its link is not written
         assert(read<std::uint32_t>(effect+88)==40 && read<std::uint8_t>(effect+256)==0x80);
-        o.result=binding::bind_wave(cpu,o.clip,assets::session());
+        o.result=binding::bind_author(binding::Author::wave,cpu,o.clip,assets::session());
     }});
     call_site(c,kMaxDepth);
     assert(c.pc==0x17e5f0 && c.r[31].w[0]==0x17f24c && c.budget==996);
     assert(observation.calls==1);
     assert(observation.result.value);
-    const auto first_projection=std::get<model::SurfaceDraw>(observation.result.value->group.passes[2]).resident->transform.projection;
+    const auto first_projection=std::get<model::SurfaceDraw>(observation.result.value->passes[2]).resident->transform.projection;
     for (unsigned i=20;i<24;++i) c.vu0.vf[i]=flat.vu0.vf[i];
     std::memcpy(g_ram+context+144,flat.vu0.vf+20,64);
     std::memcpy(g_ram+context+208,flat.vu0.vf+20,64);
@@ -120,10 +120,8 @@ int main(int argc,char **argv) {
     assert(observation.calls==2);
     if (!observation.result.value) std::cerr<<"pre-call refusal "<<int(observation.result.refusal)<<'\n';
     assert(observation.result.value);
-    const auto &bound=*observation.result.value;
-    const auto &group=bound.group;
-    assert(bound.effect_address==effect && bound.input.count==1);
-    assert(bound.hse_texture_word==255 && bound.hse_resource_id==309);
+    const auto &group=*observation.result.value;
+    assert(group.owner==effect && group.passes.size()==5);
     assert(group.images.size()==1);
     const auto &owned_image=std::get<model::Image::Indexed>(group.images[0].pixels);
     assert(group.images[0].ordinal==id.value && owned_image==atlas->image &&
@@ -142,10 +140,8 @@ int main(int argc,char **argv) {
         assert(wave.material.blend==(i==1 ? Blend::source_over : Blend::additive) &&
             wave.material.tint[3]==(i==0 ? 2 : i==1 ? 128 : 1)/128.f);
     }
-    for (unsigned i=0;i<4;++i) for (unsigned j=0;j<4;++j)
-        assert(std::bit_cast<std::uint32_t>(bound.projection[i][j])==read<std::uint32_t>(context+208+i*16+j*4));
-
-    const auto bind=[&](const Cpu &cpu) {return binding::bind_wave(cpu,observation.clip,session);};
+    const auto projection_x=read<float>(context+208+48);
+    const auto bind=[&](const Cpu &cpu) {return binding::bind_author(binding::Author::wave,cpu,observation.clip,session);};
     using enum binding::Refusal;
     auto foreign=c;
     foreign.r[5].d[0]=2;
@@ -154,14 +150,14 @@ int main(int argc,char **argv) {
     assert(bind(c).refusal==call);
     store<std::uint64_t>(stack+8,0x1db8e8);
     auto altered=c;
-    altered.vu0.vf[23].w[0]=std::bit_cast<std::uint32_t>(bound.projection[3][0]+20000.f);
+    altered.vu0.vf[23].w[0]=std::bit_cast<std::uint32_t>(projection_x+20000.f);
     altered.vu0.vf[21].w[1]=0x7fc00000u;
     auto shifted=bind(altered);
     assert(shifted.value);
     const auto camera=[](const model::Group &g){return std::get<model::SurfaceDraw>(g.passes[2]).resident->transform.projection;};
-    assert(camera(shifted.value->group)==camera(group)); // obsolete VU scratch is not a source
-    store(context+144+48,bound.projection[3][0]+20000.f);
-    shifted=bind(altered);assert(shifted.value && camera(shifted.value->group)!=camera(group));
+    assert(camera(*shifted.value)==camera(group)); // obsolete VU scratch is not a source
+    store(context+144+48,projection_x+20000.f);
+    shifted=bind(altered);assert(shifted.value && camera(*shifted.value)!=camera(group));
     store<std::uint32_t>(context+144+20,0x7fc00000u);
     assert(bind(altered).refusal==projection);
     std::memcpy(g_ram+context+144,flat.vu0.vf+20,64);
@@ -177,7 +173,7 @@ int main(int argc,char **argv) {
     store<std::int16_t>(gp-26602,600);
     store<std::int16_t>(gp-26600,401);
     const auto override=bind(c);
-    assert(override.value && std::get<model::SurfaceDraw>(override.value->group.passes[2]).scissor->left==41);
+    assert(override.value && std::get<model::SurfaceDraw>(override.value->passes[2]).scissor->left==41);
 
     const auto table=read<std::uint32_t>(sprite+8), desc=table+4*20;
     const auto counts=read<std::uint32_t>(desc+12), parts=read<std::uint32_t>(desc+16);

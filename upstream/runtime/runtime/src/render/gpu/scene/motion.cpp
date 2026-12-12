@@ -64,7 +64,7 @@ bool motion_write(const LOp &op,bool depth) noexcept {
     }
     auto &owner=*g.depth_owner;
     auto &revision=owner.motion_revision;
-    if (g.motion && (g.motion->epoch!=op.motion_epoch || g.motion->depth_revision!=revision)) {
+    if (g.motion && (g.motion->continuity!=op.motion_epoch || g.motion->depth_revision!=revision)) {
         g.motion.reset();
     }
     if (depth && revision<UINT64_MAX) ++revision;
@@ -76,22 +76,16 @@ bool motion_write(const LOp &op,bool depth) noexcept {
     return true;
 }
 
-void motion_begin(Gen &g,std::uint64_t layout) {
-    g.motion=Gen::MotionHistory{};
-    auto &h=*g.motion;
-    h.epoch=LV.motion_epoch;
-    h.layout=layout;
-    h.depth_revision=g.depth_owner->motion_revision;
-}
-
 void motion_begin_native(Gen &g,const LOp &draw) {
     // A new tape invalidates its predecessor's draws. A fresh, untouched
     // physical clear belongs to the output planes, independently of the tape.
     if (LV.applied_raster.scene || LV.applied_raster.surface!=&g) LV.applied_raster={};
     const auto rgba=draw.motion_clear.value_or(std::array<std::uint8_t,4>{});
-    motion_begin(g,draw.picture_layout);
-    auto &native=g.motion->native;
+    // Release the prior writer before acquiring from the scene pool.
+    g.motion.reset();
+    auto &native=g.motion;
     native=acquire_composition();
+    native->depth_revision=g.depth_owner->motion_revision;
     // Only the admission writer owns this slot. Reuse its capacity after all
     // output/readback leases expire; world mesh/material storage stays resident.
     native->actions.clear();native->held_vertices.clear();native->held_setups.clear();
@@ -110,16 +104,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->clear=rgba;
 }
 
-void copy_seed_plane(At1VkEncoder enc,At1VkTexture src,At1VkTexture dst,At1VkExtent3D extent,
-                     At1VkTextureAspect aspect,At1VkOrigin3D source,At1VkOrigin3D destination) {
-    auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-    from.texture=src;to.texture=dst;from.aspect=to.aspect=aspect;
-    from.origin=source;to.origin=destination;
-    LV.encoded_work=true;
-    at1VkEncoderCopyTextureToTexture(enc,&from,&to,&extent);
-}
-
-void copy_seed_attachments(At1VkEncoder encoder,At1VkExtent3D extent,
+static void copy_planes(At1VkEncoder encoder,At1VkExtent3D extent,
         std::array<SeedCopyPlane,3> planes,At1VkOrigin3D source,At1VkOrigin3D destination) {
     At1VkTexelCopyTextureInfo from[3]{AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,
         AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT};
@@ -136,37 +121,32 @@ void copy_seed_attachments(At1VkEncoder encoder,At1VkExtent3D extent,
         ++count;
     }
     if (!count)throw std::logic_error("Empty scene attachment copy");
-    LV.encoded_work=true;
     if (count==3)at1VkEncoderCopyTextureTriple(encoder,from,to,&extent);
     else if (count==2)at1VkEncoderCopyTexturePair(encoder,from,to,&extent);
     else at1VkEncoderCopyTextureToTexture(encoder,from,to,&extent);
 }
 
+void copy_seed_attachments(At1VkEncoder encoder,At1VkExtent3D extent,
+        std::array<SeedCopyPlane,3> planes,At1VkOrigin3D source,At1VkOrigin3D destination) {
+    LV.encoded_work=true;
+    copy_planes(encoder,extent,planes,source,destination);
+}
+
 void copy_snapshot_box(At1VkEncoder encoder,scene_snapshot_batch::Rect box,
                        At1VkTexture first,At1VkTexture first_snapshot,
                        At1VkTexture second,At1VkTexture second_snapshot) {
-    At1VkTexelCopyTextureInfo from[2]{AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT};
-    At1VkTexelCopyTextureInfo to[2]{AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT};
-    from[0].texture=first;to[0].texture=first_snapshot;
-    from[0].origin=to[0].origin={box.x,box.y,0};
-    const At1VkExtent3D extent{box.w,box.h,1};
-    if (second) {
-        from[1].texture=second;to[1].texture=second_snapshot;
-        from[1].origin=to[1].origin=from[0].origin;
-        at1VkEncoderCopyTexturePair(encoder,from,to,&extent);
-    } else {
-        at1VkEncoderCopyTextureToTexture(encoder,from,to,&extent);
-    }
+    const At1VkOrigin3D origin{box.x,box.y,0};
+    copy_planes(encoder,{box.w,box.h,1},{{{first,first_snapshot},{second,second_snapshot}}},origin,origin);
 }
 
 bool motion_snapshot_seed(At1VkEncoder enc,Gen &g,SeedRole role) {
     materialize_shared_depth(enc,*g.depth_owner);
     materialize_visual_surface(enc,g);
-    auto &replay=*g.motion->native;
+    auto &replay=*g.motion;
     auto &z=*g.depth_owner;
-    if (!z.independent_writes.empty()) z.ensure_integer(enc,g.w,g.h,g.depth);
+    if (z.has_independent_writes()) z.ensure_integer(enc,g.w,g.h,g.depth);
     const auto known=z.integer_pending() ? std::optional<SeedDepthValue>{} :
-        z.seed_depth_prefix.at({g.motion->epoch,g.motion->layout},z.motion_revision);
+        z.seed_depth_prefix.at({g.motion->continuity,g.motion->layout_generation},z.motion_revision);
     const bool derive=!known && z.raster_supplies_integer();
     const OwnedScene::Seed::PlanePlan plan{known,derive};
     if(!replay.width || !replay.height)throw std::runtime_error("Empty native feedback resource extent");
@@ -226,13 +206,12 @@ void publish_visual_scene(const LOp &op) {
     std::shared_ptr<const OwnedScene> publication;
     if ((op.motion_epoch || surface.visual_dirty) && surface.depth_owner && surface.depth) {
         publication=op.motion_epoch ? surface.published_scene : surface.pending_visual;
-        if (auto update=std::exchange(surface.motion,std::nullopt); update && update->native) {
-            if (update->epoch!=LV.motion_epoch || update->layout!=op.picture_layout)
+        if (auto update=std::move(surface.motion)) {
+            if (update->continuity!=LV.motion_epoch || update->layout_generation!=op.picture_layout)
                 throw std::runtime_error("Stale visual scene publication");
-            auto &current=*update->native;
-            current.continuity=LV.motion_epoch;current.picture=op.picture;
-            current.trace=LV.motion_audit==op.picture;
-            publication=std::move(update->native);
+            update->picture=op.picture;
+            update->trace=LV.motion_audit==op.picture;
+            publication=std::move(update);
             surface.published_scene=publication;
         }
     }
@@ -296,8 +275,8 @@ void record_motion_authored(const LOp &op,const SceneWork::Effect &work,const ::
         auto begin=op;begin.motion_clear=clear->rgba;
         motion_begin_native(g,begin);
     }
-    if (!g.motion || !g.motion->native || g.motion->layout!=work.layout) return;
-    auto &scene=*g.motion->native;
+    if (!g.motion || g.motion->layout_generation!=work.layout) return;
+    auto &scene=*g.motion;
     scene.authored_depth_actions=true;
     scene.actions.emplace_back(work.resident);scene.actions_changed();
 }

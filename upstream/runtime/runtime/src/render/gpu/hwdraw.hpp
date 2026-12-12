@@ -165,7 +165,6 @@ void scene_audit_wide_refusal(WideRefusal stage, const char *reason, std::uint64
 
 
 void scene_batch(const SceneBatch &b, bool mipmapped);
-std::array<std::uint32_t,2> scene_target_extent(const SceneBatch &);
 std::optional<scene_source::RoomViewport> scene_room_viewport(std::uint64_t color,std::uint64_t depth,
                                                               unsigned width,unsigned height) noexcept;
 void scene_display_target(const SceneBatch &);
@@ -180,8 +179,8 @@ void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
 // imported once into native material storage; they are never raster commands.
 struct SceneWorldDraw {
     scene_source::WorldDraw object;
-    std::array<std::uint32_t,40> setup{};
-    std::array<std::uint32_t,8> mipmaps{};
+    std::array<std::uint32_t,kSceneRasterWords> setup{};
+    std::uint32_t mip_policy{};
     std::array<std::uint32_t,2> xy_offset{};
     SceneReplacement replacement;
     bool static_texture{};

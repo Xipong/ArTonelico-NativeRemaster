@@ -29,9 +29,8 @@ bool Coordinator::bind_cold_boot(std::string_view hash) {
     menu_=at1_crafting_pointer::Bridge(hash);
     choice_bridge_=at1_pointer::Bridge(hash);
     item_target_=at1_items_target::Bridge(hash);
-    item_confirm_=at1_items_confirmation::Bridge(hash);
+    confirm_=at1_confirmation::Bridge(hash);
     item_tabs_=at1_items_categories::Bridge(hash);
-    shop_confirm_=at1_shop_pointer::ConfirmationBridge(hash);
     quantity_=at1_shop_pointer::QuantityBridge(hash);
     shop_=at1_shop_pointer::Bridge(hash);
     items_=at1_items_pointer::Bridge(hash);
@@ -53,11 +52,11 @@ void Coordinator::revoke_presented(bool end_collection) {
     pc_presented_generation_=0;
     navigation_={};
     main_cancel_pending_=false; main_cancel_image_={}; presented_valid_=false;
-    item_target_presented_valid_=item_confirm_presented_valid_=item_tabs_presented_valid_=false;
-    item_target_pending_=item_confirm_pending_=-1; items_deferred_={};
-    shop_confirm_presented_valid_=quantity_presented_valid_=shop_presented_valid_=false;
-    shop_confirm_pending_=-1; quantity_operand_=quantity_stack_=0; shop_pending_=false;
-    items_presented_valid_=items_pending_=recipe_presented_valid_=recipe_pending_=false;
+    item_target_presented_valid_=confirm_presented_valid_=item_tabs_presented_valid_=false;
+    item_target_pending_=confirm_pending_=-1; items_deferred_={};
+    quantity_presented_valid_=shop_presented_valid_=false;
+    quantity_operand_=quantity_stack_=0;
+    items_presented_valid_=recipe_presented_valid_=false;
     recipe_update_sp_=0;
     hovered_command_=-1;
     battle_presented_valid_=battle_pending_=false; battle_acked_.clear();
@@ -69,10 +68,10 @@ void Coordinator::revoke_presented(bool end_collection) {
         return;
     }
     dialogue_.deactivate();
-    item_target_.cancel(); item_confirm_.cancel(); item_tabs_.cancel();
-    shop_confirm_.cancel(); quantity_.cancel(); shop_.cancel(); items_.cancel(); recipe_.cancel(); battle_.reset();
-    shop_confirm_collected_valid_=quantity_collected_valid_=shop_collected_valid_=false;
-    item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=false;
+    item_target_.cancel(); confirm_.cancel(); item_tabs_.cancel();
+    quantity_.cancel(); shop_.cancel(); items_.cancel(); recipe_.cancel(); battle_.reset();
+    quantity_collected_valid_=shop_collected_valid_=false;
+    item_target_collected_valid_=confirm_collected_valid_=item_tabs_collected_valid_=false;
     items_collected_valid_=collected_valid_=choice_collected_valid_=false;
     recipe_collected_valid_=battle_collected_valid_=false;
     collected_={}; presented_={};
@@ -82,13 +81,11 @@ void Coordinator::revoke() {
     ::at1::presented_geometry::cancel();
     field_.reset();
     revoke_presented(true);
-    title_evidence_.revoke(); extra_evidence_.revoke(); music_.evidence.revoke();
-    movie_.evidence.revoke(); save_evidence_.revoke();
-    equipment_collected_={}; equipment_collected_frame_=0; equipment_draw_binding_={};
+    draw_={};
+    // Completed viewer draws survive until the next collection, subject to
+    // an exact match of their selected resource and live source binding.
+    if(std::holds_alternative<KeyboardMenuBinding>(drawn_navigation_))drawn_navigation_={};
     presentation_.clear_pending();
-    grathnode_evidence_.clear_candidate();
-    reyvateil_draw_={}; reyvateil_image_entered_=reyvateil_image_complete_=false;
-    gallery_evidence_.clear_candidate(); gallery_image_entered_=gallery_image_complete_=gallery_overlay_complete_=false;
 }
 void Coordinator::handoff(Owner next) {
     if (next==owner_) return;
@@ -141,22 +138,12 @@ bool Coordinator::clock_ok(std::uint64_t f) const {
 void Coordinator::begin_collection(std::uint64_t token) {
     collection_token_ = token;
     dialogue_.begin_frame(token);
-    shop_confirm_collected_valid_ = quantity_collected_valid_ = shop_collected_valid_ = false;
-    item_target_collected_valid_ = item_confirm_collected_valid_ = item_tabs_collected_valid_ = false;
+    quantity_collected_valid_ = shop_collected_valid_ = false;
+    item_target_collected_valid_ = confirm_collected_valid_ = item_tabs_collected_valid_ = false;
     items_collected_valid_ = collected_valid_ = choice_collected_valid_ = false;
     recipe_collected_valid_ = battle_collected_valid_ = false;
-    equipment_collected_ = {};
-    equipment_collected_frame_ = 0;
-    reyvateil_collected_ = {};
-    reyvateil_collected_frame_ = 0;
-    save_evidence_.clear_collected();
-    title_evidence_.clear_collected();
-    extra_evidence_.clear_collected();
+    drawn_navigation_={};
     extra_popup_={};
-    music_.evidence.clear_collected();
-    movie_.evidence.clear_collected();
-    gallery_evidence_.clear_collected();
-    grathnode_evidence_.clear_collected();
 }
 void Coordinator::refresh(SourceRam ram, bool start_collection) {
     live_navigation_={};
@@ -217,7 +204,7 @@ void Coordinator::refresh(SourceRam ram, bool start_collection) {
         const auto target=item_target_.binding();
         if (target.generation && target.parent==items) {
             if (at1_items_target::active(ram,target)) select(Owner::items_target,items);
-        } else if (at1_items_confirmation::active(ram,items)) select(Owner::items_confirmation,items);
+        } else if (at1_confirmation::active(ram,items)) select(Owner::items_confirmation,items);
         else if (items_.active(ram)||at1_items_categories::active(ram,items)) select(Owner::items,items);
     } else if (save_entry_stack_) {
         // A hidden parent must not inherit keys during Save prompts/progress.

@@ -125,7 +125,7 @@ void retained_and_cancelled() {
         opening.motion_clear=std::array<std::uint8_t,4>{
             background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
         motion_begin_native(*staging,opening);
-        auto older=*staging->motion->native,aliased=older,newer=older;
+        auto older=*staging->motion,aliased=older,newer=older;
         const auto first=queue(item);older.actions.emplace_back(OwnedScene::World{first});
         change_normal_prefix(item);
         const auto second=queue(item);aliased.actions.emplace_back(OwnedScene::World{second});

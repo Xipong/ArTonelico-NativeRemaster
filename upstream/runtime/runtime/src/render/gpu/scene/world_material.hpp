@@ -9,10 +9,6 @@ namespace live {
 // requirements before its deferred clear is recorded.
 using WorldTargetInitialization=std::function<void(bool raw_depth)>;
 
-pc_material::Proof world_pc_proof(const WorldInstance &node,
-        const SampledWorld &sample,const WorldDrawParameters &state,const WorldModelUniform &program,
-        WorldDrawPreparation &preparation);
-
 const WorldMaterialPlan &world_pc_material(const WorldInstance &node,
         const SampledWorld &sample,const WorldDrawParameters &state,const WorldModelUniform &program,bool physical=false);
 
@@ -22,24 +18,11 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
 const WorldParameters &world_source_parameters(const WorldInstance &node,WorldDrawPreparation &preparation,
         const scene_source::Matrix *chart=nullptr,const WorldUniform *panel=nullptr,bool field_chart=false);
 
-struct WorldCoverage {
-    // One CPU decision, shared by resource admission and raster execution.
-    // A prepared draw resamples from the source scissor, never its prior crop.
-    std::array<unsigned,4> scissor;
-    qmap_alpha_support::RasterCoverage regions;
-    unsigned count{};
-    bool paired{};
-
-    void apply(WorldPaint &paint) const noexcept {
-        paint.scissor=scissor;
-        paint.count=count;
-        paint.paired_coverage=paired;
-    }
-};
-
-std::optional<WorldCoverage> world_coverage(const WorldInstance &node,const pc_material::Material &material,
-        const SampledWorld &draw,const WorldDrawParameters &state,
-        const scene_source::Camera &camera,unsigned vertices) noexcept;
+// Start with the authored scissor even on a previously cropped, prepared
+// draw. Empty support stops admission before any GPU resource is acquired.
+bool world_coverage(WorldPaint &paint,qmap_alpha_support::RasterCoverage &regions,
+        const WorldInstance &node,const pc_material::Material &material,
+        const SampledWorld &draw,const WorldDrawParameters &state,unsigned vertices) noexcept;
 
 bool record_model_coverage(At1VkEncoder encoder,SceneRenderPass &pass,const WorldAttachments &target,
         WorldPaint paint,const WorldUniform &state,const WorldModelUniform &model,
@@ -155,14 +138,15 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
         owner.routes.stock_level_zero,floating_input,false,repeat);
     if (!pipeline)return false;
     pass.audit_object(node,depth,material,&paint,vertices,instances,"ordered_coverage");
+    if(!pass.begin_covered_field(encoder,target_views,input))return false;
     if(coverage.count>1) {
         const auto outer=paint.scissor;
         for(const auto &strip:std::span(coverage.strips).first(coverage.count)) {
             paint.scissor=strip;
-            if(!pass.record_covered_field(encoder,target_views,input,pipeline,paint,vertices))return false;
+            pass.draw_ordered(paint,pipeline,vertices);
         }
         paint.scissor=outer;
-    } else if(!pass.record_covered_field(encoder,target_views,input,pipeline,paint,vertices))return false;
+    } else pass.draw_ordered(paint,pipeline,vertices);
     if (scratch)mark_world_depth(depth,node,paint,write_bounds);
     return true;
 }
@@ -175,13 +159,12 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         const auto &write_bounds,const auto &own_raster,const WorldTargetInitialization *initialize) {
     auto paint=prepared.paint;
     if (room_visible && prepared.vertices<=6) paint.cull=false;
-    const auto coverage=world_coverage(node,prepared.material,SampledWorld{node.source.object,node.source.object,sample_camera},
-        preparation.state,sample_camera,prepared.vertices);
-    if(!coverage) {
+    qmap_alpha_support::RasterCoverage regions;
+    const SampledWorld sample{node.source.object,node.source.object,sample_camera};
+    if(!world_coverage(paint,regions,node,prepared.material,sample,preparation.state,prepared.vertices)) {
         world_pass.audit_object(node,*target.depth_owner,prepared.material,nullptr,0,0,"empty_bounds");
         return true;
     }
-    coverage->apply(paint);
     admit_world_geometry(node,encoder);
     const auto &texture=node.resolved_texture();
     if(texture && paint.indirect_key.image==texture->texture)texture->use(encoder);
@@ -223,7 +206,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         return alternate;
     };
     if (const auto folded=record_ordered_coverage(WorldPath::field,encoder,world_pass,target,node,preparation.state,prepared.material,paint,
-            color,depth_view,prepared.vertices,instances,physical,write_bounds,[]{},transient_bindings,coverage->regions,[]{},prepared_plan,initialize)) {
+            color,depth_view,prepared.vertices,instances,physical,write_bounds,[]{},transient_bindings,regions,[]{},prepared_plan,initialize)) {
         if(*folded)own_raster(paint);
         return *folded;
     }

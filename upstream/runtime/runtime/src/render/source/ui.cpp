@@ -83,20 +83,12 @@ void render_native_ui(const at1::native_ui::Canvas &canvas) {
         throw std::runtime_error("owned native canvas draw refused");
     }
 }
-bool render_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket,
-                     bool blocked) {
-    if (blocked) {
-        gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,ticket);
-        return false;
-    }
-    return gpu::dialogue_scope(edge,ticket);
-}
 bool submit_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket) {
     if (!queue::producing()) return false;
     // A begin that was admitted must have its exact finish/cancel delivered.
     // The guest cannot retry a closing edge after leaving the source scope.
     // These are ordered required commands, not optional effect admission.
-    queue::render().post({queue::kNativeDialogue, 0, std::uint32_t(edge), ticket});
+    post_fifo_payload({queue::kNativeDialogue, 0, std::uint32_t(edge)},ticket);
     return true;
 }
 
@@ -122,12 +114,12 @@ void consume_native_ui(const queue::Header &header) {
     const authored_scene::transport::Stamp current{graphics_world_epoch(),1};
     if (header.arg1==1) {
         const auto &numbers=queue::render().front_operand<QueuedNumbers>();
-        if (header.bytes || header.arg0) throw std::logic_error("invalid native battle numbers marker");
+        if (header.arg0) throw std::logic_error("invalid native battle numbers marker");
         if (numbers.stamp!=current) gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});
         else render_battle_numbers(numbers.draw);
         return;
     }
-    if(header.bytes || header.arg1)throw std::logic_error("invalid native UI marker");
+    if(header.arg1)throw std::logic_error("invalid native UI marker");
     auto item=std::move(queue::render().front_operand<QueuedUi>());
     if(header.arg0)throw std::logic_error("native UI overtook an unfinished material transfer");
     if(item.stamp!=current) {

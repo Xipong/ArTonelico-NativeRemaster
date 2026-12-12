@@ -48,7 +48,7 @@ void reset_world_preparation(WorldInstance &node) {
     if(node.preparations.physical)node.preparations.physical->republish();
 }
 
-pc_material::Proof world_pc_proof(const WorldInstance &node,
+static pc_material::Proof world_pc_proof(const WorldInstance &node,
         const SampledWorld &sample,const WorldDrawParameters &state,const WorldModelUniform &program,
         WorldDrawPreparation &preparation) {
     // A held pose owns immutable opacity inputs, including the decoded view.
@@ -79,14 +79,14 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
         // the sampled pose's full vertex/tint range before dropping a gate.
         constexpr unsigned point_bounds=4u|32u|262144u; // clamp UV or texel address, preserve the fetched value
         if (raster.tests_opacity() && texture && texture->binary_level_zero && !material.replacement && !node.sampled_surface &&
-            !(material.setup[41]&~point_bounds) && !material.setup[52] && !(raster.flags&16384u) &&
+            !(material.setup[raster_word::source_flags]&~point_bounds) && !material.setup[raster_word::mip_policy] && !(raster.flags&16384u) &&
             (raster.texture_opacity==pc_material::TextureOpacity::modulate ||
              raster.texture_opacity==pc_material::TextureOpacity::replace)) {
             const auto opaque=pc_material::shaded_alpha(raster,pc_material::AlphaRange::constant(128),vertices,tint);
             only_zero_can_fail=(raster.alpha_fail==1 || raster.alpha_fail==3) &&
                 !pc_material::passes_alpha(raster.alpha,0,raster.reference) &&
                 pc_material::coverage(raster.alpha,raster.reference,opaque)==1;
-            if(node.source.native_image && !material.setup[41])point_ink=opaque;
+            if(node.source.native_image && !material.setup[raster_word::source_flags])point_ink=opaque;
         }
         // The source chart already includes every addressed bilinear neighbor.
         // Use that same opacity interval for blending and coverage: unrelated
@@ -155,14 +155,15 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
         (mask<=0xffffffu && depth.supports_native_compare(mask)));
 }
 
-std::optional<WorldCoverage> world_coverage(const WorldInstance &node,const pc_material::Material &material,
-        const SampledWorld &draw,const WorldDrawParameters &state,
-        const scene_source::Camera &camera,unsigned vertices) noexcept {
+bool world_coverage(WorldPaint &paint,qmap_alpha_support::RasterCoverage &regions,
+        const WorldInstance &node,const pc_material::Material &material,
+        const SampledWorld &draw,const WorldDrawParameters &state,unsigned vertices) noexcept {
+    const auto &camera=draw.camera;
     constexpr auto &identity=world_chart_identity;
     constexpr scene_source::Basis billboard{identity[0],identity[1],identity[2]};
-    WorldCoverage coverage{node.scissor};
+    paint.scissor=node.scissor;
     using Gate=pc_material::Gate;
-    coverage.paired=node.mesh->arity==3 && vertices>3 && material.pass_count==2 &&
+    paint.paired_coverage=node.mesh->arity==3 && vertices>3 && material.pass_count==2 &&
         material.passes[0].gate==Gate::passed && material.passes[1].gate==Gate::failed &&
         !material.passes[0].alpha_only && !material.passes[1].alpha_only &&
         material.passes[0].dual_source==material.passes[1].dual_source;
@@ -170,7 +171,7 @@ std::optional<WorldCoverage> world_coverage(const WorldInstance &node,const pc_m
     // on each component even when a gate consumes the complete mesh.
     const bool independent=material.pass_count==2 && !material.passes[0].depth_write &&
         !material.passes[1].depth_write && !(material.passes[0].color_mask&material.passes[1].color_mask);
-    coverage.count=material.pass_count==1 || coverage.paired || independent ? vertices : node.mesh->arity;
+    paint.count=material.pass_count==1 || paint.paired_coverage || independent ? vertices : node.mesh->arity;
     // The scissor trims raster work on the two native opacity outcomes. It
     // leaves their order, original mesh, sample interpolants and depth tests
     // intact. A sampled projection outside this affine billboard chart uses
@@ -180,29 +181,29 @@ std::optional<WorldCoverage> world_coverage(const WorldInstance &node,const pc_m
     // The two triangles of a certified rectangle own disjoint samples. Each
     // gate can draw the complete mesh without interleaving per triangle.
     // Recheck the camera on every sampled pose, including a prepared mesh.
-    if (coverage.paired && node.mesh->rectangle_pair && !draw.program &&
+    if (paint.paired_coverage && node.mesh->rectangle_pair && !draw.program &&
         source.space!=scene_source::WorldSpace::particle && !state.parameters[2] &&
         !state.floor_info[0] && !state.floor_info[1] && field_rectangle_chart(state,camera))
-        coverage.paired=false;
+        paint.paired_coverage=false;
     const auto &owner=*node.material;
     if(!owner.qmap_support || node.source.native_image!=owner.native_image || node.source.replacement ||
        material.intent!=pc_material::Intent::source_over || material.pass_count!=2 ||
        node.mesh->source!=owner.qmap_geometry || sample.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
        source.space!=scene_source::WorldSpace::billboard || sample.model!=identity ||
-       sample.billboard!=billboard || draw.program || sample.floor_plane_count || state.parameters[2]!=0.f)return coverage;
+       sample.billboard!=billboard || draw.program || sample.floor_plane_count || state.parameters[2]!=0.f)return true;
     const auto &asset=*owner.qmap_support;
-    if(!asset.count)return {};
+    if(!asset.count)return false;
     const auto crop=[&](const auto &bounds) {
         return qmap_alpha_support::project({bounds,asset.outer.original},state.billboard[3],camera,state.rect,
-                                           state.parameters[1],state.xy_kind,coverage.scissor);
+                                           state.parameters[1],state.xy_kind,paint.scissor);
     };
-    coverage.scissor=crop(asset.outer.support);
+    paint.scissor=crop(asset.outer.support);
     if(asset.count==2) {
-        coverage.regions=qmap_alpha_support::raster_coverage(crop(asset.regions[0]),crop(asset.regions[1]),coverage.scissor);
-        if(!coverage.regions.count)return {};
-        if(coverage.regions.count==1)coverage.scissor=coverage.regions.strips[0];
+        regions=qmap_alpha_support::raster_coverage(crop(asset.regions[0]),crop(asset.regions[1]),paint.scissor);
+        if(!regions.count)return false;
+        if(regions.count==1)paint.scissor=regions.strips[0];
     }
-    return coverage.scissor[2] && coverage.scissor[3] ? std::optional{coverage} : std::nullopt;
+    return paint.scissor[2] && paint.scissor[3];
 }
 
 bool record_model_coverage(At1VkEncoder encoder,SceneRenderPass &pass,const WorldAttachments &target,
@@ -246,12 +247,13 @@ bool record_model_coverage(At1VkEncoder encoder,SceneRenderPass &pass,const Worl
 bool can_use_stock_level_zero(const WorldMaterial &material) {
     const auto &words=material.setup;
     if (!(words[0]&2u)) return true; // untextured color never enters the sampler
-    if (!material.native_image || material.replacement || words[52] || (words[41]&surface_sampling_charts)) return false;
+    if (!material.native_image || material.replacement || words[raster_word::mip_policy] ||
+        (words[raster_word::source_flags]&surface_sampling_charts)) return false;
     // The native anisotropic footprint is only enabled for direct color.
     // Indexed atlases retain their authored bilinear taps at every scale.
     const auto format=words[14];
     const bool direct=format==PSMCT32 || format==PSMCT24 || format==PSMCT16 || format==PSMCT16S;
-    return !direct || words[41]!=1048576u || !(words[0]&16384u);
+    return !direct || words[raster_word::source_flags]!=1048576u || !(words[0]&16384u);
 }
 
 At1VkDescriptorSet covered_depth_input(At1VkTexture texture,At1VkDescriptorSet &input) {
@@ -269,7 +271,7 @@ static bool decoded_repeat_modulate_texture(const WorldMaterial &owner) {
     const auto &w=owner.setup;
     const unsigned flags=16u|8192u|16384u; // ST/Q, TCC, linear
     if (!owner.native_image || owner.native_image->levels!=1 || (w[0]&flags)!=(8192u|16384u) ||
-        (w[7]&0x0f300000u) || (w[41]&~1048576u)) return false;
+        (w[7]&0x0f300000u) || (w[raster_word::source_flags]&~1048576u)) return false;
     return owner.native_image->width==(1u<<(w[15]&15u)) &&
            owner.native_image->height==(1u<<((w[15]>>8)&15u));
 }

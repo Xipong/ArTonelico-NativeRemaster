@@ -75,18 +75,18 @@ def pack(case, pixels, marked):
     sx, sy = (2, 1) if case.hd else (1, 1)
     w, h = 8 // sx, 8 // sy
     q_grad = np.array([1 / 64, 1 / 128]) if case.stq else np.zeros(2)
-    setup = np.zeros(120, '<u4')
+    setup = np.zeros((2, 44), '<u4')
     # Setup index 1 exercises masking without relying on record zero.
-    s = setup[60:]
+    s = setup[1]
     s[0] = 2 | 8192 | (0 if case.stq else 16) | (0 if case.ui else 512) | (0 if case.point else 16384)
     s[7] = (1 << 20) | ((not case.wrap_v) << 26) | ((1 if case.ui else 2) << 8)  # decal, repeat u, GEQUAL
     s[14] = 0x13 if case.clut else 0
     s[15] = (w.bit_length() - 1) | ((h.bit_length() - 1) << 8)
-    s[41] = 8 if case.feedback else 0
+    s[25] = 8 if case.feedback else 0
     if case.hd:
-        s[52:60] = [0, 8, 8, 0, 0, w, h, 4 | (256 if case.authored_point else 0)]
+        s[36:44] = [0, 8, 8, 0, 0, w, h, 4 | (256 if case.authored_point else 0)]
     if case.feedback:
-        s[46:48] = [64, 128]
+        s[30:32] = [64, 128]
     si = 1 | (0x80000000 if marked and not case.sprite else 0)
     source_side = 0
     source_image = b''
@@ -97,11 +97,11 @@ def pack(case, pixels, marked):
             n = case.effect_scale
             source_side = 8 * n
             if packed_16:
-                s[41] = 16 | 256  # immutable packed native-effect texture
-                s[44:46] = np.asarray(np.diag(case.jacobian) * 0.5, '<f4').view('<u4')
+                s[25] = 16 | 256  # immutable packed native-effect texture
+                s[28:30] = np.asarray(np.diag(case.jacobian) * 0.5, '<f4').view('<u4')
             else:
-                s[41] = 4096  # native rendered surface chart
-                s[44:48] = [8, 8, 0, case.effect_psm]
+                s[25] = 4096  # native rendered surface chart
+                s[28:32] = [8, 8, 0, case.effect_psm]
             packed = np.zeros((source_side, source_side), '<u4')
             for y in range(8):
                 for x in range(8):

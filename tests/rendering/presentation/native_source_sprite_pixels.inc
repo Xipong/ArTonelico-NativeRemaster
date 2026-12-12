@@ -318,14 +318,14 @@ static void retained_source_over_sprites() {
     paint(0);
     need(scene.actions.empty(),"zero source-over leaves the original CT24 bytes in place");
     paint(128);paint(47);paint(207);
-    need(scene.actions.size()==1 && scene.held_setups[0][51]==2 &&
+    need(scene.actions.size()==1 && scene.held_setups[0][35]==2 &&
         !std::get<OwnedScene::Draw>(scene.actions[0]).destination,"same RGB never needs a second blend");
     vertices[0].s+=0.5f;paint(47);
     need(scene.actions.size()==2 && std::get<OwnedScene::Draw>(scene.actions.back()).destination,
         "different texel coordinates retain fractional source-over");
     texture=std::make_shared<DecodedTexture>();
     texture->alpha={0,128,true};draw.texture=texture;paint(128);paint(47);
-    need(scene.actions.size()==4 && scene.held_setups.back()[51]==0,"mixed texel alpha retains the destination");
+    need(scene.actions.size()==4 && scene.held_setups.back()[35]==0,"mixed texel alpha retains the destination");
     const auto &third=std::get<OwnedScene::Draw>(scene.actions[2]);
     const auto &fourth=std::get<OwnedScene::Draw>(scene.actions[3]);
     need(third.setup_index==fourth.setup_index && scene.held_setups.size()==2,
@@ -365,9 +365,9 @@ static void retained_sprite_damage_pixels() {
             draw.run.scissor[2]=width;draw.run.scissor[3]=height;
             OwnedScene::RasterSetup setup{};
             setup[0]=2u|8u|16u|32u|512u|2048u|8192u;setup[3]=PSMCT24;
-            setup[7]=0x44100;setup[41]=4;
+            setup[7]=0x44100;setup[25]=4;
             if(zero_depth){setup[0]&=~32u;setup[23]=0xffffu;}
-            if(masked){setup[15]=1;setup[42]=1u<<16;}
+            if(masked){setup[15]=1;setup[26]=1u<<16;}
             const auto vertex=[&](float xx,float yy){
                 const float u=masked ? 32.f*(xx-x)/w : 8.f;
                 return Vtx{xx,yy,0,red,128,48,alpha,u,8,1,0,0};
@@ -434,7 +434,7 @@ static void retained_sprite_damage_pixels() {
             run.scissor[2]=width;run.scissor[3]=height;
             OwnedScene::RasterSetup setup{};
             setup[0]=2u|8u|16u|32u|512u|2048u|8192u;setup[3]=PSMCT24;setup[7]=0x44100;
-            setup[15]=2;setup[41]=4;setup[42]=3u<<16;
+            setup[15]=2;setup[25]=4;setup[26]=3u<<16;
             const auto vertex=[&](float x,float y) {
                 return Vtx{x,y,0,71,249,128,float(alpha),64.f-64.f*x/width,8,1,0,0};
             };
@@ -467,7 +467,7 @@ static void retained_sprite_damage_pixels() {
         draw.run.look.native_compose=draw.run.look.blend=true;
         draw.run.look.direct_color=direct;draw.run.look.mask=7;
         OwnedScene::RasterSetup setup{};
-        setup[0]=0xaa28u;setup[3]=PSMCT24;setup[7]=0x44100;setup[51]=1;
+        setup[0]=0xaa28u;setup[3]=PSMCT24;setup[7]=0x44100;setup[35]=1;
         const auto vertex=[](float x,float y){return Vtx{x,y,0,122,82,30,64,0,0,1,0,0};};
         const std::array vertices{vertex(0,0),vertex(width,0),vertex(0,height),
             vertex(width,0),vertex(width,height),vertex(0,height)};
@@ -635,7 +635,7 @@ static void retained_sprite_damage_pixels() {
             auto &run=draw.run;
             OwnedScene::RasterSetup setup;
             std::ranges::copy(scene->setup_for(draw),setup.begin());
-            setup[7]=0x44200;setup[48]=++ordinal==2 ? 91 : 43;setup[51]=0;
+            setup[7]=0x44200;setup[32]=++ordinal==2 ? 91 : 43;setup[35]=0;
             draw.destination=true;
             run.look.ct24_depth_sprite=run.look.direct_color=false;
             run.look.native_compose=run.look.zwrite=run.look.sloped_depth=true;
@@ -668,7 +668,7 @@ static void retained_sprite_damage_pixels() {
         ink.rgba.assign(64,0x4051ca39u);ink.rgba[8]=0;
         need(draw_native_ui(gpu::canvas_target(canvas_state.ctx[0]),ink),"admit fractional CT32 canvas ink");
         gpu::wait_idle();
-        auto captured=std::get<OwnedScene::Canvas>(SC.target().gen->motion->native->actions.back());
+        auto captured=std::get<OwnedScene::Canvas>(SC.target().gen->motion->actions.back());
         captured.events=std::make_shared<OwnedScene::CanvasEvents>(OwnedScene::CanvasEvents{{0,captured.ink,captured.bounds}});
         return captured;
     };
@@ -840,7 +840,7 @@ static void retained_sprite_damage_pixels() {
         auto fade_scene=make_scene(8);
         auto &fade=std::get<OwnedScene::Draw>(fade_scene->actions.back());
         auto &setup=fade_scene->held_setups.at(fade.setup_index);
-        need(setup[51]==0,"the fade reads the previous RGB");
+        need(setup[35]==0,"the fade reads the previous RGB");
         setup[0]&=~(2u|16u);
         fade.texture.reset();
         fade.run.look.ct24_sprite=specialized;
@@ -856,7 +856,7 @@ static void retained_sprite_damage_pixels() {
         return make_scene(15,mask);
     };
     auto reference=masked(false),cutout=masked(true);
-    need(reference->held_setups.back()[51]==0 && cutout->held_setups.back()[51]==5,
+    need(reference->held_setups.back()[35]==0 && cutout->held_setups.back()[35]==5,
         "only certified binary point samples replace the destination snapshot");
     const auto result=paint(*cutout,nullptr);
     need(result==paint(*reference,nullptr) && (result[6*width+33]&255u)==10 && (result[6*width+42]&255u)==220,
@@ -892,7 +892,7 @@ static void canvas_then_rgb24_clear() {
         ops[3].kind=LOp::SceneFork;ops[3].src=&original;ops[3].g=&fork;
         auto &clear=ops[4];clear.kind=LOp::Draw;clear.g=&fork;clear.picture_layout=1;
         clear.motion_seed=true;clear.full_rgb_overwrite=true;clear.motion_epoch=LV.motion_epoch;
-        clear.run_first=run;clear.run_count=1;
+        clear.run=run;
         auto &next=ops[5];next=clear;
         ops[6].kind=LOp::SceneCanvas;ops[6].g=&fork;ops[6].param=canvas*sizeof(ScenePartyParam);
         auto &after_new_canvas=ops[7];after_new_canvas=clear;

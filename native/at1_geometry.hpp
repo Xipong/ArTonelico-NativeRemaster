@@ -195,8 +195,6 @@ using WorldPlacementBatchSubmit=bool (*)(Cpu &,unsigned,
 inline std::atomic<WorldPlacementBatchSubmit> world_placement_batch_submit{};
 // Geometry and source order belong to the room lifetime. Rebinding one
 // texture publishes only its values; queued draws retain their own version.
-using WorldRoomSegments=std::vector<std::shared_ptr<const scene_source::RoomVisibility>>;
-using WorldRoomDirectory=std::vector<std::shared_ptr<const WorldRoomSegments>>;
 struct WorldRoomRoster {
     struct Binding {
         std::uint64_t tex0;
@@ -206,8 +204,6 @@ struct WorldRoomRoster {
     };
     std::shared_ptr<const scene_source::RoomVisibility> room;
     std::vector<std::optional<Binding>> bindings;
-    std::shared_ptr<const WorldRoomSegments> segments;
-    unsigned segment{};
 
     [[nodiscard]] std::size_t size() const noexcept {return room->size();}
     static scene_source::WorldDraw placement(const scene_source::RoomPlacement &p,const Binding &binding) {
@@ -232,7 +228,7 @@ struct WorldRoomRoster {
         return placement(p,bindings[p.binding].value());
     }
 };
-using WorldRoomSubmit=bool (*)(Cpu &,const std::shared_ptr<const WorldRoomDirectory> &,unsigned room,
+using WorldRoomSubmit=bool (*)(Cpu &,
     const std::shared_ptr<const WorldRoomRoster> &,
     const std::shared_ptr<const scene_source::Camera> &,unsigned,unsigned,const scene_source::WorldRoomView &);
 inline std::atomic<WorldRoomSubmit> world_room_submit{};
@@ -257,6 +253,20 @@ public:
     // The writer and all users of the revision belong to the EE owner.
     // Zero invalidates a lease when its allocation or RAM epoch ends.
     struct InputRevision { std::uint64_t value{1}; };
+    // A snapshot is valid only for this allocation and this exact write.
+    // Re-reading a dirty but still live input needs no new range binding.
+    struct InputSnapshot {
+        std::shared_ptr<const InputRevision> revision;
+        std::uint64_t sampled{};
+        InputSnapshot()=default;
+        explicit InputSnapshot(std::shared_ptr<const InputRevision> input):revision(std::move(input)) {
+            if(!revision)throw std::runtime_error("Invalid World source range");
+            sample();
+        }
+        bool bound() const noexcept {return revision && revision->value;}
+        bool changed() const noexcept {return !bound() || sampled!=revision->value;}
+        void sample() noexcept {sampled=revision ? revision->value : 0;}
+    };
     struct InputChange { bool pending{}; };
 private:
     // A source allocation can have distinct decoded types and input contexts.

@@ -23,6 +23,7 @@ void execute(Cpu &c, std::int64_t &budget);
 
 namespace kernel {
 
+std::vector<Handler> g_hle;
 bool g_trace_hle = false;
 bool g_trace_modules = false;
 // read by the interpreter's inline switch_pending() (kernel.hpp)
@@ -59,12 +60,13 @@ struct Event {
     std::uint64_t at;
     std::uint64_t seq;
     Job job;
-    std::function<void()> action;
     bool operator>(const Event &o) const { return at != o.at ? at > o.at : seq > o.seq; }
 };
 
+JobHandler g_jobs[kJobCount] = {[](const Job &) {}};
+
 // Hardware events stay eligible inside CpuSuspendIntr. Masking interrupts
-// changes which head is visible; it never moves or copies pending callbacks.
+// changes which head is visible without moving pending jobs.
 class Events {
     using Heap = std::vector<Event>;
     Heap hardware_, software_;
@@ -104,47 +106,36 @@ public:
         if (event && event->at < slice->end) g_slice_shortened = true;
     }
 
-    template<class F>
-    void consume_through(const std::uint64_t &now, F consume) {
+    void consume_through(const std::uint64_t &now) {
         for (;;) {
             // A callback can change the interrupt mask before the next job.
             auto &heap = software_first(preemption_allowed()) ? software_ : hardware_;
             if (heap.empty() || heap.front().at > now) return;
             std::pop_heap(heap.begin(), heap.end(), std::greater<Event>{});
-            Event due = std::move(heap.back());
+            const Job job = heap.back().job;
             heap.pop_back();
-            consume(std::move(due));
+            const cost::Timer job_time(cost::kIopJobs);
+            g_jobs[job.kind](job);
         }
     }
 
+    void cancel_alarms(std::uint32_t handler, std::uint32_t arg) {
+        // Keep the original deadline, even when it ends a running CPU slice.
+        for (auto &[at, seq, job] : software_)
+            if (job.kind == kJobAlarm && job.a == handler && job.b == arg) job = {};
+    }
+
     void state(ps2::state::Stream &s) {
-        const auto count = s.count(hardware_.size() + software_.size());
-        const auto transfer = [&s](Event &event) {
-            s.fields(event.at, event.seq, event.job);
-        };
-        if (s.saving()) {
-            // Preserve historical (cycle, sequence) wire order. No callback
-            // or heap needs to be copied or drained to encode these records.
-            std::vector<Event *> ordered;
-            ordered.reserve(count);
-            for (Heap *heap : {&hardware_, &software_}) {
-                for (auto &event : *heap) {
-                    if (!event.job.kind) throw std::runtime_error("an IOP event cannot be saved");
-                    ordered.push_back(&event);
-                }
-            }
-            std::sort(ordered.begin(), ordered.end(), [](const Event *a, const Event *b) { return *b > *a; });
-            for (Event *event : ordered) transfer(*event);
-        } else {
-            Events restored;
-            for (std::uint32_t i = 0; i < count; ++i) {
-                Event event{};
-                transfer(event);
-                restored.heap_for(event.job).push_back(std::move(event));
-            }
-            for (Heap *heap : {&restored.hardware_, &restored.software_})
-                std::make_heap(heap->begin(), heap->end(), std::greater<Event>{});
-            *this = std::move(restored);
+        // Preserve the actual queues and tie breakers. No sorted snapshot or
+        // heap reconstruction is needed, including on rollback.
+        for (Heap *heap : {&hardware_, &software_}) {
+            s.vec(*heap, [&](Event &event) {
+                s.fields(event.at, event.seq, event.job);
+                if (s.loading() && (event.job.kind >= kJobCount || !g_jobs[event.job.kind] || &heap_for(event.job) != heap))
+                    throw std::runtime_error("invalid scheduled IOP job");
+            });
+            if (s.loading() && !std::is_heap(heap->begin(), heap->end(), std::greater<Event>{}))
+                throw std::runtime_error("invalid IOP event order");
         }
     }
 
@@ -160,8 +151,7 @@ struct Interrupt {
     std::uint32_t mode{};
 };
 
-std::vector<HleFunction> g_hle;
-std::map<std::pair<std::string, std::uint32_t>, std::uint32_t> g_hle_ids;
+std::map<Import, Binding> g_hle_ids;
 std::vector<std::pair<std::uint32_t, std::uint32_t>> g_hle_stubs;
 
 std::map<std::string, std::uint32_t> g_libraries;
@@ -189,7 +179,7 @@ std::map<unsigned, Interrupt> g_interrupts;
 bool g_suspended = false;
 std::uint32_t g_return_stub = 0;
 std::uint32_t g_exit_stub = 0;
-std::set<std::pair<std::string, std::uint32_t>> g_missing_reported;
+std::set<Import> g_missing_reported;
 
 Thread *best_ready() {
     Thread *best = nullptr;
@@ -224,17 +214,6 @@ void do_switch() {
     }
 }
 
-std::uint32_t hle_id_for(const std::string &library, std::uint32_t index) {
-    auto it = g_hle_ids.find({library, index});
-    if (it != g_hle_ids.end()) return it->second;
-    if (g_trace_modules) std::fprintf(stderr, "[iop] unresolved import %s #%u\n", library.c_str(), index);
-    return register_hle(library, index, [library, index](Cpu &c) {
-        if (g_missing_reported.insert({library, index}).second)
-            std::fprintf(stderr, "[iop] missing %s #%u called from 0x%08X\n", library.c_str(), index, c.r[31]);
-        c.r[2] = 0;
-    });
-}
-
 enum class ImportLink { load, restore };
 
 void link_imports(std::uint32_t base, std::uint32_t size, ImportLink mode) {
@@ -257,7 +236,7 @@ void link_imports(std::uint32_t base, std::uint32_t size, ImportLink mode) {
                 set_ram32(stub, 0x08000000u | ((target >> 2) & 0x03FFFFFFu));
                 set_ram32(stub + 4, 0);
             } else {
-                set_ram32(stub, (kHleOpcode << 26) | hle_id_for(library, index));
+                set_ram32(stub, (kHleOpcode << 26) | def(library, index, nullptr, nullptr));
             }
         }
     }
@@ -419,19 +398,13 @@ std::uint64_t now() {
 
 std::uint64_t usec_to_cycles(std::uint64_t usec) { return usec * 36864u / 1000u; }
 
-void schedule(std::uint64_t at, std::function<void()> action) {
-    g_events.push(Event{at, ++g_event_seq, Job{}, std::move(action)});
-}
-
-namespace {
-JobHandler g_jobs[kJobCount] = {};
-}
-
 void register_job(std::uint32_t kind, JobHandler handler) { g_jobs[kind] = handler; }
 std::vector<Job> scheduled_movie_reads() {return g_events.movie_reads();}
 
+void cancel_alarms(std::uint32_t handler, std::uint32_t arg) { g_events.cancel_alarms(handler, arg); }
+
 void schedule(std::uint64_t at, const Job &job) {
-    g_events.push(Event{at, ++g_event_seq, job, nullptr});
+    g_events.push(Event{at, ++g_event_seq, job});
 }
 
 Thread *current() {
@@ -629,8 +602,8 @@ std::uint32_t kernel_alloc(std::uint32_t size) {
     return at;
 }
 
-std::uint32_t hle_stub(const HleFunction &function) {
-    const std::uint32_t id = register_hle("kernel", static_cast<std::uint32_t>(g_hle.size()) + 0x1000u, function);
+std::uint32_t hle_stub(HleFunction function) {
+    const std::uint32_t id = def("kernel", static_cast<std::uint32_t>(g_hle.size()) + 0x1000u, nullptr, function);
     const std::uint32_t at = kernel_alloc(8);
     set_ram32(at, (kHleOpcode << 26) | id);
     g_hle_stubs.emplace_back(at, id);
@@ -690,9 +663,20 @@ void deliver_interrupts() {
     }
 }
 
-void trace_hle(const char *library, const char *function, const Cpu &c) {
-    std::fprintf(stderr, "[iop-hle] %s:%s(%08X, %08X, %08X, %08X) ra 0x%08X thread %d\n", library, function,
-                 c.r[4], c.r[5], c.r[6], c.r[7], c.r[31], g_current);
+void report_hle(Cpu &c, std::uint32_t id) {
+    if (id >= g_hle.size()) return fault("bad HLE id");
+    const auto &[key, handler] = *g_hle[id].binding;
+    const auto &[library, ordinal] = key;
+    if (!handler.target) {
+        if (g_missing_reported.insert(key).second)
+            std::fprintf(stderr, "[iop] missing %s #%u called from 0x%08X\n", library.c_str(), ordinal, c.r[31]);
+        c.r[2] = 0;
+        return;
+    }
+    if (handler.name)
+        std::fprintf(stderr, "[iop-hle] %s:%s(%08X, %08X, %08X, %08X) ra 0x%08X thread %d\n",
+                     library.c_str(), handler.name, c.r[4], c.r[5], c.r[6], c.r[7], c.r[31], g_current);
+    handler.target(c);
 }
 
 void boot() {
@@ -724,25 +708,22 @@ void boot() {
 
 }
 
-std::uint32_t register_hle(const std::string &library, std::uint32_t index, HleFunction function) {
-    auto key = std::make_pair(library, index);
-    auto it = kernel::g_hle_ids.find(key);
-    if (it != kernel::g_hle_ids.end()) {
-        kernel::g_hle[it->second] = std::move(function);
-        return it->second;
+// A null handler resolves a guest import, preserving an earlier binding.
+std::uint32_t kernel::def(const std::string &library, std::uint32_t ordinal, const char *name, HleFunction function) {
+    auto [slot, added] = g_hle_ids.try_emplace({library, ordinal});
+    auto &binding = slot->second;
+    if (added) {
+        binding.id = static_cast<std::uint32_t>(g_hle.size());
+        g_hle.push_back({nullptr, &*slot});
+        if (!function && g_trace_modules)
+            std::fprintf(stderr, "[iop] unresolved import %s #%u\n", library.c_str(), ordinal);
     }
-    const auto id = static_cast<std::uint32_t>(kernel::g_hle.size());
-    kernel::g_hle.push_back(std::move(function));
-    kernel::g_hle_ids[key] = id;
-    return id;
-}
-
-void call_hle(Cpu &c, std::uint32_t id) {
-    if (id >= kernel::g_hle.size()) {
-        kernel::fault("bad HLE id");
-        return;
+    if (function) {
+        binding.name = name;
+        binding.target = function;
+        g_hle[binding.id].invoke = g_trace_hle && name ? nullptr : function;
     }
-    kernel::g_hle[id](c);
+    return binding.id;
 }
 
 void reset() {
@@ -772,11 +753,7 @@ void run(std::uint64_t ee_cycles) {
         // switching wait for CpuResumeIntr. The SPU2 and the DMA controller, however, keep
         // running: a game that enters a critical section to wait for a voice transfer or a
         // DMA to finish (Dynasty Warriors 4 does, polling a voice's NAX) must not deadlock.
-        g_events.consume_through(g_now, [](Event &&due) {
-            const cost::Timer job_time(cost::kIopJobs);
-            if (due.job.kind) g_jobs[due.job.kind](due.job);
-            else due.action();
-        });
+        g_events.consume_through(g_now);
         deliver_interrupts();
         if (g_switch && preemption_allowed()) do_switch();
         // A software job held by CpuSuspendIntr must not hide an earlier
@@ -945,6 +922,8 @@ std::int32_t load_module_buffer(const std::vector<std::uint8_t> &data, const std
 void set_trace(bool modules_on, bool hle_on) {
     kernel::g_trace_modules = modules_on;
     kernel::g_trace_hle = hle_on;
+    for (const auto &[key, binding] : kernel::g_hle_ids)
+        kernel::g_hle[binding.id].invoke = hle_on && binding.name ? nullptr : binding.target;
 }
 
 }

@@ -418,8 +418,7 @@ int main() {
         const auto right=transport.click(ps2::pc_frame,int(std::int64_t(r[0]+r[2])*65536/(2*pu*640)),
             int(std::int64_t(r[1]+r[3])*65536/(2*pu*448)),true);
         check(right.owned && !right.buttons);
-        unsigned refused_row=99;bool refused_cancel=false;
-        check(!page::pointer_take(refused_row,refused_cancel));
+        check(!page::pointer_take());
         // Original keyboard/controller selection wins, preserving its handler.
         click(0);
         ps2::Cpu original{};original.r[16].w[0]=owner;original.r[29].w[0]=owner-32;
@@ -430,8 +429,8 @@ int main() {
         draw();seal();
         // Changing the root label after ACK cannot replay a click later.
         click(0);page::write(rootlabel,0u);
-        check(!page::pointer_take(refused_row,refused_cancel));
-            check(!page::pointer_take(refused_row,refused_cancel));
+        check(!page::pointer_take());
+            check(!page::pointer_take());
         page::native_slot(rootlabel);draw();seal();
         // A non-null suffix refuses the complete native marker atomically.
         page::write<std::uint32_t>(rootlabel+48,15);

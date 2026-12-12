@@ -18,6 +18,7 @@
 #include <optional>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -86,29 +87,103 @@ struct Bank {
     std::vector<Member> members;
 };
 
-// Prefix publication and voice replacement can each make a request runnable.
-// Only the readiness and the two selected requests are protected here.
-std::mutex voice_mutex;
-std::condition_variable voice_changed;
+// Each lane owns its worker(s) and a replaceable request per guest slot.
+// Music has a single reader for the lossless catalog. Prefix I/O and both
+// mono readers can stall independently without blocking its PCM refills.
+struct Load;
+template<class Work, std::size_t Slots, std::size_t Readers = 1>
+class Loader {
+public:
+    void start() {
+        for (auto &reader : readers_)
+            if (!reader.joinable()) reader = std::jthread([this] { run(); });
+    }
+
+    ~Loader() {
+        {
+            std::lock_guard lock(mutex);
+            stopped_ = true;
+        }
+        changed.notify_all();
+    }
+
+    void set(unsigned index, std::shared_ptr<Work> request) {
+        {
+            std::lock_guard lock(mutex);
+            if (queue_[index].work == request) return;
+            queue_[index].work.swap(request);
+            queue_[index].order = order_++;
+        }
+        changed.notify_all();
+    }
+
+    // Prefix completion and voice replacement can both unblock a reader.
+    std::mutex mutex;
+    std::condition_variable changed;
+
+private:
+    struct Request {
+        std::shared_ptr<Work> work;
+        std::uint64_t order{};
+    };
+
+    void run() {
+        for (;;) {
+            std::unique_lock lock(mutex);
+            Request *next = nullptr;
+            changed.wait(lock, [&] {
+                if (stopped_) return true;
+                for (auto &entry : queue_) {
+                    if (!entry.work) continue;
+                    if constexpr (std::is_same_v<Work, Load>) {
+                        if (!entry.work->runnable()) continue;
+                    }
+                    if (!next || entry.order < next->order) next = &entry;
+                }
+                return next != nullptr;
+            });
+            if (stopped_) return;
+            if constexpr (std::is_same_v<Work, Load>) {
+                // A prefix may serve both voices. Leave their requests
+                // replaceable until the prefix has actually arrived.
+                if (auto prefix = next->work->claim_prefix()) {
+                    lock.unlock();
+                    prefix->read_claimed_prefix();
+                    continue;
+                }
+            }
+            auto work = std::move(next->work);
+            lock.unlock();
+            work->read();
+        }
+    }
+
+    std::array<Request, Slots> queue_{};
+    std::uint64_t order_{};
+    bool stopped_{};
+    std::array<std::jthread, Readers> readers_; // join before releasing queue or locks
+};
+
+Loader<Load, slot_count, slot_count> voice_loader;
 
 struct WarmMember {
     std::uint32_t bank{}, member{};
     disc::NativeFile source;
     bool primed{};
     enum class Prefix { cold, reading, ready };
-    Prefix prefix_state{Prefix::cold}; // voice_mutex
+    Prefix prefix_state{Prefix::cold}; // voice_loader.mutex
     std::vector<std::uint8_t> prefix;
     // A completed prefix can own a decode only when it covers the entire
     // member. Cache residency and each playback retain their own PCM leases.
-    bool decoding{}; // voice_mutex
-    std::weak_ptr<const Clip> prefetched_clip; // voice_mutex
+    bool decoding{}; // voice_loader.mutex
+    std::weak_ptr<const Clip> prefetched_clip; // voice_loader.mutex
 
-    // Called under voice_mutex. Only the caller that observes cold performs
+    // Called under voice_loader.mutex. Only the caller that observes cold performs
     // I/O. A voice seeing reading leaves its request replaceable in its slot.
-    Prefix claim_prefix() {
-        if (prefix_state != Prefix::cold) return prefix_state;
+    bool claim_prefix() {
+        if (prefix_state != Prefix::cold) return false;
         prefix_state = Prefix::reading;
-        return Prefix::cold;
+        return true;
     }
 
     void read_claimed_prefix() {
@@ -119,16 +194,16 @@ struct WarmMember {
             prefix.clear();
         }
         {
-            std::lock_guard lock(voice_mutex);
+            std::lock_guard lock(voice_loader.mutex);
             prefix_state = Prefix::ready;
         }
-        voice_changed.notify_all();
+        voice_loader.changed.notify_all();
     }
 
     void read() {
         {
-            std::lock_guard lock(voice_mutex);
-            if (claim_prefix() != Prefix::cold) return; // another reader owns it
+            std::lock_guard lock(voice_loader.mutex);
+            if (!claim_prefix()) return; // another reader owns it
         }
         read_claimed_prefix();
     }
@@ -136,8 +211,8 @@ struct WarmMember {
     bool wait_for_prefix(const std::atomic<bool> *canceled = nullptr) {
         if (canceled && canceled->load(std::memory_order_acquire)) return false;
         read();
-        std::unique_lock lock(voice_mutex);
-        voice_changed.wait(lock, [&] {
+        std::unique_lock lock(voice_loader.mutex);
+        voice_loader.changed.wait(lock, [&] {
             return prefix_state == Prefix::ready ||
                 (canceled && canceled->load(std::memory_order_acquire));
         });
@@ -181,7 +256,37 @@ struct Load {
     std::shared_ptr<const Clip> previous, clip;
     std::atomic<bool> ready{false};
 
+    bool runnable() const {
+        return member->prefix_state != WarmMember::Prefix::reading && !member->decoding;
+    }
+
+    std::shared_ptr<WarmMember> claim_prefix() {
+        if (!member->primed) return {};
+        if (member->claim_prefix()) return member;
+        if (member->prefix.size() == member->source.size) {
+            clip = member->prefetched_clip.lock();
+            member->decoding = !clip;
+        }
+        return {};
+    }
+
     void read() noexcept {
+        if (!clip) {
+            decode();
+            if (member->primed && member->prefix.size() == member->source.size) {
+                {
+                    std::lock_guard lock(voice_loader.mutex);
+                    member->decoding = false;
+                    member->prefetched_clip = clip;
+                }
+                voice_loader.changed.notify_all();
+            }
+        }
+        ready.store(true, std::memory_order_release);
+    }
+
+private:
+    void decode() noexcept {
         try {
             std::vector<std::uint8_t> storage;
             std::span<const std::uint8_t> encoded = member->prefix;
@@ -194,78 +299,20 @@ struct Load {
             }
             if (previous && std::ranges::equal(encoded, previous->encoded)) {
                 clip = std::move(previous);
-            } else {
-                auto result = std::make_shared<Clip>();
-                result->sample_rate = iop::native_adx::decode_mono(encoded, result->pcm);
-                if (result->sample_rate) {
-                    result->bank = member->bank;
-                    result->ordinal = member->member;
-                    if (encoded.size() + result->pcm.capacity() * sizeof(std::int16_t) <= replay_budget) {
-                        if (storage.empty()) result->encoded = member->prefix;
-                        else result->encoded = std::move(storage);
-                    }
-                    clip = std::move(result);
-                }
+                return;
             }
+            auto result = std::make_shared<Clip>();
+            result->sample_rate = iop::native_adx::decode_mono(encoded, result->pcm);
+            if (!result->sample_rate) return;
+            result->bank = member->bank;
+            result->ordinal = member->member;
+            if (encoded.size() + result->footprint() <= replay_budget)
+                result->encoded = storage.empty() ? member->prefix : std::move(storage);
+            clip = std::move(result);
         } catch (const std::exception &) {
             clip.reset();
         }
     }
-};
-
-template<class Work, std::size_t Slots>
-class Loader {
-public:
-    Loader() : thread_([this] { run(); }) {}
-    ~Loader() {
-        {
-            std::lock_guard lock(mutex_);
-            stop_ = true;
-        }
-        wake_.notify_one();
-        thread_.join();
-    }
-
-    void set(unsigned slot, std::shared_ptr<Work> request) {
-        {
-            std::lock_guard lock(mutex_);
-            if (queue_[slot].work == request) return; // already pending at its original priority
-            queue_[slot].work.swap(request);
-            queue_[slot].order = order_++;
-        }
-        wake_.notify_one();
-    }
-
-private:
-    struct Request {
-        std::shared_ptr<Work> work;
-        std::uint64_t order{};
-    };
-
-    void run() {
-        for (;;) {
-            std::shared_ptr<Work> work;
-            {
-                std::unique_lock lock(mutex_);
-                wake_.wait(lock, [&] {
-                    return stop_ || std::any_of(queue_.begin(), queue_.end(), [](const auto &entry) { return bool(entry.work); });
-                });
-                if (stop_) return;
-                auto next = queue_.end();
-                for (auto entry = queue_.begin(); entry != queue_.end(); ++entry)
-                    if (entry->work && (next == queue_.end() || entry->order < next->order)) next = entry;
-                work.swap(next->work);
-            }
-            work->read();
-        }
-    }
-
-    std::array<Request, Slots> queue_{};
-    std::uint64_t order_{};
-    std::mutex mutex_;
-    std::condition_variable wake_;
-    bool stop_{};
-    std::thread thread_;
 };
 
 using iop::native_adx::Decoder;
@@ -291,10 +338,10 @@ struct MusicStream {
         {
             // Share the prefix waiter's mutex so retirement cannot arrive
             // between its predicate check and going to sleep.
-            std::lock_guard lock(voice_mutex);
+            std::lock_guard lock(voice_loader.mutex);
             canceled_.store(true, std::memory_order_release);
         }
-        voice_changed.notify_all();
+        voice_loader.changed.notify_all();
     }
 
     void read() noexcept {
@@ -426,109 +473,8 @@ struct MusicSlot {
     bool witnessed{};
 };
 
-class VoiceReaders {
-public:
-    VoiceReaders() {
-        try {
-            for (auto &thread : threads_)
-                thread = std::jthread([this] { run(); });
-        } catch (...) {
-            stop();
-            throw;
-        }
-    }
-    ~VoiceReaders() { stop(); }
-
-    void set(unsigned index, std::shared_ptr<Load> request) {
-        {
-            std::lock_guard lock(voice_mutex);
-            queued_[index].work.swap(request);
-            queued_[index].order = order_++;
-        }
-        voice_changed.notify_all();
-    }
-
-private:
-    struct Request {
-        std::shared_ptr<Load> work;
-        std::uint64_t order{};
-    };
-
-    void stop() {
-        {
-            std::lock_guard lock(voice_mutex);
-            stopped_ = true;
-        }
-        voice_changed.notify_all();
-    }
-
-    // Taking a prefix leaves every dependent voice in its guest slot, where
-    // it can be replaced. Once the bytes arrive only live suffix reads/decode
-    // are dispatched. An idle reader can serve either slot.
-    void run() {
-        for (;;) {
-            std::shared_ptr<Load> work;
-            std::shared_ptr<WarmMember> prefix;
-            bool publish_decode = false;
-            {
-                std::unique_lock lock(voice_mutex);
-                Request *next = nullptr;
-                voice_changed.wait(lock, [&] {
-                    if (stopped_) return true;
-                    for (auto &entry : queued_) {
-                        if (!entry.work) continue;
-                        const auto &member = *entry.work->member;
-                        if (member.primed && (member.prefix_state == WarmMember::Prefix::reading || member.decoding)) continue;
-                        if (!next || entry.order < next->order) next = &entry;
-                    }
-                    return next != nullptr;
-                });
-                if (stopped_) return;
-                auto &member = next->work->member;
-                if (member->primed && member->claim_prefix() == WarmMember::Prefix::cold) {
-                    prefix = member;
-                } else {
-                    work.swap(next->work);
-                    auto &source = *work->member;
-                    if (source.primed && source.prefix.size() == source.source.size) {
-                        work->clip = source.prefetched_clip.lock();
-                        if (!work->clip) {
-                            source.decoding = true;
-                            publish_decode = true;
-                        }
-                    }
-                }
-            }
-            if (prefix) {
-                prefix->read_claimed_prefix();
-                continue;
-            }
-            if (!work->clip) work->read();
-            if (publish_decode) {
-                {
-                    std::lock_guard lock(voice_mutex);
-                    work->member->decoding = false;
-                    work->member->prefetched_clip = work->clip;
-                }
-                voice_changed.notify_all();
-            }
-            work->ready.store(true, std::memory_order_release);
-        }
-    }
-
-    std::array<Request, slot_count> queued_{};
-    std::uint64_t order_{};
-    bool stopped_{};
-    std::array<std::jthread, slot_count> threads_;
-};
-
-// The two stereo slots share the serialized lossless catalog. Mono archive
-// reads and speculative prefixes have no ownership of its PCM refill lane.
-using PrefixLoader = Loader<WarmMember, 1>;
-using MusicLoader = Loader<MusicStream, slot_count>;
-std::unique_ptr<VoiceReaders> voice_loader;
-std::unique_ptr<PrefixLoader> prefix_loader;
-std::unique_ptr<MusicLoader> music_loader;
+Loader<WarmMember, 1> prefix_loader;
+Loader<MusicStream, slot_count> music_loader;
 std::array<Bank, archives.size()> banks;
 // Only the emulated playback owner changes LRU membership. A worker gets
 // an immutable lease and validates the newly read AFS bytes before reuse.
@@ -630,7 +576,7 @@ std::shared_ptr<WarmMember> open_member(unsigned bank, unsigned member) {
 
 void silence(Slot &slot) {
     const unsigned index = static_cast<unsigned>(&slot - slots.data());
-    if (slot.request) voice_loader->set(index, {});
+    if (slot.request) voice_loader.set(index, {});
     slot.request.reset();
     slot.clip.reset();
     slot.phase = Phase::ended;
@@ -646,7 +592,7 @@ void fetch(unsigned index, bool immediate = false) {
     // A fully prefetched cue already has an immutable decoded lease. Keep
     // the original mixer admission tick without building an empty read job.
     if (member->primed && member->source.size <= stream_window) {
-        std::lock_guard lock(voice_mutex);
+        std::lock_guard lock(voice_loader.mutex);
         slot.clip = member->prefetched_clip.lock();
         if (slot.clip) return;
     }
@@ -657,8 +603,7 @@ void fetch(unsigned index, bool immediate = false) {
     if (immediate) {
         if (slot.request->member->primed) slot.request->member->wait_for_prefix();
         slot.request->read();
-        slot.request->ready.store(true, std::memory_order_release);
-    } else voice_loader->set(index, slot.request);
+    } else voice_loader.set(index, slot.request);
 }
 
 bool ready(Slot &slot) {
@@ -689,7 +634,7 @@ bool ready(Slot &slot) {
 void stop_music(unsigned index) {
     if (music[index].stream) {
         music[index].stream->cancel();
-        if (music_loader) music_loader->set(index, {});
+        music_loader.set(index, {});
     }
     music[index].stream.reset();
 }
@@ -706,7 +651,7 @@ void fetch_music(unsigned index, bool immediate = false) {
     slot.read_chunk = 0;
     slot.chunk_pos = 0;
     slot.stream->restoring.store(immediate, std::memory_order_relaxed);
-    music_loader->set(index, slot.stream);
+    music_loader.set(index, slot.stream);
     if (immediate) slot.stream->restoring.wait(true, std::memory_order_acquire);
 }
 
@@ -764,7 +709,7 @@ bool mix_music(std::int32_t (*bus)[2], std::size_t frames) {
             // Returning an empty chunk grants another fill, even if the decoder
             // is still writing its sibling. Loader coalesces pending requests
             // per slot; a missed mixer poll never owns a refill or a retry.
-            music_loader->set(index, slot.stream);
+            music_loader.set(index, slot.stream);
         }
         produced |= pos != 0;
     }
@@ -825,7 +770,7 @@ void reset() {
         if (music[index].stream && music[index].witnessed) ++at1_native_music::original_cue_witness.invalidated;
         stop_music(index);
     }
-    if (prefix_loader) prefix_loader->set(0, {});
+    prefix_loader.set(0, {});
     slots = {};
     music = {};
     banks = {};
@@ -848,9 +793,9 @@ void initialize() {
         }
     }
     replay_cache.initialize();
-    if (!voice_loader) voice_loader = std::make_unique<VoiceReaders>();
-    if (!prefix_loader) prefix_loader = std::make_unique<PrefixLoader>();
-    if (!music_loader) music_loader = std::make_unique<MusicLoader>();
+    voice_loader.start();
+    prefix_loader.start();
+    music_loader.start();
     initialized = true;
     iop::spu2::set_native_stream_input(mix);
 }
@@ -954,7 +899,7 @@ bool prefetch(Cpu &cpu) {
             if (warm) warm->primed = true;
             // A synchronous request runs on its caller. Retire an older
             // queued prefix even when this request does not enter the loader.
-            prefix_loader->set(0, cpu.r[6].w[0] ? nullptr : warm);
+            prefix_loader.set(0, cpu.r[6].w[0] ? nullptr : warm);
         }
         if (warm && cpu.r[6].w[0]) warm->wait_for_prefix();
     }

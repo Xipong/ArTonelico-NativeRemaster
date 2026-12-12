@@ -1,4 +1,5 @@
 #pragma once
+#include "native_raster_state.hpp"
 
 #include "at1_scene_source.hpp"
 #include "native_pc_material.hpp"
@@ -81,7 +82,7 @@ inline std::optional<Chart> authored_chart(const std::uint32_t *setup,const UvQu
     // its original four bilinear taps.
     constexpr unsigned continuous_rectangle=4u|262144u; // bounds for point sampling only
     if((setup[0]&textured_fixed_linear)!=textured_fixed_linear ||
-       (setup[41] && setup[41]!=continuous_rectangle) || setup[52])return {};
+       (setup[raster_word::source_flags] && setup[raster_word::source_flags]!=continuous_rectangle) || setup[raster_word::mip_policy])return {};
     Chart chart;
     for(unsigned axis=0;axis<2;++axis) {
         const auto exponent=(setup[15]>>(axis*8))&255u;

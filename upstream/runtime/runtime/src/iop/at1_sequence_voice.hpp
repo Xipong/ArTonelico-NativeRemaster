@@ -2,6 +2,7 @@
 
 #include "at1_ezmidi_bank.hpp"
 #include "voice_dsp.hpp"
+#include "ps2/state.hpp"
 
 #include <algorithm>
 #include <array>
@@ -75,22 +76,10 @@ public:
         }
     }
 
-    template <class Stream>
-    void state(Stream &stream) {
-        stream.pod(parameters_.pitch);
-        stream.pod(parameters_.attack_decay);
-        stream.pod(parameters_.sustain_release);
-        stream.pod(parameters_.left_gain);
-        stream.pod(parameters_.right_gain);
-        stream.pod(parameters_.routing);
-        stream.pod(predictor_);
-        stream.pod(envelope_);
-        stream.pod(samples_);
-        stream.pod(history_);
-        stream.pod(position_);
-        stream.pod(block_);
-        stream.pod(loop_);
-        stream.pod(phase_);
+    void state(ps2::state::Stream &stream) {
+        stream.fields(parameters_.pitch, parameters_.attack_decay, parameters_.sustain_release);
+        stream.fields(parameters_.left_gain, parameters_.right_gain, parameters_.routing);
+        stream.fields(predictor_, envelope_, samples_, history_, position_, block_, loop_, phase_);
     }
 
     bool matches(WaveBlocks wave) const {

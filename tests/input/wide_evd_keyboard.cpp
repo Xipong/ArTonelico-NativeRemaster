@@ -1,3 +1,4 @@
+#include "ps2/recipe_pointer_setter.hpp"
 #include "../fixtures/ee_ram_only.hpp"
 #include "selector_inputs.hpp"
 #include "input/desktop/coordinator.hpp"
@@ -49,14 +50,10 @@ void unit_006F(Cpu &c,unsigned entry,unsigned depth) {
 // Foreign UI owners are not executed in this fixture.
 namespace kernel {
 bool set_battle_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int) { throw std::runtime_error("battle setter"); }
-bool set_recipe_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int,int) { throw std::runtime_error("recipe setter"); }
-bool scroll_recipe_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int,int) { throw std::runtime_error("recipe scroll"); }
-bool set_items_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int,int) { throw std::runtime_error("items setter"); }
-bool scroll_items_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int,int) { throw std::runtime_error("items scroll"); }
 bool select_items_category(Cpu&,std::uint32_t,int) { throw std::runtime_error("items category"); }
+bool set_list_pointer_focus(Cpu&,ListFocus) { throw std::runtime_error("list setter"); }
 bool select_items_confirmation(Cpu&,std::uint32_t,int) { throw std::runtime_error("items confirm"); }
 bool select_items_target(Cpu&,std::uint32_t,std::uint32_t,int) { throw std::runtime_error("items target"); }
-bool set_shop_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,std::uint32_t,int,int,bool) { throw std::runtime_error("shop setter"); }
 bool select_shop_confirmation(Cpu&,std::uint32_t,std::uint32_t,int) { throw std::runtime_error("shop confirm"); }
 }
 }

@@ -134,7 +134,7 @@ void queue_field(unsigned terrain_x_offset) {
     publish_image({{palette_id,0,0},256,1,PSMCT32,{reinterpret_cast<const std::uint8_t *>(colors.data()),sizeof colors}});
     const scene_source::PaletteSource palette{{palette_id,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
     auto setup=compiled_material(draw,draw.prim).setup;
-    const auto image=bind_native_image(setup.data(),nullptr,{image_id,0,0},palette);
+    const auto image=bind_native_image(setup.data(),0,{image_id,0,0},palette);
     need(bool(image),"immutable indexed field image");
     for(unsigned i=0;i<layers;++i) {
         const unsigned x=70+terrain_x_offset+i%3,y=40+i%5;
@@ -270,14 +270,14 @@ std::shared_ptr<OwnedScene> make_scene(unsigned w,unsigned h,unsigned terrain_x_
     for(auto &op:LV.ops) { op.picture=1;op.picture_layout=layout_id;op.motion_epoch=LV.motion_epoch; }
     hw::scene_prepare();
     encoder=at1VkBeginEncoding(g_device);hw::scene_encode(encoder,~0u);finish(encoder);
-    need(surface.motion && surface.motion->native,"retain Field prefix");
+    need(bool(surface.motion),"retain Field prefix");
     if (captured_field) {
         encoder=at1VkBeginEncoding(g_device);
         need(motion_snapshot_seed(encoder,surface),"capture the rasterized Field background");
         const auto receipt=finish(encoder);
         need(at1VkDevicePoll(g_device,true,&receipt),"retire the Field snapshot");
     }
-    auto scene=std::make_shared<OwnedScene>(*surface.motion->native);
+    auto scene=std::make_shared<OwnedScene>(*surface.motion);
     if (captured_field) {
         // The captured color and depth already contain every Field action.
         // Only the moving World suffix remains to be sampled independently.

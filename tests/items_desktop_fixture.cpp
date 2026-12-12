@@ -37,7 +37,7 @@ int main(int argc,char **argv){try{
   if(scroll<0)continue;
   fixture(mode,count,scroll);setup_cpu();auto saved=g_cpu;auto before=dispatch_count;
   int id=static_cast<std::int16_t>(ld16(L+20416+(scroll+row)*2));
-  check(kernel::set_items_pointer_focus(g_cpu,0x2c4ca8,R,scroll+row,id),"bounded original setter refused");
+  check(kernel::set_list_pointer_focus(g_cpu,{0x2c4ca8,R,scroll+row,id}),"bounded original setter refused");
   check(dispatch_count==before+1&&g_cpu.budget>=0&&g_cpu.budget<saved.budget,"original native budget charge");
   saved.budget=g_cpu.budget;saved.r[15].sd[0]=scroll+row;
   check(!std::memcmp(&saved,&g_cpu,sizeof saved),"full native ABI/continuation restoration");
@@ -52,12 +52,12 @@ int main(int argc,char **argv){try{
    case 16:g_cpu.cop0[12]|=2;break;case 17:g_cpu.r[29].w[0]=R;break;case 18:st32(0x142f44,0);break;
    case 19:g_cpu.r[28].w[0]=0;break;case 20:st8(SEL+1,0);break;case 21:st16(R,1);break;case 22:st32(R+1032,2);break;}
   auto saved=*c;auto bytes=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);auto before=dispatch_count;
-  check(!kernel::set_items_pointer_focus(*c,cont,owner,ord,id),"unsafe setter guard admitted");
+  check(!kernel::set_list_pointer_focus(*c,{cont,owner,ord,id}),"unsafe setter guard admitted");
   check(!std::memcmp(&saved,c,sizeof saved)&&std::equal(bytes.begin(),bytes.end(),g_ram)&&before==dispatch_count,"refusal mutated CPU/RAM/dispatched");
   if(guard==18)std::memcpy(g_ram+0x142f44,elf.data()+0x142f44-0xff000,4);
  }
  for(unsigned mode=1;mode<=4;++mode){fixture();setup_cpu();dispatch_mode=mode;bool fatal=false;
-  try{kernel::set_items_pointer_focus(g_cpu,0x2c4ca8,R,1,10);}catch(...){fatal=true;}
+  try{kernel::set_list_pointer_focus(g_cpu,{0x2c4ca8,R,1,10});}catch(...){fatal=true;}
   check(fatal&&stopped&&kernel::g_recipe_call,"partial setter was not fatal");}
  for(unsigned held:{0u,0xffff0000u})for(int mode:{3,4})for(int scroll:{0,4}){
   birth_items(mode,scroll);present_items();click_items();st32(0xadea28,held);auto before=dispatch_count;run_mapping();
