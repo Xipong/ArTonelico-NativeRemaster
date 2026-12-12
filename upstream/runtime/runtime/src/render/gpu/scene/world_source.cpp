@@ -755,6 +755,7 @@ void scene_world_draw(SceneWorldDraw &&draw) {
         throw std::runtime_error("World target lease allocation failed");
     SC.target().gen->requires_visual_scene=true;
     SC.target().gen->surface_layout.color=access.color; SC.target().gen->surface_layout.depth=access.depth;
+    const auto *adjacent=LV.world_states.last;
     auto &parameters=LV.world_states.admit(instance_key,previous);
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
         [&] { return resident_mesh(object.geometry); },
@@ -908,17 +909,31 @@ void scene_world_draw(SceneWorldDraw &&draw) {
         if (!parameters.material || parameters.material->setup!=words || !same_image ||
             parameters.material->native_image!=draw.native_image || parameters.material->atlas_taps!=atlas_taps ||
             parameters.material->qmap_geometry!=qmap_geometry) {
-            auto material=std::make_shared<WorldMaterial>();
-            material->setup=words; material->look=look;
-            material->authored=raster;
-            material->atlas_taps=atlas_taps;
-            material->qmap_chart=qmap_chart;
-            material->qmap_geometry=qmap_geometry;
-            if (!material->authored.pose_dependent())
-                material->visual_plans.variants[0].material=pc_material::compile(material->authored);
-            material->native_image=draw.native_image;
-            material->replacement=same_image ? parameters.material->replacement : resident_world_image(draw);
-            parameters.material=std::move(material);
+            // A plain HiP material has no geometry-dependent alpha chart or
+            // mutable surface. Adjacent rows can retain one exact owner instead
+            // of keeping separate decoded setup, image and pipeline templates.
+            // Per-draw alpha/depth proof still selects the physical/visual plan.
+            const auto *near=adjacent!=&parameters && adjacent ? adjacent->material.get() : nullptr;
+            if (near && object.program && !authored_chart && !qmap && !surface && draw.native_image &&
+                !draw.replacement && !object.atlas_cell && !atlas_taps && !qmap_chart &&
+                !near->replacement && !near->atlas_taps && !near->qmap_chart && !near->qmap_geometry &&
+                near->native_image==draw.native_image && near->setup==words && near->look==look &&
+                near->look.fused_afail==look.fused_afail && near->look.hardware_z==look.hardware_z &&
+                near->look.live_exact_depth==look.live_exact_depth && near->look.reads_fork_alpha==look.reads_fork_alpha) {
+                parameters.material=adjacent->material;
+            } else {
+                auto material=std::make_shared<WorldMaterial>();
+                material->setup=words; material->look=look;
+                material->authored=raster;
+                material->atlas_taps=atlas_taps;
+                material->qmap_chart=qmap_chart;
+                material->qmap_geometry=qmap_geometry;
+                if (!material->authored.pose_dependent())
+                    material->visual_plans.variants[0].material=pc_material::compile(material->authored);
+                material->native_image=draw.native_image;
+                material->replacement=same_image ? parameters.material->replacement : resident_world_image(draw);
+                parameters.material=std::move(material);
+            }
         }
         parameters.admission_look=admission;
         parameters.material_setup=material_setup;

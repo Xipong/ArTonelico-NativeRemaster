@@ -313,6 +313,59 @@ struct PublishedModel {
     }
 };
 
+void shared_material_plans() {
+    for(unsigned format:{PSMCT24,PSMCT32}) {
+        initialize(format);
+        Layer leaf;leaf.x=2;leaf.y=8;leaf.w=8;leaf.h=24;leaf.z=180;leaf.color=0x80808080u;
+        leaf.alpha_test=true;leaf.alpha_fail=1;leaf.reference=64;
+        leaf.image=at1_tim2_transfer::kNativeSourceBit|0x5052476000ull|format;
+        leaf.texels={0x40462831u,0x80685c2au,0x40585c4au,0x807d3655u};
+        constexpr unsigned layout=0x50524760u;
+        auto item=modeled(leaf,format,layout);
+        // GEQUAL + FB_ONLY: write depth everywhere, nowhere, on the right,
+        // then everywhere again. The tint proof belongs to each instance.
+        constexpr std::array<unsigned,6> fades{128,32,96,128,128,128};
+        std::array<Layer,fades.size()> expected;
+        std::array<std::shared_ptr<const WorldInstance>,fades.size()> rows;
+        for(unsigned i=0;i<rows.size();++i) {
+            if(i==4) {
+                leaf.reference=96;
+                item.state.ctx[0].test|=32u<<4; // AREF 64 -> 96, same image
+            }
+            if(i==5) {
+                leaf.texels.fill(0x8028735au);
+                publish(leaf); // replace the same address before consuming the old lease
+            }
+            item.source.resource=item.source.instance=layout+i;
+            item.source.model[3][0]=10.f*i;
+            item.source.tint=0x00808080u|(fades[i]<<24);
+            rows[i]=queue(item);
+            need(rows[i]->material && rows[i]->source.native_image &&
+                 rows[i]->material->native_image==rows[i]->source.native_image,
+                 "each programmed draw retains its own source image revision");
+            expected[i]=leaf;expected[i].x+=10.f*i;
+        }
+        expected[1].texels={0x10462831u,0x20685c2au,0x10585c4au,0x207d3655u};
+        expected[2].texels={0x30462831u,0x60685c2au,0x30585c4au,0x607d3655u};
+        for(unsigned i=1;i<4;++i)
+            need(rows[i]->material==rows[0]->material,
+                 "adjacent programmed parts share one material across distinct tint proofs");
+        const auto &a=*rows[3]->material,&b=*rows[4]->material,&c=*rows[5]->material;
+        need(&a!=&b && a.native_image==b.native_image && a.setup!=b.setup,
+             "changed setup must split owners even with an unchanged image");
+        need(&b!=&c && b.native_image!=c.native_image && b.setup==c.setup && b.look==c.look &&
+             b.look.fused_afail==c.look.fused_afail && b.look.hardware_z==c.look.hardware_z &&
+             b.look.live_exact_depth==c.look.live_exact_depth && b.look.reads_fork_alpha==c.look.reads_fork_alpha,
+             "a new lease must split owners even with identical complete setup and look");
+
+        const auto pixels=read_exact_planes(encode(),*SC.target().gen);
+        oracle(pixels,expected,format,"shared material per-instance coverage and old image",0,0,true);
+        const PublishedModel output(format,layout);
+        for(unsigned i=0;i<rows.size();++i)
+            output.record(*single_model_scene(rows[i],layout),expected[i]);
+    }
+}
+
 void retained_model_reuse() {
     struct Animation final : scene_source::WorldAnimation {
         float normal_x=1.f;
@@ -635,6 +688,7 @@ void pixels() {
     invisible_and_shared();
     retained_and_cancelled();
     shared_parts_and_camera();
+    shared_material_plans();
     publication_return_lifetime();
     retained_model_reuse();
     exact_hidden_siblings();
