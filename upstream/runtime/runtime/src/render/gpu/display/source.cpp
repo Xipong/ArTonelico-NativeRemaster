@@ -734,6 +734,12 @@ static void emit_world_geometry(const MaterialState &state,scene_source::WorldDr
         g_hd.refuse();
     }
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+    // Mark only the authored field/battle body, after resolving HD overrides.
+    // Keep this in the per-draw setup so material reuse includes the filter.
+    constexpr unsigned actor_filter=1u<<17, linear_uv=2u|16u|16384u;
+    if(source.source.kind==scene_source::actor_sprite && (flags&linear_uv)==linear_uv &&
+       draw.native_image && !draw.replacement && !draw.mip_policy)
+        draw.setup[hw::SceneRasterState::draw_flags]|=actor_filter;
     hw::scene_world_draw(std::move(draw));
 
 }

@@ -32,6 +32,7 @@ const uint F_TCC = 8192u;
 const uint F_BILINEAR = 16384u;
 const uint F_AEM = 32768u;
 const uint F_FIELD_CUTOUT = 65536u;
+const uint F_ACTOR_FILTER = 131072u;
 const uint F_FBA = 4096u;
 const uint F_ABE = 8u;
 const uint F_DATE = 128u;
@@ -714,6 +715,21 @@ vec4 ordered_level_zero(uint b, vec2 uv, ivec2 size, bool linear) {
 }
 #endif
 
+// Warp only the fractional bilinear weight. Across each texel boundary
+// keep a one-raster-pixel ramp with quadratic shoulders of radius 0.20 px.
+// Its slope joins the flat interior continuously, even on mirrored parts.
+vec2 actor_uv(vec2 uv, vec2 dx, vec2 dy) {
+    vec2 rate = sqrt(dx*dx + dy*dy);
+    vec2 offset = uv - floor(uv) - 0.5;
+    // A texel boundary is at integer UV, halfway between texel centers.
+    vec2 distance_px = (0.5 - abs(offset)) / max(rate, vec2(1e-8));
+    vec2 shoulder = max(vec2(0.7) - distance_px, vec2(0.0));
+    vec2 weight = mix(shoulder*shoulder / 0.8, 0.5 - distance_px, lessThan(distance_px, vec2(0.3)));
+    // Fade back to ordinary bilinear before adjacent shoulders overlap.
+    vec2 strength = 1.0 - smoothstep(vec2(1.0/1.7), vec2(1.0/1.4), rate);
+    return uv + strength * (sign(offset)*weight - offset);
+}
+
 ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, bool covered) {
     uint flags = setups[b];
     uint modes = setups[b + 7u];
@@ -736,6 +752,11 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         if ((flags & F_FST) != 0u) {
             u = frag.st.x / 16.0;
             vv = frag.st.y / 16.0;
+            if ((flags & F_ACTOR_FILTER) != 0u) {
+                vec2 filtered = actor_uv(vec2(u,vv), dsx.xy/16.0, dsy.xy/16.0);
+                u = filtered.x;
+                vv = filtered.y;
+            }
         } else {
             precise float q = frag.st.z;
             if (q == 0.0) {

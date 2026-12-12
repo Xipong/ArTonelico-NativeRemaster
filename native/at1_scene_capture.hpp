@@ -257,7 +257,7 @@ inline bool parameters(const Parameters &in,scene_source::WorldDraw &draw) noexc
     draw.resource=actor_namespace|(rectangle ? 2u : 1u);
     draw.prim=rectangle ? 0x156u : 0x154u;
     draw.source.version=scene_source::qmap_version;
-    draw.source.kind=rectangle ? scene_source::qmap_rectangle : scene_source::actor_strip;
+    draw.source.kind=scene_source::actor_sprite;
     draw.source.local={};
     for(unsigned i=0;i<draw.geometry->count;++i)draw.source.local[i]=draw.geometry->vertex(i).local;
     return true;
@@ -766,7 +766,7 @@ inline bool draw(Cpu &cpu,Shape shape) {
         placement.lifetime=slot.lifetime;
         placement.geometry=unchanged ? prior->geometry : make_mesh(geometry);
         placement.source.version=scene_source::qmap_version;
-        placement.source.kind=rectangle ? scene_source::qmap_rectangle : scene_source::actor_strip;
+        placement.source.kind=scene_source::actor_sprite;
         placement.billboard=billboard;placement.anchor=anchor;
         placement.tint=tint;placement.prim=rectangle ? 0x156u : 0x154u;
         placement.tex0=tex0;placement.image_source=image_source;placement.palette_source=palette;
