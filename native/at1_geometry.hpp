@@ -94,25 +94,26 @@ public:
     std::shared_ptr<const scene_source::WorldAnimation> animation;
 
     void append(unsigned ordinal,const std::shared_ptr<const scene_source::WorldModelState> &program,
-                const scene_source::WorldMaterialLease &material) {
-        if(!meshes_ || count_==WorldModelMeshes::capacity || ordinal<meshes_->first)
+                const scene_source::WorldMaterialLease &material,unsigned length=1) {
+        if(!meshes_ || !length || length>WorldModelMeshes::capacity-count_ || ordinal<meshes_->first)
             throw std::out_of_range("HiP model batch extent");
         const auto local=ordinal-meshes_->first;
         const auto &mesh=meshes_->rows.at(local);
-        if(!mesh.geometry && !material)throw std::invalid_argument("empty HiP model row");
+        if(length>meshes_->rows.size()-local || (!mesh.geometry && (length!=1 || !material)))
+            throw std::invalid_argument("empty or truncated HiP model run");
         const auto begin=spans_.size()<2 ? 0 : spans_[spans_.size()-2].end;
         if(!spans_.empty() && !material && spans_.back().program==program &&
            spans_.back().first+count_-begin==local) {
-            spans_.back().end=count_+1;
+            spans_.back().end=count_+length;
         } else {
             // Some standard libraries grow a 211-slot vector to 316. Pin the
             // final reservation to the authenticated 256-row block extent.
             if(spans_.size()==spans_.capacity() && spans_.capacity()>WorldModelMeshes::capacity/2)
                 spans_.reserve(WorldModelMeshes::capacity);
-            spans_.push_back({local,count_+1,mesh.geometry ? program : nullptr,material});
+            spans_.push_back({local,count_+length,mesh.geometry ? program : nullptr,material});
         }
         surface_|=material.reads_surface();
-        ++count_;
+        count_+=length;
         if(mesh.geometry)geometry_=true;
         else material_only_=true;
     }
@@ -164,7 +165,12 @@ public:
             previous->mesh_block_.lock()==mesh_block;
         for(std::size_t i=0;i<draws_.size();++i) {
             const auto &draw=draws_[i];
-            if(draw)surface_|=draw->material.reads_surface();
+            if(draw) {
+                surface_|=draw->material.reads_surface();
+                if(draw->material || draw->tex0 || draw->image_source || draw->palette_source ||
+                   std::ranges::any_of(draw->mip_sources,[](auto x){return bool(x);}))
+                    material_rows_.push_back(static_cast<std::uint8_t>(i));
+            }
             if(prior_valid && previous->draws_[i]==draw)continue;
             if(!draw || !scene_source::valid(*draw))throw std::invalid_argument("invalid retained World batch");
             if(mesh_block && draw->geometry) {
@@ -180,9 +186,11 @@ public:
         }
     }
     bool reads_surface() const noexcept {return surface_;}
+    std::span<const std::uint8_t> material_rows() const noexcept {return material_rows_;}
     const Draws &draws() const noexcept {return draws_;}
 private:
     Draws draws_;
+    std::vector<std::uint8_t> material_rows_;
     bool surface_{};
     // Validation provenance only. Each row already owns its actual mesh.
     std::weak_ptr<const WorldModelMeshes> mesh_block_;

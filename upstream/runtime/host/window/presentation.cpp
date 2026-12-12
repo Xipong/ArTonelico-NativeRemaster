@@ -271,7 +271,7 @@ int run_window(const std::function<int()> &emulate,
     const bool hitch_history = ps2::hitch_history::enabled();
     std::unique_ptr<ps2::tail_trace::WindowPresentTrace> present_trace;
     if (trace_window) present_trace = std::make_unique<ps2::tail_trace::WindowPresentTrace>();
-    ps2::start_render_thread();
+    ps2::start_render_thread(!drain_diagnostic_sources);
     start_window_watchdog();
     std::atomic<bool> done{false};
     int result = 0;
@@ -298,8 +298,8 @@ int run_window(const std::function<int()> &emulate,
         const auto service=service_gpu_presentation(mode,trace_slow || trace_prior ? present_trace.get() : nullptr,
             allow_record,demand.preparing());
         if(service.admitted || interactive || !ps2::renderer::gpu::scheduled_picture_available())demand.admitted();
-        const auto selection=exact ? 0 : demand.select(consumed,pending,
-            interactive || ps2::renderer::gpu::scene_requested(),observation);
+        const bool ready=interactive || ps2::renderer::gpu::scene_requested();
+        const auto selection=exact ? 0 : demand.select(consumed,pending,ready,observation,ps2::pin_latest_scene);
         const bool maintenance=!exact && !selection;
         const ps2::SceneRequest request{maintenance && pending ? consumed+pending : selection,maintenance};
         const bool held=maintenance && pending<=2 && !observation;

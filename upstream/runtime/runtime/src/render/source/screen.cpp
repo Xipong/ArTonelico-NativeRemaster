@@ -126,12 +126,12 @@ bool valid_screen_run(const screen_source::TriangleRun &run) {
 }
 
 
-void apply_screen_material(const screen_source::Draw &draw) {
+scene_source::WorldMaterial screen_material(const screen_source::Primitive &draw,const std::shared_ptr<const void> &lease) {
     scene_source::WorldMaterial material;
     material.values=draw.material;
     material.image_source=draw.texture.image;
     material.palette_source=draw.texture.palette;
-    material.surface_source=draw.texture.surface;material.surface_lease=draw.surface_lease;
+    material.surface_source=draw.texture.surface;material.surface_lease=lease;
     if(draw.textured) {
         // A completed Screen draw selects TEX0 in its primitive context,
         // independently of the context previously selected by a material setter.
@@ -141,7 +141,11 @@ void apply_screen_material(const screen_source::Draw &draw) {
         context.texture_value=draw.texture.tex0;
         context.replaces_image=true;
     }
-    apply_world_material(material);
+    return material;
+}
+
+void apply_screen_material(const screen_source::Draw &draw) {
+    apply_world_material(screen_material(draw,draw.surface_lease));
 }
 
 State screen_draw_state(const screen_source::Draw &draw) {

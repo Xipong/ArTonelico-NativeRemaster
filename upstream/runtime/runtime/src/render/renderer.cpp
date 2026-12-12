@@ -171,7 +171,7 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
             consume_screen_primitive(h);
             break;
         case queue::kWorldScene:
-            delivery=consume_world_geometry(h,deadline,request.through);
+            delivery=consume_world_geometry(h,deadline);
             break;
         case queue::kRestoreDisplay:
             apply_native_surface({{},h.arg0,{},{},false,true});
@@ -329,11 +329,14 @@ bool attach_window(const WindowTarget &target) {
     return renderer::gpu::attach_surface(target);
 }
 
-void start_render_thread() {
+std::uint64_t pin_latest_scene() {return renderer::queue::render().pin_latest();}
+
+void start_render_thread(bool live_scene) {
     using namespace renderer::source;
     reported_primitives.store(g_primitives,std::memory_order_relaxed);
     start_ui_storage(); // start storage ownership before the first EE publication
     renderer::queue::render().start(4096, true);
+    if(live_scene)renderer::queue::render().use_live_scene();
 }
 
 SourceQueueProgress source_queue_progress() noexcept {
@@ -345,6 +348,10 @@ void report_render_statistics() {
     renderer::source::print_ui_storage_stats();
     std::fprintf(stderr,"[scene-demand] replaced_display_turns=%llu\n",
         static_cast<unsigned long long>(renderer::source::replaced_turns));
+    const auto &reuse=renderer::source::scene_reuse;
+    std::fprintf(stderr,"[scene-store] layers=%llu reused_indices=%llu reused_sprites=%llu\n",
+        static_cast<unsigned long long>(reuse.layers),static_cast<unsigned long long>(reuse.indices),
+        static_cast<unsigned long long>(reuse.sprites));
     renderer::gpu::stats();
     std::fprintf(stderr, "[native-scene] %llu primitives drawn\n",
         static_cast<unsigned long long>(renderer::source::g_primitives));

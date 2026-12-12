@@ -121,7 +121,8 @@ void resize_window(std::uint32_t width, std::uint32_t height);
 const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency);
 void init_graphics();
-void start_render_thread();
+void start_render_thread(bool live_scene=false);
+std::uint64_t pin_latest_scene();
 // Publish earlier messages from the EE producer into the render queue.
 void publish_render_work();
 // Called by the render owner after the EE producer has stopped.

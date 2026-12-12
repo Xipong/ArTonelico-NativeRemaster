@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <mutex>
+#include <vector>
 #include <type_traits>
 #include <utility>
 #include <stdexcept>
@@ -105,22 +107,39 @@ public:
     bool observation_pending() const noexcept {
         return observation_.load(std::memory_order_acquire)>read_;
     }
-    void observe_scene() noexcept { banks_={}; } // producer only
+    // A turn is mutable only on EE until publication. A real observer or a
+    // selected scene owns its exact data through the last graphics retry.
     struct Revision {
-        std::atomic<std::uint64_t> replaced_at{UINT64_MAX};
+        enum Phase { open, reading, retiring, compact };
+        std::atomic<Phase> phase{open};
+        std::uint64_t ordinal{};
+        virtual ~Revision()=default;
+        virtual void release_visuals()=0;
+        Phase acquire() noexcept {
+            Phase expected=open;
+            if(phase.compare_exchange_strong(expected,reading,std::memory_order_acquire))return reading;
+            return expected;
+        }
     };
-    // Two colors share Z. A clear on either bank kills the preceding Z.
-    // Only a clear on the SAME color also kills that color. An intervening
-    // read, partial update or resource change closes both replacement windows.
-    std::shared_ptr<Revision> write_scene(std::uint64_t lifetime,unsigned bank,bool full_clear) {
-        if(lifetime!=lifetime_ || !full_clear)observe_scene();
+    void use_live_scene() noexcept {live_=true;} // before starting either owner
+    bool live_scene() const noexcept {return live_;}
+    void observe_scene() noexcept { banks_={};writing_=nullptr; }
+    Revision *writing_scene() noexcept {return writing_;}
+    void write_scene(std::uint64_t lifetime,unsigned bank,std::shared_ptr<Revision> revision) {
+        if(lifetime!=lifetime_ || !revision)observe_scene();
         lifetime_=lifetime;
-        if(!full_clear)return {};
-        auto revision=std::make_shared<Revision>();
-        if(auto &previous=banks_.at(bank);previous)
-            previous->replaced_at.store(next_picture(),std::memory_order_relaxed);
-        banks_[bank]=revision;
-        return revision;
+        if(!revision)return;
+        auto &previous=banks_.at(bank);
+        if(previous)replaced_.push_back(std::move(previous));
+        revision->ordinal=next_picture();
+        writing_=revision.get();
+        previous=std::move(revision);
+    }
+    // Serialize only the choice of frontier with the producer's swap.
+    // No draw, material decoding or resource destruction runs under the lock.
+    std::uint64_t pin_latest() {
+        std::lock_guard lock(selection_);
+        return pinned_=pictures_.load(std::memory_order_acquire);
     }
     // Producer only. Includes held messages that the consumer cannot see yet.
     std::uint64_t producer_position() const noexcept { return producer_position_; }
@@ -259,7 +278,11 @@ private:
     Operand prepared_;
     std::uint64_t sealed_pictures_ = 0, producer_position_ = 0;
     bool holding_ = false;
-    std::uint64_t lifetime_{};
+    bool live_{};
+    std::mutex selection_;
+    std::uint64_t pinned_{},lifetime_{};
+    Revision *writing_{};
+    std::vector<std::shared_ptr<Revision>> replaced_;
     std::array<std::shared_ptr<Revision>,2> banks_;
     std::atomic<std::uint64_t> observation_{};
     // the consumer's own line: where it reads next, the head it last read

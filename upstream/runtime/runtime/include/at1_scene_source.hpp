@@ -235,6 +235,7 @@ struct WorldMeshResource {
 // Cold asset decoding resolves a fixed material value set. Queue consumers
 // receive no command/register list and never replay source asset operations.
 struct WorldMaterialContext {
+    bool operator==(const WorldMaterialContext &) const=default;
     enum Field : std::uint32_t {
         texture=1u, clamp=2u, filter=4u, origin=8u, scissor=16u, blend=32u,
         test=64u, force_alpha=128u, color_policy=256u, depth_policy=512u,
@@ -270,6 +271,7 @@ struct WorldMaterialContext {
     }
 };
 struct WorldMaterialGlobals {
+    bool operator==(const WorldMaterialGlobals &) const=default;
     enum Field : std::uint32_t {
         scan_mask=2u, texture_alpha=4u, fog_color=8u,
         dither_matrix=16u, dither=32u, color_clamp=64u, alpha_blend=128u,
@@ -291,6 +293,7 @@ struct WorldMaterialGlobals {
     }
 };
 struct WorldMaterialValues : WorldMaterialGlobals {
+    bool operator==(const WorldMaterialValues &) const=default;
     std::array<WorldMaterialContext,2> contexts{};
     bool writes_contexts() const noexcept {return contexts[0].fields || contexts[1].fields;}
     bool empty() const noexcept {return !second_context.has_value() && !fields && !writes_contexts();}

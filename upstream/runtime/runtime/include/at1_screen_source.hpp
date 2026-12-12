@@ -40,6 +40,7 @@ struct CaptionPaint {
     std::array<unsigned,4> rect{}; // original atlas x, y, width, height
 };
 struct Primitive {
+    bool operator==(const Primitive &) const=default;
     scene_source::WorldTopology topology=scene_source::WorldTopology::rectangle;
     unsigned context{};
     bool smooth{},textured{},fog{},blend{},antialias{},fixed_uv=true;

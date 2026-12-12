@@ -404,8 +404,86 @@ void process_until_not_busy(double budget_ms) {
     while (ps2::renderer::render_pending(false, {}, budget_ms) == Rendered::busy) {}
 }
 
+void scene_residency() {
+    auto &ring=start_emulation(4,true);
+    ring.use_live_scene();
+    reset_source_timeline(fixture_frame);
+    display::Owner owner;
+    owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
+    constexpr unsigned ticks=120,objects=32,rows=8;
+    using Block=at1_geometry::WorldModelMeshes;
+    std::vector<std::weak_ptr<const Block>> history;
+    std::vector<std::uint64_t> screen;
+    gpu::effect_raster_order=&screen;
+    const auto write=[&](unsigned n) {
+        queue::role()=queue::Role::Emulation;
+        fixture_frame=n;
+        publish(owner.turn(n,{true,0x80000000u+n,0}));
+        auto mesh=std::make_shared<scene_source::WorldGeometry>();
+        mesh->revision=n;mesh->count=3;mesh->topology=scene_source::WorldTopology::triangles;
+        auto block=std::make_shared<const Block>(0,1,std::vector<Block::Mesh>(rows,{456,mesh,3}));
+        history.push_back(block);
+        scene_source::Camera camera;
+        camera.identity=7;camera.generation=8;camera.sample=n;
+        for(unsigned object=0;object<objects;++object) {
+            at1_geometry::WorldModelBatch batch{block,object+1,0,0,camera,{},{}};
+            batch.append(0,{},{},rows);
+            assert(at1_geometry::world_batch_submit.load()(ee,0,std::move(batch)));
+            screen_source::Draw quad;
+            quad.count=2;quad.vertices[0]={1728*16,1824*16,0,0x80808080u};
+            quad.vertices[1]={1760*16,1840*16,0,0x80808080u};
+            if(n==1 && !object) {
+                quad.material.fields=scene_source::WorldMaterialValues::fog_color;
+                quad.material.fog_color_value=79;
+            }
+            assert(screen_source::submit.load()(ee,quad));
+        }
+        ps2::post_present();
+        ps2::renderer::vblank();
+    };
+    using Clock=std::chrono::steady_clock;
+    const auto start=Clock::now();
+    for(unsigned n=1;n<=ticks;++n)write(n);
+    const auto built=Clock::now();
+    const auto markers=ring.producer_work_end();
+    const auto held=std::ranges::count_if(history,[](const auto &block){return !block.expired();});
+    assert(markers==ticks*2 && held==2);
+    assert(source::scene_reuse.layers==ticks && source::scene_reuse.indices==(ticks-1)*objects*2);
+    assert(source::scene_reuse.sprites>=(ticks-2)*objects);
+    assert(!gpu::publications && !gpu::world_calls);
+    assert(ps2::pin_latest_scene()==ticks);
+    // Producer wraps both banks after selection but before the first draw.
+    std::thread producer([&]{
+        for(unsigned n=ticks+1;n<=ticks+4;++n)write(n);
+    });
+    producer.join();
+    assert(!history[ticks-2].expired() && !history[ticks-1].expired());
+    assert(history[ticks].expired() && history[ticks+1].expired());
+    unsigned callbacks{};
+    const auto consume=[&](unsigned through) {
+        for(;;) {
+            auto result=ps2::renderer::render_pending(true,[&](const DisplayPicture &){++callbacks;},1,{through,false});
+            if(result==Rendered::presented)break;
+            assert(result==Rendered::busy);
+        }
+        assert(gpu::drawn.frame==through && gpu::raster.fogcol==79 && screen.back()==79);
+    };
+    const auto ready=Clock::now();
+    consume(ticks);
+    const auto drawn=Clock::now();
+    assert(callbacks==1 && gpu::world_calls==2*objects*rows && screen.size()==2*objects);
+    assert(ring.pending_pictures()==4);
+    std::printf("ticks=%u markers=%llu held=%lld producer_us=%lld consumer_us=%lld\n",
+        ticks,static_cast<unsigned long long>(markers),static_cast<long long>(held),
+        static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(built-start).count()),
+        static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(drawn-ready).count()));
+    consume(unsigned(ps2::pin_latest_scene()));
+    assert(callbacks==2 && !ring.pending_pictures() && gpu::world_calls==4*objects*rows);
+}
+
 void latest_scene(bool exact) {
     auto &ring=start_emulation(4,true);
+    if(!exact)ring.use_live_scene();
     const auto epoch=reset_source_timeline(fixture_frame);
     display::Owner owner;
     const auto resources=owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
@@ -458,6 +536,7 @@ void latest_scene(bool exact) {
         }
     } else {
         assert(run(6,true)==Rendered::idle);
+        assert(ps2::pin_latest_scene()==6);
         assert(!gpu::world_calls && !gpu::publications && !callbacks && screen.empty());
         assert(ring.pending_pictures()==2 && gpu::retirements.size()==4);
         gpu::source_progress=gpu::SourceProgress::waiting_gpu;
@@ -2873,6 +2952,7 @@ int main(int argc,char **argv) {
 #ifdef AT1_RETAIL_EFFECT_LEAF
     if(std::string_view(argv[1])=="retail-effect") {retail_effect_batch();return 0;}
 #endif
+    if (std::string_view(argv[1])=="scene-residency") {scene_residency();return 0;}
     if (std::string_view(argv[1])=="latest-scene") {latest_scene(false);return 0;}
     if (std::string_view(argv[1])=="exact-scene") {latest_scene(true);return 0;}
     if (std::string_view(argv[1])=="matrix-cameras") {matrix_camera_residency();return 0;}

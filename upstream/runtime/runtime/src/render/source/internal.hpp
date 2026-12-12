@@ -55,7 +55,9 @@ void consume_authored_scene(const queue::Header &);
 // Render owner. Set once at a full display turn, stable across budget retries.
 extern bool state_only;
 extern std::uint64_t replaced_turns;
-Delivery consume_world_geometry(const queue::Header &, SourceDeadline,std::uint64_t selection);
+struct SceneReuse {std::uint64_t layers{},indices{},sprites{};};
+extern SceneReuse scene_reuse; // producer only, read after joining EE
+Delivery consume_world_geometry(const queue::Header &,SourceDeadline);
 void consume_screen_primitive(const queue::Header &);
 void consume_native_ui(const queue::Header &);
 
@@ -64,6 +66,7 @@ bool valid_screen_run(const screen_source::TriangleRun &);
 void draw_screen(const screen_source::Draw &, bool raster = true);
 void draw_screen_vertices(const screen_source::Draw &, std::span<const screen_source::Vertex>);
 Delivery consume_screen_run(const screen_source::TriangleRun &, std::size_t &, SourceDeadline, bool);
+scene_source::WorldMaterial screen_material(const screen_source::Primitive &,const std::shared_ptr<const void> &);
 void apply_screen_material(const screen_source::Draw &);
 void apply_world_globals(const scene_source::WorldMaterialGlobals &);
 void apply_world_material(const scene_source::WorldMaterial &);

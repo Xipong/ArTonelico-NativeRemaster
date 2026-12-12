@@ -77,10 +77,10 @@ public:
     bool allow_visual(std::uint64_t pending) const noexcept {
         return !selection_ && (fresh_ || !pending);
     }
-    std::uint64_t select(std::uint64_t consumed,std::uint64_t pending,bool ready,bool observation) {
+    std::uint64_t select(std::uint64_t consumed,std::uint64_t pending,bool ready,bool observation,std::uint64_t (*pin)()=nullptr) {
         // An observer can require a surface while the window has no drawable.
         if(!selection_ && pending && (observation || (ready && !fresh_))) {
-            selection_=consumed+pending;
+            selection_=pin ? pin() : consumed+pending;
             for_display_=ready;
         }
         return selection_;

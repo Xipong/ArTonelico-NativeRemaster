@@ -332,6 +332,15 @@ struct UvTransfer {
 struct UvPlan {
     static constexpr unsigned no_capture=~0u;
     std::vector<unsigned> captures;
+    // Compile the immutable traversal once per input bank. A dynamic model
+    // updates one pose per span. Settled sections only revisit UV producers.
+    struct SectionPlan {
+        unsigned first_capture{},past_capture{};
+        bool uses_program{};
+    };
+    std::vector<SectionPlan> sections;
+    std::vector<unsigned> capture_rows;
+    std::vector<unsigned> runs;
     std::vector<std::optional<UvProducer>> samples; // Bank8 only
     bool has_sample(std::size_t index) const {return !samples.empty() && samples[index].has_value();}
     std::vector<UvTransfer> transfers;
@@ -1317,6 +1326,26 @@ inline const UvPlan &Part::uv_plan(UvMode mode,bool bank) const {
         if(live_phase[i])require_producer(*sample);
         else sample.reset();
     }
+    plan.runs.resize(meshes.size(),1);
+    plan.sections.reserve(sections.size());
+    for(const auto &section:sections) {
+        UvPlan::SectionPlan range{unsigned(plan.capture_rows.size())};
+        for(auto i=section.begin;i<section.end;++i) {
+            const bool capture=plan.captures[i]!=UvPlan::no_capture;
+            if(capture)plan.capture_rows.push_back(unsigned(i));
+            if(capture || meshes[i].geometry)range.uses_program=true;
+        }
+        range.past_capture=unsigned(plan.capture_rows.size());
+        plan.sections.push_back(range);
+        // Keep the first row of each phase, material and UV observation.
+        // Every following geometry row in a run has the same program.
+        for(auto i=section.end;i>section.begin+1;) {
+            --i;
+            if(i%model_batch_limit && meshes[i].geometry && meshes[i-1].geometry &&
+                plan.captures[i]==UvPlan::no_capture && !(animated && meshes[i].input_words))
+                plan.runs[i-1]+=plan.runs[i];
+        }
+    }
     plan.reverse_side=side!=bank;
     return cached.emplace(std::move(plan));
 }
@@ -1551,10 +1580,28 @@ class ModelRoster {
         std::shared_ptr<const at1_geometry::WorldBatchLease> lease;
         bool dirty{};
     };
+    struct SectionKey {
+        ModelStateLease program;
+        scene_source::WorldMaterialLease material;
+        std::shared_ptr<const scene_source::WorldAnimation> animation;
+        bool operator==(const SectionKey &) const=default;
+    };
+    std::vector<std::optional<SectionKey>> sections_;
     std::vector<Draw> rows_;
     std::vector<Group> groups_;
 public:
     explicit ModelRoster(std::size_t rows) : rows_(rows),groups_((rows+model_batch_limit-1)/model_batch_limit) {}
+    void changed_pose() {sections_.clear();}
+    // The part, clip record, node index and attributes are fixed for the
+    // settled pose. Dirty material rows still compare independently below.
+    bool unchanged(unsigned i,const ModelStateLease &program,const scene_source::WorldMaterialLease &material,
+                   const std::shared_ptr<const scene_source::WorldAnimation> &animation) {
+        if(i>=sections_.size())sections_.resize(i+1);
+        auto &key=sections_[i];
+        if(key && key->program==program && key->material==material && key->animation==animation)return true;
+        key.emplace(SectionKey{program,material,animation});
+        return false;
+    }
     const Draw &row(std::size_t index) const noexcept {return rows_[index];}
     void replace(std::size_t index,Draw draw) noexcept {
         rows_[index]=std::move(draw);
@@ -1601,6 +1648,7 @@ public:
             !std::memcmp(&previous_pose_->camera,&camera,sizeof(camera)) &&
             !std::memcmp(&previous_pose_->appearance,&appearance,sizeof(appearance));
         if(!quiet) {
+            if(roster_)roster_->changed_pose();
             previous_pose_=Pose{model,normal,camera,appearance,program,attributes,joint};
             return nullptr;
         }
@@ -2319,6 +2367,7 @@ public:
           large_captures_(plan_.capture_count>inline_captures_.size() ? plan_.capture_count : 0),
           captures_(large_captures_.empty() ? std::span(inline_captures_).first(plan_.capture_count) :
                                             std::span(large_captures_)) {}
+    const UvPlan &plan() const {return plan_;}
     bool needs_capture(std::size_t mesh) const {
         return plan_.captures[mesh]!=UvPlan::no_capture;
     }
@@ -2445,7 +2494,24 @@ inline void draw(Cpu &c,unsigned state) {
             const auto &section=part->sections[section_index];
             auto *previous=retained ? &retained->sections[section_index] : nullptr;
             parameters.bind(section);
-            for(auto m=section.begin;m<section.end;++m) {
+            const auto &plan=animation.plan();
+            const auto &section_material=section.begin<section.end ? materials.get(section_index,section.address) : no_material;
+            if(roster) {
+                // A settled roster never has a sampled UV expression. Only
+                // the transfers which survive to a future Bank8 read are live.
+                const auto &range=plan.sections[section_index];
+                const auto &state_key=range.uses_program ? parameters.get({},previous) : no_program;
+                if(roster->unchanged(unsigned(section_index),state_key,section_material,transforms->animation)) {
+                    for(auto n=range.first_capture;n<range.past_capture;++n) {
+                        const auto m=plan.capture_rows[n];
+                        const auto &mesh=part->meshes[m];
+                        animation.retain(m,(std::uint64_t(0x80000000u|mesh.batch)<<32)|mesh.address,
+                            (std::uint64_t(record)<<32)|(m+1),model,camera,state_key,transforms->animation,index);
+                    }
+                    continue;
+                }
+            }
+            for(auto m=section.begin;m<section.end;m+=roster ? 1u : plan.runs[m]) {
                 const auto &mesh=part->meshes[m];
                 if(mesh.input_words) {
                     uv.reset();
@@ -2457,7 +2523,7 @@ inline void draw(Cpu &c,unsigned state) {
                 }
                 const auto resource=(std::uint64_t(0x80000000u|mesh.batch)<<32)|mesh.address;
                 const auto instance=(std::uint64_t(record)<<32)|(m+1);
-                const auto &material=m==section.begin ? materials.get(section_index,section.address) : no_material;
+                const auto &material=m==section.begin ? section_material : no_material;
                 const auto primitive=mesh.kind|mesh.attributes|common_attributes;
                 const bool capture=animation.needs_capture(m);
                 const auto &program=mesh.geometry || capture ? parameters.get(uv,previous) : no_program;
@@ -2482,7 +2548,7 @@ inline void draw(Cpu &c,unsigned state) {
                         flush_group();
                         group={block,record,common_attributes,index,camera,model,transforms->animation};
                     }
-                    group.append(unsigned(m),program,material);
+                    group.append(unsigned(m),program,material,plan.runs[m]);
                     if(group.size()==model_batch_limit)flush_group();
                     continue;
                 }
