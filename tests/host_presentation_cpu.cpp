@@ -5,6 +5,7 @@
 #include <cmath>
 #include <iostream>
 #include <thread>
+#include <random>
 
 namespace hp = host_presentation;
 namespace settings = at1_player_settings;
@@ -286,6 +287,19 @@ void source_catchup_protects_ordered_ingress() {
     assert(recovery.peak_pending() == 256 && recovery.episodes() == 2);
     assert(recovery.deferred_turns() == 5);
 
+    hp::SourceCatchup burst;
+    assert(burst.allow_visual(0, 0, false, zero));
+    burst.admitted(0,zero);
+    assert(!burst.allow_visual(2, 2, false, zero+20ms));
+    assert(!burst.allow_visual(3, 3, false, zero+29ms));
+    assert(burst.allow_visual(2, 3, false, zero+30ms));
+    assert(burst.allow_visual(2, 3, false, zero+31ms)); // drawable arrived late
+    burst.admitted(3,zero+41ms);
+    assert(!burst.allow_visual(2, 6, false, zero+71ms)); // sustained overload
+    assert(burst.allow_visual(0, 8, false, zero+75ms));
+    burst.admitted(8,zero+85ms);
+    assert(burst.allow_visual(2, 11, false, zero+115ms));
+
     // Synthetic single-owner overload: 10 ms source cost + 10 ms visual
     // cost cannot both fit a 16 ms period. Source-only work can keep up.
     // Every ordered source must finish; optional samples may be deferred.
@@ -326,45 +340,56 @@ void source_catchup_protects_ordered_ingress() {
 // Simulate a single graphics owner, with source seals at 60 Hz and visual
 // slots at 120 Hz. Both kinds of work need the owner. A second sample of
 // an old publication must not continually jump ahead of a ready successor.
-void source_turns_during_recording_pressure() {
+void source_turns_during_recording_pressure(bool jitter) {
     hp::Boundary cap;
     cap.configure(120);
     hp::SourceCatchup policy;
-    auto now=zero;
-    auto next=zero;
-    auto last=zero;
+    constexpr unsigned frames=1200;
+    std::mt19937 rng(392);
+    const auto noise=[&] { return jitter ? microseconds(int(rng()%5201)-2600) : 0us; };
+    // Precompute source costs separately so admission never changes them.
+    std::array<microseconds,frames+1> costs;
+    for (auto &cost:costs) cost=(jitter ? 10500us : 10ms)+noise();
+    auto now=zero, next=zero, last=zero, ready=zero, acquired=zero;
     auto work=0us;
-    std::uint64_t issued=0,consumed=0,displayed=0;
-    unsigned fresh=0;
+    unsigned issued=0,consumed=0,displayed=0;
     std::vector<microseconds> gaps,ages;
-    while (consumed<1200) {
-        while (now>=next && issued<1200) { ++issued;next+=16667us; }
+    while (consumed<frames) {
+        while (now>=next && issued<frames) { ++issued;next+=16667us; }
         const auto pending=issued-consumed;
         const bool allow=policy.allow_visual(pending,consumed,false,now);
-        if (allow && consumed && cap.begin(now)) {
-            now+=10ms;
+        if (consumed && now>=ready && acquired==zero) acquired=now+(jitter ? 100us : 0us);
+        const bool drawable=allow && acquired!=zero && now>=acquired;
+        const bool capped=drawable && !cap.ready(now);
+        if (drawable && !capped && cap.begin(now)) {
+            now+=10ms+noise();
             policy.admitted(consumed,now);
+            acquired=zero;
+            ready=now+(jitter ? 800us : 0us);
             if (displayed!=consumed) {
-                if (displayed) gaps.push_back(duration_cast<microseconds>(now-last));
-                ages.push_back(duration_cast<microseconds>(now-(zero+16667us*(consumed-1))));
+                if (displayed) gaps.push_back(duration_cast<microseconds>(ready-last));
+                ages.push_back(duration_cast<microseconds>(ready-(zero+16667us*(consumed-1))));
                 displayed=consumed;
-                ++fresh;
-                last=now;
+                last=ready;
             }
         }
         if (!pending) { now+=100us;continue; }
-        if (!work.count()) work=10ms+(consumed%40==29 ? 24ms : 0ms);
-        const auto slice=std::min(work,duration_cast<microseconds>(duration<double,std::milli>(
-            policy.source_budget_ms(1.,false))));
+        if (!work.count()) work=costs[consumed]+(consumed%40==29 ? 24ms : 0ms);
+        const auto budget=policy.source_budget_ms(cap.work_budget_ms(1.,now),capped);
+        const auto slice=std::min(work,microseconds(static_cast<int>(budget*1000)));
         now+=slice;
         work-=slice;
         if (!work.count()) ++consumed;
     }
-    assert(fresh>600 && policy.peak_pending()<=4);
+    assert(ages.size()>600 && policy.peak_pending()<=4);
     std::sort(gaps.begin(),gaps.end());
     std::sort(ages.begin(),ages.end());
-    assert(gaps[gaps.size()*95/100]<=50ms);
-    assert(ages[ages.size()*95/100]<=50ms);
+    const auto gap=gaps[(gaps.size()-1)*95/100], age=ages[(ages.size()-1)*95/100];
+    std::cout<<"jitter="<<jitter<<" fresh="<<ages.size()<<" gap_p95_us="<<gap.count()
+             <<" age_p95_us="<<age.count()<<'\n';
+    assert(gap<=(jitter ? 39ms : 50ms));
+    assert(age<=(jitter ? 45ms : 50ms));
+    assert(gaps.back()<=70ms);
 }
 
 int main(int argc, char **argv) {
@@ -379,7 +404,8 @@ int main(int argc, char **argv) {
         return 0;
     }
     source_catchup_protects_ordered_ingress();
-    source_turns_during_recording_pressure();
+    source_turns_during_recording_pressure(false);
+    source_turns_during_recording_pressure(true);
     rates_and_clock_independence();
     phase_stall_and_live_change();
     every_output_uses_one_deadline();

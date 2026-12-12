@@ -367,7 +367,8 @@ struct PhysicalPrefixCache {
         auto cached=ready(*this),alternate=ready(other);
         if(!cached)cached=std::exchange(alternate,{});
         if(alternate && alternate->key==cached->key)alternate.reset();
-        const bool comparable=same_start(previous);
+        const bool same_opening=same_start(previous);
+        const bool comparable=same_opening && previous->end()>first_world;
 
         // A successful restore borrows immutable operands. Build a new key
         // only after the last submitted candidate fails, copying its already
@@ -386,6 +387,16 @@ struct PhysicalPrefixCache {
             } else for(std::size_t i=0;i<first_world;++i)
                 key->actions.emplace_back(std::in_place_type<Screen>,scene,std::get<OwnedScene::Draw>(actions[i]));
         };
+        // When the clear, seed or leading Screen changes every frame, a
+        // full World key can never match on the next turn. Keep just the
+        // opening until it repeats. A submitted capture still takes priority.
+        if(previous && !same_opening && !cached) {
+            prepare(first_world);
+            key->finish();
+            previous=std::move(key);
+            previous_probe=true;
+            return {};
+        }
         const auto restore=[&](const CaptureLease &capture) {
             ++restores;
             return Selection{capture->key,capture->planes,false};

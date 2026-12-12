@@ -1501,6 +1501,14 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         physical_scene->clear[3]=147;
         need(physical_paint(true)!=full_planes && physical_prefix.restores==1,
              "different starting alpha must invalidate all cached World planes");
+        need(physical_prefix.previous && physical_prefix.previous->actions.empty(),
+             "changing clear retains no speculative World operands");
+        const auto replacement_planes=physical_paint(true);
+        need(physical_prefix.captures==2 && physical_prefix.previous->end()==physical_scene->actions.size(),
+             "a repeated opening resumes full prefix observation");
+        need(physical_paint(true)==replacement_planes && physical_prefix.captures==3 &&
+             physical_paint(true)==replacement_planes && physical_prefix.restores==2,
+             "the stable replacement captures and restores all three planes");
         reset_physical_prefix();
 
         // A Screen writer between two four-draw World runs is part of the

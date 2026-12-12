@@ -79,6 +79,7 @@ public:
         const bool recovery = !exact_or_interactive && pending >= 2;
         if (recovery && !active_) ++episodes_;
         active_ = recovery;
+        if (!pending) recovery_sampled_ = false;
         if (exact_or_interactive || !pending || !have_admitted_) return true;
 
         // A completed source is already waiting. Do not start another
@@ -86,6 +87,11 @@ public:
         // Count popped seals, including multiple seals within one slice.
         const auto advanced = consumed - last_consumed_;
         if (advanced >= 2 && !active_) return true;
+        // After a burst the journal may still have two seals waiting even
+        // after we consumed three. Give that fresh endpoint one chance
+        // before starting a fourth. A permanent backlog cannot keep taking
+        // this shortcut. Failed drawable reservations don't spend it.
+        if (pending == 2 && advanced >= 3 && !recovery_sampled_) return true;
         // Give the last waiting seal priority for at most two source
         // intervals. Keep the existing longer escape for deeper queues.
         // A stuck source (e.g. waiting for an upload) cannot starve display.
@@ -95,6 +101,8 @@ public:
         return false;
     }
     void admitted(std::uint64_t consumed, Clock::time_point now = Clock::now()) {
+        if (active_ && have_admitted_ && consumed - last_consumed_ >= 3)
+            recovery_sampled_ = true;
         last_consumed_ = consumed;
         last_admitted_ = now;
         have_admitted_ = true;
@@ -110,7 +118,7 @@ public:
     std::uint64_t episodes() const { return episodes_; }
     std::uint64_t deferred_turns() const { return deferred_turns_; }
 private:
-    bool active_{}, have_admitted_{};
+    bool active_{}, have_admitted_{}, recovery_sampled_{};
     std::uint64_t last_consumed_{};
     Clock::time_point last_admitted_{};
     std::uint64_t peak_pending_{}, episodes_{}, deferred_turns_{};
