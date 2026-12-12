@@ -1,5 +1,8 @@
 // Linux CPU A/B fixture; see compare_animation_lifecycle.py.
-#include "../geometry/skeleton_fixture.hpp"
+#include "at1_hip_game_pose.hpp"
+#if __has_include(<skeleton_fixture.hpp>)
+#include <skeleton_fixture.hpp>
+#endif
 #include "at1_scene_capture.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -81,11 +84,17 @@ void skeletons(std::string_view mode) {
                 exact[node.ordinal]=compose_joint(local[node.ordinal],node.pivot,world,normal,0);
             }
             AnimationClock clock{clips[actor],time,0,step+1,60.};
-            const auto pose=fixture_pose(order,local,exact,identity,0,clock,time,nullptr,std::nullopt,previous[actor],before);
+            // Older checkouts take the same dense fixture directly in the pose constructor.
+#if __has_include(<skeleton_fixture.hpp>)
+            const auto timeline=fixture_pose(order,local,exact,identity,0,clock,time,nullptr,std::nullopt,previous[actor],before);
+            const auto &pose=*timeline;
+#else
+            VisualSkeletonPose pose(order,local,exact,identity,0,clock,time,std::nullopt,previous[actor],before);
+#endif
             // Four visual samples between successive EE poses, four skin bindings per model.
             for(unsigned frame=1;frame<=4;++frame)for(unsigned binding=0;binding<4;++binding) {
                 Matrix world,normal;
-                if(!pose->sample(before.time_ns+frame*period/5,joint_count-1-binding,world,normal))
+                if(!pose.sample(before.time_ns+frame*period/5,joint_count-1-binding,world,normal))
                     throw std::runtime_error("missing joint");
                 hash_matrix(world);
                 hash_matrix(normal);

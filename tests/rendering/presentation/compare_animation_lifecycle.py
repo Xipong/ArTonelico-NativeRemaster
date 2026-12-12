@@ -19,9 +19,7 @@ def main():
     args = parser.parse_args()
     if args.pairs < 1:
         parser.error('--pairs must be positive')
-    # Each checkout builds its own pose constructor. The workload and
-    # all sampled matrix words still have to match across revisions.
-    fixture = Path('tests/rendering/presentation/visual_animation_lifecycle_bench.cpp')
+    fixture = Path(__file__).resolve().with_name('visual_animation_lifecycle_bench.cpp')
     with tempfile.TemporaryDirectory() as tmp:
         binaries = []
         for side in ('baseline', 'candidate'):
@@ -29,7 +27,7 @@ def main():
             subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-mavx2', '-O2',
                             '-ffp-contract=off', '-ffunction-sections', '-fdata-sections', '-pthread',
                             '-Inative', '-Iupstream/runtime/runtime/include', '-Iupstream/runtime/engine/include',
-                            fixture, '-Wl,--gc-sections', '-o', binary], cwd=getattr(args, side), check=True)
+                            '-Itests/rendering/geometry', fixture, '-Wl,--gc-sections', '-o', binary], cwd=getattr(args, side), check=True)
             binaries.append(binary)
         results = {}
         for workload in args.workload or workloads:
