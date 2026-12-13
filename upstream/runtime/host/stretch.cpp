@@ -398,6 +398,15 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
         fade_in_=adaptive_active_&&playing_;
         tempo_.store(1.0,std::memory_order_relaxed);
     }
+    if (starved_ && stretcher_.stretching()) {
+        // A short WSOLA read leaves lookahead behind. Keep it across
+        // ordinary gaps, but don't replay it after the game has been held
+        // in silence. Snapshot head before last_push_: a concurrent resume
+        // publishes its time before its PCM and must survive the cutoff.
+        const auto cutoff = stretcher_.head();
+        const double last = last_push_.load(std::memory_order_relaxed);
+        if (last >= 0.0 && now - last > kHeld) stretcher_.discard_before(cutoff);
+    }
     const double waiting_ms = stretcher_.waiting() / (kRate / 1000.0);
     const double dt = last_render_ >= 0.0 ? std::max(0.0, now - last_render_) : 0.0;
     last_render_ = now;

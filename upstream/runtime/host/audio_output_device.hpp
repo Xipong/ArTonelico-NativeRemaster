@@ -130,11 +130,11 @@ public:
     std::uint32_t id() const { return id_.load(std::memory_order_acquire); }
     bool retry_due(std::uint64_t now)const{return enabled_&&!id()&&now>=retry_at_;}
     template<class Ops> bool start(std::uint64_t now,Ops& ops) {
-        stop(ops);enabled_=true;retry_at_=now;last_attempt_=0;return poll(now,ops);
+        stop(ops);enabled_=true;retry_at_=now;return poll(now,ops);
     }
     template<class Ops> bool poll(std::uint64_t now,Ops& ops) {
         if(!retry_due(now))return false;
-        last_attempt_=now;retry_at_=later(now,2000);
+        earliest_retry_=later(now,250);retry_at_=later(now,2000);
         const auto opened=ops.open();if(!opened)return false;
         id_=opened;
         // Discard sound accumulated while output was absent before its first
@@ -144,11 +144,12 @@ public:
     template<class Ops> void removed(std::uint32_t which,bool capture,std::uint64_t now,Ops& ops) {
         if(capture||!id_||which!=id_)return;
         const auto old=id();id_=0;ops.close(old);ops.flush();
-        retry_at_=later(now,250); // drain removal events before reusing SDL IDs
+        // ADDED can shorten a failed-open backoff, not this drain before ID reuse.
+        retry_at_=earliest_retry_=later(now,250);
     }
     void added(bool capture,std::uint64_t now) {
         if(capture||!enabled_||id_)return;
-        retry_at_=std::min(retry_at_,std::max(now,later(last_attempt_,250)));
+        retry_at_=std::min(retry_at_,std::max(now,earliest_retry_));
     }
     template<class Ops> void stop(Ops& ops) {
         enabled_=false;const auto old=id();id_=0;if(old)ops.close(old);
@@ -158,7 +159,7 @@ private:
         return now>std::numeric_limits<std::uint64_t>::max()-ms?std::numeric_limits<std::uint64_t>::max():now+ms;
     }
     std::atomic<std::uint32_t> id_{};
-    std::uint64_t retry_at_{},last_attempt_{};
+    std::uint64_t retry_at_{},earliest_retry_{};
     bool enabled_{};
 };
 }

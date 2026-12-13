@@ -116,6 +116,31 @@ void test_short_queue_keeps_playing() {
           "low-reserve handoff fills the callback without registering an underrun");
 }
 
+void test_stretch_tail_on_hold() {
+    constexpr std::size_t initial = 3840;
+    const Frames old(initial * 2, 12000), fresh(initial * 2, -12000);
+    for (std::size_t block : {256, 512, 1024}) for (bool held : {false, true}) {
+        SoundPipe pipe;
+        Frames out(block * 2);
+        for (std::size_t i = 0; i < initial; i += 32) pipe.push(old.data() + i * 2, 32, 0.0);
+        pipe.frame(0.0);
+        const double resume = held ? 1.0 : 0.2;
+        for (std::size_t i = 0; double(i) / kRate < resume; i += block)
+            pipe.render(out.data(), block, double(i) / kRate);
+        check(pipe.stats().stretched > 0 && pipe.stats().dry == 1,
+              "producer pause crosses an active stretch and a single real underrun");
+
+        pipe.push(fresh.data(), initial, resume);
+        pipe.frame(resume);
+        pipe.render(out.data(), block, resume);
+        if (held)
+            check(*std::max_element(out.begin(), out.end()) < 0,
+                  "after a long silent hold playback resumes with fresh PCM only");
+        else
+            check(out.front() > 0, "an ordinary gap keeps the remaining WSOLA history");
+    }
+}
+
 constexpr std::size_t kHistoryFrames = 640, kFreshFrames = 3200, kWitnessFrames = 1536;
 enum class Restart { flush, reopen, adaptive };
 
@@ -239,6 +264,7 @@ int main(int argc, char **argv) {
     test_search_edge();
     test_output_gain();
     test_short_queue_keeps_playing();
+    test_stretch_tail_on_hold();
     test_restart_history("deterministic stereo control", noise(kFreshFrames, 773));
     const Frames mid = polar_tone(48000 * 3, 1), side = polar_tone(48000 * 3, -1);
     for (double tempo : {1.0, 0.75, 0.5, 0.2}) {
