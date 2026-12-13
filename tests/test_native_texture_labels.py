@@ -67,6 +67,33 @@ class NativeLabelTests(unittest.TestCase):
                 labels.remaining_locale(source, invalid, elf_sha)
             self.assertFalse(invalid.exists())
 
+    def test_partially_native_battle_result_sheets_keep_localized_art(self):
+        # The result screen has native party/recovery captions, but the
+        # title/money/detail art still consumes the original sheets.
+        elf_sha = labels.profile()[0]['elf_sha256']
+        body = b'DDS ' + bytes(124)
+        names = ('RESULT_MOJI1', 'RESULT_PARTS1', 'RESULT_MOJI1')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, dest = root/'source', root/'filtered'
+            (source/'textures').mkdir(parents=True)
+            rows = []
+            for index, name in enumerate(names):
+                key = f'{index:x}-0-00000013'
+                row = dict(key=key, path=f'textures/{key}.dds', size=len(body),
+                           sha256=hashlib.sha256(body).hexdigest(),
+                           source={'member_name': f'res/TIM/battle/{name}.tm2.lzr'},
+                           text_regions=[{}])
+                rows.append(row)
+                (source/row['path']).write_bytes(body)
+            manifest = 'texture-localization.json'
+            (source/manifest).write_text(json.dumps(dict(
+                format='at1-texture-localization-v1', locale='ru',
+                elf_sha256=elf_sha, textures=rows)))
+            self.assertEqual(labels.remaining_locale(source, dest, elf_sha)['remaining_dds'], 3)
+            self.assertEqual(json.loads((dest/manifest).read_text())['textures'], rows)
+            self.assertTrue(all((dest/row['path']).read_bytes() == body for row in rows))
+
     def test_existing_identity_and_native_style_domains(self):
         p, _ = labels.profile()
         self.assertEqual(len(p['labels']), 57)
