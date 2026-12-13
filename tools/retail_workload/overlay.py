@@ -18,10 +18,9 @@ def observe_window(edit):
     edit(PACING, 'g_pipe->frame(started);',
          "::at1::workload_clock::audio().event('F',0,started,nullptr,"
          "[](double stamp){g_pipe->frame(stamp);});")
-    for elapsed in ('finished - started', 'audio_seconds() - since'):
-        edit(PACING, f'g_pipe->note_wait({elapsed});',
-             f"::at1::workload_clock::audio().event('W', 0, {elapsed}, nullptr, "
-             "[](double duration){g_pipe->note_wait(duration);});")
+    edit(PACING, 'g_pipe->note_wait(finished - started);',
+         "::at1::workload_clock::audio().event('W', 0, finished - started, nullptr, "
+         "[](double duration){g_pipe->note_wait(duration);});")
 
     edit(AUDIO, 'g_pipe->push(samples, frames, now);',
          "::at1::workload_clock::audio().event('P',unsigned(frames),now,nullptr,"

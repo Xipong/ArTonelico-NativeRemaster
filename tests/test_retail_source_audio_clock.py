@@ -29,16 +29,19 @@ class RetailSourceAudioClock(unittest.TestCase):
             self.assertIn('native_adx_clock.begin(game_tick, static_cast<unsigned>(frames));', mixer)
             self.assertIn('ready.wait(false, std::memory_order_acquire);', mixer)
             self.assertIn('const bool actual = slot.clip || (slot.request', mixer)
-            for flag in ('chunk.ready', 'work->ready', 'slot.request->ready'):
-                self.assertEqual(mixer.count(f'{flag}.notify_all();'), 1)
+            for flag, indent in (('chunk.ready', 12), ('ready', 8)):
+                pad = ' ' * indent
+                self.assertEqual(mixer.count(f'{pad}{flag}.store(true, std::memory_order_release);\n'
+                                             f'{pad}{flag}.notify_all();'), 1)
             for flag in ('chunk.ready', 'slot.request->ready'):
                 self.assertEqual(mixer.count(f'wait_for_audio({flag})'), 1)
 
     def test_refuse_missing_producer_or_duplicate_fetch(self):
         source = (ROOT / SOURCE_AUDIO).read_text()
-        with self.assertRaisesRegex(ValueError, 'observer anchor changed'):
-            render(source.replace('work->ready.store(true,', 'work->ready.store(success,'))
-        refill = 'music_loader->set(index, slot.stream);'
+        for flag in ('chunk.ready', 'ready'):
+            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, 'observer anchor changed'):
+                render(source.replace(f' {flag}.store(true,', f' {flag}.store(success,'))
+        refill = 'music_loader.set(index, slot.stream);'
         no_fetch = source.replace(refill, '', 1)
         for changed in (no_fetch, no_fetch.replace(refill, refill + '\n' + refill),
                         source.replace('chunk.ready.store(false,', 'chunk.ready.store(true,')):
