@@ -634,8 +634,9 @@ void guards_case() {
           "unselected HiP palette color delayed selected samples");
     publish_ram_probe(palette+11,1,[](std::uint8_t *out) { *out=0xf0; });
     check(hip_textures::capture(samples).pixels==std::vector<std::uint8_t>{1,2,3,4,5,6,7,0xf0}
-              && completed && ld8(palette+4)==0xa7,
-          "HiP palette capture missed a selected byte or changed write order");
+              && !completed,
+          "HiP capture missed the selected byte or read the unrelated color");
+    check(ld8(palette+4)==0xa7 && completed,"HiP capture discarded the deferred color");
     for (const auto at:{0x14f1b0u,0x14f380u,0x33a654u,0x336ed8u,0x32f710u,0xa634c0u,0x592cd8u}) {
         const auto original=ld8(at);st8(at,original^1);rejects([&]{callback(true,true,3);});st8(at,original);
         check(hip_textures::source_matches(),"restored source guard remained invalid");
@@ -654,7 +655,7 @@ void invalid_case() {
     const auto &image=proof::published[0],&palette=proof::published[1];
     const auto pixels=owner.upload({image.id.object},{image.width,image.height,image.format},image.pixels);
     const auto colors=owner.upload({palette.id.object,1},{palette.width,palette.height,palette.format},palette.pixels);
-    const auto selected=owner.load_palette({},*colors,{0,palette.width,0,0,images::PaletteOrder::linear});
+    const auto selected=owner.load_palette(*colors,{{},0,palette.width,0,0,images::PaletteOrder::linear});
     check(selected && !images::decode(*pixels,selected.get(),0x8000000080ull,false,image.width,image.height,palette.format),
           "partial source palette invented colors absent from the source author");
 }

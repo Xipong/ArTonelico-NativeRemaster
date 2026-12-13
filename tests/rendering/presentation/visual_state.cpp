@@ -302,63 +302,47 @@ static void sampled_pose_ownership() {
 }
 
 static void shared_world_observation() {
-    struct CountedModel final : visual_state::ObjectSegment {
-        float offset;
-        mutable unsigned reads{};
-        explicit CountedModel(float x):ObjectSegment({1,0},{1,100},false,model),offset(x) {}
-        void sample(WorldPose &pose,std::int64_t time) const noexcept override {
-            ++reads;
-            pose.model=identity;pose.model[3][0]=offset+float(time)*.25f;
-        }
-    };
-    const auto first=std::make_shared<CountedModel>(2),next=std::make_shared<CountedModel>(10);
-    const auto state=[](const auto &segment) {
+    const auto state=[](float offset) {
+        auto a=identity,b=identity;
+        a[3][0]=offset;
+        b[3][0]=offset+25.f;
+        auto segment=std::make_shared<visual_state::ModelSegment>(VisualTime{1,0},a,VisualTime{1,100},b,false);
         return std::make_shared<const VisualWorldState>(VisualWorldState{
             {1,100},std::make_shared<const visual_state::ObjectCurve>(segment,nullptr),{},{}});
     };
     auto channel=std::make_shared<VisualWorldChannel>();
     auto source=object(0);
-    source.visual=state(first);source.visual_updates=channel;
+    source.visual=state(2);
+    source.visual_updates=channel;
     channel->publish(source.visual);
-    visual_state::WorldObservation visual,physical;
     visual_state::SceneSampler sampler;
-    const VisualTime time{1,40};
-    const auto read=[&](auto &observation) {return observation.read(source,source.source.camera,time);};
+    const auto read=[&](std::int64_t time=40) {
+        return visual_state::evaluate(source,{1,time}).model[3][0];
+    };
     {
         visual_state::SceneSampleScope output(&sampler);
-        const auto candidate=read(visual);
-        assert(candidate.refreshed);close(candidate.value.model[3][0],12);
-        channel->publish(state(next));
+        close(read(),12);
+        channel->publish(state(10));
         {
-            // Reuse, prefix selection and recording inherit this observation.
             visual_state::SceneSampleScope recording;
-            const auto encoded=read(visual);
-            assert(!encoded.refreshed && &encoded.value==&candidate.value);
-            close(encoded.value.model[3][0],12);
-            assert(first->reads==1 && next->reads==0);
+            close(read(),12);
         }
+        close(read(80),22);
+    }
+    {
+        // A new output observes the same-time edit. Nested physical
+        // materialization still uses the original captured author.
+        visual_state::SceneSampleScope output(&sampler);
+        close(read(),20);
         {
             visual_state::SceneSampleScope source_read(nullptr,false,{}, {},40,visual_state::SceneHistory::authored);
-            close(read(physical).value.model[3][0],12);
+            close(read(),12);
         }
-        assert(!read(visual).refreshed);
-        close(read(visual).value.model[3][0],12);
+        close(read(80),30);
     }
-    {
-        // Same requested time in a new output observes the new publication.
-        visual_state::SceneSampleScope output(&sampler);
-        const auto changed=read(visual);
-        assert(changed.refreshed);close(changed.value.model[3][0],20);
-        assert(next->reads==1);
-        close(visual.read(source,source.source.camera,{1,80}).value.model[3][0],30);
-        assert(next->reads==2);
-        visual.invalidate();
-        assert(visual.read(source,source.source.camera,{1,80}).refreshed);
-        assert(next->reads==3);
-    }
-    // Standalone calls have no output observation to certify a cached value.
-    assert(read(visual).refreshed && read(visual).refreshed);
-    close(read(visual).value.model[3][0],20);
+    close(read(),20);
+    channel->publish(state(30));
+    close(read(),40);
 }
 
 int main() {
@@ -681,11 +665,11 @@ int main() {
         head.model[3][0]=10;body.model[3][0]=30;turned.model[3][0]=-30;
         head.uv_transform={4,8,2,3};body.uv_transform={8,4,20,30};
         turned.uv_transform={-8,4,40,30};
-        visual_state::ObjectOwner head_owner,body_owner,turned_owner;
-        const auto capture=[&](WorldDraw &draw,visual_state::ObjectOwner &owner,VisualTime time) {
+        visual_state::ActorPartOwner head_owner,body_owner,turned_owner;
+        const auto capture=[&](WorldDraw &draw,visual_state::ActorPartOwner &owner,VisualTime time) {
             draw.visual_updates=channel;
             draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
-                time,owner.publish(draw,time,false,0,visual_state::ObjectCurve::model),{},{}});
+                time,owner.publish(draw.model,time),{},{}});
         };
         capture(head,head_owner,first);capture(body,body_owner,first);
         const auto original_head=head,original_body=body;
@@ -803,8 +787,7 @@ int main() {
         expected[3]={5,-2,1,1};
         assert(!std::memcmp(&pose.model,&expected,sizeof expected));
     }
-    visual_state::TransformKey left(turn(170)),right(turn(-170));
-    const auto rotated=visual_state::transform(left,right,.5);
+    const auto rotated=visual_state::TransformMotion{}.at(turn(170),turn(-170),.5f);
     close(rotated[0][0],-1);close(rotated[0][1],0);
     close(rotated[0][0]*rotated[0][0]+rotated[0][1]*rotated[0][1],1);
 
@@ -849,11 +832,11 @@ int main() {
     // Non-interpolable transforms are discrete events, not early jumps.
     auto singular=identity;singular[0][0]=0;
     auto reflected=identity;reflected[0][0]=-1;
-    const visual_state::TransformKey regular(identity),zero_scale(singular),mirror(reflected);
-    assert(visual_state::transform(regular,zero_scale,.5f)==identity);
-    assert(visual_state::transform(regular,zero_scale,1.f)==singular);
-    assert(visual_state::transform(regular,mirror,.5f)==identity);
-    assert(visual_state::transform(regular,mirror,1.f)==reflected);
+    const visual_state::TransformMotion scale_cut,reflection_cut;
+    assert(scale_cut.at(identity,singular,.5f)==identity);
+    assert(scale_cut.at(identity,singular,1.f)==singular);
+    assert(reflection_cut.at(identity,reflected,.5f)==identity);
+    assert(reflection_cut.at(identity,reflected,1.f)==reflected);
 
     // Re-evaluate the same immutable room after the sampled camera moves.
     {

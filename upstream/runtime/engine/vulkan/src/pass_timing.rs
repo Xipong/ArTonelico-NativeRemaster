@@ -48,12 +48,30 @@ struct Scope {
     statistics: Option<u32>,
 }
 
-pub(crate) struct RecorderTiming {
+// Shared by encoders of one device. Only the completed journal may return
+// pools here, after copying results. Abandoned recorders keep ordinary Drop.
+type Idle = Arc<parking_lot::Mutex<Vec<QueryPools>>>;
+const IDLE_LIMIT: usize = 8;
+pub(crate) struct Timing {
+    pub capacity: u32,
+    idle: Idle,
+}
+impl Timing {
+    pub(crate) fn new(capacity: u32) -> Self {
+        Self { capacity, idle: Default::default() }
+    }
+}
+struct QueryPools {
     raw: Arc<ash::Device>,
+    capacity: u32,
     pool: vk::QueryPool,
+    statistics_pool: vk::QueryPool,
+}
+pub(crate) struct RecorderTiming {
+    idle: Idle,
+    queries: QueryPools,
     capacity: u32,
     count_stages: bool,
-    statistics_pool: vk::QueryPool,
     statistics_count: u32,
     failed: bool,
     dropped: usize,
@@ -68,9 +86,10 @@ pub(crate) struct RecorderTiming {
     compute: Pipeline,
 }
 impl RecorderTiming {
-    pub(crate) fn new(raw: Arc<ash::Device>, capacity: u32, count_stages: bool) -> Self {
-        Self { raw, pool: vk::QueryPool::null(), capacity, failed: false,
-            count_stages, statistics_pool: vk::QueryPool::null(), statistics_count: 0,
+    pub(crate) fn new(raw: Arc<ash::Device>, config: &Timing, capacity: u32, count_stages: bool) -> Self {
+        let queries = QueryPools { raw, capacity, pool: vk::QueryPool::null(), statistics_pool: vk::QueryPool::null() };
+        Self { idle: config.idle.clone(), queries, capacity, failed: false,
+            count_stages, statistics_count: 0,
             dropped: 0, scopes: Vec::new(), phase: text("unclassified"),
             pass_number: 0, current_pass: 0, render_scope: None,
             graphics_scope: None, graphics: Pipeline::default(), compute: Pipeline::default() }
@@ -84,28 +103,40 @@ impl RecorderTiming {
                     label: Arc<str>, pipeline: Pipeline, phase: Option<&str>) -> Option<usize> {
         // The first measured operation is always outside rendering (pass begin,
         // compute or transfer). Never create/reset a query pool inside a pass.
-        if self.pool == vk::QueryPool::null() && !self.failed {
+        if self.queries.pool == vk::QueryPool::null() && !self.failed {
             if self.current_pass != 0 && kind != "render_pass" {
                 self.failed = true;
             } else {
-                match self.raw.create_query_pool(&vk::QueryPoolCreateInfo::default()
-                    .query_type(vk::QueryType::TIMESTAMP).query_count(self.capacity), None) {
-                    Ok(pool) => {
-                        self.pool = pool;
-                        self.raw.cmd_reset_query_pool(cb, pool, 0, self.capacity);
-                        if self.count_stages {
-                            let counters = vk::QueryPipelineStatisticFlags::VERTEX_SHADER_INVOCATIONS |
-                                vk::QueryPipelineStatisticFlags::FRAGMENT_SHADER_INVOCATIONS |
-                                vk::QueryPipelineStatisticFlags::COMPUTE_SHADER_INVOCATIONS;
-                            let info = vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::PIPELINE_STATISTICS)
-                                .query_count(self.capacity / 2).pipeline_statistics(counters);
-                            if let Ok(stats) = self.raw.create_query_pool(&info, None) {
-                                self.statistics_pool = stats;
-                                self.raw.cmd_reset_query_pool(cb, stats, 0, self.capacity / 2);
-                            }
-                        }
+                // Empty command buffers never consume a recycled pool. The
+                // requested range can be smaller than the physical allocation.
+                let reused = {
+                    let mut idle = self.idle.lock();
+                    let at = idle.iter().position(|q| q.capacity >= self.capacity);
+                    at.map(|i| idle.swap_remove(i))
+                };
+                if let Some(pair) = reused {
+                    self.queries = pair;
+                } else {
+                    let info = vk::QueryPoolCreateInfo::default()
+                        .query_type(vk::QueryType::TIMESTAMP).query_count(self.capacity);
+                    match self.queries.raw.create_query_pool(&info, None) {
+                        Ok(pool) => self.queries.pool = pool,
+                        Err(_) => self.failed = true,
                     }
-                    Err(_) => self.failed = true,
+                }
+                if !self.failed {
+                    self.queries.raw.cmd_reset_query_pool(cb, self.queries.pool, 0, self.capacity);
+                    if self.count_stages && self.queries.statistics_pool == vk::QueryPool::null() {
+                        let counters = vk::QueryPipelineStatisticFlags::VERTEX_SHADER_INVOCATIONS |
+                            vk::QueryPipelineStatisticFlags::FRAGMENT_SHADER_INVOCATIONS |
+                            vk::QueryPipelineStatisticFlags::COMPUTE_SHADER_INVOCATIONS;
+                        let info = vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::PIPELINE_STATISTICS)
+                            .query_count(self.queries.capacity / 2).pipeline_statistics(counters);
+                        if let Ok(stats) = self.queries.raw.create_query_pool(&info, None) { self.queries.statistics_pool = stats; }
+                    }
+                    if self.queries.statistics_pool != vk::QueryPool::null() {
+                        self.queries.raw.cmd_reset_query_pool(cb, self.queries.statistics_pool, 0, self.capacity / 2);
+                    }
                 }
             }
         }
@@ -116,24 +147,24 @@ impl RecorderTiming {
         let slot = self.scopes.len();
         // Graphics runs begin/end inside one rendering instance; dispatches
         // are outside rendering. Neither overlaps another statistics query.
-        let statistics = if self.statistics_pool != vk::QueryPool::null() && matches!(kind, "graphics" | "compute") {
+        let statistics = if self.queries.statistics_pool != vk::QueryPool::null() && matches!(kind, "graphics" | "compute") {
             let index = self.statistics_count;
             self.statistics_count += 1;
-            self.raw.cmd_begin_query(cb, self.statistics_pool, index, vk::QueryControlFlags::empty());
+            self.queries.raw.cmd_begin_query(cb, self.queries.statistics_pool, index, vk::QueryControlFlags::empty());
             Some(index)
         } else { None };
         self.scopes.push(Scope { pass: self.current_pass, kind, statistics,
             phase: phase.map_or_else(|| self.phase.clone(), text), label, pipeline, closed: false });
-        self.raw.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::TOP_OF_PIPE,
-            self.pool, (slot * 2) as u32);
+        self.queries.raw.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::TOP_OF_PIPE,
+            self.queries.pool, (slot * 2) as u32);
         Some(slot)
     }
     pub(crate) unsafe fn end(&mut self, cb: vk::CommandBuffer, slot: Option<usize>) {
         if let Some(slot) = slot {
-            self.raw.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
-                self.pool, (slot * 2 + 1) as u32);
+            self.queries.raw.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
+                self.queries.pool, (slot * 2 + 1) as u32);
             if let Some(index) = self.scopes[slot].statistics {
-                self.raw.cmd_end_query(cb, self.statistics_pool, index);
+                self.queries.raw.cmd_end_query(cb, self.queries.statistics_pool, index);
             }
             self.scopes[slot].closed = true;
         }
@@ -187,7 +218,7 @@ impl RecorderTiming {
         // Vulkan writes results in ascending pipeline-statistic bit order,
         // then availability. Harvest only after the existing timeline proof.
         let mut counts = vec![[0u64; 4]; self.statistics_count as usize];
-        if !counts.is_empty() && self.raw.get_query_pool_results(self.statistics_pool, 0, &mut counts,
+        if !counts.is_empty() && self.queries.raw.get_query_pool_results(self.queries.statistics_pool, 0, &mut counts,
             vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WITH_AVAILABILITY)
                 .is_err_and(|e| e != vk::Result::NOT_READY) { counts.clear(); }
         counts
@@ -198,7 +229,7 @@ impl RecorderTiming {
         if values.is_empty() { return Vec::new(); }
         // Each element is [value, availability]; ash uses its size as stride.
         // No WAIT, PARTIAL, fence wait, queue/device idle or new timeline poll.
-        let result = self.raw.get_query_pool_results(self.pool, 0, &mut values,
+        let result = self.queries.raw.get_query_pool_results(self.queries.pool, 0, &mut values,
             vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WITH_AVAILABILITY);
         if result.is_err_and(|e| e != vk::Result::NOT_READY) {
             return vec![None; self.scopes.len()];
@@ -210,8 +241,13 @@ impl RecorderTiming {
             Some((a, b, elapsed_ticks(a, b, bits) as f64 * period))
         }).collect()
     }
+    fn recycle_completed(self) {
+        if self.queries.pool == vk::QueryPool::null() { return; }
+        let mut idle = self.idle.lock();
+        if idle.len() < IDLE_LIMIT { idle.push(self.queries); }
+    }
 }
-impl Drop for RecorderTiming {
+impl Drop for QueryPools {
     fn drop(&mut self) {
         if self.statistics_pool != vk::QueryPool::null() {
             unsafe { self.raw.destroy_query_pool(self.statistics_pool, None); }
@@ -270,26 +306,30 @@ impl Journal {
         self.pending.push_back(Pending { submit, list, timing: timing.take().unwrap() });
     }
     pub(crate) unsafe fn harvest_if_needed(&mut self, device: &Device) {
-        // Keep driver readback and all log output off the normal path unless
-        // the bounded opt-in journal needs space. No new completion query.
-        if self.pending.len() >= PENDING_LIMIT / 2 { self.harvest(device); }
+        // The map normally submits one visual list and at most one upload
+        // list. Retire that much continuously instead of stopping a frame to
+        // read ~64 lists. Allow bursts to use the original journal headroom.
+        if self.pending.is_empty() { return; }
+        let budget = self.pending.len().saturating_sub(PENDING_LIMIT / 2).max(2);
+        self.harvest(device, budget);
     }
-    unsafe fn harvest(&mut self, device: &Device) {
+    unsafe fn harvest(&mut self, device: &Device, mut budget: usize) {
         use std::sync::atomic::Ordering;
         let completed = device.completed.load(Ordering::Acquire);
         let bits = device.adapter.timestamp_valid_bits;
         let period = f64::from(device.adapter.properties.limits.timestamp_period);
-        while self.pending.front().is_some_and(|p| p.submit <= completed) {
+        while budget > 0 && self.pending.front().is_some_and(|p| p.submit <= completed) {
+            budget -= 1;
             let mut item = self.pending.pop_front().unwrap();
             let values = item.timing.read(bits, period);
             let statistics = item.timing.read_statistics();
             self.finished.push(Finished { submit: item.submit, list: item.list,
                 dropped: item.timing.dropped, scopes: std::mem::take(&mut item.timing.scopes), values, statistics });
-            // Pool is no longer referenced by any pending GPU work.
+            item.timing.recycle_completed();
         }
     }
     pub(crate) unsafe fn report(&mut self, device: &Device) {
-        self.harvest(device);
+        self.harvest(device, usize::MAX);
         let bits = device.adapter.timestamp_valid_bits;
         let period = f64::from(device.adapter.properties.limits.timestamp_period);
         eprintln!("[at1-gpu-pass] begin version=1 period_ns={period} valid_bits={bits} first={} last={}", self.first, self.last);
@@ -321,7 +361,7 @@ impl Journal {
     }
     #[cfg(test)]
     pub(crate) unsafe fn test_samples(&mut self, device: &Device) -> Vec<(u64, &'static str, bool)> {
-        self.harvest(device);
+        self.harvest(device, usize::MAX);
         self.finished.iter().flat_map(|list| list.scopes.iter().zip(&list.values)
             .map(move |(scope, value)| (list.submit, scope.kind, value.is_some()))).collect()
     }

@@ -254,7 +254,7 @@ void qhd_portrait_dialogue_pixels() {
         c.alpha=0x8000000044ull;
         c.test=0x30000u;
         materials[1].raster.words=compiled_material(s,0x156u).setup;
-        materials[1].image=bind_native_image(materials[1].raster.data(),nullptr,{portrait_image,0,0});
+        materials[1].image=bind_native_image(materials[1].raster.data(),0,{portrait_image,0,0});
         const std::array primitives{
             make_sprite(0,0,0,640,448,base_rgb),
             // The head and stone overlap horizontally but never in Y.

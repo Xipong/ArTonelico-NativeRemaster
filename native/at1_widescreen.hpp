@@ -126,11 +126,6 @@ public:
     // Exact style-0 body/fill, name-frame/image and ordinary-tail resources;
     // no global sprite/portrait heuristic. See the bounded consumer coverage.
     std::uint64_t panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept;
-    // Dynamic generic-list icons and alternate numeric font use exact saved
-    // caller/template witnesses, never a global shared-atlas classification.
-    std::uint64_t panel_xyz(const Cpu &, std::uint32_t sprite, std::uint64_t xyz) noexcept;
-    // Complete category producer observation with the original stores retained.
-    std::uint64_t category_panel_xyz(const Cpu &, std::uint32_t sprite, std::uint64_t xyz) noexcept;
     std::uint64_t category_arrow_xyz(const Cpu &, std::uint64_t xyz) noexcept;
     // Actual category highlight endpoints, consumed once by each source row.
     void begin_category_capture() noexcept;
@@ -157,7 +152,7 @@ public:
     std::uint64_t party_bar_xyz(const Cpu&, std::uint64_t xyz) noexcept;
     std::uint64_t camp_timer_x(const Cpu &) noexcept;
     void prepare_camp_timer(Cpu &) noexcept;
-    void observe_tiled_panel(const Cpu &, std::uint64_t) noexcept;
+    std::uint64_t observe_tiled_panel(const Cpu &, std::uint64_t) noexcept;
     // AFTER the unchanged original XYZ store. The source witness is independent
     // of the widescreen preference; placement belongs to the native renderer.
     // The pinned encounter caller prepares the whole family before entering
@@ -194,12 +189,12 @@ public:
     void finish_portrait(const Cpu&) noexcept;
     void hud_number_draw(const Cpu &,screen_source::Draw &) noexcept;
     void hud_bar_draw(const Cpu &,screen_source::Draw &) noexcept;
-    std::uint64_t list_number_xyz(const Cpu &, std::uint64_t xyz) noexcept;
     std::uint64_t text_xyz(std::uint64_t xyz) noexcept;
 
     // Only cache-miss rectangle called by native text 1320a4 -> 13288c.
     // Packed GIF XYZ2 uses X/Y/Z in separate 32-bit lanes, not reglist packing.
-    void observe_text_cache_miss(const Cpu &cpu) noexcept;
+    void observe_text_cache_miss(const Cpu &cpu,unsigned vertices=1) noexcept;
+    void text_draw() noexcept { if (compose_ui()) frame_ui_+=2; }
 
     // PRE 14D554: common movie strip packet is built, immediately BEFORE its
     // queue submission (10694c). Survives native yields between strips without
@@ -219,10 +214,25 @@ public:
     }
 
 private:
-    std::uint64_t panel_xyz(std::uint32_t sp,std::uint32_t descriptor,
-                            std::uint32_t sprite,std::uint64_t xyz) noexcept;
-    std::uint64_t category_panel_xyz(std::uint32_t sp,std::uint32_t descriptor,
-                                     std::uint32_t sprite,std::uint64_t xyz) noexcept;
+    struct EndpointPair {
+        std::uint32_t first{}, second{};
+        unsigned count{};
+        void append(std::uint64_t xyz,unsigned limit=3) noexcept;
+        bool matches(unsigned x,unsigned y,unsigned right,unsigned bottom) const noexcept;
+    };
+    bool strip_matches(const EndpointPair *,unsigned atlas,unsigned x,unsigned y,unsigned width,unsigned height) const noexcept;
+
+    // Native draws have both endpoints already. Decode the caller once per
+    // pair. Original store observers still present one endpoint at a time.
+    struct Panel {
+        enum Placement { unknown, center, stock, right, battle } placement{};
+        EndpointPair *capture{};
+        unsigned limit{3};
+    };
+    Panel panel(std::uint32_t sp,std::uint32_t sprite) noexcept;
+    Panel category_panel(std::uint32_t sp,std::uint32_t descriptor,std::uint32_t sprite) noexcept;
+    bool centered_number(unsigned sp) noexcept;
+    static bool centered_bar(unsigned sp) noexcept;
 
     source_memory_revision::CachedCheck shop_list_proof_{}, shop_preview_proof_{}, shop_footer_proof_{};
     bool shop_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noexcept;
@@ -265,7 +275,6 @@ private:
     std::uint32_t title_object_{};
     unsigned title_row_mask_{};
     bool title_press_start_{};
-    struct EndpointPair { std::uint32_t first{}, second{}; unsigned count{}; };
     std::array<EndpointPair,9> shop_endpoints_{};
     std::uint32_t shop_owner_{},shop_recording_{},shop_rows_{};
     std::uint64_t shop_epoch_{};

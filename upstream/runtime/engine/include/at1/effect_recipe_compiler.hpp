@@ -1,24 +1,19 @@
 #pragma once
 
-#include "effect_mode5_recipe.hpp"
-#include "effect_plain_recipe.hpp"
-#include <type_traits>
+#include "effect_hse_projected.hpp"
+#include "effect_trig.hpp"
 
 namespace at1::effect_recipe {
-
 namespace detail {
-template<class Wave>
-inline std::optional<model::SurfaceDraw> projected_wave(const Wave &wave, bool half,
-        const Source &source, model::SurfaceId surface) {
-    const auto &a=wave.actor;
-    constexpr bool mode5=std::is_same_v<Wave,VerticalWave>;
-    // Mode 5 doubles its leading alpha. Do not lose over-unity values
-    // through the standard surface material's alpha clamp.
-    if constexpr (mode5)
-        if (a.material.rgba[3]>128 || !std::isfinite(a.sx) || !std::isfinite(a.sy)) return {};
-    // 0x17bb2c/0x17bf44. Keep the original axis, strip count and integer UV
-    // phase. Host sine replaces the retail libm only; EE multiplication,
-    // division, quantization and the normal source projector are retained.
+// Plain and wave sprites share the exact 256-texel scratch grid. Truncate
+// the authored extents before applying the half-layout multiplier. The
+// wave shader uses local coordinates, the plain shader uses the actor anchor.
+inline bool append_surface(model::Group &group,const Draw &entry,bool half,bool mode5,
+                           const Source &source,model::SurfaceId surface,model::Material::Coverage coverage) {
+    const auto &a=entry.actor;
+    const bool wave=entry.op==Op::wave;
+    const bool horizontal=entry.axis==effect_wave::Axis::horizontal_bands;
+    if (!std::isfinite(a.sx) || !std::isfinite(a.sy)) return false;
     std::uint32_t fcr{};
     const auto word=[](float x){return std::bit_cast<std::uint32_t>(x);};
     const auto integer=[](std::int32_t x){return fp::cvt_s_w(std::bit_cast<std::uint32_t>(x));};
@@ -28,134 +23,105 @@ inline std::optional<model::SurfaceDraw> projected_wave(const Wave &wave, bool h
     const auto sub=[&](auto x,auto y){return fp::ee::sub(fcr,x,y);};
     constexpr int extent=256;
     const int w=trunc(mul(integer(extent),word(a.sx))), h=trunc(mul(integer(extent),word(a.sy)));
+    if (wave && !mode5 && (horizontal ? h : w)<=0) return true;
+    if (w<=0 || h<=0 || w>4096 || h>4096) return false;
+    auto material=a.material.resolve();
+    if (entry.op==Op::coverage) {
+        // HIGHLIGHT2 reads the mask of the entire scratch, including RGB
+        // history under a later transparent paint. Tint supplies opacity.
+        if (a.material.blend!=1) return false;
+        material=model::Material{{1,1,1,a.material.rgba[3]/128.f},
+                                 model::Material::Blend::coverage_source_over_rgb};
+    } else if ((!wave || mode5) && a.material.rgba[3]>128) return false;
+    const auto transform=surface_source(source,a);
+    if (!material || !transform) return false;
+    const int width=half ? w*2 : w, height=half ? h*2 : h;
+    const int x=(wave ? 0 : a.x)-width/2;
+    const int anchor=wave ? 0 : a.y;
+    const int y=half ? anchor-height/2 :
+        trunc(add(integer(anchor-h/2-96),mul(integer(96),sub(word(1.f),word(a.sy)))));
     model::SurfaceDraw draw;
     draw.source=surface;
     draw.scissor=source.scissor;
-    const bool horizontal=wave.axis==effect_wave::Axis::horizontal_bands;
-    if (!mode5 && (horizontal ? h : w)<=0) return draw;
-    const auto material=a.material.resolve();
-    if (!material) return {};
     draw.material=*material;
-    if (w<=0 || h<=0 || w>4096 || h>4096) return {};
-    const auto transform=surface_source(source,a);
-    if (!transform) return {};
-    const int width=half ? w*2 : w, height=half ? h*2 : h;
-    const int count=horizontal ? height : width;
-    const int x0=-width/2;
-    const int y0=half ? -height/2 : trunc(add(integer(-h/2-96),mul(integer(96),sub(word(1.f),word(a.sy)))));
-    const int half_period=trunc(mul(integer(wave.half_period),word(horizontal ? a.sy : a.sx)));
-    if (half_period<=0) return {};
-    const int amplitude=trunc(mul(integer(wave.amplitude),word(horizontal ? a.sx : a.sy)));
-    constexpr auto pi=3.141592025756836f, degrees=0.017453288659453392f;
-    const auto phase=mul(integer(wave.phase),word(degrees));
-    const auto step=fp::ee::div(fcr,word(pi),integer(half_period));
-    draw.wave=model::SurfaceDraw::Wave{wave.axis,wave.phase,wave.half_period,
-        wave.amplitude,a.x,a.y,a.z,a.sx,a.sy,true};
-    draw.resident.emplace(model::SurfaceDraw::Source{});
-    draw.resident->transform=*transform;
-    if constexpr (mode5) {
-        draw.resident->transform.x={x0+width/2.f,width/2.f,0,float(a.z)};
-        draw.resident->transform.y={y0+height/2.f,0,height/2.f,0};
-    } else draw.resident->transform.x[3]=float(a.z);
-    draw.resident->box={float(x0),float(y0),float(width),float(height)};
-    draw.resident->wave={std::bit_cast<float>(phase),std::bit_cast<float>(step),float(amplitude),float(count)};
-    draw.resident->horizontal=horizontal;
-    return draw;
+    draw.material.coverage=coverage;
+    auto &resident=draw.resident.emplace(model::SurfaceDraw::Source{});
+    resident.transform=*transform;
+    auto &instance=resident.transform;
+    // 0x1799b0 maps selector 1 to 0. No plain wrapper rotates the surface.
+    if (!wave || mode5) {
+        instance.x={x+width/2.f,width/2.f,0,float(a.z)};
+        instance.y={y+height/2.f,0,height/2.f,0};
+    } else instance.x[3]=float(a.z);
+    if (wave) {
+        const int half_period=trunc(mul(integer(entry.half_period),word(horizontal ? a.sy : a.sx)));
+        if (half_period<=0) return false;
+        const int amplitude=trunc(mul(integer(entry.amplitude),word(horizontal ? a.sx : a.sy)));
+        constexpr auto pi=3.141592025756836f, degrees=0.017453288659453392f;
+        const auto phase=mul(integer(entry.phase),word(degrees));
+        const auto step=fp::ee::div(fcr,word(pi),integer(half_period));
+        draw.wave=model::SurfaceDraw::Wave{entry.axis,entry.phase,entry.half_period,
+            entry.amplitude,a.x,a.y,a.z,a.sx,a.sy,true};
+        resident.box={float(x),float(y),float(width),float(height)};
+        resident.wave={std::bit_cast<float>(phase),std::bit_cast<float>(step),float(amplitude),
+                       float(horizontal ? height : width)};
+        resident.horizontal=horizontal;
+    }
+    group.passes.emplace_back(std::move(draw));
+    return true;
 }
+
+inline bool append_hse(model::Group &group,const Actor &actor,const Source &source,model::SurfaceId target,
+                       model::Material::Coverage coverage) {
+    if (actor.animation<0) return true;
+    auto material=actor.material.resolve();
+    const bool replacing=coverage==model::Material::Coverage::nonzero_color_or_alpha;
+    if (actor.cel<0 || (replacing && actor.material.alpha_test) || !material || !source.pose || !source.image)
+        return false;
+    auto pose=source.pose(source.resources,actor);
+    if (!pose) return false;
+    // Coverage composition is equivalent to the cleared CT16 surface only
+    // when every painted texel is opaque. Faded parts can quantize to clear
+    // in CT16 even while a native RGBA surface retains fractional coverage.
+    if (replacing && std::ranges::any_of(pose->parts,
+        [](const auto &part){ return ((part.flags&1023)>>3)!=0; })) return false;
+    const auto origin=bit(actor.flags,4) ? hse_geometry::Origin{actor.x,actor.y} :
+        hse_geometry::origin_2d(actor.x,actor.y);
+    const hse_geometry::Transform transform{origin,actor.sx,actor.sy,actor.rotation,
+        bit(actor.flags,1),bit(actor.flags,2)};
+    for (const auto &part:pose->parts)
+        if (!retain_image(group,source,part.image)) return false;
+    if (replacing) material->blend=model::Material::Blend::source_over_replace_alpha;
+    group.passes.emplace_back(model::HseDraw{target,std::move(pose),
+        transform,
+        actor.z,*material,actor.color_mask,{}});
+    return true;
 }
 
-// Turns a prepared HSE recipe into one immutable render group. This owner
-// allocates distinct surface generations, resolves each HSE/TIM image once,
-// publishes local instance parameters only after the complete group succeeds. Source bindings own live memory and call ABI;
-// the scene renderer consumes the resulting generic group without mode IDs.
-class Compiler {
-public:
-    static std::optional<model::Group> compile(const WaveInput &in, const Source &source) {
-        const auto plan=plan_wave(in,source.scene_output);
-        return plan ? compile(*plan,source) : std::nullopt;
-    }
+} // namespace detail
 
-    static std::optional<model::Group> compile(const Mode5Input &in, const Source &source) {
-        const auto plan=plan_mode5(in,source.scene_output);
-        return plan ? compile(*plan,source) : std::nullopt;
+inline std::optional<model::Group> compile(const Plan &steps, Author author, bool half, Source &source) {
+    if (!source.scene_output || !source.scene.width || !source.scene.height) return {};
+    using Coverage=model::Material::Coverage;
+    const auto coverage=author==Author::plain || author==Author::layered ?
+        Coverage::nonzero_color_or_alpha : Coverage::alpha;
+    model::Group group;
+    group.surfaces.push_back({source.scene});
+    model::SurfaceId surface{};
+    for (const auto &step:steps) {
+        if (step.op==Op::paint) {
+            surface=static_cast<model::SurfaceId>(group.surfaces.size());
+            group.surfaces.push_back({{1920*16,1920*16,256,256}});
+            group.passes.emplace_back(model::Clear{surface,{}});
+            if (!detail::append_hse(group,step.actor,source,surface,coverage)) return {};
+        } else if (step.op==Op::direct) {
+            const bool inherited=step.actor.motion_layer==layer_id(LayerPhase::plain_middle);
+            if (!detail::append_projected_hse(group,step.actor,source,
+                    inherited ? source.inherited_scissor : source.scissor,effect_trig::source)) return {};
+        } else if (!surface || !detail::append_surface(group,step,half,author==Author::mode5,
+                                                       source,surface,coverage)) return {};
     }
-
-    // Bindings already need the plan to identify which source assets to
-    // snapshot. Consume that exact plan instead of recomputing it after the
-    // resources were admitted; no source state is reread here.
-    static std::optional<model::Group> compile(const PlainRecipe &recipe, const Source &source) {
-        return detail::compile_plain_plan(recipe,source);
-    }
-
-    static std::optional<model::Group> compile(const WaveRecipe &recipe, const Source &source) {
-        if (!usable(source)) return {};
-        Compiler compiler(source);
-        const bool half=recipe.layout==WaveRecipe::SurfaceLayout::half_scale;
-        for (const auto *generation:{&recipe.leading,&recipe.middle,&recipe.trailing}) {
-            if (!generation->paint) continue;
-            const auto surface=compiler.paint(*generation->paint);
-            if (!surface) return {};
-            for (const auto &wave:generation->waves) {
-                auto draw=detail::projected_wave(wave,half,source,*surface);
-                if (!draw) return {};
-                if (draw->resident) compiler.group_.passes.emplace_back(std::move(*draw));
-            }
-        }
-        return std::move(compiler.group_);
-    }
-
-    static std::optional<model::Group> compile(const Mode5Recipe &recipe, const Source &source) {
-        if (!usable(source)) return {};
-        Compiler compiler(source);
-        const bool half=recipe.layout==WaveRecipe::SurfaceLayout::half_scale;
-        auto cursor=source;
-        for (const auto *generation:{&recipe.leading,&recipe.trailing}) {
-            if (!generation->paint) continue;
-            const auto surface=compiler.paint(*generation->paint);
-            if (!surface) return {};
-            for (const auto &entry:generation->draws) {
-                if (const auto *actor=mode5_direct_hse(entry)) {
-                    if (!detail::append_projected_hse(compiler.group_,*actor,cursor,source.scissor,effect_trig::source))
-                        return {};
-                    continue;
-                }
-                const auto *wave=std::get_if<VerticalWave>(&entry);
-                auto draw=wave ? detail::projected_wave(*wave,half,cursor,*surface) :
-                    detail::projected_plain({std::get<Actor>(entry)},half,cursor,*surface,
-                        model::Material::Coverage::alpha);
-                if (!draw) return {};
-                compiler.group_.passes.emplace_back(std::move(*draw));
-            }
-        }
-        return std::move(compiler.group_);
-    }
-
-private:
-    explicit Compiler(const Source &source) : source_(source) {
-        group_.surfaces.push_back({source.scene});
-    }
-
-    static bool usable(const Source &source) noexcept {
-        return source.scene_output && source.scene.width && source.scene.height;
-    }
-
-    std::optional<model::SurfaceId> paint(const Actor &actor) {
-        // Both wave authors paint neutral layers that their consumers only
-        // sample. Consecutive identical cels can use the same immutable paint.
-        if (painted_ && *painted_==actor) return painted_surface_;
-        const auto id=static_cast<model::SurfaceId>(group_.surfaces.size());
-        painted_=&actor;
-        painted_surface_=id;
-        group_.surfaces.push_back({{1920*16,1920*16,256,256}});
-        group_.passes.emplace_back(model::Clear{id,{}});
-        if (!detail::append_hse(group_,actor,source_,id,model::Material::Coverage::alpha)) return {};
-        return id;
-    }
-
-    const Source &source_;
-    model::Group group_;
-    const Actor *painted_{};
-    model::SurfaceId painted_surface_{};
-};
+    return group;
+}
 
 } // namespace at1::effect_recipe

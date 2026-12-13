@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <tuple>
 
 namespace at1::vulkan_scene {
 namespace {
@@ -19,7 +20,8 @@ bool same_chart(const EffectTarget &left,const EffectTarget &right) noexcept {
 
 // Immutable resources of one authored effect update. The owner retains its
 // activation keys so material/cel/part changes are not visible ahead of game
-// time. Numeric sprite channels are sampled separately from these resources.
+// time. A sprite can move only between adjacent rosters on one timeline.
+// Preserve the index of its endpoint, never a second history of its values.
 struct EffectRenderer::Resources {
     std::weak_ptr<const void> owner_;
     std::shared_ptr<const Group> authored_;
@@ -32,8 +34,22 @@ struct EffectRenderer::Resources {
     EffectTarget scene_{};
     At1VkDescriptorSet scene_sample_{};
     std::vector<EffectPlan::Sprite> sprites_;
-    std::vector<EffectPlan::Batch> batches_;
     std::vector<ScenePass> passes_;
+    std::vector<unsigned> from_previous_;
+    std::int64_t time() const noexcept { return authored_->time_ns; }
+    static auto identity(const EffectPlan::Sprite &sprite) noexcept {
+        return std::tie(sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation);
+    }
+    void link(const Resources &left,std::span<const unsigned> order) {
+        if (authored_->generation!=left.authored_->generation || sprites_.empty()) return;
+        const auto key=[&](unsigned i){return identity(sprites_[i]);};
+        from_previous_.reserve(left.sprites_.size());
+        for (const auto &sprite:left.sprites_) {
+            const auto part=identity(sprite);
+            const auto found=std::ranges::lower_bound(order,part,{},key);
+            from_previous_.push_back(found!=order.end() && key(*found)==part ? *found : UINT32_MAX);
+        }
+    }
     ~Resources();
 };
 
@@ -44,7 +60,6 @@ struct EffectRenderer::Storage {
     NearDepth depth{};
     std::unique_ptr<TextureResourceManager> textures;
     mutable SceneRenderer geometry;
-    std::map<SpriteKey,ChannelHistory> visual_states;
     std::map<std::uint64_t,std::shared_ptr<const EventHistory>> resource_events;
     std::uint64_t visual_epoch{};
     std::int64_t oldest_publication_ns=INT64_MAX;
@@ -75,30 +90,36 @@ std::shared_ptr<const Group> EffectRenderer::Recording::authored_group() const n
     return source_->authored_;
 }
 
-const EffectRenderer::Resources *EffectRenderer::Recording::resources_at(std::int64_t time_ns) const noexcept {
-    if(!events_)return source_.get();
-    const auto after=std::upper_bound(events_->begin(),events_->end(),time_ns,
-        [](auto time,const auto &event){return time<event.time_ns;});
-    return after==events_->begin() ? nullptr : (after-1)->value.get();
+EffectRenderer::Recording::Sample EffectRenderer::Recording::sample(std::int64_t time_ns) const noexcept {
+    if (!events_) return {source_.get()};
+    const auto right=std::ranges::upper_bound(*events_,time_ns,{},&Resources::time);
+    if (right==events_->begin()) return {};
+    const auto *left=(right-1)->get();
+    if (right==events_->end() || left->time()==time_ns || (*right)->from_previous_.empty()) return {left};
+    return {left,right->get(),double(time_ns-left->time())/double((*right)->time()-left->time())};
+}
+
+SpriteState EffectRenderer::Recording::Sample::sprite(std::size_t index) const noexcept {
+    const auto &state=left->sprites_[index].state;
+    if (!right) return state;
+    const auto next=right->from_previous_[index];
+    if (next==UINT32_MAX) return state;
+    return effect_visual_detail::sample_sprite(state,right->sprites_[next].state,phase).value_or(state);
 }
 
 bool EffectRenderer::Recording::scene_local_at(std::int64_t time) const noexcept {
-    const auto *selected=resources_at(time);
+    const auto *selected=sample(time).left;
     return !selected || selected->scene_local_;
 }
 
 bool EffectRenderer::Recording::same_scene_sample(std::int64_t time,const Recording &old,std::int64_t old_time) const noexcept {
-    const auto *selected=resources_at(time);
-    if(selected!=old.resources_at(old_time))return false;
-    if(!selected)return true;
-    if(!selected->scene_local_)return false;
-    if(!events_ || (this==&old && time==old_time))return true;
-    // The immutable plan includes the selected cel, materials and order.
-    // Its channels are captured by each publication and may differ even
-    // when both samples select the same resource activation.
-    const auto &current=visual_channels_.at(selected),&previous=old.visual_channels_.at(selected);
-    for(std::size_t i=0;i<current.size();++i)
-        if(current[i]->evaluate(time)!=previous[i]->evaluate(old_time))return false;
+    const auto current=sample(time),previous=old.sample(old_time);
+    if (current.left!=previous.left) return false;
+    if (!current.left) return true;
+    if (!current.left->scene_local_) return false;
+    if (current.right==previous.right && current.phase==previous.phase) return true;
+    for (std::size_t i=0;i<current.left->sprites_.size();++i)
+        if (current.sprite(i)!=previous.sprite(i)) return false;
     return true;
 }
 
@@ -131,12 +152,8 @@ bool EffectRenderer::init(At1VkDevice device,NearDepth depth) {
 
 void EffectRenderer::reset() { storage_.reset(); }
 
-At1VkBuffer EffectRenderer::upload_geometry(std::vector<Vertex> &vertices,std::uint64_t &offset) const {
-    return storage_ ? storage_->geometry.upload(vertices,storage_->limits.maxBufferSize,offset) : nullptr;
-}
-
 std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(const Group &source,EffectTarget scene,
-        hse_source::Opacity opacity,hse_geometry::Trig trig,std::vector<SpriteKey> &identities,
+        hse_source::Opacity opacity,hse_geometry::Trig trig,std::vector<unsigned> &order,
         const Resources *previous,bool retain_source) const {
     if (!storage_ || source.surfaces.empty() || !scene.color || !scene.depth ||
         !scene.width || !scene.height || !scene.depth_max) return {};
@@ -216,26 +233,13 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
     auto plan=SceneRenderer::compile(source,std::span(targets).first(source.surfaces.size()),
         std::span(materials).first(source.images.size()),trig,std::span(snapshots).first(source.surfaces.size()),baked);
     if (!plan) return {};
-    identities.reserve(plan->sprites.size());
-    for(const auto &sprite:plan->sprites)
-        identities.push_back({sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation});
-    std::ranges::sort(identities);
-    // An authored part offset identifies one state owner. Ambiguous source
-    // identities cannot silently select another part's transform.
-    if(std::adjacent_find(identities.begin(),identities.end())!=identities.end())return {};
-
-    const auto chart=std::span(targets).first(source.surfaces.size());
-    for (auto &batch:plan->batches) {
-        auto &pass=batch.target;
-        if (pass.scissor[2]) continue;
-        // Snapshots already have bounded physical scissors. Resolve the
-        // implicit full chart once before adopting the other owned targets.
-        const auto target=std::ranges::find_if(chart,[&](const auto &candidate) {
-            return candidate.color==pass.color && candidate.depth==pass.depth;
-        });
-        if (target==chart.end()) return {};
-        pass.scissor={0,0,target->width,target->height};
-    }
+    // The duplicate check also builds the correspondence for the preceding
+    // roster. Sort indices only, leaving the authored order intact.
+    order.resize(plan->sprites.size());
+    std::iota(order.begin(),order.end(),0u);
+    const auto key=[&](unsigned i){return Resources::identity(plan->sprites[i]);};
+    std::ranges::sort(order,{},key);
+    if (std::ranges::adjacent_find(order,{},key)!=order.end()) return {};
 
     auto out=std::make_shared<Resources>();
     out->owner_=storage_;
@@ -248,27 +252,18 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
     VisualContent content;
     content.bytes(std::as_bytes(std::span(plan->vertices)));
     for (const auto &image:source.images) {content.add(image.ordinal);content.add(image.generation);}
-    for (const auto &batch:plan->batches) {
-        content.add(batch.target.load);content.add(batch.target.clear);content.add(batch.target.scissor);
-        for (const auto &draw:batch.draws) {
-            content.add(draw.material);content.add(draw.backdrop);content.add(draw.paint);
-            content.add(MaterialPipeline::packed_policy(draw.policy));
-            content.add(draw.first);content.add(draw.count);content.add(draw.instances);content.add(draw.sprite_index);
-        }
-    }
-    out->resource_content_key_=content.key();
     if(!s.geometry.prepare_instances(*plan,s.painter.materials()))return {};
     out->sprites_=std::move(plan->sprites);
-    out->batches_=std::move(plan->batches);
-    out->passes_.reserve(out->batches_.size());
     if(!plan->vertices.empty()) {
-        out->vertices_=upload_geometry(plan->vertices,out->vertex_offset_);
+        out->vertices_=s.geometry.upload(plan->vertices,s.limits.maxBufferSize,out->vertex_offset_);
         if(!out->vertices_)return {};
     }
     out->supports_paired_depth_=s.depth==NearDepth::large && scene.depth_max==0xffffffu;
     out->main_scene_load_only_=true;
-    for (const auto &batch:out->batches_) {
+    out->passes_=std::move(plan->batches);
+    for (const auto &batch:out->passes_) {
         const auto &pass=batch.target;
+        content.add(pass.load);content.add(pass.clear);content.add(pass.scissor);
         const bool scene_depth=pass.depth==scene.depth;
         out->scene_live_color_ |= pass.color==scene.color && pass.local_color;
         if (pass.snapshot_source==scene.color) out->scene_sample_=bindings.source[0];
@@ -279,6 +274,9 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
         at1VkTextureAddRef(batch.target.color);
         if (pass.depth) at1VkTextureAddRef(pass.depth);
         for (const auto &d:batch.draws) {
+            content.add(d.material);content.add(d.backdrop);content.add(d.paint);
+            content.add(MaterialPipeline::packed_policy(d.policy));
+            content.add(d.first);content.add(d.count);content.add(d.instances);content.add(d.sprite_index);
             if (scene_depth) {
                 out->writes_scene_depth_ |= d.policy.writes_depth(d.paint);
                 out->supports_paired_depth_ &= d.paint==Paint::source_over;
@@ -286,8 +284,8 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
             at1VkDescriptorSetAddRef(d.material);
             if (d.backdrop) at1VkDescriptorSetAddRef(d.backdrop);
         }
-        out->passes_.push_back({pass,batch.draws});
     }
+    out->resource_content_key_=content.key();
     if (!s.painter.valid_passes({.vertices=out->vertices_,.vertex_offset=out->vertex_offset_},
                                out->vertex_count_,out->passes_)) return {};
     return out;
@@ -321,8 +319,8 @@ bool EffectRenderer::prepare_impl(const Group &source,EffectTarget scene,hse_sou
         hse_geometry::Trig trig,std::shared_ptr<const Group> lease,std::unique_ptr<Recording> &result,
         TakeRecording take,void *context) {
     const bool timed=source.owner && source.generation && source.visual_epoch && source.time_ns>=0;
-    std::vector<SpriteKey> identities;
-    auto out=prepare_resources(source,scene,opacity,trig,identities,nullptr,bool(lease) || timed);
+    std::vector<unsigned> order;
+    auto out=prepare_resources(source,scene,opacity,trig,order,nullptr,bool(lease) || timed);
     if(!out)return false;
     if(lease)out->authored_=std::move(lease);
     else if(timed)out->authored_=std::make_shared<const Group>(source);
@@ -344,116 +342,49 @@ bool EffectRenderer::prepare_impl(const Group &source,EffectTarget scene,hse_sou
     const bool reset=s.visual_epoch!=source.visual_epoch;
     const auto prior=reset ? s.resource_events.end() : s.resource_events.find(source.owner);
     const auto oldest=source.time_ns-ps2::scene_source::visual_history_ns;
-    const bool rewind=prior!=s.resource_events.end() && prior->second->back().time_ns>source.time_ns;
-    const bool rebuild=rewind || (prior!=s.resource_events.end() && !same_chart(prior->second->back().value->scene_,scene));
-    // Copy only channels modified by this draft. The immutable committed
-    // histories are shared between the owner and all retained recordings.
-    std::map<SpriteKey,ChannelHistory> changed;
-    const auto find_live_channel=[&](const SpriteKey &key)->ChannelHistory {
-        if(!reset && (!rebuild || key.owner!=source.owner)) {
-            if(auto it=s.visual_states.find(key);it!=s.visual_states.end())return it->second;
-        }
-        return {};
-    };
-    const auto find_channel=[&](const SpriteKey &key)->ChannelHistory {
-        if(auto it=changed.find(key);it!=changed.end())return it->second;
-        return find_live_channel(key);
-    };
-    const auto edit_channel=[&](const SpriteKey &key)->EffectVisualState & {
-        if(auto it=changed.find(key);it!=changed.end())
-            return *std::const_pointer_cast<EffectVisualState>(it->second); // draft-only node
-        const auto old=find_live_channel(key);
-        auto state=old ? std::make_shared<EffectVisualState>(*old) : std::make_shared<EffectVisualState>();
-        auto &draft=*state;
-        changed.emplace(key,std::move(state));
-        return draft;
-    };
-    const auto publish_channels=[&](const Group &group,const Resources &next,const Resources *previous,
-                                    std::span<const SpriteKey> present) {
-        if(previous)for(const auto &sprite:previous->sprites_) {
-            const SpriteKey key{sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation};
-            if(std::binary_search(present.begin(),present.end(),key))continue;
-            if(find_channel(key))edit_channel(key).retire(group.time_ns);
-        }
-        for(const auto &sprite:next.sprites_) {
-            auto &state=edit_channel({sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation});
-            state.publish(sprite.state,group.visual_epoch,group.generation,group.time_ns);
-        }
-    };
-    const Resources *previous{};
     auto events=std::make_shared<EventHistory>();
-    if(prior!=s.resource_events.end() && !rewind) {
+    const auto append=[&](const std::shared_ptr<Resources> &next,std::span<const unsigned> indices) {
+        if (!events->empty()) next->link(*events->back(),indices);
+        events->push_back(next);
+    };
+    if (prior!=s.resource_events.end() && prior->second->back()->time()<=source.time_ns) {
         const auto &history=*prior->second;
-        auto keep=std::upper_bound(history.begin(),history.end(),oldest,
-            [](auto stamp,const auto &event){return stamp<event.time_ns;});
-        if(keep!=history.begin())--keep;
-        const auto end=history.back().time_ns==source.time_ns ? history.end()-1 : history.end();
+        auto keep=std::ranges::upper_bound(history,oldest,{},&Resources::time);
+        if (keep!=history.begin()) --keep;
+        // A second publication at the same time replaces the endpoint.
+        // Old recordings keep their original, immutable pair.
+        const auto end=history.back()->time()==source.time_ns ? history.end()-1 : history.end();
         events->reserve(std::size_t(end-keep)+1);
-        if(rebuild) {
-            // Chart-dependent coefficients and resource events must be
-            // reconstructed together. Prior recordings keep their old leases.
-            std::vector<SpriteKey> owners;
-            for(auto it=keep;it!=end;++it) {
-                const auto &old=*it->value;
-                owners.clear();
-                auto plan=prepare_resources(*old.authored_,scene,old.opacity_,{},owners,&old,true);
-                if(!plan)return false;
-                plan->authored_=old.authored_;
-                publish_channels(*plan->authored_,*plan,previous,owners);
-                previous=plan.get();
-                events->push_back({it->time_ns,std::move(plan)});
-            }
-        } else {
+        if (same_chart(history.back()->scene_,scene)) {
             events->insert(events->end(),keep,end);
-            previous=history.back().value.get();
+        } else {
+            std::vector<unsigned> slots;
+            for (auto it=keep;it!=end;++it) {
+                const auto &old=**it;
+                auto plan=prepare_resources(*old.authored_,scene,old.opacity_,{},slots,&old,true);
+                if (!plan) return false;
+                plan->authored_=old.authored_;
+                append(plan,slots);
+            }
         }
     }
-    publish_channels(source,*out,previous,identities);
-    events->push_back({source.time_ns,out});
+    append(out,order);
     recording->events_=events;
+    for (const auto &resource:*events) {
+        recording->writes_scene_depth_|=resource->writes_scene_depth_;
+        recording->supports_paired_depth_&=resource->supports_paired_depth_;
+        recording->main_scene_load_only_&=resource->main_scene_load_only_;
+    }
     decltype(s.resource_events) staged_events;
-    if(prior==s.resource_events.end())staged_events.emplace(source.owner,events);
-    const auto retain_channels=[&](const Resources &resource,std::int64_t time_ns) {
-        recording->writes_scene_depth_|=resource.writes_scene_depth_;
-        recording->supports_paired_depth_&=resource.supports_paired_depth_;
-        recording->main_scene_load_only_&=resource.main_scene_load_only_;
-        auto &channels=recording->visual_channels_[&resource];channels.reserve(resource.sprites_.size());
-        for(const auto &sprite:resource.sprites_) {
-            const SpriteKey key{sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation};
-            auto [channel,added]=recording->visual_states_.try_emplace(key);
-            if(added) {
-                channel->second=find_channel(key);
-                if(!channel->second) {
-                    // A retired sprite has no future numeric key. Its last
-                    // authored values remain valid until the roster removes it.
-                    auto fallback=std::make_shared<EffectVisualState>();
-                    fallback->publish(sprite.state,source.visual_epoch,source.generation,time_ns);
-                    channel->second=std::move(fallback);
-                }
-            }
-            channels.push_back(channel->second.get());
-        }
-    };
-    for(const auto &event:*events)retain_channels(*event.value,event.time_ns);
+    if (prior==s.resource_events.end()) staged_events.emplace(source.owner,events);
     // The control block and all draft nodes exist before the tape is asked
     // to commit. After it accepts, moves/merges below allocate nothing.
     if(take && !take(context,std::shared_ptr<const Recording>(std::move(recording))))return false;
     if(reset) {
-        s.visual_states.clear();s.resource_events.clear();s.visual_epoch=source.visual_epoch;
+        s.resource_events.clear();
+        s.visual_epoch=source.visual_epoch;
         s.oldest_publication_ns=INT64_MAX;
-    } else if(rebuild) {
-        auto first=s.visual_states.lower_bound(SpriteKey{source.owner});
-        auto last=first;
-        while(last!=s.visual_states.end() && last->first.owner==source.owner)++last;
-        s.visual_states.erase(first,last);
     }
-    for(auto it=changed.begin();it!=changed.end();) {
-        if(auto live=s.visual_states.find(it->first);live!=s.visual_states.end()) {
-            live->second=std::move(it->second);
-            it=changed.erase(it);
-        } else ++it;
-    }
-    s.visual_states.merge(changed);
     if(!reset && prior!=s.resource_events.end())prior->second=std::move(events);
     else s.resource_events.merge(staged_events);
     // Mutable publication caches are bounded by the same formal time window;
@@ -463,15 +394,11 @@ bool EffectRenderer::prepare_impl(const Group &source,EffectTarget scene,hse_sou
     s.oldest_publication_ns=std::min(s.oldest_publication_ns,source.time_ns);
     if(s.oldest_publication_ns<oldest) {
         s.oldest_publication_ns=INT64_MAX;
-        const auto expired=[&](std::int64_t stamp) {
-            if(stamp<0)return false;
-            if(stamp<oldest)return true;
+        std::erase_if(s.resource_events,[&](const auto &entry) {
+            const auto stamp=entry.second->back()->time();
+            if (stamp<oldest) return true;
             s.oldest_publication_ns=std::min(s.oldest_publication_ns,stamp);
             return false;
-        };
-        std::erase_if(s.visual_states,[&](const auto &entry) {return expired(entry.second->current_ns);});
-        std::erase_if(s.resource_events,[&](const auto &entry) {
-            return expired(entry.second->back().time_ns);
         });
     }
     result=std::move(recording);
@@ -499,7 +426,8 @@ bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,s
     if(failure)*failure=nullptr;
     if(!encoder)return reject("Sampled effect has no command encoder");
     if(game_time_ns<0)return reject("Sampled effect has negative game time");
-    const auto selected=recording.resources_at(game_time_ns);
+    const auto sample=recording.sample(game_time_ns);
+    const auto *selected=sample.left;
     if(!selected) {
         // This effect has not been born at the sampled game time.
         VisualContent content;content.add(recording.source_owner_);content.add(false);
@@ -528,8 +456,8 @@ bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,s
             fallback->scene_.color!=output.color || fallback->scene_.depth!=output.depth) {
             if (!resource.authored_ || owner.get()!=storage_.get())
                 return reject("Sampled effect has no owner for a destination snapshot");
-            std::vector<SpriteKey> identities;
-            auto prepared=prepare_resources(*resource.authored_,output,resource.opacity_,{},identities,selected,false);
+            std::vector<unsigned> order;
+            auto prepared=prepare_resources(*resource.authored_,output,resource.opacity_,{},order,selected,false);
             if (!prepared || prepared->sprites_!=resource.sprites_)
                 return reject("Cannot prepare an equivalent effect for the substituted color target");
             fallback=std::move(prepared);
@@ -548,25 +476,21 @@ bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,s
         }
         scene_material=owner->sampled_material;
     }
-    // Discrete resource/roster events choose their authored plan. Continuous
-    // sprite channels independently choose the numeric segment for this time.
+    // The selected roster supplies draw order, material, and UVs until the
+    // next event. Only parts present at both endpoints can move.
     auto &prepared=recording.sampled_sprites_;
     if (recording.sampled_resources_!=selected || (recording.events_ && recording.sampled_time_ns_!=game_time_ns)) {
         recording.sampled_time_ns_=-1;
         prepared.clear();
-        const auto channels=recording.visual_channels_.find(selected);
-        if(recording.events_ && (channels==recording.visual_channels_.end() ||
-                                 channels->second.size()!=resource.sprites_.size()))
-            return reject("Sampled effect resource has an incomplete sprite-channel roster");
         auto upload=owner->geometry.sprite_batch(owner->painter.materials());
         VisualContent content;content.add(resource.resource_content_key_);
         for (std::size_t i=0;i<resource.sprites_.size();++i) {
             const auto &sprite=resource.sprites_[i];
-            if(!recording.events_) {
+            if(!sample.right) {
                 content.add(sprite.state);
                 continue;
             }
-            const auto state=channels->second[i]->evaluate(game_time_ns);
+            const auto state=sample.sprite(i);
             content.add(state);
             if (state==sprite.state) continue;
             auto sampled=sprite;
@@ -584,7 +508,7 @@ bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,s
         recording.sampled_time_ns_=game_time_ns;
         recording.sampled_resources_=selected;
     }
-    const std::span<const std::shared_ptr<const SpriteParameters>> sprites=prepared;
+    const std::span<const SpriteParameters> sprites=prepared;
     const Painter::DrawSubstitutions substitutions{scene_material ? paint->scene_sample_ : nullptr,scene_material,sprites};
     const Painter::RecordingView view{
         {.vertices=paint->vertices_,.vertex_offset=paint->vertex_offset_},paint->vertex_count_,paint->passes_,

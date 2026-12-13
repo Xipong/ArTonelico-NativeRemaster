@@ -1,6 +1,5 @@
 #pragma once
-// Private SDL-owner state shared by input, bindings, quick menu and settings.
-// Cross-thread consumers use the atomic menu-hold query, not these UI objects.
+// Private SDL-owner state shared by input, bindings, hotkeys and settings.
 #include "controls.hpp"
 #include "platform.hpp"
 #include "../at1_host_input.hpp"
@@ -35,17 +34,13 @@ extern SDL_GameController *g_pads[2];
 extern bool g_pad_log;
 extern desktop_input::State g_desktop;
 extern keymap::Config g_keys;
-extern std::string g_keys_path, g_keys_save_error;
+extern std::string g_keys_path;
 extern int g_look;
 extern bool g_look_forced;
 extern std::string g_speed_title, g_game_title, g_notice_text, kStartNotice;
 extern Uint32 g_notice_until, g_focus_gained_ticks;
-extern quickmenu::Menu g_menu;
 extern host_settings::Session g_settings;
 extern host_settings::Video g_live_video;
-extern std::string g_key_note, g_note_text;
-extern int g_stick_step;
-extern bool g_overlay_on;
 extern bool g_controls_wait_release;
 extern unsigned g_controls_page;
 extern int g_controls_capture;
@@ -55,9 +50,6 @@ extern Section g_settings_section;
 extern bool g_system_settings;
 void refresh_title();
 void refresh_cursor();
-void sync_menu_stick();
-int step_menu_stick(int value, int &was);
-void suspend_gameplay(bool focus_lost);
 void drain_native_actions();
 void open_available_pads();
 void load_pad_script(const std::string &path);
@@ -67,7 +59,7 @@ void reload_keys_if_changed();
 void publish_key_bindings();
 bool rewrite_keys_file(const std::function<std::string(const std::string &)> &change, const char *what);
 bool write_key_lines(const std::vector<int> &actions);
-void cycle_look(int step = 1);
+void cycle_look();
 #ifdef _WIN32
 void edit_keys_file();
 #endif
@@ -76,14 +68,8 @@ SDL_JoystickID controller_id(const SDL_Event &event);
 SDL_JoystickID controller_id(SDL_GameController *pad);
 int binding_input(const SDL_Event &event);
 bool binding_cancelled(const SDL_Event &event);
-void open_menu(const char *why);
-void close_menu(const char *why);
-void request_quick(ps2::QuickKey key, const char *why = nullptr);
-void menu_paint();
-bool menu_event(const SDL_Event &event);
-bool capture_event(const SDL_Event &event);
-void menu_command(quickmenu::Command command, int step);
-void native_menu_action(const at1_host_input::RoutedAction &action);
+void request_quick(ps2::QuickKey key);
+void paint_notice();
 bool handle_hotkey(SDL_Scancode key);
 bool is_help_key(SDL_Scancode key);
 void show_key_card(const char *why);

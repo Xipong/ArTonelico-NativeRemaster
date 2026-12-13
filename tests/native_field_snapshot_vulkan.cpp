@@ -9,12 +9,24 @@ namespace {
 std::string_view requested_field_path="device";
 unsigned raw_folds{},raster_folds{},ordered_passes{},gathers{};
 unsigned transfer_images{};
+bool separate_screen{};
+unsigned paired_inputs{};
 std::uint64_t restored_seed_bytes{};
 void observe_seed_read(const At1VkTexelCopyTextureInfo *sources,unsigned count,const At1VkExtent3D *extent) {
     for(unsigned i=0;i<count;++i)
         if(at1VkTextureGetUsage(sources[i].texture)==(At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst))
             restored_seed_bytes+=std::uint64_t(extent->width)*extent->height*extent->depthOrArrayLayers*4;
 }
+}
+extern "C" At1VkBool __real_at1VkDeviceHasFeature(At1VkDevice,At1VkFeatureName);
+extern "C" At1VkBool __wrap_at1VkDeviceHasFeature(At1VkDevice device,At1VkFeatureName feature) {
+    return !(separate_screen && feature==At1VkFeatureName_OrderedColorAttachmentRead) &&
+        __real_at1VkDeviceHasFeature(device,feature);
+}
+extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputsPass(At1VkEncoder,const At1VkRenderPassDescriptor *,std::uint32_t);
+extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputsPass(At1VkEncoder encoder,const At1VkRenderPassDescriptor *pass,std::uint32_t count) {
+    paired_inputs+=count==2;
+    return __real_at1VkEncoderBeginColorInputsPass(encoder,pass,count);
 }
 extern "C" At1VkBool __real_at1VkDeviceHasOrderedFragmentInterlock(At1VkDevice);
 extern "C" At1VkBool __wrap_at1VkDeviceHasOrderedFragmentInterlock(At1VkDevice device) {
@@ -75,7 +87,7 @@ void run_field_planner() {
             const auto ordered=live::local::plan_held_fields(actions,sampled,admitted,transient,true);
             need(ordered.size()==1 && ordered.front().batches.size()==1 &&
                  ordered.front().batches.front().action==0 && ordered.front().batches.front().count==count &&
-                 ordered.front().shapes.size()==count && ordered.front().pixels==box.area()*count,
+                 ordered.front().size()==count && ordered.front().pixels==box.area()*count,
                  "a dense contiguous Interlock run must have one depth publication regardless of gather capacity");
             const auto gathered=live::local::plan_held_fields(actions,sampled,admitted,transient,false);
             std::size_t next=0;
@@ -114,7 +126,8 @@ void run_field_planner() {
         need(ordered.size()==1 && ordered.front().batches.front().count==count,
              "distant Field clusters must share the ordered pass without a fold-stack density limit");
         hw::scene_snapshot_batch::DisjointRects publication;
-        for(const auto &shape:ordered.front().shapes)publication.include({shape[0],shape[1],shape[2],shape[3]});
+        const auto &batch=ordered.front().batches.front();
+        for(auto box:std::span(sampled).subspan(batch.raster,batch.count))publication.include(box);
         need(publication.parts().size()==2 && publication.area()==128 && publication.bounds().area()>publication.area(),
              "disconnected Field clusters must keep the untouched gap out of depth publication");
     }
@@ -155,11 +168,11 @@ void run_field_planner() {
         marks.push_back({248,120,8,8});
         std::vector<std::uint8_t> supported(edits.size(),1);
         const auto padded=live::local::plan_held_fields(edits,marks,supported,false,true);
-        need(padded.size()==1 && padded[0].shapes.size()==marks.size() && padded[0].pixels==640,
+        need(padded.size()==1 && padded[0].size()==marks.size() && padded[0].pixels==640,
              "one overlapping mark pays for a short gap without a second publication");
-        for(unsigned i=0;i<marks.size();++i)
-            need(padded[0].shapes[i][0]==marks[i].x && padded[0].shapes[i][1]==marks[i].y,
-                 "compaction must preserve the authored draw coordinates and order");
+        const auto &batch=padded[0].batches.front();
+        need(batch.raster==0 && batch.action==0 && batch.count==marks.size(),
+             "compaction must preserve the authored draw coordinates and order");
     }
     // A long sparse tape keeps up to eight disjoint regions in each ordered
     // pass. With no overlap to pay for padding the ninth starts a new pass.
@@ -174,10 +187,11 @@ void run_field_planner() {
     std::size_t next=0;
     for(const auto &wave:sparse) {
         need(wave.batches.size()==1 && wave.batches.front().action==next &&
-             wave.batches.front().count==capacity && wave.shapes.size()==capacity,
+             wave.batches.front().count==capacity && wave.size()==capacity,
              "sparse region capacity must split only between consecutive Field draws");
         hw::scene_snapshot_batch::DisjointRects publication;
-        for(const auto &shape:wave.shapes)publication.include({shape[0],shape[1],shape[2],shape[3]});
+        const auto &batch=wave.batches.front();
+        for(auto box:std::span(sampled).subspan(batch.raster,batch.count))publication.include(box);
         need(publication.parts().size()==capacity && publication.area()==wave.pixels &&
              publication.bounds().area()>publication.area(),
              "sparse Field publication must cover only the admitted boxes, preserving gaps");
@@ -266,12 +280,13 @@ Ink ink(unsigned i) {
     return {128,i%2 ? 78u : 128u,i%2 ? 120u : 64u,alpha[i%8],(i%5==3 ? 58u : 64u+i%4)};
 }
 
-void run_field(const char *output,std::string_view route,bool sparse,bool varied) {
+void run_field(const char *output,std::string_view route,bool sparse,bool varied,bool battle) {
+    separate_screen=battle && route=="separate";
     need(init(nullptr) && g_scale==1,"headless field initialization");
     hw::scene_extent(w,h,w,h);
-    seed_native_planes(PSMCT24,PSMZ16S,[](unsigned){return initial_raw_z;});
+    seed_native_planes(PSMCT24,battle ? PSMZ16 : PSMZ16S,[](unsigned){return initial_raw_z;});
     auto state0=state(0,PSMCT24);
-    state0.ctx[0].zbuf=0x0a000000u;
+    state0.ctx[0].zbuf=battle ? 0x02000000u : 0x0a000000u;
     state0.ctx[0].test=0x30000u;
     state0.prim=3;
     std::array<Vertex,3> seed{};
@@ -317,7 +332,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
     const scene_source::PaletteSource palette{{palette_id,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
     auto setup=compiled_material(draw_state,draw_state.prim).setup;
-    const auto image=bind_native_image(setup.data(),nullptr,{image_id,0,0},palette);
+    const auto image=bind_native_image(setup.data(),0,{image_id,0,0},palette);
     need(bool(image),"field owns indexed image and palette");
     const auto aref=[varied](unsigned i) {
         constexpr unsigned refs[]{0,64,255,96,128,170,0,255};
@@ -328,10 +343,15 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         draw_state.prim=3u|64u; // untextured destination-dependent alpha blend
         c.alpha=0x64u | (64ull<<32);
         c.test=0x50000u;
-        for (unsigned i=0;i<4;++i) {
+        for (unsigned i=0;i<7;++i) {
             const unsigned x=i<2 ? 4u : 44u, y=4u, edge=8u;
-            const auto vertices=i&1 ? std::array{std::pair{x+edge,y+edge},std::pair{x,y+edge},std::pair{x+edge,y}}
+            auto vertices=i&1 ? std::array{std::pair{x+edge,y+edge},std::pair{x,y+edge},std::pair{x+edge,y}}
                                     : std::array{std::pair{x,y},std::pair{x+edge,y},std::pair{x,y+edge}};
+            // This slanted pair shares a diagonal through sample centers.
+            // Opposite winding must not change edge ownership. The last
+            // triangle covers the first again and must observe its blend.
+            if (i>=4) vertices={std::pair{15u,5u},std::pair{31u,21u},
+                i==5 ? std::pair{15u,18u} : std::pair{30u,4u}};
             std::array<Vertex,3> v{};
             for (unsigned j=0;j<v.size();++j) {
                 v[j].x=vertices[j].first*16; v[j].y=vertices[j].second*16;
@@ -352,14 +372,17 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             if (filter==3) c.tex0&=~(1ull<<34);
             else c.tex0|=1ull<<34;
         }
-        c.test=0x50000u | (1u<<12) | (aref(i)<<4) | (5u<<1) | 1u;
+        // Interleave flat textured, GREATER and sloping untextured
+        // writers across the independent D32 and raw integer backdrop.
+        const bool greater=battle && i%4==0;
+        c.test=(greater ? 0x70000u : 0x50000u) | (1u<<12) | (aref(i)<<4) | (5u<<1) | 1u;
         auto s=ink(i);
         if (varied && i==0) { s.a=0; s.z=82; } // first pixel requires a zero-alpha depth write
         const auto left=i==0 ? 2u : 4u;
         std::array<Vertex,3> v{};
         for (unsigned j=0;j<v.size();++j) {
             v[j].x=16*(left+(j==1 ? 16 : 0)); v[j].y=16*(4+(j==2 ? 16 : 0));
-            v[j].z=s.z+(j==1 ? 16 : 0); v[j].u=v[j].v=8; v[j].q=1;
+            v[j].z=s.z+(j==1 && !(battle && textured(i)) ? 16 : 0); v[j].u=v[j].v=8; v[j].q=1;
             if (varied && textured(i)) {
                 constexpr std::array<unsigned,4> u{8,24,16,16},vcoord{8,8,16,8};
                 v[j].u=u[filter]; v[j].v=vcoord[filter]; v[j].q=2;
@@ -380,14 +403,14 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     opening.motion_epoch=live::LV.motion_epoch;
     source.motion_clean_color=source.depth_owner->motion_clean_z={opening.motion_epoch,opening.picture_layout};
     live::motion_prefix_before_draw(enc,opening);
-    need(source.motion && source.motion->native && source.motion->native->seed,"capture field prefix before its first draw");
+    need(source.motion && source.motion->seed,"capture field prefix before its first draw");
     for(auto &op:live::LV.ops)if(op.after>1) {
         op.picture=opening.picture;op.picture_layout=opening.picture_layout;op.motion_epoch=opening.motion_epoch;
     }
     if (requested_field_path=="raw")source.depth_owner->ensure_integer(enc,w,h,source.depth);
     hw::scene_encode(enc,~0u);
-    need(source.motion && source.motion->native,"retain the ordered field tape");
-    const auto retained=source.motion->native;
+    need(bool(source.motion),"retain the ordered field tape");
+    const auto retained=source.motion;
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
     const vulkan_test::Readback buf(g_device,bytes*plane_count);
     copy_native_planes(enc,buf.get());
@@ -409,8 +432,8 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
                 if (varied && i==0) { s.a=0; s.z=82; }
                 const auto left=i==0 ? 2u : 4u;
                 if (x<left || (2*(x-left)+1)+(2*(y-4)+1)>=32) continue;
-                const auto source_z=s.z+x-left;
-                if (source_z<z) continue;
+                const auto source_z=s.z+(battle && textured(i) ? 0u : x-left);
+                if (source_z<z || (battle && i%4==0 && source_z==z)) continue;
                 const auto filter=varied ? (i/2)%4 : 0u;
                 const auto sample=[&](unsigned shift) {
                     const auto channel=[&](unsigned i){return (varied_texels[i]>>shift)&255u;};
@@ -440,7 +463,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             }
         }
     }
-    if(!sparse) {
+    {
         auto replay=live::make_gen(w,h,w,h);
         const auto target=::at1::vulkan_scene::VisualTarget::retain({700,w,h},701,replay->color,replay->depth,0xffffffu);
         need(bool(target),"retain field replay destination");
@@ -460,7 +483,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             const auto baseline=mixed->geometry;
             need(baseline && baseline->vertices && baseline->setups && baseline->view,
                  "mixed scene has immutable raster GPU operands");
-            if (route=="grouped" && !varied)
+            if (route=="grouped" && !sparse && !varied)
                 need(hw::g_gpu.field_ordered ? !baseline->metadata && !hw::g_gpu.field_samples : bool(baseline->metadata),
                      "only gathered terrain allocates Field records");
             for (unsigned count=1;count<=8;++count) {
@@ -477,10 +500,16 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
                 mixed=std::move(roster);
             }
         }
+        live::OwnedScene::RasterStats stats;
         const auto read_sample=[&](std::int64_t time,const live::OwnedScene *prior=nullptr) {
             auto sample=at1VkBeginEncoding(g_device);
-            need(prior ? mixed->record_over(*prior,time,sample,*target) :
-                         mixed->record_at(time,sample,*target),"record native field sample");
+            if (sparse) {
+                stats={};
+                need(mixed->record(time,sample,*target,nullptr,{},prior,nullptr,&stats),"record sparse Screen sample");
+            } else {
+                need(prior ? mixed->record_over(*prior,time,sample,*target) :
+                             mixed->record_at(time,sample,*target),"record native field sample");
+            }
             const vulkan_test::Readback buffer(g_device,sizeof actual);
             auto &depth=*live::visual_target_planes(*target)->depth_owner;
             depth.ensure_integer(sample,w,h,target->views().depth);
@@ -505,6 +534,10 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             }
             need(read_sample(std::int64_t(quarter)*4'000'000)==actual,
                  "retained field changed exact RGBA8/R32Uint/Depth32Float");
+            if (sparse && route=="grouped" && stats.copies[1]) {
+                need(stats.snapshot_shapes==6,
+                     "the slanted pair shares a snapshot but its overlapping successor must split");
+            }
         }
         // Keep every draw and material, but replace the original off-grid
         // backdrop with a transparent clear. The uncovered corner observes
@@ -517,7 +550,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
              "changing the scene seed must invalidate the cached terrain");
         need(read_sample(16'000'000)==replaced && read_sample(20'000'000)==replaced,
              "replayed terrain must preserve both its footprint and the surrounding clear");
-        if (route=="grouped" && !varied) {
+        if (route=="grouped" && !sparse && !varied) {
             // The terrain is stationary on three different backgrounds. Verify
             // each complete image and compare actual Vulkan pass counts on cold
             // and repeated samples, even across a discarded capture.
@@ -725,6 +758,8 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         std::printf("FIELD_PIPELINES ordered=%u gathers=%u raw_folds=%u raster_folds=%u\n",
                     ordered_passes,gathers,raw_folds,raster_folds);
     }
+    if (battle && hw::g_gpu.screen_pair_layout) need(paired_inputs,"ordered Screen pair exercised");
+    if (battle && separate_screen) need(!paired_inputs,"separate Screen reads retained");
     std::ofstream file(output,std::ios::binary);
     file.write(reinterpret_cast<const char *>(actual.data()),sizeof actual); file.close();
     need(bool(file),"field independent plane output");
@@ -745,12 +780,13 @@ int main(int argc,char **argv) try {
         ps2::renderer::gpu::run_regional_depth_export();
         return 0;
     }
-    if (argc<4 || argc>5)throw std::runtime_error("usage: native-field OUTPUT grouped|separate textured|sparse|varied [raw|raster]");
+    if (argc<4 || argc>5)throw std::runtime_error("usage: native-field OUTPUT grouped|separate textured|sparse|varied|battle [raw|raster]");
     if (argc==5) {
         requested_field_path=argv[4];
         if (requested_field_path!="raw" && requested_field_path!="raster")throw std::runtime_error("invalid Field depth source");
     }
     if(std::string_view(argv[2])!="grouped" && std::string_view(argv[2])!="separate")throw std::runtime_error("invalid command ordering");
-    ps2::renderer::gpu::run_field(argv[1],argv[2],std::string_view(argv[3])=="sparse",std::string_view(argv[3])=="varied");
+    const std::string_view material=argv[3];
+    ps2::renderer::gpu::run_field(argv[1],argv[2],material=="sparse",material=="varied" || material=="battle",material=="battle");
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

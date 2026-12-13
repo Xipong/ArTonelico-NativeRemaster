@@ -17,7 +17,8 @@ struct SurfaceId {
     explicit operator bool() const noexcept { return value!=0; }
     bool operator==(const SurfaceId &) const = default;
 };
-enum class ColorFormat : std::uint8_t { rgba8, rgb8, rgba5551 };
+// rgb8_alpha1 is offscreen-only: RGB888 with original GS destination alpha.
+enum class ColorFormat : std::uint8_t { rgba8, rgb8, rgba5551, rgb8_alpha1 };
 enum class DepthFormat : std::uint8_t { unsigned32, unsigned24, unsigned16 };
 struct SurfaceSpec {
     std::uint32_t width{},height{};

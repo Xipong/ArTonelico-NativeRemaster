@@ -136,25 +136,19 @@ int main(int argc,char **argv) {
     assert(!pixels_ready); // Neither the named nor the packed loader reads the backdrop.
     assert(ld32(unrelated)==0xa5a5a5a5u && pixels_ready);
     const auto first = s.lookup(a), second = s.lookup(b);
-    assert(first && second && first->key.version != second->key.version && first->key.id == a && second->key.id == b);
+    assert(first && second && first->image != second->image);
     assert(first->image->indices.size() == 65536 && second->image->indices.size() == 65536);
     assert(std::equal(first->image->indices.begin(),first->image->indices.end(),tim.begin()+544));
     for (unsigned i=0; i<256; ++i)
         assert(first->image->palette[i] == (tim[20+2*i] | (tim[21+2*i]<<8)));
     assert(first->generation && first->generation!=second->generation);
-    const auto version = first->key.version;
-    constexpr assets::ContentVersion expected{
-        0xe0,0xa7,0x73,0xc1,0x51,0x56,0xea,0x3d,0x2a,0x01,0x13,0xfe,0xbf,0x42,0x3c,0xd6,
-        0x0a,0xde,0xc5,0x4a,0x10,0xca,0x95,0x8c,0xcd,0x4f,0x5a,0x8b,0xe5,0xe0,0xb4,0x29};
-    assert(version == expected);
-
     acquire(a,"anm/M21B/m21b_09.tim",tim,true);
-    assert(s.lookup(first->key) == first->image);
+    assert(s.lookup(a)->image == first->image);
     assert(s.lookup(a)->generation==first->generation);
     const auto io_at_draw = resource_calls;
     for (unsigned frame=0; frame<240; ++frame) {
-        assert(assets::author_image(&s,a.value) == first->image);
-        assert(assets::author_image(&s,b.value) == second->image);
+        assert(s.lookup(a)->image == first->image);
+        assert(s.lookup(b)->image == second->image);
     }
     assert(resource_calls == io_at_draw && tim_calls == frees);
     assert(g_ram[raw] == 0xcd && first->image->indices[0] == tim[544]);
@@ -167,17 +161,22 @@ int main(int argc,char **argv) {
     wrong.r[17].d[0] = raw;
     wrong.r[6].d[0] = 3;
     entry_tim(wrong);
-    assert(s.lookup(first->key) == first->image);
+    assert(s.lookup(a)->image == first->image);
 
     auto changed = tim;
-    changed[544] ^= 1;
     changed[12] = 1; // Legitimate nonzero TIM placement and 16x16 single CLUT.
     changed[16] = changed[18] = 16; changed[17] = 0;
     acquire(a,"anm/M21B/m21b_09.tim",changed,true);
+    assert(s.lookup(a)->image==first->image && s.lookup(a)->generation==first->generation);
+    changed[544] ^= 1;
+    acquire(a,"anm/M21B/m21b_09.tim",changed,true);
     const auto replacement = s.lookup(a);
-    assert(replacement && replacement->generation!=first->generation && replacement->key.version != version && !s.lookup(first->key));
+    assert(replacement && replacement->generation!=first->generation && replacement->image!=first->image);
     assert(replacement->image->indices[0] == changed[544] && first->image->indices[0] == tim[544]);
     assert(replacement->image->palette == first->image->palette);
+    changed[20] ^= 1;
+    acquire(a,"anm/M21B/m21b_09.tim",changed,true);
+    assert(s.lookup(a)->generation!=replacement->generation && s.lookup(a)->image->palette!=first->image->palette);
     changed[540] = 127; // Foreign width via the same valid entry must unbind rather than fall back.
     acquire(a,"anm/M21B/m21b_09.tim",changed,true);
     assert(!s.lookup(a) && s.lookup(b));
@@ -202,5 +201,5 @@ int main(int argc,char **argv) {
     assert(!s.lookup(a) && !s.lookup(b) && cache_only.expired() && ld16(table+stride*a.value+0x52) == 0);
     acquire(a,"anm/M21B/m21b_09.tim",tim,true);
     s.reset(); // Host reset/restore must call this only with EE quiesced.
-    assert(!assets::author_image(&s,a.value) && first->image->indices[0] == tim[544]);
+    assert(!s.lookup(a) && first->image->indices[0] == tim[544]);
 }

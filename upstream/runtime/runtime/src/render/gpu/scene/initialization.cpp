@@ -41,10 +41,11 @@ void make_scene_canvas_pipeline(Context &ctx) {
 
 void prepare_scene_pipelines() {
     raster_programs.reserve(40);
-    const auto collect_screen=[](Look look,bool depth) {
-        build_pipeline(look,depth,PipelineUse::Collect);
+    const auto collect_raster=[](Look look,bool depth,WorldPath path) {
+        build_pipeline(look,depth,PipelineUse::Collect,path);
         look.stock_level_zero=true;
-        build_pipeline(look,depth,PipelineUse::Collect);
+        build_pipeline(look,depth,PipelineUse::Collect,path);
+        if (path!=WorldPath::none) return;
         look.stock_level_zero=false;
         for(auto sampling:{SurfaceSampling::level_zero,SurfaceSampling::fixed_point}) {
             look.surface_sampling=sampling;
@@ -63,8 +64,7 @@ void prepare_scene_pipelines() {
         Look look;look.ok=true;look.native_compose=true;
         look.sloped_depth=sloped;look.hardware_z=hardware;
         look.live_exact_depth=exact;look.zwrite=write;look.mask=mask;
-        if (path==WorldPath::none) collect_screen(look,depth);
-        else build_pipeline(look,depth,PipelineUse::Collect,path);
+        collect_raster(look,depth,path);
     }
     // A selected effect program changes the vertex input signature. Register
     // these signatures before raster compilation, not at the first visual
@@ -78,7 +78,7 @@ void prepare_scene_pipelines() {
         effect.morphed_effect=mode==2;
         effect.perspective_effect=mode==3;
         effect.camera_effect=mode==4;
-        collect_screen(effect,false);
+        collect_raster(effect,false,WorldPath::none);
     }
     if (g_native_color_state) for (const bool write:{false,true}) {
         Look solid;
@@ -130,9 +130,10 @@ void prepare_native_scene_pipelines() {
             pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
             if (path==WorldPath::unlit_model && indirect && stock && g_gpu.pc_dual_source) {
                 pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,true);
-                if (g_gpu.paired_roster_layout) {
+                if (g_gpu.paired_roster_layout || g_gpu.map_interlock_mrt)
                     pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,
                         true,false,PairedMaterial::ordinary);
+                if (g_gpu.paired_roster_layout) {
                     pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,
                         true,false,PairedMaterial::coverage);
                 }
@@ -239,6 +240,9 @@ void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs) {
     }
     g_gpu.map_ordered_target_layout=target;
     g_gpu.map_ordered_local=local;
+    // The ordinary repeat shader writes two attachments without reading
+    // either one. Only the RGB attachment may have blending enabled.
+    g_gpu.map_interlock_mrt=!local && at1VkDeviceHasFeature(ctx.device,At1VkFeatureName_IndependentBlend);
     if (g_gpu.covered_field_pl)
         inputs.signed_color=at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_FieldSignedColor);
 }
@@ -311,6 +315,27 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
             fragment.entryPoint=sv("fs_map_ordered_read_only");
             g_gpu.field_color_interlock=raster_material(desc,parameters,use);
         }
+    }
+    if (!local) {
+        // Keep the ordinary source-over attachment blend, including its
+        // UNORM rounding. The shader serializes only the live Z16 tests.
+        auto blend=AT1_VK_BLEND_STATE_INIT;
+        blend.color.srcFactor=At1VkBlendFactor_One;
+        blend.color.dstFactor=At1VkBlendFactor_OneMinusSrcAlpha;
+        auto rgb=AT1_VK_COLOR_TARGET_STATE_INIT;
+        rgb.format=At1VkTextureFormat_RGBA8Unorm;rgb.writeMask=7;rgb.blend=&blend;
+        auto coverage=fragment;
+        coverage.entryPoint=sv("fs_map_coverage");
+        coverage.targetCount=1;coverage.targets=&rgb;
+        auto pipeline=raster_descriptor(inputs.map_layout,"vs_world_unlit_interlock",{&world_stream,1},coverage,&z);
+        pipeline.label=sv("native World ordered coverage");
+        RasterParameters pc{};
+        pc[10]=2;pc[11]=unsigned(pc_material::Gate::passed); // exact alpha-tested filtering
+        pc[13]=unsigned(pc_material::Premultiply::weight);pc[14]=1;
+        pc[15]=unsigned(WorldPath::model);
+        g_gpu.unlit_coverage_interlock=raster_material(pipeline,pc,use);
+        coverage.entryPoint=sv("fs_map_coverage_repeat");
+        g_gpu.unlit_coverage_repeat=raster_material(pipeline,pc,use);
     }
     if (inputs.signed_color) {
         // The color input belongs to set 2; Field keeps its resident camera in set 1.

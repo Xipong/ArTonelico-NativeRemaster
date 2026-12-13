@@ -32,7 +32,7 @@ bool alpha_passes(uint alpha, uint b) {
 Shaded native_shaded(uint b, ivec4 rgba, uvec4 previous, bool keep_alpha, bool keep_depth) {
     uint flags=setups[b];
     uint modes=setups[b+7u];
-    uint native_color=setups[b+51u];
+    uint native_color=setups[b+35u];
     uint native_color_mode=native_color&7u;
     bool native_alpha_fail_depth=(native_color&8u)!=0u;
     int r=rgba.r; int g=rgba.g; int bl=rgba.b; int a=rgba.a;
@@ -55,7 +55,7 @@ Shaded native_shaded(uint b, ivec4 rgba, uvec4 previous, bool keep_alpha, bool k
     uvec4 result_value=uvec4(uvec3(rgb),alpha);
     if (raster.bmode==5u) {
         uint mask=setups[b+4u]|((keep_alpha)?(0xff000000u):(0u));
-        result_value=native_frame_merge(result_value,previous,mask,frame_format);
+        result_value=native_frame_merge(result_value,previous,mask,frame_format,setups[b+1u]!=0u);
     }
     float stored_alpha = native_alpha_fail_depth && native_color_mode == 1u ? 1.0 : float(result_value.a)/255.0;
     return Shaded(vec4(vec3(result_value.rgb)/255.0, stored_alpha), keep_depth);
@@ -72,7 +72,7 @@ Shaded shade_screen(RasterVertex frag, bool local, vec4 attachment) {
     // 0: exact ordered destination read; 1: destination-independent
     // integer result_value; 2: unit attachment blend; 3/4: integer source product
     // for attachment add/reverse subtract. Z remains independent.
-    uint native_color=setups[b+51u];
+    uint native_color=setups[b+35u];
     uint native_color_mode=native_color&7u;
     bool native_alpha_fail_depth=(native_color&8u)!=0u;
     uvec4 previous=uvec4(0u);
@@ -86,7 +86,11 @@ Shaded shade_screen(RasterVertex frag, bool local, vec4 attachment) {
             if (test==0u) { discard; }
             if (test>=2u) {
                 uint z=source_depth(frag);
+#ifdef AT1_SCREEN_PAIR
+                uint old=subpassLoad(current_depth).r & setups[b+23u];
+#else
                 uint old=texelFetch(dst_depth,ivec2(frag.pos.xy),0).r & setups[b+23u];
+#endif
                 if ((test==2u && z<old) || (test==3u && z<=old)) { discard; }
             }
         }
@@ -167,7 +171,7 @@ PcSource pc_source_blend(ivec4 source, uint b) {
 PcSource pc_material_source(RasterVertex frag, uint b) {
     precise vec3 dsx=dFdxFine(frag.st);
     precise vec3 dsy=dFdyFine(frag.st);
-    if (frag.line_info.x<0.0) { discard; }
+    if (frag.line_info.x<0.0) { return PcSource(vec4(0.0),0.0); }
     ivec4 source=shade_source(frag,b,dsx,dsy);
     // The host has already classified unconditional native material passes.
     // Avoid reading and evaluating the source alpha gate for every pixel

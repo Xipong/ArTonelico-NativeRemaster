@@ -17,7 +17,7 @@ namespace ps2::projected_source {
 // Resource callbacks retain source order; projection uses native values rather
 // than temporary VU registers, flags and a generated instruction sequence.
 inline bool source_matches() noexcept {
-    return source_witness::matches<source_witness::Proof::projected_source>();
+    return source_witness::matches(source_witness::Proof::projected_source);
 }
 inline void require_source() {
     if(!source_matches())throw std::runtime_error("Projected source author changed");

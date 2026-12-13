@@ -206,7 +206,7 @@ Result result(Cpu c) {
 void same_abi(const Cpu&a,const Cpu&b) {
     for(unsigned r:{0u,16u,17u,18u,19u,20u,21u,22u,23u,26u,27u,28u,29u,30u,31u})
         check(!std::memcmp(&a.r[r],&b.r[r],sizeof(Reg128)),"live callee/caller registers");
-    check(a.pc==b.pc && a.sa==b.sa && a.base==b.base,"continuation identity");
+    check(a.pc==b.pc && a.sa==b.sa,"continuation identity");
     for(unsigned f=20;f<32;++f)check(a.f[f]==b.f[f],"callee-saved floating registers");
     check((a.fcr31&~kFpuCondition)==(b.fcr31&~kFpuCondition),"FPU control and exception state");
     check(!std::memcmp(&a.vu0,&b.vu0,sizeof(Vu0Regs)) && !std::memcmp(a.cop0,b.cop0,sizeof(a.cop0)),"unrelated CPU state");

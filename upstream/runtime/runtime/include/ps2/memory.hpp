@@ -1,7 +1,7 @@
 #pragma once
 
 #include "cpu.hpp"
-#include "projected_ram.hpp"
+#include "ram_snapshot.hpp"
 #include "scene_registry_revision.hpp"
 
 #include <cstdint>
@@ -27,6 +27,7 @@ extern std::uint8_t g_spr[];
 // pending writer owns its inputs; only EE may materialize its bytes.
 // Direct/raw borrows are conservative whole-image observations. Code that
 // knows its accessed interval uses ram_access_range instead.
+class ProjectedRam;
 namespace deferred_ram {
 inline std::atomic<bool> pending{false};
 
@@ -41,31 +42,9 @@ inline ProjectedRam *current() {
     if(!owner && pending.load(std::memory_order_acquire)) [[unlikely]] wrong_owner();
     return owner;
 }
-inline ProjectedRam &for_publication() {
-    if(auto *owner=current())return *owner;
-    static thread_local ProjectedRam storage;
-    return storage;
-}
-inline void refresh_pending(ProjectedRam &owner) {
-    auto *next=owner.empty() ? nullptr : &owner;
-    if(active==next)return;
-    active=next;
-    pending.store(active!=nullptr,std::memory_order_release);
-}
-
-// Keep the interval search and any required device work off the hot path.
-[[gnu::noinline]] inline void resolve(ProjectedRam &owner,std::uint32_t at,std::uint32_t end,bool overwrite) {
-    if(overwrite)owner.replace(at,end);
-    else owner.observe(at,end,g_ram);
-    refresh_pending(owner);
-}
-[[gnu::noinline]] inline void access(std::uint32_t at,std::size_t bytes,bool overwrite) {
-    if(!bytes || at>=kRamSize)return;
-    auto *owner=current();
-    if(!owner)return;
-    const auto end=at+static_cast<std::uint32_t>(std::min(bytes,std::size_t(kRamSize-at)));
-    if(owner->intersects(at,end))resolve(*owner,at,end,overwrite);
-}
+void access(std::uint32_t at,std::size_t bytes,bool overwrite);
+void discard(ProjectedRam &owner);
+std::size_t prefix(ProjectedRam &owner,std::uint32_t at,std::uint32_t end);
 }
 
 inline const void *ram_identity() noexcept {return g_ram;}
@@ -77,15 +56,7 @@ inline void ram_overwrite(std::uint32_t at,std::size_t bytes) {
     if(deferred_ram::pending.load(std::memory_order_relaxed)) [[unlikely]]
         deferred_ram::access(at,bytes,true);
 }
-inline void publish_device_ram(std::uint32_t at,std::size_t bytes,std::shared_ptr<const DeviceRamBytes> source) {
-    if(!source || !bytes || at>=kRamSize || bytes>kRamSize-at)
-        throw std::invalid_argument("invalid device RAM value");
-    using namespace deferred_ram;
-    auto &owner=for_publication();
-    owner.replace(at,at+static_cast<std::uint32_t>(bytes),std::move(source));
-    refresh_pending(owner);
-    scene_registry_revision::written_ram(at,static_cast<unsigned>(bytes));
-}
+void publish_device_ram(std::uint32_t at,std::size_t bytes,std::shared_ptr<const DeviceRamBytes> source);
 inline void ram_observe_all() {ram_observe(0,kRamSize);}
 // A full state replacement can fail before writing any bytes. Keep the
 // device-owned values until the reader commits the complete RAM image.
@@ -93,10 +64,7 @@ template<class Write>
 inline void replace_ram_image(Write write) {
     auto *owner=deferred_ram::current();
     write(g_ram,kRamSize);
-    if(owner) {
-        *owner={};
-        deferred_ram::refresh_pending(*owner);
-    }
+    if(owner)deferred_ram::discard(*owner);
 }
 inline std::uint8_t *ram_access_all() {
     ram_observe_all();
@@ -107,25 +75,7 @@ inline std::uint8_t *ram_access_range(std::uint32_t at,std::size_t bytes) {
     return g_ram+at;
 }
 
-// Capture the logical bytes at this EE turn. Only retained device sources
-// and an owned copy of the selected RAM region may cross to the consumer.
-inline std::optional<OwnedRamSnapshot> snapshot_deferred_ram_region(std::uint32_t at,std::size_t bytes) {
-    if (at > kRamSize || bytes > kRamSize-at) throw std::out_of_range("invalid guest RAM snapshot");
-    if (!bytes || !deferred_ram::pending.load(std::memory_order_acquire)) return {};
-    using namespace deferred_ram;
-    auto *owner=current();
-    if(!owner)return {};
-    const auto end=at+static_cast<std::uint32_t>(bytes);
-    if(!owner->intersects(at,end))return {};
-    // ProjectedRam visits only the surviving parts in ascending address order.
-    OwnedRamSnapshot snapshot;
-    owner->visit(at,end,[&](auto lo,auto stop,const auto &source,auto extent,auto offset) {
-        snapshot.parts_.push_back({source,extent,offset,lo-at,stop-lo});
-    });
-    if (snapshot.parts_.empty()) return {};
-    snapshot.capture_cpu({g_ram+at,bytes});
-    return snapshot;
-}
+std::optional<OwnedRamSnapshot> snapshot_deferred_ram_region(std::uint32_t at,std::size_t bytes);
 // A speculative scan may end before the first deferred device write.
 // Only the EE owner may borrow these bytes while a logical write is pending.
 inline std::span<const std::uint8_t> ram_uncontended_span(std::uint32_t at,std::size_t limit) {
@@ -134,7 +84,7 @@ inline std::span<const std::uint8_t> ram_uncontended_span(std::uint32_t at,std::
     if(deferred_ram::pending.load(std::memory_order_acquire)) [[unlikely]] {
         auto *owner=deferred_ram::current();
         if(!owner)return {g_ram+at,limit};
-        limit=owner->prefix(at,at+static_cast<std::uint32_t>(limit));
+        limit=deferred_ram::prefix(*owner,at,at+static_cast<std::uint32_t>(limit));
     }
     return {g_ram+at,limit};
 }
@@ -227,48 +177,7 @@ inline void store(void *p,T v) {
     ram_detail::store_unchecked(p,v);
 }
 
-// EE memory-to-memory transfers preserve logical byte ownership. A later
-// read of either bank observes its own version, including after overlap.
-inline void move_ram(std::uint32_t to,std::uint32_t from,std::uint32_t bytes) {
-    assert(to<=kRamSize && from<=kRamSize && bytes<=kRamSize-std::max(to,from));
-    if(!bytes)return;
-    std::optional<ProjectedRam::CpuGaps> gaps;
-    using namespace deferred_ram;
-    if(auto *owner=current()) {
-        // A CPU-only memmove does not change device ownership. Preserve
-        // the cached gaps and avoid constructing a projection copy plan.
-        if(owner->intersects(from,from+bytes) ||
-           owner->intersects(to,to+bytes)) {
-            // Only a world write callback can read back a freshly published
-            // destination before the CPU gaps are copied. The observer may
-            // remain installed even when no destination page is watched.
-            const std::uint8_t *freeze_source=nullptr;
-            if(to!=from && to<from+bytes && from<to+bytes &&
-               scene_source::world_write_observer.load(std::memory_order_relaxed)) {
-                const auto last=(to+bytes-1)>>ram_write_pages::shift;
-                for(auto page=to>>ram_write_pages::shift;page<=last;++page)
-                    if(ram_write_pages::load(page)&ram_write_pages::world) {
-                        freeze_source=g_ram+from;
-                        break;
-                    }
-            }
-            gaps=owner->copy_range(to,from,bytes,freeze_source);
-            refresh_pending(*owner);
-        }
-    }
-    scene_registry_revision::written_ram(to,bytes);
-    if(!gaps)std::memmove(g_ram+to,g_ram+from,bytes);
-    else if(gaps->frozen.empty()) {
-        for(const auto &[offset,length]:gaps->spans)
-            std::memmove(g_ram+to+offset,g_ram+from+offset,length);
-    } else {
-        const auto *p=gaps->frozen.data();
-        for(const auto &[offset,length]:gaps->spans) {
-            std::memcpy(g_ram+to+offset,p,length);
-            p+=length;
-        }
-    }
-}
+void move_ram(std::uint32_t to,std::uint32_t from,std::uint32_t bytes);
 // A producer keeps its original admission, clipping, scheduling and completion
 // policy. Publish only the physical span it is actually about to write, after
 // staging has succeeded and before any callback/ACK can consume the new bytes.
@@ -415,4 +324,8 @@ inline void sdr(const Reg128 &rt, std::uint32_t a) {
 
 }
 
-
+// Standalone CPU fixtures link no runtime archive. Use the same definitions
+// inline there. PLAYER emits them once, in the RAM owner's translation unit.
+#ifndef AT1_LINKED_RAM
+#include "ram_publication.inl"
+#endif

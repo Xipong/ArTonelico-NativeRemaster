@@ -132,13 +132,6 @@ inline WorldParameters own_world_uv_slice(NativeBufferSlice slice) {
     return {slice,SceneBuffer(slice.buffer,[](At1VkBuffer buffer){at1VkBufferRelease(buffer);})};
 }
 
-std::shared_ptr<WorldUvResident> resident_world_uv_words(std::array<std::uint32_t,2> words,bool source_visible=false);
-
-std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
-        const scene_source::WorldUvExpression &expression,WorldModelUniform program,
-        const scene_source::Matrix &model,const std::shared_ptr<const WorldUvResident> &dependency,
-        const std::function<void()> &before_compute);
-
 std::shared_ptr<const WorldUvResident> resolve_world_uv_value(const std::shared_ptr<scene_source::WorldUvValue> &value);
 
 std::shared_ptr<const WorldUvResident> retained_world_uv_value(

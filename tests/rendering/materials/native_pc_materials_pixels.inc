@@ -158,8 +158,8 @@ void clear_retained_fixture(live::Gen &target,unsigned clear_color) {
     // Match the fixture's explicit attachment clear in the owner's
     // composition. In particular don't replay the last test's World
     // objects over this new background on the next read.
-    if(target.motion && target.motion->native && !target.motion->native->actions.empty()) {
-        LOp opening{};opening.picture_layout=target.motion->layout;
+    if(target.motion && !target.motion->actions.empty()) {
+        LOp opening{};opening.picture_layout=target.motion->layout_generation;
         opening.motion_clear=std::array<std::uint8_t,4>{
             std::uint8_t(clear_color),std::uint8_t(clear_color>>8),
             std::uint8_t(clear_color>>16),std::uint8_t(clear_color>>24)};
@@ -456,6 +456,36 @@ void indirect_pixels(bool counted) {
     run(true);
     run(false,true);
 
+    // Four-corner, world-space Field fans already have exact raster clipping.
+    // Repeated ranges exercise instancing; a hidden copy must not leak RGB
+    // or depth, and a nearer layer must still cover the earlier one.
+    initialize(PSMCT24);
+    g_gpu.world_indirect_count=counted;
+    {
+        Layer tile;tile.x=3;tile.y=4;tile.w=20;tile.h=20;tile.z=100;
+        tile.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5104ull;
+        tile.texels.fill(0x40735129u);tile.blend=Blend::over;
+        auto fan=recipe(tile,PSMCT24,14);
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*fan.source.geometry);
+        mesh->count=4;mesh->topology=scene_source::WorldTopology::fan;
+        mesh->vertices[3]=mesh->vertices[2];mesh->vertices[2]=mesh->vertices[4];
+        fan.source.geometry=mesh;
+        std::vector<Layer> expected;
+        for(float x:{0.f,offscreen_x,7.f,-10.f}) {
+            ++fan.source.instance;
+            fan.source.model[3]={x,0,float(expected.size()*5),1};
+            expected.push_back(translated(tile,fan.source.model[3]));
+            queue(fan);
+        }
+        world_visibility_dispatches=0;
+        measure_world=true;
+        const auto encoder=encode();
+        measure_world=false;
+        oracle(read_exact_planes(encoder,*SC.target().gen),expected,PSMCT24,
+            "standalone Field fans preserve ordered pixels and both depth planes",3,0,true);
+        need(!world_visibility_dispatches,"standalone Field fans do not need visibility compute");
+    }
+
     // Independent visibility classes share one ordered output. A fixed
     // homogeneous mesh must not enter compute just because an adjacent
     // affine mesh needs visibility. Overlap makes any reordering observable.
@@ -726,7 +756,7 @@ void draw_sample_telemetry(unsigned frame_id) {
     opening.motion_clear=std::array<std::uint8_t,4>{
         background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
     motion_begin_native(*staging,opening);
-    auto &left=*staging->motion->native;left.picture=frame_id;
+    auto &left=*staging->motion;left.picture=frame_id;
     auto right=left;right.picture=frame_id+1;
     need(tail_trace::includes(left.picture) || tail_trace::includes(right.picture),
          "sample telemetry fixture needs a selected trace range");
@@ -770,10 +800,10 @@ void start_world_capture() {
 }
 
 std::shared_ptr<OwnedScene> take_world_capture(unsigned picture) {
-    need(SC.target().gen->motion && SC.target().gen->motion->native,"source encoder retained the original World frame");
+    need(bool(SC.target().gen->motion),"source encoder retained the original World frame");
     // Keep an independent publication for the readback oracle; stealing the
     // scene would leave the live surface with a history but no owner.
-    auto frame=std::make_shared<OwnedScene>(*SC.target().gen->motion->native);
+    auto frame=std::make_shared<OwnedScene>(*SC.target().gen->motion);
     frame->picture=picture;
     return frame;
 }
@@ -918,6 +948,19 @@ void indirect_sections_pixels(unsigned instances) {
         direct.source.source.camera.view[3][0]=camera;
         queue(direct);expected.push_back(cutout);
     }
+    // The pixel oracle below checks the final planes. Also catch a lost or
+    // duplicated draw hidden by a later opaque layer, including across runs.
+    const auto inspect=[](const auto &op) -> std::size_t {
+        if (!op.world) return 0;
+        if constexpr (requires { op.world_count; }) {
+            need(op.world_count && op.world_count<=32,"bounded World source run");
+            return op.world_count;
+        }
+        return 1; // comparison fixture built against individual source ops
+    };
+    std::size_t draws=0;
+    for(const auto &op:LV.ops)draws+=inspect(op);
+    need(draws==expected.size(),"retain every source layer across command boundaries");
     const auto encoder=encode();
     oracle(read(encoder,SC.target().gen->color,SC.target().gen->depth),expected,PSMCT24,
         "late direct coverage and indirect geometry preserve authored order and depth",3);
@@ -1028,7 +1071,7 @@ Pixels cold_and_repeated_world(Record record) {
 
 void stock_model_address_pixels(bool ordered=false) {
     const unsigned format=ordered ? PSMCT24 : PSMCT32,depth_format=ordered ? PSMZ16 : PSMZ24;
-    if (ordered && !g_gpu.covered_field_module) return;
+    if (ordered && !g_gpu.covered_field_module && !g_gpu.unlit_coverage_interlock) return;
     initialize(format,width,height,depth_format);
     // Program 8 with zero UV scroll and finite integral ST has the same
     // vertices as program 6. It exercises the general model and stock sampler.
@@ -1078,11 +1121,19 @@ void stock_model_address_pixels(bool ordered=false) {
                     publish(layer);
                 }
                 const auto shared_before=paired_repeat_draws[1],prepared_before=prepared_vertex_draws[1];
+                const auto interlock_before=interlock_coverage_draws,repeat_interlock_before=interlock_repeat_draws;
                 const auto before=stock_unlit_draws,covered_before=covered_field_draws,repeat_before=covered_repeat_draws;
                 queue(item);measure_world=true;
                 const auto encoder=encode(!fractional);
                 measure_world=false;
-                if (ordered) {
+                if (ordered && g_gpu.unlit_coverage_interlock) {
+                    const bool eligible=id==6 && !(mu&1u) && !fractional;
+                    need(interlock_coverage_draws-interlock_before==unsigned(eligible),
+                         "one interlocked RGB draw for stock GEQUAL, with strict and fractional fallback");
+                    if(g_gpu.unlit_coverage_repeat)
+                        need(interlock_repeat_draws-repeat_interlock_before==unsigned(eligible && !mu && !mv),
+                             "only exact repeat on both axes uses specialized interlock coverage");
+                } else if (ordered) {
                     need(covered_field_draws!=covered_before,"ordered alpha coverage executed on Vulkan");
                     if (g_gpu.paired_roster_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local)
                         need((paired_repeat_draws[1]!=shared_before)==(id==6 && !mu && !mv && !fractional),
@@ -1094,7 +1145,7 @@ void stock_model_address_pixels(bool ordered=false) {
                     need((covered_repeat_draws!=repeat_before)==(id==6 && !mu && !mv),
                         "repeat coverage selects the exact unlit model and texture address family");
                 }
-                if (ordered || g_gpu.pc_dual_source) need((stock_unlit_draws!=before)==(id==6),
+                if ((ordered && g_gpu.covered_field_module) || g_gpu.pc_dual_source) need((stock_unlit_draws!=before)==(id==6),
                     "the two model programs executed their distinct stock fragment paths");
                 return read_exact_planes(encoder,*SC.target().gen);
             });
@@ -1284,7 +1335,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                         alternate.setup=material.setup;alternate.native_image=material.native_image;
                         alternate.replacement=std::make_shared<WorldImage>();
                         need(!can_use_stock_level_zero(alternate),"replacement keeps its own sampling chart");
-                        alternate.replacement.reset();alternate.setup[52]=1;
+                        alternate.replacement.reset();alternate.setup[36]=1;
                         need(!can_use_stock_level_zero(alternate),"active mip policy keeps the full sampler");
                     }
                 }
@@ -2082,6 +2133,67 @@ void field_snapshot_cancellation() {
     need(!world_sample_bounds(node,pose,camera).area(),"separated Field quad should still cull");
 }
 
+// Compare shared camera and object-specific charts in the same recording
+// route. A camera move must not invalidate an otherwise immutable local pose.
+void unlit_camera_planes() {
+    initialize(PSMCT32,width,height,PSMZ16);
+    auto item=recipe(Layer{},PSMCT32,0x43414d,PSMZ16);
+    auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+    for (unsigned i=0;i<mesh->count;++i) mesh->vertices[i].extra={78,93,156,124};
+    item.source.geometry=mesh;
+    auto model=std::make_shared<scene_source::WorldModelState>();
+    model->program=6;model->camera=model->normal=identity;model->clip={0,0,0,1000000};
+    item.source.program=std::move(model);
+    const auto node=queue(item);
+    const auto initial=read_exact_planes(encode(),*SC.target().gen);
+    auto &target=*SC.target().gen;
+    const auto &source=node->source.object;
+    const auto paint=[&](const scene_source::WorldPose &pose,const WorldModelUniform &program) {
+        const auto encoder=at1VkBeginEncoding(g_device);
+        clear(encoder,target);
+        SceneRenderPass pass;
+        SceneBindings bindings;
+        VisualWorldUploads uploads(g_device,encoder,0);
+        const SampledWorld sample(source,pose,source.source.camera);
+        need(record_world_instance(encoder,pass,bindings,*node,sample,target,
+                target.color,target.depth,false,program,uploads,nullptr,false,nullptr,false) &&
+             pass.finish() && uploads.finish(),"record sampled HiP chart");
+        return read_exact_planes(encoder,target);
+    };
+    const auto &program=node->program_state();
+    need(same_planes(initial,paint(source,program)),"sampled and authored HiP camera agree");
+    const auto resident=node->preparation(false).uniform.slice;
+    auto changed=program;
+    changed.camera[3][0]=5.f;
+    changed.camera[3][2]=23.f;
+    const auto moved=paint(source,changed);
+    const auto current=node->preparation(false).uniform.slice;
+    need(resident.buffer && current.buffer==resident.buffer && current.offset==resident.offset,
+         "HiP camera motion keeps the resident local pose");
+    auto translated=static_cast<const scene_source::WorldPose &>(source);
+    translated.model=changed.camera;
+    need(initial.color!=moved.color && initial.exact!=moved.exact &&
+         same_planes(moved,paint(translated,program)) && same_planes(initial,paint(source,program)),
+         "shared and per-object HiP charts agree in RGBA8/R32/D32 and return to the original camera");
+
+    // Neither a camera rejection nor a later offscreen local pose has a
+    // raster reader. Crossing back to the inclusive W edge must consume the
+    // current sample, not the last visible pose or the one rejected here.
+    auto &preparation=node->preparation(false);
+    preparation.republish(WorldDrawPreparation::pose_inputs);
+    auto clipped=program;
+    clipped.clip={0,0,10,8};
+    auto offscreen=translated;
+    offscreen.model[3][0]=200;
+    need(matches_clip_visibility(paint(source,clipped),false) &&
+         matches_clip_visibility(paint(offscreen,program),false) && preparation.pending_source_pose,
+         "invisible HiP samples leave the source pose unprepared");
+    clipped.clip[2]=9;
+    need(same_planes(moved,paint(translated,clipped)) && !preparation.pending_source_pose &&
+         same_planes(initial,paint(source,program)),
+         "HiP reentry consumes the current pose and restores all three planes");
+}
+
 void unlit_triangle_planes() {
     field_snapshot_cancellation();
     // The native chart preserves each GPU multiply/add rounding, even on
@@ -2113,6 +2225,7 @@ void unlit_triangle_planes() {
     for (bool indirect:{false,true}) {
         if (indirect && !supports_indirect) continue;
         g_gpu.world_indirect=indirect;
+        if(!reference_unlit_triangles)unlit_camera_planes();
         for (unsigned program:{6u,7u,9u,10u}) for (auto topology:{Topology::triangles,Topology::strip,Topology::fan}) {
             initialize(PSMCT32,width,height,PSMZ16);
             Layer layer;
@@ -2392,13 +2505,27 @@ void map_ordered_feedback(bool benchmark_feedback=false) {
                 if (pause_device) {
                     using Clock=std::chrono::steady_clock;
                     need(hw::scene_plan_until(~0u,{},Clock::time_point::max()),"plan map source tape");
-                    unsigned logical_steps=0;
+                    // Count distinct map meshes, excluding the unrelated
+                    // draw inserted between them and any non-World work.
+                    std::array<bool,4> logical{};
+                    const auto observe=[&](const auto &node) {
+                        const auto id=node->source.object.instance;
+                        if (id<first_source.instance || id-first_source.instance>=meshes) return;
+                        auto &seen=logical.at(id-first_source.instance);
+                        need(!seen,"do not consume a retained map mesh twice");
+                        seen=true;
+                    };
+                    const auto visit=[&](const auto &op) {
+                        if (!op.world) return;
+                        if constexpr (requires { op.for_each_world(observe); }) op.for_each_world(observe);
+                        else observe(op.world);
+                    };
                     while (hw::scene_pending()) {
                         const auto before=LV.cursor;
                         if (hw::scene_has_logical_prefix()) {
                             hw::scene_encode(nullptr,~0u);
                             need(!hw::scene_encoded_work(),"retained map prefix does not record device work");
-                            logical_steps+=LV.cursor-before;
+                            for(auto i=before;i<LV.cursor;++i)visit(LV.ops[i]);
                         } else {
                             need(!hw::scene_encode(nullptr,~0u) && LV.cursor==before,
                                 "physical map readers wait at the ordered frontier");
@@ -2406,7 +2533,8 @@ void map_ordered_feedback(bool benchmark_feedback=false) {
                         }
                         need(LV.cursor>before,"advance map FIFO without reapplying any operation");
                     }
-                    need(logical_steps>=meshes-1,"consume retained map meshes while device recording is unavailable");
+                    need(std::count(logical.begin(),logical.end(),true)>=int(meshes)-1,
+                         "consume retained map meshes while device recording is unavailable");
                 } else hw::scene_encode(enc,~0u);
                 measure_world=false;
                 if (mixed) {
@@ -2767,13 +2895,57 @@ void overlapping_coverage_pixels() {
     std::puts("PASS PC coverage: fragmented and joined FB_ONLY/ZB_ONLY/RGB_ONLY geometry preserve ordered RGBA and strict D32.");
 }
 
+// A map span crosses both storage and attachment depth. An ordinary
+// writer must occlude the next ordered layer, while a read-only overlay
+// must preserve both planes even if it is nearer than that layer.
+void interlock_map_span_pixels() {
+    if(!g_gpu.map_interlock_mrt || !g_gpu.unlit_coverage_interlock ||
+       !g_gpu.pc_dual_source || !g_gpu.world_indirect)return;
+    const auto run=[](unsigned program) {
+        initialize(PSMCT24,width,height,PSMZ16);
+        const auto before=opaque_repeat_attachment_draws;
+        const auto ordered=interlock_coverage_draws;
+        for(unsigned i=0;i<4;++i) {
+            Layer layer;
+            const bool coverage=i==0 || i==3;
+            layer.z=std::array{100.f,180.f,250.f,150.f}[i];
+            layer.zwrite=i!=2;
+            if(i==1)layer.w*=.5f;
+            if(coverage) {
+                layer.blend=Blend::over;layer.alpha_test=true;layer.alpha_fail=1;
+            }
+            auto item=recipe(layer,PSMCT24,0x71a0+i,PSMZ16);
+            item.source.program=fixture_model(program);
+            auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+            for(auto &v:mesh->vertices)
+                v.extra={float(80+8*i),64,33,coverage && v.uv[1]==0.f ? 32.f : 96.f};
+            item.source.geometry=mesh;
+            queue(item);
+        }
+        measure_world=true;
+        const auto enc=encode();
+        measure_world=false;
+        if(program==6) {
+            need(interlock_coverage_draws==ordered+2,"ordered layers bracket native map surfaces");
+            need(opaque_repeat_attachment_draws[3]>before[3] && opaque_repeat_attachment_draws[0]>before[0],
+                 "native map writer and read-only overlay keep paired depth");
+            need(!SC.target().gen->depth_owner->integer_pending(),"no stale raw Z after the ordered span");
+        }
+        return read_exact_planes(enc,*SC.target().gen);
+    };
+    const auto reference=run(8),actual=run(6);
+    need(same_planes(reference,actual),"interleaved map materials preserve RGBA8 and both depth planes");
+    need(std::ranges::count(actual.exact,180u)>0 && std::ranges::count(actual.exact,150u)>0 &&
+         std::ranges::count(actual.exact,250u)==0,"foreground occludes, overlay preserves depth");
+}
+
 void disjoint_model_coverage_pixels() {
     constexpr std::array<float,9> positions{5,5,14,24,34,44,54,24,24};
-    const auto run=[&](unsigned format,bool joined,unsigned depth_format) {
+    const auto run=[&](unsigned format,bool joined,unsigned depth_format,unsigned compare=3) {
         initialize(format,width,height,depth_format);
         Layer material;
         material.blend=Blend::over;material.alpha_test=true;material.alpha_fail=1;
-        material.compare=3;material.w=6;material.h=14;
+        material.compare=compare;material.w=6;material.h=14;
         auto item=recipe(material,format,0x514f,depth_format);
         auto program=fixture_model(6);
         item.source.program=program;
@@ -2818,6 +2990,13 @@ void disjoint_model_coverage_pixels() {
              "disjoint model coverage reduces draws relative to alternating both outcomes per triangle");
         need(same_planes(joined,reference),"disjoint model spans and overlapping tails keep ordered RGBA, R32, and D32");
     }
+    if(g_gpu.unlit_coverage_interlock) {
+        const auto reference=run(PSMCT24,false,PSMZ16,2);
+        const auto before=interlock_coverage_draws;
+        const auto joined=run(PSMCT24,true,PSMZ16,2);
+        need(interlock_coverage_draws==before+1 && same_planes(reference.first,joined.first),
+             "one interlocked mesh preserves overlapping RGB and both depth planes in submission order");
+    }
     std::puts("PASS disjoint model coverage keeps ordered RGBA8/R32/D32 and reduces draw calls.");
 }
 
@@ -2842,10 +3021,51 @@ void additive_depth_only_rejection() {
     }
 }
 
+// Two palettes differ only under fully transparent texels. On a
+// bilinear cutout the hidden RGB must not tint the partially covered pixels.
+void field_cutout_edges() {
+    constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x45444745ull;
+    constexpr unsigned depth_format=0x3au,leaf_color=0x80684828u;
+    const auto sample=[&](unsigned padding,bool field) {
+        initialize(PSMCT24,width,height,depth_format);
+        const std::array<std::uint8_t,4> indices{1,0,1,0};
+        std::array<unsigned,256> entries{padding,leaf_color};
+        gpu::publish_image({{image,0,0},2,2,PSMT8,indices});
+        gpu::publish_image({{image+1,0,0},256,1,PSMCT32,
+            {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
+        Layer leaf;
+        leaf.color=0x80808080u;leaf.blend=Blend::over;
+        leaf.alpha_test=true;leaf.alpha_fail=1;leaf.reference=64;
+        auto draw=recipe(leaf,PSMCT24,100,depth_format);
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*draw.source.geometry);
+        mesh->topology=scene_source::WorldTopology::strip;
+        mesh->vertices[3]=mesh->vertices[4];mesh->count=4;
+        for(auto &vertex:mesh->vertices)for(auto &uv:vertex.uv)uv*=2;
+        draw.source.geometry=mesh;
+        if(field)draw.source.resource=scene_source::field_qmap_resource|100u;
+        draw.source.prim=draw.state.prim=0x154u;
+        draw.source.image_source={image,0,0};
+        draw.source.palette_source={{image+1,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
+        auto &context=draw.state.ctx[0];
+        context.clamp=5;context.tex1=0x60;
+        context.tex0=(1ull<<14)|(std::uint64_t(PSMT8)<<20)|(1ull<<26)|(1ull<<30)|(1ull<<34);
+        queue(draw);
+        return read_exact_planes(encode(),*SC.target().gen);
+    };
+    const auto reference=sample(leaf_color&0xffffffu,false);
+    const auto black=sample(0,true),magenta=sample(0xff00ff,true);
+    const auto left=24*width+31,right=left+1;
+    need(reference.depth[left]>0 && reference.depth[right]==0 && reference.color[right]!=background,
+         "cutout samples straddle AREF and both contribute color");
+    need(black==reference && magenta==reference,"hidden RGB tinted a field edge or changed its depth");
+    std::puts("PASS field cutout: black and magenta padding match extended edge RGB, R32 and D32");
+}
+
 void atlas_framebuffer_only_coverage() {
+    field_cutout_edges();
     // The full decoded image mixes alpha. The first, second, and third charts
     // respectively have only accepted samples, only rejected samples, and a
-    // rejected bilinear neighbor just outside the author-supplied V rows.
+    // rejected neighbor below the V rows. Only the certified cell excludes it.
     // The fourth chart has zero opacity over its complete filter footprint.
     constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x50434d4154ull;
     constexpr auto palette=image+1;
@@ -2941,6 +3161,11 @@ void atlas_framebuffer_only_coverage() {
         // Feed the same sampler and texels through a source without the Qmap
         // coverage proof. That route keeps both outcomes for exact comparison.
         const auto qualified=draw;
+        if(draw.source.atlas_cell) {
+            // Independent reference: explicitly set both GS region-clamp axes.
+            context.clamp=10u|(std::uint64_t(left)<<4)|(std::uint64_t(left+7)<<14)|
+                (std::uint64_t(top)<<24)|(std::uint64_t(bottom)<<34);
+        }
         draw.source.resource=1001;draw.source.instance=1001;draw.source.atlas_cell.reset();
         const auto before_reference=world_raster_draws,reference_copies=world_color_copies;
         drew_field_full_feedback=false;
@@ -2974,14 +3199,15 @@ void atlas_framebuffer_only_coverage() {
             need(changed==unqualified && changed.color!=actual.color,
                  "moved UVs retain signed overbright blending and exact depth");
         }
-        if (block!=2) {
-            leaf.color=entries[block==0 ? 1 : block==1 ? 2 : 3];
+        if (block!=2 || format==0x13u) {
+            // The entire certified third cell is opaque, including the last row.
+            leaf.color=entries[block==0 || block==2 ? 1 : block==1 ? 2 : 3];
             oracle(actual,std::span(&leaf,1),PSMCT24,"sealed atlas FB_ONLY retains exact color and depth",0);
         } else {
             const auto upper=5*width+10,lower=43*width+10;
             need(actual.color[upper]==compose(background,opaque,Blend::over,PSMCT24) &&
                  actual.depth[upper]==200*depth_unit,"atlas bright interior writes exact color and depth");
-            // v=7.9; the neighboring row has alpha 32. The original filter
+            // Unbounded v=7.9; the neighboring row has alpha 32. The original filter
             // rounds 128*.6+32*.4 to 90, which fails the authored alpha test.
             const auto edge=(90u<<24)|(fringe&0xffffffu);
             const auto expected=compose(background,edge,Blend::over,PSMCT24);
@@ -3064,7 +3290,7 @@ void precomposed_field_planes() {
                 need(pass.finish() && uploads.finish(),"seal Field chart fixture");
                 if(check_held) {
                     const auto &preparation=node->preparation(physical);
-                    need(preparation.uploaded_field_chart==(object_chart && admitted),
+                    need(preparation.uploaded_chart.has_value()==(object_chart && admitted),
                          "held Field pose selected the expected packed or raw uniform");
                     if(!object_chart) {
                         const auto *lease=world_camera_parameters(sample_camera,preparation.state,precompose);
@@ -3340,14 +3566,14 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
                 need(material.native_image && can_use_stock_level_zero(material),
                      "stock texture in ordered Qmap coverage uses the level-zero program");
                 live::WorldMaterial probe;probe.native_image=material.native_image;
-                probe.setup=material.setup;probe.setup[52]=1;
+                probe.setup=material.setup;probe.setup[36]=1;
                 need(!can_use_stock_level_zero(probe),"mipped images keep the general sampler");
-                probe.setup[52]=0;
+                probe.setup[36]=0;
                 for (unsigned flag:{8u,16u,4096u,4194304u}) {
-                    probe.setup[41]=flag;
+                    probe.setup[25]=flag;
                     need(!can_use_stock_level_zero(probe),"framebuffer sources keep their native address chart");
                 }
-                probe.setup[0]|=16384u;probe.setup[41]=1048576u;probe.setup[14]=PSMCT32;
+                probe.setup[0]|=16384u;probe.setup[25]=1048576u;probe.setup[14]=PSMCT32;
                 need(!can_use_stock_level_zero(probe),"direct-color anisotropic footprints keep all samples");
                 probe.setup[14]=PSMT8;
                 need(can_use_stock_level_zero(probe),"indexed textures retain their authored bilinear taps");
@@ -3409,7 +3635,7 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
                 layered.clear=scene.clear;
                 OwnedScene::RasterSetup setup{};
                 setup[0]=512u|2048u;setup[3]=PSMCT24;setup[6]=PSMZ16S;
-                setup[7]=1u<<8;setup[23]=0xffffu;setup[48]=origin;
+                setup[7]=1u<<8;setup[23]=0xffffu;setup[32]=origin;
                 OwnedScene::Draw tile{};
                 tile.run.look.zwrite=true;tile.run.look.mask=7;
                 tile.run.shapes=1;tile.run.vertices=6;
@@ -3628,7 +3854,7 @@ void opaque_screen_depth() {
             const auto z=seeded ? 0u : i==1 ? 0xf001u : 0x79abu;
             OwnedScene::RasterSetup setup{};
             setup[0]=fade ? 0xaa08u : 0xaa1au;setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[7]=0x44100;
-            setup[23]=0xffffu;setup[48]=z;
+            setup[23]=0xffffu;setup[32]=z;
             OwnedScene::Draw draw{};
             if (!fade)draw.texture=image;
             draw.destination=true;draw.run.shapes=1;draw.run.vertices=6;
@@ -3729,7 +3955,7 @@ void opaque_screen_depth() {
             const unsigned z=depth_test ? 514u-i*157u : 200u+i*157u;
             OwnedScene::RasterSetup setup{};
             setup[0]=0xaa1au;setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[7]=0x44100;
-            setup[23]=0xffffu;setup[48]=z;
+            setup[23]=0xffffu;setup[32]=z;
             if (depth_test) { setup[0]|=64u;setup[7]=0x44215;setup[8]=64; } // GEQUAL Z and framebuffer-only alpha failure
             OwnedScene::Draw draw{};
             draw.texture=texture;draw.destination=true;draw.run.shapes=1;draw.run.vertices=3;
@@ -3838,15 +4064,15 @@ void opaque_screen_depth() {
 
 void screen_level_zero_pixels() {
     OwnedScene::RasterSetup setup{};
-    setup[0]=2u;setup[41]=4u|32u;
+    setup[0]=2u;setup[25]=4u|32u;
     need(screen_uses_decoded_level_zero(setup.data(),false,false),"point atlas and bounded linear charts retain level zero");
     for (unsigned chart:{4194304u,4096u,8u,16u}) {
-        setup[41]=chart;
+        setup[25]=chart;
         need(!screen_uses_decoded_level_zero(setup.data(),false,false),"attachment and feedback charts retain their own sampler");
     }
-    setup[41]=0;setup[52]=1;
+    setup[25]=0;setup[36]=1;
     need(!screen_uses_decoded_level_zero(setup.data(),false,false),"mip filtering retains all levels");
-    setup[52]=0;
+    setup[36]=0;
     need(!screen_uses_decoded_level_zero(setup.data(),true,false) &&
          !screen_uses_decoded_level_zero(setup.data(),false,true),"replacement and anisotropic sampling retain their full footprints");
     auto planes=make_gen(width,height,width,height);
@@ -3867,13 +4093,13 @@ void screen_level_zero_pixels() {
         if (fixed_uv) setup[0]|=16u;
         if (!depth_write) setup[0]|=32u;
         setup[3]=PSMCT24;setup[6]=PSMZ16;setup[7]=0x44215u;setup[8]=64u;
-        setup[14]=19;setup[15]=0x102;setup[21]=0x805036;setup[23]=0xffffu;setup[48]=245u;
+        setup[14]=19;setup[15]=0x102;setup[21]=0x805036;setup[23]=0xffffu;setup[32]=245u;
         OwnedScene scene;scene.device=g_device;scene.continuity=1;scene.projection=1.f;
         scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;scene.seed=seed;
         OwnedScene::Draw draw{};draw.texture=image;draw.destination=true;
         auto &run=draw.run;run.shapes=1;run.vertices=3;run.scissor[2]=width;run.scissor[3]=height;
         run.look=classify(setup.data(),true);run.look.stock_level_zero=stock;
-        run.look.sloped_depth=linear && depth_write;setup[49]=run.look.sloped_depth;
+        run.look.sloped_depth=linear && depth_write;setup[33]=run.look.sloped_depth;
         if (run.look.two_pass) run.counts={3};
         const auto vertex=[&](float x,float y,float u,float v,float fog) {
             const float q=fixed_uv ? 1.f : 0.75f;
@@ -3934,7 +4160,7 @@ void canvas_damage_pixels(DamageFixture fixture) {
     const auto raster=[&](OwnedScene &scene,std::array<float,4> rect,unsigned rgb,unsigned z,bool blend=false) {
         OwnedScene::RasterSetup setup{};
         setup[0]=blend ? 0xaa29u : 512u|2048u;
-        setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[23]=0xffffu;setup[48]=z;
+        setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[23]=0xffffu;setup[32]=z;
         setup[7]=blend ? 0x44100u : 1u<<8;
         OwnedScene::Draw tile{};
         tile.destination=blend;
@@ -4062,8 +4288,8 @@ void retained_canvas_backdrop_pixels() {
         label_pixels(0x8077a123u);
         need(draw_native_ui(gpu::canvas_target(state.ctx[0]),label),"publish second piece of the same canvas author");
         gpu::wait_idle();
-        need(SC.target().gen->motion && SC.target().gen->motion->native->actions.size()==2,"both label pieces captured independently");
-        if (publish) SC.target().gen->motion->native->publish_events(1);
+        need(SC.target().gen->motion && SC.target().gen->motion->actions.size()==2,"both label pieces captured independently");
+        if (publish) SC.target().gen->motion->publish_events(1);
     };
     const auto physical=[&](bool observe) {
         auto encoder=at1VkBeginEncoding(g_device);
@@ -4328,6 +4554,7 @@ void pixels() {
     point_mask_pixels();
     overlapping_coverage_pixels();
     disjoint_model_coverage_pixels();
+    interlock_map_span_pixels();
     additive_depth_only_rejection();
     atlas_framebuffer_only_coverage();
     textured_alpha_comparisons();
@@ -4474,7 +4701,7 @@ void texture_motion() {
     LOp opening{};opening.picture_layout=0x50434d;opening.motion_clear=std::array<std::uint8_t,4>{
         background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
     motion_begin_native(*staging,opening);
-    auto &frame=*staging->motion->native;frame.picture=1;
+    auto &frame=*staging->motion;frame.picture=1;
     frame.actions={OwnedScene::World{left}};
     auto next=frame;next.picture=2;next.actions={OwnedScene::World{right}};
     const auto output=::at1::vulkan_scene::VisualTarget::retain({0x50434d,width,height},0x50434d,

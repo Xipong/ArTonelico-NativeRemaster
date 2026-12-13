@@ -31,7 +31,7 @@ void cancelled_prepared_image(const std::shared_ptr<const WorldInstance> &hidden
     opening.motion_clear=std::array<std::uint8_t,4>{
         background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
     motion_begin_native(*staging,opening);
-    auto scene=*staging->motion->native;
+    auto scene=*staging->motion;
     scene.actions.emplace_back(OwnedScene::World{visible});
     const auto output=::at1::vulkan_scene::VisualTarget::retain(
         {opening.picture_layout,width,height},staging->id,staging->color,staging->depth,0xffffffu);
@@ -365,7 +365,7 @@ void pixels() {
         opening.motion_clear=std::array<std::uint8_t,4>{
             background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
         motion_begin_native(*staging,opening);
-        auto sampled=*staging->motion->native;
+        auto sampled=*staging->motion;
         auto next=sampled;
         sampled.actions.emplace_back(OwnedScene::World{visible_node});
         next.actions.emplace_back(OwnedScene::World{outside_node});

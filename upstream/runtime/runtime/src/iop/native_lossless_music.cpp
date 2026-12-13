@@ -1,4 +1,5 @@
 #include "native_lossless_music.hpp"
+#include "at1_utf8.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -19,7 +20,6 @@ namespace {
 std::uint32_t le32(const unsigned char* p) { return p[0]|(std::uint32_t(p[1])<<8)|(std::uint32_t(p[2])<<16)|(std::uint32_t(p[3])<<24); }
 std::uint16_t le16(const unsigned char* p) { return p[0]|(std::uint16_t(p[1])<<8); }
 bool tag(const unsigned char* p,const char* s) { return p[0]==s[0]&&p[1]==s[1]&&p[2]==s[2]&&p[3]==s[3]; }
-std::uint64_t key(TrackKey k) { return (std::uint64_t(k.archive)<<32)|k.member; }
 std::int16_t pcm24(const unsigned char* p) {
     const auto aligned = (std::uint32_t(p[0]) << 8) | (std::uint32_t(p[1]) << 16) |
                          (std::uint32_t(p[2]) << 24);
@@ -29,46 +29,52 @@ std::int16_t pcm24(const unsigned char* p) {
 
 }
 struct LosslessMusicCatalog::Impl {
-    std::map<std::uint64_t,Source> sources;
-    std::uint64_t clock{};
-    std::size_t open_count() const {std::size_t n=0;for(const auto &[key,s]:sources){(void)key;n+=s.opened();}return n;}
+    std::map<TrackKey, Source> sources;
+    // Map nodes stay put for the lifetime of this catalog. Keep only the open
+    // readers in recency order so changing tracks never scans the full pack.
+    std::vector<Source*> readers;
+
+    Impl() { readers.reserve(max_open_sources); }
+
+    void close(Source &s) {
+        std::erase(readers, &s);
+        s.close();
+    }
+
     bool activate(Source &s) {
-        if(!s.opened()) {
-            if(open_count()>=LosslessMusicCatalog::max_open_sources){
-                Source *oldest=nullptr;
-                for(auto &[key,item]:sources){(void)key;if(item.opened()&&(!oldest||item.used<oldest->used))oldest=&item;}
-                if(!oldest)return false;
-                oldest->close();
-            }
-            if(!s.reopen())return false;
+        if (!readers.empty() && readers.back() == &s) return true;
+        if (!std::erase(readers, &s)) {
+            if (readers.size() == max_open_sources) close(*readers.front());
+            if (!s.reopen()) return false;
         }
-        if(clock==std::numeric_limits<std::uint64_t>::max()){for(auto &[key,item]:sources){(void)key;item.used=0;}clock=0;}
-        s.used=++clock;return true;
+        readers.push_back(&s);
+        return true;
     }
 };
 LosslessMusicCatalog::LosslessMusicCatalog():impl_(std::make_unique<Impl>()) {}
 LosslessMusicCatalog::~LosslessMusicCatalog()=default;
-std::size_t LosslessMusicCatalog::active_reader_count() const {return impl_->open_count();}
+std::size_t LosslessMusicCatalog::active_reader_count() const {return impl_->readers.size();}
 std::optional<TrackDescription> LosslessMusicCatalog::describe(TrackKey track) const {
-    const auto it=impl_->sources.find(key(track));
+    const auto it=impl_->sources.find(track);
     if(it==impl_->sources.end()) return std::nullopt;
-    // add() admits precisely this PCM format. Return a value so a subsequent
-    // manifest reload cannot invalidate a caller's metadata snapshot.
-    return TrackDescription{48000,2,it->second.playback_frames,it->second.loop,static_cast<std::uint16_t>(it->second.source_bits)};
+    return it->second.description();
 }
 std::vector<TrackEntry> LosslessMusicCatalog::tracks() const {
     std::vector<TrackEntry> result;result.reserve(impl_->sources.size());
-    for(const auto &[identity,s]:impl_->sources)result.push_back({{std::uint32_t(identity>>32),std::uint32_t(identity)},
-        {48000,2,s.playback_frames,s.loop,static_cast<std::uint16_t>(s.source_bits)}});
+    for (const auto &[track, source] : impl_->sources) result.push_back({track, source.description()});
     return result;
 }
 bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,std::optional<FrameLoop> loop,std::optional<SourceWindow> window) {
-    if(impl_->sources.contains(key(track))) return false;
+    if(impl_->sources.contains(track)) return false;
     Source s; s.file.open(path,std::ios::binary|std::ios::ate);
     if(!s.file) return false;
     auto size=s.file.tellg(); if(size<12) return false;
     std::array<unsigned char,40> b{};
     if(!s.read(0,b.data(),12)) return false;
+    const auto publish = [&] {
+        if (!s.remember(path)) return false;
+        return impl_->sources.emplace(track, std::move(s)).second;
+    };
     if(tag(b.data(),"fLaC")) {
         if(!s.open_flac()) return false;
         s.source_bits=s.flac->bitsPerSample;
@@ -79,8 +85,8 @@ bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,
         // never concealed by the decoder's default damaged-frame skipping.
         std::array<drflac_int16,2> first{};
         if(!s.read_flac(0,first.data(),1)||!drflac_seek_to_pcm_frame(s.flac.get(),0))return false;
-        s.is_flac=true;s.loop=loop;if(!s.remember(path))return false;
-        impl_->sources.emplace(key(track),std::move(s));return true;
+        s.is_flac=true;
+        return publish();
     }
     if(!tag(b.data(),"RIFF")||!tag(b.data()+8,"WAVE")) return false;
     const std::uint64_t end=std::uint64_t(le32(b.data()+4))+8;
@@ -114,16 +120,19 @@ bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,
     }
     if(!fmt||!data||data_bytes%s.frame_bytes()) return false;
     s.frames=data_bytes/s.frame_bytes();
-    if(!s.select_window(window,loop))return false;
-    s.loop=loop;if(!s.remember(path))return false;impl_->sources.emplace(key(track),std::move(s));return true;
+    return s.select_window(window,loop) && publish();
 }
 #include "native_lossless_manifest.inc"
 bool LosslessMusicCatalog::verify_pcm(TrackKey track,std::uint64_t *verified) {
     if(verified)*verified=0;
-    auto it=impl_->sources.find(key(track));if(it==impl_->sources.end())return false;
+    auto it=impl_->sources.find(track);if(it==impl_->sources.end())return false;
     auto &s=it->second;
-    s.close(); // recheck file identity/size/time even if previously active
-    struct Close {Source &source;~Close(){source.close();}} close{s};
+    impl_->close(s); // recheck file identity/size/time even if previously active
+    struct Close {
+        Impl &catalog;
+        Source &source;
+        ~Close() { catalog.close(source); }
+    } close{*impl_,s};
     if(!impl_->activate(s))return false;
     std::array<unsigned char,max_block_frames*6> raw;
     std::array<drflac_int16,max_block_frames*2> decoded;
@@ -154,7 +163,7 @@ bool LosslessMusicCatalog::read_interleaved(TrackKey track, std::uint64_t offset
                                             std::span<std::int16_t> samples) const {
     if (samples.empty() || samples.size()%2 || samples.size()>max_block_frames*2) return false;
     const auto frames = samples.size()/2;
-    const auto it = impl_->sources.find(key(track));
+    const auto it = impl_->sources.find(track);
     if (it == impl_->sources.end()) return false;
     auto &s = it->second;
     if (!s.loop && (offset > s.playback_frames || frames > s.playback_frames-offset)) return false;

@@ -1,5 +1,6 @@
 #pragma once
 #include "vulkan_descriptors.hpp"
+#include "at1/vulkan_draw_calls.hpp"
 #include "native_parameter_arena.hpp"
 #include "scene_snapshot_batch.hpp"
 #include <cstdint>
@@ -129,18 +130,15 @@ public:
         desc.renderArea[0]=box.x;desc.renderArea[1]=box.y;desc.renderArea[2]=box.w;desc.renderArea[3]=box.h;
         const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
         if(!pass)throw std::runtime_error("Cannot begin native interlock depth publication");
-        At1VkRenderDrawState state{};
-        state.pipeline=depth_import_pipeline_;state.setPipeline=true;
-        state.setMask=1;state.sets[0].set=cache.group;
-        state.setScissor=true;
+        ::at1::vulkan_draw_calls::Commands commands(pass);
+        commands.pipeline(depth_import_pipeline_);
+        commands.binding(0,cache.group);
         // The attachment scope covers the run, but only admitted write
         // regions fetch R32 and export D32. Gaps retain their original bits.
         for(const auto region:regions) {
             if(!region.area())continue;
-            state.scissor[0]=region.x;state.scissor[1]=region.y;
-            state.scissor[2]=region.w;state.scissor[3]=region.h;
-            at1VkRenderPassDrawWithState(pass,&state,3,1,0,0);
-            state.setPipeline=false;state.setMask=0;
+            commands.scissor(region.x,region.y,region.w,region.h);
+            commands.draw(3,0);
         }
         at1VkRenderPassEnd(pass);
     }

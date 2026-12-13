@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "at1_geometry.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "at1_surface_source.hpp"
 #include "at1_backdrop_source.hpp"
@@ -86,7 +87,7 @@ void select_native_display(const ::at1::display_resources::Turn &turn,unsigned m
 void apply_native_display(const ::at1::display_resources::Turn &turn) {
     select_native_display(turn);
     g_native_display_render=turn;g_native_surface.reset();
-    if(gpu_on())gpu::publish_display(turn);
+    if(!state_only && gpu_on())gpu::publish_display(turn);
 }
 
 bool submit_native_surface(const ::at1::surface_resources::Turn &turn) {
@@ -162,8 +163,7 @@ void bind_field_placement_texture(const scene_source::WorldDraw &instance,bool l
     }
 }
 
-void draw_world(const scene_source::WorldDraw &draw,bool raster,const scene_source::Camera *camera,
-                std::optional<std::uint64_t> frame,std::shared_ptr<const scene_source::VisualWorldState> visual) {
+void bind_world(const scene_source::WorldDraw &draw,bool raster) {
     if (draw.material) apply_world_material(*draw.material);
     if (draw.material_only) return;
     const auto context=(draw.prim>>9)&1u;
@@ -186,17 +186,39 @@ void draw_world(const scene_source::WorldDraw &draw,bool raster,const scene_sour
         else if(std::any_of(mips.begin(),mips.end(),[](const auto &mip){return bool(mip);}))binding.mips=mips;
         if(palette)binding.palette=palette;
     }
-    if (!raster) return;
+}
+
+template<bool Retained>
+static void draw_world_row(scene_source::WorldDraw &&draw,bool raster,const scene_source::Camera *camera,
+                std::optional<std::uint64_t> frame,std::shared_ptr<const scene_source::VisualWorldState> visual) {
+    const auto emit=[&](std::uint64_t texture_surface) {
+        if constexpr(Retained)
+            gpu::draw_retained_world_geometry(g_state,std::move(draw),*camera,*frame,texture_surface);
+        else gpu::draw_world_geometry(g_state,std::move(draw),camera,frame,nullptr,nullptr,texture_surface);
+    };
+    bind_world(draw,raster);
+    if(!raster || draw.material_only)return;
+    const auto &binding=g_world_material_bindings[(draw.prim>>9)&1u];
     if (draw.tex0 && !draw.material && !visual) {
         // A complete authored selection already matches the binding above.
-        gpu::draw_world_geometry(g_state,draw,camera,frame);
+        emit(0);
         return;
     }
-    auto resolved=draw;
-    if(camera)resolved.resolve_joint_model();
-    if(visual)resolved.placement_visual=std::move(visual);
-    resolved.image_source=binding.image;resolved.palette_source=binding.palette;resolved.mip_sources=binding.mips;
-    gpu::draw_world_geometry(g_state,std::move(resolved),camera,frame,nullptr,nullptr,binding.surface);
+    if(camera)draw.resolve_joint_model();
+    if(visual)draw.placement_visual=std::move(visual);
+    draw.image_source=binding.image;draw.palette_source=binding.palette;draw.mip_sources=binding.mips;
+    emit(binding.surface);
+}
+
+void draw_world(scene_source::WorldDraw &&draw,bool raster,const scene_source::Camera *camera,
+                std::optional<std::uint64_t> frame,std::shared_ptr<const scene_source::VisualWorldState> visual) {
+    draw_world_row<false>(std::move(draw),raster,camera,frame,std::move(visual));
+}
+void draw_retained_world(const at1_geometry::WorldBatchLease &batch,std::size_t row,
+                         const scene_source::Camera &camera,std::uint64_t frame,
+                         std::shared_ptr<const scene_source::VisualWorldState> visual) {
+    // Make one private mutable value; the seal owns the validated original.
+    draw_world_row<true>(scene_source::WorldDraw(*batch.draws()[row]),true,&camera,frame,std::move(visual));
 }
 
 // Decoded once from the authored material record, separately from local

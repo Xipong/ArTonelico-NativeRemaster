@@ -117,7 +117,6 @@ private:
         std::uint64_t first;
         std::unique_ptr<T[]> items;
         std::vector<std::unique_ptr<Storage>> operands;
-        std::unique_ptr<Storage> extended_payloads;
         std::atomic<Page *> next{nullptr};
     };
     std::size_t size_{};
@@ -139,8 +138,6 @@ private:
         // Discard pools absent from the last use of this page. A temporary
         // change to the command mix must not pin all historic types.
         std::erase_if(page->operands,[](auto &pool){return !pool->rewind();});
-        if(page->extended_payloads && !page->extended_payloads->rewind())
-            page->extended_payloads.reset();
         return page;
     }
 
@@ -210,7 +207,7 @@ public:
 
     // Preparing across a boundary can fail or precede a refused post; it
     // does not transfer the producer's current page or publish the marker.
-    template<class U,bool ExtendedPayload=false>
+    template<class U>
     Operand append_operand(std::uint64_t sequence) {
         assert(write_ && sequence >= write_->first);
         auto *page = write_;
@@ -219,19 +216,12 @@ public:
             if (!reserved_) reserved_ = acquire_page(sequence);
             page = reserved_.get();
         }
-        if constexpr(ExtendedPayload) {
-            auto &pool=page->extended_payloads;
-            if(!pool)pool=std::make_unique<Operands<U>>(size_);
-            assert(pool->type==&type_key<U>);
-            return Operand(static_cast<Operands<U> *>(pool.get())->append());
-        } else {
-            for(const auto &pool:page->operands)
-                if(pool->type==&type_key<U>)return Operand(static_cast<Operands<U> *>(pool.get())->append());
-            auto pool=std::make_unique<Operands<U>>(size_);
-            auto *typed=pool.get();
-            page->operands.push_back(std::move(pool));
-            return Operand(typed->append());
-        }
+        for(const auto &pool:page->operands)
+            if(pool->type==&type_key<U>)return Operand(static_cast<Operands<U> *>(pool.get())->append());
+        auto pool=std::make_unique<Operands<U>>(size_);
+        auto *typed=pool.get();
+        page->operands.push_back(std::move(pool));
+        return Operand(typed->append());
     }
 };
 

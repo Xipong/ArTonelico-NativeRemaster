@@ -19,7 +19,7 @@
 
 namespace at1::hd { struct Image; }
 namespace ps2::screen_source { struct CaptionPaint; struct EffectGeometry; }
-namespace ps2::at1_tim2_transfer { struct Publications; struct SourceIdentity; struct Upload; }
+namespace ps2::at1_tim2_transfer { struct Publications; struct Upload; }
 namespace at1::surface_resources { struct Turn; }
 namespace at1::display_resources { struct Turn; struct CaptureSpan; }
 namespace ps2::state { class Stream; }
@@ -44,6 +44,7 @@ struct DisplaySource {
     std::uint32_t width{},height{};
     bool movie_observed=false;
     bool projected_scene=false;
+    bool authored_only{};
 };
 
 // Published after all native pipelines and resources are ready.
@@ -59,9 +60,18 @@ void publish_band_image(const ::at1::display_resources::BandImage &);
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &);
 std::optional<scene_source::RoomViewport> room_viewport(const Context &);
 // Direct, ordered source object: transforms/camera never rebuild local vertices.
-void draw_world_geometry(const MaterialState &,scene_source::WorldDraw,const scene_source::Camera *camera=nullptr,
+void draw_world_geometry(const MaterialState &,scene_source::WorldDraw &&,const scene_source::Camera *camera=nullptr,
                          std::optional<std::uint64_t> frame=std::nullopt,const scene_source::WorldActorPose *actor=nullptr,
                          const scene_source::WorldRoomView *room=nullptr,std::uint64_t texture_surface=0);
+inline void draw_world_geometry(const MaterialState &material,const scene_source::WorldDraw &source,
+                         const scene_source::Camera *camera=nullptr,std::optional<std::uint64_t> frame=std::nullopt,
+                         const scene_source::WorldActorPose *actor=nullptr,const scene_source::WorldRoomView *room=nullptr,
+                         std::uint64_t texture_surface=0) {
+    draw_world_geometry(material,scene_source::WorldDraw(source),camera,frame,actor,room,texture_surface);
+}
+// Only call for a sealed WorldBatchLease row and its validated queued camera.
+void draw_retained_world_geometry(const MaterialState &,scene_source::WorldDraw &&,const scene_source::Camera &,
+                                  std::uint64_t frame,std::uint64_t texture_surface);
 void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired={});
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &);
 // Append an already authored group to this native scene position. This
@@ -105,6 +115,9 @@ bool read_surface_color(std::uint64_t color, std::vector<std::uint32_t> &rgba, s
 bool attach_surface(const WindowTarget &target);
 bool has_surface();
 void finish_source_hud(const at1::hud_source::FrameRoster &,bool wide);
+bool advance_unshown_source(scene_source::Frame,::at1::camera::AspectRatio);
+bool scene_requested();
+bool can_defer_writer(scene_source::Frame,::at1::camera::AspectRatio);
 void advance_blank_source(::at1::camera::AspectRatio next_aspect);
 // Resume the ordered source seal. Only a completed seal publishes the immutable picture.
 SourceProgress publish_source_until(const DisplaySource &,scene_source::Frame,int aspect_override,

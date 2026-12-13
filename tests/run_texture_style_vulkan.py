@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import struct
 
-from vulkan_texture_probes import BACKENDS, dispatch, probe_input, words
+from vulkan_texture_probes import BACKENDS, dispatch, probe_input, replacement_setup, words
 
 
 def main():
@@ -50,10 +50,8 @@ def main():
     inputs = []
     for fmt, payload, size_exp, clamp, painted, probes in fixtures:
         size = 1 << size_exp
-        setups = [0] * 60
+        setups = replacement_setup(size, size, fmt | (256 if painted else 0))
         setups[7] = ((1 << 24) | (1 << 26)) if clamp else 0
-        setups[15] = size_exp | (size_exp << 8)
-        setups[52:60] = [0, size, size, 0, 0, size, size, fmt | (256 if painted else 0)]
         probe_args = b''.join(struct.pack('<I2f', bilinear, *uv) for _, uv, bilinear, _ in probes)
         inputs.append(probe_input(words(*setups) + probe_args, words(0), fmt, size, size,
                                   words(*payload), len(probes), len(probes)))
@@ -72,9 +70,8 @@ def main():
     for scale in (2, 3):
         side = 2 * scale
         payload = [quadrants[2 * (y // scale) + x // scale] for y in range(side) for x in range(side)]
-        setups = [0] * 60
-        setups[0], setups[7], setups[15] = 64 | 2 | 8192, 5, 1 | (1 << 8)
-        setups[53:60] = [side, side, 0, 0, 2, 2, 4]
+        setups = replacement_setup(2, 2, 4, scale)
+        setups[0], setups[7] = 64 | 2 | 8192, 5
         probes = b''.join(struct.pack('<I2f', linear, *uv) for _, uv, linear, _ in repeat)
         inputs.append(probe_input(words(*setups) + probes, words(0), 4, side, side,
                                   words(*payload), len(repeat), len(repeat)))
@@ -87,10 +84,9 @@ def main():
     alpha_bits = 128 | (127 << 8) | sum(2 << (16 + 3*i) for i in range(16))
     alpha_edge = words(alpha_bits & 0xffffffff, alpha_bits >> 32, 0x07e0f800, 0)
     for flags, label in ((64, 'alpha_test'), (8 | 1024, 'pabe')):
-        setups = [0] * 60
+        setups = replacement_setup(4, 4, 3)
         setups[0] = flags | 2 | 8192  # TME + TCC consume the texture alpha.
-        setups[7], setups[15] = 5, 2 | (2 << 8)
-        setups[52:60] = [0, 4, 4, 0, 0, 4, 4, 3]
+        setups[7] = 5
         probe_args = struct.pack('<I2f', True, 1.75, 1.75)
         inputs.append(probe_input(words(*setups) + probe_args, words(0), 3, 4, 4, alpha_edge, 1, 1))
         cases.append({'probe': label, 'format': 3, 'painted': False, 'bilinear': True, 'exact': True,

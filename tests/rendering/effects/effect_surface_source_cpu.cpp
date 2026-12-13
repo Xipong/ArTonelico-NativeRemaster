@@ -157,7 +157,7 @@ int main(int argc,char **argv){try {
         unchanged(old,native);check(turns.size()==1 && materials.size()==1,"source clear ordering");
         const auto &turn=turns[0];const auto lease=turn.resources;
         check(turn.context_mask==1 && turn.clear.enabled && !turn.clear.rgba && turn.initializing &&
-            lease->spec.width==shape[0] && lease->spec.height==shape[1] && lease->spec.color==display::ColorFormat::rgba5551 &&
+            lease->spec.width==shape[0] && lease->spec.height==shape[1] && lease->spec.color==display::ColorFormat::rgb8_alpha1 &&
             lease->spec.depth==display::DepthFormat::unsigned32,"source clear resource policy");
         const auto &value=materials[0].values;const auto &context=value.contexts[0];
         check(context.origin_value==policy[2] && context.scissor_value==policy[3] && context.test_value==policy[7],"source clear origin/scissor/test differs");

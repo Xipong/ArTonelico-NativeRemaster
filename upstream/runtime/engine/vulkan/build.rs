@@ -133,6 +133,11 @@ const MATERIAL_COVERAGE_LOCAL: Bindings = &[
     (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"), (1, 0, "INPUT_ATTACHMENT"),
 ];
 const PC_REPEAT: Bindings = &[(0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER")];
+const RASTER_SCREEN_PAIR: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+    (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"),
+    (1, 0, "INPUT_ATTACHMENT"), (1, 1, "INPUT_ATTACHMENT"),
+];
 const RASTER_SCREEN_INPUT: Bindings = &[
     (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
     (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
@@ -142,6 +147,10 @@ const RASTER_FIELD_INPUT: Bindings = &[
     (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
     (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
     (0, 8, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
+];
+const RASTER_MAP_COVERAGE: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+    (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
 ];
 const RASTER_MAP_ORDERED: Bindings = &[
     (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
@@ -267,6 +276,15 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         pc_raster("fs_pc_dual_color_only_stock", "raster_pc_dual_color_stock.frag", &[DUAL, STOCK_LOD]),
         raster("fs_color_band", "raster_color_band.frag", RASTER_MATERIAL, &["AT1_CAPTURED_BAND_ONLY=true"]),
     ]),
+    ("RasterScreenPair", &[
+        shader("fs_screen_pair", "raster_screen_pair.frag", RASTER_SCREEN_PAIR),
+        shader("fs_screen_pair_d32", "raster_screen_pair_d32.frag", RASTER_SCREEN_PAIR)
+            .from_source("raster_screen_pair.frag", &[D32]),
+        shader("fs_screen_pair_stock", "raster_screen_pair_stock.frag", RASTER_SCREEN_PAIR)
+            .from_source("raster_screen_pair.frag", STOCK),
+        shader("fs_screen_pair_d32_stock", "raster_screen_pair_d32_stock.frag", RASTER_SCREEN_PAIR)
+            .from_source("raster_screen_pair.frag", &[D32, STOCK_LOD]),
+    ]),
     ("RasterScreenLocal", &[
         shader("fs_screen_local", "raster_screen_local.frag", RASTER_SCREEN_INPUT),
         shader("fs_screen_local_stock", "raster_screen_local_stock.frag", RASTER_SCREEN_INPUT)
@@ -304,6 +322,9 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (2, 9, "STORAGE_IMAGE"),
             (2, 10, "STORAGE_IMAGE"), (2, 11, "SAMPLED_IMAGE"),
         ]),
+        shader("fs_map_coverage", "raster_map_coverage.frag", RASTER_MAP_COVERAGE),
+        shader("fs_map_coverage_repeat", "raster_map_coverage_repeat.frag", RASTER_MAP_COVERAGE)
+            .from_source("raster_map_coverage.frag", &["AT1_COVERED_REPEAT"]),
         shader("fs_map_ordered", "raster_map_ordered.frag", RASTER_MAP_ORDERED),
         shader("fs_map_ordered_stock", "raster_map_ordered_stock.frag", RASTER_MAP_ORDERED).from_source("raster_map_ordered.frag", STOCK),
         shader("fs_map_ordered_repeat_over", "raster_map_ordered_repeat_over.frag", RASTER_MAP_ORDERED).from_source("raster_map_ordered.frag", &["AT1_MAP_REPEAT_OVER"]),

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../engine/include/at1/effect_modes.hpp"
 #include <cstdint>
 #include <atomic>
 #include <memory>
@@ -47,10 +48,7 @@ struct Submission {
     std::uint64_t frame{};
     std::shared_ptr<const Receipt> receipt{};
 };
-[[nodiscard]] Submission stage_wave(const Cpu &);
-[[nodiscard]] Submission stage_mode5(const Cpu &);
-[[nodiscard]] Submission stage_plain(const Cpu &);
-[[nodiscard]] Submission stage_layered(const Cpu &);
+[[nodiscard]] Submission stage(const Cpu &,::at1::effect_recipe::Author);
 // Value-only lifecycle observations at the bound AOT labels; they never
 // grant cutover or touch the original EE writes.
 enum class HseMotionEvent { commit, effect_reset, owner_retire, pool_reset,

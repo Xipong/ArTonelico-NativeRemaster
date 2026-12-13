@@ -72,7 +72,7 @@ private:
     std::shared_ptr<const WorldModelMeshes> meshes_;
     std::vector<Span> spans_;
     unsigned count_{};
-    bool geometry_{},material_only_{};
+    bool geometry_{},material_only_{},surface_{};
 public:
     WorldModelBatch()=default;
     WorldModelBatch(WorldModelBatch &&) noexcept=default;
@@ -85,6 +85,7 @@ public:
     bool uses(const std::shared_ptr<const WorldModelMeshes> &block) const noexcept {return meshes_==block;}
     unsigned size() const noexcept {return meshes_ ? count_ : 0;}
     bool has_geometry() const noexcept {return geometry_;}
+    bool reads_surface() const noexcept {return surface_;}
     bool has_material_only() const noexcept {return material_only_;}
     const std::vector<Span> &spans() const noexcept {return spans_;}
     unsigned record{},attributes{},joint{};
@@ -93,26 +94,38 @@ public:
     std::shared_ptr<const scene_source::WorldAnimation> animation;
 
     void append(unsigned ordinal,const std::shared_ptr<const scene_source::WorldModelState> &program,
-                const scene_source::WorldMaterialLease &material) {
-        if(!meshes_ || count_==WorldModelMeshes::capacity || ordinal<meshes_->first)
+                const scene_source::WorldMaterialLease &material,unsigned length=1) {
+        if(!meshes_ || !length || length>WorldModelMeshes::capacity-count_ || ordinal<meshes_->first)
             throw std::out_of_range("HiP model batch extent");
         const auto local=ordinal-meshes_->first;
         const auto &mesh=meshes_->rows.at(local);
-        if(!mesh.geometry && !material)throw std::invalid_argument("empty HiP model row");
+        if(length>meshes_->rows.size()-local || (!mesh.geometry && (length!=1 || !material)))
+            throw std::invalid_argument("empty or truncated HiP model run");
         const auto begin=spans_.size()<2 ? 0 : spans_[spans_.size()-2].end;
         if(!spans_.empty() && !material && spans_.back().program==program &&
            spans_.back().first+count_-begin==local) {
-            spans_.back().end=count_+1;
+            spans_.back().end=count_+length;
         } else {
             // Some standard libraries grow a 211-slot vector to 316. Pin the
             // final reservation to the authenticated 256-row block extent.
             if(spans_.size()==spans_.capacity() && spans_.capacity()>WorldModelMeshes::capacity/2)
                 spans_.reserve(WorldModelMeshes::capacity);
-            spans_.push_back({local,count_+1,mesh.geometry ? program : nullptr,material});
+            spans_.push_back({local,count_+length,mesh.geometry ? program : nullptr,material});
         }
-        ++count_;
+        surface_|=material.reads_surface();
+        count_+=length;
         if(mesh.geometry)geometry_=true;
         else material_only_=true;
+    }
+    // Only the first row of a span can change the inherited texture binding.
+    // Its primitive selects the context independently of the material registers.
+    [[nodiscard]] scene_source::WorldDraw binding(const Span &span) const {
+        const auto &mesh=meshes_->rows[span.first];
+        scene_source::WorldDraw draw;
+        draw.material=span.material;
+        draw.material_only=!mesh.geometry;
+        draw.prim=mesh.primitive|attributes;
+        return draw;
     }
     [[nodiscard]] scene_source::WorldDraw operator[](unsigned index) const {
         if(index>=size())throw std::out_of_range("HiP model draw index");
@@ -152,6 +165,12 @@ public:
             previous->mesh_block_.lock()==mesh_block;
         for(std::size_t i=0;i<draws_.size();++i) {
             const auto &draw=draws_[i];
+            if(draw) {
+                surface_|=draw->material.reads_surface();
+                if(draw->material || draw->tex0 || draw->image_source || draw->palette_source ||
+                   std::ranges::any_of(draw->mip_sources,[](auto x){return bool(x);}))
+                    material_rows_.push_back(static_cast<std::uint8_t>(i));
+            }
             if(prior_valid && previous->draws_[i]==draw)continue;
             if(!draw || !scene_source::valid(*draw))throw std::invalid_argument("invalid retained World batch");
             if(mesh_block && draw->geometry) {
@@ -166,9 +185,13 @@ public:
             }
         }
     }
+    bool reads_surface() const noexcept {return surface_;}
+    std::span<const std::uint8_t> material_rows() const noexcept {return material_rows_;}
     const Draws &draws() const noexcept {return draws_;}
 private:
     Draws draws_;
+    std::vector<std::uint8_t> material_rows_;
+    bool surface_{};
     // Validation provenance only. Each row already owns its actual mesh.
     std::weak_ptr<const WorldModelMeshes> mesh_block_;
 };
@@ -195,8 +218,6 @@ using WorldPlacementBatchSubmit=bool (*)(Cpu &,unsigned,
 inline std::atomic<WorldPlacementBatchSubmit> world_placement_batch_submit{};
 // Geometry and source order belong to the room lifetime. Rebinding one
 // texture publishes only its values; queued draws retain their own version.
-using WorldRoomSegments=std::vector<std::shared_ptr<const scene_source::RoomVisibility>>;
-using WorldRoomDirectory=std::vector<std::shared_ptr<const WorldRoomSegments>>;
 struct WorldRoomRoster {
     struct Binding {
         std::uint64_t tex0;
@@ -206,8 +227,6 @@ struct WorldRoomRoster {
     };
     std::shared_ptr<const scene_source::RoomVisibility> room;
     std::vector<std::optional<Binding>> bindings;
-    std::shared_ptr<const WorldRoomSegments> segments;
-    unsigned segment{};
 
     [[nodiscard]] std::size_t size() const noexcept {return room->size();}
     static scene_source::WorldDraw placement(const scene_source::RoomPlacement &p,const Binding &binding) {
@@ -232,7 +251,7 @@ struct WorldRoomRoster {
         return placement(p,bindings[p.binding].value());
     }
 };
-using WorldRoomSubmit=bool (*)(Cpu &,const std::shared_ptr<const WorldRoomDirectory> &,unsigned room,
+using WorldRoomSubmit=bool (*)(Cpu &,
     const std::shared_ptr<const WorldRoomRoster> &,
     const std::shared_ptr<const scene_source::Camera> &,unsigned,unsigned,const scene_source::WorldRoomView &);
 inline std::atomic<WorldRoomSubmit> world_room_submit{};
@@ -257,6 +276,20 @@ public:
     // The writer and all users of the revision belong to the EE owner.
     // Zero invalidates a lease when its allocation or RAM epoch ends.
     struct InputRevision { std::uint64_t value{1}; };
+    // A snapshot is valid only for this allocation and this exact write.
+    // Re-reading a dirty but still live input needs no new range binding.
+    struct InputSnapshot {
+        std::shared_ptr<const InputRevision> revision;
+        std::uint64_t sampled{};
+        InputSnapshot()=default;
+        explicit InputSnapshot(std::shared_ptr<const InputRevision> input):revision(std::move(input)) {
+            if(!revision)throw std::runtime_error("Invalid World source range");
+            sample();
+        }
+        bool bound() const noexcept {return revision && revision->value;}
+        bool changed() const noexcept {return !bound() || sampled!=revision->value;}
+        void sample() noexcept {sampled=revision ? revision->value : 0;}
+    };
     struct InputChange { bool pending{}; };
 private:
     // A source allocation can have distinct decoded types and input contexts.
@@ -281,6 +314,9 @@ private:
         const std::vector<std::uint8_t> bytes;
         const Decode decode;
         scene_source::DeferredResult<scene_source::WorldMaterial> result;
+        // Decoded static records reference image assets. Screen feedback
+        // is supplied separately by the capture author as a concrete lease.
+        bool reads_surface() const noexcept override {return false;}
         MaterialRecord(std::uint64_t revision,std::span<const std::uint8_t> input,Decode decode)
             :revision(revision),bytes(input.begin(),input.end()),decode(std::move(decode)) {}
         const scene_source::WorldMaterial &read() const override {
@@ -296,6 +332,7 @@ private:
         const std::uint64_t revision;
         const scene_source::WorldMaterialLease parent,child;
         scene_source::DeferredResult<scene_source::WorldMaterial> result;
+        bool reads_surface() const noexcept override {return parent.reads_surface() || child.reads_surface();}
         MaterialOverlay(std::uint64_t revision,scene_source::WorldMaterialLease parent,
                         scene_source::WorldMaterialLease child)
             :revision(revision),parent(std::move(parent)),child(std::move(child)) {}

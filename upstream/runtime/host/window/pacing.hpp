@@ -12,5 +12,4 @@ struct TimedSourcePost {
     void post(std::uint64_t target=0, std::uint64_t frequency=0) const;
 };
 void pace(const TimedSourcePost &source);
-void hold_for_menu();
 }

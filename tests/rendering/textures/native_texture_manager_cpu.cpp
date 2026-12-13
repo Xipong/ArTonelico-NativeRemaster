@@ -26,7 +26,7 @@ unsigned texture=7,allocated_block=0x2000,palette_block=0x2807;
 bool yielding{},native_execution{};
 unsigned graphics_calls{},source_pending{},source_cursor{};
 struct Image {
-    at1_tim2_transfer::SourceIdentity source;
+    scene_source::ImageSource source;
     unsigned width,height,format;
     std::vector<std::uint8_t> pixels;
     bool operator==(const Image &) const = default;

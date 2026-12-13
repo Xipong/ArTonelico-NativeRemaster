@@ -19,48 +19,65 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         world_pass.begin_object();
     }
     std::optional<WorldDrawParameters> evaluated;
-    const auto &state=sampled_world_uniform(evaluated,node,sample,target,physical);
-    const bool held=&state==&preparation.state;
     auto &depth=*target.depth_owner;
     const auto id=sampled_program.info[0];
     const bool rigid_unlit=sampled_program.info[1] && (id==6 || id==7 || id==9 || id==10);
-    const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
+    const auto &source=node.source.object;
+    const bool particle=source.space==scene_source::WorldSpace::particle;
+    const WorldDrawParameters *resolved=nullptr;
+    const auto parameters=[&]() -> const WorldDrawParameters & {
+        if(!resolved)resolved=&sampled_world_uniform(evaluated,node,sample,target,physical);
+        return *resolved;
+    };
     using Box=scene_snapshot_batch::Rect;
     const auto &clip=node.scissor;
     const Box full{clip[0],clip[1],clip[2],clip[3]};
     std::optional<Box> rigid_footprint;
     const scene_source::Matrix *triangle_chart=nullptr;
-    if (rigid_unlit && !particle && !state.parameters[2] && !state.floor_info[0] &&
-        (state.xy_kind[3]==0.f || state.xy_kind[3]==2.f)) {
-        // Both raster routes apply HiP clipping before material or sampled
-        // UV evaluation. Keep draw diagnostics available for rejected owners.
-        const char *reason=nullptr;
-        // A GPU may flush subnormal positions to zero. With an unbounded
-        // matrix that can move a corner across the scissor, even when an
-        // identity local pose permits the same chart on the vertex shader.
-        const bool bounded_model=WorldSnapshotProjection::supports(state,sampled_program);
-        if (node.mesh->arity==3 && !node.mesh->rigid_triangles && state.xy_kind[3]==0.f) {
-            reason="degenerate_rigid_mesh";
-        } else if (bounded_model && WorldSnapshotProjection::outside_bounded_model_clip(*node.mesh,state,sampled_program,clip)) {
-            reason="outside_model_clip";
-        } else if (node.mesh->arity==3 && state.xy_kind[3]==0.f) {
-            triangle_chart=uploads.triangle_chart.sample(sampled_program.camera,state.model);
-            if (bounded_model && triangle_chart && WorldSnapshotProjection::supports(state)) {
-                rigid_footprint=WorldSnapshotProjection(*triangle_chart).rigid_bounds(full,state,*node.mesh);
-                const auto &bounds=*rigid_footprint;
-                if (!bounds.area() || WorldSnapshotProjection::outside_clipped_scissor(
-                        *triangle_chart,sampled_program.clip,full,state,*node.mesh)) reason="outside_triangle_scissor";
+    if (rigid_unlit && !particle) {
+        // Test the current sample, never the previously uploaded pose. A
+        // rejected mesh leaves the source dirty until a real reader arrives.
+        // Floors and panoramas need the full parameter evaluation to know
+        // whether they deform the mesh. Keep already-held poses by reference.
+        const bool position_only=node.mesh->arity==3 && !node.skin_prefix &&
+            !sample.pose.floor_plane_count && sample.author.panorama_edge==scene_source::PanoramaEdge::none &&
+            (preparation.pending_source_pose || &sample.pose!=&source || &sample.author!=&source);
+        WorldUniform position;
+        if(position_only)internal::world_position_uniform(position,node.source,sample.pose,target);
+        const WorldUniform &state=position_only ? position : static_cast<const WorldUniform &>(parameters());
+        if (!state.parameters[2] && !state.floor_info[0] && (state.xy_kind[3]==0.f || state.xy_kind[3]==2.f)) {
+            // Both raster routes apply HiP clipping before material or sampled
+            // UV evaluation. Keep draw diagnostics available for rejected owners.
+            const char *reason=nullptr;
+            // A GPU may flush subnormal positions to zero. With an unbounded
+            // matrix that can move a corner across the scissor, even when an
+            // identity local pose permits the same chart on the vertex shader.
+            const bool bounded_model=WorldSnapshotProjection::supports(state,sampled_program);
+            if (node.mesh->arity==3 && !node.mesh->rigid_triangles && state.xy_kind[3]==0.f) {
+                reason="degenerate_rigid_mesh";
+            } else if (bounded_model && WorldSnapshotProjection::outside_bounded_model_clip(*node.mesh,state,sampled_program,clip)) {
+                reason="outside_model_clip";
+            } else if (node.mesh->arity==3 && state.xy_kind[3]==0.f) {
+                triangle_chart=uploads.triangle_chart.sample(sampled_program.camera,state.model);
+                if (bounded_model && triangle_chart && WorldSnapshotProjection::supports(state)) {
+                    rigid_footprint=WorldSnapshotProjection(*triangle_chart).rigid_bounds(full,state,*node.mesh);
+                    const auto &bounds=*rigid_footprint;
+                    if (!bounds.area() || WorldSnapshotProjection::outside_clipped_scissor(
+                            *triangle_chart,sampled_program.clip,full,state,*node.mesh)) reason="outside_triangle_scissor";
+                }
             }
-        }
-        if (reason) {
-            if (world_pass.audits_draws()) {
-                resolve_world_texture(node);
-                const auto &plan=world_pc_material(node,sample,state,sampled_program,physical);
-                world_pass.audit_object(node,depth,plan.material,nullptr,0,0,reason);
+            if (reason) {
+                if (world_pass.audits_draws()) {
+                    resolve_world_texture(node);
+                    const auto &plan=world_pc_material(node,sample,parameters(),sampled_program,physical);
+                    world_pass.audit_object(node,depth,plan.material,nullptr,0,0,reason);
+                }
+                return true;
             }
-            return true;
         }
     }
+    const auto &state=parameters();
+    const bool held=&state==&preparation.state;
     const bool unlit_model=triangle_chart!=nullptr;
     resolve_world_texture(node);
     const auto depth_mask=node.material->setup[23];
@@ -86,7 +103,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if (!packed_particle) packed_particle=pack_world_particle_parameters(state);
         return *packed_particle;
     };
-    std::optional<Box> write_footprint;
+    // The rigid vertex path consumes this exact precomposed chart. Its
+    // conservative box already covers depth export, suffix and color damage.
+    // Avoid projecting the same mesh again for each of those consumers.
+    std::optional<Box> write_footprint=native ? rigid_footprint : std::nullopt;
     const auto write_bounds=[&] {
         if (!write_footprint) {
             if (sampled_program.info[1]) {
@@ -105,7 +125,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         const Box scissor{s[0],s[1],s[2],s[3]};
         const bool content=content_bounds && *content_bounds;
         if(content && (paint.writes&scene_snapshot_batch::color)) {
-            const auto footprint=particle ? std::optional{write_bounds()} :
+            const auto footprint=particle || (native && rigid_footprint) ? std::optional{write_bounds()} :
                 projected_triangle_writes(node,sample_camera,state,sampled_program);
             if(footprint)write_footprint=*footprint;
             if (!footprint)content_bounds->reset();
@@ -160,13 +180,18 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         !particle && !state.parameters[2] && !state.floor_info[0] && !state.floor_info[1] &&
         state.xy_kind[3]<2.f && (node.mesh->count>=12 || (!held && node.mesh->count>=6)) ?
         uploads.field_chart.sample(state,sample_camera) : nullptr;
-    const auto *packed_chart=triangle_chart ? triangle_chart : field_chart;
+    // The model block already carries the camera. When the shader's full
+    // camera × local product is bit-identical (including signed zero), keep
+    // the local pose resident across camera changes. Visibility and prepared
+    // rows still consume the sampled product, not the held pose.
+    const auto *packed_chart=triangle_chart &&
+        std::memcmp(triangle_chart,&sampled_program.camera,sizeof(*triangle_chart)) ? triangle_chart : field_chart;
     const auto instances=1u+unsigned(state.parameters[2]!=0.f && (!panel || panel->parameters[2]!=-3.f));
     if(prepared) {
         ++uploads.prepared_worlds;
         const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,preparation,*preparation.prepared_native,target,
             color,depth_view,sample_camera,instances,uploads.precompose_camera,room_visible,physical,
-            packed_chart,panel,field_chart!=nullptr,write_bounds,own_raster,initialize);
+            packed_chart,panel,write_bounds,own_raster,initialize);
 #ifdef _WIN32
         if(recorded)observe_player(preparation.prepared_native->paint.writes&scene_snapshot_batch::color);
 #endif
@@ -193,22 +218,20 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // integer Z. Source and sampled frames use that same material contract.
     if (!native && look.native_compose && look.ztest && exact_attachment_compare)
         look.hardware_z=true;
-    const bool destination=!native && look.native_compose && !node.material->setup[51];
+    const bool destination=!native && look.native_compose && !node.material->setup[raster_word::attachment];
     const bool exact=!native && scene_copy_exact_depth(look) && !look.hardware_z;
     look.live_exact_depth=exact && !look.zwrite && !look.two_pass;
     const auto *setup=node.material->setup.data();
     const auto &raster=node.material->authored;
-    const bool feedback_material=
-        !state.parameters[2] && !state.floor_info[0] &&
+    const bool feedback_triangle=destination && !state.parameters[2] && !state.floor_info[0] &&
         node.mesh->arity==3 && pc.effect==pc_material::Effect::extrapolated_blend &&
-        destination && look.native_compose && look.sloped_depth &&
-        look.two_pass && !look.scene_rgba8 &&
+        !look.scene_rgba8 && raster.depth_test==2 && depth_mask==0xffffu &&
+        (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) &&
+        (setup[raster_word::source_flags]&~1048576u)==0 && color && depth_view;
+    const bool feedback_material=feedback_triangle && look.sloped_depth && look.two_pass &&
         (raster.color_format==0 ? look.mask==15 : raster.color_format==1 && look.mask==7) &&
-        raster.depth_test==2 && (raster.flags&512u) && !(raster.flags&(32u|128u)) && !raster.scanline_mask &&
-        raster.alpha==pc_material::AlphaCompare::greater_equal && raster.alpha_fail==1 &&
-        depth_mask==0xffffu && (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) &&
-        (setup[41]&~1048576u)==0 && !setup[51] &&
-        color && depth_view;
+        (raster.flags&512u) && !(raster.flags&(32u|128u)) && !raster.scanline_mask &&
+        raster.alpha==pc_material::AlphaCompare::greater_equal && raster.alpha_fail==1;
     // The gather vertex is specialized for HiP. Direct ordered composition
     // also accepts Field triangles through their own projection program.
     const bool map_feedback_material=feedback_material && path==WorldPath::model;
@@ -218,16 +241,12 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // while Interlock publishes it to D32 only at the end of the combined run.
     // An independent fractional D32 import keeps its ordinary snapshot route.
     const bool ordered_depth=depth.exact_float_view && depth.z16_range;
-    const bool field_color_feedback=(g_gpu.field_ordered_read_only || (g_gpu.field_color_interlock && ordered_depth)) &&
-        path==WorldPath::field &&
-        pc.effect==pc_material::Effect::extrapolated_blend && destination && look.native_compose &&
-        !state.parameters[2] && !state.floor_info[0] && node.mesh->arity==3 && !look.two_pass &&
-        !look.zwrite && !look.scene_rgba8 && look.mask==7 &&
-        raster.color_format==1 && !raster.partial_mask && !raster.scanline_mask && raster.depth_test==2 &&
+    const bool field_color_feedback=feedback_triangle && path==WorldPath::field &&
+        (g_gpu.field_ordered_read_only || (g_gpu.field_color_interlock && ordered_depth)) &&
+        !look.two_pass && !look.zwrite && look.mask==7 &&
+        raster.color_format==1 && !raster.partial_mask && !raster.scanline_mask &&
         (raster.flags&(512u|32u|128u))==(512u|32u) && raster.alpha==pc_material::AlphaCompare::always &&
-        (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) && depth_mask==0xffffu &&
-        (setup[41]&~1048576u)==0 && !setup[51] && look.hardware_z &&
-        color && depth_view && node.material->routes.stock_level_zero;
+        look.hardware_z && node.material->routes.stock_level_zero;
     const auto feedback_pipeline=field_feedback_material ? g_gpu.field_feedback_ordered :
         !map_feedback_material ? nullptr : unlit_model ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
     const bool interlock_color_only=field_color_feedback && !g_gpu.field_ordered_read_only;
@@ -274,13 +293,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     }
     // Exact coverage is a CPU observation of the selected material and pose.
     // An empty support never admits images, uniforms, bindings or pipelines.
-    std::optional<WorldCoverage> coverage;
-    if(native) {
-        coverage=world_coverage(node,pc,sample,state,sample_camera,draw_count);
-        if(!coverage) {
-            world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_bounds");
-            return true;
-        }
+    WorldPaint paint;
+    qmap_alpha_support::RasterCoverage regions;
+    if(native && !world_coverage(paint,regions,node,pc,sample,state,draw_count)) {
+        world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_bounds");
+        return true;
     }
     admit_world_geometry(node,encoder);
     if(floor) {
@@ -300,11 +317,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         // A moving HiP camera changes the packed chart of every rigid part.
         // Stream those slices in the encoder's shared page until a chart
         // repeats. A later draw may retain only its own immutable allocation.
-        if(triangle_chart && preparation.uploaded_chart &&
+        if(triangle_chart && packed_chart && preparation.uploaded_chart &&
            std::memcmp(&*preparation.uploaded_chart,triangle_chart,sizeof(*triangle_chart))) {
             preparation.uniform={};
             preparation.uploaded_chart=*triangle_chart;
-        } else uniform=world_source_parameters(node,preparation,packed_chart,panel,field_chart!=nullptr).slice;
+        } else uniform=world_source_parameters(node,preparation,packed_chart,panel).slice;
     }
     auto program_uniform=world_source_program(node,program);
     const bool dirty_state=!uniform.buffer;
@@ -314,7 +331,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if(dirty_state && packed_chart) {
             WorldUniform packed=bind_world_geometry(state,node);
             packed.billboard=*packed_chart;
-            if(field_chart)packed.xy_kind[2]+=float(world_field_chart_bit);
+            packed.xy_kind[2]+=float(world_packed_chart_bit);
             uniform=uploads.poses.append(packed);
         } else if(dirty_state)uniform=uploads.poses.append(bind_world_geometry(panel ? *panel : pose(),node));
         if(dirty_program)program_uniform=uploads.sampled_program(program);
@@ -330,8 +347,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     if (uniform_texel && !material.uniform_texel_buffer) {
         auto words=material.setup;
         const auto alpha=material.texture->alpha;
-        words[53]=alpha.known && alpha.minimum==alpha.maximum ? 3u : 1u;
-        words[54]=*material.texture->uniform_rgb_texel;
+        words[raster_word::uniform_mode]=alpha.known && alpha.minimum==alpha.maximum ? 3u : 1u;
+        words[raster_word::uniform_texel]=*material.texture->uniform_rgb_texel;
         std::tie(material.uniform_texel_buffer,material.uniform_texel_words)=resident_world_material(words);
     } else if (!uniform_texel && !material.buffer)
         std::tie(material.buffer,material.setup_words)=resident_world_material(material.setup);
@@ -372,12 +389,12 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     }
     const auto &z=depth;
     WorldAttachments attachments{color,native || look.live_exact_depth ? nullptr : z.integer,depth_view};
-    WorldPaint paint;
     paint.vertices=clipped ? world_floor_indices.get() : node.mesh->indices.get();
     paint.material_offsets={static_cast<std::uint32_t>(uniform.offset),static_cast<std::uint32_t>(program_uniform.offset)};
     paint.camera=camera->group.get();
     paint.camera_offset=camera_offset;
-    paint.scissor=sc; paint.bounds=bounds;paint.native=native;
+    if(!native)paint.scissor=sc;
+    paint.bounds=bounds;paint.native=native;
     paint.copy_color=snapshot_color; paint.copy_depth=snapshot_depth;
     if (world_pass.audits_draws()) paint.indirect_key=key;
     if (unlit_model && g_gpu.map_ordered_local && g_gpu.paired_roster_layout && !indirect) {
@@ -410,14 +427,26 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     bool observe_rgb=false;
 #endif
     if(native) {
-        coverage->apply(paint);
-        const bool paired_depth=indirect && unlit_model && can_share_paired_roster(z) && depth_mask==0xffffu && !pc.passes[0].dual_source &&
+        // Interlock adapters lack input attachments, but a normal Z16
+        // draw can still write identical R32 and D32 in a single pass.
+        // Never allocate or reconcile raw depth merely to enable this.
+        const bool keep_pair=indirect && unlit_model && g_gpu.map_interlock_mrt && g_gpu.pc_dual_source &&
+            z.exact_float_view && z.z16_range && !z.integer_pending() && !z.deferred_integer_clear &&
+            world_pass.continues_map_depth(encoder,color,z.integer,depth_view);
+        const bool paired_depth=indirect && unlit_model && (keep_pair || can_share_paired_roster(z)) &&
+            depth_mask==0xffffu && !pc.passes[0].dual_source &&
             !pc.passes[0].alpha_only && pc.passes[0].color_mask==7u && pc.depth==pc_material::DepthCompare::greater_equal &&
             (pc.blended() ? pc.source==pc_material::Factor::one && pc.destination==pc_material::Factor::inverse_source_alpha &&
                 pc.premultiply==pc_material::Premultiply::weight && pc.operation==pc_material::Operation::add
                 : pc.premultiply==pc_material::Premultiply::none) &&
             repeat_modulate_material(*node.material,pc) && target.supports_ordered_feedback(color,depth_view);
-        if(!world_pc_pipelines(node,pc_plan,unlit_model ? WorldPath::unlit_model : path,paint.pipelines,paired_depth)) throw std::runtime_error("Cannot prepare World material pipelines");
+        // The ordered model route consumes neither standalone gate pipeline.
+        const bool defer_gates=unlit_model && paint.paired_coverage;
+        const auto prepare_pipelines=[&] {
+            if(!world_pc_pipelines(node,pc_plan,unlit_model ? WorldPath::unlit_model : path,paint.pipelines,paired_depth))
+                throw std::runtime_error("Cannot prepare World material pipelines");
+        };
+        if(!defer_gates)prepare_pipelines();
         using Factor=pc_material::Factor;
         paint.blend=pc.source==Factor::constant || pc.source==Factor::inverse_constant ||
             pc.destination==Factor::constant || pc.destination==Factor::inverse_constant;
@@ -434,11 +463,15 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             paint.setup_words=setup_words;
             paint.pose_page=uniform.buffer;paint.camera_page=camera->slice.buffer;
             paint.indirect_key=key;paint.mesh_bounds=node.mesh->bounds;
-            // Standalone Qmap quads supply two triangles and a scissor.
-            // Keep their fixed instance ranges and let the rasterizer clip
-            // them. Registered room quads keep the hierarchy's GPU fallback.
+            // Standalone billboards and four-corner Field fans already have
+            // two triangles and a scissor. Keep their fixed instance ranges;
+            // registered room members still use the hierarchy's GPU fallback.
             const auto &object=node.source.object;
-            const bool raster_clips_quad=!node.source.room_visibility && object.space==scene_source::WorldSpace::billboard &&
+            const auto &mesh=*node.mesh->source;
+            const bool field_fan=object.space==scene_source::WorldSpace::world &&
+                mesh.topology==scene_source::WorldTopology::fan && mesh.count==4 && !object.floor_plane_count;
+            const bool raster_clips_quad=!node.source.room_visibility &&
+                (object.space==scene_source::WorldSpace::billboard || field_fan) &&
                 sample.author.source.version==scene_source::qmap_version && sample.author.source.kind==scene_source::qmap_quad &&
                 node.mesh->arity==3 && draw_count==6;
             // Rejecting a whole projected AABB is proven only for the
@@ -470,10 +503,12 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                 if(!world_pass.close(world_split_depth))throw std::runtime_error("Cannot close World pass before paired depth");
                 depth.ensure_integer(encoder,target.w,target.h,depth_view);
             }
-            attachments.local_inputs=target.bind_ordered_feedback(color,depth_view);
-            if(!attachments.local_inputs)throw std::runtime_error("Cannot bind paired depth");
             attachments.exact=z.integer;
-            prepare_vertices();
+            if (!keep_pair) {
+                attachments.local_inputs=target.bind_ordered_feedback(color,depth_view);
+                if(!attachments.local_inputs)throw std::runtime_error("Cannot bind paired depth");
+                prepare_vertices();
+            }
         }
         if (paired_depth && paint.literal) {
             auto &literal=pc_plan.paired_literal;
@@ -490,9 +525,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             return true;
         }
         if ((path==WorldPath::field || path==WorldPath::model) && !clipped) {
+            // Interlock publishes only the region reached by this mesh.
+            if (paint.paired_coverage && rigid_footprint)paint.bounds=*rigid_footprint;
             const auto coverage_path=unlit_model ? WorldPath::unlit_model : path;
             if (const auto folded=record_ordered_coverage(coverage_path,encoder,world_pass,target,node,state,pc,paint,
-                    color,depth_view,draw_count,instances,physical,write_bounds,bind_direct,uploads.materials,coverage->regions,prepare_vertices,
+                    color,depth_view,draw_count,instances,physical,write_bounds,bind_direct,uploads.materials,regions,prepare_vertices,
                     [&]() -> const WorldMaterialPlan & {return pc_plan;},initialize)) {
                 if(*folded)own_raster(paint);
 #ifdef _WIN32
@@ -501,6 +538,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                 return *folded;
             }
         }
+        if(defer_gates)prepare_pipelines();
         bind_direct();
         world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,
             indirect ? "indirect" : "native_direct");
@@ -585,9 +623,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                 throw std::runtime_error("Cannot bind paired World composition");
         } else {
             bind_ordered();
-            paint.pipelines[0]=repeat_over ? g_gpu.unlit_ordered_repeat_over : stock ? stock_pipeline :
-                field_feedback_material ? g_gpu.field_feedback_ordered :
-                unlit_model ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
+            paint.pipelines[0]=repeat_over ? g_gpu.unlit_ordered_repeat_over : stock ? stock_pipeline : feedback_pipeline;
         }
         paint.writes=scene_snapshot_batch::color | scene_snapshot_batch::depth;
         world_pass.audit_object(node,depth,pc,&paint,paint.count,1,
@@ -614,6 +650,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         mode.fused_afail=true;
         mode.two_pass=false;
     }
+    // The ordered and PC routes already use this sampler proof. Carry it
+    // through composition only while the material still owns the sampled image.
+    mode.stock_level_zero=node.material->routes.stock_level_zero && !node.sampled_surface &&
+        node.sampled_texture()==node.material->texture;
     const auto [color_pass,depth_pass]=prepare_raster_pipelines(mode,path);
     if (!color_pass || (mode.two_pass && !depth_pass))
         throw std::runtime_error("Cannot resolve World raster pipeline");
@@ -693,13 +733,13 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         // outcomes as the interlock path. The model's byte color and fog
         // inputs must remain in range through the extra source modulation.
         const bool foldable=g_gpu.world_feedback_gather && map_feedback_material && !node.sampled_surface &&
-            (setup[7]&0xf00fffffu)==0x00044215u && !setup[4] && !setup[40] && (setup[0]&2048u) && !(setup[0]&4096u) &&
+            (setup[7]&0xf00fffffu)==0x00044215u && !setup[4] && (setup[0]&2048u) && !(setup[0]&4096u) &&
             (at1VkTextureGetUsage(color)&At1VkTextureUsage_StorageBinding) &&
             state.parameters[0]>=0.f && state.parameters[0]<=1.f &&
             std::ranges::all_of(state.tint,[](float tint){return tint>=0.f && tint<=1.f;});
         paint.instance=0;
         if (foldable) {
-            FieldBatch fold;
+            MaterialLease fold_inputs(nullptr,at1VkDescriptorSetRelease);
             // An interleaved Screen wave can still have readers for the
             // beginning of the shared scratch allocation.
             const auto available=field_sample_bytes/8-field_samples_in_use;
@@ -777,22 +817,22 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                         }
                         metadata[4]=tile.x;metadata[5]=tile.y;metadata[6]=tile.w;metadata[7]=tile.h;
                         metadata[3]=world_pass.prepare_world_field_samples(encoder,field_samples_in_use,samples);
-                        fold.metadata=source_field_metadata_groups().bind(metadata);
-                        if (!fold.metadata || !fold.bind_live(color,depth.integer,LV.dummy_tex))
-                            throw std::runtime_error("Cannot bind World feedback fold");
+                        const auto binding=source_field_metadata_groups().bind(metadata);
+                        MaterialLease metadata_lease(binding.group,at1VkDescriptorSetRelease);
+                        if(!fold_inputs)fold_inputs.reset(create_field_inputs(color,depth.integer,LV.dummy_tex));
+                        if(!binding || !fold_inputs)throw std::runtime_error("Cannot bind World feedback fold");
                         auto gather=paint;gather.material=gather_material.get();
                         gather.scissor={tile.x,tile.y,tile.w,tile.h};
-                        record_world_feedback_gather(encoder,target.w,target.h,fold.metadata,gather,first*3,size*3,
+                        record_world_feedback_gather(encoder,target.w,target.h,binding,gather,first*3,size*3,
                             node.material->routes.stock_level_zero);
                         std::array<At1VkRenderPassColorAttachment,2> colors{
                             AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
                         auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
                         auto desc=attachments.pass(colors,z);
                         desc.renderArea[0]=tile.x;desc.renderArea[1]=tile.y;desc.renderArea[2]=tile.w;desc.renderArea[3]=tile.h;
-                        record_field_resolve(encoder,desc,fold.metadata.group,fold.metadata.offset,fold.live_inputs,false,
+                        record_field_resolve(encoder,desc,binding.group,binding.offset,fold_inputs.get(),false,
                             color,depth.integer,tile);
                         world_pass.pass_count+=2;world_pass.effect_draws+=2;++world_pass.draw_count;
-                        fold.reset();
                     };
                     if (total<=available) record_tile(plan_tile(area));
                     else {

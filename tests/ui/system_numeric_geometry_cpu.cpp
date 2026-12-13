@@ -162,7 +162,8 @@ void exercise(unsigned index,int value,float sx,float sy,int residue,unsigned ti
     prepared.root_skin=b.root_skin;prepared.root_skin.elements={&element,1};
     prepared.settings[unsigned(element.value_setting)]=std::int8_t(value);
     page::PointerSnapshot pointer;page::PageScene scene;Cpu native{};
-    page::prepare_root_scene(native,b,prepared,pointer,x,y,scene);
+    page::SceneScale scale{native.fcr31};
+    page::prepare_root_scene(scale,b,prepared,&pointer,x,y,scene);
     check(state()==before);
     check(scene.events.size()==1 && scene.events[0].before==0 && scene.events[0].number==&element);
     page::prepare_root_number(prepared.root_skin,*scene.events[0].number);

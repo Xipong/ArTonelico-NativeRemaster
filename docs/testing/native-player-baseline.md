@@ -90,7 +90,7 @@ python tools/compare_frame_timing.py --before BASE.txt --after CANDIDATE.txt \
 
 Set AT1_RENDER_TAIL_TRACE=FIRST:LAST for a window of up to 256 source frames. Follow ee-present-enqueue, render-message, producer-backpressure, worker drain, fence, encode, acquire and Present on one monotonic clock. For memory use a separate PS2_GPU_MEMLOG interval in source frames.
 
-For long runs use AT1_HITCH_HISTORY_MS=40 (20–5000 ms) with [opening input](../../tests/fixtures/opening-wave-inputs.txt) or the real route. The journal keeps up to 16 EE/source ACK gaps with 125 ms context on either side. Match end=0 to completion by span ID. history_wrapped, omitted, windows_omitted and active_omitted mark incomplete evidence. menu-hold marks pause. Use ETW/WPR stacks for driver/application attribution. Measure audio PCM/cue, pause, stop and reload separately.
+For long runs use AT1_HITCH_HISTORY_MS=40 (20–5000 ms) with [opening input](../../tests/fixtures/opening-wave-inputs.txt) or the real route. The journal keeps up to 16 EE/source ACK gaps with 125 ms context on either side. Match end=0 to completion by span ID. history_wrapped, omitted, windows_omitted and active_omitted mark incomplete evidence. Use ETW/WPR stacks for driver/application attribution. Measure audio PCM/cue, pause, stop and reload separately.
 
 ### Radeon GPU Profiler
 

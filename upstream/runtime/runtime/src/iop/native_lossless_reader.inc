@@ -15,7 +15,6 @@ struct Source {
     std::filesystem::path path;
     std::filesystem::file_time_type modified{};
     std::uintmax_t physical_bytes{};
-    std::uint64_t used{};
     bool is_flac{};
     unsigned source_bits=16;
     unsigned frame_bytes() const {return source_bits==24?6:4;}
@@ -25,7 +24,9 @@ struct Source {
     struct PcmPage {std::uint64_t first{};std::size_t count{};std::array<drflac_int16,cache_frames*2> pcm;};
     std::unique_ptr<std::array<PcmPage,2>> pcm_cache;
     unsigned cache_next{};
-    bool opened() const {return bool(flac)||file.is_open();}
+    TrackDescription description() const {
+        return {48000, 2, playback_frames, loop, static_cast<std::uint16_t>(source_bits)};
+    }
     void close() {pcm_cache.reset();cache_next=0;next_read_offset.reset();flac.reset();if(file.is_open())file.close();file.clear();}
     bool remember(const std::filesystem::path &input) {
         std::error_code ec;path=std::filesystem::canonical(input,ec);if(ec)return false;

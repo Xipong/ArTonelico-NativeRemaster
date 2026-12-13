@@ -17,32 +17,60 @@ struct Hash {
 inline constexpr Hash hashes[]{
 #define AT1_SOURCE_WATCH(kind, proof, address, bytes)
 #define AT1_SOURCE_HASH(kind, proof, address, bytes, expected) {Proof::proof, address, bytes, expected},
+#define AT1_SOURCE_LITERAL(proof, address, bytes, ...)
 #include "source_witnesses.inc"
+#undef AT1_SOURCE_LITERAL
 #undef AT1_SOURCE_HASH
 #undef AT1_SOURCE_WATCH
 };
 
-template<Proof proof>
-inline constexpr auto witnesses = [] {
-    constexpr auto count=[] {
-        unsigned result=0;
-        for(const auto &w:hashes)result+=w.proof==proof;
-        return result;
-    }();
-    std::array<Hash,count> result{};
-    unsigned index=0;
-    for(const auto &w:hashes)if(w.proof==proof)result[index++]=w;
+// Group the existing catalogue once. Code and its literal material words
+// share one cache entry, invalidated by the same RAM write subscriptions.
+inline constexpr auto catalogue=[] {
+    std::array<std::span<const Hash>,unsigned(Proof::count)> result{};
+    for (const auto &row:hashes) {
+        auto &span=result[unsigned(row.proof)];
+        if (span.empty()) span={&row,1};
+        else {
+            if (span.data()+span.size()!=&row) throw "non-contiguous source proof";
+            span={span.data(),span.size()+1};
+        }
+    }
     return result;
 }();
 
-template<Proof proof>
-bool matches() {
-    static_assert(!witnesses<proof>.empty(), "source proof has no observations");
-    static source_memory_revision::CachedCheck check;
-    return check.matches(source_memory_revision::revision(ram_identity(), proof), [] {
-        for (const auto &w : witnesses<proof>)
-            if (ram_source_hash(w.address, w.bytes) != w.expected) return false;
-        return true;
+struct Literal {
+    Proof proof;
+    unsigned address,bytes;
+    std::array<std::uint64_t,4> words;
+};
+inline constexpr Literal literals[]{
+#define AT1_SOURCE_WATCH(kind, proof, address, bytes)
+#define AT1_SOURCE_HASH(kind, proof, address, bytes, expected)
+#define AT1_SOURCE_LITERAL(proof, address, bytes, ...) {Proof::proof,address,bytes,{__VA_ARGS__}},
+#include "source_witnesses.inc"
+#undef AT1_SOURCE_LITERAL
+#undef AT1_SOURCE_HASH
+#undef AT1_SOURCE_WATCH
+};
+static_assert([] {
+    for(const auto &row:literals)
+        if (!source_memory_revision::covers_data(row.proof,row.address,row.bytes) ||
+            row.bytes>sizeof(row.words) || row.bytes%8 || catalogue[unsigned(row.proof)].empty()) return false;
+    return true;
+}());
+
+inline bool matches(Proof proof) noexcept {
+    static std::array<source_memory_revision::CachedCheck,catalogue.size()> checks;
+    const auto index=unsigned(proof);
+    if (index>=checks.size()) return false;
+    return checks[index].matches(source_memory_revision::revision(ram_identity(),proof),[=] {
+        for (const auto &w:catalogue[index])
+            if (ram_source_hash(w.address,w.bytes)!=w.expected) return false;
+        for (const auto &row:literals) if(row.proof==proof)
+            for(unsigned i=0;i<row.bytes/8;++i)
+                if(ld64(row.address+8*i)!=row.words[i]) return false;
+        return !catalogue[index].empty();
     });
 }
 

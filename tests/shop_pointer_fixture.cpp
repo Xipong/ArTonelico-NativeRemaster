@@ -52,7 +52,7 @@ int main(int argc,char**argv) {
  setup(3,16,0,1);const auto second=presented;
  check(event(shop::EventKind::move,0,first).kind==shop::ActionKind::none,"old presentation rejected after off-screen customization changed");
  check(event(shop::EventKind::move,0,second).kind==shop::ActionKind::focus,"updated presentation accepted");
- setup(3);check(shop::same_surface(first,presented),"restored Shop surface agrees with retained presentation");
+ setup(3);check(ps2::at1_pointer::same_surface(first,presented),"restored Shop surface agrees with retained presentation");
  check(event(shop::EventKind::move,0,second).kind==shop::ActionKind::none,"intervening presentation retains its own records");
  check(event(shop::EventKind::move,0,first).kind==shop::ActionKind::focus,"restored original list accepts its own presentation");
  for(int fault=0;fault<11;++fault){

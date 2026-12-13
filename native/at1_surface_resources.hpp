@@ -23,8 +23,17 @@ struct Turn {
 inline bool valid(const Resources &r) noexcept {
     return r.object && r.epoch && r.lifetime && r.color && r.depth && r.color!=r.depth &&
         r.spec.width && r.spec.height && r.spec.width<=4096 && r.spec.height<=4096 &&
-        r.spec.color<=display_resources::ColorFormat::rgba5551 &&
+        r.spec.color<=display_resources::ColorFormat::rgb8_alpha1 &&
         r.spec.depth<=display_resources::DepthFormat::unsigned16;
+}
+// A pre-upgrade checkpoint can finish its in-flight author with the exact
+// saved pixels. The next clear/allocation selects the new spec.
+inline bool matches_spec(display_resources::SurfaceSpec actual,display_resources::SurfaceSpec expected) noexcept {
+    if(actual==expected)return true;
+    if(actual.color!=display_resources::ColorFormat::rgba5551 ||
+       expected.color!=display_resources::ColorFormat::rgb8_alpha1)return false;
+    actual.color=expected.color;
+    return actual==expected;
 }
 inline bool valid(const Turn &t) noexcept {
     if(t.restore_display)return !t.resources && !t.clear.enabled && t.context_mask && !(t.context_mask&~3u);

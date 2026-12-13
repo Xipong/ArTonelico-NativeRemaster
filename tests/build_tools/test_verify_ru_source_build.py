@@ -68,6 +68,33 @@ with pathlib.Path('observed.jsonl').open('a') as out:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 runner.batch_text('C:\\work', [['tool.exe', value]], 'C:\\temp')
 
+    def test_compile_contract_accepts_only_owned_pch_stubs(self):
+        runtime = self.root / 'upstream/runtime'
+        generated = self.root / 'generated'
+        build = self.root / 'build'
+        group = build / 'CMakeFiles/at1_scene_objects.dir'
+        game = build / 'CMakeFiles/ps2game_camera.dir'
+        for directory in (runtime, generated, group, game):
+            directory.mkdir(parents=True)
+        for path in (generated / 'unit.cpp', game / 'unit.cpp.obj', group / 'scene.cpp.obj',
+                     build / 'CMakeCache.txt', build / 'build.ninja', build / 'libps2game.a',
+                     build / 'libps2runtime.a', group / 'cmake_pch.hxx.cxx', game / 'cmake_pch.hxx.cxx'):
+            path.touch()
+        files = [self.root / 'native/port_launcher.cpp', runtime / 'host/window.cpp',
+                 generated / 'unit.cpp', game / 'cmake_pch.hxx.cxx', group / 'cmake_pch.hxx.cxx']
+        plan = build / 'compile_commands.json'
+
+        def verify():
+            plan.write_text(json.dumps([{'file': str(f), 'command': '-DAT1_EMBEDDED_PLAYER'} for f in files]))
+            with patch.object(runner, 'win', str):
+                return runner.compile_contract(build, runtime, generated)
+
+        self.assertEqual(verify()['runtime_object_count'], 1)
+        files[-1] = group / 'other.cxx'
+        files[-1].touch()
+        with self.assertRaisesRegex(ValueError, 'foreign compile source'):
+            verify()
+
     def source_chain(self, name='chain'):
         """Invented producers; the canonical runner and identity validator are real.
 

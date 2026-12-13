@@ -99,8 +99,8 @@ void native_depth_replacement_pixels() {
         emit(state(),{0,0,width,height},background,0,0);
         replace(clipped,1);probe(2);
         scene_prepare({});auto encoder=at1VkBeginEncoding(g_device);scene_encode(encoder,~0u);
-        need(SC.target().gen->motion && SC.target().gen->motion->native,"retain admitted depth replacement");
-        auto scene=std::make_shared<OwnedScene>(*SC.target().gen->motion->native);
+        need(bool(SC.target().gen->motion),"retain admitted depth replacement");
+        auto scene=std::make_shared<OwnedScene>(*SC.target().gen->motion);
         const auto found=std::ranges::find_if(scene->actions,[](const auto &action) {
             const auto *draw=std::get_if<OwnedScene::Draw>(&action);return draw && draw->run.look.zwrite;
         });

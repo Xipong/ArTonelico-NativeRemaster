@@ -16,7 +16,7 @@
 namespace ps2::state {
 
 // Only the current machine layout is accepted, before any timeline is retired.
-inline constexpr std::uint32_t current_version = 64;
+inline constexpr std::uint32_t current_version = 65;
 
 class Stream {
 public:

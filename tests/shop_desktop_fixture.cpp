@@ -39,7 +39,7 @@ int main(int argc,char**argv){try{
  birth(3);show();clickrow(2);{Cpu c{};c.r[4].w[0]=0x1600000;c.r[29].w[0]=O-1024;co.menu_keyboard_observe(c,0x13cc38,ram());input(3);check(ld16(O)==3,"unknown nested modal borrowed Shop");c.r[16].w[0]=0x1600000;c.r[29].w[0]=O-1072;co.menu_keyboard_observe(c,0x13cd68,ram());}
  for(int phase:{3,10})for(int from=0;from<5;++from)for(int to=0;to<5;++to){
   birth(phase);run(original_142f00,G,from);cpu();g_cpu.r[4].w[0]=O;g_cpu.r[16].w[0]=O;g_cpu.r[29].w[0]=O-48;g_cpu.r[31].w[0]=0x13cd18;
-  auto saved=g_cpu;check(kernel::set_shop_pointer_focus(g_cpu,phase==3?0x2dc1f0:0x2dcc9c,O,O,to,119+to,false),"Shop checked setter refused");
+  auto saved=g_cpu;check(kernel::set_list_pointer_focus(g_cpu,{phase==3?0x2dc1f0u:0x2dcc9cu,O,to,119+to,false,O}),"Shop checked setter refused");
   saved.budget=g_cpu.budget;check(!std::memcmp(&saved,&g_cpu,sizeof saved),"Shop setter changed CPU ABI");check(ld16(G+1088)==to,"Shop setter selection");
  }
  for(int fault=0;fault<10;++fault){birth(3);cpu();g_cpu.r[4].w[0]=O;g_cpu.r[16].w[0]=O;g_cpu.r[29].w[0]=O-48;g_cpu.r[31].w[0]=0x13cd18;
@@ -47,11 +47,11 @@ int main(int argc,char**argv){try{
   if(fault==3)st16(O,6);if(fault==4)st16(O+2,10);if(fault==5)st16(G+1090,10);
   if(fault==6)st32(G,0x4207b0);if(fault==7)st8(G+59,0);if(fault==8)st16(O+63378,42);if(fault==9)kernel::g_reschedule=true;
   const auto saved=g_cpu;std::vector<std::uint8_t>before(g_ram,g_ram+kRamSize);
-  check(!kernel::set_shop_pointer_focus(g_cpu,0x2dc1f0,O,O,1,120,false),"unsafe Shop setter accepted");
+  check(!kernel::set_list_pointer_focus(g_cpu,{0x2dc1f0,O,1,120,false,O}),"unsafe Shop setter accepted");
   check(!std::memcmp(&saved,&g_cpu,sizeof saved)&&std::equal(before.begin(),before.end(),g_ram),"rejected Shop setter mutated state");
  }
  for(unsigned mode=1;mode<=4;++mode){birth(3);cpu();g_cpu.r[4].w[0]=O;g_cpu.r[16].w[0]=O;g_cpu.r[29].w[0]=O-48;g_cpu.r[31].w[0]=0x13cd18;dispatch_mode=mode;
-  bool fatal=false;try{kernel::set_shop_pointer_focus(g_cpu,0x2dc1f0,O,O,1,120,false);}catch(...){fatal=true;}
+  bool fatal=false;try{kernel::set_list_pointer_focus(g_cpu,{0x2dc1f0,O,1,120,false,O});}catch(...){fatal=true;}
   check(fatal&&stopped&&kernel::g_recipe_call,"partial Shop setter was not fatal");
  }
  for(float scale:{.75f,5.f/6.f,4.f/7.f}) {

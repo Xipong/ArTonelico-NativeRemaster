@@ -69,14 +69,12 @@ inline bool store(unsigned at, const Matrix &m) {
     return changed;
 }
 
-struct Watch {
+struct Watch : Resources::InputSnapshot {
     unsigned at{}, bytes{};
-    std::shared_ptr<const Resources::InputRevision> revision;
-    std::uint64_t sampled{};
 
     template<class Tag> bool bind(unsigned source, unsigned size,
             std::span<const std::pair<Word,unsigned>> ranges={}) {
-        if (at==source && bytes==size && revision && revision->value) return false;
+        if (at==source && bytes==size && bound()) return false;
         extent(source,size);
         auto lease=at1_geometry::world_resources.watch_input<Tag>(source,size,ranges);
         if (!lease) throw std::runtime_error("HiP pose could not bind its resource");
@@ -86,8 +84,6 @@ struct Watch {
         sampled=0;
         return true;
     }
-    bool changed() const { return revision && revision->value!=sampled; }
-    void sample() { if (revision) sampled=revision->value; }
 };
 
 template<class T> const T &owner(unsigned at, unsigned bytes) {
@@ -169,12 +165,50 @@ inline Matrix rotation(const Vector &euler, unsigned order) {
              {xz+wy,yz-wx,1-xx-yy,0}, origin}};
 }
 
-struct JointLayout {};
 struct Pivots {};
-struct ClipLayout {};
 
 inline unsigned row_count(unsigned block) {
     return unsigned(std::max(0,std::bit_cast<std::int32_t>(ld32(block+12))));
+}
+
+// Both tables observe only their layout. The Joint and Clip callbacks
+// own the mutable rows, which are imported once per allocation or resize.
+template<class Table>
+std::shared_ptr<const Table> pose_table(unsigned block,unsigned stride,unsigned header_offset) {
+    auto &resources=at1_geometry::world_resources;
+    auto table=resources.get_attachment<Table>(block,0).first;
+    if(table && !table->layout.changed())return table;
+    extent(block,block_header);
+    const auto count=row_count(block);
+    const auto bytes=extent(block,block_header+std::uint64_t(stride)*count);
+    const std::array ranges{std::pair{block+header_offset,block_header-header_offset}};
+    Watch layout;
+    layout.bind<Table>(block,bytes,ranges);
+    if(!table)table=resources.get_attachment<Table>(block,0).first;
+    table->import(block,count);
+    layout.sample();
+    table->layout=std::move(layout);
+    return table;
+}
+
+// Validate the complete table before replacing any live pose.
+template<class Row>
+auto restore_tables(state::Stream &stream,unsigned stride,auto validate) {
+    std::vector<std::pair<unsigned,std::vector<Row>>> restored;
+    unsigned previous=0;
+    const auto count=stream.count(0);
+    for(unsigned i=0;i<count;++i) {
+        auto &[block,rows]=restored.emplace_back();
+        stream.pod(block);
+        if(block<=previous || (block&15u))throw std::runtime_error("Invalid HiP pose identity");
+        previous=block;
+        extent(block,block_header);
+        const auto size=row_count(block);
+        extent(block,block_header+std::uint64_t(stride)*size);
+        stream.vec(rows);
+        validate(rows,size);
+    }
+    return restored;
 }
 
 struct LocalJoint {
@@ -366,10 +400,6 @@ struct AnimationClip {
         for(auto i=joint_tracks_[joint].first;i!=~0u;i=bindings_[i].next)
             interval.sample(tracks[i],bindings_[i].grid,clocks[bindings_[i].clock],local);
     }
-    void sample_joint(unsigned joint,std::span<const double> clocks,LocalJoint &local) const {
-        IntervalCache interval;
-        sample_joint(joint,clocks,local,interval);
-    }
     const std::array<bool,3> &keyed_channels(unsigned joint) const {return joint_tracks_[joint].keyed;}
     std::size_t joint_count() const noexcept {return joint_tracks_.size();}
 private:
@@ -454,11 +484,7 @@ struct JointChannels {
     mutable unsigned first_edit=~0u;
     mutable std::uint64_t clip_sample_revision{},animation_revision{};
 
-    void import(unsigned block) const {
-        const auto count=row_count(block);
-        const auto bytes=extent(block,block_header+std::uint64_t(joint_stride)*count);
-        const std::array ranges{std::pair{block+8,8u}};
-        layout.bind<JointLayout>(block,bytes,ranges);
+    void import(unsigned block,unsigned count) const {
         std::vector<Row> imported;
         imported.reserve(count);
         for(unsigned index=0;index<count;++index) {
@@ -469,7 +495,6 @@ struct JointChannels {
         rotation_order=ld32(block+8)&0xfc0u;
         generation=revision=at1_geometry::world_resources.next_revision();
         animation={};clip_sample.clear();first_edit=~0u;clip_sample_revision=animation_revision=0;
-        layout.sample();
     }
 
     void update(Row &row,const LocalJoint &local) const {
@@ -510,17 +535,7 @@ struct JointChannels {
 };
 
 inline const JointChannels &joint_channels(unsigned block) {
-    extent(block,block_header);
-    auto &resources=at1_geometry::world_resources;
-    auto channels=resources.get_attachment<JointChannels>(block,0).first;
-    if(!channels) {
-        const auto bytes=extent(block,block_header+std::uint64_t(joint_stride)*row_count(block));
-        if(!resources.watch_input<JointLayout>(block,bytes,{{block+8,8}}))
-            throw std::runtime_error("HiP Joint channels have no source allocation");
-        channels=resources.get_attachment<JointChannels>(block,0).first;
-    }
-    if(!channels->generation || channels->layout.changed())channels->import(block);
-    return *channels;
+    return *pose_table<JointChannels>(block,joint_stride,8);
 }
 
 inline void joint_state(state::Stream &stream) {
@@ -542,26 +557,13 @@ inline void joint_state(state::Stream &stream) {
         }
         return;
     }
-    std::vector<std::pair<unsigned,std::vector<EditedRow>>> restored;
-    unsigned previous=0;
-    const auto count=stream.count(0);
-    for(unsigned i=0;i<count;++i) {
-        unsigned block{};
-        stream.pod(block);
-        if(block<=previous || (block&15u))throw std::runtime_error("Invalid HiP Joint identity");
-        previous=block;
-        extent(block,block_header);
-        const auto rows=row_count(block);
-        extent(block,block_header+std::uint64_t(joint_stride)*rows);
-        std::vector<EditedRow> edits;
-        stream.vec(edits);
+    const auto restored=restore_tables<EditedRow>(stream,joint_stride,[](const auto &edits,unsigned rows) {
         unsigned next=0;
-        for(const auto &[index,local]:edits) {
-            if(index<next || index>=rows)throw std::runtime_error("Invalid HiP Joint index");
-            next=index+1;
+        for(const auto &edit:edits) {
+            if(edit.index<next || edit.index>=rows)throw std::runtime_error("Invalid HiP Joint index");
+            next=edit.index+1;
         }
-        restored.emplace_back(block,std::move(edits));
-    }
+    });
     for(const auto &[block,edits]:restored) {
         const auto &channels=joint_channels(block);
         for(const auto &[index,local]:edits)channels.replace(index,local);
@@ -781,17 +783,12 @@ struct ClipTransforms {
     mutable std::shared_ptr<SkeletonChannel> animation_updates;
     mutable scene_source::VisualTime animation_time;
 
-    void import(unsigned block) const {
-        const auto count=row_count(block);
-        const auto bytes=extent(block,block_header+std::uint64_t(clip_stride)*count);
-        const std::array ranges{std::pair{block+12,4u}};
-        layout.bind<ClipLayout>(block,bytes,ranges);
+    void import(unsigned block,unsigned count) const {
         std::vector<JointTransform> rows;
         rows.reserve(count);
         for(unsigned i=0;i<count;++i)rows.push_back(read<JointTransform>(block+block_header+clip_stride*i+16));
         exact=std::make_shared<const ExactClipPose>(std::move(rows));
         source_cache={};shape_joints.clear();
-        layout.sample();
         published=false;animation.reset();animation_updates.reset();animation_time={};
         revision=at1_geometry::world_resources.next_revision();
     }
@@ -804,17 +801,7 @@ struct ClipTransforms {
 };
 
 inline std::shared_ptr<const ClipTransforms> clip_transforms(unsigned block) {
-    auto &resources=at1_geometry::world_resources;
-    auto pose=resources.get_attachment<ClipTransforms>(block,0).first;
-    if(!pose) {
-        extent(block,block_header);
-        const auto bytes=extent(block,block_header+std::uint64_t(clip_stride)*row_count(block));
-        if(!resources.watch_input<ClipLayout>(block,bytes,{{block+12,4}}))
-            throw std::runtime_error("HiP Clip transforms have no source allocation");
-        pose=resources.get_attachment<ClipTransforms>(block,0).first;
-    }
-    if(!pose->layout.revision || pose->layout.changed())pose->import(block);
-    return pose;
+    return pose_table<ClipTransforms>(block,clip_stride,12);
 }
 
 inline void clip_state(state::Stream &stream) {
@@ -832,22 +819,9 @@ inline void clip_state(state::Stream &stream) {
         }
         return;
     }
-    std::vector<std::pair<unsigned,std::vector<JointTransform>>> restored;
-    unsigned previous=0;
-    const auto count=stream.count(0);
-    for(unsigned i=0;i<count;++i) {
-        unsigned block=0;
-        stream.pod(block);
-        if(block<=previous || (block&15u))throw std::runtime_error("Invalid HiP Clip pose identity");
-        previous=block;
-        extent(block,block_header);
-        const auto size=row_count(block);
-        extent(block,block_header+std::uint64_t(clip_stride)*size);
-        std::vector<JointTransform> rows;
-        stream.vec(rows);
+    auto restored=restore_tables<JointTransform>(stream,clip_stride,[](const auto &rows,unsigned size) {
         if(rows.size()!=size)throw std::runtime_error("Invalid HiP Clip pose size");
-        restored.emplace_back(block,std::move(rows));
-    }
+    });
     for(auto &[block,rows]:restored) {
         auto pose=clip_transforms(block);
         pose->publish(std::make_shared<const ExactClipPose>(std::move(rows)));
@@ -859,14 +833,18 @@ struct ParentMotion {
     Matrix from{},to{};
     // Each skeleton reader owns its sampled coefficients. The EE timeline
     // copies only exact keys, including when several authors replace a key.
-    using Coefficients=std::pair<visual_state::TransformKey,visual_state::TransformKey>;
+    struct Coefficients {
+        Matrix from,to;
+        visual_state::TransformMotion motion;
+        Coefficients(const Matrix &a,const Matrix &b):from(a),to(b) {}
+    };
     Matrix sample(std::int64_t time_ns,std::optional<Coefficients> &cache) const noexcept {
         const auto t=visual_state::phase(begin,end,time_ns);
         if(t==1.f)return to;
         if(t==0.f || from==to)return from;
-        if(!cache || cache->first.exact!=from || cache->second.exact!=to)
+        if(!cache || cache->from!=from || cache->to!=to)
             cache.emplace(from,to);
-        return visual_state::transform(cache->first,cache->second,t);
+        return cache->motion.at(cache->from,cache->to,t);
     }
 };
 
@@ -874,160 +852,64 @@ struct SkeletonSample : JointPathCache {
     JointPathCache exact_paths;
     std::vector<double> clocks;
     AnimationClip::IntervalCache interval;
-    std::uint64_t pose{},revision{};
+    std::uint64_t publication{},revision{};
     std::int64_t time{};
     float phase{};
-    bool exact{},overridden{},clocks_ready{};
+    bool exact{},clocks_ready{};
     JointTransform root;
-    std::optional<double> cursor;
-
-    std::uint64_t timeline{};
-    std::int64_t event_time{};
+    double frame{};
     std::size_t event{};
-    std::optional<double> event_cursor;
-    std::optional<Matrix> parent;
     std::optional<ParentMotion::Coefficients> parent_coefficients;
 };
-inline SkeletonSample &standalone_skeleton_sample() {
-    static thread_local SkeletonSample sample;
-    return sample;
-}
-template<class Publication>
-class SkeletonReader final : public scene_source::WorldAnimation::Reader {
-    const Publication &publication_;
-    SkeletonSample cache_;
-public:
-    explicit SkeletonReader(const Publication &publication):publication_(publication) {}
-    bool sample(std::int64_t time,unsigned joint,Matrix &world,Matrix &normal) override {
-        return publication_.sample_cached(cache_,time,joint,world,normal);
-    }
-};
+// Root motion and clip activation have separate timing. The numeric key
+// owns the root even when a clip change still selects the preceding pose.
+struct VisualSkeletonPose {
+    std::shared_ptr<const SkeletonTopology> topology;
+    LocalPose source;
+    std::shared_ptr<const ExactClipPose> exact;
+    VisualChannelOwnership owner_channels;
+    LocalPose previous;
+    scene_source::VisualTime begin,end;
+    ParentMotion parent;
+    AnimationClock clock;
+    unsigned rotation_order;
+    bool discrete{};
 
-// A publication owns the author curves and local parameters. Each reader
-// evaluates the hierarchy once at its chosen time for all its mesh bindings.
-class VisualSkeletonPose final : public scene_source::WorldAnimation {
-    std::shared_ptr<const SkeletonTopology> topology_;
-    LocalPose source_;
-    std::shared_ptr<const ExactClipPose> exact_;
-    VisualChannelOwnership owner_channels_;
-    LocalPose previous_;
-    scene_source::VisualTime previous_time_;
-    ParentMotion parent_;
-    AnimationClock clock_;
-    scene_source::VisualTime source_time_;
-    unsigned rotation_order_{};
-    const std::uint64_t publication_=skeleton_publication_id();
-public:
-    VisualSkeletonPose(std::shared_ptr<const SkeletonTopology> order,
-            LocalPose source,std::shared_ptr<const ExactClipPose> exact,
-            Matrix parent,unsigned rotation_order,AnimationClock clock,scene_source::VisualTime time,
-            std::optional<ParentMotion> motion={},LocalPose previous={},
-            scene_source::VisualTime previous_time={},std::span<const LocalJoint> authored={},
-            std::optional<VisualChannelOwnership> ownership={})
-        : topology_(std::move(order)),source_(std::move(source)),exact_(std::move(exact)),
-          previous_(std::move(previous)),
-          previous_time_(previous_time),parent_(motion ? std::move(*motion) : ParentMotion{time,time,parent,parent}),
-          clock_(std::move(clock)),source_time_(time),
-          rotation_order_(rotation_order) {
-        if(!previous_ || previous_->size()!=source_->size() || !visual_state::ordered(previous_time_,time)) {
-            previous_=source_;previous_time_=time;
-        }
-        if(clock_.clip) {
-            if(ownership) {
-                // Retail Hrchy provides the actual source edit exceptions.
-                owner_channels_=std::move(*ownership);
-            } else {
-                // Standalone callers without a JointChannels owner retain
-                // the exact integral Anime reference for their authored pose.
-                std::vector<LocalJoint> sampled;
-                if(authored.empty()) {
-                    sampled=*source_;
-                    clock_.clip->sample(clock_.frame,sampled);
-                    authored=sampled;
-                }
-                if(authored.size()!=source_->size())throw std::logic_error("Invalid Anime joint channel count");
-                for(const auto i:clock_.clip->destinations)
-                    owner_channels_.record(*clock_.clip,i,(*source_)[i],authored[i]);
-                owner_channels_.finish();
-            }
-        }
+    void prepare(SkeletonSample &cache,std::int64_t time,const Matrix &root,std::optional<double> cursor) const {
+        cache.phase=visual_state::phase(begin,end,time);
+        cache.root.world=root;
+        cache.root.normal=root;
+        cache.root.normal[3]=origin;
+        const auto first=clock.start_ns+(end.time_ns-clock.source.time_ns);
+        const auto elapsed=std::max(time,first)-end.time_ns;
+        const bool anchored=cursor ? *cursor==double(clock.frame) : clock.rate==0. || !elapsed;
+        cache.exact=cache.phase==1.f && root==parent.to && (!clock.clip || anchored);
+        cache.frame=cursor ? *cursor : double(clock.frame)+double(elapsed)*clock.rate/1.e9;
+        cache.clocks_ready=false;
+        ++cache.revision;
     }
-    VisualSkeletonPose(std::shared_ptr<const SkeletonTopology> order,
-            std::vector<LocalJoint> source,std::vector<JointTransform> exact,
-            Matrix parent,unsigned rotation_order,AnimationClock clock,scene_source::VisualTime time,
-            std::optional<ParentMotion> motion={},std::vector<LocalJoint> previous={},
-            scene_source::VisualTime previous_time={},std::span<const LocalJoint> authored={},
-            std::optional<VisualChannelOwnership> ownership={})
-        :VisualSkeletonPose(std::move(order),std::make_shared<const std::vector<LocalJoint>>(std::move(source)),
-             std::make_shared<const ExactClipPose>(std::move(exact)),parent,rotation_order,std::move(clock),time,std::move(motion),
-             previous.empty() ? LocalPose{} : std::make_shared<const std::vector<LocalJoint>>(std::move(previous)),
-             previous_time,authored,std::move(ownership)) {}
-    bool sample(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const override {
-        return sample_cached(standalone_skeleton_sample(),game_time_ns,joint,world,normal);
-    }
-    std::unique_ptr<Reader> make_reader() const override {
-        return std::make_unique<SkeletonReader<VisualSkeletonPose>>(*this);
-    }
-    const AnimationClock &clock() const noexcept {return clock_;}
-    // Clip activation and the object's root trajectory are independent owners.
-    // A previous clip may still be active while the root already moves toward
-    // its next key. Keep that root motion when selecting an earlier clip event.
-    bool sample_under_parent(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal,
-                             const Matrix *parent_override) const {
-        return sample_cached(standalone_skeleton_sample(),game_time_ns,joint,world,normal,parent_override);
-    }
-    bool sample_cached(SkeletonSample &cache,std::int64_t game_time_ns,unsigned joint,Matrix &world,
-                       Matrix &normal,const Matrix *parent_override=nullptr,
-                       std::optional<double> cursor={}) const {
-        if(joint>=exact_->size() || !topology_ || source_time_.time_ns<0)return false;
-        if(game_time_ns==source_time_.time_ns && (!parent_override || *parent_override==parent_.to)) {
-            const auto &row=exact_->at(joint,cache.exact_paths);
-            world=row.world;normal=row.normal;return true;
-        }
-        const bool same_parent=parent_override ? cache.overridden && cache.root.world==*parent_override : !cache.overridden;
-        if(cache.pose!=publication_ || cache.time!=game_time_ns || !same_parent || cache.cursor!=cursor) {
-            cache.pose=publication_;
-            cache.cursor=cursor;
-            const auto first=clock_.start_ns+(source_time_.time_ns-clock_.source.time_ns);
-            const auto time=std::max(game_time_ns,first);
-            cache.phase=visual_state::phase(previous_time_,source_time_,game_time_ns);
-            cache.root.world=parent_override ? *parent_override : parent_.sample(game_time_ns,cache.parent_coefficients);
-            cache.root.normal=cache.root.world;cache.root.normal[3]=origin;
-            cache.overridden=parent_override!=nullptr;
-            const bool exact_cursor=cursor ? *cursor==double(clock_.frame) :
-                clock_.rate==0. || time==source_time_.time_ns;
-            cache.exact=cache.phase==1.f && cache.root.world==parent_.to &&
-                (!clock_.clip || exact_cursor);
-            // A selected joint can be completely source-owned, or outside
-            // the hierarchy. Do not prepare the clip clock until a joint
-            // actually needs one of its animated channels.
-            cache.clocks_ready=false;
-            ++cache.revision;
-            cache.time=game_time_ns;
-        }
-        // A Clip can contain rows outside the reachable Hrchy. Those rows
-        // retain their authored matrices at every sample, including root moves.
-        const auto &result=cache.exact || joint>=topology_->position.size() || topology_->position[joint]==~0u ?
-            exact_->at(joint,cache.exact_paths) : joint_at(cache,joint);
-        world=result.world;normal=result.normal;
+    bool sample(SkeletonSample &cache,unsigned joint,Matrix &world,Matrix &normal) const {
+        if(joint>=exact->size() || !topology || end.time_ns<0)return false;
+        // A Clip may contain rows outside the reachable hierarchy. Those
+        // rows retain their authored matrices even under a moving root.
+        const auto &result=cache.exact || joint>=topology->position.size() || topology->position[joint]==~0u ?
+            exact->at(joint,cache.exact_paths) : joint_at(cache,joint);
+        world=result.world;
+        normal=result.normal;
         return true;
     }
 private:
     LocalJoint local_at(SkeletonSample &cache,unsigned joint,std::optional<Matrix> &sampled_rotation) const {
-        auto local=(*source_)[joint];
-        const auto &from=(*previous_)[joint],&to=(*source_)[joint];
-        const auto fields=clock_.clip ? owner_channels_.fields(*clock_.clip,joint,to) : std::array{true,true,true};
-        if(clock_.clip && (!fields[0] || !fields[1] || !fields[2])) {
+        auto local=(*source)[joint];
+        const auto &from=(*previous)[joint],&to=(*source)[joint];
+        const auto fields=clock.clip ? owner_channels.fields(*clock.clip,joint,to) : std::array{true,true,true};
+        if(clock.clip && (!fields[0] || !fields[1] || !fields[2])) {
             if(!cache.clocks_ready) {
-                const auto first=clock_.start_ns+(source_time_.time_ns-clock_.source.time_ns);
-                const auto time=std::max(cache.time,first);
-                const auto frame=cache.cursor ? *cache.cursor :
-                    double(clock_.frame)+double(time-source_time_.time_ns)*clock_.rate/1.e9;
-                clock_.clip->visual_clocks(frame,cache.clocks);
+                clock.clip->visual_clocks(cache.frame,cache.clocks);
                 cache.interval={};
                 cache.clocks_ready=true;
             }
-            clock_.clip->sample_joint(joint,cache.clocks,local,cache.interval);
+            clock.clip->sample_joint(joint,cache.clocks,local,cache.interval);
         }
         if(fields[0])local.translation=visual_state::mix(from.translation,to.translation,cache.phase);
         if(fields[1]) {
@@ -1048,8 +930,8 @@ private:
                 // the clip's authored Euler curves are sampled above as-is.
                 if(changed_axes>1 && scene_camera::detail::finite(from.euler) &&
                    scene_camera::detail::finite(to.euler)) {
-                    const auto a=joint_orientation(from.euler,rotation_order_);
-                    const auto b=joint_orientation(to.euler,rotation_order_);
+                    const auto a=joint_orientation(from.euler,rotation_order);
+                    const auto b=joint_orientation(to.euler,rotation_order);
                     if(scene_camera::detail::finite(a) && scene_camera::detail::finite(b) &&
                        scene_camera::detail::dot(a,a,4)>0 && scene_camera::detail::dot(b,b,4)>0) {
                         const auto q=visual_state::rotation(scene_camera::detail::normalize(a),
@@ -1063,110 +945,81 @@ private:
         return local;
     }
     const JointTransform &joint_at(SkeletonSample &cache,unsigned joint) const {
-        return cache.at(joint,[&](unsigned){return cache.revision;},*topology_,cache.root,[&](const HierarchyJoint &node,const JointTransform &parent) {
+        return cache.at(joint,[&](unsigned){return cache.revision;},*topology,cache.root,[&](const HierarchyJoint &node,const JointTransform &parent) {
             std::optional<Matrix> sampled_rotation;
             const auto local=local_at(cache,node.ordinal,sampled_rotation);
-            return compose_joint(local,node.pivot,parent.world,parent.normal,rotation_order_,
+            return compose_joint(local,node.pivot,parent.world,parent.normal,rotation_order,
                                  sampled_rotation ? &*sampled_rotation : nullptr);
         });
     }
 };
 
-struct SkeletonEvent {
-    scene_source::VisualTime activation;
-    std::shared_ptr<const VisualSkeletonPose> pose;
-    ParentMotion parent;
-    bool discrete{};
-};
-
-// Only animation-owner events are retained: decoded clips, hierarchy and
-// local parameters. No completed source scene/image enters this timeline.
-class VisualSkeletonTimeline final : public scene_source::WorldAnimation {
-    std::vector<SkeletonEvent> events_;
+// Retain the same bounded window as object and camera curves. A leaf is
+// immutable once published and contains no pointer to an older publication.
+class VisualSkeletonTimeline final : public scene_source::WorldAnimation,
+                                     public visual_state::CoefficientHistory<VisualSkeletonPose> {
     const std::uint64_t publication_=skeleton_publication_id();
-public:
-    explicit VisualSkeletonTimeline(std::vector<SkeletonEvent> events):events_(std::move(events)) {}
-    std::unique_ptr<Reader> make_reader() const override {
-        return std::make_unique<SkeletonReader<VisualSkeletonTimeline>>(*this);
-    }
-    bool sample(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const override {
-        return sample_cached(standalone_skeleton_sample(),game_time_ns,joint,world,normal);
-    }
-    bool sample_cached(SkeletonSample &cache,std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const {
-        if(events_.empty())return false;
-        if(cache.timeline!=publication_ || cache.event_time!=game_time_ns) {
-            // The right numeric key owns this interval. A discrete clip starts
-            // at its activation, while the root can already be approaching it.
-            auto numeric=std::lower_bound(events_.begin(),events_.end(),game_time_ns,
-                [](const auto &entry,auto time){return entry.activation.time_ns<time;});
-            if(numeric==events_.end())--numeric;
-            auto event=numeric;
-            if(event!=events_.begin() && event->discrete && game_time_ns<event->activation.time_ns)--event;
-            cache.event=std::size_t(event-events_.begin());
-            cache.event_cursor.reset();
-            // The interval is bounded by the actual pose publications, not
-            // by an assumed 60 Hz update. A repeated cursor is a known hold;
-            // forward cursor updates can coalesce before the next hierarchy
-            // publication. Traverse exactly the observed number of steps.
-            // A clock rate change alone does not invalidate two observed
-            // cursor endpoints. Keep seeks, clip switches and topology cuts
-            // discrete, and the existing clip reader outside a known pair.
-            if(event==numeric && !numeric->discrete && numeric!=events_.begin() &&
-               numeric->pose && (numeric-1)->pose && game_time_ns<numeric->activation.time_ns) {
-                const auto &left=*(numeric-1);
-                const auto &a=left.pose->clock(),&b=numeric->pose->clock();
-                if(a.clip && a.clip==b.clip && a.start_ns==b.start_ns &&
-                   b.frame>=a.frame &&
-                   visual_state::ordered(left.activation,numeric->activation) &&
-                   game_time_ns>=left.activation.time_ns) {
-                    const auto alpha=double(game_time_ns-left.activation.time_ns)/
-                        double(numeric->activation.time_ns-left.activation.time_ns);
-                    cache.event_cursor=double(a.frame)+alpha*double(b.frame-a.frame);
+    struct Reader final : WorldAnimation::Reader {
+        const VisualSkeletonTimeline &timeline;
+        SkeletonSample cache;
+        explicit Reader(const VisualSkeletonTimeline &source):timeline(source) {}
+        bool sample(std::int64_t time,unsigned joint,Matrix &world,Matrix &normal) override {
+            return timeline.sample_cached(cache,time,joint,world,normal);
+        }
+    };
+    static Leaf seal(VisualSkeletonPose pose,const VisualSkeletonTimeline *prior) {
+        if(prior) {
+            const auto &last=*prior->last_segment();
+            if(last.end==pose.end) {
+                // A same-time correction replaces the destination only.
+                if(!pose.discrete && visual_state::ordered(last.parent.begin,last.parent.end)) {
+                    pose.parent.begin=last.parent.begin;
+                    pose.parent.from=last.parent.from;
                 }
+                pose.discrete|=last.discrete;
             }
-            if(visual_state::ordered(numeric->parent.begin,numeric->parent.end))
-                cache.parent=numeric->parent.sample(game_time_ns,cache.parent_coefficients);
-            else cache.parent.reset();
-            cache.timeline=publication_;
-            cache.event_time=game_time_ns;
+            pose.discrete|=last.clock.clip!=pose.clock.clip || last.clock.start_ns!=pose.clock.start_ns;
         }
-        const auto &pose=events_[cache.event].pose;
-        return pose && pose->sample_cached(cache,game_time_ns,joint,world,normal,
-                                           cache.parent ? &*cache.parent : nullptr,cache.event_cursor);
+        return std::make_shared<const VisualSkeletonPose>(std::move(pose));
     }
-};
 
-class SkeletonEvents {
-    std::vector<SkeletonEvent> events_;
-    AnimationClock clock_;
-    scene_source::VisualTime time_;
-    ParentMotion parent_;
-public:
-    std::shared_ptr<const scene_source::WorldAnimation> publish(
-            std::shared_ptr<const VisualSkeletonPose> pose,const AnimationClock &clock,
-            scene_source::VisualTime time,const ParentMotion &parent,bool cut) {
-        if(time_.epoch!=time.epoch || time.time_ns<time_.time_ns)events_.clear();
-        const bool same_time=!cut && time_==time && visual_state::ordered(parent_.begin,parent_.end);
-        // Several authors can run before the EE clock advances. Their final
-        // value replaces this key, not the preceding distinct root key.
-        parent_=same_time ? ParentMotion{parent_.begin,time,parent_.from,parent.to} : parent;
-        // A hold/resume changes the nominal extrapolation rate, not the
-        // identity of the clip. A known interval must still connect its two
-        // actual cursor values; extrapolating through a hold invents motion.
-        const bool event=cut || clock_.clip!=clock.clip || clock_.start_ns!=clock.start_ns;
-        if(events_.empty() || time.time_ns>events_.back().activation.time_ns)
-            events_.push_back({time,std::move(pose),parent_,event});
-        else {
-            auto &key=events_.back(); // same timestamp coalesces the final authored value
-            key.pose=std::move(pose);key.parent=parent_;key.discrete|=event;
+    void select(SkeletonSample &cache,std::int64_t time) const {
+        const auto events=view();
+        cache.event=segment_index(time);
+        const auto &numeric=events[cache.event];
+        std::optional<double> cursor;
+        if(cache.event && time<numeric->end.time_ns) {
+            const auto &left=*events[cache.event-1];
+            if(numeric->discrete)--cache.event;
+            else if(left.clock.clip && numeric->clock.frame>=left.clock.frame && time>=left.end.time_ns &&
+                    visual_state::ordered(left.end,numeric->end)) {
+                // Holds and coalesced callbacks traverse exactly the observed
+                // number of steps, irrespective of nominal extrapolation rate.
+                const auto alpha=double(time-left.end.time_ns)/double(numeric->end.time_ns-left.end.time_ns);
+                cursor=double(left.clock.frame)+alpha*double(numeric->clock.frame-left.clock.frame);
+            }
         }
-        clock_=clock;time_=time;
-        const auto oldest=time.time_ns-scene_source::visual_history_ns;
-        auto keep=std::upper_bound(events_.begin(),events_.end(),oldest,
-            [](auto value,const auto &entry){return value<entry.activation.time_ns;});
-        if(keep!=events_.begin())events_.erase(events_.begin(),keep-1); // retain the active predecessor
-        if(events_.size()==1 && !same_time)return events_.front().pose;
-        return std::make_shared<VisualSkeletonTimeline>(events_);
+        const auto &pose=*events[cache.event];
+        const auto &motion=visual_state::ordered(numeric->parent.begin,numeric->parent.end) ?
+            numeric->parent : pose.parent;
+        if(time==pose.end.time_ns && &pose==numeric.get())cache.exact=true;
+        else pose.prepare(cache,time,motion.sample(time,cache.parent_coefficients),cursor);
+        cache.publication=publication_;
+        cache.time=time;
+    }
+public:
+    explicit VisualSkeletonTimeline(VisualSkeletonPose pose,const VisualSkeletonTimeline *previous=nullptr)
+        :CoefficientHistory(seal(std::move(pose),previous),previous) {}
+    std::unique_ptr<WorldAnimation::Reader> make_reader() const override {
+        return std::make_unique<Reader>(*this);
+    }
+    bool sample(std::int64_t time,unsigned joint,Matrix &world,Matrix &normal) const override {
+        static thread_local SkeletonSample cache;
+        return sample_cached(cache,time,joint,world,normal);
+    }
+    bool sample_cached(SkeletonSample &cache,std::int64_t time,unsigned joint,Matrix &world,Matrix &normal) const {
+        if(cache.publication!=publication_ || cache.time!=time)select(cache,time);
+        return view()[cache.event]->sample(cache,joint,world,normal);
     }
 };
 
@@ -1182,7 +1035,7 @@ struct Hierarchy {
     mutable std::uint64_t pose_revision{};
     mutable std::uint64_t joint_generation{}, joint_revision{},animation_revision{};
     mutable bool evaluated{};
-    mutable SkeletonEvents visual_events;
+    mutable std::shared_ptr<const VisualSkeletonTimeline> timeline;
 
     void rebuild(const JointChannels &joints,unsigned pivot) const {
         const auto count=unsigned(joints.rows.size());
@@ -1258,11 +1111,10 @@ struct Hierarchy {
         if(cut) {previous_channels=channels;previous_time=time;}
         else if(!previous_channels)previous_channels=local_channels;
         const ParentMotion motion{previous_time,time,cut ? world : parent_matrix,world};
-        auto visual=std::make_shared<VisualSkeletonPose>(order,channels,pose->exact,
-            world,joints.rotation_order,joints.animation,time,motion,
-            previous_channels,previous_time,std::span<const LocalJoint>{},joints.visual_ownership());
-        const auto publication=std::make_shared<const SkeletonPublication>(SkeletonPublication{
-            time,visual_events.publish(std::move(visual),joints.animation,time,motion,cut)});
+        timeline=std::make_shared<const VisualSkeletonTimeline>(VisualSkeletonPose{
+            order,channels,pose->exact,joints.visual_ownership(),previous_channels,previous_time,time,
+            motion,joints.animation,joints.rotation_order,cut},timeline.get());
+        const auto publication=std::make_shared<const SkeletonPublication>(SkeletonPublication{time,timeline});
         auto updates=pose->animation_updates;
         if(!updates || clock_reset)updates=std::make_shared<SkeletonChannel>();
         auto next_binding=std::make_shared<SkeletonBinding>(updates,publication);
@@ -1379,7 +1231,7 @@ struct BlendTransform {
 struct BlendInverseInput {};
 inline scene_source::WorldAnimationBinding blend_animation(unsigned at) {
     const auto value=at1_geometry::world_resources.get_attachment<BlendTransform>(address(at),0).first;
-    return value && value->output.revision && !value->output.changed() ? value->binding :
+    return value && !value->output.changed() ? value->binding :
         scene_source::WorldAnimationBinding{};
 }
 inline void update_blend_matrix(unsigned destination,unsigned clips,unsigned joint,unsigned inverse_bind) {
@@ -1389,7 +1241,7 @@ inline void update_blend_matrix(unsigned destination,unsigned clips,unsigned joi
     const auto inverse_changed=entry.inverse_input.bind<BlendInverseInput>(inverse_bind,sizeof(Matrix)) ||
                                entry.inverse_input.changed();
     const auto revision=pose->exact->joint_revision(joint);
-    if(!inverse_changed && entry.output.revision && !entry.output.changed() &&
+    if(!inverse_changed && !entry.output.changed() &&
        entry.clips==clips && entry.joint==joint && entry.joint_revision==revision) {
         // A new visual interval can retain the same exact endpoint. Keep its
         // animation binding current without repeating matrix work or writes.
@@ -1634,7 +1486,7 @@ struct Attachment {
     mutable Watch clip_source;
     bool valid() const {
         return joints && clips && joint_lifetime==at1_geometry::world_resources.lifetime(joints) &&
-            clip_source.revision->value;
+            clip_source.bound();
     }
     void bind(unsigned joint_header,unsigned clip_header) const {
         joint_channels(joint_header);

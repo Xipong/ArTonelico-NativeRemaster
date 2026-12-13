@@ -1,4 +1,5 @@
 #pragma once
+#include "native_raster_state.hpp"
 #include "native_raster_shape.hpp"
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cstdint>
 
 namespace native_sprite_sampling {
+namespace raster_word=ps2::renderer::gpu::hw::raster_word;
 
 // The source author qualifies the chart; all native consumers encode the
 // same footprint. A chart describes sampling, not an atlas/resource name.
@@ -21,18 +23,18 @@ struct Footprint {
 
     void apply(std::uint32_t *setup,unsigned drawable_width=0) const noexcept {
         if(chart==Chart::replacement_samples) {
-            setup[41]=4u;setup[43]=bounds[0];setup[44]=bounds[1];
+            setup[raster_word::source_flags]=4u;setup[raster_word::chart+1]=bounds[0];setup[raster_word::chart+2]=bounds[1];
             return;
         }
-        setup[41]=chart==Chart::linear_centers ? 32u : 4u;
-        setup[42]=bounds[0];setup[43]=bounds[1];
-        if(chart==Chart::continuous_uv)setup[41]|=262144u;
+        setup[raster_word::source_flags]=chart==Chart::linear_centers ? 32u : 4u;
+        setup[raster_word::chart]=bounds[0];setup[raster_word::chart+1]=bounds[1];
+        if(chart==Chart::continuous_uv)setup[raster_word::source_flags]|=262144u;
         if(chart!=Chart::source_cells)return;
-        setup[41]|=64u|(mirror_axes&1u ? 1024u : 0u)|(mirror_axes&2u ? 8192u : 0u)|
+        setup[raster_word::source_flags]|=64u|(mirror_axes&1u ? 1024u : 0u)|(mirror_axes&2u ? 8192u : 0u)|
             (scale==2 ? 16384u : 0u);
-        setup[44]=std::bit_cast<std::uint32_t>(offset[0]);
-        setup[45]=std::bit_cast<std::uint32_t>(offset[1]);
-        setup[46]=drawable_width;setup[47]=std::uint32_t(setup[50]!=0u);
+        setup[raster_word::chart+2]=std::bit_cast<std::uint32_t>(offset[0]);
+        setup[raster_word::chart+3]=std::bit_cast<std::uint32_t>(offset[1]);
+        setup[raster_word::chart+4]=drawable_width;setup[raster_word::chart+5]=std::uint32_t(setup[raster_word::projection]!=0u);
     }
 };
 inline std::uint32_t point_span(float origin,float size,float uv0,float uv1) noexcept {
@@ -48,19 +50,24 @@ inline std::uint32_t continuous_span(float uv0,float uv1) noexcept {
     const auto high=std::clamp(int(std::ceil(std::max(uv0,uv1)))-1,low,65535);
     return std::uint32_t(low)|(std::uint32_t(high)<<16);
 }
-inline bool atlas_u_bounds(const std::uint32_t *s,const std::array<std::int64_t,4> &cell,
-                           std::uint32_t &bounds) noexcept {
-    const auto [left,top,right,bottom]=cell;
+// A certified atlas cell owns inclusive texel indices. Constrain the taps,
+// not the vertex UVs: interpolation inside the cell must keep its phase.
+// Preserve independent bitwise addressing and narrower authored regions.
+inline void apply_atlas_cell(std::uint32_t *s,const std::array<std::int32_t,4> &cell) noexcept {
     constexpr unsigned required=2u|16u|16384u;
-    if((s[0]&required)!=required || s[14]!=0x13u)return false;
-    const unsigned tw=s[15]&255u,th=s[15]>>8,mode=(s[7]>>24)&3u;
+    if((s[0]&required)!=required || s[raster_word::mip_policy])return;
+    const auto [left,top,right,bottom]=cell;
+    const unsigned tw=s[15]&255u,th=s[15]>>8;
     if(tw>10 || th>10 || left<0 || top<0 || left>right || top>bottom ||
-       right>=(1u<<tw) || bottom>=(1u<<th) ||
-       mode==3 || (mode==2 && ((s[18]&65535u)>left || (s[18]>>16)<right)))return false;
-    bounds=std::uint32_t(left)|(std::uint32_t(right)<<16);return true;
-}
-inline void apply_atlas_u(std::uint32_t *s,std::uint32_t bounds) noexcept {
-    s[7]=(s[7]&~(3u<<24))|(2u<<24);s[18]=bounds;
+       right>=(1<<tw) || bottom>=(1<<th))return;
+    for(unsigned axis=0;axis<2;++axis) {
+        const unsigned shift=24+2*axis,mode=(s[7]>>shift)&3u;
+        const auto lo=unsigned(cell[axis]),hi=unsigned(cell[axis+2]);
+        auto &bounds=s[18+axis];
+        if(mode==3 || (mode==2 && ((bounds&65535u)>lo || (bounds>>16)<hi)))continue;
+        s[7]=(s[7]&~(3u<<shift))|(2u<<shift);
+        bounds=lo|(hi<<16);
+    }
 }
 
 // These are the immutable source vertex UV extrema, after the authored
@@ -70,7 +77,7 @@ inline void apply_atlas_u(std::uint32_t *s,std::uint32_t bounds) noexcept {
 inline bool atlas_opacity_taps(const std::uint32_t *s,
         const std::array<float,4> &uv,std::array<unsigned,4> &taps) noexcept {
     constexpr unsigned required=2u|16u|16384u;
-    if ((s[0]&required)!=required || s[52] || (s[41]&~(1048576u|262144u|4u))) return false;
+    if ((s[0]&required)!=required || s[raster_word::mip_policy] || (s[raster_word::source_flags]&~(1048576u|262144u|4u))) return false;
     for (unsigned axis=0;axis<2;++axis) {
         const auto first=uv[axis],last=uv[axis+2];
         const auto exponent=(s[15]>>(8*axis))&255u;

@@ -58,20 +58,16 @@ int main(int argc, char **argv) {
         std::cout << "adapter=" << std::string_view(info.device.data, info.device.length) << " backend=vulkan" << std::endl;
 
         auto caps = AT1_VK_SURFACE_CAPABILITIES_INIT;
-        require(at1VkSurfaceGetCapabilities(surface, device, &caps) == At1VkStatus_Success && caps.formatCount, "surface capabilities");
-        auto format = At1VkTextureFormat_Undefined;
-        for (std::size_t i = 0; i < caps.formatCount; ++i) {
-            if (caps.formats[i] == At1VkTextureFormat_BGRA8Unorm || caps.formats[i] == At1VkTextureFormat_RGBA8Unorm) {
-                format = caps.formats[i]; break;
-            }
-        }
+        require(at1VkSurfaceGetCapabilities(surface, device, At1VkTextureFormat_Undefined, &caps) == At1VkStatus_Success,
+                "surface capabilities");
+        const auto format = caps.format;
+        require(format == At1VkTextureFormat_BGRA8Unorm || format == At1VkTextureFormat_RGBA8Unorm, "UNORM capture format");
         Capture capture, unsupported;
         unsupported.configure(At1VkTextureUsage_ColorAttachment, format);
         require(!unsupported.armed() && !unsupported.extra_usage(), "no-usage guard");
         capture.configure(caps.usages, format);
         std::cout << "surface_usage=" << caps.usages << " format=" << format << std::endl;
         require(capture.extra_usage() == At1VkTextureUsage_CopySrc, "surface capture unsupported");
-        at1VkSurfaceCapabilitiesFreeMembers(caps);
 
         auto limits = AT1_VK_LIMITS_INIT;
         require(at1VkDeviceGetLimits(device, &limits) == At1VkStatus_Success, "device limits");

@@ -709,6 +709,7 @@ void verify_motion() {
     check(first.anchor[0]+3==moved.anchor[0] && first.model==moved.model &&
           first.uv_transform==moved.uv_transform,"movement changes only instance placement");
     check(first.tex0==0x20157c85ddb09d00ull && first.prim==0x156,"original HSE material and primitive");
+    check(first.source.kind==scene_source::actor_sprite,"field HSE lost actor sampling");
     check(first.image_source==scene_source::ImageSource{image_descriptor,0,0} && moved.image_source==first.image_source,
           "actor movement must retain the manager-owned image resource");
     check(first.palette_source.image==scene_source::ImageSource{image_descriptor,1,2} &&
@@ -1313,6 +1314,7 @@ int main(int argc,char **argv) { try {
               body_draws[0].part==component && body_draws[0].vertices==(pc==0x127e40u?2u:4u) &&
               body_draws[0].triangles==3,"accepted wide body did not publish its projected picking shape");
         const auto &draw=world_draws.front();
+        check(draw.source.kind==scene_source::actor_sprite,"battle body lost actor sampling");
         check(draw.geometry->vertices[0].local==scene_source::Vector{-80,96,0,1} &&
               draw.geometry->vertices[0].uv==std::array{9.f,17.f} && draw.tint==0x80808080 &&
               draw.image_source==scene_source::ImageSource{image_descriptor,0,0},

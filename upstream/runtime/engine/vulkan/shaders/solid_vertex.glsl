@@ -8,7 +8,7 @@ layout(location=0) flat out vec4 fill_color;
 layout(location=1) flat out uint integer_depth;
 invariant gl_Position;
 
-uint solid_depth(uint b) { return min(setups[b+48u],setups[b+23u]); }
+uint solid_depth(uint b) { return min(setups[b+32u],setups[b+23u]); }
 
 void emit_solid(uint b, uint z, float clip_depth) {
     vec2 p = position/view.xy;

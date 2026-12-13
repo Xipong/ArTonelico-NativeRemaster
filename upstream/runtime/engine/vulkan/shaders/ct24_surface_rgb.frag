@@ -7,16 +7,16 @@ float scene_x_scale(uint projection) {
     return projection==0u?1.0:projection==1u?0.75:uintBitsToFloat(projection);
 }
 vec2 filter_center(vec2 uv) {
-    vec2 logical=vec2(setups[setup+44u],setups[setup+45u]);
+    vec2 logical=vec2(setups[setup+28u],setups[setup+29u]);
     vec2 position=uv/logical;
-    if(setups[setup+46u]!=0u) {
-        float xs=scene_x_scale(setups[setup+46u]);
+    if(setups[setup+30u]!=0u) {
+        float xs=scene_x_scale(setups[setup+30u]);
         position.x=position.x*xs+0.5*(1.0-xs);
     }
     return position*vec2(textureSize(src_tex,0))-0.5;
 }
 void main() {
-    if((setups[setup+41u]&8u)!=0u) {
+    if((setups[setup+25u]&8u)!=0u) {
         output_color=texelFetch(src_tex,ivec2(gl_FragCoord.xy),0);
         return;
     }

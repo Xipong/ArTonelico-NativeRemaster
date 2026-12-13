@@ -28,10 +28,6 @@ struct EffectSnapshot {
     bool local_color{}; // this target's coverage needs no snapshot backing
 };
 struct EffectPlan {
-    struct Batch {
-        Pass target;
-        std::vector<Draw> draws;
-    };
     struct Sprite {
         SpriteState state;
         std::uint64_t owner{},lifetime{};
@@ -43,7 +39,7 @@ struct EffectPlan {
     };
     std::vector<Vertex> vertices;
     std::vector<Sprite> sprites;
-    std::vector<Batch> batches;
+    std::vector<ScenePass> batches;
 
     // Call before publishing the output. The caller supplies a uniquely
     // owned vertex upload range/buffer and the ordered scene encoder.
@@ -83,16 +79,8 @@ public:
         hse_geometry::Trig trig = {}, std::span<const EffectSnapshot> snapshots = {},
         std::optional<std::span<const EffectPlan::Sprite>> previous_sprites = {});
 
-    // A complete direct scene begins with its own clear and contains only
-    // mesh/quad authors. Retain each emitted author's exact index for motion
-    // tracking instead of inferring identities from material coincidences.
-    static bool accepts_direct(const effect_author::Group &source);
     // Any surviving primitive covers each pixel at most once per logical draw.
     static bool rectangular_coverage(const effect_author::SurfaceDraw &) noexcept;
-    static std::optional<EffectPlan> compile_direct(const effect_author::Group &source,
-        std::span<const EffectTarget> targets, std::span<const EffectImage> images,
-        std::span<std::size_t> author_indices, hse_geometry::Trig trig = {});
-
 private:
     friend class EffectRenderer;
     // One prepare operation owns the append ranges until this batch ends.
@@ -104,9 +92,8 @@ private:
         ~SpriteBatch();
         SpriteBatch(const SpriteBatch &)=delete;
         SpriteBatch &operator=(const SpriteBatch &)=delete;
-        std::shared_ptr<const SpriteParameters> prepare(const EffectPlan::Sprite &,bool sampled=false);
+        SpriteParameters prepare(const EffectPlan::Sprite &,bool sampled=false);
     private:
-        friend class SceneRenderer;
         void write(std::uint32_t offset,const SpriteState &);
         void flush();
         SceneRenderer &owner_;
@@ -114,8 +101,6 @@ private:
         std::uint32_t first_{},bytes_{};
     };
     SpriteBatch sprite_batch(const MaterialPipeline &materials) { return {*this,materials}; }
-    std::shared_ptr<const SpriteParameters> sprite(const MaterialPipeline &,const EffectPlan::Sprite &,
-                                                 bool sampled,SpriteBatch &);
     static constexpr std::uint32_t sprite_page_bytes=256*1024;
     static constexpr std::size_t vertex_cache_slots=8;
     struct CachedVertices {
@@ -124,12 +109,9 @@ private:
         std::uint64_t offset{}, last{};
         std::size_t hash{};
     };
-    static bool cacheable(const std::vector<Vertex> &) noexcept;
-    bool probe_vertices(const std::vector<Vertex> &) noexcept;
     static std::size_t vertex_hash(std::span<const Vertex>) noexcept;
     At1VkBuffer reuse(std::span<const Vertex>,std::size_t &hash,std::uint64_t &offset) noexcept;
     void remember(std::vector<Vertex> &,std::size_t hash,At1VkBuffer,std::uint64_t offset) noexcept;
-    At1VkBuffer stream(std::span<const Vertex>,std::uint64_t max_buffer_size,std::uint64_t &offset);
 
     struct SpriteKey {
         std::uint64_t owner{};std::uint32_t author{};std::uint64_t part{};
@@ -139,12 +121,13 @@ private:
         SpriteState state;
         std::uint64_t lifetime{};
         bool authored_clip{};
-        std::shared_ptr<const SpriteParameters> parameters;
+        SpriteParameters parameters;
         std::uint64_t incarnation{};
     };
     std::map<SpriteKey,ResidentSprite> sprites_;
-    At1VkBuffer unit_quad_{},sprite_page_{};
-    At1VkDescriptorSet sprite_group_{};
+    std::unique_ptr<At1VkBufferImpl,decltype(&at1VkBufferRelease)> sprite_page_{nullptr,at1VkBufferRelease};
+    std::shared_ptr<At1VkDescriptorSetImpl> sprite_group_;
+    std::byte *sprite_mapping_{};
     std::uint32_t sprite_tail_{};
     std::uint64_t sprite_epoch_{};
     At1VkDevice device_{};

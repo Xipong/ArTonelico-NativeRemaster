@@ -33,7 +33,7 @@ namespace ps2::renderer::queue {
 bool active(){return false;}
 void Ring::publish(){throw std::runtime_error("unexpected queue publish");}
 Role& role(){throw std::runtime_error("unexpected queue role");}
-void Ring::post(Message){throw std::runtime_error("unexpected queue post");}
+void Ring::post(Header){throw std::runtime_error("unexpected queue post");}
 Ring& render(){throw std::runtime_error("unexpected render queue");}
 void wait(std::atomic<unsigned>&,unsigned){throw std::runtime_error("unexpected queue wait");}
 void notify(std::atomic<unsigned>&){throw std::runtime_error("unexpected queue notify");}

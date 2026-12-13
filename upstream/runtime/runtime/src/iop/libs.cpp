@@ -109,16 +109,9 @@ struct EventFlag {
     std::deque<int> waiters;
 };
 
-struct Alarm {
-    std::uint32_t handler, arg;
-    bool active;
-};
-
 std::map<int, Sema> g_semas;
 std::map<int, EventFlag> g_events;
 std::array<std::vector<int>, 2> g_vblank_waiters;
-std::map<std::uint64_t, Alarm> g_alarms;
-std::uint64_t g_next_alarm = 1;
 int g_next_object = 1;
 std::uint32_t g_next_hard_timer = 1;
 
@@ -240,21 +233,6 @@ void arm_hard_timer(std::uint32_t id) {
     schedule(now() + timer_cycles(t, t.compare), Job{kJobHardTimer, id, static_cast<std::uint32_t>(generation), static_cast<std::uint32_t>(generation >> 32)});
 }
 
-void arm_alarm(Alarm alarm, std::uint64_t delay) {
-    const auto key = g_next_alarm++;
-    g_alarms.emplace(key, alarm);
-    schedule(now() + std::max<std::uint64_t>(1, delay),
-             Job{kJobAlarm, static_cast<std::uint32_t>(key), static_cast<std::uint32_t>(key >> 32)});
-}
-
-void fire_alarm(std::uint64_t key) {
-    auto entry = g_alarms.extract(key);
-    if (!entry || !entry.mapped().active) return;
-    const auto &alarm = entry.mapped();
-    if (const auto again = call_guest(alarm.handler, alarm.arg)) arm_alarm(alarm, again);
-}
-
-// Preserve guest word stores, including watchpoints and MMIO.
 void write_words(std::uint32_t p, auto... words) {
     for (auto value : {static_cast<std::uint32_t>(words)...}) {
         write32(p, value);
@@ -380,15 +358,11 @@ void install_thbase() {
     def("thbase", 34, "GetSystemTime", [](Cpu &c) { write_clock(arg(c, 0), now()); c.r[2] = 0; });
     def("thbase", 36, "iSetAlarm", [](Cpu &c) {
         const auto delay = read_clock(arg(c, 0));
-        arm_alarm({arg(c, 1), arg(c, 2), true}, delay);
+        schedule(now() + std::max<std::uint64_t>(1, delay), Job{kJobAlarm, arg(c, 1), arg(c, 2)});
         c.r[2] = 0;
     });
     auto cancel_alarm = [](Cpu &c) {
-        // Queued deliveries are keyed, so cancellation leaves no stale map
-        // entries to scan or serialize. A pending job simply misses its key.
-        std::erase_if(g_alarms, [&](const auto &entry) {
-            return entry.second.handler == arg(c, 0) && entry.second.arg == arg(c, 1);
-        });
+        cancel_alarms(arg(c, 0), arg(c, 1));
         c.r[2] = 0;
     };
     def("thbase", 37, "CancelAlarm", cancel_alarm);
@@ -479,13 +453,13 @@ void install_sysclib() {
     });
     // The fast path's bounds are worked out in 64 bits (a size near 4 GiB wrapped the 32-bit sum and passed). The byte loop goes
     // through write8, which stays inside the memory; more than the whole memory is cut to 2 MiB so it cannot run for minutes.
-    auto copy = [](std::uint32_t dst, std::uint32_t src, std::uint32_t n) {
+    static constexpr auto copy = [](std::uint32_t dst, std::uint32_t src, std::uint32_t n) {
         if (std::uint64_t{phys(dst)} + n <= kRamSize && std::uint64_t{phys(src)} + n <= kRamSize) { std::memmove(ram_ptr(dst), ram_ptr(src), n); return; }
         if (n > kRamSize) { bad_span("sysclib memcpy", dst, n, "cut to 2 MiB"); n = kRamSize; }
         if (dst < src) for (std::uint32_t i = 0; i < n; ++i) write8(dst + i, read8(src + i));
         else for (std::uint32_t i = n; i-- > 0;) write8(dst + i, read8(src + i));
     };
-    def("sysclib", 12, "memcpy", [copy](Cpu &c) { watch_copy("memcpy", arg(c, 0), arg(c, 1), arg(c, 2), c.r[31]); copy(arg(c, 0), arg(c, 1), arg(c, 2)); c.r[2] = arg(c, 0); });
+    def("sysclib", 12, "memcpy", [](Cpu &c) { watch_copy("memcpy", arg(c, 0), arg(c, 1), arg(c, 2), c.r[31]); copy(arg(c, 0), arg(c, 1), arg(c, 2)); c.r[2] = arg(c, 0); });
     def("sysclib", 14, "memset", [](Cpu &c) {
         watch_copy("memset", arg(c, 0), arg(c, 1), arg(c, 2), c.r[31]);
         if (std::uint64_t{phys(arg(c, 0))} + arg(c, 2) <= kRamSize) std::memset(ram_ptr(arg(c, 0)), static_cast<int>(arg(c, 1) & 0xFF), arg(c, 2));
@@ -561,12 +535,12 @@ void install_stdio() {
 }
 
 void install_vblank() {
-    auto wait = [](Cpu &c, int edge) {
+    static constexpr auto wait = [](Cpu &c, int edge) {
         c.r[2] = 0;
         queue_wait(c, kWaitVblank, edge, g_vblank_waiters[edge]);
     };
-    def("vblank", 4, "WaitVblankStart", [wait](Cpu &c) { wait(c, 0); });
-    def("vblank", 5, "WaitVblankEnd", [wait](Cpu &c) { wait(c, 1); });
+    def("vblank", 4, "WaitVblankStart", [](Cpu &c) { wait(c, 0); });
+    def("vblank", 5, "WaitVblankEnd", [](Cpu &c) { wait(c, 1); });
 }
 
 void install_timrman() {
@@ -649,13 +623,13 @@ void install_libraries() {
     g_events.clear();
     for (auto &queue : g_vblank_waiters) queue.clear();
     std::fill_n(g_dma_direction, std::size(g_dma_direction), 0u);
-    g_alarms.clear();
     g_hard_timers.clear();
     g_next_object = 1;
-    g_next_alarm = 1;
     g_next_hard_timer = 1;
     register_job(kJobHardTimer, [](const Job &j) { fire_hard_timer(j.a, j.b | (static_cast<std::uint64_t>(j.c) << 32)); });
-    register_job(kJobAlarm, [](const Job &j) { fire_alarm(j.a | (static_cast<std::uint64_t>(j.b) << 32)); });
+    register_job(kJobAlarm, [](const Job &j) {
+        if (const auto again = call_guest(j.a, j.b)) schedule(now() + again, j);
+    });
     register_job(kJobDelayWake, [](const Job &j) {
         auto *t = waiter(static_cast<int>(j.a), kWaitDelay, 0);
         const auto order = j.b | (std::uint64_t{j.c} << 32);
@@ -686,9 +660,8 @@ void libs_state(ps2::state::Stream &s) {
         s.deque(v.waiters);
     });
     for (auto &queue : g_vblank_waiters) s.vec(queue);
-    s.map(g_alarms);
     s.map(g_hard_timers);
-    s.fields(g_next_alarm, g_next_object, g_next_hard_timer, g_dma_direction);
+    s.fields(g_next_object, g_next_hard_timer, g_dma_direction);
 }
 
 }

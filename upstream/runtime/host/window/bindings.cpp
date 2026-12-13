@@ -10,8 +10,8 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
-#include "../keyboard_policy.hpp"
 #ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
@@ -23,7 +23,6 @@ keymap::Config g_keys = keymap::defaults();
 std::string g_keys_path;
 keymap_file::Snapshot g_keys_disk;
 bool g_keys_disk_known=false,g_keys_reload_needed=false;
-std::string g_keys_save_error;
 std::filesystem::file_time_type g_keys_time{};
 // The picture look (F2): how the picture is enlarged and smoothed for the window (display only, the game and the saved pictures do not
 // change). The choice sits in keys.ini ('look = ...'); PS2_LOOK=0..5 or a look word overrides it for a run and is not written.
@@ -45,7 +44,7 @@ void publish_key_bindings() {
     const bool showing_bindings = g_notice_text == kStartNotice;
     kStartNotice = "Map [" + keymap::keys_text(g_keys, keymap::R2) + "]  Jump / Back ["
         + keymap::keys_text(g_keys, keymap::Cross) + "]  Confirm [" + keymap::keys_text(g_keys, keymap::Circle)
-        + "]  Game menu [" + keymap::keys_text(g_keys, keymap::Triangle) + "]  PC menu [F1]";
+        + "]  Game menu [" + keymap::keys_text(g_keys, keymap::Triangle) + "]";
     if (showing_bindings) g_notice_text = kStartNotice;
 }
 
@@ -70,11 +69,9 @@ void load_keys() {
         // In particular, focus return must not replace working bindings after
         // a partial/failed read or overwrite an unreadable file with defaults.
         publish_key_bindings();
-        g_key_note="Keys reload failed; current bindings kept.";
         std::fprintf(stderr,"[keys] cannot load/create %s: %s; current bindings kept\n",g_keys_path.c_str(),error.what());
         return;
     }
-    if(g_key_note=="Keys reload failed; current bindings kept.")g_key_note.clear();
     keymap::Config config = keymap::defaults();
     std::vector<std::string> problems;
     if (have) keymap::parse(text, config, problems);
@@ -107,8 +104,7 @@ void edit_keys_file() {
 #endif
 // keys.ini with some lines changed (`change` maps the file's text to the new text, e.g. with keymap::with_look), the other lines as they are
 bool rewrite_keys_file(const std::function<std::string(const std::string &)> &change, const char *what) {
-    g_keys_save_error.clear();
-    if (g_keys_path.empty()){g_keys_save_error="No keys.ini path.";return false;}
+    if (g_keys_path.empty()) return false;
     try {
         keymap_file::require(g_keys_disk_known,"reload keys.ini before saving");
         const auto path=std::filesystem::absolute(std::filesystem::path(std::u8string(g_keys_path.begin(),g_keys_path.end())));
@@ -118,22 +114,17 @@ bool rewrite_keys_file(const std::function<std::string(const std::string &)> &ch
         remember_keys_time();
         return true;
     } catch(const std::exception &error) {
-        g_keys_save_error=error.what();
-        if(g_keys_save_error.find("changed externally")!=std::string::npos){
+        if (std::string_view(error.what()).find("changed externally") != std::string_view::npos)
             g_keys_reload_needed=true;
-            g_keys_save_error="keys.ini changed; reopen PC menu to reload";
-        }
         std::fprintf(stderr,"[keys] cannot save %s (%s): %s; changes are session-only\n",
                      g_keys_path.c_str(),what,error.what());
         return false;
     }
 }
 
-// F2: the next look (step -1: the one before, from the quick menu). The title says which one, and the choice goes into keys.ini (the
-// other lines of the file stay as they are).
-void cycle_look(int step) {
-
-    g_look = (g_look + step + keymap::kLookCount) % keymap::kLookCount;
+// F2 also saves the new look without replacing unrelated bindings.
+void cycle_look() {
+    g_look = (g_look + 1) % keymap::kLookCount;
     g_keys.look = g_look;
     ps2::set_video_options(static_cast<std::uint32_t>(g_look));
     g_notice_text = std::string("Picture look (F2): ") + keymap::look_name(g_look);

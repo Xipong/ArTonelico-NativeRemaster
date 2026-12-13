@@ -32,7 +32,7 @@ void ct24_sprite_interlock_pixels() {
             setup[0]=2u|8u|16u|32u|512u|2048u|8192u|(linear ? 16384u : 0u);
             setup[3]=PSMCT24;setup[7]=0x44100u|((wrap|(wrap<<2))<<24);
             setup[15]=2u|(2u<<8);setup[18]=1u|(2u<<16);setup[19]=3u<<16;
-            setup[41]=4;setup[42]=setup[43]=3u<<16;setup[51]=mode;
+            setup[25]=4;setup[26]=setup[27]=3u<<16;setup[35]=mode;
             const auto vertex=[&](float xx,float yy) {
                 return Vtx{xx,yy,0,193,111,237,float(alpha),
                     -19.f+(xx-x)/width*117.f,91.f-(yy-y)/height*125.f,1,0,0};

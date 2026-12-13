@@ -805,24 +805,18 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
     const auto surface = at1VkCreateSurface(c.instance, &desc);
     require(surface, "X11 surface");
     auto caps = AT1_VK_SURFACE_CAPABILITIES_INIT;
-    require(at1VkSurfaceGetCapabilities(surface,c.device,&caps)==At1VkStatus_Success &&
-            caps.formatCount && caps.alphaModeCount, "surface capabilities");
+    require(at1VkSurfaceGetCapabilities(surface,c.device,At1VkTextureFormat_Undefined,&caps)==At1VkStatus_Success &&
+            caps.format && caps.supportedAlpha, "surface capabilities");
     auto config = AT1_VK_SURFACE_CONFIGURATION_INIT;
     config.device=c.device; config.width=64; config.height=64;
-    config.format=caps.formats[0]; config.alphaMode=caps.alphaModes[0];
+    config.format=caps.format;
+    config.alphaMode=static_cast<At1VkCompositeAlphaMode>(caps.supportedAlpha & -caps.supportedAlpha);
     config.presentMode=At1VkPresentMode_Fifo;
-    // Prefer a byte-addressable UNORM surface for an exact readback oracle.
-    for(const auto candidate:{At1VkTextureFormat_RGBA8Unorm,At1VkTextureFormat_BGRA8Unorm}) {
-        if(std::find(caps.formats,caps.formats+caps.formatCount,candidate)!=caps.formats+caps.formatCount) {
-            config.format=candidate;break;
-        }
-    }
     const bool byte_format=config.format==At1VkTextureFormat_RGBA8Unorm ||
         config.format==At1VkTextureFormat_BGRA8Unorm;
     const bool copy_src=byte_format && (caps.usages&At1VkTextureUsage_CopySrc)!=0;
     config.usage=At1VkTextureUsage_ColorAttachment |
         (copy_src ? At1VkTextureUsage_CopySrc : 0);
-    at1VkSurfaceCapabilitiesFreeMembers(caps);
     at1VkSurfaceConfigure(surface,&config);
     const auto next = [&] {
         auto result = AT1_VK_SURFACE_TEXTURE_INIT;

@@ -50,7 +50,7 @@ std::unordered_map<At1VkRenderPipeline,bool> unlit_triangle_programs;
 std::array<unsigned,2> unlit_triangle_draws{};
 unsigned pc_material_draws{};
 std::unordered_set<At1VkRenderPipeline> pc_material_pipelines,stock_unlit_pipelines;
-unsigned stock_unlit_draws{},repeat_modulate_draws{},covered_repeat_draws{};
+unsigned interlock_coverage_draws{},interlock_repeat_draws{},stock_unlit_draws{},repeat_modulate_draws{},covered_repeat_draws{};
 std::unordered_set<At1VkRenderPipeline> covered_repeat_pipelines;
 std::unordered_set<At1VkRenderPipeline> repeat_modulate_pipelines,paired_repeat_programs;
 std::unordered_map<At1VkRenderPipeline,unsigned> paired_repeat_modes;
@@ -629,12 +629,16 @@ static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
     const bool sprite=state->pipeline==gpu.sprite_ordered_pipeline;
     sprite_interlock_draws+=sprite;
     const bool field_feedback=state->pipeline==gpu.field_feedback_ordered || state->pipeline==gpu.field_feedback_stock;
-    interlock_storage_draws+=sprite || state->pipeline==gpu.field_ordered || field_color || (!gpu.map_ordered_local &&
+    const bool repeat_coverage=state->pipeline==gpu.unlit_coverage_repeat;
+    const bool coverage=repeat_coverage || state->pipeline==gpu.unlit_coverage_interlock;
+    interlock_storage_draws+=coverage || sprite || state->pipeline==gpu.field_ordered || field_color || (!gpu.map_ordered_local &&
         (field_feedback || state->pipeline==gpu.map_ordered_pipeline || state->pipeline==gpu.map_ordered_stock ||
          state->pipeline==gpu.unlit_ordered_pipeline || state->pipeline==gpu.unlit_ordered_stock));
     if (!measure_world)return;
     drew_field_full_feedback|=field_feedback;
-    stock_unlit_draws+=stock_unlit_pipelines.contains(state->pipeline);
+    interlock_coverage_draws+=coverage;
+    interlock_repeat_draws+=repeat_coverage;
+    stock_unlit_draws+=coverage || stock_unlit_pipelines.contains(state->pipeline);
     covered_repeat_draws+=covered_repeat_pipelines.contains(state->pipeline);
     repeat_modulate_draws+=repeat_modulate_pipelines.contains(state->pipeline);
     if (check_unlit_triangles) {
@@ -724,7 +728,8 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encod
         const auto &label=desc->label;
         const auto name=label.length==AT1_VK_STRLEN ? std::string_view(label.data) : std::string_view(label.data,label.length);
         world_passes+=name=="native resident world" || name=="native HiP ordered feedback" ||
-            name=="native World ordered feedback" || name=="native interlock depth publication";
+            name=="native World ordered feedback" || name=="native World ordered coverage" ||
+            name=="native interlock depth publication";
         world_field_passes+=name=="native field gather" || name=="native ordered field resolve" ||
             name=="native ordered field fold" || name=="native ordered field";
         world_feedback_gathers+=name=="native World feedback gather";
@@ -949,15 +954,15 @@ void native_depth_owner_fixture() {
     LOp draw{};draw.picture_layout=77;
     motion_begin_native(*target,draw);
     need(motion_snapshot_seed(encoder,*target),"retain native D32 prefix");
-    need(!target->motion->native->seed->exact,"native D32 seed has no redundant raw image");
+    need(!target->motion->seed->exact,"native D32 seed has no redundant raw image");
     target->depth_owner->ensure_integer(encoder,width,height,target->depth,{0,0,width/2,height});
     need(target->depth_owner->dirty_integer_==scene_snapshot_batch::Rect{width/2,0,width-width/2,height},
          "a partial raw reader leaves unobserved columns under D32 ownership");
     target->depth_owner->ensure_integer(encoder,width,height,target->depth,{width/2,0,width-width/2,height});
     need(!target->depth_owner->integer_pending(),"both raw read regions together reconcile the full extent");
     need(motion_snapshot_seed(encoder,*target),"retain synchronized native prefix");
-    need(!target->motion->native->seed->exact &&
-         target->motion->native->seed->authority==DepthAuthority::raster,
+    need(!target->motion->seed->exact &&
+         target->motion->seed->authority==DepthAuthority::raster,
          "a synchronized quantized Z24 seed still needs only its raster plane");
     submit(encoder);
 
@@ -969,7 +974,7 @@ void native_depth_owner_fixture() {
         {scratch->color,scratch->depth_owner->integer,scratch->depth},width,height,color,raw,floating);
     const auto output=::at1::vulkan_scene::VisualTarget::retain({77,width,height},77,
         target->color,target->depth,0xffffffu);
-    need(bool(output) && record_motion_seed(encoder,*target->motion->native->seed,*output,*scratch->depth_owner),
+    need(bool(output) && record_motion_seed(encoder,*target->motion->seed,*output,*scratch->depth_owner),
          "restore canonical native prefix into reused raw storage");
     const auto restored=read(encoder,*scratch->depth_owner,output->views().depth);
     need(std::ranges::all_of(restored,[](unsigned value){return value==1234u;}),
@@ -1034,7 +1039,7 @@ void native_depth_owner_fixture() {
         owner.z16_range=owner.z24_range=owner.exact_float_view=false;
         motion_begin_native(*scratch,draw);
         need(motion_snapshot_seed(encoder,*scratch,role),"capture distinct source color, R32 and D32");
-        return scratch->motion->native;
+        return scratch->motion;
     };
     constexpr unsigned first_color=0xb12a40ff,second_color=0x7d902b34,poison_color=0xc00c00ff;
     constexpr unsigned second_raw=0xd3456789;
@@ -1420,7 +1425,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             bank->defer_visual(scene);
             clip->evaluations=0;
             encoder=at1VkBeginEncoding(g_device);
-            paint_source_bank(encoder,*bank,true);
+            materialize_visual_surface(encoder,*bank,true);
             need(clip->evaluations==1,
                  "failed source restore and physical replay share one animation observation");
             expect_pixels(read(encoder,*bank),expected_pose(source.tint,shift),
@@ -1496,6 +1501,14 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         physical_scene->clear[3]=147;
         need(physical_paint(true)!=full_planes && physical_prefix.restores==1,
              "different starting alpha must invalidate all cached World planes");
+        need(physical_prefix.previous && physical_prefix.previous->actions.empty(),
+             "changing clear retains no speculative World operands");
+        const auto replacement_planes=physical_paint(true);
+        need(physical_prefix.captures==2 && physical_prefix.previous->end()==physical_scene->actions.size(),
+             "a repeated opening resumes full prefix observation");
+        need(physical_paint(true)==replacement_planes && physical_prefix.captures==3 &&
+             physical_paint(true)==replacement_planes && physical_prefix.restores==2,
+             "the stable replacement captures and restores all three planes");
         reset_physical_prefix();
 
         // A Screen writer between two four-draw World runs is part of the
@@ -1507,7 +1520,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             for(unsigned i=1;i<4;++i)mixed->actions.emplace_back(OwnedScene::World{node});
             OwnedScene::RasterSetup setup{};
             setup[0]=512u|2048u;setup[3]=PSMCT24;setup[6]=PSMZ16S;
-            setup[7]=1u<<8;setup[23]=0xffffu;setup[48]=91;
+            setup[7]=1u<<8;setup[23]=0xffffu;setup[32]=91;
             OwnedScene::Draw tile{};
             tile.run.look.zwrite=true;tile.run.look.mask=7;
             tile.run.shapes=1;tile.run.vertices=6;
@@ -1602,7 +1615,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             const auto tile=[&](OwnedScene &scene,Quad box,unsigned color,unsigned z) {
                 OwnedScene::RasterSetup setup{};
                 setup[0]=512u|2048u;setup[3]=PSMCT24;setup[6]=PSMZ16S;
-                setup[7]=1u<<8;setup[23]=0xffffu;setup[48]=z;
+                setup[7]=1u<<8;setup[23]=0xffffu;setup[32]=z;
                 OwnedScene::Draw draw{};
                 draw.run.look.zwrite=true;draw.run.look.mask=7;
                 draw.run.shapes=1;draw.run.vertices=6;
@@ -1829,7 +1842,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             auto saved_canvas=std::move(LV.canvas_roster);
             const auto saved_chart=LV.visual_roster_chart;
             const auto saved_revision=LV.visual_roster_revision;
-            LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
+            LV.clear_visual_roster();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
             before->publish_events(100);
             after->publish_events(200);
             need(room_paint(*before,nullptr,100)==exact_before,"first HSE composition must match the exact raster");
@@ -2262,8 +2275,8 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         draw.picture_layout=77;
         motion_begin_native(*draw.g,draw);
         submitted();
-        need(SC.target().gen->motion && SC.target().gen->motion->native,"source captured its native motion tape");
-        std::shared_ptr<const OwnedScene> next=std::move(SC.target().gen->motion->native);
+        need(bool(SC.target().gen->motion),"source captured its native motion tape");
+        std::shared_ptr<const OwnedScene> next=std::move(SC.target().gen->motion);
         SC.target().gen->motion.reset();
         const auto current=expected_pose(source.tint,source.model[3][0],mask);
         expect_pixels(replayed(*world_node(*next)),current,
@@ -2518,7 +2531,7 @@ void viewport_gradient_pixels() {
         ++g_setup_generation;
         for(unsigned i=0;i<2;++i)gpu::draw(state,corners.data()+i,3,{},0,nullptr,viewport);
         auto &batch=gpu::detail::g_batch;
-        gpu::detail::record_scene_input(batch,gpu::detail::scene_input(batch));
+        gpu::hw::scene_batch(gpu::detail::scene_input(batch),batch.mip_selection);
         gpu::detail::reset_batch();
         scene_prepare();
         const vulkan_test::Readback output(g_device,std::uint64_t(width)*height*4);
@@ -2732,7 +2745,7 @@ void split_z16s_seed_fixture() {
             submit(enc);
             return c;
         }
-        c.seed=std::exchange(source->motion->native->seed,{});
+        c.seed=std::exchange(source->motion->seed,{});
         need(c.seed->color,
             "default/known seed planes follow current revision");
         submit(enc);
@@ -2801,7 +2814,7 @@ void seed_pool_fixture() {
         op.motion_epoch=live::LV.motion_epoch;
         g.motion_clean_color=g.depth_owner->motion_clean_z={op.motion_epoch,layout};
         live::motion_prefix_before_draw(encoder,op);
-        const bool captured=g.motion && g.motion->native && g.motion->native->seed;
+        const bool captured=g.motion && g.motion->seed;
         need(captured==admitted,"bounded production prefix");
         // The retained seed itself is the complete, drawable composition.
         return op;
@@ -2839,7 +2852,7 @@ void seed_pool_fixture() {
             read_plane(value.exact);
             read_plane(value.depth,At1VkTextureAspect_DepthOnly);
         };
-        read_seed(*history.native->seed);
+        read_seed(*history.seed);
         LV.retired.push_back(std::move(abandoned));
         // Match async source handoff: end the host tape before finishing the
         // queued encoder. Its commands have already bound the old planes.
@@ -3000,7 +3013,7 @@ void scene_fork_liveness_fixture() {
             draw.object=std::move(world);draw.setup=setup;
             draw.color_resource=fixture_color;draw.depth_resource=fixture_depth;
             draw.width=width;draw.height=height;
-            scene_world_draw(draw);
+            scene_world_draw(std::move(draw));
         } else {
             emit(next,{0,0,width,height},next_color,0,mode==Case::prefix ? 2 : 1);
         }
@@ -3185,8 +3198,8 @@ void scene_fork_liveness_fixture() {
         begin.picture_layout=layout;
         begin.motion_clear=std::array<std::uint8_t,4>{0x0d,0x17,0x32,0x9a};
         motion_begin_native(*old,begin);
-        old->defer_visual(old->motion->native);
-        old->motion->native->source_time_ns=source_ns;
+        old->defer_visual(old->motion);
+        old->motion->source_time_ns=source_ns;
         old->requires_visual_scene=true;
         const vulkan_test::Readback output(g_device,4*plane*4);
         emit(rgba,depth_rect,next_color,0,1);
@@ -3249,8 +3262,8 @@ void scene_fork_liveness_fixture() {
         seal.g=bank.get();seal.picture=71;seal.picture_layout=layout;seal.motion_epoch=LV.motion_epoch;
         seal.motion_clear=std::array<std::uint8_t,4>{0x0d,0x17,0x32,0x9a};
         motion_begin_native(*bank,seal);
-        bank->motion->native->source_time_ns=source_ns;
-        bank->defer_visual(bank->motion->native);
+        bank->motion->source_time_ns=source_ns;
+        bank->defer_visual(bank->motion);
         bank->requires_visual_scene=true;
         // A shared-depth write revokes the motion tape, not the pending color.
         bank->motion.reset();

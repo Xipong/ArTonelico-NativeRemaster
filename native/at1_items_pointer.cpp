@@ -24,18 +24,12 @@ bool read_list(Ram ram, Binding b, LiveList &s, bool allow_empty) {
     }
     return true;
 }
-bool same_header(const ListState &a,const ListState &b) {
-    return a.binding==b.binding && a.category==b.category && list::same_state(a,b);
-}
-bool same_surface(const Snapshot &a,const Snapshot &b) {
-    return same_header(a,b) && at1_pointer::same_list_surface(a,b);
-}
 bool Bridge::active(Ram ram) const {LiveList s{};return read_list(ram,live_,s) && s.records.valid();}
 bool Bridge::empty_active(Ram ram) const {LiveList s{};return read_list(ram,live_,s,true)&&s.count==0;}
 bool Bridge::empty_snapshot(Ram ram,std::uint64_t frame,Viewport v,Snapshot&out) const {
     out={};LiveList s{};
     if(!supported_||!frame||!::at1::ui_coordinates::source::valid(v)||!read_list(ram,live_,s,true)||s.count!=0)return false;
-    static_cast<ListState &>(out)=s;
+    static_cast<at1_pointer::ListState<Binding> &>(out)=s;
     out.frame=frame;out.viewport=v;return true;
 }
 bool Bridge::lifetime(unsigned pc,unsigned owner,int) {

@@ -20,12 +20,14 @@
 
 ### Материал
 
-`Input::capture` сохраняет только читаемые raster/mip-компилятором значения:
-формат, размеры, фильтрацию, wrap, scissor, blend/test, маски цвета и глубины,
-TEXA, DIMX, fog и policy. Адреса размещения, identity поверхности и XY offset
-остаются у своих владельцев. Хеш выбирает набор; попадание требует полного
-равенства входов. Изменение только FIX/TEXA обновляет соответствующие operands.
-Draw получает значения программы, поэтому вытеснение её записи не меняет draw.
+Screen, World и HUD используют одинаковые 25 слов растеризации и одно
+слово фильтрации. Старший используемый mip-уровень вычисляется вместе с
+материалом. Дополнительные поля шейдера заполняются при записи примитива.
+Ключ учитывает читаемые биты формата, размеров, фильтрации, адресации,
+scissor, blend/test, масок цвета и глубины, AEM, тумана и режима рисования.
+Адреса размещения, XY offset и DIMX на материал не влияют. FIX и две
+альфы TEXA записываются при выборе программы. Они не занимают отдельные
+записи кэша. Команда получает копию итоговых значений.
 
 ### Исходные изображения
 
@@ -162,7 +164,7 @@ sets; новый запрос не перезаписывает set, котор�
 
 | Структура | Ограничение и освобождение |
 |---|---|
-| Material compiler | 128 наборов по 2 записи; последний материал имеет прямой быстрый путь |
+| Material compiler | 128 записей с проверкой полного ключа и прямым доступом к последней |
 | Texture selections | 32 набора по 4 записи, всего 128; зависимости и Texture слабые |
 | Pixel history Registry | До 16 MiB и 1024 записей; точное сравнение после хеша |
 | Pixel programs | 32 MiB cache hold; charge заранее включает возможные tile sets; большие живые leases допустимы отдельно |
@@ -190,7 +192,6 @@ Alpha, TEXA/AEM, palette coverage, scissor, mip, depth/blend и color masks
 
 | Граница | Счётчики и смысл |
 |---|---|
-| Material compiler | `compiled`, `reused`, `operand_groups`: допуски и реально обновлённые группы operands |
 | TextureViews | `requests`, `reused`, `resolved`, `source_reads`, `palette_builds` |
 | TextureDecoder | `scanned_texels`, `expanded_texels`, `programs`, `program_hits`, `support_texels`, `support_planes`, `support_hits`, `retained_program_bytes`; palette entries/programs/hits/bytes; recipes/hits/bytes/evictions/retirements |
 | HD | `[native-hd] source_observations`, `source_acquisitions`, `source_shape_filtered`, `pixel_digest_scans` |

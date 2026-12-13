@@ -1,7 +1,7 @@
 #pragma once
 #include "at1_input_events.hpp"
 #include "native_action_state.hpp"
-#include "native_input_protocol.hpp"
+#include "../runtime/include/native_input_protocol.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -12,11 +12,10 @@ namespace at1_host_input {
 using Action=at1::input::Action;
 using Edge=at1::input::Edge;
 using Source=at1::input::Source;
-enum class Target { game, menu, pointer };
+enum class Target { game, pointer };
 struct RoutedAction {
     at1::input::Event event{};
     Target target{Target::game};
-    bool repeat{};
     desktop_input::PointerDispatch pointer{};
     bool device_activity{true};
 };
@@ -28,23 +27,18 @@ struct RoutedAction {
 class InputDispatcher {
 public:
     struct Sinks {
-        std::function<void(const RoutedAction &)> menu;
         std::function<bool(const desktop_input::PointerDispatch &)> pointer;
         std::function<void(Source, unsigned)> reset;
         std::function<void(const at1::input::Event &)> game;
         std::function<void(Source, unsigned)> activity;
     };
 
-    // A menu callback can revoke the remainder of the batch. Pop-before-call
+    // A callback can revoke the remainder of the batch. Pop-before-call
     // preserves that barrier for every target, including pointer commands.
     void dispatch(const Sinks &sinks) {
         drain([&](const RoutedAction &action) {
             const auto &event=action.event;
             switch(action.target) {
-            case Target::menu:
-                if(!sinks.menu)return;
-                sinks.menu(action);
-                break;
             case Target::pointer:
                 if(!sinks.pointer || !sinks.pointer(action.pointer))return;
                 break;
@@ -100,9 +94,6 @@ public:
     void controller(unsigned port,std::uint16_t buttons,std::uint32_t time=0) {
         replace(Source::controller,port,at1::input::native_actions(buttons),time);
     }
-    void menu(Action action,Edge edge,std::uint32_t time=0,bool repeat=false,Source source=Source::desktop) {
-        enqueue({{action,edge,source,0,0,time},Target::menu,repeat});
-    }
     void pointer(const desktop_input::PointerDispatch &dispatch,std::uint32_t time=0) {
         using P=desktop_input::PointerAction;
         const auto &command=dispatch.command;
@@ -110,7 +101,7 @@ public:
             command.action==P::decrement?Action::down:
             (command.action==P::position || command.action==P::hover)?Action::count:Action::confirm;
         active_[unsigned(Source::pointer)][0]=true;
-        enqueue({{action,Edge::press,Source::pointer,0,0,time},Target::pointer,false,dispatch});
+        enqueue({{action,Edge::press,Source::pointer,0,0,time},Target::pointer,dispatch});
     }
     bool revoke(Source source,unsigned port,std::uint32_t time=0) {
         if(port>=2 || unsigned(source)>=unsigned(Source::count)) return false;
@@ -123,8 +114,7 @@ public:
         std::size_t keep=0;
         for(std::size_t i=0;i<size_;++i) {
             const auto &entry=queued(i);
-            if((entry.target==Target::game || entry.target==Target::pointer) &&
-                entry.event.source==source && entry.event.port==port) continue;
+            if(entry.event.source==source && entry.event.port==port) continue;
             if(keep!=i) queued(keep)=entry;
             ++keep;
         }
@@ -181,7 +171,7 @@ private:
         while (changed) {
             const auto action = Action(std::countr_zero(changed));
             const auto edge = (actions & at1::input::bit(action)) ? Edge::press : Edge::release;
-            if (!enqueue({{action,edge,source,std::uint8_t(port),0,time},Target::game,false,{},activity})) return false;
+            if (!enqueue({{action,edge,source,std::uint8_t(port),0,time},Target::game,{},activity})) return false;
             changed &= changed - 1;
         }
         return true;

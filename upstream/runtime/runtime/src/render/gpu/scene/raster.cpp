@@ -15,7 +15,11 @@ Look fork_alpha_look() {
     return look;
 }
 
-bool exact_unit_blend(const std::uint32_t *s, Look &l) {
+// On byte color targets, only integer coefficients in {-1,0,1}
+// can go through UNORM blending without approximating GS division or
+// clamping an intermediate. Destination alpha on CT24 is exactly 0x80.
+// A=B and FIX=0 cancel even when the source alpha exceeds 0x80.
+static bool exact_unit_blend(const std::uint32_t *s, Look &l) {
     const auto modes=s[7], a=(modes>>12)&3u, b=(modes>>14)&3u;
     const auto c=(modes>>16)&3u, d=(modes>>18)&3u, fix=s[9]&255u;
     if (!(s[0]&2048u) || (s[0]&(128u|1024u)) || s[3]>1 || a==3 || b==3 || c==3 || d==3)
@@ -130,7 +134,7 @@ Look classify(const std::uint32_t *s, bool decodable) {
 }
 
 bool resolve_screen_alpha(const ScenePrimitive &r,const SceneRasterState &source,
-                         std::array<std::uint32_t,kSetupWords> &resolved) {
+                         std::array<std::uint32_t,kSceneRasterWords> &resolved) {
     const auto *s=source.data();
     const auto primitive=unsigned(r.kind()), comparison=s[7]&7u;
     if ((s[0]&(64u|2u))!=64u || comparison<=1 || primitive>1) return false;
@@ -168,7 +172,7 @@ At1VkBuffer make_buffer(Context &c, std::uint64_t size, At1VkBufferUsage usage) 
     return at1VkDeviceCreateBuffer(c.device, &d);
 }
 
-At1VkBlendFactor factor_of(std::uint32_t f) {
+static At1VkBlendFactor factor_of(std::uint32_t f) {
     switch (f) {
     case kZero: return At1VkBlendFactor_Zero;
     case kOne: return At1VkBlendFactor_One;
@@ -176,7 +180,7 @@ At1VkBlendFactor factor_of(std::uint32_t f) {
     }
 }
 
-const char *stock_fragment(std::string_view entry) {
+static const char *stock_fragment(std::string_view entry) {
     if(entry=="fs") return "fs_stock";
     if(entry=="fs_color") return "fs_color_stock";
     if(entry=="fs_color_depth") return "fs_color_depth_stock";
@@ -186,12 +190,15 @@ const char *stock_fragment(std::string_view entry) {
     if(entry=="fs_pc_dual") return "fs_pc_dual_stock";
     if(entry=="fs_pc_dual_color_only") return "fs_pc_dual_color_only_stock";
     if(entry=="fs_screen_local") return "fs_screen_local_stock";
+    if(entry=="fs_screen_pair") return "fs_screen_pair_stock";
+    if(entry=="fs_screen_pair_d32") return "fs_screen_pair_d32_stock";
     if(entry=="fs_covered_field") return "fs_covered_field_stock";
     throw std::logic_error("unregistered stock raster fragment");
 }
 
 bool optional_interlock_program(std::string_view fragment) {
-    return fragment=="fs_map_ordered" || fragment=="fs_map_ordered_stock" ||
+    return fragment=="fs_map_coverage" || fragment=="fs_map_coverage_repeat" ||
+        fragment=="fs_map_ordered" || fragment=="fs_map_ordered_stock" ||
         fragment=="fs_map_ordered_repeat_over" || fragment=="fs_map_ordered_read_only" ||
         fragment=="fs_field_ordered" || fragment=="fs_ct24_ordered";
 }
@@ -392,7 +399,11 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
         (fragment_depth ? "fs_color_depth" : "fs_color");
     const char *fragment=raw_fragment;
     const bool solid_screen=l.solid_screen && (l.hardware_z || !l.ztest);
-    if (l.reads_fork_alpha) fragment="fs_ct24_fork";
+    const bool paired=local_color && l.ztest && l.native_compose && l.zwrite && !l.ct24_depth_sprite;
+    if (paired) {
+        fs.module=g_gpu.screen_pair_module;
+        fragment=fragment_depth ? "fs_screen_pair_d32" : "fs_screen_pair";
+    } else if (l.reads_fork_alpha) fragment="fs_ct24_fork";
     else if (local_color) {
         const bool sprite=l.ct24_sprite || l.ct24_depth_sprite;
         fs.module=sprite ? g_gpu.local_color_module : g_gpu.local_screen_module;
@@ -417,11 +428,11 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
         l.morphed_effect ? (fragment_depth ? "vs_depth_morphed" : "vs_morphed") :
         l.translated_effect ? (fragment_depth ? "vs_depth_translated" : "vs_translated") :
         fragment_depth ? "vs_depth" : "vs";
-    const auto layout=local_color ? g_gpu.local_color_pl : world ? g_gpu.world_pl :
+    const auto layout=paired ? g_gpu.screen_pair_layout : local_color ? g_gpu.local_color_pl : world ? g_gpu.world_pl :
         l.reads_fork_alpha ? g_gpu.fork_alpha_pl : g_gpu.render_pl;
     auto d=raster_descriptor(layout,vertex,{world ? &world_stream : l.camera_effect ? &effect_camera_stream : l.perspective_effect ? &effect_perspective_stream : l.morphed_effect ? &effect_morph_stream : &screen_stream,1},fs,&ds);
     if(l.camera_effect)d.vertex.module=g_gpu.effect_projection_module;
-    const bool stock=!world && l.stock_level_zero && (fragment==raw_fragment ||
+    const bool stock=l.stock_level_zero && (fragment==raw_fragment ||
         (local_color && !l.ct24_sprite && !l.ct24_depth_sprite));
     if (stock) fs.entryPoint=sv(stock_fragment(fragment));
     if (!world && fragment==raw_fragment) {
@@ -439,7 +450,7 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
     return raster_material(d,parameters,use);
 }
 
-At1VkRenderPipeline build_field_pipeline(FieldPipeline field,PipelineUse use,At1VkShaderModule shader) {
+static At1VkRenderPipeline build_field_pipeline(FieldPipeline field,PipelineUse use,At1VkShaderModule shader=nullptr) {
     const bool stock=field==FieldPipeline::gather_world_stock;
     const bool world=stock || field==FieldPipeline::gather_world;
     const bool gather=world || field==FieldPipeline::gather || field==FieldPipeline::gather_d32;
@@ -474,7 +485,7 @@ At1VkRenderPipeline pipeline_for(const Look &l, bool depth_only,
     return pipeline;
 }
 
-At1VkBlendFactor pc_factor(pc_material::Factor factor,bool dual) {
+static At1VkBlendFactor pc_factor(pc_material::Factor factor,bool dual) {
     using F=pc_material::Factor;
     switch(factor) {
     case F::zero:return At1VkBlendFactor_Zero;
@@ -487,7 +498,9 @@ At1VkBlendFactor pc_factor(pc_material::Factor factor,bool dual) {
     return At1VkBlendFactor_Zero;
 }
 
-std::uint64_t pc_pipeline_key(const pc_material::Material &material,
+// Every key describes a PC pipeline, independently of the source register
+// encoding. References and fixed fade values remain material parameters.
+static std::uint64_t pc_pipeline_key(const pc_material::Material &material,
         const pc_material::CoveragePass &pass,WorldPath path,bool replacement) {
     // The alpha-only pass has no attachment blend and returns raw opacity.
     // Its RGB factors and premultiplication are not pipeline inputs. Retaining
@@ -602,7 +615,8 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         fragment.entryPoint=sv(entry);
     }
 
-    const auto layout=literal ? g_gpu.paired_vertex_layout : paired_depth ? g_gpu.paired_roster_layout :
+    const bool local_roster=ordered_paired || (paired_depth && g_gpu.map_ordered_local);
+    const auto layout=literal ? g_gpu.paired_vertex_layout : local_roster ? g_gpu.paired_roster_layout :
         covered_field ? g_gpu.covered_field_pl : indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
     constexpr At1VkVertexBufferLayout vertices[]{world_stream,
         {At1VkVertexStepMode_Instance,sizeof(std::uint32_t),1,&world_candidate}};

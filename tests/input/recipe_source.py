@@ -43,7 +43,7 @@ STANDALONE_CASES = r'''int main(int argc,char **argv) {try {
  check(argc==2,"ELF path");fixture::load_retail_ram(argv[1]);
  for(int mode:{3,4}) for(int scroll:{0,4}) {
   seed_recipe(mode,16,scroll);draw();auto old=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
-  auto a=handle(event(rp::EventKind::move));check(a.ordinal==scroll+1&&a.recipe_id==10,"coordinate->filtered ordinal->recipeID");
+  auto a=handle(event(rp::EventKind::move));check(a.ordinal==scroll+1&&a.item_id==10,"coordinate->filtered ordinal->recipeID");
   check(std::equal(old.begin(),old.end(),g_ram),"bridge itself writes no guest RAM");setter(a);
   check(ld16(G+1088)==scroll+1&&ld16(G+1092)==scroll&&ld32(G+2144)==unsigned(scroll),"original setter retains scroll/cache");
   check(g_ram[G+48]==255&&g_ram[G+49]==0,"original setter refreshes highlight cache");

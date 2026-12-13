@@ -5,13 +5,11 @@
 #include "desktop_pointer.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/system.hpp"
-#include "at1_source_menu_registry.hpp"
 #include <algorithm>
 #include <limits>
 #include <type_traits>
 
 namespace ps2::at1_desktop_pointer {
-using ::at1::source_ui::native_menu_spec;
 
 void Coordinator::publish_surface(desktop_input::Surface surface) {
     switch (owner_) {
@@ -27,7 +25,7 @@ void Coordinator::publish_surface(desktop_input::Surface surface) {
         surface.can_hover = item_target_presented_.phase == 0;
         break;
     case Owner::shop:
-        surface.can_hover = shop_presented_valid_ || shop_confirm_presented_valid_;
+        surface.can_hover = shop_presented_valid_ || confirm_presented_valid_;
         break;
     default:
         break;
@@ -82,7 +80,7 @@ bool Coordinator::same_geometry_actions(const MenuActions &a,const MenuActions &
         if constexpr (std::is_same_v<T, ItemsActions>) {
             return left.items_list_valid==right.items_list_valid && left.items_empty_valid==right.items_empty_valid &&
                 left.items_tabs_valid==right.items_tabs_valid &&
-                (!(left.items_list_valid||left.items_empty_valid) || at1_items_pointer::same_surface(left.items,right.items)) &&
+                (!(left.items_list_valid||left.items_empty_valid) || at1_pointer::same_surface(left.items,right.items)) &&
                 (!left.items_tabs_valid || at1_items_categories::same_surface(left.item_tabs,right.item_tabs));
         } else if constexpr (std::is_same_v<T, KeyboardMenuBinding> || std::is_same_v<T, ExtraPopup> || std::is_same_v<T, TitleActions>) {
             return left==right;
@@ -103,7 +101,9 @@ void Coordinator::publish_geometry(const MenuImage &author) {
         geometry_author_=author;
         source.actions=geometry_author_;source.actions_revision=geometry_actions_revision_;
         const auto add=[&](auto r) {pg::add(source,{r.left,r.top,r.right,r.bottom});};
-        if (s.owner==Owner::title_extra || s.owner==Owner::reyvateil) {
+        if (const auto *confirm=std::get_if<at1_confirmation::Snapshot>(&s.data)) {
+            for (const auto &row:confirm->rows) add(row);
+        } else if (s.owner==Owner::title_extra || s.owner==Owner::reyvateil) {
             const auto &popup=std::get<ExtraPopup>(s.data);
             for (unsigned i=0;i<popup.count;++i) add(popup.rows[i]);
         } else if (s.owner==Owner::title) {
@@ -117,8 +117,6 @@ void Coordinator::publish_geometry(const MenuImage &author) {
                 for (const auto &row:list->rows) if (row.ordinal>=0) add(row.rect);
             } else if (const auto *quantity=std::get_if<at1_shop_pointer::QuantitySnapshot>(&s.data))
                 add(quantity->panel);
-            else if (const auto *confirm=std::get_if<at1_shop_pointer::ConfirmationSnapshot>(&s.data))
-                for (const auto &row:confirm->rows) add(row);
         } else if (s.owner==Owner::choice) {
             const auto &ui = std::get<at1_pointer::Snapshot>(s.data);
             for(int i=0;i<ui.count && i<int(ui.items.size());++i)add(ui.items[i].rect);
@@ -131,9 +129,6 @@ void Coordinator::publish_geometry(const MenuImage &author) {
             const auto &ui = std::get<ItemsActions>(s.data);
             if(ui.items_list_valid)for(const auto &r:ui.items.rows)if(r.ordinal>=0)add(r.rect);
             if(ui.items_tabs_valid)for(const auto r:ui.item_tabs.tabs)add(r);
-        } else if (s.owner==Owner::items_confirmation) {
-            const auto &ui = std::get<at1_items_confirmation::Snapshot>(s.data);
-            for(const auto r:ui.tabs)add(r);
         } else if (s.owner==Owner::items_target) {
             const auto &ui = std::get<at1_items_target::Snapshot>(s.data);
             for(const auto &r:ui.cards)if(r.visible)add(r.rect);
@@ -233,8 +228,8 @@ void Coordinator::flush(SourceRam ram) {
         }
         if (!viewport_matches) {
             main_cancel_pending_=false;main_cancel_image_={};
-            transport_.clear();recipe_.cancel_actions();items_.cancel_actions();items_pending_=false;battle_.cancel();
-            recipe_pending_=battle_pending_=false;
+            transport_.clear();recipe_.cancel_actions();items_.cancel_actions();battle_.cancel();
+            battle_pending_=false;
             battle_acked_.clear();
         }
         const auto publish_navigation=[&](bool start=false) {
@@ -293,23 +288,21 @@ void Coordinator::flush(SourceRam ram) {
                 if (list->binding!=shop_identity_) continue;
                 if (!present_selector(shop_presented_,shop_presented_valid_,projected(*list),true,true,[&]{
                     shop_.cancel_actions();
-                    shop_pending_=false;
                 },shop_.active(ram))) return;
             } else if (const auto *quantity=std::get_if<at1_shop_pointer::QuantitySnapshot>(&data)) {
                 if (quantity->binding!=shop_identity_) continue;
                 if (!present_selector(quantity_presented_,quantity_presented_valid_,projected(*quantity),true,true,
                         [&]{quantity_operand_=0;},at1_shop_pointer::quantity_matches(ram,*quantity))) return;
-            } else if (const auto *confirm=std::get_if<at1_shop_pointer::ConfirmationSnapshot>(&data)) {
-                if (confirm->binding!=shop_identity_) continue;
-                if (!present_selector(shop_confirm_presented_,shop_confirm_presented_valid_,projected(*confirm),true,true,
-                        [&]{shop_confirm_pending_=-1;},at1_shop_pointer::confirmation_rows_match(ram,*confirm))) return;
+            } else if (const auto *confirm=std::get_if<at1_confirmation::Snapshot>(&data)) {
+                if (confirm->binding!=at1_confirmation::Binding{shop_identity_}) continue;
+                if (!present_selector(confirm_presented_,confirm_presented_valid_,projected(*confirm),true,true,
+                        [&]{confirm_pending_=-1;},at1_confirmation::matches(ram,*confirm))) return;
             } else if (matches_navigation(std::get<KeyboardMenuBinding>(data))) {
-                if (shop_presented_valid_ || quantity_presented_valid_ || shop_confirm_presented_valid_) {
+                if (shop_presented_valid_ || quantity_presented_valid_ || confirm_presented_valid_) {
                     shop_.cancel_actions();
-                    shop_pending_=false;
                     quantity_operand_=0;
-                    shop_confirm_pending_=-1;
-                    shop_presented_valid_=quantity_presented_valid_=shop_confirm_presented_valid_=false;
+                    confirm_pending_=-1;
+                    shop_presented_valid_=quantity_presented_valid_=confirm_presented_valid_=false;
                     if (!serial(menu_surface_)) return;
                 }
                 transport_.clear();
@@ -340,9 +333,9 @@ void Coordinator::flush(SourceRam ram) {
             if(ui.binding!=item_target_.binding()||!at1_items_target::active(ram,item_target_.binding()))continue;
             if (!present_selector(item_target_presented_,item_target_presented_valid_,ui,true,false,[&]{item_target_pending_=-1;})) return;
         } else if(owner_==Owner::items_confirmation) {
-            const auto ui = projected(std::get<at1_items_confirmation::Snapshot>(actions->data));
-            if(!(ui.binding==items_.binding())||!at1_items_confirmation::active(ram,items_.binding()))continue;
-            if (!present_selector(item_confirm_presented_,item_confirm_presented_valid_,ui,true,false,[&]{item_confirm_pending_=-1;})) return;
+            const auto ui = projected(std::get<at1_confirmation::Snapshot>(actions->data));
+            if(ui.binding!=at1_confirmation::Binding{items_.binding()}||!at1_confirmation::active(ram,items_.binding()))continue;
+            if (!present_selector(confirm_presented_,confirm_presented_valid_,ui,true,false,[&]{confirm_pending_=-1;})) return;
         } else if (owner_==Owner::items) {
             const auto ui = projected(std::get<ItemsActions>(actions->data));
             const auto binding=items_.binding();
@@ -356,9 +349,9 @@ void Coordinator::flush(SourceRam ram) {
             const bool list_pointer=lists && (!ui.items_empty_valid||tabs) && viewport_matches && geometry;
             const bool tab_pointer=tabs && viewport_matches && geometry;
             if (list_pointer!=items_presented_valid_ || tab_pointer!=item_tabs_presented_valid_ ||
-                (list_pointer&&!at1_items_pointer::same_surface(items_presented_,ui.items)) ||
+                (list_pointer&&!at1_pointer::same_surface(items_presented_,ui.items)) ||
                 (tab_pointer&&!at1_items_categories::same_surface(item_tabs_presented_,ui.item_tabs))) {
-                transport_.clear(); items_.cancel_actions(); items_pending_=false;
+                transport_.clear(); items_.cancel_actions();
                 if (!serial(menu_surface_)) return;
             }
             items_presented_=ui.items; items_presented_valid_=list_pointer;
@@ -371,7 +364,6 @@ void Coordinator::flush(SourceRam ram) {
             if (!(ui.binding==recipe_.binding()) || consumed_recipe_==ui.binding.generation) continue;
             if (!present_selector(recipe_presented_,recipe_presented_valid_,ui,ui.selector_flags&0x400,true,[&]{
                 recipe_.cancel_actions();
-                recipe_pending_=false;
             })) return;
         } else if (owner_==Owner::choice) {
             const auto ui = projected(std::get<at1_pointer::Snapshot>(actions->data));
@@ -415,11 +407,11 @@ void Coordinator::on_frame_submitted(SourceRam ram,std::uint64_t frame,
     last_submitted_=frame;
     const auto limit = input_receipt_base + std::min(playout_ticks, 1u);
     const bool pc=owner_==Owner::pc_page;
-    if (pc) at1_system_menu::record_pointer_source(frame,environment_.revision(),viewport_matches);
     const bool image_can_recover=pc || bool(::at1::presented_geometry::active);
     auto *source = presentation_.submit(frame, limit, image_can_recover);
     if (source) collect_submission(*source, ram, viewport_matches);
-    else if (image_can_recover && !pc) {
+    else if (pc) at1_system_menu::pointer_collect(frame,environment_.revision(),viewport_matches);
+    else if (image_can_recover) {
         // The render submission owns these actions once its source roster
         // has been sealed, even when all EE snapshot slots are occupied.
         Submitted image(frame);
@@ -433,49 +425,30 @@ void Coordinator::collect_submission(Submitted &s, SourceRam ram,
     const auto frame = s.frame;
     s.epoch=epoch_; s.owner=owner_;
     s.viewport_matches=viewport_matches;
-    const auto collect_keys=[&](std::uint64_t token,const auto &binding) {
-        if (token!=frame || !matches_navigation(binding)) return false;
-        s.data=live_navigation_;
-        return true;
-    };
     if (owner_ == Owner::field) {
         const auto field = field_.collected(ram,frame);
         if (viewport_matches && field.frame == frame && field_unblocked(ram)) s.data = field;
     } else if (owner_ == Owner::pc_page) {
-        auto &pc = s.data.emplace<at1_system_menu::PointerSnapshot>();
-        if (!at1_system_menu::pointer_collect(frame, environment_.revision(), pc)) s.data.emplace<std::monostate>();
-    } else if (owner_ == Owner::music_hall) {
-        collect_keys(music_.evidence.token(),music_.evidence.collected());
-    } else if (owner_ == Owner::grathnode) {
-        collect_keys(grathnode_evidence_.token(),grathnode_evidence_.collected());
-    } else if (owner_ == Owner::reyvateil) {
-        if (collect_keys(reyvateil_collected_frame_,reyvateil_collected_) && extra_popup_.viewer==reyvateil_collected_)
-            s.emplace_menu<ExtraPopup>(extra_popup_);
-    } else if (owner_ == Owner::gallery) {
-        collect_keys(gallery_evidence_.token(),gallery_evidence_.collected());
-    } else if (owner_ == Owner::movie_theater) {
-        collect_keys(movie_.evidence.token(),movie_.evidence.collected());
-    } else if (owner_ == Owner::title_extra) {
-        if (collect_keys(extra_evidence_.token(),extra_evidence_.collected()) && extra_popup_.binding==extra_evidence_.collected())
-            s.emplace_menu<ExtraPopup>(extra_popup_);
-    } else if (owner_ == Owner::title) {
-        if (collect_keys(title_evidence_.token(),title_evidence_.collected()) &&
-            title_collected_.rows[0].right>title_collected_.rows[0].left)
+        if(const auto *pc=at1_system_menu::pointer_collect(frame,environment_.revision(),viewport_matches))s.data=*pc;
+    } else if (!std::holds_alternative<std::monostate>(drawn_navigation_) && drawn_navigation_==live_navigation_) {
+        s.data=drawn_navigation_;
+        if(owner_==Owner::title && title_collected_.rows[0].right>title_collected_.rows[0].left)
             s.emplace_menu<TitleActions>(title_collected_);
-    } else if (owner_ == Owner::save_slots) {
-        collect_keys(save_evidence_.token(),save_evidence_.collected());
-    } else if (native_menu_spec(owner_) != nullptr) {
-        if (!collect_keys(equipment_collected_frame_,equipment_collected_) || owner_!=Owner::shop) return;
-        const auto collected=[&](bool valid,const auto &image) {
-            return valid && image.frame==frame && image.binding==shop_identity_;
-        };
-        if (collected(shop_collected_valid_,shop_collected_))
-            s.emplace_menu<at1_shop_pointer::Snapshot>(shop_collected_);
-        else if (collected(quantity_collected_valid_,quantity_collected_))
-            s.emplace_menu<at1_shop_pointer::QuantitySnapshot>(quantity_collected_);
-        else if (collected(shop_confirm_collected_valid_,shop_confirm_collected_))
-            s.emplace_menu<at1_shop_pointer::ConfirmationSnapshot>(shop_confirm_collected_);
-        else s.emplace_menu<KeyboardMenuBinding>(equipment_collected_);
+        else if((owner_==Owner::title_extra && matches_navigation(extra_popup_.binding)) ||
+                (owner_==Owner::reyvateil && matches_navigation(extra_popup_.viewer)))
+            s.emplace_menu<ExtraPopup>(extra_popup_);
+        else if(owner_==Owner::shop) {
+            const auto collected=[&](bool valid,const auto &image) {
+                return valid && image.frame==frame && image.binding==shop_identity_;
+            };
+            if (collected(shop_collected_valid_,shop_collected_))
+                s.emplace_menu<at1_shop_pointer::Snapshot>(shop_collected_);
+            else if (collected(quantity_collected_valid_,quantity_collected_))
+                s.emplace_menu<at1_shop_pointer::QuantitySnapshot>(quantity_collected_);
+            else if (confirm_collected_valid_ && confirm_collected_.frame==frame && confirm_collected_.binding==at1_confirmation::Binding{shop_identity_})
+                s.emplace_menu<at1_confirmation::Snapshot>(confirm_collected_);
+            else s.emplace_menu<KeyboardMenuBinding>(std::get<KeyboardMenuBinding>(drawn_navigation_));
+        }
     } else if (owner_ == Owner::main_menu) {
         if (collected_valid_ && collected_.frame==frame && consumed_menu_!=collected_.binding.generation)
             s.emplace_menu<at1_crafting_pointer::Snapshot>(collected_);
@@ -486,8 +459,8 @@ void Coordinator::collect_submission(Submitted &s, SourceRam ram,
         if (item_target_collected_valid_ && item_target_collected_.frame==frame && at1_items_target::active(ram,item_target_.binding()))
             s.emplace_menu<at1_items_target::Snapshot>(item_target_collected_);
     } else if (owner_ == Owner::items_confirmation) {
-        if (item_confirm_collected_valid_ && item_confirm_collected_.frame==frame && at1_items_confirmation::active(ram,items_.binding()))
-            s.emplace_menu<at1_items_confirmation::Snapshot>(item_confirm_collected_);
+        if (confirm_collected_valid_ && confirm_collected_.frame==frame && at1_confirmation::active(ram,items_.binding()))
+            s.emplace_menu<at1_confirmation::Snapshot>(confirm_collected_);
     } else if (owner_ == Owner::items) {
         const bool list = items_collected_valid_ && items_collected_.frame==frame && items_.active(ram);
         const bool tabs = item_tabs_collected_valid_ && item_tabs_collected_.frame==frame && at1_items_categories::active(ram,items_.binding());

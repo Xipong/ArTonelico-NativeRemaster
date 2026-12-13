@@ -8,7 +8,7 @@ namespace at1_host_input {
 // SDL may deliver both edges of a short press before the next game frame.
 // Keep the same frame lifetime as keyboard buttons instead of losing that
 // press when SDL_GameControllerGetButton already reports its released state.
-// The caller owns the device identity, physical release gate and Select chord.
+// The caller owns the device identity and physical release gate.
 class ControllerButtons {
 public:
     void event(std::uint16_t mask, bool down, bool allowed) {
@@ -18,7 +18,7 @@ public:
             else buttons_[bit].release();
         }
     }
-    // Chords need the state at this event, not SDL's final snapshot after a
+    // Use the state at this event, not SDL's final snapshot after a
     // queued press and release. Suppression revokes pulses, not held identity.
     std::uint16_t held() const {
         std::uint16_t result = 0;

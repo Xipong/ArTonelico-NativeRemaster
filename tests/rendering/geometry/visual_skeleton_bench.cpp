@@ -1,6 +1,6 @@
 // Builds with the same flags and include paths as continuous_animation_cpu.cpp.
 // Each visual sample reads one model transform and four palette joints per actor.
-#include "at1_hip_game_pose.hpp"
+#include "skeleton_fixture.hpp"
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -38,9 +38,9 @@ int main(int argc,char **argv) try {
             const auto &normal=node.parent==~0u ? identity : exact[node.parent].normal;
             exact[node.ordinal]=compose_joint(end[node.ordinal],node.pivot,parent,normal,0);
         }
-        std::vector<std::unique_ptr<VisualSkeletonPose>> skeletons;
-        for(unsigned i=0;i<actors;++i)skeletons.push_back(std::make_unique<VisualSkeletonPose>(
-            order,end,exact,identity,0,AnimationClock{},to,std::nullopt,start,from));
+        std::vector<std::shared_ptr<const VisualSkeletonTimeline>> skeletons;
+        for(unsigned i=0;i<actors;++i)skeletons.push_back(fixture_pose(
+            order,end,exact,identity,0,AnimationClock{},to,nullptr,std::nullopt,start,from));
         for(unsigned i=0;i<warmup+samples;++i) {
             const auto ns=moving ? std::int64_t(i+1)*period/(samples+warmup+1) : period+i+1;
             const auto begin_cpu=cpu();const auto begin=std::chrono::steady_clock::now();

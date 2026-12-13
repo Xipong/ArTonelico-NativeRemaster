@@ -98,8 +98,8 @@ struct Fixture {
     }
 
     page::PointerSnapshot collect() {
-        ++ps2::pc_frame;page::PointerSnapshot p;
-        assert(page::pointer_collect(ps2::pc_frame,display.revision,p));return p;
+        const auto *p=page::pointer_collect(++ps2::pc_frame,display.revision,true);
+        assert(p);return *p;
     }
     void present(const page::PointerSnapshot &p,std::uint64_t surface=777) {
         assert(page::pointer_present(p,surface));

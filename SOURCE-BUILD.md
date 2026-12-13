@@ -60,6 +60,10 @@ Windows fixtures используют AT1_WINDOWS_CXX и AT1_VULKAN_ROOT. [Пи�
 
 Кэш повторно использует точные совпадения ELF, translator, входов этапов и toolchain. Исходный EE-перевод допускается один раз, все native-преобразования составляют одну компиляцию; итоговые generated-файлы связаны единой записью `at1-native-compilation.json`. Неизменные файлы сохраняют mtime и объекты Ninja. Rust dependencies Windows используют at1-vulkan-target/shared-v1. Для диагностики сохраните build-receipt.json с jobs, build_workspace, translation_cache, native_stage_cache_hits и timings. Кэш удаляйте после остановки сборок.
 
+При `--jobs N` с N > 1 генерация C++ и сборка Vulkan идут одновременно. Cargo получает N-1 заданий, затем Ninja собирает PLAYER с полным лимитом N. При `--jobs 1` этапы выполняются последовательно. В `build-receipt.json` поле `timings.vulkan_seconds` показывает полное время сборки Vulkan, а `timings.vulkan_wait_seconds` учитывает только ожидание её завершения после генерации. Время параллельных этапов нельзя складывать.
+
+PLAYER компилирует реализацию отложенных записей RAM в `memory.cpp`. После изменения `projected_ram.hpp` Ninja пересобирает этот объект и перелинковывает PLAYER. Изменения общих интерфейсов в `memory.hpp` по-прежнему требуют пересборки потребителей. Для независимых CPU-тестов без библиотеки движка те же определения подключаются inline.
+
 ## ThinLTO и PGO
 
 Builder и Windows CI используют --lto off по умолчанию. --lto thin выделяет отдельный workspace и требует совместимые Clang и LLVM. Точность и -ffp-contract=off сохраняются.

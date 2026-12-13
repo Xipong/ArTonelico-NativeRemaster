@@ -73,6 +73,19 @@ int hit_row(Event e, const Menu &s) {
         if (ui::contains(s.items[i].rect,point)) return i;
     return -1;
 }
+// Ambiguous overlapping hits are never resolved by draw order.
+template<std::size_t N>
+int hit_enabled(const std::array<Rect,N> &rows,const std::array<std::uint8_t,N> &flags,
+                Viewport view,double x,double y,std::uint64_t revision) {
+    if (revision!=view.revision || !valid(view) || !std::isfinite(x) || !std::isfinite(y)) return -1;
+    const auto point=to_logical(view,{x,y});
+    int hit=-1;
+    for (unsigned i=0;i<N;++i) if (contains(rows[i],point)) {
+        if (hit!=-1) return -1;
+        hit=int(i);
+    }
+    return hit>=0 && (flags[hit]&1) ? hit : -1;
+}
 inline bool row_template(::at1::source_ui::SourceRamView r, unsigned base, unsigned width) {
     constexpr std::array<unsigned,3> sprites{0x412270,0x4122c0,0x412220};
     for (unsigned k=0;k<3;++k) {

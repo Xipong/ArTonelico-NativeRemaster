@@ -188,24 +188,19 @@ inline void decode_material(scene_source::WorldMaterial &material,std::span<cons
 // resource. Keep the exact source leases that can change that choice, separate
 // from pose data and the geometry owner's layout/vertex leases.
 struct MaterialInputs {
-    struct Source {
-        std::shared_ptr<const at1_geometry::WorldResources::InputRevision> revision;
-        std::uint64_t snapshot{};
-    };
     struct Texture {
         unsigned address{};
         std::uint64_t revision{};
     };
     // Section and Shape selectors, plus up to two selected material records.
-    std::array<Source,4> sources{};
+    std::array<at1_geometry::WorldResources::InputSnapshot,4> sources{};
     std::shared_ptr<const at1_geometry::WorldResources::InputChange> index_layout;
     std::array<Texture,2> textures{};
     unsigned source_count{},texture_count{};
     std::uint64_t bindings=hip_textures::material_binding_revision;
 
     void watch(const std::shared_ptr<const at1_geometry::WorldResources::InputRevision> &revision) {
-        if (!revision) throw std::runtime_error("HiP material source lease is unavailable");
-        sources[source_count++]={revision,revision->value};
+        sources[source_count++]=at1_geometry::WorldResources::InputSnapshot(revision);
     }
     void watch(unsigned address,unsigned bytes) {
         watch(at1_geometry::world_resources.watch_input<MaterialInputs>(address,bytes));
@@ -217,10 +212,7 @@ struct MaterialInputs {
     }
     bool unchanged() {
         if (!source_count || (index_layout && index_layout->pending)) return false;
-        for (unsigned i=0;i<source_count;++i) {
-            const auto &source=sources[i];
-            if (source.revision->value!=source.snapshot) return false;
-        }
+        for(unsigned i=0;i<source_count;++i)if(sources[i].changed())return false;
         if (bindings!=hip_textures::material_binding_revision) {
             for (unsigned i=0;i<texture_count;++i) {
                 const auto &source=textures[i];
@@ -340,6 +332,15 @@ struct UvTransfer {
 struct UvPlan {
     static constexpr unsigned no_capture=~0u;
     std::vector<unsigned> captures;
+    // Compile the immutable traversal once per input bank. A dynamic model
+    // updates one pose per span. Settled sections only revisit UV producers.
+    struct SectionPlan {
+        unsigned first_capture{},past_capture{};
+        bool uses_program{};
+    };
+    std::vector<SectionPlan> sections;
+    std::vector<unsigned> capture_rows;
+    std::vector<unsigned> runs;
     std::vector<std::optional<UvProducer>> samples; // Bank8 only
     bool has_sample(std::size_t index) const {return !samples.empty() && samples[index].has_value();}
     std::vector<UvTransfer> transfers;
@@ -665,7 +666,6 @@ struct OrderedSection {
     std::shared_ptr<const scene_source::DeferredIndexOrder> frozen_order;
     bool source_vertices_valid{};
 
-    const VertexView::Table &vertex_table() const noexcept {return frozen ? *frozen->vertices : vertices;}
     std::size_t logical_count() const noexcept {return frozen ? frozen->authored->size() : authored_order.size();}
     void freeze_vertices(bool validated) {
         auto source=std::make_shared<OrderedSource>();
@@ -689,10 +689,6 @@ struct OrderedSection {
         frozen=std::move(source);source_vertices_valid=validated;
         depth.reset();frozen_order.reset();
     }
-    const VertexView::Order &order_indices() const {
-        if(!frozen)throw std::logic_error("HiP ordered source table not frozen");
-        return frozen_order ? frozen_order->indices() : *frozen->authored;
-    }
     std::shared_ptr<const VertexView> vertex_window(unsigned first,unsigned count,bool carry) const {
         if(!frozen)throw std::logic_error("HiP ordered source table not frozen");
         return std::make_shared<const VertexView>(frozen->vertices,source_vertices_valid,first,count,carry,
@@ -708,15 +704,6 @@ struct OrderedSection {
         // slot weights directly without retaining or sorting that camera.
         if(!frozen_order || !stable_weights() || frozen->uniform_weights)return view;
         return std::make_shared<const VertexView>(frozen->vertices,source_vertices_valid,first,count,carry,frozen->authored);
-    }
-    scene_source::WorldVertex vertex(unsigned slot) const {
-        const auto &table=vertex_table();
-        auto value=table[order_indices()[slot]];
-        if(!ordered_appearance) {
-            const auto &appearance=table[(*frozen->authored)[slot]];
-            value.uv=appearance.uv;value.q=appearance.q;value.uv_w=appearance.uv_w;value.extra=appearance.extra;
-        }
-        return value;
     }
     bool project(const std::shared_ptr<const OrderBuckets> &buckets) {
         if(!frozen)throw std::logic_error("HiP ordered source table not frozen");
@@ -1339,6 +1326,26 @@ inline const UvPlan &Part::uv_plan(UvMode mode,bool bank) const {
         if(live_phase[i])require_producer(*sample);
         else sample.reset();
     }
+    plan.runs.resize(meshes.size(),1);
+    plan.sections.reserve(sections.size());
+    for(const auto &section:sections) {
+        UvPlan::SectionPlan range{unsigned(plan.capture_rows.size())};
+        for(auto i=section.begin;i<section.end;++i) {
+            const bool capture=plan.captures[i]!=UvPlan::no_capture;
+            if(capture)plan.capture_rows.push_back(unsigned(i));
+            if(capture || meshes[i].geometry)range.uses_program=true;
+        }
+        range.past_capture=unsigned(plan.capture_rows.size());
+        plan.sections.push_back(range);
+        // Keep the first row of each phase, material and UV observation.
+        // Every following geometry row in a run has the same program.
+        for(auto i=section.end;i>section.begin+1;) {
+            --i;
+            if(i%model_batch_limit && meshes[i].geometry && meshes[i-1].geometry &&
+                plan.captures[i]==UvPlan::no_capture && !(animated && meshes[i].input_words))
+                plan.runs[i-1]+=plan.runs[i];
+        }
+    }
     plan.reverse_side=side!=bank;
     return cached.emplace(std::move(plan));
 }
@@ -1573,10 +1580,28 @@ class ModelRoster {
         std::shared_ptr<const at1_geometry::WorldBatchLease> lease;
         bool dirty{};
     };
+    struct SectionKey {
+        ModelStateLease program;
+        scene_source::WorldMaterialLease material;
+        std::shared_ptr<const scene_source::WorldAnimation> animation;
+        bool operator==(const SectionKey &) const=default;
+    };
+    std::vector<std::optional<SectionKey>> sections_;
     std::vector<Draw> rows_;
     std::vector<Group> groups_;
 public:
     explicit ModelRoster(std::size_t rows) : rows_(rows),groups_((rows+model_batch_limit-1)/model_batch_limit) {}
+    void changed_pose() {sections_.clear();}
+    // The part, clip record, node index and attributes are fixed for the
+    // settled pose. Dirty material rows still compare independently below.
+    bool unchanged(unsigned i,const ModelStateLease &program,const scene_source::WorldMaterialLease &material,
+                   const std::shared_ptr<const scene_source::WorldAnimation> &animation) {
+        if(i>=sections_.size())sections_.resize(i+1);
+        auto &key=sections_[i];
+        if(key && key->program==program && key->material==material && key->animation==animation)return true;
+        key.emplace(SectionKey{program,material,animation});
+        return false;
+    }
     const Draw &row(std::size_t index) const noexcept {return rows_[index];}
     void replace(std::size_t index,Draw draw) noexcept {
         rows_[index]=std::move(draw);
@@ -1611,7 +1636,8 @@ class ModelInstance {
     std::optional<ModelRoster> roster_;
 public:
     std::vector<ModelStateLease> sections;
-    explicit ModelInstance(const Part &part) : sections(part.sections.size()) {}
+    std::weak_ptr<const Part> part;
+    explicit ModelInstance(const std::shared_ptr<const Part> &owner):sections(owner->sections.size()),part(owner) {}
     ModelRoster *settled_roster(std::size_t meshes,const scene_source::Matrix &model,
                                 const scene_source::Matrix &normal,const scene_source::Matrix &camera,
                                 const std::array<scene_source::Vector,4> &appearance,
@@ -1622,6 +1648,7 @@ public:
             !std::memcmp(&previous_pose_->camera,&camera,sizeof(camera)) &&
             !std::memcmp(&previous_pose_->appearance,&appearance,sizeof(appearance));
         if(!quiet) {
+            if(roster_)roster_->changed_pose();
             previous_pose_=Pose{model,normal,camera,appearance,program,attributes,joint};
             return nullptr;
         }
@@ -1629,27 +1656,34 @@ public:
         return &*roster_;
     }
 };
-// The Clip resource supplies a permanent, ordered array of node addresses.
-// Visibility, the selected Shape part, matrices, and blend references
-// remain live game values at those addresses.
-class ModelNode {
-    mutable std::weak_ptr<const Part> parameter_part_;
-    mutable std::optional<ModelInstance> instance_;
-public:
-    const unsigned record;
-    const unsigned blend_offset;
-    ModelNode(unsigned address,unsigned offset) noexcept : record(address),blend_offset(offset) {}
-    ModelInstance &instance(const std::shared_ptr<const Part> &part) const {
-        if(parameter_part_.lock()!=part) {
-            parameter_part_.reset();
-            instance_.emplace(*part);
-            parameter_part_=part;
-        }
-        return *instance_;
-    }
+struct ModelCameraReceipt {
+    std::uint64_t owner{};
+    std::shared_ptr<const scene_source::Camera> key;
 };
+// The Clip count alone defines this table's lifetime. A skipped row
+// needs no parameters. Visibility, blends and part selection are live.
 struct ModelHierarchy {
-    std::vector<ModelNode> nodes;
+    mutable ModelCameraReceipt held_camera;
+    unsigned first{};
+    mutable std::vector<std::optional<ModelInstance>> instances;
+
+    unsigned record(unsigned index) const {return first+hip_pose::clip_stride*index;}
+    ModelInstance &instance(unsigned index,const std::shared_ptr<const Part> &part) const {
+        auto &slot=instances[index];
+        if(!slot || slot->part.lock()!=part)slot.emplace(part);
+        return *slot;
+    }
+    std::int32_t next(unsigned &index,unsigned blends,auto bind) const {
+        for(;index<instances.size();++index) {
+            const auto row=record(index);
+            if(read<std::uint32_t>(row+8)&1u)continue;
+            const auto blend=read<std::uint32_t>(blends+4*index);
+            if(blend!=~0u)bind(blend);
+            const auto selected=read<std::int32_t>(row+12);
+            if(selected!=-1)return selected;
+        }
+        return -1;
+    }
 };
 inline std::shared_ptr<const ModelHierarchy> model_hierarchy(unsigned address) {
     address=source_address(address,16);
@@ -1660,9 +1694,9 @@ inline std::shared_ptr<const ModelHierarchy> model_hierarchy(unsigned address) {
             std::int32_t authored_count;
             std::memcpy(&authored_count,input.data(),sizeof(authored_count));
             const auto count=unsigned(std::max(0,authored_count));
-            advance(address,16ull+144ull*count);
-            out.nodes.reserve(count);
-            for(unsigned i=0;i<count;++i)out.nodes.emplace_back(address+16+144*i,4*i);
+            advance(address,hip_pose::block_header+std::uint64_t(hip_pose::clip_stride)*count);
+            out.first=address+hip_pose::block_header;
+            out.instances.resize(count);
             return true;
         });
     if(!hierarchy)throw std::runtime_error("HiP Clip hierarchy is invalid");
@@ -2152,13 +2186,10 @@ inline void inherit_part(unsigned state,unsigned index) {
 inline void inherit_shape(unsigned state) {
     const auto hierarchy=model_hierarchy(pointer(state+12));
     const auto blends=pointer(state+52);
-    for(const auto &node:hierarchy->nodes) {
-        const auto record=node.record;
-        if(read<std::uint32_t>(record+8)&1u)continue;
-        const auto blend=read<std::uint32_t>(blends+node.blend_offset);
-        if(blend!=~0u)binding.blend=physical(blend);
-        const auto selected=read<std::int32_t>(record+12);
-        if(selected!=-1)inherit_part(state,unsigned(selected));
+    for(unsigned index=0;;++index) {
+        const auto part=hierarchy->next(index,blends,[](unsigned blend){binding.blend=physical(blend);});
+        if(part==-1)return;
+        inherit_part(state,unsigned(part));
     }
 }
 inline bool recover_binding(unsigned node,unsigned target,unsigned depth=0) {
@@ -2196,13 +2227,38 @@ inline at1_model_collection::ModelCamera common_camera(unsigned common) {
     if(const auto *model=at1_model_collection::registry.model_for_common(common))return model->camera;
     return {read<scene_source::Matrix>(common),read<scene_source::Matrix>(common+64)};
 }
-inline scene_source::Camera model_camera(unsigned common,const at1_model_collection::ModelCamera &matrices) {
+inline scene_source::Camera model_camera(unsigned common,const at1_model_collection::ModelCamera &matrices,
+                                         ModelCameraReceipt &held) {
     constexpr unsigned camera=0xc26870;
     const auto projection=read<scene_source::Matrix>(camera);
     if(matrices.combined==read<scene_source::Matrix>(camera+192) && matrices.view==read<scene_source::Matrix>(camera+64))
-        if(const auto known=field_camera::find_matrices(matrices.view,projection))return *known;
+        if(const auto known=field_camera::find_matrices(matrices.view,projection)) {
+            held={};
+            return *known;
+        }
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
-    return *field_camera::hold_matrices(common,matrices.combined,identity);
+    const auto *model=at1_model_collection::registry.model_for_common(common);
+    if(!model || model->facing!=at1_model_collection::CameraFacing::scene) {
+        held={};
+        if(const auto *value=field_camera::hold_matrices(common,matrices.combined,identity))return *value;
+        throw std::runtime_error("Invalid HiP camera matrix");
+    }
+    // A matrix-only key evicted before an edit is a terminal observation.
+    // Reuse that exact detached endpoint instead of displacing the next
+    // live owner. Field yaw/zoom cuts address nonzero camera objects,
+    // never a matrix-only source. A changed matrix or epoch still cuts.
+    const auto &key=held.key;
+    if(key && held.owner==model->lifetime && key->identity==(std::uint64_t(common)<<32) &&
+       key->time.epoch==scene_source::visual_epoch && field_camera::current_epoch() &&
+       (key->generation>>32)==field_camera::producer_epoch &&
+       !std::memcmp(&matrices.combined,&key->view,sizeof(key->view)) &&
+       std::ranges::none_of(field_camera::cameras,[&](const auto &slot) {
+           return slot.context==common && (slot.camera.sample!=key->sample || !slot.camera.generation);
+       }))return *key;
+    const auto *lease=field_camera::hold_matrices_lease(common,matrices.combined,identity);
+    if(!lease)throw std::runtime_error("Invalid HiP camera matrix");
+    held={model->lifetime,*lease};
+    return *held.key;
 }
 inline scene_source::WorldModelState model_state(const scene_source::Matrix &normal,
         const std::array<unsigned,4> &coefficients,const std::array<scene_source::Vector,4> &appearance,
@@ -2246,9 +2302,8 @@ class InstanceParameters {
     const scene_source::WorldJointLease &joint_;
     const std::array<scene_source::Vector,4> &appearance_;
     const scene_source::Matrix &view_projection_;
-    std::array<unsigned,4> section_coefficients_;
-    std::array<unsigned,4> sampled_coefficients_{};
-    bool coefficients_changed_{};
+    std::array<unsigned,4> coefficients_;
+    unsigned changed_{};
     ModelStateLease current_;
 public:
     InstanceParameters(const scene_source::Matrix &normal,const scene_source::WorldJointLease &joint,
@@ -2256,19 +2311,20 @@ public:
                        const std::array<scene_source::Vector,4> &appearance,
                        const scene_source::Matrix &view_projection) noexcept
         : normal_(normal),joint_(joint),appearance_(appearance),view_projection_(view_projection),
-          section_coefficients_(coefficients) {}
-    void bind_coefficients(const std::array<unsigned,4> &coefficients) noexcept {
-        section_coefficients_=coefficients;
-        coefficients_changed_=sampled_coefficients_!=section_coefficients_;
+          coefficients_(coefficients) {}
+    void bind(const Section &section) noexcept {
+        // A section replaces a contiguous prefix. Several material-only
+        // sections may precede the next actual program demand.
+        for(unsigned j=0;j<section.coefficient_count;++j)coefficients_[j]=section.coefficients+16*j;
+        changed_=std::max(changed_,section.coefficient_count);
     }
+    const auto &coefficients() const noexcept {return coefficients_;}
     const ModelStateLease &get(const std::shared_ptr<scene_source::WorldUvValue> &uv,ModelStateLease *previous=nullptr) {
-        if(current_ && !coefficients_changed_ && current_->uv==uv)return current_;
-        auto value=current_ ? *current_ : model_state(normal_,section_coefficients_,appearance_,view_projection_);
-        if(current_ && coefficients_changed_)for(unsigned i=0;i<section_coefficients_.size();++i)
-            if(section_coefficients_[i]!=sampled_coefficients_[i])
-                value.coefficients[i]=coefficient_value(section_coefficients_[i]);
-        sampled_coefficients_=section_coefficients_;
-        coefficients_changed_=false;
+        if(current_ && !changed_ && current_->uv==uv)return current_;
+        auto value=current_ ? *current_ : model_state(normal_,coefficients_,appearance_,view_projection_);
+        if(current_)for(unsigned i=0;i<changed_;++i)
+            value.coefficients[i]=coefficient_value(coefficients_[i]);
+        changed_=0;
         value.uv=uv;value.joint=joint_;
         if(previous && *previous && same_model_state(value,**previous))current_=*previous;
         else {
@@ -2311,6 +2367,7 @@ public:
           large_captures_(plan_.capture_count>inline_captures_.size() ? plan_.capture_count : 0),
           captures_(large_captures_.empty() ? std::span(inline_captures_).first(plan_.capture_count) :
                                             std::span(large_captures_)) {}
+    const UvPlan &plan() const {return plan_;}
     bool needs_capture(std::size_t mesh) const {
         return plan_.captures[mesh]!=UvPlan::no_capture;
     }
@@ -2385,34 +2442,22 @@ inline void draw(Cpu &c,unsigned state) {
     const auto hierarchy=model_hierarchy(clip);
     const auto blends=pointer(state+52);
     unsigned index=0;
-    const auto next_part=[&]() -> std::int32_t {
-        for(;index<hierarchy->nodes.size();++index) {
-            const auto &node=hierarchy->nodes[index];
-            if(read<std::uint32_t>(node.record+8)&1u)continue;
-            const auto blend=read<std::uint32_t>(blends+node.blend_offset);
-            if(blend!=~0u)bind_blend(blend);
-            const auto selected=read<std::int32_t>(node.record+12);
-            if(selected!=-1)return selected;
-        }
-        return -1;
-    };
-    auto selected=next_part();
+    auto selected=hierarchy->next(index,blends,bind_blend);
     if(selected==-1)return;
     const auto submit_group=at1_geometry::world_batch_submit.load(std::memory_order_acquire);
     const auto submit_roster=at1_geometry::world_retained_submit.load(std::memory_order_acquire);
     if(!submit_group)throw std::runtime_error("HiP persistent scene consumer is unavailable");
     const auto matrices=common_camera(binding.common);
     const auto &view_projection=matrices.combined;
-    const auto camera=model_camera(binding.common,matrices);
+    const auto camera=model_camera(binding.common,matrices,hierarchy->held_camera);
     const auto shader_program=program_index(binding.program);
     const auto mode=uv_mode(shader_program);
     const auto appearance=model_appearance(binding.common);
     const auto common_attributes=read<std::uint32_t>(binding.common+216);
     const auto prepare_uv=at1_geometry::world_uv_prepare.load(std::memory_order_acquire);
     const auto transforms=hip_pose::clip_transforms(clip);
-    for(;selected!=-1;++index,selected=next_part()) {
-        const auto &node=hierarchy->nodes[index];
-        const auto record=node.record;
+    for(;selected!=-1;++index,selected=hierarchy->next(index,blends,bind_blend)) {
+        const auto record=hierarchy->record(index);
         // Imported Clip rows already contain matrices. A hierarchy-owned row
         // carries an immutable joint until a draw, Bank8 read or save needs it.
         const auto *stored=transforms->stored_for_shape(index);
@@ -2424,11 +2469,10 @@ inline void draw(Cpu &c,unsigned state) {
         binding.uv.guest_words(10,state+16,2);
         bind_lights(transform.normal,joint);
         const auto part=prepare_part(state,unsigned(selected));
-        auto coefficients=binding.coefficients;
         const auto &model=transform.world;
         PartUvEvaluation animation(*part,mode,common_attributes);
-        InstanceParameters parameters(transform.normal,joint,coefficients,appearance,view_projection);
-        auto *retained=mode==UvMode::animated ? nullptr : &node.instance(part);
+        InstanceParameters parameters(transform.normal,joint,binding.coefficients,appearance,view_projection);
+        auto *retained=mode==UvMode::animated ? nullptr : &hierarchy->instance(index,part);
         std::shared_ptr<scene_source::WorldUvValue> uv;
         const bool grouped=part->meshes.size()>1;
         // A changing pose batches directly. The shared rows are useful once
@@ -2449,10 +2493,25 @@ inline void draw(Cpu &c,unsigned state) {
         for(std::size_t section_index=0;section_index<part->sections.size();++section_index) {
             const auto &section=part->sections[section_index];
             auto *previous=retained ? &retained->sections[section_index] : nullptr;
-            for(unsigned j=0;j<section.coefficient_count;++j)
-                coefficients[j]=section.coefficients+16*j;
-            if(section.coefficient_count)parameters.bind_coefficients(coefficients);
-            for(auto m=section.begin;m<section.end;++m) {
+            parameters.bind(section);
+            const auto &plan=animation.plan();
+            const auto &section_material=section.begin<section.end ? materials.get(section_index,section.address) : no_material;
+            if(roster) {
+                // A settled roster never has a sampled UV expression. Only
+                // the transfers which survive to a future Bank8 read are live.
+                const auto &range=plan.sections[section_index];
+                const auto &state_key=range.uses_program ? parameters.get({},previous) : no_program;
+                if(roster->unchanged(unsigned(section_index),state_key,section_material,transforms->animation)) {
+                    for(auto n=range.first_capture;n<range.past_capture;++n) {
+                        const auto m=plan.capture_rows[n];
+                        const auto &mesh=part->meshes[m];
+                        animation.retain(m,(std::uint64_t(0x80000000u|mesh.batch)<<32)|mesh.address,
+                            (std::uint64_t(record)<<32)|(m+1),model,camera,state_key,transforms->animation,index);
+                    }
+                    continue;
+                }
+            }
+            for(auto m=section.begin;m<section.end;m+=roster ? 1u : plan.runs[m]) {
                 const auto &mesh=part->meshes[m];
                 if(mesh.input_words) {
                     uv.reset();
@@ -2464,7 +2523,7 @@ inline void draw(Cpu &c,unsigned state) {
                 }
                 const auto resource=(std::uint64_t(0x80000000u|mesh.batch)<<32)|mesh.address;
                 const auto instance=(std::uint64_t(record)<<32)|(m+1);
-                const auto &material=m==section.begin ? materials.get(section_index,section.address) : no_material;
+                const auto &material=m==section.begin ? section_material : no_material;
                 const auto primitive=mesh.kind|mesh.attributes|common_attributes;
                 const bool capture=animation.needs_capture(m);
                 const auto &program=mesh.geometry || capture ? parameters.get(uv,previous) : no_program;
@@ -2489,7 +2548,7 @@ inline void draw(Cpu &c,unsigned state) {
                         flush_group();
                         group={block,record,common_attributes,index,camera,model,transforms->animation};
                     }
-                    group.append(unsigned(m),program,material);
+                    group.append(unsigned(m),program,material,plan.runs[m]);
                     if(group.size()==model_batch_limit)flush_group();
                     continue;
                 }
@@ -2512,7 +2571,7 @@ inline void draw(Cpu &c,unsigned state) {
                 throw std::runtime_error("HiP retained scene roster publication failed");
         });
         else flush_group();
-        binding.coefficients=coefficients;
+        binding.coefficients=parameters.coefficients();
     }
 }
 

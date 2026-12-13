@@ -695,18 +695,6 @@ static bool focus_list_row(Cpu &c, Thread *t, unsigned continuation, unsigned wi
     return true;
 }
 
-static bool focus_inventory_row(Cpu &c, Thread *t, unsigned continuation, unsigned list,
-                                int ordinal, int item_id, bool scrolling) {
-    const auto widget = list + 16;
-    const int mode = static_cast<std::int16_t>(ld16(list + 4));
-    if ((mode != 3 && mode != 4) || c.r[15].sd[0] != static_cast<std::int16_t>(ld16(widget + 1088)))
-        return false;
-    if (!focus_list_row(c, t, continuation, widget, list + 20416, static_cast<std::int16_t>(ld16(list + 21550)),
-                        10, ordinal, item_id, scrolling)) return false;
-    c.r[15].sd[0] = ordinal;
-    return true;
-}
-
 static bool move_menu_selector(Cpu &c, Thread *t, unsigned selector, unsigned continuation, int reserve,
                                int x, int y, int next_x, int next_y) {
     if (code_fingerprint(0x11efbc, 0x27c) != 0x08db822836cdaa01ull) return false;
@@ -723,65 +711,46 @@ static bool move_menu_selector(Cpu &c, Thread *t, unsigned selector, unsigned co
     return true;
 }
 
-static bool recipe_pointer_focus(Cpu &c, std::uint32_t continuation,
-                              std::uint32_t owner, int ordinal, int recipe_id, bool scrolling) {
-    Thread *t = menu_thread(c, 192);
-    if (!t) return false;
-    // Not a general guest-call API. Both source routes to this semantic getter
-    // leave the native list getter return in RA and F in s1.
-    const auto sp=c.r[29].w[0], l=owner+2400u;
-    if (continuation!=0x3132e8 || !menu_owner(owner,0x2f630) ||
-        c.r[19].w[0]!=owner || c.r[17].w[0]!=owner+0x28000 || c.r[28].w[0]!=0xa7ea70 ||
-        (c.r[31].w[0]!=0x313154 && c.r[31].w[0]!=0x3132e4) ||
-        !menu_call_stack(*t,sp,32,48,owner,0x2f630) || ld32(continuation)!=0x000f7840) return false;
-    return focus_inventory_row(c, t, continuation, l, ordinal, recipe_id, scrolling);
-}
-bool set_recipe_pointer_focus(Cpu &c,std::uint32_t pc,std::uint32_t owner,int ordinal,int id) {
-    return recipe_pointer_focus(c,pc,owner,ordinal,id,false);
-}
-bool scroll_recipe_pointer_focus(Cpu &c,std::uint32_t pc,std::uint32_t owner,int ordinal,int id) {
-    return recipe_pointer_focus(c,pc,owner,ordinal,id,true);
-}
+bool set_list_pointer_focus(Cpu &c,ListFocus request) {
+    Thread *t=menu_thread(c,192);
+    if (!t || c.r[28].w[0]!=0xa7ea70) return false;
+    const auto [pc,owner,ordinal,id,scrolling,framework_stack]=request;
+    const auto sp=c.r[29].w[0],ra=c.r[31].w[0];
+    const auto valid_owner=[&](unsigned size) {
+        return menu_owner(owner,size) && menu_call_stack(*t,sp,32,48,owner,size);
+    };
+    if (pc==0x2dc1f0 || pc==0x2dcc9c) {
+        const unsigned phase=pc==0x2dc1f0 ? 3 : 10;
+        const auto g=owner+2224;
+        if (!valid_owner(73584) || c.r[4].w[0]!=owner || c.r[16].w[0]!=owner ||
+            ra!=0x13cd18 || std::uint64_t(sp)+48!=framework_stack || ld32(pc)!=0x27bdfff0 ||
+            ld16(owner)!=phase || ld16(owner+2)!=phase || (ld32(owner+4)&1) ||
+            ld32(owner+8)!=owner || ld32(owner+12)!=0x2dbaf0 || ld32(owner+20)!=0x2dbba0 ||
+            ld32(owner+24)!=0x2dbba8 || ld32(owner+432+phase*4)!=pc || ld32(g)!=0x429510) return false;
+        return focus_list_row(c,t,pc,g,owner+63376,static_cast<std::int16_t>(ld16(g+68526)),
+                              5,ordinal,id,scrolling);
+    }
 
-static bool items_pointer_focus(Cpu &c, std::uint32_t continuation,
-                              std::uint32_t owner, int ordinal, int item_id, bool scrolling) {
-    Thread *t = menu_thread(c, 192);
-    if (!t) return false;
-    // Settled Items category branch only: original category getter in RA,
-    // owner in s1, category object in s0, framework callback stack intact.
-    const auto sp=c.r[29].w[0], l=owner+2688u;
-    if (continuation!=0x2c4ca8 || !menu_owner(owner,29472) ||
-        c.r[17].w[0]!=owner || c.r[16].w[0]!=owner+1524 || c.r[28].w[0]!=0xa7ea70 ||
-        c.r[31].w[0]!=0x2c4ad0 || std::uint64_t(sp)+96!=owner || !menu_call_stack(*t,sp,32,48,owner,29472) ||
-        ld32(sp+32)!=0x13cd18 || ld32(sp+80)!=0x2c54b0 || ld32(continuation)!=0x000f7840) return false;
-    if(ld16(owner)!=0 || ld16(owner+2)!=0 || ld32(owner+1032)!=1 || ld32(owner+8)!=owner ||
-       ld32(owner+20)!=0x2c48ec || ld32(owner+24)!=0x2c492c || ld32(owner+432)!=0x2c4aa4 ||
-       ld32(owner+29432)>7 || ld16(owner+2556)!=ld32(owner+29432))return false;
-    return focus_inventory_row(c, t, continuation, l, ordinal, item_id, scrolling);
-}
-bool set_items_pointer_focus(Cpu &c,std::uint32_t pc,std::uint32_t owner,int ordinal,int id) {
-    return items_pointer_focus(c,pc,owner,ordinal,id,false);
-}
-bool scroll_items_pointer_focus(Cpu &c,std::uint32_t pc,std::uint32_t owner,int ordinal,int id) {
-    return items_pointer_focus(c,pc,owner,ordinal,id,true);
-}
-
-bool set_shop_pointer_focus(Cpu &c, std::uint32_t continuation,
-                              std::uint32_t owner, std::uint32_t framework_stack, int ordinal, int item_id, bool scrolling) {
-    Thread *t = menu_thread(c, 192);
-    if (!t) return false;
-    const auto sp=c.r[29].w[0],g=owner+2224u;
-    if(!menu_owner(owner,73584) || c.r[4].w[0]!=owner ||
-       c.r[16].w[0]!=owner || c.r[28].w[0]!=0xa7ea70 || c.r[31].w[0]!=0x13cd18 ||
-       std::uint64_t(sp)+48!=framework_stack || !menu_call_stack(*t,sp,32,48,owner,73584))return false;
-    const unsigned phase=ld16(owner);
-    if((phase!=3 && phase!=10) || continuation!=(phase==3?0x2dc1f0u:0x2dcc9cu) ||
-       ld32(continuation)!=0x27bdfff0 || ld16(owner+2)!=phase || (ld32(owner+4)&1) ||
-       ld32(owner+8)!=owner || ld32(owner+12)!=0x2dbaf0 || ld32(owner+20)!=0x2dbba0 ||
-       ld32(owner+24)!=0x2dbba8 || ld32(owner+432+phase*4)!=continuation)return false;
-    if (ld32(g) != 0x429510) return false;
-    return focus_list_row(c, t, continuation, g, owner + 63376, static_cast<std::int16_t>(ld16(g + 68526)),
-                          5, ordinal, item_id, scrolling);
+    // Only the two original getter continuations latch the filtered ordinal
+    // in r15. The next guest instruction maps that ordinal to its item ID.
+    if (framework_stack || (pc!=0x3132e8 && pc!=0x2c4ca8) || ld32(pc)!=0x000f7840) return false;
+    if (pc==0x3132e8) {
+        if (!valid_owner(0x2f630) || c.r[19].w[0]!=owner || c.r[17].w[0]!=owner+0x28000 ||
+            (ra!=0x313154 && ra!=0x3132e4)) return false;
+    } else {
+        if (!valid_owner(29472) || c.r[17].w[0]!=owner || c.r[16].w[0]!=owner+1524 ||
+            ra!=0x2c4ad0 || std::uint64_t(sp)+96!=owner || ld32(sp+32)!=0x13cd18 || ld32(sp+80)!=0x2c54b0 ||
+            ld16(owner) || ld16(owner+2) || ld32(owner+1032)!=1 || ld32(owner+8)!=owner ||
+            ld32(owner+20)!=0x2c48ec || ld32(owner+24)!=0x2c492c || ld32(owner+432)!=0x2c4aa4 ||
+            ld32(owner+29432)>7 || ld16(owner+2556)!=ld32(owner+29432)) return false;
+    }
+    const auto list=owner+(pc==0x3132e8 ? 2400u : 2688u),widget=list+16;
+    const auto mode=ld16(list+4);
+    if ((mode!=3 && mode!=4) || c.r[15].sd[0]!=static_cast<std::int16_t>(ld16(widget+1088)) ||
+        !focus_list_row(c,t,pc,widget,list+20416,static_cast<std::int16_t>(ld16(list+21550)),
+                        10,ordinal,id,scrolling)) return false;
+    c.r[15].sd[0]=ordinal;
+    return true;
 }
 
 bool select_items_category(Cpu &c,std::uint32_t owner,int category) {

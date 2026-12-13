@@ -1,5 +1,4 @@
 #include "at1/vulkan_scene.hpp"
-#include "at1/vulkan_draw_calls.hpp"
 #include "at1/vulkan_hse.hpp"
 #include "at1/vulkan_wave.hpp"
 
@@ -45,11 +44,6 @@ bool finite_atlas(const Vertex &v) noexcept {
 
 } // namespace
 
-SpriteParameters::~SpriteParameters() {
-    if(group)at1VkDescriptorSetRelease(group);
-    if(buffer)at1VkBufferRelease(buffer);
-    if(vertices)at1VkBufferRelease(vertices);
-}
 Painter::~Painter() = default;
 
 void Painter::reset() { materials_.reset(); }
@@ -63,42 +57,16 @@ At1VkDescriptorSet Painter::create_material(At1VkDevice device, At1VkTexture tex
 }
 
 bool Painter::encode(At1VkEncoder encoder, const Pass &pass, At1VkBuffer vertices,
-                     std::uint32_t vertex_count, std::span<const Draw> ordered_draws) const {
-    const ScenePass entry{pass,ordered_draws};
+                     std::uint32_t vertex_count, std::vector<Draw> ordered_draws) const {
+    const ScenePass entry{pass,std::move(ordered_draws)};
     return encode_ordered(encoder,vertices,vertex_count,std::span(&entry,1));
 }
 
 bool Painter::encode_ordered(At1VkEncoder encoder, At1VkBuffer vertices,
                              std::uint32_t vertex_count, std::span<const ScenePass> passes) const {
-    return encode_passes(encoder, {vertices}, vertex_count, passes);
-}
-
-bool Painter::encode_passes(At1VkEncoder encoder, Streams streams,
-                            std::uint32_t vertex_count, std::span<const ScenePass> passes) const {
-    return encoder && materials_.ready() && valid_passes(streams,vertex_count,passes) &&
-           encode_validated_passes(encoder,streams,vertex_count,passes);
-}
-
-bool Painter::encode_validated_passes(At1VkEncoder encoder, Streams streams,
-                                      std::uint32_t vertex_count,std::span<const ScenePass> passes) const {
-    if (!encoder || !materials_.ready()) return false;
-    const auto size = std::uint64_t{vertex_count} * sizeof(Vertex);
-    for (const auto &entry:passes) {
-        if (can_transfer_snapshot(entry.target)) {
-            copy_snapshot(encoder,entry.target);
-            continue;
-        }
-        using LocalInput=std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>;
-        const bool local=entry.target.local_color;
-        LocalInput input(local ? materials_.bind_local_color(entry.target.color) : nullptr,at1VkDescriptorSetRelease);
-        if (local && !input) return false;
-        const auto render=begin_pass(encoder,entry.target,nullptr,local);
-        if (!render) return false;
-        DrawState state;
-        record_draws(render,streams,size,entry.draws,state,false,nullptr,input.get());
-        at1VkRenderPassEnd(render);
-    }
-    return true;
+    const RecordingView view{{vertices},vertex_count,passes};
+    return encoder && materials_.ready() && valid_passes(view.streams,vertex_count,passes) &&
+        encode_recordings(encoder,std::span(&view,1),nullptr,nullptr,nullptr);
 }
 
 bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::span<const ScenePass> passes) const {
@@ -132,8 +100,7 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
         for (const auto &draw:entry.draws) {
             const bool resident=bool(draw.sprite);
             has_draws|=!resident;
-            if(resident && (!draw.sprite->vertices || !draw.sprite->buffer || !draw.sprite->group ||
-               draw.first || draw.count!=6))return false;
+            if(resident && (draw.first || draw.count!=6))return false;
             if (!draw.material || !draw.count || draw.count%3 || (!resident && (draw.first>vertex_count ||
                 draw.count>vertex_count-draw.first)) || draw.paint>=Paint::count ||
                 !draw.policy.valid() ||
@@ -146,10 +113,11 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
 bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingView> ordered,
                                 At1VkTexture scene_depth,At1VkTexture exact_depth,At1VkRenderPass scene_pass) const {
     if (!encoder || !materials_.ready() || ordered.empty()) return false;
-    // EffectRenderer verifies owner identity for the entire batch first.
-    // Each Recording already validated these immutable ranges and passes.
+    // External passes have validated ranges but no ownership proof. Keep
+    // every explicit boundary and snapshot, even for matching attachments.
+    const bool owned=scene_depth!=nullptr;
     At1VkRenderPass render=scene_pass;
-    DrawState state;
+    vulkan_draw_calls::Commands commands(scene_pass);
     Pass previous{};
     bool previous_local=false, next_local=false;
     using LocalBinding=std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>;
@@ -172,7 +140,7 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
         if (target.color==r.source_color) target.color=r.output_color;
         if (target.depth==r.source_depth) target.depth=r.output_depth;
         if (target.snapshot_source && target.snapshot_source==r.source_color) target.snapshot_source=r.output_color;
-        if (target.snapshot_local_candidate && !scene_pass && !exact_depth && bind_local(target.snapshot_source)) {
+        if (owned && target.snapshot_local_candidate && !scene_pass && !exact_depth && bind_local(target.snapshot_source)) {
             next_local=true;
             continue;
         }
@@ -191,19 +159,18 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
             close();
             return false;
         }
-        const bool shares=scene_pass || (render && local==previous_local &&
+        const bool shares=scene_pass || (owned && render && local==previous_local &&
             target.load==At1VkLoadOp_Load && previous.color==target.color && previous.depth==target.depth);
         if (!shares) {
             close();
             render=begin_pass(encoder,target,exact,local);
             if (!render) return false;
-            state={};
+            commands.reset(render);
         } else if (target.scissor!=previous.scissor) {
             const auto &clip=target.scissor;
             at1VkRenderPassSetScissorRect(render,clip[0],clip[1],clip[2],clip[3]);
         }
-        record_draws(render,r.streams,std::uint64_t{r.vertex_count}*sizeof(Vertex),entry.draws,state,
-                     exact!=nullptr,r.substitutions,local ? local_input.get() : nullptr);
+        record_draws(commands,r,entry.draws,exact!=nullptr,local ? local_input.get() : nullptr);
         previous=target;
         previous_local=local;
     }
@@ -236,43 +203,30 @@ At1VkRenderPass Painter::begin_pass(At1VkEncoder encoder,const Pass &pass,At1VkT
     return render;
 }
 
-void Painter::record_draws(At1VkRenderPass render, Streams streams, std::uint64_t size,
-                           std::span<const Draw> ordered_draws, DrawState &state,
-                           bool paired_depth,
-                           const DrawSubstitutions *substitutions,At1VkDescriptorSet local_input) const {
-    if (ordered_draws.empty()) return;
+void Painter::record_draws(vulkan_draw_calls::Commands &commands,const RecordingView &view,
+                           std::span<const Draw> ordered_draws,bool paired_depth,At1VkDescriptorSet local_input) const {
+    const auto *substitutions=view.substitutions;
     const auto material_for=[&](const Draw &draw) {
         return substitutions && draw.material==substitutions->source_material
             ? substitutions->sampled_material : draw.material;
-    };
-    const auto bind=[&](At1VkBuffer buffer,std::uint64_t offset,std::uint64_t bytes) {
-        const DrawState::VertexRange range{buffer,offset,bytes};
-        if (state.stream==range) return;
-        at1VkRenderPassSetVertexBuffer(render,0,buffer,offset,bytes);
-        state.stream=range;
     };
     // State is reset by the pass owner; never carry bindings across passes.
     // A streaming page alone is not identity: its immutable ranges differ.
     for (std::size_t i=0;i<ordered_draws.size();++i) {
         const auto &draw=ordered_draws[i];
-        const auto *sprite=draw.sprite.get();
-        if (sprite && substitutions && draw.sprite_index<substitutions->sprites.size()) {
-            if (const auto &sample=substitutions->sprites[draw.sprite_index]) sprite=sample.get();
+        const auto *sprite=&draw.sprite;
+        if (substitutions && draw.sprite_index<substitutions->sprites.size()) {
+            if (const auto &sample=substitutions->sprites[draw.sprite_index]) sprite=&sample;
         }
-        const bool resident=sprite!=nullptr;
-        if(resident)bind(sprite->vertices,0,6*sizeof(Vertex));
-        else bind(streams.vertices,streams.vertex_offset,size);
-        const auto p = materials_.select(draw.paint,draw.policy,resident,paired_depth,local_input!=nullptr);
-        if (state.pipeline != p) at1VkRenderPassSetPipeline(render, state.pipeline = p);
+        const bool resident=bool(*sprite);
+        if (resident) commands.binding(2,sprite->group.get(),&sprite->offset);
+        else commands.vertices(0,view.streams.vertices,view.streams.vertex_offset,
+                               std::uint64_t{view.vertex_count}*sizeof(Vertex));
+        commands.pipeline(materials_.select(draw.paint,draw.policy,resident,paired_depth,local_input!=nullptr));
         const auto material=material_for(draw);
-        if (state.material!=material) at1VkRenderPassSetDescriptorSet(render,0,state.material=material,0,nullptr);
-        const auto backdrop=local_input ? local_input : draw.backdrop;
-        if(backdrop && state.backdrop!=backdrop)
-            at1VkRenderPassSetDescriptorSet(render,1,state.backdrop=backdrop,0,nullptr);
-        if(resident && (state.sprite!=sprite->group || state.sprite_offset!=sprite->offset)) {
-            state.sprite=sprite->group;state.sprite_offset=sprite->offset;
-            at1VkRenderPassSetDescriptorSet(render,2,state.sprite,1,&state.sprite_offset);
-        }
+        commands.binding(0,material);
+        if (const auto backdrop=local_input ? local_input : draw.backdrop)
+            commands.binding(1,backdrop);
         // Each draw has one instance and no instance-rate buffers. Use its
         // firstInstance to carry the material policy and optional sample
         // fraction without uploads or device extensions.
@@ -288,8 +242,7 @@ void Painter::record_draws(At1VkRenderPass render, Streams streams, std::uint64_
             ++i;
         }
         ::at1::vulkan_draw_calls::record();
-        at1VkRenderPassDraw(render, end - draw.first, draw.instances ? draw.instances : 1, draw.first,
-            draw.instances ? 0u : alpha_test);
+        commands.draw(end-draw.first,draw.first,draw.instances ? 0u : alpha_test,draw.instances ? draw.instances : 1);
     }
 }
 

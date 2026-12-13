@@ -67,27 +67,11 @@ public:
         return it==addresses_.end() ? nullptr : at(it->second);
     }
 
-    // The registry owns geometry across all camera samples and all traversals.
-    // Only membership changes publish a new directory. An in-flight traversal
-    // can keep the previous directory through retire, checkpoint or replacement.
-    [[nodiscard]] const std::shared_ptr<const at1_geometry::WorldRoomDirectory> &visual_directory() const {
-        if(!visual_directory_) {
-            auto directory=std::make_shared<at1_geometry::WorldRoomDirectory>(size());
-            for(unsigned i=0;i<size();++i)
-                if(!rooms_[i].qmap.segments.empty())
-                    (*directory)[i]=rooms_[i].qmap.segments.front().room;
-            visual_directory_=std::move(directory);
-        }
-        return visual_directory_;
-    }
-
     void clear() {
-        visual_directory_.reset();
         rooms_.clear();
         groups_.clear();
         addresses_.clear();
-        rejected_steps_.clear();
-        qmap_materials_.clear();
+        routes_.clear();
         qmap_textures_.clear();
         proximity_.clear();
         indexed_=false;
@@ -104,14 +88,12 @@ public:
     void retire(unsigned index) {
         if(const auto *room=at(index)) {
             addresses_.erase(room->address);
-            for(unsigned placement=room->roster;placement<room->roster_end;placement+=48u) {
-                rejected_steps_.erase(placement);
-                qmap_materials_.erase(placement);
-            }
+            for(unsigned placement=room->roster;placement<room->roster_end;placement+=48u)
+                routes_.erase(placement);
             for(const auto &section:room->qmap.segments)
                 for(const auto &binding:section.textures) {
                     if(auto it=qmap_textures_.find(binding.texture);it!=qmap_textures_.end()) {
-                        std::erase_if(it->second,[=](const auto &location) {return location.first==index;});
+                        std::erase_if(it->second,[=](const auto &location) {return location.room==index;});
                         if(it->second.empty())qmap_textures_.erase(it);
                     }
                 }
@@ -120,7 +102,6 @@ public:
                 std::erase(group->second,index);
                 if(group->second.empty())groups_.erase(group);
             }
-            visual_directory_.reset();
             rooms_[index]={};
             indexed_=false;
         }
@@ -144,13 +125,13 @@ public:
         if(!at(index) || c.budget<0)return index;
         if(!indexed_)index_rooms();
         const auto &sequence=lanes_[unsigned(lane)];
-        const auto candidate=std::min(sequence.next[index],max_rooms-1);
+        const auto candidate=std::min(sequence[index].next,max_rooms-1);
         if(index>=candidate)return index;
-        const auto first=sequence.charge.begin()+index;
-        const auto budget=std::uint64_t(*first)+unsigned(c.budget)+entry_charge;
-        const auto end=std::upper_bound(first+1,sequence.charge.begin()+candidate+1,budget)-1;
-        if(end!=first)c.budget-=int(*end-*first)-int(entry_charge);
-        return unsigned(end-sequence.charge.begin());
+        const auto first=sequence.begin()+index;
+        const auto budget=std::int64_t(first->charge)+c.budget+entry_charge;
+        const auto end=std::ranges::upper_bound(first+1,sequence.begin()+candidate+1,budget,{},&LaneStep::charge)-1;
+        if(end!=first)c.budget-=end->charge-first->charge-int(entry_charge);
+        return unsigned(end-sequence.begin());
     }
 
     // Room visibility may advance a descriptor's mutable appearance or
@@ -164,26 +145,25 @@ public:
     }
 
     [[nodiscard]] unsigned next_rejected(unsigned placement) const {
-        const auto it=rejected_steps_.find(placement);
-        return it==rejected_steps_.end() ? placement+48u : it->second;
+        const auto it=routes_.find(placement);
+        return it==routes_.end() ? placement+48u : it->second.next;
     }
 
     [[nodiscard]] std::optional<QmapBlend> qmap_material(unsigned placement) const {
-        const auto it=qmap_materials_.find(placement);
-        if(it==qmap_materials_.end())return {};
-        return it->second;
+        const auto it=routes_.find(placement);
+        return it==routes_.end() ? std::nullopt : it->second.blend;
     }
 
     void qmap_texture_changed(unsigned texture) const {
         if(!texture) {
             for(const auto &room:rooms_)
-                for(const auto &segment:room.qmap.segments)segment.invalidate_texture(0);
+                for(const auto &segment:room.qmap.segments)segment.reset_bindings=true;
             return;
         }
         const auto it=qmap_textures_.find(texture);
         if(it==qmap_textures_.end())return;
-        for(const auto &[room,segment]:it->second)
-            rooms_[room].qmap.segments[segment].invalidate_texture(texture);
+        for(const auto &[room,segment,binding]:it->second)
+            rooms_[room].qmap.segments[segment].invalidate_texture(binding);
     }
 
     // A source effect grows or fades room appearance around a world point.
@@ -257,8 +237,9 @@ public:
     }
 
 private:
-    struct LaneIndex {
-        std::vector<unsigned> next,charge;
+    struct LaneStep {
+        unsigned next;
+        int charge;
     };
     static bool span(unsigned address,unsigned size) {
         return address && size<=kRamSize && address<=kRamSize-size;
@@ -290,6 +271,11 @@ private:
             throw std::runtime_error("invalid field room placements");
         const auto end=room.roster+unsigned(count)*48u;
         room.roster_end=end;
+        // Decode the descriptor once for the ordered writer and the hidden
+        // traversal. Each consumed slot completes the previous forward link.
+        std::vector<std::pair<unsigned,Route>> routes;
+        routes.reserve(count);
+        unsigned *next=&room.reject_first;
         std::vector<std::pair<double,Proximity>> nearby;
         const auto lifetime=++next_placement_lifetime_;
         for(unsigned placement=room.roster;placement<end;placement+=48) {
@@ -302,29 +288,6 @@ private:
             constexpr std::array<unsigned,4> opacity_offsets{40,72,34,54};
             const auto mesh=read32(placement+36);
             const auto member=(placement-room.roster)/48;
-            if(!room.ordered() && span(descriptor,16)) {
-                const auto type=ld16(descriptor+12);
-                const auto row=read32(descriptor)+20u*std::int16_t(ld16(descriptor+8));
-                if(span(row,20))
-                    if(auto tile=at1_room_qmap::ordinary(placement,unsigned(kind),mesh,type,row,lifetime))
-                        room.qmap.append(std::move(*tile));
-            }
-            if(room.qmap.order.size()==member)room.qmap.boundary();
-            if(unsigned(kind)<opacity_offsets.size() && span(mesh,opacity_offsets[kind]+1u)) {
-                const std::array origin{ld32(placement+16),ld32(placement+20),ld32(placement+24)};
-                const auto x=double(std::bit_cast<float>(origin[0]));
-                if(std::isfinite(x))nearby.emplace_back(x,Proximity{index,mesh+opacity_offsets[kind],member,origin});
-            }
-        }
-        room.qmap.seal();
-        std::vector<std::pair<unsigned,unsigned>> effects;
-        std::vector<std::pair<unsigned,QmapBlend>> materials;
-        auto next=room.roster_end;
-        for(unsigned placement=room.roster_end;placement>room.roster;) {
-            placement-=48;
-            // All rows that can interact with renderer or simulation retain
-            // the draw context and the exact callback order of the author.
-            const auto descriptor=read32(placement);
             if(!span(descriptor,14))throw std::runtime_error("invalid room placement descriptor");
             const auto type=std::int16_t(ld16(descriptor+12));
             const auto row=read32(descriptor)+20u*std::int16_t(ld16(descriptor+8));
@@ -332,59 +295,74 @@ private:
             const auto mode=std::int16_t(ld16(row+14));
             const auto blend=mode<256 ? QmapBlend::inherit :
                 (mode&0x100) ? QmapBlend::additive : QmapBlend::ignored_high_flags;
-            if(type==50 || type==51)materials.emplace_back(placement,blend);
-            const bool dynamic=type<0 || type>53 || type==30 || type==31 ||
-                type==32 || type==33 || type==43 || type==45 || type==52 || type==53;
+            const bool dynamic=type<0 || type>53 || (type>=30 && type<=33) ||
+                type==43 || type==45 || type==52 || type==53;
             const bool consumed=dynamic || blend==QmapBlend::additive;
-            if(consumed || placement==room.roster)effects.emplace_back(placement,next);
-            if(consumed)next=placement;
+            const bool qmap=type==50 || type==51;
+            if(qmap || consumed || !member) {
+                auto &route=routes.emplace_back(placement,Route{placement+48u,{}}).second;
+                if(qmap)route.blend=blend;
+                if(consumed) {
+                    *next=placement;
+                    next=&route.next; // reserve(count) keeps each link stable
+                }
+            }
+            if(qmap && !room.ordered() && blend==QmapBlend::inherit && span(descriptor,16) && span(row,20))
+                if(auto tile=at1_room_qmap::ordinary(placement,unsigned(kind),mesh,type,row,lifetime))
+                    room.qmap.append(std::move(*tile));
+            if(room.qmap.order.size()==member)room.qmap.order.emplace_back();
+            if(unsigned(kind)<opacity_offsets.size() && span(mesh,opacity_offsets[kind]+1u)) {
+                const std::array origin{ld32(placement+16),ld32(placement+20),ld32(placement+24)};
+                const auto x=double(std::bit_cast<float>(origin[0]));
+                if(std::isfinite(x))nearby.emplace_back(x,Proximity{index,mesh+opacity_offsets[kind],member,origin});
+            }
         }
-        room.reject_first=next;
+        for(auto &segment:room.qmap.segments)segment.seal();
+        *next=room.roster_end;
+        // A depth traversal may start on the first row to restore its sampler.
+        if(room.reject_first!=room.roster)routes.front().second.next=room.reject_first;
         room.proximity.reserve(nearby.size());
         for(const auto &[x,item]:nearby)room.proximity.push_back(proximity_.emplace(x,item));
-        rejected_steps_.insert(effects.begin(),effects.end());
-        qmap_materials_.insert(materials.begin(),materials.end());
+        routes_.insert(routes.begin(),routes.end());
         groups_[room.group].push_back(index);
         addresses_.emplace(address,index);
-        for(unsigned section=0;section<room.qmap.segments.size();++section)
-            for(const auto &binding:room.qmap.segments[section].textures)
-                qmap_textures_[binding.texture].emplace_back(index,section);
-        visual_directory_.reset();
+        for(unsigned section=0;section<room.qmap.segments.size();++section) {
+            const auto &textures=room.qmap.segments[section].textures;
+            for(unsigned i=0;i<textures.size();++i)
+                qmap_textures_[textures[i].texture].push_back({index,section,i});
+        }
         rooms_.push_back(std::move(room));
         indexed_=false;
     }
 
     void index_rooms() {
-        for(unsigned kind=0;kind<lanes_.size();++kind) {
-            const auto lane=Lane(kind);
-            auto &index=lanes_[kind];
-            index.next.resize(size());
-            index.charge.resize(size()+1u);
-            index.charge[0]=0;
-            auto next=size();
-            for(unsigned i=size();i>0;) {
-                const auto &room=rooms_[--i];
-                if(!room.address || room.draws(lane))next=i;
-                index.next[i]=next;
-            }
-            for(unsigned i=0;i<size();++i) {
-                const auto &room=rooms_[i];
-                const auto cost=lane==Lane::field ? (room.active() ? 16u : 13u) :
-                    (room.ordered() ? 24u : 11u);
-                index.charge[i+1u]=index.charge[i]+cost;
-            }
+        // Costs are relative to the end of the list. One reverse walk
+        // computes both lanes' increasing charges and next active rooms.
+        for(auto &lane:lanes_) {
+            lane.resize(size()+1);
+            lane.back()={size(),0};
+        }
+        for(unsigned i=size();i>0;) {
+            const auto &room=rooms_[--i];
+            const auto step=[&](Lane lane,int cost) {
+                auto &sequence=lanes_[unsigned(lane)];
+                const auto &next=sequence[i+1];
+                sequence[i]={!room.address || room.draws(lane) ? i : next.next,next.charge-cost};
+            };
+            step(Lane::field,room.active() ? 16 : 13);
+            step(Lane::depth,room.ordered() ? 24 : 11);
         }
         indexed_=true;
     }
 
-    mutable std::shared_ptr<const at1_geometry::WorldRoomDirectory> visual_directory_;
     std::vector<Room> rooms_;
     std::unordered_map<unsigned,unsigned> addresses_;
     std::map<std::int16_t,std::vector<unsigned>> groups_;
-    std::array<LaneIndex,2> lanes_;
-    std::unordered_map<unsigned,unsigned> rejected_steps_;
-    std::unordered_map<unsigned,QmapBlend> qmap_materials_;
-    std::unordered_map<unsigned,std::vector<std::pair<unsigned,unsigned>>> qmap_textures_;
+    std::array<std::vector<LaneStep>,2> lanes_;
+    struct Route { unsigned next; std::optional<QmapBlend> blend; };
+    struct Binding { unsigned room,segment,index; };
+    std::unordered_map<unsigned,Route> routes_;
+    std::unordered_map<unsigned,std::vector<Binding>> qmap_textures_;
     ProximityIndex proximity_;
     inline static std::uint64_t next_placement_lifetime_=1ull<<63;
     bool indexed_{};

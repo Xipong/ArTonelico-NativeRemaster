@@ -303,6 +303,17 @@ void shared_vertex_windows() {
     require(!prior.same_group(weights,0),"changed appearance weight reused an obsolete prefix");
 }
 
+void append_weights(scene_source::WorldNormalPrefixPlan &plan,unsigned count,auto generate) {
+    using View=scene_source::WorldVertexView;
+    auto vertices=std::make_shared<View::Table>(count);
+    for(unsigned i=0;i<count;++i) {
+        const auto w=generate(i);
+        auto &v=(*vertices)[i];
+        v.local[3]=w[0];v.normal[3]=w[1];v.q=w[2];v.uv_w=w[3];
+    }
+    plan.append_view(std::make_shared<const View>(vertices,true,0,count));
+}
+
 void uniform_ordered_weights() {
     using namespace scene_source;
     hip_scene::OrderedSection section;
@@ -336,7 +347,7 @@ void uniform_ordered_weights() {
     require(first_view.expired() && first_order.expired(),
         "a constant normal group retained obsolete geometry or its deferred order");
     const WorldNormalPrefixPlan::Weight expected{.125f,.25f,.0625f,-0.f};
-    oracle.append(9,[&](unsigned){return expected;});oracle.seal();
+    append_weights(oracle,9,[&](unsigned){return expected;});oracle.seal();
     const auto original=oracle.resolve(0),reused=before.resolve(0),current=after.resolve(0);
     require(original.size_bytes()==reused.size_bytes() && original.size_bytes()==current.size_bytes() &&
         !std::memcmp(original.data(),reused.data(),original.size_bytes()) &&
@@ -369,7 +380,7 @@ void uniform_ordered_weights() {
     const auto a=changed.resolve(0);
     require(mixed.stable_weights() && !mixed.frozen_order->ready(),
         "authored slot weights evaluated a camera order");
-    changed_oracle.append(9,[&](unsigned i) {
+    append_weights(changed_oracle,9,[&](unsigned i) {
         const auto vertex=mixed_view->vertex(i);
         return WorldNormalPrefixPlan::Weight{vertex.local[3],vertex.normal[3],vertex.q,vertex.uv_w};
     });changed_oracle.seal();
@@ -473,6 +484,10 @@ void selected_uv_layout() {
             "first actual UV read lost the bank header or its lease");
 }
 
+const auto &order_indices(const hip_scene::OrderedSection &section) {
+    return section.frozen_order ? section.frozen_order->indices() : *section.frozen->authored;
+}
+
 void lazy_shape_order() {
     using namespace hip_scene;
     OrderedShape shape;
@@ -504,7 +519,7 @@ void lazy_shape_order() {
     face.freeze_vertices(true);
     single.resolve(std::make_shared<const OrderBuckets>(forward));
     single.resolve(std::make_shared<const OrderBuckets>(reverse));
-    require(single.revision==1 && !face.depth && face.order_indices()==*face.frozen->authored,
+    require(single.revision==1 && !face.depth && order_indices(face)==*face.frozen->authored,
             "camera change rebuilt a single fixed triangle and its tail");
     shape.update(forward);
     require(!shape.parts[0].applied_projection && !shape.parts[1].applied_projection &&
@@ -527,7 +542,7 @@ void lazy_shape_order() {
     bank.authored_words(0,input->size(),input,0);
     const auto uv=bank.sample(2,0);
     require(!held->ready() && !uv->endpoint(),"Bank8 sampling forced a triangle sort on EE");
-    require(section.order_indices()==forward_order && first.revision==2 &&
+    require(order_indices(section)==forward_order && first.revision==2 &&
             !shape.parts[1].applied_projection,"first consumer did not resolve only its own order");
     require(scene_source::world_uv_words(uv)==uv_word(held->vertex(0).local.data()),
             "deferred Bank8 read changed the selected source words");
@@ -536,21 +551,21 @@ void lazy_shape_order() {
     shape.update(forward);
     require(shape.resolve_part(0).revision==revision,"unobserved projection invalidated retained geometry");
     shape.update(reverse);
-    require(first.sections[0].order_indices()==forward_order,"source update eagerly changed the prepared order");
+    require(order_indices(first.sections[0])==forward_order,"source update eagerly changed the prepared order");
     auto &changed=shape.resolve_part(0).sections[0];
     require(!changed.frozen_order->ready() && held->vertex(0).local[0]==3.f,
             "a later publication mutated a held order or resolved a new one on EE");
-    require(changed.order_indices()==reverse_order &&
+    require(order_indices(changed)==reverse_order &&
             first.revision==revision+1,"selected part did not resolve the latest projection");
     require(!shape.parts[1].applied_projection && !shape.parts[1].sections[0].depth,
             "unselected part allocated sort scratch");
     const auto &second=shape.resolve_part(1);
-    require(second.sections[0].order_indices()==reverse_order && second.revision==2,
+    require(order_indices(second.sections[0])==reverse_order && second.revision==2,
             "newly selected part failed to use the current projection");
     for(unsigned i=0;i<10;++i) {
-        const auto v=second.sections[0].vertex(i);
-        require(v.local==second.sections[0].vertex_table()[reverse_order[i]].local &&
-                v.uv==second.sections[0].vertex_table()[i].uv,"depth order changed authored appearance slots");
+        const auto v=second.sections[0].vertex_window(0,10,false)->vertex(i);
+        require(v.local==(*second.sections[0].frozen->vertices)[reverse_order[i]].local &&
+                v.uv==(*second.sections[0].frozen->vertices)[i].uv,"depth order changed authored appearance slots");
     }
 
     // Expand the box in Y only. Once another part has read the new bounds,
@@ -560,7 +575,7 @@ void lazy_shape_order() {
     auto expanded=bounds;
     expanded.upper[1]=bits(10.f);
     shape.update(expanded,reverse.row);
-    require(shape.resolve_part(1).sections[0].order_indices()==reverse_order,
+    require(order_indices(shape.resolve_part(1).sections[0])==reverse_order,
             "unprojected Y bounds changed the reverse depth order");
     require(shape.resolve_part(0).revision==reverse_revision &&
             reverse_view->identical(*changed.vertex_window(0,10,false)),
@@ -575,10 +590,10 @@ void lazy_shape_order() {
     require(shape.resolve_part(0).revision==flat_revision &&
             flat->identical(*changed.vertex_window(0,10,false)) && !flat->ready() &&
             !shape.buckets->parameters.ready(),"new constant W replaced or evaluated a deferred order");
-    require(changed.order_indices()==std::vector<VertexIndex>{6,7,8,3,4,5,0,1,2,9},
+    require(order_indices(changed)==std::vector<VertexIndex>{6,7,8,3,4,5,0,1,2,9},
             "flat order lost reverse insertion or the authored tail");
     shape.update(reverse);
-    require(shape.resolve_part(0).revision==flat_revision+1 && changed.order_indices()==reverse_order &&
+    require(shape.resolve_part(0).revision==flat_revision+1 && order_indices(changed)==reverse_order &&
             flat->vertex(0).local[0]==1.f,"nonflat depth reused or rewrote the retained flat order");
 }
 
@@ -608,19 +623,20 @@ void check_ordered_positions() {
         return section.project(std::make_shared<const hip_scene::OrderBuckets>(projection));
     };
     require(select() &&
-        section.order_indices()==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
+        order_indices(section)==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
         "shared depth lost triangle order, prepend tie, or untouched tail");
-    require(section.vertex(0).local[0]==1.f && section.vertex(0).uv[0]==0.f,
+    const auto first=section.vertex_window(0,10,false)->vertex(0);
+    require(first.local[0]==1.f && first.uv[0]==0.f,
         "shared depth lost independent appearance slots");
     section.ordered_appearance=true;
-    require(section.vertex(0).uv[0]==6.f,"ordered appearance lost its authored vertex");
+    require(section.vertex_window(0,10,false)->vertex(0).uv[0]==6.f,"ordered appearance lost its authored vertex");
     projection.row[0]=bits(1.f);
     select();
-    require(section.order_indices()==std::vector<std::uint32_t>({3,4,5,0,1,2,6,7,8,9}),
+    require(order_indices(section)==std::vector<std::uint32_t>({3,4,5,0,1,2,6,7,8,9}),
         "new camera did not reproject exact source depths");
     projection.bounds={};
     require(select() &&
-        section.order_indices()==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
+        order_indices(section)==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
         "new scale reused old buckets for a matching camera row");
 }
 
@@ -685,7 +701,52 @@ void check_depth_bucket_quantization() {
     }
 }
 
+static void shape_record_resumes() {
+    using namespace at1_scene_lists::hip_shape;
+    constexpr unsigned base=0x1870000;
+    for(bool mesh:{false,true}) {
+        // The section flag must not contribute to its mesh offset.
+        st32(base+28,1);
+        st32(base+32,0x8001);
+        const auto first=base+(mesh ? 80 : 16);
+        st32(first+4,3);
+        st32(first+28+4,7);
+        st32(first+28+44+4,0);
+        auto cpu=start(stack,3,0,base);
+        slice=true;
+        locate(cpu,mesh ? Entry::mesh : Entry::block);
+        require(cpu.pc==((mesh ? 0x33b8b0u : 0x33b7d8u)|kUnwind) &&
+                cpu.r[mesh ? 6 : 4].w[0]==first+28 && cpu.r[5].w[0]==2 &&
+                cpu.budget==(mesh ? -17 : -9),"HiP record cursor or first yield changed");
+        slice=false;
+        cpu.budget=16;
+        locate(cpu,mesh ? Entry::next_mesh : Entry::next_block);
+        require(cpu.pc==done && cpu.r[2].w[0]==first+88 && !cpu.r[5].d[0] && cpu.budget==0,
+                "HiP record resume skipped a descriptor or changed its clock");
+    }
+}
+
+static void live_range_selection() {
+    using namespace at1_model_collection;
+    Registry live;
+    const ModelRange first{objects,6},nested{object(2),2};
+    live.publish(object(0)+16,DrawClass::foreground,99);
+    live.publish(object(4),DrawClass::foreground,100);
+    require(live.next(first,0,CollectionPhase::foreground)==4 && !live.find(objects),
+            "off-stride model leaked into the range");
+    live.publish(object(2),DrawClass::foreground,101);
+    require(live.next(first,0,CollectionPhase::foreground)==2,"new model missed by a live range");
+    live.publish(object(2),DrawClass::overlay,102);
+    require(live.next(first,0,CollectionPhase::foreground)==4 &&
+            live.next(nested,0,CollectionPhase::ordered)==0,"reclassification or nested range lost");
+    live.retire(object(2));
+    require(!live.find(object(2)) && live.next(first,0,CollectionPhase::ordered)==first.count,
+            "retired model remained visible on range resume");
+}
+
 int main() try {
+    shape_record_resumes();
+    live_range_selection();
     constexpr unsigned transform=0x1800000, unrelated=transform+64;
     const auto initial=at1_model_transform::identity;
     std::memcpy(g_ram+transform,&initial,sizeof initial);
@@ -713,8 +774,8 @@ int main() try {
         scene_source::WorldNormalPrefixPlan plan;
         constexpr std::array<scene_source::WorldNormalPrefixPlan::Weight,4> weights{{
             {.5f,0.f,.125f,.125f},{.25f,.125f,.0625f,0.f},{.125f,.25f,.5f,0.f},{0.f,.125f,.25f,.5f}}};
-        plan.append(3,[&](unsigned i){return weights[i];});
-        plan.append(1,[&](unsigned){return weights[3];});
+        append_weights(plan,3,[&](unsigned i){return weights[i];});
+        append_weights(plan,1,[&](unsigned){return weights[3];});
         plan.seal();
         // Simulate a stopped first builder with a second independent reader.
         const scene_source::WorldNormalPrefix *winner=nullptr;

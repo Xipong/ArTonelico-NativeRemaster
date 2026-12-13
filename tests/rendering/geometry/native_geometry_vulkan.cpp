@@ -184,7 +184,7 @@ void indexed_atlas_kicks() {
     };
     constexpr scene_source::ImageSource image_source{0x600000u,0,0};
     std::array<std::uint8_t,64> texels{};
-    for(unsigned i=0;i<64;++i)texels[i]=(i%8==1 || i%8==2);
+    for(unsigned i=0;i<64;++i)texels[i]=(i%8==1 || i%8==2) && (i/8==1 || i/8==2);
     upload(image_source,PSMT8,8,8,texels.data(),sizeof texels);
     for(unsigned palette:{palette_a,palette_b}) {
         std::array<U,256> colors{};colors[0]=0x80ff0000;colors[1]=palette==palette_a?0x800000ff:0x8000ff00;
@@ -240,7 +240,7 @@ void indexed_atlas_kicks() {
             if(rectangle)draw(s,stock,2,sample);
             else for(unsigned i=0;i<2;++i) {
                 auto reference=s;
-                if(apron)reference.ctx[ctx].clamp=2u|(1ull<<4)|(2ull<<14);
+                if(apron)reference.ctx[ctx].clamp=10u|(1ull<<4)|(2ull<<14)|(1ull<<24)|(2ull<<34);
                 ++g_setup_generation;draw(reference,stock+i,3,sample);++g_setup_generation;
             }
         }

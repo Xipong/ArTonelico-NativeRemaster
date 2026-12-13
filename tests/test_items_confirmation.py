@@ -7,7 +7,7 @@ import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 def source_parts():
  prefix,endpoints,bodies=cats.source_parts()
- prefix+='\n#include "at1_items_confirmation.hpp"\nnamespace cf=ps2::at1_items_confirmation;cf::Bridge confirm(rp::retail_sha256);cf::Snapshot shown;\n'
+ prefix+='\n#include "at1_confirmation.hpp"\nnamespace cf=ps2::at1_confirmation;cf::Bridge confirm(rp::retail_sha256);cf::Snapshot shown;\n'
  src=(Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])/'unit_006F.cpp').read_text()
  assert hashlib.sha256(src.encode()).hexdigest()=='e5e0dabb2ae62c9243f92f32341e77663373d147fb0150df766ea18f24eb1969'
  # Geometry executes the actual widget, iterator and producer call frames.
@@ -31,10 +31,10 @@ int main(int argc,char**argv){try{
   st16(S+1024,2);st16(S+1026,1);st16(S+1028,0);st16(S+1030,selected);st16(S+1036,0x2700);st8(S,3);st8(S+1,3);
   check(confirm.begin(ram(),bridge.binding(),10,{0,0,640,448,1},W,0x2c49a0),"confirm begin");
   Cpu c{};c.budget=100000;c.r[4].w[0]=0x100;c.r[5].w[0]=W;c.r[29].w[0]=SP;c.r[31].w[0]=0x2c49a0;confirm_draw(c,0,0);
-  for(int i=0;i<2;++i){auto&r=shown.tabs[i];check(r.left==225&&r.top==200+25*i&&r.right==415&&r.bottom==223+25*i,"confirmed packet bounds");check(confirm.hit(ram(),bridge.binding(),shown,r.left+3,r.top+3,1)==i,"confirmed choice hit");}
+  for(int i=0;i<2;++i){auto&r=shown.rows[i];check(r.left==225&&r.top==200+25*i&&r.right==415&&r.bottom==223+25*i,"confirmed packet bounds");check(confirm.hit(ram(),bridge.binding(),shown,r.left+3,r.top+3,1)==i,"confirmed choice hit");}
   st32(R+29436,999);check(confirm.hit(ram(),bridge.binding(),shown,230,205,1)<0,"changed item accepted");
  }
  std::cout<<"Items confirmation actual source geometry PASS\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
- run_items_kernel('#include "fixtures/ee_slice.hpp"\n'+prefix+endpoints+bodies+end, os.environ['AT1_ELF'], optimization='-O1', owners=(ROOT/'native/at1_items_confirmation.cpp', ROOT/'native/at1_items_categories.cpp', ROOT/'native/at1_items_pointer.cpp'))
+ run_items_kernel('#include "fixtures/ee_slice.hpp"\n'+prefix+endpoints+bodies+end, os.environ['AT1_ELF'], optimization='-O1', owners=(ROOT/'native/at1_confirmation.cpp', ROOT/'native/at1_items_categories.cpp', ROOT/'native/at1_items_pointer.cpp'))

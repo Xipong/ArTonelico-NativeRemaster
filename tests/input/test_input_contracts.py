@@ -13,7 +13,7 @@ def input_case(name, *flags, sdl=False, expect=(), build=30, timeout=15):
 
 
 test_original_action_projection_parity = input_case(
-    'native_action_state', expect=('action/projection parity 570912 cases',))
+    'native_action_state', expect=('action/projection parity 569888 cases',))
 test_original_fit_mapping_parity = input_case(
     'native_input_coordinates', expect=('coordinate parity PASS 216562',))
 test_pointer_spaces = input_case('pointer_spaces_cpu', '-g', expect=('pointer spaces PASS:',), build=60, timeout=30)

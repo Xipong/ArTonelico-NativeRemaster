@@ -492,11 +492,11 @@ static void exercise_registered_room_qmap() {
     static scene_source::WorldRoomView room_view;
     static unsigned first_seen,count_seen;
     static std::uint64_t sample_seen;
-    at1_geometry::world_room_submit.store(+[](Cpu &,const std::shared_ptr<const at1_geometry::WorldRoomDirectory> &directory,unsigned room,
+    at1_geometry::world_room_submit.store(+[](Cpu &,
         const std::shared_ptr<const at1_geometry::WorldRoomRoster> &placements,
         const std::shared_ptr<const scene_source::Camera> &camera,unsigned first,unsigned size,
         const scene_source::WorldRoomView &view) {
-        check(directory->at(room)==placements->segments,"field room directory");
+        check(view.visibility==placements->room,"field room geometry owner");
         held=placements;room_view=view;first_seen=first;count_seen=size;sample_seen=camera->sample;
         for(unsigned i=first;i<first+size;++i) {
             const auto &item=(*placements)[i];
@@ -518,6 +518,22 @@ static void exercise_registered_room_qmap() {
     run(0);check(count_seen==5 && first_seen==0 && !at1_texture_manager::image_ready(cold),
           "the first unbound resource splits its source order");
     queue_capture();
+    // One slot can own both a fog boundary and a deferred upload. Clearing
+    // either reason must not admit that slot past the other.
+    const auto fade_cold=[&](unsigned alpha) {
+        Cpu change{};
+        set32(change.r[4],roster+48*5+16);
+        set32(change.r[5],alpha);
+        change.f[12]=std::bit_cast<unsigned>(1.f);
+        rooms.approach(change);
+    };
+    fade_cold(174);
+    fade_cold(255);
+    run(0);check(count_seen==5,"fog reset cannot hide a cold texture");
+    fade_cold(174);
+    run(5);check(count_seen==1 && room_view.fog==174,"admission preserves the cold tile's fog");
+    run(0);check(count_seen==5,"an upload cannot clear an active fog boundary");
+    fade_cold(255);
     run(5);check(count_seen==5 && first_seen==5 && at1_texture_manager::image_ready(cold),
           "the resource is prepared when its placement is actually visited");
     check(completed==1,"cold Qmap texture upload waited for unrelated deferred pixels");

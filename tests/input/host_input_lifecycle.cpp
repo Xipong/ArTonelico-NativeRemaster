@@ -18,33 +18,12 @@ void accepted_input(Device d) { active=d; }
 }
 int main() {
     using namespace at1_host_input;
-    SelectGate select;
-    assert(!select.poll(true,false,0));
-    assert(!select.poll(true,false,299));
-    assert(select.poll(true,false,300));
-    assert(!select.poll(false,false,301));
-    assert(!select.poll(false,false,380));
-    assert(!select.poll(false,false,381));
-    assert(!select.poll(true,false,400));
-    assert(!select.poll(true,true,450));
-    assert(!select.poll(false,false,451));
-    // Detach during a hold or a short-tap window leaves no phantom Select.
-    assert(!select.poll(true,false,500)); select.reset();
-    assert(!select.poll(false,false,900));
-    assert(!select.poll(true,false,901)); assert(select.poll(false,false,902));
-    select.reset(); assert(!select.poll(false,false,903));
-    // SDL's millisecond counter wraps after ~49 days; zero is a valid timestamp.
-    assert(!select.poll(true,false,UINT32_MAX-100));
-    assert(!select.poll(true,false,198));
-    assert(select.poll(true,false,199));
-    select.reset();
-    assert(!select.poll(true,false,UINT32_MAX-5));
-    assert(select.poll(false,false,UINT32_MAX-1));
-    assert(select.poll(false,false,77)); assert(!select.poll(false,false,78));
-    // A second press forming a menu combo must cancel the first pending tap.
-    select.reset(); assert(!select.poll(true,false,10));
-    assert(select.poll(false,false,11)); assert(!select.poll(true,true,12));
-    assert(!select.poll(false,false,13));
+    PortGate gate;
+    gate.suspend();
+    assert(!gate.deliver(true,neutral(1,128,128,128,128)) && gate.blocked()); // Select held
+    assert(!gate.deliver(true,true) && !gate.blocked()); // neutral clears the barrier
+    assert(gate.deliver(true,false));
+    assert(!gate.deliver(false,true) && gate.blocked());
     assert(neutral(0,128,128,128,128));
     assert(neutral(0,97,159,127,130));
     assert(!neutral(0,96,128,128,128));

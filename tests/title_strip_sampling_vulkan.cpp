@@ -149,16 +149,16 @@ struct Probe {
 
     std::vector<U32> render(unsigned width, unsigned height, bool linear, bool clamp,
                             bool mirrored, bool clipped, bool bounded, bool padded) const {
-        std::array<U32,60> setup{};
+        std::array<U32,44> setup{};
         setup[0] = 2048u | 2u | 16u | 8192u | (linear ? 16384u : 0u);
         setup[7] = (1u << 20) | (clamp ? (1u << 24) | (1u << 26) : 0u);
         setup[14] = 1; // CT24
         setup[15] = 10 | ((padded ? 6u : 5u) << 8);
         setup[20] = 128;
         if (bounded) {
-            setup[41] = 32;
-            setup[42] = (strip_width - 1) << 16;
-            setup[43] = (strip_height - 1) << 16;
+            setup[25] = 32;
+            setup[26] = (strip_width - 1) << 16;
+            setup[27] = (strip_height - 1) << 16;
         }
         const std::array<float,4> viewport{strip_width, source_height, float(height), 1.f};
         const auto setup_buffer = gpu.buffer(sizeof setup, At1VkBufferUsage_Storage, setup.data());

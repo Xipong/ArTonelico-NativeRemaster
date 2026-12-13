@@ -18,33 +18,6 @@ using at1_font_source::detail::span;
 using at1_font_source::detail::texture;
 using at1_font_source::detail::vertex;
 using Values=scene_source::WorldMaterialValues;
-enum class Author : unsigned { border,strip,stq,projected_hse };
-struct Source {unsigned address,bytes,hash;source_memory_revision::Proof proof;};
-inline constexpr Source sources[]{
-    {0x10f0e8,0x28c,0xa4827200,source_memory_revision::Proof::ui_border},
-    {0x10f4f8,0x1ac,0xc0e8ce0d,source_memory_revision::Proof::ui_strip},
-    {0x1120b8,0x1f0,0x287a96c7,source_memory_revision::Proof::ui_stq},
-    {0x127a88,0xd50,0xdb51be96,source_memory_revision::Proof::actor},
-};
-static_assert([] {for(const auto &s:sources) {
-    if(!source_memory_revision::covers_code(s.proof,s.address,s.bytes))return false;}
-    return true;}());
-inline void authenticate(Author author) {
-    const auto index=unsigned(author);const auto source=sources[index];
-    static std::array<source_memory_revision::CachedCheck,std::size(sources)> checks;
-    require(checks[index].matches(source_memory_revision::revision(ram_identity(),source.proof),[=] {
-        unsigned hash=ram_source_hash(source.address,source.bytes);
-        if(hash!=source.hash)return false;
-        switch(author) {
-        case Author::border:return ld64(0x94b400)==0xa400000000008001ull && ld64(0x94b408)==0x5555555510ull;
-        case Author::strip:return ld64(0x94b420)==0x6400000000008001ull && ld64(0x94b428)==0x555510ull;
-        case Author::stq:return ld64(0x94b580)==0xd02a400000008001ull && ld64(0x94b588)==0x5125125125126ull;
-        case Author::projected_hse:return ld64(0xa76e28)==0x60ab400000008001ull &&
-            ld64(0xa76e30)==0xa0aa400000008001ull && ld64(0xa76e38)==0xffffff5353535316ull;
-        }
-        return false;
-    }),"Native primitive source changed");
-}
 inline unsigned color(unsigned address) {
     return (ld32(address)&255u)|((ld32(address+4)&255u)<<8)|
         ((ld32(address+8)&255u)<<16)|((ld32(address+12)&255u)<<24);
@@ -101,7 +74,8 @@ inline void publish_icon(Cpu &c,unsigned stack,unsigned primitive,screen_source:
 // 10F0E8 authors the four independent edges of a rectangle. Its eight
 // endpoints are preserved as two native line groups, in the original order.
 inline void border(Cpu &c) {
-    using namespace detail;authenticate(Author::border);
+    using namespace detail;
+    require(source_witness::matches(source_witness::Proof::ui_border),"Native primitive source changed");
     const auto source=c.r[5].w[0];require(span(source,14),"Native border source exceeds RAM");
     const auto rgba=ld32(source);const auto z=std::int16_t(ld16(source+8));
     const auto x0=std::int16_t(ld16(source+4)),y0=std::int16_t(ld16(source+6));
@@ -118,7 +92,8 @@ inline void border(Cpu &c) {
 }
 
 inline void strip(Cpu &c) {
-    using namespace detail;authenticate(Author::strip);
+    using namespace detail;
+    require(source_witness::matches(source_witness::Proof::ui_strip),"Native primitive source changed");
     const auto source=c.r[5].w[0];require(span(source,28),"Native strip source exceeds RAM");
     screen_source::Draw draw;draw.topology=scene_source::WorldTopology::strip;
     draw.fixed_uv=false;draw.blend=true;draw.count=4;const auto rgba=ld32(source);
@@ -131,7 +106,8 @@ inline void strip(Cpu &c) {
 // 1120B8 enters here after all original image/palette callbacks. The source
 // record already contains projected positions; preserve its VU STQ scaling.
 inline void stq(Cpu &c) {
-    using namespace detail;authenticate(Author::stq);
+    using namespace detail;
+    require(source_witness::matches(source_witness::Proof::ui_stq),"Native primitive source changed");
     const auto record=c.r[17].w[0];require(span(record,152),"Native STQ source exceeds RAM");
     screen_source::Draw draw;draw.topology=scene_source::WorldTopology::strip;
     draw.fixed_uv=false;draw.textured=true;draw.blend=true;draw.count=4;
@@ -194,7 +170,8 @@ inline void fog_strip(Cpu &c) {
 
 enum class HseShape { rectangle,strip,rotated_strip };
 inline void projected_hse(Cpu &c,HseShape shape) {
-    using namespace detail;authenticate(Author::projected_hse);
+    using namespace detail;
+    require(source_witness::matches(source_witness::Proof::actor),"Native primitive source changed");
     const auto stack=c.r[29].w[0],sprite=c.r[20].w[0];
     const auto *part=at1_actor_projection::current_source(c);
     require(span(stack,352) && span(sprite,160) && part,"Native projected sprite lacks a source part");

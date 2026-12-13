@@ -138,8 +138,8 @@ int main() {
 
     // 6. sceSifSetDmaIntr with INT_O: the interrupt, and the IOP callback once the transfer is done
     sif::packet_processed();
-    int calls = 0;
-    const std::uint32_t callback = kernel::hle_stub([&](iop::Cpu &c) { ++calls; check(c.r[4] == 0x5150u, "the callback gets its argument"); });
+    static int calls = 0;
+    const std::uint32_t callback = kernel::hle_stub([](iop::Cpu &c) { ++calls; check(c.r[4] == 0x5150u, "the callback gets its argument"); });
     check(iop_dma(kSifDmaIntO, 0x66666666u, true, callback), "sceSifSetDmaIntr with INT_O returns an id");
     check(ee_takes_interrupt(), "sceSifSetDmaIntr with INT_O raises the interrupt too");
     iop::run(8192);

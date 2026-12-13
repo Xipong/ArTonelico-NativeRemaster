@@ -111,10 +111,8 @@ inline FrameRoster seal_roster(std::uint64_t frame) {
     return writer.current.frame==frame ? std::exchange(writer.current,{}) : FrameRoster{};
 }
 inline bool valid(const TextureSource &source) noexcept {
-    using Id=ps2::at1_tim2_transfer::SourceIdentity;
-    const auto id=[](const auto &s){return Id{s.object,s.part,s.bank}.valid();};
     if(!source || (source.surface && (source.image || source.palette)) ||
-       !id(source.image) || !id(source.palette.image) || source.image.part)return false;
+       !source.image.valid() || !source.palette.image.valid() || source.image.part)return false;
     if(source.palette && (source.palette.image.part!=1 || source.palette.first>=512 ||
        (source.palette.count!=16 && source.palette.count!=256) ||
        source.palette.row>1023 || source.palette.column>1008 ||

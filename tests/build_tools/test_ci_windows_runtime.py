@@ -99,6 +99,12 @@ class CIWorkspaceIntegration(unittest.TestCase):
             root=Path(directory);src=root/'checkout';src.mkdir()
             def write(path,content):
                 path.parent.mkdir(parents=True,exist_ok=True);path.write_text(content)
+            # The real transform cache inventories its producer roots even
+            # when the actual translation is supplied by the fixture.
+            with mock.patch.object(sys, 'path', [str(ROOT/'tools'), *sys.path]):
+                from aot_stage import AOT_TOOL_ROOTS
+            for tool in (*AOT_TOOL_ROOTS, 'tools/build_workspace.py'):
+                write(src/tool, '# fixture producer\n')
             write(src/'upstream/runtime/host/main.cpp','int main() {}\n')
             write(src/'upstream/runtime/LICENSE','runtime license')
             write(src/'upstream/runtime/runtime/src/ipu/NOTICE','ipu notice')
@@ -155,7 +161,7 @@ class CIWorkspaceIntegration(unittest.TestCase):
                 import build_windows
                 import package_port
                 import build_vulkan
-                with mock.patch.object(build_vulkan,'build',return_value=root/'vulkan.a'), \
+                with mock.patch.object(build_vulkan,'build',return_value=root/'vulkan.a') as renderer, \
                         mock.patch.object(ci,'run',side_effect=invoke), \
                         mock.patch.object(build_windows,'compile_native_sources',side_effect=compile_boundary), \
                         mock.patch.object(build_windows,'bootstrap_entries',return_value={}), \
@@ -187,6 +193,8 @@ class CIWorkspaceIntegration(unittest.TestCase):
                     self.assertEqual(results[1]['build_cache']['generated_sources']['copied'],0)
                     builds=[args for args in commands if '--build' in args]
                     self.assertTrue(builds)
+                    self.assertEqual([call.kwargs['jobs'] for call in renderer.call_args_list], [6, 6, 6])
+                    self.assertTrue(all('vulkan_wait' in r['timings_seconds'] for r in results))
                     self.assertTrue(all(args[args.index('--parallel')+1]=='7' for args in builds))
                     for result in results:
                         self.assertEqual(result['source_sha'],'0'*40)

@@ -1064,7 +1064,7 @@ bool draw_charge_caption(Cpu &c,const Binding &b,screen_source::Draw &draw) {
     }
     const auto index=unsigned(row-charge_captions.begin());
     const auto &caption=charge_images()[index];
-    const at1_tim2_transfer::SourceIdentity identity{0xca12000000000001ull+index,0,0};
+    const scene_source::ImageSource identity{0xca12000000000001ull+index,0,0};
     const bool rail=source.second_line.empty() && at1_battle_numbers_source::charge_caption_owner(c,source.sprite);
     require(rail ? at1_caption_image::paint(c,caption.image,identity,caption.ink,draw) :
                    at1_caption_image::paint(c,caption.image,identity,source.u,source.v,draw),
@@ -1116,7 +1116,7 @@ std::span<const std::uint8_t> localize_battle_turn_image(const at1_tim2_transfer
         0xdc,0x90,0x06,0x14,0x16,0xef,0x53,0xbd,0x4c,0x74,0xec,0x06,0x2a,0x9d,0xc1,0x3d,
         0x39,0x8d,0x45,0xed,0x48,0xa0,0xa5,0x46,0x14,0x60,0x6e,0x48,0xb0,0x56,0x36,0xd0
     };
-    if (layout.source!=at1_tim2_transfer::SourceIdentity{descriptor,0,0} ||
+    if (layout.source!=scene_source::ImageSource{descriptor,0,0} ||
         !state.ready || state.faces.empty() ||
         layout.width!=size || layout.height!=size || payload.bytes!=size*size ||
         (layout.format!=0x13 && layout.format!=0x1b)) return {};
@@ -1418,7 +1418,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         // Menus reuse immutable ink and keep the original sprite's blend,
         // alpha test, depth and tint through opening and closing fades.
         constexpr std::uint64_t menu_caption_image=0xca13000000000000ull;
-        const at1_tim2_transfer::SourceIdentity source{menu_caption_image|sprite,0,0};
+        const scene_source::ImageSource source{menu_caption_image|sprite,0,0};
         const auto &image=*row->source_image;
         if (row->layout) {
             const auto ink_width=unsigned(row->width)*16,ink_height=unsigned(row->height)*16;
@@ -1538,7 +1538,7 @@ bool draw_system_source(Cpu &c,std::uint32_t sprite,screen_source::Draw &draw) {
     const scene_source::ImageSource image{0xadeae0u+unsigned(field(0))*320u,0,0};
     if(draw.texture.image!=image || !caption_texels(sprite,draw,field(0),field(2),field(4),field(10),field(12)) ||
        (draw.vertices[0].rgba>>24)>128)return false;
-    const at1_tim2_transfer::SourceIdentity identity{0xca13000000000000ull|sprite,0,0};
+    const scene_source::ImageSource identity{0xca13000000000000ull|sprite,0,0};
     require(at1_caption_image::paint(c,*label->source_image,identity,field(2),field(4),draw),
             "Native System caption image could not match its owned sprite");
     ++stats.matched;++stats.submitted;

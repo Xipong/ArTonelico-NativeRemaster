@@ -165,11 +165,10 @@ void scene_audit_wide_refusal(WideRefusal stage, const char *reason, std::uint64
 
 
 void scene_batch(const SceneBatch &b, bool mipmapped);
-std::array<std::uint32_t,2> scene_target_extent(const SceneBatch &);
 std::optional<scene_source::RoomViewport> scene_room_viewport(std::uint64_t color,std::uint64_t depth,
                                                               unsigned width,unsigned height) noexcept;
 void scene_display_target(const SceneBatch &);
-void scene_clear_offscreen_rgba5551(const SceneBatch &,std::uint32_t rgba);
+void scene_clear_offscreen_color(const SceneBatch &,std::uint32_t rgba);
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
                          std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround=false,
                          ::at1::display_resources::RasterLease raster={},
@@ -180,8 +179,8 @@ void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
 // imported once into native material storage; they are never raster commands.
 struct SceneWorldDraw {
     scene_source::WorldDraw object;
-    std::array<std::uint32_t,40> setup{};
-    std::array<std::uint32_t,8> mipmaps{};
+    std::array<std::uint32_t,kSceneRasterWords> setup{};
+    std::uint32_t mip_policy{};
     std::array<std::uint32_t,2> xy_offset{};
     SceneReplacement replacement;
     bool static_texture{};
@@ -193,7 +192,7 @@ struct SceneWorldDraw {
 };
 // Requires a source accepted by scene_source::valid, as supplied by
 // gpu::draw_world_geometry; the render-owner adapter does not mutate it.
-void scene_world_draw(SceneWorldDraw);
+void scene_world_draw(SceneWorldDraw &&);
 void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue>);
 // Release the owner's meshes/materials at the actual location/resource unload.
 // In-flight source and sampled frames retain their immutable GPU allocations.
@@ -366,7 +365,8 @@ bool append_authored_scene(const SceneAttachment &target,std::shared_ptr<const :
 void scene_visual_reset() noexcept;
 void scene_visual_audit(std::uint64_t picture) noexcept;
 void scene_close_visual_roster(std::int64_t game_time_ns);
-[[nodiscard]] std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_time_ns);
+[[nodiscard]] std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_time_ns,
+                                                               bool authored_only=false);
 // This is the encoder callback width, not the per-submit admission limit.
 // The consumer hands over only a contiguous run with the same callback,
 // target generation and canonical command position. The callback owns pass

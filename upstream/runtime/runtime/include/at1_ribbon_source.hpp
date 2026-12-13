@@ -16,7 +16,7 @@ inline constexpr unsigned source_frame=672,vertex_words=10,frame_bytes=1152;
 inline constexpr unsigned projector_at=832,positions_at=896,model_at=960,caps_at=1024,camera_token_at=664;
 
 inline void authenticate() {
-    if (!source_witness::matches<source_witness::Proof::ribbon_source>())
+    if (!source_witness::matches(source_witness::Proof::ribbon_source))
         throw std::runtime_error("Ribbon source author changed");
 }
 inline std::uint64_t owner(unsigned object) {return (std::uint64_t(0x2f2944u)<<32)|object;}

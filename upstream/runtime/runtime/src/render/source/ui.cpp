@@ -40,16 +40,6 @@ void restore_ui_raster(at1::native_ui::Canvas &canvas,RasterSnapshot &raster) {
         });
     }
 }
-using NativeUiWork=std::variant<at1::native_ui::Canvas,at1::window_ui::Canvas>;
-struct QueuedUi {
-    authored_scene::transport::Stamp stamp;
-    RasterSnapshot raster;
-    NativeUiWork work;
-};
-struct QueuedNumbers {
-    authored_scene::transport::Stamp stamp;
-    at1::battle_numbers::Draw draw;
-};
 static_assert(std::is_trivially_copyable_v<QueuedNumbers> && sizeof(QueuedNumbers)<=sizeof(QueuedPicture));
 authored_scene::transport::Stamp native_ui_stamp() {
     // Surface selection and source material state are ordered with the draw.
@@ -63,12 +53,14 @@ bool submit_canvas(Canvas canvas) {
     QueuedUi item{native_ui_stamp(),{},std::move(canvas)};
     if constexpr (std::is_same_v<Canvas,at1::native_ui::Canvas>)
         item.raster=capture_ui_raster(std::get<Canvas>(item.work));
-    post_fifo_payload({queue::kNativeUi,0,0},std::move(item));
+    if constexpr(std::is_same_v<Canvas,at1::window_ui::Canvas>)
+        post_fifo_payload({queue::kNativeUi,0,0},std::move(item));
+    else enqueue_ui(std::move(item));
     return true;
 }
 bool submit_battle_numbers(const at1::battle_numbers::Draw &draw) {
     if (!queue::producing()) return false;
-    post_fifo_payload({queue::kNativeUi,0,1},QueuedNumbers{native_ui_stamp(),draw});
+    enqueue_ui(QueuedNumbers{native_ui_stamp(),draw});
     return true;
 }
 void render_native_ui(const at1::native_ui::Canvas &canvas) {
@@ -83,26 +75,16 @@ void render_native_ui(const at1::native_ui::Canvas &canvas) {
         throw std::runtime_error("owned native canvas draw refused");
     }
 }
-bool render_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket,
-                     bool blocked) {
-    if (blocked) {
-        gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,ticket);
-        return false;
-    }
-    return gpu::dialogue_scope(edge,ticket);
-}
 bool submit_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket) {
     if (!queue::producing()) return false;
     // A begin that was admitted must have its exact finish/cancel delivered.
     // The guest cannot retry a closing edge after leaving the source scope.
     // These are ordered required commands, not optional effect admission.
-    queue::render().post({queue::kNativeDialogue, 0, std::uint32_t(edge), ticket});
+    post_fifo_payload({queue::kNativeDialogue, 0, std::uint32_t(edge)},ticket);
     return true;
 }
 
-void render_battle_numbers(const at1::battle_numbers::Draw &draw) {
-    if (!gpu::draw_battle_numbers(gpu::canvas_target(g_state.ctx[0]),draw))
-        throw std::runtime_error("owned native battle numbers draw refused");
+scene_source::WorldMaterial number_material(const at1::battle_numbers::Draw &draw) {
     // Other screen authors can inherit the glyph atlas and source-over blend.
     scene_source::WorldMaterial material;
     auto &context=material.values.contexts[0];
@@ -114,22 +96,27 @@ void render_battle_numbers(const at1::battle_numbers::Draw &draw) {
     context.blend_value=0x44;
     material.image_source=draw.texture.image;
     material.palette_source=draw.texture.palette;
-    apply_world_material(material);
-    g_primitives+=draw.row.glyphs();
+    return material;
+}
+
+void consume_numbers(const QueuedNumbers &numbers) {
+    const authored_scene::transport::Stamp current{graphics_world_epoch(),1};
+    if(numbers.stamp!=current) {gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});return;}
+    const auto &draw=numbers.draw;
+    if (!state_only && !gpu::draw_battle_numbers(gpu::canvas_target(g_state.ctx[0]),draw))
+        throw std::runtime_error("owned native battle numbers draw refused");
+    apply_world_material(number_material(draw));
+    if(!state_only)g_primitives+=draw.row.glyphs();
 }
 
 void consume_native_ui(const queue::Header &header) {
+    if(header.arg0 || header.arg1>1)throw std::logic_error("invalid native UI marker");
+    auto &ring=queue::render();
+    if(header.arg1)consume_numbers(ring.front_operand<QueuedNumbers>());
+    else consume_canvas(ring.front_operand<QueuedUi>());
+}
+void consume_canvas(QueuedUi &item) {
     const authored_scene::transport::Stamp current{graphics_world_epoch(),1};
-    if (header.arg1==1) {
-        const auto &numbers=queue::render().front_operand<QueuedNumbers>();
-        if (header.bytes || header.arg0) throw std::logic_error("invalid native battle numbers marker");
-        if (numbers.stamp!=current) gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});
-        else render_battle_numbers(numbers.draw);
-        return;
-    }
-    if(header.bytes || header.arg1)throw std::logic_error("invalid native UI marker");
-    auto item=std::move(queue::render().front_operand<QueuedUi>());
-    if(header.arg0)throw std::logic_error("native UI overtook an unfinished material transfer");
     if(item.stamp!=current) {
         gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});
     } else if(const auto *window=std::get_if<at1::window_ui::Canvas>(&item.work)) {
@@ -138,6 +125,7 @@ void consume_native_ui(const queue::Header &header) {
             at1::window_ui::same_display(window->space.display,at1::window_ui::display()))
             throw std::runtime_error("owned native window canvas draw refused");
     } else {
+        if(state_only)return;
         auto &canvas=std::get<at1::native_ui::Canvas>(item.work);
         restore_ui_raster(canvas,item.raster);
         render_native_ui(canvas);

@@ -9,6 +9,44 @@ using Blend=at1_field_rooms::Rooms::QmapBlend;
 enum class AddressMode : unsigned { repeat, clamp_to_edge };
 enum class BlendPass : unsigned { source_over=1, additive=3 };
 
+inline bool is_surface(int slot) noexcept {
+    return slot>=2 && slot<=4;
+}
+
+// Field meshes and Qmap cells resume at the same three material boundaries.
+// Their table lookups write different guest registers. Re-read the handle
+// after each callback, which may change the descriptor or even its owner.
+inline bool prepare_texture(Cpu &c,unsigned pc,const auto &flow,unsigned display_reg,
+        unsigned data_reg,unsigned handle_at,unsigned palette_at,const auto &table,const auto &invoke) {
+    auto &r=c.r;
+    const auto slot=[&] {return std::int16_t(ld16(r[data_reg].w[0]+handle_at));};
+    if(pc!=flow.clut && pc!=flow.upload) {
+        const auto index=slot();
+        if(is_surface(index))return true;
+        if(ld16(table(index)+16)>=2) {
+            r[4].d[0]=r[display_reg].d[0];
+            r[5].sd[0]=std::int8_t(ld8(r[data_reg].w[0]+palette_at));
+            if(!invoke(0x10e194,flow.clut))return false;
+        }
+    }
+    const auto upload=[&](unsigned target,unsigned resume,int index) {
+        r[4].d[0]=r[display_reg].d[0];
+        r[5].sd[0]=index;
+        return invoke(target,resume);
+    };
+    if(pc!=flow.upload) {
+        const auto index=slot();
+        if(is_surface(index))return true;
+        if(!at1_texture_manager::image_ready(table(index)) && !upload(0x10cbd4,flow.upload,index))return false;
+    }
+    const auto index=slot();
+    if(is_surface(index))return true;
+    const auto texture=table(index);
+    return !ld16(texture+16) ||
+        (at1_texture_manager::palette_ready(texture) && ld16(texture+304)==ld16(texture+306)) ||
+        upload(0x10cd80,flow.palette,index);
+}
+
 inline bool sampler_matches(unsigned context,AddressMode mode) {
     const auto address_mode=unsigned(mode);
     return ld32(context+656)==address_mode && ld32(context+660)==address_mode;

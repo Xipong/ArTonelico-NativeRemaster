@@ -177,7 +177,8 @@ void surface_state(ps2::state::Stream &state) {
         state.pod(b.color);state.pod(b.depth);state.pod(b.color_format);state.pod(b.depth_format);
         state.pod(b.width);state.pod(b.height);state.pod(b.display_chart);
         if(!b.color || !b.depth || !b.width || !b.height || b.width>4096 || b.height>4096 ||
-            (b.color_format!=PSMCT32 && b.color_format!=PSMCT24 && b.color_format!=PSMCT16) ||
+            (b.color_format!=PSMCT32 && b.color_format!=PSMCT24 && b.color_format!=PSMCT16 &&
+              (b.display_chart || b.color_format!=(PSMCT16|hw::kNativeFullRgb))) ||
             (b.depth_format!=PSMZ32 && b.depth_format!=PSMZ24 && b.depth_format!=PSMZ16S))
             throw std::runtime_error("invalid native surface owner snapshot");
     });

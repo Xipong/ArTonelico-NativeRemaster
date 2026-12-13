@@ -2,6 +2,8 @@
 
 namespace ps2::renderer::gpu::detail {
 
+bool authored_map_selection{};
+
 static std::uint32_t g_scene_logical_w{};
 
 static std::uint32_t g_scene_logical_h{};
@@ -24,7 +26,7 @@ void stage_visual_publication() {
     if (!prepared_source || !prepared_source->layout) return;
     auto &source=*prepared_source;
     source.visual=hw::take_visual_scene(source.picture.frame,std::exchange(source.layout,0),
-                                       source.picture.publication.time_ns);
+                                       source.picture.publication.time_ns,source.authored_only);
 }
 
 bool scene_audit_includes(std::uint64_t frame) {
@@ -65,6 +67,32 @@ void update_scene_chart(::at1::camera::AspectRatio aspect,std::uint32_t logical_
     auto extent=native_video::scene_extent(rect.width,rect.height,g_render_percent);
     if (!scene_extent_fits(extent)) extent={};
     native_scene_extent(extent.width,extent.height,logical_w,logical_h,g_options.widescreen,aspect);
+}
+
+// Advance discrete UI and projection state even when there will be no
+// scanout. Never acquire a color, seal a texture or publish a visual clock here.
+bool advance_unshown_source(scene_source::Frame source,::at1::camera::AspectRatio next_aspect) {
+    // An authenticated encounter base is an input to the next picture.
+    // Let the normal seal own its lease, including across asynchronous retries.
+    const auto &base=encounter::retirements;
+    if(prepared_source || (base.frame==source.token && base.count>=2 && base.count<=3))return false;
+    if(!initialized)return true;
+    g_window_pictures.seal(source.token);
+    encounter::retirements.take(source.token);
+    g_pending_encounter_base={};
+    if(g_hardware_scene_aspect!=next_aspect) {
+        flush_all();
+        update_scene_chart(next_aspect,g_scene_logical_w,g_scene_logical_h);
+    }
+    return true;
+}
+
+bool can_defer_writer(scene_source::Frame source,::at1::camera::AspectRatio next_aspect) {
+    // A changed projection or an encounter transition can consume work from
+    // both banks while preparing the source. Keep its original boundary.
+    const auto &base=encounter::retirements;
+    return initialized && !prepared_source && g_hardware_scene_aspect==next_aspect &&
+        g_scene_logical_w==640 && g_scene_logical_h==448 && base.frame!=source.token;
 }
 
 void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
@@ -122,6 +150,7 @@ void seal_pc_scene(PreparedSource &next,const DisplaySource &src,native_video::R
 void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::Frame publication,
                     int aspect_override,::at1::camera::AspectRatio next_scene_aspect,
                     const visual_state::CameraFrame &cameras) {
+    next.authored_only=src.authored_only;
     auto &picture=next.picture;
     const auto frame=std::uint64_t(publication.token);
     const auto source=native_pointer_source(publication.epoch,publication.token);
@@ -201,6 +230,7 @@ SourceProgress publish_source_until(const DisplaySource &src,scene_source::Frame
         g_present_capture.discard(g_picture.capture_frame,"source replaced before capture");
         retire_pending_picture(publication.token);
     }
+    authored_map_selection=next.authored_only;
     g_picture=std::move(next.picture);
     if(scene_trace::observing())
         scene_trace::graphics(scene_trace::Stage::source_scene,

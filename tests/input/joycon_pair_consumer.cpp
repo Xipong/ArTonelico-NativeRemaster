@@ -21,9 +21,8 @@ std::uint16_t g_pad_triggers[2]{};
 SDL_GameController *g_pads[2]{};
 desktop_input::State g_desktop;
 keymap::Config g_keys;
-void native_menu_action(const at1_host_input::RoutedAction&){throw std::runtime_error("unexpected PC menu");}
 // Exact window.cpp producer and consumer, inserted by the runner. Physical
-// connection/focus are already admitted; the quick menu is outside this fixture.
+// connection/focus are already admitted.
 #include "joycon-host.inc"
 
 namespace {

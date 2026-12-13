@@ -35,8 +35,8 @@ static void init_for_window(const WindowTarget *target) {
 }
 
 static void soft_reset() {
+    state_only=false;
     g_state={};
-    reset_render_rooms();
     g_world_material_bindings={};g_second_material_context=false;
     g_native_display_render.reset();g_native_surface.reset();
     if(gpu_on())gpu::restore_display(nullptr);
@@ -50,7 +50,6 @@ static void render_reset() {
 }
 
 void reset() {
-    reset_source_rooms();
     session_timing::session.clear_image();
     g_native_display_control.reset();
     ::at1::surface_resources::reset();
@@ -60,7 +59,6 @@ void reset() {
 }
 
 void reset_source_surfaces() {
-    reset_source_rooms();
     session_timing::session.clear_image();
     g_native_display_control.reset();
     if(queue::active())queue::render().post_boundary({queue::kSoftReset, 0, 0});
@@ -105,19 +103,19 @@ bool profile_report_pending() noexcept {
 void profile_frame_boundary(std::uint64_t first,std::uint64_t frame) {
     const ProfileBoundary marker{first,frame,scene_source::world_epoch.load(std::memory_order_acquire)};
     finish_field_placements();
-    queue::render().post_boundary({queue::kProfileBoundary,0,0,marker});
+    queue::render().prepare_operand<ProfileBoundary>()=marker;
+    queue::render().post_boundary({queue::kProfileBoundary,0,0});
     if(frame!=first)profile_issued.fetch_add(1,std::memory_order_release);
 }
 
 static Rendered consume_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present,
-                                double budget_ms,unsigned source_limit) {
+                                double budget_ms,SceneRequest request) {
     queue::role() = queue::Role::Render;
     if(gpu_on())gpu::service_capture_readbacks();
     // A diagnostic selected the exact retained source. Yield to the host's
     // ordinary deadline pump before later screen/display work can replace it.
     if (gpu_on() && gpu::capture_source_pending()) return Rendered::busy;
     queue::Header h;
-    const std::uint8_t *payload = nullptr;
     const auto start = std::chrono::steady_clock::now();
     const auto deadline = start + std::chrono::duration_cast<SourceDeadline::duration>(
         std::chrono::duration<double,std::milli>(budget_ms));
@@ -129,13 +127,22 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
     static double cpu_at_start = 0;
     const bool hitch_on = hitch::on();
     const bool hitch_history_on = hitch_history::enabled();
-    unsigned published=0;
-    for (std::uint32_t n = 1; queue::render().peek(h, payload); ++n) {
+    // A request owns one immutable frontier across all budget and GPU retries.
+    // Earlier publications are state transitions, not pictures to prepare.
+    const auto intermediate=[&] { return queue::render().consumed_pictures()+1<request.through; };
+    for (std::uint32_t n = 1; queue::render().peek(h); ++n) {
+        // With no drawable, release superseded state up to the two live
+        // banks. An unsealed synchronous reader stops at its own command.
+        if(request.maintenance && (request.through ?
+            queue::render().consumed_pictures()+2>=request.through : !queue::render().observation_pending()))
+            return Rendered::idle;
         // One native item can consume the entire host slice. Check between
         // every complete FIFO message so the single display deadline stays
         // independent of source publication frequency.
         const auto now = n == 1 ? start : std::chrono::steady_clock::now();
         if (n > 1 && now>=deadline) return Rendered::busy;
+        if(h.type==queue::kWorldScene && request.through && surface && !request.maintenance)
+            select_scanout(h,request.through);
         bool presented = false;
         auto delivery=Delivery::delivered;
         auto source_progress=gpu::SourceProgress::complete;
@@ -166,17 +173,14 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
             consume_screen_primitive(h);
             break;
         case queue::kWorldScene:
-            delivery=consume_world_geometry(h,payload,deadline);
+            delivery=consume_world_geometry(h,deadline,request.through);
             break;
         case queue::kRestoreDisplay:
             apply_native_surface({{},h.arg0,{},{},false,true});
             break;
         case queue::kImageRetire: {
-            std::array<std::uint64_t,queue::Message::max_payload/sizeof(std::uint64_t)> objects;
-            if (!h.bytes || h.bytes>sizeof objects || h.bytes%sizeof(std::uint64_t))
-                throw std::logic_error("invalid image retirement event");
-            std::memcpy(objects.data(),payload,h.bytes);
-            retire_image_bindings(std::span(objects).first(h.bytes/sizeof(std::uint64_t)));
+            const auto &batch=queue::render().front_operand<queue::ImageRetirements>();
+            retire_image_bindings(std::span(batch.objects).first(batch.count));
             break;
         }
         case queue::kNativeCapture:
@@ -187,7 +191,7 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
             consume_world_epoch();
             break;
         case queue::kWorldRetire: {
-            consume_world_retire(h,payload);
+            consume_world_retire(h);
             break;
         }
         case queue::kAuthoredScene: {
@@ -202,26 +206,23 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
             g_render_frame=h.arg0;
             if(gpu_on())source_progress=gpu::flush_until(deadline,queue::render().vblank_intervals());
             break;
-        case queue::kPresent:
-            source_progress=consume_picture(h,surface,on_present,deadline);
+        case queue::kPresent: {
+            const bool advance=intermediate();
+            source_progress=consume_picture(h,surface,on_present,deadline,advance);
             presented=source_progress==gpu::SourceProgress::complete;
             break;
+        }
         case queue::kState:
-            serve_state(payload); break;
+            serve_state(); break;
         case queue::kProfileBoundary: {
-            ProfileBoundary marker{};
-            if(h.bytes!=sizeof marker)throw std::logic_error("invalid profiling boundary");
-            std::memcpy(&marker,payload,sizeof marker);
+            const auto &marker=queue::render().front_operand<ProfileBoundary>();
             measure_boundary(marker);
             if(marker.frame!=marker.first)profile_completed.fetch_add(1,std::memory_order_release);
             break;
         }
         case queue::kNativeDialogue:
-            if (h.bytes==sizeof(at1::dialogue_scene::Ticket) && h.arg1<=unsigned(at1::dialogue_scene::Edge::finish_empty_body)) {
-                at1::dialogue_scene::Ticket ticket;
-                std::memcpy(&ticket,payload,sizeof ticket);
-                render_dialogue(static_cast<at1::dialogue_scene::Edge>(h.arg1),ticket,h.arg0!=0);
-            }
+            gpu::dialogue_scope(static_cast<at1::dialogue_scene::Edge>(h.arg1),
+                                queue::render().front_operand<at1::dialogue_scene::Ticket>());
             break;
         case queue::kNativeUi:
             consume_native_ui(h);
@@ -231,7 +232,7 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
         if (message_begin != tail_trace::Clock::time_point{}) {
             const auto end = tail_trace::Clock::now();
             if (end - message_begin >= std::chrono::milliseconds(2)) {
-                tail_trace::event("render-message", next_seal, h.type, h.bytes, message_begin, end);
+                tail_trace::event("render-message", next_seal, h.type, h.arg1, message_begin, end);
                 if (h.type==queue::kWorldScene)
                     tail_trace::event("render-world-work",next_seal,h.arg1,0,message_begin,end);
             }
@@ -243,8 +244,8 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
             ++messages[kind];
             if (h.type == queue::kVblank) last_frame = h.arg0;
             if (ms > hitch::threshold_ms()) {
-                std::fprintf(stderr, "[hitch] window thread: one message of kind %u (arg0=%u arg1=%u, %u payload bytes) took %.1f ms (its CPU time %.1f ms), around frame %u\n",
-                             h.type, h.arg0, h.arg1, h.bytes, ms, hitch::thread_cpu_ms() - step_cpu, last_frame);
+                std::fprintf(stderr, "[hitch] window thread: one message of kind %u (arg0=%u arg1=%u) took %.1f ms (its CPU time %.1f ms), around frame %u\n",
+                             h.type, h.arg0, h.arg1, ms, hitch::thread_cpu_ms() - step_cpu, last_frame);
 
             }
             if (presented) {
@@ -282,14 +283,8 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
             }
         }
         if (presented) {
-            // consume_picture already popped the seal and delivered its
-            // callback. Recovery can continue across a few seals inside
-            // this *same* wall-time budget, never skipping a capture/ACK
-            // boundary or popping the following message twice.
-            if (++published>=source_limit ||
-                (gpu_on() && gpu::capture_source_pending()))
-                return Rendered::presented;
-            continue;
+            if(queue::render().consumed_pictures()<request.through)continue;
+            return Rendered::presented;
         }
         switch(source_progress) {
         case gpu::SourceProgress::waiting_gpu: return Rendered::waiting_gpu;
@@ -301,12 +296,12 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
         if (delivery==Delivery::partial) return Rendered::busy;
         queue::render().pop();
     }
-    return published ? Rendered::presented : Rendered::idle;
+    return Rendered::idle;
 }
 
 Rendered render_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present,
-                        double budget_ms,unsigned source_limit) {
-    const auto result=consume_pending(surface,on_present,budget_ms,source_limit);
+                        double budget_ms,SceneRequest request) {
+    const auto result=consume_pending(surface,on_present,budget_ms,request);
     reported_primitives.store(g_primitives,std::memory_order_relaxed);
     return result;
 }
@@ -336,19 +331,29 @@ bool attach_window(const WindowTarget &target) {
     return renderer::gpu::attach_surface(target);
 }
 
-void start_render_thread() {
+std::uint64_t pin_latest_scene() {return renderer::queue::render().pin_latest();}
+
+void start_render_thread(bool live_scene) {
     using namespace renderer::source;
     reported_primitives.store(g_primitives,std::memory_order_relaxed);
     start_ui_storage(); // start storage ownership before the first EE publication
     renderer::queue::render().start(4096, true);
+    if(live_scene)renderer::queue::render().use_live_scene();
 }
 
-std::uint64_t pending_source_pictures() noexcept {
-    return renderer::queue::render().pending_pictures();
+SourceQueueProgress source_queue_progress() noexcept {
+    const auto &ring=renderer::queue::render();
+    return {ring.pending_pictures(),ring.consumed_pictures(),ring.observation_pending()};
 }
 
 void report_render_statistics() {
     renderer::source::print_ui_storage_stats();
+    std::fprintf(stderr,"[scene-demand] replaced_display_turns=%llu\n",
+        static_cast<unsigned long long>(renderer::source::replaced_turns));
+    const auto &reuse=renderer::source::scene_reuse;
+    std::fprintf(stderr,"[scene-store] layers=%llu reused_indices=%llu reused_sprites=%llu\n",
+        static_cast<unsigned long long>(reuse.layers),static_cast<unsigned long long>(reuse.indices),
+        static_cast<unsigned long long>(reuse.sprites));
     renderer::gpu::stats();
     std::fprintf(stderr, "[native-scene] %llu primitives drawn\n",
         static_cast<unsigned long long>(renderer::source::g_primitives));

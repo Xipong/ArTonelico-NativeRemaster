@@ -77,7 +77,7 @@ void queue_vertices(const State &s,std::span<const Vertex> vertices,unsigned at,
     need(b.primitives.size()==1 && b.materials.size()==1,"expected one native sprite setup");
     if (image || surface) { b.materials.front().image=std::move(image); b.materials.front().surface=surface; }
     auto batch=scene_input(b);
-    hw::scene_position(at);record_scene_input(b,batch);reset_batch();
+    hw::scene_position(at);hw::scene_batch(batch,b.mip_selection);reset_batch();
 }
 void queue_state(const State &s,const Sprite &vertices,unsigned at,
                  owned_image::TextureLease image={},std::uint64_t surface=0) {

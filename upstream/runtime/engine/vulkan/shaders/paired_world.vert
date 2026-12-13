@@ -19,16 +19,18 @@ layout(location=8) flat out vec4 bounds;
 invariant gl_Position;
 
 vec4 a,b,c;
+mat4 chart;
 vec3 project_row(uint row) {
-    precise vec3 projected=vec3(a.x,b.x,c.x)*view.billboard[0][row];
-    projected=projected+vec3(a.y,b.y,c.y)*view.billboard[1][row];
-    projected=projected+vec3(a.z,b.z,c.z)*view.billboard[2][row];
-    projected=projected+vec3(view.billboard[3][row]);
+    precise vec3 projected=vec3(a.x,b.x,c.x)*chart[0][row];
+    projected=projected+vec3(a.y,b.y,c.y)*chart[1][row];
+    projected=projected+vec3(a.z,b.z,c.z)*chart[2][row];
+    projected=projected+vec3(chart[3][row]);
     return projected;
 }
 void main() {
     vec4 texcoord=uintBitsToFloat(texcoord_bits);
     world_view=view;
+    chart=world_unlit_chart(model.camera);
     uint corner=data.y&3u;
     si=data.x;
     uint z,origin,maximum=sources.w;
@@ -37,10 +39,10 @@ void main() {
     if((data.y&64u)!=0u) {gl_Position=vec4(-2.0,-2.0,-1.0,1.0);return;}
     if((data.y&32u)!=0u) {
         vec3 source=world_local[sources[corner]].xyz;
-        precise float w=view.billboard[0].w*source.x;
-        w=w+view.billboard[1].w*source.y;
-        w=w+view.billboard[2].w*source.z;
-        w=w+view.billboard[3].w;
+        precise float w=chart[0].w*source.x;
+        w=w+chart[1].w*source.y;
+        w=w+chart[2].w*source.z;
+        w=w+chart[3].w;
         inverse=1.0/w;
         xy=uvec2(data.z&65535u,data.z>>16u);z=data.w;origin=uint(texcoord.w);
     } else {

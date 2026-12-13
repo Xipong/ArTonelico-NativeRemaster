@@ -37,7 +37,8 @@ page::RootTarget prepare(const page::PageBinding &b,int residue=0,int y=3) {
     std::copy_n(ps2::g_ram+owner,before.size(),before.begin());
     std::array<std::uint8_t,ps2::kScratchpadSize> scratch{};
     std::copy_n(ps2::g_spr,scratch.size(),scratch.begin());
-    page::prepare_root_scene(c,b,prepared,pointer,1728*16+residue,1824*16+y,scene);
+    page::SceneScale scale{c.fcr31};
+    page::prepare_root_scene(scale,b,prepared,&pointer,1728*16+residue,1824*16+y,scene);
     check(std::memcmp(&cpu,&c,sizeof c)==0);
     check(std::equal(before.begin(),before.end(),ps2::g_ram+owner));
     check(std::equal(scratch.begin(),scratch.end(),ps2::g_spr));

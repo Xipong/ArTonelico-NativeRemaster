@@ -214,6 +214,42 @@ void guards_case() {
     st8(0x106a0c,ld8(0x106a0c)^1);++cases;
 }
 
+void world_map_case() {
+    using namespace at1_game_cadence;
+    using namespace world_map_timing;
+    reset();
+    st32(owner_slot,game);
+    st32(graphics+requested_fields,stock_fields);
+    check(picture_period(false)==2 && picture_period(true)==1 && camera_steps()==20 && gradient_steps(19)==19,
+          "old map checkpoint must retain its authored 30 Hz steps");
+    st32(graphics+requested_fields,picture_period(true));
+    check(active() && camera_steps()==40,"fresh map did not convert its camera duration");
+    check(gradient_steps(39)==19 && gradient_steps(38)==0 &&
+          gradient_steps(37)==18 && gradient_steps(1)==0 && gradient_steps(0xffffffffu)==0xffffffffu,
+          "packed gradient state must advance exactly once per two new frames");
+    Cpu c{};
+    c.f[0]=0x3f800000u;
+    minimap_step(c);
+    check(c.f[0]==0x3f000000u,"map minimap step was not halved");
+    c.vu0.vf[5].w[0]=c.vu0.vf[5].w[1]=c.vu0.vf[5].w[2]=c.vu0.vf[5].w[3]=0x3f800000u;
+    zoom_step(c);
+    check(c.vu0.vf[5].w[2]==0x3f000000u && c.vu0.vf[5].w[3]==0x3f800000u,
+          "zoom must scale displacement but preserve homogeneous W");
+    set32(c.r[4],game);
+    st32(game+28,0xc1000000u);
+    exit_fade_step(c);
+    check(ld32(game+28)==0xc0800000u,"map fade must keep its duration");
+    const Finish map{{stack,0x13cd58u,1},graphics};
+    for(unsigned n=0;n<40;++n) {publish(0);account_campaign_picture(map);}
+    check(at1_game_cadence::clock.campaign_ticks==20,"map made the campaign clock run faster");
+    st32(owner_slot,0);
+    publish(0);
+    account_campaign_picture(map);
+    check(at1_game_cadence::clock.campaign_ticks==21 && camera_steps()==20,
+          "map cadence escaped its scene");
+    ++cases;
+}
+
 void event_case() {
     using namespace at1_game_cadence;
     for(bool capture:{false,true})for(bool enabled:{false,true}) {
@@ -251,7 +287,7 @@ int main(int argc,char **argv) {
         check(argc==3,"requires retail ELF and case");ee_fixture::load_retail_payload(argv[1], PS2_RAM);
         source_memory_revision::replace_ram(PS2_RAM);const std::string test=argv[2];
         if(test=="cadence")cadence_case();else if(test=="suspend")suspend_case();
-        else if(test=="guards")guards_case();else if(test=="event")event_case();
+        else if(test=="guards")guards_case();else if(test=="event")event_case();else if(test=="world-map")world_map_case();
         else throw std::runtime_error("unknown case");
         std::printf("PASS %s: %u scenarios, %u checks\n",test.c_str(),cases,checks);return 0;
     }catch(const std::exception &error){std::fprintf(stderr,"FAIL case %u: %s\n",active_case,error.what());return 1;}

@@ -534,55 +534,36 @@ pub unsafe extern "C" fn at1VkBufferHostPointer(handle: At1VkBuffer) -> *mut std
         .map_or(ptr::null_mut(), |p| p.as_ptr().cast())
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn at1VkBufferFlush(
+unsafe fn sync_mapped_buffer(
     handle: At1VkBuffer,
     offset: u64,
     size: u64,
+    memory: u32,
 ) -> At1VkBool {
-    if handle.is_null() {
+    let Some(buffer) = handle.cast::<Buffer>().as_ref() else { return 0; };
+    if buffer.memory != memory || offset > buffer.size || size > buffer.size - offset {
         return 0;
     }
-    let buffer = ref_handle::<Buffer, _>(handle);
-    if buffer.memory != At1VkMemory_Upload || offset > buffer.size || size > buffer.size - offset {
+    let (action, result) = match memory {
+        At1VkMemory_Upload => ("flush upload memory", buffer.flush(offset, size)),
+        At1VkMemory_Readback => ("invalidate readback memory", buffer.invalidate(offset, size)),
+        _ => return 0,
+    };
+    if let Err(error) = result {
+        buffer.device.report_error(At1VkErrorType_Internal, &format!("{action}: {error}"));
         return 0;
     }
-    match buffer.flush(offset, size) {
-        Ok(()) => 1,
-        Err(error) => {
-            buffer.device.report_error(
-                At1VkErrorType_Internal,
-                &format!("flush upload memory: {error}"),
-            );
-            0
-        }
-    }
+    1
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1VkBufferInvalidate(
-    handle: At1VkBuffer,
-    offset: u64,
-    size: u64,
-) -> At1VkBool {
-    if handle.is_null() {
-        return 0;
-    }
-    let buffer = ref_handle::<Buffer, _>(handle);
-    if buffer.memory != At1VkMemory_Readback || offset > buffer.size || size > buffer.size - offset
-    {
-        return 0;
-    }
-    match buffer.invalidate(offset, size) {
-        Ok(()) => 1,
-        Err(error) => {
-            buffer.device.report_error(
-                At1VkErrorType_Internal,
-                &format!("invalidate readback memory: {error}"),
-            );
-            0
-        }
-    }
+pub unsafe extern "C" fn at1VkBufferFlush(handle: At1VkBuffer, offset: u64, size: u64) -> At1VkBool {
+    sync_mapped_buffer(handle, offset, size, At1VkMemory_Upload)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1VkBufferInvalidate(handle: At1VkBuffer, offset: u64, size: u64) -> At1VkBool {
+    sync_mapped_buffer(handle, offset, size, At1VkMemory_Readback)
 }
 
 unsafe fn create_texture(
@@ -727,6 +708,10 @@ unsafe fn create_sampler(
     desc: *const At1VkSamplerDescriptor,
 ) -> Result<Arc<Sampler>, String> {
     let default = At1VkSamplerDescriptor {
+        addressModeU: At1VkAddressMode_ClampToEdge,
+        addressModeV: At1VkAddressMode_ClampToEdge,
+        addressModeW: At1VkAddressMode_ClampToEdge,
+        compare: At1VkCompareFunction_Undefined,
         lodMaxClamp: 32.0,
         maxAnisotropy: 1,
         ..Default::default()
@@ -746,29 +731,13 @@ unsafe fn create_sampler(
     {
         return Err("requested sampler anisotropy is unsupported".into());
     }
-    let address = |v| match v {
-        At1VkAddressMode_Repeat => vk::SamplerAddressMode::REPEAT,
-        At1VkAddressMode_MirrorRepeat => vk::SamplerAddressMode::MIRRORED_REPEAT,
-        _ => vk::SamplerAddressMode::CLAMP_TO_EDGE,
-    };
-    let filter = |v| {
-        if v == At1VkFilterMode_Linear {
-            vk::Filter::LINEAR
-        } else {
-            vk::Filter::NEAREST
-        }
-    };
     let info = vk::SamplerCreateInfo::default()
-        .mag_filter(filter(d.magFilter))
-        .min_filter(filter(d.minFilter))
-        .mipmap_mode(if d.mipmapFilter == At1VkMipmapFilterMode_Linear {
-            vk::SamplerMipmapMode::LINEAR
-        } else {
-            vk::SamplerMipmapMode::NEAREST
-        })
-        .address_mode_u(address(d.addressModeU))
-        .address_mode_v(address(d.addressModeV))
-        .address_mode_w(address(d.addressModeW))
+        .mag_filter(vk::Filter::from_raw(d.magFilter as i32))
+        .min_filter(vk::Filter::from_raw(d.minFilter as i32))
+        .mipmap_mode(vk::SamplerMipmapMode::from_raw(d.mipmapFilter as i32))
+        .address_mode_u(vk::SamplerAddressMode::from_raw(d.addressModeU as i32))
+        .address_mode_v(vk::SamplerAddressMode::from_raw(d.addressModeV as i32))
+        .address_mode_w(vk::SamplerAddressMode::from_raw(d.addressModeW as i32))
         .min_lod(d.lodMinClamp)
         .max_lod(d.lodMaxClamp)
         .anisotropy_enable(anisotropy > 1.0)

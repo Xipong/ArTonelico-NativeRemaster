@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <mutex>
+#include <vector>
 #include <type_traits>
 #include <utility>
 #include <stdexcept>
@@ -19,22 +21,18 @@ enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kNati
 enum class Role { Emulation, Render };
 
 struct Header {
-    std::uint32_t type, bytes, arg0, arg1;
+    Type type;
+    std::uint32_t arg0, arg1;
 };
 
-// Large scene resources travel in owner-held work streams. The ring carries
-// their tickets, requests, or the source timing and display picture for Present.
-struct Message {
-    static constexpr std::size_t max_payload = 96; // dialogue ticket including the presented geometry
-    Header header;
-    const void *data{};
-
-    Message(Type type, std::uint32_t arg0, std::uint32_t arg1)
-        : header{type, 0, arg0, arg1} {}
-    template<class T>
-    Message(Type type, std::uint32_t arg0, std::uint32_t arg1, const T &payload)
-        : header{type, sizeof(T), arg0, arg1}, data(&payload) {
-        static_assert(std::is_trivially_copyable_v<T> && sizeof(T) <= max_payload);
+// One ordered release can include a run of consecutive object IDs.
+struct ImageRetirements {
+    std::array<std::uint64_t,12> objects;
+    unsigned count{};
+    bool append(std::uint64_t id) noexcept {
+        if (count==objects.size()) return false;
+        objects[count++]=id;
+        return true;
     }
 };
 
@@ -98,8 +96,53 @@ public:
     }
     // Render owner only. Count exact published seals, not frame IDs (which
     // may restart after a load), and never inspect producer-private storage.
+    std::uint64_t consumed_pictures() const noexcept { return consumed_pictures_; }
     std::uint64_t pending_pictures() const noexcept {
         return pictures_.load(std::memory_order_acquire) - consumed_pictures_;
+    }
+    // Absolute journal ordinals are independent of frame tokens (load/repeat).
+    std::uint64_t next_picture() const noexcept { return sealed_pictures_+1; } // producer
+    // A synchronous reader can arrive before the next seal, including while
+    // WSI is stopped. It must wake and run independently of visual demand.
+    bool observation_pending() const noexcept {
+        return observation_.load(std::memory_order_acquire)>read_;
+    }
+    // A turn is mutable only on EE until publication. A real observer or a
+    // selected scene owns its exact data through the last graphics retry.
+    struct Revision {
+        enum Phase { open, reading, retiring, compact };
+        std::atomic<Phase> phase{open};
+        // Also report overwrites of a selected writer. Only its reader knows
+        // whether that writer is still entirely behind the scanout boundary.
+        std::atomic<std::uint64_t> replaced_at{UINT64_MAX};
+        std::uint64_t ordinal{};
+        virtual ~Revision()=default;
+        virtual void release_visuals()=0;
+        Phase acquire() noexcept {
+            Phase expected=open;
+            if(phase.compare_exchange_strong(expected,reading,std::memory_order_acquire))return reading;
+            return expected;
+        }
+    };
+    void use_live_scene() noexcept {live_=true;} // before starting either owner
+    bool live_scene() const noexcept {return live_;}
+    void observe_scene() noexcept { banks_={};writing_=nullptr; }
+    Revision *writing_scene() noexcept {return writing_;}
+    void write_scene(std::uint64_t lifetime,unsigned bank,std::shared_ptr<Revision> revision) {
+        if(lifetime!=lifetime_ || !revision)observe_scene();
+        lifetime_=lifetime;
+        if(!revision)return;
+        auto &previous=banks_.at(bank);
+        if(previous)replaced_.push_back(std::move(previous));
+        revision->ordinal=next_picture();
+        writing_=revision.get();
+        previous=std::move(revision);
+    }
+    // Serialize only the choice of frontier with the producer's swap.
+    // No draw, material decoding or resource destruction runs under the lock.
+    std::uint64_t pin_latest() {
+        std::lock_guard lock(selection_);
+        return pinned_=pictures_.load(std::memory_order_acquire);
     }
     // Producer only. Includes held messages that the consumer cannot see yet.
     std::uint64_t producer_position() const noexcept { return producer_position_; }
@@ -115,7 +158,7 @@ public:
     // A source seal observes the ordered work prefix at the current write
     // position. It has its own lifetime until the renderer finishes that source.
     struct Picture {
-        Picture(std::uint32_t frame, std::uint32_t flags) : header{kPresent, 0, frame, flags} {}
+        Picture(std::uint32_t frame, std::uint32_t flags) : header{kPresent, frame, flags} {}
         virtual ~Picture() = default;
         const Header header;
     private:
@@ -127,27 +170,35 @@ public:
     Picture *front_picture() const noexcept {
         return serving_picture_;
     }
-    void post(Message message);
+    // Consumer only. A selected color can precede its independent writer
+    // suffix. Keep the work cursor unchanged through all retries of the seal.
+    template<class Independent>
+    void select_before_writer(Header &header,std::uint64_t through,Independent independent) {
+        if(through!=consumed_pictures_+1 || through>pictures_.load(std::memory_order_acquire))return;
+        auto *next=source_history_.consumer_at(consumed_pictures_).get();
+        if(next->clock.revision==clock_seen_ && independent(*next,next->after_work)) {
+            serving_picture_=next;
+            header=next->header;
+        }
+    }
+    void post(Header message);
     // Reserve the ordered marker for a producer-owned run. Its payload can
     // be extended only while the marker remains the newest unpublished write.
-    [[nodiscard]] std::uint64_t defer_post(Message message);
+    [[nodiscard]] std::uint64_t defer_post(Header message);
     bool can_extend(std::uint64_t receipt) const noexcept {
         return receipt && receipt==write_ && receipt!=published_;
     }
-    // Relabel the newest empty, unpublished marker and optionally attach a payload.
-    [[nodiscard]] bool replace_deferred(std::uint64_t receipt,Message message) noexcept;
     // Retype the newest unpublished scalar marker without reserving another
     // sequence or storing the largest possible operand in every cell.
     // A following refused/prepared operand is private and is canceled before
     // changing pools, so the old operand is still the last cell of its type.
     // Allocation failure preserves the old committed marker and its value.
     template<class T>
-    [[nodiscard]] bool replace_deferred_operand(std::uint64_t receipt,Message message,T &&value) {
+    [[nodiscard]] bool replace_deferred_operand(std::uint64_t receipt,Header message,T &&value) {
         using U=std::decay_t<T>;
         static_assert(std::is_nothrow_assignable_v<U &,T &&>);
-        if(!can_extend(receipt) || message.header.bytes)return false;
+        if(!can_extend(receipt))return false;
         auto &slot=commands_.producer_existing(receipt-1);
-        if(slot.header.bytes)return false;
         if(auto *existing=slot.operand.get<U>()) {
             *existing=std::forward<T>(value);
         } else {
@@ -157,11 +208,9 @@ public:
             slot.operand.cancel();
             slot.operand=next;
         }
-        slot.header=message.header;
+        slot.header=message;
         return true;
     }
-    // Append an object ID to the newest producer-owned retirement marker.
-    bool append_image_retirement(std::uint64_t receipt,std::uint64_t object) noexcept;
     void finish_deferred(std::uint64_t receipt) {
         if (can_extend(receipt) && (!holding_ || write_ - published_ >= kBatchMessages)) publish();
     }
@@ -169,14 +218,14 @@ public:
     // A refused reservation leaves the current batch unpublished. Work that
     // already holds its own admission can use the elastic required journal
     // without borrowing the optional slot limit. Neither path waits here.
-    [[nodiscard]] bool try_post(Message message,Admission admission=Admission::optional) noexcept;
+    [[nodiscard]] bool try_post(Header message,Admission admission=Admission::optional) noexcept;
     struct HeldMarker {
         std::uint64_t sequence{};
         OrderedPages<Slot>::Cursor cursor{};
     };
     // Start a short speculative batch. If another operation flushes, seals,
     // or exceeds the normal 512-message boundary, its default fallback is final.
-    HeldMarker try_hold_owned(Message message) noexcept;
+    HeldMarker try_hold_owned(Header message) noexcept;
     bool unpublished(HeldMarker marker) const noexcept {
         return marker.sequence>published_ && marker.sequence<=write_;
     }
@@ -186,7 +235,7 @@ public:
             return visit(slot.header,slot.operand);
         });
     }
-    void post_boundary(Message message) { post(message); flush(); }
+    void post_boundary(Header message) { post(message); flush(); }
     // A batch on the producer side: posts after hold() are written at once but published together, at flush() (or when kBatchMessages
     // have gathered, or before the producer waits for space). Only the producer calls these; a ring nobody holds publishes every post.
     void hold() { holding_ = true; }
@@ -194,7 +243,7 @@ public:
         holding_ = false;
         if (write_ != published_) publish();
     }
-    bool peek(Header &header, const std::uint8_t *&payload);
+    bool peek(Header &header);
     void pop();
     // Take before checking external work. Unlike ring publication, wake()
     // does not change head_; the ticket carries it through to the wait.
@@ -213,19 +262,9 @@ private:
         Clock clock;
         Operand operand;
         Header header;
-        // Ordinary scalar markers and small serials stay entirely inline.
-        // Only larger messages retain a full dialogue/retirement payload.
-        static constexpr std::size_t inline_size=16;
-        std::array<std::uint8_t,inline_size> small;
-        std::uint8_t *extended;
-        std::uint8_t *bytes() noexcept {return header.bytes>inline_size ? extended : small.data();}
     };
-    std::uint8_t *prepare_extended(std::uint64_t sequence) {
-        using Bytes=std::array<std::uint8_t,Message::max_payload>;
-        return commands_.append_operand<Bytes,true>(sequence).get<Bytes>()->data();
-    }
     template<bool WaitForSpace, bool Defer = false>
-    bool put(Message message);
+    bool put(Header message);
     void publish();
     bool boundary_pending() const noexcept {
         if (!active()) return false;
@@ -253,6 +292,13 @@ private:
     Operand prepared_;
     std::uint64_t sealed_pictures_ = 0, producer_position_ = 0;
     bool holding_ = false;
+    bool live_{};
+    std::mutex selection_;
+    std::uint64_t pinned_{},lifetime_{};
+    Revision *writing_{};
+    std::vector<std::shared_ptr<Revision>> replaced_;
+    std::array<std::shared_ptr<Revision>,2> banks_;
+    std::atomic<std::uint64_t> observation_{};
     // the consumer's own line: where it reads next, the head it last read
     alignas(64) std::uint64_t read_ = 0, head_seen_ = 0;
     std::uint64_t clock_seen_ = 0, consumed_pictures_ = 0, consumer_position_ = 0;

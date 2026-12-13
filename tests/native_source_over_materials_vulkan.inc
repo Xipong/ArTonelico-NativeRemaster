@@ -32,7 +32,7 @@ void native_source_over_materials() {
             c.tex0=0x20158705dd30afc0ull;c.tex1=0x60;c.alpha=0x8000000044ull;c.test=0x30000;
             if(scenario.clip)c.scissor=304ull|(330ull<<16)|(198ull<<32)|(240ull<<48);
             materials[1].raster.words=compiled_material(st,mode<0?0x176:0x136).setup;
-            materials[1].image=bind_native_image(materials[1].raster.data(),nullptr,{image_id,0,0},palette);
+            materials[1].image=bind_native_image(materials[1].raster.data(),0,{image_id,0,0},palette);
             std::array<hw::ScenePrimitive,3> primitives{};
             auto &background=primitives[0];
             background.geometry=hw::ScenePrimitive::Rectangle{{0,0},{640,448}};

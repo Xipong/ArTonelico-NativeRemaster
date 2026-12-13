@@ -8,12 +8,6 @@ bool read_list(Ram ram, Binding b, LiveList &s, bool) {
     s.binding=b;
     return list::read(ram,b.owner+2400,s);
 }
-bool same_header(const ListState &a,const ListState &b) {
-    return a.binding==b.binding && list::same_state(a,b);
-}
-bool same_surface(const Snapshot &a,const Snapshot &b) {
-    return same_header(a,b) && at1_pointer::same_list_surface(a,b);
-}
 bool Bridge::lifetime(unsigned pc,unsigned owner,int result) {
     if (!supported_) return false;
     if (pc==0x317488) {

@@ -116,8 +116,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
     const auto &camera=sample.camera;
     const bool uses_prefix=prefix && prefix->present();
     live::WorldDrawParameters state;
-    state.rect={float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale};
-    state.model=pose.model;
+    world_position_uniform(state,draw,pose,target);
     for (unsigned i=0;i<3;++i) state.billboard[i]=pose.billboard[i];
     state.billboard[3]=pose.anchor;
     if(object.space==scene_source::WorldSpace::particle) {
@@ -126,21 +125,17 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
         state.particle_camera={pose.particle.camera_transform==live::world_chart_identity ? camera.view :
             world_matrix_product(camera.view,pose.particle.camera_transform),camera.projection};
     }
-    state.xy_kind={float(draw.xy_offset[0]),float(draw.xy_offset[1]),
-        float((mesh.remapped_triangles ? 256u : 0u) |
-              (unsigned(object.geometry->topology)<<5) | (uses_prefix ? 2u : 0u) |
-              (object.space==scene_source::WorldSpace::particle ? 4u :
-               object.space==scene_source::WorldSpace::world ? 1u : 0u)),
-        object.geometry->topology==scene_source::WorldTopology::rectangle ? 1.f :
-        object.geometry->topology==scene_source::WorldTopology::lines ||
-        object.geometry->topology==scene_source::WorldTopology::line_strip ? 2.f :
-        object.geometry->topology==scene_source::WorldTopology::points ? 3.f : 0.f};
+    state.xy_kind[2]=float((mesh.remapped_triangles ? 256u : 0u) |
+        (unsigned(object.geometry->topology)<<5) | (uses_prefix ? 2u : 0u) |
+        (object.space==scene_source::WorldSpace::particle ? 4u :
+         object.space==scene_source::WorldSpace::world ? 1u : 0u));
     for (unsigned i=0;i<4;++i) state.tint[i]=float((pose.tint>>(8*i))&255u)/128.f;
     state.uv_transform=pose.uv_transform;
     const bool extend=sample.author.panorama_edge!=scene_source::PanoramaEdge::none && target.widescreen && target.x_scale<1.f &&
         target.logical_w==640 && draw.setup[2]==640 && draw.setup[10]==(639u<<16) &&
         object.geometry->topology==scene_source::WorldTopology::fan && object.geometry->count==4;
-    state.parameters={pose.fog/255.f,float(target.w),extend ? float(sample.author.panorama_edge) : 0.f};
+    state.parameters[0]=pose.fog/255.f;
+    state.parameters[2]=extend ? float(sample.author.panorama_edge) : 0.f;
     state.source_count=mesh.source_count;
     // GPU addresses are bound only when this state is uploaded. CPU proofs
     // and pose caches must not depend on whether another frame admitted it.
@@ -627,7 +622,14 @@ void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_sour
         const auto address=std::uint32_t(key.resource);
         return address>=begin && std::uint64_t(address)<end;
     });
-    std::erase_if(live::LV.world_states,[=](const auto &entry) {
+    live::LV.world_states.retire_range(begin,end);
+}
+
+void live::SceneWork::WorldPublications::retire_range(std::uint32_t begin,std::uint64_t end) {
+    // Rehash preserves references, erasure does not. Drop all successor
+    // links in the same walk that retires pooled instances.
+    last=nullptr;
+    std::erase_if(entries,[=](const auto &entry) {
         const auto address=std::uint32_t(entry.second.resource);
         const auto instance=std::uint32_t(entry.first.second);
         return (address>=begin && std::uint64_t(address)<end) ||
@@ -635,8 +637,10 @@ void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_sour
     });
     // Drop retired idle resources and reject later returns from the old
     // lifetime. Captured readers keep their independent immutable leases.
-    for(auto &[key,state]:live::LV.world_states)
+    for(auto &[key,state]:entries) {
+        state.following=nullptr;
         if(state.instances)state.instances->retire_range(begin,end);
+    }
 }
 
 void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc) {
@@ -649,17 +653,6 @@ void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc) {
         else if(scene_full_x_scissor(s[10])) {sc[0]=0;sc[2]=SC.chart().width;}
         else {sc[0]=scene_x_edge(float(s[10]&65535u));const auto end=scene_x_edge(float((s[10]>>16)+1u));sc[2]=end>sc[0] ? end-sc[0] : 0;}
         axis(s[11],SC.chart().logical_h,SC.chart().height,sc+1,sc+3);
-}
-
-// Attachment addresses never enter a material. Admission, attachment blend and
-// the scissor read none of these words either, so a swapped target keeps the
-// resident classification, material words, compiled plans and pipelines.
-constexpr std::array<unsigned,5> world_attachment_words{1,5,22,30,35};
-
-static std::array<std::uint32_t,kSetupWords> world_material_setup(const std::array<std::uint32_t,kSetupWords> &setup) {
-    auto key=setup;
-    for (const auto word:world_attachment_words) key[word]=0;
-    return key;
 }
 
 // Classify a pooled instance's next publication against the draw it still
@@ -709,7 +702,7 @@ static unsigned world_publication_changes(const live::WorldInstance &node,const 
         (native ? 0u : unsigned(Change::native_inputs));
 }
 
-void scene_world_draw(SceneWorldDraw draw) {
+void scene_world_draw(SceneWorldDraw &&draw) {
     using namespace live;
     const auto &object=draw.object;
     if (draw_trace::current) [[unlikely]] ++draw_trace::current->source_objects;
@@ -718,11 +711,10 @@ void scene_world_draw(SceneWorldDraw draw) {
     // adapting its material. Admission must not rescan every matrix here.
     assert(scene_source::valid(object));
     const auto *setup=draw.setup.data();
-    const decltype(LV.world_states)::key_type instance_key{object.lifetime,object.instance};
-    const auto previous=LV.world_states.lower_bound(instance_key);
-    const bool known=previous!=LV.world_states.end() && previous->first==instance_key;
-    const auto material_setup=world_material_setup(draw.setup);
-    const bool known_setup=known && previous->second.material &&
+    const SceneWork::WorldKey instance_key{object.lifetime,object.instance};
+    auto *previous=LV.world_states.find(instance_key);
+    const auto &material_setup=draw.setup; // Attachment identity is separate from the source program.
+    const bool known_setup=previous && previous->second.material &&
         previous->second.material_setup==material_setup;
     const auto admission=known_setup ? previous->second.admission_look : classify(setup,decodable_of(setup));
     if (!admission.ok) throw std::runtime_error(std::string("World material: ")+admission.why);
@@ -763,10 +755,11 @@ void scene_world_draw(SceneWorldDraw draw) {
         throw std::runtime_error("World target lease allocation failed");
     SC.target().gen->requires_visual_scene=true;
     SC.target().gen->surface_layout.color=access.color; SC.target().gen->surface_layout.depth=access.depth;
+    const auto *adjacent=LV.world_states.last;
+    auto &parameters=LV.world_states.admit(instance_key,previous);
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
         [&] { return resident_mesh(object.geometry); },
-        [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);});
-    auto &parameters=(known ? previous : LV.world_states.try_emplace(previous,instance_key))->second;
+        [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);},&parameters.mesh);
     parameters.resource=object.resource;
     const bool same_image=[&] {
         if(!parameters.material)return false;
@@ -775,24 +768,28 @@ void scene_world_draw(SceneWorldDraw draw) {
             image->exact_alpha==(draw.replacement.image->format==3 && replacement_requires_exact_alpha(setup)) : !image;
     }();
     const auto surface_projection=surface ? scene_x_projection(surface.x_scale) : 0u;
+    const bool full_rgb_target=bool(SC.target().gen->surface_layout.color_format&kNativeFullRgb);
     const auto same_surface_chart=[&] {
         if (!parameters.material) return false;
         const auto &words=parameters.material->setup;
-        return bool(words[41]&4096u)==bool(surface) &&
-            (!surface || (words[44]==surface.logical_w && words[45]==surface.logical_h &&
-                          words[46]==surface_projection && words[47]==surface.color_format));
+        return bool(words[raster_word::source_flags]&4096u)==bool(surface) &&
+            (!surface || (words[raster_word::chart+2]==surface.logical_w && words[raster_word::chart+3]==surface.logical_h &&
+                          words[raster_word::chart+4]==surface_projection && words[raster_word::chart+5]==surface.color_format));
     }();
     const bool qmap=(object.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&
         object.source.version==scene_source::qmap_version &&
         (object.source.kind==scene_source::qmap_rectangle || object.source.kind==scene_source::qmap_quad);
     // Mesh equivalence does not certify the author's projection route.
     // Model and floor programs disable authored atlas and opacity charts.
-    const bool authored_chart=!object.program && !object.floor_plane_count;
+    const bool authored_chart=!object.program && !object.floor_plane_count &&
+        object.uv_transform==std::array{1.f,1.f,0.f,0.f};
     // Material geometry reads topology, UV and position rows, never the
     // independently selected skin prefix. Preserve the canonical mesh proof
     // instead of rebuilding these operands for equivalent lazy snapshots.
-    const bool same_material=known_setup && same_image && same_surface_chart && parameters.material->native_image==draw.native_image &&
-        parameters.material_projection==projection && parameters.material_mips==draw.mipmaps &&
+    const bool same_material=known_setup && same_image && same_surface_chart &&
+        parameters.material->setup[SceneRasterState::full_rgb_target]==unsigned(full_rgb_target) &&
+        parameters.material->native_image==draw.native_image &&
+        parameters.material_projection==projection && parameters.material_mip_policy==draw.mip_policy &&
         parameters.material_geometry==mesh->source && parameters.material_atlas_cell==object.atlas_cell &&
         parameters.material_qmap==qmap && parameters.material_authored_chart==authored_chart &&
         parameters.static_texture==draw.static_texture;
@@ -801,15 +798,16 @@ void scene_world_draw(SceneWorldDraw draw) {
         look.sloped_depth=true; // source integer Z is evaluated after GPU projection
         std::array<std::uint32_t,kHwSetup> words{};
         std::ranges::copy(material_setup,words.begin());
-        words[40]=0;
-        words[49]=1;
+        words[SceneRasterState::full_rgb_target]=full_rgb_target;
+        words[raster_word::sloped_depth]=1;
         const auto modes=setup[7];
         const auto a=(modes>>12)&3u,b=(modes>>14)&3u,c=(modes>>16)&3u,d=(modes>>18)&3u;
         const bool source_rgb=!(setup[0]&8u) || (a<3u && b<3u && c<3u && d==0u &&
             (a==b || (c==2u && (setup[9]&255u)==0u)));
         const auto blend_source=mesh->byte_fog ? BlendSource::world_byte_fog : BlendSource::world;
-        words[51]=native_attachment_blend(setup,look,blend_source);
-        if (g_native_color_state && !words[51] && look.native_compose && setup[3]<=1 && !(setup[0]&128u)) {
+        auto &attachment=words[raster_word::attachment];
+        attachment=native_attachment_blend(setup,look,blend_source);
+        if (g_native_color_state && !attachment && look.native_compose && setup[3]<=1 && !(setup[0]&128u)) {
             // Source-only color and whole-byte FBMSK can use the native
             // attachment mask independently of the depth path. CT24 never
             // writes physical alpha. CT32 RGB_ONLY conditionally preserves it.
@@ -825,39 +823,34 @@ void scene_world_draw(SceneWorldDraw draw) {
             const bool conditional_alpha=alpha_test>1u && alpha_fail==3u && (channels&8u);
             if (!look.mask || (source_rgb && whole_bytes && !conditional_alpha)) {
                 look.mask&=channels;
-                words[51]=1;
+                attachment=1;
             }
         }
         // ZB_ONLY writes depth on both alpha outcomes. With RGB as the only
         // writable color, failed samples can contribute zero through the
         // attachment blender while still emitting their exact integer depth.
-        const bool replace_rgb=(source_rgb && (!look.native_compose || words[51]==1u)) ||
-            (words[51]==2u && !look.blend);
-        const bool preserve_rgb=words[51]>=2u && look.blend && look.dst==kOne && look.op!=1u;
+        const bool replace_rgb=(source_rgb && (!look.native_compose || attachment==1u)) ||
+            (attachment==2u && !look.blend);
+        const bool preserve_rgb=attachment>=2u && look.blend && look.dst==kOne && look.op!=1u;
         if (look.mask && !(look.mask&8u) && look.two_pass && ((modes>>4)&3u)==2u &&
             (replace_rgb || preserve_rgb)) {
             if (replace_rgb) {
                 look.blend=true;look.src=kOne;look.dst=kInvSrcA;look.op=0;
-                words[51]=1;
+                attachment=1;
             }
             look.two_pass=false;
-            words[51]|=8u; // shader emits a neutral RGB contribution on AFAIL
+            attachment|=8u; // shader emits a neutral RGB contribution on AFAIL
         }
-        look.direct_color=look.native_compose && words[51]!=0;
-        words[50]=projection;
-        std::ranges::copy(draw.mipmaps,words.begin()+52);
-        if (!draw.replacement && !words[52]) words[53]=words[54]=0;
+        look.direct_color=look.native_compose && attachment!=0;
+        words[raster_word::projection]=projection;
+        words[raster_word::mip_policy]=draw.mip_policy;
         if(surface) {
-            words[41]|=4096u;
-            words[44]=surface.logical_w;words[45]=surface.logical_h;
-            words[46]=surface_projection;words[47]=surface.color_format;
-            words[52]=0; // Rendered surfaces own level zero.
-        } else if(object.atlas_cell && !draw.mipmaps[0]) {
-            const auto &cell=*object.atlas_cell;
-            std::uint32_t bounds{};
-            // Only the author-certified U cell is bounded; V keeps its sampler.
-            if(native_sprite_sampling::atlas_u_bounds(words.data(),{cell[0],cell[1],cell[2],cell[3]},bounds))
-                native_sprite_sampling::apply_atlas_u(words.data(),bounds);
+            words[raster_word::source_flags]|=4096u;
+            words[raster_word::chart+2]=surface.logical_w;words[raster_word::chart+3]=surface.logical_h;
+            words[raster_word::chart+4]=surface_projection;words[raster_word::chart+5]=surface.color_format;
+            words[raster_word::mip_policy]=0; // Rendered surfaces own level zero.
+        } else if(object.atlas_cell && authored_chart && scene_indexed_psm(words[14])) {
+            native_sprite_sampling::apply_atlas_cell(words.data(),*object.atlas_cell);
         }
         if (!surface && object.geometry->topology==scene_source::WorldTopology::rectangle && (setup[0]&(2u|16u))==(2u|16u)) {
             const auto &a=object.geometry->vertex(0).uv,&b=object.geometry->vertex(1).uv;
@@ -867,7 +860,7 @@ void scene_world_draw(SceneWorldDraw draw) {
             footprint.apply(words.data());
         }
         if(draw.replacement) {
-            std::ranges::copy(draw.replacement.descriptor,words.begin()+kHwReplacement);
+            std::ranges::copy(draw.replacement.descriptor,words.begin()+raster_word::replacement);
             look.scene_rgba8=true;
         }
         if(object.geometry->topology==scene_source::WorldTopology::triangles ||
@@ -877,8 +870,8 @@ void scene_world_draw(SceneWorldDraw draw) {
             if(draw.static_texture)primitive.provenance=kSceneStaticTexture;
             const auto image=draw.replacement ? std::span<const std::uint32_t>(draw.replacement.descriptor) :
                 std::span<const std::uint32_t>{};
-            if(scene_material_af(words.data(),primitive,image))words[41]|=1048576u;
-            if (draw.native_image && !surface && !draw.replacement && !words[52] && (words[0]&2u))
+            if(scene_material_af(words.data(),primitive,image))words[raster_word::source_flags]|=1048576u;
+            if (draw.native_image && !surface && !draw.replacement && !words[raster_word::mip_policy] && (words[0]&2u))
                 stock_triangle_address(words);
         }
         std::optional<std::array<unsigned,4>> atlas_taps;
@@ -897,6 +890,13 @@ void scene_world_draw(SceneWorldDraw draw) {
             if (native_sprite_sampling::atlas_opacity_taps(words.data(),uv,taps)) atlas_taps=taps;
         }
         const auto raster=pc_material::decode(words.data());
+        // F_FIELD_CUTOUT uses a native flag above the 16 authored bits.
+        // Only linear indexed field art with ordinary source-over may
+        // discard hidden RGB. Never change additive effects or depth gates.
+        if((qmap || object.atlas_cell) && authored_chart && draw.native_image && !surface &&
+           !draw.replacement && !draw.mip_policy && scene_indexed_psm(words[14]) &&
+           (words[0]&(16384u|1024u))==16384u && qmap_alpha_support::zero_opacity_is_inert(raster))
+            words[0]|=65536u;
         std::optional<qmap_alpha_support::Chart> qmap_chart;
         const auto &mesh_shape=*object.geometry;
         const bool billboard_chart=(mesh_shape.topology==scene_source::WorldTopology::rectangle && mesh_shape.count==2) ||
@@ -913,35 +913,67 @@ void scene_world_draw(SceneWorldDraw draw) {
         if (!parameters.material || parameters.material->setup!=words || !same_image ||
             parameters.material->native_image!=draw.native_image || parameters.material->atlas_taps!=atlas_taps ||
             parameters.material->qmap_geometry!=qmap_geometry) {
-            auto material=std::make_shared<WorldMaterial>();
-            material->setup=words; material->look=look;
-            material->authored=raster;
-            material->atlas_taps=atlas_taps;
-            material->qmap_chart=qmap_chart;
-            material->qmap_geometry=qmap_geometry;
-            if (!material->authored.pose_dependent())
-                material->visual_plans.variants[0].material=pc_material::compile(material->authored);
-            material->native_image=draw.native_image;
-            material->replacement=same_image ? parameters.material->replacement : resident_world_image(draw);
-            parameters.material=std::move(material);
+            // A plain HiP material has no geometry-dependent alpha chart or
+            // mutable surface. Adjacent rows can retain one exact owner instead
+            // of keeping separate decoded setup, image and pipeline templates.
+            // Per-draw alpha/depth proof still selects the physical/visual plan.
+            const auto *adjacent_material=adjacent!=&parameters && adjacent ? adjacent->material.get() : nullptr;
+            if (adjacent_material && object.program && !authored_chart && !qmap && !surface && draw.native_image &&
+                !draw.replacement && !object.atlas_cell && !atlas_taps && !qmap_chart &&
+                !adjacent_material->replacement && !adjacent_material->atlas_taps && !adjacent_material->qmap_chart && !adjacent_material->qmap_geometry &&
+                adjacent_material->native_image==draw.native_image && adjacent_material->setup==words && adjacent_material->look==look &&
+                adjacent_material->look.fused_afail==look.fused_afail && adjacent_material->look.hardware_z==look.hardware_z &&
+                adjacent_material->look.live_exact_depth==look.live_exact_depth && adjacent_material->look.reads_fork_alpha==look.reads_fork_alpha) {
+                parameters.material=adjacent->material;
+            } else {
+                auto material=std::make_shared<WorldMaterial>();
+                material->setup=words; material->look=look;
+                material->authored=raster;
+                material->atlas_taps=atlas_taps;
+                material->qmap_chart=qmap_chart;
+                material->qmap_geometry=qmap_geometry;
+                if (!material->authored.pose_dependent())
+                    material->visual_plans.variants[0].material=pc_material::compile(material->authored);
+                material->native_image=draw.native_image;
+                material->replacement=same_image ? parameters.material->replacement : resident_world_image(draw);
+                parameters.material=std::move(material);
+            }
         }
         parameters.admission_look=admission;
         parameters.material_setup=material_setup;
-        parameters.material_mips=draw.mipmaps;
+        parameters.material_mip_policy=draw.mip_policy;
         parameters.material_geometry=mesh->source;
         parameters.material_qmap=qmap;parameters.material_authored_chart=authored_chart;
         parameters.material_atlas_cell=object.atlas_cell;
         parameters.material_projection=projection;
         parameters.static_texture=draw.static_texture;
     }
-    if(!parameters.instances)parameters.instances=std::make_shared<SceneWork::WorldInstancePool>();
-    auto [instance,pooled]=parameters.instances->acquire(object.resource);
+    const auto id=object.program ? object.program->program : 0u;
+    const bool rigid=object.animation && (id==6 || id==7 || id==9 || id==10) &&
+        !object.program->skin && !object.program->uv && !surface && !draw.room_visibility &&
+        object.space==scene_source::WorldSpace::world && !object.floor_plane_count &&
+        object.panorama_edge==scene_source::PanoramaEdge::none;
+    const auto acquire=[&] {
+        if(rigid) {
+            // These draws already publish a new animated pose lease. Keep
+            // mesh, material and program residency, not a second per-object
+            // owner to recycle the independently retained publication.
+            parameters.instances.reset();
+            return std::pair{std::make_shared<WorldInstance>(),false};
+        }
+        if(!parameters.instances)parameters.instances=std::make_shared<SceneWork::WorldInstancePool>();
+        return parameters.instances->acquire(object.resource);
+    };
+    auto [instance,pooled]=acquire();
     decltype(instance->skin_prefix) skin_prefix=object.program && object.program->program==5 ?
         mesh->skin_at(*object.geometry) : nullptr;
     // The previous source is still the instance's draw here.
     const auto program=source_world_program(object,parameters.program);
     const auto &program_state=program->state;
-    if(pooled) {
+    // A returned instance may never have reached a sampler (most distant
+    // HiP parts or a superseded scene). There is no proof to invalidate.
+    if(pooled && (instance->preparations.visual.has_readers() ||
+                  (instance->preparations.physical && instance->preparations.physical->has_readers()))) {
         const auto changes=world_publication_changes(*instance,draw,mesh,skin_prefix,parameters.material.get(),
             surface,program_state,scissor);
         // The reference pose binds to its first sampled viewport. A kept
@@ -978,17 +1010,13 @@ void scene_world_draw(SceneWorldDraw draw) {
     parameters.scissor_chart=chart;
     parameters.scissor=scissor;
     instance->scissor=scissor;
-    auto &op=push_op(LOp::World,SC.target().gen.get());
-    op.world=instance;
-    op.surface_layout.color=access.color; op.surface_layout.depth=access.depth;
+    auto &target_gen=*SC.target().gen;
+    append_world(target_gen,authored_scene::layout.load(std::memory_order_acquire),instance);
     publish_depth_write(access.depth);
-    if (access.color) pointer_color_write(*op.g,object.frame);
-    op.motion_marked=op.motion_owner_written=true;
-    op.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
-    op.g->last_motion_op=LV.ops.size();
+    if (access.color) pointer_color_write(target_gen,object.frame);
     if (access.color && (object.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&
         object.source.version==scene_source::qmap_version)
-        op.g->encounter_field=object.source.camera.generation;
+        target_gen.encounter_field=object.source.camera.generation;
     instance->source=std::move(draw);
     SC.target().triangles+=mesh->count/3;
 }

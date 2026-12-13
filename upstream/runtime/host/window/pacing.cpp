@@ -1,7 +1,6 @@
 #include "pacing.hpp"
 #include "audio.hpp"
 #include "audio_state.hpp"
-#include "controls.hpp"
 #include "../presentation.hpp"
 #include "../simulation_wait.hpp"
 #include "ps2/system.hpp"
@@ -84,14 +83,4 @@ void pace(const TimedSourcePost &source) {
     if (g_simulation_clock.audio_wait_finished(finished - hold))
         std::fprintf(stderr, "[audio] the device did not drain its queue for a second; using the nominal game clock until it recovers\n");
 }
-void hold_for_menu() {
-    if (!menu_holding()) return;
-    const ps2::session_timing::Pause pause;
-    const ps2::hitch_history::Scope hold("menu-hold", "ee", ps2::frames_run());
-    const double since = audio_seconds();
-    wait_for_menu_close();
-    if (g_pipe) g_pipe->note_wait(audio_seconds() - since);  // the wait is no slowness of the game: no stretched sound after it
-    g_simulation_clock.reset();
-}
-
 } // namespace host_window

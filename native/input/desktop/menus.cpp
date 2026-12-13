@@ -140,21 +140,14 @@ void Coordinator::title_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     }
     if(pc!=0x2d358c)frame_boundary(ram);
     if(pc==0x2d3504) {
-        title_evidence_.clear_candidate();
-        at1_widescreen::session().begin_title_rows(0);
         const auto binding=title_binding(ram);
-        if(owner_==Owner::title&&binding.object&&c.r[5].w[0]==binding.object&&c.r[31].w[0]==0x13cd50&&std::uint64_t(sp)+48==binding.object) {
-            title_evidence_.begin(binding,sp);
-            at1_widescreen::session().begin_title_rows(binding.object,binding.phase==1);
-        }
+        const bool valid=begin_menu_draw(c,Owner::title,binding,binding.object);
+        at1_widescreen::session().begin_title_rows(valid?binding.object:0,valid && binding.phase==1);
     } else if(pc==0x2d358c) {
         const auto binding=title_binding(ram);
-        if(owner_==Owner::title&&binding.object&&title_evidence_.candidate()==binding&&c.r[16].w[0]==binding.object&&
-           std::uint64_t(sp)+32==title_evidence_.marker()&&ram.u32(sp+16)==0x13cd50) {
-            title_evidence_.collect(binding,collection_token_);
-            title_collected_={binding,at1_widescreen::session().finish_title_rows(binding.object),binding.phase==1 ? 1u : ram.u32(binding.object+2408)};
-        }
-        title_evidence_.clear_candidate();
+        if(finish_menu_draw(c,ram,Owner::title,binding,binding.object))
+            title_collected_={binding,at1_widescreen::session().finish_title_rows(binding.object),
+                              binding.phase==1 ? 1u : ram.u32(binding.object+2408)};
     }
 }
 
@@ -213,17 +206,12 @@ void Coordinator::save_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
         save_ready_=false;save_object_=save_global_=save_entry_stack_=save_loop_stack_=save_caller_=0;save_title_scope_=0;revoke();
     }
     if(pc!=0x30c334)frame_boundary(ram);
-    if(pc==0x30c314) {
-        save_evidence_.clear_candidate();const auto b=save_binding(ram);
-        if(owner_==Owner::save_slots && b.object && sp==save_loop_stack_ &&
-           c.r[28].w[0]-20544==save_global_ && c.r[18].w[0]==0xade9c0)save_evidence_.begin(b,0);
-    } else if(pc==0x30c334) {
+    if((pc==0x30c314 || pc==0x30c334) && owner_==Owner::save_slots) {
         const auto b=save_binding(ram);
-        if(owner_==Owner::save_slots && b.object && save_evidence_.candidate()==b && sp==save_loop_stack_ &&
-           c.r[28].w[0]-20544==save_global_ && c.r[18].w[0]==0xade9c0) {
-            save_evidence_.collect(b,collection_token_);
-        }
-        save_evidence_.clear_candidate();
+        const bool valid=b.object && sp==save_loop_stack_ && c.r[28].w[0]-20544==save_global_ && c.r[18].w[0]==0xade9c0;
+        if(pc==0x30c334 && valid && draw_.candidate==Navigation{b})drawn_navigation_=b;
+        draw_={};
+        if(pc==0x30c314 && valid)draw_.candidate=b;
     }
 }
 void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
@@ -250,11 +238,23 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, SourceRam ram)
     if(site==std::end(sites) || site->pc!=pc || !site->observer || ram.u32(pc)!=site->word){cancel();return;}
     (this->*site->observer)(c,pc,ram);
 }
-void Coordinator::menu_window_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
-    // These shared window hooks can only complete a candidate started by
-    // the owner's outer draw hook.
-    if(owner_==Owner::reyvateil && reyvateil_draw_.source.object)reyvateil_observe(c,pc,ram);
-    else if(owner_==Owner::gallery && gallery_evidence_.candidate().source.object)gallery_observe(c,pc,ram);
+bool Coordinator::begin_menu_draw(const Cpu &c,Owner owner,Navigation binding,std::uint32_t object,unsigned offset) {
+    if(owner_!=owner)return false;
+    draw_={};
+    const auto sp=c.r[29].w[0];
+    if(!object || c.r[5].w[0]!=object || c.r[31].w[0]!=0x13cd50 || std::uint64_t(sp)+offset!=object)return false;
+    draw_={binding,sp,c.r[4].w[0],collection_token_};
+    return true;
+}
+bool Coordinator::finish_menu_draw(const Cpu &c,SourceRam ram,Owner owner,const Navigation &binding,std::uint32_t reference) {
+    if(owner_!=owner)return false;
+    const auto sp=c.r[29].w[0];
+    const bool valid=draw_.candidate==binding && c.r[16].w[0]==reference &&
+        std::uint64_t(sp)+32==draw_.stack && ram.u32(sp+16)==0x13cd50 &&
+        (owner!=Owner::grathnode || draw_.token==collection_token_);
+    if(valid)drawn_navigation_=binding;
+    draw_={};
+    return valid;
 }
 void Coordinator::framework_menu_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     const auto sp=c.r[29].w[0];
@@ -373,23 +373,23 @@ void Coordinator::framework_menu_observe(Cpu &c,std::uint32_t pc,SourceRam ram) 
     }
     const auto *draw=::at1::source_ui::native_menu_draw_spec(pc);
     if(!draw || pc==draw->callbacks[3])frame_boundary(ram);
-    if(!draw)return;
-    const auto binding=owner_==draw->owner ? keyboard_menu_binding(ram) : KeyboardMenuBinding{};
+    if(!draw || owner_!=draw->owner)return;
+    const auto binding=keyboard_menu_binding(ram);
     if(pc==draw->callbacks[3]) {
-        equipment_draw_binding_={};
-        if(keyboard_menu_owner_==draw->owner && owner_==keyboard_menu_owner_ && binding.object && c.r[5].w[0]==binding.object &&
+        draw_={};
+        if(keyboard_menu_owner_==draw->owner && binding.object && c.r[5].w[0]==binding.object &&
            c.r[31].w[0]==0x13cd50 && std::uint64_t(sp)+48==framework_[framework_depth_-1].stack) {
-            equipment_draw_binding_=binding;equipment_draw_stack_=sp;
+            draw_={binding,sp};
         }
     } else {
         const auto &completion=draw->draw;
         const auto reference=completion.fixed_reference ? completion.fixed_reference : binding.object;
-        if(keyboard_menu_owner_==draw->owner && owner_==keyboard_menu_owner_ && binding.object && equipment_draw_binding_==binding &&
-           c.r[completion.reference_register].w[0]==reference && std::uint64_t(sp)+completion.stack_bytes==equipment_draw_stack_ &&
+        if(keyboard_menu_owner_==draw->owner && binding.object && draw_.candidate==Navigation{binding} &&
+           c.r[completion.reference_register].w[0]==reference && std::uint64_t(sp)+completion.stack_bytes==draw_.stack &&
            ram.u32(sp+completion.saved_return)==0x13cd50) {
-            equipment_collected_=binding;equipment_collected_frame_=collection_token_;
+            drawn_navigation_=binding;
         }
-        equipment_draw_binding_={};
+        draw_={};
     }
 }
 

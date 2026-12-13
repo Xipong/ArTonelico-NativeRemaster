@@ -191,10 +191,16 @@ void exercise_stage_environment(unsigned context) {
            ld32(0xc26534)==13);
     field_camera::cameras[0].camera.sample++;
     assert(draw_list(panorama,decor,0x1ddaac)==first && stage_clamps==1);
+    // A literal tint matching this frame's fade must stay literal when
+    // the next frame changes only the inherited tint.
+    st32(env::stage_tint,0x80656667);
+    const auto matching=draw_list(panorama,decor,0x1ddaac);
+    assert(matching->front()->tint==matching->back()->tint);
     st32(env::stage_tint,0x80706040);
     const auto faded=draw_list(panorama,decor,0x1ddaac);
     assert((*faded)[0]->tint==0x80706040 && (*faded)[0]->geometry==(*first)[0]->geometry);
     assert((*faded)[1]->tint==0x80656667);
+    assert(matching->front()->tint==0x80656667 && first->front()->tint==0x80706050);
     assert(draw_list(panorama,backdrop,0x12fbd4)->front()->panorama_edge==scene_source::PanoramaEdge::none);
     assert(draw_list(decor_list,decor,0x1dd904)->size()==1);
     st32(context+1152,1);
@@ -230,6 +236,30 @@ void exercise_stage_environment(unsigned context) {
     assert(env::layer_count(stage)==1 && std::bit_cast<float>(env::depth_switch(stage,0))==120.f);
     const auto rebound=draw_list(panorama,decor,0x1ddaac);
     assert(rebound!=restored_layer && rebound->size()==2 && (*first)[0]->geometry->count==4);
+    // A fixed stage strip must carry the same certified cell as a room
+    // placement, including when only the material row changes in RAM.
+    st16(decor_list+4,2);st32(decor_list+env::record_bytes,0);
+    constexpr auto strip=decor_list+16;
+    st16(strip+144,slot);st8(strip+146,2);st8(strip+147,0);
+    for(unsigned i=0;i<4;++i) {
+        st32(strip+16+i*16,(8+(i&1)*4)*16);
+        st32(strip+20+i*16,(12+(i>>1)*4)*16);
+        const scene_source::Vector pos{float(i&1),float(i>>1),4,1};
+        std::memcpy(PS2_RAM+strip+80+i*16,pos.data(),16);
+    }
+    const std::array<std::uint16_t,7> row{slot,8,12,11,15,4,4};
+    std::memcpy(PS2_RAM+material,row.data(),sizeof row);
+    env::stage_lists.publish(stage);
+    const auto fixed=draw_list(decor_list,decor,0x1dd904);
+    const std::array bounds{8,12,11,15};
+    assert(fixed->front()->atlas_cell==bounds);
+    st16(material+12,3);
+    assert(!draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell);
+    st16(material+12,4);
+    assert(draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell==bounds);
+    st16(source+0x300+12,51);
+    assert(!draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell);
+    assert(fixed->front()->atlas_cell==bounds);
     env::retire_allocation(stage-2480);
     assert(!env::submit(after,panorama,env::Role::panorama));
     at1_geometry::world_placement_batch_submit.store(nullptr);

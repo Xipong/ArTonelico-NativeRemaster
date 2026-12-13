@@ -1,5 +1,5 @@
 #pragma once
-#include "at1_inventory_pointer.hpp"
+#include "at1_list_pointer.hpp"
 
 namespace ps2::at1_recipe_pointer {
 using ::at1::source_ui::SourceRamView;
@@ -15,36 +15,21 @@ struct Binding {
     bool active{};
     bool operator==(const Binding &) const = default;
 };
-using at1_pointer::RowDraw;
-using at1_pointer::FinishDraw;
 using at1_pointer::Update;
 using at1_pointer::Read;
-using Row = at1_pointer::ListRow;
-struct ListState {
-    Binding binding{};
-    int count{}, scroll{}, visible{}, selected{}, mode{};
-    std::uint16_t selector_flags{};
-    std::array<std::uint32_t, 7> layout{};
-};
-struct Snapshot : at1_pointer::ListSnapshot<ListState,10> {};
-// Includes complete native mapping/eligibility/layout/viewport, not selection.
-bool same_surface(const Snapshot &, const Snapshot &);
-struct Action {
-    ActionKind kind{};
-    int ordinal{-1}, recipe_id{-1};
-    std::uint32_t setter_pc{}, widget{};
-    // REQUEST, not a RAM write: invoke ORIGINAL 0x142f00(G, ordinal), then
-    // refresh c.r[15] from s16[G+1088] before continuing PRE 0x3132e8.
-    // Preserve original CPU continuation/registers and native budget/yield rules.
-};
-using LiveList=at1_pointer::InventoryView<ListState>;
+using Action=at1_pointer::ListAction;
+using Snapshot=at1_pointer::ListSnapshot<Binding,10>;
+using LiveList=at1_pointer::InventoryView<Binding>;
+inline at1_pointer::ListReturns draw_returns(Binding) {
+    return {0x31ae04,0x312cb8};
+}
 bool read_list(SourceRamView,Binding,LiveList &,bool allow_empty=false);
-bool same_header(const ListState &,const ListState &);
 inline bool valid_update(Binding,Update call) { return call.pc==0x3132e8; }
 bool selector_ready(SourceRamView,Binding,Read,const LiveList &,bool cancelling,unsigned original);
-class Bridge : public at1_pointer::InventoryBridge<ListState,Snapshot,Action,{2416,0x312cb8}> {
+class Bridge : public at1_pointer::ListBridge<Binding,10,2416> {
+    std::uint64_t serial_{};
 public:
-    using InventoryBridge::InventoryBridge;
+    using ListBridge::ListBridge;
     // Exact native observations. 317488 after registration; 312ec8 stage init;
     // 313558 (r14 return value): -1 continues, anything else suspends recipe;
     // 317490 retires BEFORE free. Call reset on reset/load/unwind/boot change.

@@ -1,6 +1,7 @@
 #pragma once
 
-#include "at1_deferred_order.hpp"
+#include "at1_world_vertex_view.hpp"
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstring>
@@ -8,7 +9,6 @@
 #include <span>
 #include <stdexcept>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace ps2::scene_source {
@@ -24,32 +24,17 @@ struct WorldNormalPrefix {
 // Readers may independently build the same group; no reader owns a lock.
 class WorldNormalPrefixPlan {
 public:
-    using Weight=std::array<float,4>;
-    struct WeightView {
-        virtual ~WeightView()=default;
-        virtual std::size_t size() const noexcept=0;
-        virtual Weight weight(std::size_t i) const=0;
-        virtual bool ready() const noexcept {return true;}
-        virtual bool identical(const WeightView &) const noexcept=0;
-        virtual const Weight *uniform_weights() const noexcept {return nullptr;}
-    };
+    using Weight=WorldVertexView::Weight;
 private:
-    using Rows=std::vector<WorldNormalPrefix>;
     struct Group {
-        std::size_t count{};
-        std::variant<Weight,std::vector<Weight>,std::shared_ptr<const WeightView>> source;
-        const WeightView *view() const noexcept {
-            const auto *v=std::get_if<std::shared_ptr<const WeightView>>(&source);
-            return v ? v->get() : nullptr;
-        }
-        Weight weight(std::size_t i) const {
-            if(const auto *v=view())return v->weight(i);
-            if(const auto *uniform=std::get_if<Weight>(&source))return *uniform;
-            return std::get<std::vector<Weight>>(source)[i];
-        }
+        std::size_t count;
+        std::shared_ptr<const WorldVertexView> view;
+        Weight uniform{};
+        Weight weight(std::size_t i) const {return view ? view->weight(i) : uniform;}
     };
+    using Rows=DeferredResult<WorldNormalPrefix[]>;
     std::vector<Group> groups_;
-    std::unique_ptr<DeferredResult<Rows>[]> rows_;
+    std::unique_ptr<Rows[]> rows_;
     bool sealed_{};
     bool explicit_{};
 
@@ -62,27 +47,16 @@ private:
         }
     }
 public:
-    WorldNormalPrefixPlan()=default;
-    WorldNormalPrefixPlan(const WorldNormalPrefixPlan&)=delete;
-    WorldNormalPrefixPlan &operator=(const WorldNormalPrefixPlan&)=delete;
-    template<class Generate> std::size_t append(unsigned count,Generate generate) {
-        if(sealed_ || !count)throw std::logic_error("Invalid HiP normal prefix group");
-        std::vector<Weight> weights;weights.reserve(count);
-        for(unsigned i=0;i<count;++i)weights.push_back(generate(i));
-        groups_.push_back({count,std::move(weights)});
-        return groups_.size()-1;
-    }
-    std::size_t append_view(std::shared_ptr<const WeightView> view) {
+    void append_view(std::shared_ptr<const WorldVertexView> view) {
         if(sealed_ || !view || !view->size())throw std::logic_error("Invalid HiP normal prefix view");
         // A constant group owns its four words, so retaining a normal prefix
         // cannot pin an obsolete vertex order or geometry table.
-        if(const auto *uniform=view->uniform_weights())groups_.push_back({view->size(),*uniform});
+        if(const auto *uniform=view->uniform_weights())groups_.push_back({view->size(),{},*uniform});
         else groups_.push_back({view->size(),std::move(view)});
-        return groups_.size()-1;
     }
     void seal() {
         if(sealed_)throw std::logic_error("HiP normal prefix plan is already sealed");
-        rows_=std::make_unique<DeferredResult<Rows>[]>(groups_.size());
+        rows_=std::make_unique<Rows[]>(groups_.size());
         sealed_=true;
     }
     std::size_t group_size(std::size_t group) const noexcept {
@@ -92,12 +66,9 @@ public:
         const auto count=group_size(group);
         if(explicit_ || other.explicit_ || !count || count!=other.group_size(group))return false;
         const auto &a=groups_[group],&b=other.groups_[group];
-        const auto *av=a.view(),*bv=b.view();
+        const auto &av=a.view,&bv=b.view;
+        if(!av && !bv)return !std::memcmp(&a.uniform,&b.uniform,sizeof(Weight));
         if(av && bv && av->identical(*bv))return true;
-        const auto *au=std::get_if<Weight>(&a.source),*bu=std::get_if<Weight>(&b.source);
-        if(au && bu)return !std::memcmp(au,bu,sizeof(Weight));
-        const auto *ao=std::get_if<std::vector<Weight>>(&a.source),*bo=std::get_if<std::vector<Weight>>(&b.source);
-        if(ao && bo)return !std::memcmp(ao->data(),bo->data(),count*sizeof(Weight));
         // A producer compares only already available values. It cannot
         // force sorting merely to prove a previous revision is reusable.
         if((av && !av->ready()) || (bv && !bv->ready()))return false;
@@ -111,36 +82,40 @@ public:
     }
     template<class BeforeBuild> std::span<const WorldNormalPrefix> resolve(std::size_t group,BeforeBuild before_build) const {
         if(!sealed_ || group>=groups_.size())throw std::logic_error("Invalid HiP normal prefix reader");
-        if(const auto *cached=rows_[group].ready())return std::span(*cached).first(group_size(group));
+        if(const auto *cached=rows_[group].ready())return {cached,groups_[group].count};
         auto first=group;
-        const Rows *previous=nullptr;
+        const WorldNormalPrefix *previous=nullptr;
         while(first && !(previous=rows_[first-1].ready()))--first;
         for(auto g=first;g<=group;++g) {
             previous=rows_[g].acquire([&] {
                 before_build(g);
-                auto candidate=std::make_unique<Rows>();
-                candidate->reserve(group_size(g)+1);
-                auto prefix=previous ? previous->back() : WorldNormalPrefix{};
-                for(std::size_t i=0;i<group_size(g);++i) {
-                    candidate->push_back(prefix);
-                    advance(prefix,groups_[g].weight(i));
+                const auto &source=groups_[g];
+                auto rows=std::make_unique_for_overwrite<WorldNormalPrefix[]>(source.count+1);
+                auto prefix=previous ? previous[groups_[g-1].count] : WorldNormalPrefix{};
+                for(std::size_t i=0;i<source.count;++i) {
+                    rows[i]=prefix;
+                    advance(prefix,source.weight(i));
                 }
-                candidate->push_back(prefix);
-                return candidate;
+                rows[source.count]=prefix;
+                return rows;
             });
         }
-        return std::span(*previous).first(group_size(group));
+        return {previous,groups_[group].count};
     }
     std::span<const WorldNormalPrefix> resolve(std::size_t group) const {
         return resolve(group,[](std::size_t){});
     }
-    static std::shared_ptr<const WorldNormalPrefixPlan> explicit_rows(Rows rows) {
+    static std::shared_ptr<const WorldNormalPrefixPlan> explicit_rows(const std::vector<WorldNormalPrefix> &rows) {
         if(rows.empty())throw std::logic_error("Empty explicit normal prefix group");
         auto plan=std::make_shared<WorldNormalPrefixPlan>();
-        plan->groups_.push_back({rows.size(),Weight{}});
+        plan->groups_.push_back({rows.size(),{}});
         plan->explicit_=true;
         plan->seal();
-        plan->rows_[0].get([&] {return std::move(rows);});
+        plan->rows_[0].acquire([&] {
+            auto values=std::make_unique<WorldNormalPrefix[]>(rows.size());
+            std::ranges::copy(rows,values.get());
+            return values;
+        });
         return plan;
     }
 };

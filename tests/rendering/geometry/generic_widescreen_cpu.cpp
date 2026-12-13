@@ -87,10 +87,10 @@ int main(int argc,char**argv) {
  constexpr std::uint32_t groups[]{0x411020,0x411480,0x4114d0,0x411520,0x411890,0x4118e0};
  for(auto base:groups) for(unsigned part=0;part<(base==0x411020?10u:3u);++part)
   for(unsigned x=0;x<65536;x+=17) {
-   auto xyz=yz|x;check(p.panel_xyz(c,base+20*part,xyz)==p.text_xyz(xyz));
+   auto xyz=yz|x;check(p.party_panel_xyz(c,base+20*part,xyz)==p.text_xyz(xyz));
    check(p.panel_xyz(base+20*part,xyz)==xyz); // old generated units stay unchanged
   }
- check(p.panel_xyz(c,0x41207c,yz|28000)==p.text_xyz(yz|28000));
+ check(p.party_panel_xyz(c,0x41207c,yz|28000)==p.text_xyz(yz|28000));
  check(p.panel_xyz(0x40ce90,yz|28000)==(yz|28000)); // never global digits
  for(unsigned mode : {3u,4u}) for(unsigned row=0;row<10;++row) {
   unsigned base=mode==3?0x4207b0:0x41f070, stride=mode==3?4:5;
@@ -98,24 +98,24 @@ int main(int argc,char**argv) {
   const auto icon_cpu = icon_draw(icon);
   const auto sprite = icon_cpu.r[17].w[0];
   for(unsigned x=0;x<65536;x+=19) {
-   auto xyz=yz|x;check(p.panel_xyz(icon_cpu,sprite,xyz)==p.text_xyz(xyz));
+   auto xyz=yz|x;check(p.party_panel_xyz(icon_cpu,sprite,xyz)==p.text_xyz(xyz));
   }
-  check(p.panel_xyz(c,sprite,yz|28000)==(yz|28000));
-  check(p.panel_xyz(icon_cpu,sprite+1,yz|28000)==(yz|28000));
+  check(p.party_panel_xyz(c,sprite,yz|28000)==(yz|28000));
+  check(p.party_panel_xyz(icon_cpu,sprite+1,yz|28000)==(yz|28000));
   for(unsigned slot : {7u,9u}) {
    if(mode==3 && slot==9)continue;
    const auto number_cpu = number_draw(base+(slot+row*stride)*48);
    for(unsigned x=0;x<65536;x+=23) {
-    auto xyz=yz|x;check(p.list_number_xyz(number_cpu,xyz)==p.text_xyz(xyz));
+    auto xyz=yz|x;check(p.party_number_xyz(number_cpu,xyz)==p.text_xyz(xyz));
    }
    // The icon slot also passes through the font, but its digits stay native.
    const auto other = number_draw(icon);
-   check(p.list_number_xyz(other,yz|28000)==(yz|28000));
+   check(p.party_number_xyz(other,yz|28000)==(yz|28000));
   }
  }
  for(unsigned bad : {0u,sp+1,0xfffffff0u,kRamSize-16}) {
-  c.r[29].w[0]=bad;check(p.list_number_xyz(c,yz|28000)==(yz|28000));
-  check(p.panel_xyz(c,0x412ad0,yz|28000)==(yz|28000));
+  c.r[29].w[0]=bad;check(p.party_number_xyz(c,yz|28000)==(yz|28000));
+  check(p.party_panel_xyz(c,0x412ad0,yz|28000)==(yz|28000));
  }
  c.r[29].w[0]=sp;
  check(p.finish_frame(1).aspect==DisplayAspect::hor_plus_16_9);

@@ -33,10 +33,7 @@ void main() {
 #ifdef AT1_COVERED_REPEAT
     ivec4 rgba=repeat_modulate_source(frag);
     bool accepted=uint(rgba.a)>=(setups[8]&255u);
-    precise float weight=float(rgba.a)/128.0;
-    precise vec3 rgb=vec3(rgba.rgb)/255.0;
-    rgb*=weight;
-    result_color=vec4(rgb,weight);
+    result_color=repeat_coverage_color(rgba);
     bool neutral=rgba.a==0;
 #else
     ivec4 rgba=source_rgba(frag,b,dx,dy,false,true);

@@ -16,13 +16,6 @@ namespace at1::pc_settings {
 using ::ps2::at1_system_menu::Section;
 using View=::ps2::at1_system_menu::HostView;
 inline constexpr unsigned source_line_glyphs=30;
-struct Page {
-    View view;
-    unsigned selected{};
-    bool waiting{},root{};
-    std::array<std::u32string,row_count> rows;
-    std::u32string title,note,entry;
-};
 template<std::size_t N> inline std::string bounded(const std::array<char,N> &text) {
     return {text.begin(),std::find(text.begin(),text.end(),'\0')};
 }
@@ -70,6 +63,15 @@ inline constexpr Layout layout(const View &v) {
     p.add(back_action(v).command);
     return p;
 }
+struct Page {
+    View view;
+    unsigned selected{};
+    bool waiting{},root{};
+    std::array<std::u32string,row_count> rows;
+    std::u32string title,note,entry,exit;
+    Layout controls=layout(view);
+    bool exit_available{},exit_armed{};
+};
 struct Message {
     std::string_view source, key;
     std::u32string_view default_text, japanese_text;
@@ -176,6 +178,8 @@ inline constexpr Message settings_labels[]{
     {"Cancel / restore", "action.cancel_restore", U"Отменить / восстановить", U"取消して元に戻す"},
     {"Back / cancel", "action.back_cancel", U"Назад / отмена", U"戻る／取消"},
     {"PC settings", "settings.entry", U"Настройки ПК", U"PC設定"},
+    {"Quit to desktop", "settings.exit", U"Выйти на рабочий стол", U"ゲームを終了"},
+    {"Quit without saving?", "settings.exit_confirm", U"Выйти без сохранения?", U"もう一度押すと終了"},
     {"PC SETTINGS", "settings.title", U"Настройки ПК", U"PC設定"},
 };
 
@@ -252,8 +256,10 @@ inline std::string_view status_key(::at1::settings::StatusCode code) {
     default:return {};
     }
 }
-inline std::string_view context_key(const View &v,unsigned selected) {
-    const auto p=layout(v);
+inline std::string_view context_key(const Page &page) {
+    const auto &v=page.view;
+    const auto &p=page.controls;
+    const auto selected=page.selected;
     if(selected>=p.count)return {};
     if(selected==p.count-1 && !v.key_capture)return back_action(v).hint;
     if(v.recovery)return "recovery.failed";
@@ -288,7 +294,7 @@ inline std::string_view context_key(const View &v,unsigned selected) {
 inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale locale,
                     const at1::pc_settings_text::Catalog *catalog=nullptr) {
     const auto &v=page.view;
-    const auto p=layout(v);
+    const auto &p=page.controls;
     out.clear();
     const bool row=index>=1&&index<=row_count;
     const auto pick=[&](std::u32string_view source,std::u32string_view ru,std::u32string_view jp) {
@@ -309,6 +315,11 @@ inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale l
         if(!m)return false;
         return emit(key,locale==Locale::source?ascii(m->source):std::u32string(locale==Locale::japanese?m->japanese_text:m->default_text));
     };
+    if(index==row_count+3) {
+        if(!page.exit_available)return false;
+        out=U"  ";
+        return label(page.exit_armed?"settings.exit_confirm":"settings.exit");
+    }
     if(index==0)return label(heading_key(v));
     if(index==row_count+1) {
         using Code=::at1::settings::StatusCode;
@@ -320,7 +331,7 @@ inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale l
         }
         if(v.note.code==Code::diagnostic) {out=ascii(v.note.detail.substr(0,source_line_glyphs));return true;}
         if(const auto key=status_key(v.note.code);!key.empty())return label(key);
-        if(const auto key=context_key(v,page.selected);!key.empty())return label(key);
+        if(const auto key=context_key(page);!key.empty())return label(key);
         if(page.selected<p.count&&p.actions[page.selected]==Command::audio_output&&!v.audio_output_default)
             out=ascii(bounded(v.audio_output_name).substr(0,source_line_glyphs));
         return true;
@@ -407,13 +418,17 @@ inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale l
     }
 }
 inline Page build(const View &view,unsigned selected,bool waiting=false,bool root=false,
-                  const at1::pc_settings_text::Catalog *catalog=nullptr) {
-    Page page{view,selected,waiting,root,{},{},{},{}};
+                  const at1::pc_settings_text::Catalog *catalog=nullptr,
+                  bool exit_available=false,bool exit_armed=false) {
+    Page page{view,selected,waiting,root,{},{},{},{},{}};
+    page.exit_available=root && exit_available;
+    page.exit_armed=page.exit_available && exit_armed;
     const auto line=[&](unsigned index,std::u32string &out) {
         if(!caption(index,page,out,view.japanese?Locale::japanese:Locale::russian,catalog))
             throw std::runtime_error("invalid PC settings display model");
     };
     line(row_count+2,page.entry);
+    if(page.exit_available)line(row_count+3,page.exit);
     if(!root) {
         line(0,page.title);
         for(unsigned i=0;i<row_count;++i)line(i+1,page.rows[i]);
@@ -425,6 +440,7 @@ inline const std::u32string &line(const Page &page,unsigned index) {
     if(index==0)return page.title;
     if(index==row_count+1)return page.note;
     if(index==row_count+2)return page.entry;
+    if(index==row_count+3)return page.exit;
     return page.rows.at(index-1);
 }
 // Focus is painted by the native chrome; row layout discards the two focus
@@ -432,12 +448,13 @@ inline const std::u32string &line(const Page &page,unsigned index) {
 // or value. Help/status are independent of the retained row targets too.
 inline bool same_controls(const Page &left,const Page &right) {
     if(left.root!=right.root)return false;
-    if(left.root)return left.entry==right.entry;
+    if(left.root)return left.entry==right.entry && left.exit_available==right.exit_available &&
+        left.exit_armed==right.exit_armed && left.exit==right.exit;
     const auto &a=left.view,&b=right.view;
     if(a.section!=b.section || a.packs_available!=b.packs_available ||
        a.controls_page!=b.controls_page || a.key_capture!=b.key_capture ||
        a.walls_available!=b.walls_available || a.soundtrack_available!=b.soundtrack_available ||
-       a.fullscreen!=b.fullscreen || layout(a)!=layout(b))return false;
+       a.fullscreen!=b.fullscreen || left.controls!=right.controls)return false;
     const auto body=[](std::u32string_view row){return row.substr(std::min(std::size_t(2),row.size()));};
     return std::equal(left.rows.begin(),left.rows.end(),right.rows.begin(),
         [&](const auto &x,const auto &y){return body(x)==body(y);});
