@@ -41,7 +41,7 @@ def main():
         exports = re.findall(r'kind=scene-depth-export frame=1 a=1 b=(\d+)', regional.stderr)
         assert list(map(int, exports)) == [256, 128, 16, 2688], regional.stderr
         print(regional.stdout, end='', flush=True)
-        for material in ('textured', 'varied', 'sparse', 'battle'):
+        for material in ('textured', 'varied', 'sparse', 'battle', 'cells'):
             images = []
             cases = [('grouped', []), ('separate', [])]
             if material == 'textured':

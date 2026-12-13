@@ -280,8 +280,8 @@ Ink ink(unsigned i) {
     return {128,i%2 ? 78u : 128u,i%2 ? 120u : 64u,alpha[i%8],(i%5==3 ? 58u : 64u+i%4)};
 }
 
-void run_field(const char *output,std::string_view route,bool sparse,bool varied,bool battle) {
-    separate_screen=battle && route=="separate";
+void run_field(const char *output,std::string_view route,bool sparse,bool varied,bool battle,bool cells) {
+    separate_screen=(battle || cells) && route=="separate";
     need(init(nullptr) && g_scale==1,"headless field initialization");
     hw::scene_extent(w,h,w,h);
     seed_native_planes(PSMCT24,battle ? PSMZ16 : PSMZ16S,[](unsigned){return initial_raw_z;});
@@ -374,7 +374,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         }
         // Interleave flat textured, GREATER and sloping untextured
         // writers across the independent D32 and raw integer backdrop.
-        const bool greater=battle && i%4==0;
+        const bool greater=(battle || cells) && i%4==0;
         c.test=(greater ? 0x70000u : 0x50000u) | (1u<<12) | (aref(i)<<4) | (5u<<1) | 1u;
         auto s=ink(i);
         if (varied && i==0) { s.a=0; s.z=82; } // first pixel requires a zero-alpha depth write
@@ -390,7 +390,17 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             }
             v[j].r=s.r; v[j].g=s.g; v[j].b=s.b; v[j].a=s.a; v[j].f=255;
         }
-        queue_vertices(draw_state,v,route=="separate" ? i+2 : 2,textured(i)?image:owned_image::TextureLease{});
+        const auto texture=textured(i) ? image : owned_image::TextureLease{};
+        const auto position=route=="separate" ? i+2 : 2;
+        if (cells) {
+            // The producer sees an actual GS sprite, not an arbitrary
+            // six-vertex list. The centre lies on the shared diagonal.
+            draw_state.prim=(draw_state.prim&~7u)|6u;
+            auto corners=std::array{v[0],v[2]};
+            corners[1].x=(left+16)*16;
+            corners[1].z=s.z;
+            queue_vertices(draw_state,corners,position,texture);
+        } else queue_vertices(draw_state,v,position,texture);
     }
     hw::scene_prepare();
     ps2::tail_trace::source_frame=1;
@@ -431,9 +441,9 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
                 auto s=ink(i);
                 if (varied && i==0) { s.a=0; s.z=82; }
                 const auto left=i==0 ? 2u : 4u;
-                if (x<left || (2*(x-left)+1)+(2*(y-4)+1)>=32) continue;
-                const auto source_z=s.z+(battle && textured(i) ? 0u : x-left);
-                if (source_z<z || (battle && i%4==0 && source_z==z)) continue;
+                if (x<left || (cells ? x>=left+16 : (2*(x-left)+1)+(2*(y-4)+1)>=32)) continue;
+                const auto source_z=s.z+(cells || (battle && textured(i)) ? 0u : x-left);
+                if (source_z<z || ((battle || cells) && i%4==0 && source_z==z)) continue;
                 const auto filter=varied ? (i/2)%4 : 0u;
                 const auto sample=[&](unsigned shift) {
                     const auto channel=[&](unsigned i){return (varied_texels[i]>>shift)&255u;};
@@ -758,8 +768,8 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         std::printf("FIELD_PIPELINES ordered=%u gathers=%u raw_folds=%u raster_folds=%u\n",
                     ordered_passes,gathers,raw_folds,raster_folds);
     }
-    if (battle && hw::g_gpu.screen_pair_layout) need(paired_inputs,"ordered Screen pair exercised");
-    if (battle && separate_screen) need(!paired_inputs,"separate Screen reads retained");
+    if ((battle || cells) && hw::g_gpu.screen_pair_layout) need(paired_inputs,"ordered Screen pair exercised");
+    if ((battle || cells) && separate_screen) need(!paired_inputs,"separate Screen reads retained");
     std::ofstream file(output,std::ios::binary);
     file.write(reinterpret_cast<const char *>(actual.data()),sizeof actual); file.close();
     need(bool(file),"field independent plane output");
@@ -780,13 +790,13 @@ int main(int argc,char **argv) try {
         ps2::renderer::gpu::run_regional_depth_export();
         return 0;
     }
-    if (argc<4 || argc>5)throw std::runtime_error("usage: native-field OUTPUT grouped|separate textured|sparse|varied|battle [raw|raster]");
+    if (argc<4 || argc>5)throw std::runtime_error("usage: native-field OUTPUT grouped|separate textured|sparse|varied|battle|cells [raw|raster]");
     if (argc==5) {
         requested_field_path=argv[4];
         if (requested_field_path!="raw" && requested_field_path!="raster")throw std::runtime_error("invalid Field depth source");
     }
     if(std::string_view(argv[2])!="grouped" && std::string_view(argv[2])!="separate")throw std::runtime_error("invalid command ordering");
     const std::string_view material=argv[3];
-    ps2::renderer::gpu::run_field(argv[1],argv[2],material=="sparse",material=="varied" || material=="battle",material=="battle");
+    ps2::renderer::gpu::run_field(argv[1],argv[2],material=="sparse",material=="varied" || material=="battle" || material=="cells",material=="battle",material=="cells");
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }
