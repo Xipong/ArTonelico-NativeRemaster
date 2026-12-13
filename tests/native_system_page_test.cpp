@@ -72,14 +72,22 @@ unsigned japanese_fps_commands = 0;
 unsigned controls_page = 0, controls_canvases = 0;
 // Real action IDs in PC Settings page order, including the multi-key defaults.
 // A zero-initialized action on every row only exercises the same D-pad glyph.
+template<std::size_t N>
+constexpr menu::HostView::KeyRow control_row(keymap::Action action,const char (&keys)[N]) {
+    menu::HostView::KeyRow row{};
+    static_assert(N<=std::tuple_size_v<decltype(row.keys)>);
+    row.action=action;
+    std::copy_n(keys,N,row.keys.begin());
+    return row;
+}
 constexpr menu::HostView::KeyRow control_rows[] {
-    {keymap::R2,"M"}, {keymap::Cross,"Left Ctrl, Right Ctrl, Backspace"},
-    {keymap::Circle,"Enter, Keypad Enter, Space, E, Middle Mo"}, {keymap::Triangle,"Tab, T"},
-    {keymap::LeftUp,"W"}, {keymap::LeftDown,"S"}, {keymap::LeftLeft,"A"}, {keymap::LeftRight,"D"},
-    {keymap::DpadUp,"Up"}, {keymap::DpadDown,"Down"}, {keymap::DpadLeft,"Left"}, {keymap::DpadRight,"Right"},
-    {keymap::RightUp,"I"}, {keymap::RightDown,"K"}, {keymap::RightLeft,"J"}, {keymap::RightRight,"L"},
-    {keymap::Square,"Z"}, {keymap::L1,"Left Shift, Mouse X2"}, {keymap::R1,"F"}, {keymap::L2,"Q"},
-    {keymap::L3,"X"}, {keymap::R3,"C"}, {keymap::Start,"P"}, {keymap::Select,"F3"},
+    control_row(keymap::R2,"M"), control_row(keymap::Cross,"Left Ctrl, Right Ctrl, Backspace"),
+    control_row(keymap::Circle,"Enter, Keypad Enter, Space, E, Middle Mo"), control_row(keymap::Triangle,"Tab, T"),
+    control_row(keymap::LeftUp,"W"), control_row(keymap::LeftDown,"S"), control_row(keymap::LeftLeft,"A"), control_row(keymap::LeftRight,"D"),
+    control_row(keymap::DpadUp,"Up"), control_row(keymap::DpadDown,"Down"), control_row(keymap::DpadLeft,"Left"), control_row(keymap::DpadRight,"Right"),
+    control_row(keymap::RightUp,"I"), control_row(keymap::RightDown,"K"), control_row(keymap::RightLeft,"J"), control_row(keymap::RightRight,"L"),
+    control_row(keymap::Square,"Z"), control_row(keymap::L1,"Left Shift, Mouse X2"), control_row(keymap::R1,"F"), control_row(keymap::L2,"Q"),
+    control_row(keymap::L3,"X"), control_row(keymap::R3,"C"), control_row(keymap::Start,"P"), control_row(keymap::Select,"F3"),
 };
 static_assert(std::size(control_rows)==keymap::kChangeableCount);
 bool display_in_transaction = false;
