@@ -1012,6 +1012,18 @@ ivec4 shade_source(RasterVertex frag, uint b, vec3 dsx, vec3 dsy) {
     return source_rgba(frag,b,dsx,dsy,false,false);
 }
 
+// Match the once-rounded CPU projection even when the driver lowers fma
+// to separate float operations. A discrete edge is an integer; its offset
+// from center fits 12 significant bits for a <=4096-wide logical chart.
+float discrete_edge(float offset,float scale,float center) {
+    precise float head=uintBitsToFloat(floatBitsToUint(scale)&0xfffff000u);
+    precise float major=offset*head;
+    precise float minor=offset*(scale-head);
+    precise float edge=center+major;
+    precise float residual=(center-edge)+major;
+    return edge+(residual+minor);
+}
+
 RasterVertex discrete_fragment(RasterVertex raw) {
     RasterVertex result=raw;
     if(raw.line_info.x==0.0) {return result;}
@@ -1044,8 +1056,8 @@ RasterVertex discrete_fragment(RasterVertex raw) {
         precise vec2 rounded=sign(p)*floor(abs(p)+vec2(0.5));
         if(any(lessThan(rounded,vec2(clip.xy))) || any(greaterThan(rounded,vec2(clip.zw)))) {continue;}
         if(rounded.y!=float(row)) {continue;}
-        precise float lx=fma(rounded.x-center,scale,center);
-        precise float rx=fma(rounded.x+1.0-center,scale,center);
+        precise float lx=discrete_edge(rounded.x-center,scale,center);
+        precise float rx=discrete_edge(rounded.x+1.0-center,scale,center);
         // Keep fractional Hor+ edges until the half-open pixel test, just
         // like projected_sample_start on the authored screen path.
         if(fma(lx,float(pixels.x),-sample_x)>0.0 ||
