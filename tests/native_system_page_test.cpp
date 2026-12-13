@@ -9,6 +9,7 @@
 #include "at1_pc_settings_model.hpp"
 #include "at1_battle_numbers_source.hpp"
 #include "settings.hpp"
+#include "keymap.hpp"
 #include "desktop_pointer.hpp"
 #include <bit>
 #include <cmath>
@@ -68,6 +69,19 @@ unsigned wide_child_canvases = 0;
 unsigned japanese_pages = 0, japanese_canvases = 0, japanese_ink = 0;
 bool mixed_edit = false, saw_mixed_ink = false;
 unsigned japanese_fps_commands = 0;
+unsigned controls_page = 0, controls_canvases = 0;
+// Real action IDs in PC Settings page order, including the multi-key defaults.
+// A zero-initialized action on every row only exercises the same D-pad glyph.
+constexpr menu::HostView::KeyRow control_rows[] {
+    {keymap::R2,"M"}, {keymap::Cross,"Left Ctrl, Right Ctrl, Backspace"},
+    {keymap::Circle,"Enter, Keypad Enter, Space, E, Middle Mo"}, {keymap::Triangle,"Tab, T"},
+    {keymap::LeftUp,"W"}, {keymap::LeftDown,"S"}, {keymap::LeftLeft,"A"}, {keymap::LeftRight,"D"},
+    {keymap::DpadUp,"Up"}, {keymap::DpadDown,"Down"}, {keymap::DpadLeft,"Left"}, {keymap::DpadRight,"Right"},
+    {keymap::RightUp,"I"}, {keymap::RightDown,"K"}, {keymap::RightLeft,"J"}, {keymap::RightRight,"L"},
+    {keymap::Square,"Z"}, {keymap::L1,"Left Shift, Mouse X2"}, {keymap::R1,"F"}, {keymap::L2,"Q"},
+    {keymap::L3,"X"}, {keymap::R3,"C"}, {keymap::Start,"P"}, {keymap::Select,"F3"},
+};
+static_assert(std::size(control_rows)==keymap::kChangeableCount);
 bool display_in_transaction = false;
 bool japanese = false, japanese_subpage = false, desktop_drawable = false;
 const char *visual_output = nullptr;
@@ -155,6 +169,19 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
             check(first!=canvas.glyphs.end() &&
                   (first_is_action ? first->x>first_left && first->x<first_left+(wide_child?182:151) : first->x==first_left),
                   "first settings row isn't aligned to its plate");
+            if (japanese_subpage && japanese_pages==5 && !ps2::ld64(0x01800000 - 192 + 24)) {
+                for (int i=0;i<4;++i) {
+                    const int y=first_row_y+38*i, left=first_left+(wide_child?4:6)*i;
+                    const auto has_ink=[&](bool value) {
+                        return std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[&](const auto &q) {
+                            return q.y==y && (value ? q.x>left+150 : q.x==left) &&
+                                std::any_of(q.glyph.alpha4.begin(),q.glyph.alpha4.end(),[](auto p){return p!=0;});
+                        });
+                    };
+                    check(has_ink(false) && has_ink(true),"Controls lost an action or key binding");
+                }
+                ++controls_canvases;
+            }
             const auto bit=1u<<japanese_pages;
             if (!(japanese_ink&bit) && !ps2::ld64(0x01800000 - 192 + 24)) {
                 if (japanese_pages==0) export_ink(canvas,"settings-jp-basic.pgm");
@@ -212,7 +239,10 @@ menu::HostView host_view() {
         const std::array sections{main, display, game, audio, packs, controls};
         v.section = sections.at(japanese_pages);
         v.packs_available=v.walls_available=v.soundtrack_available=v.language_managed=true;
-        for (auto &row:v.key_rows) std::snprintf(row.keys.data(),row.keys.size(),"Page Down");
+        if (v.section==menu::Section::controls) {
+            v.controls_page=controls_page;
+            std::copy_n(control_rows+controls_page*v.key_rows.size(),v.key_rows.size(),v.key_rows.begin());
+        }
     }
     v.width = settings.draft.width; v.height = settings.draft.height;
     v.fullscreen = settings.draft.fullscreen; v.fps = settings.draft.fps;
@@ -488,7 +518,7 @@ void fixture_chrome(Cpu &cpu,std::span<const at1::pc_settings::ChromeSprite> act
         for(unsigned i=0;i<layout.count;++i)draw(bezel_art,row(i));
         draw(help_art,help);++help_frames;
         const bool adjust=v.section!=menu::Section::controls && !ld64(h+24) && !v.preview && !v.recovery &&
-            selected+1<layout.count && layout.actions[selected]!=menu::Command::apply &&
+            selected+1u<layout.count && layout.actions[selected]!=menu::Command::apply &&
             menu::adjustment_command(layout.actions[selected]) && menu::setting_enabled(layout.actions[selected],v.fullscreen);
         if(adjust) {
             const auto r=row(selected);const auto sprite=b.pc_skin[arrow_art];
@@ -767,7 +797,16 @@ int main(int argc, char **argv) {
                 frames.insert(frames.begin()+3,{{64,1},{64,2},{64,3},{128,3},{0,3}});
                 frames[8].selected=3;
             }
-            wrapper(true,false,japanese_pages==1);
+            if (japanese_pages!=5) wrapper(true,false,japanese_pages==1);
+            else for (bool wide:{false,true}) {
+                widescreen=wide;
+                for (controls_page=0; controls_page<std::size(control_rows)/menu::HostView{}.key_rows.size(); ++controls_page) {
+                    japanese_subpage=true;
+                    const auto before=controls_canvases;
+                    wrapper(true);
+                    check(controls_canvases>before,"JP Controls page refused its canvas");
+                }
+            }
         }
         check(japanese_ink==63 && japanese_canvases>=6,"JP rendering did not reach all six settings views");
         check(japanese_fps_commands==1,"real Japanese selector did not emit an output-limit command");
