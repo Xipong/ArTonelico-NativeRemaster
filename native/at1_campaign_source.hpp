@@ -24,9 +24,25 @@ inline std::uint32_t school_condition(std::uint32_t value, std::uint32_t base) {
     return base == 0x74a6c0 && value == 156 ? 162 : value;
 }
 
-inline std::int32_t school_completion(std::int32_t completed, std::uint32_t address,
-                                      std::uint32_t event) {
+// Break the inn's priority tie only between the two Install tutorials
+// and their shorter follow-ups. The normal search can still skip an absent
+// heroine and offer the other scene during the same stay.
+inline std::int32_t install_priority(std::int32_t priority, std::uint32_t current,
+                                     std::uint32_t candidate) {
+    constexpr unsigned events = 0x74ca50;
+    if ((current == 859 || current == 860) &&
+        (candidate == events + 28 * 954 || candidate == events + 28 * 956))
+        return priority + 1;
+    return priority;
+}
+
+inline std::int32_t event_completion(std::int32_t completed, std::uint32_t address,
+                                     std::uint32_t event) {
     constexpr unsigned history = 0xd05fc8;
+    // Both Dive Shop conversations can precede the same inn stay. The
+    // second conversation must not cancel the first Install tutorial.
+    if ((event == 954 && address == history + 8 * 858) ||
+        (event == 956 && address == history + 8 * 857)) return 0;
     if (completed && address == history + 8 * 822 && event >= 818 && event <= 821 &&
             ld32(history + 8 * 823 + 4) != 0xffffffffu)
         return static_cast<std::int8_t>(ld8(history + 8 * 823));

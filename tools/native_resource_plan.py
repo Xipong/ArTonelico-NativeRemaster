@@ -101,7 +101,8 @@ def campaign(plan, image):
     plan.before(0x1963f4, word(0x1963f4), header, owner + 'require_misha', 'cpu',
                 result='jump_true:00186C88')
     plan.load(0x196e6c, word(0x196e6c), header, owner + 'school_condition', 'loaded', 'word:15')
-    plan.load(0x1964e0, word(0x1964e0), header, owner + 'school_completion', 'loaded', 'word:14', 'word:10')
+    plan.load(0x1964e0, word(0x1964e0), header, owner + 'event_completion', 'loaded', 'word:14', 'word:10')
+    plan.load(0x197b70, word(0x197b70), header, owner + 'install_priority', 'loaded', 'word:11', 'word:15')
     plan.replace(0x2edc10, 0x2edc34, word(0x2edc10), header, owner + 'remember_talk', 'word:16',
                  result='jump:002EDC34', budget=9)
     for pc in (0x2dd2f8, 0x2e3604):
