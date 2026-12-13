@@ -194,6 +194,22 @@ static void hse_chart_events() {
         need(sample.pose.model==expected.model && sample.pose.uv_transform==expected.uv_transform &&
              sample.author.actor_opacity==expected.actor_opacity,"reappeared part must use the chart of its visible interval");
     }
+    // The battle writer folds the fade into tint. The mesh, atlas and
+    // material can all be identical on opposite sides of this event.
+    auto faded=std::make_shared<WorldInstance>(*returned);
+    faded->source.object.actor_local_revision=7;
+    faded->source.object.tint=0x40808080;
+    OwnedScene fifth;fifth.continuity=1;
+    for (const auto &node:{new_head,new_body,faded})fifth.actions.emplace_back(OwnedScene::World(node));
+    fifth.publish_events(450);
+    for (auto time:{199,200,299,300,399,400,449,450}) {
+        OwnedScene::Execution execution(fifth,time);
+        const auto &part=execution.world(2);
+        const auto tint=part.node ? part.sample().pose.tint : 0u;
+        const bool absent=time<200 || (time>=300 && time<400);
+        need(tint==(absent ? 0u : time<450 ? 0x80808080u : 0x40808080u),
+             "a later battle fade cannot fill an omission or change an earlier cel");
+    }
 
     LV.clear_visual_roster();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
     auto guest=std::make_shared<WorldInstance>(*new_head);

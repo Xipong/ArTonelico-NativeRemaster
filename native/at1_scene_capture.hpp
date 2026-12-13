@@ -765,6 +765,12 @@ inline bool draw(Cpu &cpu,Shape shape) {
         placement.resource=placement.instance=(std::uint64_t(resource_tag+ordinal)<<32)|actor;
         placement.lifetime=slot.lifetime;
         placement.geometry=unchanged ? prior->geometry : make_mesh(geometry);
+        // A battle cel carries its UVs in the mesh and its part fade in
+        // tint. Publish them together at the HSE seal, including the first
+        // appearance after an omitted part. A palette-only change keeps
+        // this local chart and has its own material event.
+        placement.actor_local_revision=unchanged && prior->tint==tint ?
+            prior->actor_local_revision : at1_geometry::world_resources.next_revision();
         placement.source.version=scene_source::qmap_version;
         placement.source.kind=scene_source::actor_sprite;
         placement.billboard=billboard;placement.anchor=anchor;
