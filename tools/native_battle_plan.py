@@ -97,7 +97,8 @@ def initiative(plan, word):
     # scheduler edge, including the controller-owned abort path.
     plan.discard(0x1e75e4, word(0x1e75e4))
     span(0x1e7614, 0x1e7660, 'portrait', 'cpu', select='001E7660,001E768C')
-    span(0x1e766c, 0x1e768c, 'schedule_interrupt', 'word:17', 'word:16', 'word:2')
+    plan.instruction(0x1e7660, word(0x1e7660), header, owner + 'remember_interrupt', 'cpu')
+    span(0x1e766c, 0x1e768c, 'schedule_interrupt', 'word:17', 'doubleword:16', 'word:2')
     span(0x1e768c, 0x1e7698, 'finish_admission', 'word:17')
     span(0x1e7698, 0x1e76c8, 'admit_turn', 'word:17', select='001E76F8,001E76C8')
 
