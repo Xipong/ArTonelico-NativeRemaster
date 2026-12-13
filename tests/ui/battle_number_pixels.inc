@@ -212,5 +212,37 @@ void verify() {
     overhang.party={};
     refuse(ws,overhang);
     check(read(ws,wide_width)==docked,"unauthored Burst modified the dock");
+
+    // The entire 780% source run is beyond the scissor in the close-up.
+    // The scene still owns all four glyphs above the visible MP card.
+    auto close=draw(0,true,PSMT8,true);
+    close.row.current={*n::format(780),723*16,117*16,16};
+    close.row.placement.party.top=325*16;
+    constexpr Cell close_cells[]={{0,133,0,19,22},{19,152,0,19,22},
+        {38,0,0,19,22},{58,190,0,21,22}};
+    clear();accept(ws,close);
+    compare(wide_background,read(ws,wide_width),550,301,close_cells,128,0,3,320);
+    close.row.current={*n::format(2150),704*16,117*16,16};
+    constexpr Cell four_cells[]={{0,38,0,19,22},{19,19,0,19,22},{38,95,0,19,22},
+        {57,0,0,19,22},{77,190,0,21,22}};
+    clear();accept(ws,close);
+    compare(wide_background,read(ws,wide_width),531,301,four_cells,128,0,3,320);
+
+    // In the same party state 1440% fits at its authored origin.
+    close.row.current={*n::format(1440),524*16,156*16,16};
+    close.row.placement={};
+    constexpr Cell intact_cells[]={{0,19,0,19,22},{19,76,0,19,22},{38,76,0,19,22},
+        {57,0,0,19,22},{77,190,0,21,22}};
+    clear();accept(ws,close);
+    compare(wide_background,read(ws,wide_width),524,156,intact_cells,128,0,3,320);
+
+    // A clipped canvas at the same source position without a wide placement
+    // must still retire without issuing a draw.
+    at1::native_ui::Canvas clipped{723,117,79,22,std::vector<unsigned>(79*22,0x80ffffff)};
+    clipped.source_paint=at1::native_ui::SourcePaint{761*16,117*16,780*16,139*16,0,128,true};
+    const auto target=canvas_target(ws.ctx[0]);
+    clear();
+    check(!target.intersects(clipped) && draw_native_ui(target,clipped) &&
+          read(ws,wide_width)==wide_background,"clipped canvas without wide placement escaped its scissor");
 }
 }
