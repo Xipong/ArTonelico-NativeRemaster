@@ -11,6 +11,28 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from aot_slices import block
 
 
+def save_regions(raw_aot):
+    """Retail GAMEFILE serializer, checksum and reader, with an isolated slot buffer."""
+    card = (raw_aot / 'unit_000E.cpp').read_text()
+    checksum = (raw_aot / 'unit_000F.cpp').read_text()
+    memory = (raw_aot / 'unit_00B5.cpp').read_text()
+
+    def host_return(pc, name, body):
+        return (name, f'L_{pc:08X}:\n{body}\nc.pc = c.r[31].w[0];\nL_{pc+4:08X}:\n', pc + 4)
+
+    return {
+        0x13b494: ('write_save', card, 0x13b584),
+        0x13b708: ('read_save', card, 0x13b85c),
+        0x13b350: ('section_offset', card, 0x13b380),
+        0x13c7b0: ('checksum', checksum, 0x13c804),
+        0x3d5acc: ('copy_section', memory, 0x3d5b7c),
+        0x100388: host_return(0x100388, 'allocate', 'c.r[2].w[0] = 0x1a00000;'),
+        0x143538: host_return(0x143538, 'pre_load', ''),
+        0x3d5b7c: host_return(0x3d5b7c, 'clear_buffer',
+                              'std::memset(g_ram + c.r[4].w[0], c.r[5].w[0], c.r[6].w[0]);'),
+    }
+
+
 def source(raw_aot, candidate_data=None, extra_regions=None):
     event = (raw_aot / 'unit_0025.cpp').read_text()
     party = (raw_aot / 'unit_0021.cpp').read_text()

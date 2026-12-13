@@ -152,13 +152,7 @@ void run(Cpu &c,unsigned entry,bool snapshots_enabled=false) {
 }
 
 std::array<unsigned,6> result() {
-    unsigned ticks=ld32(gp-17088);
-    if(native_mode) {
-        Cpu c{};
-        at1_game_cadence::campaign(c,0x13a170);
-        ticks=c.r[2].w[0];
-    }
-    return {ld32(display+36),ld32(display+68),ticks,
+    return {ld32(display+36),ld32(display+68),ld32(gp-17088),
             ld32(game+4),ld32(game+8),ld32(game+12)};
 }
 
@@ -204,7 +198,7 @@ void transition_case() {
         run(c,entry,resume);
         check((!resume || snapshots>0) && callbacks==calls && c.r[29].w[0]==stack &&
               ld32(graphics+36)==expected[0] && ld32(graphics+68)==expected[1] &&
-              at1_game_cadence::clock.campaign_ticks==expected[2],
+              ld32(gp-17088)==expected[2],
               "transition cadence or callbacks changed");
         ++cases;
     }
@@ -266,13 +260,15 @@ void world_map_case() {
     st32(game+28,0xc1000000u);
     exit_fade_step(c);
     check(ld32(game+28)==0xc0800000u,"map fade must keep its duration");
+    set32(c.r[28],gp);
+    st32(gp-17088,0);
     const Finish map{{stack,0x13cd58u,1},graphics};
-    for(unsigned n=0;n<40;++n) {publish(0);account_campaign_picture(map);}
-    check(at1_game_cadence::clock.campaign_ticks==20,"map made the campaign clock run faster");
+    for(unsigned n=0;n<40;++n) {publish(0);account_campaign_picture(c,map);}
+    check(ld32(gp-17088)==20,"map made the campaign clock run faster");
     st32(owner_slot,0);
     publish(0);
-    account_campaign_picture(map);
-    check(at1_game_cadence::clock.campaign_ticks==21 && camera_steps()==20,
+    account_campaign_picture(c,map);
+    check(ld32(gp-17088)==21 && camera_steps()==20,
           "map cadence escaped its scene");
     ++cases;
 }

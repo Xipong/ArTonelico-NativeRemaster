@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from story_admission_source import run_fixture, source
+from story_admission_source import run_fixture, save_regions, source
 from artonelico_resources import parse_evd
 from aot_slices import block
 from native_compilation_fixture import compilation
@@ -42,23 +42,8 @@ def test_level_five_school_offer(raw_aot, tmp_path, fixed):
     # Observe the ID passed into EVD loading; running dialogue needs the entire PLAYER.
     launch = ('L_00196030:\n    extern int launched; launched = c.r[4].sw[0];\n'
               '    c.pc = c.r[31].w[0];\nL_00196034:\n')
-    card = (raw_aot / 'unit_000E.cpp').read_text()
-    checksum = (raw_aot / 'unit_000F.cpp').read_text()
-    memory = (raw_aot / 'unit_00B5.cpp').read_text()
-
-    def host_return(pc, name, body):
-        return (name, f'L_{pc:08X}:\n{body}\nc.pc = c.r[31].w[0];\nL_{pc+4:08X}:\n', pc + 4)
-
     cpp = source(raw_aot, transform, {
-        0x13b494: ('write_save', card, 0x13b584),
-        0x13b708: ('read_save', card, 0x13b85c),
-        0x13b350: ('section_offset', card, 0x13b380),
-        0x13c7b0: ('checksum', checksum, 0x13c804),
-        0x3d5acc: ('copy_section', memory, 0x3d5b7c),
-        0x100388: host_return(0x100388, 'allocate', 'c.r[2].w[0] = 0x1a00000;'),
-        0x143538: host_return(0x143538, 'pre_load', ''),
-        0x3d5b7c: host_return(0x3d5b7c, 'clear_buffer',
-                              'std::memset(g_ram + c.r[4].w[0], c.r[5].w[0], c.r[6].w[0]);'),
+        **save_regions(raw_aot),
         0x196030: ('event_load', launch, 0x196034),
         0x1978c0: ('dive_entry_events', event, 0x1978ec),
         0x197a78: ('index_events', event, 0x197c3c),
