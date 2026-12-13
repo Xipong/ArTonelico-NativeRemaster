@@ -5,6 +5,15 @@
 
 namespace ps2::at1_campaign_source {
 
+// On Misha's route the pickup radius reaches beyond the EVD 391 trigger.
+// The first Sharing Core craft needs that conversation to select EVD 392.
+inline bool memorial_pending(std::uint32_t object) {
+    constexpr unsigned history = 0xd05fc8;
+    constexpr unsigned soleil_stone = 0x7fbef8;
+    return ld32(object + 164) == soleil_stone && ld8(history + 8 * 390) &&
+           !ld8(history + 8 * 391) && !ld8(history + 8 * 392);
+}
+
 inline bool require_misha(Cpu &c) {
     if (c.r[4].w[0] != 889) return false;
     c.r[4].sd[0] = 2;

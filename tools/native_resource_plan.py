@@ -94,6 +94,10 @@ def event_waits(plan, image):
 def campaign(plan, image):
     word = lambda pc: struct.unpack_from('<I', image, pc - ELF_VMA_BIAS)[0]
     header, owner = 'at1_campaign_source.hpp', 'ps2::at1_campaign_source::'
+    # After the enabled check and kind load, use the same inactive return
+    # before either the interaction prompt or a held Confirm can win.
+    plan.before(0x1bdff0, word(0x1bdff0), header, owner + 'memorial_pending', 'word:16',
+                result='jump_true:001BE73C', when=(14, 397))
     plan.before(0x1963f4, word(0x1963f4), header, owner + 'require_misha', 'cpu',
                 result='jump_true:00186C88')
     plan.load(0x196e6c, word(0x196e6c), header, owner + 'school_condition', 'loaded', 'word:15')
