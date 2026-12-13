@@ -1037,23 +1037,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     // The frozen-read frontier and the draw must agree on every potential
     // pair. A runtime D32 proof may only narrow this set at emission time.
     const auto paired_screen=[&](const Draw &draw) {
-        const auto &run=draw.run;
-        const auto &look=run.look;
-        // A six-vertex FB_ONLY cell is admitted only by the explicit
-        // single-sample-owner proof made by the Screen source recorder.
-        const bool fb_only_cell=run.vertices==6 && run.snapshot_afail==1 && look.two_pass;
-        if (!paired_supported || !draw.destination || draw.self_source || draw.source || draw.material || run.effect ||
-            (run.vertices!=3 && !fb_only_cell) || run.shapes!=1 || !look.native_compose || !look.zwrite || !look.ztest ||
-            look.hardware_z || look.live_exact_depth || look.fused_afail || look.direct_color || look.mask!=7 ||
-            look.scene_rgba8 || look.reads_fork_alpha || look.ct24_sprite || look.ct24_depth_sprite || look.solid_screen ||
-            look.surface_rgb || look.captured_band || (look.two_pass && run.snapshot_afail!=1)) return false;
-        const auto &w=setup_for(draw);
-        const bool z16=w[6]==PSMZ16 || (fb_only_cell && w[6]==PSMZ16S);
-        // These chart bits only bound/sample the immutable decoded texture.
-        constexpr unsigned bounded_source_cells=4u|64u;
-        const unsigned charts=fb_only_cell && draw.texture ? bounded_source_cells : 0u;
-        return w[3]==PSMCT24 && z16 && w[23]==0xffffu && w[4]==0 &&
-            !(w[raster_word::source_flags]&~charts) && !w[raster_word::attachment] && !(w[0]&128u);
+        return paired_supported && paired_screen_draw(draw,setup_for(draw),actual.color);
     };
     // A single Screen triangle or six-vertex cell touches each sample at most once.
     // Its destination is the current pixel in primitive order. No frozen plane

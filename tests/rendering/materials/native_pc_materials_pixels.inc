@@ -4003,6 +4003,58 @@ void opaque_screen_depth() {
              "both diagonals retain every blended pixel and both depth planes over nonzero prior Z");
     }
 
+    // Battle capture: a separate RGB8+A1 image feeds overlapping CT24
+    // triangles. The third fragment loses GEQUAL to the second one.
+    const auto capture=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,2,2,1);
+    const std::array pattern{0x80e03112u,0x000319e7u,0x00b73244u,0x8018d05du};
+    const At1VkRgba8MipData pattern_mip{pattern.data(),pattern.size()};
+    need(at1VkUploadRgba8MipChain(g_device,capture->texture,1,&pattern_mip),"upload capture chart");
+    const auto vortex=[&](bool linear,bool local) {
+        OwnedScene scene;
+        scene.device=g_device;scene.continuity=1;scene.projection=1.f;scene.seed=seed;
+        scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
+        for (unsigned z:{250u,400u,310u}) {
+            OwnedScene::RasterSetup w{};
+            w[0]=0xaa1au|(linear ? 16384u : 0u);w[3]=PSMCT24;w[6]=PSMZ16S;w[7]=0x44200;
+            w[14]=PSMCT16S;w[15]=0x101;w[20]=0x8040;w[23]=65535;
+            w[raster_word::source_flags]=4096;w[raster_word::depth]=z;
+            w[raster_word::chart+2]=w[raster_word::chart+3]=2;
+            w[raster_word::chart+5]=PSMCT16|kNativeFullRgb;
+            OwnedScene::Draw draw{};
+            draw.source=capture->texture;draw.destination=true;
+            auto &run=draw.run;
+            run.shapes=1;run.vertices=3;run.scissor[2]=width;run.scissor[3]=height;
+            run.look=classify(w.data(),true);
+            run.look.surface_sampling=linear ? SurfaceSampling::level_zero : SurfaceSampling::fixed_point;
+            need(paired_screen_draw(draw,w,target->color()) && !paired_screen_draw(draw,w,draw.source),
+                 "external capture only, no source feedback");
+            const auto corner=[&](float x,float y,float u,float v) {
+                return Vtx{x,y,float(z)*depth_unit,128,128,128,87,u,v,1,0,0};
+            };
+            const std::array vertices{corner(-3,6,0,0),corner(53,1,32,0),corner(9,43,0,32)};
+            scene.hold_draw(draw,w.data(),vertices);
+        }
+        auto encoder=at1VkBeginEncoding(g_device);
+        const auto layout=g_gpu.screen_pair_layout;
+        if(!local)g_gpu.screen_pair_layout=nullptr;
+        measure_world=true;world_color_copies=world_depth_copies=0;
+        const bool recorded=scene.record_at(1,encoder,*target);
+        measure_world=false;g_gpu.screen_pair_layout=layout;
+        need(recorded,"record capture triangles");
+        const auto expected=local && layout ? 0u : 3u;
+        need(world_color_copies==expected && world_depth_copies==expected,"capture destination copies");
+        auto &depth=*visual_target_planes(*target)->depth_owner;
+        depth.ensure_integer(encoder,width,height,target->depth());
+        auto pixels=read(encoder,target->color(),planes->depth,width,height,depth.integer);
+        scene.recording_submitted(*target);
+        return pixels;
+    };
+    for(bool linear:{false,true}) {
+        const auto saved=vortex(linear,false),ordered=vortex(linear,true);
+        need(saved==ordered && saved.exact[10*width+10]==400 && saved.exact.back()==183 &&
+             saved.color[10*width+10]!=saved.color.back(),"capture RGBA8/R32/D32 and rejected overlap");
+    }
+
     // Source alpha of the initial masked Screen draw is 128. An imported
     // physical framebuffer can still have a different alpha at every pixel.
     std::vector<unsigned> seeded_colors(width*height);
