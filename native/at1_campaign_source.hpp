@@ -43,6 +43,10 @@ inline std::int32_t event_completion(std::int32_t completed, std::uint32_t addre
     // second conversation must not cancel the first Install tutorial.
     if ((event == 954 && address == history + 8 * 858) ||
         (event == 956 && address == history + 8 * 857)) return 0;
+    // A card pack can unlock the Ocarina before Misha asks for it. Give
+    // the first-craft handover the same prerequisite as the rest topic
+    // (975). An early craft keeps the item for that topic after 973.
+    if (event == 974 && address == history + 8 * 975 && !ld8(history + 8 * 973)) return 1;
     if (completed && address == history + 8 * 822 && event >= 818 && event <= 821 &&
             ld32(history + 8 * 823 + 4) != 0xffffffffu)
         return static_cast<std::int8_t>(ld8(history + 8 * 823));
