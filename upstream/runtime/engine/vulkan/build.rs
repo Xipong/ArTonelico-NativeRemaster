@@ -218,6 +218,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ("Overlay", &[
         shader("vs", "fullscreen.vert", &[]),
         shader("fs", "overlay.frag", &[(0, 0, "STORAGE_BUFFER"), (0, 1, "UNIFORM_BUFFER")]),
+        shader("vs_marker", "blit.vert", &[]),
+        shader("fs_marker", "field_marker.frag", &[]),
     ]),
     ("Materials", &[
         shader("vs", "material.vert", &[]),

@@ -1,4 +1,5 @@
 #include "window_ui.hpp"
+#include "at1_scene_visibility.hpp"
 
 namespace ps2::renderer::gpu::detail {
 
@@ -23,6 +24,34 @@ WindowRect unite_window(WindowRect a,WindowRect b) {
     return {x,y,std::max(a.x+a.width,b.x+b.width)-x,std::max(a.y+a.height,b.y+b.height)-y};
 }
 
+WindowRect MarkerViewport::bounds() const {
+    if (!side) return {};
+    const auto left=int(std::floor(x)),top=int(std::floor(y));
+    return {left,top,int(std::ceil(x+side))-left,int(std::ceil(y+side))-top};
+}
+
+// Forward counterpart of field_grid::pick. Use the actual sampled matrix and
+// aperture even on a repeated picture, never the source tick's camera or mouse.
+static MarkerViewport project_marker(const at1::hud_source::FieldMarker &goal,
+                                     const at1::vulkan_scene::VisualCamera &camera,WindowRect fitted) {
+    if (!goal.camera || goal.camera!=camera.identity || !goal.generation || goal.generation!=camera.generation ||
+        !camera.source_sample || !(camera.x_scale>0.f && camera.x_scale<=1.f)) return {};
+    namespace scene=at1_scene_visibility;
+    const auto &m=camera.world_to_screen;
+    const auto &[x,y,z]=goal.position;
+    const auto clip=[&](unsigned row) {
+        return double(x)*m[row]+double(y)*m[row+4]+double(z)*m[row+8]+m[row+12];
+    };
+    const auto w=clip(3);
+    if (!(w>0) || !std::isfinite(w)) return {};
+    const auto source_x=clip(0)/w-scene::source_origin_x16/16.;
+    const auto u=at1::camera::project_x(source_x,scene::logical_width,camera.x_scale)/scene::logical_width;
+    const auto v=(clip(1)/w-scene::source_origin_y16/16.)/scene::logical_height;
+    if (!(u>=0 && u<1 && v>=0 && v<1)) return {};
+    const auto side=std::max(16.f,fitted.height/18.f);
+    return {float(fitted.x+u*fitted.width)-side/2,float(fitted.y+v*fitted.height)-side/2,side};
+}
+
 } // namespace ps2::renderer::gpu::detail
 
 namespace ps2::renderer::gpu::detail::visual {
@@ -36,6 +65,7 @@ struct BlitIdentity {
     native_video::BlitParams params{};
     unsigned width{},height{};
     std::array<WindowDraw,3> layers{};
+    MarkerViewport marker{};
     bool discrete{},submitted_paint{};
     bool operator==(const BlitIdentity &) const = default;
 };
@@ -127,6 +157,10 @@ std::optional<PaintRect> changed_window_layers(std::uint64_t previous,std::uint6
         const auto &[x,y,w,h]=scene_damage.rect;
         changed={int(x),int(y),int(w),int(h)};
     }
+    if (old.marker!=next.marker) {
+        const auto bounds=unite_window(old.marker.bounds(),next.marker.bounds());
+        changed=unite_window(changed,intersect_window(bounds,viewport));
+    }
     for (unsigned i=0;i<next.layers.size();++i) {
         if (old.layers[i]==next.layers[i]) continue;
         const auto &before=a->layer(i),&after=b->layer(i);
@@ -157,7 +191,7 @@ std::uint64_t blit_tag(const VisualSceneOutput::SampledImage &image,const native
     // Remember a few completed paints: alternating native display banks can
     // return while the matching pixels still occupy an acquired image.
     const BlitIdentity current{image.paint_serial,params,window.drawable.width,window.drawable.height,
-        window.draws,image.source_pixels,image.source_submitted};
+        window.draws,window.marker,image.source_pixels,image.source_submitted};
     const auto count=std::min<std::uint64_t>(recent_paints.size(),paints_issued);
     for (std::size_t i=0;i<count;++i) {
         const auto &prior=recent_paints[(paints_issued-1-i)%recent_paints.size()];
@@ -219,7 +253,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     wt::Scope s(wt::kRenderPass);
     const native_video::SceneExtent drawable{at1VkTextureGetWidth(present_texture),at1VkTextureGetHeight(present_texture)};
     const auto rect=picture_viewport(params,drawable);
-    const auto window=plan_window_ui(picture.window,rect,drawable);
+    const auto window=plan_window_ui(picture.window,rect,drawable,image.sample.camera);
     const auto black_bounds=image.width==params.source_width && image.height==params.source_height ? image.black_bounds : std::nullopt;
     const auto tag=(&picture==&g_picture) ? visual::blit_tag(image,params,window,black_bounds) : 0;
     const bool preserved=tag && at1VkEncoderReusePresentation(enc,present_texture,tag);
@@ -327,15 +361,20 @@ At1VkDescriptorSetLayout create_window_layout() {
     });
 }
 
-WindowPlan plan_window_ui(const WindowPicture &window,at1::window_ui::FittedViewport fitted,native_video::SceneExtent drawable) {
+WindowPlan plan_window_ui(const WindowPicture &window,WindowRect fitted,native_video::SceneExtent drawable,
+                          const std::optional<at1::vulkan_scene::VisualCamera> &camera) {
     WindowPlan plan;
     plan.drawable=drawable;
     at1::VisualContent content;
     bool known=true;
     plan.content=content.key();
-    if((!window.visible_hud() && !window.layers[1]) ||
+    if((!window.visible_hud() && !window.layers[1] && !window.marker.camera) ||
        !g_programs || !window_fits_drawable(window.display,drawable) ||
        !at1::window_ui::same_display(window.display,at1::window_ui::display()))return plan;
+    if (camera && window.marker.viewport==window.display.revision && !window.layers[1]) {
+        plan.marker=project_marker(window.marker,*camera,fitted);
+        if (plan.marker.side) content.add(plan.marker);
+    }
     const auto append=[&](const WindowLayer &layer,unsigned draws) {
         if (!draws || !layer.gpu || !layer.gpu->group) return false;
         const bool hud=layer.packet.layer==at1::window_ui::Layer::hud;
@@ -392,6 +431,17 @@ WindowLayerPaint WindowPlan::layer_paint(unsigned index,const WindowRect &fitted
 }
 
 void WindowPlan::record(At1VkEncoder encoder,At1VkRenderPass pass,WindowRect fitted,std::optional<WindowRect> clip) const {
+    // The marker is visual only, below the authored HUD and outside its click map.
+    if (marker.side) {
+        auto area=intersect_window(marker.bounds(),fitted);
+        if (clip) area=intersect_window(area,*clip);
+        if (area.width && area.height) {
+            at1VkRenderPassSetViewport(pass,marker.x,marker.y,marker.side,marker.side,0,1);
+            at1VkRenderPassSetScissorRect(pass,unsigned(area.x),unsigned(area.y),unsigned(area.width),unsigned(area.height));
+            at1VkRenderPassSetPipeline(pass,g_programs->field_marker);
+            at1VkRenderPassDraw(pass,3,1,0,0);
+        }
+    }
     if (!count)return;
     at1VkRenderPassSetViewport(pass,0,0,float(drawable.width),float(drawable.height),0,1);
     at1VkRenderPassSetPipeline(pass,g_programs->window);

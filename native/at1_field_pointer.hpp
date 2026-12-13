@@ -105,6 +105,7 @@ inline double distance(const Position&a,const Position&b){
     return std::hypot(double(a[0])-b[0],double(a[2])-b[2]);
 }
 class Walk {
+    static constexpr double arrival_radius=.15;
 public:
     void reset(){*this={};}
     // Every failed/missed/foreign update clears a pending goal. Consecutive
@@ -112,7 +113,8 @@ public:
     bool tick(Area next,std::uint64_t frame,std::uint32_t stack){
         if(!next||!frame||!stack)return false;
         if(last_==frame){reset();return false;}
-        if(attempt_)stop(); // no unpaired movement across an interrupted original sweep
+        // Never resume an interrupted sweep or an update which skipped control.
+        if(attempt_ || !accepted_)stop();
         if(area_!=next||!last_||last_+1!=frame){reset();area_=next;}
         last_=frame;stack_=stack;picture_={};drawn_=false;accepted_=false;
         return true;
@@ -151,6 +153,11 @@ public:
     // image, not the current field update or the next camera collection.
     void revoke_picture(){history_.clear();stop();}
     void stop(){goal_.reset();attempt_=false;}
+    // The marker follows only a step accepted by the original collision owner.
+    // Never draw a queued click, an unresolved sweep or the prior tick's route.
+    const Position *destination() const {
+        return goal_ && accepted_ && !attempt_ ? &*goal_ : nullptr;
+    }
     bool click(Ram ram,std::uint64_t event_image,std::uint64_t viewport,bool wide,int x,int y,
                const desktop_input::VisualCamera &camera){
         stop(); // a new click, including an unwalkable click, supersedes a goal
@@ -183,9 +190,10 @@ public:
         }
         const double dx=double((*goal_)[0])-p[0],dz=double((*goal_)[2])-p[2];
         const double d=std::sqrt(dx*dx+dz*dz);
-        if(d<.15){stop();return false;}
-        // One clock and one speed in every direction. Only propose the
-        // horizontal destination. The field still owns the collision sweep.
+        if(d<arrival_radius){stop();return false;}
+        // Developer design decision: the player chooses a straight heading.
+        // No pathfinding or automatic detours. The original collision sweep
+        // can slide the actor or stop progress, and the player can retarget.
         constexpr double run_step=12.;
         const double scale=std::min(1.0,run_step/d);
         const auto direction=facing(dx,dz);
@@ -209,7 +217,8 @@ public:
         attempt_=false;
         if(!goal_||!on_source_frame(ram,frame)||!motion_owner(c,ram,stack_,sweep_pc)){stop();return;}
         const auto p=position(ram,actor+96);
-        if(!finite(p)||distance(*goal_,p)+.02>=attempt_distance_)stop();
+        const auto remaining=distance(*goal_,p);
+        if(!finite(p)||remaining<arrival_radius||remaining+.02>=attempt_distance_)stop();
     }
 private:
     Area area_{};

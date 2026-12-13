@@ -71,12 +71,19 @@ public:
     ~PartyCanvasScope() {active_party_canvas=previous_;}
 };
 struct PartyRoster {ScenePartyTicket ticket{}; unsigned count{};};
+// World space survives the source handoff. Only the displayed camera can
+// project a destination, including when a visual pose reuses this source.
+struct FieldMarker {
+    std::array<float,3> position{};
+    std::uint64_t camera{}, generation{}, viewport{};
+};
 // One source invocation per picture. This is a receipt for issued commands,
 // not renderer admission. No render callback or extra flush on EE Return.
 struct FrameRoster {
     std::uint64_t frame{};
     PartyRoster party;
     std::shared_ptr<const presented_geometry::Source> pointer;
+    FieldMarker marker{};
 };
 // EE assembles one source at a time. Its existing ordered picture marker
 // carries the finished roster, including when the render owner is delayed.
@@ -90,6 +97,10 @@ struct RosterWriter {
     }
 };
 inline thread_local RosterWriter roster_writer;
+inline void publish_field_marker(std::uint64_t frame,const FieldMarker &marker) {
+    if (frame>roster_writer.sealed && roster_writer.select(frame))
+        roster_writer.current.marker=marker;
+}
 inline bool begin_party(const ScenePartyTicket &t) {
     if (t.epoch!=epoch.load(std::memory_order_acquire) || t.frame<=roster_writer.sealed || !roster_writer.select(t.frame)) return false;
     auto &slot=roster_writer.current.party;

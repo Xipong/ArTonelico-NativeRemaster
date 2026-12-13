@@ -184,6 +184,8 @@ void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::
     if (!same_picture) {
         const auto display=at1::window_ui::display();
         picture.window={display,g_window_pictures.shown(display),{}};
+        if (picture.source_viewport_matches && !src.movie_observed && !picture.side_balloon && !picture.window.layers[1])
+            picture.window.marker=src.marker;
         const auto &hud=picture.window.layers[0];
         const auto epoch=at1::hud_source::epoch.load(std::memory_order_acquire);
         const encounter::Source field{
