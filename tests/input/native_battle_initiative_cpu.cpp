@@ -26,7 +26,7 @@ constexpr auto Sprite = 0x4a33d8u;
 constexpr auto Button = 0x00ae0000 - 5592;
 std::vector<std::array<std::uint32_t, 4>> calls;
 UnitFn running_battle{};
-bool refresh_controller{}, wait_for_battle_frame{};
+bool refresh_controller{}, wait_for_battle_frame{}, suspend_after_portrait{};
 std::uint32_t next_held{}, next_pressed{};
 void observe_during_battle_frame(Cpu &, unsigned);
 
@@ -82,6 +82,7 @@ void unit_0036(Cpu &c, unsigned entry, unsigned) {
     set32(c.r[2], 79);
     calls.push_back({entry, c.r[4].w[0]});
     finish(c);
+    if (suspend_after_portrait) c.pc |= kUnwind;
 }
 void publish_battle_frame(Cpu &c) {
     calls.push_back({0x1ceb80, c.r[4].w[0]});
@@ -346,6 +347,43 @@ int main(int argc, char **argv) {
         initiative::encounter.end(B);
         initiative::encounter.begin(B);
         check(timeline().size() == 0, "reused encounter inherited old orders");
+
+        // Resume at the portrait return PC with the CPU and encounter
+        // serialized as in a checkpoint. Old saves retained only the slot.
+        for (bool legacy : {false, true}) {
+            begin();
+            st16(B + targets::combatant_count, 2);
+            st8(front + 35817, 1);
+            st32(front + 36, 7);
+            st8(singer + 35817, 1);
+            st8(singer + 35815, 1);
+            st32(singer + 36, 9);
+            timeline().insert(7, 1, 0);
+            admission().start(true);
+            Cpu cpu{};
+            cpu.budget = 80000;
+            cpu.r[4].d[0] = 0xade9c0;
+            cpu.r[5].d[0] = Q;
+            cpu.r[29].d[0] = 0x1f00000;
+            cpu.r[31].d[0] = 0x55555550;
+            suspend_after_portrait = true;
+            native::unit_0039(cpu, entry_1e7598, 0);
+            suspend_after_portrait = false;
+            check(cpu.pc == (0x1e766cu | kUnwind), "portrait did not suspend at admission");
+            if (legacy) cpu.r[16].d[0] = singer;
+            state::Writer checkpoint;
+            checkpoint.pod(cpu);
+            initiative::encounter.state(checkpoint, B);
+            initiative::encounter.end(B);
+            state::Reader restore(checkpoint.out.data(), checkpoint.out.size());
+            Cpu resumed{};
+            restore.pod(resumed);
+            initiative::encounter.state(restore, B);
+            native::unit_0039(resumed, entry_1e766c, 0);
+            check(resumed.pc == 0x55555550 && !admission().interrupt_requested(),
+                  "resumed admission did not finish");
+            check(timeline().acting() == (legacy ? 7 : 9), "incorrect interrupt after checkpoint");
+        }
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
