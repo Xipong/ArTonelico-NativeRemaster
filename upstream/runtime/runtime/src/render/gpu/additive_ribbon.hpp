@@ -18,8 +18,8 @@ inline std::size_t close_additive_ribbon(std::span<Vertex> vertices,SameMaterial
     const auto count=std::size_t(std::round(1.f/std::abs(step)))-1;
     if(count<4 || count>vertices.size()/6)return 0;
     const auto loop=vertices.first(6*count);
-    const auto near=[](float x,float y){return std::abs(x-y)<1e-5f;};
-    if(!near(a.s,step>0 ? 0.f : float(count)/(count+1)))return 0;
+    const auto close_enough=[](float x,float y){return std::abs(x-y)<1e-5f;};
+    if(!close_enough(a.s,step>0 ? 0.f : float(count)/(count+1)))return 0;
     const auto point=[](const Vertex &p,const Vertex &q){return p.x==q.x && p.y==q.y;};
     const float dx=b.x-a.x,dy=b.y-a.y;
     if(dx==0 && dy==0)return 0;
@@ -36,7 +36,7 @@ inline std::size_t close_additive_ribbon(std::span<Vertex> vertices,SameMaterial
             const bool right=j==2 || j==3 || j==5;
             const auto station=i+unsigned(right);
             const float u=float(step>0 ? station : count-station)/(count+1);
-            if(!near(v.s,u) || v.t!=((j==1 || j>=4) ? b.t : a.t) || v.q!=1 || !same(v))return 0;
+            if(!close_enough(v.s,u) || v.t!=((j==1 || j>=4) ? b.t : a.t) || v.q!=1 || !same(v))return 0;
             const auto d=side(v);
             lo=std::min(lo,d);hi=std::max(hi,d);
         }
