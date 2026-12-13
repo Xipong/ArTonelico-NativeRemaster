@@ -1552,10 +1552,16 @@ void consume_world_epoch() {
     render_generation = std::move(queue::render().front_operand<GenerationLease>());
 }
 
-void consume_world_retire(const queue::Header &h) {
-    const auto &retired=queue::render().front_operand<scene_source::VisualTime>();
-    g_visual_owners.retire(h.arg0,h.arg1);
-    gpu::retire_world_geometry(h.arg0,h.arg1,retired);
+unsigned consume_world_retire() {
+    WorldRetirements batch;
+    const auto count=queue::render().visit_front_run<scene_source::VisualTime>(queue::kWorldRetire,
+        [&](const queue::Header &h,scene_source::VisualTime time) {
+            return batch.append(h.arg0,h.arg1,time);
+        });
+    assert(count);
+    for(const auto &item:batch.ranges())g_visual_owners.retire(item.begin,item.bytes);
+    gpu::retire_world_geometry(batch);
+    return count;
 }
 
 void consume_authored_scene(const queue::Header &h) {

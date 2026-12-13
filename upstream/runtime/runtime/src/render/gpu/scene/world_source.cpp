@@ -42,7 +42,7 @@ struct SceneWork::WorldInstancePool : std::enable_shared_from_this<WorldInstance
         return {std::shared_ptr<WorldInstance>(instance.release(),std::move(release)),reused};
     }
 
-    void retire_range(std::uint32_t begin,std::uint64_t end) {
+    void retire(const WorldRetirements &batch) {
         std::array<std::unique_ptr<WorldInstance>,capacity> retired;
         std::size_t retired_count{};
         {
@@ -51,10 +51,10 @@ struct SceneWork::WorldInstancePool : std::enable_shared_from_this<WorldInstance
             // Retirement of another instance must not turn this instance's
             // entire live backlog into cold allocations.
             const auto selected=std::uint32_t(resource);
-            if(selected>=begin && std::uint64_t(selected)<end)++generation;
+            if(batch.contains(selected))++generation;
             for(std::size_t i=0;i<count;) {
                 const auto address=std::uint32_t(idle[i]->source.object.resource);
-                if(address<begin || std::uint64_t(address)>=end) {++i;continue;}
+                if(!batch.contains(address)) {++i;continue;}
                 retired[retired_count++]=std::move(idle[i]);
                 if(i!=--count)idle[i]=std::move(idle[count]);
             }
@@ -652,47 +652,48 @@ void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue> value) {
 }
 
 void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired) {
-    const auto end=std::uint64_t(begin)+bytes;
-    if(retired.epoch && retired.time_ns>=0) {
-        const auto retire=[&](live::OwnedScene::World &world) {
-            const auto &source=world.object->source.object;
-            const auto resource=std::uint32_t(source.resource),instance=std::uint32_t(source.instance);
-            if(!((resource>=begin && std::uint64_t(resource)<end) ||
-                 (instance>=begin && std::uint64_t(instance)<end)))return;
-            if(!world.lifetime)world.initialize_lifetime();
-            auto &life=*world.lifetime;
-            if(life.epoch && life.epoch!=retired.epoch)return;
-            life.retire(retired.time_ns,true);
-        };
-        for(auto &[key,entry]:live::LV.visual_roster)retire(entry.world);
-        // A birth and death can both reach the renderer before the next
-        // selected surface publication. Stamp that admission slot as well.
-        for(const auto &scene:live::LV.visual_compositions)
-            for(auto &action:scene->actions)
-                if(auto *world=std::get_if<live::OwnedScene::World>(&action))retire(*world);
-    }
-    live::LV.world_resources.erase_if([=](const auto &key) {
-        const auto address=std::uint32_t(key.resource);
-        return address>=begin && std::uint64_t(address)<end;
-    });
-    live::LV.world_states.retire_range(begin,end);
+    scene_world_retire({begin,bytes,retired});
 }
 
-void live::SceneWork::WorldPublications::retire_range(std::uint32_t begin,std::uint64_t end) {
+void scene_world_retire(const WorldRetirements &batch) {
+    if(batch.ranges().empty())return;
+    const auto retire=[&](live::OwnedScene::World &world) {
+        const auto &source=world.object->source.object;
+        const auto resource=std::uint32_t(source.resource),instance=std::uint32_t(source.instance);
+        if(!batch.covers(resource) && !batch.covers(instance))return;
+        for(const auto &range:batch.ranges()) {
+            const auto time=range.retired;
+            if(!time.epoch || time.time_ns<0 || !(range.contains(resource) || range.contains(instance)))continue;
+            if(!world.lifetime)world.initialize_lifetime();
+            auto &life=*world.lifetime;
+            if(!life.epoch || life.epoch==time.epoch)life.retire(time.time_ns,true);
+        }
+    };
+    for(auto &[key,entry]:live::LV.visual_roster)retire(entry.world);
+    // A birth and death can both reach the renderer before the next
+    // selected surface publication. Stamp that admission slot as well.
+    for(const auto &scene:live::LV.visual_compositions)
+        for(auto &action:scene->actions)
+            if(auto *world=std::get_if<live::OwnedScene::World>(&action))retire(*world);
+    live::LV.world_resources.erase_if([&](const auto &key) {
+        return batch.contains(std::uint32_t(key.resource));
+    });
+    live::LV.world_states.retire(batch);
+}
+
+void live::SceneWork::WorldPublications::retire(const WorldRetirements &batch) {
     // Rehash preserves references, erasure does not. Drop all successor
     // links in the same walk that retires pooled instances.
     last=nullptr;
-    std::erase_if(entries,[=](const auto &entry) {
-        const auto address=std::uint32_t(entry.second.resource);
-        const auto instance=std::uint32_t(entry.first.second);
-        return (address>=begin && std::uint64_t(address)<end) ||
-            (instance>=begin && std::uint64_t(instance)<end);
+    std::erase_if(entries,[&](const auto &entry) {
+        return batch.contains(std::uint32_t(entry.second.resource)) ||
+            batch.contains(std::uint32_t(entry.first.second));
     });
     // Drop retired idle resources and reject later returns from the old
     // lifetime. Captured readers keep their independent immutable leases.
     for(auto &[key,state]:entries) {
         state.following=nullptr;
-        if(state.instances)state.instances->retire_range(begin,end);
+        if(state.instances)state.instances->retire(batch);
     }
 }
 

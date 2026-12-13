@@ -12,6 +12,7 @@
 #include <optional>
 #include "at1_camera_projection.hpp"
 #include "at1_scene_source.hpp"
+#include "../world_retirements.hpp"
 #include <span>
 #include <vector>
 #include "at1_native_ui.hpp"
@@ -72,7 +73,7 @@ inline void draw_world_geometry(const MaterialState &material,const scene_source
 // Only call for a sealed WorldBatchLease row and its validated queued camera.
 void draw_retained_world_geometry(const MaterialState &,scene_source::WorldDraw &&,const scene_source::Camera &,
                                   std::uint64_t frame,std::uint64_t texture_surface);
-void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired={});
+void retire_world_geometry(const WorldRetirements &);
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &);
 // Append an already authored group to this native scene position. This
 // returns staging success, not permission to replace calls to the old author.

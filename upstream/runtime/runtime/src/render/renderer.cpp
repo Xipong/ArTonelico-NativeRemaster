@@ -143,6 +143,7 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
         if (n > 1 && now>=deadline) return Rendered::busy;
         if(h.type==queue::kWorldScene && request.through && surface && !request.maintenance)
             select_scanout(h,request.through);
+        unsigned delivered=1;
         bool presented = false;
         auto delivery=Delivery::delivered;
         auto source_progress=gpu::SourceProgress::complete;
@@ -191,7 +192,7 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
             consume_world_epoch();
             break;
         case queue::kWorldRetire: {
-            consume_world_retire(h);
+            delivered=consume_world_retire();
             break;
         }
         case queue::kAuthoredScene: {
@@ -241,7 +242,7 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
             const double ms = hitch::ms_since(step_start);
             const unsigned kind = std::min<unsigned>(h.type,queue::kTypeCount);
             busy[kind] += ms;
-            ++messages[kind];
+            messages[kind]+=delivered;
             if (h.type == queue::kVblank) last_frame = h.arg0;
             if (ms > hitch::threshold_ms()) {
                 std::fprintf(stderr, "[hitch] window thread: one message of kind %u (arg0=%u arg1=%u) took %.1f ms (its CPU time %.1f ms), around frame %u\n",
@@ -294,7 +295,7 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
         }
         if (delivery==Delivery::waiting) return Rendered::waiting_gpu;
         if (delivery==Delivery::partial) return Rendered::busy;
-        queue::render().pop();
+        for(unsigned i=0;i<delivered;++i)queue::render().pop();
     }
     return Rendered::idle;
 }

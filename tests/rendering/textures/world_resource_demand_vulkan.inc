@@ -44,14 +44,53 @@ void world_publication_reuse() {
     publish({1,1},11,11);publish({1,2},22,23);
     publish({1,1},11,11);publish({2,2},0,42);
     publish({1,1},11,12);publish({2,2},42,43);publish({2,2},43,44);
-    world.retire_range(44,45);
+    world.retire({44,1});
     publish({1,1},12,12);publish({2,2},0,45);publish({1,2},23,23);
     world.clear();
     publish({1,1},0,22);
 }
 
+void world_retirement_boundaries() {
+    // A selected field, a not-yet-selected composition and an unrelated
+    // object in the gap between frees must keep separate visibility windows.
+    const auto make=[](unsigned resource,unsigned instance) {
+        auto node=std::make_shared<WorldInstance>();
+        node->source.object.resource=resource;
+        node->source.object.instance=instance;
+        node->source.object.birth_time={7,10};
+        return OwnedScene::World{node};
+    };
+    auto scene=std::make_shared<OwnedScene>();
+    scene->actions.emplace_back(make(200,20));
+    scene->actions.emplace_back(make(150,30));
+    LV.visual_compositions.push_back(scene);
+    auto [field,added]=LV.visual_roster.emplace(SceneWork::WorldKey{7,10},
+        SceneWork::VisualRosterEntry{make(100,10)});
+    need(added,"fresh roster key");
+    auto &active=field->second.world;
+    active.initialize_lifetime();
+    const auto sealed=active;
+    WorldRetirements batch{100,2,{8,12}}; // a different visual epoch
+    batch.append(20,1,{7,60}); // composition-only instance
+    batch.append(99,2,{7,40});
+    batch.append(100,1,{7,50}); // overlap cannot postpone an explicit end
+    batch.append(149,1,{7,20}); // exclusive end, outside the adjacent object
+    batch.append(UINT32_MAX-1,4,{7,15});
+    need(batch.contains(UINT32_MAX) && !batch.contains(0),"release extending past 32 bits never wraps");
+    scene_world_retire(batch);
+    const auto &pending=std::get<OwnedScene::World>(scene->actions[0]);
+    const auto &gap=std::get<OwnedScene::World>(scene->actions[1]);
+    need(sealed.select(39).node && !sealed.select(40).node && sealed.select(40,true).node,
+         "sealing keeps the authored field while interpolation observes its exact retirement");
+    need(pending.select(59).node && !pending.select(60).node && gap.select(60).node,
+         "unpublished compositions retain their own instance boundaries and live holes");
+    LV.visual_roster.erase(field);
+    LV.visual_compositions.pop_back();
+}
+
 void world_resource_demand() {
     world_publication_reuse();
+    world_retirement_boundaries();
     using Work=world_resource_probe::Work;
     constexpr auto first_image=at1_tim2_transfer::kNativeSourceBit|0x44454d4100ull;
     unsigned serial=0;
