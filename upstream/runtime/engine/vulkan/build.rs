@@ -389,6 +389,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             .from_source("world_indirect.vert", &["AT1_UNLIT_TRIANGLE_ENTRY", "MODEL_VERTEX=true", "UNLIT_MODEL=true"]),
         shader("vs_world_indirect_field", "world_indirect_field.vert", WORLD_INDIRECT)
             .from_source("world_indirect.vert", &["FIELD_VERTEX=true"]),
+        shader("vs_world_indirect_field_surface", "world_indirect_field_surface.vert", WORLD_INDIRECT)
+            .from_source("world_indirect.vert", &["FIELD_VERTEX=true", "AT1_SIMPLE_FIELD_SURFACE=true"]),
         shader("vs_world_indirect_particle", "world_indirect_particle.vert", WORLD_INDIRECT)
             .from_source("world_indirect.vert", &["PARTICLE_VERTEX=true"]),
         shader("vs_covered_field", "world_covered_field.vert", WORLD_DIRECT)

@@ -442,8 +442,14 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             repeat_modulate_material(*node.material,pc) && target.supports_ordered_feedback(color,depth_view);
         // The ordered model route consumes neither standalone gate pipeline.
         const bool defer_gates=unlit_model && paint.paired_coverage;
+        // This shape cannot enter the floor, panorama, reflection or
+        // discrete-primitive branches. Keep both ordinary triangles and
+        // rectangles on the same transform/material code as the full path.
+        const bool simple_field=indirect && path==WorldPath::field && !clipped &&
+            !state.parameters[2] && state.xy_kind[3]<2.f && instances==1;
+        const auto vertex_path=unlit_model ? WorldPath::unlit_model : simple_field ? WorldPath::field_surface : path;
         const auto prepare_pipelines=[&] {
-            if(!world_pc_pipelines(node,pc_plan,unlit_model ? WorldPath::unlit_model : path,paint.pipelines,paired_depth))
+            if(!world_pc_pipelines(node,pc_plan,vertex_path,paint.pipelines,paired_depth))
                 throw std::runtime_error("Cannot prepare World material pipelines");
         };
         if(!defer_gates)prepare_pipelines();

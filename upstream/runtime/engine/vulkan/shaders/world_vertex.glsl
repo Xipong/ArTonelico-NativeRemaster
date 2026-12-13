@@ -1,3 +1,6 @@
+#ifndef AT1_SIMPLE_FIELD_SURFACE
+#define AT1_SIMPLE_FIELD_SURFACE false
+#endif
 #ifndef PARTICLE_VERTEX
 #define PARTICLE_VERTEX false
 #endif
@@ -538,17 +541,17 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     precise float default_z=(conservative_depth?1.0:0.5);
 #endif
 #ifndef MODEL_VERTEX
-    if(!PARTICLE_VERTEX && !AT1_MODEL_TRIANGLES && world_view.parameters.z<0.0) {
+    if(!AT1_SIMPLE_FIELD_SURFACE && !PARTICLE_VERTEX && !AT1_MODEL_TRIANGLES && world_view.parameters.z<0.0) {
         return panorama_vertex(v.source,instance,conservative_depth);
     }
 #endif
-    if(!AT1_MODEL_TRIANGLES && !UNLIT_MODEL && !QMAP_BILLBOARD && world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
+    if(!AT1_SIMPLE_FIELD_SURFACE && !AT1_MODEL_TRIANGLES && !UNLIT_MODEL && !QMAP_BILLBOARD && world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
     if (AT1_RIGID_MODEL_TRIANGLES || UNLIT_MODEL || (world_has_model() && world_model.info.x!=5u))
         world_rigid_chart=model_compose(world_model.camera,world_view.model);
     if (!UNLIT_MODEL && !QMAP_BILLBOARD && !world_is_particle() && (!world_has_model() || instance!=0u))
         prepare_field_chart();
     // Each topology stream starts at local vertex zero for every mesh.
-    bool discrete=!AT1_MODEL_TRIANGLES && !QMAP_BILLBOARD && world_view.xy_kind.w>=2.0;
+    bool discrete=!AT1_SIMPLE_FIELD_SURFACE && !AT1_MODEL_TRIANGLES && !QMAP_BILLBOARD && world_view.xy_kind.w>=2.0;
     bool rectangle=!AT1_MODEL_TRIANGLES && world_view.xy_kind.w==1.0;
     uint ordinal=vertex_index/((rectangle || discrete)?6u:3u);
     uint topology=(uint(world_view.xy_kind.z)>>5u)&7u;
@@ -663,7 +666,7 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     if(model_clip && !world_model_visible(flags,third_index,first,second,third)) {
         result_vertex.pos=vec4(-2.0,-2.0,-1.0,1.0);
     }
-    if(!UNLIT_MODEL && instance!=0u) {
+    if(!AT1_SIMPLE_FIELD_SURFACE && !UNLIT_MODEL && instance!=0u) {
         precise vec3 reflected=world_reflected_xy(source.clip);
         if(reflected.z==0.0) {result_vertex.pos=vec4(-2.0,-2.0,-1.0,1.0);}
         else {

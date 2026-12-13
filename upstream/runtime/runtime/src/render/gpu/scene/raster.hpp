@@ -230,10 +230,11 @@ inline constexpr std::uint64_t world_indirect_storage_bytes=world_indirect_bytes
 
 // The first four values mirror the shader World paths. Unlit models share
 // the ordinary model parameters and use their own prepared vertex program.
-enum class WorldPath : unsigned { field, model, particle, particle_model, unlit_model, none };
+enum class WorldPath : unsigned { field, model, particle, particle_model, unlit_model, field_surface, none };
 inline constexpr auto world_path_count=static_cast<unsigned>(WorldPath::none);
 constexpr unsigned shader_world_path(WorldPath path) {
     if (path==WorldPath::unlit_model) return unsigned(WorldPath::model);
+    if (path==WorldPath::field_surface) return unsigned(WorldPath::field);
     return path==WorldPath::none ? 4u : unsigned(path);
 }
 
