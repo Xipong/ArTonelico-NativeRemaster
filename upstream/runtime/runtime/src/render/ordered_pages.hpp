@@ -191,6 +191,8 @@ public:
         assert(write_ && sequence >= write_->first && sequence - write_->first < size_);
         return write_->items[sequence - write_->first];
     }
+    // A look-ahead must not advance the page and reclaim the current cell.
+    std::uint64_t consumer_page_end() const noexcept {return read_->first+size_;}
     T &consumer_at(std::uint64_t sequence) noexcept {
         assert(read_ && sequence >= read_->first);
         while (sequence - read_->first >= size_) {

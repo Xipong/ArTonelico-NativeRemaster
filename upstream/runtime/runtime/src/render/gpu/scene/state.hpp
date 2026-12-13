@@ -440,7 +440,7 @@ struct SceneWork {
             return *last;
         }
         void clear() {last=nullptr;entries.clear();}
-        void retire_range(std::uint32_t begin,std::uint64_t end);
+        void retire(const WorldRetirements &);
     } world_states;
     // Index immutable replacements independently of mutable world instances.
     // Only actual material/history leases keep their GPU allocations alive.
