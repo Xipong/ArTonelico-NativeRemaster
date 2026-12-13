@@ -120,9 +120,11 @@ void prepare_scene_pipelines() {
 void prepare_native_scene_pipelines() {
     if(!g_native_color_state)return;
     // Particle models use the generic World stages with the PC fragment layout.
-    for(const auto path:{WorldPath::field,WorldPath::model,WorldPath::particle,WorldPath::particle_model,WorldPath::unlit_model})
+    for(const auto path:{WorldPath::field,WorldPath::model,WorldPath::particle,WorldPath::particle_model,
+                         WorldPath::unlit_model,WorldPath::field_surface})
     for(const bool indirect:{false,true}) {
         if(indirect && !g_gpu.world_indirect)continue;
+        if(!indirect && path==WorldPath::field_surface)continue;
         for(const bool stock:{false,true}) {
             pc_material::Material material;
             pc_material::CoveragePass pass;pass.color_mask=15;

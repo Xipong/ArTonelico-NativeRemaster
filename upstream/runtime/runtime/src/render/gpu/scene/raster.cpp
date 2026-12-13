@@ -628,9 +628,10 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     auto streams=std::span{vertices}.first(indirect ? 2 : 1);
     // The material owns the geometry path. Select a finite prepared vertex
     // profile instead of processing shader overrides at runtime.
-    constexpr std::array direct_paths{"vs_world_field","vs_world_model","vs_world_particle","vs_world","vs_world_unlit_model","vs_world"};
+    constexpr std::array direct_paths{"vs_world_field","vs_world_model","vs_world_particle","vs_world",
+        "vs_world_unlit_model","vs_world_field","vs_world"};
     constexpr std::array indirect_paths{"vs_world_indirect_field","vs_world_indirect_model","vs_world_indirect_particle",
-        "vs_world_indirect","vs_world_indirect_unlit_model","vs_world_indirect"};
+        "vs_world_indirect","vs_world_indirect_unlit_model","vs_world_indirect_field_surface","vs_world_indirect"};
     const auto vertex=covered_field && path==WorldPath::field ? "vs_covered_field" :
         (indirect ? indirect_paths : direct_paths)[static_cast<unsigned>(path)];
     std::array<At1VkVertexAttribute,4> literal_attributes;
