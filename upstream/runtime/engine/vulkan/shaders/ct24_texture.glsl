@@ -35,9 +35,12 @@ ivec4 ct24_sprite_rgba() {
     if((setups[setup]&2u)==0u) return tint;
     SpriteAddress a=address();
     vec4 texel;
+#ifndef AT1_CT24_POINT
     if((setups[setup]&16384u)!=0u)
         texel=floor(clamp(decoded_linear(0u,a.uv,a.size,a.mode,a.mn,a.mx,false)+0.5,vec4(0),vec4(255)));
-    else texel=decoded_tap(point_cell(a),0u,textureSize(decoded_tex,0));
+    else
+#endif
+        texel=decoded_tap(point_cell(a),0u,textureSize(decoded_tex,0));
     return clamp((ivec4(texel)*tint)>>7,ivec4(0),ivec4(255));
 }
 vec3 ct24_blend_rgb(ivec3 source_term,int destination_factor,vec3 destination) {

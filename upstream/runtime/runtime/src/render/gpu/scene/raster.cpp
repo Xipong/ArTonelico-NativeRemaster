@@ -412,7 +412,9 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
         fs.module=sprite ? g_gpu.local_color_module : g_gpu.local_screen_module;
         // The color-only sprite keeps the paired depth attachment for the pass,
         // but need not fetch or export a value for its masked integer lane.
-        fragment=sprite ? (write_integer_depth ? "fs_ct24_local_depth" : "fs_ct24_local") : "fs_screen_local";
+        if (!sprite) fragment=l.captured_band ? "fs_screen_local_band" : "fs_screen_local";
+        else if (!write_integer_depth) fragment="fs_ct24_local";
+        else fragment=l.surface_sampling==SurfaceSampling::fixed_point ? "fs_ct24_local_depth_point" : "fs_ct24_local_depth";
     } else if (l.surface_rgb) fragment="fs_surface_rgb";
     else if (l.ct24_depth_sprite) fragment="fs_ct24_depth_sprite";
     else if (l.ct24_sprite) fragment=l.ct24_pair ? "fs_ct24_pair" : "fs_ct24_sprite";

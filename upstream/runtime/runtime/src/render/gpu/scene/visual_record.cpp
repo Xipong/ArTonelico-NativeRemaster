@@ -1506,6 +1506,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         after_draw_depth(look,draw,run,draw_bounds);
         auto count=run.vertices;
         Look shader=look;
+        // A single local depth sprite cannot join the next range. Fades
+        // have no texture, so their dormant filter bit is immaterial.
+        if (local && look.ct24_depth_sprite && !run.effect && run.shapes==1 && count==6) {
+            const auto flags=setup_for(draw)[0];
+            if ((flags&(2u|16384u))!=(2u|16384u))
+                shader.surface_sampling=SurfaceSampling::fixed_point;
+        }
         if (!look.two_pass) {
             // Both static Screen geometry and sampled effects join only
             // consecutive ranges of the same buffer, pass and material.

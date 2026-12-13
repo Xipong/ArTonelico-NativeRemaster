@@ -242,6 +242,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             .from_source("ct24_sprite.frag", &["AT1_CT24_LOCAL"]),
         shader("fs_ct24_local_depth", "ct24_local_depth.frag", CT24_LOCAL)
             .from_source("ct24_sprite.frag", &["AT1_CT24_LOCAL", "AT1_CT24_DEPTH"]),
+        shader("fs_ct24_local_depth_point", "ct24_local_depth_point.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+            (1, 6, "INPUT_ATTACHMENT"),
+        ]).from_source("ct24_sprite.frag", &["AT1_CT24_LOCAL", "AT1_CT24_DEPTH", "AT1_CT24_POINT"]),
     ]),
     ("RasterMaterial", &[
         raster("fs", "raster_rgba_depth.frag", RASTER_MATERIAL, &[INTEGER_Z]),
@@ -287,6 +291,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ]),
     ("RasterScreenLocal", &[
         shader("fs_screen_local", "raster_screen_local.frag", RASTER_SCREEN_INPUT),
+        shader("fs_screen_local_band", "raster_screen_local_band.frag", RASTER_SCREEN_INPUT)
+            .from_source("raster_screen_local.frag", &["AT1_CAPTURED_BAND_ONLY=true"]),
         shader("fs_screen_local_stock", "raster_screen_local_stock.frag", RASTER_SCREEN_INPUT)
             .from_source("raster_screen_local.frag", STOCK),
     ]),
