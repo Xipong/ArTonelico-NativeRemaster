@@ -270,7 +270,7 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
         } else if(draw.raster_band) gpu::draw_raster_band(state,v,draw.raster_band);
         else gpu::draw(state,v,int(count),draw.paint ? draw.paint->texture : draw.texture,
                        std::uint32_t(first_u)|(std::uint32_t(past_u)<<16),draw.caption ? &*draw.caption : nullptr,
-                       draw.viewport_space,effect,effect_vertices);
+                       draw.projection,effect,effect_vertices);
         ++g_primitives;
     };
     if(draw.paint) {

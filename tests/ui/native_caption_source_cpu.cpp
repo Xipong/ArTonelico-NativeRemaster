@@ -565,6 +565,7 @@ int main(int argc,char **argv)try {
             (stretched?caption_aot::native_stretched:caption_aot::native)(c);
             check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
             const auto &draw=draws[0];
+            check(draw.projection==screen_source::Projection::source_right_edge);
             check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
             check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
             check(draw.vertices[0].rgba==std::uint32_t(words[4]) && c.budget==original.budget && c.pc==original.pc);
@@ -605,6 +606,10 @@ int main(int argc,char **argv)try {
         caption_aot::native(c);
         check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
         const auto &draw=draws[0];
+        // The caption image inherits its pane's aperture. The separate
+        // title ribbon keeps its original animation on the full chart.
+        check(draw.projection==(row.owner.widget==0x4a3e28 ?
+            screen_source::Projection::source_right_edge : screen_source::Projection::scene));
         check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
         check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
         check(draw.vertices[0].rgba==std::uint32_t(words[4]) && c.budget==original.budget && c.pc==original.pc);
@@ -620,6 +625,22 @@ int main(int argc,char **argv)try {
         st32(row.call,call);
     }
     check(result_uploads==11);
+    // Item text and dividers enter the source FIFO without the sprite hook.
+    for(const auto &[leaf,frame]:std::array{std::pair{0x1324e0u,4464u},std::pair{0x116940u,2336u}}) {
+        constexpr unsigned sp=outer-8192;
+        Cpu c{}; c.r[29].d[0]=sp; c.r[31].d[0]=leaf;
+        st64(sp+64,leaf);
+        st64(sp+frame-40,0x1163f4);
+        for(unsigned owner:{0x323e8cu,0x322df0u}) {
+            st64(sp+frame,owner);
+            screen_source::Primitive draw;
+            draw.count=2;draw.vertices[1].x=(1728+646)*16;
+            at1_widescreen::Patch::result_leaf_aperture(c,draw);
+            check(draw.projection==(owner==0x323e8c ?
+                screen_source::Projection::source_right_edge : screen_source::Projection::scene));
+        }
+    }
+
     constexpr std::array charge_owners{
         std::pair{0x4a7f98u,0x307a28u},std::pair{0x4a7ff8u,0x307a40u},std::pair{0x4a80e8u,0x307b28u}
     };

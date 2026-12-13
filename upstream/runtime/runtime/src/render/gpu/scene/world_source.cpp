@@ -697,14 +697,18 @@ void live::SceneWork::WorldPublications::retire(const WorldRetirements &batch) {
     }
 }
 
-void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc) {
+void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc,bool source_right_edge) {
     using namespace live;
         const auto axis=[&](std::uint32_t a,std::uint32_t n,std::uint32_t pixels,std::uint32_t *xy,std::uint32_t *wh) {
             *xy=scene_edge(std::min(a&65535u,n),pixels,n);
             const auto end=scene_edge(std::min((a>>16)+1u,n),pixels,n);*wh=end>*xy ? end-*xy : 0;
         };
         if(SC.chart().x_scale==::at1::camera::classic_x_scale) axis(s[10],SC.chart().logical_w,SC.chart().width,sc,sc+2);
-        else if(scene_full_x_scissor(s[10])) {sc[0]=0;sc[2]=SC.chart().width;}
+        else if(scene_full_x_scissor(s[10])) {
+            sc[0]=0;
+            const auto end=source_right_edge ? scene_x_edge(float(SC.chart().logical_w)) : SC.chart().width;
+            sc[2]=end>sc[0] ? end-sc[0] : 0;
+        }
         else {sc[0]=scene_x_edge(float(s[10]&65535u));const auto end=scene_x_edge(float((s[10]>>16)+1u));sc[2]=end>sc[0] ? end-sc[0] : 0;}
         axis(s[11],SC.chart().logical_h,SC.chart().height,sc+1,sc+3);
 }

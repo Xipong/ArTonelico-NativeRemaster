@@ -493,10 +493,7 @@ class DialogueTests(unittest.TestCase):
         # fixture uses original text with no replacement package installed.
         source+='''#include "at1_text_overlay.hpp"
 namespace ps2::at1_text {
-bool observe(Cpu &,std::uint32_t pc){
- if(pc!=0x1401e0)throw std::runtime_error("unexpected text observer");
- return false;
-}
+bool fit_dialogue_balloon(Cpu &){return false;}
 }
 '''
         original_f=(GENERATED/'unit_000F.cpp').read_text()

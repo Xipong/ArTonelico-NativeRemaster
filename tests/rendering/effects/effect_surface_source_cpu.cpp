@@ -248,7 +248,7 @@ int main(int argc,char **argv){try {
                 }
                 check(draws.empty() && runs.size()==1,"vortex split its surface publication");
                 const auto &run=runs[0];
-                check(run.draw.surface_lease==capture && run.draw.blend && !run.draw.viewport_space &&
+                check(run.draw.surface_lease==capture && run.draw.blend && run.draw.projection==screen_source::Projection::scene &&
                       run.topology==screen_source::TriangleRun::Topology::indexed,"vortex capture policy");
                 for(const auto &v:baseline.vertices)
                     check(std::ranges::find(run.vertices,v)!=run.vertices.end(),"vortex stretched a source corner");

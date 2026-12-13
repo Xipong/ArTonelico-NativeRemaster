@@ -2529,7 +2529,8 @@ void viewport_gradient_pixels() {
             v.r=rgba[i];v.g=rgba[i]>>8;v.b=rgba[i]>>16;v.a=rgba[i]>>24;v.q=1.f;
         }
         ++g_setup_generation;
-        for(unsigned i=0;i<2;++i)gpu::draw(state,corners.data()+i,3,{},0,nullptr,viewport);
+        const auto projection=viewport ? screen_source::Projection::viewport : screen_source::Projection::scene;
+        for(unsigned i=0;i<2;++i)gpu::draw(state,corners.data()+i,3,{},0,nullptr,projection);
         auto &batch=gpu::detail::g_batch;
         gpu::hw::scene_batch(gpu::detail::scene_input(batch),batch.mip_selection);
         gpu::detail::reset_batch();

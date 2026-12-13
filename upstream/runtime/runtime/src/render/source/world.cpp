@@ -8,6 +8,7 @@
 #include "at1_backdrop_source.hpp"
 #include "at1_fmv_hooks.hpp"
 #include "at1_movie_rectangle.hpp"
+#include "at1_widescreen.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "ui_storage.hpp"
 #include "../gpu/native_image_resources.hpp"
@@ -1049,6 +1050,7 @@ bool submit_screen(Cpu &cpu,const screen_source::Draw &source) {
         const auto stamp=world_stamp();
         auto *prefix=pending_material(stamp);
         QueuedPrimitive primitive{stamp,source};
+        at1_widescreen::Patch::result_leaf_aperture(cpu,primitive.primitive);
         if(prefix) {
             auto &values=prefix->material.values;
             values.overlay(primitive.primitive.material);
@@ -1064,7 +1066,7 @@ bool submit_screen(Cpu &cpu,const screen_source::Draw &source) {
         else if(const auto phase=at1_fmv::movie_column(cpu,source);phase!=at1_fmv::Column::none) {
             // The movie is presented in a classic viewport already. Do not
             // squeeze the decoded image into that viewport a second time.
-            primitive.primitive.viewport_space=true;
+            primitive.primitive.projection=screen_source::Projection::viewport;
             submit_movie_column(std::move(primitive),prefix!=nullptr,phase==at1_fmv::Column::last);
         } else
             submit_screen_operand(std::move(primitive),prefix!=nullptr);
