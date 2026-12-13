@@ -41,6 +41,38 @@ struct ScreenSpriteRect {
     }
 };
 
+inline bool paired_screen_draw(const OwnedScene::Draw &draw,
+        std::span<const std::uint32_t,kHwSetup> w,At1VkTexture output) {
+    const auto &run=draw.run;
+    const auto &look=run.look;
+    // A six-vertex FB_ONLY cell is admitted only by the explicit
+    // single-sample-owner proof made by the Screen source recorder.
+    const bool fb_only_cell=run.vertices==6 && run.snapshot_afail==1 && look.two_pass;
+    if (!draw.destination || draw.self_source || draw.material || run.effect ||
+        (run.vertices!=3 && !fb_only_cell) || run.shapes!=1 || !look.native_compose || !look.zwrite || !look.ztest ||
+        look.hardware_z || look.live_exact_depth || look.fused_afail || look.direct_color || look.mask!=7 ||
+        look.scene_rgba8 || look.reads_fork_alpha || look.ct24_sprite || look.ct24_depth_sprite || look.solid_screen ||
+        look.surface_rgb || look.captured_band || (look.two_pass && run.snapshot_afail!=1)) return false;
+    if (draw.source) {
+        // The capture is an independent sampled image. Only the destination
+        // RGBA and exact Z are local reads. Keep the native UV chart and TEXA.
+        constexpr unsigned textured_fixed=2u|16u;
+        constexpr unsigned alternate_filter=65536u|131072u;
+        return draw.source!=output && !draw.texture && !look.two_pass && !look.stock_level_zero &&
+            look.surface_sampling!=SurfaceSampling::none && w[3]==PSMCT24 && w[6]==PSMZ16S &&
+            w[23]==0xffffu && !w[4] && !w[raster_word::attachment] && !w[raster_word::mip_policy] &&
+            (w[0]&(textured_fixed|128u|alternate_filter))==textured_fixed &&
+            (w[raster_word::source_flags]&~kSurfaceOnlySource)==4096u &&
+            w[raster_word::chart+5]==(PSMCT16|kNativeFullRgb) && w[14]==PSMCT16S;
+    }
+    const bool z16=w[6]==PSMZ16 || (fb_only_cell && w[6]==PSMZ16S);
+    // These chart bits only bound/sample the immutable decoded texture.
+    constexpr unsigned bounded_source_cells=4u|64u;
+    const unsigned charts=fb_only_cell && draw.texture ? bounded_source_cells : 0u;
+    return w[3]==PSMCT24 && z16 && w[23]==0xffffu && w[4]==0 &&
+        !(w[raster_word::source_flags]&~charts) && !w[raster_word::attachment] && !(w[0]&128u);
+}
+
 // Conservative copy boxes include a one-pixel apron. Two CT24 strips that
 // share an unclipped invariant edge have exclusive raster sample ownership,
 // even when that edge falls directly on a sample center.
