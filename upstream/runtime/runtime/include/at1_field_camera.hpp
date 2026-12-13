@@ -2,6 +2,7 @@
 // Field camera publications from the five authenticated unit_0028 builders.
 // Their temporary camera-world matrix is the source of pose; context +144
 // is a separate projection and is never decomposed to invent a camera.
+#include "at1_world_map_timing.hpp"
 #include "at1_scene_source.hpp"
 #include "at1_visual_state.hpp"
 #include "ps2/generated.hpp"
@@ -162,6 +163,36 @@ inline Publication *publish_camera(unsigned context,unsigned source,scene_source
         slot->visual.publish(value,matrices,trace_source);
     }
     return slot;
+}
+
+// The map calls 151A3C -> 151A6C to form the HiP model camera. The
+// orthogonal basis is transposed verbatim by 341D88; the author stores
+// the same eye independently before installing the projection and clip product.
+inline void cut_map_model_camera() noexcept {
+    if (!world_map_timing::interpolate_camera() || !current_epoch()) return;
+    for (auto &slot:cameras) if (slot.context==0xc26870 && slot.source==ld32(world_map_timing::owner_slot))
+        slot.camera.generation=0;
+}
+
+inline void publish_map_model_camera(const Cpu &c) noexcept {
+    if (!world_map_timing::interpolate_camera()) return;
+    constexpr unsigned context=0xc26870;
+    const auto owner=ld32(world_map_timing::owner_slot),sp=c.r[29].w[0];
+    if(!owner || !current_epoch() || !span(sp,48) ||
+       ld64(sp+24)!=0x151a60u || ld64(sp+32)!=0x2cf968u || c.r[16].w[0]!=context)return;
+    scene_source::Camera value;
+    std::memcpy(value.projection.data(),ram_access_range(context,64),64);
+    std::memcpy(value.view.data(),ram_access_range(context+64,64),64);
+    std::memcpy(value.eye.data(),ram_access_range(context+400,16),16);
+    for(unsigned row=0;row<3;++row)
+        for(unsigned col=0;col<3;++col)value.axes[row][col]=value.view[col][row];
+    value.bias_zoom={0,0,1,0};
+    if(!scene_camera::detail::rigid(value.axes) || !scene_source::finite(value.eye) ||
+       value.eye[3]!=1.f || !scene_source::finite(value.projection) || !source_view(c,value)) {
+        cut_map_model_camera();
+        return;
+    }
+    publish_camera(context,owner,value,CameraWrite::endpoint);
 }
 
 inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned world,

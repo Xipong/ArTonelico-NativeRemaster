@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "at1_world_map_timing.hpp"
 
 namespace ps2::renderer::gpu::detail {
 
@@ -26,7 +27,7 @@ void stage_visual_publication() {
     if (!prepared_source || !prepared_source->layout) return;
     auto &source=*prepared_source;
     source.visual=hw::take_visual_scene(source.picture.frame,std::exchange(source.layout,0),
-                                       source.picture.publication.time_ns,source.authored_only);
+                                       source.picture.publication.time_ns,source.authored_only && !world_map_timing::interpolate_camera());
 }
 
 bool scene_audit_includes(std::uint64_t frame) {

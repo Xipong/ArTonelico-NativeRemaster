@@ -194,6 +194,51 @@ void battle_camera() {
     }
 }
 
+void map_model_camera() {
+    check(os::set_env("AT1_EXPERIMENTAL_MAP_INTERPOLATION","1"),"enable map presentation in test");
+    constexpr unsigned global=0xc26870;
+    const Matrix projection{{{256,0,0,0},{0,224,0,0},{2048,2048,0,1},{0,0,4096,0}}};
+    const auto publish=[&](float x,bool right_origin=true) {
+        const Vector eye{x,32.f,-64.f,1.f};
+        const Matrix pose{{{1,0,0,0},{0,1,0,0},{0,0,1,0},eye}};
+        write(world,pose);
+        write(global,projection);
+        write(global+400,eye);
+        write(world_map_timing::owner_slot,source);
+        Cpu c{}; c.vu0.vf[0].f[3]=1.f;c.budget=1000000;
+        set32(c.r[4],global+64);set32(c.r[5],world);set32(c.r[29],stack);
+        retail_math(c,157,0);
+        set32(c.r[16],global);
+        write(stack+24,std::uint64_t{0x151a60});
+        write(stack+32,std::uint64_t{right_origin?0x2cf968u:0x152c54u});
+        const auto view=read<Matrix>(global+64);
+        const auto before=c;
+        const auto serial=field_camera::publication_serial;
+        field_camera::publish_map_model_camera(c);
+        check(!std::memcmp(&before,&c,sizeof c) && same_bits(view,read<Matrix>(global+64)),
+              "map camera modified guest state");
+        check(field_camera::publication_serial==serial+unsigned(right_origin),
+              "map camera admitted the wrong source");
+        const auto *created=field_camera::find_matrices(view,projection);
+        check(bool(created)==right_origin,"HiP matrix did not resolve to the map pose");
+        if(!created)return Camera{};
+        check(same_bits(created->eye,eye) && same_bits(created->view,view),"map source endpoint changed");
+        return *created;
+    };
+    (void)publish(-3,false);
+    cycles+=kEeClock/60;
+    const auto a=publish(-12);
+    cycles+=kEeClock/60;
+    const auto b=publish(12);
+    const auto midpoint=scene_camera::evaluate(a,b,0.5f);
+    check(midpoint && midpoint->view[3][0]==0.f,"map camera lost a real midpoint");
+    field_camera::cut_map_model_camera();
+    check(!field_camera::find_matrices(b.view,b.projection),"map exit left the old camera registered");
+    cycles+=kEeClock/60;
+    check(!scene_camera::compatible(b,publish(-16)),"map re-entry spliced the old camera");
+    write(world_map_timing::owner_slot,0u);
+}
+
 void publication_lifetime() {
     auto value=produce(17);
     bool padding_observed=false;
@@ -393,7 +438,7 @@ void focus_probe() {
 int main(int argc,char **argv) {
     try {
         check(argc==2,"retail ELF argument required");load_elf(argv[1]);
-        camera_math();battle_camera();publication_lifetime();source_switch_event();focus_probe();
+        camera_math();battle_camera();map_model_camera();publication_lifetime();source_switch_event();focus_probe();
         std::puts("raw field camera: 2048 field and 128 battle source poses, exact publication and lifetime guards PASS");
         return 0;
     } catch(const std::exception &error) {

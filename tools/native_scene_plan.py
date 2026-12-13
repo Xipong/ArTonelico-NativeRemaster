@@ -11,6 +11,11 @@ def scene_observers(plan, image):
                                  (0x342308, 'publish_look_at', 'cpu')):
         plan.before(pc, instruction(image, pc), 'at1_field_camera.hpp',
                     'ps2::field_camera::' + method, argument)
+    plan.before(0x151bdc, 0xdfb00000, 'at1_field_camera.hpp',
+                'ps2::field_camera::publish_map_model_camera', 'cpu')
+    # Invalidate the previous map's owner before the retail slot is cleared.
+    plan.before(0x2cef9c, instruction(image, 0x2cef9c), 'at1_field_camera.hpp',
+                'ps2::field_camera::cut_map_model_camera')
     header, owner = 'at1_scene_capture.hpp', 'ps2::at1_scene_capture::actor_scene::'
     for pc, method, result in (
             (0x127ca4, 'publish_warm_pose', 'jump_true:00128740'),
