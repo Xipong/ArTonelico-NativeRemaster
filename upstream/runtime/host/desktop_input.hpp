@@ -122,10 +122,9 @@ public:
         if (e.type == SDL_MOUSEMOTION) {
             // Recover a release lost outside the client. A stale held bit
             // would otherwise discard the next real DOWN on re-entry.
-            if (!(e.motion.state & SDL_BUTTON_LMASK) && mouse_held(SDL_BUTTON_LEFT))
-                release(keymap::kMouseLeft);
-            if (!(e.motion.state & SDL_BUTTON_RMASK) && mouse_held(SDL_BUTTON_RIGHT))
-                release(keymap::kMouseRight);
+            for (Uint8 button = SDL_BUTTON_LEFT; button <= SDL_BUTTON_X2; ++button)
+                if (!(e.motion.state & SDL_BUTTON(button)) && mouse_held(button))
+                    release(mouse_input(button));
         }
         if (e.type == SDL_KEYDOWN) {
             if (!e.key.repeat && (e.key.keysym.scancode==SDL_SCANCODE_ESCAPE || !keymap::is_reserved(e.key.keysym.scancode)))

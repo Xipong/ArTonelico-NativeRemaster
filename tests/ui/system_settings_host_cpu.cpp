@@ -437,7 +437,12 @@ void keymap_scenario(const std::filesystem::path &directory) {
     load_keys();start_edges(g_keys,SDL_SCANCODE_H);
 
     const auto external=bytes()+"; external edit\n";
-    write(external);bind(keymap::Start,SDL_SCANCODE_K);
+    write(external);
+    bind(keymap::Start,SDL_SCANCODE_H); // unchanged in memory still requires a current file
+    assert(page::snapshot.note.code==Code::binding_unsaved && bytes()==external);
+    bind(keymap::Start,SDL_SCANCODE_K);
+    assert(page::snapshot.note.code==Code::binding_unsaved && bytes()==external);
+    bind(keymap::Start,SDL_SCANCODE_K); // retry the same edit, not a second swap
     assert(page::snapshot.note.code==Code::binding_unsaved && bytes()==external);
     start_edges(g_keys,SDL_SCANCODE_K);
     assert(!send(C::key_save) && page::snapshot.note.code==Code::binding_unsaved && bytes()==external);
@@ -449,6 +454,19 @@ void keymap_scenario(const std::filesystem::path &directory) {
     std::filesystem::remove(path);write(external);std::filesystem::last_write_time(path,old_time);
     assert(send(C::key_save) && page::snapshot.note.code==Code::binding_saved);
     assert(bytes().find("; external edit")!=std::string::npos);
+    // If writing a swap temporarily fails, another successful edit must
+    // commit both sides of that swap, not only the newly selected row.
+    const auto prior=bytes();
+    write(prior+"; concurrent edit\n");
+    bind(keymap::Start,SDL_SCANCODE_K);
+    assert(page::snapshot.note.code==Code::binding_unsaved);
+    write(prior);
+    bind(keymap::Select,SDL_SCANCODE_V);
+    assert(page::snapshot.note.code==Code::binding_saved);
+    load_keys();
+    start_edges(g_keys,SDL_SCANCODE_K);
+    assert(g_keys.inputs[keymap::RightDown]==std::vector<int>{SDL_SCANCODE_H});
+    assert(g_keys.inputs[keymap::Select]==std::vector<int>{SDL_SCANCODE_V});
     assert(send(C::key_page,1));
     bind(keymap::Circle,SDL_SCANCODE_K);
     assert(ps2::at1_input_prompts::snapshot().keyboard[0].text == "K");
