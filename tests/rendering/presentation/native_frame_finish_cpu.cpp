@@ -132,7 +132,7 @@ void checkpoint(Cpu &c) {
 }
 
 void run(Cpu &c,unsigned entry,bool snapshots_enabled=false) {
-    unsigned pc=entry;
+    unsigned pc=entry;const auto expected_return=c.r[31].w[0];
     for(unsigned steps=0;steps<200;++steps) {
         if(pc==at1_game_cadence::wait_resume) {
             c.pc=pc;
@@ -140,7 +140,7 @@ void run(Cpu &c,unsigned entry,bool snapshots_enabled=false) {
             at1_game_cadence::publish(graphics_status);
             native_wait(c,pc);
         } else (native_mode?native:raw)(c,pc,0);
-        if(c.pc==returned)return;
+        if(c.pc==expected_return)return;
         if(snapshots_enabled)checkpoint(c);
         if(c.pc==suspended){pc=c.r[31].w[0];suspend_at=0;}
         else {
@@ -180,6 +180,33 @@ void cadence_case() {
         auto current=seed(true,elapsed,target,pending,sleep);run(current,entry);
         check(result()==expected && calls==callbacks,"frame cadence or callbacks changed");
         verify(current);++cases;
+    }
+}
+
+void transition_case() {
+    // The tiny native capture costs <1 line. It should finish exactly as a
+    // normal one-line picture, including its resource callbacks and final wait.
+    constexpr auto graphics=0xade9c0u,effect=stack+32,entry=0x106b50u;
+    for(unsigned lines:{0u,1u,263u})for(unsigned quota:{0u,1u,2u})
+    for(unsigned preset:{6u,7u})for(bool active:{false,true})
+    for(auto ra:{returned,0x2bf69cu,0x2b8a9cu,0x2bf008u}) {
+        const bool transition=ra==0x2bf008u || (ra==0x2b8a9cu && active && preset==7);
+        const auto expected_lines=!lines && quota==1 && transition ? 1u : lines;
+        auto old=seed(false,expected_lines,quota,0,0);run(old,entry);
+        const auto expected=result();const auto callbacks=calls;
+        auto c=seed(true,lines,quota,0,0);
+        std::memcpy(PS2_RAM+graphics,PS2_RAM+display,128);
+        set32(c.r[4],graphics);set32(c.r[16],effect);
+        st8(effect+34,active);st8(effect+35,preset);
+        set32(c.r[31],ra);
+        const bool resume=expected_lines!=lines;
+        if(resume)suspend_at=2;
+        run(c,entry,resume);
+        check((!resume || snapshots>0) && callbacks==calls && c.r[29].w[0]==stack &&
+              ld32(graphics+36)==expected[0] && ld32(graphics+68)==expected[1] &&
+              at1_game_cadence::clock.campaign_ticks==expected[2],
+              "transition cadence or callbacks changed");
+        ++cases;
     }
 }
 
@@ -286,7 +313,7 @@ int main(int argc,char **argv) {
     try {
         check(argc==3,"requires retail ELF and case");ee_fixture::load_retail_payload(argv[1], PS2_RAM);
         source_memory_revision::replace_ram(PS2_RAM);const std::string test=argv[2];
-        if(test=="cadence")cadence_case();else if(test=="suspend")suspend_case();
+        if(test=="cadence"){cadence_case();transition_case();}else if(test=="suspend")suspend_case();
         else if(test=="guards")guards_case();else if(test=="event")event_case();else if(test=="world-map")world_map_case();
         else throw std::runtime_error("unknown case");
         std::printf("PASS %s: %u scenarios, %u checks\n",test.c_str(),cases,checks);return 0;

@@ -213,6 +213,26 @@ void native_surface_capture_pixels() {
                 expected|=at1::backdrop::surround_sample((edge>>(channel*8))&255u,channel,fade)<<(channel*8);
             need(read_sample(band_color.color,x,y)==expected,"backdrop band changed its authored surround ramp");
         }
+        // Exercise the physical band with ABE and a real destination
+        // read, rather than an opaque copy or a guest-grid decoded image.
+        {
+            auto over=band_state;
+            over.prim|=0x40u;
+            over.ctx[0].alpha=0x44u; // (Cs-Cd)*As/128+Cd
+            auto v=gpu::make_sprite({1748.,1827.,double(logical_w),32.,.5,.5,double(logical_w),32.},0x808080u);
+            for (auto &vertex:v)vertex.a=64;
+            const auto before=read_sample(band_color.color,shifted,output_y);
+            const auto src=sample(chart_left,source_y,0);
+            unsigned expected=before&0xff000000u;
+            for (unsigned c=0;c<24;c+=8)
+                expected|=(((src>>c&255u)+(before>>c&255u))>>1)<<c;
+            ++renderer::g_setup_generation;
+            gpu::draw_raster_band(over,v.data(),{snapshot,32,0});
+            gpu::wait_idle();
+            const auto blended=hw::scene_read_color(resources->colors[1].value);
+            need(expected!=before && read_sample(blended.color,shifted,output_y)==expected,
+                 "physical band source-over changed the destination RGB or masked alpha");
+        }
         // The logical capture is the same immutable image as the guest's
         // ordinary RGB24 TIM2 descriptor. Compare the full target through
         // ordinary sprite addressing, TEXA, tint and both filtering modes.

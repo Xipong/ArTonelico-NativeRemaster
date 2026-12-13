@@ -434,6 +434,37 @@ void verify_upload_demand() {
     pixels(36,0xff9a7856u);
     fixture::check(measured_upload_bytes==prepared_bytes && !selected->gpu->initialization.pending(),
                    "retry uploaded the completed HUD packet again");
+    // Save and restore through the same surface checkpoint as live F5/F8.
+    // The display and HUD owner remain unchanged as the game clock rewinds.
+    at1::hud_source::epoch=canvas.owner_epoch;
+    canvas.authored_hud_base=true;
+    canvas.frame=37;
+    fixture::check(draw_window_ui(canvas),"stage pre-load field HUD");
+    g_window_pictures.seal(canvas.frame);
+    const PresentTicket ticket{canvas.frame,display.revision,canvas.owner_epoch,Layer::hud};
+    commit_presented({ticket,{}},true);
+    auto modal=canvas;
+    modal.authored_hud_base=false;modal.layer=Layer::modal;modal.frame=38;
+    fixture::check(draw_window_ui(modal),"stage later modal");
+    ps2::state::Writer saved;
+    surface_state(saved);
+    canvas.frame=8;
+    fixture::check(!draw_window_ui(canvas) && presented(37,display.revision,canvas.owner_epoch,Layer::hud),
+                   "saving must retain the current HUD and reject earlier draws");
+    for(unsigned attempt=0;attempt<2;++attempt) {
+        ps2::state::Reader input(saved.out.data(),saved.out.size());
+        surface_state(input);
+        input.require_end();
+        fixture::check(!presented(37,display.revision,canvas.owner_epoch,Layer::hud) &&
+                       !g_window_pictures.shown(display)[0],"restore retained old HUD or click receipt");
+        canvas.images[0].pixels=Pixels{0xff124578u+attempt};
+        fixture::check(draw_window_ui(canvas) && !draw_window_ui(canvas),
+                       "restored HUD must be admitted exactly once");
+        pixels(8,0xff124578u+attempt);
+        fixture::check(!draw_window_ui(canvas),"sealed source reopened");
+        g_window_pictures.seal(modal.frame);
+        fixture::check(!g_window_pictures.shown(display)[1],"pre-load modal leaked into restored timeline");
+    }
     std::cout<<"PASS HUD upload demand: 32 ordered sources, discarded_upload_bytes="<<discarded_bytes
              <<", selected_packet_bytes="<<first_bytes
              <<", exact RGBA, unchanged tickets, pooled replacement and cancelled-recorder retry.\n";

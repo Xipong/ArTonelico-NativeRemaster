@@ -22,6 +22,7 @@ constexpr unsigned effect_writer=0xade9c0;
 constexpr unsigned returned=0x12345678;
 unsigned checks{},cases{};bool candidate{};
 std::vector<screen_source::Draw> draws,expected_draws;
+std::vector<screen_source::TriangleRun> runs;
 std::vector<surfaces::Turn> turns;
 std::vector<scene_source::WorldMaterial> materials;
 std::vector<unsigned> calls;
@@ -119,7 +120,7 @@ Cpu cpu(unsigned source=record) {
     Cpu c{};c.budget=1000000;set32(c.r[29],stack);set32(c.r[31],returned);
     set32(c.r[4],writer);set32(c.r[5],source);set32(c.r[28],gp);c.r[6].d[0]=0x620200000ull;
     for(unsigned i=16;i<24;++i)c.r[i].d[0]=0x1000000ull+i;
-    draws.clear();expected_draws.clear();turns.clear();materials.clear();calls.clear();source_calls.clear();return c;
+    draws.clear();runs.clear();expected_draws.clear();turns.clear();materials.clear();calls.clear();source_calls.clear();return c;
 }
 void equal(const screen_source::Draw &a,const screen_source::Draw &b) {
     check(a.count==b.count && a.topology==b.topology,"surface topology differs from retail");
@@ -144,6 +145,7 @@ int main(int argc,char **argv){try {
     ee_fixture::load_retail_payload(argv[1],g_ram);
     source_memory_revision::replace_ram(g_ram);
     const std::vector<std::uint8_t> retail(g_ram,g_ram+kRamSize);
+    screen_source::submit_run=+[](Cpu&,screen_source::TriangleRun run){runs.push_back(std::move(run));return true;};
     screen_source::submit=+[](Cpu&,const screen_source::Draw &draw){draws.push_back(draw);return true;};
     surfaces::consumer=+[](const surfaces::Turn &turn){turns.push_back(turn);return true;};
     at1_geometry::world_material=+[](Cpu&,unsigned,const scene_source::WorldMaterial &material){materials.push_back(material);return true;};
@@ -223,6 +225,58 @@ int main(int argc,char **argv){try {
             check(draws[0].texture.image.object==descriptor && !draws[0].texture.surface,"indexed image lost its native owner");
         }
         check(ld32(writer)==packet && !ld32(writer+48),"indexed surface touched retired output");++cases;
+        if(index==4 && !variant) {
+            // A rotated and shrinking 183670 capture. No change to its
+            // interior; even the distant corners must blend exactly once.
+            for(int i=0;i<4;++i) {
+                const int u=(i&1)?1:-1,v=(i&2)?1:-1;
+                st16(record+6+10*i,(i&1)*width*16+8);st16(record+8+10*i,(i>>1)*256*16+8);
+                st16(record+10+10*i,32768+(291*u+68*v)*16);
+                st16(record+12+10*i,32768+(-97*u+204*v)*16);
+            }
+            auto original=cpu();oracle_indexed(original);const auto baseline=indexed_output();
+            st8(actor+34,1);
+            for(auto preset:{6u,7u})for(auto scale:{1.f,.75f,.5f})
+            for(auto ra:{0x183798u,0x115ff0u})for(auto offset:{0u,96u}) {
+                ::at1::camera::publish_x_scale(scale);
+                auto overlay=cpu();set32(overlay.r[31],ra);set32(overlay.r[29],record-offset);
+                set32(overlay.r[18],actor);st8(actor+35,preset);
+                native_indexed(overlay);
+                if(preset!=7 || ra!=0x183798 || offset!=96) {
+                    check(draws.size()==1 && runs.empty(),"vortex treatment escaped the battle capture");
+                    equal(baseline,draws[0]);continue;
+                }
+                check(draws.empty() && runs.size()==1,"vortex split its surface publication");
+                const auto &run=runs[0];
+                check(run.draw.surface_lease==capture && run.draw.blend && !run.draw.viewport_space &&
+                      run.topology==screen_source::TriangleRun::Topology::indexed,"vortex capture policy");
+                for(const auto &v:baseline.vertices)
+                    check(std::ranges::find(run.vertices,v)!=run.vertices.end(),"vortex stretched a source corner");
+                for(const auto &v:run.vertices)
+                    check(v.u>=8 && v.u<=width*16+8 && v.v>=8 && v.v<=256*16+8 &&
+                          v.rgba==baseline.vertices[0].rgba,"vortex exceeded capture or changed tint");
+                for(int x:{-319,3,319})for(int y:{-223,5,223}) {
+                    unsigned covers=0;
+                    for(const auto &face:run.indices) {
+                        const auto edge=[&](int i,int j) {
+                            const auto &a=run.vertices.at(face[i]),&b=run.vertices.at(face[j]);
+                            const double dx=32768+x*16/scale-a.x,dy=32768+y*16.-a.y;
+                            return (int(b.x)-int(a.x))*dy-(int(b.y)-int(a.y))*dx;
+                        };
+                        const auto a=edge(0,1),b=edge(1,2),c=edge(2,0);
+                        covers+=(a>0 && b>0 && c>0) || (a<0 && b<0 && c<0);
+                    }
+                    check(covers==1,"vortex left a gap or overlapped at the aperture");
+                }
+                st16(record+6,9); // nonrectangular UVs are not this effect
+                auto other=cpu();set32(other.r[31],ra);set32(other.r[29],record-offset);
+                set32(other.r[18],actor);native_indexed(other);
+                check(draws.size()==1 && runs.empty(),"vortex extended an unfamiliar UV layout");
+                st16(record+6,8);
+                ++cases;
+            }
+            ::at1::camera::publish_x_scale(::at1::camera::wide_x_scale);
+        }
     }
     at1_surface_source::select_texture(surface.surface,surface.lease);
     for(bool strip:{false,true})for(unsigned mask=0;mask<(strip?4u:2u);++mask) {

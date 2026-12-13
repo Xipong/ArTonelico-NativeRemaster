@@ -868,7 +868,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const bool starts_local=color_readable && !sprite_spans.empty() && !sprite_spans.front().first;
     const Box patch=field_patch;
     bool clear_pending=false;
-    const auto initialize_clear=[&](bool raw_depth) {
+    const auto initialize_clear=[&](bool raw_depth,SceneRenderPass *world_pass=nullptr) {
         if(!clear_pending)return;
         // The immutable Screen plan knows whether an actual later writer
         // needs R32. Include it in this existing clear instead of clearing a
@@ -877,8 +877,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             geometry->raw_screen_end[color_ordered]>folded_draws;
         if(raw_depth && !replay_depth.integer && !replay_depth.allocate_integer(width,height,0,encoder))
             throw std::runtime_error("Cannot allocate the first raw attachment");
+        // A clipped opening World can leave the clear pending until a
+        // Canvas, copy or Screen action, after the World pass was closed.
+        // Only a caller that owns that pass may fold a clear into it.
         const auto start=folded_draws;
-        const auto *opening=!damage.area() && start<actions.size() ?
+        const auto *opening=world_pass && !damage.area() && start<actions.size() ?
             std::get_if<World>(&actions[start]) : nullptr;
         const auto *node=raw_depth && opening ? opening->select(game_time_ns,authored_samples).node : nullptr;
         const auto *object=node ? &node->source.object : nullptr;
@@ -891,7 +894,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // The Vulkan recorder starts rendering lazily. A compatible
             // World consumes this clear in its own pass. Switching owners
             // or finishing an empty scene ends it and executes the clear.
-            if (!worlds->pass.begin_covered_field(encoder,{actual.color,replay_depth.integer,actual.depth},
+            if (!world_pass->begin_covered_field(encoder,{actual.color,replay_depth.integer,actual.depth},
                     input,&colors[0].clearValue)) throw std::runtime_error("Cannot begin covered Field clear");
         } else if (damage_regions.parts().size()>1) {
             std::array<At1VkRect2D,scene_snapshot_batch::DisjointRects::capacity> rectangles;
@@ -910,7 +913,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         clear_pending=false;
     };
     const WorldTargetInitialization initialize_world=[&](bool raw_depth) {
-        initialize_clear(raw_depth);
+        initialize_clear(raw_depth,&worlds->pass);
         finish_pass();
     };
     if (source_raster && (source_raster->clear_color || source_raster->clear_depth)) {
@@ -923,7 +926,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // scene consumes this clear at the end of the ordered tape.
             clear_pending=true;
             if(!preserve_source_depth)replay_depth.native_clear();
-            if(physical || source_raster)initialize_clear(true);
+            if(physical || source_raster)initialize_clear(true,worlds ? &worlds->pass : nullptr);
         }
         if (patch.area()) {
             // The clipped Field seed supplies every plane inside its rectangle.
@@ -1503,6 +1506,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         after_draw_depth(look,draw,run,draw_bounds);
         auto count=run.vertices;
         Look shader=look;
+        // A single local depth sprite cannot join the next range. Fades
+        // have no texture, so their dormant filter bit is immaterial.
+        if (local && look.ct24_depth_sprite && !run.effect && run.shapes==1 && count==6) {
+            const auto flags=setup_for(draw)[0];
+            if ((flags&(2u|16384u))!=(2u|16384u))
+                shader.surface_sampling=SurfaceSampling::fixed_point;
+        }
         if (!look.two_pass) {
             // Both static Screen geometry and sampled effects join only
             // consecutive ranges of the same buffer, pass and material.

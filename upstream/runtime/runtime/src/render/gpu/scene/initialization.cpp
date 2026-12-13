@@ -103,6 +103,9 @@ void prepare_scene_pipelines() {
         if (g_gpu.local_color_pl) {
             build_pipeline(sprite,false,PipelineUse::Collect,WorldPath::none,true);
             build_pipeline(depth_sprite,false,PipelineUse::Collect,WorldPath::none,true);
+            depth_sprite.surface_sampling=SurfaceSampling::fixed_point;
+            build_pipeline(depth_sprite,false,PipelineUse::Collect,WorldPath::none,true);
+            build_pipeline(band,false,PipelineUse::Collect,WorldPath::none,true);
             Look screen;screen.native_compose=true;
             build_pipeline(screen,false,PipelineUse::Collect,WorldPath::none,true);
             screen.stock_level_zero=true;

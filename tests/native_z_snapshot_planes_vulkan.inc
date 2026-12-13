@@ -349,6 +349,66 @@ void native_live_exact_depth() {
     std::puts("PASS live exact Z: zero GEQUAL and ordered RGB blends preserve all RGBA, R32, and D32 pixels.");
 }
 
+void native_additive_depth_sprites() {
+    constexpr unsigned background=0x712f1b0du,texel=0x80e0f171u;
+    struct Result {std::vector<unsigned> rgba, depth, floating;};
+    const auto run=[&](bool generic,bool with_reader) {
+        seal_reset();
+        hw::scene_extent(width,height,width,height);
+        auto material=state(0,PSMCT24);
+        material.prim=0x156; // sprite, fixed UV, texture, blend
+        material.texa=1u<<15;
+        auto &c=material.ctx[0];
+        c.zbuf=0x0a000080u; // Z16S, writable
+        c.tex0=(1ull<<14)|(1ull<<34); // MODULATE RGBA
+        c.alpha=0x48; // (Cs - 0) * As / 128 + Cd
+        c.test=generic ? 0x30003u : 0x30000u; // ATST_ALWAYS forces the general shader
+        initialize_fixture_target(material);
+        hw::SceneSurfaceValue seed;
+        seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+        seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
+        seed.color.resize(width*height,background);
+        seed.depth.resize(width*height,std::bit_cast<unsigned>(17.25f/16777216.f));
+        seed.integer.resize(width*height,17u);
+        hw::scene_restore_surface_values({std::move(seed)});
+        seal_submit();
+        const auto texture=seal_texture_source(0xf40342u,texel);
+        const auto sprite=[&](unsigned x,unsigned alpha) {
+            auto vertices=make_sprite({double(x),4,10,8,.5,.5},0x808080u);
+            for (auto &v:vertices) {v.a=alpha;v.z=300+x;}
+            queue_state(material,vertices,1,texture);
+        };
+        sprite(4,0);sprite(16,64);sprite(28,255);
+        if (with_reader) {
+            // An adjacent source-over draw permits a local color-input pass.
+            c.alpha=0x44;
+            sprite(40,64);
+        }
+        hw::scene_position(2);
+        need(hw::scene_picture({fixture_color,width,height,661},true).width==width,"seal additive sprites");
+        const auto image=seal_pixels();
+        seal_submit();
+        return Result{seal_read(image),seal_depth_read(),seal_depth_read(fixture_color,true)};
+    };
+    for (bool reader:{false,true}) {
+        const auto direct=run(false,reader),reference=run(true,reader);
+        need(direct.rgba==reference.rgba && direct.depth==reference.depth && direct.floating==reference.floating,
+             "additive depth sprites diverged from generic RGBA, R32, or D32");
+        for (auto [x,a]:{std::pair{4u,0u},std::pair{16u,64u},std::pair{28u,255u}}) {
+            unsigned rgba=background&0xff000000u;
+            for (unsigned shift:{0u,8u,16u}) {
+                const auto product=(((texel>>shift)&255u)*a)>>7;
+                rgba|=std::min(255u,((background>>shift)&255u)+product)<<shift;
+            }
+            const auto i=7*width+x;
+            need(direct.rgba[i]==rgba && direct.depth[i]==300+x &&
+                 direct.floating[i]==std::bit_cast<unsigned>(float(300+x)/16777216.f),
+                 "additive sprite must preserve destination alpha and write both depths at every opacity");
+        }
+    }
+    std::puts("PASS additive CT24 sprites with flat depth: transparent, fractional and saturated.");
+}
+
 void native_alpha_tested_reverse_subtract() {
     constexpr unsigned bg=0x712f1b0du, raw_z=300u, rejected_z=600u;
     constexpr unsigned float_z=std::bit_cast<unsigned>(300.25f/16777216.f);

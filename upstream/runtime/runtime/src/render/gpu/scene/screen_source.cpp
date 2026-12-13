@@ -729,9 +729,11 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             (s[0]&~(32u|16384u|32768u))==(blend_flags|texture_flags) &&
             ((sprite_modes==0x44100u && !w[raster_word::attachment]) || (sprite_modes==0x48100u && w[raster_word::attachment]==3u));
         l.ct24_sprite=ct24_over_sprite && !l.zwrite;
-        // A flat untextured fade still writes Z at zero opacity. Keep its
-        // ordered destination read and export both depth representations.
-        l.ct24_depth_sprite=ct24_over_sprite && l.zwrite && !texture_flags && !w[raster_word::attachment];
+        // An additive sprite contributes floor(Cs * As / 128) to the
+        // attachment, even when it also writes flat Z. A source-over fade
+        // still needs its ordered destination read. Both export exact Z.
+        l.ct24_depth_sprite=ct24_over_sprite && l.zwrite &&
+            (w[raster_word::attachment]==3u || (!texture_flags && !w[raster_word::attachment]));
         const bool material_af=!feedback && scene_material_af(s,r,rgba8);
         l.captured_band=g_native_color_state && bool(band) && source_flags==4194304u && !material.mip_policy;
         l.stock_level_zero=screen_uses_decoded_level_zero(w,l.scene_rgba8,material_af);

@@ -224,6 +224,22 @@ inline bool invoke(Cpu &c,unsigned target,unsigned resume,unsigned depth) {
     return c.pc==resume;
 }
 
+// Native copies can finish before the first emulated scanline. A zero
+// credit then adds a second VBlank to a one-field transition. Preserve the
+// normal closing wait, callbacks and accounting; do not touch other callers.
+inline unsigned picture_credit(const Finish &saved,unsigned lines) {
+    if(lines)return (lines+scanlines_per_field-1)/scanlines_per_field;
+    const auto ra=saved.invocation.return_pc;
+    if(saved.display!=0xade9c0u || ld32(saved.display+72)!=1 ||
+       (ra!=0x2bf008u && ra!=0x2b8a9cu) ||
+       ld32(ra-8)!=0x0c041ad4u || ld32(ra-4)!=0x0220202du)return 0;
+    if(ra==0x2bf008u)return 1; // menu shutters
+    // 2B8A28: the caller keeps its capture above the 16+32 byte frames.
+    // Only the active battle vortex (preset 7), not its closing iteration.
+    const auto effect=saved.invocation.stack+48;
+    return effect<=kRamSize-36 && ld8(effect+34) && ld8(effect+35)==7;
+}
+
 inline void finish(Cpu &c,unsigned pc,unsigned depth) {
     frame_finish_source::authenticate();
     const auto thread=kernel::current_thread();
@@ -264,7 +280,7 @@ inline void finish(Cpu &c,unsigned pc,unsigned depth) {
     }
     const auto saved=*find_current();
     if(pc==0x106aa8) {
-        clock.field_credit=(scanlines()+scanlines_per_field-1)/scanlines_per_field;
+        clock.field_credit=picture_credit(saved,scanlines());
         c.budget-=13;
     } else if(pc==0x106ae4) {
         ++clock.field_credit;
