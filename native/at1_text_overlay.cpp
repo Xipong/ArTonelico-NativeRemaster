@@ -522,14 +522,25 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
         require(line_limit,"translated dialogue row exceeds the common balloon safe area");
         width=std::min(width,width_limit);
     }
+    flow::mark_russian_links(measured,[&](unsigned at){
+        return translated_glyph_scalar(std::uint16_t(b[at]*256u+b[at+1]));
+    });
     flow::Layout planned;
-    auto error=flow::plan(b,measured,std::uint32_t(width),planned,flow::Wrap::greedy,line_limit);
+    const auto attempt=[&](std::uint32_t available) {
+        const auto error=flow::plan(b,measured,available,planned,flow::Wrap::dialogue,line_limit);
+        // Keep full text at the same width when a phrase cannot fit or the
+        // extra line would overflow the original balloon or its byte budget.
+        if(error==flow::Error::width || error==flow::Error::lines || error==flow::Error::bytes)
+            return flow::plan(b,measured,available,planned,flow::Wrap::greedy,line_limit);
+        return error;
+    };
+    auto error=attempt(std::uint32_t(width));
     if(common && error==flow::Error::lines && width<width_limit) {
         // Keep the source width unless auto-wrap would overflow vertically.
         // Authored CR tokens are never removed and native metrics don't shrink.
         for(auto candidate : {std::min(width*5/4,width_limit),std::min(width*3/2,width_limit),std::min(width*2,width_limit),width_limit}) {
             if(candidate<=width)continue;
-            error=flow::plan(b,measured,std::uint32_t(candidate),planned,flow::Wrap::greedy,line_limit);
+            error=attempt(std::uint32_t(candidate));
             if(error!=flow::Error::lines)break;
             width=candidate;
         }
