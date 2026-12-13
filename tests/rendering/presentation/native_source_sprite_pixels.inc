@@ -673,6 +673,39 @@ static void retained_sprite_damage_pixels() {
         return captured;
     };
     const auto near=capture_ink(19,12,1),moved=capture_ink(25,12,1),far=capture_ink(52,20,2);
+    {
+        // A 4:3 crop can reject the entire opening Qmap. Canvas is then
+        // the first real writer, with a later Screen draw still needing R32.
+        const auto stack=[&] {
+            auto scene=make_scene(15,{},{},true);
+            scene->actions.front()=far;
+            return scene;
+        };
+        auto plain=stack(),cropped=stack();
+        constexpr scene_source::Matrix id{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+        auto point=std::make_shared<scene_source::WorldGeometry>();
+        point->count=1;
+        auto mesh=std::make_shared<WorldMesh>();
+        mesh->source=point;
+        auto node=std::make_shared<WorldInstance>();
+        node->mesh=mesh;node->material=std::make_shared<WorldMaterial>();
+        node->source.width=width;node->source.height=height;
+        auto &object=node->source.object;
+        object.geometry=point;object.model=id;object.billboard={id[0],id[1],id[2]};
+        object.space=scene_source::WorldSpace::billboard;
+        object.anchor={1000,16,0,1};
+        object.source.version=scene_source::qmap_version;object.source.kind=scene_source::qmap_quad;
+        auto &camera=object.source.camera;
+        camera.identity=camera.generation=camera.sample=1;
+        camera.view=camera.projection=id;
+        camera.projection[0][0]=camera.projection[1][1]=camera.projection[3][3]=1024;
+        node->source.room_visibility=std::make_shared<scene_source::RoomVisibility>(
+            std::vector<scene_source::RoomPlacement>{{{0,0,point},object.anchor}});
+        cropped->actions.insert(cropped->actions.begin(),OwnedScene::World{node});
+        const auto expected=paint(*plain,nullptr,false);
+        need(expected[20*width+52]!=expected[0] && paint(*cropped,nullptr,false)==expected,
+             "clipped Qmap before Canvas preserves all RGBA, R32 and D32 samples");
+    }
     const auto with_canvas=[&](int x,const OwnedScene::Canvas &caption) {
         auto scene=feedback(x);
         scene->actions.insert(scene->actions.begin()+2,caption); // between the moving sprite and the fractional foreground
