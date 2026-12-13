@@ -650,6 +650,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         mode.fused_afail=true;
         mode.two_pass=false;
     }
+    // The ordered and PC routes already use this sampler proof. Carry it
+    // through composition only while the material still owns the sampled image.
+    mode.stock_level_zero=node.material->routes.stock_level_zero && !node.sampled_surface &&
+        node.sampled_texture()==node.material->texture;
     const auto [color_pass,depth_pass]=prepare_raster_pipelines(mode,path);
     if (!color_pass || (mode.two_pass && !depth_pass))
         throw std::runtime_error("Cannot resolve World raster pipeline");

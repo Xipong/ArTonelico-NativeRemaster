@@ -133,6 +133,11 @@ const MATERIAL_COVERAGE_LOCAL: Bindings = &[
     (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"), (1, 0, "INPUT_ATTACHMENT"),
 ];
 const PC_REPEAT: Bindings = &[(0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER")];
+const RASTER_SCREEN_PAIR: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+    (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"),
+    (1, 0, "INPUT_ATTACHMENT"), (1, 1, "INPUT_ATTACHMENT"),
+];
 const RASTER_SCREEN_INPUT: Bindings = &[
     (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
     (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
@@ -270,6 +275,15 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         pc_raster("fs_pc_dual_color_only", "raster_pc_dual_color.frag", &[DUAL]),
         pc_raster("fs_pc_dual_color_only_stock", "raster_pc_dual_color_stock.frag", &[DUAL, STOCK_LOD]),
         raster("fs_color_band", "raster_color_band.frag", RASTER_MATERIAL, &["AT1_CAPTURED_BAND_ONLY=true"]),
+    ]),
+    ("RasterScreenPair", &[
+        shader("fs_screen_pair", "raster_screen_pair.frag", RASTER_SCREEN_PAIR),
+        shader("fs_screen_pair_d32", "raster_screen_pair_d32.frag", RASTER_SCREEN_PAIR)
+            .from_source("raster_screen_pair.frag", &[D32]),
+        shader("fs_screen_pair_stock", "raster_screen_pair_stock.frag", RASTER_SCREEN_PAIR)
+            .from_source("raster_screen_pair.frag", STOCK),
+        shader("fs_screen_pair_d32_stock", "raster_screen_pair_d32_stock.frag", RASTER_SCREEN_PAIR)
+            .from_source("raster_screen_pair.frag", &[D32, STOCK_LOD]),
     ]),
     ("RasterScreenLocal", &[
         shader("fs_screen_local", "raster_screen_local.frag", RASTER_SCREEN_INPUT),

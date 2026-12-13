@@ -190,6 +190,8 @@ static const char *stock_fragment(std::string_view entry) {
     if(entry=="fs_pc_dual") return "fs_pc_dual_stock";
     if(entry=="fs_pc_dual_color_only") return "fs_pc_dual_color_only_stock";
     if(entry=="fs_screen_local") return "fs_screen_local_stock";
+    if(entry=="fs_screen_pair") return "fs_screen_pair_stock";
+    if(entry=="fs_screen_pair_d32") return "fs_screen_pair_d32_stock";
     if(entry=="fs_covered_field") return "fs_covered_field_stock";
     throw std::logic_error("unregistered stock raster fragment");
 }
@@ -397,7 +399,11 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
         (fragment_depth ? "fs_color_depth" : "fs_color");
     const char *fragment=raw_fragment;
     const bool solid_screen=l.solid_screen && (l.hardware_z || !l.ztest);
-    if (l.reads_fork_alpha) fragment="fs_ct24_fork";
+    const bool paired=local_color && l.ztest && l.native_compose && l.zwrite && !l.ct24_depth_sprite;
+    if (paired) {
+        fs.module=g_gpu.screen_pair_module;
+        fragment=fragment_depth ? "fs_screen_pair_d32" : "fs_screen_pair";
+    } else if (l.reads_fork_alpha) fragment="fs_ct24_fork";
     else if (local_color) {
         const bool sprite=l.ct24_sprite || l.ct24_depth_sprite;
         fs.module=sprite ? g_gpu.local_color_module : g_gpu.local_screen_module;
@@ -422,11 +428,11 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
         l.morphed_effect ? (fragment_depth ? "vs_depth_morphed" : "vs_morphed") :
         l.translated_effect ? (fragment_depth ? "vs_depth_translated" : "vs_translated") :
         fragment_depth ? "vs_depth" : "vs";
-    const auto layout=local_color ? g_gpu.local_color_pl : world ? g_gpu.world_pl :
+    const auto layout=paired ? g_gpu.screen_pair_layout : local_color ? g_gpu.local_color_pl : world ? g_gpu.world_pl :
         l.reads_fork_alpha ? g_gpu.fork_alpha_pl : g_gpu.render_pl;
     auto d=raster_descriptor(layout,vertex,{world ? &world_stream : l.camera_effect ? &effect_camera_stream : l.perspective_effect ? &effect_perspective_stream : l.morphed_effect ? &effect_morph_stream : &screen_stream,1},fs,&ds);
     if(l.camera_effect)d.vertex.module=g_gpu.effect_projection_module;
-    const bool stock=!world && l.stock_level_zero && (fragment==raw_fragment ||
+    const bool stock=l.stock_level_zero && (fragment==raw_fragment ||
         (local_color && !l.ct24_sprite && !l.ct24_depth_sprite));
     if (stock) fs.entryPoint=sv(stock_fragment(fragment));
     if (!world && fragment==raw_fragment) {
