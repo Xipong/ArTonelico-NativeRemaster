@@ -378,6 +378,9 @@ void poll_port(int port) {
     // Real devices do not control the game behind another application. The
     // explicit scripted-controller test retains its documented background mode.
     if (!g_port_gate[port].deliver(game_allowed, at1_host_input::neutral(pressed, lx, ly, rx, ry))) {
+        // The neutral event can be lost while unfocused or owned by Controls.
+        // Re-arm stick hints only once a physical poll has released the gate.
+        if (port == 0 && !g_port_gate[0].blocked()) g_input_activity.rearm_motion();
         pressed = 0;
         lx = ly = rx = ry = 0x80;
         l2 = r2 = 0xFF;
@@ -526,7 +529,8 @@ void poll() {
             if (!admit_card_shutdown()) continue;
             ps2::halt("window closed");
         }
-        const auto cursor_pad = controller_input(e) && !g_connection_gate[0].blocked() ? controller_id(g_pads[0]) : -1;
+        const auto cursor_pad = controller_input(e) && !g_connection_gate[0].blocked() &&
+            !g_port_gate[0].blocked() ? controller_id(g_pads[0]) : -1;
         g_cursor.event(e, SDL_GetWindowID(g_window), g_desktop.focused(), cursor_pad);
         controller_button_event(e, g_controls_capture<0 && (g_desktop.focused() || scripted_pads()));
         const bool menu_owned = system_controls_event(e);

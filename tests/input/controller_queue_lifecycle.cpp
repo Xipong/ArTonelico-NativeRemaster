@@ -81,6 +81,7 @@ int drain() {
         if (e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_CONTROLLERBUTTONUP) ++edges;
         /*EVENT_ROUTING*/
         if (menu_owned) continue;
+        /*MOTION_ROUTING*/
         /*HOTPLUG_ROUTING*/
     }
     return edges;
@@ -222,6 +223,25 @@ int main() {
     poll_port(0);
     assert(ps2::at1_input_prompts::selected==ps2::at1_input_prompts::Device::keyboard_mouse);
     g_input_dispatcher.desktop(keys,4,false);drain_native_actions();
+
+    // A stick returned to center while the game was unfocused. The first
+    // fresh push in that same direction must reclaim gamepad prompts.
+    namespace hints=ps2::at1_input_prompts;
+    const auto stick=[](Sint16 value) {
+        auto *joy=SDL_GameControllerGetJoystick(g_pads[0]);
+        assert(SDL_JoystickSetVirtualAxis(joy,SDL_CONTROLLER_AXIS_LEFTX,value)==0);
+        SDL_JoystickUpdate();drain();++ps2::frame;poll_port(0);
+    };
+    stick(24000);
+    assert(hints::selected!=hints::Device::keyboard_mouse);
+    g_desktop.focus=false;stick(0);
+    g_desktop.focus=true;stick(0);
+    assert(!g_port_gate[0].blocked());
+    g_input_dispatcher.desktop(keys,4,true);g_input_dispatcher.desktop(keys,4,false);drain_native_actions();
+    assert(hints::selected==hints::Device::keyboard_mouse);
+    stick(24000);
+    assert(hints::selected!=hints::Device::keyboard_mouse);
+    stick(0);
 
     // Neither button can activate gameplay behind another application.
     neutral(); g_desktop.focus = false; chord(0);
