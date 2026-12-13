@@ -88,8 +88,7 @@ struct Bank {
 };
 
 // Each lane owns its worker(s) and a replaceable request per guest slot.
-// Music has a single reader for the lossless catalog. Prefix I/O and both
-// mono readers can stall independently without blocking its PCM refills.
+// Prefix I/O, mono readers and each stereo slot have independent workers.
 struct Load;
 template<class Work, std::size_t Slots, std::size_t Readers = 1>
 class Loader {
@@ -319,6 +318,11 @@ using iop::native_adx::Decoder;
 using iop::native_music::LosslessMusicCatalog;
 enum class MusicSource : std::uint8_t { selecting, original, lossless };
 
+// Published lossless catalogs have mutable file cursors and an LRU of open
+// readers. Only worker-side catalog operations need serialization; original
+// ADX I/O and decoding must not own that lock.
+std::mutex music_catalog_mutex;
+
 struct MusicStream {
     struct Chunk {
         std::atomic<bool> ready{false};
@@ -383,7 +387,12 @@ private:
         if (!h.has_loop && produced > h.samples) throw std::runtime_error("invalid music cue position");
         decoder_.set_looping(h.has_loop);
         if (replacement) {
-            const auto description = replacement->describe({0, member->member});
+            std::optional<iop::native_music::TrackDescription> description;
+            {
+                std::lock_guard lock(music_catalog_mutex);
+                if (canceled_.load(std::memory_order_acquire)) return;
+                description = replacement->describe({0, member->member});
+            }
             const bool compatible = description && description->frame_count == h.samples &&
                 ((!h.has_loop && !description->loop) ||
                  (h.has_loop && description->loop && description->loop->begin == h.loop_start &&
@@ -423,6 +432,8 @@ private:
             if (!count) return 0;
             bool read = false;
             try {
+                std::lock_guard lock(music_catalog_mutex);
+                if (canceled_.load(std::memory_order_acquire)) return 0;
                 read = replacement->read_interleaved({0, member->member}, produced, out.first(count * 2));
             } catch (const std::exception &) {
                 // The selected file can disappear or become unreadable.
@@ -474,7 +485,20 @@ struct MusicSlot {
 };
 
 Loader<WarmMember, 1> prefix_loader;
-Loader<MusicStream, slot_count> music_loader;
+// Each stereo slot owns its serial worker. Lossless catalog access is
+// serialized inside MusicStream, not across original ADX decoding.
+class MusicLoader {
+public:
+    void start() {
+        for (auto &lane : lanes_) lane.start();
+    }
+    void set(unsigned slot, std::shared_ptr<MusicStream> request) {
+        lanes_[slot].set(0, std::move(request));
+    }
+private:
+    std::array<Loader<MusicStream, 1>, slot_count> lanes_;
+};
+MusicLoader music_loader;
 std::array<Bank, archives.size()> banks;
 // Only the emulated playback owner changes LRU membership. A worker gets
 // an immutable lease and validates the newly read AFS bytes before reuse.

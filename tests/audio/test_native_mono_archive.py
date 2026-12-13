@@ -57,6 +57,14 @@ def windowed_music(tmp_path, *, header_only=False):
     (tmp_path / 'music.adx').write_bytes(track)
 
 
+@pytest.mark.parametrize('phase', ['header', 'refill'])
+def test_music_start_independent_of_other_live_lane(tmp_path, native_mono_fixture, phase):
+    # The event read is held until the field cue has published real PCM.
+    # Both phases use a looping ADX with 4096-frame chunks on separate pages.
+    windowed_music(tmp_path)
+    run_mono(native_mono_fixture, '--music-start-isolation', tmp_path, phase)
+
+
 def test_released_music_chunk_refills_without_another_mixer_poll(tmp_path, native_mono_fixture):
     windowed_music(tmp_path)
     run_mono(native_mono_fixture, '--music-refill', tmp_path)

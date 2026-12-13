@@ -43,6 +43,11 @@ std::binary_semaphore second_page(0), release_page(0), loop_read(0);
 bool gate_replaced_music{};
 std::atomic<unsigned> replaced_music_reads{};
 std::binary_semaphore replaced_read(0), release_replaced_read(0);
+struct StartupMusicGate {
+    bool enabled{}, refill{};
+    std::atomic<unsigned> event_reads{}, field_headers{};
+    std::binary_semaphore entered{0}, resume{0}, field_entered{0};
+} startup_music;
 struct CancelledMusicGate {
     bool enabled{};
     std::atomic<unsigned> headers{}, payloads{}, replacement_reads{};
@@ -411,6 +416,18 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
         const auto *track = index == 77 && !fixture_replacement_music.empty() ? &fixture_replacement_music : &fixture_music;
         return {::mount, track->size(), [index, track](std::uint64_t at, void *memory, std::size_t bytes) {
             check(at <= track->size() && bytes <= track->size() - at, "music extent");
+            if (startup_music.enabled) {
+                // The event lane's first read or second page is deliberately
+                // held. The field cue is a separate live playback owner.
+                if (index == 45 && startup_music.event_reads.fetch_add(1) ==
+                        unsigned(startup_music.refill)) {
+                    startup_music.entered.release();
+                    check(startup_music.resume.try_acquire_for(std::chrono::seconds(15)),
+                          "fixture failed to release event music read");
+                }
+                if (index == 61 && !at && startup_music.field_headers.fetch_add(1) == 0)
+                    startup_music.field_entered.release();
+            }
             if (cancelled_music.enabled) {
                 if (index == 120) {
                     if (!at && cancelled_music.headers.fetch_add(1) == 0) {
@@ -450,21 +467,62 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 4 && std::string_view(argv[1]) == "--music-start-isolation") {
+            audio_root = argv[2];
+            const std::string_view phase = argv[3];
+            check(phase == "header" || phase == "refill", "unknown music startup gate");
+            std::ifstream track(audio_root / "music.adx", std::ios::binary);
+            fixture_music.assign(std::istreambuf_iterator<char>(track), {});
+            const MusicReference reference(61);
+            startup_music.enabled = true;
+            startup_music.refill = phase == "refill";
+            mono::initialize();
+            struct ReleaseEvent {
+                bool held = true;
+                void release() {
+                    if (held) { held = false; startup_music.resume.release(); }
+                }
+                ~ReleaseEvent() { release(); }
+            } release;
+            start(0, 45);
+            check(startup_music.entered.try_acquire_for(std::chrono::seconds(3)),
+                  "event music did not enter the gated archive read");
+            // Pause, not stop: the event stream remains live and its in-flight
+            // read cannot be cured by cancellation of an orphan.
+            control(1, 0, 45);
+            start(0, 61);
+            check(startup_music.field_entered.try_acquire_for(std::chrono::seconds(3)),
+                  "field startup is blocked by the independent event lane");
+            // Real mixer + native decoder, while the other lane is still held.
+            compare_music(next_music(), reference, 0);
+            control(0, 0, 45);
+            release.release();
+            for (std::size_t frame = music_tick; frame < 3 * 4096; frame += music_tick)
+                compare_music(next_music(), reference, frame);
+            state::Writer saved;
+            mono::source_state(saved);
+            state::Reader restore(saved.out.data(), saved.out.size());
+            mono::source_state(restore);
+            compare_music(next_music(), reference, 3 * 4096);
+            mono::reset();
+            std::cout << "music startup isolation " << phase << ": exact PCM and restore PASS\n";
+            return 0;
+        }
         if (argc == 3 && std::string_view(argv[1]) == "--replace-music-read") {
             audio_root = argv[2];
             std::ifstream track(audio_root / "music.adx", std::ios::binary);
             fixture_music.assign(std::istreambuf_iterator<char>(track), {});
-            const MusicReference reference(45);
+            const MusicReference reference(77);
             gate_replaced_music = true;
             mono::initialize();
             start(0, 120);
             check(replaced_read.try_acquire_for(std::chrono::seconds(3)), "first cue did not enter its reader");
             control(0, 0, 120);
-            start(0, 45);
+            start(0, 77);
             release_replaced_read.release();
-            // Both stereo cues use the same physical worker. Once the new
-            // cue is audible, the old invocation has returned. It may finish
-            // its admitted I/O, but has no consumer for a second page/decode.
+            // Both cues select the same field slot and therefore the same
+            // physical worker. Once the new cue is audible, the old invocation
+            // has returned; it has no consumer for a second page/decode.
             compare_music(next_music(), reference, 0);
             check(replaced_music_reads == 1, "replaced cue continued reading abandoned PCM chunks");
             compare_music(next_music(), reference, music_tick);
@@ -494,7 +552,7 @@ int main(int argc, char **argv) {
             else if (transition == "reset") mono::initialize();
             else check(transition == "replace", "unknown music cancellation transition");
             start(0, prefix ? 120 : 77);
-            // The only worker is still blocked. Seven missed mixer ticks
+            // This slot's worker is still blocked. Seven missed mixer ticks
             // must leave the bus untouched and the first PCM frame unconsumed.
             bool silent = provider != nullptr;
             for (unsigned tick = 0; tick < 7; ++tick) {
