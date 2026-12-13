@@ -6,6 +6,7 @@
 #include "at1_hip_scene.hpp"
 #include <cstdio>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -257,11 +258,37 @@ int main(int argc,char** argv) {
     check(!ps2::hw::dmac_pending(),"EI dispatches the registered native handler");
     check(c.pc==0x120004 && c.r[2].d[0]==0x12345678,
           "nested native handler restores interrupted caller state");
+    // A backup folder can have the name of its source state. It is
+    // neither an F8 candidate nor a slot in the 20-save retention limit.
+    const auto backup = states / "quick_backup.state";
+    fs::create_directory(backup);
+    fs::last_write_time(backup, fs::last_write_time(quick_file) + std::chrono::hours(1));
+    check(ps2::quick_newest_state() == quick_file.string(), "ignore folders in quick-load selection");
+    const auto older = fs::last_write_time(quick_file) - std::chrono::hours(1);
+    for (int i = 0; i < 18; ++i) {
+        const auto extra = states / ("quick_extra_" + std::to_string(i) + ".state");
+        std::ofstream(extra) << "placeholder";
+        fs::last_write_time(extra, older);
+    }
+    fs::last_write_time(quick_file, older - std::chrono::hours(1));
+    const auto expired = states / "quick_expired.state";
+    std::ofstream(expired) << "old";
+    fs::last_write_time(expired, fs::last_write_time(quick_file) - std::chrono::hours(1));
+    const auto temp_file = states / "quick_failed.state.tmp";
+    std::ofstream(temp_file) << "partial";
+    const auto temp_folder = states / "quick_backup.state.tmp";
+    fs::create_directory(temp_folder);
     ps2::quick_request(ps2::QuickKey::save);
     expect_quick(0, "F5 acknowledges a pending save", ps2::QuickKey::save);
     ps2::quick::save();
     ps2::quick::finish(); // Wait for the real file worker's completion.
     expect_quick(1, "F5 confirms a completed save", ps2::QuickKey::save, "Игра сохранена (F5)");
+    const fs::path newest = ps2::quick_newest_state();
+    check(fs::is_regular_file(newest) && newest != quick_file && fs::last_write_time(newest) > older,
+          "F8 selects the new F5 file ahead of placeholders and a newer directory");
+    check(fs::is_regular_file(quick_file), "F5 keeps the 20th file despite a backup folder");
+    check(fs::is_directory(temp_folder), "F5 cleanup leaves folders alone");
+    check(!fs::exists(expired) && !fs::exists(temp_file), "F5 still prunes expired and partial files");
     ps2::quick_request(ps2::QuickKey::report);
     expect_quick(0, "F9 progress remains out of the picture", ps2::QuickKey::report);
     check_nested_guest_calls(c);
