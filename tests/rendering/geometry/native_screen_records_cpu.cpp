@@ -159,7 +159,7 @@ void viewport_gradient_case() {
             st16(src+10*i+8,0);
         }
         run(c,0x1104e8,true);
-        check(draws.size()==1 && draws[0].draw.viewport_space==gradient,"wrong screen projection for the strip's author");
+        check(draws.size()==1 && draws[0].draw.projection==(gradient ? screen_source::Projection::viewport : screen_source::Projection::scene),"wrong screen projection for the strip's author");
         for(unsigned i=0;i<4;++i) {
             const auto &v=draws[0].draw.vertices[i];
             check(v.x==(1728u+(i&1u)*640)*16 && v.y==(1824u+(i>>1)*448)*16 &&

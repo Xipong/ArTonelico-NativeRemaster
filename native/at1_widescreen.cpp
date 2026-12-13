@@ -418,6 +418,22 @@ FramePresentation Patch::finish_frame(std::uint64_t id) noexcept {
 using ::at1::ui_coordinates::source::wide_gs_xyz;
 
 namespace {
+bool result_pane_sprite(std::uint32_t sprite,const screen_source::Draw &draw) noexcept {
+    // The pinned retail result pane uses its own face, lettering and plate
+    // descriptor tables (textures 794..798). Leave the separate animated top
+    // ribbon alone: it is not part of either sliding pane.
+    const auto row=[sprite](unsigned first,unsigned last) {
+        return sprite>=first && sprite<=last && (sprite-first)%20==0;
+    };
+    if(!(row(0x49e194,0x49e284) || row(0x49e2b0,0x49e350) ||
+         row(0x49e378,0x49e3a0) || row(0x49e3c8,0x49e3f0) ||
+         row(0x49e418,0x49e440) || row(0x49e468,0x49e508) ||
+         row(0x49e530,0x49e724)))return false;
+    const auto texture=ld16(sprite);
+    return texture>=794 && texture<=798 &&
+        draw.texture.image.object==0xadeae0u+320u*texture;
+}
+
 bool template_sprite(std::uint32_t sprite) noexcept {
     // Exact style-0 template 4177b0: body/fill, three-piece name frame,
     // pre-rendered name images (165 records, terminator at 410c64), and tails.
@@ -467,6 +483,17 @@ bool indexed_sprite(std::uint32_t descriptor,std::uint32_t sprite) noexcept {
 }
 bool stack_fits(std::uint32_t sp, unsigned bytes) noexcept {
     return sp && !(sp&15) && sp<=kRamSize-bytes;
+}
+
+bool result_pane_text(const Cpu &c,unsigned root) noexcept {
+    const auto sp=c.r[29].w[0];
+    if(!stack_fits(sp,root+8) || ld64(sp+root-40)!=0x1163f4)return false;
+    switch(ld64(sp+root)) {
+    case 0x322e28:return ld32(0x322e20)==0x0c0458ec; // Money panel
+    case 0x322ef8:return ld32(0x322ef0)==0x0c0458ec; // Party + EXP
+    case 0x323e8c:return ld32(0x323e84)==0x0c0458ec; // Item reward list
+    default:return false;
+    }
 }
 
 // 118b58 (type 0) -> 114a28 (32-byte wrapper) -> 1147e8 (64).
@@ -1522,6 +1549,8 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
         return;
     }
     if(draw.count!=2)return;
+    if(result_pane_sprite(sprite,draw) || (kind==0 && c.r[31].w[0]==0x114a70 &&
+       result_pane_text(c,2352)))draw.projection=screen_source::Projection::source_right_edge;
     if(kind==6 && sprite==camp_footer_tile && compose_ui())spread_camp_footer(c,draw);
     namespace title=at1_title_captions;
     if(kind==0 && sprite>=title::first_sprite &&
@@ -1611,9 +1640,22 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
     if(kind==0 || kind==1)at1_battle_hud::record_party_sprite(c,kind==1,draw);
     if(kind==6)at1_battle_hud::record_burst_fill(c,draw);
 }
+void Patch::result_leaf_aperture(const Cpu &c,screen_source::Primitive &draw) noexcept {
+    if(draw.projection!=screen_source::Projection::scene || draw.count!=2 ||
+       draw.vertices[1].x<=(1728u+640u)*16u)return;
+    const auto sp=c.r[29].w[0],ra=c.r[31].w[0];
+    // These two leaf writers publish directly, so they do not pass through
+    // screen_draw: Type 15 glyphs and the clipped Type 3 item-row divider.
+    if((ra==0x1324e0 && result_pane_text(c,4464)) ||
+       (ra==0x116940 && stack_fits(sp,2344) && ld64(sp+64)==ra &&
+        result_pane_text(c,2336)))
+        draw.projection=screen_source::Projection::source_right_edge;
+}
+
 void Patch::hud_number_draw(const Cpu &c,screen_source::Draw &draw) noexcept {
     const auto sp=c.r[29].w[0];
     const bool battle=at1_battle_hud::number(sp);
+    if(result_pane_text(c,6608)) draw.projection=screen_source::Projection::source_right_edge;
     if (compose_ui() && (battle || centered_number(sp))) frame_ui_+=2;
     if (battle) source_pair(c,draw,::at1::hud_source::Family::party);
 }
