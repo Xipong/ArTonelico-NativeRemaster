@@ -52,8 +52,9 @@ NATIVE_CAPTION_SHEETS = frozenset({
     'res/TIM/battle/AT_BATTLE.tm2.lzr',
     'res/TIM/battle/AT_BATTLE2.tm2.lzr',
     'res/TIM/battle/CON_MOJI4.TIM.lzr',
-    'res/TIM/battle/RESULT_MOJI1.tm2.lzr',
-    'res/TIM/battle/RESULT_PARTS1.tm2.lzr',
+    # RESULT_MOJI1/PARTS1 stay: native party and recovery captions do not
+    # cover the rest of the result screen. Removing their locale variants
+    # reverts still-bitmap labels to the retail texture.
     *(f'res/TIM/battle/ENEMYNAME{i}.tm2.lzr' for i in range(1,6)),
     'res/TIM/map/TOWNMAP2.tm2.lzr',
     'res/TIM/wm_window/WM_PLACE1_1.tm2.lzr',

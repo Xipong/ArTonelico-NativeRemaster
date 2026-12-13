@@ -759,7 +759,7 @@ bool draw_map_caption(Cpu &c,const Binding &b,const map_label::Widget &w,
 
 const auto &result_images() {
     static const auto images=[] {
-        std::array<at1_caption_image::Image,result_label::name_slots.size()+1> out;
+        std::array<at1_caption_image::Image,result_label::name_slots.size()+1+result_label::summary.size()> out;
         using namespace result_label;
         const auto prepare=[](std::u32string_view text,Slot slot,CaptionStyle style) {
             ui::Canvas ink;
@@ -769,7 +769,9 @@ const auto &result_images() {
         };
         for(unsigned i=0;i<name_slots.size();++i)
             out[i]=prepare(at1::battle_names::names[i],name_slots[i],CaptionStyle::result_name);
-        out.back()=prepare(recovery_text,recovery_slot,CaptionStyle::result_recovery);
+        out[name_slots.size()]=prepare(recovery_text,recovery_slot,CaptionStyle::result_recovery);
+        out[name_slots.size()+1]=prepare(summary[0].text,summary[0].slot,CaptionStyle::heading);
+        out[name_slots.size()+2]=prepare(summary[1].text,summary[1].slot,CaptionStyle::result_name);
         return out;
     }();
     return images;
@@ -813,7 +815,8 @@ bool victory_recovery_animated(unsigned sp) {
 
 bool result_source_code() {
     namespace revision=source_memory_revision;
-    static constexpr std::array<std::pair<unsigned,unsigned>,7> calls{{
+    static constexpr std::array<std::pair<unsigned,unsigned>,9> calls{{
+        {result_label::summary[0].call,0x0c0458ec}, {result_label::summary[1].call,0x0c0458ec},
         {0x322ef0,0x0c0458ec}, {0x324948,0x0c046418}, {0x3249ac,0x0c05ff49},
         {0x180048,0x0c06026f}, {0x18042c,0x0c06026f}, {0x180aa4,0x0c045962},
         {0x118c44,0x0c045652}
@@ -832,10 +835,14 @@ bool draw_result_caption(Cpu &c,const Binding &b,screen_source::Draw &draw,bool 
     const auto sprite=c.r[17].d[0];
     const bool party=!stretched && sprite>=names.sprites && sprite<names.sprites+20*name_slots.size() &&
                      (sprite-names.sprites)%20==0;
-    if(!party && sprite!=recovery.sprites)return false;
-    const auto &owner=party?names:recovery;
+    const auto info=std::find_if(summary.begin(),summary.end(),[&](const auto &row) {
+        return !stretched && sprite==row.owner.sprites;
+    });
+    const bool overview=info!=summary.end();
+    if(!party && !overview && sprite!=recovery.sprites)return false;
+    const auto &owner=party ? names : overview ? info->owner : recovery;
     const auto index=party?unsigned(sprite-names.sprites)/20:0;
-    const auto slot=party?name_slots[index]:recovery_slot;
+    const auto slot=party ? name_slots[index] : overview ? info->slot : recovery_slot;
     const auto sp=c.r[29].d[0], context=c.r[16].d[0];
     if(!same(b) || state.faces.empty() || c.r[28].d[0]!=b.global_pointer ||
        sp>kRamSize-2576 || !span(unsigned(sp),2576) || (sp&15) || context>kRamSize-104 ||
@@ -846,7 +853,7 @@ bool draw_result_caption(Cpu &c,const Binding &b,screen_source::Draw &draw,bool 
        !draw.textured || !draw.fixed_uv || !draw.blend || draw.topology!=scene_source::WorldTopology::rectangle ||
        ((draw.texture.tex0>>26)&15)!=owner.tw || ((draw.texture.tex0>>30)&15)!=owner.th)return false;
     const auto kind=read<unsigned>(owner.widget+12);
-    const bool animated=!party && kind==39;
+    const bool animated=!party && !overview && kind==39;
     if(kind!=0 && !animated)return false;
     const auto &a=draw.vertices[0],&z=draw.vertices[1];
     const auto tint=std::uint64_t(a.rgba)|(std::uint64_t(std::bit_cast<std::uint32_t>(a.q))<<32);
@@ -863,7 +870,7 @@ bool draw_result_caption(Cpu &c,const Binding &b,screen_source::Draw &draw,bool 
        (stretched && (!animated || width!=c.r[18].w[0] || height!=c.r[20].w[0])))return false;
     const std::array<std::uint16_t,10> record{std::uint16_t(owner.texture),std::uint16_t(slot.u),std::uint16_t(slot.v),
         std::uint16_t(slot.u+slot.width-1),std::uint16_t(slot.v+slot.height-1),std::uint16_t(slot.width),
-        std::uint16_t(slot.height),std::uint16_t(party?0:256),0,0};
+        std::uint16_t(slot.height),std::uint16_t(party || overview ? 0 : 256),0,0};
     for(unsigned i=0;i<record.size();++i)
         if(read<std::uint16_t>(unsigned(sprite)+i*2)!=record[i])return false;
     if(a.u!=slot.u*16+8 || a.v!=slot.v*16+8 ||
@@ -872,10 +879,19 @@ bool draw_result_caption(Cpu &c,const Binding &b,screen_source::Draw &draw,bool 
     if(party) {
         if(read<std::int16_t>(owner.widget+4)!=16 || read<std::int16_t>(owner.widget+6)!=10 ||
            !victory_party_owner(base,index,draw,slot))return false;
+    } else if(overview) {
+        if(read<std::uint64_t>(base+2312)!=0x1163f4 ||
+           read<std::uint64_t>(base+2352)!=info->call+8 ||
+           read<std::int16_t>(owner.widget+4)!=info->x || read<std::int16_t>(owner.widget+6)!=info->y)return false;
+        const auto result=read<std::uint64_t>(base+2336);
+        if(result>kRamSize-76 || !span(unsigned(result),76) || (result&3) ||
+           !source_bounds(draw,std::int64_t(read<int>(unsigned(result)+info->position))+16*info->x,
+             std::int64_t(read<int>(unsigned(result)+info->position+4))+16*info->y,int(slot.width),int(slot.height)))return false;
     } else if(read<unsigned>(owner.widget+4)!=0 ||
               (animated?!victory_recovery_animated(base):!victory_recovery_settled(base,draw,slot)))return false;
     if(!result_source_code())return false;
-    const auto image_index=party?index:unsigned(name_slots.size());
+    const auto image_index=party ? index : unsigned(name_slots.size())+
+        (overview ? 1u+unsigned(info-summary.begin()) : 0u);
     const auto &image=result_images()[image_index];
     require(at1_caption_image::paint(c,image,{native_image+image_index+1,0,0},slot.u,slot.v,draw),
             "Native result caption paint does not match the sprite UVs");
