@@ -211,6 +211,26 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     // Repeated selection of an already published owner never rewrites it.
     auto &scene=const_cast<live::OwnedScene &>(static_cast<const live::OwnedScene &>(*sealed->scene));
     if (!scene.picture) scene.picture=picture;
+    // A cut can capture a complete bank, then retire its World before
+    // the first display seal. Resampling live membership at the later
+    // display time would erase the field underneath the remaining actors.
+    // Hand off that exact physical paint, never another bank or an already
+    // published scene whose independent motion history must stay live.
+    const auto &paint=sealed->source_recording;
+    if (paint && !scene.events_published && !scene.authored_frame_ns && !authored_only &&
+        !sealed->fixed_sample_ns && scene.geometry_current && paint->color()==sealed->target->color() &&
+        paint->generation()==sealed->target->generation() &&
+        std::ranges::any_of(scene.actions,[&](const auto &action) {
+            const auto *world=std::get_if<live::OwnedScene::World>(&action);
+            if (!world || !world->lifetime || !world->lifetime->explicit_retirement) return false;
+            const auto end=world->lifetime->retirement();
+            return scene.source_time_ns<end && end<=game_ns;
+        })) {
+        sealed->scene.reset();
+        sealed->source_recording.reset();
+        sealed->source_pixels_current=true;
+        return std::exchange(sealed,std::nullopt);
+    }
     // The full-rate map already authored this exact simulation step.
     // Bind only a fresh composition, never turn a previously live or
     // dormant bank into a new snapshot at the later selector's timestamp.
