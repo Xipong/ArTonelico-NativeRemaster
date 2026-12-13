@@ -1208,7 +1208,8 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto layout=authored_scene::layout.load();
     const auto room=affine ? std::make_shared<RoomVisibility>(
         std::vector<RoomPlacement>{{{0,0,geometry},source(0).anchor}}) : nullptr;
-    const auto frame=[&](std::uint64_t token,const qmap_oracle::Qmap &q,bool claimed,double time=0,ApronWorldOwner *control_owner=nullptr) {
+    const auto frame=[&](std::uint64_t token,const qmap_oracle::Qmap &q,bool claimed,double time=0,
+                         ApronWorldOwner *control_owner=nullptr,bool capture_cut=false) {
         const unsigned w=logical_w,h=logical_h;
         auto &author=control_owner ? *control_owner : owner;
         hw::scene_visual_audit(token);
@@ -1527,6 +1528,12 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         flush_all(); submit();
         hw::scene_visual_audit(token);
         const auto depth_view=hw::scene_attachment().depth;
+        if(capture_cut) {
+            // The effect reads the field and the loader retires that World
+            // before the completed bank gets its first display timestamp.
+            resolve_apron_pixels();
+            hw::scene_world_retire_range(std::uint32_t(first),1,{1,apron_time(token)+1});
+        }
         const auto picture=hw::scene_picture({fixture_color,w,h,token},claimed,true);
         if (picture.width!=raster.width || picture.height!=raster.height) {
             std::cerr<<"Qmap picture "<<token<<" "<<picture.reason()<<" "<<picture.width<<'x'<<picture.height<<" detail";
@@ -1537,7 +1544,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         need(bool(target) && depth_view,"Qmap source seal");
         ApronDepthProbe probe;
         submit();
-        auto pose=hw::take_visual_scene(token,layout,apron_time(token));
+        auto pose=hw::take_visual_scene(token,layout,apron_time(token)+2*capture_cut);
         resolve_apron_pixels();
         const auto depth=probe.read(depth_view,raster.width,raster.height);
         select_extent();
@@ -1730,6 +1737,21 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
 
     hw::scene_world_retire_range(std::uint32_t(first),1);
     const auto [reloaded,reloaded_pose,reloaded_z]=frame(first+102,source(1),true,1);
+
+    if(verify_held_source && !particle) {
+        const auto [captured,cut,cut_z]=frame(first+103,source(1),true,1,nullptr,true);
+        const auto expected=read_color(reloaded.color);
+        need(cut && read_color(captured.color)==expected && cut_z==reloaded_z,"capture changed the completed field");
+        auto displayed=cut->target->color();
+        if(!cut->can_present_source()) {
+            const auto encoder=at1VkBeginEncoding(g_device);
+            const auto sample=cut->fixed_sample_ns.value_or(apron_time(first+103)+2);
+            need(cut->scene && cut->scene->record_at(sample,encoder,*target),"sample the captured field");
+            submit_replay(encoder);
+            displayed=out;
+        }
+        need(read_color(displayed)==expected,"a pre-display retirement erased the captured field");
+    }
 
     // Outstanding frame leases must survive a location/resource unload.
     record({1,2});

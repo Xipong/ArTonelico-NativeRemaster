@@ -476,8 +476,12 @@ std::vector<fs::path> quick_states() {
     for (fs::directory_iterator it(states_dir(), error), end; !error && it != end; it.increment(error)) {
         const std::string name = os::utf8(it->path().filename());
         if (name.size() <= 12 || name.compare(0, 6, "quick_") != 0 || name.compare(name.size() - 6, 6, ".state") != 0) continue;
-        std::error_code time_error;
-        found.emplace_back(fs::last_write_time(it->path(), time_error), it->path());
+        // F8 selection and F5 retention must agree on real save files.
+        // Unknown timestamps must not sort first and evict a valid save.
+        std::error_code file_error;
+        if (!it->is_regular_file(file_error)) continue;
+        const auto written = it->last_write_time(file_error);
+        if (!file_error) found.emplace_back(written, it->path());
     }
     std::sort(found.begin(), found.end());
     std::vector<fs::path> paths;
@@ -501,7 +505,8 @@ void prune() {
     for (fs::directory_iterator it(states_dir(), error), end; !error && it != end; it.increment(error)) {
         const std::string name = os::utf8(it->path().filename());
         std::error_code remove_error;
-        if (name.size() > 4 && name.compare(0, 6, "quick_") == 0 && name.compare(name.size() - 4, 4, ".tmp") == 0) fs::remove(it->path(), remove_error);
+        if (name.starts_with("quick_") && name.ends_with(".tmp") && it->is_regular_file(remove_error))
+            fs::remove(it->path(), remove_error);
     }
 }
 

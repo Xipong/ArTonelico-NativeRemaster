@@ -22,6 +22,7 @@ namespace host_window {
 keymap::Config g_keys = keymap::defaults();
 std::string g_keys_path;
 keymap_file::Snapshot g_keys_disk;
+std::vector<int> g_pending_key_lines;
 bool g_keys_disk_known=false,g_keys_reload_needed=false;
 std::filesystem::file_time_type g_keys_time{};
 // The picture look (F2): how the picture is enlarged and smoothed for the window (display only, the game and the saved pictures do not
@@ -78,6 +79,7 @@ void load_keys(bool create_if_missing) {
     if (have) keymap::parse(text, config, problems);
     for (const std::string &p : problems) std::fprintf(stderr, "[keys] %s, %s\n", g_keys_path.c_str(), p.c_str());
     g_keys = config;
+    g_pending_key_lines.clear();
     publish_key_bindings();
     if (!g_look_forced && config.look >= 0) g_look = config.look;
     g_keys.look = g_look;
@@ -138,13 +140,19 @@ void cycle_look() {
 
 // the lines of keys.ini for these buttons, written with the keys now in force (comments and every other line stay as they are)
 bool write_key_lines(const std::vector<int> &actions) {
-    if (actions.empty()) return true;
+    // A failed swap is still live. Retry both rows even if the player
+    // picks the same key again (no new changes), or edits another binding.
+    for (int action : actions)
+        if (std::find(g_pending_key_lines.begin(), g_pending_key_lines.end(), action) == g_pending_key_lines.end())
+            g_pending_key_lines.push_back(action);
     publish_key_bindings();
-    return rewrite_keys_file(
+    const bool saved = rewrite_keys_file(
         [&](const std::string &text) {
-            return at1_host_input::edited_file_text(text, g_keys, actions);
+            return at1_host_input::edited_file_text(text, g_keys, g_pending_key_lines);
         },
         "new keys");
+    if (saved) g_pending_key_lines.clear();
+    return saved;
 }
 
 bool controller_input(const SDL_Event &event) {

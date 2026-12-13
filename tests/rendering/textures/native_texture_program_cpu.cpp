@@ -121,6 +121,21 @@ static bool same(const std::optional<hw::qmap_alpha_support::AtlasFootprint> &a,
 }
 
 static void atlas() {
+    // At 1:1 the mirrored strip samples width..1, never the neighboring
+    // texel zero. Swapping both corners must not change its footprint.
+    // At half-pixel placement and 2:1 minification the samples are the
+    // odd texels in both directions. Check both edges at each width.
+    using native_sprite_sampling::point_span;
+    for (unsigned width=1;width<512;++width) {
+        const float w=float(width);
+        const auto mirrored=1u|(width<<16);
+        require(point_span(0,w,w*16,0)==mirrored && point_span(w,-w,0,w*16)==mirrored,
+                "mirrored point sprite must exclude the next atlas cell in both corner orders");
+        const auto odd=1u|((2*width-1)<<16);
+        require(point_span(.5f,w,0,w*32)==odd && point_span(w+.5f,-w,w*32,0)==odd,
+                "fractional sprite placement changed the first or last sampled texel");
+    }
+
     std::array<std::uint32_t,44> setup{};
     setup[0]=2u|16u|16384u;
     setup[14]=0x13;

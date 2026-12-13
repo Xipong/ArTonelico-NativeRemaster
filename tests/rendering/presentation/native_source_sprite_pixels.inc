@@ -1059,6 +1059,7 @@ void native_source_sprite_pixels() {
             }
         };
         ++::ps2::renderer::g_setup_generation;
+        constexpr unsigned strip_left[]{160,224};
         const auto draw=[&](unsigned ordinal,std::uint64_t object,unsigned bank) {
             const double size=transform==3?32:16;
             const bool mirror=(ordinal&1u)!=0;
@@ -1075,7 +1076,13 @@ void native_source_sprite_pixels() {
             // Keep the last sprite unbounded to check that the edge policy
             // lives with its draw and that this fixture exposes outside taps.
             gpu::draw(state,vertices.data(),2,sample,atlas_edges && ordinal<3 ? (period+3)|((period+7)<<16) : 0);
-
+            // The same mirrored strip in both corner orders. Logical samples
+            // span U=41..1, so the last physical pixel must clamp to 1.
+            if(indexed && transform==0 && !ordinal)for(unsigned left:strip_left) {
+                auto strip=gpu::make_sprite({double(1728+left),1824,41,16,41,0,-41,16},0x80808080u);
+                if(left!=strip_left[0])std::swap(strip[0],strip[1]);
+                gpu::draw(state,strip.data(),2,sample);
+            }
         };
         publish(image_a,1,0);publish(image_b,2,1);
         draw(0,image_a,0);draw(1,image_b,1);draw(2,image_a,0);
@@ -1084,6 +1091,14 @@ void native_source_sprite_pixels() {
         if(!atlas_edges)publish(image_a,3,0);
         draw(3,image_a,0);
         gpu::retire_images(image_a);gpu::retire_images(image_b);gpu::retire_images(palette_id);
+        if(indexed && transform==0)for(unsigned left:strip_left) {
+            const unsigned last=left+40;
+            const auto tile=gpu::capture_span({resources,resources->colors[0],last/16,1});
+            const auto rgb=tile.rgb();
+            for(unsigned lane=0;lane<3;++lane)
+                need(rgb.size()==768 && rgb[(last%16)*3+lane]==std::uint8_t(texel(1,1,0)>>(lane*8)),
+                     "mirrored strip sampled the adjacent atlas color at U=0");
+        }
         for(unsigned ordinal=0;ordinal<4;++ordinal) {
             const auto tiles=gpu::capture_span({resources,resources->colors[0],ordinal*2,1});
             const auto actual=tiles.rgb();

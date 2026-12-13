@@ -21,7 +21,11 @@ int main(){
     d.removed(0,false,300,ops);d.removed(17,false,300,ops);d.removed(42,true,300,ops);assert(ops.closes==0);
     d.added(false,300);assert(!d.poll(300,ops)&&ops.opens==2); // don't steal working output
     d.removed(42,false,400,ops);assert(!d.id()&&!ops.running&&ops.closes==1);
-    d.removed(42,false,401,ops);assert(ops.closes==1); // duplicate drained event
+    // A replacement may be added before the old ID's last removal arrives.
+    d.added(false,401);d.added(false,440);
+    assert(!d.poll(500,ops));
+    d.removed(42,false,525,ops); // duplicate for the old output, not the new one
+    assert(ops.opens==2&&ops.resumes==1&&ops.closes==1&&ops.flushes==2);
     assert(!d.poll(649,ops));assert(d.poll(650,ops)&&d.id()==42); // reused SDL ID is valid
     d.stop(ops);assert(!d.id()&&!ops.running&&ops.closes==2);
     d.added(false,1000);assert(!d.poll(10000,ops)); // shutdown cannot reopen
