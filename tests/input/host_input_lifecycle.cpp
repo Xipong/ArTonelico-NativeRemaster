@@ -56,6 +56,14 @@ int main() {
     assert(alias_problems.size()==4 && alias_config.inputs[keymap::Cross] == std::vector<int>{keymap::kWheelDown});
     assert(alias_edit.ends_with(old_names));
 
+    const std::string annotated="circle=K\r\ncircle = Enter  # talk\r\nlook = crisp # filter";
+    const auto edited=keymap::with_look(keymap::with_inputs(annotated,keymap::Circle,{SDL_SCANCODE_U}),2);
+    assert(edited.starts_with("circle=K\r\n") && edited.find("  # talk\r\n")!=std::string::npos);
+    assert(edited.ends_with(" # filter"));
+    auto readback=keymap::defaults();problems.clear();
+    keymap::parse(edited,readback,problems);
+    assert(problems.empty() && readback.inputs[keymap::Circle]==std::vector<int>{SDL_SCANCODE_U} && readback.look==2);
+
     assert(key_label(config,keymap::Circle).mark==prompts::Mark::enter);
     assert(key_label(config,keymap::Circle).text=="ENTER");
     assert(key_label(config,keymap::Cross).mark==prompts::Mark::keycap);

@@ -154,8 +154,9 @@ public:
             }
         }
     }
+    void rearm_motion() { axis_side_={}; }
     void disconnected() {
-        axis_side_={};
+        rearm_motion();
         // Port 0 disappeared: only the PC controls remain usable. Connecting an
         // idle replacement does not steal mode; its first accepted action does.
         prompts::accepted_input(prompts::Device::keyboard_mouse);

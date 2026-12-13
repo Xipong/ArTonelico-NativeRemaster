@@ -43,7 +43,7 @@ def test_retail_battle_initiative(tmp_path):
     scripts = files['unit_0024.cpp'].decode()
     declarations = []
     for pc in (0x1e69ec, 0x1e6b34, 0x1e6cd8, 0x1e6f20, 0x1e7050, 0x1e70f4, 0x1e720c, 0x1e7a84,
-               0x1e74e0, 0x1e74f8, 0x1e7588, 0x1e7590, 0x1e7598, 0x1e7710, 0x1e7934,
+               0x1e74e0, 0x1e74f8, 0x1e7588, 0x1e7590, 0x1e7598, 0x1e766c, 0x1e7710, 0x1e7934,
                0x1e799c, 0x1e7a0c, 0x1e7b18, 0x1e7b58, 0x1e7b98, 0x1e7bf4, 0x1e7c4c,
                0x1e7c6c, 0x1e7d68, 0x1e7da4):
         entry = re.search(rf'^    case (\d+u): goto L_{pc:08X};', original, re.M)[1]
@@ -172,17 +172,48 @@ int main() {
         order.force(8);
         st8(0x8000 + 3047, 1);
         check(initiative::eligible_interrupt_actor(B) == singer, "removed acting ID borrowed a song flag");
+        const auto selected = initiative::interrupt_identity(Q, singer);
         for (unsigned i = 0; i < initiative::capacity; ++i)
             order.insert(1000 + i, 0, 1);
         initiative::admission(B).start(true);
         check(!initiative::admit_interrupt(Q), "full timeline admitted another interrupt");
-        initiative::schedule_interrupt(Q, singer, 1);
+        initiative::schedule_interrupt(Q, selected, 1);
         check(order.size() == initiative::capacity, "full timeline was mutated by interrupt");
         order.remove(1000);
         st8(singer + 35817, 0);
         check(initiative::interrupt_actor(B) == 0, "retired singer or out-of-range slot selected");
-        initiative::schedule_interrupt(Q, singer, 1);
+        initiative::schedule_interrupt(Q, selected, 1);
         check(order.size() == initiative::capacity - 1, "retired singer was scheduled");
+
+        // The portrait call splits singer selection from insertion. A live
+        // slot alone is not proof that the original request is still valid.
+        st16(B + targets::combatant_count, 23);
+        st8(singer + 35817, 1);
+        check(initiative::admit_interrupt(Q) == singer, "valid interrupt was not admitted");
+        initiative::schedule_interrupt(Q, singer, 79);
+        check(order.size() == initiative::capacity - 1, "legacy pointer was treated as a live identity");
+        st32(singer + 32, 1);
+        st32(singer + 36, 10);
+        initiative::schedule_interrupt(Q, selected, 79);
+        check(order.size() == initiative::capacity - 1, "opponent inherited the singer's turn");
+        st32(singer + 32, 0);
+        initiative::schedule_interrupt(Q, selected, 79);
+        check(order.size() == initiative::capacity - 1, "replacement singer inherited a turn");
+        targets::assign_combatant_id(singer, 9);
+        initiative::schedule_interrupt(Q, selected, 79);
+        check(order.size() == initiative::capacity - 1, "reused actor ID inherited a turn");
+        const auto reselected = initiative::interrupt_identity(Q, singer);
+        st16(B + targets::combatant_count, 22);
+        initiative::schedule_interrupt(Q, reselected, 79);
+        check(order.size() == initiative::capacity - 1, "slot outside the roster received a turn");
+        // Roster compaction moves the actor, not the ID's lifetime.
+        st8(singer + 35817, 0);
+        st8(author + 35815, 1);
+        st32(author + 36, 9);
+        initiative::schedule_interrupt(Q, reselected, 79);
+        check(order.size() == initiative::capacity && order.row(0).actor == 9 &&
+              order.row(0).portrait == 79 && order.row(0).remaining == 0,
+              "live singer lost the immediate turn or portrait");
 
         targets::encounter.end(B);
         initiative::encounter.end(B);

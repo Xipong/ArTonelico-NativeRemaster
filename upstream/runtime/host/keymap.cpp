@@ -145,13 +145,13 @@ std::string with_line(const std::string &file, Match matches, const std::string 
         auto end = file.find('\n', pos);
         if (end == std::string::npos) end = file.size();
         const auto row = std::string_view(file).substr(pos, end - pos);
-        auto text = trim(row);
-        if (const auto comment = text.find(" #"); comment != std::string::npos) text.resize(comment);
+        const auto text = trim(row.substr(0, row.find(" #")));
         const auto eq = text.find('=');
         if (eq != std::string::npos && text.front() != '#' && text.front() != ';' && text.front() != '[' &&
             matches(text.substr(0, eq))) {
-            start = pos;
-            length = row.size() - (row.back() == '\r');
+            // Replace just the assignment, not indentation, inline comments or CRLF.
+            start = pos + row.find(text);
+            length = text.size();
         }
         pos = end + 1;
     }

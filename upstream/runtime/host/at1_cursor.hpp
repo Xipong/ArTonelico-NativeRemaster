@@ -66,13 +66,16 @@ public:
     void event(const SDL_Event &e,Uint32 window_id,bool focused,SDL_JoystickID port0=-1) {
         if(e.type==SDL_WINDOWEVENT && e.window.windowID==window_id &&
            (e.window.event==SDL_WINDOWEVENT_FOCUS_LOST || e.window.event==SDL_WINDOWEVENT_LEAVE || e.window.event==SDL_WINDOWEVENT_MINIMIZED))mouse_active_=false;
-        if(!focused)return;
+        if(!focused){axis_pad_=-1;return;}
         if((e.type==SDL_MOUSEMOTION && e.motion.windowID==window_id && (e.motion.xrel||e.motion.yrel)) ||
            ((e.type==SDL_MOUSEBUTTONDOWN || e.type==SDL_MOUSEBUTTONUP) && e.button.windowID==window_id) ||
            (e.type==SDL_MOUSEWHEEL && e.wheel.windowID==window_id && (e.wheel.x||e.wheel.y||e.wheel.preciseX||e.wheel.preciseY)))mouse_active_=true;
         if(port0<0)return;
         if(e.type==SDL_CONTROLLERBUTTONDOWN && e.cbutton.which==port0)mouse_active_=false;
         if(e.type==SDL_CONTROLLERAXISMOTION && e.caxis.which==port0 && e.caxis.axis<SDL_CONTROLLER_AXIS_MAX) {
+            // A replacement controller or a return from another application
+            // cannot inherit the last direction of a previous stick gesture.
+            if(axis_pad_!=port0){axis_side_={};axis_pad_=port0;}
             const auto a=e.caxis.axis;const int value=e.caxis.value;
             const int side=value>16000?1:(a<SDL_CONTROLLER_AXIS_TRIGGERLEFT && value<-16000?-1:0);
             if(!side && std::abs(value)<8000)axis_side_[a]=0;
@@ -128,6 +131,7 @@ private:
     std::array<SDL_Cursor*,3> cursors_{};
     int scale_{};
     bool mouse_active_{}; // no idle timeout: keyboard+mouse remains usable
+    SDL_JoystickID axis_pad_{-1};
     std::array<int,SDL_CONTROLLER_AXIS_MAX> axis_side_{};
 };
 }
