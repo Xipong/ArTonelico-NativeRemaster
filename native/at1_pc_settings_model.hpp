@@ -68,8 +68,9 @@ struct Page {
     unsigned selected{};
     bool waiting{},root{};
     std::array<std::u32string,row_count> rows;
-    std::u32string title,note,entry;
+    std::u32string title,note,entry,exit;
     Layout controls=layout(view);
+    bool exit_available{},exit_armed{};
 };
 struct Message {
     std::string_view source, key;
@@ -177,6 +178,8 @@ inline constexpr Message settings_labels[]{
     {"Cancel / restore", "action.cancel_restore", U"Отменить / восстановить", U"取消して元に戻す"},
     {"Back / cancel", "action.back_cancel", U"Назад / отмена", U"戻る／取消"},
     {"PC settings", "settings.entry", U"Настройки ПК", U"PC設定"},
+    {"Quit to desktop", "settings.exit", U"Выйти на рабочий стол", U"ゲームを終了"},
+    {"Quit without saving?", "settings.exit_confirm", U"Выйти без сохранения?", U"もう一度押すと終了"},
     {"PC SETTINGS", "settings.title", U"Настройки ПК", U"PC設定"},
 };
 
@@ -312,6 +315,11 @@ inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale l
         if(!m)return false;
         return emit(key,locale==Locale::source?ascii(m->source):std::u32string(locale==Locale::japanese?m->japanese_text:m->default_text));
     };
+    if(index==row_count+3) {
+        if(!page.exit_available)return false;
+        out=U"  ";
+        return label(page.exit_armed?"settings.exit_confirm":"settings.exit");
+    }
     if(index==0)return label(heading_key(v));
     if(index==row_count+1) {
         using Code=::at1::settings::StatusCode;
@@ -410,13 +418,17 @@ inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale l
     }
 }
 inline Page build(const View &view,unsigned selected,bool waiting=false,bool root=false,
-                  const at1::pc_settings_text::Catalog *catalog=nullptr) {
-    Page page{view,selected,waiting,root,{},{},{},{}};
+                  const at1::pc_settings_text::Catalog *catalog=nullptr,
+                  bool exit_available=false,bool exit_armed=false) {
+    Page page{view,selected,waiting,root,{},{},{},{},{}};
+    page.exit_available=root && exit_available;
+    page.exit_armed=page.exit_available && exit_armed;
     const auto line=[&](unsigned index,std::u32string &out) {
         if(!caption(index,page,out,view.japanese?Locale::japanese:Locale::russian,catalog))
             throw std::runtime_error("invalid PC settings display model");
     };
     line(row_count+2,page.entry);
+    if(page.exit_available)line(row_count+3,page.exit);
     if(!root) {
         line(0,page.title);
         for(unsigned i=0;i<row_count;++i)line(i+1,page.rows[i]);
@@ -428,6 +440,7 @@ inline const std::u32string &line(const Page &page,unsigned index) {
     if(index==0)return page.title;
     if(index==row_count+1)return page.note;
     if(index==row_count+2)return page.entry;
+    if(index==row_count+3)return page.exit;
     return page.rows.at(index-1);
 }
 // Focus is painted by the native chrome; row layout discards the two focus
@@ -435,7 +448,8 @@ inline const std::u32string &line(const Page &page,unsigned index) {
 // or value. Help/status are independent of the retained row targets too.
 inline bool same_controls(const Page &left,const Page &right) {
     if(left.root!=right.root)return false;
-    if(left.root)return left.entry==right.entry;
+    if(left.root)return left.entry==right.entry && left.exit_available==right.exit_available &&
+        left.exit_armed==right.exit_armed && left.exit==right.exit;
     const auto &a=left.view,&b=right.view;
     if(a.section!=b.section || a.packs_available!=b.packs_available ||
        a.controls_page!=b.controls_page || a.key_capture!=b.key_capture ||

@@ -32,7 +32,7 @@ enum class Command : std::uint32_t {
     advanced, basic, audio, background_audio, audio_output, display, aspect,
     language, wall_textures, soundtrack, controls, key_edit, key_page, key_save,
     controls_back, packs, packs_back, choose_textures, clear_textures, choose_music,
-    clear_music, finish
+    clear_music, finish, quit_to_desktop
 };
 struct HostView {
     bool available = false, preview = false, recovery = false;

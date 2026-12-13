@@ -273,7 +273,6 @@ void watchdog() {
         const std::uint64_t frame = ps2::frames_run();
         const auto now = std::chrono::steady_clock::now();
         const int stalled = static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(now - since).count());
-        if (menu_holding()) since = now;  // the game waits for the quick menu: no stall
         if (frame != seen) {
             if (reported) std::fprintf(stderr, "[watchdog] the game runs again at frame %llu after %d s\n", static_cast<unsigned long long>(frame), stalled);
             seen = frame;

@@ -1,17 +1,25 @@
-// The actual window.cpp capture_event body is extracted unchanged by the runner.
-// Only its host-menu/file sinks are controlled; key assignment, serialization,
-// SDL event ingestion and PS2 mask production are the real production owners.
-#include "desktop_input.hpp"
+// Exercise native System > PC Settings > Controls capture, then reload
+// the changed map and send the same SDL wheel event through gameplay.
+#include "at1_host_input.hpp"
+#include "at1_settings_types.hpp"
 #include <cassert>
 #include <cstdio>
 #include <iostream>
 #include <string>
-struct Menu { bool capturing=true; int key_row() const{return keymap::Circle;} void stop_capture(){capturing=false;} } g_menu;
+using at1::settings::StatusCode;
+using ps2::at1_system_menu::Section;
 keymap::Config g_keys;
-std::string g_key_note, saved;
-unsigned paints=0,writes=0;
-void menu_paint(){++paints;}
-int mouse_input(Uint8 button){return desktop_input::mouse_input(button);}
+desktop_input::State g_desktop;
+at1_host_input::PortGate g_port_gate[2],g_connection_gate[2];
+SDL_GameController *g_pads[2]{};
+int g_controls_capture=keymap::Circle;
+Section g_settings_section=Section::controls;
+bool g_system_settings=true,g_controls_wait_release=false;
+at1::settings::StatusMessage g_controls_note;
+std::string saved;
+unsigned writes=0;
+namespace ps2::at1_system_menu { void host_publish(int){} }
+int system_settings_view(){return 0;}
 bool write_key_lines(const std::vector<int> &changed){
     ++writes;for(int action:changed)saved=keymap::with_inputs(saved,action,g_keys.inputs[action]);
     return true;
@@ -20,14 +28,15 @@ bool write_key_lines(const std::vector<int> &changed){
 int main(){
     SDL_SetHint(SDL_HINT_VIDEODRIVER,"dummy");assert(SDL_Init(SDL_INIT_VIDEO)==0);
     auto *window=SDL_CreateWindow("NO GAME wheel binding",0,0,960,720,0);assert(window);
+    g_desktop.bind(window);g_desktop.set_focus(true);
     unsigned cases=0;
     for(auto convention:{SDL_MOUSEWHEEL_NORMAL,SDL_MOUSEWHEEL_FLIPPED})for(int sign:{-1,1}){
-        g_keys=keymap::defaults();g_menu.capturing=true;saved=keymap::default_file_text();
+        g_keys=keymap::defaults();g_controls_capture=keymap::Circle;saved=keymap::default_file_text();
         const auto before=writes;
         SDL_Event event{};event.type=SDL_MOUSEWHEEL;event.wheel.windowID=SDL_GetWindowID(window);
         event.wheel.x=0;event.wheel.y=sign;event.wheel.direction=convention;
         event.wheel.mouseX=480;event.wheel.mouseY=360;
-        assert(capture_event(event));assert(!g_menu.capturing && writes==before+1);
+        assert(system_controls_event(event));assert(g_controls_capture<0 && writes==before+1);
         const int expected=(sign>0)!=(convention==SDL_MOUSEWHEEL_FLIPPED)?keymap::kWheelUp:keymap::kWheelDown;
         assert(g_keys.inputs[keymap::Circle]==std::vector<int>{expected});
         auto reloaded=keymap::defaults();std::vector<std::string> problems;
@@ -42,9 +51,9 @@ int main(){
         assert(!(desktop_input::buttons(reloaded,opposite.sample(100))&(1u<<13)));
         ++cases;
     }
-    const auto before=writes;g_menu.capturing=true;
+    const auto before=writes;g_controls_capture=keymap::Circle;
     SDL_Event zero{};zero.type=SDL_MOUSEWHEEL;zero.wheel.x=1;
-    assert(capture_event(zero) && g_menu.capturing && writes==before);
+    assert(system_controls_event(zero) && g_controls_capture==keymap::Circle && writes==before);
     SDL_DestroyWindow(window);SDL_Quit();
     std::cout<<"PASS actual capture -> assign -> saved keys -> reload -> SDL State -> Circle mask: "<<cases<<" wheel directions\n";
 }

@@ -17,13 +17,13 @@ def host_binary(tmp_path_factory):
     build(binary, ROOT / 'tests/ui/system_settings_host_cpu.cpp', *window_sources(),
           ROOT / 'upstream/runtime/host/quickmenu.cpp', ROOT / 'upstream/runtime/host/stretch.cpp',
           ROOT / 'native/at1_input_prompts.cpp',
-          wraps=['SDL_GetTicks', 'SDL_GetTicks64', 'SDL_GetWindowSizeInPixels',
+          wraps=['SDL_ShowSimpleMessageBox','SDL_GetTicks', 'SDL_GetTicks64', 'SDL_GetWindowSizeInPixels',
                  'SDL_GetNumAudioDevices', 'SDL_GetAudioDeviceName','SDL_SetWindowSize',
                  'SDL_GetDesktopDisplayMode','SDL_GetCurrentDisplayMode'])
     return binary
 
 
-@pytest.mark.parametrize('scenario', ['jp', 'ru', 'keymap', 'catalog', 'recovery', 'monitor'])
+@pytest.mark.parametrize('scenario', ['jp', 'ru', 'keymap', 'quit', 'catalog', 'recovery', 'monitor'])
 def test_window_host(host_binary, tmp_path, scenario):
     env = {**os.environ, 'SDL_VIDEODRIVER': 'dummy', 'SDL_AUDIODRIVER': 'dummy'}
     env.pop('PS2_AT1_TEXT_PACKAGE', None)

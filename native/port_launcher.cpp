@@ -867,7 +867,7 @@ Settings player_settings(const W &root, const W &config, const Settings &cli) {
 }
 
 const char *help = "ArTonelico (Windows x64 native player)\n"
-    "No arguments: normal game; PC settings via original System menu. F1: runtime debug menu.\n"
+    "No arguments: normal game; PC settings via original System menu.\n"
     "--game-data DIR : boot.elf + disc.at1layout (default: game-data beside the launcher)\n"
     "--textures PATH --user-data PATH --config PATH\n"
     "--audio-device NAME : exact unique name from ArTonelico.exe --list-audio-devices; empty = system default\n"

@@ -76,14 +76,8 @@ int main(int argc,char **argv){
         assert(modes.sync_present_mode(live,0) && modes.current.present_mode==1);
         assert(modes.cancel(set_mode) && live.present_mode==1 && modes.draft.present_mode==1);
     }
-    quickmenu::Menu menu;quickmenu::Values values;quickmenu::Picture picture;
-
-    // Settings are exercised above and through the native System host bridge.
-    // The remaining developer menu reuses the bounded native controls painter.
-    values.key_rows={{"Confirm","Enter"},{"Cancel","Esc"},{"Move","WASD"}};
-    menu.open();menu.set_key_rows(int(values.key_rows.size()));
-    menu.move(5);assert(menu.choose()==quickmenu::Command::change_keys&&menu.on_keys_page());
-    menu.draw(1280,800,values,picture);
+    quickmenu::Picture picture;
+    quickmenu::draw_note(1280,800,"Saved",picture);
     assert(picture.width>0&&picture.width<=1280&&picture.height<=800);
 #ifdef SETTINGS_NATIVE_FONT
     const auto write_image=[&](const char *name){
@@ -108,12 +102,9 @@ int main(int argc,char **argv){
     };
     for (bool russian : {false,true}) {
         quickmenu::use_font(glyph, russian);
-        menu.draw(1280,800,values,picture);
-        write_image(russian ? "controls-panel-ru.ppm" : "controls-panel-en.ppm");
+        quickmenu::draw_note(1280,800,quickmenu::player_text("Saved","Сохранено"),picture);
+        write_image(russian ? "save-notice-ru.ppm" : "save-notice-en.ppm");
     }
 #endif
-    assert(menu.back()&&!menu.on_keys_page());
-    menu.move(1);assert(menu.choose()==quickmenu::Command::none&&menu.quit_armed());
-    menu.close();menu.open();assert(menu.choose()==quickmenu::Command::resume);
-    std::cout<<"canonical store + preview/cancel/focus/timeout/next boot + real presentation consumer + native controls transitions PASS\n";
+    std::cout<<"canonical store + preview/cancel/focus/timeout/next boot + real presentation consumer + save notice PASS\n";
 }

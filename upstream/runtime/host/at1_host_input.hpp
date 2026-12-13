@@ -120,7 +120,6 @@ inline prompts::Device family(SDL_GameControllerType t,bool labels=true) {
     default:return prompts::Device::unknown_pad;
     }
 }
-using SelectGate = ::at1::input::SelectGate;
 using PortGate = ::at1::input::PortGate;
 // Only called under the authenticated, render-acknowledged menu lease. Keep
 // held inputs and original game repeat timing; do not inject OS repeat pulses.

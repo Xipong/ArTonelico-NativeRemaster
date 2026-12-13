@@ -97,7 +97,7 @@ void window_pixels(int &w, int &h) {
     SDL_GetWindowSizeInPixels(g_window, &w, &h);
 }
 
-// SDL owns window flags and menu state. Publish only the derived state consumed
+// SDL owns window flags and notice state. Publish only the derived state consumed
 // by the graphics owner and wake it on a real transition.
 WindowMode current_window_mode() {
     const bool visible=g_window && !(SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN));
@@ -245,7 +245,6 @@ int run_window(const std::function<int()> &emulate,
         if (tracing)
             ps2::tail_trace::event("ee-vblank",source,0,0,t0,t1);
         ps2::hitch_history::observe(ps2::hitch_history::Counter::ee,source);
-        hold_for_menu();
         if (hitch) {
             static auto last = WaitLog::Clock::now();
             static double last_cpu = ps2::hitch::thread_cpu_ms();
