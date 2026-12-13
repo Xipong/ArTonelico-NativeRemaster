@@ -368,7 +368,10 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
     // Native integer-Z shaders can emit an exact source contribution and
     // use the ordinary attachment blend. Software composition retains its
     // default (One,Zero,Add) factors and never enables a second blend.
-    const bool attachment_blend=!l.native_compose || l.src!=kOne || l.dst!=kZero || l.op!=0;
+    // CT24 local depth reads the attachment for both source-over and
+    // additive contributions. Keep one replace state; do not add Cd twice.
+    const bool attachment_blend=!(local_color && l.ct24_depth_sprite) &&
+        (!l.native_compose || l.src!=kOne || l.dst!=kZero || l.op!=0);
     ct.blend = (l.blend && attachment_blend && !depth_only) ? &bs : nullptr;
     ct.writeMask = depth_only ? 0 : l.mask;
     At1VkColorTargetState integer_depth = AT1_VK_COLOR_TARGET_STATE_INIT;
