@@ -19,7 +19,8 @@ def main():
     obj = parser.parse_args().work_dir.resolve()
     obj.mkdir(parents=True, exist_ok=True)
     binary = build_painter(obj / 'native-geometry', Path(__file__).with_name('native_geometry_vulkan.cpp'),
-                           library_path(), HEADERS, flags=('-O1', '-UNDEBUG', '-DAT1_NATIVE_VULKAN_WITH_RENDERER'))
+                           library_path(), HEADERS, flags=('-O1', '-UNDEBUG', '-DAT1_NATIVE_VULKAN_WITH_RENDERER'),
+                           wraps=('at1VkEncoderDispatch',))
     env = linux_run_env(obj, obj / 'cache', drop_prefixes=('PS2_', 'AT1_'), software=True)
     env['PS2_SCALE'] = '1'
     run = subprocess.run([binary, obj], capture_output=True, text=True, env=env, timeout=180)
@@ -36,7 +37,7 @@ def main():
     if sizes != ['384x288', '460x288', '512x288', '672x288', '384x288']:
         raise RuntimeError(f'incomplete viewport round trip: {sizes}')
     for marker in ('World self-sampling at 1x', 'World self-sampling at 2x', 'World offscreen readers',
-                   'resident world material', 'native World Z32', 'World native attachment'):
+                   'resident world material', 'native World Z32', 'World native attachment', 'actor rectangle fixed roster'):
         if f'PASS {marker}' not in run.stdout:
             raise RuntimeError(f'missing World pixel check: {marker}')
 
