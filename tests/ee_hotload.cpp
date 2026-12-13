@@ -13,14 +13,14 @@
 #include <iterator>
 #include <vector>
 namespace ps2::quick {
-void save();
+void service();
 void load();
-void finish();
+bool finish();
 std::vector<std::uint8_t> make_png(const std::uint32_t *, std::uint32_t, std::uint32_t);
 }
 namespace fixture {
 extern bool fail_snapshot;
-extern bool text_cold_boot;
+extern bool text_cold_boot, labels_cold_boot;
 extern unsigned snapshots;
 extern unsigned input_timeline_audio_resets, archive_audio_resets;
 }
@@ -140,7 +140,6 @@ int main(int argc,char** argv) {
     namespace fs = std::filesystem;
     ps2::g_options.user_data_dir = fs::path(argv[1]).parent_path().string();
     const auto states = fs::path(ps2::g_options.user_data_dir) / "states";
-    fs::create_directory(states);
     const auto quick_file = states / "quick_fixture.state";
     auto write_quick = [&] (const std::vector<std::uint8_t>& bytes) {
         std::ofstream out(quick_file, std::ios::binary);
@@ -159,9 +158,31 @@ int main(int argc,char** argv) {
         if (!russian.empty())
             check(notice.russian_text == russian, "the notice describes the actual outcome in Russian");
     };
+    // A cold-only session cannot act on either shortcut, even when no
+    // checkpoint directory exists. A combined request retains F8 priority.
+    constexpr auto unavailable = "F5/F8 недоступны. Используйте сохранения в игре.";
+    fixture::labels_cold_boot = true;
+    queue_input();
+    const auto prior_snapshots = fixture::snapshots;
+    for (auto key : {ps2::QuickKey::save, ps2::QuickKey::load}) {
+        ps2::quick_request(key);
+        ps2::quick::service();
+        expect_quick(4, "cold-only shortcuts explain in-game saves", key, unavailable);
+    }
+    ps2::quick_request(ps2::QuickKey::save);
+    ps2::quick_request(ps2::QuickKey::load);
+    ps2::quick::service();
+    expect_quick(4, "simultaneous cold-only requests retain F8 priority", ps2::QuickKey::load, unavailable);
+    check(!fs::exists(states) && fixture::snapshots == prior_snapshots &&
+          ps2::native_input_frame().down[0] == at1::input::bit(at1::input::Action::confirm),
+          "cold-only shortcuts leave files, snapshots and input untouched");
+    fixture::labels_cold_boot = false;
+    ps2::reset_native_input();
+
+    fs::create_directory(states);
     ps2::quick_request(ps2::QuickKey::load);
     expect_quick(0, "F8 acknowledges a pending load");
-    ps2::quick::load();
+    ps2::quick::service();
     expect_quick(4, "F8 without a save shows visible trouble", ps2::QuickKey::load,
                  "Нет быстрого сохранения. Нажмите F5");
     // Public F8 admission precedes even the rollback snapshot. Neither a
@@ -280,7 +301,7 @@ int main(int argc,char** argv) {
     fs::create_directory(temp_folder);
     ps2::quick_request(ps2::QuickKey::save);
     expect_quick(0, "F5 acknowledges a pending save", ps2::QuickKey::save);
-    ps2::quick::save();
+    ps2::quick::service();
     ps2::quick::finish(); // Wait for the real file worker's completion.
     expect_quick(1, "F5 confirms a completed save", ps2::QuickKey::save, "Игра сохранена (F5)");
     const fs::path newest = ps2::quick_newest_state();

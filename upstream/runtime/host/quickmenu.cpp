@@ -90,21 +90,27 @@ std::string_view player_text(std::string_view english, std::string_view russian)
 }
 
 void draw_note(int window_width, int window_height, std::string_view text, Picture &out) {
+    if (window_width<=0 || window_height<=0) {out={};return;}
     const int pad = 5;
-    const int divisor=g_russian && std::any_of(text.begin(),text.end(),[](unsigned char c){return c>=128;}) ? 1 : 3;
-    const int ink_height=24/divisor;
-    const int width=ui_width(text,divisor);
-    if (window_width<=0 || window_height<=0 ||
-        width>std::numeric_limits<int>::max()-2*pad-ink_height) {out={};return;}
-    const int units_w=2*pad+width+ink_height,units_h=2*pad+ink_height;
     const int y=window_height/20;
-    if (!fit_panel(window_width,window_height-y,units_w,units_h,6)) {out={};return;}
+    int divisor=g_russian && std::any_of(text.begin(),text.end(),[](unsigned char c){return c>=128;}) ? 1 : 3;
+    // Keep the original size whenever it fits. Each smaller glyph grid
+    // rounds advances separately, just as Canvas::ui_text does when painting.
+    int units_w=0,units_h=0;
+    for (;divisor<=3;++divisor) {
+        units_h=2*pad+24/divisor;
+        const int width=ui_width(text,divisor);
+        if (width>window_width-units_h || units_h>window_height-y) continue;
+        units_w=width+units_h;
+        break;
+    }
+    if (!units_w) {out={};return;}
     const int s = std::max(1,std::min(window_height/240,
         fit_panel(int(std::int64_t(window_width)*9/10),window_height-y,units_w,units_h,6)));
     out.width = units_w * s;
     out.height = units_h * s;
     out.x = std::max(0, (window_width - out.width) / 2);
-    out.y = std::max(0, window_height / 20);
+    out.y = y;
     out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, kPanel);
     Canvas c{out};
     const int frame = std::max(1, s / 2);

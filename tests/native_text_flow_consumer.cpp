@@ -42,6 +42,27 @@ int main() {
     auto word=plan_layout(t,text);
     assert((word.offsets==std::vector<std::uint32_t>{0,2,6,8,12,14,18}));
     assert(word.advances.size()==7 && preflight(word.layout,255)==3);
+    // A linked word or a grouped amount that fits intact travels to the
+    // next row. Retain every glyph, control and authored CR in source order.
+    g_ram[text+30]=3;
+    const auto wrapped=[&](std::u32string_view input,std::u32string_view expected) {
+        const auto lower=[&](std::u32string_view value) {
+            Bytes b;
+            for(auto ch:value) {
+                if(ch==U'|')b.insert(b.end(),{'C','R'});
+                else if(ch==U'#')b.insert(b.end(),{'C','L','R','E'});
+                else pair(b,translated_glyph_cp932(ch));
+            }
+            b.push_back(0);return b;
+        };
+        t.replacement=lower(input);
+        assert(plan_layout(t,text).layout==lower(expected));
+    };
+    wrapped(U"слово и удар",U"слово |и удар");
+    wrapped(U"тест #Н#а дом",U"тест |#Н#а дом");
+    wrapped(U"цена 10 #000",U"цена |10 #000");
+    wrapped(U"слово и |удар",U"слово и |удар");
+    wrapped(U"слово и игрушка",U"слово и |игрушка"); // too wide together
     // Original Japanese metrics and kinsoku punctuation remain source-native.
     // Here two fullwidth glyphs fit per row: the comma travels with its owner.
     g_ram[text+30]=2;

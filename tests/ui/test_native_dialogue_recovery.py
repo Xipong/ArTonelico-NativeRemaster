@@ -38,7 +38,7 @@ class DialogueRecovery(unittest.TestCase):
             staged = work / "ui"
             write_ui_text_fixture(staged,raw=RAW,elf=ELF,dialogue=True)
             slices = work / "dialogue-aot.cpp"
-            make_slices(staged, slices, elf_path=ELF)
+            make_slices(staged, slices, elf_path=ELF, choices=True)
             binary = work / "dialogue-recovery"
             subprocess.run([
                 os.environ.get("CXX", "g++"), "-std=c++20", "-O1", "-w",

@@ -215,7 +215,8 @@ void stage_samples(const char *directory) {
 
 struct Rendered { std::uint64_t frame; std::vector<std::uint8_t> pixels; };
 Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
-                std::optional<WindowRect> clip={}) {
+                std::optional<WindowRect> clip={},at1::hud_source::FieldMarker marker={},
+                std::optional<at1::vulkan_scene::VisualCamera> camera={}) {
     const auto width=g_surface_width, height=g_surface_height;
     const std::size_t row=std::size_t(width)*4;
     const auto pitch=(row+255)&~std::size_t(255);
@@ -227,7 +228,7 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     }
     pictures.seal(frame);
     const auto display=at1::window_ui::display();
-    const WindowPicture window{display,pictures.shown(display),{}};
+    const WindowPicture window{display,pictures.shown(display),{},marker};
     auto td=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     td.format=g_surface_format;
     td.size={width,height,1};
@@ -248,7 +249,7 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     {
         const auto pass=at1VkEncoderBeginRenderPass(encoder.get(),&rd);
         fixture::check(bool(pass),"offscreen pass");
-        const auto plan=plan_window_ui(window,{x,y,w,h},{width,height});
+        const auto plan=plan_window_ui(window,{x,y,w,h},{width,height},camera);
         if (plan.count) {
             VisualSceneOutput::SampledImage slot;
             slot.width=slot.height=16;
@@ -315,6 +316,62 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     if(g_surface_format==At1VkTextureFormat_BGRA8Unorm)
         for(std::size_t pixel=0;pixel<std::size_t(width)*height;++pixel)std::swap(pixels[4*pixel],pixels[4*pixel+2]);
     return {frame,std::move(pixels)};
+}
+
+void verify_field_marker() {
+    g_window_pictures.reset();
+    g_surface_width=800;g_surface_height=450;
+    const at1::ui_coordinates::DisplayMetrics display{400,225,800,450,41};
+    at1::window_ui::publish_display(display);
+    // At (20,5,50), the perspective camera gives source (400,224).
+    at1::vulkan_scene::VisualCamera camera{17,2,7,
+        {400,0,0,0, 0,200,0,0, 2048,2048,1,1, 102400,101400,50,50},1.f};
+    at1::hud_source::FieldMarker target{{20,5,50},17,2,41};
+    bool replaced=true;
+    const WindowRect fit{100,0,600,450};
+    const auto raster=[&](WindowRect rect) {
+        const auto frame=render(55,rect.x,rect.y,rect.width,rect.height,replaced,{},target,camera);
+        fixture::check(!frame.frame,"a marker must not grant an interactive HUD receipt");
+        return frame.pixels;
+    };
+    const auto check_center=[](const auto &pixels, unsigned x) {
+        const auto center=4*(225*800+x);
+        fixture::check(pixels[center]>240 && pixels[center+1]>175 && pixels[center+2]<135 && pixels[center+3]>245,
+                       "destination lozenge missed the projected floor pick");
+        const auto rim=center+4*8;
+        fixture::check(pixels[rim+1]>190 && pixels[rim+2]>190,"destination ring missing");
+    };
+    const auto tag=[&] {
+        const WindowPicture picture{display,{},{},target};
+        const auto plan=plan_window_ui(picture,fit,{800,450},camera);
+        VisualSceneOutput::SampledImage slot;slot.paint_serial=41;
+        return visual::blit_tag(slot,{600,450,600,450,0},plan);
+    };
+    const auto first=tag();
+    check_center(raster(fit),475);
+    camera.world_to_screen[12]-=8000; // same source picture, different visual sample
+    const auto second=tag();
+    const auto damage=visual::changed_window_layers(first,second,fit);
+    fixture::check(first && second!=first && damage && damage->x<=388 && damage->x+damage->width>=487,
+                   "partial repaint must restore the previous marker and cover the new one");
+    check_center(raster(fit),400);
+    camera.world_to_screen[12]+=8000;
+    camera.x_scale=.75f;
+    check_center(raster({0,0,800,450}),475);
+    camera.x_scale=1.f;
+    camera.world_to_screen[12]-=40000; // exact left edge, ring must stop at the pillarbox
+    const auto edge=raster(fit);
+    check_center(edge,100);
+    fixture::check(!edge[4*(225*800+92)+3],"destination painted over the black bars");
+    const auto absent=[&] {
+        const auto pixels=raster(fit);
+        fixture::check(std::ranges::all_of(pixels,[](auto x){return x==0;}),"stale or invisible marker");
+    };
+    ++target.viewport;absent();--target.viewport;
+    ++camera.generation;absent();--camera.generation;
+    ++camera.identity;absent();--camera.identity;
+    camera.world_to_screen[15]=-100;absent();
+    camera.world_to_screen[15]=50;target={};absent();
 }
 
 void verify_changed_quads() {
@@ -538,6 +595,7 @@ int main(int argc,char **argv) {
         }
         fixture::check(tickets.good() && std::cin.eof(),"invalid HUD frame requests or tickets");
         verify_changed_quads();
+        verify_field_marker();
         return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }

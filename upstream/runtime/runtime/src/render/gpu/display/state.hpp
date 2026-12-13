@@ -98,6 +98,7 @@ struct WindowPicture {
     at1::ui_coordinates::DisplayMetrics display{};
     std::array<std::shared_ptr<const WindowLayer>,2> layers{}; // HUD, then modal
     std::shared_ptr<const WindowLayer> encounter_base; // visual-only prefix of the prior authored page
+    at1::hud_source::FieldMarker marker{};
 
     const std::shared_ptr<const WindowLayer> &visible_hud() const {
         return layers[0] ? layers[0] : encounter_base;
@@ -174,7 +175,7 @@ struct SurfacePrograms {
     SurfacePrograms(const SurfacePrograms &)=delete;
     ~SurfacePrograms();
     const At1VkTextureFormat format;
-    At1VkRenderPipeline blit{},native_size{},area{},window{},overlay{};
+    At1VkRenderPipeline blit{},native_size{},area{},window{},overlay{},field_marker{};
 };
 
 extern const SurfacePrograms *g_programs;

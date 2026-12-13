@@ -910,6 +910,17 @@ void service() {
     if (!want) return;
     const auto start = Clock::now();
     if (want & kReport) report(false);
+    // Cold-only sessions cannot create or restore checkpoints. Check on the
+    // EE owner before touching files or suggesting F5 for an empty folder.
+    const auto *why = (want & (kSave | kLoad)) ? timeline_admission_error(TimelineOperation::state) : nullptr;
+    if (why) {
+        g_tries[0] = g_tries[1] = 0;
+        std::fprintf(stderr, "[keys] %s\n", why);
+        notice(want & kLoad ? QuickKey::load : QuickKey::save, 4,
+               "F5/F8 unavailable. Use in-game saves.",
+               "F5/F8 недоступны. Используйте сохранения в игре.");
+        return;
+    }
     if (want & kSave) save();
     if (want & kLoad) load();
     std::fprintf(stderr, "[keys] the game stood still for %.0f ms\n", std::chrono::duration<double, std::milli>(Clock::now() - start).count());

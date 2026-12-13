@@ -50,7 +50,7 @@ Title entry `2D3DB0` from `14377C` admits the visible Press Start caption in pha
 
 Extra opens only on Title action 2: `2D438C` returns to `2D3D0C`. [`observe_extra_source`](../../../native/at1_extra_source.hpp) authenticates the seven-row popup and parent scope. Complete draw `2D4168`–`2D41B4` before accepting keys. The displayed seven-row popup also accepts mouse focus and selection through its original selector. Native selection at `2D42B4` suspends Extra before opening **any** viewer; `2D4378` releases the suspension. Selecting a row does not authorize its child. Row 2 has no child input owner here.
 
-The Extra root accepts mouse input after its seven-row popup has finished opening. The shared popup draw measures the row template and repeats it at the source pitch. The pointer uses those displayed rows at the original Extra selector. Moving over a row changes its highlight. Clicking a row lets the game open that viewer. Each viewer has its own input owner.
+The Extra root accepts mouse input after its seven-row popup has finished opening. The shared popup draw measures the row template and repeats it at the source pitch. The pointer uses those displayed rows at the original Extra selector. Moving over a row changes its highlight. Clicking a row lets the game open that viewer. Right-click uses the selector’s own cancel read when its cancel flag is set. The earlier confirm read leaves that click for the cancel read, and a live pad or keyboard action takes priority. Each viewer has its own input owner.
 
 | Extra row | Coordinator route | What the child must prove |
 |---|---|---|

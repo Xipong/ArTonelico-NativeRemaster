@@ -183,7 +183,7 @@ gpu::SourceProgress consume_picture(const queue::Header &h, bool surface, const 
     } else if(scanout_available) {
         const auto &scan=picture.scanout;
         const gpu::DisplaySource src{scan.native_color,scan.width,scan.height,(h.arg1&4u)!=0,(h.arg1&8u)!=0,
-                                     (h.arg1&kAuthoredMapSource)!=0};
+                                     (h.arg1&kAuthoredMapSource)!=0,picture.hud.marker};
         const auto aspect=h.arg1&3u;
         source_progress=gpu::publish_source_until(src,picture.source,aspect==1 ? 0 : aspect==2 ? 1 : -1,
                                                   picture.next_scene_aspect,picture.cameras,picture.timing,deadline);

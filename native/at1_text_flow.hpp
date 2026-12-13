@@ -18,7 +18,7 @@ struct Token {
     // Blank ink may lose its advance only at an automatic right-edge wrap;
     // its bytes, glyph operation and metric slot are still retained.
     bool space{}, glue_left{}, glue_right{}, decimal{};
-    bool sentence_end{}, hyphen{}, join_space{};
+    bool sentence_end{}, hyphen{}, join_space{}, link{};
 };
 // Authored U+00A0 in AT1UI01. The static UI loader strips the private wire
 // hint into an ordinary blank plus a token boundary constraint. It never
@@ -81,8 +81,8 @@ struct Layout {
 struct Box { std::uint32_t width{},height{},cell_x{},cell_y{},gap{}; };
 struct Fit { Layout layout; std::uint32_t cell_x{},cell_y{},gap{}; bool excerpt{}; };
 enum class Error { none, input, width, lines, glyphs, bytes };
-enum class Wrap { greedy, readable, readable_flexible };
-inline bool readable_wrap(Wrap wrap) noexcept {return wrap!=Wrap::greedy;}
+enum class Wrap { greedy, dialogue, readable, readable_flexible };
+inline bool readable_wrap(Wrap wrap) noexcept {return wrap==Wrap::readable || wrap==Wrap::readable_flexible;}
 
 // A short Russian linking word belongs to the next word. The decoder
 // maps an already validated visible token's byte offset to its scalar.
@@ -92,20 +92,23 @@ void mark_russian_links(std::span<Token> tokens,Decode decode) {
         U"на",U"за",U"по",U"до",U"от",U"из",U"об",U"не",U"ни",U"но",
         U"без",U"для",U"при",U"над",U"под",U"или"};
     for(std::size_t first=0;first<tokens.size();) {
-        if(tokens[first].space || tokens[first].newline){++first;continue;}
-        auto end=first+1;
-        while(end<tokens.size() && !tokens[end].space && !tokens[end].newline)++end;
-        if(end<tokens.size() && tokens[end].space && end-first<=3) {
-            char32_t word[3]{};
-            for(auto i=first;i<end;++i) {
-                auto ch=decode(tokens[i].offset);
-                if(ch>=U'А' && ch<=U'Я')ch+=U'а'-U'А';
-                word[i-first]=ch;
-            }
-            if(std::find(std::begin(links),std::end(links),std::u32string_view(word,end-first))!=std::end(links))
-                tokens[end-1].glue_right=true;
+        char32_t word[3]{};
+        unsigned count=0;
+        auto last=first;
+        while(first<tokens.size() && !tokens[first].space && !tokens[first].newline) {
+            const auto &t=tokens[first++];
+            // Zero-width colour, wait and scale commands are not letters.
+            if(!(t.metric || t.advance || t.ink || t.columns))continue;
+            if(++count>3)continue;
+            auto ch=t.metric ? decode(t.offset) : char32_t{};
+            if(ch>=U'А' && ch<=U'Я')ch+=U'а'-U'А';
+            word[count-1]=ch;
+            last=first-1;
         }
-        first=end;
+        if(first<tokens.size() && tokens[first].space && count && count<=3 &&
+           std::find(std::begin(links),std::end(links),std::u32string_view(word,count))!=std::end(links))
+            tokens[last].link=true;
+        ++first;
     }
 }
 inline const char *message(Error error) noexcept {
@@ -292,7 +295,7 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
         if(!(t.metric || t.advance || t.ink || t.columns))continue;
         if(previous!=tokens.size() && ((joined && wrap!=Wrap::readable_flexible) ||
             tokens[previous].glue_right || t.glue_left ||
-            (readable_wrap(wrap) && tokens[previous].decimal && t.decimal)))
+            (wrap!=Wrap::greedy && (tokens[previous].link || (tokens[previous].decimal && t.decimal)))))
             std::fill(breakable.begin()+previous+1,breakable.begin()+i+1,false);
         previous=i;joined=false;
     }
@@ -377,6 +380,9 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
         if (x || columns) { const auto error=newline();if(error!=Error::none)return error; }
         extent=measure(first,last,0);
         if (fits(extent,0,0)) return append(first,last,extent.trim);
+        // Retry dialogue without optional word links before splitting a
+        // word. Punctuation and command boundaries stay hard on both passes.
+        if (wrap==Wrap::dialogue) return Error::width;
         // A long translated word or unspaced Japanese run can use several
         // lines. Split only between complete visible tokens, keeping opening
         // and closing punctuation and compound controls on their owning side.
@@ -502,7 +508,7 @@ inline bool description_excerpt(std::span<const std::uint8_t> source,
         if(!tokens[end].space && !tokens[end].newline)continue;
         auto cut=end;
         while(cut && (tokens[cut-1].space || tokens[cut-1].newline))--cut;
-        if(!cut || tokens[cut-1].glue_right)continue;
+        if(!cut || tokens[cut-1].glue_right || tokens[cut-1].link)continue;
         if(tokens[cut].space) {
             auto next=cut;
             while(next<tokens.size() && tokens[next].space)++next;

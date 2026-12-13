@@ -334,7 +334,7 @@ void field_source_input(bool sdl=false){
  const auto selector=[&]{
    ps2::Cpu c{};c.r[29].w[0]=sp-112;c.r[31].w[0]=drive_pc;
    c.r[17].w[0]=actor;c.r[19].w[0]=grid;c.r[4].w[0]=actor;c.r[5].w[0]=sp-112;c.budget=10000;
-   ps2::st32(sp-8,0x199130);put(sp-112,start);
+   ps2::st32(sp-8,0x199130);put(sp-112,position(ram,actor+96));
    field_stock_pad(c,0,0);
    check(c.pc==drive_pc,"stock pad did not return to the ordinary field consumer");
    return c;
@@ -357,10 +357,38 @@ void field_source_input(bool sdl=false){
        "neutral controller drift swallowed the click before the original field sweep");
  check_pad(0xffff0000u,0,127);
  if(mouse){
-   // RMB reaches the actual field cancellation, not a second move or pad key.
-   mouse->click(20,20,SDL_BUTTON_RIGHT);
-   next_picture(1003);c=selector();move(c);
-   check(c.pc==0x1c16b0&&position(ram,sp-112)==start,"SDL RMB failed to cancel field route");
+   // Complete a successful sweep before cancelling. Skipping its return
+   // independently stops the walk and would hide a dropped right click.
+   const auto step=position(ram,sp-112);
+   put(actor+96,step);field.field_observe(c,sweep_pc);
+   next_picture(1003);
+   const auto marker=at1::hud_source::seal_roster(1003).marker;
+   check(marker.camera==displayed.identity && marker.generation==displayed.generation &&
+         marker.viewport==bridge.environment().viewport_revision && distance(marker.position,{28,0,42})<.5,
+         "display roster lost the accepted field goal or camera");
+   mouse->click(20,20,SDL_BUTTON_RIGHT);c=selector();move(c);
+   check(c.pc==0x1c16b0&&position(ram,sp-112)==step,"SDL RMB failed to cancel field route");
+   next_picture(1004);
+   check(!at1::hud_source::seal_roster(1004).marker.camera,"RMB left a marker on the next field frame");
+   // A modal can take control after the movement hook and camera capture,
+   // before the frame gets sealed. Never advertise or resume that route.
+   for(unsigned lock=0,f=1004;lock<3;++lock,f+=2) {
+     put(actor+96,start);click(f);c=selector();move(c);
+     check(c.pc==0x1a3b4c,"could not start a walk before a modal transition");
+     put(actor+96,position(ram,sp-112));field.field_observe(c,sweep_pc);
+     draw();
+     if(lock==0)ps2::st16(base+2400,0);
+     if(lock==1)ps2::st32(0x863dd0,0x1000000);
+     if(lock==2)start_menu(c);
+     seal(f+1);
+     check(field.owner()!=Owner::field && !at1::hud_source::seal_roster(f+1).marker.camera,
+           "dialogue, battle or main menu inherited the previous walk");
+     ps2::st16(base+2400,0xffff);ps2::st32(0x863dd0,0);
+     if(lock==2)hook_002BF6CC(c);
+     begin(f+1);c=selector();move(c);
+     check(c.pc==0x1c16b0,"walk resumed after modal dismissal");
+     next_picture(f+2);
+   }
    check(mouse->game_events.empty(),"field mouse leaked global pad events");
    field.cancel();std::cout<<"SDL field move and cancel PASS\n";return;
  }
@@ -1670,6 +1698,14 @@ int main(int argc,char **argv){try{
    const auto [x,y]=center(6);
    transport.hover_window(f,x,y,{0,0,65536,65536},transport.environment().viewport_revision);
    check(select_extra()==5&&ps2::ld16(popup+1058)==6,"hover did not focus Music Hall without opening it");
+   transport.click(f,x,y,true);
+   check(select_extra()==2&&ps2::ld16(popup+1058)==6,"Extra right click did not reach the native Back branch");
+   check(select_extra()==5,"Extra right click replayed");
+   transport.click(f,x,y,true);
+   ps2::st32(0xadea30,0x2000);
+   check(select_extra()==1,"queued Extra Back displaced native confirmation");
+   ps2::st32(0xadea30,0);
+   check(select_extra()==5,"suppressed Extra Back replayed after native release");
    const auto [x2,y2]=center(1);transport.click(f,x2,y2,false);
    check(select_extra()==1&&ps2::ld16(popup+1058)==1,"Extra click did not select the pointed viewer");
    ps2::st16(popup+1058,0);ep();

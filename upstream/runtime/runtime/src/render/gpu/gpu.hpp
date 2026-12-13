@@ -46,6 +46,7 @@ struct DisplaySource {
     bool movie_observed=false;
     bool projected_scene=false;
     bool authored_only{};
+    at1::hud_source::FieldMarker marker{};
 };
 
 // Published after all native pipelines and resources are ready.

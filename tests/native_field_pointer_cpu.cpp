@@ -127,6 +127,7 @@ int main(){
     // Substitute a blocked sweep's output for this portable test. No actual
     // collision result is written by the click path. Lost progress cancels.
     c.r[31].w[0]=sweep_pc;f.walk.after_sweep(c,f.ram,30);
+    check(!f.walk.destination(),"blocked sweep kept a marker");
     f.ready(31);c=f.move();check(!f.walk.drive(c,f.ram,31),"blocked step stops");
     check(f.capture(31,true)&&f.click(31,true),"wide camera inverse");
     f.ready(32);c=f.move();c.r[2].d[0]=1; // stock 1C1988 detected stick/D-pad movement
@@ -139,6 +140,34 @@ int main(){
     check(f.capture(34)&&f.click(34),"fresh map camera");
     f.ready(36);c=f.move();check(!f.walk.drive(c,f.ram,36),"missed owner frame retires goal");
     check(!f.click(34),"missed frame retires pointer targets");
+    {
+        Fixture marker;
+        marker.ready(40);
+        check(marker.capture(40)&&marker.click(40),"marker floor pick");
+        c=marker.move();
+        check(!marker.walk.destination() && marker.walk.drive(c,marker.ram,40) && !marker.walk.destination(),
+              "marker advertised a pending or unchecked step");
+        const auto commit=[&](unsigned frame) {
+            marker.at(actor+96,position(marker.ram,sp-112));
+            c.r[31].w[0]=sweep_pc;
+            marker.walk.after_sweep(c,marker.ram,frame);
+        };
+        commit(40);
+        const auto *goal=marker.walk.destination();
+        check(goal && distance(*goal,{28,0,42})<.05,"marker followed the actor instead of the selected floor");
+        marker.ready(41);c=marker.move();
+        check(marker.walk.drive(c,marker.ram,41),"last step");
+        commit(41);
+        check(!marker.walk.destination(),"marker survived the arrival tick");
+        marker.ready(42);
+        check(marker.capture(42)&&marker.click(42,false,5,8,24),"second marker pick");
+        c=marker.move();
+        check(marker.walk.drive(c,marker.ram,42),"second step");commit(42);
+        check(marker.walk.destination(),"second marker missing");
+        marker.ready(43); // an authored update which bypasses movement
+        marker.ready(44);c=marker.move();
+        check(!marker.walk.drive(c,marker.ram,44),"resumed an interrupted movement after control returned");
+    }
     {
         Fixture resized;
         resized.ready(50);

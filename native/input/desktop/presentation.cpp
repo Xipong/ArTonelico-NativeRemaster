@@ -1,4 +1,5 @@
 #include "at1_pointer_trace.hpp"
+#include "at1_hud_source.hpp"
 #include <cstdio>
 // Seal immutable action images, apply present acknowledgements and publish geometry.
 #include "coordinator.hpp"
@@ -275,7 +276,7 @@ void Coordinator::flush(SourceRam ram) {
             if (!geometry || !viewport_matches) { transport_.clear(); continue; }
             menu_surface_=geometry->actions_revision;
             const auto kind=start ? desktop_input::SurfaceKind::dialogue : desktop_input::SurfaceKind::menu;
-            desktop_input::Surface surface{kind,menu_surface_,frame,start};
+            desktop_input::Surface surface{kind,menu_surface_,frame,start,owner_!=Owner::title};
             surface.can_hover=!start;
             publish_surface(surface);
         } else if (owner_==Owner::pc_page) {
@@ -427,7 +428,12 @@ void Coordinator::collect_submission(Submitted &s, SourceRam ram,
     s.viewport_matches=viewport_matches;
     if (owner_ == Owner::field) {
         const auto field = field_.collected(ram,frame);
-        if (viewport_matches && field.frame == frame && field_unblocked(ram)) s.data = field;
+        if (viewport_matches && field.frame == frame && field_unblocked(ram)) {
+            s.data = field;
+            if (const auto *goal=field_.destination())
+                ::at1::hud_source::publish_field_marker(frame,
+                    {*goal,field.camera_identity,field.camera_generation,field.viewport});
+        }
     } else if (owner_ == Owner::pc_page) {
         if(const auto *pc=at1_system_menu::pointer_collect(frame,environment_.revision(),viewport_matches))s.data=*pc;
     } else if (!std::holds_alternative<std::monostate>(drawn_navigation_) && drawn_navigation_==live_navigation_) {

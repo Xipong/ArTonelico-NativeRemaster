@@ -39,7 +39,6 @@ std::uint32_t Coordinator::commit_modal_input(int pending, bool valid, std::uint
 std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSourceRamView ram,
                                             std::uint32_t original,bool cancelling) {
     frame_boundary(ram);
-    if(cancelling&&owner_!=Owner::battle&&owner_!=Owner::recipe&&owner_!=Owner::main_menu&&owner_!=Owner::shop&&owner_!=Owner::items_target&&owner_!=Owner::items_confirmation&&owner_!=Owner::items)return original;
     if (owner_==Owner::title || owner_==Owner::title_extra || owner_==Owner::reyvateil) {
         const auto sp=c.r[29].w[0], selector=c.r[4].w[0];
         if (!visible_geometry_ || !image_fresh(visible_geometry_->identity.source) ||
@@ -75,7 +74,16 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
             while (transport_.take(frame_,menu_surface_,command)) {}
             return original;
         }
-        if (!transport_.take(frame_,menu_surface_,command) || !selects_row(command.action)) return original;
+        // Extra and its viewer popups have a native Back branch at 11E900.
+        // Keep RMB in the live mailbox across the preceding Confirm read.
+        if (cancelling) {
+            if (!popup || !(ram.u16(selector+1036)&0x400) ||
+                !transport_.take_if(frame_,menu_surface_,command,[](PointerAction a){return a==PointerAction::cancel;}))
+                return original;
+            at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
+            return 0x4000u;
+        }
+        if (!transport_.take_if(frame_,menu_surface_,command,selects_row)) return original;
         for (unsigned i=0;i<visible_geometry_->count;++i) {
             if (!visible_geometry_->bounds[i].contains(command.x,command.y)) continue;
             const auto flags=popup ? ram[selector+i] : 3;
@@ -85,6 +93,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
         }
         return original;
     }
+    if(cancelling&&owner_!=Owner::battle&&owner_!=Owner::recipe&&owner_!=Owner::main_menu&&owner_!=Owner::shop&&owner_!=Owner::items_target&&owner_!=Owner::items_confirmation&&owner_!=Owner::items)return original;
     if (confirm_pending_!=-1) {
         // Native input wins even when its confirm branch skips the cancel read.
         if (original || native_pad_activity(ram)) {revoke();return original;}

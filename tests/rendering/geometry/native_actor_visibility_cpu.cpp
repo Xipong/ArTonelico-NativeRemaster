@@ -1322,6 +1322,7 @@ int main(int argc,char **argv) { try {
         check(draw.frame==motion_frame && battle_finishes==finishes+1,"battle part lost its source frame or close");
         check(ld32(command)==scratch,"restored part entered the retired packet writer");
         const auto first=battle_parts.back();
+        check(first->actor_local_revision,"battle part has no sealed HSE chart");
         const auto first_camera=draw.source.camera;
         ++motion_frame;
         c=continuation;
@@ -1336,8 +1337,17 @@ int main(int argc,char **argv) { try {
         fixture_projection(c);
         resident_effect::run(c);
         const auto changed=battle_parts.back();
-        check(changed!=first && changed->geometry==first->geometry && changed->palette_source.image.bank==3 &&
+        check(changed!=first && changed->geometry==first->geometry &&
+              changed->actor_local_revision==first->actor_local_revision && changed->palette_source.image.bank==3 &&
               first->palette_source.image.bank==2,"battle palette update replaced geometry or an earlier placement");
+        st32(actor+battle::sprite_at+116,0x40808080);
+        c=continuation;
+        fixture_projection(c);
+        resident_effect::run(c);
+        const auto faded=battle_parts.back();
+        check(faded->geometry==changed->geometry && faded->actor_local_revision!=changed->actor_local_revision &&
+              faded->tint==0x40808080 && changed->tint==0x80808080,
+              "battle part fade must be a sealed change without rebuilding its mesh");
         retired_actors.clear();
         battle::retire(actor);
         c=continuation;

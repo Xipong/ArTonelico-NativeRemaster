@@ -315,6 +315,12 @@ public:
                (cancel ? surface_.can_cancel : surface_.can_advance);
     }
     bool take(std::uint64_t frame, std::uint64_t generation, PointerCommand &out, bool scroll_only = false) {
+        return take_if(frame,generation,out,[scroll_only](PointerAction action) {
+            return !scroll_only || action==PointerAction::increment || action==PointerAction::decrement;
+        });
+    }
+    template<std::predicate<PointerAction> Accept>
+    bool take_if(std::uint64_t frame,std::uint64_t generation,PointerCommand &out,Accept accept) {
         auto lock=lock_input();
         // A late reader cannot retire a newer menu's input. Publication,
         // viewport and focus changes already revoke their own commands.
@@ -329,10 +335,9 @@ public:
                 (command.action != PointerAction::position || command.gesture == gesture_);
             if (live && uses_scene_picture(command.action) &&
                 (!current || command.presented_frame>surface_.frame)) return false;
-            // An earlier source hook may consume wheel only. Preserve a valid
-            // click/cancel at the head for its established original handler.
-            if (scroll_only && live && command.action != PointerAction::increment &&
-                command.action != PointerAction::decrement) return false;
+            // Separate wheel, confirm and cancel reads must leave each other's
+            // live event at the head until its original handler runs.
+            if (live && !accept(command.action)) return false;
             head_ = (head_ + 1) % unsigned(commands_.size());
             --size_;
             if (!live || (command.action == PointerAction::cancel && !surface_.can_cancel)) continue;
