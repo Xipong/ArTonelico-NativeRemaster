@@ -139,7 +139,7 @@ public:
     double tempo() const { return tempo_.load(std::memory_order_relaxed); }
     // Publish the end of the previous timeline before pushing its replacement.
     // The next callback can drop the old PCM and fade without losing new PCM.
-    void flush() { timeline_start_.store(stretcher_.head(), std::memory_order_release); }
+    void flush();
     // Output unplug/reopen: the next callback drops stale queued sound AND its
     // old fade/tempo history. Producer/game counters and source clocks continue.
     void device_discontinuity() { device_reset_.store(true, std::memory_order_relaxed); }
