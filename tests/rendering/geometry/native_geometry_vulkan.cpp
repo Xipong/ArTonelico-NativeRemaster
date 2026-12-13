@@ -2,9 +2,21 @@
 // No game assets, gameplay, swapchain presents or timing claims are involved.
 #include "native_display_fixture.hpp"
 #include "at1_qmap_records.hpp"
+#include "render/gpu/scene/internal.hpp"
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+namespace {
+unsigned visibility_dispatches{};
+}
+extern "C" void __real_at1VkEncoderDispatch(At1VkEncoder,const At1VkComputeDispatch *,std::size_t,
+                                             const At1VkComputeUse *,std::size_t);
+extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder encoder,const At1VkComputeDispatch *dispatches,std::size_t count,
+                                             const At1VkComputeUse *resources,std::size_t resource_count) {
+    for (std::size_t i=0;i<count;++i)
+        if (dispatches[i].pipeline==ps2::renderer::gpu::hw::g_gpu.world_indirect_compute) ++visibility_dispatches;
+    __real_at1VkEncoderDispatch(encoder,dispatches,count,resources,resource_count);
+}
 namespace ps2::renderer {
 std::uint64_t render_source_frame() noexcept { return 0; }
 std::uint64_t input_source_frame() noexcept {return 1;}
@@ -88,6 +100,43 @@ scene_source::WorldDraw world_shape(unsigned id,scene_source::WorldTopology topo
     for(unsigned axis=0;axis<3;++axis)camera.axes[axis][axis]=object.billboard[axis][axis]=1.f;
     object.anchor={0,0,0,1};
     return object;
+}
+void actor_rectangle_visibility() {
+    constexpr unsigned width=64,height=32;
+    native_scene_extent(width,height,width,height,false);
+    ::at1::camera::publish_x_scale(1.f);
+    const auto sample=[&](unsigned kind,unsigned &dispatches) {
+        ++color_owner;++depth_owner;
+        auto s=target(width,height);
+        s.ctx[0].frame|=std::uint64_t(PSMCT24)<<24;
+        s.ctx[0].zbuf=(0x2000u/32)|(10ull<<24);
+        s.ctx[0].test=0x50000u;
+        publish_target(s);
+        auto clear=s;clear.ctx[0].test=0;stock_clear(clear,width,height);
+        const auto before=visibility_dispatches;
+        auto sprite=world_shape(0xb51001+kind,scene_source::WorldTopology::rectangle,{{48,4},{80,24}},0x80853311u);
+        sprite.source.kind=kind;
+        draw_world_geometry(s,sprite);
+        sprite=world_shape(0xb51011+kind,scene_source::WorldTopology::rectangle,{{76,5},{88,24}},0x800040ffu);
+        sprite.source.kind=kind;
+        draw_world_geometry(s,sprite);
+        auto colors=color_pixels(width*4);
+        auto zs=exact_depth();
+        dispatches=visibility_dispatches-before;
+        need((colors[10*width+56]&0xffffffu)==0x853311u,"actor test draws the viewport-clipped sprite");
+        need((colors[10*width+30]&0xffffffu)==0u && zs[10*width+30]==0u,
+             "outside actor sprite does not touch the target");
+        return std::pair{std::move(colors),std::move(zs)};
+    };
+    unsigned general{},actor{};
+    const auto reference=sample(scene_source::qmap_rectangle,general);
+    const auto actual=sample(scene_source::actor_sprite,actor);
+    need(actual==reference,"actor roster preserves all color and raw depth pixels");
+    if (hw::g_gpu.world_indirect_compute) {
+        need(general!=0,"generic non-actor rectangle exercises separate visibility");
+        need(actor==0,"authored actor rectangle does not dispatch visibility");
+    }
+    std::cout<<"PASS actor rectangle fixed roster: "<<general<<" → "<<actor<<" World visibility dispatches.\n";
 }
 void world_surface_pixels(unsigned scale) {
     constexpr unsigned width=64,height=32;
@@ -512,6 +561,7 @@ int run(const char *folder) {
     }
     for(unsigned scale:{1u,2u})world_surface_pixels(scale);
     world_offscreen_surface_pixels();
+    actor_rectangle_visibility();
     atlas_kicks();
     qmap_coplanar_surfaces(scene_source::WorldTopology::strip,0xa40001);
     qmap_coplanar_surfaces(scene_source::WorldTopology::fan,0xa40003);
