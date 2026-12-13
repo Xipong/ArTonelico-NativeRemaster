@@ -12,10 +12,16 @@ bool equal_raster_bytes(const T &a,const T &b) noexcept {
     return std::memcmp(&a,&b,sizeof(T))==0;
 }
 struct SampledCamera {
+    const scene_source::CameraKey field=visual_state::active_scene_sampler ?
+        visual_state::active_scene_sampler->field_camera : scene_source::CameraKey{};
     std::optional<::at1::vulkan_scene::VisualCamera> camera;
     std::optional<OwnedScene::CameraInputs> validated;
     bool consistent=true;
     void observe(const scene_source::Camera &c,float projection) {
+        // Effects can use a separate camera in the same picture. Only the
+        // field owner can nominate the shot used by the click and its marker.
+        if(field.identity && c.identity!=field.identity)return;
+        if(field.identity && c.generation!=field.generation) {consistent=false;return;}
         // Most World parts share one finite view. Transient sample slots
         // can change at the same address, so compare values, never pointers.
         if(!consistent || (validated && validated->matches(c)))return;

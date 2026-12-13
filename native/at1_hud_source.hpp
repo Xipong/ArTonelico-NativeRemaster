@@ -84,6 +84,7 @@ struct FrameRoster {
     PartyRoster party;
     std::shared_ptr<const presented_geometry::Source> pointer;
     FieldMarker marker{};
+    ps2::scene_source::CameraKey field_camera{};
 };
 // EE assembles one source at a time. Its existing ordered picture marker
 // carries the finished roster, including when the render owner is delayed.
@@ -97,9 +98,12 @@ struct RosterWriter {
     }
 };
 inline thread_local RosterWriter roster_writer;
-inline void publish_field_marker(std::uint64_t frame,const FieldMarker &marker) {
-    if (frame>roster_writer.sealed && roster_writer.select(frame))
-        roster_writer.current.marker=marker;
+inline void publish_field(std::uint64_t frame,ps2::scene_source::CameraKey camera,
+                          std::uint64_t viewport,const std::array<float,3> *destination) {
+    if (frame<=roster_writer.sealed || !roster_writer.select(frame)) return;
+    auto &source=roster_writer.current;
+    source.field_camera=camera;
+    source.marker=destination ? FieldMarker{*destination,camera.identity,camera.generation,viewport} : FieldMarker{};
 }
 inline bool begin_party(const ScenePartyTicket &t) {
     if (t.epoch!=epoch.load(std::memory_order_acquire) || t.frame<=roster_writer.sealed || !roster_writer.select(t.frame)) return false;
