@@ -60,6 +60,29 @@ void test_search_edge() {
           "unity playback continues from the winning edge candidate");
 }
 
+void test_source_reset_tempo() {
+    // At a state load only the new timeline may steer the output speed.
+    // Precede the same 60 Hz producer with two different game speeds, then
+    // restart at the same callback phase, with the same samples and jitter.
+    for (unsigned block : {256, 512, 1024, 2048}) {
+        const auto replay = [&](unsigned old_hz) {
+            Sim sim({}, block);
+            for (int i = 0; i < 60; ++i) sim.run_frame(1.0 / old_hz);
+            Frames old;
+            sim.pipe.heard_tap.take(old);
+            sim.pipe.flush();
+            const auto before = sim.pipe.stats();
+            sim.t = sim.next_block = 2.5;
+            for (int i = 0; i < 30; ++i) sim.run_frame(1.0 / 60);
+            const auto after = sim.pipe.stats();
+            check(after.played > before.played && after.dry == before.dry,
+                  "loaded PCM plays without starvation");
+            return sim.finish().heard;
+        };
+        check(replay(30) == replay(60), "loaded PCM is independent of the abandoned source speed");
+    }
+}
+
 void test_output_gain() {
     PipeConfig config;
     config.stretch = false;
@@ -162,11 +185,14 @@ Frames render_after_restart(const Frames &old, const Frames &fresh, Restart reas
 
     // A recent 150 ms producer gap makes the real controller ask for tempo 0.2.
     // Use the same 32-frame producer batches as the SPU2 sink.
-    for (std::size_t i = 0; i < kFreshFrames; i += 32) pipe.push(&fresh[i * 2], 32, 0.15);
-    pipe.frame(0.15);
+    // Keep that gap on the new timeline instead of timing across a load.
+    pipe.push(fresh.data(), 32, 0.01);
+    pipe.frame(0.01);
+    for (std::size_t i = 32; i < kFreshFrames; i += 32) pipe.push(&fresh[i * 2], 32, 0.16);
+    pipe.frame(0.16);
     Frames out(kWitnessFrames * 2);
     for (std::size_t i = 0; i < kWitnessFrames; i += block)
-        pipe.render(&out[i * 2], std::min(block, kWitnessFrames - i), 0.151 + double(i) / kRate);
+        pipe.render(&out[i * 2], std::min(block, kWitnessFrames - i), 0.161 + double(i) / kRate);
     const auto stats = pipe.stats();
     check(stats.stretched == kWitnessFrames && stats.slowest == 0.2 && !stats.dry && !stats.dropped,
           "restart witness plays every frame through adaptive stretch, without drops or starvation");
@@ -286,6 +312,7 @@ int main(int argc, char **argv) {
         check(std::abs(frequency - 440) < 2.2, "side-only pitch is unchanged within 0.5 percent");
         check(gain > 0.95 && gain < 1.05, "side-only loudness stays within five percent");
     }
+    test_source_reset_tempo();
     const Frames a = pipe_signal(false), b = pipe_signal(true);
     bool same = a.size() == b.size();
     for (std::size_t n = 0; n < std::min(a.size(), b.size()) / 2; ++n) same = same && a[n * 2] == b[n * 2];

@@ -74,11 +74,11 @@ std::shared_ptr<OwnedScene> admit_many(std::span<const Draw> draws,bool motion,b
             fixed[i].r=30;fixed[i].g=180;fixed[i].b=60;fixed[i].a=128;
             if(material && material!=4) {fixed[i].x=i==1 ? 16*w : 0;fixed[i].y=i==2 ? 16*h : 0;fixed[i].z=100;}
         }
-        gpu::draw(state,fixed.data(),3,{},0,nullptr,false);
+        gpu::draw(state,fixed.data(),3,{},0,nullptr,Projection::scene);
     }
     for(const auto &draw:draws) {
         auto vertices=convert(draw);
-        gpu::draw(state,vertices.data(),3,{},0,nullptr,false,motion ? draw.effect_geometry : nullptr);
+        gpu::draw(state,vertices.data(),3,{},0,nullptr,Projection::scene,motion ? draw.effect_geometry : nullptr);
     }
     flush_all();
     auto scene=std::make_shared<OwnedScene>();scene->device=g_device;scene->continuity=1;

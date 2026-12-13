@@ -52,7 +52,7 @@ void start_ui_storage();
 void print_ui_storage_stats();
 std::uint64_t graphics_world_epoch();
 void consume_world_epoch();
-void consume_world_retire(const queue::Header &);
+unsigned consume_world_retire();
 void consume_authored_scene(const queue::Header &);
 // Render owner. Set once at a full display turn, stable across budget retries.
 extern bool state_only;

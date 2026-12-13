@@ -329,7 +329,7 @@ std::shared_ptr<const live::WorldMesh> resident_mesh(
         const std::shared_ptr<const scene_source::WorldGeometry> &geometry);
 }
 
-void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc);
+void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc,bool source_right_edge=false);
 
 namespace internal {
 struct DialogueCapture {

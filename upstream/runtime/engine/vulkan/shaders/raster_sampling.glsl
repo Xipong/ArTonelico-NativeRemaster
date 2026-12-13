@@ -1012,6 +1012,37 @@ ivec4 shade_source(RasterVertex frag, uint b, vec3 dsx, vec3 dsy) {
     return source_rgba(frag,b,dsx,dsy,false,false);
 }
 
+// Match the once-rounded CPU projection even when the driver lowers fma
+// to separate float operations. A discrete edge is an integer; its offset
+// from center fits 12 significant bits for a <=4096-wide logical chart.
+float discrete_edge(float offset,float scale,float center) {
+    precise float head=uintBitsToFloat(floatBitsToUint(scale)&0xfffff000u);
+    precise float major=offset*head;
+    precise float minor=offset*(scale-head);
+    precise float edge=center+major;
+    precise float residual=(center-edge)+major;
+    return edge+(residual+minor);
+}
+
+// Exact half-open test: 2*edge*pixels > (2*x+1)*logical. Projected
+// edges and pixel centers can both round to the same float after scaling.
+// For a positive binary32 edge, 2*edge = significand / 2^shift. Subtract
+// one before the shift so equality stays on the left of the cell.
+bool discrete_after(float edge,uint pixels,uint sample_x2) {
+    if(edge<=0.0) {return false;}
+    uint bits=floatBitsToUint(edge);
+    uint shift=149u-(bits>>23u); // >=10 for a chart up to 4096 wide
+    uint high,low;
+    umulExtended((bits&0x7fffffu)|0x800000u,pixels,high,low);
+    high-=uint(low==0u);
+    low-=1u;
+    if(shift>=32u) {
+        // A 24 by 32 bit product has at most 56 bits.
+        return shift<56u && (high>>(shift-32u))>=sample_x2;
+    }
+    return ((high<<(32u-shift))|(low>>shift))>=sample_x2;
+}
+
 RasterVertex discrete_fragment(RasterVertex raw) {
     RasterVertex result=raw;
     if(raw.line_info.x==0.0) {return result;}
@@ -1022,9 +1053,9 @@ RasterVertex discrete_fragment(RasterVertex raw) {
     precise float center=view.x*0.5;
     // Invert the physical sample center only to locate candidate steps.
     // The projected cell edges below decide ownership, including exact ties.
-    precise float sample_x=(float(pixel.x)+0.5)*view.x;
+    uint sample_x2=(pixel.x*2u+1u)*size.x;
     uint row=((pixel.y*2u+1u)*size.y)/(pixels.y*2u);
-    precise vec2 cell=vec2(floor((sample_x/float(pixels.x)-center)/scale+center),float(row));
+    precise vec2 cell=vec2(floor((float(sample_x2)*0.5/float(pixels.x)-center)/scale+center),float(row));
     uint b=setup_base(raw.si);
     uvec4 clip=uvec4(setups[b+10u]&65535u,setups[b+11u]&65535u,setups[b+10u]>>16u,setups[b+11u]>>16u);
     result.line_info.x=-1.0;
@@ -1044,12 +1075,12 @@ RasterVertex discrete_fragment(RasterVertex raw) {
         precise vec2 rounded=sign(p)*floor(abs(p)+vec2(0.5));
         if(any(lessThan(rounded,vec2(clip.xy))) || any(greaterThan(rounded,vec2(clip.zw)))) {continue;}
         if(rounded.y!=float(row)) {continue;}
-        precise float lx=fma(rounded.x-center,scale,center);
-        precise float rx=fma(rounded.x+1.0-center,scale,center);
+        precise float lx=discrete_edge(rounded.x-center,scale,center);
+        precise float rx=discrete_edge(rounded.x+1.0-center,scale,center);
         // Keep fractional Hor+ edges until the half-open pixel test, just
         // like projected_sample_start on the authored screen path.
-        if(fma(lx,float(pixels.x),-sample_x)>0.0 ||
-           fma(rx,float(pixels.x),-sample_x)<=0.0) {continue;}
+        if(discrete_after(lx,pixels.x,sample_x2) ||
+           !discrete_after(rx,pixels.x,sample_x2)) {continue;}
         result.line_info.x=raw.line_info.x;
         result.col=trunc(raw.line_color0+(raw.line_color1-raw.line_color0)*t);
         result.st=raw.line_st0.xyz*(1.0-t)+raw.line_st1.xyz*t;

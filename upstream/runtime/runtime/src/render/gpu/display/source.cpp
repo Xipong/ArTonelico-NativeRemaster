@@ -480,7 +480,7 @@ Batch &begin_primitive(const Context &target,const std::uint32_t *setup) {
 void draw_impl(const State &st, const Vertex *v, int count, const at1::hud_source::TextureSource &image,
                       std::uint32_t sample_u,
                       const ::at1::display_resources::RasterBand &band={},
-                      const screen_source::CaptionPaint *caption=nullptr,bool viewport_space=false,
+                      const screen_source::CaptionPaint *caption=nullptr,screen_source::Projection projection={},
                       const std::shared_ptr<const screen_source::EffectGeometry> &effect={},
                       std::array<std::uint8_t,3> effect_vertices={0,1,2}) {
     if (!initialized) throw std::logic_error("Cannot draw before GPU initialization");
@@ -580,7 +580,8 @@ void draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
     }
 
     rec.effect=effect;rec.effect_vertices=effect_vertices;rec.effect_origin={ofx,ofy};
-    if(viewport_space)rec.provenance|=hw::kSceneViewportSpace;
+    if(projection==screen_source::Projection::viewport)rec.provenance|=hw::kSceneViewportSpace;
+    if(projection==screen_source::Projection::source_right_edge)rec.provenance|=hw::kSceneSourceRightEdge;
     minx = std::max(minx, 0);
     miny = std::max(miny, 0);
     maxx = std::min(maxx, 2047);
@@ -647,9 +648,9 @@ void draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
 }
 
 void draw(const State &st,const Vertex *v,int count,const at1::hud_source::TextureSource &image,std::uint32_t sample_u,
-          const screen_source::CaptionPaint *caption,bool viewport_space,
+          const screen_source::CaptionPaint *caption,screen_source::Projection projection,
           const std::shared_ptr<const screen_source::EffectGeometry> &effect,std::array<std::uint8_t,3> effect_vertices) {
-    draw_impl(st,v,count,image,sample_u,{},caption,viewport_space,effect,effect_vertices);
+    draw_impl(st,v,count,image,sample_u,{},caption,projection,effect,effect_vertices);
 }
 
 void publish_band_image(const ::at1::display_resources::BandImage &image) {
@@ -759,11 +760,11 @@ void draw_retained_world_geometry(const MaterialState &state,scene_source::World
     emit_world_geometry(state,std::move(draw),&camera,frame,nullptr,nullptr,texture_surface);
 }
 
-void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired) {
+void retire_world_geometry(const WorldRetirements &batch) {
     // Finish prior ordered source-value preparation before removing its live
     // resource key. Retained frame leases continue to own the encoded buffers.
     flush_all();
-    hw::scene_world_retire_range(begin,bytes,retired);
+    hw::scene_world_retire(batch);
 }
 
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &value) {

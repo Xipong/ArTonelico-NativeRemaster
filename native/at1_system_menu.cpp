@@ -246,8 +246,10 @@ constexpr RetailGlyph pc_japanese_glyphs[]{
     {U'ク',0x834e,107}, {U'ゲ',0x8351,110}, {U'サ',0x8354,113}, {U'シ',0x8356,115},
     {U'ジ',0x8357,116}, {U'ス',0x8358,117}, {U'ズ',0x8359,118}, {U'ソ',0x835c,121},
     {U'タ',0x835e,123}, {U'ダ',0x835f,124}, {U'ッ',0x8362,127}, {U'テ',0x8365,130},
-    {U'デ',0x8366,131}, {U'ド',0x8368,133}, {U'ナ',0x8369,134}, {U'バ',0x836f,140},
-    {U'フ',0x8374,145}, {U'ペ',0x8379,150}, {U'ム',0x8380,156}, {U'リ',0x838a,166},
+    {U'デ',0x8366,131}, {U'ド',0x8368,133}, {U'ナ',0x8369,134}, {U'ニ',0x836a,135},
+    {U'バ',0x836f,140}, {U'フ',0x8374,145}, {U'プ',0x8376,147}, {U'ペ',0x8379,150},
+    {U'マ',0x837d,154}, {U'ム',0x8380,156}, {U'メ',0x8381,157}, {U'ャ',0x8383,159},
+    {U'ュ',0x8385,161}, {U'リ',0x838a,166},
     {U'ル',0x838b,167}, {U'ロ',0x838d,169}, {U'ン',0x8393,175}, {U'ー',0x815b,176},
     {U'一',0x88ea,488}, {U'上',0x8fe3,726}, {U'下',0x89ba,597}, {U'不',0x9573,894},
     {U'中',0x9286,383}, {U'了',0x97b9,1031}, {U'他',0x91bc,810}, {U'以',0x88c8,901},
@@ -272,6 +274,7 @@ constexpr RetailGlyph pc_japanese_glyphs[]{
     {U'未',0x96a2,803}, {U'本',0x967b,594}, {U'枚',0x9687,1396}, {U'果',0x89ca,449},
     {U'枠',0x9867,2076}, {U'柄',0x95bf,1508}, {U'楽',0x8a79,838}, {U'標',0x9557,1181},
     {U'機',0x8b40,883}, {U'次',0x8e9f,699}, {U'正',0x90b3,721}, {U'比',0x94e4,1363},
+    {U'決',0x8c88,767},
     {U'消',0x8fc1,482}, {U'済',0x8dcf,915}, {U'減',0x8cb8,937}, {U'準',0x8f80,763},
     {U'無',0x96b3,642}, {U'率',0x97a6,494}, {U'理',0x979d,643}, {U'生',0x90b6,464},
     {U'用',0x9770,447}, {U'画',0x89e6,837}, {U'略',0x97aa,1648}, {U'直',0x92bc,722},
@@ -280,7 +283,8 @@ constexpr RetailGlyph pc_japanese_glyphs[]{
     {U'終',0x8f49,785}, {U'絵',0x8a47,964}, {U'維',0x88db,1570}, {U'縮',0x8f6b,1425},
     {U'自',0x8ea9,733}, {U'行',0x8d73,678}, {U'表',0x955c,781}, {U'補',0x95e2,1459},
     {U'要',0x9776,944}, {U'解',0x89f0,738}, {U'言',0x8cbe,664}, {U'設',0x90dd,1010},
-    {U'試',0x8e8e,717}, {U'詳',0x8fda,1271}, {U'認',0x9446,1195}, {U'語',0x8cea,1857},
+    {U'試',0x8e8e,717}, {U'話',0x9862,777}, {U'詳',0x8fda,1271},
+    {U'認',0x9446,1195}, {U'語',0x8cea,1857},
     {U'起',0x8b4e,782}, {U'軽',0x8c79,1672}, {U'追',0x92c7,603}, {U'途',0x9372,772},
     {U'速',0x91ac,1248}, {U'進',0x9069,1017}, {U'遅',0x9278,1302}, {U'適',0x934b,1318},
     {U'選',0x9149,1263}, {U'部',0x9594,613}, {U'量',0x97ca,1241}, {U'開',0x8a4a,707},
@@ -895,6 +899,40 @@ void prepare_pc_font(const std::filesystem::path &root) {
     }
 #else
     throw std::runtime_error(profile.file + ": window build lacks its settings font inventory");
+#endif
+#ifdef AT1_PC_FONT_SHA256
+    // Keep the 24px tiles and advances as the layout authority. Only the
+    // coverage sent to the renderer gets denser. The fallback face should
+    // not become blurry merely because the optional Days One catalog is off.
+    try {
+#ifndef _WIN32
+        const auto &outline = face;
+#else
+        const auto bytes = at1::caption_outline::read_bundled_face(root / profile.file);
+        const at1::caption_outline::Font outline(bytes, at1::caption_outline::bundled_face);
+#endif
+        constexpr int density = at1::native_ui::label_raster_density;
+        constexpr int side = at1::native_ui::label_font_units;
+        for (unsigned i = 0; i < atlas->size(); ++i) {
+            const auto glyph = outline.rasterize_pixels(at1::caption_outline::scalar(i), profile.em*density);
+            const int x = density + glyph.x, y = profile.baseline*density + glyph.y;
+            if (x < 0 || y < 0 || x + int(glyph.width) > side || y + int(glyph.height) > side)
+                throw std::runtime_error("settings outline exceeds its tile");
+            auto high = std::make_shared<at1::native_ui::HighGlyph>();
+            for (unsigned row = 0; row < glyph.height; ++row) {
+                for (unsigned col = 0; col < glyph.width; ++col) {
+                    const auto alpha = (glyph.alpha[row*glyph.width+col]*15+127)/255;
+                    const auto px = x+col;
+                    (*high)[(y+row)*(side/2)+px/2] |= std::uint8_t(alpha<<((px&1)*4));
+                }
+            }
+            (*atlas)[i].high = std::move(high);
+        }
+    } catch (const std::exception &error) {
+        // The canvas contract requires the entire page to use one density.
+        for (auto &tile : *atlas) tile.high.reset();
+        std::fprintf(stderr,"[at1-native-ui] bundled PC outlines unavailable: %s\n",error.what());
+    }
 #endif
     bundled_pc_font = std::move(atlas);
 }

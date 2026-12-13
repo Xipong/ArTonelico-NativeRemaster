@@ -187,6 +187,7 @@ public:
     void begin_portrait(const Cpu&) noexcept;
     void portrait_draw(const Cpu&, unsigned kind,screen_source::Draw &) noexcept;
     void finish_portrait(const Cpu&) noexcept;
+    static void result_leaf_aperture(const Cpu &,screen_source::Primitive &) noexcept;
     void hud_number_draw(const Cpu &,screen_source::Draw &) noexcept;
     void hud_bar_draw(const Cpu &,screen_source::Draw &) noexcept;
     std::uint64_t text_xyz(std::uint64_t xyz) noexcept;

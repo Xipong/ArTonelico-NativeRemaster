@@ -1,5 +1,6 @@
 #include "at1_mono_audio.hpp"
 #include "at1_audio_contract.hpp"
+#include "at1_installed_stream.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/native_lossless_game.hpp"
@@ -22,16 +23,10 @@
 #include <utility>
 #include <vector>
 
-namespace ps2 {
-namespace {
-constexpr std::uint32_t music_member_count = 121;
-}
-}
-
 namespace ps2::at1_native_music {
 bool configure_original_cue_witness(std::string_view sha, std::uint32_t member, bool strict) {
     if (archive_replacement.enabled || original_cue_witness.enabled ||
-        sha != retail_sha256 || member >= music_member_count)
+        sha != retail_sha256 || member >= at1::installed_stream::member_count)
         return false;
     original_cue_witness = {.member = member, .enabled = true, .require_native_adx = strict};
     return true;
@@ -829,7 +824,7 @@ bool start(Cpu &cpu) {
     const auto member = cpu.r[5].w[0];
     if (!initialized || !disc::native_read_current(mount)) return returned(cpu);
     if (!bank) {
-        if (member >= music_member_count) return returned(cpu);
+        if (member >= at1::installed_stream::member_count) return returned(cpu);
         const unsigned index = std::binary_search(event_music_members.begin(), event_music_members.end(), member);
         auto &slot = music[index];
         auto &witness = at1_native_music::original_cue_witness;
@@ -967,7 +962,7 @@ void source_state(state::Stream &s) {
         if (s.saving()) continue;
         slot.gain = stream_gain(slot.attenuation);
         if (!live) continue;
-        if (!active || slot.member >= music_member_count || slot.source > MusicSource::lossless)
+        if (!active || slot.member >= at1::installed_stream::member_count || slot.source > MusicSource::lossless)
             throw std::runtime_error("invalid music cue state");
         const auto &witness = at1_native_music::original_cue_witness;
         slot.witnessed = witness.enabled && witness.member == slot.member;

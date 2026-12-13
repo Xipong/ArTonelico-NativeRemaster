@@ -143,12 +143,14 @@ bool capture_caption_image(Cpu &,unsigned context,const at1_tim2_transfer::Uploa
         }
         check(matched>0);++charge_uploads;return true;
     }
+    const bool result_heading=image.source.object==result::native_image+result::name_slots.size()+2;
     const bool green=image.source.object==result::native_image+result::name_slots.size()+1;
     unsigned ink=0;
     for(unsigned i=0;i<image.pixels.size();i+=4) {
         const auto *color=image.pixels.data()+i;
         if(!color[3])continue;
-        check(color[3]<=128 && color[0]==(green?52:255) && color[1]==(green?229:255) && color[2]==(green?180:255));
+        check(color[3]<=128 && (result_heading ||
+            (color[0]==(green?52:255) && color[1]==(green?229:255) && color[2]==(green?180:255))));
         ++ink;
     }
     check(ink>0);
@@ -563,6 +565,7 @@ int main(int argc,char **argv)try {
             (stretched?caption_aot::native_stretched:caption_aot::native)(c);
             check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
             const auto &draw=draws[0];
+            check(draw.projection==screen_source::Projection::source_right_edge);
             check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
             check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
             check(draw.vertices[0].rgba==std::uint32_t(words[4]) && c.budget==original.budget && c.pc==original.pc);
@@ -585,6 +588,59 @@ int main(int argc,char **argv)try {
     st32(0x322ef0,owner_call);
     auto restored_call=prepare_result(ResultPath::names,0);caption_aot::native(restored_call);
     check(draws.size()==1 && draws[0].paint && result_uploads==9);
+    for(const auto &row:at1::result_captions::summary) {
+        const auto make=[&](unsigned caller,bool shifted=false) {
+            auto c=prepare(row.owner.widget,0,95);
+            constexpr unsigned result_owner=0x1600100;
+            const auto texture=0xadeae0+row.owner.texture*320;
+            st64(texture+32,0x2000050000000000ull|(std::uint64_t(row.owner.tw)<<26)|(std::uint64_t(row.owner.th)<<30));
+            st64(outer+2240,result_owner);st64(outer+2256,caller);
+            st32(result_owner+row.position,std::uint32_t(c.r[22].d[0])+unsigned(shifted));
+            st32(result_owner+row.position+4,std::uint32_t(c.r[30].d[0]));
+            return c;
+        };
+        auto c=make(row.call+8);
+        std::memcpy(before.data(),g_ram,kRamSize);auto original=c;caption_aot::retail(original);
+        std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
+        std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
+        caption_aot::native(c);
+        check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
+        const auto &draw=draws[0];
+        // The caption image inherits its pane's aperture. The separate
+        // title ribbon keeps its original animation on the full chart.
+        check(draw.projection==(row.owner.widget==0x4a3e28 ?
+            screen_source::Projection::source_right_edge : screen_source::Projection::scene));
+        check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
+        check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
+        check(draw.vertices[0].rgba==std::uint32_t(words[4]) && c.budget==original.budget && c.pc==original.pc);
+        check((draw.paint->uv==std::array<unsigned,4>{32,32,row.slot.width*64+32,row.slot.height*64+32}));
+        auto bad=make(row.call+4);caption_aot::native(bad);
+        check(draws.size()==1 && !draws[0].paint);
+        auto off=make(row.call+8,true);caption_aot::native(off);
+        check(draws.size()==1 && !draws[0].paint);
+        const auto call=ld32(row.call);
+        st32(row.call,call^1u);
+        auto modified=make(row.call+8);caption_aot::native(modified);
+        check(draws.size()==1 && !draws[0].paint);
+        st32(row.call,call);
+    }
+    check(result_uploads==11);
+    // Item text and dividers enter the source FIFO without the sprite hook.
+    for(const auto &[leaf,frame]:std::array{std::pair{0x1324e0u,4464u},std::pair{0x116940u,2336u}}) {
+        constexpr unsigned sp=outer-8192;
+        Cpu c{}; c.r[29].d[0]=sp; c.r[31].d[0]=leaf;
+        st64(sp+64,leaf);
+        st64(sp+frame-40,0x1163f4);
+        for(unsigned owner:{0x323e8cu,0x322df0u}) {
+            st64(sp+frame,owner);
+            screen_source::Primitive draw;
+            draw.count=2;draw.vertices[1].x=(1728+646)*16;
+            at1_widescreen::Patch::result_leaf_aperture(c,draw);
+            check(draw.projection==(owner==0x323e8c ?
+                screen_source::Projection::source_right_edge : screen_source::Projection::scene));
+        }
+    }
+
     constexpr std::array charge_owners{
         std::pair{0x4a7f98u,0x307a28u},std::pair{0x4a7ff8u,0x307a40u},std::pair{0x4a80e8u,0x307b28u}
     };

@@ -345,7 +345,44 @@ static void shared_world_observation() {
     close(read(),40);
 }
 
+// A pan, zoom or particle resize must not spuriously rotate a held
+// direction. Even a one-bit change can move a corner onto another 12.4 cell.
+static void held_orientations() {
+    for(int degrees=-180;degrees<=180;++degrees) {
+        const auto angle=degrees*std::numbers::pi/180.;
+        const float c=float(std::cos(angle)),s=float(std::sin(angle));
+        auto a=camera(0,1);
+        a.axes={Vector{c,0,-s,0},Vector{0,1,0,0},Vector{s,0,c,0}};
+        a.eye={15,2,-30,1};
+        a.view=scene_camera::view_from_pose(a.axes,a.eye,a.bias_zoom);
+        auto b=a;
+        b.sample=2;b.time.time_ns=100;
+        b.projection[0][0]=b.projection[1][1]=b.bias_zoom[2]=2;
+        visual_state::CameraOwner owner;
+        owner.publish(a);
+        const auto zoom=owner.publish(b)->sample(50);
+        assert(zoom.axes==a.axes && zoom.view==a.view && zoom.projection[0][0]==1.5f);
+        auto pan=b;
+        pan.sample=3;pan.time.time_ns=200;
+        pan.eye[1]=6;
+        pan.view=scene_camera::view_from_pose(pan.axes,pan.eye,pan.bias_zoom);
+        const auto moved=owner.publish(pan)->sample(150);
+        auto expected=a.view;expected[3][1]=-4;
+        assert(moved.axes==a.axes && moved.view==expected && moved.eye[1]==4);
+
+        auto first=object(0),last=object(100);
+        first.particle.extent_rotation={-10,15,c,s};
+        last.particle.extent_rotation={-20,25,c,s};
+        visual_state::ObjectOwner particles;
+        particles.publish(first,{1,0});
+        WorldPose pose;
+        particles.publish(last,{1,100})->sample(pose,50);
+        assert((pose.particle.extent_rotation==Vector{-15,20,c,s}));
+    }
+}
+
 int main() {
+    held_orientations();
     shared_world_observation();
     sampled_pose_ownership();
     authored_camera_reads();

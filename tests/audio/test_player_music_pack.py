@@ -66,6 +66,19 @@ def test_authored_pack_probes_and_decodes_selected_window(check_command, tmp_pat
     assert check(check_command, tmp_path, f'1 17 "{filename}" - - - -', False, 3)["candidate_tracks"] == 0
 
 
+@pytest.mark.parametrize("deep", [False, True])
+def test_music_pack_candidates_respect_installed_cue_range(check_command, tmp_path, deep):
+    write_wav(tmp_path / "cue.wav", 16, frames=128)
+    unavailable = '0 121 "cue.wav" - - - -'
+    report = check(check_command, tmp_path, unavailable, deep, 3)
+    assert report["valid"] and report["candidate_tracks"] == 0
+    assert report["tracks"][0]["reason"] == "member_outside_game_range"
+    last = '0 120 "cue.wav" - - - -'
+    mixed = check(check_command, tmp_path, last + "\n" + unavailable, deep, 0)
+    assert mixed["candidate_tracks"] == 1
+    assert [row["candidate"] for row in mixed["tracks"]] == [True, False]
+
+
 def test_flac_damage_after_loop_is_reported_on_full_decode(check_command, tmp_path):
     encoder = shutil.which("ffmpeg")
     if not encoder:

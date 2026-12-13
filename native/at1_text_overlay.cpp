@@ -498,9 +498,44 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
         if(pair==ascii_pair(0))glyph.space=glyph.break_after=true;
         measured.push_back(glyph);++ordinary;i+=2;
     }
-    ::at1::text_flow::Layout planned;
-    const auto error=::at1::text_flow::plan(b,measured,std::uint32_t(width),planned);
-    require(error==::at1::text_flow::Error::none,::at1::text_flow::message(error));
+    namespace flow=::at1::text_flow;
+    namespace view=::at1::ui_coordinates::source;
+    constexpr int margin=::at1::dialogue_scene::edge_margin;
+    constexpr unsigned first_text=0xc3fbd8,last_text=first_text+5*480;
+    const auto slot=text-64;
+    // The setup has already selected style, speaker and tail at 13F224.
+    // 13FE24 adds the style-0 20px/16px padding on each side, 13FEC0
+    // adds the 24px header, and 13F7BC picks one tail quad. Reserve space
+    // for the original chrome before publishing a translated layout pointer.
+    const bool common=text>=first_text && text<last_text && (text-first_text)%480==0 &&
+        ld8(slot+18)==0;
+    unsigned line_limit=20;
+    auto width_limit=width;
+    if(common) {
+        const auto tail=ld8(slot+40);
+        const int tail_width=tail==3 ? 17 : tail==4 ? 35 : tail==5 ? 67 : tail==6 ? 74 : 0;
+        const int tail_height=tail==2 ? 35 : 0;
+        const int name_height=ld16(slot+42) ? 24 : 0;
+        width_limit=16u*(view::width-2*margin-40-tail_width);
+        const unsigned height_limit=16u*(view::height-2*margin-32-name_height-tail_height);
+        line_limit=std::min(20u,height_limit/(max_height+s.v));
+        require(line_limit,"translated dialogue row exceeds the common balloon safe area");
+        width=std::min(width,width_limit);
+    }
+    flow::Layout planned;
+    auto error=flow::plan(b,measured,std::uint32_t(width),planned,flow::Wrap::greedy,line_limit);
+    if(common && error==flow::Error::lines && width<width_limit) {
+        // Keep the source width unless auto-wrap would overflow vertically.
+        // Authored CR tokens are never removed and native metrics don't shrink.
+        for(auto candidate : {std::min(width*5/4,width_limit),std::min(width*3/2,width_limit),std::min(width*2,width_limit),width_limit}) {
+            if(candidate<=width)continue;
+            error=flow::plan(b,measured,std::uint32_t(candidate),planned,flow::Wrap::greedy,line_limit);
+            if(error!=flow::Error::lines)break;
+            width=candidate;
+        }
+    }
+    require(error!=flow::Error::lines || !common,"translated dialogue exceeds the common balloon safe area; split the reply or shorten its lines");
+    require(error==flow::Error::none,flow::message(error));
     if(alternate_font)validate_controls(tokens(b,true,target.grammar),tokens(planned.bytes,true,target.grammar));
     require(std::uint64_t(planned.lines)*(max_height+s.v)<=65535,"native proportional halfword height overflow");
     s.layout=std::move(planned.bytes);s.offsets=std::move(planned.offsets);s.advances=std::move(planned.advances);

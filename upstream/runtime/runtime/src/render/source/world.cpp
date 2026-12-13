@@ -8,6 +8,7 @@
 #include "at1_backdrop_source.hpp"
 #include "at1_fmv_hooks.hpp"
 #include "at1_movie_rectangle.hpp"
+#include "at1_widescreen.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "ui_storage.hpp"
 #include "../gpu/native_image_resources.hpp"
@@ -1049,6 +1050,7 @@ bool submit_screen(Cpu &cpu,const screen_source::Draw &source) {
         const auto stamp=world_stamp();
         auto *prefix=pending_material(stamp);
         QueuedPrimitive primitive{stamp,source};
+        at1_widescreen::Patch::result_leaf_aperture(cpu,primitive.primitive);
         if(prefix) {
             auto &values=prefix->material.values;
             values.overlay(primitive.primitive.material);
@@ -1064,7 +1066,7 @@ bool submit_screen(Cpu &cpu,const screen_source::Draw &source) {
         else if(const auto phase=at1_fmv::movie_column(cpu,source);phase!=at1_fmv::Column::none) {
             // The movie is presented in a classic viewport already. Do not
             // squeeze the decoded image into that viewport a second time.
-            primitive.primitive.viewport_space=true;
+            primitive.primitive.projection=screen_source::Projection::viewport;
             submit_movie_column(std::move(primitive),prefix!=nullptr,phase==at1_fmv::Column::last);
         } else
             submit_screen_operand(std::move(primitive),prefix!=nullptr);
@@ -1552,10 +1554,16 @@ void consume_world_epoch() {
     render_generation = std::move(queue::render().front_operand<GenerationLease>());
 }
 
-void consume_world_retire(const queue::Header &h) {
-    const auto &retired=queue::render().front_operand<scene_source::VisualTime>();
-    g_visual_owners.retire(h.arg0,h.arg1);
-    gpu::retire_world_geometry(h.arg0,h.arg1,retired);
+unsigned consume_world_retire() {
+    WorldRetirements batch;
+    const auto count=queue::render().visit_front_run<scene_source::VisualTime>(queue::kWorldRetire,
+        [&](const queue::Header &h,scene_source::VisualTime time) {
+            return batch.append(h.arg0,h.arg1,time);
+        });
+    assert(count);
+    for(const auto &item:batch.ranges())g_visual_owners.retire(item.begin,item.bytes);
+    gpu::retire_world_geometry(batch);
+    return count;
 }
 
 void consume_authored_scene(const queue::Header &h) {

@@ -1,6 +1,7 @@
 #include "ps2/native_lossless_game.hpp"
 #include "native_lossless_music.hpp"
 #include "at1_audio_contract.hpp"
+#include "at1_installed_stream.hpp"
 #include "at1_resource_selection.hpp"
 #include <ostream>
 #include <iomanip>
@@ -29,7 +30,7 @@ int inspect_game_lossless_pack(const std::filesystem::path &manifest,std::ostrea
         }
         const char *reason="requires_matching_live_game_header";
         if(entry.key.archive!=0)reason="not_music_archive";
-        else if(entry.key.member>0x7fffffffu)reason="member_outside_game_range";
+        else if(entry.key.member>=at1::installed_stream::member_count)reason="member_outside_game_range";
         else if(d.frame_count>0x7fffffffu)reason="unsupported_frame_count";
         else if(d.loop&&(!d.loop->begin||d.loop->begin%32))reason="unsupported_loop_geometry";
         const bool candidate=std::string_view(reason)=="requires_matching_live_game_header";
@@ -54,9 +55,9 @@ void disable_game_lossless() {
 }
 bool configure_game_lossless(std::string_view verified_boot_sha256,const std::filesystem::path &manifest) {
     disable_game_lossless();
-    const auto selected=at1::resource_selection::select(manifest);
+    const auto selected=::at1::resource_selection::select(manifest);
     if(!selected.replaced() || verified_boot_sha256!=at1_native_music::retail_sha256)return false;
-    at1::resource_selection::verify(selected,at1::resource_selection::Shape::file);
+    ::at1::resource_selection::verify(selected,::at1::resource_selection::Shape::file);
     auto next = std::make_shared<LosslessMusicCatalog>();
     if (!next->load_manifest(selected.path)) return false;
     catalog = std::move(next);

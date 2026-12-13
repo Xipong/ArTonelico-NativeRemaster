@@ -5,6 +5,7 @@
 #include "at1_scene_capture.hpp"
 #include "at1_world_uv_endpoint.hpp"
 #include "at1_room_visibility.hpp"
+#include "ps2/native_video.hpp"
 #include "at1_scene_camera.hpp"
 #include <string_view>
 #include <unordered_map>
@@ -1031,7 +1032,7 @@ void complete_motion_regression() {
     std::cout<<"Complete authored source: exact source seal and ordered foreground coverage across submissions\n";
 }
 
-void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_fan=false,bool panorama=false,bool replacement=false,bool affine=false,unsigned discrete=0,int model_program=-1,unsigned particle=0,bool verify_held_source=false,bool right_panorama=false,bool partial_panorama=false) {
+void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_fan=false,bool panorama=false,bool replacement=false,bool affine=false,unsigned discrete=0,int model_program=-1,unsigned particle=0,bool verify_held_source=false,bool right_panorama=false,bool partial_panorama=false,unsigned percent=100) {
     using namespace scene_source;
     namespace scene=::at1::vulkan_scene;
     const bool modeled=model_program>=0,skinned=model_program==5,mirrored=particle>=5;
@@ -1039,8 +1040,10 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     // uploads cannot accidentally hide per-instance camera writes.
     const unsigned instances=affine ? 8u : 1u;
     const auto tint_for=[](unsigned i) {return 0x80808080u^(128u*(i&1u))^(0x4000u*(i&2u))^(0x200000u*(i&4u));};
-    const unsigned w=panorama ? 640 : 128;
-    constexpr unsigned h=80,tbp=0x2200;
+    const unsigned logical_w=panorama ? 640 : 128;
+    constexpr unsigned logical_h=80,tbp=0x2200;
+    const auto raster=native_video::scene_extent(logical_w,logical_h,percent);
+    const auto select_extent=[&] {hw::scene_extent(raster.width,raster.height,logical_w,logical_h,true,x_scale);};
     const auto source=[panorama,affine,particle,right_panorama,partial_panorama](double t) {
         qmap_oracle::Qmap q{};
         q.version=qmap_version;q.kind=qmap_quad;
@@ -1184,7 +1187,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         if(model_program==4) {geometry->guard_count=2;geometry->guard_previous={Vector{1500,0,0,1},Vector{0,0,0,1}};}
         if(model_program==1)geometry->vertices[3].local={-15,-8,0,1};
     }
-    reset_apron_scene(); hw::scene_extent(w,h,w,h,true,x_scale);
+    reset_apron_scene(); select_extent();
     const std::array<unsigned,4> texels=right_panorama
         ? std::array{0x60487c1fu,0x60487c1fu,0x60487c1fu,0x60487c1fu}
         : std::array{0x80487c1fu,0x80675492u,0x80309f52u,0x80f04b82u};
@@ -1207,6 +1210,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         std::vector<RoomPlacement>{{{0,0,geometry},source(0).anchor}}) : nullptr;
     const auto frame=[&](std::uint64_t token,const qmap_oracle::Qmap &q,bool claimed,double time=0,
                          ApronWorldOwner *control_owner=nullptr,bool capture_cut=false) {
+        const unsigned w=logical_w,h=logical_h;
         auto &author=control_owner ? *control_owner : owner;
         hw::scene_visual_audit(token);
         const unsigned color_psm=right_panorama ? PSMCT32 : PSMCT24;
@@ -1531,7 +1535,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             hw::scene_world_retire_range(std::uint32_t(first),1,{1,apron_time(token)+1});
         }
         const auto picture=hw::scene_picture({fixture_color,w,h,token},claimed,true);
-        if (picture.width!=w || picture.height!=h) {
+        if (picture.width!=raster.width || picture.height!=raster.height) {
             std::cerr<<"Qmap picture "<<token<<" "<<picture.reason()<<" "<<picture.width<<'x'<<picture.height<<" detail";
             for (auto d:picture.detail) std::cerr<<' '<<std::hex<<d;
             std::cerr<<std::dec<<'\n';
@@ -1542,10 +1546,11 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         submit();
         auto pose=hw::take_visual_scene(token,layout,apron_time(token)+2*capture_cut);
         resolve_apron_pixels();
-        const auto depth=probe.read(depth_view,w,h);
-        hw::scene_extent(w,h,w,h,true,x_scale);
+        const auto depth=probe.read(depth_view,raster.width,raster.height);
+        select_extent();
         return std::tuple{std::move(target),std::move(pose),depth};
     };
+    const auto [w,h]=raster;
     const auto read_color=[&](At1VkTexture t) {
         const vulkan_test::Readback buf(g_device,w*h*4);
         const auto encoder=at1VkBeginEncoding(g_device);
@@ -1563,7 +1568,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     hw::SceneTexture held_source;
     if (verify_held_source) {
         hw::scene_visual_audit(first+1);
-        const auto picture=hw::scene_picture({fixture_color,w,h,first+1},true,true);
+        const auto picture=hw::scene_picture({fixture_color,logical_w,logical_h,first+1},true,true);
         held_source=hw::scene_seal_texture();
         need(picture.width==w && bool(held_source),
              "world hold did not publish the retained source");
@@ -1572,7 +1577,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         auto retained=hw::take_visual_scene(first+1,layout,apron_time(first+1));
         need(retained && left_pose && retained->scene==left_pose->scene,
              "repeated display bank invented a new authored scene");
-        hw::scene_extent(w,h,w,h,true,x_scale);
+        select_extent();
     }
     const auto right_token=first+1+verify_held_source;
     const auto [right,right_pose,right_z]=frame(right_token,source(1),true,1);
@@ -2249,6 +2254,9 @@ int field_regression(std::string_view test) {
         world_qmap_motion_regression(1.f,69901,false,false,false,false,1); // authored logical point cells
         world_qmap_motion_regression(3.f/4,69909,false,false,false,false,2); // signed line coverage and byte attributes
         world_qmap_motion_regression(5.f/6,69917,false,false,false,false,3); // connected line order and nonbinary aperture
+        // The physical sample test must not round a projected fractional
+        // edge onto the center of the adjacent pixel at 150% render scale.
+        world_qmap_motion_regression(5.f/6,69957,false,false,false,false,3,-1,0,false,false,false,150);
         world_qmap_motion_regression(3.f/4,69925,false,false,false,false,0,5); // HiP weighted pose and source normal recurrence
         world_qmap_motion_regression(1.f,69933,false,false,false,false,1,4); // source clip history across descriptors
         world_qmap_motion_regression(3.f/4,69941,false,false,false,false,0,1); // source backface rejection and strip parity

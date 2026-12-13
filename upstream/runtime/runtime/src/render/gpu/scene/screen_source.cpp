@@ -454,7 +454,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // A draw with no physical samples cannot read or write the native
         // attachments. Refuse only a material that could affect the picture.
         std::uint32_t sc[4];
-        scene_physical_scissor(s,sc);
+        scene_physical_scissor(s,sc,bool(r.provenance&kSceneSourceRightEdge));
         if (!sc[2] || !sc[3]) continue;
         SC.culprit[0] = unsigned(r.kind())|r.provenance; SC.culprit[1] = s[0]; SC.culprit[2] = s[7];
         SC.culprit[3] = s[15]; SC.culprit[4] = s[14]; SC.culprit[5] = b.primitives.size();
@@ -593,7 +593,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const bool snapshot = feedback || copy_destination;
 
         if (!sc[2] || !sc[3]) continue;
-        const bool full_surface = !r.effect && unsigned(r.kind())==1 && scene_full_x_scissor(s[10]) &&
+        const bool full_surface = !(r.provenance&kSceneSourceRightEdge) && !r.effect && unsigned(r.kind())==1 && scene_full_x_scissor(s[10]) &&
             !(s[11]&65535u) && (s[11]>>16)>=SC.chart().logical_h-1 &&
             r.rectangle().origin[0]<=0 && r.rectangle().origin[1]<=0 && r.rectangle().origin[0]+r.rectangle().extent[0]>=SC.chart().logical_w && r.rectangle().origin[1]+r.rectangle().extent[1]>=SC.chart().logical_h &&
             (feedback || bank_copy || !(s[0]&(2u|4u)));

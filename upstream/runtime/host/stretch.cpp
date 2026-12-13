@@ -279,6 +279,19 @@ double SoundPipe::waiting_frames() const {
 
 // ---- emulation thread
 
+void SoundPipe::flush() {
+    // A state load also abandons the previous producer's timing. Do not
+    // stretch fresh PCM to the old scene's rate or count load time as a gap.
+    marks_next_ = marks_count_ = 0;
+    alive_ = wait_since_ = 0.0;
+    last_push_t_ = pace_frame_time_ = -1.0;
+    pace_limit_ms_ = config_.pace_ms;
+    last_push_.store(-1.0, std::memory_order_relaxed);
+    rate_.store(1.0, std::memory_order_relaxed);
+    frame_gap_.store(0.0, std::memory_order_relaxed);
+    timeline_start_.store(stretcher_.head(), std::memory_order_release);
+}
+
 void SoundPipe::push(const std::int16_t *lr, std::size_t frames, double now) {
     if (last_push_t_ >= 0.0) {
         const double gap = now - last_push_t_;

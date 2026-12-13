@@ -184,7 +184,7 @@ class CameraSegment {
     Camera from_,to_;
     std::shared_ptr<const CameraSegment> sealed_arrival_;
     bool requested_{};
-    enum class Motion { cut, stationary, moving };
+    enum class Motion { cut, stationary, fixed_axes, moving };
     struct Coefficients {
         Motion motion{Motion::cut};
         Vector from_rotation{},to_rotation{};
@@ -194,9 +194,10 @@ class CameraSegment {
     const Coefficients &coefficients() const noexcept {
         std::call_once(prepared_,[this] {
             if(!scene_camera::compatible(from_,to_))return;
-            if(from_.view==to_.view && from_.projection==to_.projection && from_.axes==to_.axes &&
-               from_.eye==to_.eye && from_.bias_zoom==to_.bias_zoom) {
-                coefficients_.motion=Motion::stationary;
+            if(from_.axes==to_.axes) {
+                const bool held=from_.view==to_.view && from_.projection==to_.projection &&
+                                from_.eye==to_.eye && from_.bias_zoom==to_.bias_zoom;
+                coefficients_.motion=held ? Motion::stationary : Motion::fixed_axes;
                 return;
             }
             coefficients_={Motion::moving,scene_camera::detail::quaternion(from_.axes),
@@ -228,10 +229,16 @@ public:
         const auto t=phase(from_.time,to_.time,time_ns);
         auto sampled=to_;
         sampled.time.time_ns=time_ns;
-        sampled.axes=scene_camera::detail::basis(rotation(segment.from_rotation,segment.to_rotation,t));
         sampled.eye=mix(from_.eye,to_.eye,t);
         sampled.bias_zoom=mix(from_.bias_zoom,to_.bias_zoom,t);
-        sampled.view=scene_camera::view_from_pose(sampled.axes,sampled.eye,sampled.bias_zoom);
+        if(segment.motion==Motion::fixed_axes) {
+            // With fixed axes, -R^T*eye + bias is affine. Interpolate the
+            // authored translation directly, preserving held VU rounding.
+            sampled.view[3]=mix(from_.view[3],to_.view[3],t);
+        } else {
+            sampled.axes=scene_camera::detail::basis(rotation(segment.from_rotation,segment.to_rotation,t));
+            sampled.view=scene_camera::view_from_pose(sampled.axes,sampled.eye,sampled.bias_zoom);
+        }
         for(unsigned i=0;i<3;++i)
             sampled.projection[i][i]=std::lerp(from_.projection[i][i],to_.projection[i][i],t);
         return sampled;
@@ -402,8 +409,7 @@ struct ObjectChannels final : ObjectSegment {
             // arc rather than a chord that changes the quad's area during a turn.
             draw.particle.extent_rotation=mix(from.particle.extent_rotation,to.particle.extent_rotation,t);
             const auto &a=from.particle.extent_rotation,&b=to.particle.extent_rotation;
-            if(t>0 && t<1 && (a[2]!=1.f || b[2]!=1.f ||
-                    std::bit_cast<std::uint32_t>(a[3]) || std::bit_cast<std::uint32_t>(b[3]))) {
+            if(t>0 && t<1 && (a[2]!=b[2] || a[3]!=b[3])) {
                 const auto angle=std::atan2(a[3],a[2]);
                 const auto delta=std::remainder(std::atan2(b[3],b[2])-angle,2*std::acos(-1.f));
                 draw.particle.extent_rotation[2]=std::cos(angle+t*delta);

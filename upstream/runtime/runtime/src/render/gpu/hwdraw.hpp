@@ -20,6 +20,7 @@
 #include "at1_hud_source.hpp"
 #include "at1_native_capture.hpp"
 #include "at1_scene_source.hpp"
+#include "../world_retirements.hpp"
 #include "native_raster_state.hpp"
 #include "native_raster_shape.hpp"
 #include "native_rgb_binding.hpp"
@@ -196,6 +197,7 @@ void scene_world_draw(SceneWorldDraw &&);
 void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue>);
 // Release the owner's meshes/materials at the actual location/resource unload.
 // In-flight source and sampled frames retain their immutable GPU allocations.
+void scene_world_retire(const WorldRetirements &);
 void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired={});
 
 // Output clip in physical samples and the logical viewport that maps to them.

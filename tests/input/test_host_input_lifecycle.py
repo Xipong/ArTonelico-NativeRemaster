@@ -41,6 +41,8 @@ class HostInputLifecycle(unittest.TestCase):
         }
         start = window.index("        g_cursor.event(e,")
         parts["EVENT_ROUTING"] = window[window.index("\n", start)+1:window.index("        if (menu_owned)", start)]
+        start = window.index("        if (e.type == SDL_CONTROLLERAXISMOTION)", start)
+        parts["MOTION_ROUTING"] = window[start:window.index("        drain_native_actions();", start)]
         start = window.index("        if (e.type == SDL_CONTROLLERDEVICEADDED)")
         parts["HOTPLUG_ROUTING"] = window[start:window.index("        if (e.type == SDL_JOYDEVICEADDED", start)]
         for name, source in parts.items():

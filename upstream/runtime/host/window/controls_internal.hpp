@@ -54,7 +54,7 @@ void drain_native_actions();
 void open_available_pads();
 void load_pad_script(const std::string &path);
 bool scripted_pads();
-void load_keys();
+void load_keys(bool create_if_missing=true);
 void reload_keys_if_changed();
 void publish_key_bindings();
 bool rewrite_keys_file(const std::function<std::string(const std::string &)> &change, const char *what);

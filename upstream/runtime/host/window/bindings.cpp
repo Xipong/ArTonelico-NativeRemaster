@@ -51,7 +51,7 @@ void publish_key_bindings() {
 
 // Reads keys.ini completely; atomically creates defaults only when absent.
 // I/O failure preserves current bindings. Invalid parsed lines are still logged.
-void load_keys() {
+void load_keys(bool create_if_missing) {
     std::string text;
     bool have = false;
     try {
@@ -60,6 +60,7 @@ void load_keys() {
         have=snapshot.exists;
         if(have)text=snapshot.bytes;
         else {
+            if (!create_if_missing) return;
             const auto defaults=keymap::default_file_text();
             keymap_file::commit(path,snapshot,defaults);
             snapshot={true,defaults};

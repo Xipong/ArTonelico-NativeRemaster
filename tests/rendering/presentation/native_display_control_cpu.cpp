@@ -221,8 +221,10 @@ bool publish_image_step(const at1_tim2_transfer::Upload &upload,std::vector<std:
 // These endpoints only satisfy registrations made by init_graphics.
 // Reject unexpected work instead of simulating a renderer operation.
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &){std::abort();}
-void retire_world_geometry(std::uint32_t begin,unsigned bytes,scene_source::VisualTime){
-    assert(observe_model_cameras && begin==300 && bytes==1);
+std::vector<WorldRetirements> world_retirements;
+void retire_world_geometry(const WorldRetirements &batch) {
+    assert(observe_model_cameras);
+    world_retirements.push_back(batch);
 }
 bool check_pending_backdrop{};
 unsigned pending_bands{},pending_surfaces{};
@@ -2098,7 +2100,7 @@ void model_batch_contract() {
     batch.model[3][2]=std::numeric_limits<float>::quiet_NaN();
     assert(!submit(ee,0,std::move(batch)));
     batch.model[3][2]=0;
-    auto &ring = start_emulation(8);
+    auto &ring = start_emulation(64,true);
     assert(submit(ee,0,std::move(batch)) && batch.size()==0 && rejects([&]{(void)batch[0];}));
     ring.flush();
     process_until_not_busy(0);
@@ -2201,6 +2203,47 @@ void model_batch_motion() {
     assert(std::abs(sample(9,(c+d)/2)-12.f)<1e-5f); // batch to scalar
     assert(std::abs(sample(10,(d+e)/2)-20.f)<1e-5f); // scalar to batch
     assert(sample(1,c)==0.f); // earlier immutable publication unchanged
+    assert(gpu::world_retirements.size()==1);
+    const auto first=gpu::world_retirements.front().ranges();
+    assert(first.size()==1 && first[0].begin==300 && first[0].bytes==1 && first[0].retired.time_ns==b);
+
+    // Cross both a consumer batch and an elastic storage page. An image,
+    // a clock edge and a source seal each split the visible prefix.
+    queue::role()=queue::Role::Emulation;
+    ring.hold();
+    const auto release=at1_geometry::world_retire.load();
+    const auto clock=fixture_frame;
+    for(unsigned i=0;i<70;++i) {
+        ++fixture_frame;
+        release(500+i,2);
+    }
+    retire(91);
+    release(701,1);
+    ring.publish_vblank(unsigned(fixture_frame));
+    ring.hold();
+    release(702,1);
+    ps2::post_present();
+    release(703,1);
+    ring.flush();
+    process_until_not_busy(0);
+    assert(gpu::world_retirements.back().ranges().back().begin==702);
+    process_until_not_busy(0);
+    assert(ring.empty());
+    unsigned delivered=0;
+    for(unsigned i=1;i<gpu::world_retirements.size();++i) {
+        for(const auto &item:gpu::world_retirements[i].ranges()) {
+            if(delivered<70) {
+                const auto time=scene_source::source_time_ns((clock+delivered+1)*(kEeClock/60),kEeClock);
+                assert(item.begin==500+delivered && item.bytes==2);
+                assert(item.retired.epoch==scene_source::visual_epoch && item.retired.time_ns==time);
+            } else {
+                assert(gpu::world_retirements[i].ranges().size()==1);
+                assert(item.begin==701+delivered-70 && item.bytes==1);
+            }
+            ++delivered;
+        }
+    }
+    assert(delivered==73 && !gpu::retirements.empty() && gpu::retirements.back()==91);
 }
 
 void model_resource_accounting() {

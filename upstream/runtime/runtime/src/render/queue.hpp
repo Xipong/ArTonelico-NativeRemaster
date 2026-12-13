@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -244,6 +245,26 @@ public:
         if (write_ != published_) publish();
     }
     bool peek(Header &header);
+    // After peek(), inspect only acquired contiguous work in this page.
+    // A picture or clock edge can separate even two adjacent command cells.
+    // No acknowledgement until the caller finishes work and pops each cell.
+    template<class T,class Visit>
+    unsigned visit_front_run(Type type,Visit visit) {
+        assert(!serving_clock_ && !serving_picture_ && read_<head_seen_);
+        auto end=std::min(head_seen_,commands_.consumer_page_end());
+        if(consumed_pictures_!=pictures_.load(std::memory_order_acquire))
+            end=std::min(end,source_history_.consumer_at(consumed_pictures_)->after_work);
+        unsigned count=0;
+        for(auto index=read_;index<end;++index) {
+            const auto &slot=commands_.consumer_at(index);
+            if(slot.clock.revision!=clock_seen_ || slot.header.type!=type)break;
+            const auto *operand=slot.operand.get<T>();
+            assert(operand);
+            if(!visit(slot.header,*operand))break;
+            ++count;
+        }
+        return count;
+    }
     void pop();
     // Take before checking external work. Unlike ring publication, wake()
     // does not change head_; the ticket carries it through to the wait.

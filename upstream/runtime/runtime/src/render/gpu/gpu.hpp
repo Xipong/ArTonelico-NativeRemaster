@@ -12,13 +12,14 @@
 #include <optional>
 #include "at1_camera_projection.hpp"
 #include "at1_scene_source.hpp"
+#include "../world_retirements.hpp"
 #include <span>
 #include <vector>
 #include "at1_native_ui.hpp"
 #include "at1_window_ui.hpp"
 
 namespace at1::hd { struct Image; }
-namespace ps2::screen_source { struct CaptionPaint; struct EffectGeometry; }
+namespace ps2::screen_source { struct CaptionPaint; struct EffectGeometry; enum class Projection : std::uint8_t; }
 namespace ps2::at1_tim2_transfer { struct Publications; struct Upload; }
 namespace at1::surface_resources { struct Turn; }
 namespace at1::display_resources { struct Turn; struct CaptureSpan; }
@@ -53,7 +54,7 @@ bool init(const WindowTarget *target);
 // Render owner after producers stop; also registered after Vulkan startup.
 void shutdown() noexcept;
 void draw(const State &s, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint32_t sample_u=0,
-          const screen_source::CaptionPaint *caption=nullptr, bool viewport_space=false,
+          const screen_source::CaptionPaint *caption=nullptr, screen_source::Projection projection={},
           const std::shared_ptr<const screen_source::EffectGeometry> &effect={},
           std::array<std::uint8_t,3> effect_vertices={0,1,2});
 void publish_band_image(const ::at1::display_resources::BandImage &);
@@ -72,7 +73,7 @@ inline void draw_world_geometry(const MaterialState &material,const scene_source
 // Only call for a sealed WorldBatchLease row and its validated queued camera.
 void draw_retained_world_geometry(const MaterialState &,scene_source::WorldDraw &&,const scene_source::Camera &,
                                   std::uint64_t frame,std::uint64_t texture_surface);
-void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired={});
+void retire_world_geometry(const WorldRetirements &);
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &);
 // Append an already authored group to this native scene position. This
 // returns staging success, not permission to replace calls to the old author.
