@@ -900,6 +900,40 @@ void prepare_pc_font(const std::filesystem::path &root) {
 #else
     throw std::runtime_error(profile.file + ": window build lacks its settings font inventory");
 #endif
+#ifdef AT1_PC_FONT_SHA256
+    // Keep the 24px tiles and advances as the layout authority. Only the
+    // coverage sent to the renderer gets denser. The fallback face should
+    // not become blurry merely because the optional Days One catalog is off.
+    try {
+#ifndef _WIN32
+        const auto &outline = face;
+#else
+        const auto bytes = at1::caption_outline::read_bundled_face(root / profile.file);
+        const at1::caption_outline::Font outline(bytes, at1::caption_outline::bundled_face);
+#endif
+        constexpr int density = at1::native_ui::label_raster_density;
+        constexpr int side = at1::native_ui::label_font_units;
+        for (unsigned i = 0; i < atlas->size(); ++i) {
+            const auto glyph = outline.rasterize_pixels(at1::caption_outline::scalar(i), profile.em*density);
+            const int x = density + glyph.x, y = profile.baseline*density + glyph.y;
+            if (x < 0 || y < 0 || x + int(glyph.width) > side || y + int(glyph.height) > side)
+                throw std::runtime_error("settings outline exceeds its tile");
+            auto high = std::make_shared<at1::native_ui::HighGlyph>();
+            for (unsigned row = 0; row < glyph.height; ++row) {
+                for (unsigned col = 0; col < glyph.width; ++col) {
+                    const auto alpha = (glyph.alpha[row*glyph.width+col]*15+127)/255;
+                    const auto px = x+col;
+                    (*high)[(y+row)*(side/2)+px/2] |= std::uint8_t(alpha<<((px&1)*4));
+                }
+            }
+            (*atlas)[i].high = std::move(high);
+        }
+    } catch (const std::exception &error) {
+        // The canvas contract requires the entire page to use one density.
+        for (auto &tile : *atlas) tile.high.reset();
+        std::fprintf(stderr,"[at1-native-ui] bundled PC outlines unavailable: %s\n",error.what());
+    }
+#endif
     bundled_pc_font = std::move(atlas);
 }
 

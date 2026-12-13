@@ -33,14 +33,25 @@ int main(int argc, char **argv) {
         const auto *glyph = page::bundled_pc_glyph(c);
         if (c > 126 && !cyrillic) { assert(!glyph); continue; }
         assert(glyph && glyph->advance > 0 && glyph->advance <= 24);
+        assert(glyph->high);
+        const auto bounds = ui::high_ink_bounds(*glyph->high);
+        assert((bounds.x0 < bounds.x1) == (c != U' '));
         const bool ink = std::any_of(glyph->alpha4.begin(), glyph->alpha4.end(), [](auto b){ return b != 0; });
         assert(ink == (c != U' '));
         if (cyrillic) letters.insert(glyph->alpha4);
         at1::native_ui::Glyph drawn;
         assert(page::rasterize_pc_glyph(c, drawn));
-        assert(drawn.alpha4 == glyph->alpha4 && drawn.advance == glyph->advance);
+        assert(drawn.alpha4 == glyph->alpha4 && drawn.advance == glyph->advance && drawn.high == glyph->high);
     }
     assert(letters.size() == 66);
+    ui::Canvas canvas{0,0,400,40,{},4};
+    canvas.glyph_mode=true;
+    assert(at1::text_renderer::line(U"Экран: 2560 x 1440",0,0,page::rasterize_pc_glyph,canvas.glyphs));
+    std::vector<std::uint32_t> stream;
+    bool direct=false;
+    assert(ui::valid(canvas) && ui::high_glyphs(canvas) && ui::make_glyph_stream(canvas,stream,direct));
+    // The fallback now transports real 96px outlines even without menu.at1labels.
+    assert(stream.at(4)==96);
     // This text comes from the original System screen, not PC settings.
     ui::LabelLayout value;
     assert(at1::text_renderer::layout_label(U"一文字ずつ",ui::LabelRole::setting_value,
