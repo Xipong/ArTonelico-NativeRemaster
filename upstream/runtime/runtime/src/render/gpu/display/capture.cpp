@@ -290,6 +290,11 @@ void surface_state(ps2::state::Stream &state) {
                 hw::scene_surface_owner(binding.color,pinned);
         }
         hw::scene_restore_surface_values(std::move(values));
+        // A load (including rollback) can reuse earlier frame numbers on
+        // the same drawable. Retire both the composed HUD and the window
+        // staging watermark, not the immutable payloads held by GPU jobs.
+        g_hud_builder.reset();
+        g_window_pictures.reset();
     }
 }
 
