@@ -31,7 +31,25 @@ int main(){
             assert(!picture.rgba.empty());
         }
     }
-
+    // The F5/F8 refusal has 12 ASCII and 36 Cyrillic glyphs. Odd advances
+    // make rounding once per glyph observably different from scaling the line.
+    use_font([](char32_t ch) -> const at1::native_ui::Glyph * {
+        static const auto ascii=[] { at1::native_ui::Glyph g;g.advance=9;g.alpha4.fill(255);return g; }();
+        static const auto russian=[] { auto g=ascii;g.advance=15;return g; }();
+        return ch < 128 ? &ascii : &russian;
+    }, true);
+    const auto unavailable=player_text("F5/F8 unavailable. Use in-game saves.",
+                                       "F5/F8 недоступны. Используйте сохранения в игре.");
+    Picture note;
+    for(int w:{1280,682,681,370,369,320,234}) {
+        draw_note(w,240,unavailable,note);
+        assert(note.width==(w>=682 ? 682 : w>=370 ? 370 : 234));
+        assert(note.height==(w>=682 ? 34 : w>=370 ? 22 : 18));
+        assert(note.x>=0 && note.x+note.width<=w && note.y>=0 && note.y+note.height<=240);
+        assert(std::find(note.rgba.begin(),note.rgba.end(),kTitle)!=note.rgba.end());
+    }
+    draw_note(233,240,unavailable,note);
+    assert(!note.width && !note.height && note.rgba.empty());
 }
 ''')
     exe=tmp_path/'layout'
