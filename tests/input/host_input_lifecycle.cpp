@@ -184,6 +184,26 @@ int main() {
     auto input_frame=game.latch();assert(input_frame.count==4);
     assert(input_frame.buttons(0)==((1u<<13)|(1u<<14)) && !input_frame.down[0]);
     assert(!game.latch().buttons(0));
+    // A release outside the window may arrive only as the next motion's
+    // button mask. A missed UP must not swallow a fresh confirm/back click.
+    stream_keys.inputs[keymap::Circle]={keymap::kMouseMiddle,keymap::kMouseX1,keymap::kMouseX2};
+    stream_keys.inputs[keymap::Cross].clear();
+    for (auto button:{SDL_BUTTON_MIDDLE,SDL_BUTTON_X1,SDL_BUTTON_X2}) {
+        const auto dispatch=[&](const SDL_Event &event){
+            streamed.handle(event,true,false,20);
+            actions.drain([&](const RoutedAction &action){game.submit(action.event);});
+            return game.latch();
+        };
+        edge.type=SDL_MOUSEBUTTONDOWN;edge.button.button=button;
+        assert(dispatch(edge).buttons(0)==(1u<<13));
+        SDL_Event move{};move.type=SDL_MOUSEMOTION;move.motion.windowID=SDL_GetWindowID(window);
+        move.motion.state=SDL_BUTTON(button);
+        assert(dispatch(move).buttons(0)==(1u<<13));
+        move.motion.state=0;
+        assert(!dispatch(move).buttons(0));
+        assert(dispatch(edge).buttons(0)==(1u<<13));
+        edge.type=SDL_MOUSEBUTTONUP;assert(!dispatch(edge).buttons(0));
+    }
     // A single multi-detent SDL event traverses the actual host sink and
     // produces separate legacy button presses, in the correct direction.
     stream_keys.inputs[keymap::Circle]={SDL_SCANCODE_A,keymap::kWheelUp};

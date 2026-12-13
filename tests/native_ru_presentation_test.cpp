@@ -27,8 +27,8 @@ void load_elf(const Bytes &elf){check(supports_elf(elf),"exact ELF required");
     for(unsigned off=52,n=0;n<unsigned(elf[44]|elf[45]<<8);++n,off+=32)if(word(elf,off)==1){
         auto pos=word(elf,off+4),va=word(elf,off+8),size=word(elf,off+16);std::copy_n(elf.begin()+pos,size,g_ram+va);}}
 Bytes lowered(std::u32string_view input){Bytes out;for(auto ch:input){if(ch==U'\u2028'){out.insert(out.end(),{'C','R'});continue;}auto pair=translated_glyph_cp932(ch);check(pair!=0,"test scalar mapping");out.insert(out.end(),{std::uint8_t(pair>>8),std::uint8_t(pair)});}out.push_back(0);return out;}
-Slot prepare(const Bytes &b){std::memset(g_ram+S,0,480);st16(S,1);st16(S+28,100);
-    st16(T+22,352);st16(T+24,352);st16(T+28,32);st16(T+174,100);st16(T+176,100);st8(T+30,13);
+Slot prepare(const Bytes &b,unsigned name=0,unsigned tail=0,unsigned columns=13){std::memset(g_ram+S,0,480);st16(S,1);st16(S+28,100);st16(S+42,name);st8(S+40,tail);
+    st16(T+22,352);st16(T+24,352);st16(T+28,32);st16(T+174,100);st16(T+176,100);st8(T+30,columns);
     Target target;target.replacement=b;auto plan=plan_layout(target,T);
     plan.pointer=STR;plan.generation=1;slots[0]=plan;std::copy(plan.layout.begin(),plan.layout.end(),g_ram+STR);st32(T,STR);st8(T+30,255);
     Cpu c{};c.r[28].sd[0]=0xa7ea70;c.r[4].sd[0]=T;invoke(c,0x132af0);
@@ -118,6 +118,49 @@ int main(int argc,char **argv){try{
     check(text_event(c,0x131440)&&ld8(kDirty)==1,"private ellipsis cache fill");
     auto dst=kCache+0x100+20*12;for(unsigned y=0;y<24;++y)for(unsigned x=0;x<12;++x)check(ld8(dst+y*256+x)==config.tiles[kEllipsisIndex][y*12+x],"ellipsis upload pixels");
     for(unsigned i=0;i<config.font.size();i+=2){st8(0x170000,config.font[i]);st8(0x170001,config.font[i+1]);baseline(c);c.r[4].w[0]=0x170000;auto before=c;check(!text_event(c,0x131440)&&!std::memcmp(&before,&c,sizeof c),"original FontList intercepted");}
+    // Twenty explicit rows used to publish, then render a 536px named
+    // body before its 35px actor tip. Reject before touching the slot proof.
+    std::u32string tall;
+    for(unsigned line=0;line<20;++line) {
+        if(line)tall+=U'\u2028';
+        tall+=U"Да";
+    }
+    bool too_tall=false;
+    try{(void)prepare(lowered(tall),17,2);}
+    catch(const std::runtime_error &e){too_tall=std::string_view(e.what()).find("balloon safe area")!=std::string_view::npos;}
+    check(too_tall&&!ld32(T)&&ld8(T+30)==13,"unfit hard-line reply modified the stock pointer or wrap policy");
+
+    // The same smaller authored message fits an unnamed body, but not a
+    // named body with the bottom tip. Use live chrome rather than penalizing
+    // all dialogues by reserving the largest possible decoration.
+    const auto sixteen=lowered(std::u32string_view(tall).substr(0,47));
+    (void)prepare(sixteen);
+    check(ld16(T+48)==16,"fitting hard-line reply was changed");
+    const auto unnamed=draw(13,0,0,160,50,true);
+    check(unnamed.h==16*24+32,"unnamed native body geometry changed");
+    visible(unnamed);
+    bool named_tall=false;
+    try{(void)prepare(sixteen,17,2);}
+    catch(const std::runtime_error &e){named_tall=std::string_view(e.what()).find("balloon safe area")!=std::string_view::npos;}
+    check(named_tall&&!ld32(T),"hard-line reply did not reserve the live speaker and tail");
+
+    // A translated reply with many automatic wraps can fit at a wider
+    // measured width without altering its source glyphs, count or authored CR.
+    std::u32string wordy;
+    for(unsigned i=0;i<30;++i)wordy+=i==15 ? U"слово\u2028" : U"слово ";
+    const auto source=lowered(wordy);
+    const auto adapted=prepare(source,17,2,4);
+    check(adapted.offsets.size()==179,"adaptive wrap lost a source glyph");
+    Bytes glyphs;
+    for(auto at:adapted.offsets)glyphs.insert(glyphs.end(),adapted.layout.begin()+at,adapted.layout.begin()+at+2);
+    auto want=source;
+    const auto hard=std::find(want.begin(),want.end(),'C');
+    check(hard!=want.end(),"expected authored CR");
+    want.erase(hard,hard+2);want.pop_back();
+    check(glyphs==want,"adaptive wrap changed visible bytes");
+    const auto resized=draw(13,17,2,160,50,true);
+    check(resized.w>40+4*22 && resized.h<=432-35,"adaptive wrap did not resize the actual named body");
+    visible(resized);
     unsigned cases=0;
     for(auto body:{U"Тогда приказы госпожи Шурелии должны определять твои действия. В этом твой долг.",
                    U"Тогда приказы госпожи\u2028Шурелии\u2028должны определять твои\u2028действия.\u2028В этом твой долг."}){
