@@ -1609,14 +1609,14 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     // fixed-function Vulkan blending quantizes the RGB result differently.
     // Permit one 8-bit RGB code only for source-alpha blend. Depth and
     // stored alpha remain exact, as do reads of the same retained picture.
-    const auto matches_source=[tolerance=(!affine && (source_prim&0x40u)) ? 1 : 0](
-            std::span<const unsigned> actual,std::span<const unsigned> expected) {
-        return std::ranges::equal(actual,expected,[=](unsigned a,unsigned b) {
-            if ((a>>24)!=(b>>24)) return false;
-            for (unsigned shift:{0u,8u,16u})
-                if (std::abs(int((a>>shift)&255)-int((b>>shift)&255))>tolerance) return false;
-            return true;
-        });
+    const auto pixel_matches=[tolerance=(!affine && (source_prim&0x40u)) ? 1 : 0](unsigned a,unsigned b) {
+        if ((a>>24)!=(b>>24)) return false;
+        for (unsigned shift:{0u,8u,16u})
+            if (std::abs(int((a>>shift)&255)-int((b>>shift)&255))>tolerance) return false;
+        return true;
+    };
+    const auto matches_source=[&](std::span<const unsigned> actual,std::span<const unsigned> expected) {
+        return std::ranges::equal(actual,expected,pixel_matches);
     };
     std::vector<unsigned> midpoint_color,midpoint_depth;
     unsigned n=0;
@@ -1650,11 +1650,11 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             unsigned color_changes=0,z_changes=0,shown=0;
             for(unsigned p=0;p<w*h;++p) {
                 color_changes+=rgba[p]!=expected_rgba[p];z_changes+=depth[p]!=expected_z[p];
-                if((rgba[p]!=expected_rgba[p] || depth[p]!=expected_z[p]) && shown++<8)
+                if((!pixel_matches(rgba[p],expected_rgba[p]) || depth[p]!=expected_z[p]) && shown++<8)
                     std::cerr<<"world mismatch "<<p%w<<','<<p/w<<" rgba="<<std::hex<<rgba[p]<<'/'<<expected_rgba[p]
                         <<" z="<<depth[p]<<'/'<<expected_z[p]<<std::dec<<'\n';
             }
-            std::cerr<<"world differences rgba="<<color_changes<<" depth="<<z_changes<<" alpha="<<sample.alpha()<<'\n';
+            std::cerr<<"world case "<<first<<" differences rgba="<<color_changes<<" depth="<<z_changes<<" alpha="<<sample.alpha()<<'\n';
         }
         need(matches_source(rgba,expected_rgba) && depth==expected_z,
              "Qmap GPU sample differs from independent source camera/raster");
@@ -1670,17 +1670,20 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto control_rgba_a=read_color(control_a.color),control_rgba_b=read_color(control_b.color);
     if(!matches_source(rgba_a,control_rgba_a) || !matches_source(rgba_b,control_rgba_b) ||
        control_z_a!=left_z || control_z_b!=right_z) {
-        unsigned ca=0,cb=0,za=0,zb=0,shown=0;
+        unsigned ca=0,cb=0,za=0,zb=0,bad_a=0,bad_b=0,shown=0;
         for(unsigned p=0;p<w*h;++p) {
             ca+=control_rgba_a[p]!=rgba_a[p];cb+=control_rgba_b[p]!=rgba_b[p];
             za+=control_z_a[p]!=left_z[p];zb+=control_z_b[p]!=right_z[p];
-            if((control_z_a[p]!=left_z[p] || control_z_b[p]!=right_z[p] || control_rgba_a[p]!=rgba_a[p] ||
-                control_rgba_b[p]!=rgba_b[p]) && shown++<5)
+            const bool fail_a=!pixel_matches(rgba_a[p],control_rgba_a[p]);
+            const bool fail_b=!pixel_matches(rgba_b[p],control_rgba_b[p]);
+            bad_a+=fail_a;bad_b+=fail_b;
+            if((control_z_a[p]!=left_z[p] || control_z_b[p]!=right_z[p] || fail_a || fail_b) && shown++<5)
                 std::cerr<<"world endpoint "<<p%w<<','<<p/w<<" rgba_a="<<std::hex<<rgba_a[p]<<'/'<<control_rgba_a[p]
                     <<" rgba_b="<<rgba_b[p]<<'/'<<control_rgba_b[p]<<" za="<<left_z[p]<<'/'<<control_z_a[p]
                     <<" zb="<<right_z[p]<<'/'<<control_z_b[p]<<std::dec<<'\n';
         }
-        std::cerr<<"world endpoint differences rgba="<<ca<<'/'<<cb<<" depth="<<za<<'/'<<zb<<'\n';
+        std::cerr<<"world case "<<first<<" endpoint differences rgba="<<ca<<'/'<<cb
+                 <<" outside tolerance="<<bad_a<<'/'<<bad_b<<" depth="<<za<<'/'<<zb<<'\n';
     }
     need(matches_source(rgba_a,control_rgba_a) && matches_source(rgba_b,control_rgba_b) &&
         control_z_a==left_z && control_z_b==right_z,"native Qmap changed an original endpoint");
