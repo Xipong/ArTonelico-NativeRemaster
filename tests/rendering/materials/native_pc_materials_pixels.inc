@@ -3832,15 +3832,15 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
 void opaque_screen_depth() {
     auto planes=make_gen(width,height,width,height);
     const auto target=::at1::vulkan_scene::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffu);
-    const unsigned texel=0x803060a0u;
-    const At1VkRgba8MipData mip{&texel,1};
+    const std::array texels{0x80e0c011u,0x803060a0u};
+    const At1VkRgba8MipData mip{texels.data(),texels.size()};
     auto seed=std::make_shared<OwnedScene::Seed>();
     auto background=make_gen(width,height,width,height);
     seed->color=background->color;at1VkTextureAddRef(seed->color);
     seed->known_depth=SeedDepthValue{183,true};
     auto clear_encoder=at1VkBeginEncoding(g_device);clear(clear_encoder,*background);submit(clear_encoder);
-    const auto render=[&](unsigned alpha,bool native,bool readable,bool seeded=false,bool fade=false) {
-        auto image=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,1,1,1);
+    const auto render=[&](unsigned alpha,bool native,bool readable,bool seeded=false,bool fade=false,bool linear=false) {
+        auto image=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,2,1,1);
         need(at1VkUploadRgba8MipChain(g_device,image->texture,1,&mip),"upload stock Screen texture");
         if (native)image->alpha=pc_material::AlphaRange::constant(128);
         OwnedScene scene;
@@ -3854,6 +3854,8 @@ void opaque_screen_depth() {
             const auto z=seeded ? 0u : i==1 ? 0xf001u : 0x79abu;
             OwnedScene::RasterSetup setup{};
             setup[0]=fade ? 0xaa08u : 0xaa1au;setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[7]=0x44100;
+            setup[15]=1u; // two texels, one row
+            if (linear) setup[0]|=16384u;
             setup[23]=0xffffu;setup[32]=z;
             OwnedScene::Draw draw{};
             if (!fade)draw.texture=image;
@@ -3863,7 +3865,7 @@ void opaque_screen_depth() {
             look.ct24_depth_sprite=fade && native;
             draw.run.scissor[2]=width;draw.run.scissor[3]=height;
             const auto vertex=[&](float x,float y) {
-                return Vtx{x,y,float(z)*depth_unit,float(64+i*32),128,128,float(alpha),8,8,1,0,0};
+                return Vtx{x,y,float(z)*depth_unit,float(64+i*32),128,128,float(alpha),16,8,1,0,0};
             };
             const float x=i==2 ? 16.f : 0.5f+float(i*20);
             const float y=i==2 ? 6.f : 0.f;
@@ -3906,6 +3908,11 @@ void opaque_screen_depth() {
         need(fade==reference,
              "untextured Screen fades preserve exact RGBA, R32 and D32");
     }
+    // u=1 lies halfway between the two texel centres. The unfiltered
+    // depth path must not eat the neighbouring tap of a textured fade.
+    const auto filtered=render(47,true,true,false,false,true);
+    need(filtered==render(47,false,false,false,false,true) && filtered.color!=render(47,true,true).color,
+         "CT24 linear depth sprites preserve both taps, masked alpha, raw Z and D32");
     const auto seeded_control=render(47,false,false,true),seeded=render(47,true,true,true);
     need(seeded==seeded_control && seeded.exact[25]==0 && seeded.exact[width-1]==183,
          "zero-depth sprites overwrite covered seed depth while retaining its margin");
@@ -3944,7 +3951,8 @@ void opaque_screen_depth() {
              "CT24 local tint matches snapshot blending with interpolated alpha above and below unity");
     }
     auto texture=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,1,1,1);
-    need(at1VkUploadRgba8MipChain(g_device,texture->texture,1,&mip),"upload raw triangle texture");
+    const At1VkRgba8MipData single{&texels[1],1};
+    need(at1VkUploadRgba8MipChain(g_device,texture->texture,1,&single),"upload raw triangle texture");
     const auto triangles=[&](bool descending,bool barrier,bool pull_edge,bool depth_test) {
         OwnedScene scene;
         scene.device=g_device;scene.continuity=1;scene.projection=1.f;scene.seed=seed;
