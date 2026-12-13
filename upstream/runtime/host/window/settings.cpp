@@ -17,6 +17,7 @@
 #include <exception>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 #include "audio_state.hpp"
 #include "../presentation.hpp"
@@ -143,7 +144,9 @@ bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
             SDL_DisplayMode mode{};
             const int display=g_window?SDL_GetWindowDisplayIndex(g_window):-1;
             const bool detected=display>=0&&SDL_GetDesktopDisplayMode(display,&mode)==0;
-            std::vector<std::pair<int,int>> display_modes;
+            // Keep both the original window and the draft across monitor changes;
+            // stepping back must still reach a manually resized window.
+            std::vector<std::pair<int,int>> display_modes{{g_settings.draft.width,g_settings.draft.height}};
             const int count = display >= 0 ? SDL_GetNumDisplayModes(display) : 0;
             for (int index = 0; index < count; ++index) {
                 SDL_DisplayMode supported{};
@@ -151,7 +154,7 @@ bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
                     display_modes.emplace_back(supported.w, supported.h);
             }
             const auto sizes=host_settings::sizes_for_display(detected?std::pair{mode.w,mode.h}:std::pair{0,0},
-                                                            {g_settings.draft.width,g_settings.draft.height}, display_modes);
+                                                            {g_settings.current.width,g_settings.current.height}, display_modes);
             const auto it = std::find(sizes.begin(), sizes.end(), std::pair{g_settings.draft.width,g_settings.draft.height});
             const int n = int(sizes.size()), index = it == sizes.end() ? (step < 0 ? 0 : n-1) : int(it-sizes.begin());
             const auto next = sizes[(index + (step < 0 ? -1 : 1) + n) % n];
@@ -161,7 +164,9 @@ bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
             SDL_DisplayMode mode{};
             const int display=g_window?SDL_GetWindowDisplayIndex(g_window):-1;
             const int hz=display>=0&&SDL_GetCurrentDisplayMode(display,&mode)==0?mode.refresh_rate:0;
-            const auto rates=host_presentation::rates_for_display(at1_player_settings::presentation_rates,hz,g_settings.draft.fps);
+            auto choices=at1_player_settings::presentation_rates;
+            choices.push_back(g_settings.current.fps); // retain a custom cap after the first step
+            const auto rates=host_presentation::rates_for_display(std::move(choices),hz,g_settings.draft.fps);
             g_settings.draft.fps=host_settings::cycle(g_settings.draft.fps,step,rates);
         }
         else if (command == Command::cursor) g_settings.draft.cursor = host_settings::cycle(g_settings.draft.cursor, step, {0,100,150,200});
@@ -394,6 +399,9 @@ void service_system_settings() {
             if(control_command) {
                 if(g_system_settings&&!g_settings.preview&&!g_settings.recovery) {
                     if(request.command==page::Command::controls && g_settings_section==Section::main) {
+                        // Reload the actual disk snapshot, even after an edit with
+                        // unchanged mtime. Opening the editor must not create files.
+                        if (!g_keys_path.empty()) load_keys(/*create_if_missing=*/false);
                         g_settings_section=Section::controls;g_controls_page=0;g_controls_note.clear();accepted=true;
                     } else if(g_settings_section==Section::controls && g_controls_capture<0) {
                         if(request.command==page::Command::controls_back) {g_settings_section=Section::main;g_controls_note.clear();accepted=true;}

@@ -454,6 +454,16 @@ void keymap_scenario(const std::filesystem::path &directory) {
     assert(ps2::at1_input_prompts::snapshot().keyboard[0].text == "K");
     assert(kStartNotice.find("Confirm [K]") != std::string::npos);
     assert(send(C::controls_back) && send(C::cancel));
+    // A changed file must be visible when reopening Controls without Alt+Tab,
+    // even if an editor preserved the previous file timestamp.
+    const auto prior_time=std::filesystem::last_write_time(path);
+    const auto changed=keymap::with_inputs(bytes(),keymap::Circle,{SDL_SCANCODE_U});
+    write(changed);
+    std::filesystem::last_write_time(path,prior_time);
+    assert(send(C::begin) && send(C::controls));
+    assert(std::string(page::snapshot.key_rows[2].keys.data())=="U");
+    assert(ps2::at1_input_prompts::snapshot().keyboard[0].text=="U" && bytes()==changed);
+    assert(send(C::controls_back) && send(C::cancel));
     assert(handle_hotkey(SDL_SCANCODE_F5) && ps2::saves==1);
     assert(handle_hotkey(SDL_SCANCODE_F8) && ps2::loads==1);
     std::filesystem::remove(path);load_keys();assert(bytes()==initial);
@@ -610,6 +620,21 @@ void monitor_scenario(const std::filesystem::path &directory) {
     toggle_fullscreen();
     assert(!(SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN));
     assert((extent()==std::pair{1280,720}) && at1_player_settings::read_player(g_settings.path)==original);
+
+    // Non-preset caps and manually sized windows must remain selectable
+    // throughout the edit, not just for the first click.
+    SDL_SetWindowSize(g_window,1367,769);
+    g_live_video.fps=g_settings.current.fps=117;
+    assert(send(C::begin) && send(C::display));
+    const auto custom=extent();
+    for(int step:{1,-1}) {
+        assert(send(C::fps,step) && page::snapshot.fps!=117 && send(C::fps,-step));
+        assert(send(C::resolution,step) && send(C::resolution,-step));
+        assert(page::snapshot.fps==117);
+        assert((std::pair{page::snapshot.width,page::snapshot.height}==custom));
+        assert(page::snapshot.unchanged);
+    }
+    assert(send(C::finish) && extent()==custom && at1_player_settings::read_player(g_settings.path)==original);
 }
 
 int main(int argc,char **argv) {
