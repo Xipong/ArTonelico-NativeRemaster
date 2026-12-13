@@ -469,17 +469,21 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             paint.setup_words=setup_words;
             paint.pose_page=uniform.buffer;paint.camera_page=camera->slice.buffer;
             paint.indirect_key=key;paint.mesh_bounds=node.mesh->bounds;
-            // Standalone billboards and four-corner Field fans already have
-            // two triangles and a scissor. Keep their fixed instance ranges;
-            // registered room members still use the hierarchy's GPU fallback.
+            // The authored single quads have at most two triangles. Their
+            // raster scissor already owns clipping; do not dispatch the
+            // general World AABB shader just to prepare an instance range.
             const auto &object=node.source.object;
             const auto &mesh=*node.mesh->source;
+            const auto &author=sample.author.source;
             const bool field_fan=object.space==scene_source::WorldSpace::world &&
                 mesh.topology==scene_source::WorldTopology::fan && mesh.count==4 && !object.floor_plane_count;
-            const bool raster_clips_quad=!node.source.room_visibility &&
-                (object.space==scene_source::WorldSpace::billboard || field_fan) &&
-                sample.author.source.version==scene_source::qmap_version && sample.author.source.kind==scene_source::qmap_quad &&
-                node.mesh->arity==3 && draw_count==6;
+            const bool qmap_quad=author.kind==scene_source::qmap_quad && node.mesh->arity==3 &&
+                (object.space==scene_source::WorldSpace::billboard || field_fan);
+            const bool actor_rect=author.kind==scene_source::actor_sprite &&
+                object.space==scene_source::WorldSpace::billboard &&
+                mesh.topology==scene_source::WorldTopology::rectangle && mesh.count==2;
+            const bool raster_clips_quad=!node.source.room_visibility && draw_count==6 &&
+                author.version==scene_source::qmap_version && (qmap_quad || actor_rect);
             // Rejecting a whole projected AABB is proven only for the
             // ordinary affine field chart. All other candidates remain
             // GPU-generated but conservatively visible.
