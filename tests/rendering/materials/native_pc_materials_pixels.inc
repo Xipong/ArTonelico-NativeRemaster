@@ -4037,18 +4037,24 @@ void opaque_screen_depth() {
         auto encoder=at1VkBeginEncoding(g_device);
         const auto layout=g_gpu.screen_pair_layout;
         if(!local)g_gpu.screen_pair_layout=nullptr;
+        const auto before=world_local_feedback_passes;
         measure_world=true;world_color_copies=world_depth_copies=0;
         const bool recorded=scene.record_at(1,encoder,*target);
         measure_world=false;g_gpu.screen_pair_layout=layout;
         need(recorded,"record capture triangles");
+        const auto paired=world_local_feedback_passes-before;
+        need(bool(paired)==bool(local && layout),"capture must exercise the selected Vulkan attachment path");
         const auto expected=local && layout ? 0u : 3u;
         need(world_color_copies==expected && world_depth_copies==expected,"capture destination copies");
+        std::printf("BATTLE_CAPTURE filter=%s paired_passes=%u color_copies=%u depth_copies=%u\n",
+                    linear ? "linear" : "point",paired,world_color_copies,world_depth_copies);
         auto &depth=*visual_target_planes(*target)->depth_owner;
         depth.ensure_integer(encoder,width,height,target->depth());
         auto pixels=read(encoder,target->color(),planes->depth,width,height,depth.integer);
         scene.recording_submitted(*target);
         return pixels;
     };
+    if(!g_gpu.screen_pair_layout)std::puts("SKIP battle capture paired inputs: only snapshots are available.");
     for(bool linear:{false,true}) {
         const auto saved=vortex(linear,false),ordered=vortex(linear,true);
         need(saved==ordered && saved.exact[10*width+10]==400 && saved.exact.back()==183 &&
