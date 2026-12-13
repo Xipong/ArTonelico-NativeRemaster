@@ -59,14 +59,15 @@ void interact(bool confirm) {
 }
 
 void save_and_reload() {
+    const auto spoken = ld8(History + 8 * 391);
     unsigned size = 0;
     for (unsigned i = 0; i < 38; ++i) size += ld32(0x58ed58 + i * 12 + 4);
     st32(Global - 30744, size);
     check(run(0x13b494) == Card, "save writer");
     st8(Stone, 0);
-    st8(History + 8 * 391, 0);
+    st8(History + 8 * 391, !spoken);
     check(run(0x13b708, Card, size) == 0, "save checksum");
-    check(ld8(Stone) == 1 && ld8(History + 8 * 391), "pickup and memorial survived reload");
+    check(ld8(Stone) == 1 && ld8(History + 8 * 391) == spoken, "pickup and memorial survived reload");
 }
 
 int first_craft() {
@@ -131,6 +132,23 @@ void route(bool remaster, bool fast, float height) {
     record(392);
     check(run(0x1974e0, 109) == -1, "completed scene cannot repeat");
 }
+
+void return_before_crafting(bool remaster) {
+    // Load the result of an early retail pickup. The original conversation
+    // still works before the first craft, without modifying saved data.
+    setup(false);
+    record(390);
+    approach(17, 15.5f);
+    interact(true);
+    check(ld8(Stone) == 1 && !ld8(History + 8 * 391), "existing early pickup");
+    execute = remaster ? installed::execute : installed_raw::execute;
+    save_and_reload();
+    approach(17, 16.25f);
+    check(run(0x1974b8, 657) == 391 && launched == 391, "return to memorial before crafting");
+    interact(true);
+    check(interactions == 1 && ld8(Stone) == 1, "no second pickup");
+    check(first_craft() == 392 && ld16(0xa7a7cc) == 1, "late conversation before crafting");
+}
 }
 
 void game_service(ps2::Cpu& c, unsigned pc, unsigned) {
@@ -144,8 +162,7 @@ void game_service(ps2::Cpu& c, unsigned pc, unsigned) {
     case 0x100388: set32(c.r[2], Card); break;
     case 0x143538: break;
     case 0x3d5b7c: std::memset(g_ram + c.r[4].w[0], c.r[5].w[0], c.r[6].w[0]); break;
-    case 0x19be8c: set32(c.r[2], 1); break; // Enough inventory space.
-    case 0x1ba0ac: set32(c.r[2], 0); break;
+    case 0x2d92cc: case 0x3d6918: case 0x3d6f50: break; // Item name and pickup message.
     case 0x146a30: ++interactions; break; // First pickup sound.
     case 0x125d78: case 0x126258: break; // Prompt sprite.
     case 0x138348: case 0x1c2690: case 0x1b2ed8: case 0x1b3e18:
@@ -166,6 +183,7 @@ int main(int argc, char** argv) {
         route(remaster, false, 0);
         route(remaster, true, 0);
         route(remaster, true, 2);
+        return_before_crafting(remaster);
         setup(remaster);
         record(384);
         approach(17, 15.5f);
