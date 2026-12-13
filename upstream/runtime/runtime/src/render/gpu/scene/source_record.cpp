@@ -1,5 +1,6 @@
 // Ordered source command recording and attachment passes.
 #include "internal.hpp"
+#include "../additive_ribbon.hpp"
 
 namespace ps2::renderer::gpu::hw {
 
@@ -57,6 +58,24 @@ void ensure_source_raster_upload() {
             memlog::interval.sub_upload+=bytes;
         }
     };
+    // Per-triangle snapshots split a single effect across many runs.
+    // Finish the shared source before either upload or retained replay.
+    for(std::size_t i=0;i+24<=LV.vertices.size();) {
+        const auto &start=LV.vertices[i];
+        const auto slot=start.si&0x3fffffffu;
+        const auto *s=LV.setups.data()+slot*kHwSetup;
+        std::size_t consumed=0;
+        // Interpolated, textured (Cs - 0) * As + Cd with repeating U.
+        if((s[0]&(1u|2u|8u|16u))==11u && ((s[7]>>12)&255u)==0x48u &&
+           !(s[7]&(3u<<24)) && LV.material_sources[slot].index()!=0) {
+            consumed=close_additive_ribbon(std::span(LV.vertices).subspan(i),[&](const Vtx &v) {
+                const auto other=v.si&0x3fffffffu;
+                return slot==other || (LV.material_sources[slot]==LV.material_sources[other] &&
+                    !std::memcmp(s,LV.setups.data()+other*kHwSetup,kSceneRasterWords*sizeof(*s)));
+            });
+        }
+        i+=consumed ? consumed : 3;
+    }
     upload(LV.vbuf,LV.vertices.data(),vb);
     upload(LV.sbuf,LV.setups.data(),sb);
     // Only a complete pair can be reused by later passes of this source.

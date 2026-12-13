@@ -221,6 +221,20 @@ uint world_depth(float clip_z, float inverse_w) {
 
 uint world_depth(vec4 clip) { return world_depth(clip.z,model_reciprocal(clip.w)); }
 
+// Affine field triangles can describe the same plane with different
+// vertex spacing. Quantizing the endpoints makes their GEQUAL order
+// alternate across scanlines. Carry the fraction to the fragment's floor
+// regardless of tessellation. Keep the integer path for perspective.
+float field_depth_delta(float clip_z,float inverse_w,uint vertex_z,uint origin,
+                        vec4 first,vec4 second,vec4 third) {
+    if(first.w>0.0 && first.w==second.w && first.w==third.w &&
+       (first.z!=second.z || first.z!=third.z)) {
+        precise float z=clamp(clip_z*inverse_w,0.0,16777215.0);
+        return z-float(origin);
+    }
+    return float(int(vertex_z)-int(origin));
+}
+
 bool world_model_inside(vec2 screen, float w) {
     precise vec3 test=vec3((screen-vec2(2048.0))*world_model.clip.xy,world_model.clip.z-w);
     precise vec3 limit=vec3(abs(world_model.clip.w));
@@ -378,7 +392,9 @@ RasterVertex floor_vertex(uint vertex_index, float clip_z) {
     }
     uint origin=world_depth(first);
     VIn pose=empty_input();
-    pose.pos=world_xy(clip);pose.z=float(int(world_depth(clip))-int(origin));
+    pose.pos=world_xy(clip);
+    precise float inverse_w=model_reciprocal(clip.w);
+    pose.z=field_depth_delta(clip.z,inverse_w,world_depth(clip.z,inverse_w),origin,first,second,third);
     pose.col=vec4(128.0)*world_view.tint;pose.fog=255.0*world_view.parameters.x;
     pose.st=field_texcoord(stq,clip.w);
     pose.si=((setups[world_setup_base+25u]&1048576u)!=0u?MATERIAL_AF:0u);
@@ -606,7 +622,9 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     }
     VIn pose=empty_input();
     pose.pos=xy;
-    pose.z=float(int(vertex_z)-int(z_origin));
+    pose.z=(!modeled && !particle && !rectangle)
+        ? field_depth_delta(source.clip.z,inverse_w,vertex_z,z_origin,first,second,third)
+        : float(int(vertex_z)-int(z_origin));
     pose.col=source.color;pose.fog=source.fog;pose.st=source.stq;
     pose.si=((setups[world_setup_base+25u]&1048576u)!=0u?MATERIAL_AF:0u);
     if(!rectangle && !world_uniform_rgba() && (setups[world_setup_base]&(F_ATE|1u))==(F_ATE|1u) && (setups[world_setup_base+7u]&7u)>1u) {

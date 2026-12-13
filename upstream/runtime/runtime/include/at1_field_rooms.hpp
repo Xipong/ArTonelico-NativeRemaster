@@ -317,7 +317,7 @@ private:
                 if(std::isfinite(x))nearby.emplace_back(x,Proximity{index,mesh+opacity_offsets[kind],member,origin});
             }
         }
-        for(auto &segment:room.qmap.segments)segment.seal();
+        room.qmap.seal();
         *next=room.roster_end;
         // A depth traversal may start on the first row to restore its sampler.
         if(room.reject_first!=room.roster)routes.front().second.next=room.reject_first;

@@ -4,6 +4,8 @@
 // resident mesh. Contended and noncanonical addresses retain EE access order.
 #include "../../fixtures/ram_probe.hpp"
 #include "at1_qmap_atlas.hpp"
+#include "at1_repeat_surface.hpp"
+#include "render/gpu/additive_ribbon.hpp"
 #include "hw.hpp"
 #include "ipu/ipu.hpp"
 #include "vu_micro.hpp"
@@ -209,10 +211,186 @@ void atlas_at_ram_end() {
     author<1>(c);
     const auto cell=at1_qmap_atlas::source_cell(slot,end,1);
     const auto mesh=at1_qmap_atlas::world_geometry<1>(end);
-    check(cell && mesh && at1_qmap_records::atlas_bounds(*mesh,*cell,false)==std::array{8,12,40,44},
+    check(cell && mesh && at1_qmap_records::atlas_bounds(*mesh,*cell)==std::array{8,12,40,44},
           "exact quad extent lost its atlas clamp");
     st32(slot+36,end+1);
     check(!at1_qmap_atlas::source_cell(slot,end+1,1),"truncated quad admitted an atlas cell");
+}
+
+template<unsigned Kind> void mirrored_cell() {
+    // A mirrored Type 50 row has decreasing inclusive U and signed width.
+    // Losing the whole cell also leaves the *vertical* bilinear taps unbound.
+    constexpr auto record=ram_base+Kind*0x1000,descriptor=asset+64;
+    auto c=seed(record,{0,0,2,48,107,109,7,62,113},false);
+    st32(slot,descriptor);st8(slot+32,Kind);
+    st32(descriptor,asset);st16(descriptor+8,0);st32(descriptor+12,50);
+    constexpr std::array<std::int16_t,7> row{7,109,7,62,113,-48,107};
+    copy_to_ram(asset,row.data(),sizeof row);
+    author<Kind>(c);
+    const auto mesh=at1_qmap_atlas::world_geometry<Kind>(record);
+    const auto cell=at1_qmap_atlas::source_cell(slot,record,Kind);
+    check(cell && mesh && at1_qmap_records::atlas_bounds(*mesh,*cell)==std::array{62,7,109,113},
+          "mirrored strip lost its atlas clamp");
+    check(mesh->vertex(0).uv[0]==109 && mesh->vertex(1).uv[0]==63,"mirrored source UV changed");
+    st16(asset+10,48);
+    check(!at1_qmap_atlas::source_cell(slot,record,Kind),"wrong mirror sign admitted");
+    st16(asset+10,std::uint16_t(-47));
+    check(!at1_qmap_atlas::source_cell(slot,record,Kind),"wrong mirror width admitted");
+    st16(asset+2,108);
+    const auto shifted=at1_qmap_atlas::source_cell(slot,record,Kind);
+    check(shifted && !at1_qmap_records::atlas_bounds(*mesh,*shifted),"unrelated mirrored row admitted");
+}
+
+void atlas_orientations() {
+    using namespace at1_qmap_records;
+    scene_source::WorldGeometry mesh;
+    for(bool rectangle:{false,true})for(bool flip_u:{false,true})for(bool flip_v:{false,true})
+        for(bool rotate:{false,true}) {
+        mesh.count=rectangle ? 2 : 4;
+        mesh.topology=rectangle ? scene_source::WorldTopology::rectangle : scene_source::WorldTopology::strip;
+        const Cell cell{8,12,40,44};
+        for(unsigned i=0;i<mesh.count;++i) {
+            const unsigned corner=rectangle ? i*3 : i;
+            const bool u=bool(corner&(rotate ? 2u : 1u))!=flip_u;
+            const bool v=bool(corner&(rotate ? 1u : 2u))!=flip_v;
+            mesh.vertices[i].uv={u ? 41.f : 8.f,v ? 45.f : 12.f};
+        }
+        check(atlas_bounds(mesh,cell)==std::array{8,12,40,44},"oriented atlas cell lost bounds");
+        mesh.vertices[0].uv[1]+=.5f;
+        check(!atlas_bounds(mesh,cell),"partial atlas cell admitted");
+        mesh.vertices[0].uv=mesh.vertices[1].uv;
+        check(!atlas_bounds(mesh,cell),"duplicate atlas corner admitted");
+        if(!rectangle) {
+            mesh.vertices[3].uv=mesh.vertices[2].uv;
+            check(!atlas_bounds(mesh,cell),"folded atlas strip admitted");
+        }
+    }
+}
+
+void repeated_relief() {
+    using namespace scene_source;
+    struct Mesh {std::shared_ptr<const WorldGeometry> geometry;};
+    const auto make=[](float shift,bool second,float offset) {
+        auto mesh=std::make_shared<WorldGeometry>();
+        mesh->count=3;mesh->revision=1;mesh->topology=WorldTopology::strip;
+        for(unsigned i=0;i<3;i++) {
+            auto &v=mesh->vertices[i];
+            v.local={shift+float(i==1),float(second && i==2),i==2 ? (second ? -1.f : 1.f) : 0.f,1};
+            v.uv={.75f+float(i==1)*.5f+offset,.75f+float(i==2)*.5f};
+            v.extra={second ? 64.f : 128.f,128,128,128};
+        }
+        return Mesh{mesh};
+    };
+    std::vector<Mesh> shapes{make(0,false,0),make(0,true,.25f),make(8,true,0)};
+    const auto original=shapes.front().geometry;
+    hip_scene::prepare_repeat_surface(std::span(shapes));
+    const auto &left=shapes[0].geometry->repeat_surface,&right=shapes[1].geometry->repeat_surface;
+    check(left && right && !shapes[2].geometry->repeat_surface,"missed seam or changed disconnected mesh");
+    for(unsigned i=0;i<2;++i)
+        check(left->vertex(i).uv==right->vertex(i).uv && left->vertex(i).extra[0]==96 &&
+              left->vertex(i).local==original->vertex(i).local,"repeat edge split");
+    check(original->vertex(0).extra[0]==128 && !original->repeat_surface,"source stream modified");
+    shapes[1]=make(0,true,1);
+    hip_scene::prepare_repeat_surface(std::span(shapes));
+    check(!shapes[0].geometry->repeat_surface && !shapes[1].geometry->repeat_surface,
+          "whole repeat or stale surface variant");
+}
+
+void cap_margin() {
+    using namespace at1_room_qmap;
+    const auto make=[](unsigned image,bool paired) {
+        Plan plan;
+        auto add=[&](unsigned texture,float height,std::array<std::array<float,2>,4> uv) {
+            PlacedTile tile;
+            tile.kind=1;tile.texture=texture;
+            auto mesh=std::make_shared<scene_source::WorldGeometry>();
+            mesh->count=4;mesh->revision=1;mesh->topology=scene_source::WorldTopology::strip;
+            for(unsigned i=0;i<4;i++) {
+                mesh->vertices[i].uv=uv[i];
+                mesh->vertices[i].local={uv[i][0],uv[i][1],-3*uv[i][1],1};
+            }
+            tile.spatial.kind=scene_source::qmap_quad;
+            tile.spatial.anchor={4,height,9,1};
+            tile.spatial.mesh.geometry=mesh;
+            plan.append(std::move(tile));
+        };
+        add(1,20,{{{1,8},{26,15},{1,38},{26,45}}});
+        add(image,paired ? 20 : 21,{{{26,15},{51,8},{26,45},{51,38}}});
+        add(1,0,{{{6,9},{26,3},{26,15},{46,9}}});
+        plan.seal();
+        return plan.segments.front().visibility->placement(2).mesh.geometry;
+    };
+    const auto cap=make(1,true);
+    check(cap->vertex(1).uv[1]==0 && cap->vertex(1).local[2]==0 && cap->vertex(2).uv[1]==15 &&
+          cap->vertex(0).local[2]==-27 && cap->vertex(3).local[2]==-27,"block cap or side seam");
+    check(make(2,true)->vertex(1).uv[1]==3 && make(1,false)->vertex(1).uv[1]==3,
+          "unrelated side panels changed the top");
+}
+
+void additive_loop() {
+    using namespace ps2::renderer::gpu::hw;
+    struct Vertex {float x,y,s,t,q=1,r=80,g=100,b=128;};
+    for(unsigned n:{6u,10u,16u})for(bool reverse:{false,true}) {
+        const auto station=[&](unsigned i,float t) {
+            const float a=6.2831853f*float(i%n)/n;
+            return Vertex{std::cos(a),std::sin(a)+t,float(reverse ? n-i : i)/(n+1),t};
+        };
+        std::vector<Vertex> strip;
+        for(unsigned i=0;i<n;++i) {
+            const auto a=station(i,0),b=station(i,1),c=station(i+1,0),d=station(i+1,1);
+            strip.insert(strip.end(),{a,b,c,c,b,d});
+        }
+        const auto apply=[](auto &v) {
+            return close_additive_ribbon(std::span(v),[](const Vertex &){return true;});
+        };
+        auto broken=strip;
+        broken.back().x+=1;
+        check(!apply(broken) && broken.front().s==strip.front().s,"open ribbon changed");
+        broken=strip;
+        broken[5].q=2;
+        check(!apply(broken),"perspective ribbon changed");
+        check(apply(strip)==6*n && std::abs(strip.front().s-strip.back().s)==1 &&
+              strip.front().r==0 && strip.back().b==0 && strip[n].r>0,"closed ribbon seam");
+        check(!apply(strip),"ribbon adjusted twice");
+    }
+}
+
+void ground_seam() {
+    // Two matching neighbors surround a slightly steeper tile. All three
+    // share the same local depth at the anchor. A later draw would otherwise
+    // alternate between covering the fringe and failing the depth test.
+    using namespace at1_room_qmap;
+    const auto band=[](float slope,float offset) {
+        auto mesh=std::make_shared<scene_source::WorldGeometry>();
+        mesh->count=4;mesh->revision=1;mesh->topology=scene_source::WorldTopology::strip;
+        for(unsigned i=0;i<4;++i) {
+            const float y=i<2 ? -32.f : 4.f;
+            mesh->vertices[i].local={i%2 ? 24.f : -24.f,y,offset+slope*y,1.f};
+        }
+        return mesh;
+    };
+    const auto middle=band(-3.125f,-5.f);
+    const auto build=[&](float height,float gap,float right_slope,float bias) {
+        Plan plan;
+        for(unsigned i:{1u,2u,0u}) {
+            PlacedTile tile;
+            tile.kind=1;
+            tile.spatial.kind=scene_source::qmap_quad;
+            tile.spatial.anchor={gap*i,i==1 ? height : 0.f,8.f,1.f};
+            tile.spatial.mesh.geometry=i==1 ? middle : band(i==0 ? -3.f : right_slope,bias);
+            plan.append(std::move(tile));
+        }
+        plan.seal();
+        return plan.segments.front().visibility->placement(0).mesh.geometry;
+    };
+    const auto aligned=build(0,32,-3,-5);
+    check(aligned->vertex(0).local[2]==91.f && aligned->vertex(3).local[2]==-17.f,
+          "ground sheet crosses the neighboring depth plane");
+    check(middle->vertex(0).local[2]==95.f && aligned->variant!=middle->variant,
+          "ground correction changed another use of the same mesh");
+    check(build(2,32,-3,-5)==middle && build(0,96,-3,-5)==middle &&
+          build(0,32,-3.5f,-5)==middle && build(0,32,-3,-7)==middle,
+          "different layers or disconnected ground changed");
 }
 
 void mirrored_asset() {
@@ -232,7 +410,8 @@ int main() {
     try {
         run<0>();run<1>();run<2>();run<3>();run<4>();
         projected_record();projected_operands();mirrored_asset();
-        atlas_at_ram_end();
+        atlas_at_ram_end();atlas_orientations();ground_seam();cap_margin();additive_loop();repeated_relief();
+        mirrored_cell<0>();mirrored_cell<1>();mirrored_cell<2>();mirrored_cell<3>();mirrored_cell<4>();
     } catch(const std::exception &error) {
         std::fprintf(stderr,"%s\n",error.what());
         return 1;

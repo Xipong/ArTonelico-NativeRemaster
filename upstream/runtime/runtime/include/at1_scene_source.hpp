@@ -211,6 +211,9 @@ struct WorldGeometry {
     std::span<const WorldNormalPrefix> normal_rows() const {
         return normal_plan ? normal_plan->resolve(normal_group).first(count) : std::span<const WorldNormalPrefix>{};
     }
+    // Optional raster-only chart for unlit repeating relief. Model state,
+    // clamps and ordered UV transfers still see the original geometry.
+    std::shared_ptr<const WorldGeometry> repeat_surface;
     // Equal positions and appearance keep the base GPU allocation across
     // ordered revisions. Skin prefixes depend on the entire authored stream
     // and have their own binding.

@@ -29,7 +29,92 @@ auto motion_target() {
     return staging;
 }
 
+void widescreen_floor() {
+    SceneWorldDraw draw;
+    auto &source=draw.object;
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    source.geometry=geometry;
+    source.space=scene_source::WorldSpace::world;
+    source.floor_plane_count=1;
+    source.floor_planes[0]={1,0,0,1200};
+    geometry->count=4;
+    geometry->topology=scene_source::WorldTopology::fan;
+    constexpr float tiles=2046.f/254.f;
+    for(unsigned i=0;i<4;++i) {
+        auto &v=geometry->vertices[i];
+        const bool right=i==1 || i==2;
+        v.local={right ? 1024.f : -1024.f,i<2 ? 0.f : 0.00009f,i<2 ? 768.f : 512.f,1.f};
+        v.uv={right ? tiles : 0.f,i<2 ? 0.f : 1.f};
+        v.q=1.f;
+    }
+    draw.setup[SceneRasterState::draw_flags]=SceneRasterState::texturing;
+    live::WorldMesh mesh;
+    mesh.source=geometry;
+    mesh.unit_w=true;
+    mesh.bounds[0][0]=-1024;
+    mesh.bounds[1][0]=1024;
+    mesh.bounds[0][2]=512;mesh.bounds[1][2]=768;
+    live::Gen target;
+    target.logical_w=640;target.logical_h=448;target.w=2560;target.h=1440;
+    const auto sample=[&](float scale) {
+        target.widescreen=scale<1.f;target.x_scale=scale;
+        return internal::world_uniform(draw,{source,source,source.source.camera},target,mesh);
+    };
+    for(float scale:{1.f,.75f,4.f/7.f,1.f}) {
+        const auto state=sample(scale);
+        need(std::abs(state.model[0][0]*scale-1.f)<1e-6f,"tiled floor stops inside the wide viewport");
+        need(state.floor_info[0]==unsigned(scale<1.f),"floor clipping used the unextended bounds");
+        for(float x:{-1024.f,0.f,512.f,1024.f}) {
+            const float u=(x/state.model[0][0]+1024.f)*tiles/2048.f;
+            need(std::abs(u*state.uv_transform[0]+state.uv_transform[2]-(x+1024.f)*tiles/2048.f)<2e-6f,
+                 "extending the floor shifted the original texture");
+        }
+    }
+    // Subdivision must not change the surface or make adjacent bands
+    // disagree about the width. Keep both original endpoints intact.
+    const auto corners=geometry->vertices;
+    for(unsigned n=5;n<=scene_source::floor_corner_capacity;++n) {
+        geometry->count=n;
+        for(unsigned i=0;i<=n-3;++i) {
+            const float t=float(i)/float(n-3);
+            auto &v=geometry->vertices[i];
+            v=corners[0];
+            v.local[0]=std::lerp(-1024.f,1024.f,t);
+            v.uv[0]=tiles*t;
+        }
+        geometry->vertices[n-2]=corners[2];
+        geometry->vertices[n-1]=corners[3];
+        const auto band=sample(.75f);
+        need(band.model[0][0]>1.f && band.floor_info[0]==1,"subdivision shortened the tiled floor");
+        geometry->vertices[1].uv[0]+=.25f;
+        need(sample(.75f).model==source.model,"nonlinear floor UVs extended");
+    }
+    geometry->vertices=corners;geometry->count=4;
+    draw.setup[SceneRasterState::test_blend_sample_modes]=1u<<24;
+    need(sample(.75f).model==source.model,"clamped floor extended");
+    draw.setup[SceneRasterState::test_blend_sample_modes]=0;
+    geometry->vertices[1].uv[0]=geometry->vertices[2].uv[0]=1.f;
+    need(sample(.75f).model==source.model,"single tile extended");
+    // Rotated texture, mirrored V, shifted origin and a different fan start.
+    for(unsigned i=0;i<4;++i) {
+        auto &v=geometry->vertices[i];
+        v.local[0]+=128.f;
+        v.uv={v.uv[1],5.f-4.f*v.uv[0]};
+    }
+    std::rotate(geometry->vertices.begin(),geometry->vertices.begin()+1,geometry->vertices.begin()+4);
+    mesh.bounds[0][0]+=128.f;mesh.bounds[1][0]+=128.f;
+    draw.setup[SceneRasterState::test_blend_sample_modes]=1u<<24;
+    const auto rotated=sample(.75f);
+    need(std::abs(rotated.model[0][0]*128.f+rotated.model[3][0]-128.f)<1e-4f &&
+         std::abs(rotated.uv_transform[1]*3.f+rotated.uv_transform[3]-3.f)<1e-6f &&
+         rotated.uv_transform[1]>1.f && rotated.uv_transform[0]==1.f,"rotated floor phase");
+    draw.setup[SceneRasterState::test_blend_sample_modes]=1u<<26;
+    need(sample(.75f).model==source.model,"clamped vertical coordinate extended");
+    std::cout<<"PASS tiled floor retains texture phase and clips against expanded bounds\n";
+}
+
 void floor_clips() {
+    widescreen_floor();
     initialize(PSMCT32);
     Layer layer;layer.x=4;layer.y=4;layer.w=48;layer.h=24;layer.z=400;
     auto source=recipe(layer,PSMCT32,0x5101);

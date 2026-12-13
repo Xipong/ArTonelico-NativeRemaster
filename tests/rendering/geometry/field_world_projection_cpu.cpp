@@ -253,13 +253,39 @@ void exercise_stage_environment(unsigned context) {
     const auto fixed=draw_list(decor_list,decor,0x1dd904);
     const std::array bounds{8,12,11,15};
     assert(fixed->front()->atlas_cell==bounds);
+    // Material callbacks may resume the very same strip as an individual
+    // draw. Its texture footprint must agree with the retained batch.
+    const auto resume_strip=[&] {
+        constexpr unsigned frame=0x1d0000;
+        Cpu exec{};set32(exec.r[29],frame);st32(frame,context);st32(frame+4,0);
+        set32(exec.r[decor_strip.data_reg],strip);set32(exec.r[decor_strip.display_reg],0xade9c0);
+        render_field_direct(exec,decor_strip.palette,0,decor_strip);
+        return field_placements.back();
+    };
+    const auto before_resumes=field_draws.size();
+    const auto resumed=resume_strip();
+    assert(resumed->atlas_cell==bounds);
+    assert(resume_strip()==resumed);
+    // Index and table changes alone must retire the old certificate.
+    st16(source+0x300+8,1);
+    assert(!draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell);
+    assert(!resume_strip()->atlas_cell);
+    std::memcpy(PS2_RAM+material+40,row.data(),sizeof row);
+    st32(source+0x300,material+20);
+    assert(draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell==bounds);
+    assert(resume_strip()->atlas_cell==bounds);
+    st16(material+40+12,3);
+    assert(!draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell);
+    assert(!resume_strip()->atlas_cell && resumed->atlas_cell==bounds);
+    st32(source+0x300,material);st16(source+0x300+8,0);
     st16(material+12,3);
     assert(!draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell);
     st16(material+12,4);
     assert(draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell==bounds);
     st16(source+0x300+12,51);
     assert(!draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell);
-    assert(fixed->front()->atlas_cell==bounds);
+    assert(fixed->front()->atlas_cell==bounds && !resume_strip()->atlas_cell);
+    field_draws.resize(before_resumes);
     env::retire_allocation(stage-2480);
     assert(!env::submit(after,panorama,env::Role::panorama));
     at1_geometry::world_placement_batch_submit.store(nullptr);

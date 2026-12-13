@@ -6,6 +6,7 @@
 #include "at1_texture_manager.hpp"
 #include <algorithm>
 #include <bit>
+#include <cmath>
 
 namespace ps2::at1_room_qmap {
 
@@ -88,9 +89,51 @@ struct Segment {
         tiles.push_back(std::move(tile));
     }
 
+    // The top of a block can be an inset diamond cut from the same
+    // transparent sprite as its two sides. Extend its rear tip into the
+    // top margin only when the side panels identify both shoulders.
+    // The front edges, UV scale and the depth plane stay fixed.
+    void restore_caps() {
+        for(std::size_t i=2;i<placements.size();++i) {
+            auto &top=placements[i];
+            const auto &one=placements[i-2],&two=placements[i-1];
+            const auto panel=[&](const auto &p) {
+                const auto &g=*p.mesh.geometry;
+                return p.kind==scene_source::qmap_quad && !p.atlas_cell && g.count==4 &&
+                    g.topology==scene_source::WorldTopology::strip && !g.vertex_view &&
+                    p.anchor[0]==top.anchor[0] && p.anchor[2]==top.anchor[2];
+            };
+            if(top.binding!=one.binding || top.binding!=two.binding ||
+               !panel(top) || !panel(one) || !panel(two) || one.anchor!=two.anchor ||
+               one.anchor[1]<=top.anchor[1])continue;
+            const auto &v=top.mesh.geometry->vertices;
+            const auto &a=v[0],&b=v[1],&c=v[2],&d=v[3];
+            const float margin=b.uv[1],rise=a.uv[1]-margin;
+            if(margin<=0 || margin>rise || b.uv[0]!=c.uv[0] || a.uv[1]!=d.uv[1] ||
+               c.uv[1]-a.uv[1]!=rise || c.uv[0]-a.uv[0]!=d.uv[0]-c.uv[0] ||
+               a.uv[0]>=c.uv[0] || b.local[1]>=a.local[1] || a.local[1]!=d.local[1] ||
+               a.local[1]>=c.local[1] || b.local[0]!=c.local[0])continue;
+            const auto sides=[&](const auto &left,const auto &right) {
+                const auto &l=left.mesh.geometry->vertices,&r=right.mesh.geometry->vertices;
+                return l[1].uv==c.uv && r[0].uv==c.uv && l[3].uv==r[2].uv &&
+                    l[0].uv[0]<a.uv[0] && r[1].uv[0]>d.uv[0] &&
+                    l[0].uv[1]<a.uv[1] && r[1].uv[1]<d.uv[1];
+            };
+            if(!sides(one,two) && !sides(two,one))continue;
+            auto copy=std::make_shared<scene_source::WorldGeometry>(*top.mesh.geometry);
+            auto &tip=copy->vertices[1];
+            for(unsigned axis=0;axis<3;++axis)
+                tip.local[axis]+=(b.local[axis]-c.local[axis])*(margin/(2*rise));
+            tip.uv[1]=0;
+            copy->variant=1ull<<32;
+            top.mesh.geometry=std::move(copy);
+        }
+    }
+
     void seal() {
         for(unsigned i=0;i<textures.size();++i)
             for(auto member:textures[i].members)placements[member].binding=i;
+        restore_caps();
         visibility=std::make_shared<const scene_source::RoomVisibility>(std::move(placements));
     }
 
@@ -183,6 +226,68 @@ struct Plan {
         order.push_back({unsigned(segments.size()),unsigned(segment.tiles.size())});
         segment.add(std::move(tile));
     }
+
+    // Overlapping ground strips can have the same baseline but slightly
+    // different depth gradients. Their alpha-tested fringes then cut through
+    // one another. Only reconcile an isolated crossing bracketed by matching
+    // neighbors on the same row. Keep the original draw order and depth bias.
+    void seal() {
+        struct Strip {
+            scene_source::RoomPlacement *placement;
+            float left,right,slope,bias;
+            float correction{};
+        };
+        std::vector<Strip> strips;
+        for(auto &segment:segments)for(auto &p:segment.placements) {
+            const auto &mesh=*p.mesh.geometry;
+            if(p.kind!=scene_source::qmap_quad || mesh.topology!=scene_source::WorldTopology::strip ||
+               mesh.count!=4 || mesh.vertex_view || p.anchor[3]!=1.f)continue;
+            const auto &v=mesh.vertices;
+            const auto &a=v[0].local,&b=v[1].local,&c=v[2].local,&d=v[3].local;
+            if(a[0]!=c[0] || b[0]!=d[0] || a[1]!=b[1] || c[1]!=d[1] ||
+               a[2]!=b[2] || c[2]!=d[2] || a[1]>=0 || c[1]<=0 || a[0]>=b[0])continue;
+            const float slope=(c[2]-a[2])/(c[1]-a[1]);
+            if(slope>=-1.f || !std::isfinite(slope))continue;
+            strips.push_back({&p,a[0],b[0],slope,a[2]-slope*a[1]});
+        }
+        // Both grid directions occur in isometric rooms. Sort temporary
+        // references once at load time, never the authored placements.
+        for(unsigned axis:{0u,2u}) {
+            const auto key=[axis](const Strip &s) {
+                const auto &p=s.placement->anchor;
+                return std::array{p[1],p[2-axis],p[axis]};
+            };
+            std::ranges::sort(strips,{},key);
+            for(std::size_t i=1;i+1<strips.size();++i) {
+                const auto &l=strips[i-1],&r=strips[i+1];
+                auto &m=strips[i];
+                const auto a=key(l),b=key(m),c=key(r);
+                if(a[0]!=c[0] || a[1]!=c[1])continue;
+                const float left=b[2]-a[2],right=c[2]-b[2];
+                if(left<=0 || right<=0 || left>=l.right-m.left || right>=m.right-r.left ||
+                   std::abs(left-right)>left*.001f)continue;
+                // Allow float reconstruction noise at the endpoints. A
+                // step, different bias, or appreciably different ramp is
+                // a separate surface and must keep its own occlusion.
+                const float delta=std::abs(m.slope-l.slope);
+                if(std::abs(l.slope-r.slope)>1e-5f || std::abs(m.bias-l.bias)>1e-4f ||
+                   std::abs(m.bias-r.bias)>1e-4f || delta<=1e-5f || delta>std::abs(l.slope)/16.f)continue;
+                // If both grid axes propose different planes, keep the source.
+                m.correction=m.correction && std::abs(m.correction-l.slope)>1e-5f ? 0.f : l.slope;
+            }
+        }
+        for(const auto &s:strips)if(s.correction) {
+            auto &geometry=s.placement->mesh.geometry;
+            auto copy=std::make_shared<scene_source::WorldGeometry>(*geometry);
+            for(unsigned i=0;i<copy->count;++i) {
+                auto &p=copy->vertices[i].local;
+                p[2]=s.bias+s.correction*p[1];
+            }
+            copy->variant=std::bit_cast<unsigned>(s.correction);
+            geometry=std::move(copy);
+        }
+        for(auto &segment:segments)segment.seal();
+    }
 };
 
 inline std::optional<PlacedTile> ordinary(unsigned slot,unsigned kind,unsigned mesh,unsigned type,unsigned row,
@@ -217,7 +322,7 @@ inline std::optional<PlacedTile> ordinary(unsigned slot,unsigned kind,unsigned m
     if(kind==4)spatial.alpha=ld8(mesh+25);
     spatial.primitive=unsigned((ld64(layout.tag+16*context)>>47)&0x7ff);
     if(type==50 && ld32(ld32(slot)+12)==50 && handle==ld16(row))
-        if(const auto c=cell(ram_access_range(row,14)))spatial.atlas_cell=atlas_bounds(*spatial.mesh.geometry,*c,rectangle(kind));
+        if(const auto c=cell(ram_access_range(row,14)))spatial.atlas_cell=atlas_bounds(*spatial.mesh.geometry,*c);
     return tile;
 }
 
