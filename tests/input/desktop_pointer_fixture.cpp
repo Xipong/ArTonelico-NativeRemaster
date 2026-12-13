@@ -1698,6 +1698,14 @@ int main(int argc,char **argv){try{
    const auto [x,y]=center(6);
    transport.hover_window(f,x,y,{0,0,65536,65536},transport.environment().viewport_revision);
    check(select_extra()==5&&ps2::ld16(popup+1058)==6,"hover did not focus Music Hall without opening it");
+   transport.click(f,x,y,true);
+   check(select_extra()==2&&ps2::ld16(popup+1058)==6,"Extra right click did not reach the native Back branch");
+   check(select_extra()==5,"Extra right click replayed");
+   transport.click(f,x,y,true);
+   ps2::st32(0xadea30,0x2000);
+   check(select_extra()==1,"queued Extra Back displaced native confirmation");
+   ps2::st32(0xadea30,0);
+   check(select_extra()==5,"suppressed Extra Back replayed after native release");
    const auto [x2,y2]=center(1);transport.click(f,x2,y2,false);
    check(select_extra()==1&&ps2::ld16(popup+1058)==1,"Extra click did not select the pointed viewer");
    ps2::st16(popup+1058,0);ep();

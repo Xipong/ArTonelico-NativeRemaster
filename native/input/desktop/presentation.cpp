@@ -276,7 +276,7 @@ void Coordinator::flush(SourceRam ram) {
             if (!geometry || !viewport_matches) { transport_.clear(); continue; }
             menu_surface_=geometry->actions_revision;
             const auto kind=start ? desktop_input::SurfaceKind::dialogue : desktop_input::SurfaceKind::menu;
-            desktop_input::Surface surface{kind,menu_surface_,frame,start};
+            desktop_input::Surface surface{kind,menu_surface_,frame,start,owner_!=Owner::title};
             surface.can_hover=!start;
             publish_surface(surface);
         } else if (owner_==Owner::pc_page) {
