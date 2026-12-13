@@ -135,7 +135,8 @@ constexpr std::uint32_t root_offset = 128, child_offset = 48, widget_bytes = 48;
 static_assert(child_offset+widget_bytes+4<=root_offset);
 constexpr unsigned rows = ::at1::pc_settings::row_count;
 constexpr unsigned text_lines = rows + 2;
-constexpr unsigned help_index = rows + 1, entry_index = text_lines;
+constexpr unsigned help_index = rows + 1, entry_index = text_lines, exit_index = entry_index+1;
+constexpr unsigned first_pc_row=6, exit_row=first_pc_row+1, exit_armed_offset=36;
 constexpr unsigned line_glyphs = 30;
 // One logical face size throughout the native menu. The quad ABI maps both
 // 24px and 96px atlases onto this cell; neither the raster grid nor the width
@@ -151,6 +152,10 @@ struct Plate { std::uint16_t x, y, width, height; };
 // Widget 40, the retail STEREO information card, is (142,190,262,126).
 // Center the seventh entry beneath it, leaving the full Sound frame intact.
 constexpr Plate entry_plate{142+(262-132)/2,190+126+10,132,26};
+// Keep both actions above the retail controller-prompt strip.
+constexpr Plate campaign_entry_plate{72,entry_plate.y,entry_plate.width,entry_plate.height};
+constexpr Plate exit_plate{212,entry_plate.y,214,entry_plate.height};
+constexpr Plate pc_entry_plate(bool campaign) {return campaign?campaign_entry_plate:entry_plate;}
 constexpr int wide_left = 43, wide_step = 4, wide_width = 384;
 constexpr Plate row_plate(unsigned row) {
     return {std::uint16_t(56 + 6 * row), std::uint16_t(27 + 38 * row), 322, 26};
@@ -185,10 +190,12 @@ constexpr Plate child_arrow(Plate p, bool right, bool wide) {
 }
 enum class TextRole { entry, heading, row, help };
 struct TextStyle { std::uint16_t x, y; unsigned size; TextRole role; };
-constexpr TextStyle text_style(unsigned i, const PageBinding &b, bool wide = false) {
-    if (i == entry_index)
-        return {entry_plate.x+10, entry_plate.y+(entry_plate.height-glyph_pixels)/2,
+constexpr TextStyle text_style(unsigned i, const PageBinding &b, bool wide = false,bool campaign=false) {
+    if (i == entry_index || i == exit_index) {
+        const auto plate=i==entry_index?pc_entry_plate(campaign):exit_plate;
+        return {std::uint16_t(plate.x+10),std::uint16_t(plate.y+(plate.height-glyph_pixels)/2),
                 glyph_pixels,TextRole::entry};
+    }
     if (i == 0) return {std::uint16_t(child_plate(0,wide).x + 10),child_canvas_y,glyph_pixels,TextRole::heading};
     constexpr unsigned size = glyph_pixels;
     if (i == help_index)
@@ -223,7 +230,8 @@ struct RetailGlyph { char32_t scalar; std::uint16_t pair, index; };
 constexpr RetailGlyph pc_japanese_glyphs[]{
     {U'×',0x817e,293}, {U'…',0x8163,266}, {U'□',0x81a0,325}, {U'△',0x81a2,327},
     {U'○',0x819b,320}, {U'、',0x8141,233}, {U'。',0x8142,234}, {U'あ',0x82a0,11},
-    {U'い',0x82a2,13}, {U'え',0x82a6,17}, {U'か',0x82a9,20}, {U'が',0x82aa,21},
+    {U'い',0x82a2,13}, {U'う',0x82a4,15}, {U'え',0x82a6,17}, {U'か',0x82a9,20},
+    {U'が',0x82aa,21},
     {U'き',0x82ab,22}, {U'く',0x82ad,24}, {U'け',0x82af,26}, {U'こ',0x82b1,28},
     {U'さ',0x82b3,30}, {U'し',0x82b5,32}, {U'じ',0x82b6,33}, {U'す',0x82b7,34},
     {U'ず',0x82b8,35}, {U'せ',0x82b9,36}, {U'た',0x82bd,40}, {U'だ',0x82be,41},
@@ -323,7 +331,7 @@ bool rasterize_japanese_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
     out.advance=std::min(24,ink+3);
     return true;
 }
-// Header: magic, owner, incoming SP, phase, epoch(u64), pending(u64), command.
+// Header: magic, owner, incoming SP, phase, epoch(u64), pending(u64), command, exit confirmation, caller(u64).
 std::mutex host_mutex;
 HostView host_view;
 HostRequest request;
@@ -417,12 +425,18 @@ constexpr std::array<int,4> plate_box(Plate p,int x,int y,bool wide,float x_scal
     return {presented_x24(24*(x+p.x),wide,x_scale),pointer_units*(y+p.y),
             presented_x24(24*(x+p.x+p.width),wide,x_scale),pointer_units*(y+p.y+p.height)};
 }
+bool has_desktop_exit(std::uint32_t h,const PageBinding &b) {
+    // Title Options uses the same System compositor but keeps its original options.
+    return read<std::uint64_t>(h+40)==b.wrapper_caller;
+}
+unsigned root_rows(std::uint32_t h,const PageBinding &b) {return first_pc_row+1+has_desktop_exit(h,b);}
 void root(std::uint32_t owner, std::uint32_t h, const PageBinding &b) {
     desktop_input::keyboard_navigation().close_settings(h);
     pointer_reset();
     put(owner, h + root_offset);
-    put(owner+b.rows_offset,std::uint16_t(rows));
-    put(owner + b.selected_offset, std::uint16_t(6));
+    put(owner+b.rows_offset,std::uint16_t(root_rows(h,b)));
+    put(owner+b.selected_offset,std::uint16_t(first_pc_row));
+    put(h+exit_armed_offset,std::uint32_t(0));
     put(h + 12, std::uint32_t(1));
 }
 void send(std::uint32_t h, Command command, int step) {
@@ -476,6 +490,7 @@ void reserve_page(Cpu &c, const PageBinding &b) {
     // Original prologue still allocates and initializes its own 1600 bytes.
     put(h, magic); put(h + 4, owner); put(h + 8, sp); put(h + 12, std::uint32_t(0));
     put(h + 16, state.epoch); put(h + 24, std::uint64_t(0));
+    put(h+exit_armed_offset,std::uint32_t(0));
     put(h+40,c.r[31].d[0]); // immutable admitted wrapper origin, rechecked by every page operation
     c.r[29].sd[0] = static_cast<std::int32_t>(h);
 }
@@ -492,10 +507,10 @@ void initialize_page(Cpu &c, const PageBinding &b) {
     native_slot(h+root_offset);
     native_slot(h+child_offset);
     put(owner, h + root_offset);
-    put(owner + b.rows_offset, std::uint16_t(7));
-    // Real selector initializer already established its 1024-cell storage.
-    // Enable only the new cell; retain original cells, repeat state and flags.
-    put(owner + b.selector_offset + 6, std::uint8_t(3));
+    put(owner+b.rows_offset,std::uint16_t(root_rows(h,b)));
+    // Real selector initializer owns its 1024 cells. Keep the retail six intact.
+    for (unsigned row=first_pc_row;row<root_rows(h,b);++row)
+        put(owner+b.selector_offset+row,std::uint8_t(3));
     put(owner + b.flags_offset, std::uint16_t(read<std::uint16_t>(owner + b.flags_offset) | 512));
     put(h + 12, std::uint32_t(1));
 }
@@ -587,6 +602,11 @@ bool update_page(Cpu &c, const PageBinding &b) {
             root(owner, h, b); return true;
         }
     }
+    if (phase==1 && read<std::uint64_t>(h+24)) {
+        if (read<std::uint64_t>(h+24)==state.completed)put(h+24,std::uint64_t(0));
+        c.r[2].sd[0]=0;
+        return true;
+    }
     std::optional<PointerInput> mouse;
     if(pointer_shown.owner==owner && pointer_shown.header==h) {
         // 11EDE4 returns 5 at idle. A button or selector repeat takes priority
@@ -602,7 +622,7 @@ bool update_page(Cpu &c, const PageBinding &b) {
             if(phase==1 || mouse->hover)
                 at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
             if(phase==1) {
-                if(selected==6 && !mouse->hover)c.r[2].sd[0]=1;
+                if(selected>=first_pc_row && !mouse->hover)c.r[2].sd[0]=1;
                 else if(mouse->step)mouse_adjustment={owner,h,selected,mouse->step<0?128u:32u,
                     state.epoch,ps2::frame_count(),pointer_draw.viewport,pointer_draw.wide,mouse->level};
             } else if(mouse->hover)return true;
@@ -610,8 +630,26 @@ bool update_page(Cpu &c, const PageBinding &b) {
         }
     }
     if (phase == 1) {
-        if (selected < 6) return false; // complete original handlers
-        if (selected >= 7) throw std::runtime_error("System page selector drift");
+        const bool focused=selected==exit_row && desktop_input::pointer_bridge().source_environment().focused;
+        const bool armed=read<std::uint32_t>(h+exit_armed_offset)!=0;
+        if(selected!=exit_row || !focused)put(h+exit_armed_offset,std::uint32_t(0));
+        if (selected < first_pc_row) return false; // complete original handlers
+        if (selected >= root_rows(h,b)) throw std::runtime_error("System page selector drift");
+        if (selected==exit_row) {
+            if(c.r[2].d[0]==1) {
+                if(state.view.available && focused) {
+                    if(armed)send(h,Command::quit_to_desktop,1);
+                    put(h+exit_armed_offset,std::uint32_t(!armed));
+                    pointer_revoke();desktop_input::pointer_bridge().clear();
+                }
+                c.r[2].sd[0]=0;
+            } else if (c.r[2].d[0]==2 && armed) {
+                put(h+exit_armed_offset,std::uint32_t(0));
+                pointer_revoke();desktop_input::pointer_bridge().clear();
+                c.r[2].sd[0]=0;
+            }
+            return true;
+        }
         if (c.r[2].d[0] == 1 && state.view.available) {
             send(h, Command::begin, 1);
             if (read<std::uint64_t>(h + 24)) {
@@ -701,7 +739,8 @@ void decorate_page(Cpu &c, const PageBinding &b) {
         std::lock_guard lock(pc_settings_text_mutex);return pc_settings_text;
     }();
     auto next=std::make_shared<PreparedPage>(PreparedPage{
-        ::at1::pc_settings::build(state.view,selected,waiting,is_root,language.get()),
+        ::at1::pc_settings::build(state.view,selected,waiting,is_root,language.get(),
+            is_root && has_desktop_exit(h,b),is_root && read<std::uint32_t>(h+exit_armed_offset)!=0),
         owner,h,state.epoch,state.completed,language,b.root_skin,{},{}});
     if(is_root && !b.root_skin.elements.empty()) {
         for(unsigned i=0;i<next->settings.size();++i)next->settings[i]=read<std::int8_t>(b.settings+i);
@@ -1089,8 +1128,13 @@ PageScene page_scene(const Cpu &cpu,const PageBinding &b,const PreparedPage &pag
         pc::nine_slice(out,b.pc_skin.data()+(selected?pc::selection_art:pc::plate_art),scaled(p),selected);
     };
     if(model.root) {
-        plate(entry_plate,model.selected==6);
-        if(pointer)pointer->bounds[0]=bounds(entry_plate);
+        const auto entry=pc_entry_plate(model.exit_available);
+        plate(entry,model.selected==first_pc_row);
+        if(pointer)pointer->bounds[0]=bounds(entry);
+        if(model.exit_available) {
+            plate(exit_plate,model.selected==exit_row);
+            if(pointer)pointer->bounds[1]=bounds(exit_plate);
+        }
         return scene;
     }
     const auto &layout=model.controls;
@@ -1210,12 +1254,12 @@ int draw_native_list_impl(Cpu &c, const PageBinding &b, ChromeLoadRequest *cold)
     const bool wide_child = !is_root && capture_view.widescreen;
     const int origin_x=int(fx/16-1728), origin_y=int(fy/16-1824);
     const int canvas_y = is_root ? 0 : child_canvas_y;
+    const auto &model=prepared->model;
     ui::Canvas canvas{origin_x,origin_y+canvas_y,wide_child ? wide_child_canvas_width : child_canvas_width,
                       is_root ? entry_plate.y+entry_plate.height : canvas_height,{},2};
     canvas.visual_owner={ui::VisualProducer::system_menu,owner,is_root ? 0u : 1u};
     auto &quads=canvas.glyphs;
-    const auto &model=prepared->model;
-    auto glyph_budget=is_root?model.entry.size():model.title.size()+model.note.size();
+    auto glyph_budget=is_root?model.entry.size()+model.exit.size():model.title.size()+model.note.size();
     if(!is_root)for(const auto &row:model.rows)glyph_budget+=row.size();
     quads.reserve(glyph_budget);
     const auto &language=prepared->language;
@@ -1228,9 +1272,9 @@ int draw_native_list_impl(Cpu &c, const PageBinding &b, ChromeLoadRequest *cold)
     pointer.frame=ps2::frame_count()+1;
     const auto pointer_environment=desktop_input::pointer_bridge().environment();
     pointer.viewport=pointer_environment.viewport_revision;
-    for (unsigned slot = 0; slot < (is_root?1u:text_lines); ++slot) {
-        const unsigned i=is_root?entry_index:slot;
-        const auto style = text_style(i,b,wide_child);
+    for (unsigned slot = 0; slot < (is_root?1u+model.exit_available:text_lines); ++slot) {
+        const unsigned i=is_root?entry_index+slot:slot;
+        const auto style = text_style(i,b,wide_child,model.exit_available);
         const int x = style.x, y = style.y - canvas_y;
         const bool row = style.role==TextRole::row;
         if(row && i-1>=layout.count)continue;
@@ -1239,8 +1283,10 @@ int draw_native_list_impl(Cpu &c, const PageBinding &b, ChromeLoadRequest *cold)
             switch (style.role) {
             case TextRole::help:
                 return draw_pc_help(text,x,y,int(help_plate(b,wide_child).width-2*b.pc_help[2]),raster,quads);
-            case TextRole::entry:
-                return draw_pc_row(text,x,entry_plate.x+entry_plate.width-10,y,raster,quads);
+            case TextRole::entry: {
+                const auto plate=i==exit_index?exit_plate:pc_entry_plate(model.exit_available);
+                return draw_pc_row(text,x,plate.x+plate.width-10,y,raster,quads);
+            }
             case TextRole::heading:
                 return ::at1::text_renderer::line(text,x,y,raster,quads);
             case TextRole::row: {
@@ -1468,7 +1514,7 @@ std::optional<PointerInput> pointer_take() {
         if((cmd.action==desktop_input::PointerAction::activate || focus_only) && same_selection && p.arrow_row<rows)
             for(unsigned i=0;i<p.arrows.size();++i)
                 if(within(p.arrows[i]))return select(p.arrow_row,i?1:-1);
-        for(unsigned i=0;i<(p.root?1u:layout.count);++i) if(within(p.bounds[i])) {
+        for(unsigned i=0;i<(p.root?1u+p.page->model.exit_available:layout.count);++i) if(within(p.bounds[i])) {
             const bool adjustment=cmd.action==desktop_input::PointerAction::increment || cmd.action==desktop_input::PointerAction::decrement;
             if(adjustment) {
                 if(p.root || i+1==layout.count)continue;
@@ -1476,7 +1522,7 @@ std::optional<PointerInput> pointer_take() {
                 if(command==Command::apply || command==Command::key_save)continue;
                 if(!adjustment_command(command) || !setting_enabled(command,v.fullscreen))continue;
             }
-            return select(p.root?6:i,cmd.action==desktop_input::PointerAction::decrement?-1:1);
+            return select(p.root?first_pc_row+i:i,cmd.action==desktop_input::PointerAction::decrement?-1:1);
         }
         if(p.root)for(unsigned i=0;i<p.original.size();++i)if(p.original[i].shown) {
             if (!focus_only && i>=18 && i<20)continue; // meter presses use the displayed drag range

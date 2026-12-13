@@ -1,4 +1,4 @@
-// The runner inserts the production window event routing, menu admission and
+// The runner inserts the production window event routing, binding capture and
 // poll_port below. SDL's actual virtual device queues both edges before the
 // host drains them, so its GetButton snapshot is already neutral at dispatch.
 #include "at1_host_input.hpp"
@@ -32,7 +32,6 @@ void set_pad_axis(int axis, std::uint8_t value, int port) {axes[port][axis]=valu
 void set_pad_buttons(std::uint16_t buttons, int port) { delivered[port] = buttons; }
 namespace at1_input_prompts { Device selected=Device::keyboard_mouse;void accepted_input(Device device){selected=device;} }
 }
-namespace quickmenu { enum class Command {}; }
 at1_host_input::ControllerButtons g_pad_buttons[2];
 std::uint16_t g_pad_triggers[2]{};
 at1_host_input::InputDispatcher g_input_dispatcher;
@@ -47,31 +46,14 @@ Section g_settings_section=Section::controls;
 bool g_system_settings=true;
 using at1::settings::StatusCode;
 at1::settings::StatusMessage g_controls_note;
-int g_stick_step{};
 std::string g_script, g_note_text;
 bool scripted_pads() { return !g_script.empty(); }
-struct {
-    bool open = false;
-    bool is_open() const { return open; }
-} g_menu;
 struct {
     bool focus = true;
     bool focused() const { return focus; }
     void suppress() {assert(false);} // no capture-owner loss in these connection cases
     bool owns(const SDL_Event &) const { return true; }
 } g_desktop;
-int open_attempts = 0;
-bool refuse_open = false;
-// Rendering/settings are the boundary: failure before opening models a
-// pending display rollback. Input ownership must survive that refusal.
-void open_menu(const char *, bool = false) {
-    ++open_attempts;
-    g_input_dispatcher.revoke(at1::input::Source::desktop,0);
-    g_input_dispatcher.revoke(at1::input::Source::controller,0);
-    ps2::reset_native_input();
-    if (!refuse_open) g_menu.open = true;
-}
-bool is_menu_key(SDL_Scancode) { return false; }
 // Compile the real native-capture admission guard. Binding edits and file
 // writes remain a boundary after admission, outside this connection test.
 /*BINDING_HELPERS*/
@@ -86,14 +68,9 @@ std::uint8_t axis(SDL_GameController *pad, SDL_GameControllerAxis a) {
     return std::uint8_t((int(SDL_GameControllerGetAxis(pad,a)) + 32768) >> 8);
 }
 
-void native_menu_action(const at1_host_input::RoutedAction &action) {
- if(action.event.edge==at1::input::Edge::press && action.event.action==at1::input::Action::menu)
-  open_menu("queued action");
-}
 /*ACTION_DRAIN*/
 /*CONTROLLER_CONNECTION*/
 /*CONTROLLER_EVENT*/
-/*MENU_ADMISSION*/
 /*POLL_PORT*/
 void poll_port(int port){poll_port_production(port);drain_native_actions();ps2::latch();}
 
@@ -113,9 +90,7 @@ void edge(int port, SDL_GameControllerButton button, bool down) {
     SDL_JoystickUpdate(); // queue the edge, without dispatching it to the host
 }
 void neutral() {
-    g_menu.open = false;
     ps2::reset_native_input();
-    refuse_open = false;
     g_desktop.focus = true;
     for (int port=0; port<2; ++port) {
         for (int b=0; b<SDL_CONTROLLER_BUTTON_MAX; ++b) edge(port,SDL_GameControllerButton(b),false);
@@ -130,7 +105,6 @@ void neutral() {
         assert(ps2::delivered[port] == 0);
     }
     ++ps2::frame;
-    open_attempts = 0;
 }
 void chord(int port, bool start_first=false) {
     const auto first = start_first ? SDL_CONTROLLER_BUTTON_START : SDL_CONTROLLER_BUTTON_BACK;
@@ -208,46 +182,39 @@ int main() {
     assert(pointer.take(ps2::frame,8,command) && command.action==desktop_input::PointerAction::hover);
     pointer.clear();
     neutral();
-    // Regression: all four chord edges arrive during one hitch. Looking at
-    // SDL's final snapshot misses the PC menu and leaks the retained Start.
-    chord(0);
-    assert(open_attempts == 1 && g_menu.is_open());
-    poll_port(0); assert(ps2::delivered[0] == 0);
-    g_menu.open = false;
-    poll_port(0); poll_port(0);
-    assert(ps2::delivered[0] == 0);
-
-    neutral(); chord(0,true);
-    assert(open_attempts == 1 && g_menu.is_open());
-    poll_port(0); assert(ps2::delivered[0] == 0);
-
-    // A refused settings entry still owns its chord; recovery must not turn
-    // it into an in-game Start or delayed Select on this or the next frame.
-    neutral(); refuse_open = true; chord(0);
-    assert(open_attempts == 1 && !g_menu.is_open());
-    poll_port(0); poll_port(0); ++ps2::frame; poll_port(0);
-    assert(ps2::delivered[0] == 0);
+    // A complete four-edge chord can arrive during one hitch. Both actions
+    // must reach the game on either port, in either order, without a timer.
+    for(int port=0;port<2;++port)for(bool start_first:{false,true}) {
+        neutral();
+        chord(port,start_first);
+        poll_port(port);
+        assert(ps2::delivered[port] == (kStart | kSelect));
+        ++ps2::frame;poll_port(port);assert(ps2::delivered[port] == 0);
+    }
+    neutral();
+    edge(0,SDL_CONTROLLER_BUTTON_GUIDE,true);edge(0,SDL_CONTROLLER_BUTTON_GUIDE,false);drain();
+    poll_port(0);assert(ps2::delivered[0]==0 && !g_port_gate[0].blocked());
+    edge(0,SDL_CONTROLLER_BUTTON_A,true);edge(0,SDL_CONTROLLER_BUTTON_A,false);drain();
+    ++ps2::frame;poll_port(0);assert(ps2::delivered[0]==kCircle);
 
     // A standalone Start keeps the one-frame pulse introduced by PR4.
     neutral(); edge(0,SDL_CONTROLLER_BUTTON_START,true); edge(0,SDL_CONTROLLER_BUTTON_START,false);
-    assert(drain() == 2 && open_attempts == 0);
+    assert(drain() == 2);
     poll_port(0); assert(ps2::delivered[0] == kStart);
     poll_port(0); assert(ps2::delivered[0] == kStart);
     ++ps2::frame; poll_port(0); assert(ps2::delivered[0] == 0);
 
-    // Nonoverlapping taps are not a chord. Select's event bookkeeping never
-    // bypasses the original deferred gameplay policy.
+    // Nonoverlapping taps in the same game tick also retain both presses.
     neutral(); edge(0,SDL_CONTROLLER_BUTTON_BACK,true); edge(0,SDL_CONTROLLER_BUTTON_BACK,false);
     edge(0,SDL_CONTROLLER_BUTTON_START,true); edge(0,SDL_CONTROLLER_BUTTON_START,false);
-    assert(drain() == 4 && open_attempts == 0);
+    assert(drain() == 4);
     poll_port(0); assert(ps2::delivered[0] == (kStart|kSelect));
     neutral(); edge(0,SDL_CONTROLLER_BUTTON_BACK,true); drain();
-    poll_port(0); assert(ps2::delivered[0] == 0);
+    poll_port(0); assert(ps2::delivered[0] == kSelect);
     edge(0,SDL_CONTROLLER_BUTTON_BACK,false); drain();
-    ++ps2::frame;poll_port(0); assert(ps2::delivered[0] == kSelect);
+    ++ps2::frame;poll_port(0); assert(ps2::delivered[0] == 0);
 
-    // Last accepted event wins prompts. A deferred Select timer must not
-    // republish the pad after a newer keyboard action in the same host pass.
+    // Polling must not republish a pad after a newer keyboard action.
     neutral();edge(0,SDL_CONTROLLER_BUTTON_BACK,true);edge(0,SDL_CONTROLLER_BUTTON_BACK,false);drain();
     keymap::Config keys;keys.inputs[keymap::Circle]={4};
     g_input_dispatcher.desktop(keys,4,true);drain_native_actions();
@@ -256,10 +223,9 @@ int main() {
     assert(ps2::at1_input_prompts::selected==ps2::at1_input_prompts::Device::keyboard_mouse);
     g_input_dispatcher.desktop(keys,4,false);drain_native_actions();
 
-    // Only the first port owns the PC shortcut; inactive input cannot open it.
-    neutral(); chord(1); assert(open_attempts == 0);
+    // Neither button can activate gameplay behind another application.
     neutral(); g_desktop.focus = false; chord(0);
-    assert(open_attempts == 0); poll_port(0); assert(ps2::delivered[0] == 0);
+    poll_port(0); assert(ps2::delivered[0] == 0);
 
     // Removing Select while held revokes its event history. The replacement
     // controller's first Start must neither open PC settings nor inherit input.
@@ -272,7 +238,7 @@ int main() {
     assert(replacement >= 0);
     open_pad(replacement); assert(g_pads[0]); drain();poll_port(0);
     edge(0,SDL_CONTROLLER_BUTTON_START,true); edge(0,SDL_CONTROLLER_BUTTON_START,false); drain();
-    assert(open_attempts == 0); ++ps2::frame;poll_port(0); assert(ps2::delivered[0] == kStart);
+    ++ps2::frame;poll_port(0); assert(ps2::delivered[0] == kStart);
 
     // A newly connected device must first release every control. Its held
     // buttons/Select/trigger/stick cannot confirm, move or inherit a shortcut.
@@ -297,9 +263,8 @@ int main() {
         advance();
         assert(ps2::delivered[0]==kSquare && ps2::delivered[1]==0);
         assert(ps2::axes[port][0]==128 && ps2::axes[0][2]==255);
-        assert(!g_port_gate[0].blocked() && open_attempts==0);
+        assert(!g_port_gate[0].blocked());
         edge(port,SDL_CONTROLLER_BUTTON_GUIDE,true);edge(port,SDL_CONTROLLER_BUTTON_GUIDE,false);drain();
-        assert(open_attempts==0); // connection ownership also gates the PC menu shortcut
         SDL_Event capture{};capture.type=SDL_CONTROLLERBUTTONDOWN;capture.cbutton.button=SDL_CONTROLLER_BUTTON_A;
         capture.cbutton.which=SDL_JoystickInstanceID(physical);g_controls_capture=0;
         assert(system_controls_event(capture) && g_controls_capture==0);
@@ -316,16 +281,14 @@ int main() {
         assert(SDL_JoystickSetVirtualAxis(physical,SDL_CONTROLLER_AXIS_TRIGGERLEFT,-32768)==0);
         SDL_JoystickUpdate();drain();advance(); // neutral retires the connection gate
         assert(ps2::delivered[0]==kSquare && ps2::delivered[1]==0);
-        if (port == 0) assert(g_stick_step==0 && step_menu_stick(24000,g_stick_step)==1);
-        sync_menu_stick(); // an initial held stick cannot swallow the first fresh menu step
         g_controls_capture=0;assert(!system_controls_event(capture));g_controls_capture=-1;
         keyboard_lx=128;g_input_dispatcher.desktop(desktop_keys,4,false);drain_native_actions();
         edge(port,SDL_CONTROLLER_BUTTON_A,true);edge(port,SDL_CONTROLLER_BUTTON_A,false);drain();advance();
         assert(ps2::delivered[port]==kCircle && ps2::delivered[1-port]==0);
-        assert(open_attempts==0);SDL_JoystickClose(physical);
+        SDL_JoystickClose(physical);
     }
 
     for (auto *pad : g_pads) SDL_GameControllerClose(pad);
     SDL_Quit();
-    std::puts("SDL controller queue PASS: ordered chord, refused menu, pulse, Select, ownership and spare hotplug");
+    std::puts("SDL controller queue PASS: direct Select/Start, Guide, pulse, ownership and spare hotplug");
 }

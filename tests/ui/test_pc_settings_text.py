@@ -11,7 +11,6 @@ def test_editable_pc_settings_text(tmp_path):
 #include "at1_system_menu.hpp"
 #include "at1_pc_settings_model.hpp"
 #include "at1_player_settings.hpp"
-#include "quickmenu.hpp"
 #include <cassert>
 #include <filesystem>
 #include <fstream>
@@ -114,5 +113,5 @@ int main(int argc, char **argv) {
                     "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie",
                     "-I" + str(ROOT / "upstream/runtime/runtime/include"), "-I" + str(ROOT / "native"),
                     "-I" + str(ROOT / "upstream/runtime/host"), str(source),
-                    str(ROOT / "upstream/runtime/host/quickmenu.cpp"), "-o", str(binary)], check=True)
+                    "-o", str(binary)], check=True)
     subprocess.run([str(binary), str(ROOT / "localization/pc-settings.lang")], check=True)

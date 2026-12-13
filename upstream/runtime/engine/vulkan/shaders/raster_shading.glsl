@@ -86,7 +86,11 @@ Shaded shade_screen(RasterVertex frag, bool local, vec4 attachment) {
             if (test==0u) { discard; }
             if (test>=2u) {
                 uint z=source_depth(frag);
+#ifdef AT1_SCREEN_PAIR
+                uint old=subpassLoad(current_depth).r & setups[b+23u];
+#else
                 uint old=texelFetch(dst_depth,ivec2(frag.pos.xy),0).r & setups[b+23u];
+#endif
                 if ((test==2u && z<old) || (test==3u && z<=old)) { discard; }
             }
         }

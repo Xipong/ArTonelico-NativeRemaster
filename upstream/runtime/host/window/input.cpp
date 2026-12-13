@@ -25,25 +25,17 @@ desktop_input::State g_desktop;
 at1_host_input::InputDispatcher g_input_dispatcher(SDL_SCANCODE_SPACE);
 void revoke_gameplay_actions() {
     g_input_dispatcher.revoke_gameplay();
-    // Invalidate already transferred taps before a paused/menu frame can run.
+    // Invalidate already transferred taps before the next game tick.
     ps2::reset_native_input();
 }
-void suspend_gameplay(bool focus_lost) {
-    // set_focus(false) already retired the desktop owner. Menu transitions
-    // retain physical holds until release, but revoke the same queued actions.
-    if (!focus_lost) g_desktop.suppress();
+void suspend_gameplay() {
+    // set_focus(false) already retired the desktop owner.
     for (auto &gate : g_port_gate) gate.suspend();
     for (auto &buttons : g_pad_buttons) buttons.suppress();
     revoke_gameplay_actions();
-    if (!focus_lost) return;
     if (g_controls_capture >= 0) {
         g_controls_capture = -1;
         g_controls_note = at1::settings::StatusCode::binding_cancelled;
-    }
-    if (g_menu.capturing()) {
-        g_menu.stop_capture();
-        g_key_note = "Focus lost: binding unchanged.";
-        menu_paint();
     }
 }
 at1_host_input::PortGate g_port_gate[2];
@@ -97,25 +89,6 @@ const char *pad_kind(SDL_GameController *pad) {
 
 const char *or_unknown(const char *name) { return name ? name : "a controller"; }
 
-// Only deflections past the activation threshold count as a held direction
-// at menu entry, focus regain or reconnect. The smaller neutral threshold is
-// for hysteresis once a direction has already been recognized.
-constexpr int menu_stick_direction(int value) {
-    return value < -20000 ? -1 : value > 20000 ? 1 : 0;
-}
-
-int step_menu_stick(int value, int &was) {
-    const int direction = menu_stick_direction(value);
-    const int now = direction ? direction : (std::abs(value) < 8000 ? 0 : was);
-    const int step = now != was ? now : 0;
-    was = now;
-    return step;
-}
-
-void sync_menu_stick() {
-    g_stick_step = g_pads[0] ? menu_stick_direction(SDL_GameControllerGetAxis(g_pads[0], SDL_CONTROLLER_AXIS_LEFTY)) : 0;
-}
-
 // a new controller takes the first free port, the second one plugs in player 2
 void open_pad(int device) {
     const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(device);
@@ -125,10 +98,8 @@ void open_pad(int device) {
         if (!g_pads[port]) {
             g_pads[port] = SDL_GameControllerOpen(device);
             g_connection_gate[port].suspend();
-            g_port_gate[port].reset_select();
             g_pad_buttons[port].reset();
             g_pad_triggers[port]=0;
-            if (port == 0) sync_menu_stick();
             if (g_pads[port]) std::fprintf(stderr, "[pad] %s (%s) in port %d\n", or_unknown(SDL_GameControllerName(g_pads[port])), pad_kind(g_pads[port]), port + 1);
             else std::fprintf(stderr, "[pad] cannot open controller %d: %s\n", device, SDL_GetError());
             return;
@@ -154,8 +125,6 @@ bool close_pad(SDL_JoystickID id) {
         g_connection_gate[port].suspend();
         g_pad_buttons[port].reset();
         g_pad_triggers[port]=0;
-        if (port == 0) g_stick_step = 0;
-        g_port_gate[port].reset_select();
         g_input_dispatcher.revoke(at1::input::Source::controller,unsigned(port));
         ps2::revoke_native_input(at1::input::Source::controller,port);
         if (port == 0) g_input_activity.disconnected();
@@ -181,12 +150,8 @@ void controller_button_event(const SDL_Event &event, bool allowed) {
             if(event.caxis.value>2000)g_pad_triggers[port]|=mask;else g_pad_triggers[port]&=~mask;
         }
         const auto held=g_pad_buttons[port].held();
-        // Feed BOTH Select edges into its deferred policy; a complete tap can
-        // be absent from SDL's final device snapshot after an event backlog.
-        const bool select=g_port_gate[port].select((held&kSelect)!=0,(held&kStart)!=0,
-            event.common.timestamp,allowed);
         if(allowed && !g_port_gate[port].blocked())
-            g_input_dispatcher.controller(unsigned(port),std::uint16_t((held&~kSelect)|g_pad_triggers[port]|(select?kSelect:0)),event.common.timestamp);
+            g_input_dispatcher.controller(unsigned(port), std::uint16_t(held | g_pad_triggers[port]), event.common.timestamp);
         return;
     }
 }
@@ -221,7 +186,6 @@ struct VirtualPad {
     Uint16 low = 0, high = 0;
 };
 
-std::uint64_t g_script_extra = 0;
 std::vector<Step> g_script;
 std::size_t g_next_step = 0;
 std::vector<Hold> g_holds;
@@ -304,15 +268,7 @@ void plug_virtual(int n, bool on) {
 
 // runs before SDL reads its events, which apply the values set here (and bring the plug and unplug events)
 void play_pad_script() {
-    static Uint32 last_ticks = SDL_GetTicks(), menu_ms = 0;
-    const Uint32 ticks = SDL_GetTicks();
-    if (g_menu.is_open()) {
-        menu_ms += ticks - last_ticks;
-        g_script_extra += menu_ms / 17;  // about one frame of the script per 1/60 s while the game waits
-        menu_ms %= 17;
-    }
-    last_ticks = ticks;
-    const std::uint64_t now = ps2::frames_run() + g_script_extra;
+    const std::uint64_t now = ps2::frames_run();
     for (auto h = g_holds.begin(); h != g_holds.end();) {
         if (now < h->until) {
             ++h;
@@ -375,8 +331,7 @@ void poll_port(int port) {
         plugged[port] = pad != nullptr;
         ps2::set_pad_connected(port, plugged[port]);
     }
-    const bool game_allowed = g_controls_capture<0 && !g_menu.is_open() && (g_desktop.focused() || scripted_pads());
-    bool physical_select = false;
+    const bool game_allowed = g_controls_capture<0 && (g_desktop.focused() || scripted_pads());
     std::uint16_t pressed = 0, controller_buttons = 0;
     std::uint8_t l2 = 0xFF, r2 = 0xFF;
     std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
@@ -392,9 +347,8 @@ void poll_port(int port) {
             at1_host_input::neutral(0,axis(pad,SDL_CONTROLLER_AXIS_LEFTX),axis(pad,SDL_CONTROLLER_AXIS_LEFTY),
                 axis(pad,SDL_CONTROLLER_AXIS_RIGHTX),axis(pad,SDL_CONTROLLER_AXIS_RIGHTY));
         // Reconcile even missing release events before accepting the new owner.
-        g_pad_buttons[port].reset();g_pad_triggers[port]=0;g_port_gate[port].reset_select();
-        if (released && port == 0) g_stick_step = 0; // blocked menu events never saw the release
-        return g_connection_gate[port].deliver(true,released,false);
+        g_pad_buttons[port].reset();g_pad_triggers[port]=0;
+        return g_connection_gate[port].deliver(true,released);
     }();
     if (pad_ready) {
         std::uint16_t physical_buttons = 0;
@@ -403,17 +357,9 @@ void poll_port(int port) {
                 physical_buttons |= at1_host_input::pad_mask(SDL_GameControllerButton(b));
         // Keep raw held buttons in the release-gate check as well: a blocked
         // button must not appear neutral just because its pulse was suppressed.
-        pressed |= (physical_buttons | g_pad_buttons[port].sample(physical_buttons, ps2::frames_run(),
-            game_allowed && !g_port_gate[port].blocked())) & ~kSelect;
-        // Select, then Start opens the quick menu, and the game must get neither. So the game gets this Select late: once it has been
-        // held for 300 ms without Start, or as a short press when it is let go without Start. (Start first and then Select would
-        // already have reached the game: the way is Select first.) A Select of the keyboard (F3 by default) is not held back.
-        const bool sel = (physical_buttons & kSelect) != 0, st = (physical_buttons & kStart) != 0;
-        physical_select = sel;
-        const bool select_delivered = g_port_gate[port].select(sel, st, SDL_GetTicks(), game_allowed);
-        if (select_delivered) pressed |= kSelect;
-        controller_buttons=std::uint16_t((physical_buttons&~kSelect)|(select_delivered?kSelect:0));
-        if (sel && st) pressed &= ~kStart;
+        pressed |= physical_buttons | g_pad_buttons[port].sample(physical_buttons, ps2::frames_run(),
+            game_allowed && !g_port_gate[port].blocked());
+        controller_buttons = physical_buttons;
         const auto trigger = [&](SDL_GameControllerAxis a, std::uint16_t bit, std::uint8_t &pressure) {
             const int v = SDL_GameControllerGetAxis(pad, a);
             if (v <= 2000) return;
@@ -431,7 +377,7 @@ void poll_port(int port) {
     }
     // Real devices do not control the game behind another application. The
     // explicit scripted-controller test retains its documented background mode.
-    if (!g_port_gate[port].deliver(game_allowed, at1_host_input::neutral(pressed, lx, ly, rx, ry), physical_select)) {
+    if (!g_port_gate[port].deliver(game_allowed, at1_host_input::neutral(pressed, lx, ly, rx, ry))) {
         pressed = 0;
         lx = ly = rx = ry = 0x80;
         l2 = r2 = 0xFF;
@@ -441,7 +387,7 @@ void poll_port(int port) {
     static std::uint64_t last[2] = {~0ull, ~0ull};
     const std::uint64_t state = pressed | (static_cast<std::uint64_t>(rx) << 16) | (static_cast<std::uint64_t>(ry) << 24) | (static_cast<std::uint64_t>(lx) << 32) |
                                 (static_cast<std::uint64_t>(ly) << 40) | (static_cast<std::uint64_t>(l2) << 48) | (static_cast<std::uint64_t>(r2) << 56);
-    // Reconcile missed device events and the Select timer through the same
+    // Reconcile missed device events through the same
     // action producer. Keyboard and pointer own separate contributions.
     const bool admitted=game_allowed && !g_port_gate[port].blocked();
     if(pad_ready && admitted) {
@@ -478,7 +424,6 @@ std::uint64_t input_qa_event{};
 #endif
 void drain_native_actions() {
     static const at1_host_input::InputDispatcher::Sinks sinks{
-        native_menu_action,
         [](const desktop_input::PointerDispatch &command) {
             const bool accepted=!ps2::native_input_replaying() &&
                 desktop_input::pointer_bridge().submit(command,ps2::frames_run());
@@ -534,11 +479,11 @@ void poll() {
     const bool focused=g_window && SDL_GetKeyboardFocus()==g_window;
     const bool lost_focus = g_desktop.focused() && !focused;
     g_desktop.set_focus(focused);
-    if (lost_focus) suspend_gameplay(true);
+    if (lost_focus) suspend_gameplay();
     g_settings.tick(SDL_GetTicks(),g_desktop.focused(),set_player_video);
     service_system_settings();
 
-    g_desktop.publish_environment(ps2::g_options.widescreen, !g_menu.is_open() && !g_port_gate[0].blocked());
+    g_desktop.publish_environment(ps2::g_options.widescreen, !g_port_gate[0].blocked());
     if (scripted_pads()) play_pad_script();
     ps2::quick_watchdog();
     take_key_card_answer();
@@ -571,21 +516,20 @@ void poll() {
         if (e.type == SDL_WINDOWEVENT) {
             // Update focus and drawable once, before the cursor, controller
             // and menu handlers observe this window event.
-            g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked(), ps2::g_options.widescreen, ps2::frames_run());
+            g_desktop.handle(e, !g_port_gate[0].blocked(), ps2::g_options.widescreen, ps2::frames_run());
             if(e.window.event==SDL_WINDOWEVENT_FOCUS_LOST||e.window.event==SDL_WINDOWEVENT_MINIMIZED) {
                 g_settings.tick(SDL_GetTicks(),false,set_player_video);
-                suspend_gameplay(true);
+                suspend_gameplay();
             }
         }
         if (e.type == SDL_QUIT) {
             if (!admit_card_shutdown()) continue;
             ps2::halt("window closed");
-            close_menu("the window was closed");  // a game that waits for the menu must go on to see the halt
         }
         const auto cursor_pad = controller_input(e) && !g_connection_gate[0].blocked() ? controller_id(g_pads[0]) : -1;
         g_cursor.event(e, SDL_GetWindowID(g_window), g_desktop.focused(), cursor_pad);
-        controller_button_event(e, g_controls_capture<0 && !g_menu.is_open() && (g_desktop.focused() || scripted_pads()));
-        const bool menu_owned = system_controls_event(e) || menu_event(e);
+        controller_button_event(e, g_controls_capture<0 && (g_desktop.focused() || scripted_pads()));
+        const bool menu_owned = system_controls_event(e);
         drain_native_actions();
         if (menu_owned) {
             if (e.type != SDL_WINDOWEVENT) g_desktop.handle(e, false, ps2::g_options.widescreen, ps2::frames_run());
@@ -593,12 +537,12 @@ void poll() {
             continue;
         }
         g_desktop.validate_pointer_pulses(ps2::frames_run());
-        if (e.type != SDL_WINDOWEVENT) g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked(), ps2::g_options.widescreen, ps2::frames_run());
+        if (e.type != SDL_WINDOWEVENT) g_desktop.handle(e, !g_port_gate[0].blocked(), ps2::g_options.widescreen, ps2::frames_run());
         if (e.type == SDL_CONTROLLERAXISMOTION) {
             const auto pad_id = controller_id(g_pads[0]);
             const auto pad_family = g_pads[0] ? at1_host_input::family(SDL_GameControllerGetType(g_pads[0]),
                 SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, SDL_TRUE)) : ps2::at1_input_prompts::Device::unknown_pad;
-            g_input_activity.motion(e, pad_id, pad_family, !g_menu.is_open() && !g_port_gate[0].blocked() &&
+            g_input_activity.motion(e, pad_id, pad_family, !g_port_gate[0].blocked() &&
                 !g_connection_gate[0].blocked() && (g_desktop.focused() || scripted_pads()));
         }
         drain_native_actions();
@@ -608,12 +552,11 @@ void poll() {
                 show_key_card((std::string("key ") + SDL_GetScancodeName(key) + " went down").c_str());
             handle_hotkey(key);
         }
-        if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_EXPOSED) && g_overlay_on)
-            menu_paint();  // the panel for the new size
+        if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_EXPOSED) && window_overlay_visible())
+            paint_notice();
         if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED || e.window.event == SDL_WINDOWEVENT_FOCUS_LOST)) {
             if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
                 g_focus_gained_ticks = SDL_GetTicks();
-                sync_menu_stick();
                 reload_keys_if_changed();
             }
             refresh_cursor();

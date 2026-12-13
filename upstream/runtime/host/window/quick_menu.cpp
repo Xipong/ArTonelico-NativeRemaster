@@ -2,37 +2,26 @@
 #include "audio.hpp"
 #include "controls_internal.hpp"
 #include "ps2/system.hpp"
-#include "ps2/os.hpp"
 #include "ps2/hitch.hpp"
-#include "ps2/video.hpp"
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
-#include <cstdlib>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
-#include "../keyboard_policy.hpp"
 
 namespace host_window {
 
 std::string g_speed_title = "ps2-native-recomp";
 std::string g_game_title;  // optional PS2_WINDOW_TITLE, supplied by the launcher
 std::string g_notice_text;
-std::string kStartNotice = "F1 = PC menu";  // the title for the first 30 s
+std::string kStartNotice;  // the title for the first 30 s
 Uint32 g_notice_until = 0;
-quickmenu::Menu g_menu;
-std::atomic<bool> g_menu_hold{false};
-std::string g_key_note;  // the keys page's message line: what the last change did
-quickmenu::Picture g_menu_picture;
-Uint32 g_menu_opened_ticks = 0;
-int g_stick_step = 0;  // primary controller's menu stick hysteresis
-
 // A short, nonmodal result for quick save/load, including in fullscreen.
 std::string g_note_text;  // not empty while the note is up
 Uint32 g_note_until = 0;
-bool g_overlay_on = false;  // g_menu_picture is laid over the game's picture (the menu, or the note)
+quickmenu::Picture g_note_picture;
+
 void refresh_title() {
     std::string title = g_speed_title;
     if (!g_notice_text.empty()) title = g_notice_text + "   |   " + title;
@@ -70,7 +59,7 @@ int key_card_dialog(SDL_Window *parent, const std::string &text) {
     SDL_MessageBoxData box{};
     box.flags = SDL_MESSAGEBOX_INFORMATION;
     box.window = parent;
-    box.title = "Keys (F1)";
+    box.title = "Keys";
     box.message = text.c_str();
     box.numbuttons = static_cast<int>(std::size(buttons));
     box.buttons = buttons;
@@ -83,7 +72,7 @@ int key_card_dialog(SDL_Window *parent, const std::string &text) {
 void key_card_answer(int chosen) {
     refresh_cursor();
     if (chosen == kCardSave || chosen == kCardLoad)
-        request_quick(chosen == kCardSave ? ps2::QuickKey::save : ps2::QuickKey::load, "a button of the key card");
+        request_quick(chosen == kCardSave ? ps2::QuickKey::save : ps2::QuickKey::load);
 #ifdef _WIN32
     else if (chosen == kCardEdit) edit_keys_file();
 #endif
@@ -105,7 +94,7 @@ void show_key_card(const char *why) {
     reload_keys_if_changed();
     auto text = keymap::card_text(g_keys);
     if (!g_keys_path.empty())
-        text += "\nTo change keys: \"Change keys\" in the quick menu, or edit this file (the game reads it again when you come back):\n" + g_keys_path + "\n";
+        text += "\nTo change keys: PC Settings > Controls, or edit this file (the game reads it again when you come back):\n" + g_keys_path + "\n";
     clear_start_notice();
     const Uint32 since_focus = SDL_GetTicks() - g_focus_gained_ticks;
     std::fprintf(stderr, "[keys] the key card opens (%s; the window got the keyboard focus %s)\n", why,
@@ -124,66 +113,21 @@ void show_key_card(const char *why) {
 #endif
 }
 
-void request_quick(ps2::QuickKey key, const char *why) {
-    close_menu(why ? why : key == ps2::QuickKey::save ? "Quick save" : key == ps2::QuickKey::load ? "Quick load" : "F9");
+void request_quick(ps2::QuickKey key) {
     // A load may restore guest page bytes but cannot replay an old host request.
     if (key == ps2::QuickKey::load && !reset_system_settings()) return;
     ps2::quick_request(key);
 }
-// Makes the panel (the menu, or the note after it) for the window's size and hands it to the one who draws (or takes it away).
-void menu_paint() {
-    g_overlay_on = g_menu.is_open() || !g_note_text.empty();
-    if (!g_overlay_on) {
+
+void paint_notice() {
+    if (g_note_text.empty()) {
         publish_overlay(nullptr);
         return;
     }
     int w = 0, h = 0;
     window_pixels(w, h);
-    if (g_menu.is_open()) {
-        quickmenu::Values v;
-        v.confirm_key=keyboard_policy::confirm_label(g_keys);
-        v.cancel_key=keymap::input_name(SDL_SCANCODE_ESCAPE);
-        v.look = keymap::look_name(g_look);
-        if (g_menu.on_keys_page()) {
-            for (int a = 0; a < keymap::kChangeableCount; ++a) v.key_rows.push_back({keymap::action_label(a), keymap::keys_text(g_keys, a)});
-            v.key_note = g_key_note;
-        }
-        g_menu.draw(w, h, v, g_menu_picture);
-    } else {
-        quickmenu::Menu::draw_note(w, h, g_note_text, g_menu_picture);
-    }
-    publish_overlay(&g_menu_picture);
-}
-
-void open_menu(const char *why) {
-
-    if (g_menu.is_open()) return;
-    if (!reset_system_settings()) return;
-    reload_keys_if_changed();
-    g_note_text.clear();
-    g_key_note.clear();
-    g_menu.open();
-    sync_menu_stick();
-    suspend_gameplay(false);
-    g_menu.set_key_rows(keymap::kChangeableCount);
-    g_menu_hold.store(true, std::memory_order_release);
-    g_menu_opened_ticks = SDL_GetTicks();
-    g_cursor.update(g_window);
-    clear_start_notice();
-    std::fprintf(stderr, "[menu] the quick menu opens (%s) at frame %llu; the game waits\n", why, static_cast<unsigned long long>(ps2::frames_run()));
-    menu_paint();
-}
-
-void close_menu(const char *why) {
-    if (!g_menu.is_open()) return;
-    if(!g_settings.cancel(set_player_video)) { menu_paint(); return; }
-    g_menu.close();
-    suspend_gameplay(false);
-    menu_paint();  // takes the panel away (shown at once, before the game's next picture)
-    refresh_cursor();
-    std::fprintf(stderr, "[menu] the quick menu closes (%s) after %.1f s; the game goes on\n", why, (SDL_GetTicks() - g_menu_opened_ticks) / 1000.0);
-    g_menu_hold.store(false, std::memory_order_release);
-    g_menu_hold.notify_one();
+    quickmenu::draw_note(w, h, g_note_text, g_note_picture);
+    publish_overlay(&g_note_picture);
 }
 
 // On an ordinary close, retain the live machine and dirty card on failure.
@@ -196,91 +140,16 @@ bool admit_card_shutdown() {
     return false;
 }
 
-void set_notice(const std::string &text) {
-    g_notice_text = text;
-    g_notice_until = SDL_GetTicks() + 5000;
-    refresh_title();
-}
-
-bool capture_event(const SDL_Event &e) {
-    if (!desktop_input::desktop_event(e) && !controller_input(e)) return false;
-    if (e.type == SDL_KEYDOWN && e.key.repeat) return true;
-    if (binding_cancelled(e)) {
-        g_menu.stop_capture();
-        g_key_note = "Nothing changed.";
-        menu_paint();
-        return true;
-    }
-    const int input = binding_input(e);
-    if (!input) return true;
-    std::vector<int> changed;
-    std::string message;
-    const int action = g_menu.key_row();
-    if (!keymap::assign_input(g_keys, action, input, changed, message)) {
-        g_key_note = message;  // (it stays waiting)
-    } else {
-        g_menu.stop_capture();
-        g_key_note = message;
-        if(!write_key_lines(changed))g_key_note="Not saved: session only. "+g_key_note;
-        std::fprintf(stderr, "[menu] keys: %s\n", message.c_str());
-    }
-    menu_paint();
-    return true;
-}
-
-// what an entry does; step is -1 or 1 for left and right (Enter and a click go forward)
-void menu_command(quickmenu::Command c, int step) {
-    using quickmenu::Command;
-    switch (c) {
-    case Command::none: menu_paint(); return;  // (Quit asked once: the entry shows the question)
-    case Command::resume: close_menu("Resume"); return;
-    case Command::save: request_quick(ps2::QuickKey::save); return;
-    case Command::load: request_quick(ps2::QuickKey::load); return;
-    case Command::look: cycle_look(step); break;
-    case Command::change_keys: g_key_note.clear(); break;  // (the menu has switched to its keys page)
-    case Command::key_edit: g_key_note.clear(); break;     // (the highlighted line waits for a key now)
-    case Command::key_save: {
-        std::vector<int> actions;
-        for(int action=0;action<keymap::kChangeableCount;++action)actions.push_back(action);
-        if(write_key_lines(actions))g_key_note="Displayed bindings saved.";
-        else g_key_note="Not saved: "+g_keys_save_error+". Session only.";
-        break;
-    }
-    case Command::key_defaults: {
-        std::vector<int> changed;
-        keymap::restore_default_inputs(g_keys, changed);
-        const bool saved=write_key_lines(changed);
-        g_key_note = changed.empty() ? "These are the default keys already." : "The default keys are back.";
-        if(!saved)g_key_note="Not saved: session only. "+g_key_note;
-        std::fprintf(stderr, "[menu] the default keys are back (%zu button%s changed)\n", changed.size(), changed.size() == 1 ? "" : "s");
-        break;
-    }
-    case Command::keys:
-        // the menu stays open behind the card (the game keeps holding); the card's own buttons close it when they save or load
-        show_key_card("Keys in the quick menu");
-        break;
-    case Command::quit:
-        std::fprintf(stderr, "[menu] Quit the game: the memory card is written, the game ends\n");
-        if (!admit_card_shutdown()) return;
-        ps2::halt("quit from the quick menu");
-        close_menu("Quit the game");  // a game that waits for the menu must go on to see the halt
-        return;
-    }
-    menu_paint();
-}
-
 bool handle_hotkey(SDL_Scancode key) {
     switch (key) {
     case SDL_SCANCODE_F2:
         cycle_look();
-        if (g_menu.is_open()) menu_paint();
         return true;
     case SDL_SCANCODE_F5: request_quick(ps2::QuickKey::save); return true;
     case SDL_SCANCODE_F8: request_quick(ps2::QuickKey::load); return true;
     case SDL_SCANCODE_F9: request_quick(ps2::QuickKey::report); return true;
     case SDL_SCANCODE_F11:
         toggle_fullscreen();
-        if (g_menu.is_open()) menu_paint();
         return true;
     default: return false;
     }
@@ -289,142 +158,6 @@ bool handle_hotkey(SDL_Scancode key) {
 bool is_help_key(SDL_Scancode k) {
     const std::vector<int> &keys = g_keys.inputs[keymap::Help];
     return std::find(keys.begin(), keys.end(), static_cast<int>(k)) != keys.end();
-}
-
-bool is_menu_key(SDL_Scancode k) {
-    const std::vector<int> &keys = g_keys.inputs[keymap::Menu];
-    return k == SDL_SCANCODE_F1 || std::find(keys.begin(), keys.end(), static_cast<int>(k)) != keys.end();
-}
-
-// Event-owned position in window pixels, including SDL logical-size conversion.
-bool menu_pointer_select(const SDL_Event &e) {
-    int x = 0, y = 0, ww = 1, wh = 1, pw = 0, ph = 0;
-    if (!desktop_input::mouse_event_position(e,g_window,x,y)) return false;
-    SDL_GetWindowSize(g_window, &ww, &wh);
-    window_pixels(pw, ph);
-    return g_menu.select_at(x * pw / std::max(ww, 1), y * ph / std::max(wh, 1), e.type == SDL_MOUSEMOTION);
-}
-
-// One semantic consumer for PC navigation, regardless of its physical device.
-void native_menu_action(const at1_host_input::RoutedAction &action) {
-    using A=at1::input::Action;
-    if(action.event.edge!=at1::input::Edge::press)return;
-    if(action.event.action==A::menu) {
-        if(g_menu.is_open())close_menu("native menu action");
-        else open_menu("native menu action");
-        return;
-    }
-    if(!g_menu.is_open())return;
-    switch(action.event.action) {
-    case A::up:g_menu.move(-1);menu_paint();break;
-    case A::down:g_menu.move(1);menu_paint();break;
-    case A::left:menu_command(g_menu.side(),-1);break;
-    case A::right:menu_command(g_menu.side(),1);break;
-    case A::confirm:if(!action.repeat)menu_command(g_menu.choose(),1);break;
-    case A::cancel:
-        if(action.repeat)break;
-        if(g_menu.back())menu_paint();else close_menu("native cancel action");
-        break;
-    case A::help:if(!action.repeat)menu_command(quickmenu::Command::keys,1);break;
-    default:break;
-    }
-}
-
-// Keys, buttons and the mouse for the menu. True when the event was the menu's (while it is open every key and button is).
-bool menu_event(const SDL_Event &e) {
-    using A=at1::input::Action;
-    using E=at1::input::Edge;
-    const bool desktop = desktop_input::desktop_event(e);
-    const bool controller = controller_input(e);
-    if (desktop && !g_desktop.owns(e)) return false;
-    if ((desktop || controller) && !g_desktop.focused()) return g_menu.is_open();
-    if (controller && (!g_pads[0] || controller_id(g_pads[0]) != controller_id(e) || g_connection_gate[0].blocked()))
-        return g_menu.is_open();
-    const auto source = controller ? at1::input::Source::controller : at1::input::Source::desktop;
-    const auto queue = [&](A action, E edge = E::press) {
-        g_input_dispatcher.menu(action, edge, e.common.timestamp, false, source);
-    };
-    if (!g_menu.is_open()) {
-        if (e.type == SDL_KEYDOWN && !e.key.repeat && is_menu_key(e.key.keysym.scancode)) {
-            queue(A::menu);
-            return true;
-        }
-        if (e.type == SDL_CONTROLLERBUTTONDOWN) {
-            const int b = e.cbutton.button;
-            const bool both = (b == SDL_CONTROLLER_BUTTON_START || b == SDL_CONTROLLER_BUTTON_BACK) &&
-                (g_pad_buttons[0].held() & (kSelect | kStart)) == (kSelect | kStart);
-            if (b == SDL_CONTROLLER_BUTTON_GUIDE || both) {
-                if (both) {
-                    // Own the complete chord even if settings recovery
-                    // refuses to open the menu; retained Start is not gameplay.
-                    g_pad_buttons[0].suppress();
-                    g_port_gate[0].suspend();
-                    g_input_dispatcher.revoke(at1::input::Source::controller,0);
-                    ps2::revoke_native_input(at1::input::Source::controller,0);
-                }
-                queue(A::menu);
-                return true;
-            }
-        }
-        return false;
-    }
-    const auto move = [&](int step) { queue(step<0?A::up:A::down); };
-    if (g_menu.capturing()) return capture_event(e);
-    switch (e.type) {
-    case SDL_KEYUP:
-    case SDL_KEYDOWN: {
-        const bool down = e.type == SDL_KEYDOWN;
-        const auto k = e.key.keysym.scancode;
-        if (down && !e.key.repeat && is_menu_key(k)) {
-            queue(A::menu);
-            return true;
-        }
-        const auto action = keyboard_policy::command(g_keys, k, down && e.key.repeat != 0);
-        if (action != A::count) {
-            queue(action, down ? E::press : E::release);
-            return true;
-        }
-        if (down && !e.key.repeat && !handle_hotkey(k) && is_help_key(k)) queue(A::help);
-        return true;
-    }
-    case SDL_CONTROLLERBUTTONDOWN:
-    case SDL_CONTROLLERBUTTONUP: {
-        const auto edge = e.type == SDL_CONTROLLERBUTTONDOWN ? E::press : E::release;
-        switch (e.cbutton.button) {
-        case SDL_CONTROLLER_BUTTON_DPAD_UP: queue(A::up, edge); break;
-        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: queue(A::down, edge); break;
-        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: queue(A::left, edge); break;
-        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: queue(A::right, edge); break;
-        case SDL_CONTROLLER_BUTTON_A: queue(A::confirm, edge); break;
-        case SDL_CONTROLLER_BUTTON_B: queue(A::cancel, edge); break;
-        case SDL_CONTROLLER_BUTTON_START:
-        case SDL_CONTROLLER_BUTTON_GUIDE: queue(A::menu, edge); break;
-        }
-        return true;
-    }
-    case SDL_CONTROLLERAXISMOTION:
-        if (e.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY) {
-            // the left stick moves the highlight once per push
-            if (const int step = step_menu_stick(e.caxis.value, g_stick_step)) move(step);
-        }
-        return true;
-    case SDL_MOUSEMOTION:
-        if ((e.motion.xrel || e.motion.yrel) && menu_pointer_select(e)) menu_paint();  // only a pointer that moved (not one that the window moved under)
-        return true;
-    case SDL_MOUSEBUTTONDOWN:
-        if (e.button.button == SDL_BUTTON_LEFT && menu_pointer_select(e)) queue(A::confirm);
-        else if (e.button.button == SDL_BUTTON_RIGHT) queue(A::cancel);
-        return true;
-    case SDL_MOUSEBUTTONUP:
-        if(e.button.button==SDL_BUTTON_LEFT)queue(A::confirm,E::release);
-        else if(e.button.button==SDL_BUTTON_RIGHT)queue(A::cancel,E::release);
-        return true;
-    case SDL_MOUSEWHEEL:
-        for (int steps=g_desktop.wheel_steps(e.wheel); steps; steps += steps>0 ? -1 : 1)
-            move(steps>0 ? -1 : 1);
-        return true;
-    default: return false;
-    }
 }
 
 void show_notice() {
@@ -441,12 +174,11 @@ void show_notice() {
     if (ps2::quick_notice(n)) {
         g_notice_text = quickmenu::player_text(n.text, n.russian_text);
         g_notice_until = SDL_GetTicks() + (n.kind == 0 ? 5000u : 6000u);
-        // Fullscreen has no title bar. Show a short, nonmodal confirmation
-        // for either the menu or the hotkey, without covering an open menu.
-        if (n.show_on_picture() && !g_menu.is_open()) {
+        // Fullscreen has no title bar, so also show a short nonmodal notice.
+        if (n.show_on_picture()) {
             g_note_text = g_notice_text;
             g_note_until = SDL_GetTicks() + 2500;
-            menu_paint();
+            paint_notice();
         }
         request_audio_notice(n.kind);
         refresh_title();
@@ -456,15 +188,13 @@ void show_notice() {
     }
     if (!g_note_text.empty() && static_cast<Sint32>(SDL_GetTicks() - g_note_until) >= 0) {
         g_note_text.clear();
-        if (!g_menu.is_open()) menu_paint();
+        paint_notice();
     }
 }
 
 bool key_card_open() { return g_card.load(std::memory_order_acquire) == kCardOpen; }
-bool menu_holding() { return g_menu_hold.load(std::memory_order_acquire); }
-void wait_for_menu_close() { g_menu_hold.wait(true, std::memory_order_acquire); }
 
-bool window_overlay_visible() { return g_menu.is_open() || g_overlay_on; }
+bool window_overlay_visible() { return !g_note_text.empty(); }
 void set_speed_title(const std::string &title) { g_speed_title=title; refresh_title(); }
 
 } // namespace host_window

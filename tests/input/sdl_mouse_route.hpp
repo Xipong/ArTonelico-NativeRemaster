@@ -89,7 +89,6 @@ public:
             if(e.type==SDL_WINDOWEVENT && e.window.event==SDL_WINDOWEVENT_FOCUS_LOST)
                 dispatcher_.revoke_gameplay();
             dispatcher_.dispatch({
-                [](const at1_host_input::RoutedAction &) {require(false,"mouse leaked into host menu");},
                 [&](const desktop_input::PointerDispatch &command) {
                     return desktop_input::pointer_bridge().submit(command,frame_);
                 },

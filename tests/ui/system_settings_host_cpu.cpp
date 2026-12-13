@@ -77,9 +77,11 @@ namespace ps2 {
 std::uint64_t frames_run(){return 23;}
 void reset_native_input(){}
 void set_video_options(std::uint32_t){}
-bool flush_memory_card(bool){std::abort();}
+bool card_ok=true;
+unsigned flushes=0,halts=0;
+bool flush_memory_card(bool){++flushes;return card_ok;}
 bool memory_card_write_failed() noexcept{return false;}
-void halt(const std::string&){std::abort();}
+void halt(const std::string&){++halts;}
 const char *configure_window_video(std::uint32_t,std::uint32_t,int render_percent,int,int frame_latency) {
     if(refuse_set)return "drawable Ж unavailable";
     applied_render_percent=render_percent;
@@ -89,16 +91,17 @@ const char *configure_window_video(std::uint32_t,std::uint32_t,int render_percen
 }
 namespace ps2 {
 Options g_options;
-unsigned loads=0;
-void quick_request(QuickKey key){if(key==QuickKey::load)++loads;}
+unsigned loads=0,saves=0;
+void quick_request(QuickKey key){if(key==QuickKey::load)++loads;else if(key==QuickKey::save)++saves;}
 }
 namespace page=ps2::at1_system_menu;
 namespace ps2::at1_system_menu {
 HostRequest request; HostView snapshot; bool queued=false,accepted=false;
 unsigned completions=0;
+bool current=true;
 void host_publish(const HostView &v){snapshot=v;}
 bool host_take(HostRequest &v){if(!queued)return false;v=request;queued=false;return true;}
-bool host_complete(const HostRequest &r,const HostView &v,bool ok){assert(r.id==request.id);++completions;snapshot=v;accepted=ok;return true;}
+bool host_complete(const HostRequest &r,const HostView &v,bool ok){assert(r.id==request.id);++completions;snapshot=v;accepted=ok && current;return current;}
 void host_reset(){queued=false;snapshot={};}
 }
 
@@ -276,8 +279,7 @@ void settings_scenario(int argc,char **argv){
     concurrent["render_percent"]="75";
     assert(at1_player_settings::read_player(g_settings.path)==concurrent);
     const int fps_before_close=observed_fps();
-    assert(send(page::Command::cancel));g_menu.open();service_system_settings();
-    assert(!page::snapshot.available && !send(page::Command::begin));g_menu.close();
+    assert(send(page::Command::cancel));
     auto *window=std::exchange(g_window,nullptr);service_system_settings();assert(!page::snapshot.available);g_window=window;
     // An invalid request must leave both the displayed menu and saved preferences intact.
     assert(send(page::Command::begin));
@@ -386,7 +388,7 @@ void start_edges(const keymap::Config &keys,SDL_Scancode start) {
         event(SDL_KEYDOWN,SDL_SCANCODE_P);event(SDL_KEYUP,SDL_SCANCODE_P);assert(!pressed(20));
     }
     unsigned frame=21;
-    for(auto key:{SDL_SCANCODE_F1,SDL_SCANCODE_F2,SDL_SCANCODE_F5,SDL_SCANCODE_F8,SDL_SCANCODE_F9,SDL_SCANCODE_F11}) {
+    for(auto key:{SDL_SCANCODE_F2,SDL_SCANCODE_F5,SDL_SCANCODE_F8,SDL_SCANCODE_F9,SDL_SCANCODE_F11}) {
         auto hand_edited=keys;hand_edited.inputs[keymap::Start]={key};
         event(SDL_KEYDOWN,key);event(SDL_KEYUP,key);
         assert(!(desktop_input::buttons(hand_edited,state.sample(frame++)) & 8u));
@@ -401,59 +403,84 @@ void keymap_scenario(const std::filesystem::path &directory) {
     const auto path=directory/"keys.ini";
     const auto bytes=[&](){return keymap_file::read(path).bytes;};
     const auto write=[&](const std::string &data){std::ofstream(path,std::ios::binary)<<data;};
-    const auto action=[](Action value,Source source,bool repeat=false) {
-        g_input_dispatcher.menu(value,Edge::press,0,repeat,source);
-        g_input_dispatcher.menu(value,Edge::release,0,false,source);
-        g_input_dispatcher.drain(native_menu_action);
-    };
+    using C=page::Command;
+    using Code=at1::settings::StatusCode;
     g_keys_path=path.string();
-    menu_command(quickmenu::Command::key_save,1);
-    assert(!std::filesystem::exists(path) && g_key_note.starts_with("Not saved"));
+    assert(send(C::begin) && send(C::controls));
+    assert(!send(C::key_save) && !std::filesystem::exists(path));
+    assert(page::snapshot.note.code==Code::binding_unsaved);
     load_keys();const auto initial=bytes();
     start_edges(g_keys,SDL_SCANCODE_P);
-    write("; keep my comments\n"+initial);
+    write("; keep my comments\nmenu = U\n"+initial);
     load_keys();
-    action(Action::menu,Source::controller);assert(g_menu.is_open() && overlay_visible);
-    // Find Change keys by the command the real menu offers at each selection.
-    for(unsigned i=0;;++i) {
-        assert(i<100);auto current=g_menu;
-        if(current.choose()==quickmenu::Command::change_keys) break;
-        action(Action::down,Source::pointer);
+    for(const auto key:{SDL_SCANCODE_F1,SDL_SCANCODE_U}) {
+        assert(!is_help_key(key) && !handle_hotkey(key));
+        assert(!overlay_visible && !window_overlay_visible());
+        assert(g_system_settings && page::snapshot.section==Section::controls);
     }
-    action(Action::confirm,Source::desktop,true);assert(!g_menu.on_keys_page());
-    action(Action::confirm,Source::desktop);assert(g_menu.on_keys_page());
-    g_menu.move(keymap::Start);
-    const auto bind=[&](SDL_Scancode key) {
-        action(Action::confirm,Source::controller);assert(g_menu.capturing());
+    assert(send(C::key_page,-1));
+    const auto bind=[&](int action,SDL_Scancode key) {
+        const auto &rows=page::snapshot.key_rows;
+        const auto found=std::find_if(rows.begin(),rows.end(),[&](const auto &row){return row.action==unsigned(action);});
+        assert(found!=rows.end());
+        assert(send(C::key_edit,int(found-rows.begin())+1) && page::snapshot.key_capture);
         SDL_Event event{};event.type=SDL_KEYDOWN;event.key.windowID=SDL_GetWindowID(g_window);
-        event.key.keysym.scancode=key;assert(capture_event(event));
+        event.key.keysym.scancode=key;
+        assert(system_controls_event(event) && g_controls_capture==action); // wait for opening press to release
+        g_controls_wait_release=false;
+        assert(system_controls_event(event) && !page::snapshot.key_capture);
     };
-    bind(SDL_SCANCODE_H);assert(!g_menu.capturing());
-    assert(bytes().find("; keep my comments")!=std::string::npos);
+    bind(keymap::Start,SDL_SCANCODE_F1); // no special host binding; explicitly assignable
+    load_keys();start_edges(g_keys,SDL_SCANCODE_F1);
+    bind(keymap::Start,SDL_SCANCODE_H);
+    assert(bytes().find("; keep my comments\nmenu = U\n")!=std::string::npos);
     load_keys();start_edges(g_keys,SDL_SCANCODE_H);
 
     const auto external=bytes()+"; external edit\n";
-    write(external);bind(SDL_SCANCODE_K);
-    assert(g_key_note.find("session only")!=std::string::npos && bytes()==external);
+    write(external);bind(keymap::Start,SDL_SCANCODE_K);
+    assert(page::snapshot.note.code==Code::binding_unsaved && bytes()==external);
     start_edges(g_keys,SDL_SCANCODE_K);
-    menu_command(quickmenu::Command::key_save,1);
-    assert(g_key_note.starts_with("Not saved") && bytes()==external);
+    assert(!send(C::key_save) && page::snapshot.note.code==Code::binding_unsaved && bytes()==external);
     const auto old_time=std::filesystem::last_write_time(path);
     reload_keys_if_changed();start_edges(g_keys,SDL_SCANCODE_H);
     std::filesystem::remove(path);std::filesystem::create_directory(path);
     load_keys();start_edges(g_keys,SDL_SCANCODE_H);
     assert(std::filesystem::is_directory(path));
     std::filesystem::remove(path);write(external);std::filesystem::last_write_time(path,old_time);
-    menu_command(quickmenu::Command::key_save,1);assert(g_key_note=="Displayed bindings saved.");
+    assert(send(C::key_save) && page::snapshot.note.code==Code::binding_saved);
     assert(bytes().find("; external edit")!=std::string::npos);
-    g_menu.move(keymap::Circle - keymap::Start);
-    bind(SDL_SCANCODE_K);
+    assert(send(C::key_page,1));
+    bind(keymap::Circle,SDL_SCANCODE_K);
     assert(ps2::at1_input_prompts::snapshot().keyboard[0].text == "K");
     assert(kStartNotice.find("Confirm [K]") != std::string::npos);
-    action(Action::cancel,Source::desktop);assert(g_menu.is_open() && !g_menu.on_keys_page());
-    action(Action::cancel,Source::controller);assert(!g_menu.is_open() && !overlay_visible);
+    assert(send(C::controls_back) && send(C::cancel));
+    assert(handle_hotkey(SDL_SCANCODE_F5) && ps2::saves==1);
+    assert(handle_hotkey(SDL_SCANCODE_F8) && ps2::loads==1);
     std::filesystem::remove(path);load_keys();assert(bytes()==initial);
     start_edges(g_keys,SDL_SCANCODE_P);
+}
+
+static unsigned card_errors=0;
+extern "C" int __wrap_SDL_ShowSimpleMessageBox(Uint32 flags,const char *,const char *,SDL_Window *window) {
+    assert(window==g_window && (flags & SDL_MESSAGEBOX_ERROR));
+    ++card_errors;
+    return 0;
+}
+void quit_scenario() {
+    using C=page::Command;
+    assert(send(C::begin) && !send(C::quit_to_desktop) && send(C::cancel));
+    g_desktop.set_focus(false);
+    assert(!send(C::quit_to_desktop) && !ps2::flushes && !ps2::halts);
+    g_desktop.set_focus(true);
+    ps2::card_ok=false;
+    assert(!send(C::quit_to_desktop) && ps2::flushes==1 && !ps2::halts && card_errors==1);
+    ps2::card_ok=true;
+    page::current=false; // withdrawn while the card was being flushed
+    assert(!send(C::quit_to_desktop) && ps2::flushes==2 && !ps2::halts);
+    page::current=true;
+    assert(send(C::quit_to_desktop) && ps2::flushes==3 && ps2::halts==1);
+    service_system_settings();
+    assert(ps2::halts==1 && card_errors==1);
 }
 
 namespace {
@@ -593,6 +620,7 @@ int main(int argc,char **argv) {
     g_desktop.bind(g_window);
     g_desktop.set_focus(true);
     if(std::string_view(argv[2])=="keymap")keymap_scenario(argv[1]);
+    else if(std::string_view(argv[2])=="quit")quit_scenario();
     else if(std::string_view(argv[2])=="catalog")text_scenario(argv[1]);
     else if(std::string_view(argv[2])=="recovery")recovery_scenario(argv[1]);
     else if(std::string_view(argv[2])=="monitor")monitor_scenario(argv[1]);

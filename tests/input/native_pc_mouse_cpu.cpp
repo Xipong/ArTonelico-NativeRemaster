@@ -387,8 +387,7 @@ int main() {
     check(page::read<std::uint32_t>(h+12)==1 && !page::pointer_live());
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
     check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
-    // The root has one native marker. Its immutable page prepares the six
-    // original rows and appended PC entry in the original draw order.
+    // One native marker owns the six original rows and both host actions.
     b.widget_bytes=47*48;
     const unsigned rootlabel=h+page::root_offset;
     page::native_slot(rootlabel);
@@ -410,9 +409,10 @@ int main() {
         std::u32string rendered_label;
         for(const auto &quad:captured.glyphs)
             rendered_label.push_back(char32_t(quad.glyph.alpha4[0]) | (char32_t(quad.glyph.alpha4[12]) << 8));
-        check(rendered_label==U"Настройки ПК");
+        check(rendered_label==U"Настройки ПКВыйти на рабочий стол");
         const auto root_x=[&](int x){return wide?80*pu+72*x:pu*x;};
-        check(page::pointer_shown.bounds[0]==std::array{root_x(386),378*pu,root_x(518),404*pu});
+        check(page::pointer_shown.bounds[0]==std::array{root_x(251),378*pu,root_x(383),404*pu});
+        check(page::pointer_shown.bounds[1]==std::array{root_x(391),378*pu,root_x(605),404*pu});
         // Root right-click is deliberately not advertised as Back.
         const auto &r=page::pointer_shown.bounds[0];
         const auto right=transport.click(ps2::pc_frame,int(std::int64_t(r[0]+r[2])*65536/(2*pu*640)),
@@ -430,7 +430,6 @@ int main() {
         // Changing the root label after ACK cannot replay a click later.
         click(0);page::write(rootlabel,0u);
         check(!page::pointer_take());
-            check(!page::pointer_take());
         page::native_slot(rootlabel);draw();seal();
         // A non-null suffix refuses the complete native marker atomically.
         page::write<std::uint32_t>(rootlabel+48,15);
@@ -438,6 +437,15 @@ int main() {
         write_page();check(page::draw_native_list(c,b)==0 && submissions==before_sentinel);
         page::write<std::uint32_t>(rootlabel+48,0);
         seal();check(!transport.click(ps2::pc_frame,30000,40000,false).owned);
+        draw();seal();
+        click(1);update();
+        check(page::read<std::uint16_t>(owner+b.selected_offset)==7 && !page::host_take(request));
+        draw();seal();
+        const auto warning=page::pointer_shown.page->model.exit;
+        check(warning==U"  Выйти без сохранения?");
+        click(1);update();
+        check(page::host_take(request)&&request.command==page::Command::quit_to_desktop);
+        check(page::host_complete(request,host,false));update();
         draw();seal();
         click(0);update();check(page::host_take(request)&&request.command==page::Command::begin);
         check(page::read<std::uint32_t>(h+12)==2 && page::read<std::uint32_t>(owner)==h+page::child_offset);
