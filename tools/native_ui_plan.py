@@ -598,6 +598,7 @@ inline void animate_attack_caption(Cpu &c) { c.r[4].d[0] = c.r[17].d[0]; }
     bound(0x1324d4, 'ps2::at1_ui_text::finish_dialogue', pairs_arg, result='jump_true:001324FC')
     bound(0x1171bc, 'ps2::ui_binding::help', result='call_true:00132AF0:001171BC')
 
+    before(0x18be60, 'ps2::at1_ui_text::size_choice_caption')
     before(0x2b988c, 'ps2::at1_ui_text::size_attack_caption')
     bound(0x2b98e0, 'ps2::ui_binding::publish_attack_caption')
     plan.retire(0x2b99b4, 0x2b99dc, retired='trap')

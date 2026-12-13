@@ -103,6 +103,8 @@ bool observe(Cpu &, std::uint32_t pc);
 // Both always return false; the source instruction and the core owner continue.
 bool metric(Cpu &, std::uint32_t pc); // 1321d4/132cd8, before at1_text::metric_advance
 bool copied_dialogue(Cpu &);          // 13f2e8, between the core slot retirement and publication
+// EVD group width reduction immediately after the retail label strlen.
+void size_choice_caption(Cpu &);
 // Authenticated 2b9850 continuation before the retail plate/label anchor setup.
 void size_attack_caption(Cpu &);
 struct Counters {

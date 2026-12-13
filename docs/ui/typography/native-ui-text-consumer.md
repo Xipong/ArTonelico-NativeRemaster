@@ -37,7 +37,7 @@ Check the whole run against live ink bounds, then publish after native chrome an
 
 [0x13f2e8](../../../native/ui/text/dialogue.cpp) proves the original source in s8, retail GP and native ID, one of five 480-byte slots, copy at slot+244 (234 bytes), object at slot+64 and the saved caller/frame. Verify returns 13f3d8/13f408/13f438/13f4ac and the source JAL. Retire the prior generation before reuse. [present_external_dialogue](../../../native/at1_text_overlay.cpp) publishes layout outside the retail copy buffer.
 
-EVD choices use bind_external with a generation and exact original/translated buffers, then unbind_external before reuse, free or reload. Preserving that generation's live pointer is required across later direct UI publications. [AOT UI](../../../tests/test_native_ui_text.py) · [Choice fixture](../../../tests/test_native_external_dialogue.py)
+EVD choices use bind_external with a generation and exact original/translated buffers, then unbind_external before reuse, free or reload. Preserving that generation's live pointer is required across later direct UI publications. At 0x18be60 a live plain translated choice longer than 27 cells can drive the right-anchored menu off screen. Measure that row with the type-15 advances and reserve its final full quad. The retail maximum feeds both the anchor and all three frame widths of every row. [Selector geometry test](../../../tests/ui/test_native_dialogue_recovery.py) [AOT UI](../../../tests/test_native_ui_text.py) · [Choice fixture](../../../tests/test_native_external_dialogue.py)
 
 ## Balloon speaker names
 

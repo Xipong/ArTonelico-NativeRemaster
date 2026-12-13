@@ -554,6 +554,35 @@ void end(Cpu &c,std::uint32_t pc) {
 namespace ps2::at1_ui_text {
 using namespace detail;
 
+void size_choice_caption(Cpu &c) {
+    // 18be88 and 18bf30 both use 75 + 20 * (max_bytes / 2). At 28 cells
+    // the stock right anchor (630 - width) is negative. Only remeasure rows
+    // which would take the group off screen. Keep the retail maximum, row
+    // stores, selection order and anchor calculation together.
+    constexpr unsigned pitch=20,chrome=75,inset=10,max_cells=(640-2*inset-chrome)/pitch;
+    const auto bytes=c.r[2].d[0];
+    if(bytes<=2*max_cells || !state.configured || !state.proportional ||
+       state.mode!=at1_text::Mode::present || c.r[28].d[0]!=0xa7ea70 || c.r[31].d[0]!=0x18be60 ||
+       ld32(0x18be58)!=0x0c0f5c19 || ld32(0x18be60)!=0x00021400)return;
+    const auto desc=c.r[17].w[0],group=c.r[21].w[0],row=c.r[18].w[0],ptr=c.r[7].w[0];
+    if(!span(desc,1111) || ld8(desc+1110) || group>=20 || group>=ld16(desc+0x330) ||
+       row>=9 || c.r[16].d[0]!=row+1 || c.r[20].d[0]!=desc+16+group*40 ||
+       ld32(c.r[20].w[0]+row*4)!=ptr)return;
+    const auto it=state.dynamic_pointers.find(ptr);
+    if(it==state.dynamic_pointers.end())return;
+    const auto &t=state.targets[it->second];
+    if(!t.live || !t.external || !t.generation || t.pointer!=ptr || !t.controls.empty() ||
+       t.ordinary.size()>=100 || bytes!=2*t.ordinary.size() || t.target.size()!=bytes+1 ||
+       !equal_owned(t.target_proof,ptr,t.target) || !equal(t.source,t.original) || !binding())return;
+    // The type-15 selector label at 73b2e0 + 144 defaults to an 18 px cell.
+    constexpr unsigned label=0x73b370;
+    if(ld32(label)!=0x411100 || ld32(label+4)!=0x2000a || ld16(label+12)!=15 ||
+       ld32(label+16) || ld32(label+20))return;
+    const auto extent=caption_width(t,18*16,true);
+    if(!extent || extent>(chrome+pitch*max_cells-2*inset)*16)return;
+    c.r[2].d[0]=2*std::min(max_cells,(extent+pitch*16-1)/(pitch*16));
+}
+
 void size_attack_caption(Cpu &c) {
     // 2b9850 has calculated the original width from the original string.
     // Feed just the replacement width into its original anchor/plate/text
