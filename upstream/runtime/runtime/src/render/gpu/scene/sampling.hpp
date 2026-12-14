@@ -35,7 +35,7 @@ struct SampledCamera {
                 return;
             }
         }
-        const auto matrix=scene_camera::multiply(c.projection,c.view);
+        const auto matrix=model_camera_product(c);
         const auto words=std::bit_cast<std::array<float,16>>(matrix);
         if(!camera)camera=::at1::vulkan_scene::VisualCamera{c.identity,c.generation,c.sample,words,projection};
         else consistent=camera->world_to_screen==words;

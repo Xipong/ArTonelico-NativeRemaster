@@ -61,7 +61,8 @@ def test_field_world_projection_consumer(tmp_path):
     markers = ['typed world matrix matches original composer; per-object basis, stale sample, watcher and cut guards pass']
     if elf:
         markers.append('battle stage decor: 278 retail placements and full author capacity, ordered draws and lifetime PASS')
-    run_native(program.build(tmp_path / 'field-world-projection'), *((elf,) if elf else ()), expect=markers)
+    run_native(program.build(tmp_path / 'field-world-projection'), *((elf,) if elf else ()),
+               drop_prefixes=('AT1_EXPERIMENTAL_MAP_',), expect=markers)
 
 
 def test_floor_camera_rejects_changed_source_register_loads(tmp_path):

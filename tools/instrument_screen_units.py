@@ -69,6 +69,7 @@ MODULES=(
  'tools/instrument_hse_pose.py','native/at1_hse_timeline.hpp',
  'upstream/runtime/engine/include/at1/hse_source.hpp','upstream/runtime/engine/include/at1/effect_hse_projected.hpp',
  'upstream/runtime/engine/include/at1/effect_trig.hpp',
+ 'upstream/runtime/runtime/include/at1_scene_camera.hpp','upstream/runtime/runtime/include/at1_model_matrix.hpp',
  'upstream/runtime/runtime/include/at1_model_transform.hpp',
  'native/at1_battle_pointer.hpp',
  'tools/instrument_screen_ui_units.py',

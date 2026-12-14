@@ -3,6 +3,7 @@
 // Their temporary camera-world matrix is the source of pose; context +144
 // is a separate projection and is never decomposed to invent a camera.
 #include "at1_world_map_timing.hpp"
+#include "at1_model_matrix.hpp"
 #include "at1_scene_source.hpp"
 #include "at1_visual_state.hpp"
 #include "ps2/ee_clock.hpp"
@@ -165,20 +166,77 @@ inline Publication *publish_camera(unsigned context,unsigned source,scene_source
     return slot;
 }
 
+// The map prepares the next bank while the display still holds the
+// previous camera. Keep the draw's real timestamp and its immutable source
+// coefficients for physical readers. At the display seal place each new
+// endpoint one picture ahead, not at matrix-construction time. A repeated
+// field shares the interval; later EE work cannot advance a sealed image.
+struct MapPicture {
+    std::uint64_t sample{};
+    scene_source::Matrix product{};
+    std::shared_ptr<const visual_state::CameraCurve> exposed;
+    std::int64_t last_period{};
+
+    bool matches(const scene_source::Camera &camera,const scene_source::Matrix &combined) const noexcept {
+        return sample && camera.sample==sample && camera.generation && camera.time.epoch==scene_source::visual_epoch &&
+               std::uint32_t(camera.identity)==ld32(world_map_timing::owner_slot) &&
+               !std::memcmp(&combined,&product,sizeof(product));
+    }
+
+    visual_state::CameraBinding seal(const Publication &slot,std::int64_t now,std::int64_t period) {
+        const auto &key=slot.camera;
+        if(!exposed || exposed->end_sample()!=key.sample) {
+            auto prior=exposed ? exposed->endpoint() : scene_source::Camera{};
+            auto next=key;
+            next.time.time_ns=now+period;
+            // The previous endpoint must be on this field (nearest
+            // field within half a tick). Do not span a lost picture.
+            const bool cut=last_period!=period || prior.generation!=key.generation ||
+                prior.time.epoch!=key.time.epoch || std::abs(prior.time.time_ns-now)>period/4;
+            if(cut) {
+                exposed.reset();
+                prior=key;
+            }
+            // EE timestamps full cycles. A duration truncated to ns can
+            // otherwise put the anchor 1-2 ns inside a rotation.
+            prior.time.time_ns=now;
+            last_period=period;
+            auto segment=std::make_shared<const visual_state::CameraSegment>(prior,next,cut);
+            exposed=std::make_shared<const visual_state::CameraCurve>(
+                std::move(segment),exposed.get(),2*period);
+        }
+        return {slot.visual.updates(),exposed};
+    }
+};
+inline MapPicture map_picture;
+
+// Background collection temporarily changes the projection registers
+// (14FEA8), but the HiP draws still reference the exact original V and
+// P*V pair. Only those two immutable operands can witness the common pose.
+inline const scene_source::Camera *map_model_view(const scene_source::Matrix &view,
+                                                  const scene_source::Matrix &product) noexcept {
+    if(!map_picture.sample || !current_epoch())return nullptr;
+    for(const auto &slot:cameras)
+        if(map_picture.matches(slot.camera,product) &&
+           !std::memcmp(&view,&slot.camera.view,sizeof(view)))return &slot.camera;
+    return nullptr;
+}
+
 // The map calls 151A3C -> 151A6C to form the HiP model camera. The
 // orthogonal basis is transposed verbatim by 341D88; the author stores
 // the same eye independently before installing the projection and clip product.
 inline void cut_map_model_camera() noexcept {
-    if (!world_map_timing::interpolate_camera() || !current_epoch()) return;
-    for (auto &slot:cameras) if (slot.context==0xc26870 && slot.source==ld32(world_map_timing::owner_slot))
+    if(!current_epoch())return;
+    map_picture={};
+    for(auto &slot:cameras)if(scene_camera::map_model(slot.camera))
         slot.camera.generation=0;
 }
 
 inline void publish_map_model_camera(const Cpu &c) noexcept {
-    if (!world_map_timing::interpolate_camera()) return;
-    constexpr unsigned context=0xc26870;
+    constexpr unsigned context=scene_camera::model_context;
     const auto owner=ld32(world_map_timing::owner_slot),sp=c.r[29].w[0];
-    if(!owner || !current_epoch() || !span(sp,48) ||
+    if(!owner || !world_map_timing::interpolate_camera(world_map_timing::fields()) ||
+       !current_epoch() || !span(sp,48) ||
        ld64(sp+24)!=0x151a60u || ld64(sp+32)!=0x2cf968u || c.r[16].w[0]!=context)return;
     scene_source::Camera value;
     std::memcpy(value.projection.data(),ram_access_range(context,64),64);
@@ -192,7 +250,16 @@ inline void publish_map_model_camera(const Cpu &c) noexcept {
         cut_map_model_camera();
         return;
     }
-    publish_camera(context,owner,value,CameraWrite::endpoint);
+    // Never exchange a matrix-only endpoint for a typed view unless
+    // the render sampler can reproduce the exact clip product.
+    const auto product=at1_model_transform::compose_clip(value.projection,value.view);
+    if(std::memcmp(product.data(),ram_access_range(context+192,64),64) ||
+       !publish_camera(context,owner,value,CameraWrite::endpoint)) {
+        cut_map_model_camera();
+        return;
+    }
+    map_picture.sample=value.sample;
+    map_picture.product=product;
 }
 
 inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned world,
@@ -267,7 +334,7 @@ inline const scene_source::Camera *find_matrices(const scene_source::Matrix &vie
 // after 341D88 publishes the inverse view. Capture that source value before
 // the constructor restores its frame; all normal game stores remain intact.
 inline void publish_look_at(const Cpu &cpu) noexcept {
-    constexpr unsigned context=0xc26870,source=context+400;
+    constexpr unsigned context=scene_camera::model_context,source=scene_camera::look_at_source;
     const auto sp=cpu.r[29].w[0];
     if(!span(sp,176) || cpu.r[20].w[0]!=context+64 ||
        ld64(sp+160)!=0x12c9dcu || !current_epoch())return;
@@ -378,13 +445,18 @@ visual_updates(const scene_source::Camera &camera) noexcept {
 }
 // Called once at the EE source boundary, before later camera publications
 // can compact the interval needed by this queued source. No draw traversal.
-inline visual_state::CameraFrame seal_visual_cameras(std::int64_t time_ns) {
+inline visual_state::CameraFrame seal_visual_cameras(std::int64_t time_ns,std::int64_t field_ns=0) {
     visual_state::CameraFrame frame;
     if(!current_epoch())return frame;
     for(auto &publication:cameras) {
         const auto &curve=publication.visual.current();
-        if(curve && curve->epoch()==scene_source::visual_epoch)
-            frame.bindings[frame.count++]=publication.visual.seal(time_ns);
+        if(!curve || curve->epoch()!=scene_source::visual_epoch)continue;
+        if(field_ns>0 && field_ns<=INT64_MAX/4 && time_ns>=0 && time_ns<=INT64_MAX-2*field_ns &&
+           publication.camera.generation && publication.camera.sample==map_picture.sample &&
+           publication.source==ld32(world_map_timing::owner_slot) &&
+           world_map_timing::fields()==world_map_timing::stock_fields)
+            frame.bindings[frame.count++]=map_picture.seal(publication,time_ns,world_map_timing::stock_fields*field_ns);
+        else frame.bindings[frame.count++]=publication.visual.seal(time_ns);
     }
     return frame;
 }
