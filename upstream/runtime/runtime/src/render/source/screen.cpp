@@ -254,7 +254,7 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
     // Unknown-camera projectors still retain their source geometry, but an
     // immutable endpoint needs no sampled vertices or temporal GPU admission.
     const auto effect=!draw.paint && draw.effect_geometry &&
-        (draw.effect_geometry->camera || draw.effect_geometry->curve || draw.effect_geometry->updates)
+        (draw.effect_geometry->slide || draw.effect_geometry->camera || draw.effect_geometry->curve || draw.effect_geometry->updates)
         ? draw.effect_geometry : nullptr;
     const auto emit=[&](const Vertex *v,unsigned count,std::array<std::uint8_t,3> effect_vertices=std::array<std::uint8_t,3>{0,1,2}) {
         const auto [first_u,past_u]=draw.sample_u;

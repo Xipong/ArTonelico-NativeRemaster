@@ -635,7 +635,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             rgba8[4] == (1u<<tw) && rgba8[5] == (1u<<th);
         std::array<std::int32_t,2> cell_offset{};
         unsigned cell_mirror_axes=0;
-        const bool point_cells=!r.effect && !l.scene_rgba8 && !full_surface &&
+        const bool point_cells=(!r.effect || r.effect->slide) && !l.scene_rgba8 && !full_surface &&
             native_sprite_sampling::point_cells(s,r,sprite_bounds,cell_offset,cell_mirror_axes);
         // Integer depth origins and sampling charts are primitive-local.
         auto si=static_cast<std::uint32_t>(LV.setups.size()/kHwSetup);
@@ -833,7 +833,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             effect->x_scale=viewport_space ? 1.f : SC.chart().x_scale;
             effect->depth_origin=r.depth;effect->raw_depth=l.sloped_depth;
             effect->smooth=(s[0]&1u)!=0;effect->fixed_uv=(s[0]&16u)!=0;
-            effect->cell_centers=surface_cell_centers;effect->feedback_edges=feedback_edges;
+            // Moving point sprites need an edge UV field between cell-aligned
+            // endpoints. The physical draw keeps its original integer chart.
+            effect->cell_centers=surface_cell_centers || point_cells;
+            effect->feedback_edges=feedback_edges;
             effect->authored_vertices.assign(LV.vertices.begin()+vertex_begin,LV.vertices.end());
             effect->translation_base=!l.zwrite && !l.ztest && !l.two_pass && effect->prove_translation_base();
             LV.runs.back().effect=std::move(effect);
@@ -998,6 +1001,11 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         draw.sampled_color=band;
         draw.destination_snapshot=run.look.native_compose && (scene_copy_exact_depth(run.look) || !w[raster_word::attachment]);
         draw.backdrop=backdrop_draw;
+        if(r.effect && r.effect->slide) {
+            draw.motion_marked=draw.motion_owner_written=true;
+            draw.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
+            draw.g->last_motion_op=LV.ops.size();
+        }
         if (backdrop_draw) {
             backdrop_at=LV.ops.size()-1;
             // Only a certified constant RGBA overwrite at Z=0 may stand for

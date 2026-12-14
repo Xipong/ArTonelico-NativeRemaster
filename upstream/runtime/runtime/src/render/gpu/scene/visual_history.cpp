@@ -180,6 +180,10 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     // The marker schedules the visual roster. The ordered source tape
     // retains its own authored time for fixed output and later readbacks.
     events_published=true;
+    // A captured Screen opening starts with the moving list. Its endpoint
+    // belongs to this display-bank publication, not the earlier EE draw time.
+    if(!actions.empty())if(const auto *first=std::get_if<Draw>(&actions.front());
+        first && first->run.effect && first->run.effect->geometry->slide)source_time_ns=game_ns;
     // Chart changes retire the roster. Resource changes within a chart are
     // exact-time owner events and retain the resources needed by the clock.
     const auto next_chart=chart();

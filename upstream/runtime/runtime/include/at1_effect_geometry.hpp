@@ -40,6 +40,30 @@ inline std::uint64_t current(std::uint64_t owner) {
 struct EffectTransforms {
     std::array<scene_source::Matrix,4> projectors{},models{};
 };
+// An authenticated, rigid Screen step in whole source pixels. The endpoint
+// owns every non-position attribute. Only display samples interpolate: the
+// physical bank, captures, hit targets and all subsequent consumers stay exact.
+struct ScreenSlide {
+    std::int8_t x{},y{},prior_x{},prior_y{};
+    explicit operator bool() const noexcept {return x || y;}
+    EffectSample sample(EffectSample value,std::int64_t published,std::int64_t time) const noexcept {
+        if(published<=0 || time>=published)return value;
+        constexpr auto tick=scene_source::nominal_tick_ns;
+        // The newest scene can reach the renderer while the presentation
+        // clock is still in the previous interval. Clamp at the oldest
+        // authenticated pose rather than predicting either end of the move.
+        const auto age=std::min(2*tick,published-time);
+        const auto shift=[&](int delta,int prior){
+            return std::lround(16.*(delta*std::min(age,tick)+prior*std::max<std::int64_t>(0,age-tick))/tick);
+        };
+        const auto dx=shift(x,prior_x),dy=shift(y,prior_y);
+        for(unsigned i=0;i<value.count;++i) {
+            value.vertices[i].x-=dx;value.vertices[i].y-=dy;
+        }
+        return value;
+    }
+};
+
 struct EffectKey {
     enum class Depth : std::uint8_t { integer, integer24, fixed4_24 };
     enum class Texture : std::uint8_t { literal, integer_w };
@@ -62,6 +86,7 @@ using EffectChannel=visual_state::CoefficientChannel<EffectCurve>;
 struct EffectGeometry : EffectKey {
     std::shared_ptr<const EffectCurve> curve;
     std::shared_ptr<const EffectChannel> updates;
+    ScreenSlide slide{};
 };
 
 struct EffectSegment {

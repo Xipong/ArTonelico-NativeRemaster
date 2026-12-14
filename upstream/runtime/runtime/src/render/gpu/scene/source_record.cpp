@@ -913,6 +913,13 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             const bool depth_only_clear=op.clear_depth && !op.clear_color &&
                 !op.initialize_replaced_color && !op.run && !op.surface_layout.color;
             const bool replaces_depth=op.clear_depth || (op.run && op.full_exact_depth_write);
+            // RGB24 imports intentionally retire the old scene. A sliding
+            // Screen list needs one immutable seed of that imported image,
+            // not a previous field recipe or a snapshot per tile.
+            if(op.motion_marked && op.run && LV.runs[*op.run].effect && g.depth_owner && g.depth) {
+                g.requires_visual_scene=true;
+                ensure_motion(enc,op);
+            }
             if (op.motion_clear) {
                 g.discard_deferred();g.pending_visual.reset();
                 if(!motion_write(op,op.surface_layout.depth))throw std::runtime_error("Stale visual clear");
