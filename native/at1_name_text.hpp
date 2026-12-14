@@ -18,6 +18,7 @@ inline bool configure(const std::filesystem::path &ui_package,
     return configure(ui_package, at1_text::ColdTextElf(actual_elf), mode, font, error, campaign);
 }
 bool state_requires_cold_boot();
+void reset_timeline();
 // Type-25 name-frame width read. The original guest record remains intact.
 std::uint32_t frame_width_pixels(const Cpu &, std::uint32_t original);
 // Direct pre-prologue source seam 116588. Zero leaves a foreign/authored image

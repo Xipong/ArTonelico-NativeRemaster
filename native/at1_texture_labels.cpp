@@ -51,7 +51,12 @@ struct Label {
 // queued draws keep a lease on their catalog pixels across resets and fades.
 using DenseGlyph = at1::caption_outline::Glyph;
 struct Face { unsigned em{}; std::vector<DenseGlyph> glyphs; };
-struct State { bool attempted{}, ready{}, shared_titles{}; std::vector<Face> faces; std::array<std::uint8_t, 32> profile{}; std::vector<Label> labels; } state;
+struct State {
+    bool attempted{}, requested{}, ready{}, shared_titles{};
+    std::vector<Face> faces;
+    at1::identity::Hash profile{}, catalog_digest{};
+    std::vector<Label> labels;
+} state;
 Counters stats;
 bool span(std::uint32_t a, std::size_t n) { return a >= 0x100000 && n <= kRamSize && a <= kRamSize - n; }
 template<class T> T read(std::uint32_t a) {
@@ -693,12 +698,19 @@ bool source_bounds(const screen_source::Draw &draw,std::int64_t x,std::int64_t y
 }
 
 bool map_source_code() {
-    constexpr std::array<std::pair<unsigned,unsigned>,8> calls{{
+    namespace revision=source_memory_revision;
+    static constexpr std::array<std::pair<unsigned,unsigned>,8> calls{{
         {0x2cfa14,0x0c0478f5}, {0x2d24a8,0x0c0478f5}, {0x11e428,0x0c047911},
         {0x11e4e0,0x0c046418}, {0x119074,0x0c0458ec}, {0x1163ec,0x0c045962},
         {0x118b88,0x0c04528a}, {0x114a68,0x0c0451fa}
     }};
-    return std::all_of(calls.begin(),calls.end(),[](auto p){return read<unsigned>(p.first)==p.second;});
+    static_assert(std::all_of(calls.begin(),calls.end(),[](auto p) {
+        return revision::covers_code(revision::Proof::map_captions,p.first,4);
+    }));
+    static revision::CachedCheck check;
+    return check.matches(revision::revision(ram_identity(),revision::Proof::map_captions),[] {
+        return std::all_of(calls.begin(),calls.end(),[](auto p){return read<unsigned>(p.first)==p.second;});
+    });
 }
 
 const at1_caption_image::Image &map_image(const map_label::Widget &widget,
@@ -733,8 +745,7 @@ bool draw_map_caption(Cpu &c,const Binding &b,const map_label::Widget &w,
     if(owner>kRamSize-12 || !span(unsigned(owner),12) || (owner&3) ||
        read<std::uint64_t>(sp+2384)!=owner || read<unsigned>(unsigned(owner))!=w.list ||
        !caption_texels(sprite,draw,std::uint16_t(row.texture),row.u,row.v,row.width,row.height)) return false;
-    static const bool verified=map_source_code();
-    if(!verified || !resident(b)) return false;
+    if(!map_source_code() || !resident(b)) return false;
 
     namespace coord=at1::ui_coordinates::source;
     const int x=read<std::int16_t>(unsigned(owner)+8)+w.x;
@@ -1190,6 +1201,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
     error.clear();
     if (state.attempted) { error = "native labels are process-once/cold-boot"; return false; }
     state.attempted = true;
+    state.requested = !path.empty();
     if (path.empty()) return true;
     try {
         std::ifstream f(path, std::ios::binary | std::ios::ate);
@@ -1202,6 +1214,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         require(std::equal(bytes.begin(), bytes.begin() + 8, "AT1LBL3\0"), "native label format");
         require(ps2::crc32(std::span(bytes).first(bytes.size() - 4)) ==
                 ps2::load<std::uint32_t>(bytes.data() + bytes.size() - 4), "caption package CRC32");
+        const auto catalog_digest = at1::identity::sha256(bytes);
         bytes.resize(bytes.size() - 4);
         require(std::equal(b.elf_sha256.begin(), b.elf_sha256.end(), bytes.begin() + 8) &&
                 std::equal(b.profile_sha256.begin(), b.profile_sha256.end(), bytes.begin() + 40),
@@ -1286,7 +1299,9 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
             label.text.clear();
         }
         charge_outline=render_charge_outline(font);
-        state.faces = std::move(faces); state.labels = std::move(labels); state.profile = b.profile_sha256; state.ready = true;
+        state.faces = std::move(faces); state.labels = std::move(labels); state.profile = b.profile_sha256;
+        state.catalog_digest = catalog_digest;
+        state.ready = true;
         charge_glyph=paint_charge_digit;
         prepare_pc_font();
         projected_save_caption=draw_projected_save_caption;
@@ -1300,6 +1315,15 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
     } catch (const std::exception &e) { error = e.what(); return false; }
 }
 bool state_requires_cold_boot() { return state.ready; }
+bool checkpoint_identity(std::array<std::uint8_t, 32> &digest) {
+    if (state.ready) {
+        digest = state.catalog_digest;
+        return true;
+    }
+    if (state.requested || !os::env("PS2_AT1_NATIVE_LABELS").empty()) return false;
+    digest = {};
+    return true;
+}
 static void prepare_catalog(const Binding &b) {
     if (!state.attempted) {
         const auto path = os::env("PS2_AT1_NATIVE_LABELS"); std::string error;

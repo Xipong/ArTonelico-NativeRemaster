@@ -72,7 +72,17 @@ double recent_fps(double seconds, double &last_frame_ago) {
 
 fs::path base_dir() { return os::path(g_options.user_data_dir); }
 
-fs::path states_dir() { return base_dir() / "states"; }
+fs::path states_dir(const WideQuickProfile *profile=nullptr) {
+    auto root=base_dir() / "states";
+    if(!profile)return root;
+    // Keep rolling slots independent of bootable states and other catalogs.
+    // The short directory key only selects a bucket. The full identities are
+    // compared again inside the file before a rollback image is even taken.
+    ::at1::identity::Sha256 key;
+    key.update(profile->text);
+    key.update(profile->labels);
+    return root / ("wide-ru-" + ::at1::identity::hex(key.finish()).substr(0,24));
+}
 fs::path reports_dir() { return base_dir() / "reports"; }
 
 std::string stamp() {
@@ -140,9 +150,9 @@ int g_tries[3] = {};
 
 enum class Serialized { done, busy, failed };
 
-Serialized serialize(state::Writer &w, std::string &why) {
+Serialized serialize(state::Writer &w, std::string &why, const WideQuickProfile *profile=nullptr) {
     try {
-        capture_checkpoint(w);
+        capture_checkpoint(w, profile);
     } catch (const std::exception &e) {
         why = e.what();
         return why.find("interrupt handler") != std::string::npos ? Serialized::busy : Serialized::failed;
@@ -470,10 +480,10 @@ void record_for_state(const fs::path &state_file, CardAt card_at) {
 
 // quick_<date>_<time>_f<frame>.state, oldest first. By the time the file was written, not by its name: the clock of the PC goes back
 // an hour once a year, and the names of that hour would sort before the ones of the hour before.
-std::vector<fs::path> quick_states() {
+std::vector<fs::path> quick_states(const fs::path &dir) {
     std::vector<std::pair<fs::file_time_type, fs::path>> found;
     std::error_code error;
-    for (fs::directory_iterator it(states_dir(), error), end; !error && it != end; it.increment(error)) {
+    for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
         const std::string name = os::utf8(it->path().filename());
         if (name.size() <= 12 || name.compare(0, 6, "quick_") != 0 || name.compare(name.size() - 6, 6, ".state") != 0) continue;
         // F8 selection and F5 retention must agree on real save files.
@@ -491,8 +501,8 @@ std::vector<fs::path> quick_states() {
 
 // keeps the newest kKeepQuick quick saves; each one's card copy goes with it. Also clears the half-written files that a run which
 // was ended in the middle of a write left behind (this runs on the writing thread, so none of them is being written now).
-void prune() {
-    std::vector<fs::path> all = quick_states();
+void prune(const fs::path &dir) {
+    std::vector<fs::path> all = quick_states(dir);
     std::error_code error;
     for (std::size_t i = 0; i + kKeepQuick < all.size(); ++i) {
         fs::remove(all[i], error);
@@ -502,7 +512,7 @@ void prune() {
         fs::remove(with_suffix(all[i], ".inputs.ps2"), error);
         fs::remove(with_suffix(all[i], ".prev.inputs.ps2"), error);
     }
-    for (fs::directory_iterator it(states_dir(), error), end; !error && it != end; it.increment(error)) {
+    for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
         const std::string name = os::utf8(it->path().filename());
         std::error_code remove_error;
         if (name.starts_with("quick_") && name.ends_with(".tmp") && it->is_regular_file(remove_error))
@@ -531,7 +541,7 @@ std::string card_note(const fs::path &state_file) {
     return "memory card left as it is";
 }
 
-void save() {
+void save(const WideQuickProfile *profile) {
     // At most one quick save is active. Reject before allocating a full
     // checkpoint; never build a backlog of snapshots behind a stalled disk.
     if (!worker().drain(0) || !worker().available()) {
@@ -539,7 +549,7 @@ void save() {
                "Предыдущая запись ещё выполняется. Повторите F5");
         return;
     }
-    const fs::path dir = states_dir();
+    const fs::path dir = states_dir(profile);
     std::error_code error;
     fs::create_directories(dir, error);
     if (error) {
@@ -549,7 +559,7 @@ void save() {
     }
     state::Writer w;
     std::string why;
-    switch (serialize(w, why)) {
+    switch (serialize(w, why, profile)) {
     case Serialized::busy:
         if (retry_later(kSave, 0)) return;
         [[fallthrough]];
@@ -571,7 +581,7 @@ void save() {
             return;
         }
         if (has_card && !write_whole(with_suffix(file, ".ps2"), card.data(), card.size(), why)) std::fprintf(stderr, "[keys] the card copy was not written: %s\n", why.c_str());
-        prune();
+        prune(file.parent_path());
         std::fprintf(stderr, "[state] quick save %s (%s)\n", os::utf8(file).c_str(), megabytes(bytes.size()).c_str());
         notice(QuickKey::save, 1, "Saved (F5)", "Игра сохранена (F5)");
     })) {
@@ -581,7 +591,7 @@ void save() {
     record_for_state(file, CardAt::state);
 }
 
-void load() {
+void load(const WideQuickProfile *profile) {
     // A just-requested save must finish before choosing the newest file.
     if (!worker().drain(10000)) {
         g_tries[1] = 0;
@@ -589,7 +599,7 @@ void load() {
                "Игра ещё сохраняется. Повторите загрузку (F8)");
         return;
     }
-    const std::vector<fs::path> all = quick_states();
+    const std::vector<fs::path> all = quick_states(states_dir(profile));
     if (all.empty()) {
         g_tries[1] = 0;
         notice(QuickKey::load, 4, "No quick save yet. Press F5 to make one.",
@@ -601,7 +611,7 @@ void load() {
     std::string error;
     if (!read_whole(file, data)) error = "cannot read the file";
     else {
-        try { preflight_state_load(data.data(), data.size()); }
+        try { preflight_state_load(data.data(), data.size(), profile); }
         catch (const std::exception &e) { error = e.what(); }
     }
     if (!error.empty()) {
@@ -614,7 +624,7 @@ void load() {
     // failures in the later subsystem payload can still partly restore RAM.
     state::Writer before;
     std::string why;
-    const Serialized snapshot = serialize(before, why);
+    const Serialized snapshot = serialize(before, why, profile);
     if (snapshot == Serialized::busy && retry_later(kLoad, 1)) return;
     g_tries[1] = 0;
     if (snapshot != Serialized::done) {
@@ -622,8 +632,10 @@ void load() {
         return;
     }
     const bool was_resumed = g_resumed;
-    if (!restore_checkpoint(data.data(), data.size())) {
-        if (ps2::load_state(before.out.data(), before.out.size())) {
+    if (!restore_checkpoint(data.data(), data.size(), profile)) {
+        // Restore the just-serialized live image under the *same* admission,
+        // not under a partially replaced scene's permissions.
+        if (restore_checkpoint(before.out.data(), before.out.size(), profile)) {
             g_resumed = was_resumed;
             notice(QuickKey::load, 4, "Could not load the quick save; the game goes on where it was",
                    "Не удалось загрузить сохранение. Игра продолжится");
@@ -910,10 +922,11 @@ void service() {
     if (!want) return;
     const auto start = Clock::now();
     if (want & kReport) report(false);
-    // Cold-only sessions cannot create or restore checkpoints. Check on the
-    // EE owner before touching files or suggesting F5 for an empty folder.
+    // Only the live EE shortcut can opt into this profile. Keep cold-only
+    // refusal before touching any files, including on an empty F8 folder.
+    WideQuickProfile wide;
     const auto *why = (want & (kSave | kLoad)) ? timeline_admission_error(TimelineOperation::state) : nullptr;
-    if (why) {
+    if (why && !admit_wide_quick(wide)) {
         g_tries[0] = g_tries[1] = 0;
         std::fprintf(stderr, "[keys] %s\n", why);
         notice(want & kLoad ? QuickKey::load : QuickKey::save, 4,
@@ -921,8 +934,9 @@ void service() {
                "F5/F8 недоступны. Используйте сохранения в игре.");
         return;
     }
-    if (want & kSave) save();
-    if (want & kLoad) load();
+    const auto *profile = why ? &wide : nullptr;
+    if (want & kSave) save(profile);
+    if (want & kLoad) load(profile);
     std::fprintf(stderr, "[keys] the game stood still for %.0f ms\n", std::chrono::duration<double, std::milli>(Clock::now() - start).count());
 }
 
@@ -1067,7 +1081,7 @@ void quick_watchdog() {
 }
 
 std::string quick_newest_state() {
-    const std::vector<std::filesystem::path> all = quick::quick_states();
+    const std::vector<std::filesystem::path> all = quick::quick_states(quick::states_dir());
     return all.empty() ? std::string() : os::utf8(all.back());
 }
 

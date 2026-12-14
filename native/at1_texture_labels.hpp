@@ -37,6 +37,9 @@ void prepare_selected_catalog();
 // Public for the same source-bound CPU contract, not a second configuration lane.
 bool load_catalog(const std::filesystem::path &, const Binding &, std::string &error);
 bool state_requires_cold_boot();
+// EE-owner preflight only: absent is the zero digest; requested but unverified
+// is not checkpointable. Prepared pixels and immutable font data stay live.
+bool checkpoint_identity(std::array<std::uint8_t, 32> &digest);
 // Completed native sprite values at the authenticated source writer. The
 // prepared replacement occupies this draw's ordered renderer slot.
 bool draw_source(Cpu &,const Binding &,screen_source::Draw &);

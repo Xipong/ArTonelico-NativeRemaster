@@ -14,13 +14,16 @@
 #include <vector>
 namespace ps2::quick {
 void service();
-void load();
+void load() { quick_request(QuickKey::load); service(); }
 bool finish();
 std::vector<std::uint8_t> make_png(const std::uint32_t *, std::uint32_t, std::uint32_t);
 }
 namespace fixture {
 extern bool fail_snapshot;
 extern bool text_cold_boot, labels_cold_boot;
+extern std::uint8_t story_id, label_id;
+extern std::uint64_t next_wide_frame;
+void wide_field(bool);
 extern unsigned snapshots;
 extern unsigned input_timeline_audio_resets, archive_audio_resets;
 }
@@ -244,6 +247,53 @@ int main(int argc,char** argv) {
           ps2::native_input_frame().down[0] == at1::input::bit(at1::input::Action::confirm),
           "F8 leaves live audio/input intact when no load starts");
     ps2::reset_native_input();
+    // A live RU field can adopt a same-profile F5, not a startup
+    // image or a save from a different catalog. This fixture supplies the
+    // cold owners; serialization, file worker and F8 rollback are real.
+    fixture::wide_field(true);
+    ps2::quick_request(ps2::QuickKey::save);
+    ps2::quick::service();
+    expect_quick(4,"unpublished RU profile refused",ps2::QuickKey::save);
+    fixture::story_id=3;fixture::label_id=4;
+    check(!ps2::load_state(state_a.data(),state_a.size()),"cold file gate remains closed");
+    check(run()==2,"refused startup image did not mutate the field");
+    ps2::quick_request(ps2::QuickKey::save);
+    ps2::quick::service();
+    std::memcpy(ps2::g_ram+base,a,sizeof a);
+    ps2::quick::load(); // drains the worker before selection
+    expect_quick(2,"load same-profile field");
+    check(run()==2 && fixture::next_wide_frame==ps2::frame_count()+1,"F8 restores next wide frame, not frame zero");
+    check(ps2::quick_newest_state()==quick_file.string(),"native F5 does not shadow a bootable slot");
+    fs::path wide_file;
+    for(const auto &it:fs::recursive_directory_iterator(states))
+        if(it.is_regular_file() && it.path().extension()==".state" && it.path().parent_path()!=states)
+            wide_file=it.path();
+    if(wide_file.empty())return 3;
+    auto wide=read(wide_file.string().c_str());
+    auto put_wide=[&] {
+        std::ofstream out(wide_file,std::ios::binary);
+        out.write(reinterpret_cast<const char*>(wide.data()),wide.size());
+    };
+    queue_input();
+    const auto saved_count=fixture::snapshots;
+    fixture::label_id=5;
+    ps2::quick::load();
+    expect_quick(4,"different catalogs have independent slots");
+    fixture::label_id=4;
+    wide.at(12)^=1;put_wide();
+    ps2::quick::load();
+    expect_quick(4,"a misplaced file still fails the full profile check");
+    check(fixture::snapshots==saved_count && ps2::native_input_frame().down[0],
+          "no rollback capture or input retirement on profile mismatch");
+    wide.at(12)^=1;
+    wide.at(wide.size()-16)^=1;put_wide();
+    std::memcpy(ps2::g_ram+base,a,sizeof a);
+    ps2::quick::load();
+    expect_quick(4,"late RU payload error rolls back a wide load");
+    check(!ps2::halted() && run()==1,"wide rollback preserved original RAM");
+    check_input_reset();
+    fixture::wide_field(false);
+    check(!ps2::load_state(wide.data(),wide.size()),"wide image is never a bootable raw state");
     // A supported warm ELF load replaces instructions without guest FlushCache.
     std::vector<std::uint8_t> elf(84+sizeof b);
     std::memcpy(elf.data(),"\177ELF\1\1\1",7);

@@ -7,6 +7,7 @@
 #include "ps2/os.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_map_captions.hpp"
+#include "at1_sha256.hpp"
 #include "at1_tim2_transfer.hpp"
 #include <cstring>
 #include <fstream>
@@ -327,6 +328,19 @@ void map_captions(bool enabled) {
     map_caption(selected,24,-128,-2,neutral);
     map_caption(selected,24,8,8,0);
     check(at1_texture_labels::counters().submitted-before.submitted==66,"map submissions duplicated or missing");
+    // Load/rollback changes the whole RAM image, including source witnesses.
+    // Prime the positive result above, then replace the reference image twice.
+    constexpr unsigned call=0x2cfa14;
+    const auto original=ps2::ld32(call);
+    const auto replace_call_image=[&](std::uint32_t value) {
+        ps2::store(ps2::g_ram+call,value);
+        source_memory_revision::replace_ram(g_ram);
+        caption_images.clear(); // fixture sink only owns uploads for the active RAM generation
+    };
+    replace_call_image(0);
+    map_caption(normal,0,8,8,neutral,{},false);
+    replace_call_image(original);
+    map_caption(normal,0,8,8,neutral);
 }
 
 void extra_captions(bool enabled) {
@@ -395,12 +409,36 @@ void extra_captions(bool enabled) {
 }
 int main(int argc,char **argv) {
     try {
-        check(argc==3,"ELF/mode required");
+        check(argc==3 || argc==4,"ELF/mode required");
         fixture::load_retail_ram(argv[1]);
         source_memory_revision::replace_ram(g_ram);
         at1_tim2_transfer::submit=upload_caption;
         at1::native_ui::install(sink,nullptr); // no GDI/System/font callback at all
         const std::string mode=argv[2];
+        if (mode=="checkpoint-labels") {
+            check(argc==4,"expected identity required");
+            using ps2::at1_texture_labels::checkpoint_identity;
+            const auto selected=os::env("PS2_AT1_NATIVE_LABELS");
+            at1::identity::Hash digest{};
+            digest.fill(0xff);
+            if (selected.empty()) {
+                check(checkpoint_identity(digest) && digest==at1::identity::Hash{},"no catalog must be reproducibly absent");
+                return 0;
+            }
+            check(!checkpoint_identity(digest),"pending catalog admitted before authentication");
+            ps2::at1_texture_labels::startup_binding=&at1_texture_label_binding;
+            ps2::at1_texture_labels::prepare_selected_catalog();
+            if (std::string_view(argv[3])=="invalid") {
+                check(!checkpoint_identity(digest),"failed catalog identified as absent");
+                return 0;
+            }
+            check(checkpoint_identity(digest) && at1::identity::hex(digest)==argv[3],"not the identity of the loaded catalog bytes");
+            const auto identity=digest;
+            source_memory_revision::replace_ram(g_ram);
+            run(19);
+            check(checkpoint_identity(digest) && identity==digest,"RAM replacement changed an immutable catalog identity");
+            return 0;
+        }
         if (mode=="map" || mode=="map-disabled") {
             map_captions(mode=="map");
             std::cout<<'{';

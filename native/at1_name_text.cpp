@@ -310,6 +310,7 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
     } catch(const std::exception &e) {error=e.what();state.configured=false;return false;}
 }
 bool state_requires_cold_boot() {return state.configured;}
+void reset_timeline() {frame_width={};}
 namespace {
 using Edge=::at1::ui_coordinates::Edge;
 struct Selection {

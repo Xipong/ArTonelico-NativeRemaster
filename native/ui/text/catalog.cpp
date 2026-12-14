@@ -201,6 +201,7 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
                 require(at1_text::reserve_external_text_blob(state.blob,state.pool_offset,why),why.c_str());
             }
         }
+        state.package_digest=::at1::identity::sha256(bytes);
         state.admitted_package=package;
         state.admitted_font=font;
         state.configured=true;return true;

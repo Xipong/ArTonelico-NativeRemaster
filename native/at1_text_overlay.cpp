@@ -13,6 +13,7 @@
 #include "at1_story_controls.hpp"
 #include "at1_utf8.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/state.hpp"
 #include "ps2/system.hpp"
 #include "ps2/text_guest_heap.hpp"
 #include <algorithm>
@@ -121,6 +122,7 @@ struct Target {
     std::string id() const { return "Event/"+std::to_string(event)+".evd:"+(is_choice()?"choice/"+std::to_string(group())+"/"+std::to_string(option()):"dialogue/"+std::to_string(ordinal)); }
 };
 struct Config {
+    Hash profile{};
     Mode mode{}; Bytes font,blob; std::map<std::uint32_t,EventSource> events; std::vector<Target> targets;
     std::array<Tile,kGlyphCount> tiles{}; std::array<NativeGlyphMetrics,kGlyphCount> metrics{}; NativeGlyphMetrics blank{};
     std::uint32_t guest_blob{}; bool heap_declined{},proportional{},virtual_ascii{};
@@ -918,6 +920,18 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
             require(rasterize_russian(U' ',font,ignored,why,&next.blank),why.c_str());
             require(next.blob.size()+5*kLayoutStride<=(4u<<20),"canonical plus five derived buffers exceed heap blob bound");}
         if(!edit_path.empty())std::fprintf(stderr,"[at1-text-edits] edited_parts=%u edited_records=%u\n",edited_parts,edited_records);
+        // Bind the admitted story package, *effective* replacements (including
+        // edited proportional dialogue not stored in the shared pool), and
+        // actual rendered glyphs. Never reopen mutable files during F5/F8.
+        ::at1::identity::Sha256 profile;
+        profile.update(std::span(bytes).last(32));
+        for(const auto &t:next.targets)profile.update(t.replacement); // NUL terminated
+        for(const auto &tile:next.tiles)profile.update(tile);
+        state::Writer metrics;
+        for(auto &metric:next.metrics)metrics.fields(metric.advance,metric.ink_right);
+        metrics.fields(next.blank.advance,next.blank.ink_right);
+        profile.update(metrics.out);
+        next.profile=profile.finish();
         config=std::move(next);cold_only=count!=0;return true;
     }catch(const std::exception &e){error=e.what();return false;}
 }
@@ -1086,6 +1100,66 @@ bool parser_complete(Cpu &c) {
     }
     return false;
 }
+static void bind_choices(const Active &a,const EventSource &source) {
+    if(!at1_ui_text::state_requires_cold_boot())return;
+    std::string why;
+    for(auto index:source.choice_targets){
+        const auto &t=config.targets[index];
+        if(!at1_ui_text::bind_external(a.generation,a.raw+t.offset,t.original,
+                config.guest_blob+t.blob_offset,t.replacement,why))throw std::runtime_error(why);
+    }
+}
+
+static bool idle_pool(std::uint32_t base) {
+    // No dialogue can retain a derived layout or an in-progress selection.
+    for(unsigned i=0;i<slots.size();++i)if(ld16(0xc3fb98+480*i)!=0xffff)return false;
+    return !(base&15) && base>=RetailElf::guest_base+RetailElf::memory_size &&
+        span(base,config.blob.size()+slots.size()*kLayoutStride) &&
+        equal_guest(base,config.blob) && equal_guest(0x644ef0,config.font);
+}
+bool checkpoint_identity(Hash &digest) {
+    Hash ui;
+    if(!cold_only || config.mode!=Mode::present || !config.proportional ||
+       selected.used || std::ranges::any_of(pending,&Pending::used) ||
+       !idle_pool(config.guest_blob) || !at1_ui_text::checkpoint_identity(ui))return false;
+    ::at1::identity::Sha256 profile;
+    profile.update(config.profile);
+    profile.update(ui);
+    profile.update(config.blob);
+    digest=profile.finish();
+    return true;
+}
+void checkpoint_state(state::Stream &s) {
+    s.tag("ru-evd");
+    auto base=config.guest_blob;
+    s.pod(base);
+    if(s.loading()){
+        // The restored heap already contains the allocation. Re-adopt it
+        // only after checking all immutable bytes and the five idle slots.
+        require(idle_pool(base),"invalid restored text pool or active dialogue");
+        config.guest_blob=base;
+        config.font_proof=config.blob_proof={};
+        pending={};active={};selected={};slots={};
+        actor_source.revoke();balloon_draw={};
+        at1_name_text::reset_timeline();
+        at1_ui_text::restore_checkpoint();
+    }
+    // Serialize only checked guest coordinates, never host proof caches,
+    // parser generations, pointers, layouts or translated source bytes.
+    for(auto &slot:active){
+        bool live=s.saving() && slot.used && descriptor(slot,config.events.at(slot.event));
+        s.pod(live);
+        if(!live)continue;
+        s.fields(slot.event,slot.desc,slot.raw,slot.records,slot.translated_choices);
+        if(s.loading()){
+            const auto &source=config.events.at(slot.event);
+            require(descriptor(slot,source),"restored EVD descriptor does not match the story package");
+            slot.used=true;slot.generation=++generation;
+            if(slot.translated_choices)bind_choices(slot,source);
+        }
+    }
+}
+
 bool translate_choices(Cpu &c) {
     if(config.targets.empty())return false;
     if(config.mode!=Mode::present)return false;
@@ -1098,10 +1172,7 @@ bool translate_choices(Cpu &c) {
         if(a.translated_choices||!span(a.desc,1111)||ld8(a.desc+1110)!=0||source.choice_targets.empty())return false;
         std::string error;if(!ensure_external_text_blob(c,0x18bdd0,error)){++stats.refusals;return false;}
         require(equal_owned(config.blob_proof,config.guest_blob,config.blob),"immutable choice text blob drift; cold process restart required");
-        if(at1_ui_text::state_requires_cold_boot())for(auto index:source.choice_targets){
-            const auto &t=config.targets[index];
-            require(at1_ui_text::bind_external(a.generation,a.raw+t.offset,t.original,config.guest_blob+t.blob_offset,t.replacement,error),error.c_str());
-        }
+        bind_choices(a,source);
         for(auto index:source.choice_targets){const auto &t=config.targets[index];
             st32(a.desc+16+t.group()*40+t.option()*4,config.guest_blob+t.blob_offset);}
         a.translated_choices=true;stats.substitutions+=source.choice_targets.size();

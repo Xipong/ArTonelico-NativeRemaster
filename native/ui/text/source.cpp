@@ -138,6 +138,38 @@ bool publish(std::uint32_t base,std::string &error) {
     for(auto &page:state.help_pages)page.pointer=base+page.blob_offset;
     return true;
 }
+bool checkpoint_identity(std::array<std::uint8_t,32> &digest) {
+    // Flow scratch is only ever borrowed inside a scope. A live scope
+    // also owns temporarily rewritten object fields in guest RAM.
+    if(!state.configured || !state.proportional || !state.base ||
+       !state.scopes.empty() || !state.composed_saved.empty() ||
+       state.base!=at1_text::external_text_address(state.pool_offset,state.blob.size()))return false;
+    digest=state.package_digest;
+    return true;
+}
+void restore_checkpoint() {
+    // Keep cold data, discard the outgoing timeline's pointers and proofs.
+    // The EVD owner republishes only choices proved against restored RAM.
+    state.dynamic_sources.clear();
+    state.dynamic_pointers.clear();
+    state.targets.resize(state.static_sources.size());
+    for(auto &t:state.targets){t.pointer=0;t.target_proof={};}
+    for(auto &page:state.help_pages)page.layout_proof={};
+    state.font_proof={};
+    state.scopes.clear();
+    state.copies={};
+    state.recipe=state.heading=state.crafting_heading={};
+    state.pickup={};
+    state.heading_ready=false;
+    state.composed_draw={};
+    state.composed_saved.clear();
+    state.flow_cache.clear();
+    state.skill_flow_profiles.clear();
+    state.base=0;
+    std::string why;
+    if(!publish(at1_text::external_text_address(state.pool_offset,state.blob.size()),why))
+        throw std::runtime_error(why);
+}
 bool wants_buffer(const Cpu &c,std::uint32_t pc) {
     if(!state.configured || (pc!=0x132af0 && pc!=0x13233c))return false;
     auto o=object(c,pc);if(!span(o,180))return false;auto i=find_source(ld32(o));

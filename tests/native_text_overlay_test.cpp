@@ -3,6 +3,7 @@
 // test-only production API. Synthetic Cpu/RAM drives source-derived contracts;
 // only the Windows "configured" lane proves actual GDI + package admission.
 #include "../native/at1_text_overlay.cpp"
+#include "../native/ui/text/internal.hpp"
 #include "fixtures/native_text_events.hpp"
 #include "retail_story_source.hpp"
 #include <cstdio>
@@ -118,6 +119,43 @@ void proportional_contracts(bool actual_gdi){
         auto saved=c;check(!text_event(c,pc),"prop metric seam fallthrough");saved.r[15].sd[0]=s.advances[0];check(!std::memcmp(&saved,&c,sizeof c),"prop metric callback altered other ABI");}
     geometry(0);st32(c.r[17].w[0]+64+4,1);nochange(c,0x13f2e8);check(!slots[0].metric,"unsupported alignment retained metric binding");
     choose(c,0,0);nochange(c,0x13f2e8);check(!slots[0].metric&&ld8(0xc3fb98+0x5e)==13,"unmatched original inherited proportional mode");
+    if(!actual_gdi){
+        // Reuse the controlled heap as a one-row UI publication. The real
+        // Event/1.evd descriptor is live, with no pending slot or parser.
+        auto &ui=at1_ui_text::detail::state;
+        ui.mode=Mode::present;
+        ui.configured=ui.proportional=cold_only=true;
+        ui.targets.resize(1);ui.static_sources.emplace_back(0x700000,0);
+        ui.static_blob_offsets.emplace_back(0,0);
+        ui.blob=config.blob;
+        config.external_ranges.emplace_back(0,ui.blob.size());
+        std::string why;
+        check(at1_ui_text::publish(config.guest_blob,why),why.c_str());
+        Hash digest;
+        check(!checkpoint_identity(digest),"active dialogue admitted to a field quick save");
+        for(unsigned i=0;i<5;++i)st16(0xc3fb98+480*i,0xffff);
+        check(checkpoint_identity(digest),"idle translated field rejected");
+        const auto address=config.guest_blob;
+        const auto gen=active[0].generation;
+        state::Writer image;checkpoint_state(image);
+        const auto restore=[&]{
+            state::Reader r(image.out.data(),image.out.size());
+            checkpoint_state(r);r.require_end();
+        };
+        active={};config.guest_blob=0;ui.targets[0].pointer=0;
+        const auto before=Bytes(g_ram,g_ram+kRamSize);
+        restore();
+        check(std::equal(before.begin(),before.end(),g_ram),"text adoption wrote guest bytes");
+        check(active[0].used && active[0].generation>gen && ui.targets[0].pointer==address &&
+              !slots[1].pointer,"restore lost EVD or retained stale layout");
+        geometry(0);
+        check(!text_event(c,0x13f2e8) && slots[0].metric && kernel::allocations==warmed_allocations,
+              "restored EVD did not republish a translated line in the retained heap");
+        st32(array+20,ld32(array+20)+4);
+        bool refused=false;
+        try{restore();}catch(const std::runtime_error &){refused=true;}
+        check(refused,"drifted restored descriptor admitted");
+    }
     std::cout<<"proportional planner + dual advance ABI + five derived buffers/reuse PASS; real_gdi="<<actual_gdi<<"\n";
 }
 int main(int argc,char **argv){try{
