@@ -321,6 +321,9 @@ void field_source_input(bool sdl=false){
  };
  begin(1000);draw();seal(1001);
  begin(1001);draw();seal(1002);
+ const auto initial=at1::hud_source::seal_roster(1002);
+ check(initial.field_camera.identity==displayed.identity && initial.field_camera.generation==displayed.generation &&
+       !initial.marker.camera,"the first field click needs a camera before any destination exists");
  check(present(1001,false),"field superseded ACK");
  field.frame_boundary(ram);
  check(!bridge.click(1002,43000,43500,false).owned,"unshown field frame published");
@@ -369,7 +372,9 @@ void field_source_input(bool sdl=false){
    mouse->click(20,20,SDL_BUTTON_RIGHT);c=selector();move(c);
    check(c.pc==0x1c16b0&&position(ram,sp-112)==step,"SDL RMB failed to cancel field route");
    next_picture(1004);
-   check(!at1::hud_source::seal_roster(1004).marker.camera,"RMB left a marker on the next field frame");
+   const auto cancelled=at1::hud_source::seal_roster(1004);
+   check(!cancelled.marker.camera && cancelled.field_camera==initial.field_camera,
+         "RMB must clear the marker and preserve the next field pick");
    // A modal can take control after the movement hook and camera capture,
    // before the frame gets sealed. Never advertise or resume that route.
    for(unsigned lock=0,f=1004;lock<3;++lock,f+=2) {
@@ -381,7 +386,8 @@ void field_source_input(bool sdl=false){
      if(lock==1)ps2::st32(0x863dd0,0x1000000);
      if(lock==2)start_menu(c);
      seal(f+1);
-     check(field.owner()!=Owner::field && !at1::hud_source::seal_roster(f+1).marker.camera,
+     const auto modal=at1::hud_source::seal_roster(f+1);
+     check(field.owner()!=Owner::field && !modal.marker.camera && !modal.field_camera.identity,
            "dialogue, battle or main menu inherited the previous walk");
      ps2::st16(base+2400,0xffff);ps2::st32(0x863dd0,0);
      if(lock==2)hook_002BF6CC(c);

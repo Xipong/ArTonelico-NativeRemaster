@@ -90,6 +90,12 @@ struct WorldAnimationBinding {
 struct VisualWorldState;
 class VisualWorldChannel;
 
+// A field click follows one camera through later samples of the same shot.
+struct CameraKey {
+    std::uint64_t identity{}, generation{};
+    bool operator==(const CameraKey &) const = default;
+};
+
 struct Camera {
     std::uint64_t identity{};   // high32: render context (+960 picking); low32: source camera
     std::uint64_t generation{}; // reset, context rebinding or authored cut

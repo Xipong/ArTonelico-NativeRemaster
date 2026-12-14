@@ -208,9 +208,16 @@ struct CanvasTarget {
     bool preserve_alpha{};
 
     bool intersects(const Canvas &c) const {
-        return unsigned(c.x)<=right && unsigned(c.y)<=bottom &&
+        if (unsigned(c.x)<=right && unsigned(c.y)<=bottom &&
             unsigned(c.x)+c.width>left && unsigned(c.y)+c.height>top &&
-            left<=right && top<=bottom;
+            left<=right && top<=bottom) return true;
+        // A clipped source run can lie entirely outside the canonical
+        // scissor. Keep its visible wide placement for scene_canvas.
+        if (!c.wide_origin || !c.source_paint || !c.source_paint->clip_to_surface ||
+            left || right<max_canvas_width-1) return false;
+        const auto [x,y]=*c.wide_origin;
+        return x>=0 && unsigned(x)+c.width<=max_canvas_width &&
+            y>=0 && unsigned(y)>=top && unsigned(y)+c.height-1<=bottom;
     }
     const char *refusal(const Canvas &c) const {
         if(!color_resource || !width || !height)return "missing-native-surface";

@@ -9,7 +9,7 @@ SOURCE_AUDIO_HEADER = Path('upstream/runtime/host/retail_workload_source_audio.h
 def render(source):
     # A replay wait can complete only if both initial fetch and chunk release
     # schedule a producer. Two calls in the same path are not equivalent.
-    refill = 'music_loader->set(index, slot.stream);'
+    refill = 'music_loader.set(index, slot.stream);'
     fetch, _, mix = source.partition('void fetch_music(')[2].partition('bool mix_music(')
     music_body = mix.partition('bool mix(')[0]
     released = music_body.partition('chunk.ready.store(false, std::memory_order_release);')[2]
@@ -23,7 +23,8 @@ def render(source):
             raise ValueError(f'native ADX observer anchor changed: {line!r}')
         source = source.replace(anchor, '\n' + updated + '\n')
 
-    for flag, indent in (('chunk.ready', 12), ('work->ready', 12), ('slot.request->ready', 8)):
+    # Immediate and worker voice decodes both publish through Load::read.
+    for flag, indent in (('chunk.ready', 12), ('ready', 8)):
         publication = ' ' * indent + flag + '.store(true, std::memory_order_release);'
         replace(publication, publication + '\n' + ' ' * indent + flag + '.notify_all();')
 

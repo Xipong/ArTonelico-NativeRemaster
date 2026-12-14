@@ -93,9 +93,13 @@ using Submit = bool (*)(const Draw &);
 // Publication transfers the exact raster and ordered material retirement.
 // The caller separately commits its source RAM effects in the same list slot.
 inline std::atomic<Submit> submitter{nullptr};
-inline bool valid(Field field) {
+// A close camera can carry the entire Burst run beyond the classic
+// viewport. Keep its authored canvas inside the source paint domain.
+// percentage() still requires a live party anchor for any overhang.
+inline constexpr int burst_canvas_limit=2048;
+inline bool valid(Field field, Kind kind=Kind::stats) {
     return field.number.size && field.number.size<=max_digits &&
-        field.x>=0 && field.x<16*640 && field.y>=0 && field.y<16*448 &&
+        field.x>=0 && field.x<16*(kind==Kind::burst ? burst_canvas_limit : 640) && field.y>=0 && field.y<16*448 &&
         (field.step==12 || field.step==16);
 }
 inline std::optional<Row> pair(Field current, Field maximum) {
@@ -113,7 +117,7 @@ inline std::optional<Row> pair(Field current, Field maximum) {
 struct PercentOrigin { int x{}, y{}; };
 inline std::optional<PercentOrigin> percent_origin(const Row &row) noexcept {
     if (row.kind != Kind::burst || !row.placement.frame || !row.placement.epoch ||
-        !valid(row.current) || row.current.step!=16 || row.current.number.size>5) return {};
+        !valid(row.current,row.kind) || row.current.step!=16 || row.current.number.size>5) return {};
     const auto [left,right,top]=row.placement.party;
     if (left<0 || right>640*16 || left>=right || top>448*16) return {};
     namespace coords = ui_coordinates::source;
@@ -125,17 +129,17 @@ inline std::optional<PercentOrigin> percent_origin(const Row &row) noexcept {
 }
 
 inline std::optional<Row> percentage(Field value, PercentAnchor placement = {}) {
-    if (!valid(value) || value.step!=16) return {};
+    if (!valid(value,Kind::burst) || value.step!=16) return {};
     Row row{value,{},Kind::burst,placement};
     if (row.width()>max_width || value.y>16*(448-int(row.height()))) return {};
-    if (row.end_x()>16*640 && !percent_origin(row)) return {};
+    if (row.end_x()>16*burst_canvas_limit || (row.end_x()>16*640 && !percent_origin(row))) return {};
     return row;
 }
 
 inline bool valid(const Draw &draw) {
     const auto &row=draw.row;
-    const auto field=[](const Field &f) {
-        return valid(f) && f.step==16 && !(f.x&15) && !(f.y&15) &&
+    const auto field=[&](const Field &f) {
+        return valid(f,row.kind) && f.step==16 && !(f.x&15) && !(f.y&15) &&
             std::all_of(f.number.chars.begin(),f.number.chars.begin()+f.number.size,
                         [](char c){return c>='0' && c<='9';});
     };

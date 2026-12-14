@@ -5,6 +5,15 @@
 
 namespace ps2::at1_campaign_source {
 
+// On Misha's route the pickup radius reaches beyond the EVD 391 trigger.
+// The first Sharing Core craft needs that conversation to select EVD 392.
+inline bool memorial_pending(std::uint32_t object) {
+    constexpr unsigned history = 0xd05fc8;
+    constexpr unsigned soleil_stone = 0x7fbef8;
+    return ld32(object + 164) == soleil_stone && ld8(history + 8 * 390) &&
+           !ld8(history + 8 * 391) && !ld8(history + 8 * 392);
+}
+
 inline bool require_misha(Cpu &c) {
     if (c.r[4].w[0] != 889) return false;
     c.r[4].sd[0] = 2;
@@ -15,9 +24,29 @@ inline std::uint32_t school_condition(std::uint32_t value, std::uint32_t base) {
     return base == 0x74a6c0 && value == 156 ? 162 : value;
 }
 
-inline std::int32_t school_completion(std::int32_t completed, std::uint32_t address,
-                                      std::uint32_t event) {
+// Break the inn's priority tie only between the two Install tutorials
+// and their shorter follow-ups. The normal search can still skip an absent
+// heroine and offer the other scene during the same stay.
+inline std::int32_t install_priority(std::int32_t priority, std::uint32_t current,
+                                     std::uint32_t candidate) {
+    constexpr unsigned events = 0x74ca50;
+    if ((current == 859 || current == 860) &&
+        (candidate == events + 28 * 954 || candidate == events + 28 * 956))
+        return priority + 1;
+    return priority;
+}
+
+inline std::int32_t event_completion(std::int32_t completed, std::uint32_t address,
+                                     std::uint32_t event) {
     constexpr unsigned history = 0xd05fc8;
+    // Both Dive Shop conversations can precede the same inn stay. The
+    // second conversation must not cancel the first Install tutorial.
+    if ((event == 954 && address == history + 8 * 858) ||
+        (event == 956 && address == history + 8 * 857)) return 0;
+    // A card pack can unlock the Ocarina before Misha asks for it. Give
+    // the first-craft handover the same prerequisite as the rest topic
+    // (975). An early craft keeps the item for that topic after 973.
+    if (event == 974 && address == history + 8 * 975 && !ld8(history + 8 * 973)) return 1;
     if (completed && address == history + 8 * 822 && event >= 818 && event <= 821 &&
             ld32(history + 8 * 823 + 4) != 0xffffffffu)
         return static_cast<std::int8_t>(ld8(history + 8 * 823));

@@ -48,6 +48,10 @@ class OverlayTest(unittest.TestCase):
                 tree = Path(tmp)
                 copy_owners(tree)
                 install(tree, software)
+                pacing = (tree / PACING).read_text()
+                self.assertEqual(pacing.count("audio().event('W', 0, finished - started,"), 1)
+                self.assertEqual(pacing.count('g_pipe->note_wait('), 1)
+                self.assertIn('g_pipe->note_wait(duration);', pacing)
                 source = (tree / PRESENTATION).read_text()
                 self.assertIn(self.sample.replace('const auto sample=', 'auto sample='), source)
                 self.assertLess(source.index('sample.time_ns = recorded.game_ns;'),

@@ -349,6 +349,7 @@ struct CameraFrame {
     static constexpr std::size_t capacity=16;
     std::array<CameraBinding,capacity> bindings{};
     std::size_t count{};
+    scene_source::CameraKey field_camera{};
     std::span<const CameraBinding> view() const noexcept {return std::span(bindings).first(count);}
 };
 
@@ -919,18 +920,22 @@ private:
     SceneHistory history_{SceneHistory::visual};
 public:
     CameraSampler cameras;
+    scene_source::CameraKey field_camera{};
     EffectProjectors effect_projectors;
     screen_source::EffectPointCache effect_points;
     std::uint64_t effect_prepared_points{},effect_coefficient_points{};
 
-    void begin(std::span<const CameraBinding> source,std::int64_t time,SceneHistory scene_history) {
+    void begin(std::span<const CameraBinding> source,std::int64_t time,SceneHistory scene_history,
+               scene_source::CameraKey field={}) {
         history_=scene_history;
+        field_camera=field;
         cameras.begin(source,time,scene_history);
         actors_.begin();animations_.begin();skins_.begin();
         uvs_.begin();memberships_.begin();world_publications_.begin();observations_.begin();effects_.begin();effect_programs_.begin();effect_perspectives_.begin();
         effect_points.reset();effect_prepared_points=effect_coefficient_points=0;
     }
     void reset() {
+        field_camera={};
         cameras.reset();effect_projectors.reset();
         actors_.reset();animations_.reset();skins_.reset();
         uvs_.reset();memberships_.reset();world_publications_.reset();observations_.reset();effects_.reset();effect_programs_.reset();effect_perspectives_.reset();
@@ -1052,10 +1057,11 @@ public:
     explicit SceneSampleScope(SceneSampler *persistent=nullptr,bool inherit=true,
                               std::span<const CameraBinding> source={},
                               std::span<const CameraBinding> recording={},std::int64_t time=-1,
-                              SceneHistory scene_history=SceneHistory::visual) {
+                              SceneHistory scene_history=SceneHistory::visual,
+                              scene_source::CameraKey field={}) {
         if(!previous_ || !inherit) {
             auto *sampler=persistent ? persistent : &local_.emplace();
-            sampler->begin(source,time,scene_history);
+            sampler->begin(source,time,scene_history,field);
             active_scene_sampler=sampler;
         }
         active_scene_sampler->cameras.bind_recording(recording,time);

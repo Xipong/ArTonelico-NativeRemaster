@@ -1855,6 +1855,41 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             reset_physical_prefix();
         }
 
+        // A separate effect can draw before the field with identical matrices.
+        // The displayed pick must follow the nominated shot, including on reuse.
+        {
+            const auto &field=node->source.object.source.camera;
+            const auto inspect=[&](const scene_source::Camera &other,scene_source::CameraKey selected,bool usable) {
+                auto mixed=make_scene();
+                auto auxiliary=std::make_shared<WorldInstance>(*node);
+                auxiliary->source.object.source.camera=other;
+                reset_world_preparation(*auxiliary);
+                mixed->actions.insert(mixed->actions.begin(),OwnedScene::World{auxiliary});
+                visual_state::SceneSampleScope scope(nullptr,false,{},{},100,visual_state::SceneHistory::visual,selected);
+                room_paint(*mixed);
+                const auto recorded=mixed->recorded_sample(*room_window,100);
+                const auto reused=mixed->reuse_recording(*mixed,*room_window,150);
+                need(reused.has_value(),"mixed-camera paint must be reusable");
+                for(const auto *sample:{&recorded,&*reused}) {
+                    const auto &camera=sample->camera;
+                    need(bool(camera)==usable && (!camera || (camera->identity==field.identity &&
+                         camera->generation==field.generation && camera->source_sample==field.sample)),
+                         "mixed scene lost the field camera or granted a stale pick");
+                }
+            };
+            const scene_source::CameraKey key{field.identity,field.generation};
+            auto other=field;
+            other.identity=9;
+            inspect(other,key,true);
+            inspect(other,{field.identity,field.generation+1},false);
+            inspect(other,{field.identity+1,field.generation},false);
+            inspect(other,{},false);
+            other=field;
+            ++other.sample;
+            other.view[3][0]+=2.f;
+            inspect(other,key,false); // the selected shot itself disagrees
+        }
+
         auto binding=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         binding.visibility=At1VkShaderStage_Fragment;
         binding.type=At1VkDescriptor_SampledImage;

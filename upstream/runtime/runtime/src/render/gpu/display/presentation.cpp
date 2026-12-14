@@ -360,11 +360,14 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
             scene_trace::ns(std::chrono::duration_cast<std::chrono::nanoseconds>(sample_host.time_since_epoch()).count()),
             bool(output.fixed_time()),exact_time});
     // The reuse check and final recording observe the same sealed owners.
-    // A fixed physical surface supplies its own authored camera bindings.
+    // A fixed surface (including a reselected bank) can have been painted
+    // before this field update. Keep its own camera policy even on a capture
+    // that skipped the fixed-time reuse probe in reserve().
+    const bool fixed=bool(output.fixed_time());
     ps2::visual_state::SceneSampleScope sample_scope(&visual::scene_sampler,true,
-        output.fixed_time() ? std::span<const visual_state::CameraBinding>{} : g_picture.cameras.view(),
-        {},scene_time,output.fixed_time() ? visual_state::SceneHistory::authored :
-                                              visual_state::SceneHistory::visual);
+        fixed ? std::span<const visual_state::CameraBinding>{} : g_picture.cameras.view(),
+        {},scene_time,fixed ? visual_state::SceneHistory::authored : visual_state::SceneHistory::visual,
+        fixed ? scene_source::CameraKey{} : g_picture.cameras.field_camera);
     const auto encode_begin=PresentationClock::now();
     const double cpu_begin_ms=host_presentation::visual_journal() ? hitch::thread_cpu_ms() : 0.;
     using Encoder=std::unique_ptr<std::remove_pointer_t<At1VkEncoder>,void(*)(At1VkEncoder)>;

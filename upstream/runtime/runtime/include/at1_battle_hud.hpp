@@ -474,7 +474,7 @@ inline void accept_party_number(const Cpu &c,const TypedPartyPart &part) noexcep
     ++p.next;
 }
 
-inline std::optional<::at1::battle_numbers::PartyAnchor> party_anchor(std::uint32_t party) noexcept {
+inline std::optional<::at1::battle_numbers::PartyAnchor> party_anchor(std::uint32_t party, bool overhang) noexcept {
     constexpr unsigned origins=0x890990;
     if (party<0x100000 || !detail::stack(party,456) || !(ld64(party+448)&0x10000)) return {};
     const int x=(std::int32_t(ld32(party+4))>>4)-1728;
@@ -490,7 +490,13 @@ inline std::optional<::at1::battle_numbers::PartyAnchor> party_anchor(std::uint3
         const auto l=std::int64_t(x)+std::int32_t(ld32(origins+8*i));
         auto t=std::int64_t(y)+std::int32_t(ld32(origins+8*i+4));
         if (has_mp) t=std::min<std::int64_t>(t,325);
-        if (l<0 || l+width>640 || t<0 || t>=448) return {};
+        if (l<0 || l+width>640 || t<0) return {};
+        // Only a clipped run needs the remaining visible card as a dock.
+        // An intact run stays above its original meter during the close-up.
+        if (t>=448) {
+            if (!overhang) return {};
+            continue;
+        }
         left=std::min(left,int(l)); right=std::max(right,int(l+width)); top=std::min(top,int(t));
     }
     if (left>=right) return {};
@@ -499,12 +505,12 @@ inline std::optional<::at1::battle_numbers::PartyAnchor> party_anchor(std::uint3
 
 // 1CF408 passes battle+DD1D4 to 2F5898. The next callee, 2F4FEC,
 // saves that r16 before adding 40 to reach the drawable Burst object.
-inline std::optional<::at1::battle_numbers::PartyAnchor> burst_list_party_anchor(std::uint32_t sp) noexcept {
+inline std::optional<::at1::battle_numbers::PartyAnchor> burst_list_party_anchor(std::uint32_t sp, bool overhang) noexcept {
     constexpr auto delta=burst_offset-party_offset;
     if (!burst_list(sp,0x4a2c28+4*48) || ld64(sp+96)!=0x1cf414) return {};
     const auto owner=ld64(sp+64);
     if (owner<delta+0x100000 || owner>kRamSize-128) return {};
-    return party_anchor(unsigned(owner)-delta);
+    return party_anchor(unsigned(owner)-delta,overhang);
 }
 
 inline bool bar(std::uint32_t sp) noexcept {

@@ -13,6 +13,7 @@ LOADER = PROFILE['loader']
 # nested native plan holds the actual instruction operands and continuations.
 RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical resource or active package before the real allocation',
     f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
+    '001BDFF0':'offer the Soleil Stone after the memorial conversation with Misha',
     '001963F4':'require the staged Misha in the party for the Hotaru lost-Shurelia scene',
     '002EDC10': 'remember whether a Talk Matter was selected without indexing beyond the rest frame',
     **{f'{pc:08X}': 'settle Leaf against the retail wallet limit' for pc in (0x2dd2d0, 0x2e35dc)},
@@ -57,7 +58,8 @@ RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical 
     '001DC27C':'retire previous stage environment before rebuilding its source',
     '001DCC88':'publish stage layers, visual floor and decor at completed import',
     '0019F730':'publish native collision field after authored base cells and room overlays are complete',
-    '001964E0':'keep the missing guardian reachable after a recorded one-ring chapel failure',
+    '001964E0':'preserve Install and chapel events and wait for Misha to request the Ocarina',
+    '00197B70':'consider first-time Install scenes before follow-ups at the inn',
     '00196E6C':'resolve the Don Leon school predicate at its level-five dive node',
     '001A6668':'native support under the actor footprint using the resolved collision field',
     '001A3B4C':'native field movement through ordered terrain, actor and room-object contacts',
