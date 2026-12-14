@@ -1325,8 +1325,16 @@ int draw_native_list_impl(Cpu &c, const PageBinding &b, ChromeLoadRequest *cold)
                 const auto plate=i==exit_index?exit_plate:pc_entry_plate(model.exit_available);
                 return draw_pc_row(text,x,plate.x+plate.width-10,y,raster,quads);
             }
-            case TextRole::heading:
-                return ::at1::text_renderer::line(text,x,y,raster,quads);
+            case TextRole::heading: {
+                // line() targets the full source surface. The last fixed-size
+                // tile is the rightmost one on the narrower settings canvas.
+                // Roll back only this run so the built-in heading can retry.
+                const auto start=quads.size();
+                if (!::at1::text_renderer::line(text,x,y,raster,quads)) return false;
+                if (quads.size()==start || ui::valid_quad(quads.back(),canvas.width,canvas.height)) return true;
+                quads.resize(start);
+                return false;
+            }
             case TextRole::row: {
                 const auto plate = child_plate(i - 1, wide_child);
                 return draw_pc_row(text, x, plate.x + plate.width - 10, y, raster, quads);

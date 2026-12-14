@@ -61,6 +61,7 @@ unsigned chrome_lists = 0, chrome_records = 0;
 bool resumed_source=false;
 unsigned resumed_pc_captions=0;
 std::string diagnostic_note, expected_diagnostic_ink;
+std::u32string last_pc_heading;
 bool expected_note_wrap=false;
 bool saw_pc_entry = false, saw_pc_title = false, expected_page = false;
 bool reject_native = false, widescreen = false;
@@ -218,6 +219,10 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
         std::u32string caption;
         for(const auto &q:canvas.glyphs)
             caption.push_back(char32_t(q.glyph.alpha4[0])|(char32_t(q.glyph.alpha4[1])<<8));
+        if(child) {
+            const auto end=std::find_if(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q){return q.y!=0;});
+            last_pc_heading=caption.substr(0,end-canvas.glyphs.begin());
+        }
         const bool title=caption.find(U"Настройки ПК")!=std::u32string::npos;
         saw_pc_entry |= !child && title;
         saw_pc_title |= child && title;
@@ -758,6 +763,25 @@ int main(int argc, char **argv) {
         diagnostic_note.assign(95, 'W'); // full host buffer, visible cap30
         expected_diagnostic_ink.assign(30,'W');expected_note_wrap=true;
         wrapper(true);
+        // The same edited heading can fit the wide page but exceed the
+        // classic canvas. Keep the two-line help visible in either case.
+        for(bool wide:{false,true}) {
+            widescreen=wide;
+            for(unsigned count:{26u,28u,29u}) {
+                const auto catalog=at1::pc_settings_text::Catalog::parse(
+                    "AT1-PC-SETTINGS-LANG 1\nsettings.title = "+std::string(count,'W')+"\n",
+                    at1::pc_settings::text_fields);
+                check(catalog && !catalog->empty(),"editable PC heading");
+                menu::host_set_pc_settings_text(*catalog);
+                last_pc_heading.clear();
+                wrapper(true);
+                const bool fits=(wide?53:66)+14*count<=(wide?456:432);
+                check(last_pc_heading==(fits?std::u32string(count,U'W'):U"Настройки ПК"),
+                      "PC heading did not fall back at the actual canvas edge");
+            }
+        }
+        menu::host_set_pc_settings_text({});
+        widescreen=false;
         // A live native receiver owns the source caption throughout the real
         // lifecycle. Its rejection terminates the draw before any text replay.
         diagnostic_note.assign(30, 'W');
