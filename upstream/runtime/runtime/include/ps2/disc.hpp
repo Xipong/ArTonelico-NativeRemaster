@@ -18,6 +18,7 @@ namespace ps2::disc {
 inline constexpr std::uint32_t kSector = 2048;
 
 using Entry = ::ps2::NativeFileInfo;
+using AssetBytes = std::shared_ptr<const std::vector<std::uint8_t>>;
 
 // Mount only an installed .at1layout component roster. ISO/PAK parsing belongs
 // to the offline importer, not to the running game or a developer fallback.
@@ -32,6 +33,10 @@ public:
     PreparedInstallation(PreparedInstallation &&) noexcept = default;
     PreparedInstallation &operator=(PreparedInstallation &&) noexcept = default;
     explicit operator bool() const noexcept { return bool(state_); }
+    // Read only from this candidate, never the active revision. The boot
+    // reader is a private source (mount zero), not a live IOP descriptor.
+    NativeFile program() const;
+    AssetBytes named_resource(std::string_view name, std::size_t limit) const;
 private:
     struct State;
     std::shared_ptr<State> state_;
@@ -48,7 +53,6 @@ bool is_open();
 void require_installed_game();
 std::uint64_t mount_revision();
 void report_archive_stats();
-using AssetBytes = std::shared_ptr<const std::vector<std::uint8_t>>;
 AssetBytes named_resource(std::string_view name, std::size_t limit);
 using ::ps2::NativeFile;
 NativeFile open_native_file(const std::string &name);
