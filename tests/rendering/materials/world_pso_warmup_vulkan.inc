@@ -1,17 +1,28 @@
 // The production startup must close the finite Vulkan program set before
 // publishing a source. New authored material values cannot call the driver.
 namespace ps2::renderer::gpu::hw::world_pso_test {
-struct DriverProbe {std::atomic_uint refusals{};bool refuse{};};
+enum class Refusal { none, raster, surface };
+struct DriverProbe {
+    std::atomic_uint refusals{};
+    std::atomic_bool published_early{};
+    Refusal refuse{};
+};
 DriverProbe *active_probe{};
 bool immutable_color{};
 bool refuse_creation(const At1VkRenderPipelineDescriptor *desc) {
-    if(!active_probe || !desc || !desc->nativeRaster)return false;
-    if(!active_probe->refuse)return false;
+    if(!active_probe || !desc || active_probe->refuse==Refusal::none)return false;
+    if(active_probe->refuse==Refusal::surface) {
+        if(desc->nativeRaster || !desc->fragment)return false;
+        const auto entry=desc->fragment->entryPoint;
+        if(!entry.data || std::string_view(entry.data,entry.length==AT1_VK_STRLEN ?
+            std::strlen(entry.data) : entry.length)!="color_only")return false;
+    } else if(!desc->nativeRaster)return false;
+    if(live::SC.on)active_probe->published_early=true;
     ++active_probe->refusals;return true;
 }
 struct ProbeScope {
     DriverProbe state;
-    explicit ProbeScope(bool refuse=false) {state.refuse=refuse;active_probe=&state;}
+    explicit ProbeScope(Refusal refuse=Refusal::none) {state.refuse=refuse;active_probe=&state;}
     ~ProbeScope(){active_probe=nullptr;}
 };
 void verify_frame_masks() {
@@ -69,7 +80,8 @@ void verify_frame_masks() {
 }
 int exercise(bool fixed_color) {
     need(raster_compiler_lanes(0)==1 && raster_compiler_lanes(4)==4 &&
-         raster_compiler_lanes(8)==4 && raster_compiler_lanes(12)==6 &&
+         raster_compiler_lanes(5)==4 && raster_compiler_lanes(8)==7 &&
+         raster_compiler_lanes(9)==8 && raster_compiler_lanes(12)==8 &&
          raster_compiler_lanes(16)==8 && raster_compiler_lanes(128)==8 &&
          raster_compiler_lanes(8,"1")==1 && raster_compiler_lanes(8,"16")==16,
          "bounded default and diagnostic compiler lane count");
@@ -97,7 +109,7 @@ int exercise(bool fixed_color) {
     immutable_color=fixed_color;
     ProbeScope driver;
     need(gpu::init(nullptr),"native programs must initialize before the first source");
-    driver.state.refuse=true;
+    driver.state.refuse=Refusal::raster;
     need(cold_states()==0,"native programs must preserve source material pixels");
     verify_frame_masks();
     need(!driver.state.refusals,"drawing attempted late Vulkan pipeline compilation");
@@ -106,11 +118,18 @@ int exercise(bool fixed_color) {
     return 0;
 }
 int required_failure() {
-    ProbeScope driver(true);
-    bool initialized=false;
-    try {initialized=gpu::init(nullptr);}catch(const std::exception &){}
-    need(!initialized,"a missing required native program must fail initialization");
-    need(driver.state.refusals>0,"startup must reach the injected Vulkan program refusal");
+    // Fail on the owner while its raster workers may still hold borrowed
+    // shader/layout handles. A subsequent initialization must start clean.
+    for(const auto refusal:{Refusal::surface,Refusal::raster}) {
+        ProbeScope driver(refusal);
+        bool initialized=false;
+        try {initialized=gpu::init(nullptr);}catch(const std::exception &){}
+        need(!initialized,"a missing required native program must fail initialization");
+        need(driver.state.refusals>0,"startup must reach the injected Vulkan program refusal");
+        need(!driver.state.published_early,"scene reported ready during required program creation");
+        need(!live::SC.on && !g_gpu.ctx && raster_programs.empty(),"failed startup left a partial scene");
+    }
+    need(gpu::init(nullptr) && live::SC.on,"complete initialization after a refused program");
     std::puts("PASS required native program failure stops publication before rendering on Vulkan");
     return 0;
 }

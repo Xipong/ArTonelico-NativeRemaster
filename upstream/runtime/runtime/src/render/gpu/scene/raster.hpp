@@ -447,7 +447,8 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
 // interleave shader families; publication waits for every required program.
 unsigned raster_compiler_lanes(unsigned hardware,const char *override_lanes=nullptr);
 std::vector<RasterProgram *> raster_compile_order(std::span<RasterProgram> programs);
-void compile_raster_programs();
+bool prepare_scene_utilities(Context &ctx);
+bool compile_scene_programs();
 
 At1VkRenderPipelineDescriptor raster_descriptor(At1VkPipelineLayout layout,const char *vertex,
         std::span<const At1VkVertexBufferLayout> streams,const At1VkFragmentState &fragment,
