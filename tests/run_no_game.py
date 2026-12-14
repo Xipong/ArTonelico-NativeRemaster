@@ -26,6 +26,7 @@ RUNTIME = CORE + (
     "tests/resources/test_archive_residency.py",
     "tests/resources/test_archive_service.py::test_archive_warm_worker_and_demand_publication",
     "tests/audio/test_native_mono_archive.py::test_stalled_archive_preserves_music_refills",
+    "tests/audio/test_native_mono_archive.py::test_resident_first_music_block",
     "tests/audio/test_native_mono_archive.py::test_released_music_chunk_refills_without_another_mixer_poll",
     "tests/audio/test_native_mono_archive.py::test_cancelled_music_skips_orphan_decode",
     "tests/audio/test_native_mono_archive.py::test_partial_prefix_and_replaced_voice",

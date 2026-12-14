@@ -42,13 +42,14 @@ def test_stalled_archive_preserves_music_refills(tmp_path, native_mono_fixture):
     run_mono(native_mono_fixture, '--stalled-archive', tmp_path)
 
 
-def windowed_music(tmp_path, *, header_only=False):
+def windowed_music(tmp_path, *, header_only=False, first=None):
     # Put two 4096-frame chunks on opposite sides of the reader's 64 KiB
     # window. Looping back makes the third refill observable at the file.
     frames = 8192
     data = make_adx(frames, 2)
     old = struct.unpack_from('>H', data, 2)[0] + 4
-    first = 65536 if header_only else 65536 - (frames // 2 // 32) * 36
+    if first is None:
+        first = 65536 if header_only else 65536 - (frames // 2 // 32) * 36
     track = bytearray(first) + data[old:]
     track[:56] = data[:56]
     struct.pack_into('>H', track, 2, first - 4)
@@ -63,6 +64,16 @@ def test_music_start_independent_of_other_live_lane(tmp_path, native_mono_fixtur
     # Both phases use a looping ADX with 4096-frame chunks on separate pages.
     windowed_music(tmp_path)
     run_mono(native_mono_fixture, '--music-start-isolation', tmp_path, phase)
+
+
+@pytest.mark.parametrize('phase', ['prefetch', 'ready', 'delay', 'error', 'short', 'remount', 'refill'])
+def test_resident_first_music_block(tmp_path, native_mono_fixture, phase):
+    if phase == 'short':
+        # The resident page covers the header, but not a full PCM chunk.
+        windowed_music(tmp_path, first=8000)
+    else:
+        (tmp_path / 'music.adx').write_bytes(make_adx(16384, 2))
+    run_mono(native_mono_fixture, '--first-music-block', tmp_path, phase)
 
 
 def test_released_music_chunk_refills_without_another_mixer_poll(tmp_path, native_mono_fixture):
