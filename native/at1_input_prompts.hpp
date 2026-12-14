@@ -2,7 +2,7 @@
 #include "ps2/cpu.hpp"
 #include <array>
 #include <memory>
-#include <utility>
+#include <mutex>
 #include <atomic>
 #include <string_view>
 #include <cstdint>
@@ -33,17 +33,19 @@ inline std::atomic<std::uint64_t> title_keyboard{};
 inline std::atomic<Device> title_device{Device::keyboard_mouse};
 // The item page counter is a separate, retained image draw, not an IM token.
 // Only prepare new ink on binding changes; a queued draw owns its old pixels.
-// The pinned Windows libc++ provides the shared_ptr atomic operations, but
-// not the C++20 atomic<shared_ptr<T>> specialization. Keep the publication
-// semantics identical to the native renderer's retained image leases.
+// Some supported standard libraries lack atomic<shared_ptr<T>>. Lock only
+// while exchanging the immutable lease, never while building or drawing it.
 namespace detail {
+inline std::mutex keyboard_page_ink_lock;
 inline std::shared_ptr<const ::at1::native_ui::CaptionRaster> keyboard_page_ink;
 }
 inline auto load_keyboard_page_icon() {
-    return std::atomic_load_explicit(&detail::keyboard_page_ink,std::memory_order_acquire);
+    std::lock_guard guard(detail::keyboard_page_ink_lock);
+    return detail::keyboard_page_ink;
 }
 inline void publish_keyboard_page_icon(std::shared_ptr<const ::at1::native_ui::CaptionRaster> ink) {
-    std::atomic_store_explicit(&detail::keyboard_page_ink,std::move(ink),std::memory_order_release);
+    std::lock_guard guard(detail::keyboard_page_ink_lock);
+    detail::keyboard_page_ink.swap(ink);
 }
 constexpr std::uint64_t title_key(std::string_view key) {
     if (key.size()>8) return 0;
