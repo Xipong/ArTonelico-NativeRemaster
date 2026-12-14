@@ -412,10 +412,13 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
         (fragment_depth ? "fs_color_depth" : "fs_color");
     const char *fragment=raw_fragment;
     const bool solid_screen=l.solid_screen && (l.hardware_z || !l.ztest);
-    const bool paired=local_color && l.ztest && l.native_compose && l.zwrite && !l.ct24_depth_sprite;
+    // ALWAYS writers still need the paired shader's integer-depth export.
+    const bool paired=local_color && l.native_compose && l.zwrite && !l.ct24_depth_sprite;
     if (paired) {
         fs.module=g_gpu.screen_pair_module;
-        fragment=fragment_depth ? "fs_screen_pair_d32" : "fs_screen_pair";
+        fragment=fragment_depth ? "fs_screen_pair_d32" :
+            l.surface_sampling==SurfaceSampling::fixed_point ? "fs_screen_pair_surface_point" :
+            l.surface_sampling==SurfaceSampling::level_zero ? "fs_screen_pair_surface" : "fs_screen_pair";
     } else if (l.reads_fork_alpha) fragment="fs_ct24_fork";
     else if (local_color) {
         const bool sprite=l.ct24_sprite || l.ct24_depth_sprite;

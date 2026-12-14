@@ -1037,7 +1037,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     // The frozen-read frontier and the draw must agree on every potential
     // pair. A runtime D32 proof may only narrow this set at emission time.
     const auto paired_screen=[&](const Draw &draw) {
-        return paired_supported && paired_screen_draw(draw,setup_for(draw),actual.color);
+        return paired_supported && paired_screen_draw(*this,draw,setup_for(draw),actual.color);
     };
     // A single Screen triangle or six-vertex cell touches each sample at most once.
     // Its destination is the current pixel in primitive order. No frozen plane
