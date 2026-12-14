@@ -23,6 +23,12 @@ bool scene_init(Context &ctx) {
         pair.native_compose=pair.zwrite=true;
         pair.ztest=1;
         pair.mask=7;
+        // Native framebuffer charts never sample decoded texture mips.
+        for (auto filter:{SurfaceSampling::fixed_point,SurfaceSampling::level_zero}) {
+            pair.surface_sampling=filter;
+            build_pipeline(pair,false,PipelineUse::Collect,WorldPath::none,true);
+        }
+        pair.surface_sampling=SurfaceSampling::none;
         for (const bool sloped:{false,true}) {
             pair.sloped_depth=sloped;
             for (const bool stock:{false,true}) {

@@ -284,6 +284,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ]),
     ("RasterScreenPair", &[
         shader("fs_screen_pair", "raster_screen_pair.frag", RASTER_SCREEN_PAIR),
+        shader("fs_screen_pair_surface", "raster_screen_pair_surface.frag", RASTER_SCREEN_PAIR)
+            .from_source("raster_screen_pair.frag", &[SURFACE_LOD]),
+        shader("fs_screen_pair_surface_point", "raster_screen_pair_surface_point.frag", RASTER_SCREEN_PAIR)
+            .from_source("raster_screen_pair.frag", &[SURFACE_LOD, FIXED_POINT]),
         shader("fs_screen_pair_d32", "raster_screen_pair_d32.frag", RASTER_SCREEN_PAIR)
             .from_source("raster_screen_pair.frag", &[D32]),
         shader("fs_screen_pair_stock", "raster_screen_pair_stock.frag", RASTER_SCREEN_PAIR)

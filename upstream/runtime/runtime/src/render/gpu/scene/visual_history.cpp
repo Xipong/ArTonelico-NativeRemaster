@@ -353,14 +353,19 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     insert_retired_actions(actions,retiring);
 }
 
-static std::optional<ScreenSpriteRect> screen_sprite_rect(const OwnedScene &scene,const OwnedScene::Draw &draw) {
+std::optional<ScreenSpriteRect> screen_quad_rect(const OwnedScene &scene,const OwnedScene::Draw &draw) {
     const auto &run=draw.run;
-    if (!(run.look.ct24_sprite || run.look.ct24_depth_sprite) || run.shapes!=1 || run.vertices!=6 || draw.self_source) return {};
+    if (run.shapes!=1 || run.vertices!=6 || draw.self_source) return {};
     const auto *v=scene.raster_vertices().data()+run.first_vertex;
     const auto x0=v[0].x,y0=v[0].y,x1=v[4].x,y1=v[4].y;
     if (!(x0<x1 && y0<y1) || v[1].x!=x1 || v[1].y!=y0 || v[2].x!=x0 || v[2].y!=y1 ||
         v[3].x!=x1 || v[3].y!=y0 || v[5].x!=x0 || v[5].y!=y1) return {};
     return ScreenSpriteRect{x0,y0,x1,y1,run.scissor};
+}
+
+static std::optional<ScreenSpriteRect> screen_sprite_rect(const OwnedScene &scene,const OwnedScene::Draw &draw) {
+    if (!draw.run.look.ct24_sprite && !draw.run.look.ct24_depth_sprite) return {};
+    return screen_quad_rect(scene,draw);
 }
 
 bool adjacent_screen_strips(const OwnedScene &scene,const OwnedScene::Draw &a,const OwnedScene::Draw &b) {

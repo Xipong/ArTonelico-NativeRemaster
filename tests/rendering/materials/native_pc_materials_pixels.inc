@@ -4009,13 +4009,44 @@ void opaque_screen_depth() {
     const std::array pattern{0x80e03112u,0x000319e7u,0x00b73244u,0x8018d05du};
     const At1VkRgba8MipData pattern_mip{pattern.data(),pattern.size()};
     need(at1VkUploadRgba8MipChain(g_device,capture->texture,1,&pattern_mip),"upload capture chart");
-    const auto vortex=[&](bool linear,bool local) {
+    const auto bank=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,width,height,1);
+    std::vector<unsigned> stripes(width*height);
+    for (unsigned i=0;i<stripes.size();++i) stripes[i]=pattern[i%pattern.size()];
+    const At1VkRgba8MipData bank_mip{stripes.data(),stripes.size()};
+    need(at1VkUploadRgba8MipChain(g_device,bank->texture,1,&bank_mip),"upload independent bank pixels");
+    const auto vortex=[&](bool linear,bool compare,bool local) {
         OwnedScene scene;
         scene.device=g_device;scene.continuity=1;scene.projection=1.f;scene.seed=seed;
         scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
+        // The first step tests incoming depth; following steps overwrite
+        // it. Both draw an independent CT24 bank before the RGB8+A1 grid.
+        const auto modes=compare ? 0x44200u : 0x44100u;
+        const auto flags=0xaa1au|(linear ? 16384u : 0u);
+        const auto surface=linear ? SurfaceSampling::level_zero : SurfaceSampling::fixed_point;
+        {
+            OwnedScene::RasterSetup w{};
+            w[0]=flags;w[3]=PSMCT24;w[6]=PSMZ16S;w[7]=modes;
+            w[14]=PSMCT24;w[20]=128;w[23]=65535;w[raster_word::source_flags]=8;
+            w[raster_word::depth]=201;
+            OwnedScene::Draw draw{};
+            draw.source=bank->texture;draw.destination=true;
+            auto &run=draw.run;
+            run.shapes=1;run.vertices=6;run.scissor[2]=width;run.scissor[3]=height;
+            run.look=classify(w.data(),true);run.look.surface_sampling=surface;
+            const auto corner=[](float x,float y) {
+                return Vtx{x,y,201*depth_unit,128,128,128,71,x*16,y*16,1,0,0};
+            };
+            const std::array quad{corner(0,0),corner(width,0),corner(0,height),
+                corner(width,0),corner(width,height),corner(0,height)};
+            scene.hold_draw(draw,w.data(),quad);
+            need(paired_screen_draw(scene,draw,w,target->color()),"one physical bank quad");
+            scene.held_vertices[3].x-=1;
+            need(!paired_screen_draw(scene,draw,w,target->color()),"overlapping bank triangles retain snapshots");
+            scene.held_vertices[3]=quad[3];
+        }
         for (unsigned z:{250u,400u,310u}) {
             OwnedScene::RasterSetup w{};
-            w[0]=0xaa1au|(linear ? 16384u : 0u);w[3]=PSMCT24;w[6]=PSMZ16S;w[7]=0x44200;
+            w[0]=flags;w[3]=PSMCT24;w[6]=PSMZ16S;w[7]=modes;
             w[14]=PSMCT16S;w[15]=0x101;w[20]=0x8040;w[23]=65535;
             w[raster_word::source_flags]=4096;w[raster_word::depth]=z;
             w[raster_word::chart+2]=w[raster_word::chart+3]=2;
@@ -4025,8 +4056,8 @@ void opaque_screen_depth() {
             auto &run=draw.run;
             run.shapes=1;run.vertices=3;run.scissor[2]=width;run.scissor[3]=height;
             run.look=classify(w.data(),true);
-            run.look.surface_sampling=linear ? SurfaceSampling::level_zero : SurfaceSampling::fixed_point;
-            need(paired_screen_draw(draw,w,target->color()) && !paired_screen_draw(draw,w,draw.source),
+            run.look.surface_sampling=surface;
+            need(paired_screen_draw(scene,draw,w,target->color()) && !paired_screen_draw(scene,draw,w,draw.source),
                  "external capture only, no source feedback");
             const auto corner=[&](float x,float y,float u,float v) {
                 return Vtx{x,y,float(z)*depth_unit,128,128,128,87,u,v,1,0,0};
@@ -4044,10 +4075,10 @@ void opaque_screen_depth() {
         need(recorded,"record capture triangles");
         const auto paired=world_local_feedback_passes-before;
         need(bool(paired)==bool(local && layout),"capture must exercise the selected Vulkan attachment path");
-        const auto expected=local && layout ? 0u : 3u;
-        need(world_color_copies==expected && world_depth_copies==expected,"capture destination copies");
-        std::printf("BATTLE_CAPTURE filter=%s paired_passes=%u color_copies=%u depth_copies=%u\n",
-                    linear ? "linear" : "point",paired,world_color_copies,world_depth_copies);
+        const auto expected=local && layout ? 0u : 4u;
+        need(world_color_copies==expected && world_depth_copies==(compare ? expected : 0u),"capture destination copies");
+        std::printf("BATTLE_CAPTURE filter=%s z=%s paired_passes=%u color_copies=%u depth_copies=%u\n",
+                    linear ? "linear" : "point",compare ? "gequal" : "always",paired,world_color_copies,world_depth_copies);
         auto &depth=*visual_target_planes(*target)->depth_owner;
         depth.ensure_integer(encoder,width,height,target->depth());
         auto pixels=read(encoder,target->color(),planes->depth,width,height,depth.integer);
@@ -4055,10 +4086,11 @@ void opaque_screen_depth() {
         return pixels;
     };
     if(!g_gpu.screen_pair_layout)std::puts("SKIP battle capture paired inputs: only snapshots are available.");
-    for(bool linear:{false,true}) {
-        const auto saved=vortex(linear,false),ordered=vortex(linear,true);
-        need(saved==ordered && saved.exact[10*width+10]==400 && saved.exact.back()==183 &&
-             saved.color[10*width+10]!=saved.color.back(),"capture RGBA8/R32/D32 and rejected overlap");
+    for(bool linear:{false,true}) for(bool compare:{false,true}) {
+        const auto saved=vortex(linear,compare,false),ordered=vortex(linear,compare,true);
+        need(saved==ordered && saved.exact[10*width+10]==(compare ? 400u : 310u) && saved.exact.back()==201 &&
+             saved.color.back()!=saved.color[saved.color.size()-2] &&
+             saved.color[10*width+10]!=saved.color.back(),"capture RGBA8/R32/D32, bank stripes and overlap");
     }
 
     // Source alpha of the initial masked Screen draw is 128. An imported
