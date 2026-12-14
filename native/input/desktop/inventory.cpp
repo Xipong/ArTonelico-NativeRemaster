@@ -337,7 +337,7 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
     if(pc==0x2c54a4 || pc==0x2c54bc) {
         // Full source unit and ELF are pinned by instrumentation. At runtime,
         // ready/retire must still be the original stack-owner continuation.
-        if (ram.u32(pc)!=(pc==0x2c54a4 ? 0x03a0202du : 0x2e100001u)) { cancel(); return; }
+        if (!at1_items_pointer::lifetime_site(ram,pc)) { cancel(); return; }
         items_.lifetime(pc,sp);
     }
     frame_boundary(ram);

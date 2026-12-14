@@ -42,6 +42,15 @@ void wide_field(bool enabled) {
     ps2::at1_widescreen::session().bind_cold_boot(std::span<const std::uint8_t>{},unused);
     ps2::at1_desktop_pointer::session().bind_cold_boot(enabled ? "field" : "");
 }
+constexpr unsigned menu_stack=0x1800000;
+void wide_menu(bool shutter) {
+    auto &active=ps2::at1_game_cadence::clock.finishes;
+    active={{{menu_stack,shutter?0x2bf008u:0x2bf69cu,1},ps2::world_map_timing::graphics}};
+    ps2::at1_desktop_pointer::session().bind_cold_boot("tab");
+}
+bool menu_live() {
+    return ps2::at1_desktop_pointer::session().owner()==ps2::at1_desktop_pointer::Owner::main_menu;
+}
 unsigned snapshots{};
 unsigned input_timeline_audio_resets{}, archive_audio_resets{};
 }
@@ -55,10 +64,22 @@ Coordinator::Coordinator(desktop_input::PointerBridge& t,at1_dialogue_pointer::B
 Coordinator& session(){static desktop_input::PointerBridge t;static at1_dialogue_pointer::Bridge d;static Coordinator s(t,d);return s;}
 void Coordinator::cancel(){}
 bool Coordinator::bind_cold_boot(std::string_view scene){
-    owner_=scene=="field"?Owner::field:Owner::none;
+    owner_=scene=="field"?Owner::field:scene=="tab"?Owner::main_menu:Owner::none;
     return true;
 }
-void Coordinator::reset_timeline(std::uint32_t){}
+void Coordinator::reset_timeline(std::uint32_t){owner_=fixture::text_cold_boot?Owner::field:Owner::none;}
+// This fixture exercises machine serialization, not the retail menu layout.
+// The actual owner and Items returns run in items_desktop_fixture.cpp.
+bool Coordinator::capture_menu_checkpoint(SourceRam,unsigned caller,unsigned stack,MenuCheckpoint &out) const {
+    if(owner_!=Owner::main_menu || caller!=0x2bf69c || stack!=fixture::menu_stack)return false;
+    out={stack+16,0};
+    return true;
+}
+bool Coordinator::restore_menu_checkpoint(SourceRam,unsigned caller,unsigned stack,MenuCheckpoint saved) {
+    if(caller!=0x2bf69c || stack!=fixture::menu_stack || saved.root!=stack+16 || saved.items)return false;
+    owner_=Owner::main_menu;
+    return true;
+}
 }
 namespace ps2::at1_fastboot {
 SkipOpening& session() noexcept {static SkipOpening s;return s;}

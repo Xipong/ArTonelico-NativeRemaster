@@ -520,15 +520,34 @@ bool wide_play_picture() {
     return caller==0x13cd58 && !(map&15) && map>=0x100000 && map<=kRamSize-33564;
 }
 
+bool wide_menu_picture(at1_desktop_pointer::Coordinator::MenuCheckpoint &menu,bool restore) {
+    // Items also returns through 13CD58. Require an authenticated menu
+    // stack and an idle capture pipeline, not just the shared return PC.
+    const auto &active=at1_game_cadence::clock.finishes;
+    if(active.size()!=1 || active.front().display!=world_map_timing::graphics ||
+       ld32(at1_battle_targets::battle_pointer) || ld32(world_map_timing::owner_slot) ||
+       at1_backdrop_source::pending_backdrop.snapshot || at1_backdrop_source::previous_capture.snapshot ||
+       at1_backdrop_source::prepared_band.source)return false;
+    const auto &call=active.front().invocation;
+    auto &input=at1_desktop_pointer::session();
+    return restore ? input.restore_menu_checkpoint(guest_source_ram(),call.return_pc,call.stack,menu)
+                   : input.capture_menu_checkpoint(guest_source_ram(),call.return_pc,call.stack,menu);
+}
+
 bool admit_wide_quick(WideQuickProfile &profile) {
     using at1_desktop_pointer::Owner;
     using at1_fastboot::Phase;
     const auto &skip=at1_fastboot::session();
     const auto owner=at1_desktop_pointer::session().owner();
-    if(!at1_widescreen::session().enabled() || replay_active() || !wide_play_picture() ||
+    if(!at1_widescreen::session().enabled() || replay_active() ||
        (skip.phase()!=Phase::finished && (skip.state_requires_cold_boot() ||
-           (skip.phase()!=Phase::disabled && skip.phase()!=Phase::waiting_title))) ||
-       owner!=(ld32(world_map_timing::owner_slot) ? Owner::none : Owner::field))return false;
+           (skip.phase()!=Phase::disabled && skip.phase()!=Phase::waiting_title))))return false;
+    if(wide_play_picture()) {
+        if(owner!=(ld32(world_map_timing::owner_slot) ? Owner::none : Owner::field))return false;
+    } else {
+        at1_desktop_pointer::Coordinator::MenuCheckpoint menu;
+        if(!wide_menu_picture(menu,false))return false;
+    }
     return at1_text::checkpoint_identity(profile.text) &&
            at1_texture_labels::checkpoint_identity(profile.labels);
 }
@@ -710,7 +729,17 @@ void machine_state(state::Stream &s, const WideQuickProfile *profile) {
     at1_battle_targets::encounter.state(s, ld32(at1_battle_targets::battle_pointer));
     at1_battle_initiative::encounter.state(s, ld32(at1_battle_initiative::battle_pointer));
     if (profile) {
-        if (!wide_play_picture()) throw std::runtime_error("invalid widescreen quick-save scene");
+        if (!wide_play_picture()) {
+            // Existing field and map files keep their exact layout. Only a
+            // menu carries this proof, independently checked against RAM.
+            at1_desktop_pointer::Coordinator::MenuCheckpoint menu;
+            if (s.saving() && !wide_menu_picture(menu,false))
+                throw std::runtime_error("invalid widescreen quick-save scene");
+            s.tag("ru-menu");
+            s.fields(menu.root,menu.items);
+            if (s.loading() && !wide_menu_picture(menu,true))
+                throw std::runtime_error("invalid widescreen quick-save menu");
+        }
         at1_text::checkpoint_state(s);
     }
     s.tag("end");

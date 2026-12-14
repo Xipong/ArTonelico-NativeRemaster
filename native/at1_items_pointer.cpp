@@ -32,6 +32,20 @@ bool Bridge::empty_snapshot(Ram ram,std::uint64_t frame,Viewport v,Snapshot&out)
     static_cast<at1_pointer::ListState<Binding> &>(out)=s;
     out.frame=frame;out.viewport=v;return true;
 }
+bool checkpoint_list(Ram ram,Binding binding) {
+    LiveList list{};
+    return lifetime_site(ram,0x2c54a4) && lifetime_site(ram,0x2c54bc) &&
+        read_list(ram,binding,list,true) && (!list.count || list.records.valid());
+}
+bool Bridge::restore_checkpoint(Ram ram,std::uint32_t owner) {
+    // Reconstruct from the list on the restored stack, never a synthetic
+    // entry hook. A failed check must not publish even a temporary owner.
+    const Binding candidate{owner,serial_+1,true};
+    if(!supported_ || live_.active || !checkpoint_list(ram,candidate))return false;
+    serial_=candidate.generation;
+    bind(candidate);
+    return true;
+}
 bool Bridge::lifetime(unsigned pc,unsigned owner,int) {
     if(!supported_)return false;
     if(pc==0x2c54a4) {

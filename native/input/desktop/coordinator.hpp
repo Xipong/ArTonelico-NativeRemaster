@@ -80,6 +80,12 @@ public:
                             desktop_input::GeometryReceipt geometry = {});
     Owner owner() const noexcept { return owner_; } // EE diagnostics only
     at1_crafting_pointer::Binding main_menu_binding() const noexcept;
+    // Only the two proven guest activation records cross a checkpoint.
+    // Never carry presentation receipts, staged actions or host generations.
+    struct MenuCheckpoint { std::uint32_t root{},items{}; };
+    bool capture_menu_checkpoint(SourceRam,unsigned caller,unsigned stack,MenuCheckpoint &) const;
+    bool restore_menu_checkpoint(SourceRam,unsigned caller,unsigned stack,MenuCheckpoint);
+
 private:
     void reset_lifetimes();
     void set_environment(bool focused, bool widescreen, std::uint64_t viewport_revision);
