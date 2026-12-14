@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import hashlib
 import json
 import os
 import shlex
@@ -64,6 +65,17 @@ def test_caption_native_consumer_with_minimal_catalog(tmp_path):
         subprocess.run([str(binary),str(elf),mode],env=env,check=True,timeout=30)
     broken=tmp_path/'trailing.at1labels';broken.write_bytes(raw+b'!')
     subprocess.run([str(binary),str(elf),'disabled'],env=env|{'PS2_AT1_NATIVE_LABELS':str(broken)},check=True,timeout=30)
+    edited=tmp_path/'edited.at1labels'
+    variant=bytearray(raw[:-(8+len(text))])
+    alternate='Помощь'.encode()
+    variant+=struct.pack('<I',len(alternate))+alternate
+    variant+=struct.pack('<I',zlib.crc32(variant));edited.write_bytes(variant)
+    for selected,expected in ((None,'absent'),(broken,'invalid'),
+                              (catalog,hashlib.sha256(raw).hexdigest()),
+                              (edited,hashlib.sha256(variant).hexdigest())):
+        subprocess.run([str(binary),str(elf),'checkpoint-labels',expected],
+                       env=env|{'PS2_AT1_NATIVE_LABELS':str(selected) if selected else ''},
+                       check=True,timeout=30)
 
 
 class CaptionFontTests(unittest.TestCase):

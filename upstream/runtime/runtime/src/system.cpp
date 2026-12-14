@@ -56,6 +56,7 @@
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
 #include "at1_text_overlay.hpp"
+#include "at1_sha256.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_fastboot.hpp"
@@ -497,6 +498,41 @@ namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
 
+// This format belongs to a live, already admitted widescreen RU session.
+// It is deliberately *not* a boot/replay PS2STATE file, even at the same
+// machine version: a raw image alone cannot recover native text ownership.
+constexpr char kWideQuickMagic[8] = {'A', 'T', '1', 'W', 'Q', 'R', '0', '1'};
+struct WideQuickProfile {
+    std::array<std::uint8_t,32> text{}, labels{};
+    bool operator==(const WideQuickProfile &) const = default;
+};
+
+bool wide_play_picture() {
+    // The map publishes its context *before* loading the scene. Require
+    // its actual picture finish, not a nonzero pointer in a loading screen.
+    // 198FE8 and 13CD58 are the respective retail calls back from 106B50.
+    const auto &active=at1_game_cadence::clock.finishes;
+    if(active.size()!=1 || active.front().display!=world_map_timing::graphics ||
+       ld32(at1_battle_targets::battle_pointer))return false;
+    const auto map=ld32(world_map_timing::owner_slot);
+    const auto caller=active.front().invocation.return_pc;
+    if(!map)return caller==0x198fe8;
+    return caller==0x13cd58 && !(map&15) && map>=0x100000 && map<=kRamSize-33564;
+}
+
+bool admit_wide_quick(WideQuickProfile &profile) {
+    using at1_desktop_pointer::Owner;
+    using at1_fastboot::Phase;
+    const auto &skip=at1_fastboot::session();
+    const auto owner=at1_desktop_pointer::session().owner();
+    if(!at1_widescreen::session().enabled() || replay_active() || !wide_play_picture() ||
+       (skip.phase()!=Phase::finished && (skip.state_requires_cold_boot() ||
+           (skip.phase()!=Phase::disabled && skip.phase()!=Phase::waiting_title))) ||
+       owner!=(ld32(world_map_timing::owner_slot) ? Owner::none : Owner::field))return false;
+    return at1_text::checkpoint_identity(profile.text) &&
+           at1_texture_labels::checkpoint_identity(profile.labels);
+}
+
 enum class TimelineOperation { state, elf, boot };
 
 const char *timeline_admission_error(TimelineOperation operation) {
@@ -514,19 +550,20 @@ const char *timeline_admission_error(TimelineOperation operation) {
     return nullptr;
 }
 
-const char *state_header_error(const char *magic, std::uint32_t version) {
-    if (std::memcmp(magic, kStateMagic, sizeof kStateMagic) != 0) return "not a state file";
+const char *state_header_error(const char *magic, std::uint32_t version, const WideQuickProfile *profile) {
+    if (std::memcmp(magic, profile ? kWideQuickMagic : kStateMagic, sizeof kStateMagic) != 0)
+        return profile ? "not a widescreen RU quick save" : "not a state file";
     if (version != state::current_version) return "checkpoint version is unsupported by this player";
     return nullptr;
 }
 
-const char *state_envelope_error(const std::uint8_t *data, std::size_t size) {
+const char *state_envelope_error(const std::uint8_t *data, std::size_t size, const WideQuickProfile *profile) {
     constexpr std::size_t header_size = sizeof kStateMagic + sizeof state::current_version;
     constexpr char end_tag[8] = "end";
     if (!data || size < header_size) return "state file is truncated";
     std::uint32_t version;
     std::memcpy(&version, data + sizeof kStateMagic, sizeof version);
-    if (const auto *error = state_header_error(reinterpret_cast<const char *>(data), version)) return error;
+    if (const auto *error = state_header_error(reinterpret_cast<const char *>(data), version, profile)) return error;
     if (size < header_size + 8 + kRamSize + sizeof end_tag) return "state file is truncated";
     if (std::memcmp(data + size - sizeof end_tag, end_tag, sizeof end_tag) != 0)
         return "state file is missing its end tag";
@@ -540,24 +577,30 @@ std::function<void()> event_action(int id, std::uint64_t at) {
     return hw::event_action(id, at);
 }
 
-void machine_state_prefix(state::Stream &s, bool restore) {
+void machine_state_prefix(state::Stream &s, bool restore, const WideQuickProfile *profile) {
     char magic[8];
-    std::memcpy(magic, kStateMagic, sizeof magic);
+    std::memcpy(magic, profile ? kWideQuickMagic : kStateMagic, sizeof magic);
     s.bytes(magic, sizeof magic);
     auto version = state::current_version;
     s.pod(version);
-    if (const auto *error = state_header_error(magic, version)) throw std::runtime_error(error);
+    if (const auto *error = state_header_error(magic, version, profile)) throw std::runtime_error(error);
+    if (profile) {
+        auto saved=*profile;
+        s.fields(saved.text,saved.labels);
+        if (saved!=*profile) throw std::runtime_error("quick save uses a different translation, font or label catalog");
+    } else if (const auto *error = timeline_admission_error(TimelineOperation::state)) {
+        throw std::runtime_error(error);
+    }
     // Authenticate the optional package / pending allocator continuations BEFORE
     // restoring CPU, RAM and kernel threads. All quick/replay/file paths use this.
     at1_native_resources::session().state(s, restore);
     s.tag("ee");
 }
 
-void preflight_state_load(const std::uint8_t *data, std::size_t size) {
-    if (const auto *error = state_envelope_error(data, size)) throw std::runtime_error(error);
-    if (const auto *error = timeline_admission_error(TimelineOperation::state)) throw std::runtime_error(error);
+void preflight_state_load(const std::uint8_t *data, std::size_t size, const WideQuickProfile *profile=nullptr) {
+    if (const auto *error = state_envelope_error(data, size, profile)) throw std::runtime_error(error);
     state::Reader prefix(data, size);
-    machine_state_prefix(prefix, false);
+    machine_state_prefix(prefix, false, profile);
 }
 
 // Only admitted transitions reach this boundary. A later partial restore and
@@ -598,17 +641,14 @@ void retire_native_timeline(bool replacing_elf) {
     iop::spu2::output_discontinuity();
 }
 
-void machine_state(state::Stream &s) {
-    if (const auto *error = timeline_admission_error(TimelineOperation::state)) throw std::runtime_error(error);
-    machine_state_prefix(s, true);
+void machine_state(state::Stream &s, const WideQuickProfile *profile) {
+    machine_state_prefix(s, true, profile);
     at1_scene_capture::retire_for_guest_reset(s.loading());
     if (s.loading()) {
         reset_native_input();
-        // A successful restore or a rollback after partial mutation both need
-        // a new host generation. Keep the already verified boot ELF, not the
-        // previous owners, and never use restored guest time to identify an ACK.
-        at1_desktop_pointer::session().reset_timeline(renderer::reset_source_timeline(0));
-        at1_fastboot::session().cancel(); // passive alias never survives a state load
+        // The native route admits only post-opening play. Never rearm a
+        // consumed automatic skip or inherit a mid-movie request.
+        if (!profile) at1_fastboot::session().cancel();
     }
     s.pod(g_cpu);
     if(s.loading())replace_ram_image([&](auto *ram,auto bytes){s.bytes(ram,bytes);});
@@ -617,7 +657,12 @@ void machine_state(state::Stream &s) {
     s.pod(g_base);
     s.pod(g_given);
     s.pod(g_frames);
-    if (s.loading()) g_observed_frame.store(g_frames, std::memory_order_relaxed);
+    if (s.loading()) {
+        // Use restored time only to open the next wide frame. Each restore
+        // (including rollback) issues a fresh generation for pointer ACKs.
+        at1_desktop_pointer::session().reset_timeline(renderer::reset_source_timeline(g_frames + 1));
+        g_observed_frame.store(g_frames, std::memory_order_relaxed);
+    }
     s.pod(g_iop_synced);
     const bool forced_rate = g_options.rate_forced, forced_pal = g_options.pal;
     s.pod(g_options.pal);
@@ -664,14 +709,18 @@ void machine_state(state::Stream &s) {
     at1_scene_lists::stage_environment::source_state(s);
     at1_battle_targets::encounter.state(s, ld32(at1_battle_targets::battle_pointer));
     at1_battle_initiative::encounter.state(s, ld32(at1_battle_initiative::battle_pointer));
+    if (profile) {
+        if (!wide_play_picture()) throw std::runtime_error("invalid widescreen quick-save scene");
+        at1_text::checkpoint_state(s);
+    }
     s.tag("end");
 }
 
 // All saves run on the EE owner. Reserve once even for --save-state.
-void capture_checkpoint(state::Writer &w) {
+void capture_checkpoint(state::Writer &w, const WideQuickProfile *profile=nullptr) {
     static std::size_t hint = 48u << 20;
     w.out.reserve(hint);
-    machine_state(w);
+    machine_state(w, profile);
     hint = w.out.size() + (1u << 20);
 }
 
@@ -692,11 +741,11 @@ bool save_state(const std::string &path) {
     }
 }
 
-static bool restore_checkpoint(const std::uint8_t *data, std::size_t size) {
+static bool restore_checkpoint(const std::uint8_t *data, std::size_t size, const WideQuickProfile *profile=nullptr) {
     retire_native_timeline(false);
     try {
         state::Reader r(data, size);
-        machine_state(r);
+        machine_state(r, profile);
         r.require_end();
         g_resumed = true;
         std::fprintf(stderr, "[state] loaded frame %llu\n", static_cast<unsigned long long>(g_frames));

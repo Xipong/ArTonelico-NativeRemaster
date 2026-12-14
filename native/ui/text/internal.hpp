@@ -74,6 +74,7 @@ struct PickupMessage {
 struct State {
     at1_text::Mode mode=at1_text::Mode::observe_only;bool attempted{},configured{},proportional{};
     std::uint32_t base{},pool_offset{};Bytes blob,font;std::vector<Target> targets;
+    std::array<std::uint8_t,32> package_digest{};
     std::filesystem::path admitted_package;
     at1_text::NativeFontConfig admitted_font;
     std::bitset<65536> original_glyphs;
