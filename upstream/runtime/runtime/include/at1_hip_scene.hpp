@@ -2231,15 +2231,21 @@ inline at1_model_collection::ModelCamera common_camera(unsigned common) {
 }
 inline scene_source::Camera model_camera(unsigned common,const at1_model_collection::ModelCamera &matrices,
                                          ModelCameraReceipt &held) {
-    constexpr unsigned camera=0xc26870;
+    constexpr unsigned camera=scene_camera::model_context;
     const auto projection=read<scene_source::Matrix>(camera);
     if(matrices.combined==read<scene_source::Matrix>(camera+192) && matrices.view==read<scene_source::Matrix>(camera+64))
-        if(const auto known=field_camera::find_matrices(matrices.view,projection)) {
+        if(const auto *known=field_camera::find_matrices(matrices.view,projection);
+           known && (!scene_camera::map_model(*known) || field_camera::map_picture.matches(*known,matrices.combined))) {
             held={};
             return *known;
         }
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     const auto *model=at1_model_collection::registry.model_for_common(common);
+    if(model && model->type==at1_model_collection::DrawClass::background)
+        if(const auto *known=field_camera::map_model_view(matrices.view,matrices.combined)) {
+            held={};
+            return *known;
+        }
     if(!model || model->facing!=at1_model_collection::CameraFacing::scene) {
         held={};
         if(const auto *value=field_camera::hold_matrices(common,matrices.combined,identity))return *value;

@@ -26,14 +26,18 @@ inline unsigned picture_period() {
     return picture_period(fast);
 }
 
-// Independent of authored cadence: this changes only presentation.
-inline bool interpolate_camera() {
-    static const auto enabled=os::env("AT1_EXPERIMENTAL_MAP_INTERPOLATION")=="1";
-    return enabled;
+// The ordinary two-field map interpolates its render camera. Preserve
+// the independent, explicitly authored fast-mode experiment unless the
+// user asks for both. Do not read the EE's period on a rendering thread.
+inline bool interpolate_camera(unsigned fields) {
+    static const auto mode=os::env("AT1_EXPERIMENTAL_MAP_INTERPOLATION");
+    return mode=="1" || (mode.empty() && fields==stock_fields);
 }
 
+inline unsigned fields() noexcept {return ld32(graphics+requested_fields);}
+
 inline bool active() noexcept {
-    return ld32(owner_slot) && ld32(graphics + requested_fields) == native_fields;
+    return ld32(owner_slot) && fields()==native_fields;
 }
 
 inline unsigned camera_steps() noexcept { return active() ? 40 : 20; }

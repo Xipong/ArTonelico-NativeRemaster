@@ -13,6 +13,15 @@ using scene_source::Camera;
 using scene_source::Matrix;
 using scene_source::Vector;
 
+// The global HiP context has two pose publishers: the battle look-at
+// constructor and the map owner. A matrix-only receipt has no source.
+// Decode the sealed identity, never the EE's current map pointer.
+inline constexpr unsigned model_context=0xc26870,look_at_source=model_context+400;
+inline bool map_model(const Camera &camera) noexcept {
+    const auto source=static_cast<std::uint32_t>(camera.identity);
+    return camera.identity>>32==model_context && source!=0 && source!=look_at_source;
+}
+
 // One camera evaluation supplies both the renderer and the displayed-image
 // pointer receipt. It does not read guest memory, advance a clock or project
 // vertices. Matrices retain the source's column-major, forward-positive chart.

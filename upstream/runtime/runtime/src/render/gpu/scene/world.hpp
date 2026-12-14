@@ -693,17 +693,19 @@ struct WorldModelUniform {
     bool operator==(const WorldModelUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
 static_assert(sizeof(WorldModelUniform)==640);
-// Several World instances can sample one camera at the same game time. Only
-// its numeric chart feeds P*V; identity, generation and time stay in receipts.
+scene_source::Matrix model_camera_product(const scene_source::Camera &camera) noexcept;
+// Several instances can sample one numerical camera chart. Keep the
+// accumulation rule in the key: native and authored P*V can differ by ulps.
 struct SampledModelCamera {
     scene_source::Matrix view{},projection{},product{};
-    bool valid{};
+    bool valid{},map{};
     const scene_source::Matrix &get(const scene_source::Camera &camera) {
-        if(!valid || std::memcmp(&camera.view,&view,sizeof(view)) ||
+        const auto use_map=scene_camera::map_model(camera);
+        if(!valid || map!=use_map || std::memcmp(&camera.view,&view,sizeof(view)) ||
            std::memcmp(&camera.projection,&projection,sizeof(projection))) {
             view=camera.view;projection=camera.projection;
-            product=scene_camera::multiply(projection,view);
-            valid=true;
+            product=model_camera_product(camera);
+            map=use_map;valid=true;
         }
         return product;
     }

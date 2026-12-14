@@ -447,6 +447,92 @@ void exercise_battle_decor(unsigned context,std::span<const std::uint8_t> elf) {
     assert(!env::roster_end(decor_base));
     std::puts("battle stage decor: 278 retail placements and full author capacity, ordered draws and lifetime PASS");
 }
+
+void exercise_map_picture() {
+    using namespace world_map_timing;
+    using scene_source::Matrix;
+    constexpr unsigned global=0xc26870,owner=0x1a0000,stack=0x170000;
+    constexpr std::int64_t tick=1'000'000'000/60;
+    const Matrix projection{{{256,0,0,0},{0,224,0,0},{2048,2048,0,1},{0,0,4096,0}}};
+    scene_source::world_epoch.fetch_add(1);
+    st32(owner_slot,owner);
+    st32(graphics+requested_fields,stock_fields);
+    Cpu c{};set32(c.r[16],global);set32(c.r[29],stack);
+    st64(stack+24,0x151a60u);st64(stack+32,0x2cf968u);
+    const auto publish=[&](float x) {
+        const scene_source::Vector eye{x,32,-64,1};
+        const Matrix view{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{-x,-32,64,1}}};
+        const auto product=scene_camera::multiply(projection,view);
+        std::memcpy(PS2_RAM+global,projection.data(),64);
+        std::memcpy(PS2_RAM+global+64,view.data(),64);
+        std::memcpy(PS2_RAM+global+192,product.data(),64);
+        std::memcpy(PS2_RAM+global+400,eye.data(),16);
+        field_camera::publish_map_model_camera(c);
+        // Background collection can change P temporarily, but keeps V and P*V.
+        st32(global,0);
+        const auto *camera=field_camera::map_model_view(view,product);
+        assert(camera && camera->view==view && camera->projection==projection);
+        auto different=product;different[2][3]+=1;
+        assert(!field_camera::map_model_view(view,different));
+        assert(!field_camera::map_model_view(different,product));
+        return field_camera::visual_snapshot(*camera);
+    };
+    const auto seal=[](std::int64_t now) {
+        auto frame=field_camera::seal_visual_cameras(now,tick);
+        assert(frame.count==1);
+        return frame;
+    };
+    const auto sample=[](const auto &frame,const auto &draw,std::int64_t time) {
+        visual_state::CameraSampler sampler;
+        sampler.begin(frame.view(),time);
+        std::vector<visual_state::CameraBinding> recording;
+        visual_state::remember_camera(recording,*draw);
+        sampler.bind_recording(recording,time);
+        scene_source::Camera value;
+        assert(sampler.sample(value,*draw,time));
+        return value;
+    };
+    constexpr auto first=100*tick,second=first+2*tick+1;
+    const auto a=publish(-12);
+    const auto initial=seal(first);
+    const auto b=publish(12);
+    const auto moving=seal(second);
+    const auto repeat=seal(second+tick);
+    assert(repeat.view()[0].curve==moving.view()[0].curve);
+    // Let EE run ahead: neither a sealed interval nor a prior hold may
+    // change. The display also must not rewrite a physical read of b.
+    const auto d=publish(36);
+    const auto next=seal(second+2*tick+2);
+    assert(sample(initial,a,second-1).eye[0]==-12);
+    assert(sample(moving,b,second).eye[0]==-12);
+    assert(b->camera->endpoint().eye[0]==12);
+    for(int phase=0;phase<=8;++phase) {
+        const auto time=second+phase*tick/4;
+        const auto camera=sample(phase<4 ? moving : repeat,b,time);
+        assert(std::abs(camera.eye[0]-(-12+phase*3))<1e-4f);
+        assert(camera.view[3][0]==-camera.eye[0]);
+    }
+    assert(sample(next,d,second+2*tick+2).eye[0]==12);
+    const auto skipped=publish(60);
+    assert(sample(seal(second+6*tick),skipped,second+6*tick).eye[0]==60);
+    field_camera::cut_map_model_camera();
+    const auto again=publish(-20);
+    assert(sample(seal(second+8*tick),again,second+8*tick).eye[0]==-20);
+    assert(sample(moving,b,second+tick).eye[0]==0);
+    const auto serial=field_camera::publication_serial;
+    const auto original=ld32(global+192);
+    std::memcpy(PS2_RAM+global,projection.data(),64);
+    st32(global+192,original^1);
+    field_camera::publish_map_model_camera(c);
+    assert(field_camera::publication_serial==serial);
+    assert(!field_camera::find_matrices(again->camera->endpoint().view,projection));
+    st32(global+192,original);
+    st32(graphics+requested_fields,native_fields);
+    field_camera::publish_map_model_camera(c);
+    assert(field_camera::publication_serial==serial);
+    st32(owner_slot,0);
+    std::puts("map camera: both banks, immutable display intervals, endpoints, 8 substeps and cuts PASS");
+}
 }
 namespace ps2 {void dispatch(Cpu &c,unsigned,unsigned) {material(c);}}
 int main(int argc,char **argv){
@@ -922,5 +1008,6 @@ int main(int argc,char **argv){
            after_replacement->instance==before_replacement->instance &&
            after_replacement->image_source==before_replacement->image_source);
     at1_geometry::world_placement_submit.store(nullptr);
+    exercise_map_picture();
     puts("typed world matrix matches original composer; per-object basis, stale sample, watcher and cut guards pass");
 }

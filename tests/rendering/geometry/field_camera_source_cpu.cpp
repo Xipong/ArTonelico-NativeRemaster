@@ -212,6 +212,7 @@ void map_model_camera() {
         write(stack+24,std::uint64_t{0x151a60});
         write(stack+32,std::uint64_t{right_origin?0x2cf968u:0x152c54u});
         const auto view=read<Matrix>(global+64);
+        write(global+192,scene_camera::multiply(projection,view)); // exactly representable integral chart
         const auto before=c;
         const auto serial=field_camera::publication_serial;
         field_camera::publish_map_model_camera(c);

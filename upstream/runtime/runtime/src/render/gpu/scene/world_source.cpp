@@ -1,9 +1,18 @@
 // Resident world resources and ordered source geometry intake.
 #include "source.hpp"
+#include "at1_model_matrix.hpp"
 #include <cmath>
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
+
+// Map models historically supplied the already composed HiP chart. A
+// plain host P*V on the new typed view can move texture samples even on
+// identical held poses. Match the author's VU grouping at every phase.
+scene_source::Matrix model_camera_product(const scene_source::Camera &camera) noexcept {
+    if(!scene_camera::map_model(camera))return scene_camera::multiply(camera.projection,camera.view);
+    return at1_model_transform::compose_clip(camera.projection,camera.view);
+}
 
 struct SceneWork::WorldInstancePool : std::enable_shared_from_this<WorldInstancePool> {
     static constexpr std::size_t capacity=8;
@@ -461,7 +470,7 @@ live::WorldModelUniform world_model_uniform(const scene_source::WorldModelSample
         p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,source.skin ? *source.skin : p.blend()};
     if(source.camera) {
         result.camera=camera ? camera->get(*source.camera) :
-            scene_camera::multiply(source.camera->projection,source.camera->view);
+            live::model_camera_product(*source.camera);
         // Only the gloss programs read the camera position here. The UV
         // programs use the same authored field for their texture offset.
         if (p.program==3 || p.program==4) result.eye=source.camera->eye;
@@ -526,7 +535,7 @@ std::shared_ptr<const live::WorldProgram> source_world_program(const scene_sourc
         WorldCameraUniform camera;
         scene_source::Matrix normal;
         scene_source::Vector eye{};
-        bool camera_driven{};
+        bool camera_driven{},map{};
     };
     static Recent recent;
     const auto &author=source.program;
@@ -539,7 +548,8 @@ std::shared_ptr<const live::WorldProgram> source_world_program(const scene_sourc
        !recent.author.owner_before(author) && !author.owner_before(recent.author) &&
        recent.camera_driven==camera_driven &&
        (!normal || !std::memcmp(&recent.normal,normal,sizeof(*normal))) &&
-       (!camera_driven || (!std::memcmp(&recent.camera.view,&camera.view,sizeof(camera.view)) &&
+       (!camera_driven || (recent.map==scene_camera::map_model(camera) &&
+                          !std::memcmp(&recent.camera.view,&camera.view,sizeof(camera.view)) &&
                           !std::memcmp(&recent.camera.projection,&camera.projection,sizeof(camera.projection)))) &&
        (!eye || !std::memcmp(&recent.eye,&camera.eye,sizeof(camera.eye)))) {
         if(auto value=recent.value.lock())return value;
@@ -555,7 +565,10 @@ std::shared_ptr<const live::WorldProgram> source_world_program(const scene_sourc
         recent.device=LV.ctx.device;recent.author=author;recent.identity=author.get();recent.value=value;
         recent.camera_driven=camera_driven;
         if(normal)recent.normal=*normal;
-        if(camera_driven)recent.camera={camera.view,camera.projection};
+        if(camera_driven) {
+            recent.map=scene_camera::map_model(camera);
+            recent.camera={camera.view,camera.projection};
+        }
         if(eye)recent.eye=camera.eye;
     }
     return value;

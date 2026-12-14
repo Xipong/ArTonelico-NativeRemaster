@@ -129,7 +129,7 @@ void post_present() {
         scene_source::source_time_ns(ps2::now(),kEeClock),
         std::chrono::duration_cast<std::chrono::nanoseconds>(host.time_since_epoch()).count(),
         std::chrono::duration_cast<std::chrono::nanoseconds>(period).count()};
-    QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect(),field_camera::seal_visual_cameras(source.time_ns),
+    QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect(),field_camera::seal_visual_cameras(source.time_ns,source.period_ns),
                           at1::hud_source::seal_roster(frame),session_timing::session.ready(source.token, source.epoch)};
     picture.cameras.field_camera=picture.hud.field_camera;
     if(scene_trace::journal && scene_trace::journal->includes(source.token)) {
