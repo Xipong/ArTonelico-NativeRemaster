@@ -164,6 +164,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         self.generation_options = {'translator': translator, 'entries': entries, 'run': emit}
         script = textwrap.dedent('''\
             from aot_stage import sha
+            MODULES = ('tools/aot_stage.py',)
             def transform(stage, elf, **options):
                 before = sha(stage['unit_0000.cpp'])
                 data = stage['unit_0000.cpp'] + ('// '+MODE+'\\n').encode()

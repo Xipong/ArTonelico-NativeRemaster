@@ -60,13 +60,13 @@ def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, 
             if mode in GENERATED_STAGES:
                 compilation.stages[mode] = generated[mode]
                 continue
-            transform = importlib.import_module('instrument_' + mode + '_units').transform
+            instrumenter = importlib.import_module('instrument_' + mode + '_units')
             options = {'runtime': runtime} if mode == 'resource' else {}
             if mode == 'authored_effect':
                 options['original'] = compilation.original
 
             def produce():
-                updated, metadata = transform(compilation.files, elf, **options)
+                updated, metadata = instrumenter.transform(compilation.files, elf, **options)
                 return MappingProxyType(updated), metadata
 
             # Authored effects inspect raw scopes as well as the transformed
@@ -74,7 +74,12 @@ def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, 
             inputs = provenance['files'] if mode == 'authored_effect' else None
             compilation.files, metadata = (produce() if cache is None else
                 cache.run(mode, compilation.files, produce, producer=inputs))
-            compilation.stages[mode] = {**metadata, 'native_plan': generated[mode]}
+            stage = {**metadata, 'native_plan': generated[mode]}
+            if mode == 'screen':
+                # The transform reads the ELF and preceding units. Bind its C++
+                # consumers from this run's inventory even when reusing the delta.
+                stage['module_sources'] = {name: compilation.sources[name] for name in instrumenter.MODULES}
+            compilation.stages[mode] = stage
         if not matches_inputs(raw, {**original, RAW_RECEIPT: raw_proof}):
             raise ValueError('generated input changed during translation')
         if source_inventory(project) != compilation.sources:

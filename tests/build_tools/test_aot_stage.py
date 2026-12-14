@@ -76,3 +76,25 @@ def test_inline_implementation_is_a_compilation_input(tmp_path, monkeypatch):
     before = aot_stage.source_inventory(tmp_path)
     implementation.write_bytes(b'edited')
     assert before != aot_stage.source_inventory(tmp_path)
+
+
+@pytest.mark.parametrize('replace', ['directory', 'file'])
+def test_source_inventory_rechecks_paths_with_identical_bytes(tmp_path, monkeypatch, replace):
+    import aot_stage
+
+    monkeypatch.setattr(aot_stage, 'aot_tool_inventory', lambda project: {})
+    folder = tmp_path / 'native'
+    folder.mkdir()
+    header = folder / 'header.hpp'
+    header.write_bytes(b'original')
+    (folder / 'another.hpp').write_bytes(b'other')
+    assert set(aot_stage.source_inventory(tmp_path)) == {'native/another.hpp', 'native/header.hpp'}
+    member = folder if replace == 'directory' else header
+    target = tmp_path / 'elsewhere'
+    member.rename(target)
+    try:
+        member.symlink_to(target, target_is_directory=replace == 'directory')
+    except OSError:
+        pytest.skip('symlinks are unavailable')
+    with pytest.raises(ValueError, match='symlink'):
+        aot_stage.source_inventory(tmp_path)

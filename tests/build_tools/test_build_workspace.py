@@ -246,6 +246,8 @@ def test_native_cache_rebinds_consumers_and_tracks_original_scopes(native_chain,
     plan_source = project / 'tools/native_plan.py'
     plan_source.write_bytes(Path(native_plan.__file__).read_bytes())
     (project / 'tools/instrument_authored_effect_units.py').write_text('# effect transform')
+    screen_source = project / 'tools/instrument_screen_units.py'
+    screen_source.write_text('# screen transform')
     consumer = native / 'one.hpp'
     sha = aot_stage.sha
 
@@ -267,11 +269,18 @@ def test_native_cache_rebinds_consumers_and_tracks_original_scopes(native_chain,
         events.append('effect')
         return {**files, 'edited.cpp': original['edited.cpp']}, {}
 
-    monkeypatch.setattr(aot_stage, 'NATIVE_STAGES', ('controller', 'authored_effect'))
+    def screen(files, elf):
+        events.append('screen')
+        return {**files, 'screen.cpp': files['edited.cpp']}, {}
+
+    instrumenters = {
+        'instrument_authored_effect_units': SimpleNamespace(transform=transform),
+        'instrument_screen_units': SimpleNamespace(transform=screen, MODULES=('native/one.hpp',)),
+    }
+    monkeypatch.setattr(aot_stage, 'NATIVE_STAGES', ('controller', 'authored_effect', 'screen'))
     monkeypatch.setattr(native_plan, 'plan_for', plan)
     monkeypatch.setattr(native_compilation, 'native_tool_imports', lambda _: nullcontext())
-    monkeypatch.setattr(native_compilation, 'importlib', SimpleNamespace(
-        import_module=lambda name: SimpleNamespace(transform=transform)))
+    monkeypatch.setattr(native_compilation, 'importlib', SimpleNamespace(import_module=instrumenters.__getitem__))
 
     def compile_once():
         events.clear()
@@ -286,15 +295,19 @@ def test_native_cache_rebinds_consumers_and_tracks_original_scopes(native_chain,
         return product
 
     first = compile_once()
-    assert events == ['translate', 'effect']
+    assert events == ['translate', 'effect', 'screen']
     consumer.write_bytes(b'new consumer')
     warm = compile_once()
     assert not events and warm.files == first.files
     assert warm.stages['controller']['module_sources']['native/one.hpp'] == sha(consumer.read_bytes())
+    assert warm.stages['screen']['module_sources'] == {'native/one.hpp': sha(consumer.read_bytes())}
+    screen_source.write_text('# revised screen transform')
+    assert compile_once().files == first.files
+    assert events == ['screen']
     (raw / 'edited.cpp').write_bytes(b'new scope')
     changed = compile_once()
-    assert events == ['translate', 'effect']
-    assert changed.files['edited.cpp'] == b'new scope'
+    assert events == ['translate', 'effect', 'screen']
+    assert changed.files['edited.cpp'] == changed.files['screen.cpp'] == b'new scope'
 
 
 def test_compilation_requires_plan_for_every_stage_and_bound_translator(native_chain):
