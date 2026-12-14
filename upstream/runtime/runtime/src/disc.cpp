@@ -211,6 +211,15 @@ NativeFile open_native_stream_member(std::uint32_t member) {
     return source;
 }
 
+StreamBank prepare_stream_bank() {
+    if (!g_native_layout) return {};
+    return [layout = g_native_layout, mount = g_mount](std::uint32_t member) {
+        auto source = layout->open_stream_member(member);
+        if (source.read) source.mount = mount;
+        return source;
+    };
+}
+
 std::optional<ArchiveMember> archive_member(std::string_view name) {
     if (!g_native_layout) return {};
     const auto member = g_native_layout->archive_member(name);

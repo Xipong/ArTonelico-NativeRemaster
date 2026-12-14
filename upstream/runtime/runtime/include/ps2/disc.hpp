@@ -59,6 +59,10 @@ std::optional<std::array<std::uint8_t,32>> component_declared_sha256(const Entry
 NativeFile open_native_movie(const std::string &name);
 // Archive 0 ADX, relative to one bounded member of the mounted source.
 NativeFile open_native_stream_member(std::uint32_t member);
+// Optional background reads retain the current installation, never a later
+// mount. Only the owner calls this factory; the worker uses the returned bank.
+using StreamBank = std::function<NativeFile(std::uint32_t)>;
+StreamBank prepare_stream_bank();
 // Render/IOP owner prepares an exact worker read against the held mounted
 // layout. The worker only calls read; the owner checks mount before publishing.
 struct NativeRead {

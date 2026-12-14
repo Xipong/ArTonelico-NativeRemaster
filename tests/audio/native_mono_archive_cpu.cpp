@@ -43,6 +43,11 @@ std::binary_semaphore second_page(0), release_page(0), loop_read(0);
 bool gate_replaced_music{};
 std::atomic<unsigned> replaced_music_reads{};
 std::binary_semaphore replaced_read(0), release_replaced_read(0);
+struct FirstBlockGate {
+    std::string_view mode;
+    std::binary_semaphore blocked{0}, resume{0}, prepared{0}, pending{0}, finish{0};
+    std::atomic<unsigned> reads{};
+} first_block;
 struct StartupMusicGate {
     bool enabled{}, refill{};
     std::atomic<unsigned> event_reads{}, field_headers{};
@@ -140,17 +145,18 @@ struct MusicReference {
     std::vector<std::int16_t> pcm;
     std::uint32_t loop_start{}, loop_end{};
 
-    explicit MusicReference(unsigned cue) {
+    explicit MusicReference(unsigned cue, unsigned limit = UINT32_MAX) {
         auto encoded = cue == 77 && !fixture_replacement_music.empty() ? fixture_replacement_music : fixture_music;
         if (encoded.empty()) {
             const auto source = installed.open_stream_member(cue);
             check(source.read != nullptr, "fixture lacks installed music cue");
-            encoded.resize(source.size);
+            encoded.resize(limit == UINT32_MAX ? source.size : std::min<std::uint64_t>(source.size, 65536));
             source.read(0, encoded.data(), encoded.size());
         }
         const auto be16 = [&](std::size_t n) { return unsigned(encoded[n]) * 256 + encoded[n + 1]; };
         const auto be32 = [&](std::size_t n) { return (be16(n) << 16) | be16(n + 2); };
-        const auto header = be16(2) + 4, frames = be32(12);
+        const auto header = be16(2) + 4, frames = std::min(limit, be32(12));
+        check(header + (std::uint64_t(frames) + 31) / 32 * 36 <= encoded.size(), "incomplete reference ADX");
         check(be32(8) == 48000 && be16(16) == 500, "retail music coefficient profile drift");
         if (header >= 62 && be32(36) == 1) {
             loop_start = be32(40);
@@ -182,14 +188,17 @@ struct MusicReference {
 constexpr std::size_t music_tick = 32;
 using MusicFrames = std::array<std::array<std::int32_t, 2>, music_tick>;
 
+bool try_music(MusicFrames &result) {
+    std::int32_t bus[music_tick][2]{};
+    const bool ready = provider && provider(bus, music_tick);
+    for (std::size_t i = 0; i < music_tick; ++i) result[i] = {bus[i][0], bus[i][1]};
+    return ready;
+}
+
 MusicFrames next_music() {
+    MusicFrames result;
     for (unsigned tries = 0; tries < 3000; ++tries) {
-        std::int32_t bus[music_tick][2]{};
-        if (provider && provider(bus, music_tick)) {
-            MusicFrames result{};
-            for (std::size_t i = 0; i < music_tick; ++i) result[i] = {bus[i][0], bus[i][1]};
-            return result;
-        }
+        if (try_music(result)) return result;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     throw std::runtime_error("retail stereo cue never produced its expected next block");
@@ -313,6 +322,100 @@ void replace_blocked_voice() {
     held_offset = 0;
 }
 
+void check_held_refill(const MusicReference &reference) {
+    // Hold the first real disk demand after the prepared start.
+    // The worker must be able to publish the normal second block
+    // before it needs the next window, not wait on I/O for it.
+    start(0, 61);
+    for (std::size_t n = 0; n < 4096; n += music_tick)
+        compare_music(next_music(), reference, n);
+    check(first_block.blocked.try_acquire_for(std::chrono::seconds(3)), "refill read not held");
+    std::size_t delivered = 0;
+    for (std::size_t n = 4096; n < 8192; n += music_tick) {
+        MusicFrames tick;
+        if (!try_music(tick)) break;
+        compare_music(tick, reference, n);
+        delivered += music_tick;
+    }
+    first_block.resume.release();
+    std::cout << "cue 61 with held I/O: " << delivered << "/4096 second block frames\n";
+    check(delivered == 4096, "first refill stalled the second PCM block");
+    for (std::size_t n = 8192; n < 12288; n += music_tick)
+        compare_music(next_music(), reference, n);
+}
+
+void check_first_block(std::string_view phase) {
+    std::ifstream track(audio_root / "music.adx", std::ios::binary);
+    fixture_music.assign(std::istreambuf_iterator<char>(track), {});
+    const MusicReference reference(61);
+    first_block.mode = phase;
+    const bool resident = phase == "prefetch" || phase == "ready";
+    mono::initialize();
+    if (phase == "prefetch") prefetch(0, 61, true);
+    else if (phase == "delay")
+        check(first_block.pending.try_acquire_for(std::chrono::seconds(3)), "startup read not held");
+    else
+        check(first_block.prepared.try_acquire_for(std::chrono::seconds(3)), "no startup read");
+    if (phase == "refill") {
+        check_held_refill(reference);
+        mono::reset();
+        return;
+    }
+    if (phase == "remount") {
+        ++mount;
+        mono::initialize(); // the previous installation's bytes cannot serve this request
+    }
+    // The outgoing field track's read cannot be interrupted. A new
+    // command on the same lane must not wait for that read, nor for
+    // another worker to decode a prefix it already owns.
+    start(0, 120);
+    check(first_block.blocked.try_acquire_for(std::chrono::seconds(3)), "outgoing read not held");
+    start(0, 61);
+    std::array<MusicFrames, 7> first{};
+    unsigned skipped = 0;
+    for (auto &tick : first)
+        if (!try_music(tick)) skipped += music_tick;
+    first_block.resume.release();
+    std::cout << "cue 61: missed " << skipped << "/224 startup frames\n";
+    check(skipped == (resident ? 0 : 7 * music_tick), "incorrect initial ADX admission");
+    std::size_t frame = 0;
+    for (const auto &tick : first) {
+        if (resident) {
+            compare_music(tick, reference, frame);
+            frame += music_tick;
+        } else check(tick == MusicFrames{}, "short prefix leaked partial PCM");
+    }
+    for (; frame < 3 * 4096; frame += music_tick)
+        compare_music(next_music(), reference, frame);
+    if (phase == "delay") {
+        // Normal demand must complete even while preparation is stuck.
+        first_block.finish.release();
+        check(first_block.prepared.try_acquire_for(std::chrono::seconds(3)), "startup read did not retire");
+    }
+    mono::reset();
+}
+
+void check_retail_starts() {
+    first_block.mode = "retail";
+    mono::initialize();
+    check(first_block.prepared.try_acquire_for(std::chrono::seconds(10)), "no installed music starts");
+    for (unsigned cue = 0; cue < 121; ++cue) {
+        const MusicReference reference(cue, 8192);
+        start(0, cue);
+        for (std::size_t frame = 0; frame < 4096; frame += music_tick) {
+            MusicFrames tick;
+            check(try_music(tick), "installed music start missed the mixer");
+            compare_music(tick, reference, frame);
+        }
+        // Check the hand-off from the play command to the serial worker;
+        // the deterministic I/O gate separately checks its read deadline.
+        for (std::size_t frame = 4096; frame < 8192; frame += music_tick)
+            compare_music(next_music(), reference, frame);
+        control(0, 0, cue);
+    }
+    mono::reset();
+}
+
 void check_music(std::span<char *> manifests) {
     const MusicReference field(120), event(45);
     check(field.pcm.size() / 2 == 177882 && event.loop_end % 32 != 0, "retail music fixture drift");
@@ -411,11 +514,40 @@ disc::NativeFile disc::open_native_file(const std::string &name) {
     }};
 }
 
+disc::StreamBank disc::prepare_stream_bank() {
+    if (first_block.mode.empty() || first_block.mode == "prefetch" ||
+        (first_block.mode == "remount" && ::mount != 1)) return {};
+    // The scan's lease is released after publication, independent of order.
+    auto done = std::shared_ptr<void>(nullptr, [](void *) { first_block.prepared.release(); });
+    return [generation = ::mount, done](std::uint32_t index) -> NativeFile {
+        if (first_block.mode == "retail") {
+            auto source = installed.open_stream_member(index);
+            source.mount = generation;
+            return source;
+        }
+        if (index != 61) return {};
+        return {generation, fixture_music.size(), [](std::uint64_t at, void *memory, std::size_t bytes) {
+            check(at == 0 && bytes <= fixture_music.size(), "invalid startup read");
+            if (first_block.mode == "delay") {
+                first_block.pending.release();
+                check(first_block.finish.try_acquire_for(std::chrono::seconds(5)), "unreleased startup read");
+            }
+            if (first_block.mode == "error") throw std::runtime_error("unavailable speculative prefix");
+            std::memcpy(memory, fixture_music.data(), bytes);
+        }};
+    };
+}
+
 disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
     if (!fixture_music.empty()) {
         const auto *track = index == 77 && !fixture_replacement_music.empty() ? &fixture_replacement_music : &fixture_music;
         return {::mount, track->size(), [index, track](std::uint64_t at, void *memory, std::size_t bytes) {
             check(at <= track->size() && bytes <= track->size() - at, "music extent");
+            const auto held = first_block.mode == "refill" ? 61u : 120u;
+            if (!first_block.mode.empty() && index == held && first_block.reads.fetch_add(1) == 0) {
+                first_block.blocked.release();
+                check(first_block.resume.try_acquire_for(std::chrono::seconds(5)), "unreleased music gate");
+            }
             if (startup_music.enabled) {
                 // The event lane's first read or second page is deliberately
                 // held. The field cue is a separate live playback owner.
@@ -467,6 +599,11 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 4 && std::string_view(argv[1]) == "--first-music-block") {
+            audio_root = argv[2];
+            check_first_block(argv[3]);
+            return 0;
+        }
         if (argc == 4 && std::string_view(argv[1]) == "--music-start-isolation") {
             audio_root = argv[2];
             const std::string_view phase = argv[3];
@@ -1026,6 +1163,7 @@ int main(int argc, char **argv) {
         check(payload_reads.load() == initial_reads + 3, "reset reopened a canceled cue");
         mono::reset();
         check_music({argv + 3, static_cast<std::size_t>(argc - 3)});
+        check_retail_starts();
         std::cout << "native mono AFS overlap, pause, clock completion, checkpoint, short read, and reset PASS\n";
         return 0;
     } catch (const std::exception &error) {
