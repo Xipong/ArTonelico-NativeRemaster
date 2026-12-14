@@ -2,10 +2,10 @@
 
 #include "at1_frame_finish_source.hpp"
 #include "at1_world_map_timing.hpp"
+#include "ps2/ee_clock.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
-#include "ps2/system.hpp"
 #include <algorithm>
 #include <stdexcept>
 #include <vector>

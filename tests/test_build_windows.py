@@ -127,6 +127,17 @@ def test_directives_after_line_splicing(text, expected):
     assert module._scan_include_directives(text.encode()) == expected
 
 
+@pytest.mark.parametrize('adapter', ['at1_field_camera', 'at1_hip_game_pose', 'at1_game_cadence'])
+def test_generated_clock_consumers_do_not_depend_on_host_input(tmp_path, adapter):
+    runtime = ROOT / 'upstream/runtime'
+    (tmp_path / 'unit_0000.cpp').write_text(f'#include "{adapter}.hpp"\n')
+    headers = module.game_inputs(tmp_path, runtime)['runtime_headers']
+    clock = 'runtime/include/ps2/ee_clock.hpp'
+    assert headers[clock] == module.file_binding(runtime / clock)
+    assert 'runtime/include/ps2/system.hpp' not in headers
+    assert 'runtime/include/ps2/scripted_input.hpp' not in headers
+
+
 def test_native_relative_include_binds_the_project_copy(build_inputs, tmp_path):
     native = tmp_path / 'project/native'
     native.mkdir(parents=True)

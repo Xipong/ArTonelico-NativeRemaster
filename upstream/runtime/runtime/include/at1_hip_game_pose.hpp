@@ -5,11 +5,11 @@
 #include "at1_model_transform.hpp"
 #include "at1_scene_camera.hpp"
 #include "at1_visual_state.hpp"
+#include "ps2/ee_clock.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
-#include "ps2/system.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
