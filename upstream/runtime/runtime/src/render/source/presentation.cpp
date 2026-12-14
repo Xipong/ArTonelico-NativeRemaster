@@ -62,7 +62,7 @@ std::uint32_t reset_source_timeline(std::uint64_t next_frame) {
     return g_source_aspect.generation;
 }
 
-static std::uint32_t submit_source_aspect(std::uint64_t frame) {
+static std::uint32_t submit_source_aspect(std::uint64_t frame,BattleReceipt &battle) {
     auto &sealed_frame = g_source_aspect.sealed_frame;
     auto &queued_aspect = g_source_aspect.queued_aspect;
     auto &wide = at1_widescreen::session();
@@ -101,7 +101,7 @@ static std::uint32_t submit_source_aspect(std::uint64_t frame) {
     // may queue a 4:3 surface while the host normalizes clicks for 16:9.
     const bool pointer_viewport_matches = native_pointer_viewport_matches(
         g_options.widescreen, wide.enabled(), queued_aspect);
-    native_pointer_submitted(frame,pointer_viewport_matches,1);
+    battle=native_pointer_submitted(frame,pointer_viewport_matches,1);
     return queued_aspect;
 }
 
@@ -115,7 +115,8 @@ void post_present() {
     using namespace renderer;
     using namespace renderer::source;
     const auto frame = frame_count();
-    const auto queued_aspect = submit_source_aspect(frame);
+    BattleReceipt battle;
+    const auto queued_aspect = submit_source_aspect(frame,battle);
     const auto content = at1_widescreen::session().take_source_content();
     const auto &stamp=host_presentation::source_stamp;
     // Cross-clock observation can reject a preempted SDL sample. Bind the
@@ -130,7 +131,7 @@ void post_present() {
         std::chrono::duration_cast<std::chrono::nanoseconds>(host.time_since_epoch()).count(),
         std::chrono::duration_cast<std::chrono::nanoseconds>(period).count()};
     QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect(),field_camera::seal_visual_cameras(source.time_ns,source.period_ns),
-                          at1::hud_source::seal_roster(frame),session_timing::session.ready(source.token, source.epoch)};
+                          at1::hud_source::seal_roster(frame),session_timing::session.ready(source.token, source.epoch),std::move(battle)};
     picture.cameras.field_camera=picture.hud.field_camera;
     if(scene_trace::journal && scene_trace::journal->includes(source.token)) {
         scene_trace::ee(source.epoch,source.token,scene_trace::Stage::sealed,
@@ -184,7 +185,7 @@ gpu::SourceProgress consume_picture(const queue::Header &h, bool surface, const 
     } else if(scanout_available) {
         const auto &scan=picture.scanout;
         const gpu::DisplaySource src{scan.native_color,scan.width,scan.height,(h.arg1&4u)!=0,(h.arg1&8u)!=0,
-                                     (h.arg1&kAuthoredMapSource)!=0,picture.hud.marker};
+                                     (h.arg1&kAuthoredMapSource)!=0,picture.hud.marker,picture.battle};
         const auto aspect=h.arg1&3u;
         source_progress=gpu::publish_source_until(src,picture.source,aspect==1 ? 0 : aspect==2 ? 1 : -1,
                                                   picture.next_scene_aspect,picture.cameras,picture.timing,deadline);

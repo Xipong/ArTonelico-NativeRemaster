@@ -12,6 +12,7 @@ struct QueuedPicture {
     visual_state::CameraFrame cameras;
     at1::hud_source::FrameRoster hud;
     session_timing::SourceReceipt timing;
+    BattleReceipt battle{};
     bool received{};
 };
 struct SealedPicture final : queue::Ring::Picture {

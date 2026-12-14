@@ -45,7 +45,11 @@ blending pixels twice. The second page prompt next to the Items page number
 is a separate texture label, not a text token. Only that authenticated sheet
 slot (caller `2c6368`) may reuse the immutable 20×22 key raster published
 with the binding. Unbound, unsupported or controller input retains the
-original triangle. This does not route any button event or move a hit target.
+original triangle. The [same sheet identity](../../../native/at1_item_sheet.hpp)
+keeps this decorative slot out of the Items pointer roster on both devices:
+a keyboard canvas replaces the original draw and cannot confirm its sprite.
+Missing actual row or tab primitives still invalidate the interactive image.
+The page legend itself is not a mouse target.
 
 Production publishes each disjoint span as a `screen_source::Draw` to the ordered native screen queue. Source coordinates, alpha (including zero) and depth are copied before the guest continuation resumes. The source author supplies explicit material effects for the final primitive and color. The queue owns every draw; an unavailable or rejecting consumer is an error. The producer creates no graphics packet, scratch-bank claim or capacity-flush continuation. The [decoded UI plan](../../../tools/native_ui_plan.py) supplies instruction events to the translator, which preserves the original measurement and control-count continuation.
 

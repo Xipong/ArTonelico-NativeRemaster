@@ -4,6 +4,7 @@
 #include "at1_widescreen.hpp"
 #include "at1_battle_hud.hpp"
 #include "at1_hud_source.hpp"
+#include "at1_ui_owner.hpp"
 #include "at1_window_ui.hpp"
 #include "ps2/memory.hpp"
 #include <cassert>
@@ -175,6 +176,44 @@ void reject(Source s,hud::Family family=hud::Family::party) {
     Guest before(s.cpu);const auto draw=observe(s);before.unchanged(s.cpu);
     check(!draw.hud || !hud::current(*draw.hud) || draw.hud->first.family!=family);++rejections;
 }
+void inventory_page_key_roster() {
+    namespace pg=at1::presented_geometry;
+    using at1_desktop_pointer::Owner;
+    constexpr unsigned sp=0x120000,owner=0x1500064,sprite=0x4134a8;
+    for(bool wide:{false,true})for(unsigned list:{0x421920u,0x423b70u}) {
+        begin(wide);pg::cancel();pg::begin({42,90,7,0,unsigned(Owner::items)},hud::epoch.load());
+        const auto widget=list+8*48;
+        st64(sp+48,0x114a70);st64(sp+80,0x118b90);st64(sp+40,widget);
+        st64(sp+2312,0x1163f4);st64(sp+2320,owner);st64(sp+2352,0x11907c);
+        st64(sp+2368,0x11e4e8);st64(sp+2384,owner);st64(sp+2400,0x11e430);
+        st64(sp+2432,0x2c6368);st32(0x2c6360,0x0c0478f5);
+        st32(owner,list);st32(list,0x4111e0);st32(widget,sprite);
+        st16(widget+4,247);st16(widget+6,list==0x423b70 ? 153:10);
+        st32(widget+8,0);st32(widget+12,0);
+        const auto emit=[](unsigned art) {
+            auto c=registers(sp);auto draw=draw_values();
+            at1_widescreen::session().screen_draw(c,art,0,draw);
+            return draw.hud;
+        };
+        // The middle image may be redrawn by a native keyboard canvas.
+        // No real list or tab primitive may disappear from the receipt.
+        const auto list_part=emit(0x411480);
+        check(!emit(sprite));
+        const auto tab_part=emit(0x413318);
+        check(list_part && tab_part && pg::parts==2 && !pg::refused);
+        pg::Source authored;authored.ticket=pg::active;authored.parts=pg::parts;
+        pg::Roster shown;
+        const auto accept=[&](const hud::Vertex &v){
+            check(v.family==hud::Family::pointer_group);
+            shown.accept(v.frame,v.scene_invocation,v.epoch,v.reserved);
+        };
+        accept(list_part->first);check(!shown.complete(authored));
+        accept(tab_part->first);check(shown.complete(authored));
+        st64(sp+2432,0x2c636c);check(emit(sprite).has_value());
+        st64(sp+2432,0x2c6368);st64(sp+40,widget+48);check(emit(sprite).has_value());
+        pg::cancel();
+    }
+}
 void pointer_group_source() {
     namespace pg=at1::presented_geometry;
     begin(true);pg::cancel();pg::begin({42,90,7,0,13},hud::epoch.load());
@@ -288,6 +327,7 @@ void native_resource_identity() {
 }
 }
 int main() try {
+    inventory_page_key_roster();
     for(bool wide:{false,true})for(bool mp:{false,true})for(bool stretch:{false,true}) {
         const auto base=mp?hpmp:hp;
         for(unsigned piece=0;piece<9;++piece){begin(wide);pair(frame_piece(base,piece,stretch));}

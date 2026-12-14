@@ -12,6 +12,7 @@
 #include "at1_screen_source.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_battle_numbers.hpp"
+#include "at1_battle_pointer.hpp"
 #include "at1_geometry.hpp"
 #include "at1_guest_source_ram.hpp"
 #include "at1_widescreen.hpp"
@@ -59,8 +60,12 @@ std::uint64_t frame_count(){return fixture_frame;}
 std::uint64_t now(){return fixture_frame*(kEeClock/60);}
 std::vector<std::uint64_t> submitted_pointer_frames;
 std::vector<std::pair<std::uint64_t,bool>> pointer_receipts;
-void native_pointer_submitted(std::uint64_t frame,bool,unsigned){submitted_pointer_frames.push_back(frame);}
-void native_pointer_presented(std::uint64_t source,bool success,bool,desktop_input::GeometryReceipt) {
+BattleReceipt pending_battle;
+BattleReceipt native_pointer_submitted(std::uint64_t frame,bool,unsigned) {
+    submitted_pointer_frames.push_back(frame);
+    return std::exchange(pending_battle,{});
+}
+void native_pointer_presented(std::uint64_t source,bool success,bool,desktop_input::GeometryReceipt,BattleReceipt) {
     pointer_receipts.emplace_back(source,success);
 }
 namespace kernel {unsigned pictures{};void pace_picture(){++pictures;}}
@@ -1641,7 +1646,15 @@ void stalled_presentation() {
     display::Owner owner;
     owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
     std::array<std::uint64_t,2> colors{};
+    // Sparse images on both sides of the physical queue capacity. A stalled
+    // reader must see only the exact battle map attached to each source.
+    const auto battle_turn=[&](unsigned n) {return n==0 || n==32 || n==turns-1;};
     auto submit=[&](unsigned n) {
+        if (battle_turn(n)) {
+            auto map=std::make_shared<at1_battle_pointer::Snapshot>();
+            map->frame=fixture_frame;
+            pending_battle=std::move(map);
+        }
         const auto turn=owner.turn(n,{true,0x80000000u+n,0});
         colors[n&1]=turn.present_color().value;
         publish(turn);
@@ -1693,6 +1706,8 @@ void stalled_presentation() {
         }
         if(n)assert(gpu::flush_frames.back()==first+n-1);
         assert(gpu::scanned.native_color==colors[n&1] && gpu::published->source_counter==n);
+        assert(bool(gpu::scanned.battle)==battle_turn(n));
+        if (battle_turn(n)) assert(gpu::scanned.battle->frame==first+n);
         assert(gpu::published->clear.rgba==0x80000000u+n);
     }
     while(ps2::renderer::profile_report_pending())ps2::renderer::render_pending(true,{},0);

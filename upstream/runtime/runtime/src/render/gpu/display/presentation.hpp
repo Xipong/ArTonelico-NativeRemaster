@@ -14,6 +14,7 @@ struct DisplayReceipt {
     std::int64_t thread_cpu_ns{-1};
     session_timing::SourceReceipt timing;
     VisualSceneOutput::Submission recording;
+    BattleReceipt battle{};
 };
 extern DisplayReceipt display_receipt;
 extern std::atomic<std::uint64_t> g_inflight_present_source;

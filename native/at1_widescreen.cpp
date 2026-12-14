@@ -1,6 +1,7 @@
 #include "at1_retail_elf.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_inventory_quantity.hpp"
+#include "at1_item_sheet.hpp"
 #include "at1_guest_source_ram.hpp"
 #include "at1_crafting_pointer.hpp"
 #include "at1_ui_owner.hpp"
@@ -1684,11 +1685,17 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
     // The slot list owns its continuation sprite. It is not interactive
     // geometry for a menu pointer roster or a window-edge HUD image.
     if(advance && memory_card_advance(sp))return;
+    // The item-sheet Page key is not a hit target. A keyboard canvas can
+    // replace this primitive after observation, so it must never reserve an
+    // ordinal in the interactive roster. Keep the same proof across devices.
+    const bool page_hint=kind==0 && sprite==at1_item_sheet::page_sprite &&
+        pg::active.identity.owner==unsigned(at1_desktop_pointer::Owner::items) &&
+        at1_item_sheet::page_hint(c.r[29].d[0]);
     // Each menu row draws the same type-25 backing plate. Its stretched
     // middle is visible in both layouts, including when the outer cap clips.
     const bool main_menu=pg::active.identity.owner==unsigned(at1_desktop_pointer::Owner::main_menu);
     const bool row_body=menu_plate && kind==1 && sprite==0x412234;
-    if(pg::active && pg::active.identity.source==draw.frame && (!main_menu || row_body)) {
+    if(pg::active && pg::active.identity.source==draw.frame && !page_hint && (!main_menu || row_body)) {
         const auto ordinal=pg::issue();
         // 1163B0 saves the row loop's $s1 at list_sp+8. The type-1 writer
         // and widget have 160- and 2224-byte frames below that list.

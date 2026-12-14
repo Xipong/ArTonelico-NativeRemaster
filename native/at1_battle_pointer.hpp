@@ -24,6 +24,7 @@ struct Binding {
 struct Environment {
     std::uint64_t now{}, viewport_revision{}; // current EE clock, NOT collection token
     bool focused{}, exclusive{};             // false for ANY competing modal owner
+    std::uint64_t input_frame{};             // event clock of a matched displayed image
 };
 struct Point { double x{}, y{}; bool operator==(const Point &) const = default; };
 struct Quad { std::array<Point,4> strip{}; bool valid{}; bool operator==(const Quad &) const = default; };
@@ -38,7 +39,6 @@ struct SelectorState {
     Binding binding{};
     Viewport viewport{};
     std::uint64_t frame{};
-    unsigned playout_ticks{}; // display delay confirmed for this exact original
     int count{}, selected{}, turn_id{-1}, origin_x{}, origin_y{};
     std::uint32_t phase{};
     std::array<int,10> ids{};
@@ -50,6 +50,8 @@ struct SelectorState {
     int target_kind{-1}, horizontal_selected{};
 };
 struct Snapshot : SelectorState {
+    std::uint64_t owner_epoch{};
+    bool viewport_matches{};
     std::array<Quad,10> icons{}; // authored projected XYZ per native ring ordinal
     Rect label{};
     bool label_valid{};

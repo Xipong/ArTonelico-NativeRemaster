@@ -21,6 +21,7 @@
 #include "at1_presented_history.hpp"
 #include "at1_hud_source.hpp"
 #include "native_input_protocol.hpp"
+#include "ps2/native_pointer.hpp"
 #include <memory>
 #include <utility>
 #include <type_traits>
@@ -72,12 +73,12 @@ public:
     bool native_lifetime(SourceRam ram, std::uint32_t pc, std::uint32_t slot = 0);
     std::uint32_t pressed_read(Cpu &, SourceRam ram, std::uint32_t original);
     // EE immediately BEFORE GS kPresent post, using that job's exact frame ID.
-    void on_frame_submitted(SourceRam ram, std::uint64_t frame,
-                            bool viewport_matches = true,unsigned playout_ticks = 0);
+    BattleReceipt on_frame_submitted(SourceRam ram, std::uint64_t frame,
+                                     bool viewport_matches = true,unsigned playout_ticks = 0);
     // Render AFTER checked actual surface present; success=false for skip/failure.
     bool on_frame_presented(std::uint64_t frame, bool success,
                             bool source_viewport_matches = true, std::uint32_t timeline = 0,
-                            desktop_input::GeometryReceipt geometry = {});
+                            desktop_input::GeometryReceipt geometry = {}, BattleReceipt battle = {});
     Owner owner() const noexcept { return owner_; } // EE diagnostics only
     at1_crafting_pointer::Binding main_menu_binding() const noexcept;
 private:
@@ -173,7 +174,7 @@ private:
         Owner owner{};
         bool viewport_matches{true};
         std::variant<std::monostate, MenuImage, Navigation, at1_field_pointer::Image,
-            at1_system_menu::PointerSnapshot, at1_battle_pointer::Snapshot> data;
+            at1_system_menu::PointerSnapshot> data;
 
         template<class T, class... Args>
         T &emplace_menu(Args&&... args) {
@@ -190,6 +191,10 @@ private:
     MenuImage geometry_author_;
     std::uint64_t geometry_actions_revision_{};
     void publish_surface(desktop_input::Surface);
+    void present_battle(const BattleReceipt &,std::uint64_t frame,bool viewport_matches);
+    void retire_battle_input(bool navigation);
+    at1_battle_pointer::Environment battle_environment() const;
+    const at1_battle_pointer::Snapshot *battle_image(const desktop_input::PointerCommand &);
     bool recover_system(std::uint64_t source,bool viewport_matches);
     void present_system(const at1_system_menu::PointerSnapshot &,bool viewport_matches,std::uint64_t equivalent_through);
     bool image_fresh(std::uint64_t) const;
@@ -292,11 +297,15 @@ private:
     at1_battle_pointer::SelectorState battle_presented_{};
     // EE-owned bounded history, separate from render's submitted ACK mailbox.
     // A click retains its immutable image even after a newer pulsing sword ACK.
-    ::at1::input::PresentedHistory<at1_battle_pointer::Snapshot,3> battle_acked_;
+    struct ShownBattle {
+        BattleReceipt image;
+        std::uint64_t admitted_at{};
+    };
+    ::at1::input::PresentedHistory<ShownBattle,3> battle_acked_;
     int hovered_command_{-1};
     std::uint64_t battle_hover_epoch_{};
     bool battle_collected_valid_{}, battle_presented_valid_{}, battle_pending_{};
-    std::uint64_t battle_serial_{}, consumed_battle_{};
+    std::uint64_t battle_serial_{}, consumed_battle_{}, battle_barrier_{};
     std::uint32_t battle_setup_sp_{}, battle_setup_owner_{}, battle_turn_{};
     bool attempted_{}, enabled_{};
     ::at1::input::InteractionEnvironment environment_{};
@@ -354,6 +363,7 @@ private:
     struct PresentResult {
         bool shown{}, viewport_matches{};
         desktop_input::GeometryReceipt geometry;
+        BattleReceipt battle;
     };
     using Exchange = at1_input::PresentationExchange<Submitted, PresentResult, input_receipt_capacity>;
     Exchange presentation_;

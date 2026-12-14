@@ -53,7 +53,8 @@ void acknowledge_present(const DisplayReceipt &image, bool success, const Surfac
     at1::window_ui::commit_presented(image.window,shown);
     auto side=image.side;
     if (!side.shown_at(scanout)) side={};
-    if (source) native_pointer_presented(source,shown,image.viewport_matches,image.geometry);
+    if (source) native_pointer_presented(source,shown,image.viewport_matches,image.geometry,
+        shown && image.visible==source ? image.battle : BattleReceipt{});
     if (image.ack_source) session_timing::session.acknowledged(image.timing,shown,completion.returned);
     if (shown && source) hitch_history::observe(hitch_history::Counter::original_ack, scanout);
     if (shown && source && image.viewport_matches && side && tail_trace::includes(scanout)) {
@@ -414,7 +415,7 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
         g_picture.side_balloon,g_picture.pointer_geometry,
         encode_begin,{}, cpu_begin_ms > 0. && cpu_end_ms >= cpu_begin_ms
             ? static_cast<std::int64_t>((cpu_end_ms-cpu_begin_ms)*1e6) : -1, g_picture.timing,
-        std::move(image.recording)};
+        std::move(image.recording),g_picture.battle};
     return PictureAdmission::admitted;
 }
 

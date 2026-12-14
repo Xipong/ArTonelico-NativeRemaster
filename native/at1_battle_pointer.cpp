@@ -90,8 +90,9 @@ bool state(Ram r, Binding b, SelectorState &s) {
     return true;
 }
 bool fresh(const SelectorState &s, Environment e) {
+    const auto event=e.input_frame ? e.input_frame : s.frame;
     return e.focused && e.exclusive && e.viewport_revision==s.viewport.revision &&
-        ::at1::ui_coordinates::source::valid(s.viewport) && s.frame && e.now>=s.frame && e.now-s.frame<=2+s.playout_ticks;
+        ::at1::ui_coordinates::source::valid(s.viewport) && s.frame && event>=s.frame && e.now>=event && e.now-event<=2;
 }
 bool triangle(Point p, Point a, Point b, Point c) {
     const auto cross=[](Point x,Point y,Point z){return (y.x-x.x)*(z.y-x.y)-(y.y-x.y)*(z.x-x.x);};
