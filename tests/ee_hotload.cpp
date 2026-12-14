@@ -24,6 +24,8 @@ extern bool text_cold_boot, labels_cold_boot;
 extern std::uint8_t story_id, label_id;
 extern std::uint64_t next_wide_frame;
 void wide_field(bool);
+void wide_menu(bool shutter);
+bool menu_live();
 extern unsigned snapshots;
 extern unsigned input_timeline_audio_resets, archive_audio_resets;
 }
@@ -292,6 +294,29 @@ int main(int argc,char** argv) {
     expect_quick(4,"late RU payload error rolls back a wide load");
     check(!ps2::halted() && run()==1,"wide rollback preserved original RAM");
     check_input_reset();
+    fixture::wide_menu(true);
+    const auto shutter_snapshots=fixture::snapshots;
+    ps2::quick::load();
+    expect_quick(4,"transition has no rollback owner",ps2::QuickKey::load,unavailable);
+    check(fixture::snapshots==shutter_snapshots,"shutters attempted a checkpoint");
+
+    fixture::wide_menu(false);
+    ps2::quick::load();
+    expect_quick(4,"bad field payload rolls back to Tab");
+    check(!ps2::halted() && run()==1 && fixture::menu_live(),"Tab lost after late failure");
+    wide.at(wide.size()-16)^=1;put_wide();
+    ps2::quick::load();
+    expect_quick(2,"load an existing field from Tab");
+    check(run()==2 && !fixture::menu_live(),"Tab survived field load");
+    fixture::wide_menu(false);
+    ps2::quick_request(ps2::QuickKey::save);
+    ps2::quick::service();
+    fixture::wide_field(true);
+    std::memcpy(ps2::g_ram+base,a,sizeof a);
+    ps2::quick::load();
+    expect_quick(2,"load Tab from the field");
+    check(run()==2 && fixture::menu_live(),"menu payload was not restored");
+    check(ps2::quick_newest_state()==quick_file.string(),"menu F5 shadowed the bootable slot");
     fixture::wide_field(false);
     check(!ps2::load_state(wide.data(),wide.size()),"wide image is never a bootable raw state");
     // A supported warm ELF load replaces instructions without guest FlushCache.

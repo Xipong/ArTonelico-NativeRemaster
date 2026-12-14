@@ -28,6 +28,66 @@ unsigned run_input(){
  st32(R-96,0x31ade8);st32(R-80,0x2c490c);st32(R-56,0x13ccf8);
  input_native(c,0,0);return c.r[2].w[0];
 }
+// A checkpoint at Items owns a suspended Tab frame, the recursive
+// dispatcher and one framework entry. No pending click is checkpoint data.
+void menu_checkpoints() {
+ co.reset_timeline(0);
+ transport.publish_environment({true,true,false,5});
+ constexpr unsigned child=R+29472+32,root=child+44848;
+ Cpu c{};
+ auto step=[&](unsigned pc,unsigned sp) {c.r[29].w[0]=sp;co.before_instruction(c,pc,ram());};
+ st32(root,0x417c30);st16(root+1080,4);st16(root+1058,0);st32(root+44840,0x2bf744);
+ st32(root+12,7);st32(root+24,root+1120);st32(root+1116,7);st16(root+1052,7);
+ step(0x2bf4ec,root+44848);
+ c.r[4].w[0]=root;c.r[5].w[0]=0;c.r[31].w[0]=0x2bf544;
+ step(0x2bf064,root);step(0x2bf544,root);
+ const auto original=co.main_menu_binding().generation;
+ dp::Coordinator::MenuCheckpoint menu,list;
+ check(!co.capture_menu_checkpoint(ram(),0x2bf008,root-16,menu),"shutter accepted as Tab");
+ check(co.capture_menu_checkpoint(ram(),0x2bf69c,root-16,menu)&&menu.root==root&&!menu.items,"Tab not captured");
+ co.reset_timeline(0);
+ check(!co.restore_menu_checkpoint(ram(),0x2bf69c,root-32,menu),"wrong finish stack restored");
+ st16(root+1058,7);
+ check(!co.restore_menu_checkpoint(ram(),0x2bf69c,root-16,menu),"out-of-range Tab row restored");
+ st16(root+1058,0);
+ check(co.restore_menu_checkpoint(ram(),0x2bf69c,root-16,menu),"Tab restore");
+ co.frame_boundary(ram());
+ check(co.owner()==dp::Owner::main_menu && co.main_menu_binding().generation>original,"Tab lifetime not renewed");
+ c.r[2].w[0]=1;step(0x2bf5b0,root);step(0x2bf4ec,root);
+ birth_items();
+ st32(root-8,0x2bf5dc);st32(child-16,0x2bf568);st32(R+29464,0x2bf38c);st32(R-16,0x2c54b0);
+ check(!co.capture_menu_checkpoint(ram(),0x13cd58,R-64,list),"absent framework accepted as Items");
+ c.r[4].w[0]=R;c.r[5].w[0]=0;c.r[29].w[0]=R;c.r[31].w[0]=0x2c54b0;
+ co.menu_keyboard_observe(c,0x13cc38,ram());
+ check(co.capture_menu_checkpoint(ram(),0x13cd58,R-64,list)&&list.root==root&&list.items==R,"Items not captured");
+ st16(R,1);
+ check(!co.capture_menu_checkpoint(ram(),0x13cd58,R-64,list),"Items modal captured as a list");
+ st16(R,0);
+ const auto entry_word=ld32(0x2c54a4);st32(0x2c54a4,0);
+ check(!co.capture_menu_checkpoint(ram(),0x13cd58,R-64,list),"unrestorable Items accepted for rollback");
+ st32(0x2c54a4,entry_word);
+ present_items();click_items();
+ co.reset_timeline(0);
+ st32(R+29464,0);
+ check(!co.restore_menu_checkpoint(ram(),0x13cd58,R-64,list),"unrelated framework restored as Items");
+ st32(R+29464,0x2bf38c);st16(R,1);
+ check(!co.restore_menu_checkpoint(ram(),0x13cd58,R-64,list),"modal restored as Items");
+ st16(R,0);
+ st32(0x2c54a4,0);
+ check(!co.restore_menu_checkpoint(ram(),0x13cd58,R-64,list),"untrusted Items owner restored");
+ st32(0x2c54a4,entry_word);
+ check(co.restore_menu_checkpoint(ram(),0x13cd58,R-64,list),"Items restore");
+ co.frame_boundary(ram());
+ check(co.owner()==dp::Owner::items,"Items lifetime not renewed");
+ const auto before=dispatch_count;
+ run_mapping();check(dispatch_count==before,"click crossed restored timeline");
+ present_items();click_items();run_mapping();
+ check(dispatch_count==before+1 && run_input()==1,"fresh Items click missing after restore");
+ c.r[16].w[0]=R;c.r[29].w[0]=R-48;co.menu_keyboard_observe(c,0x13cd68,ram());
+ c.r[29].w[0]=R;co.items_observe(c,0x2c54bc,ram());
+ step(0x2bf6cc,child);c.r[18].w[0]=root;step(0x2bf5dc,root);
+ check(co.owner()==dp::Owner::main_menu && co.main_menu_binding().active,"Items lost its suspended Tab parent");
+}
 int main(int argc,char **argv){try{
  check(argc==2,"ELF");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
@@ -178,6 +238,8 @@ int main(int argc,char **argv){try{
   check(run_input()!=2,"unproven wide cancellation");wide.finish_frame(tick);
   transport.publish_environment({true,true,true,3});
  }
+#else
+ menu_checkpoints();
 #endif
  std::cout<<"Items desktop kernel/coordinator PASS: CPU only, no game/GPU\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
