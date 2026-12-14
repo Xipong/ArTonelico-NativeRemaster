@@ -5,9 +5,9 @@
 #include "at1_world_map_timing.hpp"
 #include "at1_scene_source.hpp"
 #include "at1_visual_state.hpp"
+#include "ps2/ee_clock.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
-#include "ps2/system.hpp"
 #include <array>
 #include <bit>
 #include <cstring>

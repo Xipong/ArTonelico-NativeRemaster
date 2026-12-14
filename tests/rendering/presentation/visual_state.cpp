@@ -809,6 +809,7 @@ int main() {
         m[0][1]=float(std::sin(angle));m[1][0]=-m[0][1];
         return m;
     };
+    using MotionKind=visual_state::TransformMotion::Kind;
     // A pure displacement may not perturb the authored axes through
     // quaternion reconstruction, even by one bit on a scaled model.
     for (unsigned degrees=1;degrees<=180;++degrees) {
@@ -823,6 +824,18 @@ int main() {
         auto expected=from;
         expected[3]={5,-2,1,1};
         assert(!std::memcmp(&pose.model,&expected,sizeof expected));
+        assert(segment.motion && segment.motion->kind==MotionKind::translation);
+    }
+    // A fixed basis alone does not prove a continuous transform. Even when
+    // both endpoints share the same invalid axes, delay motion until the cut.
+    for(float axis:{0.f,1.f}) {
+        auto from=identity;
+        from[1]={axis,axis,0,0}; // singular or sheared
+        auto to=from;
+        to[3][0]=42.f;
+        const visual_state::TransformMotion cut;
+        assert(cut.at(from,to,.5f)==from && cut.kind==MotionKind::cut);
+        assert(cut.at(from,to,1.f)==to);
     }
     const auto rotated=visual_state::TransformMotion{}.at(turn(170),turn(-170),.5f);
     close(rotated[0][0],-1);close(rotated[0][1],0);
@@ -838,10 +851,10 @@ int main() {
         WorldDraw first,last;
         segment.sample(first,0);segment.sample(last,100);
         assert(first.model==a && last.model==b && segment.motion &&
-               !segment.motion->from.continuous && !segment.motion->to.continuous);
+               segment.motion->kind==MotionKind::unprepared);
         cut.sample(first,50);cut.sample(last,100);
         assert(first.model==a && last.model==b && cut.motion &&
-               !cut.motion->from.continuous && !cut.motion->to.continuous);
+               cut.motion->kind==MotionKind::unprepared);
         std::latch readers(2);
         Matrix concurrent[2];
         const auto read=[&](unsigned i) {
@@ -853,17 +866,71 @@ int main() {
         std::thread reader(read,0);
         read(1);reader.join();
         assert(concurrent[0]==rotated && concurrent[1]==rotated &&
-               segment.motion->from.continuous && segment.motion->to.continuous);
+               segment.motion->kind==MotionKind::rotation);
         // The exact authored signed zero is kept for stationary bases.
         WorldActorPose a_pose{{0,0,0,1},{a[0],a[1],a[2]},0x80808080};
         auto b_pose=a_pose;b_pose.billboard={b[0],b[1],b[2]};
         const visual_state::ActorSegment actor_segment({1,0},a_pose,{1,100},b_pose,false,
             visual_state::ActorSegment::orientation);
         assert(actor_segment.at(100).pose.billboard==b_pose.billboard &&
-               actor_segment.orientation_motion && !actor_segment.orientation_motion->from.continuous);
+               actor_segment.orientation_motion && actor_segment.orientation_motion->kind==MotionKind::unprepared);
         const auto sampled=actor_segment.at(50).pose.billboard;
         assert((sampled==Basis{rotated[0],rotated[1],rotated[2]}) &&
-               actor_segment.orientation_motion->from.continuous);
+               actor_segment.orientation_motion->kind==MotionKind::rotation);
+    }
+
+    // The camera uses the same shortest arc in either sampling order.
+    {
+        auto from=camera(0,1),to=camera(100,2);
+        const auto a=turn(170),b=turn(-170);
+        from.axes={a[0],a[1],a[2]};
+        to.axes={b[0],b[1],b[2]};
+        from.view=scene_camera::view_from_pose(from.axes,from.eye,from.bias_zoom);
+        to.view=scene_camera::view_from_pose(to.axes,to.eye,to.bias_zoom);
+        const visual_state::CameraSegment camera_turn(from,to,false);
+        for(int time:{75,25,50}) {
+            const auto view=camera_turn.sample(time);
+            const auto expected=turn(170+.2*time);
+            close(view.axes[0][0],expected[0][0]);
+            close(view.axes[0][1],expected[0][1]);
+            assert(view.view==scene_camera::view_from_pose(view.axes,view.eye,view.bias_zoom));
+        }
+        assert(camera_turn.sample(0)==from && camera_turn.sample(100)==to);
+    }
+
+    // Two fractional readers may first touch the same wrapping particle
+    // turn at different phases. A new endpoint at the same time owns its
+    // own direction, leaving the old lease unchanged.
+    {
+        const auto heading=[&](double degrees) {
+            const auto m=turn(degrees);
+            return Vector{4,5,m[0][0],m[0][1]};
+        };
+        WorldDraw first,last;
+        first.particle.extent_rotation=heading(170);
+        last.particle.extent_rotation=heading(-170);
+        visual_state::ObjectOwner owner;
+        owner.publish(first,{1,0});
+        const auto original=owner.publish(last,{1,100});
+        last.particle.extent_rotation=heading(150);
+        const auto edited=owner.publish(last,{1,100});
+        std::latch readers(2);
+        const auto read=[&](int time,double degrees) {
+            WorldPose pose;
+            readers.arrive_and_wait();
+            original->sample(pose,time);
+            const auto expected=heading(degrees);
+            close(pose.particle.extent_rotation[2],expected[2]);
+            close(pose.particle.extent_rotation[3],expected[3]);
+        };
+        std::thread reader(read,25,175.);
+        read(75,-175.);reader.join();
+        WorldPose pose;
+        edited->sample(pose,50);
+        close(pose.particle.extent_rotation[2],heading(160)[2]);
+        close(pose.particle.extent_rotation[3],heading(160)[3]);
+        original->sample(pose,100);
+        assert(pose.particle.extent_rotation==heading(-170));
     }
 
     // Non-interpolable transforms are discrete events, not early jumps.

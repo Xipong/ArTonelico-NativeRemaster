@@ -82,9 +82,6 @@ MODULES=(
  'native/at1_map_captions.hpp','native/at1_caption_image.hpp','native/at1_result_captions.hpp','native/at1_enemy_name_captions.hpp',
 )
 
-def module_sources(project):
-    return {name:sha(plain_path(project/name).read_bytes()) for name in MODULES}
-
 def validate_retired_calls(files):
     """Resolve cross-unit dispatch slots and scheduler PCs against retired source ranges."""
     families = (
@@ -130,9 +127,7 @@ def transform(files, elf):
         if source is not original:
             results[name]=source.encode('ascii')
     validate_retired_calls(results)
-    project=Path(__file__).resolve().parents[1]
     record={'format':'at1-screen-unit-output-v1',
             'input':{'elf_sha256':ELF_SHA256},
-            'instrumenter_sha256':sha(Path(__file__).read_bytes()),
-            'module_sources':module_sources(project)}
+            'instrumenter_sha256':sha(Path(__file__).read_bytes())}
     return results, record

@@ -160,7 +160,6 @@ void prepare_native_scene_pipelines() {
 
 bool init_scene(Context &ctx) {
     using namespace live;
-    if (SC.on) return LV.ctx.device == ctx.device;
     auto limits=AT1_VK_LIMITS_INIT;
     if (at1VkDeviceGetLimits(ctx.device,&limits)!=At1VkStatus_Success ||
         !limits.minUniformBufferOffsetAlignment)
@@ -186,6 +185,22 @@ bool init_scene(Context &ctx) {
         at1VkDeviceHasFeature(ctx.device,At1VkFeatureName_MultiDrawIndirectCount);
     // Integer materials retain their own attachment layout; native materials use D32.
     if (!build_layouts(ctx)) return false;
+    if (!native_depth_sync.initialize(ctx.device)) return false;
+    if (!native_texture_decoder.init(ctx.device,ctx.discrete_adapter)) return false;
+    LV.dummy_buf = make_buffer(ctx, 256, At1VkBufferUsage_Storage);
+    At1VkTextureDescriptor td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    td.size = {1, 1, 1};
+    td.mipLevelCount = 1;
+    td.format = At1VkTextureFormat_RGBA8Unorm;
+    td.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_StorageBinding;
+    LV.dummy_tex = at1VkDeviceCreateTexture(ctx.device, &td);
+    td.format = At1VkTextureFormat_R32Uint;
+    td.usage = At1VkTextureUsage_TextureBinding;
+    LV.dummy_depth = at1VkDeviceCreateTexture(ctx.device, &td);
+    return LV.dummy_buf && LV.dummy_tex && LV.dummy_depth;
+}
+
+bool internal::prepare_scene_utilities(Context &ctx) {
     if (g_gpu.world_indirect) {
         g_gpu.world_indirect_compute=descriptors::compute(ctx.device,g_gpu.world_indirect_compute_pl,
             g_gpu.raster_utility_module,sv("generate_world_indirect"),sv("native world GPU visibility"));
@@ -201,23 +216,10 @@ bool init_scene(Context &ctx) {
     g_gpu.world_uv_pipeline=descriptors::compute(ctx.device,g_gpu.world_uv_pl,
         g_gpu.raster_utility_module,sv("resolve_world_uv"),sv("native source UV value"));
     if(!g_gpu.world_uv_pipeline)throw std::runtime_error("Cannot create native UV value pipeline");
-    if (!native_depth_sync.initialize(ctx.device)) return false;
-    if (!native_texture_decoder.init(ctx.device,ctx.discrete_adapter)) return false;
     make_scene_canvas_pipeline(ctx);
     if (!g_gpu.scene_canvas_layout || !g_gpu.scene_canvas) return false;
-    LV.dummy_buf = make_buffer(ctx, 256, At1VkBufferUsage_Storage);
-    At1VkTextureDescriptor td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
-    td.size = {1, 1, 1};
-    td.mipLevelCount = 1;
-    td.format = At1VkTextureFormat_RGBA8Unorm;
-    td.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_StorageBinding;
-    LV.dummy_tex = at1VkDeviceCreateTexture(ctx.device, &td);
-    td.format = At1VkTextureFormat_R32Uint;
-    td.usage = At1VkTextureUsage_TextureBinding;
-    LV.dummy_depth = at1VkDeviceCreateTexture(ctx.device, &td);
-    if (!(LV.dummy_buf && LV.dummy_tex && LV.dummy_depth)) return SC.on = false;
-
-    return SC.on = true;
+    live::surface_resampler.prepare(ctx.device);
+    return true;
 }
 
 void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs) {

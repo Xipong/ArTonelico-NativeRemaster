@@ -183,20 +183,14 @@ def install(test, port, project, put, json_put):
             record = {'format': authored.FORMAT, 'slice': authored.PRODUCTION,
                       'elf_sha256': port.RESOURCE_ELF_SHA, 'units': units, 'native_plan': emitted}
         elif mode == 'screen':
-            import importlib.util
-            spec = importlib.util.spec_from_file_location('_fixture_screen', project/'tools/instrument_screen_units.py')
-            screen = importlib.util.module_from_spec(spec)
-            search = sys.path[:]
-            try:
-                sys.path.insert(0,str(project/'tools'));spec.loader.exec_module(screen)
-            finally:
-                sys.path[:] = search
-            for name in screen.MODULES:
+            modules = port.screen_source_paths(project)
+            for name in modules:
                 data = (project/name).read_bytes()
                 put(test.project,name,data)
                 if name.startswith('upstream/runtime/'):
                     put(test.runtime,name.removeprefix('upstream/runtime/'),data)
-            record.update(format='at1-screen-unit-output-v1',module_sources=screen.module_sources(test.project))
+            record.update(format='at1-screen-unit-output-v1',
+                          module_sources={name: port.digest(test.project/name) for name in modules})
         elif mode == 'texture_label':
             modules = (*build._NATIVE_SOURCES.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')
             assets = [put(generated, name, '// invented caption binding\n') for name in

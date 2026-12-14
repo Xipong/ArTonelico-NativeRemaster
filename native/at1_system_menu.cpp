@@ -786,27 +786,33 @@ std::int64_t run_right24(std::span<const at1::native_ui::Quad> line) {
     return right;
 }
 bool draw_pc_help(std::u32string_view text, int x, int y, int width, at1::native_ui::Raster raster,
-                  std::vector<at1::native_ui::Quad> &out) {
+                  std::vector<at1::native_ui::Quad> &out, bool key_list=false) {
     namespace ui = at1::native_ui;
     std::vector<ui::Quad> line;
     if (!::at1::text_renderer::line(text,0,y,raster,line)) return false;
     if (line.empty()) return true;
     const auto right = run_right24(line), fit = std::int64_t(width) * 24;
     std::size_t end = line.size(), next = end;
-    if (right > fit) {
+    if (right > fit || line.size()>line_glyphs) {
         // Choose the last word break which fits both lines. A long device
         // name or error token can break between glyphs instead of clipping.
         end = 0;
-        for (std::size_t i = line.size()-1; i && !end; --i) {
-            if (text[i] != U' ' || text[i-1] == U' ') continue;
-            auto after = i+1;
-            while (after < text.size() && text[after] == U' ') ++after;
-            if (after < text.size() && run_right24(std::span(line).first(i)) <= fit && right-ui::origin24(line[after]) <= fit) {
-                end = i; next = after;
+        const auto fits=[&](std::size_t first,std::size_t after) {
+            return first<=line_glyphs && after<line.size() && line.size()-after<=line_glyphs &&
+                run_right24(std::span(line).first(first))<=fit && right-ui::origin24(line[after])<=fit;
+        };
+        // Prefer a line break between bindings over splitting "Right Ctrl".
+        for (bool keys_only:{true,false}) {
+            if(keys_only && !key_list)continue;
+            for (std::size_t i=line.size()-1;i && !end;--i) {
+                if(text[i]!=U' ' || text[i-1]==U' ' || (keys_only && text[i-1]!=U','))continue;
+                auto after=i+1;
+                while(after<text.size() && text[after]==U' ')++after;
+                if(fits(i,after)){end=i;next=after;}
             }
         }
         for (std::size_t i = line.size()-1; i && !end; --i)
-            if (run_right24(std::span(line).first(i)) <= fit && right-ui::origin24(line[i]) <= fit) end = next = i;
+            if (fits(i,i)) end = next = i;
         if (!end) return false;
     }
     const auto continuation_x = next < line.size() ? ui::origin24(line[next]) : 0;
@@ -1310,6 +1316,7 @@ int draw_native_list_impl(Cpu &c, const PageBinding &b, ChromeLoadRequest *cold)
     pointer.frame=ps2::frame_count()+1;
     const auto pointer_environment=desktop_input::pointer_bridge().environment();
     pointer.viewport=pointer_environment.viewport_revision;
+    bool selected_key_overflow=false;
     for (unsigned slot = 0; slot < (is_root?1u+model.exit_available:text_lines); ++slot) {
         const unsigned i=is_root?entry_index+slot:slot;
         const auto style = text_style(i,b,wide_child,model.exit_available);
@@ -1319,17 +1326,42 @@ int draw_native_list_impl(Cpu &c, const PageBinding &b, ChromeLoadRequest *cold)
         auto raster=page_raster;
         const auto draw_line = [&](std::u32string_view text) {
             switch (style.role) {
-            case TextRole::help:
-                return draw_pc_help(text,x,y,int(help_plate(b,wide_child).width-2*b.pc_help[2]),raster,quads);
+            case TextRole::help: {
+                const int width=int(help_plate(b,wide_child).width-2*b.pc_help[2]);
+                auto keys=::at1::pc_settings::key_details(model,selected_key_overflow);
+                while(!keys.empty()) {
+                    if(draw_pc_help(keys,x,y,width,page_raster,quads,true))return true;
+                    const auto end=keys.rfind(U", ");
+                    if(end==keys.npos)break;
+                    keys.resize(end);
+                    keys+=U" ...";
+                }
+                return draw_pc_help(text,x,y,width,raster,quads);
+            }
             case TextRole::entry: {
                 const auto plate=i==exit_index?exit_plate:pc_entry_plate(model.exit_available);
                 return draw_pc_row(text,x,plate.x+plate.width-10,y,raster,quads);
             }
-            case TextRole::heading:
-                return ::at1::text_renderer::line(text,x,y,raster,quads);
+            case TextRole::heading: {
+                // line() targets the full source surface. The last fixed-size
+                // tile is the rightmost one on the narrower settings canvas.
+                // Roll back only this run so the built-in heading can retry.
+                const auto start=quads.size();
+                if (!::at1::text_renderer::line(text,x,y,raster,quads)) return false;
+                if (quads.size()==start || ui::valid_quad(quads.back(),canvas.width,canvas.height)) return true;
+                quads.resize(start);
+                return false;
+            }
             case TextRole::row: {
                 const auto plate = child_plate(i - 1, wide_child);
-                return draw_pc_row(text, x, plate.x + plate.width - 10, y, raster, quads);
+                const int right=plate.x+plate.width-10;
+                if(draw_pc_row(text,x,right,y,raster,quads))return true;
+                // A custom name can fit the glyph cap but exceed the pixel
+                // budget. Keep its action visible and offer the full name below.
+                if(layout.actions[i-1]!=Command::key_edit)return false;
+                selected_key_overflow|=model.selected==i-1;
+                return draw_pc_row(std::u32string(text.substr(0,text.find(U": ")))+U": ...",
+                                   x,right,y,raster,quads);
             }
             }
             return false;
@@ -1584,7 +1616,21 @@ const PointerSnapshot *pointer_collect(std::uint64_t frame,std::uint64_t viewpor
     if(!valid || !viewport_matches)pointer_run={};
     else if(pointer_run.last+1!=frame || pointer_run.generation!=pointer_draw.generation)
         pointer_run={frame,frame,pointer_draw.generation};
-    else pointer_run.last=frame;
+    else {
+        // Present publishes the new visible source before its ACK reaches EE.
+        // Same-generation hover can still move arrows. A new focus needs its
+        // own receipt, as do arrows masked by recovery of an older image.
+        if(pointer_surface && pointer_shown_through==pointer_run.last &&
+           pointer_shown.generation==pointer_draw.generation &&
+           pointer_shown.frame>=pointer_run.first && pointer_shown.frame>=pointer_focus_frame &&
+           pointer_shown.page->model.selected==pointer_draw.page->model.selected &&
+           pointer_shown.original==pointer_draw.original && pointer_shown.arrows==pointer_draw.arrows &&
+           pointer_shown.arrow_row==pointer_draw.arrow_row &&
+           desktop_input::pointer_bridge().extend_settings_source(pointer_surface,pointer_shown.frame,
+               frame,pointer_draw.viewport,pointer_draw.wide))
+            pointer_shown_through=frame;
+        pointer_run.last=frame;
+    }
     return valid?&pointer_draw:nullptr;
 }
 std::uint64_t recover_pointer_source(std::uint64_t frame,std::uint64_t displayed,std::uint64_t viewport,PointerSnapshot &out) {

@@ -369,7 +369,9 @@ ps2::at1_system_menu::HostView system_settings_view() {
             auto text=keymap::keys_text(g_keys,action);
             for(auto &c:text)if(static_cast<unsigned char>(c)<32||static_cast<unsigned char>(c)>=127)c='?';
             result.key_rows[i].action=unsigned(action);
-            std::snprintf(result.key_rows[i].keys.data(),result.key_rows[i].keys.size(),"%.40s",text.c_str());
+            auto &keys=result.key_rows[i].keys;
+            const auto preview=::at1::pc_settings::key_preview(text,keys.size()-1);
+            std::copy(preview.begin(),preview.end(),keys.begin());
         }
         result.note=result.key_capture&&g_controls_note.empty()?at1::settings::StatusMessage{StatusCode::capture}:g_controls_note;
     }

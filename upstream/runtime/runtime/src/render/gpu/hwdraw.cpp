@@ -4,9 +4,9 @@
 namespace ps2::renderer::gpu::hw {
 
 bool scene_init(Context &ctx) {
+    if (live::SC.on) return live::LV.ctx.device==ctx.device;
     live::world_uv_releases.reopen();
     if (!init_scene(ctx)) return false;
-    live::surface_resampler.prepare(ctx.device);
     FixedRasterInputs fixed;
     const bool interlock=at1VkDeviceHasOrderedFragmentInterlock(ctx.device) && live::native_depth_sync.prepare_interlock();
     if (!prepare_field_inputs(fixed,interlock)) return false;
@@ -39,10 +39,11 @@ bool scene_init(Context &ctx) {
     sprite_materials(fixed,PipelineUse::Collect);
     prepare_scene_pipelines();
     prepare_native_scene_pipelines();
-    compile_raster_programs();
+    if (!compile_scene_programs()) return false;
     field_materials(fixed,PipelineUse::Draw);
     map_materials(fixed,PipelineUse::Draw);
     sprite_materials(fixed,PipelineUse::Draw);
+    live::SC.on=true;
     return true;
 }
 

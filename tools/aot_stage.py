@@ -4,9 +4,11 @@ from collections import deque
 from functools import lru_cache
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import struct
 from types import MappingProxyType
 
@@ -175,14 +177,22 @@ def source_inventory(project):
     """One dependency owner for code generation and its native consumers."""
     project = plain_path(project).resolve()
     files = aot_tool_inventory(project)
-    for pattern in ('native/**/*',
-                    'upstream/runtime/runtime/include/**/*', 'upstream/runtime/runtime/src/**/*',
-                    'upstream/runtime/engine/**/*', 'upstream/runtime/recomp/**/*'):
-        for path in project.glob(pattern):
-            if path.suffix not in ('.json', '.hpp', '.h', '.cpp', '.inc', '.inl', '.rs', '.toml') or not path.is_file():
-                continue
-            plain_path(path)
-            files[path.relative_to(project).as_posix()] = sha(path.read_bytes())
+    for root in ('native', 'upstream/runtime/runtime/include', 'upstream/runtime/runtime/src',
+                 'upstream/runtime/engine', 'upstream/runtime/recomp'):
+        # Check the directory chain once for its siblings on each traversal.
+        # Every file still needs a fresh type check and content hash.
+        for directory, _, names in os.walk(project / root):
+            folder = plain_path(directory)
+            prefix = folder.relative_to(project).as_posix() + '/'
+            for name in names:
+                path = folder / name
+                if path.suffix not in ('.json', '.hpp', '.h', '.cpp', '.inc', '.inl', '.rs', '.toml'):
+                    continue
+                mode = path.lstat().st_mode
+                if stat.S_ISLNK(mode):
+                    raise ValueError('symlink path refused: ' + str(path))
+                if stat.S_ISREG(mode):
+                    files[prefix + name] = sha(path.read_bytes())
     return dict(sorted(files.items()))
 
 

@@ -264,9 +264,10 @@ unsigned raster_compiler_lanes(unsigned hardware,const char *override_lanes) {
             throw std::invalid_argument("AT1_NATIVE_PROGRAM_LANES must be 1..16");
         return requested;
     }
-    // Preserve the four-lane default on ordinary CPUs. Larger hosts can use
-    // half their logical threads, bounded to eight compiler lanes.
-    return std::min(hardware,std::clamp(hardware/2,4u,8u));
+    // No gameplay or presentation worker is active during scene admission.
+    // Leave one logical CPU for the host and concurrent asset checks on
+    // larger machines. Keep the four-lane floor and the eight-lane ceiling.
+    return std::min(hardware,std::clamp(hardware-1,4u,8u));
 }
 
 std::vector<RasterProgram *> raster_compile_order(std::span<RasterProgram> programs) {
@@ -293,9 +294,9 @@ std::vector<RasterProgram *> raster_compile_order(std::span<RasterProgram> progr
     return jobs;
 }
 
-void compile_raster_programs() {
+bool compile_scene_programs() {
     const auto jobs=raster_compile_order(raster_programs);
-    if(jobs.empty())return;
+    if(jobs.empty())return false;
     using Clock=std::chrono::steady_clock;
     const auto start=Clock::now();
     std::atomic_size_t next{};
@@ -314,6 +315,7 @@ void compile_raster_programs() {
     const auto requested=std::min(jobs.size(),std::size_t(raster_compiler_lanes(
         std::thread::hardware_concurrency(),std::getenv("AT1_NATIVE_PROGRAM_LANES"))));
     std::size_t lanes=1;
+    double utility_ms{};
     {
         std::vector<std::jthread> workers;
         workers.reserve(requested-1);
@@ -321,6 +323,13 @@ void compile_raster_programs() {
             try {workers.emplace_back(compile);++lanes;}
             catch(const std::system_error &) {break;} // existing lanes and caller finish the roster
         }
+        // The owner prepares compute and surface programs while workers
+        // consume the immutable raster descriptors. It then helps drain
+        // that same queue. Even on failure all workers join here, before
+        // their borrowed layouts and shader modules can be released.
+        const auto begin=Clock::now();
+        if(!prepare_scene_utilities(*g_gpu.ctx))return false;
+        utility_ms=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
         compile();
     }
     for(auto *job:jobs) {
@@ -333,9 +342,10 @@ void compile_raster_programs() {
         job->source.reset();
     }
     const double elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
-    std::fprintf(stderr,"[native-programs] programs=%zu lanes=%zu ms=%.2f driver_call_sum_ms=%.2f driver_call_max_ms=%.2f\n",
+    std::fprintf(stderr,"[native-programs] programs=%zu lanes=%zu ms=%.2f driver_call_sum_ms=%.2f driver_call_max_ms=%.2f utility_ms=%.2f\n",
         jobs.size(),lanes,elapsed,std::accumulate(durations.begin(),durations.end(),0.),
-        *std::max_element(durations.begin(),durations.end()));
+        *std::max_element(durations.begin(),durations.end()),utility_ms);
+    return true;
 }
 
 At1VkRenderPipelineDescriptor raster_descriptor(At1VkPipelineLayout layout,const char *vertex,

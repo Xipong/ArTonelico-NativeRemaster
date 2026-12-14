@@ -61,6 +61,7 @@ unsigned chrome_lists = 0, chrome_records = 0;
 bool resumed_source=false;
 unsigned resumed_pc_captions=0;
 std::string diagnostic_note, expected_diagnostic_ink;
+std::u32string last_pc_heading;
 bool expected_note_wrap=false;
 bool saw_pc_entry = false, saw_pc_title = false, expected_page = false;
 bool reject_native = false, widescreen = false;
@@ -82,7 +83,7 @@ constexpr menu::HostView::KeyRow control_row(keymap::Action action,const char (&
 }
 constexpr menu::HostView::KeyRow control_rows[] {
     control_row(keymap::R2,"M"), control_row(keymap::Cross,"Left Ctrl, Right Ctrl, Backspace"),
-    control_row(keymap::Circle,"Enter, Keypad Enter, Space, E, Middle Mo"), control_row(keymap::Triangle,"Tab, T"),
+    control_row(keymap::Circle,"Enter, Keypad Enter, Space, E, Middle Mouse"), control_row(keymap::Triangle,"Tab, T"),
     control_row(keymap::LeftUp,"W"), control_row(keymap::LeftDown,"S"), control_row(keymap::LeftLeft,"A"), control_row(keymap::LeftRight,"D"),
     control_row(keymap::DpadUp,"Up"), control_row(keymap::DpadDown,"Down"), control_row(keymap::DpadLeft,"Left"), control_row(keymap::DpadRight,"Right"),
     control_row(keymap::RightUp,"I"), control_row(keymap::RightDown,"K"), control_row(keymap::RightLeft,"J"), control_row(keymap::RightRight,"L"),
@@ -188,6 +189,19 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
                     };
                     check(has_ink(false) && has_ink(true),"Controls lost an action or key binding");
                 }
+                const auto selected=frames.at(frame).selected;
+                if(!controls_page && (selected==1 || selected==2)) {
+                    // The Japanese glyph bank measures ASCII separately. A
+                    // complete default list needs two lines and one break.
+                    const auto on_line=[&](int y) {
+                        return std::count_if(canvas.glyphs.begin(),canvas.glyphs.end(),
+                            [&](const auto &q){return q.y==y;});
+                    };
+                    const auto upper=on_line(306),lower=on_line(320);
+                    check(upper>0 && lower>0 && upper<=30 && lower<=30 &&
+                          std::size_t(upper+lower+1)==std::strlen(control_rows[selected].keys.data()),
+                          "JP Controls lost part of the selected binding list");
+                }
                 ++controls_canvases;
             }
             const auto bit=1u<<japanese_pages;
@@ -218,6 +232,10 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
         std::u32string caption;
         for(const auto &q:canvas.glyphs)
             caption.push_back(char32_t(q.glyph.alpha4[0])|(char32_t(q.glyph.alpha4[1])<<8));
+        if(child) {
+            const auto end=std::find_if(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q){return q.y!=0;});
+            last_pc_heading=caption.substr(0,end-canvas.glyphs.begin());
+        }
         const bool title=caption.find(U"Настройки ПК")!=std::u32string::npos;
         saw_pc_entry |= !child && title;
         saw_pc_title |= child && title;
@@ -758,6 +776,25 @@ int main(int argc, char **argv) {
         diagnostic_note.assign(95, 'W'); // full host buffer, visible cap30
         expected_diagnostic_ink.assign(30,'W');expected_note_wrap=true;
         wrapper(true);
+        // The same edited heading can fit the wide page but exceed the
+        // classic canvas. Keep the two-line help visible in either case.
+        for(bool wide:{false,true}) {
+            widescreen=wide;
+            for(unsigned count:{26u,28u,29u}) {
+                const auto catalog=at1::pc_settings_text::Catalog::parse(
+                    "AT1-PC-SETTINGS-LANG 1\nsettings.title = "+std::string(count,'W')+"\n",
+                    at1::pc_settings::text_fields);
+                check(catalog && !catalog->empty(),"editable PC heading");
+                menu::host_set_pc_settings_text(*catalog);
+                last_pc_heading.clear();
+                wrapper(true);
+                const bool fits=(wide?53:66)+14*count<=(wide?456:432);
+                check(last_pc_heading==(fits?std::u32string(count,U'W'):U"Настройки ПК"),
+                      "PC heading did not fall back at the actual canvas edge");
+            }
+        }
+        menu::host_set_pc_settings_text({});
+        widescreen=false;
         // A live native receiver owns the source caption throughout the real
         // lifecycle. Its rejection terminates the draw before any text replay.
         diagnostic_note.assign(30, 'W');
@@ -804,6 +841,10 @@ int main(int argc, char **argv) {
                 // Actual selector movement/down then left on the output FPS row.
                 frames.insert(frames.begin()+3,{{64,1},{64,2},{64,3},{128,3},{0,3}});
                 frames[8].selected=3;
+            }
+            if(japanese_pages==5) {
+                frames.insert(frames.begin()+3,{{64,1},{64,2}});
+                frames[5].selected=2;
             }
             if (japanese_pages!=5) wrapper(true,false,japanese_pages==1);
             else for (bool wide:{false,true}) {

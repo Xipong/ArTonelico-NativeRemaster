@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cpu.hpp"
+#include "ee_clock.hpp"
 #include "at1_input_events.hpp"
 #include "scripted_input.hpp"
 
@@ -14,7 +15,6 @@
 
 namespace ps2 {
 
-inline constexpr std::uint64_t kEeClock = 294912000ull;
 inline constexpr std::uint32_t kHandlerReturn = 0x00001000u;
 inline constexpr std::uint32_t kIdle = 0x00001010u;
 
@@ -74,9 +74,7 @@ struct ThreadContext {
 void save_context(const Cpu &c, ThreadContext &t);
 void load_context(Cpu &c, const ThreadContext &t);
 
-std::uint64_t now();
 std::uint64_t rtc_seconds();  // the clock the game reads, in seconds since 1970 (UTC), see Options::rtc_epoch
-std::uint64_t hblank_cycles();
 void set_budget(Cpu &c, std::int64_t cycles);
 void schedule(int event, std::uint64_t at, std::function<void()> action);
 std::uint64_t scheduled_at(int event);

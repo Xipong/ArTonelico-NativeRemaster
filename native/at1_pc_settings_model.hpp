@@ -218,6 +218,36 @@ inline std::u32string ascii(std::string_view text) {
     return out;
 }
 
+// The host and the localized row have different budgets. Keep whole SDL
+// names at both boundaries. Only the display copy ever gets an ellipsis.
+static_assert(View::KeyRow{}.keys.size()==2*source_line_glyphs+1);
+inline std::string key_preview(std::string_view keys,std::size_t limit) {
+    if(keys.size()<=limit)return std::string(keys);
+    if(limit<4)return std::string(limit,'.');
+    const auto end=keys.rfind(", ",limit-4);
+    if(end==keys.npos || !end)return "...";
+    return std::string(keys.substr(0,end))+" ...";
+}
+inline std::u32string_view key_action_name(unsigned action, Locale locale) {
+    constexpr std::array<std::u32string_view,24> names{U"Up",U"Down",U"Left",U"Right",U"LS Up",U"LS Down",U"LS Left",U"LS Right",U"RS Up",U"RS Down",U"RS Left",U"RS Right",U"Jump/Back",U"Talk/OK",U"Square",U"Game menu",U"L1",U"R1",U"L2",U"Area map",U"L3",U"R3",U"Start",U"Select"};
+    constexpr std::array<std::u32string_view,24> ru{U"Вверх",U"Вниз",U"Влево",U"Вправо",U"ЛС вверх",U"ЛС вниз",U"ЛС влево",U"ЛС вправо",U"ПС вверх",U"ПС вниз",U"ПС влево",U"ПС вправо",U"Прыжок/назад",U"Действие/ОК",U"Квадрат",U"Меню игры",U"L1",U"R1",U"L2",U"Карта",U"L3",U"R3",U"Start",U"Select"};
+    constexpr std::array<std::u32string_view,24> jp{U"上",U"下",U"左",U"右",U"左スティック上",U"左スティック下",U"左スティック左",U"左スティック右",U"右スティック上",U"右スティック下",U"右スティック左",U"右スティック右",U"ジャンプ/戻る",U"話す/決定",U"□",U"メニュー",U"L1",U"R1",U"L2",U"マップ",U"L3",U"R3",U"Start",U"Select"};
+    if(action>=names.size())return {};
+    return locale==Locale::source?names[action]:locale==Locale::japanese?jp[action]:ru[action];
+}
+// Status, capture and preview instructions retain the footer. The complete
+// list is a separate two-line layout input, never a longer source caption.
+inline std::u32string key_details(const Page &page, bool pixel_overflow=false) {
+    const auto &v=page.view;
+    if(v.section!=Section::controls || page.selected>=v.key_rows.size() || page.waiting ||
+       v.key_capture || !v.note.empty() || v.preview || v.recovery)return {};
+    const auto &binding=v.key_rows[page.selected];
+    const auto keys=bounded(binding.keys);
+    const auto name=key_action_name(binding.action,v.japanese?Locale::japanese:Locale::russian);
+    if(!pixel_overflow && keys.size()+name.size()+4<=source_line_glyphs)return {};
+    return ascii(keys);
+}
+
 inline std::string_view heading_key(const View &v) {
     switch(v.section) {
     case Section::controls:return "controls.title";
@@ -398,15 +428,14 @@ inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale l
         pending("walls.installed",U"Wall textures: Installed",U"Стены: установленные",U"壁の絵柄: 追加データ",v.walls_pending):
         pending("walls.original",U"Wall textures: Original",U"Стены: оригинальные",U"壁の絵柄: オリジナル",v.walls_pending);
     case Command::key_edit: {
-        constexpr std::array<std::string_view,24> names{"Up","Down","Left","Right","LS Up","LS Down","LS Left","LS Right","RS Up","RS Down","RS Left","RS Right","Jump/Back","Talk/OK","Square","Game menu","L1","R1","L2","Area map","L3","R3","Start","Select"};
-        constexpr std::array<std::u32string_view,24> ru{U"Вверх",U"Вниз",U"Влево",U"Вправо",U"ЛС вверх",U"ЛС вниз",U"ЛС влево",U"ЛС вправо",U"ПС вверх",U"ПС вниз",U"ПС влево",U"ПС вправо",U"Прыжок/назад",U"Действие/ОК",U"Квадрат",U"Меню игры",U"L1",U"R1",U"L2",U"Карта",U"L3",U"R3",U"Start",U"Select"};
-        constexpr std::array<std::u32string_view,24> jp{U"上",U"下",U"左",U"右",U"左スティック上",U"左スティック下",U"左スティック左",U"左スティック右",U"右スティック上",U"右スティック下",U"右スティック左",U"右スティック右",U"ジャンプ/戻る",U"話す/決定",U"□",U"メニュー",U"L1",U"R1",U"L2",U"マップ",U"L3",U"R3",U"Start",U"Select"};
-        if(i>=v.key_rows.size()||v.key_rows[i].action>=names.size())return false;
+        if(i>=v.key_rows.size())return false;
         const auto &binding=v.key_rows[i];
-        out+=locale==Locale::source?ascii(names[binding.action]):std::u32string(locale==Locale::japanese?jp[binding.action]:ru[binding.action]);
-        auto keys=bounded(binding.keys);
-        if(locale!=Locale::source)keys.resize(std::min(keys.size(),source_line_glyphs-4-names[binding.action].size()));
-        out+=U": ";out+=ascii(keys);return true;
+        const auto name=key_action_name(binding.action,locale);
+        if(name.empty())return false;
+        out+=name;
+        out+=U": ";
+        out+=ascii(key_preview(bounded(binding.keys),source_line_glyphs-out.size()));
+        return true;
     }
     case Command::key_page: {
         const auto value=ascii(std::to_string(v.controls_page+1)+" / 6");
@@ -453,6 +482,7 @@ inline bool same_controls(const Page &left,const Page &right) {
     const auto &a=left.view,&b=right.view;
     if(a.section!=b.section || a.packs_available!=b.packs_available ||
        a.controls_page!=b.controls_page || a.key_capture!=b.key_capture ||
+       (a.section==Section::controls && a.key_rows!=b.key_rows) ||
        a.walls_available!=b.walls_available || a.soundtrack_available!=b.soundtrack_available ||
        a.fullscreen!=b.fullscreen || left.controls!=right.controls)return false;
     const auto body=[](std::u32string_view row){return row.substr(std::min(std::size_t(2),row.size()));};
