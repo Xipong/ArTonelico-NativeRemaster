@@ -62,56 +62,88 @@ inline std::uint32_t mix_tint(std::uint32_t from,std::uint32_t to,float t) noexc
     }
     return tint;
 }
-inline Vector rotation(const Vector &a,const Vector &source,float t) noexcept {
-    auto b=source;
-    auto cosine=scene_camera::detail::dot(a,b,4);
-    if(cosine<0) {cosine=-cosine;for(auto &v:b)v=-v;}
-    if(cosine>0.9995)return scene_camera::detail::normalize(mix(a,b,t));
-    const auto angle=std::acos(std::clamp(cosine,-1.,1.));
-    const auto inverse=1./std::sin(angle);
-    const auto left=std::sin((1.-t)*angle)*inverse,right=std::sin(t*angle)*inverse;
-    Vector out;
-    for(unsigned i=0;i<4;++i)out[i]=float(a[i]*left+b[i]*right);
-    return out;
-}
-
-// The two authored poses own their exact matrices. Only interior samples
-// need a decomposition. A singular transform or reflection change is a cut.
-struct TransformKey {
-    Vector orientation{},scale{};
-    bool continuous{};
-    void prepare(const Matrix &exact) noexcept {
-        if(!scene_source::finite(exact))return;
-        for(unsigned i=0;i<4;++i)if(exact[i][3]!=(i==3 ? 1.f : 0.f))return;
-        const auto parts=scene_camera::detail::scaled_basis({exact[0],exact[1],exact[2]});
-        if(!parts)return;
-        orientation=scene_camera::detail::quaternion(parts->rotation);
-        scale=parts->scale;
-        continuous=true;
+// A sealed interval owns the sign choice and angular distance. Keep the
+// original double arithmetic for the two phase-dependent sine weights.
+struct RotationArc {
+    Vector from{},to{};
+    double angle{},inverse{};
+    RotationArc()=default;
+    RotationArc(const Vector &a,const Vector &b) noexcept :from(a),to(b) {
+        auto cosine=scene_camera::detail::dot(from,to,4);
+        if(cosine<0) {cosine=-cosine;for(auto &v:to)v=-v;}
+        if(cosine>0.9995)return;
+        angle=std::acos(std::clamp(cosine,-1.,1.));
+        inverse=1./std::sin(angle);
+    }
+    Vector at(float t) const noexcept {
+        if(!inverse)return scene_camera::detail::normalize(mix(from,to,t));
+        const auto left=std::sin((1.-t)*angle)*inverse,right=std::sin(t*angle)*inverse;
+        Vector out;
+        for(unsigned i=0;i<4;++i)out[i]=float(from[i]*left+to[i]*right);
+        return out;
     }
 };
+
+// Procedural HiP joints may need just one sample of an unsealed pair.
+inline Vector rotation(const Vector &a,const Vector &b,float t) noexcept {
+    return RotationArc(a,b).at(t);
+}
+
 inline Matrix basis_matrix(const Basis &basis) noexcept {
     return {basis[0],basis[1],basis[2],{0,0,0,1}};
 }
 
+// Exact samples and cuts do not prepare coefficients. Validate a translated
+// basis once, even when it stays fixed: singular or sheared axes are a cut.
 struct TransformMotion {
-    mutable TransformKey from,to;
-    mutable std::once_flag prepared;
+    enum class Kind { unprepared,preparing,cut,translation,rotation };
+    struct Coefficients {
+        RotationArc arc;
+        Vector from_scale{},to_scale{};
+        Kind prepare(const Matrix &a,const Matrix &b) noexcept {
+            if(!scene_camera::detail::finite(a[3]) || !scene_camera::detail::finite(b[3]) ||
+               a[3][3]!=1.f || b[3][3]!=1.f)return Kind::cut;
+            const auto from=scene_camera::detail::scaled_basis({a[0],a[1],a[2]});
+            if(!from)return Kind::cut;
+            if(a[0]==b[0] && a[1]==b[1] && a[2]==b[2])return Kind::translation;
+            const auto to=scene_camera::detail::scaled_basis({b[0],b[1],b[2]});
+            if(!to || std::signbit(from->scale[0])!=std::signbit(to->scale[0]))return Kind::cut;
+            from_scale=from->scale;
+            to_scale=to->scale;
+            arc=RotationArc(scene_camera::detail::quaternion(from->rotation),
+                            scene_camera::detail::quaternion(to->rotation));
+            return Kind::rotation;
+        }
+    };
+    mutable std::atomic<Kind> kind{};
+    mutable Coefficients shared;
 
     Matrix at(const Matrix &a,const Matrix &b,float t) const noexcept {
         if(t==0)return a;
         if(t==1)return b;
-        std::call_once(prepared,[&] {from.prepare(a);to.prepare(b);});
-        if(!from.continuous || !to.continuous ||
-           std::signbit(from.scale[0])!=std::signbit(to.scale[0]))return a;
-        // Pure translation must preserve every bit of the linear transform.
-        const auto position=mix(a[3],b[3],t);
-        if(a[0]==b[0] && a[1]==b[1] && a[2]==b[2])return {a[0],a[1],a[2],position};
-        auto axes=scene_camera::detail::basis(rotation(from.orientation,to.orientation,t));
-        const auto scale=mix(from.scale,to.scale,t);
-        for(unsigned column=0;column<3;++column)
-            for(unsigned row=0;row<3;++row)axes[column][row]*=scale[column];
-        return {axes[0],axes[1],axes[2],position};
+        const auto interpolate=[&](Kind motion,const Coefficients &value) {
+            if(motion==Kind::cut)return a;
+            const auto position=mix(a[3],b[3],t);
+            if(motion==Kind::translation)return Matrix{a[0],a[1],a[2],position};
+            auto axes=scene_camera::detail::basis(value.arc.at(t));
+            const auto scale=mix(value.from_scale,value.to_scale,t);
+            for(unsigned column=0;column<3;++column)
+                for(unsigned row=0;row<3;++row)axes[column][row]*=scale[column];
+            return Matrix{axes[0],axes[1],axes[2],position};
+        };
+        auto state=kind.load(std::memory_order_acquire);
+        if(state==Kind::unprepared &&
+           kind.compare_exchange_strong(state,Kind::preparing,std::memory_order_acquire)) {
+            state=shared.prepare(a,b);
+            kind.store(state,std::memory_order_release);
+        }
+        // A concurrent first reader can sample its immutable keys directly.
+        // Never block a recording or read another owner's unfinished fields.
+        if(state==Kind::preparing) {
+            Coefficients local;
+            return interpolate(local.prepare(a,b),local);
+        }
+        return interpolate(state,shared);
     }
     Basis at(const Basis &a,const Basis &b,float t) const noexcept {
         const auto value=at(basis_matrix(a),basis_matrix(b),t);
@@ -187,7 +219,7 @@ class CameraSegment {
     enum class Motion { cut, stationary, fixed_axes, moving };
     struct Coefficients {
         Motion motion{Motion::cut};
-        Vector from_rotation{},to_rotation{};
+        RotationArc arc;
     };
     mutable std::once_flag prepared_;
     mutable Coefficients coefficients_;
@@ -200,8 +232,8 @@ class CameraSegment {
                 coefficients_.motion=held ? Motion::stationary : Motion::fixed_axes;
                 return;
             }
-            coefficients_={Motion::moving,scene_camera::detail::quaternion(from_.axes),
-                                          scene_camera::detail::quaternion(to_.axes)};
+            coefficients_={Motion::moving,{scene_camera::detail::quaternion(from_.axes),
+                                           scene_camera::detail::quaternion(to_.axes)}};
         });
         return coefficients_;
     }
@@ -236,7 +268,7 @@ public:
             // authored translation directly, preserving held VU rounding.
             sampled.view[3]=mix(from_.view[3],to_.view[3],t);
         } else {
-            sampled.axes=scene_camera::detail::basis(rotation(segment.from_rotation,segment.to_rotation,t));
+            sampled.axes=scene_camera::detail::basis(segment.arc.at(t));
             sampled.view=scene_camera::view_from_pose(sampled.axes,sampled.eye,sampled.bias_zoom);
         }
         for(unsigned i=0;i<3;++i)
@@ -386,6 +418,12 @@ struct ModelSegment final : ObjectSegment {
 struct ObjectChannels final : ObjectSegment {
     WorldPose from,to;
     bool same_uv_mapping;
+    // A single atomic contains the entire result. Concurrent readers can
+    // derive it independently from these same immutable endpoints.
+    static constexpr float no_heading=4.f; // atan2 lies in [-pi, pi]
+    struct Heading {float start,turn;};
+    mutable std::atomic<Heading> heading{{no_heading,0.f}};
+    static_assert(std::atomic<Heading>::is_always_lock_free);
     std::optional<TransformMotion> model_motion,billboard_motion,attachment_motion;
     ObjectChannels(VisualTime first,const WorldPose &a,VisualTime last,const WorldPose &b,
                    bool cut,unsigned selected,bool same_uv)
@@ -411,10 +449,14 @@ struct ObjectChannels final : ObjectSegment {
             draw.particle.extent_rotation=mix(from.particle.extent_rotation,to.particle.extent_rotation,t);
             const auto &a=from.particle.extent_rotation,&b=to.particle.extent_rotation;
             if(t>0 && t<1 && (a[2]!=b[2] || a[3]!=b[3])) {
-                const auto angle=std::atan2(a[3],a[2]);
-                const auto delta=std::remainder(std::atan2(b[3],b[2])-angle,2*std::acos(-1.f));
-                draw.particle.extent_rotation[2]=std::cos(angle+t*delta);
-                draw.particle.extent_rotation[3]=std::sin(angle+t*delta);
+                auto arc=heading.load(std::memory_order_relaxed);
+                if(arc.start==no_heading) {
+                    arc.start=std::atan2(a[3],a[2]);
+                    arc.turn=std::remainder(std::atan2(b[3],b[2])-arc.start,2*std::acos(-1.f));
+                    heading.store(arc,std::memory_order_relaxed);
+                }
+                draw.particle.extent_rotation[2]=std::cos(arc.start+t*arc.turn);
+                draw.particle.extent_rotation[3]=std::sin(arc.start+t*arc.turn);
             }
         }
         if(fields&appearance) {
