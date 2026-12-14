@@ -107,8 +107,14 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                                 const screen_source::EffectSample &sample) {
                 const auto &effect=*draw.run.effect;
                 const auto *sc=draw.run.scissor;
-                const auto setup=draw.setup_index|(effect.authored_vertices.front().si&0xc0000000u);
+                auto setup=draw.setup_index|(effect.authored_vertices.front().si&0xc0000000u);
                 const auto endpoint=screen_source::same_effect_upload(sample,{effect.geometry->endpoint,effect.geometry->count});
+                if(!endpoint && effect.geometry->slide && effect.cell_centers) {
+                    const auto delta=effect.geometry->slide;
+                    const auto &first=sample.vertices[0],&last=effect.geometry->endpoint[0];
+                    const auto at=[&](int x,int y){return first.x+16*x==last.x && first.y+16*y==last.y;};
+                    setup-=at(delta.x,delta.y)?2:at(delta.x+delta.prior_x,delta.y+delta.prior_y)?3:1;
+                }
                 return {action,raster,draw.run.effect,setup,sample,{sc[0],sc[1],sc[2],sc[3]},endpoint};
             }
 
@@ -602,6 +608,23 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             look.blend=false;look.src=kOne;look.dst=kZero;look.op=0;
         }
         const unsigned effective_mode=source_mode ? source_mode : setup[raster_word::attachment];
+        // The integer source-cell chart is tied to the original destination.
+        // Immediately before the immutable row keep both earlier integer
+        // offsets, then the centered, bounded point samples used in between.
+        if(draw.run.effect && draw.run.effect->geometry->slide && draw.run.effect->cell_centers) {
+            const auto delta=draw.run.effect->geometry->slide;
+            const auto prior_cells=[&](int x,int y){
+                auto &previous=held_setups.emplace_back();
+                std::copy_n(setup,kHwSetup,previous.begin());
+                previous[raster_word::chart+2]+=x;
+                previous[raster_word::chart+3]+=y;
+            };
+            prior_cells(delta.x+delta.prior_x,delta.y+delta.prior_y);
+            prior_cells(delta.x,delta.y);
+            auto &middle=held_setups.emplace_back();
+            std::copy_n(setup,kHwSetup,middle.begin());
+            middle[raster_word::source_flags]=4u;
+        }
         if (held_setups.empty() || !same_setup(held_setups.back(),setup,effective_mode)) {
             auto &row=held_setups.emplace_back();
             std::copy_n(setup,kHwSetup,row.begin());

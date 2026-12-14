@@ -15,6 +15,7 @@
 #include "at1_hud_source.hpp"
 #include "at1_ui_texture_source.hpp"
 #include "at1_ui_screen.hpp"
+#include "at1_effect_geometry.hpp"
 #include "at1_title_captions.hpp"
 #include "at1_dialogue_scene.hpp"
 #include "at1_window_ui.hpp"
@@ -1339,6 +1340,75 @@ constexpr MenuBackdropTile menu_backdrop_edges[]{
     {0x419610,0x412758,51,477,192,163,256},
 };
 
+// 2bef50 opens the field menu. Its four lists are ordinary atlas sprites,
+// not a full-screen wipe. The steady menu and Items call the same list
+// renderer; only the opening wrapper is allowed to supply a motion key.
+void opening_tile(const Cpu &c,screen_source::Draw &draw) {
+    namespace coord=::at1::ui_coordinates::source;
+    const auto sprite=c.r[17].w[0],sp=c.r[29].w[0];
+    if(sprite<0x412480 || sprite>0x4127bc || !draw.frame || draw.count!=2 ||
+       draw.topology!=scene_source::WorldTopology::rectangle || !draw.textured || !draw.fixed_uv ||
+       draw.material_only || draw.canvas || draw.paint || draw.caption || draw.hud || draw.linear_cell ||
+       draw.effect_geometry || draw.texture.surface || !stack_fits(sp,2456) ||
+       ld64(sp+2312)!=0x1163f4 || ld64(sp+2352)!=0x11907c || ld64(sp+2368)!=0x2bf88c ||
+       ld64(sp+2432)!=0x2bef44 || ld64(sp+2448)!=0x2befe4)return;
+    const auto descriptor=type0_descriptor(sp),motion=ld32(sp+2384);
+    if(!motion || motion>kRamSize-180 || motion%4 || motion!=ld32(sp+2400)+44496 ||
+       ld64(sp+2408)!=44496)return;
+    struct List {unsigned first,count;};
+    constexpr List groups[]={{0x4194c0,6},{0x418f50,15},{0x419250,12},{0x419610,6}};
+    unsigned group=0;
+    while(group<4 && descriptor-groups[group].first>=48*groups[group].count)++group;
+    if(group==4 || (descriptor-groups[group].first)%48 || ld32(0x890bc0+4*group)!=groups[group].first ||
+       ld32(descriptor)!=sprite || ld32(descriptor+8) || ld32(descriptor+12))return;
+    const auto part=motion+44*group;
+    const auto x=std::int32_t(ld32(part+20)),y=std::int32_t(ld32(part+24));
+    const auto &a=draw.vertices[0],&b=draw.vertices[1];
+    if(x < -400 || x>400 || y < -300 || y>300 ||
+       a.x!=(coord::gs_origin_x+ld16(descriptor+4)+x)*16u ||
+       a.y!=(coord::gs_origin_y+ld16(descriptor+6)+y)*16u ||
+       b.x!=a.x+ld16(sprite+10)*16u || b.y!=a.y+ld16(sprite+12)*16u)return;
+    const auto &capture=at1_backdrop_source::pending_backdrop;
+    if(!capture.menu || !capture.snapshot)return;
+
+    // EE only. A capture owns one opening, including an early confirm/cancel.
+    // Stamp the whole call at its first tile: one list can straddle VBlank.
+    // A gap, a partial prior list or a restore must leave all four groups at
+    // their authored positions. No guest state or input areas are changed.
+    struct Point {int x,y;};
+    struct Opening {
+        std::weak_ptr<const at1_backdrop_source::Snapshot> capture;
+        std::uint64_t epoch{},frame{};
+        unsigned seen{};
+        bool paired{},two_steps{};
+        std::array<Point,4> earlier{},prior{},current{};
+    };
+    static Opening state;
+    if(descriptor==groups[0].first) {
+        state.two_steps=state.paired;state.earlier=state.prior;
+        state.paired=state.epoch==scene_source::visual_epoch && state.frame+1==draw.frame &&
+            state.capture.lock()==capture.snapshot && state.seen==39;
+        state.epoch=scene_source::visual_epoch;state.frame=draw.frame;
+        state.capture=capture.snapshot;state.seen=0;state.prior=state.current;
+    }
+    ++state.seen;
+    state.current[group]={x,y};
+    if(!state.paired || draw.frame!=state.frame || state.capture.lock()!=capture.snapshot)return;
+    const int dx=x-state.prior[group].x,dy=y-state.prior[group].y;
+    if((!dx && !dy) || std::abs(dx)>27 || std::abs(dy)>20)return;
+    auto key=std::make_shared<screen_source::EffectGeometry>();
+    key->slide={std::int8_t(dx),std::int8_t(dy)};
+    if(state.two_steps) {
+        const int px=state.prior[group].x-state.earlier[group].x;
+        const int py=state.prior[group].y-state.earlier[group].y;
+        if(std::abs(px)<=27 && std::abs(py)<=20) {
+            key->slide.prior_x=std::int8_t(px);key->slide.prior_y=std::int8_t(py);
+        }
+    }
+    key->count=draw.count;key->endpoint=draw.vertices;key->frame=draw.frame;
+    draw.effect_geometry=std::move(key);
+}
+
 std::optional<screen_source::Draw> extend_menu_backdrop(const Cpu &c,const screen_source::Draw &draw) {
     namespace coord=::at1::ui_coordinates::source;
     const auto scale=::at1::camera::active_x_scale();
@@ -1439,6 +1509,7 @@ void Patch::submit_screen(Cpu &c,screen_source::Draw &draw) {
         return;
     }
     if(compose_ui() && at1_battle_hud::submit_harmonics(c,draw,at1_ui_screen::publish))return;
+    opening_tile(c,draw);
     at1_ui_screen::publish(c,draw);
     if(compose_ui()) {
         if(const auto edge=extend_menu_backdrop(c,draw)) {

@@ -8,6 +8,7 @@
 #include "at1_qmap_atlas.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_ui_screen.hpp"
+#include "at1_effect_geometry.hpp"
 #include "fixtures/system_value_font_boundary.hpp"
 #include "input/selector_inputs.hpp"
 #include "input/sdl_mouse_route.hpp"
@@ -678,6 +679,55 @@ void menu_backdrop_art(ps2::at1_widescreen::Patch &patch,unsigned frame) {
  draw.vertices[0].x-=16;
  ::at1::camera::publish_x_scale(::at1::camera::classic_x_scale);
  unchanged("4:3 menu emitted a widescreen extension");
+ // Run the real four retail lists through the last Screen publication hook.
+ // One call can straddle two VBlanks. No group can pair with just half a pose.
+ auto &capture=ps2::at1_backdrop_source::pending_backdrop;
+ const auto old_capture=capture;
+ capture.menu=true;
+ capture.snapshot=std::make_shared<ps2::at1_backdrop_source::Snapshot>();
+ constexpr unsigned menu=0x1c00000,motion=menu+44496;
+ ps2::st64(sp+2384,motion);ps2::st64(sp+2400,menu);ps2::st64(sp+2408,44496);
+ ps2::st64(sp+2432,0x2bef44);ps2::st64(sp+2448,0x2befe4);
+ const auto step=[&](unsigned tick,int x,int y,bool paired,bool split=false) {
+  constexpr unsigned lengths[]={6,15,12,6};
+  constexpr auto end=100*material::nominal_tick_ns;
+  unsigned tiles=0;
+  for(unsigned group=0;group<4;++group) {
+   const int sx=group&1?1:-1,sy=group&2?1:-1;
+   ps2::st32(motion+44*group+20,sx*x);ps2::st32(motion+44*group+24,sy*y);
+   for(unsigned i=0;i<lengths[group];++i) {
+    auto tile=prepare(ps2::ld32(0x890bc0+4*group)+48*i);
+    tile.r[20].w[0]+=sx*x*16;tile.r[21].w[0]+=sy*y*16;
+    auto part=writer::sprite(tile,writer::Writer::sprite);
+    part.frame=tick+unsigned(split && group>=2);
+    const auto exact=part.vertices;
+    submitted.clear();patch.submit_screen(tile,part);
+    check(submitted.size()==1 && submitted[0].vertices==exact && !submitted[0].hud,
+          "shutter sample replaced source vertices, emitted extra geometry or created a hit area");
+    const auto &key=submitted.front().effect_geometry;
+    check(bool(key)==paired,"shutter bridged a split, missing step or new capture");
+    if(paired)for(int q=-5;q<=4;++q) {
+     const auto observed=key->slide.sample({key->endpoint,key->count},end,end-(4-q)*material::nominal_tick_ns/4);
+     auto expected=exact;
+     for(unsigned v=0;v<2;++v) {
+      const int recent=std::min(4,4-q),prior=tick==104?std::clamp(-q,0,4):0;
+      expected[v].x+=sx*4*((tick==104?6:13)*recent+13*prior);
+      expected[v].y+=sy*4*((tick==104?5:10)*recent+10*prior);
+     }
+     check(observed.count==2 && observed.vertices==expected,"incorrect 240 Hz translation or altered atlas/depth/tint");
+    }
+    ++tiles;
+   }
+  }
+  check(tiles==39,"incomplete shutter artwork");
+ };
+ step(100,160,120,false,true);step(102,147,110,false);step(103,134,100,true);
+ ::at1::camera::publish_x_scale(0.75f);
+ step(104,128,95,true);step(106,108,80,false);
+ capture.snapshot=std::make_shared<ps2::at1_backdrop_source::Snapshot>();
+ step(107,95,70,false);
+ capture=old_capture;
+ ::at1::camera::publish_x_scale(::at1::camera::classic_x_scale);
  patch.finish_frame(frame);
  ps2::screen_source::submit.store(previous);
 }

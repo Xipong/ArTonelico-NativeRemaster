@@ -176,7 +176,9 @@ const OwnedScene::Execution::EffectValue &OwnedScene::Execution::effect(
     // later consumer can select a resident morph without projecting again.
     return sampler->effect(geometry,time_ns,[&] {
         EffectValue value;
-        value.geometry=screen_source::sample_effect(*geometry,time_ns,authored_samples,&value.camera,&value.interval);
+        if(geometry->slide && !authored_samples)
+            value.geometry=geometry->slide.sample({geometry->endpoint,geometry->count},scene.source_time_ns,time_ns);
+        else value.geometry=screen_source::sample_effect(*geometry,time_ns,authored_samples,&value.camera,&value.interval);
         ++sampled_work.effect_evaluations;
         return value;
     },authored_samples);
