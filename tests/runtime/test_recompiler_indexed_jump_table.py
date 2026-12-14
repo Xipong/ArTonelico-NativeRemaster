@@ -164,6 +164,47 @@ def test_static_translator_rejects_module_inputs(toolchain, tmp_path, option, di
     assert not output.exists()
 
 
+def test_repeated_emission_preserves_only_exact_products(toolchain, tmp_path):
+    _, translator = toolchain
+    elf, plan, output = tmp_path / 'input.elf', tmp_path / 'plan.tsv', tmp_path / 'generated'
+    elf_fixture(elf)
+    output.mkdir()
+    # Give every candidate a distinct numeric stem on case-insensitive hosts.
+    alphabet = '0123456789ABCDEFabcdefGZgz_-Я'
+    neighbors = [f'unit_{index:03X}{char}.cpp' for index, char in enumerate(alphabet, start=256)]
+    neighbors += ['unit_A12F.cpp', 'unit_0G33.cpp', 'unit_01234.cpp', 'unit_123.cpp',
+                  'unit_0123.cpp.bak', 'unit_0123Xcpp', 'user.cpp', 'юзер.cpp']
+    for name in neighbors:
+        (output / name).write_text('user')
+
+    def emit(header):
+        plan.write_text(f'at1-native-plan-v1\ninclude\t00010000\t248EFFF9\t{header}\n')
+        subprocess.run([translator, elf, '--native-plan', plan, '--out', output], check=True, timeout=30)
+
+    emit('first.hpp')
+    for name in neighbors:
+        if re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', name):
+            assert not (output / name).exists()
+        else:
+            assert (output / name).read_text() == 'user'
+    unit = output / 'unit_0000.cpp'
+    first = unit.read_bytes()
+    assert first.startswith(b'#include "first.hpp"')
+    os.utime(unit, (1_600_000_000, 1_600_000_000))
+    stamp = unit.stat().st_mtime_ns
+    emit('first.hpp')
+    assert unit.stat().st_mtime_ns == stamp and unit.read_bytes() == first
+
+    # Identical size; only the late-bound include prefix changes.
+    emit('other.hpp')
+    expected = first.replace(b'first.hpp', b'other.hpp', 1)
+    assert unit.read_bytes() == expected
+    # Same prefix and size; this time only the generated body is different.
+    unit.write_bytes(expected[:-2] + b'!!')
+    emit('other.hpp')
+    assert unit.read_bytes() == expected
+
+
 def test_zero_register_moves_and_implicit_dispatch_tail(toolchain, tmp_path, monkeypatch):
     compiler, translator = toolchain
     monkeypatch.syspath_prepend(str(RUNTIME / 'tests'))

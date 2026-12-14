@@ -8,6 +8,48 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 from aot_stage import publish
 
 
+def test_tool_inventory_follows_nested_imports_without_executing_them(tmp_path):
+    import aot_stage
+
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    (tools / 'instrument_fixture_units.py').write_text("""
+def transform(mode):
+    try:
+        if False:
+            import optional_source as source
+    except Exception:
+        from fallback import value
+    match mode:
+        case 0:
+            import special
+    return "import unrelated"
+""")
+    for module in ('optional_source', 'fallback', 'special', 'unrelated'):
+        (tools / (module + '.py')).write_text('raise RuntimeError()')
+    assert set(aot_stage.instrumenter_tool_inventory(tmp_path, 'fixture')) == {
+        'tools/instrument_fixture_units.py', 'tools/optional_source.py', 'tools/fallback.py', 'tools/special.py'}
+
+
+def test_compilation_owns_input_bytes_and_returns_independent_digest_maps():
+    from aot_stage import Compilation, sha
+
+    # A read-only mapping alone cannot protect a mutable buffer borrowed from
+    # a producer. Later writes must not silently change a published digest.
+    body = bytearray(b'original')
+    original = {'unit.cpp': body}
+    product = Compilation(original, {}, {})
+    first = product.record
+    body[:] = b'mutated!'
+    original.clear()
+    first['input']['unit.cpp'] = '0' * 64
+    first['output'].clear()
+    overlay = Compilation({'unit.cpp': b'rewritten', 'other.hpp': b'data'}, {}, {})
+    assert (product.original | overlay.files) == {'unit.cpp': b'rewritten', 'other.hpp': b'data'}
+    assert product.original['unit.cpp'] == b'original'
+    assert product.record['input'] == product.record['output'] == {'unit.cpp': sha(b'original')}
+
+
 def test_write_failure_rolls_back_only_the_claimed_directory(tmp_path, monkeypatch):
     output = tmp_path / 'stage'
     files = {'unit_0000.cpp': b'source', 'receipt.json': b'receipt'}

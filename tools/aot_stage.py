@@ -1,6 +1,7 @@
 """Compose authenticated AOT inventories and materialize them at filesystem boundaries."""
 import ast
 from collections import deque
+from collections.abc import Mapping
 from functools import lru_cache
 import hashlib
 import json
@@ -124,11 +125,17 @@ NATIVE_STAGES = (
 def _imports(data):
     """Parse identical tool bytes once. Resolve paths and reread files on every pass."""
     modules = set()
-    for node in ast.walk(ast.parse(data)):
+    pending = [ast.parse(data)]
+    while pending:
+        node = pending.pop()
         if isinstance(node, ast.Import):
             modules.update(alias.name.split('.')[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             modules.add(node.module.split('.')[0])
+        elif not isinstance(node, ast.expr):
+            # Import statements can be nested in any suite (including match
+            # cases and exception handlers), never inside an expression.
+            pending.extend(ast.iter_child_nodes(node))
     return frozenset(modules)
 
 
@@ -272,11 +279,51 @@ def write_raw_translation_receipt(output, inputs):
     return record
 
 
+class FileInventory(Mapping):
+    """Own immutable input bytes and their SHA-256s within one compilation.
+
+    Disk reads always start a new inventory. A transform can carry a digest
+    forward only for the exact same bytes object under the same name. Neither
+    receipts nor cached metadata supply digests to this view.
+    """
+
+    def __init__(self, files, *, previous=None):
+        self._files = MappingProxyType({name: body if type(body) is bytes else memoryview(body).tobytes()
+                                        for name, body in files.items()})
+        prior = previous._hashes if isinstance(previous, FileInventory) else {}
+        self._hashes = {name: prior[name] for name, body in self._files.items()
+                        if name in prior and body is previous[name]}
+
+    def __getitem__(self, name):
+        return self._files[name]
+
+    def __or__(self, changes):
+        return {**self._files, **changes}
+
+    def __iter__(self):
+        return iter(self._files)
+
+    def __len__(self):
+        return len(self._files)
+
+    def hashes(self):
+        # Uncached compilers need only the raw and final sets, not every
+        # intermediate stage. A caller editing its receipt must not alter us.
+        if len(self._hashes) != len(self):
+            self._hashes = {name: self._hashes[name] if name in self._hashes else sha(body)
+                            for name, body in self._files.items()}
+        return self._hashes.copy()
+
+
+def frozen_files(files, *, previous=None):
+    return files if isinstance(files, FileInventory) else FileInventory(files, previous=previous)
+
+
 class Compilation:
     """One original source view, one evolving result, and one publication."""
 
     def __init__(self, original, raw, sources, *, origin=None):
-        self.original = MappingProxyType(dict(original))
+        self.original = frozen_files(original)
         self.files = self.original
         self.origin = origin
         self.raw = raw
@@ -302,6 +349,8 @@ class Compilation:
 
 
 def file_hashes(files):
+    if isinstance(files, FileInventory):
+        return files.hashes()
     return {name: sha(data) for name, data in files.items()}
 
 

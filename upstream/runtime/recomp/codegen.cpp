@@ -14,7 +14,6 @@
 #include <map>
 #include <memory>
 #include <array>
-#include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -30,13 +29,29 @@ using enum Op;
 
 std::string hex(std::uint32_t v) { return std::format("0x{:08X}u", v); }
 std::string label(std::uint32_t v) { return std::format("L_{:08X}", v); }
-std::string w(std::uint32_t r) { return r ? std::format("c.r[{}].w[0]", r) : "0u"; }
-std::string d(std::uint32_t r) { return r ? std::format("c.r[{}].d[0]", r) : "0ull"; }
-std::string sd(std::uint32_t r) { return r ? std::format("c.r[{}].sd[0]", r) : "0ll"; }
-std::string reg(std::uint32_t r) { return std::format("c.r[{}]", r); }
-std::string f(std::uint32_t r) { return std::format("c.f[{}]", r); }
-std::string vf(std::uint32_t r) { return std::format("c.vu0.vf[{}]", r); }
-std::string vi(std::uint32_t r) { return std::format("c.vu0.vi[{}]", r); }
+// These are the only spellings used for the 5-bit instruction operands.
+// GPR zero reads as a literal; its storage and the other register banks do not.
+struct RegisterNames {
+    std::string word, doubleword, signed_doubleword, reg, fp, vf, vi;
+};
+const auto registers = [] {
+    std::array<RegisterNames, 32> names;
+    for (unsigned r = 0; r < names.size(); ++r) {
+        const auto reg = std::format("c.r[{}]", r);
+        names[r] = {r ? reg + ".w[0]" : "0u", r ? reg + ".d[0]" : "0ull",
+                    r ? reg + ".sd[0]" : "0ll", reg, std::format("c.f[{}]", r),
+                    std::format("c.vu0.vf[{}]", r), std::format("c.vu0.vi[{}]", r)};
+    }
+    return names;
+}();
+
+const std::string &w(std::uint32_t r) { return registers.at(r).word; }
+const std::string &d(std::uint32_t r) { return registers.at(r).doubleword; }
+const std::string &sd(std::uint32_t r) { return registers.at(r).signed_doubleword; }
+const std::string &reg(std::uint32_t r) { return registers.at(r).reg; }
+const std::string &f(std::uint32_t r) { return registers.at(r).fp; }
+const std::string &vf(std::uint32_t r) { return registers.at(r).vf; }
+const std::string &vi(std::uint32_t r) { return registers.at(r).vi; }
 
 const NativeCall *event_at(const NativePlan &plan, std::uint32_t pc, NativeEvent event) {
     if (const auto calls = plan.calls.find(pc); calls != plan.calls.end())
@@ -359,18 +374,18 @@ private:
         }
         if (falls) exit_to(end);
         if (options_.fixture_plan) {
-            fixture_units_ << out_.str() << "}\n\n";
+            fixture_units_ << out_.view() << "}\n\n";
             return;
         }
         out_ << "}\n\n}\n";
         std::string includes = native_traps_ ? "#include <stdexcept>\n" : "";
         for (const auto &header : native_headers_) includes += "#include \"" + header + "\"\n";
-        write_generated(ps2::os::path(options_.output) / std::format("{}.cpp", unit_name(u)), includes + out_.str());
+        write_generated(ps2::os::path(options_.output) / std::format("{}.cpp", unit_name(u)), out_.view(), includes);
     }
 
     void line(const std::string &text) {
         if (collecting_) return;
-        if (capture_) *capture_ += text + " ";
+        if (capture_) capture_->append(text).push_back(' ');
         else out_ << "    " << text << "\n";
     }
 
@@ -1361,10 +1376,13 @@ void generate(const Image &image, const Program &program, const CodegenOptions &
     write_generated(ps2::os::path(options.output) / "units.hpp", header.str());
     write_generated(ps2::os::path(options.output) / "table.cpp", table.str());
     // Remove stale generated units before the build enumerates this directory.
-    static const std::regex unit_file("unit_[0-9A-F]{4}\\.cpp");
+    const auto unit_file = [](std::string_view name) {
+        return name.size() == 13 && name.starts_with("unit_") && name.ends_with(".cpp") &&
+               name.substr(5, 4).find_first_not_of("0123456789ABCDEF") == std::string_view::npos;
+    };
     for (const auto &entry : fs::directory_iterator(ps2::os::path(options.output))) {
-        const std::string file = entry.path().filename().string();
-        if (std::regex_match(file, unit_file) && !kept.contains(file)) fs::remove(entry.path());
+        const auto file = ps2::os::utf8(entry.path().filename());
+        if (unit_file(file) && !kept.contains(file)) fs::remove(entry.path());
     }
     std::printf("%zu units written to %s\n", rows.size(), options.output.c_str());
 }

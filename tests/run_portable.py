@@ -232,7 +232,7 @@ def aot_dependencies(makefile: str) -> set[Path]:
 def aot_source_files(compiler: str) -> tuple[list[Path], list[Path]]:
     """Bind only sources actually included by the translator sources."""
     sources = [RUNTIME / 'recomp' / name for name in
-               ('main.cpp', 'r5900.cpp', 'elf.cpp', 'analysis.cpp', 'codegen.cpp')]
+               ('codegen.cpp', 'main.cpp', 'r5900.cpp', 'elf.cpp', 'analysis.cpp')]
     scanned = subprocess.run([compiler, *aot_compile_options(), '-MM', '-MT', 'aot', *map(str, sources)],
                              cwd=ROOT, capture_output=True, text=True, timeout=120, check=True)
     dependencies = aot_dependencies(scanned.stdout)
