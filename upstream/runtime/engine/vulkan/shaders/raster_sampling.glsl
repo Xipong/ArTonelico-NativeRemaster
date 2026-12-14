@@ -731,8 +731,17 @@ vec2 actor_uv(vec2 uv, vec2 dx, vec2 dy) {
 }
 
 ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, bool covered) {
+#ifdef AT1_COVERED_BILLBOARD
+    // Ordered fixed-UV MODULATE uses the same four authored taps both for
+    // foliage and actors. Only the former has transparent padding removed.
+    const bool exact_billboard=true;
+    uint flags = (setups[b] & (F_ACTOR_FILTER | F_FGE | F_FIELD_CUTOUT)) | F_TME | F_FST | F_TCC | F_BILINEAR;
+    uint modes = setups[b + 7u] & 0x0f000000u;
+#else
+    const bool exact_billboard=false;
     uint flags = setups[b];
     uint modes = setups[b + 7u];
+#endif
     int r = int(frag.col.x + 0.001);
     int g = int(frag.col.y + 0.001);
     int bl = int(frag.col.z + 0.001);
@@ -768,11 +777,12 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
 #endif
         precise vec4 t;
 #if !AT1_NATIVE_SURFACE_LEVEL_ZERO
-        if ((flags&F_FIELD_CUTOUT)!=0u) {
+        bool cutout=(flags&F_FIELD_CUTOUT)!=0u;
+        if (cutout || exact_billboard) {
             uvec2 wrap=uvec2(modes>>24u,modes>>26u)&3u;
             uvec2 region=uvec2(setups[b+18u],setups[b+19u]);
             t=pc_round_sample(decoded_exact_linear(0u,vec2(u,vv),ivec2(1u<<tw,1u<<th),
-                wrap,region&65535u,region>>16u,textureSize(decoded_tex,0),true));
+                wrap,region&65535u,region>>16u,textureSize(decoded_tex,0),cutout));
         } else
 #endif
         {

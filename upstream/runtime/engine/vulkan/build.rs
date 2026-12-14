@@ -321,6 +321,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (2, 6, "INPUT_ATTACHMENT"),
         ])
             .from_source("raster_covered_field.frag", &["AT1_STOCK_LEVEL_ZERO=true", "AT1_STOCK_MODEL_TRIANGLES", "AT1_STOCK_MODEL_COVERAGE"]),
+        shader("fs_covered_billboard", "raster_covered_billboard.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
+        ])
+            .from_source("raster_covered_field.frag", &["AT1_STOCK_LEVEL_ZERO=true", "AT1_COVERED_BILLBOARD"]),
         shader("fs_covered_field_stock", "raster_covered_field_stock.frag", RASTER_FIELD_INPUT)
             .from_source("raster_covered_field.frag", STOCK),
     ]),

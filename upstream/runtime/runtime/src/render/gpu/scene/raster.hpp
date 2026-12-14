@@ -467,7 +467,7 @@ enum class PairedMaterial : unsigned { none, ordinary, coverage, signed_over };
 At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use,
         bool indirect=false,bool covered_field=false,bool stock_level_zero=false,bool floating_input=false,bool repeat_modulate=false,
-        bool covered_repeat=false,PairedMaterial paired=PairedMaterial::none,bool literal=false);
+        bool covered_modulate=false,PairedMaterial paired=PairedMaterial::none,bool literal=false);
 
 At1VkDescriptorSetLayout make_layout(Context &c, std::initializer_list<At1VkDescriptorSetLayoutEntry> entries);
 

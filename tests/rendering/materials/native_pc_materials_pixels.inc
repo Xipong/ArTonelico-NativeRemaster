@@ -3724,6 +3724,36 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
                  sampled.color!=without_sprite.color && sampled.exact!=without_sprite.exact,
                  "transparent, fractional and accepted Qmap texels preserve all three attachments");
         }
+        // A decoded field cutout, its actor and a DECAL all have the same
+        // coverage and blend state. Changing the sampler or texture function
+        // must not reuse the previous draw's interpretation of transparent RGB.
+        for (auto &color:std::span(palette).subspan(1,4)) color=(color&0xffffffu)|0x80000000u;
+        gpu::publish_image({{indexed+2,0,0},256,1,PSMCT32,
+            {reinterpret_cast<const std::uint8_t *>(palette.data()),sizeof palette}});
+        auto foliage=filtered;
+        foliage.source.palette_source.image={indexed+2,0,0};
+        foliage.source.resource=scene_source::field_qmap_resource|102u;
+        foliage.source.instance+=2;
+        foliage.state.ctx[0].clamp=5;
+        auto tinted=std::make_shared<scene_source::WorldGeometry>(*rectangle);
+        for (auto &vertex:tinted->vertices) vertex.rgba=0x80503874u;
+        foliage.source.geometry=tinted;
+        auto actor=foliage;
+        actor.source.source.kind=scene_source::actor_sprite;
+        actor.source.resource=103;actor.source.instance++;
+        auto decal=foliage;
+        decal.state.ctx[0].tex0|=1ull<<35;
+        const auto verify=[&](const Recipe &item) {
+            const auto candidate=draw(&item);
+            g_gpu.covered_field_module=nullptr;
+            const auto control=draw(&item);
+            g_gpu.covered_field_module=module;
+            need(same_planes(candidate,control),"fixed UV coverage matches independent color, R32 and D32");
+            return candidate;
+        };
+        const auto padded=verify(foliage),body=verify(actor),decaled=verify(decal);
+        need(padded.color!=body.color && padded.color!=decaled.color && same_planes(verify(foliage),padded),
+             "actor filtering, transparent field padding and texture functions remain distinct after reuse");
         // Equal depths blend for GEQUAL, and are discarded for GREATER.
         base.z=z;
         behind=recipe(base,format,1,depth_format);

@@ -151,7 +151,7 @@ void prepare_native_scene_pipelines() {
             }
             if ((path==WorldPath::field || path==WorldPath::model || path==WorldPath::unlit_model) && !indirect && g_gpu.covered_field_module) {
                 pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,false,true,stock);
-                if (stock && path==WorldPath::unlit_model)
+                if (stock && (path==WorldPath::unlit_model || path==WorldPath::field))
                     pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,false,true,true,false,false,true);
             }
         }
