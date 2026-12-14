@@ -115,7 +115,7 @@ int main(int argc,char **argv) { try {
     keys[2]={ip::Mark::keycap,"Z"};keys[3]={ip::Mark::tab,"TAB"};
     ip::publish_bindings(keys);
     using D=ip::Device;
-    const auto page=ip::keyboard_page_icon.load();
+    const auto page=ip::load_keyboard_page_icon();
     check(page && page->width==20 && page->height==22);
     const auto tab=action(0xa2ce80,3,D::keyboard_mouse);
     const auto z=action(0xa3adc8,2,D::keyboard_mouse);
@@ -133,9 +133,10 @@ int main(int argc,char **argv) { try {
     check(action(0xa2ce80,4,D::keyboard_mouse).empty()); // native item directions
     std::swap(keys[2],keys[3]);ip::publish_bindings(keys);
     check(action(0xa2ce80,3,D::keyboard_mouse)==z && action(0xa3adc8,2,D::keyboard_mouse)==tab);
-    check(ip::keyboard_page_icon.load() && ip::keyboard_page_icon.load()->blocks!=page->blocks);
+    const auto rebound=ip::load_keyboard_page_icon();
+    check(rebound && rebound->blocks!=page->blocks);
     ip::publish_bindings({});
-    check(!ip::keyboard_page_icon.load());
+    check(!ip::load_keyboard_page_icon());
     check(action(0xa2ce80,3,D::keyboard_mouse).empty());
     check(!ip::drawable({ip::Mark::keycap,"UNKNOWN KEY"}));
     check(ip::label(ip::Snapshot{0,ip::Device::unknown_pad,{}},0).mark==ip::Mark::none);

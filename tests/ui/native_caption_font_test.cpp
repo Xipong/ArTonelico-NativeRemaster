@@ -249,13 +249,13 @@ void page_key(bool enabled) {
                 attempt.canvas->source_paint->depth==4 && attempt.canvas->source_paint->opacity==64 &&
                 attempt.canvas->x==571 && attempt.canvas->y==27+ld16(widget+6),"item key lost paint or bounds");
         };
-        ip::keyboard_page_icon.store(icon);
+        ip::publish_keyboard_page_icon(icon);
         ip::title_device.store(ip::Device::xbox);submit(false);
         ip::title_device.store(ip::Device::keyboard_mouse);submit(enabled);
         st32(owner,list+48);submit(false);st32(owner,list);
         st64(sp+2432,0x2c636c);submit(false);st64(sp+2432,0x2c6368);
         ++draw.vertices[0].u;submit(false);--draw.vertices[0].u;
-        ip::keyboard_page_icon.store({});submit(false);
+        ip::publish_keyboard_page_icon({});submit(false);
     }
 }
 

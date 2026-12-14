@@ -2,6 +2,7 @@
 #include "ps2/cpu.hpp"
 #include <array>
 #include <memory>
+#include <utility>
 #include <atomic>
 #include <string_view>
 #include <cstdint>
@@ -32,7 +33,18 @@ inline std::atomic<std::uint64_t> title_keyboard{};
 inline std::atomic<Device> title_device{Device::keyboard_mouse};
 // The item page counter is a separate, retained image draw, not an IM token.
 // Only prepare new ink on binding changes; a queued draw owns its old pixels.
-inline std::atomic<std::shared_ptr<const ::at1::native_ui::CaptionRaster>> keyboard_page_icon;
+// The pinned Windows libc++ provides the shared_ptr atomic operations, but
+// not the C++20 atomic<shared_ptr<T>> specialization. Keep the publication
+// semantics identical to the native renderer's retained image leases.
+namespace detail {
+inline std::shared_ptr<const ::at1::native_ui::CaptionRaster> keyboard_page_ink;
+}
+inline auto load_keyboard_page_icon() {
+    return std::atomic_load_explicit(&detail::keyboard_page_ink,std::memory_order_acquire);
+}
+inline void publish_keyboard_page_icon(std::shared_ptr<const ::at1::native_ui::CaptionRaster> ink) {
+    std::atomic_store_explicit(&detail::keyboard_page_ink,std::move(ink),std::memory_order_release);
+}
 constexpr std::uint64_t title_key(std::string_view key) {
     if (key.size()>8) return 0;
     std::uint64_t packed=0;

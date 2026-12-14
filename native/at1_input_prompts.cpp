@@ -324,7 +324,7 @@ void publish_bindings(const Bindings &keys) {
             icon=std::make_shared<const Raster>(std::move(pixels),raster_width,unsigned(ink.size()),
                                                  ::at1::image::ArtProfile::original_filter);
         }
-        keyboard_page_icon.store(std::move(icon));
+        publish_keyboard_page_icon(std::move(icon));
     }
     published.keyboard=keys;
     ++published.revision;

@@ -760,7 +760,7 @@ bool draw_item_page_key(const Cpu &c,const Binding &b,unsigned widget,unsigned s
     const int y=read<std::int16_t>(unsigned(owner)+10)+row;
     if(!source_bounds(draw,(coord::gs_origin_x+x)*16,(coord::gs_origin_y+y)*16,20,22))return false;
     ui::Canvas canvas;
-    canvas.caption=input::keyboard_page_icon.load();
+    canvas.caption=input::load_keyboard_page_icon();
     if(!canvas.caption)return false;
     const auto &a=draw.vertices[0];
     canvas.x=x;canvas.y=y;canvas.width=20;canvas.height=22;
