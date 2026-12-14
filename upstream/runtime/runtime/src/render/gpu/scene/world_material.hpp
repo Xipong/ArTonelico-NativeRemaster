@@ -144,9 +144,18 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
     }
     bind_direct();
     const bool floating_input=!depth.exact_float_view;
-    auto &pipeline=plan.covered[static_cast<unsigned>(path)][floating_input][repeat];
+    // The setup and texture belong to this plan. A billboard's fixed-UV
+    // linear filter shares one exact level-zero footprint across actor and
+    // cutout art. Keep all other texture functions, gates and charts general.
+    const auto &w=owner.setup;
+    constexpr unsigned textured_linear=2u|16u|64u|8192u|16384u; // TME, FST, ATE, TCC, bilinear
+    const bool fixed=billboard && owner.routes.stock_level_zero && material.interlock_source_over() &&
+        material.alpha==AlphaCompare::greater_equal && (w[0]&textured_linear)==textured_linear &&
+        !(w[7]&0x330000u) && !(w[raster_word::source_flags]&~(4u|262144u));
+    const bool modulate=repeat || fixed;
+    auto &pipeline=plan.covered[static_cast<unsigned>(path)][floating_input][modulate];
     if (!pipeline) pipeline=pc_pipeline_for(material,a,path,false,PipelineUse::Draw,false,true,
-        owner.routes.stock_level_zero,floating_input,false,repeat);
+        owner.routes.stock_level_zero,floating_input,false,modulate);
     if (!pipeline)return false;
     pass.audit_object(node,depth,material,&paint,vertices,instances,"ordered_coverage");
     if(!pass.begin_covered_field(encoder,target_views,input))return false;

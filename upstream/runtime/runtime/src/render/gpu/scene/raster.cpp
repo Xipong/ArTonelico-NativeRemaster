@@ -542,11 +542,11 @@ static std::uint64_t pc_pipeline_key(const pc_material::Material &material,
 At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use,
         bool indirect,bool covered_field,bool stock_level_zero,bool floating_input,bool repeat_modulate,
-        bool covered_repeat,PairedMaterial paired,bool literal) {
+        bool covered_modulate,PairedMaterial paired,bool literal) {
     const bool paired_depth=paired!=PairedMaterial::none;
     const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27)|
         (std::uint64_t(covered_field)<<33)|(std::uint64_t(stock_level_zero)<<34)|(std::uint64_t(floating_input)<<35)|
-        (std::uint64_t(repeat_modulate)<<36)|(std::uint64_t(covered_repeat)<<37)|(std::uint64_t(paired)<<38)|(std::uint64_t(literal)<<40);
+        (std::uint64_t(repeat_modulate)<<36)|(std::uint64_t(covered_modulate)<<37)|(std::uint64_t(paired)<<38)|(std::uint64_t(literal)<<40);
     if(const auto found=g_gpu.pc_pipelines.find(key))return found;
 
     // An unused secondary blend source leaves the first output untouched.
@@ -621,8 +621,9 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
 
     if (stock_level_zero) {
         const char *entry=stock_fragment(fragment.entryPoint.data);
+        if (path==WorldPath::field && covered_field && covered_modulate) entry="fs_covered_billboard";
         if (path==WorldPath::unlit_model) {
-            if (covered_field) entry=covered_repeat ? "fs_covered_unlit_repeat" : "fs_covered_unlit_stock";
+            if (covered_field) entry=covered_modulate ? "fs_covered_unlit_repeat" : "fs_covered_unlit_stock";
             else if (repeat_modulate) {
                 if (ordered_paired) fragment.module=g_gpu.map_local_module;
                 entry=ordered_paired ? "fs_pc_repeat_paired" :

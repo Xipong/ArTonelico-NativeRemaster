@@ -8,10 +8,14 @@ void main() {
     RasterVertex frag=raster_fragment();
     bool floating=raster.hardware_z!=0u;
 #ifdef AT1_COVERED_REPEAT
-    const bool strict=false;
+    const uint b=0u;
 #else
     uint b=setup_base(frag.si);
     precise vec3 dx=dFdxFine(frag.st), dy=dFdyFine(frag.st);
+#endif
+#if defined(AT1_COVERED_REPEAT) || defined(AT1_COVERED_BILLBOARD)
+    const bool strict=false;
+#else
     bool strict=((setups[b+7u]>>8u)&3u)==3u;
 #endif
     // Both the billboard and triangle admissions require a Z16 owner and
@@ -32,11 +36,14 @@ void main() {
     // and blend. Keep the sampler at a single call site in the raster stage.
 #ifdef AT1_COVERED_REPEAT
     ivec4 rgba=repeat_modulate_source(frag);
-    bool accepted=uint(rgba.a)>=(setups[8]&255u);
+#else
+    ivec4 rgba=source_rgba(frag,b,dx,dy,false,true);
+#endif
+#if defined(AT1_COVERED_REPEAT) || defined(AT1_COVERED_BILLBOARD)
+    bool accepted=uint(rgba.a)>=(setups[b+8u]&255u);
     result_color=repeat_coverage_color(rgba);
     bool neutral=rgba.a==0;
 #else
-    ivec4 rgba=source_rgba(frag,b,dx,dy,false,true);
     bool accepted=alpha_passes(uint(rgba.a),b);
     PcSource blended=pc_source_blend(rgba,b);
     result_color=pc_material_color(blended);
