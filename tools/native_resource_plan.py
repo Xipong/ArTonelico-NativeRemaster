@@ -108,6 +108,8 @@ def campaign(plan, image):
     for pc in (0x2dd2f8, 0x2e3604):
         plan.instruction(pc, word(pc), 'at1_leaf_wallet.hpp', 'ps2::at1_leaf_wallet::after_delta',
                          'word:14', 'word:15', result='word:15')
+    plan.branch(0x186500, word(0x186500), header, owner + 'inactive_crystal', 'word:2', 'word:21')
+    plan.before(0x186628, word(0x186628), header, owner + 'limit_defense_loss', 'cpu')
     plan.before(0x1e3c00, word(0x1e3c00), header, owner + 'already_rewarded', 'cpu',
                 result='jump_true:001E3C38')
 

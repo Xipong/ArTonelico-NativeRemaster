@@ -55,6 +55,21 @@ inline std::int32_t event_completion(std::int32_t completed, std::uint32_t addre
 
 inline void remember_talk(std::uint32_t menu) { st16(menu + 8308u, 1); }
 
+// Removing equipment first previews an empty slot, while the actual crystals
+// stay in the actor until confirmation. With no socket table, neither their
+// flat stats nor their percentage effects belong to the preview.
+inline bool inactive_crystal(std::int32_t crystal, std::uint32_t sockets) {
+    return crystal < 0 || !sockets;
+}
+
+// The combined effect-49 percentage has already been applied to ATK.
+// If flat penalties put DEF below zero, subtracting more than 100% of that
+// negative value would turn the penalty into a bonus. Keep the retail stat
+// floor and integer rounding in the original calculation.
+inline void limit_defense_loss(Cpu &c) {
+    if (c.r[30].sw[0] > 100) c.r[30].sd[0] = 100;
+}
+
 inline bool already_rewarded(Cpu &c) {
     for (unsigned row = 0; row < c.r[21].w[0]; ++row) {
         if (ld16(c.r[19].w[0] + 1036u + 2u * row) == c.r[16].w[0]) {

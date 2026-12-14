@@ -1,6 +1,8 @@
-"""Isolated original healing and inventory arithmetic using private retail ELF tables."""
+"""Retail healing, inventory and crystal equipment effects using private ELF tables."""
 import hashlib, json, os, re
 from pathlib import Path
+from aot_slices import emit_fixture
+from native_fixture_build import NativeProgram, run_native
 from items_kernel_sources import run_items_kernel
 import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
@@ -37,3 +39,32 @@ def test_items_original_effects(raw_aot):
  before, after = (ROOT / 'tests/items_original_effects.cpp').read_text().split('// GENERATED BODIES')
  cpp=prefix+declarations+before+dispatchers+bodies+after
  run_items_kernel(cpp, elf, optimization='-O1', owners=())
+
+
+def test_crystal_equipment(raw_aot, tmp_path):
+    spans = [
+        # New-game actor, equipment and socket changes, base stats and limits.
+        (0x183fb8, 0x183fcc), (0x184068, 0x1840a0), (0x1848cc, 0x184a8c),
+        (0x184b14, 0x184cc0), (0x184e40, 0x184e70), (0x185170, 0x1852c0),
+        (0x185314, 0x185364), (0x1853cc, 0x185468), (0x185918, 0x185a04),
+        (0x185bd0, 0x185d18), (0x186368, 0x186758), (0x186cd8, 0x186d28),
+        # Item tables, socket validation, effect selection and inventory.
+        (0x2d76f4, 0x2d77cc), (0x2d84b0, 0x2d8560), (0x2d8720, 0x2d87e4),
+        (0x2d88ec, 0x2d899c), (0x2d8e3c, 0x2d8fdc), (0x2d9204, 0x2d924c),
+        (0x319400, 0x3195b0), (0x31aba0, 0x31aca0), (0x18a94c, 0x18aa0c),
+        # Equipment menu comparisons and initial combat stats.
+        (0x2c1134, 0x2c1344), (0x2c1454, 0x2c15ac), (0x30d794, 0x30d89c),
+        (0x30fa98, 0x30fc38), (0x1d6858, 0x1d6904), (0x1da704, 0x1da744),
+        (0x1d73e4, 0x1d759c), (0x1f1d24, 0x1f1e00),
+        # GAMEFILE sections, checksum and copies.
+        (0x13b494, 0x13b584), (0x13b708, 0x13b85c), (0x13b350, 0x13b380),
+        (0x13c7b0, 0x13c804), (0x3d5acc, 0x3d5b7c),
+    ]
+    emit_fixture(tmp_path / 'installed', {'execute': spans}, namespace='installed',
+                 boundary='game_service', modes=('resource',), raw=raw_aot, raw_output=tmp_path / 'stock')
+    program = NativeProgram(
+        sources=('tests/crystal_equipment.cpp',),
+        includes=(tmp_path, 'native', 'upstream/runtime/runtime/include', 'upstream/runtime/engine/include'),
+        compiler='g++', flags=('-O1', '-Wno-attributes', '-mavx2'),
+    ).build(tmp_path / 'crystals')
+    run_native(program, os.environ['AT1_ELF'])
