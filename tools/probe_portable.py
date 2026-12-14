@@ -454,6 +454,7 @@ def main() -> int:
                               'SDL_VIDEODRIVER': 'intentional-inherited-bad-driver'}}
     if a.frame_timing:
         config['environment']['AT1_VISUAL_TIMING'] = '1'
+        config['environment']['AT1_BOOT_PROFILE'] = '1'
     if a.pipeline_timing:
         config['environment']['AT1_SOURCE_ACK_ROUTE'] = '1'
         config['environment']['AT1_VK_QUEUE_TIMING'] = '1' if a.pipeline_timing == 'gpu' else '0'

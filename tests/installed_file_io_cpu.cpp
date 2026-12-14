@@ -54,14 +54,18 @@ void remount_catalog(const fs::path &first, const fs::path &second) {
     // Startup preparation may finish on another thread while the session's
     // current mount and its descriptors remain untouched.
     auto preparing=std::async(std::launch::async,[&] {
-        return disc::prepare_installation(ps2::os::utf8(second));
+        auto candidate=disc::prepare_installation(ps2::os::utf8(second));
+        const auto program=candidate.program();
+        assert(program.read && !program.mount);
+        assert(ps2::host::read_boot(program)==reference(second/"boot.elf",program.size));
+        return candidate;
     });
     auto next=preparing.get();
     assert(next && disc::mount_revision()==old_info->mount && disc::find("MODULES/FIXTURE.IRX"));
     auto refused=disc::prepare_installation(ps2::os::utf8(second / "missing"));
     assert(!refused && disc::mount_revision()==old_info->mount && disc::find("MODULES/FIXTURE.IRX"));
     assert(catalog.open(second / "disc.at1layout", why) && disc::publish_installation(std::move(next)));
-    assert(!next);
+    assert(!next && !next.program().read && !next.named_resource("Event/1.evd",1u<<20));
     const auto current = disc::find("SLPS_256.04");
     const auto direct = catalog.find("cdrom0:\\SLPS_256.04;1");
     assert(current && direct && current->sector == direct->sector && current->size == direct->size &&
@@ -113,7 +117,17 @@ int main(int argc, char **argv) {
         return 0;
     }
     const bool retail = std::string_view(argv[2]) == "retail";
-    assert(ps2::host::open_game_data(root));
+    if (retail) {
+        auto prepared=disc::prepare_installation(ps2::os::utf8(root));
+        const auto boot=ps2::host::read_boot(prepared.program());
+        const auto event=prepared.named_resource("Event/1.evd",1u<<20);
+        assert(!disc::is_open() && !disc::named_resource("Event/1.evd",1u<<20));
+        assert(event && !event->empty() && *event==reference(root/"assets/rpk/Event/1.evd",event->size()));
+        assert(disc::publish_installation(std::move(prepared)));
+        assert(ps2::host::read_boot(disc::open_native_file(ps2::host::game_program))==boot);
+        const auto live=disc::named_resource("Event/1.evd",1u<<20);
+        assert(live && *event==*live);
+    } else assert(ps2::host::open_game_data(root));
     for (const auto invalid : {"host0:MODULES/FIXTURE.IRX", "cdrom0:/../MODULES/FIXTURE.IRX", "cdrom0:MODULES/FIXTURE.IRX;2",
                                "MODULES/FIXTURE.IRX;1/junk", "system/MODULES/FIXTURE.IRX", "_disc/gap-0.bin", "boot.elf"})
         assert(!disc::find(invalid));

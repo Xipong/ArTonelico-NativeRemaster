@@ -27,12 +27,21 @@ bool is_open(){return true;}
 }
 namespace ps2::at1_text {
 bool supports_elf(std::span<const std::uint8_t> elf){return elf.size()==3 && elf[0]==1;}
-bool configure(const fs::path &package,const ps2::at1_text::ColdTextElf &,const EventFileReader &source,
-               Mode mode,const NativeFontConfig &,std::string &,const fs::path &edits){
-    assert(package==root/"text/story.at1ru" && edits==root/"text/edit.at1text" && mode==Mode::present);
+struct StoryCandidate {std::string edit;};
+void DiscardStory::operator()(StoryCandidate *story) const {delete story;}
+PreparedStory prepare_story(const fs::path &package,const ColdTextElf &,const EventFileReader &source,
+                            Mode mode,bool proportional,std::string &,const fs::path &edits){
+    assert(package==root/"text/story.at1ru" && edits==root/"text/edit.at1text" && mode==Mode::present && proportional);
     const auto bytes = source("Event/1.evd", 1);
     assert(bytes && *bytes == std::vector<std::uint8_t>{42});
-    std::ifstream input(edits);edit_text={std::istreambuf_iterator<char>(input),{}};core_configured=true;return true;
+    std::ifstream input(edits);
+    return PreparedStory(new StoryCandidate{{std::istreambuf_iterator<char>(input),{}}});
+}
+bool install_story(PreparedStory story,const NativeFontConfig &font,std::string &){
+    assert(story && font.proportional);
+    edit_text=story->edit;
+    core_configured=true;
+    return true;
 }
 bool configure(const fs::path &,const fs::path &,const fs::path &,Mode,const NativeFontConfig &,
                std::string &,const fs::path &){assert(false);return false;}
@@ -66,7 +75,19 @@ int main(int argc,char **argv) {
     assert(argc==2);root=fs::path(argv[1]);
     const auto pack=selection::Pack::load(root/"sources.at1pack");
     configure_text(pack);assert(core_configured && ui_configured && name_configured && font_configured && edit_text=="first text");
+    // A prepared candidate owns its snapshot, not global text or mutable
+    // file names. Only a checked owner can publish; a fresh boot rereads.
+    core_configured=ui_configured=name_configured=font_configured=false;
+    const std::array<std::uint8_t,3> elf{1,2,3},bad{2,2,3};
+    const ps2::at1_text::ColdTextElf accepted(elf),refused(bad);
+    auto prepare=[&]{return ps2::at1_text::prepare_from_environment(accepted,ps2::disc::named_resource);};
+    std::string error;
+    assert(!ps2::at1_text::install_prepared(prepare(),refused,error) && !error.empty());
+    auto text=prepare();
+    assert(text.story && !core_configured && !ui_configured && !name_configured && !font_configured);
     {std::ofstream edits(root/"text/edit.at1text");edits<<"edited text";}
+    assert(ps2::at1_text::install_prepared(std::move(text),accepted,error) && error.empty());
+    assert(core_configured && ui_configured && name_configured && font_configured && edit_text=="first text");
     configure_text(pack);assert(core_configured && ui_configured && name_configured && font_configured && edit_text=="edited text");
     const auto env=pack.environment();
     at1::hd::OverrideResolver textures;

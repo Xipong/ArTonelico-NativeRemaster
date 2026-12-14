@@ -278,6 +278,37 @@ def queue_window(rows: list[dict], gpu: dict[int, int], first: int, last: int) -
                 heaviest=largest)
 
 
+def boot_timing(path: Path, rows: list[dict], bounds: tuple[int, int] | None) -> dict:
+    """Compare host-clock receipts, not an additive estimate or display latency."""
+    stages = {}
+    with native_log(path) as lines:
+        for line in lines:
+            if not line.startswith('[boot-profile]'):
+                continue
+            mark = re.fullmatch(r'\[boot-profile\] stage=([a-z-]+) ns=([0-9]+)', line.rstrip('\r\n'))
+            if not mark or mark[1] in stages:
+                raise ValueError('invalid or duplicate boot profile marker')
+            stages[mark[1]] = int(mark[2])
+    if not {'host-enter', 'mount-ready', 'graphics-ready', 'ee-boot'} <= stages.keys():
+        raise ValueError('incomplete boot profile; record AT1_BOOT_PROFILE=1 from host entry')
+    start = stages['host-enter']
+    first = next((r for r in rows if r['success']), None)
+    if not first or rows[0]['output'] != 1:
+        raise ValueError('boot profile requires a complete journal with a successful Present')
+    if not (0 < start == min(stages.values()) and
+            stages['mount-ready'] <= stages['graphics-ready'] <= stages['ee-boot'] ==
+            max(stages.values()) <= first['returned_ns']):
+        raise ValueError('inconsistent boot profile clock')
+    visible = next((r for r in rows if r['success'] and r.get('shown_source_epoch', -1) >= 0
+                    and (not bounds or bounds[0] <= r['source'] <= bounds[1])), None)
+    return {
+        'host_to_stage_ms': {stage: (ns-start)/1e6 for stage, ns in stages.items()},
+        'host_to_first_present_return_ms': (first['returned_ns']-start)/1e6,
+        'first_shown_in_range': {'source': visible['source'], 'epoch': visible['shown_source_epoch'],
+                                 'host_to_return_ms': (visible['returned_ns']-start)/1e6} if visible else None,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--before', type=Path, required=True)
@@ -287,6 +318,8 @@ def main() -> int:
                         help='select outputs whose latest EE source token is in the inclusive range')
     parser.add_argument('--transition-source', type=int, metavar='SOURCE',
                         help='measure the successful Presents that straddle this authored source boundary')
+    parser.add_argument('--boot', action='store_true',
+                        help='require host startup marks and report first Present and first shown source in range')
     parser.add_argument('--require-complete-gpu-work', action='store_true',
                         help='fail if any selected GPU interval lacks timing coverage')
     args = parser.parse_args()
@@ -304,6 +337,7 @@ def main() -> int:
     for name in ('before', 'after'):
         path = getattr(args, name)
         rows, gpu = load(path)
+        startup = boot_timing(path, rows, bounds) if args.boot else None
         queue = queue_window(rows, gpu, *bounds) if bounds else None
         present_work = gpu_work_per_present(rows, gpu, bounds)
         if not present_work['complete_coverage']:
@@ -313,6 +347,8 @@ def main() -> int:
         if not rows:
             raise ValueError('no visual outputs in requested range: ' + name)
         report[name] = summarize(rows, gpu)
+        if startup is not None:
+            report[name]['boot'] = startup
         report[name]['gpu_work_per_successful_present'] = present_work
         if queue is not None:
             report[name]['queue_window'] = queue

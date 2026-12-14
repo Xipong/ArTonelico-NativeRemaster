@@ -825,10 +825,17 @@ bool rasterize_russian(char32_t c,const NativeFontConfig &font,Tile &out,std::st
     if(russian_index(c)<0&&!(c==U' '&&metrics)){out.fill(0);error="not one of the 66 Russian letters";return false;}
     return rasterize_glyph(c,font,out,error,metrics,0);
 }
-bool configure(const std::filesystem::path &package,const ColdTextElf &source_elf,const EventFileReader &read_event,Mode mode,
-               const NativeFontConfig &font,std::string &error,const std::filesystem::path &edit_path) {
+struct StoryCandidate {
+    Config next;
+    ::at1::identity::Sha256 profile;
+};
+void DiscardStory::operator()(StoryCandidate *story) const {delete story;}
+
+PreparedStory prepare_story(const std::filesystem::path &package,const ColdTextElf &source_elf,
+                            const EventFileReader &read_event,Mode mode,bool proportional,
+                            std::string &error,const std::filesystem::path &edit_path) {
     const auto elf=source_elf.bytes();
-    error.clear();if(attempted){error="configure is cold-boot/process-once; hot toggle refused";return false;}attempted=true;
+    error.clear();
     try {
         require(mode==Mode::observe_only||mode==Mode::present,"unknown presentation mode");
         auto bytes=read_file(package,64u<<20);require(bytes.size()>=140,"package too short");
@@ -845,8 +852,11 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
         require(source_elf.supported(),"actual ELF hash drift");
         // Full archive provenance is checked at import/offline. Startup only
         // needs the source EVDs this package will actually translate.
-        Config next;next.mode=mode;next.proportional=font.proportional;auto count=r.u32();
+        PreparedStory story(new StoryCandidate);
+        auto &next=story->next;
+        next.mode=mode;next.proportional=proportional;auto count=r.u32();
         require(count<=kMaxTargets,"target count bound");
+        next.targets.reserve(count);
         unsigned edited_parts=0,edited_records=0;
         constexpr std::size_t font_start = 0x545ef0, font_size = 4558;
         require(elf.size() >= font_start + font_size, "retail font source bound");
@@ -888,7 +898,7 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
                 }
                 // Proportional dialogue is published from the live slot's layout.
                 // Only choices pass their original replacement bytes to the guest.
-                if (!font.proportional || t.is_choice()) {
+                if (!proportional || t.is_choice()) {
                     require(next.blob.size()+t.replacement.size()+32<=(4u<<20),"session text blob bound");
                     t.blob_offset=std::uint32_t(next.blob.size());
                     next.blob.insert(next.blob.end(),t.replacement.begin(),t.replacement.end());
@@ -906,6 +916,26 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
         if(!edits.empty())throw edit_error(edits.begin()->second.begin()->second.line,
                                           "record absent from package: "+edits.begin()->first);
         next.virtual_ascii=std::any_of(next.targets.begin(),next.targets.end(),[](const auto &t){return t.virtual_ascii;});
+        if(!edit_path.empty())std::fprintf(stderr,"[at1-text-edits] edited_parts=%u edited_records=%u\n",edited_parts,edited_records);
+        // Bind the admitted story package, *effective* replacements (including
+        // edited proportional dialogue not stored in the shared pool), and
+        // actual rendered glyphs. Never reopen mutable files during F5/F8.
+        auto &profile=story->profile;
+        profile.update(std::span(bytes).last(32));
+        for(const auto &t:next.targets)profile.update(t.replacement); // NUL terminated
+        return story;
+    }catch(const std::exception &e){error=e.what();return {};}
+}
+
+bool install_story(PreparedStory story,const NativeFontConfig &font,std::string &error) {
+    if(attempted){error="configure is cold-boot/process-once; hot toggle refused";return false;}
+    attempted=true;
+    if(!story)return false;
+    try {
+        auto &next=story->next;
+        const auto count=next.targets.size();
+        const auto mode=next.mode;
+        require(font.proportional==next.proportional,"story font layout mode changed during preparation");
         if(count&&mode==Mode::present){
             require(!font.file.empty(),"missing bundled font for translated text");
             const bool ascii=next.virtual_ascii;
@@ -919,13 +949,7 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
         if(count&&mode==Mode::present&&font.proportional){Tile ignored;std::string why;
             require(rasterize_russian(U' ',font,ignored,why,&next.blank),why.c_str());
             require(next.blob.size()+5*kLayoutStride<=(4u<<20),"canonical plus five derived buffers exceed heap blob bound");}
-        if(!edit_path.empty())std::fprintf(stderr,"[at1-text-edits] edited_parts=%u edited_records=%u\n",edited_parts,edited_records);
-        // Bind the admitted story package, *effective* replacements (including
-        // edited proportional dialogue not stored in the shared pool), and
-        // actual rendered glyphs. Never reopen mutable files during F5/F8.
-        ::at1::identity::Sha256 profile;
-        profile.update(std::span(bytes).last(32));
-        for(const auto &t:next.targets)profile.update(t.replacement); // NUL terminated
+        auto &profile=story->profile;
         for(const auto &tile:next.tiles)profile.update(tile);
         state::Writer metrics;
         for(auto &metric:next.metrics)metrics.fields(metric.advance,metric.ink_right);
@@ -934,6 +958,12 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
         next.profile=profile.finish();
         config=std::move(next);cold_only=count!=0;return true;
     }catch(const std::exception &e){error=e.what();return false;}
+}
+bool configure(const std::filesystem::path &package,const ColdTextElf &source_elf,const EventFileReader &read_event,Mode mode,
+               const NativeFontConfig &font,std::string &error,const std::filesystem::path &edit_path) {
+    auto story=attempted ? PreparedStory{} :
+        prepare_story(package,source_elf,read_event,mode,font.proportional,error,edit_path);
+    return install_story(std::move(story),font,error);
 }
 bool state_requires_cold_boot(){return cold_only||at1_ui_text::state_requires_cold_boot()||at1_name_text::state_requires_cold_boot();}
 bool supports_elf(std::span<const std::uint8_t> elf) { return !RetailElf(elf).bytes().empty(); }

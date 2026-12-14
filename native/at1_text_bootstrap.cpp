@@ -1,6 +1,5 @@
 #include "at1_text_bootstrap.hpp"
 #include "at1_font_profiles.hpp"
-#include "at1_text_source.hpp"
 #include "at1_ui_text.hpp"
 #include "at1_name_text.hpp"
 #ifdef _WIN32
@@ -51,12 +50,18 @@ bool configure_from_environment(std::span<const std::uint8_t> boot_elf, std::str
 bool configure_from_environment(const ColdTextElf &source_elf, std::string &error) {
     error.clear();
     if (!requested()) return true;
+    if (!disc::is_open()) {error="AT1 text requires mounted installed game data";return false;}
+    return install_prepared(prepare_from_environment(source_elf, disc::named_resource), source_elf, error);
+}
+
+PreparedText prepare_from_environment(const ColdTextElf &source_elf, const EventFileReader &events) {
+    PreparedText text;
     try {
         const auto package = absolute_setting("PS2_AT1_TEXT_PACKAGE");
         const auto edits = os::env("PS2_AT1_TEXT_EDITS").empty() ? std::filesystem::path{}
                                                                : absolute_setting("PS2_AT1_TEXT_EDITS");
         const auto ui_name = os::env("PS2_AT1_UI_PACKAGE");
-        const auto ui_package = ui_name.empty() ? std::filesystem::path{} : absolute_setting("PS2_AT1_UI_PACKAGE");
+        text.ui_package = ui_name.empty() ? std::filesystem::path{} : absolute_setting("PS2_AT1_UI_PACKAGE");
         const auto mode_name = os::env("PS2_AT1_TEXT_MODE");
         if (mode_name != "present" && mode_name != "observe")
             throw std::runtime_error("PS2_AT1_TEXT_MODE must explicitly be present or observe");
@@ -66,30 +71,47 @@ bool configure_from_environment(const ColdTextElf &source_elf, std::string &erro
         const auto catalog = at1::font_profiles::load(root);
         const auto *profile = catalog.find(os::env("PS2_AT1_TEXT_FONT_PROFILE"));
         if (!profile) throw std::runtime_error("unknown bundled AT1 font profile");
-        auto font = profile->config<NativeFontConfig>(root);
+        auto &font = text.font;
+        font = profile->config<NativeFontConfig>(root);
         if (!os::env("PS2_AT1_TEXT_FONT").empty()) font.file = absolute_setting("PS2_AT1_TEXT_FONT");
         const auto proportional = os::env("PS2_AT1_TEXT_PROPORTIONAL");
         if (proportional != "0" && proportional != "1")
             throw std::runtime_error("PS2_AT1_TEXT_PROPORTIONAL must explicitly be 0 or 1");
         font.proportional = proportional == "1";
-        const auto mode = mode_name == "present" ? Mode::present : Mode::observe_only;
+        text.mode = mode_name == "present" ? Mode::present : Mode::observe_only;
+        text.campaign_names = !os::env("PS2_AT1_NATIVE_LABELS").empty();
+        text.story = prepare_story(package, source_elf, events, text.mode, font.proportional, text.error, edits);
+    } catch (const std::exception &e) {
+        text.error = e.what();
+    }
+    return text;
+}
+
+bool install_prepared(PreparedText text, const ColdTextElf &source_elf, std::string &error) {
+    error = std::move(text.error);
+    if (!error.empty()) return false;
+    try {
         if (!disc::is_open()) throw std::runtime_error("AT1 text requires mounted installed game data");
+        if (!source_elf.supported())
+            throw std::runtime_error("loaded retail ELF does not match the supported retail text hooks");
+        const auto &font = text.font;
+        const auto mode = text.mode;
+        const auto &ui_package = text.ui_package;
 #ifdef _WIN32
         font_backend::ColdRasterScope cold_font;
 #endif
-        if (!configure(package, source_elf, disc::named_resource, mode, font, error, edits)) return false;
+        if (!install_story(std::move(text.story), font, error)) return false;
         if (!ui_package.empty()) {
             if (!at1_ui_text::configure(ui_package, source_elf, mode, font, error)) return false;
             // Names extend the same immutable UI pool before any guest allocation.
-            const bool campaign_names = !os::env("PS2_AT1_NATIVE_LABELS").empty();
-            if (!at1_name_text::configure(ui_package, source_elf, mode, font, error, campaign_names)) return false;
+            if (!at1_name_text::configure(ui_package, source_elf, mode, font, error, text.campaign_names)) return false;
         }
 #ifdef _WIN32
         if (!cold_font.finish(error)) return false;
 #endif
         if (mode == Mode::present) at1_ui_text::set_dialogue_font(font);
         std::fprintf(stderr, "[at1-text] configured source-bound mode=%s proportional=%d font=%s; original EVD/VM remain unchanged\n",
-                     mode_name.c_str(), font.proportional, font.face.c_str());
+                     mode == Mode::present ? "present" : "observe", font.proportional, font.face.c_str());
         return true;
     } catch (const std::exception &e) {
         error = e.what();
