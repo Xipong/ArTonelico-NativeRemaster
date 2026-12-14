@@ -290,6 +290,34 @@ int main(int argc, char **argv) {
             std::snprintf(host.key_rows[i].keys.data(),host.key_rows[i].keys.size(),"%s",bindings[i]);
         }
         views.push_back(host);
+        // Read back the glyph identities from the actual Days One canvas,
+        // including both 14-pixel help rows. Labels and values are separate
+        // runs, so the model's ": " separator is never a rendered glyph.
+        const auto row_text=[&](int y) {
+            std::u32string text;
+            for(const auto &q:captured.glyphs)if(q.y==y) {
+                const auto glyph=std::find_if(pc_face.begin(),pc_face.end(),
+                    [&](const auto &entry){return entry.second.high==q.glyph.high;});
+                check(glyph!=pc_face.end());
+                text+=glyph->first;
+            }
+            return text;
+        };
+        const char *defaults[]={"Left Ctrl, Right Ctrl, Backspace","Enter, Keypad Enter, Space, E, Middle Mouse"};
+        for(unsigned i=0;i<2;++i)
+            std::snprintf(host.key_rows[i].keys.data(),host.key_rows[i].keys.size(),"%s",defaults[i]);
+        for(bool wide:{false,true})for(unsigned selected:{0u,1u,3u}) {
+            host.widescreen=wide;
+            page::host_publish(host);
+            decorate(selected);
+            check(page::draw_native_list(c,b)==2 && ui::valid(captured));
+            check(row_text(29)==U"Прыжок/назадLeft Ctrl ...");
+            check(row_text(67)==U"Действие/ОКEnter ...");
+            const auto upper=row_text(306), lower=row_text(320);
+            check(upper.size()<=30 && lower.size()<=30);
+            const auto shown=lower.empty()?upper:upper+U" "+lower;
+            check(shown==at1::pc_settings::ascii(selected==3?bindings[3]:defaults[selected]));
+        }
         for (bool editable : {false, true}) {
             if (editable) page::host_set_pc_settings_text(*catalog);
             for (auto settings : views) for (bool is_wide : {false, true}) for (unsigned selected = 0; selected < at1::pc_settings::layout(settings).count; ++selected) {

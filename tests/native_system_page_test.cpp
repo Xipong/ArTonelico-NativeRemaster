@@ -83,7 +83,7 @@ constexpr menu::HostView::KeyRow control_row(keymap::Action action,const char (&
 }
 constexpr menu::HostView::KeyRow control_rows[] {
     control_row(keymap::R2,"M"), control_row(keymap::Cross,"Left Ctrl, Right Ctrl, Backspace"),
-    control_row(keymap::Circle,"Enter, Keypad Enter, Space, E, Middle Mo"), control_row(keymap::Triangle,"Tab, T"),
+    control_row(keymap::Circle,"Enter, Keypad Enter, Space, E, Middle Mouse"), control_row(keymap::Triangle,"Tab, T"),
     control_row(keymap::LeftUp,"W"), control_row(keymap::LeftDown,"S"), control_row(keymap::LeftLeft,"A"), control_row(keymap::LeftRight,"D"),
     control_row(keymap::DpadUp,"Up"), control_row(keymap::DpadDown,"Down"), control_row(keymap::DpadLeft,"Left"), control_row(keymap::DpadRight,"Right"),
     control_row(keymap::RightUp,"I"), control_row(keymap::RightDown,"K"), control_row(keymap::RightLeft,"J"), control_row(keymap::RightRight,"L"),
@@ -188,6 +188,19 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
                         });
                     };
                     check(has_ink(false) && has_ink(true),"Controls lost an action or key binding");
+                }
+                const auto selected=frames.at(frame).selected;
+                if(!controls_page && (selected==1 || selected==2)) {
+                    // The Japanese glyph bank measures ASCII separately. A
+                    // complete default list needs two lines and one break.
+                    const auto on_line=[&](int y) {
+                        return std::count_if(canvas.glyphs.begin(),canvas.glyphs.end(),
+                            [&](const auto &q){return q.y==y;});
+                    };
+                    const auto upper=on_line(306),lower=on_line(320);
+                    check(upper>0 && lower>0 && upper<=30 && lower<=30 &&
+                          std::size_t(upper+lower+1)==std::strlen(control_rows[selected].keys.data()),
+                          "JP Controls lost part of the selected binding list");
                 }
                 ++controls_canvases;
             }
@@ -828,6 +841,10 @@ int main(int argc, char **argv) {
                 // Actual selector movement/down then left on the output FPS row.
                 frames.insert(frames.begin()+3,{{64,1},{64,2},{64,3},{128,3},{0,3}});
                 frames[8].selected=3;
+            }
+            if(japanese_pages==5) {
+                frames.insert(frames.begin()+3,{{64,1},{64,2}});
+                frames[5].selected=2;
             }
             if (japanese_pages!=5) wrapper(true,false,japanese_pages==1);
             else for (bool wide:{false,true}) {

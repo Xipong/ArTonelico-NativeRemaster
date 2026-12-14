@@ -55,7 +55,8 @@ struct HostView {
     unsigned controls_page = 0;
     struct KeyRow {
         unsigned action{};
-        std::array<char,41> keys{};
+        // Display only. The settings footer can show two 30-glyph lines.
+        std::array<char,61> keys{};
         bool operator==(const KeyRow &) const = default;
     };
     std::array<KeyRow,4> key_rows{};

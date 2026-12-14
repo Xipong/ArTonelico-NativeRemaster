@@ -29,6 +29,46 @@ int main() {
     static_assert(std::is_same_v<model::View,ps2::at1_system_menu::HostView>);
     model::View view;view.width=1280;view.height=720;
     namespace pc=at1::pc_settings;
+    {
+        model::View controls;
+        controls.section=pc::Section::controls;
+        auto &rows=controls.key_rows;
+        rows[0].action=12;rows[1].action=13;rows[2].action=15;rows[3].action=14;
+        const char *names[]={"Left Ctrl, Right Ctrl, Backspace","Enter, Keypad Enter, Space, E, Middle Mouse",
+                             "Keyboard Illumination Toggle","Right Ctrl"};
+        for(unsigned i=0;i<rows.size();++i)
+            std::snprintf(rows[i].keys.data(),rows[i].keys.size(),"%s",names[i]);
+        for(bool jp:{false,true}) {
+            controls.japanese=jp;
+            const auto page=pc::build(controls,0);
+            assert(page.rows[0]==(jp?U"> ジャンプ/戻る: Left Ctrl ...":U"> Прыжок/назад: Left Ctrl ..."));
+            assert(page.rows[1]==(jp?U"  話す/決定: Enter ...":U"  Действие/ОК: Enter ..."));
+            assert(page.rows[2]==(jp?U"  メニュー: ...":U"  Меню игры: ..."));
+            assert(page.rows[3].ends_with(U": Right Ctrl"));
+            for(unsigned i=0;i<rows.size();++i) {
+                assert(page.rows[i].size()<=pc::source_line_glyphs);
+                std::u32string english;
+                assert(pc::caption(i+1,page,english,pc::Locale::source) && english.size()<=pc::source_line_glyphs);
+                const auto shown=pc::key_details(pc::build(controls,i));
+                assert(shown==(i==3?U"":pc::ascii(names[i])));
+            }
+            assert(pc::key_details(pc::build(controls,0,true)).empty());
+            controls.key_capture=true;
+            assert(pc::key_details(pc::build(controls,0)).empty());
+            controls.key_capture=false;
+            controls.note=at1::settings::StatusCode::binding_saved;
+            assert(pc::key_details(pc::build(controls,0)).empty());
+            controls.note.clear();
+        }
+        assert(pc::key_preview("Left Ctrl, Right Ctrl, Backspace, Keyboard Illumination Toggle, X",60)==
+               "Left Ctrl, Right Ctrl, Backspace ...");
+        assert(pc::key_preview("Right Ctrl",9)=="...");
+        for(unsigned n=0;n<4;++n)assert(pc::key_preview("Right Ctrl",n)==std::string(n,'.'));
+        const auto initial=pc::build(controls,0);
+        std::snprintf(rows[0].keys.data(),rows[0].keys.size(),"Left Ctrl, Right Alt, Backspace");
+        const auto changed=pc::build(controls,0);
+        assert(initial.rows==changed.rows && !pc::same_controls(initial,changed));
+    }
     const auto title_options=pc::build(view,6,false,true);
     assert(!title_options.exit_available && title_options.exit.empty());
     const auto system=pc::build(view,7,false,true,nullptr,true);

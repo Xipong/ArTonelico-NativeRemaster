@@ -109,10 +109,13 @@ int main() {
     binding.widget_bytes=47*48;
     g_ram[owner+20]=6;put32(h+12,1);put32(owner,h+menu::root_offset);menu::decorate_page(c,binding);
     auto entry_scene=menu::page_scene(c,binding,*menu::prepared_page,0,0).sprites;
-    assert(entry_scene.size()==9 && entry_scene.front().additive && line(9)=="  PC settings");
+    // The campaign wrapper also owns the desktop exit on the same row.
+    assert(entry_scene.size()==18 && entry_scene.front().additive && line(9)=="  PC settings");
+    assert(!entry_scene[9].additive && line(10)=="  Quit to desktop");
     g_ram[owner+20]=5;menu::decorate_page(c,binding);
     entry_scene=menu::page_scene(c,binding,*menu::prepared_page,0,0).sprites;
-    assert(entry_scene.size()==9 && !entry_scene.front().additive && line(9)=="  PC settings");
+    assert(entry_scene.size()==18 && !entry_scene.front().additive && line(9)=="  PC settings");
+    assert(!entry_scene[9].additive && line(10)=="  Quit to desktop");
     g_ram[owner+20]=6;menu::decorate_page(c,binding);
     const auto before=std::vector<std::uint8_t>(g_ram+h,g_ram+h+menu::extra_bytes);
     c.r[31].d[0]^=4;menu::decorate_page(c,binding);assert(std::equal(before.begin(),before.end(),g_ram+h));

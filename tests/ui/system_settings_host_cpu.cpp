@@ -133,7 +133,10 @@ void settings_scenario(int argc,char **argv){
     assert(page::snapshot.japanese==expect_japanese);
     assert(send(page::Command::controls));
     assert(page::snapshot.key_rows[0].action==keymap::R2 && std::string(page::snapshot.key_rows[0].keys.data())=="M");
-    assert(page::snapshot.key_rows[1].action==keymap::Cross && std::string(page::snapshot.key_rows[1].keys.data()).starts_with("Left Ctrl"));
+    assert(page::snapshot.key_rows[1].action==keymap::Cross &&
+           std::string(page::snapshot.key_rows[1].keys.data())=="Left Ctrl, Right Ctrl, Backspace");
+    assert(page::snapshot.key_rows[2].action==keymap::Circle &&
+           std::string(page::snapshot.key_rows[2].keys.data())=="Enter, Keypad Enter, Space, E, Middle Mouse");
     assert(send(page::Command::key_page,-1) && page::snapshot.controls_page==5);
     assert(send(page::Command::key_page,1) && page::snapshot.controls_page==0);
     assert(send(page::Command::controls_back));
