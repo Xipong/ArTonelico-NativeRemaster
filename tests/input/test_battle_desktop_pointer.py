@@ -27,6 +27,7 @@ from native_compilation_fixture import compilation
 HARNESS = r'''
 #include "at1_input_prompts.hpp"
 #include "fixtures/ram_probe.hpp"
+#include <map>
 namespace dp=ps2::at1_desktop_pointer;
 auto &co=dp::session();auto &transport=desktop_input::pointer_bridge();
 constexpr unsigned TARGET=B+bp::target_offset,ENEMY1=A+35904,ENEMY2=A+71808;
@@ -127,15 +128,17 @@ void render_sword(int offset=0,bool finish=true,int ordinal=0,int origin_move=0,
  bp::notify(c,bp::Seam::draw_end); // deliberately NOT a collection seal
  if(finish){c={};c.budget=100000;c.r[4].w[0]=0x200;c.r[5].w[0]=W;c.r[29].w[0]=SP;c.r[31].w[0]=0x1cf1d0;label_native(c,0,0);}
 }
+std::map<std::uint64_t,ps2::BattleReceipt> sealed;
 std::uint64_t post_picture(bool source_matches=true,unsigned playout_ticks=0){
- ++tick;co.on_frame_submitted(ram(),tick,source_matches,playout_ticks);
+ ++tick;sealed[tick]=co.on_frame_submitted(ram(),tick,source_matches,playout_ticks);
  co.frame_boundary(ram()); // native_pointer_submitted() before the renderer posts kPresent
  return tick;
 }
 bool present_result(std::uint64_t picture,bool success,bool viewport_matches=true,unsigned playout_ticks=0){
  bool ok=false;std::thread render([&]{
   if(success)transport.shown_scene(0,picture,{},{},viewport_matches?playout_ticks:0);
-  ok=co.on_frame_presented(picture,success,viewport_matches);
+  auto packet=sealed.extract(picture);
+  ok=co.on_frame_presented(picture,success,viewport_matches,0,{},packet.empty() ? ps2::BattleReceipt{} : std::move(packet.mapped()));
  });render.join();
  return ok;
 }
@@ -157,22 +160,28 @@ void battle_picture_retirement_proof(){
  // keeps the displayed image; an invalid successful replacement retires it.
  // Neither callback may abort a later draw or consume its matching ACK.
  std::string broken;
- for(const auto *mode:{"drawing","sealed","pending","no_geometry","late"}){
+ for(const auto *mode:{"drawing","sealed","pending","no_geometry","late","wrong_source","wrong_epoch"}){
   const std::string_view seam=mode;
   birth();present();const auto live=co.battle_binding();
   const auto old_click=click();
   check(old_click.owned,"precondition: successful old image with queued click");
   render_sword(0,seam!="no_geometry");const auto old=post_picture();
-  // A late successful ACK cannot prove freshness (age 3 at next submit).
+  // A late successful ACK without its exact scene cannot prove geometry.
   std::uint64_t skipped[2]{};
-  if(seam=="late")for(auto &id:skipped){render_sword();id=post_picture();}
-  const auto report_old=[&]{check(present_result(old,seam=="no_geometry"||seam=="late"),"old exact submission recognized");};
+  if(seam=="late"){sealed.erase(old);for(auto &id:skipped){render_sword();id=post_picture();}}
+  if(seam=="wrong_source"||seam=="wrong_epoch"){
+   auto bad=std::make_shared<bp::Snapshot>(*sealed.at(old));
+   if(seam=="wrong_source")++bad->frame;else ++bad->owner_epoch;
+   sealed[old]=std::move(bad);
+  }
+  const bool failed=seam=="drawing"||seam=="sealed"||seam=="pending";
+  const auto report_old=[&]{check(present_result(old,!failed),"old exact submission recognized");};
   render_sword(130,true,0,0,false,[&]{if(seam=="drawing")report_old();});
   if(seam!="drawing"&&seam!="pending")report_old();
   const auto next=post_picture();
   if(seam=="pending"){report_old();co.frame_boundary(ram());}
   check(co.battle_binding()==live,"picture rejection changed stage/actor identity");
-  if(seam=="drawing"||seam=="sealed"||seam=="pending"){
+  if(failed){
    desktop_input::PointerCommand pending{};
    check(transport.take(tick,old_click.generation,pending),"failed Present discarded the displayed image's click");
    check(pending.action==desktop_input::PointerAction::activate&&pending.presented_frame==old-1,
@@ -247,13 +256,16 @@ void target_part(int offset,bool scratch,unsigned triangles,unsigned actor){
  at1_primitive_source::projected_hse(c,at1_primitive_source::HseShape::strip);
  at1_actor_projection::finish(c);
 }
-void target_present(int offset=0,bool scratch=false,bool viewport_matches=true,bool source_matches=true,bool success=true,
-                    unsigned playout_ticks=0,unsigned triangles=3,bool overlap=false){
+void draw_target(int offset=0,bool scratch=false,unsigned triangles=3,bool overlap=false){
  // Use the actual Screen publication. The retired packet address is irrelevant.
  Cpu c{};c.r[4].w[0]=B;bp::notify(c,bp::Seam::target_draw_begin);
  target_part(offset,scratch,triangles,ENEMY2);
  if(overlap)target_part(offset,scratch,3,ENEMY1);
- c.r[23].w[0]=B;bp::notify(c,bp::Seam::target_draw_end);submit(success,viewport_matches,source_matches,playout_ticks);
+ c.r[23].w[0]=B;bp::notify(c,bp::Seam::target_draw_end);
+}
+void target_present(int offset=0,bool scratch=false,bool viewport_matches=true,bool source_matches=true,bool success=true,
+                    unsigned playout_ticks=0,unsigned triangles=3,bool overlap=false){
+ draw_target(offset,scratch,triangles,overlap);submit(success,viewport_matches,source_matches,playout_ticks);
 }
 void target_accept(unsigned pad=0,unsigned fault=0){
  setup_cpu();st32(0xadea30,pad);g_cpu.budget=100000;g_cpu.r[4].w[0]=B;g_cpu.r[29].w[0]=SP;g_cpu.r[31].w[0]=0x1cf874;
@@ -332,6 +344,14 @@ void target_cancel_case(){
  after_observe=fault_after_observe;
  bp::set_hooks({observe,pressed,count_target_focus,
    [](Cpu&c,unsigned p){return checked_guest_selector(c,p,true);},nullptr,nullptr,battle_body_drawn,primitive_drawn});
+ // The host can see the new picture before the corresponding EE receipt.
+ // Right-click must wait for that exact image just like targeting and wheel.
+ target_birth();target_present();draw_target(150);const auto incoming=post_picture();
+ transport.shown_scene(0,incoming);
+ check(transport.click(tick,320*65536/640,140*65536/448,true).owned,"queued cancel waiting for target ACK");
+ target_accept();check(g_cpu.r[2].sw[0]==-1&&co.battle_binding().active,"cancel outran the displayed body image");
+ check(present_result(incoming,true),"target ACK after cancel click");co.frame_boundary(ram());
+ target_accept();check(g_cpu.r[2].sw[0]==1&&!co.battle_binding().active,"cancel lost its exact displayed target image");
  for(int selected:{0,1}){
   target_birth();target_plan().focus(201+selected);target_present();
   const auto setters=target_setters,dispatches=dispatch_count;
@@ -358,6 +378,8 @@ void target_cancel_case(){
  st32(SP-8,0x1cf874);st32(SP+40,0x1d12d8);bp::notify(c,bp::Seam::before_target_selector);
  c.r[29].w[0]-=16;
  check(co.selector_pressed(c,{g_ram,kRamSize},0x2000)==0x2000,"native confirm not preserved");
+ check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"late native input revoked target keyboard");
+ check(!click(320,140).generation,"late native input retained target pointer");
  check(co.selector_pressed(c,{g_ram,kRamSize},0,true)==0,"native confirm left queued cancel");
  target_accept();check(g_cpu.r[2].sw[0]==-1,"cancel replayed after native confirm");
  for(bool wide:{false,true}){
@@ -711,6 +733,21 @@ int main(int argc,char **argv){try{
  birth();present();click();render_sword(130);submit(false);before=dispatch_count;accept();
  check(dispatch_count==before+1&&ld16(A+598)==0,"failed Present discarded the visible sword's action");
  battle_picture_retirement_proof();
+ // A held image remains actionable. This does not extend an old event.
+ birth();present();tick+=12;co.frame_boundary(ram());before=dispatch_count;
+ check(click().generation!=0,"held displayed sword unavailable");accept();
+ check(dispatch_count==before+1&&ld16(A+598)==0,"held image lost fresh action");
+ // A delayed pre-navigation image cannot steal control back after key-up.
+ birth();present();render_sword();const auto older=post_picture();
+ setup_cpu();st32(0xadea28,0xffff0020u);bp::notify(g_cpu,bp::Seam::before_selector);st32(0xadea28,0);
+ check(present_result(older,true),"in-flight pre-navigation ACK missing");co.frame_boundary(ram());
+ check(!click().generation,"late pre-navigation ACK rearmed stale sword");
+ present();render_sword();
+ setup_cpu();st32(0xadea28,0xffff0020u);bp::notify(g_cpu,bp::Seam::before_selector);st32(0xadea28,0);
+ submit();check(!click().generation,"pre-navigation draw submitted after key-up rearmed stale sword");
+ check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"held input dropped the keyboard lease");
+ present();before=dispatch_count;check(click().generation!=0,"post-navigation image refused");accept();
+ check(dispatch_count==before+1&&ld16(A+598)==0,"fresh post-navigation sword missed");
  birth();present();render_sword(130);
  const auto next=post_picture();
  transport.shown_scene(0,next,{},{});
@@ -734,6 +771,17 @@ int main(int argc,char **argv){try{
  auto target_before=target_setters;target_accept();
  check(target_setters==target_before+1&&target_plan().committed_at(0)==202&&target_plan().committed().size()==1&&!co.battle_binding().active,"coordinator target -> original commit");
  check(ld32(0xadea28)==0xffff0000u,"target commit changed native neutral encoding");
+ // The acknowledged target can arrive after newer disjoint bodies fill
+ // the mailbox, then remain visible while a new event crosses two EE ticks.
+ target_birth();
+ for(int i=0;i<8;++i){draw_target(150);post_picture();}
+ draw_target();const auto shown_target=post_picture();
+ for(int i=0;i<25;++i){draw_target(150);post_picture();}
+ check(present_result(shown_target,true),"late exact target ACK missing");co.frame_boundary(ram());
+ check(click(320,140).generation!=0,"displayed enemy unavailable");target_before=target_setters;
+ tick+=2;target_accept();
+ check(target_setters==target_before+1&&target_plan().committed_at(0)==202,"late body did not commit the displayed enemy");
+ sealed.clear();
  // Same production coordinator -> transport -> original setter/commit with
  // projected seam bytes in SPR. Empty scratch forwarding would lose this hit.
  target_birth();target_present(0,true);check(click(320,140).owned,"target published after ACK with invalid SPR packet");
@@ -843,8 +891,8 @@ int main(int argc,char **argv){try{
  // Transport's legacy event freshness stays separate from clicked image token.
  transport.publish({desktop_input::SurfaceKind::menu,999,tick-1,false,false});transport.click(tick,1,2,false);
  desktop_input::PointerCommand command{};check(transport.take(tick,999,command)&&command.frame==tick&&command.presented_frame==tick-1,"transport clocks conflated");
- // The renderer can intentionally display an original three ticks after
- // collection. Credit belongs to that exact shown source, not the mouse event.
+ // Playout can separate the presented picture from the input clock.
+ // The event still has only two ticks, independent of the displayed source.
  constexpr unsigned delay=1u;
  for(unsigned event_age:{0u,2u,3u}){
   birth();render_sword();submit(true,true,true,delay);
@@ -856,11 +904,11 @@ int main(int argc,char **argv){try{
  target_birth();target_present(0,false,true,true,true,delay);
  check(click(320,140).generation!=0,"shown delayed original did not publish enemy hit");
  // A subsequent original moves the enemy; the queued click still belongs
- // to the older displayed geometry and its recorded delay.
+ // to the older displayed geometry, not the latest draw.
  target_present(150);
  target_before=target_setters;target_accept();
  check(target_setters==target_before+1&&target_plan().committed_at(0)==202&&target_plan().committed().size()==1,
-       "new picture removed the older enemy hit or its playout credit");
+       "new picture removed the older admitted enemy hit");
  transport.reset_scene_timeline(0);
  // Keyboard lease follows authenticated stage/actor/turn, not click age.
  for(bool wide:{false,true})for(bool target:{false,true}){

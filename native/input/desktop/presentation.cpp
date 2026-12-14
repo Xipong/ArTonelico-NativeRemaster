@@ -160,6 +160,10 @@ void Coordinator::flush(SourceRam ram) {
                 unsigned(g && transport_.image_current(result.geometry)));
         }
         if (!result.shown || (source && (source->epoch != epoch_ || source->owner != owner_))) continue;
+        if (owner_==Owner::battle) {
+            present_battle(result.battle,ack_frame,result.viewport_matches);
+            continue;
+        }
         if (owner_==Owner::pc_page && recover_system(ack_frame,result.viewport_matches)) continue;
         if (!source) {
             const auto &image=result.geometry;
@@ -309,26 +313,6 @@ void Coordinator::flush(SourceRam ram) {
                 transport_.clear();
                 publish_navigation();
             }
-        } else if (owner_==Owner::battle) {
-            auto &image = std::get<at1_battle_pointer::Snapshot>(source->data);
-            if (!(image.binding==battle_identity_) || consumed_battle_==image.binding.generation) continue;
-            const bool pointer=viewport_matches;
-            image.playout_ticks=transport_.source_history_ticks(image.frame);
-            if (!pointer || !battle_presented_valid_ || !at1_battle_pointer::same_identity_surface(battle_presented_,image)) {
-                transport_.clear(); battle_.cancel(); battle_pending_=false;
-                battle_acked_.clear();
-                if (!serial(menu_surface_)) return;
-            }
-            battle_presented_=image; battle_presented_valid_=pointer;
-            const bool target=image.binding.stage==at1_battle_pointer::Stage::target;
-            if (pointer) {
-                battle_acked_.remember(image);
-                desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,frame,false,target,true};
-                surface.scene_pointer=target ? desktop_input::ScenePointer::battle_targets : desktop_input::ScenePointer::battle_commands;
-                publish_surface(surface);
-            }
-            else transport_.clear(); // source ACK admits keys, never guessed wide hits
-            publish_navigation();
         } else if(owner_==Owner::items_target) {
             const auto ui = projected(std::get<at1_items_target::Snapshot>(actions->data));
             if(ui.binding!=item_target_.binding()||!at1_items_target::active(ram,item_target_.binding()))continue;
@@ -389,7 +373,7 @@ void Coordinator::flush(SourceRam ram) {
     });
 }
 
-void Coordinator::on_frame_submitted(SourceRam ram,std::uint64_t frame,
+BattleReceipt Coordinator::on_frame_submitted(SourceRam ram,std::uint64_t frame,
                                      bool viewport_matches,unsigned playout_ticks) {
     // system::vblank increments g_frames BEFORE on_vblank/post_present. Seal
     // the existing collection token FIRST; do not begin/reset the next interval.
@@ -403,23 +387,33 @@ void Coordinator::on_frame_submitted(SourceRam ram,std::uint64_t frame,
             static_cast<unsigned long long>(environment_.revision()),
             static_cast<unsigned long long>(ticket.identity.source),::at1::presented_geometry::parts);
     }
-    if (!enabled_ || !clock_ok(frame) || frame<=last_submitted_ || collection_token_!=frame) { revoke(); return; }
+    if (!enabled_ || !clock_ok(frame) || frame<=last_submitted_ || collection_token_!=frame) { revoke(); return {}; }
 
     last_submitted_=frame;
     const auto limit = input_receipt_base + std::min(playout_ticks, 1u);
     const bool pc=owner_==Owner::pc_page;
-    const bool image_can_recover=pc || bool(::at1::presented_geometry::active);
+    const bool in_battle=owner_==Owner::battle;
+    const bool image_can_recover=pc || in_battle || bool(::at1::presented_geometry::active);
     auto *source = presentation_.submit(frame, limit, image_can_recover);
     if (source) collect_submission(*source, ram, viewport_matches);
     else if (pc) at1_system_menu::pointer_collect(frame,environment_.revision(),viewport_matches);
-    else if (image_can_recover) {
+    else if (!in_battle && image_can_recover) {
         // The render submission owns these actions once its source roster
         // has been sealed, even when all EE snapshot slots are occupied.
         Submitted image(frame);
         collect_submission(image,ram,viewport_matches);
     }
+    BattleReceipt battle;
+    if (in_battle && battle_collected_valid_ && battle_collected_.frame==frame &&
+        consumed_battle_!=battle_collected_.binding.generation) {
+        battle_collected_.owner_epoch=epoch_;
+        battle_collected_.viewport_matches=viewport_matches;
+        try { battle=std::make_shared<const at1_battle_pointer::Snapshot>(battle_collected_); }
+        catch (const std::bad_alloc &) {} // no receipt, no pointer action
+    }
     begin_collection(frame + 1);
     if (!source && !image_can_recover) revoke();
+    return battle;
 }
 void Coordinator::collect_submission(Submitted &s, SourceRam ram,
                                      bool viewport_matches) try {
@@ -458,9 +452,6 @@ void Coordinator::collect_submission(Submitted &s, SourceRam ram,
     } else if (owner_ == Owner::main_menu) {
         if (collected_valid_ && collected_.frame==frame && consumed_menu_!=collected_.binding.generation)
             s.emplace_menu<at1_crafting_pointer::Snapshot>(collected_);
-    } else if (owner_ == Owner::battle) {
-        if (battle_collected_valid_ && battle_collected_.frame==frame && consumed_battle_!=battle_collected_.binding.generation)
-            s.data = battle_collected_;
     } else if (owner_ == Owner::items_target) {
         if (item_target_collected_valid_ && item_target_collected_.frame==frame && at1_items_target::active(ram,item_target_.binding()))
             s.emplace_menu<at1_items_target::Snapshot>(item_target_collected_);
@@ -494,7 +485,7 @@ void Coordinator::collect_submission(Submitted &s, SourceRam ram,
     s.data.emplace<std::monostate>(); // no action admission without its immutable image
 }
 bool Coordinator::on_frame_presented(std::uint64_t frame, bool success, bool source_viewport_matches,
-                                     std::uint32_t timeline, desktop_input::GeometryReceipt geometry) {
-    return presentation_.acknowledge(frame, timeline, {success, source_viewport_matches, std::move(geometry)});
+                                     std::uint32_t timeline, desktop_input::GeometryReceipt geometry, BattleReceipt battle) {
+    return presentation_.acknowledge(frame, timeline, {success, source_viewport_matches, std::move(geometry),std::move(battle)});
 }
 } // namespace ps2::at1_desktop_pointer

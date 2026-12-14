@@ -121,6 +121,7 @@ struct RetainedPicture {
     bool source_viewport_matches = true;
     at1::dialogue_scene::Receipt side_balloon;
     desktop_input::GeometryReceipt pointer_geometry;
+    BattleReceipt battle;
     std::uint64_t frame = 0;
     std::uint64_t scanout_color = 0;
     std::uint64_t pointer_source = 0;

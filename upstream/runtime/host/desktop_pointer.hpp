@@ -286,8 +286,9 @@ private:
         PointerResult result{true, 0, surface_.generation};
         if (x < 0 || y < 0 || x >= 65536 || y >= 65536) return result;
         if (!right && surface_geometry_ && !contains_geometry(x,y)) return result;
-        if (!right && uses_scene_picture(PointerAction::activate)) {
-            emit_scene_pick(PointerAction::activate,frame,x,y);
+        const auto action=right ? PointerAction::cancel : PointerAction::activate;
+        if ((!right || surface_.can_cancel) && uses_scene_picture(action)) {
+            emit_scene_pick(action,frame,x,y);
             return result;
         }
         if(!right && surface_.kind==SurfaceKind::menu && surface_.drag_owner && allowed()) {
@@ -419,6 +420,7 @@ private:
     bool uses_scene_picture(PointerAction action) const {
         if (surface_.scene_pointer==ScenePointer::none) return false;
         return action==PointerAction::activate || action==PointerAction::hover ||
+            (action==PointerAction::cancel && surface_.scene_pointer==ScenePointer::battle_targets) ||
             (surface_.scene_pointer!=ScenePointer::field &&
              (action==PointerAction::increment || action==PointerAction::decrement));
     }
@@ -471,6 +473,10 @@ private:
                 surface_geometry_->identity.viewport==environment_.viewport_revision &&
                 surface_geometry_->identity.source==surface_.frame;
         if (surface_.scene_pointer==ScenePointer::field && field_scene_current_locked(surface_.frame)) return true;
+        // A battle click carries the exact displayed frame. A new picture can
+        // arrive before its ACK is drained; take_if waits for that receipt.
+        if ((surface_.scene_pointer==ScenePointer::battle_commands || surface_.scene_pointer==ScenePointer::battle_targets) &&
+            shown_scene_>=surface_.frame && frame>=shown_scene_) return true;
         return frame-surface_.frame<=2+surface_history_ticks_ ||
             (surface_.scene_pointer!=ScenePointer::none && shown_scene_>surface_.frame && frame>=shown_scene_ &&
              frame-shown_scene_<=2+shown_history_ticks_);

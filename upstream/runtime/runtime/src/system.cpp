@@ -97,16 +97,17 @@ namespace ps2 {
 Cpu g_cpu;
 Options g_options;
 
-void native_pointer_submitted(std::uint64_t frame,bool viewport_matches,unsigned playout_ticks) {
+BattleReceipt native_pointer_submitted(std::uint64_t frame,bool viewport_matches,unsigned playout_ticks) {
     auto &pointer = at1_desktop_pointer::session();
     const auto ram=guest_source_ram();
-    pointer.on_frame_submitted(ram,frame,viewport_matches,playout_ticks);
+    auto battle=pointer.on_frame_submitted(ram,frame,viewport_matches,playout_ticks);
     pointer.frame_boundary(ram);
+    return battle;
 }
 void native_pointer_presented(std::uint64_t source, bool success, bool source_viewport_matches,
-                              desktop_input::GeometryReceipt geometry) {
+                              desktop_input::GeometryReceipt geometry,BattleReceipt battle) {
     if (source) at1_desktop_pointer::session().on_frame_presented(native_pointer_source_frame(source),
-        success, source_viewport_matches, native_pointer_source_timeline(source), std::move(geometry));
+        success, source_viewport_matches, native_pointer_source_timeline(source), std::move(geometry),std::move(battle));
 }
 
 static bool frame_capture_requested(std::uint64_t frame) {

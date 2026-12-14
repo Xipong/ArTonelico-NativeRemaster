@@ -43,7 +43,7 @@ namespace ps2::kernel {void pace_picture(){throw std::runtime_error("unexpected 
 #endif
 namespace ps2::at1_system_menu {bool rasterize_pc_glyph(char32_t,at1::native_ui::Glyph&){throw std::runtime_error("unexpected native glyph");}}
 namespace ps2 {
-void native_pointer_presented(std::uint64_t token, bool shown, bool viewport, desktop_input::GeometryReceipt geometry) {
+void native_pointer_presented(std::uint64_t token, bool shown, bool viewport, desktop_input::GeometryReceipt geometry,BattleReceipt) {
     if (fixture::pointer_presented) fixture::pointer_presented(token,shown,viewport,std::move(geometry));
     else if (token) throw std::runtime_error("unexpected live present token");
 }

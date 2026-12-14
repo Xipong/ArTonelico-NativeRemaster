@@ -178,6 +178,7 @@ void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::
     picture.frame=frame;
     picture.scanout_color=src.native_color;
     picture.pointer_source=source;
+    picture.battle=src.battle;
     picture.publication=publication;
     picture.cameras=cameras;
     if (same_picture) picture.window=g_picture.window;

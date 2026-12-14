@@ -71,6 +71,19 @@ void sdl_battle_host() {
     poll_sdl_battle();
     check(g_desktop.focused()&&transport.environment().focused,"fixture owns focused input publication");
 
+    // Fill the small source mailbox and delay presentation by 25 ticks.
+    // Only the displayed image has a sword at this position. The host click
+    // must use that exact map, not the latest one or a generic pad binding.
+    birth();
+    for(int i=0;i<8;++i){render_sword(130);post_picture();}
+    render_sword();const auto backlog=post_picture();
+    for(int i=0;i<25;++i){render_sword(130);post_picture();}
+    check(present_result(backlog,true),"delayed battle ACK lost");co.frame_boundary(ram());
+    const auto delayed=dispatch_count;
+    queue_sdl_click(window,300,200);poll_sdl_battle();accept();
+    check(dispatch_count==delayed+1&&ld16(A+598)==0&&ld16(A+606)==0,"SDL delayed picture did not dispatch the displayed sword");
+    sealed.clear();
+
     birth();present();
     // EE has already posted the replacement when latest-picture retires the
     // superseded token (not shown) and then presents the new one.

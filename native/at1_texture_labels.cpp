@@ -14,6 +14,7 @@
 #include "at1_enemy_name_captions.hpp"
 #include "at1_map_captions.hpp"
 #include "at1_input_prompts.hpp"
+#include "at1_item_sheet.hpp"
 #include "at1_status_panel.hpp"
 #include "at1_pc_caption_font.hpp"
 #include "at1_result_captions.hpp"
@@ -739,25 +740,13 @@ bool draw_item_page_key(const Cpu &c,const Binding &b,unsigned widget,unsigned s
     namespace input=at1_input_prompts;
     namespace coord=at1::ui_coordinates::source;
     if(input::title_device.load(std::memory_order_relaxed)!=input::Device::keyboard_mouse ||
-       !same(b) || c.r[28].d[0]!=b.global_pointer || c.r[18].d[0]!=53 ||
-       read<unsigned>(widget+12)!=0 || read<std::int16_t>(widget+4)!=247 ||
-       read<std::uint64_t>(sp+2312)!=0x1163f4 || read<std::uint64_t>(sp+2352)!=0x11907c ||
-       read<std::uint64_t>(sp+2368)!=0x11e4e8 || read<std::uint64_t>(sp+2400)!=0x11e430 ||
-       read<std::uint64_t>(sp+2432)!=0x2c6368 || read<unsigned>(0x2c6360)!=0x0c0478f5)return false;
-    const auto owner=read<std::uint64_t>(sp+2320);
-    if(owner>kRamSize-12 || !span(unsigned(owner),12) || (owner&3) ||
-       read<std::uint64_t>(sp+2384)!=owner)return false;
-    const auto list=read<unsigned>(unsigned(owner));
-    // The item sheet tables at 890ee0, 890f20, 890f30 and 890f40 share the same button slot.
-    constexpr unsigned sheets[]{0x421920,0x422340,0x422a60,0x423b70,0x4245f0,0x4249e0,
-                                0x425730,0x425b80,0x426420,0x4268d0};
-    const int row=list>=0x423b70 && list<=0x4249e0 ? 153 : 10;
-    if(std::find(std::begin(sheets),std::end(sheets),list)==std::end(sheets) ||
-       widget!=list+8*48 || read<unsigned>(list)!=0x4111e0 || read<std::int16_t>(widget+6)!=row ||
+       !same(b) || c.r[28].d[0]!=b.global_pointer || c.r[18].d[0]!=53)return false;
+    const auto hint=at1_item_sheet::page_hint(sp);
+    if(!hint || widget!=hint.widget ||
        draw.texture.image!=scene_source::ImageSource{0xadeae0u+53*320u,0,0} ||
-       !caption_texels(0x4134a8,draw,53,0,66,20,22,3) || !resident(b))return false;
-    const int x=read<std::int16_t>(unsigned(owner)+8)+247;
-    const int y=read<std::int16_t>(unsigned(owner)+10)+row;
+       !caption_texels(at1_item_sheet::page_sprite,draw,53,0,66,20,22,3) || !resident(b))return false;
+    const int x=read<std::int16_t>(hint.owner+8)+247;
+    const int y=read<std::int16_t>(hint.owner+10)+int(hint.row);
     if(!source_bounds(draw,(coord::gs_origin_x+x)*16,(coord::gs_origin_y+y)*16,20,22))return false;
     ui::Canvas canvas;
     canvas.caption=input::load_keyboard_page_icon();
@@ -1639,7 +1628,7 @@ bool draw_source(Cpu &c,const Binding &b,screen_source::Draw &draw) {
     if(color!=read<std::uint64_t>(0xa7a778) || a.rgba!=z.rgba || a.z!=z.z ||
        a.q!=z.q || a.u>16383 || a.v>16383 || z.u>16383 || z.v>16383 ||
        (draw.texture.tex0>>61)>1 || draw.topology!=scene_source::WorldTopology::rectangle)return false;
-    if(sprite==0x4134a8 && index==0)return draw_item_page_key(c,b,unsigned(widget),unsigned(sp),draw);
+    if(sprite==at1_item_sheet::page_sprite && index==0)return draw_item_page_key(c,b,unsigned(widget),unsigned(sp),draw);
     if(const auto *map_widget=map_label::widget(unsigned(widget)))
         return draw_map_caption(c,b,*map_widget,unsigned(index),unsigned(sprite),unsigned(sp),draw);
     if(enemy_label::owns_widget(unsigned(widget))) {

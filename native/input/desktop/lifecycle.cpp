@@ -59,6 +59,7 @@ void Coordinator::revoke_presented(bool end_collection) {
     items_presented_valid_=recipe_presented_valid_=false;
     recipe_update_sp_=0;
     hovered_command_=-1;
+    if (end_collection) battle_barrier_=0;
     battle_presented_valid_=battle_pending_=false; battle_acked_.clear();
     choice_presented_valid_=false;
 

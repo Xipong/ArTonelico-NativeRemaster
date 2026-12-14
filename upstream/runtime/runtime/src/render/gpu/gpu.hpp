@@ -2,6 +2,7 @@
 #include "at1_dialogue_scene.hpp"
 #include "at1_authored_effect_ingress.hpp"
 #include "at1_hud_source.hpp"
+#include "ps2/native_pointer.hpp"
 #include "at1_native_capture.hpp"
 
 #include "../renderer.hpp"
@@ -47,6 +48,7 @@ struct DisplaySource {
     bool projected_scene=false;
     bool authored_only{};
     at1::hud_source::FieldMarker marker{};
+    BattleReceipt battle{};
 };
 
 // Published after all native pipelines and resources are ready.
