@@ -50,6 +50,16 @@ inline prompts::Label key_label(const keymap::Config &c,int action) {
     case SDL_SCANCODE_SPACE:s="SPACE";mark=prompts::Mark::space;break;
     case SDL_SCANCODE_TAB:s="TAB";mark=prompts::Mark::tab;break;
     case SDL_SCANCODE_KP_ENTER:s="KPENT";break;
+    case SDL_SCANCODE_KP_0:s="KP0";break;
+    case SDL_SCANCODE_KP_1:case SDL_SCANCODE_KP_2:case SDL_SCANCODE_KP_3:
+    case SDL_SCANCODE_KP_4:case SDL_SCANCODE_KP_5:case SDL_SCANCODE_KP_6:
+    case SDL_SCANCODE_KP_7:case SDL_SCANCODE_KP_8:case SDL_SCANCODE_KP_9:
+        s="KP"+std::to_string(1+input-SDL_SCANCODE_KP_1);break;
+    case SDL_SCANCODE_KP_PLUS:s="KP+";break;
+    case SDL_SCANCODE_KP_MINUS:s="KP-";break;
+    case SDL_SCANCODE_KP_DIVIDE:s="KP/";break;
+    case SDL_SCANCODE_KP_MULTIPLY:s="KP*";break;
+    case SDL_SCANCODE_KP_PERIOD:s="KP.";break;
     case SDL_SCANCODE_BACKSPACE:s="BKSP";mark=prompts::Mark::backspace;break;
     case SDL_SCANCODE_ESCAPE:s="ESC";break;
     case SDL_SCANCODE_LSHIFT:s="LSHIFT";mark=prompts::Mark::shift;break;
@@ -84,7 +94,8 @@ inline void publish(const keymap::Config &c) {
     const auto title=prompts::title_key(confirm.text);
     prompts::title_keyboard.store(title ? title : prompts::title_key(key_label(c,keymap::Start).text),
                                   std::memory_order_relaxed);
-    prompts::publish_bindings({std::move(confirm),key_label(c,keymap::Cross)});
+    prompts::publish_bindings({std::move(confirm),key_label(c,keymap::Cross),
+                               key_label(c,keymap::Square),key_label(c,keymap::Triangle)});
 }
 // One canonical SDL logical mapping, shared by polling and prompt consequence
 // tests: JP game's Circle is confirm; a modern SDL A/Cross must produce Circle.

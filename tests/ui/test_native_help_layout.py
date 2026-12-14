@@ -93,7 +93,7 @@ def make_slices(folder, output):
     output.write_text(''.join(parts))
 
 
-def compile_fixture(elf, output, *, descriptions=False):
+def compile_fixture(elf, output, *, descriptions=False, profiles=False):
     art = {
         ptr - 0xff000 for rr in range(0x792280, 0x793e50, 80) for n in range(9)
         for ptr, im in [struct.unpack_from('<Ih', elf, rr + 8 + n * 8)] if ptr and im >= 0
@@ -108,6 +108,16 @@ def compile_fixture(elf, output, *, descriptions=False):
         raise AssertionError('retail complete Help page census')
     if descriptions:
         pages = {0x8c52d8, 0x8c5f98, 0x8a3600}
+    if profiles:
+        # Keep every version, including short early entries and late route
+        # variants with explicit line breaks. The retail tables are the oracle.
+        pages = {0x84e388, 0x84e3b8, 0x84e3d8, 0x84e3e0}
+        for actor in range(8):
+            row = struct.unpack_from('<7I', elf, 0x890be8 - 0xff000 + actor * 28)
+            pages.update(pointer - 0xff000 for pointer in [row[0], row[2], *row[4:]])
+        for i in range(43):
+            _, _, pointer = struct.unpack_from('<3I', elf, 0x890cc8 - 0xff000 + 12*i)
+            pages.add(pointer - 0xff000)
     targets = json.loads((CAMPAIGN / 'ui.targets.json').read_bytes())
     targets['targets'] = {key: row for key, row in targets['targets'].items()
                           if int(key.rsplit('/', 1)[1], 16) in pages}
@@ -137,6 +147,8 @@ class HelpGeometryTest(unittest.TestCase):
             assert_raw_mutations_rejected(out,[('unit_0005.cpp',stock+b'\n')],raw=raw,elf=ui.ELF)
             slices, package, executable = out/'help.cpp', out/'help.at1ui', out/'help-cpu'
             descriptions = out/'descriptions.at1ui'
+            profiles = out/'profiles.at1ui'
+            compile_fixture(elf, profiles, profiles=True)
             make_slices(generated, slices)
             compile_fixture(elf, package)
             compile_fixture(elf, descriptions, descriptions=True)
@@ -149,6 +161,7 @@ class HelpGeometryTest(unittest.TestCase):
             print(ui.command([executable, ui.ELF, package]).stdout, end='')
             print(ui.command([executable, ui.ELF, package, 'wide']).stdout, end='')
             print(ui.command([executable, ui.ELF, descriptions, 'descriptions']).stdout, end='')
+            print(ui.command([executable, ui.ELF, profiles, 'profiles']).stdout, end='')
 
 
 if __name__ == '__main__':

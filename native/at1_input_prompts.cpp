@@ -104,13 +104,14 @@ struct Scope {
 std::vector<Scope> scopes;
 // 3x5 bitmap alphabet; exact labels only, no missing-glyph substitution.
 std::uint16_t glyph(char c) {
-    constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-+./ ";
+    constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-+./ *";
     constexpr std::uint16_t bits[] = {
       0x2bed,0x6bae,0x3923,0x6b6e,0x79a7,0x79a4,0x396b,0x5bed,0x7497,
       0x126a,0x5bad,0x4927,0x5fed,0x5ffd,0x2b6a,0x6ba4,0x2b7b,0x6bad,
       0x388e,0x7492,0x5b6f,0x5b6a,0x5bfd,0x5aad,0x5a92,0x72a7,0x7b6f,
       0x2c97,0x62a7,0x628e,0x5bc9,0x798e,0x39aa,0x7292,0x2aaa,0x2ace,
-      0x1c0,0x5d0,0x2,0x12a4,0x0};
+      0x1c0,0x5d0,0x2,0x12a4,0x0,0xaa8};
+    static_assert(std::size(bits)==std::size(alphabet)-1);
     auto it=std::find(std::begin(alphabet),std::end(alphabet)-1,c);
     return it==std::end(alphabet)-1 ? 0xffff : bits[it-alphabet];
 }
@@ -135,9 +136,23 @@ Bitmap raster(const Label &l) {
     const auto box=[&](int x0,int y0,int x1,int y1) {
         line(x0,y0,x1,y0);line(x0,y1,x1,y1);line(x0,y0,x0,y1);line(x1,y0,x1,y1);
     };
-    const auto text=[&](std::string_view value,int x0,int y0,int scale) {
-        for(unsigned i=0;i<value.size();++i){auto bits=glyph(value[i]);for(int y=0;y<5;++y)for(int x=0;x<3;++x)
-            if(bits&(1u<<(14-y*3-x)))for(int yy=0;yy<scale;++yy)for(int xx=0;xx<scale;++xx)dot(x0+(4*int(i)+x)*scale+xx,y0+y*scale+yy);}
+    // Letters already occupy a very small grid. Projecting 32 design
+    // columns onto 20 after layout erased their holes and separators.
+    // Quantize each glyph in the final cells, not the whole inscription.
+    const auto text=[&](std::string_view word,int left,int top,int width,int scale_y,int gap) {
+        for(char ch:word) {
+            const auto bits=glyph(ch);
+            for(int y=0;y<5*scale_y;++y)for(int x=0;x<width;++x) {
+                const int column=(x*3+1)/width;
+                if(bits&(1u<<(14-y/scale_y*3-column)))b[top+y][left+x]=true;
+            }
+            left+=width+gap;
+        }
+    };
+    const auto centered=[&](std::string_view word,int top,int scale_y) {
+        const int n=int(word.size()), width=n==1?8:n==2?6:n==3?4:3;
+        const int gap=n==4?1:2;
+        text(word,(raster_width-n*width-(n-1)*gap)/2,top,width,scale_y,gap);
     };
     if(l.mark==Mark::cross) {
         for(int i=0;i<13;++i)for(int t=0;t<2;++t){dot(9+i,4+i+t);dot(21-i,4+i+t);}
@@ -154,7 +169,7 @@ Bitmap raster(const Label &l) {
             for(int y=4;y<=7;++y)for(int x=start;x<start+4;++x)dot(x,y);
         } else if(l.mark==Mark::mouse_middle) box(14,3,17,7);
         else if(l.mark==Mark::mouse_x1||l.mark==Mark::mouse_x2) {
-            box(5,11,8,15);text(l.mark==Mark::mouse_x1?"1":"2",14,12,1);
+            box(5,11,8,15);text(l.mark==Mark::mouse_x1?"1":"2",9,12,3,1,0);
         } else {
             const bool up=l.mark==Mark::wheel_up;
             line(15,12,15,17);line(16,12,16,17);
@@ -162,7 +177,7 @@ Bitmap raster(const Label &l) {
             line(12,base,15,tip);line(19,base,16,tip);
         }
     } else if(l.mark>=Mark::enter && l.mark<=Mark::shift) {
-        box(1,3,30,18);
+        box(1,3,31,18);
         switch(l.mark) {
         case Mark::enter:
             for(int t=0;t<2;++t){line(24+t,6,24+t,11);line(9,11+t,24,11+t);line(9,11+t,13,7+t);line(9,11+t,13,15+t);} break;
@@ -175,11 +190,11 @@ Bitmap raster(const Label &l) {
             for(int t=0;t<2;++t){line(7,11+t,23,11+t);line(19,7+t,23,11+t);line(19,15+t,23,11+t);}line(25,6,25,16);break;
         case Mark::shift:
             line(15,6,9,11);line(15,6,21,11);line(9,11,12,11);line(21,11,18,11);box(12,11,18,16);
-            text(l.text=="RSHIFT"?"R":"L",24,7,1);break;
+            text(l.text=="RSHIFT"?"R":"L",15,7,3,1,0);break;
         default:break;
         }
     } else {
-        if(l.mark==Mark::keycap) box(1,3,30,18);
+        if(l.mark==Mark::keycap) box(1,3,31,18);
         if(l.mark==Mark::letter) {
             // Face-button outline distinguishes a controller A/B from PC keys.
             // Ellipse in 32x22 design space becomes a circle in the game's
@@ -189,8 +204,16 @@ Bitmap raster(const Label &l) {
                 if(d>=62000&&d<=78400)dot(x,y);
             }
         }
-        const int n=int(l.text.size()),scale=n<=3?2:1,width=(4*n-1)*scale;
-        text(l.text,(32-width)/2,(22-5*scale)/2,scale);
+        const std::string_view name=l.text;
+        if(name.size()<=4)centered(name,6,2);
+        else {
+            // Keep the modifier side and keypad prefix meaningful. A cap
+            // has room for two intact lines of four miniature letters.
+            const auto split=name.size()==5 && name.ends_with("CTRL") ? 1u :
+                             name.size()<=6 && name.starts_with("KP") ? 2u : 3u;
+            centered(name.substr(0,split),5,1);
+            centered(name.substr(split),12,1);
+        }
     }
     return b;
 }
@@ -224,7 +247,7 @@ bool legal_layout(const std::vector<unsigned char> &b, std::string_view controls
 }
 // The same stock text/IM interpreter is shared by menus across the game.
 // Certify only complete original UI C-strings with explicit Japanese action
-// labels immediately before their native IM00/IM01. This is not a global
+// labels immediately before their face-button token. This is not a global
 // icon-ID substitution; script tutorial glyphs and ambiguous labels stay native.
 struct CertifiedActions { unsigned mask{};std::string controls; };
 CertifiedActions certify_actions(std::span<const unsigned char> source) {
@@ -232,6 +255,9 @@ CertifiedActions certify_actions(std::span<const unsigned char> source) {
     if(source.empty() || source.size()>4096 || source.back()!=0)return {};
     constexpr unsigned char confirm[]={0x8c,0x88,0x92,0xe8}; // 決定
     constexpr unsigned char back[]={0x96,0xdf,0x82,0xe9}; // 戻る
+    constexpr unsigned char page[]={0x83,0x79,0x81,0x5b,0x83,0x57,0x90,0xd8,0x91,0xd6}; // ページ切替
+    constexpr unsigned char hide[]={0x83,0x45,0x83,0x43,0x83,0x93,0x83,0x68,0x83,0x45,0x94,0xf1,0x95,0x5c,0x8e,0xa6}; // ウインドウ非表示
+    constexpr unsigned char dismiss[]={0x91,0x8b,0x8f,0xc1,0x8b,0x8e}; // 窓消去
     unsigned refused=0;
     std::size_t start=0;
     for(std::size_t i=0;i+1<source.size();) {
@@ -242,16 +268,18 @@ CertifiedActions certify_actions(std::span<const unsigned char> source) {
         if(i+4>=source.size() || source[i]!='I' || source[i+1]!='M' ||
            source[i+2]!='0' || source[i+3]<'0' || source[i+3]>'9')return {};
         const unsigned id=source[i+3]-'0';
-        if(id<2) {
-            const auto &suffix=id?back:confirm;
-            if(i-start>=sizeof suffix && std::equal(std::begin(suffix),std::end(suffix),source.begin()+i-sizeof suffix))
-                result.mask|=1u<<id;
-            else refused|=1u<<id;
-        }
+        const auto ends=[&](std::span<const unsigned char> suffix) {
+            return i-start>=suffix.size() && std::equal(suffix.begin(),suffix.end(),source.begin()+i-suffix.size());
+        };
+        if((id==0 && ends(confirm)) || (id==1 && ends(back)) ||
+           (id==2 && (ends(hide) || ends(dismiss))) || (id==3 && ends(page)))
+            result.mask|=1u<<id;
+        else refused|=1u<<id;
         result.controls.append(reinterpret_cast<const char *>(source.data()+i),4);
         i+=4;start=i;
     }
     result.mask&=~refused; // an ambiguous repeated action never gets replaced
+    if(!(result.mask&2u))result.mask&=3u; // page/hide only on footers with a proven Back action
     return result;
 }
 void begin(Cpu &c,std::uint32_t pc,SourceIdentity identity) {
@@ -279,7 +307,28 @@ void end(Cpu &c,std::uint32_t pc) {
     }
 }
 }
-void publish_bindings(const std::array<Label,2> &keys) {std::lock_guard guard(lock);if(published.keyboard!=keys){published.keyboard=keys;++published.revision;}}
+void publish_bindings(const Bindings &keys) {
+    std::lock_guard guard(lock);
+    if(published.keyboard==keys)return;
+    if(published.keyboard[3]!=keys[3]) {
+        using Raster=::at1::native_ui::CaptionRaster;
+        std::shared_ptr<const Raster> icon;
+        if(drawable(keys[3])) {
+            const auto ink=raster(keys[3]);
+            // Page counters sit on light parchment, unlike the dark footer.
+            // Keep the same strokes, with a dark key face for contrast.
+            std::vector<std::uint32_t> pixels(raster_width*ink.size());
+            for(unsigned y=0;y<ink.size();++y)for(int x=0;x<raster_width;++x)
+                if(ink[y][x])pixels[y*raster_width+x]=0x80ffffffu;
+                else if(y>=3 && y<=18)pixels[y*raster_width+x]=0x80463228u;
+            icon=std::make_shared<const Raster>(std::move(pixels),raster_width,unsigned(ink.size()),
+                                                 ::at1::image::ArtProfile::original_filter);
+        }
+        keyboard_page_icon.store(std::move(icon));
+    }
+    published.keyboard=keys;
+    ++published.revision;
+}
 void accepted_input(Device d) {
     std::lock_guard guard(lock);
     if(published.device!=d) {
@@ -290,7 +339,7 @@ void accepted_input(Device d) {
 }
 Snapshot snapshot(){std::lock_guard guard(lock);return published;}
 Label label(const Snapshot &s,unsigned id) {
-    if(id>1)return {};
+    if(id>=s.keyboard.size() || (id>=2 && s.device!=Device::keyboard_mouse))return {};
     switch(s.device){
     case Device::keyboard_mouse:return s.keyboard[id];
     case Device::xbox:case Device::nintendo_labels:return {Mark::letter,id?"B":"A"};
@@ -311,12 +360,15 @@ bool observe(Cpu &c,std::uint32_t pc,SourceIdentity identity) {
     auto token=ld32(context+36);
     require(ld32(object)==it->pointer && std::equal(it->bytes.begin(),it->bytes.end(),ram_access_range(it->pointer,it->bytes.size())),"native prompt immutable layout drift");
     if(token<it->pointer || token+4>it->pointer+it->bytes.size() || ld8(token)!='I'||ld8(token+1)!='M'||ld8(token+2)!='0')return false;
-    unsigned id=ld8(token+3)-'0';if(id>1)return false;
-    if(c.r[23].w[0]!=(id?0x413458u:0x413430u))return false;
+    const unsigned id=ld8(token+3)-'0';
+    if(id>=it->mode.keyboard.size() || (it->source && id>=2))return false;
+    const unsigned sprite=0x413430+40*id;
+    if(c.r[23].w[0]!=sprite || ld32(0x58dfc8+4*id)!=sprite ||
+       ld16(sprite+10)!=20 || ld16(sprite+12)!=22)return false;
     if(it->source ? !binding(*it->source) :
         (!(it->certified_actions&(1u<<id)) || !certified_binding(it->certified_pointer,it->certified_original)))return false;
     auto legend=label(it->mode,id);if(!drawable(legend)){++stats.refused;return false;}
-    const auto ink=raster(legend);
+    auto ink=raster(legend);
     const int x=ld32(context+16),y=c.r[19].w[0],w=c.r[21].w[0],h=c.r[18].w[0];
     require(w>0 && h>0 && w<=4096 && h<=4096,"Native prompt source dimensions changed");
     const auto depth=ld32(0xa7a798);
@@ -330,8 +382,17 @@ bool observe(Cpu &c,std::uint32_t pc,SourceIdentity identity) {
         if(!ink[row][column]){++column;continue;}
         const auto first=column;
         while(column<raster_width && ink[row][column])++column;
+        // Merge vertically covered spans while the entire interval is ink.
+        // Consume those cells exactly once: alpha must not double at joins.
+        int bottom=row+1;
+        while(bottom<int(ink.size())) {
+            auto &line=ink[bottom];
+            if(std::find(line.begin()+first,line.begin()+column,false)!=line.begin()+column)break;
+            std::fill(line.begin()+first,line.begin()+column,false);
+            ++bottom;
+        }
         draw.vertices[0]={std::uint16_t(x+first*w/raster_width),std::uint16_t(y+row*h/22),depth,color};
-        draw.vertices[1]={std::uint16_t(x+column*w/raster_width),std::uint16_t(y+(row+1)*h/22),depth,color};
+        draw.vertices[1]={std::uint16_t(x+column*w/raster_width),std::uint16_t(y+bottom*h/22),depth,color};
         require(consume(c,draw),"Native prompt draw publication failed");++stats.draws;
     }
     ++stats.replacements;

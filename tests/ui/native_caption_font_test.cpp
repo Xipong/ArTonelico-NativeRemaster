@@ -7,6 +7,7 @@
 #include "ps2/os.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_map_captions.hpp"
+#include "at1_input_prompts.hpp"
 #include "at1_sha256.hpp"
 #include "at1_tim2_transfer.hpp"
 #include <cstring>
@@ -103,6 +104,14 @@ void run(unsigned selected,const std::string &variant={}) {
     const auto x=(1728+130-(type0?0:width/2))*16u,y=(1824+19)*16u;
     draw.vertices[0]={x,y,1,tint,unsigned(ld16(sprite+2))*16u+8u,unsigned(ld16(sprite+4))*16u+8u};
     draw.vertices[1]={x+width*16u,y+height*16u,1,tint,unsigned(ld16(sprite+6)+1)*16u+8u,unsigned(ld16(sprite+8)+1)*16u+8u};
+    if(selected==20) {
+        constexpr unsigned root=owner-1316,name=root+65536+20640;
+        c.r[18].d[0]=121;
+        st64(source_stack+2448,root);st64(source_stack+2464,variant=="foreign"?0x2c2828:0x2c2824);
+        st32(name,variant.empty() || variant=="unowned" ? 0u : 0x419820);
+        st32(name+200,variant.empty()?~0u:0u);
+        st8(name+17,variant=="back"?0:128);st8(name+44,variant=="faded"?0:128);
+    }
     if (variant=="secondary") st32(owner+108,(20u<<16)|208u);
     if (variant=="texels") ++draw.vertices[0].u;
     if (variant=="source") g_ram[0x411d94]^=1;
@@ -110,7 +119,12 @@ void run(unsigned selected,const std::string &variant={}) {
     const auto table=std::vector<std::uint8_t>(g_ram+0x411c18,g_ram+0x411c18+400);
     const auto before=c;
     if(at1_texture_labels::draw_source(c,at1_texture_label_binding,draw)) {
-        if (ordinary) {
+        if(selected==20) {
+            check((variant=="detail" && draw.material_only && !draw.canvas) ||
+                  ((variant.empty() || variant=="back" || variant=="faded") && draw.canvas && draw.canvas->caption && draw.canvas->x>=53 &&
+                   draw.canvas->x+draw.canvas->width<209),"status title collision or missing picker ink");
+            ++submitted;
+        } else if (ordinary) {
             check(draw.canvas.has_value(),"caption lost prepared native canvas");
             sink(*draw.canvas);
         } else {
@@ -208,6 +222,43 @@ void config_save_captions(bool enabled) {
     original=std::size(widgets)-translated;
 }
 
+void page_key(bool enabled) {
+    namespace ip=at1_input_prompts;
+    constexpr unsigned sp=stack-2320;
+    st64(sp+48,0x114a70);st64(sp+80,0x118b90);st64(sp+2312,0x1163f4);st64(sp+2320,owner);
+    st64(sp+2352,0x11907c);st64(sp+2368,0x11e4e8);st64(sp+2384,owner);
+    st64(sp+2400,0x11e430);st64(sp+2432,0x2c6368);
+    st64(0xa7a778,0x3f80000040808080ull);
+    Cpu c{};c.r[16].d[0]=context;c.r[17].d[0]=0x4134a8;c.r[18].d[0]=53;
+    c.r[23].d[0]=context;c.r[28].d[0]=at1_texture_label_binding.global_pointer;c.r[29].d[0]=sp;
+    auto icon=std::make_shared<const at1::native_ui::CaptionRaster>(
+        std::vector<std::uint32_t>(440,0x80ffffffu),20,22,at1::image::ArtProfile::original_filter);
+    for(const unsigned list:{0x421920u,0x422340u,0x423b70u}) {
+        const auto widget=list+8*48;
+        st32(owner,list);st16(owner+8,324);st16(owner+10,27);st64(sp+40,widget);
+        const auto x=(1728u+324+ld16(widget+4))*16,y=(1824u+27+ld16(widget+6))*16;
+        screen_source::Draw draw;
+        draw.count=2;draw.textured=draw.blend=true;draw.texture.image={0xadeae0+53*320,0,0};
+        draw.vertices[0]={x,y,4,0x40808080u,8,1064};
+        draw.vertices[1]={x+320,y+352,4,0x40808080u,328,1416};
+        const auto submit=[&](bool accepted) {
+            auto attempt=draw;
+            check(at1_texture_labels::draw_source(c,at1_texture_label_binding,attempt)==accepted &&
+                  bool(attempt.canvas)==accepted,"item page key owner");
+            if(accepted)check(attempt.canvas->caption==icon && attempt.canvas->source_paint &&
+                attempt.canvas->source_paint->depth==4 && attempt.canvas->source_paint->opacity==64 &&
+                attempt.canvas->x==571 && attempt.canvas->y==27+ld16(widget+6),"item key lost paint or bounds");
+        };
+        ip::keyboard_page_icon.store(icon);
+        ip::title_device.store(ip::Device::xbox);submit(false);
+        ip::title_device.store(ip::Device::keyboard_mouse);submit(enabled);
+        st32(owner,list+48);submit(false);st32(owner,list);
+        st64(sp+2432,0x2c636c);submit(false);st64(sp+2432,0x2c6368);
+        ++draw.vertices[0].u;submit(false);--draw.vertices[0].u;
+        ip::keyboard_page_icon.store({});submit(false);
+    }
+}
+
 void status_captions(bool enabled) {
     constexpr unsigned sp=stack-2320;
     constexpr unsigned texture=67, image=0xadeae0+texture*320;
@@ -249,6 +300,19 @@ void status_captions(bool enabled) {
         st64(sp+40,copied_widget);
         auto copy=draw;
         check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,copy) && !copy.canvas,"copied status widget");
+        if(widget==0x41a540) {
+            const unsigned panel=copied_widget-212-29*48;
+            std::memcpy(g_ram+panel+212,g_ram+0x419fd0,30*48);
+            st32(panel+52,1728*16);st32(panel+56,1824*16);
+            st64(sp+2312,0x1163f4);st64(sp+2328,panel);st64(sp+2352,0x2c09b8);
+            st64(sp+2480,0x2c18f4);st64(sp+2496,panel);
+            auto live=draw;
+            check(at1_texture_labels::draw_source(c,at1_texture_label_binding,live) && live.canvas &&
+                  live.canvas->caption==caption.canvas->caption,"live status panel retained Japanese critical stat");
+            st64(sp+2480,0x2c18f8);
+            auto foreign=draw;
+            check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,foreign),"unrelated copied stat");
+        }
         st64(sp+40,widget);
         auto wrong_atlas=draw;
         wrong_atlas.texture.image.object+=320;
@@ -257,7 +321,10 @@ void status_captions(bool enabled) {
         ++wrong_uv.vertices[1].u;
         check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,wrong_uv) && !wrong_uv.canvas,"foreign status UV");
     }
-    check(at1_texture_labels::counters().submitted==(enabled ? 4u : 0u),"status caption count");
+    check(at1_texture_labels::counters().submitted==(enabled ? 5u : 0u),"status caption count");
+    run(20);run(20,"detail");run(20,"back");run(20,"faded");run(20,"foreign");run(20,"unowned");
+    check(submitted==(enabled?4u:0u) && original==(enabled?2u:6u),"status parent or actor guard");
+    page_key(enabled);
 }
 
 std::optional<std::uint64_t> map_caption(const at1::map_captions::Widget &widget,

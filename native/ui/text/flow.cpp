@@ -1,6 +1,7 @@
 #include "internal.hpp"
 #include "../../at1_retail_elf.hpp"
 #include "../../at1_help_layout.hpp"
+#include "../../at1_status_panel.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -184,6 +185,35 @@ bool items_card_draw(const Cpu &c,unsigned object) {
         ld32(descriptor+24)==ld32(object) && ld32(object+8)==c.r[22].w[0]+24*16 &&
         ld32(object+12)==c.r[30].w[0]+151*16 && stock_description_style(object,18,4,13);
 }
+// Status page 2 uses 100-column, one-line text objects on a 280px
+// card. The stock Japanese left column is only 54px. Give the three
+// preference rows their own wider label column and keep the age number,
+// portrait and ruled paper fixed. Only the live panel may opt in.
+ProfileCell profile_cell(const Cpu &c,const Target &t,unsigned o) {
+    const auto sp=c.r[29].w[0],w=c.r[21].w[0];
+    if(!state.proportional || t.external || t.format || t.help_source ||
+       c.r[31].w[0]!=0x117640 || o!=sp+464 ||
+       !((t.source>=0x94d388 && t.source<=0x94d3e0) || (t.source>=0xa29520 && t.source<=0xa2cc70) ||
+         t.source==0xa79478))return {};
+    const auto list=at1_status_panel::list(c,sp,w);
+    if(!list || ld32(w)!=0xc265b0 || ld32(w+12)!=15 || ld32(w+24)!=t.source ||
+       ld32(o+8)!=c.r[22].w[0]+ld16(w+4)*16u || ld32(o+12)!=c.r[30].w[0]+ld16(w+6)*16u)return {};
+    const auto slot=(w-list)/48;
+    if(slot==15 && ld32(list)==0x4111e0 && ld32(list+16)==292 && ld32(list+20)==347 &&
+       ld32(w+4)==0x15001b && ld32(w+16)==0x40d && stock_description_style(o,18,4,13) &&
+       t.source>=0xa297b0 && t.source<=0xa2cc70 && std::all_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag=="CR";}))
+        return {27,234,14}; // 14 rows at 22px from y=21 leave 18px below
+    if((slot!=9 && (slot<20 || slot>25)) || ld32(list)!=0x411020 ||
+       ld32(list+16)!=280 || ld32(list+20)!=160 || ld32(w+4)!=ld32(0x41b470+slot*48+4) ||
+       !t.controls.empty() || !stock_description_style(o,18,0,100))return {};
+    if(slot==9)return t.source==0x94d388 ? ProfileCell{11,56,1} : ProfileCell{};
+    if(slot%2==0)return ld32(0x41b470+slot*48+24)==t.source ? ProfileCell{12,77,1} : ProfileCell{};
+    // Only the matching likes/dislikes/dream field from a retail character.
+    for(unsigned actor=0;actor<8;++actor)
+        if(ld32(0x890bf8+actor*28+((slot-21)/2)*4)==t.source)return {94,174,1};
+    return {};
+}
+
 bool plain_controls(const Target &t) {
     return std::none_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag!="CR";});
 }
@@ -516,6 +546,7 @@ void end(Cpu &c,std::uint32_t pc) {
                     "UI derived flow end drift; terminate session");
             st32(s.object,s.original);st16(s.object+22,run.d);st16(s.object+24,run.h);
             st16(s.object+28,run.gap);st8(s.object+30,run.columns);
+            if(s.caption_anchor)st32(s.object+8,s.caption_anchor);
             if(frame==2160 && fit.cell_y!=run.h)st32(s.object+12,run.y);
             if(frame==2160)
                 copy_to_ram(s.object+48,s.help_layout.data(),s.help_layout.size());

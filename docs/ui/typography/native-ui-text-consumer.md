@@ -103,6 +103,25 @@ For the purple Upgrade crystal beyond the first Viola save, join native Items na
 
 0x2c5d60 → 0x2d8b70 resolves description at 0x421ec0+24. The exact mode-0 panel uses a stock 18px square font and 4px gap. Its four-row aperture is 234×88 at card-relative (24,151). The next field starts at y=243. Require the live template, callers and style. Use the Japanese source when the full fit fails.
 
+### Character status and profile
+
+Status draws a live copy of the widget list at panel+212, not the static
+template. Prove the panel, animated origin, slot and callers through
+`2c18ec → 2c09b0` before using its apertures. The stats card can then use
+the existing localized Critical caption. On the detail pages the actor name
+owns the heading; in the roster picker the heading uses the localized
+Parameters caption. Do not mask the whole panel or other shared titles.
+
+On page two, the stock 100-column text object does not describe the visible
+width. Age has 56 px before the number. The three preference labels and
+values use separate 77 and 174 px apertures at x=12 and x=94. Keep the
+numeric widgets and unit artwork fixed. The 292×347 document starts text at
+(27,21), with 234 px for 14 rows. Preserve the selected biography's authored
+CRs and fit all text; the game, not the catalogue, selects the story stage.
+Restore the original text object, including its X anchor, after each draw.
+[Layout tests](../../../tests/ui/test_native_help_layout.py) exercise the
+retail table pointers for eight characters and all 43 biography variants.
+
 ### Illustrated Help pages
 
 Paper text starts at (24,39), artwork at y=178. Fit plain/CR-only pages into 252×136 with a 3px artwork gap. Select the largest admitted square style and use the explicit row budget. The 0x1171bc seam precedes final origin stores. At 0x13233c prove the final origin and owner, apply the immutable pointer, cell, gap and CR plan together, and restore stock fields on unwind. Inline images and alternate controls use their own bounded route.
