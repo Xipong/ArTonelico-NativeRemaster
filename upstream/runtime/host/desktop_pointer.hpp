@@ -140,6 +140,22 @@ public:
         // previous presentation; the native owner must publish it again.
         surface_admitted_ = allowed() && space_available();
     }
+    // An unchanged native settings page may reach the display before the
+    // next ACK is drained. Extend only the already admitted range. Never
+    // publish a surface or revive input after a focus or viewport change.
+    bool extend_settings_source(std::uint64_t generation,std::uint64_t first,std::uint64_t next,
+                                std::uint64_t viewport,bool wide) {
+        auto lock=lock_input();
+        if (!surface_.equivalent_through || next>UINT32_MAX ||
+            std::uint64_t(surface_.equivalent_through)+1!=next ||
+            surface_.generation!=generation || surface_.frame!=first ||
+            surface_.kind!=SurfaceKind::menu || surface_.space!=PointerSpace::source_scene ||
+            surface_.scene_pointer!=ScenePointer::none || surface_geometry_ ||
+            environment_.viewport_revision!=viewport || environment_.widescreen!=wide ||
+            !fresh(next))return false;
+        surface_.equivalent_through=static_cast<std::uint32_t>(next);
+        return true;
+    }
     void clear() {
         auto lock=lock_input();
         surface_ = {};

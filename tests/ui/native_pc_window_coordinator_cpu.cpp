@@ -199,6 +199,79 @@ int main() {
         h.activate(p,row,commands[row]);
     }
 
+    // A successful Present publishes the visible scene before the EE
+    // receives its ACK. The same System entry must stay clickable between
+    // those operations, including across deferred dispatch and consumption.
+    for(unsigned stage=0;stage<3;++stage) {
+        CoordinatedPage h({960,540,960,540,1});
+        h.bridge.reset_scene_timeline(0);
+        draw_root_meters(h.f);
+        const auto first=h.submit();
+        h.bridge.shown_scene(0,first.frame);
+        assert(h.ack(first));h.drain();
+        assert(page::pointer_shown_through==first.frame);
+        const auto next=h.submit();
+        assert(next.generation==first.generation);
+        if(stage==0)h.bridge.shown_scene(0,next.frame);
+        const auto click=h.click_row(first,0);
+        if(stage==1)h.bridge.shown_scene(0,next.frame);
+        assert(h.bridge.submit(click,ps2::pc_frame));
+        if(stage==2)h.bridge.shown_scene(0,next.frame);
+        if(!stage) {assert(h.ack(next));h.drain();}
+        h.f.update();page::HostRequest request;
+        assert(page::host_take(request) && request.command==page::Command::begin);
+        assert(!page::host_take(request));
+        h.bridge.reset_scene_timeline(0);
+    }
+
+    // A changed action map, a new value, resize or an unproved source
+    // viewport must not inherit the previous page's click in that gap.
+    for(unsigned change=0;change<4;++change) {
+        CoordinatedPage h;
+        h.bridge.reset_scene_timeline(0);
+        const auto first=h.submit();
+        h.bridge.shown_scene(0,first.frame);
+        assert(h.ack(first));h.drain();
+        const auto click=h.click_row(first,0);
+        assert(h.bridge.submit(click,ps2::pc_frame));
+        if(change==0)h.f.host.section=page::Section::audio;
+        if(change==1)++h.f.host.fps;
+        if(change==2) {
+            auto resized=h.f.display;
+            ++resized.revision;resized.drawable_width+=80;h.f.publish(resized);
+        }
+        page::host_publish(h.f.host);
+        const auto next=h.submit(change!=3);
+        assert(change==3 || next.generation!=first.generation);
+        h.bridge.shown_scene(0,next.frame);
+        h.no_dispatch();
+        assert(!h.bridge.submit(click,ps2::pc_frame));
+        assert(h.ack(next));h.drain();
+        h.f.update();page::HostRequest request;
+        assert(!page::host_take(request));
+        h.bridge.reset_scene_timeline(0);
+    }
+    {
+        // Hover keeps row actions in the same generation, but the moved
+        // arrows need their own receipt before the new image can take input.
+        CoordinatedPage h;
+        h.bridge.reset_scene_timeline(0);
+        const auto first=h.submit();
+        h.bridge.shown_scene(0,first.frame);
+        assert(h.ack(first));h.drain();
+        const auto [x,y]=Fixture::center(first.bounds[1]);
+        h.bridge.hover_window(ps2::pc_frame,x,y,{0,0,65536,65536},first.viewport);
+        assert(!h.dispatched.empty() && h.bridge.submit(h.dispatched.back(),ps2::pc_frame));
+        h.f.update();
+        const auto next=h.submit();
+        assert(next.generation==first.generation && next.arrow_row!=first.arrow_row);
+        h.bridge.shown_scene(0,next.frame);
+        h.no_dispatch();
+        assert(h.ack(next));h.drain();
+        h.activate(next,1,page::Command::fullscreen);
+        h.bridge.reset_scene_timeline(0);
+    }
+
     // Escape waits for a preceding mouse edit and then for the save result.
     // A real focus boundary drops the same pending key instead of replaying it.
     for(bool focus_lost:{false,true}) {
@@ -306,10 +379,14 @@ int main() {
         const auto button=h.f.header+page::root_offset;
         assert(page::read<std::uint32_t>(button)==button);
         const auto display_x=[&](int x){return wide ? 80*96+72*x : 96*x;};
-        const int left=179+page::entry_plate.x,top=52+page::entry_plate.y;
-        assert(left==179+207 && top==52+326); // centered below the retail Stereo card
+        // This fixture enters from the campaign, where the PC button
+        // shares its row with the desktop exit instead of being centered.
+        assert(p.page->model.exit_available);
+        const int left=179+72,exit=179+212,top=52+326;
         assert(p.bounds[0]==(std::array{display_x(left),top*page::pointer_units,
                                        display_x(left+132),(top+26)*page::pointer_units}));
+        assert(p.bounds[1]==(std::array{display_x(exit),top*page::pointer_units,
+                                       display_x(exit+214),(top+26)*page::pointer_units}));
         for(unsigned i=0;i<2;++i) {
             const auto &meter=p.original[18+i];assert(meter.shown);
             const auto x=[&](int gs){return wide?(80*64+gs*48):gs*64;};

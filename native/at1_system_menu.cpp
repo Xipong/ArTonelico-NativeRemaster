@@ -1592,7 +1592,21 @@ const PointerSnapshot *pointer_collect(std::uint64_t frame,std::uint64_t viewpor
     if(!valid || !viewport_matches)pointer_run={};
     else if(pointer_run.last+1!=frame || pointer_run.generation!=pointer_draw.generation)
         pointer_run={frame,frame,pointer_draw.generation};
-    else pointer_run.last=frame;
+    else {
+        // Present publishes the new visible source before its ACK reaches EE.
+        // Same-generation hover can still move arrows. A new focus needs its
+        // own receipt, as do arrows masked by recovery of an older image.
+        if(pointer_surface && pointer_shown_through==pointer_run.last &&
+           pointer_shown.generation==pointer_draw.generation &&
+           pointer_shown.frame>=pointer_run.first && pointer_shown.frame>=pointer_focus_frame &&
+           pointer_shown.page->model.selected==pointer_draw.page->model.selected &&
+           pointer_shown.original==pointer_draw.original && pointer_shown.arrows==pointer_draw.arrows &&
+           pointer_shown.arrow_row==pointer_draw.arrow_row &&
+           desktop_input::pointer_bridge().extend_settings_source(pointer_surface,pointer_shown.frame,
+               frame,pointer_draw.viewport,pointer_draw.wide))
+            pointer_shown_through=frame;
+        pointer_run.last=frame;
+    }
     return valid?&pointer_draw:nullptr;
 }
 std::uint64_t recover_pointer_source(std::uint64_t frame,std::uint64_t displayed,std::uint64_t viewport,PointerSnapshot &out) {
