@@ -54,8 +54,9 @@ void help_flush(Cpu &c,unsigned e) {
 
 int main(int argc,char **argv) {try {
     const auto arg=argc==4?std::string_view(argv[3]):std::string_view{};
-    const bool wide=arg=="wide",descriptions=arg=="descriptions";
-    check(argc==3 || wide || descriptions,"ELF AT1UI01 [wide|descriptions]");
+    const bool wide=arg=="wide",descriptions=arg=="descriptions",profiles=arg=="profiles";
+    check(argc==3 || wide || descriptions || profiles,"ELF AT1UI01 [wide|descriptions|profiles]");
+    if(profiles)at1_text::font_backend::controlled_advance=12;
     if(wide)at1_text::font_backend::controlled_advance=24;
     if(descriptions)at1_text::font_backend::controlled_advance=16;
     auto elf=at1_text::read_file(argv[1],16u<<20);
@@ -70,6 +71,61 @@ int main(int argc,char **argv) {try {
     at1_text::attempted=true;at1_text::config.mode=at1_text::Mode::present;
     at1_text::config.targets.emplace_back(); // already configured parent story pool
     check(ui::configure(argv[2],elf,at1_text::Mode::present,font,why),why.c_str());
+    if(profiles) {
+        std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
+        check(ui::publish(0xe00000,why),why.c_str());
+        constexpr unsigned panel=0x1900000,list=panel+212;
+        st32(panel+52,x);st32(panel+56,y);st32(0xc265dc,128);
+        const auto render=[&](unsigned slot,unsigned source,bool biography,bool foreign=false) {
+            const auto &t=ui::state.targets.at(ui::find_source(source));
+            const unsigned widget=list+slot*48;
+            std::memcpy(g_ram+list,g_ram+(biography?0x41b980:0x41b470),(slot+1)*48);
+            st32(widget+24,source);
+            if(biography)st32(widget+16,0x40d);
+            prepare_cache(t);text_packets.clear();help_entry={};
+            Cpu c{};baseline(c);const auto sp=c.r[29].w[0];
+            st64(sp+2216,0x1163f4);st64(sp+2232,panel);st64(sp+2256,0x2c09b8);
+            st64(sp+2384,foreign?0x2c18f8:0x2c18f4);st64(sp+2400,panel);
+            c.r[21].w[0]=widget;c.r[22].w[0]=x;c.r[30].w[0]=y;c.r[23].w[0]=packet_context;
+            c.r[31].w[0]=0x1163f4;c.pc=0x117164;c.budget=5000000;
+            const auto before=ui::stats.draws;
+            for(unsigned i=0;i<10000 && c.pc!=0x1163f4;++i) {
+                c.pc&=~kUnwind;ps2::dispatch(c,0,0);
+            }
+            const auto o=help_entry.r[5].w[0];
+            check(c.pc==0x1163f4 && o==sp+464 && ld32(o)==source && ui::state.scopes.empty() &&
+                  ld32(o+8)==x+ld16(widget+4)*16u && ld32(o+12)==y+ld16(widget+6)*16u &&
+                  ld16(o+22)==18*16 && ld16(o+24)==18*16 && ld8(o+30)==(biography?13:100),
+                  "profile did not restore the retail type-15 owner");
+            if(ui::stats.draws!=before+1)throw std::runtime_error("profile rejected source "+std::to_string(source));
+            Rect rect;unsigned glyph=0;std::set<unsigned> rows;
+            for(auto p:text_packets)for(unsigned g=0;g<p.count;++g) {
+                const auto a=ld32(p.begin+72+32*g),b=ld32(p.begin+88+32*g);
+                const auto offset=t.ordinary.at(glyph++);
+                const auto m=ui::glyph_metric(t.target[offset]*256u+t.target[offset+1]);
+                const auto cell=(b&65535)-(a&65535);
+                check(cell==(b>>16)-(a>>16),"profile glyph stretched");
+                const auto ink=m==ui::state.metrics.end()?cell:(cell*m->second.ink_right+23)/24;
+                if(ink) {rect.add(a,(b&0xffff0000)|((a&65535)+ink));rows.insert(a>>16);}
+            }
+            check(glyph==t.ordinary.size() && !rows.empty(),"profile lost or duplicated letters");
+            check(rows.size()<=(biography?14:1),"profile row overflow");
+            if(biography)check(rect.x0>=int(x)+27*16 && rect.x1<=int(x)+261*16 &&
+                                rect.y0>=int(y)+21*16 && rect.y1<=int(y)+329*16,"profile outside paper");
+            return rect;
+        };
+        const auto age=render(9,0x94d388,false);
+        check(age.x1<=int(x)+67*16,"profile overlaps age digits");
+        for(unsigned actor=0;actor<8;++actor)for(unsigned i=0;i<3;++i) {
+            const auto a=render(20+2*i,ld32(0x41b830+i*96+24),false);
+            const auto b=render(21+2*i,ld32(0x890bf8+actor*28+i*4),false);
+            check(a.x1+4*16<=b.x0 && b.x1<=int(x)+268*16,"profile fields overlap or escape card");
+        }
+        check(render(21,ld32(0x890bf8),false,true).x0==int(x)+70*16,"foreign profile row moved");
+        for(unsigned i=0;i<43;++i)render(15,ld32(0x890cd0+12*i),true);
+        std::cout<<"profiles: 43 biographies and 8 sets of personal details; full type-15 ink and unwind\n";
+        return 0;
+    }
     if(descriptions) {
         std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
         check(ui::publish(0xe00000,why) && ui::state.targets.size()==3,"description fixture package");

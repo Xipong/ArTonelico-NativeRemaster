@@ -5,7 +5,7 @@ void native_input_prompt_checks(Cpu &c) {
     namespace ip=ps2::at1_input_prompts;
     const auto previous_consumer=screen_source::submit.exchange(native_prompt_capture::receive);
     auto saved_mode=ui::state.mode;ui::state.mode=Mode::observe_only;
-    std::array<ip::Label,2> keys{{{ip::Mark::keycap,"ENTER"},{ip::Mark::keycap,"ESC"}}};
+    ip::Bindings keys{{{ip::Mark::keycap,"ENTER"},{ip::Mark::keycap,"ESC"}}};
     ip::publish_bindings(keys);ip::accepted_input(ip::Device::keyboard_mouse);
     constexpr unsigned source=0xa368e0,context=0x1740000,consumed=0x1760000;
     const auto source_bytes=std::vector<unsigned char>(g_ram+source,g_ram+source+71);

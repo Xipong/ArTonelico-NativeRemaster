@@ -13,7 +13,7 @@ void native_input_prompt_context_checks(Cpu &c) {
         {0xa3b620,71,0x2d6b38,"album-music"},{0xa3b8d0,71,0x2d6ef4,"album-movie"},
         {0xa5f980,37,0x312ef0,"craft-recipe"},{0xa5fa18,33,0x31438c,"craft-quantity"}};
     constexpr unsigned context=0x1740000,consumed=0x1760000,copy=0x1770000;
-    std::array<ip::Label,2> keys{{{ip::Mark::keycap,"ENTER"},{ip::Mark::keycap,"ESC"}}};
+    ip::Bindings keys{{{ip::Mark::keycap,"ENTER"},{ip::Mark::keycap,"ESC"}}};
     for(auto row:rows) {
 #ifdef AT1_PROMPT_SOURCE_WITNESS
         prompt_source_witness(c,row.source);

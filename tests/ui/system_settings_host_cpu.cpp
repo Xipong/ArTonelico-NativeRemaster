@@ -474,16 +474,24 @@ void keymap_scenario(const std::filesystem::path &directory) {
     bind(keymap::Circle,SDL_SCANCODE_K);
     assert(ps2::at1_input_prompts::snapshot().keyboard[0].text == "K");
     assert(kStartNotice.find("Confirm [K]") != std::string::npos);
+    namespace ip=ps2::at1_input_prompts;
+    const auto before=ip::snapshot();
+    assert(ip::label(before,2).text=="Z");
+    assert(ip::label(before,3).mark==ip::Mark::tab);
     assert(send(C::controls_back) && send(C::cancel));
     // A changed file must be visible when reopening Controls without Alt+Tab,
     // even if an editor preserved the previous file timestamp.
     const auto prior_time=std::filesystem::last_write_time(path);
-    const auto changed=keymap::with_inputs(bytes(),keymap::Circle,{SDL_SCANCODE_U});
+    auto changed=keymap::with_inputs(bytes(),keymap::Circle,{SDL_SCANCODE_U});
+    changed=keymap::with_inputs(changed,keymap::Triangle,{SDL_SCANCODE_KP_8});
+    changed=keymap::with_inputs(changed,keymap::Square,{SDL_SCANCODE_PAGEUP});
     write(changed);
     std::filesystem::last_write_time(path,prior_time);
     assert(send(C::begin) && send(C::controls));
     assert(std::string(page::snapshot.key_rows[2].keys.data())=="U");
-    assert(ps2::at1_input_prompts::snapshot().keyboard[0].text=="U" && bytes()==changed);
+    const auto after=ip::snapshot();
+    assert(after.keyboard[0].text=="U" && bytes()==changed);
+    assert(ip::label(after,2).text=="PGUP" && ip::label(after,3).text=="KP8");
     assert(send(C::controls_back) && send(C::cancel));
     assert(handle_hotkey(SDL_SCANCODE_F5) && ps2::saves==1);
     assert(handle_hotkey(SDL_SCANCODE_F8) && ps2::loads==1);

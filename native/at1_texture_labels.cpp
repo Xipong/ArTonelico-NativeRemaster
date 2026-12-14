@@ -13,6 +13,8 @@
 #include "at1_caption_outline.hpp"
 #include "at1_enemy_name_captions.hpp"
 #include "at1_map_captions.hpp"
+#include "at1_input_prompts.hpp"
+#include "at1_status_panel.hpp"
 #include "at1_pc_caption_font.hpp"
 #include "at1_result_captions.hpp"
 #include "at1_sha256.hpp"
@@ -679,10 +681,11 @@ int battle_stat_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam)
 }
 
 bool caption_texels(std::uint32_t sprite,const screen_source::Draw &draw,
-                    std::uint16_t texture,unsigned x,unsigned y,unsigned width,unsigned height) {
+                    std::uint16_t texture,unsigned x,unsigned y,unsigned width,unsigned height,
+                    std::uint16_t variant=0) {
     const std::array<std::uint16_t,10> descriptor{
         texture, std::uint16_t(x), std::uint16_t(y), std::uint16_t(x+width-1),
-        std::uint16_t(y+height-1), std::uint16_t(width), std::uint16_t(height), 0, 0, 0};
+        std::uint16_t(y+height-1), std::uint16_t(width), std::uint16_t(height), variant, 0, 0};
     for (unsigned i=0; i<descriptor.size(); ++i)
         if (read<std::uint16_t>(sprite+i*2)!=descriptor[i]) return false;
     return draw.vertices[0].u==x*16+8 && draw.vertices[0].v==y*16+8 &&
@@ -728,6 +731,46 @@ const at1_caption_image::Image &map_image(const map_label::Widget &widget,
         image=at1_caption_image::prepare(ink);
     }
     return image;
+}
+
+// Inventory embeds a second Triangle outside the IM footer, next to Page.
+// Authenticate the active item sheet, not all uses of the same controller art.
+bool draw_item_page_key(const Cpu &c,const Binding &b,unsigned widget,unsigned sp,screen_source::Draw &draw) {
+    namespace input=at1_input_prompts;
+    namespace coord=at1::ui_coordinates::source;
+    if(input::title_device.load(std::memory_order_relaxed)!=input::Device::keyboard_mouse ||
+       !same(b) || c.r[28].d[0]!=b.global_pointer || c.r[18].d[0]!=53 ||
+       read<unsigned>(widget+12)!=0 || read<std::int16_t>(widget+4)!=247 ||
+       read<std::uint64_t>(sp+2312)!=0x1163f4 || read<std::uint64_t>(sp+2352)!=0x11907c ||
+       read<std::uint64_t>(sp+2368)!=0x11e4e8 || read<std::uint64_t>(sp+2400)!=0x11e430 ||
+       read<std::uint64_t>(sp+2432)!=0x2c6368 || read<unsigned>(0x2c6360)!=0x0c0478f5)return false;
+    const auto owner=read<std::uint64_t>(sp+2320);
+    if(owner>kRamSize-12 || !span(unsigned(owner),12) || (owner&3) ||
+       read<std::uint64_t>(sp+2384)!=owner)return false;
+    const auto list=read<unsigned>(unsigned(owner));
+    // The item sheet tables at 890ee0, 890f20, 890f30 and 890f40 share the same button slot.
+    constexpr unsigned sheets[]{0x421920,0x422340,0x422a60,0x423b70,0x4245f0,0x4249e0,
+                                0x425730,0x425b80,0x426420,0x4268d0};
+    const int row=list>=0x423b70 && list<=0x4249e0 ? 153 : 10;
+    if(std::find(std::begin(sheets),std::end(sheets),list)==std::end(sheets) ||
+       widget!=list+8*48 || read<unsigned>(list)!=0x4111e0 || read<std::int16_t>(widget+6)!=row ||
+       draw.texture.image!=scene_source::ImageSource{0xadeae0u+53*320u,0,0} ||
+       !caption_texels(0x4134a8,draw,53,0,66,20,22,3) || !resident(b))return false;
+    const int x=read<std::int16_t>(unsigned(owner)+8)+247;
+    const int y=read<std::int16_t>(unsigned(owner)+10)+row;
+    if(!source_bounds(draw,(coord::gs_origin_x+x)*16,(coord::gs_origin_y+y)*16,20,22))return false;
+    ui::Canvas canvas;
+    canvas.caption=input::load_keyboard_page_icon();
+    if(!canvas.caption)return false;
+    const auto &a=draw.vertices[0];
+    canvas.x=x;canvas.y=y;canvas.width=20;canvas.height=22;
+    canvas.tint=a.rgba;
+    canvas.visual_owner={ui::VisualProducer::texture_label,widget,0};
+    canvas.source_paint=ui::SourcePaint{x*16,y*16,(x+20)*16,(y+22)*16,a.z,a.rgba>>24,true};
+    if(!ui::valid(canvas))return false;
+    draw.canvas=std::move(canvas);
+    ++stats.matched;++stats.submitted;
+    return true;
 }
 
 bool draw_map_caption(Cpu &c,const Binding &b,const map_label::Widget &w,
@@ -1342,6 +1385,67 @@ void prepare_selected_catalog() {
         }
     }
 }
+static unsigned title_parent(const Cpu &c,const Binding &b,unsigned seam,unsigned widget,unsigned sp) {
+    if (!shared_titles(b) || seam!=0x116690 || widget!=0x419760 || read<std::int16_t>(widget+4)!=130 || read<std::int16_t>(widget+6)!=19 ||
+        c.r[22].d[0]!=1728*16 || c.r[30].d[0]!=1824*16 || !span(sp,2344) ||
+        read<std::uint64_t>(sp+2216)!=0x1163f4 || read<std::uint64_t>(sp+2256)!=0x11907c ||
+        read<std::uint64_t>(sp+2272)!=0x11e4e8 || read<std::uint64_t>(sp+2304)!=0x11e430 ||
+        read<std::uint64_t>(sp+2336)!=0x2bfb88) return 0;
+    const auto owner=read<std::uint64_t>(sp+2224);
+    if (owner<0x100064 || owner>kRamSize-200 || !span(unsigned(owner)-100,300) ||
+        read<std::uint64_t>(sp+2288)!=owner || read<std::uint64_t>(sp+2320)!=owner ||
+        read<std::uint32_t>(unsigned(owner))!=widget ||
+        read<std::uint32_t>(unsigned(owner)-100)!=0x418170 || read<std::uint32_t>(unsigned(owner)+100)!=0x426c90 ||
+        read<std::uint32_t>(unsigned(owner)+8)!=0 || read<std::uint32_t>(unsigned(owner)+96)!=1 ||
+        read<std::uint32_t>(unsigned(owner)+108)!=(20u<<16|209u)) return 0;
+    return unsigned(owner);
+}
+
+// The Status picker shares its title with the Parameter panel. The detailed
+// pages draw the character's name over that slot, but the left edge of the
+// old title still protrudes. Follow the same actor sentinel as 2c4178.
+static bool draw_status_title(const Cpu &c,const Binding &b,unsigned sp,screen_source::Draw &draw) {
+    const auto owner=title_parent(c,b,0x116690,0x419760,sp);
+    if(owner<1316 || !span(sp,2376) || read<std::uint64_t>(sp+2368)!=0x2c2824 ||
+       read<std::uint64_t>(sp+2352)!=owner-1316 || read<unsigned>(0x2c281c)!=0x0c0afed1 ||
+       read<unsigned>(0x2c28b0)!=0x0c0b105e || read<unsigned>(0x2c41a0)!=0x10940019 ||
+       c.r[18].d[0]!=121 || draw.texture.image!=scene_source::ImageSource{0xadeae0u+121*320u,0,0} ||
+       !caption_texels(0x411da8,draw,121,70,78,104,25) ||
+       !source_bounds(draw,(1728+78)*16,(1824+19)*16,104,25) || !resident(b))return false;
+    const auto name=owner-1316+65536+20640;
+    if(!span(name,204))return false;
+    // The initial roster has no name list yet. After closing a detail
+    // page the list and actor can still be attached but no longer visible.
+    const auto actor=read<unsigned>(name+200);
+    if(actor>=8 && actor!=0xffffffffu)return false;
+    if(read<unsigned>(name)!=0x419820 && !(actor==0xffffffffu && !read<unsigned>(name)))return false;
+    const auto label=std::find_if(state.labels.begin(),state.labels.end(),[](const auto &v){return v.sprite==0x411f88;});
+    if(label==state.labels.end() || !label->prepared.caption)return false;
+    // 11e3d4 also rejects hidden or fully faded lists (11e3fc / 11e410).
+    if(actor<8 && read<std::uint8_t>(name+17) && read<std::uint8_t>(name+44))draw.material_only=true;
+    else {
+        auto canvas=label->prepared;
+        const auto &a=draw.vertices[0],&z=draw.vertices[1];
+        canvas.x=130-int(canvas.width)/2;canvas.y=19+(25-int(canvas.height))/2;
+        canvas.tint=a.rgba;
+        canvas.visual_owner={ui::VisualProducer::texture_label,0x419760,0};
+        canvas.source_paint=ui::SourcePaint{int(a.x)-1728*16,int(a.y)-1824*16,
+            int(z.x)-1728*16,int(z.y)-1824*16,a.z,a.rgba>>24,true};
+        if(!ui::valid(canvas))return false;
+        draw.canvas=std::move(canvas);
+    }
+    ++stats.matched;
+    return true;
+}
+
+static bool live_status_stat(const Cpu &c,unsigned sp,unsigned widget,unsigned sprite) {
+    if(sprite!=critical_status_sprite)return false;
+    const auto list=at1_status_panel::list(c,sp,widget);
+    return list && widget==list+29*48 && read<unsigned>(list)==0x411020 &&
+        read<unsigned>(list+16)==396 && read<unsigned>(list+20)==181 &&
+        read<unsigned>(widget+4)==0x009c000b;
+}
+
 static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uint32_t sprite,
                          screen_source::Draw &draw) {
     if (seam != 0x118b58 && seam != 0x116690) return false;
@@ -1369,9 +1473,12 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     const int last = command ? 9 : name ? 7 : 0;
     if (index<0 || (supplementary && index>last) ||
         std::uint64_t(active_table)+unsigned(index)*20!=sprite) return false;
+    if(sprite==0x411da8 && seam==0x116690 && widget==0x419760 && index==20 && widget_table==0x411c18)
+        return draw_status_title(c,b,sp,draw);
     constexpr scene_source::ImageSource status_atlas{0xadeae0u+67u*320u,0,0};
     if (status_caption_sprite(sprite) && (seam!=0x118b58 || index!=0 ||
-        !status_caption_widget(widget,sprite) || c.r[18].d[0]!=67 || draw.texture.image!=status_atlas))
+        (!status_caption_widget(widget,sprite) && !live_status_stat(c,sp,widget,sprite)) ||
+        c.r[18].d[0]!=67 || draw.texture.image!=status_atlas))
         return false;
     if (heading && !caption_texels(sprite,draw,786,38,63,83,40)) return false;
     if (stat>=0 && !caption_texels(sprite,draw,785,stat==0 ? 192 : 218,85,stat==0 ? 26 : 28,14)) return false;
@@ -1408,18 +1515,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         // The ONLY widened route: exact shared title, its real list/wrapper/
         // owning parent frame, including the 11e3d4 update wrapper (32 bytes).
         // A copied widget or the same atlas ID cannot opt in.
-        if (!shared_titles(b) || seam!=0x116690 || widget!=0x419760 || read<std::int16_t>(widget+4)!=130 || read<std::int16_t>(widget+6)!=19 ||
-            c.r[22].d[0]!=1728*16 || c.r[30].d[0]!=1824*16 || !span(sp,2344) ||
-            read<std::uint64_t>(sp+2216)!=0x1163f4 || read<std::uint64_t>(sp+2256)!=0x11907c ||
-            read<std::uint64_t>(sp+2272)!=0x11e4e8 || read<std::uint64_t>(sp+2304)!=0x11e430 ||
-            read<std::uint64_t>(sp+2336)!=0x2bfb88) return false;
-        const auto owner=read<std::uint64_t>(sp+2224);
-        if (owner<0x100064 || owner>kRamSize-200 || !span(unsigned(owner)-100,300) ||
-            read<std::uint64_t>(sp+2288)!=owner || read<std::uint64_t>(sp+2320)!=owner ||
-            read<std::uint32_t>(unsigned(owner))!=widget ||
-            read<std::uint32_t>(unsigned(owner)-100)!=0x418170 || read<std::uint32_t>(unsigned(owner)+100)!=0x426c90 ||
-            read<std::uint32_t>(unsigned(owner)+8)!=0 || read<std::uint32_t>(unsigned(owner)+96)!=1 ||
-            read<std::uint32_t>(unsigned(owner)+108)!=(20u<<16|209u)) return false;
+        if(!title_parent(c,b,seam,widget,sp))return false;
     }
     if (c.r[22].d[0] > 65535 || c.r[30].d[0] > 65535) return false;
     const auto original_width=read<std::int16_t>(sprite+10);
@@ -1543,6 +1639,7 @@ bool draw_source(Cpu &c,const Binding &b,screen_source::Draw &draw) {
     if(color!=read<std::uint64_t>(0xa7a778) || a.rgba!=z.rgba || a.z!=z.z ||
        a.q!=z.q || a.u>16383 || a.v>16383 || z.u>16383 || z.v>16383 ||
        (draw.texture.tex0>>61)>1 || draw.topology!=scene_source::WorldTopology::rectangle)return false;
+    if(sprite==0x4134a8 && index==0)return draw_item_page_key(c,b,unsigned(widget),unsigned(sp),draw);
     if(const auto *map_widget=map_label::widget(unsigned(widget)))
         return draw_map_caption(c,b,*map_widget,unsigned(index),unsigned(sprite),unsigned(sp),draw);
     if(enemy_label::owns_widget(unsigned(widget))) {
