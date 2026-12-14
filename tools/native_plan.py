@@ -3,9 +3,8 @@ from pathlib import Path
 import os
 import subprocess
 import tempfile
-from types import MappingProxyType
 
-from aot_stage import ELF_VMA_BIAS, file_hashes, plain_path, read_inputs, retail_elf_binding, sha
+from aot_stage import ELF_VMA_BIAS, FileInventory, file_hashes, plain_path, read_inputs, retail_elf_binding, sha
 
 
 GENERATED_STAGES = ('fastboot', 'text', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'battle_pointer',
@@ -328,7 +327,7 @@ def _translation(original, provenance, elf, translator, entries, *, plan=None,
             raise ValueError('native generation unit inventory differs from raw translation')
         if assets.keys() & emitted.keys() or any(Path(name).name != name or not name.endswith('.hpp') for name in assets):
             raise ValueError('native asset inventory conflicts with translation')
-        return MappingProxyType({**original, **emitted, **assets}), {}
+        return FileInventory({**original, **emitted, **assets}, previous=original), {}
 
     result = produce() if cache is None else cache.run(mode, original, produce,
         producer={'inputs': inputs, 'environment': environment, 'plan': sha(plan) if plan is not None else None,

@@ -2,7 +2,6 @@
 from contextlib import contextmanager
 import importlib
 from pathlib import Path
-from types import MappingProxyType
 import sys
 
 
@@ -24,7 +23,7 @@ def native_tool_imports(directory):
 
 def read_translation(raw, elf):
     """Read the bound retail input for either a full or a selective native plan."""
-    from aot_stage import (RAW_RECEIPT, file_hashes, load_binding, plain_path, read_inputs,
+    from aot_stage import (FileInventory, RAW_RECEIPT, file_hashes, load_binding, plain_path, read_inputs,
                            require_retail_elf, sha)
     raw = plain_path(raw).resolve()
     original = read_inputs(raw)
@@ -32,6 +31,7 @@ def read_translation(raw, elf):
         raise ValueError('raw translation producer receipt missing')
     provenance = load_binding(raw / RAW_RECEIPT)
     raw_proof = original.pop(RAW_RECEIPT)
+    original = FileInventory(original)
     image = require_retail_elf(plain_path(elf).read_bytes())
     if (provenance.get('format') != 'at1-raw-ee-translation-v1' or
             provenance.get('files') != file_hashes(original) or
@@ -46,7 +46,7 @@ def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, 
     project = Path(project) if project is not None else Path(__file__).resolve().parents[1]
     with native_tool_imports(project / 'tools'):
         from aot_stage import (Compilation, NATIVE_STAGES, RAW_RECEIPT,
-                               matches_inputs, source_inventory, validate_compilation_record)
+                               frozen_files, matches_inputs, source_inventory, validate_compilation_record)
         from native_plan import GENERATED_STAGES, generate_native
         raw, original, provenance, raw_proof = read_translation(raw, elf)
         if through is not None and through not in NATIVE_STAGES:
@@ -67,7 +67,7 @@ def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, 
 
             def produce():
                 updated, metadata = instrumenter.transform(compilation.files, elf, **options)
-                return MappingProxyType(updated), metadata
+                return frozen_files(updated, previous=compilation.files), metadata
 
             # Authored effects inspect raw scopes as well as the transformed
             # units. Identical generated files alone cannot prove those scopes.

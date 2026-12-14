@@ -328,6 +328,24 @@ def test_compilation_requires_plan_for_every_stage_and_bound_translator(native_c
         aot_stage.validate_compilation_record(record)
 
 
+def test_same_size_corrupt_cached_body_is_not_admitted(native_chain):
+    generate, events, _, _, _, cache = native_chain
+    _, cold = generate('cold')
+    archive = cache / 'one.zip'
+    with zipfile.ZipFile(archive) as source:
+        members = {name: source.read(name) for name in source.namelist()}
+    # A valid ZIP and matching metadata do not prove the bytes of its delta.
+    name = 'delta/edited.cpp'
+    members[name] = b'!' * len(members[name])
+    with zipfile.ZipFile(archive, 'w') as destination:
+        for name, body in members.items():
+            destination.writestr(name, body)
+    events.clear()
+    repaired, final = generate('repaired')
+    assert events == ['one'] and repaired.hits == ['two']
+    assert cold == final
+
+
 def test_native_chain_uses_same_inventory_for_cold_warm_and_selective_miss(native_chain, tmp_path):
     generate, events, fault, native, raw, cache = native_chain
     cold, first = generate('cold')

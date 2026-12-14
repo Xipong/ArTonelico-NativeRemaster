@@ -25,12 +25,13 @@ if(EMSCRIPTEN)
     message(FATAL_ERROR "Ar tonelico uses the native desktop player; the browser runtime is retired")
 endif()
 
+# Queue the longest translation unit first, including on two-job builds.
 add_executable(eerecomp
+    recomp/codegen.cpp
     recomp/main.cpp
     recomp/r5900.cpp
     recomp/elf.cpp
-    recomp/analysis.cpp
-    recomp/codegen.cpp)
+    recomp/analysis.cpp)
 target_include_directories(eerecomp PRIVATE runtime/include)
 target_compile_options(eerecomp PRIVATE -Wall -Wextra)
 
