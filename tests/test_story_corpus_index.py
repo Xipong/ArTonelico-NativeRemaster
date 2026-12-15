@@ -11,8 +11,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-from artonelico_resources import parse_evd
-from compile_native_text_overlay import BINDING, MAGIC
+from artonelico_resources import parse_evd, text_segments
+from compile_native_text_overlay import BINDING, MAGIC, lower as lower_story
+from compile_native_ui_text import lower as lower_ui
 from export_native_text_edits import story_rows
 from index_story_corpus import export, select_samples
 
@@ -68,6 +69,28 @@ def test_cli_refuses_partial_index_on_error(tmp_path, bad_digest):
     result = subprocess.run(command, capture_output=True, text=True, timeout=15)
     assert result.returncode != 0 and not output.exists()
     assert ('checksum drift' if bad_digest else 'unknown package IDs') in result.stderr
+
+
+@pytest.mark.parametrize('dash', ('―', '—', '–'))
+def test_translated_punctuation_keeps_stock_dash_but_not_centred_ellipsis(dash):
+    # Retail ellipsis remains in the source witness. The translated version
+    # uses one private baseline glyph, not a series of three reveal steps.
+    source = text_segments('前…CLRE後…')
+    source_bytes = '前…CLRE後…'.encode('cp932')
+    jp_mark, western_mark, jp_dash, hyphen = b'\x81\x63', b'\xf0\xa0', b'\x81\x5c', b'\xf0\x4d'
+    pairs = {jp_mark, jp_dash}
+    translated = [{'kind': 'text', 'text': '…да'}, source[1],
+                  {'kind': 'text', 'text': f'а-б{dash}в…'}]
+    assert lower_story(source, translated, pairs) == (
+        western_mark + 'да'.encode('cp932') + b'CLRE' + 'а'.encode('cp932') + hyphen
+        + 'б'.encode('cp932') + jp_dash + 'в'.encode('cp932') + western_mark + b'\0'
+    )
+    assert source_bytes.count(jp_mark) == 2
+    assert lower_ui(f'…IM04а-б{dash}в…', pairs) == (
+        western_mark + b'IM04' + 'а'.encode('cp932') + hyphen + 'б'.encode('cp932')
+        + jp_dash + 'в'.encode('cp932') + western_mark + b'\0'
+    )
+
 
 def test_sampler_stratifies_and_is_stable_when_input_order_changes():
     shapes = [
