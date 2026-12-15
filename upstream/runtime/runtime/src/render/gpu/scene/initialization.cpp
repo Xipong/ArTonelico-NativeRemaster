@@ -121,16 +121,18 @@ void prepare_native_scene_pipelines() {
     if(!g_native_color_state)return;
     // Particle models use the generic World stages with the PC fragment layout.
     for(const auto path:{WorldPath::field,WorldPath::model,WorldPath::particle,WorldPath::particle_model,
-                         WorldPath::unlit_model,WorldPath::field_surface})
+                         WorldPath::unlit_model,WorldPath::field_surface,WorldPath::field_panorama,WorldPath::field_floor})
     for(const bool indirect:{false,true}) {
         if(indirect && !g_gpu.world_indirect)continue;
-        if(!indirect && path==WorldPath::field_surface)continue;
+        const bool cold_depth_field=path==WorldPath::field_panorama || path==WorldPath::field_floor;
+        if(!indirect && (path==WorldPath::field_surface || cold_depth_field))continue;
         for(const bool stock:{false,true}) {
+            if(cold_depth_field && !stock)continue;
             pc_material::Material material;
             pc_material::CoveragePass pass;pass.color_mask=15;
             // A depth-independent pass needs neither a depth test nor an export.
             // Depth-dependent passes share the ordinary exact fragment-depth path.
-            pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
+            if(!cold_depth_field)pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
             pass.depth_write=true;
             pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
             if (path==WorldPath::unlit_model && indirect && stock && g_gpu.pc_dual_source) {

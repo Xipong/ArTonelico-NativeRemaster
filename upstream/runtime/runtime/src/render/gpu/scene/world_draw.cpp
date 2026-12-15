@@ -447,7 +447,17 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         // rectangles on the same transform/material code as the full path.
         const bool simple_field=indirect && path==WorldPath::field && !clipped &&
             !state.parameters[2] && state.xy_kind[3]<2.f && instances==1;
-        const auto vertex_path=unlit_model ? WorldPath::unlit_model : simple_field ? WorldPath::field_surface : path;
+        // The panel owns already-projected corners and the negative selector
+        // consumed by the generic vertex shader's panorama early return.
+        // The alternative chart upload must not override that selector.
+        const bool cold_depth_field=indirect && pc.uses_depth() && material.routes.stock_level_zero;
+        const bool panorama_field=cold_depth_field && path==WorldPath::field && !clipped && panel &&
+            panel->parameters[2]<0.f && !packed_chart;
+        // The generic program returns the clipped floor fan before any
+        // reflection work once its earlier panorama branch is ruled out.
+        const bool floor_field=cold_depth_field && path==WorldPath::field && clipped && state.parameters[2]>=0.f;
+        const auto vertex_path=unlit_model ? WorldPath::unlit_model : simple_field ? WorldPath::field_surface :
+            panorama_field ? WorldPath::field_panorama : floor_field ? WorldPath::field_floor : path;
         const auto prepare_pipelines=[&] {
             if(!world_pc_pipelines(node,pc_plan,vertex_path,paint.pipelines,paired_depth))
                 throw std::runtime_error("Cannot prepare World material pipelines");
@@ -501,7 +511,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if(held && !sample.program && !clipped) {
             bind_direct();
             if(!preparation.prepared_native)preparation.prepared_native=std::make_shared<WorldPreparedNative>();
-            preparation.prepared_native->prepare(paint,pc,key,draw_count);
+            preparation.prepared_native->prepare(paint,pc,key,draw_count,vertex_path);
         }
         // The room hierarchy already tested this member at the sampled
         // camera. Its one or two surviving triangles can use the hardware

@@ -401,6 +401,15 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             .from_source("world_indirect.vert", &["FIELD_VERTEX=true"]),
         shader("vs_world_indirect_field_surface", "world_indirect_field_surface.vert", WORLD_INDIRECT)
             .from_source("world_indirect.vert", &["FIELD_VERTEX=true", "AT1_SIMPLE_FIELD_SURFACE=true"]),
+        shader("vs_world_indirect_field_panorama", "world_indirect_field_panorama.vert", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 1, "STORAGE_BUFFER"),
+            (1, 3, "STORAGE_BUFFER"), (1, 4, "STORAGE_BUFFER"),
+        ]).from_source("world_indirect.vert", &["FIELD_VERTEX=true", "AT1_FIELD_PANORAMA_ONLY"]),
+        shader("vs_world_indirect_field_floor", "world_indirect_field_floor.vert", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 11, "STORAGE_BUFFER"),
+            (1, 3, "STORAGE_BUFFER"), (1, 4, "STORAGE_BUFFER"), (1, 5, "STORAGE_BUFFER"),
+        ])
+            .from_source("world_indirect.vert", &["FIELD_VERTEX=true", "AT1_FIELD_FLOOR_ONLY"]),
         shader("vs_world_indirect_particle", "world_indirect_particle.vert", WORLD_INDIRECT)
             .from_source("world_indirect.vert", &["PARTICLE_VERTEX=true"]),
         shader("vs_covered_field", "world_covered_field.vert", WORLD_DIRECT)
@@ -586,7 +595,11 @@ fn verify_shader_bindings(actual: &ShaderInterface, entry: &Entry) {
     let required: &[DescriptorSlot] = if entry.stage() == Stage::Vertex
         && (entry.name.starts_with("vs_world") || entry.name == "vs_covered_field")
     {
-        if entry.name == "vs_world_indirect_unlit_model" {
+        if entry.name == "vs_world_indirect_field_floor" {
+            &[(0, 0), (0, 11), (1, 3), (1, 4), (1, 5)]
+        } else if entry.name == "vs_world_indirect_field_panorama" {
+            &[(0, 0), (0, 1), (1, 3), (1, 4)]
+        } else if entry.name == "vs_world_indirect_unlit_model" {
             &[(0, 0), (0, 1), (0, 9), (1, 3), (1, 4)]
         } else if matches!(entry.name, "vs_world_unlit_model" | "vs_world_feedback_capture" | "vs_world_map_model"
             | "vs_world_map_interlock" | "vs_world_unlit_interlock") {

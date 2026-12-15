@@ -188,6 +188,72 @@ void floor_clips() {
     std::puts("PASS native floor: two source planes, transformed textured pentagon, sampled empty endpoint and midpoint reuse preserve RGBA/D32.");
 }
 
+void panorama_camera_switch() {
+    initialize(PSMCT32);
+    need(g_gpu.world_indirect,"panorama fixture requires the indirect field vertex route");
+    Layer layer;layer.x=0;layer.y=64;layer.w=400;layer.h=224;layer.z=400;
+    auto item=recipe(layer,PSMCT32,0x5103);
+    auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+    mesh->count=4;mesh->topology=scene_source::WorldTopology::fan;
+    constexpr std::array<std::array<float,2>,4> corners{{{0,0},{1,0},{1,1},{0,1}}};
+    for(unsigned i=0;i<corners.size();++i) {
+        const auto [u,v]=corners[i];
+        mesh->vertices[i].local={layer.x+u*layer.w,layer.y+v*layer.h,layer.z,1};
+        mesh->vertices[i].uv={u,v};
+    }
+    item.source.geometry=mesh;
+    item.source.space=scene_source::WorldSpace::billboard;
+    item.source.panorama_edge=scene_source::PanoramaEdge::left;
+    WorldInstance node=*queue(item);
+    // Use the normal logical aperture and a small physical target.
+    node.source.setup[2]=640;node.source.setup[10]=639u<<16;
+    node.scissor={0,0,width,height};
+    auto target=make_gen(width,height,640,448);
+    target->widescreen=true;target->x_scale=.75f;
+    const auto &author=node.source.object;
+    const auto initial=author.source.camera;
+    auto rotated=initial;rotated.sample++;
+    // A shear keeps the picture visible but breaks the exact axis-aligned
+    // preprojection proof for this same immutable billboard.
+    rotated.projection[1][0]=.125f;
+    const SampledWorld original{author,author,initial},sheared{author,author,rotated};
+    const auto base=internal::world_uniform(node.source,original,*target,*node.mesh);
+    need(project_panorama(base,author,initial,*node.mesh).has_value() &&
+         !project_panorama(base,author,rotated,*node.mesh).has_value(),"camera enters and leaves the panel proof");
+    const auto paint=[&](const WorldInstance &draw,const SampledWorld &sample) {
+        const auto encoder=at1VkBeginEncoding(g_device);
+        clear(encoder,*target);
+        SceneRenderPass pass;SceneBindings bindings;VisualWorldUploads uploads(g_device,encoder,0);
+        need(record_world_instance(encoder,pass,bindings,draw,sample,*target,target->color,target->depth,
+              false,draw.program_state(),uploads),"record billboard without replacing the authored instance");
+        need(pass.finish() && uploads.finish(),"finish camera-switch regression");
+        return read(encoder,target->color,target->depth);
+    };
+    const auto visible=[](const Pixels &pixels) {
+        return std::ranges::count(pixels.color,background)<std::ptrdiff_t(width*height-16);
+    };
+    const auto first=paint(node,original);
+    need(visible(first),"initial projected billboard visibly paints the target");
+    const auto &slot=node.preparation(false).prepared_native;
+    need(slot && slot->ready && slot->paint.indirect,"first camera retains an indirect material");
+    const auto &plan=node.material->plans(false).variants[0];
+    std::array<At1VkRenderPipeline,4> panorama{},generic{};
+    need(world_pc_pipelines(node,plan,WorldPath::field_panorama,panorama) &&
+         world_pc_pipelines(node,plan,WorldPath::field,generic) &&
+         slot->paint.pipelines[0]==panorama[0] && generic[0]!=panorama[0],
+         "admitted panel actually uses a narrower vertex entry");
+    const WorldInstance unprepared=node;
+    const auto expected=paint(unprepared,sheared);
+    need(visible(expected) && expected!=first,"fresh sheared billboard visibly changes coverage");
+    const auto same=[](const Pixels &a,const Pixels &b) {
+        return a.color==b.color &&
+            std::ranges::equal(std::as_bytes(std::span(a.depth)),std::as_bytes(std::span(b.depth)));
+    };
+    need(same(paint(node,sheared),expected),"retained material falls back when camera no longer proves a panel");
+    need(same(paint(node,original),first),"retained material restores the exact projected RGBA and depth");
+    std::puts("PASS panorama camera changes: indicated vertex entry and exact RGBA8/D32 survive hot/cold switches.");
+}
+
 void authored_depth() {
     namespace author=::at1::effect_author;
     for(auto blend:{author::Material::Blend::source_over,author::Material::Blend::source_over_replace_alpha}) {

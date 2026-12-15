@@ -1264,8 +1264,8 @@ public:
 };
 
 // Freeze the source's native raster contract once. Interpolated cameras and
-// affine translations change only two parameter slices; they do not change
-// material proofs, pipeline selection or immutable geometry/texture bindings.
+// affine translations normally change only two parameter slices. A panorama
+// can reselect its vertex entry without changing the material or bindings.
 // Keep this slot when a WorldInstance is recycled, so steady-state source
 // publication does not allocate another preparation object for every draw.
 struct WorldPreparedNative {
@@ -1274,6 +1274,7 @@ struct WorldPreparedNative {
     At1VkDescriptorSet sample_group{};
     At1VkBuffer sample_pose_page{};
     unsigned vertices{};
+    WorldPath vertex_path{};
     bool ready{};
 
     WorldPreparedNative()=default;
@@ -1287,12 +1288,13 @@ struct WorldPreparedNative {
         sample_pose_page=nullptr;ready=false;
     }
     void prepare(const WorldPaint &source,const pc_material::Material &contract,
-                 const SceneBindingKey &binding,unsigned vertex_count) {
+                 const SceneBindingKey &binding,unsigned vertex_count,WorldPath path) {
         reset();
         paint=source;
         paint.indirect_key=binding;
         material=contract;
         vertices=vertex_count;
+        vertex_path=path;
         at1VkDescriptorSetAddRef(paint.material);
         for (const auto pipeline:paint.pipelines) if(pipeline) at1VkRenderPipelineAddRef(pipeline);
         ready=true;

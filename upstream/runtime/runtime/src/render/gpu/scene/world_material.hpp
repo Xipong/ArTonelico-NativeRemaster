@@ -171,6 +171,9 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
     return true;
 }
 
+bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
+        WorldPath path,std::array<At1VkRenderPipeline,4> &out,bool paired_depth=false);
+
 bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         SceneBindings &transient_bindings,const WorldInstance &node,WorldDrawPreparation &preparation,WorldPreparedNative &prepared,Gen &target,
         At1VkTexture color,At1VkTexture depth_view,
@@ -230,6 +233,14 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         if(*folded)own_raster(paint);
         return *folded;
     }
+    // A held panorama may lose (or regain) the projected panel when only
+    // the camera changes. Its material stays resident, but the vertex entry
+    // must follow the current uniform, not the first camera that drew it.
+    if (paint.indirect && prepared.material.uses_depth() && node.material->routes.stock_level_zero &&
+        preparation.state.parameters[2] && node.source.object.panorama_edge!=scene_source::PanoramaEdge::none) {
+        const auto path=panel && panel->parameters[2]<0.f ? WorldPath::field_panorama : WorldPath::field;
+        if (path!=prepared.vertex_path && !world_pc_pipelines(node,prepared_plan(),path,paint.pipelines)) return false;
+    }
     world_pass.audit_object(node,*target.depth_owner,prepared.material,&paint,prepared.vertices,instances,"prepared");
     if(initialize)(*initialize)(false);
     const WorldAttachments attachments{color,nullptr,depth_view,nullptr,nullptr};
@@ -245,9 +256,6 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
 // material uses the two repeat axes. Keep other passes on their full ABI.
 bool repeat_modulate_material(const WorldMaterial &owner,const pc_material::Material &material);
 bool uses_repeat_modulate_program(const WorldMaterial &owner,const pc_material::Material &material,WorldPath path);
-
-bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
-        WorldPath path,std::array<At1VkRenderPipeline,4> &out,bool paired_depth=false);
 
 // A separable affine chart maps the four local corners to two raster X
 // and two raster Y values, even after native subpixel quantization. Hardware
