@@ -3654,6 +3654,7 @@ constexpr PixelFixture pixel_fixtures[]{
     {"native-canvas-physical-overwrite", hw::native_canvas_overwrite_pixels},
     {"authored-depth", hw::pc_geometry_test::authored_depth},
     {"world-floor-clip", hw::pc_geometry_test::floor_clips},
+    {"screen-fogged-additive-depth", hw::pc_geometry_test::fogged_additive_depth},
     {"recycled-motion-history", hw::seed_pool_fixture},
     {"partial-replay-snapshots", hw::partial_replay_snapshot_pixels},
     {"split-z16s-seed", hw::split_z16s_seed_fixture},

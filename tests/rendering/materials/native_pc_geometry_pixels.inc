@@ -188,6 +188,59 @@ void floor_clips() {
     std::puts("PASS native floor: two source planes, transformed textured pentagon, sampled empty endpoint and midpoint reuse preserve RGBA/D32.");
 }
 
+void fogged_additive_depth() {
+    // The control sets FBA, which can affect the unused physical alpha
+    // channel only. This forces destination composition without changing RGB.
+    const auto render=[](bool control) {
+        initialize(PSMCT24);
+        std::array<std::uint32_t,4> texels{0xa0f9d37bu,0xefec9c31u,0xfeff8049u,0x20c3f89cu};
+        constexpr std::uint64_t source_image=at1_tim2_transfer::kNativeSourceBit|0x53464f47ull;
+        gpu::publish_image({{source_image,0,0},2,2,PSMCT32,
+            {reinterpret_cast<const std::uint8_t *>(texels.data()),sizeof(texels)}});
+        auto material=gpu::state(0,PSMCT24,width,height);
+        material.prim=3u|8u|16u|32u|64u;
+        material.texa=(1u<<15)|128u;
+        material.fogcol=0xda815bu;
+        auto &z=material.ctx[0];
+        z.zbuf=1u<<24;z.test=(1u<<16)|(1u<<17);
+        z.tex0=(1ull<<14)|(1ull<<26)|(1ull<<30)|(1ull<<34);
+        z.tex1=(1u<<5)|(1u<<6);
+        z.alpha=0x48;z.fba=unsigned(control);
+        const auto source_setup=gpu::compiled_material(material,material.prim).setup;
+        auto image=gpu::bind_native_image(source_setup.data(),0,{source_image,0,0});
+        need(bool(image),"bind decoded gradient-fog source");
+        const auto origin=gpu::make_sprite({4,5,47,35},0x00efffcdu);
+        std::array<Vertex,3> vertices{origin[0],origin[1],origin[1]};
+        vertices[1].y=vertices[0].y;vertices[2].x=vertices[0].x;
+        for(unsigned i=0;i<vertices.size();++i) {
+            auto &v=vertices[i];v.s=i==1 ? .9f : .1f;v.t=i==2 ? .9f : .1f;
+            v.q=1.f+i*.125f;v.z=260u+i*90u;v.a=220u+i*7u;v.f=161u+i*43u;
+        }
+        gpu::queue_vertices(material,vertices,0,std::move(image));
+        const auto draw=std::ranges::find_if(LV.ops|std::ranges::views::reverse,[](const LOp &op) {
+            return op.kind==LOp::Draw && op.run.has_value();
+        });
+        need(draw!=(LV.ops|std::ranges::views::reverse).end(),"authored Screen triangle reached native admission");
+        const auto &run=LV.runs[*draw->run];
+        const auto &v=LV.vertices[run.first_vertex];
+        const auto *setup=LV.setups.data()+std::size_t(v.si&0x3fffffffu)*kHwSetup;
+        need(run.look.zwrite && run.look.sloped_depth && setup[raster_word::attachment]==(control?0u:3u),
+             "control takes destination composition; eligible depth triangle uses attachment add");
+        const bool copy=std::ranges::any_of(LV.ops,[](const LOp &op) {
+            return op.destination_snapshot && op.copy_color;
+        });
+        need(copy==control,"only the old destination route records an RGB snapshot");
+        const auto encoder=encode();
+        return read_exact_planes(encoder,*SC.target().gen);
+    };
+    const auto old=render(true),optimized=render(false);
+    need(old==optimized,"byte-fog attachment add preserves RGBA8/R32/D32 bit for bit");
+    need(std::ranges::any_of(optimized.color,[](unsigned rgb) {return (rgb&255u)==255u ||
+            ((rgb>>8)&255u)==255u || ((rgb>>16)&255u)==255u;}) &&
+         std::ranges::any_of(optimized.depth,[](float z){return z>0.f;}),"fixture covers saturation and depth writes");
+    std::puts("PASS fogged CT24 addition: remove RGB copy and preserve exact color and both depth planes.");
+}
+
 void authored_depth() {
     namespace author=::at1::effect_author;
     for(auto blend:{author::Material::Blend::source_over,author::Material::Blend::source_over_replace_alpha}) {

@@ -134,7 +134,7 @@ Look fork_alpha_look();
 // product at 255 is equivalent to clamping Cs*C+Cd or Cd-Cs*C at the end.
 // Other GS equations (including fractional destination factors) still need
 // their exact integer destination read.
-enum class BlendSource { screen, world, world_byte_fog };
+enum class BlendSource { screen, screen_byte_fog, world, world_byte_fog };
 unsigned native_attachment_blend(const std::uint32_t *s,Look &l,BlendSource source=BlendSource::screen);
 
 // All valid material states have one native owner. The fixed-function path

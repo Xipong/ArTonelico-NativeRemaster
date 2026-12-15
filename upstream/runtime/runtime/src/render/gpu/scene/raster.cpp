@@ -40,10 +40,11 @@ static bool exact_unit_blend(const std::uint32_t *s, Look &l) {
 
 unsigned native_attachment_blend(const std::uint32_t *s,Look &l,BlendSource source) {
     constexpr unsigned excluded=128u|1024u; // DATE/PABE
+    const bool byte_fog=source==BlendSource::world_byte_fog || source==BlendSource::screen_byte_fog;
     if (!g_native_color_state || !l.native_compose || !l.blend || !l.mask || s[3]>1 ||
-        !(s[0]&2048u) || (s[0]&excluded) || ((s[0]&4u) && source!=BlendSource::world_byte_fog))
+        !(s[0]&2048u) || (s[0]&excluded) || ((s[0]&4u) && !byte_fog))
         return 0;
-    const bool world=source!=BlendSource::screen;
+    const bool world=source==BlendSource::world || source==BlendSource::world_byte_fog;
     const auto alpha_test=(s[0]&64u) ? s[7]&7u : 1u;
     const auto alpha_fail=(s[7]>>4)&3u;
     // Screen shading already evaluates the alpha test before blending.
