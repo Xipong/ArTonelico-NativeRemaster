@@ -23,7 +23,6 @@ import shutil
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 
 
@@ -164,16 +163,26 @@ def ui_source_profile(project: Path | None = None) -> dict:
             'path': UI_PROFILE_SOURCE, 'validator_sha256': digest(project / UI_PROFILE_VALIDATOR)}
 
 
+def ui_profile_binding(project: Path) -> dict:
+    """Bind the profile and validator for both build receipts and source packages."""
+    return {'profile': ui_source_profile(project), 'sources': {
+        name: file_binding(project / name) for name in (UI_PROFILE_SOURCE, UI_PROFILE_VALIDATOR)}}
+
+
+def matches_ui_profile(record: dict, expected: dict) -> bool:
+    inputs = record.get('input', {})
+    return (record.get('source_profile') == expected
+            and inputs.get('profile_id') == expected['id']
+            and inputs.get('profile_sha256') == expected['sha256'])
+
+
 def validate_ui_profile_receipt(generated: Path, native: dict, project: Path | None = None) -> dict:
     project = project or Path(__file__).resolve().parents[1]
-    expected = ui_source_profile(project)
+    binding = ui_profile_binding(project)
     record = read_native_compilation(generated, native, project)['stages']['ui_text']
-    if (record.get('source_profile') != expected or
-            record.get('input', {}).get('profile_id') != expected['id'] or
-            record.get('input', {}).get('profile_sha256') != expected['sha256']):
+    if not matches_ui_profile(record, binding['profile']):
         raise ValueError('UI source profile/validator binding drift')
-    return {'profile': expected, 'sources': {
-        name: file_binding(project / name) for name in (UI_PROFILE_SOURCE, UI_PROFILE_VALIDATOR)}}
+    return binding
 
 
 def validate_pipeline_receipts(generated: Path, runtime: Path, native: dict, project: Path | None = None):
