@@ -25,12 +25,9 @@ def case():
     value = fixture.ExportTests('runTest')
     value.setUp()
     try:
-        fixture.put(value.runtime, 'host/at1_cursor.hpp', '// fixture window cursor consumer\n')
-        fixture.put(value.runtime, 'cmake/embed-cursors.cmake', '# fixture embedded cursor producer\n')
-        for name in port.CURSOR_FILES:
-            data = (ROOT / name).read_bytes()
-            fixture.put(value.project, name, data)
-        for name in ('assets/cursors/at1-crystal.svg', 'tools/build_input_cursor.py'):
+        for name in ('host/at1_cursor.hpp', 'host/controller_motion.hpp', 'cmake/embed-cursors.cmake'):
+            fixture.put(value.runtime, name, (ROOT / 'upstream/runtime' / name).read_bytes())
+        for name in (*port.CURSOR_FILES, 'assets/cursors/at1-crystal.svg', 'tools/build_input_cursor.py'):
             fixture.put(value.project, name, (ROOT / name).read_bytes())
         value.native_receipt['cursor_assets'] = {n: port.binding(value.project / n) for n in port.CURSOR_FILES}
         bind_fixture_compilation(value, port, fixture.json_put)

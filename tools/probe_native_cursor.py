@@ -32,7 +32,8 @@ def main():
     report={'scope':'NO GAME; real native cursor resources from selected sources, not physical cursor/input-desktop capture','status':'started','assets':{},'input_desktop_switched':False,'production_changes':False}
     report['mode']='current_sources'
     report['runtime_root']=str(runtime)
-    sources=[P/'tests/native_cursor_resource_win32.cpp',Path(__file__),runtime/'host/at1_cursor.hpp',runtime/'cmake/embed-cursors.cmake',sdk/'bin/SDL2.dll']
+    sources=[P/'tests/native_cursor_resource_win32.cpp',Path(__file__),runtime/'host/at1_cursor.hpp',
+             runtime/'host/controller_motion.hpp',runtime/'cmake/embed-cursors.cmake',sdk/'bin/SDL2.dll']
     report['source_hashes']={str(p):sha(p.read_bytes()) for p in sources}
     status=1
     try:

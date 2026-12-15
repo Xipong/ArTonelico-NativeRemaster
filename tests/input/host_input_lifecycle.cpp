@@ -109,6 +109,27 @@ int main() {
     assert(prompts::active==prompts::Device::keyboard_mouse);
     activity.motion(e,7,prompts::Device::xbox,true);
     assert(prompts::active==prompts::Device::xbox);
+    const auto deflection = [&](int value, Uint8 axis = SDL_CONTROLLER_AXIS_LEFTX,
+                                SDL_JoystickID pad = 7, bool allowed = true) {
+        prompts::accepted_input(prompts::Device::keyboard_mouse);
+        e.caxis.which = pad;
+        e.caxis.axis = axis;
+        e.caxis.value = Sint16(value);
+        activity.motion(e, 7, prompts::Device::xbox, allowed);
+        return prompts::active == prompts::Device::xbox;
+    };
+    assert(!deflection(24000)); // held after the first activation
+    assert(!deflection(8000) && !deflection(24000));
+    assert(!deflection(7999) && !deflection(16000) && deflection(16001));
+    assert(!deflection(-16000) && deflection(-16001));
+    assert(!deflection(0, SDL_CONTROLLER_AXIS_LEFTX, 9));
+    assert(!deflection(0, SDL_CONTROLLER_AXIS_LEFTX, 7, false));
+    assert(!deflection(-20000)); // foreign and blocked events cannot rearm
+    assert(!deflection(-32768, SDL_CONTROLLER_AXIS_TRIGGERLEFT));
+    assert(deflection(20000, SDL_CONTROLLER_AXIS_TRIGGERLEFT));
+    assert(!deflection(24000, SDL_CONTROLLER_AXIS_MAX));
+    activity.rearm_motion();
+    assert(deflection(-20000));
     e={};e.type=SDL_MOUSEMOTION;e.motion.xrel=300;e.motion.yrel=300;
     activity.motion(e,7,prompts::Device::xbox,true);
     assert(prompts::active==prompts::Device::xbox); // movement alone is pointer intent, not a game action
