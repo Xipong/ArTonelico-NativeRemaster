@@ -57,6 +57,22 @@ def edit_archive(case, changes=None, edit_manifest=None):
     return target
 
 
+def test_player_validates_compilation_once_per_pass(fixture, monkeypatch):
+    builder = port.build_helper()
+    read = builder.read_native_compilation
+    inputs = []
+
+    def track_read(generated, native, project):
+        inputs.append(generated)
+        return read(generated, native, project)
+
+    monkeypatch.setattr(builder, 'read_native_compilation', track_read)
+    port.export(arguments(fixture))
+    # A fresh check after writing must still catch drift before publication.
+    generated = Path(fixture.native_receipt['generated'])
+    assert inputs == [generated, generated]
+
+
 @pytest.mark.parametrize('player', [True, False])
 def test_native_bundle_never_opens_external_gs_inputs(fixture, player):
     a = arguments(fixture, player)

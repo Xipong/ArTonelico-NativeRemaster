@@ -208,18 +208,30 @@ def install(test, port, project, put, json_put):
     # Mirror the synthetic runtime there just as a SOURCE checkout does.
     shutil.copytree(test.runtime, test.project / 'upstream/runtime', dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns('.git'))
-    test.rebind_runtime_receipt()
     record = {'format': 'at1-native-compilation-v1',
               'raw': {'format': 'at1-raw-ee-translation-v1',
                       'inputs': {'elf': port.RESOURCE_ELF_SHA, 'translator': translator_sha,
                                  'fixture': True}, 'files': original},
               'input': original, 'output': {p.name: port.digest(p) for p in generated.iterdir()},
-              'sources': port.compilation_tools().source_inventory(test.project), 'stages': stages}
-    receipt = json_put(generated, port.COMPILATION_RECEIPT, record)
-    test.native_receipt['native_compilation'] = {'path': str(receipt), **port.binding(receipt)}
-    test.native_receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, test.native_receipt, test.project)
-    test.rebind_runtime_receipt()
+              'stages': stages}
+    bind_fixture_compilation(test, port, json_put, record)
     test.complete_native_profile = True
+
+
+def bind_fixture_compilation(test, port, json_put, compilation=None):
+    """Snapshot the fixture after all intentional runtime and config changes."""
+    generated = Path(test.native_receipt['generated'])
+    if compilation is None:
+        compilation = json.loads((generated / port.COMPILATION_RECEIPT).read_bytes())
+    # Runtime qualification writes config/runtime-text-binding.json, which
+    # itself belongs to the source inventory of the compilation.
+    test.rebind_runtime_receipt()
+    compilation['sources'] = port.compilation_tools().source_inventory(test.project)
+    path = json_put(generated, port.COMPILATION_RECEIPT, compilation)
+    test.native_receipt['native_compilation'] = {'path': str(path), **port.binding(path)}
+    test.native_receipt['ui_source_profile'] = port.build_helper().validate_ui_profile_receipt(
+        generated, test.native_receipt, test.project)
+    json_put(test.nb, 'build-receipt.json', test.native_receipt)
 
 
 def bind_invented_elf(test, port, elf_sha256, json_put):
@@ -243,22 +255,15 @@ def bind_invented_elf(test, port, elf_sha256, json_put):
         emitted = record if record['format'] == 'at1-native-plan-v1' else record.get('native_plan')
         if emitted is not None:
             emitted['elf']['sha256'] = elf_sha256
-        if record['format'] == 'at1-native-plan-v1':
-            continue
-        elif mode == 'authored_effect':
+        # Generated stages can bind the ELF twice, in the plan and in the
+        # input consumed by the feature. Both describe the same fixture.
+        if mode == 'authored_effect':
             record['elf_sha256'] = elf_sha256
-        else:
+        if 'input' in record:
             record['input']['elf_sha256'] = elf_sha256
         if mode == 'resource':
             record['adapter_sources'] = build.resource_profile(test.project).adapter_sources(test.project, test.runtime)
         if mode == 'texture_label':
             record['profile_sha256'] = sources[build.TEXTURE_LABEL_PROFILE]['sha256']
             record['input']['profile_sha256'] = record['profile_sha256']
-    # Runtime qualification writes a bound config file in the project.
-    # Finish it before the compilation takes its immutable source inventory.
-    test.rebind_runtime_receipt()
-    compilation['sources'] = port.compilation_tools().source_inventory(test.project)
-    json_put(generated, port.COMPILATION_RECEIPT, compilation)
-    test.native_receipt['native_compilation'] = {'path': str(path), **port.binding(path)}
-    test.native_receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, test.native_receipt, test.project)
-    json_put(test.nb, 'build-receipt.json', test.native_receipt)
+    bind_fixture_compilation(test, port, json_put, compilation)

@@ -1,5 +1,6 @@
 #pragma once
 // Ar tonelico semantic actions and prompts use keymap's single PC profile.
+#include "controller_motion.hpp"
 #include "desktop_input.hpp"
 #include "input_dispatcher.hpp"
 #include "ps2/system.hpp"
@@ -149,23 +150,12 @@ class Activity {
 public:
     // Digital device activity belongs to the ordered InputDispatcher consumer.
     // Only continuous motion, which has no digital edge, is observed here.
-    void motion(const SDL_Event &e,SDL_JoystickID port0,
-                prompts::Device kind,bool allowed) {
-        if(!allowed)return;
-        if(e.type==SDL_CONTROLLERAXISMOTION && e.caxis.which==port0 && e.caxis.axis<SDL_CONTROLLER_AXIS_MAX) {
-            const auto a=e.caxis.axis;const int value=e.caxis.value;
-            // A held stick cannot steal active-device prompts after a digital
-            // action; only crossing the deflection band or reversing can.
-            int side=value>16000?1:(a<SDL_CONTROLLER_AXIS_TRIGGERLEFT && value<-16000?-1:0);
-            if(!side && std::abs(value)<8000)axis_side_[a]=0;
-            if(side && side!=axis_side_[a]){
-                axis_side_[a]=side;
-                desktop_input::pointer_bridge().cancel_hover();
-                prompts::accepted_input(kind);
-            }
-        }
+    void motion(const SDL_Event &event, SDL_JoystickID port0, prompts::Device kind, bool allowed) {
+        if (!allowed || !motion_.activated(event, port0)) return;
+        desktop_input::pointer_bridge().cancel_hover();
+        prompts::accepted_input(kind);
     }
-    void rearm_motion() { axis_side_={}; }
+    void rearm_motion() { motion_.reset(); }
     void disconnected() {
         rearm_motion();
         // Port 0 disappeared: only the PC controls remain usable. Connecting an
@@ -173,6 +163,6 @@ public:
         prompts::accepted_input(prompts::Device::keyboard_mouse);
     }
 private:
-    std::array<int,SDL_CONTROLLER_AXIS_MAX> axis_side_{};
+    ControllerMotion motion_;
 };
 }
