@@ -3526,6 +3526,7 @@ constexpr PixelFixture pixel_fixtures[]{
     {"native-map-interlock", [] { pc::map_ordered_feedback(false); }},
     {"native-map-feedback-bench", [] { pc::map_ordered_feedback(true); }},
     {"native-ct24-sprite-interlock", pc::ct24_sprite_interlock_pixels},
+    {"screen-fogged-ordered-color", pc::fogged_screen_ordered_color},
     {"native-source-seed-receipt", pc::source_seed_receipt},
     {"native-output-depth-ownership", pc::output_depth_ownership_pixels},
     {"native-raw-depth-demand", pc::raw_depth_demand_pixels},
