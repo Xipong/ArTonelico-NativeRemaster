@@ -3859,6 +3859,80 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
              <<(format==PSMCT32)<<" extent="<<physical_w<<"x"<<physical_h<<'\n';
 }
 
+void fogged_screen_ordered_color() {
+    auto texture=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,2,2,1);
+    const std::array colors{0x90e07b41u,0x4ff09064u,0xff17d9f0u,0x40cb7d38u};
+    const At1VkRgba8MipData mip{colors.data(),colors.size()};
+    need(at1VkUploadRgba8MipChain(g_device,texture->texture,1,&mip),"upload fogged ordered blend source");
+    const auto render=[&](bool enabled,unsigned format,unsigned mask) {
+        auto planes=make_gen(width,height,width,height);
+        const auto target=::at1::vulkan_scene::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,mask);
+        auto &raster=ensure_visual_target_planes(*target);
+        const bool supported=g_gpu.local_color_pl && g_gpu.screen_pair_layout &&
+            raster.supports_ordered_feedback(target->color(),target->depth());
+        OwnedScene scene;
+        scene.device=g_device;scene.continuity=1;scene.projection=1.f;
+        scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
+        scene.clear={91,38,66,153};
+        for (unsigned index=0;index<3;++index) {
+            OwnedScene::RasterSetup setup{};
+            setup[0]=0xea0fu;setup[3]=PSMCT24;setup[6]=format;setup[7]=0x48100u;
+            setup[15]=1u|(1u<<8);setup[21]=0x81c38bu;setup[23]=mask;setup[32]=110u+index*190u;
+            setup[raster_word::sloped_depth]=1u;
+            OwnedScene::Draw draw{};
+            draw.texture=texture;draw.destination=true;draw.run.shapes=1;draw.run.vertices=3;
+            draw.run.scissor[2]=width;draw.run.scissor[3]=height;
+            auto &look=draw.run.look;
+            look=classify(setup.data(),true);
+            look.stock_level_zero=true;look.sloped_depth=true;
+            need(look.native_compose && look.zwrite && !look.ztest && look.mask==7,
+                 "authored CT24 additive triangle writes depth unconditionally");
+            const auto vertex=[&](float x,float y,float dz,float u,float v,unsigned i) {
+                return Vtx{x,y,dz,175.f+float(i*30),210.f,160.f,float(250u-index*50u),
+                    u,v,1.f+float(i)*.125f,float(55u+i*70u),0};
+            };
+            const float x=4.5f+float(index)*4.f;
+            const std::array points{vertex(x,3.5f,0.f,.1f,.1f,0),
+                vertex(x+33.f,5.5f,110.f,1.7f,.2f,1),vertex(x+2.f,32.5f,173.f,.3f,1.8f,2)};
+            scene.hold_draw(draw,setup.data(),points);
+            const auto &held=std::get<OwnedScene::Draw>(scene.actions.back());
+            const auto &w=scene.setup_for(held);
+            need(paired_screen_draw(scene,held,w,target->color()),"admit one raw additive covered sample");
+            auto invalid=held;invalid.run.shapes=2;
+            need(!paired_screen_draw(scene,invalid,w,target->color()),"overlapping command has no single-sample proof");
+            invalid=held;invalid.self_source=true;
+            need(!paired_screen_draw(scene,invalid,w,target->color()),"texture self-feedback stays on the old path");
+        }
+        auto encoder=at1VkBeginEncoding(g_device);
+        const auto layout=g_gpu.screen_pair_layout;
+        if (!enabled)g_gpu.screen_pair_layout=nullptr;
+        const auto prior=world_local_feedback_passes;
+        measure_world=true;world_color_copies=world_depth_copies=0;
+        const bool recorded=scene.record_at(1,encoder,*target);
+        measure_world=false;g_gpu.screen_pair_layout=layout;
+        need(recorded,"record three overlapping fogged Screen triangles");
+        need((world_local_feedback_passes>prior)==(enabled && supported),
+             "use the selected ordered Vulkan attachment path");
+        need(world_color_copies==(enabled && supported ? 0u : 3u) && !world_depth_copies,
+             "only the certified ordered path drops the old RGB snapshots");
+        auto &depth=*visual_target_planes(*target)->depth_owner;
+        depth.ensure_integer(encoder,width,height,target->depth());
+        const auto result=read(encoder,target->color(),planes->depth,width,height,depth.integer);
+        scene.recording_submitted(*target);
+        return result;
+    };
+    for(const auto &[format,mask]:std::array<std::pair<unsigned,unsigned>,2>{{
+            {PSMZ16S,0xffffu},{PSMZ24,0xffffffu}}}) {
+        const auto reference=render(false,format,mask),device=render(true,format,mask);
+        const auto hit=10u*width+20u;
+        need(reference==device && device.exact[hit]>490u &&
+             device.depth[hit]==device.exact[hit]*depth_unit &&
+             device.color[hit]!=device.color.back() && ((device.color[hit]>>24)==153u),
+             "fogged RGB addition, alpha mask and exact overlapping Z agree on both routes");
+    }
+    std::puts("PASS fogged Screen attachment reads: no RGB snapshots, exact RGBA/R32/D32 for overlapping CT24");
+}
+
 void opaque_screen_depth() {
     auto planes=make_gen(width,height,width,height);
     const auto target=::at1::vulkan_scene::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffu);

@@ -573,16 +573,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                 if (!(s[4]&0x80f8f8f8u) && !rgb_only) depth_snapshot_only=true;
             }
         }
-        // Stock CT24 additive triangles modulate two byte sources and fog
-        // with interpolated bytes. Keep the authored fog one unit from both
-        // endpoints, so rounding a covered sample cannot make it negative or
-        // greater than 255. Saturating the positive integer source before
-        // adding an unsigned destination is exact.
-        const bool byte_fog_add=triangle && !r.effect && l.zwrite && !l.ztest &&
-            s[3]==PSMCT24 && s[0]==0xea0fu && modes==0x48100u &&
-            std::ranges::all_of(r.fog,[](unsigned f){return f>0u && f<255u;});
         const unsigned attachment_color=ordinary_color && (triangle || primitive_kind==1)
-            ? native_attachment_blend(s,l,byte_fog_add ? BlendSource::screen_byte_fog : BlendSource::screen) : 0;
+            ? native_attachment_blend(s,l) : 0;
         // Flat byte fills carry their finished color and exact depth on the
         // primitive. Channel masks, write enables and eligible depth tests
         // remain native attachment state. A comparison requiring old R32

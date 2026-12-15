@@ -72,6 +72,13 @@ inline bool paired_screen_draw(const OwnedScene &scene,const OwnedScene::Draw &d
         return run.vertices==3 && (w[raster_word::source_flags]&~kSurfaceOnlySource)==4096u &&
             w[raster_word::chart+5]==(PSMCT16|kNativeFullRgb) && w[14]==PSMCT16S;
     }
+    // A stock CT24 additive triangle reads only its own covered RGB in
+    // raster order. ZTST=ALWAYS still publishes the same integer and D32
+    // depths; it does not sample the previous depth. The shared capability
+    // gate keeps the existing snapshot route on other adapters.
+    if (!look.ztest && run.vertices==3 && !look.two_pass && look.stock_level_zero && draw.texture &&
+        w[0]==0xea0fu && w[3]==PSMCT24 && !w[4] && w[7]==0x48100u &&
+        !w[raster_word::source_flags] && !w[raster_word::attachment]) return true;
     if (!look.ztest || (run.vertices!=3 && !fb_only_cell)) return false;
     const bool z16=w[6]==PSMZ16 || (fb_only_cell && w[6]==PSMZ16S);
     // These chart bits only bound/sample the immutable decoded texture.
