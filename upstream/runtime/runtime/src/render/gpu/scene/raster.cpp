@@ -438,7 +438,9 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
     fs.targets=targets;
 
     // Fragment-depth programs use fixed in-range clip Z and carry the delta in v.z.
-    const auto vertex=world ? "vs_world" :
+    const auto world_vertex=l.stock_world_projection && path==WorldPath::particle ? "vs_world_particle" :
+        l.stock_world_projection && path==WorldPath::field ? "vs_world_field" : "vs_world";
+    const auto vertex=world ? world_vertex :
         l.ct24_sprite || l.ct24_depth_sprite || l.surface_rgb ? "vs_ct24_sprite" :
         solid_screen ? "vs_solid_screen" : l.reads_fork_alpha ? "vs_ct24_fork" :
         l.camera_effect ? "vs_effect_camera" :

@@ -674,6 +674,14 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // through composition only while the material still owns the sampled image.
     mode.stock_level_zero=node.material->routes.stock_level_zero && !node.sampled_surface &&
         node.sampled_texture()==node.material->texture;
+    // These ordinary stock shapes need integer destination composition,
+    // not the generic vertex program's other projection families. Keep the
+    // same fragment program and snapshot/Z ordering. Panorama, clipped
+    // floors and model-backed particles stay on the existing path.
+    mode.stock_world_projection=mode.stock_level_zero &&
+        pc.effect==pc_material::Effect::extrapolated_blend &&
+        (path==WorldPath::field || path==WorldPath::particle) &&
+        state.parameters[2]==0.f && !state.floor_info[0] && !state.floor_info[1];
     const auto [color_pass,depth_pass]=prepare_raster_pipelines(mode,path);
     if (!color_pass || (mode.two_pass && !depth_pass))
         throw std::runtime_error("Cannot resolve World raster pipeline");

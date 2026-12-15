@@ -111,6 +111,20 @@ int exercise(bool fixed_color) {
     need(gpu::init(nullptr),"native programs must initialize before the first source");
     driver.state.refuse=Refusal::raster;
     need(cold_states()==0,"native programs must preserve source material pixels");
+    for (const auto path:{WorldPath::field,WorldPath::particle}) {
+        Look fallback;
+        fallback.native_compose=fallback.sloped_depth=fallback.stock_level_zero=true;
+        fallback.mask=7;
+        for (const auto write:{false,true}) {
+            fallback.zwrite=write;
+            fallback.stock_world_projection=false;
+            const auto generic=pipeline_for(fallback,false,path);
+            fallback.stock_world_projection=true;
+            const auto compact=pipeline_for(fallback,false,path);
+            need(generic && compact && generic!=compact,
+                 "stock World snapshot programs already exist and do not alias the generic cache entry");
+        }
+    }
     verify_frame_masks();
     need(!driver.state.refusals,"drawing attempted late Vulkan pipeline compilation");
     std::printf("PASS authored blend, alpha-fail, depth and frame masks with post-startup pipeline creation disabled (immutable color=%u)\n",

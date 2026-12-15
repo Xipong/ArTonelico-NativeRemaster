@@ -45,6 +45,11 @@ void prepare_scene_pipelines() {
         build_pipeline(look,depth,PipelineUse::Collect,path);
         look.stock_level_zero=true;
         build_pipeline(look,depth,PipelineUse::Collect,path);
+        if (path==WorldPath::field) {
+            look.stock_world_projection=true;
+            build_pipeline(look,depth,PipelineUse::Collect,WorldPath::field);
+            build_pipeline(look,depth,PipelineUse::Collect,WorldPath::particle);
+        }
         if (path!=WorldPath::none) return;
         look.stock_level_zero=false;
         for(auto sampling:{SurfaceSampling::level_zero,SurfaceSampling::fixed_point}) {
