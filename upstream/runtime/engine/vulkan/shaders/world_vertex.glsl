@@ -540,6 +540,12 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
 #else
     precise float default_z=(conservative_depth?1.0:0.5);
 #endif
+#ifdef AT1_FIELD_FLOOR_ONLY
+    return floor_vertex(vertex_index,default_z);
+#endif
+#ifdef AT1_FIELD_PANORAMA_ONLY
+    return panorama_vertex(v.source,instance,conservative_depth);
+#endif
 #ifndef MODEL_VERTEX
     if(!AT1_SIMPLE_FIELD_SURFACE && !PARTICLE_VERTEX && !AT1_MODEL_TRIANGLES && world_view.parameters.z<0.0) {
         return panorama_vertex(v.source,instance,conservative_depth);

@@ -544,7 +544,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         bool indirect,bool covered_field,bool stock_level_zero,bool floating_input,bool repeat_modulate,
         bool covered_modulate,PairedMaterial paired,bool literal) {
     const bool paired_depth=paired!=PairedMaterial::none;
-    const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27)|
+    const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<20)|
         (std::uint64_t(covered_field)<<33)|(std::uint64_t(stock_level_zero)<<34)|(std::uint64_t(floating_input)<<35)|
         (std::uint64_t(repeat_modulate)<<36)|(std::uint64_t(covered_modulate)<<37)|(std::uint64_t(paired)<<38)|(std::uint64_t(literal)<<40);
     if(const auto found=g_gpu.pc_pipelines.find(key))return found;
@@ -643,9 +643,10 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     // The material owns the geometry path. Select a finite prepared vertex
     // profile instead of processing shader overrides at runtime.
     constexpr std::array direct_paths{"vs_world_field","vs_world_model","vs_world_particle","vs_world",
-        "vs_world_unlit_model","vs_world_field","vs_world"};
+        "vs_world_unlit_model","vs_world_field","vs_world_field","vs_world_field","vs_world"};
     constexpr std::array indirect_paths{"vs_world_indirect_field","vs_world_indirect_model","vs_world_indirect_particle",
-        "vs_world_indirect","vs_world_indirect_unlit_model","vs_world_indirect_field_surface","vs_world_indirect"};
+        "vs_world_indirect","vs_world_indirect_unlit_model","vs_world_indirect_field_surface",
+        "vs_world_indirect_field_panorama","vs_world_indirect_field_floor","vs_world_indirect"};
     const auto vertex=covered_field && path==WorldPath::field ? "vs_covered_field" :
         (indirect ? indirect_paths : direct_paths)[static_cast<unsigned>(path)];
     std::array<At1VkVertexAttribute,4> literal_attributes;
