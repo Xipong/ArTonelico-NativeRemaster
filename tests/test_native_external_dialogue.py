@@ -53,6 +53,7 @@ class ExternalDialogueTests(unittest.TestCase):
         cls.out.mkdir()
         cls.sources = [PROJECT / p for p in (
             'native/at1_text_overlay.cpp', 'native/at1_text_overlay.hpp', 'native/at1_text_heap.hpp',
+            'native/at1_text_flow.hpp',
             'native/at1_ui_text.cpp', 'native/at1_ui_text.hpp', 'native/at1_name_text.cpp', 'native/at1_name_text.hpp', 'native/at1_story_controls.cpp',
             'native/at1_story_controls.hpp', 'native/at1_font_raster.cpp', 'native/at1_font_raster.hpp',
             'tests/native_external_dialogue_test.cpp', 'tests/test_native_external_dialogue.py',

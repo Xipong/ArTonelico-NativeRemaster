@@ -12,7 +12,7 @@
 #include <vector>
 
 namespace at1::text_flow {
-enum class ProseBreak : std::uint8_t { none, clause, sentence };
+enum class ProseBreak : std::uint8_t { none, clause, sentence, discouraged };
 struct Token {
     std::uint32_t offset{}, size{}, advance{}, ink{}, columns{}, operations{};
     bool metric{}, break_after{}, newline{};
@@ -87,6 +87,22 @@ enum class Wrap { greedy, dialogue, readable, readable_flexible, dialogue_prose 
 inline bool readable_wrap(Wrap wrap) noexcept {return wrap==Wrap::readable || wrap==Wrap::readable_flexible;}
 inline bool visible(const Token &t) noexcept {return t.metric || t.advance || t.ink || t.columns;}
 
+// Keep common short constructions together when the balloon allows it.
+// A closing comma or question mark belongs to the particle; punctuation
+// after the first word, by contrast, may itself mark a clause boundary.
+inline bool weak_phrase_boundary(std::u32string_view left,std::u32string_view right) {
+    constexpr std::u32string_view separators=U",.!?:;…»";
+    while(!right.empty() && separators.find(right.back())!=std::u32string_view::npos)
+        right.remove_suffix(1);
+    constexpr std::u32string_view prepositions[]={U"со",U"во",U"ко",U"обо",U"ото",
+        U"изо",U"подо",U"из-за",U"из-под"};
+    return right==U"бы" || right==U"же" || right==U"ли" || right==U"б" || right==U"ж" ||
+        std::find(std::begin(prepositions),std::end(prepositions),left)!=std::end(prepositions) ||
+        (right==U"что" && (left==U"так" || left==U"потому" || left==U"только")) ||
+        (left==U"как" && right==U"будто") || (left==U"так" && right==U"как") ||
+        (left==U"то" && right==U"есть") || (left==U"всё" && right==U"равно");
+}
+
 // A short Russian linking word belongs to the next word. The decoder
 // maps an already validated visible token's byte offset to its scalar.
 template<class Decode>
@@ -94,29 +110,36 @@ void mark_russian_links(std::span<Token> tokens,Decode decode, bool dialogue_pro
     constexpr std::u32string_view links[]={U"а",U"и",U"в",U"к",U"с",U"у",U"о",
         U"на",U"за",U"по",U"до",U"от",U"из",U"об",U"не",U"ни",U"но",
         U"без",U"для",U"при",U"над",U"под",U"или"};
-    bool after_tak=false;
+    // A phrase hint belongs to the separating blank, never to the glyph.
+    // The row solver can still break it rather than lose a word or add a row.
+    std::array<char32_t,6> previous{};
+    unsigned previous_size=0;
     std::size_t tak_start{},tak_end{};
     for(std::size_t first=0;first<tokens.size();) {
-        char32_t word[3]{};
+        std::array<char32_t,6> word{};
         unsigned count=0;
         auto last=first, start=first;
         while(first<tokens.size() && !tokens[first].space && !tokens[first].newline) {
             const auto &t=tokens[first++];
             // Zero-width colour, wait and scale commands are not letters.
             if(!(t.metric || t.advance || t.ink || t.columns))continue;
-            if(++count>3)continue;
+            if(++count>(dialogue_prose ? word.size() : 3u))continue;
             auto ch=t.metric ? decode(t.offset) : char32_t{};
             if(ch>=U'А' && ch<=U'Я')ch+=U'а'-U'А';
+            if(dialogue_prose && ch==U'Ё')ch=U'ё';
             word[count-1]=ch;
             last=first-1;
         }
-        const std::u32string_view value(word,std::min(count,3u));
+        const std::u32string_view value(word.data(),count<=word.size()?count:0);
         if(first<tokens.size() && tokens[first].space && count && count<=3 &&
            std::find(std::begin(links),std::end(links),value)!=std::end(links))
             tokens[last].link=true;
         if(dialogue_prose) {
             if(count) {
-                if(after_tak && value==U"и") {
+                const std::u32string_view left(previous.data(),previous_size);
+                if(start && tokens[start-1].space && weak_phrase_boundary(left,value))
+                    tokens[start-1].prose_break=ProseBreak::discouraged;
+                if(left==U"так" && value==U"и") {
                     tokens[tak_end].link=true; // keep the phrase "так и <verb>" together
                     if(tak_start && tokens[tak_start-1].space) {
                         auto prior=tak_start;
@@ -126,10 +149,11 @@ void mark_russian_links(std::span<Token> tokens,Decode decode, bool dialogue_pro
                             tokens[tak_start-1].prose_break=ProseBreak::clause;
                     }
                 }
-                after_tak=count==3 && value==U"так";
+                previous=word;
+                previous_size=unsigned(value.size());
                 tak_start=start;tak_end=last;
             }
-            if(first<tokens.size() && tokens[first].newline)after_tak=false;
+            if(first<tokens.size() && tokens[first].newline)previous_size=0;
         }
         ++first;
     }
@@ -140,7 +164,7 @@ void mark_russian_links(std::span<Token> tokens,Decode decode, bool dialogue_pro
 template<class Decode>
 void mark_dialogue_prose(std::span<Token> tokens,Decode decode) {
     mark_russian_links(tokens,decode,true);
-    for(auto &t:tokens)if(t.metric && decode(t.offset)==U'…')t.glue_left=true;
+    for(auto &t:tokens)if(t.metric && decode(t.offset)==U'…')t.glue_left=t.sentence_end=true;
     for(std::size_t i=0;i<tokens.size();++i) {
         if(!tokens[i].space)continue;
         auto next=i+1;
@@ -291,8 +315,14 @@ inline Error choose_breaks(std::span<const Token> tokens, const std::vector<bool
                 cuts[i].min_rows=std::min(cuts[i].min_rows,tail+1);
                 const auto slack=width-line.used;
                 auto cost=slack*slack;
+                // A short final reply can be a whole sentence, not the
+                // orphan tail of the preceding one. Keep tiny fragments costly.
+                const bool complete=dialogue && !automatic && i && line.sentence &&
+                    tokens[cuts[i].token-1].prose_break==ProseBreak::sentence && 5*line.used>=width;
+                if(complete)cost=cost*3/4;
                 if (automatic && !dialogue && !line.sentence) cost+=unit/4;
                 if (automatic && dialogue) {
+                    if(edge.prose_break==ProseBreak::discouraged)cost+=unit/2;
                     // A sentence boundary is useful where it fits, but not
                     // enough to pay for leaving a tiny island of text above it.
                     const bool substance=3*line.used>=width;
@@ -300,7 +330,7 @@ inline Error choose_breaks(std::span<const Token> tokens, const std::vector<bool
                         cost+=substance && edge.prose_break==ProseBreak::clause ? unit/16 : unit/3;
                 }
                 if (automatic && edge.hyphen) cost+=unit/4;
-                if (line.words==1 && 2*line.used<width && (i || !final))
+                if (!complete && line.words==1 && 2*line.used<width && (i || !final))
                     cost+=unit/2;
                 if (bounded) cost+=unit/16;
                 const unsigned broken=automatic && edge.join_space;

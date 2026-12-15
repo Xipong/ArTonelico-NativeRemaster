@@ -31,6 +31,26 @@ int main() {
     assert(preferred(U"Я немного… устала.")==0);
     assert(preferred(U"П. Сидоров, маршрут 3. Москва")==0);
     assert(preferred(U"Правда?! Потом проверим.")==1);
+    // A weak boundary preference can settle a tie between two legal
+    // wraps, but must never veto the only break. No dialogue text is golden.
+    const auto soft_break=[](std::u32string_view text,unsigned width,unsigned at) {
+        Bytes source(text.size()*2,'X');source.push_back(0);
+        std::vector<flow::Token> glyphs;
+        for(unsigned i=0;i<text.size();++i)
+            glyphs.push_back(flow::glyph(i*2,0,text[i],1,text[i]==U' '?0:1));
+        glyphs[at].prose_break=flow::ProseBreak::discouraged;
+        flow::Layout planned;
+        assert(flow::plan(source,glyphs,width,planned,flow::Wrap::dialogue_prose,2)==flow::Error::none);
+        assert(planned.lines==2 && planned.advances.size()==text.size());
+        const auto cut=std::find(planned.bytes.begin(),planned.bytes.end(),'C');
+        assert(cut!=planned.bytes.end() && cut[1]=='R');
+        const auto offset=std::size_t(cut-planned.bytes.begin());
+        planned.bytes.erase(cut,cut+2);
+        assert(planned.bytes==source);
+        return offset;
+    };
+    assert(soft_break(U"aaa aaa aaa",7,7)==8);
+    assert(soft_break(U"aaa aaa",3,3)==8);
     const auto saved=out;
     auto refuse=[&](const Bytes &bytes,const std::vector<flow::Token> &runs,unsigned width,flow::Error wanted){
         assert(flow::plan(bytes,runs,width,out)==wanted);
