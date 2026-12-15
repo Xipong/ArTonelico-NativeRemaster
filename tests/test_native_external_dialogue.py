@@ -82,7 +82,7 @@ class ExternalDialogueTests(unittest.TestCase):
         cls.backends['linux-controlled'] = (cls.exe, [ELF, UI, 'controlled'], None)
         cls.oldexe = cls.out / 'old-evd-contracts'
         result = command([CXX, '-std=c++20', '-O1', '-g0', '-I'+str(PROJECT/'native'), '-I'+str(INCLUDES), PROJECT / 'tests/native_text_overlay_test.cpp',
-                          *support, '-o', cls.oldexe])
+                          *support, *ui_text_sources(PROJECT), '-o', cls.oldexe])
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
         # Actual retained Event/1 EVD, no source archive reads/whole-RPK digest.

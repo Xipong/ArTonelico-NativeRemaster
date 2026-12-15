@@ -12,6 +12,7 @@
 #include <vector>
 
 namespace at1::text_flow {
+enum class ProseBreak : std::uint8_t { none, clause, sentence };
 struct Token {
     std::uint32_t offset{}, size{}, advance{}, ink{}, columns{}, operations{};
     bool metric{}, break_after{}, newline{};
@@ -19,6 +20,7 @@ struct Token {
     // its bytes, glyph operation and metric slot are still retained.
     bool space{}, glue_left{}, glue_right{}, decimal{};
     bool sentence_end{}, hyphen{}, join_space{}, link{};
+    ProseBreak prose_break{};
 };
 // Authored U+00A0 in AT1UI01. The static UI loader strips the private wire
 // hint into an ordinary blank plus a token boundary constraint. It never
@@ -81,20 +83,23 @@ struct Layout {
 struct Box { std::uint32_t width{},height{},cell_x{},cell_y{},gap{}; };
 struct Fit { Layout layout; std::uint32_t cell_x{},cell_y{},gap{}; bool excerpt{}; };
 enum class Error { none, input, width, lines, glyphs, bytes };
-enum class Wrap { greedy, dialogue, readable, readable_flexible };
+enum class Wrap { greedy, dialogue, readable, readable_flexible, dialogue_prose };
 inline bool readable_wrap(Wrap wrap) noexcept {return wrap==Wrap::readable || wrap==Wrap::readable_flexible;}
+inline bool visible(const Token &t) noexcept {return t.metric || t.advance || t.ink || t.columns;}
 
 // A short Russian linking word belongs to the next word. The decoder
 // maps an already validated visible token's byte offset to its scalar.
 template<class Decode>
-void mark_russian_links(std::span<Token> tokens,Decode decode) {
+void mark_russian_links(std::span<Token> tokens,Decode decode, bool dialogue_prose=false) {
     constexpr std::u32string_view links[]={U"а",U"и",U"в",U"к",U"с",U"у",U"о",
         U"на",U"за",U"по",U"до",U"от",U"из",U"об",U"не",U"ни",U"но",
         U"без",U"для",U"при",U"над",U"под",U"или"};
+    bool after_tak=false;
+    std::size_t tak_start{},tak_end{};
     for(std::size_t first=0;first<tokens.size();) {
         char32_t word[3]{};
         unsigned count=0;
-        auto last=first;
+        auto last=first, start=first;
         while(first<tokens.size() && !tokens[first].space && !tokens[first].newline) {
             const auto &t=tokens[first++];
             // Zero-width colour, wait and scale commands are not letters.
@@ -105,10 +110,62 @@ void mark_russian_links(std::span<Token> tokens,Decode decode) {
             word[count-1]=ch;
             last=first-1;
         }
+        const std::u32string_view value(word,std::min(count,3u));
         if(first<tokens.size() && tokens[first].space && count && count<=3 &&
-           std::find(std::begin(links),std::end(links),std::u32string_view(word,count))!=std::end(links))
+           std::find(std::begin(links),std::end(links),value)!=std::end(links))
             tokens[last].link=true;
+        if(dialogue_prose) {
+            if(count) {
+                if(after_tak && value==U"и") {
+                    tokens[tak_end].link=true; // keep the phrase "так и <verb>" together
+                    if(tak_start && tokens[tak_start-1].space) {
+                        auto prior=tak_start;
+                        while(prior && !tokens[prior-1].newline &&
+                              (tokens[prior-1].space || !visible(tokens[prior-1])))--prior;
+                        if(prior && tokens[prior-1].metric && decode(tokens[prior-1].offset)==U',')
+                            tokens[tak_start-1].prose_break=ProseBreak::clause;
+                    }
+                }
+                after_tak=count==3 && value==U"так";
+                tak_start=start;tak_end=last;
+            }
+            if(first<tokens.size() && tokens[first].newline)after_tak=false;
+        }
         ++first;
+    }
+}
+
+// Mark a *preference*, not a forced sentence break. A lowercase continuation,
+// abbreviated initials and decimals should not gain a preferred break.
+template<class Decode>
+void mark_dialogue_prose(std::span<Token> tokens,Decode decode) {
+    mark_russian_links(tokens,decode,true);
+    for(auto &t:tokens)if(t.metric && decode(t.offset)==U'…')t.glue_left=true;
+    for(std::size_t i=0;i<tokens.size();++i) {
+        if(!tokens[i].space)continue;
+        auto next=i+1;
+        while(next<tokens.size() && !tokens[next].newline &&
+              (!visible(tokens[next]) || tokens[next].glue_right))++next;
+        if(next==tokens.size() || !tokens[next].metric || tokens[next].space)continue;
+        const auto first=decode(tokens[next].offset);
+        if(first!=U'Ё' && (first<U'А' || first>U'Я'))continue;
+        auto end=i;
+        while(end && !tokens[end-1].newline) {
+            const auto &last=tokens[end-1];
+            if(!visible(last) || last.space ||
+               (last.metric && std::u32string_view(U"’”»\"')]}").find(decode(last.offset))!=std::u32string_view::npos))--end;
+            else break;
+        }
+        if(!end || !tokens[end-1].metric)continue;
+        const auto mark=decode(tokens[end-1].offset);
+        if(mark!=U'.' && mark!=U'!' && mark!=U'?' && mark!=U'…')continue;
+        if(mark==U'.' && end>=2 && tokens[end-2].decimal)continue;
+        if(mark==U'.' && end>=2 && tokens[end-2].metric) {
+            const auto preceding=decode(tokens[end-2].offset);
+            const bool initial=preceding==U'Ё' || (preceding>=U'А' && preceding<=U'Я');
+            if(initial && (end==2 || tokens[end-3].space || tokens[end-3].newline))continue;
+        }
+        tokens[i].prose_break=ProseBreak::sentence;
     }
 }
 inline const char *message(Error error) noexcept {
@@ -126,22 +183,28 @@ inline const char *message(Error error) noexcept {
 namespace detail {
 // A readable line can end only at a word break, compound split, CR or EOF.
 // Count columns by token range: every non-CR token is one measured glyph.
-inline bool word_break(std::span<const Token> tokens, std::size_t i) {
-    const auto &left=tokens[i-1], &right=tokens[i];
+inline bool word_break(std::span<const Token> tokens, std::size_t i, bool dialogue) {
+    const auto &left=tokens[i-1];
+    if(dialogue)while(i<tokens.size() && !tokens[i].newline && !visible(tokens[i]))++i;
+    if(i==tokens.size())return false;
+    const auto &right=tokens[i];
     if (right.newline || right.space) return false;
     if (left.space && left.break_after) return true;
+    if(dialogue)return false; // do not invent prose compound-word breaks
     return left.hyphen && i>=2 && !tokens[i-2].space && !tokens[i-2].newline &&
            !tokens[i-2].decimal && !right.decimal;
 }
 
 struct ReadableLine {
-    std::uint64_t pen{}, used{};
+    std::uint64_t pen{}, used{}, columns{};
     unsigned words{};
     bool blank=true, sentence=false;
 
     void extend(std::span<const Token> run) {
         for (const auto &t : run) {
             // Trailing blanks keep their bytes but do not widen the line.
+            if (!visible(t))continue;
+            columns+=t.columns;
             if (!t.space || t.ink) {
                 if (blank) ++words;
                 used=std::max(used,pen+std::max(t.ink,t.advance));
@@ -162,7 +225,7 @@ struct ReadableBreaks {
 // Only legal line starts need a row table. Each entry describes one suffix
 // using exactly the requested number of rows. A terminal CR owns an empty row.
 inline Error choose_breaks(std::span<const Token> tokens, const std::vector<bool> &breakable,
-                           unsigned width, unsigned limit, ReadableBreaks &out) {
+                           unsigned width, unsigned limit, ReadableBreaks &out,bool dialogue) {
     struct Boundary {
         unsigned token;
         unsigned min_rows=~0u;
@@ -174,10 +237,14 @@ inline Error choose_breaks(std::span<const Token> tokens, const std::vector<bool
     for (unsigned i=0;i<tokens.size();++i) {
         const auto &t=tokens[i];
         if (!t.newline) {
-            if (!t.metric || t.operations!=1 || t.columns!=1) return Error::input;
-            if (++glyphs>255) return Error::glyphs;
+            // The dialogue adapter admits only known neutral controls here.
+            // They occupy bytes, but not a glyph, column or reveal operation.
+            if(!(dialogue && !visible(t) && !t.operations)) {
+                if (!t.metric || t.operations!=1 || t.columns!=1) return Error::input;
+                if (++glyphs>255) return Error::glyphs;
+            }
         }
-        if (t.newline || i+1==tokens.size() || (breakable[i+1] && word_break(tokens,i+1)))
+        if (t.newline || i+1==tokens.size() || (breakable[i+1] && word_break(tokens,i+1,dialogue)))
             cuts.push_back({i+1});
     }
 
@@ -193,7 +260,7 @@ inline Error choose_breaks(std::span<const Token> tokens, const std::vector<bool
         }
     };
     const auto last=unsigned(cuts.size()-1);
-    const bool bounded=limit<20;
+    const bool bounded=!dialogue && limit<20;
     const auto unit=std::uint64_t(width)*width;
     std::vector<Choice> best(cuts.size()*(limit+1));
     auto choice=[&](unsigned i, unsigned rows) -> Choice & {
@@ -203,7 +270,6 @@ inline Error choose_breaks(std::span<const Token> tokens, const std::vector<bool
     choice(last,cuts[last].min_rows)={0,0,last};
 
     for (unsigned i=last;i-->0;) {
-        const auto start=cuts[i].token;
         ReadableLine line;
         for (unsigned j=i+1;j<=last;++j) {
             const auto after=cuts[j].token;
@@ -211,9 +277,12 @@ inline Error choose_breaks(std::span<const Token> tokens, const std::vector<bool
             const auto end=after-unsigned(edge.newline);
             const auto begin=cuts[j-1].token;
             line.extend(tokens.subspan(begin,end-begin));
-            if (line.used>width || end-start>254) break;
+            if (line.used>width || line.columns>254) break;
             const bool final=!edge.newline && j==last;
             const bool automatic=!edge.newline && !final;
+            // Do not change the width of authored trailing spaces to make a
+            // different break fit. The normal dialogue plan remains valid.
+            if(dialogue && !automatic && line.pen>width)break;
             if (automatic && !line.words) continue;
             const auto tail=cuts[j].min_rows;
             if (tail!=~0u) {
@@ -222,7 +291,14 @@ inline Error choose_breaks(std::span<const Token> tokens, const std::vector<bool
                 cuts[i].min_rows=std::min(cuts[i].min_rows,tail+1);
                 const auto slack=width-line.used;
                 auto cost=slack*slack;
-                if (automatic && !line.sentence) cost+=unit/4;
+                if (automatic && !dialogue && !line.sentence) cost+=unit/4;
+                if (automatic && dialogue) {
+                    // A sentence boundary is useful where it fits, but not
+                    // enough to pay for leaving a tiny island of text above it.
+                    const bool substance=3*line.used>=width;
+                    if(!substance || edge.prose_break!=ProseBreak::sentence)
+                        cost+=substance && edge.prose_break==ProseBreak::clause ? unit/16 : unit/3;
+                }
                 if (automatic && edge.hyphen) cost+=unit/4;
                 if (line.words==1 && 2*line.used<width && (i || !final))
                     cost+=unit/2;
@@ -231,7 +307,7 @@ inline Error choose_breaks(std::span<const Token> tokens, const std::vector<bool
 
                 // Ordinary prose minimizes rows first. A bounded card may
                 // prefer an extra row for a more coherent phrase layout.
-                const auto stop=bounded ? limit : std::min(limit,tail+1);
+                const auto stop=bounded || dialogue ? limit : std::min(limit,tail+1);
                 for (auto k=tail;k<stop;++k) {
                     const auto &rest=choice(j,k);
                     if (rest.groups==~0u) continue;
@@ -247,6 +323,10 @@ inline Error choose_breaks(std::span<const Token> tokens, const std::vector<bool
     auto rows=cuts[0].min_rows;
     if (rows==~0u) return Error::width;
     if (rows>limit) return Error::lines;
+    if(dialogue) {
+        if(choice(0,limit).groups==~0u)return Error::lines;
+        rows=limit; // the existing balloon owns its row count
+    }
     if (bounded) {
         for (auto k=rows+1;k<=limit;++k)
             if (choice(0,k).better(choice(0,rows))) rows=k;
@@ -350,9 +430,10 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
         next.bytes.insert(next.bytes.end(),source.begin()+begin,source.begin()+end);
         return Error::none;
     };
-    if (readable_wrap(wrap)) {
+    const bool dialogue=wrap==Wrap::dialogue_prose;
+    if (readable_wrap(wrap) || dialogue) {
         detail::ReadableBreaks breaks;
-        const auto result=detail::choose_breaks(tokens,breakable,width,line_limit,breaks);
+        const auto result=detail::choose_breaks(tokens,breakable,width,line_limit,breaks,dialogue);
         if (result!=Error::none) return result;
         next.semantic_breaks=breaks.groups;
         next.offsets.reserve(tokens.size());
@@ -362,7 +443,11 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
         for (unsigned row=0;row<breaks.count;++row) {
             const auto after=breaks.after[row];
             const bool authored=tokens[after-1].newline;
-            const auto error=append(first,after-unsigned(authored),false,true);
+            const bool automatic=!authored && after<tokens.size();
+            const auto end=after-unsigned(authored);
+            const auto extent=dialogue && automatic ? measure(first,end,0) : Extent{};
+            const bool trim_tail=!dialogue || (automatic && extent.pen>width);
+            const auto error=append(first,end,extent.trim,trim_tail);
             if (error!=Error::none) return error;
             if (authored || after<tokens.size()) {
                 const auto e=newline();

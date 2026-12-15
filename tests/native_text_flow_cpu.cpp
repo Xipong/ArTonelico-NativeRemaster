@@ -18,6 +18,19 @@ int main() {
     assert(out.bytes==expected && out.lines==3);
     assert((out.offsets==std::vector<std::uint32_t>{0,1,2,9,10,13}));
     assert((out.advances==std::vector<std::uint32_t>{7,7,3,7,7,7}));
+    // A soft ellipsis is only a usable sentence boundary before a Russian
+    // uppercase continuation. Avoid inventing breaks after decimals/initials.
+    const auto preferred=[](std::u32string_view text) {
+        std::vector<flow::Token> glyphs;
+        for(unsigned i=0;i<text.size();++i)
+            glyphs.push_back(flow::glyph(i*2,0,text[i],8,text[i]==U' '?0:8));
+        flow::mark_dialogue_prose(glyphs,[&](unsigned byte){return text[byte/2];});
+        return std::count_if(glyphs.begin(),glyphs.end(),[](const auto &g){return g.prose_break==flow::ProseBreak::sentence;});
+    };
+    assert(preferred(U"В нижнем мире… Совсем не как дома.")==1);
+    assert(preferred(U"Я немного… устала.")==0);
+    assert(preferred(U"П. Сидоров, маршрут 3. Москва")==0);
+    assert(preferred(U"Правда?! Потом проверим.")==1);
     const auto saved=out;
     auto refuse=[&](const Bytes &bytes,const std::vector<flow::Token> &runs,unsigned width,flow::Error wanted){
         assert(flow::plan(bytes,runs,width,out)==wanted);

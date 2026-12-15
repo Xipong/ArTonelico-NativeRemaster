@@ -434,6 +434,7 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     auto cell_width=std::uint32_t(s.d);
     const auto &b=target.replacement;
     bool alternate_font=false;
+    bool russian_prose=target.grammar==Grammar::dialogue, has_cyrillic=false;
     for(std::size_t i=0;i+1<b.size();){
         if(auto token=story_alternate(b,i,target.grammar)){
             const auto metric=at1_story_controls::measure_alternate_font(token,ld16(text+174),s.d);
@@ -452,11 +453,12 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
             // letters in this run, not a CR. Keep this boundary indivisible.
             measured.push_back({std::uint32_t(i),n,metric->advance_fixed,metric->advance_fixed,
                                 metric->columns,0,false,false,false,false,false,b[i+n]>=128});
-            alternate_font=true;i+=n;continue;
+            alternate_font=true;russian_prose=false;i+=n;continue;
         }
         if(b[i]<128){
             auto token=at1_story_controls::parse(b,i,target.grammar);require(bool(token),"unsupported geometry/control before measurement");
             using Kind=at1_story_controls::Kind;
+            russian_prose &= token.kind==Kind::newline || token.kind==Kind::color;
             if(token.kind==Kind::newline){measured.push_back({std::uint32_t(i),token.consumed,0,0,0,0,false,false,true});}
             else if(token.kind==Kind::legacy_ascii){
                 // CS30 is TWO original ordinary fallback positions. Keep the
@@ -495,6 +497,8 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
         auto ink=std::uint32_t((std::uint64_t(metric.ink_right)*cell_width+23)/24);
         require(advance>0,"proportional quantized advance is zero");
         const auto ch=owned<0?char32_t{}:glyph_scalar(owned);
+        russian_prose &= owned>=0;
+        has_cyrillic |= (ch>=U'А' && ch<=U'я') || ch==U'Ё' || ch==U'ё';
         auto glyph=::at1::text_flow::glyph(std::uint32_t(i),std::uint16_t(pair),ch,advance,ink);
         // The virtual ASCII blank is part of the original story grammar.
         if(pair==ascii_pair(0))glyph.space=glyph.break_after=true;
@@ -524,11 +528,14 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
         require(line_limit,"translated dialogue row exceeds the common balloon safe area");
         width=std::min(width,width_limit);
     }
-    flow::mark_russian_links(measured,[&](unsigned at){
+    const auto decode=[&](unsigned at){
         return translated_glyph_scalar(std::uint16_t(b[at]*256u+b[at+1]));
-    });
+    };
+    flow::mark_russian_links(measured,decode);
     flow::Layout planned;
+    std::uint32_t layout_width{};
     const auto attempt=[&](std::uint32_t available) {
+        layout_width=available;
         const auto error=flow::plan(b,measured,available,planned,flow::Wrap::dialogue,line_limit);
         // Keep full text at the same width when a phrase cannot fit or the
         // extra line would overflow the original balloon or its byte budget.
@@ -549,6 +556,14 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     }
     require(error!=flow::Error::lines || !common,"translated dialogue exceeds the common balloon safe area; split the reply or shorten its lines");
     require(error==flow::Error::none,flow::message(error));
+    if(russian_prose && has_cyrillic && planned.lines>1) {
+        // Reflow only within the already admitted width and row envelope.
+        // On an unsplittable phrase keep the proven original plan unchanged.
+        flow::mark_dialogue_prose(measured,decode);
+        flow::Layout candidate;
+        if(flow::plan(b,measured,layout_width,candidate,flow::Wrap::dialogue_prose,planned.lines)==flow::Error::none)
+            planned=std::move(candidate);
+    }
     if(alternate_font)validate_controls(tokens(b,true,target.grammar),tokens(planned.bytes,true,target.grammar));
     require(std::uint64_t(planned.lines)*(max_height+s.v)<=65535,"native proportional halfword height overflow");
     s.layout=std::move(planned.bytes);s.offsets=std::move(planned.offsets);s.advances=std::move(planned.advances);
