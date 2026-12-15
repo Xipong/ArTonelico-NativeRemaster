@@ -4,6 +4,7 @@
 #include "at1_text_heap.hpp"
 #include "at1_text_flow.hpp"
 #include "at1_dialogue_scene.hpp"
+#include "at1_dialogue_review.hpp"
 #include "at1_dialogue_anchor_intent.hpp"
 #include "at1_screen_source.hpp"
 #include "at1_hud_source.hpp"
@@ -144,8 +145,14 @@ struct Slot {
     // Run starts keyed by ordinary-operation index (stable through CR insertion).
     std::vector<std::pair<std::size_t,std::uint16_t>> local_scales;
     mutable ram_revision::Proof layout_proof{};
+    // Only populated for authored campaign plans during a review.
+    std::uint32_t review_target=kNoTarget;
+    std::uint64_t review_instance{};
+    unsigned review_rows{};
 };
 std::array<Slot,5> slots{};
+namespace review=::at1::dialogue_review;
+std::uint64_t review_instance{};
 bool span(std::uint32_t a,std::size_t n){return a>=0x100000 && a<kRamSize && n<=kRamSize-a;}
 bool overlap(std::uint32_t a,std::size_t n,std::uint32_t b,std::size_t m){return std::uint64_t(a)<std::uint64_t(b)+m && std::uint64_t(b)<std::uint64_t(a)+n;}
 bool equal_guest(std::uint32_t p,std::span<const std::uint8_t> b){
@@ -566,9 +573,46 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     }
     if(alternate_font)validate_controls(tokens(b,true,target.grammar),tokens(planned.bytes,true,target.grammar));
     require(std::uint64_t(planned.lines)*(max_height+s.v)<=65535,"native proportional halfword height overflow");
+    if(review::range())s.review_rows=planned.lines;
     s.layout=std::move(planned.bytes);s.offsets=std::move(planned.offsets);s.advances=std::move(planned.advances);
     preflight(s.layout,255,target.grammar,s.d);return s;
 }
+// Decode only the plain proportional plan we can faithfully reconstruct.
+// Character indices and pens belong to that plan, not to the typewriter.
+void review_plan(std::uint64_t source,std::uint32_t slot,const Slot &plan,const Target &target) noexcept try {
+    std::string scalars, pens;
+    std::uint32_t pen=0;
+    std::size_t op=0;
+    bool plain=true, first=true;
+    using Kind=at1_story_controls::Kind;
+    const auto &bytes=plan.layout;
+    for(std::size_t i=0;i+1<bytes.size();) {
+        if(bytes[i]>=0x80) {
+            if(i+2>=bytes.size() || op>=plan.offsets.size() || plan.offsets[op]!=i) {plain=false;break;}
+            const auto code=translated_glyph_scalar(std::uint16_t(bytes[i]*256u+bytes[i+1]));
+            if(!code) {plain=false;break;}
+            if(!first)scalars+=',';
+            scalars+=std::to_string(unsigned(code));first=false;
+            pen+=plan.advances[op++];
+            i+=2;
+        } else {
+            const auto token=at1_story_controls::parse(bytes,i,target.grammar);
+            if(!token || (token.kind!=Kind::newline && token.kind!=Kind::color)) {plain=false;break;}
+            if(token.kind==Kind::newline) {
+                scalars+=';';first=true;
+                pens+=std::to_string(pen)+',';pen=0;
+            }
+            i+=token.consumed;
+        }
+    }
+    plain &= op==plan.advances.size();
+    pens+=std::to_string(pen);
+    std::fprintf(stderr,"[at1-dialogue-review] kind=plan source=%llu epoch=%llu slot=%u id=Event/%u.evd:dialogue/%u instance=%llu rows=%u scalars=%s pens16=%s\n",
+        static_cast<unsigned long long>(source),static_cast<unsigned long long>(scene_source::visual_epoch),
+        slot,target.event,target.ordinal,static_cast<unsigned long long>(plan.review_instance),plan.review_rows,
+        plain && !scalars.empty() ? scalars.c_str() : "-",plain ? pens.c_str() : "-");
+} catch (const std::bad_alloc &) { /* A review cannot revoke an admitted layout. */ }
+
 std::uint32_t publish_layout(std::uint32_t slot,Slot &&planned,std::uint64_t owner) {
     const auto index=(slot-0xc3fb98)/480;
     const auto pointer=config.guest_blob+std::uint32_t(config.blob.size())+index*kLayoutStride;
@@ -754,6 +798,34 @@ bool fit_balloon(Cpu &c) {
     if(root_x!=x)st32(origin,ld32(origin)+std::uint32_t(root_x)-std::uint32_t(x));
     if(by!=y)st32(origin+4,ld32(origin+4)+std::uint32_t(by)-std::uint32_t(y));
     if(!draw_scope || chrome_only)return false;
+
+    if(const auto source_token=review::ee_source()) {
+        // These are the authenticated native frame, name image and chrome
+        // extents at the fallback root, before an optional renderer-wide move.
+        const auto bounds=review::rectangle(placement.baseline);
+        const auto body=review::rectangle(at_root({0,0,w,h}));
+        const auto named=std::int16_t(ld16(frame+96+8))>=0;
+        const auto has_bar=std::int16_t(ld16(frame+48+8))>=0;
+        std::array<char,64> name{},bar{};
+        if(named) {
+            const int x=std::int16_t(ld16(frame+100)),y=std::int16_t(ld16(frame+102));
+            name=review::rectangle(at_root({x,y,x+116,y+24}));
+        }
+        if(has_bar) {
+            const int x=std::int16_t(ld16(frame+52)),y=std::int16_t(ld16(frame+54));
+            bar=review::rectangle(at_root({x,y,x+int(ld32(frame+64)),y+27}));
+        }
+        std::array<char,72> id{};
+        if(owned.review_target<config.targets.size()) {
+            const auto &target=config.targets[owned.review_target];
+            std::snprintf(id.data(),id.size(),"Event/%u.evd:dialogue/%u",target.event,target.ordinal);
+        }
+        std::fprintf(stderr,"[at1-dialogue-review] kind=box source=%llu epoch=%llu slot=%u id=%s instance=%llu body=%s outer=%s name=%s name_frame=%s safe=%d,%d,%d,%d\n",
+            static_cast<unsigned long long>(source_token),static_cast<unsigned long long>(scene_source::visual_epoch),
+            slot,id[0] ? id.data() : "-",static_cast<unsigned long long>(owned.review_instance),body.data(),bounds.data(),
+            named ? name.data() : "-",has_bar ? bar.data() : "-",
+            margin,margin,source::width-margin,source::height-margin);
+    }
 
     std::optional<anchor::Plan> plan;
     if(author_current && actor_tip && !phase && !ld32(state+16)) {
@@ -1259,8 +1331,14 @@ bool publish_dialogue(Cpu &c) {
         ++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s\n",t.id().c_str(),error.c_str());return false;}}
     require(equal_owned(config.blob_proof,config.guest_blob,config.blob),"immutable text blob drift; cold process restart required");
     auto index=(slot-0xc3fb98)/480;auto pointer=config.guest_blob+t.blob_offset;
-    if(config.proportional)pointer=publish_layout(slot,std::move(planned),selection.source.generation);
-    else {
+    if(config.proportional) {
+        if(review::range()) {
+            planned.review_target=selection.target;
+            planned.review_instance=++review_instance;
+        }
+        pointer=publish_layout(slot,std::move(planned),selection.source.generation);
+        if(const auto source_token=review::ee_source())review_plan(source_token,slot,slots[index],t);
+    } else {
         slots[index].generation=selection.source.generation;
         slots[index].pointer=pointer;
     }

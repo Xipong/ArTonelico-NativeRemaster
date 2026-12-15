@@ -1,3 +1,4 @@
+#include "at1_dialogue_review.hpp"
 #include "window_ui.hpp"
 #include "at1_scene_visibility.hpp"
 
@@ -253,6 +254,14 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     wt::Scope s(wt::kRenderPass);
     const native_video::SceneExtent drawable{at1VkTextureGetWidth(present_texture),at1VkTextureGetHeight(present_texture)};
     const auto rect=picture_viewport(params,drawable);
+    if(&picture==&g_picture && ::at1::dialogue_review::range().includes(picture.frame)) {
+        const auto side=picture.side_balloon.shown_at(picture.frame) ? picture.side_balloon : decltype(picture.side_balloon){};
+        std::fprintf(stderr,"[at1-dialogue-review] kind=compose source=%llu epoch=%u output=%llu drawable=%u,%u viewport=%d,%d,%d,%d raster=%u,%u aspect=%d,%d side_source=%llu side_slot=%u side_serial=%llu side_dx=%d\n",
+            static_cast<unsigned long long>(picture.frame),picture.publication.epoch,
+            static_cast<unsigned long long>(visual::rendered+1),drawable.width,drawable.height,rect.x,rect.y,rect.width,rect.height,
+            params.source_width,params.source_height,picture.aspect.width,picture.aspect.height,
+            static_cast<unsigned long long>(side.source),side.slot,static_cast<unsigned long long>(side.serial),side.dx);
+    }
     const auto window=plan_window_ui(picture.window,rect,drawable,image.sample.camera);
     const auto black_bounds=image.width==params.source_width && image.height==params.source_height ? image.black_bounds : std::nullopt;
     const auto tag=(&picture==&g_picture) ? visual::blit_tag(image,params,window,black_bounds) : 0;

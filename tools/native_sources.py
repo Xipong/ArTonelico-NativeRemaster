@@ -38,7 +38,7 @@ DESKTOP_SOURCES = native(
 BATTLE_NATIVE_SOURCES = native('at1_battle_pointer.hpp', 'at1_battle_pointer.cpp')
 
 TEXT_NATIVE_SOURCES = native('at1_retail_elf.hpp', 'at1_text_bootstrap.hpp', 'at1_text_bootstrap.cpp', 'at1_text_overlay.hpp',
-                 'at1_text_overlay.cpp', 'at1_text_flow.hpp')
+                 'at1_text_overlay.cpp', 'at1_text_flow.hpp', 'at1_dialogue_review.hpp')
 
 UI_TEXT_NATIVE_SOURCES = native(
     'at1_ui_text.hpp', 'at1_ui_text.cpp',
