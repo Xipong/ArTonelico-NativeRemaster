@@ -31,6 +31,12 @@ def run_mono(binary, *args, timeout=30):
     run_native(binary, *args, timeout=timeout, environment={'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
 
 
+@pytest.mark.parametrize('mode', ['ready', 'error', 'checkpoint', 'mount'])
+def test_synchronous_prefix_waits_at_vblank_without_stalling_host(tmp_path, native_mono_fixture, mode):
+    make_sse(tmp_path / 'SSE', 32 * 64)
+    run_mono(native_mono_fixture, '--synchronous-prefix', tmp_path, mode)
+
+
 def test_replayed_mono_uses_current_member_bytes(tmp_path, native_mono_fixture):
     make_sse(tmp_path / 'SSE', 32 * 64)
     run_mono(native_mono_fixture, '--replay', tmp_path)
@@ -56,6 +62,12 @@ def windowed_music(tmp_path, *, header_only=False, first=None):
     struct.pack_into('>IIIII', track, 36, 1, 0, first, frames, len(track))
     track[first - 6:first] = b'(c)CRI'
     (tmp_path / 'music.adx').write_bytes(track)
+
+
+@pytest.mark.parametrize('which', ['second-page', 'both-cues'])
+def test_music_restore_awaits_only_initial_pcm_per_live_lane(tmp_path, native_mono_fixture, which):
+    windowed_music(tmp_path)
+    run_mono(native_mono_fixture, '--stalled-music-restore', tmp_path, which)
 
 
 @pytest.mark.parametrize('phase', ['header', 'refill'])

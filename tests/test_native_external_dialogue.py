@@ -53,6 +53,7 @@ class ExternalDialogueTests(unittest.TestCase):
         cls.out.mkdir()
         cls.sources = [PROJECT / p for p in (
             'native/at1_text_overlay.cpp', 'native/at1_text_overlay.hpp', 'native/at1_text_heap.hpp',
+            'native/at1_text_flow.hpp',
             'native/at1_ui_text.cpp', 'native/at1_ui_text.hpp', 'native/at1_name_text.cpp', 'native/at1_name_text.hpp', 'native/at1_story_controls.cpp',
             'native/at1_story_controls.hpp', 'native/at1_font_raster.cpp', 'native/at1_font_raster.hpp',
             'tests/native_external_dialogue_test.cpp', 'tests/test_native_external_dialogue.py',
@@ -82,7 +83,7 @@ class ExternalDialogueTests(unittest.TestCase):
         cls.backends['linux-controlled'] = (cls.exe, [ELF, UI, 'controlled'], None)
         cls.oldexe = cls.out / 'old-evd-contracts'
         result = command([CXX, '-std=c++20', '-O1', '-g0', '-I'+str(PROJECT/'native'), '-I'+str(INCLUDES), PROJECT / 'tests/native_text_overlay_test.cpp',
-                          *support, '-o', cls.oldexe])
+                          *support, *ui_text_sources(PROJECT), '-o', cls.oldexe])
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
         # Actual retained Event/1 EVD, no source archive reads/whole-RPK digest.

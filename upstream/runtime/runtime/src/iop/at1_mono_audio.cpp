@@ -456,16 +456,23 @@ struct MusicStream {
             chunk.source = replacement ? MusicSource::lossless : MusicSource::original;
             chunk.replacement_rejected = std::exchange(replacement_rejected_, false);
             chunk.ready.store(true, std::memory_order_release);
+            // Restore needs a playable first chunk, not a fully refilled
+            // queue. The original source slot keeps its second credit.
+            finish_restore_wait();
             write_chunk_ = (write_chunk_ + 1) % chunks.size();
             if (resident_only_) break;
         }
+        finish_restore_wait();
+    }
+
+private:
+    void finish_restore_wait() {
         if (restoring.load(std::memory_order_relaxed)) {
             restoring.store(false, std::memory_order_release);
             restoring.notify_one();
         }
     }
 
-private:
     void open() {
         if (!resident_only_ && member->primed && !member->wait_for_prefix(&canceled_)) return;
         if (!decoder_.open({member->source.size, [this](std::uint64_t offset, std::size_t minimum) {
@@ -572,7 +579,9 @@ struct MusicSlot {
     bool witnessed{};
 };
 
-Loader<WarmMember, 1> prefix_loader;
+// A cold synchronous request must not wait behind an unrelated in-flight
+// speculative read. Both workers still share the same replaceable source slot.
+Loader<WarmMember, 1, 2> prefix_loader;
 // Each stereo slot owns its serial worker. Lossless catalog access is
 // serialized inside MusicStream, not across original ADX decoding.
 class MusicLoader {
@@ -765,7 +774,6 @@ void fetch_music(unsigned index, bool immediate = false) {
     slot.stream->restoring.store(immediate, std::memory_order_relaxed);
     if (!immediate) slot.stream->prime();
     music_loader.set(index, slot.stream);
-    if (immediate) slot.stream->restoring.wait(true, std::memory_order_acquire);
 }
 
 bool mix_music(std::int32_t (*bus)[2], std::size_t frames) {
@@ -1002,22 +1010,51 @@ bool volume(Cpu &cpu) {
     return returned(cpu);
 }
 
-bool prefetch(Cpu &cpu) {
+bool poll_prefix(Cpu &cpu, std::uint32_t pc) {
+    const bool resumed = pc == prefetch_resume;
+    const auto bank = cpu.r[resumed ? 16 : 4].w[0];
+    const auto member = cpu.r[resumed ? 17 : 5].w[0];
+    const bool synchronous = resumed || cpu.r[6].w[0];
     if (initialized && disc::native_read_current(mount)) {
-        const auto bank = cpu.r[4].w[0];
-        const auto member = cpu.r[5].w[0];
-        auto request = open_member(bank, member);
-        const bool changed = request != warm;
-        if (changed) {
-            warm = std::move(request);
-            if (warm) warm->primed = true;
-            // A synchronous request runs on its caller. Retire an older
-            // queued prefix even when this request does not enter the loader.
-            prefix_loader.set(0, cpu.r[6].w[0] ? nullptr : warm);
+        // A different request can retire the single retail prefetch slot.
+        // On checkpoint restore warm is empty: resubmit the same cue from the
+        // saved EE stack instead of saving transient I/O jobs in the snapshot.
+        const bool current = !resumed || !warm || (warm->bank == bank && warm->member == member);
+        if (current) {
+            auto request = open_member(bank, member);
+            if (request != warm) {
+                warm = std::move(request);
+                if (warm) warm->primed = true;
+                prefix_loader.set(0, warm);
+            }
+            if (synchronous && warm && warm->prefix_state.load(std::memory_order_acquire) != WarmMember::Prefix::ready) {
+                if (!resumed) {
+                    const auto stack = cpu.r[29].w[0] - 32;
+                    // Match the source frame, including the saved return PC;
+                    // the scheduler and checkpoints already own guest RAM.
+                    st64(stack, cpu.r[16].d[0]);
+                    st64(stack + 8, cpu.r[17].d[0]);
+                    st64(stack + 16, cpu.r[18].d[0]);
+                    st64(stack + 24, cpu.r[31].d[0]);
+                    set32(cpu.r[29], stack);
+                    set32(cpu.r[16], bank);
+                    set32(cpu.r[17], member);
+                    set32(cpu.r[18], 1);
+                }
+                return true;
+            }
         }
-        if (warm && cpu.r[6].w[0]) warm->wait_for_prefix();
     }
-    return returned(cpu);
+    if (resumed) {
+        const auto stack = cpu.r[29].w[0];
+        cpu.r[16].d[0] = ld64(stack);
+        cpu.r[17].d[0] = ld64(stack + 8);
+        cpu.r[18].d[0] = ld64(stack + 16);
+        cpu.r[31].d[0] = ld64(stack + 24);
+        set32(cpu.r[29], stack + 32);
+    }
+    returned(cpu);
+    return false;
 }
 
 void heartbeat() {
@@ -1062,8 +1099,17 @@ void source_state(state::Stream &s) {
         const auto &witness = at1_native_music::original_cue_witness;
         slot.witnessed = witness.enabled && witness.member == slot.member;
         fetch_music(index, true);
-        if (!slot.stream || !slot.stream->chunks[0].frames)
-            throw std::runtime_error("unable to restore active music cue");
+        if (!slot.stream) throw std::runtime_error("unable to restore active music cue");
+    }
+    // Both independent source lanes can seek while checkpoint restoration
+    // waits, rather than doing the same two operations serially on F8.
+    if (s.loading()) {
+        for (auto &slot : music) {
+            if (!slot.stream) continue;
+            slot.stream->restoring.wait(true, std::memory_order_acquire);
+            if (!slot.stream->chunks[0].frames)
+                throw std::runtime_error("unable to restore active music cue");
+        }
     }
 }
 }

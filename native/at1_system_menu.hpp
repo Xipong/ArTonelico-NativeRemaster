@@ -186,7 +186,7 @@ struct PreparedPage;
 inline constexpr int pointer_units=96; // fine enough for the source fixed24 glyph pen
 struct PointerSnapshot {
     std::uint64_t generation{}, frame{}, viewport{}, epoch{};
-    std::uint32_t owner{}, header{};
+    std::uint32_t owner{}, header{}, exit_warning{};
     bool wide{}, root{};
     std::array<RootTarget,24> original{}; // labels, arrows, meters, and value panels
     std::array<std::array<int,4>,7> bounds{}; // screen edges in pointer_units per pixel

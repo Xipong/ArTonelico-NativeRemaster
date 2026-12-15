@@ -299,11 +299,15 @@ class NativeOverlayTests(unittest.TestCase):
                     for line in text.splitlines()[1:] if line and not line.startswith('#')}
         baseline_runs, authored_runs = map(editable_runs, (fresh, shipped_text))
         self.assertEqual(baseline_runs.keys(), authored_runs.keys())
-        authored_changes = {
+        authored_changes = {key for key in baseline_runs if baseline_runs[key] != authored_runs[key]}
+        self.assertTrue({
             ('Event/1.evd:dialogue/67', '0'), ('Event/1.evd:dialogue/67', '1'),
             ('Event/1.evd:dialogue/67', '2'), ('Event/1.evd:dialogue/83', '1'),
-        }
-        self.assertEqual({key for key in baseline_runs if baseline_runs[key] != authored_runs[key]}, authored_changes)
+        }.issubset(authored_changes))
+        example = ('Event/21.evd:dialogue/42', '0')
+        self.assertIn('―', baseline_runs[example])
+        self.assertNotIn('―', authored_runs[example])
+        authored_records = {key for key, _ in authored_changes}
         original = {key: text.hex() for key, _, text, _ in editor.story_rows(payload)}
         self.assertEqual(len(original), 1404)
         args = [self.lexe, 'story-edits', story, self.source.executable, self.source.rpk]
@@ -311,11 +315,13 @@ class NativeOverlayTests(unittest.TestCase):
         self.assertIn('edited_parts=0 edited_records=0', base.stderr)
         self.assertEqual(dict(row.split('\t') for row in base.stdout.splitlines()), original)
         published = command([*args, shipped])
-        self.assertIn('edited_parts=4 edited_records=2', published.stderr)
+        self.assertIn(f'edited_parts={len(authored_changes)} edited_records={len(authored_records)}',
+                      published.stderr)
         published_rows = dict(row.split('\t') for row in published.stdout.splitlines())
         self.assertEqual(published_rows.keys(), original.keys())
-        self.assertEqual({key for key in original if published_rows[key] != original[key]},
-                         {key for key, _ in authored_changes})
+        self.assertEqual({key for key in original if published_rows[key] != original[key]}, authored_records)
+        for key in authored_records:
+            editor._validate_controls(bytes.fromhex(original[key]), bytes.fromhex(published_rows[key]), key)
 
         dialogue = 'Event/57.evd:dialogue/3'
         choice = 'Event/57.evd:choice/0/0'

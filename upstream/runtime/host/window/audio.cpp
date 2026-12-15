@@ -295,7 +295,7 @@ void write_audio_dumps() {
 bool enumerate_audio_choices(std::vector<std::string>& names) {
     return g_audio_ops.trace_call("enumerate_audio_choices",[&]{return AudioOutputOps::enumerate(names);});
 }
-std::string audio_output_label(const std::string& exact) {
+ps2::at1_system_menu::AudioOutputLabel audio_output_label(const std::string& exact) {
     g_audio_choices.refresh(SDL_GetTicks64(),enumerate_audio_choices);
     return ps2sound::output_choice_label(g_audio_choices.choices(),exact);
 }

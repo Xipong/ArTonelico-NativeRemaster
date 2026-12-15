@@ -43,6 +43,9 @@ std::binary_semaphore second_page(0), release_page(0), loop_read(0);
 bool gate_replaced_music{};
 std::atomic<unsigned> replaced_music_reads{};
 std::binary_semaphore replaced_read(0), release_replaced_read(0);
+enum class RestoreDelay { none, second_page, both_cues };
+std::atomic<RestoreDelay> restore_delay{RestoreDelay::none};
+std::counting_semaphore<2> restore_read(0), restore_release(0);
 struct FirstBlockGate {
     std::string_view mode;
     std::binary_semaphore blocked{0}, resume{0}, prepared{0}, pending{0}, finish{0};
@@ -204,9 +207,38 @@ MusicFrames next_music() {
     throw std::runtime_error("retail stereo cue never produced its expected next block");
 }
 
+constexpr std::uint32_t audio_stack = 0x20000;
+
+void prefetch_call(Cpu &cpu, std::uint32_t pc) {
+    mono::prefetch(cpu, pc, [&] {
+        set32(cpu.r[31], mono::prefetch_resume);
+        cpu.pc = mono::prefetch_vblank | kUnwind;
+        return false;
+    });
+}
+
+void advance_prefetch(Cpu &cpu) {
+    check(cpu.pc == (mono::prefetch_vblank | kUnwind) && cpu.r[31].w[0] == mono::prefetch_resume,
+          "archive wait did not request the source VBlank call");
+    // Fixture boundary: the generated retail 106C68 routine returns here
+    // after a VBlank. No host sleep or I/O is owned by the hook itself.
+    prefetch_call(cpu, mono::prefetch_resume);
+}
+
+void finish_prefetch(Cpu &cpu) {
+    for (unsigned attempt = 0; attempt < 3000 && cpu.pc != done; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        advance_prefetch(cpu);
+    }
+    check(cpu.pc == done && cpu.r[29].w[0] == audio_stack, "archive prefetch did not return");
+}
+
 void prefetch(unsigned bank, unsigned cue, bool wait) {
     auto cpu = request(bank, cue, wait);
-    check(mono::prefetch(cpu) && cpu.pc == done, "archive read escaped to CRI FILEIO");
+    set32(cpu.r[29], audio_stack);
+    prefetch_call(cpu, mono::prefetch_entry);
+    if (!wait) check(cpu.pc == done, "asynchronous prefetch waited for the archive");
+    finish_prefetch(cpu);
 }
 
 void compare_music(const MusicFrames &actual, const MusicReference &cue, std::size_t frame,
@@ -221,6 +253,55 @@ struct ReleasePayload {
     static void open() { hold_payload = false; hold_payload.notify_all(); }
     ~ReleasePayload() { open(); }
 };
+
+void synchronous_prefix(std::string_view mode) {
+    mono::initialize();
+    const auto prior = payload_reads.load();
+    if (mode == "error") fail_through_read = prior + 1;
+    hold_payload = true;
+    ReleasePayload release;
+    auto cpu = request(1, 0, true);
+    set32(cpu.r[29], audio_stack);
+    cpu.r[16].d[0] = 0xdeadbeef56873124;
+    cpu.r[17].d[0] = 0xfedcbabe10293847;
+    cpu.r[18].d[0] = 0x764315a7be987654;
+    prefetch_call(cpu, mono::prefetch_entry);
+    wait_for_reads(prior + 1);
+    // Serving three emulated boundaries must not wait on the held host read.
+    for (unsigned tick = 0; tick < 3; ++tick) {
+        advance_prefetch(cpu);
+        check(cpu.pc != done && cpu.r[29].w[0] == audio_stack - 32,
+              "archive admitted the caller before I/O completion");
+    }
+    check(payload_reads == prior + 1, "a suspended prefetch was issued twice");
+    if (mode == "checkpoint") {
+        ps2::state::Writer snapshot;
+        mono::source_state(snapshot);
+        ps2::state::Reader restore(snapshot.out.data(), snapshot.out.size());
+        mono::source_state(restore);
+        advance_prefetch(cpu);
+        wait_for_reads(prior + 2);
+    } else if (mode == "mount") {
+        ++mount;
+        advance_prefetch(cpu);
+        check(cpu.pc == done, "old mount held the guest wait after retirement");
+    }
+    ReleasePayload::open();
+    finish_prefetch(cpu);
+    check(cpu.r[16].d[0] == 0xdeadbeef56873124 && cpu.r[17].d[0] == 0xfedcbabe10293847 &&
+          cpu.r[18].d[0] == 0x764315a7be987654 && cpu.r[31].w[0] == done,
+          "archive continuation lost a callee-saved register");
+    if (mode == "ready" || mode == "checkpoint") {
+        const auto after = payload_reads.load();
+        // Now resident: no extra I/O and no unconditional frame of latency.
+        auto hit = request(1, 0, true);
+        set32(hit.r[29], audio_stack);
+        prefetch_call(hit, mono::prefetch_entry);
+        check(hit.pc == done && hit.r[29].w[0] == audio_stack && payload_reads == after,
+              "a ready prefix unnecessarily waited for VBlank");
+    }
+    mono::reset();
+}
 
 void stalled_voice(bool timed, bool partial = false) {
     mono::initialize();
@@ -483,6 +564,10 @@ void check_music(std::span<char *> manifests) {
 }
 
 namespace ps2 {
+std::uint8_t g_ram[kRamSize]{};
+std::uint8_t g_spr[kScratchpadSize]{};
+std::uint64_t slow_ld64(std::uint32_t) { throw std::logic_error("unexpected fixture load"); }
+void slow_st64(std::uint32_t, std::uint64_t) { throw std::logic_error("unexpected fixture store"); }
 void iop::spu2::set_native_stream_input(NativeStreamInput callback) { provider = callback; }
 std::uint64_t disc::mount_revision() { return ::mount; }
 bool disc::native_read_current(std::uint64_t this_mount) { return this_mount == ::mount; }
@@ -543,6 +628,13 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
         const auto *track = index == 77 && !fixture_replacement_music.empty() ? &fixture_replacement_music : &fixture_music;
         return {::mount, track->size(), [index, track](std::uint64_t at, void *memory, std::size_t bytes) {
             check(at <= track->size() && bytes <= track->size() - at, "music extent");
+            const auto delay = restore_delay.load();
+            if ((delay == RestoreDelay::both_cues && !at) ||
+                (delay == RestoreDelay::second_page && at >= 65536)) {
+                restore_read.release();
+                check(restore_release.try_acquire_for(std::chrono::seconds(5)),
+                      "fixture failed to release checkpoint read");
+            }
             const auto held = first_block.mode == "refill" ? 61u : 120u;
             if (!first_block.mode.empty() && index == held && first_block.reads.fetch_add(1) == 0) {
                 first_block.blocked.release();
@@ -599,6 +691,57 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 4 && std::string_view(argv[1]) == "--stalled-music-restore") {
+            audio_root = argv[2];
+            std::ifstream track(audio_root / "music.adx", std::ios::binary);
+            fixture_music.assign(std::istreambuf_iterator<char>(track), {});
+            check(!fixture_music.empty(), "missing music fixture");
+            const bool two_cues = std::string_view(argv[3]) == "both-cues";
+            const MusicReference reference(120);
+            mono::initialize();
+            start(0, 120);
+            if (two_cues) start(0, 45);
+            state::Writer checkpoint;
+            mono::source_state(checkpoint);
+            // A second-page read proves that lane's first chunk is public.
+            const auto prior_reads = two_cues ? 4u : 2u;
+            for (unsigned attempt = 0; attempt < 3000 && music_reads.load() < prior_reads; ++attempt)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            check(music_reads.load() >= prior_reads, "initial lanes did not publish their first chunks");
+            // Consume one more tick past chunk one to observe the old lanes'
+            // second publication before arming the restore-only read gate.
+            for (unsigned frame = 0; frame <= 4096; frame += music_tick)
+                compare_music(next_music(), reference, frame, two_cues ? &reference : nullptr, frame);
+            restore_delay.store(two_cues ? RestoreDelay::both_cues : RestoreDelay::second_page);
+            std::binary_semaphore restored(0);
+            std::exception_ptr failure;
+            std::jthread request([&] {
+                try {
+                    state::Reader snapshot(checkpoint.out.data(), checkpoint.out.size());
+                    mono::source_state(snapshot);
+                } catch (...) {
+                    failure = std::current_exception();
+                }
+                restored.release();
+            });
+            const auto arrived = restore_read.try_acquire_for(std::chrono::seconds(3));
+            const auto peer_arrived = two_cues && restore_read.try_acquire_for(std::chrono::seconds(1));
+            const auto early = !two_cues && restored.try_acquire_for(std::chrono::seconds(1));
+            restore_delay.store(RestoreDelay::none);
+            restore_release.release(two_cues ? 2 : 1);
+            request.join();
+            if (failure) std::rethrow_exception(failure);
+            check(arrived && (two_cues ? peer_arrived : early),
+                  "restore serialized independent I/O or waited for a refill");
+            compare_music(next_music(), reference, 0, two_cues ? &reference : nullptr, 0);
+            mono::reset();
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--synchronous-prefix") {
+            audio_root = argv[2];
+            synchronous_prefix(argv[3]);
+            return 0;
+        }
         if (argc == 4 && std::string_view(argv[1]) == "--first-music-block") {
             audio_root = argv[2];
             check_first_block(argv[3]);

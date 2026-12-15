@@ -349,12 +349,10 @@ ps2::at1_system_menu::HostView system_settings_view() {
         SDL_GetWindowSizeInPixels(g_window, &result.desktop_width, &result.desktop_height);
     result.fps=video.fps; result.cursor=video.cursor;result.audio_background=video.audio_background;
     result.audio_output_default=video.audio_device.empty();
-    // Keep exact UTF-8 identity in settings; the source widget gets a numbered,
-    // bounded ASCII preview. Enumerate only while displaying the Audio page.
-    if(result.section == Section::audio) {
-        const auto label=audio_output_label(video.audio_device);
-        std::snprintf(result.audio_output_name.data(),result.audio_output_name.size(),"%s",label.c_str());
-    }
+    // The device identity remains exact UTF-8. Enumerate/prepare its bounded
+    // display name only while the Audio page is open.
+    if(result.section == Section::audio && !result.audio_output_default)
+        result.audio_output_label=audio_output_label(video.audio_device);
     result.note=g_settings.note;
     if(g_settings.preview&&result.note.code==StatusCode::preview)
         result.preview_seconds=g_settings.remaining(SDL_GetTicks());
@@ -541,7 +539,10 @@ bool system_controls_event(const SDL_Event &e) {
             if (g_pads[port] && controller_id(g_pads[port]) == id && g_connection_gate[port].blocked())
                 return true;
     }
-    if (g_controls_wait_release) return true;
+    // Escape is reserved and never opens capture. Honor a fresh Escape
+    // even while another key/button keeps the opening-release guard active.
+    const bool escape=e.type==SDL_KEYDOWN && !e.key.repeat && e.key.keysym.scancode==SDL_SCANCODE_ESCAPE;
+    if (g_controls_wait_release && !escape) return true;
     if (binding_cancelled(e)) {
         g_controls_capture=-1;g_controls_note=StatusCode::binding_cancelled;
     } else {

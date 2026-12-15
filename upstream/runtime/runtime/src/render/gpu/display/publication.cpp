@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "scene_raster.hpp"
 #include "at1_world_map_timing.hpp"
 
 namespace ps2::renderer::gpu::detail {
@@ -66,8 +67,7 @@ void finish_source_hud(const at1::hud_source::FrameRoster &hud,bool wide) {
 
 void update_scene_chart(::at1::camera::AspectRatio aspect,std::uint32_t logical_w,std::uint32_t logical_h) {
     const auto rect=native_video::fit(int(g_surface_width),int(g_surface_height),aspect);
-    auto extent=native_video::scene_extent(rect.width,rect.height,g_render_percent);
-    if (!scene_extent_fits(extent)) extent={};
+    const auto extent=scene_raster_limits().bounded(native_video::scene_extent(rect.width,rect.height,g_render_percent));
     native_scene_extent(extent.width,extent.height,logical_w,logical_h,g_options.widescreen,aspect);
 }
 

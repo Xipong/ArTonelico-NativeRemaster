@@ -5,6 +5,9 @@
 #include <cstring>
 #include <utility>
 #include <vector>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 namespace ps2::iop::native_adx {
 namespace {
@@ -187,6 +190,30 @@ bool Decoder::decode_block(std::span<std::int16_t, 64> pcm, EncodedWindow &input
         const auto predictor = (coef_[0] * recent + coef_[1] * older) >> 12;
         return std::clamp(((nibble ^ 8) - 8) * scale + predictor, -32768, 32767);
     };
+#if defined(__SSE2__) || defined(_M_X64)
+    // Preroll needs only the two histories. Keep both decorrelated channels
+    // in the same integer lanes and use the exact signed 16-bit saturate.
+    if constexpr (!publish) {
+        const auto coefficients = _mm_setr_epi16(coef_[0], coef_[1], coef_[0], coef_[1], 0, 0, 0, 0);
+        auto history = _mm_setr_epi16(left, previous_left, right, previous_right, 0, 0, 0, 0);
+        const auto step = [&](int nl, int nr) {
+            const auto predict = _mm_srai_epi32(_mm_madd_epi16(history, coefficients), 12);
+            const auto input = _mm_setr_epi32(((nl ^ 8) - 8) * left_scale,
+                                             ((nr ^ 8) - 8) * right_scale, 0, 0);
+            const auto result = _mm_packs_epi32(_mm_add_epi32(predict, input), _mm_setzero_si128());
+            history = _mm_unpacklo_epi16(result, _mm_shufflelo_epi16(history, _MM_SHUFFLE(0, 0, 2, 0)));
+        };
+        for (unsigned i = 0; i < 16; ++i) {
+            const auto l = block[i+2], r = block[i+20];
+            step(l >> 4, r >> 4);
+            step(l & 15, r & 15);
+        }
+        left = static_cast<std::int16_t>(_mm_extract_epi16(history, 0));
+        previous_left = static_cast<std::int16_t>(_mm_extract_epi16(history, 1));
+        right = static_cast<std::int16_t>(_mm_extract_epi16(history, 2));
+        previous_right = static_cast<std::int16_t>(_mm_extract_epi16(history, 3));
+    } else
+#endif
     for (unsigned i = 0; i < 16; ++i) {
         const auto l = block[i+2], r = block[i+20];
         previous_left = sample(l >> 4, left_scale, left, previous_left);

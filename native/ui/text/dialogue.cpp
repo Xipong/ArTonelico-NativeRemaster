@@ -1,5 +1,6 @@
 #include "labels.hpp"
 #include "../../at1_dialogue_scene.hpp"
+#include "../../at1_dialogue_review.hpp"
 #include "../../at1_story_controls.hpp"
 #include "../../at1_text_heap.hpp"
 #include "ps2/memory.hpp"
@@ -157,6 +158,70 @@ unsigned admit_dialogue_tokens(unsigned slot,std::span<const std::uint8_t> bytes
     return size ? mark : 0;
 }
 
+namespace review=::at1::dialogue_review;
+
+// Opt-in shadow of the ordinary glyph leaf, not another rasterizer. The
+// native return hook can decline the Canvas path (e.g. a translated font
+// without the outline backend); the retail leaf still supplies exact pens
+// and row indices. Mixed scale/object transforms outside this observed path
+// are intentionally not interpreted.
+struct GuestReview {
+    struct Glyph { std::uint16_t wire{},x{},y{},scale{}; std::uint8_t row{}; };
+    std::array<Glyph,255> glyphs;
+    std::uint64_t source{},epoch{};
+    unsigned frame{},text{},count{};
+    bool unsupported{};
+};
+thread_local GuestReview guest_review;
+
+void review_guest_glyph(unsigned frame,unsigned text) {
+    auto &capture=guest_review;
+    if(!capture.source || capture.frame!=frame || capture.text!=text || capture.unsupported || !ld32(frame+12))return;
+    const auto p=ld32(frame+36);
+    const auto row=ld8(frame+28);
+    const auto sx=ld16(frame+60),sy=ld16(frame+62);
+    if(!span(p,2) || ld8(p)<0x80 || row>=20 || !sx || sx!=sy ||
+       ld16(text+174)!=100 || ld16(text+176)!=100 || capture.count>=capture.glyphs.size()) {
+        capture.unsupported=true;
+        return;
+    }
+    auto y=ld32(frame+20);
+    if(ld16(text+48))y+=ld16(text+130+row*2)-ld16(text+24)*sy/100;
+    capture.glyphs[capture.count++]={std::uint16_t(unsigned(ld8(p))*256+ld8(p+1)),
+        std::uint16_t(ld32(frame+16)),std::uint16_t(y),sx,row};
+}
+
+void review_guest_pens(unsigned frame,unsigned text,std::span<const MenuCodepoint> pairs) noexcept try {
+    auto &capture=guest_review;
+    if(!capture.source || capture.frame!=frame || capture.text!=text)return;
+    const auto source=std::exchange(capture.source,0);
+    if(source!=review::ee_source() || capture.epoch!=scene_source::visual_epoch || capture.unsupported || !capture.count)return;
+    std::string glyphs, rows;
+    for(unsigned i=0;i<capture.count;++i) {
+        const auto &g=capture.glyphs[i];
+        if(i){glyphs+=';';rows+=',';}
+        glyphs+=std::to_string(unsigned(dialogue_scalar(g.wire,pairs)))+','+
+            std::to_string(int(g.x)-coordinates::gs_origin_x*16)+','+std::to_string(int(g.y)-coordinates::gs_origin_y*16)+','+
+            std::to_string(g.scale);
+        rows+=std::to_string(g.row);
+    }
+    std::fprintf(stderr,"[at1-dialogue-review] kind=ink source=%llu epoch=%llu slot=%u route=guest_glyph canvas=- cell16=%u,%u glyphs=%s rows=%s\n",
+        static_cast<unsigned long long>(source),static_cast<unsigned long long>(capture.epoch),text-64,
+        unsigned(ld16(text+22)),unsigned(ld16(text+24)),glyphs.c_str(),rows.c_str());
+} catch (const std::bad_alloc &) { /* A review cannot revoke an admitted draw. */ }
+
+void review_ink(std::uint64_t source,unsigned slot,const DialogueInk::Key &key,const ui::Canvas &canvas) noexcept try {
+    const auto bounds=review::rectangle({canvas.x,canvas.y,canvas.x+int(canvas.width),canvas.y+int(canvas.height)});
+    std::string glyphs;
+    for(const auto &g:key.used()) {
+        if(!glyphs.empty())glyphs+=';';
+        glyphs+=std::to_string(unsigned(g.scalar))+','+std::to_string(g.x16)+','+std::to_string(g.y16)+','+std::to_string(g.scale);
+    }
+    std::fprintf(stderr,"[at1-dialogue-review] kind=ink source=%llu epoch=%llu slot=%u route=native_canvas canvas=%s cell16=%u,%u glyphs=%s rows=-\n",
+        static_cast<unsigned long long>(source),static_cast<unsigned long long>(scene_source::visual_epoch),slot,
+        canvas.width ? bounds.data() : "-",unsigned(key.cell_x),unsigned(key.cell_y),glyphs.empty() ? "-" : glyphs.c_str());
+} catch (const std::bad_alloc &) { /* A review cannot revoke an admitted draw. */ }
+
 bool paint_dialogue(unsigned frame,unsigned text,unsigned stride,std::span<const MenuCodepoint> pairs,bool &native_canvas) {
     const auto submit=ui::submitter.load();
     const auto raster=dialogue_raster(text);
@@ -181,6 +246,7 @@ bool paint_dialogue(unsigned frame,unsigned text,unsigned stride,std::span<const
         auto canvas=saved->canvas;
         canvas.visual_owner={ui::VisualProducer::dialogue,text-64,0};
         native_canvas=submit(std::move(canvas)); // ordered native draw, geometry shared
+        if(native_canvas)if(const auto source=review::ee_source())review_ink(source,text-64,key,saved->canvas);
         return native_canvas;
     }
 
@@ -196,10 +262,14 @@ bool paint_dialogue(unsigned frame,unsigned text,unsigned stride,std::span<const
             {0,0,coordinates::width,coordinates::height},canvas,
             immutable_dialogue_face(raster)))return false;
     // Empty ink deliberately draws nothing and needs no output allocation.
-    if(!canvas.width)return true;
+    if(!canvas.width) {
+        if(const auto source=review::ee_source())review_ink(source,text-64,key,canvas);
+        return true;
+    }
     canvas.visual_owner={ui::VisualProducer::dialogue,text-64,0};
     if(!submit(canvas))return false;
     native_canvas=true;
+    if(const auto source=review::ee_source())review_ink(source,text-64,key,canvas);
     if(reusable && font_epoch==dialogue_ink_font_epoch) try {
         dialogue_cache.ink=std::make_shared<DialogueInk>(DialogueInk{std::move(key),std::move(canvas)});
     } catch(const std::bad_alloc &) { /* Cache allocation cannot revoke an accepted draw. */ }
@@ -218,6 +288,15 @@ bool begin_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     const auto frame=c.r[29].w[0],text=c.r[16].w[0],ctx=c.r[17].w[0];
     if(!span(frame,dialogue_frame)) return false;
     st32(frame+dialogue_mark,0);
+    if(review::range()) {
+        auto &capture=guest_review;
+        capture.source=0;
+        if(const auto source=review::ee_source(); source && dialogue_owner(frame,text)) {
+            capture.source=source;
+            capture.epoch=scene_source::visual_epoch;
+            capture.frame=frame;capture.text=text;capture.count=0;capture.unsupported=false;
+        }
+    }
     if(!dialogue_owner(frame,text) || c.r[28].w[0]!=0xa7ea70 || !ui::submitter.load() ||
        !span(ctx,104) || (ctx&15) || static_cast<std::int32_t>(ld32(ctx+100))<0 || ld8(text+4)!=16 ||
        !ld16(text+22) || ld16(text+22)>512 || !ld16(text+24) || ld16(text+24)>512 ||
@@ -249,7 +328,10 @@ bool dialogue_glyph(Cpu &c) {
     const auto frame=c.r[6].w[0],text=c.r[5].w[0];
     if(c.r[31].w[0]!=0x13214c || c.r[29].w[0]+32!=frame || !dialogue_owner(frame,text)) return false;
     const auto stride=journal_stride(ld32(frame+dialogue_mark));
-    if(!stride)return false;
+    if(!stride) {
+        if(guest_review.source)review_guest_glyph(frame,text);
+        return false;
+    }
     const auto p=ld32(frame+36),count=ld32(frame+dialogue_count);
     const auto line=ld8(frame+28);
     require(span(p,2) && ld8(p)>=0x80 && count<journal_bytes/stride && line<20,
@@ -276,7 +358,10 @@ int finish_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     const auto frame=c.r[29].w[0],text=c.r[16].w[0],ctx=c.r[17].w[0];
     if(!dialogue_owner(frame,text))return 0;
     const auto stride=journal_stride(ld32(frame+dialogue_mark));
-    if(!stride)return 0;
+    if(!stride) {
+        if(guest_review.source)review_guest_pens(frame,text,pairs);
+        return 0;
+    }
     const auto count=ld32(frame+dialogue_count);
     require(count<=journal_bytes/stride && ld32(frame+2096)==0,"admitted dialogue journal drift");
     st32(frame+dialogue_mark,0);

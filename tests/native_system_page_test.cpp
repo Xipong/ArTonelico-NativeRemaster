@@ -65,6 +65,7 @@ std::u32string last_pc_heading;
 bool expected_note_wrap=false;
 bool saw_pc_entry = false, saw_pc_title = false, expected_page = false;
 bool reject_native = false, widescreen = false;
+bool exit_receipt_probe=false, show_exit_warning=false, exit_viewport_changes=false;
 unsigned native_canvases = 0, native_attempts = 0;
 unsigned wide_child_canvases = 0;
 unsigned japanese_pages = 0, japanese_canvases = 0, japanese_ink = 0;
@@ -303,7 +304,7 @@ void service() {
         switch (request.command) {
         case menu::Command::begin: settings.edit(); ++begins; break;
         case menu::Command::quit_to_desktop:
-            check(frame==4 && !exit_requests,"System sent quit before a second confirmation");
+            check(frame==4 && exit_receipt_probe && show_exit_warning,"System sent quit before a second confirmation");
             ++exit_requests;break;
         case menu::Command::fps:
             settings.draft.fps = host_settings::cycle(settings.draft.fps, request.step,
@@ -374,6 +375,19 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
         }
         ++draws;
     } else if (unit == 0x0001 && entry == 250) {
+        if(exit_receipt_probe) {
+            const auto revision=desktop_input::pointer_bridge().source_environment().viewport_revision;
+            const auto *picture=menu::pointer_collect(++source_frame,revision,true);
+            if(frame==1) {
+                check(picture && picture->exit_warning,"the armed exit did not submit a warning image");
+                if(show_exit_warning)check(menu::pointer_present(*picture,777),"valid exit image ACK refused");
+            }
+            if(frame==2 && exit_viewport_changes) {
+                auto env=desktop_input::pointer_bridge().source_environment();
+                ++env.viewport_revision;
+                desktop_input::pointer_bridge().publish_environment(env);
+            }
+        }
         ++frame;
     } else if (unit == 0x000F && (entry == 138 || entry == 157)) {
         // Decorative animation objects only; not selectors or System widgets.
@@ -894,9 +908,26 @@ int main(int argc, char **argv) {
                       jp?"Japanese exit label or warning was not rendered":"Russian exit label or warning was not rendered");
             }
             japanese=false;
-            frames={{16,7},{8192,7},{0,7},{8192,7},{0,7},{16384,7}};
-            wrapper(true);
-            check(exit_requests==1,"second System confirmation did not emit exactly one quit");
+            exit_receipt_probe=true;
+            for(bool wide:{false,true}) {
+                widescreen=env.widescreen=wide;
+                desktop_input::pointer_bridge().publish_environment(env);
+                const auto before=exit_requests;
+                frames={{16,7},{8192,7},{0,7},{8192,7},{0,7},{16384,7},{0,7},{16384,7}};
+                show_exit_warning=false;
+                wrapper(true);
+                check(exit_requests==before,"unpresented warning admitted a quit request");
+                show_exit_warning=true;
+                exit_viewport_changes=true;
+                wrapper(true);
+                check(exit_requests==before,"a warning shown in a previous viewport admitted a quit request");
+                exit_viewport_changes=false;
+                env=desktop_input::pointer_bridge().source_environment();
+                frames={{16,7},{8192,7},{0,7},{8192,7},{0,7},{16384,7}};
+                wrapper(true);
+                check(exit_requests==before+1,"presented warning did not admit exactly one quit request");
+            }
+            exit_receipt_probe=false;
             saw_exit_label=saw_exit_confirmation=false;
             frames={{16,6},{16384,6}};
             wrapper(true,false,true);

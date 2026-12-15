@@ -1,4 +1,5 @@
 #include "presentation.hpp"
+#include "at1_dialogue_review.hpp"
 #include "at1_pointer_trace.hpp"
 
 namespace ps2::renderer::gpu::detail {
@@ -124,6 +125,9 @@ void collect_display() {
     image.submitted=result->submitted;
     const auto frame=native_pointer_source_frame(image.visible);
     const bool shown=require_presented(result->status,"visual",frame);
+    if(::at1::dialogue_review::range().includes(frame))
+        std::fprintf(stderr,"[at1-dialogue-review] kind=present source=%u epoch=%u output=%llu shown=%u\n",
+            frame,native_pointer_source_timeline(image.visible),static_cast<unsigned long long>(image.output),unsigned(shown && !result->retired));
     const scene_trace::Scope trace_scope(frame,image.epoch,image.output);
     if(scene_trace::observing()) {
         const auto ns=[](auto value) {

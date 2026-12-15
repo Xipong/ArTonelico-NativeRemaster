@@ -1,4 +1,6 @@
 #pragma once
+#include "at1_settings_types.hpp"
+#include "at1_utf8.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -19,33 +21,27 @@ inline std::vector<std::string> output_choices(const std::vector<std::string>& n
     std::sort(result.begin()+1,result.end());
     return result;
 }
-inline std::string output_choice_label(const std::vector<std::string>& choices,const std::string& exact) {
-    if(exact.empty())return "System default";
-    const auto found=std::find(choices.begin()+1,choices.end(),exact);
-    std::string label=found==choices.end() ? "Missing: " :
-        "#"+std::to_string(found-choices.begin())+"/"+std::to_string(choices.size()-1)+": ";
-    // Source widget is ASCII-only. Transliterate Cyrillic; retain numbered
-    // identity for other scripts and collisions. Never truncate exact settings.
-    constexpr const char* upper[]={"A","B","V","G","D","E","Zh","Z","I","Y","K","L","M","N","O","P","R","S","T","U","F","Kh","Ts","Ch","Sh","Shch","'","Y","'","E","Yu","Ya"};
-    constexpr const char* lower[]={"a","b","v","g","d","e","zh","z","i","y","k","l","m","n","o","p","r","s","t","u","f","kh","ts","ch","sh","shch","'","y","'","e","yu","ya"};
-    for(std::size_t i=0;i<exact.size() && label.size()<30;) {
-        const auto ch=static_cast<unsigned char>(exact[i++]);
-        std::string token;
-        if(ch>=32 && ch<127)token+=char(ch);
-        else if((ch==0xd0||ch==0xd1) && i<exact.size() &&
-                (static_cast<unsigned char>(exact[i])&0xc0)==0x80) {
-            const auto cp=((ch&0x1fu)<<6)|(static_cast<unsigned char>(exact[i++])&0x3fu);
-            if(cp>=0x410&&cp<=0x42f)token=upper[cp-0x410];
-            else if(cp>=0x430&&cp<=0x44f)token=lower[cp-0x430];
-            else if(cp==0x401)token="Yo";
-            else if(cp==0x451)token="yo";
-            else token="?";
-        } else {
-            token="?";
-            while(i<exact.size()&&(static_cast<unsigned char>(exact[i])&0xc0)==0x80)++i;
-        }
-        if(label.size()+token.size()>30)break;
-        label+=token;
+inline ps2::at1_system_menu::AudioOutputLabel output_choice_label(const std::vector<std::string>& choices,
+                                                                  const std::string& exact) {
+    ps2::at1_system_menu::AudioOutputLabel label;
+    if(exact.empty())return label;
+    if(!choices.empty()) {
+        label.count=unsigned(choices.size()-1);
+        const auto found=std::find(choices.begin()+1,choices.end(),exact);
+        if(found!=choices.end())label.index=unsigned(found-choices.begin());
+    }
+    // Preserve Unicode scalars, never split UTF-8, and keep invisible control
+    // characters from determining a label's extent. Missing atlas glyphs
+    // fall back at paint time; the ordinal still distinguishes outputs.
+    std::size_t n=0;
+    for(std::size_t at=0;at<exact.size() && n+1<label.name.size();) {
+        const auto scalar=at1::utf8::next(exact,at);
+        at+=scalar.bytes;
+        const auto cp=scalar.value;
+        const bool printable=scalar.valid && cp>=32 && !(cp>=0x7f&&cp<=0x9f)
+            && !(cp>=0x200b&&cp<=0x200f) && !(cp>=0x2028&&cp<=0x202e)
+            && !(cp>=0x2060&&cp<=0x206f) && cp!=0xfeff;
+        label.name[n++]=printable?cp:U'?';
     }
     return label;
 }
