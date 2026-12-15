@@ -273,7 +273,9 @@ int main(int argc, char **argv) {
         views.push_back(host);
         host.section = ps2::at1_system_menu::Section::audio;
         host.audio_output_default = false;
-        std::snprintf(host.audio_output_name.data(), host.audio_output_name.size(), "USB Wide Surround Headphones");
+        constexpr std::u32string_view device=U"Наушники 🎧 USB Surround Audio";
+        host.audio_output_label.index=2;host.audio_output_label.count=3;
+        std::copy(device.begin(),device.end(),host.audio_output_label.name.begin());
         views.push_back(host);
         host.soundtrack_available = host.soundtrack_pending = true;
         views.push_back(host);

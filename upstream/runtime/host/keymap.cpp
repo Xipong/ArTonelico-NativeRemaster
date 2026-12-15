@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <string_view>
 
@@ -220,6 +221,28 @@ std::string input_name(int input) {
     return "key " + std::to_string(input);
 }
 
+namespace {
+bool pointer_button(int input) {return input==kMouseLeft || input==kMouseRight;}
+
+// Old in-game edits could replace Tab/T with only pointer-owned clicks. Keep
+// the stored buttons and give the menu a route without stealing other binds.
+int recover_menu_binding(Config &config) {
+    auto &menu=config.inputs[Triangle];
+    if(menu.empty() || !std::all_of(menu.begin(),menu.end(),pointer_button))return 0;
+    const auto free=[&](int input) {
+        return !is_reserved(input) && std::none_of(std::begin(config.inputs),std::end(config.inputs),
+            [input](const auto &keys){return std::find(keys.begin(),keys.end(),input)!=keys.end();});
+    };
+    for(int key:{SDL_SCANCODE_TAB,SDL_SCANCODE_T,SDL_SCANCODE_F10,SDL_SCANCODE_F12}) {
+        if(free(key)) {menu.insert(menu.begin(),key);return key;}
+    }
+    for(int key=SDL_SCANCODE_A;key<SDL_NUM_SCANCODES;++key) {
+        if(free(key) && *SDL_GetScancodeName(SDL_Scancode(key))) {menu.insert(menu.begin(),key);return key;}
+    }
+    return 0;
+}
+} // namespace
+
 void parse(const std::string &text, Config &config, std::vector<std::string> &problems) {
     int number = 0;
     std::size_t pos = 0;
@@ -283,6 +306,8 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
         }
         config.inputs[action] = std::move(inputs);
     }
+    if(int recovered=recover_menu_binding(config))
+        problems.push_back("triangle: pointer clicks cannot open the menu everywhere; added " + input_name(recovered));
 }
 
 namespace {
@@ -370,6 +395,13 @@ std::string with_inputs(const std::string &file_text, int action, const std::vec
 bool assign_input(Config &config, int action, int input, std::vector<int> &changed, std::string &message) {
     changed.clear();
     if (action < 0 || action >= kChangeableCount) return false;
+    // The native pointer owns these buttons before mapped gameplay. Accepting
+    // either here would remove the last usable binding on an active surface.
+    // Hand-written profiles remain readable, as do the other mouse buttons.
+    if (action==Triangle && pointer_button(input)) {
+        message = input_name(input) + " is used by the native pointer. Press another key.";
+        return false;
+    }
     if (is_reserved(input)) {
         message = input_name(input) + " belongs to the program. Press another key.";
         return false;
@@ -400,6 +432,8 @@ bool assign_input(Config &config, int action, int input, std::vector<int> &chang
             if (std::find(keys.begin(), keys.end(), k) != keys.end()) what += (what.empty() ? "" : ", ") + input_name(k);
         swapped += std::string(" ") + action_label(other) + (what.empty() ? " lost it." : " got " + what + ".");
     }
+    if(recover_menu_binding(config) && std::find(changed.begin(),changed.end(),Triangle)==changed.end())
+        changed.push_back(Triangle);
     message = std::string(action_label(action)) + " now has " + input_name(input) + "." + swapped;
     return true;
 }

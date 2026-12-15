@@ -1,4 +1,5 @@
 #include "surface.hpp"
+#include "scene_raster.hpp"
 #include "at1_player_settings.hpp"
 
 namespace ps2::renderer::gpu::detail {
@@ -58,6 +59,10 @@ std::uint32_t g_frame_latency = 0;
 std::uint32_t g_surface_width = 0;
 
 std::uint32_t g_surface_height = 0;
+
+SceneRasterLimits scene_raster_limits() {
+    return {g_video_limits.maxTextureDimension2D,std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize)};
+}
 
 At1VkDescriptorSet make_blit_group(At1VkTexture texture) {
     if (!texture) return nullptr;
@@ -246,17 +251,8 @@ const char *present_mode_name(At1VkPresentMode mode) {
     }
 }
 
-std::uint64_t scene_copy_pitch(native_video::SceneExtent extent) {
-    return (std::uint64_t(extent.width)*4+255)&~255ull;
-}
-
 const char *scene_extent_error(native_video::SceneExtent extent) {
-    if (!extent.width || !extent.height) return "empty native scene extent";
-    if (extent.width>g_video_limits.maxTextureDimension2D || extent.height>g_video_limits.maxTextureDimension2D)
-        return "native scene extent exceeds the Vulkan image limit";
-    const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
-    if (scene_copy_pitch(extent)>limit/extent.height) return "native scene copy exceeds the Vulkan buffer limit";
-    return nullptr;
+    return scene_raster_limits().rejection(extent);
 }
 
 bool scene_extent_fits(native_video::SceneExtent extent) { return !scene_extent_error(extent); }

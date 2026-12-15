@@ -35,7 +35,7 @@ class HostInputLifecycle(unittest.TestCase):
                 ("bool controller_input(", "SDL_JoystickID controller_id(const", "SDL_JoystickID controller_id(SDL_GameController")),
             "CONTROLLER_CONNECTION": window[window.index("void open_pad("):window.index("void controller_button_event(")],
             "CONTROLLER_EVENT": source_function(window, "void controller_button_event("),
-            "CONTROLS_ADMISSION": controls[:controls.index("    if (g_controls_wait_release)")] + "    return false;\n}\n",
+            "CONTROLS_ADMISSION": controls[:controls.index("    // Escape is reserved")] + "    return false;\n}\n",
             "POLL_PORT": source_function(window, "void poll_port(").replace("void poll_port(", "void poll_port_production("),
             "ACTION_DRAIN": source_function(window, "void drain_native_actions() {"),
         }

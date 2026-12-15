@@ -321,6 +321,11 @@ inline std::string_view context_key(const Page &page) {
     default:return {};
     }
 }
+inline bool visible_audio_output_label(const Page &page) {
+    return !page.waiting && page.view.note.empty() && page.selected<page.controls.count &&
+        page.controls.actions[page.selected]==Command::audio_output && !page.view.audio_output_default &&
+        context_key(page).empty();
+}
 inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale locale,
                     const at1::pc_settings_text::Catalog *catalog=nullptr) {
     const auto &v=page.view;
@@ -362,8 +367,19 @@ inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale l
         if(v.note.code==Code::diagnostic) {out=ascii(v.note.detail.substr(0,source_line_glyphs));return true;}
         if(const auto key=status_key(v.note.code);!key.empty())return label(key);
         if(const auto key=context_key(page);!key.empty())return label(key);
-        if(page.selected<p.count&&p.actions[page.selected]==Command::audio_output&&!v.audio_output_default)
-            out=ascii(bounded(v.audio_output_name).substr(0,source_line_glyphs));
+        if(visible_audio_output_label(page)) {
+            const auto &device=v.audio_output_label;
+            if(device.index)
+                out=ascii("#"+std::to_string(device.index)+"/"+std::to_string(device.count)+": ");
+            else
+                out=pick(U"Missing: ",U"Недоступно: ",U"使用不可: ");
+            const auto end=std::find(device.name.begin(),device.name.end(),U'\0');
+            out.append(device.name.begin(),end);
+            if(out.size()>source_line_glyphs) {
+                out.resize(source_line_glyphs-3);
+                out+=U"...";
+            }
+        }
         return true;
     }
     if(index==row_count+2) {out=U"  ";return label("settings.entry");}

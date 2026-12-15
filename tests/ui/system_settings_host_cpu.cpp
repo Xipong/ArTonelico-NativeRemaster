@@ -141,11 +141,11 @@ void settings_scenario(int argc,char **argv){
     assert(send(page::Command::key_page,1) && page::snapshot.controls_page==0);
     assert(send(page::Command::controls_back));
     assert(send(page::Command::audio));
-    assert(std::string(page::snapshot.audio_output_name.data())=="System default");
+    assert(page::snapshot.audio_output_default && page::snapshot.audio_output_label.name[0]==0);
     assert(send(page::Command::audio_output));
-    assert(std::string(page::snapshot.audio_output_name.data())=="#1/2: USB headphones");
+    assert(at1::pc_settings::build(page::snapshot,0).note==U"#1/2: USB headphones");
     assert(send(page::Command::audio_output));
-    assert(std::string(page::snapshot.audio_output_name.data())=="#2/2: Naushniki ??");
+    assert(at1::pc_settings::build(page::snapshot,0).note==U"#2/2: Наушники 音楽");
     // Navigate between sibling pages just as Esc, controller Back or
     // the footer would. Only Back at the root may discard the draft.
     const auto back=[] { return send(at1::pc_settings::back_action(page::snapshot).command); };
@@ -421,6 +421,43 @@ void keymap_scenario(const std::filesystem::path &directory) {
         assert(!overlay_visible && !window_overlay_visible());
         assert(g_system_settings && page::snapshot.section==Section::controls);
     }
+    // The Controls editor must not remove Tab/T in favor of a button
+    // consumed by native pointer surfaces. Neither failure writes keys.ini.
+    const auto mouse_row=[&] {
+        const auto &rows=page::snapshot.key_rows;
+        const auto menu=std::find_if(rows.begin(),rows.end(),[](const auto &row){return row.action==keymap::Triangle;});
+        assert(menu!=rows.end());
+        return int(menu-rows.begin())+1;
+    };
+    const auto before_mouse=bytes();
+    assert(send(C::key_edit,mouse_row()) && page::snapshot.key_capture);
+    SDL_Event capture{};
+    capture.type=SDL_MOUSEBUTTONDOWN;capture.button.windowID=SDL_GetWindowID(g_window);
+    for(auto button:{SDL_BUTTON_LEFT,SDL_BUTTON_RIGHT}) {
+        g_controls_wait_release=false;capture.button.button=button;
+        assert(system_controls_event(capture) && g_controls_capture==keymap::Triangle);
+        service_system_settings();
+        assert(page::snapshot.note.code==Code::binding_reserved && bytes()==before_mouse);
+        assert(g_keys.inputs[keymap::Triangle]==keymap::defaults().inputs[keymap::Triangle]);
+    }
+    // A held control must not trap the user in capture. Repeat Escape is not
+    // a fresh cancel, but a fresh keydown leaves the modal immediately.
+    g_controls_wait_release=true;
+    capture={};capture.type=SDL_KEYDOWN;capture.key.windowID=SDL_GetWindowID(g_window);
+    capture.key.keysym.scancode=SDL_SCANCODE_ESCAPE;capture.key.repeat=true;
+    assert(system_controls_event(capture) && g_controls_capture==keymap::Triangle);
+    capture.key.repeat=false;
+    assert(system_controls_event(capture) && !page::snapshot.key_capture && bytes()==before_mouse);
+    assert(page::snapshot.note.code==Code::binding_cancelled);
+    // Loading an old mouse-only profile recovers a usable, unclaimed menu
+    // key while preserving existing bindings and exact stored file text.
+    write(before_mouse+"triangle = Left Mouse, Right Mouse\nsquare = Tab, T\n");
+    load_keys();
+    assert(g_keys.inputs[keymap::Triangle]==std::vector<int>({SDL_SCANCODE_F10,keymap::kMouseLeft,keymap::kMouseRight}));
+    assert(g_keys.inputs[keymap::Square]==std::vector<int>({SDL_SCANCODE_TAB,SDL_SCANCODE_T}));
+    assert(bytes()==before_mouse+"triangle = Left Mouse, Right Mouse\nsquare = Tab, T\n");
+    write(before_mouse);
+    load_keys();
     assert(send(C::key_page,-1));
     const auto bind=[&](int action,SDL_Scancode key) {
         const auto &rows=page::snapshot.key_rows;

@@ -69,14 +69,19 @@ void check_settings_choices() {
     for (unsigned i=0; i<ordered.size(); ++i) {
         assert(select_audio_output(video,1,note) && video.audio_device==ordered[i]);
         const auto label=audio_output_label(video.audio_device);
-        assert(label.starts_with("#"+std::to_string(i+1)+"/3: ") && label.size()<=30);
+        assert(label.index==i+1 && label.count==3 && !label.name.back());
+        if(i==1)assert(std::u32string_view(label.name.data())==U"Наушники 音楽");
     }
     assert(select_audio_output(video,1,note) && video.audio_device.empty());
     assert(select_audio_output(video,-1,note) && video.audio_device==ordered.back());
     menu_names={"Headphones","New device"};
     SDL_AudioDeviceEvent changed{}; changed.type=SDL_AUDIODEVICEADDED;
     audio_device_event(changed);
-    assert(audio_output_label("Наушники 音楽").starts_with("Missing: "));
+    const auto missing=audio_output_label("Наушники 音楽");
+    assert(missing.index==0 && missing.count==2 && std::u32string_view(missing.name.data())==U"Наушники 音楽");
+    const auto long_name=ps2sound::output_choice_label({},std::string("\xFF")+"音🎧\n"+std::string(50,'x'));
+    assert(std::u32string_view(long_name.name.data()).starts_with(U"?音🎧?") &&
+           std::u32string_view(long_name.name.data()).size()==30);
     video.audio_device="New device";
     assert(select_audio_output(video,-1,note) && video.audio_device=="Headphones");
     assert(select_audio_output(video,1,note) && video.audio_device=="New device");
