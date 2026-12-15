@@ -102,6 +102,7 @@ struct Look {
     std::uint32_t mask = 15;  // colour write mask: 1 red, 2 green, 4 blue, 8 alpha
     bool scene_rgba8 = false;
     bool stock_level_zero = false; // Screen samples only its ordinary decoded level-zero image
+    bool stock_world_projection = false; // certified ordinary Field or particle snapshot geometry
     SurfaceSampling surface_sampling = SurfaceSampling::none;
     bool native_compose = false;
     bool direct_color = false; // byte attachment writes without destination preparation
@@ -121,7 +122,7 @@ struct Look {
     bool perspective_effect = false; // rational homogeneous interpolation of the same Q16 phase
     bool camera_effect = false; // resident local geometry and one sampled camera table index
     bool operator==(const Look &o) const {
-        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && ztest == o.ztest && mask == o.mask && scene_rgba8 == o.scene_rgba8 && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth && solid_screen == o.solid_screen && ct24_sprite == o.ct24_sprite && ct24_depth_sprite == o.ct24_depth_sprite && surface_rgb == o.surface_rgb && stock_level_zero == o.stock_level_zero && captured_band == o.captured_band && ct24_pair == o.ct24_pair && surface_sampling == o.surface_sampling && translated_effect == o.translated_effect && morphed_effect == o.morphed_effect && perspective_effect == o.perspective_effect && camera_effect == o.camera_effect;
+        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && ztest == o.ztest && mask == o.mask && scene_rgba8 == o.scene_rgba8 && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth && solid_screen == o.solid_screen && ct24_sprite == o.ct24_sprite && ct24_depth_sprite == o.ct24_depth_sprite && surface_rgb == o.surface_rgb && stock_level_zero == o.stock_level_zero && stock_world_projection == o.stock_world_projection && captured_band == o.captured_band && ct24_pair == o.ct24_pair && surface_sampling == o.surface_sampling && translated_effect == o.translated_effect && morphed_effect == o.morphed_effect && perspective_effect == o.perspective_effect && camera_effect == o.camera_effect;
     }
 };
 
@@ -326,7 +327,7 @@ At1VkBuffer make_buffer(Context &c, std::uint64_t size, At1VkBufferUsage usage);
 
 inline std::uint64_t pipe_key(const Look &l, bool depth_only,bool local_color=false) {
     return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | (std::uint32_t(l.direct_color)<<19) | (l.premul << 20) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (std::uint32_t(l.sloped_depth) << 28) | (std::uint32_t(l.native_compose)<<29) | (std::uint32_t(l.fused_afail)<<30) | (std::uint32_t(l.hardware_z)<<31) | (std::uint64_t(l.live_exact_depth)<<32) |
-        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.ct24_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38) | (std::uint64_t(l.stock_level_zero)<<39) | (std::uint64_t(l.captured_band)<<40) | (std::uint64_t(l.ct24_pair)<<41) | (std::uint64_t(l.surface_sampling)<<42) | (std::uint64_t(l.translated_effect)<<44) | (std::uint64_t(l.morphed_effect)<<45) | (std::uint64_t(l.perspective_effect)<<46) | (std::uint64_t(l.camera_effect)<<47);
+        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.ct24_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38) | (std::uint64_t(l.stock_level_zero)<<39) | (std::uint64_t(l.captured_band)<<40) | (std::uint64_t(l.ct24_pair)<<41) | (std::uint64_t(l.surface_sampling)<<42) | (std::uint64_t(l.translated_effect)<<44) | (std::uint64_t(l.morphed_effect)<<45) | (std::uint64_t(l.perspective_effect)<<46) | (std::uint64_t(l.camera_effect)<<47) | (std::uint64_t(l.stock_world_projection)<<48);
 }
 
 inline bool writes_depth(const Look &l, bool depth_only) {
