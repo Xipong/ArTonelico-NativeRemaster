@@ -75,6 +75,8 @@ struct Layout {
     std::vector<std::uint8_t> bytes;
     std::vector<std::uint32_t> offsets, advances;
     unsigned lines = 1, semantic_breaks = 0;
+    unsigned prose_weak_breaks{}, prose_short_fragments{};
+    std::uint32_t prose_authored_rows{};
 };
 // All dimensions are in the caller's common fixed-point units. Fitting
 // cannot change the aperture, row pitch, source bytes or reveal operation
@@ -241,6 +243,16 @@ struct ReadableLine {
     }
 };
 
+inline bool short_fragment(const ReadableLine &line,unsigned width,bool inner) {
+    return line.words==1 && 2*line.used<width && inner;
+}
+
+inline bool complete_dialogue_line(const ReadableLine &line,unsigned width,bool automatic,
+                                   const Token *preceding) {
+    return !automatic && preceding && line.sentence &&
+           preceding->prose_break==ProseBreak::sentence && 5*line.used>=width;
+}
+
 struct ReadableBreaks {
     std::array<unsigned,20> after{};
     unsigned count{}, groups{};
@@ -317,8 +329,8 @@ inline Error choose_breaks(std::span<const Token> tokens, const std::vector<bool
                 auto cost=slack*slack;
                 // A short final reply can be a whole sentence, not the
                 // orphan tail of the preceding one. Keep tiny fragments costly.
-                const bool complete=dialogue && !automatic && i && line.sentence &&
-                    tokens[cuts[i].token-1].prose_break==ProseBreak::sentence && 5*line.used>=width;
+                const bool complete=dialogue &&
+                    complete_dialogue_line(line,width,automatic,i ? &tokens[cuts[i].token-1] : nullptr);
                 if(complete)cost=cost*3/4;
                 if (automatic && !dialogue && !line.sentence) cost+=unit/4;
                 if (automatic && dialogue) {
@@ -330,7 +342,7 @@ inline Error choose_breaks(std::span<const Token> tokens, const std::vector<bool
                         cost+=substance && edge.prose_break==ProseBreak::clause ? unit/16 : unit/3;
                 }
                 if (automatic && edge.hyphen) cost+=unit/4;
-                if (!complete && line.words==1 && 2*line.used<width && (i || !final))
+                if (!complete && short_fragment(line,width,i || !final))
                     cost+=unit/2;
                 if (bounded) cost+=unit/16;
                 const unsigned broken=automatic && edge.join_space;
@@ -475,6 +487,14 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
             const bool authored=tokens[after-1].newline;
             const bool automatic=!authored && after<tokens.size();
             const auto end=after-unsigned(authored);
+            if(dialogue) {
+                if(authored)next.prose_authored_rows|=1u<<row;
+                detail::ReadableLine line;
+                line.extend(tokens.subspan(first,end-first));
+                next.prose_weak_breaks+=automatic && tokens[end-1].prose_break==ProseBreak::discouraged;
+                next.prose_short_fragments+=detail::short_fragment(line,width,first || authored || automatic) &&
+                    !detail::complete_dialogue_line(line,width,automatic,first ? &tokens[first-1] : nullptr);
+            }
             const auto extent=dialogue && automatic ? measure(first,end,0) : Extent{};
             const bool trim_tail=!dialogue || (automatic && extent.pen>width);
             const auto error=append(first,end,extent.trim,trim_tail);

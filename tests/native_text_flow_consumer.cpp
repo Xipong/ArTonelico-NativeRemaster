@@ -110,6 +110,28 @@ int main() {
     t.replacement=lower(U"Жизнь здесь, похоже, так и кипит.");
     t.replacement.insert(t.replacement.end()-1,{0x82,0xa0});
     same_as_baseline();
+    // Only the real common style-0 RAM slot opts into modest width. Verify
+    // the same two lines, authored CR, glyph operations and colour bytes.
+    constexpr unsigned common_text=0xc3fbd8;
+    put16(common_text+22,24);put16(common_text+24,24);put16(common_text+28,2);
+    put16(common_text+174,100);put16(common_text+176,100);g_ram[common_text+30]=5;
+    t.replacement=lower(U"друг сказал #бы вслепую.");
+    const auto expanded=plan_layout(t,common_text);
+    assert(expanded.adaptive_width_extra>0 && expanded.adaptive_width_extra<=12);
+    assert(expanded.layout==lower(U"друг сказал #бы |вслепую."));
+    assert(expanded.d==24 && expanded.h==24 && expanded.v==2 && expanded.offsets.size()==23);
+    g_ram[common_text-64+18]=1;
+    const auto alternate_style=plan_layout(t,common_text);
+    assert(alternate_style.adaptive_width_extra==0 && alternate_style.layout==lower(U"друг сказал |#бы вслепую."));
+    assert(alternate_style.offsets.size()==expanded.offsets.size());
+    g_ram[common_text-64+18]=0;
+    g_ram[common_text+30]=6;
+    const auto wide_enough=plan_layout(t,common_text);
+    assert(wide_enough.adaptive_width_extra==0 && wide_enough.layout==expanded.layout);
+    g_ram[common_text+30]=5;
+    t.replacement=lower(U"друг сказал |#бы вслепую.");
+    const auto explicit_break=plan_layout(t,common_text);
+    assert(explicit_break.adaptive_width_extra==0 && explicit_break.layout==t.replacement);
     // Original Japanese metrics and kinsoku punctuation remain source-native.
     // Here two fullwidth glyphs fit per row: the comma travels with its owner.
     g_ram[text+30]=2;

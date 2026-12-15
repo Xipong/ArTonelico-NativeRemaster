@@ -149,6 +149,7 @@ struct Slot {
     std::uint32_t review_target=kNoTarget;
     std::uint64_t review_instance{};
     unsigned review_rows{};
+    std::uint16_t adaptive_width_extra{};
 };
 std::array<Slot,5> slots{};
 namespace review=::at1::dialogue_review;
@@ -550,7 +551,8 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
             return flow::plan(b,measured,available,planned,flow::Wrap::greedy,line_limit);
         return error;
     };
-    auto error=attempt(std::uint32_t(width));
+    const auto nominal_width=std::uint32_t(width);
+    auto error=attempt(nominal_width);
     if(common && error==flow::Error::lines && width<width_limit) {
         // Keep the source width unless auto-wrap would overflow vertically.
         // Authored CR tokens are never removed and native metrics don't shrink.
@@ -564,12 +566,36 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     require(error!=flow::Error::lines || !common,"translated dialogue exceeds the common balloon safe area; split the reply or shorten its lines");
     require(error==flow::Error::none,flow::message(error));
     if(russian_prose && has_cyrillic && planned.lines>1) {
-        // Reflow only within the already admitted width and row envelope.
-        // On an unsplittable phrase keep the proven original plan unchanged.
+        // Keep the admitted row count; on an unsplittable phrase keep the
+        // proven original plan unchanged.
         flow::mark_dialogue_prose(measured,decode);
         flow::Layout candidate;
-        if(flow::plan(b,measured,layout_width,candidate,flow::Wrap::dialogue_prose,planned.lines)==flow::Error::none)
+        const auto reflow=[&](std::uint32_t available) {
+            return flow::plan(b,measured,available,candidate,flow::Wrap::dialogue_prose,planned.lines)
+                ==flow::Error::none;
+        };
+        if(reflow(layout_width)) {
             planned=std::move(candidate);
+            // Give an awkward automatic cut at most one extra cell (and
+            // never >10%), not more rows or a different paragraph height.
+            // Make this exception only for the
+            // common frame we know how to keep, with its chrome, in view.
+            // A plan already widened for vertical fit is left alone.
+            if(common && layout_width==nominal_width && planned.prose_weak_breaks) {
+                const auto cap=std::min(nominal_width+std::min(unsigned(s.d),nominal_width/10u),
+                                        std::uint32_t(width_limit));
+                const auto step=std::max(1u,unsigned(s.d)/4u);
+                for(auto available=nominal_width;available<cap;) {
+                    available=std::min(available+step,cap);
+                    if(!reflow(available) || candidate.prose_weak_breaks>=planned.prose_weak_breaks ||
+                       candidate.prose_short_fragments>planned.prose_short_fragments ||
+                       candidate.prose_authored_rows!=planned.prose_authored_rows)continue;
+                    planned=std::move(candidate);
+                    s.adaptive_width_extra=std::uint16_t(available-nominal_width);
+                    break;
+                }
+            }
+        }
     }
     if(alternate_font)validate_controls(tokens(b,true,target.grammar),tokens(planned.bytes,true,target.grammar));
     require(std::uint64_t(planned.lines)*(max_height+s.v)<=65535,"native proportional halfword height overflow");
@@ -607,10 +633,10 @@ void review_plan(std::uint64_t source,std::uint32_t slot,const Slot &plan,const 
     }
     plain &= op==plan.advances.size();
     pens+=std::to_string(pen);
-    std::fprintf(stderr,"[at1-dialogue-review] kind=plan source=%llu epoch=%llu slot=%u id=Event/%u.evd:dialogue/%u instance=%llu rows=%u scalars=%s pens16=%s\n",
+    std::fprintf(stderr,"[at1-dialogue-review] kind=plan source=%llu epoch=%llu slot=%u id=Event/%u.evd:dialogue/%u instance=%llu rows=%u scalars=%s pens16=%s adaptive_width_extra16=%u\n",
         static_cast<unsigned long long>(source),static_cast<unsigned long long>(scene_source::visual_epoch),
         slot,target.event,target.ordinal,static_cast<unsigned long long>(plan.review_instance),plan.review_rows,
-        plain && !scalars.empty() ? scalars.c_str() : "-",plain ? pens.c_str() : "-");
+        plain && !scalars.empty() ? scalars.c_str() : "-",plain ? pens.c_str() : "-",unsigned(plan.adaptive_width_extra));
 } catch (const std::bad_alloc &) { /* A review cannot revoke an admitted layout. */ }
 
 std::uint32_t publish_layout(std::uint32_t slot,Slot &&planned,std::uint64_t owner) {

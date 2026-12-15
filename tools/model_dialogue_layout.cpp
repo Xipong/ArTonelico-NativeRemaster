@@ -77,6 +77,30 @@ void model_metrics(const std::filesystem::path &path, int em, int baseline) {
     for(int i=0;i<kGlyphCount;++i) config.metrics[i]=measure(glyph_scalar(i),config.virtual_ascii?1:0);
     config.blank=measure(U' ',0);
 }
+// Exact quantized advance for plain rows. Stateful markup, native inline
+// objects and alternate-font runs have geometry outside this metric array.
+std::optional<unsigned> max_plain_row_advance(const Slot &layout, Grammar grammar) {
+    unsigned pen=0, maximum=0;
+    std::size_t op=0;
+    for(std::size_t i=0;i+1<layout.layout.size();) {
+        if(layout.layout[i]>=128) {
+            if(op>=layout.offsets.size() || layout.offsets[op]!=i)return {};
+            pen+=layout.advances[op++];
+            i+=2;
+        } else {
+            const auto token=at1_story_controls::parse(layout.layout,i,grammar);
+            if(!token)return {};
+            if(token.kind==at1_story_controls::Kind::newline) {
+                maximum=std::max(maximum,pen);
+                pen=0;
+            } else if(token.kind!=at1_story_controls::Kind::color)return {};
+            i+=token.consumed;
+        }
+    }
+    if(op!=layout.offsets.size())return {};
+    return std::max(maximum,pen);
+}
+
 std::string hex(std::span<const std::uint8_t> b) {
     std::string s; s.reserve(b.size()*2);
     for (auto v:b) {s.push_back("0123456789abcdef"[v>>4]);s.push_back("0123456789abcdef"[v&15]);}
@@ -106,7 +130,7 @@ int main(int argc,char **argv) {
         model_metrics(argv[3],std::stoi(argv[4]),std::stoi(argv[5]));
         Cpu cpu{};cpu.r[28].w[0]=0xa7ea70;require(guest_binding(cpu),"real ELF guest binding");
         std::cerr<<"records="<<config.targets.size()<<" events="<<config.events.size()<<"\n";
-        std::cout<<"id\tprofile\tstatus\tauthored_cr\tinserted_cr\trows\tmetric_glyphs\tstock_pairs\tcolumns\tcell_x\tcell_y\tpitch_extra\ttail\tspeaker\tauthored_hex\tlayout_hex\n";
+        std::cout<<"id\tprofile\tstatus\tauthored_cr\tinserted_cr\trows\tmetric_glyphs\tadaptive_width_extra16\tmax_plain_row_advance16\tstock_pairs\tcolumns\tcell_x\tcell_y\tpitch_extra\ttail\tspeaker\tauthored_hex\tlayout_hex\n";
         for (const auto &row:config.targets) {
             if(row.is_choice())continue;
             const auto [authored,stock]=count_breaks(row.replacement,row.grammar);
@@ -122,10 +146,12 @@ int main(int argc,char **argv) {
                     const auto [complete,_]=count_breaks(plan.layout,row.grammar);
                     require(complete>=authored,"planner discarded authored line breaks");
                     std::cout<<"modelled\t"<<authored<<'\t'<<complete-authored<<'\t'<<complete+1<<'\t'
-                             <<plan.offsets.size()<<'\t';
+                             <<plan.offsets.size()<<'\t'<<plan.adaptive_width_extra<<'\t';
+                    if(const auto advance=max_plain_row_advance(plan,row.grammar))std::cout<<*advance;
+                    std::cout<<'\t';
                     suffix(plan.layout);
                 } catch(const std::runtime_error &error) {
-                    std::cout<<error.what()<<'\t'<<authored<<"\t\t\t\t";
+                    std::cout<<error.what()<<'\t'<<authored<<"\t\t\t\t\t\t";
                     suffix({});
                 }
             }

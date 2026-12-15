@@ -126,8 +126,11 @@ def plan_record(f: dict) -> dict:
     pens = integers(f.get("pens16", "-"), planned_rows)
     if pens is not None and any(x < 0 for x in pens):
         raise ValueError("planned pen advances must be nonnegative")
+    extra = number(f, "adaptive_width_extra16") if "adaptive_width_extra16" in f else None
+    if extra is not None and not 0 <= extra <= 65535:
+        raise ValueError("invalid adaptive width allowance")
     return {"id": identity(f), "instance": f.get("instance"), "row_count": planned_rows,
-            "rows": rows, "row_pen_advances16": pens}
+            "rows": rows, "row_pen_advances16": pens, "adaptive_width_extra16": extra}
 
 
 def identity(f: dict) -> str | None:

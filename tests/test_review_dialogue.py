@@ -50,6 +50,7 @@ def test_receipts_join_by_epoch_source_and_output(tmp_path):
     assert a["evidence"] == "presented_source"
     assert a["plan"]["rows"] == ["Первая строка.", "Вторая."]
     assert a["plan"]["row_pen_advances16"] == [1280, 640]
+    assert a["plan"]["adaptive_width_extra16"] is None
     assert a["ink"]["rows_by_exact_pen_y16"] == [{"text": "Пе", "y16": 5000}]
     assert a["ink"]["reveal_complete"] is None
     assert a["box"]["body_ltrb"] == [20, 300, 340, 394]
@@ -109,6 +110,17 @@ def test_plan_only_carries_forward_with_exact_native_instance(tmp_path):
     assert rs[(1, 42)]["plan"]["rows"] == ["Первая строка.", "Вторая."]
     assert rs[(1, 43)]["plan"] is None
     assert rs[(2, 42)]["plan"] is None
+
+
+def test_adaptive_width_allowance_does_not_replace_actual_box(tmp_path):
+    p = log(tmp_path / "width.log", plan(1, 41) + " adaptive_width_extra16=88",
+            box(1, 42), ink(1, 42), *display(1, 42, 3))
+    observation = next(o for o in load_trace("wide", p).output if o["source"] == 42)
+    assert observation["plan"]["adaptive_width_extra16"] == 88
+    assert observation["box"]["body_ltrb"] == [20, 300, 340, 394]
+    p = log(p, plan(1, 41) + " adaptive_width_extra16=-1")
+    with pytest.raises(ValueError, match="invalid adaptive width allowance"):
+        load_trace("wide", p)
 
 
 def test_screenshot_must_be_logged_and_belong_to_presented_source(tmp_path):

@@ -84,6 +84,8 @@ def convert(source, out, profile):
             'stock_cp932_pairs_excluding_space':int(r['stock_pairs']),
             'target_sha256':hashlib.sha256(raw).hexdigest(),
             'metric_glyphs':int(r['metric_glyphs']) if layout else None,
+            'adaptive_width_extra_px':int(r['adaptive_width_extra16'])/16 if layout else None,
+            'max_row_advance_px':int(r['max_plain_row_advance16'])/16 if r['max_plain_row_advance16'] else None,
             'controls':commands,
             'wire_sha256':hashlib.sha256(layout).hexdigest() if layout else None,
         }
@@ -92,6 +94,8 @@ def convert(source, out, profile):
             refusals[r['status']]+=1
             count['model_refusal']+=1
         else:
+            if row['adaptive_width_extra_px']:
+                count['adaptive_width_cases']+=1
             if row['inserted_cr']:
                 count['new_wrap']+=1
             if row['stock_cp932_pairs_excluding_space']:
