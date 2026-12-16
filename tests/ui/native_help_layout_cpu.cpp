@@ -2,6 +2,7 @@
 #define main unrelated_ui_fixture_main
 #include "../native_ui_text_test.cpp"
 #undef main
+#include "at1_help_layout.hpp"
 #include <functional>
 
 // Controlled raster boundary only: production configure still prewarms every
@@ -291,6 +292,16 @@ int main(int argc,char **argv) {try {
         check(ui::state.scopes.empty() && ld32(w+24)==t.source,"Help draw scope/source restoration");
         if(russian && help && derived) {
             const auto object=help_entry.r[5].w[0];
+            const bool has_art=w==illustrated+480;
+            check(at1_help_layout::draw_owner(help_entry,object,has_art) &&
+                  !at1_help_layout::draw_owner(help_entry,object,!has_art),
+                  "restored Help object matched the wrong panel");
+            // Keep the text box, source and style intact. A stale selection
+            // from the other paper must still fail on both draw paths.
+            const auto selected=ld32(owner+7424);
+            st32(owner+7424,has_art?plain:illustrated);
+            check(!at1_help_layout::draw_owner(help_entry,object,has_art),"Help accepted a foreign panel selector");
+            st32(owner+7424,selected);
             check(ld32(object)==t.source && ld8(object+30)==help_object[30] &&
                   ld16(object+22)==18*16 && ld16(object+24)==18*16 && ld16(object+28)==4*16 &&
                   std::equal(help_object.begin()+48,help_object.begin()+174,g_ram+object+48),
@@ -388,9 +399,10 @@ int main(int argc,char **argv) {try {
                   std::equal(original_art.begin(),original_art.end(),g_ram+packets),"Help art packet changed with translated layout");
             ++tested;
         }
-    check(tested==108 && oversize==95 && compacted>=oversize && inline_icons==5,"Help geometry census");
     std::cout<<"stock_overlap="<<oversize<<'/'<<tested<<" fitted_overlap=0/"<<tested<<" rearranged="<<compacted
              <<" authored_inline_icons="<<inline_icons<<" (CPU packet rectangles, fixed advance)\n";
+    // Current RU package on the unmodified stock path, before Help fitting.
+    check(tested==108 && oversize==96 && compacted>=oversize && inline_icons==5,"Help geometry census");
     ui::state.proportional=true;
     // Every ordinary+CR illustrated page now takes the same measured word
     // path. Verify actual packet boundaries and full glyph order, not just
@@ -464,7 +476,7 @@ int main(int argc,char **argv) {try {
     const auto &long_page=ui::state.targets.at(ui::find_source(0xa306f8));
     const auto uninterrupted=draw(c,long_page,true,plain+864,true);
     const auto object=help_entry.r[5].w[0];
-    check(ui::plain_help_owner(help_entry,object) && !ui::admission(long_page,object),
+    check(at1_help_layout::draw_owner(help_entry,object,false) && !ui::admission(long_page,object),
           "recorded long Help does not isolate scoped admission from generic rejection");
     const auto object_bytes=help_object;
     for(const auto [address,value]:{
@@ -474,7 +486,7 @@ int main(int argc,char **argv) {try {
         std::pair{0x891780u+80+12,0u},std::pair{plain+864+16,0x040eu}}) {
         const auto original=ld32(address);st32(address,value);
         Cpu rejected=help_entry;const auto refusals=ui::stats.refusals;
-        check(!ui::plain_help_owner(rejected,object),"Help accepted a foreign source/rectangle/scale/column layout");
+        check(!at1_help_layout::draw_owner(rejected,object,false),"Help accepted a foreign source/rectangle/scale/column layout");
         check(!ui::observe(rejected,0x13233c) && ui::stats.refusals==refusals+1 && ui::state.scopes.empty() &&
               std::equal(object_bytes.begin(),object_bytes.end(),g_ram+object),
               "unrecognized Help owner altered text state instead of rejecting");

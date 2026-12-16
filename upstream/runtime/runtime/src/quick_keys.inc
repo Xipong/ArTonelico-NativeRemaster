@@ -143,29 +143,42 @@ Worker &worker() {
     return w;
 }
 
-// The machine can only be written out between two interrupt handlers of the game (state.cpp in kernel.cpp says so). A frame boundary
-// is that almost always; when it is not, the key is tried again at the next frame, for a second.
-constexpr int kTries = 60;
-int g_tries[3] = {};
+// Only the EE thread captures checkpoints. Each key owns its request bit
+// and its 60-frame budget, including F8's rollback capture. Emergency F9
+// runs on the window thread and never touches this state.
+enum class Serialized { done, requeued, failed };
 
-enum class Serialized { done, busy, failed };
+class CheckpointRequest {
+public:
+    explicit constexpr CheckpointRequest(unsigned bit) : bit_(bit) {}
 
-Serialized serialize(state::Writer &w, std::string &why, const WideQuickProfile *profile=nullptr) {
-    try {
-        capture_checkpoint(w, profile);
-    } catch (const std::exception &e) {
-        why = e.what();
-        return why.find("interrupt handler") != std::string::npos ? Serialized::busy : Serialized::failed;
+    void reset() { attempts_ = 0; }
+
+    Serialized capture(state::Writer &w, std::string &why, const WideQuickProfile *profile = nullptr) {
+        try {
+            capture_checkpoint(w, profile);
+            reset();
+            return Serialized::done;
+        } catch (const kernel::CheckpointBusy &e) {
+            if (++attempts_ < kTries) {
+                g_requests.fetch_or(bit_);
+                return Serialized::requeued;
+            }
+            why = e.what();
+        } catch (const std::exception &e) {
+            why = e.what();
+        }
+        reset();
+        return Serialized::failed;
     }
-    return Serialized::done;
-}
 
-// true when the key has to be tried again at the next frame
-bool retry_later(unsigned bit, int slot) {
-    if (++g_tries[slot] >= kTries) return false;
-    g_requests.fetch_or(bit);
-    return true;
-}
+private:
+    static constexpr int kTries = 60;
+    const unsigned bit_;
+    int attempts_ = 0;
+};
+
+CheckpointRequest g_save{kSave}, g_load{kLoad}, g_report{kReport};
 
 // ---- recording and replaying the controller ports (docs/replay.md) ----
 //
@@ -559,17 +572,13 @@ void save(const WideQuickProfile *profile) {
     }
     state::Writer w;
     std::string why;
-    switch (serialize(w, why, profile)) {
-    case Serialized::busy:
-        if (retry_later(kSave, 0)) return;
-        [[fallthrough]];
+    switch (g_save.capture(w, why, profile)) {
+    case Serialized::requeued: return;
     case Serialized::failed:
-        g_tries[0] = 0;
         notice(QuickKey::save, 4, "Could not save (F5): " + why, "Не удалось сохранить игру (F5)");
         return;
     case Serialized::done: break;
     }
-    g_tries[0] = 0;
     const std::string name = unique_name(dir, "quick_" + stamp() + "_" + frame_text());
     std::vector<std::uint8_t> card;
     const bool has_card = memory_card_image(card, true);
@@ -594,14 +603,14 @@ void save(const WideQuickProfile *profile) {
 void load(const WideQuickProfile *profile) {
     // A just-requested save must finish before choosing the newest file.
     if (!worker().drain(10000)) {
-        g_tries[1] = 0;
+        g_load.reset();
         notice(QuickKey::load, 4, "Could not load (F8): a save is still being written",
                "Игра ещё сохраняется. Повторите загрузку (F8)");
         return;
     }
     const std::vector<fs::path> all = quick_states(states_dir(profile));
     if (all.empty()) {
-        g_tries[1] = 0;
+        g_load.reset();
         notice(QuickKey::load, 4, "No quick save yet. Press F5 to make one.",
                "Нет быстрого сохранения. Нажмите F5");
         return;
@@ -615,7 +624,7 @@ void load(const WideQuickProfile *profile) {
         catch (const std::exception &e) { error = e.what(); }
     }
     if (!error.empty()) {
-        g_tries[1] = 0;
+        g_load.reset();
         notice(QuickKey::load, 4, "Could not load " + os::utf8(file.filename()) + ": " + error,
                "Не удалось прочитать быстрое сохранение (F8)");
         return;
@@ -624,9 +633,8 @@ void load(const WideQuickProfile *profile) {
     // failures in the later subsystem payload can still partly restore RAM.
     state::Writer before;
     std::string why;
-    const Serialized snapshot = serialize(before, why, profile);
-    if (snapshot == Serialized::busy && retry_later(kLoad, 1)) return;
-    g_tries[1] = 0;
+    const Serialized snapshot = g_load.capture(before, why, profile);
+    if (snapshot == Serialized::requeued) return;
     if (snapshot != Serialized::done) {
         notice(QuickKey::load, 4, "Could not load (F8): " + why, "Не удалось загрузить игру (F8)");
         return;
@@ -832,9 +840,8 @@ void report(bool emergency) {
     if (!emergency) {
         state::Writer w;
         std::string why;
-        const Serialized result = serialize(w, why);
-        if (result == Serialized::busy && retry_later(kReport, 2)) return;
-        g_tries[2] = 0;
+        const Serialized result = g_report.capture(w, why);
+        if (result == Serialized::requeued) return;
         if (result == Serialized::done) {
             state = std::move(w.out);
             has_state = true;
@@ -927,7 +934,8 @@ void service() {
     WideQuickProfile wide;
     const auto *why = (want & (kSave | kLoad)) ? timeline_admission_error(TimelineOperation::state) : nullptr;
     if (why && !admit_wide_quick(wide)) {
-        g_tries[0] = g_tries[1] = 0;
+        g_save.reset();
+        g_load.reset();
         std::fprintf(stderr, "[keys] %s\n", why);
         notice(want & kLoad ? QuickKey::load : QuickKey::save, 4,
                "F5/F8 unavailable. Use in-game saves.",

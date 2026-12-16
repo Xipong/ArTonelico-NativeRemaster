@@ -125,9 +125,8 @@ void stage_samples(const char *directory) {
     for(unsigned y=0;y<39;++y)for(unsigned x=0;x<32;++x)
         texels[y*32+x]=((x==0?0u:x==31?64u:128u)<<24)|(y<<16)|(x<<8)|(70+x+y);
     const auto image_id=ps2::at1_tim2_transfer::kNativeSourceBit|31u;
-    fixture::check(bool(ps2::renderer::gpu::g_native_images.upload({image_id,0,0},{32,64,ps2::renderer::PSMCT32},
-        {reinterpret_cast<const std::uint8_t *>(texels.data()),texels.size()*sizeof texels[0]})),
-        "native dialogue indicator publication refused");
+    publish_image({{image_id,0,0},32,64,ps2::renderer::PSMCT32,
+        {reinterpret_cast<const std::uint8_t *>(texels.data()),texels.size()*sizeof texels[0]}});
     auto state=fixture::state();state.ctx[0].tex0=fixture::tex0(ps2::renderer::PSMCT32,5,6);
     const at1::hud_source::TextureSource sample{state.ctx[0].tex0,{image_id,0,0},{}};
     fixture::check(draw(state,fixture::vertices(image,.5,.5,32.5,39.5),image,sample),
@@ -168,10 +167,9 @@ void stage_samples(const char *directory) {
     std::copy(indices.begin(),indices.end(),tim2.begin()+64);
     for(unsigned i=0;i<16;++i)word(64+indices.size()+i*4,colors[i],4);
     original->tim2=std::move(tim2);
-    fixture::check(bool(g_native_images.upload({caption_id,0,0},{32,16,ps2::renderer::PSMT4},indices)),
-                   "caption original indices rejected");
-    fixture::check(bool(g_native_images.upload({caption_id,1,0},{16,1,ps2::renderer::PSMCT32},
-        {reinterpret_cast<const std::uint8_t *>(colors.data()),colors.size()*4})),"caption original CLUT rejected");
+    publish_image({{caption_id,0,0},32,16,ps2::renderer::PSMT4,indices});
+    publish_image({{caption_id,1,0},16,1,ps2::renderer::PSMCT32,
+        {reinterpret_cast<const std::uint8_t *>(colors.data()),colors.size()*4}});
     at1::native_ui::Canvas ink;ink.width=16;ink.height=8;ink.raster_scale=4;
     ink.rgba.resize(64*32);
     for(unsigned y=0;y<32;++y)for(unsigned x=0;x<64;++x)

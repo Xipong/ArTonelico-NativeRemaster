@@ -425,6 +425,27 @@ void check_held_refill(const MusicReference &reference) {
         compare_music(next_music(), reference, n);
 }
 
+void check_music_tail() {
+    std::ifstream track(audio_root / "music.adx", std::ios::binary);
+    fixture_music.assign(std::istreambuf_iterator<char>(track), {});
+    const MusicReference reference(120);
+    const auto frames = reference.pcm.size() / 2;
+    mono::initialize();
+    using namespace at1_native_music;
+    check(configure_original_cue_witness(retail_sha256, 120, true), "failed to enable cue witness");
+    start(0, 120);
+    for (std::size_t n = 0; n < frames; n += music_tick)
+        compare_music(next_music(), reference, n);
+    MusicFrames tail{};
+    check(!try_music(tail) && tail == MusicFrames{}, "finite track continued past its final sample");
+    const auto witness = original_cue_witness_stats();
+    check(witness.headers == 1 && witness.frames == frames && witness.blocks == (frames + 4095) / 4096 &&
+          witness.native_adx_blocks == (frames + 31) / 32 && !witness.rejected,
+          "finite track counted stale PCM, padding or an empty refill");
+    disable_original_cue_witness();
+    mono::reset();
+}
+
 void check_first_block(std::string_view phase) {
     std::ifstream track(audio_root / "music.adx", std::ios::binary);
     fixture_music.assign(std::istreambuf_iterator<char>(track), {});
@@ -740,6 +761,11 @@ int main(int argc, char **argv) {
         if (argc == 4 && std::string_view(argv[1]) == "--synchronous-prefix") {
             audio_root = argv[2];
             synchronous_prefix(argv[3]);
+            return 0;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--music-tail") {
+            audio_root = argv[2];
+            check_music_tail();
             return 0;
         }
         if (argc == 4 && std::string_view(argv[1]) == "--first-music-block") {

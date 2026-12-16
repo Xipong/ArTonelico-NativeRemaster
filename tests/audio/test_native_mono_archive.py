@@ -88,6 +88,15 @@ def test_resident_first_music_block(tmp_path, native_mono_fixture, phase):
     run_mono(native_mono_fixture, '--first-music-block', tmp_path, phase)
 
 
+@pytest.mark.parametrize('frames', [8192, 8209])
+def test_music_retires_at_exact_or_partial_chunk_end(tmp_path, native_mono_fixture, frames):
+    # Disable the loop. The short third chunk reuses the first PCM buffer.
+    track = make_adx(frames, 2)
+    struct.pack_into('>IIIII', track, 36, 0, 0, 0, 0, 0)
+    (tmp_path / 'music.adx').write_bytes(track)
+    run_mono(native_mono_fixture, '--music-tail', tmp_path)
+
+
 def test_released_music_chunk_refills_without_another_mixer_poll(tmp_path, native_mono_fixture):
     windowed_music(tmp_path)
     run_mono(native_mono_fixture, '--music-refill', tmp_path)

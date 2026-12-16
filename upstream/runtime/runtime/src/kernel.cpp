@@ -1542,7 +1542,7 @@ void validate_dynamic_blends() {
 
 void state(ps2::state::Stream &s) {
     s.tag("eekern");
-    if (s.saving() && (g_in_handler || !g_guest_calls.empty())) throw std::runtime_error("the EE is inside an interrupt handler");
+    if (s.saving() && (g_in_handler || !g_guest_calls.empty())) throw CheckpointBusy{};
     if (s.loading()) renew_machine_incarnation();
     s.map(g_threads);
     s.map(g_semas, [&s](Semaphore &v) {

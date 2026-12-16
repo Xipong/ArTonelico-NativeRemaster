@@ -308,7 +308,6 @@ extern std::vector<std::uint32_t> g_arena;
 
 namespace owned_image=hw::native_image;
 
-extern owned_image::Registry g_native_images;
 extern ::at1::display_resources::BandImage g_band_image;
 
 bool is_band_image(const scene_source::ImageSource &key);
@@ -331,6 +330,7 @@ extern std::array<SurfaceReadback, 2> g_surface_readbacks;
 extern CaptureReadback g_capture_readback;
 
 void reset_native_images();
+std::shared_ptr<const owned_image::Image> find_native_image(scene_source::ImageSource key);
 
 owned_image::TextureLease bind_native_image(const std::uint32_t *,unsigned mip_top,scene_source::ImageSource={},
                                           const scene_source::PaletteSource & = {},
