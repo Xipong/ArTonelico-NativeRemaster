@@ -158,8 +158,6 @@ std::optional<std::vector<flow::Token>> plain_tokens(const Target &t,unsigned ce
 flow::Error plain_plan(const Target &t,unsigned cell,unsigned width,flow::Layout &out,
                        bool reserve_cell=false,flow::Wrap wrap=flow::Wrap::greedy,unsigned rows=20);
 void prepare_help_pages(std::span<const std::uint8_t> elf);
-bool plain_help_owner(const Cpu &c,unsigned object);
-bool illustrated_help_owner(const Cpu &c,unsigned object,const HelpPage &page);
 bool skill_panel(const Target &t,unsigned object);
 bool skill_card_draw(const Cpu &c,unsigned object);
 bool items_card_draw(const Cpu &c,unsigned object);

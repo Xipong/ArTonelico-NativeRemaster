@@ -3,24 +3,64 @@
 
 namespace ps2::renderer::gpu::detail {
 
-owned_image::Registry g_native_images;
-
-void materialize_band_image();
-
 bool is_band_image(const scene_source::ImageSource &key) {
     return key==scene_source::ImageSource{::at1::backdrop::descriptor,0,0};
 }
 
-owned_image::TextureViews g_texture_views(g_native_images);
-unsigned int g_image_publications{};
+namespace {
 
-void prune_expired_image_views() { g_texture_views.prune(); }
+// A texture view borrows its registry. Keep both lifetimes and all revision
+// invalidation here; consumers may retain a revision, never mutate the store.
+struct NativeImages {
+    owned_image::Registry registry;
+    owned_image::TextureViews views{registry};
+    unsigned publications{};
 
-void reset_native_images() {
-    g_texture_views.clear();g_native_images.clear();
-    g_image_publications=0;g_band_image={};
-    at1_tim2_transfer::reset_publications();
-}
+    void reset() {
+        views.clear();
+        registry.clear();
+        publications=0;
+        g_band_image={};
+        at1_tim2_transfer::reset_publications();
+    }
+
+    void restore(std::span<const owned_image::SavedImage> images) {
+        g_band_image={};
+        registry.restore(images);
+        views.clear();
+    }
+
+    bool publish_step(const at1_tim2_transfer::Upload &source,std::vector<std::uint32_t> *owned_words,
+                      owned_image::Publication &cursor,std::vector<std::uint8_t> *owned_bytes) {
+        if(!cursor) {
+            if(!source.valid() || !initialized || source.width>2048 || source.height>2048)
+                throw std::runtime_error("Invalid native image publication");
+            cursor=registry.begin_upload(source.source,
+                {source.width,source.height,source.format},source.pixels,[] {},owned_words,owned_bytes);
+        }
+        if(!cursor.advance())return false;
+        if(!cursor.result())throw std::runtime_error("Cannot publish native image resource");
+        if(is_band_image(source.source))g_band_image={};
+        if(++publications==64) {
+            views.prune();
+            publications=0;
+        }
+        return true;
+    }
+
+    void retire(std::span<const std::uint64_t> objects) {
+        // Retirement affects new lookups, not open batches or retained frames.
+        bool changed=false;
+        for(auto object:objects) {
+            if(!object || object==::at1::backdrop::descriptor)g_band_image={};
+            if(object)changed|=registry.release_object(object);
+            else changed|=registry.release_if([](const auto &key){return !key.native();});
+        }
+        if(changed)views.prune();
+    }
+};
+
+NativeImages native_images;
 
 void materialize_band_image() {
     using namespace ::at1::backdrop;
@@ -32,9 +72,17 @@ void materialize_band_image() {
     publish_image({{descriptor,0,0},band.width,band_height,PSMCT24,pixels});
 }
 
+} // namespace
+
+void reset_native_images() { native_images.reset(); }
+
+std::shared_ptr<const owned_image::Image> find_native_image(scene_source::ImageSource key) {
+    return native_images.registry.find(key);
+}
+
 std::shared_ptr<const owned_image::Palette> native_palette_view(
         const std::shared_ptr<const owned_image::Image> &image,const scene_source::PaletteSource &source) {
-    return g_texture_views.palette(image,source);
+    return native_images.views.palette(image,source);
 }
 
 owned_image::TextureLease bind_native_image(const std::uint32_t *s,unsigned mip_top,scene_source::ImageSource source,
@@ -57,7 +105,7 @@ owned_image::TextureLease bind_native_image(const std::uint32_t *s,unsigned mip_
     if(g_band_image.band.tiles && (is_band_image(source) || is_band_image(palette_source.image) ||
        std::ranges::any_of(mip_sources.first(extra_levels),is_band_image)))
         materialize_band_image();
-    auto value=g_texture_views.resolve(selection);
+    auto value=native_images.views.resolve(selection);
     if(!value)return refuse();
     return value;
 }
@@ -83,48 +131,25 @@ void publish_image(const at1_tim2_transfer::Upload &source,std::vector<std::uint
 
 bool publish_image_step(const at1_tim2_transfer::Upload &source,std::vector<std::uint32_t> *owned_words,
                         owned_image::Publication &cursor,std::vector<std::uint8_t> *owned_bytes) {
-    if(!cursor) {
-        if(!source.valid() || !initialized || source.width>2048 || source.height>2048)
-            throw std::runtime_error("Invalid native image publication");
-        cursor=g_native_images.begin_upload(source.source,
-            {source.width,source.height,source.format},source.pixels,[] {},owned_words,owned_bytes);
-    }
-    if(!cursor.advance())return false;
-    if(!cursor.result())throw std::runtime_error("Cannot publish native image resource");
-    if(is_band_image(source.source))g_band_image={};
-    if(++g_image_publications==64) {
-        prune_expired_image_views();
-        g_image_publications=0;
-    }
-    return true;
+    return native_images.publish_step(source,owned_words,cursor,owned_bytes);
 }
 
 void retire_images(std::span<const std::uint64_t> objects) {
-    // Open batches and retained frames keep their leases after retirement
-    // removes the revision from future lookups.
-    bool changed=false;
-    for (auto object:objects) {
-        if(!object || object==::at1::backdrop::descriptor)g_band_image={};
-        if (object) changed|=g_native_images.release_object(object);
-        else changed|=g_native_images.release_if([](const auto &key) {
-            return !(key.object&at1_tim2_transfer::kNativeSourceBit);
-        });
-    }
-    if (changed) prune_expired_image_views();
+    native_images.retire(objects);
 }
 
 bool select_palette(const scene_source::PaletteSource &source) {
     if(!source)return false;
     const auto &key=source.image;
     if(g_band_image.band.tiles && is_band_image(key))materialize_band_image();
-    const auto image=g_native_images.find(key);
+    const auto image=find_native_image(key);
     if(!image)return false;
     return bool(native_palette_view(image,source));
 }
 
 void image_state(ps2::state::Stream &state,at1_tim2_transfer::Publications *receipts) {
     if(state.saving() && g_band_image.band.tiles)materialize_band_image();
-    auto images=state.saving() ? g_native_images.snapshot() : std::vector<owned_image::SavedImage>{};
+    auto images=state.saving() ? native_images.registry.snapshot() : std::vector<owned_image::SavedImage>{};
     // renderer::state transfers checkpoint ownership while the EE is stopped.
     // A resident image may already have been invalidated for later guest draws.
     at1_tim2_transfer::Publications restored;
@@ -145,7 +170,7 @@ void image_state(ps2::state::Stream &state,at1_tim2_transfer::Publications *rece
         if(state.loading() && receipts && ready)restored.remember(value);
     });
     if(state.loading()) {
-        g_band_image={};g_native_images.restore(images);g_texture_views.clear();
+        native_images.restore(images);
         if(receipts)*receipts=std::move(restored);
     }
 }

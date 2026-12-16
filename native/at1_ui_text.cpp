@@ -1,4 +1,5 @@
 #include "at1_ui_text.hpp"
+#include "at1_help_layout.hpp"
 #include "ui/text/internal.hpp"
 #include "ps2/memory.hpp"
 
@@ -57,7 +58,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
     ++stats.matched;t.seen=true;
     if(state.mode!=at1_text::Mode::present || t.format)return false;
     const bool help=state.proportional && pc==0x13233c && t.help_page<state.help_pages.size() &&
-        (state.help_pages[t.help_page].illustrated?illustrated_help_owner(c,o,state.help_pages[t.help_page]):plain_help_owner(c,o));
+        at1_help_layout::draw_owner(c,o,state.help_pages[t.help_page].illustrated);
     const auto profile=pc==0x13233c ? profile_cell(c,t,o) : ProfileCell{};
     const auto fixed_rows=pc!=0x13233c?0u:profile.rows?profile.rows:
         skill_panel(t,o) && skill_card_draw(c,o)?skill_card_rows:items_card_draw(c,o)?items_card_rows:0u;

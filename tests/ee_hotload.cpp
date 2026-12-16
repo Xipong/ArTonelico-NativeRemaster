@@ -3,6 +3,7 @@
 #include "at1_native_resources.hpp"
 #include "ps2/system.hpp"
 #include "hw.hpp"
+#include "kernel.hpp"
 #include "at1_hip_scene.hpp"
 #include <cstdio>
 #include <array>
@@ -20,6 +21,7 @@ std::vector<std::uint8_t> make_png(const std::uint32_t *, std::uint32_t, std::ui
 }
 namespace fixture {
 extern bool fail_snapshot;
+unsigned busy_snapshots = 0;
 extern bool text_cold_boot, labels_cold_boot;
 extern std::uint8_t story_id, label_id;
 extern std::uint64_t next_wide_frame;
@@ -32,7 +34,14 @@ extern unsigned input_timeline_audio_resets, archive_audio_resets;
 namespace ps2::at1_native_resources {
 Session& session(){static Session s;return s;}
 void Session::state(ps2::state::Stream& s,bool){
-    if(s.saving())++fixture::snapshots;
+    if (s.saving()) {
+        ++fixture::snapshots;
+        // Exercise the retry limit without copying RAM for every attempt.
+        if (fixture::busy_snapshots) {
+            --fixture::busy_snapshots;
+            throw ps2::kernel::CheckpointBusy{};
+        }
+    }
     if (s.saving() && fixture::fail_snapshot) throw std::runtime_error("fixture: cannot snapshot");
     s.tag("fixture-resource");
 }
@@ -41,6 +50,7 @@ namespace {
 int failed=0;
 void check(bool ok,const char* why) { if(!ok){++failed;std::printf("FAIL %s\n",why);} }
 void read_data(ps2::Cpu &c, unsigned, unsigned) {
+    if (ps2::kernel::in_handler()) ps2::quick::service();
     ps2::set32(c.r[2], ps2::ld32(c.pc+508));
     c.pc=c.r[31].w[0];
 }
@@ -249,6 +259,38 @@ int main(int argc,char** argv) {
           ps2::native_input_frame().down[0] == at1::input::bit(at1::input::Action::confirm),
           "F8 leaves live audio/input intact when no load starts");
     ps2::reset_native_input();
+
+    // F5 reaches its last attempt just as F8 first encounters a busy
+    // kernel. Only F5 should fail; F8 can retry on the next frame.
+    const auto before_busy = fixture::snapshots;
+    fixture::busy_snapshots = 60 + 1;
+    ps2::QuickNotice pending;
+    ps2::quick_request(ps2::QuickKey::save);
+    expect_quick(0, "F5 starts retry budget", ps2::QuickKey::save);
+    for (unsigned i = 0; i < 59; ++i) ps2::quick::service();
+    check(!ps2::quick_notice(pending) && fixture::snapshots == before_busy + 59,
+          "busy F5 retries silently for the first 59 frames");
+    ps2::quick_request(ps2::QuickKey::load);
+    expect_quick(0, "F8 starts its own budget");
+    ps2::quick::service();
+    expect_quick(4, "F5 stops on its 60th busy frame", ps2::QuickKey::save, "Не удалось сохранить игру (F5)");
+    check(fixture::busy_snapshots == 0 && run() == 2, "busy F8 does not restore RAM");
+    ps2::quick::service();
+    expect_quick(2, "F8 succeeds on its own second frame", ps2::QuickKey::load, "Игра загружена (F8)");
+    check(run() == 1, "retried F8 restored image A");
+    std::memcpy(ps2::g_ram + base, b, sizeof b);
+
+    // Block the report directory so F9 can complete its retry without
+    // needing a GPU readback in the headless fixture.
+    std::ofstream(states.parent_path() / "reports") << "not a directory";
+    fixture::busy_snapshots = 1;
+    ps2::quick_request(ps2::QuickKey::report);
+    expect_quick(0, "F9 starts its own budget", ps2::QuickKey::report);
+    ps2::quick::service();
+    check(!ps2::quick_notice(pending) && !fixture::busy_snapshots, "busy F9 defers the report");
+    ps2::quick::service();
+    expect_quick(4, "retried F9 reaches the blocked report directory", ps2::QuickKey::report);
+
     // A live RU field can adopt a same-profile F5, not a startup
     // image or a save from a different catalog. This fixture supplies the
     // cold owners; serialization, file worker and F8 rollback are real.
@@ -350,7 +392,12 @@ int main(int argc,char** argv) {
     c.r[6].w[0]=0;c.r[7].w[0]=0;ps2::syscall(c,0x100000);
     ps2::hw::dmac_set_mask(1,true);ps2::hw::dmac_raise(1);
     c.pc=0x120004;c.r[2].d[0]=0x12345678;
+    ps2::quick_request(ps2::QuickKey::save);
+    expect_quick(0, "F5 acknowledges a pending save", ps2::QuickKey::save);
+    const auto before_ei = fixture::snapshots;
     ps2::set_interrupts(c,true);
+    check(fixture::snapshots == before_ei + 1 && !ps2::quick_notice(pending),
+          "the real EE handler defers F5 until a safe frame");
     check(!ps2::hw::dmac_pending(),"EI dispatches the registered native handler");
     check(c.pc==0x120004 && c.r[2].d[0]==0x12345678,
           "nested native handler restores interrupted caller state");
@@ -374,9 +421,7 @@ int main(int argc,char** argv) {
     std::ofstream(temp_file) << "partial";
     const auto temp_folder = states / "quick_backup.state.tmp";
     fs::create_directory(temp_folder);
-    ps2::quick_request(ps2::QuickKey::save);
-    expect_quick(0, "F5 acknowledges a pending save", ps2::QuickKey::save);
-    ps2::quick::service();
+    ps2::quick::service(); // Retry the F5 deferred by the EI handler.
     ps2::quick::finish(); // Wait for the real file worker's completion.
     expect_quick(1, "F5 confirms a completed save", ps2::QuickKey::save, "Игра сохранена (F5)");
     const fs::path newest = ps2::quick_newest_state();

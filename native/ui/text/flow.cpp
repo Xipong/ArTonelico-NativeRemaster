@@ -12,16 +12,6 @@ decltype(state.metrics)::iterator glyph_metric(std::uint16_t pair) {
         [](const auto &m,std::uint16_t key){return m.first<key;});
     return it!=state.metrics.end() && it->first==pair?it:state.metrics.end();
 }
-namespace plain_help {
-constexpr unsigned widgets=0x435390, box=widgets+864;
-constexpr unsigned cell=18, gap=4, columns=13;
-// The real type-13 paper is 288x365. Its type-15 text starts at (24,39).
-// Keep twelve pixels inside the paper's right and bottom edges.
-constexpr unsigned width=252*16, height=314*16;
-// Illustrated paper shares the width but the 256px artwork starts at y=178.
-constexpr unsigned illustrated_height=(178-39-3)*16;
-}
-
 // Same ordinary-glyph adapter for all plain measured UI runs. Preserve
 // authored CR and every pair, reserve the last complete glyph quad, and
 // leave inline images, alternate fonts and other controls to their owners.
@@ -77,9 +67,10 @@ void prepare_help_pages(std::span<const std::uint8_t> elf) {
         require(RetailElf::contains_initialized(va, 4), "Help catalog outside bound ELF segment");
         return word(elf, RetailElf::file_offset + (va - RetailElf::guest_base));
     };
-    for(const auto &[table,topics]:{std::pair{0x891280u,16u},std::pair{0x891780u,73u}})
-    for(unsigned topic=0;topic<topics;++topic)for(unsigned page=0;page<9;++page) {
-        const auto row=table+80*topic+8+8*page,source=read(row);
+    namespace help=at1_help_layout;
+    for(const auto section:help::sections)
+    for(unsigned topic=0;topic<section.topics;++topic)for(unsigned page=0;page<help::pages_per_topic;++page) {
+        const auto row=section.row(topic,page),source=read(row);
         if(!source)break;
         const auto index=indexed_row(state.static_sources,source);
         if(index==state.targets.size())continue;
@@ -89,11 +80,11 @@ void prepare_help_pages(std::span<const std::uint8_t> elf) {
            std::any_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag!="CR";}))continue;
         HelpPage result;result.illustrated=illustrated;
         const auto try_style=[&](unsigned cell,unsigned gap) {
-            const auto height=illustrated?plain_help::illustrated_height:plain_help::height;
+            const auto height=illustrated?help::illustrated_height:help::plain_height;
             flow::Layout layout;
             const unsigned rows=height/((cell+gap)*16);
-            const auto error=illustrated?readable_plan(t,cell*16,plain_help::width,layout,true,rows):
-                plain_plan(t,cell*16,plain_help::width,layout,true,flow::Wrap::greedy,rows);
+            const auto error=illustrated?readable_plan(t,cell*16,help::width,layout,true,rows):
+                plain_plan(t,cell*16,help::width,layout,true,flow::Wrap::greedy,rows);
             if(error!=flow::Error::none || layout.lines*(cell+gap)*16>height)return false;
             result.cell=cell;result.gap=gap;result.layout=std::move(layout);return true;
         };
@@ -101,46 +92,17 @@ void prepare_help_pages(std::span<const std::uint8_t> elf) {
             // Same finite square-font roles and physical aperture used by the
             // illustrated producer; choose the largest complete measured run.
             // Compact control/inline-image pages retain their established path.
-            for(const auto style:at1_help_layout::styles) {
-                if(style.columns==13 || style.columns>=24)
+            for(const auto style:help::styles) {
+                if(style.columns==help::stock.columns || style.columns>=24)
                     if(try_style(style.cell,style.gap))break;
             }
-        } else try_style(plain_help::cell,plain_help::gap);
+        } else try_style(help::stock.cell,help::stock.gap);
         if(!result.cell)continue;
         result.blob_offset=unsigned(state.blob.size());
         state.blob.insert(state.blob.end(),result.layout.bytes.begin(),result.layout.bytes.end());
         state.blob.resize((state.blob.size()+31)&~std::size_t(15),0);
         t.help_page=unsigned(state.help_pages.size());state.help_pages.push_back(std::move(result));
     }
-}
-
-bool plain_help_owner(const Cpu &c,unsigned object) {
-    using namespace plain_help;
-    const auto sp=c.r[29].w[0];
-    if(c.r[31].w[0]!=0x117640 || c.r[21].w[0]!=box || object!=sp+464 || (sp&15u) || !span(sp,2352) ||
-       ld32(sp+2216)!=0x1163f4 || ld32(sp+2256)!=0x11907c || ld32(sp+2272)!=0x11e4e8 ||
-       ld32(sp+2304)!=0x11e430 || ld32(sp+2336)!=0x2ccdf0)return false;
-    const auto owner=ld32(sp+2320);
-    if((owner&3) || !span(owner,9828) || ld32(owner+7424)!=widgets)return false;
-    const unsigned table=ld32(owner+9824),topic=ld16(owner+9816),page=ld16(owner+9818);
-    const auto topics=table==0x891280?16u:table==0x891780?73u:0u;
-    if(topic>=topics || page>=9)return false;
-    const auto row=table+80*topic+8+page*8;
-    return ld16(row+4)==65535 && ld32(row)==ld32(object) && ld32(box+24)==ld32(object) &&
-        ld32(widgets)==0x4111e0 && !ld32(widgets+4) && ld32(widgets+12)==13 && ld32(widgets+16)==288 && ld32(widgets+20)==365 &&
-        ld32(0x56e288)==0x3f800000 && ld32(0x56e28c)==0x3f800000 &&
-        ld32(box)==0xc265b0 && ld16(box+4)==24 && ld16(box+6)==39 && ld32(box+12)==15 &&
-        ld32(box+16)==0x040d && !ld32(box+20) &&
-        ld8(object+4)==16 && !ld16(object+20) && ld16(object+22)==cell*16 && ld16(object+24)==cell*16 &&
-        !ld16(object+26) && ld16(object+28)==gap*16 && ld8(object+30)==columns && ld8(object+31)==255 &&
-        !ld16(object+48) && ld16(object+174)==100 && ld16(object+176)==100 &&
-        ld32(object+8)==c.r[22].w[0]+24*16 && ld32(object+12)==c.r[30].w[0]+39*16;
-}
-
-bool illustrated_help_owner(const Cpu &c,unsigned object,const HelpPage &page) {
-    return page.illustrated && at1_help_layout::illustrated_owner(c,0x117640) &&
-        at1_help_layout::illustrated_style(c,object) &&
-        ld32(object+8)==c.r[22].w[0]+24*16 && ld32(object+12)==c.r[30].w[0]+39*16;
 }
 
 // The recorded Skill panel is full-reveal, left-aligned, nine-column.
