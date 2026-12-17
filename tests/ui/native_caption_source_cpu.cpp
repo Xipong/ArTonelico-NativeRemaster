@@ -69,7 +69,8 @@ bool capture_caption_image(Cpu &,unsigned context,const at1_tim2_transfer::Uploa
             }
             check(ink>0);++system_uploads;return true;
         }
-        if (image.source.object==0xca13000000411ce0ull) {
+        if (image.source.object==0xca13000000411ce0ull || image.source.object==0xca13000000411c90ull ||
+            image.source.object==0xca13000000411ca4ull) {
             check(image.width==1024 && image.height==256);
             check(std::any_of(image.pixels.begin(),image.pixels.end(),[](auto value){return value!=0;}));
             ++title_uploads;
@@ -487,17 +488,32 @@ int main(int argc,char **argv)try {
     }
     check(save_empty_uploads==1);
     if (argc==4) {
-        // Save/Load use this same title widget with different index and
-        // parent from the shared 154px title page. Both fit the stock slots.
-        for(unsigned index:{6u,7u}) {
+        // 30bfb0's Save/Load owner differs from the field menu. Only the
+        // translated ink widens; compare the source command against retail.
+        for(unsigned index:{6u,7u})for(unsigned parent:{0x30c31cu,0x30c3a0u})for(unsigned fault=0;fault<5;++fault) {
             ++cases;
+            constexpr unsigned carousel=0x1600000,owner=carousel+100;
             auto c=prepare(0x419760,index,128);
             const auto width=ld16(c.r[5].w[0]+10);
-            c.r[6].d[0]-=16*(width/2);
-            st64(outer+2336,0x30bfe8);
+            c.r[22].d[0]=1728*16;c.r[30].d[0]=1824*16;
+            c.r[6].d[0]=(1728+130-width/2)*16;c.r[7].d[0]=(1824+19)*16;
+            st32(carousel,0x418170);st32(owner,0x419760);st32(owner+8,0);st32(owner+96,1);
+            st32(c.r[28].w[0]-20544,carousel+(fault==1 ? 16 : 0));
+            st16(carousel+63078,fault==2 ? 0 : index==6 ? 3 : 2);
+            st64(outer+2224,owner);st64(outer+2272,0x11e4e8);st64(outer+2288,owner);
+            st64(outer+2304,0x11e430);st64(outer+2320,0xade9c0);
+            st64(outer+2336,fault==3 ? 0x2bfb88 : 0x30bfe8);
+            st64(outer+2360,fault==4 ? 0x30c334 : parent);
+            auto retail=c;caption_aot::retail(retail);
+            std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
             caption_aot::native(c);
-            check(draws.size()==1 && draws[0].canvas && draws[0].canvas->width==width && !draws[0].paint);
+            check(draws.size()==1 && !draws[0].canvas && bool(draws[0].paint)==!fault);
+            const auto &draw=draws[0];
+            check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
+            if(!fault)check(draw.paint->bounds==std::array<unsigned,4>{(1728+53)*16,(1824+19)*16,
+                                                                   (1728+207)*16,(1824+51)*16});
         }
+        check(title_uploads==3);
         struct Row {unsigned widget,sprite,texture,u,v,width,height,tex_w,tex_h;};
         constexpr Row panels[]{
             {0x417fc0,0x411a98,60,208,21,48,18,8,7},

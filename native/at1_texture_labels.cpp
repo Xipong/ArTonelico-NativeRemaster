@@ -59,7 +59,9 @@ struct State {
     std::vector<Face> faces;
     at1::identity::Hash profile{}, catalog_digest{};
     std::vector<Label> labels;
+    ui::Canvas status_title;
 } state;
+constexpr int system_width=74;
 Counters stats;
 bool span(std::uint32_t a, std::size_t n) { return a >= 0x100000 && n <= kRamSize && a <= kRamSize - n; }
 template<class T> T read(std::uint32_t a) {
@@ -155,7 +157,7 @@ constexpr CaptionMetrics caption_metrics(CaptionStyle style) {
     case CaptionStyle::menu: return {16, 8, true};
     case CaptionStyle::status_gradient: return {10, 8, true};
     case CaptionStyle::status_neutral: return {9, 8, true};
-    case CaptionStyle::system_option: return {12, 6, true};
+    case CaptionStyle::system_option: return {13, 4, true};
     case CaptionStyle::save_empty: return {0, 28, false};
     case CaptionStyle::formation: return {12, 8, true};
     case CaptionStyle::shop_category: return {8, 6, true};
@@ -187,10 +189,13 @@ constexpr bool is_result_style(CaptionStyle style) {
 bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
                int *baseline=nullptr, CaptionStyle style=CaptionStyle::menu) {
     if(baseline) *baseline=-1;
-    const auto [inset, tracking, fit_width]=caption_metrics(style);
+    // A heading occupies the shared menu rail, not the Japanese glyph cell.
+    // Use the entire line at the chosen cap height, with denser spacing only
+    // in this role. The two longest complete translations need 64-67% width.
+    const auto [inset, tracking, fit_width]=l.layout==1 ? CaptionMetrics{16,4,true} : caption_metrics(style);
     // The longest enemy name needs 69.58% after rounding to the 4x lattice.
     // Keep its authored minimum em and the same spacing as the other names.
-    const int minimum_ink_width = style == CaptionStyle::shop_category ? 550 :
+    const int minimum_ink_width = l.layout==1 ? 620 : style == CaptionStyle::shop_category ? 550 :
         style == CaptionStyle::enemy_name ? 695 :
         style == CaptionStyle::system_option ? 650 : menu_min_ink_width_per_mille;
     const bool status_gradient=style==CaptionStyle::status_gradient;
@@ -275,7 +280,16 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
             blue_gradient ? dilate(ink,w,h,5) : Mask{};
         const auto shade=blue_gradient || style==CaptionStyle::heading ? shadow(rim,w,h) : Mask{};
         const int free=cw-w-8*l.padding;
-        const int ox=4*l.padding+(l.align==1 ? free/2 : l.align==2 ? free : 0),oy=(ch-h)/2;
+        const int ox=4*l.padding+(l.align==1 ? free/2 : l.align==2 ? free : 0);
+        int oy=(ch-h)/2;
+        if(l.layout==1 || style==CaptionStyle::system_option) {
+            // Center one cap-to-descender band, not each word's lit pixels.
+            // Keep unusually tall custom captions inside the reserved rim.
+            const auto *cap=glyph(*face,U'Н'), *tail=glyph(*face,U'р');
+            if(!cap || !tail)return false;
+            const int line=(ch-cap->y-tail->y-int(tail->height))/2;
+            oy=std::clamp(line+top-inset,4*l.padding,ch-h-4*l.padding);
+        }
         canvas.width=unsigned(l.width); canvas.height=unsigned(l.height); canvas.raster_scale=4;
         canvas.rgba.assign(std::size_t(cw)*ch,0);
         for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
@@ -1300,7 +1314,8 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
                      l.sprite == at1_item_sheet::page_caption_sprite && l.align == 2 &&
                      l.width == at1_item_sheet::page_caption_width &&
                      l.height == at1_item_sheet::page_caption_height) ||
-                    (l.layout == 0 && l.width == ps2::load<std::int16_t>(source->bytes.data() + 10) &&
+                    (l.layout == 0 && (l.width == ps2::load<std::int16_t>(source->bytes.data() + 10) ||
+                        (source->paint==CaptionStyle::system_option && l.width==system_width)) &&
                      l.height == ps2::load<std::int16_t>(source->bytes.data() + 12)), "native label geometry drift");
             const auto size = word();
             require(size > 0 && size <= 480 && size <= bytes.size() - at, "label UTF-8 bounds");
@@ -1324,6 +1339,10 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
                 face.glyphs.push_back(font.rasterize(at1::caption_outline::scalar(i), em));
             faces.push_back(std::move(face));
         }
+        // The picker and the character sheet share the translated string, not
+        // its role. Only the picker occupies the full menu heading rail.
+        ui::Canvas status_title;
+        const auto title=std::find_if(labels.begin(),labels.end(),[](const auto &v){return v.layout==1;});
         for (std::size_t i = 0; i < labels.size(); ++i) {
             auto &label = labels[i];
             const auto &source = *sources[i];
@@ -1337,15 +1356,28 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
                 label.source_image=at1_caption_image::prepare(label.prepared);
                 label.prepared={};
             } else label.prepared.retain_caption();
+            if(label.sprite==0x411f88 && title!=labels.end()) {
+                Label picker;
+                picker.text=label.text;
+                picker.layout=1; picker.width=title->width; picker.height=title->height;
+                picker.preferred=title->preferred; picker.minimum=title->minimum;
+                picker.align=1;
+                if(outline_a(picker,faces,status_title))status_title.retain_caption();
+            }
             label.text.clear();
         }
         charge_outline=render_charge_outline(font);
         state.faces = std::move(faces); state.labels = std::move(labels); state.profile = b.profile_sha256;
+        state.status_title=std::move(status_title);
         state.catalog_digest = catalog_digest;
         state.ready = true;
         charge_glyph=paint_charge_digit;
         prepare_pc_font();
         projected_save_caption=draw_projected_save_caption;
+        system_caption_width=[](std::uint32_t sprite) {
+            const auto it=std::find_if(state.labels.begin(),state.labels.end(),[=](const auto &l){return l.sprite==sprite;});
+            return it!=state.labels.end() && it->source_image ? unsigned(it->width) : 0u;
+        };
         state.shared_titles = std::any_of(state.labels.begin(),state.labels.end(),[](const Label &l){return l.layout==1;});
         stats.loaded = state.labels.size();
         stats.font_glyphs = state.faces.size() * at1::caption_outline::glyph_count;
@@ -1387,15 +1419,31 @@ static unsigned title_parent(const Cpu &c,const Binding &b,unsigned seam,unsigne
     if (!shared_titles(b) || seam!=0x116690 || widget!=0x419760 || read<std::int16_t>(widget+4)!=130 || read<std::int16_t>(widget+6)!=19 ||
         c.r[22].d[0]!=1728*16 || c.r[30].d[0]!=1824*16 || !span(sp,2344) ||
         read<std::uint64_t>(sp+2216)!=0x1163f4 || read<std::uint64_t>(sp+2256)!=0x11907c ||
-        read<std::uint64_t>(sp+2272)!=0x11e4e8 || read<std::uint64_t>(sp+2304)!=0x11e430 ||
-        read<std::uint64_t>(sp+2336)!=0x2bfb88) return 0;
+        read<std::uint64_t>(sp+2272)!=0x11e4e8 || read<std::uint64_t>(sp+2304)!=0x11e430) return 0;
     const auto owner=read<std::uint64_t>(sp+2224);
     if (owner<0x100064 || owner>kRamSize-200 || !span(unsigned(owner)-100,300) ||
-        read<std::uint64_t>(sp+2288)!=owner || read<std::uint64_t>(sp+2320)!=owner ||
-        read<std::uint32_t>(unsigned(owner))!=widget ||
-        read<std::uint32_t>(unsigned(owner)-100)!=0x418170 || read<std::uint32_t>(unsigned(owner)+100)!=0x426c90 ||
-        read<std::uint32_t>(unsigned(owner)+8)!=0 || read<std::uint32_t>(unsigned(owner)+96)!=1 ||
-        read<std::uint32_t>(unsigned(owner)+108)!=(20u<<16|209u)) return 0;
+        read<std::uint64_t>(sp+2288)!=owner || read<std::uint32_t>(unsigned(owner))!=widget ||
+        read<std::uint32_t>(unsigned(owner)-100)!=0x418170 ||
+        read<std::uint32_t>(unsigned(owner)+8)!=0 || read<std::uint32_t>(unsigned(owner)+96)!=1) return 0;
+    const auto caller=read<std::uint64_t>(sp+2336);
+    const auto index=read<std::uint16_t>(widget+8);
+    if(index==6 || index==7) {
+        // 3097e0 binds the title at carousel+100. Unlike 2bfb44, 30bfb0
+        // saves the screen context in s0, not the title owner. It draws no
+        // secondary heading. 30c138 selects index 6 (Save) or 7 (Load).
+        const auto carousel=unsigned(owner)-100;
+        if(caller!=0x30bfe8 || !span(sp,2368) || !span(carousel,63104) ||
+           read<std::uint64_t>(sp+2320)!=0xade9c0 || !span(b.global_pointer-20544,4) ||
+           read<unsigned>(b.global_pointer-20544)!=carousel ||
+           read<std::uint16_t>(carousel+63078)!=(index==6 ? 3 : 2) ||
+           read<unsigned>(0x30bfd8)!=0x8f85afc0 || read<unsigned>(0x30bfdc)!=0x24a50064 ||
+           read<unsigned>(0x30bfe0)!=0x0c0478f5 || read<unsigned>(0x30bfe4)!=0x0200202d)return 0;
+        const auto parent=read<std::uint64_t>(sp+2360);
+        return parent==0x30c31c || parent==0x30c3a0 ? unsigned(owner) : 0;
+    }
+    if(caller!=0x2bfb88 || read<std::uint64_t>(sp+2320)!=owner ||
+       read<std::uint32_t>(unsigned(owner)+100)!=0x426c90 ||
+       read<std::uint32_t>(unsigned(owner)+108)!=(20u<<16|209u))return 0;
     return unsigned(owner);
 }
 
@@ -1422,9 +1470,9 @@ static bool draw_status_title(const Cpu &c,const Binding &b,unsigned sp,screen_s
     // 11e3d4 also rejects hidden or fully faded lists (11e3fc / 11e410).
     if(actor<8 && read<std::uint8_t>(name+17) && read<std::uint8_t>(name+44))draw.material_only=true;
     else {
-        auto canvas=label->prepared;
+        auto canvas=state.status_title.caption ? state.status_title : label->prepared;
         const auto &a=draw.vertices[0],&z=draw.vertices[1];
-        canvas.x=130-int(canvas.width)/2;canvas.y=19+(25-int(canvas.height))/2;
+        canvas.x=130-int(canvas.width)/2; canvas.y=19+std::max(0,(25-int(canvas.height))/2);
         canvas.tint=a.rgba;
         canvas.visual_owner={ui::VisualProducer::texture_label,0x419760,0};
         canvas.source_paint=ui::SourcePaint{int(a.x)-1728*16,int(a.y)-1824*16,
@@ -1512,8 +1560,8 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     if (row->layout == 2 && (seam != 0x118b58 ||
         !at1_item_sheet::page_caption_header(sp-96,widget))) return false;
     if (row->layout == 1) {
-        // Exact widened title route: exact shared title, its real list/wrapper/
-        // owning parent frame, including the 11e3d4 update wrapper (32 bytes).
+        // Widen a title only with its real menu/carousel parent frame,
+        // including the 11e3d4 update wrapper (32 bytes).
         // A copied widget or the same atlas ID cannot opt in.
         if(!title_parent(c,b,seam,widget,sp))return false;
     }
@@ -1559,7 +1607,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         constexpr std::uint64_t menu_caption_image=0xca13000000000000ull;
         const scene_source::ImageSource source{menu_caption_image|sprite,0,0};
         const auto &image=*row->source_image;
-        if (row->layout) {
+        if (row->layout || row->width!=original_width) {
             const auto ink_width=unsigned(row->width)*16,ink_height=unsigned(row->height)*16;
             if (fx<0 || fy<0 || fx+ink_width>65535 || fy+ink_height>65535) return false;
             require(at1_caption_image::paint(c,image,source,{0,0,ink_width*image.scale,ink_height*image.scale},draw),
@@ -1679,8 +1727,14 @@ bool draw_system_source(Cpu &c,std::uint32_t sprite,screen_source::Draw &draw) {
     if(draw.texture.image!=image || !caption_texels(sprite,draw,field(0),field(2),field(4),field(10),field(12)) ||
        (draw.vertices[0].rgba>>24)>128)return false;
     const scene_source::ImageSource identity{0xca13000000000000ull|sprite,0,0};
-    require(at1_caption_image::paint(c,*label->source_image,identity,field(2),field(4),draw),
+    const auto &ink=*label->source_image;
+    const auto &origin=draw.vertices[0];
+    const unsigned w=unsigned(label->width)*16, h=unsigned(label->height)*16;
+    if(!source_bounds(draw,origin.x,origin.y,field(10),field(12)) ||
+       origin.x+w>65535 || origin.y+h>65535)return false;
+    require(at1_caption_image::paint(c,ink,identity,{0,0,w*ink.scale,h*ink.scale},draw),
             "Native System caption image could not match its owned sprite");
+    draw.paint->bounds=std::array<unsigned,4>{origin.x,origin.y,origin.x+w,origin.y+h};
     ++stats.matched;++stats.submitted;
     return true;
 }
