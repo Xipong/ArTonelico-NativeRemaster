@@ -55,6 +55,25 @@ int main() try {
     const auto b=binding();
     page::write(0x56e288,0x3f800000u);page::write(0x56e28c,0x3f800000u);
     page::write<std::uint8_t>(b.fade,128);page::write(0xa7a778,0x80808080u);
+    // Expanding a localized caption must expand that label's action only.
+    // Standalone/original/partially translated menus keep their own sprite.
+    {
+        using namespace at1::system_menu;
+        constexpr std::array<at1::pc_settings::Sprite,1> sprite{{{108,0,0,35,13,36,14}}};
+        constexpr std::array<Element,2> elements{{
+            {PaintKind::sprite,{0,0,0,0},{},123,0,1,-1,-1,-1,0},
+            {PaintKind::sprite,{0,38,0,0},{},124,0,1,-1,-1,-1,1}}};
+        page::PreparedPage prepared{};prepared.model.root=true;prepared.root_skin={elements,sprite};
+        for(bool translated:{false,true}) {
+            if(translated)ps2::at1_texture_labels::system_caption_width=+[](std::uint32_t id){return id==123?74u:0u;};
+            page::PointerSnapshot pointer;page::PageScene scene;
+            page::SceneScale scale{0};
+            page::prepare_root_scene(scale,b,prepared,&pointer,1728*16,1824*16,scene);
+            check(pointer.original[0].shown && pointer.original[0].bounds16[2]==16*(translated?74:36));
+            check(pointer.original[1].shown && pointer.original[1].bounds16[2]==16*36);
+        }
+        ps2::at1_texture_labels::system_caption_width=nullptr;
+    }
     for(int residue=0;residue<4;++residue) {
         const std::array raw{200*16+residue,100*16+3,300*16+residue,110*16+3};
         const auto original=prepare(b,residue);

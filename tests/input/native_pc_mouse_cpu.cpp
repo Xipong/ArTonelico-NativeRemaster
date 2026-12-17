@@ -314,7 +314,7 @@ int main() {
     check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
     // Both aspects use the visible plate including padding outside glyphs.
     draw();seal();const auto classic=page::pointer_shown.bounds[0];
-    constexpr std::array first_row{235,79,557,105};
+    constexpr std::array first_row{277,77,539,107};
     check(classic==std::array{pu*first_row[0],pu*first_row[1],pu*first_row[2],pu*first_row[3]});
     // In normalized coordinates test the first/last accepted sample and the
     // adjacent rejected sample on each edge, not just the published rectangle.
@@ -337,8 +337,8 @@ int main() {
     const auto box=[&](int x,int y,int width,int height) {
         return std::array{80*pu+72*(179+x),pu*(52+y),80*pu+72*(179+x+width),pu*(52+y+height)};
     };
-    const auto row_box=box(43,27,384,26),next_row_box=box(47,65,384,26);
-    const auto left_arrow_box=box(23,30,16,20),right_arrow_box=box(431,30,16,20);
+    const auto row_box=box(98,25,262,30),next_row_box=box(105,63,262,30);
+    const auto left_arrow_box=box(78,30,16,20),right_arrow_box=box(364,30,16,20);
     check(page::pointer_shown.bounds[0]==row_box);
     check(page::pointer_shown.arrow_row==0);
     check(page::pointer_shown.arrows==std::array{left_arrow_box,right_arrow_box});
@@ -411,8 +411,8 @@ int main() {
             rendered_label.push_back(char32_t(quad.glyph.alpha4[0]) | (char32_t(quad.glyph.alpha4[12]) << 8));
         check(rendered_label==U"Настройки ПКВыйти на рабочий стол");
         const auto root_x=[&](int x){return wide?80*pu+72*x:pu*x;};
-        check(page::pointer_shown.bounds[0]==std::array{root_x(251),378*pu,root_x(383),404*pu});
-        check(page::pointer_shown.bounds[1]==std::array{root_x(391),378*pu,root_x(605),404*pu});
+        check(page::pointer_shown.bounds[0]==std::array{root_x(277),371*pu,root_x(395),401*pu});
+        check(page::pointer_shown.bounds[1]==std::array{root_x(401),371*pu,root_x(583),401*pu});
         // Root right-click is deliberately not advertised as Back.
         const auto &r=page::pointer_shown.bounds[0];
         const auto right=transport.click(ps2::pc_frame,int(std::int64_t(r[0]+r[2])*65536/(2*pu*640)),

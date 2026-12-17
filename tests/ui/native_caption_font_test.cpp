@@ -86,6 +86,11 @@ void run(unsigned selected,const std::string &variant={}) {
     st64(stack+64,owner); st64(stack+80,variant=="wrapper" ? 0x2bfb88 : 0x11e430);
     st64(stack+96,variant=="owner" ? owner+100 : owner);
     st64(stack+112,variant=="caller" ? 0x2bfb60 : 0x2bfb88);
+    if(!ordinary && (selected==6 || selected==7)) {
+        st32(at1_texture_label_binding.global_pointer-20544,owner-100);
+        st16(owner-100+63078,selected==6?3:2);
+        st64(stack+96,0xade9c0);st64(stack+112,0x30bfe8);st64(stack+136,0x30c31c);
+    }
     st32(context+48,123);st32(context+100,0);
     st64(0xa7a778,std::uint64_t(tint)|(std::uint64_t(0x3f800000)<<32));st32(0xc265dc,tint>>24);
     st32(0x56e288,0x3f800000);st32(0x56e28c,0x3f800000);
@@ -123,7 +128,8 @@ void run(unsigned selected,const std::string &variant={}) {
             check((variant=="detail" && draw.material_only && !draw.canvas) ||
                   ((variant.empty() || variant=="back" || variant=="faded") && draw.canvas && draw.canvas->caption && draw.canvas->x>=53 &&
                    draw.canvas->x+draw.canvas->width<209),"status title collision or missing picker ink");
-            ++submitted;
+            if(draw.canvas)sink(*draw.canvas);
+            else ++submitted;
         } else if (ordinary) {
             check(draw.canvas.has_value(),"caption lost prepared native canvas");
             sink(*draw.canvas);
@@ -153,6 +159,7 @@ void run(unsigned selected,const std::string &variant={}) {
 void config_save_captions(bool enabled) {
     constexpr unsigned sp=stack-2320;
     constexpr unsigned bgm=0x42cf60;
+    at1_texture_labels::startup_binding=&at1_texture_label_binding;
     constexpr unsigned widgets[]{0x42cb70,0x42ccc0,0x42ce10,bgm,0x42d110,0x42d2c0,0x42b2b0,0x42b880};
     st32(0x56e288,0x3f800000);
     st32(0x56e28c,0x3f800000);
@@ -190,7 +197,18 @@ void config_save_captions(bool enabled) {
             continue;
         }
         ++translated;
-        const auto &image=caption_image(caption,width,height);
+        constexpr unsigned lane=74;
+        check(at1_texture_labels::system_caption_width &&
+              at1_texture_labels::system_caption_width(sprite)==lane,"System label hit/paint width drift");
+        const auto bounds=std::array<unsigned,4>{fx,fy,fx+lane*16,fy+height*16};
+        const auto uv=std::array<unsigned,4>{0,0,lane*64,height*64};
+        check(caption.paint && !caption.canvas && caption.paint->bounds==bounds && caption.paint->uv==uv,
+              "System label did not fit the reserved selector lane");
+        auto root=draw;
+        check(at1_texture_labels::draw_system_source(c,sprite,root) && root.paint &&
+              root.paint->bounds==bounds && root.paint->uv==uv &&
+              root.paint->texture.image==caption.paint->texture.image,"native System and widget paths disagree");
+        const auto &image=caption_images.at(caption.paint->texture.image.object);
         check(caption.vertices[0].x==fx && caption.vertices[0].y==fy &&
               caption.vertices[1].x==fx+width*16 && caption.vertices[1].y==fy+height*16 &&
               caption.vertices[0].z==1 && caption.vertices[0].rgba==0x80808080u,
@@ -203,7 +221,7 @@ void config_save_captions(bool enabled) {
             std::ofstream file(os::path(destination)/(std::to_string(sprite)+".rgba"),std::ios::binary);
             for(unsigned row=0;row<height*4;++row) {
                 const auto *pixels=image.pixels.data()+std::size_t(row)*image.width;
-                file.write(reinterpret_cast<const char*>(pixels),std::streamsize(width*4*sizeof(*pixels)));
+                file.write(reinterpret_cast<const char*>(pixels),std::streamsize(lane*4*sizeof(*pixels)));
             }
             check(bool(file),"config/save capture write");
         }
@@ -216,7 +234,7 @@ void config_save_captions(bool enabled) {
         check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,wrong_uv) && !wrong_uv.canvas,
               "foreign config/save UV admitted");
     }
-    check(translated==(enabled ? 6u : 0u) && at1_texture_labels::counters().submitted==translated,
+    check(translated==(enabled ? 6u : 0u) && at1_texture_labels::counters().submitted==2*translated,
           "config/save caption count");
     submitted=translated;
     original=std::size(widgets)-translated;
@@ -573,7 +591,7 @@ int main(int argc,char **argv) {
             check(submitted==1 && original==1,"ordinary caption accepted changed source texels");
             std::cout<<'{';
         } else if (mode=="all") {
-            constexpr unsigned ids[]={0,1,2,4,8,9,10,11,12,19};
+            constexpr unsigned ids[]={0,1,2,4,6,7,8,9,10,11,12,19};
             std::cout<<"{\"rows\":[";
             bool comma=false;
             for (auto id:ids) {

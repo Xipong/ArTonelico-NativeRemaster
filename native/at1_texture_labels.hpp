@@ -47,6 +47,9 @@ bool draw_stretched_source(Cpu &,const Binding &,screen_source::Draw &);
 // The admitted native System page already owns the immutable sprite recipe.
 // Reuse its selected caption image without manufacturing a guest widget frame.
 bool draw_system_source(Cpu &,std::uint32_t sprite,screen_source::Draw &);
+// Only occupied native System captions extend the matching label hit box.
+// Remains null for the unlocalized skin and the standalone menu fixture.
+inline constinit unsigned (*system_caption_width)(std::uint32_t sprite) = nullptr;
 // The slot carousel publishes via the native projected strip writer.
 using ProjectedSaveCaption = void (*)(Cpu &,const Binding &,screen_source::Draw &);
 inline constinit ProjectedSaveCaption projected_save_caption = nullptr;

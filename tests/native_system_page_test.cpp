@@ -137,7 +137,7 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
     const auto child=std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q){return q.y==0;});
     const bool wide_child=widescreen && child;
     check(at1::native_ui::valid(canvas) && canvas.y == (child ? 56 : 52) &&
-          canvas.x==179 && canvas.width==(wide_child?456u:432u),
+          canvas.x==179 && canvas.width==432u,
           "native canvas lost actual original pixel wrapper geometry");
     const at1::native_ui::CanvasTarget target{1,640,448,0,0,639,447,true};
     const char *why=target.refusal(canvas);
@@ -166,10 +166,10 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
             for (const auto &q:canvas.glyphs)
                 saw_mixed_ink |= q.glyph.alpha4[0]==std::uint8_t(U'Я') && q.glyph.alpha4[1]==std::uint8_t(U'Я'>>8) && q.glyph.alpha4[2]==0x9b;
         if(child) {
-            const int first_left = wide_child ? 53 : 66;
+            constexpr int first_left = 108;
             check(canvas.glyphs.front().x==first_left && canvas.glyphs.front().y==0,
                   "PC caption no longer follows the first plate");
-            constexpr int first_row_y=27+(26-14)/2-4;
+            constexpr int first_row_y=25+(30-14)/2-4;
             // Root navigation and the first pack action are centered;
             // adjustable values on the other pages use two columns.
             const bool first_is_action = !japanese_subpage || japanese_pages==0 || japanese_pages==4;
@@ -177,11 +177,11 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
                 return q.y==first_row_y;
             });
             check(first!=canvas.glyphs.end() &&
-                  (first_is_action ? first->x>first_left && first->x<first_left+(wide_child?182:151) : first->x==first_left),
+                  (first_is_action ? first->x>first_left && first->x<first_left+121 : first->x==first_left),
                   "first settings row isn't aligned to its plate");
             if (japanese_subpage && japanese_pages==5 && !ps2::ld64(0x01800000 - 192 + 24)) {
                 for (int i=0;i<4;++i) {
-                    const int y=first_row_y+38*i, left=first_left+(wide_child?4:6)*i;
+                    const int y=first_row_y+38*i, left=first_left+44*i/6;
                     const auto has_ink=[&](bool value) {
                         return std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[&](const auto &q) {
                             return q.y==y && (value ? q.x>left+150 : q.x==left) &&
@@ -220,7 +220,7 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
         for(const auto &q:canvas.glyphs)if(canvas.y+q.y >= 52+310) {
             const auto y=canvas.y+q.y;
             check(y==52+310 || y==52+324,"help escaped its two apertures");
-            const int left=wide_child?77:152, right=wide_child?441:394;
+            constexpr int left=152, right=394;
             check(at1::native_ui::origin24(q)>=left*24 && at1::native_ui::right24(q)<=right*24,
                   "typed help escaped the Sound caption inset");
             next_lines+=y==52+324;
@@ -243,7 +243,7 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
 
     }
     if(!child && std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q) {
-        return q.y==332 && q.x>=342 && q.x<416;
+        return q.y==327 && q.x>=320 && q.x<394;
     })) {
         if (ps2::ld32(0x01800000-192+36))saw_exit_confirmation=true;
         else saw_exit_label=true;
@@ -545,14 +545,19 @@ void fixture_chrome(Cpu &cpu,std::span<const at1::pc_settings::ChromeSprite> act
         }
         root_caption_source=0;
         const bool campaign=ld64(h+40)==b.wrapper_caller;
-        draw(selected==6?selection_art:plate_art,{campaign?72:207,326,132,26},selected==6);++pc_entry_plates;
-        if(campaign)draw(selected==7?selection_art:plate_art,{212,326,214,26},selected==7);
+        const auto action=[&](Rect r,unsigned index) {
+            draw(plate_art,r);
+            if(selected==index)draw(selection_art,r,true);
+            draw(bezel_art,r);
+        };
+        action(campaign?Rect{98,319,118,30}:Rect{142,319,262,30},6);++pc_entry_plates;
+        if(campaign)action({222,319,182,30},7);
         root_reference_ready=true;
     }
     else {
         const auto v=host_view();const auto layout=at1::pc_settings::layout(v);
-        const auto row=[&](unsigned i){return Rect{widescreen?43+4*int(i):56+6*int(i),27+38*int(i),widescreen?384:322,26};};
-        const Rect help{widescreen?67:142,302,widescreen?384:262,44};
+        const auto row=[&](unsigned i){return Rect{98+44*int(i)/6,25+38*int(i),262,30};};
+        const Rect help{142,302,262,44};
         for(unsigned i=0;i<layout.count;++i)draw(plate_art,row(i));
         draw(plate_art,help);draw(selection_art,row(selected),true);
         for(unsigned i=0;i<layout.count;++i)draw(bezel_art,row(i));
@@ -563,8 +568,8 @@ void fixture_chrome(Cpu &cpu,std::span<const at1::pc_settings::ChromeSprite> act
         if(adjust) {
             const auto r=row(selected);const auto sprite=b.pc_skin[arrow_art];
             for(bool right:{false,true}) {
-                const int x=right?r.x+r.width+4:r.x-(widescreen?20:21);
-                chrome_reference.push_back({sprite,{(1728+179+x)*16,(1824+52+r.y+3)*16,16*16,20*16},
+                const int x=right?r.x+r.width+4:r.x-20;
+                chrome_reference.push_back({sprite,{(1728+179+x)*16,(1824+52+r.y+5)*16,16*16,20*16},
                     right?SpriteMode::mirrored:SpriteMode::ordinary,true});
             }
         }
@@ -790,11 +795,11 @@ int main(int argc, char **argv) {
         diagnostic_note.assign(95, 'W'); // full host buffer, visible cap30
         expected_diagnostic_ink.assign(30,'W');expected_note_wrap=true;
         wrapper(true);
-        // The same edited heading can fit the wide page but exceed the
-        // classic canvas. Keep the two-line help visible in either case.
+        // Both views share the same source panel and two-line help well.
+        // Overlong edits must not escape onto the background.
         for(bool wide:{false,true}) {
             widescreen=wide;
-            for(unsigned count:{26u,28u,29u}) {
+            for(unsigned count:{22u,23u,24u}) {
                 const auto catalog=at1::pc_settings_text::Catalog::parse(
                     "AT1-PC-SETTINGS-LANG 1\nsettings.title = "+std::string(count,'W')+"\n",
                     at1::pc_settings::text_fields);
@@ -802,7 +807,7 @@ int main(int argc, char **argv) {
                 menu::host_set_pc_settings_text(*catalog);
                 last_pc_heading.clear();
                 wrapper(true);
-                const bool fits=(wide?53:66)+14*count<=(wide?456:432);
+                const bool fits=108+14*count<=432;
                 check(last_pc_heading==(fits?std::u32string(count,U'W'):U"Настройки ПК"),
                       "PC heading did not fall back at the actual canvas edge");
             }

@@ -126,6 +126,27 @@ class CaptionFontTests(unittest.TestCase):
             with self.subTest(patch=patch), self.assertRaises(ValueError):
                 labels.caption_fields(dict(r,**patch),source,{})
 
+    def test_shipped_heading_roles(self):
+        profile,_=labels.profile()
+        assets=labels.load(ROOT/'localization/ru-opening/menu-labels.json')['assets']
+        headings,options={},{}
+        for source in profile['labels']:
+            is_heading=source['table']=='00411c18' and source['index'] in {0,1,2,4,6,7,8,9,10,11,12,19}
+            if not is_heading and source.get('paint')!='system-option':
+                continue
+            asset=next(a for a in assets if a['id']==source['asset_id'])
+            region=next(r for r in asset['text_regions'] if r['rect']==source['rect'])
+            text,(em,minimum,_,_,width,height),shared=labels.caption_fields(region,source,asset)
+            if is_heading:
+                headings[source['index']]=(em,minimum,shared,width,height)
+            else:
+                options[source['ja']]=(em,minimum,shared,width)
+                self.assertEqual(text,region['ru'])
+        self.assertEqual(len(headings),12)
+        self.assertEqual(set(headings.values()),{(20,20,1,154,32)})
+        self.assertEqual(len(options),6)
+        self.assertEqual(set(options.values()),{(14,14,0,74)})
+
     def test_actual_font_producer_runtime_and_visual(self):
         rpk=os.environ.get('AT1_LABEL_RPK')
         if not rpk:
@@ -174,11 +195,11 @@ class CaptionFontTests(unittest.TestCase):
 
             execute('enabled',payload)
             execute('ordinary',payload)
-            execute('status',payload)
+            execute('status',payload,True)
             execute('status-disabled')
             execute('map',payload)
             execute('map-disabled')
-            execute('config-save',payload)
+            execute('config-save',payload,True)
             execute('config-save-disabled')
             execute('extra',payload)
             execute('extra-disabled')
@@ -213,6 +234,28 @@ class CaptionFontTests(unittest.TestCase):
             outcomes={row['index']:bool(row['submitted']) for row in result['rows']}
             wide=[row for row in report['labels'] if row['native_layout']=='shared-title-left']
             self.assertEqual(outcomes,{row['index']:True for row in wide})
+            # Read the rendered body, not the nominal em or descenders.
+            # The first capital's vertical band stays on the same baseline
+            # even when the rest of the heading contains descenders.
+            from PIL import Image
+            def leading_ink(name,width,height):
+                image=Image.frombytes('RGBA',(width*4,height*4),(captures/f'{name}.rgba').read_bytes())
+                x0,y0,x1,y1=image.getchannel('A').getbbox()
+                self.assertGreater(min(x0,y0,image.width-x1,image.height-y1),0)
+                pixels=image.load()
+                band=[]
+                for x in range(x0,x1):
+                    column=[y for y in range(y0,y1) if pixels[x,y][3]>=120 and pixels[x,y][0]<120]
+                    if band and not column:
+                        break
+                    band.extend(column)
+                return min(band),max(band)
+            caps=[leading_ink(index,154,32) for index in [*outcomes,20]]
+            self.assertEqual(len(set(caps)),1)
+            rows=[leading_ink(int(row['sprite'],16),*row['admitted_extent'])
+                  for row in report['labels'] if row['paint']=='system-option']
+            self.assertGreater(caps[0][1]-caps[0][0],max(b-a for a,b in rows))
+            self.assertLessEqual(max(a for a,b in rows)-min(a for a,b in rows),3)
             execute('disabled')
             revised=labels.load(recipes)
             help_region=next(row for asset in revised['assets'] for row in asset['text_regions'] if row['ja']=='ヘルプ')

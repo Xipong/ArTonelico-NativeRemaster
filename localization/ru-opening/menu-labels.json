@@ -79,8 +79,8 @@
             24
           ],
           "native_layout": "shared-title-left",
-          "font_size": 24,
-          "minimum_font_size": 16,
+          "font_size": 20,
+          "minimum_font_size": 20,
           "align": "center",
           "padding": 0
         },
@@ -94,8 +94,8 @@
             25
           ],
           "native_layout": "shared-title-left",
-          "font_size": 24,
-          "minimum_font_size": 16,
+          "font_size": 20,
+          "minimum_font_size": 20,
           "align": "center",
           "padding": 0
         },
@@ -109,8 +109,8 @@
             24
           ],
           "native_layout": "shared-title-left",
-          "font_size": 24,
-          "minimum_font_size": 16,
+          "font_size": 20,
+          "minimum_font_size": 20,
           "align": "center",
           "padding": 0
         },
@@ -139,8 +139,8 @@
             25
           ],
           "native_layout": "shared-title-left",
-          "font_size": 24,
-          "minimum_font_size": 16,
+          "font_size": 20,
+          "minimum_font_size": 20,
           "align": "center",
           "padding": 0
         },
@@ -301,10 +301,10 @@
             65,
             25
           ],
-          "native_layout": "original",
-          "font_size": 19,
-          "minimum_font_size": 10,
-          "align": "left",
+          "native_layout": "shared-title-left",
+          "font_size": 20,
+          "minimum_font_size": 20,
+          "align": "center",
           "padding": 0
         },
         {
@@ -316,10 +316,10 @@
             60,
             25
           ],
-          "native_layout": "original",
-          "font_size": 19,
-          "minimum_font_size": 10,
-          "align": "left",
+          "native_layout": "shared-title-left",
+          "font_size": 20,
+          "minimum_font_size": 20,
+          "align": "center",
           "padding": 0
         },
         {
@@ -332,8 +332,8 @@
             25
           ],
           "native_layout": "shared-title-left",
-          "font_size": 24,
-          "minimum_font_size": 16,
+          "font_size": 20,
+          "minimum_font_size": 20,
           "align": "center",
           "padding": 0
         },
@@ -347,8 +347,8 @@
             25
           ],
           "native_layout": "shared-title-left",
-          "font_size": 24,
-          "minimum_font_size": 16,
+          "font_size": 20,
+          "minimum_font_size": 20,
           "align": "center",
           "padding": 0
         },
@@ -362,8 +362,8 @@
             25
           ],
           "native_layout": "shared-title-left",
-          "font_size": 24,
-          "minimum_font_size": 16,
+          "font_size": 20,
+          "minimum_font_size": 20,
           "align": "center",
           "padding": 0
         }
@@ -419,8 +419,8 @@
             25
           ],
           "native_layout": "shared-title-left",
-          "font_size": 24,
-          "minimum_font_size": 16,
+          "font_size": 20,
+          "minimum_font_size": 20,
           "align": "center",
           "padding": 0
         },
@@ -434,8 +434,8 @@
             25
           ],
           "native_layout": "shared-title-left",
-          "font_size": 24,
-          "minimum_font_size": 16,
+          "font_size": 20,
+          "minimum_font_size": 20,
           "align": "center",
           "padding": 0
         },
@@ -449,8 +449,8 @@
             25
           ],
           "native_layout": "shared-title-left",
-          "font_size": 24,
-          "minimum_font_size": 16,
+          "font_size": 20,
+          "minimum_font_size": 20,
           "align": "center",
           "padding": 0
         }
@@ -487,8 +487,7 @@
           "font_size": 14,
           "minimum_font_size": 14,
           "align": "left",
-          "padding": 0,
-          "render": "Вибро"
+          "padding": 0
         },
         {
           "ja": "音声",
@@ -506,7 +505,7 @@
         },
         {
           "ja": "BGM",
-          "ru": "BGM",
+          "ru": "Музыка",
           "rect": [
             0,
             75,

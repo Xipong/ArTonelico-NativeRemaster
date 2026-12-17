@@ -447,7 +447,7 @@ int main(int argc,char **argv){try{
         std::array<std::array<unsigned,4>,2> classic_uv{};
         for(bool wide:{false,true})for(unsigned right:{0u,1u}) {
             host.widescreen=wide;
-            const auto shape=page::child_arrow(page::child_plate(0,wide),right,wide);
+            const auto shape=page::child_arrow(page::child_plate(0),right);
             const auto s=page::read<std::uint32_t>(root+root_arrows[right]*48);
             page::write(context,ps2::kScratchpadBase);page::write(context+48,0u);
             page::write<std::uint64_t>(0xa80000-22664,0x80808080);
