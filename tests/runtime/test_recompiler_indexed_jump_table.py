@@ -15,6 +15,7 @@ BASE, TABLE = 0x10000, 0x1FFFC
 JR, FIRST, LAST = BASE + 0x24, BASE + 0x60, BASE + 0x4010
 SPLIT_JR = BASE + 0x38
 SCALE_DELAY_JR = BASE + 0x20
+HOP_JR = BASE + 0x2C
 
 
 def elf_fixture(path, fault=None, split=False, variant='inline'):
@@ -27,6 +28,8 @@ def elf_fixture(path, fault=None, split=False, variant='inline'):
         data = data[:8]  # second slot exists only in zero-fill, not in the ELF
     if fault == 'inline_pointer_entry':
         data = struct.pack('<I', BASE + 0x10) + data[4:]
+    if fault == 'hop_pointer_entry':
+        data = struct.pack('<I', BASE + 0x18) + data[4:]
     if fault == 'split_delay_entry':
         data = struct.pack('<I', BASE + 0x18) + data[4:]
     if variant == 'nested':
@@ -77,6 +80,19 @@ def elf_fixture(path, fault=None, split=False, variant='inline'):
              0x51E0000D if fault == 'scale_delay_likely' else 0x11E0000D,
              0x000E7880, 0x3C0E0002, 0x25CEFFFC,
              0x01EE7821, 0x8DEF0000, 0x01E00008, 0x24C60001)
+    if variant == 'hop':
+        code[:0x34] = bytes(0x34)
+        emit(BASE, 0x248EFFF9, 0x2DCF0002,
+             0x15E00003, 0x25C80001,  # bne t7,zero,scale; keeps the index
+             0x08004010, 0x24E70001,  # j default; distinct delay slot
+             0x000E7880, 0x3C0E0002, 0x25CEFFFC,
+             0x01EE7821, 0x8DEF0000, 0x01E00008, 0x24C60001)
+        if fault == 'hop_signed_bound':
+            emit(BASE + 4, 0x29CF0002)  # slti: negative indices can pass
+        if fault == 'hop_index_clobber':
+            emit(BASE + 0x0C, 0xDFAE0000)  # ld t6,0(sp) in the BNE slot
+        if fault == 'hop_fallback_reenters':
+            emit(BASE + 0x10, 0x08004006)
     if variant == 'other-load':
         emit(BASE, 0x648EFFF9)  # daddiu instead of addiu before the bound
         emit(BASE + 12, 0x25C80001)  # independent ALU operation in the guard slot
@@ -96,6 +112,8 @@ def elf_fixture(path, fault=None, split=False, variant='inline'):
         emit(BASE + 0x40, 0x08004009, 0)
     if fault == 'inline_guard_bypass':
         emit(BASE + 0x40, 0x08004002, 0)
+    if fault == 'hop_direct_entry':
+        emit(BASE + 0x40, 0x08004006, 0)  # a second edge to scale
     if fault == 'inline_interior_entry':
         emit(BASE + 0x40, 0x08004004, 0)
     for target, value in [(FIRST, 0x11), (LAST, 0x22), (BASE + 0xA0, 0x33), (BASE + 0xC0, 0x44)]:
@@ -532,12 +550,12 @@ def test_native_range_rejects_ambiguous_source_control(toolchain, tmp_path, row,
     assert not output.exists()
 
 
-@pytest.mark.parametrize('variant', ('inline', 'split', 'likely', 'scale-delay', 'other-load'))
+@pytest.mark.parametrize('variant', ('inline', 'split', 'likely', 'scale-delay', 'other-load', 'hop'))
 def test_emitted_switch_consumer(toolchain, tmp_path, variant):
     compiler, translator = toolchain
     elf = tmp_path / 'switch.elf'
     elf_fixture(elf, split=variant == 'split', variant=variant)
-    site = SPLIT_JR if variant == 'split' else SCALE_DELAY_JR if variant == 'scale-delay' else JR
+    site = {'split': SPLIT_JR, 'scale-delay': SCALE_DELAY_JR, 'hop': HOP_JR}.get(variant, JR)
     for name, options in [('old', []), ('bounded', ['--indexed-jump-table', f'{site:x}']),
                           ('auto-bounded', ['--discover-indexed-jump-tables', '--stats'])]:
         generated = tmp_path / name
@@ -588,7 +606,10 @@ def test_rejects_unproven_split_table(toolchain, tmp_path, fault):
     ('inline', 'inline_guard_bypass'), ('inline', 'inline_pointer_entry'),
     ('inline', 'annulled_bound'), ('inline', 'index_clobber'),
     ('inline', 'truncated'), ('split', 'split_delay_entry'),
-    ('split', 'split_second_predecessor'), ('scale-delay', 'scale_delay_likely')))
+    ('split', 'split_second_predecessor'), ('scale-delay', 'scale_delay_likely'),
+    ('hop', 'hop_signed_bound'), ('hop', 'hop_index_clobber'),
+    ('hop', 'hop_fallback_reenters'), ('hop', 'hop_direct_entry'),
+    ('hop', 'hop_pointer_entry')))
 def test_automatic_discovery_does_not_promote_unproven_tables(toolchain, tmp_path, variant, fault):
     _, translator = toolchain
     elf = tmp_path / 'invalid.elf'

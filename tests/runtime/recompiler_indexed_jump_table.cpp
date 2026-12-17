@@ -37,6 +37,7 @@ int main(int argc, char **argv) {
         stop_reason.clear();
         dispatch(c, 0, 0);
         assert(c.r[6].d[0] == (in_range ? 1u : 0u));
+        if (mode.starts_with("hop-")) assert(c.r[7].d[0] == (in_range ? 0u : 1u));
         if (!bounded && in_range) {
             assert(stop_reason.starts_with("missing code at "));
             if (exact_budget) assert(c.budget == 89);
