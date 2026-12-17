@@ -169,6 +169,7 @@ EXTENTS = (
     (0x1ba858, 0x1bac24, (2, 18, 19)),
     (0x1bac24, 0x1bad5c, (18, 19)),
     (0x1bafec, 0x1bb0fc, (16,)),
+    (0x1bb848, 0x1bbb5c, (4,)),  # Field projectile impact against room volumes.
     (0x1bca88, 0x1bcc60, (4,)),
     (0x1bcc60, 0x1bcf9c, (4,)),
     (0x1bd1f8, 0x1bd2ec, (4,)),

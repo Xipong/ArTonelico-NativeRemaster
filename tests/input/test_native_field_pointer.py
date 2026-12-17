@@ -102,6 +102,7 @@ def test_retail_room_object_membership(tmp_path):
         'membership': [(0x1b0b04, 0x1b0b40), (0x1b16a8, 0x1b18dc), (0x1b1b74, 0x1b1fd8),
                        (0x1b23e4, 0x1b2420), (0x1b2da8, 0x1b2df8)],
         'contact': [(0x1bca88, 0x1bcf9c), (0x1bd1f8, 0x1bd6ac)],
+        'projectile': [(0x1bb848, 0x1bbb5c)],
     }
     emit_fixture(tmp_path / 'installed', groups, namespace='installed', boundary='room_call',
                  modes=('resource',), elf=elf, raw_output=tmp_path / 'stock')
