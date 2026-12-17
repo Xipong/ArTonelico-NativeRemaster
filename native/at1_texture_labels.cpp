@@ -159,6 +159,7 @@ constexpr CaptionMetrics caption_metrics(CaptionStyle style) {
     case CaptionStyle::save_empty: return {0, 28, false};
     case CaptionStyle::formation: return {12, 8, true};
     case CaptionStyle::shop_category: return {8, 6, true};
+    case CaptionStyle::shop_page: return {4, 5, true};
     case CaptionStyle::command: return {16, 3, false};
     case CaptionStyle::turn_marker: return {0, 3, false};
     case CaptionStyle::result_name: case CaptionStyle::result_recovery: return {4, 6, false};
@@ -318,6 +319,10 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
                 pixel=over(0,{0,0,0},dark[i]);
                 pixel=over(pixel,{155,155,176},rim[i]);
                 pixel=over(pixel,{124,125,152},ink[i]);
+            } else if (style == CaptionStyle::shop_page) {
+                // Dark flat ink like the printed page numbers beside it.
+                // No contrast-destroying rim on the light item sheet.
+                pixel=over(0,{81,84,119},ink[i]);
             } else if (style == CaptionStyle::shop_category) {
                 pixel=over(0,{121,100,255},rim[i]);
                 pixel=over(pixel,{255,255,255},ink[i]);
@@ -1275,7 +1280,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
             Label l;
             l.preset = word();
             l.layout = word();
-            require(l.preset == 1 && l.layout <= 1, "unknown caption preset/layout");
+            require(l.preset == 1 && l.layout <= 2, "unknown caption preset/layout");
             l.sprite = word();
             const auto source = std::find_if(b.sources.begin(), b.sources.end(),
                 [&](const auto &s) { return s.sprite == l.sprite; });
@@ -1291,6 +1296,10 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
             l.align = number(0, 2); l.padding = number(0, 16);
             l.width = number(1, 432); l.height = number(1, 268);
             require((l.layout == 1 && l.width == 154 && l.height == 32) ||
+                    (l.layout == 2 && source->paint == CaptionStyle::shop_page &&
+                     l.sprite == at1_item_sheet::page_caption_sprite && l.align == 2 &&
+                     l.width == at1_item_sheet::page_caption_width &&
+                     l.height == at1_item_sheet::page_caption_height) ||
                     (l.layout == 0 && l.width == ps2::load<std::int16_t>(source->bytes.data() + 10) &&
                      l.height == ps2::load<std::int16_t>(source->bytes.data() + 12)), "native label geometry drift");
             const auto size = word();
@@ -1500,8 +1509,10 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         }
         if (!caption_texels(sprite,draw,texture,x,y,width,height)) return false;
     }
-    if (row->layout) {
-        // The ONLY widened route: exact shared title, its real list/wrapper/
+    if (row->layout == 2 && (seam != 0x118b58 ||
+        !at1_item_sheet::page_caption_header(sp-96,widget))) return false;
+    if (row->layout == 1) {
+        // Exact widened title route: exact shared title, its real list/wrapper/
         // owning parent frame, including the 11e3d4 update wrapper (32 bytes).
         // A copied widget or the same atlas ID cannot opt in.
         if(!title_parent(c,b,seam,widget,sp))return false;
@@ -1509,7 +1520,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     if (c.r[22].d[0] > 65535 || c.r[30].d[0] > 65535) return false;
     const auto original_width=read<std::int16_t>(sprite+10);
     const auto original_height=read<std::int16_t>(sprite+12);
-    const auto fx = c.r[22].sd[0] + (std::int64_t(read<std::int16_t>(widget + 4)) -
+    auto fx = c.r[22].sd[0] + (std::int64_t(read<std::int16_t>(widget + 4)) -
         (seam == 0x116690 ? (row->layout ? row->width : original_width)/2 : 0))*16;
     const auto fy = c.r[30].sd[0] + std::int64_t(read<std::int16_t>(widget + 6)) * 16;
     // Match the completed author bounds before preparing the replacement.
@@ -1519,6 +1530,9 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     const auto actual_x0 = draw.vertices[0].x;
     const auto actual_x1 = draw.vertices[1].x;
     const auto right = source_x + original_width*16;
+    // Grow into the empty header to the left of the stock counter.
+    // Do not move the counter, slash, button, or source hit coordinates.
+    if (row->layout == 2) fx=right-(row->width+at1_item_sheet::page_counter_gap)*16;
     static const bool geometry_trace=os::env("PS2_AT1_TEXT_GEOMETRY_TRACE")=="1";
     static at1::caption_geometry::Trace trace;
     const auto geometry=[&](at1::caption_geometry::Result result) {

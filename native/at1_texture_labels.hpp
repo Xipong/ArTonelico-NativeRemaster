@@ -9,7 +9,7 @@
 
 namespace ps2::at1_texture_labels {
 enum class CaptionStyle : std::uint8_t {
-    menu, status_gradient, status_neutral, system_option, save_empty, formation, shop_category,
+    menu, status_gradient, status_neutral, system_option, save_empty, formation, shop_category, shop_page,
     command, heading, stat, map_place, map_selected, map_town, result_name, result_recovery, enemy_name,
     charge_harmony, charge_boost, charge_level, charge_multiplier, turn_marker,
 };

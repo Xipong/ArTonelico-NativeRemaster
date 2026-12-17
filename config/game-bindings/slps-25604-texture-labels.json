@@ -295,6 +295,19 @@
       "decoded_sha256": "272d5a5271417772f038fe639fe718936002f33f2454e5a756dc7a0b0fdd5ea1",
       "registry": "0040f410",
       "registry_bytes": "390000000163630098bb9400"
+    },
+    {
+      "id": "r2553-m9",
+      "root_ordinal": 2553,
+      "member_ordinal": 9,
+      "root_name": "fpack/shop.fp",
+      "member_name": "res/TIM/shop/CARD_PARTS1.tm2.lzr",
+      "offset": 1310683136,
+      "size": 5728,
+      "extent_sha256": "a3185240baca3bcf73baadc46aa8d0f6b7ad7005767c1106e470a9ccbbc0198c",
+      "decoded_sha256": "e5a36ee84115084bc5813497d64881627bb11b91db50d29f513e2091589f5ba3",
+      "registry": "0040f338",
+      "registry_bytes": "2700000001636300a8b99400"
     }
   ],
   "labels": [
@@ -1698,6 +1711,32 @@
         21
       ],
       "paint": "status-neutral",
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2553-m9",
+      "ja": "Page",
+      "rect": [
+        0,
+        22,
+        44,
+        15
+      ],
+      "table": "0041386c",
+      "index": 0,
+      "sprite": "0041386c",
+      "sprite_bytes": "2700000016002b0024002c000f00000000000000",
+      "size": [
+        44,
+        15
+      ],
+      "uv": [
+        0,
+        22,
+        43,
+        36
+      ],
+      "paint": "shop-page",
       "resident_ink": true
     }
   ],

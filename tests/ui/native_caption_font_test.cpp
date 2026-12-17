@@ -222,12 +222,16 @@ void config_save_captions(bool enabled) {
     original=std::size(widgets)-translated;
 }
 
-void page_key(bool enabled) {
-    namespace ip=at1_input_prompts;
-    constexpr unsigned sp=stack-2320;
+void item_sheet_parent(unsigned sp,unsigned list) {
     st64(sp+48,0x114a70);st64(sp+80,0x118b90);st64(sp+2312,0x1163f4);st64(sp+2320,owner);
     st64(sp+2352,0x11907c);st64(sp+2368,0x11e4e8);st64(sp+2384,owner);
     st64(sp+2400,0x11e430);st64(sp+2432,0x2c6368);
+    st32(owner,list);
+}
+
+void page_key(bool enabled) {
+    namespace ip=at1_input_prompts;
+    constexpr unsigned sp=stack-2320;
     st64(0xa7a778,0x3f80000040808080ull);
     Cpu c{};c.r[16].d[0]=context;c.r[17].d[0]=0x4134a8;c.r[18].d[0]=53;
     c.r[23].d[0]=context;c.r[28].d[0]=at1_texture_label_binding.global_pointer;c.r[29].d[0]=sp;
@@ -235,7 +239,7 @@ void page_key(bool enabled) {
         std::vector<std::uint32_t>(440,0x80ffffffu),20,22,at1::image::ArtProfile::original_filter);
     for(const unsigned list:{0x421920u,0x422340u,0x423b70u}) {
         const auto widget=list+8*48;
-        st32(owner,list);st16(owner+8,324);st16(owner+10,27);st64(sp+40,widget);
+        item_sheet_parent(sp,list);st16(owner+8,324);st16(owner+10,27);st64(sp+40,widget);
         const auto x=(1728u+324+ld16(widget+4))*16,y=(1824u+27+ld16(widget+6))*16;
         screen_source::Draw draw;
         draw.count=2;draw.textured=draw.blend=true;draw.texture.image={0xadeae0+53*320,0,0};
@@ -410,11 +414,15 @@ void map_captions(bool enabled) {
     map_caption(normal,0,8,8,neutral);
 }
 
-void extra_captions(bool enabled) {
+void extra_captions(bool enabled,bool short_page=false) {
     struct Group { unsigned widget, rows, texture; };
     constexpr Group groups[]{
         {0x419850,8,66}, {0x41a030,1,66}, {0x419f70,1,66}, {0x41b4d0,1,66}, {0x41e920,3,66},
         {0x42c270,1,71}, {0x42c300,1,71},
+        // Item detail templates share the caption with different counters and header heights.
+        {0x4219e0,1,39}, {0x422400,1,39}, {0x422b20,1,39}, {0x423c30,1,39},
+        {0x4246b0,1,39}, {0x424aa0,1,39}, {0x4257f0,1,39}, {0x425c40,1,39},
+        {0x4264e0,1,39}, {0x426990,1,39},
         {0x421320,1,30}, {0x421410,1,30}, {0x421500,1,30}, {0x4215f0,1,30}, {0x421860,1,30},
     };
     constexpr unsigned sp=stack-2320;
@@ -427,6 +435,9 @@ void extra_captions(bool enabled) {
         const auto sprite=ld32(widget)+i*20;
         const unsigned width=ld16(sprite+10), height=ld16(sprite+12), u=ld16(sprite+2), v=ld16(sprite+4);
         check(ld16(sprite)==texture && ld16(widget+10)==0,"extra retail owner template");
+        const bool full_page=texture==39 && !short_page;
+        const auto list=widget-4*48;
+        if(full_page) item_sheet_parent(sp,list);
         st16(widget+8,std::uint16_t(i));st64(sp+40,widget);
         const bool centered=ld32(widget+12)==1;
         const int x=80+std::int16_t(ld16(widget+4))-(centered ? int(width)/2 : 0);
@@ -452,17 +463,41 @@ void extra_captions(bool enabled) {
                   native.vertices[1].x==fx+width*16 && native.vertices[1].y==fy+height*16 &&
                   native.vertices[0].z==1 && native.vertices[0].rgba==rgba,
                   "extra caption changed authored geometry, depth or tint");
-            ink=caption_image(native,width,height).pixels;
+            if (full_page) {
+                const auto right=fx+(width-3)*16;
+                const auto expected=std::array<unsigned,4>{right-80*16,fy,right,fy+height*16};
+                check(native.paint->bounds==expected,"full page caption exceeded the counter gutter");
+                const auto &image=caption_images.at(native.paint->texture.image.object);
+                ink=image.pixels;
+                check(native.paint->uv==std::array<unsigned,4>{0,0,80*64,15*64},
+                      "full page caption used the wrong ink width");
+            } else {
+                check(!native.paint->bounds,"ordinary caption moved its paint");
+                ink=caption_image(native,width,height).pixels;
+            }
         } else {
             check(native.canvas && at1::native_ui::valid(*native.canvas) && native.canvas->x==x && native.canvas->y==y &&
                   native.canvas->width==width && native.canvas->height==height,"extra caption source geometry");
             check(native.canvas->tint==at1::native_ui::neutral_tint,"extra caption tint");
             ink=native.canvas->pixels();
         }
-        const unsigned color=texture==66 ? 0xf3dcd4 : texture==71 ? 0x987d7c : 0xffffff;
+        if (texture==39)
+            check(sprite==0x41386c && native.paint && width==44 && height==15 &&
+                  ld16(widget+4)+width==ld16(widget+48+4),"page legend reached the adjoining number");
+        const unsigned color=texture==66 ? 0xf3dcd4 : texture==71 ? 0x987d7c : texture==39 ? 0x775451 : 0xffffff;
         check(std::any_of(ink.begin(),ink.end(),[color](unsigned value){
             return (value&0xffffff)==color && (value>>24)==128;
         }),"extra caption source palette");
+        if (full_page) {
+            const auto reject=[&] {
+                auto candidate=draw;
+                check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,candidate) &&
+                      !candidate.paint && !candidate.canvas,"unproved full page caption expanded");
+            };
+            st32(owner,list+48);reject();st32(owner,list);
+            st16(widget+48+4,208);reject();st16(widget+48+4,209);
+            st64(sp+2432,0x2c636c);reject();st64(sp+2432,0x2c6368);
+        }
         auto foreign=draw;
         foreign.texture.image.object+=320;
         check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,foreign) && !foreign.canvas && !foreign.paint,
@@ -471,7 +506,7 @@ void extra_captions(bool enabled) {
         check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,draw) && !draw.canvas && !draw.paint,
               "foreign extra UV");
     }
-    check(matched==(enabled ? 21u : 0u),"missing extra caption fixtures");
+    check(matched==(enabled ? 31u : 0u),"missing extra caption fixtures");
 }
 }
 int main(int argc,char **argv) {
@@ -512,8 +547,8 @@ int main(int argc,char **argv) {
         } else if (mode=="config-save" || mode=="config-save-disabled") {
             config_save_captions(mode=="config-save");
             std::cout<<'{';
-        } else if (mode=="extra" || mode=="extra-disabled") {
-            extra_captions(mode=="extra");
+        } else if (mode=="extra" || mode=="extra-short" || mode=="extra-disabled") {
+            extra_captions(mode!="extra-disabled",mode=="extra-short");
             std::cout<<'{';
         } else if (mode=="status" || mode=="status-disabled") {
             status_captions(mode=="status");

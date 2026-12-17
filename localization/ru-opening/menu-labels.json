@@ -923,6 +923,28 @@
           "padding": 0
         }
       ]
+    },
+    {
+      "id": "r2553-m9",
+      "style": "menu",
+      "native_preset": "menu-gradient",
+      "text_regions": [
+        {
+          "ja": "Page",
+          "ru": "Страница",
+          "native_layout": "item-page-left",
+          "rect": [
+            0,
+            22,
+            44,
+            15
+          ],
+          "font_size": 14,
+          "minimum_font_size": 14,
+          "align": "right",
+          "padding": 0
+        }
+      ]
     }
   ]
 }
