@@ -16,15 +16,22 @@ vec4 decoded_exact_linear(uint mip, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, u
     AT1_DECODED_PRECISION vec4 c=decoded_tap(ivec2(xa,yb),mip,extent);
     AT1_DECODED_PRECISION vec4 b=decoded_tap(ivec2(xb,ya),mip,extent);
     AT1_DECODED_PRECISION vec4 d=decoded_tap(ivec2(xb,yb),mip,extent);
-    // For binary field cutouts, interpolate covered RGB. The RGB stored
-    // under zero alpha is padding. Keep the original alpha arithmetic and
-    // restore straight RGB before modulation and the source-over blend.
+    // Transparent padding must not tint a field edge. Reject only the
+    // hidden RGB taps, not the whole footprint when one leaf texel has
+    // fractional alpha. Keep the original alpha for modulation and AREF.
+    // Normalize by *spatial* support, not alpha: two nonzero neighbors
+    // retain their authored straight-color interpolation even on a fringe.
+    AT1_DECODED_PRECISION float support=128.0;
     bool edge=false;
     if(cutout) {
         vec4 alpha=vec4(a.a,b.a,c.a,d.a);
         bvec4 clear=equal(alpha,vec4(0.0));
-        edge=any(clear) && all(equal(alpha,mix(vec4(128.0),vec4(0.0),clear)));
+        edge=any(clear) && all(lessThanEqual(alpha,vec4(128.0)));
         if(edge) {
+            AT1_DECODED_PRECISION vec4 mask=mix(vec4(128.0),vec4(0.0),clear);
+            AT1_DECODED_PRECISION float upper=mask.x+(mask.y-mask.x)*f.x;
+            AT1_DECODED_PRECISION float lower=mask.z+(mask.w-mask.z)*f.x;
+            support=upper+(lower-upper)*f.y;
             if(clear.x) a.rgb=vec3(0);
             if(clear.y) b.rgb=vec3(0);
             if(clear.z) c.rgb=vec3(0);
@@ -34,7 +41,7 @@ vec4 decoded_exact_linear(uint mip, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, u
     AT1_DECODED_PRECISION vec4 top=a+(b-a)*f.x;
     AT1_DECODED_PRECISION vec4 bottom=c+(d-c)*f.x;
     AT1_DECODED_PRECISION vec4 value=top+(bottom-top)*f.y;
-    if(edge && value.a>=0.5) value.rgb*=128.0/value.a;
+    if(edge && value.a>=0.5 && support>0.0) value.rgb*=128.0/support;
     return value;
 }
 

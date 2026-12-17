@@ -746,8 +746,9 @@ class NativeOverlayTests(unittest.TestCase):
         self.assertFalse(any(tiles[:288]))
         self.assertTrue(all(any(tiles[i*288:(i+1)*288]) for i in range(1,95)))
         owned = (self.out/'owned.tiles').read_bytes()
-        self.assertEqual(len(owned),163*288)
-        self.assertTrue(any(owned[-288:]))  # real Windows GDI, no fallback/blank №
+        self.assertEqual(len(owned),165*288)
+        for i in range(162,165):  # real Windows GDI, no fallback/blank №, « or »
+            self.assertTrue(any(owned[i*288:(i+1)*288]))
         phrase = self.overlay['targets'][self.id]['segments'][0]['text']
         self.assertEqual(len(smoke['smoke_advances_fixed']),len(phrase))
         # A no-window tile composite, not a game screenshot. Native fixed-unit

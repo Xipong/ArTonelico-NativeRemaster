@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "help_art.hpp"
 #include "../../at1_retail_elf.hpp"
 #include "../../at1_story_controls.hpp"
 #include "../../at1_text_heap.hpp"
@@ -136,6 +137,8 @@ bool publish(std::uint32_t base,std::string &error) {
     state.base=base;
     for(const auto &[offset,row]:state.static_blob_offsets)state.targets[row].pointer=base+offset;
     for(auto &page:state.help_pages)page.pointer=base+page.blob_offset;
+    // Keep cold package validation independent of guest RAM and display hooks.
+    if(help_art::bound)at1_save_phase_art::illustrated_help=help_art::localize;
     return true;
 }
 bool checkpoint_identity(std::array<std::uint8_t,32> &digest) {

@@ -47,7 +47,12 @@ void Coordinator::present_system(const at1_system_menu::PointerSnapshot &pc,bool
     if(pc_presented_generation_!=pc.generation) {
         if(!serial(menu_surface_))return;
     }
-    if (!viewport_matches) { at1_system_menu::pointer_revoke();transport_.clear();return; }
+    if (!viewport_matches) {
+        at1_system_menu::pointer_revoke();transport_.clear();
+        // flush() admitted a successful picture, not its pointer transform.
+        if(!at1_system_menu::navigation_present(pc))revoke_presented();
+        return;
+    }
     if(!at1_system_menu::pointer_present(pc,menu_surface_,equivalent_through)){revoke_presented();return;}
     pc_presented_generation_=pc.generation;
     desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,pc.frame,false,!pc.root,

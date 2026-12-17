@@ -6,6 +6,7 @@ routes the instrumented EE events to these owners.
 | File | Responsibility |
 | --- | --- |
 | `catalog.cpp` | Authenticate the retail catalogue, validate tokens and original glyphs, configure the immutable package. |
+| `help_art.hpp` | Bind stock IPU Help resources by decoded RGB and paint title ink before packing. |
 | `source.cpp` | Authenticate live source bytes and objects, publish guest pointers, track external generations and prompt identity. |
 | `composed.cpp` | Capture and retire recipe, crafting, pickup and reward strings at their original producer boundaries. |
 | `flow.cpp` | Fit Help and description layouts, maintain scoped metrics, and size/restore captions. |

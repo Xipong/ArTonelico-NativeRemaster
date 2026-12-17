@@ -696,6 +696,37 @@ void check_inline_screen_atlas() {
     }
     gpu::selected_captions.clear();
     assert(artwork[0].expired() && artwork[1].expired() && originals[0].expired() && originals[1].expired());
+
+    // A scaled CT32 movie keeps one continuous chart across a queue
+    // boundary. A regular draw with that same resource inherits no override.
+    queue::role()=queue::Role::Emulation;
+    auto frame=source;
+    frame.texture={1ull<<14 | 9ull<<26 | 8ull<<30 | 1ull<<34 | 1ull<<61,
+                   {at1_fmv::image_descriptor,0,0},{},0};
+    cpu.r[31].w[0]=0x14d554;cpu.r[22].w[0]=320;cpu.r[29].w[0]=0x10000;
+    const auto start=gpu::rendered.size();
+    for(unsigned col=0;col<20;++col) {
+        store_ram(0x10000+24,col);
+        frame.vertices[0]={col*512,0,17,0x80808080,col*256+4,4};
+        frame.vertices[1]={(col+1)*512,448*16,17,0x80808080,(col+1)*256+4,224*16+4};
+        assert(submit(cpu,frame));
+        if(!col)queue::render().flush();
+    }
+    cpu.r[31].w[0]=0;
+    assert(submit(cpu,frame));
+    queue::render().flush();
+    while(!queue::render().empty())ps2::renderer::render_pending(false,{},10);
+    assert(gpu::rendered.size()==start+3);
+    for(unsigned i=0;i<2;++i) {
+        const auto &out=gpu::rendered[start+i];
+        assert(out.material.ctx[1].tex1==0x60 && out.material.ctx[1].clamp==
+               (0xaull | (319ull<<14) | (223ull<<34)));
+        assert(out.vertices[0].u==(i?256u:0u) && out.vertices[1].u==(i?320u*16u:256u));
+        assert(out.vertices[0].v==0 && out.vertices[1].v==224*16);
+    }
+    const auto &plain=gpu::rendered.back();
+    assert(plain.material.ctx[1].tex1==0x200 && plain.material.ctx[1].clamp==0x15);
+    assert(plain.vertices[0].u==frame.vertices[0].u && plain.vertices[1].v==frame.vertices[1].v);
 }
 
 void check_shared_ui_ink() {

@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_screen_source.hpp"
+#include "at1_sprite_palette_source.hpp"
 #include "at1_ui_texture_source.hpp"
 #include "at1_capture_source.hpp"
 #include "at1_backdrop_source.hpp"
@@ -44,6 +45,11 @@ inline screen_source::Draw make(Writer writer,unsigned index,
     draw.frame=::at1::hud_source::source_frame();
     return draw;
 }
+inline screen_source::Draw make_sprite(Writer writer,unsigned index,unsigned sprite_flags) {
+    auto draw=make(writer,index);
+    sprite_palette_source::bind(draw.texture,sprite_flags);
+    return draw;
+}
 inline unsigned capture_extent(bool vertical) {
     const auto &selected=at1_surface_source::selection();const auto &lease=selected.offscreen;
     if(!lease || lease->color.value!=selected.surface)
@@ -75,7 +81,7 @@ inline screen_source::Draw sprite(Cpu &c,Writer writer) {
     const bool stretched=writer==Writer::stretched,burst=writer==Writer::burst;
     const auto source=c.r[burst?16:17].w[0];
     if(source>kRamSize-20)throw std::runtime_error("Native sprite source is out of range");
-    auto draw=make(writer,c.r[stretched?19:18].w[0]);
+    auto draw=make_sprite(writer,c.r[stretched?19:18].w[0],ld16(source+14));
     const auto rgbaq=ld64(0xa7a778);const auto z=ld32(0xa7a798);
     const auto x=c.r[stretched?22:burst?22:20].w[0],y=c.r[stretched?23:burst?23:21].w[0];
     const auto w=signed_half(source+10),h=signed_half(source+12);
@@ -106,9 +112,14 @@ inline screen_source::Draw sprite(Cpu &c,Writer writer) {
     return draw;
 }
 // 113e98's unrotated branch has already resolved mirroring and source scale.
+// The mirrored continuation will reuse s0 for the display owner. Its
+// 128-byte source frame has a free halfword after the callee-saved FPRs.
+inline void retain_mirrored_sprite_flags(const Cpu &c) {
+    st16(c.r[29].w[0]+116,ld16(c.r[16].w[0]+14));
+}
 inline screen_source::Draw mirrored(const Cpu &c) {
-    auto draw=make(Writer::mirrored,c.r[17].w[0]);
     const auto sp=c.r[29].w[0];const auto rgbaq=ld64(0xa7a778);
+    auto draw=make_sprite(Writer::mirrored,c.r[17].w[0],ld16(sp+116));
     vertex(draw.vertices[0],xy(c.r[21].w[0]<<4,c.r[22].w[0]<<4,c.r[23].w[0]),c.r[20].d[0],rgbaq);
     vertex(draw.vertices[1],xy(ld32(sp)<<4,ld32(sp+4)<<4,c.r[30].w[0]),ld64(sp+8),rgbaq);
     return draw;
@@ -145,7 +156,7 @@ inline std::uint32_t rotate(Cpu &c,unsigned x,unsigned y,bool horizontal) {
 inline screen_source::Draw quad(Cpu &c) {
     const auto source=c.r[16].w[0];
     if(source>kRamSize-20)throw std::runtime_error("Native quad source is out of range");
-    auto draw=make(Writer::quad,c.r[18].w[0]);
+    auto draw=make_sprite(Writer::quad,c.r[18].w[0],ld16(source+14));
     draw.topology=scene_source::WorldTopology::strip;draw.count=4;
     const auto descriptor=at1_texture_manager::descriptors+c.r[18].w[0]*at1_texture_manager::stride;
     const auto mirror=ld32(0xa7a784);

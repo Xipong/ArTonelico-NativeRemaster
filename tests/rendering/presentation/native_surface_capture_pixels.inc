@@ -203,14 +203,16 @@ void native_surface_capture_pixels() {
         }
         need(read_sample(band_color.color,chart_left,2u*g_scale)==(target_alpha|(clear&0x00ffffffu)),
             "backdrop band affected pixels outside its destination");
-        if(wide) {
-            const auto x=8u*g_scale,y=36u*g_scale;
-            const auto edge=sample(chart_left,193u*g_scale,0);
+        if(wide)for(unsigned x:{8u*g_scale,80u*g_scale}) {
+            const auto y=36u*g_scale;
             const auto cell=static_cast<int>(std::floor((double(x)+.5-chart_left)/(1.05*g_scale)));
             const auto fade=unsigned(-cell-1);
             unsigned expected=target_alpha;
-            for(unsigned channel=0;channel<3;++channel)
-                expected|=at1::backdrop::surround_sample((edge>>(channel*8))&255u,channel,fade)<<(channel*8);
+            for(unsigned channel=0;channel<3;++channel) {
+                const auto edge=[&](unsigned row){return (sample(chart_left,row*g_scale,0)>>(channel*8))&255u;};
+                const auto light=at1::backdrop::surround_light(193,edge);
+                expected|=at1::backdrop::surround_sample(edge(193),light,channel,fade)<<(channel*8);
+            }
             need(read_sample(band_color.color,x,y)==expected,"backdrop band changed its authored surround ramp");
         }
         // Exercise the physical band with ABE and a real destination
@@ -238,17 +240,8 @@ void native_surface_capture_pixels() {
         // ordinary sprite addressing, TEXA, tint and both filtering modes.
         constexpr auto source_top=192u;
         const auto padding=wide ? ::at1::backdrop::band_padding : 0u;
-        std::vector<std::uint8_t> band_bytes(1024u*32u*3u);
-        for(unsigned y=0;y<32;++y)for(unsigned x=0;x<1024;++x) {
-            const int column=int(x)-int(padding);
-            const auto pixel=(*guest)[(source_top+y)*logical_w+std::clamp(column,0,int(logical_w-1))];
-            for(unsigned k=0;k<3;++k) {
-                unsigned channel=(pixel>>(8*k))&255u;
-                if(padding && unsigned(column)>=logical_w)channel=::at1::backdrop::surround_sample(
-                    channel,k,column<0 ? unsigned(-column-1) : unsigned(column)-logical_w);
-                band_bytes[(1024*y+x)*3+k]=std::uint8_t(channel);
-            }
-        }
+        const auto first_row=::at1::backdrop::band_rows(source_top,padding).first;
+        const auto band_bytes=::at1::backdrop::linear_image(raw.data()+first_row*logical_w*3,source_top,1024,padding);
         constexpr unsigned band_object=0xadec20;
         const auto band_color_id=resources->colors[1].value;
         const auto reset=std::make_shared<const std::vector<std::uint32_t>>(logical_w*logical_h,0x5f3b17u);
