@@ -14,6 +14,6 @@ def test_host_pacing_posts_sources_and_preserves_game_cadence(tmp_path):
           HOST / 'window/pacing.cpp', HOST / 'window/audio.cpp',
           HOST / 'stretch.cpp', wraps=['SDL_GetPerformanceCounter',
           'SDL_GetPerformanceFrequency', 'SDL_Delay', 'sched_yield'])
-    for mode in ('clock', 'unlimited', 'ceiling'):
+    for mode in ('clock', 'unlimited', 'ceiling', 'stretched-ceiling'):
         env = dict(os.environ, PS2_NO_LIMIT='1' if mode == 'unlimited' else '0')
         subprocess.run([binary, mode], check=True, env=env, timeout=15)
