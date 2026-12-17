@@ -397,11 +397,11 @@ int main() {
         // This fixture enters from the campaign, where the PC button
         // shares its row with the desktop exit instead of being centered.
         assert(p.page->model.exit_available);
-        const int left=179+72,exit=179+212,top=52+326;
+        const int left=179+98,exit=179+222,top=52+319;
         assert(p.bounds[0]==(std::array{display_x(left),top*page::pointer_units,
-                                       display_x(left+132),(top+26)*page::pointer_units}));
+                                       display_x(left+118),(top+30)*page::pointer_units}));
         assert(p.bounds[1]==(std::array{display_x(exit),top*page::pointer_units,
-                                       display_x(exit+214),(top+26)*page::pointer_units}));
+                                       display_x(exit+182),(top+30)*page::pointer_units}));
         for(unsigned i=0;i<2;++i) {
             const auto &meter=p.original[18+i];assert(meter.shown);
             const auto x=[&](int gs){return wide?(80*64+gs*48):gs*64;};

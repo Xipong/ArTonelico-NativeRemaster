@@ -132,8 +132,7 @@ int main(int argc, char **argv) {
     check(refused && submissions==2 && !std::memcmp(&c,&before_wide,sizeof c));
     accept=true;
     check(page::draw_native_list(c,b)==2 && submissions==3);
-    check(captured.x==179 && captured.width==456);
-    check(captured.x==179 && captured.width==456);
+    check(captured.x==179 && captured.width==432);
     const auto wide=captured;
     const auto extremes=[](const ui::Canvas &canvas,int y) {
         // Compare submitted source glyph quads in exact 1/96 logical pixels.
@@ -147,12 +146,10 @@ int main(int argc, char **argv) {
         }
         return result;
     };
-    // Relayout the rows by four source units, without an inverse display
-    // transform or source-glyph compression. The sprite owners use these
-    // same source anchors and are projected together with the text.
-    // The 14px tile is centered in the original 26px plate: 27 + 6.
-    check(extremes(wide,4)[0]==232*96 && extremes(wide,33)==std::array{232*96,596*96});
-    check(extremes(wide,71)==std::array{236*96,600*96});
+    // Source anchors are shared with the System artwork; projection
+    // changes at presentation. The 14px tile is centered at 25 + 8.
+    check(extremes(wide,4)[0]==287*96 && extremes(wide,33)==std::array{287*96,529*96});
+    check(extremes(wide,71)==std::array{294*96,536*96});
     submissions=0;
     c=before_wide;host.widescreen=false;page::host_publish(host);
     decorate();
@@ -160,8 +157,8 @@ int main(int argc, char **argv) {
     check(ui::valid(captured) && captured.x == 179 && captured.y == 56);
     check(captured.width == 432 && captured.height == 342 && captured.raster_scale == 2);
     check(captured.glyph_mode && captured.rgba.empty() && !captured.glyphs.empty());
-    check(extremes(captured,4)[0]==96*245 && extremes(captured,33)==std::array{96*245,96*547});
-    check(extremes(captured,71)==std::array{96*251,96*553});
+    check(extremes(captured,4)[0]==96*287 && extremes(captured,33)==std::array{96*287,96*529});
+    check(extremes(captured,71)==std::array{96*294,96*536});
     check(wide.glyphs.size()==captured.glyphs.size());
     for (unsigned i=0;i<wide.glyphs.size();++i) {
         check(wide.glyphs[i].size==captured.glyphs[i].size && wide.glyphs[i].y==captured.glyphs[i].y);
@@ -217,8 +214,8 @@ int main(int argc, char **argv) {
     check(std::any_of(captured.glyphs.begin(),captured.glyphs.end(),[](const auto &q){return q.fraction24!=0;}));
     const auto row_count=at1::pc_settings::layout(host).count;
     for(unsigned row=0;row<row_count;++row) {
-        const int x=179+56+6*int(row),y=52+27+38*int(row);
-        check(page::pointer_draw.bounds[row]==std::array{96*x,96*y,96*(x+322),96*(y+26)});
+        const int x=179+98+44*int(row)/6,y=52+25+38*int(row);
+        check(page::pointer_draw.bounds[row]==std::array{96*x,96*y,96*(x+262),96*(y+30)});
     }
     for(unsigned row=row_count;row<7;++row)
         check(page::pointer_draw.bounds[row]==std::array<int,4>{});
@@ -256,6 +253,18 @@ int main(int argc, char **argv) {
         const std::string settings_text((std::istreambuf_iterator<char>(settings_file)), {});
         const auto catalog = at1::pc_settings_text::Catalog::parse(settings_text, at1::pc_settings::text_fields);
         check(catalog && !catalog->empty());
+        // A campaign shares one line between settings and exit. Exercise
+        // both full captions (including the confirmation) before fallback.
+        for (bool editable : {false,true}) for (bool armed : {false,true}) {
+            const auto root=at1::pc_settings::build(host,0,false,true,editable?&*catalog:nullptr,true,armed);
+            for (unsigned index : {page::entry_index,page::exit_index}) {
+                const auto style=page::text_style(index,b,true);
+                const auto box=index==page::entry_index?page::campaign_entry_plate:page::exit_plate;
+                std::vector<ui::Quad> ink;
+                check(page::draw_pc_row(index==page::entry_index?root.entry:root.exit,style.x,
+                      box.x+box.width-10,style.y,page::rasterize_pc_glyph,ink));
+            }
+        }
         std::vector<page::HostView> views;
         host.width = 3840;
         host.height = 2160;

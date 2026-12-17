@@ -1,5 +1,6 @@
 #include "at1_text_renderer.hpp"
 #include "at1_system_menu.hpp"
+#include "at1_texture_labels.hpp"
 #include "at1_ui_text.hpp"
 #include "at1_pc_settings_model.hpp"
 #include "at1_source_menu_registry.hpp"
@@ -142,27 +143,30 @@ constexpr unsigned line_glyphs = 30;
 // 24px and 96px atlases onto this cell; neither the raster grid nor the width
 // of a localized label is allowed to change it.
 constexpr unsigned glyph_pixels = 14;
-// Reserve a consistent footer below all seven possible rows, clear of the
-// final type-25 bezel (30 logical pixels tall, versus the 26px fill).
+// The backdrop, plates and input all live in the same source scene. The
+// native projection widens that scene once; widening only the buttons again
+// would push both ends off the dark, sloping System panel in 16:9.
 constexpr unsigned help_y = 302, help_pitch = glyph_pixels, child_canvas_y = 4, canvas_height = 342;
-constexpr unsigned help_caption_inset_y = 8; // inside the unscaled Sound-frame caps
-// The source surface is 640 pixels wide even at a 16:9 presentation.
-constexpr unsigned child_canvas_width = 432, wide_child_canvas_width = 456;
+constexpr unsigned help_caption_inset_y = 8;
+constexpr unsigned child_canvas_width = 432;
 struct Plate { std::uint16_t x, y, width, height; };
-// Widget 40, the retail STEREO information card, is (142,190,262,126).
-// Center the seventh entry beneath it, leaving the full Sound frame intact.
-constexpr Plate entry_plate{142+(262-132)/2,190+126+10,132,26};
-// Keep both actions above the retail controller-prompt strip.
-constexpr Plate campaign_entry_plate{72,entry_plate.y,entry_plate.width,entry_plate.height};
-constexpr Plate exit_plate{212,entry_plate.y,214,entry_plate.height};
+constexpr Plate stereo{142,190,262,126}; // retail widget 40
+constexpr unsigned first_column=98, button_height=30; // retail option and bezel
+constexpr unsigned prompt_y=352; // controller prompt starts at screen y=404
+constexpr unsigned entry_y=(stereo.y+stereo.height+prompt_y-button_height)/2;
+constexpr Plate entry_plate{stereo.x,entry_y,stereo.width,button_height};
+// On the campaign page the full exit warning needs a second, wider button.
+// Share the bottom line from the first control's left to Stereo's right.
+constexpr Plate campaign_entry_plate{first_column,entry_y,118,button_height};
+constexpr unsigned exit_x=campaign_entry_plate.x+campaign_entry_plate.width+6;
+constexpr Plate exit_plate{exit_x,entry_y,stereo.x+stereo.width-exit_x,button_height};
 constexpr Plate pc_entry_plate(bool campaign) {return campaign?campaign_entry_plate:entry_plate;}
-constexpr int wide_left = 43, wide_step = 4, wide_width = 384;
-constexpr Plate row_plate(unsigned row) {
-    return {std::uint16_t(56 + 6 * row), std::uint16_t(27 + 38 * row), 322, 26};
+constexpr Plate child_plate(unsigned i) {
+    const auto left=first_column+(stereo.x-first_column)*i/(rows-1);
+    return {std::uint16_t(left),std::uint16_t(25+38*i),stereo.width,button_height};
 }
-constexpr Plate help_plate(const PageBinding &b, bool wide = false) {
-    return {std::uint16_t(wide ? wide_left + wide_step*(rows-1) : b.pc_help[0]),
-            help_y, std::uint16_t(wide ? wide_width : b.pc_help[1]),
+constexpr Plate help_plate(const PageBinding &b) {
+    return {std::uint16_t(b.pc_help[0]),help_y,std::uint16_t(b.pc_help[1]),
             std::uint16_t(2*help_caption_inset_y + help_pitch + glyph_pixels)};
 }
 
@@ -172,36 +176,25 @@ constexpr bool help_layout_valid(const PageBinding &b) {
         width-2*inset_x >= ((line_glyphs+1)/2)*glyph_pixels &&
         inset_y >= help_caption_inset_y;
 }
-// Keep the original chrome and a shallow stagger in source coordinates.
-// The native scene projects these sprites and the glyph canvas together.
-constexpr Plate child_plate(unsigned i, bool wide) {
-    auto p = row_plate(i);
-    if (wide) {
-        p.x = std::uint16_t(wide_left + wide_step * i);
-        p.width = wide_width;
-    }
-    return p;
-}
-constexpr int arrow_width = 16, arrow_height = 20, wide_arrow_gap = 4;
-constexpr Plate child_arrow(Plate p, bool right, bool wide) {
-    const int x = right ? p.x+p.width+wide_arrow_gap :
-        (wide ? p.x-wide_arrow_gap-arrow_width : p.x-21);
-    return {std::uint16_t(x), std::uint16_t(p.y+3), arrow_width, arrow_height};
+constexpr int arrow_width = 16, arrow_height = 20, arrow_gap = 4;
+constexpr Plate child_arrow(Plate p, bool right) {
+    const int x = right ? p.x+p.width+arrow_gap : p.x-arrow_gap-arrow_width;
+    return {std::uint16_t(x),std::uint16_t(p.y+(p.height-arrow_height)/2),arrow_width,arrow_height};
 }
 enum class TextRole { entry, heading, row, help };
 struct TextStyle { std::uint16_t x, y; unsigned size; TextRole role; };
-constexpr TextStyle text_style(unsigned i, const PageBinding &b, bool wide = false,bool campaign=false) {
+constexpr TextStyle text_style(unsigned i, const PageBinding &b, bool campaign=false) {
     if (i == entry_index || i == exit_index) {
         const auto plate=i==entry_index?pc_entry_plate(campaign):exit_plate;
         return {std::uint16_t(plate.x+10),std::uint16_t(plate.y+(plate.height-glyph_pixels)/2),
                 glyph_pixels,TextRole::entry};
     }
-    if (i == 0) return {std::uint16_t(child_plate(0,wide).x + 10),child_canvas_y,glyph_pixels,TextRole::heading};
+    if (i == 0) return {std::uint16_t(child_plate(0).x + 10),child_canvas_y,glyph_pixels,TextRole::heading};
     constexpr unsigned size = glyph_pixels;
     if (i == help_index)
-        return {std::uint16_t(help_plate(b,wide).x + b.pc_help[2]),
+        return {std::uint16_t(help_plate(b).x + b.pc_help[2]),
                 std::uint16_t(help_y + help_caption_inset_y), size, TextRole::help};
-    const auto plate = child_plate(i-1,wide);
+    const auto plate = child_plate(i-1);
     return {std::uint16_t(plate.x + 10),std::uint16_t(plate.y + (plate.height-size)/2),size,TextRole::row};
 }
 
@@ -1169,6 +1162,12 @@ void prepare_root_scene(SceneScale &scale,const PageBinding &b,const PreparedPag
         }
         if(!pointer || element.target<0 || opacity!=128 || (read<std::uint32_t>(0xa7a778)>>24)!=128 || out.size()==begin)continue;
         pc::Rect hit=geometry;
+        // A localized System caption can have a wider canvas than its source
+        // sprite. Untranslated, missing and legacy labels keep their own width.
+        if(element.kind==PaintKind::sprite && element.target<6 && at1_texture_labels::system_caption_width) {
+            const auto width=at1_texture_labels::system_caption_width(element.source);
+            if(width)hit.width=16*int(width);
+        }
         if(element.kind==PaintKind::panel) {
             if(geometry.width!=16*r.width || geometry.height!=16*r.height)continue;
             hit=fixed(element.hit);
@@ -1203,32 +1202,35 @@ PageScene page_scene(const Cpu &cpu,const PageBinding &b,const PreparedPage &pag
     const auto plate=[&](Plate p,bool selected=false) {
         pc::nine_slice(out,b.pc_skin.data()+(selected?pc::selection_art:pc::plate_art),scaled(p),selected);
     };
+    const auto bezel=[&](Plate p) {
+        pc::horizontal_slice(out,b.pc_skin.data()+pc::bezel_art,fixed(p));
+    };
     if(model.root) {
-        const auto entry=pc_entry_plate(model.exit_available);
-        plate(entry,model.selected==first_pc_row);
-        if(pointer)pointer->bounds[0]=bounds(entry);
-        if(model.exit_available) {
-            plate(exit_plate,model.selected==exit_row);
-            if(pointer)pointer->bounds[1]=bounds(exit_plate);
-        }
+        const auto action=[&](Plate p,unsigned row) {
+            plate(p);
+            if(model.selected==row)plate(p,true);
+            bezel(p);
+            if(pointer)pointer->bounds[row-first_pc_row]=bounds(p);
+        };
+        action(pc_entry_plate(model.exit_available),first_pc_row);
+        if(model.exit_available)action(exit_plate,exit_row);
         return scene;
     }
     const auto &layout=model.controls;
     for(unsigned i=0;i<layout.count;++i) {
-        const auto row=child_plate(i,wide);
+        const auto row=child_plate(i);
         plate(row);
         if(pointer)pointer->bounds[i]=bounds(row);
     }
-    const auto help=help_plate(b,wide);
+    const auto help=help_plate(b);
     plate(help);
-    if(model.selected<layout.count)plate(child_plate(model.selected,wide),true);
-    for(unsigned i=0;i<layout.count;++i)
-        pc::horizontal_slice(out,b.pc_skin.data()+pc::bezel_art,fixed(child_plate(i,wide)));
+    if(model.selected<layout.count)plate(child_plate(model.selected),true);
+    for(unsigned i=0;i<layout.count;++i)bezel(child_plate(i));
     if(b.pc_skin[pc::help_art].texture)
         pc::nine_slice(out,b.pc_skin.data()+pc::help_art,scaled(help),false);
     if(child_adjustable(model.view,layout,model.selected,model.waiting)) {
-        const auto row=child_plate(model.selected,wide);
-        const auto left=child_arrow(row,false,wide),right=child_arrow(row,true,wide);
+        const auto row=child_plate(model.selected);
+        const auto left=child_arrow(row,false),right=child_arrow(row,true);
         const auto &s=b.pc_skin[pc::arrow_art];
         out.push_back({s,fixed(left),pc::SpriteMode::ordinary,true});
         auto r=fixed(right);
@@ -1327,11 +1329,10 @@ int draw_native_list_impl(Cpu &c, const PageBinding &b, ChromeLoadRequest *cold)
         }
         return 2;
     }
-    const bool wide_child = !is_root && capture_view.widescreen;
     const int origin_x=int(fx/16-1728), origin_y=int(fy/16-1824);
     const int canvas_y = is_root ? 0 : child_canvas_y;
     const auto &model=prepared->model;
-    ui::Canvas canvas{origin_x,origin_y+canvas_y,wide_child ? wide_child_canvas_width : child_canvas_width,
+    ui::Canvas canvas{origin_x,origin_y+canvas_y,child_canvas_width,
                       is_root ? entry_plate.y+entry_plate.height : canvas_height,{},2};
     canvas.visual_owner={ui::VisualProducer::system_menu,owner,is_root ? 0u : 1u};
     auto &quads=canvas.glyphs;
@@ -1352,7 +1353,7 @@ int draw_native_list_impl(Cpu &c, const PageBinding &b, ChromeLoadRequest *cold)
     bool selected_key_overflow=false;
     for (unsigned slot = 0; slot < (is_root?1u+model.exit_available:text_lines); ++slot) {
         const unsigned i=is_root?entry_index+slot:slot;
-        const auto style = text_style(i,b,wide_child,model.exit_available);
+        const auto style = text_style(i,b,model.exit_available);
         const int x = style.x, y = style.y - canvas_y;
         const bool row = style.role==TextRole::row;
         if(row && i-1>=layout.count)continue;
@@ -1361,7 +1362,7 @@ int draw_native_list_impl(Cpu &c, const PageBinding &b, ChromeLoadRequest *cold)
         const auto draw_line = [&](std::u32string_view text) {
             switch (style.role) {
             case TextRole::help: {
-                const int width=int(help_plate(b,wide_child).width-2*b.pc_help[2]);
+                const int width=int(help_plate(b).width-2*b.pc_help[2]);
                 auto keys=::at1::pc_settings::key_details(model,selected_key_overflow);
                 while(!keys.empty()) {
                     if(draw_pc_help(keys,x,y,width,page_raster,quads,true))return true;
@@ -1387,7 +1388,7 @@ int draw_native_list_impl(Cpu &c, const PageBinding &b, ChromeLoadRequest *cold)
                 return false;
             }
             case TextRole::row: {
-                const auto plate = child_plate(i - 1, wide_child);
+                const auto plate = child_plate(i - 1);
                 const int right=plate.x+plate.width-10;
                 if(draw_pc_row(text,x,right,y,raster,quads))return true;
                 // A custom name can fit the glyph cap but exceed the pixel

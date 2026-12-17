@@ -95,27 +95,30 @@ int main() {
     menu::host_publish(host);menu::decorate_page(c,binding);assert(line(8)=="REVERT FAILED: error");
     g_ram[owner+20]=2;host.widescreen=true;menu::host_publish(host);menu::decorate_page(c,binding);
     for(unsigned i=0;i<7;++i) {
-        const auto r=menu::child_plate(i,true);
-        assert(r.x==43+4*i && r.width==384);
+        const auto r=menu::child_plate(i);
+        assert(r.x==98+44*i/6 && r.width==262 && r.height==30);
     }
-    const auto help=menu::help_plate(binding,true);assert(help.x==67 && help.y==302 && help.width==384);
-    const auto title=menu::text_style(0,binding,true),row=menu::text_style(1,binding,true);
-    assert(title.x==53 && title.y==4 && title.size==14);
-    assert(row.x==53 && row.y==33 && row.size==14);
-    const auto selected=menu::child_plate(2,true);
-    assert(menu::child_arrow(selected,false,true).x==31 && menu::child_arrow(selected,true,true).x==439);
+    const auto help=menu::help_plate(binding);assert(help.x==142 && help.y==302 && help.width==262);
+    const auto title=menu::text_style(0,binding),row=menu::text_style(1,binding);
+    assert(title.x==108 && title.y==4 && title.size==14);
+    assert(row.x==108 && row.y==33 && row.size==14);
+    const auto selected=menu::child_plate(2);
+    assert(menu::child_arrow(selected,false).x==92 && menu::child_arrow(selected,true).x==378);
     host.widescreen=false;menu::host_publish(host);menu::decorate_page(c,binding);
-    assert(menu::child_plate(0,false).x==56 && menu::child_plate(0,false).width==322);
+    assert(menu::child_plate(0).x==98 && menu::child_plate(0).width==262);
     binding.widget_bytes=47*48;
     g_ram[owner+20]=6;put32(h+12,1);put32(owner,h+menu::root_offset);menu::decorate_page(c,binding);
     auto entry_scene=menu::page_scene(c,binding,*menu::prepared_page,0,0).sprites;
     // The campaign wrapper also owns the desktop exit on the same row.
-    assert(entry_scene.size()==18 && entry_scene.front().additive && line(9)=="  PC settings");
-    assert(!entry_scene[9].additive && line(10)=="  Quit to desktop");
+    // A selected action has the same plate, additive selection and bezel
+    // order as its neighbours, not just an unframed highlight.
+    assert(entry_scene.size()==33 && !entry_scene[0].additive && entry_scene[9].additive);
+    assert(!entry_scene[18].additive && !entry_scene[21].additive);
+    assert(line(9)=="  PC settings" && line(10)=="  Quit to desktop");
     g_ram[owner+20]=5;menu::decorate_page(c,binding);
     entry_scene=menu::page_scene(c,binding,*menu::prepared_page,0,0).sprites;
-    assert(entry_scene.size()==18 && !entry_scene.front().additive && line(9)=="  PC settings");
-    assert(!entry_scene[9].additive && line(10)=="  Quit to desktop");
+    assert(entry_scene.size()==24 && !entry_scene.front().additive && line(9)=="  PC settings");
+    assert(!entry_scene[12].additive && line(10)=="  Quit to desktop");
     g_ram[owner+20]=6;menu::decorate_page(c,binding);
     const auto before=std::vector<std::uint8_t>(g_ram+h,g_ram+h+menu::extra_bytes);
     c.r[31].d[0]^=4;menu::decorate_page(c,binding);assert(std::equal(before.begin(),before.end(),g_ram+h));
