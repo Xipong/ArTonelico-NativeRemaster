@@ -218,11 +218,15 @@ def caption_fields(region, source, asset):
         raise ValueError('label align')
     padding = integer(region.get('padding', 0), 0, 16, 'padding')
     layout = region.get('native_layout',asset.get('native_layout','original'))
-    if layout not in ('original','shared-title-left'): raise ValueError('unsupported native_layout')
+    layouts = ('original', 'shared-title-left', 'item-page-left')
+    if layout not in layouts: raise ValueError('unsupported native_layout')
     shared = layout == 'shared-title-left'
-    width, height = (154, 32) if shared else source['size']
+    page = layout == 'item-page-left'
+    if page and (source.get('paint') != 'shop-page' or align != 'right'):
+        raise ValueError('item-page-left requires the right-aligned retail Page caption')
+    width, height = (154, 32) if shared else ((80, 15) if page else source['size'])
     values = (preferred, minimum, ('left', 'center', 'right').index(align), padding, width, height)
-    return text, values, int(shared)
+    return text, values, layouts.index(layout)
 
 
 def outline_a_metrics(text, em, glyphs, width, height, padding, *, paint='menu'):
@@ -306,9 +310,10 @@ def compile_labels(recipes_path, source_dir, elf_path, rpk_path, output, binding
         chosen = next((m for m in attempts if m['fits']), None)
         if chosen is None:
             raise ValueError(f'{row["sprite"]} {text!r} exceeds its caption box at the authored minimum')
-        row.update(native_preset=PRESET, native_layout='shared-title-left' if layout else 'original',
+        row.update(native_preset=PRESET, native_layout=('original', 'shared-title-left', 'item-page-left')[layout],
             admitted_extent=[width, height], fit=chosen, minimum_attempt=attempts[-1],
-            layout_policy='exact parent/caller guarded shared title only' if layout else 'original sprite bounds',
+            layout_policy=('original sprite bounds', 'exact parent/caller guarded shared title only',
+                           'exact item detail header to the left of the original counter')[layout],
             runtime_outcome='eligible (draw guards still required)')
     payload = (HEADER.pack(MAGIC, bytes.fromhex(p['elf_sha256']), bytes.fromhex(digest),
                           len(output_rows), len(font_bytes)) + font_bytes + b''.join(output_rows))

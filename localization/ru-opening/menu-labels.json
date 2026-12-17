@@ -931,7 +931,8 @@
       "text_regions": [
         {
           "ja": "Page",
-          "ru": "Стр.",
+          "ru": "Страница",
+          "native_layout": "item-page-left",
           "rect": [
             0,
             22,

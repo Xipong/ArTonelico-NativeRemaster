@@ -112,6 +112,12 @@ class CaptionFontTests(unittest.TestCase):
         r=dict(ja=source['ja'],rect=source['rect'],ru='Справка',native_preset=labels.PRESET)
         text,values,layout=labels.caption_fields(r,source,{})
         self.assertEqual((text,values,layout),('Справка',(24,24,0,0,*source['size']),0))
+        page=next(row for row in labels.profile()[0]['labels'] if row['ja']=='Page')
+        full=dict(ja='Page',rect=page['rect'],ru='Страница',native_preset=labels.PRESET,
+                  native_layout='item-page-left',align='right',font_size=14,minimum_font_size=14)
+        self.assertEqual(labels.caption_fields(full,page,{}),('Страница',(14,14,2,0,80,15),2))
+        with self.assertRaises(ValueError): labels.caption_fields(full,source,{})
+        with self.assertRaises(ValueError): labels.caption_fields(dict(full,align='left'),page,{})
         r.pop('native_preset')
         with self.assertRaises(ValueError): labels.caption_fields(r,source,{})
         r['native_preset'] = labels.PRESET
@@ -141,7 +147,7 @@ class CaptionFontTests(unittest.TestCase):
             self.assertEqual({row['ja']: (row['render'], row['admitted_extent'])
                               for row in report['labels'] if row['ja'] in {'Talk', 'Money', 'NEXT', 'Page'}},
                              {'Talk': ('Беседы', [48, 18]), 'Money': ('Деньги', [71, 21]),
-                              'NEXT': ('До ур.', [47, 14]), 'Page': ('Стр.', [44, 15])})
+                              'NEXT': ('До ур.', [47, 14]), 'Page': ('Страница', [80, 15])})
             self.assertEqual(report['font']['sha256'],labels.FONT_SHA)
             raw = payload.read_bytes()
             font = labels.FONT_FILE.read_bytes()
@@ -176,6 +182,33 @@ class CaptionFontTests(unittest.TestCase):
             execute('config-save-disabled')
             execute('extra',payload)
             execute('extra-disabled')
+            # A valid older caption package still uses the original 44×15.
+            short_recipe=json.loads(recipes.read_text())
+            page=next(region for asset in short_recipe['assets'] for region in asset['text_regions']
+                      if region.get('native_layout')=='item-page-left')
+            page.pop('native_layout')
+            page['ru']='Стр.'
+            path=out/'short.json'
+            path.write_text(json.dumps(short_recipe,ensure_ascii=False))
+            short=out/'short.at1labels'
+            labels.compile_labels(path,None,elf,rpk,short)
+            execute('extra-short',short)
+            # The package cannot widen arbitrary draws or invent a header width.
+            invalid=bytearray(raw)
+            pos=labels.HEADER.size+len(font)
+            while pos < len(invalid)-4:
+                preset,layout,sprite,em,minimum,align,padding,w,h,n=labels.CAPTION_ROW.unpack_from(invalid,pos)
+                if layout==2:
+                    self.assertEqual((sprite,w,h),(0x41386c,80,15))
+                    struct.pack_into('<i',invalid,pos+28,81)
+                    break
+                pos+=labels.CAPTION_ROW.size+n
+            else:
+                self.fail('missing wide Page row')
+            struct.pack_into('<I',invalid,len(invalid)-4,zlib.crc32(invalid[:-4]))
+            invalid_path=out/'wrong-width.at1labels'
+            invalid_path.write_bytes(invalid)
+            execute('extra-disabled',invalid_path)
             result=execute('all',payload,True)
             outcomes={row['index']:bool(row['submitted']) for row in result['rows']}
             wide=[row for row in report['labels'] if row['native_layout']=='shared-title-left']
