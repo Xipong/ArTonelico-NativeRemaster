@@ -1537,6 +1537,25 @@ bool field_menu_plate(std::uint32_t sp,std::uint32_t sprite,unsigned kind) noexc
 }
 }
 
+int Patch::field_menu_text_dx16(const Cpu &c) const noexcept {
+    // 131C2C receives the completed glyph run from 13233C. Its font and
+    // descriptor live in the type-15 arm of the exact same menu row that
+    // emitted the plates and certified the pointer bounds. JP and translated
+    // glyphs share these endpoints; the guest pen records are never moved.
+    if(!compose_ui())return 0;
+    const auto dx=::at1::ui_coordinates::source::left_dock_delta();
+    if(!dx)return 0;
+    constexpr unsigned glyph_frame=48, draw_frame=2160, font_offset=464;
+    constexpr unsigned descriptor=at1_crafting_pointer::menu_template+3*48;
+    const auto sp=c.r[29].w[0],widget=sp+glyph_frame+draw_frame;
+    if(!stack_fits(sp,glyph_frame+draw_frame+2224) ||
+       c.r[29].d[0]!=sp || c.r[16].d[0]!=sp+glyph_frame || c.r[17].d[0]!=widget+font_offset ||
+       c.r[21].d[0]!=descriptor || ld64(sp+32)!=0x1324e0 || ld64(widget-16)!=0x117640 ||
+       ld32(descriptor)!=0x411100 || ld16(descriptor+12)!=15 ||
+       !at1_crafting_pointer::field_menu_row(guest_source_ram(),widget,descriptor))return 0;
+    return dx*::at1::ui_coordinates::source::gs_units;
+}
+
 void Patch::prepare_camp_timer(Cpu &c) noexcept {
     c.r[22].d[0] = camp_timer_x(c);
 }

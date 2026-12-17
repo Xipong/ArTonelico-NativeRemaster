@@ -94,9 +94,10 @@ inline void glyphs(Cpu &c) {
     const auto width=divided(unsigned(ld16(font+22))*ld16(text+60)*ld16(font+174),10000);
     const auto height=divided(unsigned(ld16(font+24))*ld16(text+62)*ld16(font+176),10000);
     const auto z=ld32(0xa7a798);
+    const auto dx=at1_widescreen::session().field_menu_text_dx16(c);
     for(unsigned i=0;i<count;++i) {
         const auto record=text+64+16*i;
-        const auto x=ld32(record);
+        const auto x=ld32(record)+std::uint32_t(dx);
         auto y=ld32(record+4);
         if(ld16(font+48)) {
             const auto line=unsigned(ld8(record+12));

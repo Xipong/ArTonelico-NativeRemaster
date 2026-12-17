@@ -195,6 +195,7 @@ public:
     // Only cache-miss rectangle called by native text 1320a4 -> 13288c.
     // Packed GIF XYZ2 uses X/Y/Z in separate 32-bit lanes, not reglist packing.
     void observe_text_cache_miss(const Cpu &cpu,unsigned vertices=1) noexcept;
+    int field_menu_text_dx16(const Cpu &) const noexcept;
     void text_draw() noexcept { if (compose_ui()) frame_ui_+=2; }
 
     // PRE 14D554: common movie strip packet is built, immediately BEFORE its
