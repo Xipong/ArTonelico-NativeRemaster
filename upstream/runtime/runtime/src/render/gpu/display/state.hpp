@@ -329,6 +329,7 @@ struct CaptureWork {
 extern std::array<SurfaceReadback, 2> g_surface_readbacks;
 extern CaptureReadback g_capture_readback;
 
+void bind_qmap_sheet(hw::SceneWorldDraw &);
 void reset_native_images();
 std::shared_ptr<const owned_image::Image> find_native_image(scene_source::ImageSource key);
 

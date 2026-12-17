@@ -78,15 +78,15 @@ inline constexpr Page pages[]{
 
 inline constexpr auto topics=at1_help_layout::sections.front();
 inline std::array<unsigned,topics.topics> headings{};
-inline bool bind_titles(std::span<const std::uint8_t> elf) {
-    bool found=false;
+inline bool bound{};
+inline void bind_titles(std::span<const std::uint8_t> elf) {
+    bound=false;
     for(unsigned i=0;i<headings.size();++i) {
         const auto va=topics.row(i,0)-8;
         const auto source=detail::word(elf,RetailElf::file_offset+(va-RetailElf::guest_base));
         headings[i]=source;
-        found|=detail::indexed_row(detail::state.static_sources,source)!=detail::state.targets.size();
+        bound|=detail::indexed_row(detail::state.static_sources,source)!=detail::state.targets.size();
     }
-    return found;
 }
 
 // Use the admitted Help heading, not a second copy of its translation. The

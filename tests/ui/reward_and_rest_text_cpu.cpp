@@ -76,14 +76,15 @@ void choice_rows() {
     st8(0xc265dc,96);
     native::install(submit,nullptr);
     ui::label_font=raster;
-    for(unsigned row=0;row<2;++row) {
-        const auto source=ld32(0xa3c800+4*row); // 2dbeb4: Shop Buy/Sell source table
+    // Distinct shop producers use separate Buy/Sell C-strings for this widget.
+    for(const auto labels:{0xa3c800u,0xa3eb38u})for(unsigned row=0;row<2;++row) {
+        const auto source=ld32(labels+4*row);
         const auto command=commands+8*row;
         st32(command,0x00030003);st32(command+4,source);
         st32(caption+24,source);
         const auto &entry=ui::state.targets.at(ui::find_source(source));
         for(bool stale:{false,true}) {
-            if(stale)st32(command+4,ld32(0xa3c800+4*(1-row)));
+            if(stale)st32(command+4,ld32(labels+4*(1-row)));
             const auto before=draws;
             rasterized.clear();
             cache(entry.target);
@@ -105,6 +106,46 @@ void choice_rows() {
                   presented.y>=224+25*row && presented.y+presented.height<=247+25*row,
                   "choice failed to use the native 4x label renderer within its own row");
         }
+    }
+    native::install(nullptr,nullptr);
+}
+
+void town_rows() {
+    using namespace menu_draw_fixture;
+    constexpr unsigned table=0x895570,shadow=table+2*48,face=table+3*48;
+    constexpr unsigned list=owner+1036,commands=list+1080;
+    st32(list,table);st32(list+4,413);st32(list+8,20);
+    st32(list+12,4);st32(list+16,3);st32(list+20,0);st32(list+24,commands);
+    st8(0xc265dc,96);
+    native::install(submit,nullptr);
+    ui::label_font=raster;
+    for(unsigned item=0;item<=24;++item) {
+        const auto row=item==24?3:item%3,command=commands+24*row;
+        const auto source=item==24?0xa398a8:ld32(0x895450+12*item);
+        st32(command,0x00030002);st32(command+4,source);
+        st32(command+8,0x00030003);st32(command+12,source);
+        st32(command+16,0);st32(command+20,row==3);
+        st32(shadow+24,source);st32(face+24,source);
+        const auto &entry=ui::state.targets.at(ui::find_source(source));
+        const auto before=draws;
+        rasterized.clear();
+        cache(entry.target);
+        Cpu c;baseline(c);
+        c.r[16].w[0]=list;c.r[17].w[0]=row;
+        c.r[4].w[0]=packet_context;c.r[5].w[0]=table;
+        c.r[6].w[0]=413;c.r[7].w[0]=20+30*row;
+        recording=true;
+        run(c,0x119060,0x2bedf4);
+        recording=false;
+        const int center=413+99,top=20+30*int(row);
+        check(draws==before+2 && drawn.empty() && ld32(packet_context)==packets &&
+              presented.raster_scale==4 && presented.x>=center-90 &&
+              presented.x+int(presented.width)<=center+90 &&
+              std::abs(2*(presented.x-center)+int(presented.width))<=1 &&
+              presented.y>=top+2 && presented.y+int(presented.height)<=top+26 &&
+              rasterized.size()==2*entry.ordinary.size(),
+              "town title/shadow failed to fit the 200x30 plate");
+        if(item==1)check(rasterized.starts_with(U"Гостиница «Под башней»"),"town quotes lost");
     }
     native::install(nullptr,nullptr);
 }
@@ -233,11 +274,14 @@ int main(int argc,char **argv) {
         rewards();
         choice_rows();
         help_plates();
+        town_rows();
         popup(0x8949d4); // post-rest recovery
         popup(0x82fb34); // plaza cat
         // Complete retail shop, five inn, and synthesis tutorial tables.
         // Each has its own pointer entries, independent of EVD translations.
         for(unsigned i=0;i<13;++i)popup(0x896f98+4*i);
+        for(unsigned i=0;i<18;++i)
+            for(unsigned j=0;j<11;++j)popup(0x715448+52*i+4*j);
         for(unsigned i=0;i<5;++i)
             for(unsigned j=0;j<5;++j)popup(0x8971d0+28*i+4*j);
         for(unsigned i=0;i<17;++i)popup(0x8bdaac+8*i);
