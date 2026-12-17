@@ -335,6 +335,21 @@ int main() {
         h.activate(next,1,page::Command::fullscreen);
     }
     {
+        // Keyboard-only admission includes the child page's Escape scope.
+        // An unsuccessful presentation must not grant that scope.
+        for(bool shown:{false,true}) {
+            CoordinatedPage h;
+            auto &keyboard=desktop_input::keyboard_navigation();
+            const auto p=h.submit(false);
+            assert(h.ack(p,shown,false));h.drain();h.no_dispatch();
+            assert(!page::pointer_surface && h.keys()==shown);
+            assert(keyboard.request_settings_finish(h.bridge.environment())==shown);
+            h.f.update();page::HostRequest finish;
+            assert(page::host_take(finish)==shown);
+            if(shown)assert(finish.command==page::Command::finish);
+        }
+    }
+    {
         CoordinatedPage h;const auto first=h.submit(),second=h.submit();
         auto unknown=second;++unknown.frame;assert(!h.ack(unknown));h.blocked();
         assert(h.ack(second));assert(!h.ack(first));h.drain();

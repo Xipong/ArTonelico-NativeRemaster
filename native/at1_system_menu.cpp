@@ -1684,6 +1684,17 @@ std::uint64_t recover_pointer_source(std::uint64_t frame,std::uint64_t displayed
     out.frame=displayed;
     return pointer_run.last;
 }
+namespace {
+void admit_navigation(const PointerSnapshot &p) {
+    navigation_owner={p.page,p.viewport};
+    navigation_renew(p.owner,p.header,pointer_binding,true);
+}
+}
+bool navigation_present(const PointerSnapshot &p) {
+    if(!pointer_matches(p))return false;
+    admit_navigation(p);
+    return true;
+}
 bool pointer_present(const PointerSnapshot &p,std::uint64_t surface,std::uint64_t equivalent_through) {
     if(!surface || !pointer_matches(p,equivalent_through!=0))return false;
     if (!equivalent_through) pointer_hover_selection.reset();
@@ -1693,8 +1704,8 @@ bool pointer_present(const PointerSnapshot &p,std::uint64_t surface,std::uint64_
         if(env.published && env.focused && env.viewport_revision==p.viewport)
             exit_warning.shown=p.exit_warning;
     }
-    navigation_owner={p.page,p.viewport};
-    navigation_renew(p.owner,p.header,pointer_binding,true);return true;
+    admit_navigation(p);
+    return true;
 }
 void pointer_revoke(){pointer_shown_through=0;pointer_hover_selection.reset();pointer_shown={};pointer_surface=0;}
 void navigation_revoke(){navigation_reset();}
