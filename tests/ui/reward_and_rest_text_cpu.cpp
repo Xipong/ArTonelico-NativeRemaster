@@ -4,6 +4,35 @@
 #undef main
 #include "units.hpp"
 #include "ui/text/help_art.hpp"
+#include "ipu/ipu.hpp"
+
+namespace help_ipu_fixture {
+std::function<void()> scheduled;
+std::vector<std::uint8_t> rgb;
+}
+
+// Programmed input FIFO and a recording DMA sink. No video decoder test
+// override; the production scheduler callback runs after the IDEC command.
+namespace ps2 {
+std::uint64_t frames_run() {return 0;}
+std::uint64_t now() {return 0;}
+std::uint64_t scheduled_at(int) {return help_ipu_fixture::scheduled?1:UINT64_MAX;}
+void schedule(int,std::uint64_t,std::function<void()> fn) {
+    check(!help_ipu_fixture::scheduled,"unexpected second IDEC callback");
+    help_ipu_fixture::scheduled=std::move(fn);
+}
+namespace dmac {
+std::span<const std::uint8_t> ipu_pull(std::size_t) {return {};}
+std::size_t ipu_push_many(const std::uint8_t *p,std::size_t count) {
+    auto &dst=help_ipu_fixture::rgb;
+    dst.insert(dst.end(),p,p+16*count);
+    return count;
+}
+}
+namespace hw {
+void intc_raise(unsigned cause) {check(cause==8,"unexpected IPU interrupt");}
+}
+}
 
 namespace {
 constexpr unsigned end=0x1fff000, owner=0x1900000, inputs=0x1901000, widget=0x4a4788;
@@ -238,7 +267,33 @@ void shop_number_labels() {
     native::install(nullptr,nullptr);
 }
 
-void help_plates() {
+std::span<const std::uint8_t> decode_help_plate(const std::filesystem::path &asset) {
+    namespace art=ps2::at1_save_phase_art;
+    auto stream=ps2::at1_text::read_file(asset,512u<<10);
+    check(stream.size()>32 && !std::memcmp(stream.data(),"ipum",4) &&
+          art::u16(stream.data()+8)==art::width && art::u16(stream.data()+10)==art::height &&
+          art::u32(stream.data()+12)==1,"not a retail Help still");
+    constexpr unsigned command=0x10002000;
+    auto &out=help_ipu_fixture::rgb;
+    out.clear();
+    ps2::ipu::reset(); // deliberately no synthetic SETIQ command
+    ps2::ipu::write32(command,0);
+    const auto flags=stream[16];
+    stream.resize((stream.size()+15)&~std::size_t(15));
+    for(std::size_t i=16;i<stream.size();i+=16)ps2::ipu::write_fifo(stream.data()+i);
+    ps2::ipu::write32(command,0x40000000);
+    ps2::ipu::write32(command+16,(std::uint32_t(flags)&~4u)<<16);
+    ps2::ipu::write32(command,0x40000008);
+    ps2::ipu::write32(command,0x10010000u|((std::uint32_t(flags)&4u)<<22));
+    check(out.empty() && bool(help_ipu_fixture::scheduled),"IDEC ran before the callback");
+    auto fn=std::exchange(help_ipu_fixture::scheduled,{});
+    fn();
+    check(out.size()==art::bytes && !(ps2::ipu::read32(command+4)&0x80000000u),
+          "production IDEC did not emit a complete RGB plate");
+    return out;
+}
+
+void help_plates(const char *assets) {
     namespace art=ps2::at1_save_phase_art;
     namespace help=ps2::at1_ui_text::help_art;
     using namespace menu_draw_fixture;
@@ -279,6 +334,35 @@ void help_plates() {
               "Help caption touched alpha, illustration or page counter");
     }
     check(!ui::equal(rgb,original),"Help caption emitted no ink");
+
+    // Optional authenticated retail IPU inputs; neither assets nor derived
+    // image pixels are tracked in the repository. Hit the production hook,
+    // not paint_page(), with the decoder's actual stock register output.
+    if(!assets)return;
+    const auto root=std::filesystem::path(assets);
+    for(const auto *name:{"HELP16_03.ipu","HELP16_07.ipu"}) {
+        const auto frame=decode_help_plate(root/name);
+        const auto verify=[&](bool painted) {
+            unsigned changed=0;
+            for(unsigned y=0;y<art::height;++y)for(unsigned x=0;x<art::width;++x) {
+                const auto i=art::offset(x,y);
+                const bool different=std::memcmp(g_ram+rgb+i,frame.data()+i,3)!=0;
+                check(ld8(rgb+i+3)==frame[i+3] &&
+                      (!different || (painted && 15<=y && y<50 && 248<=x && x<592)),
+                      "Help hook touched non-header RGB or alpha");
+                changed+=different;
+            }
+            check(bool(changed)==painted,"Help hook did not follow source admission");
+        };
+        copy_to_ram(rgb,frame.data(),frame.size());
+        c.r[31].w[0]=0x134250;art::before_pack(c);verify(false);
+        c.r[31].w[0]=0x134248;
+        ui::state.mode=Mode::observe_only;art::before_pack(c);verify(false);
+        ui::state.mode=Mode::present;
+        rasterized.clear();
+        art::before_pack(c);verify(true);
+        check(rasterized==help::title(15),"Help plate used a different topic's title");
+    }
 }
 
 void popup(unsigned operand) {
@@ -345,7 +429,7 @@ void dispatch(Cpu &c,unsigned,unsigned depth) {
 
 int main(int argc,char **argv) {
     try {
-        check(argc==3,"ELF PACKAGE");
+        check(argc==3 || argc==4,"ELF PACKAGE [PRIVATE_HELP_IPU_ROOT]");
         const auto elf=ps2::at1_text::read_file(argv[1],16u<<20);
         const auto ph=ps2::at1_text::word(elf,28);
         const auto size=ps2::at1_text::word(elf,ph+16);
@@ -361,7 +445,7 @@ int main(int argc,char **argv) {
         check(ui::publish(heap+ui::state.pool_offset,why),why.c_str());
         rewards();
         choice_rows();
-        help_plates();
+        help_plates(argc==4?argv[3]:nullptr);
         town_rows();
         shop_number_labels();
         popup(0x8949d4); // post-rest recovery

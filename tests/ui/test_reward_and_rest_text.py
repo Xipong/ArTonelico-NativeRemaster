@@ -63,11 +63,16 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
         for unit in sorted(omitted)) + '}\n')
     binary = tmp_path / 'reward-and-rest'
     native = ROOT / 'native'
+    runtime = ROOT / 'upstream/runtime/runtime'
     subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++20', '-O0', '-w',
                     '-ffunction-sections', '-fdata-sections', '-I', generated, '-I', native,
-                    '-I', ROOT / 'upstream/runtime/runtime/include',
+                    '-I', runtime / 'include', '-I', runtime / 'src',
                     Path(__file__).with_name('reward_and_rest_text_cpu.cpp'),
                     *ui_text_sources(ROOT),
                     *written, stub, native / 'at1_story_controls.cpp', native / 'at1_font_raster.cpp',
-                    native / 'at1_name_text.cpp', '-Wl,--gc-sections', '-o', binary], check=True, timeout=120)
-    subprocess.run([binary, elf, package], check=True, timeout=30)
+                    native / 'at1_name_text.cpp', runtime / 'src/ipu/ipu.cpp',
+                    runtime / 'src/ipu/idct.cpp', '-Wl,--gc-sections', '-o', binary], check=True, timeout=120)
+    run = [binary, elf, package]
+    if inputs := os.environ.get('AT1_AUTHENTIC_HELP_IPU_ROOT'):
+        run.append(inputs)
+    subprocess.run(run, check=True, timeout=30)
