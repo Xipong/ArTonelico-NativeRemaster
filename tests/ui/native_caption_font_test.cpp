@@ -298,8 +298,21 @@ void status_captions(bool enabled) {
         const auto &canvas=*caption.canvas;
         check(canvas.width==width && canvas.height==height && canvas.raster_scale==4 &&
               canvas.x==int(x) && canvas.y==int(y),"status caption changed authored geometry");
-        check(std::find(canvas.pixels().begin(),canvas.pixels().end(),0x80ffffffu)!=canvas.pixels().end() &&
-              std::find(canvas.pixels().begin(),canvas.pixels().end(),0x80323232u)!=canvas.pixels().end(),"status ink or outline missing");
+        const auto mask=canvas.pixels();
+        check(std::find(mask.begin(),mask.end(),0x80ffffffu)!=mask.end() &&
+              std::any_of(mask.begin(),mask.end(),[](auto p){return (p>>24)>0 && (p>>24)<128;}) &&
+              std::all_of(mask.begin(),mask.end(),[](auto p){return !(p>>24) || (p&0xffffffu)==0xffffffu;}),
+              "AT_MOJI must be glyph coverage only, not a tinted silhouette");
+        for (const auto tint:{0x801e0f0fu,0x40808080u}) {
+            auto tinted=draw;
+            tinted.vertices[0].rgba=tinted.vertices[1].rgba=tint;
+            st32(0xa7a778,tint);
+            check(at1_texture_labels::draw_source(c,at1_texture_label_binding,tinted) && tinted.canvas &&
+                  tinted.canvas->caption==canvas.caption && tinted.canvas->tint==tint &&
+                  tinted.canvas->source_paint->opacity==tint>>24,
+                  "dark or faded source must reuse the white mask with its original tint");
+        }
+        st32(0xa7a778,0x80808080u);
         std::memcpy(g_ram+copied_widget,g_ram+widget,48);
         st64(sp+40,copied_widget);
         auto copy=draw;
@@ -325,7 +338,7 @@ void status_captions(bool enabled) {
         ++wrong_uv.vertices[1].u;
         check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,wrong_uv) && !wrong_uv.canvas,"foreign status UV");
     }
-    check(at1_texture_labels::counters().submitted==(enabled ? 5u : 0u),"status caption count");
+    check(at1_texture_labels::counters().submitted==(enabled ? 13u : 0u),"status caption count");
     run(20);run(20,"detail");run(20,"back");run(20,"faded");run(20,"foreign");run(20,"unowned");
     check(submitted==(enabled?4u:0u) && original==(enabled?2u:6u),"status parent or actor guard");
     page_key(enabled);
