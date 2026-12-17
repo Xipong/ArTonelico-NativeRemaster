@@ -229,8 +229,11 @@ struct IndexedIngress {
         });
     }
 
-    bool alternate_entry(const Program &p, std::uint32_t pc) const {
-        return p.entries.count(pc) || p.functions.count(pc) || pointers.count(pc) || direct.count(pc);
+    bool alternate_entry(const Program &p, std::uint32_t pc, std::uint32_t allowed_branch = 0) const {
+        if (p.entries.count(pc) || p.functions.count(pc) || pointers.count(pc)) return true;
+        const auto it = direct.find(pc);
+        return it != direct.end() && (!allowed_branch || it->second.size() != 1 ||
+                                     it->second.front().pc != allowed_branch);
     }
 };
 
@@ -269,12 +272,13 @@ bool preserves_index(const Insn &slot, std::uint32_t index) {
 }
 
 std::uint32_t indexed_bound(const Image &image, const Program &p, const IndexedIngress &ingress,
-                            const Insn &guard, const Insn &delay, std::uint32_t index, std::uint32_t offset) {
+                            const Insn &guard, const Insn &delay, std::uint32_t index, std::uint32_t offset,
+                            std::uint32_t taken_table_entry) {
     const auto [text_begin, text_end] = image.text();
     if (guard.pc < text_begin + 4 || p.functions.count(guard.pc) || p.weak.count(guard.pc) ||
         ingress.pointers.count(guard.pc)) return 0;
     for (std::uint32_t pc = guard.pc + 4; pc <= delay.pc; pc += 4)
-        if (ingress.alternate_entry(p, pc)) return 0;
+        if (ingress.alternate_entry(p, pc, pc == taken_table_entry ? guard.pc : 0)) return 0;
 
     const auto before_word = guard.pc >= text_begin + 8 ? image.word(guard.pc - 8) : std::nullopt;
     const auto bound_word = image.word(guard.pc - 4);
@@ -317,9 +321,8 @@ std::uint32_t indexed_bound(const Image &image, const Program &p, const IndexedI
     return count;
 }
 
-// Three compiler forms share this absolute table tail: a normal BEQ with an
-// independent slot, a BEQL that annuls its slot on the table path, or a BEQ
-// with SLL itself in the slot. The bound can also come from a remote branch.
+// The absolute table tail is shared by fallthrough guards (BEQ/BEQL) and a
+// taken BNE around a direct default jump. The bound may come from a remote branch.
 std::vector<std::uint32_t> indexed_jump_targets(const Image &image, const Program &p,
                                                 const IndexedIngress &ingress, std::uint32_t jr_pc) {
     const auto [text_begin, text_end] = image.text();
@@ -347,16 +350,33 @@ std::vector<std::uint32_t> indexed_jump_targets(const Image &image, const Progra
         return (i.op == Op::Beq || i.op == Op::Beql) && i.rs() == offset && !i.rt();
     };
     const bool scale_in_slot = is_guard(insns[1]);
-    const auto &guard = insns[scale_in_slot ? 1 : 0];
-    const auto &slot = insns[scale_in_slot ? 2 : 1];
-    if (!is_guard(guard) || (scale_in_slot && guard.op != Op::Beq) ||
-        slot.op == Op::Invalid || flow(slot.op) != Flow::None) return {};
-    if (!scale_in_slot && guard.op == Op::Beq && !preserves_index(slot, index)) return {};
+    Insn guard = insns[scale_in_slot ? 1 : 0];
+    Insn slot = insns[scale_in_slot ? 2 : 1];
+    std::uint32_t fallback, taken_table_entry = 0;
+    if (is_guard(guard)) {
+        if (scale_in_slot && guard.op != Op::Beq) return {};
+        fallback = guard.branch_target();
+    } else {
+        // SLTIU ...; BNE 2f; slot; J default; slot; 2: SLL ...
+        // The fallthrough must leave the entire checked block. The BNE's own
+        // taken edge is the only permitted direct ingress to the table body.
+        if (scale.pc < text_begin + 16 || insns[0].op != Op::J ||
+            insns[1].op == Op::Invalid || flow(insns[1].op) != Flow::None) return {};
+        const auto branch_word = image.word(scale.pc - 16), slot_word = image.word(scale.pc - 12);
+        if (!branch_word || !slot_word) return {};
+        guard = decode(*branch_word, scale.pc - 16);
+        slot = decode(*slot_word, scale.pc - 12);
+        if (guard.op != Op::Bne || guard.rs() != offset || guard.rt() ||
+            guard.branch_target() != scale.pc) return {};
+        fallback = insns[0].branch_target_of();
+        taken_table_entry = scale.pc;
+    }
+    if (slot.op == Op::Invalid || flow(slot.op) != Flow::None) return {};
+    if (guard.op != Op::Beql && !preserves_index(slot, index)) return {};
     for (std::uint32_t pc = guard.pc; pc <= delay.pc; pc += 4)
         if (!p.is_code(pc)) return {};
-    const auto fallback = guard.branch_target();
     if (!p.is_code(fallback) || (fallback >= guard.pc - 4 && fallback <= delay.pc)) return {};
-    const auto count = indexed_bound(image, p, ingress, guard, delay, index, offset);
+    const auto count = indexed_bound(image, p, ingress, guard, delay, index, offset, taken_table_entry);
     if (!count) return {};
 
     const std::uint32_t table = (high.uimm() << 16) + static_cast<std::uint32_t>(low.simm());

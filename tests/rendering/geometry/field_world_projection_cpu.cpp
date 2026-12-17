@@ -535,6 +535,59 @@ void exercise_map_picture() {
 }
 }
 namespace ps2 {void dispatch(Cpu &c,unsigned,unsigned) {material(c);}}
+static void exercise_room_matrix_timeline() {
+    constexpr unsigned context=0x168000,source=0x168800;
+    scene_source::world_epoch.fetch_add(1);
+    assert(field_camera::current_epoch());
+    const scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    scene_source::Camera authored;
+    authored.view=identity;authored.projection=identity;
+    authored.axes={identity[0],identity[1],identity[2]};
+    authored.eye=identity[3];authored.bias_zoom={0,0,1,0};
+    assert(field_camera::publish_camera(context,source,authored,field_camera::CameraWrite::endpoint));
+    const auto matrices=[&](const auto &view,const auto &projection) {
+        std::memcpy(PS2_RAM+context+80,view.data(),sizeof view);
+        std::memcpy(PS2_RAM+context+144,projection.data(),sizeof projection);
+    };
+    matrices(authored.view,authored.projection);
+    const auto canonical=*field_camera::resolve_room_lease(context);
+    const auto canonical_state=field_camera::visual_snapshot(*canonical);
+    assert(*canonical==authored && canonical_state->camera_updates);
+
+    std::array<std::shared_ptr<const scene_source::Camera>,5> layer;
+    for(unsigned repeat=0;repeat<3;++repeat)for(unsigned i=0;i<layer.size();++i) {
+        auto view=identity,projection=identity;
+        view[3][1]=float(i);
+        projection[3][0]=float(-2-64*int(i));
+        matrices(view,projection);
+        const auto lease=*field_camera::resolve_room_lease(context);
+        assert(lease && lease->view==view && lease->projection==projection);
+        if(repeat)assert(layer[i]==lease);
+        else layer[i]=lease;
+        const auto exact=field_camera::visual_snapshot(*lease);
+        assert(exact->camera->endpoint()==*lease && !exact->camera_updates);
+    }
+    matrices(authored.view,authored.projection);
+    assert(*field_camera::resolve_room_lease(context)==canonical &&
+           *field_camera::resolve_lease(context)==canonical &&
+           canonical_state->camera_updates->lease()->endpoint()==authored);
+    const auto sealed=field_camera::seal_visual_cameras(authored.time.time_ns+1);
+    visual_state::CameraSampler sampler;
+    sampler.begin(sealed.view(),authored.time.time_ns+1);
+    for(auto at=layer.rbegin();at!=layer.rend();++at) {
+        scene_source::Camera sampled;
+        assert(sampler.sample(sampled,*field_camera::visual_snapshot(**at),authored.time.time_ns+1) && sampled==**at);
+    }
+    scene_source::Camera sampled;
+    assert(sampler.sample(sampled,*canonical_state,authored.time.time_ns+1) && sampled==authored);
+
+    matrices(layer[0]->view,layer[0]->projection);
+    scene_source::world_epoch.fetch_add(1);
+    const auto replacement=*field_camera::resolve_room_lease(context);
+    assert(replacement!=layer[0] && replacement->generation!=layer[0]->generation &&
+           replacement->projection==layer[0]->projection);
+}
+
 int main(int argc,char **argv){
     exercise_registry_run();
     // Synthetic policy records keep the public fixture independent of private
@@ -1009,5 +1062,6 @@ int main(int argc,char **argv){
            after_replacement->image_source==before_replacement->image_source);
     at1_geometry::world_placement_submit.store(nullptr);
     exercise_map_picture();
+    exercise_room_matrix_timeline();
     puts("typed world matrix matches original composer; per-object basis, stale sample, watcher and cut guards pass");
 }

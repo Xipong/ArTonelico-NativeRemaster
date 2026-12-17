@@ -378,7 +378,7 @@ inline bool submit_room_segment(Cpu &c,unsigned depth) {
     if(!entry.segment)return false;  // A distinct ordered source author.
     const auto &segment=room->qmap.segments[entry.segment-1];
     const auto context=c.r[22].w[0];
-    const auto *camera=field_camera::resolve_lease(context);
+    const auto *camera=field_camera::resolve_room_lease(context);
     const auto submit=at1_geometry::world_room_submit.load(std::memory_order_acquire);
     if(!camera || !submit)throw std::runtime_error("room Qmap transport is not available");
 
@@ -517,11 +517,12 @@ material:
     if(!at1_qmap_material::prepare_texture(c,pc,flow,display_reg,16,handle_at,handle_at+2,table,invoke))return;
 submit: {
         const auto sp=r[29].w[0],data=r[16].w[0],context=r[context_reg].w[0];
-        const auto *camera=field_camera::resolve_lease(context);
+        const auto slot=ld32(sp),placement_id=slot ? slot : data;
+        const bool room=slot && at1_field_rooms::rooms.qmap_material(slot).has_value();
+        const auto *camera=room ? field_camera::resolve_room_lease(context) : field_camera::resolve_lease(context);
         if(!camera)throw std::runtime_error("Qmap source camera is not published");
         const auto geometry=world_geometry<Kind>(data);
         if(!geometry)throw std::runtime_error("Invalid authored Qmap mesh");
-        const auto slot=ld32(sp),placement_id=slot ? slot : data;
         const auto instance=(0x51ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|placement_id;
         const auto resource=scene_source::field_qmap_resource|(std::uint64_t(Kind)<<48)|data;
         const auto ctx=ld8(data+handle_at+3);
