@@ -150,6 +150,94 @@ void town_rows() {
     native::install(nullptr,nullptr);
 }
 
+void shop_number_labels() {
+    using namespace menu_draw_fixture;
+    constexpr unsigned shop=0x1b00000;
+    constexpr unsigned table=0x429510, wallet=0x417de0,total=0x428610;
+    constexpr unsigned entry_pc=0x116588, number=0x40ce90;
+    // The test executes the unmodified stock type-15 writer. Only the
+    // established outer frames are supplied by the fixture.
+    st32(0x56e288,0x3f800000);st32(0x56e28c,0x3f800000);
+    st32(0xc265dc,128);
+    st32(shop+8,shop);
+    for(const auto width:{597,796}) for(unsigned surface=0;surface<3;++surface)
+    for(const bool alt:{false,true}) {
+        if(alt && surface==1)continue; // both shops share the exact same wallet owner
+        const unsigned list=shop+(alt?7584:2224), quantity=shop+(alt?0x13480:73360);
+        st32(shop+24,alt?0x2e1420:0x2dbba8);
+        st32(list,table);st32(list+12,5);st32(list+16,6);st32(list+20,13);
+        st32(list+28,13);st32(list+32,5);
+        const auto viewport=at1::ui_coordinates::source::Viewport{0,0,double(width),448,1};
+        check(at1::ui_coordinates::source::valid(viewport),"invalid 4:3/16:9 test viewport");
+        const int base=surface==2?285:16;
+        const unsigned n=surface==0?15u:surface==1?1u:1u;
+        for(unsigned j=0;j<n;++j) {
+            const unsigned material=table+(6+(j/3)*13)*48;
+            const auto descriptor=surface==1?wallet:surface==2?total:
+                material+(j%3==0?5:j%3==1?7:10)*48;
+            const bool suffix=surface||j%3==2;
+            const auto peer=suffix?descriptor-48:descriptor+48;
+            check(ld32(peer)==number,"changed retail Shop numeric fixture");
+            for(unsigned value:{0u,42u,123u,12345u,12345678u}) {
+                const auto stock=ld32(descriptor+24);
+                const auto source=alt?(surface==2?0xa79a18u:j%3==0?0xa797b0u:j%3==1?0xa797b8u:0xa797c0u):stock;
+                st32(descriptor+24,source);
+                const auto &text=ui::state.targets.at(ui::find_source(source));
+                const auto pos=ld32(descriptor+4);
+                const int peer_x=ld16(peer+4);
+                const unsigned outer=surface==0?0x116480:0x1163f4;
+                st32(peer+16,value);
+                const auto digits=int(std::to_string(value).size());
+                for(const unsigned control:{0u,1u,2u}) {
+                    Cpu c;baseline(c);
+                    c.r[4].w[0]=packet_context;c.r[5].w[0]=descriptor;
+                    c.r[6].w[0]=(1728+base)*16;c.r[7].w[0]=(1824+19)*16;
+                    const auto sp=c.r[29].w[0]-2224;
+                    st64(sp+2232,surface==2?quantity:list);
+                    st64(sp+2256,0x11907c);
+                    st64(sp+2272,surface==2?0x309578:0x2bfe50);
+                    st64(sp+2280,0x142658);st64(sp+2312,alt?0x2e163c:0x2dbce0);
+                    st64(sp+2352,0x14278c);st64(sp+2384,0x2e62e4);
+                    st64(sp+2400,alt?0x2e148c:0x2dbc14);
+                    st16(shop,surface==2?(alt?10:6):(alt?4:3));st16(shop+2,ld16(shop));
+                    if(control==2) {
+                        // Reject a foreign outer chain even with identical
+                        // words, number descriptors, mode and coordinates.
+                        st64(sp+(surface==0?2384:2272),0x2dbba8);
+                    }
+                    ui::state.mode=control==1?Mode::observe_only:Mode::present;
+                    native::install(submit,nullptr);
+                    ui::label_font=raster;
+                    cache(text.target,text.original);
+                    const auto before=draws;
+                    rasterized.clear();
+                    recording=true;run(c,entry_pc,outer);recording=false;
+                    check(c.r[29].w[0]==sp+2224 && ld32(descriptor+4)==pos &&
+                          ld32(descriptor+24)==source && ld32(peer+16)==value,
+                          "Shop caption modified retail widget or number state");
+                    if(control || (!suffix && value>99)) {
+                        check(draws==before && !drawn.empty(),"foreign/JP/impossible label changed");
+                        continue;
+                    }
+                    check(draws==before+1 && drawn.empty() && ld32(packet_context)==packets &&
+                          presented.raster_scale==4 && presented.height>=7,
+                          "Shop caption did not make an owned one-pass draw");
+                    const int min_x=base+ld16(descriptor+4),max_x=base+(surface==1?192:surface==2?286:289)-5;
+                    const int ink_right=presented.x+int(presented.width);
+                    check(presented.x>=min_x && ink_right<=max_x &&
+                          (suffix?presented.x>=base+peer_x+4:ink_right<=base+peer_x-12*digits-4),
+                          "Shop text touched a retail numeric cell");
+                    const double a=presented.x*(viewport.width/640),b=ink_right*(viewport.width/640);
+                    check(a>=0 && b<=viewport.width && b>a,"Shop label lost aspect-independent fit");
+                }
+                st32(descriptor+24,stock);
+            }
+        }
+    }
+    ui::state.mode=Mode::present;
+    native::install(nullptr,nullptr);
+}
+
 void help_plates() {
     namespace art=ps2::at1_save_phase_art;
     namespace help=ps2::at1_ui_text::help_art;
@@ -275,6 +363,7 @@ int main(int argc,char **argv) {
         choice_rows();
         help_plates();
         town_rows();
+        shop_number_labels();
         popup(0x8949d4); // post-rest recovery
         popup(0x82fb34); // plaza cat
         // Complete retail shop, five inn, and synthesis tutorial tables.
