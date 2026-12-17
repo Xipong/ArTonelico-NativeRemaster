@@ -457,6 +457,12 @@ int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
             canvas.x=clip.left+(180-int(canvas.width))/2+shift;
             canvas.y=clip.top+(24-int(canvas.height))/2+shift;
         }
+        // This early translated action path bypasses menu_canvas. The same
+        // proof and displacement as the type-25 plates keep all rows aligned.
+        if(!centered && at1_crafting_pointer::field_menu_row(guest_source_ram(),sp,w)) {
+            const auto dx=::at1::ui_coordinates::source::left_dock_delta();
+            if(dx)canvas.wide_origin={{canvas.x+dx,canvas.y}};
+        }
         canvas.visual_owner={ui::VisualProducer::menu_label,w,row};
         require(submit(canvas),"owned native choice submission refused");
     }
