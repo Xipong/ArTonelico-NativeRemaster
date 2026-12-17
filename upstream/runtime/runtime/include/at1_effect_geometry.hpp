@@ -170,6 +170,10 @@ inline bool compatible_effect(const EffectKey &a,const EffectKey &b) noexcept {
     if(bool(a.camera)!=bool(b.camera) || bool(a.transforms)!=bool(b.transforms))return false;
     if(a.camera)return a.source_camera.identity==b.source_camera.identity &&
         a.source_camera.generation==b.source_camera.generation &&
+        // Sampling holds the old camera across a projection chart change.
+        // Cut the effect interval too, instead of mixing the next shot's
+        // geometry, UV and flash tint under that held camera.
+        scene_camera::same_projection_chart(a.source_camera.projection,b.source_camera.projection) &&
         (a.transforms ? a.transforms->models==b.transforms->models : a.model==b.model);
     return a.transforms ? a.transforms->projectors==b.transforms->projectors : a.projector==b.projector;
 }

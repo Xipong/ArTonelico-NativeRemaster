@@ -89,6 +89,58 @@ static scene_source::Camera camera(std::int64_t time,unsigned sample,float eye_x
     return c;
 }
 
+// Authored projection cuts are not just camera cuts: a camera-bound flash
+// must not borrow the next shot's tint, UV or local position before its seal.
+static void projection_shot_cut() {
+    constexpr auto tick=scene_source::nominal_tick_ns;
+    for (bool cut:{true,false}) {
+        const auto owner=cut ? 0x713u : 0x714u;
+        const auto life=effect_lifetime::begin(owner);
+        const auto from=camera(0,1,0);
+        auto to=camera(tick,2,0);
+        if(cut)to.projection[3][0]=16;
+        else to.projection[0][0]=2;
+        auto state=std::make_shared<scene_source::VisualWorldState>();
+        state->time=to.time;
+        state->camera=std::make_shared<const visual_state::CameraCurve>(from,to,false);
+        assert(state->camera->last_segment()->continuous()!=cut);
+        auto first=shape(1,10),last=shape(2,30);
+        auto a=key(owner,life,0,10),b=key(owner,life,tick,30);
+        a.camera=b.camera=state;
+        a.source_camera=from;b.source_camera=to;
+        a.projector=from.projection;b.projector=to.projection;
+        for(unsigned i=0;i<last.count;++i) {
+            last.vertices[i].x=cut ? (46+i)*16 : (30+i)*32;
+            last.vertices[i].rgba=0x80808080u;
+            first.vertices[i].rgba=0x40202020u;
+        }
+        publish_effect_geometry(first,a);
+        publish_effect_geometry(last,b);
+        assert(sample_effect(*first.effect_geometry,0,true).vertices==first.vertices);
+        assert(sample_effect(*last.effect_geometry,tick,true).vertices==last.vertices);
+        assert(sample_effect(*last.effect_geometry,tick).vertices==last.vertices);
+        const auto penultimate=sample_effect(*first.effect_geometry,tick-1);
+        visual_state::SceneSampler sampler;
+        visual_state::SceneSampleScope scope(&sampler,false,{}, {},tick/2);
+        const auto middle=sample_effect_for_output(first.effect_geometry,tick/2);
+        if(cut) {
+            if(middle.geometry.vertices!=first.vertices)
+                std::cerr << "old shot x16=" << first.vertices[0].x << ", midpoint="
+                          << middle.geometry.vertices[0].x << ", tint=0x" << std::hex
+                          << middle.geometry.vertices[0].rgba << std::dec << '\n';
+            assert(middle.geometry.vertices==first.vertices && penultimate.vertices==first.vertices);
+            assert(!middle.interval.segment && !select_effect_camera(*first.effect_geometry,tick/2));
+        } else {
+            // Authored diagonal zoom is allowed to interpolate together
+            // with local positions and opacity, on both sampled paths.
+            assert(std::abs(int(middle.geometry.vertices[0].x)-480)<=1);
+            assert(middle.geometry.vertices[0].rgba==0x60505050u);
+            const auto shader=select_effect_camera(*first.effect_geometry,tick/2);
+            assert(shader && shader->paired && shader->phase>0 && shader->phase<1);
+        }
+    }
+}
+
 static void camera_and_vertex_models() {
     const auto a=camera(0,1,0),b=camera(1000,2,10);
     auto curve=std::make_shared<const visual_state::CameraCurve>(a,b,false);
@@ -453,6 +505,7 @@ static void exact_effect_ratio_codes() {
 
 int main() {
     local_motion_and_lifetime();retained_effect_holds_latest_key();
+    projection_shot_cut();
     camera_and_vertex_models();stq_and_depth();stationary_attributes_preserve_source_geometry();output_sample_tracks_publication();initial_interval_retains_closing_pair();first_camera_pair_tracks_publication();shared_projection_matches_original_arithmetic();prepared_effect_projection();exact_effect_phase_coefficients();shared_effect_points();
     effect_lerp_matches_previous_arithmetic();exact_effect_ratio_codes();
     std::cout<<"PASS native effects: perspective geometry, shared camera, per-vertex models, exact source endpoints and stationary geometry, STQ, lifetime reuse and epoch cuts\n";

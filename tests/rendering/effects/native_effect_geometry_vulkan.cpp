@@ -3,6 +3,7 @@
 #include "at1_effect_geometry.hpp"
 #include "vulkan_offscreen.hpp"
 #include <iostream>
+#include <numeric>
 #include "native_effect_raster_checks.inc"
 
 namespace ps2::renderer {
@@ -138,6 +139,41 @@ void camera_pixels() {
         for(auto &v:reference.vertices)v.x-=16*6*i;
         need(samples[i].pixels==render(admit(reference,false),0).pixels,"shared camera produces independently projected effect RGBA and depth");
     }
+}
+
+void projection_cut_holds_flash_pixels() {
+    // The effect author stays registered across the shot and retains all
+    // of its resources. Only the camera's clip chart changes at tick.
+    const std::uint64_t owner=0x791u;
+    const auto lifetime=effect_lifetime::begin(owner);
+    auto previous=camera(0,1,0),next=camera(tick,2,0);
+    next.projection[3][0]=16;
+    auto visual=std::make_shared<scene_source::VisualWorldState>();
+    visual->time=next.time;
+    visual->camera=std::make_shared<const visual_state::CameraCurve>(previous,next,false);
+    auto first=source(1,10,0,8,0,0x40202020u),last=source(2,30,0,8,0,0x80808080u);
+    const auto publish=[&](Draw &draw,const scene_source::Camera &shot) {
+        auto key=*draw.effect_geometry;
+        key.owner=owner;key.lifetime=lifetime;
+        key.camera=visual;key.source_camera=shot;key.projector=shot.projection;
+        publish_effect_geometry(draw,std::move(key));
+    };
+    publish(first,previous);
+    // Keep an immutable first recording around while the next camera and
+    // effect key become visible to its live channels.
+    auto tape=admit(first,true,false,true);
+    const auto expected=render(tape,0).pixels;
+    for(unsigned i=0;i<last.count;++i)last.vertices[i].x+=16*16;
+    publish(last,next);
+    const auto middle=render(tape,tick/2).pixels;
+    const auto changed=std::inner_product(expected.begin(),expected.end(),middle.begin(),std::size_t(0),
+        std::plus<>{},std::not_equal_to<>{});
+    std::cout << "Projection cut midpoint differing RGBA/D32 words: " << changed << '\n';
+    need(middle==expected && render(tape,tick-1).pixels==expected,
+        "an upcoming shot changes neither the current flash coverage nor its tint");
+    const auto step=render(admit(last,true,false,true),tick).pixels;
+    need(step!=expected && step==render(admit(last,false,false,true),tick).pixels,
+        "the new shot appears at the authored sample with exact pixels and depth");
 }
 
 void changing_attributes_and_static_buffers() {
@@ -802,6 +838,7 @@ void exercise() {
     effect_lifetime::begin(0x77);
     first.effect_geometry.reset();last.effect_geometry.reset();
     need(render(native,tick/2).pixels==middle.pixels,"old native effect keeps its geometry after source lifetime retirement");
+    projection_cut_holds_flash_pixels();
     camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();gpu_translation_reuses_endpoint();gpu_morph_reuses_key_pair();gpu_perspective_reuses_homogeneous_keys();gpu_camera_uploads_only_visible_pages();gpu_camera_retains_local_vertices();gpu_camera_retains_moving_keys();gpu_camera_retains_mixed_keys();segmented_effect_upload();sampled_effect_footprints();sampled_effect_ordered_field();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
     shared_effect_observation();retained_screen_geometry();
     std::cout<<"PASS effect GPU: independently authored RGBA/D32 for motion, camera, fade and clipped endpoints; image reuse, static GPU buffer sharing and lifetime retention\n";
