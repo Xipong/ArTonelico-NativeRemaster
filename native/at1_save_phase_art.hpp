@@ -19,24 +19,34 @@ inline constexpr auto guard=std::array{0xb3071d486a079dddull,0xfd8f2f026f4fa3e9u
 // field separately pins the crop's row-major projection. Ignore only alpha,
 // which the original subsequent CT24 packer discards.
 inline constexpr auto frame_guard=std::array{0xfe0ce442f7341464ull,0x1bbcfb63e2e93f16ull,0x37ce7debac9a71b9ull};
+// V1 only accepts the flat SETIQ fingerprint. Never transplant
+// these absolute RGB writes onto the reset-default retail IDEC output.
+// A V2 record names *both* retail identities; the file does not choose
+// arbitrary trusted digests or request alternate decoder behavior.
+inline constexpr auto retail_guard=std::array{0x784daee9c7597f42ull,0x60479c9bbbbd8959ull,0x9ecbf63669da26b2ull};
+inline constexpr auto retail_frame_guard=std::array{0x4b88b7c721427051ull,0x4b469a7c44bff51cull,0xcec80489ee16994eull};
 struct Pixel { unsigned xy; std::array<std::uint8_t,3> rgb; };
-struct Package { std::array<std::vector<Pixel>,3> phases; bool valid{}; };
+struct Package { std::array<std::vector<Pixel>,3> phases; bool valid{},retail{}; };
 inline constexpr std::uint32_t u16(const std::uint8_t *b) { return b[0]|(std::uint32_t{b[1]}<<8); }
 inline constexpr std::uint32_t u32(const std::uint8_t *b) { return u16(b)|(u16(b+2)<<16); }
 inline constexpr std::uint64_t u64(const std::uint8_t *b) { return u32(b)|(std::uint64_t{u32(b+4)}<<32); }
 inline Package parse(std::span<const std::uint8_t> data) {
     if (data.size()<84 || data.size()>max_package ||
-        std::memcmp(data.data(),"AT1SAVB1",8)!=0 ||
         u32(data.data()+data.size()-4)!=ps2::crc32(data.first(data.size()-4))) return {};
+    const bool retail=std::memcmp(data.data(),"AT1SAVB2",8)==0;
+    if (!retail && std::memcmp(data.data(),"AT1SAVB1",8)!=0) return {};
     const auto *p=data.data()+8, *end=data.data()+data.size()-4;
     if (u16(p)!=width || u16(p+2)!=height || u16(p+4)!=x0 || u16(p+6)!=y0 ||
         u16(p+8)!=x1 || u16(p+10)!=y1) return {};
     p+=12;
     Package out;
+    out.retail=retail;
+    const int record=retail?28:20;
     for (unsigned i=0;i<3;++i) {
-        if (end-p<20 || u32(p)!=6+i || u64(p+12)!=guard[i]) return {};
+        if (end-p<record || u32(p)!=6+i || u64(p+12)!=(retail ? retail_guard : guard)[i] ||
+            (retail && u64(p+20)!=retail_frame_guard[i])) return {};
         const auto count=u32(p+4), n=u32(p+8);
-        p+=20;
+        p+=record;
         if (!count || count>cw*ch || n!=count*5 || std::size_t(end-p)<n) return {};
         auto &dst=out.phases[i]; dst.reserve(count);
         for (unsigned j=0;j<count;++j,p+=5) {
@@ -87,13 +97,13 @@ inline std::uint64_t decoded_hash(std::span<const std::uint8_t,bytes> frame) {
 inline bool apply(unsigned rgb, unsigned selector, const Package &pack) {
     if (selector<6 || selector>8 || rgb>kRamSize-bytes || !pack.valid) return false;
     const std::span<const std::uint8_t,bytes> frame(ram_access_range(rgb,bytes),bytes);
-    if (decoded_hash(frame)!=frame_guard[selector-6]) return false;
+    if (decoded_hash(frame)!=(pack.retail ? retail_frame_guard : frame_guard)[selector-6]) return false;
     std::uint64_t hash=0xcbf29ce484222325ull;
     for (unsigned y=y0;y<y1;++y) for (unsigned x=x0;x<x1;++x) {
         const auto at=offset(x,y);
         for (unsigned k=0;k<3;++k) hash=(hash^frame[at+k])*0x100000001b3ull;
     }
-    if (hash!=guard[selector-6]) return false;
+    if (hash!=(pack.retail ? retail_guard : guard)[selector-6]) return false;
     detail::commit_pixels(rgb,pack.phases[selector-6]);
     return true;
 }
