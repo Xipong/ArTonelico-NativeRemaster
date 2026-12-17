@@ -133,8 +133,10 @@ public:
     void note_wait(double seconds) { wait_since_ += seconds; }
     // Sound waiting, in milliseconds of game time (what the title bar shows).
     double queued_ms() const { return waiting_frames() / (kRate / 1000.0); }
-    // The emulation waits while this is true.
-    bool full() const { return queued_ms() > pace_limit_ms_; }
+    bool full() const { return full(pace_limit_ms_); }
+    // Recovery must satisfy both the adaptive headroom and the host's actual
+    // wait ceiling; the latter can be lower after a long producer frame.
+    bool full(double ceiling_ms) const { return queued_ms() > std::min(pace_limit_ms_, ceiling_ms); }
     // The tempo now: 1 plays as made, 0.5 twice as slow.
     double tempo() const { return tempo_.load(std::memory_order_relaxed); }
     // Publish the end of the previous timeline before pushing its replacement.

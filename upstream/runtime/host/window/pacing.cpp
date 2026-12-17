@@ -55,7 +55,8 @@ void pace(const TimedSourcePost &source) {
         source.post();
         return;
     }
-    const bool steer = g_simulation_clock.steer_audio(g_audio.id() != 0, g_pipe && g_pipe->full());
+    const bool steer = g_simulation_clock.steer_audio(g_audio.id() != 0,
+        g_pipe && g_pipe->full(host_simulation::Clock::audio_ceiling_ms));
     const auto frequency = SDL_GetPerformanceFrequency();
     const auto started = steer ? audio_seconds() : 0.0;
     if (steer) g_pipe->frame(started);
