@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_screen_texture_source.hpp"
+#include "at1_sprite_palette_source.hpp"
 #include "at1_display_source.hpp"
 #include "at1_screen_source.hpp"
 #include "ps2/cpu.hpp"
@@ -13,10 +14,11 @@ namespace ps2::at1_ui_leaf_source {
 inline void require(bool valid,const char *why) {if(!valid)throw std::runtime_error(why);}
 inline std::uint64_t signed32(unsigned value) {return std::uint64_t(std::int64_t(std::int32_t(value)));}
 inline unsigned half(unsigned address) {return unsigned(std::int32_t(std::int16_t(ld16(address))));}
-inline screen_source::Draw make(unsigned index) {
+inline screen_source::Draw make(unsigned index,unsigned flags) {
     require(source_witness::matches(source_witness::Proof::ui_leaf),"Native UI leaf source changed");
     screen_source::Draw draw;draw.textured=true;draw.blend=true;draw.count=2;
     screen_source::bind_texture(draw,index);
+    sprite_palette_source::bind(draw.texture,flags);
     draw.frame=::at1::hud_source::source_frame();return draw;
 }
 inline void publish(Cpu &c,const screen_source::Draw &draw) {
@@ -25,7 +27,7 @@ inline void publish(Cpu &c,const screen_source::Draw &draw) {
 }
 inline void clipped(Cpu &c) {
     const auto source=c.r[18].w[0];require(source<=kRamSize-20,"Native clipped sprite exceeds RAM");
-    auto draw=make(c.r[17].w[0]);const auto color=ld64(0xa7a778),z=signed32(ld32(0xa7a798));
+    auto draw=make(c.r[17].w[0],ld16(source+14));const auto color=ld64(0xa7a778),z=signed32(ld32(0xa7a798));
     const auto u=(half(source+2)<<4)+8,v=(half(source+4)<<4)+8;
     for(unsigned i=0;i<2;++i){
         const auto x=i?signed32(c.r[22].w[0]+c.r[20].w[0]):c.r[22].d[0];
@@ -40,7 +42,7 @@ inline void clipped(Cpu &c) {
 inline void fog_quad(Cpu &c,bool stretched) {
     const auto source=c.r[stretched?17:16].w[0],frame=c.r[29].w[0];
     require(source<=kRamSize-20 && frame<=kRamSize-112,"Native fog sprite exceeds RAM");
-    auto draw=make(c.r[18].w[0]);draw.count=4;draw.topology=scene_source::WorldTopology::strip;draw.fog=true;
+    auto draw=make(c.r[18].w[0],ld16(source+14));draw.count=4;draw.topology=scene_source::WorldTopology::strip;draw.fog=true;
     const auto x=c.r[stretched?20:22].w[0],y=c.r[stretched?21:23].w[0];
     const auto width=c.r[stretched?22:19].w[0],height=stretched?ld32(frame+96):c.r[20].w[0];
     const auto z=c.r[stretched?23:30].w[0]&0xffffffu;

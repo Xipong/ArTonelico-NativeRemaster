@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_screen_source.hpp"
+#include "at1_sprite_palette_source.hpp"
 #include "at1_ui_texture_source.hpp"
 #include "at1_capture_source.hpp"
 #include "at1_backdrop_source.hpp"
@@ -46,18 +47,7 @@ inline screen_source::Draw make(Writer writer,unsigned index,
 }
 inline screen_source::Draw make_sprite(Writer writer,unsigned index,unsigned sprite_flags) {
     auto draw=make(writer,index);
-    auto &palette=draw.texture.palette;
-    if(palette && palette.order==scene_source::PaletteSource::Order::linear &&
-       ((draw.texture.tex0>>51)&15u)==2u) {
-        // 113DF8 selects a signed remainder from the sprite's packed flags.
-        // On first use its pre-residency palette-count gate may see an
-        // unloaded descriptor; the draw then sees the normalized CSM2
-        // texture, but the shared COV latch still belongs to another draw.
-        // Own this selector only for writers with that explicit sprite
-        // operand, after image/palette admission. Record/tile writers may
-        // inherit a window (including a panel's separately authored bias).
-        palette.row=unsigned(std::int16_t(sprite_flags)%256)&1023u;
-    }
+    sprite_palette_source::bind(draw.texture,sprite_flags);
     return draw;
 }
 inline unsigned capture_extent(bool vertical) {

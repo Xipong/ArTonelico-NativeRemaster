@@ -17,7 +17,7 @@ using namespace ps2;
 namespace {
 constexpr unsigned sprite=0x1400000,context=0x1500000,stack=0x1e00000,returned=0x12345678;
 unsigned selected=25,descriptor=0xadeae0+25*320;
-unsigned checks{},cases{};bool native_execution{},defer{},suspended{};
+unsigned checks{},cases{};bool native_execution{},defer{},suspended{},cold_linear_palette{};
 unsigned old_cursor{},old_count{};
 void check(bool value,const char *why){++checks;if(!value)throw std::runtime_error(why);}
 std::vector<std::uint8_t> source_elf;
@@ -37,9 +37,19 @@ void unit_0003(Cpu &c,unsigned entry,unsigned){
  check(!(native_execution && selected-2u<3u && entry!=205),"captured UI leaf requested image residency");
  calls.push_back({3,entry,c.r[4].d[0],c.r[5].d[0],c.r[6].d[0],c.r[7].d[0],c.r[31].d[0]});
  check(!native_execution || entry!=175,"native UI leaf retained placement touch");
- if(entry==92){if(native_execution)native_image_fixture::complete(0x10cbd4,descriptor);else st32(descriptor,0x240);}
+ if(entry==92){
+  if(cold_linear_palette){
+   st16(descriptor+10,2);st16(descriptor+16,6);st16(descriptor+304,0);
+   st64(descriptor+32,0x900005dd400000ull);
+  }
+  if(native_execution)native_image_fixture::complete(0x10cbd4,descriptor);else st32(descriptor,0x240);
+ }
  if(entry==108){
-  if(native_execution)native_image_fixture::complete(0x10cd80,descriptor);else st32(descriptor+4,0x270);
+  if(native_execution && cold_linear_palette){
+   constexpr std::array<std::uint8_t,16*6*2> pixels{};
+   native_image_fixture::publish({{descriptor,1,0},16,6,2,pixels});
+  }else if(native_execution)native_image_fixture::complete(0x10cd80,descriptor);
+  else st32(descriptor+4,0x270);
   st16(descriptor+306,ld16(descriptor+304));
  }
  c.pc=c.r[31].w[0];
@@ -79,7 +89,7 @@ Cpu seed(unsigned kind,unsigned variant,int fog,int color,bool empty,bool negati
  set32(c.r[7],kind?unsigned(color):negative?unsigned(-19):0x7330);
  set32(c.r[8],kind?(negative?unsigned(-12):0x6d20):8*16);
  set32(c.r[9],kind?(negative?unsigned(-19):0x7330):9*16);set32(c.r[10],0x92345678);
- set32(c.r[11],empty?0:8*16);st32(stack,9*16);defer=variant==1;suspended=false;return c;
+ set32(c.r[11],empty?0:8*16);st32(stack,9*16);defer=variant==1;suspended=false;cold_linear_palette=false;return c;
 }
 void execute(Cpu &c,unsigned kind,bool use_native){
  native_execution=use_native;if(use_native && selected-2u>=3u)native_image_fixture::seed(descriptor);
@@ -124,6 +134,17 @@ void scenario(unsigned kind,unsigned variant,int fog,int color,bool empty,bool n
  check(c.fcr31==original.fcr31,"UI leaf changed floating flags");
  if(variant!=3)check(c.budget==original.budget,"UI leaf changed nominal source cost");
  check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto x){return x==0xa5;}),"native UI leaf wrote a packet");
+}
+void cold_palettes(){
+ for(unsigned kind=0;kind<3;++kind)for(unsigned row:{0u,5u}){
+  ++cases;auto c=seed(kind,1,96,0,false,false);cold_linear_palette=true;
+  st16(descriptor+16,0);st16(sprite+14,0x0100u|row);st32(0xc26534,7);
+  execute(c,kind,true);
+  check(draws.size()==1 && draws.front().texture.palette.image==scene_source::ImageSource{descriptor,1,0} &&
+        draws.front().texture.palette.row==row && ld32(0xc26534)==7,"cold clipped/fog sprite inherited another atlas row");
+  check(std::none_of(calls.begin(),calls.end(),[](auto &call){return call.unit==4 && call.entry==290;}),
+        "cold leaf fixture must bypass the original selector");
+ }
 }
 void rejects(){
  for(unsigned kind=0;kind<3;++kind){++cases;auto c=seed(kind,0,96,0,false,false);st8(c.pc,ld8(c.pc)^1u);bool rejected=false;
@@ -179,6 +200,6 @@ int main(int argc,char **argv){
   for(unsigned kind=0;kind<3;++kind)for(unsigned variant=0;variant<4;++variant)for(bool negative:{false,true})
    for(int fog:{0,96,255,2048})for(int color:{0,1000255127})scenario(kind,variant,fog,color,false,negative);
   for(unsigned kind=1;kind<3;++kind)scenario(kind,1,96,0,true,false);
-  captured();rejects();std::printf("NATIVE_UI_LEAF_SOURCE PASS cases=%u checks=%u authors=114A90,114F94,11538C scratch_writes=0\n",cases,checks);
+  cold_palettes();captured();rejects();std::printf("NATIVE_UI_LEAF_SOURCE PASS cases=%u checks=%u authors=114A90,114F94,11538C scratch_writes=0\n",cases,checks);
  }catch(const std::exception &error){std::fprintf(stderr,"UI leaf failure: %s\n",error.what());return 1;}
 }
