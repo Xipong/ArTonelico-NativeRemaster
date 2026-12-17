@@ -42,9 +42,9 @@ inline Token glyph(std::uint32_t offset,std::uint16_t pair,char32_t scalar,
     constexpr std::uint16_t openings[]={0x8165,0x8167,0x8169,0x816b,0x816d,0x816f,0x8171,0x8173,0x8175,0x8177,0x8179};
     const bool space=scalar==U' ' || pair==0x8140;
     const bool close=stock_closing(pair) ||
-        (scalar && std::u32string_view(U",.!?:;%)]}>»").find(scalar)!=std::u32string_view::npos);
+        (scalar && std::u32string_view(U",.!?:;%)]}>»“").find(scalar)!=std::u32string_view::npos);
     const bool open=std::find(std::begin(openings),std::end(openings),pair)!=std::end(openings) ||
-        (scalar && std::u32string_view(U"([{<«").find(scalar)!=std::u32string_view::npos);
+        (scalar && std::u32string_view(U"([{<«„").find(scalar)!=std::u32string_view::npos);
     const bool decimal=(scalar>=U'0' && scalar<=U'9') || (pair>=0x824f && pair<=0x8258);
     const bool sentence=scalar==U'.' || scalar==U'!' || scalar==U'?' ||
         pair==0x8142 || pair==0x8148 || pair==0x8149;
@@ -179,7 +179,7 @@ void mark_dialogue_prose(std::span<Token> tokens,Decode decode) {
         while(end && !tokens[end-1].newline) {
             const auto &last=tokens[end-1];
             if(!visible(last) || last.space ||
-               (last.metric && std::u32string_view(U"’”»\"')]}").find(decode(last.offset))!=std::u32string_view::npos))--end;
+               (last.metric && std::u32string_view(U"’”»“\"')]}").find(decode(last.offset))!=std::u32string_view::npos))--end;
             else break;
         }
         if(!end || !tokens[end-1].metric)continue;

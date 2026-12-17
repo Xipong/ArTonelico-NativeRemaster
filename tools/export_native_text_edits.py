@@ -11,7 +11,7 @@ import struct
 from artonelico_resources import TextRecord, parse_evd
 from compile_native_text_overlay import (
     BINDING, MAGIC, MAX_EVENTS, MAX_EVD, MAX_PACKAGE, MAX_TARGETS,
-    RUSSIAN, VIRTUAL_ASCII, VIRTUAL_PUNCTUATION,
+    RUSSIAN, VIRTUAL_ASCII, VIRTUAL_PUNCTUATION, VIRTUAL_DIALOGUE_QUOTES,
     choice_edit_bounds, choice_literal, layout, story_control,
 )
 
@@ -21,7 +21,7 @@ ROW_HEADER = struct.Struct('<5I32s')
 MAX_EDITS = 4 << 20  # Native read_edits file bound.
 # Mirrors the portable native edit alphabet. All other guest glyphs are
 # read-only anchors, just like controls. Decode aliases to their canonical form.
-EDITABLE = {wire: scalar for scalar, wire in (VIRTUAL_ASCII | VIRTUAL_PUNCTUATION).items()}
+EDITABLE = {wire: scalar for scalar, wire in (VIRTUAL_ASCII | VIRTUAL_PUNCTUATION | VIRTUAL_DIALOGUE_QUOTES).items()}
 EDITABLE.update({scalar.encode('cp932'): scalar for scalar in RUSSIAN + '　‘’“”―×○'})
 COMMENTS = (
     '# Русский сюжет. Изменяйте текст после второго знака табуляции.',

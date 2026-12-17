@@ -78,7 +78,7 @@ struct NativeGlyphMetrics { int advance{}, ink_right{}; };
 bool rasterize_translated_glyph(char32_t scalar, const NativeFontConfig &font, Tile &out, std::string &error, NativeGlyphMetrics *metrics = nullptr);
 std::uint16_t translated_ascii_cp932(char32_t scalar); // F040..F09F, skips F07F
 // Additive shared wire mapping; old ASCII/Russian APIs retain their exact domain.
-std::uint16_t translated_glyph_cp932(char32_t scalar); // U+2026 -> F0A0, U+2116 -> F0A1, «» -> F0A4..5
+std::uint16_t translated_glyph_cp932(char32_t scalar); // U+2026 -> F0A0, U+2116 -> F0A1, «»„“ -> F0A4..7
 char32_t translated_glyph_scalar(std::uint16_t pair); // 0 for original/unowned
 // Only after the caller has authenticated the complete source choice C-string.
 // A nonempty edge is immutable in both the package and the loose text editor.

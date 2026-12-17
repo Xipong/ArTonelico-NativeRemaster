@@ -24,7 +24,7 @@ RAW = Path(os.environ.get("AT1_GENERATED", ROOT / "generated"))
 sys.path.insert(0, str(ROOT / "tools"))
 import native_ui_plan as ui
 from test_native_ui_text import make_slices
-from compile_native_text_overlay import BINDING
+from compile_native_text_overlay import BINDING, lower
 
 
 @unittest.skipUnless(ELF.is_file() and (RAW / "units.hpp").is_file(),
@@ -56,7 +56,9 @@ class DialogueRecovery(unittest.TestCase):
             original = "ア".encode("cp932") + b"\0"
             evd = (struct.pack("<7I", 1, 0, 0, 0, 0, 0, len(original)) +
                    original + b"\0" * (4 - len(original) % 4) + struct.pack("<3I", 0, 0, 0))
-            initial = "А".encode("cp932") + b"\0"
+            initial = lower([{'kind':'text','text':'ア'}],
+                            [{'kind':'text','text':'«А „Б“»'}],
+                            {'ア'.encode('cp932')}, preserve_nested_quotes=True)
             package = (b"AT1RU04\0" + b"".join(bytes.fromhex(BINDING[key]) for key in
                        ("elf_sha256", "rpk_sha256", "index_sha256")) +
                        struct.pack("<2I", 1, 1) + struct.pack("<2I", 1, len(evd)) +
@@ -68,7 +70,7 @@ class DialogueRecovery(unittest.TestCase):
                                                     work / "original.evd")
             package_path.write_bytes(package)
             source_path.write_bytes(evd)
-            replacement = ("Ёж проверяет «длинную кириллицу» и переносы. "
+            replacement = ("Ёж проверяет «длинную „кириллицу“» и переносы. "
                            "Сверхдлинноесловобезпробеловдляпроверкиавтоматическогопереноса.\\n"
                            "Ещё одна строка, чтобы проверить нижний край панели.")
             edit_path.write_text("AT1TEXT1\t" + hashlib.sha256(package).hexdigest() +

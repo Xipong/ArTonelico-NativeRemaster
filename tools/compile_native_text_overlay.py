@@ -29,7 +29,11 @@ assert all(len(pair) == 2 and pair.decode('cp932', errors='strict') == chr(0xe00
 # Keep ASCII95 API stable for UI/name consumers. The Western ellipsis is
 # distinct from Japanese U+2026/8163; native FontList has no № glyph.
 VIRTUAL_PUNCTUATION = {'…': b'\xf0\xa0', '№': b'\xf0\xa1'}
-VIRTUAL_PAIRS = frozenset(VIRTUAL_ASCII.values()) | frozenset(VIRTUAL_PUNCTUATION.values())
+# Opt-in story extension; keep the UI compiler's punctuation domain unchanged.
+VIRTUAL_DIALOGUE_QUOTES = {'«': b'\xf0\xa4', '»': b'\xf0\xa5',
+                           '„': b'\xf0\xa6', '“': b'\xf0\xa7'}
+VIRTUAL_PAIRS = (frozenset(VIRTUAL_ASCII.values()) | frozenset(VIRTUAL_PUNCTUATION.values()) |
+                 frozenset(VIRTUAL_DIALOGUE_QUOTES.values()))
 
 
 def validate_virtual_font_domain(font_pairs):
@@ -197,13 +201,46 @@ def exact_keys(obj, keys, label):
         raise ValueError('invalid schema: ' + label)
 
 
-def lower(source_segments, target_segments, font_pairs, *, choice_source=b''):
+def typed_nested_quotes(segments):
+    # The same U+201C is a Russian inner closing quote and an English opener.
+    # Preserve it only in an explicitly balanced Russian nesting pattern, not
+    # by substituting the retail pair or guessing from translated bytes.
+    nesting = 0
+    inner = cyrillic = False
+    for seg in segments:
+        if seg['kind'] == 'opaque_ascii':
+            raw = bytes.fromhex(seg['hex'])
+            at = 0
+            while at < len(raw):
+                try:
+                    kind, length, _ = story_control(raw + b'\0', at)
+                except ValueError:
+                    return False
+                if kind not in ('newline', 'color'):
+                    return False
+                at += length
+            continue
+        for ch in seg['text']:
+            if ch in VIRTUAL_DIALOGUE_QUOTES:
+                required, updated = {'«': (0, 1), '„': (1, 2), '“': (2, 1), '»': (1, 0)}[ch]
+                if nesting != required:
+                    return False
+                nesting = updated
+                inner |= ch == '„'
+            elif ch not in VIRTUAL_ASCII and ch not in VIRTUAL_PUNCTUATION and ch not in RUSSIAN and ch != '\u2028':
+                return False
+            cyrillic |= ch in RUSSIAN
+    return nesting == 0 and inner and cyrillic
+
+
+def lower(source_segments, target_segments, font_pairs, *, choice_source=b'', preserve_nested_quotes=False):
     validate_virtual_font_domain(font_pairs)
     literal = choice_literal(choice_source)
     cleaned = resources.validate_segments(source_segments, target_segments)
     # Do not move a protected control boundary relative to typed text segments.
     if [s['kind'] for s in cleaned] != [s['kind'] for s in source_segments]:
         raise ValueError('protected segment boundary changed')
+    typed = preserve_nested_quotes and not choice_source and typed_nested_quotes(cleaned)
     parts = []
     for seg in cleaned:
         if seg['kind'] == 'opaque_ascii':
@@ -220,6 +257,9 @@ def lower(source_segments, target_segments, font_pairs, *, choice_source=b''):
             for ch in seg['text']:
                 if ch == '\u2028':
                     parts.append(b'CR')
+                    continue
+                if typed and ch in VIRTUAL_DIALOGUE_QUOTES:
+                    parts.append(VIRTUAL_DIALOGUE_QUOTES[ch])
                     continue
                 if ch in VIRTUAL_PUNCTUATION:
                     parts.append(VIRTUAL_PUNCTUATION[ch])
@@ -252,7 +292,7 @@ def font_pairs(elf):
     return pairs
 
 
-def compile_package(source, catalog, overlay, *, events=None):
+def compile_package(source, catalog, overlay, *, events=None, preserve_nested_quotes=False):
     if source.binding != BINDING or catalog.get('binding') != BINDING:
         raise ValueError('unsupported retail source/catalog binding')
     exact_keys(catalog, ('format', 'binding', 'resources', 'records', 'excluded'), 'catalog')
@@ -342,7 +382,7 @@ def compile_package(source, catalog, overlay, *, events=None):
             if pairs is None:
                 pairs = font_pairs(source.executable.read_bytes())
             target_raw = lower(row['segments'], target['segments'], pairs,
-                               choice_source=choice_source)
+                               choice_source=choice_source, preserve_nested_quotes=preserve_nested_quotes)
         except (ValueError, UnicodeError) as exc:
             raise ValueError(key + ': ' + str(exc)) from exc
         if len(target_raw) > 4096:
@@ -379,6 +419,8 @@ def main():
     p.add_argument('--overlay', type=Path, required=True)
     p.add_argument('--event', type=int, action='append', help='Compile selected event number(s) from a larger overlay')
     p.add_argument('--output', type=Path, required=True)
+    p.add_argument('--preserve-nested-quotes', action='store_true',
+                   help='Experimental typed Russian nested quotes; requires supported proportional PLAYER')
     a = p.parse_args()
     if a.event is not None and any(not 0 <= event <= 0x7fffffff for event in a.event):
         p.error('--event must be in 0..2147483647')
@@ -387,7 +429,7 @@ def main():
     source = (resources.InstalledSource(a.installed_game_data) if a.installed_game_data
               else resources.Source(a.source))
     blob = compile_package(source, load_json(a.catalog), load_json(a.overlay),
-                           events=a.event)
+                           events=a.event, preserve_nested_quotes=a.preserve_nested_quotes)
     a.output.parent.mkdir(parents=True, exist_ok=True)
     with a.output.open('xb') as f:
         f.write(blob)

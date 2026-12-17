@@ -262,6 +262,8 @@ def main():
     destination.add_argument('--out', type=Path, help='Existing scratch directory; refuses existing packages')
     destination.add_argument('--check', type=Path, metavar='DIR',
                              help='Verify existing story.at1ru and ui.at1ui against authored targets without writing')
+    p.add_argument('--preserve-nested-quotes', action='store_true',
+                   help='Experimental typed Russian nested quotes; requires supported proportional PLAYER')
     a = p.parse_args()
     directory = a.check or a.out
     story_path, ui_path = (directory / name for name in ('story.at1ru', 'ui.at1ui'))
@@ -281,7 +283,7 @@ def main():
         elf = source.executable.read_bytes()
         observed_report = []
         ui_input = ui_catalog(elf, ui_doc, observed_report=observed_report)
-        story_payload = story.compile_package(source, catalog, overlay)
+        story_payload = story.compile_package(source, catalog, overlay, preserve_nested_quotes=a.preserve_nested_quotes)
         ui_payload, report = ui.compile_package(elf, ui_input)
         for path, payload in ((story_path, story_payload), (ui_path, ui_payload)):
             if a.check:

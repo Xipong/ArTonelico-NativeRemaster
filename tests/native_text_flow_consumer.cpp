@@ -166,6 +166,23 @@ int main() {
     auto foreign=quoted;foreign.insert(foreign.end()-1,{0x82,0xa0});unchanged(foreign);
     auto unmatched=quoted;unmatched.erase(unmatched.begin()+6,unmatched.begin()+8);unchanged(unmatched);
     auto special=quoted;special.insert(special.begin(),{'#','1','M'});unchanged(special);
+    // A package can retain explicit quotation direction, unlike old CP932.
+    t.replacement=encode_edit("«Имя „внутри“, да»",true);
+    t.replacement.push_back(0);
+    assert(t.replacement==lower(U"«Имя „внутри“, да»"));
+    assert(has_inner_quote(t) && typed_dialogue_alphabet(t));
+    const auto base_nested=t.replacement;
+    const auto exact_font=FontIndex({});
+    assert(apply_edits(t,{{0,{1,"«Имя „внутри“, да»"}}},exact_font)==0 && t.replacement==base_nested);
+    assert(apply_edits(t,{{0,{1,"«Имя „внутри“, нет»"}}},exact_font)==1 &&
+           t.replacement==lower(U"«Имя „внутри“, нет»"));
+    bool bad_nested=false;
+    try{apply_edits(t,{{0,{1,"«Имя „внутри», нет»"}}},exact_font);}
+    catch(const std::runtime_error&){bad_nested=true;}
+    assert(bad_nested);
+    // Old packs retain their exact editor round-trip, not reinterpret U+201C.
+    t.replacement=encode_edit("“Имя”, да");t.replacement.push_back(0);
+    assert(!has_inner_quote(t) && apply_edits(t,{{0,{1,"“Имя”, да"}}},exact_font)==0);
     // Original Japanese metrics and kinsoku punctuation remain source-native.
     // Here two fullwidth glyphs fit per row: the comma travels with its owner.
     g_ram[text+30]=2;

@@ -400,7 +400,8 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
     std::string why;
     check(configure(package,elf,edited_source,Mode::observe_only,font,why,edits),why.c_str());
     check(config.targets.size()==1 && config.targets[0].replacement.size()>250 &&
-          config.targets[0].virtual_ascii,"long Cyrillic file edit did not reach configured target");
+          config.targets[0].virtual_ascii && config.typed_quotes,
+          "typed Cyrillic file edit did not reach configured target");
     const auto &target=config.targets[0];
     check(target.replacement[0]==(russian_cp932(U'Ё')>>8) && target.replacement[1]==(russian_cp932(U'Ё')&255),
           "configured dialogue lost edited Cyrillic Yo");
@@ -497,7 +498,7 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
             check(edges==std::vector<side::Edge>{side::Edge::begin,completion},
                   "editable AOT body did not close/retire its exact side scope");
         if(candidate) {
-            check(rasterized.find(U"«длинную кириллицу»")!=std::u32string::npos,
+            check(rasterized.find(U"«длинную „кириллицу“»")!=std::u32string::npos,
                   "edited quotes did not reach the selected proportional dialogue face");
             check(draws==before+visible && ld32(packet_context)==packets,
                   "clipped editable dialogue emitted a stock duplicate or lost its native receipt");

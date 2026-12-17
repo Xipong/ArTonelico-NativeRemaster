@@ -135,7 +135,10 @@ int main(int argc,char **argv){try{
         check(retail_story_fixture::configure(std::filesystem::u8path(argv[3]),std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[4]),Mode::present,font,why),why.c_str());
         std::ofstream tiles(std::filesystem::u8path(argv[5])/"ascii-95.tiles",std::ios::binary);
         std::ofstream owned(std::filesystem::u8path(argv[5])/"owned.tiles",std::ios::binary);
-        for(auto &tile:config.tiles)owned.write(reinterpret_cast<const char*>(tile.data()),tile.size());
+        for(int i=0;i<(config.typed_quotes?kGlyphCount:kInnerOpenIndex);++i){
+            const auto &tile=config.tiles[i];
+            owned.write(reinterpret_cast<const char*>(tile.data()),tile.size());
+        }
         std::cout<<"{\"glyphs\":[";
         for(unsigned i=0;i<95;++i){
             Tile tile;NativeGlyphMetrics metric;const auto ch=char32_t(32+i);
@@ -655,7 +658,7 @@ class NativeOverlayTests(unittest.TestCase):
 
     def test_virtual_ascii_compiler_collision_and_original_preservation(self):
         self.assertEqual(len(comp.VIRTUAL_ASCII), 95)
-        self.assertEqual(len(comp.VIRTUAL_PAIRS), 97)
+        self.assertEqual(len(comp.VIRTUAL_PAIRS), 101)
         self.assertFalse(comp.VIRTUAL_PAIRS & self.font)
         source = [{'kind':'text','text':'親父'}]
         for c, pair in comp.VIRTUAL_ASCII.items():
