@@ -68,6 +68,52 @@ class TextureLabelEditor(unittest.TestCase):
             self.assertEqual(source.read_bytes(), original)
             browser.close()
 
+    def test_shipped_item_page_layout_stays_bound_on_edit(self):
+        from playwright.sync_api import sync_playwright
+        source = PROJECT / 'localization/ru-opening/menu-labels.json'
+        expected = json.loads(source.read_text())
+        asset_index, region_index = next((ai, ri) for ai, asset in enumerate(expected['assets'])
+            for ri, region in enumerate(asset['text_regions']) if region.get('native_layout') == 'item-page-left')
+        region = expected['assets'][asset_index]['text_regions'][region_index]
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ.get('AT1_TEXTURE_EDITOR_CHROMIUM'))
+            page = browser.new_page(accept_downloads=True)
+            page.goto(EDITOR.as_uri())
+            page.locator('#file').set_input_files(str(source))
+            # Wait for either outcome so schema failures report the actual message.
+            page.locator('#editor').or_(page.locator('#error')).filter(visible=True).wait_for()
+            self.assertTrue(page.locator('#editor').is_visible(), page.locator('#error').text_content())
+            page.locator('#search').fill(region['ru'])
+            page.locator('.region').filter(has_text=region['ja']).click()
+            self.assertEqual(page.locator('#align').input_value(), 'right')
+            page.locator('#align').select_option('left')
+            self.assertTrue(page.locator('#export').is_disabled())
+            page.locator('#error').filter(has_text='item-page-left: требуется align: right').wait_for()
+            page.locator('#align').select_option('right')
+            page.locator('#ru').fill('Лист')
+            with page.expect_download() as download:
+                page.locator('#export').click()
+            exported = self.out / 'item-page.json'
+            download.value.save_as(exported)
+            region['ru'] = 'Лист'
+            self.assertEqual(json.loads(exported.read_text()), expected)
+            page.locator('#file').set_input_files(str(exported))
+            page.locator('#status').filter(has_text='item-page.json').wait_for()
+            page.locator('#search').fill('Лист')
+            page.locator('.region').filter(has_text=region['ja']).click()
+            for field, rejected, error in (
+                ('native_layout', 'unknown-layout', 'Неизвестный native_layout'),
+                ('align', 'center', 'item-page-left: требуется align: right'),
+            ):
+                with self.subTest(field=field):
+                    bad = deepcopy(expected)
+                    bad['assets'][asset_index]['text_regions'][region_index][field] = rejected
+                    page.locator('#file').set_input_files({'name': 'bad.json', 'mimeType': 'application/json',
+                                                          'buffer': json.dumps(bad).encode()})
+                    page.locator('#error').filter(has_text=error).wait_for()
+                    self.assertEqual(page.locator('#ru').input_value(), 'Лист')
+            browser.close()
+
     def test_browser_file_api_edit_error_download_and_readonly_context(self):
         from playwright.sync_api import sync_playwright
         owned = self.out
