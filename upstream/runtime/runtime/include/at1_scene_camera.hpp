@@ -117,6 +117,16 @@ inline Basis basis(const Vector &q) noexcept {
 inline float lerp(float a, float b, float alpha) noexcept { return a+(b-a)*alpha; }
 } // namespace detail
 
+// The authenticated field camera updates just the three diagonal
+// coefficients (1A24E0) for zoom. Any other change is a discrete projection
+// chart switch for both the pose and its camera-bound numerical effects.
+inline bool same_projection_chart(const Matrix &a,const Matrix &b) noexcept {
+    for (unsigned column=0;column!=4;++column)
+        for (unsigned row=0;row!=4;++row)
+            if (!(column==row && row<3) && a[column][row]!=b[column][row]) return false;
+    return true;
+}
+
 inline bool compatible(const Camera &a, const Camera &b) noexcept {
     if (a.identity!=b.identity || a.generation!=b.generation || a.sample>b.sample ||
         !detail::valid(a) || !detail::valid(b)) return false;
@@ -124,13 +134,7 @@ inline bool compatible(const Camera &a, const Camera &b) noexcept {
     // That immutable publication may be held, but never silently rewritten.
     if (a.sample==b.sample && (a.view!=b.view || a.projection!=b.projection ||
         a.axes!=b.axes || a.eye!=b.eye || a.bias_zoom!=b.bias_zoom)) return false;
-    // The authenticated field camera updates only these three projection
-    // coefficients with zoom (1A24E0). A different chart/near/far/offset is a
-    // discrete change; it must not acquire a made-up projection in between.
-    for (unsigned column=0;column!=4;++column)
-        for (unsigned row=0;row!=4;++row)
-            if (!(column==row && row<3) && a.projection[column][row]!=b.projection[column][row]) return false;
-    return true;
+    return same_projection_chart(a.projection,b.projection);
 }
 
 inline std::optional<Evaluation> evaluate(const Camera &a, const Camera &b, float alpha) noexcept {
