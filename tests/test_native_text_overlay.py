@@ -286,6 +286,13 @@ class NativeOverlayTests(unittest.TestCase):
                                 capture_output=True, text=True, check=True)
         self.assertIn('Nemo publication PASS', result.stdout)
 
+    def test_retail_runtime_record_remap_keeps_source_bound_dialogue(self):
+        entry = next(e for e in self.source.entries if e.name == 'Event/893.evd')
+        path = self.out / 'runtime-record-remap.evd'
+        path.write_bytes(self.source.read(entry))
+        result = command([self.lexe, 'record-remap', self.source.executable, path])
+        self.assertIn('runtime EVD actor/portrait remap PASS', result.stdout)
+
     def test_installed_editable_story_roundtrip_and_runtime_publication(self):
         story = PROJECT / 'localization/ru-opening/opening.at1ru'
         shipped = story.with_suffix('.at1text')

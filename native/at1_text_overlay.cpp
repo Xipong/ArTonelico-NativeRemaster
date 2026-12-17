@@ -142,7 +142,7 @@ struct Config {
 };
 Config config; Counters stats; bool attempted{}, cold_only{};
 struct Pending {bool used{};std::uint32_t event{},desc{},raw{},sp{};std::uint64_t generation{};};
-struct Active {bool used{};std::uint32_t event{},desc{},raw{},records{};std::uint64_t generation{};bool translated_choices{}; mutable ram_revision::Proof raw_proof{},desc_proof{},records_proof{}; mutable bool checked_choices{};};
+struct Active {bool used{};std::uint32_t event{},desc{},raw{},records{};std::uint64_t generation{};bool translated_choices{}; mutable ram_revision::Proof raw_proof{},desc_proof{},records_proof{}; mutable bool checked_choices{}; mutable std::uint32_t checked_actor_forms{};};
 void retire(Active &value){if(value.used)at1_ui_text::unbind_external(value.generation);value={};}
 std::array<Pending,16> pending{}; std::array<Active,16> active{}; std::uint64_t generation{};
 struct Selection {bool used{};std::size_t target{};Active source{};std::uint32_t sp{};};
@@ -417,14 +417,39 @@ bool guest_binding(const Cpu &c) {
     for(unsigned i=0;i<15;++i){auto p=ld32(0x58ddb0+4*i);if(!span(p,2)||ld8(p)!=(kKinsoku[i]>>8)||ld8(p+1)!=(kKinsoku[i]&255))return false;}
     return ld32(0x58ddb0+60)==0;
 }
-bool descriptor(const Active &p,const EventSource &c) {
+enum class DescriptorPhase { parsed, live };
+bool descriptor(const Active &p,const EventSource &c,DescriptorPhase phase=DescriptorPhase::live) {
     if(!span(p.desc,0x332)||!equal_owned(p.raw_proof,p.raw,c.evd)||!span(p.records,c.records.size()*24)||ld32(p.desc)!=c.records.size()||ld32(p.desc+4)!=p.records)return false;
     if(overlap(p.raw,c.evd.size(),p.desc,0x332)||overlap(p.raw,c.evd.size(),p.records,c.records.size()*24)||overlap(p.desc,0x332,p.records,c.records.size()*24))return false;
-    if(!p.records_proof.check(p.records,c.records.size()*24,[&]{
-    for(std::size_t i=0;i<c.records.size();++i){auto &r=c.records[i];auto a=p.records+std::uint32_t(i)*24;
-        if(ld16(a)!=std::uint16_t(r.h[0])||ld32(a+4)!=r.h[1]||ld32(a+8)!=r.h[2]||ld32(a+12)!=r.h[3]||ld16(a+16)!=std::uint16_t(r.h[4])||ld8(a+18)!=std::uint8_t(r.h[4]>>16)||ld32(a+20)!=p.raw+r.offset)return false;
-    }
-    return true;}))return false;
+    const auto forms_base=ld16(0x5745da),forms_alternate=ld16(0x5745de);
+    const auto forms=std::uint32_t(forms_base)|(std::uint32_t(forms_alternate)<<16);
+    if(p.checked_actor_forms!=forms){p.records_proof={};p.checked_actor_forms=forms;}
+    const auto delta=std::uint32_t(int(std::int16_t(forms_alternate))-int(std::int16_t(forms_base)));
+    const auto records_match=[&]{
+        for(std::size_t i=0;i<c.records.size();++i){
+            const auto &r=c.records[i];const auto a=p.records+std::uint32_t(i)*24;
+            const auto kind=std::uint16_t(r.h[0]);
+            // The paired retail EVD-context passes at 195738/195864 can
+            // rebind the actor at +8 (19581c/195948) and portrait at +12
+            // (1957b8/1958e4) after parser completion. Those live operands
+            // are consumed by the game, not used to select translated text.
+            const auto actor=ld32(a+8),portrait=ld32(a+12);
+            const bool live=phase==DescriptorPhase::live;
+            bool actor_matches=actor==r.h[2];
+            if(!actor_matches && live && kind>=1 && kind<=3 && r.h[2]>=150 && r.h[2]<164) {
+                // Both native passes use the signed difference of these live
+                // actor-table members (s16 at table +2/+6).
+                actor_matches=actor==r.h[2]+delta || actor==r.h[2]-delta;
+            }
+            const bool portrait_matches=portrait==r.h[3] ||
+                (live && r.h[1]==3 && (portrait==r.h[3]+1u || portrait==r.h[3]-1u));
+            if(ld16(a)!=kind||ld32(a+4)!=r.h[1]||!actor_matches||!portrait_matches||ld16(a+16)!=std::uint16_t(r.h[4])||
+               ld8(a+18)!=std::uint8_t(r.h[4]>>16)||ld32(a+20)!=p.raw+r.offset)return false;
+        }
+        return true;
+    };
+    if(phase==DescriptorPhase::parsed ? !records_match() :
+       !p.records_proof.check(p.records,c.records.size()*24,records_match))return false;
     if(p.checked_choices!=p.translated_choices)p.desc_proof={};
     const bool valid=p.desc_proof.check(p.desc,0x332,[&]{
     for(int i=0;i<2;++i)if(ld32(p.desc+8+i*4)!=p.raw+c.vm[i])return false;
@@ -1311,7 +1336,7 @@ bool parser_complete(Cpu &c) {
         Active a{true,witness.event,witness.desc,witness.raw,span(witness.desc,8)?ld32(witness.desc+4):0,witness.generation};
         for(auto &old:active)if(old.used){const auto &bound=config.events.at(old.event);
             if(overlap(a.records,t.records.size()*24,old.desc,0x332)||overlap(a.records,t.records.size()*24,old.raw,bound.evd.size())||overlap(a.records,t.records.size()*24,old.records,bound.records.size()*24))retire(old);}
-        if(!guest_binding(c)||!equal_owned(config.font_proof,0x644ef0,config.font)||!descriptor(a,t)){++stats.refusals;return false;}
+        if(!guest_binding(c)||!equal_owned(config.font_proof,0x644ef0,config.font)||!descriptor(a,t,DescriptorPhase::parsed)){++stats.refusals;return false;}
         for(auto &v:active)if(!v.used){v=a;++stats.source_matches;return false;}
         ++stats.refusals;return false;
     }

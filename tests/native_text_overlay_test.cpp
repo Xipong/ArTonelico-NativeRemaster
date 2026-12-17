@@ -158,8 +158,54 @@ void proportional_contracts(bool actual_gdi){
     }
     std::cout<<"proportional planner + dual advance ABI + five derived buffers/reuse PASS; real_gdi="<<actual_gdi<<"\n";
 }
+void runtime_record_remap(const char *elf_path,const char *evd_path){
+    const auto elf=read_file(std::filesystem::u8path(elf_path),16<<20);
+    config.font=Bytes(elf.begin()+0x545ef0,elf.begin()+0x545ef0+4558);
+    Target t;t.event=893;t.ordinal=24;
+    auto &source=config.events[t.event];
+    source.evd=read_file(std::filesystem::u8path(evd_path),1<<20);
+    parse_source(source);
+    t.offset=source.records.at(t.ordinal).offset;t.source_length=source.records[t.ordinal].length;
+    bind_source_span(t,source)=0;config.targets.push_back(t);
+    const auto &remapped=source.records.at(1);
+    check(remapped.h==std::array<std::uint32_t,5>{3,3,157,1,2},"retail remap witness changed");
+    constexpr auto addr=array+24;
+    bind_guest();config.mode=Mode::observe_only;
+    st16(0x5745da,150);st16(0x5745de,248);
+    Cpu c{};entry(c,t.event);copy_parse(c);
+    // Initial parser publication must still match every operand exactly.
+    st32(addr+8,255);st32(addr+12,0);nochange(c,0x196014);
+    check(stats.source_matches==0,"remapped metadata accepted as original parser output");
+    const auto parse=[&]{entry(c,t.event);copy_parse(c);nochange(c,0x196014);};
+    const auto select=[&]{
+        baseline(c);c.r[4].w[0]=array+t.ordinal*24;nochange(c,0x13f444);
+        return selected.used;
+    };
+    parse();check(select(),"original descriptor not admitted");
+    st32(addr+8,255);st32(addr+12,0);
+    check(select() && stats.dialogues==2,"authored runtime remap discarded unaffected dialogue");
+    st32(addr+8,59);st32(addr+12,2);
+    check(select(),"authored inverse runtime remap discarded unaffected dialogue");
+    st32(addr+8,255);st32(addr+12,0);
+    check(select(),"live remap was not republished");
+    st16(0x5745de,249);
+    check(!select(),"stale actor-table proof accepted previous remap");
+    st16(0x5745de,248);
+    parse();st32(addr+8,254);
+    check(!select(),"unrelated live actor value admitted");
+    parse();st32(addr+12,3);
+    check(!select(),"unrelated live portrait value admitted");
+    parse();st32(addr+8,255);st32(addr+12,0);st32(addr+20,ld32(addr+20)+4);
+    check(!select(),"unrelated text pointer admitted under authored remap");
+    parse();st32(addr+8,255);st32(addr+12,0);st8(raw+8,ld8(raw+8)^1);
+    check(!select(),"rewritten EVD bytes admitted under authored remap");
+    std::cout<<"runtime EVD actor/portrait remap PASS; parser, text and mutable-form drift rejected\n";
+}
 int main(int argc,char **argv){try{
     check(argc>=2,"mode required");std::string mode=argv[1];
+    if(mode=="record-remap"){
+        check(argc==4,"record-remap ELF EVD");runtime_record_remap(argv[2],argv[3]);return 0;
+    }
     if(mode=="glyph"){
         check(argc==8||argc==9,"glyph OUTDIR TTF FACE WEIGHT EM BASELINE [proportional]");std::array<Tile,66> tiles;std::set<Hash> hashes;
         NativeFontConfig font{std::filesystem::u8path(argv[3]),argv[4],std::stoi(argv[5]),std::stoi(argv[6]),std::stoi(argv[7])};
