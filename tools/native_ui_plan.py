@@ -574,6 +574,13 @@ inline void animate_attack_caption(Cpu &c) { c.r[4].d[0] = c.r[17].d[0]; }
     def bound(pc, callee, *args, result='continue'):
         before(pc, callee, *args, result=result, header=BINDINGS_HEADER)
 
+    # Rebuild the field vendor's response list from scratch on each opening.
+    # The original appender reads the same count that the row builder consumes.
+    if image.u32(0x2e4fa4) != 0x848f08ee or image.u32(0x2e481c) != 0x862608ee:
+        raise ValueError('field-offer row-count operand drift')
+    plan.before(0x2e4758, 0x27bdffd0, 'at1_field_offer.hpp',
+                'ps2::at1_field_offer::begin_choices', 'word:4')
+
     for pc in (profile.address('ui.draw.begin'), profile.address('ui.measure.begin')):
         bound(pc, 'ps2::ui_binding::enter', 'pc', result='return_true')
     for pc in (profile.address('ui.draw.end'), profile.address('ui.measure.end')):
