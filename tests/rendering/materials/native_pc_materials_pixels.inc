@@ -3026,10 +3026,10 @@ void additive_depth_only_rejection() {
 void field_cutout_edges() {
     constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x45444745ull;
     constexpr unsigned depth_format=0x3au,leaf_color=0x80684828u;
-    const auto sample=[&](unsigned padding,bool field) {
+    const auto sample=[&](unsigned padding,bool field,unsigned lower,unsigned upper) {
         initialize(PSMCT24,width,height,depth_format);
-        const std::array<std::uint8_t,4> indices{1,0,1,0};
-        std::array<unsigned,256> entries{padding,leaf_color};
+        const std::array<std::uint8_t,4> indices{1,0,2,0};
+        std::array<unsigned,256> entries{padding,upper,lower};
         gpu::publish_image({{image,0,0},2,2,PSMT8,indices});
         gpu::publish_image({{image+1,0,0},256,1,PSMCT32,
             {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
@@ -3052,12 +3052,36 @@ void field_cutout_edges() {
         queue(draw);
         return read_exact_planes(encode(),*SC.target().gen);
     };
-    const auto reference=sample(leaf_color&0xffffffu,false);
-    const auto black=sample(0,true),magenta=sample(0xff00ff,true);
+    const auto reference=sample(leaf_color&0xffffffu,false,leaf_color,leaf_color);
+    const auto black=sample(0,true,leaf_color,leaf_color),magenta=sample(0xff00ff,true,leaf_color,leaf_color);
     const auto left=24*width+31,right=left+1;
     need(reference.depth[left]>0 && reference.depth[right]==0 && reference.color[right]!=background,
          "cutout samples straddle AREF and both contribute color");
     need(black==reference && magenta==reference,"hidden RGB tinted a field edge or changed its depth");
+    // A soft edge mixes opaque, partially transparent and clear taps.
+    // Using alpha as RGB weight would also distort visible colors, so
+    // check a completely nonzero, multi-colour gradient independently.
+    constexpr auto soft=0x40684828u;
+    const auto extended=sample(leaf_color&0xffffffu,false,soft,leaf_color);
+    need(extended.depth!=reference.depth,"partial coverage did not reach the depth gate");
+    need(sample(0,true,soft,leaf_color)==extended && sample(0xff00ff,true,soft,leaf_color)==extended,
+         "partially transparent field fringe included hidden RGB or changed AREF");
+    constexpr auto half_blue=0x40b03020u;
+    const auto visible=sample(half_blue,true,soft,leaf_color);
+    Layer gradient;gradient.image=image;gradient.linear=true;
+    gradient.texels={leaf_color,half_blue,soft,half_blue};
+    const auto check=[&](const Pixels &result,unsigned x,unsigned y) {
+        const auto texel=shade(gradient,float(x)+.5f,float(y)+.5f);
+        const auto expected=compose(background,texel,Blend::over,PSMCT24);
+        const auto actual=result.color[y*width+x];
+        for(unsigned shift:{0u,8u,16u})
+            need(std::abs(int((actual>>shift)&255u)-int((expected>>shift)&255u))<=1,
+                 "visible gradient or signed color reweighted");
+    };
+    check(visible,31,9);check(visible,32,14);
+    constexpr auto bright=0xc0684828u;
+    gradient.texels={bright,0,bright,0};
+    check(sample(0,true,bright,bright),31,24);
     std::puts("PASS field cutout: black and magenta padding match extended edge RGB, R32 and D32");
 }
 

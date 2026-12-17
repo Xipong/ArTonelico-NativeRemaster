@@ -246,9 +246,10 @@ public:
     }
     std::span<const std::uint8_t> linear_band(unsigned top,unsigned width,unsigned padding) const {
         if(!band_pixels_ || top!=band_pixels_->top || width!=band_pixels_->width || padding!=band_pixels_->padding) {
-            const auto offset=std::size_t(top)*backdrop::width*backdrop::pixel_bytes;
-            const auto rgb=pixels(offset,backdrop::band_height*backdrop::width*backdrop::pixel_bytes);
-            band_pixels_={top,width,padding,backdrop::linear_image(rgb.data(),backdrop::band_height,width,padding)};
+            constexpr auto pitch=backdrop::width*backdrop::pixel_bytes;
+            const auto rows=backdrop::band_rows(top,padding);
+            const auto rgb=pixels(rows.first*pitch,rows.count*pitch);
+            band_pixels_={top,width,padding,backdrop::linear_image(rgb.data(),top,width,padding)};
         }
         return band_pixels_->bytes;
     }

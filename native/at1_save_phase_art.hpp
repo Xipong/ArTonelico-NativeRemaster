@@ -77,15 +77,18 @@ inline void commit_pixels(unsigned rgb,std::span<const Pixel> pixels) {
     }
 }
 }
-inline bool apply(unsigned rgb, unsigned selector, const Package &pack) {
-    if (selector<6 || selector>8 || rgb>kRamSize-bytes || !pack.valid) return false;
-    const std::span<const std::uint8_t> frame(ram_access_range(rgb,bytes),bytes);
+inline std::uint64_t decoded_hash(std::span<const std::uint8_t,bytes> frame) {
     std::uint64_t hash=0xcbf29ce484222325ull;
     for (std::size_t at=0;at<frame.size();at+=4) {
         for (unsigned k=0;k<3;++k) hash=(hash^frame[at+k])*0x100000001b3ull;
     }
-    if (hash!=frame_guard[selector-6]) return false;
-    hash=0xcbf29ce484222325ull;
+    return hash;
+}
+inline bool apply(unsigned rgb, unsigned selector, const Package &pack) {
+    if (selector<6 || selector>8 || rgb>kRamSize-bytes || !pack.valid) return false;
+    const std::span<const std::uint8_t,bytes> frame(ram_access_range(rgb,bytes),bytes);
+    if (decoded_hash(frame)!=frame_guard[selector-6]) return false;
+    std::uint64_t hash=0xcbf29ce484222325ull;
     for (unsigned y=y0;y<y1;++y) for (unsigned x=x0;x<x1;++x) {
         const auto at=offset(x,y);
         for (unsigned k=0;k<3;++k) hash=(hash^frame[at+k])*0x100000001b3ull;
@@ -93,6 +96,13 @@ inline bool apply(unsigned rgb, unsigned selector, const Package &pack) {
     if (hash!=guard[selector-6]) return false;
     detail::commit_pixels(rgb,pack.phases[selector-6]);
     return true;
+}
+inline bool decoded_frame(unsigned rgb) {
+    const auto read=[](unsigned address) {return u32(ram_access_range(address,4));};
+    if(read(0xa7d628)!=width || read(0xa7d62c)!=height || read(0xa7d630)!=1) return false;
+    constexpr unsigned frame_offset=0x6b640;
+    const auto backing=read(0x58e058);
+    return backing && backing<=kRamSize-frame_offset-bytes && rgb==backing+frame_offset;
 }
 inline bool draw_source(unsigned sp,unsigned rgb,const Package &pack) {
     if (!pack.valid || sp>kRamSize-132 || (sp&15u)) return false;
@@ -102,16 +112,17 @@ inline bool draw_source(unsigned sp,unsigned rgb,const Package &pack) {
     if(read(sp+80)!=0x134b98 || read(sp+104)!=0x134c94 || read(sp+128)!=0x30bfcc) return false;
     const auto selector=read(0xc3ee20);
     if(selector<6 || selector>8 || read(0xc3ee24)!=selector) return false;
-    if(read(0xa7d628)!=width || read(0xa7d62c)!=height || read(0xa7d630)!=1) return false;
-    constexpr unsigned frame_offset=0x6b640;
-    const auto backing=read(0x58e058);
-    if(!backing || backing>kRamSize-frame_offset-bytes || rgb!=backing+frame_offset) return false;
+    if(!decoded_frame(rgb))return false;
     // The full decoded image participates in the original RGB fingerprint.
     return apply(rgb,selector,pack);
 }
+// Installed only by a translated Help catalogue; stock and Save-only
+// products keep the existing single retail decode seam and no UI dependency.
+inline void (*illustrated_help)(unsigned rgb){};
 inline void before_pack(const Cpu &c) {
     if (c.r[31].w[0]!=0x134248) return;
     static const auto pack=load(os::env("PS2_AT1_SAVE_BG_LOCALE"));
-    if (pack.valid) draw_source(c.r[29].w[0],c.r[23].w[0],pack);
+    if (pack.valid && draw_source(c.r[29].w[0],c.r[23].w[0],pack))return;
+    if (illustrated_help) illustrated_help(c.r[23].w[0]);
 }
 }

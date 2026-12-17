@@ -3,6 +3,7 @@
 #include "../native_ui_text_test.cpp"
 #undef main
 #include "units.hpp"
+#include "ui/text/help_art.hpp"
 
 namespace {
 constexpr unsigned end=0x1fff000, owner=0x1900000, inputs=0x1901000, widget=0x4a4788;
@@ -67,8 +68,92 @@ void rewards() {
     }
 }
 
-void rest_popup() {
-    const auto source=ld32(0x8949d4);
+void choice_rows() {
+    ui::state.mode=Mode::present;
+    using namespace menu_draw_fixture;
+    constexpr unsigned table=0x417c30,caption=table+3*48,list=owner+1048,commands=list+1080;
+    st32(list,table);st32(list+12,2);st32(list+16,1);st32(list+20,0);st32(list+24,commands);
+    st8(0xc265dc,96);
+    native::install(submit,nullptr);
+    ui::label_font=raster;
+    for(unsigned row=0;row<2;++row) {
+        const auto source=ld32(0xa3c800+4*row); // 2dbeb4: Shop Buy/Sell source table
+        const auto command=commands+8*row;
+        st32(command,0x00030003);st32(command+4,source);
+        st32(caption+24,source);
+        const auto &entry=ui::state.targets.at(ui::find_source(source));
+        for(bool stale:{false,true}) {
+            if(stale)st32(command+4,ld32(0xa3c800+4*(1-row)));
+            const auto before=draws;
+            rasterized.clear();
+            cache(entry.target);
+            Cpu c;baseline(c);
+            c.r[16].w[0]=list;c.r[17].w[0]=row;
+            c.r[4].w[0]=packet_context;c.r[5].w[0]=table;
+            c.r[6].w[0]=400;c.r[7].w[0]=224+25*row;
+            recording=true;
+            run(c,0x119060,0x2bedf4);
+            recording=false;
+            check(ld32(caption+24)==source && ui::state.scopes.empty(),"choice changed the widget");
+            if(stale) {
+                check(draws==before && !drawn.empty(),"stale choice accepted native ink");
+                continue;
+            }
+            check(draws==before+1 && drawn.empty() && ld32(packet_context)==packets &&
+                  rasterized==(row?U"Продать":U"Купить") && presented.raster_scale==4 &&
+                  presented.x>=410 && presented.x+presented.width<=580 &&
+                  presented.y>=224+25*row && presented.y+presented.height<=247+25*row,
+                  "choice failed to use the native 4x label renderer within its own row");
+        }
+    }
+    native::install(nullptr,nullptr);
+}
+
+void help_plates() {
+    namespace art=ps2::at1_save_phase_art;
+    namespace help=ps2::at1_ui_text::help_art;
+    using namespace menu_draw_fixture;
+    constexpr unsigned rgb=0x1430000;
+    check(art::illustrated_help==help::localize,"Help title hook was not installed");
+    const auto source=help::topics.row(2,0)-8;
+    const auto accepted=ld32(source);
+    st32(source,ld32(help::topics.row(0,0)-8));
+    check(help::title(2).empty(),"redirected Help title accepted");
+    st32(source,accepted);
+    for(unsigned i=0;i<help::topics.topics;++i)
+        check(!help::title(i).empty(),"missing translated Help title");
+    const auto page=std::find_if(std::begin(help::pages),std::end(help::pages),
+        [](auto p){return p.topic==2 && p.inn_and_camp;});
+    check(page!=std::end(help::pages),"missing synthesis Help resource");
+    std::vector<std::uint8_t> original(art::bytes,0x55);
+    original[0]=17;original[1]=14;original[2]=19;
+    copy_to_ram(rgb,original.data(),original.size());
+    st32(0x58e058,rgb-0x6b640);st32(0xa7d628,640);st32(0xa7d62c,448);st32(0xa7d630,1);
+    Cpu c{};baseline(c);
+    c.r[23].w[0]=rgb;c.r[31].w[0]=0x134248;
+    art::before_pack(c);
+    check(ui::equal(rgb,original),"non-Help image matching only the first pixel was rewritten");
+
+    // Exercise post-admission drawing without shipping any game artwork.
+    refused_glyph=U'Л';
+    help::paint_page(rgb,*page);
+    check(ui::equal(rgb,original),"failed third caption left a half-localized page");
+    refused_glyph=0;
+    rasterized.clear();
+    help::paint_page(rgb,*page);
+    check(rasterized==U"ГрасмелкГостиницаЛагерь","incomplete synthesis Help labels");
+    for(unsigned y=0;y<art::height;++y)for(unsigned x=0;x<art::width;++x) {
+        const auto i=art::offset(x,y);
+        const bool panel=(15<=y && y<50 && 248<=x && x<592) ||
+            (70<=y && y<107 && ((132<=x && x<258) || (396<=x && x<510)));
+        check(ld8(rgb+i+3)==original[i+3] && (panel || !std::memcmp(g_ram+rgb+i,original.data()+i,3)),
+              "Help caption touched alpha, illustration or page counter");
+    }
+    check(!ui::equal(rgb,original),"Help caption emitted no ink");
+}
+
+void popup(unsigned operand) {
+    const auto source=ld32(operand);
     const auto &entry=ui::state.targets.at(ui::find_source(source));
     ui::state.mode=Mode::present;
     Cpu c;baseline(c);c.r[4].w[0]=text;
@@ -79,18 +164,24 @@ void rest_popup() {
     run(c,0x13f2ac,0x13f2f4);
     const auto derived=ld32(text);
     check(ui::equal(copy_slot+244,entry.original) && derived==ps2::at1_text::slots[0].pointer &&
-          derived!=copy_slot+244,"rest message lost its source at the stock copy");
+          derived!=copy_slot+244,"popup lost its source at the stock copy");
+    const auto &layout=ps2::at1_text::slots[0].layout;
+    auto visible=[](std::span<const std::uint8_t> bytes) {
+        auto pairs=glyphs(bytes);
+        std::erase(pairs,translated_glyph_cp932(U' '));
+        std::erase(pairs,0x4352u); // wrapping may replace a blank with CR
+        return pairs;
+    };
+    check(visible(layout)==visible(entry.target),"copy changed the localized text or button control");
+    // IM00 is drawn by the prompt renderer, outside the ordinary glyph slice.
+    if(!entry.controls.empty() && std::ranges::find(entry.controls,"IM00")!=entry.controls.end())return;
     cache(entry.target);baseline(c);
     c.r[4].w[0]=packet_context;c.r[5].w[0]=text;st8(text+31,255);
     recording=true;run(c,0x13233c);recording=false;
-    const auto expected=glyphs(entry.target);
-    // Spaces have advance but need not issue glyph packets.
-    auto without_spaces=[](std::vector<unsigned> pairs) {
-        std::erase(pairs,translated_glyph_cp932(U' '));return pairs;
-    };
-    check(without_spaces(drawn)==without_spaces(expected) && ld32(packet_context)>packets &&
+    std::erase(drawn,translated_glyph_cp932(U' '));
+    check(drawn==visible(entry.target) && ld32(packet_context)>packets &&
           ld32(text)==derived && ui::state.scopes.empty(),
-          "rest message did not draw the localized layout");
+          "popup did not draw the localized layout");
 }
 }
 
@@ -140,7 +231,16 @@ int main(int argc,char **argv) {
         std::copy(config.blob.begin(),config.blob.end(),g_ram+heap);
         check(ui::publish(heap+ui::state.pool_offset,why),why.c_str());
         rewards();
-        rest_popup();
+        choice_rows();
+        help_plates();
+        popup(0x8949d4); // post-rest recovery
+        popup(0x82fb34); // plaza cat
+        // Complete retail shop, five inn, and synthesis tutorial tables.
+        // Each has its own pointer entries, independent of EVD translations.
+        for(unsigned i=0;i<13;++i)popup(0x896f98+4*i);
+        for(unsigned i=0;i<5;++i)
+            for(unsigned j=0;j<5;++j)popup(0x8971d0+28*i+4*j);
+        for(unsigned i=0;i<17;++i)popup(0x8bdaac+8*i);
         return 0;
     } catch (const std::exception &error) {
         std::cerr<<error.what()<<'\n';return 1;

@@ -367,6 +367,62 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
     c.r[31].d[0]=caller;c.pc=caller;return 2;
 }
 
+// 2bec78 renders a repeated choice table (buy/sell, yes/no, etc.). Its
+// fourth record is one shared type-15 descriptor, rewritten for each row.
+// Prove both the current row command and the row's own 190x23 backing, not
+// a spelling, an arbitrary field-menu pointer, or a particular shop.
+int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
+    constexpr unsigned table=0x417c30,background=table+2*48,caption=table+3*48;
+    const unsigned o=sp+464;
+    if(w!=caption || !state.configured || state.mode!=at1_text::Mode::present ||
+       c.r[5].d[0]!=o || c.r[4].d[0]!=ctx || ld32(w)!=0x411100 || ld16(w+12)!=15 ||
+       ld32(w+4)!=0x0002000a || ld32(w+16) || ld32(w+20) ||
+       ld32(background)!=0x412220 || ld32(background+4) || ld16(background+12)!=25 ||
+       ld32(background+16)!=190 || ld32(background+20)!=23)return 0;
+    const auto list=ld64(sp+2224),row=ld64(sp+2232);
+    if(list>=kRamSize || !span(unsigned(list),1080) || ld32(list)!=table ||
+       ld32(list+16)!=1 || ld32(list+20) || row>=ld32(list+12) || row>=1024)return 0;
+    const auto commands=ld32(list+24);
+    if(!span(commands,8*(row+1)))return 0;
+    const auto command=commands+8*unsigned(row),source=ld32(w+24);
+    if(ld32(command)!=0x00030003 || ld32(command+4)!=source || ld32(o)!=source ||
+       ld8(o+4)!=16 || ld16(o+20) || ld16(o+22)!=18*16 || ld16(o+24)!=18*16 ||
+       ld16(o+26) || ld16(o+28) || ld8(o+31)!=255 ||
+       ld16(o+174)!=100 || ld16(o+176)!=100 || ld8(0xa76fb2) || ld8(0xa76fb3))return 0;
+    const auto index=find_source(source);
+    if(index>=state.targets.size() || !binding())return 0;
+    const auto &t=state.targets[index];
+    const auto n=t.ordinary.size();
+    if(t.external || t.format || !t.controls.empty() || !n || n>=ld8(o+30) ||
+       n>ui::label_glyph_limit(ui::LabelRole::inventory_translation) || t.target.size()!=2*n+1)return 0;
+    std::array<char32_t,ui::label_glyph_limit(ui::LabelRole::inventory_translation)> text{};
+    for(unsigned i=0;i<n;++i) {
+        text[i]=at1_text::translated_glyph_scalar(std::uint16_t(t.target[2*i]*256+t.target[2*i+1]));
+        if(!text[i])return 0;
+    }
+    const auto x=ld32(o+8),y=ld32(o+12);
+    constexpr unsigned ox=coordinates::gs_origin_x*16,oy=coordinates::gs_origin_y*16;
+    if(x<ox+10*16 || x>ox+(coordinates::width-180)*16 ||
+       y<oy+2*16 || y>oy+(coordinates::height-21)*16 || (x|y)&15u ||
+       x!=c.r[22].w[0]+10*16 || y!=c.r[30].w[0]+2*16)return 0;
+    const int left=int(x-ox)/16,top=int(y-oy)/16;
+    const auto opacity=ld8(o+19);
+    if(opacity) {
+        const auto submit=ui::submitter.load();
+        if(!submit || !label_font_ready() || opacity>128)return 0;
+        const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
+        const auto color=rgb(ld8(o+16))|(rgb(ld8(o+17))<<8)|(rgb(ld8(o+18))<<16);
+        ui::Canvas canvas;
+        const auto *prepared=prepare_label({text.data(),n},ui::LabelRole::inventory_translation,
+            int(x-ox),int(y-oy),{left,top-2,left+170,top+21},color,opacity,canvas);
+        if(!prepared)return 0;
+        canvas.visual_owner={ui::VisualProducer::menu_label,w,row};
+        require(submit(canvas),"owned native choice submission refused");
+    }
+    c.pc=menu_draw_caller;
+    return 2;
+}
+
 int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuLabel> system,
                     std::span<const MenuLabel> items_names,std::span<const MenuCodepoint> pairs) {
     constexpr unsigned caller=menu_draw_caller, widget_frame=2224, list_frame=48, pixel_frame=16;
@@ -421,6 +477,8 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
     }
     if(ld64(sp+widget_frame+32)!=0x11907c) return 0;
     const auto outer=ld64(sp+widget_frame+list_frame);
+    if(context_ok && outer==0x2bedf4 && w==0x417cc0 && static_cast<std::int32_t>(ld32(ctx+100))>=0)
+        return draw_choice_label(c,sp,w,ctx);
     const bool field=outer==0x2bedf4 && ld16(w+12)==15;
     const bool base_system=outer==0x11e4e8 && ld16(w+12)==16 &&
         ld64(sp+widget_frame+list_frame+pixel_frame+16)==0x11e430 &&

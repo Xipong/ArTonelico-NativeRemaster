@@ -41,11 +41,13 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
         hooks = (text_hooks(pc) if pc in (0x1321d4, 0x132cd8) else
                  [f'if (ps2::at1_ui_text::observe(c, 0x{pc:x})) return;'])
         sources['000C'] = insert(sources['000C'], pc, ' '.join(hooks))
+    sources['000C'] = insert(sources['000C'], 0x13233c,
+                             'if (ps2::at1_ui_text::draw_menu_label(c, {}, {}, {}, {}) == 2) return;')
     sources['000C'] = insert(sources['000C'], 0x1321d4, 'record_glyph(c);')
     # Leave chrome and item effects outside the reward text test. Run the
     # unmodified Type 15 producer and return through its stock list epilogue.
     sources['0005'] = insert(sources['0005'], 0x116588,
-                             'if (c.r[5].w[0] != 0x4a4788) { c.pc = c.r[31].w[0]; return; }')
+                             'if (c.r[5].w[0] != 0x4a4788 && c.r[5].w[0] != 0x417cc0) { c.pc = c.r[31].w[0]; return; }')
     sources['0088'] = insert(sources['0088'], 0x323e8c, 'c.pc = 0x323e8c; return;')
     sources['000F'] = insert(sources['000F'], 0x13f2e8, ' '.join(text_hooks(0x13f2e8)))
     sources['000F'] = insert(sources['000F'], 0x13f2f4, 'c.pc = 0x13f2f4; return;')

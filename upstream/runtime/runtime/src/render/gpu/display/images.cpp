@@ -68,7 +68,8 @@ void materialize_band_image() {
     const auto bytes=band.band.tiles->read(); // already populated by the guest's ordered capture
     if(bytes.size()!=rgb_bytes || band.band.top+band_height>height || band.width<width+2*band.band.padding)
         throw std::logic_error("Invalid retained backdrop tile range");
-    auto pixels=linear_image(bytes.data()+band.band.top*width*pixel_bytes,band_height,band.width,band.band.padding);
+    const auto rows=band_rows(band.band.top,band.band.padding);
+    auto pixels=linear_image(bytes.data()+rows.first*width*pixel_bytes,band.band.top,band.width,band.band.padding);
     publish_image({{descriptor,0,0},band.width,band_height,PSMCT24,pixels});
 }
 

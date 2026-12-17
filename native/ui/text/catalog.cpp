@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "help_art.hpp"
 #include "../../at1_retail_elf.hpp"
 #include "../../at1_story_controls.hpp"
 #include "../../at1_text_heap.hpp"
@@ -204,6 +205,8 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
         state.package_digest=::at1::identity::sha256(bytes);
         state.admitted_package=package;
         state.admitted_font=font;
+        if(mode==at1_text::Mode::present && help_art::bind_titles(elf))
+            at1_save_phase_art::illustrated_help=help_art::localize;
         state.configured=true;return true;
     } catch(const std::exception &e) {
         error=e.what();state.configured=false;state.targets.clear();state.blob.clear();state.help_pages.clear();

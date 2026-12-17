@@ -45,7 +45,7 @@ UI_TEXT_NATIVE_SOURCES = native(
     'ui/text/catalog.cpp', 'ui/text/source.cpp', 'ui/text/composed.cpp',
     'ui/text/flow.cpp', 'ui/text/labels.cpp', 'ui/text/font.cpp',
     'ui/text/dialogue.cpp', 'ui/text/state.cpp',
-    'ui/text/internal.hpp', 'ui/text/labels.hpp',
+    'ui/text/internal.hpp', 'ui/text/labels.hpp', 'ui/text/help_art.hpp',
 )
 
 RU_NATIVE_SOURCES = native(

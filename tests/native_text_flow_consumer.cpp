@@ -132,6 +132,40 @@ int main() {
     t.replacement=lower(U"друг сказал |#бы вслепую.");
     const auto explicit_break=plan_layout(t,common_text);
     assert(explicit_break.adaptive_width_extra==0 && explicit_break.layout==t.replacement);
+    // A tall ordinary balloon may fit entirely on its authored rows by
+    // using slightly more space. Do not silently drop any control/glyph or
+    // stretch a fixed panel, and keep the original plan above the cap.
+    t.replacement=lower(U"пример номер два|первый пример|вот ещё пример");
+    const auto compact=plan_layout(t,common_text);
+    assert(compact.layout==t.replacement && compact.adaptive_width_extra<=40 &&
+           compact.adaptive_width_extra>0 && compact.offsets.size()==43);
+    g_ram[common_text-64+18]=1;
+    const auto panel=plan_layout(t,common_text);
+    assert(panel.adaptive_width_extra==0 && panel.layout.size()>t.replacement.size() &&
+           panel.offsets.size()==compact.offsets.size());
+    g_ram[common_text-64+18]=0;
+    t.replacement=lower(U"и ещё совсем другой пример|первый пример|вот ещё пример");
+    const auto constrained=plan_layout(t,common_text);
+    assert(constrained.layout.size()>t.replacement.size() && constrained.adaptive_width_extra<=12);
+
+    // Keep retail and alternate/mixed glyph ownership intact. The same
+    // quote pair in plain story text is measured as two native glyphs.
+    assert(!translated_glyph_scalar(0x8167) && !translated_glyph_scalar(0x8168));
+    auto quoted=encode_edit("«Да»,");quoted.push_back(0);
+    t.replacement=quoted;t.virtual_ascii=true;
+    prepare_prose_quotes(t);
+    assert(t.replacement==lower(U"«Да»,"));
+    assert(plan_layout(t,common_text).advances==std::vector<std::uint32_t>(5,10));
+    const auto unchanged=[&](Bytes mixed) {
+        t.replacement=mixed;
+        prepare_prose_quotes(t);
+        assert(t.replacement==mixed);
+    };
+    t.grammar=Grammar::interface_text;unchanged(quoted);t.grammar=Grammar::dialogue;
+    t.ordinal=0x80000000u;unchanged(quoted);t.ordinal=0;
+    auto foreign=quoted;foreign.insert(foreign.end()-1,{0x82,0xa0});unchanged(foreign);
+    auto unmatched=quoted;unmatched.erase(unmatched.begin()+6,unmatched.begin()+8);unchanged(unmatched);
+    auto special=quoted;special.insert(special.begin(),{'#','1','M'});unchanged(special);
     // Original Japanese metrics and kinsoku punctuation remain source-native.
     // Here two fullwidth glyphs fit per row: the comma travels with its owner.
     g_ram[text+30]=2;
