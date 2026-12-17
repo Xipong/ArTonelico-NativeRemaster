@@ -415,6 +415,7 @@ void extra_captions(bool enabled) {
     constexpr Group groups[]{
         {0x419850,8,66}, {0x41a030,1,66}, {0x419f70,1,66}, {0x41b4d0,1,66}, {0x41e920,3,66},
         {0x42c270,1,71}, {0x42c300,1,71},
+        {0x4219e0,1,39}, {0x422400,1,39}, {0x422b20,1,39}, // Three item detail pages, one Page sprite.
         {0x421320,1,30}, {0x421410,1,30}, {0x421500,1,30}, {0x4215f0,1,30}, {0x421860,1,30},
     };
     constexpr unsigned sp=stack-2320;
@@ -459,7 +460,10 @@ void extra_captions(bool enabled) {
             check(native.canvas->tint==at1::native_ui::neutral_tint,"extra caption tint");
             ink=native.canvas->pixels();
         }
-        const unsigned color=texture==66 ? 0xf3dcd4 : texture==71 ? 0x987d7c : 0xffffff;
+        if (texture==39)
+            check(sprite==0x41386c && native.paint && width==44 && height==15 &&
+                  ld16(widget+4)+width==ld16(widget+48+4),"page legend reached the adjoining number");
+        const unsigned color=texture==66 ? 0xf3dcd4 : texture==71 ? 0x987d7c : texture==39 ? 0x775451 : 0xffffff;
         check(std::any_of(ink.begin(),ink.end(),[color](unsigned value){
             return (value&0xffffff)==color && (value>>24)==128;
         }),"extra caption source palette");
@@ -471,7 +475,7 @@ void extra_captions(bool enabled) {
         check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,draw) && !draw.canvas && !draw.paint,
               "foreign extra UV");
     }
-    check(matched==(enabled ? 21u : 0u),"missing extra caption fixtures");
+    check(matched==(enabled ? 24u : 0u),"missing extra caption fixtures");
 }
 }
 int main(int argc,char **argv) {

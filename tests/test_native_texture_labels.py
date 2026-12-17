@@ -96,7 +96,7 @@ class NativeLabelTests(unittest.TestCase):
 
     def test_existing_identity_and_native_style_domains(self):
         p, _ = labels.profile()
-        self.assertEqual(len(p['labels']), 57)
+        self.assertEqual(len(p['labels']), 58)
         self.assertEqual(len({row['sprite'] for row in p['labels']}), len(p['labels']))
         source = next(s for s in p['labels'] if s['ja'] == 'ヘルプ')
         r = dict(ja=source['ja'], rect=source['rect'], ru='Помощь', render='Справка',

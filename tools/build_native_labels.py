@@ -35,6 +35,7 @@ CAPTION_ROLES = {
     'save-empty': (28, 0, False),
     'formation': (8, 12, True),
     'shop-category': (6, 8, True),
+    'shop-page': (5, 4, True),
 }
 # These source sheets contain captions now produced by native owners. Match
 # the source member so all storage-format variants disappear from delivery.

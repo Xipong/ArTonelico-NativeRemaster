@@ -159,6 +159,7 @@ constexpr CaptionMetrics caption_metrics(CaptionStyle style) {
     case CaptionStyle::save_empty: return {0, 28, false};
     case CaptionStyle::formation: return {12, 8, true};
     case CaptionStyle::shop_category: return {8, 6, true};
+    case CaptionStyle::shop_page: return {4, 5, true};
     case CaptionStyle::command: return {16, 3, false};
     case CaptionStyle::turn_marker: return {0, 3, false};
     case CaptionStyle::result_name: case CaptionStyle::result_recovery: return {4, 6, false};
@@ -318,6 +319,10 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
                 pixel=over(0,{0,0,0},dark[i]);
                 pixel=over(pixel,{155,155,176},rim[i]);
                 pixel=over(pixel,{124,125,152},ink[i]);
+            } else if (style == CaptionStyle::shop_page) {
+                // Dark flat ink like the printed page numbers beside it.
+                // No contrast-destroying rim on the light item sheet.
+                pixel=over(0,{81,84,119},ink[i]);
             } else if (style == CaptionStyle::shop_category) {
                 pixel=over(0,{121,100,255},rim[i]);
                 pixel=over(pixel,{255,255,255},ink[i]);

@@ -135,13 +135,13 @@ class CaptionFontTests(unittest.TestCase):
             run=subprocess.run(cmd,text=True,capture_output=True,timeout=60)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
             report=json.loads(report_path.read_text())
-            self.assertEqual(report['count'],57)
+            self.assertEqual(report['count'],58)
             system={row['ja']:row['fit']['em'] for row in report['labels'] if row['paint']=='system-option'}
             self.assertEqual(system,dict.fromkeys(('文字表示','振動','音声','BGM','効果音','サウンド'),14))
             self.assertEqual({row['ja']: (row['render'], row['admitted_extent'])
-                              for row in report['labels'] if row['ja'] in {'Talk', 'Money', 'NEXT'}},
+                              for row in report['labels'] if row['ja'] in {'Talk', 'Money', 'NEXT', 'Page'}},
                              {'Talk': ('Беседы', [48, 18]), 'Money': ('Деньги', [71, 21]),
-                              'NEXT': ('До ур.', [47, 14])})
+                              'NEXT': ('До ур.', [47, 14]), 'Page': ('Стр.', [44, 15])})
             self.assertEqual(report['font']['sha256'],labels.FONT_SHA)
             raw = payload.read_bytes()
             font = labels.FONT_FILE.read_bytes()
