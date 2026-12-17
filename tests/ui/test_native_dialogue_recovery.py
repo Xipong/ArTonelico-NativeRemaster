@@ -68,7 +68,7 @@ class DialogueRecovery(unittest.TestCase):
                                                     work / "original.evd")
             package_path.write_bytes(package)
             source_path.write_bytes(evd)
-            replacement = ("Ёж проверяет длинную кириллицу и переносы. "
+            replacement = ("Ёж проверяет «длинную кириллицу» и переносы. "
                            "Сверхдлинноесловобезпробеловдляпроверкиавтоматическогопереноса.\\n"
                            "Ещё одна строка, чтобы проверить нижний край панели.")
             edit_path.write_text("AT1TEXT1\t" + hashlib.sha256(package).hexdigest() +

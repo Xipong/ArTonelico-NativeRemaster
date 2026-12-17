@@ -555,6 +555,13 @@ vec4 captured_band_tap(Tex tex, ivec2 pixel, ivec2 first, ivec2 last) {
     return captured_band_rgb(tex,rgb);
 }
 
+uvec3 backdrop_edge(int column, int row, vec2 chart) {
+    precise float py=(float(row)+chart.x)*chart.y;
+    int y=min(int(py),textureSize(src_tex,0).y-1);
+    return uvec3(roundEven(texelFetch(src_tex,ivec2(column,y),0).rgb*255.0));
+}
+#include "backdrop_surround.glsl"
+
 vec4 captured_backdrop_band(Tex tex, uint b, vec2 uv, bool linear) {
     precise float width=640.0;
     precise float height=448.0;
@@ -578,9 +585,12 @@ vec4 captured_backdrop_band(Tex tex, uint b, vec2 uv, bool linear) {
         ivec2 pixel=ivec2(vec2((edge/width*xs+offset)*extent.x,row));
         uvec3 sampled=uvec3(roundEven(texelFetch(src_tex,clamp(pixel,first,last),int(0)).rgb*255.0));
         precise float distance=((right_edge)?(floor(xy.x)-width):(-1.0-floor(xy.x)));
-        uint fade=((padding!=0.0)?(uint(clamp(distance,0.0,96.0))):(0u));
-        uvec3 rgb=(sampled*(96u-fade)+uvec3(12u,16u,26u)*fade)/96u;
-        return captured_band_rgb(tex,rgb);
+        if (padding!=0.0) {
+            int y=clamp(int(floor(xy.y)),int(top),int(top)+31);
+            sampled=backdrop_surround(sampled,clamp(pixel.x,first.x,last.x),y,int(height),
+                vec2(0.5/scale,yscale),uint(distance),96u,uvec3(12u,16u,26u));
+        }
+        return captured_band_rgb(tex,sampled);
     }
     if (!linear) {
         return captured_band_tap(tex,ivec2(floor(position)),first,last);

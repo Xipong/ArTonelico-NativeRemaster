@@ -199,6 +199,25 @@ int main(int argc,char **argv){try {
         check(draws[0].texture.surface==surface.surface && draws[0].surface_lease==surface.lease,"surface texture lifetime changed");
         check(ld32(writer)==packet && !ld32(writer+48),"native surface touched the old writer");++cases;
     }
+    // The rotated sprite has already applied its bias before calling
+    // 1122A8, which preserves s1 while the resource callback may yield.
+    for(const unsigned ra:{0x115ff0u,returned}) {
+        constexpr unsigned index=25,descriptor=0xadeae0+320*index;
+        st16(record+4,index);st16(actor,index);st16(actor+14,0x0102);
+        st64(descriptor+32,0x900005dd400000ull);
+        st16(descriptor+16,6);st16(descriptor+304,0);st16(descriptor+306,0);
+        st32(0xc26534,7);
+        native_image_fixture::publish(descriptor,0);
+        constexpr std::array<std::uint8_t,16*6*2> colors{};
+        native_image_fixture::publish({{descriptor,1,0},16,6,2,colors});
+        auto input=cpu();set32(input.r[29],record);set32(input.r[31],ra);set32(input.r[17],actor);
+        native_indexed(input);
+        check(draws.size()==1 && draws[0].texture.palette.image==scene_source::ImageSource{descriptor,1,0} &&
+              draws[0].texture.palette.row==(ra==0x115ff0 ? 2u : 7u) && ld32(0xc26534)==7,
+              "indexed quad lost explicit biased row or changed inherited unrelated row");
+        check(input.r[29].w[0]==record && input.r[17].w[0]==actor && input.pc==ra,"indexed quad changed its authored stack");
+        ++cases;
+    }
     for(unsigned index:{4u,8u})for(unsigned width:{256u,512u})for(unsigned variant=0;variant<24;++variant) {
         for(unsigned i=0;i<23;++i)st16(record+2*i,random());st16(record+4,index);
         const auto descriptor=0xadeae0+320*index;

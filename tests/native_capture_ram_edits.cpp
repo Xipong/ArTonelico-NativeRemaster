@@ -57,6 +57,27 @@ int main() {
     assert(!band_view(resources,base,band,true,false)->shared().raster);
     assert(band_view(resources,base,band+1,true,false)->shared().raster==raster);
     assert(band_view(resources,base,band,false,false)->shared().raster==raster);
+    // A one-row flash at a band boundary must not be extruded across
+    // either wing. An adjacent edit invalidates only a padded snapshot,
+    // with an immutable version held by the previous publication.
+    const auto held=band_view(resources,base,band+1,true,false,band_padding);
+    const auto strip=[&](const auto &view,unsigned index) {
+        return view->linear_band(index*band_height,band_view_width,band_padding);
+    };
+    const auto channel=[](auto data,unsigned x,unsigned y){return data[3*(y*band_view_width+x)];};
+    constexpr unsigned outer=band_padding-1-12;
+    const auto before=channel(strip(held,band+1),outer,0);
+    const auto last_row=old+band*extent+columns*tile_bytes+(tile-1)*tile*pixel_bytes;
+    store_ram(last_row,std::uint8_t(255));
+    const auto next=band_view(resources,base,band+1,true,false,band_padding);
+    assert(next!=held && !next->shared().raster && band_view(resources,base,band+1,true,false)->shared().raster==raster);
+    const auto below=channel(strip(next,band+1),outer,0);
+    assert(below>before && channel(strip(held,band+1),outer,0)==before);
+    const auto prior=strip(band_view(resources,base,band,true,false,band_padding),band);
+    assert(channel(prior,band_padding,31)==255 && channel(prior,band_padding-1,31)==255);
+    const auto above=channel(prior,outer,31);
+    assert(above>=below && above-below<=4 && above<70);
+    assert(channel(prior,band_padding+width+12,31)==before);
     // Only the authored old/current sprite for this record may consume it.
     Cpu cpu{};cpu.r[29].w[0]=0x5000-48;
     for(auto caller:{0x134724u,0x134788u,0x134888u}) {

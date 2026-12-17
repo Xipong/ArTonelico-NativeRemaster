@@ -47,13 +47,17 @@ int russian_index(char32_t c) {
     return -1;
 }
 char32_t scalar(int i) { return i < 64 ? char32_t(0x410 + i) : (i == 64 ? U'Ё' : U'ё'); }
-constexpr int kRussianCount=66,kAsciiCount=95,kEllipsisIndex=kRussianCount+kAsciiCount,kNumeroIndex=kEllipsisIndex+1,kGlyphCount=kNumeroIndex+1;
+constexpr int kRussianCount=66,kAsciiCount=95,kEllipsisIndex=kRussianCount+kAsciiCount,kNumeroIndex=kEllipsisIndex+1,
+              kOpenQuoteIndex=kNumeroIndex+1,kCloseQuoteIndex=kOpenQuoteIndex+1,kGlyphCount=kCloseQuoteIndex+1;
 constexpr std::uint16_t kEllipsisPair=0xf0a0; // private U+E05F wire code, never authored PUA
 constexpr std::uint16_t kNumeroPair=0xf0a1; // private U+E060 wire code, not retail CP932's №
+// Derived Russian dialogue only. F0A2 is the static UI join hint; F0A3
+// stays unassigned. Never take ownership of the retail 8167/8168 cache keys.
+constexpr std::uint16_t kOpenQuotePair=0xf0a4,kCloseQuotePair=0xf0a5;
 // U+E000..E05E strict CP932 F040..F09F, skipping the invalid trail 7F.
 constexpr std::uint16_t ascii_pair(unsigned i){return std::uint16_t(0xf040+i+(i>=63));}
 int ascii_index(std::uint16_t pair){return pair>=0xf040&&pair<=0xf09f&&pair!=0xf07f?int(pair-0xf040-(pair>0xf07f)):-1;}
-bool virtual_pair(std::uint16_t pair){return ascii_index(pair)>=0||pair==kEllipsisPair||pair==kNumeroPair;}
+bool virtual_pair(std::uint16_t pair){return ascii_index(pair)>=0||pair==kEllipsisPair||pair==kNumeroPair||pair==kOpenQuotePair||pair==kCloseQuotePair;}
 // Both the layout and the journal resolve these codes for every glyph.
 // Build the inverse from the same CP932 table, including the two Yo slots.
 constexpr auto russian_by_pair=[] {
@@ -65,10 +69,16 @@ constexpr auto russian_by_pair=[] {
 int glyph_index(std::uint16_t pair){
     if(pair==kEllipsisPair)return kEllipsisIndex;
     if(pair==kNumeroPair)return kNumeroIndex;
+    if(pair==kOpenQuotePair)return kOpenQuoteIndex;
+    if(pair==kCloseQuotePair)return kCloseQuoteIndex;
     if(pair>=0x8440 && pair<=0x8491)return russian_by_pair[pair-0x8440];
     auto i=ascii_index(pair);return i<0?-1:kRussianCount+i;
 }
-char32_t glyph_scalar(int i){return i==kNumeroIndex?U'№':i==kEllipsisIndex?U'…':i<kRussianCount?scalar(i):char32_t(0x20+i-kRussianCount);}
+char32_t glyph_scalar(int i){
+    if(i==kOpenQuoteIndex)return U'«';
+    if(i==kCloseQuoteIndex)return U'»';
+    return i==kNumeroIndex?U'№':i==kEllipsisIndex?U'…':i<kRussianCount?scalar(i):char32_t(0x20+i-kRussianCount);
+}
 Hash hash(const std::uint8_t *p,std::size_t n){return sha256({p,n});}
 Hash unhex(const char *s) {
     Hash h{};for(int i=0;i<32;++i){auto v=[](char c){return c<='9'?c-'0':c-'a'+10;};h[i]=std::uint8_t(v(s[2*i])*16+v(s[2*i+1]));}return h;
@@ -430,6 +440,46 @@ bool descriptor(const Active &p,const EventSource &c) {
     if(valid)p.checked_choices=p.translated_choices;
     return valid;
 }
+// Both the story compiler and loose editor encode «» as CP932 8167/8168.
+// That pair normally selects full-width retail tiles, forcing *all* glyphs
+// in the translated balloon down the stock path. Give paired quotes their
+// own proportional cache keys only in otherwise owned Russian prose. Leave
+// source bytes, control offsets and the number of reveal operations intact.
+void prepare_prose_quotes(Target &target) {
+    auto &b=target.replacement;
+    if(target.is_choice() || target.grammar!=Grammar::dialogue ||
+       std::find(b.begin(),b.end(),0x81)==b.end())return;
+    std::vector<std::size_t> offsets;
+    bool cyrillic=false,open=false;
+    for(std::size_t i=0;i+1<b.size();) {
+        if(b[i]<128) {
+            const std::string_view tail(reinterpret_cast<const char*>(b.data()+i),b.size()-i);
+            const auto token=at1_story_controls::ink_control(tail,target.grammar);
+            if(!token)return;
+            i+=token.consumed;
+            continue;
+        }
+        const auto pair=std::uint16_t(b[i]*256u+b[i+1]);
+        if(pair==0x8167 || pair==0x8168) {
+            if(pair!=(open ? 0x8168 : 0x8167))return;
+            open=!open;
+            offsets.push_back(i);
+        } else {
+            const auto index=glyph_index(pair);
+            if(index<0)return;
+            cyrillic|=index<kRussianCount;
+        }
+        i+=2;
+    }
+    if(!cyrillic || open || offsets.empty())return;
+    target.virtual_ascii=true;
+    for(auto at:offsets) {
+        const auto pair=b[at+1]==0x67 ? kOpenQuotePair : kCloseQuotePair;
+        b[at]=std::uint8_t(pair>>8);
+        b[at+1]=std::uint8_t(pair);
+    }
+}
+
 Slot plan_layout(const Target &target,std::uint32_t text) {
     Slot s;s.metric=true;s.d=ld16(text+22);s.h=ld16(text+24);s.v=ld16(text+28);
     require(s.d&&s.h&&ld16(text+26)==0&&(ld32(text+4)&15)==0&&ld16(text+174)==100&&ld16(text+176)==100,"proportional requires positive D/H, left alignment, zero gap and 100% object scale");
@@ -553,13 +603,17 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     };
     const auto nominal_width=std::uint32_t(width);
     auto error=attempt(nominal_width);
-    if(common && error==flow::Error::lines && width<width_limit) {
-        // Keep the source width unless auto-wrap would overflow vertically.
+    const auto needs_room=[&] {
+        // A glued quote + letter can already exceed a very narrow frame
+        // before the greedy planner reaches its vertical limit.
+        return error==flow::Error::lines || (russian_prose && has_cyrillic && error==flow::Error::width);
+    };
+    if(common && needs_room() && width<width_limit) {
         // Authored CR tokens are never removed and native metrics don't shrink.
         for(auto candidate : {std::min(width*5/4,width_limit),std::min(width*3/2,width_limit),std::min(width*2,width_limit),width_limit}) {
             if(candidate<=width)continue;
             error=attempt(std::uint32_t(candidate));
-            if(error!=flow::Error::lines)break;
+            if(!needs_room())break;
             width=candidate;
         }
     }
@@ -574,7 +628,22 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
             return flow::plan(b,measured,available,candidate,flow::Wrap::dialogue_prose,planned.lines)
                 ==flow::Error::none;
         };
-        if(reflow(layout_width)) {
+        // Long, authored paragraphs can turn into a stack of half-lines
+        // when each row just misses its original width. Restore *all* of the
+        // author's rows if they fit within a third more width. Never remove
+        // a CR, widen a nonstandard frame, or move past the chrome allowance.
+        const auto authored=1u+unsigned(std::count_if(measured.begin(),measured.end(),
+            [](const auto &token){return token.newline;}));
+        if(common && layout_width==nominal_width && authored>=2 && planned.lines>=4 && planned.lines>authored) {
+            const auto cap=std::min(nominal_width+nominal_width/3u,std::uint32_t(width_limit));
+            if(cap>nominal_width &&
+               flow::plan(b,measured,cap,candidate,flow::Wrap::dialogue_prose,authored)==flow::Error::none &&
+               candidate.bytes==b) {
+                planned=std::move(candidate);
+                s.adaptive_width_extra=std::uint16_t(cap-nominal_width);
+            }
+        }
+        if(!s.adaptive_width_extra && reflow(layout_width)) {
             planned=std::move(candidate);
             // Give an awkward automatic cut at most one extra cell (and
             // never >10%), not more rows or a different paragraph height.
@@ -901,7 +970,11 @@ std::uint16_t &bind_source_span(Target &t,EventSource &source) {
 
 std::uint16_t russian_cp932(char32_t c){int i=russian_index(c);return i<0?0:kRussian[i];}
 std::uint16_t translated_ascii_cp932(char32_t c){return c>=0x20&&c<=0x7e?ascii_pair(unsigned(c-0x20)):0;}
-std::uint16_t translated_glyph_cp932(char32_t c){return c==U'№'?kNumeroPair:c==U'…'?kEllipsisPair:c>=0x20&&c<=0x7e?translated_ascii_cp932(c):russian_cp932(c);}
+std::uint16_t translated_glyph_cp932(char32_t c){
+    if(c==U'«')return kOpenQuotePair;
+    if(c==U'»')return kCloseQuotePair;
+    return c==U'№'?kNumeroPair:c==U'…'?kEllipsisPair:c>=0x20&&c<=0x7e?translated_ascii_cp932(c):russian_cp932(c);
+}
 char32_t translated_glyph_scalar(std::uint16_t pair){auto i=glyph_index(pair);return i<0?0:glyph_scalar(i);}
 
 ChoiceLiteral choice_literal(std::span<const std::uint8_t> source) {
@@ -1009,6 +1082,7 @@ PreparedStory prepare_story(const std::filesystem::path &package,const ColdTextE
                     edited_records+=changed!=0;
                     edits.erase(edit);
                 }
+                if(proportional)prepare_prose_quotes(t);
                 // Proportional dialogue is published from the live slot's layout.
                 // Only choices pass their original replacement bytes to the guest.
                 if (!proportional || t.is_choice()) {

@@ -4,6 +4,7 @@
 #include "at1_surface_source.hpp"
 #include "at1_capture_source.hpp"
 #include "at1_camera_projection.hpp"
+#include "at1_sprite_palette_source.hpp"
 #include <cmath>
 
 namespace ps2::at1_surface_geometry_source {
@@ -107,7 +108,20 @@ inline void indexed_quad(Cpu &c,unsigned record,bool captured) {
     screen_source::Draw result;result.count=4;result.topology=scene_source::WorldTopology::strip;
     result.textured=true;result.blend=true;result.fixed_uv=true;
     if(captured)at1_capture_source::texture(result);
-    else result.texture=at1_font_source::detail::texture(unsigned(index));
+    else {
+        result.texture=at1_font_source::detail::texture(unsigned(index));
+        // 115CBC first applies its palette bias to the sprite in s1, then
+        // passes its own stack record to 1122A8. At this continuation the
+        // stack (not the live r17) owns both the sprite and saved return.
+        const auto sp=c.r[29].w[0];
+        if(result.texture.palette && record==sp+32 && ld64(sp+16)==0x115ff0 &&
+           ld32(0x115fe8)==0x0c0448aau && ld32(0x115fec)==0x03a0282du &&
+           ld32(0x115ff0)==0x962f000eu) {
+            const auto sprite=ram_address::offset(ld32(sp+8));
+            if(span(sprite,20) && ld16(sprite)==index)
+                sprite_palette_source::bind(result.texture,ld16(sprite+14));
+        }
+    }
     const auto rgba=ld32(0xa7a778);const auto q=std::bit_cast<float>(ld32(0xa7a77c));
     for(unsigned i=0;i<4;++i) {
         const auto p=record+6+10*i;

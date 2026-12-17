@@ -13,6 +13,11 @@ int coordinate(int p, ivec4 axis) {
     if (axis.z < 0) return projection.table[axis.w + p];
     return (p * axis.x + axis.y) >> axis.z;
 }
+uvec3 backdrop_edge(int column, int row, vec2 chart) {
+    int y = (source_chart.z & 0x80000000u) != 0u ? projection.table[int(source_chart.x) + row] : row;
+    return read_rgb8(ivec2(column, y), source_chart.x);
+}
+#include "backdrop_surround.glsl"
 void main() {
     int x = coordinate(int(gl_FragCoord.x), x_axis);
     int y = clamp(coordinate(int(gl_FragCoord.y), y_axis), 0, int(source_chart.y) - 1);
@@ -33,7 +38,8 @@ void main() {
         } else {
             uvec3 surround = uvec3(value, value >> 8u, value >> 16u) & uvec3(255u);
             uvec3 rgb = read_rgb8(source_pixel, source_chart.x);
-            color = vec4(vec3((rgb * (fade - weight) + surround * weight) / fade) / 255.0, 0.0);
+            rgb = backdrop_surround(rgb, source_pixel.x, y, int(source_chart.y), vec2(0), weight, fade, surround);
+            color = vec4(vec3(rgb) / 255.0, 0.0);
         }
     }
     // A logical backdrop band is itself a PSMCT24 texture. Its decoded

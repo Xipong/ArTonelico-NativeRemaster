@@ -333,6 +333,29 @@ void lifetime() {
     assert(old->pixels->samples==old_samples && old->revision!=retained[0]->revision);
 }
 void geometry() {
+    // The movie writer still emits its retail quarter-texel phase. Only the
+    // presentation copy changes, with one shared clamp across a split frame.
+    for(unsigned width:{320u,640u}) {
+        seed(true,width,width==320?224:448);
+        pause_enabled=true;
+        execute();
+        assert(draws.size()==2);
+        for(auto draw:draws) {
+            const auto before=draw.vertices;
+            movie::sample_enlarged_frame(draw);
+            assert(!draw.linear_cell); // the viewport owner must authorize it
+            draw.projection=screen_source::Projection::viewport;
+            movie::sample_enlarged_frame(draw);
+            assert(bool(draw.linear_cell)==(width==320));
+            if(width==320) {
+                assert((*draw.linear_cell==std::array<std::uint16_t,4>{0,0,319,223}));
+                for(unsigned i=0;i<2;++i) {
+                    assert(draw.vertices[i].u==before[i].u+4 && draw.vertices[i].v==before[i].v+4);
+                    assert(draw.vertices[i].x==before[i].x && draw.vertices[i].y==before[i].y);
+                }
+            }
+        }
+    }
     const auto change=[] {
         st32(object+404,47);st32(object+408,17);
         st32(object+412,std::bit_cast<std::uint32_t>(.5f));
@@ -341,6 +364,10 @@ void geometry() {
     };
     seed(false,320,224);change();execute();const auto expected=packets;const auto reference=rows;
     seed(true,320,224);change();execute();compare_draws(expected);assert(rows==reference && draws.size()==1);
+    auto skewed=draws.front();
+    skewed.projection=screen_source::Projection::viewport;
+    movie::sample_enlarged_frame(skewed);
+    assert(!skewed.linear_cell);
     // Compare every authored edge under skewed subpixel spacing and wrap.
     for (const auto [scale,origin]:{std::pair{.501f,47u},std::pair{1.f,2320u}}) {
         const auto profile=[&] {

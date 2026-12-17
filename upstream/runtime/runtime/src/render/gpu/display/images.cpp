@@ -1,5 +1,6 @@
 #include "state.hpp"
 #include "../native_image_views.hpp"
+#include "qmap_sheet.hpp"
 
 namespace ps2::renderer::gpu::detail {
 
@@ -15,8 +16,10 @@ struct NativeImages {
     owned_image::Registry registry;
     owned_image::TextureViews views{registry};
     unsigned publications{};
+    QmapSheets sheets;
 
     void reset() {
+        sheets={};
         views.clear();
         registry.clear();
         publications=0;
@@ -27,6 +30,7 @@ struct NativeImages {
     void restore(std::span<const owned_image::SavedImage> images) {
         g_band_image={};
         registry.restore(images);
+        sheets={};
         views.clear();
     }
 
@@ -56,7 +60,7 @@ struct NativeImages {
             if(object)changed|=registry.release_object(object);
             else changed|=registry.release_if([](const auto &key){return !key.native();});
         }
-        if(changed)views.prune();
+        if(changed){views.prune();sheets.prune();}
     }
 };
 
@@ -68,11 +72,14 @@ void materialize_band_image() {
     const auto bytes=band.band.tiles->read(); // already populated by the guest's ordered capture
     if(bytes.size()!=rgb_bytes || band.band.top+band_height>height || band.width<width+2*band.band.padding)
         throw std::logic_error("Invalid retained backdrop tile range");
-    auto pixels=linear_image(bytes.data()+band.band.top*width*pixel_bytes,band_height,band.width,band.band.padding);
+    const auto rows=band_rows(band.band.top,band.band.padding);
+    auto pixels=linear_image(bytes.data()+rows.first*width*pixel_bytes,band.band.top,band.width,band.band.padding);
     publish_image({{descriptor,0,0},band.width,band_height,PSMCT24,pixels});
 }
 
 } // namespace
+
+void bind_qmap_sheet(hw::SceneWorldDraw &draw) { native_images.sheets.bind(draw,native_images.registry); }
 
 void reset_native_images() { native_images.reset(); }
 

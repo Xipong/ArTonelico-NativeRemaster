@@ -17,7 +17,8 @@
 namespace ps2::at1_text::font_backend {
 namespace {
 bool owned_scalar(char32_t c) {
-    return (c >= 0x410 && c <= 0x44f) || c == 0x401 || c == 0x451 || c == 0x2026 || c == 0x2116 || (c >= 0x20 && c <= 0x7e);
+    return (c >= 0x410 && c <= 0x44f) || c == 0x401 || c == 0x451 || c == 0x2026 || c == 0x2116 ||
+           c == U'«' || c == U'»' || (c >= 0x20 && c <= 0x7e);
 }
 #ifdef _WIN32
 using Bytes = std::vector<std::uint8_t>;

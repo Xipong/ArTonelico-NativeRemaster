@@ -17,6 +17,9 @@ from compile_native_text_overlay import VIRTUAL_ASCII, VIRTUAL_PUNCTUATION, stor
 ROOT = Path(__file__).resolve().parents[1]
 VIRTUAL = {wire: scalar for scalar, wire in (VIRTUAL_ASCII | VIRTUAL_PUNCTUATION).items()}
 
+# Derived at runtime only; not wire edits to the compiled story.
+VIRTUAL.update({b'\xf0\xa4': '«', b'\xf0\xa5': '»'})
+
 def lines(raw):
     """Printable review notation, not a reconstruction of actual raster ink."""
     at=0; rows=['']; commands=[]

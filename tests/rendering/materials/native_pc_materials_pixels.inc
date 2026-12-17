@@ -3023,13 +3023,106 @@ void additive_depth_only_rejection() {
 
 // Two palettes differ only under fully transparent texels. On a
 // bilinear cutout the hidden RGB must not tint the partially covered pixels.
+void field_sheet_edges() {
+    // Independent layers of one image are ordinary full-UV rectangles,
+    // submitted singly. Exercise both axes and their common corner.
+    constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x53484500ull;
+    constexpr unsigned depth_format=0x3au;
+    initialize(PSMCT24,width,height,depth_format);
+    const auto publish_color=[&](unsigned i,unsigned color) {
+        std::array<unsigned,256> entries{};
+        entries[1]=color;
+        gpu::publish_image({{image+i*2+1,0,0},256,1,PSMCT32,
+            {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
+    };
+    std::array<Recipe,4> tiles;
+    for(unsigned i=0;i<4;++i) {
+        const std::array<std::uint8_t,4> indices{1,1,1,1};
+        gpu::publish_image({{image+i*2,0,0},2,2,PSMT8,indices});
+        publish_color(i,0x80000000u|(i*64u));
+        Layer panel;
+        panel.color=0x80808080u;panel.blend=Blend::over;
+        panel.x=8+24*(i%2);panel.y=4+20*(i/2);panel.w=24;panel.h=20;
+        auto &tile=tiles[i];
+        tile=recipe(panel,PSMCT24,100+i,depth_format);
+        auto &source=tile.source;
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*source.geometry);
+        mesh->topology=scene_source::WorldTopology::rectangle;
+        mesh->vertices[1]=mesh->vertices[4];mesh->count=2;mesh->vertices.resize(2);
+        mesh->vertices[1].uv={2,2};
+        source.geometry=mesh;source.space=scene_source::WorldSpace::billboard;
+        source.source.kind=scene_source::qmap_rectangle;
+        source.resource=scene_source::field_qmap_resource|(100u+i);
+        source.atlas_cell=std::array{0,0,1,1};
+        source.prim=tile.state.prim=0x156u;
+        source.image_source={image+i*2,0,0};
+        source.palette_source={{image+i*2+1,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
+        auto &context=tile.state.ctx[0];
+        context.clamp=5;context.tex1=0x60;
+        context.tex0=(1ull<<14)|(std::uint64_t(PSMT8)<<20)|(1ull<<26)|(1ull<<30)|(1ull<<34);
+    }
+    const auto draw=[&](unsigned frame,bool reverse=false) {
+        for(unsigned i=0;i<4;++i) {
+            auto &tile=tiles[reverse ? 3-i : i];
+            tile.source.frame=frame;
+            queue(tile);
+        }
+        return read_exact_planes(encode(),*SC.target().gen);
+    };
+    const auto cold=draw(1);
+    // The first panel cannot read a future publication. Its neighbor
+    // already sees the first edge, so the step is smaller than stock.
+    need((cold.color[12*width+31]&255)==0 && (cold.color[12*width+32]&255)<64,
+         "cold joint read ahead or failed to soften its second half");
+    auto other=tiles[0];
+    other.source.instance+=1000;other.source.anchor[2]+=1;other.source.frame=3;
+    queue(other);
+    (void)read_exact_planes(encode(),*SC.target().gen);
+    const auto aligned=draw(5);
+    need(draw(9,true)==aligned,"ordered layer replay depends on draw direction");
+    need(cold.depth==aligned.depth && cold.exact==aligned.exact,"panel joins changed depth");
+    for(unsigned y=6;y<42;++y)for(unsigned x=10;x<54;++x) {
+        const double u=std::clamp((double(x)+.5-32)/12+.5,0.,1.);
+        const double v=std::clamp((double(y)+.5-24)/10+.5,0.,1.);
+        const int expected=int(std::lround(64*u+128*v));
+        need(std::abs(int(aligned.color[y*width+x]&255)-expected)<=1,"full UV sheet has a seam");
+    }
+    publish_color(1,0x80000000u);
+    const auto changed=draw(10),updated=draw(11);
+    need((changed.color[12*width+31]&255)==0 && (updated.color[12*width+31]&255)==0,
+         "sheet sampled a retired palette");
+    tiles[1].source.anchor[2]+=1;
+    for(auto &tile:tiles) {
+        tile.source.frame=12;
+        auto node=queue(tile);
+        if(&tile==&tiles[1])
+            need(node->material->native_image->palette!=nullptr,"a separate layer acquired a sheet apron");
+    }
+    const auto separate=read_exact_planes(encode(),*SC.target().gen);
+    need((separate.color[32*width+32]&255)>128,"joined row lost its source samples");
+    // Terminal panels have a clear suffix. The apron must not replace
+    // local AREF values, even when an adjoining tile is fully opaque.
+    const std::array<std::uint8_t,4> end{1,1,0,0};
+    gpu::publish_image({{image+4,0,0},2,2,PSMT8,end});
+    publish_color(2,0x60806040u);
+    tiles[0].source.frame=tiles[2].source.frame=13;
+    queue(tiles[0]);
+    const auto terminal=queue(tiles[2]);
+    const auto &padded=*terminal->material->native_image->images[0];
+    need(padded.raw_rgba() && padded.width==4 && padded.height==4,"terminal panel was not joined");
+    for(unsigned i=0;i<16;++i)
+        need((padded.sample(i)>>24)==(i<8 ? 96u : 0u),"neighbor changed panel opacity");
+    (void)read_exact_planes(encode(),*SC.target().gen);
+    std::puts("PASS field sheet: both axes and corner; alternating layers; palette and alpha isolation");
+}
+
 void field_cutout_edges() {
     constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x45444745ull;
     constexpr unsigned depth_format=0x3au,leaf_color=0x80684828u;
-    const auto sample=[&](unsigned padding,bool field) {
+    const auto sample=[&](unsigned padding,bool field,unsigned lower,unsigned upper) {
         initialize(PSMCT24,width,height,depth_format);
-        const std::array<std::uint8_t,4> indices{1,0,1,0};
-        std::array<unsigned,256> entries{padding,leaf_color};
+        const std::array<std::uint8_t,4> indices{1,0,2,0};
+        std::array<unsigned,256> entries{padding,upper,lower};
         gpu::publish_image({{image,0,0},2,2,PSMT8,indices});
         gpu::publish_image({{image+1,0,0},256,1,PSMCT32,
             {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
@@ -3052,17 +3145,42 @@ void field_cutout_edges() {
         queue(draw);
         return read_exact_planes(encode(),*SC.target().gen);
     };
-    const auto reference=sample(leaf_color&0xffffffu,false);
-    const auto black=sample(0,true),magenta=sample(0xff00ff,true);
+    const auto reference=sample(leaf_color&0xffffffu,false,leaf_color,leaf_color);
+    const auto black=sample(0,true,leaf_color,leaf_color),magenta=sample(0xff00ff,true,leaf_color,leaf_color);
     const auto left=24*width+31,right=left+1;
     need(reference.depth[left]>0 && reference.depth[right]==0 && reference.color[right]!=background,
          "cutout samples straddle AREF and both contribute color");
     need(black==reference && magenta==reference,"hidden RGB tinted a field edge or changed its depth");
+    // A soft edge mixes opaque, partially transparent and clear taps.
+    // Using alpha as RGB weight would also distort visible colors, so
+    // check a completely nonzero, multi-colour gradient independently.
+    constexpr auto soft=0x40684828u;
+    const auto extended=sample(leaf_color&0xffffffu,false,soft,leaf_color);
+    need(extended.depth!=reference.depth,"partial coverage did not reach the depth gate");
+    need(sample(0,true,soft,leaf_color)==extended && sample(0xff00ff,true,soft,leaf_color)==extended,
+         "partially transparent field fringe included hidden RGB or changed AREF");
+    constexpr auto half_blue=0x40b03020u;
+    const auto visible=sample(half_blue,true,soft,leaf_color);
+    Layer gradient;gradient.image=image;gradient.linear=true;
+    gradient.texels={leaf_color,half_blue,soft,half_blue};
+    const auto check=[&](const Pixels &result,unsigned x,unsigned y) {
+        const auto texel=shade(gradient,float(x)+.5f,float(y)+.5f);
+        const auto expected=compose(background,texel,Blend::over,PSMCT24);
+        const auto actual=result.color[y*width+x];
+        for(unsigned shift:{0u,8u,16u})
+            need(std::abs(int((actual>>shift)&255u)-int((expected>>shift)&255u))<=1,
+                 "visible gradient or signed color reweighted");
+    };
+    check(visible,31,9);check(visible,32,14);
+    constexpr auto bright=0xc0684828u;
+    gradient.texels={bright,0,bright,0};
+    check(sample(0,true,bright,bright),31,24);
     std::puts("PASS field cutout: black and magenta padding match extended edge RGB, R32 and D32");
 }
 
 void atlas_framebuffer_only_coverage() {
     field_cutout_edges();
+    field_sheet_edges();
     // The full decoded image mixes alpha. The first, second, and third charts
     // respectively have only accepted samples, only rejected samples, and a
     // rejected neighbor below the V rows. Only the certified cell excludes it.

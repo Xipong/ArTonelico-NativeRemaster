@@ -741,6 +741,7 @@ static void emit_world_geometry(const MaterialState &state,scene_source::WorldDr
     if(source.source.kind==scene_source::actor_sprite && (flags&linear_uv)==linear_uv &&
        draw.native_image && !draw.replacement && !draw.mip_policy)
         draw.setup[hw::SceneRasterState::draw_flags]|=actor_filter;
+    if(source.source.kind==scene_source::qmap_rectangle)bind_qmap_sheet(draw);
     hw::scene_world_draw(std::move(draw));
 
 }

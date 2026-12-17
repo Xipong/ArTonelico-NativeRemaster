@@ -408,6 +408,10 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
     // not claim GDI rasterization or the game's allocator. Everything consuming
     // these metrics, source bytes and immutable pool executes production code.
     config.mode=Mode::present;config.guest_blob=heap;
+    // The selected-face path rejects the *whole* bubble if a single quote
+    // remains a full-width retail glyph. Exercise that path, not menu fallback.
+    ui::set_dialogue_font(font);
+    ui::dialogue_font_override=raster;
     for(auto &metric:config.metrics)metric={14,15};
     config.metrics[kRussianCount]={4,0};config.blank={4,0};
     std::copy(config.blob.begin(),config.blob.end(),g_ram+heap);
@@ -487,9 +491,14 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
         const bool visible=x<640 && y<448;
         auto completion=side::Edge::cancel;
         if(candidate)completion=visible?side::Edge::finish:side::Edge::finish_empty_body;
-        check(edges==std::vector<side::Edge>{side::Edge::begin,completion},
-              "editable AOT body did not close/retire its exact side scope");
+        if(::at1::camera::active_x_scale()==::at1::camera::classic_x_scale)
+            check(edges.empty(),"classic dialogue acquired a side scope");
+        else
+            check(edges==std::vector<side::Edge>{side::Edge::begin,completion},
+                  "editable AOT body did not close/retire its exact side scope");
         if(candidate) {
+            check(rasterized.find(U"«длинную кириллицу»")!=std::u32string::npos,
+                  "edited quotes did not reach the selected proportional dialogue face");
             check(draws==before+visible && ld32(packet_context)==packets,
                   "clipped editable dialogue emitted a stock duplicate or lost its native receipt");
             if(visible)check(presented.x>=0 && presented.y>=0 &&
@@ -499,6 +508,11 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
         return Result{{g_ram+packets,g_ram+ld32(packet_context)},
                       {g_ram+text,g_ram+text+180},ld32(packet_context+48)};
     };
+    ::at1::camera::publish_x_scale(::at1::camera::classic_x_scale);
+    const auto classic=draw(true,false,111,40);
+    ::at1::camera::publish_x_scale(0.75f);
+    check(draw(true,false,111,40).object==classic.object,
+          "changing aspect ratio changed dialogue reveal or metrics");
     for(auto xy:{std::pair{111,40},std::pair{-12,-9},std::pair{620,430},std::pair{700,500}}) {
         const auto original=draw(false,false,xy.first,xy.second);
         const auto native_draw=draw(true,false,xy.first,xy.second);
@@ -560,6 +574,8 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
     check(!slots[0].metric && ld32(text)==slot+244 && ld8(text+30)==1 &&
           equal_guest(slot+244,target.original) && stats.refusals==before+1,
           "unfit edited layout did not retain the original source reply");
+    ui::translated_dialogue_font.reset();
+    ui::dialogue_font_override=nullptr;
     dialogue_origin_x=111;dialogue_origin_y=188;accept=true;
     native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;
     std::cout<<"EDITED_DIALOGUE file_to_publication=PASS retail_measure_draw=PASS long_cyrillic_wrap=PASS clipping=PASS mandatory_refusal=PASS fade_once=PASS original_reply_on_layout_refusal=PASS\n";

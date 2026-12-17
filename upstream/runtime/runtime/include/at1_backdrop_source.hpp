@@ -99,15 +99,15 @@ inline SnapshotLease surface_view(const ::at1::display_resources::Lease &resourc
     return current_view.read(base+current_offset,rgb_bytes,0,{pending_backdrop.candidate(resources,base),{}});
 }
 inline SnapshotLease band_view(const ::at1::display_resources::Lease &resources,unsigned base,
-                               unsigned band,bool old,bool physical) {
+                               unsigned band,bool old,bool physical,unsigned side=0) {
     if(!old) {
         if(auto image=pending_backdrop.image(resources,base))return image;
         // Physical density is only valid if the *entire* current bank
         // still describes the captured raster, even for one unchanged band.
         if(physical)return surface_view(resources,base);
     }
-    constexpr unsigned extent=width*band_height*pixel_bytes;
-    const auto offset=band*extent;
+    const auto rows=band_rows(band*band_height,side);
+    const auto offset=rows.first*width*pixel_bytes,extent=rows.count*width*pixel_bytes;
     return band_views[unsigned(old)][band].read(base+(old?old_offset:current_offset)+offset,extent,offset,
         {pending_backdrop.candidate(resources,base),previous_capture.candidate(resources,base)});
 }
@@ -248,8 +248,6 @@ inline void publish_band(Cpu &c,unsigned band,bool old,bool immediate_draw=false
     require_source();
     if(band>=height/band_height || c.r[18].w[0]!=display)
         throw std::runtime_error("Native backdrop band operands changed");
-    const auto address=pixels((old?old_offset:current_offset)+band*width*band_height*3,
-                              width*band_height*3);
     const auto tex0=ld64(descriptor+32);
     const auto view_width=texture_width(tex0);
     if(!view_width)
@@ -258,13 +256,15 @@ inline void publish_band(Cpu &c,unsigned band,bool old,bool immediate_draw=false
     const auto side=view_width==band_view_width && surround_band(sp)?band_padding:0;
     prepared_band={};
     using ::at1::display_resources::RasterGrid;
-    const auto base=address-(old?old_offset:current_offset)-band*width*band_height*3;
+    const auto rows=band_rows(band*band_height,side);
+    const auto offset=(old?old_offset:current_offset)+rows.first*width*pixel_bytes;
+    const auto base=pixels(offset,rows.count*width*pixel_bytes)-offset;
     const auto resources=at1_display_source::owner.current();
     constexpr unsigned records=0xc3ee40;
     const auto record=records+band*96;
     const bool adjacent=immediate_draw && ld32(record+80)==1u;
     const bool physical=adjacent && !old && pending_backdrop.menu && view_width==band_view_width && surrounds_ui(sp);
-    auto view=band_view(resources,base,band,old,physical);
+    auto view=band_view(resources,base,band,old,physical,side);
     ::at1::display_resources::RasterBand source{nullptr,band*band_height,side,RasterGrid::guest,nullptr,std::move(view)};
     const auto submit=band_submit.load(std::memory_order_acquire);
     if(!submit || !submit({source,view_width}))

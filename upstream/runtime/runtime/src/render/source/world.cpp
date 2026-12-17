@@ -1419,6 +1419,7 @@ void draw_primitive(Input &ring,const queue::Header &header,std::uint64_t sequen
     }();
     if (work.stamp.scene==stamp.scene) {
         static_cast<screen_source::Primitive &>(draw)=work.primitive;
+        at1_fmv::sample_enlarged_frame(draw);
         // Two consecutive plain draws with the same selection and no
         // authored setters leave exactly the same material for the next draw.
         struct Selection {
