@@ -169,6 +169,16 @@ constexpr CaptionMetrics caption_metrics(CaptionStyle style) {
     default: return {16, 8, false};
     }
 }
+// Every visible texel in the authenticated AT_MOJI sheet is white with alpha.
+// The status producer supplies the ink colour (dark on shop parchment, light
+// elsewhere). Other neutral atlases really contain an authored grey rim.
+constexpr unsigned status_mask_texture=67;
+enum class InkContract { recipe, tint_mask };
+InkContract caption_ink_contract(const Source &source) {
+    return source.paint==CaptionStyle::status_neutral &&
+        ps2::load<std::uint16_t>(source.bytes.data())==status_mask_texture ?
+        InkContract::tint_mask : InkContract::recipe;
+}
 constexpr std::uint32_t critical_status_sprite=0x411e0c, burst_speed_status_sprite=0x411e84;
 bool status_caption_sprite(std::uint32_t sprite) {
     return sprite==critical_status_sprite || sprite==burst_speed_status_sprite;
@@ -184,7 +194,8 @@ constexpr bool is_result_style(CaptionStyle style) {
     return style == CaptionStyle::result_name || style == CaptionStyle::result_recovery;
 }
 bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
-               int *baseline=nullptr, CaptionStyle style=CaptionStyle::menu) {
+               int *baseline=nullptr, CaptionStyle style=CaptionStyle::menu,
+               InkContract ink_contract=InkContract::recipe) {
     if(baseline) *baseline=-1;
     const auto [inset, tracking, fit_width]=caption_metrics(style);
     // The longest enemy name needs 69.58% after rounding to the 4x lattice.
@@ -268,7 +279,8 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
             (style == CaptionStyle::map_selected || style == CaptionStyle::system_option ||
              style == CaptionStyle::enemy_name || multiplier) ? 6 :
             style == CaptionStyle::shop_category ? 5 : 4;
-        const bool plain=style == CaptionStyle::turn_marker || is_result_style(style);
+        const bool plain=ink_contract==InkContract::tint_mask ||
+            style == CaptionStyle::turn_marker || is_result_style(style);
         const auto rim=style == CaptionStyle::save_empty || plain ? Mask{} : dilate(ink,w,h,radius);
         const auto dark=(style == CaptionStyle::formation || style == CaptionStyle::enemy_name) ? dilate(ink,w,h,8) :
             blue_gradient ? dilate(ink,w,h,5) : Mask{};
@@ -290,6 +302,9 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
                 pixel=over(0,{0,0,0},(unsigned(shade[i])*95+127)/255);
                 pixel=over(pixel,{132,70,254},rim[i]);
                 pixel=over(pixel,{248,231,255},ink[i]);
+            } else if (plain) {
+                const auto color=style==CaptionStyle::result_recovery ? std::array{52,229,180} : std::array{255,255,255};
+                pixel=over(0,color,ink[i]);
             } else if (style == CaptionStyle::stat || style == CaptionStyle::status_neutral) {
                 pixel=over(0,{50,50,50},rim[i]);
                 pixel=over(pixel,{255,255,255},ink[i]);
@@ -331,9 +346,6 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
             } else if (style == CaptionStyle::map_place) {
                 pixel=over(0,{74,34,182},rim[i]);
                 pixel=over(pixel,{255,255,255},ink[i]);
-            } else if (plain) {
-                const auto color=style==CaptionStyle::result_recovery ? std::array{52,229,180} : std::array{255,255,255};
-                pixel=over(0,color,ink[i]);
             } else if (style == CaptionStyle::map_selected || style == CaptionStyle::map_town) {
                 const bool town=style==CaptionStyle::map_town;
                 const int span=std::max(1,bh-1), top_weight=std::clamp(bh-1-(y-16),0,span);
@@ -1318,7 +1330,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         for (std::size_t i = 0; i < labels.size(); ++i) {
             auto &label = labels[i];
             const auto &source = *sources[i];
-            if (!outline_a(label, faces, label.prepared, nullptr, source.paint))
+            if (!outline_a(label, faces, label.prepared, nullptr, source.paint,caption_ink_contract(source)))
                 throw std::runtime_error("caption text exceeds authored bounds for sprite " + std::to_string(label.sprite));
             // Item and Shop category tabs share the authored sprite atlas.
             // Replace its ink within the draw so TEST, depth and tint still
@@ -1464,10 +1476,10 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         std::uint64_t(active_table)+unsigned(index)*20!=sprite) return false;
     if(sprite==0x411da8 && seam==0x116690 && widget==0x419760 && index==20 && widget_table==0x411c18)
         return draw_status_title(c,b,sp,draw);
-    constexpr scene_source::ImageSource status_atlas{0xadeae0u+67u*320u,0,0};
+    constexpr scene_source::ImageSource status_atlas{0xadeae0u+status_mask_texture*320u,0,0};
     if (status_caption_sprite(sprite) && (seam!=0x118b58 || index!=0 ||
         (!status_caption_widget(widget,sprite) && !live_status_stat(c,sp,widget,sprite)) ||
-        c.r[18].d[0]!=67 || draw.texture.image!=status_atlas))
+        c.r[18].d[0]!=status_mask_texture || draw.texture.image!=status_atlas))
         return false;
     if (heading && !caption_texels(sprite,draw,786,38,63,83,40)) return false;
     if (stat>=0 && !caption_texels(sprite,draw,785,stat==0 ? 192 : 218,85,stat==0 ? 26 : 28,14)) return false;
