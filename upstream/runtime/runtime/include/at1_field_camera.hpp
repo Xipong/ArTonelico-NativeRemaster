@@ -470,6 +470,45 @@ inline const std::shared_ptr<const scene_source::Camera> *resolve_lease(unsigned
     return publication ? camera_lease(*publication) : nullptr;
 }
 
+// A field room can temporarily rewrite the shared projection registers,
+// several times in one picture. Those per-layer matrices are draw operands,
+// not successive keys of the camera used for interpolation and picking.
+inline const std::shared_ptr<const scene_source::Camera> *resolve_room_lease(unsigned context) {
+    if(auto *publication=find_publication(context); publication && publication->source)
+        return camera_lease(*publication);
+    if((context&15u) || !span(context,208) || !current_epoch())return nullptr;
+    struct RoomMatrices {
+        std::array<std::shared_ptr<const scene_source::Camera>,8> leases;
+        std::uint64_t epoch{};
+        unsigned next{};
+    };
+    static RoomMatrices rooms;
+    if(rooms.epoch!=producer_epoch) {
+        rooms={};
+        rooms.epoch=producer_epoch;
+    }
+    scene_source::Camera value;
+    value.identity=std::uint64_t(context)<<32;
+    std::memcpy(value.view.data(),ram_access_range(context+80,sizeof value.view),sizeof value.view);
+    std::memcpy(value.projection.data(),ram_access_range(context+144,sizeof value.projection),sizeof value.projection);
+    for(auto &lease:rooms.leases)
+        if(lease && lease->identity==value.identity && lease->time.epoch==scene_source::visual_epoch &&
+           !std::memcmp(&lease->view,&value.view,sizeof value.view) &&
+           !std::memcmp(&lease->projection,&value.projection,sizeof value.projection))return &lease;
+    if(!scene_source::finite(value.view) || !scene_source::finite(value.projection) ||
+       generation_serial==UINT32_MAX || publication_serial==UINT64_MAX)return nullptr;
+    value.generation=(producer_epoch<<32)|++generation_serial;
+    value.sample=++publication_serial;
+    value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
+    value.axes={scene_source::Vector{1,0,0,0},scene_source::Vector{0,1,0,0},scene_source::Vector{0,0,1,0}};
+    value.eye={0,0,0,1};value.bias_zoom={0,0,1,0};
+    // No camera channel: a later room must never replace this lease's exact
+    // matrix in a sealed tape. Reuse equal matrices without republishing.
+    auto &lease=rooms.leases[rooms.next++%rooms.leases.size()];
+    lease=std::make_shared<const scene_source::Camera>(value);
+    return &lease;
+}
+
 // The ordinary field draw composes this exact world-to-clip matrix once
 // with the retail VU grouping. Picking can consume the matching camera
 // sample directly, not the per-object draw basis stored at context +208.
