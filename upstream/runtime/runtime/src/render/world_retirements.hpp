@@ -68,6 +68,7 @@ public:
         size=merged;
     }
     WorldRetirementLookup(WorldRetirements &&)=delete;
+    const WorldRetirements &ordered() const noexcept {return batch;}
     bool contains(std::uint32_t address) const noexcept {
         if(!batch.covers(address))return false;
         if(!indexed) {

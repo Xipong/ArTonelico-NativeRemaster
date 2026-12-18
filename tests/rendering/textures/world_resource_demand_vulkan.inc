@@ -79,7 +79,7 @@ void world_retirement_boundaries() {
     batch.append(UINT32_MAX-1,4,{7,15});
     const WorldRetirementLookup lookup(batch);
     need(lookup.contains(UINT32_MAX) && !lookup.contains(0),"release extending past 32 bits never wraps");
-    scene_world_retire(batch);
+    scene_world_retire(lookup);
     const auto &pending=std::get<OwnedScene::World>(scene->actions[0]);
     const auto &gap=std::get<OwnedScene::World>(scene->actions[1]);
     need(sealed.select(39).node && !sealed.select(40).node && sealed.select(40,true).node,

@@ -665,10 +665,12 @@ void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue> value) {
 }
 
 void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired) {
-    scene_world_retire({begin,bytes,retired});
+    const WorldRetirements batch{begin,bytes,retired};
+    scene_world_retire(WorldRetirementLookup{batch});
 }
 
-void scene_world_retire(const WorldRetirements &batch) {
+void scene_world_retire(const WorldRetirementLookup &lookup) {
+    const auto &batch=lookup.ordered();
     if(batch.ranges().empty())return;
     const auto retire=[&](live::OwnedScene::World &world) {
         const auto &source=world.object->source.object;
@@ -688,7 +690,6 @@ void scene_world_retire(const WorldRetirements &batch) {
     for(const auto &scene:live::LV.visual_compositions)
         for(auto &action:scene->actions)
             if(auto *world=std::get_if<live::OwnedScene::World>(&action))retire(*world);
-    const WorldRetirementLookup lookup(batch);
     live::LV.world_resources.erase_if([&](const auto &key) {
         return lookup.contains(std::uint32_t(key.resource));
     });

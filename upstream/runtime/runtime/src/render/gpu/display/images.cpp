@@ -54,13 +54,9 @@ struct NativeImages {
 
     void retire(std::span<const std::uint64_t> objects) {
         // Retirement affects new lookups, not open batches or retained frames.
-        bool changed=false;
-        for(auto object:objects) {
-            if(!object || object==::at1::backdrop::descriptor)g_band_image={};
-            if(object)changed|=registry.release_object(object);
-            else changed|=registry.release_if([](const auto &key){return !key.native();});
-        }
-        if(changed){views.prune();sheets.prune();}
+        if(std::ranges::any_of(objects,[](auto object){return !object || object==::at1::backdrop::descriptor;}))
+            g_band_image={};
+        if(registry.release_objects(objects)){views.prune();sheets.prune();}
     }
 };
 

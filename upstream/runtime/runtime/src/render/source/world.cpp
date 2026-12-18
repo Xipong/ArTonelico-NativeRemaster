@@ -186,19 +186,29 @@ struct VisualOwners {
         row={draw.resource,run.current};
         draw.visual=run.current->state;
     }
-    void retire(std::uint32_t begin,unsigned bytes) {
-        const auto retired=[=](const auto &entry) {
-            const auto address=std::uint32_t(entry.second.resource);
-            return address>=begin && std::uint64_t(address)-begin<bytes;
+    void retire(const WorldRetirementLookup &lookup) {
+        const auto ranges=lookup.ordered().ranges();
+        if(ranges.size()==1) {
+            // Keep a single contiguous release on the old cheap range test.
+            const auto &range=ranges.front();
+            if(!range.bytes)return;
+            retire_if([&](std::uint32_t address){return range.contains(address);});
+        } else {
+            retire_if([&](std::uint32_t address){return lookup.contains(address);});
+        }
+    }
+private:
+    void retire_if(const auto &contains) {
+        // This cache has no authored retirement times. Each row either
+        // survives the whole acquired prefix or loses its current owner.
+        const auto retired=[&](const auto &entry) {
+            return contains(std::uint32_t(entry.second.resource));
         };
         std::erase_if(objects,retired);
         std::erase_if(models,retired);
-        // Actor registration changes create a new identity. Its shared
-        // current state is tiny, but old registrations must not accumulate.
-        if(!bytes)return;
-        std::erase_if(actors,[=](const auto &entry) {
-            const auto address=std::uint32_t(entry.first.instance);
-            return address>=begin && std::uint64_t(address)-begin<bytes;
+        // Actors are keyed by registration, not the resource of a part.
+        std::erase_if(actors,[&](const auto &entry) {
+            return contains(std::uint32_t(entry.first.instance));
         });
     }
 } g_visual_owners;
@@ -1562,8 +1572,9 @@ unsigned consume_world_retire() {
             return batch.append(h.arg0,h.arg1,time);
         });
     assert(count);
-    for(const auto &item:batch.ranges())g_visual_owners.retire(item.begin,item.bytes);
-    gpu::retire_world_geometry(batch);
+    const WorldRetirementLookup lookup(batch);
+    g_visual_owners.retire(lookup);
+    gpu::retire_world_geometry(lookup);
     return count;
 }
 

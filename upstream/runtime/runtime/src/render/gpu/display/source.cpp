@@ -761,11 +761,11 @@ void draw_retained_world_geometry(const MaterialState &state,scene_source::World
     emit_world_geometry(state,std::move(draw),&camera,frame,nullptr,nullptr,texture_surface);
 }
 
-void retire_world_geometry(const WorldRetirements &batch) {
+void retire_world_geometry(const WorldRetirementLookup &lookup) {
     // Finish prior ordered source-value preparation before removing its live
     // resource key. Retained frame leases continue to own the encoded buffers.
     flush_all();
-    hw::scene_world_retire(batch);
+    hw::scene_world_retire(lookup);
 }
 
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &value) {
