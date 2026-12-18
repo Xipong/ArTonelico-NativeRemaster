@@ -12,6 +12,7 @@
 #include <cstring>
 #include <cassert>
 #include <cstdlib>
+#include <random>
 
 namespace ps2 {
 Cpu g_cpu{};
@@ -117,40 +118,86 @@ void check_table_cursor(std::uint32_t load, unsigned bytes) {
     assert(ld32(command + 0x30) == expected);
 }
 
-void check_studio_black() {
+void check_csc_block(const std::array<std::uint8_t,384> &raw, bool rgb16, int th0, int th1) {
     using namespace ps2;
     constexpr unsigned command = 0x10002000;
-    for (bool rgb16 : {false, true}) {
-        for (auto [th0, th1] : {std::pair{0,0}, {0,1}, {1,0}, {10,20}}) {
-            for (unsigned changed : {384u,255u,319u,383u}) {
-                std::array<std::uint8_t,384> raw;
-                std::fill_n(raw.begin(),256,16);
-                std::fill(raw.begin()+256,raw.end(),128);
-                if (changed < raw.size()) raw[changed] += 16;
-                ipu::reset();
-                st32(command,0x90000000u | (unsigned(th1)<<16) | unsigned(th0));
-                st32(command,0x70000001u | (unsigned(rgb16)<<27));
-                for (unsigned i=0;i<raw.size();i+=16) ipu::write_fifo(raw.data()+i);
-                std::array<std::uint8_t,1024> bytes{};
-                const unsigned stride=rgb16 ? 2 : 4;
-                for (unsigned i=0;i<256*stride;i+=16) ipu::read_fifo(bytes.data()+i);
-                for (unsigned i=0;i<256;++i) {
-                    const unsigned chroma=(i/32)*8+(i%16)/2;
-                    const int y=149*(int(raw[i])-16), cb=int(raw[256+chroma])-128, cr=int(raw[320+chroma])-128;
-                    const auto channel=[](int value){return std::clamp((value+64)>>7,0,255);};
-                    const int r=channel(y+204*cr), g=channel(y-50*cb-104*cr), b=channel(y+258*cb);
-                    const int maximum=std::max({r,g,b}), a=maximum<th0 ? 0 : maximum<th1 ? 64 : 128;
-                    const auto *pixel=bytes.data()+i*stride;
-                    if (rgb16) {
-                        std::uint16_t packed;
-                        std::memcpy(&packed,pixel,sizeof packed);
-                        assert(packed==((r>>3)|((g>>3)<<5)|((b>>3)<<10)|(a==128 ? 0x8000 : 0)));
-                    } else {
-                        assert(pixel[0]==r && pixel[1]==g && pixel[2]==b && pixel[3]==a);
-                    }
-                }
-            }
+    ipu::reset();
+    st32(command,0x90000000u | (unsigned(th1)<<16) | unsigned(th0));
+    st32(command,0x70000001u | (unsigned(rgb16)<<27));
+    for (unsigned i=0;i<raw.size();i+=16) ipu::write_fifo(raw.data()+i);
+    std::array<std::uint8_t,1024> bytes{};
+    const unsigned stride=rgb16 ? 2 : 4;
+    for (unsigned i=0;i<256*stride;i+=16) ipu::read_fifo(bytes.data()+i);
+    for (unsigned i=0;i<256;++i) {
+        const unsigned chroma=(i/32)*8+(i%16)/2;
+        const int y=149*std::max(0,int(raw[i])-16);
+        const int cb=int(raw[256+chroma])-128, cr=int(raw[320+chroma])-128;
+        const auto channel=[](int value){return std::clamp((value+64)>>7,0,255);};
+        const int r=channel(y+204*cr), g=channel(y-50*cb-104*cr), b=channel(y+258*cb);
+        const int maximum=std::max({r,g,b}), a=maximum<th0 ? 0 : maximum<th1 ? 64 : 128;
+        const auto *pixel=bytes.data()+i*stride;
+        if (rgb16) {
+            std::uint16_t packed;
+            std::memcpy(&packed,pixel,sizeof packed);
+            assert(packed==((r>>3)|((g>>3)<<5)|((b>>3)<<10)|(a==128 ? 0x8000 : 0)));
+        } else {
+            assert(pixel[0]==r && pixel[1]==g && pixel[2]==b && pixel[3]==a);
         }
+    }
+}
+
+void check_studio_black() {
+    for (auto [th0, th1] : {std::pair{0,0}, {0,1}, {1,0}, {10,20}}) {
+        for (unsigned changed : {384u,255u,319u,383u}) {
+            std::array<std::uint8_t,384> raw;
+            std::fill_n(raw.begin(),256,16);
+            std::fill(raw.begin()+256,raw.end(),128);
+            if (changed < raw.size()) raw[changed] += 16;
+            for (bool rgb16 : {false,true}) check_csc_block(raw,rgb16,th0,th1);
+        }
+    }
+}
+
+void check_nonuniform_csc() {
+    std::mt19937 bits(0xac31);
+    for (unsigned block=0;block<256;++block) {
+        std::array<std::uint8_t,384> raw;
+        for (auto &sample : raw) sample=static_cast<std::uint8_t>(bits());
+        const int th0=bits()&511u, th1=bits()&511u;
+        for (bool rgb16 : {false,true}) check_csc_block(raw,rgb16,th0,th1);
+    }
+}
+
+void check_black_appends_to_unread_csc_fifo() {
+    using namespace ps2;
+    constexpr unsigned command = 0x10002000;
+    std::array<std::uint8_t,384> white{}, black{};
+    std::fill_n(white.begin(),256,235);
+    std::fill_n(black.begin(),256,16);
+    std::fill(white.begin()+256,white.end(),128);
+    std::fill(black.begin()+256,black.end(),128);
+    for (bool rgb16 : {false,true}) {
+        ipu::reset();
+        st32(command,0x70000002u | (unsigned(rgb16)<<27));
+        for (unsigned i=0;i<white.size();i+=16) ipu::write_fifo(white.data()+i);
+        const unsigned block_size = rgb16 ? 512 : 1024;
+        const auto read = [&](bool white_block) {
+            std::array<std::uint8_t,16> output;
+            ipu::read_fifo(output.data());
+            for (unsigned i=0;i<output.size();++i) {
+                if (rgb16)
+                    assert(output[i] == (white_block ? 255 : (i%2 ? 128 : 0)));
+                else
+                    assert(output[i] == (i%4==3 ? 128 : white_block ? 255 : 0));
+            }
+        };
+        read(true);
+        assert(ld64(command)>>63); // Keep the remaining white qwords unread.
+        for (unsigned i=0;i<black.size();i+=16) ipu::write_fifo(black.data()+i);
+        for (unsigned i=16;i<block_size;i+=16) read(true);
+        assert(ld64(command)>>63);
+        for (unsigned i=0;i<block_size;i+=16) read(false);
+        assert(!(ld64(command)>>63));
     }
 }
 
@@ -205,6 +252,8 @@ int main() {
         for (int level : {-194, 183})
             for (bool mpeg_one : {false, true}) check_escape(offset, mpeg_one, level);
     check_studio_black();
+    check_nonuniform_csc();
+    check_black_appends_to_unread_csc_fifo();
     check_table_cursor(0x50000000u, 64);
     check_table_cursor(0x60000000u, 32);
     for (unsigned offset = 0; offset < 8; ++offset) {

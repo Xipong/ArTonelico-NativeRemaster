@@ -1,4 +1,4 @@
-#include "at1_field_collision.hpp"
+#include "at1_field_movement.hpp"
 
 #include <array>
 #include <cmath>
@@ -18,7 +18,72 @@ void near(float actual, float expected) {
 }
 }
 
+namespace {
+void movement_probe_parity() {
+    // All authored shapes plus empty and collapsed dynamic contours. Reuse
+    // must not change any projection word, ordering, or signed zero.
+    const std::array bases{Point{}, Point{-0.0f, 0.0f},
+                           Point{source_cell_axis(254), source_cell_axis(253)},
+                           Point{91.25f, -22.75f}};
+    const auto bits = [](float v) { return std::bit_cast<std::uint32_t>(v); };
+    const auto equal = [&](const EdgeProjection& a, const EdgeProjection& b) {
+        return a.touches == b.touches && a.proper_projection == b.proper_projection &&
+            bits(a.displacement.x) == bits(b.displacement.x) &&
+            bits(a.displacement.y) == bits(b.displacement.y) &&
+            bits(a.displacement.z) == bits(b.displacement.z);
+    };
+    for (unsigned shape = 0; shape <= 22; ++shape) {
+        Footprint footprint = shape == 22 ? detail::quad({}, {}, {}, {}) :
+            decode_footprint({std::uint8_t(shape)});
+        for (auto base : bases) for (float radius : {-1.0f, -0.0f, 0.0f, 9.0f, 150.0f}) {
+            for (float u : {-35.0f, 0.0f, 25.0f, 60.0f, 100.0f})
+            for (float v : {-30.0f, -0.0f, 45.0f, 80.0f}) {
+                const Position p{base.x + u, 0, base.z + v};
+                WorldFootprintEdges edges(footprint, base);
+                for (unsigned edge = 0; edge < footprint.count; ++edge) {
+                    const auto expected = project_edge(p, world_vertex(base, footprint.vertices[edge]),
+                        world_vertex(base, footprint.vertices[(edge + 1) % footprint.count]), radius);
+                    check(equal(edges.project(edge, p, radius), expected));
+                }
+            }
+        }
+    }
+
+    // Legacy crossing has two independent half-cell probes on each axis.
+    // Compare the entire resulting authored order, including margin rejects.
+    const auto old_half = [](float x) {
+        return x > source_cell_axis(float(support_detail::cell_axis(x)) + 0.5f);
+    };
+    for (int cell = -3; cell <= 259; ++cell) {
+        const float k = source_cell_axis(float(cell) + 0.5f);
+        const std::array samples{k - 12, std::nextafter(k, -INFINITY), k,
+            std::nextafter(k, INFINITY), k + 32, -INFINITY, INFINITY, NAN};
+        for (float u : samples) for (float v : samples) {
+            const Point from{u, v}, candidate{v, u + 1};
+            const bool switched = old_half(from.x) != old_half(candidate.x) ||
+                old_half(from.z) != old_half(candidate.z);
+            const auto prior = cells_for_position(candidate, switched);
+            const auto actual = cells_for_sweep(from, candidate);
+            check(actual.size == prior.size && actual.order == prior.order);
+        }
+    }
+}
+}
+
 int main() {
+    movement_probe_parity();
+    // Check bit-identical source heights for every possible pair, including
+    // negative slopes and the signed zero used by the EE multiplier.
+    for (unsigned a = 0; a < 256; ++a) for (unsigned b = 0; b < 256; ++b) {
+        const auto layer = decode_surface({17, std::uint8_t(a), std::uint8_t(b)});
+        const auto same_word = [](float x, float y) {
+            return std::bit_cast<std::uint32_t>(x) == std::bit_cast<std::uint32_t>(y);
+        };
+        check(same_word(layer.start_y, source_height_step(float(a))));
+        check(same_word(layer.end_y, source_height_step(float(b))));
+        check(same_word(layer.delta, source_height_step(float(int(b) - int(a)))));
+    }
+
     // Local footprint classes from original 0x1A69A8. Each digit is the
     // 3-by-3 half-cell point index (row-major along +Z); order is significant.
     constexpr std::array footprints = {

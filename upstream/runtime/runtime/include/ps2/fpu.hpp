@@ -11,9 +11,9 @@ inline constexpr std::uint32_t kSign = 0x80000000u;
 inline constexpr std::uint32_t kAbs = 0x7FFFFFFFu;
 inline constexpr std::uint32_t kOne = 0x3F800000u;
 
-inline std::uint32_t exponent(std::uint32_t x) { return (x >> 23) & 0xFFu; }
+inline constexpr std::uint32_t exponent(std::uint32_t x) { return (x >> 23) & 0xFFu; }
 inline std::uint32_t flush(std::uint32_t x) { return exponent(x) ? x : (x & kSign); }
-inline std::uint32_t mantissa(std::uint32_t x) { return (x & 0x7FFFFFu) | 0x800000u; }
+inline constexpr std::uint32_t mantissa(std::uint32_t x) { return (x & 0x7FFFFFu) | 0x800000u; }
 
 inline std::uint32_t pack(std::uint32_t sign, int e, std::uint32_t m) {
     if (e > 255) return sign | kAbs;
@@ -187,13 +187,13 @@ struct Value {
     std::uint32_t m;
 };
 
-inline Value unpack(std::uint32_t x) {
+inline constexpr Value unpack(std::uint32_t x) {
     const std::uint32_t e = exponent(x);
     if (!e) return {x & kSign, 0, 0};
     return {x & kSign, static_cast<int>(e), mantissa(x)};
 }
 
-inline std::uint32_t pack(std::uint32_t &fcr, const Value &v) {
+inline constexpr std::uint32_t pack(std::uint32_t &fcr, const Value &v) {
     if (!v.m || v.e <= 0) return v.sign;
     if (v.e > 255) {
         fcr |= kFlagOverflow;
@@ -226,7 +226,7 @@ inline Value add_value(Value a, Value b) {
     return {a.sign, e, ma >> 1};
 }
 
-inline Value mul_value(std::uint32_t a, std::uint32_t b, bool booth = true) {
+inline constexpr Value mul_value(std::uint32_t a, std::uint32_t b, bool booth = true) {
     const Value x = unpack(a), y = unpack(b);
     const std::uint32_t sign = x.sign ^ y.sign;
     if (!x.m || !y.m) return {sign, 0, 0};
@@ -253,7 +253,7 @@ inline std::uint32_t add(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
 inline std::uint32_t sub(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
     return pack(fcr, add_value(unpack(a), negated(unpack(b))));
 }
-inline std::uint32_t mul(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
+inline constexpr std::uint32_t mul(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
     return pack(fcr, mul_value(a, b));
 }
 inline std::uint32_t madd(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) {

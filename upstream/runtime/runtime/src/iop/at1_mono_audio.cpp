@@ -853,6 +853,34 @@ bool mix_music(std::int32_t (*bus)[2], std::size_t frames) {
     return produced;
 }
 
+// The common 24 kHz cues alternate carried samples and midpoints. Run
+// whole pairs without re-extracting the Q15 phase and reloading the same
+// source samples twice, while preserving the original signed rounding.
+void mix_half_rate(std::int32_t (*bus)[2], std::size_t count,
+                   std::span<const std::int16_t> pcm, std::uint32_t frame, std::int32_t gain) {
+    auto index = frame / 2;
+    std::int32_t previous = index ? pcm[index - 1] : 0;
+    const auto emit = [gain](std::int32_t (&out)[2], std::int32_t sample) {
+        const auto output = (sample * gain) >> 8;
+        out[0] += output;
+        out[1] += output;
+    };
+    if ((frame & 1u) && count) {
+        const std::int32_t next = pcm[index++];
+        emit(*bus++, (previous + next) >> 1);
+        previous = next;
+        --count;
+    }
+    while (count >= 2) {
+        const std::int32_t next = pcm[index++];
+        emit(*bus++, previous);
+        emit(*bus++, (previous + next) >> 1);
+        previous = next;
+        count -= 2;
+    }
+    if (count) emit(*bus, previous);
+}
+
 bool mix(std::int32_t (*bus)[2], std::size_t frames) {
     if (!initialized || !disc::native_read_current(mount)) return false;
     bool produced = mix_music(bus, frames);
@@ -863,16 +891,20 @@ bool mix(std::int32_t (*bus)[2], std::size_t frames) {
         // path (+0xaca8) advances the source only when the phase crosses 1.
         const auto count = std::min(frames, slot.output_limit - slot.output_frame);
         const auto &pcm = slot.clip->pcm;
-        auto phase = std::uint64_t(slot.output_frame) * slot.sample_step;
-        for (std::size_t i = 0; i < count; ++i, phase += slot.sample_step) {
-            const auto index = phase >> 15;
-            const auto fraction = static_cast<std::int32_t>(phase & (phase_one - 1));
-            const std::int32_t previous = index ? pcm[index - 1] : 0;
-            auto sample = previous;
-            if (fraction) sample += ((pcm[index] - previous) * fraction) >> 15;
-            const auto output = (sample * slot.gain) >> 8;
-            bus[i][0] += output;
-            bus[i][1] += output;
+        if (count >= 3 && slot.sample_step == phase_one / 2) {
+            mix_half_rate(bus, count, pcm, slot.output_frame, slot.gain);
+        } else {
+            auto phase = std::uint64_t(slot.output_frame) * slot.sample_step;
+            for (std::size_t i = 0; i < count; ++i, phase += slot.sample_step) {
+                const auto index = phase >> 15;
+                const auto fraction = static_cast<std::int32_t>(phase & (phase_one - 1));
+                const std::int32_t previous = index ? pcm[index - 1] : 0;
+                auto sample = previous;
+                if (fraction) sample += ((pcm[index] - previous) * fraction) >> 15;
+                const auto output = (sample * slot.gain) >> 8;
+                bus[i][0] += output;
+                bus[i][1] += output;
+            }
         }
         slot.output_frame += count;
         produced |= count != 0;

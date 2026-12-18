@@ -48,6 +48,7 @@ public:
 class AtlasOpacity {
     static constexpr unsigned tile=texture_program::Pixels::tile;
     unsigned width_{},height_{},columns_{};
+    std::uint32_t whole_bounds_{}; // same packed min/max/proved bit as tile limits
     // Bit 16 marks a proved tile; all 65536 packed min/max values remain legal.
     mutable std::vector<std::uint32_t> limits_;
     std::shared_ptr<const texture_program::Pixels> program_;
@@ -83,6 +84,8 @@ public:
         // original analyzer. No spatial metadata can improve that proof.
         if(alpha.minimum==alpha.maximum)return;
         program_=program;mapping_=std::move(mapping);cache_=cache;
+        if(alpha.known && alpha.minimum<=255 && alpha.maximum<=255)
+            whole_bounds_=alpha.minimum|(alpha.maximum<<8)|65536u;
         width_=program->width();height_=program->height();columns_=program->columns();
     }
 
@@ -123,6 +126,12 @@ public:
     pc_material::AlphaRange range(unsigned left,unsigned top,unsigned right,unsigned bottom) const {
         if((!program_ && limits_.empty()) || left>right || top>bottom || right>=width_ || bottom>=height_)
             return {};
+        // The range is conservative over all intersected tiles. When
+        // those are every tile, the admitted whole-image proof is exact
+        // for the same texel set; there is no need to classify the tiles.
+        if (whole_bounds_ && left<tile && top<tile &&
+            right/tile==(width_-1)/tile && bottom/tile==(height_-1)/tile)
+            return {whole_bounds_&255u,(whole_bounds_>>8)&255u,true};
         pc_material::AlphaRange result{255,0,true};
         for(unsigned row=top/tile;row<=bottom/tile;++row)
             for(unsigned column=left/tile;column<=right/tile;++column) {

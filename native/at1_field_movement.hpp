@@ -41,19 +41,44 @@ inline constexpr float kContactOffset = 0.01f;
 inline constexpr unsigned kEmptyShape = 21;
 using ClipRules = std::array<std::array<std::uint8_t, kEmptyShape>, kEmptyShape>;
 
-[[nodiscard]] inline CandidateCells cells_for_position(Point position, bool all_neighbors) {
-    const int x = support_detail::cell_axis(position.x), z = support_detail::cell_axis(position.z);
+namespace movement_detail {
+
+[[nodiscard]] inline bool upper_cell_half(float position, int cell) {
+    return position > source_cell_axis(float(cell) + 0.5f);
+}
+
+[[nodiscard]] inline bool cell_in_margin(int x, int z) {
     // The map dimensions are bytes. Saturated coordinates can only be outside.
-    if (x < -1 || x > 256 || z < -1 || z > 256) return {{}, 0};
-    const int sx = position.x > source_cell_axis(float(x) + 0.5f) ? 1 : -1;
-    const int sz = position.z > source_cell_axis(float(z) + 0.5f) ? 1 : -1;
+    return x >= -1 && x <= 256 && z >= -1 && z <= 256;
+}
+
+[[nodiscard]] inline CandidateCells ordered_cells(int x, int z, bool east, bool south,
+                                                  bool all_neighbors) {
+    const int sx = east ? 1 : -1;
+    const int sz = south ? 1 : -1;
     return {{{{x,z}, {x+sx,z+sz}, {x+sx,z}, {x,z+sz}, {x-sx,z-sz},
               {x-sx,z+sz}, {x+sx,z-sz}, {x-sx,z}, {x,z-sz}}}, all_neighbors ? 9u : 4u};
 }
 
-[[nodiscard]] inline bool crosses_cell_center(float from, float to) {
-    const auto center = [](float x) { return source_cell_axis(float(support_detail::cell_axis(x)) + 0.5f); };
-    return (from > center(from)) != (to > center(to));
+} // namespace movement_detail
+
+[[nodiscard]] inline CandidateCells cells_for_position(Point position, bool all_neighbors) {
+    using namespace movement_detail;
+    const int x = support_detail::cell_axis(position.x), z = support_detail::cell_axis(position.z);
+    if (!cell_in_margin(x, z)) return {{}, 0};
+    return ordered_cells(x, z, upper_cell_half(position.x, x), upper_cell_half(position.z, z), all_neighbors);
+}
+
+[[nodiscard]] inline CandidateCells cells_for_sweep(Point from, Point destination) {
+    using namespace movement_detail;
+    const int x = support_detail::cell_axis(destination.x), z = support_detail::cell_axis(destination.z);
+    if (!cell_in_margin(x, z)) return {{}, 0};
+    const bool east = upper_cell_half(destination.x, x), south = upper_cell_half(destination.z, z);
+    // Reuse the destination's EE cell probes. Only the starting halves are
+    // needed to choose between the four-cell and nine-cell authored orders.
+    const bool changed_side = east != upper_cell_half(from.x, support_detail::cell_axis(from.x)) ||
+                              south != upper_cell_half(from.z, support_detail::cell_axis(from.z));
+    return ordered_cells(x, z, east, south, changed_side);
 }
 
 namespace contact_math {
@@ -120,12 +145,36 @@ struct EdgeProjection {
     return {contact_math::ee_add(origin.x, vertex.x), 0.0f, contact_math::ee_add(origin.z, vertex.z)};
 }
 
+// Consecutive authored edges share a vertex. Transform it only once,
+// lazily: a hit on the first edge need not transform the remaining points.
+class WorldFootprintEdges {
+public:
+    WorldFootprintEdges(const Footprint& footprint, Point origin)
+        : footprint_(footprint), origin_(origin),
+          first_(footprint.count ? world_vertex(origin, footprint.vertices[0]) : Position{}),
+          start_(first_) {}
+
+    [[nodiscard]] EdgeProjection project(unsigned index, Position p, float radius) {
+        const auto next = index + 1;
+        const auto end = next == footprint_.count ? first_ :
+            world_vertex(origin_, footprint_.vertices[next]);
+        const auto result = project_edge(p, start_, end, radius);
+        start_ = end;
+        return result;
+    }
+
+private:
+    const Footprint& footprint_;
+    Point origin_;
+    Position first_, start_;
+};
+
 [[nodiscard]] inline bool reaches_boundary(const Footprint& shape, Point origin, Point point, float radius) {
     if (radius < 0.0f) return false;
     const Position p{point.x, 0.0f, point.z};
+    WorldFootprintEdges edges(shape, origin);
     for (unsigned i = 0; i < shape.count; ++i) {
-        const auto edge = project_edge(p, world_vertex(origin, shape.vertices[i]),
-                                       world_vertex(origin, shape.vertices[(i + 1) % shape.count]), radius);
+        const auto edge = edges.project(i, p, radius);
         if (edge.proper_projection ? contact_length(edge.displacement) <= radius : edge.touches) return true;
     }
     return false;
@@ -318,9 +367,9 @@ public:
                 const Position horizontal{candidate.x, 0.0f, candidate.z};
                 bool corner_possible = false;
                 bool advance_cell = false;
+                WorldFootprintEdges edges(footprint, cell->origin);
                 for (unsigned edge = 0; edge < footprint.count; ++edge) {
-                    const auto projection = project_edge(horizontal, world_vertex(cell->origin, footprint.vertices[edge]),
-                        world_vertex(cell->origin, footprint.vertices[(edge + 1) % footprint.count]), actor.radius);
+                    const auto projection = edges.project(edge, horizontal, actor.radius);
                     corner_possible |= projection.touches;
                     const auto distance = contact_length(projection.displacement);
                     if (actor.radius < distance) continue;
@@ -408,8 +457,7 @@ public:
     enum class Result : std::uint32_t { Moved, Blocked, Jump = 3 };
 
     [[nodiscard]] Result sweep(Position from, Position& candidate, float& pending_height) const {
-        const bool changed_side = crosses_cell_center(from.x, candidate.x) || crosses_cell_center(from.z, candidate.z);
-        const auto candidates = cells_for_position(candidate.horizontal(), changed_side);
+        const auto candidates = cells_for_sweep(from.horizontal(), candidate.horizontal());
         const auto cells = std::span(candidates.order).first(candidates.size);
         auto terrain = terrain_contacts(cells, candidate, pending_height);
         const auto try_dynamic_step = [&](float height, bool force_wall) {

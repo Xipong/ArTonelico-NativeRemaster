@@ -84,9 +84,9 @@ struct NpcVolume {
 [[nodiscard]] inline std::optional<CornerContact> nearest_edge(
         const Footprint& contour, Point point, float radius, bool& corner_possible) {
     const Position p{point.x, 0.0f, point.z};
+    WorldFootprintEdges edges(contour, {});
     for (unsigned i = 0; i < contour.count; ++i) {
-        const auto edge = project_edge(p, world_vertex({}, contour.vertices[i]),
-            world_vertex({}, contour.vertices[(i + 1) % contour.count]), radius);
+        const auto edge = edges.project(i, p, radius);
         corner_possible |= edge.touches;
         const auto distance = contact_length(edge.displacement);
         if (distance <= radius) return CornerContact{edge.displacement, distance};

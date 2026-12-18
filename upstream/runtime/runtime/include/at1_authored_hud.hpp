@@ -56,8 +56,10 @@ inline Image decode_tim2(unsigned bank, Bytes b) {
     }
     auto image=std::make_shared<Atlas>();
     image->bank=bank;image->width=w;image->height=h;
-    image->rgba128.reserve(count);
-    for (const auto index:b.subspan(first,count)) image->rgba128.push_back(palette[index]);
+    image->rgba128.resize(count);
+    const auto indices=b.subspan(first,count);
+    std::transform(indices.begin(),indices.end(),image->rgba128.begin(),
+                   [&](std::uint8_t index){return palette[index];});
     return image;
 }
 
