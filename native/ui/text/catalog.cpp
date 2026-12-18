@@ -46,7 +46,7 @@ std::size_t retail_item_literal(std::uint32_t source,std::span<const std::uint8_
         std::equal(f.text.begin(),f.text.end(),b.begin()+i))return f.text.size();
     return 0;
 }
-void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal) {
+static void parse_impl(Target &t, bool translated, at1_text::ChoiceLiteral literal, bool elf_attested) {
     auto &b=translated?t.target:t.original;
     require(!b.empty() && b.size()<=4096 && b.back()==0 && std::find(b.begin(),b.end()-1,0)==b.end()-1,"UI C-string NUL/bounds");
     // Only the authenticated external choice bridge supplies a literal.
@@ -68,13 +68,14 @@ void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal) {
                 pair=flow::ui_plain_space;
                 b[i]=std::uint8_t(pair>>8);b[i+1]=std::uint8_t(pair);
             }
-            // The retail full-inventory notice spells 整理整頓 with 頓, which is
-            // missing from the disc FontList. Only accept this source byte pair
-            // in the ELF-verified literal; never expose it as a renderable glyph.
-            const bool source_literal=!translated && !t.external &&
-                t.source==0x8c87e8+0xff000 && i==6 && pair==0x93da;
+            // Exact ELF bytes identify the source text; only the bytes of
+            // the replacement must have drawable glyphs.
+            const auto lead=b[i],trail=b[i+1];
+            const bool opaque_source_pair=elf_attested &&
+                ((lead>=0x81 && lead<=0x9f) || (lead>=0xe0 && lead<=0xfc)) &&
+                ((trail>=0x40 && trail<=0x7e) || (trail>=0x80 && trail<=0xfc));
             require((translated && at1_text::translated_glyph_scalar(pair)) || original_pair(pair) ||
-                    source_literal,"UI glyph absent from owned/original FontList");
+                    opaque_source_pair,"UI glyph absent from owned/original FontList");
             ordinary.push_back(std::uint32_t(i));i+=2;
         } else if(b[i]=='#') {
             const auto token=at1_story_controls::parse_alternate_font(b,i);
@@ -99,6 +100,13 @@ void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal) {
         require(std::count(controls.begin(),controls.end(),"%s")==int(t.format),"UI template flag drift");
         require(ordinary.size()<=255,"UI native glyph counter exceeds 255");t.ordinary=std::move(ordinary);
     } else t.controls=std::move(controls);
+}
+void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal) {
+    parse_impl(t,translated,literal,false);
+}
+void parse_authenticated_elf_source(Target &t, std::span<const std::uint8_t> source) {
+    require(!t.external && std::ranges::equal(t.original,source),"UI actual ELF C-string drift");
+    parse_impl(t,false,{},true);
 }
 void remove_save_console_wordmark(Target &target) {
     if (!at1_text::save_console_wordmark_source(target.source)) return;
@@ -156,8 +164,8 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
             const auto slots=t.source==pickup_plural?2u:
                 t.source==pickup_single || t.source==pickup_full?1u:recipe_slots(t.source);
             require(slots?flags==slots:flags<=1,"UI unbound printf template slots");
-            require(std::equal(t.original.begin(),t.original.end(),elf.begin()+off),"UI actual ELF C-string drift");
-            parse(t,false);parse(t,true);
+            parse_authenticated_elf_source(t,elf.subspan(off,ns));
+            parse(t,true);
             remove_save_console_wordmark(t);
             for(auto at:t.ordinary)if(auto ch=at1_text::translated_glyph_scalar(std::uint16_t(t.target[at]*256+t.target[at+1])))glyphs.insert(ch);
             if(t.format)++stats.deferred_templates;

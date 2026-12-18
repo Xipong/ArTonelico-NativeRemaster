@@ -31,6 +31,7 @@ CAPTION_ROLES = {
     'menu': (8, 16, True),
     'status-gradient': (8, 10, True),
     'status-neutral': (8, 9, True),
+    'tint-mask': (8, 9, True),
     'system-option': (4, 13, True),
     'save-empty': (28, 0, False),
     'formation': (8, 12, True),
@@ -105,7 +106,18 @@ def profile(path=PROFILE):
         raise ValueError('unknown native caption paint role')
     if any(type(row.get('resident_ink', False)) is not bool for row in p['labels']):
         raise ValueError('native caption resident ink must be a boolean')
+    for row in p['labels']:
+        sibling_anchor(row)
     return p, sha(raw)
+
+def sibling_anchor(source):
+    anchor = source.get('sibling_anchor')
+    if 'sibling_anchor' not in source:
+        return None
+    if not isinstance(anchor, dict) or set(anchor) != {'owner', 'width', 'gap'} or anchor['owner'] != 'item_sheet_counter':
+        raise ValueError('unknown native caption sibling anchor')
+    return (anchor['owner'], integer(anchor['width'], 1, 432, 'anchor width'),
+            integer(anchor['gap'], 0, 16, 'sibling gap'))
 
 def elf_reader(data, p):
     if sha(data) != p['elf_sha256']: raise ValueError('texture label ELF binding drift')
@@ -151,8 +163,11 @@ def binding_header(elf, p, digest):
     for s in p['labels']:
         paint = s.get('paint', 'menu').replace('-', '_')
         resident_ink = 'true' if s.get('resident_ink', False) else 'false'
+        anchor = sibling_anchor(s)
+        native_anchor = '' if not anchor else (
+            f',{{ps2::at1_texture_labels::SiblingOwner::{anchor[0]},{anchor[1]},{anchor[2]}}}')
         lines.append('{' + f"0x{s['sprite']}u," + initializer(bytes.fromhex(s['sprite_bytes'])) +
-                     f',ps2::at1_texture_labels::CaptionStyle::{paint},{resident_ink}' + '},')
+                     f',ps2::at1_texture_labels::CaptionStyle::{paint},{resident_ink}' + native_anchor + '},')
     lines += ['};', 'inline constexpr ps2::at1_texture_labels::Binding at1_texture_label_binding{' + f"0x{p['global_pointer']}u," + initializer(bytes.fromhex(p['elf_sha256'])) + ',' + initializer(bytes.fromhex(digest)) + ',at1_label_sources,at1_label_guards,' + ('true' if p.get('shared_title_layout',{}).get('id') == 1 else 'false') + '};', '}', 'using ps2::label_binding::at1_texture_label_binding;']
     return '\n'.join(lines) + '\n'
 
@@ -218,13 +233,14 @@ def caption_fields(region, source, asset):
         raise ValueError('label align')
     padding = integer(region.get('padding', 0), 0, 16, 'padding')
     layout = region.get('native_layout',asset.get('native_layout','original'))
-    layouts = ('original', 'shared-title-left', 'item-page-left')
+    layouts = ('original', 'shared-title-left', 'before-sibling')
     if layout not in layouts: raise ValueError('unsupported native_layout')
     shared = layout == 'shared-title-left'
-    page = layout == 'item-page-left'
-    if page and (source.get('paint') != 'shop-page' or align != 'right'):
-        raise ValueError('item-page-left requires the right-aligned retail Page caption')
-    width, height = (154, 32) if shared else ((80, 15) if page else source['size'])
+    adjacent = layout == 'before-sibling'
+    anchor = sibling_anchor(source)
+    if adjacent and (not anchor or align != 'right'):
+        raise ValueError('before-sibling requires a bound sibling and right alignment')
+    width, height = (154, 32) if shared else ((anchor[1], source['size'][1]) if adjacent else source['size'])
     if source.get('paint') == 'system-option' and not shared:
         # Six staggered System rows have the same space before the selector,
         # regardless of the Japanese text's width on the source atlas.
@@ -318,11 +334,11 @@ def compile_labels(recipes_path, source_dir, elf_path, rpk_path, output, binding
         chosen = next((m for m in attempts if m['fits']), None)
         if chosen is None:
             raise ValueError(f'{row["sprite"]} {text!r} exceeds its caption box at the authored minimum')
-        row.update(native_preset=PRESET, native_layout=('original', 'shared-title-left', 'item-page-left')[layout],
+        row.update(native_preset=PRESET, native_layout=('original', 'shared-title-left', 'before-sibling')[layout],
             admitted_extent=[width, height], fit=chosen, minimum_attempt=attempts[-1],
             layout_policy=('System caption column' if row['paint'] == 'system-option' else 'original sprite bounds',
                            'exact parent/caller guarded shared title only',
-                           'exact item detail header to the left of the original counter')[layout],
+                           'authored width before the authenticated sibling')[layout],
             runtime_outcome='eligible (draw guards still required)')
     payload = (HEADER.pack(MAGIC, bytes.fromhex(p['elf_sha256']), bytes.fromhex(digest),
                           len(output_rows), len(font_bytes)) + font_bytes + b''.join(output_rows))

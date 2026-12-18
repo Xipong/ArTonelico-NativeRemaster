@@ -134,6 +134,7 @@ bool skill_description_offset(unsigned offset);
 bool original_pair(std::uint16_t p);
 void index_original_font();
 void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal={});
+void parse_authenticated_elf_source(Target &t, std::span<const std::uint8_t> source);
 std::uint32_t address(std::uint32_t offset, std::uint32_t n);
 std::uint32_t object(const Cpu &c,std::uint32_t pc);
 std::size_t indexed_row(const std::vector<IndexedRow> &index,std::uint32_t key);

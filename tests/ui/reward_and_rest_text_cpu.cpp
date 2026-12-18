@@ -307,7 +307,7 @@ void help_plates(const char *assets) {
     for(unsigned i=0;i<help::topics.topics;++i)
         check(!help::title(i).empty(),"missing translated Help title");
     const auto page=std::find_if(std::begin(help::pages),std::end(help::pages),
-        [](auto p){return p.topic==2 && p.inn_and_camp;});
+        [](auto p){return p.topic==2 && p.layout==help::PlateLayout::inn_and_camp;});
     check(page!=std::end(help::pages),"missing synthesis Help resource");
     std::vector<std::uint8_t> original(art::bytes,0x55);
     original[0]=17;original[1]=14;original[2]=19;
@@ -334,6 +334,14 @@ void help_plates(const char *assets) {
               "Help caption touched alpha, illustration or page counter");
     }
     check(!ui::equal(rgb,original),"Help caption emitted no ink");
+    copy_to_ram(rgb,original.data(),original.size());
+    rasterized.clear();
+    help::paint_page(rgb,*page,U"Alchemy");
+    check(rasterized==U"AlchemyГостиницаЛагерь","Help body geometry depended on title spelling");
+    rasterized.clear();
+    const help::Page plain{page->rgb,page->topic};
+    help::paint_page(rgb,plain,U"Грасмелк");
+    check(rasterized==U"Грасмелк","title text activated un-authored body panels");
 
     // Optional authenticated retail IPU inputs; neither assets nor derived
     // image pixels are tracked in the repository. Hit the production hook,

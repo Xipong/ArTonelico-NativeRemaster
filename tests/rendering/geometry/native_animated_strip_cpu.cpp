@@ -350,6 +350,106 @@ void temporal_case() {
         }
     }
 }
+void camera_owner_case() {
+    namespace camera=ps2::field_camera;
+    constexpr auto context=scene_camera::model_context;
+    for(unsigned retained_mode:{0u,1u}) {
+        auto c=seed(5,0,retained_mode,true);
+        for(unsigned i=0;i<5;++i)animated_strip_source::born(objects+object_bytes*i);
+        const auto author=[&] {
+            set32(c.r[4],env);set32(c.r[5],order);set32(c.r[6],state);set32(c.r[31],returned);
+            c.budget=10000000;fill_ram(order,0,32768);finish(c,0x169470);
+            if(retained_mode)for(unsigned i=0;i<4;++i) {
+                set32(c.r[4],env);set32(c.r[5],objects+object_bytes*i);
+                set32(c.r[31],returned);finish(c,0x16bd04);
+            }
+        };
+        const auto publish_camera=[&](float x) {
+            scene_source::Camera value;
+            value.axes={scene_source::Vector{1,0,0,0},scene_source::Vector{0,1,0,0},scene_source::Vector{0,0,1,0}};
+            value.eye={x,0,0,1};value.bias_zoom={0,0,1,0};
+            value.view=scene_camera::view_from_pose(value.axes,value.eye,value.bias_zoom);
+            value.projection=std::bit_cast<scene_source::Matrix>(strip_math::matrix(context));
+            copy_to_ram(context+64,value.view.data(),sizeof(value.view));
+            check(camera::current_epoch(),"fixture camera epoch was rejected");
+            // A foreign same-matrix record appears before the live owner.
+            auto foreign=value;
+            check(camera::publish_camera(0xd01850,0x865000,foreign,camera::CameraWrite::endpoint),
+                  "fixture foreign camera was rejected");
+            const auto *own=camera::publish_camera(context,scene_camera::look_at_source,value,camera::CameraWrite::endpoint);
+            check(own,"fixture model camera was rejected");
+            return value;
+        };
+        const auto a=publish_camera(0);
+        const auto channel=camera::visual_updates(a);
+        check(bool(channel),"fixture canonical camera has no live history");
+        author();check(draws.size()==8,"camera fixture lost authored triangles");
+        const auto first=draws;
+        for(const auto &draw:first) {
+            check(draw.effect_geometry && draw.effect_geometry->camera && draw.effect_geometry->source_camera==a &&
+                  draw.effect_geometry->camera->camera_updates==channel,
+                  "animated strip replaced its live camera with a matrix-only or foreign record");
+            check(camera::visual_updates(a)==channel,"strip draw revoked the model camera's live history");
+        }
+        draws.clear();calls.clear();clock_cycles+=kEeClock/60;++source_frame;
+        const auto b=publish_camera(12);
+        check(a.generation==b.generation && camera::visual_updates(b)==channel,
+              "animated strip split the canonical camera across consecutive shots");
+        author();check(draws.size()==first.size(),"camera movement changed admitted topology");
+        for(unsigned i=0;i<draws.size();++i) {
+            const auto &old=*first[i].effect_geometry;
+            const auto &next=draws[i].effect_geometry;
+            check(next && next->camera && next->source_camera==b && next->camera->camera_updates==channel,
+                  "animated strip lost the canonical camera after motion");
+            const auto time=(old.time.time_ns+next->time.time_ns)/2;
+            std::optional<scene_source::Camera> observed;
+            const auto mid=screen_source::sample_effect(old,time,false,&observed);
+            check(observed && std::abs(observed->eye[0]-6)<.01f && observed->identity==a.identity &&
+                  mid.vertices!=old.endpoint && mid.vertices!=next->endpoint &&
+                  std::abs(int(mid.vertices[0].x)-int((old.endpoint[0].x+next->endpoint[0].x)/2))<=1,
+                  "strip did not sample the canonical moving camera at the same time");
+            check(screen_source::sample_effect(old,time,true).vertices==old.endpoint &&
+                  screen_source::sample_effect(*next,time,true).vertices==next->endpoint,
+                  "camera sampling changed a physical endpoint");
+        }
+        const auto second=draws;
+        draws.clear();calls.clear();clock_cycles+=kEeClock/60;++source_frame;
+        putf(context+48,1740); // off-diagonal projection shift is a shot cut
+        const auto cut=publish_camera(12);
+        check(cut.generation==b.generation && !scene_camera::compatible(b,cut),
+              "fixture lost the same-owner projection cut");
+        author();check(draws.size()==second.size(),"projection cut changed admitted topology");
+        for(unsigned i=0;i<draws.size();++i) {
+            const auto &old=*second[i].effect_geometry;
+            const auto &next=draws[i].effect_geometry;
+            check(next && next->source_camera==cut && !next->curve,
+                  "animated strip paired across a discrete projection change");
+            const auto time=(old.time.time_ns+next->time.time_ns)/2;
+            check(screen_source::sample_effect(old,time).vertices==old.endpoint &&
+                  screen_source::sample_effect(*next,next->time.time_ns).vertices==next->endpoint &&
+                  next->endpoint!=old.endpoint,"projection cut did not retain both exact endpoints");
+        }
+        // A draw-only view differs from the canonical cut. Offer an exact
+        // foreign lookalike to ensure this path does not borrow by bytes alone.
+        draws.clear();calls.clear();clock_cycles+=kEeClock/60;++source_frame;
+        auto foreign=cut;
+        foreign.eye[0]=36;
+        foreign.view=scene_camera::view_from_pose(foreign.axes,foreign.eye,foreign.bias_zoom);
+        copy_to_ram(context+64,foreign.view.data(),sizeof(foreign.view));
+        check(camera::publish_camera(0xd01850,0x865000,foreign,camera::CameraWrite::endpoint),
+              "fixture foreign camera was rejected during fallback");
+        author();check(draws.size()==second.size(),"temporary view changed admitted topology");
+        for(const auto &draw:draws) {
+            check(draw.effect_geometry && draw.effect_geometry->camera &&
+                  draw.effect_geometry->source_camera.identity==(std::uint64_t(context)<<32) &&
+                  draw.effect_geometry->source_camera.view==foreign.view &&
+                  !draw.effect_geometry->camera->camera_updates,
+                  "unmatched draw did not retain an isolated, exact matrix endpoint");
+            check(camera::visual_updates(cut)==channel,
+                  "a temporary matrix evicted the canonical pose publisher");
+        }
+    }
+}
 void retained_case() {
     for(unsigned kind:{1u,2u})for(unsigned variation:{0u,1u,2u,4u,16u,64u,128u})compare(5,variation,kind);
     for(unsigned mask=0;mask<16;++mask) {
@@ -451,7 +551,7 @@ int main(int argc,char **argv) {
     try {
         check(argc==3,"requires retail ELF and case");ee_fixture::load_retail_payload(argv[1], PS2_RAM);
         source_memory_revision::replace_ram(PS2_RAM);const std::string action=argv[2];
-        if(action=="rotations")rotations_case();else if(action=="update")update_case();else if(action=="spawn")spawn_case();else if(action=="geometry")geometry_case();else if(action=="temporal")temporal_case();else if(action=="retained")retained_case();else if(action=="resources")resources_case();
+        if(action=="rotations")rotations_case();else if(action=="update")update_case();else if(action=="spawn")spawn_case();else if(action=="geometry")geometry_case();else if(action=="temporal")temporal_case();else if(action=="camera_owner")camera_owner_case();else if(action=="retained")retained_case();else if(action=="resources")resources_case();
         else if(action=="suspend")suspend_case();else if(action=="guards")guards_case();else throw std::runtime_error("unknown case");
         std::printf("PASS %s\n",argv[2]);return 0;
     }catch(const std::exception &error){std::fprintf(stderr,"FAIL %s (count=%u variation=%u kind=%u native=%u)\n",error.what(),active_count,active_variation,active_kind,unsigned(native_mode));return 1;}

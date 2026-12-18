@@ -333,10 +333,11 @@ void lifetime() {
     assert(old->pixels->samples==old_samples && old->revision!=retained[0]->revision);
 }
 void geometry() {
-    // The movie writer still emits its retail quarter-texel phase. Only the
-    // presentation copy changes, with one shared clamp across a split frame.
-    for(unsigned width:{320u,640u}) {
-        seed(true,width,width==320?224:448);
+    // Exercise the real authored geometry at every full-raster integer
+    // profile, including a split queue and the non-filtered 1:1 path.
+    for(unsigned width:{160u,320u,640u}) {
+        const auto scale=640u/width,height=448u/scale;
+        seed(true,width,height);
         pause_enabled=true;
         execute();
         assert(draws.size()==2);
@@ -346,11 +347,13 @@ void geometry() {
             assert(!draw.linear_cell); // the viewport owner must authorize it
             draw.projection=screen_source::Projection::viewport;
             movie::sample_enlarged_frame(draw);
-            assert(bool(draw.linear_cell)==(width==320));
-            if(width==320) {
-                assert((*draw.linear_cell==std::array<std::uint16_t,4>{0,0,319,223}));
+            assert(bool(draw.linear_cell)==(scale>1));
+            if(scale>1) {
+                assert((*draw.linear_cell==std::array<std::uint16_t,4>{0,0,
+                    std::uint16_t(width-1),std::uint16_t(height-1)}));
                 for(unsigned i=0;i<2;++i) {
-                    assert(draw.vertices[i].u==before[i].u+4 && draw.vertices[i].v==before[i].v+4);
+                    assert(draw.vertices[i].u==before[i].u+8-8/scale &&
+                           draw.vertices[i].v==before[i].v+8-8/scale);
                     assert(draw.vertices[i].x==before[i].x && draw.vertices[i].y==before[i].y);
                 }
             }

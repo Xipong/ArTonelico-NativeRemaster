@@ -56,6 +56,7 @@ RUNTIME = CORE + (
     "tests/runtime/test_native_state_layout.py::test_state_restore_and_rollback_timeline_without_retail_package",
     "tests/runtime/test_native_movie_subtitles.py",
     "tests/rendering/textures/test_native_image_resources.py",
+    "tests/rendering/textures/test_qmap_sheet.py",
     "tests/rendering/resources/test_world_retirement_lookup.py",
     "tests/rendering/textures/test_native_image_views.py",
     "tests/rendering/textures/test_native_texture_program.py",
