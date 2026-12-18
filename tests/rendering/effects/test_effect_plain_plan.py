@@ -1,29 +1,19 @@
 """Native effect plans compared with the original dispatcher/author calls."""
 from hashlib import sha256
-import os
-from pathlib import Path
 import re
-import subprocess
-import sys
 
-import pytest
-
-ROOT = Path(__file__).resolve().parents[3]
+from rendering.effects.effect_cpu_fixture import ENGINE, HERE, RUNTIME, author_program, effect_inputs, run_native
 
 
 def test_plain_and_layered_plans_retail(tmp_path):
-    elf, generated = os.getenv('AT1_ELF'), os.getenv('AT1_SYSTEM_MENU_GENERATED')
-    if not elf or not generated:
-        if os.getenv('GITHUB_ACTIONS') or os.getenv('AT1_REQUIRE_AOT'):
-            pytest.fail('effect plan comparison requires pinned retail AOT in CI')
-        pytest.skip('requires private pinned JP ELF and original generated units')
-    sys.path.insert(0, str(ROOT/'tools'))
+    elf, generated = effect_inputs('effect plan comparison requires pinned retail AOT in CI',
+                                   'requires private pinned JP ELF and original generated units')
     from rendering.effects.retail_author import UNIT_PINS, authenticate_elf
-    authenticate_elf(Path(elf).read_bytes())
+    authenticate_elf(elf.read_bytes())
 
     def read(n):
         name = f'unit_{n:04X}.cpp'
-        raw = (Path(generated)/name).read_bytes()
+        raw = (generated/name).read_bytes()
         assert sha256(raw).hexdigest() == UNIT_PINS[name]
         return raw.decode('ascii')
 
@@ -40,14 +30,11 @@ def test_plain_and_layered_plans_retail(tmp_path):
     source += 'default: std::abort();\n}\n' + blocks + 'std::abort();\n}\n'
     source += 'void source_layout(Cpu &c,unsigned,unsigned) {\n' + body(e, 0x17995c, 0x1799b0) + '}\n'
     (tmp_path/'effect_plain_plan_retail.inc').write_text(source, encoding='ascii')
-    harness = (ROOT/'tests/rendering/effects/retail_effect_author_cpu.cpp').read_text('ascii')
+    harness = (HERE / 'retail_effect_author_cpu.cpp').read_text('ascii')
     (tmp_path/'effect_plan_memory.inc').write_text(
         harness[harness.index('namespace ps2 {'):harness.index('\nnamespace gen {')], encoding='ascii')
-    binary = tmp_path/'effect-plain-plans'
-    subprocess.run([
-        os.getenv('AT1_EFFECT_TRACE_CXX', os.getenv('CXX', 'clang++')), '-std=c++20', '-iquote', ROOT / 'tests/rendering/effects', '-O1', '-UNDEBUG',
-        '-ffp-contract=off', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-        '-I', ROOT/'upstream/runtime/engine/include', '-I', ROOT/'upstream/runtime/runtime/include',
-        '-I', tmp_path, ROOT/'tests/rendering/effects/effect_plain_plan_cpu.cpp', '-o', binary,
-    ], check=True, timeout=90)
-    subprocess.run([binary, elf], check=True, timeout=30)
+    binary = author_program(
+        'effect_plain_plan_cpu.cpp', includes=(ENGINE / 'include', RUNTIME, tmp_path),
+        flags=('-iquote', HERE, '-UNDEBUG', '-ffp-contract=off'),
+    ).build(tmp_path / 'effect-plain-plans')
+    run_native(binary, elf)

@@ -24,20 +24,6 @@ At1VkSurface g_surface = nullptr;
 
 present_capture::Capture g_present_capture;
 
-std::vector<SurfacePrograms> g_surface_programs;
-
-SurfaceShader g_blit_shader;
-
-SurfaceShader g_window_shader;
-
-SurfaceShader g_overlay_shader;
-
-At1VkRenderPipeline g_blit = nullptr;
-
-At1VkRenderPipeline g_native_size_blit = nullptr;
-
-At1VkRenderPipeline g_area_blit = nullptr;
-
 At1VkSampler g_blit_sampler = nullptr;
 
 At1VkBuffer g_blit_params = nullptr;
@@ -54,8 +40,6 @@ at1::window_ui::Pictures<WindowLayer> g_window_pictures;
 WindowLayer::Pool g_window_payload_pool;
 
 std::unique_ptr<::at1::vulkan::UploadStream> window_uploads;
-
-At1VkRenderPipeline g_window_pipeline=nullptr;
 
 At1VkDescriptorSetLayout g_window_layout=nullptr;
 

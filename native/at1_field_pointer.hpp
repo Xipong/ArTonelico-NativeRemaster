@@ -70,11 +70,13 @@ struct Image {
     Area area{};
     std::uint32_t camera{};
     bool wide{};
-    Matrix matrix{};
-    float x_scale = ::at1::camera::classic_x_scale;
     std::uint64_t camera_identity{},camera_generation{};
 };
-inline bool camera_capture(const Cpu&c,Ram ram,Image& out,const Matrix *qualified=nullptr){
+struct CameraSample {
+    std::uint32_t camera{};
+    Matrix matrix;
+};
+inline bool camera_capture(const Cpu&c,Ram ram,CameraSample& out,const Matrix *qualified=nullptr){
     const View r(ram);
     const auto sp=c.r[29].w[0],context=r.u32(camera_slot);
     if(!context||(context&15)||!r.range(context,1024)||!r.range(sp,48)||
@@ -103,6 +105,7 @@ inline double distance(const Position&a,const Position&b){
     return std::hypot(double(a[0])-b[0],double(a[2])-b[2]);
 }
 class Walk {
+    static constexpr double arrival_radius=.15;
 public:
     void reset(){*this={};}
     // Every failed/missed/foreign update clears a pending goal. Consecutive
@@ -110,9 +113,10 @@ public:
     bool tick(Area next,std::uint64_t frame,std::uint32_t stack){
         if(!next||!frame||!stack)return false;
         if(last_==frame){reset();return false;}
-        if(attempt_)stop(); // no unpaired movement across an interrupted original sweep
+        // Never resume an interrupted sweep or an update which skipped control.
+        if(attempt_ || !accepted_)stop();
         if(area_!=next||!last_||last_+1!=frame){reset();area_=next;}
-        last_=frame;stack_=stack;capture_={};collected_={};accepted_=false;
+        last_=frame;stack_=stack;picture_={};drawn_=false;accepted_=false;
         return true;
     }
     bool eligible(Ram ram,std::uint64_t frame) const{
@@ -124,21 +128,22 @@ public:
     std::uint32_t stack()const{return stack_;}
     void capture(const Cpu&c,Ram ram,std::uint64_t frame,std::uint64_t viewport,bool wide,
                  const Matrix *qualified=nullptr,const desktop_input::VisualCamera &source={}){
-        capture_={};collected_={};
+        picture_={};drawn_=false;
         if(!on_source_frame(ram,frame)||!viewport)return;
-        Image image{frame,viewport,area_,0,wide,{},
-                    wide ? ::at1::camera::active_x_scale() : ::at1::camera::classic_x_scale};
-        image.camera_identity=source.identity;
-        image.camera_generation=source.generation;
-        if(camera_capture(c,ram,image,qualified)){capture_=image;capture_sp_=c.r[29].w[0];}
+        CameraSample sample;
+        if(!camera_capture(c,ram,sample,qualified))return;
+        // Only the displayed camera supplies the matrix used for picking.
+        picture_={frame,viewport,area_,sample.camera,wide,source.identity,source.generation};
+        capture_sp_=c.r[29].w[0];
     }
     void draw_done(const Cpu&c,Ram ram,std::uint64_t frame){
-        if(c.r[31].w[0]==draw_done_pc&&std::uint64_t(capture_sp_)+48==c.r[29].w[0]&&
-           capture_.frame==frame&&matches(capture_,ram))collected_=capture_;
-        capture_={};
+        if(!picture_.frame||drawn_)return;
+        drawn_=c.r[31].w[0]==draw_done_pc&&std::uint64_t(capture_sp_)+48==c.r[29].w[0]&&
+               picture_.frame==frame&&matches(picture_,ram);
+        if(!drawn_)picture_={};
     }
     Image collected(Ram ram,std::uint64_t frame)const{
-        return collected_.frame==frame&&matches(collected_,ram)?collected_:Image{};
+        return drawn_&&picture_.frame==frame&&matches(picture_,ram)?picture_:Image{};
     }
     bool matches(const Image&i,Ram ram)const{
         return i.frame&&i.area==area_&&i.area==area(ram)&&i.camera==View(ram).u32(camera_slot);
@@ -147,16 +152,18 @@ public:
     // A displayed picture with no valid camera retires input to the old
     // image, not the current field update or the next camera collection.
     void revoke_picture(){history_.clear();stop();}
-    void stop(){goal_={};attempt_=false;attempt_distance_=0;}
+    void stop(){goal_.reset();attempt_=false;}
+    // The marker follows only a step accepted by the original collision owner.
+    // Never draw a queued click, an unresolved sweep or the prior tick's route.
+    const Position *destination() const {
+        return goal_ && accepted_ && !attempt_ ? &*goal_ : nullptr;
+    }
     bool click(Ram ram,std::uint64_t event_image,std::uint64_t viewport,bool wide,int x,int y,
                const desktop_input::VisualCamera &camera){
         stop(); // a new click, including an unwalkable click, supersedes a goal
-        const auto image_at=[&](std::uint64_t frame) {
-            return history_.find([&](const Image&v){
-                return v.frame==frame&&v.viewport==viewport&&v.wide==wide&&matches(v,ram);
-            });
-        };
-        const auto* image=image_at(event_image);
+        const auto* image=history_.find([&](const Image&v){
+            return v.frame==event_image&&v.viewport==viewport&&v.wide==wide&&matches(v,ram);
+        });
         // The host timestamps the click and captures the camera that was on
         // screen. Its render sample can follow the EE camera capture within
         // the same picture. The retained source authenticates room and camera.
@@ -181,15 +188,15 @@ public:
         if(!finite(p)||!finite(*goal_)||!finite(candidate)||candidate[0]!=p[0]||candidate[2]!=p[2]){
             stop();return false;
         }
-        const double d=distance(*goal_,p);
-        if(d<.15){stop();return false;}
-        // Match the stock full D-pad's cardinal speed (6) and diagonal
-        // speed (5 * 0.707 * sqrt(2)), capped by remaining distance.
-        // Original collision owns the position commit and Y coordinate.
         const double dx=double((*goal_)[0])-p[0],dz=double((*goal_)[2])-p[2];
+        const double d=std::sqrt(dx*dx+dz*dz);
+        if(d<arrival_radius){stop();return false;}
+        // Developer design decision: the player chooses a straight heading.
+        // No pathfinding or automatic detours. The original collision sweep
+        // can slide the actor or stop progress, and the player can retarget.
+        constexpr double run_step=12.;
+        const double scale=std::min(1.0,run_step/d);
         const auto direction=facing(dx,dz);
-        const double speed=(direction&0x10u)?(5.0*.707*1.414213562373095):6.0;
-        const double scale=std::min(1.0,speed/d);
         const auto raw_flags=View(ram).u32(actor+416);
         const auto flags=(raw_flags&~0xfeu)|4u|direction;
         const auto x=std::bit_cast<std::uint32_t>(static_cast<float>(p[0]+dx*scale));
@@ -210,7 +217,8 @@ public:
         attempt_=false;
         if(!goal_||!on_source_frame(ram,frame)||!motion_owner(c,ram,stack_,sweep_pc)){stop();return;}
         const auto p=position(ram,actor+96);
-        if(!finite(p)||distance(*goal_,p)+.02>=attempt_distance_)stop();
+        const auto remaining=distance(*goal_,p);
+        if(!finite(p)||remaining<arrival_radius||remaining+.02>=attempt_distance_)stop();
     }
 private:
     Area area_{};
@@ -219,7 +227,8 @@ private:
     bool accepted_{},attempt_{};
     double attempt_distance_{};
     std::optional<Position> goal_;
-    Image capture_{},collected_{};
+    Image picture_{};
+    bool drawn_{};
     ::at1::input::PresentedHistory<Image,4> history_{};
 };
 } // namespace ps2::at1_field_pointer

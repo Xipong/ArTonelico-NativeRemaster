@@ -4,6 +4,7 @@
 #include "at1_source_ram_view.hpp"
 #include "ps2/fpu.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <optional>
 #include <span>
@@ -123,14 +124,19 @@ public:
         CollisionField field;
         field.width_ = (source.header >> 16) & 255u;
         field.depth_ = source.header >> 24;
+        // X and Z share the same quantized axis. Evaluate each distinct
+        // coordinate once, keeping the source rounding for every cell.
+        std::array<float, 256> axis;
+        for (int i = 0; i < std::max(field.width_, field.depth_); ++i)
+            axis[i] = source_cell_axis(float(i));
         field.cells_.resize(field.width_ * field.depth_);
+        field.surfaces_.reserve(field.cells_.size());
         const auto cell_bytes = 8u * field.cells_.size();
         for (std::size_t index = 0; index < field.cells_.size(); ++index) {
             const auto address = source.cells + index * 8;
             const auto count = ram[address];
             auto& cell = field.cells_[index];
-            cell.origin = {source_cell_axis(float(index % field.width_)),
-                           source_cell_axis(float(index / field.width_))};
+            cell.origin = {axis[index % field.width_], axis[index / field.width_]};
             if (!count) continue;
             auto records = read32(ram, address + 4);
             if (!records || !has(ram, records, count * 3u) ||

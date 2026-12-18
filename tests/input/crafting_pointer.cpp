@@ -81,10 +81,8 @@ int main() {try {
  auto before=ram;auto a=b.handle(event(EventKind::move),s,binding,ram,call);
  check(a.kind==ActionKind::focus&&a.ordinal==1&&a.action_id==14&&r16(N+1058)==1&&!a.pressed_mask,"hover focuses clicked native row");
  before[N+1058]=1;check(ram==before,"hover changed non-focus state");
- b.handle(event(EventKind::primary_down),s,binding,ram,call);
- a=b.handle(event(EventKind::primary_up),s,binding,ram,call);
+ a=b.handle(event(EventKind::primary_down),s,binding,ram,call);
  check(a.kind==ActionKind::confirm&&a.pressed_mask==0x2000&&a.selector==N+28,"original-selector intent");
- check(b.handle(event(EventKind::primary_up),s,binding,ram,call).kind==ActionKind::none,"duplicate confirm");
  auto refuse=[&](Event e,Binding live,SelectorCall c) {
   auto old=ram;check(b.handle(e,s,live,ram,c).kind==ActionKind::none,"expected refusal");
   check(ram==old,"refusal mutated RAM");
@@ -100,23 +98,24 @@ int main() {try {
  auto other=call;other.selector+=2;refuse(event(EventKind::move),binding,other);
  other=call;other.return_pc=0;refuse(event(EventKind::move),binding,other);
  other=call;other.stack-=16;refuse(event(EventKind::move),binding,other);
- b.handle(event(EventKind::primary_down),s,binding,ram,call);b.cancel();refuse(event(EventKind::primary_up),binding,call);
- b.handle(event(EventKind::primary_down),s,binding,ram,call);refuse(event(EventKind::primary_up,2),binding,call);
- b.handle(event(EventKind::primary_down),s,binding,ram,call);refuse(event(EventKind::primary_down),binding,call);
- refuse(event(EventKind::primary_up),binding,call);
- // A source-proven list can survive frame changes, not geometry or item remapping.
- b.handle(event(EventKind::primary_down),s,binding,ram,call);s.frame=11;
- e=event(EventKind::primary_up);e.frame=11;
- check(b.handle(e,s,binding,ram,call).kind==ActionKind::confirm,"cross-frame native lifetime");s.frame=10;
- b.handle(event(EventKind::primary_down),s,binding,ram,call);ram[0xd06070]=0;
- refuse(event(EventKind::primary_up),binding,call);fixture();s=capture(b);
- // Press on recipe-entry row1, rebuild the same owner with row1 now Install: never confirm it.
- b.handle(event(EventKind::primary_down),s,binding,ram,call);fixture(1,false);s=capture(b);
- refuse(event(EventKind::primary_up),binding,call);
+ refuse(event(EventKind::cancel),binding,call);
+ refuse(event(EventKind::primary_down),expired,call);
+ s.frame=11;
+ e=event(EventKind::primary_down);
+ refuse(e,binding,call);
+ e.frame=11;
+ check(b.handle(e,s,binding,ram,call).kind==ActionKind::confirm,"current native lifetime");
+ s.frame=10;
+ ram[0xd06070]=0;
+ refuse(event(EventKind::primary_down),binding,call);
+ // Rebuild the same owner with row 1 now Install. The presented recipe click is stale.
+ fixture(1,false);
+ refuse(event(EventKind::primary_down),binding,call);
  fixture();s=capture(b);ram[N+29]=0;refuse(event(EventKind::move),binding,call);
  s=capture(b);refuse(event(EventKind::move),binding,call);
- fixture();ram[N+29]=1;s=capture(b);b.handle(event(EventKind::primary_down),s,binding,ram,call);
- refuse(event(EventKind::primary_up),binding,call); // selectable != confirmable
+ fixture();ram[N+29]=1;s=capture(b);
+ a=b.handle(event(EventKind::primary_down),s,binding,ram,call);
+ check(a.kind==ActionKind::focus&&!a.pressed_mask,"selectable but unconfirmable focus");
  fixture();s=capture(b);w16(N+1082,15);refuse(event(EventKind::move),binding,call);
  fixture();s=capture(b);w32(N+1120+8+4,0xa29420);refuse(event(EventKind::move),binding,call);
  fixture();s=capture(b);w32(N+1076,0x3f000000);refuse(event(EventKind::move),binding,call);
@@ -161,8 +160,8 @@ int main() {try {
  auto generation=binding;generation.generation++;check(!b.cancel_input(event(EventKind::cancel),s,generation,ram,call),"cancel reused owner");
  auto revision=event(EventKind::cancel);revision.viewport_revision++;check(!b.cancel_input(revision,s,binding,ram,call),"cancel stale viewport");
 #ifdef AT1_NATIVE
- fixture();s=capture(b);b.cancel();b.handle(event(EventKind::primary_down),s,binding,ram,call);
- a=b.handle(event(EventKind::primary_up),s,binding,ram,call);
+ fixture();s=capture(b);
+ a=b.handle(event(EventKind::primary_down),s,binding,ram,call);
  std::memcpy(ps2::g_ram,ram.data(),ram.size());
  ps2::Cpu c{};c.budget=1000000;c.r[4].w[0]=N+28;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;
  ps2::st32(0xadea30,a.pressed_mask);native_confirm(c);

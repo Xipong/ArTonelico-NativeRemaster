@@ -1,9 +1,4 @@
 #include "adx_differential_fixture.hpp"
-namespace ps2 {
-
-unsigned native_pairs=0;
-void pair(Cpu&c){at1_native_music::decode_adx_pair(c);++native_pairs;}
-}
 #include "native_adx_block_aot.inc"
 int main(int argc,char**argv) try {
  using namespace ps2;unsigned cases=0,checks=0;
@@ -27,5 +22,5 @@ int main(int argc,char**argv) try {
  for(int budget:{-100,-1,0,1,24,25,100,711,807,808,809,10000}){auto c=state();c.budget=budget;run(c);}
  // Terminal marker takes the original branch without advancing seed/history.
  for(unsigned header:{0x8000u,0xffffu}){auto c=state();g_ram[input]=header>>8;g_ram[input+1]=header;c.r[3].d[0]=ld16(input);run(c);}
- std::cout<<"{\"cases\":"<<cases<<",\"checks\":"<<checks<<",\"native_pairs\":"<<native_pairs<<",\"preemptions\":"<<polls<<"}\n";
+ std::cout<<"{\"cases\":"<<cases<<",\"checks\":"<<checks<<",\"native_pairs\":"<<mono_pairs<<",\"preemptions\":"<<polls<<"}\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}

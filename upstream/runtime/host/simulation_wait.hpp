@@ -18,11 +18,10 @@ namespace host_simulation {
 // deadline remains authoritative; timer delivery and scheduling can be late.
 constexpr double kFinalWait100ns = 2500.0;
 
-template <typename Counter, typename Block, typename Relax, typename Interrupted>
+template <typename Counter, typename Block, typename Relax>
 bool try_wait_for_deadline(std::uint64_t target, std::uint64_t frequency,
-                           Counter counter, Block block, Relax relax, Interrupted interrupted) {
+                           Counter counter, Block block, Relax relax) {
     for (;;) {
-        if (interrupted()) return true;
         const auto now = counter();
         if (now >= target) return true;
         const double remaining = static_cast<double>(target - now) * 10'000'000.0 / frequency;
@@ -38,12 +37,6 @@ bool try_wait_for_deadline(std::uint64_t target, std::uint64_t frequency,
     }
 }
 
-template <typename Counter, typename Block, typename Relax>
-bool try_wait_for_deadline(std::uint64_t target, std::uint64_t frequency,
-                           Counter counter, Block block, Relax relax) {
-    return try_wait_for_deadline(target, frequency, counter, block, relax, [] { return false; });
-}
-
 // The original SDL-style wait, used on other platforms or if the native
 // timer is unavailable. Recompute the remainder, including on API failure.
 template <typename Counter, typename Delay, typename Yield>
@@ -53,7 +46,9 @@ void wait_for_deadline_fallback(std::uint64_t target, std::uint64_t frequency,
         const auto now = counter();
         if (now >= target) return;
         const double left_ms = static_cast<double>(target - now) * 1000.0 / frequency;
-        if (left_ms > 2.0) delay(static_cast<std::uint32_t>(left_ms - 1.5));
+        // Between 2 and 2.5 ms, truncating the reserve used to call
+        // SDL_Delay(0) repeatedly. Keep at least 1 ms for the final yield.
+        if (left_ms > 2.0) delay(static_cast<std::uint32_t>(std::clamp(left_ms - 1.5, 1.0, 1000.0)));
         else yield();
     }
 }

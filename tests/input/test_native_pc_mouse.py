@@ -1,41 +1,22 @@
 """Native PC page and code-driven SDL mouse route to the host transaction."""
-import os
-import sys
 from pathlib import Path
-import shlex
-import subprocess
-import tempfile
+import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from native_fixture_build import NativeProgram, NativeTestCase, native_case, SECTIONS, WARNINGS
 from native_input_link_profiles import PC_MOUSE_LINK_MODULES
-from sdl_host_build import sdl_flags
-
-ROOT = Path(__file__).resolve().parents[2]
 
 
-class NativePcMouse(unittest.TestCase):
-    def test_presented_pc_row_consumer(self):
-        with tempfile.TemporaryDirectory() as directory:
-            binary = str(Path(directory) / "native-pc-mouse")
-            command = [*shlex.split(os.environ.get("CXX", "g++")), "-std=c++20", "-O1", "-g",
-                       "-Wall", "-Wextra", "-Werror", "-Wno-misleading-indentation", "-ffunction-sections", "-fdata-sections",
-                       "-Wl,--gc-sections", "-pthread", "-I" + str(ROOT / "native"),
-                       "-I" + str(ROOT / "upstream/runtime/runtime/include"),
-                       "-I" + str(ROOT / "upstream/runtime/engine/include"),
-                       "-I" + str(ROOT / "upstream/runtime/host"),
-                       str(ROOT / "tests/input/native_pc_mouse_cpu.cpp")]
-            command += [str(ROOT / "native" / (name + ".cpp")) for name in PC_MOUSE_LINK_MODULES]
-            flags, libs = sdl_flags()
-            command += [*flags, ROOT / "upstream/runtime/host/keymap.cpp", *libs]
-            if os.environ.get("AT1_PC_MOUSE_SANITIZE") == "1":
-                command += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie"]
-            subprocess.run([*command, "-o", binary], check=True, timeout=180)
-            subprocess.run([binary], check=True, timeout=30)
-
+class NativePcMouse(NativeTestCase):
+    program = NativeProgram(
+        ('tests/input/native_pc_mouse_cpu.cpp', *(f'native/{name}.cpp' for name in PC_MOUSE_LINK_MODULES),
+         'upstream/runtime/host/keymap.cpp'),
+        ('native', 'upstream/runtime/runtime/include', 'upstream/runtime/engine/include', 'upstream/runtime/host'),
+        ('-O1', '-g', *WARNINGS, '-Wno-misleading-indentation', *SECTIONS, '-Wl,--gc-sections', '-pthread'),
+        compiler='g++', sanitize_env='AT1_PC_MOUSE_SANITIZE', sdl=True, timeout=180)
+    test_presented_pc_row_consumer = native_case()
 
 
 if __name__ == "__main__":
     unittest.main()
-
-

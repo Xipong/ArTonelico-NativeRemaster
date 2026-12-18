@@ -23,16 +23,17 @@ void queue_image_layer(const Recipe &item,const std::shared_ptr<const ::at1::hd:
     draw.object=item.source;
     const auto &state=item.state;
     const auto &context=state.ctx[0];
-    gpu::make_setup(state,draw.object.prim,draw.setup.data(),&context);
-    gpu::make_mip(state,draw.object.prim,draw.mipmaps.data(),&context);
+    const auto &program=gpu::compiled_material(state,draw.object.prim,&context);
+    draw.setup=program.setup;
+    draw.mip_policy=program.mip_policy;
     draw.xy_offset={unsigned(context.xyoffset&65535u),unsigned(context.xyoffset>>32)&65535u};
     draw.color_resource=context.native_color;draw.depth_resource=context.native_depth;
     draw.width=context.native_width;draw.height=context.native_height;
-    draw.native_image=gpu::bind_native_image(draw.setup.data(),draw.mipmaps.data(),draw.object.image_source);
+    draw.native_image=gpu::bind_native_image(draw.setup.data(),program.mip_top,draw.object.image_source);
     draw.replacement=gpu::hd_replacement(replacement,0,0,2,2);
     need(bool(draw.replacement),"construct a valid scaled transition image");
     hw::scene_position(static_cast<std::uint32_t>(gpu::g_commands.size()));
-    hw::scene_world_draw(draw);
+    hw::scene_world_draw(std::move(draw));
 }
 
 void unpainted_images() {
@@ -162,7 +163,7 @@ void retired_selection() {
         opening.motion_clear=std::array<std::uint8_t,4>{
             background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
         motion_begin_native(*staging,opening);
-        auto older=*staging->motion->native;
+        auto older=*staging->motion;
         auto newer=older;
         sampled_image_allocations=sampled_image_upload_bytes=0;
         measure_sampled_images=true;

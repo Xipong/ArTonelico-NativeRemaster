@@ -1,3 +1,4 @@
+#include "../fixtures/ram_probe.hpp"
 #include "at1_battle_numbers_source.hpp"
 #include <cassert>
 #include <iostream>
@@ -41,7 +42,7 @@ int main() {
     proofs::replace_ram(g_ram);initialize();
     constexpr unsigned unrelated=0x1b02000;
     bool complete=false;
-    defer_ram_write(unrelated,1,[&](std::uint8_t *out) { *out=0x96;complete=true; });
+    publish_ram_probe(unrelated,1,[&](std::uint8_t *out) { *out=0x96;complete=true; });
     assert(matches(stats) && matches(burst) && !complete);
     for (unsigned i=0;i<10000;++i) assert(matches(stats) && matches(burst));
 

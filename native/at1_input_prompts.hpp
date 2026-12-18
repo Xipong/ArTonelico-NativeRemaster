@@ -1,12 +1,15 @@
 #pragma once
 #include "ps2/cpu.hpp"
 #include <array>
+#include <memory>
+#include <mutex>
 #include <atomic>
 #include <string_view>
 #include <cstdint>
 #include <string>
 #include <span>
 
+namespace at1::native_ui { struct CaptionRaster; }
 namespace ps2::at1_input_prompts {
 enum class Device : std::uint8_t { keyboard_mouse, xbox, playstation, nintendo_labels, nintendo_position, unknown_pad };
 enum class Mark : std::uint8_t {
@@ -15,17 +18,35 @@ enum class Mark : std::uint8_t {
     mouse_left, mouse_middle, mouse_right, mouse_x1, mouse_x2, wheel_up, wheel_down
 };
 struct Label { Mark mark{}; std::string text; bool operator==(const Label &) const = default; };
+// IM00..IM03: Circle, Cross, Square, Triangle in the game's action order.
+using Bindings = std::array<Label, 4>;
 struct Snapshot {
     std::uint64_t revision{};
     Device device{Device::keyboard_mouse};
-    std::array<Label, 2> keyboard; // logical PS2 Circle/confirm, Cross/back
+    Bindings keyboard;
 };
 // Window owner publishes actual keys.ini bindings; no guessed keyboard defaults.
-void publish_bindings(const std::array<Label, 2> &);
+void publish_bindings(const Bindings &);
 // Only the title consumer uses this compact keyboard legend. Publish the exact
 // currently usable binding without allocating on the host-to-EE boundary.
 inline std::atomic<std::uint64_t> title_keyboard{};
 inline std::atomic<Device> title_device{Device::keyboard_mouse};
+// The item page counter is a separate, retained image draw, not an IM token.
+// Only prepare new ink on binding changes; a queued draw owns its old pixels.
+// Some supported standard libraries lack atomic<shared_ptr<T>>. Lock only
+// while exchanging the immutable lease, never while building or drawing it.
+namespace detail {
+inline std::mutex keyboard_page_ink_lock;
+inline std::shared_ptr<const ::at1::native_ui::CaptionRaster> keyboard_page_ink;
+}
+inline auto load_keyboard_page_icon() {
+    std::lock_guard guard(detail::keyboard_page_ink_lock);
+    return detail::keyboard_page_ink;
+}
+inline void publish_keyboard_page_icon(std::shared_ptr<const ::at1::native_ui::CaptionRaster> ink) {
+    std::lock_guard guard(detail::keyboard_page_ink_lock);
+    detail::keyboard_page_ink.swap(ink);
+}
 constexpr std::uint64_t title_key(std::string_view key) {
     if (key.size()>8) return 0;
     std::uint64_t packed=0;

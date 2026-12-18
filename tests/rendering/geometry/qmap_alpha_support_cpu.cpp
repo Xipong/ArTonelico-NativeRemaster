@@ -46,8 +46,8 @@ coverage::Image archive_opacity(const std::vector<std::uint32_t> &pixels) {
     return image;
 }
 
-std::array<std::uint32_t,60> authored_setup(unsigned mode) {
-    std::array<std::uint32_t,60> setup{};
+std::array<std::uint32_t,44> authored_setup(unsigned mode) {
+    std::array<std::uint32_t,44> setup{};
     setup[0]=2u|8u|16u|64u|512u|2048u|8192u|16384u;
     setup[3]=1;
     setup[7]=5u|(1u<<4)|(2u<<8)|(1u<<14)|(1u<<18)|(mode<<24)|(mode<<26);
@@ -180,6 +180,23 @@ void compare_packed_support() {
     }
 }
 
+void fractional_chart_edges() {
+    coverage::Image image;
+    assert(image.allocate(16,16));
+    image.set_nonzero(5*16+5);
+    constexpr coverage::AddressAxis clamp{16,1,0,0};
+    // Texel (5,5) supports [4,7] on both axes. The same tapped cells
+    // can intersect an authored chart, touch its edge, or miss it entirely.
+    for(const float start:{7.25f,6.75f,7.f,7.125f,6.875f}) {
+        const auto footprint=image.support({{start,4.125f,10.f,6.875f},{clamp,clamp}});
+        assert(footprint && footprint->count==unsigned(start<=7.f));
+        if(footprint->count) {
+            const coverage::Bounds expected{{start,4.125},{7.,6.875}};
+            assert(footprint->bounds()==expected);
+        }
+    }
+}
+
 void run() {
     constexpr Pixel prior{32,20};
     assert(reference_overlay(prior,0,500)==prior);
@@ -223,11 +240,11 @@ void run() {
             assert(support);
             auto bounds=coverage::local_bounds(geometry,uv,support->bounds());
             assert(bounds);
-            setup[52]=1;
+            setup[36]=1;
             assert(!coverage::authored_chart(setup.data(),uv));
-            setup[52]=0;setup[41]=1048576u;
+            setup[36]=0;setup[25]=1048576u;
             assert(!coverage::authored_chart(setup.data(),uv));
-            setup[41]=0;
+            setup[25]=0;
             if (!irregular) {
                 auto rectangle=geometry;
                 rectangle.vertices[1]=rectangle.vertices[3];
@@ -236,9 +253,9 @@ void run() {
                 rectangle.topology=scene::WorldTopology::rectangle;
                 const auto sprite_uv=coverage::source_uv(rectangle);
                 assert(sprite_uv==uv);
-                setup[41]=4u|262144u;
+                setup[25]=4u|262144u;
                 assert(coverage::authored_chart(setup.data(),sprite_uv)==chart);
-                setup[41]=0;
+                setup[25]=0;
                 const auto sprite_bounds=coverage::local_bounds(rectangle,sprite_uv,support->bounds());
                 assert(sprite_bounds && sprite_bounds->original==bounds->original &&
                        sprite_bounds->support==bounds->support);
@@ -280,4 +297,4 @@ void run() {
 }
 }
 
-int main() {compare_packed_support();run();}
+int main() {compare_packed_support();fractional_chart_edges();run();}

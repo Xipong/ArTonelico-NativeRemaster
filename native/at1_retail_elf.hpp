@@ -10,6 +10,7 @@ class RetailElf {
 public:
     // SLPS-256.04 has one PT_LOAD. These extents apply only to bytes that
     // passed the retail size and SHA-256 check below.
+    static constexpr std::uint32_t file_size = 9974324;
     static constexpr std::uint32_t file_offset = 0x1000;
     static constexpr std::uint32_t guest_base = 0x100000;
     static constexpr std::uint32_t initialized_size = 0x97a6b8;
@@ -23,7 +24,7 @@ public:
     }
 
     explicit RetailElf(std::span<const std::uint8_t> bytes) {
-        if (bytes.size() == 9974324 && ::at1::identity::sha256(bytes) == digest)
+        if (bytes.size() == file_size && ::at1::identity::sha256(bytes) == digest)
             bytes_ = bytes;
     }
 

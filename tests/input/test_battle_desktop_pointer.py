@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
-import re
+from items_kernel_sources import DESKTOP_PREAMBLE
+import shlex
 import shutil
-import subprocess
+from unittest import SkipTest
+from native_fixture_build import NativeProgram, WARNINGS, SECTIONS, run_native
 import sys
 import pytest
 from retail_test_inputs import private_path
@@ -17,20 +19,15 @@ from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT/'upstream/runtime'  # Compile the coordinator against the headers shipped with it.
-ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 sys.path.insert(0, str(ROOT/'tools'))
 import test_native_battle_pointer as fixture
 from native_compilation_fixture import compilation
 
 
-def checked(args):
-    p = subprocess.run(list(map(str, args)), capture_output=True, text=True, timeout=120)
-    assert p.returncode == 0, p.stdout+p.stderr
-    return p.stdout
-
-
 HARNESS = r'''
 #include "at1_input_prompts.hpp"
+#include "fixtures/ram_probe.hpp"
+#include <map>
 namespace dp=ps2::at1_desktop_pointer;
 auto &co=dp::session();auto &transport=desktop_input::pointer_bridge();
 constexpr unsigned TARGET=B+bp::target_offset,ENEMY1=A+35904,ENEMY2=A+71808;
@@ -71,10 +68,10 @@ void observe(Cpu &c,bp::Seam seam){
 unsigned checked_guest_selector(Cpu &c,unsigned original,bool cancel){
  constexpr auto unrelated=kRamSize-32;
  bool completed=false;
- const auto pending=defer_ram_write(unrelated,1,[&](std::uint8_t *guest){*guest=0x6a;completed=true;});
+ publish_ram_probe(unrelated,1,[&](std::uint8_t *guest){*guest=0x6a;completed=true;});
  const auto operand=co.selector_pressed(c,ps2::writable_guest_source_ram(),original,cancel);
  const bool joined=completed;
- ram_observe_through(pending);
+ ram_observe(unrelated,1);
  check(!joined&&completed,"battle selector joined an unrelated deferred RAM write");
  return operand;
 }
@@ -131,15 +128,17 @@ void render_sword(int offset=0,bool finish=true,int ordinal=0,int origin_move=0,
  bp::notify(c,bp::Seam::draw_end); // deliberately NOT a collection seal
  if(finish){c={};c.budget=100000;c.r[4].w[0]=0x200;c.r[5].w[0]=W;c.r[29].w[0]=SP;c.r[31].w[0]=0x1cf1d0;label_native(c,0,0);}
 }
+std::map<std::uint64_t,ps2::BattleReceipt> sealed;
 std::uint64_t post_picture(bool source_matches=true,unsigned playout_ticks=0){
- ++tick;co.on_frame_submitted(ram(),tick,source_matches,playout_ticks);
+ ++tick;sealed[tick]=co.on_frame_submitted(ram(),tick,source_matches,playout_ticks);
  co.frame_boundary(ram()); // native_pointer_submitted() before the renderer posts kPresent
  return tick;
 }
 bool present_result(std::uint64_t picture,bool success,bool viewport_matches=true,unsigned playout_ticks=0){
  bool ok=false;std::thread render([&]{
   if(success)transport.shown_scene(0,picture,{},{},viewport_matches?playout_ticks:0);
-  ok=co.on_frame_presented(picture,success,viewport_matches);
+  auto packet=sealed.extract(picture);
+  ok=co.on_frame_presented(picture,success,viewport_matches,0,{},packet.empty() ? ps2::BattleReceipt{} : std::move(packet.mapped()));
  });render.join();
  return ok;
 }
@@ -161,22 +160,28 @@ void battle_picture_retirement_proof(){
  // keeps the displayed image; an invalid successful replacement retires it.
  // Neither callback may abort a later draw or consume its matching ACK.
  std::string broken;
- for(const auto *mode:{"drawing","sealed","pending","no_geometry","late"}){
+ for(const auto *mode:{"drawing","sealed","pending","no_geometry","late","wrong_source","wrong_epoch"}){
   const std::string_view seam=mode;
   birth();present();const auto live=co.battle_binding();
   const auto old_click=click();
   check(old_click.owned,"precondition: successful old image with queued click");
   render_sword(0,seam!="no_geometry");const auto old=post_picture();
-  // A late successful ACK cannot prove freshness (age 3 at next submit).
+  // A late successful ACK without its exact scene cannot prove geometry.
   std::uint64_t skipped[2]{};
-  if(seam=="late")for(auto &id:skipped){render_sword();id=post_picture();}
-  const auto report_old=[&]{check(present_result(old,seam=="no_geometry"||seam=="late"),"old exact submission recognized");};
+  if(seam=="late"){sealed.erase(old);for(auto &id:skipped){render_sword();id=post_picture();}}
+  if(seam=="wrong_source"||seam=="wrong_epoch"){
+   auto bad=std::make_shared<bp::Snapshot>(*sealed.at(old));
+   if(seam=="wrong_source")++bad->frame;else ++bad->owner_epoch;
+   sealed[old]=std::move(bad);
+  }
+  const bool failed=seam=="drawing"||seam=="sealed"||seam=="pending";
+  const auto report_old=[&]{check(present_result(old,!failed),"old exact submission recognized");};
   render_sword(130,true,0,0,false,[&]{if(seam=="drawing")report_old();});
   if(seam!="drawing"&&seam!="pending")report_old();
   const auto next=post_picture();
   if(seam=="pending"){report_old();co.frame_boundary(ram());}
   check(co.battle_binding()==live,"picture rejection changed stage/actor identity");
-  if(seam=="drawing"||seam=="sealed"||seam=="pending"){
+  if(failed){
    desktop_input::PointerCommand pending{};
    check(transport.take(tick,old_click.generation,pending),"failed Present discarded the displayed image's click");
    check(pending.action==desktop_input::PointerAction::activate&&pending.presented_frame==old-1,
@@ -251,13 +256,16 @@ void target_part(int offset,bool scratch,unsigned triangles,unsigned actor){
  at1_primitive_source::projected_hse(c,at1_primitive_source::HseShape::strip);
  at1_actor_projection::finish(c);
 }
-void target_present(int offset=0,bool scratch=false,bool viewport_matches=true,bool source_matches=true,bool success=true,
-                    unsigned playout_ticks=0,unsigned triangles=3,bool overlap=false){
+void draw_target(int offset=0,bool scratch=false,unsigned triangles=3,bool overlap=false){
  // Use the actual Screen publication. The retired packet address is irrelevant.
  Cpu c{};c.r[4].w[0]=B;bp::notify(c,bp::Seam::target_draw_begin);
  target_part(offset,scratch,triangles,ENEMY2);
  if(overlap)target_part(offset,scratch,3,ENEMY1);
- c.r[23].w[0]=B;bp::notify(c,bp::Seam::target_draw_end);submit(success,viewport_matches,source_matches,playout_ticks);
+ c.r[23].w[0]=B;bp::notify(c,bp::Seam::target_draw_end);
+}
+void target_present(int offset=0,bool scratch=false,bool viewport_matches=true,bool source_matches=true,bool success=true,
+                    unsigned playout_ticks=0,unsigned triangles=3,bool overlap=false){
+ draw_target(offset,scratch,triangles,overlap);submit(success,viewport_matches,source_matches,playout_ticks);
 }
 void target_accept(unsigned pad=0,unsigned fault=0){
  setup_cpu();st32(0xadea30,pad);g_cpu.budget=100000;g_cpu.r[4].w[0]=B;g_cpu.r[29].w[0]=SP;g_cpu.r[31].w[0]=0x1cf874;
@@ -315,18 +323,309 @@ void target_kernel_proof(const std::vector<char>&elf){
  }
  std::cout<<"target focus kept CPU and RAM unchanged and rejected invalid battle bindings PASS\n";
 }
+unsigned post_fault=0;
+void fault_after_observe(Cpu &,bp::Seam seam){
+ if(seam!=bp::Seam::before_target_selector||!post_fault)return;
+ const auto fault=post_fault;post_fault=0;
+ switch(fault){
+ case 1:transport.publish_environment({true,false,false,7});break;
+ case 2:transport.publish_environment({true,true,false,8});break;
+ case 3:tick+=3;break;
+ case 4:at1_battle_initiative::encounter.require(B+at1_battle_initiative::queue_offset).force(78);break;
+ case 5:target_plan().focus(202);break;
+ case 6:target_list(2,false);break;
+ case 7:st32(ENEMY1+36,999);break;
+ case 8:target_plan().append(201);break;
+ case 9:st8(ENEMY2+35817,0);break;
+ case 10:st32(0xadea28,0x10);break;
+ }
+}
+void target_cancel_case(){
+ after_observe=fault_after_observe;
+ bp::set_hooks({observe,pressed,count_target_focus,
+   [](Cpu&c,unsigned p){return checked_guest_selector(c,p,true);},nullptr,nullptr,battle_body_drawn,primitive_drawn});
+ // The host can see the new picture before the corresponding EE receipt.
+ // Right-click must wait for that exact image just like targeting and wheel.
+ target_birth();target_present();draw_target(150);const auto incoming=post_picture();
+ transport.shown_scene(0,incoming);
+ check(transport.click(tick,320*65536/640,140*65536/448,true).owned,"queued cancel waiting for target ACK");
+ target_accept();check(g_cpu.r[2].sw[0]==-1&&co.battle_binding().active,"cancel outran the displayed body image");
+ check(present_result(incoming,true),"target ACK after cancel click");co.frame_boundary(ram());
+ target_accept();check(g_cpu.r[2].sw[0]==1&&!co.battle_binding().active,"cancel lost its exact displayed target image");
+ for(int selected:{0,1}){
+  target_birth();target_plan().focus(201+selected);target_present();
+  const auto setters=target_setters,dispatches=dispatch_count;
+  const auto before=std::vector<unsigned char>(g_ram+B,g_ram+B+0x1b2ba0);
+  check(transport.click(tick,320*65536/640,140*65536/448,true).owned,"target right click not owned");
+  target_accept();
+  check(g_cpu.r[2].sw[0]==1,"original target cancel did not return1");
+  check(target_setters==setters&&dispatch_count==dispatches,"cancel invoked focus setter");
+  check(std::equal(before.begin(),before.end(),g_ram+B),"cancel committed target or changed target list");
+  check(!co.battle_binding().active,"original return did not retire target owner");
+  check(!transport.click(tick,320*65536/640,140*65536/448,true).owned,"same ACK replay after cancel");
+  check(ld32(0xadea30)==0&&ld32(0xadea28)==0,"cancel wrote global pad");
+ }
+
+ for(unsigned fault=1;fault<=10;++fault){
+  transport.publish_environment({true,true,false,7});target_birth();target_present();
+  check(transport.click(tick,320*65536/640,140*65536/448,true).owned,"queued negative cancel");
+  post_fault=fault;target_accept();
+  check(g_cpu.r[2].sw[0]==-1,"post-staging stale state emitted cancel");
+ }
+ transport.publish_environment({true,true,false,7});target_birth();target_present();
+ check(transport.click(tick,320*65536/640,140*65536/448,true).owned,"queued arbitration cancel");
+ setup_cpu();auto &c=g_cpu;c.r[4].w[0]=TARGET;c.r[29].w[0]=SP-48;c.r[31].w[0]=0x1d14f8;
+ st32(SP-8,0x1cf874);st32(SP+40,0x1d12d8);bp::notify(c,bp::Seam::before_target_selector);
+ c.r[29].w[0]-=16;
+ check(co.selector_pressed(c,{g_ram,kRamSize},0x2000)==0x2000,"native confirm not preserved");
+ check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"late native input revoked target keyboard");
+ check(!click(320,140).generation,"late native input retained target pointer");
+ check(co.selector_pressed(c,{g_ram,kRamSize},0,true)==0,"native confirm left queued cancel");
+ target_accept();check(g_cpu.r[2].sw[0]==-1,"cancel replayed after native confirm");
+ for(bool wide:{false,true}){
+  transport.publish_environment({true,true,wide,7});target_birth();
+  check(!transport.click(tick,100,100,true).owned,"target birth invented cancel surface");
+  target_present(0,false,true,!wide);
+  if(wide)check(!transport.click(tick,100,100,true).owned,"unproved wide target cancel enabled");
+ }
+ transport.publish_environment({true,true,false,7});birth();present();
+ const auto blocked=transport.click(tick,100,100,true);desktop_input::PointerCommand command{};
+ check(!transport.take(tick,blocked.generation,command),"command stage queued target cancel");
+ Cpu inert{};inert.pc=123;inert.budget=42;const auto saved=inert;bp::set_hooks({});
+ check(bp::scoped_cancel_read(inert,17)==17&&!std::memcmp(&inert,&saved,sizeof inert),"default cancel hook not inert");
+}
+
+void target_wheel_case(){
+ after_observe=fault_after_observe;
+ bp::set_hooks({observe,pressed,count_target_focus,
+   [](Cpu&c,unsigned p){return co.selector_pressed(c,{g_ram,kRamSize},p,true);},
+   [](Cpu&c,unsigned p,bool down){return co.battle_navigation_pressed(c,dp::Coordinator::SourceRam{g_ram,kRamSize,+[](std::uint32_t at,std::size_t count){
+       check(at!=0 || count!=kRamSize,"battle navigation observed the entire guest RAM");
+   }},p,down);},nullptr,battle_body_drawn,primitive_drawn});
+ for(int n:{2,8})for(int initial=0;initial<n;++initial)for(int direction:{-1,1}){
+  target_birth();
+  target_list(n,true,initial);
+  target_present();const auto before=dispatch_count;
+  check(transport.wheel(tick,320*65536/640,140*65536/448,-direction).owned,"wheel surface");
+  click(320,140); // queued confirm must be discarded after navigation
+  target_accept();const int h=(n-1-initial+direction+n)%n;
+  check(target_plan().ordinal(tp::Order::descending_z)==h&&target_plan().ordinal(tp::Order::ascending_x)==n-1-h,"original directional wrap/focus mismatch");
+  check(g_cpu.r[2].sw[0]==-1&&co.battle_binding().active,"wheel changed native battle stage");
+  check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"wheel revoked authenticated keyboard lease");
+  check(dispatch_count==before&&target_plan().committed().size()==0,"wheel used host dispatch/target commit");
+  check(ld32(0xadea30)==0&&ld32(0xadea28)==0,"wheel changed pad");
+  target_accept();check(g_cpu.r[2].sw[0]==-1&&target_plan().ordinal(tp::Order::ascending_x)==n-1-h,"queued click or wheel replay");
+  target_present();check(transport.wheel(tick,320*65536/640,140*65536/448,direction).owned,"new ACK did not rearm wheel");
+  target_accept();check(target_plan().ordinal(tp::Order::ascending_x)==initial,"reverse wheel did not restore original selected target");
+ }
+
+ for(unsigned fault=1;fault<=10;++fault){
+  transport.publish_environment({true,true,false,7});target_birth();target_present();
+  check(transport.wheel(tick,320*65536/640,140*65536/448,1).owned,"negative wheel queue");
+  post_fault=fault;target_accept();
+  check(g_cpu.r[2].sw[0]==-1,"stale wheel changed stage");
+  if(fault!=5&&fault!=10)check(target_plan().ordinal(tp::Order::ascending_x)==0,"stale wheel changed target");
+ }
+ transport.publish_environment({true,true,false,7});target_birth();
+ st8(ENEMY1+35793,0);tp::build(TARGET,0,A);
+ target_present();transport.wheel(tick,320*65536/640,140*65536/448,1);target_accept();
+ check(target_plan().ordinal(tp::Order::ascending_x)==0&&g_cpu.r[2].sw[0]==-1,"single target wheel changed state");
+ target_birth();target_present();transport.wheel(tick,-1,100,1);target_accept();
+ check(target_plan().ordinal(tp::Order::ascending_x)==0&&g_cpu.r[2].sw[0]==-1,"outside wheel accepted");
+ target_birth();target_present(0,false,true,true,false);
+ check(!transport.wheel(tick,100,100,1).owned,"failed ACK wheel enabled");
+ target_birth();target_present();transport.wheel(tick,320*65536/640,140*65536/448,1);
+ setup_cpu();auto &c=g_cpu;c.r[4].w[0]=TARGET;c.r[29].w[0]=SP-48;c.r[31].w[0]=0x1d14f8;
+ st32(SP-8,0x1cf874);st32(SP+40,0x1d12d8);bp::notify(c,bp::Seam::before_target_selector);c.r[29].w[0]-=16;
+ check(co.selector_pressed(c,{g_ram,kRamSize},0x2000)==0x2000,"native confirmation changed");
+ check(co.battle_navigation_pressed(c,{g_ram,kRamSize},0,false)==0&&co.battle_navigation_pressed(c,{g_ram,kRamSize},0,true)==0,"native confirmation left pending wheel");
+ target_accept();check(target_plan().ordinal(tp::Order::ascending_x)==0&&g_cpu.r[2].sw[0]==-1,"wheel replay after native confirmation");
+ transport.publish_environment({true,true,true,7});target_birth();target_present(0,false,true,false);
+ check(!transport.wheel(tick,100,100,1).owned,"wide wheel enabled without geometry");
+ transport.publish_environment({true,true,false,7});birth();present();
+ check(transport.wheel(tick,100,100,1).owned,"command wheel surface missing");accept();check(ld16(W+1068)==1,"outside proven ring geometry moved command");
+ bp::set_hooks({});Cpu inert{};const auto saved=inert;
+ check(bp::scoped_navigation_read(inert,17,false)==17&&bp::scoped_navigation_read(inert,19,true)==19&&!std::memcmp(&inert,&saved,sizeof inert),"default navigation hook not inert");
+}
+
+unsigned ring_fault=0;
+void ring_after_observe(Cpu &c,bp::Seam seam){
+ if(seam!=bp::Seam::before_ring_navigation||!ring_fault)return;
+ switch(ring_fault){
+ case 1:transport.publish_environment({true,false,false,7});break;
+ case 2:transport.publish_environment({true,true,false,8});break;
+ case 3:tick+=3;break;
+ case 4:st16(W+1068,1);break;
+ case 5:st32(A+36,999);break;
+ case 6:st8(W+40,1);st8(W+1144,1);st8(A+578,0);break;
+ case 7:st32(W+1480,0);break;
+ case 8:st32(0xadea28,1);break;
+ case 9:{auto saved=ld32(c.r[29].w[0]+16);st32(c.r[29].w[0]+16,0);check(co.battle_ring_read(c,{g_ram,kRamSize},0,0x2b9dc0)==0,"bad ring stack operand");st32(c.r[29].w[0]+16,saved);break;}
+ case 10:st32(W+1464,0x3f800000);break;
+ case 11:st32(W+1136,0);break;
+ case 12:st8(W+1076,1);break;
+ case 13:st32(0xadea30,0x2000);break;
+ case 14:st32(W+1480,0x3f800000);st32(0xa79390,0x3f800000);break;
+ }ring_fault=0;}
+
+void prepare_ring(unsigned initial) {
+ birth();
+ Cpu init{};
+ init.r[4].w[0]=W;
+ init.r[29].w[0]=SP;
+ init.r[31].w[0]=0x77777770;
+ init.budget=100000;
+ ring_ctor_native(init,0,0);
+ const auto flags=ld64(W+1072),extra=ld64(W+1080);
+ const auto speed=ld32(W+1480);
+ birth();
+ st64(W+1072,flags);
+ st64(W+1080,extra);
+ st32(W+1480,speed);
+ st32(W+1472,speed);
+ st16(W+1068,initial);
+ Cpu phase{};
+ phase.r[4].w[0]=W;
+ phase.r[31].w[0]=0x77777770;
+ phase.budget=10000;
+ phase_native(phase,0,0);
+ st32(W+1464,ld32(W+1468));
+}
+
+void ring_case(bool wheel) {
+ if(wheel){
+   after_observe=ring_after_observe;
+   bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus,
+ [](Cpu&c,unsigned p){return co.selector_pressed(c,{g_ram,kRamSize},p,true);},
+ [](Cpu&c,unsigned p,bool d){return co.battle_navigation_pressed(c,{g_ram,kRamSize},p,d);},
+ [](Cpu&c,unsigned p,unsigned pc){return co.battle_ring_read(c,dp::Coordinator::SourceRam{g_ram,kRamSize,+[](std::uint32_t at,std::size_t count){
+       check(at!=0 || count!=kRamSize,"battle navigation observed the entire guest RAM");
+   }},p,pc);},nullptr,primitive_drawn});
+ } else {
+   bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus});
+ }
+ for(bool pressed_edge:{false,true})for(unsigned pad:{0x20u,0x80u})for(int initial=0;initial<3;++initial){
+  if(wheel && !pressed_edge)continue;
+  prepare_ring(initial);
+  if(wheel)present();
+  const auto before=dispatch_count;
+  st32(0xadea28,wheel ? 0xffff0000u : pad);
+  const int direction=pad==0x80 ? 1 : -1;
+  if(wheel)check(transport.wheel(tick,300*65536/640,190*65536/448,direction).owned,"wheel queue");
+  accept(!wheel && pressed_edge ? pad : 0);
+  const unsigned expected=pressed_edge ? (initial+(pad==0x20?1:2))%3 : initial;
+  check(ld16(W+1068)==expected,"original ring selector edge/repeat mismatch");
+  check(dispatch_count==before,"ring dispatched checked setter");
+  check(g_cpu.r[2].sw[0]==-1,"ring navigation exited command stage");
+  check((ld32(W+1472)>>31)==unsigned(pad==0x80),"native animation sign mismatch");
+  if(wheel){
+   check(ld32(0xadea28)==0xffff0000u&&ld32(0xadea30)==0,"wheel mutated global pad");
+   check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"wheel lost keyboard lease");
+  }
+  st32(0xadea28,0);
+  st32(0xadea30,0);
+  accept();
+  check(ld16(W+1068)==expected,"neutral ring input replay");
+  if(!wheel)continue;
+  for(int i=0;i<64;++i)accept();
+  check(ld32(W+1464)==ld32(W+1468),"original ring animation did not settle");
+  present();
+  check(transport.wheel(tick,300*65536/640,190*65536/448,-direction).owned,"reverse wheel queue");
+  accept();
+  check(ld16(W+1068)==unsigned(initial),"reverse native wheel");
+ }
+ if(!wheel)return;
+
+ for(unsigned fault=1;fault<=14;++fault){
+  if(fault==13)continue;transport.publish_environment({true,true,false,7});unsigned initial=0;
+  prepare_ring(initial);
+  present();transport.wheel(tick,300*65536/640,190*65536/448,1);ring_fault=fault;const auto before=dispatch_count;accept();
+  check(ld16(W+1068)==(fault==4?1:0),"stale ring wheel moved selector");check(dispatch_count==before,"stale wheel invoked setter");st32(0xa79390,0x3dfa35d9);
+ }
+ transport.publish_environment({true,true,false,7});
+
+ {unsigned initial=1;prepare_ring(initial);
+  st8(W+41,1);st8(W+1176,1);st8(A+581,0);present();
+  transport.wheel(tick,300*65536/640,190*65536/448,1);ring_fault=13;
+  setup_cpu();g_cpu.budget=1000000;g_cpu.r[4].w[0]=B;g_cpu.r[29].w[0]=SP+48;g_cpu.r[31].w[0]=0x1cf874;
+  accepted_native(g_cpu,0,0);check(g_cpu.pc==0x1cf874&&g_cpu.r[2].sw[0]==-1&&ld16(W+1068)==1,"native disabled confirm arbitration");
+  st32(0xadea30,0);accept();check(ld16(W+1068)==1,"native confirm left pending wheel");
+ }
+ for(unsigned mode=0;mode<2;++mode){unsigned initial=0;prepare_ring(initial);
+  transport.publish_environment({true,true,false,7});
+  if(mode==1){render_sword();submit(false);}else present();
+  auto result=transport.wheel(tick,mode==0?1:300*65536/640,mode==0?1:190*65536/448,1);
+  if(mode)check(!result.owned,"failed ACK admitted ring wheel");accept();check(ld16(W+1068)==0,"unproven ring wheel moved");
+ }
+ transport.publish_environment({true,true,true,7});
+ {unsigned initial=0;prepare_ring(initial);
+  // Source x=[410,470] appears at [387.5,432.5] on the wide display.
+  present(130);const auto before=dispatch_count;
+  const auto wheel_wide=[](int x){return transport.wheel_window(tick,2*x,305,{0,0,1280,720},7,-1);};
+  wheel_wide(455);accept();check(ld16(W+1068)==0,"wide wheel navigated at untransformed icon coordinates");
+  check(wheel_wide(400).generation!=0,"wide wheel did not acquire the shown ring");
+  accept();check(ld16(W+1068)==1&&dispatch_count==before&&g_cpu.r[2].sw[0]==-1,
+                 "wide wheel did not select the next command in the original ring");
+ }
+ transport.publish_environment({true,true,false,7});
+}
+
+void hover_case(){
+ birth();
+ constexpr unsigned icon=SP-640;
+ for(unsigned offset : {64,68,72,76}) st32(icon+offset,128);
+ present();
+ const auto color=source_draws[0].vertices[0].rgba;
+ const auto before=dispatch_count;
+ for(int x:{316,317,318}){
+  transport.hover_window(tick,x,190,{0,0,640,448},7);
+  accept();
+  check(dispatch_count==before && ld16(W+1068)==1 && ld16(A+598)==8,"motion rotated the command ring");
+  present();
+  const auto tint=source_draws[0].vertices[0].rgba;
+  check(color!=tint && (color>>24)==(tint>>24),"hover missed icon or changed alpha");
+ }
+ transport.cancel_hover();
+ present();
+ check(source_draws[0].vertices[0].rgba==color,"hover survived pointer exit");
+ click(320,190);
+ accept();
+ check(dispatch_count==before+1 && ld16(A+598)==0,"click after hover did not confirm the icon");
+ target_birth();
+ target_present();
+ transport.hover_window(tick,320,140,{0,0,640,448},7);
+ target_accept();
+ check(target_plan().ordinal(tp::Order::ascending_x)==1 && target_plan().committed().empty(),
+       "target hover must move only the target cursor");
+}
+
 /* SDL BATTLE HOST */
 int main(int argc,char **argv){try{
  check(argc==2||argc==3,"ELF and optional source fault");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
  bp::set_hooks({observe,pressed,count_target_focus,
      [](Cpu &c,unsigned original){return checked_guest_selector(c,original,true);},
-     nullptr,nullptr,battle_body_drawn,primitive_drawn});check(co.bind_cold_boot(bp::retail_sha256),"actual SHA binding");
+     nullptr,nullptr,battle_body_drawn,primitive_drawn,
+     [](unsigned stack,unsigned primitive){return co.battle_icon_hovered(stack,primitive,draw_ram(stack));}});
+ check(co.bind_cold_boot(bp::retail_sha256),"actual SHA binding");
 #ifdef AT1_BATTLE_SDL_HOST
- sdl_battle_host();co.cancel();return 0;
+ if(argc==3 && std::string_view(argv[2])=="sdl"){sdl_battle_host();co.cancel();return 0;}
 #endif
  transport.publish_environment({true,true,false,7});
  if(argc==3) {
+  const std::string_view scenario=argv[2];
+  target_wheel=scenario=="target-wheel";
+  ring_navigation=scenario=="ring" || scenario=="ring-wheel";
+  forbid_target_commit=target_wheel || scenario=="target-cancel";
+  if(ring_navigation || forbid_target_commit || scenario=="hover"){
+   if(scenario=="hover")hover_case();
+   else if(ring_navigation)ring_case(scenario=="ring-wheel");
+   else if(target_wheel)target_wheel_case();
+   else target_cancel_case();
+   co.cancel();
+   std::cout<<scenario<<" PASS\n";
+   return 0;
+  }
   struct SourceCase {bp::Seam seam;unsigned pc;};
   const SourceCase cases[]{
    {bp::Seam::command_enter,0x1d04c8},{bp::Seam::command_ready,0x1d0698},
@@ -434,6 +733,21 @@ int main(int argc,char **argv){try{
  birth();present();click();render_sword(130);submit(false);before=dispatch_count;accept();
  check(dispatch_count==before+1&&ld16(A+598)==0,"failed Present discarded the visible sword's action");
  battle_picture_retirement_proof();
+ // A held image remains actionable. This does not extend an old event.
+ birth();present();tick+=12;co.frame_boundary(ram());before=dispatch_count;
+ check(click().generation!=0,"held displayed sword unavailable");accept();
+ check(dispatch_count==before+1&&ld16(A+598)==0,"held image lost fresh action");
+ // A delayed pre-navigation image cannot steal control back after key-up.
+ birth();present();render_sword();const auto older=post_picture();
+ setup_cpu();st32(0xadea28,0xffff0020u);bp::notify(g_cpu,bp::Seam::before_selector);st32(0xadea28,0);
+ check(present_result(older,true),"in-flight pre-navigation ACK missing");co.frame_boundary(ram());
+ check(!click().generation,"late pre-navigation ACK rearmed stale sword");
+ present();render_sword();
+ setup_cpu();st32(0xadea28,0xffff0020u);bp::notify(g_cpu,bp::Seam::before_selector);st32(0xadea28,0);
+ submit();check(!click().generation,"pre-navigation draw submitted after key-up rearmed stale sword");
+ check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"held input dropped the keyboard lease");
+ present();before=dispatch_count;check(click().generation!=0,"post-navigation image refused");accept();
+ check(dispatch_count==before+1&&ld16(A+598)==0,"fresh post-navigation sword missed");
  birth();present();render_sword(130);
  const auto next=post_picture();
  transport.shown_scene(0,next,{},{});
@@ -457,6 +771,17 @@ int main(int argc,char **argv){try{
  auto target_before=target_setters;target_accept();
  check(target_setters==target_before+1&&target_plan().committed_at(0)==202&&target_plan().committed().size()==1&&!co.battle_binding().active,"coordinator target -> original commit");
  check(ld32(0xadea28)==0xffff0000u,"target commit changed native neutral encoding");
+ // The acknowledged target can arrive after newer disjoint bodies fill
+ // the mailbox, then remain visible while a new event crosses two EE ticks.
+ target_birth();
+ for(int i=0;i<8;++i){draw_target(150);post_picture();}
+ draw_target();const auto shown_target=post_picture();
+ for(int i=0;i<25;++i){draw_target(150);post_picture();}
+ check(present_result(shown_target,true),"late exact target ACK missing");co.frame_boundary(ram());
+ check(click(320,140).generation!=0,"displayed enemy unavailable");target_before=target_setters;
+ tick+=2;target_accept();
+ check(target_setters==target_before+1&&target_plan().committed_at(0)==202,"late body did not commit the displayed enemy");
+ sealed.clear();
  // Same production coordinator -> transport -> original setter/commit with
  // projected seam bytes in SPR. Empty scratch forwarding would lose this hit.
  target_birth();target_present(0,true);check(click(320,140).owned,"target published after ACK with invalid SPR packet");
@@ -566,8 +891,8 @@ int main(int argc,char **argv){try{
  // Transport's legacy event freshness stays separate from clicked image token.
  transport.publish({desktop_input::SurfaceKind::menu,999,tick-1,false,false});transport.click(tick,1,2,false);
  desktop_input::PointerCommand command{};check(transport.take(tick,999,command)&&command.frame==tick&&command.presented_frame==tick-1,"transport clocks conflated");
- // The renderer can intentionally display an original three ticks after
- // collection. Credit belongs to that exact shown source, not the mouse event.
+ // Playout can separate the presented picture from the input clock.
+ // The event still has only two ticks, independent of the displayed source.
  constexpr unsigned delay=1u;
  for(unsigned event_age:{0u,2u,3u}){
   birth();render_sword();submit(true,true,true,delay);
@@ -579,11 +904,11 @@ int main(int argc,char **argv){try{
  target_birth();target_present(0,false,true,true,true,delay);
  check(click(320,140).generation!=0,"shown delayed original did not publish enemy hit");
  // A subsequent original moves the enemy; the queued click still belongs
- // to the older displayed geometry and its recorded delay.
+ // to the older displayed geometry, not the latest draw.
  target_present(150);
  target_before=target_setters;target_accept();
  check(target_setters==target_before+1&&target_plan().committed_at(0)==202&&target_plan().committed().size()==1,
-       "new picture removed the older enemy hit or its playout credit");
+       "new picture removed the older admitted enemy hit");
  transport.reset_scene_timeline(0);
  // Keyboard lease follows authenticated stage/actor/turn, not click age.
  for(bool wide:{false,true})for(bool target:{false,true}){
@@ -619,20 +944,34 @@ int main(int argc,char **argv){try{
 '''
 
 
-def test_battle_desktop_kernel_coordinator(tmp_path):
-    output = run_battle_desktop(tmp_path)
-    assert 'battle desktop kernel/coordinator immutable ACK + original setter/command/target PASS' in output
-    print(output.strip())
+@pytest.fixture(scope='module')
+def battle_desktop(tmp_path_factory):
+    # All scenarios start a fresh process. Compile the AOT and coordinator
+    # once even when the SDL queue is available alongside the bare transport.
+    try:
+        sdl = sdl_flags()
+    except SkipTest:
+        sdl = None
+    return build_battle_desktop(tmp_path_factory.mktemp('battle-desktop'), sdl)
 
 
-def test_battle_source_notifications_refuse_changed_instructions(tmp_path):
-    run_battle_desktop(tmp_path, source_faults=True)
+def test_battle_desktop_kernel_coordinator(battle_desktop):
+    run_native(*battle_desktop, expect=('battle desktop kernel/coordinator immutable ACK + original setter/command/target PASS',))
 
 
-def test_sdl_battle_desktop(tmp_path):
-    output = run_battle_desktop(tmp_path, sdl_flags())
-    assert 'SDL queued LMB -> original Attack0 -> original target commit enemy202/count1 PASS' in output
-    print(output.strip())
+def test_battle_source_notifications_refuse_changed_instructions(battle_desktop):
+    for case in range(18):
+        run_native(*battle_desktop, case)
+
+
+@pytest.mark.parametrize('scenario', ['target-cancel', 'target-wheel', 'ring', 'ring-wheel', 'hover'])
+def test_battle_navigation(battle_desktop, scenario):
+    run_native(*battle_desktop, scenario, expect=(f'{scenario} PASS',))
+
+
+def test_sdl_battle_desktop(battle_desktop):
+    sdl_flags()
+    run_native(*battle_desktop, 'sdl', expect=('SDL queued LMB -> original Attack0 -> original target commit enemy202/count1 PASS',))
 
 
 def sdl_host_fixture():
@@ -655,8 +994,7 @@ def sdl_host_fixture():
     return fixture
 
 
-def run_battle_desktop(tmp_path, sdl=None, source_faults=False):
-    global ELF
+def build_battle_desktop(tmp_path, sdl=None):
     assert os.environ.get('AGENT_OUT_DIR'), 'run through agent-storage'
     ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
     if ELF is None or not ELF.is_file():
@@ -682,58 +1020,71 @@ def run_battle_desktop(tmp_path, sdl=None, source_faults=False):
 '''+headers[hi:]
     # Keep the independent complete matrix-unit pin beside the actual source.
     matrix = transformed['unit_0090.cpp']
-    assert hashlib.sha256(matrix.encode()).hexdigest() == 'e8b4bb0aba3a9eb45fb597e37ed6b7d7a4d648de078ca522cb6974a094a3416f'
+    assert hashlib.sha256(matrix.encode()).hexdigest() == 'ae198ac183e15997398b67c3f275fcdd839e0113dd6f8b20307d9c7aaf9909c9'
     for name, text, lo, hi in [
         ('init_native', u7, 0x11f3fc, 0x11f420), ('dimensions_native', u7, 0x11f420, 0x11f540),
         ('clear_native', u7, 0x11f3d0, 0x11f3fc), ('identity_native', matrix, 0x341f68, 0x341f90),
         ('sincos_native', matrix, 0x341f90, 0x342008), ('rotate_native', matrix, 0x342158, 0x342200),
     ]:
         bodies += wrap(name, part(text, lo, hi))
+    # Resolve the original constructors only in ring cases. Other selectors
+    # continue to trap unexpected dependencies as in the isolated witnesses.
+    decls = 'bool ring_navigation=false, target_wheel=false, forbid_target_commit=false;\n'
+    for name, unit, entry, lo, hi in (
+        ('move_native', '0007', 148, 0x11efbc, 0x11f31c),
+        ('selector_ctor_native', '0007', 127, 0x11e6d4, 0x11e7ac),
+        ('ring_ctor_native', '006E', None, 0x2b9a28, 0x2b9b50),
+        ('icon_ctor_native', '006E', 127, 0x2b99f8, 0x2b9a28),
+        ('animation_ctor_native', '000F', 138, 0x13ce0c, 0x13ce60),
+    ):
+        decls += f'void {name}(Cpu&,unsigned,unsigned);\n'
+        bodies += wrap(name, part(transformed[f'unit_{unit}.cpp'], lo, hi))
+        if entry is not None:
+            marker = f'void unit_{unit}(Cpu &c,unsigned e,unsigned d){{'
+            assert headers.count(marker) == 1
+            headers = headers.replace(marker, marker + f'if(ring_navigation && e=={entry})return {name}(c,0,d);')
     target_unit = compilation('resource',elf=ELF).files['unit_0038.cpp'].decode()
     headers = headers.replace('void unit_0038(Cpu &c,unsigned e,unsigned)', 'void unit_0038(Cpu &c,unsigned e,unsigned d)')
-    headers = headers.replace('if(e!=304)throw', 'if(e==322){target_input_native(c,0,d);return;}if(e==272){target_query_native(c,0,d);return;}if(e==294){target_commit_native(c,0,d);return;}if(e!=304)throw')
+    assert headers.count('if(e!=304)throw') == 1
+    headers = headers.replace('if(e!=304)throw', """
+ if(e==322)return target_input_native(c,0,d);
+ if(target_wheel && (e==286 || e==279)){c.pc=c.r[31].w[0];return;}
+ if(e==272)return target_query_native(c,0,d);
+ if(e==294){
+  if(forbid_target_commit)throw std::runtime_error("forbidden attack target commit");
+  return target_commit_native(c,0,d);
+ }
+ if(e!=304)throw""")
     headers = headers.replace('if(e!=430)throw', 'if(e==429||e==447){c.pc=c.r[31].w[0];return;}if(e!=430)throw')
     for name,lo,hi in [('target_input_native',0x1e2704,0x1e2988),
                        ('target_query_native',0x1e2214,0x1e2228),('target_commit_native',0x1e2448,0x1e2468),
                        ('target_accept_native',0x1d14bc,0x1d15e8)]:
         bodies += wrap(name,part(u34 if name=='target_accept_native' else target_unit,lo,hi))
-    prefix = (ROOT/'tests/input/recipe_desktop_fixture.cpp').read_text().split('// REUSED FIXTURE HERE')[0]
-    extras = fixture.HARNESS[fixture.HARNESS.index('void slow_ld128'):fixture.HARNESS.index('bool preempt')]
+    extras = fixture.HARNESS[fixture.HARNESS.index('// Exact runtime cop.cpp'):fixture.HARNESS.index('}\nusing namespace ps2;')]
     constants = fixture.HARNESS[fixture.HARNESS.index('constexpr unsigned B='):fixture.HARNESS.index('bp::Bridge bridge')]
     definitions = fixture.HARNESS[fixture.HARNESS.index('void fixture('):fixture.HARNESS.index('bp::Event event(')]
     definitions = definitions.replace('bridge.reset();live={B,A,1,bp::Stage::command,true};env={11,7,true,true};', '')
     definitions = definitions.replace('click_pending=false;', '')
-    decls = fixture.HARNESS[fixture.HARNESS.index('void setter_native'):fixture.HARNESS.index('int native_stage=')]
+    decls += fixture.HARNESS[fixture.HARNESS.index('void setter_native'):fixture.HARNESS.index('int native_stage=')]
     decls += '\nvoid target_input_native(Cpu&,unsigned,unsigned);void target_query_native(Cpu&,unsigned,unsigned);void target_commit_native(Cpu&,unsigned,unsigned);void target_accept_native(Cpu&,unsigned,unsigned);\n'
     decls += '\nvoid init_native(Cpu&,unsigned,unsigned);void dimensions_native(Cpu&,unsigned,unsigned);void clear_native(Cpu&,unsigned,unsigned);\nvoid identity_native(Cpu&,unsigned,unsigned);void sincos_native(Cpu&,unsigned,unsigned);void rotate_native(Cpu&,unsigned,unsigned);\n'
     source = tmp_path/'battle-desktop.cpp'
     sdl_headers = ('#include "at1_host_input.hpp"\n#include "input_dispatcher.hpp"\n#include "presentation.hpp"\n' if sdl else '')
     harness = HARNESS.replace('/* SDL BATTLE HOST */', sdl_host_fixture()) if sdl else HARNESS
-    source.write_text(sdl_headers+'#include "at1_primitive_source.hpp"\n#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+prefix+
+    source.write_text(sdl_headers+'#include "at1_primitive_source.hpp"\n'+DESKTOP_PREAMBLE+
                       '\nnamespace ps2{'+extras+'}\nusing namespace ps2;namespace bp=ps2::at1_battle_pointer;\nvoid check(bool b,const char*m){if(!b)throw std::runtime_error(m);}\n'+
                       constants+decls+'\nint native_stage=-1,draw_x=-1,draw_y=-1;\nauto ram(){return std::span<const std::uint8_t>(g_ram,kRamSize);}\n'+definitions+headers+bodies+harness)
     binary = tmp_path/'battle-desktop'
-    inc = ['-I'+str(RUNTIME/path) for path in ('runtime/include', 'engine/include', 'host')]
-    inc.extend('-I' + str(ROOT / directory) for directory in ('native', 'tests'))
-    flags, libs = sdl if sdl else ([], [])
-    sdl_sources = [RUNTIME/'host/keymap.cpp'] if sdl else []
-    # GCC diagnoses Clang's AOT tail attribute and the fixture's byte snapshot
-    # of Cpu; Clang does not recognize GCC's class-memaccess warning name.
-    gnu_flags=[] if 'clang' in Path(cxx).name else ['-Wno-attributes','-Wno-class-memaccess']
-    checked([cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-parameter','-Wno-misleading-indentation',*gnu_flags,
-             '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', '-pthread', *inc, *flags,
-             *(['-DAT1_BATTLE_SDL_HOST'] if sdl else []),
-             '-DAT1_KERNEL_CPP="'+str(RUNTIME/'runtime/src/kernel.cpp')+'"', source,
-             *[ROOT/'native'/(n+'.cpp') for n in PC_DESKTOP_LINK_MODULES],
-             *sdl_sources, *libs, '-Wl,--gc-sections', '-o', binary])
-    if source_faults:
-        for case in range(18):
-            checked([binary, ELF, case])
-        return 'source notification rejection PASS'
-    return checked([binary, ELF])
-
-
-
-
-
-
+    sources = [source, *(ROOT/'native'/(n+'.cpp') for n in PC_DESKTOP_LINK_MODULES)]
+    flags = ['-O1', *WARNINGS, *SECTIONS, '-pthread', '-Wno-unused-label', '-Wno-unused-parameter',
+             '-Wno-misleading-indentation', '-Wno-unused-function',
+             '-DAT1_KERNEL_CPP="'+str(RUNTIME/'runtime/src/kernel.cpp')+'"']
+    if 'clang' not in Path(shlex.split(cxx)[0]).name:
+        flags.extend(('-Wno-attributes', '-Wno-class-memaccess'))
+    if sdl:
+        sources.append(RUNTIME/'host/keymap.cpp')
+        flags.extend(('-DAT1_BATTLE_SDL_HOST', *sdl[0]))
+    includes = (RUNTIME/'runtime/include', RUNTIME/'engine/include', RUNTIME/'host', ROOT/'native', ROOT/'tests')
+    NativeProgram(tuple(sources), includes, tuple(flags), ('-Wl,--gc-sections', *(sdl[1] if sdl else ())),
+                  compiler=cxx, compiler_env=None, sanitize_env='AT1_SYSTEM_MENU_SANITIZE', timeout=180).build(binary)
+    return binary, ELF

@@ -40,7 +40,12 @@ extern thread_local LabelEdits label_edits;
 inline constexpr unsigned dialogue_caller=0x13e8c0, dialogue_loop=0x13e9c0;
 inline constexpr unsigned dialogue_frame=2160, dialogue_mark=2100, dialogue_count=2104;
 inline constexpr unsigned dialogue_signature=0xd1a1090e;
-inline constexpr unsigned max_dialogue_glyphs=(2096-64)/10;
+inline constexpr unsigned scaled_dialogue_signature=0xd1a1090f;
+constexpr unsigned journal_stride(unsigned mark) {
+    return mark==dialogue_signature ? 10 : mark==scaled_dialogue_signature ? 12 : 0;
+}
+inline constexpr unsigned journal_bytes=2096-64;
+inline constexpr unsigned max_dialogue_glyphs=journal_bytes/journal_stride(dialogue_signature);
 
 // This is immutable logical text ink, not a retained frame or a draw
 // receipt. Stable internal faces may reuse only an exact AOT journal.
@@ -50,6 +55,7 @@ struct DialogueInk {
         std::uint32_t rgba{};
         int x16{},y16{};
         char32_t scalar{};
+        unsigned scale{100};
         bool operator==(const Glyph &) const = default;
     };
     struct Key {
@@ -70,6 +76,7 @@ inline constexpr unsigned translated_dialogue_bound=4096;
 struct DialogueSourceProof {
     std::array<std::uint8_t,translated_dialogue_bound> bytes{};
     std::size_t size{};
+    unsigned mark{};
     ui::LabelRaster raster{};
     std::uint64_t font_generation{};
 };

@@ -143,7 +143,7 @@ inline std::u32string keyboard_hint(std::uint64_t packed) {
 
 inline void paint(Cpu &cpu,unsigned index,screen_source::Draw &draw) {
     constexpr std::uint64_t object=0xca00000000000000ull;
-    const at1_tim2_transfer::SourceIdentity source{object+index+1,0,0};
+    const scene_source::ImageSource source{object+index+1,0,0};
     const auto &caption=captions.at(index);
     const unsigned scale=caption.width==256 ? 2 : ui::label_raster_density;
     const unsigned width=std::bit_ceil(caption.width*scale+1),height=std::bit_ceil(caption.height*scale+1);

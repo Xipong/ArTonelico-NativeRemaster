@@ -70,7 +70,7 @@ int main() {
             (cmd==C::fullscreen||cmd==C::render_percent||cmd==C::fps||
              (cmd==C::resolution&&!candidate.fullscreen)||cmd==C::aspect||cmd==C::cursor||cmd==C::language||
               cmd==C::audio_output||cmd==C::background_audio||cmd==C::soundtrack||cmd==C::wall_textures);
-        const auto scene=menu::chrome_scene(binding,menu::prepared_page->model,0,0,c);
+        const auto scene=menu::page_scene(c,binding,*menu::prepared_page,0,0).sprites;
         assert(std::count_if(scene.begin(),scene.end(),[](const auto &s){
             return s.source.width==16 && s.source.height==20;
         })==(adjust?2:0));
@@ -90,29 +90,35 @@ int main() {
     assert(line(4)=="> Present cap: Unlimited");
     std::u32string translated;assert(at1::pc_settings::russian_line(4,menu::prepared_page->model,translated) && translated==U"> Лимит FPS: выкл.");
     put64(h+24,4);menu::decorate_page(c,binding);assert(line(8)=="Waiting for host...");
-    assert(!menu::child_adjustable(host,3,true));
+    assert(!menu::child_adjustable(host,menu::prepared_page->model.controls,3,true));
     put64(h+24,0);host.note={at1::settings::StatusCode::diagnostic,"REVERT FAILED: error"};
     menu::host_publish(host);menu::decorate_page(c,binding);assert(line(8)=="REVERT FAILED: error");
     g_ram[owner+20]=2;host.widescreen=true;menu::host_publish(host);menu::decorate_page(c,binding);
     for(unsigned i=0;i<7;++i) {
-        const auto r=menu::child_plate(i,true);
-        assert(r.x==43+4*i && r.width==384);
+        const auto r=menu::child_plate(i);
+        assert(r.x==98+44*i/6 && r.width==262 && r.height==30);
     }
-    const auto help=menu::help_plate(binding,true);assert(help.x==67 && help.y==302 && help.width==384);
-    const auto title=menu::text_style(0,binding,true),row=menu::text_style(1,binding,true);
-    assert(title.x==53 && title.y==4 && title.size==14);
-    assert(row.x==53 && row.y==33 && row.size==14);
-    const auto selected=menu::child_plate(2,true);
-    assert(menu::child_arrow(selected,false,true).x==31 && menu::child_arrow(selected,true,true).x==439);
+    const auto help=menu::help_plate(binding);assert(help.x==142 && help.y==302 && help.width==262);
+    const auto title=menu::text_style(0,binding),row=menu::text_style(1,binding);
+    assert(title.x==108 && title.y==4 && title.size==14);
+    assert(row.x==108 && row.y==33 && row.size==14);
+    const auto selected=menu::child_plate(2);
+    assert(menu::child_arrow(selected,false).x==92 && menu::child_arrow(selected,true).x==378);
     host.widescreen=false;menu::host_publish(host);menu::decorate_page(c,binding);
-    assert(menu::child_plate(0,false).x==56 && menu::child_plate(0,false).width==322);
+    assert(menu::child_plate(0).x==98 && menu::child_plate(0).width==262);
     binding.widget_bytes=47*48;
     g_ram[owner+20]=6;put32(h+12,1);put32(owner,h+menu::root_offset);menu::decorate_page(c,binding);
-    auto entry_scene=menu::chrome_scene(binding,menu::prepared_page->model,0,0,c);
-    assert(entry_scene.size()==9 && entry_scene.front().additive && line(9)=="  PC settings");
+    auto entry_scene=menu::page_scene(c,binding,*menu::prepared_page,0,0).sprites;
+    // The campaign wrapper also owns the desktop exit on the same row.
+    // A selected action has the same plate, additive selection and bezel
+    // order as its neighbours, not just an unframed highlight.
+    assert(entry_scene.size()==33 && !entry_scene[0].additive && entry_scene[9].additive);
+    assert(!entry_scene[18].additive && !entry_scene[21].additive);
+    assert(line(9)=="  PC settings" && line(10)=="  Quit to desktop");
     g_ram[owner+20]=5;menu::decorate_page(c,binding);
-    entry_scene=menu::chrome_scene(binding,menu::prepared_page->model,0,0,c);
-    assert(entry_scene.size()==9 && !entry_scene.front().additive && line(9)=="  PC settings");
+    entry_scene=menu::page_scene(c,binding,*menu::prepared_page,0,0).sprites;
+    assert(entry_scene.size()==24 && !entry_scene.front().additive && line(9)=="  PC settings");
+    assert(!entry_scene[12].additive && line(10)=="  Quit to desktop");
     g_ram[owner+20]=6;menu::decorate_page(c,binding);
     const auto before=std::vector<std::uint8_t>(g_ram+h,g_ram+h+menu::extra_bytes);
     c.r[31].d[0]^=4;menu::decorate_page(c,binding);assert(std::equal(before.begin(),before.end(),g_ram+h));
@@ -211,8 +217,8 @@ int main() {
         menu::decorate_page(decoration,binding);
         candidate.page=menu::prepared_page;
         menu::pointer_draw=candidate;menu::pointer_binding=binding;menu::pointer_pending_draw=true;
-        menu::PointerSnapshot presented{};
-        assert(menu::pointer_collect(10,1,presented) && menu::pointer_present(presented,100));
+        const auto *presented=menu::pointer_collect(10,1,true);
+        assert(presented && menu::pointer_present(*presented,100));
         bridge.publish({desktop_input::SurfaceKind::menu,100,10,false,true,true});
         assert(bridge.click(10,32768,32768,false).owned);
         c={};c.r[16].d[0]=owner;c.r[29].d[0]=owner-32;

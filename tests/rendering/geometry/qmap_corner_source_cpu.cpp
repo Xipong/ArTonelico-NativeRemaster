@@ -1,6 +1,7 @@
 // Exact retail local writers are the oracle for source vertices, fog and
 // material calls. The production owner publishes an immutable mesh reference
 // and pose; the old packet path exists only in the generated test oracle.
+#include "../../fixtures/ram_probe.hpp"
 #include "at1_qmap_atlas.hpp"
 #include "units.hpp"
 #include <array>
@@ -477,7 +478,7 @@ static void exercise_registered_room_qmap() {
     constexpr unsigned unrelated=0x1858000;
     unsigned completed=0;
     const auto queue_capture=[&] {
-        defer_ram_write(unrelated,1,[&](std::uint8_t *out) {
+        publish_ram_probe(unrelated,1,[&](std::uint8_t *out) {
             *out=0x5a;
             ++completed;
         });
@@ -491,11 +492,11 @@ static void exercise_registered_room_qmap() {
     static scene_source::WorldRoomView room_view;
     static unsigned first_seen,count_seen;
     static std::uint64_t sample_seen;
-    at1_geometry::world_room_submit.store(+[](Cpu &,const std::shared_ptr<const at1_geometry::WorldRoomDirectory> &directory,unsigned room,
+    at1_geometry::world_room_submit.store(+[](Cpu &,
         const std::shared_ptr<const at1_geometry::WorldRoomRoster> &placements,
         const std::shared_ptr<const scene_source::Camera> &camera,unsigned first,unsigned size,
         const scene_source::WorldRoomView &view) {
-        check(directory->at(room)==placements->segments,"field room directory");
+        check(view.visibility==placements->room,"field room geometry owner");
         held=placements;room_view=view;first_seen=first;count_seen=size;sample_seen=camera->sample;
         for(unsigned i=first;i<first+size;++i) {
             const auto &item=(*placements)[i];
@@ -517,6 +518,22 @@ static void exercise_registered_room_qmap() {
     run(0);check(count_seen==5 && first_seen==0 && !at1_texture_manager::image_ready(cold),
           "the first unbound resource splits its source order");
     queue_capture();
+    // One slot can own both a fog boundary and a deferred upload. Clearing
+    // either reason must not admit that slot past the other.
+    const auto fade_cold=[&](unsigned alpha) {
+        Cpu change{};
+        set32(change.r[4],roster+48*5+16);
+        set32(change.r[5],alpha);
+        change.f[12]=std::bit_cast<unsigned>(1.f);
+        rooms.approach(change);
+    };
+    fade_cold(174);
+    fade_cold(255);
+    run(0);check(count_seen==5,"fog reset cannot hide a cold texture");
+    fade_cold(174);
+    run(5);check(count_seen==1 && room_view.fog==174,"admission preserves the cold tile's fog");
+    run(0);check(count_seen==5,"an upload cannot clear an active fog boundary");
+    fade_cold(255);
     run(5);check(count_seen==5 && first_seen==5 && at1_texture_manager::image_ready(cold),
           "the resource is prepared when its placement is actually visited");
     check(completed==1,"cold Qmap texture upload waited for unrelated deferred pixels");
@@ -1045,7 +1062,7 @@ static void exercise_deferred_mesh_bytes() {
     constexpr unsigned mesh=0x1870000, unrelated=0x1880000;
     for(unsigned i=0;i<64;i+=4)st32(mesh+i,0);
     unsigned completed=0;
-    defer_ram_write(unrelated,4,[&](std::uint8_t *out) {
+    publish_ram_probe(unrelated,4,[&](std::uint8_t *out) {
         ++completed;
         std::memset(out,0xa5,4);
     });
@@ -1053,15 +1070,16 @@ static void exercise_deferred_mesh_bytes() {
     check(before && before->count==4 && before->vertices[0].local[0]==0.f,
           "Qmap geometry did not read the authored quad");
     check(completed==0,"Qmap mesh decoding waited for unrelated deferred pixels");
-    defer_ram_write(mesh,4,[&](std::uint8_t *out) {
+    publish_ram_probe(mesh,4,[&](std::uint8_t *out) {
         ++completed;
         const float x=17.f;
         std::memcpy(out,&x,sizeof x);
     });
     const auto after=at1_qmap_atlas::world_geometry<1>(mesh);
-    check(completed==2 && after && after!=before &&
+    check(completed==1 && after && after!=before &&
           after->vertices[0].local[0]==17.f && before->vertices[0].local[0]==0.f,
-          "Overlapping deferred writes did not invalidate Qmap geometry in order");
+          "Only the mesh write should invalidate Qmap geometry");
+    check(ld32(unrelated)==0xa5a5a5a5 && completed==2,"unrelated device bytes were lost");
 }
 static void exercise_equal_mesh_backing() {
     constexpr unsigned left=0x1871000,right=0x1871100;

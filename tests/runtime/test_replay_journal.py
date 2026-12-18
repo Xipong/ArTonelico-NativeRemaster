@@ -88,7 +88,7 @@ def test_retail_replay_checks_only_observations_in_the_recording(tmp_path):
     player = Path(os.environ["AT1_RETAIL_PLAYER"]).resolve(strict=True)
     install = Path(os.environ["AT1_INSTALLED_GAME_DATA"]).resolve(strict=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("PS2_")}
-    env.update(PS2_THREADS="1", PS2_NO_LIMIT="1", PS2_NO_WATCHDOG="1")
+    env.update(PS2_NO_LIMIT="1", PS2_NO_WATCHDOG="1")
 
     def run(name, *args):
         folder = tmp_path / name

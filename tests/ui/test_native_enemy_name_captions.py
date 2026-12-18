@@ -2,11 +2,8 @@
 import hashlib
 import os
 from pathlib import Path
-import shlex
 import struct
-import subprocess
 import sys
-import zlib
 
 import pytest
 
@@ -14,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import build_native_labels as labels
 import export_loose_resources as loose
-import build_native_labels as binding
+from caption_catalog import minimal_catalog
+from ui_component import ASAN, CORE, component, run_native
 
 
 ATLAS_HASHES = (
@@ -33,7 +31,7 @@ def test_native_enemy_name_captions(tmp_path):
     data, aot = map(Path, inputs)
     elf = data/'boot.elf'
     profile, digest = labels.profile()
-    prefix = binding.binding_header(elf.read_bytes(), profile, digest)
+    prefix = labels.binding_header(elf.read_bytes(), profile, digest)
 
     files, _ = loose.snapshot(data)
     atlases = dict(files)
@@ -54,27 +52,13 @@ def test_native_enemy_name_captions(tmp_path):
         '\n c.r[5].d[0]=c.r[19].d[0]; c.r[31].d[0]=0x304964;\n}\n')
 
     # A minimal caption catalog supplies the same pinned outline file as release.
-    font = labels.FONT_FILE.read_bytes()
-    row = profile['labels'][0]
-    text = 'Тест'.encode()
-    payload = (labels.HEADER.pack(labels.MAGIC, bytes.fromhex(profile['elf_sha256']), bytes.fromhex(digest), 1, len(font))
-               + font + struct.pack('<III6iI', 1, 0, int(row['sprite'], 16), 16, 16, 0, 0,
-                                    *row['size'], len(text)) + text)
     catalog = tmp_path / 'enemy.at1labels'
-    catalog.write_bytes(payload + struct.pack('<I', zlib.crc32(payload)))
-
-    binary = tmp_path / 'enemy-caption'
-    subprocess.run([*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O1', '-g', '-Wall', '-Wextra',
-                    '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                    '-I' + str(tmp_path), '-I' + str(ROOT / 'native'),
-                    '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
-                    str(ROOT / 'tests/ui/native_enemy_name_captions_cpu.cpp'),
-                    str(ROOT / 'native/at1_texture_labels.cpp'), '-o', str(binary)], check=True, timeout=120)
-    env = {key: value for key, value in os.environ.items() if not key.startswith('PS2_')}
-    env['ASAN_OPTIONS'] = 'detect_leaks=0:halt_on_error=1'
-    stock = subprocess.check_output([str(binary), str(elf), 'japanese'], env=env, text=True, timeout=60)
-    assert 'ENEMY SOURCE PASS translated=0 stock=146' in stock
-    native = subprocess.check_output([str(binary), str(elf), 'localized'],
-                                     env=env | {'PS2_AT1_NATIVE_LABELS': str(catalog)}, text=True, timeout=60)
-    assert 'ENEMY SOURCE PASS translated=135 stock=11' in native
-    print(native.strip())
+    minimal_catalog(catalog, profile, digest, menu=False)
+    binary = component('native_enemy_name_captions', 'native/at1_texture_labels.cpp',
+                       includes=(tmp_path, *CORE), compiler='c++').build(tmp_path / 'enemy-caption')
+    for mode, environment, counts in (
+        ('japanese', {}, 'translated=0 stock=146'),
+        ('localized', {'PS2_AT1_NATIVE_LABELS': str(catalog)}, 'translated=135 stock=11'),
+    ):
+        run_native(binary, elf, mode, environment=ASAN | environment, drop_prefixes=('PS2_',),
+                   expect=('ENEMY SOURCE PASS ' + counts,), timeout=60)

@@ -56,7 +56,7 @@ inline Weights weights(std::int64_t elapsed,std::int64_t duration_ns) noexcept {
 inline float cel_phase(std::int64_t begin,std::int64_t end,std::int64_t time) noexcept {
     if(end<=begin || time<=begin)return 0.f;
     if(time>=end)return 1.f;
-    const auto u=std::clamp((double(time-begin)/double(end-begin)-.25)/.75,0.,1.);
+    const auto u=std::clamp((double(std::uint64_t(time)-std::uint64_t(begin))/double(std::uint64_t(end)-std::uint64_t(begin))-.25)/.75,0.,1.);
     return float(u*u*u*(10.+u*(-15.+6.*u)));
 }
 

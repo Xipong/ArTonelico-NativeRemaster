@@ -5,6 +5,7 @@
 #include "at1_scene_capture.hpp"
 #include "at1_world_uv_endpoint.hpp"
 #include "at1_room_visibility.hpp"
+#include "ps2/native_video.hpp"
 #include "at1_scene_camera.hpp"
 #include <string_view>
 #include <unordered_map>
@@ -1031,7 +1032,7 @@ void complete_motion_regression() {
     std::cout<<"Complete authored source: exact source seal and ordered foreground coverage across submissions\n";
 }
 
-void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_fan=false,bool panorama=false,bool replacement=false,bool affine=false,unsigned discrete=0,int model_program=-1,unsigned particle=0,bool verify_held_source=false,bool right_panorama=false,bool partial_panorama=false) {
+void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_fan=false,bool panorama=false,bool replacement=false,bool affine=false,unsigned discrete=0,int model_program=-1,unsigned particle=0,bool verify_held_source=false,bool right_panorama=false,bool partial_panorama=false,unsigned percent=100) {
     using namespace scene_source;
     namespace scene=::at1::vulkan_scene;
     const bool modeled=model_program>=0,skinned=model_program==5,mirrored=particle>=5;
@@ -1039,8 +1040,10 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     // uploads cannot accidentally hide per-instance camera writes.
     const unsigned instances=affine ? 8u : 1u;
     const auto tint_for=[](unsigned i) {return 0x80808080u^(128u*(i&1u))^(0x4000u*(i&2u))^(0x200000u*(i&4u));};
-    const unsigned w=panorama ? 640 : 128;
-    constexpr unsigned h=80,tbp=0x2200;
+    const unsigned logical_w=panorama ? 640 : 128;
+    constexpr unsigned logical_h=80,tbp=0x2200;
+    const auto raster=native_video::scene_extent(logical_w,logical_h,percent);
+    const auto select_extent=[&] {hw::scene_extent(raster.width,raster.height,logical_w,logical_h,true,x_scale);};
     const auto source=[panorama,affine,particle,right_panorama,partial_panorama](double t) {
         qmap_oracle::Qmap q{};
         q.version=qmap_version;q.kind=qmap_quad;
@@ -1184,7 +1187,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         if(model_program==4) {geometry->guard_count=2;geometry->guard_previous={Vector{1500,0,0,1},Vector{0,0,0,1}};}
         if(model_program==1)geometry->vertices[3].local={-15,-8,0,1};
     }
-    reset_apron_scene(); hw::scene_extent(w,h,w,h,true,x_scale);
+    reset_apron_scene(); select_extent();
     const std::array<unsigned,4> texels=right_panorama
         ? std::array{0x60487c1fu,0x60487c1fu,0x60487c1fu,0x60487c1fu}
         : std::array{0x80487c1fu,0x80675492u,0x80309f52u,0x80f04b82u};
@@ -1205,7 +1208,9 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto layout=authored_scene::layout.load();
     const auto room=affine ? std::make_shared<RoomVisibility>(
         std::vector<RoomPlacement>{{{0,0,geometry},source(0).anchor}}) : nullptr;
-    const auto frame=[&](std::uint64_t token,const qmap_oracle::Qmap &q,bool claimed,double time=0,ApronWorldOwner *control_owner=nullptr) {
+    const auto frame=[&](std::uint64_t token,const qmap_oracle::Qmap &q,bool claimed,double time=0,
+                         ApronWorldOwner *control_owner=nullptr,bool capture_cut=false) {
+        const unsigned w=logical_w,h=logical_h;
         auto &author=control_owner ? *control_owner : owner;
         hw::scene_visual_audit(token);
         const unsigned color_psm=right_panorama ? PSMCT32 : PSMCT24;
@@ -1417,13 +1422,15 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 flush_all();
                 hw::SceneWorldDraw native;
                 native.object=object;
-                make_setup(field,field.prim,native.setup.data());make_mip(field,field.prim,native.mipmaps.data());
+                const auto &program=compiled_material(field,field.prim);
+                native.setup=program.setup;
+                native.mip_policy=program.mip_policy;
                 native.xy_offset={unsigned(c.xyoffset&65535u),unsigned((c.xyoffset>>32)&65535u)};
                 native.color_resource=c.native_color;native.depth_resource=c.native_depth;
                 native.width=c.native_width;native.height=c.native_height;
-                native.native_image=bind_native_image(native.setup.data(),native.mipmaps.data(),source_image);
+                native.native_image=bind_native_image(native.setup.data(),program.mip_top,source_image);
                 native.replacement=hd_replacement(image,0,0,2,2);
-                hw::scene_position(g_commands.size());hw::scene_world_draw(native);
+                hw::scene_position(g_commands.size());hw::scene_world_draw(std::move(native));
             } else for(unsigned i=0;i<instances;++i) {
                 object.instance=first+i;
                 if(affine)object.tint=tint_for(i);
@@ -1445,10 +1452,9 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 flush_all();
                 hw::SceneMaterial material{};
                 const auto &setup=material.raster.words;
-                std::array<unsigned,kMipWords> mip{};
-                make_setup(field,field.prim,material.raster.data());
-                make_mip(field,field.prim,mip.data());
-                material.mip_policy=mip[0];
+                const auto &program=compiled_material(field,field.prim);
+                material.raster.words=program.setup;
+                material.mip_policy=program.mip_policy;
                 std::array<hw::ScenePrimitive,2> triangles{};
                 for(unsigned i=1;i<3;++i) {
                     const std::array corners{fan[0],fan[i],fan[i+1]};
@@ -1464,7 +1470,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 batch.width=c.native_width;batch.height=c.native_height;batch.color_format=setup[3];
                 batch.depth_format=setup[6];batch.zte=batch.zwrite=true;
                 batch.maxy=h-1;batch.frame=token;
-                material.image=bind_native_image(setup.data(),mip.data(),source_image);
+                material.image=bind_native_image(setup.data(),program.mip_top,source_image);
                 batch.color_resource=c.native_color;batch.depth_resource=c.native_depth;
                 hw::scene_position(g_commands.size());hw::scene_batch(batch,false);
             };
@@ -1522,8 +1528,14 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         flush_all(); submit();
         hw::scene_visual_audit(token);
         const auto depth_view=hw::scene_attachment().depth;
+        if(capture_cut) {
+            // The effect reads the field and the loader retires that World
+            // before the completed bank gets its first display timestamp.
+            resolve_apron_pixels();
+            hw::scene_world_retire_range(std::uint32_t(first),1,{1,apron_time(token)+1});
+        }
         const auto picture=hw::scene_picture({fixture_color,w,h,token},claimed,true);
-        if (picture.width!=w || picture.height!=h) {
+        if (picture.width!=raster.width || picture.height!=raster.height) {
             std::cerr<<"Qmap picture "<<token<<" "<<picture.reason()<<" "<<picture.width<<'x'<<picture.height<<" detail";
             for (auto d:picture.detail) std::cerr<<' '<<std::hex<<d;
             std::cerr<<std::dec<<'\n';
@@ -1532,12 +1544,13 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         need(bool(target) && depth_view,"Qmap source seal");
         ApronDepthProbe probe;
         submit();
-        auto pose=hw::take_visual_scene(token,layout,apron_time(token));
+        auto pose=hw::take_visual_scene(token,layout,apron_time(token)+2*capture_cut);
         resolve_apron_pixels();
-        const auto depth=probe.read(depth_view,w,h);
-        hw::scene_extent(w,h,w,h,true,x_scale);
+        const auto depth=probe.read(depth_view,raster.width,raster.height);
+        select_extent();
         return std::tuple{std::move(target),std::move(pose),depth};
     };
+    const auto [w,h]=raster;
     const auto read_color=[&](At1VkTexture t) {
         const vulkan_test::Readback buf(g_device,w*h*4);
         const auto encoder=at1VkBeginEncoding(g_device);
@@ -1555,7 +1568,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     hw::SceneTexture held_source;
     if (verify_held_source) {
         hw::scene_visual_audit(first+1);
-        const auto picture=hw::scene_picture({fixture_color,w,h,first+1},true,true);
+        const auto picture=hw::scene_picture({fixture_color,logical_w,logical_h,first+1},true,true);
         held_source=hw::scene_seal_texture();
         need(picture.width==w && bool(held_source),
              "world hold did not publish the retained source");
@@ -1564,7 +1577,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         auto retained=hw::take_visual_scene(first+1,layout,apron_time(first+1));
         need(retained && left_pose && retained->scene==left_pose->scene,
              "repeated display bank invented a new authored scene");
-        hw::scene_extent(w,h,w,h,true,x_scale);
+        select_extent();
     }
     const auto right_token=first+1+verify_held_source;
     const auto [right,right_pose,right_z]=frame(right_token,source(1),true,1);
@@ -1596,14 +1609,14 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     // fixed-function Vulkan blending quantizes the RGB result differently.
     // Permit one 8-bit RGB code only for source-alpha blend. Depth and
     // stored alpha remain exact, as do reads of the same retained picture.
-    const auto matches_source=[tolerance=(!affine && (source_prim&0x40u)) ? 1 : 0](
-            std::span<const unsigned> actual,std::span<const unsigned> expected) {
-        return std::ranges::equal(actual,expected,[=](unsigned a,unsigned b) {
-            if ((a>>24)!=(b>>24)) return false;
-            for (unsigned shift:{0u,8u,16u})
-                if (std::abs(int((a>>shift)&255)-int((b>>shift)&255))>tolerance) return false;
-            return true;
-        });
+    const auto pixel_matches=[tolerance=(!affine && (source_prim&0x40u)) ? 1 : 0](unsigned a,unsigned b) {
+        if ((a>>24)!=(b>>24)) return false;
+        for (unsigned shift:{0u,8u,16u})
+            if (std::abs(int((a>>shift)&255)-int((b>>shift)&255))>tolerance) return false;
+        return true;
+    };
+    const auto matches_source=[&](std::span<const unsigned> actual,std::span<const unsigned> expected) {
+        return std::ranges::equal(actual,expected,pixel_matches);
     };
     std::vector<unsigned> midpoint_color,midpoint_depth;
     unsigned n=0;
@@ -1637,11 +1650,11 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             unsigned color_changes=0,z_changes=0,shown=0;
             for(unsigned p=0;p<w*h;++p) {
                 color_changes+=rgba[p]!=expected_rgba[p];z_changes+=depth[p]!=expected_z[p];
-                if((rgba[p]!=expected_rgba[p] || depth[p]!=expected_z[p]) && shown++<8)
+                if((!pixel_matches(rgba[p],expected_rgba[p]) || depth[p]!=expected_z[p]) && shown++<8)
                     std::cerr<<"world mismatch "<<p%w<<','<<p/w<<" rgba="<<std::hex<<rgba[p]<<'/'<<expected_rgba[p]
                         <<" z="<<depth[p]<<'/'<<expected_z[p]<<std::dec<<'\n';
             }
-            std::cerr<<"world differences rgba="<<color_changes<<" depth="<<z_changes<<" alpha="<<sample.alpha()<<'\n';
+            std::cerr<<"world case "<<first<<" differences rgba="<<color_changes<<" depth="<<z_changes<<" alpha="<<sample.alpha()<<'\n';
         }
         need(matches_source(rgba,expected_rgba) && depth==expected_z,
              "Qmap GPU sample differs from independent source camera/raster");
@@ -1657,17 +1670,20 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto control_rgba_a=read_color(control_a.color),control_rgba_b=read_color(control_b.color);
     if(!matches_source(rgba_a,control_rgba_a) || !matches_source(rgba_b,control_rgba_b) ||
        control_z_a!=left_z || control_z_b!=right_z) {
-        unsigned ca=0,cb=0,za=0,zb=0,shown=0;
+        unsigned ca=0,cb=0,za=0,zb=0,bad_a=0,bad_b=0,shown=0;
         for(unsigned p=0;p<w*h;++p) {
             ca+=control_rgba_a[p]!=rgba_a[p];cb+=control_rgba_b[p]!=rgba_b[p];
             za+=control_z_a[p]!=left_z[p];zb+=control_z_b[p]!=right_z[p];
-            if((control_z_a[p]!=left_z[p] || control_z_b[p]!=right_z[p] || control_rgba_a[p]!=rgba_a[p] ||
-                control_rgba_b[p]!=rgba_b[p]) && shown++<5)
+            const bool fail_a=!pixel_matches(rgba_a[p],control_rgba_a[p]);
+            const bool fail_b=!pixel_matches(rgba_b[p],control_rgba_b[p]);
+            bad_a+=fail_a;bad_b+=fail_b;
+            if((control_z_a[p]!=left_z[p] || control_z_b[p]!=right_z[p] || fail_a || fail_b) && shown++<5)
                 std::cerr<<"world endpoint "<<p%w<<','<<p/w<<" rgba_a="<<std::hex<<rgba_a[p]<<'/'<<control_rgba_a[p]
                     <<" rgba_b="<<rgba_b[p]<<'/'<<control_rgba_b[p]<<" za="<<left_z[p]<<'/'<<control_z_a[p]
                     <<" zb="<<right_z[p]<<'/'<<control_z_b[p]<<std::dec<<'\n';
         }
-        std::cerr<<"world endpoint differences rgba="<<ca<<'/'<<cb<<" depth="<<za<<'/'<<zb<<'\n';
+        std::cerr<<"world case "<<first<<" endpoint differences rgba="<<ca<<'/'<<cb
+                 <<" outside tolerance="<<bad_a<<'/'<<bad_b<<" depth="<<za<<'/'<<zb<<'\n';
     }
     need(matches_source(rgba_a,control_rgba_a) && matches_source(rgba_b,control_rgba_b) &&
         control_z_a==left_z && control_z_b==right_z,"native Qmap changed an original endpoint");
@@ -1724,6 +1740,21 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
 
     hw::scene_world_retire_range(std::uint32_t(first),1);
     const auto [reloaded,reloaded_pose,reloaded_z]=frame(first+102,source(1),true,1);
+
+    if(verify_held_source && !particle) {
+        const auto [captured,cut,cut_z]=frame(first+103,source(1),true,1,nullptr,true);
+        const auto expected=read_color(reloaded.color);
+        need(cut && read_color(captured.color)==expected && cut_z==reloaded_z,"capture changed the completed field");
+        auto displayed=cut->target->color();
+        if(!cut->can_present_source()) {
+            const auto encoder=at1VkBeginEncoding(g_device);
+            const auto sample=cut->fixed_sample_ns.value_or(apron_time(first+103)+2);
+            need(cut->scene && cut->scene->record_at(sample,encoder,*target),"sample the captured field");
+            submit_replay(encoder);
+            displayed=out;
+        }
+        need(read_color(displayed)==expected,"a pre-display retirement erased the captured field");
+    }
 
     // Outstanding frame leases must survive a location/resource unload.
     record({1,2});
@@ -2184,7 +2215,6 @@ void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=180
 
 int field_regression(std::string_view test) {
     need(init(nullptr)&&g_scale==1,"offscreen GPU");
-    need(g_pc_scene,"production headless scene pipelines");
     if (test=="depth-layers") { triangle_depth_layers(); projected_field_strips(); static_material_at_native_edge(); return 0; }
     if (test=="alpha-edge") { triangle_alpha_edge(); return 0; }
     if (test=="center-clip") { center_clip_regression(); wide_clear_scanout(); retained_bank_writes(); depth_reseed_keeps_rgb(); return 0; }
@@ -2227,9 +2257,13 @@ int field_regression(std::string_view test) {
         world_qmap_motion_regression(1.f,69901,false,false,false,false,1); // authored logical point cells
         world_qmap_motion_regression(3.f/4,69909,false,false,false,false,2); // signed line coverage and byte attributes
         world_qmap_motion_regression(5.f/6,69917,false,false,false,false,3); // connected line order and nonbinary aperture
+        // The physical sample test must not round a projected fractional
+        // edge onto the center of the adjacent pixel at 150% render scale.
+        world_qmap_motion_regression(5.f/6,69957,false,false,false,false,3,-1,0,false,false,false,150);
         world_qmap_motion_regression(3.f/4,69925,false,false,false,false,0,5); // HiP weighted pose and source normal recurrence
         world_qmap_motion_regression(1.f,69933,false,false,false,false,1,4); // source clip history across descriptors
         world_qmap_motion_regression(3.f/4,69941,false,false,false,false,0,1); // source backface rejection and strip parity
+        world_qmap_motion_regression(3.f/4,69949,false,false,false,false,1); // fractional point edges at pixel centers
         return 0;
     }
     if (test=="actor-cel-motion" || test=="ordinary-actor-cel-motion") { actor_cel_motion_regression(test=="ordinary-actor-cel-motion"); return 0; }

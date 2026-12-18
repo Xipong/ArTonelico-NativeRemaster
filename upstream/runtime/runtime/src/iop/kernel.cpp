@@ -23,10 +23,12 @@ void execute(Cpu &c, std::int64_t &budget);
 
 namespace kernel {
 
+std::vector<Handler> g_hle;
 bool g_trace_hle = false;
 bool g_trace_modules = false;
 // read by the interpreter's inline switch_pending() (kernel.hpp)
 bool g_switch = false;
+bool g_slice_shortened = false;
 int g_nesting = 0;
 bool g_nested_done = false;
 
@@ -38,16 +40,33 @@ constexpr std::uint32_t kInterruptStack = 0x0001F000u;
 constexpr int kDefaultModulePriority = 8;
 constexpr std::int64_t kSlice = 512;
 
+// Only the outer execute() advances the IOP clock. A nested HLE call can
+// schedule work for this slice, but must first return its guest result.
+struct ActiveSlice {
+    static inline const ActiveSlice *current{};
+    const std::int64_t &remaining;
+    const std::uint64_t end;
+
+    ActiveSlice(std::uint64_t start, std::int64_t &budget) : remaining(budget), end(start + budget) {
+        current = this;
+    }
+    ~ActiveSlice() {
+        current = nullptr;
+        g_slice_shortened = false;
+    }
+};
+
 struct Event {
     std::uint64_t at;
     std::uint64_t seq;
     Job job;
-    std::function<void()> action;
     bool operator>(const Event &o) const { return at != o.at ? at > o.at : seq > o.seq; }
 };
 
+JobHandler g_jobs[kJobCount] = {[](const Job &) {}};
+
 // Hardware events stay eligible inside CpuSuspendIntr. Masking interrupts
-// changes which head is visible; it never moves or copies pending callbacks.
+// changes which head is visible without moving pending jobs.
 class Events {
     using Heap = std::vector<Event>;
     Heap hardware_, software_;
@@ -72,6 +91,7 @@ public:
         auto &heap = heap_for(event.job);
         heap.push_back(std::move(event));
         std::push_heap(heap.begin(), heap.end(), std::greater<Event>{});
+        reconsider_deadline();
     }
 
     const Event *next(bool software_enabled = true) const {
@@ -79,48 +99,43 @@ public:
         return heap.empty() ? nullptr : &heap.front();
     }
 
-    template<class F>
-    void consume_through(const std::uint64_t &now, bool software_enabled, F consume) {
+    void reconsider_deadline() const {
+        const auto *slice = ActiveSlice::current;
+        if (!slice) return;
+        const auto *event = next(preemption_allowed());
+        if (event && event->at < slice->end) g_slice_shortened = true;
+    }
+
+    void consume_through(const std::uint64_t &now) {
         for (;;) {
-            auto &heap = software_first(software_enabled) ? software_ : hardware_;
+            // A callback can change the interrupt mask before the next job.
+            auto &heap = software_first(preemption_allowed()) ? software_ : hardware_;
             if (heap.empty() || heap.front().at > now) return;
             std::pop_heap(heap.begin(), heap.end(), std::greater<Event>{});
-            Event due = std::move(heap.back());
+            const Job job = heap.back().job;
             heap.pop_back();
-            consume(std::move(due));
+            const cost::Timer job_time(cost::kIopJobs);
+            g_jobs[job.kind](job);
         }
     }
 
+    void cancel_alarms(std::uint32_t handler, std::uint32_t arg) {
+        // Keep the original deadline, even when it ends a running CPU slice.
+        for (auto &[at, seq, job] : software_)
+            if (job.kind == kJobAlarm && job.a == handler && job.b == arg) job = {};
+    }
+
     void state(ps2::state::Stream &s) {
-        const auto count = s.count(hardware_.size() + software_.size());
-        const auto transfer = [&s](Event &event) {
-            s.pod(event.at);
-            s.pod(event.seq);
-            s.pod(event.job);
-        };
-        if (s.saving()) {
-            // Preserve historical (cycle, sequence) wire order. No callback
-            // or heap needs to be copied or drained to encode these records.
-            std::vector<Event *> ordered;
-            ordered.reserve(count);
-            for (Heap *heap : {&hardware_, &software_}) {
-                for (auto &event : *heap) {
-                    if (!event.job.kind) throw std::runtime_error("an IOP event cannot be saved");
-                    ordered.push_back(&event);
-                }
-            }
-            std::sort(ordered.begin(), ordered.end(), [](const Event *a, const Event *b) { return *b > *a; });
-            for (Event *event : ordered) transfer(*event);
-        } else {
-            Events restored;
-            for (std::uint32_t i = 0; i < count; ++i) {
-                Event event{};
-                transfer(event);
-                restored.heap_for(event.job).push_back(std::move(event));
-            }
-            for (Heap *heap : {&restored.hardware_, &restored.software_})
-                std::make_heap(heap->begin(), heap->end(), std::greater<Event>{});
-            *this = std::move(restored);
+        // Preserve the actual queues and tie breakers. No sorted snapshot or
+        // heap reconstruction is needed, including on rollback.
+        for (Heap *heap : {&hardware_, &software_}) {
+            s.vec(*heap, [&](Event &event) {
+                s.fields(event.at, event.seq, event.job);
+                if (s.loading() && (event.job.kind >= kJobCount || !g_jobs[event.job.kind] || &heap_for(event.job) != heap))
+                    throw std::runtime_error("invalid scheduled IOP job");
+            });
+            if (s.loading() && !std::is_heap(heap->begin(), heap->end(), std::greater<Event>{}))
+                throw std::runtime_error("invalid IOP event order");
         }
     }
 
@@ -136,8 +151,7 @@ struct Interrupt {
     std::uint32_t mode{};
 };
 
-std::vector<HleFunction> g_hle;
-std::map<std::pair<std::string, std::uint32_t>, std::uint32_t> g_hle_ids;
+std::map<Import, Binding> g_hle_ids;
 std::vector<std::pair<std::uint32_t, std::uint32_t>> g_hle_stubs;
 
 std::map<std::string, std::uint32_t> g_libraries;
@@ -165,7 +179,7 @@ std::map<unsigned, Interrupt> g_interrupts;
 bool g_suspended = false;
 std::uint32_t g_return_stub = 0;
 std::uint32_t g_exit_stub = 0;
-std::set<std::pair<std::string, std::uint32_t>> g_missing_reported;
+std::set<Import> g_missing_reported;
 
 Thread *best_ready() {
     Thread *best = nullptr;
@@ -181,9 +195,11 @@ void do_switch() {
     Thread *cur = current();
     Thread *next = best_ready();
     if (next == cur && cur && cur->status == kRun) return;
-    g_current_thread = nullptr;
+    g_current_thread = next;
     if (cur && cur->status != kDormant) {
-        cur->context = g_cpu;
+        // A completion can wake the blocked thread before this switch.
+        // Its saved context already contains the authoritative return value.
+        if (cur->status != kReady) cur->context = g_cpu;
         cur->suspended = g_suspended;
         if (cur->status == kRun) cur->status = kReady;
     }
@@ -198,17 +214,6 @@ void do_switch() {
     }
 }
 
-std::uint32_t hle_id_for(const std::string &library, std::uint32_t index) {
-    auto it = g_hle_ids.find({library, index});
-    if (it != g_hle_ids.end()) return it->second;
-    if (g_trace_modules) std::fprintf(stderr, "[iop] unresolved import %s #%u\n", library.c_str(), index);
-    return register_hle(library, index, [library, index](Cpu &c) {
-        if (g_missing_reported.insert({library, index}).second)
-            std::fprintf(stderr, "[iop] missing %s #%u called from 0x%08X\n", library.c_str(), index, c.r[31]);
-        c.r[2] = 0;
-    });
-}
-
 enum class ImportLink { load, restore };
 
 void link_imports(std::uint32_t base, std::uint32_t size, ImportLink mode) {
@@ -217,9 +222,7 @@ void link_imports(std::uint32_t base, std::uint32_t size, ImportLink mode) {
     const std::uint32_t expected = restoring ? kHleOpcode << 26 : 0x03E00008u;
     for (std::uint32_t a = base; a + 20 <= end; a += 4) {
         if (ram32(a) != 0x41E00000u) continue;
-        char raw[9] = {};
-        std::memcpy(raw, ram_ptr(a + 12), 8);
-        const std::string library(raw);
+        const std::string library = ram_string(a + 12, 8);
         const auto guest = restoring ? g_libraries.end() : g_libraries.find(library);
         for (std::uint32_t stub = a + 20; stub + 8 <= end; stub += 8) {
             const std::uint32_t w0 = ram32(stub), w1 = ram32(stub + 4);
@@ -233,7 +236,7 @@ void link_imports(std::uint32_t base, std::uint32_t size, ImportLink mode) {
                 set_ram32(stub, 0x08000000u | ((target >> 2) & 0x03FFFFFFu));
                 set_ram32(stub + 4, 0);
             } else {
-                set_ram32(stub, (kHleOpcode << 26) | hle_id_for(library, index));
+                set_ram32(stub, (kHleOpcode << 26) | def(library, index, nullptr, nullptr));
             }
         }
     }
@@ -247,19 +250,20 @@ void relink_hle_imports() {
 // A module comes from the disc or from the game's memory, so it is untrusted: every read is checked against the file, and a read
 // past its end gives 0 and marks the module bad (the loader then refuses it).
 struct Elf {
-    const std::vector<std::uint8_t> &data;
+    std::span<const std::uint8_t> data;
     mutable bool bad = false;
+
     bool has(std::uint64_t o, std::uint64_t n) const { return o <= data.size() && n <= data.size() - o; }
-    std::uint32_t u32(std::uint64_t o) const {
-        std::uint32_t v = 0;
-        if (has(o, 4)) std::memcpy(&v, data.data() + o, 4); else bad = true;
+    template<class T>
+    T read(std::uint64_t o) const {
+        T v{};
+        if (has(o, sizeof v)) std::memcpy(&v, data.data() + o, sizeof v);
+        else bad = true;
         return v;
     }
-    std::uint16_t u16(std::uint64_t o) const {
-        std::uint16_t v = 0;
-        if (has(o, 2)) std::memcpy(&v, data.data() + o, 2); else bad = true;
-        return v;
-    }
+    std::uint32_t u32(std::uint64_t o) const { return read<std::uint32_t>(o); }
+    std::uint16_t u16(std::uint64_t o) const { return read<std::uint16_t>(o); }
+    bool valid_header() const { return data.size() >= 52 && !std::memcmp(data.data(), "\x7F" "ELF", 4); }
 };
 
 void relocate(const Elf &elf, std::uint32_t base, std::uint32_t size, bool v2) {
@@ -279,6 +283,14 @@ void relocate(const Elf &elf, std::uint32_t base, std::uint32_t size, bool v2) {
     };
     auto get = [&](std::int64_t o) { std::uint32_t v; std::memcpy(&v, word(o), 4); return v; };
     auto put = [&](std::int64_t o, std::uint32_t v) { std::memcpy(word(o), &v, 4); };
+    auto relocated_low = [base](std::uint32_t insn) {
+        return static_cast<std::uint32_t>(static_cast<std::int16_t>(insn)) + base;
+    };
+    auto put_high = [&](std::int64_t at, std::uint32_t insn, std::uint32_t low) {
+        // HI16 includes the carry from a sign-extended LO16.
+        const auto high = ((insn << 16) + low + 0x8000u) >> 16;
+        put(at, (insn & ~0xFFFFu) | high);
+    };
     for (std::uint32_t i = 0; i < shnum; ++i) {
         const std::size_t sh = shoff + i * shentsize;
         if (elf.u32(sh + 4) != 9) continue;
@@ -295,27 +307,21 @@ void relocate(const Elf &elf, std::uint32_t base, std::uint32_t size, bool v2) {
             case 5:
                 if (v2 && k + 1 < count) {
                     const auto next = static_cast<std::int64_t>(static_cast<std::int32_t>(elf.u32(off + (k + 1) * 8)));
-                    std::uint32_t value = static_cast<std::uint32_t>(static_cast<std::int16_t>(get(next))) + (insn << 16) + base;
-                    if (value & 0x8000u) value += 0x10000u;
-                    put(at, (insn & ~0xFFFFu) | (value >> 16));
+                    put_high(at, insn, relocated_low(get(next)));
                 } else {
                     hi_at = at;
                     hi_word = insn;
                 }
                 break;
-            case 6:
-                if (v2) {
-                    put(at, (insn & ~0xFFFFu) | ((static_cast<std::uint32_t>(static_cast<std::int16_t>(insn)) + base) & 0xFFFFu));
-                } else if (hi_at >= 0) {
-                    std::uint32_t value = static_cast<std::uint32_t>(static_cast<std::int16_t>(insn)) + (hi_word << 16) + base;
-                    put(at, (insn & ~0xFFFFu) | (value & 0xFFFFu));
-                    if (value & 0x8000u) value += 0x10000u;
-                    put(hi_at, (hi_word & ~0xFFFFu) | (value >> 16));
+            case 6: {
+                const auto low = relocated_low(insn);
+                put(at, (insn & ~0xFFFFu) | (low & 0xFFFFu));
+                if (!v2 && hi_at >= 0) {
+                    put_high(hi_at, hi_word, low);
                     hi_at = -1;
-                } else {
-                    put(at, (insn & ~0xFFFFu) | ((static_cast<std::uint32_t>(static_cast<std::int16_t>(insn)) + base) & 0xFFFFu));
                 }
                 break;
+            }
             default:
                 if (g_trace_modules) std::fprintf(stderr, "[iop] relocation type %u ignored\n", type);
                 break;
@@ -336,6 +342,27 @@ std::string module_name_of(const std::string &path) {
     return name;
 }
 
+}
+
+// LOADFILE supplies an IOP address without a file length. Use the same
+// bounded ELF reader as the linker before snapshotting the guest image.
+std::uint32_t module_buffer_size(std::uint32_t offset) {
+    const Elf elf{{ram_ptr(offset), kRamSize - ram_offset(offset)}};
+    if (!elf.valid_header()) return 0;
+    const std::uint64_t phoff = elf.u32(28), shoff = elf.u32(32);
+    const std::uint64_t phsize = elf.u16(42), phnum = elf.u16(44);
+    const std::uint64_t shsize = elf.u16(46), shnum = elf.u16(48);
+    std::uint64_t end = shoff + shsize * shnum;
+    for (auto ph = phoff, n = phnum; n && !elf.bad; --n, ph += phsize)
+        end = std::max(end, std::uint64_t{elf.u32(ph + 4)} + elf.u32(ph + 16));
+    for (auto sh = shoff, n = shnum; n && !elf.bad; --n, sh += shsize)
+        if (elf.u32(sh + 4) != 8u) // SHT_NOBITS has no file contents.
+            end = std::max(end, std::uint64_t{elf.u32(sh + 16)} + elf.u32(sh + 20));
+    if (elf.bad) {
+        bad_span("loadfile module headers", offset, end, "module refused");
+        return 0;
+    }
+    return static_cast<std::uint32_t>(std::min<std::uint64_t>(end, elf.data.size()));
 }
 
 void fault(const char *reason) {
@@ -360,26 +387,28 @@ void syscall(Cpu &c, std::uint32_t pc) {
 
 void set_status(Cpu &c, std::uint32_t value) { c.status = value; }
 
-std::uint64_t now() { return g_now; }
+std::uint64_t now() {
+    const auto *slice = ActiveSlice::current;
+    if (!slice) return g_now;
+    // The interpreter publishes its budget after charging the issuing
+    // instruction. Device latency starts at the beginning of that cycle.
+    const auto after = slice->end - slice->remaining;
+    return after > g_now ? after - 1 : g_now;
+}
+
 std::uint64_t usec_to_cycles(std::uint64_t usec) { return usec * 36864u / 1000u; }
-
-void schedule(std::uint64_t at, std::function<void()> action) {
-    g_events.push(Event{at, ++g_event_seq, Job{}, std::move(action)});
-}
-
-namespace {
-JobHandler g_jobs[kJobCount] = {};
-}
 
 void register_job(std::uint32_t kind, JobHandler handler) { g_jobs[kind] = handler; }
 std::vector<Job> scheduled_movie_reads() {return g_events.movie_reads();}
 
+void cancel_alarms(std::uint32_t handler, std::uint32_t arg) { g_events.cancel_alarms(handler, arg); }
+
 void schedule(std::uint64_t at, const Job &job) {
-    g_events.push(Event{at, ++g_event_seq, job, nullptr});
+    g_events.push(Event{at, ++g_event_seq, job});
 }
 
 Thread *current() {
-    if (!g_current_thread) {
+    if (!g_current_thread && g_current) {
         const auto it = g_threads.find(g_current);
         if (it != g_threads.end()) g_current_thread = &it->second;
     }
@@ -392,13 +421,16 @@ Thread *thread(int id) {
     return it == g_threads.end() ? nullptr : &it->second;
 }
 
-std::vector<int> thread_ids() {
-    std::vector<int> ids;
-    ids.reserve(g_threads.size());
-    for (const auto &[id, t] : g_threads) ids.push_back(id);
-    return ids;
-}
+std::size_t thread_count() { return g_threads.size(); }
 
+void exit_thread(Cpu &c) {
+    Thread *t = current();
+    if (!t) return;
+    t->context = c;
+    t->status = kDormant;
+    if (auto callback = std::exchange(t->on_exit, nullptr)) callback();
+    reschedule();
+}
 
 int create_thread(std::uint32_t entry, std::uint32_t stack_size, int priority, std::uint32_t gp, std::uint32_t attr, std::uint32_t option) {
     const auto stack = alloc(stack_size, 1);
@@ -570,8 +602,8 @@ std::uint32_t kernel_alloc(std::uint32_t size) {
     return at;
 }
 
-std::uint32_t hle_stub(const HleFunction &function) {
-    const std::uint32_t id = register_hle("kernel", static_cast<std::uint32_t>(g_hle.size()) + 0x1000u, function);
+std::uint32_t hle_stub(HleFunction function) {
+    const std::uint32_t id = def("kernel", static_cast<std::uint32_t>(g_hle.size()) + 0x1000u, nullptr, function);
     const std::uint32_t at = kernel_alloc(8);
     set_ram32(at, (kHleOpcode << 26) | id);
     g_hle_stubs.emplace_back(at, id);
@@ -599,12 +631,24 @@ void release_interrupt(unsigned line) { g_interrupts.erase(line); }
 
 void enable_interrupt(unsigned line, bool enabled) { hw::set_interrupt_mask(line, enabled); }
 
-void interrupt_state(bool suspended) { g_suspended = suspended; }
+bool preemption_allowed() {
+    if (!g_suspended) return true;
+    const auto *running = current();
+    return !running || running->status != kRun;
+}
+
+void interrupt_state(bool suspended) {
+    if (g_suspended == suspended) return;
+    g_suspended = suspended;
+    // The masked slice was budgeted against hardware alone. Unmasking
+    // may expose a software deadline without requesting a thread switch.
+    if (!suspended) g_events.reconsider_deadline();
+}
 bool interrupts_suspended() { return g_suspended; }
 
 void deliver_interrupts() {
-    if (g_suspended || g_nesting) return;
-    for (unsigned guard = 0; guard < 64; ++guard) {
+    if (g_nesting) return;
+    for (unsigned guard = 0; guard < 64 && !g_suspended; ++guard) {
         const int line = hw::next_pending_interrupt();
         if (line < 0) return;
         hw::acknowledge_interrupt(static_cast<unsigned>(line));
@@ -619,10 +663,20 @@ void deliver_interrupts() {
     }
 }
 
-void trace_hle(const char *library, const char *function, const Cpu &c) {
-    if (!g_trace_hle) return;
-    std::fprintf(stderr, "[iop-hle] %s:%s(%08X, %08X, %08X, %08X) ra 0x%08X thread %d\n", library, function,
-                 c.r[4], c.r[5], c.r[6], c.r[7], c.r[31], g_current);
+void report_hle(Cpu &c, std::uint32_t id) {
+    if (id >= g_hle.size()) return fault("bad HLE id");
+    const auto &[key, handler] = *g_hle[id].binding;
+    const auto &[library, ordinal] = key;
+    if (!handler.target) {
+        if (g_missing_reported.insert(key).second)
+            std::fprintf(stderr, "[iop] missing %s #%u called from 0x%08X\n", library.c_str(), ordinal, c.r[31]);
+        c.r[2] = 0;
+        return;
+    }
+    if (handler.name)
+        std::fprintf(stderr, "[iop-hle] %s:%s(%08X, %08X, %08X, %08X) ra 0x%08X thread %d\n",
+                     library.c_str(), handler.name, c.r[4], c.r[5], c.r[6], c.r[7], c.r[31], g_current);
+    handler.target(c);
 }
 
 void boot() {
@@ -644,16 +698,7 @@ void boot() {
     g_interrupts.clear();
     std::memset(&g_cpu, 0, sizeof g_cpu);
     g_return_stub = hle_stub([](Cpu &) { g_nested_done = true; });
-    g_exit_stub = hle_stub([](Cpu &c) {
-        Thread *t = current();
-        if (!t) return;
-        t->context = c;
-        t->status = kDormant;
-        auto on_exit = std::move(t->on_exit);
-        t->on_exit = nullptr;
-        if (on_exit) on_exit();
-        g_switch = true;
-    });
+    g_exit_stub = hle_stub(exit_thread);
     install_libraries();
     install_io();
     install_cdvd();
@@ -663,28 +708,26 @@ void boot() {
 
 }
 
-std::uint32_t register_hle(const std::string &library, std::uint32_t index, HleFunction function) {
-    auto key = std::make_pair(library, index);
-    auto it = kernel::g_hle_ids.find(key);
-    if (it != kernel::g_hle_ids.end()) {
-        kernel::g_hle[it->second] = std::move(function);
-        return it->second;
+// A null handler resolves a guest import, preserving an earlier binding.
+std::uint32_t kernel::def(const std::string &library, std::uint32_t ordinal, const char *name, HleFunction function) {
+    auto [slot, added] = g_hle_ids.try_emplace({library, ordinal});
+    auto &binding = slot->second;
+    if (added) {
+        binding.id = static_cast<std::uint32_t>(g_hle.size());
+        g_hle.push_back({nullptr, &*slot});
+        if (!function && g_trace_modules)
+            std::fprintf(stderr, "[iop] unresolved import %s #%u\n", library.c_str(), ordinal);
     }
-    const auto id = static_cast<std::uint32_t>(kernel::g_hle.size());
-    kernel::g_hle.push_back(std::move(function));
-    kernel::g_hle_ids[key] = id;
-    return id;
-}
-
-void call_hle(Cpu &c, std::uint32_t id) {
-    if (id >= kernel::g_hle.size()) {
-        kernel::fault("bad HLE id");
-        return;
+    if (function) {
+        binding.name = name;
+        binding.target = function;
+        g_hle[binding.id].invoke = g_trace_hle && name ? nullptr : function;
     }
-    kernel::g_hle[id](c);
+    return binding.id;
 }
 
 void reset() {
+    kernel::g_ee_remainder = 0;
     hw::reset();
     kernel::boot();
 }
@@ -697,7 +740,7 @@ void soft_reset() {
     kernel::g_target = target;
 }
 
-std::uint64_t cycles() { return kernel::g_now; }
+std::uint64_t cycles() { return kernel::now(); }
 
 void run(std::uint64_t ee_cycles) {
     using namespace kernel;
@@ -706,34 +749,30 @@ void run(std::uint64_t ee_cycles) {
     g_target += g_ee_remainder / kClockDivider;
     g_ee_remainder %= kClockDivider;
     while (g_now < g_target) {
-        const Thread *running = current();
         // A thread inside CpuSuspendIntr cannot be preempted: interrupt delivery and thread
         // switching wait for CpuResumeIntr. The SPU2 and the DMA controller, however, keep
         // running: a game that enters a critical section to wait for a voice transfer or a
         // DMA to finish (Dynasty Warriors 4 does, polling a voice's NAX) must not deadlock.
-        const bool deliverable = !g_suspended || !running || running->status != kRun;
-        g_events.consume_through(g_now, deliverable, [](Event &&due) {
-            const cost::Timer job_time(cost::kIopJobs);
-            if (due.job.kind) g_jobs[due.job.kind](due.job);
-            else due.action();
-        });
-        if (deliverable) {
-            deliver_interrupts();
-            if (g_switch) do_switch();
-        }
-        const auto *scheduled = g_events.next();
+        g_events.consume_through(g_now);
+        deliver_interrupts();
+        if (g_switch && preemption_allowed()) do_switch();
+        // A software job held by CpuSuspendIntr must not hide an earlier
+        // eligible DMA/SPU boundary. Switching can change the mask again.
+        const auto *scheduled = g_events.next(preemption_allowed());
+        if (scheduled && scheduled->at <= g_now) continue;
         if (!current()) {
             const std::uint64_t next = scheduled ? std::min(g_target, scheduled->at) : g_target;
             g_now = std::max(g_now, next);
             continue;
         }
         std::int64_t budget = static_cast<std::int64_t>(std::min<std::uint64_t>(kSlice, g_target - g_now));
-        if (scheduled && scheduled->at > g_now)
+        if (scheduled)
             budget = std::min<std::int64_t>(budget, static_cast<std::int64_t>(scheduled->at - g_now));
         if (budget <= 0) budget = 1;
         const std::int64_t given = budget;
         {
             const cost::Timer exec_time(cost::kIopExec);
+            const ActiveSlice slice(g_now, budget);
             execute(g_cpu, budget);
         }
         if (cost::g_on) cost::g_exec_cycles += static_cast<std::uint64_t>(given - std::max<std::int64_t>(0, budget));
@@ -759,11 +798,11 @@ namespace {
 std::int32_t link_module(const std::vector<std::uint8_t> &data, const std::string &path) {
     using namespace kernel;
     const std::string name = module_name_of(path);
-    if (data.size() < 52 || std::memcmp(data.data(), "\x7f" "ELF", 4) != 0) {
+    const Elf elf{data};
+    if (!elf.valid_header()) {
         std::fprintf(stderr, "[iop] %s is not an ELF module\n", path.c_str());
         return -1;
     }
-    const Elf elf{data};
     const auto refuse = [&](const char *why) {
         std::fprintf(stderr, "[iop] %s is damaged: %s (module refused)\n", path.c_str(), why);
         return -1;
@@ -883,6 +922,8 @@ std::int32_t load_module_buffer(const std::vector<std::uint8_t> &data, const std
 void set_trace(bool modules_on, bool hle_on) {
     kernel::g_trace_modules = modules_on;
     kernel::g_trace_hle = hle_on;
+    for (const auto &[key, binding] : kernel::g_hle_ids)
+        kernel::g_hle[binding.id].invoke = hle_on && binding.name ? nullptr : binding.target;
 }
 
 }
@@ -895,56 +936,25 @@ void state(ps2::state::Stream &s) {
     if (s.loading()) g_current_thread = nullptr;
     s.map(g_threads, [&s](Thread &t) {
         if (s.saving() && t.on_exit) throw std::runtime_error("an IOP module is still starting");
-        s.pod(t.id);
-        s.pod(t.status);
-        s.pod(t.priority);
-        s.pod(t.init_priority);
-        s.pod(t.entry);
-        s.pod(t.stack);
-        s.pod(t.stack_size);
-        s.pod(t.gp);
-        s.pod(t.attr);
-        s.pod(t.option);
-        s.pod(t.wakeups);
-        s.pod(t.wait);
-        s.pod(t.wait_id);
-        s.pod(t.order);
-        s.pod(t.context);
-        s.pod(t.rpc_queue);
-        s.pod(t.rpc_server);
-        s.pod(t.event_bits);
-        s.pod(t.event_mode);
-        s.pod(t.event_result);
-        std::uint32_t mailbox_output = 0;  // reserved in the thread state layout
-        s.pod(mailbox_output);
+        s.fields(t.id, t.status, t.priority, t.init_priority);
+        s.fields(t.entry, t.stack, t.stack_size, t.gp, t.attr, t.option);
+        s.fields(t.wakeups, t.wait, t.wait_id, t.order, t.context);
+        s.fields(t.rpc_queue, t.rpc_server);
+        s.fields(t.event_bits, t.event_mode, t.event_result);
         s.pod(t.suspended);
     });
     s.map(g_modules, [&s](Module &m) {
         s.pod(m.id);
         s.str(m.name);
-        s.pod(m.base);
-        s.pod(m.size);
-        s.pod(m.entry);
-        s.pod(m.gp);
+        s.fields(m.base, m.size, m.entry, m.gp);
     });
     s.map(g_libraries);
     s.map(g_used);
     s.map(g_interrupts);
     g_events.state(s);
-    s.pod(g_current);
-    s.pod(g_next_thread);
-    s.pod(g_next_module);
-    s.pod(g_order);
-    s.pod(g_switch);
-    s.pod(g_kernel_top);
-    s.pod(g_event_seq);
-    s.pod(g_now);
-    s.pod(g_target);
-    s.pod(g_ee_remainder);
-    s.pod(g_suspended);
-    s.pod(g_nested_done);
-    s.pod(g_return_stub);
-    s.pod(g_exit_stub);
+    s.fields(g_current, g_next_thread, g_next_module, g_order, g_switch);
+    s.fields(g_kernel_top, g_event_seq, g_now, g_target, g_ee_remainder);
+    s.fields(g_suspended, g_nested_done, g_return_stub, g_exit_stub);
     if (s.loading()) relink_hle_imports();
 }
 

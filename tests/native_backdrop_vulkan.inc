@@ -62,7 +62,7 @@ void native_backdrop_no_copies() {
             try {
                 auto batch=scene_input(b);
                 batch.primitives=primitives;
-                hw::scene_position(1);record_scene_input(b,batch);
+                hw::scene_position(1);hw::scene_batch(batch,b.mip_selection);
             } catch (const std::runtime_error &e) {
                 refused=std::string_view(e.what()).find("invalid discrete primitive")!=std::string_view::npos;
             }

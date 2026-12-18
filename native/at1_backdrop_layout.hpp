@@ -37,27 +37,59 @@ struct CaptureChart {
 };
 inline constexpr unsigned current_offset=0x6b640,old_offset=0x183640;
 
-// Sample only the authored edge so labels or art within the backdrop do not
-// repeat in the apron. The surround fades towards a common dark UI color.
+// Keep the first texel continuous, then use a smooth vertical light field
+// instead of dragging one scanline across the full surround. Interpolate
+// between adjacent eight-row averages at their centers. Only sample the
+// outer column: reflecting labels or other UI here would duplicate artwork.
+// Match backdrop_surround.glsl, including the integer blend and rounding.
 inline constexpr unsigned surround_fade=96;
 inline constexpr std::array<unsigned,3> surround_color{12,16,26};
-constexpr unsigned surround_sample(unsigned edge,unsigned channel,unsigned distance) noexcept {
-    const auto fade=std::min(distance,surround_fade);
-    return (edge*(surround_fade-fade)+surround_color[channel]*fade)/surround_fade;
+struct BandRows { unsigned first,count; };
+constexpr BandRows band_rows(unsigned top,unsigned side) noexcept {
+    // RGB24 is tiled. The adjacent averages reach one tile row beyond a
+    // band, so an edited guest band must also retain those rows in order.
+    const auto first=side && top ? top-tile : top;
+    const auto end=std::min(top+band_height+(side ? tile : 0),height);
+    return {first,end-first};
 }
-// Row-major RGB24 is the published descriptor representation; the original
-// buffer and the retained GPU capture both store 16x16 tiles in row order.
-inline std::vector<std::uint8_t> linear_image(const std::uint8_t *tiles,unsigned rows,unsigned stride,unsigned side) {
-    std::vector<std::uint8_t> result(std::size_t(stride)*rows*pixel_bytes);
-    for(unsigned row=0;row<rows;++row) {
+template<class Read> constexpr unsigned surround_light(unsigned y,Read sample) {
+    const unsigned knot=(y+4)/8*8,phase=2*((y+4)%8)+1;
+    const unsigned low=knot ? knot-8 : 0,high=std::min(knot,height-8);
+    unsigned a=0,b=0;
+    for(unsigned i=0;i<8;++i) {
+        a+=sample(low+i);
+        b+=sample(high+i);
+    }
+    return (a*(16-phase)+b*phase+64)/128;
+}
+constexpr unsigned surround_sample(unsigned edge,unsigned light,unsigned channel,unsigned distance) noexcept {
+    const auto soften=std::min(distance,6u);
+    const auto source=(edge*(6-soften)+light*soften+3)/6;
+    const auto fade=std::min(distance,surround_fade);
+    return (source*(surround_fade-fade)+surround_color[channel]*fade)/surround_fade;
+}
+// Tiles start at band_rows(top,side).first. The published descriptor itself
+// remains a single strip, with the original 640 columns byte-for-byte intact.
+inline std::vector<std::uint8_t> linear_image(const std::uint8_t *tiles,unsigned top,unsigned stride,unsigned side) {
+    std::vector<std::uint8_t> result(std::size_t(stride)*band_height*pixel_bytes);
+    const auto first=band_rows(top,side).first;
+    const auto pixel=[&](unsigned x,unsigned y) {
+        const auto row=y-first;
+        return tiles+((row/tile)*columns+x/tile)*tile_bytes+((row%tile)*tile+x%tile)*pixel_bytes;
+    };
+    for(unsigned row=0;row<band_height;++row) {
         auto *line=result.data()+std::size_t(row)*stride*pixel_bytes;
-        for(unsigned col=0;col<columns;++col) {
-            const auto offset=((row/tile)*columns+col)*tile_bytes+(row%tile)*tile*pixel_bytes;
-            std::memcpy(line+(side+col*tile)*pixel_bytes,tiles+offset,tile*pixel_bytes);
-        }
-        for(unsigned x=0;x<side;++x)for(unsigned c=0;c<pixel_bytes;++c) {
-            line[pixel_bytes*x+c]=surround_sample(line[pixel_bytes*side+c],c,side-1-x);
-            line[pixel_bytes*(width+side+x)+c]=surround_sample(line[pixel_bytes*(width+side-1)+c],c,x);
+        for(unsigned x=0;x<width;x+=tile)
+            std::memcpy(line+(side+x)*pixel_bytes,pixel(x,top+row),tile*pixel_bytes);
+        if(side)for(unsigned c=0;c<pixel_bytes;++c) {
+            for(const auto x:{0u,width-1}) {
+                const auto light=surround_light(top+row,[&](unsigned y){return pixel(x,y)[c];});
+                const auto edge=line[pixel_bytes*(x+side)+c];
+                for(unsigned d=0;d<side;++d) {
+                    const auto column=x ? width+side+d : side-1-d;
+                    line[pixel_bytes*column+c]=surround_sample(edge,light,c,d);
+                }
+            }
         }
         for(unsigned x=width+2*side;x<stride;++x)
             std::memcpy(line+pixel_bytes*x,line+pixel_bytes*(width+2*side-1),pixel_bytes);

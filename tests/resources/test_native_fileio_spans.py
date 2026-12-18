@@ -5,10 +5,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import json
-import os
-import subprocess
 
 import pytest
+from native_fixture_build import run_native
 import test_native_file_io as base
 
 payload = base.payload
@@ -24,11 +23,6 @@ def executable(tmp_path_factory):
                                   'eof', 'empty', 'badfd', 'alias', 'memory'])
 def test_fileio_native_publication_and_reply_contract(executable, payload, mode):
     image, component, _ = payload
-    environment = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
-    result = subprocess.run([str(executable), mode,
-                             str(component), str(image)],
-                            env=environment, capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, result.stdout + result.stderr
+    result = run_native(executable, mode, component, image, timeout=60, drop_prefixes=('PS2_',))
     report = json.loads(result.stdout)
     assert report['case'] == mode and report['checks'] >= 10
-    print(result.stdout.strip())

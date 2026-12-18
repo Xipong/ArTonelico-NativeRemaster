@@ -1,17 +1,8 @@
-// The same production workload builds against the preceding public API.
 // Count actual animation evaluation, independently of optional diagnostics,
 // and compare all three output planes with the material oracle.
 namespace scene_sample_test {
 using namespace live;
 using namespace pc_material_test;
-
-template<class Paint,class Work>
-Gen *target_planes(const at1::vulkan_scene::VisualTarget &target,Work &work) {
-    if constexpr(requires(Paint &paint){paint.planes;}) {
-        const auto *paint=dynamic_cast<const Paint *>(target.recording.get());
-        return paint ? paint->planes.get() : nullptr;
-    } else return work.replay_scratch.planes.get();
-}
 
 struct CountedAnimation final : scene_source::WorldAnimation {
     std::shared_ptr<unsigned> evaluations;
@@ -75,7 +66,8 @@ void execution_pixels() {
             return at1VkDeviceCreateDescriptorSet(g_device,&desc);
         };
         const auto pixels=[&](At1VkEncoder encoder,const visual::VisualTarget &paint) {
-            auto *planes=target_planes<OwnedScene::TargetPaint>(paint,LV);
+            const auto *receipt=scene->paint_for(paint);
+            auto *planes=receipt ? receipt->planes.get() : nullptr;
             need(planes && planes->depth_owner,"sampled output retains exact depth");
             planes->depth_owner->ensure_integer(encoder,width,height,paint.depth());
             return read(encoder,paint.color(),paint.depth(),width,height,planes->depth_owner->integer);
@@ -88,17 +80,13 @@ void execution_pixels() {
                      "sample execution raw depth equals the independent oracle");
         };
         const auto witness=[&](const auto &image,unsigned calls,unsigned sample,double wall_us) {
-            std::uint64_t requests=0,computed=0,models=0,retained=0;
-            if constexpr(requires{image.sampling.world_evaluations;}) {
-                requests=image.sampling.world_requests;computed=image.sampling.world_evaluations;
-                models=image.sampling.model_evaluations;retained=image.sampling.retained_worlds;
-                need(computed==count && calls==count,"one World evaluation per output decision");
-                if(scenario.first)need(retained==1,"first mismatch retains no unprobed raster suffix");
-            }
+            const auto &work=image.sampling;
+            need(work.world_evaluations==count && calls==count,"one World evaluation per output decision");
+            if(scenario.first)need(work.retained_worlds==1,"first mismatch retains no unprobed raster suffix");
             std::printf("SCENE_SAMPLE case=%s sample=%u calls=%u requests=%llu evaluations=%llu models=%llu retained=%llu wall_us=%.3f reused=%u\n",
-                scenario.name,sample,calls,static_cast<unsigned long long>(requests),
-                static_cast<unsigned long long>(computed),static_cast<unsigned long long>(models),
-                static_cast<unsigned long long>(retained),wall_us,unsigned(image.reused));
+                scenario.name,sample,calls,static_cast<unsigned long long>(work.world_requests),
+                static_cast<unsigned long long>(work.world_evaluations),static_cast<unsigned long long>(work.model_evaluations),
+                static_cast<unsigned long long>(work.retained_worlds),wall_us,unsigned(image.reused));
         };
         {
             VisualSceneOutput output(g_device,2);

@@ -1,4 +1,5 @@
 #include "presentation.hpp"
+#include "at1_dialogue_review.hpp"
 #include "at1_pointer_trace.hpp"
 
 namespace ps2::renderer::gpu::detail {
@@ -37,9 +38,12 @@ void acknowledge_present(const DisplayReceipt &image, bool success, const Surfac
             static_cast<unsigned long long>(g?g->image:0),unsigned(bool(image.camera)));
     }
     if (const auto visible=image.visible; shown && visible) {
-        desktop_input::pointer_bridge().shown_scene(
-            native_pointer_source_timeline(visible),native_pointer_source_frame(visible),
-            image.camera,image.viewport_matches ? image.geometry : desktop_input::GeometryReceipt{},1);
+        auto &pointer=desktop_input::pointer_bridge();
+        if (image.viewport_matches)
+            pointer.shown_scene(native_pointer_source_timeline(visible),native_pointer_source_frame(visible),
+                                image.camera,image.geometry,1);
+        else
+            pointer.forget_scene(); // an incompatible successful image replaces both camera and UI hits
         // A tracked source publishes its image together with its ACK below.
         if (!image.ack_source) session_timing::session.image_visible(image.timing,completion.returned);
     }
@@ -50,7 +54,8 @@ void acknowledge_present(const DisplayReceipt &image, bool success, const Surfac
     at1::window_ui::commit_presented(image.window,shown);
     auto side=image.side;
     if (!side.shown_at(scanout)) side={};
-    if (source) native_pointer_presented(source,shown,image.viewport_matches,image.geometry);
+    if (source) native_pointer_presented(source,shown,image.viewport_matches,image.geometry,
+        shown && image.visible==source ? image.battle : BattleReceipt{});
     if (image.ack_source) session_timing::session.acknowledged(image.timing,shown,completion.returned);
     if (shown && source) hitch_history::observe(hitch_history::Counter::original_ack, scanout);
     if (shown && source && image.viewport_matches && side && tail_trace::includes(scanout)) {
@@ -120,6 +125,9 @@ void collect_display() {
     image.submitted=result->submitted;
     const auto frame=native_pointer_source_frame(image.visible);
     const bool shown=require_presented(result->status,"visual",frame);
+    if(::at1::dialogue_review::range().includes(frame))
+        std::fprintf(stderr,"[at1-dialogue-review] kind=present source=%u epoch=%u output=%llu shown=%u\n",
+            frame,native_pointer_source_timeline(image.visible),static_cast<unsigned long long>(image.output),unsigned(shown && !result->retired));
     const scene_trace::Scope trace_scope(frame,image.epoch,image.output);
     if(scene_trace::observing()) {
         const auto ns=[](auto value) {
@@ -184,7 +192,7 @@ void reset_presentation() {
     g_hud_builder.reset();
     g_pending_encounter_base={};
     encounter::retirements={};
-    if (g_pc_scene) hw::scene_reset();
+    if (initialized) hw::scene_reset();
 }
 
 void start_presentation(void (*wake_render)(), void (*dispatch_sent_messages)()) {
@@ -211,6 +219,22 @@ void set_visual_running(bool running) { visual::clock.running(running); }
 bool scheduled_picture_available() {
     return surface_worker && g_picture.available && visual::output && visual::output->has_selection() &&
         has_surface() && g_surface_width && g_surface_height && !g_device_lost.load(std::memory_order_acquire);
+}
+
+namespace detail { extern bool authored_map_selection; }
+
+bool scene_requested() {
+    // Bootstrap without a previous selection. Afterwards the host requests
+    // a new scene only once the presentation clock and WSI can use it.
+    if(!scheduled_picture_available())return true;
+    if (g_present_inflight.load(std::memory_order_acquire)) {
+        // Only one next authored map state can be pinned. The active WSI
+        // receipt owns its color, UI and source until Present returns.
+        const auto shown=display_receipt.visible;
+        return authored_map_selection && shown && g_picture.pointer_source==shown &&
+            display_receipt.ack_source==shown && !g_present_capture.armed();
+    }
+    return surface_worker->acquired_status() && host_presentation::boundary.ready();
 }
 
 bool waiting_for_surface() { return surface_worker && surface_worker->busy(); }
@@ -265,22 +289,20 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
         submission_turns.cancel(SubmissionTurns::Work::visual);
         return PictureAdmission::no_work;
     }
-    // In catch-up mode the ordered source journal gets recording credits
-    // instead of another optional sample of an already stale publication.
+    // A pending scene takes priority over resampling the previous one.
     // Never hold a visual waiter across a deliberate deferral. In-flight
     // receipts have already been collected above; exact captures still win.
     if (!allow_record && !capture_source_pending() && !g_present_capture.requested(g_picture.capture_frame)) {
         submission_turns.cancel(SubmissionTurns::Work::visual);
-        // Only the host recovery policy, with published successor seals
-        // already in the ordered journal, may abandon the optional sample.
-        // Leave the last shown drawable and its pointer/UI receipt alone.
-        // Keep g_picture's source identity until normal replacement, even
-        // for a repeated token, so the existing ACK is retired exactly once.
-        if (successor_queued && !g_present_capture.armed()) {
+        // Release a physical selection only after the next request is
+        // pinned. Its in-flight GPU reader and input receipt remain owned.
+        if (successor_queued && visual::output->has_source() && !g_present_capture.armed()) {
             auto &output=*visual::output;
             ++visual::superseded_selections;
             visual::superseded_source_colors+=output.has_source();
             output.discard_selection();
+        } else if (!g_present_inflight.load(std::memory_order_acquire)) {
+            surface_worker->acquire(g_surface);
         }
         return PictureAdmission::pending;
     }
@@ -289,20 +311,20 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
         return PictureAdmission::pending;
     }
     surface_worker->acquire(g_surface);
+    auto &output=*visual::output;
+    // Only the cap can shorten the source slice. Until WSI has delivered
+    // a drawable and the scene clock is ready, keep the full source budget
+    // and leave the last recording credit available to the ordered journal.
+    if (!surface_worker->acquired_status() || (output.needs_sample() && !visual::clock.available())) {
+        submission_turns.cancel(SubmissionTurns::Work::visual);
+        return PictureAdmission::pending;
+    }
     if (!host_presentation::boundary.ready()) {
         submission_turns.cancel(SubmissionTurns::Work::visual);
         return PictureAdmission::deferred;
     }
-    const bool exact_time=g_present_capture.requested(g_picture.capture_frame);
-    auto &output=*visual::output;
-    // Do not reserve the last recording credit while waiting for an unrelated
-    // WSI or clock event. Source work can use it in the meantime.
-    if (surface_worker->busy() || !surface_worker->acquired_status() ||
-        (output.needs_sample() && !visual::clock.available())) {
-        submission_turns.cancel(SubmissionTurns::Work::visual);
-        return PictureAdmission::pending;
-    }
     if (!can_record(SubmissionTurns::Work::visual)) return PictureAdmission::pending;
+    const bool exact_time=g_present_capture.requested(g_picture.capture_frame);
     const bool allow_reuse=!exact_time && !g_present_capture.armed() && !tail_trace::range().first;
     auto reservation=output.reserve(visual::completed(),make_blit_group,allow_reuse);
     if (!reservation) {
@@ -316,19 +338,19 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
     const auto acquisition=surface_worker->take_image();
     if (!acquisition) return PictureAdmission::pending;
     const auto drawable=acquisition->image;
+    // The WSI owner must release a taken drawable even if recording throws.
+    // Reserve the handoff before transferring ownership to the worker.
+    const auto discard=[](At1VkTexture image) { surface_worker->discard(image); };
+    std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(discard)> held(drawable.texture,discard);
     require_live_device();
     note_acquire(drawable.status,
         std::chrono::duration<double,std::milli>(acquisition->elapsed).count());
     if (!drawable.texture || (drawable.status!=At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal &&
                               drawable.status!=At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal)) {
-        if (drawable.texture) surface_worker->discard(drawable.texture);
         host_presentation::completed(false);
         return PictureAdmission::rejected;
     }
-    if (!host_presentation::boundary.begin()) {
-        surface_worker->discard(drawable.texture);
-        return PictureAdmission::deferred;
-    }
+    if (!host_presentation::boundary.begin()) return PictureAdmission::deferred;
     // Sample after drawable acquisition so a blocking FIFO wait never makes
     // the camera/pose older before recording starts. There is one sampled
     // game time for the complete image, including all skeleton joints.
@@ -343,12 +365,15 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
             scene_trace::ns(std::chrono::duration_cast<std::chrono::nanoseconds>(sample_host.time_since_epoch()).count()),
             bool(output.fixed_time()),exact_time});
     // The reuse check and final recording observe the same sealed owners.
-    // A fixed physical surface supplies its own authored camera bindings.
+    // A fixed surface (including a reselected bank) can have been painted
+    // before this field update. Keep its own camera policy even on a capture
+    // that skipped the fixed-time reuse probe in reserve().
+    const bool fixed=bool(output.fixed_time());
     ps2::visual_state::SceneSampleScope sample_scope(&visual::scene_sampler,true,
-        output.fixed_time() ? std::span<const visual_state::CameraBinding>{} : g_picture.cameras.view(),
-        {},scene_time,output.fixed_time() ? visual_state::SceneHistory::authored :
-                                              visual_state::SceneHistory::visual,
-        !exact_time && !output.fixed_time() && visual_state::animation_transitions_enabled());
+        fixed ? std::span<const visual_state::CameraBinding>{} : g_picture.cameras.view(),
+        {},scene_time,fixed ? visual_state::SceneHistory::authored : visual_state::SceneHistory::visual,
+        fixed ? scene_source::CameraKey{} : g_picture.cameras.field_camera,
+        !exact_time && !fixed && visual_state::animation_transitions_enabled());
     const auto encode_begin=PresentationClock::now();
     const double cpu_begin_ms=host_presentation::visual_journal() ? hitch::thread_cpu_ms() : 0.;
     using Encoder=std::unique_ptr<std::remove_pointer_t<At1VkEncoder>,void(*)(At1VkEncoder)>;
@@ -358,7 +383,7 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
     if (pass_timing_enabled())
         at1VkEncoderInsertDebugMarker(image_encoder.get(),view("at1-timing:visual-picture"));
     auto uploads=visual_uploads->record(image_encoder.get());
-    auto image=output.sample(*reservation,visual::completed(),scene_time,allow_reuse,image_encoder.get(),visual::rendered+1);
+    auto image=output.sample(std::move(*reservation),visual::completed(),scene_time,allow_reuse,image_encoder.get(),visual::rendered+1);
     const auto params=retained_blit_params(g_picture,drawable.texture);
     post::write_picture_uniform(params);
     auto content=image.sample.content;
@@ -368,6 +393,7 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
             {scene_trace::ns(image.time_ns.value_or(-1)),g_picture.scanout_color,image.generation,
              image.source_pixels ? 0 : image.paint_serial,image.base_paint_serial,image.sample.content,content,
              image.reused,image.reused && image.source_pixels,output.source_color_serial()});
+    auto &job=post::slot();
     uploads.seal();
     const auto pending=g_pending_present_source.exchange(0);
     desktop_input::VisualCamera camera;
@@ -375,8 +401,8 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
         camera={sampled->identity,sampled->generation,sampled->source_sample,sampled->world_to_screen,sampled->x_scale};
     g_inflight_present_source.store(pending);
     g_present_inflight.store(true);
-    surface_worker->begin_submission(g_surface,drawable.texture);
-    post::submit_visual(image_encoder.release(),g_picture.frame,
+    surface_worker->begin_submission(g_surface,held.release());
+    post::submit_visual(job,image_encoder.release(),g_picture.frame,
         {visual::rendered+1,sample.epoch,sample.time_ns,encode_begin,image.reused,surface_worker.get()});
     const double cpu_end_ms=cpu_begin_ms > 0. ? hitch::thread_cpu_ms() : 0.;
     ++visual::rendered;
@@ -389,10 +415,12 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
     work.retained_worlds+=image.sampling.retained_worlds;
     ++g_submits;
     display_receipt={g_picture.pointer_source,pending,visual::rendered,sample.epoch,content,0,sample.time_ns,
-        camera,receipts,g_picture.source_viewport_matches,g_picture.side_balloon,g_picture.pointer_geometry,
+        camera,receipts,g_picture.source_viewport_matches &&
+            (!g_picture.widescreen || g_picture.aspect==::at1::camera::requested_aspect()),
+        g_picture.side_balloon,g_picture.pointer_geometry,
         encode_begin,{}, cpu_begin_ms > 0. && cpu_end_ms >= cpu_begin_ms
             ? static_cast<std::int64_t>((cpu_end_ms-cpu_begin_ms)*1e6) : -1, g_picture.timing,
-        std::move(image.recording)};
+        std::move(image.recording),g_picture.battle};
     return PictureAdmission::admitted;
 }
 

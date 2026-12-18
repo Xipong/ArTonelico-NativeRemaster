@@ -94,7 +94,7 @@ int main() {
     check(pressure != 0, "IOP memory pressure reserved");
     const auto available = kernel::free_total();
     check(iop::load_module_buffer(module, "bounds-test.irx", "") == -1, "IRX start fails when its thread stack cannot fit");
-    check(kernel::free_total() == available && kernel::modules().empty() && kernel::thread_ids().empty(),
+    check(kernel::free_total() == available && kernel::modules().empty() && kernel::thread_count() == 0,
           "failed IRX start releases its image and arguments");
     kernel::free(pressure);
     const int module_id = iop::load_module_buffer(module, "bounds-test.irx", "");

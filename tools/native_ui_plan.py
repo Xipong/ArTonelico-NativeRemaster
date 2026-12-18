@@ -5,7 +5,7 @@ import struct
 from aot_stage import retail_elf_binding, sha
 from compile_native_text_overlay import BINDING, exact_keys
 from game_source_bindings import UI_PROFILE_PATH, inspect_system_menu, load_profile
-from native_sources import UI_INSTRUMENTATION_SOURCES
+from native_sources import DESKTOP_SOURCES, TEXTURE_LABEL_NATIVE_SOURCES, UI_INSTRUMENTATION_SOURCES
 
 PROFILE = load_profile()
 
@@ -574,6 +574,13 @@ inline void animate_attack_caption(Cpu &c) { c.r[4].d[0] = c.r[17].d[0]; }
     def bound(pc, callee, *args, result='continue'):
         before(pc, callee, *args, result=result, header=BINDINGS_HEADER)
 
+    # Rebuild the field vendor's response list from scratch on each opening.
+    # The original appender reads the same count that the row builder consumes.
+    if image.u32(0x2e4fa4) != 0x848f08ee or image.u32(0x2e481c) != 0x862608ee:
+        raise ValueError('field-offer row-count operand drift')
+    plan.before(0x2e4758, 0x27bdffd0, 'at1_field_offer.hpp',
+                'ps2::at1_field_offer::begin_choices', 'word:4')
+
     for pc in (profile.address('ui.draw.begin'), profile.address('ui.measure.begin')):
         bound(pc, 'ps2::ui_binding::enter', 'pc', result='return_true')
     for pc in (profile.address('ui.draw.end'), profile.address('ui.measure.end')):
@@ -598,6 +605,7 @@ inline void animate_attack_caption(Cpu &c) { c.r[4].d[0] = c.r[17].d[0]; }
     bound(0x1324d4, 'ps2::at1_ui_text::finish_dialogue', pairs_arg, result='jump_true:001324FC')
     bound(0x1171bc, 'ps2::ui_binding::help', result='call_true:00132AF0:001171BC')
 
+    before(0x18be60, 'ps2::at1_ui_text::size_choice_caption')
     before(0x2b988c, 'ps2::at1_ui_text::size_attack_caption')
     bound(0x2b98e0, 'ps2::ui_binding::publish_attack_caption')
     plan.retire(0x2b99b4, 0x2b99dc, retired='trap')
@@ -665,7 +673,6 @@ def names(plan, image):
 def labels(plan, image):
     from build_native_labels import profile, binding_header
     from native_service_plan import instruction
-    from native_sources import TEXTURE_LABEL_NATIVE_SOURCES
     p, digest = profile()
     name = 'at1_texture_label_bindings.hpp'
     boot = 'at1_texture_label_startup.hpp'
@@ -697,10 +704,9 @@ def save_backgrounds(plan, image):
 def menu(plan, image, *, stages):
     from native_input_plan import keyboard
     from native_service_plan import instruction
-    from input_source_profiles import DESKTOP_SOURCES
     keyboard(plan)
     plan.branch(0x2d390c, 0x15e00008, 'input/desktop/coordinator.hpp',
-                'ps2::at1_desktop_pointer::session().title_idle_complete', 'cpu')
+                'ps2::at1_desktop_pointer::Coordinator::title_idle_complete', 'cpu')
 
     # Screen owns complete native authors in the final build. Prefix products
     # keep the original drawing loops and replace only their image calls.

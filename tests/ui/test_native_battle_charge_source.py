@@ -5,8 +5,8 @@ consumer records rows. No graphics transport, trace replay or saved GS state.
 """
 from pathlib import Path
 import os
-import shlex
-import subprocess
+from aot_slices import block
+from native_fixture_build import NativeProgram, SECTIONS, SANITIZERS, run_native
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,14 +17,9 @@ from native_compilation_fixture import compilation
 
 def test_retail_battle_charge_source(wide_stage, tmp_path):
     elf = Path(os.environ['AT1_ELF'])
-    files, transformed = wide_features(elf=elf)
-
-    def body(unit, first, last):
-        source = transformed[unit].decode()
-        return source[source.index(f'L_{first:08X}:\n'):source.index(f'L_{last:08X}:\n')]
-
-    caller = body('unit_0006.cpp', 0x119060, 0x119088)
-    loop = body('unit_0005.cpp', 0x1163b0, 0x116420)
+    _, transformed = wide_features(elf=elf)
+    caller = block(transformed['unit_0006.cpp'].decode(), 0x119060, 0x119088)
+    loop = block(transformed['unit_0005.cpp'].decode(), 0x1163b0, 0x116420)
     anchor = 'L_001163E4:\n'
     assert loop.count(anchor) == 1
     native, _ = ui_features()
@@ -44,18 +39,10 @@ def test_retail_battle_charge_source(wide_stage, tmp_path):
         '  if(entry==136) {source_list(c,depth);return;}\n'
         '  if(entry==148) {record_charge_row(c);c.pc=c.r[31].w[0];return;}\n'
         '  throw std::runtime_error("unexpected source list entry");\n}\n')
-    binary = tmp_path / 'native-battle-charge-source'
-    result = subprocess.run([
-        *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-mavx2',
-        '-O1', '-g', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-        '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-        '-I'+str(tmp_path), '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'native'),
-        '-I'+str(ROOT/'upstream/runtime/engine/include'),
-        str(ROOT/'tests/ui/native_battle_charge_source.cpp'), str(source),
-        str(ROOT/'native/at1_widescreen.cpp'), '-o', str(binary),
-    ], capture_output=True, text=True, timeout=120)
-    assert result.returncode == 0, result.stdout + result.stderr
-    result = subprocess.run([str(binary), str(elf)], capture_output=True, text=True, timeout=30,
-                            env=os.environ | {'ASAN_OPTIONS': 'detect_leaks=0'})
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert 'NATIVE_BATTLE_CHARGE_SOURCE PASS' in result.stdout
+    binary = NativeProgram(
+        ('tests/ui/native_battle_charge_source.cpp', source, 'native/at1_widescreen.cpp'),
+        includes=(tmp_path, 'upstream/runtime/runtime/include', 'native', 'upstream/runtime/engine/include'),
+        flags=('-mavx2', '-O1', '-g', *SECTIONS, *SANITIZERS), link=('-Wl,--gc-sections',), compiler='g++',
+    ).build(tmp_path / 'native-battle-charge-source')
+    run_native(binary, elf, environment={'ASAN_OPTIONS': 'detect_leaks=0'},
+               expect=('NATIVE_BATTLE_CHARGE_SOURCE PASS',))

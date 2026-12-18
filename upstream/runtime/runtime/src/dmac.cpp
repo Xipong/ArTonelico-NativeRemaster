@@ -41,7 +41,6 @@ bool g_mfifo_waiting = false;
 // D_ENABLEW bit 16 (CPND) holds every channel. A channel whose STR bit is set while the hold is on does not begin: it begins when
 // the hold ends, with the registers as they are then. Games hold the DMAC while they set up a transfer (Crash of the Titans
 // writes CHCR first and the new TADR after it, inside a hold; starting at the CHCR write ran the old chain a second time).
-// Not part of the save state: a state saved inside a hold is a few instructions long.
 constexpr std::uint32_t kHold = 0x10000u;
 std::uint32_t g_start_pending = 0;
 
@@ -569,17 +568,8 @@ namespace ps2::dmac {
 void state(ps2::state::Stream &s) {
     s.tag("dmac");
     s.pod(g_ch);
-    s.pod(g_ctrl);
-    s.pod(g_pcr);
-    s.pod(g_sqwc);
-    s.pod(g_rbsr);
-    s.pod(g_rbor);
-    s.pod(g_stadr);
-    s.pod(g_enable);
-    if (s.loading()) {
-        const Channel &v = g_ch[1];
-        g_mfifo_waiting = mfifo_vif1() && (v.chcr & 0x100u) && !v.paused && !v.qwc && ring(v.tadr) == ring(g_ch[8].madr);
-    }
+    s.fields(g_ctrl, g_pcr, g_sqwc, g_rbsr, g_rbor, g_stadr, g_enable);
+    s.fields(g_start_pending, g_mfifo_waiting);
 }
 
 }

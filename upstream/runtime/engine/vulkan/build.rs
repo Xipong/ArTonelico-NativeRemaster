@@ -133,6 +133,11 @@ const MATERIAL_COVERAGE_LOCAL: Bindings = &[
     (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLER"), (1, 0, "INPUT_ATTACHMENT"),
 ];
 const PC_REPEAT: Bindings = &[(0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER")];
+const RASTER_SCREEN_PAIR: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+    (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"),
+    (1, 0, "INPUT_ATTACHMENT"), (1, 1, "INPUT_ATTACHMENT"),
+];
 const RASTER_SCREEN_INPUT: Bindings = &[
     (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
     (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
@@ -142,6 +147,14 @@ const RASTER_FIELD_INPUT: Bindings = &[
     (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
     (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
     (0, 8, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
+];
+const RASTER_MAP_COVERAGE: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+    (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
+];
+const RASTER_MAP_ORDERED: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+    (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
 ];
 const RASTER_PAIRED_INPUT: Bindings = &[
     (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
@@ -205,6 +218,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ("Overlay", &[
         shader("vs", "fullscreen.vert", &[]),
         shader("fs", "overlay.frag", &[(0, 0, "STORAGE_BUFFER"), (0, 1, "UNIFORM_BUFFER")]),
+        shader("vs_marker", "blit.vert", &[]),
+        shader("fs_marker", "field_marker.frag", &[]),
     ]),
     ("Materials", &[
         shader("vs", "material.vert", &[]),
@@ -229,6 +244,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             .from_source("ct24_sprite.frag", &["AT1_CT24_LOCAL"]),
         shader("fs_ct24_local_depth", "ct24_local_depth.frag", CT24_LOCAL)
             .from_source("ct24_sprite.frag", &["AT1_CT24_LOCAL", "AT1_CT24_DEPTH"]),
+        shader("fs_ct24_local_depth_point", "ct24_local_depth_point.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+            (1, 6, "INPUT_ATTACHMENT"),
+        ]).from_source("ct24_sprite.frag", &["AT1_CT24_LOCAL", "AT1_CT24_DEPTH", "AT1_CT24_POINT"]),
     ]),
     ("RasterMaterial", &[
         raster("fs", "raster_rgba_depth.frag", RASTER_MATERIAL, &[INTEGER_Z]),
@@ -263,15 +282,30 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         pc_raster("fs_pc_dual_color_only_stock", "raster_pc_dual_color_stock.frag", &[DUAL, STOCK_LOD]),
         raster("fs_color_band", "raster_color_band.frag", RASTER_MATERIAL, &["AT1_CAPTURED_BAND_ONLY=true"]),
     ]),
+    ("RasterScreenPair", &[
+        shader("fs_screen_pair", "raster_screen_pair.frag", RASTER_SCREEN_PAIR),
+        shader("fs_screen_pair_surface", "raster_screen_pair_surface.frag", RASTER_SCREEN_PAIR)
+            .from_source("raster_screen_pair.frag", &[SURFACE_LOD]),
+        shader("fs_screen_pair_surface_point", "raster_screen_pair_surface_point.frag", RASTER_SCREEN_PAIR)
+            .from_source("raster_screen_pair.frag", &[SURFACE_LOD, FIXED_POINT]),
+        shader("fs_screen_pair_d32", "raster_screen_pair_d32.frag", RASTER_SCREEN_PAIR)
+            .from_source("raster_screen_pair.frag", &[D32]),
+        shader("fs_screen_pair_stock", "raster_screen_pair_stock.frag", RASTER_SCREEN_PAIR)
+            .from_source("raster_screen_pair.frag", STOCK),
+        shader("fs_screen_pair_d32_stock", "raster_screen_pair_d32_stock.frag", RASTER_SCREEN_PAIR)
+            .from_source("raster_screen_pair.frag", &[D32, STOCK_LOD]),
+    ]),
     ("RasterScreenLocal", &[
         shader("fs_screen_local", "raster_screen_local.frag", RASTER_SCREEN_INPUT),
+        shader("fs_screen_local_band", "raster_screen_local_band.frag", RASTER_SCREEN_INPUT)
+            .from_source("raster_screen_local.frag", &["AT1_CAPTURED_BAND_ONLY=true"]),
         shader("fs_screen_local_stock", "raster_screen_local_stock.frag", RASTER_SCREEN_INPUT)
             .from_source("raster_screen_local.frag", STOCK),
     ]),
     ("FieldSignedColor", &[
         shader("fs_field_signed_color", "field_signed_color.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
-            (0, 5, "SAMPLER"), (0, 7, "SAMPLED_IMAGE"), (0, 8, "SAMPLED_IMAGE"),
+            (0, 5, "SAMPLER"), (0, 8, "SAMPLED_IMAGE"),
             (2, 6, "INPUT_ATTACHMENT"),
         ]),
     ]),
@@ -287,6 +321,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (2, 6, "INPUT_ATTACHMENT"),
         ])
             .from_source("raster_covered_field.frag", &["AT1_STOCK_LEVEL_ZERO=true", "AT1_STOCK_MODEL_TRIANGLES", "AT1_STOCK_MODEL_COVERAGE"]),
+        shader("fs_covered_billboard", "raster_covered_billboard.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
+        ])
+            .from_source("raster_covered_field.frag", &["AT1_STOCK_LEVEL_ZERO=true", "AT1_COVERED_BILLBOARD"]),
         shader("fs_covered_field_stock", "raster_covered_field_stock.frag", RASTER_FIELD_INPUT)
             .from_source("raster_covered_field.frag", STOCK),
     ]),
@@ -300,29 +338,17 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (2, 9, "STORAGE_IMAGE"),
             (2, 10, "STORAGE_IMAGE"), (2, 11, "SAMPLED_IMAGE"),
         ]),
-        shader("fs_map_ordered", "raster_map_ordered.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
-            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
-        ]),
-        shader("fs_map_ordered_stock", "raster_map_ordered_stock.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
-            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
-        ]).from_source("raster_map_ordered.frag", STOCK),
-        shader("fs_map_ordered_repeat_over", "raster_map_ordered_repeat_over.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
-            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
-        ]).from_source("raster_map_ordered.frag", &["AT1_MAP_REPEAT_OVER"]),
-        shader("fs_map_ordered_read_only", "raster_map_ordered_read_only.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
-            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
-        ]).from_source("raster_map_ordered.frag", &[STOCK_LOD, "AT1_MAP_READ_ONLY_DEPTH"]),
+        shader("fs_map_coverage", "raster_map_coverage.frag", RASTER_MAP_COVERAGE),
+        shader("fs_map_coverage_repeat", "raster_map_coverage_repeat.frag", RASTER_MAP_COVERAGE)
+            .from_source("raster_map_coverage.frag", &["AT1_COVERED_REPEAT"]),
+        shader("fs_map_ordered", "raster_map_ordered.frag", RASTER_MAP_ORDERED),
+        shader("fs_map_ordered_stock", "raster_map_ordered_stock.frag", RASTER_MAP_ORDERED).from_source("raster_map_ordered.frag", STOCK),
+        shader("fs_map_ordered_repeat_over", "raster_map_ordered_repeat_over.frag", RASTER_MAP_ORDERED).from_source("raster_map_ordered.frag", &["AT1_MAP_REPEAT_OVER"]),
+        shader("fs_map_ordered_read_only", "raster_map_ordered_read_only.frag", RASTER_MAP_ORDERED).from_source("raster_map_ordered.frag", &[STOCK_LOD, "AT1_MAP_READ_ONLY_DEPTH"]),
     ]),
     ("RasterMapLocal", &[
         shader("fs_pc_repeat_paired", "raster_pc_repeat_paired.frag", RASTER_PAIRED_INPUT),
-        shader("fs_map_local", "raster_map_local.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
-            (2, 0, "INPUT_ATTACHMENT"), (2, 1, "INPUT_ATTACHMENT"),
-        ]),
+        shader("fs_map_local", "raster_map_local.frag", RASTER_PAIRED_INPUT),
         shader("fs_map_local_stock", "raster_map_local_stock.frag", RASTER_PAIRED_INPUT)
             .from_source("raster_map_local.frag", STOCK),
         shader("fs_map_local_repeat_over", "raster_map_local_repeat_over.frag", RASTER_PAIRED_INPUT),
@@ -373,6 +399,17 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             .from_source("world_indirect.vert", &["AT1_UNLIT_TRIANGLE_ENTRY", "MODEL_VERTEX=true", "UNLIT_MODEL=true"]),
         shader("vs_world_indirect_field", "world_indirect_field.vert", WORLD_INDIRECT)
             .from_source("world_indirect.vert", &["FIELD_VERTEX=true"]),
+        shader("vs_world_indirect_field_surface", "world_indirect_field_surface.vert", WORLD_INDIRECT)
+            .from_source("world_indirect.vert", &["FIELD_VERTEX=true", "AT1_SIMPLE_FIELD_SURFACE=true"]),
+        shader("vs_world_indirect_field_panorama", "world_indirect_field_panorama.vert", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 1, "STORAGE_BUFFER"),
+            (1, 3, "STORAGE_BUFFER"), (1, 4, "STORAGE_BUFFER"),
+        ]).from_source("world_indirect.vert", &["FIELD_VERTEX=true", "AT1_FIELD_PANORAMA_ONLY"]),
+        shader("vs_world_indirect_field_floor", "world_indirect_field_floor.vert", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 11, "STORAGE_BUFFER"),
+            (1, 3, "STORAGE_BUFFER"), (1, 4, "STORAGE_BUFFER"), (1, 5, "STORAGE_BUFFER"),
+        ])
+            .from_source("world_indirect.vert", &["FIELD_VERTEX=true", "AT1_FIELD_FLOOR_ONLY"]),
         shader("vs_world_indirect_particle", "world_indirect_particle.vert", WORLD_INDIRECT)
             .from_source("world_indirect.vert", &["PARTICLE_VERTEX=true"]),
         shader("vs_covered_field", "world_covered_field.vert", WORLD_DIRECT)
@@ -386,7 +423,6 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (0, 12, "STORAGE_BUFFER"), (1, 3, "STORAGE_BUFFER"), (1, 4, "STORAGE_BUFFER"),
             (1, 5, "STORAGE_BUFFER"),
         ]),
-        shader("compact_world_indirect", "world_indirect_compact.comp", &[(0, 12, "STORAGE_BUFFER"), (1, 3, "STORAGE_BUFFER")]),
         shader("vs", "screen.vert", SCREEN_TRANSFORM),
         shader("vs_field_interlock", "screen_field_interlock.vert", &[(0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER")])
             .from_source("screen.vert", &["AT1_INTERLOCK_DEPTH"]),
@@ -559,7 +595,11 @@ fn verify_shader_bindings(actual: &ShaderInterface, entry: &Entry) {
     let required: &[DescriptorSlot] = if entry.stage() == Stage::Vertex
         && (entry.name.starts_with("vs_world") || entry.name == "vs_covered_field")
     {
-        if entry.name == "vs_world_indirect_unlit_model" {
+        if entry.name == "vs_world_indirect_field_floor" {
+            &[(0, 0), (0, 11), (1, 3), (1, 4), (1, 5)]
+        } else if entry.name == "vs_world_indirect_field_panorama" {
+            &[(0, 0), (0, 1), (1, 3), (1, 4)]
+        } else if entry.name == "vs_world_indirect_unlit_model" {
             &[(0, 0), (0, 1), (0, 9), (1, 3), (1, 4)]
         } else if matches!(entry.name, "vs_world_unlit_model" | "vs_world_feedback_capture" | "vs_world_map_model"
             | "vs_world_map_interlock" | "vs_world_unlit_interlock") {
@@ -628,6 +668,22 @@ fn compile_shaders(profiles: &[Entry], shaders: &std::path::Path, out: &std::pat
     });
 }
 
+// Cargo reuses OUT_DIR when a profile disappears. Only retire files named by
+// this generator, after the new registry and all its binaries are complete.
+fn retire_unused_shaders(out: &std::path::Path, count: usize, extension: &str) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(out)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((stem, ext)) = name.to_str().and_then(|n| n.rsplit_once('.')) else { continue };
+        if !matches!(ext, "spv" | "be") { continue; }
+        let Some(id) = stem.strip_prefix("shader_").and_then(|s| s.parse::<usize>().ok()) else { continue };
+        if (id >= count || ext != extension) && stem == format!("shader_{id}") && entry.file_type()?.is_file() {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 fn build_shader_programs(root: &std::path::Path, jobs: Option<&jobserver::Client>) {
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let shaders = root.join("shaders");
@@ -689,4 +745,6 @@ fn build_shader_programs(root: &std::path::Path, jobs: Option<&jobserver::Client
     }
     writeln!(generated, "fn prepared_program(program: At1VkShaderProgram) -> Option<&'static [PreparedEntry]> {{ match program {{ {arms} _ => None }} }}").unwrap();
     std::fs::write(out.join("shader_programs.rs"), generated).expect("write native shader registry");
+    retire_unused_shaders(&out, profiles.len(), if target_endian == "big" { "be" } else { "spv" })
+        .expect("remove obsolete shader binaries");
 }

@@ -1,3 +1,4 @@
+#include "state_checkpoint.hpp"
 #include "at1_scene_registry.hpp"
 
 #include <algorithm>
@@ -216,21 +217,12 @@ void check_registration_restore() {
     registry::actors.set(4, base);
     check(registry::actors.unique_slot(base) == registry::slot_count, "ambiguous renderer identity");
     registry::actors.set(4, 0);
-    state::Writer output;
-    registry::actors.state(output);
+    const geometry_fixture::Checkpoint output([](state::Stream &stream) { registry::actors.state(stream); });
     registry::actors.clear();
-    state::Reader input(output.out.data(), output.out.size());
-    registry::actors.state(input);
+    output.restore();
     check(registry::actors.unique_slot(base) == 2 &&
           registry::actors.registration(2).generation == registered.generation, "restore live actor identity");
-    bool rejected = false;
-    try {
-        state::Reader truncated(output.out.data(), output.out.size() - 1);
-        registry::actors.state(truncated);
-    } catch (const std::runtime_error &) {
-        rejected = true;
-    }
-    check(rejected && registry::actors.unique_slot(base) == 2,
+    check(output.rejects_truncation() && registry::actors.unique_slot(base) == 2,
           "bad checkpoint cannot partially replace actor membership");
 }
 }

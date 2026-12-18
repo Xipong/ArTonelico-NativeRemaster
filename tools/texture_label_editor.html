@@ -56,7 +56,11 @@ function validateNativeSource(asset, region) {
   const unknown = Object.keys(region).filter(k => !NATIVE_FIELDS.has(k));
   if (unknown.length) throw Error('Native labels не поддерживает поля области: ' + unknown.join(', ') + '. Они сохранены в JSON.');
   const layout = own(region,'native_layout') ? region.native_layout : asset.native_layout;
-  if (layout !== undefined && !['original','shared-title-left'].includes(layout)) throw Error('Неизвестный native_layout: ' + String(layout));
+  // Recognize the layout without editing source identity. The builder still
+  // checks that item-page-left belongs to its bound retail Page caption.
+  if (layout !== undefined && !['original','shared-title-left','item-page-left'].includes(layout))
+    throw Error('Неизвестный native_layout: ' + String(layout));
+  return layout;
 }
 function parseTree(text) {
   if (typeof text !== 'string' || text.length > MAX_FILE) throw Error('JSON должен быть текстом размером не более 8 МиБ.');
@@ -144,12 +148,14 @@ function parseNumeric(text, label, min, max, integer = false) {
   if (!/^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(s)) throw Error(label + ': введите число без экспоненты; дробная часть — через точку.');
   const number = Number(s); numeric(number, label, min, max, integer); return number;
 }
-function validateFields(fields, rect, native) {
+function validateFields(fields, rect, native, layout) {
   for (const key of Object.keys(fields)) if (!ALLOWED.has(key)) throw Error('Поле закрыто для редактирования: ' + key);
   validateText(fields.ru, 'ru');
   if (own(fields, 'render')) validateText(fields.render, 'render');
   if (own(fields, 'align') && !['left','center','right'].includes(fields.align)) throw Error('align: только left, center или right.');
   if (native) {
+    if (layout === 'item-page-left' && fields.align !== 'right')
+      throw Error('item-page-left: требуется align: right.');
     const preferred = fields.font_size ?? 24, minimum = fields.minimum_font_size ?? 24;
     numeric(preferred,'native font_size',8,32,true);
     numeric(minimum,'native minimum_font_size',8,preferred,true);
@@ -205,14 +211,15 @@ class Recipe {
           const color = property(region,key);
           if (color.type !== 'array' || color.items.some(n => !integerToken(n,text))) throw Error(key + ': каналы должны быть JSON-целыми.');
         }
+        const native = isNative(asset.value, r);
+        let layout;
         try {
-          const native = isNative(asset.value, r);
-          if (native) validateNativeSource(asset.value, r);
-          validateFields(fieldsOf(r), rect, native);
+          if (native) layout = validateNativeSource(asset.value, r);
+          validateFields(fieldsOf(r), rect, native, layout);
           if (native) for (const key of ['font_size','minimum_font_size'])
             if (own(r,key) && !integerToken(property(region,key),text)) throw Error(key + ': native требует JSON-целое.');
         } catch(e) { throw Error(asset.value.id + ' / ' + (ri+1) + ': ' + e.message); }
-        this.regions.push({asset, node:region, assetIndex:ai, regionIndex:ri});
+        this.regions.push({asset, node:region, assetIndex:ai, regionIndex:ri, layout});
       }
     }
     if (!this.regions.length) throw Error('В рецепте нет текстовых областей.');
@@ -227,7 +234,7 @@ class Recipe {
   }
   setFields(index, fields) {
     const region = this.regions[index]; if (!region) throw Error('Область не найдена.');
-    validateFields(fields,region.node.value.rect,this.isNative(index));
+    validateFields(fields,region.node.value.rect,this.isNative(index),region.layout);
     const original = fieldsOf(region.node.value), copy = fieldsOf(fields);
     if ([...ALLOWED].every(k => own(original,k) === own(copy,k) && same(original[k],copy[k]))) this.edits.delete(index);
     else this.edits.set(index,copy);

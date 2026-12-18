@@ -22,7 +22,7 @@ def test_mode5_retail_recipe_vulkan(tmp_path, linux_vulkan_sdk):
     elf = prepare_mode5_retail(tmp_path)
     binary = build_retail_effect(
         tmp_path / 'mode5-retail-vulkan', linux_vulkan_sdk,
-        'effect_recipe_cpu.cpp', 'effect_mode5_vulkan.cpp',
+        'effect_recipe_cpu.cpp',
         defines=('AT1_RECIPE_RETAIL', 'AT1_RECIPE_MODE5', 'AT1_MODE5_VULKAN'),
         includes=(ROOT / 'native',), cxx=os.environ.get('CXX'), timeout=180)
     env = linux_run_env(tmp_path / 'runtime', tmp_path / 'cache')
@@ -38,7 +38,7 @@ def test_projected_hse_retail_world_vulkan(tmp_path, linux_vulkan_sdk):
     elf = prepare_projected_hse_retail(tmp_path)
     binary = build_retail_effect(
         tmp_path / 'projected-hse-world', linux_vulkan_sdk,
-        'effect_projected_hse_cpu.cpp', 'effect_mode5_vulkan.cpp',
+        'effect_projected_hse_cpu.cpp',
         defines=('AT1_PROJECTED_HSE_VULKAN',), includes=(RUNTIME.parent / 'host',),
         effect_wave=False, cxx=os.environ.get('CXX'), timeout=180)
     env = linux_run_env(tmp_path / 'runtime', tmp_path / 'cache')

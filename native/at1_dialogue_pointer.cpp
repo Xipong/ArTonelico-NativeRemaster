@@ -36,7 +36,7 @@ bool source(SourceRam r) {
 bool live(SourceRam r, Context ctx, Snapshot &out) {
     if (!ctx.owns_surface || !ctx.generation || !ctx.modal_epoch || !ctx.viewport_revision ||
         !(ctx.x_scale>0.f && ctx.x_scale<=::at1::camera::classic_x_scale) ||
-        ctx.slot < base || ctx.slot >= base+stride*5 || (ctx.slot-base)%stride ||
+        !slot_address(ctx.slot) ||
         !r.range(base,2420) || !source(r)) return false;
     const auto s = ctx.slot;
     if (r.u16(base+2400) != (s-base)/stride || r.u16(base+2402) != 0 ||
@@ -59,9 +59,6 @@ bool live(SourceRam r, Context ctx, Snapshot &out) {
     // velocity, shake, shape, name/tail and lifetime checks byte-exact.
     std::fill(out.identity.begin()+20,out.identity.begin()+28,0);
     return true;
-}
-bool same(const Snapshot &a, const Snapshot &b) {
-    return a.context==b.context && a.rect==b.rect && a.text==b.text && a.identity==b.identity;
 }
 bool shape(SourceRam r, std::uint32_t slot, unsigned w, unsigned h) {
     if (r.u32(panel)!=0x410dd0 || r.u16(panel+4)!=0 || r.u16(panel+6)!=0 ||
@@ -187,9 +184,11 @@ bool Bridge::publish_presented(SourceRam r,
         geometry->identity.viewport!=submitted.context.viewport_revision || !transport_->image_current(geometry) ||
         submitted.context.generation!=native_generation(submitted.context.slot) ||
         !still_live(r,context_,submitted)) {
-        deactivate(); return false;
+        // A failed receipt retires the displayed image only. A newer draw
+        // may already be staged or complete when this ACK reaches the EE.
+        revoke_presented();
+        return false;
     }
-    if (presented_valid_ && frame<presented_.frame) return false;
     return commit_presented(submitted,std::move(geometry));
 }
 bool Bridge::commit_presented(const Snapshot &snapshot,desktop_input::GeometryReceipt geometry) {
@@ -197,7 +196,7 @@ bool Bridge::commit_presented(const Snapshot &snapshot,desktop_input::GeometryRe
     // consumed capture after typing state changed. Duplicate/out-of-order ACKs
     // cannot turn the same old image into another fresh click surface.
     if (snapshot.frame<=last_presented_frame_) return false;
-    if (!presented_valid_ || !same(snapshot,presented_)) {
+    if (!presented_valid_ || !same_surface(snapshot,presented_)) {
         if (epoch_==std::numeric_limits<std::uint64_t>::max()) { deactivate(); return false; }
         ++epoch_;
         transport_->clear(); // same SurfaceKind as choices: epoch alone isn't ownership
@@ -214,14 +213,13 @@ std::uint32_t Bridge::pressed_read(SourceRam r, std::uint32_t pc,
     if (pc!=0x13ebcc || address!=0xadea30 || !supported_ || !transport_ || !presented_valid_) return original;
     if (slot!=context_.slot || context_.generation!=native_generation(slot) ||
         frame<presented_.frame || !geometry_ || !transport_->image_current(geometry_) ||
-        !still_live(r,context_,presented_)) { deactivate(); return original; }
+        !still_live(r,context_,presented_)) { revoke_presented(); return original; }
     if (injected_ && last_injected_frame_==frame) return original;
     desktop_input::PointerCommand command{};
     for (unsigned i=0;i!=16 && transport_->take(frame,epoch_,command);++i) {
-
         if (command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>65535 ||
             command.y<0 || command.y>65535) continue;
-        if (geometry_->count!=1 || !geometry_->bounds[0].contains(command.x,command.y)) continue;
+        if (!geometry_->bounds[0].contains(command.x,command.y)) continue;
         injected_=true; last_injected_frame_=frame;
         // Retire this publication/queue even if the original edge was already
         // pressed. A second queued click must not fast-forward AND advance.

@@ -84,7 +84,6 @@ namespace ps2::renderer::at1_fmv {void prepare_subtitle_source() noexcept;}
 #endif
 
 void register_generated_code();
-void register_generated_vu0();
 
 namespace {
 
@@ -558,7 +557,7 @@ static int run_threads_headless(const std::function<int()> &emulate) {
         if (ps2::render_waiting(state)) {
             const auto interval=state==ps2::Rendered::waiting_gpu ? ps2::gpu_fence_poll_interval : std::chrono::milliseconds(4);
             const auto deadline=std::chrono::steady_clock::now()+interval;
-            if (!ps2::wait_render_deadline(deadline,ticket,true,true))
+            if (!ps2::wait_render_deadline(deadline,ticket,true))
                 std::this_thread::sleep_until(deadline);
         } else if (state==ps2::Rendered::idle) {
             if (finished) break;
@@ -580,12 +579,12 @@ static int run_game(int argc, char **argv) {
     ps2::scene_trace::start([] { return ps2::frame_count()+1; });
     using BootClock = std::chrono::steady_clock;
     const bool boot_profile = ps2::os::env("AT1_BOOT_PROFILE") == "1";
-    const auto boot_mark = [boot_profile](const char *stage) {
+    const auto host_entry = BootClock::now();
+    const auto boot_mark = [boot_profile](const char *stage, BootClock::time_point at = BootClock::now()) {
         if (boot_profile) std::fprintf(stderr, "[boot-profile] stage=%s ns=%lld\n", stage,
             static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                BootClock::now().time_since_epoch()).count()));
+                at.time_since_epoch()).count()));
     };
-    boot_mark("host-enter");
     // first: what can go wrong from here on is reported (crash::install), and this thread keeps stack for the report
 #ifdef _WIN32
     ps2::host::reserve_crash_stack();
@@ -710,17 +709,17 @@ static int run_game(int argc, char **argv) {
         ps2::g_options.on_exit = [] { g_log.stop(); };
         std::atexit([] { g_log.stop(); });
     }
+    // stderr can be redirected twice during startup (GUI and log copy).
+    // Keep the entry timestamp, but emit it into the same log as Present.
+    boot_mark("host-enter", host_entry);
     ps2::host::log_build_identity(stderr);
 
-    bool overlap_mount = false;
-#ifdef _WIN32
     // The expensive UNC/RPK admission and the native Vulkan compiler are
     // independent. Keep restored/diagnostic sessions on their existing
     // startup ordering; ordinary cold starts join before any game consumer.
-    overlap_mount = window && load_path.empty() && ps2::g_options.replay_path.empty() &&
+    bool overlap_mount = window && load_path.empty() && ps2::g_options.replay_path.empty() &&
         ps2::g_options.frames_dir.empty() && ps2::os::env("PS2_NATIVE_SNAPSHOT").empty() &&
         ps2::os::env("PS2_PRESENT_CAPTURE_FRAMES").empty() && ps2::os::env("PS2_GPU_SCENE_AUDIT").empty();
-#endif
     const auto mount_synchronously = [&] {
         boot_mark("mount-begin");
         if (!ps2::host::open_game_data(install_dir)) {
@@ -745,9 +744,10 @@ static int run_game(int argc, char **argv) {
     };
     if (!overlap_mount) prepare_subtitles();
 
-    const auto read_boot = [boot_mark] {
+    const auto read_boot = [boot_mark](const ps2::disc::PreparedInstallation *source = nullptr) {
         boot_mark("elf-read-begin");
-        auto bytes = ps2::host::read_boot(ps2::disc::open_native_file(ps2::host::game_program));
+        auto bytes = ps2::host::read_boot(source ? source->program() :
+            ps2::disc::open_native_file(ps2::host::game_program));
         boot_mark("elf-read-ready");
         return bytes;
     };
@@ -758,13 +758,14 @@ static int run_game(int argc, char **argv) {
     const auto load_boot = [&] {
         if (boot_entry) return 0;
         try {
-            boot_bytes = boot_read.valid() ? boot_read.get() : read_boot();
+            if (!retail_elf) {
+                boot_bytes = boot_read.valid() ? boot_read.get() : read_boot();
+                retail_elf.emplace(boot_bytes);
+            }
         } catch (const std::exception &error) {
             std::fprintf(stderr, "[game-data] installed boot.elf read failed: %s\n", error.what());
             return 2;
         }
-        // Authenticate the same immutable bytes supplied to the EE loader.
-        retail_elf.emplace(boot_bytes);
         std::uint32_t entry = 0;
         if (!ps2::load_elf(boot_bytes, entry)) {
             std::fputs("cannot load installed boot.elf\n", stderr);
@@ -774,16 +775,20 @@ static int run_game(int argc, char **argv) {
         return 0;
     };
     // The text worker joins before its borrowed boot bytes are destroyed.
-    const auto bind_text = [&retail_elf, boot_mark] {
+    std::optional<ps2::at1_text::PreparedText> prepared_text;
+    const auto bind_text = [&retail_elf, &prepared_text, boot_mark] {
         boot_mark("text-bind-begin");
         std::string error;
-        const bool ok = ps2::at1_text::configure_from_environment(ps2::at1_text::ColdTextElf(*retail_elf), error);
+        const ps2::at1_text::ColdTextElf source(*retail_elf);
+        const bool ok = prepared_text ?
+            ps2::at1_text::install_prepared(std::move(*prepared_text), source, error) :
+            ps2::at1_text::configure_from_environment(source, error);
         boot_mark("text-bind-end");
         return std::pair(ok, std::move(error));
     };
     std::future<std::pair<bool, std::string>> text_prepare;
     const auto start_boot_read = [&] {
-        try { boot_read = std::async(std::launch::async, read_boot); }
+        try { boot_read = std::async(std::launch::async, read_boot, nullptr); }
         catch (const std::system_error &) {} // use the normal synchronous read
     };
 #ifdef _WIN32
@@ -793,15 +798,33 @@ static int run_game(int argc, char **argv) {
     if (window && !open_window(fullscreen)) return 1;
     if (window) boot_mark("window-ready");
     // SDL settings/environment are stable now. The private mount worker never
-    // mutates EE, the current disc, UI state or a renderer object.
+    // mutates EE, the current disc, UI state or a renderer object. It has
+    // exclusive use of the immutable image and text candidate until get().
+    // This future joins before those locals die, including attach failures.
     std::future<ps2::disc::PreparedInstallation> prepared_mount;
     if (overlap_mount) {
         boot_mark("mount-begin");
         try {
             prepared_mount = std::async(std::launch::async,
-                [directory=ps2::os::utf8(install_dir), boot_mark] {
+                [directory=ps2::os::utf8(install_dir), boot_mark, read_boot,
+                 &boot_bytes, &retail_elf, &prepared_text] {
                     auto prepared=ps2::disc::prepare_installation(directory);
                     boot_mark("mount-prepared");
+                    if (!prepared) return prepared;
+                    // Authenticate exactly the bytes the owner will load. No
+                    // second open or borrowed view of the current mount.
+                    boot_bytes = read_boot(&prepared);
+                    retail_elf.emplace(boot_bytes);
+                    boot_mark("elf-checked");
+                    if (!retail_elf->bytes().empty() && ps2::at1_text::requested()) {
+                        boot_mark("story-prepare-begin");
+                        prepared_text = ps2::at1_text::prepare_from_environment(
+                            ps2::at1_text::ColdTextElf(*retail_elf),
+                            [&prepared](std::string_view name, std::size_t limit) {
+                                return prepared.named_resource(name, limit);
+                            });
+                        boot_mark("story-prepare-end");
+                    }
                     return prepared;
                 });
         } catch (const std::system_error &) {
@@ -815,17 +838,23 @@ static int run_game(int argc, char **argv) {
     // creating the graphics or EE worker. No partial installation escapes.
     const auto finish_window_startup = [&]() -> int {
         if (!prepared_mount.valid()) return 0;
-        if (!ps2::disc::publish_installation(prepared_mount.get())) {
+        boot_mark("graphics-attached");
+        ps2::disc::PreparedInstallation installation;
+        try {
+            installation = prepared_mount.get();
+        } catch (const std::exception &error) {
+            std::fprintf(stderr, "[game-data] installed boot.elf read failed: %s\n", error.what());
+            return 2;
+        }
+        if (!ps2::disc::publish_installation(std::move(installation))) {
             std::fprintf(stderr, "[game-data] cannot mount %s\n", argv[1]);
             return 1;
         }
         boot_mark("mount-ready");
         prepare_subtitles();
-        start_boot_read();
         return 0;
     };
     register_generated_code();
-    register_generated_vu0();
     const auto emulate = [&]() -> int {
         boot_mark("graphics-ready");
         if (subtitle_prepare.valid()) subtitle_prepare.get();
@@ -833,8 +862,8 @@ static int run_game(int argc, char **argv) {
         if (const int error = load_boot()) return error;
 #ifdef _WIN32
         if (overlap_mount && ps2::at1_text::requested()) {
-            // Like the earlier cold-text worker, this runs only after the
-            // checked ELF load, concurrently with independent boot preparation.
+            // Install only after checked load_elf: publishing earlier would
+            // arm the warm-reload refusal against our own first ELF.
             try { text_prepare = std::async(std::launch::async, bind_text); }
             catch (const std::system_error &) {}
         }
@@ -975,6 +1004,9 @@ static int run_game(int argc, char **argv) {
             },
             [](const ps2::at1_battle_pointer::PrimitiveDraw &draw) {
                 ps2::at1_desktop_pointer::session().battle_primitive_draw(draw,ps2::guest_source_ram());
+            },
+            [](unsigned stack,unsigned primitive) {
+                return ps2::at1_desktop_pointer::session().battle_icon_hovered(stack,primitive,ps2::guest_source_ram());
             }
         });
         std::fprintf(stderr, "[at1-pointer] source-bound desktop coordinator enabled; Attack and single living enemy target click supported; other targets use keyboard/controller\n");
@@ -1100,22 +1132,10 @@ static int run_game(int argc, char **argv) {
         log_machine();
         return run_window(emulate, finish_window_startup);
     }
-    // PS2_THREADS=1: a headless run with the two threads of a window run (emulation and drawing) so that replays and
-    // tests can cover the path a player's window takes (docs/sh2.md).
-    if (!ps2::g_options.frames_dir.empty() || ps2::os::env("PS2_THREADS") == "1") {
-        log_machine();
-        return run_threads_headless(emulate);
-    }
-    const auto result=emulate();
-    ps2::disc::report_archive_stats();
-    ps2::renderer::gpu::shutdown();
-    // Threaded/window owners already use _Exit. Do not enter static
-    // destruction with a writer that may still be blocked in a system call.
-    if (ps2::quick_file_shutdown_failed()) {
-        std::fflush(nullptr);
-        std::_Exit(2);
-    }
-    return result;
+    // Headless consumers use the same FIFO, camera history and draw owners
+    // as a window. The host thread drains while the EE produces work.
+    log_machine();
+    return run_threads_headless(emulate);
 }
 
 #if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)

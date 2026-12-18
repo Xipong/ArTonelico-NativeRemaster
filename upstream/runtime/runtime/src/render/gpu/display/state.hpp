@@ -7,6 +7,7 @@
 #include "at1_field_camera.hpp"
 #include "../sprite_texture_bounds.hpp"
 #include "../gpu.hpp"
+#include "../vulkan_descriptors.hpp"
 #include "at1_surface_resources.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/at1_hitch_history.hpp"
@@ -71,6 +72,7 @@
 #include <filesystem>
 #include <limits>
 #include <numeric>
+#include <initializer_list>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -96,6 +98,7 @@ struct WindowPicture {
     at1::ui_coordinates::DisplayMetrics display{};
     std::array<std::shared_ptr<const WindowLayer>,2> layers{}; // HUD, then modal
     std::shared_ptr<const WindowLayer> encounter_base; // visual-only prefix of the prior authored page
+    at1::hud_source::FieldMarker marker{};
 
     const std::shared_ptr<const WindowLayer> &visible_hud() const {
         return layers[0] ? layers[0] : encounter_base;
@@ -118,6 +121,7 @@ struct RetainedPicture {
     bool source_viewport_matches = true;
     at1::dialogue_scene::Receipt side_balloon;
     desktop_input::GeometryReceipt pointer_geometry;
+    BattleReceipt battle;
     std::uint64_t frame = 0;
     std::uint64_t scanout_color = 0;
     std::uint64_t pointer_source = 0;
@@ -140,15 +144,14 @@ using WindowReceipts=std::array<at1::window_ui::PresentTicket,2>;
 
 void fail_lost_presentation();
 
-enum Pipeline { kSceneDraw, kNativeUi, kPipelines };
-
 inline constexpr const std::uint32_t kParamStride = 256;
 
 [[noreturn]] void initialization_failure(const char *message);
 
-extern std::uint64_t g_dispatches[kPipelines];
 extern std::uint64_t g_submits;
 struct SourceRecordingStats {
+    std::uint64_t draws{}, canvases{};
+    std::uint64_t mip_setups{}, mip_shapes{}, filter_setups{}, filter_shapes{};
     std::uint64_t logical_turns{}, device_turns{}, empty_encoders{}, canvas_upload_bytes{};
 };
 extern SourceRecordingStats source_recording_stats; // graphics owner only
@@ -165,31 +168,20 @@ bool require_presented(At1VkStatus status, const char *route, std::uint64_t fram
 extern At1VkInstance g_instance;
 extern At1VkSurface g_surface;
 extern present_capture::Capture g_present_capture;
-extern WindowTarget g_surface_target;
 extern std::uint32_t g_surface_width;
 extern std::uint32_t g_surface_height;
 
 struct SurfacePrograms {
-    At1VkTextureFormat format{};
-    At1VkRenderPipeline blit{},native_size{},area{},window{},overlay{};
+    explicit SurfacePrograms(At1VkTextureFormat value) : format(value) {}
+    SurfacePrograms(const SurfacePrograms &)=delete;
+    ~SurfacePrograms();
+    const At1VkTextureFormat format;
+    At1VkRenderPipeline blit{},native_size{},area{},window{},overlay{},field_marker{};
 };
 
-extern std::vector<SurfacePrograms> g_surface_programs;
-
-struct SurfaceShader {
-    At1VkShaderModule module{};
-    At1VkPipelineLayout layout{};
-};
-
-extern SurfaceShader g_blit_shader;
-extern SurfaceShader g_window_shader;
-extern SurfaceShader g_overlay_shader;
-extern At1VkRenderPipeline g_blit;
-extern At1VkRenderPipeline g_native_size_blit;
-extern At1VkRenderPipeline g_area_blit;
+extern const SurfacePrograms *g_programs;
 extern At1VkSampler g_blit_sampler;
 extern At1VkBuffer g_blit_params;
-extern bool g_pc_scene;
 extern At1VkDescriptorSetLayout g_blit_layout;
 
 // Kept private to the source FIFO until every command preceding its seal is
@@ -200,6 +192,7 @@ struct PreparedSource {
     hw::SceneTexture texture;
     std::optional<hw::VisualPublication> visual;
     std::uint64_t layout{};
+    bool authored_only{};
 };
 
 extern std::optional<PreparedSource> prepared_source;
@@ -208,7 +201,6 @@ extern std::optional<PreparedSource> prepared_source;
 // sit in a storage buffer like everything else here (no texture: the same code on every native backend).
 
 struct Overlay {
-    At1VkRenderPipeline pipeline = nullptr;
     At1VkDescriptorSetLayout layout = nullptr;
     At1VkDescriptorSet group = nullptr;
     At1VkBuffer pixels = nullptr, rect = nullptr;
@@ -268,7 +260,6 @@ struct WindowLayer {
 extern at1::window_ui::Pictures<WindowLayer> g_window_pictures;
 extern WindowLayer::Pool g_window_payload_pool;
 extern std::unique_ptr<::at1::vulkan::UploadStream> window_uploads;
-extern At1VkRenderPipeline g_window_pipeline;
 extern At1VkDescriptorSetLayout g_window_layout;
 extern std::uint32_t g_scale;
 extern int g_render_percent;
@@ -281,20 +272,9 @@ extern std::uint64_t g_data_size;
 extern At1VkDescriptorSetLayout g_layout;
 extern At1VkDescriptorSet g_group;
 
-} // namespace ps2::renderer::gpu::detail
-
-namespace ps2::renderer::gpu::detail::wt {
+namespace wt {
 
 enum Kind { kEncoder, kRenderPass, kWrite, kDrain, kKinds };
-
-extern const bool g_on;
-extern std::uint64_t g_ns[kKinds];
-extern std::uint64_t g_cpu[kKinds];
-extern std::uint64_t g_calls[kKinds];
-extern std::uint64_t g_submits;
-
-std::uint64_t cpu_ticks();
-double ticks_per_ns();
 
 struct Scope {
     Kind kind;
@@ -311,9 +291,7 @@ void frame(std::uint64_t intervals);
 
 void write(At1VkDevice device, At1VkBuffer buffer, std::uint64_t offset, const void *data, std::size_t size);
 
-} // namespace ps2::renderer::gpu::detail::wt
-
-namespace ps2::renderer::gpu::detail {
+} // namespace wt
 
 // Scene operations retain their source-order position. Only the diagnostics
 // consume per-pipeline totals after the recording has been submitted.
@@ -322,10 +300,6 @@ struct SourceCommands {
     std::uint32_t draws{},canvases{};
     std::uint32_t size() const noexcept { return draws+canvases; }
     bool empty() const noexcept { return draws==0 && canvases==0; }
-    void add(Pipeline pipeline) {
-        if (pipeline==kSceneDraw) ++draws;
-        else ++canvases;
-    }
 };
 
 extern SourceCommands g_commands;
@@ -334,7 +308,6 @@ extern std::vector<std::uint32_t> g_arena;
 
 namespace owned_image=hw::native_image;
 
-extern owned_image::Registry g_native_images;
 extern ::at1::display_resources::BandImage g_band_image;
 
 bool is_band_image(const scene_source::ImageSource &key);
@@ -356,9 +329,11 @@ struct CaptureWork {
 extern std::array<SurfaceReadback, 2> g_surface_readbacks;
 extern CaptureReadback g_capture_readback;
 
+void bind_qmap_sheet(hw::SceneWorldDraw &);
 void reset_native_images();
+std::shared_ptr<const owned_image::Image> find_native_image(scene_source::ImageSource key);
 
-owned_image::TextureLease bind_native_image(const std::uint32_t *,const std::uint32_t *,scene_source::ImageSource={},
+owned_image::TextureLease bind_native_image(const std::uint32_t *,unsigned mip_top,scene_source::ImageSource={},
                                           const scene_source::PaletteSource & = {},
                                           std::span<const scene_source::ImageSource> = {});
 
@@ -366,9 +341,7 @@ void native_scene_extent(std::uint32_t width,std::uint32_t height,
                          std::uint32_t logical_w,std::uint32_t logical_h,bool wide,
                          std::optional<::at1::camera::AspectRatio> aspect={});
 
-} // namespace ps2::renderer::gpu::detail
-
-namespace ps2::renderer::gpu::detail::post {
+namespace post {
 
 struct VisualTurn {
     std::uint64_t output{},epoch{};
@@ -411,9 +384,7 @@ void drain();
 
 extern bool g_blit_valid;
 
-} // namespace ps2::renderer::gpu::detail::post
-
-namespace ps2::renderer::gpu::detail {
+} // namespace post
 
 At1VkStringView view(const char *s);
 
@@ -517,40 +488,40 @@ extern SubmissionTurns submission_turns;
 
 bool can_record(SubmissionTurns::Work work);
 
-} // namespace ps2::renderer::gpu::detail
-
-namespace ps2::renderer::gpu::detail::post {
+namespace post {
 
 // The render owner publishes picture parameters before recording the reader.
 // Reuse the exact queued uniform; compute-only submissions never consume it.
 
 void write_picture_uniform(const native_video::BlitParams &params);
 
-void run(Job &j);
-
-bool try_idle();
-
-void drain();
-
 // The sole producer has already admitted a credit for this encoder.
 
 Job &slot();
 
-void submit_visual(At1VkEncoder encoder,std::uint64_t frame,VisualTurn visual);
+void submit_visual(Job &job,At1VkEncoder encoder,std::uint64_t frame,VisualTurn visual);
 
-} // namespace ps2::renderer::gpu::detail::post
-
-namespace ps2::renderer::gpu::detail {
+} // namespace post
 
 At1VkBuffer make_buffer(std::uint64_t size, At1VkBufferUsage usage);
 
 void ensure_capacity();
 
+inline At1VkDescriptorSetEntry buffer_binding(std::uint32_t slot,At1VkBuffer buffer,std::uint64_t size=AT1_VK_WHOLE_SIZE) {
+    return {slot,buffer,0,size,nullptr,nullptr};
+}
+
+inline At1VkDescriptorSet bind_group(At1VkDescriptorSetLayout layout,std::initializer_list<At1VkDescriptorSetEntry> entries) {
+    auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+    desc.layout=layout;
+    desc.entries=entries.begin();
+    desc.entryCount=entries.size();
+    return at1VkDeviceCreateDescriptorSet(g_device,&desc);
+}
+
 At1VkDescriptorSet make_blit_group(At1VkTexture texture);
 
-} // namespace ps2::renderer::gpu::detail
-
-namespace ps2::renderer::gpu::detail::visual {
+namespace visual {
 
 extern std::unique_ptr<VisualSceneOutput> output;
 extern host_presentation::VisualClock clock;
@@ -564,9 +535,7 @@ Fence completed();
 
 void reset();
 
-} // namespace ps2::renderer::gpu::detail::visual
-
-namespace ps2::renderer::gpu::detail {
+} // namespace visual
 
 void stage_visual_publication();
 
@@ -583,41 +552,6 @@ enum class SourceStage { unprepared, prepared, uploaded };
 
 extern SourceStage source_stage;
 
-// Match native_mip_pick and its conditional second tap. A varying LOD can
-// reach the authored ceiling. A fixed LOD reaches only its active taps.
-
-std::uint32_t mip_top_of(const std::uint32_t *mip);
-
-} // namespace ps2::renderer::gpu::detail
-
-namespace ps2::renderer::gpu {
-
-using namespace detail;
-
-extern bool initialized;
-
-bool prepare_surface(const WindowTarget &target);
-
-bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int percent);
-
-class SurfaceCapabilities {
-    At1VkSurfaceCapabilities value_ = AT1_VK_SURFACE_CAPABILITIES_INIT;
-
-public:
-    SurfaceCapabilities() = default;
-    SurfaceCapabilities(const SurfaceCapabilities &)=delete;
-    ~SurfaceCapabilities();
-
-    bool query();
-    std::span<const At1VkTextureFormat> formats() const {return {value_.formats,value_.formatCount};}
-    std::span<const At1VkPresentMode> modes() const {return {value_.presentModes,value_.presentModeCount};}
-    At1VkTextureUsage usages() const {return value_.usages;}
-};
-
-} // namespace ps2::renderer::gpu
-
-namespace ps2::renderer::gpu::detail {
-
 At1VkDescriptorSetLayout create_window_layout();
 extern at1::ui_canvas::Hud g_hud_builder;
 
@@ -625,34 +559,23 @@ extern at1::ui_canvas::Hud g_hud_builder;
 // Input was encoded by window_ui::encode or the incremental HUD owner.
 bool stage_window_packet(at1::window_ui::Packet);
 
-void reset_native_images();
-
 std::shared_ptr<const owned_image::Palette> native_palette_view(
         const std::shared_ptr<const owned_image::Image> &image,const scene_source::PaletteSource &source);
 
-owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::uint32_t *mip,scene_source::ImageSource source,
-                                           const scene_source::PaletteSource &palette_source,
-                                           std::span<const scene_source::ImageSource> mip_sources);
-
-} // namespace ps2::renderer::gpu::detail
-
-namespace ps2::renderer::gpu {
-
-using namespace detail;
-
-void wait_idle();
-
-} // namespace ps2::renderer::gpu
-
-namespace ps2::renderer::gpu::detail {
-
 void collect_display();
+At1VkBuffer make_ui_buffer(std::uint64_t size,At1VkBufferUsage usage);
+extern std::unique_ptr<::at1::vulkan::UploadStream> visual_uploads;
+#ifdef _WIN32
+extern bool g_save_vulkan_pipeline_cache;
+#endif
 
 } // namespace ps2::renderer::gpu::detail
 
 namespace ps2::renderer::gpu {
 
 using namespace detail;
+
+std::optional<At1VkSurfaceCapabilities> query_surface(At1VkTextureFormat preferred=At1VkTextureFormat_Undefined);
 
 void collect_surface_replacement();
 
@@ -664,47 +587,10 @@ bool scene_extent_fits(native_video::SceneExtent extent);
 
 bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int percent);
 
-// Physical storage belongs to the configured drawable, not to a source DAR,
-// guest bank, or proof of initialized pixels. A movie may still leave a real
-// classic reader on the other bank; keep its normal clear/admission rules.
-
 bool prepare_surface(const WindowTarget &target);
-
-bool has_surface();
-
-// Timeout only means the image or frame slot was still busy. The next
-// acquisition can reuse the same swapchain, even after repeated timeouts.
 
 void note_acquire(unsigned status, double ms);
 
-} // namespace ps2::renderer::gpu
-
-namespace ps2::renderer::gpu::detail {
-
-bool scene_audit_includes(std::uint64_t frame);
-
-At1VkBuffer make_optional_overlay_buffer(std::uint64_t size,At1VkBufferUsage usage);
-
-bool prepare_overlay_resources(std::uint64_t bytes);
-
-} // namespace ps2::renderer::gpu::detail
-
-namespace ps2::renderer::gpu {
-
-using namespace detail;
-
-void release_surface_programs(SurfacePrograms &program);
-
-void suspend_presentation();
-
-void stop_presentation();
+void reset_surface_programs();
 
 } // namespace ps2::renderer::gpu
-
-#ifdef _WIN32
-namespace ps2::renderer::gpu::detail { extern bool g_save_vulkan_pipeline_cache; }
-#endif
-
-namespace ps2::renderer::gpu::detail {
-extern std::unique_ptr<::at1::vulkan::UploadStream> visual_uploads;
-}

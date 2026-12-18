@@ -52,13 +52,17 @@ double nanoseconds() {
 
 int main(int argc,char **argv) {
     if(argc!=2) {
-        std::fprintf(stderr,"usage: %s empty|outside|between|same-page|callback|"
-            "callback-gap|two-gaps|two-callback-gaps|tile-republish|tile-overwrite|tile-hit|bank-hit\n",argv[0]);
+        std::fprintf(stderr,"usage: %s empty|outside|between|same-page|"
+            "two-gaps|tile-republish|dual-republish|tile-overwrite|tile-hit|bank-hit\n",argv[0]);
         return 1;
     }
     const std::string_view mode=argv[1];
     const auto pixels=std::make_shared<Pixels>();
-    if(mode=="tile-republish") {
+    if(mode=="tile-republish" || mode=="dual-republish") {
+        // A still-pending old capture bank survives replacement of the
+        // current tile. Neither publication should read either bank.
+        const bool dual=mode=="dual-republish";
+        if(dual)publish_device_ram(last,b::rgb_bytes,pixels);
         auto other=std::make_shared<Pixels>();
         other->value=0x5a;
         constexpr unsigned runs=131072;
@@ -69,8 +73,9 @@ int main(int argc,char **argv) {
         // The materialization is outside the publication timer, but verifies
         // that the final publication owns the range and no old source was read.
         if(pixels->reads || other->reads || ld32(first)!=0x5a5a5a5au ||
-           other->reads!=1 || deferred_ram::pending.load())return 2;
-        std::printf("tile-republish %.3f ns/publication reads=%u\n",elapsed/runs,other->reads);
+           other->reads!=1 || deferred_ram::pending.load()!=dual)return 2;
+        if(dual && (ld32(last)!=0xa5a5a5a5u || pixels->reads!=1 || deferred_ram::pending.load()))return 3;
+        std::printf("%s %.3f ns/publication reads=%u\n",argv[1],elapsed/runs,other->reads+pixels->reads);
         return 0;
     }
     if(mode=="tile-overwrite" || mode=="tile-hit" || mode=="bank-hit") {
@@ -93,19 +98,10 @@ int main(int argc,char **argv) {
         publish_device_ram(first+512,128,pixels);
         origin=(first&~4095u)+1024;
         mask=0xc0;
-    } else if(mode=="callback-gap" || mode=="two-gaps" || mode=="two-callback-gaps") {
-        // Separate small pending writes with independently CPU-owned spans.
-        // Alternation prevents a single last-gap cache from flattering the test.
-        const unsigned count=mode=="callback-gap" ? 2:4;
-        for(unsigned k=0;k<count;++k) {
-            const auto at=first+k*0x30000;
-            if(mode=="two-gaps")publish_device_ram(at,128,pixels);
-            else defer_ram_write(at,128,[](auto *){std::abort();});
-        }
+    } else if(mode=="two-gaps") {
+        for(unsigned k=0;k<4;++k)publish_device_ram(first+k*0x30000,128,pixels);
         origin=first+4096;
-        if(count==4)alternate=origin+0x30000;
-    } else if(mode=="callback") {
-        defer_ram_write(first,b::rgb_bytes,[](auto *) {std::abort();});
+        alternate=origin+0x30000;
     } else if(mode=="outside" || mode=="between") {
         publish_device_ram(first,b::rgb_bytes,pixels);
         if(mode=="between") {

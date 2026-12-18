@@ -21,7 +21,8 @@ def main():
     fixture = 'native_field_snapshot_vulkan.cpp' if field else 'native_hw_z_vulkan.cpp'
     wraps = ('at1VkEncoderBeginRenderPass', 'at1VkSubmit')
     if field:
-        wraps += ('at1VkDeviceHasOrderedFragmentInterlock', 'at1VkRenderPassDrawWithState',
+        wraps += ('at1VkDeviceHasFeature', 'at1VkEncoderBeginColorInputsPass',
+                  'at1VkDeviceHasOrderedFragmentInterlock', 'at1VkRenderPassDrawWithState',
                   'at1VkDeviceCreateTexture', 'at1VkEncoderCopyTextureToTexture',
                   'at1VkEncoderCopyTexturePair', 'at1VkEncoderCopyTextureTriple')
     binary = build_painter(obj / 'native-hw-z', Path(__file__).with_name(fixture), library, sdk / 'include',
@@ -40,7 +41,7 @@ def main():
         exports = re.findall(r'kind=scene-depth-export frame=1 a=1 b=(\d+)', regional.stderr)
         assert list(map(int, exports)) == [256, 128, 16, 2688], regional.stderr
         print(regional.stdout, end='', flush=True)
-        for material in ('textured', 'varied', 'sparse'):
+        for material in ('textured', 'varied', 'sparse', 'battle', 'cells'):
             images = []
             cases = [('grouped', []), ('separate', [])]
             if material == 'textured':
@@ -66,7 +67,7 @@ def main():
                 raise RuntimeError(f'authored/{seed}/{route} exit {result.returncode}\n{result.stdout}{result.stderr}')
             print(result.stdout, end='', flush=True)
             for line in result.stderr.splitlines():
-                if 'kind=scene-authored-depth-' in line or 'kind=scene-world-effect-pass-share' in line:
+                if 'kind=scene-authored-depth-' in line or '[visual-authored-depth]' in line:
                     print(f'{seed}/{route} {line}', flush=True)
             results.append(image.read_bytes())
         assert results[0] == results[1], f'{seed}: paired attachment and reconciled authored depth differ'

@@ -314,7 +314,7 @@ int main() {
     check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
     // Both aspects use the visible plate including padding outside glyphs.
     draw();seal();const auto classic=page::pointer_shown.bounds[0];
-    constexpr std::array first_row{235,79,557,105};
+    constexpr std::array first_row{277,77,539,107};
     check(classic==std::array{pu*first_row[0],pu*first_row[1],pu*first_row[2],pu*first_row[3]});
     // In normalized coordinates test the first/last accepted sample and the
     // adjacent rejected sample on each edge, not just the published rectangle.
@@ -337,8 +337,8 @@ int main() {
     const auto box=[&](int x,int y,int width,int height) {
         return std::array{80*pu+72*(179+x),pu*(52+y),80*pu+72*(179+x+width),pu*(52+y+height)};
     };
-    const auto row_box=box(43,27,384,26),next_row_box=box(47,65,384,26);
-    const auto left_arrow_box=box(23,30,16,20),right_arrow_box=box(431,30,16,20);
+    const auto row_box=box(98,25,262,30),next_row_box=box(105,63,262,30);
+    const auto left_arrow_box=box(78,30,16,20),right_arrow_box=box(364,30,16,20);
     check(page::pointer_shown.bounds[0]==row_box);
     check(page::pointer_shown.arrow_row==0);
     check(page::pointer_shown.arrows==std::array{left_arrow_box,right_arrow_box});
@@ -387,8 +387,7 @@ int main() {
     check(page::read<std::uint32_t>(h+12)==1 && !page::pointer_live());
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
     check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
-    // The root has one native marker. Its immutable page prepares the six
-    // original rows and appended PC entry in the original draw order.
+    // One native marker owns the six original rows and both host actions.
     b.widget_bytes=47*48;
     const unsigned rootlabel=h+page::root_offset;
     page::native_slot(rootlabel);
@@ -410,16 +409,16 @@ int main() {
         std::u32string rendered_label;
         for(const auto &quad:captured.glyphs)
             rendered_label.push_back(char32_t(quad.glyph.alpha4[0]) | (char32_t(quad.glyph.alpha4[12]) << 8));
-        check(rendered_label==U"Настройки ПК");
+        check(rendered_label==U"Настройки ПКВыйти на рабочий стол");
         const auto root_x=[&](int x){return wide?80*pu+72*x:pu*x;};
-        check(page::pointer_shown.bounds[0]==std::array{root_x(386),378*pu,root_x(518),404*pu});
+        check(page::pointer_shown.bounds[0]==std::array{root_x(277),371*pu,root_x(395),401*pu});
+        check(page::pointer_shown.bounds[1]==std::array{root_x(401),371*pu,root_x(583),401*pu});
         // Root right-click is deliberately not advertised as Back.
         const auto &r=page::pointer_shown.bounds[0];
         const auto right=transport.click(ps2::pc_frame,int(std::int64_t(r[0]+r[2])*65536/(2*pu*640)),
             int(std::int64_t(r[1]+r[3])*65536/(2*pu*448)),true);
         check(right.owned && !right.buttons);
-        unsigned refused_row=99;bool refused_cancel=false;
-        check(!page::pointer_take(refused_row,refused_cancel));
+        check(!page::pointer_take());
         // Original keyboard/controller selection wins, preserving its handler.
         click(0);
         ps2::Cpu original{};original.r[16].w[0]=owner;original.r[29].w[0]=owner-32;
@@ -430,8 +429,7 @@ int main() {
         draw();seal();
         // Changing the root label after ACK cannot replay a click later.
         click(0);page::write(rootlabel,0u);
-        check(!page::pointer_take(refused_row,refused_cancel));
-            check(!page::pointer_take(refused_row,refused_cancel));
+        check(!page::pointer_take());
         page::native_slot(rootlabel);draw();seal();
         // A non-null suffix refuses the complete native marker atomically.
         page::write<std::uint32_t>(rootlabel+48,15);
@@ -439,6 +437,15 @@ int main() {
         write_page();check(page::draw_native_list(c,b)==0 && submissions==before_sentinel);
         page::write<std::uint32_t>(rootlabel+48,0);
         seal();check(!transport.click(ps2::pc_frame,30000,40000,false).owned);
+        draw();seal();
+        click(1);update();
+        check(page::read<std::uint16_t>(owner+b.selected_offset)==7 && !page::host_take(request));
+        draw();seal();
+        const auto warning=page::pointer_shown.page->model.exit;
+        check(warning==U"  Выйти без сохранения?");
+        click(1);update();
+        check(page::host_take(request)&&request.command==page::Command::quit_to_desktop);
+        check(page::host_complete(request,host,false));update();
         draw();seal();
         click(0);update();check(page::host_take(request)&&request.command==page::Command::begin);
         check(page::read<std::uint32_t>(h+12)==2 && page::read<std::uint32_t>(owner)==h+page::child_offset);

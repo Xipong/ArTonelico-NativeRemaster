@@ -354,7 +354,7 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
     const auto *scratch=ram_access_range(draw.pointer,draw.target.size());
     state.composed_saved.assign(scratch,scratch+draw.target.size());
     state.scopes.push_back(scope);
-    for(std::size_t i=0;i<draw.target.size();++i)st8(draw.pointer+i,draw.target[i]);
+    copy_to_ram(draw.pointer,draw.target.data(),draw.target.size());
     st32(o,draw.pointer);
     if(scope.caption_cell)st16(o+22,cell);
     state.composed_draw=std::move(draw);++stats.draws;++stats.matched;state.targets[row].seen=true;

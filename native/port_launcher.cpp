@@ -519,7 +519,7 @@ Plan plan(const W &root, const W &executable, Settings settings, const Diagnosti
         }
     }
     // Native headings are opt-in with the Russian locale, independently of the
-    // dialogue font. An older PLAYER without this optional catalog keeps sprites.
+    // dialogue font. Current packages may ship without translated headings.
     const bool labels_explicit = settings.count(L"native_labels_package") && !settings[L"native_labels_package"].empty();
     require(!labels_explicit || sources || (p.language == L"ru-opening"),
             "native_labels_package requires language=ru-opening");
@@ -627,7 +627,6 @@ Plan plan(const W &root, const W &executable, Settings settings, const Diagnosti
     // standalone pack picker cannot change either one on the next launch.
     p.environment[L"PS2_PLAYER_MANIFEST_OWNS_PACKS"] = sources ? L"1" : L"0";
     p.args = {executable, game_data, L"--window", L"--memcard", p.card, L"--user-data", p.data, L"--no-record"};
-    p.environment[L"PS2_PC_DEFAULT_CARD"] = L"1";
     if (p.widescreen) p.args.push_back(L"--widescreen");
     if (p.skip_opening) p.args.push_back(L"--skip-title-opening");
     if (!diagnostics.frames.empty()) { p.args.push_back(L"--frames"); p.args.push_back(diagnostics.frames); }
@@ -868,7 +867,7 @@ Settings player_settings(const W &root, const W &config, const Settings &cli) {
 }
 
 const char *help = "ArTonelico (Windows x64 native player)\n"
-    "No arguments: normal game; PC settings via original System menu. F1: runtime debug menu.\n"
+    "No arguments: normal game; PC settings via original System menu.\n"
     "--game-data DIR : boot.elf + disc.at1layout (default: game-data beside the launcher)\n"
     "--textures PATH --user-data PATH --config PATH\n"
     "--audio-device NAME : exact unique name from ArTonelico.exe --list-audio-devices; empty = system default\n"

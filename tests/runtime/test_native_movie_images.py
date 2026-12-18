@@ -2,13 +2,11 @@
 import os
 from pathlib import Path
 import re
-import shlex
-import subprocess
 import sys
 
 import pytest
 
-ROOT=Path(__file__).resolve().parents[2]
+from native_fixture_build import NativeProgram, ROOT, SANITIZERS, SECTIONS, run_native
 
 
 @pytest.fixture(scope='module')
@@ -54,21 +52,16 @@ def movie_source(tmp_path_factory):
         f'case {entry}:return 0x{pc:x};' for entry,pc in builder.items())+'default:std::abort();}}\n'
     out=tmp_path_factory.mktemp('native-movie-images')
     (out/'movie_source.inc').write_text(oracle)
-    binary=out/'movie-source'
-    result=subprocess.run([*shlex.split(os.environ.get('CXX','clang++')),
-        '-std=c++20','-O1','-g','-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-        '-I'+str(ROOT/'upstream/runtime/engine/include'),
-        '-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'native'),
-        '-I'+str(ROOT/'upstream/runtime/runtime/src/render/gpu'),'-I'+str(out),
-        str(Path(__file__).with_name('native_movie_images.cpp')),str(ROOT/'native/at1_widescreen.cpp'),str(ROOT/'native/at1_fastboot.cpp'),'-o',str(binary)],
-        capture_output=True,text=True,timeout=120)
-    assert result.returncode==0,result.stdout+result.stderr
+    binary = NativeProgram(
+        sources=('tests/runtime/native_movie_images.cpp', 'native/at1_widescreen.cpp', 'native/at1_fastboot.cpp'),
+        includes=('upstream/runtime/engine/include', 'upstream/runtime/runtime/include',
+                  'native', 'upstream/runtime/runtime/src/render/gpu', out),
+        compiler='clang++', flags=('-O1', '-g', *SECTIONS, *SANITIZERS), link=('-Wl,--gc-sections',),
+    ).build(out / 'movie-source')
     return binary,elf
 
 
 @pytest.mark.parametrize('case',['ordinary','alternate','geometry','boundaries','lifetime','yield','restore','guards','subtitle','lifecycle','deferred-pixels'])
 def test_source_movie_images(movie_source,case):
-    binary,elf=movie_source
-    result=subprocess.run([binary,elf,case],capture_output=True,text=True,timeout=45,
-        env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
-    assert result.returncode==0 and f'PASS {case}' in result.stdout,result.stdout+result.stderr
+    run_native(*movie_source, case, timeout=45, expect=(f'PASS {case}',),
+               environment={'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})

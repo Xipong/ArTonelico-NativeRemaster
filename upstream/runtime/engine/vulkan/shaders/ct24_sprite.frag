@@ -17,16 +17,15 @@ layout(location=1) out uint integer_depth;
 #endif
 void main() {
     ivec4 rgba=ct24_sprite_rgba();
-#if defined(AT1_CT24_DEPTH) && !defined(AT1_CT24_LOCAL)
-    integer_depth=ct24_depth();
-    if(setups[setup+51u]==0u) output_color=ct24_over(rgba,AT1_CT24_DEST_RGB);
-    else output_color=vec4(rgba)/255.0;
-#else
-    uint mode=setups[setup+51u];
+    uint mode=setups[setup+35u];
 #ifdef AT1_CT24_DEPTH
     integer_depth=ct24_depth();
 #endif
+#if defined(AT1_CT24_DEPTH) && defined(AT1_CT24_LOCAL)
+    // One integer numerator for both terms; depth is written even at As=0.
+    if(mode==3u) output_color=vec4(ct24_blend_rgb(rgba.rgb*rgba.a,128,AT1_CT24_DEST_RGB),float(rgba.a)/255.0);
+    else
+#endif
     if(mode!=0u) output_color=ct24_source(rgba,mode);
     else output_color=ct24_over(rgba,AT1_CT24_DEST_RGB);
-#endif
 }

@@ -4,12 +4,18 @@
 
 #include <cstdint>
 #include <functional>
+#include <stdexcept>
 
 namespace ps2::state {
 class Stream;
 }
 
 namespace ps2::kernel {
+
+// This is the only checkpoint failure that a later EE frame may resolve.
+struct CheckpointBusy final : std::runtime_error {
+    CheckpointBusy() : std::runtime_error("the EE is inside an interrupt handler") {}
+};
 
 void state(ps2::state::Stream &s);
 void validate_projected_strips();

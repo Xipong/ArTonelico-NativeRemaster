@@ -7,8 +7,6 @@ namespace ps2::renderer::gpu::hw {
 namespace live {
 
 namespace local {
-bool held_field_material(const OwnedScene::Draw &draw,std::span<const Vtx> vertices,
-        const OwnedScene &tape,scene_snapshot_batch::Rect box);
 
 // Capture uses only frozen material/geometry. Gather assigns separate scratch
 // ranges and can share one wave across intervening destination writers.
@@ -22,12 +20,6 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
 // Initializing a retained destination is always work in the caller's
 // encoder, never an implicit queue write from mapped GPU memory.
 OwnedScene::Buffer upload_scene_range(At1VkDevice device,std::span<const std::byte> data,At1VkBufferUsage usage);
-
-// Retired owners keep their old insertion ordinal in the new composition.
-// Equal ordinals insert before earlier entries at the same position. Merge
-// in source order so replacing a room never shifts the live tape per owner.
-void insert_retired_actions(std::vector<OwnedScene::Action> &actions,
-        std::vector<std::pair<std::size_t,OwnedScene::Action>> &retired);
 
 inline constexpr std::int64_t visual_history_ns=2*visual_state::tick_ns;
 
@@ -49,7 +41,52 @@ struct ScreenSpriteRect {
     }
 };
 
-std::optional<ScreenSpriteRect> screen_sprite_rect(const OwnedScene &scene,const OwnedScene::Draw &draw);
+// Six vertices do not imply a single sample owner: reject overlapping
+// triangle lists even when the setup names a full-size physical bank.
+std::optional<ScreenSpriteRect> screen_quad_rect(const OwnedScene &scene,const OwnedScene::Draw &draw);
+
+inline bool paired_screen_draw(const OwnedScene &scene,const OwnedScene::Draw &draw,
+        std::span<const std::uint32_t,kHwSetup> w,At1VkTexture output) {
+    const auto &run=draw.run;
+    const auto &look=run.look;
+    // A six-vertex FB_ONLY cell is admitted only by the explicit
+    // single-sample-owner proof made by the Screen source recorder.
+    const bool fb_only_cell=run.vertices==6 && run.snapshot_afail==1 && look.two_pass;
+    if (!draw.destination || draw.self_source || draw.material || run.effect ||
+        run.shapes!=1 || !look.native_compose || !look.zwrite ||
+        look.hardware_z || look.live_exact_depth || look.fused_afail || look.direct_color || look.mask!=7 ||
+        look.scene_rgba8 || look.reads_fork_alpha || look.ct24_sprite || look.ct24_depth_sprite || look.solid_screen ||
+        look.surface_rgb || look.captured_band || (look.two_pass && run.snapshot_afail!=1)) return false;
+    if (draw.source) {
+        // A rotating capture and the bank underneath it are independent
+        // sampled images. After the first step Z changes from GEQUAL to
+        // ALWAYS: still write both depth planes, but only read local RGB.
+        constexpr unsigned textured_fixed=2u|16u;
+        constexpr unsigned alternate_filter=65536u|131072u;
+        if (draw.source==output || draw.texture || look.two_pass || look.stock_level_zero ||
+            look.surface_sampling==SurfaceSampling::none || w[3]!=PSMCT24 || w[6]!=PSMZ16S ||
+            w[23]!=0xffffu || w[4] || w[raster_word::attachment] || w[raster_word::mip_policy] ||
+            (w[0]&(textured_fixed|128u|alternate_filter))!=textured_fixed) return false;
+        if (w[raster_word::source_flags]==8u)
+            return w[14]==PSMCT24 && screen_quad_rect(scene,draw).has_value();
+        return run.vertices==3 && (w[raster_word::source_flags]&~kSurfaceOnlySource)==4096u &&
+            w[raster_word::chart+5]==(PSMCT16|kNativeFullRgb) && w[14]==PSMCT16S;
+    }
+    // A stock CT24 additive triangle reads only its own covered RGB in
+    // raster order. ZTST=ALWAYS still publishes the same integer and D32
+    // depths; it does not sample the previous depth. The shared capability
+    // gate keeps the existing snapshot route on other adapters.
+    if (!look.ztest && run.vertices==3 && !look.two_pass && look.stock_level_zero && draw.texture &&
+        w[0]==0xea0fu && w[3]==PSMCT24 && !w[4] && w[7]==0x48100u &&
+        !w[raster_word::source_flags] && !w[raster_word::attachment]) return true;
+    if (!look.ztest || (run.vertices!=3 && !fb_only_cell)) return false;
+    const bool z16=w[6]==PSMZ16 || (fb_only_cell && w[6]==PSMZ16S);
+    // These chart bits only bound/sample the immutable decoded texture.
+    constexpr unsigned bounded_source_cells=4u|64u;
+    const unsigned charts=fb_only_cell && draw.texture ? bounded_source_cells : 0u;
+    return w[3]==PSMCT24 && z16 && w[23]==0xffffu && w[4]==0 &&
+        !(w[raster_word::source_flags]&~charts) && !w[raster_word::attachment] && !(w[0]&128u);
+}
 
 // Conservative copy boxes include a one-pixel apron. Two CT24 strips that
 // share an unclipped invariant edge have exclusive raster sample ownership,
@@ -57,31 +94,9 @@ std::optional<ScreenSpriteRect> screen_sprite_rect(const OwnedScene &scene,const
 bool adjacent_screen_strips(const OwnedScene &scene,const OwnedScene::Draw &a,const OwnedScene::Draw &b);
 
 // Raw Screen triangles use the same xy expression and clip w=1 in vs and
-// vs_depth. Complementary halves of an unclipped axis-aligned rectangle
-// therefore share one invariant edge, including samples exactly on it.
-// Axis alignment keeps the halves disjoint after subpixel rounding as well.
+// vs_depth. Test physical coverage rather than the padded copy boxes.
+// Keep clipped/effect geometry on the conservative rectangle path.
 bool adjacent_screen_triangles(const OwnedScene &scene,const OwnedScene::Draw &a,const OwnedScene::Draw &b);
-
-// Between observations, later full-color writes at greater Z cover all the
-// samples admitted by an earlier write with the same geometry. Keep the
-// last depth writer as well when the last color writer has Z masked.
-void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_snapshot_batch::Rect> bounds);
-
-// Both retail opening materials write RGB black and positive zero Z. The
-// source-over form has unit weight. CT24 preserves destination alpha even
-// when it varies per sample. On a fresh black clear coverage is immaterial.
-bool preserves_black_clear(const OwnedScene::Draw &draw,std::span<const Vtx> vertices,
-                           std::span<const std::uint32_t,kHwSetup> setup);
-
-// Check the emitted CT24 rectangle: its projection must cover the actual
-// drawable, and its RGB must be independent of the preserved alpha and Z.
-std::optional<std::array<std::uint8_t,3>> opening_screen_rgb(const OwnedScene::Draw &draw,
-        std::span<const Vtx> vertices,std::span<const std::uint32_t,kHwSetup> setup,
-        unsigned width,unsigned height,unsigned logical_w,unsigned logical_h);
-
-// A fixed selection owns its action roster and paint receipt. Its published
-// Geometry already contains the exact raster vertices, setup words and
-// topology. The admission writer alone needs another mutable copy of them.
 
 bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,const HeldCanvasInk &ink,
                                scene_snapshot_batch::Rect bounds,std::span<const scene_snapshot_batch::Rect> regions);

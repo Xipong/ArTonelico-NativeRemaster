@@ -9,11 +9,11 @@ std::atomic<std::uint64_t> g_hud_accepted{0};
 std::atomic<std::uint64_t> g_hud_refused{0};
 
 hw::SceneTextureBinding scene_sprite_image(const at1::hud_source::TextureSource &source,
-                                      const std::uint32_t *setup,const std::uint32_t *mip,
+                                      const std::uint32_t *setup,unsigned mip_top,
                                       const at1::hd::Request &request,const screen_source::CaptionPaint *caption) {
     if (!(setup[0]&2u) || !source) return {};
     if (source.surface) return {{},source.surface};
-    const auto texture=bind_native_image(setup,mip,source.image,source.palette);
+    const auto texture=bind_native_image(setup,mip_top,source.image,source.palette);
     return {texture,0,caption_replacement(request,texture,caption)};
 }
 
@@ -39,7 +39,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count,const
             if(!at1::hud_canvas::gs_uv_to_window(pair,draw.uv,uv))return refused();
             const auto request=hd_request(state,state.prim);
             const auto &program=compiled_material(state,state.prim);
-            const auto source_image=scene_sprite_image(image_source,program.setup.data(),program.mip.data(),request,caption);
+            const auto source_image=scene_sprite_image(image_source,program.setup.data(),program.mip_top,request,caption);
             if(!source_image.image)return refused();
             const auto clamp_axis=[](unsigned mode,unsigned lo,unsigned hi,double a,double b) {
                 if(mode==3)return false; // region-repeat needs a different sampler
@@ -107,10 +107,12 @@ bool draw_hud_caption(const at1::native_ui::CanvasTarget &target,const at1::nati
     try {
         at1::window_ui::ImageQuad image;image.bounds=geometry.bounds;
         image.width=canvas.width*canvas.raster_scale;image.height=canvas.height*canvas.raster_scale;
-        image.pixels.reserve(std::size_t(image.width)*image.height);
+        std::vector<std::uint32_t> pixels;
+        pixels.reserve(std::size_t(image.width)*image.height);
         for(const auto pixel:canvas.pixels()) {
-            image.pixels.push_back(at1::hud_canvas::conventional_alpha(at1::native_ui::tint_pixel(pixel,canvas.tint)));
+            pixels.push_back(at1::hud_canvas::conventional_alpha(at1::native_ui::tint_pixel(pixel,canvas.tint)));
         }
+        image.pixels=std::move(pixels);
         const auto uv=geometry.fraction;
         image.source_uv=at1::ui_coordinates::RectD{uv.left*image.width,uv.top*image.height,
             uv.right*image.width,uv.bottom*image.height};

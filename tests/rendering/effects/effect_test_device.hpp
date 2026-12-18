@@ -25,6 +25,11 @@ struct Attachment {
 
 using Readback = vulkan_test::AttachmentPixels<Pixel>;
 
+struct Mismatches { unsigned color{}, depth{}; };
+Mismatches mismatches(const Readback &expected, const Readback &actual);
+bool check_pixels(std::string_view family, unsigned index, bool wide, const Readback &background,
+                  const Readback &expected, const Readback &actual);
+
 class EffectDevice : private vulkan_test::DiagnosticDevice {
 protected:
     using vulkan_test::DiagnosticDevice::errors;

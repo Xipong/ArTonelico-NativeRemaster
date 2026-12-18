@@ -36,31 +36,31 @@ VMOVE = special2(0x30)
 STATUS = 16                                   # the control register with the status flags
 
 END = [JR_RA, NOP]
-# The one-lane translator supplied each digest over all 128 trials. The
+# The scalar references cover 128 trials using the current CPU fields. The
 # instruction-level scalar comparisons and invalid-flag controls live in vu0_inline.cpp.
 cases = [
-    ('next sets them again', [VADD, VSUB, cfc2(T0, STATUS)] + END, '0dbff8c868b1d9a5'),
-    ('register work in between', [VADD, VMOVE, addiu(A0), qmfc2(T0, 1), cfc2(T0, 3), VMULAX] + END, 'bd492e5498432a60'),
+    ('next sets them again', [VADD, VSUB, cfc2(T0, STATUS)] + END, 'a425e52ebe683d31'),
+    ('register work in between', [VADD, VMOVE, addiu(A0), qmfc2(T0, 1), cfc2(T0, 3), VMULAX] + END, 'd6ee8a8ed5f17a7c'),
     ('a matrix times a vector', [VMULAX, VMADDAY, VMADDAZ, VMADDW, sqc2(3, A0)] + END,
-     'a61a0254d4c924be'),
-    ('cfc2 of the status register', [VADD, cfc2(T0, STATUS), VSUB] + END, '0bf72bc467556ae1'),
-    ('a load', [VADD, lw(T0, A0), VSUB] + END, 'b98bb868568c60d6'),
-    ('a store', [VADD, sw(T0, A0), VSUB] + END, '49e2b5c1bbd96108'),
-    ('a vector program is called', [VADD, VCALLMS, VSUB] + END, 'b983e744e7a14bc6'),
-    ('qmfc2 with the interlock bit', [VADD, qmfc2(T0, 1, 1), VSUB] + END, 'd598c81bb65aaa0c'),
-    ('the end of the function', [VADD, JR_RA, NOP], 'df84a4f47ca1a403'),
+     '13335f75b8e08da4'),
+    ('cfc2 of the status register', [VADD, cfc2(T0, STATUS), VSUB] + END, '39cb65ee0c5855c9'),
+    ('a load', [VADD, lw(T0, A0), VSUB] + END, '135f2fe265ef0a9e'),
+    ('a store', [VADD, sw(T0, A0), VSUB] + END, 'a881b90772476cd8'),
+    ('a vector program is called', [VADD, VCALLMS, VSUB] + END, 'a5ce210baa725c16'),
+    ('qmfc2 with the interlock bit', [VADD, qmfc2(T0, 1, 1), VSUB] + END, '698762a583f6e3d0'),
+    ('the end of the function', [VADD, JR_RA, NOP], '22329a6feefce8ed'),
     # the branch goes to the vsub, so the code can be entered there: the vadd in front of the label keeps its flags
-    ('a label', [beq(T0, 0, 2), NOP, VADD, VSUB] + END, 'cdb58a18a901cf65'),
+    ('a label', [beq(T0, 0, 2), NOP, VADD, VSUB] + END, '06b9471df4d44c61'),
 ]
 
-cases.append(('branch and its delay slot', [VADD, beq(T0, 0, 2), VSUB, VMUL, NOP] + END, 'd02308f51d638ad4'))
+cases.append(('branch and its delay slot', [VADD, beq(T0, 0, 2), VSUB, VMUL, NOP] + END, 'fa7120046bcc827c'))
 # Exercise all macro opcodes both with explicit flag readers and in straight
 # line sequences where intermediate flags are not otherwise observed.
 every = [special1(f) for f in range(0x30)] + [special2(i) for i in range(0x32) if i != 0x2B]
 words = []
 for word in every:
     words += [word, cfc2(T0, STATUS)]
-cases.append(('all macro instructions', words + every + END, '197733831501f939'))
+cases.append(('all macro instructions', words + every + END, '91883813ab7b7d85'))
 
 HARNESS = r'''
 namespace ps2 {

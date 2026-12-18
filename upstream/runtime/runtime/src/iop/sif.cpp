@@ -25,12 +25,6 @@
 #include <span>
 #include <vector>
 
-namespace ps2::iop {
-// libs.cpp: a guest size that reaches past the end of memory is said there (rate-limited).
-void bad_span(const char *what, std::uint32_t address, std::uint64_t size, const char *outcome);
-void put_ram(const char *what, std::uint32_t dst, const void *data, std::size_t n);
-}
-
 namespace ps2::sif {
 
 namespace {
@@ -40,7 +34,7 @@ constexpr std::uint32_t kCinematicAudioServer = 0x90000200;
 // `ee`, IOP 2 MiB at `iop_address`). Real games never reach the end, so for them the size comes back unchanged.
 std::uint32_t fit_copy(const char *what, std::uint32_t ee, std::uint32_t iop_address, std::uint64_t size) {
     const std::uint64_t room = std::min<std::uint64_t>(kRamSize - (ee & (kRamSize - 1)),
-                                                       iop::kRamSize - (iop::phys(iop_address) & (iop::kRamSize - 1)));
+                                                       iop::kRamSize - iop::ram_offset(iop_address));
     if (size <= room) return static_cast<std::uint32_t>(size);
     iop::bad_span(what, ee, size, "cut to fit");
     return static_cast<std::uint32_t>(room);
@@ -94,9 +88,19 @@ struct Header {
     std::uint32_t packet_size() const { return size_word & 0xFFu; }
 };
 
+struct Bind {
+    Header header;
+    std::uint32_t record_id, packet_addr, rpc_id, client_data, server;
+};
+
 struct Call {
     Header header;
     std::uint32_t record_id, packet_addr, rpc_id, client_data, rpc_number, send_size, recv, recv_size, recv_mode, server_data;
+};
+
+struct OtherData {
+    Header header;
+    std::uint32_t record_id, packet_addr, rpc_id, client_data, src, dst, size;
 };
 
 struct Rend {
@@ -104,15 +108,14 @@ struct Rend {
     std::uint32_t record_id, packet_addr, rpc_id, client_data, command, server_data, buffer, cbuffer;
 };
 
+static_assert(sizeof(Bind) == 36 && sizeof(Call) == 56 && sizeof(OtherData) == 44 && sizeof(Rend) == 48);
+
 struct Server {
-    bool hle = false;
-    HleServer invoke;
     std::uint32_t sd = 0, sid = 0, func = 0, buf = 0, cfunc = 0, cbuf = 0, queue = 0;
 };
 
 struct Request {
     Call call;
-    std::uint32_t size;
     std::vector<std::uint8_t> data;
 };
 
@@ -121,13 +124,8 @@ struct PendingBind {
     std::uint64_t deadline;
 };
 
-// An IOP module's bind to an EE server the EE has not registered yet. The EE's libsifrpc answers such a bind with server 0 at
-// once, and the usual IOP client loops until it gets a server; a client that binds once would keep server 0 for good. Atlus's
-// SDFSDMAN (Digital Devil Saga) sends the EE its ready flag (sreg 31) and binds to the EE's sound RPC server in the next
-// instruction, and the EE registers that server only after it has seen the flag: on the hardware the EE wins that race, here the
-// bind reached the EE first and every later call (voices, movie audio) went to server 0. So a bind the EE answers with server
-// 0 is sent again a little later, until the EE answers with a server or the deadline passes, as an EE bind to an IOP server
-// that is not registered yet (g_binds) is held until the server appears. Not part of the save state: a bind is microseconds long.
+// An EE server can register after the first IOP bind. Retries keep the
+// original deadline across checkpoints.
 struct IopBind {
     std::uint32_t server;  // the SID bound to
     std::uint64_t deadline;
@@ -156,12 +154,20 @@ std::deque<std::vector<std::uint8_t>> g_outgoing;
 // 0x80000000 in the tag's count word): the EE's channel 5 stops after that transfer and raises its interrupt (CIS5), the same as for
 // every command packet, which sceSifSendCmd sends with INT_O. ERT, SPR, BSN and TAG only mean something on the EE side.
 constexpr std::uint32_t kSifDmaIntO = 0x4u;
-// g_servers is the endpoint selected by SID for binding. Guest RPC calls carry
-// the server-data pointer returned by that bind, so retain every registered
-// guest endpoint independently instead of redirecting calls by SID.
-std::map<std::uint32_t, Server> g_servers;
-std::map<std::uint32_t, Server> g_guest_servers;
-std::map<std::uint32_t, std::vector<std::uint32_t>> g_server_order;
+// Guest registration can retire a boot endpoint. Keep its callback available
+// for a checkpoint taken before that registration, including a failed load's rollback.
+struct HostEndpoint {
+    HleServer invoke;
+    bool active = true;
+};
+std::map<std::uint32_t, HostEndpoint> g_hle_servers;
+HostEndpoint *active_host(std::uint32_t id) {
+    auto it = g_hle_servers.find(id);
+    return it != g_hle_servers.end() && it->second.active ? &it->second : nullptr;
+}
+// Only the movie service remains guest-owned in normal play. Store each
+// endpoint once, in the order that selects the first live binding per SID.
+std::vector<Server> g_guest_servers;
 std::map<std::uint32_t, PendingBind> g_binds;
 std::map<std::uint32_t, Call> g_held_calls;
 std::deque<Call> g_hle_replies;
@@ -170,104 +176,145 @@ std::map<std::uint32_t, int> g_queue_threads;
 std::set<std::uint32_t> g_reported_commands;
 std::uint32_t g_sreg[32] = {};
 std::map<std::uint32_t, int> g_iop_clients;
-std::uint32_t g_iop_rpc_id = 1;
-std::uint32_t g_iop_rpc_packets = 0;
-std::uint32_t g_iop_rpc_next_packet = 0;
-std::array<std::uint8_t, kIopRpcPacketCount> g_iop_rpc_packet_busy{};
-std::array<std::uint32_t, kIopRpcPacketCount> g_iop_rpc_packet_reply{};
+// A packet stays reserved until its command or result DMA completes.
+struct IopPackets {
+    std::uint32_t id = 1, base = 0, next = 0;
+    std::array<std::uint8_t, kIopRpcPacketCount> busy{};
+    std::array<std::uint32_t, kIopRpcPacketCount> reply{};
 
-std::uint32_t acquire_iop_rpc_packet(std::uint32_t reply) {
-    for (std::uint32_t n = 0; n < kIopRpcPacketCount; ++n) {
-        const std::uint32_t slot = (g_iop_rpc_next_packet + n) % kIopRpcPacketCount;
-        if (g_iop_rpc_packet_busy[slot]) continue;
-        g_iop_rpc_packet_busy[slot] = 1;
-        g_iop_rpc_packet_reply[slot] = reply;
-        g_iop_rpc_next_packet = (slot + 1) % kIopRpcPacketCount;
-        const std::uint32_t address = g_iop_rpc_packets + slot * kIopRpcPacketSize;
-        std::memset(iop::ram_ptr(address), 0, kIopRpcPacketSize);
-        return address;
+    std::uint32_t address(unsigned slot) const { return base + slot * kIopRpcPacketSize; }
+    unsigned index(std::uint32_t packet) const {
+        const auto offset = packet - base;
+        return offset % kIopRpcPacketSize ? kIopRpcPacketCount : offset / kIopRpcPacketSize;
     }
-    std::fprintf(stderr, "[sif:iop-rpc] no free IOP request packet\n");
-    return 0;
+
+    std::uint32_t begin(std::uint32_t client, std::uint32_t result, std::uint32_t &record_id) {
+        for (unsigned n = 0; n < busy.size(); ++n) {
+            const unsigned slot = (next + n) % kIopRpcPacketCount;
+            if (busy[slot]) continue;
+            next = (slot + 1) % kIopRpcPacketCount;
+            busy[slot] = 1;
+            reply[slot] = result;
+            const auto packet = address(slot);
+            std::memset(iop::ram_ptr(packet), 0, kIopRpcPacketSize);
+            record_id = (slot << 16u) | 5u;
+            const auto rpc = id++;
+            iop::write32(packet + 16, record_id);
+            iop::write32(packet + 24, rpc);
+            iop::write32(client, packet);
+            iop::write32(client + 4, rpc);
+            return packet;
+        }
+        std::fprintf(stderr, "[sif:iop-rpc] no free IOP request packet\n");
+        return 0;
+    }
+
+    void release(unsigned slot) {
+        busy[slot] = 0;
+        reply[slot] = 0;
+    }
+
+    void complete(std::uint32_t destination) {
+        if (!base) return;
+        if (const auto slot = index(destination); slot < busy.size()) return release(slot);
+        if (!destination) return;
+        // An rmode=0 result only writes recvbuf. Mark its packet complete
+        // too so sceSifCheckStatRpc sees the cleared record and RPC ids.
+        for (unsigned slot = 0; slot < busy.size(); ++slot) {
+            if (!busy[slot] || reply[slot] != destination) continue;
+            release(slot);
+            iop::write32(address(slot) + 16, 0);
+            iop::write32(address(slot) + 24, 0);
+            return;
+        }
+    }
+
+    void complete_client(std::uint32_t client) {
+        // PS2SDK's end handler uses cd->hdr.pkt_addr. The EE leaves the
+        // reply's packet address zero on calls. A newer RPC can reuse a slot.
+        if (!base) return;
+        const auto packet = iop::phys(iop::read32(client));
+        const auto slot = index(packet);
+        if (slot < busy.size() && busy[slot] && iop::read32(packet + 24) == iop::read32(client + 4))
+            release(slot);
+    }
+};
+IopPackets g_packets;
+
+void enqueue(const auto &packet) {
+    const auto *bytes = reinterpret_cast<const std::uint8_t *>(&packet);
+    g_outgoing.emplace_back(bytes, bytes + sizeof packet);
 }
 
-void release_iop_rpc_packet(std::uint32_t destination) {
-    if (!g_iop_rpc_packets) return;
-    const std::uint32_t end = g_iop_rpc_packets + kIopRpcPacketCount * kIopRpcPacketSize;
-    if (destination >= g_iop_rpc_packets && destination < end &&
-        (destination - g_iop_rpc_packets) % kIopRpcPacketSize == 0) {
-        const std::uint32_t slot = (destination - g_iop_rpc_packets) / kIopRpcPacketSize;
-        g_iop_rpc_packet_busy[slot] = 0;
-        g_iop_rpc_packet_reply[slot] = 0;
+// Empty entries are DMA interrupts. Both stop EE channel 5 until the
+// consumer acknowledges delivery, even when no command accompanied the DMA.
+void publish(std::span<const std::uint8_t> packet) {
+    if (g_options.trace_iop_modules) {
+        if (packet.empty()) std::fprintf(stderr, "[sif] to EE: SIF0 interrupt of an IOP sceSifSetDma\n");
+        else if (packet.size() >= sizeof(Header)) {
+            Header header;
+            std::memcpy(&header, packet.data(), sizeof header);
+            if (header.cid != kCmdRend) {
+                std::fprintf(stderr, "[sif] to EE: command 0x%08X:", header.cid);
+                for (std::size_t i = 0; i < packet.size() / 4 && i < 16; ++i) {
+                    std::uint32_t w;
+                    std::memcpy(&w, packet.data() + i * 4, 4);
+                    std::fprintf(stderr, " %08X", w);
+                }
+                std::fprintf(stderr, "\n");
+            }
+        }
+    }
+    if (!packet.empty()) {
+        const auto at = g_ee_recv & (kRamSize - 1);
+        copy_to_ram(at, packet.data(), fit_ee("SIF packet to EE", at, static_cast<std::uint32_t>(packet.size())));
+    }
+    g_processed = false;
+    hw::dmac_raise(5);
+}
+
+void send(const auto &packet) {
+    if (g_processed && g_ee_recv && g_outgoing.empty() && g_binds.empty()) {
+        publish({reinterpret_cast<const std::uint8_t *>(&packet), sizeof packet});
         return;
     }
-    for (std::uint32_t slot = 0; slot < kIopRpcPacketCount; ++slot) {
-        if (!g_iop_rpc_packet_busy[slot] || !g_iop_rpc_packet_reply[slot] ||
-            g_iop_rpc_packet_reply[slot] != destination) continue;
-        g_iop_rpc_packet_busy[slot] = 0;
-        g_iop_rpc_packet_reply[slot] = 0;
-        // An rmode=0 call with a result writes only to recvbuf; its packet
-        // header must report completion to sceSifCheckStatRpc as well.
-        iop::write32(g_iop_rpc_packets + slot * kIopRpcPacketSize + 16u, 0);
-        iop::write32(g_iop_rpc_packets + slot * kIopRpcPacketSize + 24u, 0);
-        return;
+    enqueue(packet);
+    pump();
+}
+
+void wait_for_reply(iop::Cpu &c, std::uint32_t client, std::uint32_t mode) {
+    c.r[2] = 0;
+    auto *t = iop::kernel::current();
+    if (!(mode & 1u) && t && !iop::kernel::in_interrupt()) {
+        g_iop_clients[client] = t->id;
+        iop::kernel::block(c, iop::kernel::kWaitRpc, 0);
     }
 }
 
-// The RPC end command (cid 0x80000008) frees the call's packet through the client's own packet pointer (hdr.pkt_addr, client + 0), not through
-// the end packet's pkt_addr. This is the rule of PS2SDK's IOP sifcmd library (AFL-2.0, iop/system/sifcmd/src/sifrpc.c: its end handler
-// frees rpkt->cd->hdr.pkt_addr and clears it). The EE's sceSifExecRequest never fills the end packet's pkt_addr for a call (it only sets
-// client and cid, clears rpc_id and rec_id), and Silent Hill 2's EE sends exactly that: pkt_addr 0. Only a bind reply carries the packet
-// address. A pointer that is not a busy ring packet of this very call (the same rpc_id) is left alone.
-void release_client_iop_rpc_packet(std::uint32_t client) {
-    if (!g_iop_rpc_packets) return;
-    const std::uint32_t packet = iop::phys(iop::read32(client));
-    const std::uint32_t end = g_iop_rpc_packets + kIopRpcPacketCount * kIopRpcPacketSize;
-    if (packet < g_iop_rpc_packets || packet >= end || (packet - g_iop_rpc_packets) % kIopRpcPacketSize != 0) return;
-    const std::uint32_t slot = (packet - g_iop_rpc_packets) / kIopRpcPacketSize;
-    if (!g_iop_rpc_packet_busy[slot] || iop::read32(packet + 24u) != iop::read32(client + 4u)) return;
-    g_iop_rpc_packet_busy[slot] = 0;
-    g_iop_rpc_packet_reply[slot] = 0;
+void finish_client(std::uint32_t client) {
+    iop::write32(client, 0);
+    if (auto entry = g_iop_clients.extract(client)) {
+        auto *t = iop::kernel::thread(entry.mapped());
+        if (t && t->waiting(iop::kernel::kWaitRpc)) iop::kernel::wake(*t, 0);
+    }
 }
 
-std::uint32_t begin_iop_rpc_packet(std::uint32_t client, std::uint32_t reply, std::uint32_t &record_id) {
-    const std::uint32_t address = acquire_iop_rpc_packet(reply);
-    if (!address) return 0;
-    const std::uint32_t slot = (address - g_iop_rpc_packets) / kIopRpcPacketSize;
-    record_id = (slot << 16u) | 5u; // allocated packet with a ring index
-    const std::uint32_t rpc_id = g_iop_rpc_id++;
-    iop::write32(address + 16u, record_id);
-    iop::write32(address + 24u, rpc_id);
-    iop::write32(client + 0u, address);
-    iop::write32(client + 4u, rpc_id);
-    return address;
-}
-void send(const void *packet, std::uint32_t size);
-
-// The end of an IOP client's bind without a reply from the EE (a bind sent again found no request packet): the client's fields
-// as an EE reply would set them, and its thread woken, as the RPC end command does.
 void finish_iop_bind(std::uint32_t client, std::uint32_t server_data, std::uint32_t buff, std::uint32_t cbuff) {
     iop::write32(client + 36, server_data);
     iop::write32(client + 20, buff);
     iop::write32(client + 24, cbuff);
-    iop::write32(client + 0, 0);
-    auto it = g_iop_clients.find(client);
-    if (it != g_iop_clients.end()) {
-        if (iop::kernel::Thread *t = iop::kernel::thread(it->second)) iop::kernel::wake(*t, 0);
-        iop::kernel::reschedule();
-        g_iop_clients.erase(it);
-    }
+    finish_client(client);
 }
 
 // The bind request of an IOP client, as sceSifBindRpc sends it (and sends again, see IopBind).
 bool send_iop_bind(std::uint32_t client, std::uint32_t server) {
     std::uint32_t record_id = 0;
-    const std::uint32_t packet_addr = begin_iop_rpc_packet(client, 0, record_id);
+    const std::uint32_t packet_addr = g_packets.begin(client, 0, record_id);
     if (!packet_addr) return false;
     iop::write32(client + 36, 0);
     iop::write32(client + 8, 0xFFFFFFFFu);
     const std::uint32_t packet[9] = {0x24u, 0, 0x80000009u, 0, record_id, packet_addr, iop::read32(client + 4), client, server};
-    send(packet, sizeof packet);
+    send(packet);
     return true;
 }
 
@@ -312,28 +359,12 @@ std::int32_t load_iop_heap_file(std::uint32_t args) {
     return 0;
 }
 
-void send(const void *packet, std::uint32_t size) {
-    const auto *bytes = static_cast<const std::uint8_t *>(packet);
-    g_outgoing.emplace_back(bytes, bytes + size);
-    pump();
-}
-
-Rend make_rend(const Header &h, std::uint32_t record, std::uint32_t packet, std::uint32_t rpc, std::uint32_t client, std::uint32_t command) {
-    Rend r{};
-    r.header.size_word = sizeof(Rend);
-    r.header.dest = h.dest;
-    r.header.cid = kCmdRend;
-    r.record_id = record;
-    r.packet_addr = packet;
-    r.rpc_id = rpc;
-    r.client_data = client;
-    r.command = command;
-    return r;
+Rend make_rend(const auto &p, std::uint32_t command) {
+    return {{sizeof(Rend), p.header.dest, kCmdRend, 0}, p.record_id, p.packet_addr, p.rpc_id, p.client_data, command, 0, 0, 0};
 }
 
 void reply_call(const Call &call) {
-    Rend r = make_rend(call.header, call.record_id, call.packet_addr, call.rpc_id, call.client_data, 0x8000000Au);
-    send(&r, sizeof r);
+    send(make_rend(call, 0x8000000Au));
 }
 
 void deliver_request(std::uint32_t queue) {
@@ -341,37 +372,41 @@ void deliver_request(std::uint32_t queue) {
     if (t == g_queue_threads.end()) return;
     iop::kernel::Thread *th = iop::kernel::thread(t->second);
     if (!th) return;
-    if (th->status == iop::kernel::kWait && th->wait == iop::kernel::kWaitRpc) {
+    if (th->waiting(iop::kernel::kWaitRpc, static_cast<int>(queue))) {
         iop::kernel::wake(*th, 0);
-        iop::kernel::reschedule();
     } else if (th->rpc_queue != queue) {
         // Preserve the wakeup if a request arrives before the server enters its RPC loop.
-        if (th->status == iop::kernel::kWait && th->wait == iop::kernel::kWaitSleep) {
-            iop::kernel::wake(*th, 0);
-            iop::kernel::reschedule();
-        } else {
-            ++th->wakeups;
-        }
+        if (th->waiting(iop::kernel::kWaitSleep)) iop::kernel::wake(*th, 0);
+        else ++th->wakeups;
     }
 }
 
 const Server *first_guest_server(std::uint32_t sid) {
-    const auto order = g_server_order.find(sid);
-    if (order != g_server_order.end()) {
-        for (const std::uint32_t sd : order->second) {
-            const auto server = g_guest_servers.find(sd);
-            if (server != g_guest_servers.end()) return &server->second;
+    const auto it = std::ranges::find(g_guest_servers, sid, &Server::sid);
+    return it == g_guest_servers.end() ? nullptr : &*it;
+}
+
+auto endpoint_at(std::uint32_t sd) {
+    return std::ranges::find(g_guest_servers, sd, &Server::sd);
+}
+
+void register_endpoint(const Server &server) {
+    const auto prev = endpoint_at(server.sd);
+    if (prev != g_guest_servers.end()) {
+        if (prev->sid == server.sid) {
+            *prev = server;
+            return;
         }
+        g_guest_servers.erase(prev);
     }
-    const auto server = g_servers.find(sid);
-    return server != g_servers.end() && !server->second.hle ? &server->second : nullptr;
+    g_guest_servers.push_back(server);
 }
 
 // The server id behind a call's endpoint: a module's own server has the address of its struct as endpoint, a built-in one sid ^ kServerXor
 // (0x2CACACAF is 0x80000003, the IOP heap). 0 when no server of ours has it. A log that shows the endpoint only has to be decoded by hand.
 std::uint32_t server_id_of_endpoint(std::uint32_t endpoint) {
-    if (const auto guest = g_guest_servers.find(endpoint); guest != g_guest_servers.end()) return guest->second.sid;
-    if (const auto hle = g_servers.find(endpoint ^ kServerXor); hle != g_servers.end()) return hle->second.sid;
+    if (const auto guest = endpoint_at(endpoint); guest != g_guest_servers.end()) return guest->sid;
+    if (active_host(endpoint ^ kServerXor)) return endpoint ^ kServerXor;
     return 0;
 }
 
@@ -382,8 +417,7 @@ bool fill_bind_endpoint(Rend &reply, std::uint32_t sid) {
         reply.cbuffer = server->cbuf;
         return true;
     }
-    const auto server = g_servers.find(sid);
-    if (server != g_servers.end() && server->second.hle) {
+    if (active_host(sid)) {
         reply.server_data = sid ^ kServerXor;
         reply.buffer = kRpcRecvAddr;
         reply.cbuffer = 0xDEADCAFEu;
@@ -395,35 +429,23 @@ bool fill_bind_endpoint(Rend &reply, std::uint32_t sid) {
 void complete_pending_bind(std::uint32_t sid) {
     auto bind = g_binds.find(sid);
     if (bind == g_binds.end() || !fill_bind_endpoint(bind->second.reply, sid)) return;
-    send(&bind->second.reply, sizeof(Rend));
-    g_binds.erase(bind);
+    auto ready = g_binds.extract(bind);
+    send(ready.mapped().reply);
 }
 
-void bind(const std::uint8_t *packet) {
-    const auto *h = reinterpret_cast<const Header *>(packet);
-    std::uint32_t record, paddr, rpc, client, server;
-    std::memcpy(&record, packet + 16, 4);
-    std::memcpy(&paddr, packet + 20, 4);
-    std::memcpy(&rpc, packet + 24, 4);
-    std::memcpy(&client, packet + 28, 4);
-    std::memcpy(&server, packet + 32, 4);
-    Rend r = make_rend(*h, record, paddr, rpc, client, 0x80000009u);
-    if (fill_bind_endpoint(r, server)) {
-        send(&r, sizeof r);
-        return;
-    }
-    std::fprintf(stderr, "[sif] bind to 0x%08X waits for the server\n", server);
-    g_binds[server] = PendingBind{r, now() + kEeClock * 4};
+void bind(const Bind &packet) {
+    Rend r = make_rend(packet, 0x80000009u);
+    if (fill_bind_endpoint(r, packet.server)) return send(r);
+    std::fprintf(stderr, "[sif] bind to 0x%08X waits for the server\n", packet.server);
+    g_binds[packet.server] = PendingBind{r, now() + kEeClock * 4};
 }
 
-void call(const std::uint8_t *packet) {
-    Call c;
-    std::memcpy(&c, packet, sizeof c);
-    const auto guest = g_guest_servers.find(c.server_data);
+void call(const Call &c) {
+    const auto guest = endpoint_at(c.server_data);
     if (guest == g_guest_servers.end()) {
         const std::uint32_t sid = c.server_data ^ kServerXor;
-        const auto it = g_servers.find(sid);
-        if (it == g_servers.end() || !it->second.hle) {
+        auto *host = active_host(sid);
+        if (!host) {
             std::fprintf(stderr, "[sif] call %u to unknown endpoint 0x%08X\n", c.rpc_number, c.server_data);
             reply_call(c);
             return;
@@ -432,23 +454,22 @@ void call(const std::uint8_t *packet) {
         // latency counts from the moment of the call.
         sync_iop();
         g_held_calls[sid] = c;
-        if (it->second.invoke(c.rpc_number, g_data_addr, c.send_size, c.recv & (kRamSize - 1), c.recv_size)) {
+        if (host->invoke(c.rpc_number, g_data_addr, c.send_size, c.recv & (kRamSize - 1), c.recv_size)) {
             g_held_calls.erase(sid);
             g_hle_replies.push_back(c);
             iop::kernel::schedule(iop::kernel::now() + iop::kernel::usec_to_cycles(kHleReplyUsec), iop::kernel::Job{iop::kernel::kJobSifReply});
         }
         return;
     }
-    const Server &s = guest->second;
-    Request request{c, c.send_size, {}};
+    const Server &s = *guest;
+    Request request{c, {}};
     if (s.buf) {
         if (c.send_size > std::numeric_limits<std::uint32_t>::max() - 15u) {
             std::fprintf(stderr, "[sif] reject RPC fn %u: send size 0x%08X overflows alignment\n", c.rpc_number, c.send_size);
             return;
         }
         const std::uint32_t size = (c.send_size + 15u) & ~15u;
-        const std::uint32_t from = iop::phys(s.buf) & (iop::kRamSize - 1u);
-        if (size > iop::kRamSize - from) {
+        if (!iop::ram_fits(s.buf, size)) {
             std::fprintf(stderr,
                          "[sif] reject RPC fn %u: guest server 0x%08X buffer 0x%08X size 0x%X exceeds IOP RAM\n",
                          c.rpc_number, s.sd, s.buf, size);
@@ -461,30 +482,20 @@ void call(const std::uint8_t *packet) {
     deliver_request(s.queue);
 }
 
-void other_data(const std::uint8_t *packet) {
-    std::uint32_t record, paddr, rpc, receive, src, dst, size;
-    std::memcpy(&record, packet + 16, 4);
-    std::memcpy(&paddr, packet + 20, 4);
-    std::memcpy(&rpc, packet + 24, 4);
-    std::memcpy(&receive, packet + 28, 4);
-    std::memcpy(&src, packet + 32, 4);
-    std::memcpy(&dst, packet + 36, 4);
-    std::memcpy(&size, packet + 40, 4);
-    size = fit_copy("SIF other data", dst, src, size);
-    copy_to_ram((dst & (kRamSize - 1)), iop::ram_ptr(src), size);
-    Rend r = make_rend(*reinterpret_cast<const Header *>(packet), record, paddr, rpc, receive, 0x8000000Cu);
-    send(&r, sizeof r);
+void other_data(const OtherData &packet) {
+    const auto size = fit_copy("SIF other data", packet.dst, packet.src, packet.size);
+    copy_to_ram(packet.dst & (kRamSize - 1), iop::ram_ptr(packet.src), size);
+    send(make_rend(packet, 0x8000000Cu));
 }
 
 void command(std::uint32_t src) {
-    const std::uint8_t *packet = ee_ptr(src,sizeof(Header));
-    const auto *h = reinterpret_cast<const Header *>(packet);
+    const auto h = ee_read<Header>(src);
     if (g_options.trace_iop_modules) {
         std::uint32_t words[14];
         std::memcpy(words, ee_ptr(src,sizeof words), sizeof words);
-        if (h->cid == 0x8000000Au) {
-            const auto endpoint = g_guest_servers.find(words[13]);
-            const std::uint32_t iop_buffer = endpoint == g_guest_servers.end() ? 0u : endpoint->second.buf;
+        if (h.cid == 0x8000000Au) {
+            const auto endpoint = endpoint_at(words[13]);
+            const std::uint32_t iop_buffer = endpoint == g_guest_servers.end() ? 0u : endpoint->buf;
             const bool guest_buffer = iop_buffer != 0;
             const std::uint32_t sid = server_id_of_endpoint(words[13]);
             char server[32] = "unknown server";
@@ -499,45 +510,39 @@ void command(std::uint32_t src) {
             }
             std::fprintf(stderr, "\n");
         }
-        else if (h->cid == 0x80000009u) std::fprintf(stderr, "[sif] bind 0x%08X\n", words[8]);
+        else if (h.cid == 0x80000009u) std::fprintf(stderr, "[sif] bind 0x%08X\n", words[8]);
         else {
-            std::fprintf(stderr, "[sif] command 0x%08X:", h->cid);
+            std::fprintf(stderr, "[sif] command 0x%08X:", h.cid);
             for (int i = 0; i < 14; ++i) std::fprintf(stderr, " %08X", words[i]);
             std::fprintf(stderr, "\n");
         }
     }
-    switch (h->cid) {
+    switch (h.cid) {
     case 0x80000001u: {
-        packet=ee_ptr(src,24);
-        std::uint32_t index, value;
-        std::memcpy(&index, packet + 16, 4);
-        std::memcpy(&value, packet + 20, 4);
-        g_sreg[index & 31u] = value;
+        const auto index = ee_read<std::uint32_t>(src + 16);
+        g_sreg[index & 31u] = ee_read<std::uint32_t>(src + 20);
         break;
     }
     case 0x80000002u: {
-        packet=ee_ptr(src,20);
-        std::uint32_t address;
-        std::memcpy(&address, packet + 16, 4);
-        if (h->opt == 0) {
+        const auto address = ee_read<std::uint32_t>(src + 16);
+        if (h.opt == 0) {
             g_ee_recv = address & (kRamSize - 1);
         } else {
-            std::uint32_t sreg[8] = {sizeof(std::uint32_t) * 6, 0, kCmdSetSreg, 0, 0, 1};
-            send(sreg, 24);
+            const std::uint32_t sreg[] = {24, 0, kCmdSetSreg, 0, 0, 1};
+            send(sreg);
         }
         break;
     }
     case 0x80000008u: {
-        std::uint32_t words[12];
-        std::memcpy(words, ee_ptr(src,sizeof words), sizeof words);
-        const std::uint32_t client = words[7], cmd = words[8];
-        release_client_iop_rpc_packet(client);
-        release_iop_rpc_packet(words[5]);
-        if (cmd == 0x80000009u) {
+        const auto reply = ee_read<Rend>(src);
+        const auto client = reply.client_data;
+        g_packets.complete_client(client);
+        g_packets.complete(reply.packet_addr);
+        if (reply.command == 0x80000009u) {
             auto pending = g_iop_binds.find(client);
             if (pending != g_iop_binds.end()) {
                 const std::uint32_t server = pending->second.server;
-                if (!words[9] && iop::kernel::now() < pending->second.deadline) {
+                if (!reply.server_data && iop::kernel::now() < pending->second.deadline) {
                     if (!pending->second.reported) {
                         pending->second.reported = true;
                         std::fprintf(stderr, "[sif] IOP bind to EE server 0x%08X (client 0x%08X) waits for the server\n", server, client);
@@ -550,40 +555,34 @@ void command(std::uint32_t src) {
                                           iop::kernel::Job{iop::kernel::kJobSifReply, kIopBindRetryJob, client, server});
                     break;
                 }
-                if (!words[9]) std::fprintf(stderr, "[sif] IOP bind to EE server 0x%08X (client 0x%08X) timed out\n", server, client);
+                if (!reply.server_data) std::fprintf(stderr, "[sif] IOP bind to EE server 0x%08X (client 0x%08X) timed out\n", server, client);
                 else if (pending->second.reported)
-                    std::fprintf(stderr, "[sif] IOP bind to EE server 0x%08X (client 0x%08X) bound to 0x%08X\n", server, client, words[9]);
+                    std::fprintf(stderr, "[sif] IOP bind to EE server 0x%08X (client 0x%08X) bound to 0x%08X\n", server, client, reply.server_data);
                 g_iop_binds.erase(pending);
             }
-            iop::write32(client + 36, words[9]);
-            iop::write32(client + 20, words[10]);
-            iop::write32(client + 24, words[11]);
-        } else if (cmd == 0x8000000Au) {
+            finish_iop_bind(client, reply.server_data, reply.buffer, reply.cbuffer);
+            break;
+        }
+        if (reply.command == 0x8000000Au) {
             const std::uint32_t end = iop::read32(client + 28);
             if (end) iop::kernel::call_guest(end, iop::read32(client + 32));
         }
-        iop::write32(client + 0, 0);
-        auto it = g_iop_clients.find(client);
-        if (it != g_iop_clients.end()) {
-            if (iop::kernel::Thread *t = iop::kernel::thread(it->second)) iop::kernel::wake(*t, 0);
-            iop::kernel::reschedule();
-            g_iop_clients.erase(it);
-        }
+        finish_client(client);
         break;
     }
-    case 0x80000009u: bind(ee_ptr(src,36)); break;
-    case 0x8000000Au: call(ee_ptr(src,sizeof(Call))); break;
-    case 0x8000000Cu: other_data(ee_ptr(src,44)); break;
+    case 0x80000009u: bind(ee_read<Bind>(src)); break;
+    case 0x8000000Au: call(ee_read<Call>(src)); break;
+    case 0x8000000Cu: other_data(ee_read<OtherData>(src)); break;
     default: {
         // Extra data precedes the command in its DMA list and has already reached IOP memory.
-        if (g_reported_commands.insert(h->cid).second) {
+        if (g_reported_commands.insert(h.cid).second) {
             std::uint32_t words[8] = {};
             std::memcpy(words, ee_ptr(src,sizeof words), sizeof words);
             std::fprintf(stderr,
                          "[sif] command 0x%08X from the EE has no handler on the IOP: dropped as on the console (packet %u bytes, "
                          "%u bytes of data with it to IOP 0x%08X, opt 0x%X, words %08X %08X %08X %08X, ee buffer 0x%08X); "
                          "shown once\n",
-                         h->cid, h->packet_size(), h->size_word >> 8, h->dest, h->opt, words[4], words[5], words[6], words[7], src);
+                         h.cid, h.packet_size(), h.size_word >> 8, h.dest, h.opt, words[4], words[5], words[6], words[7], src);
         }
         break;
     }
@@ -609,8 +608,6 @@ void read_reboot_image(const std::string &image_path) {
 // BOOTEND is up, polled in a loop that ends when it returns 0); with the bits always up that loop never ended (docs/ichinen-boot.md).
 void begin_boot() { g_boot_end = iop::kernel::now() + iop::kernel::usec_to_cycles(kIopBootUsec); }
 
-// SMFLAG as the EE and the IOP's modules see it. g_smflag keeps what the IOP has raised, so a state saved while the IOP boots
-// (not stored) still has the bits when it is loaded.
 std::uint32_t smflag() {
     if (!g_boot_end) return g_smflag;
     if (iop::kernel::now() < g_boot_end) return g_smflag & ~kSmflagUp;
@@ -651,7 +648,7 @@ void reboot(std::uint32_t src) {
     // would write into EE memory the game has reused, and an answer still queued for the EE would meet the new handshake. The EE's
     // view (its receive address, the two flag registers) stays; the boot-end, command and SIF bits of SMFLAG go down and come back
     // when the IOP's boot time is over (begin_boot).
-    const std::size_t modules = iop::kernel::modules().size(), threads = iop::kernel::thread_ids().size();
+    const std::size_t modules = iop::kernel::modules().size(), threads = iop::kernel::thread_count();
     const std::uint32_t mainaddr = g_mainaddr, msflag = g_msflag, ee_recv = g_ee_recv;
     iop::soft_reset();
     g_mainaddr = mainaddr;
@@ -663,26 +660,27 @@ void reboot(std::uint32_t src) {
 
 using iop::kernel::arg;
 using iop::kernel::def;
+using iop::kernel::fixed_result;
 
 // Copy the request into the server buffer and return through the RPC completion stub.
 void start_request(iop::Cpu &c, iop::kernel::Thread &t, const Request &request) {
     const std::uint32_t server = request.call.server_data;
-    const auto endpoint = g_guest_servers.find(server);
+    const auto endpoint = endpoint_at(server);
     if (endpoint == g_guest_servers.end()) {
         std::fprintf(stderr, "[sif] queued call %u lost endpoint 0x%08X\n", request.call.rpc_number, server);
         reply_call(request.call);
         return;
     }
-    const Server &s = endpoint->second;
+    const Server &s = *endpoint;
     if (s.buf && !request.data.empty()) {
         iop::watch_copy("RPC data", s.buf, 0, static_cast<std::uint32_t>(request.data.size()), 0);
-        std::memcpy(iop::ram_ptr(s.buf), request.data.data(), request.data.size());
+        iop::put_ram("RPC data", s.buf, request.data.data(), request.data.size());
     }
     t.rpc_server = server;
     g_held_calls[server] = request.call;
     c.r[4] = request.call.rpc_number;
     c.r[5] = s.buf;
-    c.r[6] = request.size;
+    c.r[6] = request.call.send_size;
     c.r[31] = g_finish_stub;
     c.pc = s.func;
     c.npc = c.pc + 4;
@@ -690,10 +688,9 @@ void start_request(iop::Cpu &c, iop::kernel::Thread &t, const Request &request) 
 
 // The server's function returned (v0 points at its answer): the answer goes to the EE, and the call is finished.
 void finish_request(iop::Cpu &c, iop::kernel::Thread &t) {
-    auto it = g_held_calls.find(t.rpc_server);
-    if (it == g_held_calls.end()) return;
-    const Call call = it->second;
-    g_held_calls.erase(it);
+    auto held = g_held_calls.extract(t.rpc_server);
+    if (!held) return;
+    const Call &call = held.mapped();
     const std::uint32_t result = c.r[2];
     if (iop::kernel::g_trace_modules && result && call.recv_size >= 4) {
         // --trace-iop: the first words the server answers with (the memory card's results are what a save is judged by)
@@ -724,7 +721,7 @@ void rpc_loop(iop::Cpu &c) {
         iop::kernel::block(c, iop::kernel::kWaitRpc, static_cast<int>(t->rpc_queue));
         return;
     }
-    const Request request = queue.front();
+    const Request request = std::move(queue.front());
     queue.pop_front();
     start_request(c, *t, request);
 }
@@ -742,9 +739,8 @@ void install_iop_side() {
     iop::kernel::register_job(iop::kernel::kJobSifReply, [](const iop::kernel::Job &j) {
         if (j.a == kIopBindRetryJob) {
             const std::uint32_t client = j.b, server = j.c;
-            // A state saved while the bind waited does not hold g_iop_binds (the map is not in the state): wait again from here.
-            if (!g_iop_binds.count(client))
-                g_iop_binds[client] = IopBind{server, iop::kernel::now() + iop::kernel::usec_to_cycles(kIopBindTimeoutUsec), true};
+            const auto pending = g_iop_binds.find(client);
+            if (pending == g_iop_binds.end() || pending->second.server != server) return;
             if (!send_iop_bind(client, server)) {
                 std::fprintf(stderr, "[sif] IOP bind to EE server 0x%08X (client 0x%08X) has no request packet\n", server, client);
                 g_iop_binds.erase(client);
@@ -762,15 +758,12 @@ void install_iop_side() {
     iop::kernel::kernel_alloc(8);  // preserve the RPC packet addresses stored in retail save states
     // The EE sends completion DMA to the request packet's pkt_addr. It must
     // never alias the caller's SifRpcClientData_t, whose buf field lives at +20.
-    g_iop_rpc_packets = iop::kernel::kernel_alloc(kIopRpcPacketCount * kIopRpcPacketSize);
-    g_iop_rpc_next_packet = 0;
-    g_iop_rpc_packet_busy.fill(0);
-    g_iop_rpc_packet_reply.fill(0);
+    g_packets.base = iop::kernel::kernel_alloc(kIopRpcPacketCount * kIopRpcPacketSize);
 
-    def("sifman", 4, "sceSifDma2Init", [](iop::Cpu &c) { c.r[2] = 0; });
-    def("sifman", 5, "sceSifInit", [](iop::Cpu &c) { c.r[2] = 0; });
-    def("sifman", 6, "sceSifSetDChain", [](iop::Cpu &c) { c.r[2] = 0; });
-    auto set_dma = [](iop::Cpu &c, std::uint32_t callback, std::uint32_t data) {
+    def("sifman", 4, "sceSifDma2Init", fixed_result<0>);
+    def("sifman", 5, "sceSifInit", fixed_result<0>);
+    def("sifman", 6, "sceSifSetDChain", fixed_result<0>);
+    static constexpr auto set_dma = [](iop::Cpu &c, std::uint32_t callback, std::uint32_t data) {
         const std::uint32_t list = arg(c, 0), count = arg(c, 1);
         bool interrupt = false;
         for (std::uint32_t i = 0; i < count; ++i) {
@@ -801,41 +794,37 @@ void install_iop_side() {
         if (callback) iop::kernel::schedule(iop::kernel::now() + 32, iop::kernel::Job{iop::kernel::kJobSifDmaCallback, callback, data});
         if (interrupt) pump();
     };
-    def("sifman", 7, "sceSifSetDma", [set_dma](iop::Cpu &c) { set_dma(c, 0, 0); });
+    def("sifman", 7, "sceSifSetDma", [](iop::Cpu &c) { set_dma(c, 0, 0); });
     def("sifman", 8, "sceSifDmaStat", [](iop::Cpu &c) { c.r[2] = static_cast<std::uint32_t>(-1); });
-    def("sifman", 29, "sceSifCheckInit", [](iop::Cpu &c) { c.r[2] = 1; });
-    def("sifman", 32, "sceSifSetDmaIntr", [set_dma](iop::Cpu &c) { set_dma(c, arg(c, 2), arg(c, 3)); });
+    def("sifman", 29, "sceSifCheckInit", fixed_result<1>);
+    def("sifman", 32, "sceSifSetDmaIntr", [](iop::Cpu &c) { set_dma(c, arg(c, 2), arg(c, 3)); });
     def("sifman", 23, "sceSifGetSMFlag", [](iop::Cpu &c) { c.r[2] = smflag(); });
     def("sifman", 24, "sceSifSetSMFlag", [](iop::Cpu &c) { g_smflag |= arg(c, 0); c.r[2] = 0; });
 
     def("sifcmd", 12, "sceSifSendCmd", [](iop::Cpu &c) {
         const std::uint32_t cid = arg(c, 0), packet = arg(c, 1);
         const std::uint32_t src = arg(c, 3), dst = arg(c, 4), extra = arg(c, 5);
-        // A packet starts with its 16-byte header (written below) and lies in the IOP's memory; anything else is refused or cut.
-        if (arg(c, 2) < 16) { iop::bad_span("sceSifSendCmd packet", packet, arg(c, 2), "refused (shorter than its header)"); c.r[2] = 0; return; }
-        const std::uint32_t size = fit_copy("sceSifSendCmd packet", 0, packet, arg(c, 2));
-        if (extra) {
-            const std::uint32_t n = fit_copy("sceSifSendCmd data", dst, src, extra);
-            copy_to_ram((dst & (kRamSize - 1)), iop::ram_ptr(src), n);
+        const auto size = fit_copy("sceSifSendCmd packet", 0, packet, arg(c, 2));
+        if (size < sizeof(Header)) {
+            iop::bad_span("sceSifSendCmd packet", packet, size, "refused (shorter than its header)");
+            c.r[2] = 0;
+            return;
         }
-        std::vector<std::uint8_t> bytes(size);
-        std::memcpy(bytes.data(), iop::ram_ptr(packet), size);
-        const std::uint32_t words[2] = {(size & 0xFFu) | (extra << 8), dst};
-        std::memcpy(bytes.data(), words, 8);
-        std::memcpy(bytes.data() + 8, &cid, 4);
-        send(bytes.data(), size);
+        const auto n = fit_copy("sceSifSendCmd data", dst, src, extra);
+        if (n) copy_to_ram(dst & (kRamSize - 1), iop::ram_ptr(src), n);
+        const auto *data = iop::ram_ptr(packet);
+        auto &bytes = g_outgoing.emplace_back(data, data + size);
+        const std::uint32_t words[] = {(size & 0xFFu) | (n << 8), dst, cid};
+        std::memcpy(bytes.data(), words, sizeof words);
+        pump();
         c.r[2] = 1;
     });
-    def("sifcmd", 14, "sceSifInitRpc", [](iop::Cpu &c) { c.r[2] = 0; });
+    def("sifcmd", 14, "sceSifInitRpc", fixed_result<0>);
     def("sifcmd", 15, "sceSifBindRpc", [](iop::Cpu &c) {
         const std::uint32_t client = arg(c, 0), server = arg(c, 1), mode = arg(c, 2);
         if (!send_iop_bind(client, server)) { c.r[2] = static_cast<std::uint32_t>(-1); return; }
         g_iop_binds[client] = IopBind{server, iop::kernel::now() + iop::kernel::usec_to_cycles(kIopBindTimeoutUsec), false};
-        c.r[2] = 0;
-        if (!(mode & 1u) && iop::kernel::current()) {
-            g_iop_clients[client] = iop::kernel::current()->id;
-            iop::kernel::block(c, iop::kernel::kWaitRpc, 0);
-        }
+        wait_for_reply(c, client, mode);
     });
     def("sifcmd", 16, "sceSifCallRpc", [](iop::Cpu &c) {
         const std::uint32_t client = arg(c, 0), fn = arg(c, 1), mode = arg(c, 2);
@@ -849,7 +838,7 @@ void install_iop_side() {
         const std::uint32_t destination = iop::read32(client + 20);
         const std::uint32_t ee_destination = destination & (kRamSize - 1u);
         if (send_size) {
-            if (!destination || ee_destination >= kRamSize || send_size > kRamSize - ee_destination) {
+            if (!destination || fit_copy("sceSifCallRpc", destination, send_ptr, send_size) != send_size) {
                 std::fprintf(stderr,
                              "[sif:iop-rpc] reject fn %u client 0x%08X EE buffer 0x%08X send 0x%08X from IOP 0x%08X\n",
                              fn, client, destination, send_size, send_ptr);
@@ -868,25 +857,20 @@ void install_iop_side() {
             copy_to_ram(ee_destination, iop::ram_ptr(send_ptr), send_size);
         }
         std::uint32_t record_id = 0;
-        const std::uint32_t packet_addr = begin_iop_rpc_packet(client, !rmode && recv_size ? recv : 0, record_id);
+        const std::uint32_t packet_addr = g_packets.begin(client, !rmode && recv_size ? recv : 0, record_id);
         if (!packet_addr) { c.r[2] = static_cast<std::uint32_t>(-1); return; }
         // sceSifSendCmd carries send_size in the upper header bits and the EE
         // destination in header.dest, in addition to the payload transfer.
         const std::uint32_t packet[14] = {(0x38u & 0xFFu) | (send_size << 8), destination, 0x8000000Au,
                                           0, record_id, packet_addr, iop::read32(client + 4), client, fn, send_size, recv, recv_size, rmode,
                                           iop::read32(client + 36)};
-        send(packet, sizeof packet);
-        c.r[2] = 0;
-        if (!(mode & 1u) && iop::kernel::current()) {
-            g_iop_clients[client] = iop::kernel::current()->id;
-            iop::kernel::block(c, iop::kernel::kWaitRpc, 0);
-        }
+        send(packet);
+        wait_for_reply(c, client, mode);
     });
     def("sifcmd", 18, "sceSifCheckStatRpc", [](iop::Cpu &c) {
         const std::uint32_t client = arg(c, 0);
         const std::uint32_t packet = iop::read32(client);
-        const std::uint32_t phys = iop::phys(packet);
-        if (!packet || phys >= iop::kRamSize || phys > iop::kRamSize - kIopRpcPacketSize) {
+        if (!packet || iop::phys(packet) > iop::kRamSize - kIopRpcPacketSize) {
             c.r[2] = 0;
             return;
         }
@@ -895,14 +879,7 @@ void install_iop_side() {
     });
     def("sifcmd", 17, "sceSifRegisterRpc", [](iop::Cpu &c) {
         const std::uint32_t sd = arg(c, 0), id = arg(c, 1);
-        Server s;
-        s.sd = sd;
-        s.sid = id;
-        s.func = arg(c, 2);
-        s.buf = arg(c, 3);
-        s.cfunc = arg(c, 4);
-        s.cbuf = arg(c, 5);
-        s.queue = arg(c, 6);
+        const Server s{sd, id, arg(c, 2), arg(c, 3), arg(c, 4), arg(c, 5), arg(c, 6)};
         // PS2SDK's SifRpcServerData_t is 68 bytes. Its trailing fields are
         // rid (+52), link (+56), next (+60), and base (+64).
         iop::write32(sd + 56, 0);
@@ -927,11 +904,8 @@ void install_iop_side() {
                 tail = next;
             }
         }
-        g_guest_servers[sd] = s;
-        auto &registered = g_server_order[id];
-        if (std::find(registered.begin(), registered.end(), sd) == registered.end()) registered.push_back(sd);
-        const auto active = g_servers.find(id);
-        if (active == g_servers.end() || active->second.hle) g_servers[id] = s;
+        register_endpoint(s);
+        if (auto *host = active_host(id)) host->active = false;
         if (iop::kernel::g_trace_modules) std::fprintf(stderr, "[sif] server 0x%08X registered (func 0x%08X buf 0x%08X)\n", id, s.func, s.buf);
         complete_pending_bind(id);
         if (id == kCinematicAudioServer)
@@ -962,24 +936,7 @@ void install_iop_side() {
         c.r[2] = 0;
     });
     def("sifcmd", 24, "sceSifRemoveRpc", [](iop::Cpu &c) {
-        const std::uint32_t sd = arg(c, 0);
-        const auto endpoint = g_guest_servers.find(sd);
-        if (endpoint != g_guest_servers.end()) {
-            const std::uint32_t sid = endpoint->second.sid;
-            g_guest_servers.erase(endpoint);
-            auto order = g_server_order.find(sid);
-            if (order != g_server_order.end()) {
-                auto &registered = order->second;
-                registered.erase(std::remove(registered.begin(), registered.end(), sd), registered.end());
-                if (registered.empty()) g_server_order.erase(order);
-            }
-            auto active = g_servers.find(sid);
-            if (active != g_servers.end() && !active->second.hle && active->second.sd == sd) {
-                const Server *next = first_guest_server(sid);
-                if (next) active->second = *next;
-                else g_servers.erase(active);
-            }
-        }
+        if (auto it = endpoint_at(arg(c, 0)); it != g_guest_servers.end()) g_guest_servers.erase(it);
         c.r[2] = 0;
     });
     def("sifcmd", 25, "sceSifRemoveRpcQueue", [](iop::Cpu &c) { g_queue_threads.erase(arg(c, 0)); c.r[2] = 0; });
@@ -1001,7 +958,7 @@ void fileio_reply(std::uint32_t args, std::uint32_t command, std::span<const std
         copy_to_ram((g_fileio_result & (kRamSize - 1)) + 16, body.data(), body.size() * 4);
     }
     const std::uint32_t packet[4] = {16, 0, 0x80000011u, 0};
-    send(packet, 16);
+    send(packet);
 }
 
 int fileio_read_to_ee(int fd, std::uint32_t dst, std::uint32_t size) {
@@ -1099,36 +1056,7 @@ void install_servers() {
             const std::uint32_t arg_len = ee_read<std::uint32_t>(args + 4);
             const std::string margs = ee_bytes(args + 8 + 252, std::min<std::uint32_t>(arg_len, 252));
             const std::uint8_t *elf = iop::ram_ptr(ptr);
-            // The module's length is worked out from its own headers (the end of the section headers, of each program segment and of
-            // each section that has file contents). They come from the game's memory, so every read is checked against the end of
-            // the IOP's memory, in 64 bits: a header that lies past it gives 0 and the module is refused, as the disc loader does.
-            const std::uint64_t room = iop::kRamSize - ptr;
-            bool bad = false;
-            const auto u16 = [elf, room, &bad](std::uint64_t o) -> std::uint64_t {
-                if (o + 2 > room) { bad = true; return 0; }
-                return static_cast<std::uint32_t>(elf[o] | (elf[o + 1] << 8));
-            };
-            const auto u32 = [elf, room, &bad](std::uint64_t o) -> std::uint64_t {
-                if (o + 4 > room) { bad = true; return 0; }
-                return static_cast<std::uint32_t>(elf[o] | (elf[o + 1] << 8) | (elf[o + 2] << 16) | (elf[o + 3] << 24));
-            };
-            std::uint64_t whole = 0;
-            if (room >= 4 && std::memcmp(elf, "\x7F" "ELF", 4) == 0) {
-                whole = u32(0x20) + u16(0x30) * u16(0x2E);
-                for (std::uint32_t i = 0; i < u16(0x2C) && !bad; ++i) {
-                    const std::uint64_t ph = u32(0x1C) + i * u16(0x2A);
-                    whole = std::max(whole, u32(ph + 4) + u32(ph + 16));
-                }
-                for (std::uint32_t i = 0; i < u16(0x30) && !bad; ++i) {
-                    const std::uint64_t sh = u32(0x20) + i * u16(0x2E);
-                    if (u32(sh + 4) != 8u) whole = std::max(whole, u32(sh + 16) + u32(sh + 20));
-                }
-            }
-            if (bad) {
-                iop::bad_span("loadfile module headers", ptr, whole, "module refused");
-                whole = 0;
-            }
-            const std::uint32_t size = static_cast<std::uint32_t>(std::min(whole, room));
+            const auto size = iop::kernel::module_buffer_size(ptr);
             std::fprintf(stderr, "[loadfile] buffer at 0x%X, %u bytes\n", ptr, size);
             return failed(size ? iop::load_module_buffer({elf, elf + size}, "buffer", margs, started) : -1);
         }
@@ -1157,14 +1085,13 @@ void install_servers() {
     register_hle_server(0x80000001u, fileio_call);
     register_hle_server(0x80000003u, [](std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t) {
         switch (method) {
-        case 1: store_ram<std::uint32_t>(ret, iop::kernel::alloc(ee_read<std::uint32_t>(args))); break;
+        case 1: case 4: // Both allocators take size first. The heap uses first fit.
+            store_ram<std::uint32_t>(ret, iop::kernel::alloc(ee_read<std::uint32_t>(args)));
+            break;
         case 2: iop::kernel::free(ee_read<std::uint32_t>(args)); store_ram<std::uint32_t>(ret, 0); break;
         // sceSifLoadIopHeap: the IOP address, then the path of a file to read whole into it.
         // Sound drivers get their bank and sequence data this way.
         case 3: store_ram<std::int32_t>(ret, load_iop_heap_file(args)); break;
-        // sceSifAllocSysMemory: size first, then the allocation type and address, which a
-        // first-fit heap can ignore. Answering 0 here sends the game to wipe IOP memory from 0.
-        case 4: store_ram<std::uint32_t>(ret, iop::kernel::alloc(ee_read<std::uint32_t>(args))); break;
         case 5: store_ram<std::uint32_t>(ret, iop::kRamSize); break;
         case 6: store_ram<std::uint32_t>(ret, iop::kernel::free_max()); break;
         case 7: store_ram<std::uint32_t>(ret, iop::kernel::free_total()); break;
@@ -1186,9 +1113,8 @@ void reset() {
     g_ee_recv = g_data_addr = 0;
     g_processed = true;
     g_outgoing.clear();
-    g_servers.clear();
+    g_hle_servers.clear();
     g_guest_servers.clear();
-    g_server_order.clear();
     g_binds.clear();
     g_iop_binds.clear();
     g_held_calls.clear();
@@ -1199,11 +1125,7 @@ void reset() {
     std::memset(g_sreg, 0, sizeof g_sreg);
     g_iop_dma_id = g_ee_dma_id = 1;
     g_ee_dma_done = 0;
-    g_iop_rpc_id = 1;
-    g_iop_rpc_packets = 0;
-    g_iop_rpc_next_packet = 0;
-    g_iop_rpc_packet_busy.fill(0);
-    g_iop_rpc_packet_reply.fill(0);
+    g_packets = {};
     g_fileio_result = 0;
 }
 
@@ -1240,17 +1162,13 @@ std::uint32_t set_dma(std::uint32_t transfers, std::uint32_t count) {
         else if (dst == kCmdBuffer) command(src_address);
         else {
             iop::watch_copy("EE DMA (sceSifSetDma)", dst, src, size, 0);
-            std::uint32_t moved = fit_copy("EE sceSifSetDma", src, dst, size);
-            // SIF DMA moves whole quadwords, so a size that is not a multiple of 16 still carries the rest of its last quadword
-            // (a sound driver keeps its ready flag there; follows upstream 857356a). Still cut at the end of either memory.
-            if (moved == size) {
-                const std::uint64_t room = std::min<std::uint64_t>(kRamSize - src, iop::kRamSize - (iop::phys(dst) & (iop::kRamSize - 1)));
-                moved = static_cast<std::uint32_t>(std::min<std::uint64_t>((std::uint64_t{size} + 15u) & ~std::uint64_t{15}, room));
-            }
+            // The final quadword includes the sound driver's ready flag.
+            const auto aligned = (std::uint64_t{size} + 15u) & ~std::uint64_t{15};
+            auto moved = fit_copy("EE sceSifSetDma", src, dst, aligned);
             // A source in the scratchpad ends with its 16 KiB, not with main RAM
             if (src_in_spr) moved = std::min<std::uint32_t>(moved, kScratchpadSize - (src_address & (kScratchpadSize - 1)));
             std::memcpy(iop::ram_ptr(dst), ee_ptr(src_address,moved), moved);
-            release_iop_rpc_packet(dst);
+            g_packets.complete(dst);
         }
     }
     g_ee_dma_done = std::max(g_ee_dma_done, now()) + 256u + bytes * 2u;
@@ -1271,7 +1189,7 @@ void pump() {
             std::fprintf(stderr, "[sif] bind to 0x%08X timed out\n", it->first);
             Rend r = it->second.reply;
             r.server_data = 0;
-            g_outgoing.emplace_back(reinterpret_cast<const std::uint8_t *>(&r), reinterpret_cast<const std::uint8_t *>(&r) + sizeof r);
+            enqueue(r);
             it = g_binds.erase(it);
         } else {
             ++it;
@@ -1279,48 +1197,13 @@ void pump() {
     }
     if (g_options.trace_iop_hle && !g_outgoing.empty() && !g_processed) std::fprintf(stderr, "[sif] %zu packets wait for the EE\n", g_outgoing.size());
     if (!g_processed || g_outgoing.empty() || !g_ee_recv) return;
-    if (g_outgoing.front().empty()) {
-        // An IOP sceSifSetDma with SIF_DMA_INT_O, its data already copied: only the interrupt. The EE's channel stops after it as after
-        // a packet; the game's own channel 5 handler starts it again with isceSifSetDChain (Sony's sifcmd handler does not when no packet
-        // came: it skips that call when the packet size is 0, seen in God of War II's EE code and in ps2sdk's _SifCmdIntHandler).
-        g_outgoing.pop_front();
-        if (g_options.trace_iop_modules) std::fprintf(stderr, "[sif] to EE: SIF0 interrupt of an IOP sceSifSetDma\n");
-        g_processed = false;
-        hw::dmac_raise(5);
-        return;
-    }
-    // A polling server can return tens of thousands of ordinary RPC_END
-    // packets during an intro. Trace requests and unusual commands instead.
-    std::uint32_t outgoing_cid = 0;
-    if (g_outgoing.front().size() >= 12u)
-        std::memcpy(&outgoing_cid, g_outgoing.front().data() + 8, sizeof outgoing_cid);
-    if (g_options.trace_iop_modules && outgoing_cid != kCmdRend) {
-        std::uint32_t cid;
-        std::memcpy(&cid, g_outgoing.front().data() + 8, 4);
-        std::fprintf(stderr, "[sif] to EE: command 0x%08X:", cid);
-        for (std::size_t i = 0; i < g_outgoing.front().size() / 4 && i < 16; ++i) {
-            std::uint32_t w;
-            std::memcpy(&w, g_outgoing.front().data() + i * 4, 4);
-            std::fprintf(stderr, " %08X", w);
-        }
-        std::fprintf(stderr, "\n");
-    }
-    const std::vector<std::uint8_t> packet = std::move(g_outgoing.front());
+    const auto packet = std::move(g_outgoing.front());
     g_outgoing.pop_front();
-    const std::uint32_t at = g_ee_recv & (kRamSize - 1);
-    const std::uint32_t n = static_cast<std::uint32_t>(std::min<std::size_t>(packet.size(), kRamSize - at));
-    if (n < packet.size()) iop::bad_span("SIF packet to EE", at, packet.size(), "cut at the end of EE memory");
-    copy_to_ram(at, packet.data(), n);
-    g_processed = false;
-    hw::dmac_raise(5);
+    publish(packet);
 }
 
 void register_hle_server(std::uint32_t id, HleServer server) {
-    Server s;
-    s.hle = true;
-    s.sid = id;
-    s.invoke = std::move(server);
-    g_servers[id] = std::move(s);
+    g_hle_servers[id] = {server};
     complete_pending_bind(id);
 }
 
@@ -1332,16 +1215,12 @@ void dump() {
         if (!list.empty()) std::fprintf(stderr, "[sif] queue 0x%08X has %zu requests\n", queue, list.size());
     for (const auto &[id, b] : g_binds) std::fprintf(stderr, "[sif] bind to 0x%08X is waiting\n", id);
     std::fprintf(stderr, "[sif] %zu packets wait for the EE (processed %d)\n", g_outgoing.size(), g_processed ? 1 : 0);
-    for (const auto &[sd, server] : g_guest_servers)
-        std::fprintf(stderr, "[sif] RPC server 0x%08X endpoint 0x%08X function 0x%08X\n", server.sid, sd, server.func);
+    for (const auto &server : g_guest_servers)
+        std::fprintf(stderr, "[sif] RPC server 0x%08X endpoint 0x%08X function 0x%08X\n", server.sid, server.sd, server.func);
 }
 
 void complete_call(std::uint32_t id) {
-    auto it = g_held_calls.find(id);
-    if (it == g_held_calls.end()) return;
-    const Call c = it->second;
-    g_held_calls.erase(it);
-    reply_call(c);
+    if (auto held = g_held_calls.extract(id)) reply_call(held.mapped());
 }
 
 }
@@ -1361,61 +1240,39 @@ namespace ps2::sif {
 
 void state(ps2::state::Stream &s) {
     s.tag("sif");
-    s.pod(g_mainaddr);
-    s.pod(g_msflag);
-    s.pod(g_smflag);
-    if (s.loading()) g_boot_end = 0;
-    s.pod(g_ee_recv);
-    s.pod(g_data_addr);
-    s.pod(g_processed);
+    s.fields(g_mainaddr, g_msflag, g_smflag, g_boot_end);
+    s.map(g_iop_binds, [&s](IopBind &bind) { s.fields(bind.server, bind.deadline, bind.reported); });
+    s.fields(g_ee_recv, g_data_addr, g_processed);
     s.deque(g_outgoing, [&s](std::vector<std::uint8_t> &packet) { s.vec(packet); });
-    const auto state_server = [&s](Server &server) {
-        s.pod(server.hle);
-        s.pod(server.sd);
-        s.pod(server.func);
-        s.pod(server.buf);
-        s.pod(server.queue);
-        s.pod(server.sid);
-        s.pod(server.cfunc);
-        s.pod(server.cbuf);
-    };
-    s.keyed_map(g_servers, [&](std::uint32_t id, Server &server) {
-        state_server(server);
-        if (s.loading() && server.hle) {
-            const auto it = g_servers.find(id);
-            if (it == g_servers.end() || !it->second.hle) throw std::runtime_error("an HLE RPC server is missing");
-            server.invoke = it->second.invoke;
-        }
-    });
-    s.map(g_guest_servers, state_server);
-    s.map(g_server_order, [&s](std::vector<std::uint32_t> &order) { s.vec(order); });
+    if (s.count(g_hle_servers.size()) != g_hle_servers.size())
+        throw std::runtime_error("HLE RPC server count mismatch");
+    for (auto &[id, host] : g_hle_servers) {
+        auto saved_id = id;
+        s.pod(saved_id);
+        if (saved_id != id) throw std::runtime_error("HLE RPC server mismatch");
+        s.pod(host.active);
+    }
+    s.vec(g_guest_servers);
+    if (s.loading()) {
+        std::set<std::uint32_t> endpoints;
+        for (const auto &server : g_guest_servers)
+            if (!endpoints.insert(server.sd).second) throw std::runtime_error("duplicate SIF endpoint");
+    }
     s.map(g_binds);
     s.map(g_held_calls);
     s.map(g_requests, [&s](std::deque<Request> &queue) {
         s.deque(queue, [&s](Request &r) {
             s.pod(r.call);
-            s.pod(r.size);
             s.vec(r.data);
         });
     });
     s.map(g_queue_threads);
-    s.count(0, 0);  // retail IOP modules install no custom SIF command handlers
     s.pod(g_sreg);
     s.map(g_iop_clients);
-    s.pod(g_iop_rpc_id);
-    s.pod(g_iop_rpc_packets);
-    s.pod(g_iop_rpc_next_packet);
-    s.pod(g_iop_rpc_packet_busy);
-    s.pod(g_iop_rpc_packet_reply);
+    s.fields(g_packets.id, g_packets.base, g_packets.next, g_packets.busy, g_packets.reply);
     // RPC return stubs are installed by the current IOP boot.
-    s.pod(g_iop_dma_id);
-    s.pod(g_ee_dma_id);
-    bool fileio_protocol = true;  // reserved in version 61 retail checkpoints
-    s.pod(fileio_protocol);
+    s.fields(g_iop_dma_id, g_ee_dma_id, g_ee_dma_done);
     s.pod(g_fileio_result);
-    // Not part of a state: when the last DMA to the EE is over, in IOP time. A load sets the clock back, so a value from the program
-    // that has run on would say "busy" for as long as the clock needs to catch up. A program started to load the state has 0.
-    if (s.loading()) g_ee_dma_done = 0;
     s.deque(g_hle_replies, [&s](Call &c) { s.pod(c); });
 }
 

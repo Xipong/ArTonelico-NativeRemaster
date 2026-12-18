@@ -83,7 +83,7 @@ void retained_and_cancelled() {
         opening.motion_clear=std::array<std::uint8_t,4>{
             background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
         motion_begin_native(*staging,opening);
-        auto older=*staging->motion->native;
+        auto older=*staging->motion;
         auto newer=older;
         const auto first=queue(item);
         older.actions.emplace_back(OwnedScene::World{first});
@@ -184,6 +184,12 @@ void shared_parts_and_camera() {
 }
 
 void publication_return_lifetime() {
+    struct StaticJoint final : scene_source::WorldAnimation {
+        bool sample(std::int64_t,unsigned,scene_source::Matrix &world,scene_source::Matrix &normal) const override {
+            world=normal=identity;
+            return true;
+        }
+    };
     for(unsigned format:{PSMCT24,PSMCT32}) {
         initialize(format);
         Layer leaf;leaf.x=7;leaf.w=24;leaf.z=180;
@@ -194,16 +200,26 @@ void publication_return_lifetime() {
         item.source.instance=0x50524722;
         std::weak_ptr<const scene_source::WorldModelState> retired_author=item.source.program;
         auto older=queue(item);
+        item.source.resource=0x50524724;item.source.program=model(2.f);
+        item.source.animation=std::make_shared<StaticJoint>();
+        ++item.source.frame;++item.source.source.camera.sample;
+        const std::weak_ptr<const scene_source::WorldModelState> transient_author=item.source.program;
+        auto transient=queue(item);
+        item.source.animation.reset();
         item.source.resource=0x50524721;item.source.program=model(5.f);
         ++item.source.frame;++item.source.source.camera.sample;
         std::weak_ptr<const scene_source::WorldModelState> live_author=item.source.program;
         auto newer=queue(item);
         submit(encode(true,background,false));scene_visual_reset();
-        need(older.use_count()==1 && newer.use_count()==1,
+        need(older.use_count()==1 && transient.use_count()==1 && newer.use_count()==1,
              "retained readers independently own the submitted source publications");
         scene_world_retire_range(0x50524720,1);
         std::thread([last=std::move(older)]() mutable {last.reset();}).join();
         need(retired_author.expired(),"last reader cannot recycle an already retired resource");
+        scene_world_retire_range(0x50524724,1);
+        need(!transient_author.expired(),"an animated publication remains readable after switching back to pooled storage");
+        std::thread([last=std::move(transient)]() mutable {last.reset();}).join();
+        need(transient_author.expired(),"retired animated source is released by its final reader");
         item.source.program.reset();
         scene_world_retire_range(0x50524721,1);
         need(!live_author.expired(),"cache retirement preserves a live reader's source program");
@@ -256,12 +272,107 @@ void publication_return_lifetime() {
     }
 }
 
+// A publication retains its selected resources. A separate target owns
+// the last submitted pixels against which later reuse is proved.
+std::shared_ptr<OwnedScene> single_model_scene(std::shared_ptr<const WorldInstance> node,
+        std::uint64_t layout,std::optional<std::int64_t> publish_at={}) {
+    auto scene=std::make_shared<OwnedScene>();
+    scene->device=g_device;
+    scene->continuity=layout;
+    scene->width=scene->logical_w=width;
+    scene->height=scene->logical_h=height;
+    scene->projection=1.f;
+    scene->clear={std::uint8_t(background),std::uint8_t(background>>8),
+        std::uint8_t(background>>16),std::uint8_t(background>>24)};
+    scene->actions.emplace_back(OwnedScene::World{std::move(node)});
+    if(publish_at)scene->publish_events(*publish_at);
+    return scene;
+}
+
+struct PublishedModel {
+    unsigned format;
+    std::unique_ptr<Gen> surface=make_gen(width,height,width,height);
+    ::at1::vulkan_scene::VisualTarget::Lease target;
+
+    PublishedModel(unsigned format,std::uint64_t layout):format(format),
+        target(::at1::vulkan_scene::VisualTarget::retain({layout,width,height},surface->id,
+            surface->color,surface->depth,0xffffffu)) {
+        need(bool(target),"retain model publication target");
+    }
+    Pixels record(const OwnedScene &scene,const Layer &expected,std::int64_t time=0) const {
+        const auto encoder=at1VkBeginEncoding(g_device);
+        need(scene.record_at(time,encoder,*target),"record retained model publication");
+        const auto *paint=scene.paint_for(*target);
+        need(paint && paint->planes,"retained model has output-owned depth");
+        auto &depth=*paint->planes->depth_owner;
+        depth.ensure_integer(encoder,width,height,target->depth());
+        auto pixels=read(encoder,target->color(),target->depth(),width,height,depth.integer);
+        oracle(pixels,std::span(&expected,1),format,"retained model publication pixels",1,0,true);
+        scene.recording_submitted(*target);
+        return pixels;
+    }
+};
+
+void shared_material_plans() {
+    for(unsigned format:{PSMCT24,PSMCT32}) {
+        initialize(format);
+        Layer leaf;leaf.x=2;leaf.y=8;leaf.w=8;leaf.h=24;leaf.z=180;leaf.color=0x80808080u;
+        leaf.alpha_test=true;leaf.alpha_fail=1;leaf.reference=64;
+        leaf.image=at1_tim2_transfer::kNativeSourceBit|0x5052476000ull|format;
+        leaf.texels={0x40462831u,0x80685c2au,0x40585c4au,0x807d3655u};
+        constexpr unsigned layout=0x50524760u;
+        auto item=modeled(leaf,format,layout);
+        // GEQUAL + FB_ONLY: write depth everywhere, nowhere, on the right,
+        // then everywhere again. The tint proof belongs to each instance.
+        constexpr std::array<unsigned,6> fades{128,32,96,128,128,128};
+        std::array<Layer,fades.size()> expected;
+        std::array<std::shared_ptr<const WorldInstance>,fades.size()> rows;
+        for(unsigned i=0;i<rows.size();++i) {
+            if(i==4) {
+                leaf.reference=96;
+                item.state.ctx[0].test|=32u<<4; // AREF 64 -> 96, same image
+            }
+            if(i==5) {
+                leaf.texels.fill(0x8028735au);
+                publish(leaf); // replace the same address before consuming the old lease
+            }
+            item.source.resource=item.source.instance=layout+i;
+            item.source.model[3][0]=10.f*i;
+            item.source.tint=0x00808080u|(fades[i]<<24);
+            rows[i]=queue(item);
+            need(rows[i]->material && rows[i]->source.native_image &&
+                 rows[i]->material->native_image==rows[i]->source.native_image,
+                 "each programmed draw retains its own source image revision");
+            expected[i]=leaf;expected[i].x+=10.f*i;
+        }
+        expected[1].texels={0x10462831u,0x20685c2au,0x10585c4au,0x207d3655u};
+        expected[2].texels={0x30462831u,0x60685c2au,0x30585c4au,0x607d3655u};
+        for(unsigned i=1;i<4;++i)
+            need(rows[i]->material==rows[0]->material,
+                 "adjacent programmed parts share one material across distinct tint proofs");
+        const auto &a=*rows[3]->material,&b=*rows[4]->material,&c=*rows[5]->material;
+        need(&a!=&b && a.native_image==b.native_image && a.setup!=b.setup,
+             "changed setup must split owners even with an unchanged image");
+        need(&b!=&c && b.native_image!=c.native_image && b.setup==c.setup && b.look==c.look &&
+             b.look.fused_afail==c.look.fused_afail && b.look.hardware_z==c.look.hardware_z &&
+             b.look.live_exact_depth==c.look.live_exact_depth && b.look.reads_fork_alpha==c.look.reads_fork_alpha,
+             "a new lease must split owners even with identical complete setup and look");
+
+        const auto pixels=read_exact_planes(encode(),*SC.target().gen);
+        oracle(pixels,expected,format,"shared material per-instance coverage and old image",0,0,true);
+        const PublishedModel output(format,layout);
+        for(unsigned i=0;i<rows.size();++i)
+            output.record(*single_model_scene(rows[i],layout),expected[i]);
+    }
+}
+
 void retained_model_reuse() {
-    namespace visual=at1::vulkan_scene;
     struct Animation final : scene_source::WorldAnimation {
+        float normal_x=1.f;
         bool sample(std::int64_t time,unsigned,scene_source::Matrix &world,scene_source::Matrix &normal) const override {
             world=normal=identity;
             world[3][0]=time ? 5.f : 0.f;
+            normal[0][0]=normal_x;
             return true;
         }
     };
@@ -271,66 +382,124 @@ void retained_model_reuse() {
         auto item=modeled(leaf,format,0x50524730);
         item.source.source.kind=scene_source::actor_strip;
         if(animated)item.source.animation=std::make_shared<Animation>();
-        auto make_scene=[&](const std::shared_ptr<const WorldInstance> &node) {
-            auto scene=std::make_shared<OwnedScene>();
-            scene->device=g_device;scene->continuity=0x50524730;
-            scene->width=scene->logical_w=width;scene->height=scene->logical_h=height;
-            scene->projection=1.f;
-            scene->clear={std::uint8_t(background),std::uint8_t(background>>8),
-                std::uint8_t(background>>16),std::uint8_t(background>>24)};
-            scene->actions.emplace_back(OwnedScene::World{node});
-            return scene;
-        };
+        constexpr auto layout=0x50524730;
         const auto first=queue(item);
-        auto older=make_scene(first);
+        auto older=single_model_scene(first,layout);
         submit(encode(true,background,false));
-        const auto surface=make_gen(width,height,width,height);
-        const auto target=visual::VisualTarget::retain({0x50524730,width,height},surface->id,
-            surface->color,surface->depth,0xffffffu);
-        const auto record=[&](const OwnedScene &scene,std::int64_t time,const Layer &expected) {
-            const auto encoder=at1VkBeginEncoding(g_device);
-            need(scene.record_at(time,encoder,*target),"record retained model publication");
-            const auto *paint=scene.paint_for(*target);
-            need(paint && paint->planes,"retained model has output-owned depth");
-            auto &depth=*paint->planes->depth_owner;
-            depth.ensure_integer(encoder,width,height,target->depth());
-            auto pixels=read(encoder,target->color(),target->depth(),width,height,depth.integer);
-            oracle(pixels,std::span(&expected,1),format,"retained model publication pixels");
-            for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
-                need(pixels.exact[y*width+x]==unsigned(reference_pixel(std::span(&expected,1),format,x+.5f,y+.5f).z),
-                     "retained model publication keeps exact raw depth");
-            scene.recording_submitted(*target);
-            return pixels;
-        };
-        const auto original=record(*older,0,leaf);
+        const PublishedModel output(format,layout);
+        const auto original=output.record(*older,leaf);
         ++item.source.frame;++item.source.source.camera.sample;
         const auto second=queue(item);
-        auto newer=make_scene(second);
+        auto newer=single_model_scene(second,layout);
         need(first!=second,"retained old pixels require an independent source publication");
         submit(encode(true,background,false));
-        need(newer->reuse_recording(*older,*target,0).has_value(),
+        need(newer->reuse_recording(*older,*output.target,0).has_value(),
              "identical model result reuses an older publication's image");
-        need(record(*newer,0,leaf)==original,"reused model proof agrees with a fresh complete recording");
+        need(output.record(*newer,leaf)==original,"reused model proof agrees with a fresh complete recording");
 
         // Numerical equality is checked after resource equality. Moving the
         // sampled pose or changing model coefficients still
         // invalidates pixels even when source time and identities agree.
         auto moved=leaf;moved.x+=animated ? 5.f : 7.f;
         if(animated) {
-            need(!newer->reuse_recording(*newer,*target,1),"animated model movement rejects old pixels");
-            record(*newer,1,moved);
+            need(!newer->reuse_recording(*newer,*output.target,1),"animated model movement rejects old pixels");
+            output.record(*newer,moved,1);
         } else {
             item.source.program=model(7.f);
             ++item.source.frame;++item.source.source.camera.sample;
-            auto changed=make_scene(queue(item));
+            auto changed=single_model_scene(queue(item),layout);
             submit(encode(true,background,false));
-            need(!changed->reuse_recording(*newer,*target,0),"same-time model coefficient replacement rejects old pixels");
-            record(*changed,0,moved);
+            need(!changed->reuse_recording(*newer,*output.target,0),"same-time model coefficient replacement rejects old pixels");
+            output.record(*changed,moved);
         }
-        need(!older->reuse_recording(*newer,*target,0),"older publication cannot reuse a later moved result");
-        need(record(*older,0,leaf)==original,"delayed original model restores exact color and depth");
+        need(!older->reuse_recording(*newer,*output.target,0),"older publication cannot reuse a later moved result");
+        need(output.record(*older,leaf)==original,"delayed original model restores exact color and depth");
+        auto exact=single_model_scene(first,layout);
+        exact->authored_frame_ns=0;
+        need(output.record(*exact,leaf)==original,"fixed author time paints the same World endpoint");
+        const auto repeated=exact->sample_at(0);
+        const auto reused=repeated->reuse_recording(*exact,*output.target);
+        const auto recorded=exact->recorded_sample(*output.target,0);
+        need(reused && reused->content==recorded.content &&
+             repeated->work().world_requests==0,"repeat the exact paint without re-reading any world objects");
+        need(reused->camera && recorded.camera && reused->camera->identity==recorded.camera->identity &&
+             reused->camera->generation==recorded.camera->generation &&
+             reused->camera->source_sample==recorded.camera->source_sample &&
+             reused->camera->world_to_screen==recorded.camera->world_to_screen &&
+             reused->camera->x_scale==recorded.camera->x_scale,"repeat the original camera receipt without resampling");
+        if(animated) {
+            need(!exact->reuse_recording(*exact,*output.target,1),"a later pose cannot use the exact sample proof");
+            auto shared=single_model_scene(first,layout);
+            shared->authored_frame_ns=0;
+            shared->actions.emplace_back(OwnedScene::World{first});
+            auto changed=std::make_shared<WorldInstance>();
+            changed->source.object=first->source.object;
+            auto normal=std::make_shared<Animation>();
+            normal->normal_x=2.f;
+            changed->source.object.animation=std::move(normal);
+            shared->actions.emplace_back(OwnedScene::World{std::move(changed)});
+            OwnedScene::Execution sample(*shared,0);
+            ps2::visual_state::SceneSampleScope scope(*sample.sampler);
+            const auto one=sample.model(sample.world(0,true,false));
+            const auto two=sample.model(sample.world(1,true,false));
+            need(one==two && sample.work().model_evaluations==1,
+                 "consecutive animated meshes reuse identical resolved coefficients");
+            const auto three=sample.model(sample.world(2,true,false));
+            need(three.normal[0][0]==2.f && one.normal[0][0]==1.f && sample.work().model_evaluations==2,
+                 "a distinct sampled normal invalidates a shared source program");
+        }
         std::printf("World publication reuse: format=%u animated=%u equal=hit changed=reject old_new_old=exact\n",
                     format,unsigned(animated));
+    }
+}
+
+// Adjacent HiP actions keep their own material, content and camera receipts.
+// Only the exact pose of the hidden pair is repeated. The last mesh shares
+// the authored coefficients but selects another (visible) skeleton joint.
+void exact_hidden_siblings() {
+    struct Animation final : scene_source::WorldAnimation {
+        mutable unsigned evaluations{};
+        bool sample(std::int64_t,unsigned joint,scene_source::Matrix &world,scene_source::Matrix &normal) const override {
+            ++evaluations;
+            world=normal=identity;
+            if(!joint)world[3][3]=0.25f;
+            return true;
+        }
+    };
+    for(unsigned format:{PSMCT24,PSMCT32}) {
+        initialize(format);
+        Layer leaf;leaf.x=7;leaf.y=9;leaf.w=18;leaf.h=20;leaf.z=180;leaf.color=0x80634b29u;
+        auto item=modeled(leaf,format,0x50524741);
+        item.source.source.kind=scene_source::actor_strip;
+        const auto animation=std::make_shared<Animation>();
+        item.source.animation=animation;
+        auto program=std::make_shared<scene_source::WorldModelState>(*item.source.program);
+        program->clip={0,0,1,0.25f};
+        item.source.program=program;
+        const auto first=queue(item);
+        ++item.source.resource;++item.source.instance;
+        const auto second=queue(item);
+        ++item.source.resource;++item.source.instance;
+        item.source.animation_joint=1;
+        const auto third=queue(item);
+        submit(encode(true,background,false));
+        constexpr auto layout=0x50524741;
+        const PublishedModel output(format,layout);
+        auto scene=single_model_scene(first,layout);
+        scene->actions.emplace_back(OwnedScene::World{second});
+        scene->actions.emplace_back(OwnedScene::World{third});
+        const auto original=output.record(*scene,leaf);
+        const auto observed=scene->recorded_sample(*output.target,0);
+        scene->authored_frame_ns=0;
+        animation->evaluations=0;
+        need(output.record(*scene,leaf)==original,"hidden siblings and changed joint keep all color and depth");
+        const auto pinned=scene->recorded_sample(*output.target,0);
+        const auto *paint=scene->paint_for(*output.target);
+        need(animation->evaluations==2 && paint && paint->worlds.entries.size()==3 &&
+             paint->worlds.entries[1].node==second.get(),"hidden mesh retains its own ordinal without another pose sample");
+        need(pinned.content==observed.content && pinned.camera && observed.camera &&
+             pinned.camera->world_to_screen==observed.camera->world_to_screen,
+             "clipped sibling retains the sampled content and camera receipt");
     }
 }
 
@@ -395,6 +564,36 @@ void observed_model_prefix() {
         surface->surface_layout.color_format=PSMCT32;surface->surface_layout.depth_format=0x31u;
         const auto target=visual::VisualTarget::retain({0x50524740,width,height},surface->id,
             surface->color,surface->depth,0xffffffu);
+        if(!physical && author==Author::animation) {
+            // A stable opening followed by one moving model and a long offscreen
+            // roster. Count real sample requests, not allocated key capacity.
+            OwnedScene large;
+            large.device=g_device;large.continuity=scene->continuity;
+            large.width=large.logical_w=width;large.height=large.logical_h=height;
+            large.projection=1.f;large.clear=scene->clear;
+            for(const auto &action:scene->actions)
+                large.actions.emplace_back(OwnedScene::World{std::get<OwnedScene::World>(action).object});
+            const auto tail=std::get<OwnedScene::World>(large.actions.back()).object;
+            while(large.actions.size()<4096)large.actions.emplace_back(OwnedScene::World{tail});
+            PhysicalPrefixCache probe,other;
+            unsigned visits{};
+            const auto observe=[&](auto time) {
+                visits=0;
+                OwnedScene::Execution execution(large,time);
+                return probe.select(large,*surface,execution,[&](const auto &,const auto &) {
+                    return ++visits>prefix_size+1;
+                },true,other);
+            };
+            const auto trial=observe(100);
+            const auto cold_visits=visits;
+            const auto selected=observe(101);
+            std::printf("World long prefix: trial=%u repeated=%u models=%zu\n",
+                        cold_visits,visits,large.actions.size());
+            need(!trial.capture && cold_visits<large.actions.size()/2,
+                 "unproven prefix does not sample the distant model tail");
+            need(selected.capture && selected.key && selected.key->end()==prefix_size &&
+                 visits==prefix_size+1,"the first moving model ends the recurring prefix proof");
+        }
         auto &cache=physical ? physical_prefix : visual_model_prefix;
         const auto record=[&](std::int64_t time,float shift,const OwnedScene::Execution *pinned=nullptr) {
             std::vector<Layer> expected=layers;
@@ -415,10 +614,7 @@ void observed_model_prefix() {
             read_battle_indirect(encoder,indirect,work);
             const auto pixels=read(at1VkBeginEncoding(g_device),target->color(),target->depth(),width,height,depth.integer);
             scene->recording_submitted(*target);
-            oracle(pixels,expected,PSMCT32,"observed model prefix retains color and depth");
-            for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
-                need(pixels.exact[y*width+x]==unsigned(reference_pixel(expected,PSMCT32,x+.5f,y+.5f).z),
-                     "observed model prefix retains exact raw depth");
+            oracle(pixels,expected,PSMCT32,"observed model prefix retains color and both depth planes",1,0,true);
             return std::tuple{pixels,world_raster_draws-before,work};
         };
         const auto cold=record(100,0.f);
@@ -492,8 +688,10 @@ void pixels() {
     invisible_and_shared();
     retained_and_cancelled();
     shared_parts_and_camera();
+    shared_material_plans();
     publication_return_lifetime();
     retained_model_reuse();
+    exact_hidden_siblings();
     observed_model_prefix();
     std::puts("PASS World program admission: invisible sources, shared values, retained publication lifetimes and private cancellation preserve exact color/depth.");
 }

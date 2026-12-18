@@ -12,7 +12,7 @@ namespace recomp {
 struct Program {
     std::uint32_t base{};
     std::uint32_t end{};
-    std::vector<std::uint8_t> code;
+    std::vector<Op> code;  // Invalid for unreached words
     std::set<std::uint32_t> functions;
     std::set<std::uint32_t> entries;
     std::set<std::uint32_t> rejected;
@@ -22,9 +22,10 @@ struct Program {
     // Proved switch sites and their exact slots, for build-time coverage diagnostics.
     std::map<std::uint32_t, std::vector<std::uint32_t>> indexed_tables;
 
-    bool is_code(std::uint32_t address) const {
-        return address >= base && address < end && (address & 3u) == 0 && code[(address - base) >> 2];
+    Op op(std::uint32_t pc) const {
+        return pc >= base && pc < end && !(pc & 3u) ? code[(pc - base) >> 2] : Op::Invalid;
     }
+    bool is_code(std::uint32_t pc) const { return op(pc) != Op::Invalid; }
 };
 
 // How far the search for entry points goes beyond the code that the given entries reach.

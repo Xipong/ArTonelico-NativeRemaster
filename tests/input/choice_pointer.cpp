@@ -48,39 +48,35 @@ int main() {try {
  auto before=ram;auto a=b.handle(event(EventKind::move),s,binding,ram,M+28);
  check(a.kind==ActionKind::focus&&a.item==2&&a.pressed_mask==0&&r16(M+1058)==2,"coordinate hover focus");
  before[M+1058]=2;check(ram==before,"hover changed non-focus state");
- a=b.handle(event(EventKind::primary_down),s,binding,ram,M+28);check(a.kind==ActionKind::focus,"down");
- a=b.handle(event(EventKind::primary_up),s,binding,ram,M+28);
+ a=b.handle(event(EventKind::primary_down),s,binding,ram,M+28);
  check(a.kind==ActionKind::confirm&&a.item==2&&a.pressed_mask==0x2000,"clicked exact option");
- check(b.handle(event(EventKind::primary_up),s,binding,ram,M+28).kind==ActionKind::none,"duplicate release");
- // Press/release may cross presented frames without crossing object/viewport lifetime.
- b.handle(event(EventKind::primary_down,1),s,binding,ram,M+28);s.frame=11;
- auto up=event(EventKind::primary_up,1);up.frame=11;
- check(b.handle(up,s,binding,ram,M+28).kind==ActionKind::confirm,"cross-frame click");
+ s.frame=11;
+ auto click=event(EventKind::primary_down,1);
+ check(b.handle(click,s,binding,ram,M+28).kind==ActionKind::none,"stale click");
+ click.frame=11;
+ check(b.handle(click,s,binding,ram,M+28).kind==ActionKind::confirm,"fresh click");
  s.frame=10;
  auto refuse=[&](Event e,Binding live,unsigned selector) {
   auto old=ram;check(b.handle(e,s,live,ram,selector).kind==ActionKind::none,"expected refusal");
   check(old==ram,"refused input mutated RAM");
  };
  auto e=event(EventKind::move);e.x=20;refuse(e,binding,M+28); // black bar
- b.handle(event(EventKind::primary_down),s,binding,ram,M+28);
- e=event(EventKind::primary_up);e.x=view.left+500.0/640*view.width;
+ e=event(EventKind::primary_down);e.x=view.left+500.0/640*view.width;
  refuse(e,binding,M+28); // inside viewport, OUTSIDE native menu: no global confirm
  e=event(EventKind::move);e.x=std::numeric_limits<double>::quiet_NaN();refuse(e,binding,M+28);
  e=event(EventKind::move);e.frame=9;refuse(e,binding,M+28);
  e=event(EventKind::move);e.viewport_revision=2;refuse(e,binding,M+28);
  auto expired=binding;++expired.generation;refuse(event(EventKind::move),expired,M+28);
  refuse(event(EventKind::move),binding,M+30);
- b.handle(event(EventKind::primary_down,0),s,binding,ram,M+28);
- refuse(event(EventKind::primary_up,1),binding,M+28);
- b.handle(event(EventKind::primary_down),s,binding,ram,M+28);
- b.cancel();refuse(event(EventKind::primary_up),binding,M+28);
+ refuse(event(EventKind::primary_down),expired,M+28);
+ refuse(event(EventKind::cancel),binding,M+28);
  // Same numerical widget address, changed source item: no stale choice confirmation.
  w32(D+0x5828+2*32+4,D+0x1234);refuse(event(EventKind::move),binding,M+28);
  fixture();s=capture(b);ram[M+30]=0;refuse(event(EventKind::move),binding,M+28);
  s=capture(b);refuse(event(EventKind::move),binding,M+28); // disabled row
  fixture();ram[M+30]=1;s=capture(b);
- check(b.handle(event(EventKind::primary_down),s,binding,ram,M+28).kind==ActionKind::focus,"selectable but unconfirmable focus");
- refuse(event(EventKind::primary_up),binding,M+28); // native bit 1 is independent
+ a=b.handle(event(EventKind::primary_down),s,binding,ram,M+28);
+ check(a.kind==ActionKind::focus&&!a.pressed_mask,"selectable but unconfirmable focus");
  fixture();s=capture(b);w32(M+1076,0x3f000000);refuse(event(EventKind::move),binding,M+28);
  fixture();s=capture(b);ram[D+1110]=0;refuse(event(EventKind::move),binding,M+28);
  fixture();s=capture(b);w32(M+4,101);refuse(event(EventKind::move),binding,M+28);
@@ -97,8 +93,8 @@ int main() {try {
  fixture();w32(T+16,200);check(!b.capture(ram,binding,draw,view,out),"stale template bounds");
 #ifdef AT1_NATIVE
  // Real translated confirm and EVD-result consumers; no game/window/audio run.
- fixture();s=capture(b);b.handle(event(EventKind::primary_down),s,binding,ram,M+28);
- a=b.handle(event(EventKind::primary_up),s,binding,ram,M+28);
+ fixture();s=capture(b);
+ a=b.handle(event(EventKind::primary_down),s,binding,ram,M+28);
  std::memcpy(ps2::g_ram,ram.data(),ram.size());
  ps2::Cpu c{};c.budget=1000000;c.r[4].w[0]=M+28;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;
  ps2::st32(0xadea30,a.pressed_mask); // exact native pressed-edge word

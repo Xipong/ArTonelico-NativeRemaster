@@ -39,14 +39,19 @@ struct CaptionPaint {
     std::shared_ptr<const ::at1::resources::SourceAsset> original;
     std::array<unsigned,4> rect{}; // original atlas x, y, width, height
 };
+// A viewport draw bypasses camera projection. A source-right-edge draw
+// still projects normally, but may not paint past the original right edge.
+enum class Projection : std::uint8_t { scene, viewport, source_right_edge };
+
 struct Primitive {
+    bool operator==(const Primitive &) const=default;
     scene_source::WorldTopology topology=scene_source::WorldTopology::rectangle;
     unsigned context{};
     bool smooth{},textured{},fog{},blend{},antialias{},fixed_uv=true;
     std::array<Vertex,4> vertices{};
     unsigned count{};
     bool material_only{};
-    bool viewport_space{}; // authored display coverage, not camera-projected artwork
+    Projection projection{};
     ::at1::hud_source::TextureSource texture{};
     scene_source::WorldMaterialValues material{};
     std::array<std::uint16_t,2> sample_u{}; // half-open texel span in the original UV period

@@ -83,6 +83,9 @@ impl EncoderState {
     }
     pub(super) unsafe fn use_buffer(&mut self, buffer: &Buffer, access: BufferState) {
         self.retain_input(buffer);
+        self.access_retained_buffer(buffer, access);
+    }
+    pub(super) fn access_retained_buffer(&mut self, buffer: &Buffer, access: BufferState) {
         let native = self.native.as_mut().unwrap();
         let boundary = buffer.boundary();
         let before = native.pending_buffers.remove(&buffer.raw);
@@ -135,6 +138,10 @@ impl EncoderState {
     pub(super) unsafe fn use_texture(&mut self, texture: &Texture,
                                      range: vk::ImageSubresourceRange, access: TextureState) {
         self.retain_texture(texture);
+        self.access_retained_texture(texture, range, access);
+    }
+    pub(super) fn access_retained_texture(&mut self, texture: &Texture,
+                                          range: vk::ImageSubresourceRange, access: TextureState) {
         if texture.display_paint.is_some() && writes(access.access) { self.note_texture_write(texture); }
         let native = self.native.as_mut().unwrap();
         let boundary = texture.boundary();
@@ -249,11 +256,12 @@ impl PooledEncoder {
         }
         device.raw.begin_command_buffer(self.command, &vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
-        self.detail = device.pass_timing.map(|capacity| {
+        self.detail = device.pass_timing.as_ref().map(|config| {
+            let capacity = config.capacity;
             let capacity = if self.packet.deferred {
                 capacity.min(self.packet.timing_query_count())
             } else { capacity };
-            pass_timing::RecorderTiming::new(device.raw.clone(), capacity, device.vk_features.pipeline_statistics_query != 0)
+            pass_timing::RecorderTiming::new(device.raw.clone(), config, capacity, device.vk_features.pipeline_statistics_query != 0)
         });
         Ok(())
     }
@@ -439,7 +447,7 @@ pub(super) unsafe fn bind_sets(
                 bound.retained = true;
             }
         }
-        let offsets = if count == 1 { &range[0].as_ref().unwrap().offsets }
+        let offsets: &[u32] = if count == 1 { &range[0].as_ref().unwrap().offsets }
                       else { &native.bind_offsets };
         native.packet.bind(&encoder.raw, native.command, point, layout.raw, first,
             &handles[..count], offsets);
@@ -505,7 +513,7 @@ pub(super) unsafe fn update_set(
         if Arc::as_ptr(&old.set) != handle.cast() {
             old.set = clone_handle::<DescriptorSet, _>(handle);
             old.retained = false;
-        } else if old.offsets == offsets {
+        } else if old.offsets.as_slice() == offsets {
             return false;
         }
         old.offsets.clear();
@@ -513,7 +521,7 @@ pub(super) unsafe fn update_set(
     } else {
         *slot = Some(BoundDescriptorSet {
             set: clone_handle::<DescriptorSet, _>(handle),
-            offsets: offsets.to_vec(),
+            offsets: smallvec::SmallVec::from_slice(offsets),
             retained: false,
         });
     }

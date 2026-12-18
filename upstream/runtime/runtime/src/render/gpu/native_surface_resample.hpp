@@ -1,4 +1,5 @@
 #pragma once
+#include "vulkan_descriptors.hpp"
 
 #include "ps2/at1_draw_trace.hpp"
 #include "native_parameter_arena.hpp"
@@ -24,7 +25,6 @@ namespace ps2::renderer::gpu::hw {
 // No address layout, emulated memory or transfer format participates.
 class SurfaceResampler {
     At1VkDevice device_{};
-    At1VkShaderModule rgb_module_{};
     At1VkRenderPipeline pipeline_{}, color_resize_{}, depth_resize_{};
     At1VkDescriptorSetLayout layout_{}, color_layout_{}, depth_layout_{};
     At1VkRenderPipeline rgb_pipeline_{};
@@ -77,16 +77,12 @@ class SurfaceResampler {
     }
     At1VkRenderPipeline create_pipeline(At1VkRenderPipelineDescriptor &descriptor,
             std::span<const At1VkDescriptorSetLayoutEntry> entries,At1VkDescriptorSetLayout &bindings) {
-        auto set=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
-        set.entryCount=entries.size();set.entries=entries.data();
-        bindings=at1VkDeviceCreateDescriptorSetLayout(device_,&set);
+        bindings=descriptors::layout(device_,entries);
         if(!bindings)throw std::runtime_error("Cannot create native surface descriptors");
-        auto layout=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-        layout.descriptorSetLayoutCount=1;layout.descriptorSetLayouts=&bindings;
-        descriptor.layout=at1VkDeviceCreatePipelineLayout(device_,&layout);
-        if(!descriptor.layout)throw std::runtime_error("Cannot create native surface pipeline layout");
+        const auto layout=descriptors::single_set(device_,bindings);
+        if(!layout)throw std::runtime_error("Cannot create native surface pipeline layout");
+        descriptor.layout=layout.get();
         const auto result=at1VkDeviceCreateRenderPipeline(device_,&descriptor);
-        at1VkPipelineLayoutRelease(descriptor.layout);
         if(!result)throw std::runtime_error("Cannot create native surface program");
         return result;
     }
@@ -161,13 +157,8 @@ class SurfaceResampler {
         if(device_!=device || !pipeline_ || !rgb_pipeline_ || !rgb_words_pipeline_ || !band_pipeline_)
             throw std::logic_error("native surface programs must be prepared before recording");
     }
-    void initialize_rgb(At1VkDevice device,At1VkRenderPipeline &pipeline,At1VkDescriptorSetLayout &layout,
+    void initialize_rgb(At1VkShaderModule module,At1VkRenderPipeline &pipeline,At1VkDescriptorSetLayout &layout,
                         At1VkStringView entry_point,At1VkDescriptorType source_type,bool alpha=false) {
-        if(device_!=device) {reset();device_=device;}
-        if(pipeline && layout)return;
-        if(!rgb_module_)rgb_module_=at1VkLoadShaderProgram(device,At1VkShaderProgram_SurfaceRgb);
-        const auto module=rgb_module_;
-        if(!module)throw std::runtime_error("Cannot load native RGB surface upload");
         auto descriptor=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
         descriptor.vertex.module=module;descriptor.vertex.entryPoint={"vertex",6};
         auto target=AT1_VK_COLOR_TARGET_STATE_INIT;
@@ -177,20 +168,15 @@ class SurfaceResampler {
         auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
         fragment.module=module;fragment.entryPoint=entry_point;
         fragment.targetCount=1;fragment.targets=&target;descriptor.fragment=&fragment;
-        std::array<At1VkDescriptorSetLayoutEntry,2> entries{
-            AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
-        for(auto &entry:entries)entry.visibility=At1VkShaderStage_Fragment;
-        entries[0].binding=1;
-        entries[0].type=source_type;
-        entries[1].binding=2;entries[1].type=At1VkDescriptor_StorageBuffer;
-        entries[1].visibility|=At1VkShaderStage_Vertex;
+        const At1VkDescriptorSetLayoutEntry entries[]{
+            {1,At1VkShaderStage_Fragment,source_type},
+            {2,At1VkShaderStage_Vertex|At1VkShaderStage_Fragment,At1VkDescriptor_StorageBuffer},
+        };
         pipeline=create_pipeline(descriptor,entries,layout);
-
     }
-    void initialize(At1VkDevice device) {
-        if(device_!=device) {reset();device_=device;}
-        if(pipeline_)return;
-        const auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_SurfaceResize);
+    void initialize_resize() {
+        descriptors::Shader shader(at1VkLoadShaderProgram(device_,At1VkShaderProgram_SurfaceResize),at1VkShaderModuleRelease);
+        const auto module=shader.get();
         if(!module)throw std::runtime_error("Cannot load native surface resize");
         auto descriptor=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
         descriptor.vertex.module=module;descriptor.vertex.entryPoint={"vertex",6};
@@ -202,15 +188,12 @@ class SurfaceResampler {
         auto depth=AT1_VK_DEPTH_STENCIL_STATE_INIT;
         depth.format=At1VkTextureFormat_Depth32Float;depth.depthWriteEnabled=AT1_VK_TRUE;
         depth.depthCompare=At1VkCompareFunction_Always;descriptor.depthStencil=&depth;
-        std::array<At1VkDescriptorSetLayoutEntry,4> entries;
-        for(unsigned i=0;i<entries.size();++i) {
-            entries[i]=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-            entries[i].binding=i;entries[i].visibility=At1VkShaderStage_Fragment;
-        }
-        entries[0].type=At1VkDescriptor_SampledImage;
-        entries[1].type=At1VkDescriptor_SampledImage;
-        entries[2].type=At1VkDescriptor_SampledImage;
-        entries[3].type=At1VkDescriptor_UniformBuffer;
+        constexpr At1VkDescriptorSetLayoutEntry entries[]{
+            {0,At1VkShaderStage_Fragment,At1VkDescriptor_SampledImage},
+            {1,At1VkShaderStage_Fragment,At1VkDescriptor_SampledImage},
+            {2,At1VkShaderStage_Fragment,At1VkDescriptor_SampledImage},
+            {3,At1VkShaderStage_Fragment,At1VkDescriptor_UniformBuffer},
+        };
         pipeline_=create_pipeline(descriptor,entries,layout_);
         descriptor.depthStencil=nullptr;
         fragment.entryPoint={"color_only",10};
@@ -221,8 +204,6 @@ class SurfaceResampler {
         fragment.entryPoint={"depth_only",10};
         fragment.targets=&targets[1];
         depth_resize_=create_pipeline(descriptor,std::span(entries).subspan(1),depth_layout_);
-        at1VkShaderModuleRelease(module);
-
     }
 public:
     struct Attachments {At1VkTexture color{},integer{},depth{};};
@@ -240,10 +221,12 @@ public:
         if(device_==device && pipeline_ && rgb_pipeline_ && rgb_words_pipeline_ && band_pipeline_)return;
         reset();device_=device;
         try {
-            initialize(device);
-            initialize_rgb(device,rgb_pipeline_,rgb_layout_,{"fragment",8},At1VkDescriptor_SampledImage);
-            initialize_rgb(device,band_pipeline_,band_layout_,{"fragment",8},At1VkDescriptor_SampledImage,true);
-            initialize_rgb(device,rgb_words_pipeline_,rgb_words_layout_,{"words",5},At1VkDescriptor_StorageBuffer);
+            initialize_resize();
+            descriptors::Shader rgb(at1VkLoadShaderProgram(device,At1VkShaderProgram_SurfaceRgb),at1VkShaderModuleRelease);
+            if(!rgb)throw std::runtime_error("Cannot load native RGB surface upload");
+            initialize_rgb(rgb.get(),rgb_pipeline_,rgb_layout_,{"fragment",8},At1VkDescriptor_SampledImage);
+            initialize_rgb(rgb.get(),band_pipeline_,band_layout_,{"fragment",8},At1VkDescriptor_SampledImage,true);
+            initialize_rgb(rgb.get(),rgb_words_pipeline_,rgb_words_layout_,{"words",5},At1VkDescriptor_StorageBuffer);
             auto limits=AT1_VK_LIMITS_INIT;
             if(at1VkDeviceGetLimits(device,&limits)!=At1VkStatus_Success)
                 throw std::runtime_error("Cannot query native surface restore limits");
@@ -256,23 +239,12 @@ public:
             if(projection.slice.buffer)at1VkBufferRelease(projection.slice.buffer);
             projection={};
         }
-        if(rgb_module_)at1VkShaderModuleRelease(std::exchange(rgb_module_,nullptr));
-        if(depth_layout_)at1VkDescriptorSetLayoutRelease(std::exchange(depth_layout_,nullptr));
-        if(depth_resize_)at1VkRenderPipelineRelease(std::exchange(depth_resize_,nullptr));
-        if(color_layout_)at1VkDescriptorSetLayoutRelease(std::exchange(color_layout_,nullptr));
-        if(color_resize_)at1VkRenderPipelineRelease(std::exchange(color_resize_,nullptr));
-        if(layout_)at1VkDescriptorSetLayoutRelease(layout_);
-        if(pipeline_)at1VkRenderPipelineRelease(pipeline_);
-        if(rgb_layout_)at1VkDescriptorSetLayoutRelease(rgb_layout_);
-        if(rgb_pipeline_)at1VkRenderPipelineRelease(rgb_pipeline_);
-        if(rgb_words_layout_)at1VkDescriptorSetLayoutRelease(rgb_words_layout_);
-        if(rgb_words_pipeline_)at1VkRenderPipelineRelease(rgb_words_pipeline_);
-        if(band_pipeline_)at1VkRenderPipelineRelease(std::exchange(band_pipeline_,nullptr));
-        if(band_layout_)at1VkDescriptorSetLayoutRelease(std::exchange(band_layout_,nullptr));
-        layout_=nullptr;pipeline_=nullptr;device_=nullptr;
+        for(auto *pipeline:{&depth_resize_,&color_resize_,&pipeline_,&rgb_pipeline_,&rgb_words_pipeline_,&band_pipeline_})
+            if(*pipeline)at1VkRenderPipelineRelease(std::exchange(*pipeline,nullptr));
+        for(auto *layout:{&depth_layout_,&color_layout_,&layout_,&rgb_layout_,&rgb_words_layout_,&band_layout_})
+            if(*layout)at1VkDescriptorSetLayoutRelease(std::exchange(*layout,nullptr));
+        device_=nullptr;
         restore_buffer_limit_=0;
-        rgb_layout_=nullptr;rgb_pipeline_=nullptr;
-        rgb_words_layout_=nullptr;rgb_words_pipeline_=nullptr;
     }
     void draw(At1VkDevice device,At1VkEncoder encoder,
               Attachments source,Chart from,Attachments destination,Chart to,std::optional<Chart> depth_chart={}) {

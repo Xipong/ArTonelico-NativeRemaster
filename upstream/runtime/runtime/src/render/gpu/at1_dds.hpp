@@ -145,6 +145,12 @@ inline unsigned bc3_alpha(unsigned a, unsigned b, unsigned i) {
     return i == 6 ? 0 : 255;
 }
 
+// Sixteen adjacent three-bit selectors agree iff the first fifteen
+// equal the last fifteen. Endpoints occupy the low sixteen bits.
+inline bool uniform_bc3_selector(std::uint64_t bits) {
+    return (bits>>19)==((bits>>16)&((1ull<<45)-1));
+}
+
 inline std::uint64_t alpha_word(const std::uint32_t* block) {
     return std::uint64_t(block[1]) << 32 | block[0];
 }
@@ -175,6 +181,44 @@ inline std::uint32_t decode_texel(const View &im, std::uint32_t x, std::uint32_t
     return (color & 0xffffffu) | (alpha << 24);
 }
 
+// A culled material can still need a coverage proof. Read only the alpha
+// selectors for the logical extent, ignoring padding at the right/bottom.
+inline std::array<unsigned,2> block_alpha_bounds(const View &image) {
+    const unsigned words=image.format==1 ? 2 : 4;
+    const auto columns=(std::uint64_t(image.width)+3)/4;
+    const auto rows=(std::uint64_t(image.height)+3)/4;
+    detail::require(image.format>=1 && image.format<=3 && columns && rows &&
+                    rows*columns*words<=image.blocks.size(),"DDS block bounds");
+    unsigned lo=255,hi=0;
+    const auto observe=[&](unsigned alpha) {
+        lo=std::min(lo,alpha);
+        hi=std::max(hi,alpha);
+    };
+    for (unsigned y=0;y<rows;++y) for (unsigned x=0;x<columns;++x) {
+        if (lo==0 && hi==255) return {lo,hi};
+        const auto *block=image.blocks.data()+(y*columns+x)*words;
+        const auto bits=detail::alpha_word(block);
+        const auto a=block[0]&255u,b=(block[0]>>8)&255u;
+        if (image.format==3 && detail::uniform_bc3_selector(bits)) {
+            observe(detail::bc3_alpha(a,b,(bits>>16)&7u));
+            continue;
+        }
+        if (image.format==1 && (block[0]&65535u)>(block[0]>>16)) {
+            observe(255);
+            continue;
+        }
+        const unsigned width=std::min(4u,image.width-4*x);
+        const unsigned height=std::min(4u,image.height-4*y);
+        for (unsigned row=0;row<height;++row) for (unsigned col=0;col<width;++col) {
+            const unsigned p=row*4+col;
+            if (image.format==1) observe(((block[1]>>(2*p))&3u)==3 ? 0 : 255);
+            else if (image.format==2) observe(((bits>>(4*p))&15u)*17);
+            else observe(detail::bc3_alpha(a,b,(bits>>(16+3*p))&7u));
+        }
+    }
+    return {lo,hi};
+}
+
 namespace detail {
 template<unsigned Format>
 void decode_blocks(const View& image, unsigned x, unsigned y, unsigned width, unsigned height,
@@ -198,8 +242,10 @@ void decode_blocks(const View& image, unsigned x, unsigned y, unsigned width, un
                 colors[i] = endpoints.color(i) & (Format == 1 ? 0xffffffffu : 0xffffffu);
             std::uint32_t alphas[8];
             if constexpr (Format == 3) {
-                for (unsigned i = 0; i < 8; ++i)
-                    alphas[i] = bc3_alpha(block[0] & 255u, (block[0] >> 8) & 255u, i) << 24;
+                const auto a=block[0]&255u,b=(block[0]>>8)&255u;
+                if (uniform_bc3_selector(alpha_bits))
+                    std::fill_n(alphas,8,bc3_alpha(a,b,(alpha_bits>>16)&7u)<<24);
+                else for (unsigned i=0;i<8;++i) alphas[i]=bc3_alpha(a,b,i)<<24;
             }
             const auto first_x = std::max(x, bx * 4) - bx * 4;
             const auto end_x = std::min(4u, right - bx * 4);

@@ -19,16 +19,18 @@ layout(location=8) flat out vec4 bounds;
 invariant gl_Position;
 
 vec4 a,b,c;
+mat4 chart;
 vec3 project_row(uint row) {
-    precise vec3 projected=vec3(a.x,b.x,c.x)*view.billboard[0][row];
-    projected=projected+vec3(a.y,b.y,c.y)*view.billboard[1][row];
-    projected=projected+vec3(a.z,b.z,c.z)*view.billboard[2][row];
-    projected=projected+vec3(view.billboard[3][row]);
+    precise vec3 projected=vec3(a.x,b.x,c.x)*chart[0][row];
+    projected=projected+vec3(a.y,b.y,c.y)*chart[1][row];
+    projected=projected+vec3(a.z,b.z,c.z)*chart[2][row];
+    projected=projected+vec3(chart[3][row]);
     return projected;
 }
 void main() {
     vec4 texcoord=uintBitsToFloat(texcoord_bits);
     world_view=view;
+    chart=world_unlit_chart(model.camera);
     uint corner=data.y&3u;
     si=data.x;
     uint z,origin,maximum=sources.w;
@@ -37,17 +39,17 @@ void main() {
     if((data.y&64u)!=0u) {gl_Position=vec4(-2.0,-2.0,-1.0,1.0);return;}
     if((data.y&32u)!=0u) {
         vec3 source=world_local[sources[corner]].xyz;
-        precise float w=view.billboard[0].w*source.x;
-        w=w+view.billboard[1].w*source.y;
-        w=w+view.billboard[2].w*source.z;
-        w=w+view.billboard[3].w;
+        precise float w=chart[0].w*source.x;
+        w=w+chart[1].w*source.y;
+        w=w+chart[2].w*source.z;
+        w=w+chart[3].w;
         inverse=1.0/w;
         xy=uvec2(data.z&65535u,data.z>>16u);z=data.w;origin=uint(texcoord.w);
     } else {
         a=world_local[sources.x];b=world_local[sources.y];c=world_local[sources.z];
         precise vec3 w=project_row(3);
         precise vec3 inv=vec3(1.0)/w;
-        precise vec3 x=project_row(0)*inv,y=project_row(1)*inv,zrow=project_row(2)*inv;
+        precise vec3 x=project_row(0)*inv,y=project_row(1)*inv;
         precise vec3 lo=(x-vec3(2048.0))*model.clip.x,hi=(y-vec3(2048.0))*model.clip.y;
         precise vec3 zw=vec3(model.clip.z)-w,limit=vec3(abs(model.clip.w));
         if(!all(lessThanEqual(abs(lo),limit)) || !all(lessThanEqual(abs(hi),limit)) ||
@@ -57,6 +59,7 @@ void main() {
             if(((data.y&8u)!=0u ? -area:area)<0.0) {gl_Position=vec4(-2.0,-2.0,-1.0,1.0);return;}
         }
         xy=uvec2(ivec2(vec2(x[corner],y[corner])*16.0))&uvec2(65535u);
+        precise vec3 zrow=project_row(2)*inv;
         uvec3 codes=(uvec3(ivec3(max(zrow,vec3(0.0))*16.0))>>4u)&uvec3(0xffffffu);
         origin=codes.x;z=codes[corner];
         maximum=all(equal(codes,uvec3(origin))) ? min(origin,65535u) : 65535u;

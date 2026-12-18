@@ -45,7 +45,7 @@ bool capture(Cpu &,const screen_source::Draw &draw) {
           "native draw consulted or changed a retired transport cursor");
     draws.push_back(draw);return true;
 }
-bool defer{},suspended{};
+bool defer{},suspended{},cold_linear_palette{};
 void rotate_x(Cpu &,unsigned);
 void rotate_y(Cpu &,unsigned);
 void unit_0003(Cpu &c,unsigned entry,unsigned) {
@@ -53,10 +53,22 @@ void unit_0003(Cpu &c,unsigned entry,unsigned) {
           "captured UI requested image residency");
     calls.push_back({3,entry,c.r[4].d[0],c.r[5].d[0],c.r[31].d[0]});
     check(!native_execution || entry!=175,"native UI retained placement touch");
-    if (entry==92) {if(native_execution)native_image_fixture::complete(0x10cbd4,descriptor);else st32(descriptor,0x240);}
+    if (entry==92) {
+        if(cold_linear_palette) {
+            // The late source loader admits a three-row CSM2 TIM only
+            // after the writer's opening palette selection has been skipped.
+            st16(descriptor+10,2);st16(descriptor+16,3);st16(descriptor+304,0);
+            st64(descriptor+32,0x90000621400000ull);
+        }
+        if(native_execution)native_image_fixture::complete(0x10cbd4,descriptor);else st32(descriptor,0x240);
+    }
     else if (entry==108) {
         st16(descriptor+306,ld16(descriptor+304));
-        if(native_execution)native_image_fixture::complete(0x10cd80,descriptor);else st32(descriptor+4,0x270);
+        if(native_execution && cold_linear_palette) {
+            constexpr std::array<std::uint8_t,96> pixels{};
+            native_image_fixture::publish({{descriptor,1,0},16,3,2,pixels});
+        } else if(native_execution)native_image_fixture::complete(0x10cd80,descriptor);
+        else st32(descriptor+4,0x270);
     }
     else check(entry==175 || entry==251 || entry==225,"unexpected material/scissor leaf");
     c.pc=c.r[31].w[0];
@@ -113,7 +125,7 @@ Cpu prepare(unsigned variant,unsigned relocation=0,Writer writer=Writer::sprite,
     st32(0xc26534,12);st64(0xa7a778,0x3f80000080402010ull);st32(0xa7a798,0x10203040);
     st32(0xa7a784,mirror);st32(0x56e288,0x3f800000);st32(0x56e28c,0x3f800000);
     retired_cursor=ld32(context);retired_count=ld32(context+48);
-    calls.clear();draws.clear();screen_source::submit=capture;defer=variant==1;suspended=false;
+    calls.clear();draws.clear();screen_source::submit=capture;defer=variant==1;suspended=false;cold_linear_palette=false;
     Cpu c{};c.budget=100000;c.pc=writer==Writer::sprite?0x1147e8:writer==Writer::stretched?0x114ccc:
         writer==Writer::mirrored || writer==Writer::quad?0x113e98:writer==Writer::burst?0x115a28:writer==Writer::record_sprite?0x111844:0x11fdd0;
     for (unsigned i=1;i<32;++i) {c.r[i].d[0]=0x1234567800000000ull+i;c.r[i].d[1]=0x9876543200000000ull+i;}
@@ -301,6 +313,26 @@ void source_case(Writer writer,unsigned variant,unsigned mirror=0,bool rotated=f
               "source relocation changed native identity");
     }
 }
+void cold_sprite_palette() {
+    for(const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored,Writer::burst,Writer::quad})
+        for(const unsigned row:{0u,2u}) {
+            ++cases;
+            auto c=prepare(0,0,writer);
+            cold_linear_palette=true;
+            st32(descriptor,~0u);st32(descriptor+4,~0u);
+            st16(descriptor+16,0);
+            st16(sprite+14,0x0100u|row); // high flags must not enter the row
+            st32(0xc26534,8); // preceding sprite's legitimate row on another TIM
+            execute(observers[unsigned(writer)],c);
+            check(draws.size()==1 && draws.front().texture.palette.image==scene_source::ImageSource{descriptor,1,0} &&
+                  draws.front().texture.palette.row==row && ld32(0xc26534)==8,
+                  "first sprite took another atlas's completed palette window");
+            check(std::none_of(calls.begin(),calls.end(),[](auto &call){return call.unit==4 && call.entry==290;}),
+                  "cold fixture must bypass the original pre-residency selection");
+            st16(sprite+14,0);st32(0xc26534,3);
+            check(draws.front().texture.palette.row==row,"published sprite re-read its palette selector");
+        }
+}
 void captured_cases() {
     for(unsigned width:{256u,512u})for(const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored,
             Writer::burst,Writer::tiled,Writer::record_sprite,Writer::quad}) {
@@ -343,7 +375,7 @@ void captured_cases() {
 }
 void invalidation() {
     for(const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored,Writer::burst,Writer::tiled,Writer::quad,Writer::record_sprite}) {
-        const auto i=unsigned(writer),pc=at1_ui_texture_source::sources[i].first+4;
+        const auto i=unsigned(writer),pc=source_witness::catalogue[unsigned(at1_ui_texture_source::sources[i])].front().address+4;
         auto c=prepare(0,0,writer);execute(observers[i],c);check(!draws.empty(),"cold source proof failed");
         c=prepare(0,0,writer);st32(pc,ld32(pc)^1);
         bool failed=false;try{execute(observers[i],c);}catch(const std::runtime_error&){failed=true;}
@@ -407,7 +439,7 @@ int main(int argc,char **argv) {
         for(unsigned variant=0;variant<4;++variant)for(bool rotated:{false,true})
             for(unsigned mirror=0;mirror<4;++mirror)source_case(Writer::quad,variant,mirror,rotated);
         for(unsigned selected:{2u,3u})for(bool rotated:{false,true})source_case(Writer::quad,2,0,rotated,selected);
-        captured_cases();invalidation();if(argc==3)export_quads(argv[2]);
+        cold_sprite_palette();captured_cases();invalidation();if(argc==3)export_quads(argv[2]);
         std::printf("NATIVE_UI_TEXTURE_SOURCE PASS retail_authors=111844,1147e8,114ccc,113e98,11449c,11fdd0,115a28 cases=%u native_geometry=identical retired_packet_writes=0 checks=%u\n",cases,checks);
         return 0;
     } catch (const std::exception &error) {std::fprintf(stderr,"NATIVE_UI_TEXTURE_SOURCE FAIL case=%u %s\n",cases,error.what());return 1;}

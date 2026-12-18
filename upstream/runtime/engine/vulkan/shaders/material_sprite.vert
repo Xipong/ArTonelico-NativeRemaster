@@ -1,12 +1,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "material_vertex.glsl"
-layout(location=0) in vec3 xyz;
-layout(location=1) in vec2 uv;
 layout(std140,set=2,binding=0) uniform SpriteState {
     vec4 x; vec4 y; vec4 uv; vec4 tint; vec4 chart; vec4 params;
-    ivec4 axis; mat4 model; mat4 view; mat4 projection;
-    vec4 wave; vec4 box; mat4 clip;
+    ivec4 axis; vec4 wave; vec4 box; mat4 clip;
 } sprite;
 
 // Source EE/VU arithmetic intentionally retains exact integer mantissa and
@@ -124,18 +121,23 @@ vec4 wave_diagonal(uint band) {
     return vec4(a,b);
 }
 void main() {
+    // Every resident draw starts at vertex 0 and uses this same triangle list.
+    const vec2 corners[6] = vec2[6](vec2(0,0), vec2(1,0), vec2(0,1),
+                                   vec2(1,0), vec2(1,1), vec2(0,1));
+    vec2 uv = corners[gl_VertexIndex];
+    vec2 corner = uv * 2.0 - 1.0;
     uint instance = uint(gl_InstanceIndex);
     if(sprite.params.w==10.0) {
-        emit_vertex(vec4(xyz.x,-xyz.y,0.0,1.0),uv,sprite.tint,instance); return;
+        emit_vertex(vec4(corner.x,-corner.y,0.0,1.0),uv,sprite.tint,instance); return;
     }
     bool wave=sprite.params.w>=6.0;
-    vec2 point=sprite_local(xyz.xy);
+    vec2 point=sprite_local(corner);
     vec2 texcoord=sprite.uv.xy+uv*sprite.uv.zw;
     uint alpha_test=instance;
     vec4 diagonal=vec4(0.0);
     if(wave) {
         diagonal=wave_diagonal(instance);
-        point=mix(diagonal.xy,diagonal.zw,greaterThan(xyz.xy,vec2(0.0)));
+        point=mix(diagonal.xy,diagonal.zw,greaterThan(corner,vec2(0.0)));
         bool horizontal=sprite.params.w==7.0 || sprite.params.w==9.0;
         float start=float(instance*256u/uint(sprite.wave.w))/256.0+0.001953125;
         texcoord=(horizontal ? vec2(uv.x+0.001953125,start+uv.y/256.0) : vec2(start+uv.x/256.0,uv.y+0.001953125));
@@ -151,7 +153,7 @@ void main() {
             if(wave) { a=diagonal.xy;b=diagonal.zw; }
             vec4 pa=sprite_clip(a);vec4 pb=sprite_clip(b);
             vec3 sa=sprite_screen(pa);vec3 sb=sprite_screen(pb);
-            screen=vec3((xyz.x>0.0 ? sb.x : sa.x),(xyz.y>0.0 ? sb.y : sa.y),sb.z);
+            screen=vec3((corner.x>0.0 ? sb.x : sa.x),(corner.y>0.0 ? sb.y : sa.y),sb.z);
             visible=pa.w>0.0 && pb.w>0.0;
         } else {
             vec4 source=sprite_clip(point);

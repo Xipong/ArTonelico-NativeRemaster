@@ -74,10 +74,7 @@ void session(bool candidate, unsigned heroine, unsigned count, bool reverse) {
 
 int main(int argc, char** argv) {
     check(argc == 2, "ELF path");
-    std::ifstream file(argv[1], std::ios::binary);
-    std::vector<char> elf((std::istreambuf_iterator<char>(file)), {});
-    check(elf.size() == 9974324, "retail ELF size");
-    std::memcpy(g_ram + 0x100000, elf.data() + 0x1000, 9938616);
+    ee_fixture::load_retail_payload(argv[1], g_ram);
     for (unsigned heroine : {2u, 7u}) {
         for (unsigned count : {0u, 1u, 10u, 11u, 12u, 20u}) {
             for (bool candidate : {false, true})

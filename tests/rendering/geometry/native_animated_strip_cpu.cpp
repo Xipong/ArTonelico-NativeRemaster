@@ -1,3 +1,4 @@
+#include "../../fixtures/ram_probe.hpp"
 #include "../../fixtures/retail_ee_image.hpp"
 #include "../../fixtures/ee_ram_only.hpp"
 #include "at1_animated_strip_source.hpp"
@@ -368,12 +369,10 @@ void retained_case() {
         std::array<bool,4> observed{};
         const bool first=!(mask&4),second=!(mask&8);
         const std::array required{first,first||second,first||second,second};
-        // The EE orders pending callbacks. Queue the dead ranges last so
-        // observing a live vertex cannot retire them as an earlier prefix.
-        for(bool live:{true,false})for(unsigned i=0;i<4;++i)if(required[i]==live) {
+        for(unsigned i=0;i<4;++i) {
             const auto at=objects+(i/2)*object_bytes+32+(i%2)*48;
             const auto word=ld32(at);
-            defer_ram_write(at,4,[&,i,word](std::uint8_t *out){observed[i]=true;std::memcpy(out,&word,4);});
+            publish_ram_probe(at,4,[&,i,word](std::uint8_t *out){observed[i]=true;std::memcpy(out,&word,4);});
         }
         finish(c,0x16bd04);
         check(observed==required,"clipped strip joined unused vertex input");

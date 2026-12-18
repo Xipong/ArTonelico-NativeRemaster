@@ -2,27 +2,12 @@
 
 namespace ps2::renderer::gpu::detail {
 
-inline const char *const kEntryPoints[2] = {"scene_draw", "scene_canvas"};
-
-std::uint64_t g_dispatches[kPipelines] = {};
-
-std::uint64_t g_submits = 0;
-
-std::uint64_t g_mip_setups = 0;
-
-std::uint64_t g_mip_shapes = 0;
-
-std::uint64_t g_filter_setups = 0;
-
-std::uint64_t g_filter_shapes = 0;
-
-struct SourceCommands g_commands;
+std::uint64_t g_submits{};
+SourceCommands g_commands;
 
 std::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;
 
 std::vector<std::uint32_t> g_arena;
-
-material_program::Compiler g_material_programs;
 
 std::uint32_t push_params(const std::initializer_list<std::uint32_t> values) {
     std::array<std::uint32_t, kParamStride / 4> record{};
@@ -58,14 +43,10 @@ void hd_bind_sources() {
     else g_hd.bind_sources(nullptr);
 }
 
-at1::hd::Request hd_request(const State &st,std::uint64_t attr) {
+at1::hd::Request hd_request(const MaterialState &st,std::uint64_t attr) {
     const auto &c=st.ctx[(attr>>9)&1u];
     // Preserve the actual TEX1 even when a diagnostic PS2_MIPMAP=0 masks it.
     return {c.tex0,st.texa,c.clamp,((c.tex1>>2)&7u)!=0 && ((c.tex1>>6)&7u)>=2};
-}
-
-bool hd_same(const at1::hd::Request &a,const at1::hd::Request &b) {
-    return a.tex0==b.tex0 && a.texa==b.texa && a.clamp==b.clamp && a.mipmapped==b.mipmapped;
 }
 
 hw::SceneReplacement hd_replacement(const std::shared_ptr<const at1::image::Data> &image,
@@ -172,66 +153,40 @@ bool trace_number(std::uint64_t frame) {
 
 std::uint32_t g_source_messages=0;
 
-void plan_hd() try {
-    if (!hd_material_tracking()) return;
-    auto &b=g_batch;
-    if (b.material_evidence.size()!=b.materials.size()) return;
-    const bool trace_source = source_material_trace() && g_source_messages<16;
-    if (!g_hd.enabled() && !trace_source) return;
-    hd_bind_sources();
-
-    bool replaced=false;
-    for (std::size_t i=0;i<b.materials.size();++i) {
-        auto &material=b.materials[i];
-        const auto &evidence=b.material_evidence[i];
-        if (!material.raster.textured() || material.replacement) continue;
-        const auto &r=evidence.request;
-        const auto &native=material.image;
-        if (!native) continue;
-        if (trace_source && g_source_messages<16) {
-            const auto source=g_hd.source_match_native(r,*native);
-            if (source.status==at1::hd::SourceMatch::Status::unique_package_content) {
-                ++g_source_messages;
-                std::fprintf(stderr,"[native-source] evidence=unique-package-content asset=%s container=%s original=%s picture=%u tex0=%016llx direct2d=0\n",
-                    source.asset->asset_id.c_str(),source.asset->container.c_str(),source.asset->original_name.c_str(),source.picture,
-                    static_cast<unsigned long long>(r.tex0));
-            }
-        }
-        if (!g_hd.may_replace(r.tex0)) continue;
-        const auto im=g_hd.lookup_native(r,native);
-        if (!im) continue;
-        const auto sr=ps2::renderer::gpu::replacement::source_region(r.tex0,r.clamp);
-        const auto sw=sr.width?sr.width:1u<<((r.tex0>>26)&15u), sh=sr.height?sr.height:1u<<((r.tex0>>30)&15u);
-        // Fractional tap wrap on the HD grid needs integral source->HD scale.
-        // Reject instead of coercing a partial/odd-sized replacement.
-        if (im->width<sw || im->height<sh || im->width%sw || im->height%sh) { g_hd.refuse(); continue; }
-        material.replacement=hd_replacement(im,sr.x,sr.y,sw,sh);
-        b.material_evidence[i].counted_override=true;
-        replaced=true;
+hw::SceneReplacement select_override(const at1::hd::Request &request,
+                                      const owned_image::TextureLease &texture,std::size_t draws) {
+    if (!g_hd.may_replace(request.tex0)) return {};
+    const auto image=g_hd.lookup_native(request,texture);
+    if (!image) return {};
+    const auto region=replacement::source_region(request.tex0,request.clamp);
+    const auto width=region.width ? region.width : 1u<<((request.tex0>>26)&15u);
+    const auto height=region.height ? region.height : 1u<<((request.tex0>>30)&15u);
+    // Fractional taps wrap on the HD grid only for integral source-to-HD scale.
+    if (image->width<width || image->height<height || image->width%width || image->height%height) {
+        g_hd.refuse();
+        return {};
     }
-    if (replaced) {
-        std::uint64_t draws=0;
-        for (const auto &primitive:b.primitives)
-            draws+=b.material_evidence[primitive.material].counted_override;
-        g_hd.count_draw(draws);
-    }
-} catch (const std::bad_alloc &) {
-    g_hd.refuse();
+    g_hd.count_draw(draws);
+    return hd_replacement(image,region.x,region.y,width,height);
 }
 
-bool scene_requires_mip_selection(std::span<const hw::SceneMaterial> materials) {
-    for (const auto &material : materials) {
-        const auto mip = material.mip_policy;
-        if (!material.raster.textured() || !mip) continue;
-        const auto mag = (mip >> 4) & 1u;
-        if (mag != material.raster.magnifies_linearly()) return true;
-        const auto k = (mip >> 16) & 0xfffu; // signed 7.4
-        if ((mip & 1u) && (k == 0 || (k & 0x800u))) continue;
-        const auto max_level = (mip >> 1) & 7u;
-        const auto min = (mip >> 5) & 7u;
-        if ((max_level != 0 && min >= 2) || mag != (min == 1 || min >= 4)) return true;
+void Batch::finish_material() try {
+    if (materials.empty() || !hd_material_tracking()) return;
+    if (materials.size()==1) hd_bind_sources();
+    auto &material=materials.back();
+    if (!material.raster.textured() || material.replacement || !material.image) return;
+    if (source_material_trace() && g_source_messages<16) {
+        const auto source=g_hd.source_match_native(request,*material.image);
+        if (source.status==at1::hd::SourceMatch::Status::unique_package_content) {
+            ++g_source_messages;
+            std::fprintf(stderr,"[native-source] evidence=unique-package-content asset=%s container=%s original=%s picture=%u tex0=%016llx direct2d=0\n",
+                source.asset->asset_id.c_str(),source.asset->container.c_str(),source.asset->original_name.c_str(),source.picture,
+                static_cast<unsigned long long>(request.tex0));
+        }
     }
-    return false;
+    material.replacement=select_override(request,material.image,primitives.size()-first_primitive);
+} catch (const std::bad_alloc &) {
+    g_hd.refuse();
 }
 
 void reset_batch() {
@@ -240,14 +195,9 @@ void reset_batch() {
     b.portrait_count = 0;
     b.pointer_count=0;
     b.party_count = 0;
-    b.descriptor={};
+    b.descriptor={.minx=1<<30,.miny=1<<30,.maxx=-1,.maxy=-1};
     b.materials.clear();
-    b.material_evidence.clear();
-    b.any_mip = false;
-    b.setup_serial = 0;
-    b.key = ~0ull;
-    b.descriptor.minx = b.descriptor.miny = 1 << 30;
-    b.descriptor.maxx = b.descriptor.maxy = -1;
+    b.mip_selection = false;
 }
 
 hw::SceneBatch scene_input(const Batch &b) {
@@ -255,48 +205,23 @@ hw::SceneBatch scene_input(const Batch &b) {
     auto result=b.descriptor;
     result.primitives=b.primitives;
     result.materials=b.materials;
-    // Every recording route borrows the same admitted evidence. In particular
-    // draw_native_unclipped records directly instead of passing flush_all().
     result.portraits={b.portraits.data(),b.portrait_count};
     result.pointer_parts={b.pointer_parts.data(),b.pointer_count};
     result.party={b.party.data(),b.party_count};
     result.frame=render_source_frame();
+    result.audit_wide=result.wide_only && scene_audit_includes(result.frame);
     return result;
-}
-
-void record_scene_input(const Batch &b,hw::SceneBatch batch) {
-    // The batch belongs to the interval in which the first draw was queued.
-    // A VBlank/flush may advance the renderer clock before this batch is
-    // recorded. Retagging it here discards every earlier sprite proof.
-    batch.input_source=b.descriptor.input_source;
-    batch.audit_wide=batch.wide_only && scene_audit_includes(batch.frame);
-    const bool mip_selection=b.any_mip && scene_requires_mip_selection(b.materials);
-    hw::scene_batch(batch,mip_selection);
 }
 
 void flush_all() {
     Batch &b = g_batch;
-    if (b.primitives.empty()) {
-        b.key = ~0ull;
-        return;
-    }
-    if (g_pc_scene) {
-        plan_hd();
-        record_scene_input(b,scene_input(b));
-    }
-    // Retain the command frontier used by the ordered native scene and diagnostics.
-    g_commands.add(kSceneDraw);
+    if (b.primitives.empty()) return;
+    if (!initialized) throw std::logic_error("Cannot record a scene batch before GPU initialization");
+    b.finish_material();
+    hw::scene_batch(scene_input(b),b.mip_selection);
+    // A wide-only sideband never advances the authored command frontier.
+    if (!b.descriptor.wide_only) ++g_commands.draws;
     reset_batch();
-}
-
-At1VkDescriptorSet make_group(At1VkBuffer params, At1VkBuffer data) {
-    At1VkDescriptorSetEntry entries[3]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
-    entries[0].binding=2;entries[0].buffer=params;entries[0].size=kParamStride;
-    entries[1].binding=3;entries[1].buffer=data;entries[1].size=AT1_VK_WHOLE_SIZE;
-    At1VkDescriptorSetDescriptor descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-    entries[2].binding=6;entries[2].buffer=g_cache;entries[2].size=AT1_VK_WHOLE_SIZE;
-    descriptor.layout=g_layout;descriptor.entryCount=3;descriptor.entries=entries;
-    return at1VkDeviceCreateDescriptorSet(g_device,&descriptor);
 }
 
 void ensure_capacity() {
@@ -314,33 +239,17 @@ void ensure_capacity() {
     const bool data_changed=grow(g_data,g_data_size,data_bytes,At1VkBufferUsage_Storage);
     const bool params_changed=grow(g_params,g_params_size,param_bytes,At1VkBufferUsage_Uniform);
     if (!data_changed && !params_changed && g_group) return;
-    const auto next=make_group(g_params,g_data);
+    const auto next=bind_group(g_layout,{buffer_binding(2,g_params,kParamStride),
+                                         buffer_binding(3,g_data),buffer_binding(6,g_cache)});
     if (!next) initialization_failure("Cannot bind native canvas buffers");
     if (const auto previous=std::exchange(g_group,next)) at1VkDescriptorSetRelease(previous);
 }
 
 const material_program::Program &compiled_material(const MaterialState &state,std::uint64_t attr,
                                                     const Context *context) {
-    return g_material_programs.acquire(state,attr,context ? *context : state.ctx[(attr>>9)&1u]);
+    static material_program::Compiler compiler;
+    return compiler.acquire(state,attr,context ? *context : state.ctx[(attr>>9)&1u]);
 }
-
-std::uint32_t mip_top_of(const std::uint32_t *mip) {return material_program::mip_top(mip[0]);}
-
-// Compatibility entry points for standalone raster probes. All production
-// consumers acquire the complete program once and use its retained operands.
-std::uint32_t make_setup(const MaterialState &state,std::uint64_t attr,std::uint32_t *out,const Context *context) {
-    const auto &program=compiled_material(state,attr,context);
-    std::copy(program.setup.begin(),program.setup.end(),out);
-    return program.flags;
-}
-
-std::uint32_t make_mip(const MaterialState &state,std::uint64_t attr,std::uint32_t *out,const Context *context) {
-    const auto &program=compiled_material(state,attr,context);
-    std::copy(program.mip.begin(),program.mip.end(),out);
-    return program.mip_top;
-}
-
-
 
 } // namespace ps2::renderer::gpu::detail
 
@@ -350,7 +259,7 @@ using namespace detail;
 
 bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket) {
     using at1::dialogue_scene::Edge;
-    if (edge==Edge::cancel || !initialized || !g_device || !g_pc_scene) {
+    if (edge==Edge::cancel || !initialized || !g_device) {
         hw::scene_dialogue_cancel();
         return false;
     }
@@ -362,8 +271,6 @@ bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ti
 } // namespace ps2::renderer::gpu
 
 namespace ps2::renderer::gpu::detail {
-
-bool draw_hud_caption(const at1::native_ui::CanvasTarget &,const at1::native_ui::Canvas &,const char **);
 
 // A glyph allocation is immutable once published. Use its owner identity, not
 // a repeated content scan. The existing GPU cache ring already pins entries
@@ -393,7 +300,7 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
     // Validate before mutating the native submit arena.
     // Refusal changes no arena, batch, CLUT, target or presentation state.
     if (!initialized) return refuse("renderer-not-initialized");
-    if (!g_device || !g_pc_scene) return refuse("native-ui-pipeline-unavailable");
+    if (!g_device) return refuse("native-ui-pipeline-unavailable");
     if (const char *why=target.refusal(canvas))return refuse(why);
     if(at1::hud_source::window_pair())return draw_hud_caption(target,canvas,reason);
     if(!target.intersects(canvas))return true;
@@ -405,8 +312,7 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
     } else if (canvas.glyph_mode) {
         if (!canvas.glyph_opacity || (canvas.glyphs.empty() && canvas.chrome.empty())) return true;
         try {
-            if (!at1::native_ui::make_glyph_stream(canvas, glyph_words)) return refuse("glyph-stream-invalid");
-            direct_high=at1::native_ui::direct_high_coverage(canvas);
+            if (!at1::native_ui::make_glyph_stream(canvas, glyph_words, direct_high)) return refuse("glyph-stream-invalid");
             chrome_offset=at1::native_ui::append_chrome(canvas.chrome,canvas.height,glyph_words);
             if(chrome_offset)glyph_words[3]=128; // Fade the complete panel once after compositing.
         }
@@ -441,7 +347,7 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
         scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, hw::scene_x_projection(scene.x_scale),
         0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0),chrome_offset,canvas.glyph_opacity,
         scene.physical_w,scene.physical_h,canvas.tint});
-    g_commands.add(kNativeUi);
+    ++g_commands.canvases;
     return true;
 }
 
@@ -455,9 +361,8 @@ struct BattleNumberAtlas {
 };
 
 std::optional<BattleNumberAtlas> battle_number_atlas(const at1::hud_source::TextureSource &source) {
-    const auto &key=source.palette.image;
-    const auto image=g_native_images.find({source.image.object,source.image.part,source.image.bank});
-    const auto clut=g_native_images.find({key.object,key.part,key.bank});
+    const auto image=find_native_image(source.image);
+    const auto clut=find_native_image(source.palette.image);
     if (!image || !clut || image->width!=256 || image->height!=128 ||
         (image->format!=PSMT8 && image->format!=PSMT8H) || clut->format!=PSMCT32) return {};
     const auto palette=native_palette_view(clut,source.palette);
@@ -502,34 +407,19 @@ bool draw_battle_numbers(const at1::native_ui::CanvasTarget &target, const at1::
     return true;
 }
 
-} // namespace ps2::renderer::gpu
-
-namespace ps2::renderer::gpu {
-using namespace detail;
-
 // Material provenance is a property of the real primitive and its
 // effective setup, not whether the canonical tile raster has any samples.
 // Call after prior conflicting uploads/draws have been ordered in either route.
 
 void mark_scene_static_material(const std::uint32_t *setup,hw::ScenePrimitive &rec,
                                        int count,bool owned=false) {
-    if (!g_pc_scene || !owned) return;
+    if (!owned) return;
     const auto flags=setup[0];
     if (rec.kind()==hw::ScenePrimitive::Kind::triangle && (flags&(2u|8u|64u|512u|16384u))==(2u|512u|16384u) &&
         ((setup[7]>>8)&2u) && (setup[14]<=2 || setup[14]==0x0au))rec.provenance|=hw::kSceneStaticTexture;
     std::array<std::uint32_t,2> bounds{};
     if(count>=2 && (native_sprite_sampling::unit_texel_centers(setup,rec,bounds) ||
         native_sprite_sampling::doubled_point_texel_centers(setup,rec,bounds)))rec.provenance|=hw::kSceneStaticSprite;
-}
-
-void append_scene_material(Batch &batch, const std::uint32_t *raster,
-                                                const std::uint32_t *mipmaps,
-                                                const hw::SceneTextureBinding &source) {
-    auto &material = batch.materials.emplace_back();
-    std::copy_n(raster, kSetupWords, material.raster.data());
-    material.mip_policy = mipmaps[0];
-    static_cast<hw::SceneTextureBinding &>(material) = source;
-    batch.any_mip |= material.mip_policy != 0;
 }
 
 void record_sprite_proof(Batch &batch,const Vertex *vertices,bool pointer_only=false) {
@@ -561,68 +451,46 @@ void record_sprite_proof(Batch &batch,const Vertex *vertices,bool pointer_only=f
     }
 }
 
-// Preserve real source geometry before the fixed GS scissor discards it.
-// It shares the material resolver and immutable command ordering, retaining
-// source-owned images and explicit surface identities throughout the draw.
-
-bool draw_native_unclipped(const State &st, std::uint64_t attr, const material_program::Program &cache,
-                           hw::ScenePrimitive &record,
-                           const std::uint32_t *s,const Vertex *vertices,int vertex_count,
-                           const hw::SceneTextureBinding &source_image) {
-    if (!g_pc_scene) return false;
-    const char *refusal = nullptr;
-    if (!hw::scene_unclipped_visible(s,record,0,&refusal)) {
-        const auto frame = render_source_frame();
-        if (scene_audit_includes(frame))
-            hw::scene_audit_wide_refusal(hw::WideRefusal::visibility,refusal,frame,
-                static_cast<std::uint32_t>(g_commands.size()),
-                {st.ctx[(attr>>9)&1u].native_color,st.ctx[(attr>>9)&1u].native_depth,
-                 s[3],s[6],st.ctx[(attr>>9)&1u].native_width,st.ctx[(attr>>9)&1u].native_height});
-        return false;
-    }
+// A batch keeps the input token of its first draw, even across a VBlank.
+// Both recording paths use the actual target fields as their batching key.
+Batch &begin_primitive(const Context &target,const std::uint32_t *setup) {
     auto &b=g_batch;
-    flush_all();
-
-    const auto &target=st.ctx[(attr>>9)&1u];
-    b.descriptor.width=target.native_width;b.descriptor.height=target.native_height;
-    b.descriptor.color_format=s[3];b.descriptor.depth_format=s[6];
-    b.descriptor.color_resource=target.native_color;b.descriptor.depth_resource=target.native_depth;
-    b.descriptor.zte=(s[0]&512u)!=0; b.descriptor.zwrite=b.descriptor.zte && !(s[0]&32u);
-    // Material hazards conservatively cover the source target. These bounds
-    // are planner metadata only; native vertex/scissor selection uses raw XY.
-    b.descriptor.input_source=ps2::renderer::input_source_frame();
-    b.descriptor.minx=b.descriptor.miny=0; b.descriptor.maxx=int(b.descriptor.width)-1; b.descriptor.maxy=int(b.descriptor.height)-1;
-    append_scene_material(b,s,cache.mip.data(),source_image);
-    if (hd_material_tracking()) {
-        const auto request=hd_request(st,attr);
-        b.material_evidence.push_back({request});
+    auto &d=b.descriptor;
+    const auto source=ps2::renderer::input_source_frame();
+    if (!b.primitives.empty() && (d.color_resource!=target.native_color || d.depth_resource!=target.native_depth ||
+        d.input_source!=source || d.width!=target.native_width || d.height!=target.native_height ||
+        d.color_format!=setup[3] || d.depth_format!=setup[6]))
+        flush_all();
+    if (b.primitives.empty()) {
+        d.input_source=source;
+        d.color_resource=target.native_color;
+        d.depth_resource=target.native_depth;
+        d.width=target.native_width;
+        d.height=target.native_height;
+        d.color_format=setup[3];
+        d.depth_format=setup[6];
     }
-    mark_scene_static_material(s,record,vertex_count,bool(source_image.image));
-    record.material=0; record.bounds={0,0,std::uint16_t(b.descriptor.maxx),std::uint16_t(b.descriptor.maxy)};
-    if((attr&7u)==6 && vertex_count==2)record_sprite_proof(b,vertices,true);
-    b.primitives.push_back(record);
-
-    plan_hd();
-    auto batch=scene_input(b);
-    batch.wide_only=true;
-    record_scene_input(b,batch);
-    reset_batch(); // discard the temporary shape; canonical queue is unchanged
-    return true;
+    if (setup[0]&512u) {
+        d.zte=true;
+        d.zwrite|=!(setup[0]&32u);
+    }
+    return b;
 }
 
-bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_source::TextureSource &image,
+void draw_impl(const State &st, const Vertex *v, int count, const at1::hud_source::TextureSource &image,
                       std::uint32_t sample_u,
                       const ::at1::display_resources::RasterBand &band={},
-                      const screen_source::CaptionPaint *caption=nullptr,bool viewport_space=false,
+                      const screen_source::CaptionPaint *caption=nullptr,screen_source::Projection projection={},
                       const std::shared_ptr<const screen_source::EffectGeometry> &effect={},
                       std::array<std::uint8_t,3> effect_vertices={0,1,2}) {
-    if (draw_original_hud(st,v,count,image,caption))return true;
+    if (!initialized) throw std::logic_error("Cannot draw before GPU initialization");
+    if (draw_original_hud(st,v,count,image,caption))return;
     std::uint64_t attr = st.prim;
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
     const Context &c = st.ctx[(attr >> 9) & 1u];
     const auto &cache=compiled_material(st,attr);
     const std::uint32_t *setup=cache.setup.data();
-    const std::uint32_t flags = cache.flags;
+    const std::uint32_t flags = setup[hw::SceneRasterState::draw_flags];
     auto sampled=band;
     // The guest chart produces ordinary level-zero PSMCT24 texels. Other
     // image interpretations and replacement lookups need the exact bytes.
@@ -635,7 +503,8 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
             sampled=g_band_image.band;
     }
     sampled.tiles.reset();
-    auto source_image=sampled ? hw::SceneTextureBinding{} : scene_sprite_image(image,setup,cache.mip.data(),hd_request(st,attr),caption);
+    const auto request=hd_request(st,attr);
+    auto source_image=sampled ? hw::SceneTextureBinding{} : scene_sprite_image(image,setup,cache.mip_top,request,caption);
     source_image.sample_u=sample_u;source_image.raster_band=std::move(sampled);
     const bool fst = flags & 16u, iip = flags & 1u;
     const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
@@ -649,11 +518,11 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
     int minx, miny, maxx, maxy;
     switch (prim) {
     case 3: case 4: case 5: {
-        if (count < 3) return false;
+        if (count < 3) return;
         // the corners, the edge rule and the box as vectors (setup.hpp; tests/draw_setup.cpp checks it against the scalar arithmetic)
         int box[4];
         if (!prim_setup::triangle(rec, box, v, ofx, ofy, samples, setup[10], setup[11], fst, iip)) {
-            if(!effect)return false;
+            if(!effect)return;
             // A retained effect can have zero area at this authored instant
             // and acquire area between two keys. Keep its exact endpoint;
             // the hardware rasterizer still produces no source pixels.
@@ -700,18 +569,19 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
         const int x = static_cast<int>(sx(v[0])), y = static_cast<int>(sy(v[0]));
         minx = maxx = x;
         miny = maxy = y;
-        if (!effect && (x < scax0 || x > scax1 || y < scay0 || y > scay1)) return false;
+        if (!effect && (x < scax0 || x > scax1 || y < scay0 || y > scay1)) return;
         rec.geometry=hw::ScenePrimitive::Point{{x,y}};
         prim_setup::corner_attrs(rec, 0, v[0], fst, nullptr);
         rec.depth = v[0].z;
         break;
     }
     default:
-        return false;
+        return;
     }
 
     rec.effect=effect;rec.effect_vertices=effect_vertices;rec.effect_origin={ofx,ofy};
-    if(viewport_space)rec.provenance|=hw::kSceneViewportSpace;
+    if(projection==screen_source::Projection::viewport)rec.provenance|=hw::kSceneViewportSpace;
+    if(projection==screen_source::Projection::source_right_edge)rec.provenance|=hw::kSceneSourceRightEdge;
     minx = std::max(minx, 0);
     miny = std::max(miny, 0);
     maxx = std::min(maxx, 2047);
@@ -723,72 +593,64 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
         minx=std::max(scax0,0);miny=std::max(scay0,0);
         maxx=std::min(scax1,2047);maxy=std::min(scay1,2047);
     }
-    if (minx > maxx || miny > maxy) {
-        const bool admitted=draw_native_unclipped(st,attr,cache,rec,setup,v,count,source_image);
-        return admitted;
-    }
-
-    Batch &b = g_batch;
-    const bool zte = flags & 512u;
-    const std::uint64_t key=std::uint64_t(c.native_width)|(std::uint64_t(c.native_height)<<16)|
-        (std::uint64_t(setup[3])<<32)|(std::uint64_t(setup[6])<<40);
-    const auto input_source=ps2::renderer::input_source_frame();
-    if (b.key != ~0ull && (b.key != key || b.descriptor.color_resource!=c.native_color ||
-            b.descriptor.depth_resource!=c.native_depth || b.descriptor.input_source!=input_source)) {
+    const bool wide_only=minx>maxx || miny>maxy;
+    if (wide_only) {
+        // Preserve source geometry visible only outside the guest scissor.
+        // Its conservative bounds cover the target, but sampling uses raw XY.
+        const char *refusal=nullptr;
+        if (!hw::scene_unclipped_visible(setup,rec,0,&refusal)) {
+            const auto frame=render_source_frame();
+            if (scene_audit_includes(frame))
+                hw::scene_audit_wide_refusal(hw::WideRefusal::visibility,refusal,frame,g_commands.size(),
+                    {c.native_color,c.native_depth,setup[3],setup[6],c.native_width,c.native_height});
+            return;
+        }
         flush_all();
+        minx=miny=0;
+        maxx=int(c.native_width)-1;
+        maxy=int(c.native_height)-1;
     }
 
-    if (b.primitives.empty()) {
-        b.descriptor.input_source=input_source;
-        b.descriptor.color_resource=c.native_color;b.descriptor.depth_resource=c.native_depth;
-
-        b.key = key;
-        b.descriptor.width=c.native_width;b.descriptor.height=c.native_height;
-        b.descriptor.color_format=setup[3];b.descriptor.depth_format=setup[6];
-        b.descriptor.zte = false;
-        b.descriptor.zwrite = false;
-
-    }
-    b.descriptor.zte = b.descriptor.zte || zte;
-    b.descriptor.zwrite = b.descriptor.zwrite || (zte && !(flags & 32u));
+    auto &b=begin_primitive(c,setup);
     const auto materials = b.materials.size();
     const bool track_texture = hd_material_tracking();
-    if (track_texture && b.material_evidence.empty()) b.material_evidence.resize(materials);
-    const auto request = track_texture ? hd_request(st, attr) : at1::hd::Request{};
+    b.descriptor.wide_only=wide_only;
     const bool same_source = materials && static_cast<const hw::SceneTextureBinding &>(b.materials.back()) == source_image;
     const bool same_material = same_source &&
-        (!track_texture || hd_same(b.material_evidence.back().request,request)) &&
-        (b.setup_serial == cache.serial ||
-         (std::equal(b.materials.back().raster.words.begin(),b.materials.back().raster.words.end(),setup) &&
-          b.materials.back().mip_policy == cache.mip[0]));
+        (!track_texture || b.request==request) &&
+        b.materials.back().raster.words==cache.setup && b.materials.back().mip_policy==cache.mip_policy;
     const auto material_index = static_cast<std::uint32_t>(same_material ? materials - 1 : materials);
     if (!same_material) {
-        append_scene_material(b,setup,cache.mip.data(),source_image);
-        if (track_texture || !b.material_evidence.empty()) b.material_evidence.push_back({request});
-        if (cache.mip[0]) ++(cache.mip_top ? g_mip_setups : g_filter_setups);
+        if (track_texture) {
+            b.finish_material();
+            b.request=request;
+            b.first_primitive=b.primitives.size();
+        }
+        auto &material=b.materials.emplace_back();
+        material.raster.words=cache.setup;
+        material.mip_policy=cache.mip_policy;
+        static_cast<hw::SceneTextureBinding &>(material)=source_image;
+        b.mip_selection|=cache.selects_mip();
+        if (!wide_only && cache.mip_policy) ++(cache.mip_top ? source_recording_stats.mip_setups : source_recording_stats.filter_setups);
     }
-    b.setup_serial = cache.serial;
-    if (cache.mip[0]) ++(cache.mip_top ? g_mip_shapes : g_filter_shapes);
+    if (!wide_only && cache.mip_policy) ++(cache.mip_top ? source_recording_stats.mip_shapes : source_recording_stats.filter_shapes);
     mark_scene_static_material(setup,rec,count,bool(source_image.image) ||
-        (band && band.grid==::at1::display_resources::RasterGrid::guest));
+        (!wide_only && band && band.grid==::at1::display_resources::RasterGrid::guest));
     rec.material=material_index;
     rec.bounds={std::uint16_t(minx),std::uint16_t(miny),std::uint16_t(maxx),std::uint16_t(maxy)};
-    if (g_pc_scene && prim==6 && count==2) record_sprite_proof(b,v);
+    if (prim==6 && count==2) record_sprite_proof(b,v,wide_only);
     b.primitives.push_back(std::move(rec));
     b.descriptor.minx = std::min(b.descriptor.minx, minx);
     b.descriptor.miny = std::min(b.descriptor.miny, miny);
     b.descriptor.maxx = std::max(b.descriptor.maxx, maxx);
     b.descriptor.maxy = std::max(b.descriptor.maxy, maxy);
-    if (b.primitives.size() >= 65536) {
-        flush_all();
-    }
-    return true; // the ordered batch owns this primitive
+    if (wide_only || b.primitives.size()>=65536) flush_all();
 }
 
 void draw(const State &st,const Vertex *v,int count,const at1::hud_source::TextureSource &image,std::uint32_t sample_u,
-          const screen_source::CaptionPaint *caption,bool viewport_space,
+          const screen_source::CaptionPaint *caption,screen_source::Projection projection,
           const std::shared_ptr<const screen_source::EffectGeometry> &effect,std::array<std::uint8_t,3> effect_vertices) {
-    draw_impl(st,v,count,image,sample_u,{},caption,viewport_space,effect,effect_vertices);
+    draw_impl(st,v,count,image,sample_u,{},caption,projection,effect,effect_vertices);
 }
 
 void publish_band_image(const ::at1::display_resources::BandImage &image) {
@@ -813,12 +675,12 @@ std::optional<scene_source::RoomViewport> room_viewport(const Context &context) 
     return hw::scene_room_viewport(context.native_color,context.native_depth,context.native_width,context.native_height);
 }
 
-void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw object,const scene_source::Camera *camera,
+static void emit_world_geometry(const MaterialState &state,scene_source::WorldDraw &&object,const scene_source::Camera *camera,
                          std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor,
                          const scene_source::WorldRoomView *room,std::uint64_t texture_surface) {
     hw::SceneWorldDraw draw{std::move(object)};
     const auto &source=draw.object;
-    if (!g_pc_scene || !scene_source::valid(source,camera))
+    if (!initialized)
         throw std::logic_error("invalid persistent scene submission");
     // Bind the current native target and immutable source material before drawing.
     flush_all();
@@ -839,7 +701,7 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw obje
     const std::uint64_t attr=source.prim;
     const auto &material=state.ctx[(attr>>9)&1u];
     const auto &program=compiled_material(state,attr,&material);
-    draw.setup=program.setup;draw.mipmaps=program.mip;
+    draw.setup=program.setup;draw.mip_policy=program.mip_policy;
     draw.color_resource=material.native_color;draw.depth_resource=material.native_depth;
     draw.width=material.native_width;draw.height=material.native_height;
     if (texture_surface && (attr&16u)) {
@@ -852,7 +714,7 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw obje
             source.material ? source.material->palette_source : scene_source::PaletteSource{};
         const auto &mips=source.image_source ? source.mip_sources :
             source.material ? source.material->mip_sources : source.mip_sources;
-        draw.native_image=bind_native_image(s,draw.mipmaps.data(),image,palette,mips);
+        draw.native_image=bind_native_image(s,program.mip_top,image,palette,mips);
         if(!draw.native_image && (s[0]&2u))
             throw std::logic_error("textured world draw has no native image resource");
     }
@@ -867,34 +729,43 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw obje
         draw.static_texture=bool(draw.native_image);
     }
     if(draw.native_image && g_hd.source_keys())g_hd.refresh_sources();
-    if (draw.native_image && g_hd.may_replace(material.tex0)) try {
-        const at1::hd::Request request{material.tex0,state.texa,material.clamp,
-            ((material.tex1>>2)&7u)!=0 && ((material.tex1>>6)&7u)>=2};
-        if (auto image=g_hd.lookup_native(request,draw.native_image)) {
-            const auto region=replacement::source_region(request.tex0,request.clamp);
-            const auto width=region.width?region.width:1u<<((request.tex0>>26)&15u);
-            const auto height=region.height?region.height:1u<<((request.tex0>>30)&15u);
-            if (image->width<width || image->height<height || image->width%width || image->height%height)
-                g_hd.refuse();
-            else {
-                draw.replacement=hd_replacement(image,region.x,region.y,width,height);
-                if(draw.replacement)g_hd.count_draw(1);
-                else g_hd.refuse();
-            }
-        }
+    if (draw.native_image) try {
+        draw.replacement=select_override(hd_request(state,attr),draw.native_image,1);
     } catch (const std::bad_alloc &) {
         g_hd.refuse();
     }
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+    // Mark only the authored field/battle body, after resolving HD overrides.
+    // Keep this in the per-draw setup so material reuse includes the filter.
+    constexpr unsigned actor_filter=1u<<17, linear_uv=2u|16u|16384u;
+    if(source.source.kind==scene_source::actor_sprite && (flags&linear_uv)==linear_uv &&
+       draw.native_image && !draw.replacement && !draw.mip_policy)
+        draw.setup[hw::SceneRasterState::draw_flags]|=actor_filter;
+    if(source.source.kind==scene_source::qmap_rectangle)bind_qmap_sheet(draw);
     hw::scene_world_draw(std::move(draw));
 
 }
 
-void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired) {
+void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw &&draw,const scene_source::Camera *camera,
+                         std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor,
+                         const scene_source::WorldRoomView *room,std::uint64_t texture_surface) {
+    if (!scene_source::valid(draw,camera)) throw std::logic_error("invalid persistent scene submission");
+    emit_world_geometry(state,std::move(draw),camera,frame,actor,room,texture_surface);
+}
+
+void draw_retained_world_geometry(const MaterialState &state,scene_source::WorldDraw &&draw,
+                                  const scene_source::Camera &camera,std::uint64_t frame,std::uint64_t texture_surface) {
+    // The ordered render command can replace textures or resolve a joint,
+    // but just the original row/camera proof is needed for draw admission.
+    assert(scene_source::valid(draw,&camera));
+    emit_world_geometry(state,std::move(draw),&camera,frame,nullptr,nullptr,texture_surface);
+}
+
+void retire_world_geometry(const WorldRetirements &batch) {
     // Finish prior ordered source-value preparation before removing its live
     // resource key. Retained frame leases continue to own the encoded buffers.
     flush_all();
-    hw::scene_world_retire_range(begin,bytes,retired);
+    hw::scene_world_retire(batch);
 }
 
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &value) {
@@ -931,7 +802,7 @@ void publish_target(const hw::SceneSurfaceBinding &target,
     const auto left=unsigned(viewport.left),top=unsigned(viewport.top);
     const auto right=left+viewport.width-1,bottom=top+viewport.height-1;
     setup[Raster::draw_flags]=2048u|(depth_write ? 512u : 0u);
-    setup[Raster::target_width]=target.width;setup[Raster::color_psm]=target.color_format;
+    setup[Raster::target_width]=target.width;setup[Raster::color_psm]=target.color_format&~hw::kNativeFullRgb;
     setup[Raster::depth_psm]=target.depth_format;setup[Raster::test_blend_sample_modes]=1u<<8;
     setup[Raster::scissor_x]=left|(right<<16);setup[Raster::scissor_y]=top|(bottom<<16);setup[Raster::maximum_depth]=65535u;setup[Raster::texture_color_mask]=~0u;
     rectangle.geometry=hw::ScenePrimitive::Rectangle{{float(left),float(top)},{float(viewport.width),float(viewport.height)}};
@@ -941,7 +812,7 @@ void publish_target(const hw::SceneSurfaceBinding &target,
     clear.primitives={&rectangle,value.enabled ? 1u : 0u};
     clear.materials={&material,1};
     clear.width=target.width;clear.height=target.height;
-    clear.color_format=target.color_format;clear.depth_format=target.depth_format;
+    clear.color_format=setup[Raster::color_psm];clear.depth_format=target.depth_format;
     clear.zte=clear.zwrite=depth_write;
     clear.minx=int(left);clear.miny=int(top);clear.maxx=int(right);clear.maxy=int(bottom);
     clear.frame=render_source_frame();clear.input_source=source;
@@ -949,9 +820,9 @@ void publish_target(const hw::SceneSurfaceBinding &target,
     clear.initialize_surfaces=initializing;
     clear.trace_display_bank=trace_bank;
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-    if(value.enabled && !target.display_chart && !depth_write && target.color_format==PSMCT16 &&
+    if(value.enabled && !target.display_chart && !depth_write && clear.color_format==PSMCT16 &&
        viewport==::at1::display_resources::Viewport{0,0,target.width,target.height}) {
-        hw::scene_clear_offscreen_rgba5551(clear,value.rgba);
+        hw::scene_clear_offscreen_color(clear,value.rgba);
         return;
     }
     {
@@ -995,7 +866,8 @@ void publish_surface(const ::at1::surface_resources::Turn &turn) {
     const auto &r=*turn.resources;
     using C=::at1::display_resources::ColorFormat;
     using D=::at1::display_resources::DepthFormat;
-    const auto color=r.spec.color==C::rgba8 ? PSMCT32 : r.spec.color==C::rgb8 ? PSMCT24 : PSMCT16;
+    const unsigned color=r.spec.color==C::rgb8_alpha1 ? unsigned(PSMCT16)|hw::kNativeFullRgb :
+        r.spec.color==C::rgba8 ? PSMCT32 : r.spec.color==C::rgb8 ? PSMCT24 : PSMCT16;
     const auto depth=r.spec.depth==D::unsigned32 ? PSMZ32 : r.spec.depth==D::unsigned24 ? PSMZ24 : PSMZ16S;
     const hw::SceneSurfaceBinding binding{r.color.value,r.depth.value,color,depth,r.spec.width,r.spec.height,false};
     hw::scene_surface_binding(binding);
@@ -1004,7 +876,7 @@ void publish_surface(const ::at1::surface_resources::Turn &turn) {
 }
 
 bool draw_authored_scene(std::shared_ptr<const ::at1::effect_author::Group> group,std::uint64_t source,std::uint64_t ticket,at1_authored_effect_ingress::Target destination) {
-    if (!destination || !g_pc_scene || !initialized || !group || group->surfaces.empty()) return false;
+    if (!destination || !initialized || !group || group->surfaces.empty()) return false;
     const auto &clip=group->surfaces.front().clip;
     if (!clip.width || !clip.height) return false;
     const bool trace=hitch_history::enabled();
@@ -1043,21 +915,22 @@ void stats() {
     if (!initialized) return;
 
     g_hd.report();
-    std::fprintf(stderr, "[gpu] %llu submits, dispatches:", static_cast<unsigned long long>(g_submits));
-    for (int i = 0; i < kPipelines; ++i) std::fprintf(stderr, " %s %llu", kEntryPoints[i], static_cast<unsigned long long>(g_dispatches[i]));
-    std::fprintf(stderr, "\n");
+    const auto &stats = source_recording_stats;
+    std::fprintf(stderr, "[gpu] %llu submits, dispatches: scene_draw %llu scene_canvas %llu\n",
+                 static_cast<unsigned long long>(g_submits), static_cast<unsigned long long>(stats.draws),
+                 static_cast<unsigned long long>(stats.canvases));
     std::fprintf(stderr,"[source-record] logical_turns=%llu device_turns=%llu empty_encoders=%llu canvas_upload_bytes=%llu\n",
-                 static_cast<unsigned long long>(source_recording_stats.logical_turns),
-                 static_cast<unsigned long long>(source_recording_stats.device_turns),
-                 static_cast<unsigned long long>(source_recording_stats.empty_encoders),
-                 static_cast<unsigned long long>(source_recording_stats.canvas_upload_bytes));
+                 static_cast<unsigned long long>(stats.logical_turns),
+                 static_cast<unsigned long long>(stats.device_turns),
+                 static_cast<unsigned long long>(stats.empty_encoders),
+                 static_cast<unsigned long long>(stats.canvas_upload_bytes));
     std::fprintf(stderr, "[gpu] live submission limit=%u capture limit=%u oldest-fence waits=%llu partial-completions=%llu\n",
                  LiveSubmissions::limit, LiveSubmissions::capture_limit,
                  static_cast<unsigned long long>(g_live_submissions.waits.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(g_live_submissions.partial_retirements.load(std::memory_order_relaxed)));
     std::fprintf(stderr, "[gpu] mipmaps: %llu setups (%llu shapes) read levels above 0, %llu setups (%llu shapes) only pick the filter per pixel\n",
-                 static_cast<unsigned long long>(g_mip_setups), static_cast<unsigned long long>(g_mip_shapes), static_cast<unsigned long long>(g_filter_setups),
-                 static_cast<unsigned long long>(g_filter_shapes));
+                 static_cast<unsigned long long>(stats.mip_setups), static_cast<unsigned long long>(stats.mip_shapes), static_cast<unsigned long long>(stats.filter_setups),
+                 static_cast<unsigned long long>(stats.filter_shapes));
 }
 
 } // namespace ps2::renderer::gpu

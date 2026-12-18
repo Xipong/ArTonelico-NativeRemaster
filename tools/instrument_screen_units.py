@@ -35,9 +35,11 @@ MODULES=(
  'tools/aot_stage.py','tools/game_source_bindings.py',
  'upstream/runtime/runtime/include/at1_resource_lifecycle_source.hpp',
  'upstream/runtime/runtime/include/at1_texture_manager.hpp',
+ 'upstream/runtime/runtime/include/at1_image_source.hpp',
  'upstream/runtime/runtime/include/at1_tim2_transfer.hpp',
  'upstream/runtime/runtime/include/at1_frame_finish_source.hpp',
  'upstream/runtime/runtime/include/at1_game_cadence.hpp',
+ 'upstream/runtime/runtime/include/at1_world_map_timing.hpp',
  'tools/instrument_animated_strip_units.py','upstream/runtime/runtime/include/at1_animated_strip_source.hpp',
  'tools/instrument_geometry_record_units.py','upstream/runtime/runtime/include/at1_geometry_record_source.hpp',
  'upstream/runtime/runtime/include/at1_callback_screen_source.hpp',
@@ -54,18 +56,20 @@ MODULES=(
  'upstream/runtime/runtime/include/at1_effect_camera.hpp','upstream/runtime/runtime/include/at1_effect_math.hpp',
  'upstream/runtime/runtime/include/at1_strip_math.hpp',
  'upstream/runtime/runtime/include/at1_effect_geometry.hpp','upstream/runtime/runtime/include/at1_field_camera.hpp',
+ 'upstream/runtime/runtime/include/at1_world_memory.hpp',
  'upstream/runtime/runtime/include/at1_scene_source.hpp','upstream/runtime/runtime/include/at1_visual_state.hpp',
  'upstream/runtime/runtime/include/at1_screen_record_source.hpp',
  'tools/instrument_screen_ui_leaf_units.py','upstream/runtime/runtime/include/at1_ui_leaf_source.hpp',
  'upstream/runtime/runtime/include/at1_surface_geometry_source.hpp',
  'upstream/runtime/runtime/include/at1_effect_surface_source.hpp','upstream/runtime/runtime/include/at1_surface_source.hpp',
- 'upstream/runtime/runtime/include/at1_effect_graph_state.hpp',
+ 'upstream/runtime/runtime/include/at1_effect_graph_cut.hpp',
  'native/at1_surface_resources.hpp',
  'tools/instrument_screen_primitive_units.py','upstream/runtime/runtime/include/at1_primitive_source.hpp',
  'tools/instrument_hse_transform.py','native/at1_actor_projection.hpp',
  'tools/instrument_hse_pose.py','native/at1_hse_timeline.hpp',
  'upstream/runtime/engine/include/at1/hse_source.hpp','upstream/runtime/engine/include/at1/effect_hse_projected.hpp',
  'upstream/runtime/engine/include/at1/effect_trig.hpp',
+ 'upstream/runtime/runtime/include/at1_scene_camera.hpp','upstream/runtime/runtime/include/at1_model_matrix.hpp',
  'upstream/runtime/runtime/include/at1_model_transform.hpp',
  'native/at1_battle_pointer.hpp',
  'tools/instrument_screen_ui_units.py',
@@ -76,11 +80,8 @@ MODULES=(
  'native/at1_text_overlay.hpp','native/at1_text_overlay.cpp','native/at1_dialogue_anchor_intent.hpp',
  'native/at1_system_menu.hpp','native/at1_system_menu.cpp','native/at1_texture_labels.hpp','native/at1_texture_labels.cpp',
  'native/at1_caption_outline.hpp','native/stb_truetype.h','native/at1_sha256.hpp',
- 'native/at1_map_captions.hpp','native/at1_caption_image.hpp','native/at1_result_captions.hpp','native/at1_enemy_name_captions.hpp',
+ 'native/at1_item_sheet.hpp','native/at1_map_captions.hpp','native/at1_caption_image.hpp','native/at1_result_captions.hpp','native/at1_enemy_name_captions.hpp',
 )
-
-def module_sources(project):
-    return {name:sha(plain_path(project/name).read_bytes()) for name in MODULES}
 
 def validate_retired_calls(files):
     """Resolve cross-unit dispatch slots and scheduler PCs against retired source ranges."""
@@ -127,9 +128,7 @@ def transform(files, elf):
         if source is not original:
             results[name]=source.encode('ascii')
     validate_retired_calls(results)
-    project=Path(__file__).resolve().parents[1]
     record={'format':'at1-screen-unit-output-v1',
             'input':{'elf_sha256':ELF_SHA256},
-            'instrumenter_sha256':sha(Path(__file__).read_bytes()),
-            'module_sources':module_sources(project)}
+            'instrumenter_sha256':sha(Path(__file__).read_bytes())}
     return results, record

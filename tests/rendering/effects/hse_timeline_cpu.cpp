@@ -1,3 +1,4 @@
+#include "../../fixtures/ram_probe.hpp"
 #include "at1_hse_timeline.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/mmi.hpp"
@@ -97,7 +98,7 @@ int main() {
     st32(parts, row);
     st16(row + 4, 17);
     bool next_row_materialized = false;
-    defer_ram_write(row + 56, 1, [&](std::uint8_t *bytes) {
+    publish_ram_probe(row + 56, 1, [&](std::uint8_t *bytes) {
         bytes[0] = 0x91;
         next_row_materialized = true;
     });
@@ -106,7 +107,7 @@ int main() {
     assert(group && group->size() == 2 && (*group)[0].x == 17);
     assert((*group)[1].offset == row + 28 && !next_row_materialized);
     assert(ld8(row + 56) == 0x91 && next_row_materialized);
-    defer_ram_write(row + 28 + 4, 1, [](std::uint8_t *bytes) { bytes[0] = 99; });
+    publish_ram_probe(row + 28 + 4, 1, [](std::uint8_t *bytes) { bytes[0] = 99; });
     hse::Timeline overlap(commands, 1, counts, parts, 1);
     group = overlap.group(overlap[0]);
     assert(group && (*group)[1].x == 99);

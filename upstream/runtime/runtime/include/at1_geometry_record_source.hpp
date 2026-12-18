@@ -8,7 +8,7 @@
 
 namespace ps2::geometry_record_source {
 inline void authenticate() {
-    if (!source_witness::matches<source_witness::Proof::geometry_record>())
+    if (!source_witness::matches(source_witness::Proof::geometry_record))
         throw std::runtime_error("Native projected geometry record changed");
 }
 inline unsigned address(unsigned at,unsigned bytes) {

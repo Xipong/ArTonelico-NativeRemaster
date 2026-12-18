@@ -244,7 +244,7 @@ void report_threads(std::uint64_t frame, int stalled_seconds) {
     if (const char *loop = g_window_stage.load(std::memory_order_acquire))
         std::fprintf(stderr, "[watchdog] the window thread's loop has been in \"%s\" for %.1f s\n", loop,
                      static_cast<double>(ps2::hitch::now_ns() - g_window_stage_since_ns.load(std::memory_order_relaxed)) / 1e9);
-    if (key_card_state() == 1) std::fprintf(stderr, "[watchdog] the key card is open (its box runs on a thread of its own)\n");
+    if (key_card_open()) std::fprintf(stderr, "[watchdog] the key card is open (its box runs on a thread of its own)\n");
     std::fflush(stderr);
     const pid_t self = getpid();
     std::error_code error;
@@ -273,7 +273,6 @@ void watchdog() {
         const std::uint64_t frame = ps2::frames_run();
         const auto now = std::chrono::steady_clock::now();
         const int stalled = static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(now - since).count());
-        if (menu_holding()) since = now;  // the game waits for the quick menu: no stall
         if (frame != seen) {
             if (reported) std::fprintf(stderr, "[watchdog] the game runs again at frame %llu after %d s\n", static_cast<unsigned long long>(frame), stalled);
             seen = frame;

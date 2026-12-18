@@ -50,7 +50,7 @@ template<class Char> inline int parse_render_percent(std::basic_string_view<Char
     return std::find(render_percentages.begin(),render_percentages.end(),value)!=render_percentages.end()?value:0;
 }
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
-inline const std::set<std::string> player_keys{"textures","music_pack","resource_pack","audio_mode","master_volume","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","widescreen","fullscreen","language","wall_textures","soundtrack","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
+inline const std::set<std::string> player_keys{"textures","music_pack","resource_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","widescreen","fullscreen","language","wall_textures","soundtrack","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
 inline bool ini_key(const std::string &key) {
     static const std::set<std::string> startup_keys{
         "user_data", "text_package", "ui_text_package", "text_edits", "battle_text",
@@ -112,6 +112,11 @@ inline std::map<std::basic_string<Char>,std::basic_string<Char>> audio_environme
     require(buffer==text("256")||buffer==text("512")||buffer==text("1024")||buffer==text("2048"),"audio_buffer must be 256, 512, 1024 or 2048 frames");
     return {{text("PS2_MASTER_VOLUME"),volume},{text("PS2_AUDIO_BACKGROUND"),background},{text("PS2_AUDIO_BUFFER"),buffer},{text("PS2_AUDIO_DEVICE"),device}};
 }
+template<class Char>
+inline std::optional<int> frame_latency(const std::basic_string<Char> &text) {
+    if(text.size()!=1 || text.front()<Char('0') || text.front()>Char('8'))return std::nullopt;
+    return int(text.front()-Char('0'));
+}
 // Canonical advanced presentation configuration, shared by native launcher/GUI.
 // Auto adds no override: the backend keeps its supported-mode/default policy.
 template<class Char>
@@ -123,7 +128,7 @@ inline std::map<std::basic_string<Char>,std::basic_string<Char>> presentation_en
     const auto mode=read("present_mode","auto"),latency=read("frame_latency","0");
     require(mode==text("auto")||mode==text("fifo")||mode==text("mailbox")||mode==text("immediate")||mode==text("relaxed"),
             "present_mode must be auto, fifo, mailbox, immediate or relaxed");
-    require(latency.size()==1&&latency[0]>=Char('0')&&latency[0]<=Char('8'),"frame_latency must be 0..8 (0 = auto)");
+    require(frame_latency(latency).has_value(),"frame_latency must be 0..8 (0 = auto)");
     std::map<Text,Text> environment;
     if(mode!=text("auto"))environment[text("PS2_PRESENT_MODE")]=mode;
     if(latency!=text("0"))environment[text("PS2_FRAME_LATENCY")]=latency;
@@ -264,7 +269,7 @@ struct Video {
     int render_percent=default_render_percent;
     bool widescreen=false;
     int present_mode=-1,frame_latency=-1; // -1 preserves unknown keys; host startup supplies requested values
-    int audio_mode=-1; // -1 preserves unknown legacy setting; 0 adaptive, 1 direct
+    int audio_mode=-1; // -1 leaves the audio mode untouched; 0 adaptive, 1 direct
     bool audio_device_known=false; // unknown snapshots preserve the saved exact name
     std::optional<std::string> texture_pack, music_pack; // persisted paths; nullopt leaves the current setting alone
     std::string audio_device; // requested next-start output, never a live callback handle

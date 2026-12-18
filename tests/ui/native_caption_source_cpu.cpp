@@ -1,6 +1,7 @@
 // Authenticated original retail writer is the geometry/accounting oracle.
 // The default catalog has a controlled embedded font. Optional menu/System
 // modes require the real installed catalog; neither claims game/GPU acceptance.
+#include "../fixtures/ram_probe.hpp"
 #include "../retail_ee_ram.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_system_menu.hpp"
@@ -68,7 +69,8 @@ bool capture_caption_image(Cpu &,unsigned context,const at1_tim2_transfer::Uploa
             }
             check(ink>0);++system_uploads;return true;
         }
-        if (image.source.object==0xca13000000411ce0ull) {
+        if (image.source.object==0xca13000000411ce0ull || image.source.object==0xca13000000411c90ull ||
+            image.source.object==0xca13000000411ca4ull) {
             check(image.width==1024 && image.height==256);
             check(std::any_of(image.pixels.begin(),image.pixels.end(),[](auto value){return value!=0;}));
             ++title_uploads;
@@ -142,12 +144,14 @@ bool capture_caption_image(Cpu &,unsigned context,const at1_tim2_transfer::Uploa
         }
         check(matched>0);++charge_uploads;return true;
     }
+    const bool result_heading=image.source.object==result::native_image+result::name_slots.size()+2;
     const bool green=image.source.object==result::native_image+result::name_slots.size()+1;
     unsigned ink=0;
     for(unsigned i=0;i<image.pixels.size();i+=4) {
         const auto *color=image.pixels.data()+i;
         if(!color[3])continue;
-        check(color[3]<=128 && color[0]==(green?52:255) && color[1]==(green?229:255) && color[2]==(green?180:255));
+        check(color[3]<=128 && (result_heading ||
+            (color[0]==(green?52:255) && color[1]==(green?229:255) && color[2]==(green?180:255))));
         ++ink;
     }
     check(ink>0);
@@ -312,7 +316,7 @@ int main(int argc,char **argv)try {
             constexpr unsigned capture=0x1d00000;
             const bool probe=index==0 && opacity==128;
             bool joined=false;
-            if(probe)defer_ram_write(capture,1,[&](std::uint8_t *dst){*dst=71;joined=true;});
+            if(probe)publish_ram_probe(capture,1,[&](std::uint8_t *dst){*dst=71;joined=true;});
             caption_aot::native(translated);
             if(probe)check(!joined);
             check(draws.size()==1 && draws[0].canvas.has_value());const auto &draw=draws[0];const auto &canvas=*draw.canvas;
@@ -484,17 +488,32 @@ int main(int argc,char **argv)try {
     }
     check(save_empty_uploads==1);
     if (argc==4) {
-        // Save/Load use this same title widget with different index and
-        // parent from the shared 154px title page. Both fit the stock slots.
-        for(unsigned index:{6u,7u}) {
+        // 30bfb0's Save/Load owner differs from the field menu. Only the
+        // translated ink widens; compare the source command against retail.
+        for(unsigned index:{6u,7u})for(unsigned parent:{0x30c31cu,0x30c3a0u})for(unsigned fault=0;fault<5;++fault) {
             ++cases;
+            constexpr unsigned carousel=0x1600000,owner=carousel+100;
             auto c=prepare(0x419760,index,128);
             const auto width=ld16(c.r[5].w[0]+10);
-            c.r[6].d[0]-=16*(width/2);
-            st64(outer+2336,0x30bfe8);
+            c.r[22].d[0]=1728*16;c.r[30].d[0]=1824*16;
+            c.r[6].d[0]=(1728+130-width/2)*16;c.r[7].d[0]=(1824+19)*16;
+            st32(carousel,0x418170);st32(owner,0x419760);st32(owner+8,0);st32(owner+96,1);
+            st32(c.r[28].w[0]-20544,carousel+(fault==1 ? 16 : 0));
+            st16(carousel+63078,fault==2 ? 0 : index==6 ? 3 : 2);
+            st64(outer+2224,owner);st64(outer+2272,0x11e4e8);st64(outer+2288,owner);
+            st64(outer+2304,0x11e430);st64(outer+2320,0xade9c0);
+            st64(outer+2336,fault==3 ? 0x2bfb88 : 0x30bfe8);
+            st64(outer+2360,fault==4 ? 0x30c334 : parent);
+            auto retail=c;caption_aot::retail(retail);
+            std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
             caption_aot::native(c);
-            check(draws.size()==1 && draws[0].canvas && draws[0].canvas->width==width && !draws[0].paint);
+            check(draws.size()==1 && !draws[0].canvas && bool(draws[0].paint)==!fault);
+            const auto &draw=draws[0];
+            check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
+            if(!fault)check(draw.paint->bounds==std::array<unsigned,4>{(1728+53)*16,(1824+19)*16,
+                                                                   (1728+207)*16,(1824+51)*16});
         }
+        check(title_uploads==3);
         struct Row {unsigned widget,sprite,texture,u,v,width,height,tex_w,tex_h;};
         constexpr Row panels[]{
             {0x417fc0,0x411a98,60,208,21,48,18,8,7},
@@ -562,6 +581,7 @@ int main(int argc,char **argv)try {
             (stretched?caption_aot::native_stretched:caption_aot::native)(c);
             check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
             const auto &draw=draws[0];
+            check(draw.projection==screen_source::Projection::source_right_edge);
             check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
             check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
             check(draw.vertices[0].rgba==std::uint32_t(words[4]) && c.budget==original.budget && c.pc==original.pc);
@@ -584,6 +604,59 @@ int main(int argc,char **argv)try {
     st32(0x322ef0,owner_call);
     auto restored_call=prepare_result(ResultPath::names,0);caption_aot::native(restored_call);
     check(draws.size()==1 && draws[0].paint && result_uploads==9);
+    for(const auto &row:at1::result_captions::summary) {
+        const auto make=[&](unsigned caller,bool shifted=false) {
+            auto c=prepare(row.owner.widget,0,95);
+            constexpr unsigned result_owner=0x1600100;
+            const auto texture=0xadeae0+row.owner.texture*320;
+            st64(texture+32,0x2000050000000000ull|(std::uint64_t(row.owner.tw)<<26)|(std::uint64_t(row.owner.th)<<30));
+            st64(outer+2240,result_owner);st64(outer+2256,caller);
+            st32(result_owner+row.position,std::uint32_t(c.r[22].d[0])+unsigned(shifted));
+            st32(result_owner+row.position+4,std::uint32_t(c.r[30].d[0]));
+            return c;
+        };
+        auto c=make(row.call+8);
+        std::memcpy(before.data(),g_ram,kRamSize);auto original=c;caption_aot::retail(original);
+        std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
+        std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
+        caption_aot::native(c);
+        check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
+        const auto &draw=draws[0];
+        // The caption image inherits its pane's aperture. The separate
+        // title ribbon keeps its original animation on the full chart.
+        check(draw.projection==(row.owner.widget==0x4a3e28 ?
+            screen_source::Projection::source_right_edge : screen_source::Projection::scene));
+        check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
+        check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
+        check(draw.vertices[0].rgba==std::uint32_t(words[4]) && c.budget==original.budget && c.pc==original.pc);
+        check((draw.paint->uv==std::array<unsigned,4>{32,32,row.slot.width*64+32,row.slot.height*64+32}));
+        auto bad=make(row.call+4);caption_aot::native(bad);
+        check(draws.size()==1 && !draws[0].paint);
+        auto off=make(row.call+8,true);caption_aot::native(off);
+        check(draws.size()==1 && !draws[0].paint);
+        const auto call=ld32(row.call);
+        st32(row.call,call^1u);
+        auto modified=make(row.call+8);caption_aot::native(modified);
+        check(draws.size()==1 && !draws[0].paint);
+        st32(row.call,call);
+    }
+    check(result_uploads==11);
+    // Item text and dividers enter the source FIFO without the sprite hook.
+    for(const auto &[leaf,frame]:std::array{std::pair{0x1324e0u,4464u},std::pair{0x116940u,2336u}}) {
+        constexpr unsigned sp=outer-8192;
+        Cpu c{}; c.r[29].d[0]=sp; c.r[31].d[0]=leaf;
+        st64(sp+64,leaf);
+        st64(sp+frame-40,0x1163f4);
+        for(unsigned owner:{0x323e8cu,0x322df0u}) {
+            st64(sp+frame,owner);
+            screen_source::Primitive draw;
+            draw.count=2;draw.vertices[1].x=(1728+646)*16;
+            at1_widescreen::Patch::result_leaf_aperture(c,draw);
+            check(draw.projection==(owner==0x323e8c ?
+                screen_source::Projection::source_right_edge : screen_source::Projection::scene));
+        }
+    }
+
     constexpr std::array charge_owners{
         std::pair{0x4a7f98u,0x307a28u},std::pair{0x4a7ff8u,0x307a40u},std::pair{0x4a80e8u,0x307b28u}
     };

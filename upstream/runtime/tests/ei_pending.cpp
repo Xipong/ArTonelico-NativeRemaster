@@ -39,6 +39,61 @@ void syscall_with(std::uint32_t n, std::uint32_t a0, std::uint32_t a1 = 0, std::
 
 bool channel_pending(unsigned ch) { return (hw::dmac_pending() >> ch) & 1u; }
 
+void release_wait_thread() {
+    namespace kernel = ps2::kernel;
+    auto &c = ps2::g_cpu;
+    kernel::start_main_thread(kCaller, 0, 0, 0);
+    const int caller = kernel::current_thread();
+    syscall_with(0x29, 0, 32); // ChangeThreadPriority(self)
+    constexpr auto sema = 0x120000u, worker = sema + 64, status = worker + 64;
+    ps2::fill_ram(sema, 0, 192);
+    ps2::st32(sema + 4, 1); // max 1, initially empty
+    syscall_with(0x40, sema);
+    const auto sid = c.r[2].w[0];
+    ps2::st32(worker + 4, kCaller + 0x100);
+    ps2::st32(worker + 8, 0x130000);
+    ps2::st32(worker + 12, 0x2000);
+    ps2::st32(worker + 20, 8);
+    syscall_with(0x20, worker);
+    const int tid = c.r[2].sw[0];
+    syscall_with(0x22, tid);
+    check(tid > 0 && kernel::current_thread() == tid, "higher priority worker preempts its creator");
+    c.r[16].d[1] = 0x1111;
+    syscall_with(0x44, sid); // WaitSema
+    check(kernel::current_thread() == caller, "empty semaphore blocks the worker");
+    syscall_with(0x47, sid, status);
+    check(ps2::ld32(status + 12) == 1, "one semaphore waiter before ReleaseWaitThread");
+
+    c.r[16].d[1] = 0x2222;
+    c.r[2].sd[0] = -999; // must be replaced in the caller's saved context
+    syscall_with(0x2D, tid);
+    check(kernel::current_thread() == tid && c.r[16].d[1] == 0x1111 && c.r[2].sd[0] == -418,
+          "worker resumes with interrupted WaitSema result");
+    syscall_with(0x32, 0); // SleepThread returns control to the caller
+    check(kernel::current_thread() == caller && c.r[16].d[1] == 0x2222 && c.r[2].sd[0] == tid &&
+          c.pc == ((kCaller + 4) | ps2::kUnwind), "caller recovers its ReleaseWaitThread result and continuation");
+    syscall_with(0x47, sid, status);
+    check(ps2::ld32(status + 12) == 0, "released worker has left the semaphore queue");
+    syscall_with(0x42, sid);
+    syscall_with(0x45, sid);
+    check(c.r[2].w[0] == sid, "next signal remains available to PollSema");
+    syscall_with(0x45, sid);
+    check(c.r[2].sd[0] == -1, "one signal supplies exactly one permit");
+}
+
+void reuse_pending_alarm() {
+    auto &c = ps2::g_cpu;
+    syscall_with(0x18, 1, ps2::kHandlerReturn);
+    const auto id = c.r[2].w[0];
+    ps2::kernel::alarm_action(id)(); // due, but service has not run the callback
+    syscall_with(0x19, id);
+    syscall_with(0x18, 100, ps2::kHandlerReturn);
+    check(c.r[2].w[0] == id, "cancelled alarm slot is reused");
+    ps2::kernel::service(c);
+    syscall_with(0x18, 100, ps2::kHandlerReturn);
+    check(c.r[2].w[0] != id, "stale pending delivery did not consume the replacement alarm");
+}
+
 }  // namespace
 
 int main() {
@@ -112,6 +167,8 @@ int main() {
           c.r[5].d[1] == 0xFEDCBA9876543210ull && c.cop0[12] == (kEie | kIe),
           "nested sentinel handlers restore caller PC, full-width register and status");
 
+    release_wait_thread();
+    reuse_pending_alarm();
     std::printf("ei pending: %d failed\n", failed);
     return failed ? 1 : 0;
 }

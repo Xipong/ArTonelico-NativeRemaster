@@ -9,6 +9,15 @@ test_iop_masked_delivery = NativeProgram(
 ).test(timeout=10)
 
 
+test_iop_masked_cpu = NativeProgram(
+    ('tests/runtime/iop_masked_cpu.cpp', 'upstream/runtime/runtime/src/iop/kernel.cpp',
+     'upstream/runtime/runtime/src/iop/cpu.cpp'),
+    includes=('upstream/runtime/runtime/src', 'upstream/runtime/runtime/include'),
+    flags=('-O2', *SECTIONS),
+    link=('-Wl,--gc-sections',),
+).test(timeout=10)
+
+
 test_sif_observes_only_its_ee_ranges = NativeProgram(
     ('tests/runtime/iop_sif_observation.cpp',),
     includes=('upstream/runtime/runtime/src', 'upstream/runtime/runtime/include', 'upstream/runtime/engine/include', 'native'),

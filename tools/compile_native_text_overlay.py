@@ -197,8 +197,7 @@ def exact_keys(obj, keys, label):
         raise ValueError('invalid schema: ' + label)
 
 
-def lower(source_segments, target_segments, font_pairs, *, western_ellipsis=True,
-          choice_source=b''):
+def lower(source_segments, target_segments, font_pairs, *, choice_source=b''):
     validate_virtual_font_domain(font_pairs)
     literal = choice_literal(choice_source)
     cleaned = resources.validate_segments(source_segments, target_segments)
@@ -222,7 +221,7 @@ def lower(source_segments, target_segments, font_pairs, *, western_ellipsis=True
                 if ch == '\u2028':
                     parts.append(b'CR')
                     continue
-                if ch in VIRTUAL_PUNCTUATION and (ch != '…' or western_ellipsis):
+                if ch in VIRTUAL_PUNCTUATION:
                     parts.append(VIRTUAL_PUNCTUATION[ch])
                     continue
                 if ch in VIRTUAL_ASCII:

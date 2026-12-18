@@ -5,6 +5,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -47,6 +48,10 @@ bool g_watch_on = false;
 std::uint32_t g_watch_base{}, g_watch_end{};
 void watch_hit(std::uint32_t, std::uint32_t, const char*) { throw std::runtime_error("unexpected RAM watch"); }
 void breakpoint(Cpu&, unsigned) { throw std::runtime_error("unexpected room breakpoint"); }
+std::uint32_t cfc2(Cpu& c, std::uint32_t reg) {
+    check(reg == 22, "unexpected projectile VU register");
+    return c.vu0.q;
+}
 bool preempt(Cpu& c) {
     c.budget = 100000;
     if (std::exchange(move_on_refill, false)) {
@@ -303,11 +308,57 @@ Work scripted_volume_query(unsigned entry, bool host) {
     return work;
 }
 
+
+void check_projectile_volume() {
+    constexpr auto Shot = Actor + 0x400, Position = Shot + 0x200, Hit = Position + 0x10;
+    const auto put = [](std::uint32_t address, float value) {
+        st32(address, std::bit_cast<std::uint32_t>(value));
+    };
+    const auto trace = [&](bool native, float x, float y, std::uint32_t flags) {
+        constexpr float z = 22.075f * at1::field_grid::kCellSize;
+        set_extent(A, 31.f, 21.8f, 4.4f, 33.2f, 22.8f, 12.4f, !native);
+        if (native) {
+            // The old planes are now other guest fields, not even plausible floats.
+            for (unsigned i = 0; i < 6; ++i) st32(A + 4 + i * 4, i % 2 ? 1u : 0x013dce02u);
+        }
+        st32(A + 176, flags);
+        put(Shot + 24, 24.9f);
+        put(Shot + 96, x);
+        put(Shot + 100, y - 31.95f);
+        put(Shot + 104, z);
+        put(Position, x);
+        put(Position + 4, y);
+        put(Position + 8, z);
+        st32(Hit, 0);
+        auto c = cpu(A);
+        c.r[5].w[0] = Shot;
+        c.r[6].w[0] = Position;
+        c.r[7].w[0] = Hit;
+        (native ? installed::projectile : installed_raw::projectile)(c, 0x1bb848, 0);
+        check(c.pc == Return && c.r[29].w[0] == Stack, "projectile volume changed the return boundary");
+        return std::array{c.r[2].w[0], ld32(Hit), ld32(Shot + 100), ld32(Position + 4)};
+    };
+    constexpr float x = 32.5f * at1::field_grid::kCellSize;
+    for (const auto [px, y, flags, expected] : {
+            std::tuple{x, -66.1f, 0x301u, A},        // projectile inside the destructible panel
+            std::tuple{x, -240.f, 0x301u, 0u},       // above the vertical extent
+            std::tuple{x + 240.f, -66.1f, 0x301u, 0u}, // beside the panel
+            std::tuple{x, -66.1f, 0x101u, 0u},       // scenery that doesn't receive projectile hits
+            std::tuple{x, -66.1f, 0x201u, 0u}}) {    // inactive volume
+        const auto stock = trace(false, px, y, flags);
+        check(stock[1] == expected && stock[0] == (expected != 0), "stock projectile fixture missed its expected branch");
+        if (trace(true, px, y, flags) != stock) {
+            throw std::runtime_error("projectile contact disagrees with retail for flags " + std::to_string(flags) +
+                                     " at x=" + std::to_string(px) + ", y=" + std::to_string(y));
+        }
+    }
+}
+
 }
 
 int main(int argc, char** argv) {
     check(argc == 2, "retail ELF required");
-    ee_fixture::load_retail_payload(argv[1], g_ram, 9974324);
+    ee_fixture::load_retail_payload(argv[1], g_ram);
     const auto set_extent = [](auto room, float left) {
         st32(room + 4, std::bit_cast<std::uint32_t>(left));
         st32(room + 8, std::bit_cast<std::uint32_t>(0.f));
@@ -425,4 +476,5 @@ int main(int argc, char** argv) {
               "a disjoint room volume still entered the authored receiver");
     }
     check_other_owned_predicates();
+    check_projectile_volume();
 }

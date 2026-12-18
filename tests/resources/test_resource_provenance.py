@@ -10,13 +10,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import hashlib
 import json
 import os
-import shlex
 import struct
-import subprocess
 import unittest
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[2]
+from native_fixture_build import NativeProgram, ROOT, SANITIZERS, SECTIONS, WARNINGS, run_native
 sys.path.insert(0, str(ROOT / 'tools'))
 import artonelico_resources as ar
 import asset_registry as registry
@@ -52,6 +50,33 @@ def source_fixture(out, formats=((0x14, 4, 16, 4), (0x13, 5, 256, 8), (0, 3, 0, 
                                    table_offset=0x200, member_ordinals=[3 + i * 5 for i in range(len(members))])
 
 
+def provenance_program(out, bindings, *, direct=False):
+    cases = []
+    for file, binding, expected in bindings:
+        strings = [binding[k] for k in ('elf_sha256', 'blob_sha256', 'pack_sha256')]
+        ints = [binding[k] for k in ('blob_bytes', 'asset_count', 'root_ordinal', 'root_sector',
+                                     'root_size', 'inner_elf_offset')]
+        cpp = ','.join([*map(json.dumps, strings), *(str(i) + 'u' for i in ints), json.dumps(binding['root_name'])])
+        cases.append('{%s,{%s},{%s}}' % (json.dumps(file), cpp, ','.join(map(json.dumps, expected))))
+    (out / 'source_provenance_cases.hpp').write_text(
+        'struct SourceCase { const char *file; PackageBinding binding; std::vector<std::string> ids; };\n'
+        'static const SourceCase source_cases[] = {\n' + ',\n'.join(cases) + '\n};\n')
+    runtime = ROOT / 'upstream/runtime/runtime'
+    gpu = runtime / 'src/render/gpu'
+    debug = () if direct else ('-g',)
+    if not direct and os.environ.get('AT1_RESOURCE_SANITIZE') == '1':
+        debug += (*SANITIZERS, '-fno-omit-frame-pointer')
+    return NativeProgram(
+        sources=('tests/resources/resource_provenance_cpu.cpp', gpu / 'at1_hd_textures.cpp',
+                 'native/at1_native_resources.cpp', 'native/at1_resource_package.cpp', 'native/at1_resource_file.cpp'),
+        includes=(out, gpu, runtime / 'src', runtime / 'include', 'upstream/runtime/engine/include',
+                  'native', 'src', 'tests', 'upstream/runtime/engine/vulkan/include'),
+        flags=('-O1', *debug, '-ffp-contract=off', '-pthread', *SECTIONS, *WARNINGS,
+               '-Wno-unused-function', '-Wno-missing-field-initializers'),
+        compiler='g++', link=('-Wl,--gc-sections',), timeout=180,
+    ).build(out / ('direct-color-source' if direct else 'source-provenance'))
+
+
 class ResourceProvenance(unittest.TestCase):
     def setUp(self):
         owned = tempfile.TemporaryDirectory(prefix='native-resource-', dir=os.environ.get('AGENT_OUT_DIR'))
@@ -64,35 +89,9 @@ class ResourceProvenance(unittest.TestCase):
         blob, receipt = source_fixture(out, formats=((2, 1, 0, 16), (10, 1, 0, 16),
                                                     (1, 2, 0, 24), (0, 3, 0, 32)))
         (out / 'direct-color.at1res').write_bytes(blob)
-        strings = [receipt[k] for k in ('elf_sha256', 'blob_sha256', 'pack_sha256')]
-        ints = [receipt[k] for k in ('blob_bytes', 'asset_count', 'root_ordinal', 'root_sector',
-                                    'root_size', 'inner_elf_offset')]
-        cpp = ','.join([*map(json.dumps, strings), *(str(i) + 'u' for i in ints),
-                        json.dumps(receipt['root_name'])])
-        (out / 'source_provenance_cases.hpp').write_text(
-            'struct SourceCase { const char *file; PackageBinding binding; std::vector<std::string> ids; };\n'
-            'static const SourceCase source_cases[] = {{"direct-color.at1res",{' + cpp + '},{}}};\n')
-        runtime = ROOT / 'upstream/runtime/runtime'
-        gpu = runtime / 'src/render/gpu'
-        flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-pthread',
-                 '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-Wall', '-Wextra',
-                 '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']
-        includes = [out, gpu, runtime / 'src', runtime / 'include', runtime.parent / 'engine/include',
-                    ROOT / 'native', ROOT / 'src', ROOT / 'tests', ROOT / 'upstream/runtime/engine/vulkan/include']
-        binary = out / 'direct-color-source'
-        built = subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), *flags,
-                                *('-I' + str(p) for p in includes),
-                                str(ROOT / 'tests/resources/resource_provenance_cpu.cpp'),
-                                str(gpu / 'at1_hd_textures.cpp'), str(ROOT / 'native/at1_native_resources.cpp'), str(ROOT / 'native/at1_resource_package.cpp'), str(ROOT / 'native/at1_resource_file.cpp'),
-                                '-o', str(binary)], capture_output=True, text=True, timeout=180)
-        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-        env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
-        env['PS2_AT1_SOURCE_TRACE'] = '0'
-        run = subprocess.run([str(binary), str(out), 'unused-font', '--direct-color'], env=env,
-                             capture_output=True, text=True, timeout=30)
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertIn('DIRECT_COLOR_SOURCE PASS', run.stdout)
-        print(run.stdout.strip())
+        binary = provenance_program(out, [('direct-color.at1res', receipt, [])], direct=True)
+        run_native(binary, out, 'unused-font', '--direct-color', drop_prefixes=('PS2_',),
+                   environment={'PS2_AT1_SOURCE_TRACE': '0'}, expect=('DIRECT_COLOR_SOURCE PASS',))
 
     def test_source_package_image_palette_and_replacement_selection(self):
         out = self.out
@@ -105,43 +104,13 @@ class ResourceProvenance(unittest.TestCase):
         for i in range(defaults['asset_count']):
             name = raw[128 + i * 224:128 + i * 224 + 64].split(b'\0')[0].decode('ascii')
             ids.append(registry.asset_id(('RPK.BIN', defaults['root_name']), name))
-        cases = []
-        for file, binding, expected in [('arbitrary.at1res', receipt, [r['asset_id'] for r in receipt['assets']]),
-                                        (str(font), defaults, ids)]:
-            strings = [binding[k] for k in ('elf_sha256', 'blob_sha256', 'pack_sha256')]
-            ints = [binding[k] for k in ('blob_bytes', 'asset_count', 'root_ordinal', 'root_sector', 'root_size', 'inner_elf_offset')]
-            cpp = ','.join([*map(json.dumps, strings), *(str(i) + 'u' for i in ints), json.dumps(binding['root_name'])])
-            cases.append('{%s,{%s},{%s}}' % (json.dumps(file), cpp, ','.join(map(json.dumps, expected))))
-        (out / 'source_provenance_cases.hpp').write_text(
-            'struct SourceCase { const char *file; PackageBinding binding; std::vector<std::string> ids; };\n'
-            'static const SourceCase source_cases[] = {\n' + ',\n'.join(cases) + '\n};\n')
-        runtime = ROOT / 'upstream/runtime/runtime'
-        gpu = runtime / 'src/render/gpu'
-        flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-pthread',
-                 '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-Wall', '-Wextra',
-                 '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']
-        if os.environ.get('AT1_RESOURCE_SANITIZE') == '1':
-            flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie']
-        includes = [out, gpu, runtime / 'src', runtime / 'include', runtime.parent / 'engine/include',
-                    ROOT / 'native', ROOT / 'src', ROOT / 'tests', ROOT / 'upstream/runtime/engine/vulkan/include']
-        binary = out / 'source-provenance'
-        cmd = [*shlex.split(os.environ.get('CXX', 'g++')), *flags,
-               *('-I' + str(p) for p in includes), str(ROOT / 'tests/resources/resource_provenance_cpu.cpp'),
-               str(gpu / 'at1_hd_textures.cpp'), str(ROOT / 'native/at1_native_resources.cpp'), str(ROOT / 'native/at1_resource_package.cpp'), str(ROOT / 'native/at1_resource_file.cpp'), '-o', str(binary)]
-        built = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-        env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
-        env['PS2_AT1_SOURCE_TRACE'] = '0'
-        run = subprocess.run([str(binary), str(out), str(font)], env=env, capture_output=True, text=True, timeout=90)
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertIn('RESOURCE_PROVENANCE PASS', run.stdout)
-        print(run.stdout.strip())
-        env['PS2_AT1_SOURCE_TRACE'] = '0'
-        automatic = subprocess.run([str(binary), str(out), str(font), '--source-keys'], env=env,
-                                   capture_output=True, text=True, timeout=90)
-        self.assertEqual(automatic.returncode, 0, automatic.stdout + automatic.stderr)
-        self.assertIn('SOURCE_PUBLICATION PASS', automatic.stdout)
-        print(automatic.stdout.strip())
+        binary = provenance_program(out, [
+            ('arbitrary.at1res', receipt, [r['asset_id'] for r in receipt['assets']]),
+            (str(font), defaults, ids),
+        ])
+        for args, marker in (((), 'RESOURCE_PROVENANCE PASS'), (('--source-keys',), 'SOURCE_PUBLICATION PASS')):
+            run_native(binary, out, font, *args, timeout=90, drop_prefixes=('PS2_',),
+                       environment={'PS2_AT1_SOURCE_TRACE': '0'}, expect=(marker,))
         profile.validate_manifest(ROOT)
         from native_header_delivery import check_resource_header
         check_resource_header('at1_resource_identity.hpp')

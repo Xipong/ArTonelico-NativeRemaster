@@ -295,7 +295,7 @@ void write_audio_dumps() {
 bool enumerate_audio_choices(std::vector<std::string>& names) {
     return g_audio_ops.trace_call("enumerate_audio_choices",[&]{return AudioOutputOps::enumerate(names);});
 }
-std::string audio_output_label(const std::string& exact) {
+ps2::at1_system_menu::AudioOutputLabel audio_output_label(const std::string& exact) {
     g_audio_choices.refresh(SDL_GetTicks64(),enumerate_audio_choices);
     return ps2sound::output_choice_label(g_audio_choices.choices(),exact);
 }
@@ -372,7 +372,7 @@ void initialize_audio(int buffer_frames, bool muted) {
     ps2sound::PipeConfig config;
     const std::string stretch = ps2::os::env("PS2_AUDIO_STRETCH"), stretch_max = ps2::os::env("PS2_AUDIO_STRETCH_MAX");
     config.stretch = stretch != "0";
-    // Compatibility trim for an explicitly configured final output level.
+    // Apply the final output trim for this launch only.
     // The game owns BGM/SE; the PC preview never reads or writes this trim.
     if (const auto volume = ps2::os::env("PS2_MASTER_VOLUME"); !volume.empty()) try {
         config.master_volume = at1_player_settings::master_volume(volume);

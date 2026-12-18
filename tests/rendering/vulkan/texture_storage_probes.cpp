@@ -59,7 +59,13 @@ int main(int argc, char **argv) try {
         std::array<std::uint32_t,8> header{};
         read(input,header.data(),header.size());
         const auto [setup_words,arena_words,format,width,height,texture_words,pixels,workgroups]=header;
-        require(setup_words>=60 && arena_words>0 && format>=1 && format<=5,"invalid texture fixture descriptor");
+        // The style shader reads one (filter, u, v) triple per invocation
+        // immediately after the raster record. BC reads only the record.
+        const bool style=entry=="style_probe";
+        const auto expected_words=44ull+(style ? 3ull*pixels : 0);
+        require(setup_words==expected_words && (!style || workgroups==pixels),
+                "unexpected raster record or texture probe count");
+        require(arena_words>0 && format>=1 && format<=5,"invalid texture fixture descriptor");
         std::vector<std::uint32_t> setup(setup_words),arena(arena_words),image(texture_words);
         read(input,setup.data(),setup.size());
         read(input,arena.data(),arena.size());
@@ -67,7 +73,9 @@ int main(int argc, char **argv) try {
         const auto setups=gpu.buffer(setup.size()*4,At1VkBufferUsage_Storage,setup.data());
         auto hd=std::make_shared<at1::hd::Image>();
         hd->width=width;hd->height=height;hd->format=format;hd->blocks=std::move(image);
-        const auto texture=decoded.acquire_replacement(hd,replacement_requires_exact_alpha(setup.data()));
+        const Owned<At1VkEncoder, at1VkEncoderRelease> encoder(at1VkBeginEncoding(gpu.device.get()));
+        require(bool(encoder), "begin texture fixture encoder");
+        const auto texture=decoded.acquire_replacement(hd,replacement_requires_exact_alpha(setup.data()),encoder.get());
         require(texture && texture->texture,"create sampled replacement texture view");
         At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,
             AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
@@ -83,8 +91,6 @@ int main(int argc, char **argv) try {
         result_entry.binding = 3;
         result_entry.buffer = storage.get();
         const auto results = group(gpu, output_layout, &result_entry, 1);
-        const Owned<At1VkEncoder, at1VkEncoderRelease> encoder(at1VkBeginEncoding(gpu.device.get()));
-        require(bool(encoder), "begin texture fixture encoder");
         At1VkComputeDispatch dispatch{};
         dispatch.pipeline=pipeline.get();
         dispatch.sets[0]={inputs.get(),0,nullptr};

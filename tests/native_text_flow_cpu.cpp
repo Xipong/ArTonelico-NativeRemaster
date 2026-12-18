@@ -18,6 +18,39 @@ int main() {
     assert(out.bytes==expected && out.lines==3);
     assert((out.offsets==std::vector<std::uint32_t>{0,1,2,9,10,13}));
     assert((out.advances==std::vector<std::uint32_t>{7,7,3,7,7,7}));
+    // A soft ellipsis is only a usable sentence boundary before a Russian
+    // uppercase continuation. Avoid inventing breaks after decimals/initials.
+    const auto preferred=[](std::u32string_view text) {
+        std::vector<flow::Token> glyphs;
+        for(unsigned i=0;i<text.size();++i)
+            glyphs.push_back(flow::glyph(i*2,0,text[i],8,text[i]==U' '?0:8));
+        flow::mark_dialogue_prose(glyphs,[&](unsigned byte){return text[byte/2];});
+        return std::count_if(glyphs.begin(),glyphs.end(),[](const auto &g){return g.prose_break==flow::ProseBreak::sentence;});
+    };
+    assert(preferred(U"В нижнем мире… Совсем не как дома.")==1);
+    assert(preferred(U"Я немного… устала.")==0);
+    assert(preferred(U"П. Сидоров, маршрут 3. Москва")==0);
+    assert(preferred(U"Правда?! Потом проверим.")==1);
+    // A weak boundary preference can settle a tie between two legal
+    // wraps, but must never veto the only break. No dialogue text is golden.
+    const auto soft_break=[](std::u32string_view text,unsigned width,unsigned at) {
+        Bytes source(text.size()*2,'X');source.push_back(0);
+        std::vector<flow::Token> glyphs;
+        for(unsigned i=0;i<text.size();++i)
+            glyphs.push_back(flow::glyph(i*2,0,text[i],1,text[i]==U' '?0:1));
+        glyphs[at].prose_break=flow::ProseBreak::discouraged;
+        flow::Layout planned;
+        assert(flow::plan(source,glyphs,width,planned,flow::Wrap::dialogue_prose,2)==flow::Error::none);
+        assert(planned.lines==2 && planned.advances.size()==text.size());
+        const auto cut=std::find(planned.bytes.begin(),planned.bytes.end(),'C');
+        assert(cut!=planned.bytes.end() && cut[1]=='R');
+        const auto offset=std::size_t(cut-planned.bytes.begin());
+        planned.bytes.erase(cut,cut+2);
+        assert(planned.bytes==source);
+        return offset;
+    };
+    assert(soft_break(U"aaa aaa aaa",7,7)==8);
+    assert(soft_break(U"aaa aaa",3,3)==8);
     const auto saved=out;
     auto refuse=[&](const Bytes &bytes,const std::vector<flow::Token> &runs,unsigned width,flow::Error wanted){
         assert(flow::plan(bytes,runs,width,out)==wanted);
@@ -183,7 +216,7 @@ int main() {
     // greedily filled, including the exact reported Impulse translation.
     // These are controlled 10-unit glyphs, not Windows font measurements.
     const auto readable=[&](std::u32string_view value,unsigned width,flow::Layout &result,
-                            flow::Wrap wrap=flow::Wrap::readable) {
+                            flow::Wrap wrap=flow::Wrap::readable, unsigned limit=20) {
         Bytes bytes;std::vector<flow::Token> measured;
         for(unsigned i=0;i<value.size();++i) {
             const auto offset=unsigned(bytes.size());
@@ -200,7 +233,7 @@ int main() {
             measured.push_back(token);
         }
         bytes.push_back(0);
-        return flow::plan(bytes,measured,width,result,wrap);
+        return flow::plan(bytes,measured,width,result,wrap,limit);
     };
     const auto decode=[](std::u32string_view value,const flow::Layout &layout) {
         std::vector<std::u32string> lines(1);
@@ -226,6 +259,34 @@ int main() {
            balanced.bytes[offset+2]=='C' && balanced.bytes[offset+3]=='R')
             assert(balanced.advances[i]==0);
     }
+    // A card can spend its fourth row on stronger sentence boundaries.
+    // The ordinary layout keeps its three-row minimum at the same width.
+    constexpr auto sentences=U"AA. BB. CCC DDDD. E FFF GGG. HHHHH";
+    assert(readable(sentences,100,balanced)==flow::Error::none);
+    assert((decode(sentences,balanced)==std::vector<std::u32string>{
+        U"AA. BB. CCC",U"DDDD. E FFF",U"GGG. HHHHH"}));
+    assert(readable(sentences,100,balanced,flow::Wrap::readable,4)==flow::Error::none);
+    assert((decode(sentences,balanced)==std::vector<std::u32string>{
+        U"AA. BB.",U"CCC DDDD.",U"E FFF GGG.",U"HHHHH"}));
+
+    // Mix automatic breaks with consecutive and terminal authored CRs.
+    // Keep trailing blanks in the stream but suppress their advance.
+    constexpr auto mixed=U"AA  BB\n\nCC DD\n";
+    assert(readable(mixed,20,balanced,flow::Wrap::readable,6)==flow::Error::none);
+    assert((decode(mixed,balanced)==std::vector<std::u32string>{U"AA",U"BB",U"",U"CC",U"DD",U""}));
+    assert((balanced.offsets==std::vector<std::uint32_t>{0,2,4,6,10,12,18,20,22,26,28}));
+    assert((balanced.advances==std::vector<std::uint32_t>{10,10,0,0,10,10,10,10,0,10,10}));
+    const auto full_card=balanced;
+    assert(readable(mixed,20,balanced,flow::Wrap::readable,5)==flow::Error::lines);
+    assert(readable(mixed,19,balanced,flow::Wrap::readable,5)==flow::Error::width);
+    Bytes packed(4095,'A');
+    packed[4093]=' ';
+    packed.push_back(0);
+    const std::vector<flow::Token> packed_tokens{
+        {0,4093,10,10,1,1,true},{4093,1,5,0,1,1,true,true,false,true},{4094,1,10,10,1,1,true}};
+    assert(flow::plan(packed,packed_tokens,10,balanced,flow::Wrap::readable)==flow::Error::bytes);
+    assert(balanced.bytes==full_card.bytes && balanced.offsets==full_card.offsets &&
+           balanced.advances==full_card.advances && balanced.lines==full_card.lines);
     constexpr std::u32string_view quantity=U"А 250 000 Б";
     assert(readable(quantity,65,balanced)==flow::Error::none);
     const auto numeric=decode(quantity,balanced);

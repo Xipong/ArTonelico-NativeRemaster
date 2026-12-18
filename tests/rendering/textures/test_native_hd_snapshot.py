@@ -1,30 +1,19 @@
 """Owned original/DDS materials through the real native image Consumer."""
 import os
 from pathlib import Path
-import shlex
-import subprocess
-
-ROOT = Path(__file__).resolve().parents[3]
+from native_fixture_build import ROOT, SECTIONS, WARNINGS, NativeProgram, run_native
 
 
 def test_original_and_selected_texture_snapshots(tmp_path):
     runtime = Path(os.environ.get('AT1_RUNTIME_ROOT', ROOT / 'upstream/runtime'))
     gpu = runtime / 'runtime/src/render/gpu'
-    binary = tmp_path / 'native-hd-snapshot'
-    flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-pthread',
-             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-             '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']
+    flags = ('-O1', '-g', '-ffp-contract=off', '-pthread', *SECTIONS, '-Wl,--gc-sections',
+             *WARNINGS, '-Wno-unused-function', '-Wno-missing-field-initializers')
     if os.environ.get('AT1_HD_SANITIZE') == '1':
-        flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
-    includes = ['-I' + str(p) for p in (tmp_path, gpu, ROOT / 'native', ROOT / 'tests')]
-    result = subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), *flags, *includes,
-                             str(ROOT / 'tests/rendering/textures/native_hd_snapshot_cpu.cpp'),
-                             str(gpu / 'at1_hd_textures.cpp'), '-o', str(binary)],
-                            capture_output=True, text=True, timeout=180)
-    assert result.returncode == 0, result.stdout + result.stderr
-    env = {key: value for key, value in os.environ.items() if not key.startswith('PS2_')}
-    result = subprocess.run([str(binary), str(tmp_path / 'pack')], env=env,
-                            capture_output=True, text=True, timeout=90)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert 'NATIVE_HD_SNAPSHOT PASS' in result.stdout
-    print(result.stdout.strip())
+        flags += ('-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie')
+    binary = NativeProgram(
+        ('tests/rendering/textures/native_hd_snapshot_cpu.cpp', gpu / 'at1_hd_textures.cpp'),
+        includes=(tmp_path, gpu, 'native', 'tests'), flags=flags, compiler='g++', timeout=180,
+    ).build(tmp_path / 'native-hd-snapshot')
+    run_native(binary, tmp_path / 'pack', drop_prefixes=('PS2_',),
+               expect=('NATIVE_HD_SNAPSHOT PASS',), timeout=90)

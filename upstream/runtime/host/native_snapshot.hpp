@@ -1,6 +1,7 @@
 #pragma once
 
 // Optional diagnostic closing snapshot, not a presentation/input substitute.
+#include "../runtime/include/ps2/rgb.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -37,14 +38,13 @@ inline bool path_for(const std::string &utf8, std::filesystem::path &path, std::
     if (!std::filesystem::is_directory(path.parent_path(), ec) || ec) { error = "snapshot parent directory does not exist/is inaccessible"; return false; }
     return true;
 }
-inline bool write_ppm(const std::filesystem::path &path, const std::vector<std::uint32_t> &pixels,
+inline bool write_ppm(const std::filesystem::path &path, std::vector<std::uint32_t> &pixels,
                       std::uint32_t width, std::uint32_t height, std::string &error) {
     const std::uint64_t count = static_cast<std::uint64_t>(width) * height;
-    if (!width || !height || count != pixels.size() || static_cast<std::uint64_t>(width) * 3 > std::numeric_limits<std::size_t>::max()) {
+    if (!width || !height || count != pixels.size()) {
         error = "native display returned invalid dimensions/pixel count"; return false;
     }
     const auto header = "P6\n" + std::to_string(width) + " " + std::to_string(height) + "\n255\n";
-    std::vector<unsigned char> row(static_cast<std::size_t>(width) * 3);
 #ifdef _WIN32
     HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) { error = "cannot exclusively create snapshot (Win32 " + std::to_string(GetLastError()) + ")"; return false; }
@@ -67,16 +67,7 @@ inline bool write_ppm(const std::filesystem::path &path, const std::vector<std::
         return true;
     };
 #endif
-    bool ok = write(header.data(), header.size());
-    for (std::uint32_t y = 0; y < height && ok; ++y) {
-        for (std::uint32_t x = 0; x < width; ++x) {
-            const auto rgba = pixels[static_cast<std::size_t>(y) * width + x];
-            row[x * 3] = static_cast<unsigned char>(rgba);
-            row[x * 3 + 1] = static_cast<unsigned char>(rgba >> 8);
-            row[x * 3 + 2] = static_cast<unsigned char>(rgba >> 16);
-        }
-        ok = write(row.data(), row.size());
-    }
+    bool ok = write(header.data(), header.size()) && write(ps2::compact_rgb(pixels), pixels.size() * 3);
 #ifdef _WIN32
     ok = (FlushFileBuffers(file) != 0) && ok;
     ok = (CloseHandle(file) != 0) && ok;

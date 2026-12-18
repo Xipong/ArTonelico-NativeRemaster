@@ -11,6 +11,8 @@ import zipfile
 
 import pytest
 
+from native_package_profile_fixture import bind_fixture_compilation
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('_cursor_export_fixture', ROOT / 'tests/test_package_port.py')
 fixture = importlib.util.module_from_spec(spec)
@@ -23,15 +25,12 @@ def case():
     value = fixture.ExportTests('runTest')
     value.setUp()
     try:
-        fixture.put(value.runtime, 'host/at1_cursor.hpp', '// fixture window cursor consumer\n')
-        fixture.put(value.runtime, 'cmake/embed-cursors.cmake', '# fixture embedded cursor producer\n')
-        for name in port.CURSOR_FILES:
-            data = (ROOT / name).read_bytes()
-            fixture.put(value.project, name, data)
-        for name in ('assets/cursors/at1-crystal.svg', 'tools/build_input_cursor.py'):
+        for name in ('host/at1_cursor.hpp', 'host/controller_motion.hpp', 'cmake/embed-cursors.cmake'):
+            fixture.put(value.runtime, name, (ROOT / 'upstream/runtime' / name).read_bytes())
+        for name in (*port.CURSOR_FILES, 'assets/cursors/at1-crystal.svg', 'tools/build_input_cursor.py'):
             fixture.put(value.project, name, (ROOT / name).read_bytes())
         value.native_receipt['cursor_assets'] = {n: port.binding(value.project / n) for n in port.CURSOR_FILES}
-        value.rebind_runtime_receipt()
+        bind_fixture_compilation(value, port, fixture.json_put)
         yield value
     finally:
         value.doCleanups()
@@ -74,12 +73,16 @@ def test_cursor_payload_or_producer_drift_refused(case, damage):
     else:
         case.native_receipt['cursor_assets'][name]['sha256'] = '0' * 64
         fixture.json_put(case.nb, 'build-receipt.json', case.native_receipt)
-    case.call(success=False)
+    error = case.call(success=False)['error']
+    if damage == 'missing':
+        assert name in error
+    else:
+        assert 'cursor producer/canonical asset binding mismatch' in error
 
 
 def test_source_bound_to_old_loose_cursor_loader_is_refused(case):
     (case.runtime / 'cmake/embed-cursors.cmake').unlink()
-    case.rebind_runtime_receipt()
+    bind_fixture_compilation(case, port, fixture.json_put)
     assert 'embedded cursor producer' in case.call(success=False)['error']
 
 

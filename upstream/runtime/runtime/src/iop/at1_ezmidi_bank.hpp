@@ -15,7 +15,6 @@ namespace ps2::iop::at1_ezmidi {
 struct Wave {
     std::uint32_t first_block{}, block_count{};
     std::uint16_t rate{};
-    bool loops{};
 };
 
 struct EffectTimbre {

@@ -1,8 +1,13 @@
 #pragma once
 #include <cstdint>
+#include <memory>
 #include "native_input_geometry.hpp"
 
 namespace ps2 {
+namespace at1_battle_pointer { struct Snapshot; }
+// Sealed on EE. Graphics transports it with that exact source and its
+// completed display receipt; it never consults the live encounter.
+using BattleReceipt=std::shared_ptr<const at1_battle_pointer::Snapshot>;
 // native queue aspect: 0 inherits the ordinary 4:3 mode, 1 forces 4:3, 2 forces 16:9.
 // Unknown/missing wide stamps must not bless host-normalized pointer geometry.
 inline constexpr bool native_pointer_viewport_matches(bool requested_wide,
@@ -16,7 +21,7 @@ inline constexpr bool native_pointer_viewport_matches(bool requested_wide,
 // viewport_matches compares the queued render aspect with host normalization.
 // False still seals source keyboard ownership, but cannot authenticate pointer geometry.
 // Intentional playout reserves storage; only a display ACK admits input.
-void native_pointer_submitted(std::uint64_t frame,bool viewport_matches,unsigned playout_ticks);
+BattleReceipt native_pointer_submitted(std::uint64_t frame,bool viewport_matches,unsigned playout_ticks);
 // Host-only provenance rides along the retained picture and async completion.
 // Guest frames are already bounded to 32 bits by the native queue. Zero is an
 // untracked redraw; never map it to a pending source after a timeline change.
@@ -33,5 +38,5 @@ inline constexpr std::uint32_t native_pointer_source_timeline(std::uint64_t sour
 // Presentation owner -> EE modal coordinator mailbox. Exact queued source;
 // false also retires a failed/skipped surface presentation. Never reads RAM.
 void native_pointer_presented(std::uint64_t source, bool success, bool source_viewport_matches = true,
-                              desktop_input::GeometryReceipt geometry = {});
+                              desktop_input::GeometryReceipt geometry = {}, BattleReceipt battle = {});
 }

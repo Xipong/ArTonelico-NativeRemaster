@@ -5,12 +5,6 @@
 #include "vu.hpp"
 #include "vu_decode.hpp"
 
-#if defined(__SSE4_1__)
-#include <smmintrin.h>
-#elif defined(__SSE2__)
-#include <emmintrin.h>
-#endif
-
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -18,30 +12,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <vector>
 
 #define PS2_VU_INLINE inline __attribute__((always_inline))
 
 namespace ps2::vu {
-
-std::uint32_t itop();
-void interpret(std::uint32_t pc);
-// AOT VU0 checks for a host stop at the same interval as the reference loop.
-bool stopped();
-// A compiled VU0 program that calls subroutines (vurecomp_gen.cpp, vu0_calls): the key of the program that starts at `entry` in the VU0
-// code memory as it is now, and the way out when a call goes somewhere the program does not know (the registers and data memory are
-// already back as they were at the start; the whole program runs in the interpreter).
-std::uint64_t vu0_key(std::uint32_t entry);
-void vu0_restart(std::uint32_t entry);
-
-using ProgramFn = void (*)(Vu0Regs &r, std::uint8_t *mem);
-
-struct Program {
-    std::uint64_t key;
-    ProgramFn function;
-};
-
-void register_programs(const Program *programs, std::uint32_t count);
 
 inline std::uint32_t lower_major(std::uint32_t lo) { return lo >> 25; }
 // Flag reads, ILW/ILWR, and XTOP/XITOP bypass the VI delay seen by branch operands.
@@ -81,63 +55,11 @@ inline bool is_branch(std::uint32_t lo) {
     const std::uint32_t op = lower_major(lo);
     return op == 0x20 || op == 0x21 || op == 0x24 || op == 0x25 || (op >= 0x28 && op <= 0x2F && op != 0x2A && op != 0x2B);
 }
-// A branch whose delay slot holds another branch: the compiled and the Wasm code leave it to the interpreter (upstream c243416).
-inline bool branch_in_delay_slot(const std::uint8_t *code, std::uint32_t mask, std::uint32_t pc) {
-    std::uint32_t lo, hi, next_lo, next_hi;
-    std::memcpy(&lo, code + (pc & mask), 4);
-    std::memcpy(&hi, code + ((pc + 4u) & mask), 4);
-    std::memcpy(&next_lo, code + ((pc + 8u) & mask), 4);
-    std::memcpy(&next_hi, code + ((pc + 12u) & mask), 4);
-    return !(hi & 0x80000000u) && is_branch(lo) && !(next_hi & 0x80000000u) && is_branch(next_lo);
-}
 inline bool is_jump_register(std::uint32_t lo) { return lower_major(lo) == 0x24 || lower_major(lo) == 0x25; }
 inline bool is_unconditional(std::uint32_t lo) { return lower_major(lo) == 0x20 || lower_major(lo) == 0x21; }
-inline bool links(std::uint32_t lo) { return lower_major(lo) == 0x21 || lower_major(lo) == 0x25; }
 inline std::uint32_t branch_target(std::uint32_t lo, std::uint32_t pc, std::uint32_t mask) {
     const std::int32_t imm11 = static_cast<std::int32_t>(lo << 21) >> 21;
     return (pc + 8u + static_cast<std::uint32_t>(imm11) * 8u) & mask;
-}
-
-inline std::vector<std::uint32_t> reachable(const std::uint8_t *code, std::uint32_t mask, std::uint32_t entry) {
-    // VU0 has 512 instruction pairs. A bitmap both
-    // suppresses repeats during the walk and produces canonical PC order.
-    assert(mask == 4095u);
-    std::array<std::uint64_t, 8> seen{};
-    std::vector<std::uint32_t> work;
-    std::uint32_t count = 0;
-    std::uint32_t pc = entry & mask;
-    for (;;) {
-        int stop_after = -1;
-        for (int guard = 0; guard < 4096; ++guard) {
-            auto &word = seen[pc >> 9];
-            const auto bit = std::uint64_t{1} << ((pc >> 3) & 63u);
-            if (word & bit) break;
-            word |= bit;
-            ++count;
-            if (stop_after == 0) break;
-            if (stop_after > 0) --stop_after;
-            std::uint32_t lo, hi;
-            std::memcpy(&lo, code + pc, 4);
-            std::memcpy(&hi, code + pc + 4, 4);
-            if (hi & 0x40000000u) stop_after = 0;
-            if (!(hi & 0x80000000u) && is_branch(lo)) {
-                if (!is_jump_register(lo)) work.push_back(branch_target(lo, pc, mask));
-                if (links(lo)) work.push_back((pc + 16u) & mask);
-                if (is_unconditional(lo) || is_jump_register(lo)) stop_after = 0;
-            }
-            pc = (pc + 8u) & mask;
-        }
-        if (work.empty()) break;
-        pc = work.back();
-        work.pop_back();
-    }
-    std::vector<std::uint32_t> sorted;
-    sorted.reserve(count);
-    for (std::uint32_t word = 0; word <= (mask >> 9); ++word) {
-        for (auto bits = seen[word]; bits; bits &= bits - 1)
-            sorted.push_back((word << 9) | (std::countr_zero(bits) << 3) | (entry & 7u));
-    }
-    return sorted;
 }
 
 inline std::uint32_t q_unit_latency(std::uint32_t lo, std::uint32_t hi) {
@@ -268,219 +190,6 @@ inline std::uint32_t issue_cycle(const VfUse &u, std::uint32_t cycle, const std:
     return u.q_wait ? std::max(cycle, q_ready) : cycle;
 }
 
-// The same bookkeeping done ahead of time for a compiled program, where the stall of every instruction is known. The state
-// before an instruction is how many cycles are left until each result it could wait for is ready (vector lanes 0 to 127,
-// integer registers 128 to 143, the quotient 144); the stall is the longest of those minus the cycle the instruction gets
-// anyway. Where two paths reach an instruction with different states and the stalls differ, the compiled program keeps the
-// index of the state it is in (`tracked`).
-constexpr unsigned kPipeVi = 128, kPipeQ = 144, kPipeSize = 145;
-using PipeState = std::array<std::uint8_t, kPipeSize>;
-
-inline unsigned pipe_stall(const PipeState &s, const VfUse &u) {
-    unsigned wait = 0;
-    for (unsigned i = 0; i < u.nr; ++i) wait = std::max<unsigned>(wait, s[u.lanes_read[i]]);
-    for (unsigned m = u.vi_reads; m; m &= m - 1u) wait = std::max<unsigned>(wait, s[kPipeVi + static_cast<unsigned>(__builtin_ctz(m))]);
-    if (u.q_wait) wait = std::max<unsigned>(wait, s[kPipeQ]);
-    return wait ? wait - 1u : 0u;
-}
-
-inline PipeState pipe_step(const PipeState &s, const VfUse &u, unsigned stall) {
-    PipeState o;
-    for (unsigned i = 0; i < kPipeSize; ++i) o[i] = s[i] > stall + 1u ? static_cast<std::uint8_t>(s[i] - stall - 1u) : 0;
-    for (unsigned i = 0; i < u.nw; ++i) o[u.lanes_written[i]] = 4;
-    if (u.vi_load) o[kPipeVi + u.vi_load] = 4;
-    if (u.q_set) o[kPipeQ] = u.q_set;
-    return o;
-}
-
-struct StallPlan {
-    struct Edge {
-        std::uint32_t from, to;
-        std::vector<std::uint8_t> next;  // the state index at `to` for each state index at `from`
-    };
-    bool ok = true;                                    // false: more paths than the plan keeps apart
-    bool any_tracked = false;
-    unsigned start = 0;                                // the state index at the entry
-    std::vector<std::uint8_t> stall;                   // by pc / 8: the stall, for the instructions every path agrees on
-    std::vector<std::uint8_t> tracked;                 // by pc / 8: the stall depends on the path
-    std::vector<std::vector<std::uint8_t>> by_state;   // by pc / 8, tracked ones: the stall in each state
-    std::vector<Edge> edges;                           // the edges into tracked instructions
-
-    const Edge *edge(std::uint32_t from, std::uint32_t to) const {
-        for (const Edge &e : edges)
-            if (e.from == from && e.to == to) return &e;
-        return nullptr;
-    }
-};
-
-// `jump_targets` (VU0 programs compiled with their subroutines, vurecomp_gen.cpp): where a jump through a register (JR, JALR) can go
-// from its delay slot. Without it such a jump leaves the program.
-inline StallPlan stall_plan(const std::uint8_t *code, std::uint32_t mask, const std::vector<std::uint32_t> &pcs, std::uint32_t entry,
-                            const std::vector<std::uint32_t> *jump_targets = nullptr) {
-    constexpr std::size_t kMaxStates = 24, kMaxSteps = 200000;
-    const std::size_t slots = (mask + 1u) / 8u;
-    StallPlan plan;
-    plan.stall.assign(slots, 0);
-    plan.tracked.assign(slots, 0);
-    plan.by_state.resize(slots);
-    entry &= mask;
-    std::vector<VfUse> use(slots);
-    std::vector<std::uint32_t> lower(slots, 0), upper(slots, 0);
-    std::vector<std::uint8_t> in(slots, 0), direct(slots, 0);
-    for (std::uint32_t pc : pcs) {
-        const std::size_t at = pc >> 3;
-        std::memcpy(&lower[at], code + pc, 4);
-        std::memcpy(&upper[at], code + pc + 4, 4);
-        use[at] = vf_use(lower[at], upper[at]);
-        in[at] = 1;
-    }
-    direct[entry >> 3] = 1;
-    std::vector<std::uint32_t> dynamic;
-    if (jump_targets)
-        for (std::uint32_t t : *jump_targets)
-            if (in[(t & mask) >> 3]) {
-                dynamic.push_back(t & mask);
-                direct[(t & mask) >> 3] = 1;
-            }
-    for (std::uint32_t pc : pcs) {
-        const std::size_t at = pc >> 3;
-        if (!(upper[at] & 0x80000000u) && is_branch(lower[at]) && !is_jump_register(lower[at])) direct[(branch_target(lower[at], pc, mask) & mask) >> 3] = 1;
-    }
-    // What can follow an instruction: its neighbour, and when the one before it is a branch (it is a delay slot) the branch
-    // target; when that one ends the program or jumps through a register, nothing. An instruction that is also a jump
-    // target or the entry can be reached without that branch having run, so the neighbour stays possible for it.
-    struct Next {
-        std::uint32_t pc[2];
-        unsigned n = 0;
-        const std::vector<std::uint32_t> *more = nullptr;
-        unsigned size() const { return n + (more ? static_cast<unsigned>(more->size()) : 0u); }
-        std::uint32_t at(unsigned k) const { return k < n ? pc[k] : (*more)[k - n]; }
-    };
-    const auto successors = [&](std::uint32_t pc) {
-        Next s;
-        const std::uint32_t prev = (pc - 8u) & mask, after = (pc + 8u) & mask;
-        const std::size_t p = prev >> 3;
-        bool slot = false, continues = true;
-        if (in[p]) {
-            const bool lower_op = !(upper[p] & 0x80000000u);
-            if (upper[p] & 0x40000000u || (lower_op && is_jump_register(lower[p]))) {
-                slot = true;
-                continues = false;
-                if (!(upper[p] & 0x40000000u) && !dynamic.empty()) s.more = &dynamic;
-            } else if (lower_op && is_branch(lower[p])) {
-                slot = true;
-                continues = !is_unconditional(lower[p]);
-                const std::uint32_t target = branch_target(lower[p], prev, mask) & mask;
-                if (in[target >> 3]) s.pc[s.n++] = target;
-            }
-        }
-        if ((continues || (slot && direct[pc >> 3])) && in[after >> 3] && !(s.n && s.pc[0] == after)) s.pc[s.n++] = after;
-        return s;
-    };
-    // Which entries of the state can still make an instruction wait: the vector lanes and integer registers it or the two
-    // after it read (an entry is at most 4 and loses one per instruction), the quotient when a WAITQ or divide follows
-    // within 12 instructions (it is at most 13).
-    struct Need {
-        std::uint64_t w[3] = {};
-        bool test(unsigned i) const { return (w[i >> 6] >> (i & 63u)) & 1u; }
-        void set(unsigned i) { w[i >> 6] |= 1ull << (i & 63u); }
-        void merge(const Need &o) {
-            for (int i = 0; i < 3; ++i) w[i] |= o.w[i];
-        }
-    };
-    std::vector<Need> reads(slots), near1(slots), near2(slots);
-    std::vector<std::uint8_t> q_distance(slots, 255);
-    for (std::uint32_t pc : pcs) {
-        const std::size_t at = pc >> 3;
-        const VfUse &u = use[at];
-        for (unsigned i = 0; i < u.nr; ++i) reads[at].set(u.lanes_read[i]);
-        for (unsigned m = u.vi_reads; m; m &= m - 1u) reads[at].set(kPipeVi + static_cast<unsigned>(__builtin_ctz(m)));
-        if (u.q_wait) q_distance[at] = 0;
-    }
-    for (int round = 0; round < 2; ++round) {
-        std::vector<Need> &from = round ? near1 : reads, &to = round ? near2 : near1;
-        for (std::uint32_t pc : pcs) {
-            const std::size_t at = pc >> 3;
-            to[at] = reads[at];
-            const Next s = successors(pc);
-            for (unsigned k = 0; k < s.size(); ++k) to[at].merge(from[s.at(k) >> 3]);
-        }
-    }
-    for (int round = 0; round < 12; ++round)
-        for (std::uint32_t pc : pcs) {
-            const Next s = successors(pc);
-            for (unsigned k = 0; k < s.size(); ++k) q_distance[pc >> 3] = static_cast<std::uint8_t>(std::min<unsigned>(q_distance[pc >> 3], q_distance[s.at(k) >> 3] + 1u));
-        }
-    const auto canonical = [&](PipeState s, std::uint32_t pc) {
-        for (unsigned i = 0; i < kPipeQ; ++i)
-            if (!near2[pc >> 3].test(i)) s[i] = 0;
-        if (q_distance[pc >> 3] > 11) s[kPipeQ] = 0;
-        return s;
-    };
-    std::vector<std::vector<PipeState>> states(slots);
-    std::vector<std::size_t> done(slots, 0);
-    std::vector<std::uint32_t> work;
-    const auto reach = [&](std::uint32_t pc, const PipeState &raw) {
-        const PipeState s = canonical(raw, pc);
-        std::vector<PipeState> &v = states[pc >> 3];
-        for (const PipeState &known : v)
-            if (known == s) return;
-        if (v.size() >= kMaxStates) {
-            plan.ok = false;
-            return;
-        }
-        v.push_back(s);
-        work.push_back(pc);
-    };
-    reach(entry, PipeState{});
-    for (std::size_t steps = 0; !work.empty() && plan.ok; ++steps) {
-        if (steps > kMaxSteps) {
-            plan.ok = false;
-            break;
-        }
-        const std::uint32_t pc = work.back();
-        work.pop_back();
-        const std::size_t at = pc >> 3;
-        const Next s = successors(pc);
-        for (; done[at] < states[at].size(); ++done[at]) {
-            const PipeState now = states[at][done[at]];
-            const PipeState after = pipe_step(now, use[at], pipe_stall(now, use[at]));
-            for (unsigned k = 0; k < s.size(); ++k) reach(s.at(k), after);
-        }
-    }
-    if (!plan.ok) return plan;
-    for (std::uint32_t pc : pcs) {
-        const std::size_t at = pc >> 3;
-        const std::vector<PipeState> &v = states[at];
-        if (v.empty()) continue;
-        std::vector<std::uint8_t> stalls;
-        for (const PipeState &s : v) stalls.push_back(static_cast<std::uint8_t>(pipe_stall(s, use[at])));
-        plan.stall[at] = stalls[0];
-        if (v.size() > 1) {
-            plan.tracked[at] = 1;
-            plan.any_tracked = true;
-            plan.by_state[at] = stalls;
-        }
-        const Next s = successors(pc);
-        for (unsigned k = 0; k < s.size(); ++k) {
-            const std::vector<PipeState> &target = states[s.at(k) >> 3];
-            if (target.size() < 2) continue;
-            StallPlan::Edge e{pc, s.at(k), {}};
-            for (std::size_t i = 0; i < v.size(); ++i) {
-                const PipeState after = canonical(pipe_step(v[i], use[at], stalls[i]), s.at(k));
-                std::size_t found = 0;
-                while (found < target.size() && !(target[found] == after)) ++found;
-                if (found == target.size()) return plan.ok = false, plan;
-                e.next.push_back(static_cast<std::uint8_t>(found));
-            }
-            plan.edges.push_back(std::move(e));
-        }
-    }
-    for (std::size_t i = 0; i < states[entry >> 3].size(); ++i)
-        if (states[entry >> 3][i] == PipeState{}) plan.start = static_cast<unsigned>(i);
-    return plan;
-}
-
 inline bool reads_q(std::uint32_t hi) {
     const unsigned funct = hi & 63u, op = funct < 0x3C ? funct : ((hi >> 6) & 31u) * 4u + (funct & 3u);
     return op == 0x1C || op == 0x20 || op == 0x21 || op == 0x24 || op == 0x25;
@@ -603,60 +312,16 @@ inline QRead q_read_kind_with_branches(const std::uint8_t *code, std::uint32_t m
     return any_old ? kQOld : kQNew;
 }
 
-inline QRead q_read_kind(const std::uint8_t *code,std::uint32_t mask,std::uint32_t pc) {
-    QBranchIndex index;
-    return q_read_kind_with_branches(code,mask,pc,[&]() -> const QBranchIndex & {
-        index.rebuild(code,mask);
-        return index;
-    });
-}
-
-inline std::uint64_t program_key(const std::uint8_t *code, const std::vector<std::uint32_t> &pcs, std::uint32_t entry) {
-    std::uint64_t h = 0xCBF29CE484222325ull ^ entry;
-    const auto mix = [&](std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) {
-            h ^= (v >> (i * 8)) & 0xFFu;
-            h *= 0x100000001B3ull;
-        }
-    };
-    for (std::uint32_t pc : pcs) {
-        std::uint32_t lo, hi;
-        std::memcpy(&lo, code + pc, 4);
-        std::memcpy(&hi, code + pc + 4, 4);
-        mix(pc);
-        mix(lo);
-        mix(hi);
-    }
-    return h;
-}
-
-}
+}  // namespace ps2::vu
 
 namespace ps2::vuops {
 
-typedef std::uint32_t v4u __attribute__((vector_size(16)));
-
-PS2_VU_INLINE v4u vload(const Reg128 &r) {
-    v4u v;
-    std::memcpy(&v, &r, 16);
-    return v;
-}
-PS2_VU_INLINE void vstore(Reg128 &r, v4u v) { std::memcpy(&r, &v, 16); }
-PS2_VU_INLINE v4u vload_ptr(const void *p) {
-    v4u v;
-    std::memcpy(&v, p, 16);
-    return v;
-}
-PS2_VU_INLINE v4u vsplat(std::uint32_t x) { return v4u{x, x, x, x}; }
-PS2_VU_INLINE v4u vsel(v4u old, v4u now, v4u mask) { return (now & mask) | (old & ~mask); }
 PS2_VU_INLINE void flags(Vu0Regs &r, const Reg128 &v, unsigned dest) {
     vu::macro_flags(r, v, dest);
 }
 
-using vu::clip_value;
-
 // The MAC, status and clip flags an instruction sets can be read four cycles later, and `t` counts cycles, not instructions:
-// it is the cycle the current pair issued at, after the stalls of ps2::vu::issue_cycle (or of the compiled program's plan).
+// it is the cycle the current pair issued at, after the stalls of ps2::vu::issue_cycle.
 struct FlagPipe {
     std::uint32_t t = 16;
     std::uint32_t mac_ts[8] = {}, mac_v[8] = {}, status_v[8] = {}, clip_ts[8] = {}, clip_v[8] = {};

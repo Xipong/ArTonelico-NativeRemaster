@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from types import MappingProxyType
 import re
 import shutil
 import sys
@@ -363,8 +362,6 @@ class TransformCache:
         self.pending = {}
         self.dependencies = {}
         self.instrumenters = {}
-        self.previous_inventory = None
-        self.previous_hashes = None
 
     def _dependencies_match(self, mode, receipt):
         # Producers bind their C++ inputs. Some read a separately staged runtime.
@@ -390,23 +387,20 @@ class TransformCache:
 
     def run(self, mode, files, produce, *, producer=None):
         """Apply one verified delta or the same producer to an immutable inventory."""
-        before = (self.previous_hashes if files is self.previous_inventory else
-                  {name: hashlib.sha256(body).hexdigest() for name, body in files.items()})
+        from aot_stage import frozen_files
+        files = frozen_files(files)
+        before = files.hashes()
         key = self._stage_key(mode, before, producer)
         archive = self.directory / (mode + '.zip')
-        loaded = self._load_stage(mode, archive, key, before)
+        loaded = self._load_stage(mode, archive, key, files, before)
         if loaded is not None:
-            after, changed, record = loaded
-            next_files = MappingProxyType({name: changed[name] if name in changed else files[name]
-                                           for name in after})
-            self.previous_inventory, self.previous_hashes = next_files, after
             self.hits.append(mode)
-            return next_files, record
-        next_files, record = produce()
+            return loaded
+        updated, record = produce()
         if not self._dependencies_match(mode, record):
             raise RuntimeError('native transform source bindings changed: ' + mode)
-        after = {name: before[name] if files.get(name) is body else hashlib.sha256(body).hexdigest()
-                 for name, body in next_files.items()}
+        next_files = frozen_files(updated, previous=files)
+        after = next_files.hashes()
         self.directory.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.directory) as scratch:
             candidate = Path(scratch) / 'stage.zip'
@@ -421,7 +415,6 @@ class TransformCache:
             pending = archive.with_suffix('.pending')
             os.replace(candidate, pending)
             self.pending[pending] = archive
-        self.previous_inventory, self.previous_hashes = next_files, after
         return next_files, record
 
     def _stage_key(self, mode, before, producer=None):
@@ -431,32 +424,32 @@ class TransformCache:
         identity = [self.identity, mode, self.instrumenters.get(mode), before, producer]
         return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
-    def _load_stage(self, mode, archive, key, before):
+    def _load_stage(self, mode, archive, key, original, before):
         """Verify the receipt and source delta before accepting the transition."""
+        from aot_stage import FileInventory
         try:
             with zipfile.ZipFile(archive) as stored:
                 record = json.loads(stored.read('stage.json'))
                 if record['key'] != key:
                     return None
                 files = record['files']
-                changed = {}
+                updated = {}
                 for name, digest in files.items():
                     if (not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)
                             or not name or name in ('.', '..') or '/' in name or '\\' in name
                             or ':' in name or PureWindowsPath(name).is_reserved()):
                         return None
-                    if before.get(name) != digest:
-                        body = stored.read('delta/' + name)
-                        if hashlib.sha256(body).hexdigest() != digest:
-                            return None
-                        changed[name] = body
+                    updated[name] = original[name] if before.get(name) == digest else stored.read('delta/' + name)
+                next_files = FileInventory(updated, previous=original)
+                if next_files.hashes() != files:
+                    return None
                 metadata = stored.read('metadata.json')
                 if hashlib.sha256(metadata).hexdigest() != record['metadata_sha256']:
                     return None
                 receipt = json.loads(metadata)
                 if not self._dependencies_match(mode, receipt):
                     return None
-                return files, changed, receipt
+                return next_files, receipt
         except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError,
                 zipfile.BadZipFile):
             return None

@@ -56,7 +56,6 @@ void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts=nullp
 void reset();
 at1::hud_source::TextureSource source_texture(unsigned context);
 std::array<scene_source::ImageSource,6> source_texture_mips(unsigned context);
-void render_reset();
 // Render-owner entry for a completed source-authored shape.
 void render_screen(const screen_source::Draw &draw);
 bool render_screen(const screen_source::TriangleRun &run);
@@ -64,7 +63,7 @@ void render_surface(const ::at1::surface_resources::Turn &);
 
 void reset_source_surfaces();
 void advance_world_epoch();
-void vblank(bool start);
+void vblank();
 
 // A source-selected native picture. Display registers and video-memory
 // addresses never cross the queue or select a renderer surface.
@@ -76,7 +75,6 @@ struct DisplayPicture {
 DisplayPicture display_picture();
 
 bool display(const DisplayPicture &picture, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
-void flush_and_wait();
 void profile_frame_boundary(std::uint64_t first,std::uint64_t frame);
 bool profile_report_pending() noexcept;
 // Last VBlank consumed by the render owner and the following input/drawing interval.
@@ -84,6 +82,6 @@ std::uint64_t render_source_frame() noexcept;
 std::uint64_t input_source_frame() noexcept;
 std::uint32_t reset_source_timeline(std::uint64_t next_frame); // EE only; no implied support for wide state load // -1 inherited policy, 0 native4:3, 1 Hor+16:9; queued-frame-owned
 Rendered render_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present,
-                        double budget_ms,unsigned source_limit=1);
+                        double budget_ms,SceneRequest request={});
 
 }

@@ -9,39 +9,20 @@ namespace live {
 // requirements before its deferred clear is recorded.
 using WorldTargetInitialization=std::function<void(bool raw_depth)>;
 
-pc_material::Proof world_pc_proof(const WorldInstance &node,
-        const SampledWorld &sample,const WorldDrawParameters &state,const WorldModelUniform &program,
-        WorldDrawPreparation &preparation);
-
 const WorldMaterialPlan &world_pc_material(const WorldInstance &node,
         const SampledWorld &sample,const WorldDrawParameters &state,const WorldModelUniform &program,bool physical=false);
 
 bool world_uses_pc_material(const pc_material::Material &material,const SceneDepth &depth,
         std::uint32_t mask);
 
-bool field_rectangle_chart(const WorldDrawParameters &state,const scene_source::Camera &camera);
-
 const WorldParameters &world_source_parameters(const WorldInstance &node,WorldDrawPreparation &preparation,
-        const scene_source::Matrix *chart=nullptr,const WorldUniform *panel=nullptr,bool field_chart=false);
+        const scene_source::Matrix *chart=nullptr,const WorldUniform *panel=nullptr);
 
-struct WorldCoverage {
-    // One CPU decision, shared by resource admission and raster execution.
-    // A prepared draw resamples from the source scissor, never its prior crop.
-    std::array<unsigned,4> scissor;
-    qmap_alpha_support::RasterCoverage regions;
-    unsigned count{};
-    bool paired{};
-
-    void apply(WorldPaint &paint) const noexcept {
-        paint.scissor=scissor;
-        paint.count=count;
-        paint.paired_coverage=paired;
-    }
-};
-
-std::optional<WorldCoverage> world_coverage(const WorldInstance &node,const pc_material::Material &material,
-        const SampledWorld &draw,const WorldDrawParameters &state,
-        const scene_source::Camera &camera,unsigned vertices) noexcept;
+// Start with the authored scissor even on a previously cropped, prepared
+// draw. Empty support stops admission before any GPU resource is acquired.
+bool world_coverage(WorldPaint &paint,qmap_alpha_support::RasterCoverage &regions,
+        const WorldInstance &node,const pc_material::Material &material,
+        const SampledWorld &draw,const WorldDrawParameters &state,unsigned vertices) noexcept;
 
 bool record_model_coverage(At1VkEncoder encoder,SceneRenderPass &pass,const WorldAttachments &target,
         WorldPaint paint,const WorldUniform &state,const WorldModelUniform &model,
@@ -78,7 +59,7 @@ inline bool can_share_paired_roster(const SceneDepth &depth) {
 
 // Coverage mode draws the plan's first pass. Signed source-over replaces the
 // material color with the decoded texel and keeps only ordered depth.
-bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,const NativeBufferSlice &pose,
+bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,
         SceneBindings &bindings,const WorldMaterialPlan &plan,PairedMaterial mode);
 
 // Evaluate both opacity outcomes in primitive order. A failed gate preserves
@@ -86,26 +67,26 @@ bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,const Nati
 std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,SceneRenderPass &pass,Gen &target,
         const WorldInstance &node,const WorldDrawParameters &state,const pc_material::Material &material,WorldPaint &paint,
         At1VkTexture color,At1VkTexture floating,unsigned vertices,unsigned instances,
-        bool physical,const auto &write_bounds,const NativeBufferSlice &pose,SceneBindings &bindings,
+        bool physical,const auto &write_bounds,const auto &bind_direct,SceneBindings &bindings,
         const qmap_alpha_support::RasterCoverage &coverage,const auto &prepare_vertices,const auto &plan_for,
         const WorldTargetInitialization *initialize=nullptr) {
-    using Gate=pc_material::Gate;
     auto &depth=*target.depth_owner;
-    const auto &a=material.passes[0],&b=material.passes[1];
+    const auto &a=material.passes[0];
     const auto &object=node.source.object;
     const bool billboard=path==WorldPath::field && object.source.version==scene_source::qmap_version &&
         !object.program && object.space==scene_source::WorldSpace::billboard && node.mesh->unit_w &&
         state.xy_kind[3]<2.f && vertices==6;
     const bool triangles=(path==WorldPath::model || path==WorldPath::unlit_model) &&
         paint.paired_coverage && node.mesh->arity==3 && state.xy_kind[3]==0.f;
-    if (!g_gpu.covered_field_module || (!billboard && !triangles) || instances!=1 ||
-        node.material->replacement || node.sampled_surface ||
-        !depth.z16_range ||
-        !(depth.integer ? (at1VkTextureGetUsage(depth.integer)&At1VkTextureUsage_InputAttachment) : bool(g_gpu.covered_field_pl)) ||
-        node.material->setup[23]!=0xffffu || material.pass_count!=2 || paint.indirect ||
-        material.depth==pc_material::DepthCompare::always || a.gate!=Gate::passed || b.gate!=Gate::failed ||
-        a.color_mask!=7 || b.color_mask!=a.color_mask || !a.depth_write || b.depth_write ||
-        a.alpha_only || b.alpha_only || a.dual_source || b.dual_source) return {};
+    if ((!billboard && !triangles) || instances!=1 || node.material->replacement || node.sampled_surface ||
+        !depth.z16_range || node.material->setup[23]!=0xffffu || paint.indirect ||
+        !material.framebuffer_coverage()) return {};
+    const bool interlock=g_gpu.unlit_coverage_interlock && path==WorldPath::unlit_model &&
+        depth.exact_float_view && node.material->routes.stock_level_zero && material.interlock_source_over() &&
+        target.supports_ordered_feedback(color,floating);
+    if (!interlock && (!g_gpu.covered_field_module ||
+        !(depth.integer ? (at1VkTextureGetUsage(depth.integer)&At1VkTextureUsage_InputAttachment) :
+            bool(g_gpu.covered_field_pl))))return {};
     if (!depth.exact_float_view && !(at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding))return {};
     if(initialize)(*initialize)(true);
     if(!depth.integer) {
@@ -117,6 +98,38 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
     auto *scratch=!depth.exact_float_view && !depth.raster_supplies_integer() ?
         &replay_feedback(physical,target.w,target.h) : nullptr;
     const auto local_depth=scratch ? scratch->raster_input(encoder) : depth.integer;
+    if (depth.exact_float_view && depth.integer_pending()) {
+        if (!depth.raster_supplies_integer())return {};
+        if (!pass.close(world_split_depth))return false;
+        depth.ensure_integer(encoder,target.w,target.h,floating);
+    }
+    const auto &owner=*node.material;
+    using namespace pc_material;
+    const bool repeat=owner.routes.covered_repeat && path==WorldPath::unlit_model && node.sampled_texture()==owner.texture &&
+        material.depth==DepthCompare::greater_equal && material.premultiply==Premultiply::weight &&
+        material.source==pc_material::Factor::one && material.destination==pc_material::Factor::inverse_source_alpha;
+    if (interlock) {
+        const auto targets=target.bind_ordered_feedback(color,floating);
+        if (!targets)return false;
+        bind_direct();
+        paint.pipelines={repeat && g_gpu.unlit_coverage_repeat ?
+            g_gpu.unlit_coverage_repeat : g_gpu.unlit_coverage_interlock};
+        pass.audit_object(node,depth,material,&paint,vertices,instances,"interlock_coverage");
+        if (!pass.record_map_ordered(encoder,floating,color,depth.integer,targets,paint))return false;
+        depth.native_write(true,0xffffu);
+        return true;
+    }
+    const WorldMaterialPlan &plan=plan_for();
+    if (repeat && material.operation==Operation::add && can_share_paired_roster(depth)) {
+        if (const auto targets=target.bind_ordered_feedback(color,floating)) {
+            prepare_vertices();
+            if (!prepare_local_roster(paint,node,bindings,plan,PairedMaterial::coverage)) return false;
+            pass.audit_object(node,depth,material,&paint,paint.count,instances,"ordered_coverage_paired");
+            if (!pass.record_map_ordered(encoder,floating,color,depth.integer,targets,paint)) return false;
+            depth.native_write(true,0xffffu);
+            return true;
+        }
+    }
     const auto input=covered_depth_input(local_depth,scratch ? scratch->qmap_input : depth.local_input);
     const WorldAttachments target_views{color,local_depth,floating};
     if (!input)return false;
@@ -128,75 +141,66 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
                 true,scratch ? transient : depth.export_binding,true);
             if (!scratch)depth.mark_native_depth_write(0xffffu,true);
         }
-    } else if (depth.integer_pending()) {
-        if (!depth.raster_supplies_integer())return {};
-        if (!pass.close(world_split_depth))return false;
-        depth.ensure_integer(encoder,target.w,target.h,floating);
     }
-    const auto &owner=*node.material;
-    using namespace pc_material;
-    const bool repeat=owner.routes.covered_repeat && path==WorldPath::unlit_model && node.sampled_texture()==owner.texture &&
-        material.depth==DepthCompare::greater_equal && material.premultiply==Premultiply::weight &&
-        material.source==pc_material::Factor::one && material.destination==pc_material::Factor::inverse_source_alpha;
-    const WorldMaterialPlan &plan=plan_for();
-    if (repeat && material.operation==Operation::add && can_share_paired_roster(depth)) {
-        if (const auto targets=target.bind_ordered_feedback(color,floating)) {
-            prepare_vertices();
-            if (!prepare_local_roster(paint,node,pose,bindings,plan,PairedMaterial::coverage)) return false;
-            pass.audit_object(node,depth,material,&paint,paint.count,instances,"ordered_coverage_paired");
-            if (!pass.record_map_ordered(encoder,floating,color,depth.integer,targets,paint,true)) return false;
-            depth.native_write(true,0xffffu);
-            return true;
-        }
-    }
+    bind_direct();
     const bool floating_input=!depth.exact_float_view;
-    auto &pipeline=plan.covered[static_cast<unsigned>(path)][floating_input][repeat];
+    // The setup and texture belong to this plan. A billboard's fixed-UV
+    // linear filter shares one exact level-zero footprint across actor and
+    // cutout art. Keep all other texture functions, gates and charts general.
+    const auto &w=owner.setup;
+    constexpr unsigned textured_linear=2u|16u|64u|8192u|16384u; // TME, FST, ATE, TCC, bilinear
+    const bool fixed=billboard && owner.routes.stock_level_zero && material.interlock_source_over() &&
+        material.alpha==AlphaCompare::greater_equal && (w[0]&textured_linear)==textured_linear &&
+        !(w[7]&0x330000u) && !(w[raster_word::source_flags]&~(4u|262144u));
+    const bool modulate=repeat || fixed;
+    auto &pipeline=plan.covered[static_cast<unsigned>(path)][floating_input][modulate];
     if (!pipeline) pipeline=pc_pipeline_for(material,a,path,false,PipelineUse::Draw,false,true,
-        owner.routes.stock_level_zero,floating_input,false,repeat);
+        owner.routes.stock_level_zero,floating_input,false,modulate);
     if (!pipeline)return false;
     pass.audit_object(node,depth,material,&paint,vertices,instances,"ordered_coverage");
+    if(!pass.begin_covered_field(encoder,target_views,input))return false;
     if(coverage.count>1) {
         const auto outer=paint.scissor;
         for(const auto &strip:std::span(coverage.strips).first(coverage.count)) {
             paint.scissor=strip;
-            if(!pass.record_covered_field(encoder,target_views,input,pipeline,paint,vertices))return false;
+            pass.draw_ordered(paint,pipeline,vertices);
         }
         paint.scissor=outer;
-    } else if(!pass.record_covered_field(encoder,target_views,input,pipeline,paint,vertices))return false;
+    } else pass.draw_ordered(paint,pipeline,vertices);
     if (scratch)mark_world_depth(depth,node,paint,write_bounds);
     return true;
 }
 
+bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
+        WorldPath path,std::array<At1VkRenderPipeline,4> &out,bool paired_depth=false);
+
 bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         SceneBindings &transient_bindings,const WorldInstance &node,WorldDrawPreparation &preparation,WorldPreparedNative &prepared,Gen &target,
         At1VkTexture color,At1VkTexture depth_view,
-        const scene_source::Camera &sample_camera,bool share_charts,bool room_visible,bool physical,
-        const scene_source::Matrix *chart,const WorldUniform *panel,bool field_chart,
+        const scene_source::Camera &sample_camera,unsigned instances,bool share_charts,bool room_visible,bool physical,
+        const scene_source::Matrix *chart,const WorldUniform *panel,
         const auto &write_bounds,const auto &own_raster,const WorldTargetInitialization *initialize) {
     auto paint=prepared.paint;
     if (room_visible && prepared.vertices<=6) paint.cull=false;
-    const auto coverage=world_coverage(node,prepared.material,SampledWorld{node.source.object,node.source.object,sample_camera},
-        preparation.state,sample_camera,prepared.vertices);
-    if(!coverage) {
+    qmap_alpha_support::RasterCoverage regions;
+    const SampledWorld sample{node.source.object,node.source.object,sample_camera};
+    if(!world_coverage(paint,regions,node,prepared.material,sample,preparation.state,prepared.vertices)) {
         world_pass.audit_object(node,*target.depth_owner,prepared.material,nullptr,0,0,"empty_bounds");
         return true;
     }
-    coverage->apply(paint);
     admit_world_geometry(node,encoder);
-    const auto &texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
-    if(texture && prepared.key.image==texture->texture)texture->use(encoder);
-    const auto &uniform=world_source_parameters(node,preparation,chart,panel,field_chart).slice;
+    const auto &texture=node.resolved_texture();
+    if(texture && paint.indirect_key.image==texture->texture)texture->use(encoder);
+    const auto &uniform=world_source_parameters(node,preparation,chart,panel).slice;
     paint.material_offsets[0]=static_cast<std::uint32_t>(uniform.offset);
     if(paint.indirect) paint.pose_page=uniform.buffer;
-    if(paint.indirect || world_pass.audits_draws()) {
-        paint.indirect_key.view=uniform.buffer;
-    }
     bool hit=true;
-    if(uniform.buffer!=prepared.key.view) {
+    auto &key=paint.indirect_key;
+    if(uniform.buffer!=key.view) {
+        key.view=uniform.buffer;
         if(!prepared.sample_group || prepared.sample_pose_page!=uniform.buffer) {
-            auto key=prepared.key;key.view=uniform.buffer;
             const auto create=[&]{return create_scene_material_group(key);};
-            const auto group=node.sampled_surface || node.sampled_texture()!=node.material->texture ?
+            const auto group=!node.resident_material() ?
                 transient_bindings.get(key,create,hit) : world_scene_bindings().get(key,texture,create,hit);
             if(!group)return false;
             at1VkDescriptorSetAddRef(group);
@@ -225,17 +229,22 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         return alternate;
     };
     if (const auto folded=record_ordered_coverage(WorldPath::field,encoder,world_pass,target,node,preparation.state,prepared.material,paint,
-            color,depth_view,prepared.vertices,prepared.instances,physical,write_bounds,uniform,transient_bindings,coverage->regions,[]{},prepared_plan,initialize)) {
+            color,depth_view,prepared.vertices,instances,physical,write_bounds,[]{},transient_bindings,regions,[]{},prepared_plan,initialize)) {
         if(*folded)own_raster(paint);
         return *folded;
     }
-    world_pass.audit_object(node,*target.depth_owner,prepared.material,&paint,prepared.vertices,prepared.instances,"prepared");
+    // A held panorama may lose (or regain) the projected panel when only
+    // the camera changes. Its material stays resident, but the vertex entry
+    // must follow the current uniform, not the first camera that drew it.
+    if (paint.indirect && prepared.material.uses_depth() && node.material->routes.stock_level_zero &&
+        preparation.state.parameters[2] && node.source.object.panorama_edge!=scene_source::PanoramaEdge::none) {
+        const auto path=panel && panel->parameters[2]<0.f ? WorldPath::field_panorama : WorldPath::field;
+        if (path!=prepared.vertex_path && !world_pc_pipelines(node,prepared_plan(),path,paint.pipelines)) return false;
+    }
+    world_pass.audit_object(node,*target.depth_owner,prepared.material,&paint,prepared.vertices,instances,"prepared");
     if(initialize)(*initialize)(false);
     const WorldAttachments attachments{color,nullptr,depth_view,nullptr,nullptr};
-    const auto first=paint.first;
-    for(paint.instance=0;paint.instance<prepared.instances;++paint.instance)
-        for(paint.first=first;paint.first<first+prepared.vertices;paint.first+=paint.count)
-            if(!world_pass.record(encoder,attachments,paint))return false;
+    if(!world_pass.record_ranges(encoder,attachments,paint,prepared.vertices,instances))return false;
     own_raster(paint);
     if(paint.writes&scene_snapshot_batch::depth)
         mark_world_depth(*target.depth_owner,node,paint,write_bounds);
@@ -247,9 +256,6 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
 // material uses the two repeat axes. Keep other passes on their full ABI.
 bool repeat_modulate_material(const WorldMaterial &owner,const pc_material::Material &material);
 bool uses_repeat_modulate_program(const WorldMaterial &owner,const pc_material::Material &material,WorldPath path);
-
-bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
-        WorldPath path,std::array<At1VkRenderPipeline,4> &out,bool paired_depth=false);
 
 // A separable affine chart maps the four local corners to two raster X
 // and two raster Y values, even after native subpixel quantization. Hardware

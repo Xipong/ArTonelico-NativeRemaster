@@ -1,4 +1,4 @@
-#include "at1_hip_game_pose.hpp"
+#include "skeleton_fixture.hpp"
 #include <barrier>
 #include <cmath>
 #include <latch>
@@ -123,7 +123,7 @@ void curves() {
 void cubic_publication_without_reader_join() {
     // Suspend the first builder after observing an unprepared interval.
     // EE must publish the same value before the graphics owner resumes.
-    CubicIntervalCache cache(2);
+    ps2::scene_source::DeferredResult<Vector[]> cache[2];
     std::latch computing(1),resume(1);
     const Vector *graphics=nullptr;
     const auto build=[] {
@@ -132,22 +132,22 @@ void cubic_publication_without_reader_join() {
         return value;
     };
     std::thread render([&] {
-        graphics=cache.get(0,[&] {
+        graphics=cache[0].acquire([&] {
             computing.count_down();
             resume.wait();
             return build();
         });
     });
     computing.wait();
-    const auto *ee=cache.get(0,build);
+    const auto *ee=cache[0].acquire(build);
     resume.count_down();
     render.join();
     if(ee!=graphics || ee[0]!=Vector{1,2,3,4})
         throw std::runtime_error("competing cubic readers did not retain the same immutable interval");
-    const auto *reused=cache.get(0,[]()->std::unique_ptr<Vector[]> {
+    const auto *reused=cache[0].acquire([]()->std::unique_ptr<Vector[]> {
         throw std::runtime_error("published interval rebuilt");
     });
-    if(reused!=ee || cache.get(1,build)==ee)
+    if(reused!=ee || cache[1].acquire(build)==ee)
         throw std::runtime_error("cubic cache did not keep separate interval ownership");
 
     for(const auto mode:{Interpolation::hermite,Interpolation::bezier}) {
@@ -192,7 +192,7 @@ void sparse_visual_channel_ownership() {
         throw std::runtime_error("unchanged source prepared dense visual ownership");
 
     auto change=channels.rows[17].local;
-    change.translation[0]+=11;change.scale[0]+=3;
+    change.translation[0]+=11;change.scale[0]+=3;change.euler[2]=.5f;
     channels.replace(17,change);
     change=channels.rows[count-1].local;
     change.translation[1]-=5;
@@ -221,24 +221,21 @@ void sparse_visual_channel_ownership() {
         {0,~0u,{}},{6,~0u,{}},{17,~0u,{}},{count-1,~0u,{}}});
     const std::vector<JointTransform> exact(count,{identity,identity});
     const std::vector<LocalJoint> previous(count,initial());
-    VisualSkeletonPose old_contract(topology,source,exact,identity,0,clock,end,
-        std::nullopt,previous,begin,channels.clip_sample);
-    VisualSkeletonPose new_contract(topology,source,exact,identity,0,clock,end,
-        std::nullopt,previous,begin,{},std::move(sparse));
+    const auto old_contract=fixture_pose(topology,source,exact,identity,0,clock,end,
+        nullptr,std::nullopt,previous,begin,channels.clip_sample);
+    const auto new_contract=fixture_pose(topology,source,exact,identity,0,clock,end,
+        nullptr,std::nullopt,previous,begin,{},std::move(sparse));
 
     // The queued immutable pose must survive the next Anime callback.
-    for(auto joint=channels.first_edit;joint!=~0u;joint=channels.rows[joint].next_edit) {
-        auto local=channels.rows[joint].local;
-        const auto &anime=channels.clip_sample[joint];
-        const auto &keyed=clip->keyed_channels(joint);
-        if(keyed[0])local.translation=anime.translation;
-        if(keyed[1])local.euler=anime.euler;
-        if(keyed[2])local.scale=anime.scale;
-        channels.apply_animation(joint,local);
-    }
+    for(auto joint=channels.first_edit;joint!=~0u;joint=channels.rows[joint].next_edit)
+        channels.apply_animation(joint,*clip);
     channels.first_edit=~0u;channels.clip_sample_revision=channels.revision;
     if(channels.visual_ownership().size()!=0)
         throw std::runtime_error("next Anime callback left a stale visual owner");
+    if(channels.rows[6].local.euler[2]!=.75f || channels.rows[17].local.euler[2]!=.5f ||
+       channels.rows[17].local.translation!=channels.clip_sample[17].translation ||
+       channels.rows[17].local.scale!=channels.clip_sample[17].scale)
+        throw std::runtime_error("repeated Anime frame overwrote script edits or missed keyed channels");
 
     // An untouched non-reflexive floating key still has the same owner as
     // under the original full comparison (NaN != NaN). The source need not
@@ -252,17 +249,17 @@ void sparse_visual_channel_ownership() {
 
     SkeletonSample cache;
     Matrix world{},normal{};
-    if(!new_contract.sample_cached(cache,50'000'000,count-1,world,normal) || cache.clocks_ready)
+    if(!new_contract->sample_cached(cache,50'000'000,count-1,world,normal) || cache.clocks_ready)
         throw std::runtime_error("source-owned joint prepared unused Anime clocks");
-    if(!new_contract.sample_cached(cache,50'000'000,0,world,normal) || !cache.clocks_ready)
+    if(!new_contract->sample_cached(cache,50'000'000,0,world,normal) || !cache.clocks_ready)
         throw std::runtime_error("selected animated joint lost its Anime clocks");
-    if(!new_contract.sample_cached(cache,60'000'000,17,world,normal) || cache.clocks_ready)
+    if(!new_contract->sample_cached(cache,60'000'000,17,world,normal) || cache.clocks_ready)
         throw std::runtime_error("new source-owned sample reused the previous clock preparation");
     for(const std::int64_t time:{0,25'000'000,50'000'000,100'000'000,150'000'000}) {
         for(const auto joint:{0u,6u,17u,count-1}) {
             Matrix expected_world{},expected_normal{};
-            if(!old_contract.sample(time,joint,expected_world,expected_normal) ||
-               !new_contract.sample(time,joint,world,normal) ||
+            if(!old_contract->sample(time,joint,expected_world,expected_normal) ||
+               !new_contract->sample(time,joint,world,normal) ||
                expected_world!=world || expected_normal!=normal)
                 throw std::runtime_error("sparse ownership changed the retained pose");
         }
@@ -333,32 +330,33 @@ void hierarchy() {
     std::vector<JointTransform> exact(2,JointTransform{identity,identity});
     exact[0].world[3]={1,1,0,1};exact[1].world[3]={1,-1,0,1};
     AnimationClock clock{clip,{1,500'000'000},0,30,60.};
-    VisualSkeletonPose pose(order,local,exact,identity,512,clock,{1,500'000'000});
+    const auto pose=fixture_pose(order,local,exact,identity,512,clock,{1,500'000'000});
     Matrix world{},normal{};
     for(double rate:{70.,117.,144.,165.,170.}) {
         for(unsigned sample=0;sample<60;++sample) {
             const auto ns=std::int64_t(sample*1.e9/rate);
-            if(!pose.sample(ns,0,world,normal))throw std::runtime_error("lost visual skeleton joint");
+            if(!pose->sample(ns,0,world,normal))throw std::runtime_error("lost visual skeleton joint");
             const auto angle=pi*double(ns)/1.e9;
             near(world[3][0],1+std::cos(angle),"hierarchy follows rotation around the author pivot");
             near(world[3][1],std::sin(angle),"child follows curved skeletal motion");
             near(std::hypot(world[3][0]-1.f,world[3][1]),1,"bone length is independent of output rate");
         }
     }
-    if(!pose.sample(500'000'000,0,world,normal) || world!=exact[0].world || normal!=exact[0].normal)
+    if(!pose->sample(500'000'000,0,world,normal) || world!=exact[0].world || normal!=exact[0].normal)
         throw std::runtime_error("source pose is not bit-exact");
-    if(pose.sample(500'000'000,9,world,normal))throw std::runtime_error("invalid joint accepted");
-    clock.rate=0.;VisualSkeletonPose paused(order,local,exact,identity,512,clock,{1,500'000'000});
-    paused.sample(9'000'000'000,0,world,normal);
+    if(pose->sample(500'000'000,9,world,normal))throw std::runtime_error("invalid joint accepted");
+    clock.rate=0.;
+    const auto paused=fixture_pose(order,local,exact,identity,512,clock,{1,500'000'000});
+    paused->sample(9'000'000'000,0,world,normal);
     if(world!=exact[0].world)throw std::runtime_error("paused source clock advanced on render");
     clock.rate=60.;clock.start_ns=500'000'000;
-    VisualSkeletonPose seek(order,local,exact,identity,512,clock,{2,500'000'000});
-    seek.sample(0,0,world,normal);
+    const auto seek=fixture_pose(order,local,exact,identity,512,clock,{2,500'000'000});
+    seek->sample(0,0,world,normal);
     if(world!=exact[0].world)throw std::runtime_error("seek evaluated before the new author origin");
     // Both the clip and local input outlive neither the publication nor the
     // renderer. A later source edit cannot change an already queued pose.
     local[0].translation[0]=100;
-    pose.sample(250'000'000,0,world,normal);
+    pose->sample(250'000'000,0,world,normal);
     near(world[3][0],1+std::cos(pi/4),"source mutation changed a retained visual binding");
 }
 
@@ -380,9 +378,9 @@ void compound_procedural_rotation() {
             const auto first=compose_joint(from[0],{},identity,identity,order);
             const auto last=compose_joint(to[0],{},identity,identity,order);
             const auto child=compose_joint(to[1],{},last.world,last.normal,order);
-            const auto pose=std::make_shared<VisualSkeletonPose>(topology,to,
+            const auto pose=fixture_pose(topology,to,
                 std::vector<JointTransform>{last,child},identity,order,AnimationClock{},end,
-                std::nullopt,from,begin);
+                nullptr,std::nullopt,from,begin);
             ps2::scene_source::WorldDraw draw;
             draw.animation=pose;draw.animation_joint=0;
             auto program=std::make_shared<ps2::scene_source::WorldModelState>();
@@ -442,13 +440,15 @@ void partial_skin_palettes() {
     std::vector<JointTransform> exact(5,{identity,identity});
     exact[4].world[3]={17,19,23,1}; // Clip row without a reachable Hrchy joint
     for(unsigned j=0;j<from.size();++j)to[j].translation[0]+=float(j+1)*8.f;
-    VisualSkeletonPose pose(topology,to,exact,identity,0,{}, {1,8},
-                            std::nullopt,from,{1,0});
+    const auto pose=fixture_pose(topology,to,exact,identity,0,{}, {1,8},
+                            nullptr,std::nullopt,from,{1,0});
     Matrix world,normal;
+    SkeletonSample cache;
     for(unsigned pass=0;pass<3;++pass) {
         // The time stays fixed when the root changes. Read the leaf before
         // its parent and ask for an already cached sibling again.
         auto root=identity;root[3][0]=float(pass)*9.f;
+        pose->last_segment()->prepare(cache,4,root,{});
         auto expected=exact;
         for(const auto &node:topology->order) {
             auto local=from[node.ordinal];
@@ -458,7 +458,7 @@ void partial_skin_palettes() {
             expected[node.ordinal]=compose_joint(local,node.pivot,parent,parent_normal,0);
         }
         for(unsigned j:{1u,4u,0u,3u,0u,2u,1u}) {
-            if(!pose.sample_under_parent(4,j,world,normal,&root) ||
+            if(!pose->last_segment()->sample(cache,j,world,normal) ||
                world!=expected[j].world || normal!=expected[j].normal)
                 throw std::runtime_error("sparse skin palette differs from full hierarchy");
             ++checks;
@@ -477,10 +477,8 @@ void simultaneous_scene_palettes() {
     for(auto &local:to)local.translation[0]=4;
     auto root=identity;root[3][0]=64;
     const ParentMotion motion{first,last,identity,root};
-    const auto pose=std::make_shared<VisualSkeletonPose>(order,to,
-        std::vector<JointTransform>(bones,{identity,identity}),root,0,AnimationClock{},last,motion,from,first);
-    const auto timeline=std::make_shared<VisualSkeletonTimeline>(
-        std::vector<SkeletonEvent>{{last,pose,motion,false}});
+    const auto timeline=fixture_pose(order,to,
+        std::vector<JointTransform>(bones,{identity,identity}),root,0,AnimationClock{},last,nullptr,motion,from,first);
     auto model=std::make_shared<ps2::scene_source::WorldModelState>();
     auto skin=std::make_shared<ps2::scene_source::WorldSkin>();
     model->skin=skin;
@@ -519,9 +517,7 @@ void clip_events() {
     const auto a=clip(0),b=clip(100),c=clip(200),d=clip(300),e=clip(400);
     const auto order=std::make_shared<const SkeletonTopology>(
         std::initializer_list<HierarchyJoint>{{0,~0u,{}}});
-    SkeletonEvents events;AnimationClock clock;
-    std::shared_ptr<const VisualSkeletonPose> leaf;
-    std::shared_ptr<const ps2::scene_source::WorldAnimation> publication;
+    std::shared_ptr<const VisualSkeletonTimeline> events;AnimationClock clock;
     auto root=identity;
     ps2::scene_source::VisualTime previous{7,0};
     const auto publish=[&](auto authored,Word frame,std::int64_t ns,bool external=false,std::uint64_t epoch=7) {
@@ -531,20 +527,19 @@ void clip_events() {
         clock.publish(authored,frame,time,external);
         std::vector<LocalJoint> local{initial()};authored->sample(frame,local);
         auto exact=identity;exact[3][0]=parent[3][0]+local[0].translation[0];
-        leaf=std::make_shared<VisualSkeletonPose>(order,local,
-            std::vector<JointTransform>{{exact,identity}},parent,0,clock,time,motion);
-        publication=events.publish(leaf,clock,time,motion,false);
+        events=fixture_pose(order,local,
+            std::vector<JointTransform>{{exact,identity}},parent,0,clock,time,events.get(),motion);
         root=parent;previous=time;
     };
     Matrix world{},normal{};
     const auto at=[&](std::int64_t ns,double x,const char *label) {
-        if(!publication->sample(ns,0,world,normal))throw std::runtime_error("clip event lost a valid joint");
+        if(!events->sample(ns,0,world,normal))throw std::runtime_error("clip event lost a valid joint");
         near(world[3][0],x,label);
     };
     publish(a,0,0);publish(a,1,tick);
-    const std::weak_ptr<const VisualSkeletonPose> old_a=leaf;
+    const std::weak_ptr<const VisualSkeletonPose> old_a=events->last_segment();
     publish(b,0,2*tick);
-    auto retained=publication;
+    auto retained=events;
     at(tick+tick/2,16.5,"new clip appeared before its source activation or froze the moving root");
     at(2*tick,120,"clip activation did not keep its exact source pose");
     for(double rate:{70.,117.,165.,239.76})for(unsigned output=1;output<100;++output) {
@@ -561,7 +556,7 @@ void clip_events() {
         const auto ns=3*tick+phase*tick/16;
         at(ns,101.+double(ns)*10./tick,"forced clock hold invented a clip step");
     }
-    const auto paused=publication;
+    const auto paused=events;
     at(4*tick,141,"forced clock pause lost its source pose");
     at(4*tick+tick/4,141,"paused extrapolation advanced an unpublished cursor");
     publish(b,2,5*tick,true);
@@ -594,6 +589,16 @@ void clip_events() {
 
 void accent_policy() {
     namespace accent=ps2::motion_accent;
+    auto wide=translation(Interpolation::linear);
+    wide.times={0,8};wide.set_keys({{0,0,0,1},{8,0,0,1}});
+    auto narrow=wide;narrow.joint=1;
+    narrow.times={0,6};narrow.set_keys({{0,0,0,1},{6,0,0,1}});
+    const AnimationClip ordered({wide,narrow},2);
+    const auto downstream=ordered.probe_seams(13.99,14.01);
+    near(ordered.continuous_probe(0,0,downstream) &&
+         !ordered.continuous_probe(1,0,downstream),1,"ordered 8→6 clock hid a downstream wrap");
+    const auto no_wrap=ordered.probe_seams(11.99,12.01);
+    near(ordered.continuous_probe(1,0,no_wrap),1,"raw modulus invented a wrap after upstream reduction");
     const Vector zero{},gap{10,0,0,0},slow{.1f,0,0,0},fast{.5f,0,0,0},reverse{-.1f,0,0,0};
     near(accent::duration(gap,zero,zero,zero)==0,1,"held pose cut must remain authored");
     near(accent::duration(gap,slow,slow,zero)==accent::maximum_ns,1,"slow transition should get the longer window");
@@ -634,8 +639,8 @@ void accent_clip_transitions() {
     };
     const auto a=clip(0,1,0,1),b=clip(5,1,1,2),held=clip(30,0,0,1),accent=clip(90,0,0,1),step=clip(150,1,0,1,true);
     auto topology=std::make_shared<const SkeletonTopology>(std::initializer_list<HierarchyJoint>{{0,~0u,{}}});
-    AnimationClock clock;SkeletonEvents events(true);
-    std::shared_ptr<const ps2::scene_source::WorldAnimation> publication;
+    AnimationClock clock;
+    std::shared_ptr<const VisualSkeletonTimeline> publication;
     ps2::scene_source::VisualTime previous{51,0};
     const auto publish=[&](const auto &authored,Word frame,std::int64_t ns,bool cut=false,unsigned epoch=51) {
         const ps2::scene_source::VisualTime time{epoch,ns};
@@ -643,9 +648,10 @@ void accent_clip_transitions() {
         clock.publish(authored,frame,time,false);
         std::vector<LocalJoint> local{initial()};authored->sample(frame,local);
         const auto exact=compose_joint(local[0],{},identity,identity,0);
-        auto pose=std::make_shared<VisualSkeletonPose>(topology,local,
-            std::vector<JointTransform>{exact},identity,0,clock,time,motion);
-        publication=events.publish(std::move(pose),clock,time,motion,cut);
+        auto shared=std::make_shared<const std::vector<LocalJoint>>(std::move(local));
+        auto joints=std::make_shared<const ExactClipPose>(std::vector<JointTransform>{exact});
+        publication=std::make_shared<const VisualSkeletonTimeline>(VisualSkeletonPose{
+            topology,shared,joints,{},shared,previous,time,motion,clock,0,cut},publication.get(),true);
         previous=time;
     };
     const auto sample=[&](std::int64_t time,bool smooth,
@@ -655,7 +661,7 @@ void accent_clip_transitions() {
             ps2::visual_state::SceneSampleScope original(nullptr,false,{}, {},time,ps2::visual_state::SceneHistory::authored);
             if(!publication->sample(time,0,world,normal))throw std::runtime_error("authored animation sample failed");
         }
-        ps2::visual_state::SceneSampleScope scope(nullptr,false,{}, {},time,history,smooth);
+        ps2::visual_state::SceneSampleScope scope(nullptr,false,{}, {},time,history,{},smooth);
         ps2::scene_source::WorldDraw draw;
         draw.animation=publication;
         auto program=std::make_shared<ps2::scene_source::WorldModelState>();
@@ -674,6 +680,22 @@ void accent_clip_transitions() {
          "authored scope applied an accent bridge");
     const auto begin=sample(start,true);
     near(begin.model[3][0],2,"moving transition did not meet outgoing trajectory");
+    {
+        namespace v=ps2::visual_state;
+        v::SceneSampleScope accented_scope(nullptr,false,{}, {},start,v::SceneHistory::visual,{},true);
+        Matrix accented{},authored{},again{},normal{};
+        auto reader=publication->make_reader();
+        if(!reader || !reader->sample(start,0,accented,normal))throw std::runtime_error("accent cache probe failed");
+        {
+            // Same reader and nanosecond, different admission policy.
+            v::SceneSampleScope exact_scope(nullptr,true,{}, {},start,v::SceneHistory::authored);
+            if(!reader->sample(start,0,authored,normal))throw std::runtime_error("nested authored cache probe failed");
+        }
+        if(!reader->sample(start,0,again,normal))throw std::runtime_error("accent cache resume failed");
+        near(accented[3][0],2,"accented observation was not sampled");
+        near(authored[3][0],5,"nested physical observation borrowed an accented cached pose");
+        if(accented!=again)throw std::runtime_error("authored observation poisoned resumed accent");
+    }
     if(!begin.skin)throw std::runtime_error("skin did not receive corrected pose at authored time");
     near((*begin.skin)[0][3][0],2,"skinning disagreed with the visible moving pose");
     // The static rotation and scale changes are intentional pose accents;
@@ -696,6 +718,13 @@ void accent_clip_transitions() {
     near(sample(9*tick,true).model[3][0],150,"step track was smoothed");
     publish(b,0,0,true,52);
     near(sample(0,true).model[3][0],5,"new epoch inherited old accent");
+    publish(a,119,0,true,53);
+    publish(b,0,tick,false,53);
+    near(sample(tick,true).model[3][0],5,"outgoing modulo wrap was mistaken for velocity");
+    // A replacement in the same authored turn must not revive a transition
+    // after a hard cut. A new clip in a new turn may still opt in normally.
+    publish(a,0,2*tick,true,53);publish(b,0,2*tick,false,53);
+    near(sample(2*tick,true).model[3][0],5,"same-time replacement revived a hard cut");
 }
 
 void irregular_clip_timing() {
@@ -707,9 +736,8 @@ void irregular_clip_timing() {
     const auto clip=std::make_shared<const AnimationClip>(std::vector{track},1);
     const auto order=std::make_shared<const SkeletonTopology>(
         std::initializer_list<HierarchyJoint>{{0,~0u,{}}});
-    SkeletonEvents events;
+    std::shared_ptr<const VisualSkeletonTimeline> events;
     AnimationClock clock;
-    std::shared_ptr<const ps2::scene_source::WorldAnimation> publication;
     ps2::scene_source::VisualTime previous{41,0};
     auto root=identity;
     const auto publish=[&](Word frame,std::int64_t ns) {
@@ -719,17 +747,16 @@ void irregular_clip_timing() {
         clock.publish(clip,frame,time,false);
         std::vector<LocalJoint> local{initial()};clip->sample(frame,local);
         auto exact=identity;exact[3][0]=parent[3][0]+local[0].translation[0];
-        auto pose=std::make_shared<VisualSkeletonPose>(order,local,
-            std::vector<JointTransform>{{exact,identity}},parent,0,clock,time,motion);
-        publication=events.publish(std::move(pose),clock,time,motion,false);
+        events=fixture_pose(order,local,
+            std::vector<JointTransform>{{exact,identity}},parent,0,clock,time,events.get(),motion);
         previous=time;root=parent;
     };
     const auto check=[&](std::int64_t ns,double cursor) {
         ps2::scene_source::WorldDraw draw;
-        draw.animation=publication;draw.animation_joint=0;
+        draw.animation=events;draw.animation_joint=0;
         auto program=std::make_shared<ps2::scene_source::WorldModelState>();
         auto skin=std::make_shared<ps2::scene_source::WorldSkin>();
-        skin->joints[0]={publication,0,identity,{41,-1}};
+        skin->joints[0]={events,0,identity,{41,-1}};
         program->skin=skin;draw.program=program;
         const auto result=ps2::visual_state::evaluate(draw,{41,ns});
         near(result.model[3][0],double(ns)/1.e7+cursor,
@@ -775,7 +802,7 @@ void early_publication() {
     const auto clip=std::make_shared<AnimationClip>(); // procedural local channel, no authored track
     const auto order=std::make_shared<const SkeletonTopology>(
         std::initializer_list<HierarchyJoint>{{0,~0u,{}}});
-    SkeletonEvents events;AnimationClock clock;
+    std::shared_ptr<const VisualSkeletonTimeline> events;AnimationClock clock;
     auto channel=std::make_shared<SkeletonChannel>();
     std::shared_ptr<SkeletonBinding> retained;
     auto old_root=identity;
@@ -788,10 +815,10 @@ void early_publication() {
         auto exact=identity;exact[3][0]=root[3][0]+local.translation[0];
         const ParentMotion motion{previous,time,old_root,root};
         clock.publish(clip,source,time,false);
-        auto pose=std::make_shared<VisualSkeletonPose>(order,std::vector{local},
-            std::vector<JointTransform>{{exact,identity}},root,0,clock,time,motion,
+        events=fixture_pose(order,std::vector{local},
+            std::vector<JointTransform>{{exact,identity}},root,0,clock,time,events.get(),motion,
             std::vector{old_local},previous);
-        const auto publication=events.publish(std::move(pose),clock,time,motion,false);
+        const auto publication=events;
         const auto snapshot=std::make_shared<const SkeletonPublication>(SkeletonPublication{time,publication});
         channel->publish(snapshot);
         if(source==1)retained=std::make_shared<SkeletonBinding>(channel,snapshot);
@@ -818,6 +845,52 @@ void early_publication() {
     retained->sample(tick/3,0,world,normal);
     near(world[3][0],double(tick/3)*130./1.e9,
          "a new epoch replaced an already retained skeleton binding");
+}
+
+void coalesced_skin_anchor() {
+    using namespace ps2::scene_source;
+    constexpr VisualTime time{53,10'000'000};
+    const auto order=std::make_shared<const SkeletonTopology>(
+        std::initializer_list<HierarchyJoint>{{0,~0u,{}}});
+    std::shared_ptr<const VisualSkeletonTimeline> events;
+    auto channel=std::make_shared<SkeletonChannel>();
+    const auto publish=[&](float x) {
+        auto local=initial();local.translation[0]=x;
+        const auto row=compose_joint(local,{},identity,identity,0);
+        events=fixture_pose(order,std::vector{local},
+            std::vector{row},identity,0,AnimationClock{},time,events.get());
+        auto publication=std::make_shared<SkeletonPublication>(SkeletonPublication{time,events});
+        channel->publish(publication);
+        return publication;
+    };
+    auto binding=std::make_shared<SkeletonBinding>(channel,publish(1.f));
+    WorldDraw draw;
+    draw.animation=binding;
+    auto program=std::make_shared<WorldModelState>();
+    auto skin=std::make_shared<WorldSkin>();
+    draw.program=program;program->skin=skin;
+    auto inverse=identity;inverse[3][0]=.1f;
+    skin->joints[2]={binding,0,inverse,time};
+    auto first_world=identity;first_world[3]=initial().translation;first_world[3][0]=1.f;
+    skin->matrices[2]=clip_product(first_world,inverse);
+    skin->matrices[3]=identity;
+    std::shared_ptr<const SkinPalette> held;
+    {
+        ps2::visual_state::SceneSampleScope output;
+        const auto before=ps2::visual_state::evaluate(draw,time);
+        held=before.skin;
+        if(held.get()!=&skin->matrices)throw std::runtime_error("unchanged skin lost its source anchor");
+        publish(5.25f);
+        const auto pinned=ps2::visual_state::evaluate(draw,time);
+        if(pinned.model!=before.model || pinned.skin!=held)
+            throw std::runtime_error("same-time replacement split an in-flight model and palette");
+    }
+    const auto after=ps2::visual_state::evaluate(draw,time);
+    near(after.model[3][0],5.25,"retained draw missed the coalesced model");
+    auto expected=skin->matrices;
+    expected[2]=clip_product(after.model,inverse);
+    if(!after.skin || *after.skin!=expected || *held!=skin->matrices)
+        throw std::runtime_error("coalesced model and anchored skin used different joint publications");
 }
 
 void same_time_publications() {
@@ -888,6 +961,6 @@ void same_time_publications() {
 }
 int main() {
     independent_coefficient_publication();concurrent_coefficient_readers();curves();cubic_publication_without_reader_join();sparse_visual_channel_ownership();
-    arbitrary_rates();source_order();hierarchy();compound_procedural_rotation();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();accent_policy();accent_clip_transitions();irregular_clip_timing();early_publication();same_time_publications();
+    arbitrary_rates();source_order();hierarchy();compound_procedural_rotation();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();accent_policy();accent_clip_transitions();irregular_clip_timing();early_publication();coalesced_skin_anchor();same_time_publications();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }

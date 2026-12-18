@@ -1,0 +1,193 @@
+#pragma once
+#include "../hwdraw.hpp"
+#include "../qmap_alpha_support.hpp"
+#include <cmath>
+
+namespace ps2::renderer::gpu::detail {
+
+// A background is emitted as independent, ordered, full-image billboards.
+// A clamp on either tile alone freezes the last half texel on its side of
+// the joint. Carry a one-texel RGB apron in the decoded view, *not* in the
+// transfer, so a different use of the same image still sees its own chart.
+class QmapSheets {
+    using Lease=hw::native_image::TextureLease;
+    using Receipt=hw::native_image::SourceReceipt;
+    using Signature=std::array<std::array<std::uint64_t,2>,9>;
+    struct Panel {
+        std::uint64_t instance{},lifetime{},camera{};
+        scene_source::Vector anchor;
+        scene_source::Basis billboard;
+        float left{},top{},right{},bottom{},near_z{},far_z{};
+        unsigned tint{},prim{};
+        float fog{};
+    };
+    struct Entry {
+        Panel panel;
+        Lease source;
+        Receipt pixels,palette;
+        bool solid{};
+        std::uint64_t last{},previous{};
+        Signature apron{};
+        Lease result;
+    };
+    std::vector<Entry> entries_;
+    std::uint64_t frame_{};
+
+    static bool solid(const Lease &t) {
+        // A terminal panel may have a clear suffix on its right/bottom.
+        // Require one filled rectangle rooted at (0,0), never a sprite,
+        // cutout with holes or signed effect. Inspect used entries only.
+        const auto &palette=*t->palette;
+        unsigned width=0;
+        bool ended=false;
+        for(unsigned y=0;y<t->height;++y) {
+            unsigned filled=0;
+            for(unsigned x=0;x<t->width;++x) {
+                const auto index=t->images[0]->sample(y*t->width+x);
+                const auto alpha=palette.entries[index]>>24;
+                if(!palette.valid.test(index) || alpha>128)return false;
+                if(alpha && filled++!=x)return false;
+            }
+            if(!y)width=filled;
+            if(!filled)ended=true;
+            else if(ended || filled!=width)return false;
+        }
+        return width!=0;
+    }
+
+    static unsigned color(const Lease &t,unsigned x,unsigned y) {
+        return t->palette->entries[t->images[0]->sample(std::size_t(y)*t->width+x)];
+    }
+    static Lease extend(const std::array<const Entry *,9> &neighbors) {
+        using namespace hw::native_image;
+        const auto &self=neighbors[4]->source;
+        const auto w=self->width,h=self->height;
+        auto pixels=std::make_shared<ImagePixels>();
+        pixels->revision=publication_revision();
+        pixels->samples.resize((w+2)*(h+2));
+        for(unsigned y=0;y<h+2;++y)for(unsigned x=0;x<w+2;++x) {
+            const unsigned col=x==0 ? 0 : x>w ? 2 : 1,row=y==0 ? 0 : y>h ? 2 : 1;
+            const auto sx=std::clamp(x,1u,w)-1,sy=std::clamp(y,1u,h)-1;
+            unsigned value=color(self,sx,sy);
+            if(col!=1 || row!=1) {
+                auto peer=neighbors[row*3+col];
+                unsigned tx=col==1 ? sx : col==0 ? w-1 : 0;
+                unsigned ty=row==1 ? sy : row==0 ? h-1 : 0;
+                if(!peer && col!=1 && row!=1) {
+                    if((peer=neighbors[3+col]))ty=sy;
+                    else if((peer=neighbors[row*3+1]))tx=sx;
+                }
+                // Alpha belongs to this layer, including AREF and depth.
+                // Never import a transparent neighbor's hidden color.
+                if(peer && (value>>24)) {
+                    const auto adjacent=color(peer->source,tx,ty);
+                    if(adjacent>>24)value=(value&0xff000000u)|(adjacent&0xffffffu);
+                }
+            }
+            pixels->samples[y*(w+2)+x]=value;
+        }
+        auto texture=std::make_shared<Texture>();
+        texture->width=w+2;texture->height=h+2;
+        texture->images[0]=std::make_shared<Image>(Image{pixels->revision,w+2,h+2,0,pixels});
+        return texture;
+    }
+public:
+    void prune() {
+        std::erase_if(entries_,[](const Entry &e) {
+            return !e.pixels.current() || !e.palette.current();
+        });
+    }
+
+    void bind(hw::SceneWorldDraw &draw,hw::native_image::Registry &registry) {
+        auto &d=draw.object;
+        auto &s=draw.setup;
+        const auto &t=draw.native_image;
+        constexpr unsigned linear_fst=2u|16u|16384u;
+        if(!t || draw.replacement || draw.mip_policy || d.program || d.floor_plane_count ||
+           (d.resource&0xff00000000000000ull)!=scene_source::field_qmap_resource ||
+           d.source.version!=scene_source::qmap_version || d.source.kind!=scene_source::qmap_rectangle ||
+           d.space!=scene_source::WorldSpace::billboard || d.panorama_edge!=scene_source::PanoramaEdge::none ||
+           !d.atlas_cell || d.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
+           !d.geometry || d.geometry->topology!=scene_source::WorldTopology::rectangle ||
+           d.geometry->count!=2 || (s[0]&linear_fst)!=linear_fst ||
+           ((s[0]&8u) && ((s[7]>>12)&255u)!=0x44u) ||
+           ((s[7]>>24)&15u)!=5 || !t->palette || t->levels!=1 || t->palette_format ||
+           t->images[0]->format!=0x13 || !d.image_source || !d.palette_source)return;
+        const auto w=t->width,h=t->height;
+        if(w<2 || h<2 || w>512 || h>512 || t->images[0]->width!=w || t->images[0]->height!=h ||
+           *d.atlas_cell!=std::array{0,0,int(w)-1,int(h)-1})return;
+        const auto &a=d.geometry->vertex(0),&b=d.geometry->vertex(1);
+        if(a.uv[0]!=0 || a.uv[1]!=0 || b.uv[0]!=w || b.uv[1]!=h ||
+           a.local[0]>=b.local[0] || a.local[1]>=b.local[1])return;
+        const Panel p{d.instance,d.lifetime,d.source.camera.identity,d.anchor,d.billboard,a.local[0],a.local[1],b.local[0],b.local[1],
+                      a.local[2],b.local[2],d.tint,d.prim,d.fog};
+        // A layer can publish every other field while a different one
+        // is on screen in between. Remember this panel's own previous
+        // publication, never an assumed tick rate or another layer's time.
+        if(frame_!=d.frame) {
+            if(frame_>d.frame)entries_.clear();
+            frame_=d.frame;
+            prune();
+        }
+        auto it=std::ranges::find(entries_,p.instance,[](const Entry &e){return e.panel.instance;});
+        if(it==entries_.end()) {
+            if(entries_.size()<64) {
+                entries_.emplace_back();
+                it=entries_.end()-1;
+            } else {
+                it=std::ranges::min_element(entries_,{},&Entry::last);
+                if(it->last==d.frame)return;
+            }
+        }
+        if(it->panel.instance!=p.instance || it->panel.lifetime!=p.lifetime || it->source!=t || !it->pixels.current() || !it->palette.current()) {
+            const auto pixels=registry.observe(d.image_source),palette=registry.observe(d.palette_source.image);
+            if(pixels.image!=t->images[0] || !palette.image)return;
+            *it={p,t,pixels.receipt,palette.receipt,solid(t),d.frame,0,{},{}};
+        }
+        it->panel=p;
+        if(it->last!=d.frame){it->previous=it->last;it->last=d.frame;}
+        if(!it->solid)return;
+        std::array<const Entry *,9> grid{};
+        grid[4]=&*it;
+        for(const auto &e:entries_) {
+            const auto &q=e.panel;
+            if(&e==&*it || (e.last!=d.frame && e.last!=it->previous) ||
+               !e.solid || !e.pixels.current() || !e.palette.current() ||
+               e.source->width!=w || e.source->height!=h ||
+               p.camera!=q.camera || p.anchor!=q.anchor || p.billboard!=q.billboard ||
+               p.tint!=q.tint || p.fog!=q.fog ||
+               p.prim!=q.prim || p.near_z!=q.near_z || p.far_z!=q.far_z)continue;
+            const auto side=[](float a,float b,float c,float d) {
+                if(std::abs((b-a)-(d-c))>(b-a)*1.e-5f)return -1;
+                return a==d ? 0 : b==c ? 2 : a==c && b==d ? 1 : -1;
+            };
+            const int col=side(p.left,p.right,q.left,q.right),row=side(p.top,p.bottom,q.top,q.bottom);
+            if(col<0 || row<0)continue;
+            if(grid[3*row+col])return; // Ambiguous layer.
+            grid[3*row+col]=&e;
+        }
+        if(!grid[1] && !grid[3] && !grid[5] && !grid[7])return;
+        // A diagonal by itself does not join a layer across a vacant corner.
+        for(unsigned i:{0u,2u,6u,8u})
+            if(!grid[i/3*3+1] || !grid[3+i%3])grid[i]=nullptr;
+        Signature signature{};
+        for(unsigned i=0;i<9;++i)if(grid[i])
+            signature[i]={grid[i]->source->images[0]->revision,grid[i]->source->palette->revision};
+        if(!it->result || it->apron!=signature) {
+            it->result=extend(grid);
+            it->apron=signature;
+        }
+        // Bias the continuous FST chart by one; REGION_CLAMP names all
+        // physical taps, including those outside the original power of two.
+        // Preserve the indexed chart's zero-alpha padding rule when its
+        // padded RGB is materialized into the direct-color view.
+        if(!(s[0]&1024u) && hw::qmap_alpha_support::zero_opacity_is_inert(hw::pc_material::decode(s.data())))
+            s[0]|=65536u;
+        draw.native_image=it->result;
+        d.uv_transform={1.f,1.f,1.f,1.f};
+        s[7]=(s[7]&~(15u<<24))|(10u<<24);
+        s[18]=(w+1)<<16;s[19]=(h+1)<<16;
+    }
+};
+
+} // namespace ps2::renderer::gpu::detail

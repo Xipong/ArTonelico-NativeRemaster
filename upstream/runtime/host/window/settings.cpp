@@ -17,6 +17,7 @@
 #include <exception>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 #include "audio_state.hpp"
 #include "../presentation.hpp"
@@ -113,7 +114,7 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
     return true;
 }
 // The native System page owns settings requests. SDL/INI work stays on the
-// host thread; the debug quickmenu never edits this transaction.
+// host thread.
 bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
     using ps2::at1_system_menu::Command;
     if(ps2::at1_system_menu::command_route(command)!=ps2::at1_system_menu::CommandRoute::player)return false;
@@ -143,7 +144,9 @@ bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
             SDL_DisplayMode mode{};
             const int display=g_window?SDL_GetWindowDisplayIndex(g_window):-1;
             const bool detected=display>=0&&SDL_GetDesktopDisplayMode(display,&mode)==0;
-            std::vector<std::pair<int,int>> display_modes;
+            // Keep both the original window and the draft across monitor changes;
+            // stepping back must still reach a manually resized window.
+            std::vector<std::pair<int,int>> display_modes{{g_settings.draft.width,g_settings.draft.height}};
             const int count = display >= 0 ? SDL_GetNumDisplayModes(display) : 0;
             for (int index = 0; index < count; ++index) {
                 SDL_DisplayMode supported{};
@@ -151,7 +154,7 @@ bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
                     display_modes.emplace_back(supported.w, supported.h);
             }
             const auto sizes=host_settings::sizes_for_display(detected?std::pair{mode.w,mode.h}:std::pair{0,0},
-                                                            {g_settings.draft.width,g_settings.draft.height}, display_modes);
+                                                            {g_settings.current.width,g_settings.current.height}, display_modes);
             const auto it = std::find(sizes.begin(), sizes.end(), std::pair{g_settings.draft.width,g_settings.draft.height});
             const int n = int(sizes.size()), index = it == sizes.end() ? (step < 0 ? 0 : n-1) : int(it-sizes.begin());
             const auto next = sizes[(index + (step < 0 ? -1 : 1) + n) % n];
@@ -161,7 +164,9 @@ bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
             SDL_DisplayMode mode{};
             const int display=g_window?SDL_GetWindowDisplayIndex(g_window):-1;
             const int hz=display>=0&&SDL_GetCurrentDisplayMode(display,&mode)==0?mode.refresh_rate:0;
-            const auto rates=host_presentation::rates_for_display(at1_player_settings::presentation_rates,hz,g_settings.draft.fps);
+            auto choices=at1_player_settings::presentation_rates;
+            choices.push_back(g_settings.current.fps); // retain a custom cap after the first step
+            const auto rates=host_presentation::rates_for_display(std::move(choices),hz,g_settings.draft.fps);
             g_settings.draft.fps=host_settings::cycle(g_settings.draft.fps,step,rates);
         }
         else if (command == Command::cursor) g_settings.draft.cursor = host_settings::cycle(g_settings.draft.cursor, step, {0,100,150,200});
@@ -306,7 +311,7 @@ bool edit_content_pack(ps2::at1_system_menu::Command command) {
 }
 ps2::at1_system_menu::HostView system_settings_view() {
     ps2::at1_system_menu::HostView result;
-    result.available = g_window && !g_menu.is_open();
+    result.available = g_window;
     result.preview = g_settings.preview;
     result.recovery = g_settings.recovery;
     result.save_for_restart = g_system_settings && g_settings.restart_only();
@@ -344,12 +349,10 @@ ps2::at1_system_menu::HostView system_settings_view() {
         SDL_GetWindowSizeInPixels(g_window, &result.desktop_width, &result.desktop_height);
     result.fps=video.fps; result.cursor=video.cursor;result.audio_background=video.audio_background;
     result.audio_output_default=video.audio_device.empty();
-    // Keep exact UTF-8 identity in settings; the source widget gets a numbered,
-    // bounded ASCII preview. Enumerate only while displaying the Audio page.
-    if(result.section == Section::audio) {
-        const auto label=audio_output_label(video.audio_device);
-        std::snprintf(result.audio_output_name.data(),result.audio_output_name.size(),"%s",label.c_str());
-    }
+    // The device identity remains exact UTF-8. Enumerate/prepare its bounded
+    // display name only while the Audio page is open.
+    if(result.section == Section::audio && !result.audio_output_default)
+        result.audio_output_label=audio_output_label(video.audio_device);
     result.note=g_settings.note;
     if(g_settings.preview&&result.note.code==StatusCode::preview)
         result.preview_seconds=g_settings.remaining(SDL_GetTicks());
@@ -364,7 +367,9 @@ ps2::at1_system_menu::HostView system_settings_view() {
             auto text=keymap::keys_text(g_keys,action);
             for(auto &c:text)if(static_cast<unsigned char>(c)<32||static_cast<unsigned char>(c)>=127)c='?';
             result.key_rows[i].action=unsigned(action);
-            std::snprintf(result.key_rows[i].keys.data(),result.key_rows[i].keys.size(),"%.40s",text.c_str());
+            auto &keys=result.key_rows[i].keys;
+            const auto preview=::at1::pc_settings::key_preview(text,keys.size()-1);
+            std::copy(preview.begin(),preview.end(),keys.begin());
         }
         result.note=result.key_capture&&g_controls_note.empty()?at1::settings::StatusMessage{StatusCode::capture}:g_controls_note;
     }
@@ -381,12 +386,22 @@ void service_system_settings() {
     namespace page = ps2::at1_system_menu;
     page::HostRequest request;
     if (page::host_take(request)) {
+        if(request.command==page::Command::quit_to_desktop) {
+            const bool accepted=g_window && g_desktop.focused() &&
+                !g_system_settings && admit_card_shutdown();
+            if(page::host_complete(request,system_settings_view(),accepted) && accepted)
+                ps2::halt("quit to desktop from System");
+            return;
+        }
         bool accepted = false;
-        if (g_window && !g_menu.is_open()) {
+        if (g_window) {
             const bool control_command=page::command_route(request.command)==page::CommandRoute::controls;
             if(control_command) {
                 if(g_system_settings&&!g_settings.preview&&!g_settings.recovery) {
                     if(request.command==page::Command::controls && g_settings_section==Section::main) {
+                        // Reload the actual disk snapshot, even after an edit with
+                        // unchanged mtime. Opening the editor must not create files.
+                        if (!g_keys_path.empty()) load_keys(/*create_if_missing=*/false);
                         g_settings_section=Section::controls;g_controls_page=0;g_controls_note.clear();accepted=true;
                     } else if(g_settings_section==Section::controls && g_controls_capture<0) {
                         if(request.command==page::Command::controls_back) {g_settings_section=Section::main;g_controls_note.clear();accepted=true;}
@@ -524,7 +539,10 @@ bool system_controls_event(const SDL_Event &e) {
             if (g_pads[port] && controller_id(g_pads[port]) == id && g_connection_gate[port].blocked())
                 return true;
     }
-    if (g_controls_wait_release) return true;
+    // Escape is reserved and never opens capture. Honor a fresh Escape
+    // even while another key/button keeps the opening-release guard active.
+    const bool escape=e.type==SDL_KEYDOWN && !e.key.repeat && e.key.keysym.scancode==SDL_SCANCODE_ESCAPE;
+    if (g_controls_wait_release && !escape) return true;
     if (binding_cancelled(e)) {
         g_controls_capture=-1;g_controls_note=StatusCode::binding_cancelled;
     } else {

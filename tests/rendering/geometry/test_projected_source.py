@@ -1,14 +1,12 @@
 """Execute every remaining retail projected author before and after cutover."""
-from pathlib import Path
-
-import pytest
 from native_compilation_fixture import planned_sources
 
 from aot_slices import entry_pc_function, pc_function
-from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
+from retail_render_probe import load_stage
+from rendering.geometry.geometry_probe import retail_cases
 
 
-def extract(raw,elf,out):
+def oracle(raw, elf, folder):
     module=load_stage('instrument_projected_units');data=elf.read_bytes()
     cameras=load_stage('instrument_effect_camera_units')
     sources={name:(raw/name).read_text() for name in module.SPANS}
@@ -46,18 +44,10 @@ def extract(raw,elf,out):
         lines += entry_pc_function('pc_' + name[5:9], text,
                                    'throw std::runtime_error("unexpected source unit entry");')
     lines += ['}']
-    out.write_text('\n'.join(lines)+'\n')
+    return lines
 
 
-@pytest.fixture(scope='module')
-def projected(tmp_path_factory):
-    raw, elf = retail_inputs()
-    folder=tmp_path_factory.mktemp('projected-source')
-    extract(Path(raw),Path(elf),folder/'projected_source_oracle.inc')
-    binary=folder/'projected'
-    return build_probe(binary, elf, Path(__file__).with_name('projected_source_cpu.cpp'))
-
-
-@pytest.mark.parametrize('case',['shapes','resources','suspend','stq','guards','math','camera','producer','state'])
-def test_projected_source(projected,case):
-    check_case(projected, case)
+probe, test_projected_source = retail_cases(
+    'projected_source', ('shapes', 'resources', 'suspend', 'stq', 'guards', 'math', 'camera', 'producer', 'state'),
+    oracle, source='projected_source_cpu.cpp',
+)

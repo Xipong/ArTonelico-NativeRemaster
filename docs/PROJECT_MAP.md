@@ -1,16 +1,21 @@
 # Карта Ar tonelico Native Remaster
 
+Справочник для поиска нужной подсистемы и её контрактов; используйте релевантные строки, а не весь документ как обязательный порядок работы.
+
 | Подсистема | Где начинается работа |
 |---|---|
 | Запуск и настройки | [Вход Windows](../native/port_launcher.cpp) выбирает установку, язык и настройки. [Host](../upstream/runtime/host/main.cpp) запускает игровую сессию |
 | Игровая логика | [EE-транслятор](../upstream/runtime/recomp/main.cpp), [порядок преобразований](../tools/aot_stage.py), [запуск и сохранение состояния](../upstream/runtime/runtime/src/system.cpp) |
 | Публикация мира и время | [Команды мира](../upstream/runtime/runtime/src/render/source/world.cpp), [исходный кадр](../upstream/runtime/runtime/src/render/source/presentation.cpp), [часы визуальной сцены](../upstream/runtime/host/visual_clock.hpp), [контракт показа](rendering/presentation/presentation-timing.md) |
 | Рендеринг | [Команды сцены](../upstream/runtime/runtime/src/render/source), [запись GPU](../upstream/runtime/runtime/src/render/gpu/scene), [подготовка и показ кадра](../upstream/runtime/runtime/src/render/gpu/display), [очередь Vulkan](../upstream/runtime/engine/vulkan/src/commands/queue.rs) |
-| Потребители и завершение работы кадра | [Аудит зависимостей](runtime/engine-demand-audit.md): от EE, RAM, файлов и звука до исходного цвета, общей глубины, численной выборки и GPU. [Проверки](testing/engine-demand-audit-validation.md) |
+| Потребители и завершение работы кадра | [Контракт работы по потребности](runtime/engine-demand-audit.md): реальные читатели, отмена, завершение и время жизни от EE и файлов до визуальной выборки и GPU. |
+| Qmap и пол | [Владелец atlas/placement](../upstream/runtime/runtime/include/at1_qmap_atlas.hpp), [альфа-покрытие](../upstream/runtime/runtime/src/render/gpu/native_texture_opacity.hpp), [Qmap alpha support](../upstream/runtime/runtime/src/render/gpu/qmap_alpha_support.hpp), [геометрия](rendering/widescreen/native-scene-side-clip.md) |
 | Проецируемые эффекты и Blend | [Нативная геометрия эффектов](rendering/native-effect-geometry.md): исходные точки, жизненный цикл частиц, общая камера, выборка времени и отдельные GPU-вершины |
 | Ресурсы | [Импорт установленных компонентов](../tools/build_component_data.py), [игровой доступ к файлам](runtime/native-file-io.md) |
-| Управление и интерфейс | [Окно SDL](../upstream/runtime/host/window.cpp), [события ввода](input/core/native-input-events.md), [разметка интерфейса](ui/ui-authoring.md) |
-| Текст и звук | [Редактирование реплик](../localization/EDITABLE_DIALOGUE.md), [текстурные надписи](localization/editing-texture-labels.md), [звуковые подсистемы](audio/README.md) |
+| Управление | [SDL](../upstream/runtime/host/window/input.cpp), [координатор](../native/input/desktop), [события](input/core/native-input-events.md), [мышь и PLAYER](testing/mouse-player-e2e.md) |
+| Настройки и UI | [Модель PC Settings](../native/at1_pc_settings_model.hpp), [host Session](../upstream/runtime/host/settings.hpp), [разметка интерфейса](ui/ui-authoring.md) |
+| Текст | [Цели кампании и компилятор](../localization/ru-campaign/README.md), [нативные подписи](localization/native-texture-labels.md) |
+| Звук | [AFS и MusicStream](../upstream/runtime/runtime/src/iop/at1_mono_audio.cpp), [SPU2](../upstream/runtime/runtime/src/iop/spu2.cpp), [SoundPipe](../upstream/runtime/host/stretch.cpp), [звуковые подсистемы](audio/README.md) |
 | Проверка и поставка | [Компоненты и AOT](testing/portable-validation.md), [Windows PLAYER](testing/native-player-baseline.md), [упаковка](build/portable-package.md) |
 
 ## Где находится реализация
@@ -47,8 +52,11 @@
 | Боевая подпись → исходный draw → сцена / HUD | [Источник подписи](../native/at1_texture_labels.cpp) выбирает оформление и удерживает конкретный оригинальный ресурс. [CaptionPaint](../upstream/runtime/runtime/include/at1_screen_source.hpp) передаёт этот выбор вместе с draw; GPU проверяет фактические индексы и зафиксированную палитру. Растер подписи и файловые замены используют общие [неизменяемые пиксели](../native/at1_image_data.hpp). Выбор языка, подписи и каталога не повторяется в GPU; исходные правила фильтрации, прозрачности и приоритета оформления сохраняются. |
 | Спрайт / подпись → HUD → композитор | [Hud](../native/at1_ui_canvas.hpp) проверяет и кодирует новое изображение при добавлении, хранит готовый `window_ui::Packet` и передаёт тот же формат композитору. Принятые пиксели неизменяемы; отказ оставляет прежний пакет. GPU-пул и удержание ресурсов до завершения submission принадлежат [display](../upstream/runtime/runtime/src/render/gpu/display/README.md). |
 | Запись → GPU → WSI → ввод | Encoder удерживает ресурсы до точной submission, WSI ведёт drawable, ввод получает геометрию успешно представленного изображения. [Тайминг показа](rendering/presentation/presentation-timing.md) |
+| Кнопка мыши → строка → селектор | [Ввод SDL](../upstream/runtime/host/desktop_input.hpp) отслеживает физическое нажатие и отпускание. [ListBridge](../native/at1_list_pointer.hpp) сверяет показанные строки с записями владельца один раз на серию прокрутки. [Координатор](../native/input/desktop/coordinator.hpp) передаёт подтверждение и отмену при чтении селектора. Проверяйте отдельно повторный DOWN, потерю фокуса и замену списка между показом и нажатием. |
+| Экранный эффект → область записи → показ | [ScreenExtent](../upstream/runtime/runtime/src/render/gpu/scene/effect_raster.hpp) задаёт границы для копирования и истории. При неопределённой проекции сохраняется вся область отсечения. [SurfacePrograms](../upstream/runtime/runtime/src/render/gpu/display/surface.cpp) публикует набор конвейеров только после подготовки всех программ формата. |
+| Поток IOP → ожидание → пробуждение | [Планировщик](../upstream/runtime/runtime/src/iop/kernel.cpp) меняет порядок при каждом переводе в очередь готовых потоков. [Обработчик задержки](../upstream/runtime/runtime/src/iop/libs.cpp) сверяет его с записью таймера. [Тест перезапуска](../upstream/runtime/tests/iop_thbase.cpp) проверяет истечение старого таймера и выдачу сигнала после остановки ожидающего потока. |
 | Меню → геометрия показанного кадра → действие | Очередь подтверждений и геометрия делят один неизменяемый `MenuActions` в [координаторе](../native/input/desktop/presentation.cpp). ACK использует именно показанное изображение; преобразование viewport применяется к потребляемому снимку действия. Новая публикация не меняет действия уже показанного меню. |
 | System / PC Settings → текст / геометрия / действие | [Host Session](../upstream/runtime/host/settings.hpp) публикует типизированные значения и результаты операций. [Подготовленная страница](../native/at1_system_menu.cpp) удерживает один снимок исходных настроек System и PC для локализации, отрисовки и управления. Её неизменяемая программа оформления содержит 47 исходных элементов и общие спрайты; обратные наблюдатели за гостевым рисованием и копия таблицы виджетов больше не нужны. Подтверждение указателя связано с показанными значениями, геометрией и эпохой. [Модель](../native/at1_pc_settings_model.hpp) удерживает готовые Unicode-строки из значений и выбранного каталога. [Нативная сцена](../native/at1_pc_settings_scene.hpp) задаёт спрайты и геометрию без гостевого дерева виджетов и строк. Отсчёт предпросмотра и откат принадлежат Session. |
 
-Сопоставляйте метку перед FIFO, таймстампы GPU, возврат Present и событие
-дисплея как отдельные границы. [Замеры PLAYER](testing/native-player-baseline.md).
+Метка перед FIFO, таймстампы GPU, возврат Present и событие
+дисплея обозначают разные границы измерения. [Замеры PLAYER](testing/native-player-baseline.md).

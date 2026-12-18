@@ -1,4 +1,5 @@
 #pragma once
+#include "vulkan_descriptors.hpp"
 
 #include "at1_native_capture.hpp"
 #include "graphics_release_queue.hpp"
@@ -133,38 +134,24 @@ public:
     void prepare(At1VkDevice device,const std::atomic<bool> &device_lost) {
         if(device_==device && pipeline_)return;
         reset();releases_.reopen();device_=device;lost_=&device_lost;
-        const auto module=at1VkLoadShaderProgram(device_,At1VkShaderProgram_CaptureRgb);
+        descriptors::Shader module(at1VkLoadShaderProgram(device_,At1VkShaderProgram_CaptureRgb),at1VkShaderModuleRelease);
         if(!module)throw std::runtime_error("Cannot load native capture program");
-        At1VkPipelineLayout pipeline_layout{};
         try {
-            std::array<At1VkDescriptorSetLayoutEntry,3> bindings{};
-            for(unsigned i=0;i<bindings.size();++i) {
-                bindings[i]=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-                bindings[i].binding=i;bindings[i].visibility=At1VkShaderStage_Compute;
-            }
-            bindings[0].type=At1VkDescriptor_SampledImage;
-            bindings[1].type=At1VkDescriptor_StorageBuffer;
-            bindings[2].type=At1VkDescriptor_StorageBuffer;
-            auto group_descriptor=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
-            group_descriptor.entryCount=bindings.size();group_descriptor.entries=bindings.data();
-            layout_=at1VkDeviceCreateDescriptorSetLayout(device_,&group_descriptor);
+            layout_=descriptors::layout(device_,{
+                {0,At1VkShaderStage_Compute,At1VkDescriptor_SampledImage},
+                {1,At1VkShaderStage_Compute,At1VkDescriptor_StorageBuffer},
+                {2,At1VkShaderStage_Compute,At1VkDescriptor_StorageBuffer},
+            });
             if(!layout_)throw std::runtime_error("Cannot create native capture layout");
-            auto layout_descriptor=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-            layout_descriptor.descriptorSetLayoutCount=1;layout_descriptor.descriptorSetLayouts=&layout_;
-            pipeline_layout=at1VkDeviceCreatePipelineLayout(device_,&layout_descriptor);
-            if(!pipeline_layout)throw std::runtime_error("Cannot create native capture pipeline layout");
-            auto descriptor=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-            descriptor.layout=pipeline_layout;
-            descriptor.compute.module=module;descriptor.compute.entryPoint={"capture",7};
-            pipeline_=at1VkDeviceCreateComputePipeline(device_,&descriptor);
+            const auto layout=descriptors::single_set(device_,layout_);
+            if(!layout)throw std::runtime_error("Cannot create native capture pipeline layout");
+            pipeline_=descriptors::compute(device_,layout.get(),module.get(),{"capture",7});
             if(!pipeline_)throw std::runtime_error("Cannot create native capture pipeline");
             outputs_[0]=buffer(bytes,At1VkBufferUsage_Storage,At1VkMemory_Readback);
         } catch(...) {
-            if(pipeline_layout)at1VkPipelineLayoutRelease(pipeline_layout);
-            at1VkShaderModuleRelease(module);reset();throw;
+            reset();
+            throw;
         }
-        at1VkPipelineLayoutRelease(pipeline_layout);
-        at1VkShaderModuleRelease(module);
     }
 
 private:

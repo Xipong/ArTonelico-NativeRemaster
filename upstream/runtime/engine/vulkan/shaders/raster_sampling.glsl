@@ -31,13 +31,14 @@ const uint F_ZTE = 512u;
 const uint F_TCC = 8192u;
 const uint F_BILINEAR = 16384u;
 const uint F_AEM = 32768u;
+const uint F_FIELD_CUTOUT = 65536u;
+const uint F_ACTOR_FILTER = 131072u;
 const uint F_FBA = 4096u;
 const uint F_ABE = 8u;
 const uint F_DATE = 128u;
 const uint F_DATM = 256u;
 const uint F_PABE = 1024u;
 const uint F_COLCLAMP = 2048u;
-const uint F_DTHE = 65536u;
 const uint MATERIAL_AF = 0x80000000u;
 const uint TRUNCATE_TEST_ALPHA = 0x40000000u;
 const uint AF_MAX_TAPS = 8u;
@@ -107,7 +108,14 @@ uint convert(Tex t, uint raw) {
 
 int pc_hd_wrap(int p, int scale, int size, uint m, uint mn, uint mx) {
     switch (m) {
-        case 0u: return ((p % (size * scale)) + size * scale) % (size * scale);
+        case 0u: {
+            int period = size * scale;
+            if ((period & (period - 1)) == 0) return p & (period - 1);
+            // GLSL remainder is undefined for negative operands. Wrap from
+            // the preceding period without negating the most negative int.
+            int index = (p < 0 ? ~p : p) % period;
+            return p < 0 ? period - 1 - index : index;
+        }
         case 1u: return clamp(p, 0, size * scale - 1);
         case 2u: return clamp(p, int(mn) * scale, max(int(mn) * scale, (int(mx) + 1) * scale - 1));
         default: {
@@ -117,20 +125,19 @@ int pc_hd_wrap(int p, int scale, int size, uint m, uint mn, uint mx) {
     }
 }
 
-vec4 pc_hd_load(uvec2 xy) {
-    return roundEven(texelFetch(decoded_tex,ivec2(xy),int(0))*255.0);
+vec4 decoded_level_zero(ivec2 xy) {
+    return roundEven(texelFetch(decoded_tex,xy,0)*255.0);
 }
 
-vec4 pc_hd_tap(SceneTexture t, ivec2 p) {
+ivec2 pc_hd_cell(SceneTexture t, ivec2 p) {
     ivec2 offset = t.origin * t.scale;
     int x = pc_hd_wrap(p.x + offset.x, t.scale.x, t.source.x, t.mode.x, t.mn.x, t.mx.x) - offset.x;
     int y = pc_hd_wrap(p.y + offset.y, t.scale.y, t.source.y, t.mode.y, t.mn.y, t.mx.y) - offset.y;
-    uvec2 xy = uvec2(clamp(ivec2(x,y), ivec2(0), ivec2(t.size) - 1));
-    return pc_hd_load(xy);
+    return clamp(ivec2(x,y), ivec2(0), ivec2(t.size) - 1);
 }
 
 SceneTexture pc_hd_texture(uint b) {
-    uint h = b + 53u;
+    uint h = b + 37u;
     uvec2 size = uvec2(setups[h], setups[h + 1u]);
     ivec2 origin = ivec2(int(setups[h + 2u]), int(setups[h + 3u]));
     uvec2 base = uvec2(setups[h + 4u], setups[h + 5u]);
@@ -152,18 +159,22 @@ vec4 pc_hd_filtered(vec2 p, uvec2 size) {
     return textureLod(sampler2D(decoded_tex,decoded_sampler),p/vec2(size),0.0)*255.0;
 }
 
+// Wrap each axis once per endpoint. The diagonal pair specifies the
+// complete 2x2 footprint even across a repeat or region boundary.
+vec4 decoded_level_zero_bilinear(ivec2 a, ivec2 b, vec2 f) {
+    precise vec4 tl=decoded_level_zero(a);
+    precise vec4 bl=decoded_level_zero(ivec2(a.x,b.y));
+    precise vec4 top=tl+(decoded_level_zero(ivec2(b.x,a.y))-tl)*f.x;
+    precise vec4 bottom=bl+(decoded_level_zero(b)-bl)*f.x;
+    return top+(bottom-top)*f.y;
+}
+
 vec4 pc_hd_linear(SceneTexture t, vec2 p, bool direct) {
-    if(direct) {return pc_hd_filtered(p,t.size);}
-    precise vec2 center = p - vec2(0.5);
-    ivec2 a = ivec2(floor(center));
-    precise vec2 f = center - vec2(a);
-    precise vec4 c00 = pc_hd_tap(t,a);
-    precise vec4 c10 = pc_hd_tap(t,a+ivec2(1,0));
-    precise vec4 c01 = pc_hd_tap(t,a+ivec2(0,1));
-    precise vec4 c11 = pc_hd_tap(t,a+ivec2(1,1));
-    precise vec4 top = c00 + (c10-c00)*f.x;
-    precise vec4 bottom = c01 + (c11-c01)*f.x;
-    return top + (bottom-top)*f.y;
+    if(direct) return pc_hd_filtered(p,t.size);
+    precise vec2 center=p-0.5;
+    ivec2 cell=ivec2(floor(center));
+    precise vec2 f=center-vec2(cell);
+    return decoded_level_zero_bilinear(pc_hd_cell(t,cell),pc_hd_cell(t,cell+1),f);
 }
 
 vec4 pc_round_sample(vec4 c) {
@@ -215,20 +226,20 @@ vec4 pc_hd_sample(uint b, vec2 uv, bool linear, vec4 world_bounds, bool exact) {
     precise vec2 p = (uv - vec2(t.origin)) * vec2(t.scale);
     if (!linear || (t.format&256u)!=0u) {
         ivec2 tap = ivec2(floor(p));
-        if ((setups[b + 41u] & 4u) != 0u) {
+        if ((setups[b + 25u] & 4u) != 0u) {
             // Keep subtexel detail inside the guest footprint, then apply
             // addressing. A guest span intentionally crossing the page edge
             // must still repeat; only extra native coverage is excluded.
-            uvec2 bounds = uvec2(setups[b + 43u], setups[b + 44u]);
+            uvec2 bounds = uvec2(setups[b + 27u], setups[b + 28u]);
             ivec2 lo = ivec2(bounds & uvec2(65535u)) * t.scale;
             ivec2 hi = (ivec2(bounds >> uvec2(16u)) + 1) * t.scale - 1;
-            if((setups[b+41u]&262144u)!=0u) {
+            if((setups[b+25u]&262144u)!=0u) {
                 lo=(ivec2(world_bounds.xy)-t.origin)*t.scale;
                 hi=(ivec2(world_bounds.zw)+ivec2(1)-t.origin)*t.scale-ivec2(1);
             }
             tap = clamp(tap, lo, hi);
         }
-        return pc_hd_tap(t, tap);
+        return decoded_level_zero(pc_hd_cell(t,tap));
     }
     return pc_round_sample(pc_hd_linear(t,p,!exact && pc_hd_direct(t)));
 }
@@ -306,7 +317,7 @@ vec4 decoded_point(uint b, uint source, vec2 pos, vec2 uv, ivec2 size, uvec2 mod
 }
 
 NativeMip native_mip_pick(uint b, float q, bool linear) {
-    uint mip=setups[b+52u];
+    uint mip=setups[b+36u];
     if(mip==0u) { return NativeMip(0u,0.0,linear); }
     precise float bias=float(int(((mip>>16u)&4095u)<<20u)>>20u)/16.0;
     precise float lod=bias;
@@ -393,9 +404,9 @@ uint source_depth(RasterVertex frag) {
 #else
     uint setup=setup_base(frag.si);
     bool sampled_qmap=frag.world_depth_origin_plus_one!=0u;
-    uint origin=((sampled_qmap)?(frag.world_depth_origin_plus_one-1u):(setups[setup+48u]));
+    uint origin=((sampled_qmap)?(frag.world_depth_origin_plus_one-1u):(setups[setup+32u]));
     uint z=origin;
-    if (setups[setup+49u]!=0u || sampled_qmap) {
+    if (setups[setup+33u]!=0u || sampled_qmap) {
         precise float step=floor(frag.depth_delta);
         if (step>=0.0) {
             if (step>=4294967296.0) { z=0xffffffffu; }
@@ -427,55 +438,52 @@ uint native_pack16(uvec4 value) {
     return (value.r>>3u) | ((value.g>>3u)<<5u) | ((value.b>>3u)<<10u) | ((value.a>>7u)<<15u);
 }
 
-int native_dither(RasterVertex frag, uint b) {
-    precise vec2 physical=vec2(uvec2(textureSize(dst_tex,0)));
-    precise vec2 logical=frag.pos.xy*view.xy/physical;
-    if (setups[b+50u]!=0u) {
-        precise float xs=scene_x_scale(setups[b+50u]);
-        logical.x=(logical.x-view.x*(0.5*(1.0-xs)))/xs;
-    }
-    ivec2 cell=ivec2(floor(logical))&ivec2(3);
-    uint index=uint(cell.y*4+cell.x);
-    // Native intake packs the exact sixteen signed DIMX cells beside the
-    // low-byte AREF/FIX values, preserving the original 40-word source ABI.
-    uint packed_value=setups[b+8u+(index>>3u)];
-    uint value=(packed_value>>(8u+3u*(index&7u)))&7u;
-    return int(value<<29u)>>29u;
-}
-
 uvec4 native_byte_frame_merge(uvec4 value, uvec4 previous, uint mask, uint format) {
     uint effective=mask|((format==1u)?(0xff000000u):(0u));
     uvec4 lanes=uvec4(effective&255u,(effective>>8u)&255u,(effective>>16u)&255u,effective>>24u);
     return (value&~lanes)|(previous&lanes);
 }
 
-uvec4 native_frame_merge(uvec4 value, uvec4 previous, uint mask, uint format) {
+// Preserve authored high-bit FBMSK and alpha. A fully masked RGB lane
+// retains all eight bits; otherwise its new low bits belong to the incoming color.
+uvec4 native_frame_merge(uvec4 value, uvec4 previous, uint mask, uint format, bool full_rgb) {
     if (format==2u || format==10u) {
         uvec4 masks=uvec4(mask&255u,(mask>>8u)&255u,(mask>>16u)&255u,mask>>24u);
         uint packed_mask=native_pack16(masks);
         uint packed_value=(native_pack16(value)&~packed_mask)|(native_pack16(previous)&packed_mask);
-        return uvec4((packed_value&31u)<<3u,((packed_value>>5u)&31u)<<3u,((packed_value>>10u)&31u)<<3u,((packed_value>>15u)&1u)<<7u);
+        uvec4 result=uvec4((packed_value&31u)<<3u,((packed_value>>5u)&31u)<<3u,((packed_value>>10u)&31u)<<3u,((packed_value>>15u)&1u)<<7u);
+        if (full_rgb) {
+            uvec3 low_mask=uvec3(equal(masks.rgb&uvec3(248u),uvec3(248u)))*7u;
+            result.rgb|=(value.rgb&(uvec3(7u)&~low_mask))|(previous.rgb&low_mask);
+        }
+        return result;
     }
     return native_byte_frame_merge(value,previous,mask,format);
 }
 
 vec4 native_surface_pixel(Tex tex, uint b, ivec2 pixel) {
     uvec4 value=uvec4(roundEven(texelFetch(src_tex,pixel,int(0))*255.0));
-    uint format=setups[b+47u]&15u;
+    uint storage=setups[b+31u];
+    uint format=storage&15u;
     uint raw=value.r|(value.g<<8u)|(value.b<<16u)|(value.a<<24u);
     if (format==2u || format==10u) { raw=native_pack16(value); }
-    return unpack(convert(tex,raw));
+    vec4 decoded=unpack(convert(tex,raw));
+    // Apply the original TA0/TA1 and AEM decision before filtering without
+    // discarding native RGB precision on a rendered surface read.
+    if ((storage&0x100u)!=0u && (tex.tpsm==2u || tex.tpsm==10u))
+        decoded.rgb=vec3(value.rgb); // unpack() and filtering use byte values.
+    return decoded;
 }
 
 vec4 native_surface_tap(Tex tex, uint b, vec2 uv) {
     ivec2 dimensions=ivec2(uvec2(textureSize(src_tex,0)));
-    precise vec2 logical=vec2(float(setups[b+44u]),float(setups[b+45u]));
+    precise vec2 logical=vec2(float(setups[b+28u]),float(setups[b+29u]));
     if(any(lessThan(uv,vec2(0.0))) || any(greaterThanEqual(uv,logical))) {
         return native_decoded_tap(0u,ivec2(floor(uv)));
     }
     precise vec2 position=uv/logical;
-    if (setups[b+46u]!=0u) {
-        precise float xs=scene_x_scale(setups[b+46u]);
+    if (setups[b+30u]!=0u) {
+        precise float xs=scene_x_scale(setups[b+30u]);
         position.x=position.x*xs+0.5*(1.0-xs);
     }
     ivec2 pixel=clamp(ivec2(floor(position*vec2(dimensions))),ivec2(0),dimensions-ivec2(1));
@@ -484,10 +492,10 @@ vec4 native_surface_tap(Tex tex, uint b, vec2 uv) {
 
 vec4 native_surface_wrapped_tap(Tex tex, uint b, ivec2 pixel, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx) {
     precise vec2 dimensions=vec2(uvec2(textureSize(src_tex,0)));
-    precise vec2 logical=vec2(float(setups[b+44u]),float(setups[b+45u]));
+    precise vec2 logical=vec2(float(setups[b+28u]),float(setups[b+29u]));
     precise vec2 normalized=(vec2(pixel)+vec2(0.5))/dimensions;
-    if(setups[b+46u]!=0u) {
-        precise float xs=scene_x_scale(setups[b+46u]);
+    if(setups[b+30u]!=0u) {
+        precise float xs=scene_x_scale(setups[b+30u]);
         normalized.x=(normalized.x-0.5*(1.0-xs))/xs;
     }
     precise vec2 uv=normalized*logical;
@@ -497,10 +505,10 @@ vec4 native_surface_wrapped_tap(Tex tex, uint b, ivec2 pixel, ivec2 size, uvec2 
 }
 
 vec2 native_surface_filter_center(uint b, vec2 uv) {
-    precise vec2 logical=vec2(float(setups[b+44u]),float(setups[b+45u]));
+    precise vec2 logical=vec2(float(setups[b+28u]),float(setups[b+29u]));
     precise vec2 position=uv/logical;
-    if(setups[b+46u]!=0u) {
-        precise float xs=scene_x_scale(setups[b+46u]);
+    if(setups[b+30u]!=0u) {
+        precise float xs=scene_x_scale(setups[b+30u]);
         position.x=position.x*xs+0.5*(1.0-xs);
     }
     return position*vec2(uvec2(textureSize(src_tex,0)))-vec2(0.5);
@@ -509,7 +517,7 @@ vec2 native_surface_filter_center(uint b, vec2 uv) {
 vec4 native_surface_sample(Tex tex, uint b, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx, bool linear) {
     // Interior FST sprites have a bounded chart at level zero. Every
     // bilinear tap already names a physical texel in the captured surface.
-    bool interior=(setups[b+41u]&2097152u)!=0u && setups[b+52u]==0u;
+    bool interior=(setups[b+25u]&2097152u)!=0u && setups[b+36u]==0u;
     if(!linear) {
         if(interior && all(greaterThanEqual(uv,vec2(0.0))) && all(lessThan(uv,vec2(size)))) {
             return native_surface_tap(tex,b,uv);
@@ -547,14 +555,21 @@ vec4 captured_band_tap(Tex tex, ivec2 pixel, ivec2 first, ivec2 last) {
     return captured_band_rgb(tex,rgb);
 }
 
+uvec3 backdrop_edge(int column, int row, vec2 chart) {
+    precise float py=(float(row)+chart.x)*chart.y;
+    int y=min(int(py),textureSize(src_tex,0).y-1);
+    return uvec3(roundEven(texelFetch(src_tex,ivec2(column,y),0).rgb*255.0));
+}
+#include "backdrop_surround.glsl"
+
 vec4 captured_backdrop_band(Tex tex, uint b, vec2 uv, bool linear) {
     precise float width=640.0;
     precise float height=448.0;
-    precise float top=float(setups[b+44u]);
-    precise float padding=float(setups[b+45u]);
+    precise float top=float(setups[b+28u]);
+    precise float padding=float(setups[b+29u]);
     precise vec2 xy=uv+vec2(-padding,top)-vec2(0.5);
     precise vec2 extent=vec2(uvec2(textureSize(src_tex,0)));
-    precise float xs=scene_x_scale(setups[b+46u]);
+    precise float xs=scene_x_scale(setups[b+30u]);
     precise float offset=0.5*(1.0-xs);
     precise float left=offset*extent.x;
     precise float right=(offset+xs)*extent.x;
@@ -563,16 +578,19 @@ vec4 captured_backdrop_band(Tex tex, uint b, vec2 uv, bool linear) {
     ivec2 last=min(ivec2(ceil(vec2(right,(top+32.0)*yscale)))-ivec2(1),ivec2(extent)-ivec2(1));
     precise vec2 position=vec2((xy.x/width*xs+offset)*extent.x,xy.y*yscale);
     if (xy.x<0.0 || xy.x>=width) {
-        precise float scale=float(setups[b+47u]);
+        precise float scale=float(setups[b+31u]);
         bool right_edge=xy.x>=width;
         precise float edge=((right_edge)?(width-1.0):(0.0))+0.5/scale;
         precise float row=(floor(xy.y)+0.5/scale)*yscale;
         ivec2 pixel=ivec2(vec2((edge/width*xs+offset)*extent.x,row));
         uvec3 sampled=uvec3(roundEven(texelFetch(src_tex,clamp(pixel,first,last),int(0)).rgb*255.0));
         precise float distance=((right_edge)?(floor(xy.x)-width):(-1.0-floor(xy.x)));
-        uint fade=((padding!=0.0)?(uint(clamp(distance,0.0,96.0))):(0u));
-        uvec3 rgb=(sampled*(96u-fade)+uvec3(12u,16u,26u)*fade)/96u;
-        return captured_band_rgb(tex,rgb);
+        if (padding!=0.0) {
+            int y=clamp(int(floor(xy.y)),int(top),int(top)+31);
+            sampled=backdrop_surround(sampled,clamp(pixel.x,first.x,last.x),y,int(height),
+                vec2(0.5/scale,yscale),uint(distance),96u,uvec3(12u,16u,26u));
+        }
+        return captured_band_rgb(tex,sampled);
     }
     if (!linear) {
         return captured_band_tap(tex,ivec2(floor(position)),first,last);
@@ -590,11 +608,11 @@ vec4 captured_backdrop_band(Tex tex, uint b, vec2 uv, bool linear) {
 vec4 ordered_surface_texel(Tex tex, uint b, vec2 position, bool linear) {
     // Admission proves point UVs with an exact translation, optionally at
     // a fixed bilinear phase. The ordered image has the target extent.
-    ivec2 shift=ivec2(int(setups[b+44u]),int(setups[b+45u]));
+    ivec2 shift=ivec2(int(setups[b+28u]),int(setups[b+29u]));
     ivec2 p=ivec2(position)+shift;
     precise vec4 c00=unpack(convert(tex,target_raw(p.x,p.y)));
     if (!linear) return c00;
-    uvec2 rem=uvec2(setups[b+46u],setups[b+47u]);
+    uvec2 rem=uvec2(setups[b+30u],setups[b+31u]);
     bvec2 centered=equal(rem,uvec2(0));
     if (all(centered)) return c00;
     precise vec2 f=vec2(rem)*(1.0/256.0);
@@ -610,21 +628,22 @@ vec4 ordered_surface_texel(Tex tex, uint b, vec2 position, bool linear) {
     return pc_round_sample(top+(bottom-top)*f.y);
 }
 
-vec4 decoded_level_zero_bilinear(ivec2 a, ivec2 b1, vec2 f) {
-    precise vec4 tl=roundEven(texelFetch(decoded_tex,a,0)*255.0);
-    precise vec4 bl=roundEven(texelFetch(decoded_tex,ivec2(a.x,b1.y),0)*255.0);
-    precise vec4 top=tl+(roundEven(texelFetch(decoded_tex,ivec2(b1.x,a.y),0)*255.0)-tl)*f.x;
-    precise vec4 bottom=bl+(roundEven(texelFetch(decoded_tex,b1,0)*255.0)-bl)*f.x;
-    return pc_round_sample(top+(bottom-top)*f.y);
+// RGB24 source-over uses the same premultiplied bytes and attachment
+// weight for local reads, paired depth and ordered interlock coverage.
+vec4 repeat_coverage_color(ivec4 rgba) {
+    precise float weight=float(rgba.a)/128.0;
+    precise vec3 rgb=vec3(rgba.rgb)/255.0;
+    rgb*=weight;
+    return vec4(rgb,weight);
 }
 
 ivec4 repeat_modulate_source(RasterVertex frag) {
     // Repeat on both axes of the complete level-zero view. Keep GS
     // interpolation in byte space so fractional coverage uses the same AREF.
-    uint setup=setup_base(frag.si),uniform_texel=setups[setup+53u];
+    uint setup=setup_base(frag.si),uniform_texel=setups[setup+37u];
     ivec4 texel;
     if(uniform_texel!=0u) {
-        uint rgba=setups[setup+54u];
+        uint rgba=setups[setup+38u];
         texel=ivec4((uvec4(rgba)>>uvec4(0,8,16,24))&uvec4(255));
     }
     if(uniform_texel!=3u) {
@@ -641,7 +660,7 @@ ivec4 repeat_modulate_source(RasterVertex frag) {
             precise vec2 intersection=vec2(a+1)/vec2(size);
             precise float alpha=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),intersection,3),f);
             texel.a=int(floor(clamp(alpha+0.5,0.0,255.0)));
-        } else texel=ivec4(decoded_level_zero_bilinear(a,b,f));
+        } else texel=ivec4(pc_round_sample(decoded_level_zero_bilinear(a,b,f)));
     }
     float bias=(frag.si&TRUNCATE_TEST_ALPHA)!=0u ? 0.0 : 0.001;
     precise vec4 color=frag.col+vec4(0.001,0.001,0.001,bias);
@@ -658,15 +677,15 @@ ivec2 stock_triangle_cell(ivec2 cell, ivec2 mask, ivec2 bits, ivec2 low, ivec2 h
 
 vec4 stock_triangle_sample(uint b, vec2 uv, ivec2 size, uint flags) {
     ivec2 extent=textureSize(decoded_tex,0);
-    uint address=setups[b+47u];
-    ivec2 mask=ivec2(setups[b+42u],setups[b+43u]);
-    uint packed_bits=setups[b+46u];
+    uint address=setups[b+31u];
+    ivec2 mask=ivec2(setups[b+26u],setups[b+27u]);
+    uint packed_bits=setups[b+30u];
     ivec2 bits=ivec2(packed_bits&65535u,packed_bits>>16u);
-    uvec2 bounds=uvec2(setups[b+44u],setups[b+45u]);
+    uvec2 bounds=uvec2(setups[b+28u],setups[b+29u]);
     ivec2 low=ivec2(bounds&65535u),high=ivec2(bounds>>16u);
     if ((flags&F_BILINEAR)==0u) {
         ivec2 p=stock_triangle_cell(ivec2(floor(uv)),mask,bits,low,high,extent-1);
-        return roundEven(texelFetch(decoded_tex,p,0)*255.0);
+        return decoded_level_zero(p);
     }
     bool exact=(raster.pc_coverage!=0u || raster.pc_exact_texel_filter!=0u) &&
         (flags&F_TCC)!=0u && source_texture_has_alpha_test(b);
@@ -689,41 +708,50 @@ vec4 stock_triangle_sample(uint b, vec2 uv, ivec2 size, uint flags) {
         all(equal(a,cell)) && all(equal(b1,cell+1)))
         return pc_round_sample(covered_gather(cell,extent,f));
 #endif
-    return decoded_level_zero_bilinear(a,b1,f);
+    return pc_round_sample(decoded_level_zero_bilinear(a,b1,f));
 }
 #endif
 
 #if defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO) && !defined(AT1_MAP_READ_ONLY_DEPTH)
-// The stock feedback shader always compares alpha after exact GS filtering.
-// Both filters fetch the same left texel. The linear filter walks the two
-// rows in order, with the same upper/lower interpolation as native_decoded_linear.
+// Ordered map draws compare alpha only after exact byte-space filtering.
 vec4 ordered_level_zero(uint b, vec2 uv, ivec2 size, bool linear) {
-    precise vec2 center=linear ? uv-0.5 : uv;
-    ivec2 p=ivec2(floor(center));
-    precise vec2 f=center-vec2(p);
     uvec2 modes=uvec2(setups[b+7u]>>24u,setups[b+7u]>>26u)&3u;
     uvec2 bounds=uvec2(setups[b+18u],setups[b+19u]);
     uvec2 lo=bounds&65535u, hi=bounds>>16u;
-    ivec2 last=textureSize(decoded_tex,0)-1;
-    int xl=clamp(wrap_coord(p.x,size.x,modes.x,lo.x,hi.x),0,last.x);
-    int xr=clamp(wrap_coord(p.x+1,size.x,modes.x,lo.x,hi.x),0,last.x);
-    precise vec4 top=vec4(0.0);
-    for (int row=0;row<2;++row) {
-        int y=clamp(wrap_coord(p.y+row,size.y,modes.y,lo.y,hi.y),0,last.y);
-        precise vec4 left=roundEven(texelFetch(decoded_tex,ivec2(xl,y),0)*255.0);
-        if (!linear) return left;
-        precise vec4 right=roundEven(texelFetch(decoded_tex,ivec2(xr,y),0)*255.0);
-        precise vec4 value=left+(right-left)*f.x;
-        if (row==1) return pc_round_sample(top+(value-top)*f.y);
-        top=value;
-    }
-    return top;
+    if (linear) return pc_round_sample(decoded_exact_linear(0u,uv,size,modes,lo,hi,textureSize(decoded_tex,0),false));
+    ivec2 p=ivec2(floor(uv));
+    return native_decoded_tap(0u,ivec2(wrap_coord(p.x,size.x,modes.x,lo.x,hi.x),
+                                      wrap_coord(p.y,size.y,modes.y,lo.y,hi.y)));
 }
 #endif
 
+// Warp only the fractional bilinear weight. Across each texel boundary
+// keep a one-raster-pixel ramp with quadratic shoulders of radius 0.20 px.
+// Its slope joins the flat interior continuously, even on mirrored parts.
+vec2 actor_uv(vec2 uv, vec2 dx, vec2 dy) {
+    vec2 rate = sqrt(dx*dx + dy*dy);
+    vec2 offset = uv - floor(uv) - 0.5;
+    // A texel boundary is at integer UV, halfway between texel centers.
+    vec2 distance_px = (0.5 - abs(offset)) / max(rate, vec2(1e-8));
+    vec2 shoulder = max(vec2(0.7) - distance_px, vec2(0.0));
+    vec2 weight = mix(shoulder*shoulder / 0.8, 0.5 - distance_px, lessThan(distance_px, vec2(0.3)));
+    // Fade back to ordinary bilinear before adjacent shoulders overlap.
+    vec2 strength = 1.0 - smoothstep(vec2(1.0/1.7), vec2(1.0/1.4), rate);
+    return uv + strength * (sign(offset)*weight - offset);
+}
+
 ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, bool covered) {
+#ifdef AT1_COVERED_BILLBOARD
+    // Ordered fixed-UV MODULATE uses the same four authored taps both for
+    // foliage and actors. Only the former has transparent padding removed.
+    const bool exact_billboard=true;
+    uint flags = (setups[b] & (F_ACTOR_FILTER | F_FGE | F_FIELD_CUTOUT)) | F_TME | F_FST | F_TCC | F_BILINEAR;
+    uint modes = setups[b + 7u] & 0x0f000000u;
+#else
+    const bool exact_billboard=false;
     uint flags = setups[b];
     uint modes = setups[b + 7u];
+#endif
     int r = int(frag.col.x + 0.001);
     int g = int(frag.col.y + 0.001);
     int bl = int(frag.col.z + 0.001);
@@ -743,6 +771,11 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         if ((flags & F_FST) != 0u) {
             u = frag.st.x / 16.0;
             vv = frag.st.y / 16.0;
+            if ((flags & F_ACTOR_FILTER) != 0u) {
+                vec2 filtered = actor_uv(vec2(u,vv), dsx.xy/16.0, dsy.xy/16.0);
+                u = filtered.x;
+                vv = filtered.y;
+            }
         } else {
             precise float q = frag.st.z;
             if (q == 0.0) {
@@ -752,10 +785,21 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             vv = frag.st.y / q * float(1u << th);
         }
 #endif
+        precise vec4 t;
+#if !AT1_NATIVE_SURFACE_LEVEL_ZERO
+        bool cutout=(flags&F_FIELD_CUTOUT)!=0u;
+        if (cutout || exact_billboard) {
+            uvec2 wrap=uvec2(modes>>24u,modes>>26u)&3u;
+            uvec2 region=uvec2(setups[b+18u],setups[b+19u]);
+            t=pc_round_sample(decoded_exact_linear(0u,vec2(u,vv),ivec2(1u<<tw,1u<<th),
+                wrap,region&65535u,region>>16u,textureSize(decoded_tex,0),cutout));
+        } else
+#endif
+        {
 #if defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO) && !defined(AT1_MAP_READ_ONLY_DEPTH)
-        precise vec4 t=ordered_level_zero(b,vec2(u,vv),ivec2(1u<<tw,1u<<th),(flags&F_BILINEAR)!=0u);
+        t=ordered_level_zero(b,vec2(u,vv),ivec2(1u<<tw,1u<<th),(flags&F_BILINEAR)!=0u);
 #elif defined(AT1_STOCK_MODEL_TRIANGLES)
-        precise vec4 t=stock_triangle_sample(b,vec2(u,vv),ivec2(1u<<tw,1u<<th),flags);
+        t=stock_triangle_sample(b,vec2(u,vv),ivec2(1u<<tw,1u<<th),flags);
 #else
         uint mu = (modes >> 24u) & 3u;
         uint mv = (modes >> 26u) & 3u;
@@ -771,14 +815,13 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         // carries its optional AF marker independently in frag.si.
         const uint source_flags=0u;
 #else
-        uint source_flags=field ? 0u : setups[b+41u];
+        uint source_flags=field ? 0u : setups[b+25u];
 #endif
 #ifdef AT1_NATIVE_SURFACE_FIXED_POINT
         const bool linear=false;
 #else
         bool linear = (flags & F_BILINEAR) != 0u;
 #endif
-        precise vec4 t;
 #if AT1_NATIVE_SURFACE_LEVEL_ZERO
         if ((source_flags & 4096u) != 0u) {
             t=native_surface_sample(tex,b,vec2(u,vv),ivec2(sw,sh),uvec2(mu,mv),uvec2(minu,minv),uvec2(maxu,maxv),linear);
@@ -792,7 +835,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             // half-texel endpoints. Native subpixels past the last GS sample
             // must stay on its texel, not wrap into row zero or an atlas neighbour.
             // The original point/linear filter remains in force inside the art.
-            uvec2 bounds = uvec2(setups[b+42u],setups[b+43u]);
+            uvec2 bounds = uvec2(setups[b+26u],setups[b+27u]);
             precise vec2 lo = vec2(bounds & uvec2(65535u)) + vec2(0.5);
             precise vec2 hi = vec2(bounds >> uvec2(16u)) + vec2(0.5);
             precise vec2 uv = clamp(vec2(u,vv),lo,hi);
@@ -855,7 +898,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             t=captured_backdrop_band(tex,b,vec2(u,vv),mip.linear);
         } else
 #endif
-        if (!replacement && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
+        if (!replacement && setups[b+36u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
             precise vec2 uv=vec2(u,vv);
             ivec2 size=ivec2(sw,sh);
             uvec2 mode=uvec2(mu,mv);
@@ -873,7 +916,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         } else if ((source & 8u) != 0u) {
             t=ordered_surface_texel(tex,b,frag.pos.xy,linear);
         } else if ((source & 16u) != 0u) {
-            precise vec2 phase = vec2(uintBitsToFloat(setups[b+44u]),uintBitsToFloat(setups[b+45u]));
+            precise vec2 phase = vec2(uintBitsToFloat(setups[b+28u]),uintBitsToFloat(setups[b+29u]));
             precise vec2 uv = vec2(u,vv)-phase;
             ivec2 size = ivec2(sw,sh);
             uvec2 mode = uvec2(mu,mv);
@@ -885,7 +928,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
                 t = pc_round_sample(native_decoded_linear(0u,uv,size,mode,mn,mx,true));
             }
         } else if (replacement) {
-            uint format=setups[b+59u];
+            uint format=setups[b+43u];
             if (material && (format&256u)==0u) {
                 t = pc_hd_material(b, vec2(u,vv), dx, dy, exact_texel_filter);
             } else {
@@ -934,6 +977,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         }
 #endif
 #endif
+        }
         int tr = int(t.x);
         int tg = int(t.y);
         int tb = int(t.z);
@@ -988,6 +1032,37 @@ ivec4 shade_source(RasterVertex frag, uint b, vec3 dsx, vec3 dsy) {
     return source_rgba(frag,b,dsx,dsy,false,false);
 }
 
+// Match the once-rounded CPU projection even when the driver lowers fma
+// to separate float operations. A discrete edge is an integer; its offset
+// from center fits 12 significant bits for a <=4096-wide logical chart.
+float discrete_edge(float offset,float scale,float center) {
+    precise float head=uintBitsToFloat(floatBitsToUint(scale)&0xfffff000u);
+    precise float major=offset*head;
+    precise float minor=offset*(scale-head);
+    precise float edge=center+major;
+    precise float residual=(center-edge)+major;
+    return edge+(residual+minor);
+}
+
+// Exact half-open test: 2*edge*pixels > (2*x+1)*logical. Projected
+// edges and pixel centers can both round to the same float after scaling.
+// For a positive binary32 edge, 2*edge = significand / 2^shift. Subtract
+// one before the shift so equality stays on the left of the cell.
+bool discrete_after(float edge,uint pixels,uint sample_x2) {
+    if(edge<=0.0) {return false;}
+    uint bits=floatBitsToUint(edge);
+    uint shift=149u-(bits>>23u); // >=10 for a chart up to 4096 wide
+    uint high,low;
+    umulExtended((bits&0x7fffffu)|0x800000u,pixels,high,low);
+    high-=uint(low==0u);
+    low-=1u;
+    if(shift>=32u) {
+        // A 24 by 32 bit product has at most 56 bits.
+        return shift<56u && (high>>(shift-32u))>=sample_x2;
+    }
+    return ((high<<(32u-shift))|(low>>shift))>=sample_x2;
+}
+
 RasterVertex discrete_fragment(RasterVertex raw) {
     RasterVertex result=raw;
     if(raw.line_info.x==0.0) {return result;}
@@ -995,12 +1070,12 @@ RasterVertex discrete_fragment(RasterVertex raw) {
     uvec2 pixel=uvec2(raw.pos.xy);
     uvec2 pixels=uvec2(uint(raw.line_info.z),uint(view.z));
     uvec2 size=uvec2(view.xy);
-    uvec2 owned=((pixel*2u+uvec2(1u))*size)/(pixels*2u);
     precise float center=view.x*0.5;
-    // The source cell writer truncates Hor+ edges before mapping them to
-    // native sample centers. Invert that same ownership chart, including
-    // cells collapsed by the authored aperture.
-    precise vec2 cell=vec2(ceil((float(owned.x+1u)-center)/scale+center)-1.0,float(owned.y));
+    // Invert the physical sample center only to locate candidate steps.
+    // The projected cell edges below decide ownership, including exact ties.
+    uint sample_x2=(pixel.x*2u+1u)*size.x;
+    uint row=((pixel.y*2u+1u)*size.y)/(pixels.y*2u);
+    precise vec2 cell=vec2(floor((float(sample_x2)*0.5/float(pixels.x)-center)/scale+center),float(row));
     uint b=setup_base(raw.si);
     uvec4 clip=uvec4(setups[b+10u]&65535u,setups[b+11u]&65535u,setups[b+10u]>>16u,setups[b+11u]>>16u);
     result.line_info.x=-1.0;
@@ -1019,13 +1094,13 @@ RasterVertex discrete_fragment(RasterVertex raw) {
         precise vec2 p=start+delta*t;
         precise vec2 rounded=sign(p)*floor(abs(p)+vec2(0.5));
         if(any(lessThan(rounded,vec2(clip.xy))) || any(greaterThan(rounded,vec2(clip.zw)))) {continue;}
-        precise float lx=fma(rounded.x-center,scale,center);
-        precise float rx=fma(rounded.x+1.0-center,scale,center);
-        uvec2 lo=uvec2(clamp(vec2(lx,rounded.y),vec2(0.0),view.xy));
-        uvec2 hi=uvec2(clamp(vec2(rx,rounded.y+1.0),vec2(0.0),view.xy));
-        uvec2 first_pixel=(2u*lo*pixels+size-uvec2(1u))/(2u*size);
-        uvec2 last_pixel=(2u*hi*pixels+size-uvec2(1u))/(2u*size);
-        if(any(lessThan(pixel,first_pixel)) || any(greaterThanEqual(pixel,last_pixel))) {continue;}
+        if(rounded.y!=float(row)) {continue;}
+        precise float lx=discrete_edge(rounded.x-center,scale,center);
+        precise float rx=discrete_edge(rounded.x+1.0-center,scale,center);
+        // Keep fractional Hor+ edges until the half-open pixel test, just
+        // like projected_sample_start on the authored screen path.
+        if(discrete_after(lx,pixels.x,sample_x2) ||
+           !discrete_after(rx,pixels.x,sample_x2)) {continue;}
         result.line_info.x=raw.line_info.x;
         result.col=trunc(raw.line_color0+(raw.line_color1-raw.line_color0)*t);
         result.st=raw.line_st0.xyz*(1.0-t)+raw.line_st1.xyz*t;

@@ -4,11 +4,11 @@ import os
 from pathlib import Path
 import re
 import struct
-import subprocess
 import sys
 from zipfile import ZipFile
 
 import pytest
+from native_fixture_build import NativeProgram, WARNINGS, SANITIZERS, run_native
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'tools'))
@@ -31,18 +31,14 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def capture(logs, run, file, digest):
-    file = logs/run/'kept/out'/file
-    with file.open('rb') as source:
-        assert hashlib.file_digest(source,'sha256').hexdigest()==digest
-    return ZipFile(file)
-
-
 def archived_battle_ee(logs: Path, frame: int, *, include_ram: bool = True):
     # The pinned evidence predates the resource prefix in current saves.
     # Read its original v11 EE envelope only, without invoking the PLAYER loader.
-    with capture(logs,'at-v16g-campaign-continue-6e28cb67c83b4db6a3a14bf195278c43','campaign-evidence.zip',
-                 'd3ef1ed7d91c539932f92dae10231648cb949ea4d841e64e78a7dcec8ddbdbf9') as archive:
+    run = logs/'at-v16g-campaign-continue-6e28cb67c83b4db6a3a14bf195278c43'
+    file = run/'kept/out/campaign-evidence.zip'
+    with file.open('rb') as source:
+        assert hashlib.file_digest(source,'sha256').hexdigest() == 'd3ef1ed7d91c539932f92dae10231648cb949ea4d841e64e78a7dcec8ddbdbf9'
+    with ZipFile(file) as archive:
         member, = [name for name in archive.namelist() if name.endswith(f'f{frame:06d}/report.state')]
         with archive.open(member) as source:
             assert source.read(20)==b'PS2STATE\x0b\0\0\0ee\0\0\0\0\0\0'
@@ -64,12 +60,18 @@ def extract_hse_effect_sources(tmp_path):
     if not data_dir or not retained:
         pytest.skip('set AT1_EFFECT_DATA and AT1_RETAINED_RUNS for private retail fixture')
     data, logs = Path(data_dir), Path(retained)
-    with capture(logs,'at1-native-engine-effect-author-live-5dc2b02954aa4925bb77d8c365a79a3d','public-probe.zip',
-                 '4502b12a0f04c97141b5d0c57255d13e9325bf1f41942453c1b8d684a90bbe0d') as z:
-        green = z.read('native.log').decode()
-    with capture(logs,'at1-native-engine-second-effect-author-cd5edd6aa64941fba3261edd680fe92c','public-probe.zip',
-                 '3c255a8eed524c2e1d2a480a96f9647d0594ac66f970ebc465c929853f6929ff') as z:
-        blue = z.read('native.log').decode()
+    # Pin only the bytes that establish the two actor routes. Repacking or
+    # pruning unrelated screenshots must not change the rendering fixture.
+    def probe_log(run, digest):
+        with ZipFile(logs/run/'kept/out/public-probe.zip') as archive:
+            log = archive.read('native.log')
+        assert sha(log) == digest
+        return log.decode()
+
+    green = probe_log('at1-native-engine-effect-author-live-5dc2b02954aa4925bb77d8c365a79a3d',
+                      '4e3ff5dd288e2a9c0217f6c9deaa876e460d8cd8fec5803c492b02eb9eb71555')
+    blue = probe_log('at1-native-engine-second-effect-author-cd5edd6aa64941fba3261edd680fe92c',
+                     '0e4cee43389fcc0483fca53cfe0fbe355908573708009250d408cc67f95e301e')
     assert green.count('hse_table=01407430 animation=4 cel=31 target=3800')==16
     assert all(f'hse_table=01407430 animation=0 cel={cel} target=3740' in blue for cel in range(19,23))
     actor_route = re.compile(r'kind=dispatch ee=\d+ ra=(\w+) sp=\w+ owner=(\w+) entry=(\w+) mode=(\d+)')
@@ -132,22 +134,16 @@ def extract_hse_effect_sources(tmp_path):
                                              'm21b_09.tim','m21b_10.tim','m21b_12.tim'))
 
 
-def test_native_hse_effect_sources(tmp_path):
-    assets = extract_hse_effect_sources(tmp_path)
-    exe = tmp_path/'hse-source'
-    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++20','-O1','-Wall','-Wextra','-Werror',
-                    '-fsanitize=address,undefined','-fno-sanitize-recover=all',
-                    '-I'+str(ROOT/'upstream/runtime/engine/include'),
-                    '-I'+str(ROOT/'upstream/runtime/runtime/src/render/gpu'),
-                    str(ROOT/'tests/rendering/effects/effect_hse_source_cpu.cpp'),'-o',str(exe)],check=True)
-    subprocess.run([exe,*assets],check=True)
+hse_source = NativeProgram(
+    ('tests/rendering/effects/effect_hse_source_cpu.cpp',),
+    includes=('upstream/runtime/engine/include', 'upstream/runtime/runtime/src/render/gpu'),
+    flags=('-O1', '-UNDEBUG', *WARNINGS, *SANITIZERS), compiler='clang++',
+).fixture()
 
 
-def test_indexed_palette_encoding(tmp_path):
-    exe = tmp_path/'palette-encoding'
-    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++20','-O1','-UNDEBUG','-Wall','-Wextra','-Werror',
-                    '-fsanitize=address,undefined','-fno-sanitize-recover=all',
-                    '-I'+str(ROOT/'upstream/runtime/engine/include'),
-                    '-I'+str(ROOT/'upstream/runtime/runtime/src/render/gpu'),
-                    str(ROOT/'tests/rendering/effects/effect_hse_source_cpu.cpp'),'-o',str(exe)],check=True)
-    subprocess.run([exe],check=True)
+def test_native_hse_effect_sources(tmp_path, hse_source):
+    run_native(hse_source, *extract_hse_effect_sources(tmp_path))
+
+
+def test_indexed_palette_encoding(hse_source):
+    run_native(hse_source)

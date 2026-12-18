@@ -125,9 +125,8 @@ void stage_samples(const char *directory) {
     for(unsigned y=0;y<39;++y)for(unsigned x=0;x<32;++x)
         texels[y*32+x]=((x==0?0u:x==31?64u:128u)<<24)|(y<<16)|(x<<8)|(70+x+y);
     const auto image_id=ps2::at1_tim2_transfer::kNativeSourceBit|31u;
-    fixture::check(bool(ps2::renderer::gpu::g_native_images.upload({image_id,0,0},{32,64,ps2::renderer::PSMCT32},
-        {reinterpret_cast<const std::uint8_t *>(texels.data()),texels.size()*sizeof texels[0]})),
-        "native dialogue indicator publication refused");
+    publish_image({{image_id,0,0},32,64,ps2::renderer::PSMCT32,
+        {reinterpret_cast<const std::uint8_t *>(texels.data()),texels.size()*sizeof texels[0]}});
     auto state=fixture::state();state.ctx[0].tex0=fixture::tex0(ps2::renderer::PSMCT32,5,6);
     const at1::hud_source::TextureSource sample{state.ctx[0].tex0,{image_id,0,0},{}};
     fixture::check(draw(state,fixture::vertices(image,.5,.5,32.5,39.5),image,sample),
@@ -168,10 +167,9 @@ void stage_samples(const char *directory) {
     std::copy(indices.begin(),indices.end(),tim2.begin()+64);
     for(unsigned i=0;i<16;++i)word(64+indices.size()+i*4,colors[i],4);
     original->tim2=std::move(tim2);
-    fixture::check(bool(g_native_images.upload({caption_id,0,0},{32,16,ps2::renderer::PSMT4},indices)),
-                   "caption original indices rejected");
-    fixture::check(bool(g_native_images.upload({caption_id,1,0},{16,1,ps2::renderer::PSMCT32},
-        {reinterpret_cast<const std::uint8_t *>(colors.data()),colors.size()*4})),"caption original CLUT rejected");
+    publish_image({{caption_id,0,0},32,16,ps2::renderer::PSMT4,indices});
+    publish_image({{caption_id,1,0},16,1,ps2::renderer::PSMCT32,
+        {reinterpret_cast<const std::uint8_t *>(colors.data()),colors.size()*4}});
     at1::native_ui::Canvas ink;ink.width=16;ink.height=8;ink.raster_scale=4;
     ink.rgba.resize(64*32);
     for(unsigned y=0;y<32;++y)for(unsigned x=0;x<64;++x)
@@ -215,7 +213,8 @@ void stage_samples(const char *directory) {
 
 struct Rendered { std::uint64_t frame; std::vector<std::uint8_t> pixels; };
 Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
-                std::optional<WindowRect> clip={}) {
+                std::optional<WindowRect> clip={},at1::hud_source::FieldMarker marker={},
+                std::optional<at1::vulkan_scene::VisualCamera> camera={}) {
     const auto width=g_surface_width, height=g_surface_height;
     const std::size_t row=std::size_t(width)*4;
     const auto pitch=(row+255)&~std::size_t(255);
@@ -227,7 +226,7 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     }
     pictures.seal(frame);
     const auto display=at1::window_ui::display();
-    const WindowPicture window{display,pictures.shown(display),{}};
+    const WindowPicture window{display,pictures.shown(display),{},marker};
     auto td=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     td.format=g_surface_format;
     td.size={width,height,1};
@@ -248,7 +247,7 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     {
         const auto pass=at1VkEncoderBeginRenderPass(encoder.get(),&rd);
         fixture::check(bool(pass),"offscreen pass");
-        const auto plan=plan_window_ui(window,{x,y,w,h},{width,height});
+        const auto plan=plan_window_ui(window,{x,y,w,h},{width,height},camera);
         if (plan.count) {
             VisualSceneOutput::SampledImage slot;
             slot.width=slot.height=16;
@@ -315,6 +314,62 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     if(g_surface_format==At1VkTextureFormat_BGRA8Unorm)
         for(std::size_t pixel=0;pixel<std::size_t(width)*height;++pixel)std::swap(pixels[4*pixel],pixels[4*pixel+2]);
     return {frame,std::move(pixels)};
+}
+
+void verify_field_marker() {
+    g_window_pictures.reset();
+    g_surface_width=800;g_surface_height=450;
+    const at1::ui_coordinates::DisplayMetrics display{400,225,800,450,41};
+    at1::window_ui::publish_display(display);
+    // At (20,5,50), the perspective camera gives source (400,224).
+    at1::vulkan_scene::VisualCamera camera{17,2,7,
+        {400,0,0,0, 0,200,0,0, 2048,2048,1,1, 102400,101400,50,50},1.f};
+    at1::hud_source::FieldMarker target{{20,5,50},17,2,41};
+    bool replaced=true;
+    const WindowRect fit{100,0,600,450};
+    const auto raster=[&](WindowRect rect) {
+        const auto frame=render(55,rect.x,rect.y,rect.width,rect.height,replaced,{},target,camera);
+        fixture::check(!frame.frame,"a marker must not grant an interactive HUD receipt");
+        return frame.pixels;
+    };
+    const auto check_center=[](const auto &pixels, unsigned x) {
+        const auto center=4*(225*800+x);
+        fixture::check(pixels[center]>240 && pixels[center+1]>175 && pixels[center+2]<135 && pixels[center+3]>245,
+                       "destination lozenge missed the projected floor pick");
+        const auto rim=center+4*8;
+        fixture::check(pixels[rim+1]>190 && pixels[rim+2]>190,"destination ring missing");
+    };
+    const auto tag=[&] {
+        const WindowPicture picture{display,{},{},target};
+        const auto plan=plan_window_ui(picture,fit,{800,450},camera);
+        VisualSceneOutput::SampledImage slot;slot.paint_serial=41;
+        return visual::blit_tag(slot,{600,450,600,450,0},plan);
+    };
+    const auto first=tag();
+    check_center(raster(fit),475);
+    camera.world_to_screen[12]-=8000; // same source picture, different visual sample
+    const auto second=tag();
+    const auto damage=visual::changed_window_layers(first,second,fit);
+    fixture::check(first && second!=first && damage && damage->x<=388 && damage->x+damage->width>=487,
+                   "partial repaint must restore the previous marker and cover the new one");
+    check_center(raster(fit),400);
+    camera.world_to_screen[12]+=8000;
+    camera.x_scale=.75f;
+    check_center(raster({0,0,800,450}),475);
+    camera.x_scale=1.f;
+    camera.world_to_screen[12]-=40000; // exact left edge, ring must stop at the pillarbox
+    const auto edge=raster(fit);
+    check_center(edge,100);
+    fixture::check(!edge[4*(225*800+92)+3],"destination painted over the black bars");
+    const auto absent=[&] {
+        const auto pixels=raster(fit);
+        fixture::check(std::ranges::all_of(pixels,[](auto x){return x==0;}),"stale or invisible marker");
+    };
+    ++target.viewport;absent();--target.viewport;
+    ++camera.generation;absent();--camera.generation;
+    ++camera.identity;absent();--camera.identity;
+    camera.world_to_screen[15]=-100;absent();
+    camera.world_to_screen[15]=50;target={};absent();
 }
 
 void verify_changed_quads() {
@@ -434,6 +489,37 @@ void verify_upload_demand() {
     pixels(36,0xff9a7856u);
     fixture::check(measured_upload_bytes==prepared_bytes && !selected->gpu->initialization.pending(),
                    "retry uploaded the completed HUD packet again");
+    // Save and restore through the same surface checkpoint as live F5/F8.
+    // The display and HUD owner remain unchanged as the game clock rewinds.
+    at1::hud_source::epoch=canvas.owner_epoch;
+    canvas.authored_hud_base=true;
+    canvas.frame=37;
+    fixture::check(draw_window_ui(canvas),"stage pre-load field HUD");
+    g_window_pictures.seal(canvas.frame);
+    const PresentTicket ticket{canvas.frame,display.revision,canvas.owner_epoch,Layer::hud};
+    commit_presented({ticket,{}},true);
+    auto modal=canvas;
+    modal.authored_hud_base=false;modal.layer=Layer::modal;modal.frame=38;
+    fixture::check(draw_window_ui(modal),"stage later modal");
+    ps2::state::Writer saved;
+    surface_state(saved);
+    canvas.frame=8;
+    fixture::check(!draw_window_ui(canvas) && presented(37,display.revision,canvas.owner_epoch,Layer::hud),
+                   "saving must retain the current HUD and reject earlier draws");
+    for(unsigned attempt=0;attempt<2;++attempt) {
+        ps2::state::Reader input(saved.out.data(),saved.out.size());
+        surface_state(input);
+        input.require_end();
+        fixture::check(!presented(37,display.revision,canvas.owner_epoch,Layer::hud) &&
+                       !g_window_pictures.shown(display)[0],"restore retained old HUD or click receipt");
+        canvas.images[0].pixels=Pixels{0xff124578u+attempt};
+        fixture::check(draw_window_ui(canvas) && !draw_window_ui(canvas),
+                       "restored HUD must be admitted exactly once");
+        pixels(8,0xff124578u+attempt);
+        fixture::check(!draw_window_ui(canvas),"sealed source reopened");
+        g_window_pictures.seal(modal.frame);
+        fixture::check(!g_window_pictures.shown(display)[1],"pre-load modal leaked into restored timeline");
+    }
     std::cout<<"PASS HUD upload demand: 32 ordered sources, discarded_upload_bytes="<<discarded_bytes
              <<", selected_packet_bytes="<<first_bytes
              <<", exact RGBA, unchanged tickets, pooled replacement and cancelled-recorder retry.\n";
@@ -486,7 +572,7 @@ int main(int argc,char **argv) {
         g_surface_width=width;g_surface_height=height;
         g_surface_format=At1VkTextureFormat_RGBA8Unorm;
         fixture::check(select_surface_programs(),"prepare window compositor");
-        auto first_window=g_window_pipeline;
+        auto first_window=g_programs->window;
         auto window_layout=g_window_layout;
         auto info=AT1_VK_DEVICE_INFO_INIT;
         fixture::check(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"read GPU adapter");
@@ -498,7 +584,7 @@ int main(int argc,char **argv) {
         while(std::cin>>frame>>x>>y>>w>>h>>bgra) {
             g_surface_format=bgra ? At1VkTextureFormat_BGRA8Unorm : At1VkTextureFormat_RGBA8Unorm;
             fixture::check(select_surface_programs() && g_window_layout==window_layout,"retain window bindings across formats");
-            fixture::check(bgra || g_window_pipeline==first_window,"reuse returning window format");
+            fixture::check(bgra || g_programs->window==first_window,"reuse returning window format");
             const auto result=render(frame,x,y,w,h,replaced);
             std::ofstream out(directory/(std::to_string(index++)+".rgba"),std::ios::binary);
             out.write(reinterpret_cast<const char *>(result.pixels.data()),result.pixels.size());
@@ -507,6 +593,7 @@ int main(int argc,char **argv) {
         }
         fixture::check(tickets.good() && std::cin.eof(),"invalid HUD frame requests or tickets");
         verify_changed_quads();
+        verify_field_marker();
         return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }

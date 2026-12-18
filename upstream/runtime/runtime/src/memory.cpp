@@ -2,6 +2,7 @@
 #include "ipu/ipu.hpp"
 #include "vu_micro.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/ram_publication.inl"
 #include "ps2/system.hpp"
 
 #include <cstdio>

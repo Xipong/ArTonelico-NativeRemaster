@@ -40,17 +40,6 @@ void ee_iop_reset(const char *arg) {
 // The vendor library's wait: 1 while BOOTEND is up.
 int vendor_sync() { return (sif::get_reg(4) & kBootEnd) ? 1 : 0; }
 
-// A state in memory, to save and load the SIF section.
-struct MemoryStream : ps2::state::Stream {
-    std::vector<std::uint8_t> data;
-    std::size_t at = 0;
-    explicit MemoryStream(bool saving) : Stream(saving) {}
-    void bytes(void *p, std::size_t n) override {
-        if (saving()) { data.insert(data.end(), static_cast<std::uint8_t *>(p), static_cast<std::uint8_t *>(p) + n); return; }
-        std::memcpy(p, data.data() + at, n);
-        at += n;
-    }
-};
 
 void reset_and_wait(const char *arg, const char *what) {
     char text[160];
@@ -86,11 +75,11 @@ int main() {
     // 4. a state saved while the IOP boots (the boot time is not stored) has the bits when it is loaded
     ee_iop_reset("rom0:UDNL cdrom0:\\IOPRP300.IMG;1");
     check((sif::get_reg(4) & kBootEnd) == 0, "the IOP boots again");
-    MemoryStream out(true);
+    ps2::state::Writer out;
     sif::state(out);
-    MemoryStream in(false);
-    in.data = out.data;
+    ps2::state::Reader in(out.out.data(), out.out.size());
     sif::state(in);
+    in.require_end();
     check((sif::get_reg(4) & kAll) == kAll, "a state loaded in the middle of a boot shows the IOP up");
 
     std::printf("IOP boot flags: %d failed\n", failed);

@@ -14,16 +14,7 @@ namespace ps2::iop {
 inline void publish_read(std::uint32_t dst, const std::uint8_t *data, std::size_t bytes) {
     const std::uint32_t p = phys(dst);
     if (!g_watch_hi && p < 0x00800000u && bytes <= 0x00800000u - p) {
-        std::uint32_t at = p & (kRamSize - 1);
-        // Do not assume a caller's 2 MiB cap: larger admitted spans can cross
-        // several RAM mirrors. Copy in store order so the last mirror wins.
-        while (bytes) {
-            const std::size_t n = std::min<std::size_t>(bytes, kRamSize - at);
-            std::memcpy(g_ram + at, data, n);
-            data += n;
-            bytes -= n;
-            at = 0;
-        }
+        copy_to_iop_ram(p, data, bytes);
     } else {
         // Preserve the original byte dispatch and uint32 address wrap for
         // watches, scratchpad, MMIO and spans leaving the physical RAM window.

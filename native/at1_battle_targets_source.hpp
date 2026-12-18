@@ -90,7 +90,7 @@ inline std::uint64_t retain_effect_source(std::uint32_t actor) {
 
 inline void final_effect_source(Cpu& cpu) {
     const auto saved = cpu.r[23].d[0];
-    auto actor = cpu.r[23].w[0]; // Untagged addresses come from earlier checkpoints.
+    auto actor = cpu.r[23].w[0]; // Explicit IDs outside the scheduler retain the live address.
     if (saved >> 63) {
         const auto owner = ld32(battle_pointer);
         const auto id = (saved >> 24) & 0xffu;
@@ -207,17 +207,15 @@ inline void remember_action(Cpu& c) {
 
 inline bool resume_action(Cpu& c) {
     const auto battle = c.r[19].w[0];
-    auto& id = c.r[20];
-    // Older checkpoints still carry the retail -1 sentinel.
-    if (id.sw[0] < 0) id.sd[0] = at1_battle_initiative::encounter.acting(battle);
-    if (id.w[1] && id.w[1] != effect_incarnation(battle, id.w[0])) return false;
+    const auto& id = c.r[20];
+    if (id.sw[0] < 0 || id.w[1] != effect_incarnation(battle, id.w[0])) return false;
     set32(c.r[18], current_actor(battle, id.sw[0], c.r[18].w[0]));
     if (!c.r[18].w[0]) return false;
     set32(c.r[15], ld32(c.r[18].w[0] + 32));
     return true;
 }
 
-inline unsigned target_side(unsigned actor) { return actor <= 2 ? actor - 1 : ld32(actor + 32); }
+inline unsigned target_side(unsigned actor) { return actor - 1; }
 
 inline void retain_source(Cpu& c) {
     if (c.r[23].w[0]) c.r[23].d[0] = retain_effect_source(c.r[23].w[0]);

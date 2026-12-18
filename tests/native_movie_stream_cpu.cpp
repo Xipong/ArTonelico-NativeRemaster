@@ -1,4 +1,5 @@
 // Verify CRI's original request and pump boundary with the actual installed file.
+#include "fixtures/ram_probe.hpp"
 #include "at1_movie_file.hpp"
 #include "at1_game_data_layout.hpp"
 #include "iop/kernel.hpp"
@@ -410,7 +411,7 @@ int main(int argc, char **argv) {
         assert(call(movie::size, path_at) == bytes && call(movie::control, path_at, 203) == sector);
         const auto after_name=path_at+static_cast<unsigned>(name.size()+1);
         bool joined=false;
-        if(!i)ps2::defer_ram_write(after_name,1,[&](std::uint8_t *dst){*dst=123;joined=true;});
+        if(!i)ps2::publish_ram_probe(after_name,1,[&](std::uint8_t *dst){*dst=123;joined=true;});
         const auto opened = call(movie::open, path_at);
         assert(bool(opened) == bool(bytes));
         if(!i) {

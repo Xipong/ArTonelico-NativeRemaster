@@ -38,7 +38,7 @@ int main() try {
     using namespace hw::pc_material_test;
     constexpr unsigned width=hw::pc_material_test::width,height=hw::pc_material_test::height;
     struct RendererLifetime {~RendererLifetime(){gpu::shutdown();}} renderer;
-    need(init(nullptr) && g_pc_scene,"initialize prepared vertex ownership fixture");
+    need(init(nullptr),"initialize prepared vertex ownership fixture");
     need(g_gpu.paired_vertex_layout && g_gpu.map_ordered_local,"prepared vertex path is available");
     initialize(PSMCT24,width,height,PSMZ16);
     auto target=make_gen(width,height,width,height),reference=make_gen(width,height,width,height);
@@ -445,6 +445,26 @@ int main() try {
             static_cast<unsigned long long>(actual.seals),static_cast<unsigned long long>(actual.sealed_bytes),actual.calls,
             static_cast<unsigned long long>(usage.cpu_bytes),static_cast<unsigned long long>(usage.resident_bytes),
             static_cast<unsigned long long>(usage.run_bytes));
+    }
+    // A repeated source walk longer than the old probation FIFO evicted
+    // every observation just before reuse, even with ample row storage.
+    std::array<std::uint64_t,1100> ids{};
+    for(unsigned frame=0;frame<3;++frame) {
+        const auto encoder=at1VkBeginEncoding(g_device);
+        {
+            VisualWorldUploads uploads(g_device,encoder,0);
+            for(unsigned i=0;i<ids.size();++i) {
+                auto view=program(0);
+                view.camera[3][0]=float(2*i+1)/2048.f;
+                const auto input=uploads.prepare_vertices(*node,view.camera,view,
+                    node->material->setup_words,node->material->setup.data(),false);
+                need(bool(input)==bool(frame),"a complete repeated source admits every prepared instance");
+                if(frame==1)ids[i]=input.rows->identity;
+                if(frame==2)need(input.rows->identity==ids[i],"a warm source preserves every prepared row identity");
+            }
+            need(uploads.finish() && !uploads.vertices.copy_bytes(),"admission alone uploads no geometry");
+        }
+        at1VkEncoderRelease(encoder);
     }
     fence();
     hw::scene_reset(true);

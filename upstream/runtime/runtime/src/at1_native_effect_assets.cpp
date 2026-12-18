@@ -1,9 +1,5 @@
 #include "at1_native_effect_assets.hpp"
-#include "at1_sha256.hpp"
 #include "ps2/memory.hpp"
-
-#include <algorithm>
-#include <vector>
 
 namespace ps2::at1_native_effect_assets {
 namespace {
@@ -14,24 +10,6 @@ std::optional<ImageId> descriptor_id(std::uint64_t descriptor) noexcept {
     const auto id = (descriptor - descriptors) / stride;
     if (id >= count) return {};
     return ImageId{static_cast<std::uint16_t>(id)};
-}
-
-// The engine's TIM8 reader expects the zero-origin, 256x1 palette layout.
-// TIM placement is not image content used by the HSE sampler; normalize the
-// placement and any equally-sized single palette rectangle only for decoding.
-std::optional<::at1::hse_source::IndexedImage> decode(std::span<const std::uint8_t> bytes) {
-    const auto u16 = [&](std::size_t offset) {
-        return unsigned(bytes[offset]) | (unsigned(bytes[offset+1]) << 8);
-    };
-    const auto cw = u16(16), ch = u16(18);
-    if (!cw || cw > 256 || !ch || ch > 256 || cw * ch != 256) return {};
-    if (cw == 256 && !(u16(12) | u16(14) | u16(536) | u16(538)))
-        return ::at1::hse_source::tim8(bytes);
-    std::vector<std::uint8_t> canonical(bytes.begin(), bytes.end());
-    std::fill_n(canonical.begin()+12, 8, 0);
-    canonical[17] = canonical[18] = 1;
-    std::fill_n(canonical.begin()+536, 4, 0);
-    return ::at1::hse_source::tim8(canonical);
 }
 
 bool ram(std::uint32_t address, std::size_t n) noexcept {
@@ -71,12 +49,12 @@ std::optional<ImageId> source_id(const Cpu &c, bool tim2) noexcept {
 
 bool Session::acquire(ImageId id, std::span<const std::uint8_t> source) noexcept {
     try {
-        if (source.size() == tim_size) {
-            const Key key{id, ::at1::identity::sha256(source)};
-            if (lookup(key)) return true; // Same revision, preserve its storage.
-            if (auto decoded = next_revision_ ? decode(source) : std::nullopt) {
-                auto image = std::make_shared<const ::at1::hse_source::IndexedImage>(std::move(*decoded));
-                active_.insert_or_assign(id.value, Lease{key, std::move(image), next_revision_});
+        const auto existing=lookup(id);
+        const auto &current=existing ? existing->image : nullptr;
+        if (auto image=::at1::hse_source::tim8(source,current)) {
+            if (image==current) return true;
+            if (next_revision_) {
+                active_.insert_or_assign(id.value, Atlas{std::move(image), next_revision_});
                 ++next_revision_;
                 return true;
             }
@@ -88,24 +66,14 @@ bool Session::acquire(ImageId id, std::span<const std::uint8_t> source) noexcept
     return false;
 }
 
-std::optional<Lease> Session::lookup(ImageId id) const noexcept {
+std::optional<Atlas> Session::lookup(ImageId id) const noexcept {
     const auto it = active_.find(id.value);
     if (it == active_.end()) return {};
     return it->second;
 }
-Image Session::lookup(const Key &key) const noexcept {
-    const auto it = active_.find(key.id.value);
-    return it != active_.end() && it->second.key == key ? it->second.image : Image{};
-}
 void Session::release(ImageId id) noexcept { active_.erase(id.value); }
 void Session::reset() noexcept { active_.clear(); }
 Session &session() noexcept { static Session value; return value; }
-
-Image author_image(void *context, std::uint16_t id) noexcept {
-    if (!context) return {};
-    const auto lease = static_cast<Session *>(context)->lookup(ImageId{id});
-    return lease ? lease->image : Image{};
-}
 
 void pre_tim(const Cpu &c) noexcept {
     const auto id = source_id(c, false);

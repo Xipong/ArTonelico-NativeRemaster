@@ -102,9 +102,9 @@ void check_rounded_projection(Context &context,hw::SurfaceResampler &surfaces,hw
     for(unsigned y=0;y<sh;++y)for(unsigned x=0;x<sw;++x)
         values[y*sw+x]=0xff000000u|(y<<12)|x;
     ::at1::hd::BlockPayload input(std::move(values));
-    auto resident=decoder.acquire_rgb_surface(sw,sh,input);
-    const hw::SurfaceResampler::RgbSource source{sw,sh,resident->rgb_words,resident->texture,resident->rgb_binding};
     const auto enc=at1VkBeginEncoding(context.device);assert(enc);
+    auto resident=decoder.acquire_rgb_surface(sw,sh,input,enc);
+    const hw::SurfaceResampler::RgbSource source{sw,sh,resident->rgb_words,resident->texture,resident->rgb_binding};
     surfaces.restore(context.device,enc,target.attachments(),w,h,before[0],before[1],before[2]);
     surfaces.rgb24(context.device,enc,target.views[0],{w,h,.75f},source);
     SurfaceReadback<w,h> cropped(context,target,enc);
@@ -238,7 +238,7 @@ int main() {
     };
     const auto immutable=image(4,2,original);
     const auto sample=[&](const auto &source) {
-        return decoder.acquire_rgb_surface(source->width,source->height,source->blocks);
+        return decoder.acquire_rgb_surface(source->width,source->height,source->blocks,encoder);
     };
     const auto view=[&](const auto &source) {
         const auto owned=sample(source);
@@ -268,10 +268,10 @@ int main() {
     Readback fading_read(context,fading,encoder);
     const std::array<std::uint8_t,4> clear{0x25,0x47,0xa8,0x89};
     // Later material sampling uses the same texels and their exact alpha bounds.
-    const auto material=decoder.acquire_replacement(immutable,false);
+    const auto material=decoder.acquire_replacement(immutable,false,encoder);
     assert(material==resident && material->texture && !material->rgb_words);
     assert(material->alpha==hw::pc_material::alpha_range(original));
-    assert(decoder.acquire_replacement(immutable,false)->texture==material->texture);
+    assert(decoder.acquire_replacement(immutable,false,encoder)->texture==material->texture);
     surfaces.rgb24(context.device,encoder,centered.views[0],{width,height,.5f},view(immutable),false,clear);
     Readback cleared_read(context,centered,encoder);
     const auto command=at1VkEncoderFinish(encoder);assert(command);

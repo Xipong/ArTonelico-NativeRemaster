@@ -42,6 +42,130 @@ int main() {
     auto word=plan_layout(t,text);
     assert((word.offsets==std::vector<std::uint32_t>{0,2,6,8,12,14,18}));
     assert(word.advances.size()==7 && preflight(word.layout,255)==3);
+    // A linked word or a grouped amount that fits intact travels to the
+    // next row. Retain every glyph, control and authored CR in source order.
+    g_ram[text+30]=3;
+    const auto lower=[&](std::u32string_view value) {
+        Bytes b;
+        for(auto ch:value) {
+            if(ch==U'|')b.insert(b.end(),{'C','R'});
+            else if(ch==U'#')b.insert(b.end(),{'C','L','R','E'});
+            else pair(b,translated_glyph_cp932(ch));
+        }
+        b.push_back(0);return b;
+    };
+    const auto wrapped=[&](std::u32string_view input,std::u32string_view expected) {
+        t.replacement=lower(input);
+        const auto actual=plan_layout(t,text);
+        if(actual.layout!=lower(expected)) {
+            std::cerr<<"flow input and result (U+hex, | is CR):";
+            for(char32_t cp:input)std::cerr<<' '<<std::hex<<unsigned(cp);
+            std::cerr<<" ->";
+            for(std::size_t i=0;i+1<actual.layout.size();) {
+                const auto c=actual.layout[i];
+                if(c>=128){std::cerr<<' '<<std::hex<<unsigned(translated_glyph_scalar(c*256u+actual.layout[i+1]));i+=2;}
+                else {const auto control=at1_story_controls::parse(actual.layout,i,t.grammar);assert(control);std::cerr<<' '<<(control.kind==at1_story_controls::Kind::newline?'|':'#');i+=control.consumed;}
+            }
+            std::cerr<<'\n';std::abort();
+        }
+        const auto glyphs=std::count_if(input.begin(),input.end(),[](char32_t c){return c!=U'|' && c!=U'#';});
+        assert(actual.offsets.size()==std::size_t(glyphs));
+    };
+    wrapped(U"слово и удар",U"слово |и удар");
+    wrapped(U"тест #Н#а дом",U"тест |#Н#а дом");
+    wrapped(U"цена 10 #000",U"цена |10 #000");
+    wrapped(U"слово и |удар",U"слово и |удар");
+    wrapped(U"слово и игрушка",U"слово и |игрушка"); // too wide together
+    // The full retail Karulu lines stay at three/two rows, with all source
+    // words and typewriter operations intact. Optional shape cannot add rows.
+    g_ram[text+30]=9;
+    wrapped(U"Так вот какие деревни в нижнем мире… Совсем не как в Платине.",
+            U"Так вот какие деревни |в нижнем мире… |Совсем не как в Платине.");
+    g_ram[text+30]=7;
+    wrapped(U"Да. Это моя история.",U"Да. Это |моя история.");
+    g_ram[text+30]=10;
+    wrapped(U"Жизнь здесь, похоже, так и кипит.",U"Жизнь здесь, похоже, |так и кипит.");
+    wrapped(U"Жизнь здесь, похоже, #так и кипит.",U"Жизнь здесь, похоже, |#так и кипит.");
+    wrapped(U"Жизнь здесь,|похоже, так и кипит.",U"Жизнь здесь,|похоже, так и кипит.");
+    // Plain English and the separate UI-grammar lane retain the old greedy
+    // grouping even when their glyphs happen to live in the translation atlas.
+    wrapped(U"Life here, perhaps, so it boils.",U"Life here, perhaps, so it |boils.");
+    t.grammar=Grammar::interface_text;
+    wrapped(U"Жизнь здесь, похоже, так и кипит.",U"Жизнь здесь, похоже, так |и кипит.");
+    t.grammar=Grammar::dialogue;
+    // If a valid candidate cannot keep a whole oversized word (or this
+    // balloon mixes translated and original Japanese glyphs), keep all the
+    // measured metrics/offsets from the existing non-prose path.
+    const auto same_as_baseline=[&] {
+        auto story=plan_layout(t,text);
+        t.grammar=Grammar::interface_text;
+        const auto baseline=plan_layout(t,text);
+        t.grammar=Grammar::dialogue;
+        assert(story.layout==baseline.layout && story.advances==baseline.advances && story.offsets==baseline.offsets);
+    };
+    g_ram[text+30]=3;
+    t.replacement=lower(U"И сверхдлинноеимяперсонажа не потеряно.");
+    same_as_baseline();
+    g_ram[text+30]=10;
+    t.replacement=lower(U"Жизнь здесь, похоже, так и кипит.");
+    t.replacement.insert(t.replacement.end()-1,{0x82,0xa0});
+    same_as_baseline();
+    // Only the real common style-0 RAM slot opts into modest width. Verify
+    // the same two lines, authored CR, glyph operations and colour bytes.
+    constexpr unsigned common_text=0xc3fbd8;
+    put16(common_text+22,24);put16(common_text+24,24);put16(common_text+28,2);
+    put16(common_text+174,100);put16(common_text+176,100);g_ram[common_text+30]=5;
+    t.replacement=lower(U"друг сказал #бы вслепую.");
+    const auto expanded=plan_layout(t,common_text);
+    assert(expanded.adaptive_width_extra>0 && expanded.adaptive_width_extra<=12);
+    assert(expanded.layout==lower(U"друг сказал #бы |вслепую."));
+    assert(expanded.d==24 && expanded.h==24 && expanded.v==2 && expanded.offsets.size()==23);
+    g_ram[common_text-64+18]=1;
+    const auto alternate_style=plan_layout(t,common_text);
+    assert(alternate_style.adaptive_width_extra==0 && alternate_style.layout==lower(U"друг сказал |#бы вслепую."));
+    assert(alternate_style.offsets.size()==expanded.offsets.size());
+    g_ram[common_text-64+18]=0;
+    g_ram[common_text+30]=6;
+    const auto wide_enough=plan_layout(t,common_text);
+    assert(wide_enough.adaptive_width_extra==0 && wide_enough.layout==expanded.layout);
+    g_ram[common_text+30]=5;
+    t.replacement=lower(U"друг сказал |#бы вслепую.");
+    const auto explicit_break=plan_layout(t,common_text);
+    assert(explicit_break.adaptive_width_extra==0 && explicit_break.layout==t.replacement);
+    // A tall ordinary balloon may fit entirely on its authored rows by
+    // using slightly more space. Do not silently drop any control/glyph or
+    // stretch a fixed panel, and keep the original plan above the cap.
+    t.replacement=lower(U"пример номер два|первый пример|вот ещё пример");
+    const auto compact=plan_layout(t,common_text);
+    assert(compact.layout==t.replacement && compact.adaptive_width_extra<=40 &&
+           compact.adaptive_width_extra>0 && compact.offsets.size()==43);
+    g_ram[common_text-64+18]=1;
+    const auto panel=plan_layout(t,common_text);
+    assert(panel.adaptive_width_extra==0 && panel.layout.size()>t.replacement.size() &&
+           panel.offsets.size()==compact.offsets.size());
+    g_ram[common_text-64+18]=0;
+    t.replacement=lower(U"и ещё совсем другой пример|первый пример|вот ещё пример");
+    const auto constrained=plan_layout(t,common_text);
+    assert(constrained.layout.size()>t.replacement.size() && constrained.adaptive_width_extra<=12);
+
+    // Keep retail and alternate/mixed glyph ownership intact. The same
+    // quote pair in plain story text is measured as two native glyphs.
+    assert(!translated_glyph_scalar(0x8167) && !translated_glyph_scalar(0x8168));
+    auto quoted=encode_edit("«Да»,");quoted.push_back(0);
+    t.replacement=quoted;t.virtual_ascii=true;
+    prepare_prose_quotes(t);
+    assert(t.replacement==lower(U"«Да»,"));
+    assert(plan_layout(t,common_text).advances==std::vector<std::uint32_t>(5,10));
+    const auto unchanged=[&](Bytes mixed) {
+        t.replacement=mixed;
+        prepare_prose_quotes(t);
+        assert(t.replacement==mixed);
+    };
+    t.grammar=Grammar::interface_text;unchanged(quoted);t.grammar=Grammar::dialogue;
+    t.ordinal=0x80000000u;unchanged(quoted);t.ordinal=0;
+    auto foreign=quoted;foreign.insert(foreign.end()-1,{0x82,0xa0});unchanged(foreign);
+    auto unmatched=quoted;unmatched.erase(unmatched.begin()+6,unmatched.begin()+8);unchanged(unmatched);
+    auto special=quoted;special.insert(special.begin(),{'#','1','M'});unchanged(special);
     // Original Japanese metrics and kinsoku punctuation remain source-native.
     // Here two fullwidth glyphs fit per row: the comma travels with its owner.
     g_ram[text+30]=2;

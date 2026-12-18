@@ -38,7 +38,7 @@ class DialogueRecovery(unittest.TestCase):
             staged = work / "ui"
             write_ui_text_fixture(staged,raw=RAW,elf=ELF,dialogue=True)
             slices = work / "dialogue-aot.cpp"
-            make_slices(staged, slices, elf_path=ELF)
+            make_slices(staged, slices, elf_path=ELF, choices=True)
             binary = work / "dialogue-recovery"
             subprocess.run([
                 os.environ.get("CXX", "g++"), "-std=c++20", "-O1", "-w",
@@ -68,7 +68,7 @@ class DialogueRecovery(unittest.TestCase):
                                                     work / "original.evd")
             package_path.write_bytes(package)
             source_path.write_bytes(evd)
-            replacement = ("Ёж проверяет длинную кириллицу и переносы. "
+            replacement = ("Ёж проверяет «длинную кириллицу» и переносы. "
                            "Сверхдлинноесловобезпробеловдляпроверкиавтоматическогопереноса.\\n"
                            "Ещё одна строка, чтобы проверить нижний край панели.")
             edit_path.write_text("AT1TEXT1\t" + hashlib.sha256(package).hexdigest() +

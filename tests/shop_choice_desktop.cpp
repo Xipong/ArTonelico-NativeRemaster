@@ -160,7 +160,7 @@ void confirmation_cases(){
 }
 
 int main(int argc,char**argv){try{
- check(argc==3,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);check(co.bind_cold_boot(rp::retail_sha256),"boot");
+ check(argc==3,"ELF");ee_fixture::load_retail_payload(argv[1],g_ram);check(co.bind_cold_boot(rp::retail_sha256),"boot");
  const std::string action=argv[2];
  if(action=="root")root_cases();
  else if(action=="confirmation")confirmation_cases();

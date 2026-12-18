@@ -74,6 +74,7 @@ struct PickupMessage {
 struct State {
     at1_text::Mode mode=at1_text::Mode::observe_only;bool attempted{},configured{},proportional{};
     std::uint32_t base{},pool_offset{};Bytes blob,font;std::vector<Target> targets;
+    std::array<std::uint8_t,32> package_digest{};
     std::filesystem::path admitted_package;
     at1_text::NativeFontConfig admitted_font;
     std::bitset<65536> original_glyphs;
@@ -157,11 +158,11 @@ std::optional<std::vector<flow::Token>> plain_tokens(const Target &t,unsigned ce
 flow::Error plain_plan(const Target &t,unsigned cell,unsigned width,flow::Layout &out,
                        bool reserve_cell=false,flow::Wrap wrap=flow::Wrap::greedy,unsigned rows=20);
 void prepare_help_pages(std::span<const std::uint8_t> elf);
-bool plain_help_owner(const Cpu &c,unsigned object);
-bool illustrated_help_owner(const Cpu &c,unsigned object,const HelpPage &page);
 bool skill_panel(const Target &t,unsigned object);
 bool skill_card_draw(const Cpu &c,unsigned object);
 bool items_card_draw(const Cpu &c,unsigned object);
+struct ProfileCell { unsigned x,width,rows; };
+ProfileCell profile_cell(const Cpu &c,const Target &t,unsigned object);
 std::optional<flow::Box> direct_flow_box(const Target &t,unsigned o,unsigned fixed_rows=0);
 bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsigned fixed_rows=0);
 void begin_flow_scope(const Scope &scope);

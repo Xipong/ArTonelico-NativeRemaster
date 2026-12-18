@@ -68,6 +68,7 @@ def surface_geometry(plan, image):
 
 
 def cadence(plan, image):
+    world_map_timing(plan)
     header, owner = 'at1_game_cadence.hpp', 'ps2::at1_game_cadence::'
     for first, last, method, entries in (
             (0x10681c, 0x10682c, 'quota', (0x10681c,)),
@@ -91,6 +92,19 @@ def cadence(plan, image):
                  'cpu', result='jump:0014EEAC', budget=3)
     plan.replace(0x183dc4, 0x183dcc, instruction(image, 0x183dc4), header, owner + 'seed_scan_counter',
                  'cpu', result='jump:00183DCC', budget=2)
+
+
+def world_map_timing(plan):
+    header, owner = 'at1_world_map_timing.hpp', 'ps2::world_map_timing::'
+    # Keep the retail call and saved/restored period. Replace only the
+    # world map setup delay slot, not the general quota setter.
+    plan.instruction(0x2CEF04, 0x24050002, header, owner + 'picture_period', result='word:5')
+    plan.instruction(0x2CFF2C, 0x240F0014, header, owner + 'camera_steps', result='word:15')
+    plan.load(0x2CEFC0, 0x8CAD7B10, header, owner + 'gradient_steps', 'loaded')
+    for pc, word in ((0x2D0570, 0x1000000D), (0x2D0598, 0x10000003)):
+        plan.before(pc, word, header, owner + 'minimap_step', 'cpu')
+    plan.before(0x2D00D0, 0x4BC52128, header, owner + 'zoom_step', 'cpu')
+    plan.before(0x2D0010, 0x0C051A8C, header, owner + 'exit_fade_step', 'cpu')
 
 
 def boot(plan, image):

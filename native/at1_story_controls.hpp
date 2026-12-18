@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string_view>
 
 // Closed, source-bound story grammar. This is a token decoder, NOT another
 // renderer, font backend or guest-memory writer. Admission must still compare
@@ -23,6 +24,32 @@ struct Token {
 };
 // Dialogue, interface elements and field pickup labels use distinct control sets.
 enum class Grammar : std::uint8_t { dialogue, interface_text, field_pickup };
+// Position and color controls understood by the glyph journal. The actual
+// control handlers still author each pen position and local scale.
+constexpr Token ink_control(std::string_view tail,Grammar grammar) noexcept {
+    if (tail.starts_with("CR"))return {Kind::newline,2};
+    if (grammar==Grammar::field_pickup)return {};
+    for (const auto color : {"CLBK", "CLRE", "CLGR", "CLBL", "CLNR", "CLR1", "CLG1", "CLP1"})
+        if (tail.starts_with(color))return {Kind::color,4};
+    if (grammar==Grammar::interface_text) {
+        if (!tail.starts_with("SP") || tail.size()<4)return {};
+        const auto hex=[](char c) {
+            if (c>='0' && c<='9')return c-'0';
+            if (c>='A' && c<='F')return c-'A'+10;
+            return -1;
+        };
+        const int hi=hex(tail[2]),lo=hex(tail[3]);
+        if (hi>=0 && lo>=0)return {Kind::spacing,4,std::uint16_t(hi*16+lo)};
+        return {};
+    }
+    if (tail.starts_with("1X"))return {Kind::scale,2,100};
+    if (tail.starts_with("SC15"))return {Kind::scale,4,0x15*100/32};
+    if (tail.starts_with("SC25"))return {Kind::scale,4,0x25*100/32};
+    if (tail.starts_with("SC30"))return {Kind::scale,4,0x30*100/32};
+    if (tail.starts_with("SC50"))return {Kind::scale,4,0x50*100/32};
+    return {};
+}
+
 // offset is a token boundary, span may include a final NUL; never reads past it.
 Token parse(std::span<const std::uint8_t> bytes, std::size_t offset = 0,
             Grammar grammar = Grammar::dialogue) noexcept;

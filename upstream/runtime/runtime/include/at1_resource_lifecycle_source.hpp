@@ -9,7 +9,7 @@ namespace ps2::resource_lifecycle_source {
 // surface cutover. Their removed pool allocation, release and diagnostic calls
 // exclusively owned physical VRAM addresses and are not resource lifetimes.
 inline void authenticate() {
-    if (!source_witness::matches<source_witness::Proof::resource_lifecycle>())
+    if (!source_witness::matches(source_witness::Proof::resource_lifecycle))
         throw std::runtime_error("Native resource lifecycle source changed");
 }
 }

@@ -17,6 +17,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -48,7 +49,7 @@ bool allow_canvas=true;
 bool fail_draw=false;
 void (*observe_render_turn)(){};
 std::vector<std::uint64_t> *effect_raster_order{};
-void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t,const ps2::screen_source::CaptionPaint *caption,bool,
+void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t,const ps2::screen_source::CaptionPaint *caption,ps2::screen_source::Projection,
           const std::shared_ptr<const ps2::screen_source::EffectGeometry> &effect,std::array<std::uint8_t,3>) {
     if(fail_draw)throw std::runtime_error("test refusal");
     if(caption)selected_captions.push_back(*caption);
@@ -74,7 +75,32 @@ void check_screen_source() {
     using namespace ps2::renderer;
     using ContextValues=scene_source::WorldMaterialContext;
     Cpu cpu{};
-    const auto submit=[&](const auto &shape){return screen_source::submit.load()(cpu,shape);};
+    auto &ring=queue::render();
+    const auto drain=[&](std::string_view refusal={}) {
+        const auto end=ring.producer_work_end();
+        ring.flush();
+        assert(!ring.empty());
+        try {
+            assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle);
+            assert(refusal.empty());
+        } catch(const std::runtime_error &error) {
+            if(refusal.empty() || !std::string_view(error.what()).starts_with(refusal))throw;
+            // render_pending retires a marker only after successful delivery.
+            // Discard just the deliberately refused draw before the next case.
+            assert(!ring.empty() && ring.consumed_work()+1==end);
+            ring.pop();
+        }
+        assert(ring.empty());
+        queue::role()=queue::Role::Emulation;
+    };
+    const auto submit=[&](const screen_source::Draw &shape,std::string_view refusal={}) {
+        const auto before=ring.producer_work_end();
+        const auto draws=gpu::rendered.size();
+        const bool accepted=screen_source::submit.load()(cpu,shape);
+        assert(gpu::rendered.size()==draws && ring.producer_work_end()==before+accepted);
+        if(accepted)drain(refusal);
+        return accepted;
+    };
     screen_source::Draw draw;
     draw.textured=true;draw.blend=true;draw.count=2;draw.context=1;
     draw.texture={0x91400000,{0x10000,0,0},{{0x10000,1,3},0,16}};
@@ -85,6 +111,14 @@ void check_screen_source() {
     c.blend_value=0x44;c.test_value=0x50001;
     g_state.ctx[1].native_color=77;g_state.ctx[1].native_depth=99;
     g_state.ctx[1].native_width=640;g_state.ctx[1].native_height=448;
+
+    // Neither an inactive queue nor the render owner may bypass the FIFO.
+    assert(!screen_source::submit.load()(cpu,draw));
+    ring.start(64);
+    queue::role()=queue::Role::Render;
+    assert(!screen_source::submit.load()(cpu,draw));
+    queue::role()=queue::Role::Emulation;
+    assert(gpu::rendered.empty() && !ring.producer_work_end());
     assert(submit(draw));
     auto first=gpu::rendered.back();
     assert(first.material.ctx[1].native_color==77 && first.material.ctx[1].native_depth==99);
@@ -155,11 +189,9 @@ void check_screen_source() {
     assert(image.image==caption.paint->texture.image && g_state.ctx[1].tex0==draw.texture.tex0);
     assert(source_texture(1).image==draw.texture.image);
     gpu::fail_draw=true;
-    bool paint_refused=false;
-    try {submit(caption);}catch(const std::runtime_error &){paint_refused=true;}
+    assert(submit(caption,"test refusal"));
     gpu::fail_draw=false;
-    assert(paint_refused && source_texture(1).image==draw.texture.image &&
-           g_state.ctx[1].tex0==draw.texture.tex0);
+    assert(source_texture(1).image==draw.texture.image && g_state.ctx[1].tex0==draw.texture.tex0);
     caption.paint->uv[2]=0x4000;
     assert(!submit(caption));
     gpu::rendered.pop_back();
@@ -179,9 +211,9 @@ void check_screen_source() {
     assert(submit(draw));
     assert(gpu::rendered.size()==4 && gpu::rendered.back().canvas);
     gpu::allow_canvas=false;
-    bool rejected=false;
-    try {assert(submit(draw));}catch(const std::runtime_error &){rejected=true;}
-    assert(rejected && gpu::rendered.size()==4);
+    assert(submit(draw,"source screen canvas refused: missing native target"));
+    gpu::allow_canvas=true;
+    assert(gpu::rendered.size()==4);
     draw.canvas.reset();draw.texture={};assert(!submit(draw));
     draw.textured=false;draw.context=2;assert(!submit(draw));
     draw.context=0;draw.vertices[0].q=INFINITY;assert(!submit(draw));
@@ -204,11 +236,14 @@ void check_screen_source() {
     update.values.contexts[0].blend_value=0x8000000044ull;
     update.values.contexts[0].test_value=0x7100b;
     assert(screen_source::submit_material.load()(cpu,update));
+    drain();
     assert(g_state.ctx[0].alpha==0x8000000044ull && g_state.ctx[0].test==0x7100b);
     assert(gpu::rendered.size()==4);
     gpu::initialized=false;
     assert(!submit(corner) && !screen_source::submit_material.load()(cpu,update));
-    assert(gpu::rendered.size()==4);
+    gpu::initialized=true;
+    ring.flush();
+    assert(ring.empty() && gpu::rendered.size()==4);
 }
 
 void check_queued_screen_fan() {
@@ -661,6 +696,37 @@ void check_inline_screen_atlas() {
     }
     gpu::selected_captions.clear();
     assert(artwork[0].expired() && artwork[1].expired() && originals[0].expired() && originals[1].expired());
+
+    // A scaled CT32 movie keeps one continuous chart across a queue
+    // boundary. A regular draw with that same resource inherits no override.
+    queue::role()=queue::Role::Emulation;
+    auto frame=source;
+    frame.texture={1ull<<14 | 9ull<<26 | 8ull<<30 | 1ull<<34 | 1ull<<61,
+                   {at1_fmv::image_descriptor,0,0},{},0};
+    cpu.r[31].w[0]=0x14d554;cpu.r[22].w[0]=320;cpu.r[29].w[0]=0x10000;
+    const auto start=gpu::rendered.size();
+    for(unsigned col=0;col<20;++col) {
+        store_ram(0x10000+24,col);
+        frame.vertices[0]={col*512,0,17,0x80808080,col*256+4,4};
+        frame.vertices[1]={(col+1)*512,448*16,17,0x80808080,(col+1)*256+4,224*16+4};
+        assert(submit(cpu,frame));
+        if(!col)queue::render().flush();
+    }
+    cpu.r[31].w[0]=0;
+    assert(submit(cpu,frame));
+    queue::render().flush();
+    while(!queue::render().empty())ps2::renderer::render_pending(false,{},10);
+    assert(gpu::rendered.size()==start+3);
+    for(unsigned i=0;i<2;++i) {
+        const auto &out=gpu::rendered[start+i];
+        assert(out.material.ctx[1].tex1==0x60 && out.material.ctx[1].clamp==
+               (0xaull | (319ull<<14) | (223ull<<34)));
+        assert(out.vertices[0].u==(i?256u:0u) && out.vertices[1].u==(i?320u*16u:256u));
+        assert(out.vertices[0].v==0 && out.vertices[1].v==224*16);
+    }
+    const auto &plain=gpu::rendered.back();
+    assert(plain.material.ctx[1].tex1==0x200 && plain.material.ctx[1].clamp==0x15);
+    assert(plain.vertices[0].u==frame.vertices[0].u && plain.vertices[1].v==frame.vertices[1].v);
 }
 
 void check_shared_ui_ink() {

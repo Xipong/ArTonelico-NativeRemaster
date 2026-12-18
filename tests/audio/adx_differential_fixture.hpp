@@ -3,7 +3,18 @@
 #include "adx_guest.hpp"
 
 namespace ps2 {
-inline unsigned polls{};
+inline unsigned mono_pairs{}, stereo_pairs{}, polls{};
+
+inline void mono_pair(Cpu &cpu) {
+    at1_native_music::decode_adx_pair(cpu);
+    ++mono_pairs;
+}
+
+inline void stereo_pair(Cpu &cpu) {
+    at1_native_music::decode_adx_stereo_pair(cpu);
+    ++stereo_pairs;
+}
+
 bool preempt(Cpu &) {
     ++polls;
     return true;

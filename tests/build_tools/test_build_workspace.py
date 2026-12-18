@@ -196,6 +196,7 @@ def native_chain(tmp_path, monkeypatch):
     (project / 'tools').mkdir()
     for path in (*stage_api.AOT_TOOL_ROOTS, 'tools/build_workspace.py'):
         (project / path).write_text('# test entry point')
+    (project / 'tools/native_plan.py').write_text('# test plan')
     (project / 'tools/instrument_one_units.py').write_text('import helper\n')
     (project / 'tools/helper.py').write_text('VALUE = 1\n')
     (project / 'tools/independent.py').write_text('# manual diagnostic')
@@ -208,7 +209,7 @@ def native_chain(tmp_path, monkeypatch):
     monkeypatch.setattr(stage_api, 'source_inventory', lambda project: {
         path.relative_to(project).as_posix(): sha(path.read_bytes())
         for path in project.rglob('*') if path.is_file()})
-    stage_api.write_raw_translation_receipt(raw, {'elf': sha(elf.read_bytes())})
+    stage_api.write_raw_translation_receipt(raw, {'elf': sha(elf.read_bytes()), 'translator': sha(b'translator')})
     def generate(name):
         cached = workspace.TransformCache(cache, project, runtime, elf)
         output = tmp_path / name
@@ -219,12 +220,130 @@ def native_chain(tmp_path, monkeypatch):
             edit = producer(Path('instrument_' + mode + '_units.py'))
             product.files, product.stages[mode] = cached.run(mode, product.files,
                 lambda: edit(product.files, elf))
+            product.stages[mode]['native_plan'] = {
+                'format': 'at1-native-plan-v1', 'translator_sha256': product.raw['inputs']['translator'],
+                'instrumenter_sha256': product.sources['tools/native_plan.py']}
         if read_inputs(raw) != before:
             raise ValueError('generated input changed during translation')
         cached.verify()
         product.write(output)
         return cached, {p.name: p.read_bytes() for p in output.iterdir()}
     return generate, events, fault, native, raw, cache
+
+
+def test_native_cache_rebinds_consumers_and_tracks_original_scopes(native_chain, monkeypatch, tmp_path):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    import aot_stage
+    import native_compilation
+    import native_plan
+
+    _, events, _, native, raw, cache = native_chain
+    project, elf = native.parent, tmp_path / 'boot.elf'
+    translator, entries = tmp_path / 'translator', tmp_path / 'entries'
+    translator.write_bytes(b'translator')
+    entries.write_bytes(b'100000')
+    plan_source = project / 'tools/native_plan.py'
+    plan_source.write_bytes(Path(native_plan.__file__).read_bytes())
+    (project / 'tools/instrument_authored_effect_units.py').write_text('# effect transform')
+    screen_source = project / 'tools/instrument_screen_units.py'
+    screen_source.write_text('# screen transform')
+    consumer = native / 'one.hpp'
+    sha = aot_stage.sha
+
+    def plan(modes, image, *, stages):
+        return b'fixed plan', {mode: {'format': 'at1-native-plan-v1',
+            'module_sources': {'native/one.hpp': sha(consumer.read_bytes())}} for mode in modes}, {}
+
+    def emit(command):
+        events.append('translate')
+        for flag in ('--raw-out', '--out'):
+            directory = Path(command[command.index(flag) + 1])
+            directory.mkdir()
+            for path in raw.iterdir():
+                if path.suffix in ('.hpp', '.cpp'):
+                    data = path.read_bytes() if flag == '--raw-out' else b'fixed output'
+                    (directory / path.name).write_bytes(data)
+
+    def transform(files, elf, *, original):
+        events.append('effect')
+        return {**files, 'edited.cpp': original['edited.cpp']}, {}
+
+    def screen(files, elf):
+        events.append('screen')
+        return {**files, 'screen.cpp': files['edited.cpp']}, {}
+
+    instrumenters = {
+        'instrument_authored_effect_units': SimpleNamespace(transform=transform),
+        'instrument_screen_units': SimpleNamespace(transform=screen, MODULES=('native/one.hpp',)),
+    }
+    monkeypatch.setattr(aot_stage, 'NATIVE_STAGES', ('controller', 'authored_effect', 'screen'))
+    monkeypatch.setattr(native_plan, 'plan_for', plan)
+    monkeypatch.setattr(native_compilation, 'native_tool_imports', lambda _: nullcontext())
+    monkeypatch.setattr(native_compilation, 'importlib', SimpleNamespace(import_module=instrumenters.__getitem__))
+
+    def compile_once():
+        events.clear()
+        (raw / aot_stage.RAW_RECEIPT).unlink()
+        aot_stage.write_raw_translation_receipt(raw, {
+            'elf': sha(elf.read_bytes()), 'translator': sha(translator.read_bytes()),
+            'entries': sha(entries.read_bytes()), 'flags': []})
+        runtime = tmp_path / 'runtime'
+        product = native_compilation.compile_native_sources(raw, elf, runtime,
+            translator=translator, entries=entries, project=project, run=emit,
+            cache=workspace.TransformCache(cache, project, runtime, elf))
+        return product
+
+    first = compile_once()
+    assert events == ['translate', 'effect', 'screen']
+    consumer.write_bytes(b'new consumer')
+    warm = compile_once()
+    assert not events and warm.files == first.files
+    assert warm.stages['controller']['module_sources']['native/one.hpp'] == sha(consumer.read_bytes())
+    assert warm.stages['screen']['module_sources'] == {'native/one.hpp': sha(consumer.read_bytes())}
+    screen_source.write_text('# revised screen transform')
+    assert compile_once().files == first.files
+    assert events == ['screen']
+    (raw / 'edited.cpp').write_bytes(b'new scope')
+    changed = compile_once()
+    assert events == ['translate', 'effect', 'screen']
+    assert changed.files['edited.cpp'] == changed.files['screen.cpp'] == b'new scope'
+
+
+def test_compilation_requires_plan_for_every_stage_and_bound_translator(native_chain):
+    import aot_stage
+
+    generate, *_ = native_chain
+    _, files = generate('product')
+    record = json.loads(files[aot_stage.COMPILATION_RECEIPT])
+    stage = record['stages']['two']
+    plan = stage.pop('native_plan')
+    with pytest.raises(ValueError, match='generator provenance drift: two'):
+        aot_stage.validate_compilation_record(record)
+    stage['native_plan'] = plan
+    del record['raw']['inputs']['translator']
+    for stage in record['stages'].values():
+        del stage['native_plan']['translator_sha256']
+    with pytest.raises(ValueError, match='raw producer/inventory drift'):
+        aot_stage.validate_compilation_record(record)
+
+
+def test_same_size_corrupt_cached_body_is_not_admitted(native_chain):
+    generate, events, _, _, _, cache = native_chain
+    _, cold = generate('cold')
+    archive = cache / 'one.zip'
+    with zipfile.ZipFile(archive) as source:
+        members = {name: source.read(name) for name in source.namelist()}
+    # A valid ZIP and matching metadata do not prove the bytes of its delta.
+    name = 'delta/edited.cpp'
+    members[name] = b'!' * len(members[name])
+    with zipfile.ZipFile(archive, 'w') as destination:
+        for name, body in members.items():
+            destination.writestr(name, body)
+    events.clear()
+    repaired, final = generate('repaired')
+    assert events == ['one'] and repaired.hits == ['two']
+    assert cold == final
 
 
 def test_native_chain_uses_same_inventory_for_cold_warm_and_selective_miss(native_chain, tmp_path):

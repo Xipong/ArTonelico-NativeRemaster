@@ -29,7 +29,7 @@ HOOKS = {
 MONO_SPANS = (
     (0x14801c, 0x1481b0, 'initialize'), (0x1481b0, 0x1482d0, 'reset'),
     (0x1482d0, 0x148348, 'start'), (0x148348, 0x148484, 'control'),
-    (0x148544, 0x1485f0, 'prefetch'), (0x148628, 0x148740, 'volume'),
+    (0x148628, 0x148740, 'volume'),
     (0x148740, 0x1487f0, 'heartbeat'),
 )
 SEQUENCE_SPANS = (
@@ -67,7 +67,7 @@ def hook_pcs():
     return frozenset(f'{pc:08X}' for pc in (
         *HOOKS, *(first for first, _, _ in (*MONO_SPANS, *SEQUENCE_SPANS, *CONTROL_SPANS)),
         *(pc for first, resume, *_ in ADX_PAIRS for pc in (first, resume)),
-        0x108c30, 0x1437b8, 0x145d7c, 0x14c958, 0x14ca60))
+        0x148544, 0x1485bc, 0x108c30, 0x1437b8, 0x145d7c, 0x14c958, 0x14ca60))
 
 
 def audio(plan, image):
@@ -81,6 +81,12 @@ def audio(plan, image):
         callback = method not in ('initialize', 'reset', 'heartbeat')
         replace(first, last, 'at1_mono_audio', method, *(('cpu',) if callback else ()),
                 result='return' if callback else 'guest_return')
+    # The original 0x1485b4 call to 0x106c68 yields until the next field and
+    # returns to the readiness poll at 0x1485bc. Don't block the EE on host I/O.
+    plan.retire(0x148544, 0x1485f0)
+    for pc in (0x148544, 0x1485bc):
+        plan.entry(pc, instruction(image, pc), 'at1_mono_audio.hpp',
+                   'ps2::at1_mono_audio::prefetch', 'cpu', 'pc', 'call:00106C68:001485BC')
     for first, last, method in SEQUENCE_SPANS:
         replace(first, last, 'at1_sequence_source', method, 'cpu', result='guest_return')
     for first, last, method in CONTROL_SPANS:

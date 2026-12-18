@@ -1,7 +1,9 @@
 # Русская локализация
 
-**Чтобы изменить готовую реплику**, начни с [редактируемых диалогов](EDITABLE_DIALOGUE.md). Для подписей интерфейса и двух ELF-строк Немо используй рецепты [русского пролога](RU_OPENING.md). Для запечённого в изображение текста — [текстурный пакет](texture-localization.md).
+- [Исходники кампании](ru-campaign/README.md): `story.targets.json` и `ui.targets.json` — канонические авторские цели. Их можно править и компилировать с собственным японским retail без приватной XLSX.
+- [Редактируемые диалоги](EDITABLE_DIALOGUE.md), [пролог](RU_OPENING.md), [книга переводчика](WORKBOOK.md) — отдельные форматы и рабочие процессы. Не создавайте второй набор целей для уже существующей записи.
+- [Нативные подписи](../docs/localization/native-texture-labels.md), [боевые подписи](../docs/localization/native-battle-captions.md), [рисованные текстуры](texture-localization.md).
 
-Для новой порции перевода продолжай [заполненную рабочую книгу](WORKBOOK.md), а не экспортируй пустую поверх принятой. Источник смысла и идентичности — японский retail `SLPS-25604`, не английский prototype с тем же именем ELF. Отдельные сценарий, ELF UI, шрифты и текстуры имеют разных потребителей: [карта русификации](../docs/localization-workflow/ar-tonelico.md).
+Источник смысла и идентичности — японский retail `SLPS-25604`, не английский prototype с тем же именем ELF. [Владельцы и границы перевода](../docs/localization-workflow/ar-tonelico.md).
 
-Чтобы пересобрать `.at1ru`/`.at1ui`, нужны совместимые исходные игровые данные и отдельно предоставленный translation kit. [Команды для SOURCE](../docs/localization/native-russian-adapter.md#сборка-пакетов-из-source). PLAYER по умолчанию запускается по-японски; `--language ru-opening` выбирает установленный перевод пролога. Для QA с `nemo.at1pack` см. [изолированную загрузку Виолы](../docs/testing/qa-ru-nemo-route.md).
+Кампания собирается через `tools/compile_campaign_targets.py`; для отдельного старого комплекта пролога и XLSX см. [сборку пакетов из SOURCE](../docs/localization/native-russian-adapter.md#сборка-пакетов-из-source). PLAYER по умолчанию японский. Установка и выбор перевода описаны в [руководстве игрока](../docs/player/README.md).

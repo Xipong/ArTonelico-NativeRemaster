@@ -46,20 +46,21 @@ def build_benchmark(root, fixture_root, objects, output, compiler, headers, libr
     objects.mkdir(parents=True, exist_ok=True)
     output.mkdir(parents=True, exist_ok=True)
     directory = Path(mkdtemp(prefix='recording-bench-', dir=objects))
-    fixture_root = stage_fixture(root, fixture_root, directory)
+    if workload != 'observation':
+        fixture_root = stage_fixture(root, fixture_root, directory)
     runtime = root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
     engine = root / 'upstream/runtime/engine'
     fixture = fixture_root / 'tests/rendering/presentation/native_motion_prefix_vulkan.cpp'
-    if workload == 'dense':
+    if workload == 'observation':
+        source = ROOT / 'tests/rendering/presentation/visual_observation_bench.cpp'
+    elif workload == 'dense':
         source = fixture
     else:
         source_name = {'field': 'native_pc_recording_bench.cpp', 'rigid': 'native_rigid_recording_bench.cpp',
                        'prepared-vertices': 'native_prepared_vertex_residency.cpp',
                        'publication-backlog': 'native_publication_backlog_bench.cpp'}[workload]
-        # Keep this workload identical when an older selected fixture predates
-        # it. Its source depends only on the established receiver API.
-        source = (ROOT if workload == 'publication-backlog' else fixture_root) / 'tests/rendering/materials' / source_name
+        source = fixture_root / 'tests/rendering/materials' / source_name
     boundary = painter_boundary(fixture_root, directory)
     sources = [source, *painter_support_sources(root, fixture, boundary)]
     flags = ['-std=c++20', '-O2', '-UNDEBUG', '-ffp-contract=off',

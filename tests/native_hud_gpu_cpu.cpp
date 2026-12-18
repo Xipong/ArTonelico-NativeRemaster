@@ -17,8 +17,8 @@ void at1VkUploadReceiptRelease(At1VkUploadReceipt) {std::abort();}
 void at1VkDescriptorSetRelease(At1VkDescriptorSet) {std::abort();}
 void at1VkDescriptorSetLayoutRelease(At1VkDescriptorSetLayout) {std::abort();}
 void at1VkComputePipelineRelease(At1VkComputePipeline) {std::abort();}
+void at1VkRenderPipelineRelease(At1VkRenderPipeline) {std::abort();}
 }
-namespace ps2::renderer::gpu::detail {void plan_hd();}
 namespace ps2::renderer::queue {void notify(std::atomic<unsigned>&) {std::abort();}}
 
 // An attached surface is an opaque identity at the CPU HUD boundary.
@@ -81,8 +81,8 @@ void publish(unsigned psm,unsigned width,const Pixels &pixels,bool palette=false
     Bytes bytes((pixels.size()*bpp+7)/8);
     for(std::size_t i=0;i<pixels.size();++i)for(unsigned bit=0;bit<bpp;++bit)
         bytes[(i*bpp+bit)/8]|=std::uint8_t(((pixels[i]>>bit)&1u)<<((i*bpp+bit)%8));
-    check(bool(g_native_images.upload({image_object,palette?1u:0u,0},
-        {palette?unsigned(pixels.size()):width,palette?1u:unsigned(pixels.size()/width),psm},bytes)),"source image publication failed");
+    publish_image({{image_object,palette?1u:0u,0},palette?unsigned(pixels.size()):width,
+                   palette?1u:unsigned(pixels.size()/width),psm,bytes});
     if(palette)palette_source={{image_object,1,0},0,unsigned(pixels.size()),0,0,
         ps2::scene_source::PaletteSource::Order::linear};
 }
@@ -94,7 +94,7 @@ Pixels source_pixels() {
 }
 void upload_original(const Pixels &pixels=source_pixels()) {publish(PSMCT32,8,pixels);}
 bool draw(const State &s,const std::array<Vertex,2> &v,const Pair &p,provenance::TextureSource sample={},const ps2::screen_source::CaptionPaint *paint=nullptr) {
-    if((s.prim&16u) && !sample && g_native_images.find({image_object,0,0})) {
+    if((s.prim&16u) && !sample && find_native_image({image_object,0,0})) {
         const auto format=unsigned(s.ctx[0].tex0>>20)&63;
         const bool indexed=format==PSMT8 || format==PSMT8H || format==PSMT4 || format==PSMT4HL || format==PSMT4HH;
         sample={s.ctx[0].tex0,{image_object,0,0},indexed?palette_source:ps2::scene_source::PaletteSource{}};
@@ -147,7 +147,6 @@ void retained_material_compilation() {
     const auto p=pair();auto s=state();const auto v=vertices(p);
     check(draw(s,v,p),"first HUD material admission failed");
     const auto retained=boundary::accepted;
-    const auto before=g_material_programs.work();
     for(unsigned i=0;i<8;++i) {
         ++ps2::renderer::g_setup_generation;
         s.ctx[1].test=i;s.ctx[1].tex0=std::uint64_t(i)<<20;
@@ -158,9 +157,6 @@ void retained_material_compilation() {
     ++ps2::renderer::g_setup_generation;
     check(draw(s,v,p) && last().pixels[0]==0xff112233,
           "retained compilation hid the newly published image revision");
-    const auto after=g_material_programs.work();
-    check(after.compiled==before.compiled && after.reused>=before.reused+9,
-          "new image or unrelated context rebuilt unchanged raster operands");
     const auto original=source_pixels();
     for(unsigned i=0;i<original.size();++i)
         check(retained.images.back().pixels[i]==at1::hud_canvas::conventional_alpha(original[i]),
@@ -171,9 +167,8 @@ void native_image_material() {
     const auto source=ps2::at1_tim2_transfer::kNativeSourceBit|17u;
     const auto other=ps2::at1_tim2_transfer::kNativeSourceBit|18u;
     const auto publish=[&](std::uint64_t object,const Pixels &pixels) {
-        check(bool(g_native_images.upload({object,0,0},{8,4,PSMCT32},
-            {reinterpret_cast<const std::uint8_t *>(pixels.data()),pixels.size()*sizeof pixels[0]})),
-            "native HUD publication refused");
+        publish_image({{object,0,0},8,4,PSMCT32,
+            {reinterpret_cast<const std::uint8_t *>(pixels.data()),pixels.size()*sizeof pixels[0]}});
     };
     auto p=pair();auto s=state();const auto v=vertices(p);const auto pixels=source_pixels();
     provenance::TextureSource sample{s.ctx[0].tex0,{source,0,0},{}};
@@ -184,7 +179,7 @@ void native_image_material() {
     const auto retained=boundary::accepted;
     sample.image.object=other;
     check(draw(s,v,p,sample) && last().pixels[0]==0xff654321u,"same TEX0 replaced explicit image identity");
-    publish(source,Pixels(32,0x80223344));g_native_images.release_object(other);
+    publish(source,Pixels(32,0x80223344));retire_images(other);
     sample.image.object=source;
     check(draw(s,v,p,sample) && last().pixels[0]==0xff223344u,"native HUD image revision did not update");
     check(retained.images[0].pixels[7]==at1::hud_canvas::conventional_alpha(pixels[7]),
@@ -194,12 +189,11 @@ void native_image_material() {
     s.ctx[0].tex0=tex0(PSMT4);sample={s.ctx[0].tex0,{source,0,0},
         {{source,1,3},0,16,0,0,ps2::scene_source::PaletteSource::Order::linear}};
     Bytes indices(16);for(unsigned i=0;i<32;++i)indices[i/2]|=std::uint8_t((i%16)<<((i&1)*4));
-    check(bool(g_native_images.upload({source,0,0},{8,4,PSMT4},indices)),"native indexed HUD publication refused");
+    publish_image({sample.image,8,4,PSMT4,indices});
     Pixels palette(16);for(unsigned i=0;i<16;++i)palette[i]=0x80000000u|(i*0x010307u);
     const auto publish_palette=[&] {
-        check(bool(g_native_images.upload({source,1,3},{16,1,PSMCT32},
-            {reinterpret_cast<const std::uint8_t *>(palette.data()),palette.size()*sizeof palette[0]})),
-            "native HUD palette publication refused");
+        publish_image({sample.palette.image,16,1,PSMCT32,
+            {reinterpret_cast<const std::uint8_t *>(palette.data()),palette.size()*sizeof palette[0]}});
     };
     publish_palette();check(draw(s,v,p,sample),"native indexed HUD required a physical CLUT");
     for(unsigned i=0;i<32;++i)
@@ -208,10 +202,9 @@ void native_image_material() {
     publish_palette();check(draw(s,v,p,sample) && last().pixels[5]==0xff776655u,"native HUD palette revision did not update");
     check(indexed.images[0].pixels[5]==at1::hud_canvas::conventional_alpha(old),"retained HUD palette revision changed");
 
-    std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};
-    make_setup(s,s.prim,setup);make_mip(s,s.prim,mip);
+    const auto program=compiled_material(s,s.prim);
     const auto select=[&] {
-        return bind_native_image(setup,mip,sample.image,sample.palette);
+        return bind_native_image(program.setup.data(),program.mip_top,sample.image,sample.palette);
     };
     const auto held=select();
     publish_palette();
@@ -220,10 +213,43 @@ void native_image_material() {
     const auto revised=select();
     check(held!=revised && held->palette->entries[5]==0x80776655 && revised->palette->entries[5]==palette[5],
           "palette update changed an existing lease or was hidden by a cached selection");
-    g_native_images.release({source,1,3});
+    // Give the CLUT its own lifetime: retiring the palette must not retire the indices.
+    sample.palette.image.object=other;
+    publish_palette();
+    const auto detached=select();
+    retire_images(other);
     bool refused=false;
     try { (void)select(); } catch (const std::logic_error &) {refused=true;}
-    check(refused && revised->palette->entries[5]==palette[5],"retired palette admitted a new draw");
+    check(refused && detached->palette->entries[5]==palette[5],"retired palette admitted a new draw");
+    sample.palette.image.object=source;
+    check(select()==revised,"palette retirement invalidated an unrelated view");
+
+    begin("guest retirement preserves native revisions and retained leases");
+    constexpr std::uint64_t guest=0x1000;
+    publish(guest,pixels);
+    const auto guest_image=find_native_image({guest,0,0});
+    check(bool(guest_image),"guest publication missing");
+    retire_images(std::uint64_t{0});
+    check(!find_native_image({guest,0,0}) && select()==revised && guest_image->sample(7)==pixels[7],
+          "guest retirement crossed ownership domains or damaged a retained image");
+
+    begin("checkpoint restores resident images independently of transfer receipts");
+    ps2::at1_tim2_transfer::Publications receipts;
+    receipts.remember(sample.image,std::nullopt);
+    ps2::state::Writer saved;
+    image_state(saved,&receipts);
+    const auto saved_color=palette[5];
+    palette[5]=0x80112233;
+    publish_palette();
+    const auto newer=select();
+    receipts.remember(sample.palette.image,std::nullopt);
+    ps2::state::Reader input(saved.out.data(),saved.out.size());
+    image_state(input,&receipts);
+    input.require_end();
+    check(receipts.contains(sample.image) && !receipts.contains(sample.palette.image),
+          "checkpoint turned a resident palette into a transfer receipt");
+    check(select()->palette->entries[5]==saved_color && newer->palette->entries[5]==palette[5],
+          "checkpoint reused a stale view or rewrote a retained lease");
 }
 void atomicity() {
     begin("append refusal ordering and frame ownership");reset();upload_original();auto p=pair();const auto v=vertices(p);auto s=state();
@@ -250,7 +276,7 @@ void atomicity() {
 
     begin("source retirement refuses a new use while retaining earlier window images");reset();upload_original();
     check(draw(state(),v,p),"initial owned image refused");const auto retained=boundary::accepted;
-    g_native_images.release_object(image_object);
+    retire_images(image_object);
     check(!draw(state(),v,p),"retired source provided a new material");
     check(boundary::accepted.images.size()==retained.images.size() && last().pixels==retained.images.back().pixels,"retirement changed an already accepted layer");
 }
@@ -385,7 +411,7 @@ void atlas_region() {
         values[23*256+55]=psm==PSMT8?0:0x80778899;publish(psm,256,values);
         check(draw(s,v,p),"new atlas revision refused");
         check(retained.images[0].pixels[65]!=(last().pixels[65]),"atlas revision failed to update only the new consumer");
-        g_native_images.release_object(image_object);const auto count=boundary::accepted.images.size();
+        retire_images(image_object);const auto count=boundary::accepted.images.size();
         check(!draw(s,v,p) && boundary::accepted.images.size()==count,"retired atlas changed accepted layers");
     }
 }
@@ -441,8 +467,8 @@ void localized_material() {
     begin("source-selected translated battle material and latched CLUT");reset();const auto source=sheet();bind_sheet(source);
     auto s=state();s.ctx[0].tex0=source.texture;
     const auto p=pair(500,100,564,118,455,503);const auto v=vertices(p,54.5,22.5,118.5,40.5);
-    std::uint32_t proof_setup[kSetupWords]{},proof_mip[kMipWords]{};make_setup(s,s.prim,proof_setup);make_mip(s,s.prim,proof_mip);
-    const auto owned=bind_native_image(proof_setup,proof_mip,{image_object,0,0},palette_source);
+    const auto program=compiled_material(s,s.prim);
+    const auto owned=bind_native_image(program.setup.data(),program.mip_top,{image_object,0,0},palette_source);
     const auto paint=selected_caption(battle::names,localized(),source.catalog);
     check(at1::hd::source_matches_native(hd_request(s,s.prim),*owned,*paint.original),
           "synthetic TIM2 has no exact production source match");
@@ -479,8 +505,8 @@ void caption_override_priority() {
     begin("source-selected caption precedes real file overrides in scene and HUD");
     reset();const auto source=sheet();bind_sheet(source);
     auto s=state();s.ctx[0].tex0=source.texture;
-    std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};make_setup(s,s.prim,setup);make_mip(s,s.prim,mip);
-    const auto owned=bind_native_image(setup,mip,{image_object,0,0},palette_source);
+    const auto program=compiled_material(s,s.prim);
+    const auto owned=bind_native_image(program.setup.data(),program.mip_top,{image_object,0,0},palette_source);
     const auto request=hd_request(s,s.prim);
     const auto root=std::filesystem::temp_directory_path()/
         ("at1-caption-priority-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -495,16 +521,16 @@ void caption_override_priority() {
     const auto override=g_hd.lookup_native(request,owned);
     check(bool(override),"HD precedence fixture never admitted its conflicting override");
     const auto paint=selected_caption(battle::names,localized(),source.catalog);
-    g_batch={};g_batch.materials.resize(1);g_batch.material_evidence.push_back({request});
-    g_batch.primitives.resize(1);
+    g_batch={};g_batch.materials.resize(1);g_batch.request=request;
+    g_batch.primitives.resize(4);g_batch.first_primitive=1;
     auto &material=g_batch.materials.front();material.raster.words[0]=2;material.image=owned;
     material.replacement=caption_replacement(request,owned,&paint);
     const auto lookups=g_hd.stats().lookup,draws=g_hd.stats().draw;
-    plan_hd();
+    g_batch.finish_material();
     check(material.replacement.image==paint.image && g_hd.stats().lookup==lookups && g_hd.stats().draw==draws,
           "scene replacement planning overrode source-selected caption or counted it as file art");
-    material.replacement={};plan_hd();
-    check(material.replacement.image==override && g_hd.stats().draw==draws+1,
+    material.replacement={};g_batch.finish_material();
+    check(material.replacement.image==override && g_hd.stats().draw==draws+3,
           "ordinary scene material lost the actual file override or draw accounting");
     g_batch={};
     const auto p=pair(500,100,564,118,500,564);const auto v=vertices(p,54.5,22.5,118.5,40.5);
@@ -525,8 +551,8 @@ void source_artwork_formats() {
             if(bits(psm)!=bits(shape.psm))continue;
             reset();publish(psm,1u<<shape.width_bits,source.indices);publish(PSMCT32,16,source.palette,true);
             auto s=state();s.ctx[0].tex0=tex0(psm,shape.width_bits,shape.height_bits);
-            std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};make_setup(s,s.prim,setup);make_mip(s,s.prim,mip);
-            const auto texture=bind_native_image(setup,mip,{image_object,0,0},palette_source);
+            const auto program=compiled_material(s,s.prim);
+            const auto texture=bind_native_image(program.setup.data(),program.mip_top,{image_object,0,0},palette_source);
             auto request=hd_request(s,s.prim);
             const auto &asset=source.catalog->assets.front();
             check(at1::hd::source_matches_native(request,*texture,asset),"indexed native alias lost exact asset proof");

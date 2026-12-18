@@ -30,14 +30,10 @@ int main() {
     constexpr unsigned base = (first % slices) * (kRamSize / slices) + 97;
     std::vector<std::uint64_t> reference, recorded;
     auto pixels = std::make_shared<HeldPixels>();
-    unsigned materialized = 0;
     for (const bool deferred : {false, true}) {
         quick::DigestSequence sequence;
         fill_ram(base, deferred ? 0 : 0xab, 4);
-        if (deferred) defer_ram_write(base, 4, [&](std::uint8_t *out) {
-            ++materialized;
-            std::fill_n(out, 4, 0xab);
-        }, pixels);
+        if (deferred) publish_device_ram(base,4,pixels);
         auto &output = deferred ? recorded : reference;
         const auto emit = [&](std::uint64_t frame, std::uint64_t hash) {
             assert(frame == first + output.size());
@@ -49,14 +45,14 @@ int main() {
             g_cpu.r[4].d[0] = frame;
             g_spr[0] = static_cast<std::uint8_t>(i);
             ps2::clock = frame * 17;
-            sequence.sample(frame,slices,emit);
-            if (deferred && i < 5) assert(output.empty() && materialized == 0);
+            sequence.sample(frame,emit);
+            if (deferred && i < 5) assert(output.empty() && pixels->copies == 0);
             if (deferred && i == 5) pixels->available = true;
         }
         sequence.drain(true, emit);
     }
-    assert(recorded == reference && recorded.size() == 17 && !materialized);
-    assert(ld8(base) == 0xab && materialized == 1);
+    assert(recorded == reference && recorded.size() == 17 && pixels->copies == 1);
+    assert(ld8(base) == 0xab && pixels->copies == 2);
     auto stalled = std::make_shared<HeldPixels>();
     publish_device_ram(base,4,stalled);
     quick::DigestSequence bounded(128);
@@ -69,7 +65,7 @@ int main() {
     // resolve the unavailable receipt to admit another VBlank.
     for(unsigned i=0;i<800;++i) {
         if(i==193)fill_ram(base,0xab,4);
-        bounded.sample(first+i,slices,check);
+        bounded.sample(first+i,check);
     }
     assert(actual.empty() && !stalled->copies);
     stalled->available=true;
@@ -78,7 +74,7 @@ int main() {
     ram_observe_all();
     quick::DigestSequence eager;
     for(unsigned i=0;i<actual.size();++i)
-        eager.sample(first+i,slices,[&](auto frame,auto hash){assert(actual[frame-first]==hash);});
+        eager.sample(first+i,[&](auto frame,auto hash){assert(actual[frame-first]==hash);});
 
     // Stall the file/digest owner at its first readiness probe. EE continues
     // publishing immutable observations, including a flush every 60 frames.
@@ -138,7 +134,7 @@ int main() {
         const auto frame=set_frame(i);
         journal.buffer+=pad(frame);
         if(frame%check_every==0)journal.checkpoint(frame);
-        oracle_digest.sample(frame,slices,complete);
+        oracle_digest.sample(frame,complete);
         if((i+1)%60==0)assert(journal.flush(oracle));
     }
     oracle_digest.drain(true,complete);
@@ -151,11 +147,11 @@ int main() {
         publish_device_ram(base,4,receipt);
         auto *file=std::tmpfile();
         assert(file);
-        quick::AsyncReplayRecord sink(file,seekable,check_every);
+        quick::AsyncReplayRecord sink(file,seekable);
         assert(sink.flush(false,header));
         for(unsigned i=0;i<frames;++i) {
             const auto frame=set_frame(i);
-            assert(sink.post(quick::capture_frame_digest(frame,slices),pad(frame),(i+1)%60==0));
+            assert(sink.post(quick::capture_frame_digest(frame),pad(frame),(i+1)%60==0));
             if(i==0)receipt->entered.acquire();
         }
         assert(sink.pending_bytes()>0);

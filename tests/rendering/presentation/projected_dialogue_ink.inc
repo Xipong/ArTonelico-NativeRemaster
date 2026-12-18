@@ -30,7 +30,7 @@ void projected_dialogue_ink() {
             throw std::runtime_error(reason ? reason : "projected canvas admission");
         gpu::submit();post::drain();
         need(at1VkDevicePoll(g_device,true,nullptr),"complete projected canvas source");
-        auto &actions=SC.target().gen->motion->native->actions;
+        auto &actions=SC.target().gen->motion->actions;
         need(actions.size()==1 && std::holds_alternative<OwnedScene::Canvas>(actions[0]),"projected ink action");
         return std::get<OwnedScene::Canvas>(actions[0]);
     };

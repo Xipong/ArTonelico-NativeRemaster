@@ -210,7 +210,7 @@ void guards() {
 int main(int argc,char **argv) {
     try {
         check(argc==3,"boot fixture arguments");
-        ee_fixture::load_retail_payload(argv[1], ps2::g_ram, 9974324);
+        ee_fixture::load_retail_payload(argv[1], ps2::g_ram);
         ps2::source_memory_revision::replace_ram(ps2::g_ram);const std::string mode=argv[2];
         if(mode=="boot")boot();else if(mode=="frame")frames();else if(mode=="material")material_values();else if(mode=="guards")guards();
         else throw std::runtime_error("unknown boot fixture mode");

@@ -181,6 +181,12 @@ void ee_control() {
     dmac::write(dma1+0x20,1);
     dmac::write(dma1,0x101);
     assert(hw::read32(status)==0 && !(hw::read32(0x1000e010)&2u));
+    state::Writer held;
+    dmac::state(held);
+    dmac::reset();
+    state::Reader pending(held.out.data(),held.out.size());
+    dmac::state(pending);
+    pending.require_end();
     dmac::write(dma1+0x10,source);
     dmac::enable_write(0);
     assert(hw::read32(status)==2 && vif::read(1,0x30)==0);

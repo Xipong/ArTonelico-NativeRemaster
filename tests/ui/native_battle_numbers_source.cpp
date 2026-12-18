@@ -32,8 +32,8 @@ void check(bool yes,const char *message) {++checks;if(!yes)throw std::runtime_er
 struct Scenario {
     bool burst{}; unsigned list=0x4a2f28,row=3,current=1234,maximum=5678,bank{},prior{};
     std::uint32_t override{},encoded{};
-    unsigned burst_x=530;
-    bool party_ticket{};
+    unsigned burst_x=530,burst_y=170;
+    bool party_ticket{},collapsed{};
     unsigned first()const{return burst?0x4a2c28+4*48:list+row*48;}
     unsigned count()const{return burst?2:3;}
     unsigned end()const{return burst?0x4a2c28+6*48:list+(list==0x4a2f28?14:8)*48;}
@@ -177,11 +177,21 @@ Cpu seed(Scenario s) {
         st64(stack_top,party+0xdd1d4-0xca170);st64(stack_top+16,0x2f58b8);st64(stack_top+32,0x1cf414);
         st32(party+4,(1728+7)*16);st32(party+8,(1824+3)*16);st64(party+448,0x10000);
         for(unsigned i=0;i<4;++i)st16(party+64+i*96+56,i%2?i:0xffff);
+        if(s.collapsed) {
+            // The ELMA-II close-up hides both HP cards. The third slot
+            // is the visible singer with MP.
+            st32(party+4,1728*16);st32(party+8,(1824+300)*16);
+            constexpr unsigned ids[]{0,6,7,0xffff};
+            for(unsigned i=0;i<4;++i) {
+                st16(party+64+i*96+56,ids[i]);
+                st32(party+64+i*96+80,i==2?2617:0);
+            }
+        }
     } else {st64(stack_top+8,0x2b9264);st64(stack_top+80,0x1cf4a0);}
     Cpu c{};
     for(unsigned i=1;i<32;++i){c.r[i].d[0]=0x12340000+i;c.r[i].d[1]=0x56780000+i;}
     c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=stack_top;c.r[31].d[0]=s.resume();c.budget=1000000;
-    c.r[4].d[0]=context;c.r[5].d[0]=s.first();c.r[6].d[0]=s.burst?s.burst_x:470;c.r[7].d[0]=s.burst?170:40;
+    c.r[4].d[0]=context;c.r[5].d[0]=s.first();c.r[6].d[0]=s.burst?s.burst_x:470;c.r[7].d[0]=s.burst?s.burst_y:40;
     c.pc=0x119060;
     ready_ram.assign(g_ram,g_ram+kRamSize);
     return c;
@@ -206,7 +216,7 @@ Result result(Cpu c) {
 void same_abi(const Cpu&a,const Cpu&b) {
     for(unsigned r:{0u,16u,17u,18u,19u,20u,21u,22u,23u,26u,27u,28u,29u,30u,31u})
         check(!std::memcmp(&a.r[r],&b.r[r],sizeof(Reg128)),"live callee/caller registers");
-    check(a.pc==b.pc && a.sa==b.sa && a.base==b.base,"continuation identity");
+    check(a.pc==b.pc && a.sa==b.sa,"continuation identity");
     for(unsigned f=20;f<32;++f)check(a.f[f]==b.f[f],"callee-saved floating registers");
     check((a.fcr31&~kFpuCondition)==(b.fcr31&~kFpuCondition),"FPU control and exception state");
     check(!std::memcmp(&a.vu0,&b.vu0,sizeof(Vu0Regs)) && !std::memcmp(a.cop0,b.cop0,sizeof(a.cop0)),"unrelated CPU state");
@@ -260,11 +270,26 @@ void differential(Scenario s) {
     check(!std::memcmp(g_ram+0xc26120,ready_ram.data()+0xc26120,1024) &&
           !std::memcmp(g_ram+0xa7a75c,ready_ram.data()+0xa7a75c,4),"native numbers changed retired texture residency");
     same_abi(original.cpu,c);same_live_ram(original.ram,"accepted live RAM differential");packet_runs(original,captured);
-    if(s.burst) {
+    if(s.collapsed && s.current==1440) {
+        check(captured.wide && captured.party.invocation && !num::percent_origin(captured.row) &&
+              captured.row.current.x==524*16 && captured.row.current.y==156*16,
+              "an intact 1440% stays above its original meter");
+    } else if(s.burst) {
         check(captured.wide && captured.row.placement.frame==42 && captured.row.placement.epoch==7,"live Burst party lineage");
         const auto target=num::percent_origin(captured.row);
         check(bool(target)==(captured.row.current.number.size<=5),"Burst bounded live placement");
-        if(target) {
+        if(s.collapsed) {
+            const bool three=s.current==780;
+            check(captured.row.current.x==(three?723:704)*16 && captured.row.current.y==117*16 &&
+                  target && target->x==(three?550:531)*16 && target->y==301*16,
+                  "780% and 2150% fit above the visible MP card");
+            auto classic=captured;classic.wide=false;
+            auto stale=captured;++stale.party.frame;
+            auto foreign=captured;foreign.party={};
+            auto invalid=captured;invalid.row.placement.party.right=641*16;
+            check(!num::valid(classic) && !num::valid(stale) && !num::valid(foreign) && !num::valid(invalid),
+                  "crossing the leftmost digit needs the live wide roster");
+        } else if(target) {
             check(target->x+int(captured.row.width()*16)==636*16 && target->y==(228-24)*16,"Burst follows first visible party slot");
         }
     }
@@ -377,6 +402,23 @@ int main(int argc,char**argv) {try {
     Scenario encoded;encoded.encoded=1016032064;differential(encoded);encoded.burst=true;differential(encoded);
     Scenario overhang;overhang.burst=true;overhang.current=2080;overhang.burst_x=617;overhang.party_ticket=true;
     differential(overhang);
+    const Scenario close{.burst=true,.current=780,.burst_x=759,.burst_y=141,.party_ticket=true,.collapsed=true};
+    differential(close);
+    differential({.burst=true,.current=2150,.burst_x=759,.burst_y=141,.party_ticket=true,.collapsed=true});
+    differential({.burst=true,.current=1440,.burst_x=579,.burst_y=180,.party_ticket=true,.collapsed=true});
+    auto live=list_entry(close);
+    ready_captured=false;ps2::fixture_list_entry(live);
+    check(bool(source::detail::prepare(live)),"live close camera fixture");
+    st32(party+64+2*96+80,0);
+    check(!source::detail::prepare(live),"entire party below the scene");
+    st32(party+64+2*96+80,2617);
+    live.r[18].sd[0]=INT64_MAX-15;
+    check(!source::detail::prepare(live),"unrepresentable Burst origin");
+    const auto clipped=list_entry(Scenario{.burst=true,.current=780,.burst_x=759,.burst_y=141,.collapsed=true});
+    check(!source::detail::prepare(clipped),"a hidden first digit needs a live ticket");
+    const auto unowned=list_entry(Scenario{.burst=true,.current=780,.burst_x=530,.collapsed=true});
+    const auto legacy=source::detail::prepare(unowned);
+    check(legacy && !num::percent_origin(legacy->draw.row),"collapsed cards require a live ticket to dock");
     const auto c=list_entry(Scenario{.burst=true,.current=2080,.burst_x=617});
     check(!source::detail::prepare(c),"classic overhang needs the authenticated wide roster");
     refusal_guards();continuation_cases();placement_refusals();

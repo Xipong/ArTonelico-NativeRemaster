@@ -5,6 +5,7 @@
 #include "at1_sequence_ramp.hpp"
 #include "at1_sequence_voice.hpp"
 #include "spu2.hpp"
+#include "ps2/state.hpp"
 
 #include <algorithm>
 #include <array>
@@ -40,36 +41,14 @@ struct NoteVoice {
 
     bool returned_slot() const { return slot_state >= first_free_slot; }
 
-    template <class Stream>
-    void state(Stream &stream) {
+    void state(ps2::state::Stream &stream) {
         sound.state(stream);
-        stream.pod(bank);
-        stream.pod(wave);
-        stream.pod(serial);
-        stream.pod(raw_gain);
-        stream.pod(direct_gain_q16);
-        stream.pod(direct_pan_q12);
+        stream.fields(bank, wave, serial, raw_gain, direct_gain_q16, direct_pan_q12);
         direct_gain_ramp.state(stream);
         direct_pan_ramp.state(stream);
-        stream.pod(bend_down);
-        stream.pod(bend_up);
-        stream.pod(priority);
-        stream.pod(semitones);
-        stream.pod(detune);
-        stream.pod(authored_pan);
-        stream.pod(pan.offset);
-        stream.pod(pan.negative_phase);
-        stream.pod(source);
-        stream.pod(port);
-        stream.pod(channel);
-        stream.pod(program);
-        stream.pod(note);
-        stream.pod(handle);
-        stream.pod(group);
-        stream.pod(core);
-        stream.pod(held);
-        stream.pod(slot_state);
-        stream.pod(absolute_pan);
+        stream.fields(bend_down, bend_up, priority, semitones, detune, authored_pan);
+        stream.fields(pan.offset, pan.negative_phase, source, port, channel, program, note);
+        stream.fields(handle, group, core, held, slot_state, absolute_pan);
     }
 };
 
@@ -169,11 +148,9 @@ public:
         }
     }
 
-    template <class Stream>
-    void state(Stream &stream, Banks &banks) {
+    void state(ps2::state::Stream &stream, Banks &banks) {
         stream.pod(serial_);
-        const auto count = stream.count(entries_.size());
-        if (count > maximum) throw std::runtime_error("Invalid restored EzMIDI voice count");
+        const auto count = stream.count(entries_.size(), maximum);
         if (stream.loading()) entries_.resize(count);
         for (auto &voice : entries_) {
             voice.state(stream);

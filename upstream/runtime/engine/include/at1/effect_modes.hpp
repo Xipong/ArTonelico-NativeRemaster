@@ -6,6 +6,8 @@
 
 namespace at1::effect_recipe {
 
+enum class Author { wave, mode5, plain, layered };
+
 // Author families selected by the retail render table. Mode numbers stop at
 // this source boundary; geometry, surfaces and materials reach the renderer.
 [[nodiscard]] constexpr bool plain_mode(std::uint32_t mode) noexcept {

@@ -28,7 +28,6 @@ public:
     // EE stopped, at machine reset only: abandon old heap/stack continuations.
     void reset();
     // Checkpoint prefix: bounded pending frames and package binding before machine RAM.
-    // Legacy states predate native allocations; disable until the next reset.
     // restore=false validates an incoming prefix without replacing live
     // allocation continuations or package selection during preflight.
     void state(ps2::state::Stream &, bool restore = true);
@@ -52,6 +51,9 @@ private:
     std::array<char,64> state_binding(std::uint32_t mask) const;
     std::uint32_t installed_{}, active_{};
     std::array<Pending, 64> pending_{};
+    // Derived from admitted frames, never serialized separately.
+    std::uint64_t occupied_{};
+    std::size_t pending_index(std::uint32_t frame) const noexcept;
 };
 Session &session();
 std::uint32_t begin_source(Cpu &);

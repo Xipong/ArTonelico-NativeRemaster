@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 from struct import pack, unpack_from
-import subprocess
+from native_fixture_build import NativeProgram, WARNINGS, SANITIZERS, run_native
 
 import pytest
 from rendering.effects.test_effect_hse_source import ROOT, archived_battle_ee, extract_hse_effect_sources
@@ -14,7 +14,6 @@ def test_retail_mode17_before_author(tmp_path):
     elf, units = (os.getenv(name) for name in ('AT1_ELF', 'AT1_SYSTEM_MENU_GENERATED'))
     if not elf or not units:
         pytest.skip('requires pinned JP ELF and generated units')
-        return
     authenticate_elf(Path(elf).read_bytes())
     _, animation, _, _, _, tim = extract_hse_effect_sources(tmp_path)
     logs = Path(os.environ['AT1_RETAINED_RUNS'])
@@ -53,9 +52,11 @@ def test_retail_mode17_before_author(tmp_path):
     (tmp_path/'effect_binding_site.inc').write_text(entry, encoding='ascii')
     rt = ROOT/'upstream/runtime'
     exe = tmp_path/'effect_recipe_binding'
-    subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX', 'clang++'), '-std=c++20', '-O1', '-Wall', '-Wextra',
-                    '-Werror', '-Wno-unused-label', '-ffp-contract=off', '-fsanitize=address,undefined',
-                    '-fno-sanitize-recover=all', '-I', rt/'runtime/include', '-I', ROOT/'native', '-I', rt/'engine/include', '-I', tmp_path,
-                    ROOT/'tests/rendering/effects/effect_recipe_binding_cpu.cpp', rt/'engine/effect_projection.cpp',
-                    rt/'runtime/src/at1_native_effect_assets.cpp', '-o', exe], check=True, timeout=90)
-    subprocess.run([exe, fixture, tim], check=True, timeout=20)
+    NativeProgram(
+        (Path(__file__).with_name('effect_recipe_binding_cpu.cpp'), rt/'engine/effect_projection.cpp',
+         rt/'runtime/src/at1_native_effect_assets.cpp'),
+        includes=(rt/'runtime/include', ROOT/'native', rt/'engine/include', tmp_path),
+        flags=('-O1', *WARNINGS, '-Wno-unused-label', '-ffp-contract=off', *SANITIZERS),
+        compiler='clang++', compiler_env='AT1_EFFECT_TRACE_CXX', timeout=90,
+    ).build(exe)
+    run_native(exe, fixture, tim, timeout=20)

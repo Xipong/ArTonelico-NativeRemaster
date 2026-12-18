@@ -3,15 +3,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shlex
-import shutil
 import struct
-import subprocess
 import sys
 
 import pytest
+from native_fixture_build import NativeProgram, ROOT, SECTIONS, WARNINGS, run_native
 
-ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'upstream/runtime/runtime'
 sys.path.insert(0, str(ROOT / 'tools'))
 import at1_iso_root as game_data
@@ -46,22 +43,14 @@ def iopheap_executable(tmp_path_factory):
 
 
 def compile_fixture(tmp_path_factory, name, source, extra_sources, extra_flags=()):
-    root = tmp_path_factory.mktemp(name)
-    binary = root / name
-    compiler = shlex.split(os.environ.get('CXX', 'g++'))
-    if not compiler or not shutil.which(compiler[0]):
-        pytest.fail('C++20 compiler unavailable')
-    flags = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread',
-             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections']
+    flags = ('-O2', *WARNINGS, '-pthread', *SECTIONS, '-Wl,--gc-sections', *extra_flags)
     if os.environ.get('AT1_FILE_IO_SANITIZE') == '1':
-        flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie']
-    command = [*compiler, *flags, *extra_flags, '-I' + str(ROOT / 'native'),
-               '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src'),
-               str(ROOT / 'tests' / source), *map(str, extra_sources),
-               str(RUNTIME / 'src/disc.cpp'), str(ROOT / 'native/at1_game_data_layout.cpp'), '-o', str(binary)]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=180)
-    assert result.returncode == 0, result.stdout + result.stderr
-    return binary
+        flags += ('-fno-omit-frame-pointer',)
+    program = NativeProgram(
+        (ROOT / 'tests' / source, *extra_sources, RUNTIME / 'src/disc.cpp', 'native/at1_game_data_layout.cpp'),
+        ('native', RUNTIME / 'include', RUNTIME / 'src'), flags, compiler='g++',
+        sanitize_env='AT1_FILE_IO_SANITIZE', timeout=180)
+    return program.build(tmp_path_factory.mktemp(name) / name)
 
 
 @pytest.fixture
@@ -109,14 +98,10 @@ def write_layout(root, data, end):
 
 
 def run(executable, mode, layout, expected):
-    env = {key: value for key, value in os.environ.items() if not key.startswith('PS2_')}
-    env['PS2_IOP_LOAD'] = '1'
-    result = subprocess.run([str(executable), mode, str(layout), str(expected)], env=env,
-                            capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, result.stdout + result.stderr
+    result = run_native(executable, mode, layout, expected, drop_prefixes=('PS2_',),
+                        environment={'PS2_IOP_LOAD': '1'}, timeout=60)
     report = json.loads(result.stdout)
     assert report['case'] == mode
-    print(result.stdout.strip())
     return report
 
 
@@ -126,9 +111,8 @@ def test_real_file_reads_and_existing_fd_state(executable, payload):
 
 
 def test_bounded_whole_files_and_actual_module_consumer(executable, payload):
-    mode = 'native'
     _, layout, expected = payload
-    result = run(executable, 'whole-' + mode, layout, expected)
+    result = run(executable, 'whole-native', layout, expected)
     length = expected.stat().st_size
     assert result['file_bytes'] == length
     assert result['requested_bytes'] == length
@@ -140,9 +124,8 @@ def test_native_post_open_truncation_is_not_zero_filled(executable, payload):
 
 
 def test_iopheap_method_body_reads_and_publishes_mirrored_memory(iopheap_executable, payload):
-    mode = 'iopheap-native'
     _, layout, expected = payload
-    run(iopheap_executable, mode, layout, expected)
+    run(iopheap_executable, 'iopheap-native', layout, expected)
 
 
 def test_iopheap_short_read_publishes_only_completed_chunks_and_closes_fd(iopheap_executable, payload):

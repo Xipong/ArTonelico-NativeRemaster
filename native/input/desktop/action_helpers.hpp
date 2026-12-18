@@ -12,8 +12,6 @@ inline bool selects_row(PointerAction action) {
     return action == PointerAction::hover || action == PointerAction::activate;
 }
 
-// A motion performs the selector's focus step only. A click independently
-// resolves its own position and must pass the bridge's normal release check.
 template<class Snapshot, class Resolve>
 auto row_action(const desktop_input::PointerCommand &command, const Snapshot &image, Resolve resolve) {
     using Kind = at1_pointer::EventKind;
@@ -21,26 +19,7 @@ auto row_action(const desktop_input::PointerCommand &command, const Snapshot &im
     if (!selects_row(command.action) || command.x < 0 || command.x >= 65536 ||
         command.y < 0 || command.y >= 65536) return Action{};
     const bool hovering = command.action == PointerAction::hover;
-    at1_pointer::Event event{hovering ? Kind::move : Kind::primary_down,
-        double(command.x), double(command.y), image.frame, image.viewport.revision};
-    const auto focus = resolve(event);
-    if (hovering || focus.kind != at1_pointer::ActionKind::focus) return focus;
-    event.kind = Kind::primary_up;
-    return resolve(event);
-}
-// Resolve a burst against one immutable presented list before changing it.
-// A click/cancel at the head is a barrier: it must never be replayed against
-// rows shifted by the wheel. The checked setter commits only the final focus.
-template<class Resolve>
-auto list_scroll_batch(desktop_input::PointerBridge &transport,std::uint64_t frame,
-                       std::uint64_t surface,const desktop_input::PointerCommand &first,Resolve resolve) {
-    auto action=resolve(first,-1);
-    if(action.kind!=at1_pointer::ActionKind::focus)return action;
-    desktop_input::PointerCommand next{};
-    for(unsigned n=1;n<16 && transport.take(frame,surface,next,true);++n) {
-        auto step=resolve(next,action.ordinal);
-        if(step.kind==at1_pointer::ActionKind::focus)action=step;
-    }
-    return action;
+    return resolve(at1_pointer::Event{hovering ? Kind::move : Kind::primary_down,
+        double(command.x), double(command.y), image.frame, image.viewport.revision});
 }
 } // namespace ps2::at1_desktop_pointer::detail

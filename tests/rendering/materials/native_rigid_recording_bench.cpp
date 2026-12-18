@@ -41,7 +41,7 @@ int main(int argc,char **argv) try {
          (occluded || map || mode=="perspective") &&
          (motion=="cycle" || motion=="hold" || motion=="stream") && (order=="forward" || order=="alternate"),
          "rigid-bench [samples [warmup [meshes [perspective|occluded|map|map-occluded|shadow|shadow-occluded|map-visible|shadow-visible [cycle|hold|stream [forward|alternate]]]]]]");
-    need(init(nullptr) && g_pc_scene,"headless rigid benchmark initialization");
+    need(init(nullptr),"headless rigid benchmark initialization");
     need(g_gpu.paired_vertex_layout && g_gpu.map_ordered_local,"paired local-read capability");
     constexpr unsigned physical_w=1280,physical_h=960,quads=32;
     initialize(PSMCT24,physical_w,physical_h,PSMZ16);

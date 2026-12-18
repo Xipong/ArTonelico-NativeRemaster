@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import random
 
-from vulkan_texture_probes import BACKENDS, dispatch, probe_input, words
+from vulkan_texture_probes import BACKENDS, dispatch, probe_input, replacement_setup, words
 
 
 
@@ -67,10 +67,8 @@ def main():
                     selectors = sum((p % 8) << (p * 3) for p in range(16)).to_bytes(6, 'little')
                     endpoints = bytes([32, 128] if variant % 2 else [128, 32])
                     blocks[0] = endpoints + selectors + blocks[0][8:]
-                setup = [0] * 60
+                setup = replacement_setup(w, h, fmt)
                 setup[7] = (1 << 24) | (1 << 26)
-                setup[15] = (w - 1).bit_length() | ((h - 1).bit_length() << 8)
-                setup[52:60] = [0, w, h, 0, 0, w, h, fmt]
                 inputs.append(probe_input(words(*setup), words(0), fmt, w, h, b''.join(blocks),
                                           w * h, (w * h + 63) // 64))
                 cases.append((fmt, w, h, variant))

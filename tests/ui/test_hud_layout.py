@@ -1,80 +1,54 @@
 """Generated HUD placement reaches real authored/packet consumers and GPU ABI."""
-
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import importlib.util
-import os
-import shlex
+from functools import cache
 import shutil
-import subprocess
+import sys
 
-ROOT=Path(__file__).resolve().parents[2]
+import pytest
+from ui_component import ASAN, ROOT, RUNTIME, component, run_native
 
+sys.path.insert(0, str(ROOT / 'tools'))
+import ui_layout
 
-def authoring_module():
-    spec=importlib.util.spec_from_file_location('hud_layout_authoring',ROOT/'tools/ui_layout.py')
-    authoring=importlib.util.module_from_spec(spec)
-    sys.modules[spec.name]=authoring
-    spec.loader.exec_module(authoring)
-    return authoring
-
-
-def edited_document(authoring):
-    document=authoring.load(ROOT/'config/ui-layout.json')
-    document['placements']['field.encounter'].update(anchor='left',offset_x=-18,offset_y=-12)
-    document['placements']['dialogue.advance'].update(anchor='center',offset_x=27,offset_y=-6)
-    return document
+# Each variant is a complete pair of placements in the authored coordinate space.
+PLACEMENTS = {
+    'default': (),
+    'edited': (('left', -18, -12), ('center', 27, -6)),
+    'offscreen': (('right', 1920, 0), ('center', 0, 1080)),
+}
 
 
-def copy_headers(tmp_path):
-    includes=tmp_path/'native'
-    includes.mkdir()
-    # Quoted includes resolve beside each production header. Isolate only
-    # source headers, then compile both generated profiles through those exact
-    # consumers without modifying the checkout or weakening source guards.
-    for header in (ROOT/'native').glob('*.hpp'):
-        shutil.copy2(header,includes/header.name)
-    return includes
+@pytest.fixture(scope='module')
+def headers(tmp_path_factory):
+    # Quoted includes resolve beside their production header. Keep one isolated
+    # header set per variant, including the edited one used by both consumers.
+    root = tmp_path_factory.mktemp('hud-headers')
+
+    @cache
+    def prepare(mode):
+        directory = root / mode
+        directory.mkdir()
+        for header in (ROOT / 'native').glob('*.hpp'):
+            shutil.copy2(header, directory / header.name)
+        doc = ui_layout.load(ROOT / ui_layout.PROFILE)
+        for name, (anchor, x, y) in zip(('field.encounter', 'dialogue.advance'), PLACEMENTS[mode]):
+            doc['placements'][name].update(anchor=anchor, offset_x=x, offset_y=y)
+        (directory / 'at1_ui_layout_data.hpp').write_text(ui_layout.render_header(doc), encoding='utf-8')
+        return directory
+    return prepare
 
 
-def test_edited_hud_layout_consumers(tmp_path):
-    authoring=authoring_module()
-    includes=copy_headers(tmp_path)
-    for edited in (False,True):
-        document=edited_document(authoring) if edited else authoring.load(ROOT/'config/ui-layout.json')
-        (includes/'at1_ui_layout_data.hpp').write_text(authoring.render_header(document),encoding='utf-8')
-        binary=tmp_path/('edited-layout' if edited else 'default-layout')
-        command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g',
-                 '-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
-                 '-fno-sanitize-recover=all','-no-pie','-I'+str(includes),
-                 '-I'+str(ROOT/'upstream/runtime/runtime/include'),
-                 str(ROOT/'tests/ui/hud_layout_cpu.cpp'),'-o',str(binary)]
-        built=subprocess.run(command,text=True,capture_output=True,timeout=120)
-        assert built.returncode==0,built.stdout+built.stderr
-        result=subprocess.run([str(binary),*(['edited'] if edited else [])],text=True,capture_output=True,
-                              timeout=30,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'})
-        assert result.returncode==0,result.stdout+result.stderr
-        assert 'HUD_LAYOUT PASS' in result.stdout
-        print(result.stdout.strip())
+@pytest.mark.parametrize('mode', ['default', 'edited'])
+def test_edited_hud_layout_consumers(tmp_path, headers, mode):
+    program = component('hud_layout', includes=(headers(mode), RUNTIME))
+    args = () if mode == 'default' else ('edited',)
+    run_native(program.build(tmp_path / 'layout'), *args, environment=ASAN, expect=('HUD_LAYOUT PASS',))
 
 
-def test_edited_artwork_and_caption_render_consumers(tmp_path):
+@pytest.mark.parametrize('mode', ['edited', 'offscreen'])
+def test_edited_artwork_and_caption_render_consumers(tmp_path, headers, mode):
     from test_native_hud_gpu import build_cpu_hud
 
-    authoring=authoring_module()
-    includes=copy_headers(tmp_path)
-    for mode in ('edited','offscreen'):
-        document=edited_document(authoring)
-        if mode=='offscreen':
-            document['placements']['field.encounter'].update(anchor='right',offset_x=1920,offset_y=0)
-            document['placements']['dialogue.advance'].update(anchor='center',offset_x=0,offset_y=1080)
-        (includes/'at1_ui_layout_data.hpp').write_text(authoring.render_header(document),encoding='utf-8')
-        binary=tmp_path/(mode+'-render-consumers')
-        build_cpu_hud(ROOT, binary, includes)
-        result=subprocess.run([str(binary),mode+'-layout'],text=True,capture_output=True,timeout=90,
-                              env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'})
-        assert result.returncode==0,result.stdout+result.stderr
-        assert 'NATIVE_HUD_'+mode.upper()+'_LAYOUT PASS' in result.stdout
-        print(result.stdout.strip())
+    binary = tmp_path / 'render-consumers'
+    build_cpu_hud(ROOT, binary, headers(mode))
+    run_native(binary, mode + '-layout', environment=ASAN, timeout=90,
+               expect=(f'NATIVE_HUD_{mode.upper()}_LAYOUT PASS',))

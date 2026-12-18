@@ -30,12 +30,17 @@ void prompt_source_witness(Cpu &c,unsigned source) {
     std::cout<<"PROMPT_PRODUCER source="<<std::hex<<source<<std::dec<<" setter_widget_text_measure=PASS; bounded original consumer, not whole-menu execution\n";
 }
 void extra_footer_localization(Cpu &c) {
-    struct Footer { unsigned source, offset; };
+    namespace ip=ps2::at1_input_prompts;
+    screen_source::submit.store(native_prompt_capture::receive);
+    ip::accepted_input(ip::Device::keyboard_mouse);
+    ip::publish_bindings({ip::Label{ip::Mark::enter,"ENTER"},ip::Label{ip::Mark::keycap,"ESC"},
+                          ip::Label{ip::Mark::keycap,"Z"},ip::Label{ip::Mark::tab,"TAB"}});
+    struct Footer { unsigned source, offset, actions; };
     const Footer rows[] = {
-        {0xa3ad60,1344}, {0xa3ad80,1344}, {0xa3adc8,1344}, {0xa3ae10,1344}, {0xa3ae58,1344},
-        {0xa3aeb0,3880}, {0xa3aef8,27780}, {0xa3bcd0,3808},
+        {0xa3ad60,1344,0}, {0xa3ad80,1344,2}, {0xa3adc8,1344,3}, {0xa3ae10,1344,1},
+        {0xa3ae58,1344,2}, {0xa3aeb0,3880,0}, {0xa3aef8,27780,1}, {0xa3bcd0,3808,2},
     };
-    for(const auto &[source, offset] : rows) {
+    for(const auto &[source, offset, actions] : rows) {
         st8(0xc265dc,128);
         publish_footer_text(c,source,root+offset);
         const auto row=ui::find_source(source);
@@ -55,7 +60,9 @@ void extra_footer_localization(Cpu &c) {
               "Extra footer measure did not consume and restore the translated run");
         prepare_cache(target);baseline(c);
         c.r[4].w[0]=packet_context;c.r[5].w[0]=object_address;
+        const auto before=ip::counters().replacements;
         call_native(c,0x13233c);
+        check(ip::counters().replacements==before+actions,"Extra footer did not draw every bound action");
         const auto drawn=ui::counters();
         check(drawn.draws==measured.draws+1 && drawn.metric_advances==measured.metric_advances+glyphs &&
               ld32(packet_context)>packets && ld32(object_address)==source && ui::state.scopes.empty() &&

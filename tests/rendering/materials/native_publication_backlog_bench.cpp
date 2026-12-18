@@ -17,7 +17,7 @@ int main(int argc,char **argv) try {
     const unsigned samples=argc>2 ? std::stoul(argv[2]) : 2000;
     need(backlog && backlog<=4096 && samples && samples<=100000,
          "publication-backlog [retained publications [measured sources]]");
-    need(init(nullptr) && g_pc_scene,"headless source publication initialization");
+    need(init(nullptr),"headless source publication initialization");
     initialize(PSMCT24);
     Layer leaf;leaf.x=8;leaf.w=24;leaf.z=180;
     auto item=recipe(leaf,PSMCT24,0x4241434b);
@@ -63,7 +63,7 @@ int main(int argc,char **argv) try {
         {opening.picture_layout,width,height},staging->id,staging->color,staging->depth,0xffffffu);
     need(bool(target),"retain source backlog output");
     for(const auto i:{total-backlog,total-1,total-backlog}) {
-        auto scene=*staging->motion->native;
+        auto scene=*staging->motion;
         scene.actions.emplace_back(live::OwnedScene::World{held[i%backlog]});
         const auto encoder=at1VkBeginEncoding(g_device);
         need(scene.record(0,encoder,*target,staging.get()),"record the oldest/newest delayed source");

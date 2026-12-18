@@ -33,7 +33,7 @@ namespace ps2::renderer::queue {
 bool active(){return false;}
 void Ring::publish(){throw std::runtime_error("unexpected queue publish");}
 Role& role(){throw std::runtime_error("unexpected queue role");}
-void Ring::post(Message){throw std::runtime_error("unexpected queue post");}
+void Ring::post(Header){throw std::runtime_error("unexpected queue post");}
 Ring& render(){throw std::runtime_error("unexpected render queue");}
 void wait(std::atomic<unsigned>&,unsigned){throw std::runtime_error("unexpected queue wait");}
 void notify(std::atomic<unsigned>&){throw std::runtime_error("unexpected queue notify");}
@@ -43,7 +43,7 @@ namespace ps2::kernel {void pace_picture(){throw std::runtime_error("unexpected 
 #endif
 namespace ps2::at1_system_menu {bool rasterize_pc_glyph(char32_t,at1::native_ui::Glyph&){throw std::runtime_error("unexpected native glyph");}}
 namespace ps2 {
-void native_pointer_presented(std::uint64_t token, bool shown, bool viewport, desktop_input::GeometryReceipt geometry) {
+void native_pointer_presented(std::uint64_t token, bool shown, bool viewport, desktop_input::GeometryReceipt geometry,BattleReceipt) {
     if (fixture::pointer_presented) fixture::pointer_presented(token,shown,viewport,std::move(geometry));
     else if (token) throw std::runtime_error("unexpected live present token");
 }

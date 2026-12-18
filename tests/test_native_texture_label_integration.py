@@ -47,8 +47,15 @@ def test_player_labels_are_optional_in_native_export(label_export, catalog):
         assert b'ALTERNATIVE A - MIT License' in notice and b'ALTERNATIVE B - Public Domain' in notice
         if catalog:
             assert archive.read(port.TEXTURE_LABEL_PACKAGE) == payload
-            assert manifest['provenance']['native_labels_package']['format'] == 'at1-native-label-package-v3'
+            labels = manifest['provenance']['native_labels_package']
+            assert labels['format'] == 'at1-native-label-package-v3'
+            assert labels['producer'] == port.binding(test.project / 'tools/build_native_labels.py')
     if catalog:
+        def change_producer(manifest):
+            manifest['provenance']['native_labels_package']['producer']['sha256'] = '0' * 64
+
+        with pytest.raises(ValueError, match='native labels package archive'):
+            port.verify_archive(edit_archive(test, edit_manifest=change_producer))
         for member in (port.TEXTURE_LABEL_PACKAGE, port.TEXTURE_LABEL_PLAYER_LICENSE, port.CAPTION_RASTERIZER_NOTICE):
             with pytest.raises(ValueError):
                 port.verify_archive(edit_archive(test, {member: None}))

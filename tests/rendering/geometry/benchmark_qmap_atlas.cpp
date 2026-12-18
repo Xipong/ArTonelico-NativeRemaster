@@ -1,6 +1,6 @@
 // Build this source against each revision's renderer headers. Timings cover
 // publication and all chart queries for each independently decoded atlas.
-#include "native_texture_cache.hpp"
+#include "native_texture_opacity.hpp"
 #include <cstdio>
 #include <ctime>
 
@@ -25,7 +25,7 @@ void measure(unsigned side, bool uniform, unsigned chart_count) {
             const qmap::AddressAxis axis{side, 0, 0, 0};
             const qmap::Chart chart{{u-1, v-1, side-.5f-v, side-.5f-u}, {axis, axis}};
             if (const auto bounds = atlas.support(chart))
-                digest = digest * 31 + std::uint64_t(bounds->area() * 16);
+                digest = digest * 31 + std::uint64_t(bounds->bounds().area() * 16);
         }
     }
     std::printf("%ux%u uniform=%u charts=%u %.3f ms digest=%016llx\n", side, side,

@@ -12,8 +12,7 @@
 #include <cstdlib>
 #include "fixtures/ee_device_boundaries.hpp"
 namespace ps2 {
-// This ELF fixture uses physical RAM only; address translation is not replaced
-// with a guessed alias map or exercised by the dispatch-cache observer.
+// This ELF fixture uses physical RAM only.
 std::uint32_t physical(std::uint32_t a) { if (a >= kRamSize) std::abort(); return a; }
 
 }
@@ -24,6 +23,7 @@ std::uint32_t physical(std::uint32_t a) { if (a >= kRamSize) std::abort(); retur
 #include "input/desktop/coordinator.hpp"
 #include "desktop_pointer.hpp"
 #include "at1_fastboot.hpp"
+#include "at1_game_cadence.hpp"
 #include "at1_widescreen.hpp"
 #include "render/renderer.hpp"
 #include "ipu/ipu.hpp"
@@ -31,6 +31,26 @@ std::uint32_t physical(std::uint32_t a) { if (a >= kRamSize) std::abort(); retur
 namespace fixture {
 bool fail_snapshot{};
 bool text_cold_boot{}, labels_cold_boot{};
+std::uint8_t story_id{}, label_id{};
+std::uint64_t next_wide_frame{};
+void wide_field(bool enabled) {
+    std::string unused;
+    text_cold_boot=labels_cold_boot=enabled;
+    auto &active=ps2::at1_game_cadence::clock.finishes;
+    active.clear();
+    if(enabled)active.push_back({{0x1800000,0x198fe8,1},ps2::world_map_timing::graphics});
+    ps2::at1_widescreen::session().bind_cold_boot(std::span<const std::uint8_t>{},unused);
+    ps2::at1_desktop_pointer::session().bind_cold_boot(enabled ? "field" : "");
+}
+constexpr unsigned menu_stack=0x1800000;
+void wide_menu(bool shutter) {
+    auto &active=ps2::at1_game_cadence::clock.finishes;
+    active={{{menu_stack,shutter?0x2bf008u:0x2bf69cu,1},ps2::world_map_timing::graphics}};
+    ps2::at1_desktop_pointer::session().bind_cold_boot("tab");
+}
+bool menu_live() {
+    return ps2::at1_desktop_pointer::session().owner()==ps2::at1_desktop_pointer::Owner::main_menu;
+}
 unsigned snapshots{};
 unsigned input_timeline_audio_resets{}, archive_audio_resets{};
 }
@@ -43,19 +63,57 @@ namespace ps2::at1_desktop_pointer {
 Coordinator::Coordinator(desktop_input::PointerBridge& t,at1_dialogue_pointer::Bridge& d):transport_(t),dialogue_(d){}
 Coordinator& session(){static desktop_input::PointerBridge t;static at1_dialogue_pointer::Bridge d;static Coordinator s(t,d);return s;}
 void Coordinator::cancel(){}
-void Coordinator::reset_timeline(std::uint32_t){}
+bool Coordinator::bind_cold_boot(std::string_view scene){
+    owner_=scene=="field"?Owner::field:scene=="tab"?Owner::main_menu:Owner::none;
+    return true;
+}
+void Coordinator::reset_timeline(std::uint32_t){owner_=fixture::text_cold_boot?Owner::field:Owner::none;}
+// This fixture exercises machine serialization, not the retail menu layout.
+// The actual owner and Items returns run in items_desktop_fixture.cpp.
+bool Coordinator::capture_menu_checkpoint(SourceRam,unsigned caller,unsigned stack,MenuCheckpoint &out) const {
+    if(owner_!=Owner::main_menu || caller!=0x2bf69c || stack!=fixture::menu_stack)return false;
+    out={stack+16,0};
+    return true;
+}
+bool Coordinator::restore_menu_checkpoint(SourceRam,unsigned caller,unsigned stack,MenuCheckpoint saved) {
+    if(caller!=0x2bf69c || stack!=fixture::menu_stack || saved.root!=stack+16 || saved.items)return false;
+    owner_=Owner::main_menu;
+    return true;
+}
 }
 namespace ps2::at1_fastboot {
 SkipOpening& session() noexcept {static SkipOpening s;return s;}
 void SkipOpening::cancel() noexcept {}
 }
-namespace ps2::at1_widescreen {Patch& session() noexcept {static Patch s;return s;}}
-namespace ps2::at1_text {bool state_requires_cold_boot(){return fixture::text_cold_boot;}}
-namespace ps2::at1_texture_labels {bool state_requires_cold_boot(){return fixture::labels_cold_boot;}}
+namespace ps2::at1_widescreen {
+Patch& session() noexcept {static Patch s;return s;}
+bool Patch::bind_cold_boot(std::span<const std::uint8_t>,std::string &){
+    return enabled_=fixture::text_cold_boot;
+}
+}
+namespace ps2::at1_text {
+bool state_requires_cold_boot(){return fixture::text_cold_boot;}
+bool checkpoint_identity(std::array<std::uint8_t,32> &id){
+    id.fill(fixture::story_id);
+    return fixture::story_id!=0;
+}
+void checkpoint_state(state::Stream &s){s.tag("ru-evd");}
+}
+namespace ps2::at1_texture_labels {
+bool state_requires_cold_boot(){return fixture::labels_cold_boot;}
+bool checkpoint_identity(std::array<std::uint8_t,32> &id){
+    id.fill(fixture::label_id);
+    return fixture::label_id!=0;
+}
+}
 namespace ps2::renderer::external {bool selected(){return false;}}
 namespace ps2::renderer {
 void advance_world_epoch(){++scene_source::world_epoch;}
-std::uint32_t reset_source_timeline(std::uint64_t){static std::uint32_t generation{};return ++generation;}
+std::uint32_t reset_source_timeline(std::uint64_t frame){
+    static std::uint32_t generation{};
+    if(at1_widescreen::session().enabled())fixture::next_wide_frame=frame;
+    return ++generation;
+}
 }
 namespace ps2::dmac {void state(ps2::state::Stream&) {}}
 namespace ps2::vif {void state(ps2::state::Stream&) {}}
@@ -74,10 +132,9 @@ void state(ps2::state::Stream&) {}
 }
 namespace ps2 {
 namespace renderer {
-void vblank(bool){std::abort();}
+void vblank(){std::abort();}
 DisplayPicture display_picture(){std::abort();}
 bool display(const DisplayPicture&,std::vector<std::uint32_t>&,unsigned&,unsigned&){std::abort();}
-void flush_and_wait(){std::abort();}
 void profile_frame_boundary(std::uint64_t,std::uint64_t){std::abort();}
 }
 std::uint64_t primitives_drawn(){std::abort();}

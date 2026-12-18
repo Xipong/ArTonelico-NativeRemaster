@@ -6,9 +6,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import hashlib
 import os
-import subprocess
 
 import pytest
+from native_fixture_build import run_native
 
 from test_component_disc_reader import SECTOR, layout_bytes, named_package
 from test_native_file_io import RUNTIME, compile_fixture
@@ -22,10 +22,7 @@ def executable(tmp_path_factory):
 
 
 def observe(executable, root, mode, *extra):
-    env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
-    result = subprocess.run([executable, root, mode, *extra], capture_output=True, text=True, env=env, timeout=60)
-    assert result.returncode == 0, result.stdout + result.stderr
-    print(result.stdout.strip())
+    run_native(executable, root, mode, *extra, timeout=60, drop_prefixes=('PS2_',))
 
 
 def test_catalog_remount_and_checkpoint_resolve_current_files(executable, tmp_path):

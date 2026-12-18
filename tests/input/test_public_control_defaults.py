@@ -9,42 +9,27 @@ ROOT=Path(__file__).resolve().parents[2]
 HOST=ROOT/'upstream/runtime/host'
 
 
-def test_debug_controls_preserve_physical_actions(tmp_path):
+def test_control_defaults_preserve_physical_actions(tmp_path):
     flags, libs = sdl_flags()
     source=tmp_path/'defaults.cpp'
     source.write_text(r'''
 #include "at1_host_input.hpp"
-#include "quickmenu.hpp"
 #include <cassert>
 int main(){
     const auto expected=keymap::defaults();
-    {
-        auto config=expected;
-        for(int a=0;a<keymap::ActionCount;++a)config.inputs[a]={300+a};
-        const auto original=config;
-        quickmenu::Menu menu;menu.open();menu.set_key_rows(keymap::kChangeableCount);
-        menu.move(6);assert(menu.choose()==quickmenu::Command::change_keys);
-        menu.move(23);assert(menu.key_row()==keymap::Select&&menu.choose()==quickmenu::Command::key_edit);
-        menu.stop_capture();menu.move(1);
-        assert(menu.choose()==quickmenu::Command::none&&menu.choose()==quickmenu::Command::key_defaults);
-        std::vector<int> changed;keymap::restore_default_inputs(config,changed);
-        assert(changed.size()==keymap::kChangeableCount);
-        for(int a=0;a<keymap::kChangeableCount;++a)assert(config.inputs[a]==expected.inputs[a]&&changed[a]==a);
-        assert(config.inputs[keymap::Help]==original.inputs[keymap::Help]);
-        assert(config.inputs[keymap::Menu]==original.inputs[keymap::Menu]);
-        keymap::restore_default_inputs(config,changed);assert(changed.empty());
-        menu.move(1);assert(menu.choose()==quickmenu::Command::key_save);
-        menu.move(1);assert(menu.choose()==quickmenu::Command::none&&!menu.on_keys_page());
-    }
+    auto fresh=keymap::Config{};
+    std::vector<std::string> fresh_problems;
+    keymap::parse(keymap::default_file_text(),fresh,fresh_problems);
+    assert(fresh_problems.empty());
+    for(int a=0;a<keymap::ActionCount;++a)assert(fresh.inputs[a]==expected.inputs[a]);
     // Persisted keys are named. Retired macro names are reported and ignored;
-    // they cannot move to Help/Menu or produce L3+R3 after the enum shrinks.
+    // they cannot move to Help or produce L3+R3 after the enum shrinks.
     auto config=expected;std::vector<std::string> problems;
     const std::string file="; custom\nroll = key 350\nrage = key 351\nhelp = H\nmenu = M\ncircle = Q\ncross = J\n";
     keymap::parse(file,config,problems);assert(problems.size()==2);
     assert(problems[0].find("unknown name 'roll'")!=std::string::npos);
     assert(problems[1].find("unknown name 'rage'")!=std::string::npos);
     assert(config.inputs[keymap::Help]==std::vector<int>{SDL_SCANCODE_H});
-    assert(config.inputs[keymap::Menu]==std::vector<int>{SDL_SCANCODE_M});
     assert(config.inputs[keymap::Circle]==std::vector<int>{SDL_SCANCODE_Q});
     assert(config.inputs[keymap::Cross]==std::vector<int>{SDL_SCANCODE_J});
     desktop_input::Snapshot retired;retired.set(350);retired.set(351);
@@ -66,5 +51,5 @@ int main(){
     exe=tmp_path/'defaults'
     subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',
                     '-fno-sanitize-recover=all','-I'+str(HOST),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),*flags,
-                    str(source),str(HOST/'keymap.cpp'),str(HOST/'quickmenu.cpp'),*libs,'-o',str(exe)],check=True)
+                    str(source),str(HOST/'keymap.cpp'),*libs,'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)

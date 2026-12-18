@@ -319,55 +319,41 @@ void write_profile(const char *path) {
     std::uint64_t in_program = 0;
     for (std::size_t i = 0; i < total; ++i) {
         const Sample &s = g_samples[i];
+        const std::string name = describe(s.pc, begin, end, symbols, names);
         if (s.pc >= begin && s.pc < end) {
-            const std::string name = describe(s.pc, begin, end, symbols, names);
             ++self[name];
             ++inclusive[name];
             ++in_program;
         } else {
-            const std::string name = describe(s.pc, begin, end, symbols, names);
             ++outside[name];
             const std::string caller = s.caller >= begin && s.caller < end ? describe(s.caller, begin, end, symbols, names) : std::string("?");
             ++callers[caller];
             ++inclusive[caller];
-            ++pairs[name + "  <-  " + caller];
             std::string chain = name + "  <-  " + caller;
+            ++pairs[chain];
             for (const std::uintptr_t a : {s.caller2, s.caller3})
                 if (a) chain += "  <-  " + describe(a, begin, end, symbols, names);
             ++chains[chain];
         }
     }
-    const auto sorted = [](const std::map<std::string, std::uint64_t> &m) {
-        std::vector<std::pair<std::string, std::uint64_t>> v(m.begin(), m.end());
-        std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return a.second > b.second; });
-        return v;
-    };
-    const auto percent = [&](std::uint64_t n) { return total ? 100.0 * static_cast<double>(n) / static_cast<double>(total) : 0.0; };
     std::fprintf(f, "# %zu samples of the emulation thread (about one per millisecond of wall time), %llu of them inside ps2run.exe\n", total,
                  static_cast<unsigned long long>(in_program));
-    std::fprintf(f, "# percent of all samples, samples, function\n\n# where the thread was, in ps2run.exe\n");
-    std::size_t shown = 0;
-    for (const auto &[name, hits] : sorted(self))
-        if (shown++ < 60) std::fprintf(f, "%5.1f%% %7llu  %s\n", percent(hits), static_cast<unsigned long long>(hits), name.c_str());
-    std::fprintf(f, "\n# where the thread was, outside ps2run.exe (system libraries)\n");
-    shown = 0;
-    for (const auto &[name, hits] : sorted(outside))
-        if (shown++ < 20) std::fprintf(f, "%5.1f%% %7llu  %s\n", percent(hits), static_cast<unsigned long long>(hits), name.c_str());
-    std::fprintf(f, "\n# the function of ps2run.exe that called into the system libraries at those moments (found by unwinding the stack)\n");
-    shown = 0;
-    for (const auto &[name, hits] : sorted(callers))
-        if (shown++ < 20) std::fprintf(f, "%5.1f%% %7llu  %s\n", percent(hits), static_cast<unsigned long long>(hits), name.c_str());
-    std::fprintf(f, "\n# system library function  <-  its caller in ps2run.exe\n");
-    shown = 0;
-    for (const auto &[name, hits] : sorted(pairs))
-        if (shown++ < 30) std::fprintf(f, "%5.1f%% %7llu  %s\n", percent(hits), static_cast<unsigned long long>(hits), name.c_str());
-    std::fprintf(f, "\n# the same with two more callers in ps2run.exe\n");
-    shown = 0;
-    for (const auto &[name, hits] : sorted(chains))
-        if (shown++ < 30) std::fprintf(f, "%5.1f%% %7llu  %s\n", percent(hits), static_cast<unsigned long long>(hits), name.c_str());
-    std::fprintf(f, "\n# functions of ps2run.exe with the system library time they caused added in\n");
-    shown = 0;
-    for (const auto &[name, hits] : sorted(inclusive))
-        if (shown++ < 60) std::fprintf(f, "%5.1f%% %7llu  %s\n", percent(hits), static_cast<unsigned long long>(hits), name.c_str());
+    std::fprintf(f, "# percent of all samples, samples, function\n");
+    const auto report = [&](const char *title, const auto &counts, std::size_t limit) {
+        std::fprintf(f, "\n# %s\n", title);
+        std::vector<std::pair<std::string, std::uint64_t>> entries(counts.begin(), counts.end());
+        std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) { return a.second > b.second; });
+        entries.resize(std::min(entries.size(), limit));
+        for (const auto &[name, hits] : entries) {
+            const double percent = total ? 100.0 * static_cast<double>(hits) / static_cast<double>(total) : 0.0;
+            std::fprintf(f, "%5.1f%% %7llu  %s\n", percent, static_cast<unsigned long long>(hits), name.c_str());
+        }
+    };
+    report("where the thread was, in ps2run.exe", self, 60);
+    report("where the thread was, outside ps2run.exe (system libraries)", outside, 20);
+    report("the function of ps2run.exe that called into the system libraries at those moments (found by unwinding the stack)", callers, 20);
+    report("system library function  <-  its caller in ps2run.exe", pairs, 30);
+    report("the same with two more callers in ps2run.exe", chains, 30);
+    report("functions of ps2run.exe with the system library time they caused added in", inclusive, 60);
     std::fclose(f);
 }

@@ -8,6 +8,48 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 from aot_stage import publish
 
 
+def test_tool_inventory_follows_nested_imports_without_executing_them(tmp_path):
+    import aot_stage
+
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    (tools / 'instrument_fixture_units.py').write_text("""
+def transform(mode):
+    try:
+        if False:
+            import optional_source as source
+    except Exception:
+        from fallback import value
+    match mode:
+        case 0:
+            import special
+    return "import unrelated"
+""")
+    for module in ('optional_source', 'fallback', 'special', 'unrelated'):
+        (tools / (module + '.py')).write_text('raise RuntimeError()')
+    assert set(aot_stage.instrumenter_tool_inventory(tmp_path, 'fixture')) == {
+        'tools/instrument_fixture_units.py', 'tools/optional_source.py', 'tools/fallback.py', 'tools/special.py'}
+
+
+def test_compilation_owns_input_bytes_and_returns_independent_digest_maps():
+    from aot_stage import Compilation, sha
+
+    # A read-only mapping alone cannot protect a mutable buffer borrowed from
+    # a producer. Later writes must not silently change a published digest.
+    body = bytearray(b'original')
+    original = {'unit.cpp': body}
+    product = Compilation(original, {}, {})
+    first = product.record
+    body[:] = b'mutated!'
+    original.clear()
+    first['input']['unit.cpp'] = '0' * 64
+    first['output'].clear()
+    overlay = Compilation({'unit.cpp': b'rewritten', 'other.hpp': b'data'}, {}, {})
+    assert (product.original | overlay.files) == {'unit.cpp': b'rewritten', 'other.hpp': b'data'}
+    assert product.original['unit.cpp'] == b'original'
+    assert product.record['input'] == product.record['output'] == {'unit.cpp': sha(b'original')}
+
+
 def test_write_failure_rolls_back_only_the_claimed_directory(tmp_path, monkeypatch):
     output = tmp_path / 'stage'
     files = {'unit_0000.cpp': b'source', 'receipt.json': b'receipt'}
@@ -64,3 +106,37 @@ def test_raw_cannot_change_between_admission_and_publication(tmp_path, monkeypat
     with pytest.raises(ValueError, match='changed during translation'):
         native_compilation.compile_native_sources(source, elf, tmp_path, through='text').write(output)
     assert not output.exists()
+
+
+def test_inline_implementation_is_a_compilation_input(tmp_path, monkeypatch):
+    import aot_stage
+
+    monkeypatch.setattr(aot_stage, 'aot_tool_inventory', lambda project: {})
+    implementation = tmp_path / 'upstream/runtime/runtime/include/ps2/ram_publication.inl'
+    implementation.parent.mkdir(parents=True)
+    implementation.write_bytes(b'original')
+    before = aot_stage.source_inventory(tmp_path)
+    implementation.write_bytes(b'edited')
+    assert before != aot_stage.source_inventory(tmp_path)
+
+
+@pytest.mark.parametrize('replace', ['directory', 'file'])
+def test_source_inventory_rechecks_paths_with_identical_bytes(tmp_path, monkeypatch, replace):
+    import aot_stage
+
+    monkeypatch.setattr(aot_stage, 'aot_tool_inventory', lambda project: {})
+    folder = tmp_path / 'native'
+    folder.mkdir()
+    header = folder / 'header.hpp'
+    header.write_bytes(b'original')
+    (folder / 'another.hpp').write_bytes(b'other')
+    assert set(aot_stage.source_inventory(tmp_path)) == {'native/another.hpp', 'native/header.hpp'}
+    member = folder if replace == 'directory' else header
+    target = tmp_path / 'elsewhere'
+    member.rename(target)
+    try:
+        member.symlink_to(target, target_is_directory=replace == 'directory')
+    except OSError:
+        pytest.skip('symlinks are unavailable')
+    with pytest.raises(ValueError, match='symlink'):
+        aot_stage.source_inventory(tmp_path)

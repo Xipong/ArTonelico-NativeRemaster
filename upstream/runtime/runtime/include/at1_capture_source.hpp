@@ -14,12 +14,10 @@ namespace ps2::at1_capture_source {
 namespace detail {
 namespace resources=::at1::surface_resources;
 namespace display=::at1::display_resources;
-using Context=scene_source::WorldMaterialContext;
-using Values=scene_source::WorldMaterialValues;
 inline void require(bool valid,const char *why) {if(!valid)throw std::runtime_error(why);}
 inline bool span(unsigned address,unsigned size) {return address>=0x100000 && size<=kRamSize && address<=kRamSize-size;}
 inline void authenticate() {
-    if (!source_witness::matches<source_witness::Proof::capture_surface>())
+    if (!source_witness::matches(source_witness::Proof::capture_surface))
         throw std::runtime_error("Native capture source changed");
 }
 inline unsigned address(unsigned at) {
@@ -30,42 +28,26 @@ inline display::SurfaceSpec spec(unsigned at) {
     require(ld32(at)==4 && ld32(at+4)==10,"Native capture source format changed");
     const auto width=ld32(at+8),height=ld32(at+12);
     require((width==256 || width==512) && height==256,"Native capture source extent changed");
-    return {width,height,display::ColorFormat::rgba5551,display::DepthFormat::unsigned32};
+    return {width,height,display::ColorFormat::rgb8_alpha1,display::DepthFormat::unsigned32};
 }
 inline std::uint64_t object(unsigned at) {return (std::uint64_t{0x182cb8}<<32)|address(at);}
 inline resources::Lease existing(unsigned at) {
     const auto found=resources::owners.find(object(at));
     require(found!=resources::owners.end() &&
         found->second->epoch==scene_source::world_epoch.load(std::memory_order_acquire) &&
-        found->second->spec==spec(at),"Native capture has no matching source allocation");
+        resources::matches_spec(found->second->spec,spec(at)),"Native capture has no matching source allocation");
     return found->second;
-}
-inline void turn(const resources::Turn &value) {
-    const auto consume=resources::consumer.load(std::memory_order_acquire);
-    require(resources::valid(value) && consume && consume(value),"Native capture target publication failed");
 }
 inline void material(Cpu &c,const scene_source::WorldMaterial &value) {
     const auto consume=screen_source::submit_material.load(std::memory_order_acquire);
     require(consume && consume(c,value),"Native capture material publication failed");
 }
-inline scene_source::WorldMaterial target_material(display::SurfaceSpec shape,bool offscreen) {
-    scene_source::WorldMaterial value;auto &out=value.values.contexts[0];
-    value.values.fields=Values::color_clamp|Values::dither;
-    value.values.color_clamp_value=1;value.values.dither_value=offscreen;
-    out.fields=Context::origin|Context::scissor|Context::color_policy|Context::depth_policy|Context::test;
-    out.origin_value=((2048ull-shape.height/2)*16<<32)|((2048ull-shape.width/2)*16);
-    out.scissor_value=(std::uint64_t(shape.width-1)<<16)|(std::uint64_t(shape.height-1)<<48);
-    out.color_value=std::uint64_t(offscreen?10u:1u)<<24;
-    out.depth_value=offscreen?(1ull<<32):(10ull<<24);
-    out.test_value=offscreen?0x30000:0x50000;
-    return value;
-}
 inline void begin(Cpu &c,unsigned at) {
     const auto lease=existing(at);const auto &shape=lease->spec;
     // Allocation only assigns the identity. This full authored clear may
     // materialize its attachments; an existing depth plane is preserved.
-    turn({lease,1,{0,0,shape.width,shape.height},{true,0,0},true,false});
-    material(c,target_material(shape,true));
+    at1_surface_source::turn({lease,1,{0,0,shape.width,shape.height},{true,0,0},true,false});
+    material(c,at1_surface_source::target_material(shape,at1_surface_source::Target::capture));
 }
 inline void restore(Cpu &c,unsigned at) {
     const auto &display=at1_display_source::owner.current();
@@ -74,7 +56,8 @@ inline void restore(Cpu &c,unsigned at) {
         display->spec==detail::display::SurfaceSpec{640,448,detail::display::ColorFormat::rgb8,
             detail::display::DepthFormat::unsigned16},"Native capture restore has no matching display");
     at1_surface_source::select_texture(existing(at));
-    turn({{},1,{}, {},false,true});material(c,target_material(display->spec,false));
+    at1_surface_source::turn({{},1,{}, {},false,true});
+    material(c,at1_surface_source::target_material(display->spec,at1_surface_source::Target::display));
 }
 inline void submit(Cpu &c,screen_source::Draw &draw) {
     draw.frame=::at1::hud_source::source_frame();
@@ -150,8 +133,8 @@ inline std::uint64_t texture_policy() {
     if(!std::has_single_bit(spec.width) || !std::has_single_bit(spec.height))
         throw std::runtime_error("Captured source texture extent is not a power of two");
     using Format=::at1::display_resources::ColorFormat;
-    // The capture author's 16-bit layout is encoded as format 10 in its
-    // original record. This is a source sampler field, never an address.
+    // Keep the capture author's CT16S sampler policy (TEXA/AEM) even on
+    // the RGB888 attachment; the named native surface supplies its RGB.
     const unsigned format=spec.color==Format::rgba8?0u:spec.color==Format::rgb8?1u:10u;
     return (std::uint64_t(format)<<20) |
         (std::uint64_t(std::countr_zero(spec.width))<<26) |

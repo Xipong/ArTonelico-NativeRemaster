@@ -40,6 +40,30 @@ inline std::uint64_t current(std::uint64_t owner) {
 struct EffectTransforms {
     std::array<scene_source::Matrix,4> projectors{},models{};
 };
+// An authenticated, rigid Screen step in whole source pixels. The endpoint
+// owns every non-position attribute. Only display samples interpolate: the
+// physical bank, captures, hit targets and all subsequent consumers stay exact.
+struct ScreenSlide {
+    std::int8_t x{},y{},prior_x{},prior_y{};
+    explicit operator bool() const noexcept {return x || y;}
+    EffectSample sample(EffectSample value,std::int64_t published,std::int64_t time) const noexcept {
+        if(published<=0 || time>=published)return value;
+        constexpr auto tick=scene_source::nominal_tick_ns;
+        // The newest scene can reach the renderer while the presentation
+        // clock is still in the previous interval. Clamp at the oldest
+        // authenticated pose rather than predicting either end of the move.
+        const auto age=std::min(2*tick,published-time);
+        const auto shift=[&](int delta,int prior){
+            return std::lround(16.*(delta*std::min(age,tick)+prior*std::max<std::int64_t>(0,age-tick))/tick);
+        };
+        const auto dx=shift(x,prior_x),dy=shift(y,prior_y);
+        for(unsigned i=0;i<value.count;++i) {
+            value.vertices[i].x-=dx;value.vertices[i].y-=dy;
+        }
+        return value;
+    }
+};
+
 struct EffectKey {
     enum class Depth : std::uint8_t { integer, integer24, fixed4_24 };
     enum class Texture : std::uint8_t { literal, integer_w };
@@ -62,6 +86,7 @@ using EffectChannel=visual_state::CoefficientChannel<EffectCurve>;
 struct EffectGeometry : EffectKey {
     std::shared_ptr<const EffectCurve> curve;
     std::shared_ptr<const EffectChannel> updates;
+    ScreenSlide slide{};
 };
 
 struct EffectSegment {
@@ -131,8 +156,9 @@ struct EffectCurve {
         :segments(std::make_shared<const EffectSegment>(a,b),previous ? &previous->segments : nullptr) {}
     bool covers(scene_source::VisualTime time) const noexcept {
         const auto all=segments.view();
-        return time.epoch==all.back()->end.epoch && time.time_ns>=all.front()->begin.time_ns &&
-            time.time_ns<=all.back()->end.time_ns;
+        // A retained draw must hold the newest compatible key after its
+        // closing time, just like the sampled camera and world objects.
+        return time.epoch==all.back()->end.epoch && visual_state::covers_time<EffectSegment>(all,time.time_ns);
     }
 };
 
@@ -144,6 +170,10 @@ inline bool compatible_effect(const EffectKey &a,const EffectKey &b) noexcept {
     if(bool(a.camera)!=bool(b.camera) || bool(a.transforms)!=bool(b.transforms))return false;
     if(a.camera)return a.source_camera.identity==b.source_camera.identity &&
         a.source_camera.generation==b.source_camera.generation &&
+        // Sampling holds the old camera across a projection chart change.
+        // Cut the effect interval too, instead of mixing the next shot's
+        // geometry, UV and flash tint under that held camera.
+        scene_camera::same_projection_chart(a.source_camera.projection,b.source_camera.projection) &&
         (a.transforms ? a.transforms->models==b.transforms->models : a.model==b.model);
     return a.transforms ? a.transforms->projectors==b.transforms->projectors : a.projector==b.projector;
 }
@@ -159,11 +189,19 @@ inline void publish_effect_geometry(Draw &draw,EffectGeometry geometry) {
         if(!scene_source::finite(geometry.transforms->projectors[i]) || !scene_source::finite(geometry.transforms->models[i]))return;
     geometry.local_bounds=EffectLocalBounds::make(std::span(geometry.positions).first(geometry.count));
     using Id=std::tuple<std::uint64_t,std::uint64_t,std::uint64_t>;
+    // Retain the immutable key already published to the draw. Only the
+    // material identity is needed from Primitive, not another vertex array.
+    struct Material {
+        scene_source::WorldTopology topology{};
+        unsigned context{};
+        bool smooth{},textured{},fog{},blend{},antialias{},fixed_uv{};
+        ::at1::hud_source::TextureSource texture;
+        bool operator==(const Material &) const = default;
+    };
     struct Owner {
-        EffectKey last;
-        Primitive primitive;
-        std::shared_ptr<const EffectCurve> curve;
-        std::shared_ptr<EffectChannel> channel=std::make_shared<EffectChannel>();
+        std::shared_ptr<const EffectGeometry> last;
+        Material material;
+        std::shared_ptr<EffectChannel> channel;
     };
     static std::map<Id,Owner> owners;
     static std::uint64_t epoch{},world_epoch{};
@@ -176,21 +214,20 @@ inline void publish_effect_geometry(Draw &draw,EffectGeometry geometry) {
     // immutable curves/channels independently, including after retirement.
     if(last_frame!=geometry.frame) {
         last_frame=geometry.frame;
+        const auto oldest=geometry.time.time_ns>=0 ? geometry.time.time_ns-scene_source::visual_history_ns : INT64_MIN;
         for(auto it=owners.begin();it!=owners.end();) {
-            if(it->second.last.time.time_ns+scene_source::visual_history_ns<geometry.time.time_ns)
+            if(!it->second.last || it->second.last->time.time_ns<oldest)
                 it=owners.erase(it);
             else ++it;
         }
     }
+    Owner *record=nullptr;
     if(geometry.owner && geometry.lifetime && geometry.time.epoch) {
         auto &owner=owners[{geometry.owner,geometry.lifetime,geometry.part}];
-        const auto &a=owner.primitive;
-        const bool same_material=a.topology==draw.topology && a.context==draw.context &&
-            a.smooth==draw.smooth && a.textured==draw.textured && a.fog==draw.fog &&
-            a.blend==draw.blend && a.fixed_uv==draw.fixed_uv && a.texture==draw.texture;
-        const bool continuous=same_material && compatible_effect(owner.last,geometry);
-        if(continuous) {
-            geometry.curve=std::make_shared<const EffectCurve>(owner.last,geometry,owner.curve.get());
+        const Material material{draw.topology,draw.context,draw.smooth,draw.textured,draw.fog,
+                                draw.blend,draw.antialias,draw.fixed_uv,draw.texture};
+        if(owner.last && owner.material==material && compatible_effect(*owner.last,geometry)) {
+            geometry.curve=std::make_shared<const EffectCurve>(*owner.last,geometry,owner.last->curve.get());
             owner.channel->publish(geometry.curve);
         } else {
             // Until the next compatible publication, the authored key is the
@@ -198,10 +235,12 @@ inline void publish_effect_geometry(Draw &draw,EffectGeometry geometry) {
             owner.channel=std::make_shared<EffectChannel>();
             geometry.curve.reset();
         }
-        owner.last=geometry;owner.primitive=draw;owner.curve=geometry.curve;
+        owner.material=material;
         geometry.updates=owner.channel;
+        record=&owner;
     }
     draw.effect_geometry=std::make_shared<const EffectGeometry>(std::move(geometry));
+    if(record)record->last=draw.effect_geometry;
 }
 
 // Selection without projecting any points. Used by the resident camera
@@ -274,19 +313,24 @@ inline std::uint32_t effect_tint(std::uint32_t a,std::uint32_t b,float t) noexce
     return value;
 }
 
+inline EffectInterval effect_interval(const EffectGeometry &geometry,std::int64_t time) {
+    const auto latest=geometry.updates ? visual_state::observe_channel(geometry.updates) : nullptr;
+    const auto &curve=latest && latest->covers({geometry.time.epoch,time}) ? latest : geometry.curve;
+    if(!curve)return {nullptr,1.f};
+    const auto leaves=curve->segments.view();
+    const auto at=std::lower_bound(leaves.begin(),leaves.end(),time,[](const auto &leaf,std::int64_t t) {
+        return leaf->end.time_ns<t;
+    });
+    const auto &leaf=at==leaves.end() ? leaves.back() : *at;
+    return {leaf,visual_state::phase(leaf->begin,leaf->end,time)};
+}
+
 inline std::optional<EffectCameraInput> select_effect_camera(const EffectGeometry &geometry,std::int64_t time) {
     if(!geometry.camera)return {};
-    const auto latest=geometry.updates ? visual_state::observe_channel(geometry.updates) : nullptr;
-    const auto curve=latest && latest->covers({geometry.time.epoch,time}) ? latest : geometry.curve;
+    auto [segment,phase]=effect_interval(geometry,time);
     EffectCameraInput input;
-    float phase=1.f;
-    if(curve) {
-        const auto leaves=curve->segments.view();
-        const auto at=std::lower_bound(leaves.begin(),leaves.end(),time,[](const auto &leaf,std::int64_t t) {
-            return leaf->end.time_ns<t;
-        });
-        input.segment=*(at==leaves.end() ? leaves.end()-1 : at);
-        phase=visual_state::phase(input.segment->begin,input.segment->end,time);
+    if(segment) {
+        input.segment=std::move(segment);
         input.before=phase==0.f;
         const auto &a=input.segment->from,&b=input.segment->to;
         if(!same_effect_camera_vertices(a,b)) {
@@ -327,34 +371,12 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
         if(observed_camera && geometry.camera)*observed_camera=geometry.source_camera;
         return {geometry.endpoint,geometry.count};
     }
-    const auto latest=geometry.updates ? visual_state::observe_channel(geometry.updates) : nullptr;
-    const auto curve=latest && latest->covers({geometry.time.epoch,time}) ? latest : geometry.curve;
+    const auto [selected_segment,phase]=effect_interval(geometry,time);
     const EffectKey *a=&geometry,*b=&geometry;
-    std::shared_ptr<const EffectSegment> selected_segment;
-    float phase=1.f;
-    if(curve) {
-        const auto leaves=curve->segments.view();
-        const auto at=std::lower_bound(leaves.begin(),leaves.end(),time,[](const auto &leaf,std::int64_t t) {
-            return leaf->end.time_ns<t;
-        });
-        const auto &leaf=*(at==leaves.end() ? leaves.end()-1 : at);
-        selected_segment=leaf;
-        const auto &segment=*leaf;
-        a=&segment.from;b=&segment.to;phase=visual_state::phase(segment.begin,segment.end,time);
-        if(interval) {
-            *interval={leaf,phase};
-            // The first publication is an exact point. Once its closing
-            // key exists, let the raster certificate retain that pair at
-            // the common endpoint instead of uploading a single-use point.
-            // Keep the sampled endpoint and camera provenance above: the
-            // raster owner still proves every value against that sample.
-            if(segment.begin==segment.end && segment.end.time_ns==time &&
-               at!=leaves.end() && std::next(at)!=leaves.end()) {
-                const auto &next=*std::next(at);
-                if(next->begin==segment.end && visual_state::ordered(next->begin,next->end))
-                    *interval={next,0.f};
-            }
-        }
+    if(selected_segment) {
+        a=&selected_segment->from;
+        b=&selected_segment->to;
+        if(interval)*interval={selected_segment,phase};
     }
     const auto &endpoint=phase==0 ? *a : *b;
     EffectSample result{endpoint.endpoint,endpoint.count};

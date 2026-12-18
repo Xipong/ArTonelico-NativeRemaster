@@ -76,7 +76,7 @@ void exercise(At1VkDevice device, NearDepth near, bool perspective) {
     const auto vb=buffer(device,vertices.size()*sizeof(scene::Vertex),At1VkBufferUsage_Vertex|At1VkBufferUsage_CopyDst);
     const auto rb=buffer(device,pitch*height,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
     at1VkUploadBuffer(device,vb,0,vertices.data(),vertices.size()*sizeof(scene::Vertex));
-    const std::array<scene::Draw,2> seed{{{back.group(),0,6},{front.group(),6,6}}};
+    const std::vector<scene::Draw> seed{{back.group(),0,6},{front.group(),6,6}};
     const scene::Draw after{probe.group(),18,6};
 
     // The top row band observes color before the later probe can touch it. The
@@ -87,7 +87,7 @@ void exercise(At1VkDevice device, NearDepth near, bool perspective) {
         const scene::Draw draw{subject.group(),12,6,paint,policy};
         auto one=draw, two=draw;
         one.count=two.count=3; two.first+=3;
-        const std::array effect{one,two,after};
+        const std::vector effect{one,two,after};
         const std::array<scene::ScenePass,2> passes{{
             {{target.view,depth.view},seed},
             {{target.view,depth.view,At1VkLoadOp_Load},effect},
@@ -95,11 +95,11 @@ void exercise(At1VkDevice device, NearDepth near, bool perspective) {
         const auto encoder=at1VkBeginEncoding(device); assert(encoder);
         assert(painter.encode_ordered(encoder,vb,vertices.size(),passes));
         if (refusal_control) {
-            auto invalid=draw;
             auto late=passes;
             late[0].target.clear={1,0,1,1};
             late[0].draws={};
-            late[1].draws=std::span(&invalid,1);
+            late[1].draws={draw};
+            auto &invalid=late[1].draws.front();
             invalid.policy.alpha.compare=static_cast<AlphaCompare>(255);
             assert(!painter.encode_ordered(encoder,vb,vertices.size(),late));
             invalid=draw;

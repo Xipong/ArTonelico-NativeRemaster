@@ -3,12 +3,10 @@
 import os
 from pathlib import Path
 import re
-import shlex
-import subprocess
 import sys
 
 import pytest
-from native_fixture_build import NativeProgram, SANITIZERS
+from native_fixture_build import NativeProgram, SANITIZERS, run_native
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -17,12 +15,18 @@ from native_compilation_fixture import compilation
 from game_source_bindings import ElfImage
 
 
-test_archive_warm_worker_and_demand_publication = NativeProgram(
-    ('tests/resources/archive_warm_service_cpu.cpp', 'native/at1_archive_io.cpp'),
-    includes=('native', 'upstream/runtime/runtime/include', 'upstream/runtime/runtime/src',
-              'upstream/runtime/engine/include'),
-    flags=('-O1', '-mavx2', '-pthread', *SANITIZERS),
-    compiler='clang++',
+def archive_program(source, *includes, timeout=120):
+    return NativeProgram(
+        (source, 'native/at1_archive_io.cpp'),
+        includes=(*includes, 'native', 'upstream/runtime/runtime/include', 'upstream/runtime/runtime/src',
+                  'upstream/runtime/engine/include'),
+        flags=('-O1', '-mavx2', '-pthread', *SANITIZERS),
+        compiler='clang++', timeout=timeout,
+    )
+
+
+test_archive_warm_worker_and_demand_publication = archive_program(
+    'tests/resources/archive_warm_service_cpu.cpp',
 ).test()
 
 
@@ -44,17 +48,9 @@ def test_archive_service_at_actual_aot_entry(tmp_path):
         'dispatch_entry: switch (entry) {', *cases,
         'default: throw std::runtime_error("unimplemented fixture archive dispatch");', '}', body, '}',
     ]))
-    binary = tmp_path / 'archive-service'
-    subprocess.run([
-        *shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-mavx2', '-pthread', '-O1',
-        '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-        '-I' + str(tmp_path), '-I' + str(ROOT / 'native'),
-        '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
-        '-I' + str(ROOT / 'upstream/runtime/runtime/src'),
-        '-I' + str(ROOT / 'upstream/runtime/engine/include'),
-        ROOT / 'tests/resources/archive_service_cpu.cpp', ROOT / 'native/at1_archive_io.cpp', '-o', binary,
-    ], check=True, timeout=100)
+    program = archive_program('tests/resources/archive_service_cpu.cpp', tmp_path, timeout=100)
+    binary = program.build(tmp_path / 'archive-service')
     offset, address, size = image.segments[0]
     segment = tmp_path / 'retail-segment'
     segment.write_bytes(image.data[offset:offset + size])
-    subprocess.run([binary, segment, str(address)], check=True, timeout=30)
+    run_native(binary, segment, address)

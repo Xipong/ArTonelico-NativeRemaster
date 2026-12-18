@@ -61,16 +61,15 @@ void compare(unsigned id, unsigned header, codec::History initial) {
     for (unsigned i = 0; i < block.size(); ++i) spu::ram()[(at + i) & spu::kRamMask] = block[i];
     auto &voice = spu::g_cores[(id >> 1) & 1].voices[id % 24];
     voice = {};
-    voice.next = at; voice.s1 = initial.recent; voice.s2 = initial.older;
+    voice.next = at; voice.predictor = initial;
     voice.lsax = 0x1234; voice.lsax_written = (id & 8) != 0;
     const unsigned half = (id >> 2) & 1;
-    spu::decode_block(voice, voice.buffer + half * 28);
-    fixture::check(std::equal(expected.begin(), expected.end(), voice.buffer + half * 28) &&
-                   voice.s1 == expected_history.recent && voice.s2 == expected_history.older,
+    spu::decode_block(voice, half);
+    fixture::check(voice.buffer[half] == expected && voice.predictor == expected_history,
                    "actual voice consumes host PCM, including wrapped encoded blocks");
     const unsigned flags = block[0] >> 8;
     const unsigned loop = (flags & 4) && !voice.lsax_written ? at : 0x1234;
-    fixture::check(voice.block[half] == at && spu::block_end(voice)[half] == bool(flags & 1) &&
+    fixture::check(voice.block[half] == at && voice.block_end[half] == bool(flags & 1) &&
                    voice.lsax == loop && voice.next == ((flags & 1) ? loop : ((at + 8) & spu::kRamMask)),
                    "loop/end metadata and explicit LSAX ownership remain in the voice adapter");
 }

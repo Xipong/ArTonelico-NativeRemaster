@@ -5,7 +5,6 @@
 // fields never contain pointers or positions reconstructed from screen XY.
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstdint>
 #include <cmath>
 #include <memory>
@@ -13,12 +12,12 @@
 #include <optional>
 #include <vector>
 #include <type_traits>
-#include "ps2/ram_address.hpp"
-#include "at1_world_vertex_view.hpp"
+#include "at1_image_source.hpp"
+#include "at1_world_memory.hpp"
+#include "at1_world_normal_prefix.hpp"
 #include "at1_independent_uv.hpp"
 
 namespace ps2::scene_source {
-using Vector = std::array<float,4>;
 using Matrix = std::array<Vector,4>;
 using Basis = std::array<Vector,3>;
 
@@ -74,8 +73,13 @@ public:
     // An empty lease means this provider is already immutable; its caller's
     // existing shared ownership keeps it alive for all joint samples.
     virtual std::shared_ptr<const WorldAnimation> lease_at(std::int64_t) const { return {}; }
-    // True only when a visual transition can replace the source palette at this time.
+    // A visual-only channel can replace an otherwise exact skin anchor.
     virtual bool visual_adjusted_at(std::int64_t) const noexcept {return false;}
+    // A dynamic binding can replace an exact joint at the very same time.
+    // Use the already pinned publication and its author's matrix arithmetic.
+    // False preserves the palette supplied by the draw.
+    virtual bool refresh_skin_anchor(const WorldAnimation &,std::int64_t,unsigned,
+                                     const Matrix &,Matrix &) const {return false;}
     virtual bool sample(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const=0;
 };
 struct WorldAnimationBinding {
@@ -87,6 +91,12 @@ struct WorldAnimationBinding {
 };
 struct VisualWorldState;
 class VisualWorldChannel;
+
+// A field click follows one camera through later samples of the same shot.
+struct CameraKey {
+    std::uint64_t identity{}, generation{};
+    bool operator==(const CameraKey &) const = default;
+};
 
 struct Camera {
     std::uint64_t identity{};   // high32: render context (+960 picking); low32: source camera
@@ -117,7 +127,7 @@ struct Qmap {
 };
 inline constexpr std::uint32_t qmap_version=1;
 inline constexpr std::uint64_t field_qmap_resource=0x51ull<<56;
-inline constexpr std::uint32_t qmap_quad=1, actor_strip=2, qmap_rectangle=3;
+inline constexpr std::uint32_t qmap_quad=1, actor_strip=2, qmap_rectangle=3, actor_sprite=4;
 inline bool finite(const Vector &v) noexcept {
     for(const auto f:v) if(!std::isfinite(f))return false;
     return true;
@@ -135,7 +145,7 @@ inline bool valid(const Camera &camera) noexcept {
 inline bool valid(const Qmap &q,const Camera *sample=nullptr) noexcept {
     if(!q.version)return true;
     const auto &c=sample ? *sample : q.camera;
-    return q.version==qmap_version && (q.kind==qmap_quad || q.kind==actor_strip || q.kind==qmap_rectangle) &&
+    return q.version==qmap_version && (q.kind==qmap_quad || q.kind==actor_strip || q.kind==qmap_rectangle || q.kind==actor_sprite) &&
            finite(q.local) && valid(c);
 }
 
@@ -147,32 +157,13 @@ enum class WorldTopology : std::uint32_t { points=0, lines=1, line_strip=2, tria
 enum class WorldSpace : std::uint32_t { billboard, world, particle };
 enum class PanoramaEdge : std::uint8_t { none, left, right };
 inline constexpr unsigned world_vertex_capacity=16;
-// Source memory already has a single write-notification boundary. Native
-// resources subscribe there so unchanged geometry is neither decoded nor
-// copied on a camera update. This callback belongs to the emulation owner.
-using WorldWriteObserver=void (*)(std::uint32_t,unsigned);
-inline std::atomic<WorldWriteObserver> world_write_observer{};
-inline std::atomic<std::uint64_t> world_epoch{1};
-inline constexpr unsigned world_ram_bytes=ram_address::kSize;
-inline constexpr unsigned world_page_shift=12,world_page_count=world_ram_bytes>>world_page_shift;
-struct WorldVertex {
-    Vector local{};
-    std::array<float,2> uv{}; // texels for fixed UV, normalized ST otherwise
-    std::uint32_t rgba{};
-    float fog{255.f};
-    float q{1.f};
-    float uv_w{};
-    Vector normal{};
-    Vector extra{};
-    bool operator==(const WorldVertex &) const = default;
-};
 inline bool valid_vertex(const WorldVertex &vertex) noexcept {
     return finite(vertex.local) && std::isfinite(vertex.uv[0]) && std::isfinite(vertex.uv[1]) &&
         std::isfinite(vertex.q) && std::isfinite(vertex.uv_w) && finite(vertex.normal) &&
         finite(vertex.extra) && std::isfinite(vertex.fog) && vertex.fog>=0 && vertex.fog<=255;
 }
 struct WorldGeometry {
-    using VertexView=WorldVertexView<WorldVertex>;
+    using VertexView=WorldVertexView;
     std::uint64_t revision{};
     std::uint64_t variant{}; // preparation inputs, independent of source-byte revision
     std::uint32_t count{};
@@ -228,6 +219,9 @@ struct WorldGeometry {
     std::span<const WorldNormalPrefix> normal_rows() const {
         return normal_plan ? normal_plan->resolve(normal_group).first(count) : std::span<const WorldNormalPrefix>{};
     }
+    // Optional raster-only chart for unlit repeating relief. Model state,
+    // clamps and ordered UV transfers still see the original geometry.
+    std::shared_ptr<const WorldGeometry> repeat_surface;
     // Equal positions and appearance keep the base GPU allocation across
     // ordered revisions. Skin prefixes depend on the entire authored stream
     // and have their own binding.
@@ -244,6 +238,7 @@ struct WorldMeshResource {
 // Cold asset decoding resolves a fixed material value set. Queue consumers
 // receive no command/register list and never replay source asset operations.
 struct WorldMaterialContext {
+    bool operator==(const WorldMaterialContext &) const=default;
     enum Field : std::uint32_t {
         texture=1u, clamp=2u, filter=4u, origin=8u, scissor=16u, blend=32u,
         test=64u, force_alpha=128u, color_policy=256u, depth_policy=512u,
@@ -279,6 +274,7 @@ struct WorldMaterialContext {
     }
 };
 struct WorldMaterialGlobals {
+    bool operator==(const WorldMaterialGlobals &) const=default;
     enum Field : std::uint32_t {
         scan_mask=2u, texture_alpha=4u, fog_color=8u,
         dither_matrix=16u, dither=32u, color_clamp=64u, alpha_blend=128u,
@@ -300,6 +296,7 @@ struct WorldMaterialGlobals {
     }
 };
 struct WorldMaterialValues : WorldMaterialGlobals {
+    bool operator==(const WorldMaterialValues &) const=default;
     std::array<WorldMaterialContext,2> contexts{};
     bool writes_contexts() const noexcept {return contexts[0].fields || contexts[1].fields;}
     bool empty() const noexcept {return !second_context.has_value() && !fields && !writes_contexts();}
@@ -310,36 +307,17 @@ struct WorldMaterialValues : WorldMaterialGlobals {
     }
 };
 inline constexpr std::uint64_t material_texture_fields=~(0xfffffull|(0x3fffull<<37)|(7ull<<61));
-// Authored image owner, independent of render-side texture placement.
-// This handle selects the immutable upload revision at the ordered render
-// boundary; it never certifies that a reused source allocation is unchanged.
-// Zero means the source author has not supplied an image owner.
-struct ImageSource {
-    std::uint64_t object{};
-    std::uint32_t part{},bank{};
-    bool operator==(const ImageSource &) const = default;
-    explicit operator bool() const { return object!=0; }
-};
-// A material selects both an uploaded palette asset and its source layout.
-// Values are captured by its author before queueing; retained draws never
-// consult a mutable CLUT slot or the source descriptor again.
-struct PaletteSource {
-    enum class Order : std::uint32_t { linear,index4,index8 };
-    ImageSource image{};
-    std::uint32_t first{},count{},row{},column{};
-    Order order{Order::linear};
-    bool operator==(const PaletteSource &) const = default;
-    explicit operator bool() const { return bool(image); }
-};
 struct WorldMaterial;
 struct WorldMaterialSource {
     virtual ~WorldMaterialSource()=default;
     virtual const WorldMaterial &read() const=0;
     // A deferred decoder can retain arbitrary immutable owners until consumed.
+    virtual bool reads_surface() const noexcept {return true;}
     virtual bool cacheable_placement() const noexcept {return false;}
 };
 struct WorldMaterial final : WorldMaterialSource {
     const WorldMaterial &read() const override {return *this;}
+    bool reads_surface() const noexcept override {return surface_source || surface_lease;}
     bool cacheable_placement() const noexcept override {return !surface_lease;}
     std::uint64_t revision{};
     std::uint64_t surface_source{};
@@ -362,6 +340,7 @@ public:
     explicit operator bool() const noexcept {return bool(source_);}
     bool operator==(const WorldMaterialLease &) const=default;
     void reset() noexcept {source_.reset();}
+    bool reads_surface() const noexcept {return source_ && source_->reads_surface();}
     bool cacheable_placement() const noexcept {return !source_ || source_->cacheable_placement();}
 };
 // Original HiP programs expressed as native vertex parameters. All values

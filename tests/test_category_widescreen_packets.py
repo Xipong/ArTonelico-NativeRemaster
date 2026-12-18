@@ -16,9 +16,10 @@ def main():
     bodies=''.join(f'void {n}(Cpu &c,unsigned depth){{\n'+body+'}\n' for n,body in producers.items())
     # The native renderer owns projection now. Capture the actual result of
     # each adjacent observer without replacing the producer's store in RAM.
-    ordinary=re.compile(r'(st64\((\(c\.r\[\d+\]\.w\[0\] \+ \d+u\)), (c\.r\[\d+\]\.d\[0\])\);\n    )'
-                        r'\(void\)(ps2::at1_widescreen::session\(\)\.(?:party_panel_xyz|category_arrow_xyz)\([^;]+\));')
-    bodies=ordinary.sub(r'\1category_observe(\2, \3, \4);', bodies)
+    ordinary=re.compile(r'(st64\((\(c\.r\[\d+\]\.w\[0\] \+ \d+u\)), (c\.r\[\d+\]\.d\[0\])\);\s+)'
+                        r'(ps2::at1_widescreen::session\(\)\.(?:party_panel_xyz|category_arrow_xyz|observe_tiled_panel)\([^;]+\));')
+    bodies, observed = ordinary.subn(r'\1category_observe(\2, \3, \4);', bodies)
+    assert observed == 12, f"expected six panel/arrow endpoint pairs, got {observed} stores"
     # Record the observer's actual return values while preserving its source
     # coordinates and its complete ownership/caller guard.
     native = (ROOT / 'native/at1_widescreen.cpp').read_text()

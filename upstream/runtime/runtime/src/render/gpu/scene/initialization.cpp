@@ -4,56 +4,59 @@
 namespace ps2::renderer::gpu::hw {
 
 void make_scene_canvas_pipeline(Context &ctx) {
-    auto color=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    color.visibility=At1VkShaderStage_Compute;
-    color.type=At1VkDescriptor_StorageImage;
-    g_gpu.scene_canvas_layout=make_layout(ctx,{color});
+    constexpr auto compute=At1VkShaderStage_Compute;
+    g_gpu.scene_canvas_layout=make_layout(ctx,{{0,compute,At1VkDescriptor_StorageImage}});
     if (!g_gpu.scene_canvas_layout) return;
 
-    const auto module=at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_Canvas);
+    descriptors::Shader module(at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_Canvas),at1VkShaderModuleRelease);
     if (!module) return;
     const auto make=[&](std::initializer_list<At1VkDescriptorSetLayout> groups,const char *entry) {
-        const auto layout=make_raster_layout(ctx,groups);
-        if (!layout) return At1VkComputePipeline{};
-        auto desc=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-        desc.layout=layout;desc.compute.module=module;desc.compute.entryPoint=sv(entry);
-        const auto pipeline=at1VkDeviceCreateComputePipeline(ctx.device,&desc);
-        at1VkPipelineLayoutRelease(layout);
-        return pipeline;
+        descriptors::PipelineLayout layout(make_raster_layout(ctx,groups),at1VkPipelineLayoutRelease);
+        return layout ? descriptors::compute(ctx.device,layout.get(),module.get(),sv(entry)) : nullptr;
     };
-    g_gpu.scene_canvas=make({ctx.layout,g_gpu.scene_canvas_layout},"pc_scene_canvas");
+    const auto output=g_gpu.scene_canvas_layout;
+    g_gpu.scene_canvas=make({ctx.layout,output},"pc_scene_canvas");
+    if (!g_gpu.scene_canvas)return;
 
-    // Keep source canvas admission independent of optional motion pipelines.
-    if (g_gpu.scene_canvas) {
-        auto ink_out=color;
-        ink_out.binding=0;
-        auto capture=make_layout(ctx,{ink_out});
-        color.binding=7;
-        auto ink=color;
-        ink.type=At1VkDescriptor_SampledImage;ink.binding=8;
-        auto header=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-        header.visibility=At1VkShaderStage_Compute;
-        header.binding=10;
-        header.type=At1VkDescriptor_UniformBuffer;
-        auto replay=make_layout(ctx,{color,ink,header});
-        auto capture_pipeline=capture ? make({ctx.layout,g_gpu.scene_canvas_layout,capture},
-                                              "pc_scene_canvas_capture") : nullptr;
-        auto replay_pipeline=replay ? make({replay},"pc_scene_canvas_replay") : nullptr;
-        if (capture_pipeline && replay_pipeline) {
-            g_gpu.canvas_capture_layout=capture;g_gpu.canvas_replay_layout=replay;
-            g_gpu.canvas_capture=capture_pipeline;g_gpu.canvas_replay=replay_pipeline;
-        } else {
-            if (capture_pipeline) at1VkComputePipelineRelease(capture_pipeline);
-            if (replay_pipeline) at1VkComputePipelineRelease(replay_pipeline);
-            if (capture) at1VkDescriptorSetLayoutRelease(capture);
-            if (replay) at1VkDescriptorSetLayoutRelease(replay);
-        }
+    // The target and captured ink each bind their own storage image at
+    // binding zero. They share the layout, never the descriptor set.
+    const auto replay=make_layout(ctx,{
+        {7,compute,At1VkDescriptor_StorageImage},
+        {8,compute,At1VkDescriptor_SampledImage},
+        {10,compute,At1VkDescriptor_UniformBuffer},
+    });
+    if(!replay)return;
+    const auto capture=make({ctx.layout,output,output},"pc_scene_canvas_capture");
+    const auto playback=make({replay},"pc_scene_canvas_replay");
+    if(capture && playback) {
+        g_gpu.canvas_replay_layout=replay;
+        g_gpu.canvas_capture=capture;
+        g_gpu.canvas_replay=playback;
+    } else {
+        if(capture)at1VkComputePipelineRelease(capture);
+        if(playback)at1VkComputePipelineRelease(playback);
+        at1VkDescriptorSetLayoutRelease(replay);
     }
-    at1VkShaderModuleRelease(module);
 }
 
 void prepare_scene_pipelines() {
     raster_programs.reserve(40);
+    const auto collect_raster=[](Look look,bool depth,WorldPath path) {
+        build_pipeline(look,depth,PipelineUse::Collect,path);
+        look.stock_level_zero=true;
+        build_pipeline(look,depth,PipelineUse::Collect,path);
+        if (path==WorldPath::field) {
+            look.stock_world_projection=true;
+            build_pipeline(look,depth,PipelineUse::Collect,WorldPath::field);
+            build_pipeline(look,depth,PipelineUse::Collect,WorldPath::particle);
+        }
+        if (path!=WorldPath::none) return;
+        look.stock_level_zero=false;
+        for(auto sampling:{SurfaceSampling::level_zero,SurfaceSampling::fixed_point}) {
+            look.surface_sampling=sampling;
+            build_pipeline(look,depth,PipelineUse::Collect);
+        }
+    };
     for(const auto path:{WorldPath::none,WorldPath::field})
     for(const bool sloped:{false,true})for(const bool hardware:{false,true})
     for(const bool exact:{false,true})for(const bool write:{false,true})
@@ -66,16 +69,7 @@ void prepare_scene_pipelines() {
         Look look;look.ok=true;look.native_compose=true;
         look.sloped_depth=sloped;look.hardware_z=hardware;
         look.live_exact_depth=exact;look.zwrite=write;look.mask=mask;
-        build_pipeline(look,depth,PipelineUse::Collect,path);
-        if (path==WorldPath::none) {
-            look.stock_level_zero=true;
-            build_pipeline(look,depth,PipelineUse::Collect);
-            look.stock_level_zero=false;
-            for(const auto sampling:{SurfaceSampling::level_zero,SurfaceSampling::fixed_point}) {
-                look.surface_sampling=sampling;
-                build_pipeline(look,depth,PipelineUse::Collect);
-            }
-        }
+        collect_raster(look,depth,path);
     }
     // A selected effect program changes the vertex input signature. Register
     // these signatures before raster compilation, not at the first visual
@@ -89,14 +83,7 @@ void prepare_scene_pipelines() {
         effect.morphed_effect=mode==2;
         effect.perspective_effect=mode==3;
         effect.camera_effect=mode==4;
-        build_pipeline(effect,false,PipelineUse::Collect);
-        effect.stock_level_zero=true;
-        build_pipeline(effect,false,PipelineUse::Collect);
-        effect.stock_level_zero=false;
-        for(auto sampling:{SurfaceSampling::level_zero,SurfaceSampling::fixed_point}) {
-            effect.surface_sampling=sampling;
-            build_pipeline(effect,false,PipelineUse::Collect);
-        }
+        collect_raster(effect,false,WorldPath::none);
     }
     if (g_native_color_state) for (const bool write:{false,true}) {
         Look solid;
@@ -121,6 +108,9 @@ void prepare_scene_pipelines() {
         if (g_gpu.local_color_pl) {
             build_pipeline(sprite,false,PipelineUse::Collect,WorldPath::none,true);
             build_pipeline(depth_sprite,false,PipelineUse::Collect,WorldPath::none,true);
+            depth_sprite.surface_sampling=SurfaceSampling::fixed_point;
+            build_pipeline(depth_sprite,false,PipelineUse::Collect,WorldPath::none,true);
+            build_pipeline(band,false,PipelineUse::Collect,WorldPath::none,true);
             Look screen;screen.native_compose=true;
             build_pipeline(screen,false,PipelineUse::Collect,WorldPath::none,true);
             screen.stock_level_zero=true;
@@ -135,22 +125,27 @@ void prepare_scene_pipelines() {
 void prepare_native_scene_pipelines() {
     if(!g_native_color_state)return;
     // Particle models use the generic World stages with the PC fragment layout.
-    for(const auto path:{WorldPath::field,WorldPath::model,WorldPath::particle,WorldPath::particle_model,WorldPath::unlit_model})
+    for(const auto path:{WorldPath::field,WorldPath::model,WorldPath::particle,WorldPath::particle_model,
+                         WorldPath::unlit_model,WorldPath::field_surface,WorldPath::field_panorama,WorldPath::field_floor})
     for(const bool indirect:{false,true}) {
         if(indirect && !g_gpu.world_indirect)continue;
+        const bool cold_depth_field=path==WorldPath::field_panorama || path==WorldPath::field_floor;
+        if(!indirect && (path==WorldPath::field_surface || cold_depth_field))continue;
         for(const bool stock:{false,true}) {
+            if(cold_depth_field && !stock)continue;
             pc_material::Material material;
             pc_material::CoveragePass pass;pass.color_mask=15;
             // A depth-independent pass needs neither a depth test nor an export.
             // Depth-dependent passes share the ordinary exact fragment-depth path.
-            pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
+            if(!cold_depth_field)pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
             pass.depth_write=true;
             pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
             if (path==WorldPath::unlit_model && indirect && stock && g_gpu.pc_dual_source) {
                 pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,true);
-                if (g_gpu.paired_roster_layout) {
+                if (g_gpu.paired_roster_layout || g_gpu.map_interlock_mrt)
                     pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,
                         true,false,PairedMaterial::ordinary);
+                if (g_gpu.paired_roster_layout) {
                     pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,
                         true,false,PairedMaterial::coverage);
                 }
@@ -163,7 +158,7 @@ void prepare_native_scene_pipelines() {
             }
             if ((path==WorldPath::field || path==WorldPath::model || path==WorldPath::unlit_model) && !indirect && g_gpu.covered_field_module) {
                 pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,false,true,stock);
-                if (stock && path==WorldPath::unlit_model)
+                if (stock && (path==WorldPath::unlit_model || path==WorldPath::field))
                     pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,false,true,true,false,false,true);
             }
         }
@@ -172,7 +167,6 @@ void prepare_native_scene_pipelines() {
 
 bool init_scene(Context &ctx) {
     using namespace live;
-    if (SC.on) return LV.ctx.device == ctx.device;
     auto limits=AT1_VK_LIMITS_INIT;
     if (at1VkDeviceGetLimits(ctx.device,&limits)!=At1VkStatus_Success ||
         !limits.minUniformBufferOffsetAlignment)
@@ -198,36 +192,8 @@ bool init_scene(Context &ctx) {
         at1VkDeviceHasFeature(ctx.device,At1VkFeatureName_MultiDrawIndirectCount);
     // Integer materials retain their own attachment layout; native materials use D32.
     if (!build_layouts(ctx)) return false;
-    if (g_gpu.world_indirect) {
-        auto compute=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-        compute.label=sv("native world GPU visibility");
-        compute.layout=g_gpu.world_indirect_compute_pl;
-        compute.compute.module=g_gpu.raster_utility_module;
-        compute.compute.entryPoint=sv("generate_world_indirect");
-        g_gpu.world_indirect_compute=at1VkDeviceCreateComputePipeline(ctx.device,&compute);
-        compute.label=sv("native world GPU command compaction");
-        compute.compute.entryPoint=sv("compact_world_indirect");
-        g_gpu.world_indirect_compact=at1VkDeviceCreateComputePipeline(ctx.device,&compute);
-        g_gpu.world_indirect_commands=make_buffer(ctx,world_indirect_storage_bytes,
-            At1VkBufferUsage_Storage|At1VkBufferUsage_Indirect|At1VkBufferUsage_Vertex|
-            At1VkBufferUsage_CopySrc);
-        if (!g_gpu.world_indirect_compute || !g_gpu.world_indirect_compact || !g_gpu.world_indirect_commands) return false;
-        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
-        entry.binding=12;entry.buffer=g_gpu.world_indirect_commands;entry.size=world_indirect_storage_bytes;
-        g_gpu.world_indirect_output_group=make_group(ctx.device,g_gpu.world_indirect_output,{&entry,1});
-        if (!g_gpu.world_indirect_output_group) return false;
-    }
-    {
-        auto descriptor=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-        descriptor.label=sv("native source UV value");descriptor.layout=g_gpu.world_uv_pl;
-        descriptor.compute.module=g_gpu.raster_utility_module;descriptor.compute.entryPoint=sv("resolve_world_uv");
-        g_gpu.world_uv_pipeline=at1VkDeviceCreateComputePipeline(ctx.device,&descriptor);
-        if(!g_gpu.world_uv_pipeline)throw std::runtime_error("Cannot create native UV value pipeline");
-    }
     if (!native_depth_sync.initialize(ctx.device)) return false;
     if (!native_texture_decoder.init(ctx.device,ctx.discrete_adapter)) return false;
-    make_scene_canvas_pipeline(ctx);
-    if (!g_gpu.scene_canvas_layout || !g_gpu.scene_canvas) return false;
     LV.dummy_buf = make_buffer(ctx, 256, At1VkBufferUsage_Storage);
     At1VkTextureDescriptor td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     td.size = {1, 1, 1};
@@ -238,9 +204,29 @@ bool init_scene(Context &ctx) {
     td.format = At1VkTextureFormat_R32Uint;
     td.usage = At1VkTextureUsage_TextureBinding;
     LV.dummy_depth = at1VkDeviceCreateTexture(ctx.device, &td);
-    if (!(LV.dummy_buf && LV.dummy_tex && LV.dummy_depth)) return SC.on = false;
+    return LV.dummy_buf && LV.dummy_tex && LV.dummy_depth;
+}
 
-    return SC.on = true;
+bool internal::prepare_scene_utilities(Context &ctx) {
+    if (g_gpu.world_indirect) {
+        g_gpu.world_indirect_compute=descriptors::compute(ctx.device,g_gpu.world_indirect_compute_pl,
+            g_gpu.raster_utility_module,sv("generate_world_indirect"),sv("native world GPU visibility"));
+        g_gpu.world_indirect_commands=make_buffer(ctx,world_indirect_storage_bytes,
+            At1VkBufferUsage_Storage|At1VkBufferUsage_Indirect|At1VkBufferUsage_Vertex|
+            At1VkBufferUsage_CopySrc);
+        if (!g_gpu.world_indirect_compute || !g_gpu.world_indirect_commands) return false;
+        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+        entry.binding=12;entry.buffer=g_gpu.world_indirect_commands;entry.size=world_indirect_storage_bytes;
+        g_gpu.world_indirect_output_group=make_group(ctx.device,g_gpu.world_indirect_output,{&entry,1});
+        if (!g_gpu.world_indirect_output_group) return false;
+    }
+    g_gpu.world_uv_pipeline=descriptors::compute(ctx.device,g_gpu.world_uv_pl,
+        g_gpu.raster_utility_module,sv("resolve_world_uv"),sv("native source UV value"));
+    if(!g_gpu.world_uv_pipeline)throw std::runtime_error("Cannot create native UV value pipeline");
+    make_scene_canvas_pipeline(ctx);
+    if (!g_gpu.scene_canvas_layout || !g_gpu.scene_canvas) return false;
+    live::surface_resampler.prepare(ctx.device);
+    return true;
 }
 
 void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs) {
@@ -249,13 +235,10 @@ void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs) {
     // the Field program must not hide the local and paired World pipelines.
     const bool local=g_gpu.covered_field_pl && g_gpu.map_local_module;
     if (!local && !inputs.ordered) return;
-    auto color=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    color.visibility=At1VkShaderStage_Fragment;
-    color.type=local ? At1VkDescriptor_InputAttachment : At1VkDescriptor_StorageImage;
-    auto depth=color;
-    depth.binding=1;
-    auto raster=depth;
-    raster.binding=2;raster.type=At1VkDescriptor_SampledImage;
+    const auto type=local ? At1VkDescriptor_InputAttachment : At1VkDescriptor_StorageImage;
+    const At1VkDescriptorSetLayoutEntry color{0,At1VkShaderStage_Fragment,type};
+    const At1VkDescriptorSetLayoutEntry depth{1,At1VkShaderStage_Fragment,type};
+    const At1VkDescriptorSetLayoutEntry raster{2,At1VkShaderStage_Fragment,At1VkDescriptor_SampledImage};
     // Ordered and roster pipelines bind the very same live color/raw descriptor.
     // Transfer this handle from roster initialization when local reads are active.
     const auto target=local && g_gpu.paired_roster_inputs ?
@@ -271,6 +254,9 @@ void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs) {
     }
     g_gpu.map_ordered_target_layout=target;
     g_gpu.map_ordered_local=local;
+    // The ordinary repeat shader writes two attachments without reading
+    // either one. Only the RGB attachment may have blending enabled.
+    g_gpu.map_interlock_mrt=!local && at1VkDeviceHasFeature(ctx.device,At1VkFeatureName_IndependentBlend);
     if (g_gpu.covered_field_pl)
         inputs.signed_color=at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_FieldSignedColor);
 }
@@ -279,10 +265,7 @@ void prepare_sprite_inputs(Context &ctx,FixedRasterInputs &inputs) {
     if (!g_native_color_state || !inputs.ordered) return;
     // CT24 Screen spans only need their live color; they neither sample nor
     // publish integer depth and do not inherit the World target layout.
-    auto color=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    color.binding=6; color.visibility=At1VkShaderStage_Fragment;
-    color.type=At1VkDescriptor_StorageImage;
-    const auto target=make_layout(ctx,{color});
+    const auto target=make_layout(ctx,{{6,At1VkShaderStage_Fragment,At1VkDescriptor_StorageImage}});
     if (!target) return;
     inputs.sprite_layout=make_raster_layout(ctx,{g_gpu.render_layout,target});
     if (!inputs.sprite_layout) {
@@ -306,13 +289,6 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
     const bool local=g_gpu.map_ordered_local;
     const auto label=sv("native World ordered feedback");
     const auto entry=sv(local ? "fs_map_local" : "fs_map_ordered");
-    auto attribute=AT1_VK_VERTEX_ATTRIBUTE_INIT;
-    attribute.format=At1VkTextureFormat_R32Uint;
-    auto vertex=AT1_VK_VERTEX_BUFFER_LAYOUT_INIT;
-    vertex.arrayStride=sizeof(std::uint32_t);
-    vertex.stepMode=At1VkVertexStepMode_Vertex;
-    vertex.attributeCount=1;
-    vertex.attributes=&attribute;
     auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
     fragment.module=inputs.map_shader;
     fragment.entryPoint=entry;
@@ -328,17 +304,8 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
     z.format=At1VkTextureFormat_Depth32Float;
     z.depthWriteEnabled=local ? AT1_VK_TRUE : AT1_VK_FALSE;
     z.depthCompare=local ? At1VkCompareFunction_Always : At1VkCompareFunction_GreaterEqual;
-    auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    auto desc=raster_descriptor(inputs.map_layout,"vs_world",{&world_stream,1},fragment,&z);
     desc.label=label;
-    desc.layout=inputs.map_layout;
-    desc.vertex.module=g_gpu.raster_utility_module;
-    desc.vertex.bufferCount=1;
-    desc.vertex.buffers=&vertex;
-    desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
-    desc.primitive.cullMode=At1VkCullMode_None;
-    desc.primitive.frontFace=At1VkFrontFace_CCW;
-    desc.depthStencil=&z;
-    desc.fragment=&fragment;
     RasterParameters parameters{};parameters[3]=5;
     for (const auto path:{WorldPath::model,WorldPath::unlit_model,WorldPath::field}) {
         // All three routes use the same byte blend and Z16 comparison. Keep
@@ -362,6 +329,27 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
             fragment.entryPoint=sv("fs_map_ordered_read_only");
             g_gpu.field_color_interlock=raster_material(desc,parameters,use);
         }
+    }
+    if (!local) {
+        // Keep the ordinary source-over attachment blend, including its
+        // UNORM rounding. The shader serializes only the live Z16 tests.
+        auto blend=AT1_VK_BLEND_STATE_INIT;
+        blend.color.srcFactor=At1VkBlendFactor_One;
+        blend.color.dstFactor=At1VkBlendFactor_OneMinusSrcAlpha;
+        auto rgb=AT1_VK_COLOR_TARGET_STATE_INIT;
+        rgb.format=At1VkTextureFormat_RGBA8Unorm;rgb.writeMask=7;rgb.blend=&blend;
+        auto coverage=fragment;
+        coverage.entryPoint=sv("fs_map_coverage");
+        coverage.targetCount=1;coverage.targets=&rgb;
+        auto pipeline=raster_descriptor(inputs.map_layout,"vs_world_unlit_interlock",{&world_stream,1},coverage,&z);
+        pipeline.label=sv("native World ordered coverage");
+        RasterParameters pc{};
+        pc[10]=2;pc[11]=unsigned(pc_material::Gate::passed); // exact alpha-tested filtering
+        pc[13]=unsigned(pc_material::Premultiply::weight);pc[14]=1;
+        pc[15]=unsigned(WorldPath::model);
+        g_gpu.unlit_coverage_interlock=raster_material(pipeline,pc,use);
+        coverage.entryPoint=sv("fs_map_coverage_repeat");
+        g_gpu.unlit_coverage_repeat=raster_material(pipeline,pc,use);
     }
     if (inputs.signed_color) {
         // The color input belongs to set 2; Field keeps its resident camera in set 1.

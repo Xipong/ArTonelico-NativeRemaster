@@ -44,6 +44,7 @@ inline Snapshot read(const fs::path &path) {
 inline void commit(const fs::path &path,const Snapshot &expected,const std::string &bytes) {
     auto verify = [&] { require(read(path) == expected, "keys.ini changed externally; retry the edit"); };
     verify();
+    if (expected.exists && bytes == expected.bytes) return;
     at1_player_settings::replace_settings_file(path, bytes, verify);
 }
 inline void rewrite(const fs::path &path,const std::string &defaults,

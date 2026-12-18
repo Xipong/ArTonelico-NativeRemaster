@@ -1,9 +1,8 @@
 #include "at1/material_pipeline.hpp"
 #include "at1/vulkan_scene.hpp"
 
-#include <algorithm>
 #include <cstddef>
-#include <vector>
+#include <initializer_list>
 #include <string_view>
 
 namespace at1::vulkan_scene {
@@ -13,15 +12,10 @@ constexpr At1VkBlendComponent blend(At1VkBlendFactor src, At1VkBlendFactor dst) 
     return {At1VkBlendOperation_Add, src, dst};
 }
 
-struct MaterialProgram {
-    At1VkPipelineLayout layout;
-    std::string_view fragment;
-    At1VkRenderPipeline pipeline;
-};
-
 At1VkRenderPipeline pipeline(At1VkDevice device, At1VkShaderModule module,
                             At1VkPipelineLayout layout, Paint paint, NearDepth near_depth, bool depth_write,
-                            bool sprite,bool paired_depth,std::vector<MaterialProgram> *programs,At1VkShaderModule local_color={}) {
+                            bool sprite,bool paired_depth,std::string_view entry,At1VkRenderPipeline *program,
+                            At1VkShaderModule local_color) {
     const bool solid = paint == Paint::solid;
     const bool coverage = reads_backdrop(paint);
     const bool rgb_only = samples_straight(paint) || coverage;
@@ -42,61 +36,43 @@ At1VkRenderPipeline pipeline(At1VkDevice device, At1VkShaderModule module,
     depth.depthCompare = near_depth==NearDepth::large ? At1VkCompareFunction_GreaterEqual : At1VkCompareFunction_LessEqual;
     depth.depthWriteEnabled = depth_write ? AT1_VK_TRUE : AT1_VK_FALSE;
 
+    if (program && *program) {
+        At1VkRasterMaterialState state{};
+        state.colors=colors;
+        state.colorCount=paired_depth ? 2 : 1;
+        state.depthTestEnabled=AT1_VK_TRUE;
+        state.depthWriteEnabled=depth.depthWriteEnabled;
+        state.depthCompare=depth.depthCompare;
+        return at1VkCreateRasterMaterial(*program,&state);
+    }
+
     auto fragment = AT1_VK_FRAGMENT_STATE_INIT;
     fragment.module = local_color ? local_color : module;
-    fragment.entryPoint = name(paired_depth ? "fs_paired_depth" : paint==Paint::surface_source_over || paint==Paint::surface_additive ? "fs_surface" :
-                              paint==Paint::nonzero_source_over_rgb ? "fs_nonzero_source_over_rgb" :
-                              coverage ? "fs_coverage_source_over_rgb" : subtractive ? "fs_subtractive_rgb" :
-                              rgb_only ? "fs_modulated_add_rgb" : "fs");
+    fragment.entryPoint = name(entry);
     fragment.targetCount = paired_depth ? 2 : 1;
     fragment.targets = colors;
 
-    const std::array formats{At1VkTextureFormat_RGB32Float, At1VkTextureFormat_RG32Float,
-                             At1VkTextureFormat_RGBA32Float, At1VkTextureFormat_R32Float};
-    const std::array offsets{offsetof(Vertex,x), offsetof(Vertex,u), offsetof(Vertex,r), offsetof(Vertex,w)};
-    At1VkVertexAttribute attributes[4];
-    for (unsigned i = 0; i < formats.size(); ++i) {
-        attributes[i] = AT1_VK_VERTEX_ATTRIBUTE_INIT;
-        attributes[i].format = formats[i];
-        attributes[i].offset = offsets[i];
-        attributes[i].shaderLocation = i;
-    }
-    At1VkVertexBufferLayout vertices[]{AT1_VK_VERTEX_BUFFER_LAYOUT_INIT,AT1_VK_VERTEX_BUFFER_LAYOUT_INIT};
-    vertices[0].stepMode = At1VkVertexStepMode_Vertex;
-    vertices[0].arrayStride = sizeof(Vertex);
-    vertices[0].attributeCount = sprite ? 2 : formats.size();
-    vertices[0].attributes = attributes;
+    constexpr At1VkVertexAttribute attributes[]{
+        {At1VkTextureFormat_RGB32Float,offsetof(Vertex,x),0},
+        {At1VkTextureFormat_RG32Float,offsetof(Vertex,u),1},
+        {At1VkTextureFormat_RGBA32Float,offsetof(Vertex,r),2},
+        {At1VkTextureFormat_R32Float,offsetof(Vertex,w),3},
+    };
+    const At1VkVertexBufferLayout vertices{At1VkVertexStepMode_Vertex,sizeof(Vertex),std::size(attributes),attributes};
     auto desc = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.layout = layout;
     desc.vertex.module = module;
     desc.vertex.entryPoint = name(sprite ? "vs_sprite" : "vs");
-    desc.vertex.bufferCount = 1;
-    desc.vertex.buffers = vertices;
-    desc.primitive.topology = At1VkPrimitiveTopology_TriangleList;
-    desc.primitive.cullMode = At1VkCullMode_None;
+    if (!sprite) {
+        desc.vertex.bufferCount = 1;
+        desc.vertex.buffers = &vertices;
+    }
     desc.depthStencil = &depth;
     desc.fragment = &fragment;
-    if (!programs) return at1VkDeviceCreateRenderPipeline(device,&desc);
-
-    // Within each vertex family the entry and layout identify the shader and
-    // attachment interface. Blend, write mask and depth policy are per draw.
-    const std::string_view entry(fragment.entryPoint.data,fragment.entryPoint.length);
-    const auto program=std::find_if(programs->begin(),programs->end(),[&](const MaterialProgram &p) {
-        return p.layout==layout && p.fragment==entry;
-    });
-    if(program==programs->end()) {
-        desc.nativeRaster=AT1_VK_TRUE;
-        const auto first=at1VkDeviceCreateRenderPipeline(device,&desc);
-        if(first)programs->push_back({layout,entry,first});
-        return first;
-    }
-    At1VkRasterMaterialState state{};
-    state.colors=colors;
-    state.colorCount=fragment.targetCount;
-    state.depthTestEnabled=AT1_VK_TRUE;
-    state.depthWriteEnabled=depth.depthWriteEnabled;
-    state.depthCompare=depth.depthCompare;
-    return at1VkCreateRasterMaterial(program->pipeline,&state);
+    desc.nativeRaster = program!=nullptr;
+    const auto result=at1VkDeviceCreateRenderPipeline(device,&desc);
+    if (program) *program=result;
+    return result;
 }
 } // namespace
 
@@ -120,15 +96,7 @@ std::optional<ResolvedMaterial> resolve_material(const effect_author::Material &
 MaterialPipeline::~MaterialPipeline() { reset(); }
 
 void MaterialPipeline::reset() {
-    for (auto *set : {&pipelines_, &sprite_pipelines_}) for (auto &variants : *set) for (auto &p : variants) {
-        if (p) at1VkRenderPipelineRelease(p);
-        p = nullptr;
-    }
-    for (auto &variants : paired_source_over_) for (auto &p : variants) {
-        if (p) at1VkRenderPipelineRelease(p);
-        p = nullptr;
-    }
-    for (auto &family : local_coverage_) for (auto &variants : family) for (auto &p : variants) {
+    for (auto &family : pipelines_) for (auto &variants : family) for (auto &p : variants) {
         if (p) at1VkRenderPipelineRelease(p);
         p = nullptr;
     }
@@ -149,15 +117,14 @@ bool MaterialPipeline::init(At1VkDevice device, NearDepth depth, bool allow_loca
     reset();
     if (!device || (depth!=NearDepth::small && depth!=NearDepth::large)) return false;
     depth_ = depth;
-    At1VkDescriptorSetLayoutEntry entries[] = {AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
-    entries[0].visibility = entries[1].visibility = At1VkShaderStage_Fragment;
-    entries[0].type = At1VkDescriptor_SampledImage;
-    entries[1].binding = 1;
-    entries[1].type = At1VkDescriptor_Sampler;
-    auto material_desc = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
-    material_desc.entryCount = 2;
-    material_desc.entries = entries;
-    materials_ = at1VkDeviceCreateDescriptorSetLayout(device, &material_desc);
+    const auto bindings=[&](std::initializer_list<At1VkDescriptorSetLayoutEntry> entries) {
+        const At1VkDescriptorSetLayoutDescriptor desc{AT1_VK_STRING_VIEW_INIT,entries.size(),entries.begin()};
+        return at1VkDeviceCreateDescriptorSetLayout(device,&desc);
+    };
+    materials_=bindings({
+        {0,At1VkShaderStage_Fragment,At1VkDescriptor_SampledImage},
+        {1,At1VkShaderStage_Fragment,At1VkDescriptor_Sampler},
+    });
     if (!materials_) return false;
     for (unsigned i = 0; i < samplers_.size(); ++i) {
         auto sampler = AT1_VK_SAMPLER_DESCRIPTOR_INIT;
@@ -165,117 +132,82 @@ bool MaterialPipeline::init(At1VkDevice device, NearDepth depth, bool allow_loca
         samplers_[i] = at1VkDeviceCreateSampler(device, &sampler);
         if (!samplers_[i]) { reset(); return false; }
     }
-    auto sprite_entry=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    sprite_entry.visibility=At1VkShaderStage_Vertex;sprite_entry.type=At1VkDescriptor_DynamicUniformBuffer;
-    auto sprite_desc=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
-    sprite_desc.entryCount=1;sprite_desc.entries=&sprite_entry;
-    sprites_=at1VkDeviceCreateDescriptorSetLayout(device,&sprite_desc);
-    auto empty_desc=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
-    const auto empty=at1VkDeviceCreateDescriptorSetLayout(device,&empty_desc);
-    if (!sprites_ || !empty) {
-        if (empty) at1VkDescriptorSetLayoutRelease(empty);
+    const bool dynamic=at1VkDeviceHasFeature(device,At1VkFeatureName_DynamicColorState);
+    const bool ordered_color=allow_local_color && at1VkDeviceHasFeature(device,At1VkFeatureName_OrderedColorAttachmentRead);
+    sprites_=bindings({{0,At1VkShaderStage_Vertex,At1VkDescriptor_DynamicUniformBuffer}});
+    if (ordered_color)
+        local_color_=bindings({{0,At1VkShaderStage_Fragment,At1VkDescriptor_InputAttachment}});
+    if (!sprites_ || (ordered_color && !local_color_)) {
         reset();
         return false;
-    }
-    const bool dynamic=at1VkDeviceHasFeature(device,At1VkFeatureName_DynamicColorState);
-    const auto make_layout=[&](std::span<const At1VkDescriptorSetLayout> groups) {
-        auto desc=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-        if(dynamic)desc.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
-        desc.descriptorSetLayouts=groups.data();
-        desc.descriptorSetLayoutCount=groups.size();
-        return at1VkDeviceCreatePipelineLayout(device,&desc);
-    };
-    const bool ordered_color=allow_local_color && at1VkDeviceHasFeature(device,At1VkFeatureName_OrderedColorAttachmentRead);
-    if (ordered_color) {
-        auto input=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-        input.visibility=At1VkShaderStage_Fragment;
-        input.type=At1VkDescriptor_InputAttachment;
-        auto local_desc=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
-        local_desc.entryCount=1;
-        local_desc.entries=&input;
-        local_color_=at1VkDeviceCreateDescriptorSetLayout(device,&local_desc);
     }
     device_=device;
-    const auto layout=make_layout(std::array{materials_});
-    const auto coverage_layout=make_layout(std::array{materials_,materials_});
-    // The sprite uniform keeps its group 2 shader slot. Ordinary sprite
-    // entry points do not read group 1 and need no descriptor set there.
-    const auto sprite_layout=make_layout(std::array{materials_,empty,sprites_});
-    const auto sprite_coverage_layout=make_layout(std::array{materials_,materials_,sprites_});
-    const auto local_layout=local_color_ ? make_layout(std::array{materials_,local_color_}) : nullptr;
-    const auto sprite_local_layout=local_color_ ? make_layout(std::array{materials_,local_color_,sprites_}) : nullptr;
-    at1VkDescriptorSetLayoutRelease(empty);
-    const auto release_layouts=[&] {
-        for (auto handle:{layout,coverage_layout,sprite_layout,sprite_coverage_layout,local_layout,sprite_local_layout})
-            if (handle) at1VkPipelineLayoutRelease(handle);
+    // The encoder binds only statically consumed sets. Meshes and sprites
+    // can share the same prefix across paints; only live input changes set 1.
+    const auto make_layout=[&](At1VkDescriptorSetLayout backdrop) {
+        const At1VkDescriptorSetLayout groups[]{materials_,backdrop,sprites_};
+        auto desc=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+        if(dynamic)desc.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
+        desc.descriptorSetLayouts=groups;
+        desc.descriptorSetLayoutCount=std::size(groups);
+        return at1VkDeviceCreatePipelineLayout(device,&desc);
     };
-    if (!layout || !coverage_layout || !sprite_layout || !sprite_coverage_layout ||
-        (ordered_color && (!local_layout || !sprite_local_layout))) {
-        release_layouts();
-        reset();
-        return false;
-    }
-    const auto module = at1VkLoadShaderProgram(device,At1VkShaderProgram_Materials);
+    const auto layout=make_layout(materials_);
+    const auto local_layout=ordered_color ? make_layout(local_color_) : nullptr;
+    const auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_Materials);
     const auto local_module=ordered_color ? at1VkLoadShaderProgram(device,At1VkShaderProgram_MaterialColorLocal) : nullptr;
-    const auto create = [&](Pipelines &set, bool sprite) {
-        std::vector<MaterialProgram> programs;
-        auto *shared=dynamic ? &programs : nullptr;
-        for (unsigned i=0;i<set.size();++i) {
-            const auto paint=static_cast<Paint>(i);
-            const auto bindings=reads_backdrop(paint)
-                ? (sprite ? sprite_coverage_layout : coverage_layout) : (sprite ? sprite_layout : layout);
-            for (unsigned write=0;write<set[i].size();++write) {
-                auto &variant=set[i][write];
-                variant=pipeline(device,module,bindings,paint,depth_,write!=0,sprite,false,shared);
-                if(!variant)return false;
+    const auto create = [&](bool sprite) {
+        // Each group has one shader and attachment interface. A dynamic
+        // device compiles it once, then varies only blend and depth policy.
+        const auto group=[&](std::string_view entry,std::initializer_list<Paint> paints,
+                             unsigned special=0) {
+            const bool local=special==local_coverage || special==local_nonzero;
+            At1VkRenderPipeline program{};
+            for (const auto paint:paints) {
+                auto &variants=pipelines_[sprite][special ? special : static_cast<unsigned>(paint)];
+                for (unsigned write=0;write<variants.size();++write) {
+                    variants[write]=pipeline(device,module,local ? local_layout : layout,paint,depth_,write!=0,
+                        sprite,special==paired_source_over,entry,dynamic ? &program : nullptr,local ? local_module : nullptr);
+                    if (!variants[write])return false;
+                }
             }
-        }
-        if (local_module) {
-            constexpr std::array coverage_paints{Paint::coverage_source_over_rgb,Paint::nonzero_source_over_rgb};
-            for (unsigned kind=0;kind<coverage_paints.size();++kind) for (unsigned write=0;write<2;++write) {
-                auto &variant=local_coverage_[sprite][kind][write];
-                variant=pipeline(device,module,sprite ? sprite_local_layout : local_layout,coverage_paints[kind],
-                                 depth_,write!=0,sprite,false,shared,local_module);
-                if (!variant) return false;
-            }
-        }
-        if(depth_==NearDepth::large) {
-            for(unsigned write=0;write<2;++write) {
-                auto &paired=paired_source_over_[sprite][write];
-                paired=pipeline(device,module,sprite ? sprite_layout : layout,Paint::source_over,depth_,
-                                write!=0,sprite,true,shared);
-                if(!paired)return false;
-            }
-        }
-        return true;
+            return true;
+        };
+        return group("fs",{Paint::solid,Paint::source_over,Paint::additive,Paint::source_over_replace_alpha}) &&
+            group("fs_modulated_add_rgb",{Paint::modulated_add_rgb}) &&
+            group("fs_subtractive_rgb",{Paint::subtractive_rgb}) &&
+            group("fs_coverage_source_over_rgb",{Paint::coverage_source_over_rgb}) &&
+            group("fs_nonzero_source_over_rgb",{Paint::nonzero_source_over_rgb}) &&
+            group("fs_surface",{Paint::surface_source_over,Paint::surface_additive}) &&
+            (!ordered_color || (group("fs_coverage_source_over_rgb",{Paint::coverage_source_over_rgb},local_coverage) &&
+                                group("fs_nonzero_source_over_rgb",{Paint::nonzero_source_over_rgb},local_nonzero))) &&
+            (depth_!=NearDepth::large || group("fs_paired_depth",{Paint::source_over},paired_source_over));
     };
-    const bool ready = module && (!ordered_color || local_module) &&
-        create(pipelines_,false) && create(sprite_pipelines_,true);
-    if (local_module) at1VkShaderModuleRelease(local_module);
+    const bool ready=layout && module && (!ordered_color || (local_layout && local_module)) &&
+        create(false) && create(true);
+    if(local_module)at1VkShaderModuleRelease(local_module);
     if(module)at1VkShaderModuleRelease(module);
-    release_layouts();
-    if (!ready) reset();
+    if(local_layout)at1VkPipelineLayoutRelease(local_layout);
+    if(layout)at1VkPipelineLayoutRelease(layout);
+    if(!ready)reset();
     return ready;
 }
 
 At1VkDescriptorSet MaterialPipeline::create_material(At1VkDevice device,At1VkTexture texture,bool linear) const {
     if (!materials_ || !device || !texture) return nullptr;
-    At1VkDescriptorSetEntry entries[] = {AT1_VK_DESCRIPTOR_SET_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
-    entries[0].textureView = texture;
-    entries[1].binding = 1;
-    entries[1].sampler = samplers_[linear];
-    auto desc = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-    desc.layout = materials_;
-    desc.entryCount = 2;
-    desc.entries = entries;
-    return at1VkDeviceCreateDescriptorSet(device, &desc);
+    const At1VkDescriptorSetEntry entries[]{
+        {0,nullptr,0,AT1_VK_WHOLE_SIZE,nullptr,texture},
+        {1,nullptr,0,AT1_VK_WHOLE_SIZE,samplers_[linear],nullptr},
+    };
+    const At1VkDescriptorSetDescriptor desc{AT1_VK_STRING_VIEW_INIT,materials_,std::size(entries),entries};
+    return at1VkDeviceCreateDescriptorSet(device,&desc);
 }
 
-At1VkDescriptorSet MaterialPipeline::create_sprite(At1VkDevice device,At1VkBuffer buffer,std::uint64_t bytes) const {
-    if(!sprites_ || !device || !buffer || bytes!=sizeof(SpriteState))return nullptr;
-    auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.buffer=buffer;entry.size=bytes;
+At1VkDescriptorSet MaterialPipeline::create_sprite(At1VkBuffer buffer) const {
+    if(!sprites_ || !buffer)return nullptr;
+    auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.buffer=buffer;entry.size=sprite_uniform_bytes;
     auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=sprites_;desc.entryCount=1;desc.entries=&entry;
-    return at1VkDeviceCreateDescriptorSet(device,&desc);
+    return at1VkDeviceCreateDescriptorSet(device_,&desc);
 }
 
 At1VkDescriptorSet MaterialPipeline::bind_local_color(At1VkTexture color) const {
@@ -292,12 +224,15 @@ At1VkDescriptorSet MaterialPipeline::bind_local_color(At1VkTexture color) const 
 At1VkRenderPipeline MaterialPipeline::select(Paint paint, const MaterialPolicy &policy,
                                             bool sprite,bool paired_depth,bool local_color) const noexcept {
     if (paint >= Paint::count || !policy.valid()) return nullptr;
-    if (paired_depth) return paint==Paint::source_over ?
-        paired_source_over_[sprite][policy.writes_depth(paint)] : nullptr;
-    if (local_color) return reads_backdrop(paint) ?
-        local_coverage_[sprite][paint==Paint::nonzero_source_over_rgb][policy.writes_depth(paint)] : nullptr;
-    const auto &set = sprite ? sprite_pipelines_ : pipelines_;
-    return set[static_cast<unsigned>(paint)][policy.writes_depth(paint)];
+    unsigned slot=static_cast<unsigned>(paint);
+    if (paired_depth) {
+        if (paint!=Paint::source_over) return nullptr;
+        slot=paired_source_over;
+    } else if (local_color) {
+        if (!reads_backdrop(paint)) return nullptr;
+        slot=paint==Paint::nonzero_source_over_rgb ? local_nonzero : local_coverage;
+    }
+    return pipelines_[sprite][slot][policy.writes_depth(paint)];
 }
 
 } // namespace at1::vulkan_scene

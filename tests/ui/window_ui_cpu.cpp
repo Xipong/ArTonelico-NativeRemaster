@@ -1,4 +1,4 @@
-#include "../../native/at1_text_renderer.hpp"
+#include "../native_ink_reference.hpp"
 #include "at1_window_ui.hpp"
 #include <cassert>
 #include <iostream>
@@ -26,19 +26,19 @@ static void title_label_layout() {
     assert(centered.glyphs[1].x-centered.glyphs[0].x==2*48*16);
     assert(centered.bounds.left==68 && centered.bounds.right==92);
     Canvas freshly_painted;
-    assert(at1::text_renderer::paint_label(U"Л Л",LabelRole::setting_value,pen,y,slot,0x203040,128,caption_font,freshly_painted));
+    assert(ink_reference::paint_label(U"Л Л",LabelRole::setting_value,pen,y,slot,0x203040,128,caption_font,freshly_painted));
     assert(freshly_painted.x==centered.bounds.left && freshly_painted.y==centered.bounds.top);
     assert(freshly_painted.width==unsigned(centered.bounds.right-centered.bounds.left));
     assert(freshly_painted.raster_scale==4 &&
            std::count(freshly_painted.rgba.begin(),freshly_painted.rgba.end(),0x80203040u)>0);
     const auto pixels=freshly_painted.rgba;
-    assert(!at1::text_renderer::paint_label(U"Л ?",LabelRole::setting_value,pen,y,slot,0x203040,128,caption_font,freshly_painted));
+    assert(!ink_reference::paint_label(U"Л ?",LabelRole::setting_value,pen,y,slot,0x203040,128,caption_font,freshly_painted));
     assert(freshly_painted.rgba==pixels); // a refused translation doesn't claim the old draw
     assert(!at1::text_renderer::layout_label(U"Л Л",LabelRole::setting_value,pen,y,{70,20,180,80},caption_font,centered));
     assert(centered.count==2 && centered.bounds.left==68);
-    assert(at1::text_renderer::paint_label(U"Л",LabelRole::speaker_name,pen,y,slot,0x203040,128,caption_font,freshly_painted,24*16));
+    assert(ink_reference::paint_label(U"Л",LabelRole::speaker_name,pen,y,slot,0x203040,128,caption_font,freshly_painted,24*16));
     assert(freshly_painted.x==75 && freshly_painted.width==11 && freshly_painted.y==39);
-    assert(at1::text_renderer::paint_label(U" ",LabelRole::setting_value,pen,y,slot,0x203040,128,caption_font,freshly_painted));
+    assert(ink_reference::paint_label(U" ",LabelRole::setting_value,pen,y,slot,0x203040,128,caption_font,freshly_painted));
     assert(freshly_painted.rgba.empty());
 }
 int main() {
@@ -68,12 +68,11 @@ int main() {
     assert(packet.draws[2].offset==packet.draws[3].offset && packet.draws[4].side==96);
     assert(packet.draws[2].left==100.125f && packet.draws[2].right==139.625f);
     // A different immutable glyph allocation with the same bytes shares
-    // one tile; a change outside the hint must still allocate a new tile.
+    // one tile; a single changed byte must still allocate a new tile.
     auto extras=c;
     auto duplicate=std::make_shared<at1::native_ui::HighGlyph>(*high);
     auto collision=std::make_shared<at1::native_ui::HighGlyph>(*high);
     (*collision)[16]=0x4b;
-    assert(at1::native_ui::high_glyph_hint(*collision)==at1::native_ui::high_glyph_hint(*duplicate));
     q.glyph.high=duplicate; extras.glyphs.push_back(q);
     q.glyph.high=collision; extras.glyphs.push_back(q);
     ui::Packet glyph_packet;assert(ui::encode(extras,glyph_packet));

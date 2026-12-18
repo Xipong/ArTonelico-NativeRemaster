@@ -55,7 +55,7 @@ def instrument_unit(name,text,elf):
                 f'    c.budget-={56 if first==0x135e0c else 68};\n'+tail+retired(output,{point}))
             changed=changed.replace('set32(c.r[15], ld32((c.r[16].w[0] + 48u)));','')
             changed=changed.replace(f'L_{first:08X}:\n',f'L_{first:08X}:\n    ps2::geometry_record_source::authenticate();\n',1)
-            anchor='    c.r[19].d[0] = c.r[18].d[0] + 0ull;\n'
+            anchor='    c.r[19].d[0] = c.r[18].d[0];\n'
             changed=changed.replace(anchor,anchor+f'    if(c.r[18].w[0]>=2u && c.r[18].w[0]<=4u) {{c.budget-=10;goto L_{point:08X};}}\n',1)
         text=text.replace(old,changed,1)
     return '#include "at1_geometry_record_source.hpp"\n'+text

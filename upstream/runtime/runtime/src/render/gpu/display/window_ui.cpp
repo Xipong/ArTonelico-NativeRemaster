@@ -1,8 +1,16 @@
+#include "at1_dialogue_review.hpp"
 #include "window_ui.hpp"
+#include "at1_scene_visibility.hpp"
 
 namespace ps2::renderer::gpu::detail {
 
 std::uint64_t g_window_content_revision{};
+
+at1::window_ui::FittedViewport picture_viewport(const native_video::BlitParams &params,native_video::SceneExtent drawable) {
+    return {static_cast<int>((drawable.width - params.target_width) / 2),
+            static_cast<int>((drawable.height - params.target_height) / 2),
+            static_cast<int>(params.target_width), static_cast<int>(params.target_height)};
+}
 
 WindowRect intersect_window(WindowRect a,WindowRect b) {
     const auto x=std::max(a.x,b.x),y=std::max(a.y,b.y);
@@ -17,7 +25,33 @@ WindowRect unite_window(WindowRect a,WindowRect b) {
     return {x,y,std::max(a.x+a.width,b.x+b.width)-x,std::max(a.y+a.height,b.y+b.height)-y};
 }
 
-WindowPlan plan_window_ui(const WindowPicture &,at1::window_ui::FittedViewport,native_video::SceneExtent);
+WindowRect MarkerViewport::bounds() const {
+    if (!side) return {};
+    const auto left=int(std::floor(x)),top=int(std::floor(y));
+    return {left,top,int(std::ceil(x+side))-left,int(std::ceil(y+side))-top};
+}
+
+// Forward counterpart of field_grid::pick. Use the actual sampled matrix and
+// aperture even on a repeated picture, never the source tick's camera or mouse.
+static MarkerViewport project_marker(const at1::hud_source::FieldMarker &goal,
+                                     const at1::vulkan_scene::VisualCamera &camera,WindowRect fitted) {
+    if (!goal.camera || goal.camera!=camera.identity || !goal.generation || goal.generation!=camera.generation ||
+        !camera.source_sample || !(camera.x_scale>0.f && camera.x_scale<=1.f)) return {};
+    namespace scene=at1_scene_visibility;
+    const auto &m=camera.world_to_screen;
+    const auto &[x,y,z]=goal.position;
+    const auto clip=[&](unsigned row) {
+        return double(x)*m[row]+double(y)*m[row+4]+double(z)*m[row+8]+m[row+12];
+    };
+    const auto w=clip(3);
+    if (!(w>0) || !std::isfinite(w)) return {};
+    const auto source_x=clip(0)/w-scene::source_origin_x16/16.;
+    const auto u=at1::camera::project_x(source_x,scene::logical_width,camera.x_scale)/scene::logical_width;
+    const auto v=(clip(1)/w-scene::source_origin_y16/16.)/scene::logical_height;
+    if (!(u>=0 && u<1 && v>=0 && v<1)) return {};
+    const auto side=std::max(16.f,fitted.height/18.f);
+    return {float(fitted.x+u*fitted.width)-side/2,float(fitted.y+v*fitted.height)-side/2,side};
+}
 
 } // namespace ps2::renderer::gpu::detail
 
@@ -32,6 +66,7 @@ struct BlitIdentity {
     native_video::BlitParams params{};
     unsigned width{},height{};
     std::array<WindowDraw,3> layers{};
+    MarkerViewport marker{};
     bool discrete{},submitted_paint{};
     bool operator==(const BlitIdentity &) const = default;
 };
@@ -44,9 +79,14 @@ struct WindowPaint {
     BlitIdentity identity;
     std::uint64_t tag{}, scene_parent{};
     PaintRect scene_delta{};
-    std::optional<PaintRect> nonblack;
+    std::optional<PaintRect> nonblack{};
     bool fitted_only{};
-    std::array<WindowLayerPaint,3> layers{};
+    std::array<std::shared_ptr<const WindowLayerPaint>,3> layers{};
+
+    const WindowLayerPaint &layer(unsigned index) const {
+        static const WindowLayerPaint empty{};
+        return layers[index] ? *layers[index] : empty;
+    }
 };
 
 std::array<WindowPaint, 8> recent_paints{};
@@ -57,6 +97,11 @@ const WindowPaint *window_paint(std::uint64_t tag) {
     if (!tag) return nullptr;
     const auto &paint=recent_paints[(tag-1)%recent_paints.size()];
     return paint.tag==tag ? &paint : nullptr;
+}
+
+bool same_aperture(const BlitIdentity &a,const BlitIdentity &b) {
+    return a.width==b.width && a.height==b.height && a.params.target_width==b.params.target_width &&
+           a.params.target_height==b.params.target_height;
 }
 
 bool same_scene_chart(const BlitIdentity &a,const BlitIdentity &b) {
@@ -113,9 +158,13 @@ std::optional<PaintRect> changed_window_layers(std::uint64_t previous,std::uint6
         const auto &[x,y,w,h]=scene_damage.rect;
         changed={int(x),int(y),int(w),int(h)};
     }
+    if (old.marker!=next.marker) {
+        const auto bounds=unite_window(old.marker.bounds(),next.marker.bounds());
+        changed=unite_window(changed,intersect_window(bounds,viewport));
+    }
     for (unsigned i=0;i<next.layers.size();++i) {
         if (old.layers[i]==next.layers[i]) continue;
-        const auto &before=a->layers[i],&after=b->layers[i];
+        const auto &before=a->layer(i),&after=b->layer(i);
         if (old.layers[i].hud!=next.layers[i].hud ||
             old.layers[i].first_instance!=next.layers[i].first_instance ||
             before.quads.size()!=after.quads.size()) {
@@ -142,42 +191,43 @@ std::uint64_t blit_tag(const VisualSceneOutput::SampledImage &image,const native
     if(g_overlay.on || !window.content || !image.paint_serial)return 0;
     // Remember a few completed paints: alternating native display banks can
     // return while the matching pixels still occupy an acquired image.
-    auto &recent=recent_paints;
-    auto &issued=paints_issued;
-    const auto find=[&](const BlitIdentity &identity) -> std::uint64_t {
-        for (std::size_t i=0;i<std::min<std::uint64_t>(recent.size(),issued);++i) {
-            const auto &paint=recent[(issued-1-i)%recent.size()];
-            if (paint.identity==identity) return paint.tag;
-        }
-        return 0;
-    };
-    BlitIdentity current{image.paint_serial,params,window.drawable.width,window.drawable.height,
-        window.draws,image.source_pixels,image.source_submitted};
-    auto tag=find(current);
-    if (!tag) {
-        tag=issued+1;
-        auto &paint=recent[issued%recent.size()];
-        paint={current,tag};
-        if (black_bounds) {
-            const auto box=PaintRect::from_array(*black_bounds);
-            if (box.inside(params.source_width,params.source_height)) paint.nonblack=box;
-        }
-        if (image.changed_pixels && image.base_paint_serial &&
-            image.width==params.source_width && image.height==params.source_height) {
-            const auto box=PaintRect::from_array(*image.changed_pixels);
-            if (box.inside(params.source_width,params.source_height)) {
-                paint.scene_parent=image.base_paint_serial;
-                paint.scene_delta=box;
-            }
-        }
-        const WindowRect rect{int((window.drawable.width-params.target_width)/2),int((window.drawable.height-params.target_height)/2),
-                              int(params.target_width),int(params.target_height)};
-        paint.fitted_only=std::ranges::all_of(window.draws,[](const auto &draw) {
-            return !draw.draws || draw.hud;
-        });
-        for (unsigned i=0;i<window.count;++i) paint.layers[i]=window.layer_paint(i,rect);
-        issued=tag;
+    const BlitIdentity current{image.paint_serial,params,window.drawable.width,window.drawable.height,
+        window.draws,window.marker,image.source_pixels,image.source_submitted};
+    const auto count=std::min<std::uint64_t>(recent_paints.size(),paints_issued);
+    for (std::size_t i=0;i<count;++i) {
+        const auto &prior=recent_paints[(paints_issued-1-i)%recent_paints.size()];
+        if (prior.identity==current) return prior.tag;
     }
+    const auto tag=paints_issued+1;
+    WindowPaint paint{current,tag};
+    if (black_bounds) {
+        const auto box=PaintRect::from_array(*black_bounds);
+        if (box.inside(params.source_width,params.source_height)) paint.nonblack=box;
+    }
+    if (image.changed_pixels && image.base_paint_serial &&
+        image.width==params.source_width && image.height==params.source_height) {
+        const auto box=PaintRect::from_array(*image.changed_pixels);
+        if (box.inside(params.source_width,params.source_height)) {
+            paint.scene_parent=image.base_paint_serial;
+            paint.scene_delta=box;
+        }
+    }
+    const auto rect=picture_viewport(params,window.drawable);
+    paint.fitted_only=std::ranges::all_of(window.draws,[](const auto &draw) {
+        return !draw.draws || draw.hud;
+    });
+    // A new scene does not move an unchanged HUD. Share its projected quad
+    // bounds, without extending the lifetime of a GPU payload or UI ticket.
+    const auto *prior=window_paint(paints_issued);
+    const bool reuse=prior && same_aperture(prior->identity,current);
+    for (unsigned i=0;i<window.count;++i) {
+        if (reuse && prior->identity.layers[i]==current.layers[i])
+            paint.layers[i]=prior->layers[i];
+        else
+            paint.layers[i]=std::make_shared<WindowLayerPaint>(window.layer_paint(i,rect));
+    }
+    recent_paints[paints_issued%recent_paints.size()]=std::move(paint);
+    paints_issued=tag;
     return tag;
 }
 
@@ -185,24 +235,13 @@ std::uint64_t blit_tag(const VisualSceneOutput::SampledImage &image,const native
 // and its background. A modal layer or an overlay can also paint the bars.
 
 bool retained_black_bars(std::uint64_t current,std::uint64_t acquired) {
-    if (!current || !acquired)return false;
-    const auto &now=recent_paints[(current-1)%recent_paints.size()];
-    const auto &old=recent_paints[(acquired-1)%recent_paints.size()];
-    return now.tag==current && old.tag==acquired && now.fitted_only && old.fitted_only &&
-        now.identity.width==old.identity.width && now.identity.height==old.identity.height &&
-        now.identity.params.target_width==old.identity.params.target_width &&
-        now.identity.params.target_height==old.identity.params.target_height;
+    const auto *now=window_paint(current),*old=window_paint(acquired);
+    return now && old && now->fitted_only && old->fitted_only && same_aperture(now->identity,old->identity);
 }
 
 } // namespace ps2::renderer::gpu::detail::visual
 
 namespace ps2::renderer::gpu::detail {
-
-at1::window_ui::FittedViewport picture_viewport(const native_video::BlitParams &params,native_video::SceneExtent drawable) {
-    return {static_cast<int>((drawable.width - params.target_width) / 2),
-            static_cast<int>((drawable.height - params.target_height) / 2),
-            static_cast<int>(params.target_width), static_cast<int>(params.target_height)};
-}
 
 bool window_fits_drawable(at1::ui_coordinates::DisplayMetrics display,native_video::SceneExtent drawable) {
     return at1::ui_coordinates::valid(display) &&
@@ -215,7 +254,15 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     wt::Scope s(wt::kRenderPass);
     const native_video::SceneExtent drawable{at1VkTextureGetWidth(present_texture),at1VkTextureGetHeight(present_texture)};
     const auto rect=picture_viewport(params,drawable);
-    const auto window=plan_window_ui(picture.window,rect,drawable);
+    if(&picture==&g_picture && ::at1::dialogue_review::range().includes(picture.frame)) {
+        const auto side=picture.side_balloon.shown_at(picture.frame) ? picture.side_balloon : decltype(picture.side_balloon){};
+        std::fprintf(stderr,"[at1-dialogue-review] kind=compose source=%llu epoch=%u output=%llu drawable=%u,%u viewport=%d,%d,%d,%d raster=%u,%u aspect=%d,%d side_source=%llu side_slot=%u side_serial=%llu side_dx=%d\n",
+            static_cast<unsigned long long>(picture.frame),picture.publication.epoch,
+            static_cast<unsigned long long>(visual::rendered+1),drawable.width,drawable.height,rect.x,rect.y,rect.width,rect.height,
+            params.source_width,params.source_height,picture.aspect.width,picture.aspect.height,
+            static_cast<unsigned long long>(side.source),side.slot,static_cast<unsigned long long>(side.serial),side.dx);
+    }
+    const auto window=plan_window_ui(picture.window,rect,drawable,image.sample.camera);
     const auto black_bounds=image.width==params.source_width && image.height==params.source_height ? image.black_bounds : std::nullopt;
     const auto tag=(&picture==&g_picture) ? visual::blit_tag(image,params,window,black_bounds) : 0;
     const bool preserved=tag && at1VkEncoderReusePresentation(enc,present_texture,tag);
@@ -265,10 +312,10 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         rp=at1VkEncoderBeginRenderPass(enc,&rd);
         at1VkRenderPassSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
                                         static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
-        auto pipeline=g_blit;
+        auto pipeline=g_programs->blit;
         switch (params.pipeline()) {
-        case native_video::BlitPipeline::native_size: pipeline=g_native_size_blit; break;
-        case native_video::BlitPipeline::fractional_area: if (g_area_blit) pipeline=g_area_blit; break;
+        case native_video::BlitPipeline::native_size: pipeline=g_programs->native_size; break;
+        case native_video::BlitPipeline::fractional_area: if (g_programs->area) pipeline=g_programs->area; break;
         case native_video::BlitPipeline::general: break;
         }
         at1VkRenderPassSetPipeline(rp,pipeline);
@@ -297,7 +344,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         const std::uint32_t ow = std::min(g_overlay.width, drawable.width - ox), oh = std::min(g_overlay.height, drawable.height - oy);
         at1VkRenderPassSetScissorRect(rp, 0, 0, drawable.width, drawable.height); // independent of the HUD aperture
         at1VkRenderPassSetViewport(rp, static_cast<float>(ox), static_cast<float>(oy), static_cast<float>(ow), static_cast<float>(oh), 0.0f, 1.0f);
-        at1VkRenderPassSetPipeline(rp, g_overlay.pipeline);
+        at1VkRenderPassSetPipeline(rp, g_programs->overlay);
         at1VkRenderPassSetDescriptorSet(rp, 0, g_overlay.group, 0, nullptr);
         at1VkRenderPassDraw(rp, 3, 1, 0, 0);
     }
@@ -315,26 +362,28 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
 }
 
 At1VkDescriptorSetLayout create_window_layout() {
-    At1VkDescriptorSetLayoutEntry entries[3]={AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
-    for(unsigned i=0;i<3;++i) {
-        entries[i].binding=i;
-        entries[i].visibility=i==2?At1VkShaderStage_Fragment:At1VkShaderStage_Vertex|At1VkShaderStage_Fragment;
-        entries[i].type=i?At1VkDescriptor_StorageBuffer:At1VkDescriptor_UniformBuffer;
-    }
-    auto descriptor=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
-    descriptor.entryCount=std::size(entries);descriptor.entries=entries;
-    return at1VkDeviceCreateDescriptorSetLayout(g_device,&descriptor);
+    constexpr auto both=At1VkShaderStage_Vertex|At1VkShaderStage_Fragment;
+    return descriptors::layout(g_device,{
+        {0,both,At1VkDescriptor_UniformBuffer},
+        {1,both,At1VkDescriptor_StorageBuffer},
+        {2,At1VkShaderStage_Fragment,At1VkDescriptor_StorageBuffer},
+    });
 }
 
-WindowPlan plan_window_ui(const WindowPicture &window,at1::window_ui::FittedViewport fitted,native_video::SceneExtent drawable) {
+WindowPlan plan_window_ui(const WindowPicture &window,WindowRect fitted,native_video::SceneExtent drawable,
+                          const std::optional<at1::vulkan_scene::VisualCamera> &camera) {
     WindowPlan plan;
     plan.drawable=drawable;
     at1::VisualContent content;
     bool known=true;
     plan.content=content.key();
-    if((!window.visible_hud() && !window.layers[1]) ||
-       !g_window_pipeline || !window_fits_drawable(window.display,drawable) ||
+    if((!window.visible_hud() && !window.layers[1] && !window.marker.camera) ||
+       !g_programs || !window_fits_drawable(window.display,drawable) ||
        !at1::window_ui::same_display(window.display,at1::window_ui::display()))return plan;
+    if (camera && window.marker.viewport==window.display.revision && !window.layers[1]) {
+        plan.marker=project_marker(window.marker,*camera,fitted);
+        if (plan.marker.side) content.add(plan.marker);
+    }
     const auto append=[&](const WindowLayer &layer,unsigned draws) {
         if (!draws || !layer.gpu || !layer.gpu->group) return false;
         const bool hud=layer.packet.layer==at1::window_ui::Layer::hud;
@@ -391,9 +440,20 @@ WindowLayerPaint WindowPlan::layer_paint(unsigned index,const WindowRect &fitted
 }
 
 void WindowPlan::record(At1VkEncoder encoder,At1VkRenderPass pass,WindowRect fitted,std::optional<WindowRect> clip) const {
+    // The marker is visual only, below the authored HUD and outside its click map.
+    if (marker.side) {
+        auto area=intersect_window(marker.bounds(),fitted);
+        if (clip) area=intersect_window(area,*clip);
+        if (area.width && area.height) {
+            at1VkRenderPassSetViewport(pass,marker.x,marker.y,marker.side,marker.side,0,1);
+            at1VkRenderPassSetScissorRect(pass,unsigned(area.x),unsigned(area.y),unsigned(area.width),unsigned(area.height));
+            at1VkRenderPassSetPipeline(pass,g_programs->field_marker);
+            at1VkRenderPassDraw(pass,3,1,0,0);
+        }
+    }
     if (!count)return;
     at1VkRenderPassSetViewport(pass,0,0,float(drawable.width),float(drawable.height),0,1);
-    at1VkRenderPassSetPipeline(pass,g_window_pipeline);
+    at1VkRenderPassSetPipeline(pass,g_programs->window);
     std::optional<bool> previous_hud;
     At1VkDescriptorSet group{};
     for(unsigned i=0;i<count;++i) {
@@ -415,7 +475,7 @@ void WindowPlan::record(At1VkEncoder encoder,At1VkRenderPass pass,WindowRect fit
 
 bool stage_window_packet(at1::window_ui::Packet packet) {
     if(!initialized || !g_device || !has_surface() || g_device_lost.load(std::memory_order_acquire))return false;
-    if(!g_window_pipeline)return false;
+    if(!g_programs)return false;
     if(!g_window_pictures.can_stage(packet.layer,packet.frame))return false;
     const auto current=at1::window_ui::display();
     if(!at1::window_ui::same_display(packet.space.display,current) ||
@@ -459,19 +519,12 @@ bool stage_window_packet(at1::window_ui::Packet packet) {
                 return std::size_t(std::min<std::uint64_t>(std::bit_ceil(std::max(bytes,floor)),limit));
             };
             gpu.draw_capacity=capacity(draw_bytes,256);gpu.atlas_capacity=capacity(atlas_bytes,1024);
-            const auto buffer=[&](std::size_t bytes,At1VkBufferUsage usage) {
-                At1VkBufferDescriptor desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;desc.size=bytes;desc.usage=usage|At1VkBufferUsage_CopyDst;
-                return at1VkDeviceCreateBuffer(g_device,&desc);
-            };
-            gpu.surface=buffer(16,At1VkBufferUsage_Uniform);
-            gpu.draws=buffer(gpu.draw_capacity,At1VkBufferUsage_Storage);
-            gpu.atlas=buffer(gpu.atlas_capacity,At1VkBufferUsage_Storage);
+            gpu.surface=make_ui_buffer(16,At1VkBufferUsage_Uniform);
+            gpu.draws=make_ui_buffer(gpu.draw_capacity,At1VkBufferUsage_Storage);
+            gpu.atlas=make_ui_buffer(gpu.atlas_capacity,At1VkBufferUsage_Storage);
             if(!gpu.surface || !gpu.draws || !gpu.atlas)return false;
-            At1VkDescriptorSetEntry entries[3]={AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
-            const At1VkBuffer buffers[]{gpu.surface,gpu.draws,gpu.atlas};
-            for(unsigned i=0;i<3;++i){entries[i].binding=i;entries[i].buffer=buffers[i];entries[i].size=AT1_VK_WHOLE_SIZE;}
-            At1VkDescriptorSetDescriptor desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=g_window_layout;desc.entryCount=3;desc.entries=entries;
-            gpu.group=at1VkDeviceCreateDescriptorSet(g_device,&desc);
+            gpu.group=bind_group(g_window_layout,{buffer_binding(0,gpu.surface),buffer_binding(1,gpu.draws),
+                                                  buffer_binding(2,gpu.atlas)});
             if(!gpu.group)return false;
             if(pooled)g_window_payload_pool.remember(payload,completed);
         }
@@ -479,8 +532,7 @@ bool stage_window_packet(at1::window_ui::Packet packet) {
         // a layer is immutable; an encoded async job owns its references.
         layer->gpu=std::move(payload);
         layer->update_quad_revisions(layer->packet,shown.get(),++g_window_content_revision);
-        if(!g_window_pictures.stage(std::move(layer)))return false;
-        return true;
+        return g_window_pictures.stage(std::move(layer));
     } catch(const std::bad_alloc &) {return false;}
 }
 
@@ -495,28 +547,24 @@ struct OverlayAllocation {
     }
 };
 
-At1VkBuffer make_optional_overlay_buffer(std::uint64_t size,At1VkBufferUsage usage) {
+At1VkBuffer make_ui_buffer(std::uint64_t size,At1VkBufferUsage usage) {
     auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-    desc.size=size;desc.usage=usage;
+    desc.size=size;
+    desc.usage=usage|At1VkBufferUsage_CopyDst;
     return at1VkDeviceCreateBuffer(g_device,&desc);
 }
 
 bool prepare_overlay_resources(std::uint64_t bytes) {
-    if (!g_device || !has_surface() || !g_overlay.pipeline || !bytes) return false;
+    if (!g_device || !has_surface() || !g_programs || !bytes) return false;
     const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
     if (bytes>limit) return false;
     if (bytes>g_overlay.capacity || !g_overlay.group) {
         // Commit the replacement only when every native resource exists.
         OverlayAllocation pending;
         const auto capacity=std::min(limit,std::max<std::uint64_t>(bytes,1u<<20));
-        pending.pixels=make_optional_overlay_buffer(capacity,At1VkBufferUsage_Storage|At1VkBufferUsage_CopyDst);
+        pending.pixels=make_ui_buffer(capacity,At1VkBufferUsage_Storage);
         if (!pending.pixels) return false;
-        At1VkDescriptorSetEntry be[2] = {AT1_VK_DESCRIPTOR_SET_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
-        be[0].binding=0;be[0].buffer=pending.pixels;be[0].size=AT1_VK_WHOLE_SIZE;
-        be[1].binding=1;be[1].buffer=g_overlay.rect;be[1].size=16;
-        auto bd=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-        bd.layout=g_overlay.layout;bd.entryCount=2;bd.entries=be;
-        pending.group=at1VkDeviceCreateDescriptorSet(g_device,&bd);
+        pending.group=bind_group(g_overlay.layout,{buffer_binding(0,pending.pixels),buffer_binding(1,g_overlay.rect,16)});
         if (!pending.group) return false;
         std::swap(g_overlay.group,pending.group);
         std::swap(g_overlay.pixels,pending.pixels);
@@ -535,18 +583,18 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
     // Only visual recording consumes the overlay. Its previous reads were
     // submitted on this owner, and Vulkan orders staged writes to those
     // buffers before their next reader. Source submission has no overlay lease.
-    const auto hide = [] {
-        g_overlay.on=false;
-    };
-    if (!rgba || !width || !height || !has_surface()) { hide(); return; }
+    // A failed update must never expose stale pixels with a new rectangle.
+    g_overlay.on=false;
+    if (!rgba || !width || !height || !has_surface()) return;
     const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
     const auto texels=std::uint64_t(width)*height;
-    if (texels>limit/4) { hide(); return; }
+    if (texels>limit/4) throw std::runtime_error("overlay exceeds native buffer limits");
     const std::uint64_t bytes=texels*4;
-    if (!prepare_overlay_resources(bytes)) { hide(); return; }
-    at1VkUploadBuffer(g_device,g_overlay.pixels,0,rgba,bytes);
+    if (!prepare_overlay_resources(bytes)) throw std::runtime_error("cannot allocate overlay resources");
     const std::uint32_t rect[4]={x,y,width,height};
-    at1VkUploadBuffer(g_device,g_overlay.rect,0,rect,sizeof rect);
+    if (!at1VkUploadBuffer(g_device,g_overlay.pixels,0,rgba,bytes) ||
+        !at1VkUploadBuffer(g_device,g_overlay.rect,0,rect,sizeof rect))
+        throw std::runtime_error("native overlay upload failed");
     at1::VisualContent content;
     content.add(rect);content.bytes(std::as_bytes(std::span(rgba,std::size_t(texels))));
     g_overlay.content_key=content.key();

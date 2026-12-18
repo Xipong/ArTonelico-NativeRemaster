@@ -7,6 +7,7 @@ library and declarations as PLAYER; it never downloads a graphics implementation
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 from importlib.util import module_from_spec, spec_from_file_location
@@ -61,6 +62,22 @@ def cache_lock(target_dir):
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+@contextmanager
+def prepare_player(*, jobs, **options):
+    """Overlap Cargo with the single native generator. Join before CMake or workspace cleanup."""
+    def compile_archive():
+        start = time.monotonic()
+        library = build(target=WINDOWS_TARGET, jobs=max(1, jobs - 1), **options)
+        return library, round(time.monotonic() - start, 3)
+
+    if jobs == 1:
+        result = compile_archive()
+        yield lambda: result
+    else:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            yield pool.submit(compile_archive).result
 
 
 def build(*, project=ROOT, target=None, target_dir=None, sdk=None, linker=None,
@@ -150,21 +167,6 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
         raise RuntimeError('Cargo did not produce the Vulkan renderer static library: ' + str(library))
     with library.open('rb') as stream:
         library_sha = hashlib.file_digest(stream, 'sha256').hexdigest()
-    # Different source checkouts may share the Cargo object cache. Preserve the
-    # exact completed archive until the C++ link and receipt publication finish.
-    artifact = target_dir / 'artifacts' / library_sha / library.name
-    artifact.parent.mkdir(parents=True, exist_ok=True)
-    if artifact.exists():
-        with artifact.open('rb') as stream:
-            if hashlib.file_digest(stream, 'sha256').hexdigest() != library_sha:
-                raise RuntimeError('damaged immutable Vulkan archive: ' + str(artifact))
-    else:
-        with tempfile.NamedTemporaryFile(dir=artifact.parent, delete=False) as stream:
-            temporary = Path(stream.name)
-            with library.open('rb') as source:
-                shutil.copyfileobj(source, stream)
-        os.replace(temporary, artifact)
-    library = artifact
     if sdk is not None:
         sdk = Path(sdk).resolve()
         sdk.mkdir(parents=True, exist_ok=True)
@@ -184,8 +186,23 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
                   'library_sha256': library_sha, 'fixture_libraries': fixture_libraries,
                   'sources': inputs}
         (sdk / 'build-receipt.json').write_text(json.dumps(record, indent=2) + '\n')
-        library = sdk / 'lib' / library.name
-    return library
+        return sdk / 'lib' / library.name
+
+    # Different source checkouts may share the Cargo object cache. Preserve the
+    # exact completed archive until the C++ link and receipt publication finish.
+    artifact = target_dir / 'artifacts' / library_sha / library.name
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    if artifact.exists():
+        with artifact.open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != library_sha:
+                raise RuntimeError('damaged immutable Vulkan archive: ' + str(artifact))
+    else:
+        with tempfile.NamedTemporaryFile(dir=artifact.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            with library.open('rb') as source:
+                shutil.copyfileobj(source, stream)
+        os.replace(temporary, artifact)
+    return artifact
 
 
 def fixture_library_digest(sdk, name, receipt):

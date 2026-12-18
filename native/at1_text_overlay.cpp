@@ -4,6 +4,7 @@
 #include "at1_text_heap.hpp"
 #include "at1_text_flow.hpp"
 #include "at1_dialogue_scene.hpp"
+#include "at1_dialogue_review.hpp"
 #include "at1_dialogue_anchor_intent.hpp"
 #include "at1_screen_source.hpp"
 #include "at1_hud_source.hpp"
@@ -13,6 +14,7 @@
 #include "at1_story_controls.hpp"
 #include "at1_utf8.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/state.hpp"
 #include "ps2/system.hpp"
 #include "ps2/text_guest_heap.hpp"
 #include <algorithm>
@@ -45,21 +47,38 @@ int russian_index(char32_t c) {
     return -1;
 }
 char32_t scalar(int i) { return i < 64 ? char32_t(0x410 + i) : (i == 64 ? U'Ё' : U'ё'); }
-constexpr int kRussianCount=66,kAsciiCount=95,kEllipsisIndex=kRussianCount+kAsciiCount,kNumeroIndex=kEllipsisIndex+1,kGlyphCount=kNumeroIndex+1;
+constexpr int kRussianCount=66,kAsciiCount=95,kEllipsisIndex=kRussianCount+kAsciiCount,kNumeroIndex=kEllipsisIndex+1,
+              kOpenQuoteIndex=kNumeroIndex+1,kCloseQuoteIndex=kOpenQuoteIndex+1,kGlyphCount=kCloseQuoteIndex+1;
 constexpr std::uint16_t kEllipsisPair=0xf0a0; // private U+E05F wire code, never authored PUA
 constexpr std::uint16_t kNumeroPair=0xf0a1; // private U+E060 wire code, not retail CP932's №
+// Derived Russian dialogue only. F0A2 is the static UI join hint; F0A3
+// stays unassigned. Never take ownership of the retail 8167/8168 cache keys.
+constexpr std::uint16_t kOpenQuotePair=0xf0a4,kCloseQuotePair=0xf0a5;
 // U+E000..E05E strict CP932 F040..F09F, skipping the invalid trail 7F.
 constexpr std::uint16_t ascii_pair(unsigned i){return std::uint16_t(0xf040+i+(i>=63));}
 int ascii_index(std::uint16_t pair){return pair>=0xf040&&pair<=0xf09f&&pair!=0xf07f?int(pair-0xf040-(pair>0xf07f)):-1;}
-bool virtual_pair(std::uint16_t pair){return ascii_index(pair)>=0||pair==kEllipsisPair||pair==kNumeroPair;}
+bool virtual_pair(std::uint16_t pair){return ascii_index(pair)>=0||pair==kEllipsisPair||pair==kNumeroPair||pair==kOpenQuotePair||pair==kCloseQuotePair;}
+// Both the layout and the journal resolve these codes for every glyph.
+// Build the inverse from the same CP932 table, including the two Yo slots.
+constexpr auto russian_by_pair=[] {
+    std::array<std::int8_t,0x8491-0x8440+1> index{};
+    index.fill(-1);
+    for(int i=0;i<kRussianCount;++i)index[kRussian[i]-0x8440]=std::int8_t(i);
+    return index;
+}();
 int glyph_index(std::uint16_t pair){
     if(pair==kEllipsisPair)return kEllipsisIndex;
     if(pair==kNumeroPair)return kNumeroIndex;
-    auto ru=std::find(std::begin(kRussian),std::end(kRussian),pair);
-    if(ru!=std::end(kRussian))return int(ru-std::begin(kRussian));
+    if(pair==kOpenQuotePair)return kOpenQuoteIndex;
+    if(pair==kCloseQuotePair)return kCloseQuoteIndex;
+    if(pair>=0x8440 && pair<=0x8491)return russian_by_pair[pair-0x8440];
     auto i=ascii_index(pair);return i<0?-1:kRussianCount+i;
 }
-char32_t glyph_scalar(int i){return i==kNumeroIndex?U'№':i==kEllipsisIndex?U'…':i<kRussianCount?scalar(i):char32_t(0x20+i-kRussianCount);}
+char32_t glyph_scalar(int i){
+    if(i==kOpenQuoteIndex)return U'«';
+    if(i==kCloseQuoteIndex)return U'»';
+    return i==kNumeroIndex?U'№':i==kEllipsisIndex?U'…':i<kRussianCount?scalar(i):char32_t(0x20+i-kRussianCount);
+}
 Hash hash(const std::uint8_t *p,std::size_t n){return sha256({p,n});}
 Hash unhex(const char *s) {
     Hash h{};for(int i=0;i<32;++i){auto v=[](char c){return c<='9'?c-'0':c-'a'+10;};h[i]=std::uint8_t(v(s[2*i])*16+v(s[2*i+1]));}return h;
@@ -114,6 +133,7 @@ struct Target {
     std::string id() const { return "Event/"+std::to_string(event)+".evd:"+(is_choice()?"choice/"+std::to_string(group())+"/"+std::to_string(option()):"dialogue/"+std::to_string(ordinal)); }
 };
 struct Config {
+    Hash profile{};
     Mode mode{}; Bytes font,blob; std::map<std::uint32_t,EventSource> events; std::vector<Target> targets;
     std::array<Tile,kGlyphCount> tiles{}; std::array<NativeGlyphMetrics,kGlyphCount> metrics{}; NativeGlyphMetrics blank{};
     std::uint32_t guest_blob{}; bool heap_declined{},proportional{},virtual_ascii{};
@@ -122,7 +142,7 @@ struct Config {
 };
 Config config; Counters stats; bool attempted{}, cold_only{};
 struct Pending {bool used{};std::uint32_t event{},desc{},raw{},sp{};std::uint64_t generation{};};
-struct Active {bool used{};std::uint32_t event{},desc{},raw{},records{};std::uint64_t generation{};bool translated_choices{}; mutable ram_revision::Proof raw_proof{},desc_proof{},records_proof{}; mutable bool checked_choices{};};
+struct Active {bool used{};std::uint32_t event{},desc{},raw{},records{};std::uint64_t generation{};bool translated_choices{}; mutable ram_revision::Proof raw_proof{},desc_proof{},records_proof{}; mutable bool checked_choices{}; mutable std::uint32_t checked_actor_forms{};};
 void retire(Active &value){if(value.used)at1_ui_text::unbind_external(value.generation);value={};}
 std::array<Pending,16> pending{}; std::array<Active,16> active{}; std::uint64_t generation{};
 struct Selection {bool used{};std::size_t target{};Active source{};std::uint32_t sp{};};
@@ -135,8 +155,15 @@ struct Slot {
     // Run starts keyed by ordinary-operation index (stable through CR insertion).
     std::vector<std::pair<std::size_t,std::uint16_t>> local_scales;
     mutable ram_revision::Proof layout_proof{};
+    // Only populated for authored campaign plans during a review.
+    std::uint32_t review_target=kNoTarget;
+    std::uint64_t review_instance{};
+    unsigned review_rows{};
+    std::uint16_t adaptive_width_extra{};
 };
 std::array<Slot,5> slots{};
+namespace review=::at1::dialogue_review;
+std::uint64_t review_instance{};
 bool span(std::uint32_t a,std::size_t n){return a>=0x100000 && a<kRamSize && n<=kRamSize-a;}
 bool overlap(std::uint32_t a,std::size_t n,std::uint32_t b,std::size_t m){return std::uint64_t(a)<std::uint64_t(b)+m && std::uint64_t(b)<std::uint64_t(a)+n;}
 bool equal_guest(std::uint32_t p,std::span<const std::uint8_t> b){
@@ -390,14 +417,39 @@ bool guest_binding(const Cpu &c) {
     for(unsigned i=0;i<15;++i){auto p=ld32(0x58ddb0+4*i);if(!span(p,2)||ld8(p)!=(kKinsoku[i]>>8)||ld8(p+1)!=(kKinsoku[i]&255))return false;}
     return ld32(0x58ddb0+60)==0;
 }
-bool descriptor(const Active &p,const EventSource &c) {
+enum class DescriptorPhase { parsed, live };
+bool descriptor(const Active &p,const EventSource &c,DescriptorPhase phase=DescriptorPhase::live) {
     if(!span(p.desc,0x332)||!equal_owned(p.raw_proof,p.raw,c.evd)||!span(p.records,c.records.size()*24)||ld32(p.desc)!=c.records.size()||ld32(p.desc+4)!=p.records)return false;
     if(overlap(p.raw,c.evd.size(),p.desc,0x332)||overlap(p.raw,c.evd.size(),p.records,c.records.size()*24)||overlap(p.desc,0x332,p.records,c.records.size()*24))return false;
-    if(!p.records_proof.check(p.records,c.records.size()*24,[&]{
-    for(std::size_t i=0;i<c.records.size();++i){auto &r=c.records[i];auto a=p.records+std::uint32_t(i)*24;
-        if(ld16(a)!=std::uint16_t(r.h[0])||ld32(a+4)!=r.h[1]||ld32(a+8)!=r.h[2]||ld32(a+12)!=r.h[3]||ld16(a+16)!=std::uint16_t(r.h[4])||ld8(a+18)!=std::uint8_t(r.h[4]>>16)||ld32(a+20)!=p.raw+r.offset)return false;
-    }
-    return true;}))return false;
+    const auto forms_base=ld16(0x5745da),forms_alternate=ld16(0x5745de);
+    const auto forms=std::uint32_t(forms_base)|(std::uint32_t(forms_alternate)<<16);
+    if(p.checked_actor_forms!=forms){p.records_proof={};p.checked_actor_forms=forms;}
+    const auto delta=std::uint32_t(int(std::int16_t(forms_alternate))-int(std::int16_t(forms_base)));
+    const auto records_match=[&]{
+        for(std::size_t i=0;i<c.records.size();++i){
+            const auto &r=c.records[i];const auto a=p.records+std::uint32_t(i)*24;
+            const auto kind=std::uint16_t(r.h[0]);
+            // The paired retail EVD-context passes at 195738/195864 can
+            // rebind the actor at +8 (19581c/195948) and portrait at +12
+            // (1957b8/1958e4) after parser completion. Those live operands
+            // are consumed by the game, not used to select translated text.
+            const auto actor=ld32(a+8),portrait=ld32(a+12);
+            const bool live=phase==DescriptorPhase::live;
+            bool actor_matches=actor==r.h[2];
+            if(!actor_matches && live && kind>=1 && kind<=3 && r.h[2]>=150 && r.h[2]<164) {
+                // Both native passes use the signed difference of these live
+                // actor-table members (s16 at table +2/+6).
+                actor_matches=actor==r.h[2]+delta || actor==r.h[2]-delta;
+            }
+            const bool portrait_matches=portrait==r.h[3] ||
+                (live && r.h[1]==3 && (portrait==r.h[3]+1u || portrait==r.h[3]-1u));
+            if(ld16(a)!=kind||ld32(a+4)!=r.h[1]||!actor_matches||!portrait_matches||ld16(a+16)!=std::uint16_t(r.h[4])||
+               ld8(a+18)!=std::uint8_t(r.h[4]>>16)||ld32(a+20)!=p.raw+r.offset)return false;
+        }
+        return true;
+    };
+    if(phase==DescriptorPhase::parsed ? !records_match() :
+       !p.records_proof.check(p.records,c.records.size()*24,records_match))return false;
     if(p.checked_choices!=p.translated_choices)p.desc_proof={};
     const bool valid=p.desc_proof.check(p.desc,0x332,[&]{
     for(int i=0;i<2;++i)if(ld32(p.desc+8+i*4)!=p.raw+c.vm[i])return false;
@@ -413,6 +465,46 @@ bool descriptor(const Active &p,const EventSource &c) {
     if(valid)p.checked_choices=p.translated_choices;
     return valid;
 }
+// Both the story compiler and loose editor encode «» as CP932 8167/8168.
+// That pair normally selects full-width retail tiles, forcing *all* glyphs
+// in the translated balloon down the stock path. Give paired quotes their
+// own proportional cache keys only in otherwise owned Russian prose. Leave
+// source bytes, control offsets and the number of reveal operations intact.
+void prepare_prose_quotes(Target &target) {
+    auto &b=target.replacement;
+    if(target.is_choice() || target.grammar!=Grammar::dialogue ||
+       std::find(b.begin(),b.end(),0x81)==b.end())return;
+    std::vector<std::size_t> offsets;
+    bool cyrillic=false,open=false;
+    for(std::size_t i=0;i+1<b.size();) {
+        if(b[i]<128) {
+            const std::string_view tail(reinterpret_cast<const char*>(b.data()+i),b.size()-i);
+            const auto token=at1_story_controls::ink_control(tail,target.grammar);
+            if(!token)return;
+            i+=token.consumed;
+            continue;
+        }
+        const auto pair=std::uint16_t(b[i]*256u+b[i+1]);
+        if(pair==0x8167 || pair==0x8168) {
+            if(pair!=(open ? 0x8168 : 0x8167))return;
+            open=!open;
+            offsets.push_back(i);
+        } else {
+            const auto index=glyph_index(pair);
+            if(index<0)return;
+            cyrillic|=index<kRussianCount;
+        }
+        i+=2;
+    }
+    if(!cyrillic || open || offsets.empty())return;
+    target.virtual_ascii=true;
+    for(auto at:offsets) {
+        const auto pair=b[at+1]==0x67 ? kOpenQuotePair : kCloseQuotePair;
+        b[at]=std::uint8_t(pair>>8);
+        b[at+1]=std::uint8_t(pair);
+    }
+}
+
 Slot plan_layout(const Target &target,std::uint32_t text) {
     Slot s;s.metric=true;s.d=ld16(text+22);s.h=ld16(text+24);s.v=ld16(text+28);
     require(s.d&&s.h&&ld16(text+26)==0&&(ld32(text+4)&15)==0&&ld16(text+174)==100&&ld16(text+176)==100,"proportional requires positive D/H, left alignment, zero gap and 100% object scale");
@@ -425,6 +517,7 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     auto cell_width=std::uint32_t(s.d);
     const auto &b=target.replacement;
     bool alternate_font=false;
+    bool russian_prose=target.grammar==Grammar::dialogue, has_cyrillic=false;
     for(std::size_t i=0;i+1<b.size();){
         if(auto token=story_alternate(b,i,target.grammar)){
             const auto metric=at1_story_controls::measure_alternate_font(token,ld16(text+174),s.d);
@@ -443,11 +536,12 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
             // letters in this run, not a CR. Keep this boundary indivisible.
             measured.push_back({std::uint32_t(i),n,metric->advance_fixed,metric->advance_fixed,
                                 metric->columns,0,false,false,false,false,false,b[i+n]>=128});
-            alternate_font=true;i+=n;continue;
+            alternate_font=true;russian_prose=false;i+=n;continue;
         }
         if(b[i]<128){
             auto token=at1_story_controls::parse(b,i,target.grammar);require(bool(token),"unsupported geometry/control before measurement");
             using Kind=at1_story_controls::Kind;
+            russian_prose &= token.kind==Kind::newline || token.kind==Kind::color;
             if(token.kind==Kind::newline){measured.push_back({std::uint32_t(i),token.consumed,0,0,0,0,false,false,true});}
             else if(token.kind==Kind::legacy_ascii){
                 // CS30 is TWO original ordinary fallback positions. Keep the
@@ -486,18 +580,171 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
         auto ink=std::uint32_t((std::uint64_t(metric.ink_right)*cell_width+23)/24);
         require(advance>0,"proportional quantized advance is zero");
         const auto ch=owned<0?char32_t{}:glyph_scalar(owned);
+        russian_prose &= owned>=0;
+        has_cyrillic |= (ch>=U'А' && ch<=U'я') || ch==U'Ё' || ch==U'ё';
         auto glyph=::at1::text_flow::glyph(std::uint32_t(i),std::uint16_t(pair),ch,advance,ink);
         // The virtual ASCII blank is part of the original story grammar.
         if(pair==ascii_pair(0))glyph.space=glyph.break_after=true;
         measured.push_back(glyph);++ordinary;i+=2;
     }
-    ::at1::text_flow::Layout planned;
-    const auto error=::at1::text_flow::plan(b,measured,std::uint32_t(width),planned);
-    require(error==::at1::text_flow::Error::none,::at1::text_flow::message(error));
+    namespace flow=::at1::text_flow;
+    namespace view=::at1::ui_coordinates::source;
+    constexpr int margin=::at1::dialogue_scene::edge_margin;
+    constexpr unsigned first_text=0xc3fbd8,last_text=first_text+5*480;
+    const auto slot=text-64;
+    // The setup has already selected style, speaker and tail at 13F224.
+    // 13FE24 adds the style-0 20px/16px padding on each side, 13FEC0
+    // adds the 24px header, and 13F7BC picks one tail quad. Reserve space
+    // for the original chrome before publishing a translated layout pointer.
+    const bool common=text>=first_text && text<last_text && (text-first_text)%480==0 &&
+        ld8(slot+18)==0;
+    unsigned line_limit=20;
+    auto width_limit=width;
+    if(common) {
+        const auto tail=ld8(slot+40);
+        const int tail_width=tail==3 ? 17 : tail==4 ? 35 : tail==5 ? 67 : tail==6 ? 74 : 0;
+        const int tail_height=tail==2 ? 35 : 0;
+        const int name_height=ld16(slot+42) ? 24 : 0;
+        width_limit=16u*(view::width-2*margin-40-tail_width);
+        const unsigned height_limit=16u*(view::height-2*margin-32-name_height-tail_height);
+        line_limit=std::min(20u,height_limit/(max_height+s.v));
+        require(line_limit,"translated dialogue row exceeds the common balloon safe area");
+        width=std::min(width,width_limit);
+    }
+    const auto decode=[&](unsigned at){
+        return translated_glyph_scalar(std::uint16_t(b[at]*256u+b[at+1]));
+    };
+    flow::mark_russian_links(measured,decode);
+    flow::Layout planned;
+    std::uint32_t layout_width{};
+    const auto attempt=[&](std::uint32_t available) {
+        layout_width=available;
+        const auto error=flow::plan(b,measured,available,planned,flow::Wrap::dialogue,line_limit);
+        // Keep full text at the same width when a phrase cannot fit or the
+        // extra line would overflow the original balloon or its byte budget.
+        if(error==flow::Error::width || error==flow::Error::lines || error==flow::Error::bytes)
+            return flow::plan(b,measured,available,planned,flow::Wrap::greedy,line_limit);
+        return error;
+    };
+    const auto nominal_width=std::uint32_t(width);
+    auto error=attempt(nominal_width);
+    const auto needs_room=[&] {
+        // A glued quote + letter can already exceed a very narrow frame
+        // before the greedy planner reaches its vertical limit.
+        return error==flow::Error::lines || (russian_prose && has_cyrillic && error==flow::Error::width);
+    };
+    if(common && needs_room() && width<width_limit) {
+        // Authored CR tokens are never removed and native metrics don't shrink.
+        for(auto candidate : {std::min(width*5/4,width_limit),std::min(width*3/2,width_limit),std::min(width*2,width_limit),width_limit}) {
+            if(candidate<=width)continue;
+            error=attempt(std::uint32_t(candidate));
+            if(!needs_room())break;
+            width=candidate;
+        }
+    }
+    require(error!=flow::Error::lines || !common,"translated dialogue exceeds the common balloon safe area; split the reply or shorten its lines");
+    require(error==flow::Error::none,flow::message(error));
+    if(russian_prose && has_cyrillic && planned.lines>1) {
+        // Keep the admitted row count; on an unsplittable phrase keep the
+        // proven original plan unchanged.
+        flow::mark_dialogue_prose(measured,decode);
+        flow::Layout candidate;
+        const auto reflow=[&](std::uint32_t available) {
+            return flow::plan(b,measured,available,candidate,flow::Wrap::dialogue_prose,planned.lines)
+                ==flow::Error::none;
+        };
+        // Long, authored paragraphs can turn into a stack of half-lines
+        // when each row just misses its original width. Restore *all* of the
+        // author's rows if they fit within a third more width. Never remove
+        // a CR, widen a nonstandard frame, or move past the chrome allowance.
+        const auto authored=1u+unsigned(std::count_if(measured.begin(),measured.end(),
+            [](const auto &token){return token.newline;}));
+        if(common && layout_width==nominal_width && authored>=2 && planned.lines>=4 && planned.lines>authored) {
+            const auto cap=std::min(nominal_width+nominal_width/3u,std::uint32_t(width_limit));
+            if(cap>nominal_width &&
+               flow::plan(b,measured,cap,candidate,flow::Wrap::dialogue_prose,authored)==flow::Error::none &&
+               candidate.bytes==b) {
+                planned=std::move(candidate);
+                s.adaptive_width_extra=std::uint16_t(cap-nominal_width);
+            }
+        }
+        if(!s.adaptive_width_extra && reflow(layout_width)) {
+            planned=std::move(candidate);
+            // Give an awkward automatic cut at most one extra cell (and
+            // never >10%), not more rows or a different paragraph height.
+            // Make this exception only for the
+            // common frame we know how to keep, with its chrome, in view.
+            // A plan already widened for vertical fit is left alone.
+            if(common && layout_width==nominal_width && planned.prose_weak_breaks) {
+                const auto cap=std::min(nominal_width+std::min(unsigned(s.d),nominal_width/10u),
+                                        std::uint32_t(width_limit));
+                const auto step=std::max(1u,unsigned(s.d)/4u);
+                for(auto available=nominal_width;available<cap;) {
+                    available=std::min(available+step,cap);
+                    if(!reflow(available) || candidate.prose_weak_breaks>=planned.prose_weak_breaks ||
+                       candidate.prose_short_fragments>planned.prose_short_fragments ||
+                       candidate.prose_authored_rows!=planned.prose_authored_rows)continue;
+                    planned=std::move(candidate);
+                    s.adaptive_width_extra=std::uint16_t(available-nominal_width);
+                    break;
+                }
+            }
+        }
+    }
     if(alternate_font)validate_controls(tokens(b,true,target.grammar),tokens(planned.bytes,true,target.grammar));
     require(std::uint64_t(planned.lines)*(max_height+s.v)<=65535,"native proportional halfword height overflow");
+    if(review::range())s.review_rows=planned.lines;
     s.layout=std::move(planned.bytes);s.offsets=std::move(planned.offsets);s.advances=std::move(planned.advances);
     preflight(s.layout,255,target.grammar,s.d);return s;
+}
+// Decode only the plain proportional plan we can faithfully reconstruct.
+// Character indices and pens belong to that plan, not to the typewriter.
+void review_plan(std::uint64_t source,std::uint32_t slot,const Slot &plan,const Target &target) noexcept try {
+    std::string scalars, pens;
+    std::uint32_t pen=0;
+    std::size_t op=0;
+    bool plain=true, first=true;
+    using Kind=at1_story_controls::Kind;
+    const auto &bytes=plan.layout;
+    for(std::size_t i=0;i+1<bytes.size();) {
+        if(bytes[i]>=0x80) {
+            if(i+2>=bytes.size() || op>=plan.offsets.size() || plan.offsets[op]!=i) {plain=false;break;}
+            const auto code=translated_glyph_scalar(std::uint16_t(bytes[i]*256u+bytes[i+1]));
+            if(!code) {plain=false;break;}
+            if(!first)scalars+=',';
+            scalars+=std::to_string(unsigned(code));first=false;
+            pen+=plan.advances[op++];
+            i+=2;
+        } else {
+            const auto token=at1_story_controls::parse(bytes,i,target.grammar);
+            if(!token || (token.kind!=Kind::newline && token.kind!=Kind::color)) {plain=false;break;}
+            if(token.kind==Kind::newline) {
+                scalars+=';';first=true;
+                pens+=std::to_string(pen)+',';pen=0;
+            }
+            i+=token.consumed;
+        }
+    }
+    plain &= op==plan.advances.size();
+    pens+=std::to_string(pen);
+    std::fprintf(stderr,"[at1-dialogue-review] kind=plan source=%llu epoch=%llu slot=%u id=Event/%u.evd:dialogue/%u instance=%llu rows=%u scalars=%s pens16=%s adaptive_width_extra16=%u\n",
+        static_cast<unsigned long long>(source),static_cast<unsigned long long>(scene_source::visual_epoch),
+        slot,target.event,target.ordinal,static_cast<unsigned long long>(plan.review_instance),plan.review_rows,
+        plain && !scalars.empty() ? scalars.c_str() : "-",plain ? pens.c_str() : "-",unsigned(plan.adaptive_width_extra));
+} catch (const std::bad_alloc &) { /* A review cannot revoke an admitted layout. */ }
+
+std::uint32_t publish_layout(std::uint32_t slot,Slot &&planned,std::uint64_t owner) {
+    const auto index=(slot-0xc3fb98)/480;
+    const auto pointer=config.guest_blob+std::uint32_t(config.blob.size())+index*kLayoutStride;
+    const auto size=planned.layout.size();
+    require(index<slots.size() && size<=kLayoutStride && span(pointer,kLayoutStride),"derived slot slice bound");
+    copy_to_ram(pointer,planned.layout.data(),size);
+    fill_ram(pointer+std::uint32_t(size),0,kLayoutStride-size);
+    planned.generation=owner;
+    planned.pointer=pointer;
+    slots[index]=std::move(planned);
+    st8(slot+0x5e,255); // The validated layout owns all line breaks.
+    return pointer;
 }
 bool slot_metric_advance(Cpu &c,std::uint32_t pc) {
     auto text=pc==0x1321d4?c.r[17].w[0]:c.r[16].w[0];
@@ -583,6 +830,7 @@ dialogue::PortraitLink linked_portrait(std::uint32_t state,const anchor::Invocat
 // name minimum-height and tail placement, BEFORE list draw/pointer capture.
 // Move the complete native composition, never a text-only overlay or viewport.
 bool fit_balloon(Cpu &c) {
+    namespace source=::at1::ui_coordinates::source;
     if(config.mode!=Mode::present||!config.proportional)return false;
     const auto state=c.r[17].w[0],sp=c.r[29].w[0];
     if(state<0xc3fba8||state>=0xc40508||(state-0xc3fba8)%480)return false;
@@ -607,7 +855,7 @@ bool fit_balloon(Cpu &c) {
             equal_owned(owned.layout_proof,owned.pointer,owned.layout),"published dialogue safe-area binding drift; terminate session");
     constexpr unsigned frame=0x4177b0;
     const int w=int(ld32(sp+16)),h=int(ld32(sp+20));
-    require(w>0&&w<=640&&h>0&&h<=448&&ld32(frame+16)==unsigned(w)&&ld32(frame+20)==unsigned(h)&&
+    require(w>0&&w<=source::width&&h>0&&h<=source::height&&ld32(frame+16)==unsigned(w)&&ld32(frame+20)==unsigned(h)&&
             ld32(frame)==0x410dd0&&ld16(frame+12)==14&&ld32(frame+9*48)==0,
             "translated balloon cannot fit native safe area / common body drift");
     int left=0,top=0,right=w,bottom=h;
@@ -617,7 +865,7 @@ bool fit_balloon(Cpu &c) {
     // Header frame and name ink are inside the unchanged original 116x24 name
     // region. Include that region even for short bodies; never guess from text.
     if(std::int16_t(ld16(frame+48+8))>=0){
-        require(ld32(frame+48)==0x410d80&&ld16(frame+48+12)==25,"native name frame drift");
+        require(ld32(frame+48)==0x410d80&&ld16(frame+48+12)==25&&ld32(frame+64)<=source::width,"native name frame drift");
         include(std::int16_t(ld16(frame+52)),std::int16_t(ld16(frame+54)),int(ld32(frame+64)),27);
     }
     if(std::int16_t(ld16(frame+96+8))>=0){
@@ -626,7 +874,8 @@ bool fit_balloon(Cpu &c) {
                 ld16(0x40ff80+name*20+10)==116&&ld16(0x40ff80+name*20+12)==24,"native name image drift");
         include(std::int16_t(ld16(frame+100)),std::int16_t(ld16(frame+102)),116,24);
     }
-    std::optional<::at1::dialogue_scene::Rect> actor_tip, rigid;
+    std::optional<dialogue::Rect> actor_tip;
+    dialogue::Rect rigid;
     for(unsigned i=3;i<=7;++i){
         auto rec=frame+i*48;if(std::int16_t(ld16(rec+8))<0)continue;
         // Native kind3 (116710 -> 114788 -> 113e98) reverses U, not the
@@ -641,58 +890,75 @@ bool fit_balloon(Cpu &c) {
                 !ld16(resource+16)&&!ld16(resource+18),"native tail sprite drift");
         const int x=std::int16_t(ld16(rec+4)),y=std::int16_t(ld16(rec+6));
         const int w=ld16(resource+10),h=ld16(resource+12);
-        if (i==7) {actor_tip={{x,y,x+w,y+h}};rigid={{left,top,right,bottom}};}
+        if (i==7) {actor_tip={{x,y,x+w,y+h}};rigid={left,top,right,bottom};}
         include(x,y,w,h);
     }
     // Record8 is an unrelated optional text label, not a portrait. The common
     // named body has no portrait record: authored splash/foreground stays put.
     if(std::int16_t(ld16(frame+8*48+8))>=0)return false;
-    constexpr int safe_left=8,safe_top=8,safe_right=632,safe_bottom=440;
-    require(right-left<=safe_right-safe_left&&bottom-top<=safe_bottom-safe_top,
+    constexpr int margin=dialogue::edge_margin;
+    require(right-left<=source::width-2*margin && bottom-top<=source::height-2*margin,
             "translated balloon decoration exceeds native safe area; pagination/layout required");
     const int x=std::int32_t(c.r[6].w[0]),y=std::int32_t(c.r[7].w[0]);
-    // int64 prevents malformed anchor overflow; only a minimal translation.
-    const auto dx=std::clamp<std::int64_t>(x,safe_left-left,safe_right-right)-x;
-    const auto dy=std::clamp<std::int64_t>(y,safe_top-top,safe_bottom-bottom)-y;
-    c.r[6].sd[0]=std::int32_t(std::int64_t(x)+dx);c.r[7].sd[0]=std::int32_t(std::int64_t(y)+dy);
-    auto origin=c.r[19].w[0];
-    st32(origin,std::uint32_t(std::int64_t(std::int32_t(ld32(origin)))+dx));
-    st32(origin+4,std::uint32_t(std::int64_t(std::int32_t(ld32(origin+4)))+dy));
-    // The safe area applies from the first visible frame. Only a proven
-    // portrait may additionally move the whole composition during the fade.
-    if (draw_scope && (!chrome_only || portrait)) {
-        const auto scale=::at1::camera::active_x_scale();
-        const auto baseline_x=std::int32_t(c.r[6].w[0]),baseline_y=std::int32_t(c.r[7].w[0]);
-        std::optional<anchor::Plan> plan;
+    const int bx=std::clamp(x,margin-left,source::width-margin-right);
+    const int by=std::clamp(y,margin-top,source::height-margin-bottom);
+    const auto at_root=[&](dialogue::Rect r) {
+        return dialogue::Rect{r.left+bx,r.top+by,r.right+bx,r.bottom+by};
+    };
+    dialogue::Placement placement{at_root({left,top,right,bottom}),x,bx};
+    const auto scale=::at1::camera::active_x_scale();
+    const int portrait_dx=dialogue::portrait_offset(placement,scale,portrait);
+
+    // Fades have no ink draw to move the chrome at scene submission.
+    // Apply each delta once to the complete composition and its text pen.
+    const int root_x=bx+(chrome_only ? portrait_dx : 0);
+    const auto origin=c.r[19].w[0];
+    c.r[6].sd[0]=root_x;
+    c.r[7].sd[0]=by;
+    if(root_x!=x)st32(origin,ld32(origin)+std::uint32_t(root_x)-std::uint32_t(x));
+    if(by!=y)st32(origin+4,ld32(origin+4)+std::uint32_t(by)-std::uint32_t(y));
+    if(!draw_scope || chrome_only)return false;
+
+    if(const auto source_token=review::ee_source()) {
+        // These are the authenticated native frame, name image and chrome
+        // extents at the fallback root, before an optional renderer-wide move.
+        const auto bounds=review::rectangle(placement.baseline);
+        const auto body=review::rectangle(at_root({0,0,w,h}));
+        const auto named=std::int16_t(ld16(frame+96+8))>=0;
+        const auto has_bar=std::int16_t(ld16(frame+48+8))>=0;
+        std::array<char,64> name{},bar{};
+        if(named) {
+            const int x=std::int16_t(ld16(frame+100)),y=std::int16_t(ld16(frame+102));
+            name=review::rectangle(at_root({x,y,x+116,y+24}));
+        }
+        if(has_bar) {
+            const int x=std::int16_t(ld16(frame+52)),y=std::int16_t(ld16(frame+54));
+            bar=review::rectangle(at_root({x,y,x+int(ld32(frame+64)),y+27}));
+        }
+        std::array<char,72> id{};
+        if(owned.review_target<config.targets.size()) {
+            const auto &target=config.targets[owned.review_target];
+            std::snprintf(id.data(),id.size(),"Event/%u.evd:dialogue/%u",target.event,target.ordinal);
+        }
+        std::fprintf(stderr,"[at1-dialogue-review] kind=box source=%llu epoch=%llu slot=%u id=%s instance=%llu body=%s outer=%s name=%s name_frame=%s safe=%d,%d,%d,%d\n",
+            static_cast<unsigned long long>(source_token),static_cast<unsigned long long>(scene_source::visual_epoch),
+            slot,id[0] ? id.data() : "-",static_cast<unsigned long long>(owned.review_instance),body.data(),bounds.data(),
+            named ? name.data() : "-",has_bar ? bar.data() : "-",
+            margin,margin,source::width-margin,source::height-margin);
+    }
+
+    std::optional<anchor::Plan> plan;
+    if(author_current && actor_tip && !phase && !ld32(state+16)) {
         const auto descriptor_dx=std::int32_t(ld32(c.r[15].w[0]+12));
         const auto layout_x=std::int32_t(ld32(sp+32));
-        if(author_current && actor_tip && rigid && !ld8(state+3) && !ld32(state+16) &&
-            std::int64_t(layout_x)+descriptor_dx==x) {
-            const auto origin=[&](::at1::dialogue_scene::Rect r) {
-                return ::at1::dialogue_scene::Rect{r.left+baseline_x,r.top+baseline_y,r.right+baseline_x,r.bottom+baseline_y};
-            };
-            plan=actor_source.prepare(balloon_draw,{origin(*rigid),origin(*actor_tip),x,baseline_x,actor_tip->left,
+        if(std::int64_t(layout_x)+descriptor_dx==x)
+            plan=actor_source.prepare(balloon_draw,{at_root(rigid),at_root(*actor_tip),x,bx,actor_tip->left,
                 std::int32_t(ld32(state+32)),std::int32_t(ld32(state+40)),descriptor_dx},scale);
-        }
-        dialogue::Placement placement{
-            {baseline_x+left,baseline_y+top,baseline_x+right,baseline_y+bottom},x,baseline_x};
-        if (plan)portrait={};
-        const int portrait_dx=dialogue::portrait_offset(placement,scale,portrait);
-        if (chrome_only) {
-            // During the authored fade the parent draws only this frame and
-            // tail. Place both at the completed portrait's anchor before the
-            // list runs, so opacity and reveal width cannot change the dock.
-            if (portrait_dx) {
-                c.r[6].sd[0]=baseline_x+portrait_dx;
-                st32(origin,std::uint32_t(std::int32_t(ld32(origin))+portrait_dx));
-            }
-            return false;
-        }
-        if (portrait_dx)placement.original_x=baseline_x+portrait_dx;
-        else portrait={};
-        dialogue::begin(slot,caller,context,placement,bool(plan),plan ? plan->body_dx : 0,plan ? plan->tip_dx : 0,
-            portrait);
     }
+    if(!plan && portrait_dx)placement.original_x=bx+portrait_dx;
+    else portrait={};
+    dialogue::begin(slot,caller,context,placement,bool(plan),plan ? plan->body_dx : 0,plan ? plan->tip_dx : 0,
+        portrait);
     return false;
 }
 void parse_source(EventSource &c) {
@@ -729,7 +995,11 @@ std::uint16_t &bind_source_span(Target &t,EventSource &source) {
 
 std::uint16_t russian_cp932(char32_t c){int i=russian_index(c);return i<0?0:kRussian[i];}
 std::uint16_t translated_ascii_cp932(char32_t c){return c>=0x20&&c<=0x7e?ascii_pair(unsigned(c-0x20)):0;}
-std::uint16_t translated_glyph_cp932(char32_t c){return c==U'№'?kNumeroPair:c==U'…'?kEllipsisPair:c>=0x20&&c<=0x7e?translated_ascii_cp932(c):russian_cp932(c);}
+std::uint16_t translated_glyph_cp932(char32_t c){
+    if(c==U'«')return kOpenQuotePair;
+    if(c==U'»')return kCloseQuotePair;
+    return c==U'№'?kNumeroPair:c==U'…'?kEllipsisPair:c>=0x20&&c<=0x7e?translated_ascii_cp932(c):russian_cp932(c);
+}
 char32_t translated_glyph_scalar(std::uint16_t pair){auto i=glyph_index(pair);return i<0?0:glyph_scalar(i);}
 
 ChoiceLiteral choice_literal(std::span<const std::uint8_t> source) {
@@ -766,10 +1036,17 @@ bool rasterize_russian(char32_t c,const NativeFontConfig &font,Tile &out,std::st
     if(russian_index(c)<0&&!(c==U' '&&metrics)){out.fill(0);error="not one of the 66 Russian letters";return false;}
     return rasterize_glyph(c,font,out,error,metrics,0);
 }
-bool configure(const std::filesystem::path &package,const ColdTextElf &source_elf,const EventFileReader &read_event,Mode mode,
-               const NativeFontConfig &font,std::string &error,const std::filesystem::path &edit_path) {
+struct StoryCandidate {
+    Config next;
+    ::at1::identity::Sha256 profile;
+};
+void DiscardStory::operator()(StoryCandidate *story) const {delete story;}
+
+PreparedStory prepare_story(const std::filesystem::path &package,const ColdTextElf &source_elf,
+                            const EventFileReader &read_event,Mode mode,bool proportional,
+                            std::string &error,const std::filesystem::path &edit_path) {
     const auto elf=source_elf.bytes();
-    error.clear();if(attempted){error="configure is cold-boot/process-once; hot toggle refused";return false;}attempted=true;
+    error.clear();
     try {
         require(mode==Mode::observe_only||mode==Mode::present,"unknown presentation mode");
         auto bytes=read_file(package,64u<<20);require(bytes.size()>=140,"package too short");
@@ -786,8 +1063,11 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
         require(source_elf.supported(),"actual ELF hash drift");
         // Full archive provenance is checked at import/offline. Startup only
         // needs the source EVDs this package will actually translate.
-        Config next;next.mode=mode;next.proportional=font.proportional;auto count=r.u32();
+        PreparedStory story(new StoryCandidate);
+        auto &next=story->next;
+        next.mode=mode;next.proportional=proportional;auto count=r.u32();
         require(count<=kMaxTargets,"target count bound");
+        next.targets.reserve(count);
         unsigned edited_parts=0,edited_records=0;
         constexpr std::size_t font_start = 0x545ef0, font_size = 4558;
         require(elf.size() >= font_start + font_size, "retail font source bound");
@@ -827,9 +1107,10 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
                     edited_records+=changed!=0;
                     edits.erase(edit);
                 }
+                if(proportional)prepare_prose_quotes(t);
                 // Proportional dialogue is published from the live slot's layout.
                 // Only choices pass their original replacement bytes to the guest.
-                if (!font.proportional || t.is_choice()) {
+                if (!proportional || t.is_choice()) {
                     require(next.blob.size()+t.replacement.size()+32<=(4u<<20),"session text blob bound");
                     t.blob_offset=std::uint32_t(next.blob.size());
                     next.blob.insert(next.blob.end(),t.replacement.begin(),t.replacement.end());
@@ -847,6 +1128,26 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
         if(!edits.empty())throw edit_error(edits.begin()->second.begin()->second.line,
                                           "record absent from package: "+edits.begin()->first);
         next.virtual_ascii=std::any_of(next.targets.begin(),next.targets.end(),[](const auto &t){return t.virtual_ascii;});
+        if(!edit_path.empty())std::fprintf(stderr,"[at1-text-edits] edited_parts=%u edited_records=%u\n",edited_parts,edited_records);
+        // Bind the admitted story package, *effective* replacements (including
+        // edited proportional dialogue not stored in the shared pool), and
+        // actual rendered glyphs. Never reopen mutable files during F5/F8.
+        auto &profile=story->profile;
+        profile.update(std::span(bytes).last(32));
+        for(const auto &t:next.targets)profile.update(t.replacement); // NUL terminated
+        return story;
+    }catch(const std::exception &e){error=e.what();return {};}
+}
+
+bool install_story(PreparedStory story,const NativeFontConfig &font,std::string &error) {
+    if(attempted){error="configure is cold-boot/process-once; hot toggle refused";return false;}
+    attempted=true;
+    if(!story)return false;
+    try {
+        auto &next=story->next;
+        const auto count=next.targets.size();
+        const auto mode=next.mode;
+        require(font.proportional==next.proportional,"story font layout mode changed during preparation");
         if(count&&mode==Mode::present){
             require(!font.file.empty(),"missing bundled font for translated text");
             const bool ascii=next.virtual_ascii;
@@ -860,9 +1161,21 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
         if(count&&mode==Mode::present&&font.proportional){Tile ignored;std::string why;
             require(rasterize_russian(U' ',font,ignored,why,&next.blank),why.c_str());
             require(next.blob.size()+5*kLayoutStride<=(4u<<20),"canonical plus five derived buffers exceed heap blob bound");}
-        if(!edit_path.empty())std::fprintf(stderr,"[at1-text-edits] edited_parts=%u edited_records=%u\n",edited_parts,edited_records);
+        auto &profile=story->profile;
+        for(const auto &tile:next.tiles)profile.update(tile);
+        state::Writer metrics;
+        for(auto &metric:next.metrics)metrics.fields(metric.advance,metric.ink_right);
+        metrics.fields(next.blank.advance,next.blank.ink_right);
+        profile.update(metrics.out);
+        next.profile=profile.finish();
         config=std::move(next);cold_only=count!=0;return true;
     }catch(const std::exception &e){error=e.what();return false;}
+}
+bool configure(const std::filesystem::path &package,const ColdTextElf &source_elf,const EventFileReader &read_event,Mode mode,
+               const NativeFontConfig &font,std::string &error,const std::filesystem::path &edit_path) {
+    auto story=attempted ? PreparedStory{} :
+        prepare_story(package,source_elf,read_event,mode,font.proportional,error,edit_path);
+    return install_story(std::move(story),font,error);
 }
 bool state_requires_cold_boot(){return cold_only||at1_ui_text::state_requires_cold_boot()||at1_name_text::state_requires_cold_boot();}
 bool supports_elf(std::span<const std::uint8_t> elf) { return !RetailElf(elf).bytes().empty(); }
@@ -897,7 +1210,7 @@ bool ensure_external_text_blob(Cpu &c,std::uint32_t pc,std::string &error){
         return false;
     }
     require(span(base,config.blob.size())&&(base&15)==0,"checked heap returned invalid blob");
-    for(std::size_t i=0;i<config.blob.size();++i)st8(base+std::uint32_t(i),config.blob[i]);
+    copy_to_ram(base,config.blob.data(),config.blob.size());
     config.guest_blob=base;config.blob_proof={};
     require(equal_owned(config.blob_proof,base,config.blob),"immutable text pool publication drift");return true;
 }
@@ -906,7 +1219,7 @@ std::uint32_t external_text_address(std::uint32_t offset,std::size_t bytes){
     for(const auto &[start,size]:config.external_ranges)if(offset>=start&&offset-start<=size&&bytes<=size-(offset-start)){
         const auto pointer=config.guest_blob+offset;
         if(!span(pointer,bytes))return 0;
-        for(std::size_t i=0;i<bytes;++i)if(ld8(pointer+std::uint32_t(i))!=config.blob[offset+i])return 0;
+        if(std::memcmp(ram_access_range(pointer,bytes),config.blob.data()+offset,bytes))return 0;
         return pointer;
     }
     return 0;
@@ -944,12 +1257,9 @@ bool present_external_dialogue(Cpu &c,std::uint32_t source,std::span<const std::
     // From this point, never catch a fatal partial allocator execution.
     if(!ensure_external_text_blob(c,0x13f2e8,error))return false;
     require(equal_owned(config.blob_proof,config.guest_blob,config.blob),"immutable UI dialogue pool drift; cold process restart required");
-    const auto index=(slot-0xc3fb98)/480;
-    const auto pointer=config.guest_blob+std::uint32_t(config.blob.size())+index*kLayoutStride;
-    require(span(pointer,kLayoutStride),"derived UI slot span bound");
-    for(unsigned i=0;i<kLayoutStride;++i)st8(pointer+i,i<planned.layout.size()?planned.layout[i]:0);
-    planned.generation=++generation;planned.pointer=pointer;slots[index]=std::move(planned);
-    st8(slot+0x5e,255);c.r[16].sd[0]=pointer;published=pointer;return true;
+    published=publish_layout(slot,std::move(planned),++generation);
+    c.r[16].sd[0]=published;
+    return true;
 }
 void report(){
     at1_ui_text::report();
@@ -1026,12 +1336,72 @@ bool parser_complete(Cpu &c) {
         Active a{true,witness.event,witness.desc,witness.raw,span(witness.desc,8)?ld32(witness.desc+4):0,witness.generation};
         for(auto &old:active)if(old.used){const auto &bound=config.events.at(old.event);
             if(overlap(a.records,t.records.size()*24,old.desc,0x332)||overlap(a.records,t.records.size()*24,old.raw,bound.evd.size())||overlap(a.records,t.records.size()*24,old.records,bound.records.size()*24))retire(old);}
-        if(!guest_binding(c)||!equal_owned(config.font_proof,0x644ef0,config.font)||!descriptor(a,t)){++stats.refusals;return false;}
+        if(!guest_binding(c)||!equal_owned(config.font_proof,0x644ef0,config.font)||!descriptor(a,t,DescriptorPhase::parsed)){++stats.refusals;return false;}
         for(auto &v:active)if(!v.used){v=a;++stats.source_matches;return false;}
         ++stats.refusals;return false;
     }
     return false;
 }
+static void bind_choices(const Active &a,const EventSource &source) {
+    if(!at1_ui_text::state_requires_cold_boot())return;
+    std::string why;
+    for(auto index:source.choice_targets){
+        const auto &t=config.targets[index];
+        if(!at1_ui_text::bind_external(a.generation,a.raw+t.offset,t.original,
+                config.guest_blob+t.blob_offset,t.replacement,why))throw std::runtime_error(why);
+    }
+}
+
+static bool idle_pool(std::uint32_t base) {
+    // No dialogue can retain a derived layout or an in-progress selection.
+    for(unsigned i=0;i<slots.size();++i)if(ld16(0xc3fb98+480*i)!=0xffff)return false;
+    return !(base&15) && base>=RetailElf::guest_base+RetailElf::memory_size &&
+        span(base,config.blob.size()+slots.size()*kLayoutStride) &&
+        equal_guest(base,config.blob) && equal_guest(0x644ef0,config.font);
+}
+bool checkpoint_identity(Hash &digest) {
+    Hash ui;
+    if(!cold_only || config.mode!=Mode::present || !config.proportional ||
+       selected.used || std::ranges::any_of(pending,&Pending::used) ||
+       !idle_pool(config.guest_blob) || !at1_ui_text::checkpoint_identity(ui))return false;
+    ::at1::identity::Sha256 profile;
+    profile.update(config.profile);
+    profile.update(ui);
+    profile.update(config.blob);
+    digest=profile.finish();
+    return true;
+}
+void checkpoint_state(state::Stream &s) {
+    s.tag("ru-evd");
+    auto base=config.guest_blob;
+    s.pod(base);
+    if(s.loading()){
+        // The restored heap already contains the allocation. Re-adopt it
+        // only after checking all immutable bytes and the five idle slots.
+        require(idle_pool(base),"invalid restored text pool or active dialogue");
+        config.guest_blob=base;
+        config.font_proof=config.blob_proof={};
+        pending={};active={};selected={};slots={};
+        actor_source.revoke();balloon_draw={};
+        at1_name_text::reset_timeline();
+        at1_ui_text::restore_checkpoint();
+    }
+    // Serialize only checked guest coordinates, never host proof caches,
+    // parser generations, pointers, layouts or translated source bytes.
+    for(auto &slot:active){
+        bool live=s.saving() && slot.used && descriptor(slot,config.events.at(slot.event));
+        s.pod(live);
+        if(!live)continue;
+        s.fields(slot.event,slot.desc,slot.raw,slot.records,slot.translated_choices);
+        if(s.loading()){
+            const auto &source=config.events.at(slot.event);
+            require(descriptor(slot,source),"restored EVD descriptor does not match the story package");
+            slot.used=true;slot.generation=++generation;
+            if(slot.translated_choices)bind_choices(slot,source);
+        }
+    }
+}
+
 bool translate_choices(Cpu &c) {
     if(config.targets.empty())return false;
     if(config.mode!=Mode::present)return false;
@@ -1044,10 +1414,7 @@ bool translate_choices(Cpu &c) {
         if(a.translated_choices||!span(a.desc,1111)||ld8(a.desc+1110)!=0||source.choice_targets.empty())return false;
         std::string error;if(!ensure_external_text_blob(c,0x18bdd0,error)){++stats.refusals;return false;}
         require(equal_owned(config.blob_proof,config.guest_blob,config.blob),"immutable choice text blob drift; cold process restart required");
-        if(at1_ui_text::state_requires_cold_boot())for(auto index:source.choice_targets){
-            const auto &t=config.targets[index];
-            require(at1_ui_text::bind_external(a.generation,a.raw+t.offset,t.original,config.guest_blob+t.blob_offset,t.replacement,error),error.c_str());
-        }
+        bind_choices(a,source);
         for(auto index:source.choice_targets){const auto &t=config.targets[index];
             st32(a.desc+16+t.group()*40+t.option()*4,config.guest_blob+t.blob_offset);}
         a.translated_choices=true;stats.substitutions+=source.choice_targets.size();
@@ -1089,13 +1456,17 @@ bool publish_dialogue(Cpu &c) {
         ++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s\n",t.id().c_str(),error.c_str());return false;}}
     require(equal_owned(config.blob_proof,config.guest_blob,config.blob),"immutable text blob drift; cold process restart required");
     auto index=(slot-0xc3fb98)/480;auto pointer=config.guest_blob+t.blob_offset;
-    if(config.proportional){
-        pointer=config.guest_blob+std::uint32_t(config.blob.size())+index*kLayoutStride;
-        require(span(pointer,kLayoutStride),"derived slot slice bound");
-        for(unsigned i=0;i<kLayoutStride;++i)st8(pointer+i,i<planned.layout.size()?planned.layout[i]:0);
-        planned.generation=selection.source.generation;planned.pointer=pointer;slots[index]=std::move(planned);
-        st8(slot+0x5e,255); // admitted <=254 pairs per hard-break run; no native autowrap
-    }else{slots[index].generation=selection.source.generation;slots[index].pointer=pointer;}
+    if(config.proportional) {
+        if(review::range()) {
+            planned.review_target=selection.target;
+            planned.review_instance=++review_instance;
+        }
+        pointer=publish_layout(slot,std::move(planned),selection.source.generation);
+        if(const auto source_token=review::ee_source())review_plan(source_token,slot,slots[index],t);
+    } else {
+        slots[index].generation=selection.source.generation;
+        slots[index].pointer=pointer;
+    }
     // Fixed mode changes only s0; proportional also publishes this T+30=255.
     // Native next instruction stores the owned pointer, then
     // the original measure/preload/typewriter/draw/count consume this pointer.
@@ -1112,7 +1483,7 @@ bool glyph_leaf(Cpu &c) {
     const auto &tile=config.tiles[owned];
     const auto dst=kCache+0x100+(slot/21)*24*256+(slot%21)*12;
     if(!span(dst,23*256+12)){++stats.refusals;return false;}
-    for(unsigned y=0;y<24;++y)for(unsigned x=0;x<12;++x)st8(dst+y*256+x,tile[y*12+x]);
+    for(unsigned y=0;y<24;++y)copy_to_ram(dst+y*256,tile.data()+y*12,12);
     st8(kDirty,1);++stats.glyphs;
     auto budget=std::int64_t(c.budget)-2601;c.budget=std::int32_t(std::max(budget,std::int64_t(std::numeric_limits<std::int32_t>::min())));
     c.pc=ra;if(c.budget<0&&preempt(c))c.pc=ra|kUnwind;return true;

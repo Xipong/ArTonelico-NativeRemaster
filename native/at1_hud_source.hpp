@@ -71,12 +71,20 @@ public:
     ~PartyCanvasScope() {active_party_canvas=previous_;}
 };
 struct PartyRoster {ScenePartyTicket ticket{}; unsigned count{};};
+// World space survives the source handoff. Only the displayed camera can
+// project a destination, including when a visual pose reuses this source.
+struct FieldMarker {
+    std::array<float,3> position{};
+    std::uint64_t camera{}, generation{}, viewport{};
+};
 // One source invocation per picture. This is a receipt for issued commands,
 // not renderer admission. No render callback or extra flush on EE Return.
 struct FrameRoster {
     std::uint64_t frame{};
     PartyRoster party;
     std::shared_ptr<const presented_geometry::Source> pointer;
+    FieldMarker marker{};
+    ps2::scene_source::CameraKey field_camera{};
 };
 // EE assembles one source at a time. Its existing ordered picture marker
 // carries the finished roster, including when the render owner is delayed.
@@ -90,6 +98,13 @@ struct RosterWriter {
     }
 };
 inline thread_local RosterWriter roster_writer;
+inline void publish_field(std::uint64_t frame,ps2::scene_source::CameraKey camera,
+                          std::uint64_t viewport,const std::array<float,3> *destination) {
+    if (frame<=roster_writer.sealed || !roster_writer.select(frame)) return;
+    auto &source=roster_writer.current;
+    source.field_camera=camera;
+    source.marker=destination ? FieldMarker{*destination,camera.identity,camera.generation,viewport} : FieldMarker{};
+}
 inline bool begin_party(const ScenePartyTicket &t) {
     if (t.epoch!=epoch.load(std::memory_order_acquire) || t.frame<=roster_writer.sealed || !roster_writer.select(t.frame)) return false;
     auto &slot=roster_writer.current.party;
@@ -111,10 +126,8 @@ inline FrameRoster seal_roster(std::uint64_t frame) {
     return writer.current.frame==frame ? std::exchange(writer.current,{}) : FrameRoster{};
 }
 inline bool valid(const TextureSource &source) noexcept {
-    using Id=ps2::at1_tim2_transfer::SourceIdentity;
-    const auto id=[](const auto &s){return Id{s.object,s.part,s.bank}.valid();};
     if(!source || (source.surface && (source.image || source.palette)) ||
-       !id(source.image) || !id(source.palette.image) || source.image.part)return false;
+       !source.image.valid() || !source.palette.image.valid() || source.image.part)return false;
     if(source.palette && (source.palette.image.part!=1 || source.palette.first>=512 ||
        (source.palette.count!=16 && source.palette.count!=256) ||
        source.palette.row>1023 || source.palette.column>1008 ||

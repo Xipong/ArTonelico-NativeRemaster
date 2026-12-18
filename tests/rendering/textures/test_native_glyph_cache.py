@@ -1,27 +1,16 @@
 """Pinned glyph uploads and both retail consumers through native resource IDs."""
-import os
-from pathlib import Path
-import shlex
-import subprocess
-import sys
-
 import pytest
+
 from native_compilation_fixture import assert_raw_mutations_rejected
-
-from retail_render_probe import texture_pc_function
-
-ROOT=Path(__file__).resolve().parents[3]
+from native_fixture_build import run_native
+from rendering.textures.texture_oracle import RUNTIME, author, author_pair, build_texture_probe, texture_inputs
+from retail_render_probe import load_stage
 
 
 @pytest.fixture(scope='module')
 def glyph_cache(tmp_path_factory):
-    raw=Path(os.environ.get('AT1_GENERATED',''))
-    elf=Path(os.environ.get('AT1_ELF',str(ROOT/'game-data/boot.elf')))
-    if not (raw/'unit_000C.cpp').is_file() or not elf.is_file():
-        pytest.skip('requires exact retail ELF and raw AOT')
-    sys.path.insert(0,str(ROOT/'tools'))
-    import instrument_glyph_cache_units as glyph
-    units={u:(raw/f'unit_{u}.cpp').read_text() for u in ('000B','000C','008F')}
+    raw, elf, units = texture_inputs('000C', '000B')
+    glyph = load_stage('instrument_glyph_cache_units')
     data=elf.read_bytes()
     native={u:glyph.instrument_unit(f'unit_{u}.cpp',units[u],data) for u in ('000B','000C')}
     mutations = []
@@ -34,34 +23,23 @@ def glyph_cache(tmp_path_factory):
     out=tmp_path_factory.mktemp('native-glyph-cache')
     assert_raw_mutations_rejected(out, mutations, raw=raw, elf=elf)
 
-    def wrap(name, text, lo, hi):
-        return '\n'.join(texture_pc_function(name, glyph.body(text, lo, hi), 'std::abort();')) + '\n'
-
     oracle=''
     for name,u,lo,hi in (
         ('uploads','000C',0x131708,0x131a8c),('text','000C',0x131c2c,0x131f14),
         ('record','000B',0x12cd90,0x12d158),('record_draw','000B',0x12de10,0x12de80),
         ('text_draw','000C',0x13233c,0x132510)):
-        oracle+=wrap('retail_'+name,units[u],lo,hi)+wrap('native_'+name,native[u],lo,hi)
-    oracle+=wrap('retail_setup',units['008F'],0x33e018,0x33e200)
+        oracle += author_pair(glyph.body, name, units[u], native[u], lo, hi)
+    oracle += author(glyph.body, 'retail_setup', units['008F'], 0x33e018, 0x33e200)
     (out/'glyph_oracle.inc').write_text(oracle)
-    cop=(ROOT/'upstream/runtime/runtime/src/cop.cpp').read_text()
+    cop=(RUNTIME / 'src/cop.cpp').read_text()
     (out/'glyph_cop.inc').write_text('namespace ps2 { unsigned g_vi24{};\n'+
         cop[cop.index('std::uint32_t cfc2('):cop.index('bool vu0_busy(')]+'\n}\n')
-    binary=out/'glyph-cache'
-    result=subprocess.run([*shlex.split(os.environ.get('CXX','clang++')),
-        '-std=c++20','-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-        '-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'native'),
-        '-I'+str(ROOT/'upstream/runtime/runtime/src/render/gpu'),'-I'+str(out),
-        str(Path(__file__).with_name('native_glyph_cache_cpu.cpp')),'-o',str(binary)],
-        capture_output=True,text=True,timeout=120)
-    assert result.returncode==0,result.stdout+result.stderr
-    return binary,elf
+    binary = build_texture_probe(out / 'glyph-cache', 'glyph_cache', no_pie=True,
+                                 includes=('native', RUNTIME / 'src/render/gpu', out))
+    return binary, elf
 
 
 @pytest.mark.parametrize('case',['constructors','updates','yield','guards','lifetime'])
 def test_native_glyph_source(glyph_cache,case):
-    binary,elf=glyph_cache
-    result=subprocess.run([binary,elf,case],capture_output=True,text=True,timeout=45,
-        env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
-    assert result.returncode==0 and f'PASS {case}' in result.stdout,result.stdout+result.stderr
+    run_native(*glyph_cache, case, timeout=45, expect=(f'PASS {case}',),
+               environment={'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})

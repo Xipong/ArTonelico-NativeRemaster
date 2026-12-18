@@ -55,7 +55,7 @@ NativeParameterArena<floor_polygon_words,At1VkBufferUsage_Storage> world_floor_p
 
 SceneBuffer world_floor_indices;
 
-SceneBuffer world_identity_roster,world_single_pose_roster;
+SceneBuffer world_identity_roster;
 
 NativeParameterArena<4,At1VkBufferUsage_Uniform> world_uv_operations;
 

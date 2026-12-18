@@ -106,7 +106,7 @@ def main():
     env.update({key: inherited[key] for key in allowed if key in inherited})
     env.update(LP_NUM_THREADS="4", PS2_NO_LIMIT="0", PS2_PRESENT_MODE="fifo", PS2_PRESENT_FPS="120",
         PS2_RENDER_PERCENT="100", PS2_WINDOW_WIDTH="640", PS2_WINDOW_HEIGHT="360",
-        PS2_PC_DEFAULT_CARD="1", PS2_FRAME_LATENCY="0", PS2_FULLSCREEN="0", PS2_AUDIO_BUFFER="1024",
+        PS2_FRAME_LATENCY="0", PS2_FULLSCREEN="0", PS2_AUDIO_BUFFER="1024",
         PS2_AUDIO_BACKGROUND="play", PS2_MASTER_VOLUME="100", PS2_PLAYER_LANGUAGE="japanese",
         PS2_PLAYER_SETTINGS=str(user / "player-settings.ini"), PS2_NO_WATCHDOG="1",
         PS2_FRAME_LOG=str(args.out / "frame.log"), AT1_SOURCE_ACK_ROUTE="1", AT1_VISUAL_TIMING="1",

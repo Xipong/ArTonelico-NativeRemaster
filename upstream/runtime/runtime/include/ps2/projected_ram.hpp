@@ -15,14 +15,19 @@ class ProjectedRam {
         std::shared_ptr<const DeviceRamBytes> source;
     };
     using Map=std::map<std::uint32_t,Slice>;
-    Map slices_;
     std::uint32_t begin_=0,end_=0;
-    // A search between two live slices proves the entire gap is CPU-owned.
-    // Repeated accesses there need no tree walk. All topology changes that
-    // can publish new bytes call update_bounds before returning to the EE.
-    mutable std::uint32_t gap_begin_{},gap_end_{};
+    // Alternating CPU spans between live device slices need no tree walk.
+    // Invalidate both proofs whenever the covered addresses change.
+    struct Interval {
+        std::uint32_t first{},end{};
+        bool contains(std::uint32_t at,std::uint32_t stop) const {
+            return first<=at && stop<=end;
+        }
+    };
+    mutable Interval gaps_[2]{};
+    Map slices_;
     void update_bounds() {
-        gap_end_=0;
+        gaps_[0]=gaps_[1]={};
         begin_=empty()?0:slices_.begin()->first;
         end_=empty()?0:slices_.rbegin()->second.end;
     }
@@ -32,8 +37,8 @@ class ProjectedRam {
         const auto previous_end=it==slices_.begin() ? 0u : std::prev(it)->second.end;
         if(previous_end>at)return std::prev(it);
         if(it!=slices_.end() && at<it->first) {
-            gap_begin_=previous_end;
-            gap_end_=it->first;
+            gaps_[1]=gaps_[0];
+            gaps_[0]={previous_end,it->first};
         }
         return it;
     }
@@ -49,20 +54,8 @@ class ProjectedRam {
 
 public:
     bool empty() const {return slices_.empty();}
-    std::uint32_t first_pending(std::uint32_t limit) const noexcept {return end_ ? begin_:limit;}
-    std::uint32_t end_pending() const noexcept {return end_;}
-    // The maximal CPU-owned interval containing at, or an empty interval
-    // when at is device-owned. Both outside edges avoid a tree traversal.
-    std::pair<std::uint32_t,std::uint32_t> cpu_gap(std::uint32_t at,std::uint32_t limit) const {
-        if(at<begin_)return {0,begin_};
-        if(at>=end_)return {end_,limit};
-        if(gap_begin_<=at && at<gap_end_)return {gap_begin_,gap_end_};
-        const auto it=first_overlap(at);
-        if(it!=slices_.end() && it->first<=at)return {at,at};
-        return {gap_begin_,gap_end_};
-    }
     bool intersects(std::uint32_t at,std::uint32_t end) const {
-        return at<end_ && begin_<end && !(gap_begin_<=at && end<=gap_end_);
+        return at<end_ && begin_<end && !gaps_[0].contains(at,end) && !gaps_[1].contains(at,end);
     }
     template<class F>
     void visit(std::uint32_t at,std::uint32_t end,F consume) const {
@@ -80,17 +73,19 @@ public:
         return std::min(end,std::max(it->first,at))-at;
     }
     void replace(std::uint32_t at,std::uint32_t end,std::shared_ptr<const DeviceRamBytes> source={}) {
-        // The usual whole-bank publication needs one node, not a temporary
-        // tree and a merge. Replacing the same surviving range needs no
-        // allocation at all; its extent/offset still describe the new value.
+        // Consecutive capture spans append in order. A previous bank
+        // can stay live while a current span is published again. Reuse an
+        // exact node, including after a split with a nonzero source offset.
         if(source) {
-            if(empty()) {
-                slices_.emplace(at,Slice{end,end-at,0,std::move(source)});
+            if(at>=end_ || end<=begin_) {
+                slices_.emplace_hint(at>=end_ ? slices_.end() : slices_.begin(),
+                                     at,Slice{end,end-at,0,std::move(source)});
                 update_bounds();
                 return;
             }
-            if(slices_.size()==1 && at==begin_ && end==end_) {
-                slices_.begin()->second=Slice{end,end-at,0,std::move(source)};
+            auto it=at==begin_ ? slices_.begin() : slices_.find(at);
+            if(it!=slices_.end() && it->second.end==end) {
+                it->second=Slice{end,end-at,0,std::move(source)};
                 return;
             }
         } else if(at<=begin_ && end>=end_) {
@@ -109,18 +104,22 @@ public:
         update_bounds();
     }
     struct Gap {std::uint32_t offset,bytes;};
-    using CpuGaps=std::vector<Gap>;
+    struct CpuGaps {
+        std::vector<Gap> spans;
+        std::vector<std::uint8_t> frozen;
+    };
 
     // No plan means plain memmove. Otherwise only the gaps between copied
     // projections have live CPU bytes. Freeze those gaps before notifying
     // observers: an observer can materialize a destination slice in place.
-    std::optional<CpuGaps> copy_range(std::uint32_t to,std::uint32_t from,std::uint32_t bytes) {
+    std::optional<CpuGaps> copy_range(std::uint32_t to,std::uint32_t from,std::uint32_t bytes,
+                                      const std::uint8_t *freeze_source) {
         if(to==from)return CpuGaps{};
         Map copied;
         CpuGaps gaps;
         auto cursor=from;
         visit(from,from+bytes,[&](auto lo,auto end,const auto &source,auto extent,auto offset) {
-            if(lo>cursor)gaps.push_back({cursor-from,lo-cursor});
+            if(lo>cursor)gaps.spans.push_back({cursor-from,lo-cursor});
             copied.emplace_hint(copied.end(),to+(lo-from),Slice{to+(end-from),extent,offset,source});
             cursor=end;
         });
@@ -128,8 +127,19 @@ public:
             replace(to,to+bytes);
             return {};
         }
-        if(cursor<from+bytes)gaps.push_back({cursor-from,from+bytes-cursor});
-        if(to>from)std::reverse(gaps.begin(),gaps.end());
+        if(cursor<from+bytes)gaps.spans.push_back({cursor-from,from+bytes-cursor});
+        if(freeze_source && !gaps.spans.empty()) {
+            // A read in the observer may write newly projected pixels over
+            // the CPU source of an overlapping move. Stage only live CPU
+            // bytes, before publishing any change to the projection map.
+            std::size_t size=0;
+            for(const auto &gap:gaps.spans)size+=gap.bytes;
+            gaps.frozen.reserve(size);
+            for(const auto &[offset,length]:gaps.spans) {
+                const auto *p=freeze_source+offset;
+                gaps.frozen.insert(gaps.frozen.end(),p,p+length);
+            }
+        } else if(to>from)std::reverse(gaps.spans.begin(),gaps.spans.end());
         replace(to,to+bytes);
         slices_.merge(copied);
         update_bounds();

@@ -9,7 +9,7 @@
 
 namespace ps2::at1_texture_labels {
 enum class CaptionStyle : std::uint8_t {
-    menu, status_gradient, status_neutral, system_option, save_empty, formation, shop_category,
+    menu, status_gradient, status_neutral, system_option, save_empty, formation, shop_category, shop_page,
     command, heading, stat, map_place, map_selected, map_town, result_name, result_recovery, enemy_name,
     charge_harmony, charge_boost, charge_level, charge_multiplier, turn_marker,
 };
@@ -37,10 +37,9 @@ void prepare_selected_catalog();
 // Public for the same source-bound CPU contract, not a second configuration lane.
 bool load_catalog(const std::filesystem::path &, const Binding &, std::string &error);
 bool state_requires_cold_boot();
-// Explicit owner-selected caption font, before the first EE hook. No implicit
-// adoption of the System page's provisional M PLUS provider. Absent => sprite.
-// V1 glyph tiles are the shared 24px alpha4 contract; source_em is their actual em.
-// V2 owns its embedded dense ASCII/RU provider and does NOT need this callback.
+// EE-owner preflight only: absent is the zero digest; requested but unverified
+// is not checkpointable. Prepared pixels and immutable font data stay live.
+bool checkpoint_identity(std::array<std::uint8_t, 32> &digest);
 // Completed native sprite values at the authenticated source writer. The
 // prepared replacement occupies this draw's ordered renderer slot.
 bool draw_source(Cpu &,const Binding &,screen_source::Draw &);
@@ -48,6 +47,9 @@ bool draw_stretched_source(Cpu &,const Binding &,screen_source::Draw &);
 // The admitted native System page already owns the immutable sprite recipe.
 // Reuse its selected caption image without manufacturing a guest widget frame.
 bool draw_system_source(Cpu &,std::uint32_t sprite,screen_source::Draw &);
+// Only occupied native System captions extend the matching label hit box.
+// Remains null for the unlocalized skin and the standalone menu fixture.
+inline constinit unsigned (*system_caption_width)(std::uint32_t sprite) = nullptr;
 // The slot carousel publishes via the native projected strip writer.
 using ProjectedSaveCaption = void (*)(Cpu &,const Binding &,screen_source::Draw &);
 inline constinit ProjectedSaveCaption projected_save_caption = nullptr;

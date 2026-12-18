@@ -2,11 +2,13 @@
 // Field camera publications from the five authenticated unit_0028 builders.
 // Their temporary camera-world matrix is the source of pose; context +144
 // is a separate projection and is never decomposed to invent a camera.
+#include "at1_world_map_timing.hpp"
+#include "at1_model_matrix.hpp"
 #include "at1_scene_source.hpp"
 #include "at1_visual_state.hpp"
+#include "ps2/ee_clock.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
-#include "ps2/system.hpp"
 #include <array>
 #include <bit>
 #include <cstring>
@@ -23,14 +25,43 @@ inline void project_column(Vu0Regs &v,const Reg128 &input) noexcept {
     vu::maddbc4<Flags>(v,15,Result,First+3,input.w[3]);
 }
 
-// An ordered model may borrow a matrix-only camera's first observation
-// from this slot. Before a second key can change the channel, pending
-// draws take ownership of its exact starting curve and its subscription.
-struct PendingMatrixCamera {
-    virtual void preserve()=0;
-    virtual std::shared_ptr<const scene_source::VisualWorldState> resolve(const scene_source::Camera &authored)=0;
-protected:
-    ~PendingMatrixCamera()=default;
+// Ordered World draws carry the full authored camera in their FIFO operand.
+// A fresh matrix registration has no preceding key. Until a
+// successor is authored, every sample of its curve is that exact camera.
+// Borrow the live EE registration. Upon an edit, preserve() pins the original
+// history before publication. Eviction without an edit closes the timeline.
+class PendingMatrixCamera {
+    using State=scene_source::VisualWorldState;
+    std::weak_ptr<const State> first_;
+    std::weak_ptr<const visual_state::CameraChannel> updates_;
+    // EE only. The consumer locks first_; the two shared owners overlap
+    // when the registration transfers its obligation to this receipt.
+    std::shared_ptr<const State> retained_;
+    // Render thread only. A scene tape can keep the sampled state after
+    // the FIFO consumes this receipt without holding any transport credit.
+    std::weak_ptr<const State> resolved_;
+public:
+    explicit PendingMatrixCamera(const std::shared_ptr<const State> &state)
+        :first_(state),updates_(state->camera_updates) {}
+    void preserve() {
+        if(!retained_)retained_=first_.lock();
+    }
+    std::shared_ptr<const State> resolve(const scene_source::Camera &authored) {
+        if(auto original=first_.lock())return original;
+        if(auto ready=resolved_.lock())return ready;
+        auto state=std::make_shared<State>();
+        state->time=authored.time;
+        if(auto channel=updates_.lock()) {
+            // An independently retained source seal still owns this exact
+            // channel. No successor was published after its first matrix.
+            state->camera=channel->lease();
+            state->camera_updates=std::move(channel);
+        } else {
+            state->camera=std::make_shared<const visual_state::CameraCurve>(scene_source::Camera{},authored,true);
+        }
+        resolved_=state;
+        return state;
+    }
 };
 struct Publication {
     unsigned context{}, source{};
@@ -100,7 +131,136 @@ inline bool source_view(const Cpu &cpu,const scene_source::Camera &camera) noexc
     return !std::memcmp(expected.data(),camera.view.data(),sizeof expected);
 }
 
-enum class CameraWrite { endpoint, cut, focus_probe };
+enum class CameraWrite { endpoint, cut, focus_probe, matrices };
+
+// Matrix-only contexts cut on every change. Authored endpoints continue the
+// existing generation, except when the source explicitly starts a new shot.
+inline Publication *publish_camera(unsigned context,unsigned source,scene_source::Camera &value,
+                                   CameraWrite write) noexcept {
+    const bool matrices=write==CameraWrite::matrices;
+    value.identity=(std::uint64_t(context)<<32)|source;
+    Publication *slot=nullptr;
+    for(auto &p:cameras) if(p.context==context){slot=&p;break;}
+    if(!slot) for(auto &p:cameras) if(!p.context){slot=&p;break;}
+    if(!slot)slot=&cameras[next++%cameras.size()];
+    value.generation=slot->context==context && slot->source==source && write!=CameraWrite::cut && !matrices
+        ? slot->camera.generation : 0;
+    if(!value.generation) {
+        if(generation_serial==UINT32_MAX)return nullptr;
+        value.generation=(producer_epoch<<32)|++generation_serial;
+    }
+    if(publication_serial==UINT64_MAX)return nullptr;
+    value.sample=++publication_serial;
+    value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
+    // A scratch focus probe may update the observed field-camera registers,
+    // but it does not replace the authored camera curve or cut its channel.
+    // Preserve a borrowed first key only when a real successor is published.
+    if(write!=CameraWrite::focus_probe || slot->context!=context)begin_key(*slot,context,value.time,matrices);
+    slot->context=context;slot->source=source;slot->camera=value;slot->lease.reset();
+    const auto trace_source=scene_trace::authored_source();
+    if(write==CameraWrite::focus_probe) {
+        if(trace_source)scene_trace::ee(value.time.epoch,trace_source,scene_trace::Stage::camera_focus_probe,{},&value);
+    } else {
+        slot->visual.publish(value,matrices,trace_source);
+    }
+    return slot;
+}
+
+// The map prepares the next bank while the display still holds the
+// previous camera. Keep the draw's real timestamp and its immutable source
+// coefficients for physical readers. At the display seal place each new
+// endpoint one picture ahead, not at matrix-construction time. A repeated
+// field shares the interval; later EE work cannot advance a sealed image.
+struct MapPicture {
+    std::uint64_t sample{};
+    scene_source::Matrix product{};
+    std::shared_ptr<const visual_state::CameraCurve> exposed;
+    std::int64_t last_period{};
+
+    bool matches(const scene_source::Camera &camera,const scene_source::Matrix &combined) const noexcept {
+        return sample && camera.sample==sample && camera.generation && camera.time.epoch==scene_source::visual_epoch &&
+               std::uint32_t(camera.identity)==ld32(world_map_timing::owner_slot) &&
+               !std::memcmp(&combined,&product,sizeof(product));
+    }
+
+    visual_state::CameraBinding seal(const Publication &slot,std::int64_t now,std::int64_t period) {
+        const auto &key=slot.camera;
+        if(!exposed || exposed->end_sample()!=key.sample) {
+            auto prior=exposed ? exposed->endpoint() : scene_source::Camera{};
+            auto next=key;
+            next.time.time_ns=now+period;
+            // The previous endpoint must be on this field (nearest
+            // field within half a tick). Do not span a lost picture.
+            const bool cut=last_period!=period || prior.generation!=key.generation ||
+                prior.time.epoch!=key.time.epoch || std::abs(prior.time.time_ns-now)>period/4;
+            if(cut) {
+                exposed.reset();
+                prior=key;
+            }
+            // EE timestamps full cycles. A duration truncated to ns can
+            // otherwise put the anchor 1-2 ns inside a rotation.
+            prior.time.time_ns=now;
+            last_period=period;
+            auto segment=std::make_shared<const visual_state::CameraSegment>(prior,next,cut);
+            exposed=std::make_shared<const visual_state::CameraCurve>(
+                std::move(segment),exposed.get(),2*period);
+        }
+        return {slot.visual.updates(),exposed};
+    }
+};
+inline MapPicture map_picture;
+
+// Background collection temporarily changes the projection registers
+// (14FEA8), but the HiP draws still reference the exact original V and
+// P*V pair. Only those two immutable operands can witness the common pose.
+inline const scene_source::Camera *map_model_view(const scene_source::Matrix &view,
+                                                  const scene_source::Matrix &product) noexcept {
+    if(!map_picture.sample || !current_epoch())return nullptr;
+    for(const auto &slot:cameras)
+        if(map_picture.matches(slot.camera,product) &&
+           !std::memcmp(&view,&slot.camera.view,sizeof(view)))return &slot.camera;
+    return nullptr;
+}
+
+// The map calls 151A3C -> 151A6C to form the HiP model camera. The
+// orthogonal basis is transposed verbatim by 341D88; the author stores
+// the same eye independently before installing the projection and clip product.
+inline void cut_map_model_camera() noexcept {
+    if(!current_epoch())return;
+    map_picture={};
+    for(auto &slot:cameras)if(scene_camera::map_model(slot.camera))
+        slot.camera.generation=0;
+}
+
+inline void publish_map_model_camera(const Cpu &c) noexcept {
+    constexpr unsigned context=scene_camera::model_context;
+    const auto owner=ld32(world_map_timing::owner_slot),sp=c.r[29].w[0];
+    if(!owner || !world_map_timing::interpolate_camera(world_map_timing::fields()) ||
+       !current_epoch() || !span(sp,48) ||
+       ld64(sp+24)!=0x151a60u || ld64(sp+32)!=0x2cf968u || c.r[16].w[0]!=context)return;
+    scene_source::Camera value;
+    std::memcpy(value.projection.data(),ram_access_range(context,64),64);
+    std::memcpy(value.view.data(),ram_access_range(context+64,64),64);
+    std::memcpy(value.eye.data(),ram_access_range(context+400,16),16);
+    for(unsigned row=0;row<3;++row)
+        for(unsigned col=0;col<3;++col)value.axes[row][col]=value.view[col][row];
+    value.bias_zoom={0,0,1,0};
+    if(!scene_camera::detail::rigid(value.axes) || !scene_source::finite(value.eye) ||
+       value.eye[3]!=1.f || !scene_source::finite(value.projection) || !source_view(c,value)) {
+        cut_map_model_camera();
+        return;
+    }
+    // Never exchange a matrix-only endpoint for a typed view unless
+    // the render sampler can reproduce the exact clip product.
+    const auto product=at1_model_transform::compose_clip(value.projection,value.view);
+    if(std::memcmp(product.data(),ram_access_range(context+192,64),64) ||
+       !publish_camera(context,owner,value,CameraWrite::endpoint)) {
+        cut_map_model_camera();
+        return;
+    }
+    map_picture.sample=value.sample;
+    map_picture.product=product;
+}
 
 inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned world,
                     CameraWrite write=CameraWrite::endpoint) noexcept {
@@ -109,7 +269,6 @@ inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned wor
     const auto overlaps=[](unsigned a,unsigned n,unsigned b,unsigned m){return a<b+m && b<a+n;};
     if(overlaps(context,1184,source,264) || overlaps(context,1184,world,64) || overlaps(source,264,world,64))return;
     scene_source::Camera value;
-    value.identity=(std::uint64_t(context)<<32)|source;
     std::memcpy(value.view.data(),ram_access_range(context+80, sizeof value.view),sizeof value.view);
     std::memcpy(value.projection.data(),ram_access_range(context+144, sizeof value.projection),sizeof value.projection);
     std::memcpy(value.axes.data(),ram_access_range(world, sizeof value.axes),sizeof value.axes);
@@ -121,30 +280,7 @@ inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned wor
        !scene_source::finite(value.bias_zoom) || value.eye[3]!=1.f ||
        value.axes[0][3]!=0.f || value.axes[1][3]!=0.f || value.axes[2][3]!=0.f ||
        !source_view(cpu,value))return;
-    Publication *slot=nullptr;
-    for(auto &p:cameras) if(p.context==context){slot=&p;break;}
-    if(!slot) for(auto &p:cameras) if(!p.context){slot=&p;break;}
-    if(!slot)slot=&cameras[next++%cameras.size()];
-    value.generation=slot->context==context && slot->source==source && write!=CameraWrite::cut
-        ? slot->camera.generation : 0;
-    if(!value.generation) {
-        if(generation_serial==UINT32_MAX)return;
-        value.generation=(producer_epoch<<32)|++generation_serial;
-    }
-    if(publication_serial==UINT64_MAX)return;
-    value.sample=++publication_serial;
-    value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
-    // A scratch focus probe may update the observed field-camera registers,
-    // but it does not replace the authored camera curve or cut its channel.
-    // Preserve a borrowed first key only when a real successor is published.
-    if(write!=CameraWrite::focus_probe || slot->context!=context)begin_key(*slot,context,value.time);
-    slot->context=context;slot->source=source;slot->camera=value;slot->lease.reset();
-    const auto trace_source=scene_trace::authored_source();
-    if(write==CameraWrite::focus_probe) {
-        if(trace_source)scene_trace::ee(value.time.epoch,trace_source,scene_trace::Stage::camera_focus_probe,{},&value);
-    } else {
-        slot->visual.publish(value,false,trace_source);
-    }
+    publish_camera(context,source,value,write);
 }
 
 // At 1A3024 the target setter has finished writing the original matrices.
@@ -198,12 +334,11 @@ inline const scene_source::Camera *find_matrices(const scene_source::Matrix &vie
 // after 341D88 publishes the inverse view. Capture that source value before
 // the constructor restores its frame; all normal game stores remain intact.
 inline void publish_look_at(const Cpu &cpu) noexcept {
-    constexpr unsigned context=0xc26870,source=context+400;
+    constexpr unsigned context=scene_camera::model_context,source=scene_camera::look_at_source;
     const auto sp=cpu.r[29].w[0];
     if(!span(sp,176) || cpu.r[20].w[0]!=context+64 ||
        ld64(sp+160)!=0x12c9dcu || !current_epoch())return;
     scene_source::Camera value;
-    value.identity=(std::uint64_t(context)<<32)|source;
     std::memcpy(value.view.data(),ram_access_range(context+64, sizeof value.view),sizeof value.view);
     std::memcpy(value.projection.data(),ram_access_range(context, sizeof value.projection),sizeof value.projection);
     std::memcpy(value.axes.data(),ram_access_range(sp, sizeof value.axes),sizeof value.axes);
@@ -212,21 +347,7 @@ inline void publish_look_at(const Cpu &cpu) noexcept {
     if(!scene_source::finite(value.view) || !scene_source::finite(value.projection) ||
        !scene_source::finite(value.axes) || !scene_source::finite(value.eye) ||
        value.eye[3]!=1.f || !source_view(cpu,value))return;
-    Publication *slot=nullptr;
-    for(auto &entry:cameras)if(entry.context==context){slot=&entry;break;}
-    if(!slot)for(auto &entry:cameras)if(!entry.context){slot=&entry;break;}
-    if(!slot)slot=&cameras[next++%cameras.size()];
-    value.generation=slot->context==context && slot->source==source ? slot->camera.generation : 0;
-    if(!value.generation) {
-        if(generation_serial==UINT32_MAX)return;
-        value.generation=(producer_epoch<<32)|++generation_serial;
-    }
-    if(publication_serial==UINT64_MAX)return;
-    value.sample=++publication_serial;
-    value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
-    begin_key(*slot,context,value.time);
-    slot->context=context;slot->source=source;slot->camera=value;slot->lease.reset();
-    slot->visual.publish(value,false,scene_trace::authored_source());
+    publish_camera(context,source,value,CameraWrite::endpoint);
 }
 // Other authored contexts (battle, orthographic background and interface
 // scenes) already publish an exact view/projection pair in the same source
@@ -243,36 +364,29 @@ inline Publication *hold_matrix_publication(unsigned context,const scene_source:
         !std::memcmp(entry.camera.projection.data(),projection.data(),sizeof projection))return &entry;
     if(!scene_source::finite(view) || !scene_source::finite(projection))return nullptr;
     scene_source::Camera value;
-    value.view=view;value.projection=projection;value.identity=std::uint64_t(context)<<32;
-    value.generation=(producer_epoch<<32)|++generation_serial;value.sample=++publication_serial;
+    value.view=view;value.projection=projection;
     // A fixed marker permits object interpolation under an unchanged source
     // view. A changed matrix has a new generation and keeps its exact endpoint.
     value.axes={scene_source::Vector{1,0,0,0},scene_source::Vector{0,1,0,0},scene_source::Vector{0,0,1,0}};
     value.eye={0,0,0,1};value.bias_zoom={0,0,1,0};
-    Publication *slot=nullptr;
-    for(auto &entry:cameras)if(entry.context==context){slot=&entry;break;}
-    if(!slot)for(auto &entry:cameras)if(!entry.context){slot=&entry;break;}
-    if(!slot)slot=&cameras[next++%cameras.size()];
-    value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
-    begin_key(*slot,context,value.time,true);
-    slot->context=context;slot->source=0;slot->camera=value;slot->lease.reset();
-    slot->visual.publish(value,true,scene_trace::authored_source());return slot;
+    return publish_camera(context,0,value,CameraWrite::matrices);
 }
 inline const scene_source::Camera *hold_matrices(unsigned context,const scene_source::Matrix &view,
                                                const scene_source::Matrix &projection) noexcept {
     const auto *publication=hold_matrix_publication(context,view,projection);
     return publication ? &publication->camera : nullptr;
 }
-inline const scene_source::Camera *resolve_matrices(unsigned context) noexcept {
+inline Publication *resolve_publication(unsigned context) noexcept {
+    if(auto *publication=find_publication(context))return publication;
     if((context&15u) || !span(context,208))return nullptr;
     scene_source::Matrix view,projection;
     std::memcpy(view.data(),ram_access_range(context+80, sizeof view),sizeof view);
     std::memcpy(projection.data(),ram_access_range(context+144, sizeof projection),sizeof projection);
-    return hold_matrices(context,view,projection);
+    return hold_matrix_publication(context,view,projection);
 }
 inline const scene_source::Camera *resolve(unsigned context) noexcept {
-    if(const auto *published=find(context))return published;
-    return resolve_matrices(context);
+    const auto *publication=resolve_publication(context);
+    return publication ? &publication->camera : nullptr;
 }
 
 // Retained placements share the exact sample without embedding it in each
@@ -309,7 +423,8 @@ inline std::shared_ptr<const scene_source::VisualWorldState> detached_visual_sna
         scene_source::Camera camera;
         std::shared_ptr<const State> state;
     };
-    static Detached last;
+    // Camera slots live on EE. A detached endpoint can be sampled on either owner.
+    static thread_local Detached last;
     if(!last.state || last.camera!=camera) {
         auto curve=std::make_shared<const visual_state::CameraCurve>(camera,camera,true);
         last={camera,std::make_shared<const State>(State{camera.time,{},{},std::move(curve)})};
@@ -330,13 +445,18 @@ visual_updates(const scene_source::Camera &camera) noexcept {
 }
 // Called once at the EE source boundary, before later camera publications
 // can compact the interval needed by this queued source. No draw traversal.
-inline visual_state::CameraFrame seal_visual_cameras(std::int64_t time_ns) {
+inline visual_state::CameraFrame seal_visual_cameras(std::int64_t time_ns,std::int64_t field_ns=0) {
     visual_state::CameraFrame frame;
     if(!current_epoch())return frame;
     for(auto &publication:cameras) {
         const auto &curve=publication.visual.current();
-        if(curve && curve->epoch()==scene_source::visual_epoch)
-            frame.bindings[frame.count++]=publication.visual.seal(time_ns);
+        if(!curve || curve->epoch()!=scene_source::visual_epoch)continue;
+        if(field_ns>0 && field_ns<=INT64_MAX/4 && time_ns>=0 && time_ns<=INT64_MAX-2*field_ns &&
+           publication.camera.generation && publication.camera.sample==map_picture.sample &&
+           publication.source==ld32(world_map_timing::owner_slot) &&
+           world_map_timing::fields()==world_map_timing::stock_fields)
+            frame.bindings[frame.count++]=map_picture.seal(publication,time_ns,world_map_timing::stock_fields*field_ns);
+        else frame.bindings[frame.count++]=publication.visual.seal(time_ns);
     }
     return frame;
 }
@@ -346,16 +466,47 @@ inline const std::shared_ptr<const scene_source::Camera> *hold_matrices_lease(
     return publication ? camera_lease(*publication) : nullptr;
 }
 inline const std::shared_ptr<const scene_source::Camera> *resolve_lease(unsigned context) {
-    auto *publication=find_publication(context);
-    if(!publication) {
-        const auto *camera=resolve_matrices(context);
-        if(!camera)return nullptr;
-        for(auto &entry:cameras) if(&entry.camera==camera) {
-            publication=&entry;
-            break;
-        }
-    }
+    auto *publication=resolve_publication(context);
     return publication ? camera_lease(*publication) : nullptr;
+}
+
+// A field room can temporarily rewrite the shared projection registers,
+// several times in one picture. Those per-layer matrices are draw operands,
+// not successive keys of the camera used for interpolation and picking.
+inline const std::shared_ptr<const scene_source::Camera> *resolve_room_lease(unsigned context) {
+    if(auto *publication=find_publication(context); publication && publication->source)
+        return camera_lease(*publication);
+    if((context&15u) || !span(context,208) || !current_epoch())return nullptr;
+    struct RoomMatrices {
+        std::array<std::shared_ptr<const scene_source::Camera>,8> leases;
+        std::uint64_t epoch{};
+        unsigned next{};
+    };
+    static RoomMatrices rooms;
+    if(rooms.epoch!=producer_epoch) {
+        rooms={};
+        rooms.epoch=producer_epoch;
+    }
+    scene_source::Camera value;
+    value.identity=std::uint64_t(context)<<32;
+    std::memcpy(value.view.data(),ram_access_range(context+80,sizeof value.view),sizeof value.view);
+    std::memcpy(value.projection.data(),ram_access_range(context+144,sizeof value.projection),sizeof value.projection);
+    for(auto &lease:rooms.leases)
+        if(lease && lease->identity==value.identity && lease->time.epoch==scene_source::visual_epoch &&
+           !std::memcmp(&lease->view,&value.view,sizeof value.view) &&
+           !std::memcmp(&lease->projection,&value.projection,sizeof value.projection))return &lease;
+    if(!scene_source::finite(value.view) || !scene_source::finite(value.projection) ||
+       generation_serial==UINT32_MAX || publication_serial==UINT64_MAX)return nullptr;
+    value.generation=(producer_epoch<<32)|++generation_serial;
+    value.sample=++publication_serial;
+    value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
+    value.axes={scene_source::Vector{1,0,0,0},scene_source::Vector{0,1,0,0},scene_source::Vector{0,0,1,0}};
+    value.eye={0,0,0,1};value.bias_zoom={0,0,1,0};
+    // No camera channel: a later room must never replace this lease's exact
+    // matrix in a sealed tape. Reuse equal matrices without republishing.
+    auto &lease=rooms.leases[rooms.next++%rooms.leases.size()];
+    lease=std::make_shared<const scene_source::Camera>(value);
+    return &lease;
 }
 
 // The ordinary field draw composes this exact world-to-clip matrix once

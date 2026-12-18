@@ -41,11 +41,13 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
         hooks = (text_hooks(pc) if pc in (0x1321d4, 0x132cd8) else
                  [f'if (ps2::at1_ui_text::observe(c, 0x{pc:x})) return;'])
         sources['000C'] = insert(sources['000C'], pc, ' '.join(hooks))
+    sources['000C'] = insert(sources['000C'], 0x13233c,
+                             'if (ps2::at1_ui_text::draw_menu_label(c, {}, {}, {}, {}) == 2) return;')
     sources['000C'] = insert(sources['000C'], 0x1321d4, 'record_glyph(c);')
     # Leave chrome and item effects outside the reward text test. Run the
     # unmodified Type 15 producer and return through its stock list epilogue.
     sources['0005'] = insert(sources['0005'], 0x116588,
-                             'if (c.r[5].w[0] != 0x4a4788) { c.pc = c.r[31].w[0]; return; }')
+                             'if (c.r[5].w[0] != 0x4a4788 && c.r[5].w[0] != 0x417cc0 && c.r[5].w[0] != 0x8955d0 && c.r[5].w[0] != 0x895600 && c.r[5].w[0] != 0x417de0 && c.r[5].w[0] != 0x428610 && (c.r[5].w[0] < 0x429510 || c.r[5].w[0] >= 0x42a260)) { c.pc = c.r[31].w[0]; return; }')
     sources['0088'] = insert(sources['0088'], 0x323e8c, 'c.pc = 0x323e8c; return;')
     sources['000F'] = insert(sources['000F'], 0x13f2e8, ' '.join(text_hooks(0x13f2e8)))
     sources['000F'] = insert(sources['000F'], 0x13f2f4, 'c.pc = 0x13f2f4; return;')
@@ -61,11 +63,16 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
         for unit in sorted(omitted)) + '}\n')
     binary = tmp_path / 'reward-and-rest'
     native = ROOT / 'native'
+    runtime = ROOT / 'upstream/runtime/runtime'
     subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++20', '-O0', '-w',
                     '-ffunction-sections', '-fdata-sections', '-I', generated, '-I', native,
-                    '-I', ROOT / 'upstream/runtime/runtime/include',
+                    '-I', runtime / 'include', '-I', runtime / 'src',
                     Path(__file__).with_name('reward_and_rest_text_cpu.cpp'),
                     *ui_text_sources(ROOT),
                     *written, stub, native / 'at1_story_controls.cpp', native / 'at1_font_raster.cpp',
-                    native / 'at1_name_text.cpp', '-Wl,--gc-sections', '-o', binary], check=True, timeout=120)
-    subprocess.run([binary, elf, package], check=True, timeout=30)
+                    native / 'at1_name_text.cpp', runtime / 'src/ipu/ipu.cpp',
+                    runtime / 'src/ipu/idct.cpp', '-Wl,--gc-sections', '-o', binary], check=True, timeout=120)
+    run = [binary, elf, package]
+    if inputs := os.environ.get('AT1_AUTHENTIC_HELP_IPU_ROOT'):
+        run.append(inputs)
+    subprocess.run(run, check=True, timeout=30)

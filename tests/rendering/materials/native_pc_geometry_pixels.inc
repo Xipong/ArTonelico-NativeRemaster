@@ -25,11 +25,96 @@ auto motion_target() {
     opening.motion_clear=std::array<std::uint8_t,4>{
         background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
     motion_begin_native(*staging,opening);
-    staging->motion->native->picture=1;
+    staging->motion->picture=1;
     return staging;
 }
 
+void widescreen_floor() {
+    SceneWorldDraw draw;
+    auto &source=draw.object;
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    source.geometry=geometry;
+    source.space=scene_source::WorldSpace::world;
+    source.floor_plane_count=1;
+    source.floor_planes[0]={1,0,0,1200};
+    geometry->count=4;
+    geometry->topology=scene_source::WorldTopology::fan;
+    constexpr float tiles=2046.f/254.f;
+    for(unsigned i=0;i<4;++i) {
+        auto &v=geometry->vertices[i];
+        const bool right=i==1 || i==2;
+        v.local={right ? 1024.f : -1024.f,i<2 ? 0.f : 0.00009f,i<2 ? 768.f : 512.f,1.f};
+        v.uv={right ? tiles : 0.f,i<2 ? 0.f : 1.f};
+        v.q=1.f;
+    }
+    draw.setup[SceneRasterState::draw_flags]=SceneRasterState::texturing;
+    live::WorldMesh mesh;
+    mesh.source=geometry;
+    mesh.unit_w=true;
+    mesh.bounds[0][0]=-1024;
+    mesh.bounds[1][0]=1024;
+    mesh.bounds[0][2]=512;mesh.bounds[1][2]=768;
+    live::Gen target;
+    target.logical_w=640;target.logical_h=448;target.w=2560;target.h=1440;
+    const auto sample=[&](float scale) {
+        target.widescreen=scale<1.f;target.x_scale=scale;
+        return internal::world_uniform(draw,{source,source,source.source.camera},target,mesh);
+    };
+    for(float scale:{1.f,.75f,4.f/7.f,1.f}) {
+        const auto state=sample(scale);
+        need(std::abs(state.model[0][0]*scale-1.f)<1e-6f,"tiled floor stops inside the wide viewport");
+        need(state.floor_info[0]==unsigned(scale<1.f),"floor clipping used the unextended bounds");
+        for(float x:{-1024.f,0.f,512.f,1024.f}) {
+            const float u=(x/state.model[0][0]+1024.f)*tiles/2048.f;
+            need(std::abs(u*state.uv_transform[0]+state.uv_transform[2]-(x+1024.f)*tiles/2048.f)<2e-6f,
+                 "extending the floor shifted the original texture");
+        }
+    }
+    // Subdivision must not change the surface or make adjacent bands
+    // disagree about the width. Keep both original endpoints intact.
+    const auto corners=geometry->vertices;
+    for(unsigned n=5;n<=scene_source::floor_corner_capacity;++n) {
+        geometry->count=n;
+        for(unsigned i=0;i<=n-3;++i) {
+            const float t=float(i)/float(n-3);
+            auto &v=geometry->vertices[i];
+            v=corners[0];
+            v.local[0]=std::lerp(-1024.f,1024.f,t);
+            v.uv[0]=tiles*t;
+        }
+        geometry->vertices[n-2]=corners[2];
+        geometry->vertices[n-1]=corners[3];
+        const auto band=sample(.75f);
+        need(band.model[0][0]>1.f && band.floor_info[0]==1,"subdivision shortened the tiled floor");
+        geometry->vertices[1].uv[0]+=.25f;
+        need(sample(.75f).model==source.model,"nonlinear floor UVs extended");
+    }
+    geometry->vertices=corners;geometry->count=4;
+    draw.setup[SceneRasterState::test_blend_sample_modes]=1u<<24;
+    need(sample(.75f).model==source.model,"clamped floor extended");
+    draw.setup[SceneRasterState::test_blend_sample_modes]=0;
+    geometry->vertices[1].uv[0]=geometry->vertices[2].uv[0]=1.f;
+    need(sample(.75f).model==source.model,"single tile extended");
+    // Rotated texture, mirrored V, shifted origin and a different fan start.
+    for(unsigned i=0;i<4;++i) {
+        auto &v=geometry->vertices[i];
+        v.local[0]+=128.f;
+        v.uv={v.uv[1],5.f-4.f*v.uv[0]};
+    }
+    std::rotate(geometry->vertices.begin(),geometry->vertices.begin()+1,geometry->vertices.begin()+4);
+    mesh.bounds[0][0]+=128.f;mesh.bounds[1][0]+=128.f;
+    draw.setup[SceneRasterState::test_blend_sample_modes]=1u<<24;
+    const auto rotated=sample(.75f);
+    need(std::abs(rotated.model[0][0]*128.f+rotated.model[3][0]-128.f)<1e-4f &&
+         std::abs(rotated.uv_transform[1]*3.f+rotated.uv_transform[3]-3.f)<1e-6f &&
+         rotated.uv_transform[1]>1.f && rotated.uv_transform[0]==1.f,"rotated floor phase");
+    draw.setup[SceneRasterState::test_blend_sample_modes]=1u<<26;
+    need(sample(.75f).model==source.model,"clamped vertical coordinate extended");
+    std::cout<<"PASS tiled floor retains texture phase and clips against expanded bounds\n";
+}
+
 void floor_clips() {
+    widescreen_floor();
     initialize(PSMCT32);
     Layer layer;layer.x=4;layer.y=4;layer.w=48;layer.h=24;layer.z=400;
     auto source=recipe(layer,PSMCT32,0x5101);
@@ -53,6 +138,23 @@ void floor_clips() {
     Layer clipped=layer;clipped.x=24;clipped.w=28;clipped.y=12;clipped.h=16;
     oracle(render(recipes),std::span(&clipped,1),PSMCT32,"two-plane floor clip");
 
+    // The diagonal plane passes through two existing corners. Neither
+    // endpoint should be emitted a second time as an interpolated crossing.
+    initialize(PSMCT32);
+    source.source.floor_plane_count=1;
+    source.source.floor_planes[0]={1,2,0,-60};
+    {
+        const auto diagonal=queue(source);
+        const auto encoder=encode();
+        const auto triangle=read(encoder,SC.target().gen->color,SC.target().gen->depth);
+        need(diagonal->mesh->floor_clip && diagonal->mesh->floor_clip->count==3,
+             "floor plane through authored corners must emit one triangle");
+        check(triangle,[&](float x,float y) {
+            const bool inside=x>=4 && x<52 && y>=4 && y<28 && x+2*y>=60;
+            return std::pair{inside ? layer.color : background,inside ? layer.z : 0.f};
+        },"floor crossing through both authored endpoints");
+    }
+
     initialize(PSMCT32);
     layer.x=4;layer.w=32;layer.image=at1_tim2_transfer::kNativeSourceBit|0x5043471000ull;
     layer.texels={0x80472513u,0x80245983u,0x80624125u,0x80172d51u};
@@ -65,7 +167,7 @@ void floor_clips() {
     moving.source.floor_planes[0][3]=-80;
     const auto right=queue(moving);submit(encode());
     auto staging=motion_target();
-    auto &frame=*staging->motion->native;
+    auto &frame=*staging->motion;
     frame.actions={OwnedScene::World{left}};
     auto next=frame;next.picture=2;next.actions={OwnedScene::World{right}};
     const auto output=::at1::vulkan_scene::VisualTarget::retain({0x504347,width,height},0x504347,
@@ -86,6 +188,72 @@ void floor_clips() {
     std::puts("PASS native floor: two source planes, transformed textured pentagon, sampled empty endpoint and midpoint reuse preserve RGBA/D32.");
 }
 
+void panorama_camera_switch() {
+    initialize(PSMCT32);
+    need(g_gpu.world_indirect,"panorama fixture requires the indirect field vertex route");
+    Layer layer;layer.x=0;layer.y=64;layer.w=400;layer.h=224;layer.z=400;
+    auto item=recipe(layer,PSMCT32,0x5103);
+    auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+    mesh->count=4;mesh->topology=scene_source::WorldTopology::fan;
+    constexpr std::array<std::array<float,2>,4> corners{{{0,0},{1,0},{1,1},{0,1}}};
+    for(unsigned i=0;i<corners.size();++i) {
+        const auto [u,v]=corners[i];
+        mesh->vertices[i].local={layer.x+u*layer.w,layer.y+v*layer.h,layer.z,1};
+        mesh->vertices[i].uv={u,v};
+    }
+    item.source.geometry=mesh;
+    item.source.space=scene_source::WorldSpace::billboard;
+    item.source.panorama_edge=scene_source::PanoramaEdge::left;
+    WorldInstance node=*queue(item);
+    // Use the normal logical aperture and a small physical target.
+    node.source.setup[2]=640;node.source.setup[10]=639u<<16;
+    node.scissor={0,0,width,height};
+    auto target=make_gen(width,height,640,448);
+    target->widescreen=true;target->x_scale=.75f;
+    const auto &author=node.source.object;
+    const auto initial=author.source.camera;
+    auto rotated=initial;rotated.sample++;
+    // A shear keeps the picture visible but breaks the exact axis-aligned
+    // preprojection proof for this same immutable billboard.
+    rotated.projection[1][0]=.125f;
+    const SampledWorld original{author,author,initial},sheared{author,author,rotated};
+    const auto base=internal::world_uniform(node.source,original,*target,*node.mesh);
+    need(project_panorama(base,author,initial,*node.mesh).has_value() &&
+         !project_panorama(base,author,rotated,*node.mesh).has_value(),"camera enters and leaves the panel proof");
+    const auto paint=[&](const WorldInstance &draw,const SampledWorld &sample) {
+        const auto encoder=at1VkBeginEncoding(g_device);
+        clear(encoder,*target);
+        SceneRenderPass pass;SceneBindings bindings;VisualWorldUploads uploads(g_device,encoder,0);
+        need(record_world_instance(encoder,pass,bindings,draw,sample,*target,target->color,target->depth,
+              false,draw.program_state(),uploads),"record billboard without replacing the authored instance");
+        need(pass.finish() && uploads.finish(),"finish camera-switch regression");
+        return read(encoder,target->color,target->depth);
+    };
+    const auto visible=[](const Pixels &pixels) {
+        return std::ranges::count(pixels.color,background)<std::ptrdiff_t(width*height-16);
+    };
+    const auto first=paint(node,original);
+    need(visible(first),"initial projected billboard visibly paints the target");
+    const auto &slot=node.preparation(false).prepared_native;
+    need(slot && slot->ready && slot->paint.indirect,"first camera retains an indirect material");
+    const auto &plan=node.material->plans(false).variants[0];
+    std::array<At1VkRenderPipeline,4> panorama{},generic{};
+    need(world_pc_pipelines(node,plan,WorldPath::field_panorama,panorama) &&
+         world_pc_pipelines(node,plan,WorldPath::field,generic) &&
+         slot->paint.pipelines[0]==panorama[0] && generic[0]!=panorama[0],
+         "admitted panel actually uses a narrower vertex entry");
+    const WorldInstance unprepared=node;
+    const auto expected=paint(unprepared,sheared);
+    need(visible(expected) && expected!=first,"fresh sheared billboard visibly changes coverage");
+    const auto same=[](const Pixels &a,const Pixels &b) {
+        return a.color==b.color &&
+            std::ranges::equal(std::as_bytes(std::span(a.depth)),std::as_bytes(std::span(b.depth)));
+    };
+    need(same(paint(node,sheared),expected),"retained material falls back when camera no longer proves a panel");
+    need(same(paint(node,original),first),"retained material restores the exact projected RGBA and depth");
+    std::puts("PASS panorama camera changes: indicated vertex entry and exact RGBA8/D32 survive hot/cold switches.");
+}
+
 void authored_depth() {
     namespace author=::at1::effect_author;
     for(auto blend:{author::Material::Blend::source_over,author::Material::Blend::source_over_replace_alpha}) {
@@ -94,7 +262,7 @@ void authored_depth() {
         Layer top=bottom;top.z=150;top.color=0x80952d17u;
         auto source0=recipe(bottom,PSMCT32,0x5201),source1=recipe(top,PSMCT32,0x5202);
         const auto base=queue(source0);const auto probe=queue(source1);submit(encode());
-        auto staging=motion_target();auto &frame=*staging->motion->native;
+        auto staging=motion_target();auto &frame=*staging->motion;
         const auto append=[&](const std::shared_ptr<const WorldInstance> &node) {
 
             frame.actions.emplace_back(node);
@@ -114,7 +282,7 @@ void authored_depth() {
         auto authored=visual_effect_renderer().prepare(effect,
             {staging->color,staging->depth,nullptr,width,height,0xffffffu},{0,255,255});
         need(bool(authored),"prepare authored depth writer");
-        frame.actions.emplace_back(OwnedScene::Authored{{},std::move(authored)});
+        frame.actions.emplace_back(OwnedScene::Authored{std::move(authored)});
         append(probe);
         const auto output=::at1::vulkan_scene::VisualTarget::retain({0x504347,width,height},0x504347,
             staging->color,staging->depth,0xffffffu);

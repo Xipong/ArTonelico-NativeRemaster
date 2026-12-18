@@ -4,11 +4,6 @@ from aot_stage import replace_once as exact, require_retail_elf, retired_labels
 from aot_stage import source_block_with_newline as body
 
 UNITS={'unit_0004.cpp','unit_000B.cpp','unit_000C.cpp'}
-AOT=(
-    (0x131708,0x131a8c,'a71b3cc073548a7cda6f5ca5d91d351a9a7dd7ef9185bc345dfc53d1a810d35a'),
-    (0x131c2c,0x131f14,'fa5beae22a1af128c661d451bd00e74c71e684cfea5f9cd6136b6109174195a1'),
-    (0x12cd90,0x12d158,'e723601d638bc776e8e955f218a8637f1822e1645a47675419df5849c476d10c'),
-)
 
 
 def retired(old,keep):

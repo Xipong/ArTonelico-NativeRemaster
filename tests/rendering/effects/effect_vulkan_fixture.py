@@ -40,3 +40,18 @@ def run_pixel_oracle(binary):
     log = result.stdout + result.stderr
     print(log)
     assert result.returncode == 0 and '[at1-vulkan-validation] ERROR:' not in log and 'Validation Error' not in log, log
+
+
+def run_family(tmp_path, sdk, *, plain):
+    from rendering.effects.test_effect_recipe import prepare_mode17_retail
+
+    elf = prepare_mode17_retail(tmp_path, plain=plain, family=not plain)
+    name = 'plain' if plain else 'wave'
+    defines = ('AT1_RECIPE_PLAIN', 'AT1_WAVE_FAMILY_VULKAN', 'AT1_PLAIN_FAMILY_VULKAN') if plain else (
+        'AT1_RECIPE_WAVE_FAMILY', 'AT1_WAVE_FAMILY_VULKAN')
+    binary = build_retail_effect(
+        tmp_path / f'{name}-family-vulkan', sdk, 'effect_recipe_cpu.cpp',
+        defines=('AT1_RECIPE_RETAIL', *defines), includes=(ROOT / 'native',))
+    env = linux_run_env(tmp_path / 'runtime', tmp_path / 'cache')
+    env.pop('AT1_EFFECT_VERTEX_STREAM', None)
+    subprocess.run([binary, elf], check=True, timeout=120 if plain else 90, env=env)

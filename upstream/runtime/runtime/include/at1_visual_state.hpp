@@ -16,6 +16,7 @@
 #include <optional>
 #include <stdexcept>
 #include <span>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -62,56 +63,102 @@ inline std::uint32_t mix_tint(std::uint32_t from,std::uint32_t to,float t) noexc
     }
     return tint;
 }
-inline Vector rotation(const Vector &a,const Vector &source,float t) noexcept {
-    auto b=source;
-    auto cosine=scene_camera::detail::dot(a,b,4);
-    if(cosine<0) {cosine=-cosine;for(auto &v:b)v=-v;}
-    if(cosine>0.9995)return scene_camera::detail::normalize(mix(a,b,t));
-    const auto angle=std::acos(std::clamp(cosine,-1.,1.));
-    const auto inverse=1./std::sin(angle);
-    const auto left=std::sin((1.-t)*angle)*inverse,right=std::sin(t*angle)*inverse;
-    Vector out;
-    for(unsigned i=0;i<4;++i)out[i]=float(a[i]*left+b[i]*right);
-    return out;
-}
-
-// Explicit keys can be decoded eagerly when their owner needs coefficients.
-// Immutable object/actor segments instead retain the exact matrices and
-// decode only on the first interior sample. Singular transforms and a
-// reflection change are discrete events.
-struct TransformKey {
-    Matrix exact{};
-    Vector orientation{},scale{};
-    bool continuous{};
-
-    enum class Preparation { eager, deferred };
-    explicit TransformKey(const Matrix &value={},Preparation preparation=Preparation::eager) noexcept :exact(value) {
-        if(preparation==Preparation::eager)prepare();
+// A sealed interval owns the sign choice and angular distance. Keep the
+// original double arithmetic for the two phase-dependent sine weights.
+struct RotationArc {
+    Vector from{},to{};
+    double angle{},inverse{};
+    RotationArc()=default;
+    RotationArc(const Vector &a,const Vector &b) noexcept :from(a),to(b) {
+        auto cosine=scene_camera::detail::dot(from,to,4);
+        if(cosine<0) {cosine=-cosine;for(auto &v:to)v=-v;}
+        if(cosine>0.9995)return;
+        angle=std::acos(std::clamp(cosine,-1.,1.));
+        inverse=1./std::sin(angle);
     }
-    void prepare() noexcept {
-        if(!scene_source::finite(exact))return;
-        for(unsigned i=0;i<4;++i)if(exact[i][3]!=(i==3 ? 1.f : 0.f))return;
-        const auto parts=scene_camera::detail::scaled_basis({exact[0],exact[1],exact[2]});
-        if(!parts)return;
-        orientation=scene_camera::detail::quaternion(parts->rotation);
-        scale=parts->scale;continuous=true;
+    Vector at(float t) const noexcept {
+        if(!inverse)return scene_camera::detail::normalize(mix(from,to,t));
+        const auto left=std::sin((1.-t)*angle)*inverse,right=std::sin(t*angle)*inverse;
+        Vector out;
+        for(unsigned i=0;i<4;++i)out[i]=float(from[i]*left+to[i]*right);
+        return out;
     }
 };
-inline Matrix transform(const TransformKey &a,const TransformKey &b,float t) noexcept {
-    if(t==0 || a.exact==b.exact)return a.exact;
-    if(t==1)return b.exact;
-    if(!a.continuous || !b.continuous ||
-       std::signbit(a.scale[0])!=std::signbit(b.scale[0]))return a.exact;
-    auto axes=scene_camera::detail::basis(rotation(a.orientation,b.orientation,t));
-    const auto scale=mix(a.scale,b.scale,t);
-    for(unsigned column=0;column<3;++column)
-        for(unsigned row=0;row<3;++row)axes[column][row]*=scale[column];
-    return {axes[0],axes[1],axes[2],mix(a.exact[3],b.exact[3],t)};
+
+// Procedural HiP joints may need just one sample of an unsealed pair.
+inline Vector rotation(const Vector &a,const Vector &b,float t) noexcept {
+    return RotationArc(a,b).at(t);
 }
+
 inline Matrix basis_matrix(const Basis &basis) noexcept {
     return {basis[0],basis[1],basis[2],{0,0,0,1}};
 }
 
+// Exact samples and cuts do not prepare coefficients. Validate a translated
+// basis once, even when it stays fixed: singular or sheared axes are a cut.
+struct TransformMotion {
+    enum class Kind { unprepared,preparing,cut,translation,rotation };
+    struct Coefficients {
+        RotationArc arc;
+        Vector from_scale{},to_scale{};
+        Kind prepare(const Matrix &a,const Matrix &b) noexcept {
+            if(!scene_camera::detail::finite(a[3]) || !scene_camera::detail::finite(b[3]) ||
+               a[3][3]!=1.f || b[3][3]!=1.f)return Kind::cut;
+            const auto from=scene_camera::detail::scaled_basis({a[0],a[1],a[2]});
+            if(!from)return Kind::cut;
+            if(a[0]==b[0] && a[1]==b[1] && a[2]==b[2])return Kind::translation;
+            const auto to=scene_camera::detail::scaled_basis({b[0],b[1],b[2]});
+            if(!to || std::signbit(from->scale[0])!=std::signbit(to->scale[0]))return Kind::cut;
+            from_scale=from->scale;
+            to_scale=to->scale;
+            arc=RotationArc(scene_camera::detail::quaternion(from->rotation),
+                            scene_camera::detail::quaternion(to->rotation));
+            return Kind::rotation;
+        }
+    };
+    mutable std::atomic<Kind> kind{};
+    mutable Coefficients shared;
+
+    Matrix at(const Matrix &a,const Matrix &b,float t) const noexcept {
+        if(t==0)return a;
+        if(t==1)return b;
+        const auto interpolate=[&](Kind motion,const Coefficients &value) {
+            if(motion==Kind::cut)return a;
+            const auto position=mix(a[3],b[3],t);
+            if(motion==Kind::translation)return Matrix{a[0],a[1],a[2],position};
+            auto axes=scene_camera::detail::basis(value.arc.at(t));
+            const auto scale=mix(value.from_scale,value.to_scale,t);
+            for(unsigned column=0;column<3;++column)
+                for(unsigned row=0;row<3;++row)axes[column][row]*=scale[column];
+            return Matrix{axes[0],axes[1],axes[2],position};
+        };
+        auto state=kind.load(std::memory_order_acquire);
+        if(state==Kind::unprepared &&
+           kind.compare_exchange_strong(state,Kind::preparing,std::memory_order_acquire)) {
+            state=shared.prepare(a,b);
+            kind.store(state,std::memory_order_release);
+        }
+        // A concurrent first reader can sample its immutable keys directly.
+        // Never block a recording or read another owner's unfinished fields.
+        if(state==Kind::preparing) {
+            Coefficients local;
+            return interpolate(local.prepare(a,b),local);
+        }
+        return interpolate(state,shared);
+    }
+    Basis at(const Basis &a,const Basis &b,float t) const noexcept {
+        const auto value=at(basis_matrix(a),basis_matrix(b),t);
+        return {value[0],value[1],value[2]};
+    }
+};
+
+template<class Segment>
+bool covers_time(std::span<const std::shared_ptr<const Segment>> leaves,std::int64_t time_ns) noexcept {
+    const auto &first=*leaves.front();
+    // Future samples hold the most recently authored value. Earlier samples
+    // need a retained segment; a compacted live channel cannot supply them.
+    return time_ns>=(ordered(first.begin,first.end) ? first.begin.time_ns : first.end.time_ns);
+}
 // Leaves contain coefficients only. A published view references a bounded
 // time window of leaves, never another published view or a completed scene.
 // This also covers a source paced ahead of its natural host deadline.
@@ -138,26 +185,27 @@ public:
         out[prior.size()]=std::move(leaf);
     }
     View view() const noexcept {return {overflow_ ? overflow_.get() : inline_.data(),size_};}
+    const Leaf &last_segment() const noexcept {return view().back();}
+    std::size_t segment_index(std::int64_t time_ns) const noexcept {
+        const auto leaves=view();
+        const auto at=std::lower_bound(leaves.begin(),leaves.end(),time_ns,[](const auto &leaf,std::int64_t time) {
+            return leaf->end.time_ns<time;
+        });
+        return at==leaves.end() ? leaves.size()-1 : std::size_t(at-leaves.begin());
+    }
+    const Segment &segment_at(std::int64_t time_ns) const noexcept {
+        return *view()[segment_index(time_ns)];
+    }
+    bool held() const noexcept {
+        return size_==1 && !ordered(last_segment()->begin,last_segment()->end);
+    }
+    bool covers(std::int64_t time_ns) const noexcept {return covers_time<Segment>(view(),time_ns);}
 private:
     // Two ticks of history and the preceding endpoint fit inline at 60 Hz.
     std::array<Leaf,3> inline_{};
     std::unique_ptr<Leaf[]> overflow_;
     std::size_t size_{};
 };
-template<class Segment>
-const Segment &coefficient_at(std::span<const std::shared_ptr<const Segment>> leaves,std::int64_t time_ns) noexcept {
-    const auto at=std::lower_bound(leaves.begin(),leaves.end(),time_ns,[](const auto &leaf,std::int64_t time) {
-        return leaf->end.time_ns<time;
-    });
-    return **(at==leaves.end() ? leaves.end()-1 : at);
-}
-template<class Segment>
-bool covers_time(std::span<const std::shared_ptr<const Segment>> leaves,std::int64_t time_ns) noexcept {
-    const auto &first=*leaves.front();
-    // Future samples hold the most recently authored value. Earlier samples
-    // need a retained segment; a compacted live channel cannot supply them.
-    return time_ns>=(ordered(first.begin,first.end) ? first.begin.time_ns : first.end.time_ns);
-}
 inline float continuous_phase(VisualTime begin,VisualTime end,std::int64_t time_ns,bool continuous) noexcept {
     if(continuous)return phase(begin,end,time_ns);
     // A cut takes effect at its author event; before it the old exact value
@@ -169,23 +217,24 @@ class CameraSegment {
     Camera from_,to_;
     std::shared_ptr<const CameraSegment> sealed_arrival_;
     bool requested_{};
-    enum class Motion { cut, stationary, moving };
+    enum class Motion { cut, stationary, fixed_axes, moving };
     struct Coefficients {
         Motion motion{Motion::cut};
-        Vector from_rotation{},to_rotation{};
+        RotationArc arc;
     };
     mutable std::once_flag prepared_;
     mutable Coefficients coefficients_;
     const Coefficients &coefficients() const noexcept {
         std::call_once(prepared_,[this] {
             if(!scene_camera::compatible(from_,to_))return;
-            if(from_.view==to_.view && from_.projection==to_.projection && from_.axes==to_.axes &&
-               from_.eye==to_.eye && from_.bias_zoom==to_.bias_zoom) {
-                coefficients_.motion=Motion::stationary;
+            if(from_.axes==to_.axes) {
+                const bool held=from_.view==to_.view && from_.projection==to_.projection &&
+                                from_.eye==to_.eye && from_.bias_zoom==to_.bias_zoom;
+                coefficients_.motion=held ? Motion::stationary : Motion::fixed_axes;
                 return;
             }
-            coefficients_={Motion::moving,scene_camera::detail::quaternion(from_.axes),
-                                          scene_camera::detail::quaternion(to_.axes)};
+            coefficients_={Motion::moving,{scene_camera::detail::quaternion(from_.axes),
+                                           scene_camera::detail::quaternion(to_.axes)}};
         });
         return coefficients_;
     }
@@ -213,10 +262,16 @@ public:
         const auto t=phase(from_.time,to_.time,time_ns);
         auto sampled=to_;
         sampled.time.time_ns=time_ns;
-        sampled.axes=scene_camera::detail::basis(rotation(segment.from_rotation,segment.to_rotation,t));
         sampled.eye=mix(from_.eye,to_.eye,t);
         sampled.bias_zoom=mix(from_.bias_zoom,to_.bias_zoom,t);
-        sampled.view=scene_camera::view_from_pose(sampled.axes,sampled.eye,sampled.bias_zoom);
+        if(segment.motion==Motion::fixed_axes) {
+            // With fixed axes, -R^T*eye + bias is affine. Interpolate the
+            // authored translation directly, preserving held VU rounding.
+            sampled.view[3]=mix(from_.view[3],to_.view[3],t);
+        } else {
+            sampled.axes=scene_camera::detail::basis(segment.arc.at(t));
+            sampled.view=scene_camera::view_from_pose(sampled.axes,sampled.eye,sampled.bias_zoom);
+        }
         for(unsigned i=0;i<3;++i)
             sampled.projection[i][i]=std::lerp(from_.projection[i][i],to_.projection[i][i],t);
         return sampled;
@@ -225,28 +280,21 @@ public:
     const Camera &endpoint() const noexcept {return to_;}
 };
 
-class CameraCurve {
-    CoefficientHistory<CameraSegment> segments_;
+class CameraCurve : public CoefficientHistory<CameraSegment> {
     // Only the owner may fill this once for a sealed source. The existing
     // curve allocation carries the closing leaf; no successor curve chain.
     mutable CoefficientChannel<CameraSegment> forward_;
     friend class CameraOwner;
-    const auto &last_segment() const noexcept {return segments_.view().back();}
 public:
     CameraCurve(const Camera &from,const Camera &to,bool cut)
         :CameraCurve(std::make_shared<const CameraSegment>(from,to,cut),nullptr) {}
-    CameraCurve(std::shared_ptr<const CameraSegment> leaf,const CameraCurve *previous,
-                std::int64_t history_ns=scene_source::visual_history_ns)
-        :segments_(std::move(leaf),previous ? &previous->segments_ : nullptr,history_ns) {}
-    Camera sample(std::int64_t time_ns) const noexcept {
-        return coefficient_at<CameraSegment>(segments_.view(),time_ns).sample(time_ns);
-    }
-    std::uint64_t epoch() const noexcept {return segments_.view().back()->end.epoch;}
-    std::int64_t end_time_ns() const noexcept {return segments_.view().back()->end.time_ns;}
-    const Camera &endpoint() const noexcept {return segments_.view().back()->endpoint();}
+    using CoefficientHistory::CoefficientHistory;
+    Camera sample(std::int64_t time_ns) const noexcept {return segment_at(time_ns).sample(time_ns);}
+    std::uint64_t epoch() const noexcept {return last_segment()->end.epoch;}
+    std::int64_t end_time_ns() const noexcept {return last_segment()->end.time_ns;}
+    const Camera &endpoint() const noexcept {return last_segment()->endpoint();}
     std::uint64_t end_sample() const noexcept {return endpoint().sample;}
     std::shared_ptr<const CameraSegment> forward() const noexcept {return forward_.lease();}
-    bool covers(std::int64_t time_ns) const noexcept {return covers_time<CameraSegment>(segments_.view(),time_ns);}
 };
 using CameraChannel=CoefficientChannel<CameraCurve>;
 
@@ -334,41 +382,13 @@ struct CameraFrame {
     static constexpr std::size_t capacity=16;
     std::array<CameraBinding,capacity> bindings{};
     std::size_t count{};
+    scene_source::CameraKey field_camera{};
     std::span<const CameraBinding> view() const noexcept {return std::span(bindings).first(count);}
 };
 
-struct ObjectValues : WorldPose {
-    struct UvMapping {
-        std::shared_ptr<const scene_source::WorldGeometry> geometry;
-        scene_source::ImageSource image;
-        std::optional<std::array<std::int32_t,4>> atlas_cell;
-        std::uint64_t surface{};
-        bool operator==(const UvMapping &) const=default;
-    } uv_mapping;
-    bool operator==(const ObjectValues &) const=default;
-    explicit ObjectValues(const WorldDraw &draw)
-        :WorldPose(draw),uv_mapping{draw.geometry,draw.image_source.object ? draw.image_source :
-            draw.material ? draw.material->image_source : scene_source::ImageSource{},draw.atlas_cell,
-            draw.material ? draw.material->surface_source : 0} {}
-};
 struct ObjectSegment {
     enum Field :unsigned {model=1,placement=2,particle=4,appearance=8,clipping=16,fog=32,all=63};
     VisualTime begin,end;
-    struct Motion {
-        // The exact endpoint matrices never change. Coefficients are written
-        // once by an interior consumer; endpoint readers touch only exact.
-        mutable TransformKey from,to;
-        mutable std::once_flag prepared;
-        Motion(const Matrix &a,const Matrix &b)
-            :from(a,TransformKey::Preparation::deferred),to(b,TransformKey::Preparation::deferred) {}
-        Motion(const Basis &a,const Basis &b):Motion(basis_matrix(a),basis_matrix(b)) {}
-        Matrix at(float t) const noexcept {
-            if(t==0 || from.exact==to.exact)return from.exact;
-            if(t==1)return to.exact;
-            std::call_once(prepared,[this] {from.prepare();to.prepare();});
-            return transform(from,to,t);
-        }
-    };
     bool continuous{};
     unsigned fields{};
     ObjectSegment(VisualTime first,VisualTime last,bool cut,unsigned selected)
@@ -386,55 +406,64 @@ struct FogSegment final : ObjectSegment {
     }
 };
 struct ModelSegment final : ObjectSegment {
-    Matrix held;
-    std::optional<Motion> motion;
+    Matrix from,to;
+    std::optional<TransformMotion> motion;
     ModelSegment(VisualTime first,const Matrix &a,VisualTime last,const Matrix &b,bool cut)
-        :ObjectSegment(first,last,cut,model),held(a) {
-        if(a!=b)motion.emplace(a,b);
+        :ObjectSegment(first,last,cut,model),from(a),to(b) {
+        if(a!=b)motion.emplace();
     }
     void sample(WorldPose &draw,std::int64_t time) const noexcept override {
-        draw.model=motion ? motion->at(continuous_phase(begin,end,time,continuous)) : held;
+        draw.model=motion ? motion->at(from,to,continuous_phase(begin,end,time,continuous)) : from;
     }
 };
 struct ObjectChannels final : ObjectSegment {
-    ObjectValues from,to;
-    std::optional<Motion> model_motion,billboard_motion,attachment_motion;
-    ObjectChannels(VisualTime first,const ObjectValues &a,VisualTime last,const ObjectValues &b,bool cut,unsigned selected)
-        :ObjectSegment(first,last,cut,selected),from(a),to(b) {
-        if((fields&model) && a.model!=b.model)model_motion.emplace(a.model,b.model);
-        if((fields&placement) && a.billboard!=b.billboard)billboard_motion.emplace(a.billboard,b.billboard);
+    WorldPose from,to;
+    bool same_uv_mapping;
+    // A single atomic contains the entire result. Concurrent readers can
+    // derive it independently from these same immutable endpoints.
+    static constexpr float no_heading=4.f; // atan2 lies in [-pi, pi]
+    struct Heading {float start,turn;};
+    mutable std::atomic<Heading> heading{{no_heading,0.f}};
+    static_assert(std::atomic<Heading>::is_always_lock_free);
+    std::optional<TransformMotion> model_motion,billboard_motion,attachment_motion;
+    ObjectChannels(VisualTime first,const WorldPose &a,VisualTime last,const WorldPose &b,
+                   bool cut,unsigned selected,bool same_uv)
+        :ObjectSegment(first,last,cut,selected),from(a),to(b),same_uv_mapping(same_uv) {
+        if((fields&model) && a.model!=b.model)model_motion.emplace();
+        if((fields&placement) && a.billboard!=b.billboard)billboard_motion.emplace();
         if((fields&particle) && a.particle.camera_transform!=b.particle.camera_transform)
-            attachment_motion.emplace(a.particle.camera_transform,b.particle.camera_transform);
+            attachment_motion.emplace();
     }
     void sample(WorldPose &draw,std::int64_t time_ns) const noexcept override {
         const auto t=continuous_phase(begin,end,time_ns,continuous);
-        if(fields&model)draw.model=model_motion ? model_motion->at(t) : from.model;
+        if(fields&model)draw.model=model_motion ? model_motion->at(from.model,to.model,t) : from.model;
         if(fields&placement) {
             draw.anchor=mix(from.anchor,to.anchor,t);
-            if(billboard_motion) {
-                const auto basis=billboard_motion->at(t);
-                draw.billboard={basis[0],basis[1],basis[2]};
-            } else draw.billboard=from.billboard;
+            draw.billboard=billboard_motion ? billboard_motion->at(from.billboard,to.billboard,t) : from.billboard;
         }
         if(fields&particle) {
-        draw.particle.translation=mix(from.particle.translation,to.particle.translation,t);
-        draw.particle.camera_transform=attachment_motion ? attachment_motion->at(t) : from.particle.camera_transform;
-        // Authored particle extents are linear; its angle follows the shortest
-        // arc rather than a chord that changes the quad's area during a turn.
-        draw.particle.extent_rotation=mix(from.particle.extent_rotation,to.particle.extent_rotation,t);
-        const auto &a=from.particle.extent_rotation,&b=to.particle.extent_rotation;
-        if(t>0 && t<1 && (a[2]!=1.f || b[2]!=1.f ||
-                std::bit_cast<std::uint32_t>(a[3]) || std::bit_cast<std::uint32_t>(b[3]))) {
-            const auto angle=std::atan2(a[3],a[2]);
-            const auto delta=std::remainder(std::atan2(b[3],b[2])-angle,2*std::acos(-1.f));
-            draw.particle.extent_rotation[2]=std::cos(angle+t*delta);
-            draw.particle.extent_rotation[3]=std::sin(angle+t*delta);
-        }
+            draw.particle.translation=mix(from.particle.translation,to.particle.translation,t);
+            draw.particle.camera_transform=attachment_motion ?
+                attachment_motion->at(from.particle.camera_transform,to.particle.camera_transform,t) : from.particle.camera_transform;
+            // Authored particle extents are linear; its angle follows the shortest
+            // arc rather than a chord that changes the quad's area during a turn.
+            draw.particle.extent_rotation=mix(from.particle.extent_rotation,to.particle.extent_rotation,t);
+            const auto &a=from.particle.extent_rotation,&b=to.particle.extent_rotation;
+            if(t>0 && t<1 && (a[2]!=b[2] || a[3]!=b[3])) {
+                auto arc=heading.load(std::memory_order_relaxed);
+                if(arc.start==no_heading) {
+                    arc.start=std::atan2(a[3],a[2]);
+                    arc.turn=std::remainder(std::atan2(b[3],b[2])-arc.start,2*std::acos(-1.f));
+                    heading.store(arc,std::memory_order_relaxed);
+                }
+                draw.particle.extent_rotation[2]=std::cos(arc.start+t*arc.turn);
+                draw.particle.extent_rotation[3]=std::sin(arc.start+t*arc.turn);
+            }
         }
         if(fields&appearance) {
-        draw.tint=mix_tint(from.tint,to.tint,t);
-        const auto uv_phase=from.uv_mapping==to.uv_mapping ? t : continuous_phase(begin,end,time_ns,false);
-        draw.uv_transform=mix(from.uv_transform,to.uv_transform,uv_phase);
+            draw.tint=mix_tint(from.tint,to.tint,t);
+            const auto uv_phase=same_uv_mapping ? t : continuous_phase(begin,end,time_ns,false);
+            draw.uv_transform=mix(from.uv_transform,to.uv_transform,uv_phase);
         }
         if(fields&fog)draw.fog=std::lerp(from.fog,to.fog,t);
         if(fields&clipping) {
@@ -451,89 +480,123 @@ struct ObjectChannels final : ObjectSegment {
     }
 };
 
-struct ObjectCurve {
-    using Field=ObjectSegment::Field;
-    static constexpr unsigned model=ObjectSegment::model,placement=ObjectSegment::placement,
-        particle=ObjectSegment::particle,appearance=ObjectSegment::appearance,clipping=ObjectSegment::clipping,fog=ObjectSegment::fog,
-        all=ObjectSegment::all;
-    unsigned fields{};
-    ObjectCurve(std::shared_ptr<const ObjectSegment> leaf,const ObjectCurve *previous)
-        :fields(leaf->fields),segments_(std::move(leaf),previous ? &previous->segments_ : nullptr) {}
+struct ObjectCurve : CoefficientHistory<ObjectSegment> {
+    using enum ObjectSegment::Field;
+    const unsigned fields;
+    ObjectCurve(Leaf leaf,const ObjectCurve *previous)
+        :CoefficientHistory(std::move(leaf),previous),fields(last_segment()->fields) {}
     void sample(WorldPose &draw,std::int64_t time_ns) const noexcept {
-        coefficient_at<ObjectSegment>(segments_.view(),time_ns).sample(draw,time_ns);
+        segment_at(time_ns).sample(draw,time_ns);
     }
-    bool held() const noexcept {
-        const auto leaves=segments_.view();
-        return leaves.size()==1 && !ordered(leaves.front()->begin,leaves.front()->end);
-    }
-    bool covers(std::int64_t time_ns) const noexcept {return covers_time<ObjectSegment>(segments_.view(),time_ns);}
-private:
-    CoefficientHistory<ObjectSegment> segments_;
 };
-class ObjectOwner {
-    std::optional<ObjectValues> last_,previous_;
+// An actor chart owns only the local matrix. Its image, geometry and
+// appearance are bound separately and a chart change resets this history.
+template<class Source> class PoseOwner {
+    static constexpr bool model_only=std::is_same_v<Source,Matrix>;
+    // Only the publisher compares geometry identities. A sealed curve needs
+    // the UV continuity decision and the two poses, never a mesh lease.
+    struct UvMapping {
+        std::shared_ptr<const scene_source::WorldGeometry> geometry;
+        scene_source::ImageSource image;
+        std::optional<std::array<std::int32_t,4>> atlas_cell;
+        std::uint64_t surface{};
+        bool operator==(const UvMapping &) const=default;
+        explicit UvMapping(const WorldDraw &draw) noexcept
+            :geometry(draw.geometry),image(draw.image_source.object ? draw.image_source :
+                draw.material ? draw.material->image_source : scene_source::ImageSource{}),
+             atlas_cell(draw.atlas_cell),surface(draw.material ? draw.material->surface_source : 0) {}
+    };
+    struct ObjectKey {
+        WorldPose pose;
+        UvMapping uv;
+        bool matches(const WorldPose &value,const UvMapping &mapping) const noexcept {
+            return pose==value && uv==mapping;
+        }
+    };
+    using Key=std::conditional_t<model_only,Matrix,ObjectKey>;
+    std::array<std::optional<Key>,2> keys_;
+    unsigned latest_{};
     VisualTime time_{},previous_time_{};
     std::shared_ptr<const ObjectCurve> curve_;
     std::uint64_t serial_{};
     bool stationary_{},observed_{},cut_at_time_{};
 public:
-    const std::shared_ptr<const ObjectCurve> &publish(const WorldDraw &draw,VisualTime time,bool cut=false,
-                                                    std::uint64_t serial=0,unsigned fields=ObjectCurve::all) {
-        // A later author at the exact observation timestamp can replace that
-        // key several times. Pin the previous endpoint before its first edit.
-        if(observed_ && time==time_)previous_=last_;
+    const std::shared_ptr<const ObjectCurve> &publish(const Source &draw,VisualTime time,bool cut=false,
+                          std::uint64_t serial=0,unsigned selected=ObjectCurve::all) {
+        const unsigned fields=model_only ? unsigned(ObjectCurve::model) : selected;
+        // Advancing time seals the latest source key. Repeated edits at that
+        // time overwrite only the other slot, including after observe().
+        const bool advance=time!=time_;
+        const auto slot=advance || observed_ ? 1-latest_ : latest_;
+        const auto &last=keys_[latest_];
+        const auto &previous=keys_[1-slot];
+        const auto begin=advance ? time_ : previous_time_;
+        const bool discontinuity=cut || (!advance && cut_at_time_);
+        const bool compatible=curve_ && fields==curve_->fields && time.epoch==time_.epoch && !cut;
+        const bool held=(!advance && serial && serial==serial_) || stationary_;
+        const auto publish_leaf=[&](ObjectCurve::Leaf leaf) {
+            curve_=std::make_shared<const ObjectCurve>(std::move(leaf),curve_.get());
+        };
+        if constexpr(model_only) {
+            if(!compatible || !held || *last!=draw) {
+                const auto &from=previous ? *previous : draw;
+                publish_leaf(std::make_shared<const ModelSegment>(begin,from,time,draw,discontinuity));
+                stationary_=from==draw;
+                keys_[slot]=draw;
+            } else if(slot!=latest_)keys_[slot]=last;
+        } else {
+            const WorldPose &pose=draw;
+            UvMapping mapping(draw);
+            const bool fog_only=fields==ObjectCurve::fog;
+            const bool reuse=compatible && (held || (fog_only && time.time_ns>=time_.time_ns)) &&
+                (fog_only ? pose.fog==last->pose.fog : last->matches(pose,mapping));
+            if(!reuse) {
+                const auto &from=previous ? previous->pose : pose;
+                const bool same_uv=!previous || previous->uv==mapping;
+                if(fog_only)
+                    publish_leaf(std::make_shared<const FogSegment>(begin,from.fog,time,pose.fog,discontinuity));
+                else if(fields==ObjectCurve::model)
+                    publish_leaf(std::make_shared<const ModelSegment>(begin,from.model,time,pose.model,discontinuity));
+                else
+                    publish_leaf(std::make_shared<const ObjectChannels>(begin,from,time,pose,discontinuity,fields,same_uv));
+                stationary_=same_uv && from==pose;
+            }
+            // Even held fog can acquire another field next time.
+            if(!reuse || fog_only)keys_[slot].emplace(pose,std::move(mapping));
+            else if(slot!=latest_)keys_[slot]=last;
+        }
+        latest_=slot;
+        previous_time_=begin;
+        time_=time;
+        serial_=serial;
+        cut_at_time_=discontinuity;
         observed_=false;
-        cut_at_time_=cut || (time==time_ && cut_at_time_);
-        ObjectValues value(draw);
-        // The particle owner publishes motion separately from projected fog.
-        // A moving particle cannot start a new fog curve on its own.
-        const bool same_owner=curve_ && fields==curve_->fields && time.epoch==time_.epoch && !cut;
-        const bool unchanged=same_owner && (fields==ObjectCurve::fog ? value.fog==last_->fog : value==*last_);
-        if(unchanged && time==time_ && serial && serial==serial_) {
-            if(fields==ObjectCurve::fog)last_=std::move(value);
-            return curve_;
-        }
-        if(time!=time_) {previous_=last_;previous_time_=time_;}
-        if(unchanged && (stationary_ || (fields==ObjectCurve::fog && time.time_ns>=time_.time_ns))) {
-            if(fields==ObjectCurve::fog)last_=std::move(value);
-            time_=time;serial_=serial;return curve_;
-        }
-        const auto &from=previous_ ? *previous_ : value;
-        stationary_=from==value;
-        std::shared_ptr<const ObjectSegment> leaf;
-        if(fields==ObjectCurve::fog)
-            leaf=std::make_shared<const FogSegment>(previous_time_,from.fog,time,value.fog,cut_at_time_);
-        else if(fields==ObjectCurve::model)
-            leaf=std::make_shared<const ModelSegment>(previous_time_,from.model,time,value.model,cut_at_time_);
-        else
-            leaf=std::make_shared<const ObjectChannels>(previous_time_,from,time,value,cut_at_time_,fields);
-        curve_=std::make_shared<const ObjectCurve>(std::move(leaf),curve_.get());
-        last_=std::move(value);time_=time;serial_=serial;
         return curve_;
     }
-    void reset() noexcept {
-        last_.reset();previous_.reset();time_={};previous_time_={};serial_=0;stationary_=false;observed_=false;cut_at_time_=false;curve_.reset();
-    }
+    void reset() noexcept { *this={}; }
     // A native owner has observed the same coefficients at this source time.
     // Advancing the observation requires neither a new curve nor resources.
     void observe(VisualTime time) noexcept {
-        if(!last_ || !ordered(time_,time))return;
+        if(!curve_ || !ordered(time_,time))return;
         previous_time_=time_;time_=time;stationary_=true;observed_=true;cut_at_time_=false;
     }
 };
+
+using ObjectOwner=PoseOwner<WorldDraw>;
+using ActorPartOwner=PoseOwner<Matrix>;
 
 struct ActorSegment {
     enum Field :unsigned {placement=1,orientation=2,appearance=4,all=7};
     VisualTime begin,end;
     scene_source::WorldActorPose from,to;
-    std::optional<ObjectSegment::Motion> orientation_motion;
+    std::optional<TransformMotion> orientation_motion;
     bool continuous{};
     unsigned fields{};
     ActorSegment(VisualTime first,const scene_source::WorldActorPose &a,VisualTime last,
                const scene_source::WorldActorPose &b,bool cut,unsigned selected)
         :begin(first),end(last),from(a),to(b),continuous(!cut && ordered(first,last)),fields(selected) {
         if(continuous && (fields&orientation) && a.billboard!=b.billboard)
-            orientation_motion.emplace(a.billboard,b.billboard);
+            orientation_motion.emplace();
     }
     struct Sample {
         unsigned fields{};
@@ -558,33 +621,18 @@ struct ActorSegment {
         }
         Sample value{fields,{}};
         if(fields&placement)value.pose.anchor=mix(from.anchor,to.anchor,t);
-        if(fields&orientation) {
-            if(orientation_motion) {
-                const auto basis=orientation_motion->at(t);
-                value.pose.billboard={basis[0],basis[1],basis[2]};
-            } else value.pose.billboard=from.billboard;
-        }
+        if(fields&orientation)
+            value.pose.billboard=orientation_motion ? orientation_motion->at(from.billboard,to.billboard,t) : from.billboard;
         if(fields&appearance)value.pose.rgba=mix_tint(from.rgba,to.rgba,t);
         return value;
     }
     void sample(WorldPose &draw,std::int64_t time_ns,unsigned opacity=128) const noexcept {at(time_ns).apply(draw,opacity);}
 };
-struct ActorCurve {
-    static constexpr unsigned placement=ActorSegment::placement,orientation=ActorSegment::orientation,
-        appearance=ActorSegment::appearance,all=ActorSegment::all;
-    ActorCurve(std::shared_ptr<const ActorSegment> leaf,const ActorCurve *previous)
-        :segments_(std::move(leaf),previous ? &previous->segments_ : nullptr) {}
-    ActorSegment::Sample at(std::int64_t time_ns) const noexcept {
-        return coefficient_at<ActorSegment>(segments_.view(),time_ns).at(time_ns);
-    }
+struct ActorCurve : CoefficientHistory<ActorSegment> {
+    using enum ActorSegment::Field;
+    using CoefficientHistory::CoefficientHistory;
+    ActorSegment::Sample at(std::int64_t time_ns) const noexcept {return segment_at(time_ns).at(time_ns);}
     void sample(WorldPose &draw,std::int64_t time_ns,unsigned opacity=128) const noexcept {at(time_ns).apply(draw,opacity);}
-    bool held() const noexcept {
-        const auto leaves=segments_.view();
-        return leaves.size()==1 && !ordered(leaves.front()->begin,leaves.front()->end);
-    }
-    bool covers(std::int64_t time_ns) const noexcept {return covers_time<ActorSegment>(segments_.view(),time_ns);}
-private:
-    CoefficientHistory<ActorSegment> segments_;
 };
 class ActorOwner {
     scene_source::WorldActorPose last_{},previous_{};
@@ -592,6 +640,7 @@ class ActorOwner {
     std::shared_ptr<const ActorCurve> curve_;
     bool cut_at_time_{};
 public:
+    const std::shared_ptr<const ActorCurve> &current() const noexcept {return curve_;}
     const std::shared_ptr<const ActorCurve> &publish(const scene_source::WorldActorPose &pose,VisualTime time,bool cut=false,
                                                    unsigned fields=ActorCurve::all) {
         cut_at_time_=cut || (time==time_ && cut_at_time_);
@@ -676,10 +725,24 @@ class CameraSampler {
             return entry.channel.get()==channel && entry.epoch==epoch && (channel || entry.selected.get()==captured);
         });
     }
-    static std::shared_ptr<const CameraCurve> live(const CameraChannel &owner,std::uint64_t epoch) {
-        auto current=owner.lease();
-        if(current && current->epoch()!=epoch)current.reset();
-        return current;
+    auto capture(const std::shared_ptr<const CameraChannel> &channel,std::uint64_t epoch,
+                 const std::shared_ptr<const CameraCurve> &fallback,std::int64_t time,Entry::Origin origin) {
+        auto &entry=entries_.emplace_back();
+        entry.channel=channel;
+        entry.epoch=epoch;
+        // A compacted live channel must not clamp an older sample to its
+        // first future key while a draw or recording still owns the interval.
+        if(channel && history_==SceneHistory::visual) {
+            auto current=channel->lease();
+            if(current && current->epoch()==epoch && current->covers(time)) {
+                entry.selected=std::move(current);
+                entry.origin=Entry::Origin::live;
+                return std::prev(entries_.end());
+            }
+        }
+        entry.selected=fallback;
+        entry.origin=origin;
+        return std::prev(entries_.end());
     }
 public:
     void reset() noexcept {entries_.clear();}
@@ -713,41 +776,14 @@ public:
                 }
                 continue;
             }
-            // Exact source materialization owns the history it captured
-            // when admitting the tape. A visual sample may use a covering
-            // live interval if the camera is absent from the source seal.
-            auto current=history_==SceneHistory::visual ? live(*binding.channel,epoch) : nullptr;
-            auto &entry=entries_.emplace_back();
-            entry.channel=binding.channel;
-            entry.epoch=epoch;
-            if(current && current->covers(time)) {
-                entry.selected=std::move(current);
-                entry.origin=Entry::Origin::live;
-            } else {
-                entry.selected=binding.curve;
-                entry.origin=Entry::Origin::recording;
-            }
+            capture(binding.channel,epoch,binding.curve,time,Entry::Origin::recording);
         }
     }
     bool sample(Camera &out,const scene_source::VisualWorldState &state,std::int64_t time) {
         if(!state.camera_updates && !state.camera)return false;
         auto at=find(state.camera_updates.get(),state.time.epoch,state.camera.get());
-        if(at==entries_.end()) {
-            // A compacted live channel must not clamp an older sample to
-            // its first (future) key while the draw still owns its history.
-            auto &entry=entries_.emplace_back();
-            entry.channel=state.camera_updates;
-            entry.epoch=state.time.epoch;
-            auto current=entry.channel && history_==SceneHistory::visual ? live(*entry.channel,entry.epoch) : nullptr;
-            if(current && current->covers(time)) {
-                entry.selected=std::move(current);
-                entry.origin=Entry::Origin::live;
-            } else {
-                entry.selected=state.camera;
-                entry.origin=Entry::Origin::draw;
-            }
-            at=std::prev(entries_.end());
-        }
+        if(at==entries_.end())
+            at=capture(state.camera_updates,state.time.epoch,state.camera,time,Entry::Origin::draw);
         auto &entry=*at;
         if(!entry.selected)return false;
         if(!entry.sampled || entry.time!=time) {
@@ -785,9 +821,6 @@ private:
     std::atomic<std::int64_t> retired_;
 };
 
-// Parts of one actor and separate resource bindings can reference the same
-// live owner. Pin its publication at first use for the entire output, across
-// reuse probes, visibility, geometry recording and the camera receipt.
 // Camera projection and model products are pure functions of their matrix
 // bits. Many native effects (and the vertices of a strip) share these values.
 // A small bounded cache avoids multiplying the same matrices per primitive.
@@ -819,9 +852,10 @@ public:
     }
 };
 
+// Parts of one actor and separate resource bindings can reference the same
+// live owner. Pin its publication at first use for the entire output, across
+// reuse probes, visibility, geometry recording and the camera receipt.
 class SceneSampler {
-    inline static std::atomic<std::uint64_t> next_observation_{};
-    std::uint64_t observation_{};
     // A draw often has several parts from the same publication. References to
     // hash nodes survive rehash; discard the shortcut before any node can die.
     template<class Key,class Sample>
@@ -841,7 +875,7 @@ class SceneSampler {
             }
         }
         void reset() {last_=nullptr;entries_.clear();}
-        Sample &get(const Key &owner,const auto &...args) {
+        Sample &get(const auto &owner,const auto &...args) {
             if(!last_ || last_->first!=owner)last_=&*entries_.try_emplace(owner,args...).first;
             return last_->second;
         }
@@ -857,20 +891,26 @@ class SceneSampler {
             return value;
         }
     };
-    struct Observation {
-        std::shared_ptr<const void> owner,value;
+    template<class T> struct Pinned {
+        T value{};
+        bool used{};
+        const T &get(const auto &read) {
+            if(!used) {
+                value=read();
+                used=true;
+            }
+            return value;
+        }
+    };
+    Samples<std::shared_ptr<const void>,Pinned<std::shared_ptr<const void>>> observations_;
+    // Keep an immutable world publication across outputs. The channel key
+    // owns its slot lifetime; refresh still checks for a same-time replacement
+    // on every new observation, without pinning a stable slot for every draw.
+    struct WorldPublication {
+        scene_source::VisualWorldChannel::Observer reader;
         bool used{};
     };
-    Samples<const void *,Observation> observations_;
-    // Numerical draw observations are shared by reuse probes and the actual
-    // recording of one output. They are never carried to another observation
-    // (an owner may publish new coefficients at the very same game time).
-    struct DrawObservation {
-        const WorldDraw *placement{};
-        std::int64_t time{};
-        WorldSample value;
-    };
-    std::unordered_map<const WorldDraw *,DrawObservation> draw_observations_;
+    Samples<std::shared_ptr<const scene_source::VisualWorldChannel>,WorldPublication> world_publications_;
     // Unlike immutable actor coefficients, an effect can see a newly
     // published curve or camera at the same timestamp in the next output.
     struct OutputEffect {
@@ -919,67 +959,37 @@ public:
 private:
     Samples<std::shared_ptr<const scene_source::WorldSkin>,SampledSkin> skins_;
     Samples<std::shared_ptr<const scene_source::WorldUvAnimation>,Timed<std::array<std::uint32_t,2>>> uvs_;
-    struct Membership {
-        std::int64_t end{};
-        bool used{};
-    };
-    Samples<std::shared_ptr<WorldLifetime>,Membership> memberships_;
+    Samples<std::shared_ptr<WorldLifetime>,Pinned<std::int64_t>> memberships_;
     SceneHistory history_{SceneHistory::visual};
     bool smooth_transitions_{};
 public:
     CameraSampler cameras;
+    scene_source::CameraKey field_camera{};
     EffectProjectors effect_projectors;
     screen_source::EffectPointCache effect_points;
     std::uint64_t effect_prepared_points{},effect_coefficient_points{};
 
-    // One identity covers the reuse proof and recording of this output.
-    // A later output always observes again, even at the same game time.
-    std::uint64_t observation() const noexcept {return observation_;}
-
     void begin(std::span<const CameraBinding> source,std::int64_t time,SceneHistory scene_history,
-               bool smooth_transitions=false) {
-        observation_=next_observation_.fetch_add(1,std::memory_order_relaxed)+1;
+               scene_source::CameraKey field={},bool smooth_transitions=false) {
         history_=scene_history;
         smooth_transitions_=smooth_transitions && history_==SceneHistory::visual;
-        end_draw_observations();
+        field_camera=field;
         cameras.begin(source,time,scene_history);
         actors_.begin();animations_.begin();skins_.begin();
-        uvs_.begin();memberships_.begin();observations_.begin();effects_.begin();effect_programs_.begin();effect_perspectives_.begin();
+        uvs_.begin();memberships_.begin();world_publications_.begin();observations_.begin();effects_.begin();effect_programs_.begin();effect_perspectives_.begin();
         effect_points.reset();effect_prepared_points=effect_coefficient_points=0;
     }
     void reset() {
-        observation_=0;
+        field_camera={};
+        smooth_transitions_=false;
         cameras.reset();effect_projectors.reset();
-        end_draw_observations();
         actors_.reset();animations_.reset();skins_.reset();
-        uvs_.reset();memberships_.reset();observations_.reset();effects_.reset();effect_programs_.reset();effect_perspectives_.reset();
+        uvs_.reset();memberships_.reset();world_publications_.reset();observations_.reset();effects_.reset();effect_programs_.reset();effect_perspectives_.reset();
         effect_points.reset();effect_prepared_points=effect_coefficient_points=0;
     }
 
-    void end_draw_observations() noexcept {draw_observations_.clear();}
-
-    void sample_draw(WorldSample &out,const WorldDraw &author,const WorldDraw *placement,
-                     std::int64_t time,bool retain,const auto &evaluate) {
-        if(!draw_observations_.empty()) {
-            const auto at=draw_observations_.find(&author);
-            if(at!=draw_observations_.end() && at->second.placement==placement && at->second.time==time) {
-                out=at->second.value;
-                return;
-            }
-        }
-        evaluate();
-        // A draw reached only by the actual recorder will not be sampled
-        // again for that output. Do not retain or allocate a second pose.
-        if(retain)draw_observations_.insert_or_assign(&author,DrawObservation{placement,time,out});
-    }
-
     std::int64_t retirement(const std::shared_ptr<WorldLifetime> &life) {
-        auto &membership=memberships_.get(life);
-        if(!membership.used) {
-            membership.end=life->retirement();
-            membership.used=true;
-        }
-        return membership.end;
+        return memberships_.get(life).get([&] {return life->retirement();});
     }
 
     bool smooth_transitions() const noexcept {return smooth_transitions_;}
@@ -1048,17 +1058,24 @@ public:
         return entry.value;
     }
 
+    const std::shared_ptr<const scene_source::VisualWorldState> &observe(
+            const std::shared_ptr<const scene_source::VisualWorldChannel> &channel) {
+        static const std::shared_ptr<const scene_source::VisualWorldState> empty;
+        if(history_==SceneHistory::authored)return empty;
+        auto &entry=world_publications_.get(channel);
+        if(!entry.used) {
+            channel->refresh(entry.reader);
+            entry.used=true;
+        }
+        return entry.reader.value();
+    }
+
     template<class Channel>
     auto observe(const std::shared_ptr<const Channel> &channel) {
         using Value=typename decltype(channel->lease())::element_type;
         if(history_==SceneHistory::authored)return std::shared_ptr<Value>{};
-        auto &entry=observations_.get(channel.get());
-        if(!entry.owner)entry.owner=channel;
-        if(!entry.used) {
-            entry.value=channel->lease();
-            entry.used=true;
-        }
-        return std::static_pointer_cast<Value>(entry.value);
+        auto &entry=observations_.get(channel);
+        return std::static_pointer_cast<Value>(entry.get([&] {return channel->lease();}));
     }
 };
 inline thread_local SceneSampler *active_scene_sampler=nullptr;
@@ -1100,17 +1117,17 @@ public:
     explicit SceneSampleScope(SceneSampler *persistent=nullptr,bool inherit=true,
                               std::span<const CameraBinding> source={},
                               std::span<const CameraBinding> recording={},std::int64_t time=-1,
-                              SceneHistory scene_history=SceneHistory::visual,bool smooth_transitions=false) {
+                              SceneHistory scene_history=SceneHistory::visual,
+                              scene_source::CameraKey field={},bool smooth_transitions=false) {
         if(!previous_ || !inherit || (scene_history==SceneHistory::authored && previous_->smooth_transitions())) {
             auto *sampler=persistent && persistent!=previous_ ? persistent : &local_.emplace();
-            sampler->begin(source,time,scene_history,smooth_transitions);
+            sampler->begin(source,time,scene_history,field,smooth_transitions);
             active_scene_sampler=sampler;
         }
         active_scene_sampler->cameras.bind_recording(recording,time);
     }
     ~SceneSampleScope() {
         if(!resumed_ && active_scene_sampler!=previous_) {
-            active_scene_sampler->end_draw_observations();
             active_scene_sampler->cameras.reset();
         }
         active_scene_sampler=previous_;
@@ -1127,31 +1144,34 @@ auto observe_channel(const std::shared_ptr<const Channel> &channel) {
 
 inline bool evaluate_camera(Camera &out,const scene_source::VisualWorldState &state,std::int64_t time) {
     if(active_scene_sampler)return active_scene_sampler->cameras.sample(out,state,time);
-    if(state.camera_updates) {
-        CameraSampler sampler;
-        if(state.camera) {
-            const CameraBinding captured{state.camera_updates,state.camera};
-            sampler.bind_recording({&captured,1},time);
-        }
-        return sampler.sample(out,state,time);
-    }
+    if(state.camera_updates)return CameraSampler{}.sample(out,state,time);
     if(!state.camera)return false;
     out=state.camera->sample(time);
     return true;
 }
 inline void evaluate_into(WorldSample &draw,const WorldMotion &motion,VisualTime time,
                           const WorldMotion *placement=nullptr) {
-    const auto current=motion.visual_updates ? observe_channel(motion.visual_updates) : nullptr;
+    // A sampler already owns the immutable states through this output.
+    // Only a standalone invocation needs a separate lease for each input.
+    using State=scene_source::VisualWorldState;
+    const auto observe=[](const auto &channel,std::shared_ptr<const State> &lease) -> const State * {
+        if(!channel)return nullptr;
+        if(active_scene_sampler)return active_scene_sampler->observe(channel).get();
+        lease=channel->lease();
+        return lease.get();
+    };
+    std::shared_ptr<const State> local_lease,parent_lease;
+    const auto *current=observe(motion.visual_updates,local_lease);
     const auto *primary=motion.visual.get();
     const auto epoch=time.epoch ? time.epoch : primary ? primary->time.epoch : 0;
     const auto *part_curve=current && motion.actor_local_revision ?
         current->part_at(motion.actor_local_revision,{epoch,time.time_ns}) : nullptr;
-    if(current && !motion.actor_local_revision && current->covers({epoch,time.time_ns}))primary=current.get();
+    if(current && !motion.actor_local_revision && current->covers({epoch,time.time_ns}))primary=current;
     const auto &parent_motion=placement ? *placement : motion;
-    const auto parent=parent_motion.placement_updates ? observe_channel(parent_motion.placement_updates) : nullptr;
+    const auto *parent=observe(parent_motion.placement_updates,parent_lease);
     const auto parent_epoch=time.epoch ? time.epoch : primary ? primary->time.epoch :
         parent_motion.placement_visual ? parent_motion.placement_visual->time.epoch : 0;
-    const auto *live_parent=parent && parent->covers({parent_epoch,time.time_ns}) ? parent.get() : nullptr;
+    const auto *live_parent=parent && parent->covers({parent_epoch,time.time_ns}) ? parent : nullptr;
     bool has_camera=false;
     // Each pointer stays pinned by the draw or by this operation's live lease.
     const auto apply=[&](const scene_source::VisualWorldState *state) {
@@ -1183,16 +1203,18 @@ inline void evaluate_into(WorldSample &draw,const WorldMotion &motion,VisualTime
         const Animation *source{};
         std::shared_ptr<const Animation> value;
         Animation::Reader *reader{};
-        bool sample(std::int64_t t,unsigned joint,Matrix &world,Matrix &normal) const {
+        bool sample(std::int64_t t,unsigned joint,Matrix &world,Matrix &normal) {
+            // Merely comparing a skin anchor with its pinned publication
+            // needs no per-skeleton reader or joint scratch.
+            if(!reader && active_scene_sampler)reader=active_scene_sampler->reader(value);
             return reader ? reader->sample(t,joint,world,normal) : value->sample(t,joint,world,normal);
         }
     };
     std::array<Lease,5> leases;unsigned count{}; // one model plus four skin bindings
-    const auto lease=[&](const std::shared_ptr<const Animation> &source)->const Lease & {
+    const auto lease=[&](const std::shared_ptr<const Animation> &source)->Lease & {
         for(unsigned i=0;i<count;++i)if(leases[i].source==source.get())return leases[i];
         auto &entry=leases[count++];entry.source=source.get();entry.value=source->lease_at(time.time_ns);
         if(!entry.value)entry.value=source;
-        if(active_scene_sampler)entry.reader=active_scene_sampler->reader(entry.value);
         return entry;
     };
     if(motion.animation) {
@@ -1204,63 +1226,37 @@ inline void evaluate_into(WorldSample &draw,const WorldMotion &motion,VisualTime
     if(animated) {
         const auto build=[&](std::shared_ptr<scene_source::SkinPalette> &palette) {
             const auto &skin=*motion.program->skin;
-            const auto active=[&](const auto &joint) {
-                return joint.animation && (joint.time.time_ns!=time.time_ns ||
-                    (smooth_animation_transitions() && lease(joint.animation).value->visual_adjusted_at(time.time_ns)));
-            };
-            if(std::ranges::none_of(skin.joints,active)) {palette.reset();return;}
-            // Every slot is assigned below. A retained mesh keeps its prior
-            // palette, while an unreferenced sample can reuse its allocation.
-            if(!palette || palette.use_count()!=1)palette=std::make_shared_for_overwrite<scene_source::SkinPalette>();
+            bool changed=false;
             for(unsigned i=0;i<skin.joints.size();++i) {
                 const auto &binding=skin.joints[i];
-                // The authored source palette uses EE multiply/add rounding.
-                if(!active(binding)) {(*palette)[i]=skin.matrices[i];continue;}
-                Matrix world,normal;
-                if(!lease(binding.animation).sample(time.time_ns,binding.joint,world,normal))
-                    throw std::runtime_error("Invalid visual skin joint");
-                (*palette)[i]=scene_camera::multiply(world,binding.inverse_bind);
+                Matrix value;
+                if(binding.animation && (binding.time.time_ns!=time.time_ns ||
+                   (smooth_animation_transitions() && lease(binding.animation).value->visual_adjusted_at(time.time_ns)))) {
+                    Matrix world,normal;
+                    if(!lease(binding.animation).sample(time.time_ns,binding.joint,world,normal))
+                        throw std::runtime_error("Invalid visual skin joint");
+                    value=scene_camera::multiply(world,binding.inverse_bind);
+                } else if(!binding.animation || !binding.animation->refresh_skin_anchor(
+                        *lease(binding.animation).value,time.time_ns,binding.joint,binding.inverse_bind,value)) {
+                    if(changed)(*palette)[i]=skin.matrices[i];
+                    continue;
+                }
+                // Allocate only at the first changed slot. A fully authored
+                // palette keeps its original owner without copying any rows.
+                if(!changed) {
+                    if(!palette || palette.use_count()!=1)palette=std::make_shared_for_overwrite<scene_source::SkinPalette>();
+                    std::copy_n(skin.matrices.begin(),i,palette->begin());
+                    changed=true;
+                }
+                (*palette)[i]=value;
             }
+            if(!changed)palette.reset();
         };
         SceneSampler::SampledSkin standalone;
         auto &skin=active_scene_sampler ? active_scene_sampler->skin(motion.program->skin) : standalone;
         draw.skin=skin.at(motion.program->skin,time.time_ns,build);
     }
 }
-
-// Numerical consumers of an immutable author share one observation, including
-// an unsuccessful reuse proof followed by raster recording. Resource/geometry
-// selection stays with the scene. The key pointers are compared only inside
-// one pinned SceneSampler observation; no author is retained by this scratch.
-class WorldObservation {
-    std::uint64_t observation_{};
-    const WorldDraw *source_{};
-    const WorldMotion *placement_{};
-    const Camera *camera_{};
-    VisualTime time_;
-    WorldSample value_;
-public:
-    struct Reading {const WorldSample &value;bool refreshed;};
-    void invalidate() noexcept {observation_=0;}
-    const WorldSample *find(const WorldDraw &source,const Camera &camera,VisualTime time,
-                            const WorldMotion *placement=nullptr) const noexcept {
-        const auto observation=active_scene_sampler ? active_scene_sampler->observation() : 0;
-        return observation && observation_==observation && source_==&source && placement_==placement &&
-            camera_==&camera && time_==time ? &value_ : nullptr;
-    }
-    Reading read(const WorldDraw &source,const Camera &camera,VisualTime time,
-                 const WorldMotion *placement=nullptr) {
-        if(const auto *value=find(source,camera,time,placement))return {*value,false};
-        const auto observation=active_scene_sampler ? active_scene_sampler->observation() : 0;
-        // Do not publish a partially evaluated value after an exception.
-        observation_=0;
-        value_=WorldSample(source,camera);
-        evaluate_into(value_,source,time,placement);
-        source_=&source;placement_=placement;camera_=&camera;time_=time;
-        observation_=observation;
-        return {value_,true};
-    }
-};
 
 inline WorldSample evaluate(const WorldDraw &source,VisualTime time) {
     WorldSample draw(source,source.source.camera);

@@ -34,11 +34,7 @@ std::uint32_t g_scale = 1;
 
 int g_render_percent = 0;
 
-std::uint32_t g_sharp_2d = 1;
-
 bool g_discrete_adapter = false;
-
-std::uint32_t g_vendor_id = 0;
 
 At1VkLimits g_video_limits = AT1_VK_LIMITS_INIT;
 
@@ -119,7 +115,6 @@ bool open_vulkan(const WindowTarget *target = nullptr) {
         at1VkInstanceRelease(g_instance);
         g_device = nullptr;
         g_surface = nullptr;
-        g_surface_target = {};
         g_instance = nullptr;
         return false;
     };
@@ -137,7 +132,6 @@ bool open_vulkan(const WindowTarget *target = nullptr) {
     }
     auto info = AT1_VK_DEVICE_INFO_INIT;
     if (at1VkDeviceGetInfo(g_device, &info) != At1VkStatus_Success) return give_up();
-    g_vendor_id = info.vendorID;
     g_discrete_adapter = info.deviceType == At1VkDeviceType_DiscreteGPU;
     const bool software = info.deviceType == At1VkDeviceType_CPU;
     if (software && !software_probe) {
@@ -147,7 +141,7 @@ bool open_vulkan(const WindowTarget *target = nullptr) {
     }
     std::fprintf(stderr, "[gpu] Vulkan: %.*s (%.*s)%s\n", int(info.device.length), info.device.data,
                  int(info.description.length), info.description.data, software ? " (software device)" : "");
-    if (g_surface && !SurfaceCapabilities{}.query()) return give_up();
+    if (g_surface && !query_surface()) return give_up();
     if (at1VkDeviceGetLimits(g_device, &g_video_limits) != At1VkStatus_Success) return give_up();
 #ifdef _WIN32
     g_save_vulkan_pipeline_cache = target && vulkan_pipeline_cache::enable(g_device);
@@ -235,7 +229,6 @@ bool init(const WindowTarget *target) {
         if(!native_video::decimal(scale,native_video::kMaxScale,requested_scale))
             throw std::runtime_error("invalid native sample density");
     g_scale=unsigned(requested_scale);
-    if(const char *sharp=std::getenv("PS2_SHARP_2D"))g_sharp_2d=std::clamp(std::atoi(sharp),0,2);
     // Fixed-frame diagnostics retain synchronous replacement timing. The
     // windowed player can display original art while optional HD files arrive.
     const auto hd_loading = target ? at1::hd::Consumer::UserHdLoading::background :
@@ -243,21 +236,17 @@ bool init(const WindowTarget *target) {
     if (!early_locale) configure_hd(hd_loading);
     g_cache=make_buffer(OutlineAtlas::bytes,At1VkBufferUsage_Storage|At1VkBufferUsage_CopyDst);
 
-    At1VkDescriptorSetLayoutEntry le[3]{AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
-    constexpr unsigned binding[]{2,3,6};
-    for(unsigned i=0;i<3;++i) {
-        le[i].binding=binding[i];le[i].visibility=At1VkShaderStage_Compute;
-        le[i].type=i ? At1VkDescriptor_StorageBuffer : At1VkDescriptor_DynamicUniformBuffer;
-    }
-    At1VkDescriptorSetLayoutDescriptor ld=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
-    ld.entryCount=3;ld.entries=le;g_layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&ld);
+    g_layout=descriptors::layout(g_device,{
+        {2,At1VkShaderStage_Compute,At1VkDescriptor_DynamicUniformBuffer},
+        {3,At1VkShaderStage_Compute,At1VkDescriptor_StorageBuffer},
+        {6,At1VkShaderStage_Compute,At1VkDescriptor_StorageBuffer},
+    });
     if (!g_layout) throw std::runtime_error("Cannot create native canvas layout");
 
     ensure_capacity();
 
     hw::Context hc{g_device, g_layout, g_scale, post::drain, g_discrete_adapter};
-    g_pc_scene = hw::scene_init(hc);
-    if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
+    if (!hw::scene_init(hc)) throw std::runtime_error("native PC scene initialization failed");
     hw::scene_visual_reset();
     const auto authored_ready=hw::authored_scene_init(g_device);
     if (!authored_ready)
@@ -307,12 +296,7 @@ void shutdown_native(bool process_exit) noexcept {
     const auto release=[](auto &handle,auto destroy) {
         if (handle) destroy(std::exchange(handle,nullptr));
     };
-    for(auto &program:g_surface_programs)release_surface_programs(program);
-    for(auto *shader:{&g_blit_shader,&g_window_shader,&g_overlay_shader}) {
-        release(shader->layout,at1VkPipelineLayoutRelease);
-        release(shader->module,at1VkShaderModuleRelease);
-    }
-    g_surface_programs.clear();g_blit=g_native_size_blit=g_area_blit=g_window_pipeline=g_overlay.pipeline=nullptr;
+    reset_surface_programs();
     release(g_overlay.group,at1VkDescriptorSetRelease);
     release(g_overlay.layout,at1VkDescriptorSetLayoutRelease);
     release(g_overlay.pixels,at1VkBufferRelease);
@@ -336,7 +320,6 @@ void shutdown_native(bool process_exit) noexcept {
     at1VkFinishQueueTiming(g_device);
     release(g_device,at1VkDeviceRelease);
     release(g_instance,at1VkInstanceRelease);
-    g_pc_scene=false;
     initialized=false;
 }
 

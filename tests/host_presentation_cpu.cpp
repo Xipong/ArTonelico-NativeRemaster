@@ -5,6 +5,7 @@
 #include <cmath>
 #include <iostream>
 #include <thread>
+#include <random>
 
 namespace hp = host_presentation;
 namespace settings = at1_player_settings;
@@ -257,66 +258,59 @@ void persisted_live_rate_changes(const std::filesystem::path &directory) {
     assert(!session.keep(setter) && !session.preview && applied == 60);
 }
 
-void source_catchup_protects_ordered_ingress() {
-    hp::SourceCatchup recovery;
-    assert(recovery.allow_visual(0, false, zero));
-    assert(recovery.source_limit()==1);
-    assert(recovery.source_budget_ms(.25,true)==.25);
-    assert(recovery.source_budget_ms(.25,false)==1.0);
-    recovery.admitted(zero);
-    assert(recovery.allow_visual(2, false, zero + 1ms));
-    assert(!recovery.allow_visual(3, false, zero + 2ms));
-    assert(recovery.source_limit()==4);
-    assert(recovery.source_budget_ms(.25,true)==4.0 && recovery.source_budget_ms(.25,false)==4.0);
-    assert(!recovery.allow_visual(2, false, zero + 49ms)); // hysteresis
-    assert(recovery.allow_visual(256, false, zero + 50ms));
-    assert(recovery.source_limit()==4 && recovery.source_budget_ms(.25,true)==4.0);
-    recovery.admitted(zero + 50ms);
-    assert(!recovery.allow_visual(256, false, zero + 51ms));
-    assert(recovery.allow_visual(256, true, zero + 51ms)); // exact capture / menu
-    recovery.admitted(zero + 51ms);
-    assert(!recovery.allow_visual(256, false, zero + 52ms));
-    assert(recovery.allow_visual(1, false, zero + 53ms)); // recovered
-    assert(recovery.source_limit()==1 && recovery.source_budget_ms(.25,false)==1.0);
-    assert(recovery.allow_visual(2, false, zero + 54ms));
-    assert(recovery.peak_pending() == 256 && recovery.episodes() == 2);
-    assert(recovery.deferred_turns() == 4);
+void select_scene_on_demand() {
+    hp::SceneDemand scene;
+    assert(scene.allow_visual(0) && !scene.allow_visual(1));
+    for(unsigned n=1;n<=6;++n)assert(!scene.select(0,n,false,false));
+    assert(scene.select(0,6,true,false)==6);
+    // GPU retries and continuing EE updates cannot move the in-progress goal.
+    assert(scene.select(4,9,false,false)==6 && !scene.allow_visual(9));
+    scene.prepared();
+    assert(scene.allow_visual(7) && !scene.select(6,7,true,false));
+    scene.admitted();
+    assert(scene.select(6,7,true,false)==13);
+    scene.prepared();
+    assert(scene.select(13,1,false,true)==14); // synchronous reader
+    scene.prepared();
+    assert(scene.allow_visual(0) && !scene.allow_visual(800));
+    assert(!scene.select(14,800,false,false)); // no periodic frame build under stalled WSI
+    assert(scene.select(14,800,true,false)==814);
+}
 
-    // Synthetic single-owner overload: 10 ms source cost + 10 ms visual
-    // cost cannot both fit a 16 ms period. Source-only work can keep up.
-    // Every ordered source must finish; optional samples may be deferred.
-    auto simulate = [](bool protect) {
-        hp::SourceCatchup policy;
-        std::uint64_t issued = 0, consumed = 0, shown = 0, peak = 0;
-        int source_remaining = 0, visual_remaining = 0, due = 0;
-        for (int t = 0; t < 16000; ++t) {
-            if (t % 16 == 0) ++issued;
-            const auto backlog = issued - consumed;
-            peak = std::max(peak, backlog);
-            if (visual_remaining) {
-                --visual_remaining;
-                continue;
-            }
-            if (!source_remaining && t >= due &&
-                (!protect || policy.allow_visual(backlog, false, zero + milliseconds(t)))) {
-                policy.admitted(zero + milliseconds(t));
-                ++shown;
-                visual_remaining = 9;
-                due = t + 16;
-                continue;
-            }
-            if (backlog) {
-                if (!source_remaining) source_remaining = 10;
-                if (!--source_remaining) ++consumed;
-            }
+void source_turns_during_recording_pressure(bool jitter) {
+    hp::SceneDemand scene;
+    std::mt19937 rng(392);
+    const auto noise=[&] { return jitter ? microseconds(int(rng()%5201)-2600) : 0us; };
+    auto now=0us,ready=0us,last=0us;
+    unsigned consumed=0,displayed=0;
+    std::vector<microseconds> gaps,ages;
+    constexpr unsigned frames=1200;
+    while(displayed<frames) {
+        const auto issued=std::min(frames,1+unsigned(now/16667us));
+        const auto pending=issued-consumed;
+        if(consumed!=displayed && scene.allow_visual(pending) && now>=ready) {
+            now+=10ms+noise();
+            scene.admitted();
+            if(displayed)gaps.push_back(now-last);
+            ages.push_back(now-16667us*(consumed-1));
+            last=now;displayed=consumed;ready=now+800us;
+            continue;
         }
-        assert(shown > 100); // no starvation of display
-        return std::pair{issued - consumed, peak};
-    };
-    const auto unprotected = simulate(false);
-    const auto protected_run = simulate(true);
-    assert(unprotected.first > 100);
-    assert(protected_run.first <= 3 && protected_run.second <= 5);
+        if(auto selection=scene.select(consumed,pending,now>=ready,false)) {
+            // Fixed latest-scene cost, plus state transitions for older ticks.
+            now+=10500us+noise()+250us*(selection-consumed-1);
+            if(selection%40==29)now+=24ms;
+            consumed=unsigned(selection);
+            scene.prepared();
+        } else now+=100us;
+    }
+    assert(ages.size()>600 && ages.size()<frames);
+    std::sort(gaps.begin(),gaps.end());
+    std::sort(ages.begin(),ages.end());
+    const auto gap=gaps[(gaps.size()-1)*95/100], age=ages[(ages.size()-1)*95/100];
+    std::cout<<"jitter="<<jitter<<" fresh="<<ages.size()<<" gap_p95_us="<<gap.count()
+             <<" age_p95_us="<<age.count()<<'\n';
+    assert(gap<=39ms && age<=45ms && gaps.back()<=70ms);
 }
 
 int main(int argc, char **argv) {
@@ -330,7 +324,9 @@ int main(int argc, char **argv) {
         hp::finish_source_ack_route();
         return 0;
     }
-    source_catchup_protects_ordered_ingress();
+    select_scene_on_demand();
+    source_turns_during_recording_pressure(false);
+    source_turns_during_recording_pressure(true);
     rates_and_clock_independence();
     phase_stall_and_live_change();
     every_output_uses_one_deadline();

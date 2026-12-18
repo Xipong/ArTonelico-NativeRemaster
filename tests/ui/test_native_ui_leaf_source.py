@@ -2,9 +2,8 @@
 from pathlib import Path
 import hashlib
 import os
-import re
-import shlex
-import subprocess
+from aot_slices import pc_dispatch
+from ui_component import AOT, ASAN, GC, RUNTIME, component, run_native
 import sys
 import pytest
 ROOT=Path(__file__).resolve().parents[2]
@@ -27,17 +26,9 @@ def test_native_ui_leaf_source(tmp_path):
     for role,value in [('retail',old),('native',new)]:
         for i,(first,last) in enumerate(source.SPANS):
             part=source.part(value,first,last)
-            labels=re.findall(r'^L_([0-9A-F]+):',part,re.M)
-            cases=''.join(f'case 0x{pc}:goto L_{pc};\n' for pc in labels)
-            code+=f'void {role}_{i}(Cpu &c,unsigned depth){{switch(c.pc&~kUnwind){{{cases}default:throw std::runtime_error("unexpected UI leaf continuation");}}\n'+part+'}\n'
-    (tmp_path/'ui_leaf_authors.inc').write_text(code)
-    binary=tmp_path/'ui-leaf-source'
-    command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g','-ffp-contract=off',
-        '-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-Wno-unused-label','-Wno-unused-parameter',
-        '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
-        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-        *['-I'+str(p) for p in (tmp_path,ROOT/'native',ROOT/'tests',ROOT/'upstream/runtime/runtime/include')],
-        str(ROOT/'tests/ui/native_ui_leaf_source_cpu.cpp'),'-o',str(binary)]
-    subprocess.run(command,check=True,timeout=120)
-    subprocess.run([str(binary),str(elf)],check=True,timeout=60,
-        env=os.environ|{'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'})
+            dispatch = pc_dispatch(part, 'throw std::runtime_error("unexpected UI leaf continuation");')
+            code += f'void {role}_{i}(Cpu &c,unsigned depth){{unsigned pc=c.pc&~kUnwind;\n{dispatch}\n{part}}}\n'
+    (tmp_path / 'ui_leaf_authors.inc').write_text(code)
+    program = component('native_ui_leaf_source', includes=(tmp_path, 'native', 'tests', RUNTIME),
+                        flags=(*AOT, '-Wno-unused-parameter', *GC))
+    run_native(program.build(tmp_path / 'ui-leaf-source'), elf, timeout=60, environment=ASAN)

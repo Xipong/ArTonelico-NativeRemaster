@@ -5,20 +5,20 @@ namespace ps2::renderer::gpu::hw {
 namespace live {
 namespace local {
 
-bool held_field_material(const OwnedScene::Draw &draw,std::span<const Vtx> vertices,
+static bool held_field_material(const OwnedScene::Draw &draw,std::span<const Vtx> vertices,
         const OwnedScene &tape,scene_snapshot_batch::Rect box) {
     // Optional Interlock compilation can fail after layout preparation. The
     // ordinary snapshot recorder remains available without Field scratch.
     if(!g_gpu.field_ordered && !g_gpu.field_gather)return false;
     const auto &words=tape.setup_for(draw);
     if (!draw.destination || draw.self_source || draw.source || draw.material || ((words[0]&2u) && !draw.texture) || draw.run.shapes!=1 ||
-        words[51] || !std::ranges::all_of(vertices,[](const Vtx &v) {
+        words[raster_word::attachment] || !std::ranges::all_of(vertices,[](const Vtx &v) {
             return std::isfinite(v.x) && std::isfinite(v.y);
         })) return false;
     // Held source actions sample the exact material. Only
     // plain materials enter the shared field gather; special charts keep
     // their ordinary ordered painter path.
-    if(words[41])return false;
+    if(words[raster_word::source_flags])return false;
     if (!field_capture_material(draw.run,words.data())) return false;
     if (vertices.size()==3) return true;
     if (vertices.size()!=6) return false;
@@ -46,14 +46,12 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
     const unsigned max_stack=ordered ? std::numeric_limits<unsigned>::max() : transient ? field_batch_max : 128;
     const auto max_samples=ordered ? std::numeric_limits<std::uint64_t>::max() : field_sample_bytes/8;
     std::vector<HeldFieldWave> waves;
-    std::vector<HeldFieldWave::Box> run;
     for (std::size_t i=0,n=0;i<actions.size();) {
         const auto *draw=std::get_if<OwnedScene::Draw>(&actions[i]);
         if (!draw) {
             ++i;
             continue;
         }
-        run.clear();
         HeldFieldWave::Box bounds{}, accepted{};
         scene_snapshot_batch::DisjointRects publication;
         std::uint64_t pixels=0, accepted_pixels=0;
@@ -65,16 +63,17 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
             const auto box=sampled[n+j];
             if (!box.area() || box.area()>max_samples-pixels || !admitted[n+j]) break;
             if (ordered) {
-                auto next=publication;
-                next.include(box);
-                // Including a ninth separate cluster can collapse the bounded
-                // region set. Split before that collapse expands depth work
-                // beyond the admitted raster area. Every accepted prefix is
-                // usable, including a single draw, so no suffix is rescanned.
-                if (next.area()>pixels+box.area()) break;
-                publication=next;
+                // A ninth isolated region requires extra pixels. Only
+                // search for a padded pair if earlier draws overlap enough
+                // to leave room in the admitted raster area.
+                // A failed admission ends this run. The accepted prefix
+                // already owns its bounds and size, so there is no rollback.
+                if (!publication.try_include(box)) {
+                    if (publication.area()>=pixels) break;
+                    publication.include(box);
+                }
+                if (publication.area()>pixels+box.area()) break;
             }
-            run.push_back(box);
             pixels+=box.area(); bounds=scene_snapshot_batch::unite(bounds,box);
             // Do not make a large resolve pass for a sparse union or scan
             // substantially more shape entries than the gather rasterizes.
@@ -85,11 +84,8 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
         if (!members) { ++i; ++n; continue; }
         auto &dest=ordered || transient || waves.empty() || accepted_pixels>max_samples-waves.back().pixels
             ? waves.emplace_back() : waves.back();
-        dest.batches.push_back({i,dest.shapes.size(),members,accepted,{}});
-        for (auto box:std::span(run).first(members)) {
-            dest.shapes.push_back({box.x,box.y,box.w,box.h,ordered ? 0u : static_cast<std::uint32_t>(dest.pixels)});
-            dest.pixels+=box.area();
-        }
+        dest.batches.push_back({i,n,dest.size(),members,dest.pixels,accepted,{}});
+        dest.pixels+=accepted_pixels;
         i+=members; n+=members;
     }
     return waves;
@@ -107,32 +103,50 @@ OwnedScene::Buffer upload_scene_range(At1VkDevice device,std::span<const std::by
     return buffer;
 }
 
-void insert_retired_actions(std::vector<OwnedScene::Action> &actions,
-        std::vector<std::pair<std::size_t,OwnedScene::Action>> &retired) {
+// The roster owns each surviving entry throughout the merge. Sort only
+// references, then acquire the scene's leases once at their final positions.
+struct RetiredAction {
+    std::size_t ordinal;
+    std::variant<const OwnedScene::World *,const OwnedScene::Canvas *> source;
+
+    OwnedScene::Action copy() const {
+        return std::visit([](const auto *value) -> OwnedScene::Action {
+            auto result=*value;
+            result.authored=false;
+            return result;
+        },source);
+    }
+};
+
+// Retired owners keep their old insertion ordinal in the new composition.
+// Equal ordinals insert before earlier entries at the same position. Merge
+// in source order so replacing a room never shifts the live tape per owner.
+static void insert_retired_actions(std::vector<OwnedScene::Action> &actions,
+        std::vector<RetiredAction> &retired) {
     if(retired.empty())return;
     if(retired.size()==1) {
-        auto &[ordinal,action]=retired.front();
-        actions.insert(actions.begin()+std::min(ordinal,actions.size()),std::move(action));
+        const auto &item=retired.front();
+        actions.insert(actions.begin()+std::min(item.ordinal,actions.size()),item.copy());
         return;
     }
-    std::ranges::stable_sort(retired,{},[](const auto &entry){return entry.first;});
+    std::ranges::stable_sort(retired,{},&RetiredAction::ordinal);
     using Action=OwnedScene::Action;
     std::vector<Action> merged;
     const auto total=actions.size()+retired.size();
     merged.reserve(total);
     auto live=actions.begin();
-    std::vector<Action *> pending;
+    std::vector<const RetiredAction *> pending;
     const auto emit_until=[&](std::size_t ordinal) {
         while(!pending.empty() && merged.size()<ordinal) {
-            merged.push_back(std::move(*pending.back()));
+            merged.push_back(pending.back()->copy());
             pending.pop_back();
         }
         const auto count=std::min(std::size_t(actions.end()-live),ordinal-merged.size());
         merged.insert(merged.end(),std::make_move_iterator(live),std::make_move_iterator(live+count));
         live+=count;
     };
-    for(auto &[ordinal,action]:retired) {
-        emit_until(ordinal);
+    for(const auto &action:retired) {
+        emit_until(action.ordinal);
         pending.push_back(&action);
     }
     emit_until(total);
@@ -166,13 +180,17 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     // The marker schedules the visual roster. The ordered source tape
     // retains its own authored time for fixed output and later readbacks.
     events_published=true;
+    // A captured Screen opening starts with the moving list. Its endpoint
+    // belongs to this display-bank publication, not the earlier EE draw time.
+    if(!actions.empty())if(const auto *first=std::get_if<Draw>(&actions.front());
+        first && first->run.effect && first->run.effect->geometry->slide)source_time_ns=game_ns;
     // Chart changes retire the roster. Resource changes within a chart are
     // exact-time owner events and retain the resources needed by the clock.
     const auto next_chart=chart();
     const bool resumes=bool(std::exchange(LV.visual_roster_end,std::nullopt));
     const bool continuing=LV.visual_roster_chart==next_chart && LV.visual_roster_revision;
     if (LV.visual_roster_chart!=next_chart) {
-        LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart=next_chart;
+        LV.clear_visual_roster();LV.canvas_roster.clear();LV.visual_roster_chart=next_chart;
     }
     const auto revision=roster_revision=++LV.visual_roster_revision;
     const auto same_resource=[](const WorldInstance &a,const WorldInstance &b) {
@@ -180,22 +198,37 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
         // Ordered vertex equivalence shares the base mesh independently of
         // the immutable normal-history stream selected by this publication.
         return a.mesh==b.mesh && a.skin_prefix==b.skin_prefix && a.material==b.material &&
+            // The selected draw supplies raster placement independently
+            // of interpolated pose. A new origin can reuse every material.
+            a.texture==b.texture && a.source.xy_offset==b.source.xy_offset && a.scissor==b.scissor &&
+            a.source.width==b.source.width && a.source.height==b.source.height &&
+            a.source.room_visibility==b.source.room_visibility && a.source.room_member==b.source.room_member &&
             x.actor_local_revision==y.actor_local_revision &&
             a.sampled_surface.resource==b.sampled_surface.resource &&
             a.sampled_surface.generation==b.sampled_surface.generation && x.prim==y.prim && x.space==y.space &&
             ((!x.program && !y.program) || (x.program && y.program && x.program->program==y.program->program));
     };
+    std::size_t seen_worlds=0;
+    auto &next_order=LV.visual_order_next;
+    next_order.clear();
     for(std::size_t i=0;i<actions.size();++i) if(auto *world=std::get_if<World>(&actions[i])) {
         const auto &object=world->object->source.object;
-        const std::pair key{object.lifetime,object.instance};
-        const auto prior=LV.visual_roster.find(key);
-        const bool new_birth=prior!=LV.visual_roster.end() && object.birth_time.epoch &&
+        const decltype(LV.visual_roster)::key_type key{object.lifetime,object.instance};
+        auto *prior=next_order.size()<LV.visual_order.size() ? LV.visual_order[next_order.size()] : nullptr;
+        if(!prior || prior->first!=key) {
+            const auto found=LV.visual_roster.find(key);
+            prior=found==LV.visual_roster.end() ? nullptr : &*found;
+        }
+        const bool known=prior!=nullptr;
+        if(!known || prior->second.seen!=revision)++seen_worlds;
+        const bool new_birth=known && object.birth_time.epoch &&
             object.birth_time.time_ns>=0 &&
             (object.birth_time.epoch!=prior->second.world.lifetime->epoch ||
              object.birth_time.time_ns>prior->second.world.lifetime->born_ns);
-        const bool same_lifetime=!resumes && prior!=LV.visual_roster.end() && !new_birth &&
+        const bool same_lifetime=!resumes && known && !new_birth &&
             (prior->second.world.lifetime->retirement()>game_ns ||
              prior->second.world.lifetime->explicit_retirement);
+        auto since=game_ns;
         if(!same_lifetime) {
             world->initialize_lifetime();
             // A local part or a freshly resumed roster joins at this
@@ -205,11 +238,12 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
                 world->lifetime=std::make_shared<WorldLifetime>(life.epoch,game_ns,
                     life.retirement(),false,life.explicit_retirement);
             }
-            world->resources=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{world->object,game_ns,{}});
+            world->resources.reset();
+            world->prior_memberships.reset();
             // An owner can return within the clock's history.
             // Retain its earlier non-overlapping interval and chart, rather
             // than rewriting the previous birth/death into the new one.
-            if((resumes || object.actor_local_revision) && prior!=LV.visual_roster.end()) {
+            if((resumes || object.actor_local_revision) && known) {
                 const auto &previous=prior->second.world;
                 const auto &life=*previous.lifetime;
                 if(!life.explicit_retirement && life.epoch==world->lifetime->epoch &&
@@ -224,54 +258,83 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
         } else {
             const auto &previous=prior->second.world;
             world->lifetime=previous.lifetime;
-            world->resources=previous.resources;
+            const auto cutoff=game_ns-visual_history_ns;
             world->prior_memberships=previous.prior_memberships;
-            if(!world->resources || !same_resource(*world->object,*world->resources->value)) {
-                // Copy only the short resource event chain. Each event owns
-                // immutable mesh/material allocations, not an earlier scene.
-                std::vector<const WorldResourceEvent *> retained;
-                for(auto event=world->resources.get();event;event=event->previous.get()) {
-                    retained.push_back(event);
-                    if(event->activation_ns<=game_ns-visual_history_ns)break;
+            if(world->prior_memberships && world->prior_memberships->back().life->retirement()<cutoff)
+                world->prior_memberships.reset();
+
+            // Repeated seals at one timestamp replace the current value.
+            // Earlier readers retain their immutable scene. Never extend the
+            // history for an empty interval or pin expired rows on stable draws.
+            const bool changed=!same_resource(*world->object,*previous.object);
+            if(!changed)since=prior->second.resource_since;
+            const bool append=changed && prior->second.resource_since<game_ns;
+            const auto &past=previous.resources;
+            if(!append && (!past || past->front().until_ns>cutoff))world->resources=past;
+            else {
+                std::span<const PastResource> kept;
+                if(past)kept={std::ranges::upper_bound(*past,cutoff,{},&PastResource::until_ns),past->end()};
+                if(kept.empty() && !append)world->resources.reset();
+                else {
+                    auto history=std::make_shared<PastResources>();
+                    history->reserve(kept.size()+append);
+                    history->assign(kept.begin(),kept.end());
+                    if(append)history->push_back({previous.object,game_ns});
+                    world->resources=std::move(history);
                 }
-                std::shared_ptr<const WorldResourceEvent> history;
-                for(auto it=retained.rbegin();it!=retained.rend();++it)
-                    history=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{(*it)->value,(*it)->activation_ns,std::move(history)});
-                world->resources=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{world->object,game_ns,std::move(history)});
             }
         }
-        LV.visual_roster.insert_or_assign(key,SceneWork::VisualRosterEntry{*world,i,revision});
+        if(known)prior->second={*world,i,revision,since};
+        else prior=&*LV.visual_roster.emplace(key,SceneWork::VisualRosterEntry{*world,i,revision,since}).first;
+        next_order.push_back(prior);
     }
-    for(std::size_t i=0;i<actions.size();++i) if(auto *canvas=std::get_if<Canvas>(&actions[i])) {
+    else if(auto *canvas=std::get_if<Canvas>(&actions[i])) {
         if(!canvas->owner)throw std::runtime_error("native visual canvas has no author identity");
         // Preserve the producer's draw order rather than collapsing repeated
         // parts or treating a legitimate repeated paint as a fatal invariant.
-        auto key=std::pair{canvas->owner,std::size_t{0}};
-        auto prior=LV.canvas_roster.find(key);
-        while(prior!=LV.canvas_roster.end() && prior->second.seen==revision) {
-            ++key.second;
-            prior=LV.canvas_roster.find(key);
-        }
-        canvas->events=canvas_event(prior==LV.canvas_roster.end() ? nullptr : prior->second.canvas.events,
-            canvas->ink,canvas->bounds,game_ns);
-        LV.canvas_roster.insert_or_assign(key,SceneWork::CanvasRosterEntry{*canvas,i,revision});
+        // A widget can emit many interleaved pieces. The first occurrence
+        // tracks this publication's ordinal without rescanning earlier pieces.
+        auto &first=LV.canvas_roster[{canvas->owner,0}];
+        if(first.seen!=revision)first.occurrences=0;
+        const auto ordinal=first.occurrences++;
+        auto &entry=ordinal ? LV.canvas_roster[{canvas->owner,ordinal}] : first;
+        canvas->events=canvas_event(entry.canvas.events,canvas->ink,canvas->bounds,game_ns);
+        entry.canvas=*canvas;
+        entry.ordinal=i;
+        entry.seen=revision;
     }
-    std::vector<std::pair<std::size_t,Action>> retiring;
-    for(auto at=LV.visual_roster.begin();at!=LV.visual_roster.end();) {
-        auto &entry=at->second;
-        if(entry.seen!=revision) {
-            auto &life=*entry.world.lifetime;
-            life.retire(game_ns,false);
-            if(life.retirement()<game_ns-visual_history_ns) {at=LV.visual_roster.erase(at);continue;}
-            // A retired draw can still be visible at a delayed display time.
-            // Its camera owner may no longer be present in the EE seal.
-            const auto &object=entry.world.object->source.object;
-            for(const auto &state:{object.visual,object.placement_visual})
-                if(state)visual_state::remember_camera(camera_sources,*state);
-            retiring.emplace_back(entry.ordinal,entry.world);
-            std::get<World>(retiring.back().second).authored=false;
+    // Only current occurrences survive into the next order. Older
+    // pointers must not be used by or after the absence sweep.
+    LV.visual_order.swap(next_order);
+    next_order.clear();
+    std::vector<RetiredAction> retiring;
+    // A moving camera normally republishes every object. Count distinct
+    // owners above so a repeated paint cannot hide a missing owner.
+    if(seen_worlds!=LV.visual_roster.size()) {
+        using Entry=decltype(LV.visual_roster)::value_type;
+        std::vector<const Entry *> absent;
+        absent.reserve(LV.visual_roster.size()-seen_worlds);
+        for(auto at=LV.visual_roster.begin();at!=LV.visual_roster.end();) {
+            auto &entry=at->second;
+            if(entry.seen!=revision) {
+                auto &life=*entry.world.lifetime;
+                life.retire(game_ns,false);
+                if(life.retirement()<game_ns-visual_history_ns) {at=LV.visual_roster.erase(at);continue;}
+                absent.push_back(&*at);
+            }
+            ++at;
         }
-        ++at;
+        // Preserve the original identity order for camera updates and
+        // equal insertion ordinals. Only surviving retirements need it.
+        std::ranges::sort(absent,{},&Entry::first);
+        retiring.reserve(absent.size());
+        for(const auto *item:absent) {
+            const auto &entry=item->second;
+            const auto &object=entry.world.object->source.object;
+            for(const auto *state:{object.visual.get(),object.placement_visual.get()})
+                if(state)visual_state::remember_camera(camera_sources,*state);
+            retiring.push_back({entry.ordinal,&entry.world});
+        }
     }
     for(auto at=LV.canvas_roster.begin();at!=LV.canvas_roster.end();) {
         auto &entry=at->second;
@@ -280,8 +343,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
             if(entry.canvas.events->back().activation_ns<game_ns-visual_history_ns) {
                 at=LV.canvas_roster.erase(at);continue;
             }
-            retiring.emplace_back(entry.ordinal,entry.canvas);
-            std::get<Canvas>(retiring.back().second).authored=false;
+            retiring.push_back({entry.ordinal,&entry.canvas});
         }
         ++at;
     }
@@ -291,14 +353,19 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     insert_retired_actions(actions,retiring);
 }
 
-std::optional<ScreenSpriteRect> screen_sprite_rect(const OwnedScene &scene,const OwnedScene::Draw &draw) {
+std::optional<ScreenSpriteRect> screen_quad_rect(const OwnedScene &scene,const OwnedScene::Draw &draw) {
     const auto &run=draw.run;
-    if (!(run.look.ct24_sprite || run.look.ct24_depth_sprite) || run.shapes!=1 || run.vertices!=6 || draw.self_source) return {};
+    if (run.shapes!=1 || run.vertices!=6 || draw.self_source) return {};
     const auto *v=scene.raster_vertices().data()+run.first_vertex;
     const auto x0=v[0].x,y0=v[0].y,x1=v[4].x,y1=v[4].y;
     if (!(x0<x1 && y0<y1) || v[1].x!=x1 || v[1].y!=y0 || v[2].x!=x0 || v[2].y!=y1 ||
         v[3].x!=x1 || v[3].y!=y0 || v[5].x!=x0 || v[5].y!=y1) return {};
     return ScreenSpriteRect{x0,y0,x1,y1,run.scissor};
+}
+
+static std::optional<ScreenSpriteRect> screen_sprite_rect(const OwnedScene &scene,const OwnedScene::Draw &draw) {
+    if (!draw.run.look.ct24_sprite && !draw.run.look.ct24_depth_sprite) return {};
+    return screen_quad_rect(scene,draw);
 }
 
 bool adjacent_screen_strips(const OwnedScene &scene,const OwnedScene::Draw &a,const OwnedScene::Draw &b) {
@@ -324,23 +391,48 @@ bool adjacent_screen_triangles(const OwnedScene &scene,const OwnedScene::Draw &a
             scene.setup_for(draw)[3]==PSMCT24;
     };
     if (a.run.effect || b.run.effect || !raw(a) || !raw(b))return false;
-    const auto *v=scene.raster_vertices().data()+a.run.first_vertex;
-    const float left=std::min({v[0].x,v[1].x,v[2].x}),right=std::max({v[0].x,v[1].x,v[2].x});
-    const float top=std::min({v[0].y,v[1].y,v[2].y}),bottom=std::max({v[0].y,v[1].y,v[2].y});
-    if (!(0<=left && left<right && right<=scene.logical_w && 0<=top && top<bottom && bottom<=scene.logical_h))return false;
-    const auto corners=[&](const OwnedScene::Draw &draw) {
+    namespace snap=scene_snapshot_batch;
+    const auto triangle=[&](const OwnedScene::Draw &draw) {
+        snap::Footprint shape{{0,0,scene.width,scene.height},{},true};
+        unsigned k=0;
+        for (const auto &v:std::span(scene.raster_vertices()).subspan(draw.run.first_vertex,3)) {
+            shape.inside&=v.x>=0 && v.x<=scene.logical_w && v.y>=0 && v.y<=scene.logical_h &&
+                v.z>=0 && v.z<=1;
+            shape.xy[k++]={double(v.x)*scene.width/scene.logical_w,double(v.y)*scene.height/scene.logical_h};
+        }
+        return shape;
+    };
+    const auto first=triangle(a),second=triangle(b);
+    if (!first.inside || !second.inside) return false;
+    // The guard bands around projected coordinates can touch even for
+    // disjoint triangles. Identical Screen axes map monotonically through
+    // the viewport. Top-left ownership excludes a common boundary sample.
+    for (auto axis:{&snap::Point::x,&snap::Point::y}) {
+        const auto [u,v]=std::ranges::minmax(first.xy,{},axis);
+        const auto [s,t]=std::ranges::minmax(second.xy,{},axis);
+        if (v.*axis<=s.*axis || t.*axis<=u.*axis) return true;
+    }
+    const auto corners=[&](const snap::Triangle &tri) {
+        const auto [left,right]=std::ranges::minmax(first.xy,{},&snap::Point::x);
+        const auto [top,bottom]=std::ranges::minmax(first.xy,{},&snap::Point::y);
         unsigned mask=0;
-        for(const auto &p:std::span(scene.raster_vertices()).subspan(draw.run.first_vertex,3)) {
-            if ((p.x!=left && p.x!=right) || (p.y!=top && p.y!=bottom) || !(p.z>=0 && p.z<=1))return 0u;
-            mask|=1u<<(unsigned(p.x==right)+2u*unsigned(p.y==bottom));
+        for(const auto &p:tri) {
+            if ((p.x!=left.x && p.x!=right.x) || (p.y!=top.y && p.y!=bottom.y))return 0u;
+            mask|=1u<<(unsigned(p.x==right.x)+2u*unsigned(p.y==bottom.y));
         }
         return mask;
     };
-    const auto first=corners(a),second=corners(b),edge=first&second;
-    return (first|second)==15 && (edge==0b1001 || edge==0b0110);
+    const auto x=corners(first.xy),y=corners(second.xy),edge=x&y;
+    if ((x|y)==15 && (edge==0b1001 || edge==0b0110)) return true;
+    for (const auto &shape:{first,second})for (const auto &p:shape.xy)
+        if (!(p.x>1 && p.x+1<scene.width && p.y>1 && p.y+1<scene.height))return false;
+    return snap::disjoint(first,second);
 }
 
-void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_snapshot_batch::Rect> bounds) {
+// Between observations, later full-color writes at greater Z cover all the
+// samples admitted by an earlier write with the same geometry. Keep the
+// last depth writer as well when the last color writer has Z masked.
+static void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_snapshot_batch::Rect> bounds) {
     const OwnedScene::Draw *next=nullptr;
     bool later_writes_depth=false;
     std::optional<ScreenSpriteRect> opaque;
@@ -356,7 +448,7 @@ void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_snapshot_
         if (look.ct24_sprite && !draw->self_source) {
             if (const auto rect=screen_sprite_rect(scene,*draw)) {
                 if (opaque && opaque->covers(*rect)) area={};
-                else if (look.direct_color && setup[51]==2) opaque=rect;
+                else if (look.direct_color && setup[raster_word::attachment]==2) opaque=rect;
             }
             next=nullptr;
             continue;
@@ -371,8 +463,8 @@ void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_snapshot_
         }
         const auto same_coverage=[&] {
             if (!next || run.vertices!=next->run.vertices) return false;
-            const auto next_z=scene.setup_for(*next)[48];
-            if (setup[48]>next_z || (setup[48]==next_z && next->run.look.ztest!=1)) return false;
+            const auto next_z=scene.setup_for(*next)[raster_word::depth];
+            if (setup[raster_word::depth]>next_z || (setup[raster_word::depth]==next_z && next->run.look.ztest!=1)) return false;
             for (unsigned axis=0;axis<2;++axis) {
                 const auto *later=next->run.scissor;
                 if (later[axis]>run.scissor[axis] ||
@@ -390,29 +482,34 @@ void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_snapshot_
     }
 }
 
-bool preserves_black_clear(const OwnedScene::Draw &draw,std::span<const Vtx> vertices,
+// Both retail opening materials write RGB black and positive zero Z. The
+// source-over form has unit weight. CT24 preserves destination alpha even
+// when it varies per sample. On a fresh black clear coverage is immaterial.
+static bool preserves_black_clear(const OwnedScene::Draw &draw,std::span<const Vtx> vertices,
                            std::span<const std::uint32_t,kHwSetup> setup) {
     const auto &look=draw.run.look;
     const bool opaque=setup[0]==0x0a00u && setup[7]==0x100u;
     const bool over=setup[0]==0xaa08u && setup[7]==0x44100u;
     if ((!opaque && !over) || !look.zwrite || look.ztest || look.two_pass || look.mask!=7 ||
         look.reads_fork_alpha || draw.texture || draw.self_source || setup[3]!=PSMCT24 || setup[4] ||
-        setup[6]!=PSMZ16S || setup[23]!=0xffffu || setup[51]>1 ||
+        setup[6]!=PSMZ16S || setup[23]!=0xffffu || setup[raster_word::attachment]>1 ||
         vertices.size()!=6 || !screen_writes_zero_depth(draw.run,setup.data())) return false;
     return std::ranges::all_of(vertices,[](const Vtx &v) {
         return v.z==0.f && v.r==0.f && v.g==0.f && v.b==0.f && v.a==128.f;
     });
 }
 
-std::optional<std::array<std::uint8_t,3>> opening_screen_rgb(const OwnedScene::Draw &draw,
+// Check the emitted CT24 rectangle: its projection must cover the actual
+// drawable, and its RGB must be independent of the preserved alpha and Z.
+static std::optional<std::array<std::uint8_t,3>> opening_screen_rgb(const OwnedScene::Draw &draw,
         std::span<const Vtx> vertices,std::span<const std::uint32_t,kHwSetup> setup,
         unsigned width,unsigned height,unsigned logical_w,unsigned logical_h) {
     const auto &run=draw.run;
     const auto &look=run.look;
     if (!look.native_compose || look.mask!=7 || look.ztest || look.zwrite || look.two_pass ||
         draw.texture || draw.self_source || draw.destination || run.shapes!=1 || vertices.size()!=6 ||
-        setup[3]!=PSMCT24 || setup[4] || setup[51]!=1 || setup[7]!=0x44100u ||
-        (setup[0]&(2u|4u|64u|128u|1024u|65536u)) || !(setup[0]&2048u) ||
+        setup[3]!=PSMCT24 || setup[4] || setup[raster_word::attachment]!=1 || setup[7]!=0x44100u ||
+        (setup[0]&(2u|4u|64u|128u|1024u)) || !(setup[0]&2048u) ||
         look.src!=kOne || look.dst!=kZero || look.op || look.reads_fork_alpha || look.solid_screen || look.ct24_sprite ||
         run.scissor[0] || run.scissor[1] || run.scissor[2]!=width || run.scissor[3]!=height) return {};
     const auto &a=vertices[0],&d=vertices[4];
@@ -438,24 +535,6 @@ void OwnedScene::prepare_source() const {
     const auto input_vertices=raster_vertices();
     const auto &input_setups=raster_setups();
     effect_ordinals.clear();
-    for(std::size_t i=0,n=0;i<actions.size();++i)
-        if(const auto *draw=std::get_if<Draw>(&actions[i])) {
-            if(draw->run.effect)effect_ordinals.push_back({i,n});
-            ++n;
-        }
-    effect_actions=effect_ordinals.size();
-    // Effects own their exact endpoint vertices separately. Their changing
-    // coordinates must not invalidate or reupload the entire static Screen
-    // buffer at every game tick. Keep stable slots in the shared chart; the
-    // recorder binds one compact effect buffer for those draws.
-    std::vector<Vtx> static_vertices;
-    std::span<const Vtx> immutable_vertices=input_vertices;
-    if(!source_raster && effect_actions) {
-        static_vertices.assign(input_vertices.begin(),input_vertices.end());
-        for(const auto &action:actions)if(const auto *draw=std::get_if<Draw>(&action);draw && draw->run.effect)
-            std::fill_n(static_vertices.begin()+draw->run.first_vertex,draw->run.vertices,Vtx{});
-        immutable_vertices=static_vertices;
-    }
     ::at1::VisualContent content;
     std::uint64_t geometry_key{},raster_key{};
     std::size_t leading_actions=source_raster ? actions.size() : 0,leading_topology_words=0;
@@ -469,6 +548,7 @@ void OwnedScene::prepare_source() const {
     // An ordered source group is consumed once. It uses the same dependency
     // plan, without constructing retained identity or history-cache operands.
     sample_actions.clear();
+    auto screen_end=actions.size();
     if (!source_raster) {
         topology.clear();
         topology.insert(topology.end(),{width,height,logical_w,logical_h,scale,std::bit_cast<std::uint32_t>(projection)});
@@ -479,22 +559,20 @@ void OwnedScene::prepare_source() const {
         // one separator represents the entire nonempty terminal World range.
         const auto suffix=std::find_if_not(actions.rbegin(),actions.rend(),
             [](const Action &action){return std::holds_alternative<World>(action);}).base();
-        const auto suffix_index=std::size_t(suffix-actions.begin());
-        world_actions=0;
-        for(std::size_t i=0;i<actions.size();++i) {
+        screen_end=std::size_t(suffix-actions.begin());
+        world_actions=actions.size()-screen_end;
+        if(world_actions)sample_actions.reserve(actions.size());
+        std::size_t raster=0;
+        for(std::size_t i=0;i<screen_end;++i) {
             const auto &action=actions[i];
-            const auto *sample_draw=std::get_if<Draw>(&action);
-            if((sample_draw && sample_draw->run.effect) ||
-               (!sample_draw && !std::holds_alternative<Copy>(action)))
+            const auto *draw=std::get_if<Draw>(&action);
+            if(draw ? bool(draw->run.effect) : !std::holds_alternative<Copy>(action))
                 sample_actions.push_back(i);
-            if(std::holds_alternative<World>(action)) {
-                ++world_actions;
-                if(i>suffix_index)continue;
-            }
+            if(std::holds_alternative<World>(action))++world_actions;
             topology.push_back(static_cast<std::uint32_t>(action.index()));
             // Time-dependent owners contribute only their selected state below.
             if(std::holds_alternative<Draw>(action) || std::holds_alternative<Copy>(action))content.add(action.index());
-            if(const auto *draw=std::get_if<Draw>(&action)) {
+            if(draw) {
                 const auto &r=draw->run;const auto &l=r.look;
                 topology.insert(topology.end(),{draw->setup_index,r.first_vertex,r.vertices,r.shapes,r.snapshot_afail,r.flat_z_compare_mask,
                     std::uint32_t(r.flat_zero_depth),std::uint32_t(draw->self_source),std::uint32_t(draw->destination),
@@ -510,40 +588,45 @@ void OwnedScene::prepare_source() const {
                     r.scissor[0],r.scissor[1],r.scissor[2],r.scissor[3],static_cast<std::uint32_t>(r.counts.size())});
                 for(const auto count:r.counts)topology.push_back(count);
                 if(r.effect) {
+                    draw->effect_slot=static_cast<std::uint32_t>(effect_ordinals.size());
+                    effect_ordinals.push_back({i,raster});
                     const auto recipe=r.effect->recipe();
                     topology.insert(topology.end(),recipe.begin(),recipe.end());
                     content.add(recipe);
                 }
                 content.add(draw->texture ? draw->texture->content_id : 0);
+                ++raster;
                 content.add(draw->self_source);content.add(draw->destination);
             } else if(const auto *copy=std::get_if<Copy>(&action)) {
                 const auto &r=copy->source;
                 topology.insert(topology.end(),{r.x,r.y,r.w,r.h});content.add(r);
             }
-            if (&action==actions.data()+leading_actions &&
-                (std::holds_alternative<Copy>(action) ||
-                 (std::holds_alternative<Draw>(action) && !std::get<Draw>(action).run.effect))) {
+            if (i==leading_actions && (draw ? !draw->run.effect : std::holds_alternative<Copy>(action))) {
                 ++leading_actions;
                 leading_topology_words=topology.size();
             }
         }
+        if(screen_end<actions.size()) {
+            topology.push_back(static_cast<std::uint32_t>(actions[screen_end].index()));
+            for(auto i=screen_end;i<actions.size();++i)sample_actions.push_back(i);
+        }
         const auto matches=[&](const Geometry &cached) {
             return cached.topology==topology && std::ranges::equal(cached.source_setups,input_setups) &&
-                cached.source_vertices.size()==immutable_vertices.size() &&
-                (immutable_vertices.empty() || !std::memcmp(cached.source_vertices.data(),immutable_vertices.data(),immutable_vertices.size()*sizeof(Vtx)));
+                cached.source_vertices.size()==input_vertices.size() &&
+                (input_vertices.empty() || !std::memcmp(cached.source_vertices.data(),input_vertices.data(),input_vertices.size()*sizeof(Vtx)));
         };
         if(geometry && matches(*geometry)) {publish(geometry);return;}
         // The usual consecutive publication needs no hash or history walk.
         if(auto cached=LV.visual_geometry.latest();cached && cached!=geometry && matches(*cached))
             {publish(std::move(cached));return;}
-        if(!immutable_vertices.empty() || !input_setups.empty()) {
+        if(!input_vertices.empty() || !input_setups.empty()) {
             ::at1::VisualContent raster;
-            raster.bytes(std::as_bytes(immutable_vertices));
+            raster.bytes(std::as_bytes(input_vertices));
             raster.bytes(std::as_bytes(std::span(input_setups)));
             raster_key=raster.key();
         }
         ::at1::VisualContent lookup;
-        lookup.add(raster_key);lookup.add(immutable_vertices.size());lookup.add(input_setups.size());
+        lookup.add(raster_key);lookup.add(input_vertices.size());lookup.add(input_setups.size());
         lookup.bytes(std::as_bytes(std::span(topology)));
         geometry_key=lookup.key();
         if(auto cached=LV.visual_geometry.find(geometry_key,matches)) {publish(std::move(cached));return;}
@@ -557,39 +640,46 @@ void OwnedScene::prepare_source() const {
     }
     if (!source_raster) {
         candidate->topology=topology;
-        candidate->source_vertices.assign(immutable_vertices.begin(),immutable_vertices.end());
+        candidate->source_vertices.assign(input_vertices.begin(),input_vertices.end());
         candidate->source_setups.assign(input_setups.begin(),input_setups.end());
+        candidate->raster_content=raster_key;
     }
-    candidate->raster_only=!effect_actions && leading_actions==actions.size();
-    if (!source_raster)candidate->raster_content=raster_key;
-    const auto draw_capacity=std::min(actions.size(),input_vertices.size());
+    const auto draw_capacity=std::min(screen_end,input_vertices.size()+effect_ordinals.size());
     std::array<std::uint8_t,32> source_admission;
     std::vector<std::uint8_t> held_admission;
-    if (!source_raster || actions.size()>source_admission.size()) held_admission.resize(actions.size());
+    if (screen_end>source_admission.size()) held_admission.resize(screen_end);
     const auto admission=held_admission.empty() ? std::span(source_admission) : std::span(held_admission);
     std::size_t admitted=0;
+    bool raster_only=effect_ordinals.empty() && leading_actions==actions.size();
     candidate->bounds.reserve(draw_capacity);
+    candidate->zero_depth_sprite_end=0;
+    bool pixel_local_screen=!source_raster && !world_actions;
     // Only the most recent source snapshot can supply a self-sampling draw.
     std::size_t source_copy=actions.size();
-    for (std::size_t i=0;i<actions.size();++i) {
+    for (std::size_t i=0;i<screen_end;++i) {
         const auto &action=actions[i];
         if (std::holds_alternative<World>(action)) continue;
         const auto *draw=std::get_if<Draw>(&action);
         if (!draw) {
             const auto *copy=std::get_if<Copy>(&action);
-            if (copy)source_copy=i;
+            if (copy) {
+                source_copy=i;
+                pixel_local_screen=false;
+            }
             else if (std::holds_alternative<Canvas>(action))candidate->canvas_actions.push_back(i);
             else candidate->bounded_writers=false;
             continue;
         }
+        if(source_raster && draw->run.effect)raster_only=false;
         if (draw->self_source && source_copy<actions.size()) {
             candidate->sampled_source_copies.push_back(source_copy);
             source_copy=actions.size();
         }
         const bool snapshots=draw->destination || scene_copy_exact_depth(draw->run.look);
-        const auto vertices=std::span(input_vertices).subspan(draw->run.first_vertex,draw->run.vertices);
+        const auto vertices=draw->run.effect && !source_raster ? std::span<const Vtx>(draw->run.effect->authored_vertices) :
+            input_vertices.subspan(draw->run.first_vertex,draw->run.vertices);
         const auto *sc=draw->run.scissor;
-        std::array box{sc[0],sc[1],sc[2],sc[3]};
+        scene_snapshot_batch::Rect box{sc[0],sc[1],sc[2],sc[3]};
         if (vertices.empty()) throw std::logic_error("Screen draw has no retained vertices");
         if (!source_raster && !draw->run.effect && !i)candidate->opening_rgb=opening_screen_rgb(*draw,vertices,setup_for(*draw),width,height,logical_w,logical_h);
         if (!source_raster && !draw->run.effect && i==candidate->black_clear_prefix && preserves_black_clear(*draw,vertices,setup_for(*draw)))
@@ -598,59 +688,51 @@ void OwnedScene::prepare_source() const {
         // Source admission already clipped ordinary writers. Only a snapshot
         // needs a new footprint; retained damage/culling needs every footprint.
         const bool sampled_bounds=!draw->run.effect && (snapshots || (!source_raster && (look.ct24_sprite || look.ct24_depth_sprite)));
-        const bool pixel_local=!draw->run.effect && !source_raster && !sampled_bounds && setup_for(*draw)[3]==PSMCT24 &&
-            !draw->self_source && !look.reads_fork_alpha &&
+        // Only a pixel-local CT24 writer can participate in damage repair.
+        const bool local=!source_raster && !draw->self_source && !look.reads_fork_alpha && setup_for(*draw)[3]==PSMCT24;
+        pixel_local_screen &= local && (!draw->run.effect ||
+            (!draw->source && !draw->material && !look.surface_rgb && !look.captured_band &&
+             !look.zwrite && !look.ztest && !look.two_pass && !look.sloped_depth && !look.live_exact_depth));
+        const bool pixel_local=local && !draw->run.effect && !sampled_bounds &&
             std::ranges::all_of(vertices,[](const Vtx &v) { return v.z>=0.f && v.z<=1.f; });
         if (sampled_bounds || pixel_local) {
-            const auto scissor=box;
-            const double logical[]{double(logical_w),double(logical_h)};
-            const double ratio[]{double(width)/logical[0],double(height)/logical[1]};
-            for(unsigned axis=0;axis<2;++axis) {
-                const auto at=[&](const Vtx &v){return double(axis ? v.y : v.x);};
-                auto lo=at(vertices.front()),hi=lo;
-                for(const auto &v:vertices) {
-                    const auto value=at(v);
-                    if(!std::isfinite(value))candidate->bounded_writers=false;
-                    lo=std::min(lo,value);hi=std::max(hi,value);
-                }
-                // Ordinary CT24 writes have the same unit-W Screen projection.
-                // Use raster coverage rather than the hardware scissor as their
-                // retained damage bound. Uncertain clip edges keep the scissor.
-                if (!sampled_bounds && (!candidate->bounded_writers || !logical[axis] || lo<0 || hi>logical[axis])) {
-                    box=scissor;
-                    break;
-                }
-                if(!std::isfinite(lo) || !std::isfinite(hi))continue;
-                const auto pad=scene_snapshot_batch::raster_pad;
-                const auto first=std::max(double(box[axis]),std::floor(lo*ratio[axis])-pad);
-                const auto end=std::min(double(box[axis])+box[axis+2],std::ceil(hi*ratio[axis])+pad);
-                if(end<=first) {box[axis+2]=0;break;}
-                box[axis]=static_cast<std::uint32_t>(first);box[axis+2]=static_cast<std::uint32_t>(end-first);
-            }
+            const ScreenExtent extent(vertices);
+            candidate->bounded_writers &= extent.finite;
+            // Keep the entire scissor for uncertain CT24 clip edges.
+            if (logical_w && logical_h &&
+                (sampled_bounds || (candidate->bounded_writers && extent.inside(logical_w,logical_h))))
+                box=extent.clip(box,{double(width)/logical_w,double(height)/logical_h});
         }
-        candidate->bounds.push_back({box[0],box[1],box[2],box[3]});
-        if(candidate->bounds.back().area())candidate->screen_writes=scene_snapshot_batch::unite(
-            candidate->screen_writes,candidate->bounds.back());
-        admission[admitted++]=!draw->run.effect && held_field_material(*draw,vertices,*this,candidate->bounds.back());
+        // Leading sprites may leave cleared depth at exactly +0. Continued
+        // physical recordings and seeds still need their authored Z writes.
+        if (i==candidate->zero_depth_sprite_end && !draw->run.effect && !draw->self_source && draw->texture &&
+            (look.ct24_sprite || (look.ct24_depth_sprite && setup_for(*draw)[raster_word::depth]==0 &&
+                std::ranges::all_of(vertices,[](const Vtx &v){return std::bit_cast<std::uint32_t>(v.z)==0;}))))
+            ++candidate->zero_depth_sprite_end;
+        candidate->bounds.push_back(box);
+        // Retained effects contribute their selected bounds during recording.
+        if(box.area() && (source_raster || !draw->run.effect))
+            candidate->screen_writes=scene_snapshot_batch::unite(candidate->screen_writes,box);
+        admission[admitted++]=!draw->run.effect && held_field_material(*draw,vertices,*this,box);
         if (!source_raster) {
-            bool ready=true;
-            const auto pipeline=[&](At1VkRenderPipeline p,const Look &,bool,std::uint32_t,std::uint32_t){ready &= p!=nullptr;};
-            if(draw->run.look.two_pass)record_split_shapes(draw->run,draw->run.look,0,pipeline);
-            else ready=pipeline_for(draw->run.look,false)!=nullptr;
-            if (!ready) throw std::runtime_error("Cannot prepare retained Screen raster pipeline");
+            // All shapes in a run share the same two pipeline variants.
+            const auto [color,depth]=prepare_raster_pipelines(look);
+            if (!color || (look.two_pass && !depth))
+                throw std::runtime_error("Cannot prepare retained Screen raster pipeline");
         }
     }
-    if(!input_vertices.empty()) {
-        if (!source_raster && !effect_actions) cull_covered_screen_draws(*this,candidate->bounds);
+    candidate->raster_only=raster_only;
+    if(admitted) {
+        if (!source_raster && effect_ordinals.empty()) cull_covered_screen_draws(*this,candidate->bounds);
         candidate->view_words={float(logical_w),float(logical_h),float(height),0};
         // A roster edit invalidates the action plan, not the immutable GPU
         // inputs. Retain the previous owner's exact ranges where possible;
         // consult only the same recent live geometry window as Field.
         if (!source_raster) {
             const auto adopt_screen=[&](const Geometry &prior) {
-                if (!candidate->vertices && prior.vertices &&
-                    prior.source_vertices.size()==immutable_vertices.size() &&
-                    !std::memcmp(prior.source_vertices.data(),immutable_vertices.data(),immutable_vertices.size()*sizeof(Vtx)))
+                if (!candidate->vertices && !input_vertices.empty() && prior.vertices &&
+                    prior.source_vertices.size()==input_vertices.size() &&
+                    !std::memcmp(prior.source_vertices.data(),input_vertices.data(),input_vertices.size()*sizeof(Vtx)))
                     candidate->vertices=prior.vertices;
                 if (!candidate->setups && prior.setups && std::ranges::equal(prior.source_setups,input_setups))
                     candidate->setups=prior.setups;
@@ -659,52 +741,39 @@ void OwnedScene::prepare_source() const {
             };
             if (geometry) adopt_screen(*geometry);
             for (const auto &weak:LV.visual_geometry.recent()) {
-                if (candidate->vertices && candidate->setups && candidate->view) break;
+                if ((input_vertices.empty() || candidate->vertices) && candidate->setups && candidate->view) break;
                 if (auto prior=weak.lock(); prior && prior!=geometry) adopt_screen(*prior);
             }
-            if (!candidate->vertices)
-                candidate->vertices=upload_scene_range(device,std::as_bytes(immutable_vertices),At1VkBufferUsage_Vertex);
+            if (!candidate->vertices && !input_vertices.empty())
+                candidate->vertices=upload_scene_range(device,std::as_bytes(input_vertices),At1VkBufferUsage_Vertex);
             if (!candidate->setups)
                 candidate->setups=upload_scene_range(device,std::as_bytes(std::span(input_setups)),At1VkBufferUsage_Storage);
             if (!candidate->view)
                 candidate->view=upload_scene_range(device,std::as_bytes(std::span(candidate->view_words)),At1VkBufferUsage_Uniform);
-            if (!candidate->vertices || !candidate->setups || !candidate->view)
+            if ((!input_vertices.empty() && !candidate->vertices) || !candidate->setups || !candidate->view)
                 throw std::runtime_error("Cannot upload retained Screen vertices, setups or view");
         }
-        if(!source_raster && effect_actions && g_gpu.field_ordered)
+        if(!source_raster && !effect_ordinals.empty() && g_gpu.field_ordered)
             candidate->field_admission.assign(admission.begin(),admission.begin()+admitted);
-        candidate->fields=plan_held_fields(actions,candidate->bounds,admission.first(admitted),
+        candidate->fields=plan_held_fields(std::span(actions).first(screen_end),candidate->bounds,admission.first(admitted),
             bool(source_raster),g_gpu.field_ordered!=nullptr);
-        const auto first_other=std::ranges::find_if_not(actions,[&](const Action &action) {
-            const auto *draw=std::get_if<Draw>(&action);
-            if (!draw || draw->run.effect || draw->self_source || !draw->texture) return false;
-            const auto &run=draw->run;
-            if (run.look.ct24_sprite) return true;
-            // These writers leave both cleared depth planes at exactly +0,
-            // including seams and clipped samples. A seed or a continued
-            // physical recording still needs their authored depth writes.
-            if (!run.look.ct24_depth_sprite || setup_for(*draw)[48]!=0) return false;
-            return std::ranges::all_of(std::span(input_vertices).subspan(run.first_vertex,run.vertices),
-                [](const Vtx &v){return std::bit_cast<std::uint32_t>(v.z)==0;});
-        });
-        candidate->zero_depth_sprite_end=std::size_t(first_other-actions.begin());
         // A mixed scene can have a complete HUD sprite stack after World.
         // Opaque, cutout and additive sprites keep their place among the
         // fractional readers. Both in-place routes use the same source and
         // per-draw destination admission; storage owns only RGB, never Z.
         const auto plan_sprites=[&](auto &spans,bool storage) {
-            for (std::size_t i=0,n=0;i<actions.size();) {
+            for (std::size_t i=0,n=0;i<screen_end;) {
                 const auto first=i;
                 std::size_t last_draw=0;
                 scene_snapshot_batch::Rect area{};
                 bool reads=false;
-                for (;i<actions.size();++i,++n) {
+                for (;i<screen_end;++i,++n) {
                     const auto *draw=std::get_if<Draw>(&actions[i]);
                     if (!draw || draw->run.effect || !(draw->run.look.ct24_sprite || draw->run.look.ct24_depth_sprite) || draw->self_source || !draw->texture ||
-                        (draw->destination && (draw->run.vertices!=6 || setup_for(*draw)[51]))) break;
+                        (draw->destination && (draw->run.vertices!=6 || setup_for(*draw)[raster_word::attachment]))) break;
                     if (storage) {
                         const auto &look=draw->run.look;
-                        const auto mode=setup_for(*draw)[51];
+                        const auto mode=setup_for(*draw)[raster_word::attachment];
                         if (!look.ct24_sprite || look.ct24_depth_sprite || look.zwrite || look.ztest || look.two_pass ||
                             look.sloped_depth || look.hardware_z || look.live_exact_depth || look.reads_fork_alpha ||
                             !look.native_compose || look.mask!=7) break;
@@ -724,7 +793,7 @@ void OwnedScene::prepare_source() const {
                 // Bounds already include covered-draw culling. Retain the
                 // last real consumer so folded clear draws need no R32.
                 if((!storage || !reads) && last_draw)candidate->raw_screen_end[storage]=last_draw;
-                if (i<actions.size()) {
+                if (i<screen_end) {
                     if(std::holds_alternative<Draw>(actions[i])) {
                         if(candidate->bounds[n].area())candidate->raw_screen_end[storage]=i+1;
                         ++n;
@@ -795,18 +864,24 @@ void OwnedScene::prepare_source() const {
             std::vector<std::uint32_t> words;
             const auto alignment=std::max<std::size_t>(4,g_gpu.field_storage_alignment);
             unsigned binding_index=0;
-            const auto append=[&](std::span<const std::array<std::uint32_t,8>> shapes,scene_snapshot_batch::Rect bounds={}) {
+            const auto append=[&](std::span<const HeldFieldWave::Batch> batches,std::size_t count) {
                 const auto offset=(words.size()*4+alignment-1)/alignment*alignment;
                 words.resize(offset/4);
-                words.insert(words.end(),{static_cast<std::uint32_t>(shapes.size()),0,0,0,bounds.x,bounds.y,bounds.w,bounds.h});
-                for(const auto &shape:shapes)words.insert(words.end(),shape.begin(),shape.end());
+                const auto box=batches.size()==1 ? batches.front().bounds : scene_snapshot_batch::Rect{};
+                words.insert(words.end(),{static_cast<std::uint32_t>(count),0,0,0,box.x,box.y,box.w,box.h});
+                for(const auto &batch:batches) {
+                    auto pixel=static_cast<std::uint32_t>(batch.pixel_offset);
+                    for(auto r:std::span(candidate->bounds).subspan(batch.raster,batch.count)) {
+                        words.insert(words.end(),{r.x,r.y,r.w,r.h,pixel,0,0,0});
+                        pixel+=static_cast<std::uint32_t>(r.area());
+                    }
+                }
                 return HeldFieldWave::Binding{offset,words.size()*4-offset,binding_index++};
             };
             for(auto &wave:candidate->fields) {
-                wave.binding=append(wave.shapes,source_raster ? wave.batches.front().bounds : scene_snapshot_batch::Rect{});
+                wave.binding=append(wave.batches,wave.size());
                 for(auto &batch:wave.batches)
-                    batch.binding=source_raster ? wave.binding :
-                        append(std::span(wave.shapes).subspan(batch.first,batch.count),batch.bounds);
+                    batch.binding=wave.batches.size()==1 ? wave.binding : append({&batch,1},batch.count);
             }
             // Batch offsets and the action plan above are still calculated
             // for this roster. The serialized storage range can be shared
@@ -833,26 +908,14 @@ void OwnedScene::prepare_source() const {
             }
         }
     }
-    // Both a held canvas and CT24 Screen feedback read only the destination
-    // at the pixel they write. Other action types can observe a wider region.
-    candidate->pixel_local_screen=!source_raster && candidate->bounded_writers && candidate->fields.empty() &&
-        std::ranges::all_of(actions,[&](const Action &action) {
-            if (std::holds_alternative<Canvas>(action))return true;
-            const auto *draw=std::get_if<Draw>(&action);
-            if(!draw || draw->self_source || draw->run.look.reads_fork_alpha || setup_for(*draw)[3]!=PSMCT24)return false;
-            // The moving geometry is now bounded at output time. Only
-            // pixel-local, ordinary Screen effects enter damage repair.
-            if(draw->run.effect) {
-                const auto &look=draw->run.look;
-                return !draw->source && !draw->material && !look.surface_rgb && !look.captured_band &&
-                    !look.zwrite && !look.ztest && !look.two_pass && !look.sloped_depth && !look.live_exact_depth;
-            }
-            return true;
-        });
+    candidate->pixel_local_screen=pixel_local_screen && candidate->bounded_writers && candidate->fields.empty();
     if (!source_raster) LV.visual_geometry.remember(geometry_key,candidate);
     publish(std::move(candidate));
 }
 
+// A fixed selection owns its action roster and paint receipt. Its published
+// Geometry already contains the exact raster vertices, setup words and
+// topology. The admission writer alone needs another mutable copy of them.
 void OwnedScene::capture_fixed(const OwnedScene &source) {
     device=source.device;
     continuity=source.continuity; layout_generation=source.layout_generation; picture=source.picture;
@@ -864,12 +927,12 @@ void OwnedScene::capture_fixed(const OwnedScene &source) {
     authored_depth_actions=source.authored_depth_actions;
     actions=source.actions;
     geometry=source.geometry; geometry_current=true; static_content_key=source.static_content_key;
-    world_actions=source.world_actions;effect_actions=source.effect_actions;
+    world_actions=source.world_actions;
     sample_actions=source.sample_actions;
     effect_ordinals=source.effect_ordinals;effect_upload.reset();
     held_vertices.clear(); held_setups.clear(); topology.clear();
     roster_revision=0;
-    events_published=false; fixed_lifetimes=true; fixed_publication.reset();
+    events_published=false; fixed_lifetimes=true; authored_frame_ns.reset(); fixed_publication.reset();
     paint_owner.lifetime=source.paint_owner.lifetime;
     paint_owner.submitted_output.reset();
 }

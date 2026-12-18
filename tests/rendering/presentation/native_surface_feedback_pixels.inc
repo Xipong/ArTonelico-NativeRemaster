@@ -73,22 +73,21 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
             state.ctx[0].scissor=(std::uint64_t(logical_w-1)<<16)|
                 (std::uint64_t((clip_scissor ? logical_h/4 : logical_h)-1)<<48);
             state.ctx[0].tex0=0x70ull|(1ull<<14)|(std::uint64_t(sampler)<<20)|(10ull<<26)|(9ull<<30)|(1ull<<34);
-            SceneMaterial material{};gpu::make_setup(state,state.prim,material.raster.data());
-            std::vector<fixture_data::LegacyScenePrimitive> rectangles(samples.size());
+            SceneMaterial material{};material.raster.words=gpu::compiled_material(state,state.prim).setup;
+            std::vector<ScenePrimitive> primitives(samples.size());
+            const auto offset=fractional_linear ? 13u : 8u;
             for(unsigned i=0;i<samples.size();++i) {
-                const auto &p=samples[i];auto &r=rectangles[i];
-                r[1]=1;r[2]=p.x|(p.y<<16);r[3]=(p.x+p.w-1)|((p.y+p.h-1)<<16);
-                for(unsigned axis=0;axis<2;++axis) {
-                    r[4+axis]=std::bit_cast<unsigned>(float(axis?p.y:p.x));
-                    r[6+axis]=std::bit_cast<unsigned>(float(axis?p.h:p.w));
-                    r[15+axis]=std::bit_cast<unsigned>(float((axis?p.v:p.u)*16+(fractional_linear ? 13 : 8)));
-                    r[18+axis]=std::bit_cast<unsigned>(float(((axis?p.v:p.u)+(axis?p.h:p.w))*16+(fractional_linear ? 13 : 8)));
-                }
-                if(test_depth)r[24]=p.x/20%4>=2 ? 0x5677u : 0x5678u;
-                r[11]=255u<<8;r[13]=additive ? 0x40808080u : 0x80808080u;r[20]=std::bit_cast<unsigned>(1.f);
+                const auto &p=samples[i];
+                auto &r=primitives[i];
+                r.geometry=ScenePrimitive::Rectangle{{float(p.x),float(p.y)},{float(p.w),float(p.h)}};
+                r.bounds={std::uint16_t(p.x),std::uint16_t(p.y),std::uint16_t(p.x+p.w-1),std::uint16_t(p.y+p.h-1)};
+                r.stq[0]={float(p.u*16+offset),float(p.v*16+offset),0.f};
+                r.stq[1]={float((p.u+p.w)*16+offset),float((p.v+p.h)*16+offset),1.f};
+                r.fog[1]=255;
+                r.rgba[1]=additive ? 0x40808080u : 0x80808080u;
+                if(test_depth)r.depth=p.x/20%4>=2 ? 0x5677u : 0x5678u;
             }
             material.surface=source;
-            const auto primitives=fixture_data::scene_primitives(rectangles);
             SceneBatch draw{};
             draw.primitives=primitives;
             draw.materials={&material,1};draw.width=logical_w;draw.height=logical_h;draw.color_format=PSMCT24;

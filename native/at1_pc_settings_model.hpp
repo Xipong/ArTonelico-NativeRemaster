@@ -16,13 +16,6 @@ namespace at1::pc_settings {
 using ::ps2::at1_system_menu::Section;
 using View=::ps2::at1_system_menu::HostView;
 inline constexpr unsigned source_line_glyphs=30;
-struct Page {
-    View view;
-    unsigned selected{};
-    bool waiting{},root{};
-    std::array<std::u32string,row_count> rows;
-    std::u32string title,note,entry;
-};
 template<std::size_t N> inline std::string bounded(const std::array<char,N> &text) {
     return {text.begin(),std::find(text.begin(),text.end(),'\0')};
 }
@@ -70,6 +63,15 @@ inline constexpr Layout layout(const View &v) {
     p.add(back_action(v).command);
     return p;
 }
+struct Page {
+    View view;
+    unsigned selected{};
+    bool waiting{},root{};
+    std::array<std::u32string,row_count> rows;
+    std::u32string title,note,entry,exit;
+    Layout controls=layout(view);
+    bool exit_available{},exit_armed{};
+};
 struct Message {
     std::string_view source, key;
     std::u32string_view default_text, japanese_text;
@@ -176,6 +178,8 @@ inline constexpr Message settings_labels[]{
     {"Cancel / restore", "action.cancel_restore", U"Отменить / восстановить", U"取消して元に戻す"},
     {"Back / cancel", "action.back_cancel", U"Назад / отмена", U"戻る／取消"},
     {"PC settings", "settings.entry", U"Настройки ПК", U"PC設定"},
+    {"Quit to desktop", "settings.exit", U"Выйти на рабочий стол", U"ゲームを終了"},
+    {"Quit without saving?", "settings.exit_confirm", U"Выйти без сохранения?", U"もう一度押すと終了"},
     {"PC SETTINGS", "settings.title", U"Настройки ПК", U"PC設定"},
 };
 
@@ -212,6 +216,36 @@ inline std::u32string ascii(std::string_view text) {
     std::u32string out;
     for(const unsigned char c:text)out.push_back(c>=32&&c<127?char32_t(c):U'?');
     return out;
+}
+
+// The host and the localized row have different budgets. Keep whole SDL
+// names at both boundaries. Only the display copy ever gets an ellipsis.
+static_assert(View::KeyRow{}.keys.size()==2*source_line_glyphs+1);
+inline std::string key_preview(std::string_view keys,std::size_t limit) {
+    if(keys.size()<=limit)return std::string(keys);
+    if(limit<4)return std::string(limit,'.');
+    const auto end=keys.rfind(", ",limit-4);
+    if(end==keys.npos || !end)return "...";
+    return std::string(keys.substr(0,end))+" ...";
+}
+inline std::u32string_view key_action_name(unsigned action, Locale locale) {
+    constexpr std::array<std::u32string_view,24> names{U"Up",U"Down",U"Left",U"Right",U"LS Up",U"LS Down",U"LS Left",U"LS Right",U"RS Up",U"RS Down",U"RS Left",U"RS Right",U"Jump/Back",U"Talk/OK",U"Square",U"Game menu",U"L1",U"R1",U"L2",U"Area map",U"L3",U"R3",U"Start",U"Select"};
+    constexpr std::array<std::u32string_view,24> ru{U"Вверх",U"Вниз",U"Влево",U"Вправо",U"ЛС вверх",U"ЛС вниз",U"ЛС влево",U"ЛС вправо",U"ПС вверх",U"ПС вниз",U"ПС влево",U"ПС вправо",U"Прыжок/назад",U"Действие/ОК",U"Квадрат",U"Меню игры",U"L1",U"R1",U"L2",U"Карта",U"L3",U"R3",U"Start",U"Select"};
+    constexpr std::array<std::u32string_view,24> jp{U"上",U"下",U"左",U"右",U"左スティック上",U"左スティック下",U"左スティック左",U"左スティック右",U"右スティック上",U"右スティック下",U"右スティック左",U"右スティック右",U"ジャンプ/戻る",U"話す/決定",U"□",U"メニュー",U"L1",U"R1",U"L2",U"マップ",U"L3",U"R3",U"Start",U"Select"};
+    if(action>=names.size())return {};
+    return locale==Locale::source?names[action]:locale==Locale::japanese?jp[action]:ru[action];
+}
+// Status, capture and preview instructions retain the footer. The complete
+// list is a separate two-line layout input, never a longer source caption.
+inline std::u32string key_details(const Page &page, bool pixel_overflow=false) {
+    const auto &v=page.view;
+    if(v.section!=Section::controls || page.selected>=v.key_rows.size() || page.waiting ||
+       v.key_capture || !v.note.empty() || v.preview || v.recovery)return {};
+    const auto &binding=v.key_rows[page.selected];
+    const auto keys=bounded(binding.keys);
+    const auto name=key_action_name(binding.action,v.japanese?Locale::japanese:Locale::russian);
+    if(!pixel_overflow && keys.size()+name.size()+4<=source_line_glyphs)return {};
+    return ascii(keys);
 }
 
 inline std::string_view heading_key(const View &v) {
@@ -252,8 +286,10 @@ inline std::string_view status_key(::at1::settings::StatusCode code) {
     default:return {};
     }
 }
-inline std::string_view context_key(const View &v,unsigned selected) {
-    const auto p=layout(v);
+inline std::string_view context_key(const Page &page) {
+    const auto &v=page.view;
+    const auto &p=page.controls;
+    const auto selected=page.selected;
     if(selected>=p.count)return {};
     if(selected==p.count-1 && !v.key_capture)return back_action(v).hint;
     if(v.recovery)return "recovery.failed";
@@ -285,10 +321,15 @@ inline std::string_view context_key(const View &v,unsigned selected) {
     default:return {};
     }
 }
+inline bool visible_audio_output_label(const Page &page) {
+    return !page.waiting && page.view.note.empty() && page.selected<page.controls.count &&
+        page.controls.actions[page.selected]==Command::audio_output && !page.view.audio_output_default &&
+        context_key(page).empty();
+}
 inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale locale,
                     const at1::pc_settings_text::Catalog *catalog=nullptr) {
     const auto &v=page.view;
-    const auto p=layout(v);
+    const auto &p=page.controls;
     out.clear();
     const bool row=index>=1&&index<=row_count;
     const auto pick=[&](std::u32string_view source,std::u32string_view ru,std::u32string_view jp) {
@@ -309,6 +350,11 @@ inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale l
         if(!m)return false;
         return emit(key,locale==Locale::source?ascii(m->source):std::u32string(locale==Locale::japanese?m->japanese_text:m->default_text));
     };
+    if(index==row_count+3) {
+        if(!page.exit_available)return false;
+        out=U"  ";
+        return label(page.exit_armed?"settings.exit_confirm":"settings.exit");
+    }
     if(index==0)return label(heading_key(v));
     if(index==row_count+1) {
         using Code=::at1::settings::StatusCode;
@@ -320,9 +366,20 @@ inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale l
         }
         if(v.note.code==Code::diagnostic) {out=ascii(v.note.detail.substr(0,source_line_glyphs));return true;}
         if(const auto key=status_key(v.note.code);!key.empty())return label(key);
-        if(const auto key=context_key(v,page.selected);!key.empty())return label(key);
-        if(page.selected<p.count&&p.actions[page.selected]==Command::audio_output&&!v.audio_output_default)
-            out=ascii(bounded(v.audio_output_name).substr(0,source_line_glyphs));
+        if(const auto key=context_key(page);!key.empty())return label(key);
+        if(visible_audio_output_label(page)) {
+            const auto &device=v.audio_output_label;
+            if(device.index)
+                out=ascii("#"+std::to_string(device.index)+"/"+std::to_string(device.count)+": ");
+            else
+                out=pick(U"Missing: ",U"Недоступно: ",U"使用不可: ");
+            const auto end=std::find(device.name.begin(),device.name.end(),U'\0');
+            out.append(device.name.begin(),end);
+            if(out.size()>source_line_glyphs) {
+                out.resize(source_line_glyphs-3);
+                out+=U"...";
+            }
+        }
         return true;
     }
     if(index==row_count+2) {out=U"  ";return label("settings.entry");}
@@ -387,15 +444,14 @@ inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale l
         pending("walls.installed",U"Wall textures: Installed",U"Стены: установленные",U"壁の絵柄: 追加データ",v.walls_pending):
         pending("walls.original",U"Wall textures: Original",U"Стены: оригинальные",U"壁の絵柄: オリジナル",v.walls_pending);
     case Command::key_edit: {
-        constexpr std::array<std::string_view,24> names{"Up","Down","Left","Right","LS Up","LS Down","LS Left","LS Right","RS Up","RS Down","RS Left","RS Right","Jump/Back","Talk/OK","Square","Game menu","L1","R1","L2","Area map","L3","R3","Start","Select"};
-        constexpr std::array<std::u32string_view,24> ru{U"Вверх",U"Вниз",U"Влево",U"Вправо",U"ЛС вверх",U"ЛС вниз",U"ЛС влево",U"ЛС вправо",U"ПС вверх",U"ПС вниз",U"ПС влево",U"ПС вправо",U"Прыжок/назад",U"Действие/ОК",U"Квадрат",U"Меню игры",U"L1",U"R1",U"L2",U"Карта",U"L3",U"R3",U"Start",U"Select"};
-        constexpr std::array<std::u32string_view,24> jp{U"上",U"下",U"左",U"右",U"左スティック上",U"左スティック下",U"左スティック左",U"左スティック右",U"右スティック上",U"右スティック下",U"右スティック左",U"右スティック右",U"ジャンプ/戻る",U"話す/決定",U"□",U"メニュー",U"L1",U"R1",U"L2",U"マップ",U"L3",U"R3",U"Start",U"Select"};
-        if(i>=v.key_rows.size()||v.key_rows[i].action>=names.size())return false;
+        if(i>=v.key_rows.size())return false;
         const auto &binding=v.key_rows[i];
-        out+=locale==Locale::source?ascii(names[binding.action]):std::u32string(locale==Locale::japanese?jp[binding.action]:ru[binding.action]);
-        auto keys=bounded(binding.keys);
-        if(locale!=Locale::source)keys.resize(std::min(keys.size(),source_line_glyphs-4-names[binding.action].size()));
-        out+=U": ";out+=ascii(keys);return true;
+        const auto name=key_action_name(binding.action,locale);
+        if(name.empty())return false;
+        out+=name;
+        out+=U": ";
+        out+=ascii(key_preview(bounded(binding.keys),source_line_glyphs-out.size()));
+        return true;
     }
     case Command::key_page: {
         const auto value=ascii(std::to_string(v.controls_page+1)+" / 6");
@@ -407,13 +463,17 @@ inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale l
     }
 }
 inline Page build(const View &view,unsigned selected,bool waiting=false,bool root=false,
-                  const at1::pc_settings_text::Catalog *catalog=nullptr) {
-    Page page{view,selected,waiting,root,{},{},{},{}};
+                  const at1::pc_settings_text::Catalog *catalog=nullptr,
+                  bool exit_available=false,bool exit_armed=false) {
+    Page page{view,selected,waiting,root,{},{},{},{},{}};
+    page.exit_available=root && exit_available;
+    page.exit_armed=page.exit_available && exit_armed;
     const auto line=[&](unsigned index,std::u32string &out) {
         if(!caption(index,page,out,view.japanese?Locale::japanese:Locale::russian,catalog))
             throw std::runtime_error("invalid PC settings display model");
     };
     line(row_count+2,page.entry);
+    if(page.exit_available)line(row_count+3,page.exit);
     if(!root) {
         line(0,page.title);
         for(unsigned i=0;i<row_count;++i)line(i+1,page.rows[i]);
@@ -425,6 +485,7 @@ inline const std::u32string &line(const Page &page,unsigned index) {
     if(index==0)return page.title;
     if(index==row_count+1)return page.note;
     if(index==row_count+2)return page.entry;
+    if(index==row_count+3)return page.exit;
     return page.rows.at(index-1);
 }
 // Focus is painted by the native chrome; row layout discards the two focus
@@ -432,12 +493,14 @@ inline const std::u32string &line(const Page &page,unsigned index) {
 // or value. Help/status are independent of the retained row targets too.
 inline bool same_controls(const Page &left,const Page &right) {
     if(left.root!=right.root)return false;
-    if(left.root)return left.entry==right.entry;
+    if(left.root)return left.entry==right.entry && left.exit_available==right.exit_available &&
+        left.exit_armed==right.exit_armed && left.exit==right.exit;
     const auto &a=left.view,&b=right.view;
     if(a.section!=b.section || a.packs_available!=b.packs_available ||
        a.controls_page!=b.controls_page || a.key_capture!=b.key_capture ||
+       (a.section==Section::controls && a.key_rows!=b.key_rows) ||
        a.walls_available!=b.walls_available || a.soundtrack_available!=b.soundtrack_available ||
-       a.fullscreen!=b.fullscreen || layout(a)!=layout(b))return false;
+       a.fullscreen!=b.fullscreen || left.controls!=right.controls)return false;
     const auto body=[](std::u32string_view row){return row.substr(std::min(std::size_t(2),row.size()));};
     return std::equal(left.rows.begin(),left.rows.end(),right.rows.begin(),
         [&](const auto &x,const auto &y){return body(x)==body(y);});

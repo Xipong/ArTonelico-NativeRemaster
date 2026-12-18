@@ -138,7 +138,10 @@ struct GridLine {
                 // or a different height tier are not unambiguous destinations.
                 if (layer.category != 0 || std::abs(wy - start[1]) > kHeightUnit + epsilon)
                     return {};
-                if (candidate) return {}; // Also refuse shared/duplicate projected edges.
+                // Adjacent floor polygons can report the same world point at a seam.
+                if (candidate && (std::abs((*candidate)[0]-wx) > epsilon ||
+                                  std::abs((*candidate)[1]-wy) > epsilon ||
+                                  std::abs((*candidate)[2]-wz) > epsilon)) return {};
                 candidate = World{float(wx), wy, float(wz)};
             }
         }

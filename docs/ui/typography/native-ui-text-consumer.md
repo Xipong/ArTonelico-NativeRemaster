@@ -37,7 +37,7 @@ Check the whole run against live ink bounds, then publish after native chrome an
 
 [0x13f2e8](../../../native/ui/text/dialogue.cpp) proves the original source in s8, retail GP and native ID, one of five 480-byte slots, copy at slot+244 (234 bytes), object at slot+64 and the saved caller/frame. Verify returns 13f3d8/13f408/13f438/13f4ac and the source JAL. Retire the prior generation before reuse. [present_external_dialogue](../../../native/at1_text_overlay.cpp) publishes layout outside the retail copy buffer.
 
-EVD choices use bind_external with a generation and exact original/translated buffers, then unbind_external before reuse, free or reload. Preserving that generation's live pointer is required across later direct UI publications. [AOT UI](../../../tests/test_native_ui_text.py) · [Choice fixture](../../../tests/test_native_external_dialogue.py)
+EVD choices use bind_external with a generation and exact original/translated buffers, then unbind_external before reuse, free or reload. Preserving that generation's live pointer is required across later direct UI publications. At 0x18be60 a live plain translated choice longer than 27 cells can drive the right-anchored menu off screen. Measure that row with the type-15 advances and reserve its final full quad. The retail maximum feeds both the anchor and all three frame widths of every row. [Selector geometry test](../../../tests/ui/test_native_dialogue_recovery.py) [AOT UI](../../../tests/test_native_ui_text.py) · [Choice fixture](../../../tests/test_native_external_dialogue.py)
 
 ## Balloon speaker names
 
@@ -102,6 +102,25 @@ For the purple Upgrade crystal beyond the first Viola save, join native Items na
 ### Field Items descriptions
 
 0x2c5d60 → 0x2d8b70 resolves description at 0x421ec0+24. The exact mode-0 panel uses a stock 18px square font and 4px gap. Its four-row aperture is 234×88 at card-relative (24,151). The next field starts at y=243. Require the live template, callers and style. Use the Japanese source when the full fit fails.
+
+### Character status and profile
+
+Status draws a live copy of the widget list at panel+212, not the static
+template. Prove the panel, animated origin, slot and callers through
+`2c18ec → 2c09b0` before using its apertures. The stats card can then use
+the existing localized Critical caption. On the detail pages the actor name
+owns the heading; in the roster picker the heading uses the localized
+Parameters caption. Do not mask the whole panel or other shared titles.
+
+On page two, the stock 100-column text object does not describe the visible
+width. Age has 56 px before the number. The three preference labels and
+values use separate 77 and 174 px apertures at x=12 and x=94. Keep the
+numeric widgets and unit artwork fixed. The 292×347 document starts text at
+(27,21), with 234 px for 14 rows. Preserve the selected biography's authored
+CRs and fit all text; the game, not the catalogue, selects the story stage.
+Restore the original text object, including its X anchor, after each draw.
+[Layout tests](../../../tests/ui/test_native_help_layout.py) exercise the
+retail table pointers for eight characters and all 43 biography variants.
 
 ### Illustrated Help pages
 

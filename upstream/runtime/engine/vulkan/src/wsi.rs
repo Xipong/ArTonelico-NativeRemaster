@@ -34,7 +34,7 @@ impl NativeSurface {
         self.instance.surface_loader.get_physical_device_surface_capabilities(adapter.raw, self.raw)
     }
 
-    unsafe fn options(&self, adapter: &Adapter) -> Result<SurfaceOptions, ConfigureError> {
+    unsafe fn options(&self, adapter: &Adapter, preferred: u32) -> Result<SurfaceOptions, ConfigureError> {
         if !adapter.swapchain_enabled {
             return Err("window rendering requires VK_KHR_swapchain".into());
         }
@@ -47,7 +47,8 @@ impl NativeSurface {
         }
         Ok(SurfaceOptions {
             caps: self.capabilities(adapter)?,
-            formats: srgb_formats(&loader.get_physical_device_surface_formats(adapter.raw, self.raw)?),
+            format: srgb_format(&loader.get_physical_device_surface_formats(adapter.raw, self.raw)?, preferred)
+                .ok_or("surface has no supported sRGB color format")?,
             modes: loader.get_physical_device_surface_present_modes(adapter.raw, self.raw)?,
         })
     }
@@ -61,7 +62,7 @@ impl Drop for NativeSurface {
 
 struct SurfaceOptions {
     caps: vk::SurfaceCapabilitiesKHR,
-    formats: Vec<u32>,
+    format: u32,
     modes: Vec<vk::PresentModeKHR>,
 }
 
@@ -522,13 +523,17 @@ impl SwapchainGeneration {
         old: Option<&Arc<Self>>,
         preserve_pixels: bool,
     ) -> Result<Arc<Self>, ConfigureError> {
-        let SurfaceOptions { caps, formats, modes } = surface.native.options(&device.adapter)?;
-        let format = vk::Format::from_raw(config.format as i32);
-        if !formats.contains(&config.format) {
+        let SurfaceOptions { caps, format, modes } = surface.native.options(&device.adapter, config.format)?;
+        if format != config.format {
             return Err("surface format is unavailable in the sRGB nonlinear color space".into());
         }
-        let mode = present_mode(config.presentMode).ok_or("unsupported present mode")?;
-        if !modes.contains(&mode) {
+        let format = vk::Format::from_raw(format as i32);
+        let mode = if config.presentMode == At1VkPresentMode_Undefined {
+            vk::PresentModeKHR::FIFO
+        } else {
+            vk::PresentModeKHR::from_raw(config.presentMode as i32)
+        };
+        if mode.as_raw() > vk::PresentModeKHR::FIFO_RELAXED.as_raw() || !modes.contains(&mode) {
             return Err("requested present mode is not supported by this surface".into());
         }
         let alpha = alpha_mode(config.alphaMode, caps.supported_composite_alpha)
@@ -811,66 +816,55 @@ impl Drop for SwapchainGeneration {
     }
 }
 
-const PRESENT_MODES: [(u32, vk::PresentModeKHR); 4] = [
-    (At1VkPresentMode_Fifo, vk::PresentModeKHR::FIFO),
-    (At1VkPresentMode_FifoRelaxed, vk::PresentModeKHR::FIFO_RELAXED),
-    (At1VkPresentMode_Immediate, vk::PresentModeKHR::IMMEDIATE),
-    (At1VkPresentMode_Mailbox, vk::PresentModeKHR::MAILBOX),
-];
-
-fn present_mode(value: u32) -> Option<vk::PresentModeKHR> {
-    let value = if value == At1VkPresentMode_Undefined { At1VkPresentMode_Fifo } else { value };
-    PRESENT_MODES.iter().find_map(|&(id, mode)| (value == id).then_some(mode))
+fn alpha_mode(value: u32, supported: vk::CompositeAlphaFlagsKHR) -> Option<vk::CompositeAlphaFlagsKHR> {
+    [
+        vk::CompositeAlphaFlagsKHR::OPAQUE,
+        vk::CompositeAlphaFlagsKHR::INHERIT,
+        vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
+        vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
+    ]
+    .into_iter()
+    .find(|mode| supported.contains(*mode) &&
+        (value == At1VkCompositeAlphaMode_Auto || mode.as_raw() == value))
 }
 
-fn present_c(value: vk::PresentModeKHR) -> Option<u32> {
-    PRESENT_MODES.iter().find_map(|&(id, mode)| (value == mode).then_some(id))
-}
-
-fn alpha_mode(
-    value: u32,
-    supported: vk::CompositeAlphaFlagsKHR,
-) -> Option<vk::CompositeAlphaFlagsKHR> {
-    if value == At1VkCompositeAlphaMode_Auto {
-        return [
-            vk::CompositeAlphaFlagsKHR::OPAQUE,
-            vk::CompositeAlphaFlagsKHR::INHERIT,
-            vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
-            vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
-        ]
-        .into_iter()
-        .find(|mode| supported.contains(*mode));
-    }
-    let mode = match value {
-        At1VkCompositeAlphaMode_Opaque => vk::CompositeAlphaFlagsKHR::OPAQUE,
-        At1VkCompositeAlphaMode_Premultiplied => vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
-        At1VkCompositeAlphaMode_Unpremultiplied => vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
-        At1VkCompositeAlphaMode_Inherit => vk::CompositeAlphaFlagsKHR::INHERIT,
-        _ => return None,
-    };
-    supported.contains(mode).then_some(mode)
-}
-
-fn srgb_formats(formats: &[vk::SurfaceFormatKHR]) -> Vec<u32> {
-    let mut result = Vec::new();
+// Keep a live format across surface replacement. Otherwise prefer byte
+// UNORM, breaking ties by VkFormat as in the original sorted format list.
+fn srgb_format(formats: &[vk::SurfaceFormatKHR], preferred: u32) -> Option<u32> {
+    let mut best = None;
+    let rank = |id| (id != preferred,
+        id != At1VkTextureFormat_RGBA8Unorm && id != At1VkTextureFormat_BGRA8Unorm, id);
     for entry in formats {
         if entry.color_space != vk::ColorSpaceKHR::SRGB_NONLINEAR {
             continue;
         }
+        let mut offer = |format| {
+            if best.is_none_or(|old| rank(format) < rank(old)) {
+                best = Some(format);
+            }
+        };
         if entry.format == vk::Format::UNDEFINED {
-            result.extend([
-                At1VkTextureFormat_BGRA8Unorm,
-                At1VkTextureFormat_BGRA8UnormSrgb,
-                At1VkTextureFormat_RGBA8Unorm,
-                At1VkTextureFormat_RGBA8UnormSrgb,
-            ]);
+            offer(At1VkTextureFormat_BGRA8Unorm);
+            offer(At1VkTextureFormat_BGRA8UnormSrgb);
+            offer(At1VkTextureFormat_RGBA8Unorm);
+            offer(At1VkTextureFormat_RGBA8UnormSrgb);
         } else if convert::block_info(entry.format).is_some() {
-            result.push(entry.format.as_raw() as u32);
+            offer(entry.format.as_raw() as u32);
         }
     }
-    result.sort_unstable();
-    result.dedup();
-    result
+    best
+}
+
+#[cfg(test)]
+#[test]
+fn replacement_format_prefers_live_then_unorm_then_lowest_available() {
+    let entry = |format| vk::SurfaceFormatKHR { format, color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR };
+    let offers = [entry(vk::Format::R8G8B8A8_SRGB), entry(vk::Format::B8G8R8A8_UNORM)];
+    assert_eq!(srgb_format(&offers, 0), Some(At1VkTextureFormat_BGRA8Unorm));
+    assert_eq!(srgb_format(&offers, At1VkTextureFormat_RGBA8UnormSrgb), Some(At1VkTextureFormat_RGBA8UnormSrgb));
+    assert_eq!(srgb_format(&offers[..1], 0), Some(At1VkTextureFormat_RGBA8UnormSrgb));
+    assert_eq!(srgb_format(&[entry(vk::Format::UNDEFINED)], 0), Some(At1VkTextureFormat_RGBA8Unorm));
+    assert_eq!(srgb_format(&[], 0), None);
 }
 
 #[no_mangle]
@@ -948,6 +942,7 @@ pub unsafe extern "C" fn at1VkCreateSurface(
 pub unsafe extern "C" fn at1VkSurfaceGetCapabilities(
     surface: At1VkSurface,
     device: At1VkDevice,
+    preferred: At1VkTextureFormat,
     output: *mut At1VkSurfaceCapabilities,
 ) -> At1VkStatus {
     let Some(out) = output.as_mut() else {
@@ -959,7 +954,7 @@ pub unsafe extern "C" fn at1VkSurfaceGetCapabilities(
     }
     let surface = ref_handle::<Surface, _>(surface);
     let adapter = &ref_handle::<Device, _>(device).adapter;
-    let SurfaceOptions { caps, formats, modes } = match surface.native.options(adapter) {
+    let SurfaceOptions { caps, format, modes } = match surface.native.options(adapter, preferred) {
         Ok(options) => options,
         Err(ConfigureError::Contract(message)) => {
             eprintln!("[at1-vulkan] surface capabilities: {message}");
@@ -971,49 +966,22 @@ pub unsafe extern "C" fn at1VkSurfaceGetCapabilities(
         }
         Err(ConfigureError::Minimized) => return At1VkStatus_Error,
     };
-    let formats = formats.into_boxed_slice();
-    let modes = modes
-        .into_iter()
-        .filter_map(present_c)
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    let alpha = [
-        At1VkCompositeAlphaMode_Opaque,
-        At1VkCompositeAlphaMode_Premultiplied,
-        At1VkCompositeAlphaMode_Unpremultiplied,
-        At1VkCompositeAlphaMode_Inherit,
-    ]
-    .into_iter()
-    .filter(|mode| alpha_mode(*mode, caps.supported_composite_alpha).is_some())
-    .collect::<Vec<_>>()
-    .into_boxed_slice();
-    if formats.is_empty() || modes.is_empty() || alpha.is_empty() {
-        return At1VkStatus_Error;
-    }
-    out.usages = caps.supported_usage_flags.as_raw() & WINDOW_USAGE;
-    out.formatCount = formats.len();
-    out.formats = Box::into_raw(formats).cast();
-    out.presentModeCount = modes.len();
-    out.presentModes = Box::into_raw(modes).cast();
-    out.alphaModeCount = alpha.len();
-    out.alphaModes = Box::into_raw(alpha).cast();
-    At1VkStatus_Success
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn at1VkSurfaceCapabilitiesFreeMembers(caps: At1VkSurfaceCapabilities) {
-    for (pointer, count) in [
-        (caps.formats, caps.formatCount),
-        (caps.presentModes, caps.presentModeCount),
-        (caps.alphaModes, caps.alphaModeCount),
-    ] {
-        if !pointer.is_null() {
-            drop(Box::from_raw(ptr::slice_from_raw_parts_mut(
-                pointer.cast_mut(),
-                count,
-            )));
+    // Preserve the driver's mode order, filtering out extension-only modes.
+    for mode in modes {
+        let id = mode.as_raw() as u32;
+        if id < out.presentModes.len() as u32 && !out.presentModes[..out.presentModeCount].contains(&id) {
+            out.presentModes[out.presentModeCount] = id;
+            out.presentModeCount += 1;
         }
     }
+    out.supportedAlpha = caps.supported_composite_alpha.as_raw();
+    if out.presentModeCount == 0 ||
+        alpha_mode(At1VkCompositeAlphaMode_Auto, caps.supported_composite_alpha).is_none() {
+        return At1VkStatus_Error;
+    }
+    out.format = format;
+    out.usages = caps.supported_usage_flags.as_raw() & WINDOW_USAGE;
+    At1VkStatus_Success
 }
 
 impl Surface {
@@ -1662,19 +1630,12 @@ mod tests {
             let queue = device;
             let mut capabilities = At1VkSurfaceCapabilities::default();
             assert_eq!(
-                at1VkSurfaceGetCapabilities(surface, device, &mut capabilities),
+                at1VkSurfaceGetCapabilities(surface, device, At1VkTextureFormat_Undefined, &mut capabilities),
                 At1VkStatus_Success
             );
-            let formats = slice(capabilities.formats, capabilities.formatCount);
-            let format = [
-                At1VkTextureFormat_RGBA8Unorm,
-                At1VkTextureFormat_BGRA8Unorm,
-            ]
-            .into_iter()
-            .find(|candidate| formats.contains(candidate))
-            .expect("8-bit color surface format");
+            let format = capabilities.format;
+            assert!(format == At1VkTextureFormat_RGBA8Unorm || format == At1VkTextureFormat_BGRA8Unorm);
             let surface_usages = capabilities.usages;
-            at1VkSurfaceCapabilitiesFreeMembers(capabilities);
             let mut config = At1VkSurfaceConfiguration {
                 device,
                 maximumFrameLatency: 2,

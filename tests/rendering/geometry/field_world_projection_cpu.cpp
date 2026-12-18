@@ -1,3 +1,5 @@
+#include "../../fixtures/ram_probe.hpp"
+#include "state_checkpoint.hpp"
 #include "at1_guest_source_ram.hpp"
 #include "at1_qmap_atlas.hpp"
 #include "at1_field_pointer.hpp"
@@ -189,10 +191,16 @@ void exercise_stage_environment(unsigned context) {
            ld32(0xc26534)==13);
     field_camera::cameras[0].camera.sample++;
     assert(draw_list(panorama,decor,0x1ddaac)==first && stage_clamps==1);
+    // A literal tint matching this frame's fade must stay literal when
+    // the next frame changes only the inherited tint.
+    st32(env::stage_tint,0x80656667);
+    const auto matching=draw_list(panorama,decor,0x1ddaac);
+    assert(matching->front()->tint==matching->back()->tint);
     st32(env::stage_tint,0x80706040);
     const auto faded=draw_list(panorama,decor,0x1ddaac);
     assert((*faded)[0]->tint==0x80706040 && (*faded)[0]->geometry==(*first)[0]->geometry);
     assert((*faded)[1]->tint==0x80656667);
+    assert(matching->front()->tint==0x80656667 && first->front()->tint==0x80706050);
     assert(draw_list(panorama,backdrop,0x12fbd4)->front()->panorama_edge==scene_source::PanoramaEdge::none);
     assert(draw_list(decor_list,decor,0x1dd904)->size()==1);
     st32(context+1152,1);
@@ -216,13 +224,11 @@ void exercise_stage_environment(unsigned context) {
     assert(after_event->front()->tint==0x80607080);
     test_stage_callbacks=false;
 
-    state::Writer checkpoint;
-    env::source_state(checkpoint);
+    const geometry_fixture::Checkpoint checkpoint(env::source_state);
     env::stage_lists.retire(stage);
     Cpu after{};set32(after.r[4],context);
     assert(!env::submit(after,panorama,env::Role::panorama) && (*first)[0]->geometry->count==4);
-    state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
-    env::source_state(restored);
+    checkpoint.restore();
     const auto restored_layer=draw_list(panorama,decor,0x1ddaac);
     assert(restored_layer->size()==2 &&
            restored_layer->back()->panorama_edge==scene_source::PanoramaEdge::right);
@@ -230,6 +236,56 @@ void exercise_stage_environment(unsigned context) {
     assert(env::layer_count(stage)==1 && std::bit_cast<float>(env::depth_switch(stage,0))==120.f);
     const auto rebound=draw_list(panorama,decor,0x1ddaac);
     assert(rebound!=restored_layer && rebound->size()==2 && (*first)[0]->geometry->count==4);
+    // A fixed stage strip must carry the same certified cell as a room
+    // placement, including when only the material row changes in RAM.
+    st16(decor_list+4,2);st32(decor_list+env::record_bytes,0);
+    constexpr auto strip=decor_list+16;
+    st16(strip+144,slot);st8(strip+146,2);st8(strip+147,0);
+    for(unsigned i=0;i<4;++i) {
+        st32(strip+16+i*16,(8+(i&1)*4)*16);
+        st32(strip+20+i*16,(12+(i>>1)*4)*16);
+        const scene_source::Vector pos{float(i&1),float(i>>1),4,1};
+        std::memcpy(PS2_RAM+strip+80+i*16,pos.data(),16);
+    }
+    const std::array<std::uint16_t,7> row{slot,8,12,11,15,4,4};
+    std::memcpy(PS2_RAM+material,row.data(),sizeof row);
+    env::stage_lists.publish(stage);
+    const auto fixed=draw_list(decor_list,decor,0x1dd904);
+    const std::array bounds{8,12,11,15};
+    assert(fixed->front()->atlas_cell==bounds);
+    // Material callbacks may resume the very same strip as an individual
+    // draw. Its texture footprint must agree with the retained batch.
+    const auto resume_strip=[&] {
+        constexpr unsigned frame=0x1d0000;
+        Cpu exec{};set32(exec.r[29],frame);st32(frame,context);st32(frame+4,0);
+        set32(exec.r[decor_strip.data_reg],strip);set32(exec.r[decor_strip.display_reg],0xade9c0);
+        render_field_direct(exec,decor_strip.palette,0,decor_strip);
+        return field_placements.back();
+    };
+    const auto before_resumes=field_draws.size();
+    const auto resumed=resume_strip();
+    assert(resumed->atlas_cell==bounds);
+    assert(resume_strip()==resumed);
+    // Index and table changes alone must retire the old certificate.
+    st16(source+0x300+8,1);
+    assert(!draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell);
+    assert(!resume_strip()->atlas_cell);
+    std::memcpy(PS2_RAM+material+40,row.data(),sizeof row);
+    st32(source+0x300,material+20);
+    assert(draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell==bounds);
+    assert(resume_strip()->atlas_cell==bounds);
+    st16(material+40+12,3);
+    assert(!draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell);
+    assert(!resume_strip()->atlas_cell && resumed->atlas_cell==bounds);
+    st32(source+0x300,material);st16(source+0x300+8,0);
+    st16(material+12,3);
+    assert(!draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell);
+    st16(material+12,4);
+    assert(draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell==bounds);
+    st16(source+0x300+12,51);
+    assert(!draw_list(decor_list,decor,0x1dd904)->front()->atlas_cell);
+    assert(fixed->front()->atlas_cell==bounds && !resume_strip()->atlas_cell);
+    field_draws.resize(before_resumes);
     env::retire_allocation(stage-2480);
     assert(!env::submit(after,panorama,env::Role::panorama));
     at1_geometry::world_placement_batch_submit.store(nullptr);
@@ -375,12 +431,10 @@ void exercise_battle_decor(unsigned context,std::span<const std::uint8_t> elf) {
     env::stage_lists.publish(stage);
 #endif
     render(retail_count);
-    state::Writer checkpoint;
-    env::source_state(checkpoint);
+    const geometry_fixture::Checkpoint checkpoint(env::source_state);
     env::stage_lists.retire(stage);
     assert(!env::roster_end(decor_base));
-    state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
-    env::source_state(restored);
+    checkpoint.restore();
     render(retail_count);
     constexpr unsigned battle=stage-2480;
     st32(battle-4,0x1b3c40|1);
@@ -393,8 +447,147 @@ void exercise_battle_decor(unsigned context,std::span<const std::uint8_t> elf) {
     assert(!env::roster_end(decor_base));
     std::puts("battle stage decor: 278 retail placements and full author capacity, ordered draws and lifetime PASS");
 }
+
+void exercise_map_picture() {
+    using namespace world_map_timing;
+    using scene_source::Matrix;
+    constexpr unsigned global=0xc26870,owner=0x1a0000,stack=0x170000;
+    constexpr std::int64_t tick=1'000'000'000/60;
+    const Matrix projection{{{256,0,0,0},{0,224,0,0},{2048,2048,0,1},{0,0,4096,0}}};
+    scene_source::world_epoch.fetch_add(1);
+    st32(owner_slot,owner);
+    st32(graphics+requested_fields,stock_fields);
+    Cpu c{};set32(c.r[16],global);set32(c.r[29],stack);
+    st64(stack+24,0x151a60u);st64(stack+32,0x2cf968u);
+    const auto publish=[&](float x) {
+        const scene_source::Vector eye{x,32,-64,1};
+        const Matrix view{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{-x,-32,64,1}}};
+        const auto product=scene_camera::multiply(projection,view);
+        std::memcpy(PS2_RAM+global,projection.data(),64);
+        std::memcpy(PS2_RAM+global+64,view.data(),64);
+        std::memcpy(PS2_RAM+global+192,product.data(),64);
+        std::memcpy(PS2_RAM+global+400,eye.data(),16);
+        field_camera::publish_map_model_camera(c);
+        // Background collection can change P temporarily, but keeps V and P*V.
+        st32(global,0);
+        const auto *camera=field_camera::map_model_view(view,product);
+        assert(camera && camera->view==view && camera->projection==projection);
+        auto different=product;different[2][3]+=1;
+        assert(!field_camera::map_model_view(view,different));
+        assert(!field_camera::map_model_view(different,product));
+        return field_camera::visual_snapshot(*camera);
+    };
+    const auto seal=[](std::int64_t now) {
+        auto frame=field_camera::seal_visual_cameras(now,tick);
+        assert(frame.count==1);
+        return frame;
+    };
+    const auto sample=[](const auto &frame,const auto &draw,std::int64_t time) {
+        visual_state::CameraSampler sampler;
+        sampler.begin(frame.view(),time);
+        std::vector<visual_state::CameraBinding> recording;
+        visual_state::remember_camera(recording,*draw);
+        sampler.bind_recording(recording,time);
+        scene_source::Camera value;
+        assert(sampler.sample(value,*draw,time));
+        return value;
+    };
+    constexpr auto first=100*tick,second=first+2*tick+1;
+    const auto a=publish(-12);
+    const auto initial=seal(first);
+    const auto b=publish(12);
+    const auto moving=seal(second);
+    const auto repeat=seal(second+tick);
+    assert(repeat.view()[0].curve==moving.view()[0].curve);
+    // Let EE run ahead: neither a sealed interval nor a prior hold may
+    // change. The display also must not rewrite a physical read of b.
+    const auto d=publish(36);
+    const auto next=seal(second+2*tick+2);
+    assert(sample(initial,a,second-1).eye[0]==-12);
+    assert(sample(moving,b,second).eye[0]==-12);
+    assert(b->camera->endpoint().eye[0]==12);
+    for(int phase=0;phase<=8;++phase) {
+        const auto time=second+phase*tick/4;
+        const auto camera=sample(phase<4 ? moving : repeat,b,time);
+        assert(std::abs(camera.eye[0]-(-12+phase*3))<1e-4f);
+        assert(camera.view[3][0]==-camera.eye[0]);
+    }
+    assert(sample(next,d,second+2*tick+2).eye[0]==12);
+    const auto skipped=publish(60);
+    assert(sample(seal(second+6*tick),skipped,second+6*tick).eye[0]==60);
+    field_camera::cut_map_model_camera();
+    const auto again=publish(-20);
+    assert(sample(seal(second+8*tick),again,second+8*tick).eye[0]==-20);
+    assert(sample(moving,b,second+tick).eye[0]==0);
+    const auto serial=field_camera::publication_serial;
+    const auto original=ld32(global+192);
+    std::memcpy(PS2_RAM+global,projection.data(),64);
+    st32(global+192,original^1);
+    field_camera::publish_map_model_camera(c);
+    assert(field_camera::publication_serial==serial);
+    assert(!field_camera::find_matrices(again->camera->endpoint().view,projection));
+    st32(global+192,original);
+    st32(graphics+requested_fields,native_fields);
+    field_camera::publish_map_model_camera(c);
+    assert(field_camera::publication_serial==serial);
+    st32(owner_slot,0);
+    std::puts("map camera: both banks, immutable display intervals, endpoints, 8 substeps and cuts PASS");
+}
 }
 namespace ps2 {void dispatch(Cpu &c,unsigned,unsigned) {material(c);}}
+static void exercise_room_matrix_timeline() {
+    constexpr unsigned context=0x168000,source=0x168800;
+    scene_source::world_epoch.fetch_add(1);
+    assert(field_camera::current_epoch());
+    const scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    scene_source::Camera authored;
+    authored.view=identity;authored.projection=identity;
+    authored.axes={identity[0],identity[1],identity[2]};
+    authored.eye=identity[3];authored.bias_zoom={0,0,1,0};
+    assert(field_camera::publish_camera(context,source,authored,field_camera::CameraWrite::endpoint));
+    const auto matrices=[&](const auto &view,const auto &projection) {
+        std::memcpy(PS2_RAM+context+80,view.data(),sizeof view);
+        std::memcpy(PS2_RAM+context+144,projection.data(),sizeof projection);
+    };
+    matrices(authored.view,authored.projection);
+    const auto canonical=*field_camera::resolve_room_lease(context);
+    const auto canonical_state=field_camera::visual_snapshot(*canonical);
+    assert(*canonical==authored && canonical_state->camera_updates);
+
+    std::array<std::shared_ptr<const scene_source::Camera>,5> layer;
+    for(unsigned repeat=0;repeat<3;++repeat)for(unsigned i=0;i<layer.size();++i) {
+        auto view=identity,projection=identity;
+        view[3][1]=float(i);
+        projection[3][0]=float(-2-64*int(i));
+        matrices(view,projection);
+        const auto lease=*field_camera::resolve_room_lease(context);
+        assert(lease && lease->view==view && lease->projection==projection);
+        if(repeat)assert(layer[i]==lease);
+        else layer[i]=lease;
+        const auto exact=field_camera::visual_snapshot(*lease);
+        assert(exact->camera->endpoint()==*lease && !exact->camera_updates);
+    }
+    matrices(authored.view,authored.projection);
+    assert(*field_camera::resolve_room_lease(context)==canonical &&
+           *field_camera::resolve_lease(context)==canonical &&
+           canonical_state->camera_updates->lease()->endpoint()==authored);
+    const auto sealed=field_camera::seal_visual_cameras(authored.time.time_ns+1);
+    visual_state::CameraSampler sampler;
+    sampler.begin(sealed.view(),authored.time.time_ns+1);
+    for(auto at=layer.rbegin();at!=layer.rend();++at) {
+        scene_source::Camera sampled;
+        assert(sampler.sample(sampled,*field_camera::visual_snapshot(**at),authored.time.time_ns+1) && sampled==**at);
+    }
+    scene_source::Camera sampled;
+    assert(sampler.sample(sampled,*canonical_state,authored.time.time_ns+1) && sampled==authored);
+
+    matrices(layer[0]->view,layer[0]->projection);
+    scene_source::world_epoch.fetch_add(1);
+    const auto replacement=*field_camera::resolve_room_lease(context);
+    assert(replacement!=layer[0] && replacement->generation!=layer[0]->generation &&
+           replacement->projection==layer[0]->projection);
+}
+
 int main(int argc,char **argv){
     exercise_registry_run();
     // Synthetic policy records keep the public fixture independent of private
@@ -497,7 +690,7 @@ int main(int argc,char **argv){
     field_camera::load_floor_basis(floor);
     constexpr unsigned unrelated=0x1b02000;
     bool materialized=false;
-    defer_ram_write(unrelated,1,[&](std::uint8_t *out) { *out=0x63;materialized=true; });
+    publish_ram_probe(unrelated,1,[&](std::uint8_t *out) { *out=0x63;materialized=true; });
     at1_scene_lists::detail::begin_floor_draw(floor,record,address);
     const auto first=at1_scene_lists::detail::floor_draw(floor,record);
     assert(!materialized);
@@ -820,7 +1013,7 @@ int main(int argc,char **argv){
     st32(stack+32,draw_done_pc);
     st32(camera_slot,address);
     const auto ram=Ram{PS2_RAM,kRamSize};
-    Image raw{}, qualified{};
+    CameraSample raw{}, qualified{};
     assert(camera_capture(c,ram,raw) && camera_capture(c,ram,qualified,cam));
     assert(raw.camera==address && raw.matrix==qualified.matrix);
 
@@ -868,5 +1061,7 @@ int main(int argc,char **argv){
            after_replacement->instance==before_replacement->instance &&
            after_replacement->image_source==before_replacement->image_source);
     at1_geometry::world_placement_submit.store(nullptr);
+    exercise_map_picture();
+    exercise_room_matrix_timeline();
     puts("typed world matrix matches original composer; per-object basis, stale sample, watcher and cut guards pass");
 }

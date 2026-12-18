@@ -4,7 +4,7 @@
 #include "at1_scene_capture.hpp"
 #include "at1_scene_lists.hpp"
 #include "at1_scene_registry.hpp"
-#include "at1_effect_graph_state.hpp"
+#include "at1_effect_graph_cut.hpp"
 #include "at1_hip_scene.hpp"
 #include "at1_actor_projection.hpp"
 #include "at1_game_cadence.hpp"
@@ -43,7 +43,6 @@
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/disc.hpp"
 #include "kernel.hpp"
-#include "dispatch_cache.hpp"
 #include "load_stats.hpp"
 #include "replay_digest.hpp"
 #include "replay_journal.hpp"
@@ -51,11 +50,13 @@
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
+#include "ps2/rgb.hpp"
 #include "ps2/state.hpp"
 #include "ps2/quick_file_worker.hpp"
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
 #include "at1_text_overlay.hpp"
+#include "at1_sha256.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_fastboot.hpp"
@@ -96,16 +97,17 @@ namespace ps2 {
 Cpu g_cpu;
 Options g_options;
 
-void native_pointer_submitted(std::uint64_t frame,bool viewport_matches,unsigned playout_ticks) {
+BattleReceipt native_pointer_submitted(std::uint64_t frame,bool viewport_matches,unsigned playout_ticks) {
     auto &pointer = at1_desktop_pointer::session();
     const auto ram=guest_source_ram();
-    pointer.on_frame_submitted(ram,frame,viewport_matches,playout_ticks);
+    auto battle=pointer.on_frame_submitted(ram,frame,viewport_matches,playout_ticks);
     pointer.frame_boundary(ram);
+    return battle;
 }
 void native_pointer_presented(std::uint64_t source, bool success, bool source_viewport_matches,
-                              desktop_input::GeometryReceipt geometry) {
+                              desktop_input::GeometryReceipt geometry,BattleReceipt battle) {
     if (source) at1_desktop_pointer::session().on_frame_presented(native_pointer_source_frame(source),
-        success, source_viewport_matches, native_pointer_source_timeline(source), std::move(geometry));
+        success, source_viewport_matches, native_pointer_source_timeline(source), std::move(geometry),std::move(battle));
 }
 
 static bool frame_capture_requested(std::uint64_t frame) {
@@ -129,7 +131,7 @@ bool vblank_tick();
 void service();
 bool finish();
 void on_present(const renderer::DisplayPicture &picture);
-bool read_whole(const std::filesystem::path &file, std::vector<std::uint8_t> &out);
+template<class Buffer> bool read_whole(const std::filesystem::path &file, Buffer &out, std::size_t extra = 0);
 std::string card_note(const std::filesystem::path &state_file);
 }
 
@@ -153,8 +155,6 @@ struct Event {
 std::uint64_t g_base = 0;
 std::int64_t g_given = 0;
 std::vector<Event> g_events;
-// EE-owner only, invalidated before any mutation or checkpoint restore.
-Event *g_next_event = nullptr;
 std::atomic<bool> g_halted{false};  // set by the window thread when it is closed, read by the emulation thread (and the vector unit loops)
 std::string g_halt_reason;
 std::uint64_t g_frames = 0; // EE owner and save-state stream
@@ -165,31 +165,19 @@ bool g_file_state_request = false;  // the request is for --save-state, not (onl
 bool g_resumed = false;
 std::atomic<std::uint32_t> g_video_options{0};
 
-Event *next_event() {
-    if (!g_next_event && !g_events.empty())
-        g_next_event = &*std::min_element(g_events.begin(), g_events.end(),
-            [](const Event &a, const Event &b) { return a.at < b.at; });
-    return g_next_event;
-}
-
 std::uint64_t next_event_time() {
-    const auto *event = next_event();
-    return event ? event->at : UINT64_MAX;
+    return g_events.empty() ? UINT64_MAX : g_events.front().at;
 }
 
 std::uint64_t run_due_events() {
     const cost::EeScope events_time(cost::kEeEvents);
     sync_iop();
-    for (;;) {
-        const std::uint64_t t = now();
-        Event *event = next_event();
-        if (!event) return UINT64_MAX;
-        if (event->at > t) return event->at;
-        auto action = std::move(event->action);
-        g_next_event = nullptr;
-        g_events.erase(g_events.begin() + (event - g_events.data()));
+    while (!g_events.empty() && g_events.front().at <= now()) {
+        auto action = std::move(g_events.front().action);
+        g_events.erase(g_events.begin());
         action();
     }
+    return next_event_time();
 }
 
 void refill(Cpu &c, std::uint64_t next) {
@@ -206,23 +194,19 @@ void dump_frame(const renderer::DisplayPicture &picture, std::uint32_t source_fr
     const tail_trace::Scope capture("render-seal-copy",source_frame);
     std::vector<std::uint32_t> rgba;
     std::uint32_t w = 0, h = 0;
-    if (!renderer::display(picture, rgba, w, h)) return;
+    if (!renderer::display(picture, rgba, w, h) || !w || !h || rgba.size() != std::uint64_t(w) * h) return;
     char name[32];
     std::snprintf(name, sizeof name, "/frame_%05u.ppm", source_frame);
     std::FILE *f = os::open(g_options.frames_dir + name, "wb");
     if (!f) return;
-    std::fprintf(f, "P6\n%u %u\n255\n", w, h);
-    for (std::uint32_t p : rgba) {
-        const std::uint8_t px[3] = {static_cast<std::uint8_t>(p), static_cast<std::uint8_t>(p >> 8), static_cast<std::uint8_t>(p >> 16)};
-        std::fwrite(px, 1, 3, f);
-    }
-    std::fclose(f);
+    const bool ok = std::fprintf(f, "P6\n%u %u\n255\n", w, h) > 0 &&
+                    std::fwrite(compact_rgb(rgba), 3, rgba.size(), f) == rgba.size();
+    if (std::fclose(f) != 0 || !ok) std::fprintf(stderr, "[capture] cannot write %s\n", name);
 }
 
 std::mutex g_pad_lock;
 PadSample g_pad_in[2]{PadSample{.connected = true}, PadSample{}};
 at1::input::Timeline<> g_input_events;
-at1::input::Frame g_input_frame;
 // Only the EE owner reads quick::Replay. Host producers consult this flag
 // under g_pad_lock, never the replay object's unsynchronized mutable fields.
 bool g_input_replaying = false;
@@ -273,8 +257,7 @@ void clear_native_input_locked() {
     // These owners are independently locked and never call a pad setter.
     desktop_input::keyboard_navigation().revoke_context();
     desktop_input::pointer_bridge().clear();
-    g_input_events.reset_all();
-    g_input_frame = {};
+    g_input_events.reset_session();
     for (auto &buttons : g_replay_buttons) buttons = 0;
     for (auto &pad : g_pad_in) {
         pad.buttons = 0;
@@ -295,9 +278,9 @@ void latch_pads() {
             g_input_replaying = replay;
         }
         if (!replay) {
-            g_input_frame = g_input_events.latch();
+            const auto &frame = g_input_events.latch();
             for (unsigned port=0;port<2;++port) {
-                const auto buttons=g_input_frame.buttons(port);
+                const auto buttons=frame.buttons(port);
                 if(g_pad_in[port].buttons!=buttons) g_pad_dirty|=1u<<port;
                 g_pad_in[port].buttons=buttons;
             }
@@ -319,7 +302,7 @@ void latch_pads() {
             g_input_events.replace(at1::input::Source::automation, port,
                 at1::input::native_actions(g_replay_buttons[port]));
         }
-        g_input_frame = g_input_events.latch();
+        g_input_events.latch();
     }
     for (int p = 0; p < 2; ++p) {
         if (!(apply & (1u << p))) continue;
@@ -398,93 +381,6 @@ void report_load() {
 
 void vblank() {
     g_observed_frame.store(++g_frames, std::memory_order_relaxed);
-    // Offline EE cache preparation: capture only explicitly requested frames.
-    // Disabled for normal runs; the filenames retain the frame and address so
-    // a headless preparer can associate each image with the scripted input.
-    static const auto aot_capture = [] {
-        struct Config {
-            std::string dir;
-            std::vector<std::uint64_t> frames;
-            std::vector<std::uint32_t> bases;
-        } config;
-        config.dir = os::env("PS2_CAPTURE_AOT_DIR");
-        const std::string list = os::env("PS2_CAPTURE_AOT_FRAMES");
-        const std::string base_list = os::env("PS2_CAPTURE_AOT_BASES");
-        if (config.dir.empty() || list.empty() || base_list.empty()) return config;
-        const auto parse_list = [](const std::string &text, bool addresses, auto &output) {
-            std::size_t at = 0;
-            while (at < text.size()) {
-                const std::size_t next = text.find(',', at);
-                const std::string token = text.substr(at, next == std::string::npos ? next : next - at);
-                const char *digits = token.c_str();
-                int radix = 10;
-                if (addresses && token.size() > 2 && token[0] == '0' &&
-                    (token[1] == 'x' || token[1] == 'X')) {
-                    digits += 2;
-                    radix = 16;
-                }
-                char *end = nullptr;
-                const auto value = std::strtoull(digits, &end, radix);
-                if (end == digits || *end) { output.clear(); return false; }
-                output.push_back(value);
-                if (next == std::string::npos) break;
-                at = next + 1;
-            }
-            return !output.empty();
-        };
-        if (!parse_list(list, false, config.frames)) {
-            std::fprintf(stderr, "[aot-capture] invalid PS2_CAPTURE_AOT_FRAMES list\n");
-            return config;
-        }
-        std::vector<std::uint64_t> parsed_bases;
-        if (!parse_list(base_list, true, parsed_bases)) {
-            std::fprintf(stderr, "[aot-capture] invalid PS2_CAPTURE_AOT_BASES list\n");
-            config.frames.clear();
-            return config;
-        }
-        for (const auto base : parsed_bases) {
-            constexpr std::uint32_t unit = 0x4000u;
-            if (base == 0 || base > kRamSize - unit || base % unit != 0) {
-                std::fprintf(stderr, "[aot-capture] invalid EE RAM base: %llX\n",
-                             static_cast<unsigned long long>(base));
-                config.frames.clear();
-                config.bases.clear();
-                return config;
-            }
-            config.bases.push_back(static_cast<std::uint32_t>(base));
-        }
-        std::sort(config.frames.begin(), config.frames.end());
-        config.frames.erase(std::unique(config.frames.begin(), config.frames.end()), config.frames.end());
-        std::sort(config.bases.begin(), config.bases.end());
-        config.bases.erase(std::unique(config.bases.begin(), config.bases.end()), config.bases.end());
-        return config;
-    }();
-    if (!aot_capture.frames.empty() &&
-        std::binary_search(aot_capture.frames.begin(), aot_capture.frames.end(), g_frames)) {
-        std::error_code error;
-        std::filesystem::create_directories(aot_capture.dir, error);
-        if (error) std::fprintf(stderr, "[aot-capture] cannot create directory: %s\n", error.message().c_str());
-        else for (const std::uint32_t base : aot_capture.bases) {
-            constexpr std::uint32_t unit = 0x4000u, cap = 0x400000u;
-            std::uint32_t size = 0;
-            while (size < cap && base + size + unit <= kRamSize) {
-                const auto *block = ram_access_range(base + size, unit);
-                if (std::none_of(block, block + unit, [](std::uint8_t byte) { return byte != 0; })) break;
-                size += unit;
-            }
-            if (!size) continue;
-            char filename[80];
-            std::snprintf(filename, sizeof filename, "frame_%010llu_%08X.bin",
-                          static_cast<unsigned long long>(g_frames), base);
-            const auto path = (std::filesystem::path(aot_capture.dir) / filename).string();
-            if (std::FILE *file = os::open(path, "wb")) {
-                const auto written = std::fwrite(ram_access_range(base, size), 1, size, file);
-                std::fclose(file);
-                std::fprintf(stderr, "[aot-capture] frame %llu base %08X bytes %u written %zu\n",
-                             static_cast<unsigned long long>(g_frames), base, size, written);
-            } else std::fprintf(stderr, "[aot-capture] cannot write %s\n", path.c_str());
-        }
-    }
     report_load();
     time_frames();
     apply_presses();
@@ -558,9 +454,10 @@ void set_budget(Cpu &c, std::int64_t cycles) {
 }
 
 void schedule(int event, std::uint64_t at, std::function<void()> action) {
-    g_next_event = nullptr;
-    g_events.erase(std::remove_if(g_events.begin(), g_events.end(), [&](const Event &e) { return e.id == event; }), g_events.end());
-    g_events.push_back({event, at, std::move(action)});
+    std::erase_if(g_events, [event](const Event &e) { return e.id == event; });
+    // A replacement joins the end of its tick, including inside a callback.
+    const auto pos = std::ranges::upper_bound(g_events, at, {}, &Event::at);
+    g_events.insert(pos, Event{event, at, std::move(action)});
 }
 
 std::uint64_t scheduled_at(int event) {
@@ -602,6 +499,60 @@ namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
 
+// This format belongs to a live, already admitted widescreen RU session.
+// It is deliberately *not* a boot/replay PS2STATE file, even at the same
+// machine version: a raw image alone cannot recover native text ownership.
+constexpr char kWideQuickMagic[8] = {'A', 'T', '1', 'W', 'Q', 'R', '0', '1'};
+struct WideQuickProfile {
+    std::array<std::uint8_t,32> text{}, labels{};
+    bool operator==(const WideQuickProfile &) const = default;
+};
+
+bool wide_play_picture() {
+    // The map publishes its context *before* loading the scene. Require
+    // its actual picture finish, not a nonzero pointer in a loading screen.
+    // 198FE8 and 13CD58 are the respective retail calls back from 106B50.
+    const auto &active=at1_game_cadence::clock.finishes;
+    if(active.size()!=1 || active.front().display!=world_map_timing::graphics ||
+       ld32(at1_battle_targets::battle_pointer))return false;
+    const auto map=ld32(world_map_timing::owner_slot);
+    const auto caller=active.front().invocation.return_pc;
+    if(!map)return caller==0x198fe8;
+    return caller==0x13cd58 && !(map&15) && map>=0x100000 && map<=kRamSize-33564;
+}
+
+bool wide_menu_picture(at1_desktop_pointer::Coordinator::MenuCheckpoint &menu,bool restore) {
+    // Items also returns through 13CD58. Require an authenticated menu
+    // stack and an idle capture pipeline, not just the shared return PC.
+    const auto &active=at1_game_cadence::clock.finishes;
+    if(active.size()!=1 || active.front().display!=world_map_timing::graphics ||
+       ld32(at1_battle_targets::battle_pointer) || ld32(world_map_timing::owner_slot) ||
+       at1_backdrop_source::pending_backdrop.snapshot || at1_backdrop_source::previous_capture.snapshot ||
+       at1_backdrop_source::prepared_band.source)return false;
+    const auto &call=active.front().invocation;
+    auto &input=at1_desktop_pointer::session();
+    return restore ? input.restore_menu_checkpoint(guest_source_ram(),call.return_pc,call.stack,menu)
+                   : input.capture_menu_checkpoint(guest_source_ram(),call.return_pc,call.stack,menu);
+}
+
+bool admit_wide_quick(WideQuickProfile &profile) {
+    using at1_desktop_pointer::Owner;
+    using at1_fastboot::Phase;
+    const auto &skip=at1_fastboot::session();
+    const auto owner=at1_desktop_pointer::session().owner();
+    if(!at1_widescreen::session().enabled() || replay_active() ||
+       (skip.phase()!=Phase::finished && (skip.state_requires_cold_boot() ||
+           (skip.phase()!=Phase::disabled && skip.phase()!=Phase::waiting_title))))return false;
+    if(wide_play_picture()) {
+        if(owner!=(ld32(world_map_timing::owner_slot) ? Owner::none : Owner::field))return false;
+    } else {
+        at1_desktop_pointer::Coordinator::MenuCheckpoint menu;
+        if(!wide_menu_picture(menu,false))return false;
+    }
+    return at1_text::checkpoint_identity(profile.text) &&
+           at1_texture_labels::checkpoint_identity(profile.labels);
+}
+
 enum class TimelineOperation { state, elf, boot };
 
 const char *timeline_admission_error(TimelineOperation operation) {
@@ -619,19 +570,20 @@ const char *timeline_admission_error(TimelineOperation operation) {
     return nullptr;
 }
 
-const char *state_header_error(const char *magic, std::uint32_t version) {
-    if (std::memcmp(magic, kStateMagic, sizeof kStateMagic) != 0) return "not a state file";
+const char *state_header_error(const char *magic, std::uint32_t version, const WideQuickProfile *profile) {
+    if (std::memcmp(magic, profile ? kWideQuickMagic : kStateMagic, sizeof kStateMagic) != 0)
+        return profile ? "not a widescreen RU quick save" : "not a state file";
     if (version != state::current_version) return "checkpoint version is unsupported by this player";
     return nullptr;
 }
 
-const char *state_envelope_error(const std::uint8_t *data, std::size_t size) {
+const char *state_envelope_error(const std::uint8_t *data, std::size_t size, const WideQuickProfile *profile) {
     constexpr std::size_t header_size = sizeof kStateMagic + sizeof state::current_version;
     constexpr char end_tag[8] = "end";
     if (!data || size < header_size) return "state file is truncated";
     std::uint32_t version;
     std::memcpy(&version, data + sizeof kStateMagic, sizeof version);
-    if (const auto *error = state_header_error(reinterpret_cast<const char *>(data), version)) return error;
+    if (const auto *error = state_header_error(reinterpret_cast<const char *>(data), version, profile)) return error;
     if (size < header_size + 8 + kRamSize + sizeof end_tag) return "state file is truncated";
     if (std::memcmp(data + size - sizeof end_tag, end_tag, sizeof end_tag) != 0)
         return "state file is missing its end tag";
@@ -645,35 +597,35 @@ std::function<void()> event_action(int id, std::uint64_t at) {
     return hw::event_action(id, at);
 }
 
-void machine_state_prefix(state::Stream &s, bool restore) {
+void machine_state_prefix(state::Stream &s, bool restore, const WideQuickProfile *profile) {
     char magic[8];
-    std::memcpy(magic, kStateMagic, sizeof magic);
+    std::memcpy(magic, profile ? kWideQuickMagic : kStateMagic, sizeof magic);
     s.bytes(magic, sizeof magic);
     auto version = state::current_version;
     s.pod(version);
-    if (const auto *error = state_header_error(magic, version)) throw std::runtime_error(error);
+    if (const auto *error = state_header_error(magic, version, profile)) throw std::runtime_error(error);
+    if (profile) {
+        auto saved=*profile;
+        s.fields(saved.text,saved.labels);
+        if (saved!=*profile) throw std::runtime_error("quick save uses a different translation, font or label catalog");
+    } else if (const auto *error = timeline_admission_error(TimelineOperation::state)) {
+        throw std::runtime_error(error);
+    }
     // Authenticate the optional package / pending allocator continuations BEFORE
     // restoring CPU, RAM and kernel threads. All quick/replay/file paths use this.
     at1_native_resources::session().state(s, restore);
     s.tag("ee");
 }
 
-void preflight_state_load(const std::uint8_t *data, std::size_t size) {
-    if (const auto *error = state_envelope_error(data, size)) throw std::runtime_error(error);
-    if (const auto *error = timeline_admission_error(TimelineOperation::state)) throw std::runtime_error(error);
+void preflight_state_load(const std::uint8_t *data, std::size_t size, const WideQuickProfile *profile=nullptr) {
+    if (const auto *error = state_envelope_error(data, size, profile)) throw std::runtime_error(error);
     state::Reader prefix(data, size);
-    machine_state_prefix(prefix, false);
+    machine_state_prefix(prefix, false, profile);
 }
 
 // Only admitted transitions reach this boundary. A later partial restore and
 // its rollback each retire a host generation; guest time never identifies it.
 void retire_native_timeline(bool replacing_elf) {
-    // Legacy callbacks may publish metadata in the retiring timeline. RGB
-    // bytes are independently owned, including their ordered source prefix.
-    // Surviving ELF-overlay bytes remain lazy until a guest actually reads them.
-    if(replacing_elf) {
-        if(auto *owner=deferred_ram::current())deferred_ram::observe_callbacks(*owner,0,kRamSize);
-    }
     at1_backdrop_source::retire_capture();
     at1_archive_io::reset();
     at1_movie_read_source::reset();
@@ -709,23 +661,15 @@ void retire_native_timeline(bool replacing_elf) {
     iop::spu2::output_discontinuity();
 }
 
-void machine_state(state::Stream &s) {
-    if (const auto *error = timeline_admission_error(TimelineOperation::state)) throw std::runtime_error(error);
-    machine_state_prefix(s, true);
+void machine_state(state::Stream &s, const WideQuickProfile *profile) {
+    machine_state_prefix(s, true, profile);
     at1_scene_capture::retire_for_guest_reset(s.loading());
     if (s.loading()) {
         reset_native_input();
-        // A successful restore or a rollback after partial mutation both need
-        // a new host generation. Keep the already verified boot ELF, not the
-        // previous owners, and never use restored guest time to identify an ACK.
-        at1_desktop_pointer::session().reset_timeline(renderer::reset_source_timeline(0));
-        at1_fastboot::session().cancel(); // passive alias never survives a state load
+        // The native route admits only post-opening play. Never rearm a
+        // consumed automatic skip or inherit a mid-movie request.
+        if (!profile) at1_fastboot::session().cancel();
     }
-    // A hot load replaces instruction RAM without the guest executing a cache
-    // syscall. Cached window matches can otherwise point at the future image
-    // when its entry word is unchanged. Discard matches before any EE mutation,
-    // including a later partial-read failure; keep compiled modules available.
-    if (s.loading()) invalidate_window_instances();
     s.pod(g_cpu);
     if(s.loading())replace_ram_image([&](auto *ram,auto bytes){s.bytes(ram,bytes);});
     else s.bytes(ram_access_all(), kRamSize);
@@ -733,17 +677,22 @@ void machine_state(state::Stream &s) {
     s.pod(g_base);
     s.pod(g_given);
     s.pod(g_frames);
-    if (s.loading()) g_observed_frame.store(g_frames, std::memory_order_relaxed);
+    if (s.loading()) {
+        // Use restored time only to open the next wide frame. Each restore
+        // (including rollback) issues a fresh generation for pointer ACKs.
+        at1_desktop_pointer::session().reset_timeline(renderer::reset_source_timeline(g_frames + 1));
+        g_observed_frame.store(g_frames, std::memory_order_relaxed);
+    }
     s.pod(g_iop_synced);
     const bool forced_rate = g_options.rate_forced, forced_pal = g_options.pal;
     s.pod(g_options.pal);
     if (forced_rate) g_options.pal = forced_pal;  // --pal / --ntsc win over the state (a 50 Hz disc can be run at 60 Hz to see what a 60 Hz one asks)
-    if (s.loading()) g_next_event = nullptr;
     s.vec(g_events, [&s](Event &e) {
         s.pod(e.id);
         s.pod(e.at);
         if (s.loading()) e.action = event_action(e.id, e.at);
     });
+    if (s.loading()) std::ranges::stable_sort(g_events, {}, &Event::at);
     kernel::state(s);
     hw::state(s);
     dmac::state(s);
@@ -774,14 +723,35 @@ void machine_state(state::Stream &s) {
     at1_card_service::state(s);
     at1_movie_file::source_state(s);
     at1_movie_read_source::state(s);
-    at1_effect_graph_cut::checkpoint(s,g_cpu);
     at1_room_objects_source::state(s);
     at1_scene_registry::actors.state(s);
     at1_field_rooms::source_state(s);
     at1_scene_lists::stage_environment::source_state(s);
     at1_battle_targets::encounter.state(s, ld32(at1_battle_targets::battle_pointer));
     at1_battle_initiative::encounter.state(s, ld32(at1_battle_initiative::battle_pointer));
+    if (profile) {
+        if (!wide_play_picture()) {
+            // Existing field and map files keep their exact layout. Only a
+            // menu carries this proof, independently checked against RAM.
+            at1_desktop_pointer::Coordinator::MenuCheckpoint menu;
+            if (s.saving() && !wide_menu_picture(menu,false))
+                throw std::runtime_error("invalid widescreen quick-save scene");
+            s.tag("ru-menu");
+            s.fields(menu.root,menu.items);
+            if (s.loading() && !wide_menu_picture(menu,true))
+                throw std::runtime_error("invalid widescreen quick-save menu");
+        }
+        at1_text::checkpoint_state(s);
+    }
     s.tag("end");
+}
+
+// All saves run on the EE owner. Reserve once even for --save-state.
+void capture_checkpoint(state::Writer &w, const WideQuickProfile *profile=nullptr) {
+    static std::size_t hint = 48u << 20;
+    w.out.reserve(hint);
+    machine_state(w, profile);
+    hint = w.out.size() + (1u << 20);
 }
 
 }
@@ -789,7 +759,7 @@ void machine_state(state::Stream &s) {
 bool save_state(const std::string &path) {
     try {
         state::Writer w;
-        machine_state(w);
+        capture_checkpoint(w);
         // temp file + rename: a crash, a kill or a full disk during the write keeps the state that was there before
         std::string why;
         if (!os::replace_file(path, w.out.data(), w.out.size(), &why)) throw std::runtime_error(why);
@@ -801,11 +771,11 @@ bool save_state(const std::string &path) {
     }
 }
 
-static bool restore_checkpoint(const std::uint8_t *data, std::size_t size) {
+static bool restore_checkpoint(const std::uint8_t *data, std::size_t size, const WideQuickProfile *profile=nullptr) {
     retire_native_timeline(false);
     try {
         state::Reader r(data, size);
-        machine_state(r);
+        machine_state(r, profile);
         r.require_end();
         g_resumed = true;
         std::fprintf(stderr, "[state] loaded frame %llu\n", static_cast<unsigned long long>(g_frames));
@@ -895,8 +865,6 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
     for(const auto &segment:segments)
         if(!segment.scratch)ram_overwrite(segment.at,std::max(segment.filesz,segment.memsz));
     retire_native_timeline(true);
-    // Instruction RAM changes without FlushCache: discard old window matches.
-    invalidate_window_instances();
     entry = u32(24);
     // The zero fill of every segment comes first and the file contents after it, so a later segment's zero fill (Tekken 5's
     // overlay area is a 24 MiB segment with no file contents that lies over its own loader code) never wipes the contents of an
@@ -1181,7 +1149,7 @@ void enter_render_thread() {
 }
 
 Rendered render_pending(bool surface, const std::function<void()> &before_present, double budget_ms,
-                        unsigned source_limit) {
+                        SceneRequest request) {
     enter_render_thread();
     core_sample(Who::Render);
     return renderer::render_pending(surface,[&](const renderer::DisplayPicture &picture) {
@@ -1195,14 +1163,14 @@ Rendered render_pending(bool surface, const std::function<void()> &before_presen
             before_present();
         }
         dump_frame(picture, picture_frame());
-    }, budget_ms, source_limit);
+    }, budget_ms, request);
 }
 
 std::uint32_t render_wake_ticket() { return renderer::queue::render().wake_ticket(); }
 void wait_render_work(int timeout_ms, std::uint32_t observed_wake) { renderer::queue::render().wait_for_work(timeout_ms, observed_wake); }
 bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
-                          std::uint32_t observed_wake, bool held_marker, bool passive) {
-    return renderer::queue::render().wait_for_deadline(deadline,observed_wake,held_marker,passive);
+                          std::uint32_t observed_wake, bool held_marker) {
+    return renderer::queue::render().wait_for_deadline(deadline,observed_wake,held_marker);
 }
 void wake_render_thread() { renderer::queue::render().wake(); }
 
@@ -1221,7 +1189,7 @@ void revoke_native_input(at1::input::Source source, int port) {
     if (g_input_replaying) return;
     g_input_events.revoke(source,unsigned(port));
     if(source==at1::input::Source::desktop && port==0)
-        g_input_frame.pressed[0]&=~at1::input::bit(at1::input::Action::skip_movie);
+        g_input_events.take_press(at1::input::Action::skip_movie, 0);
 }
 void reset_native_input() {
     std::lock_guard<std::mutex> hold(g_pad_lock);
@@ -1233,14 +1201,11 @@ bool native_input_replaying() {
 }
 at1::input::Frame native_input_frame() {
     std::lock_guard<std::mutex> hold(g_pad_lock);
-    return g_input_frame;
+    return g_input_events.current();
 }
 bool take_native_movie_skip() {
     std::lock_guard<std::mutex> hold(g_pad_lock);
-    constexpr auto semantic=at1::input::bit(at1::input::Action::skip_movie);
-    if(g_input_replaying || !(g_input_frame.pressed[0]&semantic))return false;
-    g_input_frame.pressed[0]&=~semantic;
-    return true;
+    return !g_input_replaying && g_input_events.take_press(at1::input::Action::skip_movie, 0);
 }
 // Explicit state-based automation is adapted to edges at its producer boundary.
 

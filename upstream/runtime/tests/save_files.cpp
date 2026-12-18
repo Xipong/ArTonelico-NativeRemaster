@@ -1,6 +1,6 @@
 // No game data: checks that the memory card file and save states are never lost. A card file that is there but cannot be used
-// (too short, too long, a folder, held open by another program) must stay byte for byte as it was, and the run uses a fresh card
-// beside it; a write that is cut off right before its final rename (as a crash there would) must leave the old file whole; after a
+// (too short, too long, a folder, held open by another program) must stay byte for byte as it was, and the slot stays empty.
+// A write that is cut off right before its final rename (as a crash there would) must leave the old file whole; after a
 // crash the newest card goes beside the card file, never over it. A card is checked when it is loaded (the ECC of every page): a
 // damaged one is replaced by the newest good backup and kept aside, the backups are made and pruned, and a second run cannot use a
 // card that a run holds. Each card case runs this program again as a child process, since the card is loaded once per run. Build: ninja ps2savetest, run build/.../ps2savetest [work folder] (prints "save files: 0 failed").
@@ -244,13 +244,12 @@ int run_child(const std::string &mode, const std::string &card) {
     ps2::os::cut_before_publish = mode == "pc-card-cut" || mode == "cut-card" || mode == "cut-file";
     if (mode.starts_with("pc-card-")) {
         ps2::g_options.user_data_dir = ps2::os::utf8(ps2::os::path(card).parent_path());
-        ps2::os::set_env("PS2_PC_DEFAULT_CARD", mode == "pc-card-legacy" ? "0" : "1");
         ps2::iop::sio2::reset();
         Bytes image;
         const bool present = ps2::iop::sio2::card_image(image, true);
         if (mode == "pc-card-none") return present ? 1 : 0;
         if (!present) return 1;
-        if (mode == "pc-card-blank" || mode == "pc-card-legacy") return image == Bytes(kCardBytes, 0xFF) ? 0 : 1;
+        if (mode == "pc-card-blank") return image == Bytes(kCardBytes, 0xFF) ? 0 : 1;
         if (mode == "pc-card-save" || mode == "pc-card-read") {
             try { return card_fs(mode == "pc-card-save") ? 0 : 1; }
             catch (const std::exception &e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }
@@ -327,13 +326,13 @@ fs::path fresh_folder() {
     return dir;
 }
 
-// A card file that cannot be used stays untouched; the run uses (and writes) card.fresh.ps2 beside it.
+// A card file that cannot be used stays untouched; no alternate card is created.
 void bad_card(const char *what, const Bytes &content) {
     const fs::path dir = fresh_folder(), card = dir / "card.ps2", fresh = dir / "card.fresh.ps2";
     write_file(card, content);
-    check(child("card", card) == 0, std::string(what) + ": the run ended normally");
+    check(child("no-card", card) == 0, std::string(what) + ": no card is mounted");
     check(read_file(card) == content, std::string(what) + ": the card file is byte for byte as it was");
-    check(has_marker(read_file(fresh)), std::string(what) + ": the game's save went to card.fresh.ps2");
+    check(!fs::exists(fresh), std::string(what) + ": no substitute file");
 }
 
 void card_cases() {
@@ -368,9 +367,9 @@ void card_cases() {
     {
         const fs::path dir = fresh_folder(), card = dir / "card.ps2";
         fs::create_directories(card / "inside");
-        check(child("card", card) == 0, "a folder: the run ended normally");
+        check(child("no-card", card) == 0, "a folder: no card is mounted");
         check(fs::is_directory(card / "inside"), "a folder: it is still there");
-        check(has_marker(read_file(dir / "card.fresh.ps2")), "a folder: the save went to card.fresh.ps2");
+        check(!fs::exists(dir / "card.fresh.ps2"), "a folder: no substitute file");
     }
     {
         // a valid card that another program holds open so that nobody else can read it (Windows), or that may not be read (others)
@@ -386,8 +385,8 @@ void card_cases() {
         const bool locked = access(card.c_str(), R_OK) != 0;  // root may read it anyway: then the case says nothing
 #endif
         if (locked) {
-            check(child("card", card) == 0, "unreadable card: the run ended normally");
-            check(has_marker(read_file(dir / "card.fresh.ps2")), "unreadable card: the save went to card.fresh.ps2");
+            check(child("no-card", card) == 0, "unreadable card: no card is mounted");
+            check(!fs::exists(dir / "card.fresh.ps2"), "unreadable card: no substitute file");
         }
 #ifdef _WIN32
         if (fd >= 0) _close(fd);
@@ -398,15 +397,15 @@ void card_cases() {
         if (!locked) std::fprintf(stderr, "note: the unreadable-card case was left out (the file could still be read)\n");
     }
     {
-        // a fresh card made by an earlier run is loaded and kept, while the bad card file stays as it is
+        // an alternate file left by another run is never used implicitly
         const fs::path dir = fresh_folder(), card = dir / "card.ps2", fresh = dir / "card.fresh.ps2";
         const Bytes bad = pattern(1000, 6), earlier = valid_card(7);
         write_file(card, bad);
         write_file(fresh, earlier);
-        check(child("card", card) == 0, "earlier fresh card: the run ended normally");
+        check(child("no-card", card) == 0, "earlier fresh card: no card is mounted");
         check(read_file(card) == bad, "earlier fresh card: the bad card file is as it was");
         const Bytes after = read_file(fresh);
-        check(has_marker(after) && same_but_marker(after, earlier), "earlier fresh card: it was loaded and only the changed page is different");
+        check(after == earlier, "earlier fresh card: the alternate file stays untouched");
     }
     {
         // both unusable: no card in the slot, nothing is written
@@ -540,17 +539,21 @@ void guard_cases() {
         check(child("card", card) == 0 && same_but_marker(read_file(card), good), "damaged backup: the older good backup is used");
     }
     {
-        // damaged, the right size, no backup: used as it is, after a copy was put aside
+        // A full-sized damaged card must also fail closed.
         const fs::path dir = fresh_folder(), card = dir / "card.ps2";
         Bytes damage = valid_card(65);
         damage[7 * 528 + 512] ^= 0x01;
         damage[7 * 528 + 513] ^= 0x01;
         check(!whole(damage), "damaged, no backup: the card is damaged");
         write_file(card, damage);
-        check(child("card", card) == 0, "damaged, no backup: the run ended normally");
-        const std::vector<fs::path> aside = files_starting(dir, "card.damaged-");
-        check(aside.size() == 1 && read_file(aside[0]) == damage, "damaged, no backup: a copy is kept as it was");
-        check(same_but_marker(read_file(card), damage), "damaged, no backup: the card was used as it is (the save is on it)");
+        check(child("no-card", card) == 0, "damaged, no backup: no card is mounted");
+        check(read_file(card) == damage && !fs::exists(dir / "card.fresh.ps2"),
+              "damaged, no backup: original unchanged and no substitute file");
+    }
+    {
+        const auto dir = fresh_folder(), card = dir / "card.ps2";
+        fs::create_directory(dir / "card.ps2.lock");
+        check(child("no-card", card) == 0 && !fs::exists(card), "unusable lock: no unlocked writes");
     }
     {
         // the game's card fails the check when it is written (a page cut in the middle): the file it replaces is copied first, and
@@ -640,8 +643,7 @@ void pc_card_cases() {
     }
     {
         const fs::path dir = fresh_folder(), card = dir / "card.ps2", custom = dir / "custom.ps2";
-        check(child("pc-card-legacy", card) == 0 && !fs::exists(card), "PC: plain --memcard behavior is unchanged");
-        check(child("pc-card-blank", custom) == 0 && !fs::exists(custom), "PC: opt-in does not seed a non-default path");
+        check(child("pc-card-blank", custom) == 0 && !fs::exists(custom), "PC: a custom card is not seeded at a non-default path");
         const Bytes blank(kCardBytes, 0xFF);
         write_file(card, blank);
         check(child("pc-card-blank", card) == 0 && read_file(card) == blank, "PC: existing erased card is not seeded");

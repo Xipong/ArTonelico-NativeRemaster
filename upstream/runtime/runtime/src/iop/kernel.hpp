@@ -42,6 +42,10 @@ struct Thread {
     std::uint32_t event_bits{}, event_mode{}, event_result{};
     bool suspended{};
     std::function<void()> on_exit;
+
+    bool waiting(WaitKind kind, int object = 0) const {
+        return status == kWait && wait == kind && wait_id == object;
+    }
 };
 
 void fault(const char *reason);
@@ -49,10 +53,16 @@ std::uint32_t fetch_special(std::uint32_t pc);
 void syscall(Cpu &c, std::uint32_t pc);
 void set_status(Cpu &c, std::uint32_t value);
 extern bool g_switch;
+extern bool g_slice_shortened;
 extern int g_nesting;
 extern bool g_nested_done;
-// asked after every IOP instruction, so inline
-inline bool switch_pending() { return g_switch || (g_nesting && g_nested_done); }
+bool preemption_allowed();
+// A masked request stays pending, but must not end every instruction
+// until the running thread resumes interrupts, blocks or exits.
+inline bool switch_pending() {
+    return g_nesting ? (g_switch || g_nested_done)
+                     : (g_slice_shortened || (g_switch && preemption_allowed()));
+}
 
 std::uint64_t now();
 std::uint64_t usec_to_cycles(std::uint64_t usec);
@@ -60,7 +70,6 @@ std::uint64_t usec_to_cycles(std::uint64_t usec);
 inline std::uint64_t cdvdfsv_read_cycles(std::uint32_t sectors) {
     return usec_to_cycles(400) + std::uint64_t{sectors} * usec_to_cycles(200);
 }
-void schedule(std::uint64_t at, std::function<void()> action);
 
 enum JobKind : std::uint32_t {
     kJobNone,
@@ -84,6 +93,7 @@ struct Job {
 using JobHandler = void (*)(const Job &);
 void register_job(std::uint32_t kind, JobHandler handler);
 void schedule(std::uint64_t at, const Job &job);
+void cancel_alarms(std::uint32_t handler, std::uint32_t arg);
 std::vector<Job> scheduled_movie_reads();
 
 // Shared credit for exact installed reads already scheduled by CDVD.
@@ -99,7 +109,8 @@ std::uint32_t disc_error();
 
 Thread *current();
 Thread *thread(int id);
-std::vector<int> thread_ids();      // every thread id, ascending
+std::size_t thread_count();
+void exit_thread(Cpu &c);
 int create_thread(std::uint32_t entry, std::uint32_t stack_size, int priority, std::uint32_t gp, std::uint32_t attr, std::uint32_t option);
 void start_thread(int id, std::uint32_t a0, std::uint32_t a1 = 0);
 bool delete_thread(int id);
@@ -115,7 +126,7 @@ void free(std::uint32_t address);
 std::uint32_t free_total();
 std::uint32_t free_max();
 std::uint32_t kernel_alloc(std::uint32_t size);
-std::uint32_t hle_stub(const HleFunction &function);
+std::uint32_t hle_stub(HleFunction function);
 
 
 void register_library(const std::string &name, std::uint32_t table);
@@ -127,6 +138,7 @@ struct Module {
     std::uint32_t base, size, entry, gp;
 };
 const std::map<int, Module> &modules();
+std::uint32_t module_buffer_size(std::uint32_t offset);
 
 void register_interrupt(unsigned line, std::uint32_t handler, std::uint32_t arg, std::uint32_t mode);
 void release_interrupt(unsigned line);
@@ -141,22 +153,19 @@ void install_sif();
 void install_cdvdfsv();
 void install_cdvd();
 void install_io();
-void install_io_stubs();  // after every other install_*: see io.cpp
-
-void trace_hle(const char *library, const char *function, const Cpu &c);
+void install_io_stubs();
 
 inline std::uint32_t arg(const Cpu &c, unsigned index) {
     return index < 4 ? c.r[4 + index] : read32(c.r[29] + 4 * index);
 }
 
-inline void def(const char *library, std::uint32_t ordinal, const char *name, HleFunction function) {
-    register_hle(library, ordinal, [library, name, function = std::move(function)](Cpu &c) {
-        trace_hle(library, name, c);
-        function(c);
-    });
-}
-
-extern bool g_trace_hle;
 extern bool g_trace_modules;
+
+// Constant exports with the same result share the handler type and dispatch
+// code. Each import still carries its own ordinal and trace name.
+template<int Result>
+inline constexpr auto fixed_result = [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(Result); };
+
+std::uint32_t def(const std::string &library, std::uint32_t ordinal, const char *name, HleFunction function);
 
 }

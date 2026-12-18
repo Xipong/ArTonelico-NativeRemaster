@@ -129,6 +129,10 @@ def test_first_success_per_visible_token_and_epoch():
             row(7, 7, 2, 20_000_000), row(8, 0, -1, -1)]
     summary = timing.summarize(rows, {})
     assert summary['distinct_shown_sources'] == 3
+    gaps = summary['distinct_source_present_gaps']
+    assert (gaps['samples'], gaps['p95_ms']) == (1, 8)
+    rows[3]['content'] = 999  # a different interpolated image of the same source
+    assert timing.summarize(rows, {})['distinct_source_present_gaps'] == gaps
     assert summary['source_ready_to_first_present_coverage'] == pytest.approx(2 / 3)
     latency = summary['source_ready_to_first_present_return']
     assert (latency['samples'], latency['mean_ms'], latency['max_ms']) == (2, 10.5, 12)
@@ -174,6 +178,7 @@ def test_older_journals_leave_source_evidence_absent(tmp_path, version, extra):
     rows, gpu = timing.load(path)
     report = timing.summarize(rows, gpu)
     assert report['distinct_shown_sources'] is None
+    assert report['distinct_source_present_gaps'] is None
     assert report['source_ready_to_first_present_return'] is None
     assert report['source_ready_to_first_present_coverage'] is None
 
@@ -215,3 +220,28 @@ def test_present_report_preserves_reuse_and_rejects_gaps_on_request(tmp_path):
     assert report_path.is_file()
     path.write_text(submits+queue+'[at1-gpu-queue] submit=3 elapsed_ns=1000000\n'+journal)
     subprocess.run(cmd, check=True, capture_output=True, text=True)
+
+
+def test_boot_receipt_does_not_add_parallel_work_or_call_a_repeat_a_shown_source(tmp_path):
+    path = tmp_path / 'native.log'
+    marks = ('[boot-profile] stage=host-enter ns=1000000\n'
+             '[boot-profile] stage=mount-prepared ns=2000000\n'
+             '[boot-profile] stage=graphics-attached ns=4000000\n'
+             '[boot-profile] stage=story-prepare-end ns=5000000\n'
+             '[boot-profile] stage=mount-ready ns=5000000\n'
+             '[boot-profile] stage=graphics-ready ns=6000000\n'
+             '[boot-profile] stage=ee-boot ns=7000000\n')
+    path.write_text(marks)
+    rows = [dict(output=1, success=0, returned_ns=8000000),
+            dict(output=2, success=1, returned_ns=9000000, shown_source_epoch=-1, source=1),
+            dict(output=3, success=1, returned_ns=10000000, shown_source_epoch=1, source=2),
+            dict(output=4, success=1, returned_ns=17000000, shown_source_epoch=1, source=5)]
+    report = timing.boot_timing(path, rows, (4, 6))
+    assert report['host_to_stage_ms']['ee-boot'] == 6
+    assert report['host_to_first_present_return_ms'] == 8
+    assert report['first_shown_in_range'] == dict(source=5, epoch=1, host_to_return_ms=16)
+    assert timing.boot_timing(path, rows, (1, 1))['first_shown_in_range'] is None
+    for bad in (marks[marks.index('\n')+1:], marks + marks, marks.replace('7000000', '12000000')):
+        path.write_text(bad)
+        with pytest.raises(ValueError, match='boot profile'):
+            timing.boot_timing(path, rows, None)

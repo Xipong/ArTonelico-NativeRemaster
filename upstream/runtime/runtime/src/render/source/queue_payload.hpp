@@ -7,7 +7,7 @@
 namespace ps2::renderer::source {
 
 template<class T>
-std::uint64_t reserve_fifo_payload(queue::Message message,T &&value) {
+std::uint64_t reserve_fifo_payload(queue::Header message,T &&value) {
     using U=std::decay_t<T>;
     static_assert(std::is_nothrow_assignable_v<U &,T &&>);
     auto &ring=queue::render();
@@ -19,7 +19,7 @@ std::uint64_t reserve_fifo_payload(queue::Message message,T &&value) {
 }
 
 template<class T>
-void post_fifo_payload(queue::Message message,T &&value) {
+void post_fifo_payload(queue::Header message,T &&value) {
     const auto receipt=reserve_fifo_payload(message,std::forward<T>(value));
     queue::render().finish_deferred(receipt);
 }

@@ -13,9 +13,77 @@
 namespace ps2::at1_desktop_pointer {
 using namespace detail;
 
+// Only the matching completed output may return a battle map. The scene
+// journal can legitimately lead presentation by much more than a few ticks.
+// The action itself still expires on the normal two-tick input clock.
+void Coordinator::present_battle(const BattleReceipt &receipt,std::uint64_t frame,bool viewport_matches) {
+    if (frame<=battle_barrier_) return;
+    if (!receipt || receipt->frame!=frame || frame>frame_ ||
+        receipt->owner_epoch!=epoch_ || receipt->viewport.revision!=environment_.revision() ||
+        receipt->binding!=battle_identity_ || consumed_battle_==receipt->binding.generation) {
+        retire_battle_input(false);
+        return;
+    }
+    const bool pointer=viewport_matches && receipt->viewport_matches;
+    if (!pointer || !battle_presented_valid_ ||
+        !at1_battle_pointer::same_identity_surface(battle_presented_,*receipt)) {
+        retire_battle_input(false);
+        if (!serial(menu_surface_)) return;
+    }
+    battle_presented_=*receipt;
+    battle_presented_valid_=pointer;
+    if (pointer) {
+        battle_acked_.remember({receipt,frame_});
+        const bool target=receipt->binding.stage==at1_battle_pointer::Stage::target;
+        desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,frame,false,target,true};
+        surface.scene_pointer=target ? desktop_input::ScenePointer::battle_targets : desktop_input::ScenePointer::battle_commands;
+        publish_surface(surface);
+    }
+    navigation_=live_navigation_;
+    desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
+}
+
+// A completed navigation may still have pre-navigation pictures in flight.
+// Retire them without tearing down the authenticated stage or keyboard lease.
+void Coordinator::retire_battle_input(bool navigation) {
+    if (navigation) {
+        battle_barrier_=frame_;
+        // The current interval may also contain a pre-navigation draw
+        // which has not been submitted yet. A new draw may start right away.
+        battle_collected_valid_=false;
+        battle_.reset();
+    } else {
+        battle_.cancel();
+    }
+    hovered_command_=-1;
+    battle_pending_=battle_presented_valid_=false;
+    battle_acked_.clear();
+    transport_.clear();
+}
+
+at1_battle_pointer::Environment Coordinator::battle_environment() const {
+    return {frame_,environment_.revision(),environment_.available(),owner_==Owner::battle,pending_input_frame_};
+}
+
+const at1_battle_pointer::Snapshot *Coordinator::battle_image(const desktop_input::PointerCommand &command) {
+    const auto *shown=battle_acked_.find([&](const ShownBattle &s) {
+        return s.image && s.image->frame==command.presented_frame && s.image->binding==battle_identity_;
+    });
+    // A held picture remains usable. A replaced one gets only the existing
+    // short history, measured from its ACK. Never substitute newer geometry.
+    if (!shown || (!input_fresh(shown->admitted_at) && transport_.displayed_source()!=command.presented_frame))
+        return nullptr;
+    pending_input_frame_=command.frame;
+    return shown->image.get();
+}
+
 void Coordinator::battle_body_draw(const at1_battle_pointer::BodyDraw &draw, SourceRam ram) {
     if (enabled_ && owner_==Owner::battle && battle_identity_.stage==at1_battle_pointer::Stage::target)
         battle_.body_draw(ram,draw);
+}
+
+bool Coordinator::battle_icon_hovered(unsigned stack,unsigned primitive,SourceRam ram) {
+    return hovered_command_>=0 && battle_.highlights(ram,stack,primitive,hovered_command_);
 }
 
 void Coordinator::battle_primitive_draw(const at1_battle_pointer::PrimitiveDraw &draw, SourceRam ram) {
@@ -129,6 +197,11 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, SourceRa
     }
     if (owner_!=Owner::battle) return;
     const auto b=battle_identity_; const auto w=b.owner+bp::ring_offset;
+    if ((seam==Seam::before_ring_navigation || seam==Seam::before_selector ||
+         seam==Seam::before_target_selector) && native_pad_activity(ram)) {
+        retire_battle_input(true);
+        return;
+    }
     if (seam==Seam::target_draw_begin && b.stage==bp::Stage::target) {
         battle_collected_valid_=false;
         // Body seams read original GS X/Y. Use the exact inverse of the
@@ -143,6 +216,8 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, SourceRa
         battle_.body_enter(ram,{sites[index][0],c.r[5].w[0],sp});
     } else if (seam==Seam::draw_begin && b.stage==bp::Stage::command) {
         battle_collected_valid_=false;
+        if(hovered_command_>=0 && (!battle_presented_valid_ || native_pad_activity(ram) ||
+            battle_hover_epoch_!=transport_.hover_epoch())) hovered_command_=-1;
         if (c.r[5].w[0]==w) battle_.begin_draw(ram,b,collection_token_,
             ::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()));
         else battle_.reset();
@@ -157,11 +232,11 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, SourceRa
         if(!battle_presented_valid_||consumed_battle_==b.generation)return;
         desktop_input::PointerCommand command{};
         if(!transport_.take(frame_,menu_surface_,command,true))return;
-        const auto image=battle_acked_.find([&](const auto&s){return s.frame&&s.frame==command.presented_frame&&s.binding==b;});
+        const auto *image=battle_image(command);
         if(!image)return;
         const bp::Event event{bp::EventKind::primary_down,double(command.x),double(command.y),image->frame,environment_.revision()};
         battle_pending_=battle_.ring_wheel_input(event,*image,b,ram,{0x2b9da8,c.r[16].w[0],sp},
-            {frame_,environment_.revision(),environment_.available(),true},command.action==desktop_input::PointerAction::increment?-1:1);
+            battle_environment(),command.action==desktop_input::PointerAction::increment?-1:1);
     } else if (seam==Seam::before_selector || seam==Seam::before_target_selector) {
         if(seam==Seam::before_selector&&b.stage==bp::Stage::command&&battle_pending_&&battle_.wheel_pending())return;
 
@@ -172,15 +247,13 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, SourceRa
             battle_.cancel();
             if ((!selects_row(command.action) && command.action!=desktop_input::PointerAction::cancel && command.action!=desktop_input::PointerAction::increment && command.action!=desktop_input::PointerAction::decrement) || command.x<0 || command.x>=65536 ||
                 command.y<0 || command.y>=65536) continue;
-            const auto found=battle_acked_.find([&](const auto &s) {
-                return s.frame && s.frame==command.presented_frame && s.binding==b;
-            });
+            const auto *found=battle_image(command);
             if (!found) continue; // unknown/retired image: NEVER latest fallback
             const auto &image=*found;
             const bool target=b.stage==bp::Stage::target;
             if (target != (seam==Seam::before_target_selector)) continue;
             const bp::Update update{target ? 0x1e2704u : 0x2b9df4u,target ? c.r[4].w[0] : c.r[16].w[0],sp};
-            const bp::Environment environment{frame_,environment_.revision(),environment_.available(),true};
+            const auto environment=battle_environment();
             if(command.action==desktop_input::PointerAction::increment||command.action==desktop_input::PointerAction::decrement){
                 if(target && battle_.wheel_input(image,b,ram,update,environment,
                     command.action==desktop_input::PointerAction::increment?-1:1)){
@@ -202,6 +275,14 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, SourceRa
                           action.target_id<0 || action.target_id!=image.targets[action.ordinal].id) :
                          (action.setter_pc!=0x2baa74 || action.ring!=w || action.command_id!=image.ids[action.ordinal] ||
                           image.flags[action.ordinal]!=3)) continue;
+            // A focus setter rotates the entire command carousel. Repeating it on
+            // motion would put another command under a nearly stationary cursor.
+            // Highlight the admitted icon in place until the next input instead.
+            if (!target && action.kind==bp::ActionKind::focus) {
+                hovered_command_=action.command_id;
+                battle_hover_epoch_=command.gesture;
+                return;
+            }
             try {
                 const bool done=target ? bp::focus_target(c,0x1e2704,action.ring,action.target_id) :
                                          kernel::set_battle_pointer_focus(c,0x2b9df4,w,action.ordinal);
@@ -219,34 +300,32 @@ std::uint32_t Coordinator::battle_ring_read(Cpu&c,SourceRam ram,std::uint32_t or
     const bool held=pc==0x2b9dc0||pc==0x2b9ddc;
     const auto operand=battle_.ring_navigation_read(ram,battle_identity_,
         {pc,held?c.r[16].w[0]:c.r[4].w[0],c.r[29].w[0],held?ram.u32(c.r[29].w[0]+16):c.r[31].w[0]},
-        {frame_,environment_.revision(),environment_.available(),true},original);
+        battle_environment(),original);
     if(battle_.wheel_pending())return operand;
-    battle_pending_=false;
-    if(operand!=original){battle_collected_valid_=battle_presented_valid_=false;battle_acked_.clear();transport_.clear();at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);}
+    // A competing native read can also terminate this wheel sequence.
+    // In either case discard clicks queued against the old ring.
+    retire_battle_input(true);
+    if(operand!=original)at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
     return operand;
 }
 std::uint32_t Coordinator::battle_selector_operand(Cpu &c, SourceRam ram, std::uint32_t original,
                                                    bool cancelling,std::uint32_t navigation_pc) {
     if (!battle_pending_) return original;
-    if(original || native_pad_activity(ram)){revoke();return original;}
+    if(original || native_pad_activity(ram)){retire_battle_input(true);return original;}
     if(bool(navigation_pc)!=battle_.wheel_pending() || cancelling!=battle_.cancel_pending())return original;
     const auto operand=battle_.pressed_read(ram,battle_identity_,
         {navigation_pc?navigation_pc:(battle_identity_.stage==at1_battle_pointer::Stage::target ? (cancelling?0x1e2730u:0x1e2710u) : 0x11e870u),
          c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},
-        {frame_,environment_.revision(),environment_.available(),true},original);
+        battle_environment(),original);
     if(navigation_pc && battle_.wheel_pending())return operand;
-    battle_pending_=false;
-    if (operand!=original) {
-        if(!navigation_pc)consumed_battle_=battle_identity_.generation;
-        at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
-        if(navigation_pc){
-            // Selection moves within the same source-owned stage. Retire
-            // pointer images/commands, not its authenticated keyboard lease.
-            battle_.cancel();battle_collected_valid_=battle_presented_valid_=false;
-            battle_acked_.clear();transport_.clear();return operand;
-        }
+    if(operand!=original)at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
+    if(navigation_pc) {
+        retire_battle_input(true);
+    } else {
+        if(operand!=original)consumed_battle_=battle_identity_.generation;
+        revoke();
     }
-    revoke(); return operand;
+    return operand;
 }
 std::uint32_t Coordinator::battle_navigation_pressed(Cpu &c,SourceRam ram,std::uint32_t original,bool down) {
     frame_boundary(ram);

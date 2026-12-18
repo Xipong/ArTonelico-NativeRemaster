@@ -5,11 +5,11 @@ ivec2 indexed_composite_cell(vec2 pos, uint setup) {
     // inverse of scene_project_x. Integer arithmetic keeps exact boundaries
     // independent of interpolator rounding, including odd target extents.
     ivec2 p = 2 * ivec2(pos) + ivec2(1);
-    int width = int(setups[setup + 46u]);
-    uint xform = setups[setup + 47u];
-    uint sampling = setups[setup + 41u];
+    int width = int(setups[setup + 30u]);
+    uint xform = setups[setup + 31u];
+    uint sampling = setups[setup + 25u];
     int x;
-    uint projection = setups[setup + 50u];
+    uint projection = setups[setup + 34u];
     if (projection > 1u) {
         x = projected_sprite_cell_x(p.x, width, xform, projection);
     } else {
@@ -27,7 +27,7 @@ ivec2 indexed_composite_cell(vec2 pos, uint setup) {
     bool mirror_u = (sampling & 1024u) != 0u;
     bool mirror_v = (sampling & 8192u) != 0u;
     ivec2 cell = ivec2(mirror_u ? -x : x, mirror_v ? -y : y);
-    cell += ivec2(setups[setup + 44u], setups[setup + 45u]);
+    cell += ivec2(setups[setup + 28u], setups[setup + 29u]);
     return cell / ((sampling & 16384u) != 0u ? 2 : 1);
 }
 
@@ -35,7 +35,7 @@ ivec2 decoded_point_cell(uint b, uint source, vec2 pos, vec2 uv, ivec2 size, uve
     ivec2 xy = ivec2(floor(uv));
     if ((source & 64u) != 0u) xy = indexed_composite_cell(pos, b);
     if ((source & 4u) != 0u) {
-        uvec2 bounds = uvec2(setups[b + 42u], setups[b + 43u]);
+        uvec2 bounds = uvec2(setups[b + 26u], setups[b + 27u]);
         bool world = (source & 262144u) != 0u;
         ivec2 low = world ? ivec2(world_bounds.xy) : ivec2(bounds & 65535u);
         ivec2 high = world ? ivec2(world_bounds.zw) : ivec2(bounds >> 16u);

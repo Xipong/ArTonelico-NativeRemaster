@@ -1,50 +1,22 @@
 """Native viewport sizing, raster percentages and initial window options."""
-import os
-from pathlib import Path
-import shlex
-import shutil
 import subprocess
-import tempfile
-import unittest
 
-ROOT = Path(__file__).resolve().parents[3]
+from native_fixture_build import NativeProgram, NativeTestCase, WARNINGS, native_case, run_native
 
 
-class NativeContract(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        if not os.environ.get('AGENT_RUN_DIR'):
-            raise RuntimeError('native tests require agent-storage (isolated compiler outputs)')
-        cls.temp = tempfile.TemporaryDirectory(prefix='video-', dir=os.environ['AGENT_RUN_DIR'])
-        cls.directory = Path(cls.temp.name)
-        cls.binary = cls.directory / 'video-contract'
-        compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
-        if not compiler:
-            raise RuntimeError('an existing C++17 compiler is required')
-        subprocess.run(compiler + ['-std=c++17', '-Wall', '-Wextra', '-Werror',
-                                   '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
-                                   '-I' + str(ROOT / 'native'),
-                                   str(ROOT / 'native/video_options_test.cpp'), '-o', str(cls.binary)], check=True)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.temp.cleanup()
+class NativeContract(NativeTestCase):
+    program = NativeProgram(('native/video_options_test.cpp',),
+                            includes=('upstream/runtime/runtime/include', 'native'), flags=WARNINGS)
+    test_native_percent_contracts = native_case(expect=('contracts PASS',))
 
     def native(self, *args):
-        return subprocess.run([str(self.binary), *map(str, args)], text=True, capture_output=True)
-
-    def test_native_percent_contracts(self):
-        result = self.native()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('contracts PASS', result.stdout)
+        return tuple(map(int, run_native(self.executable, *args).stdout.split()))
 
     def test_drawable_shape_without_resolution_presets(self):
         for width, height in ((960, 720), (1280, 800), (1600, 1000), (1280, 720), (1680, 720), (1601, 991), (3440, 1440)):
             with self.subTest(width=width,height=height):
-                result = self.native('drawable', width, height)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(tuple(map(int, result.stdout.split())), (0,0,width,height))
-        self.assertEqual(self.native('drawable', 1001, 777).stdout.strip(), '0 13 1001 750')
+                self.assertEqual(self.native('drawable', width, height), (0,0,width,height))
+        self.assertEqual(self.native('drawable', 1001, 777), (0,13,1001,750))
 
     def test_native_aspect_presets_and_extremes(self):
         cases = [
@@ -63,9 +35,7 @@ class NativeContract(unittest.TestCase):
         ]
         for (width, height, wide), expected in cases:
             with self.subTest(width=width, height=height, wide=wide):
-                result = self.native('fit', width, height, wide)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(tuple(map(int, result.stdout.split())), expected)
+                self.assertEqual(self.native('fit', width, height, wide), expected)
 
     def test_native_initial_size_validation_and_fullscreen_cli_precedence(self):
         cases = [('-', '-', '-', 0, 0, (960, 720, 0)), ('-', '-', '-', 1, 0, (1280, 720, 0)),
@@ -73,15 +43,9 @@ class NativeContract(unittest.TestCase):
                  ('1920', '1080', '0', 0, 1, (1920, 1080, 1)),
                  ('2147483647', '1', '0', 0, 0, (2147483647, 1, 0))]
         for w, h, full, wide, cli, expected in cases:
-            result = self.native('initial', w, h, full, wide, cli)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(tuple(map(int, result.stdout.split())), expected)
+            self.assertEqual(self.native('initial', w, h, full, wide, cli), expected)
         for w, h, full in [('1920', '-', '-'), ('-', '1080', '-'), ('', '1080', '-'),
                            ('2147483648', '1080', '-'), ('0', '1080', '-'), ('+1920', '1080', '-'),
                            ('1920', '1080', ''), ('1920', '1080', 'true')]:
-            self.assertEqual(self.native('initial', w, h, full, 0, 0).returncode, 2)
-
-
-
-if __name__ == '__main__':
-    unittest.main()
+            result = subprocess.run([self.executable, 'initial', w, h, full, '0', '0'], timeout=10)
+            self.assertEqual(result.returncode, 2)

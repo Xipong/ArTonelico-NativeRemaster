@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "help_art.hpp"
 #include "../../at1_retail_elf.hpp"
 #include "../../at1_story_controls.hpp"
 #include "../../at1_text_heap.hpp"
@@ -67,7 +68,13 @@ void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal) {
                 pair=flow::ui_plain_space;
                 b[i]=std::uint8_t(pair>>8);b[i+1]=std::uint8_t(pair);
             }
-            require((translated && at1_text::translated_glyph_scalar(pair)) || original_pair(pair),"UI glyph absent from owned/original FontList");
+            // The retail full-inventory notice spells 整理整頓 with 頓, which is
+            // missing from the disc FontList. Only accept this source byte pair
+            // in the ELF-verified literal; never expose it as a renderable glyph.
+            const bool source_literal=!translated && !t.external &&
+                t.source==0x8c87e8+0xff000 && i==6 && pair==0x93da;
+            require((translated && at1_text::translated_glyph_scalar(pair)) || original_pair(pair) ||
+                    source_literal,"UI glyph absent from owned/original FontList");
             ordinary.push_back(std::uint32_t(i));i+=2;
         } else if(b[i]=='#') {
             const auto token=at1_story_controls::parse_alternate_font(b,i);
@@ -201,8 +208,10 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
                 require(at1_text::reserve_external_text_blob(state.blob,state.pool_offset,why),why.c_str());
             }
         }
+        state.package_digest=::at1::identity::sha256(bytes);
         state.admitted_package=package;
         state.admitted_font=font;
+        if(mode==at1_text::Mode::present)help_art::bind_titles(elf);
         state.configured=true;return true;
     } catch(const std::exception &e) {
         error=e.what();state.configured=false;state.targets.clear();state.blob.clear();state.help_pages.clear();

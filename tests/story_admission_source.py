@@ -11,6 +11,28 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from aot_slices import block
 
 
+def save_regions(raw_aot):
+    """Retail GAMEFILE serializer, checksum and reader, with an isolated slot buffer."""
+    card = (raw_aot / 'unit_000E.cpp').read_text()
+    checksum = (raw_aot / 'unit_000F.cpp').read_text()
+    memory = (raw_aot / 'unit_00B5.cpp').read_text()
+
+    def host_return(pc, name, body):
+        return (name, f'L_{pc:08X}:\n{body}\nc.pc = c.r[31].w[0];\nL_{pc+4:08X}:\n', pc + 4)
+
+    return {
+        0x13b494: ('write_save', card, 0x13b584),
+        0x13b708: ('read_save', card, 0x13b85c),
+        0x13b350: ('section_offset', card, 0x13b380),
+        0x13c7b0: ('checksum', checksum, 0x13c804),
+        0x3d5acc: ('copy_section', memory, 0x3d5b7c),
+        0x100388: host_return(0x100388, 'allocate', 'c.r[2].w[0] = 0x1a00000;'),
+        0x143538: host_return(0x143538, 'pre_load', ''),
+        0x3d5b7c: host_return(0x3d5b7c, 'clear_buffer',
+                              'std::memset(g_ram + c.r[4].w[0], c.r[5].w[0], c.r[6].w[0]);'),
+    }
+
+
 def source(raw_aot, candidate_data=None, extra_regions=None):
     event = (raw_aot / 'unit_0025.cpp').read_text()
     party = (raw_aot / 'unit_0021.cpp').read_text()
@@ -27,7 +49,7 @@ def source(raw_aot, candidate_data=None, extra_regions=None):
     }
     if extra_regions:
         regions.update(extra_regions)
-    cpp = '#include "at1_campaign_source.hpp"\n' + (ROOT / 'tests/items_pointer_fixture.cpp').read_text().split('constexpr unsigned R=')[0]
+    cpp = '#include "at1_campaign_source.hpp"\n#include "fixtures/ee_slice.hpp"\n'
     cpp += 'void unexpected(Cpu&, unsigned) { throw std::runtime_error("unexpected retail service"); }\n'
     cpp += ''.join(f'void {name}(Cpu&, unsigned);\n' for name, _, _ in regions.values())
     for pc, (name, unit, end) in regions.items():
@@ -46,10 +68,7 @@ def source(raw_aot, candidate_data=None, extra_regions=None):
         cpp += f'void {name}(Cpu& c, unsigned depth) {{\n{body}}}\n'
     return cpp + r"""
 void load_story_elf(const char* path) {
-    std::ifstream file(path, std::ios::binary);
-    std::vector<char> bytes((std::istreambuf_iterator<char>(file)), {});
-    check(bytes.size() == 9974324, "retail ELF size");
-    std::memcpy(g_ram + 0x100000, bytes.data() + 0x1000, 9938616);
+    ee_fixture::load_retail_payload(path, g_ram);
 }
 bool admit(unsigned id, unsigned type, unsigned value) {
     Cpu c{};
@@ -70,7 +89,7 @@ def run_fixture(tmp_path, cpp, elf):
     program = tmp_path / 'story'
     source_file = tmp_path / 'story.cpp'
     source_file.write_text(cpp)
-    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-Wno-attributes',
+    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-Wno-attributes', '-I' + str(ROOT / 'tests'),
                     '-mavx2', '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                     str(source_file), '-o', str(program)], check=True, timeout=90)
     subprocess.run([str(program), str(elf)], check=True, timeout=15)

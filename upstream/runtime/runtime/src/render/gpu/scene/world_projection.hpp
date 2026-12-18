@@ -13,8 +13,8 @@ scene_snapshot_batch::Rect particle_sample_bounds(scene_snapshot_batch::Rect box
 // Project the immutable resource's bounds to limit ordered snapshots.
 // Both source and sampled draws project and rasterize the fan's surviving
 // corners on the GPU.
-enum class WorldBoundsUse { snapshot, visibility_test, restore };
-template<WorldBoundsUse use=WorldBoundsUse::snapshot>
+enum class WorldBoundsUse { raster, visibility_test };
+template<WorldBoundsUse use=WorldBoundsUse::raster>
 scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const WorldUniform &state,
                                                 const scene_source::Camera &camera) {
     const auto &clip=node.scissor;
@@ -27,9 +27,9 @@ scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const W
     };
     const bool billboard=(unsigned(state.xy_kind[2])&1u)==0;
     auto basis=state.billboard;
-    basis[3]=multiply(camera.view,basis[3]);
+    if(billboard)basis[3]=multiply(camera.view,basis[3]);
     auto magnitude_basis=state.billboard;
-    if constexpr (use!=WorldBoundsUse::snapshot) magnitude_basis[3]=multiply(camera.view,magnitude_basis[3],true);
+    if(billboard)magnitude_basis[3]=multiply(camera.view,magnitude_basis[3],true);
     std::array<float,2> lo{INFINITY,INFINITY},hi{-INFINITY,-INFINITY};
     // Flat field quads have only four distinct AABB corners.
     const auto corners=node.mesh->bounds[0][2]==node.mesh->bounds[1][2] ? 4u : 8u;
@@ -41,38 +41,33 @@ scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const W
         const auto p=multiply(camera.projection,view);
         if (!scene_source::finite(p) || p[3]<=0.f) return box; // near crossing: GPU owns clipping
         scene_source::Vector error{};
-        if constexpr (use!=WorldBoundsUse::snapshot) {
-            // An emptiness query can stop at any covered corner. Repair and
-            // depth export need the full conservative projected interval.
-            if (use==WorldBoundsUse::visibility_test && !corner) {
-                const float x=scene_project_x(p[0]/p[3]-state.xy_kind[0]/16.f,
-                                              unsigned(state.rect[0]),state.rect[3]);
-                const float y=p[1]/p[3]-state.xy_kind[1]/16.f;
-                const auto px=double(x)*state.parameters[1]/state.rect[0];
-                const auto py=double(y)*state.rect[2]/state.rect[1];
-                if (px>=box.x && px<double(box.x)+box.w && py>=box.y && py<double(box.y)+box.h)
-                    return box;
-            }
-            // Bound either matrix grouping used by the CPU and shader, as in
-            // indirect_visible. A cancellation or a near-plane crossing keeps the draw.
-            const auto view_bound=multiply(billboard ? magnitude_basis : camera.view,
-                                           multiply(state.model,local,true),true);
-            const auto clip_bound=multiply(camera.projection,view_bound,true);
-            for (unsigned axis=0;axis<4;++axis) error[axis]=clip_bound[axis]*0x1p-12f+1.e-6f;
-            if (!scene_source::finite(error) || !(p[3]>2.f*error[3])) return box;
+        // An emptiness query can stop at any covered corner. Snapshots and
+        // repair need the full conservative projected interval.
+        if (use==WorldBoundsUse::visibility_test && !corner) {
+            const float x=scene_project_x(p[0]/p[3]-state.xy_kind[0]/16.f,
+                                          unsigned(state.rect[0]),state.rect[3]);
+            const float y=p[1]/p[3]-state.xy_kind[1]/16.f;
+            const auto px=double(x)*state.parameters[1]/state.rect[0];
+            const auto py=double(y)*state.rect[2]/state.rect[1];
+            if (px>=box.x && px<double(box.x)+box.w && py>=box.y && py<double(box.y)+box.h)
+                return box;
         }
+        // Bound either matrix grouping used by the CPU and shader, as in
+        // indirect_visible. A cancellation or a near-plane crossing keeps the draw.
+        const auto view_bound=multiply(billboard ? magnitude_basis : camera.view,
+                                       multiply(state.model,local,true),true);
+        const auto clip_bound=multiply(camera.projection,view_bound,true);
+        for (unsigned axis=0;axis<4;++axis) error[axis]=clip_bound[axis]*0x1p-12f+1.e-6f;
+        if (!scene_source::finite(error) || !(p[3]>2.f*error[3])) return box;
         for (unsigned axis=0;axis<2;++axis) {
             const float projected=p[axis]/p[3];
             float value=(projected*16.f-state.xy_kind[axis])/16.f;
             if (!axis) value=scene_project_x(value,unsigned(state.rect[0]),state.rect[3]);
-            float padding=0.f;
-            if constexpr (use!=WorldBoundsUse::snapshot) {
-                const float quotient=(error[axis]+std::abs(projected)*error[3])/(p[3]-error[3]);
-                const float aperture=axis ? 1.f : state.rect[3];
-                // The shader snaps to 1/16 logical pixel before applying the aperture.
-                padding=(quotient+1.f/16.f)*aperture+0x1p-16f*(std::abs(value)+state.rect[axis]);
-                if (!std::isfinite(value) || !std::isfinite(padding)) return box;
-            }
+            const float quotient=(error[axis]+std::abs(projected)*error[3])/(p[3]-error[3]);
+            const float aperture=axis ? 1.f : state.rect[3];
+            // The shader snaps to 1/16 logical pixel before applying the aperture.
+            const float padding=(quotient+1.f/16.f)*aperture+0x1p-16f*(std::abs(value)+state.rect[axis]);
+            if (!std::isfinite(value) || !std::isfinite(padding)) return box;
             lo[axis]=std::min(lo[axis],value-padding); hi[axis]=std::max(hi[axis],value+padding);
         }
     }

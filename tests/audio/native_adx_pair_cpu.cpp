@@ -1,9 +1,4 @@
 #include "adx_differential_fixture.hpp"
-namespace ps2 {
-
-unsigned native_pairs=0;
-void pair(Cpu&c){at1_native_music::decode_adx_pair(c);++native_pairs;}
-}
 #include "native_adx_pair_aot.inc"
 int main(int argc,char**argv) try {
  using namespace ps2;unsigned cases=0,checks=0;
@@ -14,7 +9,7 @@ int main(int argc,char**argv) try {
  auto state=[&](){auto c=fixture::randomized_cpu(random);c.r[13].d[0]=input;c.r[6].d[0]=output;c.r[11].d[0]=0xa736c8;c.r[8].d[0]=65535;c.r[9].d[0]=32768;c.r[25].d[0]=32767;c.r[15].d[0]=1+random()%32768;for(unsigned r:{5,14,16,17})c.r[r].sd[0]=std::int16_t(random());c.budget=int(random()%200)-100;c.pc=0x3bfeb8;return c;};
  auto run=[&](Cpu original,bool loop){
   ++cases;for(unsigned i=0;i<64;++i)g_ram[output+i]=std::uint8_t(random());
-  comparison.run(original,check,loop ? original_loop::run : original_pair::run,loop ? native_loop::run : pair);
+  comparison.run(original,check,loop ? original_loop::run : original_pair::run,loop ? native_loop::run : mono_pair);
  };
  // Every nibble combination, clipping/predictor extremes, arbitrary high 64-bit
  // register halves, both multiplier pipelines and all untouched guest RAM.
@@ -29,5 +24,5 @@ int main(int argc,char**argv) try {
   c.r[6].d[0]=output+(1ull<<32);
   run(c,false);
  }
- std::cout<<"{\"cases\":"<<cases<<",\"checks\":"<<checks<<",\"native_pairs\":"<<native_pairs<<",\"preemptions\":"<<polls<<"}\n";
+ std::cout<<"{\"cases\":"<<cases<<",\"checks\":"<<checks<<",\"native_pairs\":"<<mono_pairs<<",\"preemptions\":"<<polls<<"}\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}

@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 import re
 
-UNIT_SHA256 = {'008E': 'd73ae8fc68d1a8660c10466b5370276ccb41071b6b29c0894ada163ef6dd21f5', '008D': '46abb7e92b6ceceedb507c0f23714fb57d11f68a04654c794a962810ada55872', '008B': 'be84dac6e1ef5e9a0674251e87e19d0bcc007f8cfce39bedaca6679d3c51b8a6'}
+UNIT_SHA256 = {'008E': '81e984faa9eac86f048972f8658af417b5ea5cc0a2211b50c0afc5037f5681cf', '008D': '6c1863adeb356ee01f560f1993ef8bf1820401632d681312482bfcc8c8729ccf', '008B': 'b624b6b26f888272961d1af1e91ca068cf72b09dcea94035b9a928ac94e84aec'}
 SPANS = [('shape_callback', '008E', 3375992, 3376672), ('shape_packets', '008D', 3374496, 3374944), ('micro_record', '008E', 3389848, 3389872), ('upload', '008B', 3337656, 3338112), ('call_packet', '008B', 3338112, 3338472), ('gif_packet', '008B', 3340048, 3340336), ('upload_count', '008B', 3341080, 3341256)]
 SPANS += [
     ('source_capacity','008D',0x3370e8,0x337158),

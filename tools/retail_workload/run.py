@@ -32,9 +32,9 @@ def checked_build(directory):
     receipt = json.loads((directory / 'build-receipt.json').read_text())
     if sha256(directory / 'ps2run') != receipt['binary_sha256']:
         raise ValueError(f'Executable differs from build receipt in {directory}')
-    if receipt.get('cursor_storage') != 'embedded' and tree_files(directory / 'assets/cursors') != receipt['cursor_assets']:
-        raise ValueError(f'Cursor assets differ from build receipt in {directory}')
-    if 'font_assets' in receipt and tree_files(directory / 'assets/fonts') != receipt['font_assets']:
+    if receipt.get('cursor_storage') != 'embedded':
+        raise ValueError(f'Expected an embedded cursor in {directory}')
+    if not receipt.get('font_assets') or tree_files(directory / 'assets/fonts') != receipt['font_assets']:
         raise ValueError(f'Font assets differ from build receipt in {directory}')
     return receipt
 
@@ -284,7 +284,7 @@ def run(args, build, label, mode, fixture, reference=None, shader_seed=None):
         command += ['--press', press]
     env = {k:v for k,v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(PS2_NO_LIMIT='0', PS2_PRESENT_MODE='fifo', PS2_PRESENT_FPS='60', PS2_RENDER_PERCENT=str(args.render_percent),
-               PS2_PC_DEFAULT_CARD='1', PS2_FRAME_LATENCY='0', PS2_FULLSCREEN='0', PS2_AUDIO_BUFFER='1024',
+               PS2_FRAME_LATENCY='0', PS2_FULLSCREEN='0', PS2_AUDIO_BUFFER='1024',
                PS2_WINDOW_WIDTH=str(args.width), PS2_WINDOW_HEIGHT=str(args.height), PS2_AUDIO_BACKGROUND='play',
                PS2_MASTER_VOLUME='100', PS2_PLAYER_LANGUAGE='japanese', PS2_PLAYER_SETTINGS=str(user / 'player-settings.ini'),
                AT1_SOURCE_ACK_ROUTE='1', AT1_VISUAL_TIMING='1', AT1_VK_QUEUE_TIMING='1' if mode=='gpu' else '0',
@@ -411,7 +411,7 @@ def main():
         parser.error('Use an installed native game-data tree and an output directory outside it')
     args.out.mkdir(parents=True, exist_ok=False)
     builds = [checked_build(directory) for directory in (args.before,args.after)]
-    for key in ('generated','compiler_version','software_adapter_probe','observer','cursor_assets'):
+    for key in ('generated','compiler_version','software_adapter_probe','observer','cursor_assets','font_assets','physical_planes_patch'):
         if builds[0][key] != builds[1][key]:
             raise ValueError(f'Mismatched build input: {key}')
     args.software = builds[0]['software_adapter_probe']

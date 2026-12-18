@@ -56,16 +56,12 @@ def install(test, port, project, put, json_put):
     test.addCleanup(restore_project_imports)
     build = port.build_helper()
     runtime = project / 'upstream/runtime'
-    mappings = port.package_native_sources()
-    direct = (*build._NATIVE_SOURCES.DIRECT_NATIVE_SOURCES,
-              *(p for p, path in mappings.items() if p == path))
-    for public in direct:
-        put(test.project, public, (project / public).read_bytes())
-    for public, staged in mappings.items():
+    inventory = build._NATIVE_SOURCES
+    for public in inventory.CANONICAL_SOURCES:
         data = (project / public).read_bytes()
         put(test.project, public, data)
-        if public != staged:
-            put(test.runtime, staged, data)
+        if public.startswith(inventory.RUNTIME_PREFIX):
+            put(test.runtime, public.removeprefix(inventory.RUNTIME_PREFIX), data)
     # These are public source dependencies, never an imported game or binary.
     for source in (project / 'tools').glob('*.py'):
         put(test.project, 'tools/' + source.name, source.read_bytes())
@@ -107,11 +103,11 @@ def install(test, port, project, put, json_put):
     put(test.runtime, 'runtime/src/kernel.cpp', '// invented setter boundary; not executed\n')
     put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory boundary\n')
     put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n' +
-        '\n'.join(sorted({n for n in (*(path for public, path in mappings.items() if public != path), *build.ADX_SOURCES)
+        '\n'.join(sorted({n for n in (*inventory.RUNTIME_MODULES, *build.ADX_SOURCES)
                           if n.endswith('.cpp')}
-                         | {"${AT1_NATIVE_SOURCE_DIR}/" + Path(public).name for public in direct if public.endswith(".cpp")})) + '\n')
+                         | {"${AT1_NATIVE_SOURCE_DIR}/" + Path(public).name for public in inventory.PROJECT_MODULES if public.endswith(".cpp")})) + '\n')
     put(test.runtime, 'engine/vulkan/build.rs', '// synthetic registry: raster_color.frag\n')
-    test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in (*mappings, *direct)}
+    test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in inventory.CANONICAL_SOURCES}
     test.native_receipt['entrypoint_source_files'] = {name: port.digest(test.project / name) for name in port.EMBEDDED_ENTRY_SOURCES}
     fonts = build.font_profile_tools()
     test.native_receipt['font_assets'] = fonts.admit(test.project)
@@ -146,17 +142,16 @@ def install(test, port, project, put, json_put):
         record = {'format': 'synthetic-exporter-' + mode, 'fixture': True,
                   'instrumenter_sha256': port.digest(script),
                   'input': {'elf_sha256': port.RESOURCE_ELF_SHA, 'files': inputs}, 'files': dict(inputs)}
-        if mode in native_plan.PLANNED_STAGES:
-            emitted = {'format': 'at1-native-plan-v1', 'fixture': True,
-                       'elf': {'sha256': port.RESOURCE_ELF_SHA}, 'hooks': {},
-                       'translator_sha256': translator_sha, 'plan_sha256': plan_sha,
-                       'instrumenter_sha256': port.digest(native_producer)}
-            if mode in native_plan.GENERATED_STAGES:
-                record = emitted
-            else:
-                record['native_plan'] = emitted
+        emitted = {'format': 'at1-native-plan-v1', 'fixture': True,
+                   'elf': {'sha256': port.RESOURCE_ELF_SHA}, 'hooks': {},
+                   'translator_sha256': translator_sha, 'plan_sha256': plan_sha,
+                   'instrumenter_sha256': port.digest(native_producer)}
+        if mode in native_plan.GENERATED_STAGES:
+            record = emitted
+        else:
+            record['native_plan'] = emitted
         if mode == 'ui_text':
-            modules = build.UI_INSTRUMENTATION_SOURCES
+            modules = build._NATIVE_SOURCES.UI_INSTRUMENTATION_SOURCES
             module_sources = {name: canonical[name] for name in modules}
             asset = put(generated, 'at1_ui_bindings.hpp', '// invented compiled UI operands\n')
             record.update(source_profile=profile,
@@ -188,23 +183,16 @@ def install(test, port, project, put, json_put):
             record = {'format': authored.FORMAT, 'slice': authored.PRODUCTION,
                       'elf_sha256': port.RESOURCE_ELF_SHA, 'units': units, 'native_plan': emitted}
         elif mode == 'screen':
-            import importlib.util
-            spec = importlib.util.spec_from_file_location('_fixture_screen', project/'tools/instrument_screen_units.py')
-            screen = importlib.util.module_from_spec(spec)
-            search = sys.path[:]
-            try:
-                sys.path.insert(0,str(project/'tools'));spec.loader.exec_module(screen)
-            finally:
-                sys.path[:] = search
-            for name in screen.MODULES:
+            modules = port.screen_source_paths(project)
+            for name in modules:
                 data = (project/name).read_bytes()
                 put(test.project,name,data)
                 if name.startswith('upstream/runtime/'):
                     put(test.runtime,name.removeprefix('upstream/runtime/'),data)
-            record.update(format='at1-screen-unit-output-v1',module_sources=screen.module_sources(test.project))
+            record.update(format='at1-screen-unit-output-v1',
+                          module_sources={name: port.digest(test.project/name) for name in modules})
         elif mode == 'texture_label':
-            modules = {**build.TEXTURE_LABEL_NATIVE_SOURCES,
-                       'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
+            modules = (*build._NATIVE_SOURCES.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')
             assets = [put(generated, name, '// invented caption binding\n') for name in
                       ('at1_texture_label_bindings.hpp', 'at1_texture_label_startup.hpp')]
             profile_sha = label_sources[build.TEXTURE_LABEL_PROFILE]['sha256']
@@ -220,18 +208,30 @@ def install(test, port, project, put, json_put):
     # Mirror the synthetic runtime there just as a SOURCE checkout does.
     shutil.copytree(test.runtime, test.project / 'upstream/runtime', dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns('.git'))
-    test.rebind_runtime_receipt()
     record = {'format': 'at1-native-compilation-v1',
               'raw': {'format': 'at1-raw-ee-translation-v1',
                       'inputs': {'elf': port.RESOURCE_ELF_SHA, 'translator': translator_sha,
                                  'fixture': True}, 'files': original},
               'input': original, 'output': {p.name: port.digest(p) for p in generated.iterdir()},
-              'sources': port.compilation_tools().source_inventory(test.project), 'stages': stages}
-    receipt = json_put(generated, port.COMPILATION_RECEIPT, record)
-    test.native_receipt['native_compilation'] = {'path': str(receipt), **port.binding(receipt)}
-    test.native_receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, test.native_receipt, test.project)
-    test.rebind_runtime_receipt()
+              'stages': stages}
+    bind_fixture_compilation(test, port, json_put, record)
     test.complete_native_profile = True
+
+
+def bind_fixture_compilation(test, port, json_put, compilation=None):
+    """Snapshot the fixture after all intentional runtime and config changes."""
+    generated = Path(test.native_receipt['generated'])
+    if compilation is None:
+        compilation = json.loads((generated / port.COMPILATION_RECEIPT).read_bytes())
+    # Runtime qualification writes config/runtime-text-binding.json, which
+    # itself belongs to the source inventory of the compilation.
+    test.rebind_runtime_receipt()
+    compilation['sources'] = port.compilation_tools().source_inventory(test.project)
+    path = json_put(generated, port.COMPILATION_RECEIPT, compilation)
+    test.native_receipt['native_compilation'] = {'path': str(path), **port.binding(path)}
+    test.native_receipt['ui_source_profile'] = port.build_helper().validate_ui_profile_receipt(
+        generated, test.native_receipt, test.project)
+    json_put(test.nb, 'build-receipt.json', test.native_receipt)
 
 
 def bind_invented_elf(test, port, elf_sha256, json_put):
@@ -255,22 +255,15 @@ def bind_invented_elf(test, port, elf_sha256, json_put):
         emitted = record if record['format'] == 'at1-native-plan-v1' else record.get('native_plan')
         if emitted is not None:
             emitted['elf']['sha256'] = elf_sha256
-        if record['format'] == 'at1-native-plan-v1':
-            continue
-        elif mode == 'authored_effect':
+        # Generated stages can bind the ELF twice, in the plan and in the
+        # input consumed by the feature. Both describe the same fixture.
+        if mode == 'authored_effect':
             record['elf_sha256'] = elf_sha256
-        else:
+        if 'input' in record:
             record['input']['elf_sha256'] = elf_sha256
         if mode == 'resource':
             record['adapter_sources'] = build.resource_profile(test.project).adapter_sources(test.project, test.runtime)
         if mode == 'texture_label':
             record['profile_sha256'] = sources[build.TEXTURE_LABEL_PROFILE]['sha256']
             record['input']['profile_sha256'] = record['profile_sha256']
-    # Runtime qualification writes a bound config file in the project.
-    # Finish it before the compilation takes its immutable source inventory.
-    test.rebind_runtime_receipt()
-    compilation['sources'] = port.compilation_tools().source_inventory(test.project)
-    json_put(generated, port.COMPILATION_RECEIPT, compilation)
-    test.native_receipt['native_compilation'] = {'path': str(path), **port.binding(path)}
-    test.native_receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, test.native_receipt, test.project)
-    json_put(test.nb, 'build-receipt.json', test.native_receipt)
+    bind_fixture_compilation(test, port, json_put, compilation)

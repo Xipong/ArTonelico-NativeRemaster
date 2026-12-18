@@ -14,7 +14,7 @@ void setup(unsigned item,int hp,unsigned count=8){
 }
 unsigned run(bool all){Cpu c{};c.budget=1000000;c.r[4].w[0]=T;c.r[29].w[0]=SP;c.r[31].w[0]=0x765432;if(all)original_32818c(c,0,0);else original_327dfc(c,0,0);check(c.pc==0x765432&&c.r[29].w[0]==SP,"effect ABI return");return c.r[2].w[0];}
 int main(int argc,char**argv){try{
- std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"retail ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
+ ee_fixture::load_retail_payload(argv[1],g_ram);
  for(unsigned item:{119u,120u,121u,122u})for(bool all:{false,true}){
   setup(item,50);auto status=run(all);unsigned healed=0;for(unsigned i=0;i<8;++i){auto hp=ld16(ACTORS+i*228+2);if(all||i==0){check(hp>50&&hp<=1000,"original healing applied");++healed;}else check(hp==50,"single heal changed other actor");}
   check(ld8(INVENTORY+item*3)==4&&success_sound==1&&fail_sound==0&&animation_requests==1,"exactly one item consumed after original effect");check(status==1,"still-injured party status");

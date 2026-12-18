@@ -100,7 +100,8 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
     const bool reusable=label_font==bundled_label_glyph && label_renderer.ready();
     const int origin_x=int(coordinates::floor_div(x,16)),origin_y=int(coordinates::floor_div(y,16));
     const auto phase_x=x-origin_x*16,phase_y=y-origin_y*16;
-    const auto clip_key=(speaker_extended || fit_speaker)
+    const bool inventory_row=role==ui::LabelRole::inventory_translation && clip.bottom-clip.top==24;
+    const auto clip_key=(speaker_extended || fit_speaker || inventory_row)
         ? std::array{clip.left-origin_x,clip.top-origin_y,clip.right-origin_x,clip.bottom-origin_y}
         : std::array<int,4>{};
     const auto visible=[&]{
@@ -332,8 +333,8 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
         return refuse("name-position");
     const auto submit=ui::submitter.load();
     require(submit && label_font_ready(),"owned native Items renderer is unavailable");
-    // Leave enough room for the adjacent right-aligned stock quantity. Use
-    // original logical coordinates; no label scaling or partial clipping.
+    // The localised name may fit its square font to the remaining row.
+    // The right-aligned quantity retains all of its original digit cells.
     const int left=int(x-ox)/16, top=int(y-oy)/16;
     const auto quantity=w+widget_size, amount=ld32(command+12);
     // 31B044/31B4E0 publish a signed-byte amount and packed stock tint.
@@ -366,6 +367,246 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
     c.r[31].d[0]=caller;c.pc=caller;return 2;
 }
 
+// 2bec78 reuses one widget table for every row of a selector. Authenticate
+// the active command, plate and generated text object before replacing ink.
+// Type 15: a single left-aligned action. Type 16: two centred passes sharing
+// the same string (shadow/face). Never derive an anchor from a translated word.
+constexpr unsigned choices=0x417c30,choice_caption=choices+3*48;
+constexpr unsigned travel=0x895570,travel_shadow=travel+2*48,travel_face=travel+3*48;
+
+bool travel_command(unsigned list,unsigned row,unsigned source) {
+    const auto commands=ld32(list+24);
+    if(ld32(list)!=travel || ld32(list+16)!=3 || commands!=list+1080 ||
+       ld32(list+12)>25 || !span(commands,24*(row+1)))return false;
+    const auto command=commands+row*24;
+    if(ld32(command)!=0x00030002 || ld32(command+4)!=source ||
+       ld32(command+8)!=0x00030003 || ld32(command+12)!=source ||
+       ld32(command+16) || ld32(command+20)!=unsigned(row+1==ld32(list+12)))return false;
+    for(unsigned i=0;i<2;++i) {
+        const auto plate=travel+48*i,sprite=ld32(plate),w=travel_shadow+48*i;
+        if(sprite!=0x414500+40*i || ld32(plate+4) || ld16(plate+12) ||
+           ld16(sprite+10)!=200 || ld16(sprite+12)!=30 ||
+           ld32(w)!=0xc265b0 || ld16(w+12)!=16 || ld32(w+16) || ld32(w+20)!=20 ||
+           ld32(w+24)!=source || ld32(w+4)!=(i?0x0004005fu:0x00060061u) ||
+           ld32(w+28)!=(i?0x80808080u:0x80000000u))return false;
+    }
+    return true;
+}
+
+bool action_command(unsigned list,unsigned row,unsigned source) {
+    constexpr unsigned background=choices+2*48;
+    const auto commands=ld32(list+24);
+    if(ld32(list)!=choices || ld32(list+16)!=1 || !span(commands,8*(row+1)))return false;
+    const auto command=commands+8*row;
+    return ld32(command)==0x00030003 && ld32(command+4)==source &&
+        ld32(choice_caption)==0x411100 && ld16(choice_caption+12)==15 &&
+        ld32(choice_caption+4)==0x0002000a && !ld32(choice_caption+16) && !ld32(choice_caption+20) &&
+        ld32(background)==0x412220 && !ld32(background+4) && ld16(background+12)==25 &&
+        ld32(background+16)==190 && ld32(background+20)==23;
+}
+
+int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
+    const bool centered=w==travel_shadow || w==travel_face;
+    const unsigned o=sp+(centered?656:464),cell=centered?20:18;
+    if(!state.configured || state.mode!=at1_text::Mode::present ||
+       c.r[5].d[0]!=o || c.r[4].d[0]!=ctx)return 0;
+    const auto list=ld64(sp+2224),row=ld64(sp+2232);
+    if(list>=kRamSize || !span(unsigned(list),1080) || ld32(list+20) ||
+       row>=ld32(list+12) || row>=1024)return 0;
+    const auto source=ld32(w+24);
+    if(!(centered?travel_command(unsigned(list),unsigned(row),source):
+                   action_command(unsigned(list),unsigned(row),source)))return 0;
+    if(ld32(o)!=source || ld8(o+4)!=(centered?17:16) || ld16(o+20) ||
+       ld16(o+22)!=cell*16 || ld16(o+24)!=cell*16 || ld16(o+26) || ld16(o+28) ||
+       ld8(o+31)!=255 || ld16(o+174)!=100 || ld16(o+176)!=100 ||
+       ld8(0xa76fb2) || ld8(0xa76fb3))return 0;
+    const auto index=find_source(source);
+    if(index>=state.targets.size() || !binding())return 0;
+    const auto &t=state.targets[index];
+    const auto n=t.ordinary.size();
+    if(t.external || t.format || !t.controls.empty() || !n || n>=ld8(o+30) ||
+       n>ui::label_glyph_limit(ui::LabelRole::inventory_translation) || t.target.size()!=2*n+1)return 0;
+    std::array<char32_t,ui::label_glyph_limit(ui::LabelRole::inventory_translation)> text{};
+    for(unsigned i=0;i<n;++i) {
+        const auto pair=std::uint16_t(t.target[2*i]*256+t.target[2*i+1]);
+        // The Russian compiler lowers both guillemets to retail double quotes.
+        text[i]=pair==0x8167 ? U'«' : pair==0x8168 ? U'»' : at1_text::translated_glyph_scalar(pair);
+        if(!text[i])return 0;
+    }
+    const auto x=c.r[22].w[0],y=c.r[30].w[0];
+    constexpr unsigned ox=coordinates::gs_origin_x*16,oy=coordinates::gs_origin_y*16;
+    const unsigned width=centered?200:190,height=centered?30:23;
+    if(x<ox || x>ox+(coordinates::width-width)*16 || y<oy || y>oy+(coordinates::height-height)*16 ||
+       ((x|y)&15u) || ld32(o+8)!=x+ld16(w+4)*16u || ld32(o+12)!=y+ld16(w+6)*16u)return 0;
+    const int left=int(x-ox)/16,top=int(y-oy)/16;
+    const auto opacity=ld8(o+19);
+    if(opacity) {
+        const auto submit=ui::submitter.load();
+        if(!submit || !label_font_ready() || opacity>128)return 0;
+        const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
+        const auto color=rgb(ld8(o+16))|(rgb(ld8(o+17))<<8)|(rgb(ld8(o+18))<<16);
+        ui::Canvas canvas;
+        // A shared 180px ink box fits the exact same glyphs in both passes.
+        // Centre their measured ink about the plate, preserving its 2px shadow.
+        const coordinates::Rect clip=centered ? coordinates::Rect{left+9,top+2,left+189,top+26} :
+                                                 coordinates::Rect{left+10,top,left+180,top+23};
+        if(!prepare_label({text.data(),n},ui::LabelRole::inventory_translation,
+            clip.left*16,(top+2)*16,clip,color,opacity,canvas))return 0;
+        if(centered) {
+            const int shift=w==travel_shadow?2:0;
+            canvas.x=clip.left+(180-int(canvas.width))/2+shift;
+            canvas.y=clip.top+(24-int(canvas.height))/2+shift;
+        }
+        // This early translated action path bypasses menu_canvas. The same
+        // proof and displacement as the type-25 plates keep all rows aligned.
+        if(!centered && at1_crafting_pointer::field_menu_row(guest_source_ram(),sp,w)) {
+            const auto dx=::at1::ui_coordinates::source::left_dock_delta();
+            if(dx)canvas.wide_origin={{canvas.x+dx,canvas.y}};
+        }
+        canvas.visual_owner={ui::VisualProducer::menu_label,w,row};
+        require(submit(canvas),"owned native choice submission refused");
+    }
+    c.pc=menu_draw_caller;
+    return 2;
+}
+
+namespace {
+constexpr unsigned shop_glyph_table=0x40ce90;
+constexpr int shop_label_gap=4, shop_digit_width=12;
+constexpr unsigned shop_list_table=0x429510,shop_wallet_table=0x417d20,shop_total_table=0x428490;
+
+struct ShopNumberLabel {
+    unsigned number=0,source=0,index=0;
+    int panel_width=0;
+    bool suffix=false;
+};
+ShopNumberLabel shop_number_label(unsigned sp,unsigned w) {
+    // All three producers keep the type-20 amount in the adjacent widget.
+    // Decode the original owners, not an item, scene, price or word spelling.
+    if(w>=shop_list_table+6*48 && w<shop_list_table+71*48 &&
+       (w-shop_list_table)%48==0 && span(sp,2416)) {
+        const auto i=(w-shop_list_table)/48-6, field=i%13;
+        if(field!=5 && field!=7 && field!=10)return {};
+        if(ld64(sp+2216)!=0x116480 ||
+           (ld64(sp+2280)!=0x142658 && ld64(sp+2280)!=0x1426b8) ||
+           ld64(sp+2352)!=0x14278c || ld64(sp+2384)!=0x2e62e4)return {};
+        const auto list=ld64(sp+2232);
+        if(list>=kRamSize || list<0x100000+2224 || (list&15))return {};
+        // The shop framework has two entry points; both pass the same
+        // layout to 2E62D4, with different arena offsets and source literals.
+        const auto g=unsigned(list),caller=unsigned(ld64(sp+2400));
+        const bool standard=caller==0x2dbc14 || caller==0x2dbc58;
+        const auto offset=standard?2224u:7584u;
+        if(g<0x100000+offset)return {};
+        const auto o=g-offset,phase=unsigned(ld16(o));
+        if(!span(o,standard?73584:0x13560) || ld32(o+8)!=o ||
+           ld32(o+24)!=(standard?0x2dbba8u:0x2e1420u) ||
+           ld32(g)!=shop_list_table || ld32(g+12)!=5 || ld32(g+16)!=6 ||
+           ld32(g+20)!=13 || ld32(g+28)!=13 || ld32(g+32)!=5 ||
+           ld32(shop_list_table)!=0x411020 || ld32(shop_list_table+16)!=289) return {};
+        if(standard) {
+            if(ld16(o+2)!=phase || phase!=(caller==0x2dbc14?3u:10u))return {};
+        } else {
+            // Approved list producer returns in the alternate dispatcher.
+            constexpr unsigned returns[]={0,0,0,0,0x2e148c,0,0x2e14e4,0x2e1518,0x2e1534,
+                0x2e15bc,0x2e1628,0x2e1658,0x2e1694,0,0x2e158c,0,
+                0x2e15bc,0x2e1628,0x2e1658,0x2e1694,0,0};
+            if(phase>=std::size(returns) || !returns[phase] || caller!=returns[phase])return {};
+        }
+        const unsigned source=standard ? (field==5?0x94d600u:field==7?0x94d608u:0x94d2a8u) :
+                                         (field==5?0xa797b0u:field==7?0xa797b8u:0xa797c0u);
+        return {field==10?w-48:w+48,source,i/13,289,field==10};
+    }
+    if(!span(sp,2320) || ld64(sp+2216)!=0x1163f4 || ld64(sp+2256)!=0x11907c)return {};
+    const auto caller=ld64(sp+2272);
+    if(w==shop_wallet_table+4*48 && caller==0x2bfe50 &&
+       ld32(shop_wallet_table)==0x411020 && ld32(shop_wallet_table+16)==192)
+        return {w-48,0x94d2a8,0,192,true};
+    if(w==shop_total_table+8*48 && caller==0x309578 &&
+       ld32(shop_total_table)==0x411020 && ld32(shop_total_table+16)==286) {
+        const auto q=ld64(sp+2232),outer=ld64(sp+2312);
+        const bool standard=outer==0x2dbce0;
+        const auto offset=standard?73360u:0x13480u;
+        if(q>=kRamSize || q<0x100000+offset)return {};
+        const auto o=unsigned(q)-offset,phase=unsigned(ld16(o));
+        if(!span(o,standard?73584:0x13560) || ld32(o+8)!=o ||
+           ld32(o+24)!=(standard?0x2dbba8u:0x2e1420u))return {};
+        if(standard) {
+            if((phase!=6 && phase!=13) || ld16(o+2)!=phase)return {};
+        } else if((outer==0x2e163c && (phase==10 || phase==17)) ||
+                  (outer==0x2e166c && (phase==11 || phase==18)) ||
+                  (outer==0x2e16a8 && (phase==12 || phase==19))) {
+            // Alternate shop shares the quantity panel with its own currency.
+        } else return {};
+        return {w-48,standard?0x94d2a8u:0xa79a18u,0,286,true};
+    }
+    return {};
+}
+
+int draw_shop_number_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
+    if(!state.configured || state.mode!=at1_text::Mode::present ||
+       ld32(w)!=0xc265b0 || ld16(w+12)!=15 || ld16(w+8) ||
+       (ctx&15u) || !span(ctx,104) || static_cast<std::int32_t>(ld32(ctx+100))<0 ||
+       ld8(0xa76fb2) || ld8(0xa76fb3) ||
+       ld32(0x56e288)!=0x3f800000 || ld32(0x56e28c)!=0x3f800000)return 0;
+    const auto pair=shop_number_label(sp,w);
+    if(!pair.number || ld32(w+24)!=pair.source ||
+       ld32(pair.number)!=shop_glyph_table || ld16(pair.number+12)!=20 || ld16(pair.number+8) || !binding()) return 0;
+    const auto object=sp+464;
+    if(c.r[5].d[0]!=object || c.r[4].d[0]!=ctx || ld32(object)!=pair.source || ld8(object+4)!=16 ||
+       ld16(object+20) || ld16(object+22)!=ld16(object+24) ||
+       ld16(object+26) || ld16(object+28) || ld16(object+174)!=100 || ld16(object+176)!=100 ||
+       ld8(object+31)!=255) return 0;
+
+    // Type 20 is a right-aligned stock decimal (119A94, all ten glyphs
+    // have 12px source advance). No number packets, tint or anchor change.
+    const auto value=ld32(pair.number+16);
+    if(value>(pair.suffix ? 99999999u : 99u))return 0;
+    int digits=1;
+    for(auto d=value;d>=10;d/=10)++digits;
+    const int label_x=std::int16_t(ld16(w+4)), label_y=std::int16_t(ld16(w+6));
+    const int number_x=std::int16_t(ld16(pair.number+4));
+    const int base_x=int(c.r[22].w[0]),base_y=int(c.r[30].w[0]);
+    constexpr int ox=coordinates::gs_origin_x*16,oy=coordinates::gs_origin_y*16;
+    if((base_x|base_y)&15 || base_x<ox || base_y<oy ||
+       base_x>ox+(coordinates::width-pair.panel_width)*16 || base_y>oy+coordinates::height*16 ||
+       int(ld32(object+8))!=base_x+16*label_x || int(ld32(object+12))!=base_y+16*label_y)
+        return 0;
+    const int x=(base_x-ox)/16, y=(base_y-oy)/16+label_y;
+    const int right=pair.suffix ? pair.panel_width-5 : number_x-shop_digit_width*digits-shop_label_gap;
+    const int left=pair.suffix ? std::max(label_x,number_x+shop_label_gap) : label_x;
+    // The live counts are <=99. Refuse impossible substituted values
+    // rather than painting a 1px-high label over another numeric field.
+    if(left<4 || right-left<16 || y<0 || y+24>coordinates::height) return 0;
+
+    const auto index=find_source(pair.source);
+    if(index>=state.targets.size())return 0;
+    const auto &t=state.targets[index];
+    const auto count=t.ordinary.size();
+    std::array<char32_t,12> text{};
+    if(t.external || t.format || !t.controls.empty() || !count ||
+       count>text.size() || t.target.size()!=2*count+1 || !equal(pair.source,t.original))
+        return 0;
+    for(std::size_t i=0;i<count;++i) {
+        text[i]=at1_text::translated_glyph_scalar(std::uint16_t(t.target[2*i]*256+t.target[2*i+1]));
+        if(!text[i])return 0;
+    }
+    const auto submit=ui::submitter.load();
+    const auto alpha=ld8(object+19);
+    if(!submit || !label_font_ready() || !alpha || alpha>128)return 0;
+    const auto rgb=[](unsigned n){return std::min(255u,(n*255u+64u)/128u);};
+    const auto color=rgb(ld8(object+16))|(rgb(ld8(object+17))<<8)|(rgb(ld8(object+18))<<16);
+    ui::Canvas canvas;
+    if(!prepare_label({text.data(),count},ui::LabelRole::inventory_translation,
+                      (x+left)*16,y*16,{x+left,y,x+right,y+24},color,alpha,canvas) ||
+       canvas.height<7)return 0;
+    canvas.visual_owner={ui::VisualProducer::menu_label,w,pair.index};
+    require(submit(canvas),"owned Shop number label submission refused");
+    c.pc=menu_draw_caller;
+    return 2;
+}
+} // namespace
+
 int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuLabel> system,
                     std::span<const MenuLabel> items_names,std::span<const MenuCodepoint> pairs) {
     constexpr unsigned caller=menu_draw_caller, widget_frame=2224, list_frame=48, pixel_frame=16;
@@ -373,6 +614,7 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
     const auto sp=c.r[29].w[0], w=c.r[21].w[0], ctx=c.r[23].w[0];
     if(c.r[28].d[0]!=0xa7ea70 || c.r[29].d[0]!=sp || c.r[21].d[0]!=w || c.r[23].d[0]!=ctx ||
        !span(sp,widget_frame+list_frame+pixel_frame+72) || !span(w,48)) return 0;
+    if(const auto shop=draw_shop_number_label(c,sp,w,ctx))return shop;
     const auto widget_return=ld64(sp+2216);
     if(widget_return==0x116480) return draw_inventory_name(c,pairs,sp,w,ctx);
     if(widget_return!=0x1163f4) return 0;
@@ -420,6 +662,9 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
     }
     if(ld64(sp+widget_frame+32)!=0x11907c) return 0;
     const auto outer=ld64(sp+widget_frame+list_frame);
+    if(context_ok && outer==0x2bedf4 && static_cast<std::int32_t>(ld32(ctx+100))>=0 &&
+       (w==choice_caption || w==travel_shadow || w==travel_face))
+        return draw_choice_label(c,sp,w,ctx);
     const bool field=outer==0x2bedf4 && ld16(w+12)==15;
     const bool base_system=outer==0x11e4e8 && ld16(w+12)==16 &&
         ld64(sp+widget_frame+list_frame+pixel_frame+16)==0x11e430 &&

@@ -1,4 +1,5 @@
 // The original code is materialized from the authenticated local test input.
+#include "state_checkpoint.hpp"
 #include "at1_actor_projection.hpp"
 #include "ps2/vu.hpp"
 #include <bit>
@@ -76,12 +77,10 @@ int main() {
             if(source.r[2].d[0]) ++culled; else ++accepted;
             if(i%100==0) {
                 const auto before=actual->pick_points();
-                state::Writer saved;
-                projection::source_state(saved);
+                const geometry_fixture::Checkpoint saved(projection::source_state);
                 projection::reset();
                 assert(!projection::current(native));
-                state::Reader restored(saved.out.data(),saved.out.size());
-                projection::source_state(restored);
+                saved.restore();
                 assert(projection::current(native)->pick_points()==before);
             }
         } else {

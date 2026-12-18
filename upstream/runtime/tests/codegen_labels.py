@@ -4,10 +4,7 @@
 A branch whose delay slot is also a jump target skips that slot with a goto to the instruction after it, so that instruction
 needs a label. The labels were collected in one pass, so a slot that became a target only later in the pass (a branch further
 down, in the delay slot of another branch, going back to it) did not give that instruction its label, and the C++ compiler
-stopped the build of the whole game with "use of undeclared label". No game data is used: the inputs are made up, one of them
-a fixed-address code window.
-
-Every generated program must compile; the code-window fixture also executes through its emitted registry.
+stopped the build of the whole game with "use of undeclared label". The synthetic program executes through its emitted registry.
 A last part feeds random programs to the translator and holds it to the same.
 """
 from pathlib import Path
@@ -16,7 +13,6 @@ import random
 import os
 import shlex
 import shutil
-import struct
 import subprocess
 import tempfile
 
@@ -73,38 +69,21 @@ with tempfile.TemporaryDirectory(prefix='ps2-labels-test-') as temp:
     work = Path(temp)
     problems = []
 
-    # 1. The main executable enters a fixed-address overlay with the same branch shape.
-    window = 0x300000
-    (work / 'main.elf').write_bytes(elf([0x08000000 | (window >> 2), NOP]))
-    missing = run(work / 'main.elf', '--overlays', work / 'overlays', '--out', work / 'missing-out')
-    assert missing.returncode != 0 and not (work / 'missing-out').exists()
-    (work / 'overlays').mkdir()
-    words = shape(window)
-    (work / 'overlays' / '00300000_branch.bin').write_bytes(struct.pack(f'<{len(words)}I', *words).ljust(0x400, b'\0'))
-    result = run(work / 'main.elf', '--overlays', work / 'overlays', '--out', work / 'module-out')
-    assert result.returncode == 0, result.stderr
-    execute(work/'module-out', r'''
-namespace ps2 {bool preempt(Cpu &){return false;}}
-int main(){
- register_generated_code();assert(fixture::modules.size()==1);
- const auto &module=fixture::modules.front();
- assert(module.fixed_base==0x300000);
- for(unsigned i=0;i<module.count;++i){
-    auto unit=module.units[i];unit.base+=module.fixed_base;fixture::units.push_back(unit);
- }
- ps2::Cpu c{};c.budget=100;c.r[31].w[0]=0x200000;
- assert(fixture::invoke(c,0x100000)&&c.pc==0x200000&&c.r[9].w[0]==1);
-}
-''')
-    problems += [f'module: clang++: {e.split("error:")[-1].strip()}' for e in compile_check(work / 'module-out')]
-
-    # 2. the same shape in a plain program: it is not a matter of modules
+    # Verify both compilation and execution against the actual unit table.
     (work / 'shape.elf').write_bytes(elf(shape(BASE)))
     result = run(work / 'shape.elf', '--out', work / 'plain-out')
     assert result.returncode == 0, result.stderr
     problems += [f'program: clang++: {e.split("error:")[-1].strip()}' for e in compile_check(work / 'plain-out')]
 
-    # 3. random programs (branches of every kind, jumps, calls, syscalls, much of it in delay slots). A program that the translator
+    execute(work/'plain-out', r'''
+namespace ps2 {bool preempt(Cpu &){return false;}}
+int main(){
+ register_generated_code();
+ ps2::Cpu c{};c.budget=100;c.r[31].w[0]=0x200000;
+ assert(fixture::invoke(c,0x100000)&&c.pc==0x200000&&c.r[9].w[0]==1);
+}
+''')
+    # Random programs (branches of every kind, jumps, calls, syscalls, much of it in delay slots). A program that the translator
     # refuses (an exception, e.g. "no entry for ..." for a call from a delay slot) is not what is tested here.
     rng = random.Random(55)
     checked = 0

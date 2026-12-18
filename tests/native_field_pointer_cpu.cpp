@@ -15,12 +15,33 @@ struct Fixture {
     Walk walk;
     desktop_input::VisualCamera displayed;
     Fixture(){
+        at1::field_grid::collision_owner().reset();
         put(grid,1|(10u<<16)|(10u<<24));put(grid+12,grid_cells);
         ram[grid_cells]=1;put(grid_cells+4,records);
         ram[0xadea6a]=ram[0xadea6b]=128;
         put(camera_slot,camera);
         for(unsigned i=0;i<16;++i)put(camera+960+4*i,as_int(persp[i]));
         at(actor+96,{26,0,24});put(actor+416,0xaabbcd81u);
+    }
+    void floor(unsigned x,unsigned z) {
+        const auto cell=grid_cells+8*(z*10+x);
+        ram[cell]=1;
+        put(cell+4,records);
+    }
+    unsigned follow(unsigned frame) {
+        for(unsigned n=0;n<128;++n) {
+            if(n) ready(frame+n);
+            auto motion=move();
+            if(!walk.drive(motion,ram,frame+n))return n;
+            const auto next=position(ram,sp-112);
+            check(distance(next,position(ram,actor+96))<=12.001,"step exceeded the run limit");
+            const auto cell=unsigned(next[0]/at1::field_grid::kCellSize)+10*unsigned(next[2]/at1::field_grid::kCellSize);
+            check(ram.at(grid_cells+cell*8),"route crossed a missing floor");
+            at(actor+96,next);
+            motion.r[31].w[0]=sweep_pc;
+            walk.after_sweep(motion,ram,frame+n);
+        }
+        throw std::runtime_error("route did not settle");
     }
     static std::uint32_t as_int(float f){return std::bit_cast<std::uint32_t>(f);}
     void put(unsigned a,unsigned value){for(unsigned i=0;i<4;++i)ram.at(a+i)=value>>(8*i);}
@@ -98,7 +119,7 @@ int main(){
     })&&c.r[2].d[0]==1&&writes==9,"candidate movement with retail released pad");
     auto cur=position(f.ram,actor+96),candidate=position(f.ram,sp-112);
     check(cur==Position{26,0,24},"no direct teleport/actor pos write");
-    check(distance(cur,candidate)>0&&distance(cur,candidate)<=6.0001,"bounded stock movement");
+    check(std::abs(distance(cur,candidate)-12.)<.001,"normalized click run step");
     check(candidate[1]==cur[1]&&View(f.ram).u32(actor+416)==0xaabbcd25u,"original Y and facing flag");
     check(f.ram[0xadea6a]==128&&f.ram[0xadea6b]==128&&View(f.ram).u32(0xadea28)==0xffff0000u&&
           !View(f.ram).u32(0xadea30),"no controller state mutation");
@@ -106,6 +127,7 @@ int main(){
     // Substitute a blocked sweep's output for this portable test. No actual
     // collision result is written by the click path. Lost progress cancels.
     c.r[31].w[0]=sweep_pc;f.walk.after_sweep(c,f.ram,30);
+    check(!f.walk.destination(),"blocked sweep kept a marker");
     f.ready(31);c=f.move();check(!f.walk.drive(c,f.ram,31),"blocked step stops");
     check(f.capture(31,true)&&f.click(31,true),"wide camera inverse");
     f.ready(32);c=f.move();c.r[2].d[0]=1; // stock 1C1988 detected stick/D-pad movement
@@ -118,6 +140,34 @@ int main(){
     check(f.capture(34)&&f.click(34),"fresh map camera");
     f.ready(36);c=f.move();check(!f.walk.drive(c,f.ram,36),"missed owner frame retires goal");
     check(!f.click(34),"missed frame retires pointer targets");
+    {
+        Fixture marker;
+        marker.ready(40);
+        check(marker.capture(40)&&marker.click(40),"marker floor pick");
+        c=marker.move();
+        check(!marker.walk.destination() && marker.walk.drive(c,marker.ram,40) && !marker.walk.destination(),
+              "marker advertised a pending or unchecked step");
+        const auto commit=[&](unsigned frame) {
+            marker.at(actor+96,position(marker.ram,sp-112));
+            c.r[31].w[0]=sweep_pc;
+            marker.walk.after_sweep(c,marker.ram,frame);
+        };
+        commit(40);
+        const auto *goal=marker.walk.destination();
+        check(goal && distance(*goal,{28,0,42})<.05,"marker followed the actor instead of the selected floor");
+        marker.ready(41);c=marker.move();
+        check(marker.walk.drive(c,marker.ram,41),"last step");
+        commit(41);
+        check(!marker.walk.destination(),"marker survived the arrival tick");
+        marker.ready(42);
+        check(marker.capture(42)&&marker.click(42,false,5,8,24),"second marker pick");
+        c=marker.move();
+        check(marker.walk.drive(c,marker.ram,42),"second step");commit(42);
+        check(marker.walk.destination(),"second marker missing");
+        marker.ready(43); // an authored update which bypasses movement
+        marker.ready(44);c=marker.move();
+        check(!marker.walk.drive(c,marker.ram,44),"resumed an interrupted movement after control returned");
+    }
     {
         Fixture resized;
         resized.ready(50);
@@ -147,7 +197,8 @@ int main(){
         wide.ready(66);check(wide.capture(66,true),"acknowledge the next wide original");
         check(wide.click(66,true,5,200,20,.75,105),"displayed visual camera selects the wide right side");
         c=wide.move();
-        check(wide.walk.drive(c,wide.ram,66)&&position(wide.ram,sp-112)[0]>105-6,"retarget the wide right edge");
+        check(wide.walk.drive(c,wide.ram,66)&&position(wide.ram,sp-112)[0]>position(wide.ram,actor+96)[0],
+              "retarget the wide right edge");
     }
     {
         Fixture moving;
@@ -156,7 +207,7 @@ int main(){
         moving.put(camera+1008,Fixture::as_int(persp[12]+3*512));
         check(moving.capture(71),"mixed right camera");
         check(moving.click(71,false,5,28,71,.75),"displayed visual camera owns the ray");
-        for (std::uint64_t frame=71;frame<=77;++frame) {
+        for (std::uint64_t frame=71;frame<=73;++frame) {
             if(frame!=71)moving.ready(frame);
             c=moving.move();
             check(moving.walk.drive(c,moving.ram,frame),"committed route continues without further Present ACK");
@@ -165,8 +216,8 @@ int main(){
             moving.walk.after_sweep(c,moving.ram,frame);
         }
         moving.walk.revoke_picture();
-        moving.ready(78);c=moving.move();
-        check(!moving.walk.drive(c,moving.ram,78),"explicit picture revocation cancels the route");
+        moving.ready(74);c=moving.move();
+        check(!moving.walk.drive(c,moving.ram,74),"explicit picture revocation cancels the route");
 
         moving.at(actor+96,{26,0,24});
         moving.ready(79);check(moving.capture(79),"left before camera discontinuity");
@@ -194,25 +245,32 @@ int main(){
     check(!redirected.walk.drive(c,redirected.ram,61),"right-click stop primitive");
     {
         Fixture far;
-        for(unsigned cell=0;cell<100;++cell) {
-            far.ram[grid_cells+cell*8]=1;
-            far.put(grid_cells+cell*8+4,records);
-        }
+        for(unsigned z=0;z<10;++z) for(unsigned x=0;x<10;++x) far.floor(x,z);
         far.put(camera+1008,Fixture::as_int(persp[12]-700*512));
         far.ready(100);check(far.capture(100),"long walk camera");
         check(far.click(100,false,5,700,700,1,700),"distant visible destination");
-        unsigned steps=0;
-        for(unsigned frame=100;frame<320;++frame) {
-            if(frame!=100)far.ready(frame);
-            auto motion=far.move();
-            if(!far.walk.drive(motion,far.ram,frame))break;
-            far.at(actor+96,position(far.ram,sp-112));
-            motion.r[31].w[0]=sweep_pc;
-            far.walk.after_sweep(motion,far.ram,frame);
-            ++steps;
-        }
-        check(steps>180 && distance(position(far.ram,actor+96),{700,0,700})<1,
-              "a progressing walk reaches the clicked floor after three seconds");
+        const auto steps=far.follow(100);
+        check(steps>=79 && steps<=81 && distance(position(far.ram,actor+96),{700,0,700})<1,
+              "long diagonal reaches the selected floor at the same run speed as a cardinal");
+    }
+    {
+        Fixture gap;
+        // A connected row exists to one side. The click must not steer
+        // towards it, even when a direct movement candidate is blocked.
+        for(unsigned x=0;x<3;++x) gap.floor(x,1);
+        gap.floor(2,0);
+        gap.put(camera+1008,Fixture::as_int(persp[12]-120*512));
+        gap.ready(110);
+        check(gap.capture(110)&&gap.click(110,false,5,170,24,1,120),"target beyond missing cell");
+        auto motion=gap.move();
+        check(gap.walk.drive(motion,gap.ram,110),"direct movement");
+        const auto candidate=position(gap.ram,sp-112);
+        check(std::abs(candidate[0]-38)<.01 && std::abs(candidate[2]-24)<.01,
+              "floor gap must not divert a click to a different corridor");
+        motion.r[31].w[0]=sweep_pc;
+        gap.walk.after_sweep(motion,gap.ram,110);
+        gap.ready(111);motion=gap.move();
+        check(!gap.walk.drive(motion,gap.ram,111),"blocked sweep stops without a detour");
     }
     for(const auto [address,value]: {std::pair{0xadea28u,0xffff0020u},std::pair{0xadea30u,0x2000u}}) {
         Fixture input;

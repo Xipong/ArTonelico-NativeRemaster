@@ -1,15 +1,9 @@
 """Direct and 2D HSE geometry against pinned retail writers; no RPK inputs."""
 from hashlib import sha256
-import os
 from pathlib import Path
 import re
-import subprocess
-import sys
 
-import pytest
-
-ROOT = Path(__file__).resolve().parents[3]
-ENGINE = ROOT / 'upstream/runtime/engine'
+from rendering.effects.effect_cpu_fixture import ENGINE, ROOT, RUNTIME, author_program, effect_inputs, run_native
 
 
 def retail_trig_slices(generated):
@@ -17,8 +11,8 @@ def retail_trig_slices(generated):
     from test_native_animation_timing import source_unit
     generated = Path(generated)
     trig = source_unit(generated / 'unit_00B2.cpp', '00B2', 0x3cae98, 0x3cb018,
-                       'df4c8c80bb944abe2ae1a6a7b90b7f4fc9ee41cb51f75d1d32860128653da5a4')
-    kernels = ((0x3cdec0, 0x3ce258, 'reduction', 'd497e16afc9d049aebd42c36905e17151dbf7bae3223eabd44a0c43da7f6c18d'),
+                       '347c7f0afa5d06a1996ac6638df8d48504925516c8308fe20c4881fde9e8e077')
+    kernels = ((0x3cdec0, 0x3ce258, 'reduction', 'cb1aee8d9099e605e655c5b7b9ac0011f43f236299dd7ecc17c2ab630b18782d'),
                (0x3cf198, 0x3cf2e8, 'cosine', 'b6c0e169a680ff28814c281748e2e11e0ff29f141511e551de73e98a469c292e'),
                (0x3cfb08, 0x3cfc00, 'sine', '4c532e84d571ab565878998e9f10220b96bec73a29b7a2a58f74acaf77db392a'))
     helpers = ''.join(source_unit(generated / 'unit_00B3.cpp', '00B3', start, end, digest)
@@ -36,16 +30,11 @@ void unit_00B3(Cpu &c,unsigned entry,unsigned depth) {
 
 
 def prepare_projected_hse_retail(tmp_path):
-    elf, generated = os.getenv('AT1_ELF'), os.getenv('AT1_SYSTEM_MENU_GENERATED')
-    if not elf or not generated:
-        if os.getenv('GITHUB_ACTIONS') or os.getenv('AT1_REQUIRE_AOT'):
-            pytest.fail('projected HSE comparison requires pinned retail ELF/AOT')
-        pytest.skip('requires private pinned retail ELF/AOT')
-    sys.path.insert(0, str(ROOT / 'tools'))
+    elf, generated = effect_inputs('projected HSE comparison requires pinned retail ELF/AOT',
+                                   'requires private pinned retail ELF/AOT')
     from rendering.effects.retail_author import UNIT_PINS, authenticate_elf
-    authenticate_elf(Path(elf).read_bytes())
-    generated = Path(generated)
-    pins = {**UNIT_PINS, 'unit_000A.cpp': '8d528cccc6833abaae878ccb6eeadb0a86068796f5fef5a7930f662890de675b'}
+    authenticate_elf(elf.read_bytes())
+    pins = {**UNIT_PINS, 'unit_000A.cpp': 'd0e1186aef174c554088356ce582ae8417abe828d6f39f4a055401b57c5cae02'}
 
     def unit(n, spans):
         name = f'unit_{n:04X}.cpp'
@@ -79,7 +68,7 @@ def prepare_projected_hse_retail(tmp_path):
         unit(10, ((0x128000, 0x1287d8), (0x128f2c, 0x12903c)))
     # The retail runtime's billboard camera preparation (0x1302e4, kinds 1/4).
     camera_unit = (generated / 'unit_000C.cpp').read_bytes()
-    assert sha256(camera_unit).hexdigest() == '0cdb320001361f4c284a4b169fb4998122697429742410763670cd10bacae09f'
+    assert sha256(camera_unit).hexdigest() == '88737bcd10da42400e49938e3cce7c377bb5b250154ad3a3bf7c4b292fa5fcd8'
     camera_unit = camera_unit.decode('ascii')
     first = camera_unit.index('\nL_00130364:\n') + 1
     last = camera_unit.index('\nL_00130438:\n') + 1
@@ -119,13 +108,9 @@ void unit_0090(Cpu &c,unsigned entry,unsigned) {
 
 def test_projected_hse_retail(tmp_path):
     elf = prepare_projected_hse_retail(tmp_path)
-    binary = tmp_path / 'projected-hse'
-    subprocess.run([
-        os.getenv('AT1_EFFECT_TRACE_CXX', os.getenv('CXX', 'clang++')), '-std=c++20', '-O1', '-UNDEBUG',
-        '-ffp-contract=off', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-        '-I', ENGINE / 'include', '-I', ENGINE.parent / 'runtime/include', '-I', ENGINE.parent / 'host',
-        '-I', tmp_path, ROOT / 'tests/rendering/effects/effect_projected_hse_cpu.cpp', ENGINE / 'effect_projection.cpp',
-        ENGINE / 'hse_geometry.cpp', '-o', binary,
-    ], check=True, timeout=90)
-    subprocess.run([binary, elf], check=True, timeout=60,
-                   env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})
+    binary = author_program(
+        'effect_projected_hse_cpu.cpp', ENGINE / 'effect_projection.cpp', ENGINE / 'hse_geometry.cpp',
+        includes=(ENGINE / 'include', RUNTIME, ENGINE.parent / 'host', tmp_path),
+        flags=('-UNDEBUG', '-ffp-contract=off'),
+    ).build(tmp_path / 'projected-hse')
+    run_native(binary, elf, timeout=60, environment={'ASAN_OPTIONS': 'detect_leaks=0'})

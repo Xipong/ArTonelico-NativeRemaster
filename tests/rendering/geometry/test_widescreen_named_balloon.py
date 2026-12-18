@@ -7,23 +7,21 @@ bounded stubs, never replacements for a geometry or packet-producing consumer.
 from __future__ import annotations
 import hashlib
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
 import struct
-import subprocess
 import pytest
 from native_compilation_fixture import compilation
 from retail_test_inputs import private_path
 
-ROOT = Path(__file__).resolve().parents[3]
+from native_fixture_build import NativeProgram, ROOT, WARNINGS, run_native
+from rendering.geometry.geometry_probe import INCLUDES, WIDESCREEN
 
 
 def test_actual_common_named_balloon_resource_closure(tmp_path):
     elf = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
     baseline = private_path('generated/retail-2f0a3fe2', 'AT1_GENERATED')
-    include = ROOT/'upstream/runtime/runtime/include'
     if elf is None or baseline is None or not elf.is_file() or not baseline.is_dir():
         pytest.skip('private exact retail ELF/AOT required; no game data downloaded')
     product = compilation('widescreen', raw=baseline, elf=elf)
@@ -60,9 +58,7 @@ using namespace ps2;
 // This source-geometry fixture has no loaded native text overlay. Keep the
 // current guard in the emitted slice and exercise its inactive continuation.
 namespace ps2::at1_text {
-bool observe(Cpu &,std::uint32_t pc) {
- if(pc!=0x1401e0)throw std::runtime_error("unexpected text guard");return false;
-}
+bool fit_dialogue_balloon(Cpu &) {return false;}
 }
 void native5(Cpu&,std::uint32_t,std::uint32_t);
 void native6(Cpu&,std::uint32_t,std::uint32_t);
@@ -125,23 +121,20 @@ void unit_0001(Cpu&,std::uint32_t,std::uint32_t){throw std::runtime_error("unexp
     main.write_text(harness)
     cxx = shlex.split(os.environ.get('CXX', '')) or [shutil.which('clang++')]
     assert cxx[0], 'Clang is required for the generated VU consumer'
-    binary = tmp_path/'named-consumers'
-    result = subprocess.run([*cxx,'-std=c++20', '-iquote', ROOT / 'tests','-O1','-Wall','-Wextra','-Werror',
-        '-Wno-unused-label','-Wno-unused-parameter','-I'+str(ROOT/'native'),'-I'+str(include),
-        '-I'+str(ROOT/'upstream/runtime/engine/include'),
-        str(ROOT/'native/at1_widescreen.cpp'),str(slices),str(main),'-o',str(binary)],capture_output=True,text=True,timeout=120)
-    assert result.returncode == 0, result.stderr
-    actual = subprocess.run([str(binary),str(elf)],capture_output=True,text=True,timeout=30)
-    assert actual.returncode == 0, actual.stderr
-    assert 'PASS common named balloon' in actual.stdout
+    program = NativeProgram(
+        (WIDESCREEN, slices, main), INCLUDES,
+        ('-iquote', ROOT / 'tests', '-O1', *WARNINGS, '-Wno-unused-label', '-Wno-unused-parameter'),
+        compiler=shlex.join(cxx), compiler_env=None,
+    )
+    run_native(program.build(tmp_path / 'named-consumers', jobs=1), elf, expect=('PASS common named balloon:',))
 
 
 TEXT_AUXILIARY_PINS = {
-    '0006': '1455e7f249d701dc09bfd907d0c158a4bf6ecf8fbe7746656a4a887282070934',
-    '0007': '18d9161be631d24d2bd5c30e5f4937ea8fecb7ace482be49b85b33bfdc1b1ce6',
-    '000F': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
+    '0006': '1a60f117ff526bd00e34d2d9f9d580bd4fb5ca294ded59f2799dfe68246368d2',
+    '0007': '6a42f9f9c206a73db10d302a24e70ab19ee553dd023444a0017cd3f0ad514dcc',
+    '000F': '15586b873c1b12d4d7515cb0ae7996483cf4994493f41cc221d6788e951607a8',
 }
-RAW_AUXILIARY_PINS = {'0010': '1e8d3164c7e3be462823609f080ad5c6e70ba72e552fd7f4049e8a383d5407b7'}
+RAW_AUXILIARY_PINS = {'0010': '634abf9c0b1ce179dc84736c1c1f9a7dcaf2262cb73a351585023e70f1450c61'}
 
 HARNESS = r'''
 namespace ps2 {

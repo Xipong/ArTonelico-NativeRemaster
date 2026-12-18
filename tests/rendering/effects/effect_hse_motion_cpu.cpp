@@ -1,3 +1,4 @@
+#include "../../fixtures/ram_probe.hpp"
 #include "at1_effect_recipe_binding.hpp"
 #include "at1_hse_timeline.hpp"
 #include "ps2/generated.hpp"
@@ -88,7 +89,7 @@ int main() {
     st64(effect+256,0);
     constexpr unsigned deferred_image=0x1d00000;
     bool image_observed=false;
-    defer_ram_write(deferred_image,1,[&](std::uint8_t *pixel){image_observed=true;*pixel=77;});
+    publish_ram_probe(deferred_image,1,[&](std::uint8_t *pixel){image_observed=true;*pixel=77;});
     c=lifecycle(owner); spawn(c,0);
     assert(c.pc==ret && setup_steps==3 && ld32(owner+3812)==effect);
     assert(!image_observed && deferred_ram::pending.load());
@@ -97,9 +98,9 @@ int main() {
         auto call=lifecycle(actor);
         set32(call.r[5],1); set32(call.r[16],effect); set32(call.r[28],gp);set32(call.r[17],0xd01850);
         std::memcpy(call.vu0.vf+20,&projection,sizeof(projection));
-        const auto bound=binding::bind_plain(call,{chart,{}},images,&session);
-        assert(bound.value && bound.value->group.passes.size()==1);
-        return std::get<model::ImageQuad>(bound.value->group.passes[0]);
+        const auto bound=binding::bind_author(binding::Author::plain,call,{chart,{}},images,&session);
+        assert(bound.value && bound.value->passes.size()==1);
+        return std::get<model::ImageQuad>(bound.value->passes[0]);
     };
     const auto a=draw();
     const std::uint64_t first=(0x485345ull<<32)|(2ull<<23)|9;
@@ -134,22 +135,29 @@ int main() {
     // The battle constructor uses the same effect reset/link source, outside
     // the twenty field slots. Its resident group keeps one incarnation while
     // camera parameters move, then cuts the interpolation at source reuse.
-    constexpr unsigned battle_owner=0x60000,battle_effect=0x70000,battle_actor=battle_owner+256;
+    constexpr unsigned battle_owner=0x60000,battle_effect=0x70000,battle_actor=battle_owner+264;
     std::memcpy(g_ram+battle_actor,g_ram+actor,160);
     st32(battle_owner+180,battle_effect);st32(battle_effect+8,battle_actor);
     st32(battle_effect+20,0);st64(battle_effect+256,0x500);st32(sp,battle_owner);st64(sp+8,0x1db8e8);
     auto battle=lifecycle(battle_actor);set32(battle.r[16],battle_effect);set32(battle.r[5],1);
     set32(battle.r[28],gp);set32(battle.r[17],0xd01850);
-    const auto first_battle=binding::bind_plain(battle,{chart,{}},images,&session);
-    assert(first_battle.value && first_battle.value->group.generation);
-    const auto generation=first_battle.value->group.generation;
+    const auto first_battle=binding::bind_author(binding::Author::plain,battle,{chart,{}},images,&session);
+    assert(first_battle.value && first_battle.value->generation);
+    const auto generation=first_battle.value->generation;
     st32(0xd01850+80+48,std::bit_cast<unsigned>(24.f));
-    const auto moved_battle=binding::bind_plain(battle,{chart,{}},images,&session);
-    assert(moved_battle.value && moved_battle.value->group.generation==generation);
-    assert(std::get<model::ImageQuad>(moved_battle.value->group.passes.front()).source->view[3][0]==24.f);
+    const auto moved_battle=binding::bind_author(binding::Author::plain,battle,{chart,{}},images,&session);
+    assert(moved_battle.value && moved_battle.value->generation==generation);
+    assert(std::get<model::ImageQuad>(moved_battle.value->passes.front()).source->view[3][0]==24.f);
     c=lifecycle(battle_effect);set32(c.r[5],battle_actor);effect_rebind(c);
-    const auto reused_battle=binding::bind_plain(battle,{chart,{}},images,&session);
-    assert(reused_battle.value && reused_battle.value->group.generation!=generation);
+    const auto reused_battle=binding::bind_author(binding::Author::plain,battle,{chart,{}},images,&session);
+    assert(reused_battle.value && reused_battle.value->generation!=generation);
+
+    // A battle actor can be 8-byte aligned. Reinitializing it in place
+    // must stop motion even if none of its eventual bytes changed.
+    ingress::hse_motion(battle,ingress::HseMotionEvent::actor_reset);
+    const auto reset_battle=binding::bind_author(binding::Author::plain,battle,{chart,{}},images,&session);
+    assert(reset_battle.value && reset_battle.value->generation &&
+           reset_battle.value->generation!=reused_battle.value->generation);
 
     // Static HSE source/relocation rows are decoded once and shared across
     // camera samples. A real part write replaces only that source lease;

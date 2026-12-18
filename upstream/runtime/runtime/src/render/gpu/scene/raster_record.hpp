@@ -21,13 +21,6 @@ struct RasterCommand {
     std::uint32_t first_instance{};
 };
 
-struct RasterRecorded {
-    unsigned draws{};
-    // Conservative program traits, used by the unclipped source planner.
-    // They do not certify changed pixels when a clipped command emits no draw.
-    bool complete{true},depth{},fragment_depth{};
-};
-
 // Both source and retained Screen work use this pass owner and emitter. The
 // planners keep their own source frontiers and temporal/damage policies, while
 // every ordinary, fused or conditional-depth draw has one recording contract.
@@ -51,26 +44,22 @@ public:
         commands_.reset();
     }
     void vertices(At1VkBuffer value) {commands_.vertices(0,value);}
-    RasterRecorded record(const RasterCommand &command) {
-        RasterRecorded result;
+    unsigned record(const RasterCommand &command) {
+        unsigned draws=0;
         commands_.binding(0,command.material);
         if (command.color_input) commands_.binding(1,command.color_input);
         if (!command.clipped) commands_.scissor(command.run.scissor);
-        const auto emit=[&](At1VkRenderPipeline pipeline,const Look &look,bool depth_only,
+        const auto emit=[&](At1VkRenderPipeline pipeline,const Look &,bool,
                             std::uint32_t first,std::uint32_t count) {
-            if (!pipeline) {result.complete=false;return;}
+            if (!pipeline) throw std::runtime_error("Cannot create sampled Screen pipeline");
             commands_.pipeline(pipeline);
             if (command.clipped) for (const auto part:command.regions) {
                 commands_.scissor(part.x,part.y,part.w,part.h);
                 commands_.draw(count,first,command.first_instance);
-                ++result.draws;
+                ++draws;
             } else {
                 commands_.draw(count,first,command.first_instance);
-                ++result.draws;
-            }
-            if (writes_depth(look,depth_only)) {
-                result.depth=true;
-                result.fragment_depth|=look.sloped_depth || look.hardware_z;
+                ++draws;
             }
         };
         if (command.look.two_pass) {
@@ -81,7 +70,7 @@ public:
                 pipeline_for(command.look,false,WorldPath::none,command.color_input!=nullptr);
             emit(pipeline,command.look,false,command.run.first_vertex,command.vertices);
         }
-        return result;
+        return draws;
     }
 };
 

@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import hashlib
 import json
 import os
 import shlex
@@ -22,6 +23,14 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 import build_native_labels as labels
 import build_native_labels as hook
+from native_fixture_build import NativeProgram, WARNINGS, SANITIZERS
+
+
+test_circular_caption_coverage = NativeProgram(
+    ('tests/ui/native_caption_mask_cpu.cpp',),
+    includes=('native',),
+    flags=('-O1', *WARNINGS, *SANITIZERS),
+).test()
 
 
 def caption_consumer(elf,out):
@@ -56,6 +65,17 @@ def test_caption_native_consumer_with_minimal_catalog(tmp_path):
         subprocess.run([str(binary),str(elf),mode],env=env,check=True,timeout=30)
     broken=tmp_path/'trailing.at1labels';broken.write_bytes(raw+b'!')
     subprocess.run([str(binary),str(elf),'disabled'],env=env|{'PS2_AT1_NATIVE_LABELS':str(broken)},check=True,timeout=30)
+    edited=tmp_path/'edited.at1labels'
+    variant=bytearray(raw[:-(8+len(text))])
+    alternate='Помощь'.encode()
+    variant+=struct.pack('<I',len(alternate))+alternate
+    variant+=struct.pack('<I',zlib.crc32(variant));edited.write_bytes(variant)
+    for selected,expected in ((None,'absent'),(broken,'invalid'),
+                              (catalog,hashlib.sha256(raw).hexdigest()),
+                              (edited,hashlib.sha256(variant).hexdigest())):
+        subprocess.run([str(binary),str(elf),'checkpoint-labels',expected],
+                       env=env|{'PS2_AT1_NATIVE_LABELS':str(selected) if selected else ''},
+                       check=True,timeout=30)
 
 
 class CaptionFontTests(unittest.TestCase):
@@ -92,6 +112,12 @@ class CaptionFontTests(unittest.TestCase):
         r=dict(ja=source['ja'],rect=source['rect'],ru='Справка',native_preset=labels.PRESET)
         text,values,layout=labels.caption_fields(r,source,{})
         self.assertEqual((text,values,layout),('Справка',(24,24,0,0,*source['size']),0))
+        page=next(row for row in labels.profile()[0]['labels'] if row['ja']=='Page')
+        full=dict(ja='Page',rect=page['rect'],ru='Страница',native_preset=labels.PRESET,
+                  native_layout='item-page-left',align='right',font_size=14,minimum_font_size=14)
+        self.assertEqual(labels.caption_fields(full,page,{}),('Страница',(14,14,2,0,80,15),2))
+        with self.assertRaises(ValueError): labels.caption_fields(full,source,{})
+        with self.assertRaises(ValueError): labels.caption_fields(dict(full,align='left'),page,{})
         r.pop('native_preset')
         with self.assertRaises(ValueError): labels.caption_fields(r,source,{})
         r['native_preset'] = labels.PRESET
@@ -99,6 +125,27 @@ class CaptionFontTests(unittest.TestCase):
                       dict(stroke_width=1),dict(letter_spacing=1),dict(minimum_font_size=25),dict(ru='\nСправка')]:
             with self.subTest(patch=patch), self.assertRaises(ValueError):
                 labels.caption_fields(dict(r,**patch),source,{})
+
+    def test_shipped_heading_roles(self):
+        profile,_=labels.profile()
+        assets=labels.load(ROOT/'localization/ru-opening/menu-labels.json')['assets']
+        headings,options={},{}
+        for source in profile['labels']:
+            is_heading=source['table']=='00411c18' and source['index'] in {0,1,2,4,6,7,8,9,10,11,12,19}
+            if not is_heading and source.get('paint')!='system-option':
+                continue
+            asset=next(a for a in assets if a['id']==source['asset_id'])
+            region=next(r for r in asset['text_regions'] if r['rect']==source['rect'])
+            text,(em,minimum,_,_,width,height),shared=labels.caption_fields(region,source,asset)
+            if is_heading:
+                headings[source['index']]=(em,minimum,shared,width,height)
+            else:
+                options[source['ja']]=(em,minimum,shared,width)
+                self.assertEqual(text,region['ru'])
+        self.assertEqual(len(headings),12)
+        self.assertEqual(set(headings.values()),{(20,20,1,154,32)})
+        self.assertEqual(len(options),6)
+        self.assertEqual(set(options.values()),{(14,14,0,74)})
 
     def test_actual_font_producer_runtime_and_visual(self):
         rpk=os.environ.get('AT1_LABEL_RPK')
@@ -115,13 +162,13 @@ class CaptionFontTests(unittest.TestCase):
             run=subprocess.run(cmd,text=True,capture_output=True,timeout=60)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
             report=json.loads(report_path.read_text())
-            self.assertEqual(report['count'],57)
+            self.assertEqual(report['count'],58)
             system={row['ja']:row['fit']['em'] for row in report['labels'] if row['paint']=='system-option'}
             self.assertEqual(system,dict.fromkeys(('文字表示','振動','音声','BGM','効果音','サウンド'),14))
             self.assertEqual({row['ja']: (row['render'], row['admitted_extent'])
-                              for row in report['labels'] if row['ja'] in {'Talk', 'Money', 'NEXT'}},
+                              for row in report['labels'] if row['ja'] in {'Talk', 'Money', 'NEXT', 'Page'}},
                              {'Talk': ('Беседы', [48, 18]), 'Money': ('Деньги', [71, 21]),
-                              'NEXT': ('До ур.', [47, 14])})
+                              'NEXT': ('До ур.', [47, 14]), 'Page': ('Страница', [80, 15])})
             self.assertEqual(report['font']['sha256'],labels.FONT_SHA)
             raw = payload.read_bytes()
             font = labels.FONT_FILE.read_bytes()
@@ -148,18 +195,67 @@ class CaptionFontTests(unittest.TestCase):
 
             execute('enabled',payload)
             execute('ordinary',payload)
-            execute('status',payload)
+            execute('status',payload,True)
             execute('status-disabled')
             execute('map',payload)
             execute('map-disabled')
-            execute('config-save',payload)
+            execute('config-save',payload,True)
             execute('config-save-disabled')
             execute('extra',payload)
             execute('extra-disabled')
+            # A valid older caption package still uses the original 44×15.
+            short_recipe=json.loads(recipes.read_text())
+            page=next(region for asset in short_recipe['assets'] for region in asset['text_regions']
+                      if region.get('native_layout')=='item-page-left')
+            page.pop('native_layout')
+            page['ru']='Стр.'
+            path=out/'short.json'
+            path.write_text(json.dumps(short_recipe,ensure_ascii=False))
+            short=out/'short.at1labels'
+            labels.compile_labels(path,None,elf,rpk,short)
+            execute('extra-short',short)
+            # The package cannot widen arbitrary draws or invent a header width.
+            invalid=bytearray(raw)
+            pos=labels.HEADER.size+len(font)
+            while pos < len(invalid)-4:
+                preset,layout,sprite,em,minimum,align,padding,w,h,n=labels.CAPTION_ROW.unpack_from(invalid,pos)
+                if layout==2:
+                    self.assertEqual((sprite,w,h),(0x41386c,80,15))
+                    struct.pack_into('<i',invalid,pos+28,81)
+                    break
+                pos+=labels.CAPTION_ROW.size+n
+            else:
+                self.fail('missing wide Page row')
+            struct.pack_into('<I',invalid,len(invalid)-4,zlib.crc32(invalid[:-4]))
+            invalid_path=out/'wrong-width.at1labels'
+            invalid_path.write_bytes(invalid)
+            execute('extra-disabled',invalid_path)
             result=execute('all',payload,True)
             outcomes={row['index']:bool(row['submitted']) for row in result['rows']}
             wide=[row for row in report['labels'] if row['native_layout']=='shared-title-left']
             self.assertEqual(outcomes,{row['index']:True for row in wide})
+            # Read the rendered body, not the nominal em or descenders.
+            # The first capital's vertical band stays on the same baseline
+            # even when the rest of the heading contains descenders.
+            from PIL import Image
+            def leading_ink(name,width,height):
+                image=Image.frombytes('RGBA',(width*4,height*4),(captures/f'{name}.rgba').read_bytes())
+                x0,y0,x1,y1=image.getchannel('A').getbbox()
+                self.assertGreater(min(x0,y0,image.width-x1,image.height-y1),0)
+                pixels=image.load()
+                band=[]
+                for x in range(x0,x1):
+                    column=[y for y in range(y0,y1) if pixels[x,y][3]>=120 and pixels[x,y][0]<120]
+                    if band and not column:
+                        break
+                    band.extend(column)
+                return min(band),max(band)
+            caps=[leading_ink(index,154,32) for index in [*outcomes,20]]
+            self.assertEqual(len(set(caps)),1)
+            rows=[leading_ink(int(row['sprite'],16),*row['admitted_extent'])
+                  for row in report['labels'] if row['paint']=='system-option']
+            self.assertGreater(caps[0][1]-caps[0][0],max(b-a for a,b in rows))
+            self.assertLessEqual(max(a for a,b in rows)-min(a for a,b in rows),3)
             execute('disabled')
             revised=labels.load(recipes)
             help_region=next(row for asset in revised['assets'] for row in asset['text_regions'] if row['ja']=='ヘルプ')

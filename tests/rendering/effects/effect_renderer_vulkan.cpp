@@ -34,6 +34,33 @@ struct Texture {
     ~Texture() { at1VkTextureRelease(view); at1VkTextureRelease(texture); }
 };
 
+struct EffectPass {
+    gpu::EffectRenderer renderer;
+    gpu::Painter clear;
+
+    explicit EffectPass(At1VkDevice device) {
+        assert(renderer.init(device, gpu::NearDepth::large));
+        assert(clear.init(device, gpu::NearDepth::large));
+    }
+};
+
+struct EffectOutput {
+    Texture color, depth;
+    gpu::EffectTarget target;
+
+    explicit EffectOutput(At1VkDevice device)
+        : color(device, gpu::Painter::color_format, At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc),
+          depth(device, gpu::Painter::depth_format, At1VkTextureUsage_DepthStencilAttachment),
+          target{color.view, depth.view, nullptr, side, side, 255} {}
+};
+
+At1VkEncoder begin_black(At1VkDevice device, gpu::Painter &clear, const gpu::EffectTarget &target) {
+    const auto encoder = at1VkBeginEncoding(device);
+    assert(encoder);
+    assert(clear.encode(encoder, {target.color, target.depth, At1VkLoadOp_Clear, {0,0,0,1}}, nullptr, 0, {}));
+    return encoder;
+}
+
 auto group() {
     author::Group g;
     g.surfaces={{{0,0,side,side}},{{0,0,side,side}}};
@@ -66,13 +93,8 @@ void read_pixels(At1VkDevice device,const Texture &color,At1VkEncoder encoder,
 }
 
 void exercise_effect_chart_change(At1VkDevice device) {
-    gpu::EffectRenderer renderer;
-    gpu::Painter clear;
-    assert(renderer.init(device,gpu::NearDepth::large));
-    assert(clear.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
-    const gpu::EffectTarget full{color.view,depth.view,nullptr,side,side,255};
+    auto [renderer, clear] = EffectPass(device);
+    const auto [color, depth, full] = EffectOutput(device);
     auto narrowed=full;narrowed.x_scale=0.5f;
 
     auto source=group();source.owner=150;source.lifetime=2;source.generation=11;
@@ -107,9 +129,7 @@ void exercise_image_ordinals(At1VkDevice device) {
     gpu::Painter painter;assert(painter.init(device,gpu::NearDepth::large));
     gpu::TextureResourceManager resources(painter.materials(),device);
     gpu::SceneRenderer renderer(device);
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
-    const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
+    const auto [color, depth, target] = EffectOutput(device);
     const auto tex=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{red}});
     const auto wider=std::make_shared<author::RgbaImage>(author::RgbaImage{2,1,{blue,red}});
     const std::array<author::Image,2> pair{{{0,author::Image::Rgba{tex},1,false},{1,author::Image::Rgba{wider},1,false}}};
@@ -123,37 +143,32 @@ void exercise_image_ordinals(At1VkDevice device) {
             group.images.push_back({static_cast<std::uint16_t>(j*257u),author::Image::Rgba{j==255?wider:tex},1,false});
             prepared[i]={static_cast<std::uint16_t>(j*257u),materials[j==255]->group()};
         }
-        group.passes.emplace_back(author::Clear{});
         for(unsigned half=0;half<2;++half) {
             const int l=16*side*half/2,r=16*side*(half+1)/2;
             const std::array<author::SpriteVertex,4> corners{{{l,0,1,0,0},{r,0,1,16,0},
                 {l,16*side,1,0,16},{r,16*side,1,16,16}}};
             group.passes.emplace_back(author::ImageQuad{0,static_cast<std::uint16_t>(half?0:65535),corners,{},{}});
         }
-        std::array<std::size_t,2> indices{};
-        auto plan=gpu::SceneRenderer::compile_direct(group,std::span(&target,1),prepared,indices);assert(plan);
+        auto plan=gpu::SceneRenderer::compile(group,std::span(&target,1),prepared);assert(plan);
         assert(renderer.prepare_instances(*plan,painter.materials()));
         const auto size=plan->vertices.size()*sizeof(gpu::Vertex);
         auto bd=AT1_VK_BUFFER_DESCRIPTOR_INIT;bd.size=size;bd.usage=At1VkBufferUsage_Vertex;bd.memory=At1VkMemory_Upload;
         const auto vertices=at1VkDeviceCreateBuffer(device,&bd);assert(vertices);
         std::memcpy(at1VkBufferHostPointer(vertices),plan->vertices.data(),size);at1VkBufferFlush(vertices,0,bd.size);
-        const auto encoder=at1VkBeginEncoding(device);assert(encoder);
+        const auto encoder=begin_black(device,painter,target);
         assert(plan->record(painter,encoder,vertices));
         read_pixels(device,color,encoder,blue,red);
         at1VkEncoderRelease(encoder);at1VkBufferRelease(vertices);
         auto missing=group;
         std::get<author::ImageQuad>(missing.passes.back()).image=65534;
-        assert(!gpu::SceneRenderer::compile_direct(missing,std::span(&target,1),prepared,indices));
+        assert(!gpu::SceneRenderer::compile(missing,std::span(&target,1),prepared));
         auto duplicate=group;duplicate.images.back().ordinal=duplicate.images.front().ordinal;
-        assert(!gpu::SceneRenderer::compile_direct(duplicate,std::span(&target,1),prepared,indices));
+        assert(!gpu::SceneRenderer::compile(duplicate,std::span(&target,1),prepared));
     }
 }
 
 void exercise_world_aperture(At1VkDevice device) {
-    gpu::EffectRenderer renderer;
-    assert(renderer.init(device,gpu::NearDepth::large));
-    gpu::Painter clear;
-    assert(clear.init(device,gpu::NearDepth::large));
+    auto [renderer, clear] = EffectPass(device);
     const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
     const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const auto tex=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{red}});
@@ -221,13 +236,8 @@ void exercise(At1VkDevice device) {
 }
 
 void exercise_internal_coverage_snapshot(At1VkDevice device) {
-    gpu::EffectRenderer renderer;
-    gpu::Painter clear;
-    assert(renderer.init(device,gpu::NearDepth::large));
-    assert(clear.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
-    const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
+    auto [renderer, clear] = EffectPass(device);
+    const auto [color, depth, target] = EffectOutput(device);
 
     auto source=group();
     source.surfaces.push_back(source.surfaces.front());
@@ -269,13 +279,8 @@ void exercise_typed_material(At1VkDevice device) {
     constexpr Pixel black{0,0,0,255};
     using Material = author::Material;
     using enum Material::AlphaCompare;
-    gpu::EffectRenderer renderer;
-    gpu::Painter clear;
-    assert(renderer.init(device,gpu::NearDepth::large));
-    assert(clear.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
-    const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
+    auto [renderer, clear] = EffectPass(device);
+    const auto [color, depth, target] = EffectOutput(device);
 
     auto source=group();
     auto behind=std::get<author::ImageQuad>(source.passes[1]);
@@ -384,12 +389,9 @@ void exercise_typed_material(At1VkDevice device) {
     assert(right->same_scene_sample(tick_ns+1,*right,tick_ns));
     assert(!right->same_scene_sample(tick_ns/2,*right,tick_ns/4));
     assert(!right->same_scene_sample(tick_ns,*left,0));
-    const Texture sampled_color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
-    const Texture sampled_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
-    const gpu::EffectTarget sampled{sampled_color.view,sampled_depth.view,nullptr,side,side,255};
+    const auto [sampled_color, sampled_depth, sampled] = EffectOutput(device);
     for(unsigned step=0;step<=4;++step) {
-        const auto encoder=at1VkBeginEncoding(device);assert(encoder);
-        assert(clear.encode(encoder,{sampled.color,sampled.depth,At1VkLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
+        const auto encoder = begin_black(device, clear, sampled);
         assert(renderer.record_at(encoder,*right,step*tick_ns/4,sampled));
         std::array<Pixel,side*side> expected;
         const int first=-4+int(step)*2;
@@ -422,8 +424,7 @@ void exercise_typed_material(At1VkDevice device) {
     const auto billboard_right=renderer.prepare(resident,target,{0,255,255});assert(billboard_right);
     std::array<Pixel,side*side> expected;
     for(unsigned step=0;step<=4;++step) {
-        const auto encoder=at1VkBeginEncoding(device);assert(encoder);
-        assert(clear.encode(encoder,{sampled.color,sampled.depth,At1VkLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
+        const auto encoder = begin_black(device, clear, sampled);
         assert(renderer.record_at(encoder,*billboard_right,3*tick_ns+step*tick_ns/4,sampled));
         for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)
             expected[y*side+x]=y>=2+step && y<6+step ? indexed_red : black;
@@ -447,8 +448,7 @@ void exercise_typed_material(At1VkDevice device) {
     const auto wave_right=renderer.prepare(waving,target,{0,255,255});assert(wave_right);
     std::set<std::array<Pixel,side*side>> unique;
     for(unsigned step=0;step<=4;++step) {
-        const auto sample_encoder=at1VkBeginEncoding(device);assert(sample_encoder);
-        assert(clear.encode(sample_encoder,{sampled.color,sampled.depth,At1VkLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
+        const auto sample_encoder = begin_black(device, clear, sampled);
         assert(renderer.record_at(sample_encoder,*wave_right,step*tick_ns/4,sampled));
 
         std::uint32_t fcr{};
@@ -466,25 +466,37 @@ void exercise_typed_material(At1VkDevice device) {
     }
     assert(unique.size()==5);
     const auto held_wave=renderer.prepare(waving,target,{0,255,255});assert(held_wave);
+
+    // Keep the exact source chart while only the wave phase changes.
+    ++waving.owner;
+    waving.time_ns=0;
+    auto &fixed=*std::get<author::SurfaceDraw>(waving.passes.back()).resident;
+    fixed.transform.authored_clip=fixed.transform.projection;
+    auto &shift=(*fixed.transform.authored_clip)[3][0];
+    shift=std::numeric_limits<float>::quiet_NaN();
+    assert(!renderer.prepare(waving,target,{0,255,255}));
+    shift=2;
+    fixed.wave[2]=0;
+    assert(renderer.prepare(waving,target,{0,255,255}));
+    waving.time_ns=tick_ns;
+    fixed.wave[0]=1.f;
+    const auto shifted=renderer.prepare(waving,target,{0,255,255});
+    assert(shifted);
+    for(const auto time:{tick_ns/2,tick_ns}) {
+        const auto encoder = begin_black(device, clear, sampled);
+        assert(renderer.record_at(encoder,*shifted,time,sampled));
+        read_pixels(device,sampled_color,encoder,black,red);
+        at1VkEncoderRelease(encoder);
+    }
     std::cout<<"resident HSE/wave: five sampled poses match independent pixel masks\n";
 }
 
 void exercise_sprite_publication(At1VkDevice device) {
-    gpu::EffectRenderer renderer;
-    gpu::Painter clear;
-    assert(renderer.init(device,gpu::NearDepth::large));
-    assert(clear.init(device,gpu::NearDepth::large));
+    auto [renderer, clear] = EffectPass(device);
     constexpr Pixel black{0,0,0,255},indexed_red{248,0,0,255},indexed_green{0,248,0,255};
-    const auto usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
-    const Texture original_color(device,gpu::Painter::color_format,usage);
-    const Texture original_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
-    const Texture current_color(device,gpu::Painter::color_format,usage);
-    const Texture current_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
-    const Texture sample_color(device,gpu::Painter::color_format,usage);
-    const Texture sample_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
-    const gpu::EffectTarget original{original_color.view,original_depth.view,nullptr,side,side,255};
-    const gpu::EffectTarget current{current_color.view,current_depth.view,nullptr,side,side,255};
-    const gpu::EffectTarget sample{sample_color.view,sample_depth.view,nullptr,side,side,255};
+    const auto [original_color, original_depth, original] = EffectOutput(device);
+    const auto [current_color, current_depth, current] = EffectOutput(device);
+    const auto [sample_color, sample_depth, sample] = EffectOutput(device);
     author::Group source;
     source.owner=0xcafe;source.lifetime=71;source.generation=1;
     source.visual_epoch=1;source.time_ns=0;
@@ -505,11 +517,6 @@ void exercise_sprite_publication(At1VkDevice device) {
         auto result=renderer.prepare(source,original,{0,255,255});
         return result;
     };
-    const auto begin=[&](gpu::EffectTarget target) {
-        const auto encoder=at1VkBeginEncoding(device);assert(encoder);
-        assert(clear.encode(encoder,{target.color,target.depth,At1VkLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
-        return encoder;
-    };
     const auto expected=[=](unsigned first) {
         std::array<Pixel,side*side> pixels;
         for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)
@@ -520,28 +527,28 @@ void exercise_sprite_publication(At1VkDevice device) {
     // their commands unsubmitted while subsequent originals and samples
     // append new parameters; no published range may be overwritten.
     const auto left=prepare();assert(left);
-    const auto old_encoder=begin(original);
+    const auto old_encoder = begin_black(device, clear, original);
     assert(renderer.record(old_encoder,*left));
     for (auto &pass:source.passes) std::get<author::HseDraw>(pass).transform.origin.x16+=32;
     source.time_ns=tick_ns;
     const auto right=prepare();assert(right);
-    const auto new_encoder=begin(current);
+    const auto new_encoder = begin_black(device, clear, current);
     assert(renderer.record_at(new_encoder,*right,tick_ns,current));
-    const auto sample_encoder=begin(sample);
+    const auto sample_encoder = begin_black(device, clear, sample);
     assert(renderer.record_at(sample_encoder,*right,tick_ns/2,sample));
     // Cancel a repeated phase, then retry it against a different output.
     // Its immutable pose must survive both cancellation and later originals.
-    const auto canceled=begin(sample);
+    const auto canceled = begin_black(device, clear, sample);
     assert(renderer.record_at(canceled,*right,tick_ns/2,sample));
     at1VkEncoderRelease(canceled);
-    const auto retry_encoder=begin(current);
+    const auto retry_encoder = begin_black(device, clear, current);
     assert(renderer.record_at(retry_encoder,*right,tick_ns/2,current));
     assert(prepare());
 
     ++source.lifetime;
     source.time_ns=2*tick_ns;
     const auto recovered=prepare();assert(recovered);
-    const auto recovered_encoder=begin(original);
+    const auto recovered_encoder = begin_black(device, clear, original);
     assert(renderer.record(recovered_encoder,*recovered));
     renderer.reset(); // recorded commands retain the exact ranges after reset
 
@@ -555,13 +562,8 @@ void exercise_sprite_publication(At1VkDevice device) {
 }
 
 void exercise_sprite_identity(At1VkDevice device) {
-    gpu::EffectRenderer renderer;
-    gpu::Painter clear;
-    assert(renderer.init(device,gpu::NearDepth::large));
-    assert(clear.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
-    const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
+    auto [renderer, clear] = EffectPass(device);
+    const auto [color, depth, target] = EffectOutput(device);
     constexpr Pixel black{0,0,0,255},indexed_red{248,0,0,255},indexed_green{0,248,0,255},indexed_blue{0,0,248,255};
     constexpr auto birth=10*tick_ns;
     author::Group source;
@@ -584,8 +586,7 @@ void exercise_sprite_identity(At1VkDevice device) {
     struct Part { unsigned first; Pixel color; };
     const auto verify=[&](const gpu::EffectRenderer::Recording &recording,std::int64_t time,
                          std::initializer_list<Part> parts) {
-        const auto encoder=at1VkBeginEncoding(device);assert(encoder);
-        assert(clear.encode(encoder,{target.color,target.depth,At1VkLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
+        const auto encoder = begin_black(device, clear, target);
         assert(renderer.record_at(encoder,recording,time,target));
         std::array<Pixel,side*side> expected;expected.fill(black);
         for(const auto part:parts)for(unsigned y=0;y<side;++y)
@@ -610,6 +611,15 @@ void exercise_sprite_identity(At1VkDevice device) {
     // supplies its exact material and draw order before the event boundary.
     verify(*right,birth+tick_ns/2,{{1,indexed_red},{3,indexed_green}});
     verify(*right,birth+tick_ns,{{2,indexed_green},{2,indexed_red}});
+
+    // A replacement uses the preceding distinct tick, while the retained
+    // recording still interpolates toward the original right-hand pose.
+    auto replacement=std::make_shared<at1::hse_source::Pose>(*right_pose);
+    replacement->parts[1].x+=2;
+    const auto revised=prepare(replacement,1);assert(revised);
+    verify(*revised,birth+tick_ns/2,{{2,indexed_red},{3,indexed_green}});
+    verify(*right,birth+tick_ns/2,{{1,indexed_red},{3,indexed_green}});
+    assert(prepare(right_pose,1));
 
     auto missing=std::make_shared<at1::hse_source::Pose>(*right_pose);
     missing->parts.erase(missing->parts.begin());missing->parts.front().x=132;
@@ -659,11 +669,25 @@ void exercise_sprite_identity(At1VkDevice device) {
     auto projected_red=part(8,84,0),projected_green=part(9,28,4);
     projected.passes={projected_red,projected_green};projected.time_ns=0;
     const auto projected_start=renderer.prepare(projected,target,{0,255,255});assert(projected_start);
+    // One-shot passes have no right to publish a new timeline, even if a
+    // local HSE part and owner happen to match a live actor.
+    auto overlay=projected;
+    overlay.visual_epoch=0;
+    overlay.time_ns=-1;
+    overlay.passes={part(8,84,6)};
+    const auto one_shot=renderer.prepare(overlay,target,{0,255,255});
+    assert(one_shot && one_shot->same_scene_sample(0,*one_shot,tick_ns));
+    verify(*one_shot,0,{{6,indexed_red}});
+    overlay.visual_epoch=projected.visual_epoch;
+    overlay.generation=0;
+    overlay.time_ns=tick_ns/2;
+    assert(renderer.prepare(overlay,target,{0,255,255}));
     projected_red.source->model[3][0]=2;(*projected_red.source->authored_clip)[3][0]=2;
     projected_green.source->model[3][0]=-2;(*projected_green.source->authored_clip)[3][0]=-2;
     projected.passes={projected_green,projected_red};projected.time_ns=tick_ns;
     const auto projected_move=renderer.prepare(projected,target,{0,255,255});assert(projected_move);
     verify(*projected_move,tick_ns/2,{{1,indexed_red},{3,indexed_green}});
+    verify(*one_shot,tick_ns,{{6,indexed_red}});
     projected_red.source->model[3][0]=4;(*projected_red.source->authored_clip)[3][0]=4;
     projected.passes={projected_red};projected.time_ns=2*tick_ns;
     const auto projected_cut=renderer.prepare(projected,target,{0,255,255});assert(projected_cut);
@@ -675,17 +699,50 @@ void exercise_sprite_identity(At1VkDevice device) {
     const auto projected_reset=renderer.prepare(projected,target,{0,255,255});assert(projected_reset);
     verify(*projected_reset,2*tick_ns+tick_ns/2,{{4,indexed_red}});
     verify(*projected_reset,3*tick_ns,{{6,indexed_red}});
+    // A layered effect can display the same HSE record several times.
+    // Motion follows its layer, while overlap follows the current pass order.
+    ++projected.owner;
+    projected_red=part(8,84,0);
+    projected_green=part(9,84,4);
+    projected_red.source->motion_layer=1;
+    projected_green.source->motion_layer=2;
+    projected.passes={projected_red,projected_green};
+    projected.time_ns=0;
+    const auto layered=renderer.prepare(projected,target,{0,255,255});
+    assert(layered);
+    projected_red.source->model[3][0]=2;
+    (*projected_red.source->authored_clip)[3][0]=2;
+    projected_green.source->model[3][0]=-2;
+    (*projected_green.source->authored_clip)[3][0]=-2;
+    projected.passes={projected_green,projected_red};
+    projected.time_ns=tick_ns;
+    const auto overlap=renderer.prepare(projected,target,{0,255,255});
+    assert(overlap);
+    verify(*overlap,tick_ns/2,{{1,indexed_red},{3,indexed_green}});
+    verify(*overlap,tick_ns,{{2,indexed_green},{2,indexed_red}});
+    projected.passes={projected_red,projected_red};
+    assert(!renderer.prepare(projected,target,{0,255,255}));
+
+    // Eight layers of 16 parts and a middle pose exceed 128 physical
+    // quads but remain just nine authored draws.
+    projected.passes.clear();
+    for(unsigned layer=1;layer<=9;++layer) {
+        for(unsigned i=0;i<16;++i) {
+            auto quad=part(8,12+i*28,0);
+            quad.source->motion_layer=layer;
+            projected.passes.emplace_back(std::move(quad));
+        }
+    }
+    projected.time_ns=2*tick_ns;
+    assert(renderer.prepare(projected,target,{0,255,255}));
+    for(auto &pass:projected.passes)std::get<author::ImageQuad>(pass).source->motion_layer=0;
+    assert(!projected.valid_pass_count());
     std::cout<<"sprite owner events: exact birth, retirement, reordering and atlas activation pixels\n";
 }
 
 void exercise_arbitrary_output(At1VkDevice device) {
-    gpu::EffectRenderer renderer;
-    gpu::Painter clear;
-    assert(renderer.init(device,gpu::NearDepth::large));
-    assert(clear.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
-    const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
+    auto [renderer, clear] = EffectPass(device);
+    const auto [color, depth, target] = EffectOutput(device);
     constexpr Pixel black{0,0,0,255},indexed_red{248,0,0,255};
     auto atlas=std::make_shared<at1::hse_source::IndexedImage>();
     atlas->indices.resize(atlas->width*atlas->height,1);atlas->palette[1]=0x001f;
@@ -713,8 +770,7 @@ void exercise_arbitrary_output(At1VkDevice device) {
             // deadline. Exercise the complete two-tick numeric history.
             while(source.time_ns<time+tick_ns) {++tick;publish();}
             const auto authored_tick=tick;
-            const auto encoder=at1VkBeginEncoding(device);assert(encoder);
-            assert(clear.encode(encoder,{target.color,target.depth,At1VkLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
+            const auto encoder = begin_black(device, clear, target);
             assert(renderer.record_at(encoder,*latest,time,target));
             assert(tick==authored_tick);
             // A translated axis-aligned sprite follows fractional visual
@@ -735,10 +791,7 @@ void exercise_subpixel_hse_translation(At1VkDevice device) {
     // in the readback. Two adjacent parts must translate as one silhouette.
     constexpr unsigned scale=32,extent=side*scale;
     constexpr Pixel black{0,0,0,255},indexed_red{248,0,0,255},indexed_green{0,248,0,255};
-    gpu::EffectRenderer renderer;
-    gpu::Painter clear;
-    assert(renderer.init(device,gpu::NearDepth::large));
-    assert(clear.init(device,gpu::NearDepth::large));
+    auto [renderer, clear] = EffectPass(device);
     const auto usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
     const Texture color(device,gpu::Painter::color_format,usage,extent);
     const Texture depth(device,gpu::Painter::depth_format,
@@ -761,8 +814,7 @@ void exercise_subpixel_hse_translation(At1VkDevice device) {
     source.time_ns=tick_ns;
     const auto right=renderer.prepare(source,target,{0,255,255});assert(right);
     const auto render=[&](const gpu::EffectRenderer::Recording &recording,std::optional<std::int64_t> time) {
-        const auto encoder=at1VkBeginEncoding(device);assert(encoder);
-        assert(clear.encode(encoder,{target.color,target.depth,At1VkLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
+        const auto encoder = begin_black(device, clear, target);
         assert(time ? renderer.record_at(encoder,recording,*time,target) : renderer.record(encoder,recording));
         auto result=vulkan_test::read_attachments<Pixel>(device,encoder,extent,extent,color.texture,depth.texture);
         at1VkEncoderRelease(encoder);
@@ -809,7 +861,7 @@ void exercise_resident_working_set(At1VkDevice device) {
     const auto render=[&](const auto &material,Pixel expected) {
         const gpu::Draw draw{material->group(),0,6,gpu::Paint::solid,{}};
         const auto encoder=at1VkBeginEncoding(device);assert(encoder);
-        assert(painter.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{}},vertices,6,std::span(&draw,1)));
+        assert(painter.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{}},vertices,6,{draw}));
         read_pixels(device,color,encoder,expected,expected);
         at1VkEncoderRelease(encoder);
     };
@@ -902,9 +954,7 @@ void exercise_indexed_upload(At1VkDevice device) {
     source.passes={draw};
     gpu::EffectRenderer renderer;
     assert(renderer.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
-    const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
+    const auto [color, depth, target] = EffectOutput(device);
     const auto first=renderer.prepare(source,target,{0,141,73}); assert(first);
     source.images[0].linear=true;
     const auto second=renderer.prepare(source,target,{0,127,191}); assert(second);
@@ -996,7 +1046,7 @@ void exercise_sampler_images(At1VkDevice device) {
         for (const auto material:{sampled[linear]->group(),reference.group()}) {
             const gpu::Draw draw{material,0,6,gpu::Paint::solid,{}};
             const auto encoder=at1VkBeginEncoding(device);assert(encoder);
-            assert(painter.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{}},vertices,6,std::span(&draw,1)));
+            assert(painter.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{}},vertices,6,{draw}));
             read_pixels(device,color,encoder,expected,expected);
             at1VkEncoderRelease(encoder);
         }
@@ -1004,17 +1054,14 @@ void exercise_sampler_images(At1VkDevice device) {
     }
     const gpu::Draw revised{revision->group(),0,6,gpu::Paint::solid,{}};
     const auto encoder=at1VkBeginEncoding(device);assert(encoder);
-    assert(painter.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{}},vertices,6,std::span(&revised,1)));
+    assert(painter.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{}},vertices,6,{revised}));
     read_pixels(device,color,encoder,Pixel{0,255,0,255},Pixel{0,255,0,255});
     at1VkEncoderRelease(encoder);
     at1VkBufferRelease(vertices);
 }
 
 void exercise_recording_batch(At1VkDevice device) {
-    gpu::EffectRenderer renderer;
-    gpu::Painter clear;
-    assert(renderer.init(device,gpu::NearDepth::large));
-    assert(clear.init(device,gpu::NearDepth::large));
+    auto [renderer, clear] = EffectPass(device);
     const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
     const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc);
     const Texture other_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
@@ -1115,9 +1162,7 @@ void exercise_recording_batch(At1VkDevice device) {
 void exercise_straight_sampling(At1VkDevice device) {
     gpu::EffectRenderer renderer;
     assert(renderer.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
-    const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
+    const auto [color, depth, target] = EffectOutput(device);
     author::Group native;
     native.surfaces={{{0,0,side,side}}};
     const auto image=std::make_shared<author::RgbaImage>(author::RgbaImage{2,1,{{200,40,80,0},{24,120,80,224}}});
@@ -1173,10 +1218,7 @@ void exercise_straight_sampling(At1VkDevice device) {
 }
 
 void exercise_vertex_stream(At1VkDevice device) {
-    gpu::EffectRenderer renderer;
-    gpu::Painter clear;
-    assert(renderer.init(device,gpu::NearDepth::large));
-    assert(clear.init(device,gpu::NearDepth::large));
+    auto [renderer, clear] = EffectPass(device);
     const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
     const Texture snapshot(device,gpu::Painter::color_format,At1VkTextureUsage_CopyDst|At1VkTextureUsage_CopySrc);
     const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
@@ -1267,9 +1309,7 @@ void benchmark_effect_publication(At1VkDevice device,unsigned groups,unsigned pa
     assert(groups && groups<=256 && parts && parts<=32 && warmup>=3 && samples && samples<=1000);
     gpu::EffectRenderer renderer;
     assert(renderer.init(device,gpu::NearDepth::large));
-    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
-    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
-    const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
+    const auto [color, depth, target] = EffectOutput(device);
     auto atlas=std::make_shared<at1::hse_source::IndexedImage>();
     atlas->indices.resize(atlas->width*atlas->height,1);
     atlas->palette[1]=0x001f;

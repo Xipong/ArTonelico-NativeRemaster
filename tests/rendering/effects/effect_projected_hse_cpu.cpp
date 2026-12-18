@@ -1,16 +1,19 @@
-#include "at1/effect_plain_recipe.hpp"
+#include "at1/effect_recipe_compiler.hpp"
 #include "at1/effect_trig.hpp"
 #include "effect_projected_hse_retail.inc"
 
 #include <iostream>
 
 #ifdef AT1_PROJECTED_HSE_VULKAN
-bool compare_projected_hse_world(const at1::effect_author::Group &,const at1::effect_author::Group &,bool);
+#include "effect_mode5_vulkan.hpp"
 #endif
 
 namespace {
 using namespace ps2;
 namespace recipe=at1::effect_recipe;
+static auto compile_effect(const recipe::Input &input,recipe::Source source) {
+    return recipe::compile(recipe::plan(input),input.author,(input.flags&0x200)!=0,source);
+}
 namespace model=at1::effect_author;
 namespace hse=at1::hse_source;
 namespace geom=at1::hse_geometry;
@@ -41,8 +44,8 @@ struct Resources {
     static auto get_pose(void *p,const recipe::Actor &) -> std::shared_ptr<const hse::Pose> {
         return std::make_shared<const hse::Pose>(static_cast<Resources *>(p)->pose);
     }
-    static auto get_image(void *p,std::uint16_t) -> std::shared_ptr<const hse::IndexedImage> {
-        return static_cast<Resources *>(p)->image;
+    static auto get_image(void *p,std::uint16_t) -> recipe::Source::Atlas {
+        return {static_cast<Resources *>(p)->image,1};
     }
 };
 
@@ -130,9 +133,10 @@ unsigned compare(const recipe::Actor &actor,const hse::Pose &pose,bool sprites,M
     group.surfaces.push_back({source.scene});
     assert(recipe::detail::append_projected_hse(group,actor,source,{}, {nullptr,trig}));
     assert(group.passes.size()==gen::packets.size());
-    recipe::PlainInput input;
+    recipe::Input input{};
+    input.author=recipe::Author::plain;
     input.mode=0; input.flags=(1u<<8)|(1u<<10); input.actor=actor;
-    const auto compiled=recipe::compile_plain(input,initial);
+    const auto compiled=compile_effect(input,initial);
     assert(compiled && compiled->passes.size()==group.passes.size() && compiled->surfaces.size()==1);
     for (unsigned col=0;col<4;++col) for (unsigned row=0;row<4;++row) {
         assert(std::bit_cast<std::uint32_t>((*source.projection)[col][row])==c.vu0.vf[20+col].w[row]);
@@ -182,7 +186,7 @@ unsigned compare(const recipe::Actor &actor,const hse::Pose &pose,bool sprites,M
 }
 
 #ifdef AT1_PROJECTED_HSE_VULKAN
-bool compare_world(const Matrix &model, float scale_x, float scale_y, bool depth_tie) {
+bool compare_world(effect_test::Mode5Witness &pixels, const Matrix &model, float scale_x, float scale_y, bool depth_tie) {
     constexpr unsigned owner=0x1e00000;
     const Matrix view{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     const Matrix projection{{{900,0,0,0},{0,1150,0,0},{2048,2048,61000,1},{0,0,-7000000,0}}};
@@ -222,10 +226,12 @@ bool compare_world(const Matrix &model, float scale_x, float scale_y, bool depth
     recipe::Source source{{1728*16,1824*16,640,448},true,{},authored,&resources,
                           Resources::get_pose,Resources::get_image};
     const recipe::Source::HseProjection::World world{model,view,projection,true};
-    source.hse_projection=recipe::Source::HseProjection{authored,true,world};
-    recipe::PlainInput input;
+    source.hse_projection=recipe::Source::HseProjection{authored,true};
+    source.world=world;
+    recipe::Input input{};
+    input.author=recipe::Author::plain;
     input.mode=0;input.flags=(1u<<8)|(1u<<10);input.actor=actor;
-    const auto native=recipe::compile_plain(input,source);
+    const auto native=compile_effect(input,source);
     assert(native && native->passes.size()==1);
     auto retail=*native;
     auto &quad=std::get<model::ImageQuad>(retail.passes.front());
@@ -237,7 +243,7 @@ bool compare_world(const Matrix &model, float scale_x, float scale_y, bool depth
     }
     if (depth_tie) assert(quad.vertices[0].z==38712);
     else assert(quad.vertices[0].x16<1728*16 && quad.vertices[0].y16==32505);
-    return compare_projected_hse_world(retail,*native,depth_tie);
+    return pixels.compare_projected_world(retail,*native,depth_tie);
 }
 #endif
 
@@ -279,14 +285,15 @@ int main(int argc,char **argv) {
     assert(elf.size()>=0x1000+9938616);
     std::copy_n(elf.begin()+0x1000,9938616,ram.begin()+0x100000);
 #ifdef AT1_PROJECTED_HSE_VULKAN
+    effect_test::Mode5Witness pixels;
     // Crosses the left aperture; retail's top reaches 207.5625 local Y.
-    const auto viewport=compare_world({{{0x1.5d5326p-1f,-0x1.dde458p-3f,0x1.62be22p-1f,0},
+    const auto viewport=compare_world(pixels,{{{0x1.5d5326p-1f,-0x1.dde458p-3f,0x1.62be22p-1f,0},
                     {0x1.240fb4p-1f,0x1.867cbcp-1f,-0x1.382dcap-2f,0},
                     {-0x1.d44204p-2f,0x1.34da44p-1f,0x1.4e9228p-1f,0},
                     {-0x1.c47888p+6f,-0x1.29b984p+3f,0x1.6b4b48p+8f,1}}},
                   0x1.09764cp+1f,0x1.18ca46p+1f,false);
     // Retail Z reaches the depth test's equality boundary at 38712.
-    const auto depth=compare_world({{{0x1.d6d9d4p-1f,-0x1.22e722p-3f,0x1.76fd8p-2f,0},
+    const auto depth=compare_world(pixels,{{{0x1.d6d9d4p-1f,-0x1.22e722p-3f,0x1.76fd8p-2f,0},
                     {-0x1.298bcp-7f,0x1.d948eap-1f,0x1.8681b2p-2f,0},
                     {-0x1.921a88p-2f,-0x1.6a86e4p-2f,0x1.b2963cp-1f,0},
                     {0x1.085442p+6f,-0x1.6f44aep+5f,0x1.13889p+8f,1}}},

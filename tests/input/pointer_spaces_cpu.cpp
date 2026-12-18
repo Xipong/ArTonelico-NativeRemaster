@@ -177,8 +177,10 @@ int main() {
     check(submitted==2);
     check(bridge.take(21,78,command) && command.action==PointerAction::activate && command.x==40*65536/1921);
     check(bridge.take(21,78,command) && command.action==PointerAction::hover && command.x==50*65536/1921);
+    check(command.gesture==bridge.hover_epoch());
     bridge.hover_window(21,60,100,scene,32);
     bridge.cancel_hover();
+    check(command.gesture!=bridge.hover_epoch());
     actions.drain([&](const at1_host_input::RoutedAction &action){check(!bridge.submit(action.pointer,21));});
     check(!bridge.take(21,78,command));
     env.drawable_height=0;bridge.publish_environment(env);bridge.publish(surface);
@@ -260,8 +262,11 @@ int main() {
     battle.click(42,210,310,true);
     check(battle.take(42,93,command) && command.action==PointerAction::cancel);
     battle.shown_scene(4,43,camera);
+    battle.wheel(43,280,360,-8);
+    check(!battle.take(43,93,command)); // target list still describes 42
     battle.click(43,210,310,false);check(!battle.take(43,93,command));
     targets.frame=43;battle.publish(targets);
+    check(battle.take(43,93,command) && command.presented_frame==43 && command.action==PointerAction::decrement);
     check(battle.take(43,93,command) && command.presented_frame==43 && command.action==PointerAction::activate);
 
     // Controlled renderer receipts exercise the real host transport. Source

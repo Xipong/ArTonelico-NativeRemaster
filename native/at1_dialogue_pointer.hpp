@@ -38,6 +38,9 @@ struct Snapshot {
     std::array<std::uint8_t, 64> identity{};
     std::uint64_t side_serial{};
 };
+inline bool same_surface(const Snapshot &a, const Snapshot &b) {
+    return a.context==b.context && a.rect==b.rect && a.text==b.text && a.identity==b.identity;
+}
 // EE-thread owned. The existing host PointerBridge alone owns the input queue.
 // Supports ONLY the settled style-0 main nine-patch body, with ordinary native
 // name/tail records allowed but NOT added to the hit rectangle; single live slot.

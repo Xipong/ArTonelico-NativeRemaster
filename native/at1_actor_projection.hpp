@@ -248,7 +248,7 @@ inline const BillboardDraw *field_presentation(const Cpu &c) {
         billboard_presentation(c,BillboardSource::field_actor) : nullptr;
 }
 
-enum class MaterialRoute : std::uint8_t { regular, field_actor, effect_graph };
+enum class MaterialRoute : std::uint8_t { regular, field_actor };
 
 // Coordinates at the clipping and picking boundaries are quantized by the
 // source projection. Keep those rounding rules without updating VU registers.
@@ -575,7 +575,7 @@ inline void source_state(state::Stream &s) {
         s.pod(value.local.count);s.pod(value.local.rotated);s.pod(value.local.turn_clocks);
         s.pod(value.material);
         if((value.local.count!=0 && value.local.count!=2 && value.local.count!=4) ||
-           value.material>MaterialRoute::effect_graph)
+           value.material>MaterialRoute::field_actor)
             throw std::runtime_error("Invalid HSE local part in state");
         for(unsigned n=0;n<value.local.count;++n)s.pod(value.local.corners[n]);
         bool has_pose=bool(value.pose.group);

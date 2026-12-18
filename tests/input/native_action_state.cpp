@@ -24,7 +24,7 @@ std::uint16_t buttons(const keymap::Config &config,const Snapshot &state) {
 }
 static_assert(std::is_same_v<original::Snapshot,desktop_input::Snapshot>);
 static_assert(desktop_input::kPointerConfirm==1020 && desktop_input::kPointerCancel==1021 && desktop_input::kInputCount==1024);
-static_assert(keymap::DpadUp==0 && keymap::Cross==12 && keymap::Circle==13 && keymap::Select==23 && keymap::kChangeableCount==24 && keymap::Help==24 && keymap::Menu==25 && keymap::ActionCount==26);
+static_assert(keymap::DpadUp==0 && keymap::Cross==12 && keymap::Circle==13 && keymap::Select==23 && keymap::kChangeableCount==24 && keymap::Help==24 && keymap::ActionCount==25);
 static_assert(std::is_same_v<decltype(&desktop_input::buttons),decltype(&original::buttons)>);
 static_assert(std::is_same_v<decltype(&desktop_input::action_down),decltype(&original::action_down)>);
 std::uint64_t cases=0;
@@ -44,7 +44,7 @@ int main() {
         original::Snapshot state;state.set(input);check(config,state);
     }
     // All 16-bit source pad combinations, with independent Help/confirm/cancel
-    // overlays. Stick directions/Help/Menu remain native actions only.
+    // overlays. Stick directions/Help remain native actions only.
     keymap::Config config;
     const int selected[]={0,1,2,3,12,13,14,15,16,17,18,19,20,21,22,23};
     for(int i=0;i<16;++i)config.inputs[selected[i]]={i+1};

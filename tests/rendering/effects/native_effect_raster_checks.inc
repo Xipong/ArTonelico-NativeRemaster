@@ -86,6 +86,25 @@ static void effect_raster_checks() {
             ++cases;
         }
     }
+    // At 4x resolution a 3/4-width projected logical cell owns three
+    // physical samples even when both X endpoints share the integer part.
+    EffectRaster cell;
+    cell.width=256;
+    cell.height=192;
+    cell.logical_w=64;
+    cell.logical_h=48;
+    cell.x_scale=.75f;
+    cell.source_scissor={63u<<16,47u<<16};
+    cell.indices={0,1,2};
+    EffectSample sample;
+    sample.vertices[1].x=16;
+    for(auto kind:{ScenePrimitive::Kind::point,ScenePrimitive::Kind::line}) {
+        cell.kind=kind;
+        sample.count=kind==ScenePrimitive::Kind::point ? 1u : 2u;
+        const auto quad=cell.compile(sample,0);
+        if(quad.size()!=6 || quad[0].x!=8.f || quad[4].x!=8.75f || quad[4].y!=1.f)
+            throw std::runtime_error("widescreen projection dropped a fractional effect cell");
+    }
     scene_reset(true);
     std::cout<<"PASS effect vertex compiler: "<<cases<<" exact source parity cases, triangle/sprite/line/point, fixed/STQ, raw depth, wide and fractional physical charts\n";
 }

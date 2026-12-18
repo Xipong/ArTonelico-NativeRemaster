@@ -1,38 +1,15 @@
-# Offline AOT window capture
+# Static AOT diagnostics and frame capture
 
-The native runtime can save selected EE RAM windows at selected guest frames
-for offline inspection. These are developer diagnostic host commands; the
-[PLAYER guide](../player/README.md) describes the embedded game entrypoint.
-This is disabled unless all three
-environment variables below are set:
+Use the source-built diagnostic host with an installed game-data directory
+and an isolated memory card. For [PLAYER](../player/README.md), use the
+checkpoint tests below.
 
-- `PS2_CAPTURE_AOT_DIR`: destination directory.
-- `PS2_CAPTURE_AOT_FRAMES`: comma-separated decimal guest frame numbers.
-- `PS2_CAPTURE_AOT_BASES`: comma-separated EE RAM base addresses, in decimal or
-  `0x`-prefixed hexadecimal. Each base must be 16 KiB aligned and inside EE RAM.
-
-At each requested frame, the runtime scans each selected window in 16 KiB
-increments, skips empty windows, and writes the non-empty prefix up to 4 MiB as
-`frame_<10-digit-frame>_<8-digit-base>.bin`. It writes a diagnostic line for
-each saved window. The capture request does not change guest memory or execution.
-Choose base addresses from the game and state under investigation; the runtime
-does not assume addresses for a particular title.
-
-These variables are for the source-built diagnostic host linked with the
-game's prepared AOT modules. The shipping PLAYER launcher removes inherited
-`PS2_*` variables, so setting them before `ArTonelico.exe` does not enable this
-capture. The diagnostic host accepts an installed `game-data` directory; it no
-longer opens an ISO. Use an isolated game directory and memory card.
-
-For rendered frames, the diagnostic host also accepts repeated
+The diagnostic host accepts repeated
 `--frame-at <frame>` arguments alongside `--frames-dir`. Set `--frame-every 0`
 to capture only those selected frames. Example in PowerShell, with the host
 built in `build/diagnostic`:
 
 ```powershell
-$env:PS2_CAPTURE_AOT_DIR = "$PWD/qa-capture/windows"
-$env:PS2_CAPTURE_AOT_FRAMES = "1200,2400"
-$env:PS2_CAPTURE_AOT_BASES = "0x00100000,0x00200000"
 New-Item -ItemType Directory -Force qa-capture/screens | Out-Null
 build/diagnostic/ps2run.exe game-data `
   --user-data qa-capture `
@@ -40,32 +17,12 @@ build/diagnostic/ps2run.exe game-data `
   --frames-dir qa-capture/screens --frame-every 0 --frame-at 1200 --frame-at 2400
 ```
 
-The environment variables select passive capture points only. They do not
-compile the captured image or change the registered AOT modules. The PLAYER
-has no runtime EE/VU compiler or loadable-code cache.
+## Static EE translation
 
-## Inspect a capture with the offline AOT tools
-
-The standalone `eerecomp` still accepts `--overlays DIR` alongside an ELF.
-For this diagnostic input, copy a captured window to a separate directory
-with a name beginning with its hexadecimal base: `<base>_<name>.bin`.
-The translator analyses those images together with the ELF and emits ordinary
-AOT sources. Entry seeds can be supplied through `--entries FILE`; an overlay
-entry uses the module's name and a hexadecimal offset within that module.
-
-```powershell
-New-Item -ItemType Directory -Path qa-capture/overlays
-Copy-Item qa-capture/windows/frame_0000001200_00100000.bin `
-  qa-capture/overlays/00100000_frame1200.bin
-build/tools/eerecomp.exe game-data/boot.elf `
-  --overlays qa-capture/overlays --out qa-capture/generated
-```
-
-This is an offline inspection path, not a replacement for the source-bound
-PLAYER build. Generated C++ does not enter a running game. A shipping change
-must go through the [native compiler](../../tools/native_compilation.py) and its source checks,
-then be compiled and tested as a new PLAYER. Use [SOURCE-BUILD.md](../../SOURCE-BUILD.md) and the
-[execution contract](../build/native-only-pipeline.md) for that workflow.
+The [native compiler](../../tools/native_compilation.py)
+uses the retail ELF and absolute hexadecimal EE addresses in `--entries`.
+A missing dispatch target stops execution and reports the PC. Investigate the
+source edge and regenerate the static table before replaying the checkpoint.
 
 The movie checkpoint regression runs PLAYER twice with `AT1_RETAIL_PLAYER`,
 `AT1_INSTALLED_GAME_DATA`, `AT1_RETAIL_MOVIE_STATE` (EE 9600) and

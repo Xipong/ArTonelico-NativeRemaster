@@ -161,12 +161,11 @@ bool native_read_current(std::uint64_t mount) {
 
 namespace {
 
-NativeFile hold_file(std::optional<Entry> file) {
-    if (!g_native_layout || !file || file->directory || !file->component || file->mount != g_mount)
-        return {};
-    auto source = g_native_layout->open_component(file->component - 1);
+NativeFile hold_file(const at1::data::Layout &layout, std::optional<Entry> file) {
+    if (!file || file->directory || !file->component) return {};
+    auto source = layout.open_component(file->component - 1);
     if (!source.read || source.size != file->size) return {};
-    return {g_mount, source.size,
+    return {file->mount, source.size,
         [read = std::move(source.read), sector = file->sector, movie = file->movie]
         (std::uint64_t offset, void *out, std::size_t bytes) {
             // ReadScope also owns hitch timing; every consumer records this
@@ -175,6 +174,11 @@ NativeFile hold_file(std::optional<Entry> file) {
                                                std::uint64_t{sector} * kSector + offset, bytes);
             read(offset, out, bytes);
         }};
+}
+
+NativeFile hold_file(std::optional<Entry> file) {
+    if (!g_native_layout || !file || file->mount != g_mount) return {};
+    return hold_file(*g_native_layout, file);
 }
 
 std::optional<Entry> installed_movie(const std::string &name) {
@@ -188,6 +192,11 @@ std::optional<std::array<std::uint8_t,32>> component_declared_sha256(const Entry
     if (!g_native_layout || file.directory || !file.component || file.mount != g_mount)
         return std::nullopt;
     return g_native_layout->component_declared_sha256(file.component - 1);
+}
+
+NativeFile PreparedInstallation::program() const {
+    if (!state_) return {};
+    return hold_file(*state_->layout, state_->layout->find("SLPS_256.04"));
 }
 
 NativeFile open_native_file(const std::string &name) {
@@ -211,6 +220,15 @@ NativeFile open_native_stream_member(std::uint32_t member) {
     return source;
 }
 
+StreamBank prepare_stream_bank() {
+    if (!g_native_layout) return {};
+    return [layout = g_native_layout, mount = g_mount](std::uint32_t member) {
+        auto source = layout->open_stream_member(member);
+        if (source.read) source.mount = mount;
+        return source;
+    };
+}
+
 std::optional<ArchiveMember> archive_member(std::string_view name) {
     if (!g_native_layout) return {};
     const auto member = g_native_layout->archive_member(name);
@@ -232,12 +250,19 @@ std::function<void()> prepare_archive_warm(ArchiveMember member) {
     return g_native_layout->prepare_archive_warm({member.ordinal, member.bytes});
 }
 
-AssetBytes named_resource(std::string_view name, std::size_t limit) {
-    if (!g_native_layout) return {};
+static AssetBytes read_named(const at1::data::Layout &layout, std::string_view name, std::size_t limit) {
     at1_io_tail::ReadScope trace("rpk-named", 0, 0, name);
-    const auto bytes = g_native_layout->named_resource(name, limit);
+    const auto bytes = layout.named_resource(name, limit);
     trace.bytes_read(bytes ? bytes->size() : 0);
     return bytes;
+}
+
+AssetBytes PreparedInstallation::named_resource(std::string_view name, std::size_t limit) const {
+    return state_ ? read_named(*state_->layout, name, limit) : AssetBytes{};
+}
+
+AssetBytes named_resource(std::string_view name, std::size_t limit) {
+    return g_native_layout ? read_named(*g_native_layout, name, limit) : AssetBytes{};
 }
 
 void read_sectors(std::uint32_t sector, std::uint32_t count, const ByteSink &sink) {

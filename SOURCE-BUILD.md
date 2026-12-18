@@ -2,7 +2,7 @@
 
 Профиль **at1-native-pc-v1** собирает ArTonelico.exe (Windows x64, SDL2, Vulkan 1.3+). Нужен японский retail boot.elf SLPS-25604. Полный запуск требует [импорта игровых данных](docs/content/resources/component-data-format.md).
 
-Игровой C++ генерируют eerecomp, vurecomp и [единый native-компилятор](tools/native_compilation.py), который вызывается из [драйвера](tools/build_windows.py). Правьте генератор, адаптеры в native/ или upstream/runtime/. После изменения состава исходников выполните **python `tools/native_sources.py` --check**. [Карта кода](docs/PROJECT_MAP.md) · [Авторинг UI](docs/ui/ui-authoring.md)
+Игровой C++ генерируют eerecomp и [единый native-компилятор](tools/native_compilation.py), который вызывается из [драйвера](tools/build_windows.py). Правьте генератор, адаптеры в native/ или upstream/runtime/. После изменения состава исходников выполните **python `tools/native_sources.py` --check**. [Карта кода](docs/PROJECT_MAP.md) · [Авторинг UI](docs/ui/ui-authoring.md)
 
 ## Рабочие каталоги
 
@@ -59,6 +59,16 @@ Windows fixtures используют AT1_WINDOWS_CXX и AT1_VULKAN_ROOT. [Пи�
 | --jobs N | Переопределяет CMAKE_BUILD_PARALLEL_LEVEL. По умолчанию builder учитывает CPU и RAM |
 
 Кэш повторно использует точные совпадения ELF, translator, входов этапов и toolchain. Исходный EE-перевод допускается один раз, все native-преобразования составляют одну компиляцию; итоговые generated-файлы связаны единой записью `at1-native-compilation.json`. Неизменные файлы сохраняют mtime и объекты Ninja. Rust dependencies Windows используют at1-vulkan-target/shared-v1. Для диагностики сохраните build-receipt.json с jobs, build_workspace, translation_cache, native_stage_cache_hits и timings. Кэш удаляйте после остановки сборок.
+
+Внутри одной компиляции AOT повторно использует SHA-256 только для того же неизменяемого буфера с тем же именем. Чтение с диска и восстановление изменённых файлов из кэша требуют новой проверки байтов. Время подготовки исходников измеряйте отдельно от сборки PLAYER: при смене версии `eerecomp` сравнивайте секции `input` и `output` в `at1-native-compilation.json`, а не хеш всего отчёта. Отчёт привязан и к самому генератору.
+
+При `--jobs N` с N > 1 генерация C++ и сборка Vulkan идут одновременно. Cargo получает N-1 заданий, затем Ninja собирает PLAYER с полным лимитом N. При `--jobs 1` этапы выполняются последовательно. В `build-receipt.json` поле `timings.vulkan_seconds` показывает полное время сборки Vulkan, а `timings.vulkan_wait_seconds` учитывает только ожидание её завершения после генерации. Время параллельных этапов нельзя складывать.
+
+PLAYER компилирует реализацию отложенных записей RAM в `memory.cpp`. После изменения `projected_ram.hpp` Ninja пересобирает этот объект и перелинковывает PLAYER. Изменения общих интерфейсов в `memory.hpp` по-прежнему требуют пересборки потребителей. Для независимых CPU-тестов без библиотеки движка те же определения подключаются inline.
+
+Игровые модули камеры, анимации и расчёта кадров получают частоту EE, текущее время и период строки через `ps2/ee_clock.hpp`. Правки заголовков `ps2/system.hpp` и `ps2/scripted_input.hpp` больше не требуют перекомпиляции этих модулей. Изменение `ps2/ee_clock.hpp` по-прежнему пересобирает потребителей часов.
+
+При правке только C++-потребителя этапа `screen`, например `native/at1_widescreen.cpp`, компилятор повторно использует результат преобразования и записывает актуальные хеши исходников в `module_sources`. Изменение самого преобразования или входных модулей по-прежнему требует его выполнения. Зависимости C++ проверяет Ninja.
 
 ## ThinLTO и PGO
 

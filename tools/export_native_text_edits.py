@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import hashlib
 from pathlib import Path
 import struct
 
-from artonelico_resources import parse_evd
+from artonelico_resources import TextRecord, parse_evd
 from compile_native_text_overlay import (
     BINDING, MAGIC, MAX_EVENTS, MAX_EVD, MAX_PACKAGE, MAX_TARGETS,
     RUSSIAN, VIRTUAL_ASCII, VIRTUAL_PUNCTUATION,
@@ -51,7 +52,7 @@ def read_events(payload, at, target_count):
             raise ValueError('V4 event table source hash drift')
         # Hashes establish package-internal identity, not retail provenance.
         # Bind each ID to its exact record span; the native reader checks the RPK.
-        records = {r.key: (r.text_offset, len(r.raw)) for r in parse_evd(bytes(evd)).records}
+        records = {r.key: r for r in parse_evd(bytes(evd)).records}
         events[event] = (evd, records)
         at += size
     return events, at
@@ -83,7 +84,16 @@ def _validate_controls(source, target, key):
         raise ValueError('protected source controls missing: ' + key)
 
 
-def story_rows(package):
+@dataclass(frozen=True)
+class StoryRow:
+    id: str
+    event: int
+    source: TextRecord
+    translated: bytes
+
+
+def story_records(package):
+    """Retain the package-validated EVD position and source metadata for review tools."""
     if not PACKAGE_HEADER.size + 32 <= len(package) <= MAX_PACKAGE:
         raise ValueError('story package size bound')
     payload = memoryview(package)[:-32]
@@ -124,18 +134,24 @@ def story_rows(package):
         if key in seen:
             raise ValueError('duplicate story package identity: ' + key)
         seen.add(key)
-        if records.get(record) != (offset, source_len):
+        source = records.get(record)
+        if source is None or (source.text_offset, len(source.raw)) != (offset, source_len):
             raise ValueError('V4 source span identity drift: ' + key)
-        source = evd[offset:offset + source_len]
-        if hashlib.sha256(source).digest() != source_hash:
+        if hashlib.sha256(source.raw).digest() != source_hash:
             raise ValueError('story package source identity drift: ' + key)
         text = bytes(payload[at:end])
         at = end
-        yield key, bytes(source), text, is_choice
+        yield StoryRow(key, event, source, text)
     if at != len(payload):
         raise ValueError('story package EOF/trailing bytes')
     if unused_events:
         raise ValueError('unreferenced V4 event table entry')
+
+
+def story_rows(package):
+    """Backwards-compatible editor view; use story_records for source offsets."""
+    for row in story_records(package):
+        yield row.id, row.source.raw, row.translated, row.source.kind == 'choice'
 
 
 def export_edits(package: bytes) -> str:

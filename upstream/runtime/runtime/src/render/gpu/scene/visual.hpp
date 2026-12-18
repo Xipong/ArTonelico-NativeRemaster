@@ -12,9 +12,16 @@ struct HeldFieldWave {
         std::size_t offset{}, size{};
         unsigned index{};
     };
-    struct Batch { std::size_t action, first, count; Box bounds; Binding binding; };
+    // Shapes are contiguous both in the tape and in its raster bounds.
+    // The fold arena starts at pixel_offset within this wave.
+    struct Batch {
+        std::size_t action,raster,first,count;
+        std::uint64_t pixel_offset;
+        Box bounds;
+        Binding binding;
+    };
     std::vector<Batch> batches;
-    std::vector<std::array<std::uint32_t,8>> shapes;
+    std::size_t size() const { return batches.empty() ? 0 : batches.back().first+batches.back().count; }
     std::uint64_t pixels{};
     Binding binding;
 };
@@ -62,15 +69,14 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         // Admission proved one constant rectangle replacing both depth planes
         // over this scene's complete chart. Keep it with the immutable draw.
         bool full_depth_overwrite{};
+        // Assigned with effect_ordinals during preparation, before any cache hit.
+        mutable std::uint32_t effect_slot{};
     };
     struct Copy {
         scene_snapshot_batch::Rect source;
         bool operator==(const Copy &) const = default;
     };
-    struct Authored {
-        std::shared_ptr<const ::at1::effect_author::Group> group;
-        std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident;
-    };
+    using Authored=std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording>;
     using Buffer=std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
     // Divide the dynamic tape into bounded immutable vertex pages. A source
     // tick can replace every EffectRaster object without invalidating pages
@@ -101,8 +107,14 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                                 const screen_source::EffectSample &sample) {
                 const auto &effect=*draw.run.effect;
                 const auto *sc=draw.run.scissor;
-                const auto setup=draw.setup_index|(effect.authored_vertices.front().si&0xc0000000u);
-                const auto endpoint=sample==screen_source::EffectSample{effect.geometry->endpoint,effect.geometry->count};
+                auto setup=draw.setup_index|(effect.authored_vertices.front().si&0xc0000000u);
+                const auto endpoint=screen_source::same_effect_upload(sample,{effect.geometry->endpoint,effect.geometry->count});
+                if(!endpoint && effect.geometry->slide && effect.cell_centers) {
+                    const auto delta=effect.geometry->slide;
+                    const auto &first=sample.vertices[0],&last=effect.geometry->endpoint[0];
+                    const auto at=[&](int x,int y){return first.x+16*x==last.x && first.y+16*y==last.y;};
+                    setup-=at(delta.x,delta.y)?2:at(delta.x+delta.prior_x,delta.y+delta.prior_y)?3:1;
+                }
                 return {action,raster,draw.run.effect,setup,sample,{sc[0],sc[1],sc[2],sc[3]},endpoint};
             }
 
@@ -144,29 +156,28 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             }
 
             bool matches(const Entry &other) const noexcept {
+                if(action!=other.action || raster!=other.raster || setup!=other.setup || scissor!=other.scissor)return false;
                 if(camera || other.camera)
-                    return action==other.action && raster==other.raster && setup==other.setup &&
-                        scissor==other.scissor && same_camera_vertices(other) &&
+                    return same_camera_vertices(other) &&
                         std::bit_cast<std::uint32_t>(camera->phase)==std::bit_cast<std::uint32_t>(other.camera->phase) &&
                         std::bit_cast<std::array<std::uint32_t,16>>(camera->projector)==
                         std::bit_cast<std::array<std::uint32_t,16>>(other.camera->projector);
-                if(action!=other.action || raster!=other.raster || setup!=other.setup ||
-                   scissor!=other.scissor || endpoint!=other.endpoint ||
-                   !screen_source::same_effect_upload(sample,other.sample))return false;
-                if(source==other.source)return true;
-                if(source->recipe()!=other.source->recipe())return false;
+                if(endpoint!=other.endpoint || !screen_source::same_effect_upload(sample,other.sample))return false;
                 // Interior compilation is completely determined by recipe
-                // and sample. The exact endpoint may instead have additional
-                // authored raster rounding. Check its actual upload operands.
-                return !endpoint || std::ranges::equal(source->authored_vertices,other.source->authored_vertices,
-                    [](const Vtx &a,const Vtx &b){return !std::memcmp(&a,&b,offsetof(Vtx,si));});
+                // and sample. The endpoint also retains authored rounding.
+                return endpoint ? same_base(other) : source==other.source || source->recipe()==other.source->recipe();
             }
         };
+        // A paint can outlive the upload cache. It retains the numerical
+        // samples and their bounds, but never the pages' GPU allocations.
+        using Inputs=std::vector<Entry>;
+        std::shared_ptr<const Inputs> inputs;
         struct Page {
-            std::vector<Entry> inputs;
+            std::size_t first,count;
             Buffer buffer;
+            bool operator==(const Page &) const = default;
         };
-        std::vector<std::shared_ptr<const Page>> pages;
+        std::vector<Page> pages;
     };
     // UI raster is held at its source pose. Persistent world
     // meshes and authored effect states never enter this vertex allocation.
@@ -215,8 +226,8 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 return false;
             for (std::size_t i=0;i<prefix_waves;++i) {
                 const auto &a=fields[i], &b=other.fields[i];
-                if (a.shapes!=b.shapes || !std::ranges::equal(a.batches,b.batches,[](const auto &x,const auto &y) {
-                    return x.action==y.action && x.first==y.first && x.count==y.count && x.bounds==y.bounds;
+                if (!std::ranges::equal(a.batches,b.batches,[](const auto &x,const auto &y) {
+                    return x.action==y.action && x.raster==y.raster && x.count==y.count && x.bounds==y.bounds;
                 })) return false;
             }
             return true;
@@ -244,9 +255,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 !append(std::span(source_setups).first(prefix_setups)) ||
                 !append(std::span(source_vertices).first(prefix_vertices))) return {};
             for (const auto &wave:std::span(fields).first(prefix_waves)) {
-                if (!append(wave.shapes) || !append(std::array{wave.batches.size()})) return {};
+                if (!append(std::array{wave.batches.size()})) return {};
                 for (const auto &batch:wave.batches)
-                    if (!append(std::array{batch.action,batch.first,batch.count}) ||
+                    if (!append(std::array{batch.action,batch.raster,batch.count}) ||
                         !append(std::array{batch.bounds})) return {};
             }
             saved_prefix=bytes;
@@ -260,7 +271,6 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     // geometry can collapse a terminal World range, so it cannot own these
     // ordinals. Immutable raster/copy operands need no same-owner resampling.
     mutable std::vector<std::size_t> sample_actions;
-    mutable std::size_t effect_actions{};
     struct EffectOrdinal {std::size_t action,raster;};
     mutable std::vector<EffectOrdinal> effect_ordinals;
     mutable std::shared_ptr<const EffectUpload> effect_upload;
@@ -302,21 +312,23 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             return {event.ink,event.bounds};
         }
     };
-    struct WorldResourceEvent {
+    // The current resource lives on the draw itself. Only a change within
+    // the sampling window needs a history, ordered by exclusive end time.
+    struct PastResource {
         std::shared_ptr<const WorldInstance> value;
-        std::int64_t activation_ns{};
-        std::shared_ptr<const WorldResourceEvent> previous;
+        std::int64_t until_ns{};
     };
+    using PastResources=std::vector<PastResource>;
     using WorldLifetime=visual_state::WorldLifetime;
     struct World {
         std::shared_ptr<const WorldInstance> object;
-        std::shared_ptr<const WorldResourceEvent> resources;
+        std::shared_ptr<const PastResources> resources;
         // Membership is an independently published owner channel. Every
         // composition holding this instance observes its exact death event.
         std::shared_ptr<WorldLifetime> lifetime;
         struct Membership {
             std::shared_ptr<WorldLifetime> life;
-            std::shared_ptr<const WorldResourceEvent> resources;
+            std::shared_ptr<const PastResources> resources;
             std::shared_ptr<const WorldInstance> object;
         };
         std::shared_ptr<const std::vector<Membership>> prior_memberships;
@@ -324,14 +336,30 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         World(std::shared_ptr<const WorldInstance> value) :object(std::move(value)) {}
         const WorldInstance *operator->() const {return object.get();}
         const WorldInstance &operator*() const {return *object;}
-        const Membership *prior_at(std::int64_t time) const {
-            if(prior_memberships)for(const auto &entry:*prior_memberships)
-                if(visual_state::world_visible(entry.life,time))return &entry;
-            return nullptr;
-        }
-        bool visible(std::int64_t time_ns,bool authored_only=false) const {
-            if(authored_only)return authored;
-            return !lifetime || visual_state::world_visible(lifetime,time_ns) || prior_at(time_ns);
+        // A resumed owner may have a new numerical trajectory even when
+        // the mesh and local chart are unchanged. Select both from the same
+        // membership interval, including samples before a gap.
+        struct Selection {
+            const WorldInstance *node{},*author{};
+        };
+        Selection select(std::int64_t time,bool authored_only=false) const {
+            if(authored_only)return authored ? Selection{object.get(),object.get()} : Selection{};
+            auto past=resources.get();
+            auto author=object.get();
+            if(lifetime && !visual_state::world_visible(lifetime,time)) {
+                if(!prior_memberships)return {};
+                const auto prior=std::ranges::find_if(*prior_memberships,[&](const auto &entry) {
+                    return visual_state::world_visible(entry.life,time);
+                });
+                if(prior==prior_memberships->end())return {};
+                past=prior->resources.get();
+                author=prior->object.get();
+            }
+            if(past && time<past->back().until_ns) {
+                const auto event=std::ranges::upper_bound(*past,time,{},&PastResource::until_ns);
+                return {event->value.get(),author};
+            }
+            return {author,author};
         }
         void initialize_lifetime(bool fixed=false) {
             if(lifetime && (fixed || !lifetime->fixed_source))return;
@@ -343,26 +371,19 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 birth.time_ns>=0 ? birth.time_ns : 0,lifetime ? lifetime->retirement() : INT64_MAX,
                 fixed,lifetime && lifetime->explicit_retirement);
         }
-        const WorldInstance &resource_at(std::int64_t time_ns,bool authored_only=false) const {
-            if(authored_only)return *object;
-            auto event=resources.get();
-            const auto *value=object.get();
-            if(lifetime && !visual_state::world_visible(lifetime,time_ns))
-                if(const auto *prior=prior_at(time_ns)) {
-                    event=prior->resources.get();value=prior->object.get();
-                }
-            while(event && time_ns<event->activation_ns && event->previous)event=event->previous.get();
-            return event ? *event->value : *value;
-        }
     };
     using Action=std::variant<Draw,Copy,Authored,Canvas,World>;
     At1VkDevice device{}; // render owner's device; reset retires this tape first
     std::uint64_t continuity{}, layout_generation{}, picture{};
+    std::uint64_t depth_revision{}; // shared Z frontier while the tape is writable
     std::int64_t source_time_ns{};
     std::vector<visual_state::CameraBinding> camera_sources;
     std::uint64_t roster_revision{};
     bool events_published{},fixed_lifetimes{};
-    bool authored_only() const noexcept {return fixed_lifetimes && !events_published;}
+    // A fresh fixed-rate author publishes one immutable tape, not a second
+    // copy of it and not another cross-publication object roster.
+    std::optional<std::int64_t> authored_frame_ns;
+    bool authored_only() const noexcept {return authored_frame_ns || (fixed_lifetimes && !events_published);}
     // A fixed source can later enter the live roster. Preserve the fixed
     // recording's action order and membership while the source is promoted.
     std::shared_ptr<const OwnedScene> fixed_publication;
@@ -515,30 +536,27 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     void actions_changed() {
         paint_owner.lifetime.reset();paint_owner.submitted_output.reset();
         geometry_current=false;
-        effect_upload.reset();effect_ordinals.clear();effect_actions=0;
+        effect_upload.reset();effect_ordinals.clear();
         fixed_publication.reset();
-        fixed_lifetimes=false;
+        authored_frame_ns.reset();fixed_lifetimes=false;
     }
     static bool same_setup(std::span<const std::uint32_t,kHwSetup> stored,const std::uint32_t *words,unsigned source_mode) {
-        return stored[51]==source_mode && std::equal(stored.begin(),stored.begin()+51,words) &&
-            std::equal(stored.begin()+52,stored.end(),words+52);
+        return stored[raster_word::attachment]==source_mode && std::equal(stored.begin(),stored.begin()+raster_word::attachment,words) &&
+            std::equal(stored.begin()+raster_word::mip_policy,stored.end(),words+raster_word::mip_policy);
     }
-    // The previous sprite wrote its exact source RGB at every covered sample.
-    // Reapplying the same sample with (Cs-Cd)*As/128+Cd leaves every byte
-    // unchanged, including when As is greater than one. No Z or alpha is writable.
-    bool repeats_opaque_sprite(const Draw &draw,const std::uint32_t *setup,std::span<const Vtx> vertices) const {
+    // Compare the sample independently of the blend alpha and the index
+    // of an otherwise identical setup in the retained buffer.
+    const Draw *opaque_predecessor(const Draw &draw,const std::uint32_t *setup,std::span<const Vtx> vertices) const {
         const auto *last=actions.empty() ? nullptr : std::get_if<Draw>(&actions.back());
-        if (!last || !last->run.look.ct24_sprite || !last->run.look.direct_color ||
-            last->texture!=draw.texture || last->run.vertices!=vertices.size() ||
-            !std::ranges::equal(last->run.scissor,draw.run.scissor)) return false;
-        const auto &prior=setup_for(*last);
-        if (!same_setup(prior,setup,2)) return false;
+        if (!last || last->run.effect || !last->run.look.ct24_sprite || !last->run.look.direct_color ||
+            last->run.vertices!=vertices.size() || !std::ranges::equal(last->run.scissor,draw.run.scissor) ||
+            !same_setup(setup_for(*last),setup,2)) return nullptr;
         const auto painted=std::span(held_vertices).subspan(last->run.first_vertex,vertices.size());
         return std::ranges::equal(painted,vertices,[](Vtx before,Vtx after) {
             before.a=after.a;
             before.si &= 0xc0000000u;after.si &= 0xc0000000u;
             return !std::memcmp(&before,&after,sizeof(Vtx));
-        });
+        }) ? last : nullptr;
     }
     // Flat CT24 source-over touches RGB at the covered sample and writes both
     // depth planes even when the source is transparent.
@@ -546,31 +564,24 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         const auto &look=draw.run.look;
         if (!look.zwrite || look.ztest || look.sloped_depth || !look.native_compose || look.scene_rgba8 ||
             !draw.destination || draw.self_source || !draw.texture || draw.run.shapes!=1 || vertices.size()!=6 ||
-            !g_native_color_state || look.mask!=7 || s[3]!=PSMCT24 || s[4] || s[40] || s[49] || s[51] || s[52]) return false;
+            !g_native_color_state || look.mask!=7 || s[3]!=PSMCT24 || s[4] ||
+            s[raster_word::sloped_depth] || s[raster_word::attachment] || s[raster_word::mip_policy]) return false;
         constexpr unsigned fixed_uv_over=2u|8u|16u|512u|2048u|8192u;
         constexpr unsigned charts=4u|32u|64u|1024u|8192u|16384u;
-        return (s[0]&~(16384u|32768u))==fixed_uv_over && (s[7]&0xf0ffffffu)==0x44100u && !(s[41]&~charts);
-    }
-    bool blends_previous_sprite(const Draw &over,const std::uint32_t *setup,std::span<const Vtx> vertices) const {
-        const auto *under=actions.empty() ? nullptr : std::get_if<Draw>(&actions.back());
-        if (!under || !under->run.look.ct24_sprite || !under->run.look.direct_color ||
-            under->self_source || !under->texture || under->run.shapes!=1 || under->run.vertices!=6 ||
-            vertices.size()!=6 || (setup[0]&16384u) || !same_setup(setup_for(*under),setup,2) ||
-            !std::ranges::equal(under->run.scissor,over.run.scissor))return false;
-        const auto first=std::span(held_vertices).subspan(under->run.first_vertex,6);
-        return std::ranges::equal(first,vertices,[](Vtx a,Vtx b) {
-            a.a=b.a;a.si&=0xc0000000u;b.si&=0xc0000000u;
-            return !std::memcmp(&a,&b,sizeof(Vtx));
-        });
+        return (s[0]&~(16384u|32768u))==fixed_uv_over && (s[7]&0xf0ffffffu)==0x44100u && !(s[raster_word::source_flags]&~charts);
     }
     void hold_draw(Draw draw,const std::uint32_t *setup,std::span<const Vtx> vertices,
                    bool full_depth_overwrite=false) {
         draw.full_depth_overwrite=(draw.full_depth_overwrite || full_depth_overwrite) && !draw.run.effect;
         unsigned source_mode=0;
         auto &look=draw.run.look;
-        if (!draw.run.effect && look.ct24_sprite && (setup[0]&2u) && !setup[51] && draw.texture && !draw.self_source &&
-            draw.run.shapes==1 && !vertices.empty()) {
-            if (repeats_opaque_sprite(draw,setup,vertices)) return;
+        const bool sprite=!draw.run.effect && look.ct24_sprite && !setup[raster_word::attachment] &&
+            draw.texture && !draw.self_source && draw.run.shapes==1;
+        const auto *under=sprite ? opaque_predecessor(draw,setup,vertices) : nullptr;
+        if (sprite && (setup[0]&2u) && !vertices.empty()) {
+            // With the same RGB, (Cs-Cd)*As/128+Cd leaves every byte
+            // unchanged, even for As greater than one. Neither Z nor alpha writes.
+            if (under && under->texture==draw.texture) return;
             const auto vertex=vertices.front().a;
             if (vertex>=0 && vertex<=255 && std::trunc(vertex)==vertex &&
                 std::ranges::all_of(vertices,[&](const Vtx &v){return v.a==vertex;})) {
@@ -580,44 +591,60 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 if (opacity==pc_material::AlphaRange::constant(128)) source_mode=2;
                 else if (!(setup[0]&16384u) && vertex==128.f && draw.texture->binary_level_zero)
                     source_mode=5; // a point sample either preserves the destination or replaces RGB
-                if (source_mode) {
-                    draw.destination=false;
-                    look.direct_color=true;
-                    look.blend=false;look.src=kOne;look.dst=kZero;look.op=0;
-                }
             }
         }
-        if (!draw.run.effect && look.ct24_sprite && !source_mode && draw.destination && !draw.self_source &&
-            draw.texture && draw.run.shapes==1 && !setup[51])
-            draw.blends_previous_sprite=blends_previous_sprite(draw,setup,vertices);
-        if (!draw.run.effect && ct24_depth_draw(draw,setup,vertices)) {
+        if (sprite && !source_mode && draw.destination)
+            draw.blends_previous_sprite=under && !under->self_source && under->texture &&
+                under->run.shapes==1 && vertices.size()==6 && !(setup[0]&16384u);
+        if (!draw.run.effect && !source_mode && ct24_depth_draw(draw,setup,vertices)) {
             look.ct24_depth_sprite=true;
             if (draw.texture->alpha==pc_material::AlphaRange::constant(128) &&
-                std::ranges::all_of(vertices,[](const Vtx &v){return v.a==128.f;})) {
+                std::ranges::all_of(vertices,[](const Vtx &v){return v.a==128.f;}))
                 source_mode=2;
-                draw.destination=false;
-                look.direct_color=true;
-                look.blend=false;look.src=kOne;look.dst=kZero;look.op=0;
-            }
         }
-        const unsigned effective_mode=source_mode ? source_mode : setup[51];
+        if (source_mode) {
+            draw.destination=false;
+            look.direct_color=true;
+            look.blend=false;look.src=kOne;look.dst=kZero;look.op=0;
+        }
+        const unsigned effective_mode=source_mode ? source_mode : setup[raster_word::attachment];
+        // The integer source-cell chart is tied to the original destination.
+        // Immediately before the immutable row keep both earlier integer
+        // offsets, then the centered, bounded point samples used in between.
+        if(draw.run.effect && draw.run.effect->geometry->slide && draw.run.effect->cell_centers) {
+            const auto delta=draw.run.effect->geometry->slide;
+            const auto prior_cells=[&](int x,int y){
+                auto &previous=held_setups.emplace_back();
+                std::copy_n(setup,kHwSetup,previous.begin());
+                previous[raster_word::chart+2]+=x;
+                previous[raster_word::chart+3]+=y;
+            };
+            prior_cells(delta.x+delta.prior_x,delta.y+delta.prior_y);
+            prior_cells(delta.x,delta.y);
+            auto &middle=held_setups.emplace_back();
+            std::copy_n(setup,kHwSetup,middle.begin());
+            middle[raster_word::source_flags]=4u;
+        }
         if (held_setups.empty() || !same_setup(held_setups.back(),setup,effective_mode)) {
             auto &row=held_setups.emplace_back();
             std::copy_n(setup,kHwSetup,row.begin());
-            row[51]=effective_mode;
+            row[raster_word::attachment]=effective_mode;
         }
         draw.setup_index=static_cast<std::uint32_t>(held_setups.size()-1);
         draw.run.first_vertex=static_cast<std::uint32_t>(held_vertices.size());
-        const auto first=held_vertices.insert(held_vertices.end(),vertices.begin(),vertices.end());
-        for (auto v=first;v!=held_vertices.end();++v)
-            v->si=(v->si&0xc0000000u)|draw.setup_index;
+        // A retained effect already owns its authored vertices. Its selected
+        // range comes from the effect page, never the static Screen buffer.
+        if (!draw.run.effect) {
+            const auto first=held_vertices.insert(held_vertices.end(),vertices.begin(),vertices.end());
+            for (auto v=first;v!=held_vertices.end();++v)
+                v->si=(v->si&0xc0000000u)|draw.setup_index;
+        }
         authored_depth_actions |= look.ztest || look.zwrite || look.two_pass ||
             look.sloped_depth || look.live_exact_depth || look.ct24_depth_sprite;
         actions.emplace_back(std::move(draw));actions_changed();
     }
 
     bool has_source_copy{};
-    bool has_parts() const noexcept {return !actions.empty();}
     // Exact inputs actually painted, not a hash of the old source or a
     // resample of it. Live coefficient channels can write at the same time.
     struct CameraInputs {
@@ -627,6 +654,14 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::uint64_t identity,generation,available;
         explicit CameraInputs(const scene_source::Camera &c):view(c.view),projection(c.projection),
             eye(c.eye),bias_zoom(c.bias_zoom),axes(c.axes),identity(c.identity),generation(c.generation),available(bool(c.sample)) {}
+        // Compare the actual sampled camera, including signed zeros. Its
+        // publication sequence matters only when it changes availability.
+        bool matches(const scene_source::Camera &c) const noexcept {
+            return identity==c.identity && generation==c.generation && available==bool(c.sample) &&
+                !std::memcmp(&view,&c.view,sizeof(view)) && !std::memcmp(&projection,&c.projection,sizeof(projection)) &&
+                !std::memcmp(&axes,&c.axes,sizeof(axes)) && !std::memcmp(&eye,&c.eye,sizeof(eye)) &&
+                !std::memcmp(&bias_zoom,&c.bias_zoom,sizeof(bias_zoom));
+        }
     };
     static_assert(sizeof(CameraInputs)==128+32+48+24);
     // Retain the numerical inputs observed at this output. An unchanged
@@ -675,7 +710,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::int64_t time{};
         ::at1::vulkan_scene::VisualReuse sample;
         std::vector<Canvas::Sample> canvases;
-        std::vector<EffectUpload::Entry> effects; // exact selected compiler inputs and raster footprint
+        std::shared_ptr<const EffectUpload::Inputs> effects;
+        std::span<const EffectUpload::Entry> sampled_effects() const {
+            return effects ? std::span(*effects) : std::span<const EffectUpload::Entry>{};
+        }
         WorldSamples worlds;
         std::shared_ptr<const Seed> seed;
         std::shared_ptr<std::atomic_bool> model_capture;
@@ -709,15 +747,8 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         if (const auto *paint=paint_for(target)) return paint->bounds;
         return {};
     }
-    struct WorldPose {
-        SampledModelCamera model_camera;
-        scene_source::WorldSample sampled;
-        scene_source::Camera camera;
-    };
     struct Execution;
     std::unique_ptr<::at1::vulkan_scene::VisualScene::Sample> sample_at(std::int64_t) const override;
-    static SampledWorld sample_world(WorldPose &,const World &,const WorldInstance &,std::int64_t,
-                                    bool physical=false);
     bool reusable_recording(const ::at1::vulkan_scene::VisualTarget &target) const noexcept override {
         const auto *paint=paint_for(target);
         return paint && paint->submitted && paint->reusable;
@@ -731,8 +762,6 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         const ::at1::vulkan_scene::VisualTarget &,std::int64_t) const override;
     std::optional<::at1::vulkan_scene::VisualReuse> match_paint(const OwnedScene &,
         const ::at1::vulkan_scene::VisualTarget &,std::int64_t,bool physical,const Execution *execution=nullptr) const;
-    bool restore_source(At1VkEncoder,Gen &,const ::at1::vulkan_scene::VisualTarget &,
-        bool publish_depth=true,const Execution *execution=nullptr) const;
     bool record_at(std::int64_t time,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output) const override {
         return record(time,encoder,output,nullptr);

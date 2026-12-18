@@ -2,11 +2,14 @@
 import hashlib
 import os
 from pathlib import Path
-import subprocess
+import sys
 import tempfile
 import struct
 
-ROOT = Path(__file__).resolve().parents[3]
+if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from native_fixture_build import NativeProgram, ROOT, SANITIZERS, SECTIONS, run_native
+
 
 def main():
     elf = Path(os.environ['AT1_RETAIL_ELF'])
@@ -29,17 +32,15 @@ def main():
     assert word(0x968110+25*4) == 0x117d6c
     assert word(0x968110+15*4) == 0x117164
     include = Path(os.environ.get('AT1_RUNTIME_INCLUDE', ROOT/'upstream/runtime/runtime/include'))
+    program = NativeProgram(
+        ('native/at1_widescreen.cpp', Path(__file__).with_name('widescreen_menu_cpu.cpp').resolve()),
+        ('native', include.resolve(), 'upstream/runtime/engine/include'),
+        ('-O1', '-g', *SECTIONS, '-Wl,--gc-sections', *SANITIZERS), compiler='g++', timeout=None,
+    )
     with tempfile.TemporaryDirectory() as tmp:
-        exe = Path(tmp)/'menu'
-        subprocess.run([os.environ.get('CXX','g++'), '-std=c++20','-O1','-g',
-                        '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
-                        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-                        '-I'+str(ROOT/'native'),'-I'+str(include),
-                        '-I'+str(ROOT/'upstream/runtime/engine/include'),
-                        str(ROOT/'native/at1_widescreen.cpp'),
-                        str(ROOT/'tests/rendering/geometry/widescreen_menu_cpu.cpp'),'-o',str(exe)],check=True)
-        subprocess.run([str(exe),str(elf)],check=True,
-                       env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+        run_native(program.build(Path(tmp) / 'menu', jobs=1), elf, timeout=None,
+                   environment={'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'},
+                   expect=('PASS: 589824 panel/text XYZ pairs, nine records, neighbors, row edges, movie/frame gates',))
 
 
 def test_widescreen_menu(monkeypatch):

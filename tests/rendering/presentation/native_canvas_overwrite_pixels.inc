@@ -4,7 +4,7 @@ static void canvas_overwrite_planning() {
     using namespace live;
     const auto first_vertex=LV.vertices.size(),first_run=LV.runs.size(),first_setup=LV.setups.size();
     LV.setups.resize(first_setup+2*kHwSetup);
-    LV.setups[first_setup+48]=37;
+    LV.setups[first_setup+32]=37;
     for(unsigned n=0;n<2;++n) {
         LV.vertices.push_back({.r=35,.g=69,.b=103,.si=std::uint32_t(first_setup/kHwSetup+n)});
         auto &run=LV.runs.emplace_back();run.first_vertex=first_vertex+n;run.look.mask=7;
@@ -18,10 +18,10 @@ static void canvas_overwrite_planning() {
         ops[1].kind=LOp::SceneCanvas;ops[1].g=&original;
         auto &overwrite=ops[2];overwrite.kind=LOp::Draw;overwrite.g=&original;
         overwrite.motion_seed=physical;overwrite.full_rgb_overwrite=true;overwrite.motion_epoch=LV.motion_epoch;
-        overwrite.picture_layout=1;overwrite.run_first=first_run;overwrite.run_count=1;
+        overwrite.picture_layout=1;overwrite.run=first_run;
         ops[3].kind=LOp::SceneFork;ops[3].g=&fork;ops[3].src=&original;
         ops[4].kind=later_canvas ? LOp::SceneCanvas : LOp::Absorbed;ops[4].g=&fork;
-        auto &clear=ops[5];clear=overwrite;clear.g=&fork;clear.motion_seed=true;clear.run_first=first_run+1;
+        auto &clear=ops[5];clear=overwrite;clear.g=&fork;clear.motion_seed=true;clear.run=first_run+1;
         if(split) {
             resolve_uniform_clears(std::span(ops).first(3),~0u,params);
             resolve_uniform_clears(std::span(ops).subspan(3,2),~0u,params);
@@ -33,10 +33,25 @@ static void canvas_overwrite_planning() {
         need(original.masked_canvas_ink==!physical && !fork.masked_canvas_ink,
              "the fork inherits the planned ink frontier independently of later parent state");
     }
+    // A drawless attachment clear survives a subsequent Z-only clear.
+    // The following raster must still consult its own channel mask.
+    Gen owner;
+    std::array<LOp,3> writes{};
+    for (auto &op:writes) op.g=&owner;
+    writes[0].clear_color=true;
+    writes[0].clear_rgba=0x9b3172a4u;
+    writes[1].clear_depth=true;
+    writes[2].after=1;
+    writes[2].run=first_run;
+    LV.runs[first_run].look.mask=15;
+    resolve_uniform_clears(writes,0,params);
+    need(owner.uniform_alpha==0x9b,"depth-only clear preserved the prior attachment alpha");
+    resolve_uniform_clears(std::span(writes).last(1),1,params);
+    need(!owner.uniform_alpha,"first alpha-writing raster consumed the uniform clear proof");
     LV.runs.resize(first_run);LV.vertices.resize(first_vertex);LV.setups.resize(first_setup);
 }
 
-void native_canvas_overwrite_pixels(bool strict) {
+void native_canvas_overwrite_pixels() {
     using namespace live;
     constexpr unsigned width=64,height=16,plane=width*height;
     constexpr unsigned background=0x5d17395bu,replaced=0x00315779u,cleared=0x00234567u;
@@ -104,8 +119,8 @@ void native_canvas_overwrite_pixels(bool strict) {
         const bool required=mode!=Case::full;
         std::printf("CANVAS_PHYSICAL_OVERWRITE mode=%u remaining_ink=%u next_physical_clear=%u passes=%u pixels=exact\n",
             unsigned(mode),unsigned(remaining_ink),unsigned(physical_clear),passes);
-        need(!strict || (physical_clear==required && passes==unsigned(required)),
+        need((physical_clear==required && passes==unsigned(required)),
              "only surviving or newly painted Canvas ink requires the following physical clear");
     }
-    if(strict)canvas_overwrite_planning();
+    canvas_overwrite_planning();
 }

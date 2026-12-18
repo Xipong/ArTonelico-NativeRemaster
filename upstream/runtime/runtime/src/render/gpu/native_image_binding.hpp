@@ -20,32 +20,32 @@ inline std::pair<unsigned,unsigned> source_texture_extent(const std::uint32_t *s
 struct Texture {
     std::array<std::shared_ptr<const Image>,7> images;
     std::shared_ptr<const Palette> palette;
-    std::uint32_t width{},height{},levels{1},texa{},palette_format{},palette_first{};
+    std::uint32_t width{},height{},levels{1},texa{},palette_format{};
     bool aem{};
-    using Key=std::array<std::uint64_t,21>;
-    Key key() const {
-        Key out{};
-        for(unsigned i=0;i<levels;++i) {
-            out[i*2]=images[i]->id;out[i*2+1]=images[i]->revision;
-        }
-        out[14]=palette ? palette->id : 0;out[15]=palette ? palette->revision : 0;
-        out[16]=(std::uint64_t(width)<<32)|height;
+    bool expands_alpha() const {
         const auto format=images[0]->format;
-        const bool alpha=palette ? palette_format==2 || palette_format==0x0a :
+        return palette ? palette_format==2 || palette_format==0x0a :
             format==1 || format==0x31 || format==2 || format==0x0a || format==0x32 || format==0x3a;
-        out[17]=levels;out[18]=alpha ? texa : 0;
-        out[19]=palette ? (std::uint64_t(palette_format)<<32)|palette_first : 0;
-        out[20]=alpha && aem;
-        return out;
     }
-    Key decoded_key() const {
-        auto out=key();
-        for(unsigned i=0;i<levels;++i) {
-            // A published value has one immutable layout and byte sequence,
-            // even when several independently retired objects use it.
-            out[i*2]=0;
-            out[i*2+1]=images[i]->pixels->revision;
-        }
+    // Published views distinguish source lifetimes. Decoded GPU storage can
+    // be shared when different owners publish the same immutable pixels.
+    enum class Identity { publication, pixels };
+    struct Key {
+        std::uint64_t base{},palette{};
+        std::uint32_t width{},height{},levels{},palette_format{},texa{};
+        bool aem{};
+        std::array<std::uint64_t,6> mips{};
+        auto operator<=>(const Key &) const =default;
+    };
+    Key key(Identity identity=Identity::publication) const {
+        const auto revision=[&](unsigned level) {
+            const auto &image=*images[level];
+            return identity==Identity::pixels ? image.pixels->revision : image.revision;
+        };
+        const bool alpha=expands_alpha();
+        Key out{revision(0),palette ? palette->revision : 0,width,height,levels,
+            palette ? palette_format : 0,alpha ? texa : 0,alpha && aem};
+        for(unsigned i=1;i<levels;++i)out.mips[i-1]=revision(i);
         return out;
     }
 };

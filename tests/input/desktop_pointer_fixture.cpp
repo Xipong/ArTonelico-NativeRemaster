@@ -8,6 +8,7 @@
 #include "at1_qmap_atlas.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_ui_screen.hpp"
+#include "at1_effect_geometry.hpp"
 #include "fixtures/system_value_font_boundary.hpp"
 #include "input/selector_inputs.hpp"
 #include "input/sdl_mouse_route.hpp"
@@ -300,7 +301,7 @@ void field_source_input(bool sdl=false){
    ps2::at1_qmap_atlas::prepare_field_world_camera(c);
    constexpr unsigned unrelated=0x1870000;
    bool capture_ready=false;
-   ps2::defer_ram_write(unrelated,4,[&](std::uint8_t *out) {
+   ps2::publish_ram_probe(unrelated,4,[&](std::uint8_t *out) {
        capture_ready=true;std::memset(out,0xa5,4);
    });
    ps2::st32(sp-16,draw_done_pc);field.field_observe(c,camera_pc);
@@ -321,6 +322,9 @@ void field_source_input(bool sdl=false){
  };
  begin(1000);draw();seal(1001);
  begin(1001);draw();seal(1002);
+ const auto initial=at1::hud_source::seal_roster(1002);
+ check(initial.field_camera.identity==displayed.identity && initial.field_camera.generation==displayed.generation &&
+       !initial.marker.camera,"the first field click needs a camera before any destination exists");
  check(present(1001,false),"field superseded ACK");
  field.frame_boundary(ram);
  check(!bridge.click(1002,43000,43500,false).owned,"unshown field frame published");
@@ -334,7 +338,7 @@ void field_source_input(bool sdl=false){
  const auto selector=[&]{
    ps2::Cpu c{};c.r[29].w[0]=sp-112;c.r[31].w[0]=drive_pc;
    c.r[17].w[0]=actor;c.r[19].w[0]=grid;c.r[4].w[0]=actor;c.r[5].w[0]=sp-112;c.budget=10000;
-   ps2::st32(sp-8,0x199130);put(sp-112,start);
+   ps2::st32(sp-8,0x199130);put(sp-112,position(ram,actor+96));
    field_stock_pad(c,0,0);
    check(c.pc==drive_pc,"stock pad did not return to the ordinary field consumer");
    return c;
@@ -357,10 +361,41 @@ void field_source_input(bool sdl=false){
        "neutral controller drift swallowed the click before the original field sweep");
  check_pad(0xffff0000u,0,127);
  if(mouse){
-   // RMB reaches the actual field cancellation, not a second move or pad key.
-   mouse->click(20,20,SDL_BUTTON_RIGHT);
-   next_picture(1003);c=selector();move(c);
-   check(c.pc==0x1c16b0&&position(ram,sp-112)==start,"SDL RMB failed to cancel field route");
+   // Complete a successful sweep before cancelling. Skipping its return
+   // independently stops the walk and would hide a dropped right click.
+   const auto step=position(ram,sp-112);
+   put(actor+96,step);field.field_observe(c,sweep_pc);
+   next_picture(1003);
+   const auto marker=at1::hud_source::seal_roster(1003).marker;
+   check(marker.camera==displayed.identity && marker.generation==displayed.generation &&
+         marker.viewport==bridge.environment().viewport_revision && distance(marker.position,{28,0,42})<.5,
+         "display roster lost the accepted field goal or camera");
+   mouse->click(20,20,SDL_BUTTON_RIGHT);c=selector();move(c);
+   check(c.pc==0x1c16b0&&position(ram,sp-112)==step,"SDL RMB failed to cancel field route");
+   next_picture(1004);
+   const auto cancelled=at1::hud_source::seal_roster(1004);
+   check(!cancelled.marker.camera && cancelled.field_camera==initial.field_camera,
+         "RMB must clear the marker and preserve the next field pick");
+   // A modal can take control after the movement hook and camera capture,
+   // before the frame gets sealed. Never advertise or resume that route.
+   for(unsigned lock=0,f=1004;lock<3;++lock,f+=2) {
+     put(actor+96,start);click(f);c=selector();move(c);
+     check(c.pc==0x1a3b4c,"could not start a walk before a modal transition");
+     put(actor+96,position(ram,sp-112));field.field_observe(c,sweep_pc);
+     draw();
+     if(lock==0)ps2::st16(base+2400,0);
+     if(lock==1)ps2::st32(0x863dd0,0x1000000);
+     if(lock==2)start_menu(c);
+     seal(f+1);
+     const auto modal=at1::hud_source::seal_roster(f+1);
+     check(field.owner()!=Owner::field && !modal.marker.camera && !modal.field_camera.identity,
+           "dialogue, battle or main menu inherited the previous walk");
+     ps2::st16(base+2400,0xffff);ps2::st32(0x863dd0,0);
+     if(lock==2)hook_002BF6CC(c);
+     begin(f+1);c=selector();move(c);
+     check(c.pc==0x1c16b0,"walk resumed after modal dismissal");
+     next_picture(f+2);
+   }
    check(mouse->game_events.empty(),"field mouse leaked global pad events");
    field.cancel();std::cout<<"SDL field move and cancel PASS\n";return;
  }
@@ -644,6 +679,55 @@ void menu_backdrop_art(ps2::at1_widescreen::Patch &patch,unsigned frame) {
  draw.vertices[0].x-=16;
  ::at1::camera::publish_x_scale(::at1::camera::classic_x_scale);
  unchanged("4:3 menu emitted a widescreen extension");
+ // Run the real four retail lists through the last Screen publication hook.
+ // One call can straddle two VBlanks. No group can pair with just half a pose.
+ auto &capture=ps2::at1_backdrop_source::pending_backdrop;
+ const auto old_capture=capture;
+ capture.menu=true;
+ capture.snapshot=std::make_shared<ps2::at1_backdrop_source::Snapshot>();
+ constexpr unsigned menu=0x1c00000,motion=menu+44496;
+ ps2::st64(sp+2384,motion);ps2::st64(sp+2400,menu);ps2::st64(sp+2408,44496);
+ ps2::st64(sp+2432,0x2bef44);ps2::st64(sp+2448,0x2befe4);
+ const auto step=[&](unsigned tick,int x,int y,bool paired,bool split=false) {
+  constexpr unsigned lengths[]={6,15,12,6};
+  constexpr auto end=100*material::nominal_tick_ns;
+  unsigned tiles=0;
+  for(unsigned group=0;group<4;++group) {
+   const int sx=group&1?1:-1,sy=group&2?1:-1;
+   ps2::st32(motion+44*group+20,sx*x);ps2::st32(motion+44*group+24,sy*y);
+   for(unsigned i=0;i<lengths[group];++i) {
+    auto tile=prepare(ps2::ld32(0x890bc0+4*group)+48*i);
+    tile.r[20].w[0]+=sx*x*16;tile.r[21].w[0]+=sy*y*16;
+    auto part=writer::sprite(tile,writer::Writer::sprite);
+    part.frame=tick+unsigned(split && group>=2);
+    const auto exact=part.vertices;
+    submitted.clear();patch.submit_screen(tile,part);
+    check(submitted.size()==1 && submitted[0].vertices==exact && !submitted[0].hud,
+          "shutter sample replaced source vertices, emitted extra geometry or created a hit area");
+    const auto &key=submitted.front().effect_geometry;
+    check(bool(key)==paired,"shutter bridged a split, missing step or new capture");
+    if(paired)for(int q=-5;q<=4;++q) {
+     const auto observed=key->slide.sample({key->endpoint,key->count},end,end-(4-q)*material::nominal_tick_ns/4);
+     auto expected=exact;
+     for(unsigned v=0;v<2;++v) {
+      const int recent=std::min(4,4-q),prior=tick==104?std::clamp(-q,0,4):0;
+      expected[v].x+=sx*4*((tick==104?6:13)*recent+13*prior);
+      expected[v].y+=sy*4*((tick==104?5:10)*recent+10*prior);
+     }
+     check(observed.count==2 && observed.vertices==expected,"incorrect 240 Hz translation or altered atlas/depth/tint");
+    }
+    ++tiles;
+   }
+  }
+  check(tiles==39,"incomplete shutter artwork");
+ };
+ step(100,160,120,false,true);step(102,147,110,false);step(103,134,100,true);
+ ::at1::camera::publish_x_scale(0.75f);
+ step(104,128,95,true);step(106,108,80,false);
+ capture.snapshot=std::make_shared<ps2::at1_backdrop_source::Snapshot>();
+ step(107,95,70,false);
+ capture=old_capture;
+ ::at1::camera::publish_x_scale(::at1::camera::classic_x_scale);
  patch.finish_frame(frame);
  ps2::screen_source::submit.store(previous);
 }
@@ -911,7 +995,7 @@ int main(int argc,char **argv){try{
  // A real ACK queues only: even the host publication waits for the EE flush.
  constexpr auto unrelated=ps2::kRamSize-32;
  unsigned capture=0;
- ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out) {*out=0x5a;++capture;});
+ ps2::publish_ram_probe(unrelated,1,[&](std::uint8_t *out) {*out=0x5a;++capture;});
  draw_dialogue();submit(11);check(ack(11),"matching render ACK");
  check(!transport.click(11,100,100,false).owned,"render callback published/called EE bridge");
  co.frame_boundary(ps2::guest_source_ram());
@@ -971,7 +1055,7 @@ int main(int argc,char **argv){try{
  c.r[4].w[0]=ef::M+30;
  check(co.selector_pressed(c,ps2::writable_guest_source_ram(),0)==0 && ps2::ld16(ef::M+1058)==2,"foreign selector consumed choice click");
  const auto choice_revision=ps2::ram_revision::stamp(ef::M+1058,2,true);
- ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x73;++capture;});
+ ps2::publish_ram_probe(unrelated,1,[&](std::uint8_t *out){*out=0x73;++capture;});
  c.budget=1000000;c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;native_confirm(c,0,0);
  check(c.r[2].w[0]==1&&ps2::ld16(ef::M+1058)==2&&ps2::ld32(0xadea28)==0xffff0000u,"real EVD selector under neutral pad");
  check(ps2::ram_revision::stamp(ef::M+1058,2,false)>choice_revision,"choice focus bypassed guest write tracking");
@@ -993,7 +1077,7 @@ int main(int argc,char **argv){try{
  transport.hover_window(ps2::test_frame,240,81,{0,0,640,448},3);selector(c);
  check(c.r[2].w[0]!=1&&ps2::ld16(mf::N+1058)==2,"off-row motion must preserve the selected item");
  const auto menu_revision=ps2::ram_revision::stamp(mf::N+1058,2,true);
- ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x74;++capture;});
+ ps2::publish_ram_probe(unrelated,1,[&](std::uint8_t *out){*out=0x74;++capture;});
  dclick(40,81);selector(c);check(c.r[2].w[0]==1&&ps2::ld16(mf::N+1058)==1&&ps2::ld16(mf::N+1082)==14&&ps2::ld32(0xadea28)==0xffff0000u,"coordinate actual ID14 under neutral pad");
  check(ps2::ram_revision::stamp(mf::N+1058,2,false)>menu_revision,"main-menu focus bypassed guest write tracking");
  check(capture==2 && ps2::ld8(unrelated)==0x74 && capture==3,"main-menu selector joined unrelated capture");
@@ -1643,13 +1727,14 @@ int main(int argc,char **argv){try{
   check(keyboard_lease_active(),"Extra complete ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Extra invented pointer");
   {
    unsigned delivered=0;
-   ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x61;++delivered;});
+   ps2::publish_ram_probe(unrelated,1,[&](std::uint8_t *out){*out=0x61;++delivered;});
    co.frame_boundary(ps2::guest_source_ram());
    check(!delivered&&co.owner()==Owner::title_extra,"Extra identity observed unrelated guest pixels");
    const auto caller=ps2::ld32(E+2592);
-   ps2::defer_ram_write(E+2592,4,[&](std::uint8_t *out){std::memcpy(out,&caller,4);++delivered;});
+   ps2::publish_ram_probe(E+2592,4,[&](std::uint8_t *out){std::memcpy(out,&caller,4);++delivered;});
    co.frame_boundary(ps2::guest_source_ram());
-   check(delivered==2&&co.owner()==Owner::title_extra,"Extra identity skipped its overlapping caller write");
+   check(delivered==1&&co.owner()==Owner::title_extra,"Extra identity skipped its overlapping caller write");
+   check(ps2::ld8(unrelated)==0x61&&delivered==2,"unrelated image was lost");
   }
   // The common popup draw leaves its inclusive native template measurement
   // at SP. Drive its real epilogue and the original Extra selector caller.
@@ -1669,6 +1754,14 @@ int main(int argc,char **argv){try{
    const auto [x,y]=center(6);
    transport.hover_window(f,x,y,{0,0,65536,65536},transport.environment().viewport_revision);
    check(select_extra()==5&&ps2::ld16(popup+1058)==6,"hover did not focus Music Hall without opening it");
+   transport.click(f,x,y,true);
+   check(select_extra()==2&&ps2::ld16(popup+1058)==6,"Extra right click did not reach the native Back branch");
+   check(select_extra()==5,"Extra right click replayed");
+   transport.click(f,x,y,true);
+   ps2::st32(0xadea30,0x2000);
+   check(select_extra()==1,"queued Extra Back displaced native confirmation");
+   ps2::st32(0xadea30,0);
+   check(select_extra()==5,"suppressed Extra Back replayed after native release");
    const auto [x2,y2]=center(1);transport.click(f,x2,y2,false);
    check(select_extra()==1&&ps2::ld16(popup+1058)==1,"Extra click did not select the pointed viewer");
    ps2::st16(popup+1058,0);ep();
@@ -1799,7 +1892,39 @@ int main(int argc,char **argv){try{
    ps2::st32(O+3660,0x1400000);ps2::st32(O+3760,0x1401000);ps2::st32(O+3860,0x1402000);
    for(unsigned id:{1u,2u,7u})ps2::st8(0x1300000+256*id+73,5);
    flush();check(co.owner()==Owner::reyvateil&&!keyboard_lease_active(),"Reyvateil separate lifetime");
-   auto rp=[&](bool ok=true,bool image=true){reyv_capture=gallery_capture=true;gallery_skip_image=!image;gallery_image_packets=0;c={};c.budget=1000000;c.r[4].w[0]=CTX;c.r[5].w[0]=O;c.r[29].w[0]=O-(ps2::ld16(O+2)==4?208u:ps2::ld16(O+2)==1?128u:48u);c.r[31].w[0]=0x13cd50;reyv_draw(c,0,0);reyv_capture=gallery_capture=false;gallery_skip_image=false;check(c.pc==0x13cd50&&gallery_image_packets==(image?1u:0u),"Reyvateil actual image path");auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f,ok);flush();};
+   auto rp=[&](bool ok=true,bool image=true,bool pointer=false){reyv_capture=gallery_capture=true;gallery_skip_image=!image;gallery_image_packets=0;c={};c.budget=1000000;c.r[4].w[0]=CTX;c.r[5].w[0]=O;c.r[29].w[0]=O-(ps2::ld16(O+2)==4?208u:ps2::ld16(O+2)==1?128u:48u);c.r[31].w[0]=0x13cd50;reyv_draw(c,0,0);reyv_capture=gallery_capture=false;gallery_skip_image=false;check(c.pc==0x13cd50&&gallery_image_packets==(image?1u:0u),"Reyvateil actual image path");
+    auto f=ps2::frame_count()+1;
+    if(pointer) ::submit(f);
+    else {
+     clock_at(f);
+     co.on_frame_submitted(ram,f,false);
+    }
+    ack(f,ok);
+    flush();
+   };
+   const auto point_viewer=[&](bool options,unsigned row,bool click) {
+    ps2::st32(0xadea30,0);
+    ps2::st32(0xadea28,0);
+    rp(true,true,true);
+    check(fixture_visible_geometry && fixture_visible_geometry->count==3,"viewer popup roster");
+    const auto &r=fixture_visible_geometry->bounds[row];
+    const int x=int((r.left+r.right)/2), y=int((r.top+r.bottom)/2);
+    if(click) transport.click(ps2::frame_count(),x,y,false);
+    else transport.hover_window(ps2::frame_count(),x,y,{0,0,65536,65536},transport.environment().viewport_revision);
+    reyv_child_calls=reyv_song_calls=0;
+    reyv_capture=gallery_capture=true;
+    c={};
+    c.budget=1000000;
+    c.r[4].w[0]=O;
+    c.r[29].w[0]=O-(options?128:48);
+    c.r[31].w[0]=0x13cd18;
+    (options ? reyv_child_update : reyv_update)(c,0,0);
+    reyv_capture=gallery_capture=false;
+    check(c.pc==0x13cd18 && ps2::ld16(O+(options?2532:1452)+1058)==row,"viewer pointed row");
+    check(!reyv_child_calls && reyv_song_calls==unsigned(click),"viewer hover or click activated wrong action");
+    sync();
+    flush();
+   };
    rp();check(keyboard_lease_active(),"Reyvateil actual image ACK");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Reyvateil invented pointer");
    rp(false);check(keyboard_lease_active(),"failed Reyvateil Present revoked the still-visible lease");rp();rp(true,false);check(!keyboard_lease_active(),"Reyvateil skipped image");rp();
    for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1452u,1464u,1468u,1476u,2504u,2508u,2516u,2522u,2528u,3612u,3616u,3624u,3632u,7076u,7136u,7152u}){auto v=ps2::ld32(O+off);ps2::st32(O+off,v^(off==2516?256:1));flush();check(!keyboard_lease_active(),"Reyvateil source drift");ps2::st32(O+off,v);flush();check(!keyboard_lease_active(),"Reyvateil repair inherited ACK");rp();}
@@ -1809,6 +1934,8 @@ int main(int argc,char **argv){try{
    reyv_available=7;initialize();sync();flush();rp();
    for(unsigned stage:{1u,2u,3u,4u,5u}){ps2::st16(O+2,stage);flush();check(!keyboard_lease_active(),"Reyvateil unqualified stage");ps2::st16(O+2,0);flush();check(!keyboard_lease_active(),"Reyvateil stage return reused ACK");rp();}
    ps2::st32(0xadea28,32768);rp();check(keyboard_lease_active(),"Reyvateil root Square wrongly hidden");ps2::st32(0xadea28,0);
+   point_viewer(false,1,false);
+   point_viewer(false,0,false);
    for(unsigned key:{64u,64u,16u,8192u,16384u}){
     ps2::st16(0xadea42,0);ps2::st16(0xadea46,0);ps2::st32(0xadea30,key);ps2::st32(0xadea28,key);auto row=ps2::ld16(W+1030);reyv_child_calls=0;reyv_capture=gallery_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd18;reyv_update(c,0,0);reyv_capture=gallery_capture=false;
     check(c.pc==0x13cd18&&c.r[2].sw[0]==(key==16384?1:-1),"Reyvateil original Cancel");if(key==64)check(ps2::ld16(W+1030)==row+1,"Reyvateil original Down");if(key==16)check(ps2::ld16(W+1030)==row-1,"Reyvateil original Up");check(reyv_child_calls==(key==8192?1u:0u),"Reyvateil original child dispatch");sync();flush();rp();
@@ -1822,6 +1949,10 @@ int main(int argc,char **argv){try{
     reyv_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-128;c.r[31].w[0]=0x13cca4;reyv_child_initialize(c,0,0);reyv_capture=false;check(c.pc==0x13cca4,"Reyvateil option initializer return");flush();check(!keyboard_lease_active(),"Reyvateil option opening inherited root ACK");
     for(unsigned tick=0;tick<16;++tick){reyv_capture=true;c={};c.budget=1000000;c.r[4].w[0]=CTX;c.r[5].w[0]=Q;c.r[29].w[0]=O-320;c.r[31].w[0]=0x765432;reyv_popup_draw(c,0,0);reyv_capture=false;}
     rp();check(keyboard_lease_active(),"Reyvateil options image ACK");
+    point_viewer(true,1,false);
+    point_viewer(true,2,true);
+    ps2::st16(V+1030,0);
+    rp();
     for(unsigned address:{O-56,O-96,O+834}){const auto old=ps2::ld32(address);ps2::st32(address,old^1);flush();check(!keyboard_lease_active(),"Reyvateil nested return chain drift");ps2::st32(address,old);flush();check(!keyboard_lease_active(),"Reyvateil nested repair reused ACK");rp();}
     rp(false);check(keyboard_lease_active(),"failed Reyvateil options Present revoked the still-visible lease");rp();rp(true,false);check(!keyboard_lease_active(),"Reyvateil options missing image");rp();
     ps2::st32(0xadea28,32768);rp();check(keyboard_lease_active(),"Reyvateil options Square wrongly hides overlay");ps2::st32(0xadea28,0);

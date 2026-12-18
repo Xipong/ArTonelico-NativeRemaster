@@ -19,7 +19,7 @@ import sys
 import tempfile
 import unittest
 from retail_test_inputs import private_path
-from aot_slices import dispatch_source, external_stubs, unit_source
+from aot_slices import block, dispatch_source, external_stubs, unit_source
 from native_compilation_fixture import compilation, compile_until, assert_raw_mutations_rejected
 from ui_source_oracle import write_ui_text_fixture
 
@@ -51,7 +51,7 @@ def command(args, **kwargs):
     return p
 
 
-def make_slices(folder, output, *, elf_path=ELF):
+def make_slices(folder, output, *, elf_path=ELF, choices=False):
     # Every included instruction is from the actual staged AOT. Unknown
     # callees throw; there are no native-consumer success stubs.
     spans = {
@@ -69,6 +69,13 @@ def make_slices(folder, output, *, elf_path=ELF):
         '0086': [(0x31ad94,0x31ada8)],
         '00B5': [(0x3d6f50,0x3d71a0),(0x3d7350,0x3d7508)],
     }
+    if choices:
+        # Capture the EVD menu after it has stored every row and the anchor.
+        spans['0022'] = [(0x18bdd0, 0x18c000)]
+        spans['0023'] = [(0x18c000, 0x18c008)]
+        spans['006F'].append((0x2beb0c, 0x2bec40))
+        spans['0007'].extend([(0x11e6d4, 0x11e7ac), (0x11f3d0, 0x11f540)])
+        spans['000F'].insert(0, (0x13d268, 0x13d27c))
     parts = ['#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n#include "at1_text_layout.hpp"\n#include "at1_help_layout.hpp"\n#include "units.hpp"\n#include <stdexcept>\n']
     ins.PROFILE.validate(elf_path.read_bytes())
     parts.append('#include "at1_ui_bindings.hpp"\n')
@@ -83,13 +90,15 @@ def make_slices(folder, output, *, elf_path=ELF):
         src = sources[unit]
         body = ''
         for lo, hi in ranges:
-            raw = src[src.index(f'L_{lo:08X}:'):src.index(f'L_{hi:08X}:')]
+            raw = block(src, lo, hi if hi & 0x3fff else None)
             receipt[f'{unit}:{lo:08x}-{hi:08x}'] = hashlib.sha256(raw.encode()).hexdigest()
             raw = raw.replace('L_00131C90:\n', 'L_00131C90:\n    fixture_dialogue_packet(c);\n', 1)
             raw = raw.replace('ps2::at1_dialogue_pointer::session().finish_balloon(', 'fixture_balloon_return(')
             body += raw
             if unit in ('0004', '0005', '0006', '0070') or lo == 0x13e864:
                 body += f'L_{hi:08X}: throw std::runtime_error("omitted UI text fallthrough {hi:08X}");\n'
+        if unit == '0023':
+            body += 'L_0018C008: c.pc = 0x1fff000; return;\n'
         if unit == '006F':
             body += 'L_002BF218: throw std::runtime_error("EXPECTED menu producer boundary 2bf218");\n'
             body += 'L_002BF694: throw std::runtime_error("EXPECTED field card return 2bf694");\n'

@@ -3,17 +3,20 @@
 Executes exact type14 geometry producer and original stage-0 actor mapping.
 GS submission/effect endpoints are recording boundaries, not simulated gameplay.
 """
-import hashlib,os,shlex,subprocess,tempfile
+import hashlib, os
 from pathlib import Path
+from items_kernel_sources import run_items_kernel
 import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
+TARGET_PIN='cd859e252c945a2e8abea3770454e007020b05dea1b6b4a69808e63cb71794af'
+
 def source_parts():
  raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
  src={u:(raw/f'unit_{u}.cpp').read_text() for u in ('0005','0006','008A')}
  assert hashlib.sha256(src['0005'].encode()).hexdigest()==old.PINS['0005']
  assert hashlib.sha256(src['0006'].encode()).hexdigest()==old.PINS['0006']
  assert hashlib.sha256(src['008A'].encode()).hexdigest()==TARGET_PIN
- prefix=(ROOT/'tests/items_pointer_fixture.cpp').read_text().split('constexpr unsigned R=')[0]
+ prefix='#include "fixtures/ee_slice.hpp"\n#include "at1_items_pointer.hpp"\nusing namespace ps2;\nnamespace rp=ps2::at1_items_pointer;\n'
  prefix+='''
 #include "at1_items_target.hpp"
 namespace target=ps2::at1_items_target;
@@ -53,7 +56,7 @@ void draw(){
  bodies=old.wrap('geometry',producer)+old.wrap('geometry_return','if(entry==76)goto L_00119030;\n'+old.part(src['0006'],0x118fe4,0x119060))+old.wrap('tail',old.part(src['0005'],0x1163b0,0x116420))+old.wrap('consumer',old.part(src['008A'],0x328050,0x32818c))
  end='''
 int main(int argc,char**argv){try{
- std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
+ ee_fixture::load_retail_payload(argv[1],g_ram);
  fixture();draw();const auto live=bridge.binding();check(!bridge.lifetime(ram(),{P,7,true},0x3285d8,T-16),"unrelated ctor admitted");check(bridge.binding()==live&&bridge.hit(ram(),shown,250,30,5)==0,"unrelated ctor erased modal owner");check(frames==8&&fills==8,"all actual type14 frames and fills");
  for(int i=0;i<8;++i){auto r=shown.cards[i].rect;check(r.left==240+190*(i/4)&&r.top==20+95*(i%4),"actual scaled packet geometry");int ordinal=target::selector_ordinal(i);check(bridge.hit(ram(),shown,r.left+10,r.top+10,5)==ordinal,"card to row-major target");check(target::physical_card(ordinal)==i,"inverse mapping");}
  check(bridge.hit(ram(),shown,431,30,5)<0,"overlapping two-pixel frame seam rejects");
@@ -68,16 +71,6 @@ int main(int argc,char**argv){try{
 '''
  return prefix,bodies,end
 
-def main():
- prefix,bodies,end=source_parts()
- with tempfile.TemporaryDirectory() as d:
-  d=Path(d);p=d/'target.cpp';p.write_text(prefix+bodies+end);exe=d/'target'
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(p),str(ROOT/'native/at1_items_target.cpp'),'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=120)
-  subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)
-TARGET_PIN='63b457cd709320491467f222e4b1a3130e812852436750a6e15ec3606f480b0d'
-
 def test_items_target(raw_aot):
-    main()
-
-
-if __name__=='__main__':main()
+ prefix,bodies,end=source_parts()
+ run_items_kernel(prefix+bodies+end, os.environ['AT1_ELF'], optimization='-O1', owners=(ROOT/'native/at1_items_target.cpp',))

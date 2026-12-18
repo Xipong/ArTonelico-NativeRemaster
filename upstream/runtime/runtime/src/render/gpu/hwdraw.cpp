@@ -4,14 +4,39 @@
 namespace ps2::renderer::gpu::hw {
 
 bool scene_init(Context &ctx) {
+    if (live::SC.on) return live::LV.ctx.device==ctx.device;
     live::world_uv_releases.reopen();
     if (!init_scene(ctx)) return false;
-    live::surface_resampler.prepare(ctx.device);
     FixedRasterInputs fixed;
     const bool interlock=at1VkDeviceHasOrderedFragmentInterlock(ctx.device) && live::native_depth_sync.prepare_interlock();
     if (!prepare_field_inputs(fixed,interlock)) return false;
     prepare_map_inputs(ctx,fixed);
     prepare_sprite_inputs(ctx,fixed);
+    // The pair is the same ordered RGBA/R32 target already used by World,
+    // with the ordinary Screen material layout in front of it. Interlock
+    // and devices without framebuffer fetch retain the snapshot path.
+    if (g_gpu.local_color_pl && g_gpu.map_ordered_local && g_gpu.map_ordered_target_layout) {
+        g_gpu.screen_pair_layout=make_raster_layout(ctx,{g_gpu.render_layout,g_gpu.map_ordered_target_layout});
+        g_gpu.screen_pair_module=at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_RasterScreenPair);
+        if (!g_gpu.screen_pair_layout || !g_gpu.screen_pair_module) return false;
+        Look pair;
+        pair.native_compose=pair.zwrite=true;
+        pair.ztest=1;
+        pair.mask=7;
+        // Native framebuffer charts never sample decoded texture mips.
+        for (auto filter:{SurfaceSampling::fixed_point,SurfaceSampling::level_zero}) {
+            pair.surface_sampling=filter;
+            build_pipeline(pair,false,PipelineUse::Collect,WorldPath::none,true);
+        }
+        pair.surface_sampling=SurfaceSampling::none;
+        for (const bool sloped:{false,true}) {
+            pair.sloped_depth=sloped;
+            for (const bool stock:{false,true}) {
+                pair.stock_level_zero=stock;
+                build_pipeline(pair,false,PipelineUse::Collect,WorldPath::none,true);
+            }
+        }
+    }
     // Field and ordered-map programs used to occupy a serial tail after
     // the compiler lanes had joined. Submit their signatures to those same
     // bounded lanes, then publish only cheap immutable material instances.
@@ -20,10 +45,11 @@ bool scene_init(Context &ctx) {
     sprite_materials(fixed,PipelineUse::Collect);
     prepare_scene_pipelines();
     prepare_native_scene_pipelines();
-    compile_raster_programs();
+    if (!compile_scene_programs()) return false;
     field_materials(fixed,PipelineUse::Draw);
     map_materials(fixed,PipelineUse::Draw);
     sprite_materials(fixed,PipelineUse::Draw);
+    live::SC.on=true;
     return true;
 }
 
@@ -39,6 +65,30 @@ void scene_reset_work() {
     SC.selection = nullptr;
 }
 
+static void reset_world_storage() {
+    using namespace live;
+    world_geometry_pages.reset();
+    world_index_streams={};
+    world_material_buffers.clear();
+    world_material_cursor={};
+    world_material_device=nullptr;
+    world_materials.reset();
+    world_parameters.reset();
+    world_floor_polygons.reset();
+    world_floor_indices.reset();
+    world_identity_roster.reset();
+    world_camera_leases={};
+    next_world_camera=last_world_camera=0;
+    world_cameras.reset();
+    world_models.reset();
+    field_model_parameters={};
+    for(auto &arena:world_uv_values)arena.reset();
+    world_uv_operations.reset();
+    world_uv_constants.reset();
+    world_uv_literals.clear();
+    world_uv_literal_cursor={};
+}
+
 void scene_reset(bool source_replaced) {
     live::saved_colors.clear();live::saved_depths.clear();
     if (source_replaced) live::reset_scene_binding_caches();
@@ -47,70 +97,18 @@ void scene_reset(bool source_replaced) {
     scene_visual_reset();
     if(source_replaced) {
         live::LV.world_resources.clear();live::LV.world_states.clear();
-        live::world_geometry_pages.reset();live::world_index_streams={};
-        live::LV.world_images.clear();live::LV.world_image_cursor={};
-        live::world_material_buffers.clear();live::world_material_cursor={};live::world_material_device=nullptr;
-        live::world_materials.reset();
-        live::LV.world_sample_pose_pages={};live::LV.world_indirect_input_pages={};live::LV.world_vertex_pages={};live::LV.effect_camera_pages={};
-        live::world_parameters.reset();
-        live::world_floor_polygons.reset();live::world_floor_indices.reset();live::world_identity_roster.reset();live::world_single_pose_roster.reset();
-        live::world_camera_leases={};live::next_world_camera=live::last_world_camera=0;live::world_cameras.reset();
-        live::world_models.reset();live::field_model_parameters={};
-        for(auto &arena:live::world_uv_values)arena.reset();
-        live::world_uv_operations.reset();live::world_uv_constants.reset();
-        live::world_uv_literals.clear();live::world_uv_literal_cursor={};
+        live::LV.world_images.clear();
+        live::LV.world_image_cursor={};
+        live::LV.world_sample_pose_pages={};
+        live::LV.world_indirect_input_pages={};
+        live::LV.world_vertex_pages={};
+        live::LV.effect_camera_pages={};
+        reset_world_storage();
     }
     live::scene_party.discard();
     live::scene_portrait_discard(live::PortraitDiscard::All);
     for (auto &scene:std::views::values(live::native_targets))scene.invalidate();
-    live::SC.last_wide_source = 0;
     scene_reset_work();
-}
-
-void scene_release_writer() {
-    using namespace live;
-    auto &bank=SC.target();
-    // Complete groups keep their canonical color owner. Retained/current is
-    // derived from that identity, so switching the writer changes no group.
-    for(auto &group:scene_party.groups)
-        if(group.count && !group.attachment && !group.retained() &&
-           (!bank.gen->widescreen || group.gen!=bank.gen->id || group.target!=portrait_target()))group.discard();
-    for(auto &group:scene_portraits.groups)
-        if(group.count && !group.retained() && group.seal==kNoPortraitField &&
-           (!bank.gen->widescreen || bank.gen->logical_w!=640 || group.count!=group.source.reserved/2 ||
-            group.gen!=bank.gen->id || group.target!=portrait_target()))group.count=0;
-    bank.awaiting_source=true;
-    SC.detach();
-}
-
-live::SceneTarget *scene_retained_target(std::uint64_t resource,std::uint64_t depth_resource,
-                                                   bool needs_depth) {
-    using namespace live;
-    if(!resource || SC.selection || LV.prepared || LV.cursor)return nullptr;
-    if(!saved_colors.empty())admit_saved_color(resource);
-    auto *bank=retained_color(resource);
-    if(!bank || (bank->gen->admitted_layout==authored_scene::layout.load(std::memory_order_relaxed) &&
-       !bank->gen->chart_pending && bank->gen->scale!=LV.ctx.scale))return nullptr;
-    if(needs_depth && (!depth_resource || !bank->depth || !bank->gen->depth_owner ||
-       !bank->gen->depth || bank->gen->depth_owner->resource!=depth_resource))return nullptr;
-    return bank;
-}
-
-bool scene_resume_retained(live::SceneTarget *target) {
-    using namespace live;
-    if(!target)return false;
-    if(SC.target().valid && SC.target().gen) {
-        scene_release_writer();
-    } else if(SC.target().gen) {
-        // Invalidated writers can still be named by the pending source tape.
-        LV.retired.push_back(std::move(SC.target().gen));
-    }
-    SC.writer=target;
-    target->awaiting_source=false;
-    auto &generation=*target->gen;
-    generation.dialogue_paint={};
-    generation.portrait_paint={};
-    return true;
 }
 
 void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h,
@@ -125,7 +123,6 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
     scene_party.discard_unfinished_picture(true);
     scene_output=next;
     if(!SC.target().valid)SC.detach();
-    SC.last_wide_source=0;
 }
 
 void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h,
@@ -211,7 +208,7 @@ void scene_close_visual_roster(std::int64_t game_ns) {
         entry.canvas.events=OwnedScene::canvas_event(entry.canvas.events,{},{},game_ns);
 }
 
-std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_ns) {
+std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_ns,bool authored_only) {
     if(game_ns<0)throw std::invalid_argument("Visual publication requires authored game time");
     auto &sealed=live::LV.sealed_motion;
     if (!sealed || !picture || !layout || sealed->picture!=picture || sealed->layout!=layout) return {};
@@ -221,7 +218,36 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     // Repeated selection of an already published owner never rewrites it.
     auto &scene=const_cast<live::OwnedScene &>(static_cast<const live::OwnedScene &>(*sealed->scene));
     if (!scene.picture) scene.picture=picture;
-    if(!scene.events_published) {
+    // A cut can capture a complete bank, then retire its World before
+    // the first display seal. Resampling live membership at the later
+    // display time would erase the field underneath the remaining actors.
+    // Hand off that exact physical paint, never another bank or an already
+    // published scene whose independent motion history must stay live.
+    const auto &paint=sealed->source_recording;
+    if (paint && !scene.events_published && !scene.authored_frame_ns && !authored_only &&
+        !sealed->fixed_sample_ns && scene.geometry_current && paint->color()==sealed->target->color() &&
+        paint->generation()==sealed->target->generation() &&
+        std::ranges::any_of(scene.actions,[&](const auto &action) {
+            const auto *world=std::get_if<live::OwnedScene::World>(&action);
+            if (!world || !world->lifetime || !world->lifetime->explicit_retirement) return false;
+            const auto end=world->lifetime->retirement();
+            return scene.source_time_ns<end && end<=game_ns;
+        })) {
+        sealed->scene.reset();
+        sealed->source_recording.reset();
+        sealed->source_pixels_current=true;
+        return std::exchange(sealed,std::nullopt);
+    }
+    // The full-rate map already authored this exact simulation step.
+    // Bind only a fresh composition, never turn a previously live or
+    // dormant bank into a new snapshot at the later selector's timestamp.
+    if (authored_only && !sealed->fixed_sample_ns && !scene.events_published &&
+        !scene.authored_frame_ns && scene.picture==picture) {
+        scene.authored_frame_ns=game_ns;
+        scene_close_visual_roster(game_ns);
+    }
+    if (scene.authored_frame_ns) sealed->fixed_sample_ns=scene.authored_frame_ns;
+    if(!scene.events_published && !scene.authored_frame_ns) {
         if(!sealed->fixed_sample_ns)scene.publish_events(game_ns);
         else if(!scene.fixed_lifetimes) {
             // Bind even unregistered physical actions before a reader gets the
@@ -241,7 +267,7 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     // only when the complete tape starts at its own clear. A materialized
     // seed can contain pixels from an independently authored scene time.
     sealed->source_pixels_sample_invariant=scene.geometry->raster_only && !scene.seed;
-    if (sealed->fixed_sample_ns) {
+    if (sealed->fixed_sample_ns && !scene.authored_frame_ns) {
         if (!scene.fixed_publication) {
             auto snapshot=live::acquire_composition();
             snapshot->capture_fixed(scene);
@@ -264,38 +290,12 @@ bool scene_accepts_authored(std::uint64_t generation) noexcept {
         (LV.ops.empty() || LV.ops.back().after<=LV.at);
 }
 
-bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record,
-                  SceneDepthAccess depth,const ::at1::effect_author::Group *recipe,
-                  std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident) {
+static void append_work(live::SceneWork::AuthoredWork entry,bool writes_depth) {
     using namespace live;
-    const bool typed=bool(resident) && !owned && !record;
-    const bool callback=!resident && bool(owned) && record;
-    if ((!typed && !callback) || !scene_accepts_authored(generation)) return false;
     // Let the tape grow geometrically; reserving just one extra slot on
     // every append can repeatedly copy the full tape. Commit both entries
     // or undo the owned entry if tape insertion fails.
     const auto index=LV.authored.size();
-    SceneWork::AuthoredWork entry{std::move(owned),record,{},0,{}};
-    entry.resident=std::move(resident);
-    // Typed effects retain the group consumed by their visual owner. There
-    // is no optional capture that may disappear under allocation pressure.
-    bool motion_draw=false;
-    if(typed && (!recipe || recipe->surfaces.empty() || recipe->passes.empty()))
-        throw std::invalid_argument("Authored visual work has no owner group");
-    if (recipe && !recipe->surfaces.empty() && !recipe->passes.empty()) {
-        namespace author=::at1::effect_author;
-        const auto clear=std::holds_alternative<author::Clear>(recipe->passes.front());
-        const auto draws=std::span(recipe->passes).subspan(clear ? 1 : 0);
-        motion_draw=!draws.empty() && std::ranges::all_of(draws,[](const auto &p) {
-            if (const auto *mesh=std::get_if<author::MeshDraw>(&p)) return motion_draw_identity(*mesh);
-            if (const auto *quad=std::get_if<author::ImageQuad>(&p)) return motion_draw_identity(*quad);
-            return false;
-        });
-        motion_draw |= entry.resident && entry.resident->source_owner() && entry.resident->source_lifetime();
-        entry.motion=entry.resident ? entry.resident->authored_group() : nullptr;
-        if(!entry.motion)entry.motion=std::make_shared<const author::Group>(*recipe);
-        entry.motion_layout=authored_scene::layout.load(std::memory_order_acquire);
-    }
     try {
         LV.authored.push_back(std::move(entry));
         auto &op=push_op(LOp::Authored,SC.target().gen.get());
@@ -303,24 +303,47 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
         // serial even after its lease is released. Only the committed write
         // invalidates that exact version.
         op.g->sealed_color_serial=0;
-        op.g->requires_visual_scene |= typed;
         op.param=static_cast<std::uint32_t>(index);
-        op.surface_layout.depth=depth==SceneDepthAccess::may_write;
-        publish_depth_write(op.surface_layout.depth);
+        op.surface_layout.depth=writes_depth;
+        publish_depth_write(writes_depth);
         pointer_color_write(*op.g,ps2::renderer::input_source_frame());
-        op.motion_marked=motion_draw && bool(LV.authored.back().motion);
-        op.motion_owner_written=op.motion_marked || (recipe && std::ranges::any_of(recipe->passes,[](const auto &pass) {
-            if (const auto *m=std::get_if<::at1::effect_author::MeshDraw>(&pass)) return motion_draw_identity(*m);
-            if (const auto *q=std::get_if<::at1::effect_author::ImageQuad>(&pass)) return motion_draw_identity(*q);
-            return false;
-        }));
-        if (op.motion_marked) {
-            op.g->last_motion_op=LV.ops.size();
-            op.picture_layout=LV.authored.back().motion_layout;
-        }
     } catch (const std::bad_alloc &) {
         if (LV.authored.size()!=index) LV.authored.pop_back();
         throw;
+    }
+}
+
+bool scene_append(std::uint64_t generation,std::shared_ptr<const void> owned,RecordSceneWork record,SceneDepthAccess depth) {
+    if (!owned || !record || !scene_accepts_authored(generation)) return false;
+    append_work(live::SceneWork::Callback{std::move(owned),record},depth==SceneDepthAccess::may_write);
+    return true;
+}
+
+bool scene_append(std::uint64_t generation,live::OwnedScene::Authored resident) {
+    using namespace live;
+    namespace author=::at1::effect_author;
+    if (!resident || !scene_accepts_authored(generation)) return false;
+    const auto recipe=resident->authored_group();
+    if (!recipe || recipe->surfaces.empty() || recipe->passes.empty())
+        throw std::invalid_argument("Authored visual work has no owner group");
+    const auto moving=[](const auto &pass) {
+        if (const auto *m=std::get_if<author::MeshDraw>(&pass)) return bool(m->motion_part && m->motion_lifetime);
+        if (const auto *q=std::get_if<author::ImageQuad>(&pass)) return bool(q->motion_part && q->motion_lifetime);
+        return false;
+    };
+    const auto draws=std::span(recipe->passes).subspan(std::holds_alternative<author::Clear>(recipe->passes.front()));
+    const bool marked=(resident->source_owner() && resident->source_lifetime()) ||
+        (!draws.empty() && std::ranges::all_of(draws,moving));
+    const bool writes_depth=resident->writes_scene_depth();
+    const auto layout=authored_scene::layout.load(std::memory_order_acquire);
+    append_work(SceneWork::Effect{std::move(resident),layout},writes_depth);
+    auto &op=LV.ops.back();
+    op.g->requires_visual_scene=true;
+    op.motion_marked=marked;
+    op.motion_owner_written=marked || std::ranges::any_of(draws,moving);
+    if (marked) {
+        op.g->last_motion_op=LV.ops.size();
+        op.picture_layout=layout;
     }
     return true;
 }
@@ -371,8 +394,8 @@ void scene_submitted() {
     // of a sealed color lease; keep its allocation even if that Gen retires.
     for (auto &bank:std::views::values(native_targets)) recycle_source_snapshot(bank.gen.get());
     for (auto &old:LV.retired) recycle_source_snapshot(old.get());
-    LV.ops.clear();
-    LV.planned_clears=LV.device_work_end=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
+    LV.ops.clear();LV.world_draws.clear();
+    LV.planned_clears=LV.device_work_end=0;
     LV.authored.clear();
     LV.sealed_colors.clear();
     LV.cursor = 0;
@@ -508,8 +531,8 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     for (auto &op:LV.ops) if (op.kind==LOp::SceneCanvas) {
         release(op.canvas_group,at1VkDescriptorSetRelease);
     }
-    LV.ops.clear(); LV.authored.clear(); LV.sealed_colors.clear();
-    LV.planned_clears=LV.device_work_end=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
+    LV.ops.clear(); LV.world_draws.clear(); LV.authored.clear(); LV.sealed_colors.clear();
+    LV.planned_clears=LV.device_work_end=0;
     LV.sealed_motion.reset();
     LV.world_states.clear(); LV.world_resources.clear(); LV.world_images.clear();
     LV.world_sample_pose_pages={}; LV.world_indirect_input_pages={};LV.world_vertex_pages={};LV.effect_camera_pages={};
@@ -528,12 +551,9 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     for (auto *buffer:{&LV.vbuf,&LV.sbuf,&LV.dummy_buf}) release(*buffer,at1VkBufferRelease);
     for (auto *texture:{&LV.dummy_tex,&LV.dummy_depth}) release(*texture,at1VkTextureRelease);
     native_texture_decoder.reset(); native_depth_sync.reset(); surface_resampler.reset();
-    world_geometry_pages.reset(); world_index_streams={}; world_material_buffers.clear(); world_materials.reset();
-    world_parameters.reset(); world_models.reset(); field_model_parameters={};
-    world_camera_leases={}; next_world_camera=last_world_camera=0; world_cameras.reset();
-    world_floor_polygons.reset(); world_floor_indices.reset(); world_identity_roster.reset(); world_single_pose_roster.reset();
-    for (auto &arena:world_uv_values) arena.reset();
-    world_uv_operations.reset(); world_uv_constants.reset(); world_uv_literals.clear(); field_params.reset(); canvas_replay_params.reset();
+    reset_world_storage();
+    field_params.reset();
+    canvas_replay_params.reset();
     world_uv_releases.close();
 
     const auto pipelines=[&](auto &cache) {
@@ -544,24 +564,15 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     for(auto &program:raster_programs)release(program.pipeline,at1VkRenderPipelineRelease);
     raster_programs.clear();
     for (auto &cache:g_gpu.world_pipelines) pipelines(cache);
-    release(g_gpu.field_gather,at1VkRenderPipelineRelease);
-    release(g_gpu.world_feedback_gather,at1VkRenderPipelineRelease);
-    release(g_gpu.world_feedback_gather_stock,at1VkRenderPipelineRelease);
-    release(g_gpu.field_gather_d32,at1VkRenderPipelineRelease);
-    release(g_gpu.field_fold_d32,at1VkRenderPipelineRelease);
-    release(g_gpu.field_fold,at1VkRenderPipelineRelease);
-    release(g_gpu.field_ordered,at1VkRenderPipelineRelease);
-    release(g_gpu.map_ordered_pipeline,at1VkRenderPipelineRelease);
-    release(g_gpu.unlit_ordered_pipeline,at1VkRenderPipelineRelease);
-    release(g_gpu.map_ordered_stock,at1VkRenderPipelineRelease);
-    release(g_gpu.field_feedback_ordered,at1VkRenderPipelineRelease);
-    release(g_gpu.field_feedback_stock,at1VkRenderPipelineRelease);
-    release(g_gpu.field_color_interlock,at1VkRenderPipelineRelease);
-    release(g_gpu.field_ordered_read_only,at1VkRenderPipelineRelease);
-    release(g_gpu.sprite_ordered_pipeline,at1VkRenderPipelineRelease);
-    release(g_gpu.unlit_ordered_repeat_over,at1VkRenderPipelineRelease);
-    release(g_gpu.unlit_ordered_stock,at1VkRenderPipelineRelease);
-    for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_indirect_compact,&g_gpu.world_uv_pipeline,
+    for (auto *pipeline:{&g_gpu.field_gather,&g_gpu.world_feedback_gather,&g_gpu.world_feedback_gather_stock,
+                         &g_gpu.field_gather_d32,&g_gpu.field_fold_d32,&g_gpu.field_fold,&g_gpu.field_ordered,
+                         &g_gpu.map_ordered_pipeline,&g_gpu.unlit_ordered_pipeline,&g_gpu.map_ordered_stock,
+                         &g_gpu.field_feedback_ordered,&g_gpu.field_feedback_stock,&g_gpu.field_color_interlock,
+                         &g_gpu.field_ordered_read_only,&g_gpu.sprite_ordered_pipeline,
+                         &g_gpu.unlit_coverage_interlock,&g_gpu.unlit_coverage_repeat,
+                         &g_gpu.unlit_ordered_repeat_over,&g_gpu.unlit_ordered_stock})
+        release(*pipeline,at1VkRenderPipelineRelease);
+    for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_uv_pipeline,
                         &g_gpu.scene_canvas,&g_gpu.canvas_capture,&g_gpu.canvas_replay})
         release(*pipeline,at1VkComputePipelineRelease);
     release(g_gpu.world_indirect_output_group,at1VkDescriptorSetRelease);
@@ -573,7 +584,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     for (auto *layout:{&g_gpu.render_layout,&g_gpu.fork_alpha_layout,&g_gpu.world_layout,&g_gpu.world_camera_layout,
                       &g_gpu.map_ordered_target_layout,&g_gpu.sprite_ordered_layout,&g_gpu.paired_roster_inputs,&g_gpu.world_indirect_input,&g_gpu.world_indirect_output,
                       &g_gpu.world_uv_inputs,&g_gpu.world_uv_outputs,&g_gpu.scene_canvas_layout,
-                      &g_gpu.canvas_capture_layout,&g_gpu.canvas_replay_layout,&g_gpu.field_layout,&g_gpu.field_inputs_layout})
+                      &g_gpu.canvas_replay_layout,&g_gpu.field_layout,&g_gpu.field_inputs_layout})
         release(*layout,at1VkDescriptorSetLayoutRelease);
     release(g_gpu.covered_field_module,at1VkShaderModuleRelease);
     release(g_gpu.map_local_module,at1VkShaderModuleRelease);
@@ -582,6 +593,8 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.local_color_layout,at1VkDescriptorSetLayoutRelease);
     release(g_gpu.local_color_module,at1VkShaderModuleRelease);
     release(g_gpu.local_screen_module,at1VkShaderModuleRelease);
+    release(g_gpu.screen_pair_module,at1VkShaderModuleRelease);
+    release(g_gpu.screen_pair_layout,at1VkPipelineLayoutRelease);
     release(g_gpu.effect_projection_module,at1VkShaderModuleRelease);
     release(g_gpu.raster_utility_module,at1VkShaderModuleRelease);
     release(g_gpu.render_module,at1VkShaderModuleRelease);

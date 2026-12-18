@@ -171,18 +171,14 @@ void surface_state(ps2::state::Stream &state) {
             const auto &plane=planes[source.plane_indices[slot]];
             source.data.planes[slot]={plane.staging,plane.pixels};
         }
-        for(auto &source:sources) {
-            const auto floating=source.data.planes[2].pixels;
-            source.omit_raw=source.data.raster_depth ||
-                std::ranges::equal(source.data.planes[1].pixels,floating,{},std::identity{},checkpoint_raw_depth);
-        }
     }
     state.tag("surfaces");
     state.vec(bindings,[&](auto &b) {
         state.pod(b.color);state.pod(b.depth);state.pod(b.color_format);state.pod(b.depth_format);
         state.pod(b.width);state.pod(b.height);state.pod(b.display_chart);
         if(!b.color || !b.depth || !b.width || !b.height || b.width>4096 || b.height>4096 ||
-            (b.color_format!=PSMCT32 && b.color_format!=PSMCT24 && b.color_format!=PSMCT16) ||
+            (b.color_format!=PSMCT32 && b.color_format!=PSMCT24 && b.color_format!=PSMCT16 &&
+              (b.display_chart || b.color_format!=(PSMCT16|hw::kNativeFullRgb))) ||
             (b.depth_format!=PSMZ32 && b.depth_format!=PSMZ24 && b.depth_format!=PSMZ16S))
             throw std::runtime_error("invalid native surface owner snapshot");
     });
@@ -208,8 +204,19 @@ void surface_state(ps2::state::Stream &state) {
         const auto [owner,first]=depth_owners.try_emplace(binding.depth,index);
         const auto pixels=std::size_t(value.width)*value.height;
         if(state.saving()) {
+            auto &source=sources[index];
+            // Aliases normally borrow the very same mapped Z planes. Decide
+            // whether D32 reproduces every raw value once per distinct pair.
+            const auto raw=plane_pixels(index,1),floating=plane_pixels(index,2);
+            const auto same_plane=[&](unsigned slot) {
+                const auto a=plane_pixels(owner->second,slot),b=plane_pixels(index,slot);
+                return a.data()==b.data() && a.size()==b.size();
+            };
+            source.omit_raw=source.data.raster_depth ||
+                (!first && same_plane(1) && same_plane(2) ? sources[owner->second].omit_raw :
+                    std::ranges::equal(raw,floating,{},std::identity{},checkpoint_raw_depth));
             for(unsigned slot=0;slot<(first ? 3u : 1u);++slot) {
-                if(slot==1 && sources[index].omit_raw) {
+                if(slot==1 && source.omit_raw) {
                     state.count(0);
                     continue;
                 }
@@ -222,7 +229,7 @@ void surface_state(ps2::state::Stream &state) {
                 for(unsigned slot=1;slot<3;++slot) {
                     if(slot==1 && sources[index].omit_raw && sources[owner->second].omit_raw)continue;
                     const auto a=plane_pixels(owner->second,slot),b=plane_pixels(index,slot);
-                    if(a.size()!=b.size() || (a.data()!=b.data() && !std::ranges::equal(a,b)))
+                    if(!same_plane(slot) && !std::ranges::equal(a,b))
                         throw std::runtime_error("inconsistent shared native depth");
                 }
             }
@@ -283,6 +290,11 @@ void surface_state(ps2::state::Stream &state) {
                 hw::scene_surface_owner(binding.color,pinned);
         }
         hw::scene_restore_surface_values(std::move(values));
+        // A load (including rollback) can reuse earlier frame numbers on
+        // the same drawable. Retire both the composed HUD and the window
+        // staging watermark, not the immutable payloads held by GPU jobs.
+        g_hud_builder.reset();
+        g_window_pictures.reset();
     }
 }
 

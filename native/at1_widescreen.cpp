@@ -1,6 +1,7 @@
 #include "at1_retail_elf.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_inventory_quantity.hpp"
+#include "at1_item_sheet.hpp"
 #include "at1_guest_source_ram.hpp"
 #include "at1_crafting_pointer.hpp"
 #include "at1_ui_owner.hpp"
@@ -15,6 +16,7 @@
 #include "at1_hud_source.hpp"
 #include "at1_ui_texture_source.hpp"
 #include "at1_ui_screen.hpp"
+#include "at1_effect_geometry.hpp"
 #include "at1_title_captions.hpp"
 #include "at1_dialogue_scene.hpp"
 #include "at1_window_ui.hpp"
@@ -417,7 +419,24 @@ FramePresentation Patch::finish_frame(std::uint64_t id) noexcept {
 
 using ::at1::ui_coordinates::source::wide_gs_xyz;
 
-std::uint64_t Patch::panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept {
+namespace {
+bool result_pane_sprite(std::uint32_t sprite,const screen_source::Draw &draw) noexcept {
+    // The pinned retail result pane uses its own face, lettering and plate
+    // descriptor tables (textures 794..798). Leave the separate animated top
+    // ribbon alone: it is not part of either sliding pane.
+    const auto row=[sprite](unsigned first,unsigned last) {
+        return sprite>=first && sprite<=last && (sprite-first)%20==0;
+    };
+    if(!(row(0x49e194,0x49e284) || row(0x49e2b0,0x49e350) ||
+         row(0x49e378,0x49e3a0) || row(0x49e3c8,0x49e3f0) ||
+         row(0x49e418,0x49e440) || row(0x49e468,0x49e508) ||
+         row(0x49e530,0x49e724)))return false;
+    const auto texture=ld16(sprite);
+    return texture>=794 && texture<=798 &&
+        draw.texture.image.object==0xadeae0u+320u*texture;
+}
+
+bool template_sprite(std::uint32_t sprite) noexcept {
     // Exact style-0 template 4177b0: body/fill, three-piece name frame,
     // pre-rendered name images (165 records, terminator at 410c64), and tails.
     // 119060 -> 1163b0 -> 116588 selects these resources BEFORE the existing
@@ -430,16 +449,18 @@ std::uint64_t Patch::panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept
     const auto records = [sprite](std::uint32_t first, std::uint32_t last) {
         return sprite >= first && sprite <= last && (sprite-first)%20 == 0;
     };
-    const bool selected = records(0x410dd0, 0x410e84) || // nine-patch + fill
-                          records(0x410d80, 0x410da8) || // name-frame caps/fill
-                          records(0x40ff80, 0x410c50) || // native name images
-                          records(0x410d2c, 0x410d54) || // ordinary tails
-                          records(0x412220, 0x412248) || // menu third layer
-                          records(0x412270, 0x412298) || // menu normal caps/fill
-                          records(0x4122c0, 0x4122e8);   // menu selected caps/fill
-    if (!selected || !compose_ui()) return xyz;
-    ++frame_ui_;
-    return wide_gs_xyz(xyz);
+    return records(0x410dd0, 0x410e84) || // nine-patch + fill
+           records(0x410d80, 0x410da8) || // name-frame caps/fill
+           records(0x40ff80, 0x410c50) || // native name images
+           records(0x410d2c, 0x410d54) || // ordinary tails
+           records(0x412220, 0x412248) || // menu third layer
+           records(0x412270, 0x412298) || // menu normal caps/fill
+           records(0x4122c0, 0x4122e8);   // menu selected caps/fill
+}
+}
+
+std::uint64_t Patch::panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept {
+    return template_sprite(sprite) ? text_xyz(xyz) : xyz;
 }
 
 namespace {
@@ -464,6 +485,17 @@ bool indexed_sprite(std::uint32_t descriptor,std::uint32_t sprite) noexcept {
 }
 bool stack_fits(std::uint32_t sp, unsigned bytes) noexcept {
     return sp && !(sp&15) && sp<=kRamSize-bytes;
+}
+
+bool result_pane_text(const Cpu &c,unsigned root) noexcept {
+    const auto sp=c.r[29].w[0];
+    if(!stack_fits(sp,root+8) || ld64(sp+root-40)!=0x1163f4)return false;
+    switch(ld64(sp+root)) {
+    case 0x322e28:return ld32(0x322e20)==0x0c0458ec; // Money panel
+    case 0x322ef8:return ld32(0x322ef0)==0x0c0458ec; // Party + EXP
+    case 0x323e8c:return ld32(0x323e84)==0x0c0458ec; // Item reward list
+    default:return false;
+    }
 }
 
 // 118b58 (type 0) -> 114a28 (32-byte wrapper) -> 1147e8 (64).
@@ -601,54 +633,7 @@ bool title_sprite(std::uint32_t sp, std::uint32_t record, std::uint32_t sprite) 
     const unsigned index=ld16(record+8);
     return index<count && sprite==atlas+index*20;
 }
-}
 
-std::uint64_t Patch::panel_xyz(const Cpu &c, std::uint32_t sprite, std::uint64_t xyz) noexcept {
-    if (!compose_ui()) return xyz;
-    const auto sp=c.r[29].w[0];
-    return panel_xyz(sp,type0_descriptor(sp),sprite,xyz);
-}
-
-std::uint64_t Patch::panel_xyz(std::uint32_t sp,std::uint32_t descriptor,
-                               std::uint32_t sprite,std::uint64_t xyz) noexcept {
-    const auto records=[sprite](std::uint32_t a,std::uint32_t b) {
-        return sprite>=a && sprite<=b && (sprite-a)%20==0;
-    };
-    // Only the new source-bound packet wrappers admit these families. Old
-    // generated units keep their former behavior rather than a half-upgrade.
-    const bool decoration=records(0x411020,0x4110d4) ||
-        records(0x411480,0x4114a8) || records(0x4114d0,0x4114f8) ||
-        records(0x411520,0x411548) || records(0x411890,0x4118b8) ||
-        records(0x4118e0,0x411908) || sprite==0x41207c;
-    if (decoration) {
-        const auto result=text_xyz(xyz);
-        if (sprite>=0x411480u && sprite<=0x411548u) {
-            const auto offset=sprite-0x411480u;
-            auto &pair=list_endpoints_[offset/80*3+(offset%80)/20];
-            pair.first=pair.second;pair.second=std::uint32_t(result);
-            pair.count=std::min(pair.count+1,2u);
-        }
-        return result;
-    }
-    if (dialogue_advance_sprite(sp,sprite)) {
-        ++frame_ui_;
-        return memory_card_advance(sp)?xyz:right_anchored_xyz(xyz);
-    }
-    if (descriptor) {
-        if (encounter_gauge_sprite(sp,descriptor,sprite)) {
-            ++frame_ui_;
-            return classic_camp_encounter(sp+encounter_tail_frame_bytes)?xyz:right_anchored_xyz(xyz);
-        }
-        // Preserve the authored 4:3 title inside the wide viewport without
-        // changing the whole frame's DAR, guest layout, or click mapping.
-        if (title_sprite(sp,descriptor,sprite)) return text_xyz(xyz);
-        if (list_descriptor(descriptor,0) && indexed_sprite(descriptor,sprite))
-            return text_xyz(xyz);
-    }
-    return panel_xyz(sprite,xyz); // unchanged source-bound decoration families
-}
-
-namespace {
 bool category_descriptor(std::uint32_t descriptor, unsigned type) noexcept {
     if (descriptor<0x421260 || descriptor>=0x421260+35*48 ||
         (descriptor-0x421260)%48 || ld16(descriptor+12)!=type) return false;
@@ -669,17 +654,8 @@ bool category_arrow_call(const Cpu &c) noexcept {
 }
 }
 
-std::uint64_t Patch::category_panel_xyz(const Cpu &c, std::uint32_t sprite,
-                                      std::uint64_t xyz) noexcept {
-    if (!compose_ui()) return xyz;
-    const auto sp=c.r[29].w[0];
-    return category_panel_xyz(sp,type0_descriptor(sp),sprite,xyz);
-}
-
-std::uint64_t Patch::category_panel_xyz(std::uint32_t sp,std::uint32_t descriptor,
-                                        std::uint32_t sprite,std::uint64_t xyz) noexcept {
-    if (category_descriptor(descriptor,0) && indexed_sprite(descriptor,sprite))
-        return text_xyz(xyz);
+Patch::Panel Patch::category_panel(std::uint32_t sp,std::uint32_t descriptor,std::uint32_t sprite) noexcept {
+    if (category_descriptor(descriptor,0) && indexed_sprite(descriptor,sprite)) return {Panel::center};
     // Type25's saved descriptor survives the strip's 80-byte frame and
     // 64-byte cap or 80-byte fill leaf. Type11 adds a 32-byte wrapper;
     // its nine-patch frame is 224 bytes;
@@ -693,18 +669,37 @@ std::uint64_t Patch::category_panel_xyz(std::uint32_t sp,std::uint32_t descripto
     };
     if (family(144,104,136,0x117e68,25,3) ||
         family(160,120,152,0x117e68,25,3)) {
-        const auto result=text_xyz(xyz);
-        if (sprite>=0x413318 && sprite<=0x413340 && (sprite-0x413318)%20==0) {
-            auto &pair=category_endpoints_[(sprite-0x413318)/20];
-            pair.first=pair.second;pair.second=std::uint32_t(result);
-            pair.count=std::min(pair.count+1,3u);
-        }
-        return result;
+        if (sprite>=0x413318 && sprite<=0x413340 && (sprite-0x413318)%20==0)
+            return {Panel::center,&category_endpoints_[(sprite-0x413318)/20]};
+        return {Panel::center};
     }
     if (family(320,280,312,0x11715c,11,10) ||
         family(336,296,328,0x11715c,11,10) ||
-        family(224,184,216,0x11715c,11,10)) return text_xyz(xyz);
-    return panel_xyz(sp,descriptor,sprite,xyz);
+        family(224,184,216,0x11715c,11,10)) return {Panel::center};
+    const auto records=[sprite](std::uint32_t a,std::uint32_t b) {
+        return sprite>=a && sprite<=b && (sprite-a)%20==0;
+    };
+    // Only the new source-bound packet wrappers admit these families. Old
+    // generated units keep their former behavior rather than a half-upgrade.
+    const bool decoration=records(0x411020,0x4110d4) ||
+        records(0x411480,0x4114a8) || records(0x4114d0,0x4114f8) ||
+        records(0x411520,0x411548) || records(0x411890,0x4118b8) ||
+        records(0x4118e0,0x411908) || sprite==0x41207c;
+    if (decoration) {
+        if (sprite>=0x411480u && sprite<=0x411548u) {
+            const auto offset=sprite-0x411480u;
+            auto &pair=list_endpoints_[offset/80*3+(offset%80)/20];
+            return {Panel::center,&pair,2};
+        }
+        return {Panel::center};
+    }
+    if (dialogue_advance_sprite(sp,sprite))
+        return {memory_card_advance(sp)?Panel::stock:Panel::right};
+    if (descriptor && encounter_gauge_sprite(sp,descriptor,sprite))
+        return {classic_camp_encounter(sp+encounter_tail_frame_bytes)?Panel::stock:Panel::right};
+    if (descriptor && (title_sprite(sp,descriptor,sprite) ||
+        (list_descriptor(descriptor,0) && indexed_sprite(descriptor,sprite)))) return {Panel::center};
+    return {template_sprite(sprite)?Panel::center:Panel::unknown};
 }
 
 std::uint64_t Patch::category_arrow_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
@@ -714,24 +709,26 @@ void Patch::begin_category_capture() noexcept { category_endpoints_={}; }
 
 bool Patch::consume_category_row(std::uint32_t x,std::uint32_t y,
                                  std::uint32_t width) noexcept {
-    const auto captured=category_endpoints_;
+    const bool match=compose_ui() && (width==42*16 || width==14*16) &&
+        strip_matches(category_endpoints_.data(),0x413318,x,y,width,46*16);
     begin_category_capture();
-    constexpr std::uint32_t atlas=0x413318,height=46*16;
-    if (!compose_ui() || (width!=42*16 && width!=14*16) ||
-        x>65535-width || y>65535-height) return false;
-    const auto left=std::uint32_t(ld16(atlas+10))*16;
-    const auto right=std::uint32_t(ld16(atlas+50))*16;
-    if (!left || !right || left+right>=width ||
-        std::uint32_t(ld16(atlas+12))*16!=height ||
-        std::uint32_t(ld16(atlas+32))*16!=height ||
-        std::uint32_t(ld16(atlas+52))*16!=height) return false;
-    const std::uint32_t starts[]{x,x+left,x+width-right};
-    const std::uint32_t ends[]{x+left,x+width-right,x+width};
-    for (unsigned part=0;part<3;++part) {
-        const auto &pair=captured[part];
-        if (pair.count!=2 || pair.first!=std::uint32_t(wide_gs_xyz((std::uint64_t(y)<<16)|starts[part])) ||
-            pair.second!=std::uint32_t(wide_gs_xyz((std::uint64_t(y+height)<<16)|ends[part]))) return false;
-    }
+    return match;
+}
+
+bool Patch::EndpointPair::matches(unsigned x,unsigned y,unsigned right,unsigned bottom) const noexcept {
+    return count==2 && first==std::uint32_t(wide_gs_xyz((std::uint64_t(y)<<16)|x)) &&
+        second==std::uint32_t(wide_gs_xyz((std::uint64_t(bottom)<<16)|right));
+}
+
+bool Patch::strip_matches(const EndpointPair *strip,unsigned atlas,unsigned x,unsigned y,
+                          unsigned width,unsigned height) const noexcept {
+    if (x>65535 || y>65535 || !height || width>65535-x || height>65535-y) return false;
+    const unsigned left=ld16(atlas+10)*16,right=ld16(atlas+50)*16;
+    if (!left || !right || left+right>=width) return false;
+    const unsigned edges[]{x,x+left,x+width-right,x+width};
+    for (unsigned i=0;i<3;++i)
+        if (unsigned(ld16(atlas+i*20+12))*16!=height ||
+            !strip[i].matches(edges[i],y,edges[i+1],y+height)) return false;
     return true;
 }
 
@@ -833,40 +830,39 @@ namespace {
 // owner. Recover it from the original list wrapper, then authenticate the
 // entire bounded Items-target call chain. Mode 5 has an extra animated overlay
 // and deliberately does not qualify for this complete mode-0 composition.
+constexpr unsigned card_types[]{14,0,15,0,21,0,0,42,20,0,20,0,20,0};
+
+bool valid_target_card(unsigned card) noexcept {
+    if (!card || (card&15) || card>kRamSize-5360 || !ld8(card+13) ||
+        ld16(card+104) || static_cast<std::int16_t>(ld16(card+112))<0 ||
+        ld32(card+212)!=0x411020 || ld32(card+228)!=192 || ld32(card+232)!=94 ||
+        ld32(card+212+std::size(card_types)*48)) return false;
+    // The copied list is mutable. Check all live types at draw and seal.
+    for (unsigned i=0;i<std::size(card_types);++i)
+        if (ld16(card+212+i*48+12)!=card_types[i]) return false;
+    return true;
+}
+
 bool target_card_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type,
                             std::uint32_t sprite=0) noexcept {
     if (!stack_fits(sp,2560) || ld32(sp+2216)!=0x1163f4 ||
         ld32(sp+2256)!=0x2c09b8 || ld32(sp+2464)!=0x2c18f4 ||
         ld32(sp+2520)!=0x2c22d4 || ld32(sp+2544)!=0x327d34) return false;
     const auto card=ld32(sp+2232);
-    if (!card || (card&15) || card>kRamSize-5360 || !ld8(card+13) ||
-        ld16(card+104)!=0 || static_cast<std::int16_t>(ld16(card+112))<0 ||
-        d<card+212 || d>=card+212+14*48 || (d-card-212)%48) return false;
-    constexpr unsigned types[]{14,0,15,0,21,0,0,42,20,0,20,0,20,0};
-    const auto index=(d-card-212)/48;
-    if (types[index]!=type || (type==0 && !indexed_sprite(d,sprite)) ||
-        ld32(card+212)!=0x411020 || ld32(card+228)!=192 || ld32(card+232)!=94 ||
-        ld32(card+212+14*48)!=0) return false;
-    // The copied list is mutable. Authenticate all live types before using
-    // the card for composition or recording a panel witness.
-    for (unsigned i=0;i<14;++i)
-        if (ld16(card+212+i*48+12)!=types[i]) return false;
-    return true;
+    return descriptor_in_table(d,card+212,std::size(card_types)) &&
+        card_types[(d-card-212)/48]==type && valid_target_card(card) &&
+        (type!=0 || indexed_sprite(d,sprite));
 }
 }
 
-std::uint64_t Patch::party_panel_xyz(const Cpu &c,std::uint32_t sprite,
-                                   std::uint64_t xyz) noexcept {
-    if (!compose_ui()) return xyz;
-    const auto sp=c.r[29].w[0];
-    if (at1_battle_hud::panel(sp,sprite)) { ++frame_ui_; return at1_battle_hud::right_xyz(xyz); }
-
+Patch::Panel Patch::panel(std::uint32_t sp,std::uint32_t sprite) noexcept {
+    if (at1_battle_hud::panel(sp,sprite)) return {Panel::battle};
     const auto type0=type0_descriptor(sp);
     if (type0 && stack_fits(sp,2528)) {
         if (descriptor_in_table(type0,shop_list,77) && indexed_sprite(type0,sprite) &&
-            shop_descriptor(sp+96,type0,0)) return text_xyz(xyz);
+            shop_descriptor(sp+96,type0,0)) return {Panel::center};
         if (descriptor_in_table(type0,shop_preview,19) && indexed_sprite(type0,sprite) &&
-            shop_preview_descriptor(sp+96,type0,0)) return text_xyz(xyz);
+            shop_preview_descriptor(sp+96,type0,0)) return {Panel::center};
     }
     if (sprite>=0x411570 && sprite<0x411570+10*20 && (sprite-0x411570)%20==0) {
         unsigned shop_d=0,shop_owner=0;
@@ -878,16 +874,13 @@ std::uint64_t Patch::party_panel_xyz(const Cpu &c,std::uint32_t sprite,
             shop_d=d;shop_owner=ld32(sp+bytes+2232)-2224;return true;
         };
         if (highlight(320,280,312) || highlight(336,296,328) || highlight(224,184,216)) {
-            const auto result=text_xyz(xyz);
             if (shop_owner_ && sprite<0x411570+9*20) {
                 if (shop_epoch_!=active_frame_ || shop_owner!=shop_owner_ ||
                     (shop_recording_ && shop_recording_!=shop_d)) shop_failed_=true;
                 shop_recording_=shop_d;
-                auto &pair=shop_endpoints_[(sprite-0x411570)/20];
-                pair.first=pair.second;pair.second=std::uint32_t(result);
-                pair.count=std::min(pair.count+1,3u);
+                return {Panel::center,&shop_endpoints_[(sprite-0x411570)/20]};
             }
-            return result;
+            return {Panel::center};
         }
     }
 
@@ -908,58 +901,71 @@ std::uint64_t Patch::party_panel_xyz(const Cpu &c,std::uint32_t sprite,
         (stack_fits(sp,112) && ld32(sp+64)==0x115928 &&
          family(112,40,96,0x117140)))) {
         const auto card=ld32(frame_sp+2232);
-        const auto result=category_panel_xyz(sp,type0,sprite,xyz);
         if (capture && descriptor==card+212 && card>=party_grid_+16 &&
             (card-party_grid_-16)%5360==0 && (card-party_grid_-16)/5360<8) {
             if (party_recording_ && party_recording_!=card) party_failed_=true;
             party_recording_=card;
-            auto &pair=party_endpoints_[(sprite-0x411020)/20];
-            pair.first=pair.second;pair.second=std::uint32_t(result);
-            pair.count=std::min(pair.count+1,3u);
+            // The type-14 atlas always belongs to the centred 411020 family.
+            return {Panel::center,&party_endpoints_[(sprite-0x411020)/20]};
         }
-        return result;
+    } else if (type0 && stack_fits(sp,2656) && target_card_descriptor(sp+96,type0,0,sprite)) {
+        return {Panel::center};
     }
-    if (type0 && stack_fits(sp,2656) && target_card_descriptor(sp+96,type0,0,sprite))
-        return text_xyz(xyz);
-    return category_panel_xyz(sp,type0,sprite,xyz);
+    return category_panel(sp,type0,sprite);
+}
+
+void Patch::EndpointPair::append(std::uint64_t xyz,unsigned limit) noexcept {
+    first=second;
+    second=std::uint32_t(wide_gs_xyz(xyz));
+    count=std::min(count+1,limit);
+}
+
+std::uint64_t Patch::party_panel_xyz(const Cpu &c,std::uint32_t sprite,std::uint64_t xyz) noexcept {
+    if (!compose_ui()) return xyz;
+    const auto p=panel(c.r[29].w[0],sprite);
+    if (!p.placement) return xyz;
+    ++frame_ui_;
+    if (p.capture) p.capture->append(xyz,p.limit);
+    if (p.placement==Panel::battle) return at1_battle_hud::right_xyz(xyz);
+    if (p.placement==Panel::right) return right_anchored_xyz(xyz);
+    return p.placement==Panel::center ? wide_gs_xyz(xyz) : xyz;
+}
+
+bool Patch::centered_number(unsigned sp) noexcept {
+    // Both alignment wrappers save the descriptor in r21 before replacing
+    // it with the digit string. Only the right wrapper handles type 20.
+    if (!stack_fits(sp,4352) || ld32(sp+4216)!=0x119a88 || ld32(sp+4336)!=0x118248) return false;
+    const auto d=ld32(sp+4280);
+    if (ld32(sp+4224)==0x11a848 && ld32(sp+4296)==0x11ba30)
+        return target_card_descriptor(sp+4352,d,21);
+    if (ld32(sp+4224)!=0x11a8f4 || ld32(sp+4296)!=0x11ba08) return false;
+    return list_descriptor(d,20) || target_card_descriptor(sp+4352,d,20) ||
+        (stack_fits(sp,4352+2432) && (shop_descriptor(sp+4352,d,20) ||
+         shop_footer_descriptor(sp+4352,d) || shop_preview_descriptor(sp+4352,d,20)));
+}
+
+bool Patch::centered_bar(unsigned sp) noexcept {
+    // Full original mode-0 type42 ->124430(32)->124484(176)->10f6a4(48).
+    // Both foreground and background strips are covered; only final X changes.
+    return stack_fits(sp,2816) && (ld32(sp+32)==0x1246d8 || ld32(sp+32)==0x12487c) &&
+        ld32(sp+200)==0x124458 && ld32(sp+240)==0x118f84 &&
+        target_card_descriptor(sp+256,ld32(sp+168),42);
 }
 
 std::uint64_t Patch::party_number_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
+    if (!compose_ui()) return xyz;
     const auto sp=c.r[29].w[0];
-    const bool wide=compose_ui();
-    if (wide && at1_battle_hud::number(sp)) {
-        ++frame_ui_;
-        return at1_battle_hud::right_xyz(xyz);
-    }
-    if(compose_ui() && stack_fits(sp,4352+2432) && ld32(sp+4216)==0x119a88 &&
-       ld32(sp+4224)==0x11a8f4 && ld32(sp+4296)==0x11ba08 &&
-       ld32(sp+4336)==0x118248 && (shop_descriptor(sp+4352,ld32(sp+4280),20) ||
-        shop_footer_descriptor(sp+4352,ld32(sp+4280)) ||
-        shop_preview_descriptor(sp+4352,ld32(sp+4280),20)))return text_xyz(xyz);
-    // Both right-aligned type20 and centred type21 retain the descriptor in
-    // their 64-byte alignment wrapper's saved r21, not the string-valued r21
-    // in the 4224-byte leaf. This does not admit other users of the font atlas.
-    if (compose_ui() && stack_fits(sp,6912) && ld32(sp+4216)==0x119a88 &&
-        ld32(sp+4336)==0x118248) {
-        const auto d=ld32(sp+4280);
-        const bool right=ld32(sp+4224)==0x11a8f4 && ld32(sp+4296)==0x11ba08;
-        const bool center=ld32(sp+4224)==0x11a848 && ld32(sp+4296)==0x11ba30;
-        if ((right && target_card_descriptor(sp+4352,d,20)) ||
-            (center && target_card_descriptor(sp+4352,d,21))) return text_xyz(xyz);
-    }
-    return list_number_xyz(c,xyz);
+    if (!at1_battle_hud::number(sp)) return centered_number(sp)?text_xyz(xyz):xyz;
+    ++frame_ui_;
+    return at1_battle_hud::right_xyz(xyz);
 }
 
 std::uint64_t Patch::party_bar_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
+    if (!compose_ui()) return xyz;
     const auto sp=c.r[29].w[0];
-    if (compose_ui() && at1_battle_hud::bar(sp)) { ++frame_ui_; return at1_battle_hud::right_xyz(xyz); }
-    // Full original mode-0 type42 ->124430(32)->124484(176)->10f6a4(48).
-    // Both foreground and background strips are covered; only final X changes.
-    if (!compose_ui() || !stack_fits(sp,2816) ||
-        (ld32(sp+32)!=0x1246d8 && ld32(sp+32)!=0x12487c) ||
-        ld32(sp+200)!=0x124458 || ld32(sp+240)!=0x118f84 ||
-        !target_card_descriptor(sp+256,ld32(sp+168),42)) return xyz;
-    return text_xyz(xyz);
+    if (!at1_battle_hud::bar(sp)) return centered_bar(sp)?text_xyz(xyz):xyz;
+    ++frame_ui_;
+    return at1_battle_hud::right_xyz(xyz);
 }
 
 namespace {
@@ -1335,6 +1341,75 @@ constexpr MenuBackdropTile menu_backdrop_edges[]{
     {0x419610,0x412758,51,477,192,163,256},
 };
 
+// 2bef50 opens the field menu. Its four lists are ordinary atlas sprites,
+// not a full-screen wipe. The steady menu and Items call the same list
+// renderer; only the opening wrapper is allowed to supply a motion key.
+void opening_tile(const Cpu &c,screen_source::Draw &draw) {
+    namespace coord=::at1::ui_coordinates::source;
+    const auto sprite=c.r[17].w[0],sp=c.r[29].w[0];
+    if(sprite<0x412480 || sprite>0x4127bc || !draw.frame || draw.count!=2 ||
+       draw.topology!=scene_source::WorldTopology::rectangle || !draw.textured || !draw.fixed_uv ||
+       draw.material_only || draw.canvas || draw.paint || draw.caption || draw.hud || draw.linear_cell ||
+       draw.effect_geometry || draw.texture.surface || !stack_fits(sp,2456) ||
+       ld64(sp+2312)!=0x1163f4 || ld64(sp+2352)!=0x11907c || ld64(sp+2368)!=0x2bf88c ||
+       ld64(sp+2432)!=0x2bef44 || ld64(sp+2448)!=0x2befe4)return;
+    const auto descriptor=type0_descriptor(sp),motion=ld32(sp+2384);
+    if(!motion || motion>kRamSize-180 || motion%4 || motion!=ld32(sp+2400)+44496 ||
+       ld64(sp+2408)!=44496)return;
+    struct List {unsigned first,count;};
+    constexpr List groups[]={{0x4194c0,6},{0x418f50,15},{0x419250,12},{0x419610,6}};
+    unsigned group=0;
+    while(group<4 && descriptor-groups[group].first>=48*groups[group].count)++group;
+    if(group==4 || (descriptor-groups[group].first)%48 || ld32(0x890bc0+4*group)!=groups[group].first ||
+       ld32(descriptor)!=sprite || ld32(descriptor+8) || ld32(descriptor+12))return;
+    const auto part=motion+44*group;
+    const auto x=std::int32_t(ld32(part+20)),y=std::int32_t(ld32(part+24));
+    const auto &a=draw.vertices[0],&b=draw.vertices[1];
+    if(x < -400 || x>400 || y < -300 || y>300 ||
+       a.x!=(coord::gs_origin_x+ld16(descriptor+4)+x)*16u ||
+       a.y!=(coord::gs_origin_y+ld16(descriptor+6)+y)*16u ||
+       b.x!=a.x+ld16(sprite+10)*16u || b.y!=a.y+ld16(sprite+12)*16u)return;
+    const auto &capture=at1_backdrop_source::pending_backdrop;
+    if(!capture.menu || !capture.snapshot)return;
+
+    // EE only. A capture owns one opening, including an early confirm/cancel.
+    // Stamp the whole call at its first tile: one list can straddle VBlank.
+    // A gap, a partial prior list or a restore must leave all four groups at
+    // their authored positions. No guest state or input areas are changed.
+    struct Point {int x,y;};
+    struct Opening {
+        std::weak_ptr<const at1_backdrop_source::Snapshot> capture;
+        std::uint64_t epoch{},frame{};
+        unsigned seen{};
+        bool paired{},two_steps{};
+        std::array<Point,4> earlier{},prior{},current{};
+    };
+    static Opening state;
+    if(descriptor==groups[0].first) {
+        state.two_steps=state.paired;state.earlier=state.prior;
+        state.paired=state.epoch==scene_source::visual_epoch && state.frame+1==draw.frame &&
+            state.capture.lock()==capture.snapshot && state.seen==39;
+        state.epoch=scene_source::visual_epoch;state.frame=draw.frame;
+        state.capture=capture.snapshot;state.seen=0;state.prior=state.current;
+    }
+    ++state.seen;
+    state.current[group]={x,y};
+    if(!state.paired || draw.frame!=state.frame || state.capture.lock()!=capture.snapshot)return;
+    const int dx=x-state.prior[group].x,dy=y-state.prior[group].y;
+    if((!dx && !dy) || std::abs(dx)>27 || std::abs(dy)>20)return;
+    auto key=std::make_shared<screen_source::EffectGeometry>();
+    key->slide={std::int8_t(dx),std::int8_t(dy)};
+    if(state.two_steps) {
+        const int px=state.prior[group].x-state.earlier[group].x;
+        const int py=state.prior[group].y-state.earlier[group].y;
+        if(std::abs(px)<=27 && std::abs(py)<=20) {
+            key->slide.prior_x=std::int8_t(px);key->slide.prior_y=std::int8_t(py);
+        }
+    }
+    key->count=draw.count;key->endpoint=draw.vertices;key->frame=draw.frame;
+    draw.effect_geometry=std::move(key);
+}
+
 std::optional<screen_source::Draw> extend_menu_backdrop(const Cpu &c,const screen_source::Draw &draw) {
     namespace coord=::at1::ui_coordinates::source;
     const auto scale=::at1::camera::active_x_scale();
@@ -1435,6 +1510,7 @@ void Patch::submit_screen(Cpu &c,screen_source::Draw &draw) {
         return;
     }
     if(compose_ui() && at1_battle_hud::submit_harmonics(c,draw,at1_ui_screen::publish))return;
+    opening_tile(c,draw);
     at1_ui_screen::publish(c,draw);
     if(compose_ui()) {
         if(const auto edge=extend_menu_backdrop(c,draw)) {
@@ -1461,12 +1537,31 @@ bool field_menu_plate(std::uint32_t sp,std::uint32_t sprite,unsigned kind) noexc
 }
 }
 
+int Patch::field_menu_text_dx16(const Cpu &c) const noexcept {
+    // 131C2C receives the completed glyph run from 13233C. Its font and
+    // descriptor live in the type-15 arm of the exact same menu row that
+    // emitted the plates and certified the pointer bounds. JP and translated
+    // glyphs share these endpoints; the guest pen records are never moved.
+    if(!compose_ui())return 0;
+    const auto dx=::at1::ui_coordinates::source::left_dock_delta();
+    if(!dx)return 0;
+    constexpr unsigned glyph_frame=48, draw_frame=2160, font_offset=464;
+    constexpr unsigned descriptor=at1_crafting_pointer::menu_template+3*48;
+    const auto sp=c.r[29].w[0],widget=sp+glyph_frame+draw_frame;
+    if(!stack_fits(sp,glyph_frame+draw_frame+2224) ||
+       c.r[29].d[0]!=sp || c.r[16].d[0]!=sp+glyph_frame || c.r[17].d[0]!=widget+font_offset ||
+       c.r[21].d[0]!=descriptor || ld64(sp+32)!=0x1324e0 || ld64(widget-16)!=0x117640 ||
+       ld32(descriptor)!=0x411100 || ld16(descriptor+12)!=15 ||
+       !at1_crafting_pointer::field_menu_row(guest_source_ram(),widget,descriptor))return 0;
+    return dx*::at1::ui_coordinates::source::gs_units;
+}
+
 void Patch::prepare_camp_timer(Cpu &c) noexcept {
     c.r[22].d[0] = camp_timer_x(c);
 }
 
-void Patch::observe_tiled_panel(const Cpu &c, std::uint64_t value) noexcept {
-    (void)party_panel_xyz(c, ld32(ld32(c.r[29].w[0] + 36u)), value);
+std::uint64_t Patch::observe_tiled_panel(const Cpu &c, std::uint64_t value) noexcept {
+    return party_panel_xyz(c, ld32(ld32(c.r[29].w[0] + 36u)), value);
 }
 
 std::uint64_t Patch::camp_timer_x(const Cpu &c) noexcept {
@@ -1545,6 +1640,8 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
         return;
     }
     if(draw.count!=2)return;
+    if(result_pane_sprite(sprite,draw) || (kind==0 && c.r[31].w[0]==0x114a70 &&
+       result_pane_text(c,2352)))draw.projection=screen_source::Projection::source_right_edge;
     if(kind==6 && sprite==camp_footer_tile && compose_ui())spread_camp_footer(c,draw);
     namespace title=at1_title_captions;
     if(kind==0 && sprite>=title::first_sprite &&
@@ -1576,18 +1673,24 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
             }
         }
     }
-    for(const auto &v:std::span{draw.vertices}.first(2)) {
-        if(kind==3)(void)category_arrow_xyz(c,at1_ui_screen::xyz(v));
-        else if(kind!=7)(void)party_panel_xyz(c,sprite,at1_ui_screen::xyz(v));
+    const auto sp=c.r[29].w[0];
+    const bool wide=compose_ui();
+    Panel observed;
+    if (wide && kind!=7) {
+        observed=kind==3 ? Panel{category_arrow_call(c)?Panel::center:Panel::unknown} : panel(sp,sprite);
+        if (observed.placement) frame_ui_+=2;
+        if (observed.capture) {
+            for (const auto &v:std::span{draw.vertices}.first(2))
+                observed.capture->append(at1_ui_screen::xyz(v),observed.limit);
+        }
     }
-    const bool menu_plate=field_menu_plate(c.r[29].w[0],sprite,kind);
-    if(compose_ui() && menu_plate) {
+    const bool menu_plate=field_menu_plate(sp,sprite,kind);
+    if(wide && menu_plate) {
         const int offset=::at1::ui_coordinates::source::left_dock_delta()*16;
         for(auto &vertex:std::span{draw.vertices}.first(draw.count))
             vertex.x=std::uint32_t(int(vertex.x)+offset);
     }
     if(!hp::enabled.load(std::memory_order_acquire) || !draw.frame)return;
-    const auto sp=c.r[29].w[0];
     if(stack_fits(sp,96) && ld64(sp+48)==0x114a70 && ld64(sp+80)==0x118b90 &&
        encounter_gauge_sprite(sp,ld32(sp+40),sprite)) {
         // The gauge belongs to the field author even inside a menu. Claim
@@ -1601,11 +1704,17 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
     // The slot list owns its continuation sprite. It is not interactive
     // geometry for a menu pointer roster or a window-edge HUD image.
     if(advance && memory_card_advance(sp))return;
+    // The item-sheet Page key is not a hit target. A keyboard canvas can
+    // replace this primitive after observation, so it must never reserve an
+    // ordinal in the interactive roster. Keep the same proof across devices.
+    const bool page_hint=kind==0 && sprite==at1_item_sheet::page_sprite &&
+        pg::active.identity.owner==unsigned(at1_desktop_pointer::Owner::items) &&
+        at1_item_sheet::page_hint(c.r[29].d[0]);
     // Each menu row draws the same type-25 backing plate. Its stretched
     // middle is visible in both layouts, including when the outer cap clips.
     const bool main_menu=pg::active.identity.owner==unsigned(at1_desktop_pointer::Owner::main_menu);
     const bool row_body=menu_plate && kind==1 && sprite==0x412234;
-    if(pg::active && pg::active.identity.source==draw.frame && (!main_menu || row_body)) {
+    if(pg::active && pg::active.identity.source==draw.frame && !page_hint && (!main_menu || row_body)) {
         const auto ordinal=pg::issue();
         // 1163B0 saves the row loop's $s1 at list_sp+8. The type-1 writer
         // and widget have 160- and 2224-byte frames below that list.
@@ -1618,7 +1727,7 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
             v->epoch=pg::active.packet_epoch;v->scene_invocation=pg::active.identity.serial;
         }
     }
-    const bool panel=at1_battle_hud::panel(sp,sprite);
+    const bool panel=wide && kind!=3 && kind!=7 ? observed.placement==Panel::battle : at1_battle_hud::panel(sp,sprite);
     if(panel || advance) {
         const auto family=panel ? hp::Family::party : hp::Family::dialogue_advance;
         if(draw.hud)draw.hud->first.family=draw.hud->second.family=family;
@@ -1628,11 +1737,30 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
     if(kind==0 || kind==1)at1_battle_hud::record_party_sprite(c,kind==1,draw);
     if(kind==6)at1_battle_hud::record_burst_fill(c,draw);
 }
+void Patch::result_leaf_aperture(const Cpu &c,screen_source::Primitive &draw) noexcept {
+    if(draw.projection!=screen_source::Projection::scene || draw.count!=2 ||
+       draw.vertices[1].x<=(1728u+640u)*16u)return;
+    const auto sp=c.r[29].w[0],ra=c.r[31].w[0];
+    // These two leaf writers publish directly, so they do not pass through
+    // screen_draw: Type 15 glyphs and the clipped Type 3 item-row divider.
+    if((ra==0x1324e0 && result_pane_text(c,4464)) ||
+       (ra==0x116940 && stack_fits(sp,2344) && ld64(sp+64)==ra &&
+        result_pane_text(c,2336)))
+        draw.projection=screen_source::Projection::source_right_edge;
+}
+
 void Patch::hud_number_draw(const Cpu &c,screen_source::Draw &draw) noexcept {
-    if(at1_battle_hud::number(c.r[29].w[0]))source_pair(c,draw,::at1::hud_source::Family::party);
+    const auto sp=c.r[29].w[0];
+    const bool battle=at1_battle_hud::number(sp);
+    if(result_pane_text(c,6608)) draw.projection=screen_source::Projection::source_right_edge;
+    if (compose_ui() && (battle || centered_number(sp))) frame_ui_+=2;
+    if (battle) source_pair(c,draw,::at1::hud_source::Family::party);
 }
 void Patch::hud_bar_draw(const Cpu &c,screen_source::Draw &draw) noexcept {
-    if(at1_battle_hud::bar(c.r[29].w[0]))source_pair(c,draw,::at1::hud_source::Family::party);
+    const auto sp=c.r[29].w[0];
+    const bool battle=at1_battle_hud::bar(sp);
+    if (compose_ui() && (battle || centered_bar(sp))) frame_ui_+=2;
+    if (battle) source_pair(c,draw,::at1::hud_source::Family::party);
 }
 
 void Patch::begin_shop_capture(std::uint32_t owner) noexcept {
@@ -1655,10 +1783,7 @@ bool Patch::consume_shop_row(std::uint32_t descriptor,std::uint32_t x,std::uint3
     if(!left||!right||!top||!bottom||left+right>=width||top+bottom>=height)return fail();
     const unsigned xs[]{x,x+left,x+width-right,x+width},ys[]{y,y+top,y+height-bottom,y+height};
     for(unsigned part=0;part<9;++part){
-        const auto a=(std::uint64_t(ys[part/3])<<16)|xs[part%3];
-        const auto b=(std::uint64_t(ys[part/3+1])<<16)|xs[part%3+1];
-        if(pairs[part].count!=2||pairs[part].first!=std::uint32_t(wide_gs_xyz(a))||
-           pairs[part].second!=std::uint32_t(wide_gs_xyz(b)))return fail();
+        if (!pairs[part].matches(xs[part%3],ys[part/3],xs[part%3+1],ys[part/3+1])) return fail();
     }
     shop_rows_|=bit;return true;
 }
@@ -1696,8 +1821,7 @@ bool Patch::consume_party_frame(std::uint32_t card,std::uint32_t x,std::uint32_t
         unsigned x0,y0,x1,y1;
         if(part==9){x0=std::int64_t(x)-shadowx;y0=std::int64_t(y)-shadowy;x1=std::int64_t(x)+width+shadowx;y1=std::int64_t(y)+height+shadowy;}
         else {x0=xs[part%3];x1=xs[part%3+1];y0=ys[part/3];y1=ys[part/3+1];}
-        if(pairs[part].count!=2||pairs[part].first!=std::uint32_t(wide_gs_xyz((std::uint64_t(y0)<<16)|x0))||
-           pairs[part].second!=std::uint32_t(wide_gs_xyz((std::uint64_t(y1)<<16)|x1)))return fail();
+        if (!pairs[part].matches(x0,y0,x1,y1)) return fail();
     }
     party_frames_|=bit;return true;
 }
@@ -1707,10 +1831,7 @@ bool Patch::seal_party_card(const Cpu&c) noexcept {
     if(!compose_ui()||party_failed_||!party_grid_||!stack_fits(sp,280)||
        ld32(sp+192)!=0x2c18f4||ld32(sp+248)!=0x2c22d4||ld32(sp+272)!=0x327d34||
        card<party_grid_+16||(card-party_grid_-16)%5360||(card-party_grid_-16)/5360>=8)return fail();
-    static constexpr unsigned types[]{14,0,15,0,21,0,0,42,20,0,20,0,20,0};
-    if(!ld8(card+13)||ld16(card+104)||static_cast<std::int16_t>(ld16(card+112))<0||
-       ld32(card+212)!=0x411020||ld32(card+228)!=192||ld32(card+232)!=94||ld32(card+212+14*48))return fail();
-    for(unsigned i=0;i<14;++i)if(ld16(card+212+i*48+12)!=types[i])return fail();
+    if (!valid_target_card(card)) return fail();
     const auto bit=1u<<((card-party_grid_-16)/5360);
     if(!(party_frames_&bit)||(party_sealed_&bit)||party_recording_)return fail();
     party_sealed_|=bit;return true;
@@ -1725,38 +1846,10 @@ void Patch::begin_list_capture() noexcept { list_endpoints_={}; }
 
 bool Patch::consume_list_row(std::uint32_t atlas, std::uint32_t x,
                             std::uint32_t y, std::uint32_t width, std::uint32_t height) noexcept {
-    const auto captured=list_endpoints_;
+    const bool match=compose_ui() && atlas>=0x411480 && atlas<=0x411520 && (atlas-0x411480)%80==0 &&
+        strip_matches(&list_endpoints_[(atlas-0x411480)/80*3],atlas,x,y,width,height);
     begin_list_capture(); // a duplicate/partial draw cannot reuse stale endpoints
-    if (!compose_ui() || atlas<0x411480 || atlas>0x411520 ||
-        (atlas-0x411480)%80 || x>65535 || y>65535 ||
-        !width || !height || width>65535-x || height>65535-y) return false;
-    const auto left=std::uint32_t(ld16(atlas+10))*16;
-    const auto right=std::uint32_t(ld16(atlas+50))*16;
-    if (!left || !right || left+right>=width ||
-        std::uint32_t(ld16(atlas+12))*16!=height ||
-        std::uint32_t(ld16(atlas+32))*16!=height ||
-        std::uint32_t(ld16(atlas+52))*16!=height) return false;
-    const std::uint32_t starts[]{x,x+left,x+width-right};
-    const std::uint32_t ends[]{x+left,x+width-right,x+width};
-    const auto style=(atlas-0x411480)/80;
-    for (unsigned part=0;part<3;++part) {
-        const auto &pair=captured[style*3+part];
-        const auto first=std::uint32_t(wide_gs_xyz((std::uint64_t(y)<<16)|starts[part]));
-        const auto second=std::uint32_t(wide_gs_xyz((std::uint64_t(y+height)<<16)|ends[part]));
-        if (pair.count!=2 || pair.first!=first || pair.second!=second) return false;
-    }
-    return true;
-}
-
-std::uint64_t Patch::list_number_xyz(const Cpu &c, std::uint64_t xyz) noexcept {
-    // Type 20 sets alignment=1: 118240 -> 11b958 -> 11a870 (right
-    // alignment, saves and replaces r21) -> 119a54 -> 119a94. Recover the
-    // descriptor from 11a870's saved r21, not the leaf's string-valued r21.
-    const auto sp=c.r[29].w[0];
-    if (!compose_ui() || !stack_fits(sp,4352) || ld32(sp+4216)!=0x119a88 ||
-        ld32(sp+4224)!=0x11a8f4 || ld32(sp+4296)!=0x11ba08 ||
-        ld32(sp+4336)!=0x118248 || !list_descriptor(ld32(sp+4280),20)) return xyz;
-    return text_xyz(xyz);
+    return match;
 }
 
 std::uint64_t Patch::text_xyz(std::uint64_t xyz) noexcept {
@@ -1765,14 +1858,14 @@ std::uint64_t Patch::text_xyz(std::uint64_t xyz) noexcept {
     return wide_gs_xyz(xyz);
 }
 
-void Patch::observe_text_cache_miss(const Cpu &c) noexcept {
+void Patch::observe_text_cache_miss(const Cpu &c,unsigned vertices) noexcept {
     const auto stack = std::uint64_t(c.r[29].w[0]);
     // Saved caller at +48 belongs to 13288c's exact 64-byte frame. Only the
     // font-cache-miss call (not arbitrary coloured-rectangle users) is covered.
     if (!compose_ui() || stack > kRamSize-64 || (stack & 15) ||
         ld32(std::uint32_t(stack+48)) != 0x1320ac ||
         c.r[18].w[0] != 0x58ded0 || c.r[19].w[0] != 0x58dee0) return;
-    ++frame_ui_;
+    frame_ui_+=vertices;
 }
 
 void Patch::movie_packet() noexcept {

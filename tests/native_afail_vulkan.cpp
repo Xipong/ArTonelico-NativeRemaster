@@ -133,7 +133,7 @@ void retained_screen_overwrite_pixels() {
 }
 
 void run_afail(const char *output) {
-    need(init(nullptr) && g_scale == 1 && g_pc_scene, "production headless scene initialization");
+    need(init(nullptr) && g_scale == 1, "production headless scene initialization");
     hw::scene_extent(w, h, w, h);
 
     // A native checkpoint establishes three independent attachment planes.

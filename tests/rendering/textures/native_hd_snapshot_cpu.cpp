@@ -83,9 +83,9 @@ void latch(owned::Registry &registry,owned::Texture &texture,unsigned cpsm,
     for (unsigned index=0;index<count;++index)
         rows[csm || count==16?index:(index&~24u)|((index&8u)<<1)|((index&16u)>>1)]=colors[index];
     const auto source=registry.upload({2,0,0},{width,height,cpsm},packed(cpsm,rows));
-    texture.palette_format=cpsm;texture.palette_first=first;
-    texture.palette=registry.load_palette({},*source,{first,count,0,0,
-        csm?owned::PaletteOrder::linear:count==16?owned::PaletteOrder::csm1_4:owned::PaletteOrder::csm1_8});
+    texture.palette_format=cpsm;
+    texture.palette=registry.load_palette(*source,{{},first,count,0,0,
+        csm?owned::PaletteOrder::linear:count==16?owned::PaletteOrder::index4:owned::PaletteOrder::index8});
 }
 void indexed() {
     unsigned cases=0;
@@ -112,10 +112,10 @@ void indexed() {
             check(snap(consumer,r,texture)->pixels==expected,"new palette retained old colors");
             registry.clear();consumer.reset();
             check(snap(consumer,r,previous)->pixels==saved->pixels,"palette reload/reset changed retained material");
-            auto missing=texture;auto valid=texture.palette->valid;valid.reset(first);
+            auto missing=texture;auto valid=texture.palette->valid;valid.reset(0);
             missing.palette=registry.intern_palette(texture.palette->entries,valid);
             refuses(consumer,r,missing,SnapshotStatus::unknown_palette);
-            missing=texture;missing.palette_first=512;refuses(consumer,r,missing,SnapshotStatus::invalid_palette);
+            missing=texture;missing.palette.reset();refuses(consumer,r,missing,SnapshotStatus::invalid_palette);
             missing=texture;missing.palette_format=9;refuses(consumer,r,missing,SnapshotStatus::unsupported_format);
             ++cases;
         }

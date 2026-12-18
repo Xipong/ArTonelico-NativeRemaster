@@ -1,31 +1,31 @@
-"""Real dispatcher/module rematching after FlushCache and iFlushCache."""
+"""Real EE interrupt delivery and fixed dispatch after FlushCache and iFlushCache."""
 import os
 from pathlib import Path
-import shlex
-import shutil
-import subprocess
+from native_fixture_build import NativeProgram, ROOT, SECTIONS, run_native
+
+
+def ee_program(source, stubs, *extra):
+    runtime = Path(os.environ.get('AT1_RUNTIME', ROOT / 'upstream/runtime')).resolve()
+    src = runtime / 'runtime/src'
+    flags = ('-fsanitize=undefined', '-fno-sanitize-recover=all') if os.environ.get('AT1_EE_SANITIZE') else ()
+    return NativeProgram(
+        sources=(runtime / 'tests' / source, Path(__file__).with_name(stubs),
+                 src / 'hw.cpp', src / 'kernel.cpp', src / 'system.cpp',
+                 *(src / name for name in extra), src / 'graphics_sync.cpp'),
+        includes=(runtime / 'runtime/include', 'native', runtime / 'engine/include', runtime / 'host', src),
+        flags=('-O0', *SECTIONS, *flags, '-include', ROOT / 'tests/ee_pending_gcc.hpp'),
+        link=('-Wl,--gc-sections',), timeout=180,
+    )
+
+
+def test_ee_pending(tmp_path):
+    exe = ee_program('ei_pending.cpp', 'ee_pending_stubs.cpp').build(tmp_path / 'ee-pending')
+    run_native(exe, timeout=60, drop_prefixes=('PS2_',), expect=('ei pending: 0 failed',))
 
 
 def test_ee_icache(tmp_path):
-    project = Path(__file__).resolve().parents[2]
-    runtime = Path(os.environ.get('AT1_RUNTIME', project / 'upstream/runtime'))
-    compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
-    assert compiler
-    exe = tmp_path / 'ee-icache'
-    sources = [project / 'tests/runtime/ee_icache_stubs.cpp', runtime / 'tests/ee_icache.cpp']
-    sources += [runtime / ('runtime/src/' + n + '.cpp') for n in ('hw', 'kernel', 'system', 'dispatch', 'graphics_sync')]
-    flags = ['-fsanitize=undefined', '-fno-sanitize-recover=all'] if os.environ.get('AT1_EE_SANITIZE') else []
-    compiled = subprocess.run([*compiler, '-std=c++20', '-O0', '-ffunction-sections', '-fdata-sections', *flags,
-                    '-include', str(project / 'tests/ee_pending_gcc.hpp'),
-                    '-I' + str(runtime / 'runtime/include'), '-I' + str(project / 'native'), '-I' + str(runtime / 'engine/include'),
-                    '-I' + str(runtime / 'runtime/src'),
-                    *map(str, sources), '-Wl,--gc-sections', '-o', str(exe)],
-                   capture_output=True, text=True, timeout=180)
-    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
-    env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
+    exe = ee_program('ee_icache.cpp', 'ee_icache_stubs.cpp', 'dispatch.cpp').build(tmp_path / 'ee-icache')
     for number in (0x64, 0x68, -0x68):
         for mode in range(4):
-            result = subprocess.run([str(exe), str(mode), str(number)], env=env,
-                                    capture_output=True, text=True, timeout=60)
-            assert result.returncode == 0, result.stdout + result.stderr
-            assert 'PASS, image reselected and unmatched code rejected' in result.stdout
+            run_native(exe, mode, number, timeout=60, drop_prefixes=('PS2_',),
+                       expect=('PASS, fixed ELF entries and holes',))

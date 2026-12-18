@@ -80,8 +80,8 @@ owned_image::TextureLease seal_texture_source(std::uint64_t object,unsigned rgba
     gpu::publish_image({{object,0,0},1,1,PSMCT32,
         {reinterpret_cast<const std::uint8_t *>(&rgba),sizeof rgba}});
     auto s=state(0,PSMCT32);s.ctx[0].tex0=(1ull<<14)|(1ull<<34)|(1ull<<35);
-    std::array<unsigned,kSetupWords> setup{};make_setup(s,0x116,setup.data());
-    return bind_native_image(setup.data(),nullptr,{object,0,0});
+    auto setup=compiled_material(s,0x116).setup;
+    return bind_native_image(setup.data(),0,{object,0,0});
 }
 std::vector<unsigned> seal_depth_read(std::uint64_t resource=fixture_color,bool floating=false) {
     const auto source=hw::scene_read_surface(resource);need(bool(source),"read native exact depth");
@@ -328,7 +328,6 @@ void masked_clear_after_canvas(bool paint_ink) {
 }
 int seal_run() {
     need(init(nullptr)&&g_scale==1,"headless initialization");
-    need(g_pc_scene,"production headless scene initialization");
     masked_clear_after_canvas(false);
     masked_clear_after_canvas(true);
     std::cout<<"PASS masked source clear: immediate and deferred RGBA, R32, and D32\n";
@@ -414,7 +413,7 @@ int seal_run() {
     bool allocation_refused=false;
     try { seal_solid(0,0,width,height,0,red,true); }
     catch (const std::runtime_error &e) {
-        if (std::string_view(e.what()).find("native target allocation")==std::string_view::npos) throw;
+        if (std::string_view(e.what())!="Cannot allocate native chart color") throw;
         reset_batch(); // discard the failed producer handoff before the next witness
         allocation_refused=true;
     }
@@ -508,6 +507,7 @@ int seal_run() {
     native_z_only_snapshot_order();
     screen_source_color_dependencies();
     native_live_exact_depth();
+    native_additive_depth_sprites();
     native_alpha_tested_reverse_subtract();
     native_mixed_party_attachment_blend();
     native_compose_without_snapshot_order();

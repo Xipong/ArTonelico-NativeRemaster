@@ -140,6 +140,31 @@ static void coalesced_discontinuities() {
     }
 }
 
+// Two edits at the same instant can choose different geometry. The already
+// sealed UV intervals stay readable after both source meshes are retired.
+static void retained_uv_decisions() {
+    visual_state::ObjectOwner owner;
+    auto draw=object(0);
+    draw.geometry=std::make_shared<WorldGeometry>();
+    std::weak_ptr<const WorldGeometry> first=draw.geometry;
+    draw.uv_transform[2]=10;
+    owner.publish(draw,{1,0});
+    owner.observe({1,10});
+    draw.uv_transform[2]=20;
+    const auto scroll=owner.publish(draw,{1,10});
+    draw.geometry=std::make_shared<WorldGeometry>();
+    std::weak_ptr<const WorldGeometry> second=draw.geometry;
+    draw.uv_transform[2]=30;
+    const auto switch_mesh=owner.publish(draw,{1,10});
+    owner.reset();
+    assert(first.expired() && !second.expired());
+    draw.geometry.reset();
+    assert(second.expired());
+    scroll->sample(draw,5);close(draw.uv_transform[2],15);
+    switch_mesh->sample(draw,9);close(draw.uv_transform[2],10);
+    switch_mesh->sample(draw,10);close(draw.uv_transform[2],30);
+}
+
 // A paused source reader may hold the sampled camera while a visual output
 // samples the very same publications at a different time.
 static void independent_scene_readers() {
@@ -276,118 +301,95 @@ static void sampled_pose_ownership() {
     assert(sampled.camera==view);
 }
 
-static void shared_draw_observation() {
-    visual_state::SceneSampler sampler;
-    auto author=object(0),parent=object(10);
-    WorldSample pose;
-    unsigned evaluations=0;
-    const auto observe=[&](const WorldDraw *placement,std::int64_t time,bool retain) {
-        visual_state::active_scene_sampler->sample_draw(pose,author,placement,time,retain,[&] {
-            ++evaluations;
-            pose=WorldSample(author,placement ? placement->source.camera : author.source.camera);
-            visual_state::evaluate_into(pose,author,{0,time},placement);
-        });
-    };
-    {
-        visual_state::SceneSampleScope output(&sampler);
-        observe(nullptr,10,true);
-        const auto first=pose;
-        { // Reuse and recording enter nested scopes for the same output.
-            visual_state::SceneSampleScope recording;
-            observe(nullptr,10,false);
-            assert(evaluations==1 && pose.model==first.model && pose.camera.sample==first.camera.sample);
-            observe(&parent,10,true);
-            assert(evaluations==2 && pose.camera.sample==parent.source.camera.sample);
-            observe(&parent,20,false);
-            assert(evaluations==3);
-        }
-        { // A physical source is independent of the current visual sample.
-            visual_state::SceneSampleScope physical(nullptr,false);
-            observe(&parent,10,false);
-            assert(evaluations==4);
-        }
-        observe(&parent,10,false);
-        assert(evaluations==4);
-    }
-    {
-        // A new publication at the same timestamp must reacquire its owners.
-        author.model[3][0]=123.f;
-        visual_state::SceneSampleScope next(&sampler);
-        observe(&parent,10,false);
-        assert(evaluations==5 && pose.model[3][0]==123.f);
-        observe(&parent,10,false);
-        assert(evaluations==6); // recorder-only draws never allocate a cache entry
-    }
-}
-
 static void shared_world_observation() {
-    struct CountedModel final : visual_state::ObjectSegment {
-        float offset;
-        mutable unsigned reads{};
-        explicit CountedModel(float x):ObjectSegment({1,0},{1,100},false,model),offset(x) {}
-        void sample(WorldPose &pose,std::int64_t time) const noexcept override {
-            ++reads;
-            pose.model=identity;pose.model[3][0]=offset+float(time)*.25f;
-        }
-    };
-    const auto first=std::make_shared<CountedModel>(2),next=std::make_shared<CountedModel>(10);
-    const auto state=[](const auto &segment) {
+    const auto state=[](float offset) {
+        auto a=identity,b=identity;
+        a[3][0]=offset;
+        b[3][0]=offset+25.f;
+        auto segment=std::make_shared<visual_state::ModelSegment>(VisualTime{1,0},a,VisualTime{1,100},b,false);
         return std::make_shared<const VisualWorldState>(VisualWorldState{
             {1,100},std::make_shared<const visual_state::ObjectCurve>(segment,nullptr),{},{}});
     };
     auto channel=std::make_shared<VisualWorldChannel>();
     auto source=object(0);
-    source.visual=state(first);source.visual_updates=channel;
+    source.visual=state(2);
+    source.visual_updates=channel;
     channel->publish(source.visual);
-    visual_state::WorldObservation visual,physical;
     visual_state::SceneSampler sampler;
-    const VisualTime time{1,40};
-    const auto read=[&](auto &observation) {return observation.read(source,source.source.camera,time);};
+    const auto read=[&](std::int64_t time=40) {
+        return visual_state::evaluate(source,{1,time}).model[3][0];
+    };
     {
         visual_state::SceneSampleScope output(&sampler);
-        const auto candidate=read(visual);
-        assert(candidate.refreshed);close(candidate.value.model[3][0],12);
-        channel->publish(state(next));
+        close(read(),12);
+        channel->publish(state(10));
         {
-            // Reuse, prefix selection and recording inherit this observation.
             visual_state::SceneSampleScope recording;
-            const auto encoded=read(visual);
-            assert(!encoded.refreshed && &encoded.value==&candidate.value);
-            close(encoded.value.model[3][0],12);
-            assert(first->reads==1 && next->reads==0);
+            close(read(),12);
         }
+        close(read(80),22);
+    }
+    {
+        // A new output observes the same-time edit. Nested physical
+        // materialization still uses the original captured author.
+        visual_state::SceneSampleScope output(&sampler);
+        close(read(),20);
         {
             visual_state::SceneSampleScope source_read(nullptr,false,{}, {},40,visual_state::SceneHistory::authored);
-            close(read(physical).value.model[3][0],12);
+            close(read(),12);
         }
-        assert(!read(visual).refreshed);
-        close(read(visual).value.model[3][0],12);
+        close(read(80),30);
     }
-    {
-        // Same requested time in a new output observes the new publication.
-        visual_state::SceneSampleScope output(&sampler);
-        const auto changed=read(visual);
-        assert(changed.refreshed);close(changed.value.model[3][0],20);
-        assert(next->reads==1);
-        close(visual.read(source,source.source.camera,{1,80}).value.model[3][0],30);
-        assert(next->reads==2);
-        visual.invalidate();
-        assert(visual.read(source,source.source.camera,{1,80}).refreshed);
-        assert(next->reads==3);
+    close(read(),20);
+    channel->publish(state(30));
+    close(read(),40);
+}
+
+// A pan, zoom or particle resize must not spuriously rotate a held
+// direction. Even a one-bit change can move a corner onto another 12.4 cell.
+static void held_orientations() {
+    for(int degrees=-180;degrees<=180;++degrees) {
+        const auto angle=degrees*std::numbers::pi/180.;
+        const float c=float(std::cos(angle)),s=float(std::sin(angle));
+        auto a=camera(0,1);
+        a.axes={Vector{c,0,-s,0},Vector{0,1,0,0},Vector{s,0,c,0}};
+        a.eye={15,2,-30,1};
+        a.view=scene_camera::view_from_pose(a.axes,a.eye,a.bias_zoom);
+        auto b=a;
+        b.sample=2;b.time.time_ns=100;
+        b.projection[0][0]=b.projection[1][1]=b.bias_zoom[2]=2;
+        visual_state::CameraOwner owner;
+        owner.publish(a);
+        const auto zoom=owner.publish(b)->sample(50);
+        assert(zoom.axes==a.axes && zoom.view==a.view && zoom.projection[0][0]==1.5f);
+        auto pan=b;
+        pan.sample=3;pan.time.time_ns=200;
+        pan.eye[1]=6;
+        pan.view=scene_camera::view_from_pose(pan.axes,pan.eye,pan.bias_zoom);
+        const auto moved=owner.publish(pan)->sample(150);
+        auto expected=a.view;expected[3][1]=-4;
+        assert(moved.axes==a.axes && moved.view==expected && moved.eye[1]==4);
+
+        auto first=object(0),last=object(100);
+        first.particle.extent_rotation={-10,15,c,s};
+        last.particle.extent_rotation={-20,25,c,s};
+        visual_state::ObjectOwner particles;
+        particles.publish(first,{1,0});
+        WorldPose pose;
+        particles.publish(last,{1,100})->sample(pose,50);
+        assert((pose.particle.extent_rotation==Vector{-15,20,c,s}));
     }
-    // Standalone calls have no output observation to certify a cached value.
-    assert(read(visual).refreshed && read(visual).refreshed);
-    close(read(visual).value.model[3][0],20);
 }
 
 int main() {
-    shared_draw_observation();
+    held_orientations();
     shared_world_observation();
     sampled_pose_ownership();
     authored_camera_reads();
     independent_scene_readers();
     membership_during_retirement();
     coalesced_discontinuities();
+    retained_uv_decisions();
     assert(source_time_ns(294912000,294912000)==1'000'000'000);
     assert(source_time_ns(294912000/60,294912000)==16'666'666);
     assert(source_time_ns(UINT64_MAX,294912000)==-1);
@@ -672,6 +674,21 @@ int main() {
             visual_state::SceneSampleScope next(sampler);
             expect(18);
         }
+        // Withdraw both channels, then recycle their publication slots at
+        // the same requested time. An empty observation is pinned as well.
+        local->publish(nullptr);parent->publish(nullptr);
+        {
+            visual_state::SceneSampleScope output(&sampler);
+            expect(2);
+            publish(26);publish(34);publish(42);
+            expect(2);
+        }
+        {
+            visual_state::SceneSampleScope output(&sampler);
+            expect(42);
+        }
+        sampler.reset();
+        close(visual_state::evaluate(draw,time).model[3][0],42);
     }
 
     // A composed actor observes one complete local publication. An EE turn
@@ -685,11 +702,11 @@ int main() {
         head.model[3][0]=10;body.model[3][0]=30;turned.model[3][0]=-30;
         head.uv_transform={4,8,2,3};body.uv_transform={8,4,20,30};
         turned.uv_transform={-8,4,40,30};
-        visual_state::ObjectOwner head_owner,body_owner,turned_owner;
-        const auto capture=[&](WorldDraw &draw,visual_state::ObjectOwner &owner,VisualTime time) {
+        visual_state::ActorPartOwner head_owner,body_owner,turned_owner;
+        const auto capture=[&](WorldDraw &draw,visual_state::ActorPartOwner &owner,VisualTime time) {
             draw.visual_updates=channel;
             draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
-                time,owner.publish(draw,time,false,0,visual_state::ObjectCurve::model),{},{}});
+                time,owner.publish(draw.model,time),{},{}});
         };
         capture(head,head_owner,first);capture(body,body_owner,first);
         const auto original_head=head,original_body=body;
@@ -792,8 +809,35 @@ int main() {
         m[0][1]=float(std::sin(angle));m[1][0]=-m[0][1];
         return m;
     };
-    visual_state::TransformKey left(turn(170)),right(turn(-170));
-    const auto rotated=visual_state::transform(left,right,.5);
+    using MotionKind=visual_state::TransformMotion::Kind;
+    // A pure displacement may not perturb the authored axes through
+    // quaternion reconstruction, even by one bit on a scaled model.
+    for (unsigned degrees=1;degrees<=180;++degrees) {
+        auto from=turn(degrees);
+        for (auto &lane:from[1])lane*=2.f;
+        from[0][2]=-0.f;
+        auto to=from;
+        to[3]={10,-4,2,1};
+        const visual_state::ModelSegment segment({1,0},from,{1,100},to,false);
+        WorldPose pose;
+        segment.sample(pose,50);
+        auto expected=from;
+        expected[3]={5,-2,1,1};
+        assert(!std::memcmp(&pose.model,&expected,sizeof expected));
+        assert(segment.motion && segment.motion->kind==MotionKind::translation);
+    }
+    // A fixed basis alone does not prove a continuous transform. Even when
+    // both endpoints share the same invalid axes, delay motion until the cut.
+    for(float axis:{0.f,1.f}) {
+        auto from=identity;
+        from[1]={axis,axis,0,0}; // singular or sheared
+        auto to=from;
+        to[3][0]=42.f;
+        const visual_state::TransformMotion cut;
+        assert(cut.at(from,to,.5f)==from && cut.kind==MotionKind::cut);
+        assert(cut.at(from,to,1.f)==to);
+    }
+    const auto rotated=visual_state::TransformMotion{}.at(turn(170),turn(-170),.5f);
     close(rotated[0][0],-1);close(rotated[0][1],0);
     close(rotated[0][0]*rotated[0][0]+rotated[0][1]*rotated[0][1],1);
 
@@ -807,10 +851,10 @@ int main() {
         WorldDraw first,last;
         segment.sample(first,0);segment.sample(last,100);
         assert(first.model==a && last.model==b && segment.motion &&
-               !segment.motion->from.continuous && !segment.motion->to.continuous);
+               segment.motion->kind==MotionKind::unprepared);
         cut.sample(first,50);cut.sample(last,100);
         assert(first.model==a && last.model==b && cut.motion &&
-               !cut.motion->from.continuous && !cut.motion->to.continuous);
+               cut.motion->kind==MotionKind::unprepared);
         std::latch readers(2);
         Matrix concurrent[2];
         const auto read=[&](unsigned i) {
@@ -822,27 +866,81 @@ int main() {
         std::thread reader(read,0);
         read(1);reader.join();
         assert(concurrent[0]==rotated && concurrent[1]==rotated &&
-               segment.motion->from.continuous && segment.motion->to.continuous);
+               segment.motion->kind==MotionKind::rotation);
         // The exact authored signed zero is kept for stationary bases.
         WorldActorPose a_pose{{0,0,0,1},{a[0],a[1],a[2]},0x80808080};
         auto b_pose=a_pose;b_pose.billboard={b[0],b[1],b[2]};
         const visual_state::ActorSegment actor_segment({1,0},a_pose,{1,100},b_pose,false,
             visual_state::ActorSegment::orientation);
         assert(actor_segment.at(100).pose.billboard==b_pose.billboard &&
-               actor_segment.orientation_motion && !actor_segment.orientation_motion->from.continuous);
+               actor_segment.orientation_motion && actor_segment.orientation_motion->kind==MotionKind::unprepared);
         const auto sampled=actor_segment.at(50).pose.billboard;
         assert((sampled==Basis{rotated[0],rotated[1],rotated[2]}) &&
-               actor_segment.orientation_motion->from.continuous);
+               actor_segment.orientation_motion->kind==MotionKind::rotation);
+    }
+
+    // The camera uses the same shortest arc in either sampling order.
+    {
+        auto from=camera(0,1),to=camera(100,2);
+        const auto a=turn(170),b=turn(-170);
+        from.axes={a[0],a[1],a[2]};
+        to.axes={b[0],b[1],b[2]};
+        from.view=scene_camera::view_from_pose(from.axes,from.eye,from.bias_zoom);
+        to.view=scene_camera::view_from_pose(to.axes,to.eye,to.bias_zoom);
+        const visual_state::CameraSegment camera_turn(from,to,false);
+        for(int time:{75,25,50}) {
+            const auto view=camera_turn.sample(time);
+            const auto expected=turn(170+.2*time);
+            close(view.axes[0][0],expected[0][0]);
+            close(view.axes[0][1],expected[0][1]);
+            assert(view.view==scene_camera::view_from_pose(view.axes,view.eye,view.bias_zoom));
+        }
+        assert(camera_turn.sample(0)==from && camera_turn.sample(100)==to);
+    }
+
+    // Two fractional readers may first touch the same wrapping particle
+    // turn at different phases. A new endpoint at the same time owns its
+    // own direction, leaving the old lease unchanged.
+    {
+        const auto heading=[&](double degrees) {
+            const auto m=turn(degrees);
+            return Vector{4,5,m[0][0],m[0][1]};
+        };
+        WorldDraw first,last;
+        first.particle.extent_rotation=heading(170);
+        last.particle.extent_rotation=heading(-170);
+        visual_state::ObjectOwner owner;
+        owner.publish(first,{1,0});
+        const auto original=owner.publish(last,{1,100});
+        last.particle.extent_rotation=heading(150);
+        const auto edited=owner.publish(last,{1,100});
+        std::latch readers(2);
+        const auto read=[&](int time,double degrees) {
+            WorldPose pose;
+            readers.arrive_and_wait();
+            original->sample(pose,time);
+            const auto expected=heading(degrees);
+            close(pose.particle.extent_rotation[2],expected[2]);
+            close(pose.particle.extent_rotation[3],expected[3]);
+        };
+        std::thread reader(read,25,175.);
+        read(75,-175.);reader.join();
+        WorldPose pose;
+        edited->sample(pose,50);
+        close(pose.particle.extent_rotation[2],heading(160)[2]);
+        close(pose.particle.extent_rotation[3],heading(160)[3]);
+        original->sample(pose,100);
+        assert(pose.particle.extent_rotation==heading(-170));
     }
 
     // Non-interpolable transforms are discrete events, not early jumps.
     auto singular=identity;singular[0][0]=0;
     auto reflected=identity;reflected[0][0]=-1;
-    const visual_state::TransformKey regular(identity),zero_scale(singular),mirror(reflected);
-    assert(visual_state::transform(regular,zero_scale,.5f)==identity);
-    assert(visual_state::transform(regular,zero_scale,1.f)==singular);
-    assert(visual_state::transform(regular,mirror,.5f)==identity);
-    assert(visual_state::transform(regular,mirror,1.f)==reflected);
+    const visual_state::TransformMotion scale_cut,reflection_cut;
+    assert(scale_cut.at(identity,singular,.5f)==identity);
+    assert(scale_cut.at(identity,singular,1.f)==singular);
+    assert(reflection_cut.at(identity,reflected,.5f)==identity);
+    assert(reflection_cut.at(identity,reflected,1.f)==reflected);
 
     // Re-evaluate the same immutable room after the sampled camera moves.
     {

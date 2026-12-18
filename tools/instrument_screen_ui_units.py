@@ -82,7 +82,7 @@ def capture_resources(name,text):
                 (0x120570,0x120620,20,0x12067c,32,15),
                 (0x12085c,0x1208ac,21,0x120908,31,15),
                 (0x120b1c,0x120b6c,20,0x120bc8,31,15)):
-            text=capture_path(text,first,last,f'    set32(c.r[{reg}], 0u + 320u);\n',
+            text=capture_path(text,first,last,f'    set32(c.r[{reg}], 320u);\n',
                 f'c.r[{index}].w[0]-2u<3u',target,cost)
     return text
 
@@ -119,6 +119,13 @@ def instrument_unit(name,text,elf):
     goto L_00114720;
 '''
         text=replace(text,0x114010,0x11449c,new,(0x114010,))
+        # Before the mirrored resource calls resume, s0 ceases to name
+        # the sprite. Keep its explicit CSM2 operand in this source frame.
+        mirrored = section(text,0x11449c,0x11464c)
+        release = '    c.r[17].sd[0] = static_cast<std::int16_t>(ld16((c.r[16].w[0])));\n'
+        if mirrored.count(release)!=1:raise ValueError('mirrored sprite selector source drift')
+        text=text.replace(mirrored,mirrored.replace(release,
+            '    ps2::at1_ui_screen::retain_mirrored_sprite_flags(c);\n'+release),1)
         text=simple(text,0x11464c,0x114674,0x114720,'mirrored(c)','ld32(c.r[29].w[0]+16u)',3,48)
         text=simple(text,0x1148ec,0x114914,0x114a04,'sprite(c,ps2::at1_ui_screen::Writer::sprite)','c.r[17].w[0]',0,65,
             '     ps2::at1_text::observe_screen(c,draw);\n'

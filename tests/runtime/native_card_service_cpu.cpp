@@ -1,5 +1,8 @@
+#include "../fixtures/ram_probe.hpp"
 #include "at1_card_service.hpp"
+#include "at1_native_controller.hpp"
 #include "iop/sio2.hpp"
+#include "iop/hw.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
@@ -38,6 +41,13 @@ bool preempt(Cpu &) { std::abort(); } // The original invalid submit retries unt
 #include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
 Options g_options;
+std::uint64_t frames_run() { return 0; }
+namespace iop {
+std::uint8_t read8(std::uint32_t) { std::abort(); }
+void write8(std::uint32_t, std::uint8_t) { std::abort(); }
+void hw::raise_interrupt(unsigned) { std::abort(); }
+void hw::dma_done(unsigned) { std::abort(); }
+}
 std::uint64_t rtc_seconds() { return 1795776000; }
 }
 
@@ -54,6 +64,28 @@ constexpr char gamefile[] = "BISLPS-25604AT/GAMEFILE";
 constexpr char icon[] = "BISLPS-25604AT/stan.ico";
 constexpr char iconsys[] = "BISLPS-25604AT/icon.sys";
 constexpr char slots[] = "BISLPS-25604AT/BISLPS-25604AT";
+
+// Save halfway through a serial request, then change its final byte after
+// restoring. Both mode replies must arrive at the published byte offset.
+void serial_mode_query() {
+    constexpr unsigned data = 0x1f808260, reply = 0x1f808264;
+    device::write(0x1f808268, 0xc);
+    device::write(0x1f808200, (4u << 8) | (9u << 18));
+    for (unsigned byte : {1u, 0x4cu, 0u}) device::write(data, byte);
+    state::Writer partial;
+    device::state(partial);
+    for (unsigned selector : {0u, 1u}) {
+        state::Reader saved(partial.out.data(), partial.out.size());
+        device::state(saved);
+        saved.require_end();
+        at1_native_controller::publish(0, {.connected = true});
+        device::write(data, selector);
+        for (auto byte : {0xffu, 0x41u, 0x5au, 0u, 0u, 0u, selector ? 7u : 4u, 0u, 0u})
+            assert(device::read(reply) == byte);
+    }
+    at1_native_controller::neutralize_ports();
+    device::reset();
+}
 
 class Fixture {
 public:
@@ -133,6 +165,7 @@ int main(int argc, char **argv) {
     const bool retail = std::string_view(argv[2]) == "retail";
     g_options.memcard_path = argv[1];
     device::reset();
+    serial_mode_query();
     Fixture test;
     assert(test.poll(-1) == 0);
 
@@ -140,11 +173,11 @@ int main(int argc, char **argv) {
     assert(test.poll(1) == status(retail ? 0x9003 : 0x2f));
     assert(ld32(arguments) == 2 && ld32(arguments + 4) == unsigned{retail});
     bool output_joined=false;
-    defer_ram_write(arguments,4,[&](std::uint8_t *dst){std::memset(dst,0xcc,4);output_joined=true;});
+    publish_ram_probe(arguments,4,[&](std::uint8_t *dst){std::memset(dst,0xcc,4);output_joined=true;});
     test.submit(Operation::info,arguments);
     assert(!output_joined); // validating an output address is not a read
     assert(test.poll(1)==(retail ? 0 : status(0x2f)));
-    assert(output_joined && ld32(arguments)==2);
+    assert(ld32(arguments)==2 && !output_joined); // a full store supersedes the pending bytes
     if (!retail) {
         test.submit(Operation::format);
         assert(test.poll(1) == 0);
@@ -158,7 +191,7 @@ int main(int argc, char **argv) {
     test.path(gamefile);
     bool after_path_joined=false;
     constexpr unsigned after_path=name_at+sizeof gamefile;
-    defer_ram_write(after_path,1,[&](std::uint8_t *dst){*dst=123;after_path_joined=true;});
+    publish_ram_probe(after_path,1,[&](std::uint8_t *dst){*dst=123;after_path_joined=true;});
     test.submit(Operation::create, name_at);
     assert(test.poll(1) == status(0x11));
     assert(!after_path_joined);

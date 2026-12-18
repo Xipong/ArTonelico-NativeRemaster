@@ -18,22 +18,13 @@ SDL_GameController *g_pads[2]{};
 keymap::Config g_keys=keymap::defaults();
 int g_controls_capture=-1;
 at1::settings::StatusMessage g_controls_note;
-std::string g_key_note;
-struct Menu {
-    bool is_open() const { return false; }
-    bool capturing() const { return false; }
-    void stop_capture() {}
-} g_menu;
 struct Settings { bool tick(Uint32, bool, bool) { return false; } } g_settings;
 constexpr bool set_player_video=false;
 // This fixture has no presentation worker or audio device. Both observers
 // run alongside the input event without owning its focus or cancellation.
 void publish_window_mode() {}
 void log_window_audio_event(const SDL_WindowEvent &) {}
-void menu_paint() {}
 bool system_controls_event(const SDL_Event &) { return false; }
-bool menu_event(const SDL_Event &) { return false; }
-void native_menu_action(const at1_host_input::RoutedAction &) { throw std::runtime_error("battle LMB leaked to PC menu"); }
 /* REVOKE */
 /* DRAIN */
 void bind_sdl_battle(SDL_Window *window) {
@@ -80,6 +71,19 @@ void sdl_battle_host() {
     poll_sdl_battle();
     check(g_desktop.focused()&&transport.environment().focused,"fixture owns focused input publication");
 
+    // Fill the small source mailbox and delay presentation by 25 ticks.
+    // Only the displayed image has a sword at this position. The host click
+    // must use that exact map, not the latest one or a generic pad binding.
+    birth();
+    for(int i=0;i<8;++i){render_sword(130);post_picture();}
+    render_sword();const auto backlog=post_picture();
+    for(int i=0;i<25;++i){render_sword(130);post_picture();}
+    check(present_result(backlog,true),"delayed battle ACK lost");co.frame_boundary(ram());
+    const auto delayed=dispatch_count;
+    queue_sdl_click(window,300,200);poll_sdl_battle();accept();
+    check(dispatch_count==delayed+1&&ld16(A+598)==0&&ld16(A+606)==0,"SDL delayed picture did not dispatch the displayed sword");
+    sealed.clear();
+
     birth();present();
     // EE has already posted the replacement when latest-picture retires the
     // superseded token (not shown) and then presents the new one.
@@ -114,7 +118,7 @@ void sdl_battle_host() {
     queue_sdl_click(window,320,155);queue_sdl_window(window,SDL_WINDOWEVENT_FOCUS_LOST);
     poll_sdl_battle();target_accept();
     check(target_setters==setter_before&&target_plan().committed().size()==0,"focus loss replayed an in-flight battle click");
-    g_port_gate[0].deliver(true,true,false); // model the normal neutral controller sample after focus recovery
+    g_port_gate[0].deliver(true,true); // model the normal neutral controller sample after focus recovery
     queue_sdl_window(window,SDL_WINDOWEVENT_FOCUS_GAINED);poll_sdl_battle();
     target_birth();target_present(0,true);setter_before=target_setters;
     queue_sdl_click(window,320,155);poll_sdl_battle();

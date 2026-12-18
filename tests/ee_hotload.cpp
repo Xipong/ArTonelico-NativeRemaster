@@ -1,27 +1,47 @@
-// Public save_state/load_state + production native-module dispatch. No game data.
+// Public save_state/load_state + production ELF dispatch. No game data.
 #include "ps2/generated.hpp"
 #include "at1_native_resources.hpp"
 #include "ps2/system.hpp"
 #include "hw.hpp"
+#include "kernel.hpp"
 #include "at1_hip_scene.hpp"
 #include <cstdio>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <vector>
-namespace ps2::quick { void save(); void load(); void finish(); }
+namespace ps2::quick {
+void service();
+void load() { quick_request(QuickKey::load); service(); }
+bool finish();
+std::vector<std::uint8_t> make_png(const std::uint32_t *, std::uint32_t, std::uint32_t);
+}
 namespace fixture {
 extern bool fail_snapshot;
-extern bool text_cold_boot;
+unsigned busy_snapshots = 0;
+extern bool text_cold_boot, labels_cold_boot;
+extern std::uint8_t story_id, label_id;
+extern std::uint64_t next_wide_frame;
+void wide_field(bool);
+void wide_menu(bool shutter);
+bool menu_live();
 extern unsigned snapshots;
 extern unsigned input_timeline_audio_resets, archive_audio_resets;
 }
 namespace ps2::at1_native_resources {
 Session& session(){static Session s;return s;}
 void Session::state(ps2::state::Stream& s,bool){
-    if(s.saving())++fixture::snapshots;
+    if (s.saving()) {
+        ++fixture::snapshots;
+        // Exercise the retry limit without copying RAM for every attempt.
+        if (fixture::busy_snapshots) {
+            --fixture::busy_snapshots;
+            throw ps2::kernel::CheckpointBusy{};
+        }
+    }
     if (s.saving() && fixture::fail_snapshot) throw std::runtime_error("fixture: cannot snapshot");
     s.tag("fixture-resource");
 }
@@ -29,35 +49,34 @@ void Session::state(ps2::state::Stream& s,bool){
 namespace {
 int failed=0;
 void check(bool ok,const char* why) { if(!ok){++failed;std::printf("FAIL %s\n",why);} }
-void before(ps2::Cpu& c,std::uint32_t,std::uint32_t){ps2::set32(c.r[2],1);c.pc=c.r[31].w[0];}
-void after(ps2::Cpu& c,std::uint32_t,std::uint32_t){ps2::set32(c.r[2],2);c.pc=c.r[31].w[0];}
-// Each guest module calls the next syscall and appends its own data digit
-// after returning. Reading with a callee's relocation base changes the result.
-void append_module_digit(ps2::Cpu &c, unsigned, unsigned) {
-    const auto next = ps2::ld32(c.base + 4);
+void read_data(ps2::Cpu &c, unsigned, unsigned) {
+    if (ps2::kernel::in_handler()) ps2::quick::service();
+    ps2::set32(c.r[2], ps2::ld32(c.pc+508));
+    c.pc=c.r[31].w[0];
+}
+
+void append_digit(ps2::Cpu &c, unsigned, unsigned) {
+    const auto at = c.pc;
+    const auto next = ps2::ld32(at + 4);
     ps2::set32(c.r[2], 0);
     if (next) {
         ps2::set32(c.r[3], next);
         ps2::syscall(c, c.pc);
     }
-    ps2::set32(c.r[2], 10 * c.r[2].w[0] + ps2::ld32(c.base + 8));
+    ps2::set32(c.r[2], 10 * c.r[2].w[0] + ps2::ld32(at + 8));
     c.pc = c.r[31].w[0];
 }
 
 void check_nested_guest_calls(ps2::Cpu &c) {
-    static constexpr std::uint16_t entries[]{1};
-    static constexpr ps2::UnitInfo unit{0, 4, append_module_digit, entries};
-    static constexpr std::array modules{
-        ps2::ModuleInfo{"A", 0x1100000, 4, nullptr, 0, &unit, 1},
-        ps2::ModuleInfo{"B", 0x1101000, 4, nullptr, 0, &unit, 1},
-        ps2::ModuleInfo{"C", 0x1102000, 4, nullptr, 0, &unit, 1},
-    };
-    ps2::register_modules(modules.data(), modules.size());
-    constexpr unsigned first_call = 0xd0;
-    for (unsigned i = 0; i < modules.size(); ++i) {
-        const auto base = modules[i].fixed_base;
-        ps2::st32(base + 4, i + 1 < modules.size() ? first_call + i + 1 : 0);
-        ps2::st32(base + 8, i + 1);
+    static constexpr std::uint16_t entries[4]{1};
+    constexpr unsigned base0=0x1100000, first_call=0xd0;
+    static constexpr ps2::UnitInfo units[]={{base0,16,append_digit,entries},{base0+16,16,append_digit,entries},
+                                 {base0+32,16,append_digit,entries}};
+    ps2::register_units(units, std::size(units));
+    for (unsigned i = 0; i < std::size(units); ++i) {
+        const auto base = units[i].base;
+        ps2::st32(base + 4, i+1<std::size(units) ? first_call+i+1 : 0);
+        ps2::st32(base + 8, i+1);
         ps2::set32(c.r[3], 0x74);  // SetSyscall
         ps2::set32(c.r[4], first_call + i);
         ps2::set32(c.r[5], base);
@@ -86,17 +105,19 @@ void check_input_reset() {
 }
 int main(int argc,char** argv) {
     if(argc!=2)return 2;
+    // The first stored DEFLATE block ends inside a pixel on the second row.
+    const std::vector<std::uint32_t> pixels(16000 * 2, 0x7f332211u);
+    const auto png = ps2::quick::make_png(pixels.data(), 16000, 2);
+    std::ofstream(std::string(argv[1]) + ".png", std::ios::binary)
+        .write(reinterpret_cast<const char *>(png.data()), png.size());
     ps2::hip_scene::reset_source(true); // the synthetic fixture starts with cold, zeroed source memory
     constexpr std::uint32_t base=0x1000000;
-    // 126 NOPs then jr ra / addiu v0: only the last (delay-slot) word differs.
-    // Spot checks of unchanged early words must not be mistaken for a rematch.
-    std::uint32_t a[128]{},b[128]{},ca[256]{},cb[256]{};
-    a[126]=b[126]=0x03e00008;a[127]=0x24020001;b[127]=0x24020002;
-    for(unsigned i=0;i<128;++i){ca[2*i]=cb[2*i]=4*i;ca[2*i+1]=a[i];cb[2*i+1]=b[i];}
+    // A single compiled entry reads the last data word of each restored image.
+    std::uint32_t a[128]{}, b[128]{};
+    a[127]=1;b[127]=2;
     const std::uint16_t entries[128]={1};
-    const ps2::UnitInfo units[]={{0,sizeof a,before,entries},{0,sizeof b,after,entries}};
-    const ps2::ModuleInfo modules[]={{"before",base,sizeof a,ca,128,&units[0],1},{"after",base,sizeof b,cb,128,&units[1],1}};
-    const ps2::UnitInfo empty{};ps2::register_units(&empty,0);ps2::register_modules(modules,2);
+    const ps2::UnitInfo unit{base,sizeof a,read_data,entries};
+    ps2::register_units(&unit,1);
     auto& c=ps2::g_cpu;
     auto run=[&](){c.pc=base;c.r[31].w[0]=0x100000;ps2::dispatch(c,0,0);return c.r[2].w[0];};
     auto flush=[&](){c.r[3].w[0]=0x64;c.r[4].w[0]=2;ps2::syscall(c,0x100000);};
@@ -106,26 +127,26 @@ int main(int argc,char** argv) {
     check(ps2::native_input_frame().down[0]==at1::input::bit(at1::input::Action::confirm),"save preserves native held input");
     std::memcpy(ps2::g_ram+base,b,sizeof b);
     check(ps2::save_state(argv[1]),"public save B");const auto state_b=read(argv[1]);
-    check(run()==1,"save does not invalidate cached execution");
-    flush();check(run()==2,"future execution cached native image B");
+    check(run()==2,"save preserves the current data image");
+    flush();check(run()==2,"cache syscall leaves image B readable");
     check(ps2::load_state(state_a.data(),state_a.size()),"public hot load A");
     check_input_reset();
-    check(run()==1,"load rematches A despite identical entry word");
+    check(run()==1,"load exposes restored data A to the same entry");
     queue_input();check(ps2::load_state(state_b.data(),state_b.size()),"public hot load B");
     check_input_reset();
-    check(run()==2,"reverse hot load rematches B without recompilation");
+    check(run()==2,"reverse hot load restores data B");
     auto invalid=state_a;invalid[0]^=1;
     std::memcpy(ps2::g_ram+base,a,sizeof a);
     queue_input();check(!ps2::load_state(invalid.data(),invalid.size()),"bad magic rejected before RAM mutation");
     check(ps2::native_input_frame().down[0]==at1::input::bit(at1::input::Action::confirm),
           "early refused load preserves the current input timeline");
     ps2::reset_native_input();
-    check(run()==2,"preflight rejection leaves cached image untouched");
+    check(run()==1,"preflight rejection leaves live RAM untouched");
     std::memcpy(ps2::g_ram+base,b,sizeof b);flush();check(run()==2,"cache B before partial read");
     auto partial=state_a;partial.erase(partial.end()-12,partial.end()-8);
     queue_input();check(!ps2::load_state(partial.data(),partial.size()),"valid envelope with damaged payload fails after RAM read");
     check_input_reset();
-    check(run()==1,"partial-read failure cannot retain future-image cache");
+    check(run()==1,"direct partial read reached the RAM block before failure");
     auto trailing = state_a;
     trailing.insert(trailing.end(), state_a.end() - 8, state_a.end());
     check(!ps2::load_state(trailing.data(), trailing.size()), "refuse a checkpoint with bytes after its end section");
@@ -134,7 +155,6 @@ int main(int argc,char** argv) {
     namespace fs = std::filesystem;
     ps2::g_options.user_data_dir = fs::path(argv[1]).parent_path().string();
     const auto states = fs::path(ps2::g_options.user_data_dir) / "states";
-    fs::create_directory(states);
     const auto quick_file = states / "quick_fixture.state";
     auto write_quick = [&] (const std::vector<std::uint8_t>& bytes) {
         std::ofstream out(quick_file, std::ios::binary);
@@ -153,9 +173,31 @@ int main(int argc,char** argv) {
         if (!russian.empty())
             check(notice.russian_text == russian, "the notice describes the actual outcome in Russian");
     };
+    // A cold-only session cannot act on either shortcut, even when no
+    // checkpoint directory exists. A combined request retains F8 priority.
+    constexpr auto unavailable = "F5/F8 недоступны. Используйте сохранения в игре.";
+    fixture::labels_cold_boot = true;
+    queue_input();
+    const auto prior_snapshots = fixture::snapshots;
+    for (auto key : {ps2::QuickKey::save, ps2::QuickKey::load}) {
+        ps2::quick_request(key);
+        ps2::quick::service();
+        expect_quick(4, "cold-only shortcuts explain in-game saves", key, unavailable);
+    }
+    ps2::quick_request(ps2::QuickKey::save);
+    ps2::quick_request(ps2::QuickKey::load);
+    ps2::quick::service();
+    expect_quick(4, "simultaneous cold-only requests retain F8 priority", ps2::QuickKey::load, unavailable);
+    check(!fs::exists(states) && fixture::snapshots == prior_snapshots &&
+          ps2::native_input_frame().down[0] == at1::input::bit(at1::input::Action::confirm),
+          "cold-only shortcuts leave files, snapshots and input untouched");
+    fixture::labels_cold_boot = false;
+    ps2::reset_native_input();
+
+    fs::create_directory(states);
     ps2::quick_request(ps2::QuickKey::load);
     expect_quick(0, "F8 acknowledges a pending load");
-    ps2::quick::load();
+    ps2::quick::service();
     expect_quick(4, "F8 without a save shows visible trouble", ps2::QuickKey::load,
                  "Нет быстрого сохранения. Нажмите F5");
     // Public F8 admission precedes even the rollback snapshot. Neither a
@@ -183,7 +225,7 @@ int main(int argc,char** argv) {
     ps2::quick::load();
     expect_quick(2, "F8 reports successful load", ps2::QuickKey::load, "Игра загружена (F8)");
     check_input_reset();
-    check(run() == 2, "F8 restores executable image B");
+    check(run() == 2, "F8 restores data B");
     check(fixture::input_timeline_audio_resets == audio_resets + 1 &&
           fixture::archive_audio_resets == archive_audio_resets + 1,
           "F8 retires queued host PCM and archive audio sources");
@@ -217,6 +259,108 @@ int main(int argc,char** argv) {
           ps2::native_input_frame().down[0] == at1::input::bit(at1::input::Action::confirm),
           "F8 leaves live audio/input intact when no load starts");
     ps2::reset_native_input();
+
+    // F5 reaches its last attempt just as F8 first encounters a busy
+    // kernel. Only F5 should fail; F8 can retry on the next frame.
+    const auto before_busy = fixture::snapshots;
+    fixture::busy_snapshots = 60 + 1;
+    ps2::QuickNotice pending;
+    ps2::quick_request(ps2::QuickKey::save);
+    expect_quick(0, "F5 starts retry budget", ps2::QuickKey::save);
+    for (unsigned i = 0; i < 59; ++i) ps2::quick::service();
+    check(!ps2::quick_notice(pending) && fixture::snapshots == before_busy + 59,
+          "busy F5 retries silently for the first 59 frames");
+    ps2::quick_request(ps2::QuickKey::load);
+    expect_quick(0, "F8 starts its own budget");
+    ps2::quick::service();
+    expect_quick(4, "F5 stops on its 60th busy frame", ps2::QuickKey::save, "Не удалось сохранить игру (F5)");
+    check(fixture::busy_snapshots == 0 && run() == 2, "busy F8 does not restore RAM");
+    ps2::quick::service();
+    expect_quick(2, "F8 succeeds on its own second frame", ps2::QuickKey::load, "Игра загружена (F8)");
+    check(run() == 1, "retried F8 restored image A");
+    std::memcpy(ps2::g_ram + base, b, sizeof b);
+
+    // Block the report directory so F9 can complete its retry without
+    // needing a GPU readback in the headless fixture.
+    std::ofstream(states.parent_path() / "reports") << "not a directory";
+    fixture::busy_snapshots = 1;
+    ps2::quick_request(ps2::QuickKey::report);
+    expect_quick(0, "F9 starts its own budget", ps2::QuickKey::report);
+    ps2::quick::service();
+    check(!ps2::quick_notice(pending) && !fixture::busy_snapshots, "busy F9 defers the report");
+    ps2::quick::service();
+    expect_quick(4, "retried F9 reaches the blocked report directory", ps2::QuickKey::report);
+
+    // A live RU field can adopt a same-profile F5, not a startup
+    // image or a save from a different catalog. This fixture supplies the
+    // cold owners; serialization, file worker and F8 rollback are real.
+    fixture::wide_field(true);
+    ps2::quick_request(ps2::QuickKey::save);
+    ps2::quick::service();
+    expect_quick(4,"unpublished RU profile refused",ps2::QuickKey::save);
+    fixture::story_id=3;fixture::label_id=4;
+    check(!ps2::load_state(state_a.data(),state_a.size()),"cold file gate remains closed");
+    check(run()==2,"refused startup image did not mutate the field");
+    ps2::quick_request(ps2::QuickKey::save);
+    ps2::quick::service();
+    std::memcpy(ps2::g_ram+base,a,sizeof a);
+    ps2::quick::load(); // drains the worker before selection
+    expect_quick(2,"load same-profile field");
+    check(run()==2 && fixture::next_wide_frame==ps2::frame_count()+1,"F8 restores next wide frame, not frame zero");
+    check(ps2::quick_newest_state()==quick_file.string(),"native F5 does not shadow a bootable slot");
+    fs::path wide_file;
+    for(const auto &it:fs::recursive_directory_iterator(states))
+        if(it.is_regular_file() && it.path().extension()==".state" && it.path().parent_path()!=states)
+            wide_file=it.path();
+    if(wide_file.empty())return 3;
+    auto wide=read(wide_file.string().c_str());
+    auto put_wide=[&] {
+        std::ofstream out(wide_file,std::ios::binary);
+        out.write(reinterpret_cast<const char*>(wide.data()),wide.size());
+    };
+    queue_input();
+    const auto saved_count=fixture::snapshots;
+    fixture::label_id=5;
+    ps2::quick::load();
+    expect_quick(4,"different catalogs have independent slots");
+    fixture::label_id=4;
+    wide.at(12)^=1;put_wide();
+    ps2::quick::load();
+    expect_quick(4,"a misplaced file still fails the full profile check");
+    check(fixture::snapshots==saved_count && ps2::native_input_frame().down[0],
+          "no rollback capture or input retirement on profile mismatch");
+    wide.at(12)^=1;
+    wide.at(wide.size()-16)^=1;put_wide();
+    std::memcpy(ps2::g_ram+base,a,sizeof a);
+    ps2::quick::load();
+    expect_quick(4,"late RU payload error rolls back a wide load");
+    check(!ps2::halted() && run()==1,"wide rollback preserved original RAM");
+    check_input_reset();
+    fixture::wide_menu(true);
+    const auto shutter_snapshots=fixture::snapshots;
+    ps2::quick::load();
+    expect_quick(4,"transition has no rollback owner",ps2::QuickKey::load,unavailable);
+    check(fixture::snapshots==shutter_snapshots,"shutters attempted a checkpoint");
+
+    fixture::wide_menu(false);
+    ps2::quick::load();
+    expect_quick(4,"bad field payload rolls back to Tab");
+    check(!ps2::halted() && run()==1 && fixture::menu_live(),"Tab lost after late failure");
+    wide.at(wide.size()-16)^=1;put_wide();
+    ps2::quick::load();
+    expect_quick(2,"load an existing field from Tab");
+    check(run()==2 && !fixture::menu_live(),"Tab survived field load");
+    fixture::wide_menu(false);
+    ps2::quick_request(ps2::QuickKey::save);
+    ps2::quick::service();
+    fixture::wide_field(true);
+    std::memcpy(ps2::g_ram+base,a,sizeof a);
+    ps2::quick::load();
+    expect_quick(2,"load Tab from the field");
+    check(run()==2 && fixture::menu_live(),"menu payload was not restored");
+    check(ps2::quick_newest_state()==quick_file.string(),"menu F5 shadowed the bootable slot");
+    fixture::wide_field(false);
+    check(!ps2::load_state(wide.data(),wide.size()),"wide image is never a bootable raw state");
     // A supported warm ELF load replaces instructions without guest FlushCache.
     std::vector<std::uint8_t> elf(84+sizeof b);
     std::memcpy(elf.data(),"\177ELF\1\1\1",7);
@@ -241,25 +385,53 @@ int main(int argc,char** argv) {
     check(ps2::deferred_ram::pending.load(),"surviving capture remains device-owned after ELF load");
     delayed->ready=true;
     check(ps2::ld16(boundary)==0x4342,"partial ELF overlay kept original capture offsets");
-    check(run()==2,"warm ELF load rematches new native image B");
-    // EI dispatches a registered native module handler while another module
-    // is interrupted; its host relocation base must survive the public route.
+    check(run()==2,"warm ELF load replaces data without changing native code");
+    // EI dispatch must restore the interrupted CPU context.
     c.cop0[12]=1;
     c.r[3].w[0]=0x12;c.r[4].w[0]=1;c.r[5].w[0]=base;
     c.r[6].w[0]=0;c.r[7].w[0]=0;ps2::syscall(c,0x100000);
     ps2::hw::dmac_set_mask(1,true);ps2::hw::dmac_raise(1);
-    c.pc=0x120004;c.base=0x1800000;c.r[2].d[0]=0x12345678;
-    ps2::set_interrupts(c,true);
-    check(!ps2::hw::dmac_pending(),"EI dispatches the registered native handler");
-    check(c.base==0x1800000 && c.pc==0x120004 && c.r[2].d[0]==0x12345678,
-          "nested native handler restores interrupted module base and caller state");
+    c.pc=0x120004;c.r[2].d[0]=0x12345678;
     ps2::quick_request(ps2::QuickKey::save);
     expect_quick(0, "F5 acknowledges a pending save", ps2::QuickKey::save);
-    ps2::quick::save();
+    const auto before_ei = fixture::snapshots;
+    ps2::set_interrupts(c,true);
+    check(fixture::snapshots == before_ei + 1 && !ps2::quick_notice(pending),
+          "the real EE handler defers F5 until a safe frame");
+    check(!ps2::hw::dmac_pending(),"EI dispatches the registered native handler");
+    check(c.pc==0x120004 && c.r[2].d[0]==0x12345678,
+          "nested native handler restores interrupted caller state");
+    // A backup folder can have the name of its source state. It is
+    // neither an F8 candidate nor a slot in the 20-save retention limit.
+    const auto backup = states / "quick_backup.state";
+    fs::create_directory(backup);
+    fs::last_write_time(backup, fs::last_write_time(quick_file) + std::chrono::hours(1));
+    check(ps2::quick_newest_state() == quick_file.string(), "ignore folders in quick-load selection");
+    const auto older = fs::last_write_time(quick_file) - std::chrono::hours(1);
+    for (int i = 0; i < 18; ++i) {
+        const auto extra = states / ("quick_extra_" + std::to_string(i) + ".state");
+        std::ofstream(extra) << "placeholder";
+        fs::last_write_time(extra, older);
+    }
+    fs::last_write_time(quick_file, older - std::chrono::hours(1));
+    const auto expired = states / "quick_expired.state";
+    std::ofstream(expired) << "old";
+    fs::last_write_time(expired, fs::last_write_time(quick_file) - std::chrono::hours(1));
+    const auto temp_file = states / "quick_failed.state.tmp";
+    std::ofstream(temp_file) << "partial";
+    const auto temp_folder = states / "quick_backup.state.tmp";
+    fs::create_directory(temp_folder);
+    ps2::quick::service(); // Retry the F5 deferred by the EI handler.
     ps2::quick::finish(); // Wait for the real file worker's completion.
     expect_quick(1, "F5 confirms a completed save", ps2::QuickKey::save, "Игра сохранена (F5)");
+    const fs::path newest = ps2::quick_newest_state();
+    check(fs::is_regular_file(newest) && newest != quick_file && fs::last_write_time(newest) > older,
+          "F8 selects the new F5 file ahead of placeholders and a newer directory");
+    check(fs::is_regular_file(quick_file), "F5 keeps the 20th file despite a backup folder");
+    check(fs::is_directory(temp_folder), "F5 cleanup leaves folders alone");
+    check(!fs::exists(expired) && !fs::exists(temp_file), "F5 still prunes expired and partial files");
     ps2::quick_request(ps2::QuickKey::report);
     expect_quick(0, "F9 progress remains out of the picture", ps2::QuickKey::report);
     check_nested_guest_calls(c);
-    std::remove(argv[1]);std::printf("hot-load cache: %d failed\n",failed);return failed?1:0;
+    std::remove(argv[1]);std::printf("hot-load: %d failed\n",failed);return failed?1:0;
 }

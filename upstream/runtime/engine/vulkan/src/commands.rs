@@ -340,7 +340,8 @@ pub(crate) struct CommandBuffer {
 #[derive(Clone)]
 struct BoundDescriptorSet {
     set: Arc<DescriptorSet>,
-    offsets: Vec<u32>,
+    // The batched draw API supplies at most two dynamic offsets per set.
+    offsets: smallvec::SmallVec<[u32; 2]>,
     retained: bool,
 }
 

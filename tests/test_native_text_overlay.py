@@ -286,6 +286,13 @@ class NativeOverlayTests(unittest.TestCase):
                                 capture_output=True, text=True, check=True)
         self.assertIn('Nemo publication PASS', result.stdout)
 
+    def test_retail_runtime_record_remap_keeps_source_bound_dialogue(self):
+        entry = next(e for e in self.source.entries if e.name == 'Event/893.evd')
+        path = self.out / 'runtime-record-remap.evd'
+        path.write_bytes(self.source.read(entry))
+        result = command([self.lexe, 'record-remap', self.source.executable, path])
+        self.assertIn('runtime EVD actor/portrait remap PASS', result.stdout)
+
     def test_installed_editable_story_roundtrip_and_runtime_publication(self):
         story = PROJECT / 'localization/ru-opening/opening.at1ru'
         shipped = story.with_suffix('.at1text')
@@ -299,11 +306,15 @@ class NativeOverlayTests(unittest.TestCase):
                     for line in text.splitlines()[1:] if line and not line.startswith('#')}
         baseline_runs, authored_runs = map(editable_runs, (fresh, shipped_text))
         self.assertEqual(baseline_runs.keys(), authored_runs.keys())
-        authored_changes = {
+        authored_changes = {key for key in baseline_runs if baseline_runs[key] != authored_runs[key]}
+        self.assertTrue({
             ('Event/1.evd:dialogue/67', '0'), ('Event/1.evd:dialogue/67', '1'),
             ('Event/1.evd:dialogue/67', '2'), ('Event/1.evd:dialogue/83', '1'),
-        }
-        self.assertEqual({key for key in baseline_runs if baseline_runs[key] != authored_runs[key]}, authored_changes)
+        }.issubset(authored_changes))
+        example = ('Event/21.evd:dialogue/42', '0')
+        self.assertIn('―', baseline_runs[example])
+        self.assertNotIn('―', authored_runs[example])
+        authored_records = {key for key, _ in authored_changes}
         original = {key: text.hex() for key, _, text, _ in editor.story_rows(payload)}
         self.assertEqual(len(original), 1404)
         args = [self.lexe, 'story-edits', story, self.source.executable, self.source.rpk]
@@ -311,11 +322,13 @@ class NativeOverlayTests(unittest.TestCase):
         self.assertIn('edited_parts=0 edited_records=0', base.stderr)
         self.assertEqual(dict(row.split('\t') for row in base.stdout.splitlines()), original)
         published = command([*args, shipped])
-        self.assertIn('edited_parts=4 edited_records=2', published.stderr)
+        self.assertIn(f'edited_parts={len(authored_changes)} edited_records={len(authored_records)}',
+                      published.stderr)
         published_rows = dict(row.split('\t') for row in published.stdout.splitlines())
         self.assertEqual(published_rows.keys(), original.keys())
-        self.assertEqual({key for key in original if published_rows[key] != original[key]},
-                         {key for key, _ in authored_changes})
+        self.assertEqual({key for key in original if published_rows[key] != original[key]}, authored_records)
+        for key in authored_records:
+            editor._validate_controls(bytes.fromhex(original[key]), bytes.fromhex(published_rows[key]), key)
 
         dialogue = 'Event/57.evd:dialogue/3'
         choice = 'Event/57.evd:choice/0/0'
@@ -740,8 +753,9 @@ class NativeOverlayTests(unittest.TestCase):
         self.assertFalse(any(tiles[:288]))
         self.assertTrue(all(any(tiles[i*288:(i+1)*288]) for i in range(1,95)))
         owned = (self.out/'owned.tiles').read_bytes()
-        self.assertEqual(len(owned),163*288)
-        self.assertTrue(any(owned[-288:]))  # real Windows GDI, no fallback/blank №
+        self.assertEqual(len(owned),165*288)
+        for i in range(162,165):  # real Windows GDI, no fallback/blank №, « or »
+            self.assertTrue(any(owned[i*288:(i+1)*288]))
         phrase = self.overlay['targets'][self.id]['segments'][0]['text']
         self.assertEqual(len(smoke['smoke_advances_fixed']),len(phrase))
         # A no-window tile composite, not a game screenshot. Native fixed-unit

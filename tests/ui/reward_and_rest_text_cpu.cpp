@@ -3,6 +3,36 @@
 #include "../native_ui_text_test.cpp"
 #undef main
 #include "units.hpp"
+#include "ui/text/help_art.hpp"
+#include "ipu/ipu.hpp"
+
+namespace help_ipu_fixture {
+std::function<void()> scheduled;
+std::vector<std::uint8_t> rgb;
+}
+
+// Programmed input FIFO and a recording DMA sink. No video decoder test
+// override; the production scheduler callback runs after the IDEC command.
+namespace ps2 {
+std::uint64_t frames_run() {return 0;}
+std::uint64_t now() {return 0;}
+std::uint64_t scheduled_at(int) {return help_ipu_fixture::scheduled?1:UINT64_MAX;}
+void schedule(int,std::uint64_t,std::function<void()> fn) {
+    check(!help_ipu_fixture::scheduled,"unexpected second IDEC callback");
+    help_ipu_fixture::scheduled=std::move(fn);
+}
+namespace dmac {
+std::span<const std::uint8_t> ipu_pull(std::size_t) {return {};}
+std::size_t ipu_push_many(const std::uint8_t *p,std::size_t count) {
+    auto &dst=help_ipu_fixture::rgb;
+    dst.insert(dst.end(),p,p+16*count);
+    return count;
+}
+}
+namespace hw {
+void intc_raise(unsigned cause) {check(cause==8,"unexpected IPU interrupt");}
+}
+}
 
 namespace {
 constexpr unsigned end=0x1fff000, owner=0x1900000, inputs=0x1901000, widget=0x4a4788;
@@ -67,8 +97,276 @@ void rewards() {
     }
 }
 
-void rest_popup() {
-    const auto source=ld32(0x8949d4);
+void choice_rows() {
+    ui::state.mode=Mode::present;
+    using namespace menu_draw_fixture;
+    constexpr unsigned table=0x417c30,caption=table+3*48,list=owner+1048,commands=list+1080;
+    st32(list,table);st32(list+12,2);st32(list+16,1);st32(list+20,0);st32(list+24,commands);
+    st8(0xc265dc,96);
+    native::install(submit,nullptr);
+    ui::label_font=raster;
+    // Distinct shop producers use separate Buy/Sell C-strings for this widget.
+    for(const auto labels:{0xa3c800u,0xa3eb38u})for(unsigned row=0;row<2;++row) {
+        const auto source=ld32(labels+4*row);
+        const auto command=commands+8*row;
+        st32(command,0x00030003);st32(command+4,source);
+        st32(caption+24,source);
+        const auto &entry=ui::state.targets.at(ui::find_source(source));
+        for(bool stale:{false,true}) {
+            if(stale)st32(command+4,ld32(labels+4*(1-row)));
+            const auto before=draws;
+            rasterized.clear();
+            cache(entry.target);
+            Cpu c;baseline(c);
+            c.r[16].w[0]=list;c.r[17].w[0]=row;
+            c.r[4].w[0]=packet_context;c.r[5].w[0]=table;
+            c.r[6].w[0]=400;c.r[7].w[0]=224+25*row;
+            recording=true;
+            run(c,0x119060,0x2bedf4);
+            recording=false;
+            check(ld32(caption+24)==source && ui::state.scopes.empty(),"choice changed the widget");
+            if(stale) {
+                check(draws==before && !drawn.empty(),"stale choice accepted native ink");
+                continue;
+            }
+            check(draws==before+1 && drawn.empty() && ld32(packet_context)==packets &&
+                  rasterized==(row?U"Продать":U"Купить") && presented.raster_scale==4 &&
+                  presented.x>=410 && presented.x+presented.width<=580 &&
+                  presented.y>=224+25*row && presented.y+presented.height<=247+25*row,
+                  "choice failed to use the native 4x label renderer within its own row");
+        }
+    }
+    native::install(nullptr,nullptr);
+}
+
+void town_rows() {
+    using namespace menu_draw_fixture;
+    constexpr unsigned table=0x895570,shadow=table+2*48,face=table+3*48;
+    constexpr unsigned list=owner+1036,commands=list+1080;
+    st32(list,table);st32(list+4,413);st32(list+8,20);
+    st32(list+12,4);st32(list+16,3);st32(list+20,0);st32(list+24,commands);
+    st8(0xc265dc,96);
+    native::install(submit,nullptr);
+    ui::label_font=raster;
+    for(unsigned item=0;item<=24;++item) {
+        const auto row=item==24?3:item%3,command=commands+24*row;
+        const auto source=item==24?0xa398a8:ld32(0x895450+12*item);
+        st32(command,0x00030002);st32(command+4,source);
+        st32(command+8,0x00030003);st32(command+12,source);
+        st32(command+16,0);st32(command+20,row==3);
+        st32(shadow+24,source);st32(face+24,source);
+        const auto &entry=ui::state.targets.at(ui::find_source(source));
+        const auto before=draws;
+        rasterized.clear();
+        cache(entry.target);
+        Cpu c;baseline(c);
+        c.r[16].w[0]=list;c.r[17].w[0]=row;
+        c.r[4].w[0]=packet_context;c.r[5].w[0]=table;
+        c.r[6].w[0]=413;c.r[7].w[0]=20+30*row;
+        recording=true;
+        run(c,0x119060,0x2bedf4);
+        recording=false;
+        const int center=413+99,top=20+30*int(row);
+        check(draws==before+2 && drawn.empty() && ld32(packet_context)==packets &&
+              presented.raster_scale==4 && presented.x>=center-90 &&
+              presented.x+int(presented.width)<=center+90 &&
+              std::abs(2*(presented.x-center)+int(presented.width))<=1 &&
+              presented.y>=top+2 && presented.y+int(presented.height)<=top+26 &&
+              rasterized.size()==2*entry.ordinary.size(),
+              "town title/shadow failed to fit the 200x30 plate");
+        if(item==1)check(rasterized.starts_with(U"Гостиница «Под башней»"),"town quotes lost");
+    }
+    native::install(nullptr,nullptr);
+}
+
+void shop_number_labels() {
+    using namespace menu_draw_fixture;
+    constexpr unsigned shop=0x1b00000;
+    constexpr unsigned table=0x429510, wallet=0x417de0,total=0x428610;
+    constexpr unsigned entry_pc=0x116588, number=0x40ce90;
+    // The test executes the unmodified stock type-15 writer. Only the
+    // established outer frames are supplied by the fixture.
+    st32(0x56e288,0x3f800000);st32(0x56e28c,0x3f800000);
+    st32(0xc265dc,128);
+    st32(shop+8,shop);
+    for(const auto width:{597,796}) for(unsigned surface=0;surface<3;++surface)
+    for(const bool alt:{false,true}) {
+        if(alt && surface==1)continue; // both shops share the exact same wallet owner
+        const unsigned list=shop+(alt?7584:2224), quantity=shop+(alt?0x13480:73360);
+        st32(shop+24,alt?0x2e1420:0x2dbba8);
+        st32(list,table);st32(list+12,5);st32(list+16,6);st32(list+20,13);
+        st32(list+28,13);st32(list+32,5);
+        const auto viewport=at1::ui_coordinates::source::Viewport{0,0,double(width),448,1};
+        check(at1::ui_coordinates::source::valid(viewport),"invalid 4:3/16:9 test viewport");
+        const int base=surface==2?285:16;
+        const unsigned n=surface==0?15u:surface==1?1u:1u;
+        for(unsigned j=0;j<n;++j) {
+            const unsigned material=table+(6+(j/3)*13)*48;
+            const auto descriptor=surface==1?wallet:surface==2?total:
+                material+(j%3==0?5:j%3==1?7:10)*48;
+            const bool suffix=surface||j%3==2;
+            const auto peer=suffix?descriptor-48:descriptor+48;
+            check(ld32(peer)==number,"changed retail Shop numeric fixture");
+            for(unsigned value:{0u,42u,123u,12345u,12345678u}) {
+                const auto stock=ld32(descriptor+24);
+                const auto source=alt?(surface==2?0xa79a18u:j%3==0?0xa797b0u:j%3==1?0xa797b8u:0xa797c0u):stock;
+                st32(descriptor+24,source);
+                const auto &text=ui::state.targets.at(ui::find_source(source));
+                const auto pos=ld32(descriptor+4);
+                const int peer_x=ld16(peer+4);
+                const unsigned outer=surface==0?0x116480:0x1163f4;
+                st32(peer+16,value);
+                const auto digits=int(std::to_string(value).size());
+                for(const unsigned control:{0u,1u,2u}) {
+                    Cpu c;baseline(c);
+                    c.r[4].w[0]=packet_context;c.r[5].w[0]=descriptor;
+                    c.r[6].w[0]=(1728+base)*16;c.r[7].w[0]=(1824+19)*16;
+                    const auto sp=c.r[29].w[0]-2224;
+                    st64(sp+2232,surface==2?quantity:list);
+                    st64(sp+2256,0x11907c);
+                    st64(sp+2272,surface==2?0x309578:0x2bfe50);
+                    st64(sp+2280,0x142658);st64(sp+2312,alt?0x2e163c:0x2dbce0);
+                    st64(sp+2352,0x14278c);st64(sp+2384,0x2e62e4);
+                    st64(sp+2400,alt?0x2e148c:0x2dbc14);
+                    st16(shop,surface==2?(alt?10:6):(alt?4:3));st16(shop+2,ld16(shop));
+                    if(control==2) {
+                        // Reject a foreign outer chain even with identical
+                        // words, number descriptors, mode and coordinates.
+                        st64(sp+(surface==0?2384:2272),0x2dbba8);
+                    }
+                    ui::state.mode=control==1?Mode::observe_only:Mode::present;
+                    native::install(submit,nullptr);
+                    ui::label_font=raster;
+                    cache(text.target,text.original);
+                    const auto before=draws;
+                    rasterized.clear();
+                    recording=true;run(c,entry_pc,outer);recording=false;
+                    check(c.r[29].w[0]==sp+2224 && ld32(descriptor+4)==pos &&
+                          ld32(descriptor+24)==source && ld32(peer+16)==value,
+                          "Shop caption modified retail widget or number state");
+                    if(control || (!suffix && value>99)) {
+                        check(draws==before && !drawn.empty(),"foreign/JP/impossible label changed");
+                        continue;
+                    }
+                    check(draws==before+1 && drawn.empty() && ld32(packet_context)==packets &&
+                          presented.raster_scale==4 && presented.height>=7,
+                          "Shop caption did not make an owned one-pass draw");
+                    const int min_x=base+ld16(descriptor+4),max_x=base+(surface==1?192:surface==2?286:289)-5;
+                    const int ink_right=presented.x+int(presented.width);
+                    check(presented.x>=min_x && ink_right<=max_x &&
+                          (suffix?presented.x>=base+peer_x+4:ink_right<=base+peer_x-12*digits-4),
+                          "Shop text touched a retail numeric cell");
+                    const double a=presented.x*(viewport.width/640),b=ink_right*(viewport.width/640);
+                    check(a>=0 && b<=viewport.width && b>a,"Shop label lost aspect-independent fit");
+                }
+                st32(descriptor+24,stock);
+            }
+        }
+    }
+    ui::state.mode=Mode::present;
+    native::install(nullptr,nullptr);
+}
+
+std::span<const std::uint8_t> decode_help_plate(const std::filesystem::path &asset) {
+    namespace art=ps2::at1_save_phase_art;
+    auto stream=ps2::at1_text::read_file(asset,512u<<10);
+    check(stream.size()>32 && !std::memcmp(stream.data(),"ipum",4) &&
+          art::u16(stream.data()+8)==art::width && art::u16(stream.data()+10)==art::height &&
+          art::u32(stream.data()+12)==1,"not a retail Help still");
+    constexpr unsigned command=0x10002000;
+    auto &out=help_ipu_fixture::rgb;
+    out.clear();
+    ps2::ipu::reset(); // deliberately no synthetic SETIQ command
+    ps2::ipu::write32(command,0);
+    const auto flags=stream[16];
+    stream.resize((stream.size()+15)&~std::size_t(15));
+    for(std::size_t i=16;i<stream.size();i+=16)ps2::ipu::write_fifo(stream.data()+i);
+    ps2::ipu::write32(command,0x40000000);
+    ps2::ipu::write32(command+16,(std::uint32_t(flags)&~4u)<<16);
+    ps2::ipu::write32(command,0x40000008);
+    ps2::ipu::write32(command,0x10010000u|((std::uint32_t(flags)&4u)<<22));
+    check(out.empty() && bool(help_ipu_fixture::scheduled),"IDEC ran before the callback");
+    auto fn=std::exchange(help_ipu_fixture::scheduled,{});
+    fn();
+    check(out.size()==art::bytes && !(ps2::ipu::read32(command+4)&0x80000000u),
+          "production IDEC did not emit a complete RGB plate");
+    return out;
+}
+
+void help_plates(const char *assets) {
+    namespace art=ps2::at1_save_phase_art;
+    namespace help=ps2::at1_ui_text::help_art;
+    using namespace menu_draw_fixture;
+    constexpr unsigned rgb=0x1430000;
+    check(art::illustrated_help==help::localize,"Help title hook was not installed");
+    const auto source=help::topics.row(2,0)-8;
+    const auto accepted=ld32(source);
+    st32(source,ld32(help::topics.row(0,0)-8));
+    check(help::title(2).empty(),"redirected Help title accepted");
+    st32(source,accepted);
+    for(unsigned i=0;i<help::topics.topics;++i)
+        check(!help::title(i).empty(),"missing translated Help title");
+    const auto page=std::find_if(std::begin(help::pages),std::end(help::pages),
+        [](auto p){return p.topic==2 && p.inn_and_camp;});
+    check(page!=std::end(help::pages),"missing synthesis Help resource");
+    std::vector<std::uint8_t> original(art::bytes,0x55);
+    original[0]=17;original[1]=14;original[2]=19;
+    copy_to_ram(rgb,original.data(),original.size());
+    st32(0x58e058,rgb-0x6b640);st32(0xa7d628,640);st32(0xa7d62c,448);st32(0xa7d630,1);
+    Cpu c{};baseline(c);
+    c.r[23].w[0]=rgb;c.r[31].w[0]=0x134248;
+    art::before_pack(c);
+    check(ui::equal(rgb,original),"non-Help image matching only the first pixel was rewritten");
+
+    // Exercise post-admission drawing without shipping any game artwork.
+    refused_glyph=U'Л';
+    help::paint_page(rgb,*page);
+    check(ui::equal(rgb,original),"failed third caption left a half-localized page");
+    refused_glyph=0;
+    rasterized.clear();
+    help::paint_page(rgb,*page);
+    check(rasterized==U"ГрасмелкГостиницаЛагерь","incomplete synthesis Help labels");
+    for(unsigned y=0;y<art::height;++y)for(unsigned x=0;x<art::width;++x) {
+        const auto i=art::offset(x,y);
+        const bool panel=(15<=y && y<50 && 248<=x && x<592) ||
+            (70<=y && y<107 && ((132<=x && x<258) || (396<=x && x<510)));
+        check(ld8(rgb+i+3)==original[i+3] && (panel || !std::memcmp(g_ram+rgb+i,original.data()+i,3)),
+              "Help caption touched alpha, illustration or page counter");
+    }
+    check(!ui::equal(rgb,original),"Help caption emitted no ink");
+
+    // Optional authenticated retail IPU inputs; neither assets nor derived
+    // image pixels are tracked in the repository. Hit the production hook,
+    // not paint_page(), with the decoder's actual stock register output.
+    if(!assets)return;
+    const auto root=std::filesystem::path(assets);
+    for(const auto *name:{"HELP16_03.ipu","HELP16_07.ipu"}) {
+        const auto frame=decode_help_plate(root/name);
+        const auto verify=[&](bool painted) {
+            unsigned changed=0;
+            for(unsigned y=0;y<art::height;++y)for(unsigned x=0;x<art::width;++x) {
+                const auto i=art::offset(x,y);
+                const bool different=std::memcmp(g_ram+rgb+i,frame.data()+i,3)!=0;
+                check(ld8(rgb+i+3)==frame[i+3] &&
+                      (!different || (painted && 15<=y && y<50 && 248<=x && x<592)),
+                      "Help hook touched non-header RGB or alpha");
+                changed+=different;
+            }
+            check(bool(changed)==painted,"Help hook did not follow source admission");
+        };
+        copy_to_ram(rgb,frame.data(),frame.size());
+        c.r[31].w[0]=0x134250;art::before_pack(c);verify(false);
+        c.r[31].w[0]=0x134248;
+        ui::state.mode=Mode::observe_only;art::before_pack(c);verify(false);
+        ui::state.mode=Mode::present;
+        rasterized.clear();
+        art::before_pack(c);verify(true);
+        check(rasterized==help::title(15),"Help plate used a different topic's title");
+    }
+}
+
+void popup(unsigned operand) {
+    const auto source=ld32(operand);
     const auto &entry=ui::state.targets.at(ui::find_source(source));
     ui::state.mode=Mode::present;
     Cpu c;baseline(c);c.r[4].w[0]=text;
@@ -79,18 +377,24 @@ void rest_popup() {
     run(c,0x13f2ac,0x13f2f4);
     const auto derived=ld32(text);
     check(ui::equal(copy_slot+244,entry.original) && derived==ps2::at1_text::slots[0].pointer &&
-          derived!=copy_slot+244,"rest message lost its source at the stock copy");
+          derived!=copy_slot+244,"popup lost its source at the stock copy");
+    const auto &layout=ps2::at1_text::slots[0].layout;
+    auto visible=[](std::span<const std::uint8_t> bytes) {
+        auto pairs=glyphs(bytes);
+        std::erase(pairs,translated_glyph_cp932(U' '));
+        std::erase(pairs,0x4352u); // wrapping may replace a blank with CR
+        return pairs;
+    };
+    check(visible(layout)==visible(entry.target),"copy changed the localized text or button control");
+    // IM00 is drawn by the prompt renderer, outside the ordinary glyph slice.
+    if(!entry.controls.empty() && std::ranges::find(entry.controls,"IM00")!=entry.controls.end())return;
     cache(entry.target);baseline(c);
     c.r[4].w[0]=packet_context;c.r[5].w[0]=text;st8(text+31,255);
     recording=true;run(c,0x13233c);recording=false;
-    const auto expected=glyphs(entry.target);
-    // Spaces have advance but need not issue glyph packets.
-    auto without_spaces=[](std::vector<unsigned> pairs) {
-        std::erase(pairs,translated_glyph_cp932(U' '));return pairs;
-    };
-    check(without_spaces(drawn)==without_spaces(expected) && ld32(packet_context)>packets &&
+    std::erase(drawn,translated_glyph_cp932(U' '));
+    check(drawn==visible(entry.target) && ld32(packet_context)>packets &&
           ld32(text)==derived && ui::state.scopes.empty(),
-          "rest message did not draw the localized layout");
+          "popup did not draw the localized layout");
 }
 }
 
@@ -125,7 +429,7 @@ void dispatch(Cpu &c,unsigned,unsigned depth) {
 
 int main(int argc,char **argv) {
     try {
-        check(argc==3,"ELF PACKAGE");
+        check(argc==3 || argc==4,"ELF PACKAGE [PRIVATE_HELP_IPU_ROOT]");
         const auto elf=ps2::at1_text::read_file(argv[1],16u<<20);
         const auto ph=ps2::at1_text::word(elf,28);
         const auto size=ps2::at1_text::word(elf,ph+16);
@@ -140,7 +444,20 @@ int main(int argc,char **argv) {
         std::copy(config.blob.begin(),config.blob.end(),g_ram+heap);
         check(ui::publish(heap+ui::state.pool_offset,why),why.c_str());
         rewards();
-        rest_popup();
+        choice_rows();
+        help_plates(argc==4?argv[3]:nullptr);
+        town_rows();
+        shop_number_labels();
+        popup(0x8949d4); // post-rest recovery
+        popup(0x82fb34); // plaza cat
+        // Complete retail shop, five inn, and synthesis tutorial tables.
+        // Each has its own pointer entries, independent of EVD translations.
+        for(unsigned i=0;i<13;++i)popup(0x896f98+4*i);
+        for(unsigned i=0;i<18;++i)
+            for(unsigned j=0;j<11;++j)popup(0x715448+52*i+4*j);
+        for(unsigned i=0;i<5;++i)
+            for(unsigned j=0;j<5;++j)popup(0x8971d0+28*i+4*j);
+        for(unsigned i=0;i<17;++i)popup(0x8bdaac+8*i);
         return 0;
     } catch (const std::exception &error) {
         std::cerr<<error.what()<<'\n';return 1;

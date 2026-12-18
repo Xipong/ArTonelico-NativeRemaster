@@ -12,6 +12,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from native_renderer_build import build_painter
+from vulkan_fixture import linux_run_env
 
 
 FRAME_KEY = ('route', 'source', 'next', 'serial')
@@ -199,11 +200,14 @@ def main():
     parser.add_argument('--optimize', action='store_true', help='compile the production renderer with -O2')
     parser.add_argument('--build-jobs', type=int, choices=range(1, 4), default=3,
                         help='parallel compiler processes (use 1 on memory-constrained hosts)')
-    parser.add_argument('--pc-material-only', action='store_true', help='exclude unrelated fixtures when comparing old production revisions')
+    parser.add_argument('--pc-material-only', action='store_true', help='build only the material fixtures')
+    parser.add_argument('--all', action='store_true', help='run the compiled pixel registry and standalone no-game cases')
     parser.add_argument('--hardware', action='store_true', help='use the production Vulkan adapter selection')
     parser.add_argument('--build-only', action='store_true', help='build the fixture binary without running a case')
     parser.add_argument('fixtures', nargs='*')
     args = parser.parse_args()
+    if args.all and (args.fixtures or args.build_only):
+        parser.error('--all runs the full selection and cannot be combined with individual fixtures or --build-only')
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     obj.mkdir(parents=True, exist_ok=True)
     sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT'])
@@ -211,7 +215,7 @@ def main():
     flags = ['-O2' if args.optimize else '-O0', '-UNDEBUG']
     if args.pc_material_only:
         flags.append('-DAT1_NATIVE_PC_ONLY')
-    wraps = ('at1VkDeviceRelease', 'at1VkDeviceCreateTexture', 'at1VkEncoderBeginRenderPass', 'at1VkEncoderBeginColorInputPass', 'at1VkEncoderBeginColorInputsPass',
+    wraps = ('at1VkDeviceRelease', 'at1VkEncoderBeginRenderPass', 'at1VkEncoderBeginColorInputPass', 'at1VkEncoderBeginColorInputsPass',
              'at1VkSubmit', 'at1VkEncoderCopyTextureToTexture', 'at1VkEncoderCopyTexturePair', 'at1VkEncoderCopyTextureTriple',
              'at1VkDeviceGetLimits', 'at1VkDeviceHasFeature',
              'at1VkEncoderDispatch', 'at1VkRenderPassDraw', 'at1VkRenderPassDrawWithState',
@@ -228,16 +232,29 @@ def main():
     if args.build_only:
         print(binary, flush=True)
         return
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
-    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'))
-    if not args.hardware:
-        env['AT1_TEST_SOFTWARE_ADAPTER'] = '1'
+    env = linux_run_env(obj, obj / 'cache', drop_prefixes=('PS2_', 'AT1_'), software=not args.hardware)
     if os.environ.get('AT1_VK_VALIDATION') == '1':
         env['AT1_VK_VALIDATION'] = '1'
     if 'AT1_VK_PIXEL_INTERLOCK' in os.environ:
         env['AT1_VK_PIXEL_INTERLOCK'] = os.environ['AT1_VK_PIXEL_INTERLOCK']
     def execute(command, environment):
         return subprocess.run(command, env=environment, capture_output=True, text=True, timeout=120)
+
+    if args.all:
+        registry = execute([binary, '--list-pixels'], env)
+        names = registry.stdout.splitlines()
+        if registry.returncode or not names or len(set(names)) != len(names) or not all(names):
+            raise RuntimeError(f'invalid compiled pixel registry: {registry.stdout}{registry.stderr}')
+        # These cases select capabilities before initialization or need a
+        # separate entry point. The draw witnesses take a fixed source id.
+        args.fixtures = names + [
+            'native-program-closure', 'native-program-immutable-color', 'native-program-init-failure',
+            'native-pc-limited-storage', 'native-pc-no-dynamic-storage', 'native-pc-no-indirect',
+            'native-pc-indirect-minimum', 'native-unlit-triangles', 'native-interlock-capabilities',
+        ]
+        if not args.pc_material_only:
+            args.fixtures.extend(['native-draw-frame', 'native-draw-physical', 'native-draw-sample',
+                                  'native-cold-states', 'authored-batch', 'authored-capacity'])
 
     def validation_error(output):
         return 'Validation Error' in output or '[at1-vulkan-validation] ERROR:' in output
@@ -300,13 +317,18 @@ def main():
         for future in as_completed(cases):
             fixture = cases[future]
             try:
-                print(future.result(), end='', flush=True)
+                result = future.result()
+                print(result, end='', flush=True)
+                if args.all:
+                    print(f'PASS Vulkan fixture {fixture}', flush=True)
             except (RuntimeError, subprocess.SubprocessError) as error:
                 failure = f'{fixture or "all"}: {error}'
                 print(f'FAIL {failure}', file=sys.stderr, flush=True)
                 failures.append(failure)
     if failures:
-        raise RuntimeError(f'{len(failures)} Vulkan fixtures failed:\n' + '\n'.join(failures))
+        raise RuntimeError(f'{len(failures)} Vulkan fixtures failed (see diagnostics above)')
+    if args.all:
+        print(f'Completed {len(cases)} Vulkan fixtures')
 
 
 if __name__ == '__main__':

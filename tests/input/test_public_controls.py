@@ -1,52 +1,56 @@
-from pathlib import Path
-import subprocess
-
-ROOT = Path(__file__).resolve().parents[2]
+from native_fixture_build import NativeProgram, ROOT, SANITIZERS, WARNINGS, run_native
 
 
-def test_debug_controls_parent_and_capture_lifecycle(tmp_path):
+def test_retired_shortcut_does_not_claim_keyboard_bindings(tmp_path):
     source=tmp_path/'controls.cpp'
     source.write_text(r'''
-#include "quickmenu.hpp"
+#include "at1_host_input.hpp"
 #include <cassert>
-int main(){
-    using quickmenu::Command;
-    quickmenu::Values values;
-    values.key_rows={{"Confirm","Enter"},{"Cancel","Backspace"},{"Move","WASD"}};
-    quickmenu::Menu menu;quickmenu::Picture picture;
-    menu.open();menu.set_key_rows(3);menu.draw(1920,1080,values,picture);
-    // Discover the actual rendered mouse hit region instead of assuming scale.
-    int control_y=-1;
-    for(int y=picture.y;y<picture.y+picture.height;++y){
-        auto probe=menu;
-        if(probe.select_at(picture.x+picture.width/2,y)&&probe.choose()==Command::change_keys){control_y=y;break;}
+namespace ps2 {
+std::uint64_t frames_run(){return 10;}
+bool native_input_replaying(){return false;}
+}
+int main() {
+    using namespace at1::input;
+    assert(SDL_Init(SDL_INIT_VIDEO)==0);
+    auto *window=SDL_CreateWindow("Controls",0,0,800,600,0);
+    assert(window);
+    auto keys=keymap::defaults();
+    std::vector<std::string> problems;
+    keymap::parse("menu=U\nhelp=H\n",keys,problems);
+    assert(problems.empty());
+    at1_host_input::InputDispatcher dispatcher;
+    desktop_input::State state;
+    state.bind(window);state.set_focus(true);
+    at1_host_input::connect_desktop(state,keys,dispatcher);
+    const auto tap=[&](SDL_Scancode code) {
+        SDL_Event e{};
+        e.key.windowID=SDL_GetWindowID(window);e.key.keysym.scancode=code;
+        for(auto type:{SDL_KEYDOWN,SDL_KEYUP}) {
+            e.type=type;
+            assert(SDL_PushEvent(&e)==1);
+        }
+        while(SDL_PollEvent(&e))if(e.type==SDL_KEYDOWN || e.type==SDL_KEYUP)
+            state.handle(e,true,false,10);
+        std::vector<Event> received;
+        dispatcher.drain([&](const auto &action){received.push_back(action.event);});
+        return received;
+    };
+    assert(tap(SDL_SCANCODE_F1).empty());
+    assert(tap(SDL_SCANCODE_U).empty());
+    const auto help=tap(SDL_SCANCODE_H);
+    assert(help.size()==2 && help[0].action==Action::help);
+    keymap::parse("triangle=U, F1\n",keys,problems);
+    assert(problems.empty());
+    for(const auto key:{SDL_SCANCODE_F1,SDL_SCANCODE_U}) {
+        const auto game=tap(key);
+        assert(game.size()==2 && game[0].action==Action::triangle && game[1].action==Action::triangle);
+        assert(game[0].edge==Edge::press && game[1].edge==Edge::release);
     }
-    assert(control_y>=0&&menu.select_at(picture.x+picture.width/2,control_y));
-    assert(menu.choose()==Command::change_keys&&menu.on_keys_page());
-    menu.draw(1920,1080,values,picture);
-    assert(menu.choose()==Command::key_edit&&menu.capturing());
-    assert(!menu.select_at(picture.x+picture.width/2,picture.y+60)); // capture owns input
-    menu.stop_capture();menu.move(3);
-    assert(menu.choose()==Command::none); // Defaults still asks twice.
-    assert(menu.choose()==Command::key_defaults);
-    menu.move(1);assert(menu.choose()==Command::key_save&&menu.on_keys_page());
-    menu.move(1);assert(menu.choose()==Command::none&&!menu.on_keys_page());
-    assert(!menu.capturing());
-    assert(menu.choose()==Command::change_keys); // highlight returns to Controls
-    assert(menu.back()&&!menu.on_keys_page());
-    menu.move(1);assert(menu.choose()==Command::none&&menu.quit_armed());
-    menu.move(-1);assert(!menu.quit_armed()&&menu.choose()==Command::change_keys);
-    menu.choose();assert(menu.capturing());menu.close();menu.open();
-    assert(!menu.capturing()&&menu.choose()==Command::resume);
-    // Reopening returns to the one debug root, with no stale capture.
-    menu.open();menu.move(6);assert(menu.choose()==Command::change_keys);
-    assert(menu.back()&&!menu.on_keys_page());
-    assert(menu.choose()==Command::change_keys);
+    SDL_DestroyWindow(window);SDL_Quit();
 }
 ''')
-    exe=tmp_path/'controls'
     host=ROOT/'upstream/runtime/host'
-    subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror',
-                    '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-                    '-I'+str(host),'-I'+str(ROOT/'native'),str(source),str(host/'quickmenu.cpp'),'-o',str(exe)],check=True)
-    subprocess.run([str(exe)],check=True)
+    exe=NativeProgram((source,host/'keymap.cpp'),(host,'native','upstream/runtime/runtime/include'),
+                      (*WARNINGS,*SANITIZERS),sdl=True).build(tmp_path/'controls')
+    run_native(exe,environment={'SDL_VIDEODRIVER':'dummy','ASAN_OPTIONS':'detect_leaks=0'})

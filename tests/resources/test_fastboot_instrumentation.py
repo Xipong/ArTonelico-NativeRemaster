@@ -24,9 +24,9 @@ from aot_stage import (Compilation, COMPILATION_RECEIPT, ELF_SHA256, file_hashes
 # Raw oracle identity belongs to the test, independently of native codegen.
 OWNER = 'unit_0013.cpp'
 RAW_UNITS = {
-    OWNER: '793cd929ef03f316d8622248045afe0a0c3c2207938d8ccceaf859ec432820e2',
-    'unit_0074.cpp': '6cf57055e9119af872152248504048c804aceef1751639967303c62beab678ab',
-    'unit_0081.cpp': '06939e62b13b74bcce6742a7e70ead805a8738e79fe90ea41028d56f60b4690b',
+    OWNER: 'ce623e1d01a25512be22aeb23c4b2774e3eb6bac43f83266ed9111de565487a1',
+    'unit_0074.cpp': '4ae135de56dc9b2c809f7fb62b03a9ca18ae3027b33ed77d8569492857f8dc01',
+    'unit_0081.cpp': 'e2e4dc3697ea7dc16bbe9d5f41a0e29196caaffafb10f65f0f1601ab210d8d3f',
 }
 
 
@@ -160,7 +160,7 @@ def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, raw_a
     bodies['native_title_wait'] = title_part(0x2d3868, 0x2d3940)
     # Stop at the original caller's return boundary; never fall into another slice.
     bodies['native_title_movie_call'] = title_part(0x2d37d4, 0x2d37dc) + 'return;\n'
-    slices = '#include "at1_fastboot.hpp"\n#include "ps2/generated.hpp"\n#include <stdexcept>\nusing namespace ps2;\n'
+    slices = '#include "input/desktop/coordinator.hpp"\n#include "at1_fastboot.hpp"\n#include "ps2/generated.hpp"\n#include <stdexcept>\nusing namespace ps2;\n'
     slices += ''.join(f'void unit_{name}(Cpu&,std::uint32_t,std::uint32_t);\n'
                       for name in ('0000', '0001', '0003', '0004', '0010', '0011', '0013', '0073',
                                    '0081', '0083', '008F', '0098', '0099', '009A', '00A8'))

@@ -126,12 +126,12 @@ bool valid_screen_run(const screen_source::TriangleRun &run) {
 }
 
 
-void apply_screen_material(const screen_source::Draw &draw) {
+scene_source::WorldMaterial screen_material(const screen_source::Primitive &draw,const std::shared_ptr<const void> &lease) {
     scene_source::WorldMaterial material;
     material.values=draw.material;
     material.image_source=draw.texture.image;
     material.palette_source=draw.texture.palette;
-    material.surface_source=draw.texture.surface;material.surface_lease=draw.surface_lease;
+    material.surface_source=draw.texture.surface;material.surface_lease=lease;
     if(draw.textured) {
         // A completed Screen draw selects TEX0 in its primitive context,
         // independently of the context previously selected by a material setter.
@@ -141,7 +141,11 @@ void apply_screen_material(const screen_source::Draw &draw) {
         context.texture_value=draw.texture.tex0;
         context.replaces_image=true;
     }
-    apply_world_material(material);
+    return material;
+}
+
+void apply_screen_material(const screen_source::Draw &draw) {
+    apply_world_material(screen_material(draw,draw.surface_lease));
 }
 
 State screen_draw_state(const screen_source::Draw &draw) {
@@ -250,7 +254,7 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
     // Unknown-camera projectors still retain their source geometry, but an
     // immutable endpoint needs no sampled vertices or temporal GPU admission.
     const auto effect=!draw.paint && draw.effect_geometry &&
-        (draw.effect_geometry->camera || draw.effect_geometry->curve || draw.effect_geometry->updates)
+        (draw.effect_geometry->slide || draw.effect_geometry->camera || draw.effect_geometry->curve || draw.effect_geometry->updates)
         ? draw.effect_geometry : nullptr;
     const auto emit=[&](const Vertex *v,unsigned count,std::array<std::uint8_t,3> effect_vertices=std::array<std::uint8_t,3>{0,1,2}) {
         const auto [first_u,past_u]=draw.sample_u;
@@ -266,7 +270,7 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
         } else if(draw.raster_band) gpu::draw_raster_band(state,v,draw.raster_band);
         else gpu::draw(state,v,int(count),draw.paint ? draw.paint->texture : draw.texture,
                        std::uint32_t(first_u)|(std::uint32_t(past_u)<<16),draw.caption ? &*draw.caption : nullptr,
-                       draw.viewport_space,effect,effect_vertices);
+                       draw.projection,effect,effect_vertices);
         ++g_primitives;
     };
     if(draw.paint) {

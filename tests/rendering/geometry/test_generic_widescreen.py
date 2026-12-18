@@ -1,10 +1,13 @@
 """Exercise retail list alignment and geometry with the generated desktop producers."""
 import os
 from pathlib import Path
-import shlex
-import subprocess
+import sys
 
-ROOT = Path(__file__).resolve().parents[3]
+if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from native_fixture_build import ROOT, SANITIZERS, SECTIONS, run_native
+from rendering.geometry.geometry_probe import ASAN, HERE, WIDESCREEN, build_with_owners
 
 
 def test_generic_widescreen(request, tmp_path, monkeypatch):
@@ -19,22 +22,14 @@ def test_generic_widescreen(request, tmp_path, monkeypatch):
     # fails at runtime; there are no substitutes for the menu or text draw paths.
     runtime = ROOT / 'upstream/runtime'
     includes = [wide_stage, ROOT / 'native', runtime / 'engine/include',
-                Path(os.environ.get('AT1_RUNTIME_INCLUDE', runtime / 'runtime/include'))]
-    compiler = [*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20',
-                *('-I' + str(path) for path in includes)]
-    library = tmp_path / 'retail-menu.so'
-    subprocess.run([*compiler, '-O0', '-fPIC', '-shared', '-ffp-contract=off',
-                    wide_stage / 'unit_0005.cpp', wide_stage / 'unit_0006.cpp',
-                    '-o', library], check=True, timeout=120)
-    exe = tmp_path / 'geometry'
-    subprocess.run([*compiler, '-O1', '-ffunction-sections', '-fdata-sections',
-                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                    Path(__file__).with_name('generic_widescreen_cpu.cpp'),
-                    ROOT / 'native/at1_widescreen.cpp', library,
-                    '-Wl,--allow-shlib-undefined', '-Wl,--gc-sections', '-o', exe],
-                   check=True, timeout=120)
-    subprocess.run([exe, elf], check=True, timeout=60,
-                   env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
+                Path(os.environ.get('AT1_RUNTIME_INCLUDE', runtime / 'runtime/include')).resolve()]
+    exe = build_with_owners(
+        tmp_path / 'geometry', (wide_stage / 'unit_0005.cpp', wide_stage / 'unit_0006.cpp'),
+        (HERE / 'generic_widescreen_cpu.cpp', WIDESCREEN), includes,
+        owner_flags=('-ffp-contract=off',), probe_flags=(*SECTIONS, *SANITIZERS, '-Wl,--gc-sections'),
+    )
+    run_native(exe, elf, timeout=60, environment=ASAN,
+               expect=('PASS: generic frame/scroll/highlight/icon/number geometry + caller/stack refusal',))
 
 
 if __name__ == '__main__':

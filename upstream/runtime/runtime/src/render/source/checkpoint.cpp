@@ -61,7 +61,7 @@ void world_material_state(ps2::state::Stream &s) {
     for(auto &binding:g_world_material_bindings) {
         const auto image_state=[&](auto &image) {
             s.pod(image.object);s.pod(image.part);s.pod(image.bank);
-            if(s.loading() && !at1_tim2_transfer::SourceIdentity{image.object,image.part,image.bank}.valid())
+            if(s.loading() && !image.valid())
                 throw std::runtime_error("invalid native material image state");
         };
         for(auto *image:{&binding.image,&binding.palette.image}) {
@@ -112,15 +112,12 @@ void render_state(const CheckpointRequest &request) {
     // Saving reads ordered host state and surface_state joins the producing
     // submission for missing planes. A restore also replaces live owners.
     if (s.loading()) {
-        flush_and_wait();
+        if(gpu_on())gpu::wait_idle();
         g_render_frame=request.source_frame;
         last_draw_seal=g_render_frame;
         draw_trace::source_frame.reset();
     }
-    // Schema 54 stored the active context in bit 9 of the first raster word.
-    std::uint64_t context=std::uint64_t(g_second_material_context)<<9;
-    s.pod(context);
-    if(s.loading())g_second_material_context=(context&(1u<<9))!=0;
+    s.pod(g_second_material_context);
     s.pod(g_state);
     world_material_state(s);
     native_display_state(s,request.world_epoch);
@@ -136,31 +133,26 @@ void render_state(const CheckpointRequest &request) {
 
 }
 
-void serve_state(const void *payload) {
-    std::uintptr_t target;
-    std::memcpy(&target, payload, sizeof target);
+void serve_state() {
     try {
-        render_state(*reinterpret_cast<const CheckpointRequest *>(target));
+        render_state(*queue::render().front_operand<const CheckpointRequest *>());
     } catch (...) {
         g_state_error = std::current_exception();
     }
     g_state_done.fetch_add(1, std::memory_order_release);
-    queue::notify(g_state_done);
+    g_state_done.notify_one();
 }
 
 void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts) {
     s.tag("native-scene");
     const CheckpointRequest request{s,frame_count(),scene_source::world_epoch.load(std::memory_order_acquire),receipts};
-    if (!queue::active()) {
-        render_state(request);
-        return;
-    }
+    if(!queue::producing())throw std::logic_error("renderer checkpoint requires the EE producer");
     g_state_error = {};
     const auto seen = g_state_done.load(std::memory_order_acquire);
-    const std::uintptr_t target = reinterpret_cast<std::uintptr_t>(&request);
+    queue::render().prepare_operand<const CheckpointRequest *>()=&request;
     const hitch_history::Scope wait("render-state-transfer","ee",frame_count(),seen);
-    queue::render().post_boundary({queue::kState, 0, 0, target});
-    while (g_state_done.load(std::memory_order_acquire) == seen) queue::wait(g_state_done, seen);
+    queue::render().post_boundary({queue::kState, 0, 0});
+    g_state_done.wait(seen,std::memory_order_acquire);
     if (g_state_error) std::rethrow_exception(g_state_error);
 }
 

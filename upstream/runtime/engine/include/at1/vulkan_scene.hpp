@@ -1,12 +1,14 @@
 #pragma once
 
 #include "at1/material_pipeline.hpp"
+#include "at1/vulkan_draw_calls.hpp"
 #include "at1/texture_resource_manager.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 #include <at1/vulkan.h>
 
 namespace at1::vulkan_scene {
@@ -31,11 +33,18 @@ struct SpriteState {
     std::array<std::array<float,4>,4> clip{}; // composed only on a dirty pose, never per vertex
     bool operator==(const SpriteState &) const=default;
 };
+// Only the composed clip matrix reaches the GPU. Keep the three source
+// matrices in the original CPU layout for motion sampling and content keys.
+inline constexpr std::size_t sprite_uniform_bytes =
+    offsetof(SpriteState,model) + sizeof(SpriteState) - offsetof(SpriteState,wave);
+static_assert(sprite_uniform_bytes==13*16);
+
 struct SpriteParameters {
-    At1VkBuffer vertices{},buffer{};
-    At1VkDescriptorSet group{};
+    // One descriptor and control block per page. The descriptor retains
+    // the buffer after the producer rolls over to a new page.
+    std::shared_ptr<At1VkDescriptorSetImpl> group;
     std::uint32_t offset{};
-    ~SpriteParameters();
+    explicit operator bool() const noexcept { return bool(group); }
 };
 
 struct Draw {
@@ -46,7 +55,7 @@ struct Draw {
     // Supplied by the ordered owner when the coverage paint uses a snapshot.
     // A pass with local_color reads its live attachment directly.
     At1VkDescriptorSet backdrop{};
-    std::shared_ptr<const SpriteParameters> sprite{};
+    SpriteParameters sprite{};
     std::uint32_t sprite_index=UINT32_MAX; // provisional plan index, resolved before publication
     std::uint32_t instances{}; // procedural source strips; zero denotes one ordinary instance
 };
@@ -69,7 +78,7 @@ struct Pass {
 };
 struct ScenePass {
     Pass target;
-    std::span<const Draw> draws;
+    std::vector<Draw> draws;
 };
 
 // The renderer borrows native targets and decoded texture views. Resource
@@ -85,7 +94,7 @@ public:
     void reset();
     At1VkDescriptorSet create_material(At1VkDevice device,At1VkTexture texture,bool linear) const;
     bool encode(At1VkEncoder encoder, const Pass &pass, At1VkBuffer vertices,
-                std::uint32_t vertex_count, std::span<const Draw> ordered_draws) const;
+                std::uint32_t vertex_count, std::vector<Draw> ordered_draws) const;
     // Compose transient surfaces and their consumers in one command encoder.
     // Malformed draw ranges and missing handles are rejected before recording.
     bool encode_ordered(At1VkEncoder encoder, At1VkBuffer vertices,
@@ -104,7 +113,7 @@ private:
     };
     struct DrawSubstitutions {
         At1VkDescriptorSet source_material{},sampled_material{};
-        std::span<const std::shared_ptr<const SpriteParameters>> sprites;
+        std::span<const SpriteParameters> sprites;
     };
     struct RecordingView {
         Streams streams;
@@ -113,33 +122,14 @@ private:
         At1VkTexture source_color{},source_depth{},output_color{},output_depth{};
         const DrawSubstitutions *substitutions{};
     };
-    struct DrawState {
-        struct VertexRange {
-            At1VkBuffer buffer{};
-            std::uint64_t offset{},size{};
-            bool operator==(const VertexRange &) const = default;
-        };
-        VertexRange stream{};
-        At1VkRenderPipeline pipeline{};
-        At1VkDescriptorSet material{};
-        At1VkDescriptorSet backdrop{},sprite{};
-        std::uint32_t sprite_offset{};
-    };
-    bool encode_passes(At1VkEncoder, Streams, std::uint32_t vertex_count,
-                       std::span<const ScenePass>) const;
-    // An owning Recording may use this only after valid_passes succeeds
-    // on its final immutable ranges and draw list.
-    bool encode_validated_passes(At1VkEncoder, Streams, std::uint32_t vertex_count,
-                                 std::span<const ScenePass>) const;
-    // Only EffectRenderer can certify ordered work with owned immutable images
-    // and explicit reads of its temporary attachments.
+    // A non-null scene_depth identifies an owned effect plan. Only those
+    // plans certify attachment sharing across consecutive passes.
     bool encode_recordings(At1VkEncoder,std::span<const RecordingView>,At1VkTexture scene_depth,
                            At1VkTexture exact_depth,At1VkRenderPass scene_pass) const;
     bool valid_passes(Streams, std::uint32_t vertex_count, std::span<const ScenePass>) const;
     At1VkRenderPass begin_pass(At1VkEncoder,const Pass &,At1VkTexture exact_depth={},bool local_color=false) const;
-    void record_draws(At1VkRenderPass, Streams, std::uint64_t vertex_bytes,
-                      std::span<const Draw>,DrawState &,bool paired_depth=false,
-                      const DrawSubstitutions *substitutions=nullptr,At1VkDescriptorSet local_input={}) const;
+    void record_draws(vulkan_draw_calls::Commands &,const RecordingView &,std::span<const Draw>,
+                      bool paired_depth,At1VkDescriptorSet local_input) const;
     MaterialPipeline materials_;
 };
 

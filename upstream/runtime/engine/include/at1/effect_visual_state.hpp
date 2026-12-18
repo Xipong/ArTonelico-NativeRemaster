@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
-#include <vector>
 
 namespace at1::vulkan_scene {
 namespace effect_visual_detail {
@@ -68,45 +67,4 @@ inline std::optional<SpriteState> sample_sprite(const SpriteState &a,const Sprit
 }
 } // namespace effect_visual_detail
 
-// Numeric channels belong to one authored sprite instance. Resource/cel
-// selection stays discrete; only this owner's known time interval is sampled.
-// Retain the formal visual-clock history plus its preceding key, so early
-// source publication cannot discard a still-visible numeric segment.
-struct EffectVisualState {
-    struct Key { SpriteState value; std::uint64_t generation; std::int64_t time_ns; bool active; };
-    std::vector<Key> keys;
-    std::uint64_t epoch{},generation{};
-    std::int64_t current_ns{-1};
-    void publish(const SpriteState &state,std::uint64_t timeline,std::uint64_t lifetime,std::int64_t time_ns) {
-        if(time_ns<0 || epoch!=timeline || time_ns<current_ns)keys.clear();
-        append({state,lifetime,time_ns,true});
-        current_ns=time_ns;epoch=timeline;generation=lifetime;
-    }
-    void retire(std::int64_t time_ns) {
-        if(keys.empty() || time_ns<current_ns)return;
-        append({keys.back().value,generation,time_ns,false});current_ns=time_ns;
-    }
-    void append(Key key) {
-        if(keys.empty() || key.time_ns>current_ns)keys.push_back(std::move(key));
-        else keys.back()=std::move(key);
-        const auto time_ns=keys.back().time_ns;
-        const auto oldest=time_ns-ps2::scene_source::visual_history_ns;
-        auto keep=std::upper_bound(keys.begin(),keys.end(),oldest,
-            [](auto value,const auto &key){return value<key.time_ns;});
-        if(keep!=keys.begin())keys.erase(keys.begin(),keep-1);
-    }
-    SpriteState evaluate(std::int64_t time_ns) const noexcept {
-        if(keys.empty())return {};
-        auto right=std::lower_bound(keys.begin(),keys.end(),time_ns,
-            [](const auto &key,auto time){return key.time_ns<time;});
-        if(right==keys.end())return keys.back().value;
-        if(right==keys.begin() || right->time_ns==time_ns)return right->value;
-        const auto &left=*(right-1);
-        if(!left.active || !right->active || left.generation!=right->generation)return left.value;
-        const auto phase=double(time_ns-left.time_ns)/double(right->time_ns-left.time_ns);
-        // A chart/representation change is an authored cut: the preceding
-        // representation remains valid until the new key's activation time.
-        return effect_visual_detail::sample_sprite(left.value,right->value,phase).value_or(left.value);
-    }
-};
 } // namespace at1::vulkan_scene

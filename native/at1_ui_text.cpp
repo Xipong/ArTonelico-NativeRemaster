@@ -1,4 +1,5 @@
 #include "at1_ui_text.hpp"
+#include "at1_help_layout.hpp"
 #include "ui/text/internal.hpp"
 #include "ps2/memory.hpp"
 
@@ -57,10 +58,12 @@ bool observe(Cpu &c,std::uint32_t pc) {
     ++stats.matched;t.seen=true;
     if(state.mode!=at1_text::Mode::present || t.format)return false;
     const bool help=state.proportional && pc==0x13233c && t.help_page<state.help_pages.size() &&
-        (state.help_pages[t.help_page].illustrated?illustrated_help_owner(c,o,state.help_pages[t.help_page]):plain_help_owner(c,o));
-    const auto fixed_rows=pc!=0x13233c?0u:
+        at1_help_layout::draw_owner(c,o,state.help_pages[t.help_page].illustrated);
+    const auto profile=pc==0x13233c ? profile_cell(c,t,o) : ProfileCell{};
+    const auto fixed_rows=pc!=0x13233c?0u:profile.rows?profile.rows:
         skill_panel(t,o) && skill_card_draw(c,o)?skill_card_rows:items_card_draw(c,o)?items_card_rows:0u;
-    const auto box=help?std::optional<flow::Box>{}:direct_flow_box(t,o,fixed_rows);
+    const auto box=help?std::optional<flow::Box>{}:profile.rows==1?
+        flow::Box{profile.width*16,18*16,18*16,18*16,0}:direct_flow_box(t,o,fixed_rows);
     if(!binding() || c.r[28].w[0]!=0xa7ea70 || (!help && !box && !admission(t,o)) || state.scopes.size()>=64) {++stats.refusals;return false;}
     if(!t.pointer && !t.external && !ensure_published(c,pc))return false;
     if(!t.pointer){++stats.refusals;return false;}
@@ -81,7 +84,10 @@ bool observe(Cpu &c,std::uint32_t pc) {
         }
         ++stats.refusals;return false;
     }
-    if(pc==0x13233c) {
+    if(profile.rows==1 && scope.flow) {
+        scope.caption_anchor=ld32(o+8);
+        st32(o+8,c.r[22].w[0]+profile.x*16);
+    } else if(pc==0x13233c) {
         if(attack_caption_pass(c,o)) {
             if(!fit_attack_caption(c,t,scope)){++stats.refusals;return false;}
         } else (void)fit_centered_widget(c,t,scope); // optional, no guessed geometry or extra rejection

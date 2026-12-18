@@ -220,7 +220,8 @@ inline std::optional<Plan> prepare(const Cpu &c) {
     const auto reent=ld32(0x8fb7f8);
     if (!ram(reent,60) || !ld32(reent+56)) return {};
     const auto x=c.r[18].sd[0], y=c.r[17].sd[0];
-    if (x%16 || y%16 || x<1728*16 || y<1824*16 || x>2368*16 || y>2272*16) return {};
+    const int limit=burst ? numbers::burst_canvas_limit : src::width;
+    if (x%16 || y%16 || x<1728*16 || y<1824*16 || x>(src::gs_origin_x+limit)*16 || y>2272*16) return {};
     Plan plan;
     auto &draw=plan.draw;
     draw.source_owner=d;
@@ -240,8 +241,7 @@ inline std::optional<Plan> prepare(const Cpu &c) {
         ((tex0>>34)&7)!=1 || ((tex0>>51)&1023)) return {};
     const auto image=at1_texture_manager::image_source(texture);
     const auto palette=at1_texture_manager::palette_source(texture,tex0);
-    if (!at1_tim2_transfer::battle_atlas_ready({image.object,image.part,image.bank},
-        {palette.image.object,palette.image.part,palette.image.bank})) return {};
+    if (!at1_tim2_transfer::battle_atlas_ready(image,palette.image)) return {};
     draw.texture={tex0,image,palette};
     plan.descriptors=burst?2:3;
     plan.atlas=burst?0x49d6d8:0x49da60;
@@ -258,12 +258,14 @@ inline std::optional<Plan> prepare(const Cpu &c) {
     plan.party=at1_battle_hud::party_number(c);
     std::optional<numbers::Row> row;
     if (burst) {
+        const bool overhang=numbers::Row{*current,{},kind}.end_x()>16*src::width;
+        if (overhang && !plan.party.ticket.invocation) return {};
+        if (x>(src::gs_origin_x+src::width)*16 && !overhang) return {};
         numbers::PercentAnchor placement{};
         if (draw.wide && ::at1::hud_source::enabled.load(std::memory_order_acquire))
-            if (const auto party=at1_battle_hud::burst_list_party_anchor(sp))
+            if (const auto party=at1_battle_hud::burst_list_party_anchor(sp,overhang))
                 placement={*party,draw.frame,draw.epoch};
         row=numbers::percentage(*current,placement);
-        if (row && row->end_x()>16*640 && !plan.party.ticket.invocation) return {};
     } else {
         const auto maximum=field(d+96);
         if (!maximum) return {};

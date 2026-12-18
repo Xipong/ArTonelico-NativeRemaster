@@ -1,6 +1,6 @@
 // Repeated consumers of the production World sampler. No GPU is executed.
 // compare_visual_observation.py builds this same workload against both trees.
-#include "render/gpu/scene/visual.hpp"
+#include "render/gpu/scene/sampling.hpp"
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -10,14 +10,6 @@ using namespace ps2;
 using namespace scene_source;
 using namespace renderer::gpu::hw::live;
 
-template<class Scene>
-auto consume(typename Scene::WorldPose &scratch,const typename Scene::World &world,
-             std::int64_t time,bool probe) {
-    if constexpr(requires {Scene::sample_world(scratch,world,*world.object,time,false,probe);})
-        return Scene::sample_world(scratch,world,*world.object,time,false,probe);
-    else return Scene::sample_world(scratch,world,*world.object,time);
-}
-
 int main(int argc,char **argv) try {
     if(argc!=5)throw std::runtime_error("expected objects, warmup, outputs, traversals");
     const unsigned count=std::stoul(argv[1]),warmup=std::stoul(argv[2]),
@@ -26,8 +18,8 @@ int main(int argc,char **argv) try {
         throw std::runtime_error("invalid observation workload");
     constexpr auto tick=nominal_tick_ns;
     const Matrix identity=WorldDraw{}.model;
-    std::vector<OwnedScene::World> worlds;
-    worlds.reserve(count);
+    OwnedScene scene;
+    scene.actions.reserve(count);
     for(unsigned i=0;i<count;++i) {
         auto node=std::make_shared<WorldInstance>();
         auto &draw=node->source.object;
@@ -49,7 +41,7 @@ int main(int argc,char **argv) try {
         draw.fog=128.f;
         draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
             {1,tick},motion.publish(draw,{1,tick}),{},{}});
-        worlds.emplace_back(std::move(node));
+        scene.actions.emplace_back(OwnedScene::World{std::move(node)});
     }
     const auto cpu=[] {
         timespec t{};
@@ -58,15 +50,15 @@ int main(int argc,char **argv) try {
     };
     std::uint64_t digest=0xcbf29ce484222325ull;
     visual_state::SceneSampler sampler;
-    OwnedScene::WorldPose scratch;
     for(unsigned frame=0;frame<warmup+outputs;++frame) {
         const auto time=(frame%97+1)*tick/99;
         const auto used=cpu();
         const auto started=std::chrono::steady_clock::now();
         {
             visual_state::SceneSampleScope output(&sampler,true,{}, {},time);
-            for(unsigned pass=0;pass<traversals;++pass)for(const auto &world:worlds) {
-                const auto sample=consume<OwnedScene>(scratch,world,time,traversals>1 && !pass);
+            OwnedScene::Execution execution(scene,time);
+            for(unsigned pass=0;pass<traversals;++pass)for(unsigned i=0;i<count;++i) {
+                const auto &sample=execution.world(i,true,pass+1<traversals).sample();
                 for(float value:{sample.pose.model[0][0],sample.pose.model[3][0],sample.pose.anchor[0],
                                   sample.pose.particle.extent_rotation[2],sample.pose.fog})
                     digest=(digest^std::bit_cast<std::uint32_t>(value))*0x100000001b3ull;

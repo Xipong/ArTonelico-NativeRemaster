@@ -2,7 +2,7 @@
 // the dispatch, actor rewriting, wave builders and projector are retail AOT.
 // This is differential source coverage, not a captured campaign scene.
 #ifdef AT1_MODE5_VULKAN
-void at1_mode5_vulkan_compare(const model::Group &retail, const model::Group &native);
+#include "effect_mode5_vulkan.hpp"
 #endif
 #ifdef AT1_RECIPE_RETAIL
 #include "at1_effect_recipe_binding.hpp"
@@ -47,7 +47,7 @@ static std::array<std::uint8_t,66080> mode5_tim(Resources &res) {
         tim[544+y*256+x]=static_cast<std::uint8_t>(7+(x/2+y/3)%3);
     auto decoded=hse::tim8(tim);
     assert(decoded && decoded->palette[7]==0x801f && decoded->indices.size()==65536);
-    res.atlas=std::make_shared<hse::IndexedImage>(std::move(*decoded));
+    res.atlas=std::make_shared<hse::IndexedImage>(*decoded);
     return tim;
 }
 
@@ -55,11 +55,9 @@ static void mode5_cpu_test() {
     auto input=mode5_snapshot();
     auto res=resources(); mode5_tim(res);
     auto src=source(res);
-    auto in=recipe::read_mode5(input.effect,input.actor);
+    auto in=recipe::read_input(recipe::Author::mode5,input.effect,input.actor);
     assert(in && in->count==3 && in->actor.image_slots[0]==11);
-    auto plan=recipe::plan_mode5(*in,true);
-    assert(plan);
-    auto group=recipe::Compiler::compile(*in,src);
+    auto group=compile_effect(*in,src);
     assert(group && group->images.size()==1);
     unsigned waves=0,sprites=0,projected=0;
     const auto &paint=std::get<model::HseDraw>(group->passes[1]);
@@ -75,35 +73,30 @@ static void mode5_cpu_test() {
     assert(waves==4 && sprites==2);
     assert(projected>sprites && "wave bands are resident instances, not CPU-projected vertices");
     auto missing=src; missing.projection.reset();
-    assert(!recipe::Compiler::compile(*in,missing));
+    assert(!compile_effect(*in,missing));
     auto invalid=*in; invalid.actor.material.rgba[3]=128;
-    assert(!recipe::Compiler::compile(invalid,src)); // direct projected HSE requires the live matrix
+    assert(!compile_effect(invalid,src)); // direct projected HSE requires the live matrix
     auto direct=src;
     direct.hse_projection=recipe::Source::HseProjection{*src.projection,true};
-    const auto direct_group=recipe::Compiler::compile(invalid,direct);
+    const auto direct_group=compile_effect(invalid,direct);
     assert(direct_group && std::ranges::any_of(direct_group->passes,
         [](const auto &pass){return std::holds_alternative<model::ImageQuad>(pass);}));
     invalid=*in; invalid.flags|=std::uint64_t{1}<<13;
-    assert(!recipe::Compiler::compile(invalid,src));
+    assert(!compile_effect(invalid,src));
     invalid=*in; invalid.layers[0].alpha=65;
-    assert(!recipe::Compiler::compile(invalid,src)); // doubled alpha exceeds native material
+    assert(!compile_effect(invalid,src)); // doubled alpha exceeds native material
     invalid=*in; invalid.actor.flags&=~32u;
-    assert(!recipe::Compiler::compile(invalid,src));
+    assert(!compile_effect(invalid,src));
     res.atlas.reset();
-    assert(!recipe::Compiler::compile(*in,src));
+    assert(!compile_effect(*in,src));
     put(input.effect,20,17u);
-    assert(!recipe::read_mode5(input.effect,input.actor));
+    assert(!recipe::read_input(recipe::Author::mode5,input.effect,input.actor));
 }
 
 #ifdef AT1_RECIPE_RETAIL
 static void mode5_compare(const model::Group &native,const model::Group &retail) {
-    assert(native.surfaces.front().clip==retail.surfaces.front().clip && native.images.size()==retail.images.size());
-    for (unsigned i=0;i<native.images.size();++i) {
-        assert(native.images[i].ordinal==retail.images[i].ordinal);
-        const auto &a=std::get<model::Image::Indexed>(native.images[i].pixels);
-        const auto &b=std::get<model::Image::Indexed>(retail.images[i].pixels);
-        assert(a && b && a->palette==b->palette && a->indices==b->indices);
-    }
+    assert(native.surfaces.front().clip==retail.surfaces.front().clip);
+    equal_atlases(native,retail);
     const auto &clear=std::get<model::Clear>(native.passes[0]);
     const auto *paint=std::get_if<model::HseDraw>(&native.passes[1]);
     auto cursor=native.passes.begin()+2;
@@ -114,20 +107,7 @@ static void mode5_compare(const model::Group &native,const model::Group &retail)
             assert(clear.rgba==other->rgba && native.surfaces[clear.target].clip==retail.surfaces[source_id].clip);
         } else if (const auto *expected=std::get_if<model::HseDraw>(&b)) {
             assert(paint);
-            const auto &other=*expected;
-            assert(paint->depth==other.depth && paint->material==other.material);
-            assert(paint->color_mask==other.color_mask && paint->projection.has_value()==other.projection.has_value());
-            assert(paint->transform.origin.x16==other.transform.origin.x16 && paint->transform.origin.y16==other.transform.origin.y16);
-            assert(paint->transform.x_scale==other.transform.x_scale && paint->transform.y_scale==other.transform.y_scale);
-            assert(paint->transform.rotation==other.transform.rotation && paint->transform.flip_x==other.transform.flip_x && paint->transform.flip_y==other.transform.flip_y);
-            assert(paint->pose->cel_count==other.pose->cel_count && paint->pose->group==other.pose->group && paint->pose->duration==other.pose->duration);
-            assert(paint->pose->x==other.pose->x && paint->pose->y==other.pose->y && paint->pose->parts.size()==other.pose->parts.size());
-            for (unsigned j=0;j<paint->pose->parts.size();++j) {
-                const auto &u=paint->pose->parts[j], &v=other.pose->parts[j];
-                assert(u.offset==v.offset && u.flags==v.flags && u.size_flags==v.size_flags);
-                assert(u.image==v.image && u.u==v.u && u.v==v.v && u.width==v.width && u.height==v.height);
-                assert(u.rotation==v.rotation && u.x==v.x && u.y==v.y && u.x_scale==v.x_scale && u.y_scale==v.y_scale);
-            }
+            equal_paint(*paint,*expected);
         } else if (const auto *expected=std::get_if<model::ImageQuad>(&b)) {
             assert(cursor!=native.passes.end());
             const auto &draw=std::get<model::ImageQuad>(*cursor++);
@@ -191,10 +171,11 @@ static void mode5_compare(const model::Group &native,const model::Group &retail)
 }
 
 static void mode5_retail_test(Resources &res,recipe::Source src) {
+#ifdef AT1_MODE5_VULKAN
+    effect_test::Mode5Witness pixels;
+#endif
     using namespace ps2;
-    // Half-layout vertical bands are substantially wider than mode 17's
-    // horizontal fixture; keep packet output clear of gp-relative globals.
-    constexpr unsigned owner=0x18000,actor=0x13000,gp=0x40000,sp=0x1000000,buffer=0x200000;
+    using namespace retail_fixture;
     const auto tim=mode5_tim(res);
     namespace binding=at1_effect_recipe_binding;
     namespace assets=at1_native_effect_assets;
@@ -219,38 +200,28 @@ static void mode5_retail_test(Resources &res,recipe::Source src) {
         put(input.effect,256,std::uint64_t{0x1000000000000017}|flags);
         std::memcpy(g_ram+owner,input.effect.data(),input.effect.size());
         std::memcpy(g_ram+actor,input.actor.data(),input.actor.size());
-        auto state=recipe::read_mode5(input.effect,input.actor);
+        auto state=recipe::read_input(recipe::Author::mode5,input.effect,input.actor);
         assert(state);
         const auto before=std::vector<std::uint8_t>(g_ram+owner,g_ram+owner+264);
-        auto compiled=recipe::Compiler::compile(*state,src);
+        auto compiled=compile_effect(*state,src);
         assert(std::memcmp(before.data(),g_ram+owner,before.size())==0);
-        st32(gen::queue,buffer);st32(gen::queue+48,0);st32(0xd01850,gen::queue);
-        st8(gp-26616,1);st8(gp-26615,flags&0x200 ? 1 : 0);
-        st16(gp-26614,256);st16(gp-26612,256);st8(gp-26610,8);st8(gp-26609,8);
-        st16(gp-26608,1);st16(gp-26606,31);st16(gp-26604,19);st16(gp-26602,610);st16(gp-26600,411);
-        Cpu c{};c.budget=1000000;
-        std::memcpy(c.vu0.vf+20,&*src.projection,sizeof(*src.projection));
-        c.vu0.vf[0].w[3]=std::bit_cast<std::uint32_t>(1.f);
-        set32(c.r[4],owner);set32(c.r[16],owner);set32(c.r[29],sp);set32(c.r[28],gp);
+        auto c = retail_cpu(src, flags);
+        set32(c.r[4],owner);
         st64(sp+8,0x1db8e8);
         bind_source_camera(c,src,owner);
         st32(0xd01850+1156,1);
         const auto memory_before_bind=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
-        auto bound=binding::bind_mode5(c,{src.scene,src.scissor},session);
+        auto bound=binding::bind_author(binding::Author::mode5,c,{src.scene,src.scissor},session);
         assert(std::memcmp(memory_before_bind.data(),g_ram,kRamSize)==0);
         assert(bound.value.has_value()==compiled.has_value());
         if (bound.value) {
             assert(bound.refusal==binding::Refusal::none);
-            if (!compiled->passes.empty()) mode5_compare(*compiled,bound.value->group);
-            compiled=std::move(bound.value->group);
+            if (!compiled->passes.empty()) mode5_compare(*compiled,*bound.value);
+            compiled=std::move(*bound.value);
         }
-        struct Output { Resources *resources; std::optional<model::Group> group; } observed{&res,{}};
+        AuthorCapture observed{res};
         {
-            at1_effect_author::ScopedCapture capture({&observed,
-                [](void *p,std::uint16_t ordinal) noexcept -> std::shared_ptr<const hse::IndexedImage> {
-                    assert(ordinal==11);return static_cast<Output*>(p)->resources->atlas;
-                },
-                [](void *p,model::Group &&group) noexcept { static_cast<Output*>(p)->group=std::move(group); }});
+            auto witness = observed.scope();
             namespace cut=ps2::at1_effect_graph_cut;
             auto receipt=std::make_shared<at1_authored_effect_ingress::Receipt>(1,1,1);
             receipt->complete(at1_authored_effect_ingress::Admission::staged);
@@ -272,7 +243,7 @@ static void mode5_retail_test(Resources &res,recipe::Source src) {
         assert(observed.group && ld32(gen::queue)>buffer);
         mode5_compare(*compiled,*observed.group);
 #ifdef AT1_MODE5_VULKAN
-        if (count==3 && (flags==0x500 || flags==0x700)) at1_mode5_vulkan_compare(*observed.group,*compiled);
+        if (count==3 && (flags==0x500 || flags==0x700)) pixels.compare(*observed.group,*compiled);
 #endif
       }
     assert(admitted==40 && refused==0);

@@ -13,47 +13,47 @@ namespace witnesses = source_witness;
 constexpr unsigned effect_faces = 0x88e1c0, effect_face_bytes = 156 * 6;
 static_assert(proofs::covers_data(proofs::Proof::effect_mesh, effect_faces, effect_face_bytes));
 
-template<unsigned index = 0>
 unsigned verify() {
-    if constexpr (index == unsigned(proofs::Proof::count)) return 0;
-    else {
-        constexpr auto proof = proofs::Proof(index);
-        unsigned checked = 0;
-        if constexpr (!witnesses::witnesses<proof>.empty()) {
-            const auto matches = witnesses::matches<proof>;
-            assert(matches());
-            for (const auto &witness : witnesses::witnesses<proof>) {
-                // Every byte goes through the production store notification,
-                // including page boundaries and the last byte of each span.
-                for (unsigned offset = 0; offset < witness.bytes; ++offset) {
-                    const auto address = witness.address + offset;
-                    const auto original = g_ram[address];
-                    store_ram(address, std::uint8_t(original ^ 1));
-                    assert(!matches());
-                    store_ram(address, original);
-                    assert(matches());
-                    ++checked;
-                }
+    unsigned checked=0;
+    for (unsigned index=0;index<witnesses::catalogue.size();++index) {
+        const auto proof=proofs::Proof(index);
+        const auto matches=[&]{return witnesses::matches(proof);};
+        const auto spans=witnesses::catalogue[index];
+        if (spans.empty()) continue;
+        assert(matches());
+        const auto mutate=[&](const auto &witness) {
+            // Every byte goes through the production store notification,
+            // including page boundaries and the last byte of each span.
+            for (unsigned offset = 0; offset < witness.bytes; ++offset) {
+                const auto address = witness.address + offset;
+                const auto original = g_ram[address];
+                store_ram(address, std::uint8_t(original ^ 1));
+                assert(!matches());
+                store_ram(address, original);
+                assert(matches());
+                ++checked;
             }
-            const auto first = witnesses::witnesses<proof>.front().address;
-            const auto original = g_ram[first];
-            // A whole-image replacement invalidates warm checks even at the
-            // same host address. Foreign images never reuse the tracked cache.
-            g_ram[first] ^= 1;
-            proofs::replace_ram(g_ram);
-            assert(!matches());
-            store_ram(first, original);
-            assert(matches());
-            proofs::replace_ram(nullptr);
-            assert(matches());
-            g_ram[first] ^= 1;
-            assert(!matches());
-            g_ram[first] = original;
-            assert(matches());
-            proofs::replace_ram(g_ram);
-        }
-        return checked + verify<index + 1>();
+        };
+        for (const auto &row:spans) mutate(row);
+        for (const auto &row:witnesses::literals) if (row.proof==proof) mutate(row);
+        const auto first=spans.front().address;
+        const auto original = g_ram[first];
+        // A whole-image replacement invalidates warm checks even at the
+        // same host address. Foreign images never reuse the tracked cache.
+        g_ram[first] ^= 1;
+        proofs::replace_ram(g_ram);
+        assert(!matches());
+        store_ram(first, original);
+        assert(matches());
+        proofs::replace_ram(nullptr);
+        assert(matches());
+        g_ram[first] ^= 1;
+        assert(!matches());
+        g_ram[first] = original;
+        assert(matches());
+        proofs::replace_ram(g_ram);
     }
+    return checked;
 }
 
 int main(int argc, char **argv) {

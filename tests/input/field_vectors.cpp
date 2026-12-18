@@ -167,7 +167,7 @@ int main(int argc, char** argv) {
     if (probe == "projection") projection::run();
     else if (probe == "motion") motion();
     else if (probe == "support") {
-        ee_fixture::load_retail_payload(argv[2], g_ram, 9974324);
+        ee_fixture::load_retail_payload(argv[2], g_ram);
         terrain::support();
     } else throw std::runtime_error("unknown field oracle");
 }

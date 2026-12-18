@@ -14,6 +14,66 @@ ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / 'tools/ci_vulkan_runtime.py'
 
 
+class VulkanArchiveTests(unittest.TestCase):
+    def test_player_renderer_budget_and_failure(self):
+        import threading
+        from unittest.mock import patch
+
+        caller = threading.get_ident()
+        started = threading.Event()
+        release = threading.Event()
+
+        def compile_archive(*, target, jobs):
+            self.assertEqual(target, build_vulkan.WINDOWS_TARGET)
+            if threading.get_ident() == caller:
+                self.assertEqual(jobs, 1)
+                return Path('archive.a')
+            self.assertEqual(jobs, 3)
+            started.set()
+            self.assertTrue(release.wait(10))
+            raise RuntimeError('renderer failed')
+
+        with patch.object(sys, 'path', [str(ROOT / 'tools'), *sys.path]):
+            import build_vulkan
+            with patch.object(build_vulkan, 'build', compile_archive):
+                with build_vulkan.prepare_player(jobs=1) as finish:
+                    self.assertEqual(finish()[0], Path('archive.a'))
+                with build_vulkan.prepare_player(jobs=4) as finish:
+                    self.assertTrue(started.wait(10))
+                    release.set()
+                    with self.assertRaisesRegex(RuntimeError, 'renderer failed'):
+                        finish()
+
+    def test_only_player_needs_a_cache_snapshot(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as work, patch.object(sys, 'path', [str(ROOT / 'tools'), *sys.path]):
+            import build_vulkan
+            root = Path(work)
+            crate = root / 'upstream/runtime/engine/vulkan'
+            (crate / 'include').mkdir(parents=True)
+            (crate / 'include/vulkan.h').write_bytes(b'header')
+            (crate / 'Cargo.lock').write_bytes(b'lock')
+            cache, sdk = root / 'cache', root / 'sdk'
+            release = cache / 'release'
+            release.mkdir(parents=True)
+            archive = release / 'libat1_vulkan.a'
+            shared = release / 'libat1_vulkan.so'
+            archive.write_bytes(b'fixture')
+            shared.write_bytes(b'shared')
+            with patch.object(build_vulkan.subprocess, 'run'):
+                result = build_vulkan.build(project=root, target_dir=cache, sdk=sdk)
+                self.assertEqual(result, sdk / 'lib' / archive.name)
+                self.assertFalse((cache / 'artifacts').exists())
+                archive.write_bytes(b'player')
+                snapshot = build_vulkan.build(project=root, target_dir=cache)
+                archive.write_bytes(b'next build')
+            self.assertEqual(snapshot.read_bytes(), b'player')
+            self.assertEqual(result.read_bytes(), b'fixture')
+            receipt = json.loads((sdk / 'build-receipt.json').read_text())
+            build_vulkan.fixture_library_digest(sdk, shared.name, receipt)
+
+
 class VulkanRuntimeTests(unittest.TestCase):
     def setUp(self):
         if not shutil.which('gcc') or not sys.platform.startswith('linux'):

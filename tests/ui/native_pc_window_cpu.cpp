@@ -16,12 +16,16 @@ int main() {
         assert(std::equal(before.begin(),before.end(),ps2::g_ram+f.header));
         assert(captured.glyph_opacity==128);
         const auto row_count=at1::pc_settings::layout(f.host).count;
-        const auto chrome=page::chrome_scene(f.binding,page::prepared_page->model,1728+179,1824+52,f.cpu);
+        const auto chrome=page::page_scene(f.cpu,f.binding,*page::prepared_page,16*(1728+179),16*(1824+52)).sprites;
         assert(chrome.size()==9*(row_count+2)+3*row_count+2);
         for(unsigned i=0;i<row_count;++i) {
             const auto &fill=chrome[i*9],&bezel=chrome[9*(row_count+2)+i*3];
             assert(fill.source.texture==108 && bezel.source.texture==57);
-            assert(fill.fixed16.x==int((1728+179+(wide?43+4*i:56+6*i)+4)*16));
+            // The dark border below the PC buttons used to cover four
+            // source pixels outside both the fill and its hit region.
+            assert(fill.fixed16.y==bezel.fixed16.y+4*16);
+            assert(fill.fixed16.height+8*16==bezel.fixed16.height);
+            assert(fill.fixed16.x==int((1728+179+(98+44*i/6)+4)*16));
             assert(fill.fixed16.x==bezel.fixed16.x+4*16);
         }
         assert(chrome[9*(row_count+1)].source.texture==55);
@@ -41,13 +45,16 @@ int main() {
         for(unsigned i=0;i<row_count;++i) {
             const auto r=p.bounds[i];assert(r[0]<r[2]&&r[1]<r[3]);
             {
-                const int left=179+(wide?43+4*i:56+6*i);
-                const unsigned width=wide?384:322;
+                const int left=179+(98+44*i/6);
+                const unsigned width=262;
                 assert(r[0]==display_x96(left,wide) && r[2]==display_x96(left+width,wide));
-                const auto authored_x=page::text_style(i+1,f.binding,wide).x;
+                const auto &bezel=chrome[9*(row_count+2)+i*3].fixed16;
+                assert(r[1]==(bezel.y/16-1824)*page::pointer_units);
+                assert(r[3]-r[1]==bezel.height/16*page::pointer_units);
+                const auto authored_x=page::text_style(i+1,f.binding).x;
                 assert(179+authored_x==left+10);
                 const auto q=std::find_if(captured.glyphs.begin(),captured.glyphs.end(),
-                    [&](const auto &g){return captured.y+g.y==52+3+page::text_style(i+1,f.binding,wide).y;});
+                    [&](const auto &g){return captured.y+g.y==52+3+page::text_style(i+1,f.binding).y;});
                 assert(q!=captured.glyphs.end());
                 assert(captured.x+q->x>=179+12+authored_x);
                 if(i<4)assert(captured.x+q->x==179+12+authored_x); // two-column rows
@@ -75,7 +82,6 @@ int main() {
     {
         Fixture f(display,true);
         f.draw();
-        page::record_pointer_source(ps2::pc_frame+1,display.revision,true);
         const auto first=f.collect();
         f.present(first);
         desktop_input::Surface surface{desktop_input::SurfaceKind::menu,777,first.frame,false,true,true};
@@ -87,7 +93,6 @@ int main() {
         f.update();
         assert(page::read<std::uint16_t>(f.owner+f.binding.selected_offset)==1);
         f.draw();
-        page::record_pointer_source(ps2::pc_frame+1,display.revision,true);
         const auto next=f.collect();
         page::PointerSnapshot retained;
         assert(page::recover_pointer_source(next.frame,first.frame,display.revision,retained)==next.frame);
@@ -103,7 +108,6 @@ int main() {
         page::write(source,marker);
         assert(page::pointer_matches(first,true));
         ++f.host.width;page::host_publish(f.host);f.draw();
-        page::record_pointer_source(ps2::pc_frame+1,display.revision,true);
         const auto changed=f.collect();
         assert(changed.generation!=first.generation);
         assert(!page::recover_pointer_source(changed.frame,first.frame,display.revision,retained));
@@ -113,7 +117,7 @@ int main() {
     for(unsigned i:{0u,1u}) {
         Fixture f(display,true);f.draw();const auto p=f.collect();f.present(p);
         assert(p.arrow_row==0);
-        const int x=179+(i?431:23),y=52+30,w=16,h=20;
+        const int x=179+(i?364:78),y=52+30,w=16,h=20;
         assert(p.arrows[i]==(std::array{display_x96(x,true),y*page::pointer_units,
                                        display_x96(x+w,true),(y+h)*page::pointer_units}));
         const auto [ax,ay]=Fixture::center(p.arrows[i]);
@@ -126,11 +130,11 @@ int main() {
         auto &bridge=desktop_input::pointer_bridge();
         const auto n=coords::source::normalized_bounds(p.bounds[0],page::pointer_units);
         const int y=(n[1]+n[3])/2;
-        unsigned row=99;bool cancel=false;int step=0;
         assert(bridge.click(ps2::pc_frame,n[2],y,false).owned);
-        assert(!page::pointer_take(row,cancel,&step));
+        assert(!page::pointer_take());
         assert(bridge.click(ps2::pc_frame,n[2]-1,y,false).owned);
-        assert(page::pointer_take(row,cancel,&step)&&row==0&&!cancel&&step==1);
+        const auto mouse=page::pointer_take();
+        assert(mouse&&mouse->row==0&&!mouse->cancel&&mouse->step==1);
     }
     {
         Fixture f(display,true);f.draw();const auto p=f.collect();f.present(p);
@@ -160,7 +164,7 @@ int main() {
         }
         assert(refused==(failure==1));
         assert(std::equal(before.begin(),before.end(),ps2::g_ram+f.header));
-        ++ps2::pc_frame;page::PointerSnapshot p;assert(!page::pointer_collect(ps2::pc_frame,display.revision,p));
+        ++ps2::pc_frame;assert(!page::pointer_collect(ps2::pc_frame,display.revision,true));
         assert(calls==(failure==1||failure==4?1u:0u));
         if(failure==4)assert(captured.glyph_opacity==64);
     }

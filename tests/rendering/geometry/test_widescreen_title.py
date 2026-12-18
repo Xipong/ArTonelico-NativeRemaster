@@ -2,23 +2,20 @@
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
-import subprocess
-import sys
 
 import pytest
 from native_compilation_fixture import compilation
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / 'tools'))
+from native_fixture_build import NativeProgram, ROOT, SANITIZERS, run_native
+from rendering.geometry.geometry_probe import ASAN, HERE, INCLUDES, WIDESCREEN
 from ui_source_oracle import wide_features
 from aot_stage import sha
 
 AUX_UNITS = {
-    '0004': 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909',
-    '0007': '18d9161be631d24d2bd5c30e5f4937ea8fecb7ace482be49b85b33bfdc1b1ce6',
-    '0074': '6cf57055e9119af872152248504048c804aceef1751639967303c62beab678ab',
+    '0004': '88c4a2c9c5039c7725bf50649ba7639db49c9f6626772140922e17bc11d84072',
+    '0007': '6a42f9f9c206a73db10d302a24e70ab19ee553dd023444a0017cd3f0ad514dcc',
+    '0074': '4ae135de56dc9b2c809f7fb62b03a9ca18ae3027b33ed77d8569492857f8dc01',
 }
 
 
@@ -89,13 +86,11 @@ def test_title_packets(tmp_path):
     code += wrap('0074', [(0x2d3464, 0x2d35ac), (0x2d36f4, 0x2d379c), (0x2d3a48, 0x2d3bec)])
     source = tmp_path / 'title-aot.cpp'
     source.write_text(code + (ROOT / 'tests/rendering/geometry/widescreen_title_cpu.cpp').read_text())
-    exe = tmp_path / 'title-consumer'
     cxx = os.environ.get('CXX') or shutil.which('g++') or shutil.which('clang++')
     assert cxx, 'C++20 compiler required'
-    subprocess.run([*shlex.split(cxx), '-std=c++20', '-iquote', ROOT / 'tests/rendering/geometry', '-O1', '-g', '-Wno-attributes', '-fsanitize=address,undefined',
-                    '-fno-sanitize-recover=all', '-no-pie', '-I' + str(ROOT / 'native'),
-                    '-I' + str(include), '-I' + str(ROOT / 'upstream/runtime/engine/include'), str(source),
-                    str(ROOT / 'native/at1_widescreen.cpp'),
-                    '-o', str(exe)], check=True, timeout=120)
-    subprocess.run([str(exe), str(elf)], check=True, timeout=30,
-                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+    program = NativeProgram(
+        (source, WIDESCREEN), INCLUDES,
+        ('-iquote', HERE, '-O1', '-g', '-Wno-attributes', *SANITIZERS), compiler=cxx, compiler_env=None,
+    )
+    run_native(program.build(tmp_path / 'title-consumer', jobs=1), elf, environment=ASAN,
+               expect=('PASS: title source packets, root/child and 12 selector variants, nine ordered native captions',))

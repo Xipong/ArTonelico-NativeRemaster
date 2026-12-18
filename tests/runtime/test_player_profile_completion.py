@@ -16,7 +16,7 @@ def test_final_frame_profile_report(tmp_path, window):
     player = Path(os.environ["AT1_RETAIL_PLAYER"]).resolve(strict=True)
     install = Path(os.environ["AT1_INSTALLED_GAME_DATA"]).resolve(strict=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("AT1_", "PS2_"))}
-    env.update(PS2_THREADS="1", PS2_NO_LIMIT="1", PS2_TIME="10,50", PS2_NO_WATCHDOG="1",
+    env.update(PS2_NO_LIMIT="1", PS2_TIME="10,50", PS2_NO_WATCHDOG="1",
                SDL_AUDIODRIVER="dummy")
     if os.environ.get("AT1_TEST_SOFTWARE_ADAPTER") == "1":
         env["AT1_TEST_SOFTWARE_ADAPTER"] = "1"

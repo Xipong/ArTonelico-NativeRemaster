@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <optional>
 
 namespace host_presentation {
 
@@ -47,9 +48,9 @@ public:
         return last_;
     }
 
-    void running(bool value, Clock::time_point now = Clock::now()) noexcept {
+    void running(bool value, std::optional<Clock::time_point> now = std::nullopt) noexcept {
         if (value == running_) return;
-        if (!value) sample(now);
+        if (!value && epoch_) sample(now ? *now : Clock::now());
         running_ = value;
     }
 

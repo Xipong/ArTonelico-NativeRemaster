@@ -13,6 +13,9 @@
 #include "at1_caption_outline.hpp"
 #include "at1_enemy_name_captions.hpp"
 #include "at1_map_captions.hpp"
+#include "at1_input_prompts.hpp"
+#include "at1_item_sheet.hpp"
+#include "at1_status_panel.hpp"
 #include "at1_pc_caption_font.hpp"
 #include "at1_result_captions.hpp"
 #include "at1_sha256.hpp"
@@ -51,7 +54,14 @@ struct Label {
 // queued draws keep a lease on their catalog pixels across resets and fades.
 using DenseGlyph = at1::caption_outline::Glyph;
 struct Face { unsigned em{}; std::vector<DenseGlyph> glyphs; };
-struct State { bool attempted{}, ready{}, shared_titles{}; std::vector<Face> faces; std::array<std::uint8_t, 32> profile{}; std::vector<Label> labels; } state;
+struct State {
+    bool attempted{}, requested{}, ready{}, shared_titles{};
+    std::vector<Face> faces;
+    at1::identity::Hash profile{}, catalog_digest{};
+    std::vector<Label> labels;
+    ui::Canvas status_title;
+} state;
+constexpr int system_width=74;
 Counters stats;
 bool span(std::uint32_t a, std::size_t n) { return a >= 0x100000 && n <= kRamSize && a <= kRamSize - n; }
 template<class T> T read(std::uint32_t a) {
@@ -117,19 +127,8 @@ const DenseGlyph *glyph(const Face &face, char32_t c) {
     const int index = glyph_index(c);
     return index >= 0 && std::size_t(index) < face.glyphs.size() ? &face.glyphs[std::size_t(index)] : nullptr;
 }
-using Mask = std::vector<std::uint8_t>;
-Mask dilate(const Mask &ink, int w, int h, int radius) {
-    Mask out(ink.size());
-    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
-        unsigned a = 0;
-        for (int dy = -radius; dy <= radius; ++dy) for (int dx = -radius; dx <= radius; ++dx) {
-            if (dx*dx+dy*dy > radius*radius || x+dx < 0 || x+dx >= w || y+dy < 0 || y+dy >= h) continue;
-            a = std::max(a, unsigned(ink[std::size_t(y+dy)*w+x+dx]));
-        }
-        out[std::size_t(y)*w+x] = std::uint8_t(a);
-    }
-    return out;
-}
+using at1::caption_outline::Mask;
+using at1::caption_outline::dilate;
 Mask shadow(const Mask &rim, int w, int h) {
     // Gaussian sigma=1 dense sample = .25 source px; bounded support +/-3.
     std::array<double, 7> kernel{}; double sum = 0;
@@ -158,10 +157,11 @@ constexpr CaptionMetrics caption_metrics(CaptionStyle style) {
     case CaptionStyle::menu: return {16, 8, true};
     case CaptionStyle::status_gradient: return {10, 8, true};
     case CaptionStyle::status_neutral: return {9, 8, true};
-    case CaptionStyle::system_option: return {12, 6, true};
+    case CaptionStyle::system_option: return {13, 4, true};
     case CaptionStyle::save_empty: return {0, 28, false};
     case CaptionStyle::formation: return {12, 8, true};
     case CaptionStyle::shop_category: return {8, 6, true};
+    case CaptionStyle::shop_page: return {4, 5, true};
     case CaptionStyle::command: return {16, 3, false};
     case CaptionStyle::turn_marker: return {0, 3, false};
     case CaptionStyle::result_name: case CaptionStyle::result_recovery: return {4, 6, false};
@@ -171,6 +171,16 @@ constexpr CaptionMetrics caption_metrics(CaptionStyle style) {
     case CaptionStyle::enemy_name: return {9, 1, true};
     default: return {16, 8, false};
     }
+}
+// Every visible texel in the authenticated AT_MOJI sheet is white with alpha.
+// The status producer supplies the ink colour (dark on shop parchment, light
+// elsewhere). Other neutral atlases really contain an authored grey rim.
+constexpr unsigned status_mask_texture=67;
+enum class InkContract { recipe, tint_mask };
+InkContract caption_ink_contract(const Source &source) {
+    return source.paint==CaptionStyle::status_neutral &&
+        ps2::load<std::uint16_t>(source.bytes.data())==status_mask_texture ?
+        InkContract::tint_mask : InkContract::recipe;
 }
 constexpr std::uint32_t critical_status_sprite=0x411e0c, burst_speed_status_sprite=0x411e84;
 bool status_caption_sprite(std::uint32_t sprite) {
@@ -187,12 +197,16 @@ constexpr bool is_result_style(CaptionStyle style) {
     return style == CaptionStyle::result_name || style == CaptionStyle::result_recovery;
 }
 bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
-               int *baseline=nullptr, CaptionStyle style=CaptionStyle::menu) {
+               int *baseline=nullptr, CaptionStyle style=CaptionStyle::menu,
+               InkContract ink_contract=InkContract::recipe) {
     if(baseline) *baseline=-1;
-    const auto [inset, tracking, fit_width]=caption_metrics(style);
+    // A heading occupies the shared menu rail, not the Japanese glyph cell.
+    // Use the entire line at the chosen cap height, with denser spacing only
+    // in this role. The two longest complete translations need 64-67% width.
+    const auto [inset, tracking, fit_width]=l.layout==1 ? CaptionMetrics{16,4,true} : caption_metrics(style);
     // The longest enemy name needs 69.58% after rounding to the 4x lattice.
     // Keep its authored minimum em and the same spacing as the other names.
-    const int minimum_ink_width = style == CaptionStyle::shop_category ? 550 :
+    const int minimum_ink_width = l.layout==1 ? 620 : style == CaptionStyle::shop_category ? 550 :
         style == CaptionStyle::enemy_name ? 695 :
         style == CaptionStyle::system_option ? 650 : menu_min_ink_width_per_mille;
     const bool status_gradient=style==CaptionStyle::status_gradient;
@@ -271,13 +285,23 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
             (style == CaptionStyle::map_selected || style == CaptionStyle::system_option ||
              style == CaptionStyle::enemy_name || multiplier) ? 6 :
             style == CaptionStyle::shop_category ? 5 : 4;
-        const bool plain=style == CaptionStyle::turn_marker || is_result_style(style);
+        const bool plain=ink_contract==InkContract::tint_mask ||
+            style == CaptionStyle::turn_marker || is_result_style(style);
         const auto rim=style == CaptionStyle::save_empty || plain ? Mask{} : dilate(ink,w,h,radius);
         const auto dark=(style == CaptionStyle::formation || style == CaptionStyle::enemy_name) ? dilate(ink,w,h,8) :
             blue_gradient ? dilate(ink,w,h,5) : Mask{};
         const auto shade=blue_gradient || style==CaptionStyle::heading ? shadow(rim,w,h) : Mask{};
         const int free=cw-w-8*l.padding;
-        const int ox=4*l.padding+(l.align==1 ? free/2 : l.align==2 ? free : 0),oy=(ch-h)/2;
+        const int ox=4*l.padding+(l.align==1 ? free/2 : l.align==2 ? free : 0);
+        int oy=(ch-h)/2;
+        if(l.layout==1 || style==CaptionStyle::system_option) {
+            // Center one cap-to-descender band, not each word's lit pixels.
+            // Keep unusually tall custom captions inside the reserved rim.
+            const auto *cap=glyph(*face,U'Н'), *tail=glyph(*face,U'р');
+            if(!cap || !tail)return false;
+            const int line=(ch-cap->y-tail->y-int(tail->height))/2;
+            oy=std::clamp(line+top-inset,4*l.padding,ch-h-4*l.padding);
+        }
         canvas.width=unsigned(l.width); canvas.height=unsigned(l.height); canvas.raster_scale=4;
         canvas.rgba.assign(std::size_t(cw)*ch,0);
         for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
@@ -293,6 +317,9 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
                 pixel=over(0,{0,0,0},(unsigned(shade[i])*95+127)/255);
                 pixel=over(pixel,{132,70,254},rim[i]);
                 pixel=over(pixel,{248,231,255},ink[i]);
+            } else if (plain) {
+                const auto color=style==CaptionStyle::result_recovery ? std::array{52,229,180} : std::array{255,255,255};
+                pixel=over(0,color,ink[i]);
             } else if (style == CaptionStyle::stat || style == CaptionStyle::status_neutral) {
                 pixel=over(0,{50,50,50},rim[i]);
                 pixel=over(pixel,{255,255,255},ink[i]);
@@ -321,6 +348,10 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
                 pixel=over(0,{0,0,0},dark[i]);
                 pixel=over(pixel,{155,155,176},rim[i]);
                 pixel=over(pixel,{124,125,152},ink[i]);
+            } else if (style == CaptionStyle::shop_page) {
+                // Dark flat ink like the printed page numbers beside it.
+                // No contrast-destroying rim on the light item sheet.
+                pixel=over(0,{81,84,119},ink[i]);
             } else if (style == CaptionStyle::shop_category) {
                 pixel=over(0,{121,100,255},rim[i]);
                 pixel=over(pixel,{255,255,255},ink[i]);
@@ -334,9 +365,6 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
             } else if (style == CaptionStyle::map_place) {
                 pixel=over(0,{74,34,182},rim[i]);
                 pixel=over(pixel,{255,255,255},ink[i]);
-            } else if (plain) {
-                const auto color=style==CaptionStyle::result_recovery ? std::array{52,229,180} : std::array{255,255,255};
-                pixel=over(0,color,ink[i]);
             } else if (style == CaptionStyle::map_selected || style == CaptionStyle::map_town) {
                 const bool town=style==CaptionStyle::map_town;
                 const int span=std::max(1,bh-1), top_weight=std::clamp(bh-1-(y-16),0,span);
@@ -685,10 +713,11 @@ int battle_stat_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam)
 }
 
 bool caption_texels(std::uint32_t sprite,const screen_source::Draw &draw,
-                    std::uint16_t texture,unsigned x,unsigned y,unsigned width,unsigned height) {
+                    std::uint16_t texture,unsigned x,unsigned y,unsigned width,unsigned height,
+                    std::uint16_t variant=0) {
     const std::array<std::uint16_t,10> descriptor{
         texture, std::uint16_t(x), std::uint16_t(y), std::uint16_t(x+width-1),
-        std::uint16_t(y+height-1), std::uint16_t(width), std::uint16_t(height), 0, 0, 0};
+        std::uint16_t(y+height-1), std::uint16_t(width), std::uint16_t(height), variant, 0, 0};
     for (unsigned i=0; i<descriptor.size(); ++i)
         if (read<std::uint16_t>(sprite+i*2)!=descriptor[i]) return false;
     return draw.vertices[0].u==x*16+8 && draw.vertices[0].v==y*16+8 &&
@@ -704,12 +733,19 @@ bool source_bounds(const screen_source::Draw &draw,std::int64_t x,std::int64_t y
 }
 
 bool map_source_code() {
-    constexpr std::array<std::pair<unsigned,unsigned>,8> calls{{
+    namespace revision=source_memory_revision;
+    static constexpr std::array<std::pair<unsigned,unsigned>,8> calls{{
         {0x2cfa14,0x0c0478f5}, {0x2d24a8,0x0c0478f5}, {0x11e428,0x0c047911},
         {0x11e4e0,0x0c046418}, {0x119074,0x0c0458ec}, {0x1163ec,0x0c045962},
         {0x118b88,0x0c04528a}, {0x114a68,0x0c0451fa}
     }};
-    return std::all_of(calls.begin(),calls.end(),[](auto p){return read<unsigned>(p.first)==p.second;});
+    static_assert(std::all_of(calls.begin(),calls.end(),[](auto p) {
+        return revision::covers_code(revision::Proof::map_captions,p.first,4);
+    }));
+    static revision::CachedCheck check;
+    return check.matches(revision::revision(ram_identity(),revision::Proof::map_captions),[] {
+        return std::all_of(calls.begin(),calls.end(),[](auto p){return read<unsigned>(p.first)==p.second;});
+    });
 }
 
 const at1_caption_image::Image &map_image(const map_label::Widget &widget,
@@ -729,6 +765,34 @@ const at1_caption_image::Image &map_image(const map_label::Widget &widget,
     return image;
 }
 
+// Inventory embeds a second Triangle outside the IM footer, next to Page.
+// Authenticate the active item sheet, not all uses of the same controller art.
+bool draw_item_page_key(const Cpu &c,const Binding &b,unsigned widget,unsigned sp,screen_source::Draw &draw) {
+    namespace input=at1_input_prompts;
+    namespace coord=at1::ui_coordinates::source;
+    if(input::title_device.load(std::memory_order_relaxed)!=input::Device::keyboard_mouse ||
+       !same(b) || c.r[28].d[0]!=b.global_pointer || c.r[18].d[0]!=53)return false;
+    const auto hint=at1_item_sheet::page_hint(sp);
+    if(!hint || widget!=hint.widget ||
+       draw.texture.image!=scene_source::ImageSource{0xadeae0u+53*320u,0,0} ||
+       !caption_texels(at1_item_sheet::page_sprite,draw,53,0,66,20,22,3) || !resident(b))return false;
+    const int x=read<std::int16_t>(hint.owner+8)+247;
+    const int y=read<std::int16_t>(hint.owner+10)+int(hint.row);
+    if(!source_bounds(draw,(coord::gs_origin_x+x)*16,(coord::gs_origin_y+y)*16,20,22))return false;
+    ui::Canvas canvas;
+    canvas.caption=input::load_keyboard_page_icon();
+    if(!canvas.caption)return false;
+    const auto &a=draw.vertices[0];
+    canvas.x=x;canvas.y=y;canvas.width=20;canvas.height=22;
+    canvas.tint=a.rgba;
+    canvas.visual_owner={ui::VisualProducer::texture_label,widget,0};
+    canvas.source_paint=ui::SourcePaint{x*16,y*16,(x+20)*16,(y+22)*16,a.z,a.rgba>>24,true};
+    if(!ui::valid(canvas))return false;
+    draw.canvas=std::move(canvas);
+    ++stats.matched;++stats.submitted;
+    return true;
+}
+
 bool draw_map_caption(Cpu &c,const Binding &b,const map_label::Widget &w,
                       unsigned index,unsigned sprite,unsigned sp,screen_source::Draw &draw) {
     if(!same(b) || state.faces.empty() || c.r[28].d[0]!=b.global_pointer) return false;
@@ -744,8 +808,7 @@ bool draw_map_caption(Cpu &c,const Binding &b,const map_label::Widget &w,
     if(owner>kRamSize-12 || !span(unsigned(owner),12) || (owner&3) ||
        read<std::uint64_t>(sp+2384)!=owner || read<unsigned>(unsigned(owner))!=w.list ||
        !caption_texels(sprite,draw,std::uint16_t(row.texture),row.u,row.v,row.width,row.height)) return false;
-    static const bool verified=map_source_code();
-    if(!verified || !resident(b)) return false;
+    if(!map_source_code() || !resident(b)) return false;
 
     namespace coord=at1::ui_coordinates::source;
     const int x=read<std::int16_t>(unsigned(owner)+8)+w.x;
@@ -770,7 +833,7 @@ bool draw_map_caption(Cpu &c,const Binding &b,const map_label::Widget &w,
 
 const auto &result_images() {
     static const auto images=[] {
-        std::array<at1_caption_image::Image,result_label::name_slots.size()+1> out;
+        std::array<at1_caption_image::Image,result_label::name_slots.size()+1+result_label::summary.size()> out;
         using namespace result_label;
         const auto prepare=[](std::u32string_view text,Slot slot,CaptionStyle style) {
             ui::Canvas ink;
@@ -780,7 +843,9 @@ const auto &result_images() {
         };
         for(unsigned i=0;i<name_slots.size();++i)
             out[i]=prepare(at1::battle_names::names[i],name_slots[i],CaptionStyle::result_name);
-        out.back()=prepare(recovery_text,recovery_slot,CaptionStyle::result_recovery);
+        out[name_slots.size()]=prepare(recovery_text,recovery_slot,CaptionStyle::result_recovery);
+        out[name_slots.size()+1]=prepare(summary[0].text,summary[0].slot,CaptionStyle::heading);
+        out[name_slots.size()+2]=prepare(summary[1].text,summary[1].slot,CaptionStyle::result_name);
         return out;
     }();
     return images;
@@ -824,7 +889,8 @@ bool victory_recovery_animated(unsigned sp) {
 
 bool result_source_code() {
     namespace revision=source_memory_revision;
-    static constexpr std::array<std::pair<unsigned,unsigned>,7> calls{{
+    static constexpr std::array<std::pair<unsigned,unsigned>,9> calls{{
+        {result_label::summary[0].call,0x0c0458ec}, {result_label::summary[1].call,0x0c0458ec},
         {0x322ef0,0x0c0458ec}, {0x324948,0x0c046418}, {0x3249ac,0x0c05ff49},
         {0x180048,0x0c06026f}, {0x18042c,0x0c06026f}, {0x180aa4,0x0c045962},
         {0x118c44,0x0c045652}
@@ -843,10 +909,14 @@ bool draw_result_caption(Cpu &c,const Binding &b,screen_source::Draw &draw,bool 
     const auto sprite=c.r[17].d[0];
     const bool party=!stretched && sprite>=names.sprites && sprite<names.sprites+20*name_slots.size() &&
                      (sprite-names.sprites)%20==0;
-    if(!party && sprite!=recovery.sprites)return false;
-    const auto &owner=party?names:recovery;
+    const auto info=std::find_if(summary.begin(),summary.end(),[&](const auto &row) {
+        return !stretched && sprite==row.owner.sprites;
+    });
+    const bool overview=info!=summary.end();
+    if(!party && !overview && sprite!=recovery.sprites)return false;
+    const auto &owner=party ? names : overview ? info->owner : recovery;
     const auto index=party?unsigned(sprite-names.sprites)/20:0;
-    const auto slot=party?name_slots[index]:recovery_slot;
+    const auto slot=party ? name_slots[index] : overview ? info->slot : recovery_slot;
     const auto sp=c.r[29].d[0], context=c.r[16].d[0];
     if(!same(b) || state.faces.empty() || c.r[28].d[0]!=b.global_pointer ||
        sp>kRamSize-2576 || !span(unsigned(sp),2576) || (sp&15) || context>kRamSize-104 ||
@@ -857,7 +927,7 @@ bool draw_result_caption(Cpu &c,const Binding &b,screen_source::Draw &draw,bool 
        !draw.textured || !draw.fixed_uv || !draw.blend || draw.topology!=scene_source::WorldTopology::rectangle ||
        ((draw.texture.tex0>>26)&15)!=owner.tw || ((draw.texture.tex0>>30)&15)!=owner.th)return false;
     const auto kind=read<unsigned>(owner.widget+12);
-    const bool animated=!party && kind==39;
+    const bool animated=!party && !overview && kind==39;
     if(kind!=0 && !animated)return false;
     const auto &a=draw.vertices[0],&z=draw.vertices[1];
     const auto tint=std::uint64_t(a.rgba)|(std::uint64_t(std::bit_cast<std::uint32_t>(a.q))<<32);
@@ -874,7 +944,7 @@ bool draw_result_caption(Cpu &c,const Binding &b,screen_source::Draw &draw,bool 
        (stretched && (!animated || width!=c.r[18].w[0] || height!=c.r[20].w[0])))return false;
     const std::array<std::uint16_t,10> record{std::uint16_t(owner.texture),std::uint16_t(slot.u),std::uint16_t(slot.v),
         std::uint16_t(slot.u+slot.width-1),std::uint16_t(slot.v+slot.height-1),std::uint16_t(slot.width),
-        std::uint16_t(slot.height),std::uint16_t(party?0:256),0,0};
+        std::uint16_t(slot.height),std::uint16_t(party || overview ? 0 : 256),0,0};
     for(unsigned i=0;i<record.size();++i)
         if(read<std::uint16_t>(unsigned(sprite)+i*2)!=record[i])return false;
     if(a.u!=slot.u*16+8 || a.v!=slot.v*16+8 ||
@@ -883,10 +953,19 @@ bool draw_result_caption(Cpu &c,const Binding &b,screen_source::Draw &draw,bool 
     if(party) {
         if(read<std::int16_t>(owner.widget+4)!=16 || read<std::int16_t>(owner.widget+6)!=10 ||
            !victory_party_owner(base,index,draw,slot))return false;
+    } else if(overview) {
+        if(read<std::uint64_t>(base+2312)!=0x1163f4 ||
+           read<std::uint64_t>(base+2352)!=info->call+8 ||
+           read<std::int16_t>(owner.widget+4)!=info->x || read<std::int16_t>(owner.widget+6)!=info->y)return false;
+        const auto result=read<std::uint64_t>(base+2336);
+        if(result>kRamSize-76 || !span(unsigned(result),76) || (result&3) ||
+           !source_bounds(draw,std::int64_t(read<int>(unsigned(result)+info->position))+16*info->x,
+             std::int64_t(read<int>(unsigned(result)+info->position+4))+16*info->y,int(slot.width),int(slot.height)))return false;
     } else if(read<unsigned>(owner.widget+4)!=0 ||
               (animated?!victory_recovery_animated(base):!victory_recovery_settled(base,draw,slot)))return false;
     if(!result_source_code())return false;
-    const auto image_index=party?index:unsigned(name_slots.size());
+    const auto image_index=party ? index : unsigned(name_slots.size())+
+        (overview ? 1u+unsigned(info-summary.begin()) : 0u);
     const auto &image=result_images()[image_index];
     require(at1_caption_image::paint(c,image,{native_image+image_index+1,0,0},slot.u,slot.v,draw),
             "Native result caption paint does not match the sprite UVs");
@@ -1075,7 +1154,7 @@ bool draw_charge_caption(Cpu &c,const Binding &b,screen_source::Draw &draw) {
     }
     const auto index=unsigned(row-charge_captions.begin());
     const auto &caption=charge_images()[index];
-    const at1_tim2_transfer::SourceIdentity identity{0xca12000000000001ull+index,0,0};
+    const scene_source::ImageSource identity{0xca12000000000001ull+index,0,0};
     const bool rail=source.second_line.empty() && at1_battle_numbers_source::charge_caption_owner(c,source.sprite);
     require(rail ? at1_caption_image::paint(c,caption.image,identity,caption.ink,draw) :
                    at1_caption_image::paint(c,caption.image,identity,source.u,source.v,draw),
@@ -1127,7 +1206,7 @@ std::span<const std::uint8_t> localize_battle_turn_image(const at1_tim2_transfer
         0xdc,0x90,0x06,0x14,0x16,0xef,0x53,0xbd,0x4c,0x74,0xec,0x06,0x2a,0x9d,0xc1,0x3d,
         0x39,0x8d,0x45,0xed,0x48,0xa0,0xa5,0x46,0x14,0x60,0x6e,0x48,0xb0,0x56,0x36,0xd0
     };
-    if (layout.source!=at1_tim2_transfer::SourceIdentity{descriptor,0,0} ||
+    if (layout.source!=scene_source::ImageSource{descriptor,0,0} ||
         !state.ready || state.faces.empty() ||
         layout.width!=size || layout.height!=size || payload.bytes!=size*size ||
         (layout.format!=0x13 && layout.format!=0x1b)) return {};
@@ -1185,6 +1264,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
     error.clear();
     if (state.attempted) { error = "native labels are process-once/cold-boot"; return false; }
     state.attempted = true;
+    state.requested = !path.empty();
     if (path.empty()) return true;
     try {
         std::ifstream f(path, std::ios::binary | std::ios::ate);
@@ -1197,6 +1277,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         require(std::equal(bytes.begin(), bytes.begin() + 8, "AT1LBL3\0"), "native label format");
         require(ps2::crc32(std::span(bytes).first(bytes.size() - 4)) ==
                 ps2::load<std::uint32_t>(bytes.data() + bytes.size() - 4), "caption package CRC32");
+        const auto catalog_digest = at1::identity::sha256(bytes);
         bytes.resize(bytes.size() - 4);
         require(std::equal(b.elf_sha256.begin(), b.elf_sha256.end(), bytes.begin() + 8) &&
                 std::equal(b.profile_sha256.begin(), b.profile_sha256.end(), bytes.begin() + 40),
@@ -1225,7 +1306,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
             Label l;
             l.preset = word();
             l.layout = word();
-            require(l.preset == 1 && l.layout <= 1, "unknown caption preset/layout");
+            require(l.preset == 1 && l.layout <= 2, "unknown caption preset/layout");
             l.sprite = word();
             const auto source = std::find_if(b.sources.begin(), b.sources.end(),
                 [&](const auto &s) { return s.sprite == l.sprite; });
@@ -1241,7 +1322,12 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
             l.align = number(0, 2); l.padding = number(0, 16);
             l.width = number(1, 432); l.height = number(1, 268);
             require((l.layout == 1 && l.width == 154 && l.height == 32) ||
-                    (l.layout == 0 && l.width == ps2::load<std::int16_t>(source->bytes.data() + 10) &&
+                    (l.layout == 2 && source->paint == CaptionStyle::shop_page &&
+                     l.sprite == at1_item_sheet::page_caption_sprite && l.align == 2 &&
+                     l.width == at1_item_sheet::page_caption_width &&
+                     l.height == at1_item_sheet::page_caption_height) ||
+                    (l.layout == 0 && (l.width == ps2::load<std::int16_t>(source->bytes.data() + 10) ||
+                        (source->paint==CaptionStyle::system_option && l.width==system_width)) &&
                      l.height == ps2::load<std::int16_t>(source->bytes.data() + 12)), "native label geometry drift");
             const auto size = word();
             require(size > 0 && size <= 480 && size <= bytes.size() - at, "label UTF-8 bounds");
@@ -1265,10 +1351,14 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
                 face.glyphs.push_back(font.rasterize(at1::caption_outline::scalar(i), em));
             faces.push_back(std::move(face));
         }
+        // The picker and the character sheet share the translated string, not
+        // its role. Only the picker occupies the full menu heading rail.
+        ui::Canvas status_title;
+        const auto title=std::find_if(labels.begin(),labels.end(),[](const auto &v){return v.layout==1;});
         for (std::size_t i = 0; i < labels.size(); ++i) {
             auto &label = labels[i];
             const auto &source = *sources[i];
-            if (!outline_a(label, faces, label.prepared, nullptr, source.paint))
+            if (!outline_a(label, faces, label.prepared, nullptr, source.paint,caption_ink_contract(source)))
                 throw std::runtime_error("caption text exceeds authored bounds for sprite " + std::to_string(label.sprite));
             // Item and Shop category tabs share the authored sprite atlas.
             // Replace its ink within the draw so TEST, depth and tint still
@@ -1278,13 +1368,28 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
                 label.source_image=at1_caption_image::prepare(label.prepared);
                 label.prepared={};
             } else label.prepared.retain_caption();
+            if(label.sprite==0x411f88 && title!=labels.end()) {
+                Label picker;
+                picker.text=label.text;
+                picker.layout=1; picker.width=title->width; picker.height=title->height;
+                picker.preferred=title->preferred; picker.minimum=title->minimum;
+                picker.align=1;
+                if(outline_a(picker,faces,status_title))status_title.retain_caption();
+            }
             label.text.clear();
         }
         charge_outline=render_charge_outline(font);
-        state.faces = std::move(faces); state.labels = std::move(labels); state.profile = b.profile_sha256; state.ready = true;
+        state.faces = std::move(faces); state.labels = std::move(labels); state.profile = b.profile_sha256;
+        state.status_title=std::move(status_title);
+        state.catalog_digest = catalog_digest;
+        state.ready = true;
         charge_glyph=paint_charge_digit;
         prepare_pc_font();
         projected_save_caption=draw_projected_save_caption;
+        system_caption_width=[](std::uint32_t sprite) {
+            const auto it=std::find_if(state.labels.begin(),state.labels.end(),[=](const auto &l){return l.sprite==sprite;});
+            return it!=state.labels.end() && it->source_image ? unsigned(it->width) : 0u;
+        };
         state.shared_titles = std::any_of(state.labels.begin(),state.labels.end(),[](const Label &l){return l.layout==1;});
         stats.loaded = state.labels.size();
         stats.font_glyphs = state.faces.size() * at1::caption_outline::glyph_count;
@@ -1295,6 +1400,15 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
     } catch (const std::exception &e) { error = e.what(); return false; }
 }
 bool state_requires_cold_boot() { return state.ready; }
+bool checkpoint_identity(std::array<std::uint8_t, 32> &digest) {
+    if (state.ready) {
+        digest = state.catalog_digest;
+        return true;
+    }
+    if (state.requested || !os::env("PS2_AT1_NATIVE_LABELS").empty()) return false;
+    digest = {};
+    return true;
+}
 static void prepare_catalog(const Binding &b) {
     if (!state.attempted) {
         const auto path = os::env("PS2_AT1_NATIVE_LABELS"); std::string error;
@@ -1313,6 +1427,83 @@ void prepare_selected_catalog() {
         }
     }
 }
+static unsigned title_parent(const Cpu &c,const Binding &b,unsigned seam,unsigned widget,unsigned sp) {
+    if (!shared_titles(b) || seam!=0x116690 || widget!=0x419760 || read<std::int16_t>(widget+4)!=130 || read<std::int16_t>(widget+6)!=19 ||
+        c.r[22].d[0]!=1728*16 || c.r[30].d[0]!=1824*16 || !span(sp,2344) ||
+        read<std::uint64_t>(sp+2216)!=0x1163f4 || read<std::uint64_t>(sp+2256)!=0x11907c ||
+        read<std::uint64_t>(sp+2272)!=0x11e4e8 || read<std::uint64_t>(sp+2304)!=0x11e430) return 0;
+    const auto owner=read<std::uint64_t>(sp+2224);
+    if (owner<0x100064 || owner>kRamSize-200 || !span(unsigned(owner)-100,300) ||
+        read<std::uint64_t>(sp+2288)!=owner || read<std::uint32_t>(unsigned(owner))!=widget ||
+        read<std::uint32_t>(unsigned(owner)-100)!=0x418170 ||
+        read<std::uint32_t>(unsigned(owner)+8)!=0 || read<std::uint32_t>(unsigned(owner)+96)!=1) return 0;
+    const auto caller=read<std::uint64_t>(sp+2336);
+    const auto index=read<std::uint16_t>(widget+8);
+    if(index==6 || index==7) {
+        // 3097e0 binds the title at carousel+100. Unlike 2bfb44, 30bfb0
+        // saves the screen context in s0, not the title owner. It draws no
+        // secondary heading. 30c138 selects index 6 (Save) or 7 (Load).
+        const auto carousel=unsigned(owner)-100;
+        if(caller!=0x30bfe8 || !span(sp,2368) || !span(carousel,63104) ||
+           read<std::uint64_t>(sp+2320)!=0xade9c0 || !span(b.global_pointer-20544,4) ||
+           read<unsigned>(b.global_pointer-20544)!=carousel ||
+           read<std::uint16_t>(carousel+63078)!=(index==6 ? 3 : 2) ||
+           read<unsigned>(0x30bfd8)!=0x8f85afc0 || read<unsigned>(0x30bfdc)!=0x24a50064 ||
+           read<unsigned>(0x30bfe0)!=0x0c0478f5 || read<unsigned>(0x30bfe4)!=0x0200202d)return 0;
+        const auto parent=read<std::uint64_t>(sp+2360);
+        return parent==0x30c31c || parent==0x30c3a0 ? unsigned(owner) : 0;
+    }
+    if(caller!=0x2bfb88 || read<std::uint64_t>(sp+2320)!=owner ||
+       read<std::uint32_t>(unsigned(owner)+100)!=0x426c90 ||
+       read<std::uint32_t>(unsigned(owner)+108)!=(20u<<16|209u))return 0;
+    return unsigned(owner);
+}
+
+// The Status picker shares its title with the Parameter panel. The detailed
+// pages draw the character's name over that slot, but the left edge of the
+// old title still protrudes. Follow the same actor sentinel as 2c4178.
+static bool draw_status_title(const Cpu &c,const Binding &b,unsigned sp,screen_source::Draw &draw) {
+    const auto owner=title_parent(c,b,0x116690,0x419760,sp);
+    if(owner<1316 || !span(sp,2376) || read<std::uint64_t>(sp+2368)!=0x2c2824 ||
+       read<std::uint64_t>(sp+2352)!=owner-1316 || read<unsigned>(0x2c281c)!=0x0c0afed1 ||
+       read<unsigned>(0x2c28b0)!=0x0c0b105e || read<unsigned>(0x2c41a0)!=0x10940019 ||
+       c.r[18].d[0]!=121 || draw.texture.image!=scene_source::ImageSource{0xadeae0u+121*320u,0,0} ||
+       !caption_texels(0x411da8,draw,121,70,78,104,25) ||
+       !source_bounds(draw,(1728+78)*16,(1824+19)*16,104,25) || !resident(b))return false;
+    const auto name=owner-1316+65536+20640;
+    if(!span(name,204))return false;
+    // The initial roster has no name list yet. After closing a detail
+    // page the list and actor can still be attached but no longer visible.
+    const auto actor=read<unsigned>(name+200);
+    if(actor>=8 && actor!=0xffffffffu)return false;
+    if(read<unsigned>(name)!=0x419820 && !(actor==0xffffffffu && !read<unsigned>(name)))return false;
+    const auto label=std::find_if(state.labels.begin(),state.labels.end(),[](const auto &v){return v.sprite==0x411f88;});
+    if(label==state.labels.end() || !label->prepared.caption)return false;
+    // 11e3d4 also rejects hidden or fully faded lists (11e3fc / 11e410).
+    if(actor<8 && read<std::uint8_t>(name+17) && read<std::uint8_t>(name+44))draw.material_only=true;
+    else {
+        auto canvas=state.status_title.caption ? state.status_title : label->prepared;
+        const auto &a=draw.vertices[0],&z=draw.vertices[1];
+        canvas.x=130-int(canvas.width)/2; canvas.y=19+std::max(0,(25-int(canvas.height))/2);
+        canvas.tint=a.rgba;
+        canvas.visual_owner={ui::VisualProducer::texture_label,0x419760,0};
+        canvas.source_paint=ui::SourcePaint{int(a.x)-1728*16,int(a.y)-1824*16,
+            int(z.x)-1728*16,int(z.y)-1824*16,a.z,a.rgba>>24,true};
+        if(!ui::valid(canvas))return false;
+        draw.canvas=std::move(canvas);
+    }
+    ++stats.matched;
+    return true;
+}
+
+static bool live_status_stat(const Cpu &c,unsigned sp,unsigned widget,unsigned sprite) {
+    if(sprite!=critical_status_sprite)return false;
+    const auto list=at1_status_panel::list(c,sp,widget);
+    return list && widget==list+29*48 && read<unsigned>(list)==0x411020 &&
+        read<unsigned>(list+16)==396 && read<unsigned>(list+20)==181 &&
+        read<unsigned>(widget+4)==0x009c000b;
+}
+
 static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uint32_t sprite,
                          screen_source::Draw &draw) {
     if (seam != 0x118b58 && seam != 0x116690) return false;
@@ -1340,9 +1531,12 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     const int last = command ? 9 : name ? 7 : 0;
     if (index<0 || (supplementary && index>last) ||
         std::uint64_t(active_table)+unsigned(index)*20!=sprite) return false;
-    constexpr scene_source::ImageSource status_atlas{0xadeae0u+67u*320u,0,0};
+    if(sprite==0x411da8 && seam==0x116690 && widget==0x419760 && index==20 && widget_table==0x411c18)
+        return draw_status_title(c,b,sp,draw);
+    constexpr scene_source::ImageSource status_atlas{0xadeae0u+status_mask_texture*320u,0,0};
     if (status_caption_sprite(sprite) && (seam!=0x118b58 || index!=0 ||
-        !status_caption_widget(widget,sprite) || c.r[18].d[0]!=67 || draw.texture.image!=status_atlas))
+        (!status_caption_widget(widget,sprite) && !live_status_stat(c,sp,widget,sprite)) ||
+        c.r[18].d[0]!=status_mask_texture || draw.texture.image!=status_atlas))
         return false;
     if (heading && !caption_texels(sprite,draw,786,38,63,83,40)) return false;
     if (stat>=0 && !caption_texels(sprite,draw,785,stat==0 ? 192 : 218,85,stat==0 ? 26 : 28,14)) return false;
@@ -1375,27 +1569,18 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         }
         if (!caption_texels(sprite,draw,texture,x,y,width,height)) return false;
     }
-    if (row->layout) {
-        // The ONLY widened route: exact shared title, its real list/wrapper/
-        // owning parent frame, including the 11e3d4 update wrapper (32 bytes).
+    if (row->layout == 2 && (seam != 0x118b58 ||
+        !at1_item_sheet::page_caption_header(sp-96,widget))) return false;
+    if (row->layout == 1) {
+        // Widen a title only with its real menu/carousel parent frame,
+        // including the 11e3d4 update wrapper (32 bytes).
         // A copied widget or the same atlas ID cannot opt in.
-        if (!shared_titles(b) || seam!=0x116690 || widget!=0x419760 || read<std::int16_t>(widget+4)!=130 || read<std::int16_t>(widget+6)!=19 ||
-            c.r[22].d[0]!=1728*16 || c.r[30].d[0]!=1824*16 || !span(sp,2344) ||
-            read<std::uint64_t>(sp+2216)!=0x1163f4 || read<std::uint64_t>(sp+2256)!=0x11907c ||
-            read<std::uint64_t>(sp+2272)!=0x11e4e8 || read<std::uint64_t>(sp+2304)!=0x11e430 ||
-            read<std::uint64_t>(sp+2336)!=0x2bfb88) return false;
-        const auto owner=read<std::uint64_t>(sp+2224);
-        if (owner<0x100064 || owner>kRamSize-200 || !span(unsigned(owner)-100,300) ||
-            read<std::uint64_t>(sp+2288)!=owner || read<std::uint64_t>(sp+2320)!=owner ||
-            read<std::uint32_t>(unsigned(owner))!=widget ||
-            read<std::uint32_t>(unsigned(owner)-100)!=0x418170 || read<std::uint32_t>(unsigned(owner)+100)!=0x426c90 ||
-            read<std::uint32_t>(unsigned(owner)+8)!=0 || read<std::uint32_t>(unsigned(owner)+96)!=1 ||
-            read<std::uint32_t>(unsigned(owner)+108)!=(20u<<16|209u)) return false;
+        if(!title_parent(c,b,seam,widget,sp))return false;
     }
     if (c.r[22].d[0] > 65535 || c.r[30].d[0] > 65535) return false;
     const auto original_width=read<std::int16_t>(sprite+10);
     const auto original_height=read<std::int16_t>(sprite+12);
-    const auto fx = c.r[22].sd[0] + (std::int64_t(read<std::int16_t>(widget + 4)) -
+    auto fx = c.r[22].sd[0] + (std::int64_t(read<std::int16_t>(widget + 4)) -
         (seam == 0x116690 ? (row->layout ? row->width : original_width)/2 : 0))*16;
     const auto fy = c.r[30].sd[0] + std::int64_t(read<std::int16_t>(widget + 6)) * 16;
     // Match the completed author bounds before preparing the replacement.
@@ -1405,6 +1590,9 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     const auto actual_x0 = draw.vertices[0].x;
     const auto actual_x1 = draw.vertices[1].x;
     const auto right = source_x + original_width*16;
+    // Grow into the empty header to the left of the stock counter.
+    // Do not move the counter, slash, button, or source hit coordinates.
+    if (row->layout == 2) fx=right-(row->width+at1_item_sheet::page_counter_gap)*16;
     static const bool geometry_trace=os::env("PS2_AT1_TEXT_GEOMETRY_TRACE")=="1";
     static at1::caption_geometry::Trace trace;
     const auto geometry=[&](at1::caption_geometry::Result result) {
@@ -1429,9 +1617,9 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         // Menus reuse immutable ink and keep the original sprite's blend,
         // alpha test, depth and tint through opening and closing fades.
         constexpr std::uint64_t menu_caption_image=0xca13000000000000ull;
-        const at1_tim2_transfer::SourceIdentity source{menu_caption_image|sprite,0,0};
+        const scene_source::ImageSource source{menu_caption_image|sprite,0,0};
         const auto &image=*row->source_image;
-        if (row->layout) {
+        if (row->layout || row->width!=original_width) {
             const auto ink_width=unsigned(row->width)*16,ink_height=unsigned(row->height)*16;
             if (fx<0 || fy<0 || fx+ink_width>65535 || fy+ink_height>65535) return false;
             require(at1_caption_image::paint(c,image,source,{0,0,ink_width*image.scale,ink_height*image.scale},draw),
@@ -1514,6 +1702,7 @@ bool draw_source(Cpu &c,const Binding &b,screen_source::Draw &draw) {
     if(color!=read<std::uint64_t>(0xa7a778) || a.rgba!=z.rgba || a.z!=z.z ||
        a.q!=z.q || a.u>16383 || a.v>16383 || z.u>16383 || z.v>16383 ||
        (draw.texture.tex0>>61)>1 || draw.topology!=scene_source::WorldTopology::rectangle)return false;
+    if(sprite==at1_item_sheet::page_sprite && index==0)return draw_item_page_key(c,b,unsigned(widget),unsigned(sp),draw);
     if(const auto *map_widget=map_label::widget(unsigned(widget)))
         return draw_map_caption(c,b,*map_widget,unsigned(index),unsigned(sprite),unsigned(sp),draw);
     if(enemy_label::owns_widget(unsigned(widget))) {
@@ -1549,9 +1738,15 @@ bool draw_system_source(Cpu &c,std::uint32_t sprite,screen_source::Draw &draw) {
     const scene_source::ImageSource image{0xadeae0u+unsigned(field(0))*320u,0,0};
     if(draw.texture.image!=image || !caption_texels(sprite,draw,field(0),field(2),field(4),field(10),field(12)) ||
        (draw.vertices[0].rgba>>24)>128)return false;
-    const at1_tim2_transfer::SourceIdentity identity{0xca13000000000000ull|sprite,0,0};
-    require(at1_caption_image::paint(c,*label->source_image,identity,field(2),field(4),draw),
+    const scene_source::ImageSource identity{0xca13000000000000ull|sprite,0,0};
+    const auto &ink=*label->source_image;
+    const auto &origin=draw.vertices[0];
+    const unsigned w=unsigned(label->width)*16, h=unsigned(label->height)*16;
+    if(!source_bounds(draw,origin.x,origin.y,field(10),field(12)) ||
+       origin.x+w>65535 || origin.y+h>65535)return false;
+    require(at1_caption_image::paint(c,ink,identity,{0,0,w*ink.scale,h*ink.scale},draw),
             "Native System caption image could not match its owned sprite");
+    draw.paint->bounds=std::array<unsigned,4>{origin.x,origin.y,origin.x+w,origin.y+h};
     ++stats.matched;++stats.submitted;
     return true;
 }

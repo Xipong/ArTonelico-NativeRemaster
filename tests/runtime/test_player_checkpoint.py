@@ -13,7 +13,7 @@ import pytest
 
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
 sys.path.insert(0, str(TOOLS))
-from native_state_layout import prepare_qa_resume, read_layout
+from native_state_layout import CURRENT_STATE_VERSION, prepare_qa_resume, read_layout
 
 
 def test_opening_read_survives_successive_machine_restores(tmp_path):
@@ -23,7 +23,7 @@ def test_opening_read_survives_successive_machine_restores(tmp_path):
     install = Path(os.environ["AT1_INSTALLED_GAME_DATA"]).resolve(strict=True)
     source_card = Path(os.environ["AT1_QA_CARD"]).resolve(strict=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("AT1_", "PS2_"))}
-    env.update(PS2_THREADS="1", PS2_PC_DEFAULT_CARD="1", PS2_NO_LIMIT="1", PS2_NO_WATCHDOG="1",
+    env.update(PS2_NO_LIMIT="1", PS2_NO_WATCHDOG="1",
                PS2_PLAYER_LANGUAGE="japanese",
                PS2_RENDER_PERCENT="100", PS2_WINDOW_WIDTH="640", PS2_WINDOW_HEIGHT="360",
                XDG_CACHE_HOME=str(tmp_path / "cache"))
@@ -49,7 +49,7 @@ def test_opening_read_survives_successive_machine_restores(tmp_path):
         if save_frame:
             with checkpoint.open("rb") as stream:
                 layout = read_layout(stream)
-                assert layout.version == 62 and layout.frame == save_frame
+                assert layout.version == CURRENT_STATE_VERSION and layout.frame == save_frame
                 # Real retail CRI owns the active descriptor and the decoder
                 # ring at each save, including a state loaded twice already.
                 stream.seek(layout.ram_offset + 0x8E8418)
@@ -79,7 +79,7 @@ def test_movie_checkpoint_reproduces_continuous_play(tmp_path):
     assert all(os.environ.get(name) for name in names), f"movie checkpoint requires {', '.join(names)}"
     player, install, state, card = [Path(os.environ[name]).resolve(strict=True) for name in names]
     env = {k: v for k, v in os.environ.items() if not k.startswith(("AT1_", "PS2_"))}
-    env.update(PS2_PC_DEFAULT_CARD="1", PS2_PRESENT_FPS="60", PS2_RENDER_PERCENT="100",
+    env.update(PS2_PRESENT_FPS="60", PS2_RENDER_PERCENT="100",
                AT1_NATIVE_MUSIC_TRACE="1", XDG_CACHE_HOME=str(tmp_path / "cache"))
     if os.environ.get("AT1_TEST_SOFTWARE_ADAPTER") == "1":
         env["AT1_TEST_SOFTWARE_ADAPTER"] = "1"

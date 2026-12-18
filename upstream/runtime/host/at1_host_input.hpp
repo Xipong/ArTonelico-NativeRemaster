@@ -1,5 +1,6 @@
 #pragma once
 // Ar tonelico semantic actions and prompts use keymap's single PC profile.
+#include "controller_motion.hpp"
 #include "desktop_input.hpp"
 #include "input_dispatcher.hpp"
 #include "ps2/system.hpp"
@@ -15,17 +16,21 @@ inline void connect_desktop(desktop_input::State &desktop, const keymap::Config 
     desktop_input::pointer_bridge().set_event_sink([&dispatcher](const desktop_input::PointerDispatch &command) {
         dispatcher.pointer(command, SDL_GetTicks());
     });
-    desktop.set_event_sink([&keys, &dispatcher](int input, bool down) {
+    using Change=desktop_input::State::Change;
+    desktop.set_event_sink([&keys, &dispatcher](int input, Change change,unsigned count) {
         const auto environment = desktop_input::pointer_bridge().environment();
         auto &keyboard = desktop_input::keyboard_navigation();
         const auto ticks = SDL_GetTicks();
-        dispatcher.set_menu_navigation(keys, keyboard.active(ps2::frames_run(), environment), ticks);
+        if(!dispatcher.set_menu_navigation(keys, keyboard.active(ps2::frames_run(), environment), ticks))return false;
         if (input == SDL_SCANCODE_ESCAPE) {
-            if (down && !ps2::native_input_replaying() && !keyboard.request_settings_finish(environment))
-                dispatcher.cancel_game_menu(ticks);
-            return;
+            if (change==Change::press && !ps2::native_input_replaying() && !keyboard.request_settings_finish(environment))
+                return dispatcher.cancel_game_menu(ticks);
+            return true;
         }
-        dispatcher.desktop(keys, input, down, ticks);
+        if(change!=Change::tap)return dispatcher.desktop(keys,input,change==Change::press,ticks);
+        for(unsigned n=0;n<count;++n)
+            if(!dispatcher.desktop(keys,input,true,ticks) || !dispatcher.desktop(keys,input,false,ticks))return false;
+        return true;
     }, [&dispatcher] { dispatcher.revoke(Source::pointer, 0); });
 }
 // Change only the requested bindings. Preserve all unrelated lines, including
@@ -46,6 +51,16 @@ inline prompts::Label key_label(const keymap::Config &c,int action) {
     case SDL_SCANCODE_SPACE:s="SPACE";mark=prompts::Mark::space;break;
     case SDL_SCANCODE_TAB:s="TAB";mark=prompts::Mark::tab;break;
     case SDL_SCANCODE_KP_ENTER:s="KPENT";break;
+    case SDL_SCANCODE_KP_0:s="KP0";break;
+    case SDL_SCANCODE_KP_1:case SDL_SCANCODE_KP_2:case SDL_SCANCODE_KP_3:
+    case SDL_SCANCODE_KP_4:case SDL_SCANCODE_KP_5:case SDL_SCANCODE_KP_6:
+    case SDL_SCANCODE_KP_7:case SDL_SCANCODE_KP_8:case SDL_SCANCODE_KP_9:
+        s="KP"+std::to_string(1+input-SDL_SCANCODE_KP_1);break;
+    case SDL_SCANCODE_KP_PLUS:s="KP+";break;
+    case SDL_SCANCODE_KP_MINUS:s="KP-";break;
+    case SDL_SCANCODE_KP_DIVIDE:s="KP/";break;
+    case SDL_SCANCODE_KP_MULTIPLY:s="KP*";break;
+    case SDL_SCANCODE_KP_PERIOD:s="KP.";break;
     case SDL_SCANCODE_BACKSPACE:s="BKSP";mark=prompts::Mark::backspace;break;
     case SDL_SCANCODE_ESCAPE:s="ESC";break;
     case SDL_SCANCODE_LSHIFT:s="LSHIFT";mark=prompts::Mark::shift;break;
@@ -80,7 +95,8 @@ inline void publish(const keymap::Config &c) {
     const auto title=prompts::title_key(confirm.text);
     prompts::title_keyboard.store(title ? title : prompts::title_key(key_label(c,keymap::Start).text),
                                   std::memory_order_relaxed);
-    prompts::publish_bindings({std::move(confirm),key_label(c,keymap::Cross)});
+    prompts::publish_bindings({std::move(confirm),key_label(c,keymap::Cross),
+                               key_label(c,keymap::Square),key_label(c,keymap::Triangle)});
 }
 // One canonical SDL logical mapping, shared by polling and prompt consequence
 // tests: JP game's Circle is confirm; a modern SDL A/Cross must produce Circle.
@@ -116,19 +132,12 @@ inline prompts::Device family(SDL_GameControllerType t,bool labels=true) {
     default:return prompts::Device::unknown_pad;
     }
 }
-using SelectGate = ::at1::input::SelectGate;
 using PortGate = ::at1::input::PortGate;
 // Only called under the authenticated, render-acknowledged menu lease. Keep
 // held inputs and original game repeat timing; do not inject OS repeat pulses.
-inline std::uint16_t menu_keyboard_buttons(const desktop_input::ActionSnapshot &actions) {
-    const auto down=[&](int action){return actions.down.test(action);};
-    auto buttons=desktop_input::project_source_pad(actions);
-    buttons&=~std::uint16_t((1u<<4)|(1u<<5)|(1u<<6)|(1u<<7));
-    const int x=int(down(keymap::DpadRight)||down(keymap::LeftRight))-int(down(keymap::DpadLeft)||down(keymap::LeftLeft));
-    const int y=int(down(keymap::DpadDown)||down(keymap::LeftDown))-int(down(keymap::DpadUp)||down(keymap::LeftUp));
-    if(x)buttons|=1u<<(x>0?5:7);
-    if(y)buttons|=1u<<(y>0?6:4);
-    return buttons;
+inline std::uint16_t menu_keyboard_buttons(desktop_input::ActionSnapshot actions) {
+    actions.down=(actions.down.to_ulong()&~desktop_input::ActionSnapshot::dpad)|actions.menu_directions();
+    return desktop_input::project_source_pad(actions);
 }
 inline bool neutral(std::uint16_t pressed, std::uint8_t lx, std::uint8_t ly,
                     std::uint8_t rx, std::uint8_t ry) {
@@ -141,29 +150,19 @@ class Activity {
 public:
     // Digital device activity belongs to the ordered InputDispatcher consumer.
     // Only continuous motion, which has no digital edge, is observed here.
-    void motion(const SDL_Event &e,SDL_JoystickID port0,
-                prompts::Device kind,bool allowed) {
-        if(!allowed)return;
-        if(e.type==SDL_CONTROLLERAXISMOTION && e.caxis.which==port0 && e.caxis.axis<SDL_CONTROLLER_AXIS_MAX) {
-            const auto a=e.caxis.axis;const int value=e.caxis.value;
-            // A held stick cannot steal active-device prompts after a digital
-            // action; only crossing the deflection band or reversing can.
-            int side=value>16000?1:(a<SDL_CONTROLLER_AXIS_TRIGGERLEFT && value<-16000?-1:0);
-            if(!side && std::abs(value)<8000)axis_side_[a]=0;
-            if(side && side!=axis_side_[a]){
-                axis_side_[a]=side;
-                desktop_input::pointer_bridge().cancel_hover();
-                prompts::accepted_input(kind);
-            }
-        }
+    void motion(const SDL_Event &event, SDL_JoystickID port0, prompts::Device kind, bool allowed) {
+        if (!allowed || !motion_.activated(event, port0)) return;
+        desktop_input::pointer_bridge().cancel_hover();
+        prompts::accepted_input(kind);
     }
+    void rearm_motion() { motion_.reset(); }
     void disconnected() {
-        axis_side_={};
+        rearm_motion();
         // Port 0 disappeared: only the PC controls remain usable. Connecting an
         // idle replacement does not steal mode; its first accepted action does.
         prompts::accepted_input(prompts::Device::keyboard_mouse);
     }
 private:
-    std::array<int,SDL_CONTROLLER_AXIS_MAX> axis_side_{};
+    ControllerMotion motion_;
 };
 }

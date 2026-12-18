@@ -1,3 +1,4 @@
+#include "../fixtures/ram_probe.hpp"
 #include "at1_text_layout.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/mmi.hpp"
@@ -72,10 +73,10 @@ int main(int argc,char**argv){try{
   std::memcpy(output.data(),g_ram+object,output.size());
   std::memcpy(g_ram+object,input.data(),input.size());
   bool width_joined=false,capture_joined=false;
-  defer_ram_write(field,2,[&](std::uint8_t *dst){
+  publish_ram_probe(field,2,[&](std::uint8_t *dst){
       std::memcpy(dst,&pending_width,sizeof pending_width);width_joined=true;
   });
-  defer_ram_write(capture,1,[&](std::uint8_t *dst){*dst=91;capture_joined=true;});
+  publish_ram_probe(capture,1,[&](std::uint8_t *dst){*dst=91;capture_joined=true;});
   native_aot::run(native);
   check(width_joined && !capture_joined);
   check(!std::memcmp(&original,&native,sizeof(Cpu)) && !std::memcmp(output.data(),g_ram+object,output.size()));

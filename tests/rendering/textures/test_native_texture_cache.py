@@ -1,40 +1,30 @@
 """The production decoder preserves sampled pixels and bounds GPU work across cache pressure."""
 import os
-from pathlib import Path
-import shlex
-import subprocess
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[3]
-GPU = ROOT / "upstream/runtime/runtime/src/render/gpu"
+from native_fixture_build import ROOT, SANITIZERS, SECTIONS, WARNINGS, run_native
+from vulkan_fixture import build_linux_fixture, sdk_root
+
+GPU = ROOT / 'upstream/runtime/runtime/src/render/gpu'
 
 
 @pytest.fixture(scope="module")
 def texture_cache(tmp_path_factory):
-    binary = tmp_path_factory.mktemp("texture-cache") / "texture-cache"
-    sdk = Path(os.environ.get("AT1_LINUX_VULKAN_ROOT", ROOT/"build/vulkan-sdk"))
-    lib = sdk/"lib/libat1_vulkan.so"
-    if not lib.is_file():
+    sdk = sdk_root()
+    if not (sdk / 'lib/libat1_vulkan.so').is_file():
         pytest.skip("requires the native Vulkan fixture SDK")
-    command = [*shlex.split(os.environ.get("CXX", "g++")), "-std=c++20", "-O1",
-               "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-fdata-sections",
-               "-Wl,--gc-sections", "-pthread",
-               "-I" + str(ROOT / "upstream/runtime/runtime/include"),
-               "-I" + str(GPU), "-I" + str(ROOT / "native"),
-               "-I" + str(ROOT / "upstream/runtime/engine/include"),
-               "-I" + str(ROOT / "upstream/runtime/engine/vulkan/include"),
-               str(Path(__file__).with_name("native_texture_cache_vulkan.cpp")),
-               str(GPU / "at1_hd_textures.cpp"), str(lib), f"-Wl,-rpath,{lib.parent}",
-               "-Wl,--wrap=at1VkDeviceCreateTexture", "-Wl,--wrap=at1VkUploadTexture",
-               "-Wl,--wrap=at1VkUploadRgba8MipChain", "-Wl,--wrap=at1VkDeviceHasFeature",
-               "-Wl,--wrap=at1VkTextureRelease", "-o", str(binary)]
-    command += ["-Wl,--wrap=at1VkUploadTextureFromBuffer"]
-    if os.environ.get("AT1_UI_SANITIZE") == "1":
-        command += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie"]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=180)
-    assert result.returncode == 0, result.stdout + result.stderr
-    return binary
+    sanitizers = SANITIZERS if os.environ.get('AT1_UI_SANITIZE') == '1' else ()
+    return build_linux_fixture(
+        tmp_path_factory.mktemp('texture-cache') / 'texture-cache', sdk,
+        ('tests/rendering/textures/native_texture_cache_vulkan.cpp', GPU / 'at1_hd_textures.cpp'),
+        includes=('upstream/runtime/runtime/include', GPU, 'native', 'upstream/runtime/engine/include',
+                  'upstream/runtime/engine/vulkan/include'),
+        flags=('-O1', *WARNINGS, *SECTIONS, '-Wl,--gc-sections', *sanitizers),
+        wraps=('at1VkDeviceCreateTexture', 'at1VkUploadTexture', 'at1VkUploadRgba8MipChain',
+               'at1VkDeviceHasFeature', 'at1VkTextureRelease', 'at1VkUploadTextureFromBuffer'),
+        cxx=os.environ.get('CXX', 'g++'), timeout=180,
+    )
 
 
 @pytest.mark.parametrize("case", ["native-leases", "deferred-sampling", "texture-program", "replacement-leases", "retired-storage",
@@ -44,5 +34,4 @@ def texture_cache(tmp_path_factory):
                                  "bc-admission", "bc-unavailable", "cancelled-native", "cancelled-recycled",
                                  "cancelled-mips", "cancelled-hd", "cancelled-rgb", "admission-retry"])
 def test_native_texture_cache_consumers(texture_cache, case):
-    result = subprocess.run([texture_cache, case], capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0 and f"PASS {case}" in result.stdout, result.stdout + result.stderr
+    run_native(texture_cache, case, expect=(f'PASS {case}',), timeout=60)

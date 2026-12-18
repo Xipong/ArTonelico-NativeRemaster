@@ -36,12 +36,10 @@ private:
         std::shared_ptr<Receipt> receipt;
         std::size_t charge{};
     };
-    static constexpr std::size_t default_budget=128u<<20;
+    static constexpr std::size_t byte_budget=128u<<20;
     static constexpr std::size_t job_limit=4096;
     std::FILE *file_; // transferred to the worker before any publication
     const bool seekable_;
-    const unsigned check_every_;
-    const std::size_t budget_;
     ReplayJournal journal_;
     DigestSequence digests_;
     OrderedJobInbox<Job> inbox_;
@@ -58,13 +56,13 @@ private:
     void process(Job &job) noexcept {
         if(!failed())try {
             const auto emit=[&](std::uint64_t frame,std::uint64_t chain) {
-                if (frame % check_every_ == 0 && !failed() &&
+                if (frame % kCheckEvery == 0 && !failed() &&
                     !journal_.complete(file_, frame, static_cast<std::uint32_t>(chain ^ (chain >> 32))))
                     fail("update checkpoint in", std::error_code(errno, std::generic_category()));
             };
             if(job.sample) {
                 journal_.buffer+=job.text;
-                if(job.sample->frame%check_every_==0)journal_.checkpoint(job.sample->frame);
+                if(job.sample->frame%kCheckEvery==0)journal_.checkpoint(job.sample->frame);
                 digests_.accept(std::move(*job.sample),emit);
             }
             if(job.flush && !failed()) {
@@ -97,9 +95,9 @@ private:
     }
 public:
     // The caller retains file ownership if construction throws.
-    AsyncReplayRecord(std::FILE *file,bool seekable,unsigned check_every,std::size_t budget=default_budget)
-        :file_(file),seekable_(seekable),check_every_(check_every),budget_(budget) {
-        if(!file || !check_every || !budget)throw std::invalid_argument("invalid async replay recorder");
+    AsyncReplayRecord(std::FILE *file,bool seekable)
+        :file_(file),seekable_(seekable) {
+        if(!file)throw std::invalid_argument("invalid async replay recorder");
         worker_=std::thread([this]{work();});
     }
     AsyncReplayRecord(const AsyncReplayRecord&)=delete;
@@ -112,7 +110,7 @@ public:
         if(failed())return false;
         const auto charge=sizeof(Job)+text.capacity()+(sample.snapshot ? sample.snapshot->retained_bytes() : 0);
         if(pending_jobs_.load(std::memory_order_relaxed)>=job_limit ||
-           charge>budget_-std::min(budget_,pending_bytes()))
+           charge>byte_budget-std::min(byte_budget,pending_bytes()))
             throw std::system_error(std::make_error_code(std::errc::no_buffer_space),"replay writer backlog");
         auto job=std::make_unique<Job>();
         job->sample.emplace(std::move(sample));job->text=std::move(text);job->flush=flush;job->charge=charge;

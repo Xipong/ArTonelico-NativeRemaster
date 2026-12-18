@@ -45,18 +45,13 @@ void check_dynamic_blend() {
             unsigned resumes=0;
             while(candidate.pc==(0x33cac0u|kUnwind)) {
                 check(suspend && ++resumes<count,"dynamic Blend yields once between rows");
-                state::Writer checkpoint;
-                dynamic_blend::state(checkpoint);
+                const geometry_fixture::Checkpoint checkpoint(dynamic_blend::state);
                 const auto saved=dynamic_blend::active;
-                state::Reader truncated(checkpoint.out.data(),checkpoint.out.size()-1);
-                bool refused=false;
-                try {dynamic_blend::state(truncated);}catch(const std::runtime_error&){refused=true;}
-                check(refused && dynamic_blend::active.size()==saved.size() &&
+                check(checkpoint.rejects_truncation() && dynamic_blend::active.size()==saved.size() &&
                       dynamic_blend::active.at(1).basis==saved.at(1).basis,
                       "truncated Blend checkpoint preserves its live basis");
                 dynamic_blend::active.clear();
-                state::Reader restore(checkpoint.out.data(),checkpoint.out.size());
-                dynamic_blend::state(restore);
+                checkpoint.restore();
                 native_dynamic_blend::run(candidate,0x33cac0);
             }
             suspend_dynamic=false;

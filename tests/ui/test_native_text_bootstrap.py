@@ -5,7 +5,6 @@ import shutil
 import subprocess
 
 import pytest
-from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -13,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_player_starts_with_stock_and_observed_russian_text(tmp_path):
     if not os.getenv('AT1_RETAIL_PLAYER'):
         pytest.skip('set AT1_RETAIL_PLAYER and AT1_INSTALLED_GAME_DATA for a retail cold boot')
+    from PIL import Image
     player = Path(os.environ['AT1_RETAIL_PLAYER']).resolve(strict=True)
     install = Path(os.environ['AT1_INSTALLED_GAME_DATA']).resolve(strict=True)
     stage = tmp_path / 'bundle'

@@ -18,7 +18,6 @@ inline constexpr std::array names{"field", "qmap_sprite", "qmap_quad", "actor_sp
 inline constexpr std::array steps{"writer", "owned", "stamped", "stock", "marked", "split", "decoded", "kick", "matched", "admitted"};
 static_assert(names.size()==std::size_t(Family::count) && steps.size()==std::size_t(Step::count));
 
-// Single thread per owner, including the inline (single-threaded) renderer.
 // Both owners advance on the same queued VBlank, not on the EE's latest
 // frame as seen from a different thread. seal is the actual queued token
 // when it occurred in this source tick; it is not derived from the tick number.

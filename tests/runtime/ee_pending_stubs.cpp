@@ -5,7 +5,6 @@
 
 namespace ps2 {
 void dispatch(Cpu&, std::uint32_t, std::uint32_t) { std::abort(); }
-void invalidate_window_instances() { std::abort(); }
 bool has_code(std::uint32_t) { return false; }
 namespace vu { void code_changed() {} }
 }

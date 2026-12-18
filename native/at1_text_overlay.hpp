@@ -8,10 +8,11 @@
 #include <string>
 
 namespace ps2 { class RetailElf; }
+namespace ps2::state { class Stream; }
 namespace ps2::screen_source {struct Draw;}
 namespace ps2::at1_text {
 using Tile = std::array<std::uint8_t, 24 * 12>; // low nibble = left pixel
-// Configure once BEFORE cold boot on the EE thread; no hot toggle/savestates.
+// Configure once BEFORE cold boot on the EE thread; no hot toggle or rebinding.
 enum class Mode { observe_only, present };
 struct NativeFontConfig {
     std::filesystem::path file; // bundled TTF for translated text rendering
@@ -25,6 +26,10 @@ struct Counters {
 };
 // Gate startup state-load, quicksave/load AND warm reset before any EE/RAM change.
 bool state_requires_cold_boot();
+// Live F5/F8 only. Both timelines must already own the same immutable
+// presentation profile; never bootstrap a cold process from guest RAM.
+bool checkpoint_identity(std::array<std::uint8_t,32> &digest);
+void checkpoint_state(state::Stream &);
 // Authenticate the loaded executable before enabling translated text.
 bool supports_elf(std::span<const std::uint8_t> elf);
 // Synchronous, thread-confined localization bootstrap. Borrow the exact loaded
@@ -65,7 +70,7 @@ void observe_actor_anchor(const Cpu &, std::uint32_t pc); // 13f9e4/13fcc0
 void observe_screen(const Cpu &,screen_source::Draw &);
 Counters counters();
 struct NativeGlyphMetrics { int advance{}, ink_right{}; };
-// Shared exact private-font path; Russian, printable ASCII, ellipsis and №,
+// Shared exact private-font path; Russian, printable ASCII, ellipsis, № and «»,
 // never authored PUA/fullwidth. Retail Japanese 8163 remains entirely native.
 // Proportional virtual-domain tiles share a one-texel pen inset (supports j=-1's
 // bearing without clipping); advances stay GDI, ink_right includes the inset.
@@ -73,7 +78,7 @@ struct NativeGlyphMetrics { int advance{}, ink_right{}; };
 bool rasterize_translated_glyph(char32_t scalar, const NativeFontConfig &font, Tile &out, std::string &error, NativeGlyphMetrics *metrics = nullptr);
 std::uint16_t translated_ascii_cp932(char32_t scalar); // F040..F09F, skips F07F
 // Additive shared wire mapping; old ASCII/Russian APIs retain their exact domain.
-std::uint16_t translated_glyph_cp932(char32_t scalar); // U+2026 -> F0A0, U+2116 -> F0A1
+std::uint16_t translated_glyph_cp932(char32_t scalar); // U+2026 -> F0A0, U+2116 -> F0A1, «» -> F0A4..5
 char32_t translated_glyph_scalar(std::uint16_t pair); // 0 for original/unowned
 // Only after the caller has authenticated the complete source choice C-string.
 // A nonempty edge is immutable in both the package and the loose text editor.

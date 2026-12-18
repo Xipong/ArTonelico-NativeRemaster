@@ -2,9 +2,10 @@
 
 import sys
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import copy
+from contextlib import redirect_stderr
+from io import BytesIO, StringIO
 from datetime import date
 import json
 import os
@@ -46,12 +47,15 @@ def set_string(cell, value):
 
 
 def workbook_cli(action, catalog, out, workbook=None):
-    args = [sys.executable, ROOT / 'tools/translation_workbook.py', action, '--catalog', catalog, '--out', out]
+    args = [sys.executable, '-B', ROOT / 'tools/translation_workbook.py', action, '--out', out]
+    if catalog is not None:
+        args.extend(['--catalog', catalog])
     if workbook:
         args.extend(['--workbook', workbook])
     result = subprocess.run(args, text=True, capture_output=True, timeout=40)
-    if result.returncode:
+    if result.returncode == 2:
         raise at.FormatError(result.stderr)
+    result.check_returncode()
     return json.loads(result.stdout)
 
 
@@ -63,26 +67,39 @@ def read_export(catalog, workbook):
 
 
 class TranslationWorkbookTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="at1-workbook-")
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.source = self.root / "source"
-        self.source.mkdir()
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory(prefix="at1-workbook-")
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.root = Path(cls.temp.name)
+        cls.source = cls.root / "source"
+        cls.source.mkdir()
         first = event(["最初CR次\r\n最後", "続き"], ["はい", "NO", "いいえ"])
         second = event(["ソフト"], [""])
         entries = [at.Entry("Event/1.evd", 0, len(first)), at.Entry("Event/2.evd", 1, len(second))]
-        (self.source / "RPK.BIN").write_bytes(first + b"\0" * (2048 - len(first)) + second)
-        (self.source / "SLPS_256.04").write_bytes(fake_elf(entries))
-        self.catalog = at.Source(self.source).catalog()
+        (cls.source / "RPK.BIN").write_bytes(first + b"\0" * (2048 - len(first)) + second)
+        (cls.source / "SLPS_256.04").write_bytes(fake_elf(entries))
+        cls.catalog = at.Source(cls.source).catalog()
+        catalog_path = cls.root / "catalog.json"
+        at.save_json(catalog_path, cls.catalog)
+        workbook = cls.root / "translate.xlsx"
+        cls.receipt = workbook_cli('export', catalog_path, workbook)
+        cls.original_hashes = {p.name: at.file_digest(p) for p in cls.source.iterdir()}
+        # Reuse only the pristine CLI export. Each test edits private files.
+        cls.pristine = workbook.read_bytes()
+        cls.catalog_bytes = catalog_path.read_bytes()
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(dir=self.root)
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
         self.catalog_path = self.root / "catalog.json"
-        at.save_json(self.catalog_path, self.catalog)
+        self.catalog_path.write_bytes(self.catalog_bytes)
         self.workbook = self.root / "translate.xlsx"
-        self.receipt = workbook_cli('export', self.catalog_path, self.workbook)
-        self.original_hashes = {p.name: at.file_digest(p) for p in self.source.iterdir()}
+        self.workbook.write_bytes(self.pristine)
 
     def edit(self, fn):
-        wb = load_workbook(self.workbook, data_only=False)
+        wb = load_workbook(BytesIO(self.pristine), data_only=False)
         try:
             fn(wb)
             wb.save(self.workbook)
@@ -93,9 +110,15 @@ class TranslationWorkbookTests(unittest.TestCase):
         return read_export(self.catalog_path, self.workbook)
 
     def expect_rejected(self, pattern=None):
-        with self.assertRaisesRegex(at.FormatError, pattern or "."):
-            workbook_cli('import', self.catalog_path, self.root / "rejected.overlay.json", self.workbook)
-        self.assertFalse((self.root / "rejected.overlay.json").exists())
+        # Exercise the production CLI parser and refusal path in-process for
+        # the mutation matrix. Export/import and argument errors also run as subprocesses.
+        output = self.root / "rejected.overlay.json"
+        with redirect_stderr(StringIO()) as errors:
+            status = tw.main(['import', '--catalog', str(self.catalog_path), '--workbook', str(self.workbook),
+                              '--out', str(output)])
+        self.assertEqual(status, 2, errors.getvalue())
+        self.assertRegex(errors.getvalue(), pattern or "ERROR:")
+        self.assertFalse(output.exists())
 
     def test_export_record_vs_segment_counts_and_translator_affordances(self):
         self.assertEqual(self.receipt["records"], 7)
@@ -193,64 +216,50 @@ class TranslationWorkbookTests(unittest.TestCase):
                     root = ET.fromstring(archive.read(name))
                     self.assertFalse(any(e.tag.rsplit("}", 1)[-1] == "f" for e in root.iter()))
 
+    def reject_edits(self, edits, pattern=None):
+        for label, change in edits:
+            with self.subTest(change=label):
+                self.edit(change)
+                self.expect_rejected(pattern)
+
+    def reject_cells(self, cells, values, pattern=None):
+        def mutation(sheet, cell, value):
+            return (sheet, cell, value), lambda wb: setattr(wb[sheet][cell], 'value', value)
+        self.reject_edits((mutation(sheet, cell, value) for sheet, coords in cells.items()
+                           for cell in coords for value in values), pattern)
+
     def test_actual_formula_rejected_in_every_sheet(self):
-        original = self.workbook.read_bytes()
-        for name, coordinate in [(tw.TRANSLATION, "B2"), (tw.TRANSLATION, "C2"), (tw.TRANSLATION, "A2"),
-                                 (tw.META, "B1"), (tw.HELP, "B2"), (tw.REFERENCE, "F2")]:
-            with self.subTest(sheet=name, cell=coordinate):
-                self.workbook.write_bytes(original)
-                self.edit(lambda wb: setattr(wb[name][coordinate], "value", "=1+1"))
-                self.expect_rejected("Formula|formula")
+        self.reject_cells({tw.TRANSLATION: ('B2', 'C2', 'A2'), tw.META: ('B1',),
+                           tw.HELP: ('B2',), tw.REFERENCE: ('F2',)}, ['=1+1'], 'Formula|formula')
 
     def test_unsupported_values_rejected_not_coerced(self):
-        original = self.workbook.read_bytes()
-        for value in [7, 1.5, True, date(2026, 1, 2), "#DIV/0!"]:
-            for coordinate in ["B2", "C2", "L2"]:
-                with self.subTest(value=value, cell=coordinate):
-                    self.workbook.write_bytes(original)
-                    self.edit(lambda wb: setattr(wb[tw.TRANSLATION][coordinate], "value", value))
-                    self.expect_rejected("unsupported value")
+        self.reject_cells({tw.TRANSLATION: ('B2', 'C2', 'L2')},
+                          [7, 1.5, True, date(2026, 1, 2), '#DIV/0!'], 'unsupported value')
 
     def test_source_identity_group_context_and_meta_tampering_rejected(self):
-        original = self.workbook.read_bytes()
-        for sheet, coordinate in [(tw.TRANSLATION, c) for c in ("A2", "D2", "E2", "F2", "G2", "H2", "I2", "J2", "K2", "L2")] + [
-                (tw.META, "B1"), (tw.META, "B2"), (tw.HELP, "B2"), (tw.REFERENCE, "F2")]:
-            with self.subTest(sheet=sheet, cell=coordinate):
-                self.workbook.write_bytes(original)
-                self.edit(lambda wb: set_string(wb[sheet][coordinate], "Подмена"))
-                self.expect_rejected()
+        self.reject_cells({tw.TRANSLATION: ('A2', 'D2', 'E2', 'F2', 'G2', 'H2', 'I2', 'J2', 'K2', 'L2'),
+                           tw.META: ('B1', 'B2'), tw.HELP: ('B2',), tw.REFERENCE: ('F2',)}, ['Подмена'])
 
     def test_duplicate_unknown_missing_and_extra_rows_rejected(self):
-        original = self.workbook.read_bytes()
-        def duplicate(wb):
-            wb[tw.TRANSLATION]["L3"] = wb[tw.TRANSLATION]["L2"].value
-        def unknown(wb):
-            wb[tw.TRANSLATION]["L2"] = "Event/999.evd:dialogue/0#text/0"
-        def missing(wb):
-            wb[tw.TRANSLATION].delete_rows(2)
-        def extra(wb):
-            wb[tw.TRANSLATION].append(["extra"])
-        for fn in [duplicate, unknown, missing, extra]:
-            with self.subTest(change=fn.__name__):
-                self.workbook.write_bytes(original)
-                self.edit(fn)
-                self.expect_rejected()
+        self.reject_edits([
+            ('duplicate', lambda wb: setattr(wb[tw.TRANSLATION]['L3'], 'value', wb[tw.TRANSLATION]['L2'].value)),
+            ('unknown', lambda wb: set_string(wb[tw.TRANSLATION]['L2'], 'Event/999.evd:dialogue/0#text/0')),
+            ('missing', lambda wb: wb[tw.TRANSLATION].delete_rows(2)),
+            ('extra', lambda wb: wb[tw.TRANSLATION].append(['extra'])),
+        ])
 
     def test_missing_unknown_sheets_and_columns_rejected(self):
-        original = self.workbook.read_bytes()
-        for operation in [lambda wb: wb.remove(wb[tw.HELP]), lambda wb: wb.create_sheet("Unknown"),
-                          lambda wb: set_string(wb[tw.TRANSLATION]["M2"], "Extra")]:
-            self.workbook.write_bytes(original)
-            self.edit(operation)
-            self.expect_rejected()
+        self.reject_edits([
+            ('missing help', lambda wb: wb.remove(wb[tw.HELP])),
+            ('unknown sheet', lambda wb: wb.create_sheet('Unknown')),
+            ('extra column', lambda wb: set_string(wb[tw.TRANSLATION]['M2'], 'Extra')),
+        ])
 
     def test_missing_duplicate_reference_rows_rejected(self):
-        original = self.workbook.read_bytes()
-        for operation in [lambda wb: wb[tw.REFERENCE].delete_rows(2),
-                          lambda wb: setattr(wb[tw.REFERENCE]["A3"], "value", wb[tw.REFERENCE]["A2"].value)]:
-            self.workbook.write_bytes(original)
-            self.edit(operation)
-            self.expect_rejected()
+        self.reject_edits([
+            ('missing', lambda wb: wb[tw.REFERENCE].delete_rows(2)),
+            ('duplicate', lambda wb: setattr(wb[tw.REFERENCE]['A3'], 'value', wb[tw.REFERENCE]['A2'].value)),
+        ])
 
     def test_exact_catalog_file_and_build_binding_required(self):
         original = self.catalog_path.read_bytes()
@@ -305,11 +314,7 @@ class TranslationWorkbookTests(unittest.TestCase):
         at.compile_overlay(self.catalog, overlay)
 
     def test_unsupported_text_controls_rejected(self):
-        original = self.workbook.read_bytes()
-        for coordinate in ["B2", "C2"]:
-            self.workbook.write_bytes(original)
-            self.edit(lambda wb: set_string(wb[tw.TRANSLATION][coordinate], "Слово\tслово"))
-            self.expect_rejected("control character")
+        self.reject_cells({tw.TRANSLATION: ('B2', 'C2')}, ['Слово\tслово'], 'control character')
 
     def test_container_cell_limit_checked_not_japanese_byte_budget(self):
         self.edit(lambda wb: set_string(wb[tw.TRANSLATION]["B2"], "я" * 32767))
@@ -379,19 +384,14 @@ class TranslationWorkbookTests(unittest.TestCase):
 
     def test_cli_export_import_and_required_catalog(self):
         out = self.root / "cli.xlsx"
-        result = subprocess.run([sys.executable, "-B", str(ROOT / "tools/translation_workbook.py"), "export",
-                                 "--catalog", str(self.catalog_path), "--out", str(out)], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["text_segment_rows"], 7)
+        self.assertEqual(workbook_cli('export', self.catalog_path, out)['text_segment_rows'], 7)
         overlay_path = self.root / "cli.overlay.json"
-        result = subprocess.run([sys.executable, "-B", str(ROOT / "tools/translation_workbook.py"), "import",
-                                 "--catalog", str(self.catalog_path), "--workbook", str(out), "--out", str(overlay_path)], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        workbook_cli('import', self.catalog_path, overlay_path, out)
         self.assertEqual(at.load_json(overlay_path)["targets"], {})
-        result = subprocess.run([sys.executable, "-B", str(ROOT / "tools/translation_workbook.py"), "import",
-                                 "--workbook", str(out), "--out", str(self.root / "no-catalog.json")], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse((self.root / "no-catalog.json").exists())
+        missing = self.root / "no-catalog.json"
+        with self.assertRaisesRegex(at.FormatError, '--catalog'):
+            workbook_cli('import', None, missing, out)
+        self.assertFalse(missing.exists())
 
 
 @unittest.skipUnless(os.environ.get("AT1_INSTALLED_GAME_DATA"), "set AT1_INSTALLED_GAME_DATA for the retail source check")

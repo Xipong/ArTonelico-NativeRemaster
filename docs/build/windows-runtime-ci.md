@@ -50,25 +50,17 @@ python -m unittest discover -s tests/build_tools -p test_ci_windows_runtime.py
 python -m unittest discover -s tests/build_tools -p test_ci_vulkan_runtime.py
 ```
 
-**Native runtime components** отдельно проверяет CPU, source-bound AOT,
-реальный loader, Lavapipe, Vulkan 1.3/1.4, WSI, пиксели и синхронизацию.
-Наборы World/motion покрывают batching, ограниченные capabilities, material
-feedback, shader warmup и неизменяемые leases. Актуальные наборы и входы
-описаны в [portable validation](../testing/portable-validation.md), а их
-точный состав задан [workflow](../../.github/workflows/rendering-components.yml).
+**Native runtime components** выбирает объём проверки по событию:
 
-Обычный `native-aot` проверяет [архивный сервис](../../tests/resources/test_archive_service.py)
-через реальные retail AOT-входы и [допуск encounter UI](../../tests/ui/test_encounter_publication.py)
-с исходным ELF. Поэтому ошибки ожидания, восстановления, публикации ресурсов и
-подготовки боя проверяются на каждом PR с кодом, включая путь с отключённым HUD.
-Проверка фоновой подготовки архивов также входит в обязательный набор без игры.
+| Событие | Что запускается |
+|---|---|
+| PR только с Markdown | [Repository hygiene](../../.github/workflows/repository-hygiene.yml): ссылки, anchors и правила offline shader architecture; runtime jobs пропускаются |
+| PR с кодом | `components`, `editor-acceptance` и source-only acceptance: выбранные компоненты, инструменты и проверки без игры |
+| Ручной Run workflow | Полный runtime gate, включая расширенные CPU/AOT shards, подготовку renderer SDK, save, GPU и проверки Qmap/motion/effects |
+| Push в main по путям подготовки renderer | Подготовка кэшей зависимостей; полный PR gate не повторяется |
 
-Обычный `native-gpu` и shard `qmap-hd` запускают все 15 случаев
-[Qmap-драйвера](../../tests/run_qmap_apron_vulkan.py): в том числе обычные
-actor cel и dialogue пути, полный mixed-source motion, частицы, UV, depth и
-framebuffer feedback. [Проверка драйвера CI](../../tests/build_tools/test_ci_vulkan_runtime.py)
-исполняет настоящий shell-вызов обычного job с подменой GPU-границы, проверяет
-состав запущенных случаев и передачу ошибки случая или Vulkan validation в
-код завершения всего шага. Она входит в обязательный job `components`.
+Точный состав проверок и условия выполнения находятся в [workflow](../../.github/workflows/rendering-components.yml). Для полного прогона на нужной ревизии запустите workflow вручную. Не считайте skipped jobs успешной приёмкой и не выводите прохождение PLAYER из результата отдельных fixtures.
+
+Для регрессий графики применяйте [компонентные проверки](../testing/portable-validation.md) и целевые A/B, а для пользовательских действий — [реальный PLAYER](../testing/native-player-baseline.md) с изолированной установкой. [Сквозные проверки мыши](../testing/mouse-player-e2e.md) различают SDL, AOT, GPU и системные границы.
 
 [Локальная сборка](../../SOURCE-BUILD.md) · [Упаковка](portable-package.md)

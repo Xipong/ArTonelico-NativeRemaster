@@ -31,10 +31,11 @@ CAPTION_ROLES = {
     'menu': (8, 16, True),
     'status-gradient': (8, 10, True),
     'status-neutral': (8, 9, True),
-    'system-option': (6, 12, True),
+    'system-option': (4, 13, True),
     'save-empty': (28, 0, False),
     'formation': (8, 12, True),
     'shop-category': (6, 8, True),
+    'shop-page': (5, 4, True),
 }
 # These source sheets contain captions now produced by native owners. Match
 # the source member so all storage-format variants disappear from delivery.
@@ -52,8 +53,9 @@ NATIVE_CAPTION_SHEETS = frozenset({
     'res/TIM/battle/AT_BATTLE.tm2.lzr',
     'res/TIM/battle/AT_BATTLE2.tm2.lzr',
     'res/TIM/battle/CON_MOJI4.TIM.lzr',
-    'res/TIM/battle/RESULT_MOJI1.tm2.lzr',
-    'res/TIM/battle/RESULT_PARTS1.tm2.lzr',
+    # RESULT_MOJI1/PARTS1 stay: native party and recovery captions do not
+    # cover the rest of the result screen. Removing their locale variants
+    # reverts still-bitmap labels to the retail texture.
     *(f'res/TIM/battle/ENEMYNAME{i}.tm2.lzr' for i in range(1,6)),
     'res/TIM/map/TOWNMAP2.tm2.lzr',
     'res/TIM/wm_window/WM_PLACE1_1.tm2.lzr',
@@ -216,16 +218,26 @@ def caption_fields(region, source, asset):
         raise ValueError('label align')
     padding = integer(region.get('padding', 0), 0, 16, 'padding')
     layout = region.get('native_layout',asset.get('native_layout','original'))
-    if layout not in ('original','shared-title-left'): raise ValueError('unsupported native_layout')
+    layouts = ('original', 'shared-title-left', 'item-page-left')
+    if layout not in layouts: raise ValueError('unsupported native_layout')
     shared = layout == 'shared-title-left'
-    width, height = (154, 32) if shared else source['size']
+    page = layout == 'item-page-left'
+    if page and (source.get('paint') != 'shop-page' or align != 'right'):
+        raise ValueError('item-page-left requires the right-aligned retail Page caption')
+    width, height = (154, 32) if shared else ((80, 15) if page else source['size'])
+    if source.get('paint') == 'system-option' and not shared:
+        # Six staggered System rows have the same space before the selector,
+        # regardless of the Japanese text's width on the source atlas.
+        width = 74
     values = (preferred, minimum, ('left', 'center', 'right').index(align), padding, width, height)
-    return text, values, int(shared)
+    return text, values, layouts.index(layout)
 
 
-def outline_a_metrics(text, em, glyphs, width, height, padding, *, paint='menu'):
+def outline_a_metrics(text, em, glyphs, width, height, padding, *, paint='menu', shared=False):
     import math
     tracking, inset, fit_width = CAPTION_ROLES[paint]
+    if shared:
+        tracking = 4
     left,right,top,bottom,pen = 100000,-1,100000,-1,16.0
     for ch in text:
         if ch == ' ': pen += em*4*.28; continue
@@ -239,6 +251,8 @@ def outline_a_metrics(text, em, glyphs, width, height, padding, *, paint='menu')
     dense = [fitted_width+effect_extent,bottom-top+effect_extent]
     needed = [math.ceil(n/4) for n in dense]
     minimum_width = {'shop-category': 55, 'system-option': 65}.get(paint, MENU_MIN_INK_WIDTH_PERCENT)
+    if shared:
+        minimum_width = 62
     return dict(em=em, required_extent=needed, dense_body_extent=[fitted_width,bottom-top],
         source_ink_width=original_width,
         fits=(100*fitted_width >= minimum_width*original_width
@@ -299,14 +313,16 @@ def compile_labels(recipes_path, source_dir, elf_path, rpk_path, output, binding
     sizes.update((11, 12, 13, 14, 16, 19, 24))
     font_bytes, faces, font_report = font_asset(font, sizes)
     for row, (text, (preferred, minimum, _, padding, width, height), layout) in zip(report, pending):
-        attempts = [outline_a_metrics(text, em, faces[em], width, height, padding, paint=row['paint'])
+        attempts = [outline_a_metrics(text, em, faces[em], width, height, padding, paint=row['paint'], shared=layout==1)
                     for em in range(preferred, minimum - 1, -1)]
         chosen = next((m for m in attempts if m['fits']), None)
         if chosen is None:
             raise ValueError(f'{row["sprite"]} {text!r} exceeds its caption box at the authored minimum')
-        row.update(native_preset=PRESET, native_layout='shared-title-left' if layout else 'original',
+        row.update(native_preset=PRESET, native_layout=('original', 'shared-title-left', 'item-page-left')[layout],
             admitted_extent=[width, height], fit=chosen, minimum_attempt=attempts[-1],
-            layout_policy='exact parent/caller guarded shared title only' if layout else 'original sprite bounds',
+            layout_policy=('System caption column' if row['paint'] == 'system-option' else 'original sprite bounds',
+                           'exact parent/caller guarded shared title only',
+                           'exact item detail header to the left of the original counter')[layout],
             runtime_outcome='eligible (draw guards still required)')
     payload = (HEADER.pack(MAGIC, bytes.fromhex(p['elf_sha256']), bytes.fromhex(digest),
                           len(output_rows), len(font_bytes)) + font_bytes + b''.join(output_rows))

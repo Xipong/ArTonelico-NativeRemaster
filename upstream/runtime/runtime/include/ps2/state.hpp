@@ -15,8 +15,8 @@
 
 namespace ps2::state {
 
-// Native projected effects and dynamic Blend own suspended numerical inputs.
-inline constexpr std::uint32_t current_version = 62;
+// Only the current machine layout is accepted, before any timeline is retired.
+inline constexpr std::uint32_t current_version = 66;
 
 class Stream {
 public:
@@ -39,6 +39,11 @@ public:
             bytes(&v, sizeof v);
         }
     }
+
+    // Fields keep their exact wire order and individual bool validation.
+    // Never serialize the host padding between them.
+    template<class... T>
+    void fields(T &...values) { (pod(values), ...); }
 
     void size(std::size_t &v) {
         std::uint64_t wide = v;

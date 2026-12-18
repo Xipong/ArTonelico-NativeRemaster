@@ -1,4 +1,4 @@
-#include "../native/at1_text_renderer.hpp"
+#include "native_ink_reference.hpp"
 #include "fixtures/system_value_font_boundary.hpp"
 // Real translated System/selector/list consumers; controlled scheduler and native renderer.
 #include "ps2/cpu.hpp"
@@ -9,6 +9,8 @@
 #include "at1_pc_settings_model.hpp"
 #include "at1_battle_numbers_source.hpp"
 #include "settings.hpp"
+#include "keymap.hpp"
+#include "desktop_pointer.hpp"
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -52,19 +54,44 @@ struct VolumeCommit {
 };
 std::vector<VolumeCommit> volume_commits;
 unsigned frame = 0, draws = 0, requests = 0, begins = 0, cancels = 0, applied = 0, keeps = 0;
+unsigned exit_requests=0;
+bool saw_exit_label=false,saw_exit_confirmation=false;
 unsigned focus_rollbacks = 0;
 unsigned chrome_lists = 0, chrome_records = 0;
 bool resumed_source=false;
 unsigned resumed_pc_captions=0;
 std::string diagnostic_note, expected_diagnostic_ink;
+std::u32string last_pc_heading;
 bool expected_note_wrap=false;
 bool saw_pc_entry = false, saw_pc_title = false, expected_page = false;
 bool reject_native = false, widescreen = false;
+bool exit_receipt_probe=false, show_exit_warning=false, exit_viewport_changes=false;
 unsigned native_canvases = 0, native_attempts = 0;
 unsigned wide_child_canvases = 0;
 unsigned japanese_pages = 0, japanese_canvases = 0, japanese_ink = 0;
 bool mixed_edit = false, saw_mixed_ink = false;
 unsigned japanese_fps_commands = 0;
+unsigned controls_page = 0, controls_canvases = 0;
+// Real action IDs in PC Settings page order, including the multi-key defaults.
+// A zero-initialized action on every row only exercises the same D-pad glyph.
+template<std::size_t N>
+constexpr menu::HostView::KeyRow control_row(keymap::Action action,const char (&keys)[N]) {
+    menu::HostView::KeyRow row{};
+    static_assert(N<=std::tuple_size_v<decltype(row.keys)>);
+    row.action=action;
+    std::copy_n(keys,N,row.keys.begin());
+    return row;
+}
+constexpr menu::HostView::KeyRow control_rows[] {
+    control_row(keymap::R2,"M"), control_row(keymap::Cross,"Left Ctrl, Right Ctrl, Backspace"),
+    control_row(keymap::Circle,"Enter, Keypad Enter, Space, E, Middle Mouse"), control_row(keymap::Triangle,"Tab, T"),
+    control_row(keymap::LeftUp,"W"), control_row(keymap::LeftDown,"S"), control_row(keymap::LeftLeft,"A"), control_row(keymap::LeftRight,"D"),
+    control_row(keymap::DpadUp,"Up"), control_row(keymap::DpadDown,"Down"), control_row(keymap::DpadLeft,"Left"), control_row(keymap::DpadRight,"Right"),
+    control_row(keymap::RightUp,"I"), control_row(keymap::RightDown,"K"), control_row(keymap::RightLeft,"J"), control_row(keymap::RightRight,"L"),
+    control_row(keymap::Square,"Z"), control_row(keymap::L1,"Left Shift, Mouse X2"), control_row(keymap::R1,"F"), control_row(keymap::L2,"Q"),
+    control_row(keymap::L3,"X"), control_row(keymap::R3,"C"), control_row(keymap::Start,"P"), control_row(keymap::Select,"F3"),
+};
+static_assert(std::size(control_rows)==keymap::kChangeableCount);
 bool display_in_transaction = false;
 bool japanese = false, japanese_subpage = false, desktop_drawable = false;
 const char *visual_output = nullptr;
@@ -93,7 +120,7 @@ void export_ink(const at1::native_ui::Canvas &canvas, const char *name) {
     namespace ui=at1::native_ui;
     ui::Canvas pixels{canvas.x,canvas.y,canvas.width,canvas.height,{},2};
     pixels.rgba.resize(pixels.width*pixels.height*4);
-    check(at1::text_renderer::paint(canvas.glyphs,canvas.glyph_opacity,pixels),"could not raster the actual native glyph canvas");
+    check(ink_reference::paint(canvas.glyphs,canvas.glyph_opacity,pixels),"could not raster the actual native glyph canvas");
     std::ofstream out(std::string(visual_output)+"/"+name,std::ios::binary);
     out << "P5\n" << pixels.width*2 << ' ' << pixels.height*2 << "\n255\n";
     for (auto pixel:pixels.rgba) out.put(char((pixel>>24)*255/128));
@@ -110,7 +137,7 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
     const auto child=std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q){return q.y==0;});
     const bool wide_child=widescreen && child;
     check(at1::native_ui::valid(canvas) && canvas.y == (child ? 56 : 52) &&
-          canvas.x==179 && canvas.width==(wide_child?456u:432u),
+          canvas.x==179 && canvas.width==432u,
           "native canvas lost actual original pixel wrapper geometry");
     const at1::native_ui::CanvasTarget target{1,640,448,0,0,639,447,true};
     const char *why=target.refusal(canvas);
@@ -139,10 +166,10 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
             for (const auto &q:canvas.glyphs)
                 saw_mixed_ink |= q.glyph.alpha4[0]==std::uint8_t(U'Я') && q.glyph.alpha4[1]==std::uint8_t(U'Я'>>8) && q.glyph.alpha4[2]==0x9b;
         if(child) {
-            const int first_left = wide_child ? 53 : 66;
+            constexpr int first_left = 108;
             check(canvas.glyphs.front().x==first_left && canvas.glyphs.front().y==0,
                   "PC caption no longer follows the first plate");
-            constexpr int first_row_y=27+(26-14)/2-4;
+            constexpr int first_row_y=25+(30-14)/2-4;
             // Root navigation and the first pack action are centered;
             // adjustable values on the other pages use two columns.
             const bool first_is_action = !japanese_subpage || japanese_pages==0 || japanese_pages==4;
@@ -150,8 +177,34 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
                 return q.y==first_row_y;
             });
             check(first!=canvas.glyphs.end() &&
-                  (first_is_action ? first->x>first_left && first->x<first_left+(wide_child?182:151) : first->x==first_left),
+                  (first_is_action ? first->x>first_left && first->x<first_left+121 : first->x==first_left),
                   "first settings row isn't aligned to its plate");
+            if (japanese_subpage && japanese_pages==5 && !ps2::ld64(0x01800000 - 192 + 24)) {
+                for (int i=0;i<4;++i) {
+                    const int y=first_row_y+38*i, left=first_left+44*i/6;
+                    const auto has_ink=[&](bool value) {
+                        return std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[&](const auto &q) {
+                            return q.y==y && (value ? q.x>left+150 : q.x==left) &&
+                                std::any_of(q.glyph.alpha4.begin(),q.glyph.alpha4.end(),[](auto p){return p!=0;});
+                        });
+                    };
+                    check(has_ink(false) && has_ink(true),"Controls lost an action or key binding");
+                }
+                const auto selected=frames.at(frame).selected;
+                if(!controls_page && (selected==1 || selected==2)) {
+                    // The Japanese glyph bank measures ASCII separately. A
+                    // complete default list needs two lines and one break.
+                    const auto on_line=[&](int y) {
+                        return std::count_if(canvas.glyphs.begin(),canvas.glyphs.end(),
+                            [&](const auto &q){return q.y==y;});
+                    };
+                    const auto upper=on_line(306),lower=on_line(320);
+                    check(upper>0 && lower>0 && upper<=30 && lower<=30 &&
+                          std::size_t(upper+lower+1)==std::strlen(control_rows[selected].keys.data()),
+                          "JP Controls lost part of the selected binding list");
+                }
+                ++controls_canvases;
+            }
             const auto bit=1u<<japanese_pages;
             if (!(japanese_ink&bit) && !ps2::ld64(0x01800000 - 192 + 24)) {
                 if (japanese_pages==0) export_ink(canvas,"settings-jp-basic.pgm");
@@ -167,7 +220,7 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
         for(const auto &q:canvas.glyphs)if(canvas.y+q.y >= 52+310) {
             const auto y=canvas.y+q.y;
             check(y==52+310 || y==52+324,"help escaped its two apertures");
-            const int left=wide_child?77:152, right=wide_child?441:394;
+            constexpr int left=152, right=394;
             check(at1::native_ui::origin24(q)>=left*24 && at1::native_ui::right24(q)<=right*24,
                   "typed help escaped the Sound caption inset");
             next_lines+=y==52+324;
@@ -180,9 +233,20 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
         std::u32string caption;
         for(const auto &q:canvas.glyphs)
             caption.push_back(char32_t(q.glyph.alpha4[0])|(char32_t(q.glyph.alpha4[1])<<8));
+        if(child) {
+            const auto end=std::find_if(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q){return q.y!=0;});
+            last_pc_heading=caption.substr(0,end-canvas.glyphs.begin());
+        }
         const bool title=caption.find(U"Настройки ПК")!=std::u32string::npos;
         saw_pc_entry |= !child && title;
         saw_pc_title |= child && title;
+
+    }
+    if(!child && std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q) {
+        return q.y==327 && q.x>=320 && q.x<394;
+    })) {
+        if (ps2::ld32(0x01800000-192+36))saw_exit_confirmation=true;
+        else saw_exit_label=true;
     }
     if(child && ps2::allow_preemption && resumed_source)
         ++resumed_pc_captions;
@@ -202,7 +266,10 @@ menu::HostView host_view() {
         const std::array sections{main, display, game, audio, packs, controls};
         v.section = sections.at(japanese_pages);
         v.packs_available=v.walls_available=v.soundtrack_available=v.language_managed=true;
-        for (auto &row:v.key_rows) std::snprintf(row.keys.data(),row.keys.size(),"Page Down");
+        if (v.section==menu::Section::controls) {
+            v.controls_page=controls_page;
+            std::copy_n(control_rows+controls_page*v.key_rows.size(),v.key_rows.size(),v.key_rows.begin());
+        }
     }
     v.width = settings.draft.width; v.height = settings.draft.height;
     v.fullscreen = settings.draft.fullscreen; v.fps = settings.draft.fps;
@@ -236,6 +303,9 @@ void service() {
         bool accepted = true;
         switch (request.command) {
         case menu::Command::begin: settings.edit(); ++begins; break;
+        case menu::Command::quit_to_desktop:
+            check(frame==4 && exit_receipt_probe && show_exit_warning,"System sent quit before a second confirmation");
+            ++exit_requests;break;
         case menu::Command::fps:
             settings.draft.fps = host_settings::cycle(settings.draft.fps, request.step,
                                                       at1_player_settings::presentation_rates);
@@ -305,6 +375,19 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
         }
         ++draws;
     } else if (unit == 0x0001 && entry == 250) {
+        if(exit_receipt_probe) {
+            const auto revision=desktop_input::pointer_bridge().source_environment().viewport_revision;
+            const auto *picture=menu::pointer_collect(++source_frame,revision,true);
+            if(frame==1) {
+                check(picture && picture->exit_warning,"the armed exit did not submit a warning image");
+                if(show_exit_warning)check(menu::pointer_present(*picture,777),"valid exit image ACK refused");
+            }
+            if(frame==2 && exit_viewport_changes) {
+                auto env=desktop_input::pointer_bridge().source_environment();
+                ++env.viewport_revision;
+                desktop_input::pointer_bridge().publish_environment(env);
+            }
+        }
         ++frame;
     } else if (unit == 0x000F && (entry == 138 || entry == 157)) {
         // Decorative animation objects only; not selectors or System widgets.
@@ -461,25 +544,32 @@ void fixture_chrome(Cpu &cpu,std::span<const at1::pc_settings::ChromeSprite> act
             check(ref.pc==0x1234,"original root widget did not return");
         }
         root_caption_source=0;
-        draw(selected==6?selection_art:plate_art,{207,326,132,26},selected==6);++pc_entry_plates;
+        const bool campaign=ld64(h+40)==b.wrapper_caller;
+        const auto action=[&](Rect r,unsigned index) {
+            draw(plate_art,r);
+            if(selected==index)draw(selection_art,r,true);
+            draw(bezel_art,r);
+        };
+        action(campaign?Rect{98,319,118,30}:Rect{142,319,262,30},6);++pc_entry_plates;
+        if(campaign)action({222,319,182,30},7);
         root_reference_ready=true;
     }
     else {
         const auto v=host_view();const auto layout=at1::pc_settings::layout(v);
-        const auto row=[&](unsigned i){return Rect{widescreen?43+4*int(i):56+6*int(i),27+38*int(i),widescreen?384:322,26};};
-        const Rect help{widescreen?67:142,302,widescreen?384:262,44};
+        const auto row=[&](unsigned i){return Rect{98+44*int(i)/6,25+38*int(i),262,30};};
+        const Rect help{142,302,262,44};
         for(unsigned i=0;i<layout.count;++i)draw(plate_art,row(i));
         draw(plate_art,help);draw(selection_art,row(selected),true);
         for(unsigned i=0;i<layout.count;++i)draw(bezel_art,row(i));
         draw(help_art,help);++help_frames;
         const bool adjust=v.section!=menu::Section::controls && !ld64(h+24) && !v.preview && !v.recovery &&
-            selected+1<layout.count && layout.actions[selected]!=menu::Command::apply &&
+            selected+1u<layout.count && layout.actions[selected]!=menu::Command::apply &&
             menu::adjustment_command(layout.actions[selected]) && menu::setting_enabled(layout.actions[selected],v.fullscreen);
         if(adjust) {
             const auto r=row(selected);const auto sprite=b.pc_skin[arrow_art];
             for(bool right:{false,true}) {
-                const int x=right?r.x+r.width+4:r.x-(widescreen?20:21);
-                chrome_reference.push_back({sprite,{(1728+179+x)*16,(1824+52+r.y+3)*16,16*16,20*16},
+                const int x=right?r.x+r.width+4:r.x-20;
+                chrome_reference.push_back({sprite,{(1728+179+x)*16,(1824+52+r.y+5)*16,16*16,20*16},
                     right?SpriteMode::mirrored:SpriteMode::ordinary,true});
             }
         }
@@ -502,6 +592,12 @@ void seed_title_origin(unsigned sp) {
 }
 void wrapper(bool enabled, bool bounded_budget = false, bool title = false) {
     using namespace ps2;
+    // Tests opening PC Settings with Up wrap through one extra action
+    // during the campaign, but the Title Options selector is unchanged.
+    const bool wrap_past_exit=enabled && !title && !frames.empty() &&
+        frames.front().buttons==16 && frames.front().selected==6;
+    if(wrap_past_exit)frames.insert(frames.begin(),{16,7});
+    struct RestoreScript {bool inserted;~RestoreScript(){if(inserted)frames.erase(frames.begin());}} restore{wrap_past_exit};
     frame = 0; expected_page = enabled;resumed_source=false;
     root_reference_ready=false;root_actual.clear();root_values.clear();root_value_index=0;
     menu::host_reset();
@@ -699,6 +795,25 @@ int main(int argc, char **argv) {
         diagnostic_note.assign(95, 'W'); // full host buffer, visible cap30
         expected_diagnostic_ink.assign(30,'W');expected_note_wrap=true;
         wrapper(true);
+        // Both views share the same source panel and two-line help well.
+        // Overlong edits must not escape onto the background.
+        for(bool wide:{false,true}) {
+            widescreen=wide;
+            for(unsigned count:{22u,23u,24u}) {
+                const auto catalog=at1::pc_settings_text::Catalog::parse(
+                    "AT1-PC-SETTINGS-LANG 1\nsettings.title = "+std::string(count,'W')+"\n",
+                    at1::pc_settings::text_fields);
+                check(catalog && !catalog->empty(),"editable PC heading");
+                menu::host_set_pc_settings_text(*catalog);
+                last_pc_heading.clear();
+                wrapper(true);
+                const bool fits=108+14*count<=432;
+                check(last_pc_heading==(fits?std::u32string(count,U'W'):U"Настройки ПК"),
+                      "PC heading did not fall back at the actual canvas edge");
+            }
+        }
+        menu::host_set_pc_settings_text({});
+        widescreen=false;
         // A live native receiver owns the source caption throughout the real
         // lifecycle. Its rejection terminates the draw before any text replay.
         diagnostic_note.assign(30, 'W');
@@ -746,7 +861,20 @@ int main(int argc, char **argv) {
                 frames.insert(frames.begin()+3,{{64,1},{64,2},{64,3},{128,3},{0,3}});
                 frames[8].selected=3;
             }
-            wrapper(true,false,japanese_pages==1);
+            if(japanese_pages==5) {
+                frames.insert(frames.begin()+3,{{64,1},{64,2}});
+                frames[5].selected=2;
+            }
+            if (japanese_pages!=5) wrapper(true,false,japanese_pages==1);
+            else for (bool wide:{false,true}) {
+                widescreen=wide;
+                for (controls_page=0; controls_page<std::size(control_rows)/menu::HostView{}.key_rows.size(); ++controls_page) {
+                    japanese_subpage=true;
+                    const auto before=controls_canvases;
+                    wrapper(true);
+                    check(controls_canvases>before,"JP Controls page refused its canvas");
+                }
+            }
         }
         check(japanese_ink==63 && japanese_canvases>=6,"JP rendering did not reach all six settings views");
         check(japanese_fps_commands==1,"real Japanese selector did not emit an output-limit command");
@@ -772,6 +900,45 @@ int main(int argc, char **argv) {
         }
         japanese=false;
         widescreen=false;
+        {
+            desktop_input::HostEnvironment env{};
+            env.published=env.focused=true;env.viewport_revision=1;
+            desktop_input::pointer_bridge().publish_environment(env);
+            for(bool jp:{false,true}) {
+                japanese=jp;
+                saw_exit_label=saw_exit_confirmation=false;
+                frames={{16,7},{8192,7},{0,7},{16384,7},{0,7},{16384,7}};
+                wrapper(true);
+                check(!exit_requests && saw_exit_label && saw_exit_confirmation,
+                      jp?"Japanese exit label or warning was not rendered":"Russian exit label or warning was not rendered");
+            }
+            japanese=false;
+            exit_receipt_probe=true;
+            for(bool wide:{false,true}) {
+                widescreen=env.widescreen=wide;
+                desktop_input::pointer_bridge().publish_environment(env);
+                const auto before=exit_requests;
+                frames={{16,7},{8192,7},{0,7},{8192,7},{0,7},{16384,7},{0,7},{16384,7}};
+                show_exit_warning=false;
+                wrapper(true);
+                check(exit_requests==before,"unpresented warning admitted a quit request");
+                show_exit_warning=true;
+                exit_viewport_changes=true;
+                wrapper(true);
+                check(exit_requests==before,"a warning shown in a previous viewport admitted a quit request");
+                exit_viewport_changes=false;
+                env=desktop_input::pointer_bridge().source_environment();
+                frames={{16,7},{8192,7},{0,7},{8192,7},{0,7},{16384,7}};
+                wrapper(true);
+                check(exit_requests==before+1,"presented warning did not admit exactly one quit request");
+            }
+            exit_receipt_probe=false;
+            saw_exit_label=saw_exit_confirmation=false;
+            frames={{16,6},{16384,6}};
+            wrapper(true,false,true);
+            check(!saw_exit_label && !saw_exit_confirmation,"Title Options acquired a campaign-only quit row");
+            desktop_input::pointer_bridge().publish_environment({});
+        }
         at1::native_ui::install(nullptr, nullptr);
         check(std::equal(original_font.begin(), original_font.end(), ps2::g_ram + font),
               "original FontList/bitmap bank was modified");

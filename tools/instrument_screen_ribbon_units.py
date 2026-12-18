@@ -83,7 +83,7 @@ def instrument_unit(name,text,elf):
     expired='    { const bool t = 0ull == 0ull; st32((c.r[5].w[0]), 0u);  if (t) { goto L_002F380C; } }'
     if changed.count(expired)!=1:raise ValueError('ribbon expiration author changed')
     changed=changed.replace(expired,'    ps2::ribbon_source::retired(c.r[5].w[0]);\n'+expired,1)
-    anchor='    c.r[4].d[0] = c.r[18].d[0] + 0ull;\n'
+    anchor='    c.r[4].d[0] = c.r[18].d[0];\n'
     changed=changed.replace(anchor,'    if(c.r[21].w[0]>=2u && c.r[21].w[0]<=4u)goto L_002F2ED4;\n'+anchor,1)
     start=changed.index('L_002F2ED4:\n')
     stop=changed.index('L_002F2FAC:\n',start)
@@ -93,7 +93,7 @@ def instrument_unit(name,text,elf):
     setup=setup.replace('c.budget -= 42;','c.budget -= 50;')
     changed=(changed[:start]+'L_002F2ED4:\n'+setup+'    goto L_002F2FAC;\n'+
              'L_002F2EFC:\nL_002F2F04:\n    ps2::ribbon_source::retired_continuation();\n'+changed[stop:])
-    start=changed.index('    set32(c.r[13], 0u + 96u);',changed.index('L_002F35B8:\n'))
+    start=changed.index('    set32(c.r[13], 96u);',changed.index('L_002F35B8:\n'))
     stop=changed.index('    set32(c.r[14], c.r[29].w[0] + 16u);',start)
     output=changed[start:stop]
     a=output.index('    set32(c.r[15], c.r[29].w[0] + 48u);')
@@ -109,7 +109,7 @@ def instrument_unit(name,text,elf):
     for line in (
             '    set32(c.r[15], c.r[23].w[0] << 1);\n',
             '    set32(c.r[22], c.r[15].w[0] + 2u);\n',
-            '    c.r[19].d[0] = c.r[22].d[0] + 0ull;\n'):
+            '    c.r[19].d[0] = c.r[22].d[0];\n'):
         if changed.count(line)!=1:raise ValueError('ribbon output count changed')
         changed=changed.replace(line,'',1)
     changed=changed.replace('set32(c.r[15], c.r[19].w[0] << 1);','')

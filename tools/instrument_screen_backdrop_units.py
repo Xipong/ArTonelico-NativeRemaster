@@ -90,7 +90,7 @@ def instrument_unit(name,text,elf):
             'c.r[22].sd[0] = static_cast<std::int32_t>(0x00030000u);',
             'c.r[22].d[0] = c.r[22].d[0] | 18944ull;',
             'c.r[30].sd[0] = static_cast<std::int32_t>(0x00590000u);',
-            'set32(c.r[23], 0u + 7936u);',
+            'set32(c.r[23], 7936u);',
             'c.r[19].sd[0] = static_cast<std::int32_t>(0x00040000u);',
             'c.r[19].d[0] = c.r[19].d[0] | 64512ull;',
         ):

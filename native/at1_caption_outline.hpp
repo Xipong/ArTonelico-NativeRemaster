@@ -4,6 +4,8 @@
 #include "stb_truetype.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <span>
 #ifdef AT1_PC_FONT_SHA256
 #include <filesystem>
 #include <fstream>
@@ -44,10 +46,41 @@ inline std::vector<std::uint8_t> read_bundled_face(const std::filesystem::path &
 }
 #endif
 
+using Mask = std::vector<std::uint8_t>;
+
+// Exact circular maximum on the dense alpha grid. Moving from the pole
+// of the disk toward its centre only widens the horizontal chord. Each
+// horizontal offset is merged once per input row, regardless of radius.
+inline Mask dilate(const Mask &ink, int width, int height, int radius) {
+    Mask result(ink.size());
+    Mask chord(width);
+    const auto merge = [](std::span<std::uint8_t> dst, std::span<const std::uint8_t> src) {
+        for (std::size_t x = 0; x < src.size(); ++x)
+            dst[x] = std::max(dst[x], src[x]);
+    };
+    const auto output = [&](int y) { return std::span(result).subspan(std::size_t(y) * width, width); };
+    for (int y = 0; y < height; ++y) {
+        const auto row = std::span(ink).subspan(std::size_t(y) * width, width);
+        std::copy(row.begin(), row.end(), chord.begin());
+        int dx = 0;
+        for (int dy = radius; dy >= 0; --dy) {
+            const int limit = radius * radius - dy * dy;
+            while (dx + 1 < width && (dx + 1) * (dx + 1) <= limit) {
+                ++dx;
+                merge(std::span(chord).subspan(dx), row.first(width - dx));
+                merge(std::span(chord).first(width - dx), row.subspan(dx));
+            }
+            if (y >= dy) merge(output(y - dy), chord);
+            if (dy && y + dy < height) merge(output(y + dy), chord);
+        }
+    }
+    return result;
+}
+
 struct Glyph {
     int x{}, y{}, advance{};
     unsigned width{}, height{};
-    std::vector<std::uint8_t> alpha;
+    Mask alpha;
 };
 
 class Font {

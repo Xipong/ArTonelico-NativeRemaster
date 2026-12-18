@@ -44,6 +44,80 @@ Frames pipe_signal(bool side) {
 }
 
 namespace {
+void test_search_edge() {
+    // At tempo 0.2 the third hop sees 212 coarse positions, from 0 to
+    // floor(2 * 512 * 0.2) + 640 = 844. Plant the only exact match at the
+    // last position, in a partial batch. Its reference starts at 1024.
+    constexpr int hop = Stretcher::kHop, edge = 844, reference = 2 * hop;
+    auto input = noise(4 * hop, 819);
+    for (int i = 0; i < hop * 2; ++i) input[reference * 2 + i] = input[edge * 2 + i];
+    Stretcher s;
+    Frames out(3 * hop * 2);
+    check(s.push(input.data(), 4 * hop) == 4 * hop && s.pull(out.data(), 3 * hop, 0.2) == 3 * hop &&
+          std::equal(out.begin(), out.end(), input.begin()),
+          "the final search candidate preserves an exactly matching stereo hop");
+    check(s.pull(out.data(), 1, 1.0) == 1 && s.position() == edge + hop + 1,
+          "unity playback continues from the winning edge candidate");
+}
+
+void test_source_reset_tempo() {
+    // At a state load only the new timeline may steer the output speed.
+    // Precede the same 60 Hz producer with two different game speeds, then
+    // restart at the same callback phase, with the same samples and jitter.
+    for (unsigned block : {256, 512, 1024, 2048}) {
+        const auto replay = [&](unsigned old_hz) {
+            Sim sim({}, block);
+            for (int i = 0; i < 60; ++i) sim.run_frame(1.0 / old_hz);
+            Frames old;
+            sim.pipe.heard_tap.take(old);
+            sim.pipe.flush();
+            const auto before = sim.pipe.stats();
+            sim.t = sim.next_block = 2.5;
+            for (int i = 0; i < 30; ++i) sim.run_frame(1.0 / 60);
+            const auto after = sim.pipe.stats();
+            check(after.played > before.played && after.dry == before.dry,
+                  "loaded PCM plays without starvation");
+            return sim.finish().heard;
+        };
+        check(replay(30) == replay(60), "loaded PCM is independent of the abandoned source speed");
+    }
+}
+
+void test_output_gain() {
+    PipeConfig config;
+    config.stretch = false;
+    SoundPipe pipe(config);
+    Frames pcm(1024 * 2), out(pcm.size());
+    // Include both signs of exact half-way values and full-scale endpoints.
+    constexpr std::int16_t values[] = {-32768, 32767, -150, 150, -1, 1, -50, 50};
+    for (std::size_t i = 0; i < pcm.size(); ++i) pcm[i] = values[i % std::size(values)];
+    constexpr int frames = 240;
+    int focus = frames, gain = 100 * frames;
+    double now = 0;
+    for (const auto &[volume, muted] : {std::pair{37, false}, {50, true}, {99, false}, {0, false}, {100, false}}) {
+        pipe.request_volume(volume);
+        pipe.request_muted(muted);
+        bool exact = true;
+        for (std::size_t count : {37, 89, 1024, 1024}) {
+            pipe.push(pcm.data(), count, now);
+            pipe.render(out.data(), count, now);
+            for (std::size_t i = 0; i < count; ++i) {
+                if (muted && focus) --focus;
+                if (!muted && focus < frames) ++focus;
+                if (gain < volume * frames) gain = std::min(gain + 100, volume * frames);
+                if (gain > volume * frames) gain = std::max(gain - 100, volume * frames);
+                for (unsigned ch = 0; ch < 2; ++ch) {
+                    const auto sample = i * 2 + ch;
+                    const double scale = double(pcm[sample]) * gain * focus / (100 * frames * frames);
+                    exact &= out[sample] == std::lround(scale);
+                }
+            }
+            now += double(count) / kRate;
+        }
+        check(exact, "stereo gain matches the full ramp and nearest-integer rounding across split callbacks");
+    }
+}
+
 void test_short_queue_keeps_playing() {
     SoundPipe pipe;
     constexpr std::size_t block = 1024, initial = 3100, burst = 32;
@@ -63,6 +137,31 @@ void test_short_queue_keeps_playing() {
           "adaptive output plays available stereo PCM when starting WSOLA would underrun");
     check(pipe.stats().played == 3 * block && pipe.stats().dry == 0,
           "low-reserve handoff fills the callback without registering an underrun");
+}
+
+void test_stretch_tail_on_hold() {
+    constexpr std::size_t initial = 3840;
+    const Frames old(initial * 2, 12000), fresh(initial * 2, -12000);
+    for (std::size_t block : {256, 512, 1024}) for (bool held : {false, true}) {
+        SoundPipe pipe;
+        Frames out(block * 2);
+        for (std::size_t i = 0; i < initial; i += 32) pipe.push(old.data() + i * 2, 32, 0.0);
+        pipe.frame(0.0);
+        const double resume = held ? 1.0 : 0.2;
+        for (std::size_t i = 0; double(i) / kRate < resume; i += block)
+            pipe.render(out.data(), block, double(i) / kRate);
+        check(pipe.stats().stretched > 0 && pipe.stats().dry == 1,
+              "producer pause crosses an active stretch and a single real underrun");
+
+        pipe.push(fresh.data(), initial, resume);
+        pipe.frame(resume);
+        pipe.render(out.data(), block, resume);
+        if (held)
+            check(*std::max_element(out.begin(), out.end()) < 0,
+                  "after a long silent hold playback resumes with fresh PCM only");
+        else
+            check(out.front() > 0, "an ordinary gap keeps the remaining WSOLA history");
+    }
 }
 
 constexpr std::size_t kHistoryFrames = 640, kFreshFrames = 3200, kWitnessFrames = 1536;
@@ -86,11 +185,14 @@ Frames render_after_restart(const Frames &old, const Frames &fresh, Restart reas
 
     // A recent 150 ms producer gap makes the real controller ask for tempo 0.2.
     // Use the same 32-frame producer batches as the SPU2 sink.
-    for (std::size_t i = 0; i < kFreshFrames; i += 32) pipe.push(&fresh[i * 2], 32, 0.15);
-    pipe.frame(0.15);
+    // Keep that gap on the new timeline instead of timing across a load.
+    pipe.push(fresh.data(), 32, 0.01);
+    pipe.frame(0.01);
+    for (std::size_t i = 32; i < kFreshFrames; i += 32) pipe.push(&fresh[i * 2], 32, 0.16);
+    pipe.frame(0.16);
     Frames out(kWitnessFrames * 2);
     for (std::size_t i = 0; i < kWitnessFrames; i += block)
-        pipe.render(&out[i * 2], std::min(block, kWitnessFrames - i), 0.151 + double(i) / kRate);
+        pipe.render(&out[i * 2], std::min(block, kWitnessFrames - i), 0.161 + double(i) / kRate);
     const auto stats = pipe.stats();
     check(stats.stretched == kWitnessFrames && stats.slowest == 0.2 && !stats.dry && !stats.dropped,
           "restart witness plays every frame through adaptive stretch, without drops or starvation");
@@ -185,7 +287,10 @@ int main(int argc, char **argv) {
         test_restart_history("retail STREAM.AFS excerpt", real);
         return g_failed ? 1 : 0;
     }
+    test_search_edge();
+    test_output_gain();
     test_short_queue_keeps_playing();
+    test_stretch_tail_on_hold();
     test_restart_history("deterministic stereo control", noise(kFreshFrames, 773));
     const Frames mid = polar_tone(48000 * 3, 1), side = polar_tone(48000 * 3, -1);
     for (double tempo : {1.0, 0.75, 0.5, 0.2}) {
@@ -207,6 +312,7 @@ int main(int argc, char **argv) {
         check(std::abs(frequency - 440) < 2.2, "side-only pitch is unchanged within 0.5 percent");
         check(gain > 0.95 && gain < 1.05, "side-only loudness stays within five percent");
     }
+    test_source_reset_tempo();
     const Frames a = pipe_signal(false), b = pipe_signal(true);
     bool same = a.size() == b.size();
     for (std::size_t n = 0; n < std::min(a.size(), b.size()) / 2; ++n) same = same && a[n * 2] == b[n * 2];

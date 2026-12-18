@@ -1,12 +1,15 @@
 """Compose authenticated AOT inventories and materialize them at filesystem boundaries."""
 import ast
 from collections import deque
+from collections.abc import Mapping
 from functools import lru_cache
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import struct
 from types import MappingProxyType
 
@@ -83,13 +86,29 @@ def input_members(folder):
     return members
 
 
-def read_inputs(folder, *, require_header=True):
+def generated_members(folder, *, require_header=True):
     members = input_members(folder)
     names = {path.name for path in members}
     if require_header and ('units.hpp' not in names or
                            not any(re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', n) for n in names)):
         raise ValueError('missing generated units.hpp/unit sources')
-    return {path.name: path.read_bytes() for path in members}
+    return members
+
+
+def read_inputs(folder, *, require_header=True):
+    return {path.name: path.read_bytes() for path in generated_members(folder, require_header=require_header)}
+
+
+def generated_hashes(folder):
+    """Apply the same input checks and SHA-256 to every file, one unit at a time."""
+    return {path.name: sha(path.read_bytes()) for path in generated_members(folder)}
+
+
+def matches_inputs(folder, expected):
+    """Check exact membership and bytes without retaining another generated tree."""
+    members = generated_members(folder)
+    return len(members) == len(expected) and all(
+        path.name in expected and path.read_bytes() == expected[path.name] for path in members)
 
 
 COMPILATION_RECEIPT = 'at1-native-compilation.json'
@@ -106,19 +125,23 @@ NATIVE_STAGES = (
 def _imports(data):
     """Parse identical tool bytes once. Resolve paths and reread files on every pass."""
     modules = set()
-    for node in ast.walk(ast.parse(data)):
+    pending = [ast.parse(data)]
+    while pending:
+        node = pending.pop()
         if isinstance(node, ast.Import):
             modules.update(alias.name.split('.')[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             modules.add(node.module.split('.')[0])
+        elif not isinstance(node, ast.expr):
+            # Import statements can be nested in any suite (including match
+            # cases and exception handlers), never inside an expression.
+            pending.extend(ast.iter_child_nodes(node))
     return frozenset(modules)
 
 
 AOT_TOOL_ROOTS = (
     'tools/aot_stage.py', 'tools/native_compilation.py', 'tools/compile_native_ui_text.py',
     'tools/build_native_resources.py', 'tools/at1_lzr.py', 'tools/at1_iso_root.py',
-    # native_sources loads the input profiles by path rather than importing them.
-    'tools/input_source_profiles.py',
 )
 
 
@@ -161,14 +184,22 @@ def source_inventory(project):
     """One dependency owner for code generation and its native consumers."""
     project = plain_path(project).resolve()
     files = aot_tool_inventory(project)
-    for pattern in ('native/**/*',
-                    'upstream/runtime/runtime/include/**/*', 'upstream/runtime/runtime/src/**/*',
-                    'upstream/runtime/engine/**/*', 'upstream/runtime/recomp/**/*'):
-        for path in project.glob(pattern):
-            if path.suffix not in ('.json', '.hpp', '.h', '.cpp', '.inc', '.rs', '.toml') or not path.is_file():
-                continue
-            plain_path(path)
-            files[path.relative_to(project).as_posix()] = sha(path.read_bytes())
+    for root in ('native', 'upstream/runtime/runtime/include', 'upstream/runtime/runtime/src',
+                 'upstream/runtime/engine', 'upstream/runtime/recomp'):
+        # Check the directory chain once for its siblings on each traversal.
+        # Every file still needs a fresh type check and content hash.
+        for directory, _, names in os.walk(project / root):
+            folder = plain_path(directory)
+            prefix = folder.relative_to(project).as_posix() + '/'
+            for name in names:
+                path = folder / name
+                if path.suffix not in ('.json', '.hpp', '.h', '.cpp', '.inc', '.inl', '.rs', '.toml'):
+                    continue
+                mode = path.lstat().st_mode
+                if stat.S_ISLNK(mode):
+                    raise ValueError('symlink path refused: ' + str(path))
+                if stat.S_ISREG(mode):
+                    files[prefix + name] = sha(path.read_bytes())
     return dict(sorted(files.items()))
 
 
@@ -199,21 +230,22 @@ def validate_compilation_record(record, *, elf_sha=None, source_hashes=None, com
     raw = record['raw']
     if (not isinstance(raw, dict) or raw.get('format') != 'at1-raw-ee-translation-v1'
             or raw.get('files') != record['input'] or not isinstance(raw.get('inputs'), dict)
-            or raw['inputs'].get('elf') != (elf_sha or ELF_SHA256)):
+            or raw['inputs'].get('elf') != (elf_sha or ELF_SHA256)
+            or not isinstance(raw['inputs'].get('translator'), str)
+            or not re.fullmatch(r'[0-9a-f]{64}', raw['inputs']['translator'])):
         raise ValueError('native compilation raw producer/inventory drift')
-    from native_plan import GENERATED_STAGES, PLANNED_STAGES
+    from native_plan import GENERATED_STAGES
     for mode, metadata in stages.items():
         producer = ('tools/native_plan.py' if mode in GENERATED_STAGES else
                     'tools/instrument_' + mode + '_units.py')
         if producer not in record['sources'] or ('instrumenter_sha256' in metadata and
                 metadata['instrumenter_sha256'] != record['sources'][producer]):
             raise ValueError('native compilation instrumenter provenance drift: ' + mode)
-        if mode in PLANNED_STAGES:
-            generated = metadata if mode in GENERATED_STAGES else metadata.get('native_plan', {})
-            if (generated.get('format') != 'at1-native-plan-v1' or
-                    generated.get('translator_sha256') != raw['inputs'].get('translator') or
-                    generated.get('instrumenter_sha256') != record['sources'].get('tools/native_plan.py')):
-                raise ValueError('native compilation generator provenance drift: ' + mode)
+        generated = metadata if mode in GENERATED_STAGES else metadata.get('native_plan')
+        if (not isinstance(generated, dict) or generated.get('format') != 'at1-native-plan-v1' or
+                generated.get('translator_sha256') != raw['inputs']['translator'] or
+                generated.get('instrumenter_sha256') != record['sources'].get('tools/native_plan.py')):
+            raise ValueError('native compilation generator provenance drift: ' + mode)
         assets = metadata.get('assets', {})
         if not isinstance(assets, dict) or any(name not in record['output'] or record['output'][name] != value
                                                for name, value in assets.items()):
@@ -237,21 +269,61 @@ def validate_compilation_record(record, *, elf_sha=None, source_hashes=None, com
 def write_raw_translation_receipt(output, inputs):
     """Record the stable translator invocation at its actual production boundary."""
     output = plain_path(output)
-    files = read_inputs(output)
+    files = generated_hashes(output)
     if RAW_RECEIPT in files:
         raise ValueError('raw translation already admitted')
     record = {'format': 'at1-raw-ee-translation-v1', 'inputs': dict(inputs),
-              'files': file_hashes(files)}
+              'files': files}
     with (output / RAW_RECEIPT).open('x', encoding='utf-8') as stream:
         stream.write(json.dumps(record, indent=2) + '\n')
     return record
+
+
+class FileInventory(Mapping):
+    """Own immutable input bytes and their SHA-256s within one compilation.
+
+    Disk reads always start a new inventory. A transform can carry a digest
+    forward only for the exact same bytes object under the same name. Neither
+    receipts nor cached metadata supply digests to this view.
+    """
+
+    def __init__(self, files, *, previous=None):
+        self._files = MappingProxyType({name: body if type(body) is bytes else memoryview(body).tobytes()
+                                        for name, body in files.items()})
+        prior = previous._hashes if isinstance(previous, FileInventory) else {}
+        self._hashes = {name: prior[name] for name, body in self._files.items()
+                        if name in prior and body is previous[name]}
+
+    def __getitem__(self, name):
+        return self._files[name]
+
+    def __or__(self, changes):
+        return {**self._files, **changes}
+
+    def __iter__(self):
+        return iter(self._files)
+
+    def __len__(self):
+        return len(self._files)
+
+    def hashes(self):
+        # Uncached compilers need only the raw and final sets, not every
+        # intermediate stage. A caller editing its receipt must not alter us.
+        if len(self._hashes) != len(self):
+            self._hashes = {name: self._hashes[name] if name in self._hashes else sha(body)
+                            for name, body in self._files.items()}
+        return self._hashes.copy()
+
+
+def frozen_files(files, *, previous=None):
+    return files if isinstance(files, FileInventory) else FileInventory(files, previous=previous)
 
 
 class Compilation:
     """One original source view, one evolving result, and one publication."""
 
     def __init__(self, original, raw, sources, *, origin=None):
-        self.original = MappingProxyType(dict(original))
+        self.original = frozen_files(original)
         self.files = self.original
         self.origin = origin
         self.raw = raw
@@ -277,6 +349,8 @@ class Compilation:
 
 
 def file_hashes(files):
+    if isinstance(files, FileInventory):
+        return files.hashes()
     return {name: sha(data) for name, data in files.items()}
 
 

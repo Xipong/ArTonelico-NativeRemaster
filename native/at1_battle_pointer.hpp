@@ -24,6 +24,7 @@ struct Binding {
 struct Environment {
     std::uint64_t now{}, viewport_revision{}; // current EE clock, NOT collection token
     bool focused{}, exclusive{};             // false for ANY competing modal owner
+    std::uint64_t input_frame{};             // event clock of a matched displayed image
 };
 struct Point { double x{}, y{}; bool operator==(const Point &) const = default; };
 struct Quad { std::array<Point,4> strip{}; bool valid{}; bool operator==(const Quad &) const = default; };
@@ -38,7 +39,6 @@ struct SelectorState {
     Binding binding{};
     Viewport viewport{};
     std::uint64_t frame{};
-    unsigned playout_ticks{}; // display delay confirmed for this exact original
     int count{}, selected{}, turn_id{-1}, origin_x{}, origin_y{};
     std::uint32_t phase{};
     std::array<int,10> ids{};
@@ -50,6 +50,8 @@ struct SelectorState {
     int target_kind{-1}, horizontal_selected{};
 };
 struct Snapshot : SelectorState {
+    std::uint64_t owner_epoch{};
+    bool viewport_matches{};
     std::array<Quad,10> icons{}; // authored projected XYZ per native ring ordinal
     Rect label{};
     bool label_valid{};
@@ -92,6 +94,8 @@ public:
     void reset();
     bool begin_draw(SourceRam, Binding, std::uint64_t frame, Viewport);
     bool icon_enter(SourceRam, IconCall);
+    bool matches_icon(SourceRam, unsigned stack, unsigned primitive) const;
+    bool highlights(SourceRam, unsigned stack, unsigned primitive, int command) const;
     bool primitive_draw(SourceRam, const PrimitiveDraw &);
     bool label_draw(SourceRam, LabelDraw);
     bool body_enter(SourceRam, BodyEnter);
@@ -136,10 +140,12 @@ struct Hooks {
     std::uint32_t (*ring_navigation)(Cpu &, std::uint32_t, std::uint32_t pc){};
     void (*body_drawn)(const BodyDraw &){};
     void (*primitive_drawn)(const PrimitiveDraw &){};
+    bool (*highlight_icon)(unsigned stack,unsigned primitive){};
 };
 // Installed with the other EE callbacks before the runtime starts.
 inline void (*body_draw_observer)(const BodyDraw &){};
 inline void (*primitive_draw_observer)(const PrimitiveDraw &){};
+inline bool (*highlight_icon)(unsigned stack,unsigned primitive){};
 inline void observe_primitive_draw(const PrimitiveDraw &draw) {
     if(primitive_draw_observer)primitive_draw_observer(draw);
 }

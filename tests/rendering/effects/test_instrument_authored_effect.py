@@ -101,8 +101,8 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     ):
         anchor = b'L_' + label + b':\n'
         changed(name, anchor, anchor + b'    /* ' + comment + b' */\n')
-    for name, spans in effects.SOURCE_HELPERS.items():
-        for lo, _, _ in spans:
+    for name, starts in effects.SOURCE_HELPERS.items():
+        for lo in starts:
             anchor = f'L_{lo:08X}:\n'.encode()
             changed(name, anchor, anchor + b'    /* changed arithmetic helper */\n')
 

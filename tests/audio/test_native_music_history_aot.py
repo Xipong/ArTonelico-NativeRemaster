@@ -2,8 +2,6 @@
 
 import os
 from pathlib import Path
-import shlex
-import subprocess
 import sys
 
 import pytest
@@ -11,7 +9,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from adx_original_history import extract_history
 
-ROOT = Path(__file__).resolve().parents[2]
+from native_fixture_build import NativeProgram, run_native
 
 FIXTURE = r'''#include "ps2/cpu.hpp"
 #include <array>
@@ -82,12 +80,9 @@ def test_original_loop_predictor_history(tmp_path):
     extract_history(raw, elf, history)
     fixture = tmp_path / 'history.cpp'
     fixture.write_text(FIXTURE)
-    executable = tmp_path / 'history'
-    command = [
-        *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1',
-        '-fsanitize=undefined', '-fno-sanitize-recover=all',
-        '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
-        fixture, '-o', executable,
-    ]
-    subprocess.run(command, check=True, timeout=60)
-    subprocess.run([executable], check=True, timeout=30)
+    binary = NativeProgram(
+        (fixture,), includes=('upstream/runtime/runtime/include',),
+        flags=('-O1', '-fsanitize=undefined', '-fno-sanitize-recover=all'),
+        compiler='g++', timeout=60,
+    ).build(tmp_path / 'history')
+    run_native(binary)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cpu.hpp"
+#include "ee_clock.hpp"
 #include "at1_input_events.hpp"
 #include "scripted_input.hpp"
 
@@ -14,7 +15,6 @@
 
 namespace ps2 {
 
-inline constexpr std::uint64_t kEeClock = 294912000ull;
 inline constexpr std::uint32_t kHandlerReturn = 0x00001000u;
 inline constexpr std::uint32_t kIdle = 0x00001010u;
 
@@ -74,9 +74,7 @@ struct ThreadContext {
 void save_context(const Cpu &c, ThreadContext &t);
 void load_context(Cpu &c, const ThreadContext &t);
 
-std::uint64_t now();
 std::uint64_t rtc_seconds();  // the clock the game reads, in seconds since 1970 (UTC), see Options::rtc_epoch
-std::uint64_t hblank_cycles();
 void set_budget(Cpu &c, std::int64_t cycles);
 void schedule(int event, std::uint64_t at, std::function<void()> action);
 std::uint64_t scheduled_at(int event);
@@ -113,20 +111,29 @@ struct WindowTarget {
 
 // Lets the native GPU renderer present straight to the game's window.
 bool attach_window(const WindowTarget &target);
+// The window owner observes the accepted policy after attach or surface replacement.
+int window_present_mode();
 void resize_window(std::uint32_t width, std::uint32_t height);
 // Window/render owner only. Drawable dimensions are in physical pixels. Returns
 // nullptr on success; a rejected request leaves the previous GPU state active.
 const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency);
 void init_graphics();
-void start_render_thread();
+void start_render_thread(bool live_scene=false);
+std::uint64_t pin_latest_scene();
 // Publish earlier messages from the EE producer into the render queue.
 void publish_render_work();
 // Called by the render owner after the EE producer has stopped.
 void report_render_statistics();
 void post_present();
 std::uint32_t picture_frame();  // the emulation frame of the picture render_pending is presenting now
-std::uint64_t pending_source_pictures() noexcept; // render owner only
+struct SourceQueueProgress { std::uint64_t pending, consumed; bool observation; };
+SourceQueueProgress source_queue_progress() noexcept; // render owner only
+struct SceneRequest {
+    // Zero selects each exact observation for capture, audit or headless work.
+    std::uint64_t through{};
+    bool maintenance{};
+};
 enum class Rendered { idle, presented, busy, waiting, waiting_gpu };
 inline bool render_waiting(Rendered state) noexcept {
     return state==Rendered::waiting || state==Rendered::waiting_gpu;
@@ -135,11 +142,11 @@ inline constexpr auto gpu_fence_poll_interval=std::chrono::microseconds(250);
 // Install the FIFO consumer role and graphics crash attribution on its owner.
 void enter_render_thread();
 Rendered render_pending(bool surface, const std::function<void()> &before_present, double budget_ms,
-                        unsigned source_limit=1);
+                        SceneRequest request={});
 std::uint32_t render_wake_ticket();
 void wait_render_work(int timeout_ms, std::uint32_t observed_wake);
 bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
-                          std::uint32_t observed_wake, bool held_marker, bool passive);
+                          std::uint32_t observed_wake, bool held_marker);
 void wake_render_thread();
 std::uint64_t frames_run();
 std::uint64_t primitives_drawn();

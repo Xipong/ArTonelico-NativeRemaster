@@ -3,6 +3,25 @@
 #include <cstdio>
 using namespace at1::dialogue_scene::actor_anchor;
 int main(){
+    namespace scene=at1::dialogue_scene;
+    struct Example {at1::camera::AspectRatio ratio; int center,edge;};
+    for (const Example test : {Example{{4,3},0,0},Example{{16,9},107,106},
+                               Example{{16,10},64,64},Example{{21,9},240,240}}) {
+        const auto scale=at1::camera::x_scale(test.ratio);
+        for (int sign : {-1,1}) {
+            const scene::PortraitLink portrait{1,2,3,sign<0 ? 1u : 2u};
+            const scene::Placement centered{{200,80,440,180},200,200};
+            assert(scene::portrait_offset(centered,scale,portrait)==sign*test.center);
+            const int x=sign<0 ? 8 : 392;
+            const scene::Placement edge{{x,80,x+240,180},x,x};
+            const int dx=scene::portrait_offset(edge,scale,portrait);
+            assert(dx==sign*test.edge);
+            assert(edge.shift(scale)==0);
+            auto ink=edge;
+            ink.original_x+=dx;
+            assert(ink.shift(scale)==dx);
+        }
+    }
     const Invocation id{7,42,3,9,0xc3fb98,0x180040,0x150000};
     const StockAnchor stock{6,1,0,-116,-16,200,16};
     const Canonical geometry{{8,80,240,180},{19,137,58,180},-16,8,11,-16,0,0};

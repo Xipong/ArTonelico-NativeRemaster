@@ -10,6 +10,7 @@
 #include "ps2/at1_hitch_history.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -34,9 +35,10 @@ bool guest_span(std::uint32_t address, std::uint32_t bytes) {
     return address >= 0x100000 && address < kRamSize && bytes <= kRamSize - address;
 }
 
+constexpr std::uint32_t guest_name_bytes = 64;
 std::string_view guest_name(std::uint32_t address) {
     if (!guest_span(address, 1)) return {};
-    const auto available = std::min<std::uint32_t>(64, kRamSize - address);
+    const auto available = std::min<std::uint32_t>(guest_name_bytes, kRamSize - address);
     return ram_c_string(address,available);
 }
 
@@ -73,15 +75,28 @@ Lease read(const disc::ArchiveRead &source, std::uint32_t size) {
     return bytes;
 }
 
-// The worker owns a mounted-resource lease. A canceled job cannot publish;
-// the mount can retain the immutable payload after the guest releases it.
+struct Demand {
+    disc::ArchiveRead source;
+    std::uint32_t bytes;
+    std::promise<Lease> result;
+};
+
+void execute(std::optional<Demand> &job) {
+    try { job->result.set_value(read(job->source, job->bytes)); }
+    catch (...) { job->result.set_exception(std::current_exception()); }
+}
+
+void execute(std::function<void()> &hint) {
+    try { hint(); } catch (...) {} // Demand reports any actual read failure.
+}
+
+// Each lane owns its own thread. A replacement supersedes queued work only;
+// the running job retains its original mount and never writes guest memory.
+template<class Job, std::size_t Slots>
 class Worker {
-    struct Job {
-        disc::ArchiveRead source;
-        std::uint32_t bytes;
-        std::promise<Lease> result;
-    };
 public:
+    using Plan = std::array<Job, Slots>;
+
     ~Worker() {
         if (!thread_.joinable()) return;
         {
@@ -92,105 +107,55 @@ public:
         thread_.join();
     }
 
-    std::future<Lease> submit(disc::ArchiveRead source, std::uint32_t bytes) {
-        std::optional<Job> job(std::in_place, std::move(source), bytes, std::promise<Lease>{});
-        auto result = job->result.get_future();
+    void submit(Plan plan, bool only_if_empty = false) {
+        const bool available = first_job(plan) != plan.end();
         {
             const std::lock_guard lock(mutex_);
-            if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
-            // A displaced job belongs to a canceled timeline. Its source may
-            // be the last owner of a whole mount, not just of one request.
-            next_.swap(job);
-        }
-        ready_.notify_one();
-        return result;
-    }
-
-    void cancel_queued() {
-        std::optional<Job> retired;
-        const std::lock_guard lock(mutex_);
-        next_.swap(retired);
-    }
-
-private:
-    void run() {
-        for (;;) {
-            std::optional<Job> job;
-            {
-                std::unique_lock lock(mutex_);
-                ready_.wait(lock, [&] { return stopping_ || next_.has_value(); });
-                if (stopping_) return;
-                next_.swap(job);
-            }
-            try { job->result.set_value(read(job->source, job->bytes)); }
-            catch (...) { job->result.set_exception(std::current_exception()); }
-            // Release the completed source before reacquiring the slot lock.
-        }
-    }
-
-    std::mutex mutex_;
-    std::condition_variable ready_;
-    std::optional<Job> next_;
-    std::thread thread_;
-    bool stopping_{};
-};
-
-// A single optional job owns only mounted data, never guest RAM or GPU state.
-// Demand IO has its own lane: unrelated requests never wait behind a hint.
-class WarmWorker {
-public:
-    ~WarmWorker() {
-        {
-            const std::lock_guard lock(mutex_);
-            stopping_ = true;
-        }
-        ready_.notify_one();
-        if (thread_.joinable()) thread_.join();
-    }
-    void submit(std::vector<std::function<void()>> plan) {
-        const bool available = !plan.empty();
-        {
-            const std::lock_guard lock(mutex_);
+            if (only_if_empty && first_job(next_) != next_.end()) return;
             if (available && !thread_.joinable()) thread_ = std::thread([this] { run(); });
-            // A new resolved request supersedes queued predictions. The
-            // in-flight read owns its old mount and cannot publish to guest RAM.
             next_.swap(plan);
         }
+        // A displaced job may release a whole mount. Retire it outside the lock.
         if (available) ready_.notify_one();
     }
+
     // A semantic scene hint never displaces a plan from an actual demand.
-    void offer(std::function<void()> job) {
-        if(!job)return;
-        {
-            const std::lock_guard lock(mutex_);
-            if(!next_.empty())return;
-            if(!thread_.joinable())thread_=std::thread([this]{run();});
-            next_.push_back(std::move(job));
-        }
-        ready_.notify_one();
+    void offer(Job hint) {
+        if (hint) submit({std::move(hint)}, true);
     }
-    void cancel_queued() {submit({});}
+
+    void cancel_queued() { submit({}); }
+
 private:
+    static auto first_job(Plan &plan) {
+        return std::find_if(plan.begin(), plan.end(), [](const Job &job) { return bool(job); });
+    }
+
     void run() {
         for (;;) {
-            std::function<void()> job;
+            Job job;
             {
                 std::unique_lock lock(mutex_);
-                ready_.wait(lock, [&] { return stopping_ || !next_.empty(); });
+                auto slot = next_.end();
+                ready_.wait(lock, [&] {
+                    slot = first_job(next_);
+                    return stopping_ || slot != next_.end();
+                });
                 if (stopping_) return;
-                job=std::move(next_.front());
-                next_.erase(next_.begin());
+                job.swap(*slot);
             }
-            try { job(); } catch (...) {} // demand reports any actual read failure
+            execute(job);
         }
     }
+
     std::mutex mutex_;
     std::condition_variable ready_;
-    std::vector<std::function<void()>> next_;
+    Plan next_{};
     std::thread thread_;
     bool stopping_{};
 };
-WarmWorker warm_worker;
+
+Worker<std::function<void()>, 3> warm_worker;
 at1::archive_lookahead::History warm_history;
 std::uint64_t warm_mount{};
 at1::archive_lookahead::Root warm_current;
@@ -244,14 +209,17 @@ struct Pending {
     DriveRead drive;
     std::future<Lease> result;
 };
-Worker worker;
+Worker<std::optional<Demand>, 1> worker;
 std::optional<Pending> pending;
 
 void start(CacheTarget target, disc::ArchiveRead source, DriveRead drive) {
     if (!source.read || pending)
         throw std::runtime_error("cannot admit named archive prefetch");
     const auto mount = source.mount;
-    pending.emplace(Pending{target, mount, drive, worker.submit(std::move(source), target.member.bytes)});
+    Demand job{std::move(source), target.member.bytes, {}};
+    auto result = job.result.get_future();
+    worker.submit({std::move(job)});
+    pending.emplace(Pending{target, mount, drive, std::move(result)});
 }
 
 void publish(Borrow target, const Bytes &bytes) {
@@ -288,19 +256,39 @@ bool finish(bool block) {
 }
 }
 
-static const PackedMember *find_packed(std::span<const PackedMember> members, std::string_view name) {
-    const auto found = std::lower_bound(members.begin(), members.end(), name,
+static auto packed_bound(std::span<const PackedMember> members, std::string_view name) {
+    return std::lower_bound(members.begin(), members.end(), name,
         [](const PackedMember &member, std::string_view key) { return guest_name(member.name) < key; });
+}
+
+static const PackedMember *find_packed(std::span<const PackedMember> members, std::string_view name) {
+    const auto found = packed_bound(members, name);
     return found != members.end() && guest_name(found->name) == name ? &*found : nullptr;
 }
 
 ResourceSource resolve(std::span<const PackedMember> members, std::uint32_t logical_name) {
     const auto name = guest_name(logical_name);
-    const auto compressed = std::string(name) + ".lzr";
-    const auto *member = find_packed(members, compressed);
-    const bool decode = member != nullptr;
-    if (!member) member = find_packed(members, name);
-    if (member) return {ld32(0x409da8 + 12 * member->pack), member->row, decode};
+    constexpr std::string_view suffix = ".lzr";
+    std::array<char, guest_name_bytes - 1 + suffix.size()> key;
+    const auto tail = std::copy(name.begin(), name.end(), key.begin());
+    std::copy(suffix.begin(), suffix.end(), tail);
+    const std::string_view compressed(key.data(), name.size() + suffix.size());
+    const auto found = packed_bound(members, compressed);
+    const auto packed = [](const PackedMember &m, bool decode) {
+        return ResourceSource{ld32(0x409da8 + 12 * m.pack), m.row, decode};
+    };
+    if (found != members.end() && guest_name(found->name) == compressed) return packed(*found, true);
+    if (found != members.begin()) {
+        // The generated index contains one entry per distinct name. The raw name
+        // immediately precedes its compressed form unless another suffix intervenes.
+        const auto previous = found - 1;
+        const auto prior = guest_name(previous->name);
+        if (prior == name) return packed(*previous, false);
+        if (prior > name) {
+            if (const auto *raw = find_packed(members.first(previous - members.begin()), name))
+                return packed(*raw, false);
+        }
+    }
 
     if (const auto root = disc::archive_member(compressed)) {
         if (root->ordinal >= archive_count) throw std::runtime_error("invalid mounted archive ordinal");
@@ -322,13 +310,14 @@ void warm_source(std::uint32_t root_name) noexcept {
         const auto successors=warm_history.observe(mount,current);
         // Current demand takes priority, then at most two repeatedly
         // witnessed successors. No prediction creates another resource cache.
-        std::vector<std::function<void()>> plan;
-        std::size_t bytes=0;
+        decltype(warm_worker)::Plan plan{};
+        static_assert(plan.size() == 1 + successors.size());
+        std::size_t bytes=0,count=0;
         const auto append=[&](Root root) {
             if(!root || root.bytes>(4u<<20) || bytes+root.bytes>(8u<<20))return;
             if(auto job=disc::prepare_archive_warm({root.ordinal,root.bytes})) {
                 bytes+=root.bytes;
-                plan.push_back(std::move(job));
+                plan[count++]=std::move(job);
             }
         };
         append(current);

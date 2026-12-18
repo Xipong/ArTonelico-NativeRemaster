@@ -5,6 +5,7 @@
 #include "at1_effect_graph_cut.hpp"
 #endif
 #include "effect_recipe_retail_harness.inc"
+#include "../../fixtures/retail_ee_image.hpp"
 #endif
 #if defined(AT1_RECIPE_WAVE_FAMILY) || defined(AT1_RECIPE_PLAIN)
 #include "at1_effect_recipe_binding.hpp"
@@ -14,12 +15,14 @@
 #include <cstring>
 
 namespace recipe=at1::effect_recipe;
+static auto compile_effect(const recipe::Input &input,recipe::Source source) {
+    return recipe::compile(recipe::plan(input),input.author,(input.flags&0x200)!=0,source);
+}
 namespace model=at1::effect_author;
 namespace hse=at1::hse_source;
 
 #ifdef AT1_WAVE_FAMILY_VULKAN
-void at1_wave_family_vulkan_compare(const model::Group &, const model::Group &,
-                                   std::uint32_t mode, std::uint32_t subtype);
+#include "effect_wave_family_vulkan.hpp"
 #endif
 
 // Independent test-only expansion of source instance parameters. Production
@@ -116,9 +119,9 @@ static recipe::Source source(Resources &res) {
             auto pose=hse::pose(static_cast<Resources*>(p)->bytes,a.cel,a.image_slots);
             return pose ? std::make_shared<const hse::Pose>(std::move(*pose)) : nullptr;
         },
-        [](void *p,std::uint16_t i) -> std::shared_ptr<const hse::IndexedImage> {
+        [](void *p,std::uint16_t i) -> recipe::Source::Atlas {
             assert(i==11);
-            return static_cast<Resources*>(p)->atlas;
+            return {static_cast<Resources*>(p)->atlas,1};
         }};
 }
 
@@ -171,38 +174,151 @@ static Resources resources() {
     return res;
 }
 
+#ifdef AT1_RECIPE_RETAIL
+namespace retail_fixture {
+// Keep even the wider vertical half-layout output clear of gp-relative globals.
+constexpr unsigned owner=0x18000, actor=0x13000, sp=0x1000000, buffer=0x200000;
+
+ps2::Cpu retail_cpu(const recipe::Source &src, unsigned flags, bool scene_output=true) {
+    using namespace ps2;
+    constexpr unsigned gp=0x40000;
+    st32(gen::queue,buffer);
+    st32(gen::queue+48,0);
+    st32(0xd01850,gen::queue);
+    st8(gp-26616,scene_output);
+    st8(gp-26615,flags&0x200 ? 1 : 0);
+    st16(gp-26614,256);
+    st16(gp-26612,256);
+    st8(gp-26610,8);
+    st8(gp-26609,8);
+    st16(gp-26608,1);
+    st16(gp-26606,31);
+    st16(gp-26604,19);
+    st16(gp-26602,610);
+    st16(gp-26600,411);
+    Cpu c{};
+    c.budget=1000000;
+    std::memcpy(c.vu0.vf+20,&*src.projection,sizeof(*src.projection));
+    c.vu0.vf[0].w[3]=std::bit_cast<std::uint32_t>(1.f);
+    set32(c.r[16],owner);
+    set32(c.r[29],sp);
+    set32(c.r[28],gp);
+    return c;
+}
+
+struct AuthorCapture {
+    Resources &resources;
+    std::optional<model::Group> group{};
+
+    auto scope() {
+        return ps2::at1_effect_author::ScopedCapture({this,
+            [](void *p,std::uint16_t ordinal) noexcept -> std::shared_ptr<const hse::IndexedImage> {
+                assert(ordinal==11);
+                return static_cast<AuthorCapture*>(p)->resources.atlas;
+            },
+            [](void *p,model::Group &&group) noexcept {
+                static_cast<AuthorCapture*>(p)->group=std::move(group);
+            }});
+    }
+};
+} // namespace retail_fixture
+#endif
+
+#if defined(AT1_RECIPE_RETAIL) && (defined(AT1_RECIPE_PLAIN) || defined(AT1_RECIPE_MODE5))
+static void equal_atlases(const model::Group &a,const model::Group &b) {
+    assert(a.images.size()==b.images.size());
+    for (std::size_t i=0;i<a.images.size();++i) {
+        const auto &x=a.images[i], &y=b.images[i];
+        assert(x.ordinal==y.ordinal && x.sampling==y.sampling && x.linear==y.linear);
+        const auto &u=std::get<model::Image::Indexed>(x.pixels);
+        const auto &v=std::get<model::Image::Indexed>(y.pixels);
+        assert(u && v && u->palette==v->palette && u->indices==v->indices);
+    }
+}
+
+static void equal_paint(const model::HseDraw &a,const model::HseDraw &b) {
+    assert(a.material==b.material && a.depth==b.depth && a.color_mask==b.color_mask);
+    assert(a.projection.has_value()==b.projection.has_value());
+    const auto &x=a.transform, &y=b.transform;
+    assert(x.origin.x16==y.origin.x16 && x.origin.y16==y.origin.y16);
+    assert(x.x_scale==y.x_scale && x.y_scale==y.y_scale);
+    assert(x.rotation==y.rotation && x.flip_x==y.flip_x && x.flip_y==y.flip_y);
+    const auto &u=*a.pose, &v=*b.pose;
+    assert(u.cel_count==v.cel_count && u.group==v.group && u.duration==v.duration);
+    assert(u.x==v.x && u.y==v.y && u.parts==v.parts);
+}
+#endif
+
 #ifdef AT1_RECIPE_MODE5
-#include "at1/effect_mode5_recipe.hpp"
 #include "effect_mode5_recipe_cpu.inc"
 #endif
 
 #ifdef AT1_RECIPE_PLAIN
-#include "at1/effect_plain_recipe.hpp"
 #include "effect_plain_recipe_cpu.inc"
 #endif
+
+static void layer_identity_test() {
+    Snapshot input;
+    put(input.effect,20,1u);
+    put(input.effect,44,std::int8_t{2});
+    put(input.effect,45,std::uint8_t{128});
+    put(input.effect,46,std::uint8_t{128});
+    put(input.actor,119,std::uint8_t{128});
+    put(input.actor,126,std::int16_t{0});
+    auto res=resources();
+    auto src=source(res);
+    src.hse_projection=recipe::Source::HseProjection{*src.projection,true};
+    src.hse_motion={7,2};
+    const auto layers=[&] {
+        const auto in=recipe::read_input(recipe::Author::layered,input.effect,input.actor);
+        assert(in);
+        const auto group=compile_effect(*in,src);
+        assert(group);
+        std::vector<unsigned> result;
+        std::uint64_t part{};
+        for (const auto &pass:group->passes) {
+            if (const auto *quad=std::get_if<model::ImageQuad>(&pass)) {
+                assert(quad->source && quad->motion_lifetime==7 && quad->motion_part);
+                if (!part) part=quad->motion_part;
+                assert(part==quad->motion_part);
+                result.push_back(quad->source->motion_layer);
+            } else if (const auto *surface=std::get_if<model::SurfaceDraw>(&pass)) {
+                assert(surface->resident);
+                result.push_back(surface->resident->transform.motion_layer);
+            }
+        }
+        assert(part);
+        return result;
+    };
+    // Two leading layers and the middle draw all display the same cel.
+    // The lower-alpha trailing layers use surfaces instead of direct HSE.
+    const auto all=layers();
+    assert(all.size()==5);
+    for (auto layer:all) assert(layer && std::ranges::count(all,layer)==1);
+    put(input.effect,45,std::uint8_t{0});
+    assert((layers()==std::vector<unsigned>{all[1],all[2],all[4]}));
+}
 
 static void cpu_test() {
     Snapshot input;
     auto res=resources();
     auto src=source(res);
-    auto read=[&]{return recipe::read_wave(input.effect,input.actor);};
+    auto read=[&]{return recipe::read_input(recipe::Author::wave,input.effect,input.actor);};
     auto in=read();
     assert(in && in->count==3 && in->actor.image_slots[0]==11);
     using Blend = model::Material::Blend;
     const auto high=recipe::SourceMaterial{{255,64,0,255},3,255}.resolve();
     assert(high && (*high==model::Material{{255/128.f,0.5f,0,1},Blend::additive}));
-    auto plan=recipe::plan_wave(*in,true);
-    assert(plan && plan->leading.paint && plan->middle.paint && plan->trailing.paint);
-    assert(!plan->reset_first_wave && plan->publish_middle_alpha==83);
-    const auto &a=plan->leading.waves[0];
-    const auto &b=plan->middle.waves[0];
-    assert(plan->leading.waves.size()==2 && plan->middle.waves.size()==1 && plan->trailing.waves.size()==1);
+    auto plan=recipe::plan(*in);
+    assert(plan.size()==5 && plan[0].op==recipe::Op::paint);
+    const auto &a=plan[1];
+    const auto &b=plan[3];
     assert(a.actor.cel==1 && a.actor.material.rgba[3]==80 && a.actor.material.blend==3);
     assert(a.phase==17 && a.amplitude==7 && a.actor.sx==0.5f && a.actor.sy==0.125f);
-    assert(plan->leading.waves[1].actor.cel==0 && plan->leading.waves[1].phase==43);
-    assert(b.actor.material.blend==1 && b.actor.sx==1.f && b.actor.sy==0.5f);
-    assert(plan->trailing.waves[0].actor.material.rgba[3]==40);
-    auto group=recipe::Compiler::compile(*in,src);
+    assert(plan[2].actor.cel==0 && plan[2].phase==43);
+    assert(b.actor.material.rgba[3]==83 && b.actor.material.blend==1 && b.actor.sx==1.f && b.actor.sy==0.5f);
+    assert(plan[4].actor.material.rgba[3]==40);
+    auto group=compile_effect(*in,src);
     assert(group && group->images.size()==1);
     const auto &p=std::get<model::HseDraw>(group->passes[1]);
     assert(p.pose->duration==10 && p.transform.origin.y16==2144*16);
@@ -217,30 +333,27 @@ static void cpu_test() {
         assert(w.scissor && w.scissor->left==31);
     }
     auto unsupported=*in;
-    unsupported.blend=2;
-    assert(!recipe::Compiler::compile(unsupported,src));
+    unsupported.blend_word=2;
+    assert(!compile_effect(unsupported,src));
     auto moved=src;
     (*moved.projection)[3][0]+=20.f;
-    auto shifted=recipe::Compiler::compile(*in,moved);
+    auto shifted=compile_effect(*in,moved);
     assert(shifted && expanded_surface(std::get<model::SurfaceDraw>(shifted->passes[2])).sprites[0].vertices[0].x16==
         expanded_surface(std::get<model::SurfaceDraw>(group->passes[2])).sprites[0].vertices[0].x16+20*16);
     moved.projection.reset();
-    assert(!recipe::Compiler::compile(*in,moved));
+    assert(!compile_effect(*in,moved));
     res.atlas->indices.clear();
-    assert(!recipe::Compiler::compile(*in,src));
+    assert(!compile_effect(*in,src));
     put(input.effect,256,std::uint64_t{0x7500}); // bit 13 forces 128; bit 12 suppresses wrappers
     put(input.effect,44,std::int8_t{0});
-    in=read(); plan=recipe::plan_wave(*in,true);
-    assert(plan->reset_first_wave && plan->dispatcher_bracket && plan->publish_middle_alpha==128);
-    assert(!plan->leading.paint && !plan->trailing.paint && plan->middle.waves[0].phase==0 && plan->middle.waves[0].amplitude==0);
+    in=read(); plan=recipe::plan(*in);
+    assert(plan.size()==2 && plan[1].actor.material.rgba[3]==128);
+    assert(plan[1].phase==0 && plan[1].amplitude==0);
     put(input.effect,44,std::int8_t{-1});
-    in=read(); plan=recipe::plan_wave(*in,true);
-    assert(!plan->reset_first_wave && plan->middle.waves[0].phase==17 && plan->middle.waves[0].amplitude==7);
-    plan=recipe::plan_wave(*in,false);
-    assert(plan->middle.paint && plan->middle.waves.empty());
+    in=read(); plan=recipe::plan(*in);
+    assert(plan.size()==2 && plan[1].phase==17 && plan[1].amplitude==7);
     put(input.actor,119,std::uint8_t{0}); put(input.effect,256,std::uint64_t{0x500});
-    in=read(); plan=recipe::plan_wave(*in,true);
-    assert(plan->publish_middle_alpha && *plan->publish_middle_alpha==0 && !plan->middle.paint);
+    assert(recipe::plan(*read()).empty());
     put(input.effect,44,std::int8_t{9}); assert(!read());
     put(input.effect,44,std::int8_t{8}); assert(read());
     put(input.effect,20,5u); assert(!read());
@@ -255,46 +368,31 @@ static void family_test() {
         put(input.effect,20,mode); put(input.effect,24,subtype);
         const bool horizontal=mode==3 || mode==12 || mode==17 || mode==18 || mode==21 || (mode==10 && subtype<2);
         const bool vertical=mode==4 || mode==19 || mode==20;
-        const auto state=recipe::read_wave(input.effect,input.actor);
+        const auto state=recipe::read_input(recipe::Author::wave,input.effect,input.actor);
         assert(bool(state)==(horizontal || vertical));
         if (!state) continue;
         assert(state->mode==mode && state->subtype==subtype);
-        const auto plan=recipe::plan_wave(*state,true);
-        const auto group=recipe::Compiler::compile(*state,src);
-        assert(plan && group);
-        assert(plan->leading.waves[0].axis==(vertical ? at1::effect_wave::Axis::vertical_bands : at1::effect_wave::Axis::horizontal_bands));
+        const auto plan=recipe::plan(*state);
+        const auto group=compile_effect(*state,src);
+        assert(plan.size()>=2 && group);
+        assert(plan[1].axis==(vertical ? at1::effect_wave::Axis::vertical_bands : at1::effect_wave::Axis::horizontal_bands));
         const auto draw=expanded_surface(std::get<model::SurfaceDraw>(group->passes[2]));
         assert(draw.sprites.size()==(vertical ? 128u : 32u));
         assert(draw.sprites[0].vertices[1].u16==(vertical ? 24 : 4104));
         assert(draw.sprites[0].vertices[1].v16==(vertical ? 4104 : 24));
     }
     Snapshot input;
-    auto state=*recipe::read_wave(input.effect,input.actor);
-    state.mode=10; state.subtype=2;
-    assert(!recipe::plan_wave(state,true) && !recipe::Compiler::compile(state,src));
+    put(input.effect,20,10u); put(input.effect,24,2u);
+    assert(!recipe::read_input(recipe::Author::wave,input.effect,input.actor));
+    assert(recipe::read_input(recipe::Author::layered,input.effect,input.actor));
 }
 
 #ifdef AT1_RECIPE_RETAIL
 static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts) {
     using namespace ps2;
-    // Populate data segments exactly as in the existing trace witness.
-    std::ifstream file(elf,std::ios::binary);
-    std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(file)),{});
-    const auto read=[&]<class T>(unsigned at) {
-        T word{}; std::memcpy(&word,bytes.data()+at,sizeof(T)); return word;
-    };
-    const auto offset=read.operator()<std::uint32_t>(28);
-    const auto size=read.operator()<std::uint16_t>(42), count=read.operator()<std::uint16_t>(44);
-    for (unsigned i=0;i<count;++i) {
-        const auto at=offset+i*size;
-        if (read.operator()<std::uint32_t>(at)!=1) continue;
-        std::memcpy(g_ram+read.operator()<std::uint32_t>(at+8),bytes.data()+read.operator()<std::uint32_t>(at+4),
-                    read.operator()<std::uint32_t>(at+16));
-    }
-    constexpr unsigned owner=0x18000, actor=0x13000, gp=0x40000, sp=0x1000000;
-    // Vertical half-layout strips need more packet storage than horizontal ones.
-    // Keep the complete observed output clear of the gp-relative globals.
-    constexpr unsigned table=0x14000, start=0x15000, parts=0x16000, buffer=0x200000;
+    ee_fixture::load_retail_payload(elf,g_ram);
+    using namespace retail_fixture;
+    constexpr unsigned table=0x14000, start=0x15000, parts=0x16000;
     auto res=resources();
     auto src=source(res);
     std::memcpy(g_ram+start,res.bytes.data(),res.bytes.size());
@@ -325,6 +423,9 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
 #elif defined(AT1_RECIPE_MODE5)
     mode5_retail_test(res,src);
 #else
+#ifdef AT1_WAVE_FAMILY_VULKAN
+    effect_test::FamilyWitness pixels;
+#endif
 #ifdef AT1_RECIPE_WAVE_FAMILY
     constexpr std::pair<std::uint32_t,std::uint32_t> modes[]={{3,0},{4,0},{12,19},{17,0},{18,0xffffffffu},{19,8},{20,3},{21,4},{10,0},{10,1}};
 #else
@@ -348,20 +449,11 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
             (*src.projection)[3][0]= flags==0x2700 ? 1000.f : 2048.f;
             std::memcpy(g_ram+owner,input.effect.data(),input.effect.size());
             std::memcpy(g_ram+actor,input.actor.data(),input.actor.size());
-            auto state=recipe::read_wave(input.effect,input.actor);
+            auto state=recipe::read_input(recipe::Author::wave,input.effect,input.actor);
             assert(state);
-            const auto plan=recipe::plan_wave(*state,src.scene_output);
-            auto compiled=recipe::Compiler::compile(*state,src);
+            auto compiled=compile_effect(*state,src);
             assert(compiled && ld32(owner+88)==17 && ld8(owner+256)==0x17);
-            st32(gen::queue,buffer); st32(gen::queue+48,0);
-            st32(0xd01850,gen::queue);
-            st8(gp-26616,1); st8(gp-26615,flags&0x200 ? 1 : 0);
-            st16(gp-26614,256); st16(gp-26612,256); st8(gp-26610,8); st8(gp-26609,8);
-            st16(gp-26608,1); st16(gp-26606,31); st16(gp-26604,19); st16(gp-26602,610); st16(gp-26600,411);
-            Cpu c{}; c.budget=1000000;
-            std::memcpy(c.vu0.vf+20,&*src.projection,sizeof(*src.projection));
-            c.vu0.vf[0].w[3]=std::bit_cast<std::uint32_t>(1.f);
-            set32(c.r[16],owner); set32(c.r[29],sp); set32(c.r[28],gp);
+            auto c = retail_cpu(src, flags);
 #ifdef AT1_RECIPE_WAVE_FAMILY
             // The source caller reaches the hook after the dispatcher has
             // pushed its 16-byte frame. Binding runs before the first original
@@ -371,21 +463,17 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
             set32(bind_cpu.r[5],recipe::horizontal_wave_mode(mode,subtype) ? 1 : 0);
             st64(sp-8,0x130448);
             bind_source_camera(bind_cpu,src,owner);
-            auto bound=binding::bind_wave(bind_cpu,{src.scene,src.scissor},session);
-            assert(bound.value && bound.value->input.mode==mode && bound.value->input.subtype==subtype);
+            auto bound=binding::bind_author(binding::Author::wave,bind_cpu,{src.scene,src.scissor},session);
+            assert(bound.value && bound.value->owner==owner);
             assert(std::memcmp(g_ram+owner,input.effect.data(),input.effect.size())==0);
             assert(std::memcmp(g_ram+actor,input.actor.data(),input.actor.size())==0);
             auto wrong_axis=bind_cpu; wrong_axis.r[5].d[0]^=1;
-            assert(binding::bind_wave(wrong_axis,{src.scene,src.scissor},session).refusal==binding::Refusal::call);
-            compiled=std::move(bound.value->group);
+            assert(binding::bind_author(binding::Author::wave,wrong_axis,{src.scene,src.scissor},session).refusal==binding::Refusal::call);
+            compiled=std::move(*bound.value);
 #endif
-            struct Output { Resources *resources; std::optional<model::Group> group; } observed{&res,{}};
+            AuthorCapture observed{res};
             {
-                at1_effect_author::ScopedCapture witness({&observed,
-                    [](void *p,std::uint16_t ordinal) noexcept -> std::shared_ptr<const hse::IndexedImage> {
-                        assert(ordinal==11); return static_cast<Output*>(p)->resources->atlas;
-                    },
-                    [](void *p,model::Group &&group) noexcept { static_cast<Output*>(p)->group=std::move(group); }});
+                auto witness = observed.scope();
 #ifdef AT1_RECIPE_WAVE_FAMILY
                 set32(c.r[4],owner); set32(c.r[31],0x130448);
                 gen::unit_001F(c,183,0); // actual dispatcher and ELF jump table
@@ -395,9 +483,9 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
                 assert(c.pc==0x17f270 && c.r[29].w[0]==sp);
 #endif
             }
-            assert(ld32(owner+88)==(plan->reset_first_wave ? 0u : 17u));
-            assert(ld32(owner+56)==(plan->reset_first_wave ? 0u : 7u));
-            assert(ld64(owner+256)==((state->flags&~0xffULL)|static_cast<unsigned>(plan->publish_middle_alpha.value_or(0x17))));
+            assert(ld32(owner+88)==((flags&0x400) && n==0 ? 0u : 17u));
+            assert(ld32(owner+56)==((flags&0x400) && n==0 ? 0u : 7u));
+            assert(ld64(owner+256)==((state->flags&~0xffULL)|((flags&0x400) ? recipe::detail::middle_alpha(*state) : 0x17u)));
             if (compiled->passes.empty()) { assert(!observed.group); continue; }
             assert(observed.group && ld32(gen::queue)>buffer);
             const auto &cleared=std::get<model::Clear>(compiled->passes[0]);
@@ -438,7 +526,7 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
             }
             assert(consumer==compiled->passes.end());
 #ifdef AT1_WAVE_FAMILY_VULKAN
-            at1_wave_family_vulkan_compare(*observed.group,*compiled,state->mode,state->subtype);
+            pixels.compare(*observed.group,*compiled,state->mode,state->subtype);
 #endif
         }
     }
@@ -449,6 +537,7 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
 
 int main(int argc,char **argv) {
     cpu_test();
+    layer_identity_test();
     family_test();
 #ifdef AT1_RECIPE_MODE5
     mode5_cpu_test();

@@ -9,7 +9,7 @@
 
 namespace ps2::screen_record_source {
 inline void authenticate() {
-    if (!source_witness::matches<source_witness::Proof::screen_record>())
+    if (!source_witness::matches(source_witness::Proof::screen_record))
         throw std::runtime_error("Native screen record source changed");
 }
 inline unsigned address(unsigned at,unsigned bytes) {
@@ -45,8 +45,8 @@ inline void colored_strip(Cpu &c) {
     }
     // 2CEFB4 authors a 640×448 display gradient, after the world draws.
     // The other caller of this shared strip writer is not a viewport effect.
-    draw.viewport_space=c.r[31].w[0]==0x2cf810 && source==ram_address::offset(c.r[29].w[0]) &&
-        ld32(0x2cf808)==0x0c04413au && ld32(0x2cf80c)==0x03a0282du;
+    draw.projection=(c.r[31].w[0]==0x2cf810 && source==ram_address::offset(c.r[29].w[0]) &&
+        ld32(0x2cf808)==0x0c04413au && ld32(0x2cf80c)==0x03a0282du) ? screen_source::Projection::viewport : screen_source::Projection::scene;
     publish(c,draw);c.budget-=149;c.pc=c.r[31].w[0];
 }
 inline void textured_strip(Cpu &c) {

@@ -2,6 +2,7 @@
 
 #include "at1_ezmidi_sequence.hpp"
 #include "at1_sequence_time.hpp"
+#include "ps2/state.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -17,15 +18,9 @@ struct EffectPlayback {
     std::uint64_t tick_cost{};
     bool active{};
 
-    template <class Stream>
-    void state(Stream &stream) {
+    void state(ps2::state::Stream &stream) {
         time.state(stream);
-        stream.pod(group);
-        stream.pod(track);
-        stream.pod(cursor);
-        stream.pod(tick);
-        stream.pod(tick_cost);
-        stream.pod(active);
+        stream.fields(group, track, cursor, tick, tick_cost, active);
     }
 
     void start(unsigned effect_group, unsigned effect_track, std::uint64_t first_quantum,
@@ -83,14 +78,9 @@ struct MidiPlayback {
     std::uint32_t cursor{}, tempo = 500000, repeats{}, elapsed_ticks{};
     bool active{};
 
-    template <class Stream>
-    void state(Stream &stream) {
+    void state(ps2::state::Stream &stream) {
         time.state(stream);
-        stream.pod(cursor);
-        stream.pod(tempo);
-        stream.pod(repeats);
-        stream.pod(elapsed_ticks);
-        stream.pod(active);
+        stream.fields(cursor, tempo, repeats, elapsed_ticks, active);
     }
 
     void start(std::uint64_t first_quantum) {

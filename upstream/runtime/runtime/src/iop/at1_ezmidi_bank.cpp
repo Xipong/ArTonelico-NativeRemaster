@@ -1,84 +1,30 @@
 #include "at1_ezmidi_bank.hpp"
 
-#include <bit>
+#include "at1_ezmidi_bytes.hpp"
+
 #include <cstddef>
 #include <stdexcept>
-#include <string_view>
 
 namespace ps2::iop::at1_ezmidi {
 namespace {
 
-constexpr std::uint32_t missing = 0xffffffffu;
+using namespace bank_detail;
 constexpr std::size_t adpcm_block_bytes = 16;
 
 [[noreturn]] void malformed() {
     throw std::runtime_error("Invalid EzMIDI instrument bank");
 }
 
-class Bytes {
-public:
-    explicit Bytes(std::span<const std::uint8_t> data) : data_(data) {}
-
-    std::size_t size() const { return data_.size(); }
-
-    Bytes range(std::size_t offset, std::size_t length) const {
-        if (offset > size() || length > size() - offset) malformed();
-        return Bytes(data_.subspan(offset, length));
-    }
-
-    Bytes tail(std::size_t offset) const {
-        if (offset > size()) malformed();
-        return range(offset, size() - offset);
-    }
-
-    std::uint8_t u8(std::size_t offset) const { return range(offset, 1).data_[0]; }
-
-    std::int8_t s8(std::size_t offset) const { return std::bit_cast<std::int8_t>(u8(offset)); }
-
-    std::uint16_t u16(std::size_t offset) const {
-        const auto v = range(offset, 2).data_;
-        return std::uint16_t(v[0] | (std::uint16_t(v[1]) << 8));
-    }
-
-    std::uint32_t u32(std::size_t offset) const {
-        const auto v = range(offset, 4).data_;
-        return std::uint32_t(v[0]) | (std::uint32_t(v[1]) << 8) |
-               (std::uint32_t(v[2]) << 16) | (std::uint32_t(v[3]) << 24);
-    }
-
-    void require(std::size_t offset, std::string_view expected) const {
-        const auto actual = range(offset, expected.size()).data_;
-        for (std::size_t i = 0; i < expected.size(); ++i)
-            if (actual[i] != std::uint8_t(expected[i])) malformed();
-    }
-
-    Bytes chunk(std::size_t offset, std::string_view identifier) const {
-        const auto rest = tail(offset);
-        rest.require(0, "IECS");
-        rest.require(4, identifier);
-        const auto length = rest.u32(8);
-        if (length < 12) malformed();
-        return rest.range(0, length);
-    }
-
-private:
-    std::span<const std::uint8_t> data_;
-};
-
 class Table {
 public:
-    explicit Table(Bytes chunk) : chunk_(chunk) {
-        const auto last = chunk_.u32(12);
-        if (last >= (chunk_.size() - 16u) / 4u) malformed();
-        count_ = std::size_t(last) + 1u;
-    }
+    explicit Table(Bytes chunk) : chunk_(chunk), count_(table_count(chunk, 16, chunk.u32(12))) {}
 
     std::size_t size() const { return count_; }
 
     std::optional<Bytes> record(std::size_t index) const {
         if (index >= count_) return std::nullopt;
         const auto offset = chunk_.u32(16u + index * 4u);
-        if (offset == missing) return std::nullopt;
+        if (offset == absent) return std::nullopt;
         if (offset < 16u + count_ * 4u) malformed();
         return chunk_.tail(offset);
     }
@@ -160,11 +106,11 @@ InstrumentBank decode_instrument_bank(std::span<const std::uint8_t> header,
         if (start != expected_start || end <= start || end > body.size() ||
             end % adpcm_block_bytes || rate == 0 || loop > 1) malformed();
         bank.waves_.push_back({std::uint32_t(start / adpcm_block_bytes),
-                               std::uint32_t((end - start) / adpcm_block_bytes), rate, loop != 0});
+                               std::uint32_t((end - start) / adpcm_block_bytes), rate});
         expected_start = end;
     }
     const auto program_location = head.u32(20);
-    if (program_location != missing) {
+    if (program_location != absent) {
         const Table programs(source.chunk(program_location, "gorP"));
         const Table sets(source.chunk(head.u32(24), "tesS"));
         const Table midi_samples(source.chunk(head.u32(28), "lpmS"));
@@ -203,19 +149,17 @@ InstrumentBank decode_instrument_bank(std::span<const std::uint8_t> header,
                 if (record.low_note > record.high_note || record.high_note > 127) malformed();
             }
         }
-    } else if (head.u32(24) != missing || head.u32(28) != missing) {
+    } else if (head.u32(24) != absent || head.u32(28) != absent) {
         malformed();
     }
 
     const auto effect_location = head.u32(36);
-    if (effect_location != missing) {
+    if (effect_location != absent) {
         const auto effects = source.chunk(effect_location, "bteS");
         const auto directory_start = effects.u32(16);
         if (directory_start < 20) malformed();
         const auto directory = effects.tail(directory_start);
-        const auto last = directory.u32(0);
-        if (last >= (directory.size() - 4u) / 4u) malformed();
-        bank.effects_.resize(last + 1u);
+        bank.effects_.resize(table_count(directory, 4, directory.u32(0)));
         const auto directory_end = directory_start + (bank.effects_.size() + 1u) * 4u;
         for (std::size_t i = 0; i < bank.effects_.size(); ++i) {
             const auto start = directory.u32(4u + 4u * i);

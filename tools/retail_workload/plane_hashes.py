@@ -5,6 +5,10 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from native_state_layout import CURRENT_STATE_VERSION
 
 
 def inspect(path):
@@ -32,7 +36,7 @@ def inspect(path):
             return digest.hexdigest()
 
         magic, version, frame, section, count = fields('8sIQ8sI')
-        if magic != b'QAPLANES' or not 57 <= version <= 62 or not frame or section != b'surfaces' or not 0 < count <= 8192:
+        if magic != b'QAPLANES' or version != CURRENT_STATE_VERSION or not frame or section != b'surfaces' or not 0 < count <= 8192:
             raise ValueError('unsupported physical plane capture')
         bindings = [fields('QQIIIIB') for _ in range(count)]
         if fields('I') != (count,):

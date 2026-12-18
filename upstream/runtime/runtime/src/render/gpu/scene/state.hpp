@@ -120,12 +120,8 @@ struct Gen {
     std::optional<std::uint8_t> uniform_alpha;
     // Canvas can paint a physical color bank while keeping its alpha uniform.
     bool masked_canvas_ink{};
-    struct MotionHistory {
-        std::shared_ptr<OwnedScene> native;
-        std::uint64_t epoch{},layout{},depth_revision{};
-        std::size_t bytes{};
-    };
-    std::optional<MotionHistory> motion;
+    // The writable tape itself carries its epoch, chart and depth frontier.
+    std::shared_ptr<OwnedScene> motion;
     OwnedScene::SourcePaint source_paint;
     std::shared_ptr<const OwnedScene> published_scene;
     std::shared_ptr<const OwnedScene> pending_visual;
@@ -163,15 +159,6 @@ struct Gen {
     std::size_t last_motion_op{}; // one-based index of the latest typed draw on the live tape
     ResourcePrefixStamp motion_clean_color; // follows the actual native color bank, including COW
     bool motion_alpha_from_mover{};
-    const char *motion_refusal="no-complete-clear";
-    unsigned motion_reseeded{}, motion_no_history{};
-    struct PrefixAudit {
-        const char *frontier{}, *previous_refusal{};
-        std::uint64_t color_resource{},depth_resource{};
-        unsigned command{},color_format{},depth_format{},flags{};
-        unsigned color_reset{}, depth_reset{}, host_import{}, other_import{};
-        unsigned full_solid{}, solid_alpha{}, solid_flags{}, solid_modes{};
-    } motion_prefix_audit;
     int w = 0, h = 0;
     std::uint32_t logical_w = 0, logical_h = 0, scale = 0;
     bool widescreen = false;
@@ -289,29 +276,31 @@ struct LOp {
     std::uint64_t picture{}, picture_layout{}; // only SceneSeal, before scene_extent
     std::uint64_t motion_epoch{};
     std::optional<std::array<std::uint8_t,4>> motion_clear; // full RGBA + Z=0 overwrite
-    std::uint32_t param = 0, run_first = 0, run_count = 0;
+    std::uint32_t param = 0;
+    std::optional<std::uint32_t> run; // Draw owns one raster run or only attachment clears.
     bool read_shared_depth = false; // VisualResolve orders a read of both resource identities
     bool motion_marked = false, motion_owner_written = false;
     bool motion_seed = false;
     bool motion_reset_color = false, motion_reset_z = false; // complete original solid coverage
     bool full_exact_depth_write = false; // paired native raster replaces the entire plane unconditionally
-    bool motion_full_solid = false; // bounded audit of ABE/coverage, not overwrite authority
+    bool motion_full_solid = false; // Full coverage alone does not grant overwrite authority.
     std::uint64_t canvas_content_key{};
     bool canvas_preserve_alpha{};
     at1::native_ui::VisualOwner canvas_owner{};
     bool ui_canvas = false; // authored color-only ink, independent of packed source memory
     std::uint32_t rect[4] = {};
-    bool clear = false;
-    bool src_frozen = false;
     bool destination_snapshot = false;
     std::uint8_t snapshot_consumer_distance{}; // Copy/SourceCopy to its owning Draw
     bool copy_color = true, copy_exact_depth = false; // Copy only; independent destination planes
-    bool snapshot_shape = false; // Copy for one ordinary, unrelocated composition shape
     bool backdrop = false, clear_color = false, clear_depth = false;
     std::uint32_t clear_rgba{}; // RGBA bytes as stored by the color attachment
     std::uint16_t snapshot_probe = 0;
     At1VkDescriptorSet canvas_group = nullptr;
+    // Single draws stay inline. Only runs own an earlier contiguous prefix.
     std::shared_ptr<WorldInstance> world;
+    std::size_t world_first{};
+    std::uint32_t world_count{};
+    template<class F> void for_each_world(F visit) const;
     std::shared_ptr<scene_source::WorldUvValue> world_uv;
     std::shared_ptr<const SceneSurfaceValue> surface;
     std::shared_ptr<const std::vector<std::uint32_t>> rgb24;
@@ -325,8 +314,8 @@ bool retains_raster_draw(const LOp &op);
 
 inline bool owns_motion_prefix(const LOp &op) noexcept {
     const auto &g=*op.g;
-    return g.motion && g.motion->native && g.depth_owner && g.motion->epoch==op.motion_epoch &&
-        g.motion->depth_revision==g.depth_owner->motion_revision && g.motion->layout==op.picture_layout;
+    return g.motion && g.depth_owner && g.motion->continuity==op.motion_epoch &&
+        g.motion->depth_revision==g.depth_owner->motion_revision && g.motion->layout_generation==op.picture_layout;
 }
 
 // Conditions are checked at the ordered cursor, after the operations that
@@ -393,21 +382,33 @@ struct SceneWork {
     std::vector<MaterialSource> material_sources;
     std::vector<Run> runs;
     std::vector<LOp> ops;
+    std::vector<std::shared_ptr<WorldInstance>> world_draws;
     std::size_t planned_clears{}, device_work_end{};
-    std::uint32_t frozen_frontier=~0u;
-    std::unordered_map<std::uint64_t,std::unordered_map<std::uint32_t,std::shared_ptr<DecodedTexture>>> frozen_sources;
     struct WorldResourceKey {
         std::uint64_t lifetime{},resource{},variant{};
-        auto operator<=>(const WorldResourceKey &) const = default;
+        bool operator==(const WorldResourceKey &) const = default;
     };
-    WorldMeshCache<WorldResourceKey,scene_source::WorldGeometry,WorldMesh> world_resources;
+    using WorldKey=std::pair<std::uint64_t,std::uint64_t>;
+    struct WorldHash {
+        std::size_t operator()(WorldKey key) const noexcept {
+            const std::array words{key.first,key.second};
+            return XXH3_64bits(words.data(),sizeof(words));
+        }
+        std::size_t operator()(WorldResourceKey key) const noexcept {
+            const std::array words{key.lifetime,key.resource,key.variant};
+            return XXH3_64bits(words.data(),sizeof(words));
+        }
+    };
+    WorldMeshCache<WorldResourceKey,scene_source::WorldGeometry,WorldMesh,WorldHash> world_resources;
     struct WorldInstancePool;
     struct WorldState {
+        std::pair<const WorldKey,WorldState> *following{};
+        decltype(world_resources)::Cursor mesh;
         std::uint64_t resource{};
         std::shared_ptr<const WorldProgram> program;
         std::shared_ptr<WorldMaterial> material;
-        std::array<std::uint32_t,kSetupWords> material_setup{};
-        std::array<std::uint32_t,8> material_mips{};
+        std::array<std::uint32_t,kSceneRasterWords> material_setup{};
+        std::uint32_t material_mip_policy{};
         std::optional<std::array<std::int32_t,4>> material_atlas_cell;
         std::shared_ptr<const scene_source::WorldGeometry> material_geometry;
         bool material_qmap{},material_authored_chart{};
@@ -420,7 +421,27 @@ struct SceneWork {
         // admission neither scans nor evicts the live source backlog.
         std::shared_ptr<WorldInstancePool> instances;
     };
-    std::map<std::pair<std::uint64_t,std::uint64_t>,WorldState> world_states;
+    // A model's parts normally arrive in the same order as the preceding
+    // publication. One checked successor skips a random table probe, and
+    // recovers immediately after a changed, skipped or repeated part.
+    struct WorldPublications {
+        using Table=std::unordered_map<WorldKey,WorldState,WorldHash>;
+        Table entries;
+        WorldState *last{};
+        Table::value_type *find(const WorldKey &key) {
+            if(last && last->following && last->following->first==key)return last->following;
+            const auto prior=entries.find(key);
+            return prior==entries.end() ? nullptr : &*prior;
+        }
+        WorldState &admit(const WorldKey &key,Table::value_type *entry) {
+            if(!entry)entry=&*entries.try_emplace(key).first;
+            if(last)last->following=entry;
+            last=&entry->second;
+            return *last;
+        }
+        void clear() {last=nullptr;entries.clear();}
+        void retire(const WorldRetirements &);
+    } world_states;
     // Index immutable replacements independently of mutable world instances.
     // Only actual material/history leases keep their GPU allocations alive.
     struct WorldImageKey {
@@ -433,13 +454,9 @@ struct SceneWork {
     WorldImageKey world_image_cursor{};
     std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages,effect_camera_pages;
     WorldVertexPages world_vertex_pages;
-    struct AuthoredWork {
-        std::shared_ptr<const void> owned;
-        RecordSceneWork record;
-        std::shared_ptr<const ::at1::effect_author::Group> motion;
-        std::uint64_t motion_layout{};
-        std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident;
-    };
+    struct Effect { OwnedScene::Authored resident; std::uint64_t layout; };
+    struct Callback { std::shared_ptr<const void> owned; RecordSceneWork record; };
+    using AuthoredWork=std::variant<Effect,Callback>;
     std::vector<AuthoredWork> authored;
     // Composition admission and geometry storage outlive submit-local commands.
     // Epoch changes retire a replaced world or device, never an output frame.
@@ -449,12 +466,25 @@ struct SceneWork {
         OwnedScene::World world;
         std::size_t ordinal{};
         std::uint64_t seen{};
+        std::int64_t resource_since{};
     };
-    std::map<std::pair<std::uint64_t,std::uint64_t>,VisualRosterEntry> visual_roster;
+    using VisualRoster=std::unordered_map<WorldKey,VisualRosterEntry,WorldHash>;
+    VisualRoster visual_roster;
+    // The usual publication visits the preceding roster in order. Checked
+    // hints are not owners and cannot outlive this roster or affect retirement.
+    std::vector<VisualRoster::value_type *> visual_order,visual_order_next;
+    void clear_visual_roster() {
+        visual_order.clear();visual_order_next.clear();visual_roster.clear();
+    }
+    // A competing physical plane does not become valid between adjacent
+    // World writes unless a bank has a new depth publication.
+    std::weak_ptr<SceneDepth> invalidated_depth_owner;
+    void reset_depth_write_proof() {invalidated_depth_owner.reset();}
     struct CanvasRosterEntry {
         OwnedScene::Canvas canvas;
         std::size_t ordinal{};
         std::uint64_t seen{};
+        std::size_t occurrences{}; // counted by the first piece of each owner
     };
     // An authored widget may emit several ordered pieces with the same logical owner.
     // Each occurrence needs its own visibility/content history, even when it overlaps.
@@ -656,6 +686,11 @@ struct SceneWork {
     std::uint64_t cap_bytes = 768ull << 20;
 };
 extern SceneWork LV;
+template<class F> inline void LOp::for_each_world(F visit) const {
+    if (world_count>1)
+        for (const auto &node:std::span(LV.world_draws).subspan(world_first,world_count-1)) visit(node);
+    visit(world);
+}
 
 extern NativeDepthSync native_depth_sync;
 
@@ -665,29 +700,18 @@ struct SceneAuthoredDepth {
     SceneDepth &target;
     At1VkTexture floating;
     unsigned width,height;
-    enum class Write { none, deferred };
-    Write write;
+    bool writes;
 
-    SceneAuthoredDepth(SceneDepth &target,At1VkTexture floating,unsigned width,unsigned height,
-                       bool writes)
-        : target(target),floating(floating),width(width),height(height),
-          write(writes ? Write::deferred : Write::none) {}
-
-    At1VkTexture exact_attachment() const noexcept {
-        return nullptr;
-    }
     void before(At1VkEncoder encoder) const {
         // A saturated 32-bit integer can carry information absent from D32.
         // Publish an intervening change before another authored group could
         // return that texel to the same float value. Ordinary <=24-bit scene
         // depth has no such history dependency.
-        if (write!=Write::none && !target.z24_range)
+        if (writes && !target.z24_range)
             target.ensure_integer(encoder,width,height,floating);
     }
-    void after(At1VkEncoder encoder) const {
-        (void)encoder;
-        if (write==Write::none) return;
-        target.mark_native_depth_write();
+    void after() const {
+        if (writes) target.mark_native_depth_write();
     }
 };
 
@@ -732,7 +756,6 @@ struct Scene {
     }
     const char *reason = "no full clear";
     std::uint32_t culprit[6] = {};
-    std::uint64_t last_wide_source = 0;
     bool selection_allows_motion = false;
     bool selection_allows_pointer = false;
     bool selection_live=false;

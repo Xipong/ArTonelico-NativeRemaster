@@ -36,9 +36,7 @@ void prepare(int phase,int count) {
 }
 int main(int argc,char**argv) {
  try {
- check(argc==2,"private ELF argument");std::ifstream in(argv[1],std::ios::binary);
- std::vector<char>b((std::istreambuf_iterator<char>(in)),{});
- check(b.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
+ check(argc==2,"private ELF argument");ee_fixture::load_retail_payload(argv[1],g_ram);
  // Real template table, not a coordinate approximation copied from Items.
  const unsigned spec=0x58f058+5*24;
  check(ld32(spec)==0x429510 && ld32(spec+4)==5 && ld32(spec+8)==4 &&

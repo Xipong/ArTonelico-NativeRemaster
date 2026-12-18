@@ -1,3 +1,4 @@
+#include "fixtures/ram_probe.hpp"
 #include "at1_save_phase_art.hpp"
 #include <cassert>
 #include <fstream>
@@ -76,13 +77,13 @@ int main(int argc,char **argv) {
     bool late=false;
     const auto later=[&] {
         late=false;
-        return defer_ram_write(unrelated,1,[&](std::uint8_t *p){late=true;*p=31;});
+        publish_ram_probe(unrelated,1,[&](std::uint8_t *p){late=true;*p=31;});
     };
-    const auto rejected=later();
+    later();
     const auto rejected_revision=revisions::revision(g_ram,proof);
     art::before_pack(c); // mismatched return chain
     assert(!late && revisions::revision(g_ram,proof)==rejected_revision);
-    ram_observe_through(rejected);
+    ram_observe(unrelated,1);
     assert(late);
 
     store(stack+80,0x134b98);
@@ -97,15 +98,15 @@ int main(int argc,char **argv) {
 
     bool pixel=false;
     const auto far_end=rgb+art::bytes-4;
-    defer_ram_write(far_end,1,[&](std::uint8_t *p){pixel=true;*p=109;});
-    const auto matched=later();
+    publish_ram_probe(far_end,1,[&](std::uint8_t *p){pixel=true;*p=109;});
+    later();
     const auto stock_revision=revisions::revision(g_ram,proof);
     art::before_pack(c);
     // Even the last macroblock is needed for the full-frame guard, but
     // unrelated later writes are not. Wrong stock pixels cannot be edited.
     assert(pixel && g_ram[far_end]==109 && !late && revisions::revision(g_ram,proof)==stock_revision);
     assert(g_ram[rgb+art::offset(art::x0,art::y0)]==0);
-    ram_observe_through(matched);
+    ram_observe(unrelated,1);
     assert(late);
 
     if(argc==3) {
@@ -129,10 +130,10 @@ int main(int argc,char **argv) {
         };
         assert(matches());
         const auto before=revisions::revision(g_ram,proof);
-        const auto stock=later();
+        later();
         assert(art::draw_source(stack,image,pack));
         assert(!late && !matches() && revisions::revision(g_ram,proof)==before+1 && g_ram[watched+3]==alpha);
-        ram_observe_through(stock);
+        ram_observe(unrelated,1);
         assert(late);
     }
     std::cout<<"save RGB writer: exact subscribed overlaps, no-op/rejection, alpha and deferred isolation; stock_draw_source="

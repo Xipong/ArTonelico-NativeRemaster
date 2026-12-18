@@ -230,9 +230,9 @@ bool FileLock::take(const std::string &file, bool &busy, std::string &why, bool 
             CloseHandle(h);
             return false;
         }
-        // Do not mark it delete-pending while it is held. A legacy runner must get a sharing violation, not access denied
-        // (which it interprets as a filesystem that cannot lock, and may then mount the card without a lock).
-        remove_on_release_ = true;
+        // Only request removal after verifying that the handle is a regular file.
+        FILE_DISPOSITION_INFO disposition{TRUE};
+        SetFileInformationByHandle(h, FileDispositionInfo, &disposition, sizeof disposition);
     }
     handle_ = reinterpret_cast<std::intptr_t>(h);
     return true;
@@ -268,13 +268,7 @@ bool FileLock::take(const std::string &file, bool &busy, std::string &why, bool 
 void FileLock::release() {
     if (handle_ == -1) return;
 #ifdef _WIN32
-    const auto h = reinterpret_cast<HANDLE>(handle_);
-    if (remove_on_release_) {
-        FILE_DISPOSITION_INFO disposition{TRUE};
-        SetFileInformationByHandle(h, FileDispositionInfo, &disposition, sizeof disposition);
-        remove_on_release_ = false;
-    }
-    CloseHandle(h);
+    CloseHandle(reinterpret_cast<HANDLE>(handle_));
 #else
     ::close(static_cast<int>(handle_));
 #endif

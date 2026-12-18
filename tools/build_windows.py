@@ -7,7 +7,7 @@ isolated runs; each invocation still publishes its own source-bound output.
 """
 from __future__ import annotations
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from functools import cache
 
 import errno
@@ -23,7 +23,6 @@ import shutil
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 
 
@@ -76,42 +75,9 @@ def digest(path: Path) -> str:
     return h.hexdigest()
 
 
-def hook_script(mode: str) -> Path:
-    return Path(__file__).resolve().with_name('instrument_' + mode + '_units.py')
-
-
-@contextmanager
-def native_tool_imports(directory):
-    """Keep a SOURCE checkout's sibling imports inside that source boundary."""
-    names = {path.stem for path in directory.glob('*.py')}
-    previous = {name: sys.modules.pop(name) for name in names if name in sys.modules}
-    search = sys.path[:]
-    try:
-        sys.path.insert(0, str(directory))
-        yield
-    finally:
-        sys.path[:] = search
-        for name in names:
-            sys.modules.pop(name, None)
-        sys.modules.update(previous)
-
-
-
-
 _NATIVE_SOURCES = load_tool(Path(__file__).with_name('native_sources.py'))
-input_source_profiles = _NATIVE_SOURCES.input_source_profiles
-DESKTOP_NATIVE_SOURCES = _NATIVE_SOURCES.DESKTOP_NATIVE_SOURCES
-RECIPE_DESKTOP_NATIVE_SOURCES = _NATIVE_SOURCES.RECIPE_DESKTOP_NATIVE_SOURCES
-SYSTEM_NATIVE_SOURCES = _NATIVE_SOURCES.SYSTEM_NATIVE_SOURCES
-UI_INSTRUMENTATION_SOURCES = _NATIVE_SOURCES.UI_INSTRUMENTATION_SOURCES
-NAME_NATIVE_SOURCES = _NATIVE_SOURCES.NAME_NATIVE_SOURCES
-TEXTURE_LABEL_NATIVE_SOURCES = _NATIVE_SOURCES.TEXTURE_LABEL_NATIVE_SOURCES
-BATTLE_NATIVE_SOURCES = _NATIVE_SOURCES.BATTLE_NATIVE_SOURCES
-HD_NATIVE_SOURCES = _NATIVE_SOURCES.HD_NATIVE_SOURCES
-SLICE_NATIVE_SOURCES = _NATIVE_SOURCES.SLICE_NATIVE_SOURCES
-GAME_DATA_NATIVE_SOURCES = _NATIVE_SOURCES.GAME_DATA_NATIVE_SOURCES
 ADX_SOURCES = _NATIVE_SOURCES.ADX_SOURCES
-native_profile_sources = _NATIVE_SOURCES.native_profile_sources
+HD_NATIVE_SOURCES = _NATIVE_SOURCES.HD_NATIVE_SOURCES
 
 TEXTURE_LABEL_PROFILE = 'config/game-bindings/slps-25604-texture-labels.json'
 TEXTURE_LABEL_TOOLS = ('tools/build_native_labels.py',
@@ -129,7 +95,6 @@ TEXTURE_LABEL_DEPENDENCIES = (
     'config/game-bindings/slps-25604-ui.json',
     'tools/native_input_plan.py', 'tools/native_service_plan.py',
     'tools/native_visual_plan.py',
-    'tools/native_plan.py', 'tools/input_source_profiles.py',
 )
 
 
@@ -147,15 +112,14 @@ EMBEDDED_ENTRY_SOURCES = (
 )
 
 
-def bind_native_sources(project: Path, runtime: Path, mappings: dict) -> dict:
-    """Bind canonical sources to the runtime mirrors selected by the consumer."""
-    sources = {**mappings, **{p: p for p in _NATIVE_SOURCES.DIRECT_NATIVE_SOURCES}}
-    result = {}
-    for public, staged in sources.items():
-        expected = digest(_NATIVE_SOURCES.source_file(project, public))
-        if public != staged and digest(_NATIVE_SOURCES.source_file(runtime, staged)) != expected:
-            raise ValueError('canonical native/runtime source mismatch: ' + staged)
-        result[public] = expected
+def bind_native_sources(project: Path, runtime: Path) -> dict:
+    """Hash each canonical path once and compare detached runtime inputs."""
+    sources = _NATIVE_SOURCES
+    result = {name: digest(sources.source_file(project, name)) for name in sources.CANONICAL_SOURCES}
+    if runtime.absolute() != (project / sources.RUNTIME_PREFIX).absolute():
+        for name in sources.RUNTIME_MODULES:
+            if digest(sources.source_file(runtime, name)) != result[sources.RUNTIME_PREFIX + name]:
+                raise ValueError('canonical native/runtime source mismatch: ' + name)
     ui_layout_tools().check_generated(project, runtime)
     resource_profile(project).validate_manifest(project)
     return result
@@ -164,7 +128,7 @@ def bind_native_sources(project: Path, runtime: Path, mappings: dict) -> dict:
 def validate_native_sources(runtime: Path) -> dict:
     for name in (*_NATIVE_SOURCES.SCENE_CAMERA_HEADERS, *ADX_SOURCES, 'host/game_data_boot.hpp'):
         _NATIVE_SOURCES.source_file(runtime, name)
-    return bind_native_sources(Path(__file__).resolve().parents[1], runtime, native_profile_sources())
+    return bind_native_sources(Path(__file__).resolve().parents[1], runtime)
 
 
 def resource_profile(project: Path | None = None):
@@ -199,16 +163,26 @@ def ui_source_profile(project: Path | None = None) -> dict:
             'path': UI_PROFILE_SOURCE, 'validator_sha256': digest(project / UI_PROFILE_VALIDATOR)}
 
 
+def ui_profile_binding(project: Path) -> dict:
+    """Bind the profile and validator for both build receipts and source packages."""
+    return {'profile': ui_source_profile(project), 'sources': {
+        name: file_binding(project / name) for name in (UI_PROFILE_SOURCE, UI_PROFILE_VALIDATOR)}}
+
+
+def matches_ui_profile(record: dict, expected: dict) -> bool:
+    inputs = record.get('input', {})
+    return (record.get('source_profile') == expected
+            and inputs.get('profile_id') == expected['id']
+            and inputs.get('profile_sha256') == expected['sha256'])
+
+
 def validate_ui_profile_receipt(generated: Path, native: dict, project: Path | None = None) -> dict:
     project = project or Path(__file__).resolve().parents[1]
-    expected = ui_source_profile(project)
+    binding = ui_profile_binding(project)
     record = read_native_compilation(generated, native, project)['stages']['ui_text']
-    if (record.get('source_profile') != expected or
-            record.get('input', {}).get('profile_id') != expected['id'] or
-            record.get('input', {}).get('profile_sha256') != expected['sha256']):
+    if not matches_ui_profile(record, binding['profile']):
         raise ValueError('UI source profile/validator binding drift')
-    return {'profile': expected, 'sources': {
-        name: file_binding(project / name) for name in (UI_PROFILE_SOURCE, UI_PROFILE_VALIDATOR)}}
+    return binding
 
 
 def validate_pipeline_receipts(generated: Path, runtime: Path, native: dict, project: Path | None = None):
@@ -339,6 +313,15 @@ _DIRECTIVE_CACHE_LIMIT = 4096
 
 def _scan_include_directives(data: bytes) -> tuple[str, ...]:
     text = data.decode('utf-8').replace('\\\n', '')
+    # Generated units put a few includes before hundreds of KB of code.
+    # After line splicing no directive can start past the last '#'. A block
+    # comment may span that line and join tokens, so keep the full scan then.
+    last = text.rfind('#')
+    if last < 0:
+        return ()
+    end = text.find('\n', last)
+    if end >= 0 and text.find('/*', 0, end) < 0:
+        text = text[:end]
     text = re.sub(r'/\*.*?\*/|//[^\n]*', '', text, flags=re.S)
     return tuple(re.findall(r'^\s*#\s*include\s+([^\n]+)', text, flags=re.M))
 
@@ -489,7 +472,7 @@ def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, 
 
 
 def read_native_compilation(generated, native, project=None):
-    from aot_stage import (COMPILATION_RECEIPT, file_hashes, load_binding, read_inputs,
+    from aot_stage import (COMPILATION_RECEIPT, generated_hashes, load_binding,
                            source_inventory, validate_compilation_record)
     project = Path(project) if project is not None else Path(__file__).resolve().parents[1]
     path = generated / COMPILATION_RECEIPT
@@ -501,9 +484,9 @@ def read_native_compilation(generated, native, project=None):
     record = validate_compilation_record(load_binding(path), elf_sha=native.get('elf_sha256'),
                                          source_hashes=sources)
     same_binding(record['sources'], sources, 'native compilation source closure')
-    files = read_inputs(generated)
+    files = generated_hashes(generated)
     files.pop(COMPILATION_RECEIPT)
-    if file_hashes(files) != record['output']:
+    if files != record['output']:
         raise ValueError('native compilation final generated inventory drift')
     return record
 
@@ -627,12 +610,6 @@ def main() -> int:
     project = Path(__file__).resolve().parents[1]
     vulkan = load_tool(Path(__file__).with_name('build_vulkan.py'))
     vulkan_cache = vulkan.shared_cache_dir(sdk / 'at1-vulkan-target')
-    vulkan_library = vulkan.build(project=project, target=vulkan.WINDOWS_TARGET,
-                             target_dir=vulkan_cache, linker=compiler, jobs=args.jobs)
-    receipt['graphics'] = {'implementation': 'at1-vulkan',
-                           'library': {'path': str(vulkan_library), **file_binding(vulkan_library)},
-                           'cargo_lock_sha256': digest(project / 'upstream/runtime/engine/vulkan/Cargo.lock'),
-                           'sources': vulkan.source_binding(project)}
     font_tools = font_profile_tools()
     entrypoint_files = (*EMBEDDED_ENTRY_SOURCES, font_tools.READER, font_tools.TOOL)
     receipt['entrypoint'] = EMBEDDED_PLAYER_ENTRY
@@ -714,6 +691,8 @@ def main() -> int:
                     'compile_policy': 'Release;C++20;-ffp-contract=off;at1-native-pc-v1',
                     **optimization.cache_identity(),
                 }))
+        finish_renderer = workspace_stack.enter_context(vulkan.prepare_player(
+            project=project, target_dir=vulkan_cache, linker=compiler, jobs=args.jobs))
         generation_started = time.monotonic()
         receipt['translation_cache'] = workspace_tools.translate_raw(
             translator, elf, entries, retail_aot_args(source_hash), raw, run,
@@ -754,6 +733,13 @@ def main() -> int:
             print(f'[build-cache] {workspace.root} ({"warm" if workspace.reused else "cold"}), jobs={args.jobs}', flush=True)
         else:
             receipt['build_workspace'] = {'mode': 'disabled'}
+        wait_started = time.monotonic()
+        vulkan_library, receipt['timings']['vulkan_seconds'] = finish_renderer()
+        receipt['timings']['vulkan_wait_seconds'] = round(time.monotonic() - wait_started, 3)
+        receipt['graphics'] = {'implementation': 'at1-vulkan',
+                               'library': {'path': str(vulkan_library), **file_binding(vulkan_library)},
+                               'cargo_lock_sha256': digest(project / 'upstream/runtime/engine/vulkan/Cargo.lock'),
+                               'sources': vulkan.source_binding(project)}
         profile_snapshot = optimization.stage_profile(build.parent / 'pgo-inputs')
         profile_windows = winpath(profile_snapshot) if profile_snapshot else None
         if optimization.generate is not None:

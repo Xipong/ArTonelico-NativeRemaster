@@ -83,15 +83,42 @@ class Registry {
     }
 
     std::map<unsigned,Model> models;
-    std::map<unsigned,unsigned> common_owners;
-    std::array<std::set<unsigned>,3> indices;
+    std::map<unsigned,Model *> common_owners;
     std::uint64_t last_lifetime{};
 
-    std::set<unsigned> &index(DrawClass type) { return indices[unsigned(phase(type))]; }
+    // The collection visits the same authored range in several phases.
+    // Index just this range on demand. A callback can change the range,
+    // reclassify a model or reuse its address before a pass resumes.
+    ModelRange range{};
+    std::vector<Model *> rows;
+    std::array<std::vector<unsigned>,3> indices;
+    void select(ModelRange requested) {
+        requested.first=ram_address::offset(requested.first);
+        if(requested.first==range.first && requested.count==range.count)return;
+        range={};
+        rows.assign(requested.count,nullptr);
+        for(auto &list:indices)list.clear();
+        const auto end=requested.address(requested.count);
+        for(auto it=models.lower_bound(requested.first);it!=models.end() && it->first<end;++it) {
+            const auto displacement=it->first-requested.first;
+            if(displacement%model_stride)continue;
+            const auto ordinal=displacement/model_stride;
+            rows[ordinal]=&it->second;
+            indices[unsigned(phase(it->second.type))].push_back(ordinal);
+        }
+        range=requested;
+    }
 
 public:
+    Registry()=default;
+    Registry(Registry &&)=default;
+    Registry &operator=(Registry &&)=default;
+
     Model *find(unsigned address) {
-        const auto it=models.find(ram_address::offset(address));
+        address=ram_address::offset(address);
+        const auto offset=address-range.first;
+        if(offset<range.count*model_stride && offset%model_stride==0)return rows[offset/model_stride];
+        const auto it=models.find(address);
         return it==models.end() ? nullptr : &it->second;
     }
 
@@ -101,17 +128,10 @@ public:
             throw std::runtime_error("invalid native model identity");
         const auto [it,inserted]=models.try_emplace(address,Model{address,type,program,ready,ready,false,0,0,
             {},0,CameraFacing::scene,0,{},{}});
-        if(inserted) {
-            try { index(type).insert(address); }
-            catch(...) { models.erase(it); throw; }
-            it->second.lifetime=++last_lifetime;
-        }
+        auto &model=it->second;
+        if(inserted || phase(model.type)!=phase(type))range={};
+        if(inserted)model.lifetime=++last_lifetime;
         else {
-            auto &model=it->second;
-            if(phase(model.type)!=phase(type)) {
-                index(type).insert(address);
-                index(model.type).erase(address);
-            }
             model.type=type;
             model.program=program;
             if(ready && !model.ready)model.enabled=true;
@@ -124,7 +144,7 @@ public:
         if(it==models.end())return false;
         const bool ready=it->second.ready;
         if(it->second.common)common_owners.erase(it->second.common);
-        index(it->second.type).erase(it->first);
+        range={};
         models.erase(it);
         return ready;
     }
@@ -134,8 +154,8 @@ public:
         common=ram_address::offset(common);
         if(!model || common<16 || (common&15) || common>kRamSize-832)
             throw std::runtime_error("invalid native model appearance binding");
-        const auto [owner,inserted]=common_owners.try_emplace(common,model->address);
-        if(!inserted && owner->second!=model->address)
+        const auto [owner,inserted]=common_owners.try_emplace(common,model);
+        if(!inserted && owner->second!=model)
             throw std::runtime_error("HiP Common has multiple model owners");
         if(model->common && model->common!=common)common_owners.erase(model->common);
         model->common=common;
@@ -144,8 +164,7 @@ public:
 
     Model *model_for_common(unsigned common) {
         const auto owner=common_owners.find(ram_address::offset(common));
-        if(owner==common_owners.end())return nullptr;
-        return find(owner->second);
+        return owner==common_owners.end() ? nullptr : owner->second;
     }
 
     ModelAppearance *appearance_for(unsigned common) {
@@ -153,17 +172,14 @@ public:
         return nullptr;
     }
 
-    unsigned next(ModelRange range,unsigned ordinal,CollectionPhase phase) const {
-        const auto begin=ram_address::offset(range.first);
-        const auto &members=indices[unsigned(phase)];
-        auto candidate=members.lower_bound(begin+model_stride*ordinal);
-        const auto end=begin+model_stride*range.count;
-        while(candidate!=members.end() && *candidate<end) {
-            const auto displacement=*candidate-begin;
-            if(displacement%model_stride==0)return displacement/model_stride;
-            ++candidate;
-        }
-        return range.count;
+    unsigned next(ModelRange requested,unsigned ordinal,CollectionPhase phase,Model **selected=nullptr) {
+        if(ordinal>=requested.count)return requested.count;
+        select(requested);
+        const auto &list=indices[unsigned(phase)];
+        const auto at=std::lower_bound(list.begin(),list.end(),ordinal);
+        if(at==list.end())return range.count;
+        if(selected)*selected=rows[*at];
+        return *at;
     }
 
     void state(state::Stream &s) {
@@ -213,8 +229,12 @@ inline void publish(unsigned address,unsigned type,unsigned program,bool ready=t
 }
 inline bool retire(unsigned address) { return registry.retire(address); }
 inline void prepare_bounds(unsigned address,const Bounds &bounds) {
-    if(!registry.find(address))publish(address,unsigned(DrawClass::foreground),1,false);
-    registry.find(address)->bounds=bounds;
+    auto *model=registry.find(address);
+    if(!model) {
+        publish(address,unsigned(DrawClass::foreground),1,false);
+        model=registry.find(address);
+    }
+    model->bounds=bounds;
 }
 inline const Bounds &bounds_at(unsigned address) {
     if(const auto *model=registry.find(address))return model->bounds;
@@ -311,19 +331,15 @@ inline Pass &begin(int thread,std::uint32_t frame,std::uint32_t return_pc,ModelR
     if(find(thread,frame))throw std::runtime_error("native model collection already active");
     const auto free=std::find_if(passes.begin(),passes.end(),[](const auto &pass){return !pass.active;});
     auto *slot=free==passes.end() ? &passes.emplace_back() : &*free;
+    auto entries=std::move(slot->entries);
+    *slot={};
+    slot->entries=std::move(entries);
     slot->thread=thread;
     slot->frame=frame;
     slot->return_pc=return_pc;
     slot->active=true;
     slot->models=models;
     slot->clock_remaining=clock_remaining;
-    slot->ordinal=0;
-    slot->material=~0u;
-    slot->background_factor=0;
-    slot->drew=slot->has_sorted=slot->have_depth=false;
-    slot->near_depth=slot->far_depth=slot->depth_scale=0;
-    slot->entries.clear();
-    slot->rewind();
     return *slot;
 }
 
@@ -340,23 +356,11 @@ inline void reset() {
 inline void source_state(state::Stream &s) {
     s.tag("modelcol");
     const auto record=[&](Pass &pass) {
-        s.pod(pass.thread);
-        s.pod(pass.frame);
-        s.pod(pass.return_pc);
-        s.pod(pass.models.first);
-        s.pod(pass.models.count);
-        s.pod(pass.clock_remaining);
-        s.pod(pass.ordinal);
-        s.pod(pass.material);
-        s.pod(pass.background_factor);
-        s.pod(pass.drew);
-        s.pod(pass.has_sorted);
-        s.pod(pass.have_depth);
-        s.pod(pass.near_depth);
-        s.pod(pass.far_depth);
-        s.pod(pass.depth_scale);
-        s.pod(pass.cursor);
-        s.pod(pass.next_depth);
+        s.fields(pass.thread,pass.frame,pass.return_pc);
+        s.fields(pass.models.first,pass.models.count,pass.clock_remaining,pass.ordinal);
+        s.fields(pass.material,pass.background_factor,pass.drew,pass.has_sorted);
+        s.fields(pass.have_depth,pass.near_depth,pass.far_depth,pass.depth_scale);
+        s.fields(pass.cursor,pass.next_depth);
         s.vec(pass.entries);
     };
     if(s.saving()) {

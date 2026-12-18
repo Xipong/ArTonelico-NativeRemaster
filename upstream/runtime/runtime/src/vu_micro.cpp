@@ -3,7 +3,6 @@
 #include "vif.hpp"
 #include "hw.hpp"
 #include "ps2/fpu.hpp"
-#include "ps2/os.hpp"
 #include "ps2/system.hpp"
 #include "ps2/vu.hpp"
 #include "ps2/vu_ops.hpp"
@@ -17,14 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <memory>
-#include <utility>
-#include <string>
 #include <stdexcept>
-#include <unordered_map>
-#include <unordered_set>
 
 namespace ps2::vu {
 
@@ -42,22 +34,6 @@ struct MicroPipeline {
 };
 
 std::uint64_t g_generation = 1;
-std::uint64_t g_code_pages[8]{};
-std::uint64_t g_full_code_change{};
-
-// Reachability can only change if an instruction already reachable
-// changes (including its edge and delay slot). Reference hazard scans
-// still use the full unit generation; this only avoids key/cache rescans.
-bool unchanged_code(std::uint64_t generation, std::uint32_t pages) {
-    if (!generation || g_full_code_change > generation) return false;
-    while (pages) {
-        const unsigned page = std::countr_zero(pages);
-        if (g_code_pages[page] > generation) return false;
-        pages &= pages - 1;
-    }
-    return true;
-}
-
 struct QDelay {
     std::uint64_t generation = 0;
     std::uint32_t value = 0;
@@ -435,220 +411,6 @@ void lower(MicroPipeline &pipeline, std::uint32_t w, std::uint32_t pc, std::uint
 Vu0Regs &regs() { return g_cpu.vu0; }
 std::uint32_t tpc() { return g_cpu.vu0.tpc; }
 
-std::unordered_map<std::uint64_t, ProgramFn> g_vu0_programs;
-void run_reference(std::uint32_t address);
-// A program seen at an entry before: the instruction pairs it can reach (as runs of addresses) and their code. When the code is
-// uploaded again and those pairs hold the same code, reachable() would find the same pairs and program_key() the same key.
-struct Candidate {
-    struct Run { std::uint32_t pc, bytes; };
-    std::vector<Run> runs;
-    std::unique_ptr<std::uint8_t[]> code;
-    std::uint64_t key = 0;
-    std::uint32_t pages = 0;
-};
-
-struct Vu0Entry {
-    std::uint64_t generation = 0, key = 0;
-    std::uint32_t pages = 0;
-    ProgramFn function = nullptr;
-    std::vector<Candidate> candidates;
-    std::uint32_t next = 0, selected = UINT32_MAX;
-};
-
-bool candidate_matches(const Candidate &c, const std::uint8_t *unit_code) {
-    const std::uint8_t *code = c.code.get();
-    for (const auto [pc, bytes] : c.runs) {
-        if (std::memcmp(unit_code + pc, code, bytes) != 0) return false;
-        code += bytes;
-    }
-    return true;
-}
-
-Candidate make_candidate(const std::vector<std::uint32_t> &pcs, const std::uint8_t *unit_code) {
-    // The reachability walk supplies ascending, unique PCs.
-    Candidate c;
-    if (pcs.empty()) return c;
-    c.code = std::make_unique_for_overwrite<std::uint8_t[]>(pcs.size() * 8u);
-    auto *saved = c.code.get();
-    for (std::size_t first = 0; first < pcs.size();) {
-        auto end = first + 1;
-        while (end < pcs.size() && pcs[end] == pcs[end - 1] + 8u) ++end;
-        const auto pc = pcs[first];
-        const auto bytes = static_cast<std::uint32_t>((end - first) * 8u);
-        c.runs.push_back({pc, bytes});
-        c.pages |= code_page_mask(pc, bytes);
-        // Store, and later compare, the exact reachable bytes (not a hash).
-        std::memcpy(saved, unit_code + pc, bytes);
-        saved += bytes;
-        first = end;
-    }
-    return c;
-}
-
-// Only the selected candidate is known to have matched at the entry's
-// previous generation. A reset or explicit registration/blacklist invalidation
-// discards that proof and goes through ordinary full witness matching.
-bool candidate_matches_dirty(const Candidate &c, const std::uint8_t *unit_code,
-                             std::uint64_t previous) {
-    constexpr std::uint32_t page_bytes = 512;
-    std::uint32_t dirty = 0;
-    for (auto pages = c.pages; pages; pages &= pages - 1) {
-        const unsigned page = std::countr_zero(pages);
-        if (g_code_pages[page] > previous) dirty |= 1u << page;
-    }
-    const auto *saved = c.code.get();
-    for (const auto [pc, bytes] : c.runs) {
-        for (auto pages = dirty & code_page_mask(pc, bytes); pages; pages &= pages - 1) {
-            const auto page = std::countr_zero(pages) * page_bytes;
-            const auto start = std::max(pc, page);
-            const auto end = std::min(pc + bytes, page + page_bytes);
-            if (std::memcmp(unit_code + start, saved + (start - pc), end - start) != 0)
-                return false;
-        }
-        saved += bytes;
-    }
-    return true;
-}
-
-const Candidate *find_candidate(Vu0Entry &e, const std::uint8_t *unit_code,
-                                std::uint64_t previous) {
-    auto skip = e.candidates.size();
-    if (previous && g_full_code_change <= previous && e.selected < skip) {
-        skip = e.selected;
-        const auto &c = e.candidates[skip];
-        if (candidate_matches_dirty(c, unit_code, previous)) return &c;
-    }
-    for (std::size_t i = 0; i < e.candidates.size(); ++i) {
-        if (i == skip || !candidate_matches(e.candidates[i], unit_code)) continue;
-        e.selected = static_cast<std::uint32_t>(i);
-        return &e.candidates[i];
-    }
-    return nullptr;
-}
-
-void remember_candidate(Vu0Entry &e, Candidate c) {
-    constexpr std::uint32_t kLimit = 4;
-    if (e.candidates.size() < kLimit) {
-        e.selected = static_cast<std::uint32_t>(e.candidates.size());
-        e.candidates.push_back(std::move(c));
-    } else {
-        e.selected = e.next++ % kLimit;
-        e.candidates[e.selected] = std::move(c);
-    }
-}
-
-Vu0Entry g_vu0_entries[512];
-std::unordered_set<std::uint64_t> g_vu0_rejected;
-std::uint64_t g_vu0_compiled = 0, g_vu0_interpreted = 0, g_vu0_checked = 0, g_vu0_mismatches = 0;
-
-ProgramFn lookup_vu0(std::uint32_t address) {
-    address &= 4095u;
-    Vu0Entry &e = g_vu0_entries[address >> 3];
-    if (e.generation == g_generation) return e.function;
-    const auto previous = e.generation;
-    e.generation = g_generation;
-    if (unchanged_code(previous, e.pages)) return e.function;
-    // A game that uploads its VU0 code again and again (Silent Hill 2, several times a frame) finds the key of a program it ran before
-    // by comparing the code of that program's pairs instead of walking the code and hashing it again (with two allocations).
-    const Candidate *known = find_candidate(e, g_vu0_code, previous);
-    if (known) {
-        e.key = known->key;
-        e.pages = known->pages;
-    } else {
-        std::vector<std::uint32_t> pcs = reachable(g_vu0_code, 4095u, address);
-        e.key = program_key(g_vu0_code, pcs, address);
-        Candidate c = make_candidate(pcs, g_vu0_code);
-        c.key = e.key;
-        e.pages = c.pages;
-        remember_candidate(e, std::move(c));
-    }
-    const auto it = g_vu0_programs.find(e.key);
-    e.function = it == g_vu0_programs.end() || g_vu0_rejected.count(e.key) ? nullptr : it->second;
-    static const std::string record = ps2::os::env("PS2_VU0_RECORD");
-    // Each program is looked for on disk once per run: a window run records by default, and a game that uploads its VU0 code often
-    // (Silent Hill 2) asked the file system on every upload, about 14 % of the emulation thread on Windows. A known
-    // program (same key, same entry) was handled when it was first seen.
-    static std::unordered_set<std::string> recorded;
-    if (!known && !e.function && !record.empty()) {
-        char name[64];
-        std::snprintf(name, sizeof name, "%016llX_%04X.bin", static_cast<unsigned long long>(e.key), address);
-        if (recorded.insert(name).second) {
-            const auto path = ps2::os::path(record) / name;
-            if (!std::filesystem::exists(path)) {
-                std::filesystem::create_directories(ps2::os::path(record));
-                std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char *>(g_vu0_code), 4096);
-            }
-        }
-    }
-    return e.function;
-}
-
-std::uint64_t vu0_key(std::uint32_t entry) {
-    lookup_vu0(entry);
-    return g_vu0_entries[(entry & 4095u) >> 3].key;
-}
-
-std::uint64_t g_vu0_restarts = 0;
-
-void vu0_restart(std::uint32_t entry) {
-    if (++g_vu0_restarts == 1 || g_vu0_restarts % 100000 == 0)
-        std::fprintf(stderr, "[vu0] a compiled program at %04X called code it does not know; ran it in the interpreter (%llu times)\n", entry & 4095u,
-                     static_cast<unsigned long long>(g_vu0_restarts));
-    run_reference(entry);
-}
-
-// The interpreter's VU0 calls (JALR): where they go is recorded as a program of its own (PS2_VU0_RECORD), so the next build compiles the
-// subroutine into the program that calls it (vurecomp_gen.cpp, vu0_calls).
-void note_vu0_call(std::uint32_t target) {
-    static const bool recording = !ps2::os::env("PS2_VU0_RECORD").empty();
-    if (recording) lookup_vu0(target);
-}
-
-bool same_vu0_regs(const Vu0Regs &a, const Vu0Regs &b) {
-    // Compare architectural state, excluding compiler/ABI-dependent padding.
-    return std::memcmp(a.vf, b.vf, sizeof a.vf) == 0 && std::memcmp(&a.acc, &b.acc, sizeof a.acc) == 0 &&
-           std::memcmp(a.vi, b.vi, sizeof a.vi) == 0 && a.q == b.q && a.p == b.p && a.i == b.i && a.r == b.r &&
-           a.mac == b.mac && a.status == b.status && a.clip == b.clip && a.cmsar0 == b.cmsar0 && a.tpc == b.tpc;
-}
-
-bool stopped() { return ps2::halted(); }
-
-bool run_compiled_vu0(std::uint32_t address) {
-    const ProgramFn fn = lookup_vu0(address);
-    static const bool interpret_only = std::getenv("PS2_VU0_INTERPRET") != nullptr;
-    if (!fn || interpret_only) return false;
-    static const bool verify = std::getenv("PS2_VU0_VERIFY") != nullptr;
-    if (!verify) { fn(g_cpu.vu0, g_vu0_mem); return true; }
-    // Both executions start from identical state. Retain the exact result on a
-    // mismatch and blacklist the program, so verification never installs bad state.
-    const Vu0Regs before = g_cpu.vu0;
-    std::uint8_t memory[4096], after_memory[4096];
-    std::memcpy(memory, g_vu0_mem, sizeof memory);
-    fn(g_cpu.vu0, g_vu0_mem);
-    const Vu0Regs after = g_cpu.vu0;
-    std::memcpy(after_memory, g_vu0_mem, sizeof after_memory);
-    g_cpu.vu0 = before;
-    std::memcpy(g_vu0_mem, memory, sizeof memory);
-    run_reference(address);
-    ++g_vu0_checked;
-    const bool registers_match = same_vu0_regs(after, g_cpu.vu0);
-    const bool memory_matches = std::memcmp(after_memory, g_vu0_mem, sizeof after_memory) == 0;
-    if (!registers_match || !memory_matches) {
-        ++g_vu0_mismatches;
-        Vu0Entry &e = g_vu0_entries[(address & 4095u) >> 3];
-        std::fprintf(stderr, "[vu0-check] key %016llX entry %04X mismatch: regs %d mem %d; using reference\n",
-                     static_cast<unsigned long long>(e.key), address,
-                     !registers_match, !memory_matches);
-        g_vu0_rejected.insert(e.key);
-        for (Vu0Entry &entry : g_vu0_entries) entry.generation = 0;
-    }
-    if (g_vu0_checked == 1 || g_vu0_checked % 10000 == 0)
-        std::fprintf(stderr, "[vu0-check-summary] %llu calls, %llu mismatches\n",
-                     static_cast<unsigned long long>(g_vu0_checked), static_cast<unsigned long long>(g_vu0_mismatches));
-    return true;
-}
-
-
 void code_changed() { code_changed(UINT32_MAX); }
 
 void code_changed(std::uint32_t pages) {
@@ -657,50 +419,10 @@ void code_changed(std::uint32_t pages) {
     g_scan_dirty |= dirty;
     g_clock_pages &= ~dirty;
     g_scan = !g_clock_pages;
-    const auto generation = ++g_generation;
-    if (pages == UINT32_MAX) {
-        g_full_code_change = generation;
-        return;
-    }
-    for (auto changed = dirty; changed; changed &= changed - 1)
-        g_code_pages[std::countr_zero(changed)] = generation;
+    ++g_generation;
 }
-
-void register_programs(const Program *programs, std::uint32_t count) {
-    for (std::uint32_t i = 0; i < count; ++i)
-        if (programs[i].function) g_vu0_programs[programs[i].key] = programs[i].function;
-    for (Vu0Entry &entry : g_vu0_entries) entry.generation = 0;
-    if (count) std::fprintf(stderr, "[vu0] Statically registered %u compiled vector programs\n", count);
-}
-
-std::uint32_t itop() { return vif::itop(0); }
-void interpret(std::uint32_t pc) { run_reference(pc); }
 
 void run(std::uint32_t address) {
-    struct Reporting { bool total, periodic; };
-    static const Reporting reporting = [] {
-        const bool periodic = std::getenv("PS2_VU0_STATS") != nullptr;
-        const bool total = periodic || std::getenv("PS2_VU0_VERIFY") != nullptr;
-        if (total) std::atexit([] {
-            std::fprintf(stderr, "[vu0] compiled %llu interpreted %llu checked %llu mismatches %llu restarts %llu\n",
-                static_cast<unsigned long long>(g_vu0_compiled), static_cast<unsigned long long>(g_vu0_interpreted),
-                static_cast<unsigned long long>(g_vu0_checked), static_cast<unsigned long long>(g_vu0_mismatches),
-                static_cast<unsigned long long>(g_vu0_restarts));
-        });
-        return Reporting{total, periodic};
-    }();
-    const bool compiled = run_compiled_vu0(address);
-    if (reporting.total) {
-        ++(compiled ? g_vu0_compiled : g_vu0_interpreted);
-        if (reporting.periodic && (g_vu0_compiled + g_vu0_interpreted) % 1000000 == 0)
-            std::fprintf(stderr, "[vu0] compiled %llu interpreted %llu restarts %llu\n",
-                         static_cast<unsigned long long>(g_vu0_compiled), static_cast<unsigned long long>(g_vu0_interpreted),
-                         static_cast<unsigned long long>(g_vu0_restarts));
-    }
-    if (!compiled) run_reference(address);
-}
-
-void run_reference(std::uint32_t address) {
     MicroPipeline pipeline;
     Vu0Regs &r = g_cpu.vu0;
     if (g_scan) scan_hazards(g_vu0_code);
@@ -746,7 +468,6 @@ void run_reference(std::uint32_t address) {
             std::uint32_t target = npc;
             lower(pipeline, lo, current, target, branch, view);
             if (branch) npc = target;
-            if (branch && (lo >> 25) == 0x25u) note_vu0_call(target);
         }
         view.commit(was);
         commit(r, out);
@@ -795,8 +516,6 @@ namespace ps2 {
 void vcallms(Cpu &, std::uint32_t address) { vu::run(address); }
 
 }
-
-__attribute__((weak)) void register_generated_vu0() {}
 
 namespace ps2::vu {
 

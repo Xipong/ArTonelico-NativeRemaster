@@ -34,8 +34,7 @@ Split split_mb();
 }  // namespace memlog
 
 namespace internal {
-inline constexpr std::uint32_t kSetupWords = kSceneRasterWords, kHwSetup = 60;
-inline constexpr std::uint32_t kHwReplacement = 53;
+inline constexpr std::uint32_t kHwSetup = raster_word::count;
 
 inline float f(std::uint32_t u) {
     float v;
@@ -103,6 +102,7 @@ struct Look {
     std::uint32_t mask = 15;  // colour write mask: 1 red, 2 green, 4 blue, 8 alpha
     bool scene_rgba8 = false;
     bool stock_level_zero = false; // Screen samples only its ordinary decoded level-zero image
+    bool stock_world_projection = false; // certified ordinary Field or particle snapshot geometry
     SurfaceSampling surface_sampling = SurfaceSampling::none;
     bool native_compose = false;
     bool direct_color = false; // byte attachment writes without destination preparation
@@ -122,18 +122,12 @@ struct Look {
     bool perspective_effect = false; // rational homogeneous interpolation of the same Q16 phase
     bool camera_effect = false; // resident local geometry and one sampled camera table index
     bool operator==(const Look &o) const {
-        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && ztest == o.ztest && mask == o.mask && scene_rgba8 == o.scene_rgba8 && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth && solid_screen == o.solid_screen && ct24_sprite == o.ct24_sprite && ct24_depth_sprite == o.ct24_depth_sprite && surface_rgb == o.surface_rgb && stock_level_zero == o.stock_level_zero && captured_band == o.captured_band && ct24_pair == o.ct24_pair && surface_sampling == o.surface_sampling && translated_effect == o.translated_effect && morphed_effect == o.morphed_effect && perspective_effect == o.perspective_effect && camera_effect == o.camera_effect;
+        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && ztest == o.ztest && mask == o.mask && scene_rgba8 == o.scene_rgba8 && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth && solid_screen == o.solid_screen && ct24_sprite == o.ct24_sprite && ct24_depth_sprite == o.ct24_depth_sprite && surface_rgb == o.surface_rgb && stock_level_zero == o.stock_level_zero && stock_world_projection == o.stock_world_projection && captured_band == o.captured_band && ct24_pair == o.ct24_pair && surface_sampling == o.surface_sampling && translated_effect == o.translated_effect && morphed_effect == o.morphed_effect && perspective_effect == o.perspective_effect && camera_effect == o.camera_effect;
     }
 };
 
 // One pipeline for the proven opaque, flat, untextured Screen replacement.
 Look fork_alpha_look();
-
-// On byte color targets, only integer coefficients in {-1,0,1}
-// can go through UNORM blending without approximating GS division or
-// clamping an intermediate. Destination alpha on CT24 is exactly 0x80.
-// A=B and FIX=0 cancel even when the source alpha exceeds 0x80.
-bool exact_unit_blend(const std::uint32_t *s, Look &l);
 
 // The ordinary byte source has RGB/alpha in [0,255]. For unit coefficients,
 // or a source-only product followed by +/- destination, native UNORM blend
@@ -154,7 +148,7 @@ Look classify(const std::uint32_t *s, bool decodable);
 // the same byte at every covered sample. Select the existing ALWAYS/NEVER
 // material so color and depth writes use the ordinary single-pass masks.
 bool resolve_screen_alpha(const ScenePrimitive &r,const SceneRasterState &source,
-                         std::array<std::uint32_t,kSetupWords> &resolved);
+                         std::array<std::uint32_t,kSceneRasterWords> &resolved);
 
 struct Rect {
     int x0 = 1 << 30, y0 = 1 << 30, x1 = -1, y1 = -1;
@@ -175,6 +169,19 @@ struct Run {
     // recorder needs a list because it can mix triangles and quads.
     std::vector<std::uint8_t> counts;
     std::shared_ptr<const struct EffectRaster> effect;
+
+    void append_shapes(unsigned added,unsigned count) {
+        assert((count==3 || count==6) && added%count==0);
+        // A whole line has the same six-vertex stride. Store individual
+        // boundaries only when a two-pass run mixes triangles and quads.
+        if(look.two_pass && shapes) {
+            if(counts.empty() && vertices!=shapes*count)
+                counts.assign(shapes,static_cast<std::uint8_t>(vertices/shapes));
+            if(!counts.empty())counts.insert(counts.end(),added/count,static_cast<std::uint8_t>(count));
+        }
+        vertices+=added;
+        shapes+=added/count;
+    }
 };
 
 // Fixed-function Z uses the depth attachment, not the R32Uint shadow.
@@ -224,10 +231,12 @@ inline constexpr std::uint64_t world_indirect_storage_bytes=world_indirect_bytes
 
 // The first four values mirror the shader World paths. Unlit models share
 // the ordinary model parameters and use their own prepared vertex program.
-enum class WorldPath : unsigned { field, model, particle, particle_model, unlit_model, none };
+enum class WorldPath : unsigned { field, model, particle, particle_model, unlit_model, field_surface, field_panorama, field_floor, none };
 inline constexpr auto world_path_count=static_cast<unsigned>(WorldPath::none);
+static_assert(world_path_count<16); // PC raster keys reserve four bits, including none.
 constexpr unsigned shader_world_path(WorldPath path) {
     if (path==WorldPath::unlit_model) return unsigned(WorldPath::model);
+    if (path==WorldPath::field_surface || path==WorldPath::field_panorama || path==WorldPath::field_floor) return unsigned(WorldPath::field);
     return path==WorldPath::none ? 4u : unsigned(path);
 }
 
@@ -277,11 +286,11 @@ struct Gpu {
     At1VkDescriptorSetLayout map_ordered_target_layout{},paired_roster_inputs{};
     At1VkRenderPipeline map_ordered_pipeline{},map_ordered_stock{},unlit_ordered_pipeline{},unlit_ordered_stock{};
     At1VkRenderPipeline field_feedback_ordered{},field_feedback_stock{},field_color_interlock{};
-    At1VkRenderPipeline unlit_ordered_repeat_over{},field_ordered_read_only{};
-    bool map_ordered_local{};
+    At1VkRenderPipeline unlit_ordered_repeat_over{},unlit_coverage_interlock{},unlit_coverage_repeat{},field_ordered_read_only{};
+    bool map_ordered_local{},map_interlock_mrt{};
     At1VkDescriptorSetLayout world_indirect_input{},world_indirect_output{};
     At1VkPipelineLayout world_indirect_pl{},world_indirect_compute_pl{},paired_roster_layout{},paired_vertex_layout{};
-    At1VkComputePipeline world_indirect_compute{},world_indirect_compact{};
+    At1VkComputePipeline world_indirect_compute{};
     At1VkBuffer world_indirect_commands{};
     At1VkDescriptorSet world_indirect_output_group{};
     bool world_indirect{},world_indirect_count{};
@@ -292,7 +301,7 @@ struct Gpu {
     At1VkShaderModule raster_utility_module{},effect_projection_module{};
     At1VkDescriptorSetLayout scene_canvas_layout = nullptr;
     At1VkComputePipeline scene_canvas = nullptr;
-    At1VkDescriptorSetLayout canvas_capture_layout{},canvas_replay_layout{};
+    At1VkDescriptorSetLayout canvas_replay_layout{};
     At1VkComputePipeline canvas_capture{},canvas_replay{};
     At1VkDescriptorSetLayout field_layout{};
     At1VkPipelineLayout field_pl{},world_feedback_pl{};
@@ -310,16 +319,16 @@ struct Gpu {
     const char *pc_depth_entry{};
     PcPipelineCache pc_pipelines;
     bool pc_dual_source{};
+    At1VkPipelineLayout screen_pair_layout{};
+    At1VkShaderModule screen_pair_module{};
 };
 extern Gpu g_gpu;
 
 At1VkBuffer make_buffer(Context &c, std::uint64_t size, At1VkBufferUsage usage);
 
-At1VkBlendFactor factor_of(std::uint32_t f);
-
 inline std::uint64_t pipe_key(const Look &l, bool depth_only,bool local_color=false) {
     return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | (std::uint32_t(l.direct_color)<<19) | (l.premul << 20) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (std::uint32_t(l.sloped_depth) << 28) | (std::uint32_t(l.native_compose)<<29) | (std::uint32_t(l.fused_afail)<<30) | (std::uint32_t(l.hardware_z)<<31) | (std::uint64_t(l.live_exact_depth)<<32) |
-        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.ct24_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38) | (std::uint64_t(l.stock_level_zero)<<39) | (std::uint64_t(l.captured_band)<<40) | (std::uint64_t(l.ct24_pair)<<41) | (std::uint64_t(l.surface_sampling)<<42) | (std::uint64_t(l.translated_effect)<<44) | (std::uint64_t(l.morphed_effect)<<45) | (std::uint64_t(l.perspective_effect)<<46) | (std::uint64_t(l.camera_effect)<<47);
+        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.ct24_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38) | (std::uint64_t(l.stock_level_zero)<<39) | (std::uint64_t(l.captured_band)<<40) | (std::uint64_t(l.ct24_pair)<<41) | (std::uint64_t(l.surface_sampling)<<42) | (std::uint64_t(l.translated_effect)<<44) | (std::uint64_t(l.morphed_effect)<<45) | (std::uint64_t(l.perspective_effect)<<46) | (std::uint64_t(l.camera_effect)<<47) | (std::uint64_t(l.stock_world_projection)<<48);
 }
 
 inline bool writes_depth(const Look &l, bool depth_only) {
@@ -430,7 +439,6 @@ struct RasterProgram {
 };
 extern std::vector<RasterProgram> raster_programs;
 using RasterParameters=std::array<std::uint32_t,AT1_VK_RASTER_PARAMETER_WORDS>;
-const char *stock_fragment(std::string_view entry);
 
 // A source material is a small immutable value. Only initialization creates
 // Vulkan programs; recording selects a precompiled signature and copies values.
@@ -441,7 +449,8 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
 // interleave shader families; publication waits for every required program.
 unsigned raster_compiler_lanes(unsigned hardware,const char *override_lanes=nullptr);
 std::vector<RasterProgram *> raster_compile_order(std::span<RasterProgram> programs);
-void compile_raster_programs();
+bool prepare_scene_utilities(Context &ctx);
+bool compile_scene_programs();
 
 At1VkRenderPipelineDescriptor raster_descriptor(At1VkPipelineLayout layout,const char *vertex,
         std::span<const At1VkVertexBufferLayout> streams,const At1VkFragmentState &fragment,
@@ -452,24 +461,15 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
 
 enum class FieldPipeline { gather, gather_d32, gather_world, gather_world_stock, fold, fold_d32, ordered };
 
-At1VkRenderPipeline build_field_pipeline(FieldPipeline field,PipelineUse use,At1VkShaderModule shader=nullptr);
-
 At1VkRenderPipeline pipeline_for(const Look &l, bool depth_only,
                                 WorldPath path=WorldPath::none,bool local_color=false);
-
-At1VkBlendFactor pc_factor(pc_material::Factor factor,bool dual);
-
-// Every key describes a PC pipeline, independently of the source register
-// encoding. References and fixed fade values remain material parameters.
-std::uint64_t pc_pipeline_key(const pc_material::Material &material,
-        const pc_material::CoveragePass &pass,WorldPath path,bool replacement);
 
 enum class PairedMaterial : unsigned { none, ordinary, coverage, signed_over };
 
 At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use,
         bool indirect=false,bool covered_field=false,bool stock_level_zero=false,bool floating_input=false,bool repeat_modulate=false,
-        bool covered_repeat=false,PairedMaterial paired=PairedMaterial::none,bool literal=false);
+        bool covered_modulate=false,PairedMaterial paired=PairedMaterial::none,bool literal=false);
 
 At1VkDescriptorSetLayout make_layout(Context &c, std::initializer_list<At1VkDescriptorSetLayoutEntry> entries);
 

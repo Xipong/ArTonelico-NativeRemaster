@@ -32,13 +32,7 @@ public:
         const Key key{pixels,occupied};
         if(const auto prior=entries_.find(key);prior!=entries_.end())
             if(auto plane=prior->second.lock()) {++hits_;return plane;}
-        const auto count=std::min<std::size_t>(8,entries_.size());
-        for(std::size_t i=0;i<count && !entries_.empty();++i) {
-            auto it=entries_.upper_bound(cursor_);
-            if(it==entries_.end())it=entries_.begin();
-            cursor_=it->first;
-            if(it->second.expired())entries_.erase(it);
-        }
+        texture_program::prune_expired(entries_,cursor_,[](const auto &plane){return plane.expired();});
         auto plane=std::make_shared<qmap_alpha_support::Image>();
         if(!plane->allocate(pixels->width(),pixels->height()))return {};
         for(unsigned y=0;y<pixels->height();++y)for(unsigned x=0;x<pixels->width();++x)

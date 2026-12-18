@@ -2,6 +2,7 @@
 #include "at1_dialogue_scene.hpp"
 #include "at1_authored_effect_ingress.hpp"
 #include "at1_hud_source.hpp"
+#include "ps2/native_pointer.hpp"
 #include "at1_native_capture.hpp"
 
 #include "../renderer.hpp"
@@ -12,14 +13,15 @@
 #include <optional>
 #include "at1_camera_projection.hpp"
 #include "at1_scene_source.hpp"
+#include "../world_retirements.hpp"
 #include <span>
 #include <vector>
 #include "at1_native_ui.hpp"
 #include "at1_window_ui.hpp"
 
 namespace at1::hd { struct Image; }
-namespace ps2::screen_source { struct CaptionPaint; struct EffectGeometry; }
-namespace ps2::at1_tim2_transfer { struct Publications; struct SourceIdentity; struct Upload; }
+namespace ps2::screen_source { struct CaptionPaint; struct EffectGeometry; enum class Projection : std::uint8_t; }
+namespace ps2::at1_tim2_transfer { struct Publications; struct Upload; }
 namespace at1::surface_resources { struct Turn; }
 namespace at1::display_resources { struct Turn; struct CaptureSpan; }
 namespace ps2::state { class Stream; }
@@ -44,6 +46,9 @@ struct DisplaySource {
     std::uint32_t width{},height{};
     bool movie_observed=false;
     bool projected_scene=false;
+    bool authored_only{};
+    at1::hud_source::FieldMarker marker{};
+    BattleReceipt battle{};
 };
 
 // Published after all native pipelines and resources are ready.
@@ -52,17 +57,26 @@ bool init(const WindowTarget *target);
 // Render owner after producers stop; also registered after Vulkan startup.
 void shutdown() noexcept;
 void draw(const State &s, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint32_t sample_u=0,
-          const screen_source::CaptionPaint *caption=nullptr, bool viewport_space=false,
+          const screen_source::CaptionPaint *caption=nullptr, screen_source::Projection projection={},
           const std::shared_ptr<const screen_source::EffectGeometry> &effect={},
           std::array<std::uint8_t,3> effect_vertices={0,1,2});
 void publish_band_image(const ::at1::display_resources::BandImage &);
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &);
 std::optional<scene_source::RoomViewport> room_viewport(const Context &);
 // Direct, ordered source object: transforms/camera never rebuild local vertices.
-void draw_world_geometry(const MaterialState &,scene_source::WorldDraw,const scene_source::Camera *camera=nullptr,
+void draw_world_geometry(const MaterialState &,scene_source::WorldDraw &&,const scene_source::Camera *camera=nullptr,
                          std::optional<std::uint64_t> frame=std::nullopt,const scene_source::WorldActorPose *actor=nullptr,
                          const scene_source::WorldRoomView *room=nullptr,std::uint64_t texture_surface=0);
-void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired={});
+inline void draw_world_geometry(const MaterialState &material,const scene_source::WorldDraw &source,
+                         const scene_source::Camera *camera=nullptr,std::optional<std::uint64_t> frame=std::nullopt,
+                         const scene_source::WorldActorPose *actor=nullptr,const scene_source::WorldRoomView *room=nullptr,
+                         std::uint64_t texture_surface=0) {
+    draw_world_geometry(material,scene_source::WorldDraw(source),camera,frame,actor,room,texture_surface);
+}
+// Only call for a sealed WorldBatchLease row and its validated queued camera.
+void draw_retained_world_geometry(const MaterialState &,scene_source::WorldDraw &&,const scene_source::Camera &,
+                                  std::uint64_t frame,std::uint64_t texture_surface);
+void retire_world_geometry(const WorldRetirements &);
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &);
 // Append an already authored group to this native scene position. This
 // returns staging success, not permission to replace calls to the old author.
@@ -105,6 +119,9 @@ bool read_surface_color(std::uint64_t color, std::vector<std::uint32_t> &rgba, s
 bool attach_surface(const WindowTarget &target);
 bool has_surface();
 void finish_source_hud(const at1::hud_source::FrameRoster &,bool wide);
+bool advance_unshown_source(scene_source::Frame,::at1::camera::AspectRatio);
+bool scene_requested();
+bool can_defer_writer(scene_source::Frame,::at1::camera::AspectRatio);
 void advance_blank_source(::at1::camera::AspectRatio next_aspect);
 // Resume the ordered source seal. Only a completed seal publishes the immutable picture.
 SourceProgress publish_source_until(const DisplaySource &,scene_source::Frame,int aspect_override,

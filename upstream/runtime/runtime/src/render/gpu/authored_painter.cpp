@@ -33,7 +33,6 @@ bool admits_target(const SceneAttachment &target,const Group &group) {
 }
 struct TapeAdmission {
     const SceneAttachment &target;
-    const Group &group;
     bool trace;
     std::uint64_t source,ticket;
     bool reached_tape{};
@@ -45,14 +44,13 @@ struct TapeAdmission {
         const auto &target=admission.target;
         const hitch_history::Scope append(admission.trace ? "hse-admission-append" : nullptr,
             "graphics",admission.source,admission.ticket,target.generation);
-        const auto depth=work->writes_scene_depth() ? SceneDepthAccess::may_write : SceneDepthAccess::read_only;
-        return scene_append(target.generation,{},{},depth,&admission.group,std::move(work));
+        return scene_append(target.generation,std::move(work));
     }
 };
 
 bool admit(const SceneAttachment &target,std::shared_ptr<const Group> group,
            bool trace,std::uint64_t source,std::uint64_t ticket) {
-    TapeAdmission admission{target,*group,trace,source,ticket};
+    TapeAdmission admission{target,trace,source,ticket};
     admission.prepare.emplace(trace ? "hse-admission-prepare" : nullptr,"graphics",
         source,ticket,target.generation);
     const auto accepted=authored_renderer.admit_owned(std::move(group),effect_target(target),

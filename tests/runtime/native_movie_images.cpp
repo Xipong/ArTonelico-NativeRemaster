@@ -1,3 +1,4 @@
+#include "../fixtures/ram_probe.hpp"
 #include "at1_fastboot.hpp"
 #include "at1_fmv_hooks.hpp"
 #include "at1_movie_rectangle.hpp"
@@ -202,9 +203,9 @@ Cpu execute() {
             unpublished_movie=false; // checkpoint publishes the completed prefix
             if(std::exchange(restore_on_pause,false)) {
                 const auto saved=registry.snapshot();const auto before=retained.back()->pixels->samples;
-                const auto id=retained.back()->id;
+                const auto revision=retained.back()->revision;
                 registry.restore(saved);retained.push_back(registry.find({descriptor,0,0}));
-                assert(retained.back()->id!=id && retained.back()->pixels->samples==before);
+                assert(retained.back()->revision!=revision && retained.back()->pixels->samples==before);
                 movie::native::image={};
             }
             c.pc=c.r[31].w[0];
@@ -303,12 +304,13 @@ void deferred_pixels() {
     st64(descriptor+32,(6ull<<26)|(3ull<<30));
     constexpr unsigned clipped=decoded+8*64, visible=decoded+(16+7)*64;
     bool clipped_done=false, visible_done=false;
-    defer_ram_write(clipped,4,[&](std::uint8_t *out) { std::fill_n(out,4,0xa5);clipped_done=true; });
+    publish_ram_probe(clipped,4,[&](std::uint8_t *out) { std::fill_n(out,4,0xa5);clipped_done=true; });
     movie::begin_native(c);
     assert(pubs==1 && !clipped_done);
-    defer_ram_write(visible,4,[&](std::uint8_t *out) { std::fill_n(out,4,0x68);visible_done=true; });
+    publish_ram_probe(visible,4,[&](std::uint8_t *out) { std::fill_n(out,4,0x68);visible_done=true; });
     movie::begin_native(c);
-    assert(pubs==2 && clipped_done && visible_done);
+    assert(pubs==2 && !clipped_done && visible_done);
+    assert(ld32(clipped)==0xa5a5a5a5u && clipped_done);
     const auto &pixels=retained.back()->pixels->samples;
     assert(pixels[7*retained.back()->width+16]==0x68686868u);
 }
@@ -319,16 +321,41 @@ void lifetime() {
     execute();assert(retained.size()==2 && retained.back()==old);
     st32(decoded,ld32(decoded)^0x00ffffff);execute();
     const auto changed=retained.back();
-    assert(changed!=old && changed->id==old->id && changed->revision!=old->revision);
+    assert(changed!=old && registry.find({descriptor,0,0})==changed && changed->revision!=old->revision);
     assert(old->pixels->samples==old_samples && changed->pixels->samples[0]==(old_samples[0]^0x00ffffff));
     // A real descriptor lifetime reset revokes only the next lookup, never
     // the already retained image from a queued consumer.
-    registry.release_object(descriptor);execute();
-    assert(retained.back()->id!=changed->id && old->pixels->samples==old_samples);
+    registry.release_object(descriptor);
+    assert(!registry.find({descriptor,0,0}));
+    execute();
+    assert(retained.back()->revision!=changed->revision && old->pixels->samples==old_samples);
     seed(true,320,224);execute();
-    assert(old->pixels->samples==old_samples && old->id!=retained[0]->id);
+    assert(old->pixels->samples==old_samples && old->revision!=retained[0]->revision);
 }
 void geometry() {
+    // The movie writer still emits its retail quarter-texel phase. Only the
+    // presentation copy changes, with one shared clamp across a split frame.
+    for(unsigned width:{320u,640u}) {
+        seed(true,width,width==320?224:448);
+        pause_enabled=true;
+        execute();
+        assert(draws.size()==2);
+        for(auto draw:draws) {
+            const auto before=draw.vertices;
+            movie::sample_enlarged_frame(draw);
+            assert(!draw.linear_cell); // the viewport owner must authorize it
+            draw.projection=screen_source::Projection::viewport;
+            movie::sample_enlarged_frame(draw);
+            assert(bool(draw.linear_cell)==(width==320));
+            if(width==320) {
+                assert((*draw.linear_cell==std::array<std::uint16_t,4>{0,0,319,223}));
+                for(unsigned i=0;i<2;++i) {
+                    assert(draw.vertices[i].u==before[i].u+4 && draw.vertices[i].v==before[i].v+4);
+                    assert(draw.vertices[i].x==before[i].x && draw.vertices[i].y==before[i].y);
+                }
+            }
+        }
+    }
     const auto change=[] {
         st32(object+404,47);st32(object+408,17);
         st32(object+412,std::bit_cast<std::uint32_t>(.5f));
@@ -337,6 +364,10 @@ void geometry() {
     };
     seed(false,320,224);change();execute();const auto expected=packets;const auto reference=rows;
     seed(true,320,224);change();execute();compare_draws(expected);assert(rows==reference && draws.size()==1);
+    auto skewed=draws.front();
+    skewed.projection=screen_source::Projection::viewport;
+    movie::sample_enlarged_frame(skewed);
+    assert(!skewed.linear_cell);
     // Compare every authored edge under skewed subpixel spacing and wrap.
     for (const auto [scale,origin]:{std::pair{.501f,47u},std::pair{1.f,2320u}}) {
         const auto profile=[&] {

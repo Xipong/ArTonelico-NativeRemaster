@@ -1,3 +1,4 @@
+#include "state_checkpoint.hpp"
 #include "at1_qmap_atlas.hpp"
 #include <algorithm>
 #include <array>
@@ -467,38 +468,16 @@ void check_room_appearance() {
           ld8(mesh+128+40)==40 && ld8(mesh+192+40)==40,
           "the source effect updates disabled rooms with authored distance falloff");
 
-    struct StateBuffer final : state::Stream {
-        std::vector<std::uint8_t> &data;
-        std::size_t offset{};
-        StateBuffer(bool writing,std::vector<std::uint8_t> &bytes) : Stream(writing),data(bytes) {}
-        void bytes(void *destination,std::size_t size) override {
-            if(saving()) {
-                const auto *source=static_cast<const std::uint8_t *>(destination);
-                data.insert(data.end(),source,source+size);
-            } else {
-                if(size>data.size()-offset)throw std::runtime_error("truncated test checkpoint");
-                std::memcpy(destination,data.data()+offset,size);
-                offset+=size;
-            }
-        }
-    };
     registry.set_active(std::int16_t(ld16(room+30)),std::nullopt,true);
-    std::vector<std::uint8_t> checkpoint;
-    StateBuffer sink(true,checkpoint);
-    at1_field_rooms::source_state(sink);
+    const geometry_fixture::Checkpoint checkpoint(at1_field_rooms::source_state);
     registry.clear();
-    StateBuffer input(false,checkpoint);
-    at1_field_rooms::source_state(input);
+    checkpoint.restore();
     Cpu sorted{};
     sorted.budget=500;
     check(at1_field_rooms::select_ordered_room(sorted)==at1_field_rooms::OrderedRoom::candidate &&
           sorted.r[4].w[0]==room,"restored authored order retains scripted activation");
-    checkpoint.pop_back();
-    StateBuffer truncated(false,checkpoint);
-    bool rejected=false;
-    try { at1_field_rooms::source_state(truncated); }
-    catch(const std::runtime_error &) { rejected=true; }
-    check(rejected && registry.address(0)==room,"truncated room checkpoint keeps the current owner");
+    check(checkpoint.rejects_truncation() && registry.address(0)==room,
+          "truncated room checkpoint keeps the current owner");
     registry.clear();
 }
 }

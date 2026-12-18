@@ -4,14 +4,12 @@ import os
 from hashlib import sha256
 from pathlib import Path
 import re
-import shlex
 import struct
-import subprocess
 import sys
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
+from native_fixture_build import NativeProgram, ROOT, SANITIZERS, run_native
 sys.path.insert(0, str(ROOT / 'tools'))
 from game_source_bindings import ElfImage
 from native_compilation_fixture import compilation
@@ -93,29 +91,26 @@ def executor(tmp_path_factory):
         body += invokes.sub(r'c.pc = \1; run(c);', text) + '}\n}\n'
     (tmp_path / 'event_wait_oracle.inc').write_text(body)
 
-    fixture = tmp_path / 'event-executor'
-    engine = ROOT / 'upstream/runtime/engine'
-    runtime = ROOT / 'upstream/runtime/runtime'
-    subprocess.run([
-        *shlex.split(os.environ.get('CXX', 'g++ -mavx2')), '-std=c++20', '-O1', '-g',
-        '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-        '-Wno-unused-label', '-I' + str(tmp_path),
-        *('-I' + str(path) for path in (ROOT / 'native', engine / 'include', runtime / 'include', runtime / 'src')),
-        str(ROOT / 'tests/runtime/native_event_executor_cpu.cpp'),
-        str(ROOT / 'native/at1_event_executor.cpp'), str(ROOT / 'native/at1_event_script.cpp'),
-        str(engine / 'event.cpp'), '-o', str(fixture),
-    ], check=True, timeout=120)
+    fixture = NativeProgram(
+        sources=('tests/runtime/native_event_executor_cpu.cpp', 'native/at1_event_executor.cpp',
+                 'native/at1_event_script.cpp', 'upstream/runtime/engine/event.cpp'),
+        includes=(tmp_path, 'native', 'upstream/runtime/engine/include',
+                  'upstream/runtime/runtime/include', 'upstream/runtime/runtime/src'),
+        compiler='g++ -mavx2', flags=('-O1', '-g', *SANITIZERS, '-Wno-unused-label'),
+    ).build(tmp_path / 'event-executor')
     return [str(fixture), str(elf)]
 
 
+def run_events(executor, events):
+    run_native(*executor, events, timeout=120, environment={'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
+
+
 def test_native_event_executor_embedded(executor):
-    subprocess.run([*executor, '--embedded'], check=True, timeout=120,
-                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+    run_events(executor, '--embedded')
 
 
 def test_native_event_executor(executor):
     directory = os.environ.get('AT1_EVENT_RETAIL_DIR')
     if not directory:
         pytest.skip('set AT1_EVENT_RETAIL_DIR to the original 976 EVD files')
-    subprocess.run([*executor, directory], check=True, timeout=120,
-                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+    run_events(executor, directory)

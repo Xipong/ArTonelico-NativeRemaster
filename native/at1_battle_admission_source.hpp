@@ -57,14 +57,29 @@ inline std::uint32_t admit_interrupt(std::uint32_t queue) {
         ? eligible_interrupt_actor(owner) : 0;
 }
 
-inline void schedule_interrupt(std::uint32_t queue, std::uint32_t actor, std::int32_t portrait) {
+inline std::uint64_t interrupt_identity(std::uint32_t queue, std::uint32_t actor) {
+    const auto id = ld32(actor + 36);
+    const auto generation = at1_battle_targets::effect_incarnation(queue - queue_offset, id);
+    // Explicit IDs outside the scheduler have no generation: require their
+    // slot as well as their ID. Neither form aliases a legacy bare pointer.
+    return (std::uint64_t(generation ? generation : actor) << 32) | id;
+}
+
+inline void remember_interrupt(Cpu &c) {
+    // The portrait call preserves all 64 bits of s0. Its argument remains
+    // the original actor pointer in v0, not this continuation identity.
+    c.r[16].d[0] = interrupt_identity(c.r[17].w[0], c.r[2].w[0]);
+}
+
+inline void schedule_interrupt(std::uint32_t queue, std::uint64_t selected, std::int32_t portrait) {
+    // The portrait service can yield. Follow a moved singer, never a new
+    // occupant of the same slot or a newly registered owner of the same ID.
+    const auto actor = admit_interrupt(queue);
+    if (!actor || interrupt_identity(queue, actor) != selected) return;
+    const auto id = std::int32_t(selected);
+    if (id < 0) return;
     auto &order = timeline(queue);
-    // The portrait service can yield before this insertion. Recheck both
-    // capacity and actor lifetime at the actual mutation boundary.
-    if (order.size() >= capacity ||
-        !at1_battle_targets::valid_combatant_address(queue - queue_offset, actor) ||
-        !ld8(actor + 35817) || std::int32_t(ld32(actor + 36)) < 0) return;
-    order.insert(std::int32_t(ld32(actor + 36)), portrait, 0);
+    order.insert(id, portrait, 0);
     order.start_forced_icon();
 }
 

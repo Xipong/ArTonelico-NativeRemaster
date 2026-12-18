@@ -25,6 +25,74 @@ at1_crafting_pointer::Binding Coordinator::main_menu_binding() const noexcept {
     return menu_depth_ ? menus_[menu_depth_-1].binding : at1_crafting_pointer::Binding{};
 }
 
+namespace {
+// Field Tab calls 2BF4EC with mode zero. Its Items row recursively enters
+// a second 44848-byte frame, dispatches through 2BF2E8 (32 bytes), then
+// 2C5408 (29472) runs one 13CC38 framework (48). The saved stack is the
+// 16-byte picture finish, not the top of the menu or an arbitrary widget.
+constexpr unsigned menu_bytes=44848;
+bool menu_picture(Coordinator::SourceRam ram,unsigned caller,unsigned stack,Coordinator::MenuCheckpoint m) {
+    if(!stack || (stack&15) || !ram.range(m.root,menu_bytes) ||
+       !ram.eq32(m.root+menu_bytes-8,0x2bf744) ||
+       !ram.eq32(m.root,at1_crafting_pointer::menu_template) || !ram.eq16(m.root+1080,4))
+        return false;
+    for(const auto &[pc,word]:menu_words)
+        if(!ram.eq32(pc,word))return false;
+    // The field builder emits seven rows, plus optional row 5. The
+    // selector and row descriptor table must still belong to this root.
+    const auto count=ram.u32(m.root+12);
+    if((count!=7 && count!=8) || !ram.eq32(m.root+24,m.root+1120) ||
+       !ram.eq32(m.root+1116,count) || ram.u16(m.root+1052)!=count ||
+       ram.u16(m.root+1058)>=count)return false;
+    if(!m.items)return caller==0x2bf69c && std::uint64_t(stack)+16==m.root;
+    return caller==0x13cd58 && std::uint64_t(stack)+16+48==m.items &&
+        std::uint64_t(m.items)+29472+32+menu_bytes==m.root &&
+        ram.eq32(m.items-16,0x2c54b0) && ram.eq32(m.items+29464,0x2bf38c) &&
+        ram.eq32(m.items+29472+16,0x2bf568) && ram.eq32(m.root-8,0x2bf5dc) &&
+        ram.eq16(m.root+1058,0);
+}
+}
+
+bool Coordinator::capture_menu_checkpoint(SourceRam ram,unsigned caller,unsigned stack,MenuCheckpoint &out) const {
+    const bool items=owner_==Owner::items;
+    if(!enabled_ || (!items && owner_!=Owner::main_menu) || menu_depth_!=(items?2u:1u) ||
+       framework_depth_!=(items?1u:0u) || save_entry_stack_ || equipment_object_ ||
+       at1_system_menu::pointer_live())return false;
+    const auto &root=menus_[0];
+    const auto &b=root.binding;
+    if(!b.generation || b.menu!=root.stack || b.mode!=0 || b.active==items ||
+       b.consumer!=at1_crafting_pointer::Consumer::main_menu)return false;
+    const auto list=items_.binding();
+    if(items) {
+        const auto &f=framework_[0];
+        if(!list.active || !list.generation || !f.scope || f.object!=list.owner || f.stack!=list.owner ||
+           f.caller!=0x2c54b0 || f.initial_stage || menus_[1].stack+menu_bytes!=root.stack ||
+           menus_[1].binding.generation || !at1_items_pointer::checkpoint_list(ram,list))return false;
+    } else if(list.active)return false;
+    const MenuCheckpoint saved{root.stack,list.owner};
+    if(!menu_picture(ram,caller,stack,saved))return false;
+    out=saved;
+    return true;
+}
+
+bool Coordinator::restore_menu_checkpoint(SourceRam ram,unsigned caller,unsigned stack,MenuCheckpoint saved) {
+    // reset_timeline retired every old owner. A failed validation is a
+    // failed machine load: the caller restores the pre-load snapshot.
+    if(!enabled_ || menu_depth_ || framework_depth_ || owner_!=Owner::none ||
+       !menu_picture(ram,caller,stack,saved) || !serial(menu_serial_))return false;
+    if(saved.items) {
+        if(!serial(framework_serial_) || !items_.restore_checkpoint(ram,saved.items))return false;
+        framework_[0]={saved.items,saved.items,framework_serial_,0x2c54b0,0};
+        framework_depth_=1;
+        menus_[1]={saved.root-menu_bytes,{}};
+    }
+    menus_[0]={saved.root,{saved.root,menu_serial_,0,at1_crafting_pointer::Consumer::main_menu,!saved.items}};
+    menu_depth_=saved.items?2:1;
+    // The following frame must still be drawn and acknowledged before
+    // the new lifetime can consume input. No synthetic click or key edge.
+    return true;
+}
+
 Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(SourceRam ram) const {
     const auto o=equipment_object_;
     const bool indexed=keyboard_menu_owner_==Owner::cards;
@@ -93,8 +161,9 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(SourceRam ra
                ram.u32(top.stack+40)!=0x13cd18 || ram.u32(top.stack-16)!=top.caller) return {};
         } else return {};
     }
-    if(shop && ((ram.u16(o)!=1 && ram.u16(o)!=3 && ram.u16(o)!=6 && ram.u16(o)!=7 && ram.u16(o)!=10 && ram.u16(o)!=13 && ram.u16(o)!=14) || ram.u16(o+1038)!=shop_id_))return {};
-    if(shop && (ram.u16(o)==6 || ram.u16(o)==13)) {
+    const auto widget=at1_shop_pointer::widget(ram.u16(o));
+    if (shop && (widget==at1_shop_pointer::Widget::none || ram.u16(o+1038)!=shop_id_)) return {};
+    if (shop && widget==at1_shop_pointer::Widget::quantity) {
         constexpr unsigned quantity=73360, numeric=quantity+48;
         if(!(ram.u32(o+quantity+84)&0x10000) || !(ram.u32(o+numeric)&1) ||
            static_cast<std::int32_t>(ram.u32(o+numeric+16))<=0 ||
@@ -139,21 +208,14 @@ void Coordinator::title_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     }
     if(pc!=0x2d358c)frame_boundary(ram);
     if(pc==0x2d3504) {
-        title_evidence_.clear_candidate();
-        at1_widescreen::session().begin_title_rows(0);
         const auto binding=title_binding(ram);
-        if(owner_==Owner::title&&binding.object&&c.r[5].w[0]==binding.object&&c.r[31].w[0]==0x13cd50&&std::uint64_t(sp)+48==binding.object) {
-            title_evidence_.begin(binding,sp);
-            at1_widescreen::session().begin_title_rows(binding.object,binding.phase==1);
-        }
+        const bool valid=begin_menu_draw(c,Owner::title,binding,binding.object);
+        at1_widescreen::session().begin_title_rows(valid?binding.object:0,valid && binding.phase==1);
     } else if(pc==0x2d358c) {
         const auto binding=title_binding(ram);
-        if(owner_==Owner::title&&binding.object&&title_evidence_.candidate()==binding&&c.r[16].w[0]==binding.object&&
-           std::uint64_t(sp)+32==title_evidence_.marker()&&ram.u32(sp+16)==0x13cd50) {
-            title_evidence_.collect(binding,collection_token_);
-            title_collected_={binding,at1_widescreen::session().finish_title_rows(binding.object),binding.phase==1 ? 1u : ram.u32(binding.object+2408)};
-        }
-        title_evidence_.clear_candidate();
+        if(finish_menu_draw(c,ram,Owner::title,binding,binding.object))
+            title_collected_={binding,at1_widescreen::session().finish_title_rows(binding.object),
+                              binding.phase==1 ? 1u : ram.u32(binding.object+2408)};
     }
 }
 
@@ -212,17 +274,12 @@ void Coordinator::save_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
         save_ready_=false;save_object_=save_global_=save_entry_stack_=save_loop_stack_=save_caller_=0;save_title_scope_=0;revoke();
     }
     if(pc!=0x30c334)frame_boundary(ram);
-    if(pc==0x30c314) {
-        save_evidence_.clear_candidate();const auto b=save_binding(ram);
-        if(owner_==Owner::save_slots && b.object && sp==save_loop_stack_ &&
-           c.r[28].w[0]-20544==save_global_ && c.r[18].w[0]==0xade9c0)save_evidence_.begin(b,0);
-    } else if(pc==0x30c334) {
+    if((pc==0x30c314 || pc==0x30c334) && owner_==Owner::save_slots) {
         const auto b=save_binding(ram);
-        if(owner_==Owner::save_slots && b.object && save_evidence_.candidate()==b && sp==save_loop_stack_ &&
-           c.r[28].w[0]-20544==save_global_ && c.r[18].w[0]==0xade9c0) {
-            save_evidence_.collect(b,collection_token_);
-        }
-        save_evidence_.clear_candidate();
+        const bool valid=b.object && sp==save_loop_stack_ && c.r[28].w[0]-20544==save_global_ && c.r[18].w[0]==0xade9c0;
+        if(pc==0x30c334 && valid && draw_.candidate==Navigation{b})drawn_navigation_=b;
+        draw_={};
+        if(pc==0x30c314 && valid)draw_.candidate=b;
     }
 }
 void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
@@ -249,11 +306,23 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, SourceRam ram)
     if(site==std::end(sites) || site->pc!=pc || !site->observer || ram.u32(pc)!=site->word){cancel();return;}
     (this->*site->observer)(c,pc,ram);
 }
-void Coordinator::menu_window_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
-    // These shared window hooks can only complete a candidate started by
-    // the owner's outer draw hook.
-    if(owner_==Owner::reyvateil && reyvateil_draw_.source.object)reyvateil_observe(c,pc,ram);
-    else if(owner_==Owner::gallery && gallery_evidence_.candidate().source.object)gallery_observe(c,pc,ram);
+bool Coordinator::begin_menu_draw(const Cpu &c,Owner owner,Navigation binding,std::uint32_t object,unsigned offset) {
+    if(owner_!=owner)return false;
+    draw_={};
+    const auto sp=c.r[29].w[0];
+    if(!object || c.r[5].w[0]!=object || c.r[31].w[0]!=0x13cd50 || std::uint64_t(sp)+offset!=object)return false;
+    draw_={binding,sp,c.r[4].w[0],collection_token_};
+    return true;
+}
+bool Coordinator::finish_menu_draw(const Cpu &c,SourceRam ram,Owner owner,const Navigation &binding,std::uint32_t reference) {
+    if(owner_!=owner)return false;
+    const auto sp=c.r[29].w[0];
+    const bool valid=draw_.candidate==binding && c.r[16].w[0]==reference &&
+        std::uint64_t(sp)+32==draw_.stack && ram.u32(sp+16)==0x13cd50 &&
+        (owner!=Owner::grathnode || draw_.token==collection_token_);
+    if(valid)drawn_navigation_=binding;
+    draw_={};
+    return valid;
 }
 void Coordinator::framework_menu_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     const auto sp=c.r[29].w[0];
@@ -372,23 +441,23 @@ void Coordinator::framework_menu_observe(Cpu &c,std::uint32_t pc,SourceRam ram) 
     }
     const auto *draw=::at1::source_ui::native_menu_draw_spec(pc);
     if(!draw || pc==draw->callbacks[3])frame_boundary(ram);
-    if(!draw)return;
-    const auto binding=owner_==draw->owner ? keyboard_menu_binding(ram) : KeyboardMenuBinding{};
+    if(!draw || owner_!=draw->owner)return;
+    const auto binding=keyboard_menu_binding(ram);
     if(pc==draw->callbacks[3]) {
-        equipment_draw_scope_=0;equipment_draw_binding_={};
-        if(keyboard_menu_owner_==draw->owner && owner_==keyboard_menu_owner_ && binding.object && c.r[5].w[0]==binding.object &&
+        draw_={};
+        if(keyboard_menu_owner_==draw->owner && binding.object && c.r[5].w[0]==binding.object &&
            c.r[31].w[0]==0x13cd50 && std::uint64_t(sp)+48==framework_[framework_depth_-1].stack) {
-            equipment_draw_scope_=binding.scope;equipment_draw_binding_=binding;equipment_draw_stack_=sp;
+            draw_={binding,sp};
         }
     } else {
         const auto &completion=draw->draw;
         const auto reference=completion.fixed_reference ? completion.fixed_reference : binding.object;
-        if(keyboard_menu_owner_==draw->owner && owner_==keyboard_menu_owner_ && binding.object && equipment_draw_binding_==binding && equipment_draw_scope_==binding.scope &&
-           c.r[completion.reference_register].w[0]==reference && std::uint64_t(sp)+completion.stack_bytes==equipment_draw_stack_ &&
+        if(keyboard_menu_owner_==draw->owner && binding.object && draw_.candidate==Navigation{binding} &&
+           c.r[completion.reference_register].w[0]==reference && std::uint64_t(sp)+completion.stack_bytes==draw_.stack &&
            ram.u32(sp+completion.saved_return)==0x13cd50) {
-            equipment_collected_=binding;equipment_collected_frame_=collection_token_;
+            drawn_navigation_=binding;
         }
-        equipment_draw_scope_=0;equipment_draw_binding_={};
+        draw_={};
     }
 }
 
@@ -398,10 +467,10 @@ void Coordinator::menu_lifetime(Cpu &c, std::uint32_t pc, SourceRam ram) {
     if (ram.u32(pc)!=(*site)[1]) { cancel(); return; }
     const auto sp=c.r[29].w[0];
     if (pc==0x2bf4ec) {
-        if (menu_depth_==menus_.size() || sp<44848 || !ram.range(sp-44848,44848)) { cancel(); return; }
+        if (menu_depth_==menus_.size() || sp<menu_bytes || !ram.range(sp-menu_bytes,menu_bytes)) { cancel(); return; }
         if (menu_depth_) menus_[menu_depth_-1].binding.active=false;
         handoff(Owner::none);
-        menus_[menu_depth_++]={sp-44848,{}};
+        menus_[menu_depth_++]={sp-menu_bytes,{}};
         return;
     }
     if (!menu_depth_) return; // never adopt a builder/resume without real entry

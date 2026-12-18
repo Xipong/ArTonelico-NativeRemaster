@@ -2,18 +2,17 @@
 import os
 from pathlib import Path
 import re
-import sys
 
-from items_kernel_sources import controlled_geometry, run_items_kernel
+from items_kernel_sources import bind_selector_cancel, DESKTOP_PREAMBLE, controlled_geometry
 import test_items_target as source
 import items_list_sources as old
 
 TESTS = Path(__file__).parent
-ROOT = TESTS.parent
 
 
 def target_sources(all_party):
-    prefix,bodies,_=source.source_parts();prefix=prefix[prefix.index('using namespace ps2;'):]
+    prefix,bodies,_=source.source_parts()
+    prefix=prefix.replace('#include "fixtures/ee_slice.hpp"', 'using ee_fixture::check;')
     prefix=prefix.replace('constexpr unsigned P=', 'namespace dp=ps2::at1_desktop_pointer;auto&co=dp::session();auto&transport=desktop_input::pointer_bridge();\nconstexpr unsigned P=')
     prefix=prefix.replace('void unit_0070(Cpu&c,unsigned e,unsigned){','void grid_input(Cpu&,unsigned,unsigned);void unit_0070(Cpu&c,unsigned e,unsigned d){if(e==207){grid_input(c,0,d);return;}if(e==165){c.pc=c.r[31].w[0];return;}')
     prefix=prefix.replace('void unit_0007(Cpu&c,unsigned e,unsigned){','void input_native(Cpu&,unsigned,unsigned);void unit_0007(Cpu&c,unsigned e,unsigned d){if(e==135){input_native(c,0,d);return;}')
@@ -25,8 +24,9 @@ def target_sources(all_party):
         prefix=prefix.replace('if(e==135){input_native(c,0,d);return;}', 'if(e==135){input_native(c,0,d);return;}if(e==41){c.pc=c.r[31].w[0];return;}')
         prefix+='\nvoid unit_008A(Cpu&c,unsigned e,unsigned){check(e==17,"original all-party effect endpoint");++effects;c.r[2].sd[0]=1;c.pc=c.r[31].w[0];}\n'
         # Exact stage-1 consumer replaces only the stage-0 source slice.
-        old_consumer=old.wrap('consumer',old.part((Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])/'unit_008A.cpp').read_text(),0x328050,0x32818c))
-        new_consumer=old.wrap('consumer',old.part((Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])/'unit_008A.cpp').read_text(),0x3283f4,0x3284e0))
+        target=(Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])/'unit_008A.cpp').read_text()
+        old_consumer=old.wrap('consumer',old.part(target,0x328050,0x32818c))
+        new_consumer=old.wrap('consumer',old.part(target,0x3283f4,0x3284e0))
         assert old_consumer in bodies;bodies=bodies.replace(old_consumer,new_consumer)
     prefix+='\nvoid unit_0008(Cpu&c,unsigned e,unsigned){check(e==229,"cursor visibility endpoint");c.pc=c.r[31].w[0];}\nvoid unit_0011(Cpu&c,unsigned e,unsigned){check(e==309,"selector sound endpoint");c.pc=c.r[31].w[0];}\n'
     prefix=prefix.replace(' check(bridge.begin(ram(),12,{0,0,640,448,5},G,0x327d34),"target begin");',' Cpu begin{};begin.r[5].w[0]=G;begin.r[31].w[0]=0x327d34;co.items_target_observe(begin,0x2c22a4,ram());')
@@ -34,15 +34,13 @@ def target_sources(all_party):
     bodies=bodies.replace('check(bridge.row(ram(),c.r[29].w[0],c.r[21].w[0]),"completed target frame capture");','co.items_target_observe(c,0x11715c,ram());')
     raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED']);s=(raw/'unit_0007.cpp').read_text();g=(raw/'unit_0070.cpp').read_text()
     selector=old.part(s,0x11e830,0x11efbc).replace('    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));','    set32(c.r[15],co.selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32((c.r[15].w[0] - 5584u))));',1)
-    cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
-    assert selector.count(cancel_read)==1
-    selector=selector.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','co.selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30),true)'))
+    selector=bind_selector_cancel(selector)
     prefix='void target_hide(ps2::Cpu&,unsigned,unsigned);\n'+prefix
     prefix=prefix.replace('void unit_0070(Cpu&c,unsigned e,unsigned d){','void unit_0070(Cpu&c,unsigned e,unsigned d){if(e==229){target_hide(c,0,d);return;}if(e==178){c.pc=c.r[31].w[0];return;}')
     bodies+=old.wrap('target_hide',old.part(g,0x2c2498,0x2c24d8))
     bodies+=old.wrap('input_native',selector)+old.wrap('category_move_native',old.part(s,0x11efbc,0x11f238))
     if all_party:
-        bodies+=old.wrap('stage_init',old.part((raw/'unit_008A.cpp').read_text(),0x328370,0x3283f4))
+        bodies+=old.wrap('stage_init',old.part(target,0x328370,0x3283f4))
         bodies+=old.wrap('all_reset',old.part(g,0x2c22e8,0x2c23b0))+old.wrap('all_highlight',old.part(g,0x2c23b0,0x2c241c))+old.wrap('all_enable',old.part(g,0x2c2420,0x2c245c))
     bodies+=old.wrap('grid_input',old.part(g,0x2c20cc,0x2c22a4).replace('L_002C20CC:\n','L_002C20CC:\nco.items_target_observe(c,0x2c20cc,ram());\n'))
     return prefix, bodies
@@ -50,10 +48,9 @@ def target_sources(all_party):
 
 def wide_frame(prefix, bodies, support, all_party):
     # Replace only renderer boundaries with the actual transformed frame producers.
-    sys.path.insert(0,str(ROOT/'tools'))
     from ui_source_oracle import wide_features
     src=Path(os.environ['AT1_WIDE_GENERATED'])
-    files,out=wide_features(elf=elf)
+    _,out=wide_features()
     s5=out['unit_0005.cpp'].decode();s8=out['unit_0008.cpp'].decode();s7=(src/'unit_0007.cpp').read_text();s4=(src/'unit_0004.cpp').read_text()
     frame=s7[s7.index('L_0011FDD0:'):].rsplit('\n}',2)[0]
     for e,label in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);',s8):frame=frame.replace(f'[[clang::musttail]] return unit_0008(c, {e}u, depth);',f'goto {label};')
@@ -66,7 +63,7 @@ def wide_frame(prefix, bodies, support, all_party):
     reset_selector = "if(e==41){c.pc=c.r[31].w[0];return;}" if all_party else ""
     prefix=re.sub(r'void unit_0007\(Cpu&c,unsigned e,unsigned d\)\{[^\n]+', '''void unit_0007(Cpu&c,unsigned e,unsigned d){''' + reset_selector + '''if(e==135){input_native(c,0,d);return;}if(e==185){frame_init(c,0,d);return;}if(e==188){frame(c,0,d);return;}throw std::runtime_error("wide target frame boundary");}''',prefix)
     prefix=prefix.replace('check(e==247,"alpha endpoint");','check(e==175||e==92||e==108||e==247||e==251,"alpha endpoint");')
-    prefix+='\nvoid unit_0004(Cpu&c,unsigned e,unsigned d){if(e==248)rotate_x(c,0,d);else if(e==249)rotate_y(c,0,d);else{check(e==290,"residency");c.pc=c.r[31].w[0];}}\nvoid unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("DMA flush");}\nnamespace ps2 {void slow_st128(std::uint32_t,const Reg128&){throw std::runtime_error("IO128");}void breakpoint(Cpu&,std::uint32_t){throw std::runtime_error("breakpoint");}}\n'
+    prefix+='\nvoid unit_0004(Cpu&c,unsigned e,unsigned d){if(e==248)rotate_x(c,0,d);else if(e==249)rotate_y(c,0,d);else{check(e==290,"residency");c.pc=c.r[31].w[0];}}\nvoid unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("DMA flush");}\nnamespace ps2 {void breakpoint(Cpu&,std::uint32_t){throw std::runtime_error("breakpoint");}}\n'
     prefix=prefix.replace('g_ram+0x418230,48);','g_ram+0x418230,14*48);')
     prefix=prefix.replace('c.r[4].w[0]=0x100;','c.r[4].w[0]=0x1c00000;')
     needle='check(c.pc==0x2c09b8,"original type14 returned");}'
@@ -78,7 +75,7 @@ def wide_frame(prefix, bodies, support, all_party):
     return prefix, bodies, support
 
 
-def run_target(*, all_party, widescreen):
+def run_target(desktop_kernel, *, all_party, widescreen):
     name = 'items_all_target' if all_party else 'items_target'
     prefix, bodies = target_sources(all_party)
     setup = (TESTS / (name + '_setup.inc')).read_text()
@@ -87,9 +84,8 @@ def run_target(*, all_party, widescreen):
         prefix, bodies, setup = wide_frame(prefix, bodies, setup, all_party)
         name = 'wide_' + name
         includes = '#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n'
-    includes += '#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'
-    kernel = (TESTS / 'items_kernel_host.hpp').read_text()
+    includes += DESKTOP_PREAMBLE
     case = (TESTS / (name + '_case.inc')).read_text()
-    source = controlled_geometry(includes + kernel + prefix + bodies + setup + case,
+    source = controlled_geometry(includes + prefix + bodies + setup + case,
                                  wide_geometry='true' if widescreen else 'false')
-    run_items_kernel(source, os.environ['AT1_ELF'])
+    desktop_kernel(source, os.environ['AT1_ELF'])

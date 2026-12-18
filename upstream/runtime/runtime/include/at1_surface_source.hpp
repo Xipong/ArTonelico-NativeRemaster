@@ -7,6 +7,30 @@
 #include <stdexcept>
 
 namespace ps2::at1_surface_source {
+// A capture and an effect have distinct source color policies even though
+// their offscreen textures have the same physical format.
+enum class Target : unsigned { display=1, effect=2, capture=10 };
+inline scene_source::WorldMaterial target_material(::at1::display_resources::SurfaceSpec shape,Target target) {
+    using Context=scene_source::WorldMaterialContext;
+    using Values=scene_source::WorldMaterialValues;
+    const bool offscreen=target!=Target::display;
+    scene_source::WorldMaterial value;auto &out=value.values.contexts[0];
+    value.values.fields=Values::color_clamp|Values::dither;
+    value.values.color_clamp_value=1;value.values.dither_value=offscreen;
+    out.fields=Context::origin|Context::scissor|Context::color_policy|Context::depth_policy|Context::test;
+    out.origin_value=((2048ull-shape.height/2)*16<<32)|((2048ull-shape.width/2)*16);
+    out.scissor_value=(std::uint64_t(shape.width-1)<<16)|(std::uint64_t(shape.height-1)<<48);
+    out.color_value=std::uint64_t(target)<<24;
+    out.depth_value=offscreen?(1ull<<32):(10ull<<24);
+    out.test_value=offscreen?0x30000:0x50000;
+    return value;
+}
+inline void turn(const ::at1::surface_resources::Turn &value) {
+    const auto consume=::at1::surface_resources::consumer.load(std::memory_order_acquire);
+    if(!::at1::surface_resources::valid(value) || !consume || !consume(value))
+        throw std::runtime_error("Native surface target publication failed");
+}
+
 // This is the source author's explicit texture selection. A raw texture word
 // carries sampling policy only; it cannot discover or authorize a surface.
 struct Snapshot { std::uint64_t surface{}; };

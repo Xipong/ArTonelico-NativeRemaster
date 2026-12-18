@@ -1,9 +1,8 @@
-#include "at1_effect_graph_state.hpp"
+#include "at1_effect_graph_cut.hpp"
+#include "at1_scene_epoch.hpp"
 
-#include <array>
 #include <cassert>
-#include <cstdlib>
-#include <cstring>
+#include <stdexcept>
 
 #define AT1_FIXTURE_ABORT_MMIO
 #include "../../fixtures/ee_ram_only.hpp"
@@ -18,7 +17,6 @@ int main() {
     st64(0xa76e28,cut::wave_tag);st64(0xa76e30,0xa0aa400000008001ULL);
     st64(0xa76e38,cut::projected_hse_quad_regs);
 
-    at1_geometry::world_material.store(+[](Cpu &,unsigned,const scene_source::WorldMaterial &) {return true;});
     for (const auto mode:{0u,6u,7u,1u,2u,8u,9u,10u,11u,13u,14u,15u,16u,33u,34u,35u}) {
         const bool direct=mode==0 || mode==6 || mode==7;
         const auto author=direct ? cut::Author::plain : cut::Author::layered;
@@ -43,101 +41,120 @@ int main() {
                 if (direct) st64(wrapper+32,owner);
                 else { st64(owner_sp+1360,return_pc);st64(owner_sp+1344,owner); }
             };
-            const auto hse_leaf=[&](Cpu &c) {
-                constexpr unsigned part=actor+256;
+            const auto surface_leaf=[&](Cpu &c) {
                 make_leaf(c);
-                c.r[29].d[0]=wrapper-144;
+                st64(wrapper-112+96,c.r[31].w[0]);
+                set32(c.r[29],wrapper-112);
+                set32(c.r[31],0x17b6c0);
+            };
+            const auto hse_leaf=[&](Cpu &c) {
+                make_leaf(c);
+                set32(c.r[29],wrapper-144);
                 st64(wrapper-144+120,middle ? 0x179bc4 : 0x17ad90);
-                set32(c.r[18],actor);set32(c.r[19],part);
-                st32(part+20,0);st16(actor+52,123);
-                st32(wrapper-144+44,0);set32(c.r[12],97);set32(c.r[22],98);
             };
             auto c=root_cpu();cut::cancel();
             assert(cut::can_begin(c,author));
             auto receipt=std::make_shared<at1_authored_effect_ingress::Receipt>(1,1,1,at1_authored_effect_ingress::Target{10,11});
+            static unsigned completions;
+            const auto prior=completions;
+            receipt->close_source=[](const auto &,bool complete) { if (complete) ++completions; };
             {
                 cut::Scoped active(c,{7,0,receipt},author);
-                assert(cut::pending());make_leaf(c);
-                // Independent prologue and a foreign stack must never await the marker.
-                auto other=c;assert(!cut::surface_owned(other,0));
-                // Before graphics runs, the EE still executes the ordinary
-                // clear, callbacks, scratch pass and completed geometry.
-                assert(!cut::surface_owned(c,0));
-                const auto wrapper_ra=c.r[31].w[0];
-                set32(c.r[29],wrapper-112);st64(wrapper-112+96,wrapper_ra);
-                set32(c.r[31],0x17b6c0);
-                assert(cut::surface_alternative(c)==receipt);
-                st64(wrapper-112+96,0);assert(!cut::surface_alternative(c));
+                assert(cut::pending());
                 make_leaf(c);
-                c.pc|=kUnwind;cut::after_dispatch(c,7,false);c.pc&=~kUnwind;
+                assert(!cut::surface_alternative(c)); // prologue, no completed corners
+                surface_leaf(c);
+                assert(cut::surface_alternative(c)==receipt);
+                auto foreign=c;
+                assert(!cut::surface_alternative(foreign));
+                st64(wrapper-112+96,0);
+                assert(!cut::surface_alternative(c));
+                make_leaf(c);
+                c.pc|=kUnwind;
+                cut::after_dispatch(c,7,false);
+                c.pc&=~kUnwind;
             }
             receipt->complete(at1_authored_effect_ingress::Admission::staged);
-            assert(!cut::snapshot(c).active);
-            cut::before_dispatch(c,7,false);
+            assert(receipt->replaces({10,11}));
             const auto suspended=c;
-            hse_leaf(c);
-            assert(cut::hse_alternative(c,false)==receipt);
-            auto foreign_hse=c;assert(!cut::hse_alternative(foreign_hse,false));
+            surface_leaf(c);
+            assert(!cut::surface_alternative(c)); // no active scope or resumed dispatch
             c=suspended;
-            // Published v61 saved precisely this suspended stack after its
-            // graph committed. The canonical scratch was never allocated.
-            const cut::Snapshot checkpoint{true,root,owner,caller,7,c.pc,c.r[29].w[0],
-                c.r[31].d[0],unsigned(direct ? cut::detail::Route::plain : cut::detail::Route::layered),return_pc};
-            cut::restore(checkpoint,c);
-            const auto unchanged=[&](const Cpu &cpu) {
-                assert(!cut::surface_owned(cpu,0));
+            assert(cut::pending());
+
+            // Restore valid leaf registers *after* each rejected dispatch, so
+            // it is the failed resume proof that denies the writer its token.
+            const auto denied=[&](int guest=7,bool handler=false) {
+                cut::before_dispatch(c,guest,handler);
+                surface_leaf(c);
+                assert(!cut::surface_alternative(c));
+                c=suspended;
             };
-            unchanged(c); // an expired C++ scope grants no authority
-            cut::before_dispatch(c,8,false);unchanged(c);
-            cut::before_dispatch(c,7,true);unchanged(c);
+            denied(8);
+            denied(7,true);
+            c.pc+=4;
+            denied();
+            c.r[29].d[0]-=16;
+            denied();
+            c.r[31].d[0]+=8;
+            denied();
             cut::before_dispatch(c,7,false);
-            assert(cut::surface_owned(c,0));
-            auto foreign=c;unchanged(foreign);
-            // A source-looking leaf must not escape the exact admitted owner.
-            st64(root+8,caller+8);unchanged(c);st64(root+8,caller);
-            st64(wrapper+104,0x17e8b4);unchanged(c);make_leaf(c);
-            const auto offset=direct ? wrapper+32 : owner_sp+1344;
-            st64(offset,owner+8);unchanged(c);st64(offset,owner);
-            c.r[31].d[0]=0x179d54;unchanged(c);make_leaf(c);
-            c.r[31].d[0]=0x17be5c;unchanged(c);make_leaf(c);
+            surface_leaf(c);
+            assert(cut::surface_alternative(c)==receipt);
+            const auto corrupt=[&](unsigned address,std::uint64_t value) {
+                const auto original=ld64(address);
+                st64(address,value);
+                assert(!cut::surface_alternative(c));
+                st64(address,original);
+            };
+            corrupt(root+8,caller+8);
+            corrupt(wrapper+104,0x17e8b4);
+            corrupt(direct ? wrapper+32 : owner_sp+1344,owner+8);
+            corrupt(wrapper-112+96,0x179d54);
+            corrupt(wrapper-112+96,0x17be5c);
             renderer::authored_scene::invalidate_layout();
-            assert(cut::surface_owned(c,0));  // resize does not replace guest state
+            assert(cut::surface_alternative(c)==receipt);
             auto nested=root_cpu();
             assert(!cut::can_begin(nested,author));
-            state::Writer saved;cut::checkpoint(saved,c);
-            assert(saved.out.size()==53 && saved.out[8]==1);
-            cut::cancel();
-            unchanged(c);  // source replacement really retires host ownership
-            state::Reader restored(saved.out.data(),saved.out.size());cut::checkpoint(restored,c);
-            unchanged(c);  // restoration is not a dispatch receipt
-            cut::before_dispatch(c,7,false);
-            assert(cut::surface_owned(c,0));
 
-            // The same resumed ownership retires clear/HSE kicks, preserving
-            // register headers and side effects for the following producer.
-            c.r[29].d[0]=wrapper;c.r[31].d[0]=middle ? 0x179b38 : 0x17ad00;
-            assert(cut::restored_surface_turn(c,false));
+            make_leaf(c);
+            set32(c.r[31],middle ? 0x179b38 : 0x17ad00);
+            assert(cut::surface_turn_serial(c,false)==receipt->serial);
+            assert(!cut::surface_turn_serial(c,true));
+            set32(c.r[31],middle ? 0x179bcc : 0x17ad98);
+            assert(cut::surface_turn_serial(c,true)==receipt->serial);
             hse_leaf(c);
-            assert(cut::hse_prepare(c));
-            assert(ld32(wrapper-144+44)==(cut::hse_phase^actor));
-            assert(c.r[12].w[0]==123 && c.r[22].w[0]==123);
-
-            // Opaque HSE bypasses the scratch surface and has a different
-            // source frame. Only the same acknowledged owner may retire it.
+            assert(cut::hse_alternative(c,false)==receipt);
+            auto foreign_hse=c;
+            assert(!cut::hse_alternative(foreign_hse,false));
             const auto projected=wrapper-352-80;
-            c.r[29].d[0]=projected;
+            set32(c.r[29],projected);
             st64(projected+296,0x127a58);
             st64(projected+352+72,middle ? 0x179a80 : 0x17aff8);
-            assert(cut::projected_hse_writer(c));
-            st64(projected+296,0x1b5294);assert(!cut::projected_hse_writer(c));
+            assert(cut::hse_alternative(c,true)==receipt);
+            st64(projected+296,0x1b5294);
+            assert(!cut::hse_alternative(c,true));
             st64(projected+296,0x127a58);
-            st64(projected+352+72,0x179bc4);assert(!cut::projected_hse_writer(c));
+            st64(projected+352+72,0x179bc4);
+            assert(!cut::hse_alternative(c,true));
             st64(projected+352+72,middle ? 0x179a80 : 0x17aff8);
-            st64(root+8,caller+8);assert(!cut::projected_hse_writer(c));st64(root+8,caller);
+            st64(root+8,caller+8);
+            assert(!cut::hse_alternative(c,true));
+            st64(root+8,caller);
+            set32(c.r[29],root);
+            set32(c.r[16],owner);
+            cut::finish(c,author);
+            assert(!cut::pending() && completions==prior+1);
 
-            c.r[29].d[0]=root;c.r[16].d[0]=owner;
-            cut::finish(c,author);assert(!cut::pending());
-            make_leaf(c);unchanged(c);
+            // A load retires the timeline, including any host permission.
+            c=root_cpu();
+            auto outstanding=std::make_shared<at1_authored_effect_ingress::Receipt>(1,1,2);
+            { cut::Scoped active(c,{7,0,outstanding},author); }
+            assert(cut::pending());
+            cut::cancel();
+            assert(!cut::pending());
+            c=suspended;
+            denied();
 
             c=root_cpu();
             auto rejected=std::make_shared<at1_authored_effect_ingress::Receipt>(2,2,2);
@@ -145,8 +162,6 @@ int main() {
                 cut::Scoped submitted(c,{7,0,rejected},author);
                 hse_leaf(c);
                 rejected->complete(at1_authored_effect_ingress::Admission::refused);
-                assert(!cut::hse_prepare(c));
-                assert(!ld32(wrapper-144+44) && c.r[12].w[0]==97 && c.r[22].w[0]==98);
                 assert(cut::hse_alternative(c,false)==rejected);
                 assert(!rejected->accepted());
                 set32(c.r[29],root);set32(c.r[16],owner);cut::finish(c,author);

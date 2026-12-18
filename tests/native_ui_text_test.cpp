@@ -408,6 +408,10 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
     // not claim GDI rasterization or the game's allocator. Everything consuming
     // these metrics, source bytes and immutable pool executes production code.
     config.mode=Mode::present;config.guest_blob=heap;
+    // The selected-face path rejects the *whole* bubble if a single quote
+    // remains a full-width retail glyph. Exercise that path, not menu fallback.
+    ui::set_dialogue_font(font);
+    ui::dialogue_font_override=raster;
     for(auto &metric:config.metrics)metric={14,15};
     config.metrics[kRussianCount]={4,0};config.blank={4,0};
     std::copy(config.blob.begin(),config.blob.end(),g_ram+heap);
@@ -423,8 +427,8 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
     st32(records+20,raw+record.offset);
     c.r[29].w[0]-=304;c.r[18].w[0]=desc;c.r[16].w[0]=raw;
     check(!text_event(c,0x196014) && stats.source_matches==1,"edited dialogue source descriptor was not admitted");
-    const auto publish=[&](unsigned columns) {
-        std::fill_n(g_ram+slot,480,0);st16(slot,1);st16(slot+28,80);
+    const auto publish=[&](unsigned columns,unsigned style=0) {
+        std::fill_n(g_ram+slot,480,0);st16(slot,1);st16(slot+28,80);st8(slot+18,style);
         st32(text,slot+244);st8(text+4,16);st8(text+5,1);
         st8(text+16,128);st8(text+17,128);st8(text+18,128);st8(text+19,64);st16(text+20,4);
         st16(text+22,352);st16(text+24,352);st16(text+28,16);st8(text+30,columns);
@@ -487,9 +491,14 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
         const bool visible=x<640 && y<448;
         auto completion=side::Edge::cancel;
         if(candidate)completion=visible?side::Edge::finish:side::Edge::finish_empty_body;
-        check(edges==std::vector<side::Edge>{side::Edge::begin,completion},
-              "editable AOT body did not close/retire its exact side scope");
+        if(::at1::camera::active_x_scale()==::at1::camera::classic_x_scale)
+            check(edges.empty(),"classic dialogue acquired a side scope");
+        else
+            check(edges==std::vector<side::Edge>{side::Edge::begin,completion},
+                  "editable AOT body did not close/retire its exact side scope");
         if(candidate) {
+            check(rasterized.find(U"«длинную кириллицу»")!=std::u32string::npos,
+                  "edited quotes did not reach the selected proportional dialogue face");
             check(draws==before+visible && ld32(packet_context)==packets,
                   "clipped editable dialogue emitted a stock duplicate or lost its native receipt");
             if(visible)check(presented.x>=0 && presented.y>=0 &&
@@ -499,6 +508,11 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
         return Result{{g_ram+packets,g_ram+ld32(packet_context)},
                       {g_ram+text,g_ram+text+180},ld32(packet_context+48)};
     };
+    ::at1::camera::publish_x_scale(::at1::camera::classic_x_scale);
+    const auto classic=draw(true,false,111,40);
+    ::at1::camera::publish_x_scale(0.75f);
+    check(draw(true,false,111,40).object==classic.object,
+          "changing aspect ratio changed dialogue reveal or metrics");
     for(auto xy:{std::pair{111,40},std::pair{-12,-9},std::pair{620,430},std::pair{700,500}}) {
         const auto original=draw(false,false,xy.first,xy.second);
         const auto native_draw=draw(true,false,xy.first,xy.second);
@@ -549,17 +563,69 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
                   "translated frame and text origin diverged during the stock fade");
         }
     }
-    // A real layout refusal occurs before pointer publication; stock Japanese
-    // bytes and column policy remain intact, and its real AOT measure runs once.
+    // A one-column common balloon can widen to avoid vertical overflow.
+    // The fixed panel cannot. Only that refusal must keep the original
+    // Japanese bytes and column policy for the real AOT measure.
     const auto before=stats.refusals;
     publish(1);
+    check(slots[0].metric && owns_dialogue_layout(slot,ld32(text)) && ld8(text+30)==255 &&
+          ld16(text+170)>352 && stats.refusals==before,"common balloon failed to widen");
+    publish(1,1);
     check(!slots[0].metric && ld32(text)==slot+244 && ld8(text+30)==1 &&
           equal_guest(slot+244,target.original) && stats.refusals==before+1,
           "unfit edited layout did not retain the original source reply");
+    ui::translated_dialogue_font.reset();
+    ui::dialogue_font_override=nullptr;
     dialogue_origin_x=111;dialogue_origin_y=188;accept=true;
     native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;
     std::cout<<"EDITED_DIALOGUE file_to_publication=PASS retail_measure_draw=PASS long_cyrillic_wrap=PASS clipping=PASS mandatory_refusal=PASS fade_once=PASS original_reply_on_layout_refusal=PASS\n";
 }
+
+#ifdef UI_TEST_DIALOGUE_RECOVERY
+void native_choice_geometry() {
+    // Bind one campaign-length row through the production EVD/UI bridge. Run
+    // the actual strlen, maximum, selector init, row stores and anchor call.
+    constexpr unsigned desc=0x1200000,menu=desc+21488,rows=desc+22568;
+    constexpr unsigned source=0x1300000,translated=source+64;
+    const Bytes original{0x83,0x41,0};
+    const std::u32string_view caption=U"Мне ведь тоже никто, кроме Орики, не нужен.";
+    Bytes target;
+    for(const auto ch:caption) {
+        const auto pair=translated_glyph_cp932(ch);
+        target.push_back(std::uint8_t(pair>>8));target.push_back(std::uint8_t(pair));
+    }
+    target.push_back(0);
+    ui::state={};ui::state.configured=true;ui::state.mode=Mode::present;
+    ui::state.proportional=true;ui::state.font=config.font;ui::index_original_font();
+    for(int i=0;i<kGlyphCount;++i)ui::state.glyphs.push_back(glyph_scalar(i));
+    seed_ui_fixture_metrics({5,0});
+    std::copy(original.begin(),original.end(),g_ram+source);
+    std::copy(original.begin(),original.end(),g_ram+source+16);
+    std::copy(target.begin(),target.end(),g_ram+translated);
+    std::fill_n(g_ram+desc,23248,0);
+    st16(desc+0x330,1);st32(desc+16,source);st32(desc+20,translated);
+    const auto run=[&](unsigned width) {
+        Cpu c;baseline(c);c.r[4].w[0]=desc;call_native(c,0x18bdd0);
+        check(ld32(menu+4)==630-width && ld32(menu+8)==240 && ld32(menu+12)==2 &&
+              ld32(rows+4)==source && ld32(rows+36)==translated &&
+              ld16(desc+23208)==0 && ld16(desc+23210)==1,"EVD choice anchor, count or order changed");
+        for(unsigned row:{rows,rows+32})for(unsigned off:{12u,20u,28u})
+            check(ld32(row+off)==width,"EVD choice frame widths diverged");
+    };
+    const auto stock=75u+20u*unsigned(caption.size());
+    run(stock); // Same bytes without a live binding must retain the retail width.
+    std::string why;
+    check(ui::bind_external(1,source+16,original,translated,target,why),why.c_str());
+    const unsigned spaces=std::count(caption.begin(),caption.end(),U' ');
+    const unsigned ink=18*16+(caption.size()-1-spaces)*120+spaces*60;
+    const auto fitted=75+20*((ink+319)/320);
+    check(stock>630 && fitted<=620,"choice does not exercise the off-screen case");
+    run(fitted);
+    ui::state.mode=Mode::observe_only;run(stock);ui::state.mode=Mode::present;
+    ui::unbind_external(1);run(stock);
+    std::cout<<"EVD_CHOICE offscreen_fit=PASS aligned_rows=PASS original_order=PASS revoked_binding=PASS\n";
+}
+#endif
 
 int main(int argc,char **argv) {try {
 #ifdef UI_TEST_DIALOGUE_ADMISSION
@@ -578,6 +644,7 @@ int main(int argc,char **argv) {try {
     native_dialogue_transitions();
     native_dialogue_recovery();
     edited_dialogue_recovery(elf,argv[2],argv[3],argv[4]);
+    native_choice_geometry();
 #elif defined(UI_TEST_CAPACITY)
     // Supply the already configured shared story heap and controlled metrics.
     // Real UI configure reserves its immutable bytes; only heap address and
@@ -1095,12 +1162,12 @@ int main(int argc,char **argv) {try {
             std::cout<<"INVENTORY_ROW factory=PASS retail_crystal=PASS scrolled_source=PASS mandatory_refusal=PASS no_graphics_flush=PASS foreign_guest_writer=PASS stock_native_18px_pen=PASS source_bound_ru=PASS\n";
         }
         auto label=mixed;
-        check(!at1::text_renderer::paint_label(U"アЖ A",native::LabelRole::menu_item,180*16,52*16,
+        check(!ink_reference::paint_label(U"アЖ A",native::LabelRole::menu_item,180*16,52*16,
                                    {0,0,181,448},0,96,raster,label) && label.rgba==mixed.rgba,
               "native scissor clipped a run or published partial ink");
-        check(!at1::text_renderer::paint_label(U"",native::LabelRole::menu_item,180*16,52*16,
+        check(!ink_reference::paint_label(U"",native::LabelRole::menu_item,180*16,52*16,
                                    {0,0,640,448},0,96,raster,label),"empty source admitted");
-        check(at1::text_renderer::paint_label(U" ",native::LabelRole::menu_item,180*16,52*16,
+        check(ink_reference::paint_label(U" ",native::LabelRole::menu_item,180*16,52*16,
                                   {0,0,640,448},0,96,raster,label) && label.rgba.empty(),"blank produced ink");
         native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;ui::state.mode=at1_text::Mode::present;
     }

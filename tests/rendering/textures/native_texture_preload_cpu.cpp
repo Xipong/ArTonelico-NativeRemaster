@@ -26,7 +26,7 @@ constexpr unsigned pixels=0x1820000,palettes=0x1830000,stack=0x1f00000;
 constexpr unsigned returned=0x12345678,paused=0x87654321;
 constexpr unsigned image_block=0x2000,palette_block=0x2807;
 struct Image {
-    at1_tim2_transfer::SourceIdentity source;
+    scene_source::ImageSource source;
     unsigned width,height,format;
     std::vector<std::uint8_t> pixels;
     bool operator==(const Image&)const=default;

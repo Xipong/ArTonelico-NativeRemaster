@@ -13,6 +13,7 @@ struct SurfaceLayout {
     std::uint32_t color_format{},depth_format{};
     std::uint32_t logical_w{},logical_h{},width{},height{},scale{1},x_projection{};
     bool color{},depth{};
+    bool operator==(const SurfaceLayout &) const = default;
     bool valid() const noexcept {return color_resource && depth_resource && logical_w && logical_h && width && height;}
     auto key() const noexcept {return std::pair{color_resource,depth_resource};}
 };
@@ -49,24 +50,10 @@ enum class DepthAuthority { paired, paired_from_raster, raster, raster_and_raw_c
 constexpr bool raw_depth_pending(DepthAuthority value) noexcept {
     return value==DepthAuthority::raster || value==DepthAuthority::raster_and_raw_ceiling;
 }
-struct SceneDepth {
-    // Z owns its immutable recipe independently of any color generation.
-    // A still-dirty color may share one replay with the depth consumer; this
-    // hint never supplies the recipe's lifetime or proves that Z was read.
-    Gen *pending_color{};
-    std::shared_ptr<const OwnedScene> pending_recipe;
-    void clear_pending() {
-        pending_color=nullptr;
-        pending_recipe.reset();
-    }
-    std::shared_ptr<const SceneSurfaceValue> saved;
-    std::array<SceneCheckpointPlane,2> checkpoint_z;
+// Copying or rolling back depth must transfer its domain and dirty samples
+// together. They have no dependency on the physical image or encoder.
+struct DepthContents {
     bool backdrop_depth_clear{};
-    std::uint64_t resource{},last_writer_color{};
-    // The same physical Z plane can be shared by several color banks.
-    std::uint64_t motion_revision{};
-    ResourcePrefixStamp motion_clean_z; // proved overwrite, before any marked writer
-    SeedDepthPrefix seed_depth_prefix;
     // Set only by a complete paired import/clear. Reconciliation from an
     // authored float or fixed-pipeline raster depth does not prove this map.
     bool exact_float_view = false;
@@ -83,45 +70,30 @@ struct SceneDepth {
     bool sampled_integer_ = false;
     // Empty while pending means the source may have changed anywhere.
     scene_snapshot_batch::Rect dirty_integer_{};
-    // With independent raw inputs, the untouched gap between two writers is
-    // still owned by R32. Its samples cannot be exported from a bounding box.
-    std::vector<scene_snapshot_batch::Rect> independent_writes;
-    // A regional export can divide the pending raster-derived area. Keep
-    // its disjoint remainder so another reader can use the exported pixels.
-    std::vector<scene_snapshot_batch::Rect> raster_export_regions;
-    // These samples are all reconstructible from D32. A conservative
-    // envelope bounds the recorder's work if tiny reads fragment it.
+    // A pending export from D32 can use a conservative envelope. With an
+    // independent R32 plane the gaps still belong to that plane, so retain
+    // each writer until the corresponding region has been exported.
+    std::vector<scene_snapshot_batch::Rect> dirty_regions;
     static constexpr std::size_t raster_export_region_limit=64;
+    bool has_independent_writes() const noexcept {
+        return authority==DepthAuthority::raster_and_raw_ceiling && !dirty_regions.empty();
+    }
     bool integer_pending() const noexcept { return raw_depth_pending(authority); }
     bool integer_pending_in(scene_snapshot_batch::Rect region) const noexcept {
         if (!integer_pending()) return false;
         if (!region.area() || !dirty_integer_.area()) return true;
         if (!scene_snapshot_batch::intersection(dirty_integer_,region).area()) return false;
-        const auto &regions=authority==DepthAuthority::raster ? raster_export_regions : independent_writes;
-        return regions.empty() || std::ranges::any_of(regions,[&](auto pending) {
+        return dirty_regions.empty() || std::ranges::any_of(dirty_regions,[&](auto pending) {
             return scene_snapshot_batch::intersection(pending,region).area()!=0;
         });
     }
     void reset_dirty_integer(scene_snapshot_batch::Rect bounds={}) {
         dirty_integer_=bounds;
-        independent_writes.clear();
-        raster_export_regions.clear();
+        dirty_regions.clear();
     }
     bool raster_supplies_integer() const noexcept {
         return authority==DepthAuthority::raster || authority==DepthAuthority::paired_from_raster ||
             (authority==DepthAuthority::paired && exact_float_view && z24_range);
-    }
-    void adopt_copied_depth(const SceneDepth &source) {
-        checkpoint_z={};
-        backdrop_depth_clear=source.backdrop_depth_clear;
-        authority=source.authority;
-        dirty_integer_=source.dirty_integer_;
-        independent_writes=source.independent_writes;
-        raster_export_regions=source.raster_export_regions;
-        exact_float_view=source.exact_float_view;
-        z16_range=source.z16_range;
-        z24_range=source.z24_range;
-        deferred_integer_clear.reset();
     }
     std::uint32_t raw_upper_bound() const noexcept {
         return z16_range ? 0xffffu : z24_range ? 0xffffffu : ~0u;
@@ -137,12 +109,38 @@ struct SceneDepth {
     bool needs_depth_bounds(scene_snapshot_batch::Rect scissor) const noexcept {
         // A later raw read must keep independent values outside a bounded writer
         // even if this depth owner has not yet served its first integer read.
-        if ((authority==DepthAuthority::paired && !raster_supplies_integer()) || !independent_writes.empty())return true;
+        if ((authority==DepthAuthority::paired && !raster_supplies_integer()) || has_independent_writes())return true;
         if (!sampled_integer_ || !integer_pending()) return sampled_integer_ && exact_float_view;
         const auto dirty=dirty_integer_;
         if (!dirty.area()) return false;
         return scissor.x<dirty.x || scissor.y<dirty.y ||
             scissor.x+scissor.w>dirty.x+dirty.w || scissor.y+scissor.h>dirty.y+dirty.h;
+    }
+};
+
+struct SceneDepth : DepthContents {
+    // Z owns its immutable recipe independently of any color generation.
+    // A still-dirty color may share one replay with the depth consumer; this
+    // hint never supplies the recipe's lifetime or proves that Z was read.
+    Gen *pending_color{};
+    std::shared_ptr<const OwnedScene> pending_recipe;
+    void clear_pending() {
+        pending_color=nullptr;
+        pending_recipe.reset();
+    }
+    std::shared_ptr<const SceneSurfaceValue> saved;
+    std::array<SceneCheckpointPlane,2> checkpoint_z;
+    std::uint64_t resource{},last_writer_color{};
+    // The same physical Z plane can be shared by several color banks.
+    std::uint64_t motion_revision{};
+    ResourcePrefixStamp motion_clean_z; // proved overwrite, before any marked writer
+    SeedDepthPrefix seed_depth_prefix;
+    void adopt_copied_depth(const SceneDepth &source) {
+        checkpoint_z={};
+        const bool demanded=sampled_integer_;
+        static_cast<DepthContents &>(*this)=source;
+        sampled_integer_=demanded;
+        deferred_integer_clear.reset();
     }
     void mark_native_depth_write(std::uint32_t mask=0xffffffu,bool quantized=false,
                                  scene_snapshot_batch::Rect bounds={}) {
@@ -152,31 +150,29 @@ struct SceneDepth {
             const bool derive=raster_supplies_integer() || (!bounds.area() && z24_range);
             authority=derive ? DepthAuthority::raster : DepthAuthority::raster_and_raw_ceiling;
             reset_dirty_integer(bounds);
-            if (!derive && bounds.area()) independent_writes.push_back(bounds);
+            if (!derive && bounds.area()) dirty_regions.push_back(bounds);
+        } else if (!bounds.area()) {
+            reset_dirty_integer();
         } else if (dirty_integer_.area()) {
-            if (!raster_export_regions.empty()) {
-                using scene_snapshot_batch::intersection;
-                if (!bounds.area() || intersection(dirty_integer_,bounds)==dirty_integer_)
-                    raster_export_regions.clear();
-                else if (std::ranges::none_of(raster_export_regions,[&](auto region) {
+            using scene_snapshot_batch::intersection;
+            if (has_independent_writes()) {
+                auto &last=dirty_regions.back();
+                const auto both=scene_snapshot_batch::unite(last,bounds);
+                if (both.area()==last.area()+bounds.area()-intersection(last,bounds).area()) last=both;
+                else dirty_regions.push_back(bounds);
+            } else if (!dirty_regions.empty()) {
+                if (intersection(dirty_integer_,bounds)==dirty_integer_) dirty_regions.clear();
+                else if (std::ranges::none_of(dirty_regions,[&](auto region) {
                     return intersection(region,bounds)==bounds;
                 })) {
-                    auto prior=std::move(raster_export_regions);
-                    raster_export_regions={bounds};
+                    auto prior=std::move(dirty_regions);
+                    dirty_regions={bounds};
                     for (const auto region:prior)
-                        scene_snapshot_batch::outside(region,bounds,[&](auto rest){raster_export_regions.push_back(rest);});
-                    if (raster_export_regions.size()>raster_export_region_limit) raster_export_regions.clear();
+                        scene_snapshot_batch::outside(region,bounds,[&](auto rest){dirty_regions.push_back(rest);});
+                    if (dirty_regions.size()>raster_export_region_limit) dirty_regions.clear();
                 }
             }
-            dirty_integer_=bounds.area() ? scene_snapshot_batch::unite(dirty_integer_,bounds) : scene_snapshot_batch::Rect{};
-            if (!bounds.area()) independent_writes.clear();
-            else if (!independent_writes.empty()) {
-                auto &last=independent_writes.back();
-                const auto both=scene_snapshot_batch::unite(last,bounds);
-                const auto overlap=scene_snapshot_batch::intersection(last,bounds);
-                if (both.area()==last.area()+bounds.area()-overlap.area()) last=both;
-                else independent_writes.push_back(bounds);
-            }
+            dirty_integer_=scene_snapshot_batch::unite(dirty_integer_,bounds);
         }
         exact_float_view &= quantized;
         z16_range &= mask<=0xffffu;
@@ -245,25 +241,10 @@ struct SceneDepth {
     // recorder can retry the contents in this same allocation after an abort.
     struct IntegerMaterialization {
         std::uint64_t recording;
-        DepthAuthority authority;
-        std::optional<std::uint32_t> deferred_clear;
-        bool sampled;
-        bool exact_float_view,z16_range,z24_range,backdrop_depth_clear;
-        scene_snapshot_batch::Rect dirty;
-        std::vector<scene_snapshot_batch::Rect> independent_writes,export_regions;
-        IntegerMaterialization(const SceneDepth &depth,std::uint64_t id)
-            :recording(id),authority(depth.authority),deferred_clear(depth.deferred_integer_clear),
-             sampled(depth.sampled_integer_),exact_float_view(depth.exact_float_view),
-             z16_range(depth.z16_range),z24_range(depth.z24_range),backdrop_depth_clear(depth.backdrop_depth_clear),
-             dirty(depth.dirty_integer_),
-             independent_writes(depth.independent_writes),export_regions(depth.raster_export_regions) {}
-        static void restore(SceneDepth &depth,IntegerMaterialization saved) noexcept {
-            depth.authority=saved.authority;depth.deferred_integer_clear=saved.deferred_clear;
-            depth.sampled_integer_=saved.sampled;depth.dirty_integer_=saved.dirty;
-            depth.exact_float_view=saved.exact_float_view;depth.z16_range=saved.z16_range;
-            depth.z24_range=saved.z24_range;depth.backdrop_depth_clear=saved.backdrop_depth_clear;
-            depth.independent_writes=std::move(saved.independent_writes);
-            depth.raster_export_regions=std::move(saved.export_regions);
+        DepthContents original;
+        IntegerMaterialization(const DepthContents &depth,std::uint64_t id):recording(id),original(depth) {}
+        static void restore(DepthContents &depth,IntegerMaterialization saved) noexcept {
+            depth=std::move(saved.original);
         }
     };
     std::unique_ptr<IntegerMaterialization> integer_materialization;
@@ -288,7 +269,7 @@ bool screen_writes_zero_depth(const Run &run,const std::uint32_t *setup) noexcep
 inline std::uint32_t screen_depth_upper_bound(const std::uint32_t *setup) noexcept {
     // A flat Screen primitive writes its clamped integer origin. A wide
     // Z format alone does not invalidate a previously certified Z16 plane.
-    return setup[49] ? setup[23] : std::min(setup[48],setup[23]);
+    return setup[raster_word::sloped_depth] ? setup[23] : std::min(setup[raster_word::depth],setup[23]);
 }
 
 template<unsigned Ways,unsigned Sets> class DescriptorBindings;
@@ -411,8 +392,9 @@ public:
         if(ticket->ready) { admit(ticket,encoder,recording);return; }
         if(owner) {
             auto &pending=owner->pending_;
-            if(pending.empty() || pending.back()!=ticket)
-                if(std::ranges::find(pending,ticket)==pending.end())pending.push_back(ticket);
+            // Only the current page suffix can be unpublished. Rollover
+            // seals the previous ticket before another one can be reserved.
+            if(pending.empty() || pending.back()!=ticket)pending.push_back(ticket);
         } else {
             world_geometry_pages.flush();
             admit(ticket,encoder,recording);
@@ -598,8 +580,8 @@ extern std::map<WorldMaterialWords, WorldMaterialSlot> world_material_buffers;
 extern NativeParameterArena<kHwSetup, At1VkBufferUsage_Storage, At1VkMemory_Upload, 1024> world_materials;
 extern WorldMaterialWords world_material_cursor;
 extern At1VkDevice world_material_device;
-// The ordinary Field raster can carry its composed chart in the billboard slot.
-inline constexpr unsigned world_field_chart_bit=512u;
+// Field and unlit model draws store object-specific charts in the billboard slot.
+inline constexpr unsigned world_packed_chart_bit=512u;
 inline constexpr unsigned world_model_axes_bit=1024u,world_model_identity_bit=2048u,world_billboard_axes_bit=4096u;
 inline constexpr unsigned camera_world_chart_bit=1u,camera_billboard_chart_bit=2u,camera_alternate_axes_bit=4u;
 inline constexpr scene_source::Matrix world_chart_identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
@@ -639,10 +621,9 @@ public:
             // With nonzero operands between 2^-30 and 2^30, every product
             // and intermediate sum is normal or zero. The smallest quantum
             // of the rounded products is 2^-83. Device denorm modes agree.
-            constexpr Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
             // The retail map mostly uses identity locals. Its products retain
             // all normal camera exponents, including very small rotations.
-            const bool identity_product=local==identity;
+            const bool identity_product=local==world_chart_identity;
             admitted_=std::fegetround()==FE_TONEAREST && ordinary(camera,identity_product) &&
                 (identity_product || ordinary(local));
             // Billboard axes are already in view space. Transform only the
@@ -712,17 +693,19 @@ struct WorldModelUniform {
     bool operator==(const WorldModelUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
 static_assert(sizeof(WorldModelUniform)==640);
-// Several World instances can sample one camera at the same game time. Only
-// its numeric chart feeds P*V; identity, generation and time stay in receipts.
+scene_source::Matrix model_camera_product(const scene_source::Camera &camera) noexcept;
+// Several instances can sample one numerical camera chart. Keep the
+// accumulation rule in the key: native and authored P*V can differ by ulps.
 struct SampledModelCamera {
     scene_source::Matrix view{},projection{},product{};
-    bool valid{};
+    bool valid{},map{};
     const scene_source::Matrix &get(const scene_source::Camera &camera) {
-        if(!valid || std::memcmp(&camera.view,&view,sizeof(view)) ||
+        const auto use_map=scene_camera::map_model(camera);
+        if(!valid || map!=use_map || std::memcmp(&camera.view,&view,sizeof(view)) ||
            std::memcmp(&camera.projection,&projection,sizeof(projection))) {
             view=camera.view;projection=camera.projection;
-            product=scene_camera::multiply(projection,view);
-            valid=true;
+            product=model_camera_product(camera);
+            map=use_map;valid=true;
         }
         return product;
     }
@@ -740,7 +723,6 @@ using FloorPolygonWords=std::array<std::uint32_t,floor_polygon_words>;
 extern NativeParameterArena<floor_polygon_words, At1VkBufferUsage_Storage> world_floor_polygons;
 extern SceneBuffer world_floor_indices;
 extern SceneBuffer world_identity_roster;
-extern SceneBuffer world_single_pose_roster;
 // Only the operation words are immutable CPU data. UV values can be
 // produced by compute and must not be overwritten by a deferred upload.
 extern NativeParameterArena<4, At1VkBufferUsage_Uniform> world_uv_operations;
@@ -761,6 +743,8 @@ struct WorldParameters {
 // bytes; sampled palettes and encoder-local UV values never enter this lease.
 struct WorldProgram {
     const WorldModelUniform state;
+    // A model's parts share the full coefficient block and its image key.
+    const std::uint64_t content=XXH3_64bits(&state,sizeof(state));
     mutable WorldParameters uniform;
     explicit WorldProgram(WorldModelUniform value) : state(std::move(value)) {}
 };
@@ -800,10 +784,6 @@ struct WorldPanoramaSample {
     scene_source::Matrix view,projection;
     std::optional<WorldUniform> panel;
 };
-struct WorldNumericalObservation {
-    visual_state::WorldObservation pose;
-    std::optional<WorldModelUniform> program;
-};
 struct WorldDrawPreparation {
     // Publication inputs of a pooled instance. Each group resets its readers;
     // an unchanged publication keeps the whole preparation.
@@ -811,20 +791,20 @@ struct WorldDrawPreparation {
         native_inputs=1u,   // scissor, room visibility, target extent: prepared paint
         material_inputs=2u, // material, images, sampled surface, model: and opacity proof
         pose_inputs=4u,     // source pose, motion, geometry, chart: every pose-bound field
-        observation_inputs=8u, // camera observation without changing the local pose
-        all_inputs=15u,
+        all_inputs=native_inputs|material_inputs|pose_inputs,
     };
     WorldDrawParameters state;
     WorldParameters uniform;
     std::optional<scene_source::Matrix> uploaded_chart;
     std::unique_ptr<WorldPanoramaSample> panorama;
     float uploaded_edge{};
-    bool uploaded_field_chart{};
     std::optional<pc_material::Proof> source_pc_proof;
     std::shared_ptr<WorldPreparedNative> prepared_native;
     std::optional<bool> held_local;
-    std::unique_ptr<WorldNumericalObservation> observation;
     bool pending_source_pose{true};
+    bool has_readers() const noexcept {
+        return !pending_source_pose || uniform || held_local || panorama || source_pc_proof || prepared_native;
+    }
     void republish(unsigned changes=all_inputs);
 };
 struct WorldDrawPreparations {
@@ -847,7 +827,6 @@ struct SampledWorld {
     const scene_source::WorldModelState *program;
     const scene_source::Matrix *normal{};
     const scene_source::SkinPalette *skin{};
-    std::optional<WorldModelUniform> *constants{};
     bool camera_driven{};
     SampledWorld(const scene_source::WorldDraw &source,const scene_source::WorldPose &value,
                  const scene_source::Camera &view,const scene_source::WorldSample *evaluated=nullptr,
@@ -878,6 +857,13 @@ struct WorldInstance {
     std::shared_ptr<DecodedTexture> texture;
     const std::shared_ptr<DecodedTexture> &sampled_texture() const {
         return texture ? texture : material->texture;
+    }
+    // Proofs, recording and retained receipts must name the same image.
+    const std::shared_ptr<DecodedTexture> &resolved_texture() const {
+        return material->replacement ? material->replacement->texture : sampled_texture();
+    }
+    bool resident_material() const {
+        return !sampled_surface && sampled_texture()==material->texture;
     }
     std::array<std::uint32_t,4> scissor{};
     std::shared_ptr<const WorldProgram> program;

@@ -1,10 +1,11 @@
 #pragma once
 
 #include "at1_frame_finish_source.hpp"
+#include "at1_world_map_timing.hpp"
+#include "ps2/ee_clock.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
-#include "ps2/system.hpp"
 #include <algorithm>
 #include <stdexcept>
 #include <vector>
@@ -62,7 +63,7 @@ struct Finish {
 
 struct Clock {
     std::uint64_t edge{}, acknowledged{}, scan_origin{};
-    unsigned campaign_ticks{}, field_credit{};
+    unsigned field_credit{};
     bool scan_started{};
     std::vector<Wait> waits;
     std::vector<Finish> finishes;
@@ -83,7 +84,6 @@ inline void source_state(state::Stream &s) {
     s.pod(clock.edge);
     s.pod(clock.acknowledged);
     s.pod(clock.scan_origin);
-    s.pod(clock.campaign_ticks);
     s.pod(clock.field_credit);
     s.pod(clock.scan_started);
     s.vec(clock.waits,[&](Wait &wait) { wait.state(s); });
@@ -175,18 +175,33 @@ inline void seed_scan_counter(Cpu &c) {
     frame_finish_source::authenticate();set32(c.r[4],scanlines());
 }
 
-inline void increment_campaign() noexcept {
+// This GP-relative word is also the PlayTime section of GAMEFILE. The
+// ordinary slot loader restores it directly, including subsecond ticks.
+inline unsigned play_time(const Cpu &c) { return c.r[28].w[0]-17088u; }
+
+inline bool increment_campaign(const Cpu &c) {
     constexpr unsigned max_ticks=0x0cdfe5c4;
-    if(clock.campaign_ticks<max_ticks)++clock.campaign_ticks;
+    const auto address=play_time(c), ticks=ld32(address);
+    if(ticks>=max_ticks)return false;
+    st32(address,ticks+1);
+    return true;
+}
+
+inline void account_campaign_picture(const Cpu &c,const Finish &current) {
+    // Map pictures now close every field, but preserve the duration of a
+    // campaign tick. No extra snapshot state: the VBlank number is saved.
+    const bool map_picture=current.display==world_map_timing::graphics
+        && current.invocation.return_pc==0x13cd58u && world_map_timing::active();
+    if(!map_picture || (clock.edge&1u)==0)increment_campaign(c);
 }
 
 inline void campaign(Cpu &c,unsigned pc) {
     frame_finish_source::authenticate();
     switch(pc) {
-    case 0x13a124: clock.campaign_ticks=0; c.budget-=2; break;
-    case 0x13a12c: increment_campaign(); c.budget-=9; break;
-    case 0x13a150: set32(c.r[2],clock.campaign_ticks/60); c.budget-=8; break;
-    case 0x13a170: set32(c.r[2],clock.campaign_ticks); c.budget-=2; break;
+    case 0x13a124: st32(play_time(c),0); c.budget-=2; break;
+    case 0x13a12c: c.budget-=increment_campaign(c) ? 9 : 8; break;
+    case 0x13a150: set32(c.r[2],ld32(play_time(c))/60); c.budget-=8; break;
+    case 0x13a170: set32(c.r[2],ld32(play_time(c))); c.budget-=2; break;
     default: throw std::runtime_error("Invalid campaign clock entry");
     }
     c.pc=c.r[31].w[0];
@@ -215,6 +230,22 @@ inline bool invoke(Cpu &c,unsigned target,unsigned resume,unsigned depth) {
     return c.pc==resume;
 }
 
+// Native copies can finish before the first emulated scanline. A zero
+// credit then adds a second VBlank to a one-field transition. Preserve the
+// normal closing wait, callbacks and accounting; do not touch other callers.
+inline unsigned picture_credit(const Finish &saved,unsigned lines) {
+    if(lines)return (lines+scanlines_per_field-1)/scanlines_per_field;
+    const auto ra=saved.invocation.return_pc;
+    if(saved.display!=0xade9c0u || ld32(saved.display+72)!=1 ||
+       (ra!=0x2bf008u && ra!=0x2b8a9cu) ||
+       ld32(ra-8)!=0x0c041ad4u || ld32(ra-4)!=0x0220202du)return 0;
+    if(ra==0x2bf008u)return 1; // menu shutters
+    // 2B8A28: the caller keeps its capture above the 16+32 byte frames.
+    // Only the active battle vortex (preset 7), not its closing iteration.
+    const auto effect=saved.invocation.stack+48;
+    return effect<=kRamSize-36 && ld8(effect+34) && ld8(effect+35)==7;
+}
+
 inline void finish(Cpu &c,unsigned pc,unsigned depth) {
     frame_finish_source::authenticate();
     const auto thread=kernel::current_thread();
@@ -227,7 +258,7 @@ inline void finish(Cpu &c,unsigned pc,unsigned depth) {
     };
     if(pc==account_entry) {
         close_field_account(c.r[4].w[0]);
-        increment_campaign();
+        increment_campaign(c);
         c.budget-=24;
         c.pc=c.r[31].w[0];
         return;
@@ -245,8 +276,9 @@ inline void finish(Cpu &c,unsigned pc,unsigned depth) {
         pc=0x106a98;
     }
     if(pc==0x106a98) {
-        increment_campaign();
-        set32(c.r[4],ld32(find_current()->display+72));
+        const auto &current=*find_current();
+        account_campaign_picture(c,current);
+        set32(c.r[4],ld32(current.display+72));
         c.budget-=13;
         // The game owns movie/resource updates even on an ordinary finish.
         if(!invoke(c,0x1028b8,0x106aa8,depth))return;
@@ -254,7 +286,7 @@ inline void finish(Cpu &c,unsigned pc,unsigned depth) {
     }
     const auto saved=*find_current();
     if(pc==0x106aa8) {
-        clock.field_credit=(scanlines()+scanlines_per_field-1)/scanlines_per_field;
+        clock.field_credit=picture_credit(saved,scanlines());
         c.budget-=13;
     } else if(pc==0x106ae4) {
         ++clock.field_credit;

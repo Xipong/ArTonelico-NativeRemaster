@@ -11,18 +11,13 @@ static void physical_world_operands() {
     node->texture=std::make_shared<DecodedTexture>();
     Gen target;
     target.w=64;target.h=48;target.logical_w=64;target.logical_h=48;
-    const auto operand=[&]<class Scene=OwnedScene>(const typename Scene::World &world,std::int64_t time,
-                                                   const PhysicalWorldOperand *prior=nullptr) {
+    const auto operand=[&](const OwnedScene::World &world,std::int64_t time,
+                           const PhysicalWorldOperand *prior=nullptr) {
         const auto visible=[](const auto &,const auto &){return false;};
-        if constexpr(requires{typename Scene::Execution;}) {
-            Scene scene;scene.actions.emplace_back(world);
-            typename Scene::Execution execution(scene,time);
-            visual_state::SceneSampleScope scope(*execution.sampler);
-            return physical_world_operand(execution,0,target,visible,prior);
-        } else {
-            typename Scene::WorldPose pose;
-            return physical_world_operand(pose,world,target,time,visible,prior);
-        }
+        OwnedScene scene;scene.actions.emplace_back(world);
+        OwnedScene::Execution execution(scene,time);
+        visual_state::SceneSampleScope scope(*execution.sampler);
+        return physical_world_operand(execution,0,target,visible,prior);
     };
     const OwnedScene::World first(node);
     const auto original=operand(first,1);
@@ -45,8 +40,12 @@ static void physical_world_operands() {
     need(operand(moved,2)!=original && operand(identical,2)==original,"a different sampled pose repaints World");
     need(operand(camera,2)!=original && operand(first,2)==original,"a new camera repaints World");
     auto current=publish(*node,[](auto &value){value.texture=std::make_shared<DecodedTexture>();});
-    current.resources=std::make_shared<OwnedScene::WorldResourceEvent>(OwnedScene::WorldResourceEvent{
-        current.object,4,std::make_shared<OwnedScene::WorldResourceEvent>(OwnedScene::WorldResourceEvent{node,0,{}})});
+    OwnedScene original_scene,revised_scene;
+    original_scene.actions.emplace_back(first);
+    original_scene.publish_events(0);
+    revised_scene.actions.emplace_back(current);
+    revised_scene.publish_events(4);
+    current=std::get<OwnedScene::World>(revised_scene.actions[0]);
     need(operand(current,3)==original && operand(current,4)!=original,
         "a decoded texture revision takes effect at its own publication time");
     const auto rigid=publish(*current.object,[](auto &value){
@@ -108,13 +107,13 @@ static void physical_world_operands() {
     ps2::visual_state::SceneSampler sampler;
     {
         ps2::visual_state::SceneSampleScope frame(&sampler);
-        need(current.visible(8),"first World member is live at the sampled time");
+        need(current.select(8).node,"first World member is live at the sampled time");
         current.lifetime->retire(8,true);
-        need(second_node.visible(8),"one recording observes the same membership at both nodes");
+        need(second_node.select(8).node,"one recording observes the same membership at both nodes");
     }
     {
         ps2::visual_state::SceneSampleScope next_frame(&sampler);
-        need(second_node.visible(7) && !second_node.visible(8),
+        need(second_node.select(7).node && !second_node.select(8).node,
              "the next recording observes the exact World retirement boundary");
     }
 }
@@ -130,7 +129,7 @@ static void hse_chart_events() {
     const auto saved_revision=LV.visual_roster_revision;
     const auto saved_closed=std::exchange(LV.closed_roster_revision,0);
     const auto saved_end=std::exchange(LV.visual_roster_end,std::nullopt);
-    LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
+    LV.clear_visual_roster();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
     const auto part=[](std::uint64_t instance,std::uint64_t revision,float x,float u,std::uint8_t alpha) {
         auto value=std::make_shared<WorldInstance>();
         value->source.object.instance=instance;value->source.object.lifetime=1;
@@ -158,23 +157,22 @@ static void hse_chart_events() {
     second.actions.emplace_back(OwnedScene::World(new_body));
     second.actions.emplace_back(OwnedScene::World(new_extra));
     second.publish_events(200);
-    OwnedScene::WorldPose pose;
     for(unsigned i=0;i<2;++i) {
-        const auto &world=std::get<OwnedScene::World>(second.actions[i]);
         const auto &old=i ? old_body : old_head;
         const auto &next=i ? new_body : new_head;
         for(auto time:{100,150,199,200,201}) {
-            const auto &selected=world.resource_at(time);
-            const auto sample=OwnedScene::sample_world(pose,world,selected,time);
+            OwnedScene::Execution execution(second,time);
+            const auto &selected=execution.world(i);
+            const auto &sample=selected.sample();
             const auto &expected=(time<200 ? old : next)->source.object;
-            need(&selected==(time<200 ? old : next).get() &&
+            need(selected.node==(time<200 ? old : next).get() &&
                  sample.pose.model==expected.model && sample.pose.uv_transform==expected.uv_transform &&
                  sample.author.actor_opacity==expected.actor_opacity,
                  "HSE source seal must select one compatible local chart, including atlas coordinates and opacity");
         }
     }
     const auto &extra=std::get<OwnedScene::World>(second.actions[2]);
-    need(!extra.visible(199) && extra.visible(200),"new HSE part cannot appear before its sealed roster");
+    need(!extra.select(199).node && extra.select(200).node,"new HSE part cannot appear before its sealed roster");
     OwnedScene third;third.continuity=1;
     third.actions.emplace_back(OwnedScene::World(new_head));
     third.actions.emplace_back(OwnedScene::World(new_body));
@@ -186,41 +184,58 @@ static void hse_chart_events() {
     fourth.actions.emplace_back(OwnedScene::World(returned));
     fourth.publish_events(400);
     const auto &reappeared=std::get<OwnedScene::World>(fourth.actions[2]);
-    need(reappeared.visible(250) && !reappeared.visible(300) &&
-         !reappeared.visible(399) && reappeared.visible(400),
+    need(reappeared.select(250).node && !reappeared.select(300).node &&
+         !reappeared.select(399).node && reappeared.select(400).node,
          "rapid omission and reappearance must preserve both visibility intervals");
     for(auto time:{250,400}) {
-        const auto &selected=reappeared.resource_at(time);
-        const auto sample=OwnedScene::sample_world(pose,reappeared,selected,time);
+        OwnedScene::Execution execution(fourth,time);
+        const auto &sample=execution.world(2).sample();
         const auto &expected=(time==250 ? new_extra : returned)->source.object;
         need(sample.pose.model==expected.model && sample.pose.uv_transform==expected.uv_transform &&
              sample.author.actor_opacity==expected.actor_opacity,"reappeared part must use the chart of its visible interval");
     }
+    // The battle writer folds the fade into tint. The mesh, atlas and
+    // material can all be identical on opposite sides of this event.
+    auto faded=std::make_shared<WorldInstance>(*returned);
+    faded->source.object.actor_local_revision=7;
+    faded->source.object.tint=0x40808080;
+    OwnedScene fifth;fifth.continuity=1;
+    for (const auto &node:{new_head,new_body,faded})fifth.actions.emplace_back(OwnedScene::World(node));
+    fifth.publish_events(450);
+    for (auto time:{199,200,299,300,399,400,449,450}) {
+        OwnedScene::Execution execution(fifth,time);
+        const auto &part=execution.world(2);
+        const auto tint=part.node ? part.sample().pose.tint : 0u;
+        const bool absent=time<200 || (time>=300 && time<400);
+        need(tint==(absent ? 0u : time<450 ? 0x80808080u : 0x40808080u),
+             "a later battle fade cannot fill an omission or change an earlier cel");
+    }
 
-    LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
+    LV.clear_visual_roster();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
     auto matched_old=part(11,10,0,3,128),matched_next=part(11,11,8,3,128);
     auto changed_old=part(12,12,0,3,128),changed_next=part(12,13,8,4,128);
     auto ambiguous_old=part(13,14,0,3,128),ambiguous_next=part(13,15,8,3,128);
-    for(auto &node:{matched_old,matched_next,changed_old,changed_next,ambiguous_old,ambiguous_next}) {
+    auto faded_old=part(14,16,0,3,128),faded_next=part(14,17,8,3,128);
+    faded_next->source.object.tint=0x40808080;
+    for(auto &node:{matched_old,matched_next,changed_old,changed_next,ambiguous_old,ambiguous_next,faded_old,faded_next}) {
         node->mesh=mesh;node->material=material;
     }
+    faded_next->source.object.actor_previous_revision=16; // copied receipt does not admit a different tint
     matched_next->source.object.actor_previous_revision=10;
     changed_next->source.object.actor_previous_revision=12; // renderer must still refuse changed UV
     constexpr auto tick=visual_state::tick_ns;
     constexpr std::int64_t start=1000,finish=start+2*tick,begin=finish-tick;
     OwnedScene bridge_left;bridge_left.continuity=1;
-    for(const auto &node:{matched_old,changed_old,ambiguous_old})bridge_left.actions.emplace_back(OwnedScene::World(node));
+    for(const auto &node:{matched_old,changed_old,ambiguous_old,faded_old})bridge_left.actions.emplace_back(OwnedScene::World(node));
     bridge_left.publish_events(start);
     OwnedScene bridge_right;bridge_right.continuity=1;
-    for(const auto &node:{matched_next,changed_next,ambiguous_next})bridge_right.actions.emplace_back(OwnedScene::World(node));
+    for(const auto &node:{matched_next,changed_next,ambiguous_next,faded_next})bridge_right.actions.emplace_back(OwnedScene::World(node));
     bridge_right.publish_events(finish);
     const auto sample_bridge=[&](unsigned index,std::int64_t time,bool smooth,
                                  visual_state::SceneHistory history=visual_state::SceneHistory::visual) {
-        visual_state::SceneSampleScope scope(nullptr,false,{}, {},time,history,smooth);
-        const auto &world=std::get<OwnedScene::World>(bridge_right.actions[index]);
-        const auto &selected=world.resource_at(time);
-        const auto sample=OwnedScene::sample_world(pose,world,selected,time);
-        return sample.pose.model[3][0];
+        visual_state::SceneSampleScope scope(nullptr,false,{}, {},time,history,{},smooth);
+        OwnedScene::Execution execution(bridge_right,time);
+        return execution.world(index).sample().pose.model[3][0];
     };
     need(sample_bridge(0,start+tick/2,true)==0.f,"HSE bridge consumed the authored exposure");
     need(sample_bridge(0,begin+tick/4,true)==0.f,"HSE bridge removed the opening accent hold");
@@ -232,8 +247,14 @@ static void hse_chart_events() {
          "authored HSE sample used visual bridge");
     need(sample_bridge(1,midpoint,true)==0.f,"changed atlas blended despite refusal");
     need(sample_bridge(2,midpoint,true)==0.f,"unwitnessed part blended despite refusal");
+    need(sample_bridge(3,midpoint,true)==0.f,"different tint blended despite refusal");
+    {
+        visual_state::SceneSampleScope scope(nullptr,false,{}, {},midpoint,visual_state::SceneHistory::visual,{},true);
+        OwnedScene::Execution physical(bridge_right,midpoint,true);
+        need(physical.world(0).sample().pose.model[3][0]==8.f,"physical capture sampled an HSE bridge");
+    }
 
-    LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
+    LV.clear_visual_roster();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
     auto guest=std::make_shared<WorldInstance>(*new_head);
     guest->source.object.actor_local_revision=0;
     auto label=std::make_shared<HeldCanvasInk>();
@@ -248,12 +269,21 @@ static void hse_chart_events() {
     const auto before=field(500);
     scene_close_visual_roster(550);
     scene_close_visual_roster(575);
+    guest=std::make_shared<WorldInstance>(*guest);
+    guest->source.object.model[3][0]=42.f;
     const auto after=field(600);
     const auto &old_world=std::get<OwnedScene::World>(before.actions[0]);
     const auto &returning=std::get<OwnedScene::World>(after.actions[0]);
-    need(old_world.visible(549) && !old_world.visible(550) && returning.visible(549) &&
-         !returning.visible(550) && !returning.visible(599) && returning.visible(600),
+    need(old_world.select(549).node && !old_world.select(550).node && returning.select(549).node &&
+         !returning.select(550).node && !returning.select(599).node && returning.select(600).node,
          "a complete physical source ends the roster and a returning guest owner starts at the new publication");
+    for(auto time:{549,550,599,600}) {
+        OwnedScene::Execution execution(after,time);
+        const auto &observed=execution.world(0);
+        if(time==550 || time==599)need(!observed.node,"no draw while the roster is closed");
+        else need(observed.sample().pose.model[3][0]==(time==549 ? -10.f : 42.f),
+            "a delayed output samples the numerical author of the visible interval");
+    }
     need(before.roster_revision==LV.closed_roster_revision && after.roster_revision>LV.closed_roster_revision,
          "resuming the roster does not make an older sealed bank continuous");
     const auto &old_canvas=std::get<OwnedScene::Canvas>(before.actions[1]);
@@ -261,6 +291,64 @@ static void hse_chart_events() {
     need(old_canvas.sample(549) && new_canvas.sample(549) && !new_canvas.sample(550) &&
          !new_canvas.sample(599) && new_canvas.sample(600),
          "Canvas history retains its earlier sample and the physical gap");
+    // Keep an older sealed scene alive while the same owner changes
+    // repeatedly at a single game time. Only that reader may pin its cel.
+    std::weak_ptr<const WorldInstance> superseded;
+    {
+        guest=part(1,10,9,0,128);
+        superseded=guest;
+        const auto pinned=field(650);
+        for(unsigned i=0;i<32;++i) {
+            guest=part(1,11+i,float(i),0,128);
+            const auto revised=field(650);
+            OwnedScene::Execution prior(revised,649),now(revised,650);
+            need(prior.world(0).node==returning.object.get() && now.world(0).node==guest.get(),
+                "same-time edits leave the preceding resource interval unchanged");
+        }
+        OwnedScene::Execution reader(pinned,650);
+        need(reader.world(0).node==superseded.lock().get(),"a held scene keeps its own cel");
+    }
+    need(superseded.expired(),"the roster must release superseded same-time resources");
+    const auto settled=field(650+visual_history_ns);
+    const auto &stable=std::get<OwnedScene::World>(settled.actions[0]);
+    need(!stable.resources && !stable.prior_memberships && stable.select(650).node==guest.get(),
+         "a stable seal drops expired resources and membership history");
+    // A standalone XYOFFSET command does not change the mesh, material
+    // or numerical pose. Each raster change must wait for its own seal.
+    const auto origin_time=700+visual_history_ns;
+    guest=std::make_shared<WorldInstance>(*guest);
+    guest->source.xy_offset={16,0};
+    field(origin_time);
+    guest=std::make_shared<WorldInstance>(*guest);
+    guest->scissor={3,4,8,9};
+    const auto clipped=field(origin_time+10);
+    for(const int delta:{-1,0,9,10}) {
+        OwnedScene::Execution execution(clipped,origin_time+delta);
+        const auto &selected=execution.world(0);
+        need(selected.node && selected.node->source.xy_offset[0]==(delta<0 ? 0u : 16u) &&
+             selected.node->scissor[0]==(delta<10 ? 0u : 3u),
+             "delayed samples apply independent World origin and scissor changes exactly at each seal");
+    }
+    const auto widgets=[&](std::int64_t time,unsigned pieces) {
+        OwnedScene scene;scene.continuity=2;
+        for(unsigned i=0;i<pieces;++i)for(unsigned owner:{1u,2u})
+            scene.actions.emplace_back(OwnedScene::Canvas{label,{i,owner,1,1},
+                {at1::native_ui::VisualProducer::menu_label,owner,1},{}});
+        scene.publish_events(time);
+        return scene;
+    };
+    widgets(700,32);
+    widgets(800,1);
+    const auto restored=widgets(900,32);
+    for(unsigned i=0;i<64;++i) {
+        const auto &piece=std::get<OwnedScene::Canvas>(restored.actions[i]);
+        const auto old=piece.sample(799),now=piece.sample(900);
+        need(old && now && old.bounds.x==i/2 && old.bounds.y==i%2+1 &&
+            now.bounds==old.bounds && bool(piece.sample(800))==(i<2),
+            "interleaved canvas owners retain independent piece histories");
+    }
+    LV.clear_visual_roster();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
+    physical_world_operands();
     LV.visual_roster=std::move(saved_roster);LV.canvas_roster=std::move(saved_canvas);
     LV.visual_roster_chart=saved_chart;LV.visual_roster_revision=saved_revision;
     LV.closed_roster_revision=saved_closed;
@@ -289,14 +377,14 @@ static void retained_source_over_sprites() {
     paint(0);
     need(scene.actions.empty(),"zero source-over leaves the original CT24 bytes in place");
     paint(128);paint(47);paint(207);
-    need(scene.actions.size()==1 && scene.held_setups[0][51]==2 &&
+    need(scene.actions.size()==1 && scene.held_setups[0][35]==2 &&
         !std::get<OwnedScene::Draw>(scene.actions[0]).destination,"same RGB never needs a second blend");
     vertices[0].s+=0.5f;paint(47);
     need(scene.actions.size()==2 && std::get<OwnedScene::Draw>(scene.actions.back()).destination,
         "different texel coordinates retain fractional source-over");
     texture=std::make_shared<DecodedTexture>();
     texture->alpha={0,128,true};draw.texture=texture;paint(128);paint(47);
-    need(scene.actions.size()==4 && scene.held_setups.back()[51]==0,"mixed texel alpha retains the destination");
+    need(scene.actions.size()==4 && scene.held_setups.back()[35]==0,"mixed texel alpha retains the destination");
     const auto &third=std::get<OwnedScene::Draw>(scene.actions[2]);
     const auto &fourth=std::get<OwnedScene::Draw>(scene.actions[3]);
     need(third.setup_index==fourth.setup_index && scene.held_setups.size()==2,
@@ -336,9 +424,9 @@ static void retained_sprite_damage_pixels() {
             draw.run.scissor[2]=width;draw.run.scissor[3]=height;
             OwnedScene::RasterSetup setup{};
             setup[0]=2u|8u|16u|32u|512u|2048u|8192u;setup[3]=PSMCT24;
-            setup[7]=0x44100;setup[41]=4;
+            setup[7]=0x44100;setup[25]=4;
             if(zero_depth){setup[0]&=~32u;setup[23]=0xffffu;}
-            if(masked){setup[15]=1;setup[42]=1u<<16;}
+            if(masked){setup[15]=1;setup[26]=1u<<16;}
             const auto vertex=[&](float xx,float yy){
                 const float u=masked ? 32.f*(xx-x)/w : 8.f;
                 return Vtx{xx,yy,0,red,128,48,alpha,u,8,1,0,0};
@@ -405,7 +493,7 @@ static void retained_sprite_damage_pixels() {
             run.scissor[2]=width;run.scissor[3]=height;
             OwnedScene::RasterSetup setup{};
             setup[0]=2u|8u|16u|32u|512u|2048u|8192u;setup[3]=PSMCT24;setup[7]=0x44100;
-            setup[15]=2;setup[41]=4;setup[42]=3u<<16;
+            setup[15]=2;setup[25]=4;setup[26]=3u<<16;
             const auto vertex=[&](float x,float y) {
                 return Vtx{x,y,0,71,249,128,float(alpha),64.f-64.f*x/width,8,1,0,0};
             };
@@ -438,7 +526,7 @@ static void retained_sprite_damage_pixels() {
         draw.run.look.native_compose=draw.run.look.blend=true;
         draw.run.look.direct_color=direct;draw.run.look.mask=7;
         OwnedScene::RasterSetup setup{};
-        setup[0]=0xaa28u;setup[3]=PSMCT24;setup[7]=0x44100;setup[51]=1;
+        setup[0]=0xaa28u;setup[3]=PSMCT24;setup[7]=0x44100;setup[35]=1;
         const auto vertex=[](float x,float y){return Vtx{x,y,0,122,82,30,64,0,0,1,0,0};};
         const std::array vertices{vertex(0,0),vertex(width,0),vertex(0,height),
             vertex(width,0),vertex(width,height),vertex(0,height)};
@@ -606,7 +694,7 @@ static void retained_sprite_damage_pixels() {
             auto &run=draw.run;
             OwnedScene::RasterSetup setup;
             std::ranges::copy(scene->setup_for(draw),setup.begin());
-            setup[7]=0x44200;setup[48]=++ordinal==2 ? 91 : 43;setup[51]=0;
+            setup[7]=0x44200;setup[32]=++ordinal==2 ? 91 : 43;setup[35]=0;
             draw.destination=true;
             run.look.ct24_depth_sprite=run.look.direct_color=false;
             run.look.native_compose=run.look.zwrite=run.look.sloped_depth=true;
@@ -639,17 +727,73 @@ static void retained_sprite_damage_pixels() {
         ink.rgba.assign(64,0x4051ca39u);ink.rgba[8]=0;
         need(draw_native_ui(gpu::canvas_target(canvas_state.ctx[0]),ink),"admit fractional CT32 canvas ink");
         gpu::wait_idle();
-        auto captured=std::get<OwnedScene::Canvas>(SC.target().gen->motion->native->actions.back());
+        auto captured=std::get<OwnedScene::Canvas>(SC.target().gen->motion->actions.back());
         captured.events=std::make_shared<OwnedScene::CanvasEvents>(OwnedScene::CanvasEvents{{0,captured.ink,captured.bounds}});
         return captured;
     };
     const auto near=capture_ink(19,12,1),moved=capture_ink(25,12,1),far=capture_ink(52,20,2);
+    {
+        // A 4:3 crop can reject the entire opening Qmap. Canvas is then
+        // the first real writer, with a later Screen draw still needing R32.
+        const auto stack=[&] {
+            auto scene=make_scene(15,{},{},true);
+            scene->actions.front()=far;
+            return scene;
+        };
+        auto plain=stack(),cropped=stack();
+        constexpr scene_source::Matrix id{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+        auto point=std::make_shared<scene_source::WorldGeometry>();
+        point->count=1;
+        auto mesh=std::make_shared<WorldMesh>();
+        mesh->source=point;
+        auto node=std::make_shared<WorldInstance>();
+        node->mesh=mesh;node->material=std::make_shared<WorldMaterial>();
+        node->source.width=width;node->source.height=height;
+        auto &object=node->source.object;
+        object.geometry=point;object.model=id;object.billboard={id[0],id[1],id[2]};
+        object.space=scene_source::WorldSpace::billboard;
+        object.anchor={1000,16,0,1};
+        object.source.version=scene_source::qmap_version;object.source.kind=scene_source::qmap_quad;
+        auto &camera=object.source.camera;
+        camera.identity=camera.generation=camera.sample=1;
+        camera.view=camera.projection=id;
+        camera.projection[0][0]=camera.projection[1][1]=camera.projection[3][3]=1024;
+        node->source.room_visibility=std::make_shared<scene_source::RoomVisibility>(
+            std::vector<scene_source::RoomPlacement>{{{0,0,point},object.anchor}});
+        cropped->actions.insert(cropped->actions.begin(),OwnedScene::World{node});
+        const auto expected=paint(*plain,nullptr,false);
+        need(expected[20*width+52]!=expected[0] && paint(*cropped,nullptr,false)==expected,
+             "clipped Qmap before Canvas preserves all RGBA, R32 and D32 samples");
+    }
     const auto with_canvas=[&](int x,const OwnedScene::Canvas &caption) {
         auto scene=feedback(x);
         scene->actions.insert(scene->actions.begin()+2,caption); // between the moving sprite and the fractional foreground
         scene->actions.emplace_back(far);
         return scene;
     };
+    {
+        auto source=with_canvas(15,near);
+        source->continuity=LV.motion_epoch;
+        const auto full=paint(*source,nullptr,false,1);
+        for (auto &action:source->actions)
+            if (auto *canvas=std::get_if<OwnedScene::Canvas>(&action))canvas->events.reset();
+        auto bank=make_gen(width,height,width,height);
+        bank->motion=source;
+        bank->requires_visual_scene=true;
+        LOp seal{};
+        seal.g=bank.get();seal.picture=80;seal.picture_layout=layout;seal.motion_epoch=LV.motion_epoch;
+        publish_visual_scene(seal);
+        const auto authored=take_visual_scene(seal.picture,layout,1,true);
+        need(authored && authored->fixed_sample_ns==1 && authored->scene==source &&
+             source->authored_only() && !source->events_published,
+             "an exact authored step retains the fresh tape without rebuilding live events");
+        need(paint(*source,nullptr,false,1)==full,"exact authored selection preserves Screen color and depth");
+        ++seal.picture;
+        publish_visual_scene(seal);
+        const auto repeat=take_visual_scene(seal.picture,layout,2,false);
+        need(repeat && repeat->fixed_sample_ns==1 && repeat->scene==authored->scene,
+             "later selection cannot retime a previously authored tape");
+    }
     {
         auto source=with_canvas(15,near);
         source->continuity=LV.motion_epoch;
@@ -811,7 +955,7 @@ static void retained_sprite_damage_pixels() {
         auto fade_scene=make_scene(8);
         auto &fade=std::get<OwnedScene::Draw>(fade_scene->actions.back());
         auto &setup=fade_scene->held_setups.at(fade.setup_index);
-        need(setup[51]==0,"the fade reads the previous RGB");
+        need(setup[35]==0,"the fade reads the previous RGB");
         setup[0]&=~(2u|16u);
         fade.texture.reset();
         fade.run.look.ct24_sprite=specialized;
@@ -827,7 +971,7 @@ static void retained_sprite_damage_pixels() {
         return make_scene(15,mask);
     };
     auto reference=masked(false),cutout=masked(true);
-    need(reference->held_setups.back()[51]==0 && cutout->held_setups.back()[51]==5,
+    need(reference->held_setups.back()[35]==0 && cutout->held_setups.back()[35]==5,
         "only certified binary point samples replace the destination snapshot");
     const auto result=paint(*cutout,nullptr);
     need(result==paint(*reference,nullptr) && (result[6*width+33]&255u)==10 && (result[6*width+42]&255u)==220,
@@ -863,7 +1007,7 @@ static void canvas_then_rgb24_clear() {
         ops[3].kind=LOp::SceneFork;ops[3].src=&original;ops[3].g=&fork;
         auto &clear=ops[4];clear.kind=LOp::Draw;clear.g=&fork;clear.picture_layout=1;
         clear.motion_seed=true;clear.full_rgb_overwrite=true;clear.motion_epoch=LV.motion_epoch;
-        clear.run_first=run;clear.run_count=1;
+        clear.run=run;
         auto &next=ops[5];next=clear;
         ops[6].kind=LOp::SceneCanvas;ops[6].g=&fork;ops[6].param=canvas*sizeof(ScenePartyParam);
         auto &after_new_canvas=ops[7];after_new_canvas=clear;
@@ -974,6 +1118,7 @@ void native_source_sprite_pixels() {
             }
         };
         ++::ps2::renderer::g_setup_generation;
+        constexpr unsigned strip_left[]{160,224};
         const auto draw=[&](unsigned ordinal,std::uint64_t object,unsigned bank) {
             const double size=transform==3?32:16;
             const bool mirror=(ordinal&1u)!=0;
@@ -990,7 +1135,13 @@ void native_source_sprite_pixels() {
             // Keep the last sprite unbounded to check that the edge policy
             // lives with its draw and that this fixture exposes outside taps.
             gpu::draw(state,vertices.data(),2,sample,atlas_edges && ordinal<3 ? (period+3)|((period+7)<<16) : 0);
-
+            // The same mirrored strip in both corner orders. Logical samples
+            // span U=41..1, so the last physical pixel must clamp to 1.
+            if(indexed && transform==0 && !ordinal)for(unsigned left:strip_left) {
+                auto strip=gpu::make_sprite({double(1728+left),1824,41,16,41,0,-41,16},0x80808080u);
+                if(left!=strip_left[0])std::swap(strip[0],strip[1]);
+                gpu::draw(state,strip.data(),2,sample);
+            }
         };
         publish(image_a,1,0);publish(image_b,2,1);
         draw(0,image_a,0);draw(1,image_b,1);draw(2,image_a,0);
@@ -999,6 +1150,14 @@ void native_source_sprite_pixels() {
         if(!atlas_edges)publish(image_a,3,0);
         draw(3,image_a,0);
         gpu::retire_images(image_a);gpu::retire_images(image_b);gpu::retire_images(palette_id);
+        if(indexed && transform==0)for(unsigned left:strip_left) {
+            const unsigned last=left+40;
+            const auto tile=gpu::capture_span({resources,resources->colors[0],last/16,1});
+            const auto rgb=tile.rgb();
+            for(unsigned lane=0;lane<3;++lane)
+                need(rgb.size()==768 && rgb[(last%16)*3+lane]==std::uint8_t(texel(1,1,0)>>(lane*8)),
+                     "mirrored strip sampled the adjacent atlas color at U=0");
+        }
         for(unsigned ordinal=0;ordinal<4;++ordinal) {
             const auto tiles=gpu::capture_span({resources,resources->colors[0],ordinal*2,1});
             const auto actual=tiles.rgb();
@@ -1054,7 +1213,6 @@ void native_source_sprite_pixels() {
             }
         }
     }
-    physical_world_operands();
     retained_sprite_damage_pixels();
     source::enabled.store(false);
     need(!wrong_pixels,"source sprite changed nearest texels, image identity or palette generation");

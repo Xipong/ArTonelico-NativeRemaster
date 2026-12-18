@@ -23,7 +23,7 @@ constexpr std::int64_t kGiveUpMs = 4000;         // a request the emulation has 
 std::atomic<unsigned> g_requests{0};
 std::atomic<std::int64_t> g_asked_at{0};         // when the oldest unanswered request was made
 const Clock::time_point g_started = Clock::now();
-std::size_t g_size_hint = 48u << 20;             // size of the last state, so the next one does not grow its buffer step by step
+
 
 std::int64_t now_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count(); }
 
@@ -72,7 +72,17 @@ double recent_fps(double seconds, double &last_frame_ago) {
 
 fs::path base_dir() { return os::path(g_options.user_data_dir); }
 
-fs::path states_dir() { return base_dir() / "states"; }
+fs::path states_dir(const WideQuickProfile *profile=nullptr) {
+    auto root=base_dir() / "states";
+    if(!profile)return root;
+    // Keep rolling slots independent of bootable states and other catalogs.
+    // The short directory key only selects a bucket. The full identities are
+    // compared again inside the file before a rollback image is even taken.
+    ::at1::identity::Sha256 key;
+    key.update(profile->text);
+    key.update(profile->labels);
+    return root / ("wide-ru-" + ::at1::identity::hex(key.finish()).substr(0,24));
+}
 fs::path reports_dir() { return base_dir() / "reports"; }
 
 std::string stamp() {
@@ -108,11 +118,12 @@ bool write_whole(const fs::path &target, const void *data, std::size_t size, std
     return os::replace_file(os::utf8(target), data, size, &why);
 }
 
-bool read_whole(const fs::path &file, std::vector<std::uint8_t> &out) {
+template<class Buffer> bool read_whole(const fs::path &file, Buffer &out, std::size_t extra) {
     std::ifstream in(file, std::ios::binary | std::ios::ate);
     const std::streamoff size = in.tellg();
-    if (size < 0 || static_cast<std::uintmax_t>(size) > out.max_size() ||
+    if (size < 0 || static_cast<std::uintmax_t>(size) > out.max_size() - extra ||
         size > std::numeric_limits<std::streamsize>::max() || !in.seekg(0)) return false;
+    if (extra) out.reserve(static_cast<std::size_t>(size) + extra);
     out.resize(static_cast<std::size_t>(size));
     if (size && !in.read(reinterpret_cast<char *>(out.data()), size)) return false;
     return in.peek() == std::char_traits<char>::eof() && !in.bad();
@@ -132,32 +143,42 @@ Worker &worker() {
     return w;
 }
 
-// The machine can only be written out between two interrupt handlers of the game (state.cpp in kernel.cpp says so). A frame boundary
-// is that almost always; when it is not, the key is tried again at the next frame, for a second.
-constexpr int kTries = 60;
-int g_tries[3] = {};
+// Only the EE thread captures checkpoints. Each key owns its request bit
+// and its 60-frame budget, including F8's rollback capture. Emergency F9
+// runs on the window thread and never touches this state.
+enum class Serialized { done, requeued, failed };
 
-enum class Serialized { done, busy, failed };
+class CheckpointRequest {
+public:
+    explicit constexpr CheckpointRequest(unsigned bit) : bit_(bit) {}
 
-Serialized serialize(state::Writer &w, std::string &why) {
-    w.out.clear();
-    w.out.reserve(g_size_hint);
-    try {
-        machine_state(w);
-    } catch (const std::exception &e) {
-        why = e.what();
-        return why.find("interrupt handler") != std::string::npos ? Serialized::busy : Serialized::failed;
+    void reset() { attempts_ = 0; }
+
+    Serialized capture(state::Writer &w, std::string &why, const WideQuickProfile *profile = nullptr) {
+        try {
+            capture_checkpoint(w, profile);
+            reset();
+            return Serialized::done;
+        } catch (const kernel::CheckpointBusy &e) {
+            if (++attempts_ < kTries) {
+                g_requests.fetch_or(bit_);
+                return Serialized::requeued;
+            }
+            why = e.what();
+        } catch (const std::exception &e) {
+            why = e.what();
+        }
+        reset();
+        return Serialized::failed;
     }
-    g_size_hint = w.out.size() + (1u << 20);
-    return Serialized::done;
-}
 
-// true when the key has to be tried again at the next frame
-bool retry_later(unsigned bit, int slot) {
-    if (++g_tries[slot] >= kTries) return false;
-    g_requests.fetch_or(bit);
-    return true;
-}
+private:
+    static constexpr int kTries = 60;
+    const unsigned bit_;
+    int attempts_ = 0;
+};
+
+CheckpointRequest g_save{kSave}, g_load{kLoad}, g_report{kReport};
 
 // ---- recording and replaying the controller ports (docs/replay.md) ----
 //
@@ -172,9 +193,7 @@ bool retry_later(unsigned bit, int slot) {
 // about 0.1 ms a frame: measured 90 us for a slice of 512 KB), the scratchpad, the main registers of the CPU, the frame number and the emulated time. Everything chains: a
 // checkpoint also holds all the ones before it.
 
-constexpr unsigned kCheckEvery = 15;
-constexpr unsigned kSlices = 64;
-unsigned g_slices = kSlices;  // a replay uses the recording's own number
+const std::string kCheckHeader = "check-every " + std::to_string(kCheckEvery) + " slices " + std::to_string(kSlices);
 constexpr int kFlushEvery = 60;        // frames between requested flushes; a stalled writer can increase the crash-loss window
 constexpr std::size_t kKeepRuns = 10;  // run_*.inputs files kept
 
@@ -264,7 +283,7 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
     std::fpos_t start{};
     const bool seekable=std::fgetpos(opened,&start)==0;
     try {
-        g_rec.sink=std::make_unique<AsyncReplayRecord>(opened,seekable,kCheckEvery);
+        g_rec.sink=std::make_unique<AsyncReplayRecord>(opened,seekable);
     } catch(const std::system_error &error) {
         std::fclose(opened);
         recording_error("start writer for",error.code());
@@ -278,7 +297,7 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
     g_rec.first = true;
     g_rec.began = g_frames;
     g_rec.last_frame = g_frames;
-    std::string header = "ps2-inputs 1\ncheck-every " + std::to_string(kCheckEvery) + " slices " + std::to_string(kSlices) + "\n";
+    std::string header = "ps2-inputs 1\n" + kCheckHeader + "\n";
     header += std::string("pal ") + (g_options.pal ? "1" : "0") + "\n";
     header += "game-data " + g_options.game_data_dir + "\n";
     if (state.empty()) header += "start power-on frame 0\n";
@@ -373,7 +392,7 @@ void frame_check() {
         // Capture every chained term through the last requested comparison.
         if (!g_rep.first_bad && !g_rep.checks.empty() && g_frames <= g_rep.checks.rbegin()->first) {
             constexpr auto checked = [](std::uint64_t, std::uint64_t) {};
-            g_rep.digests.sample(g_frames, g_slices, checked);
+            g_rep.digests.sample(g_frames, checked);
             const auto it = g_rep.checks.find(g_frames);
             if (it != g_rep.checks.end()) {
                 g_rep.digests.drain(true, checked);
@@ -406,7 +425,7 @@ void frame_check() {
     if (!recording_active()) return;
     g_rec.last_frame=g_frames;
     try {
-        auto sample=capture_frame_digest(g_frames,g_slices);
+        auto sample=capture_frame_digest(g_frames);
         const bool flush=++g_rec.unflushed>=kFlushEvery;
         if(!g_rec.sink->post(std::move(sample),std::exchange(g_rec.pad_lines,{}),flush))
             (void)recording_active();
@@ -474,14 +493,18 @@ void record_for_state(const fs::path &state_file, CardAt card_at) {
 
 // quick_<date>_<time>_f<frame>.state, oldest first. By the time the file was written, not by its name: the clock of the PC goes back
 // an hour once a year, and the names of that hour would sort before the ones of the hour before.
-std::vector<fs::path> quick_states() {
+std::vector<fs::path> quick_states(const fs::path &dir) {
     std::vector<std::pair<fs::file_time_type, fs::path>> found;
     std::error_code error;
-    for (fs::directory_iterator it(states_dir(), error), end; !error && it != end; it.increment(error)) {
+    for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
         const std::string name = os::utf8(it->path().filename());
         if (name.size() <= 12 || name.compare(0, 6, "quick_") != 0 || name.compare(name.size() - 6, 6, ".state") != 0) continue;
-        std::error_code time_error;
-        found.emplace_back(fs::last_write_time(it->path(), time_error), it->path());
+        // F8 selection and F5 retention must agree on real save files.
+        // Unknown timestamps must not sort first and evict a valid save.
+        std::error_code file_error;
+        if (!it->is_regular_file(file_error)) continue;
+        const auto written = it->last_write_time(file_error);
+        if (!file_error) found.emplace_back(written, it->path());
     }
     std::sort(found.begin(), found.end());
     std::vector<fs::path> paths;
@@ -491,8 +514,8 @@ std::vector<fs::path> quick_states() {
 
 // keeps the newest kKeepQuick quick saves; each one's card copy goes with it. Also clears the half-written files that a run which
 // was ended in the middle of a write left behind (this runs on the writing thread, so none of them is being written now).
-void prune() {
-    std::vector<fs::path> all = quick_states();
+void prune(const fs::path &dir) {
+    std::vector<fs::path> all = quick_states(dir);
     std::error_code error;
     for (std::size_t i = 0; i + kKeepQuick < all.size(); ++i) {
         fs::remove(all[i], error);
@@ -502,10 +525,11 @@ void prune() {
         fs::remove(with_suffix(all[i], ".inputs.ps2"), error);
         fs::remove(with_suffix(all[i], ".prev.inputs.ps2"), error);
     }
-    for (fs::directory_iterator it(states_dir(), error), end; !error && it != end; it.increment(error)) {
+    for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
         const std::string name = os::utf8(it->path().filename());
         std::error_code remove_error;
-        if (name.size() > 4 && name.compare(0, 6, "quick_") == 0 && name.compare(name.size() - 4, 4, ".tmp") == 0) fs::remove(it->path(), remove_error);
+        if (name.starts_with("quick_") && name.ends_with(".tmp") && it->is_regular_file(remove_error))
+            fs::remove(it->path(), remove_error);
     }
 }
 
@@ -530,7 +554,7 @@ std::string card_note(const fs::path &state_file) {
     return "memory card left as it is";
 }
 
-void save() {
+void save(const WideQuickProfile *profile) {
     // At most one quick save is active. Reject before allocating a full
     // checkpoint; never build a backlog of snapshots behind a stalled disk.
     if (!worker().drain(0) || !worker().available()) {
@@ -538,7 +562,7 @@ void save() {
                "Предыдущая запись ещё выполняется. Повторите F5");
         return;
     }
-    const fs::path dir = states_dir();
+    const fs::path dir = states_dir(profile);
     std::error_code error;
     fs::create_directories(dir, error);
     if (error) {
@@ -548,17 +572,13 @@ void save() {
     }
     state::Writer w;
     std::string why;
-    switch (serialize(w, why)) {
-    case Serialized::busy:
-        if (retry_later(kSave, 0)) return;
-        [[fallthrough]];
+    switch (g_save.capture(w, why, profile)) {
+    case Serialized::requeued: return;
     case Serialized::failed:
-        g_tries[0] = 0;
         notice(QuickKey::save, 4, "Could not save (F5): " + why, "Не удалось сохранить игру (F5)");
         return;
     case Serialized::done: break;
     }
-    g_tries[0] = 0;
     const std::string name = unique_name(dir, "quick_" + stamp() + "_" + frame_text());
     std::vector<std::uint8_t> card;
     const bool has_card = memory_card_image(card, true);
@@ -570,7 +590,7 @@ void save() {
             return;
         }
         if (has_card && !write_whole(with_suffix(file, ".ps2"), card.data(), card.size(), why)) std::fprintf(stderr, "[keys] the card copy was not written: %s\n", why.c_str());
-        prune();
+        prune(file.parent_path());
         std::fprintf(stderr, "[state] quick save %s (%s)\n", os::utf8(file).c_str(), megabytes(bytes.size()).c_str());
         notice(QuickKey::save, 1, "Saved (F5)", "Игра сохранена (F5)");
     })) {
@@ -580,17 +600,17 @@ void save() {
     record_for_state(file, CardAt::state);
 }
 
-void load() {
+void load(const WideQuickProfile *profile) {
     // A just-requested save must finish before choosing the newest file.
     if (!worker().drain(10000)) {
-        g_tries[1] = 0;
+        g_load.reset();
         notice(QuickKey::load, 4, "Could not load (F8): a save is still being written",
                "Игра ещё сохраняется. Повторите загрузку (F8)");
         return;
     }
-    const std::vector<fs::path> all = quick_states();
+    const std::vector<fs::path> all = quick_states(states_dir(profile));
     if (all.empty()) {
-        g_tries[1] = 0;
+        g_load.reset();
         notice(QuickKey::load, 4, "No quick save yet. Press F5 to make one.",
                "Нет быстрого сохранения. Нажмите F5");
         return;
@@ -600,11 +620,11 @@ void load() {
     std::string error;
     if (!read_whole(file, data)) error = "cannot read the file";
     else {
-        try { preflight_state_load(data.data(), data.size()); }
+        try { preflight_state_load(data.data(), data.size(), profile); }
         catch (const std::exception &e) { error = e.what(); }
     }
     if (!error.empty()) {
-        g_tries[1] = 0;
+        g_load.reset();
         notice(QuickKey::load, 4, "Could not load " + os::utf8(file.filename()) + ": " + error,
                "Не удалось прочитать быстрое сохранение (F8)");
         return;
@@ -613,16 +633,17 @@ void load() {
     // failures in the later subsystem payload can still partly restore RAM.
     state::Writer before;
     std::string why;
-    const Serialized snapshot = serialize(before, why);
-    if (snapshot == Serialized::busy && retry_later(kLoad, 1)) return;
-    g_tries[1] = 0;
+    const Serialized snapshot = g_load.capture(before, why, profile);
+    if (snapshot == Serialized::requeued) return;
     if (snapshot != Serialized::done) {
         notice(QuickKey::load, 4, "Could not load (F8): " + why, "Не удалось загрузить игру (F8)");
         return;
     }
     const bool was_resumed = g_resumed;
-    if (!restore_checkpoint(data.data(), data.size())) {
-        if (ps2::load_state(before.out.data(), before.out.size())) {
+    if (!restore_checkpoint(data.data(), data.size(), profile)) {
+        // Restore the just-serialized live image under the *same* admission,
+        // not under a partially replaced scene's permissions.
+        if (restore_checkpoint(before.out.data(), before.out.size(), profile)) {
             g_resumed = was_resumed;
             notice(QuickKey::load, 4, "Could not load the quick save; the game goes on where it was",
                    "Не удалось загрузить сохранение. Игра продолжится");
@@ -681,7 +702,8 @@ bool take_picture(std::vector<std::uint32_t> &pixels, std::uint32_t &w, std::uin
     }
     std::unique_lock<std::mutex> hold(g_shot_lock);
     if (!g_shot_cv.wait_for(hold, std::chrono::milliseconds(500), [] { return g_shot_done; }) || !g_shot_ok) return false;
-    pixels = g_shot;
+    pixels = std::move(g_shot);
+    g_shot_done = false;
     w = g_shot_w;
     h = g_shot_h;
     return true;
@@ -690,55 +712,59 @@ bool take_picture(std::vector<std::uint32_t> &pixels, std::uint32_t &w, std::uin
 // A PNG with the pixels as they are: the data is stored in the zlib stream without compression, which needs no library. About
 // 0.9 MB for a normal picture.
 std::vector<std::uint8_t> make_png(const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) {
-    std::vector<std::uint8_t> raw;
-    raw.reserve(static_cast<std::size_t>(h) * (1 + 3u * w));
-    for (std::uint32_t y = 0; y < h; ++y) {
-        raw.push_back(0);  // filter: none
-        for (std::uint32_t x = 0; x < w; ++x) {
-            const std::uint32_t p = rgba[static_cast<std::size_t>(y) * w + x];
-            raw.push_back(static_cast<std::uint8_t>(p));
-            raw.push_back(static_cast<std::uint8_t>(p >> 8));
-            raw.push_back(static_cast<std::uint8_t>(p >> 16));
-        }
-    }
-    std::vector<std::uint8_t> z{0x78, 0x01};
-    std::uint32_t a = 1, b = 0;
-    for (std::uint8_t byte : raw) {
-        a = (a + byte) % 65521u;
-        b = (b + a) % 65521u;
-    }
-    for (std::size_t at = 0; at < raw.size() || at == 0;) {
-        const std::size_t n = std::min<std::size_t>(65535, raw.size() - at);
-        const bool last = at + n >= raw.size();
-        z.push_back(last ? 1 : 0);
-        z.push_back(static_cast<std::uint8_t>(n));
-        z.push_back(static_cast<std::uint8_t>(n >> 8));
-        z.push_back(static_cast<std::uint8_t>(~n));
-        z.push_back(static_cast<std::uint8_t>(~n >> 8));
-        z.insert(z.end(), raw.begin() + static_cast<std::ptrdiff_t>(at), raw.begin() + static_cast<std::ptrdiff_t>(at + n));
-        at += n;
-        if (last) break;
-    }
-    const std::uint32_t adler = (b << 16) | a;
-    for (int shift = 24; shift >= 0; shift -= 8) z.push_back(static_cast<std::uint8_t>(adler >> shift));
-    std::vector<std::uint8_t> png{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
-    const auto chunk = [&](const char *type, const std::vector<std::uint8_t> &body) {
-        const auto be32 = [&](std::uint32_t v) {
-            for (int shift = 24; shift >= 0; shift -= 8) png.push_back(static_cast<std::uint8_t>(v >> shift));
-        };
-        be32(static_cast<std::uint32_t>(body.size()));
-        const std::size_t from = png.size();
-        png.insert(png.end(), type, type + 4);
-        png.insert(png.end(), body.begin(), body.end());
-        be32(crc32(std::span(png).subspan(from)));
+    const std::size_t stride = std::size_t(w) * 3 + 1;
+    const std::size_t raw = stride * h;
+    const std::size_t idat = 2 + raw + 5 * ((raw + 65534) / 65535) + 4;
+    if (idat > 0x7fffffffu) throw std::length_error("screenshot exceeds one PNG chunk");
+    std::vector<std::uint8_t> png;
+    png.reserve(57 + idat); // signature, IHDR, IDAT framing and IEND
+    png.insert(png.end(), {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A});
+    const auto be32 = [&](std::uint32_t v) {
+        for (int shift = 24; shift >= 0; shift -= 8) png.push_back(static_cast<std::uint8_t>(v >> shift));
     };
-    std::vector<std::uint8_t> header;
-    for (std::uint32_t v : {w, h})
-        for (int shift = 24; shift >= 0; shift -= 8) header.push_back(static_cast<std::uint8_t>(v >> shift));
-    header.insert(header.end(), {8, 2, 0, 0, 0});  // 8 bits, RGB, the usual compression, filter and no interlace
-    chunk("IHDR", header);
-    chunk("IDAT", z);
-    chunk("IEND", {});
+    const auto chunk = [&](const char *type, std::uint32_t length, auto emit) {
+        be32(length);
+        const auto start = png.size();
+        png.insert(png.end(), type, type + 4);
+        emit();
+        be32(crc32(std::span(png).subspan(start)));
+    };
+    chunk("IHDR", 13, [&] {
+        be32(w);
+        be32(h);
+        png.insert(png.end(), {8, 2, 0, 0, 0});
+    });
+    chunk("IDAT", static_cast<std::uint32_t>(idat), [&] {
+        png.insert(png.end(), {0x78, 0x01});
+        std::vector<std::uint8_t> row(stride); // byte zero selects no filter
+        std::uint64_t a = 1, b = 0;
+        std::size_t left = raw, block = 0;
+        for (std::size_t y = 0; y < h; ++y) {
+            pack_rgb(row.data() + 1, reinterpret_cast<const std::uint8_t *>(rgba + y * w), w);
+            for (std::size_t x = 0; x < stride;) {
+                if (!block) {
+                    block = std::min<std::size_t>(65535, left);
+                    png.push_back(block == left);
+                    for (auto v : {block, ~block}) {
+                        png.push_back(static_cast<std::uint8_t>(v));
+                        png.push_back(static_cast<std::uint8_t>(v >> 8));
+                    }
+                }
+                const auto n = std::min(block, stride - x);
+                const auto *src = row.data() + x;
+                png.insert(png.end(), src, src + n);
+                // At most 65535 bytes between reductions, safe in 64 bits.
+                for (std::size_t i = 0; i < n; ++i) { a += src[i]; b += a; }
+                a %= 65521;
+                b %= 65521;
+                left -= n;
+                block -= n;
+                x += n;
+            }
+        }
+        be32(static_cast<std::uint32_t>((b << 16) | a));
+    });
+    chunk("IEND", 0, [] {});
     return png;
 }
 
@@ -814,9 +840,8 @@ void report(bool emergency) {
     if (!emergency) {
         state::Writer w;
         std::string why;
-        const Serialized result = serialize(w, why);
-        if (result == Serialized::busy && retry_later(kReport, 2)) return;
-        g_tries[2] = 0;
+        const Serialized result = g_report.capture(w, why);
+        if (result == Serialized::requeued) return;
         if (result == Serialized::done) {
             state = std::move(w.out);
             has_state = true;
@@ -835,29 +860,30 @@ void report(bool emergency) {
     const bool has_card = memory_card_image(card, !emergency);
     std::vector<std::uint32_t> pixels;
     std::uint32_t w = 0, h = 0;
-    const bool has_picture = take_picture(pixels, w, h, emergency) && w && h;
+    const bool has_picture = take_picture(pixels, w, h, emergency) && w && h && pixels.size() == std::uint64_t(w) * h;
     // the pad recording since the last quick save or load (or the start of the run), and the state it began from: with those the
     // report can be replayed (docs/replay.md)
     std::string inputs;
     fs::path inputs_state, inputs_card;
     std::string inputs_error;
     if (!emergency && rec_flush(true)) {
-        std::vector<std::uint8_t> bytes;
-        if (read_whole(g_rec.path, bytes)) {
-            inputs.assign(bytes.begin(), bytes.end());
+        if (read_whole(g_rec.path, inputs, 32)) {
             inputs += "e " + std::to_string(g_rec.last_frame) + "\n";
             inputs_state = g_rec.state;
             inputs_card = with_suffix(g_rec.path, ".ps2");  // the recording's own card copy, if it has one (header line "card file")
         } else {
+            inputs.clear();
             inputs_error = "cannot read recording " + os::utf8(g_rec.path);
         }
     } else if (!emergency) {
         inputs_error = g_rec.error;
     }
-    const std::string log = g_options.recent_log ? g_options.recent_log(kReportLines) : std::string("(the log was not captured in this run)\n");
+    std::string log = g_options.recent_log ? g_options.recent_log(kReportLines) : std::string("(the log was not captured in this run)\n");
     std::string info = report_info(emergency, dir, has_state, has_card, has_picture, state.size());
     if (!inputs_error.empty()) info += "\nInput recording: " + inputs_error + "\n";
-    if (!worker().post([dir, state = std::move(state), card = std::move(card), pixels = std::move(pixels), w, h, log, info, has_state, has_card, has_picture, inputs = std::move(inputs), inputs_state, inputs_card, inputs_error]() {
+    if (!worker().post([dir, state = std::move(state), card = std::move(card), pixels = std::move(pixels), w, h,
+                        log = std::move(log), info = std::move(info), has_state, has_card, has_picture,
+                        inputs = std::move(inputs), inputs_state, inputs_card, inputs_error]() {
         std::string why;
         bool ok = write_whole(dir / "info.txt", info.data(), info.size(), why);
         ok = write_whole(dir / "log.txt", log.data(), log.size(), why) && ok;
@@ -903,8 +929,22 @@ void service() {
     if (!want) return;
     const auto start = Clock::now();
     if (want & kReport) report(false);
-    if (want & kSave) save();
-    if (want & kLoad) load();
+    // Only the live EE shortcut can opt into this profile. Keep cold-only
+    // refusal before touching any files, including on an empty F8 folder.
+    WideQuickProfile wide;
+    const auto *why = (want & (kSave | kLoad)) ? timeline_admission_error(TimelineOperation::state) : nullptr;
+    if (why && !admit_wide_quick(wide)) {
+        g_save.reset();
+        g_load.reset();
+        std::fprintf(stderr, "[keys] %s\n", why);
+        notice(want & kLoad ? QuickKey::load : QuickKey::save, 4,
+               "F5/F8 unavailable. Use in-game saves.",
+               "F5/F8 недоступны. Используйте сохранения в игре.");
+        return;
+    }
+    const auto *profile = why ? &wide : nullptr;
+    if (want & kSave) save(profile);
+    if (want & kLoad) load(profile);
     std::fprintf(stderr, "[keys] the game stood still for %.0f ms\n", std::chrono::duration<double, std::milli>(Clock::now() - start).count());
 }
 
@@ -940,15 +980,23 @@ bool replay_begin() {
     }
     quick::Replay &r = quick::g_rep;
     char line[256];
-    bool magic = false;
-    bool retired_pacing = false;
-    while (std::fgets(line, sizeof line, f)) {
+    const auto read_line = [&] {
+        if (!std::fgets(line, sizeof line, f)) return false;
+        line[std::strcspn(line, "\r\n")] = 0;
+        return true;
+    };
+    bool valid = read_line() && std::string_view(line) == "ps2-inputs 1";
+    bool checkpoints = false;
+    while (valid && read_line()) {
         unsigned long long frame = 0, begin = 0;
         unsigned buttons, a0, a1, a2, a3, l2, r2, conn;
         char name[200];
         int port = 0;
-        if (std::strncmp(line, "ps2-inputs 1", 12) == 0) magic = true;
-        else if (std::sscanf(line, "p%d %llu %x %u %u %u %u %u %u %u", &port, &frame, &buttons, &a0, &a1, &a2, &a3, &l2, &r2, &conn) == 10 && (port == 1 || port == 2)) {
+        const std::string_view text(line);
+        if (text.starts_with("check-every")) {
+            valid = !checkpoints && text == quick::kCheckHeader;
+            checkpoints = true;
+        } else if (std::sscanf(line, "p%d %llu %x %u %u %u %u %u %u %u", &port, &frame, &buttons, &a0, &a1, &a2, &a3, &l2, &r2, &conn) == 10 && (port == 1 || port == 2)) {
             PadSample s;
             s.buttons = static_cast<std::uint16_t>(buttons);
             s.axes[0] = static_cast<std::uint8_t>(a0);
@@ -961,6 +1009,7 @@ bool replay_begin() {
             r.pads[frame].emplace_back(port - 1, s);
             r.end = std::max<std::uint64_t>(r.end, frame);
         } else if (std::sscanf(line, "h %llu %x", &frame, &a0) == 2) {
+            valid = checkpoints;
             r.checks[frame] = a0;
             r.end = std::max<std::uint64_t>(r.end, frame);
         } else if (std::sscanf(line, "e %llu", &frame) == 1) {
@@ -969,21 +1018,14 @@ bool replay_begin() {
             r.began = begin;
         } else if (std::strncmp(line, "pace", 4) == 0 &&
                    (!line[4] || std::isspace(static_cast<unsigned char>(line[4])))) {
-            retired_pacing = true;
+            valid = false;
         } else if (std::sscanf(line, "rtc %llu", &begin) == 1) {
             if (!g_options.rtc_epoch) g_options.rtc_epoch = begin;  // the clock the game read when this was recorded (--rtc wins)
-        } else if (std::sscanf(line, "check-every %u slices %u", &a0, &a1) == 2 && a0 == quick::kCheckEvery && a1 >= 1 && a1 <= 4096 && kRamSize % a1 == 0) {
-            quick::g_slices = a1;
         }
     }
     std::fclose(f);
-    if (!magic || r.pads.empty()) {
+    if (!valid || r.pads.empty()) {
         std::fprintf(stderr, "[replay] %s is not a recording of this program\n", g_options.replay_path.c_str());
-        r.status = 5;
-        return false;
-    }
-    if (retired_pacing) {
-        std::fprintf(stderr, "[replay] %s contains retired replay pacing\n", g_options.replay_path.c_str());
         r.status = 5;
         return false;
     }
@@ -1047,7 +1089,7 @@ void quick_watchdog() {
 }
 
 std::string quick_newest_state() {
-    const std::vector<std::filesystem::path> all = quick::quick_states();
+    const std::vector<std::filesystem::path> all = quick::quick_states(quick::states_dir());
     return all.empty() ? std::string() : os::utf8(all.back());
 }
 

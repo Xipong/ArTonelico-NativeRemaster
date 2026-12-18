@@ -1,10 +1,11 @@
 #include "../../fixtures/retail_ee_image.hpp"
-#include "at1/effect_plain_recipe.hpp"
+#include "at1/effect_recipe_compiler.hpp"
 #include "ps2/generated.hpp"
 #include <cassert>
 #include <cstring>
 #include <vector>
 
+#include "../../fixtures/ee_ram_only.hpp"
 #include "effect_plan_memory.inc"
 
 namespace recipe=at1::effect_recipe;
@@ -75,25 +76,25 @@ static void equal_actor(const recipe::Actor &a,const gen::Bytes &b,bool paint,bo
     assert(a.material.blend==(paint ? 1 : b[131]));
     assert(a.material.alpha_test==b[130] && a.color_mask==b[122]);
 }
-static void equal_generation(const recipe::PlainGeneration &candidate,const gen::Call &reference,bool half) {
+static void equal_generation(std::span<const recipe::Draw> &steps,const gen::Call &reference,bool half) {
     const bool has_paint=reference.wrapper ? !reference.actors.empty() :
         !reference.actors.empty() && reference.actors[0][119]!=0 && reference.actors[0][119]!=128;
-    assert(bool(candidate.paint)==has_paint);
-    if (has_paint) equal_actor(*candidate.paint,reference.actors[0],true,half);
-    std::size_t draw=0;
+    if (has_paint) {
+        assert(!steps.empty() && steps.front().op==recipe::Op::paint);
+        equal_actor(steps.front().actor,reference.actors[0],true,half);
+        steps=steps.subspan(1);
+    }
     for (std::size_t i=0;i<reference.actors.size();++i) {
         const auto &actor=reference.actors[i];
         if (!actor[119]) continue;
-        assert(draw<candidate.draws.size());
-        const auto &actual=candidate.draws[draw++];
+        assert(!steps.empty());
+        const auto &actual=steps.front();
+        steps=steps.subspan(1);
         equal_actor(actual.actor,actor,false,half);
-        assert(actual.phase==0); // source selector 0, not the phase-array value
         assert(reference.selectors[i]==(reference.wrapper ? 0 : 1));
         const bool texa=reference.wrapper && reference.selector==-1;
-        assert(actual.texa_alpha==texa);
-        assert(actual.direct_hse==(!texa && actor[119]==128));
+        assert(actual.op==(texa ? recipe::Op::coverage : actor[119]==128 ? recipe::Op::direct : recipe::Op::plain));
     }
-    assert(draw==candidate.draws.size());
 }
 
 int main(int argc,char **argv) {
@@ -127,36 +128,25 @@ int main(int argc,char **argv) {
         put(object,140,.75f); put(object,144,1.25f); put(object,148,std::uint32_t{0x21});
         std::memcpy(g_ram+owner,effect.data(),effect.size()); std::memcpy(g_ram+actor,object.data(),object.size());
         const bool plain=mode==0 || mode==6 || mode==7;
-        std::optional<recipe::PlainRecipe> plan;
-        if (plain) {
-            const auto input=recipe::read_plain(effect,object); assert(input);
-            plan=recipe::plan_plain(*input,true);
-        } else {
-            const auto input=recipe::read_layered(effect,object); assert(input);
-            plan=recipe::plan_layered(*input,true);
-        }
-        assert(plan);
+        const auto input=recipe::read_input(plain ? recipe::Author::plain : recipe::Author::layered,effect,object);
+        assert(input);
+        const auto plan=recipe::plan(*input);
+        std::span<const recipe::Draw> steps=plan;
         gen::calls.clear(); gen::brackets.clear();
         Cpu c{}; c.budget=1000000;
         set32(c.r[4],owner); set32(c.r[29],sp); set32(c.r[28],gp); set32(c.r[31],0x130448);
         gen::unit_001F(c,183,0);
         assert(c.pc==0x130448 && c.r[29].w[0]==sp);
         const bool half=flags&0x200;
-        if (plain) {
-            assert(gen::calls.size()==((flags&0x400) ? 1u : 0u));
-            if (!gen::calls.empty()) equal_generation(plan->middle,gen::calls[0],half);
-        } else {
-            assert(gen::calls.size()==((flags&0x400) ? 3u : 2u));
-            equal_generation(plan->leading,gen::calls.front(),half);
-            equal_generation(plan->trailing,gen::calls.back(),half);
-            if (flags&0x400) equal_generation(plan->middle,gen::calls[1],half);
-        }
-        if (plan->force_live_alpha) object[119]=*plan->force_live_alpha;
-        if (plan->publish_middle_alpha) effect[256]=*plan->publish_middle_alpha;
+        assert(gen::calls.size()==(plain ? 0u : 2u)+((flags&0x400) ? 1u : 0u));
+        for (const auto &call:gen::calls) equal_generation(steps,call,half);
+        assert(steps.empty());
+        if (plain && mode!=0 && (flags&0x2000)) object[119]=128;
+        if ((!plain || mode==0) && (flags&0x400)) effect[256]=recipe::detail::middle_alpha(*input);
         assert(std::memcmp(g_ram+owner,effect.data(),effect.size())==0);
         assert(std::memcmp(g_ram+actor,object.data(),object.size())==0);
-        assert(plan->dispatcher_bracket==(gen::brackets==std::vector<unsigned>{1,0}));
-        assert(plan->dispatcher_bracket || gen::brackets.empty());
+        assert(bool(flags&0x4000)==(gen::brackets==std::vector<unsigned>{1,0}));
+        assert(bool(flags&0x4000) || gen::brackets.empty());
         ++cases;
     }
     std::printf("plain/layered source planner differential: %u cases\n",cases);

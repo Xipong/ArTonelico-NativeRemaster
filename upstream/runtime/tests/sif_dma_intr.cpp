@@ -79,22 +79,14 @@ bool ee_takes_interrupt() {
     return pending;
 }
 
-struct MemoryStream : ps2::state::Stream {
-    std::vector<std::uint8_t> data;
-    std::size_t at = 0;
-    explicit MemoryStream(bool saving) : Stream(saving) {}
-    void bytes(void *p, std::size_t n) override {
-        if (saving()) { data.insert(data.end(), static_cast<std::uint8_t *>(p), static_cast<std::uint8_t *>(p) + n); return; }
-        std::memcpy(p, data.data() + at, n);
-        at += n;
-    }
-};
 }
 
 int main() {
     iop::reset();
-    hw::reset();
-    hw::dmac_set_mask(5, true);                                               // EnableDmac(DMAC_SIF0), as sceSifInitCmd does
+    // Only the SIF0 interrupt belongs to this test. A full hardware reset
+    // creates a display device and makes DMA coverage depend on Vulkan.
+    check(hw::dmac_set_mask(5, true), "SIF0 delivery starts disabled");
+    check(!ee_takes_interrupt(), "SIF0 channel starts clear");
     ee_init_cmd();
     const int id = iop::load_module_buffer(module(), "driver.irx", "");
     check(id > 0, "synthetic IOP module loads");
@@ -134,20 +126,20 @@ int main() {
     // 5. a state saved while that interrupt waits keeps it
     check(iop_dma(kSifDmaIntO, 0x55555555u), "a third INT_O transfer, the channel still stopped");
     check(!ee_takes_interrupt(), "it waits");
-    MemoryStream out(true);
+    ps2::state::Writer out;
     sif::state(out);
     sif::packet_processed();
     check(ee_takes_interrupt(), "it comes when the channel runs");
-    MemoryStream in(false);
-    in.data = out.data;
+    ps2::state::Reader in(out.out.data(), out.out.size());
     sif::state(in);
+    in.require_end();
     sif::packet_processed();
     check(ee_takes_interrupt(), "it is still waiting after the state is loaded");
 
     // 6. sceSifSetDmaIntr with INT_O: the interrupt, and the IOP callback once the transfer is done
     sif::packet_processed();
-    int calls = 0;
-    const std::uint32_t callback = kernel::hle_stub([&](iop::Cpu &c) { ++calls; check(c.r[4] == 0x5150u, "the callback gets its argument"); });
+    static int calls = 0;
+    const std::uint32_t callback = kernel::hle_stub([](iop::Cpu &c) { ++calls; check(c.r[4] == 0x5150u, "the callback gets its argument"); });
     check(iop_dma(kSifDmaIntO, 0x66666666u, true, callback), "sceSifSetDmaIntr with INT_O returns an id");
     check(ee_takes_interrupt(), "sceSifSetDmaIntr with INT_O raises the interrupt too");
     iop::run(8192);

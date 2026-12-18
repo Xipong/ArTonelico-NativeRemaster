@@ -459,7 +459,7 @@ void native_working_set(const Path &root) {
     check(c.lookup_native(f.a.request,anchor)==expected[0],"republished content lost its override");
     for (unsigned i=0;i<64;++i) {
         auto alias=publish(5001+i,f.a.bytes);
-        check(alias.images[0]->id!=anchor.images[0]->id && alias.images[0]->pixels==anchor.images[0]->pixels,
+        check(alias.images[0]->revision!=anchor.images[0]->revision && alias.images[0]->pixels==anchor.images[0]->pixels,
               "alias fixture did not publish the same pixels under a fresh identity");
         cache_probe::Scope observe(0);
         check(c.lookup_native(f.a.request,alias)==expected[0],"alias selected different replacement bytes");
@@ -513,12 +513,12 @@ void native_snapshots(const Path &root) {
         check(snapshot && snapshot->pixels[0]==0 && snapshot->pixels[1]==(format==1?0x3100001fu:0x310000f8u),
               "native direct-colour snapshot lost material TEXA/AEM or raw alpha");
     }
-    owned::Texture indexed;indexed.width=indexed.height=4;indexed.palette_first=64;indexed.palette_format=2;
+    owned::Texture indexed;indexed.width=indexed.height=4;indexed.palette_format=2;
     indexed.texa=0xc031;indexed.aem=true;
     const Bytes indices{0x21,0x33,0x33,0x33,0x33,0x33,0x33,0x33};
     indexed.images[0]=registry.upload({0xc800000000000200ull,0,0},{4,4,0x14},indices);
-    std::array<std::uint32_t,512> entries{};std::bitset<512> valid;
-    entries[65]=0x8000|0x1f;valid.set(65);
+    std::array<std::uint32_t,256> entries{};std::bitset<256> valid;
+    entries[1]=0x8000|0x1f;valid.set(1);
     indexed.palette=registry.intern_palette(entries,valid);
     auto request=f.a.request;request.tex0|=0x14ull<<20;
     SnapshotStatus status{};
@@ -853,6 +853,34 @@ void payload_eviction(const Path &root) {
     check(!get(next),"different payload bypassed the shared group's live pins");
 
     check(equivalent(get(f.c),retry) && !get(next),"repeated pressure changed an available alias or admitted unrelated bytes");
+
+    // One large admission must skip a pinned oldest group and reclaim four
+    // colder groups before the two names of the most recently sampled bytes.
+    Fixture batch(root/"batch");
+    Source d(4),e(5),g(6),other_name(7),large(8);
+    save(batch.hd/(d.key(keys)+".dds"),dds(0x14));
+    save(batch.hd/(e.key(keys)+".dds"),dds(0x15));
+    save(batch.hd/(g.key(keys)+".dds"),dds(0x16));
+    save(batch.hd/(other_name.key(keys)+".dds"),dds(0x12));
+    save(batch.hd/(large.key(keys)+".dds"),dds(0x17,8));
+    Consumer groups(6*base);
+    groups.configure(batch.hd.string());
+    auto pinned=selected(groups,batch.a);
+    check(pinned && pinned->blocks[0]==0x11,"batch pin missing");
+    for (auto *source:{&batch.b,&other_name,&batch.c,&d,&e,&g})
+        check(bool(selected(groups,*source)),"batch warmup failed");
+    verify(groups,other_name,0x12,OverrideLayer::user_hd);
+    const auto full=selected(groups,large);
+    check(full && full->blocks[0]==0x17 && groups.stats().evict==4,"incorrect batch eviction");
+    const auto reads=groups.stats().dds_read_bytes;
+    verify(groups,batch.a,0x11,OverrideLayer::user_hd);
+    verify(groups,batch.b,0x12,OverrideLayer::user_hd);
+    verify(groups,other_name,0x12,OverrideLayer::user_hd);
+    check(groups.stats().dds_read_bytes==reads,"admission evicted a pinned or recently sampled alias");
+    bounded(groups,6*base);
+    pinned.reset();
+    verify(groups,batch.c,0x13,OverrideLayer::user_hd);
+    check(groups.stats().evict==5,"oldest group did not retire after releasing the pin");
 }
 void background(const Path &root) {
     using namespace std::chrono_literals;
@@ -932,6 +960,45 @@ void background_pressure(const Path &root) {
     const auto second=await_image(c,f.b);
     check(second->blocks[0]==0x52,"unused prior scene blocked replacement recovery");bounded(c,payload);
 }
+void retry_io(const Path &root) {
+    using namespace std::chrono_literals;
+    Fixture f(root);
+    Consumer c;
+    c.configure(f.hd.string(),f.ru.string(),f.fix.string());
+    const auto locale=f.ru/(f.ka+".dds");
+    std::filesystem::remove(locale);
+    SnapshotStatus status{};
+    for (unsigned i=0;i<8;++i) {
+        check(!c.snapshot_native(f.a.request,f.a.texture,&status) &&
+              status==SnapshotStatus::replacement_unavailable,"missing locale changed the selected layer");
+        c.publish_ready(0);
+    }
+    check(c.stats().io_errors==1 && !c.stats().bad_dds,"open failure was repeated per draw or cached as corruption");
+    c.publish_ready();
+    check(!selected(c,f.a) && c.stats().io_errors==2,"missing locale did not retry on demand");
+    save(locale,dds(0x71));
+    c.publish_ready();
+    check(!selected(c,f.a),"repeated I/O failure ignored its backoff");
+    c.publish_ready();
+    verify(c,f.a,0x71,OverrideLayer::localization);
+
+    c.configure(f.hd.string(),{},{},Consumer::UserHdLoading::background);
+    const auto hd=f.hd/(f.kb+".dds");
+    std::filesystem::remove(hd);
+    check(!selected(c,f.b),"unavailable HD texture was published");
+    const auto deadline=std::chrono::steady_clock::now()+3s;
+    while (!c.stats().io_errors && std::chrono::steady_clock::now()<deadline) {
+        c.publish_ready();
+        std::this_thread::sleep_for(1ms);
+    }
+    const auto original=c.snapshot_native(f.b.request,f.b.texture);
+    check(c.stats().io_errors==1 && original && original->source.layer==OverrideLayer::none,
+          "temporary optional HD failure displaced original artwork");
+    save(hd,dds(0x72));
+    const auto replacement=await_image(c,f.b);
+    check(replacement->blocks[0]==0x72 && !c.stats().bad_dds,"background I/O failure poisoned a valid key");
+}
+
 void corrupt(const Path &root) {
     Fixture f(root);Consumer c;
     save(f.ru/(f.ka+".dds"),Bytes{1,2,3});
@@ -994,7 +1061,7 @@ void palette(const Path &root) {
     texture.images[0]=owner.upload({1,0,0},{16,16,0x13},indices);
     const Request request{256u|(1ull<<14)|(0x13ull<<20)|(4ull<<26)|(4ull<<30),0,0,false};
     const auto set_palette=[&](unsigned seed) {
-        std::array<std::uint32_t,512> entries{};std::bitset<512> valid;
+        std::array<std::uint32_t,256> entries{};std::bitset<256> valid;
         for (unsigned i=0;i<256;++i) {entries[i]=0x80000000u|((i+seed)&0xffffffu);valid.set(i);}
         texture.palette=owner.intern_palette(entries,valid);
     };
@@ -1330,6 +1397,7 @@ int main(int argc,char **argv) {
         else if (mode=="payload-eviction") payload_eviction(root);
         else if (mode=="background") background(root);
         else if (mode=="background-pressure") background_pressure(root);
+        else if (mode=="retry-io") retry_io(root);
         else if (mode=="corrupt") corrupt(root);
         else if (mode=="pressure") pressure(root);
         else if (mode=="palette") palette(root);

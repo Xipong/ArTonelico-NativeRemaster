@@ -13,7 +13,7 @@ constexpr unsigned descriptor=0xadeae0+320*12,pixels=0x1800000,heap=0x1840000,st
 constexpr unsigned returned=0x12345678,paused=0x87654321,converter=0x123444;
 constexpr unsigned dead_image=0xdeadbeef,dead_palette=0xbadc0ffe;
 struct Image {
-    at1_tim2_transfer::SourceIdentity source;
+    scene_source::ImageSource source;
     unsigned width,height,format;
     std::vector<std::uint8_t> pixels;
     bool operator==(const Image&)const=default;

@@ -2,12 +2,14 @@
 
 // SDL -> native-UI transport only. Actual widget hit tests, eligibility and
 // selection belong to the EE/native pointer consumer, never to this header.
-#include "native_input_protocol.hpp"
+#include "../runtime/include/native_input_protocol.hpp"
 #include "native_input_coordinates.hpp"
 #include <array>
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
+#include <concepts>
 #include <limits>
 #include <mutex>
 #include <functional>
@@ -138,6 +140,22 @@ public:
         // previous presentation; the native owner must publish it again.
         surface_admitted_ = allowed() && space_available();
     }
+    // An unchanged native settings page may reach the display before the
+    // next ACK is drained. Extend only the already admitted range. Never
+    // publish a surface or revive input after a focus or viewport change.
+    bool extend_settings_source(std::uint64_t generation,std::uint64_t first,std::uint64_t next,
+                                std::uint64_t viewport,bool wide) {
+        auto lock=lock_input();
+        if (!surface_.equivalent_through || next>UINT32_MAX ||
+            std::uint64_t(surface_.equivalent_through)+1!=next ||
+            surface_.generation!=generation || surface_.frame!=first ||
+            surface_.kind!=SurfaceKind::menu || surface_.space!=PointerSpace::source_scene ||
+            surface_.scene_pointer!=ScenePointer::none || surface_geometry_ ||
+            environment_.viewport_revision!=viewport || environment_.widescreen!=wide ||
+            !fresh(next))return false;
+        surface_.equivalent_through=static_cast<std::uint32_t>(next);
+        return true;
+    }
     void clear() {
         auto lock=lock_input();
         surface_ = {};
@@ -193,6 +211,7 @@ public:
         auto lock=lock_input();
         return surface_.frame==source && fresh(frame);
     }
+    std::uint64_t hover_epoch() { auto lock=lock_input(); return hover_epoch_; }
     void cancel_hover() { auto lock=lock_input(); retire_hover_locked(); }
     void cancel_drag() { auto lock=lock_input();cancel_drag_locked(); }
     // Normalize under the same lock that selects the live surface. A source
@@ -210,12 +229,14 @@ public:
     }
     void hover_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision) {
         auto lock=lock_input();
+        // An unpressed motion also ends a capture whose UP was lost.
+        cancel_drag_locked();
         retire_hover_locked();
-        if (!surface_.can_hover || !fresh(frame) || captured_target_) return;
+        if (!surface_.can_hover || !fresh(frame)) return;
         int nx=0,ny=0;
         if (!window_point(x,y,scene,revision,nx,ny) || (surface_geometry_ && !contains_geometry(nx,ny))) return;
         if (uses_scene_picture(PointerAction::hover)) emit_scene_pick(PointerAction::hover,frame,nx,ny);
-        else emit({PointerAction::hover,surface_.generation,frame,nx,ny,surface_.frame});
+        else emit({PointerAction::hover,surface_.generation,frame,nx,ny,surface_.frame,hover_epoch_});
     }
     PointerResult drag_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,bool release=false) {
         auto lock=lock_input();
@@ -223,11 +244,18 @@ public:
         if(!window_point(x,y,scene,revision,nx,ny)){cancel_drag_locked();return {true,0,0};}
         return drag_locked(frame,nx,ny,release);
     }
-    PointerResult wheel_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,int direction) {
+    // Resolve fractional motion under the same lock as its destination.
+    // Replacing a menu between these steps must not carry a partial turn over.
+    template<std::invocable<std::uint64_t> Resolve>
+    PointerResult wheel_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,Resolve resolve) {
         auto lock=lock_input();
         int nx=0,ny=0;
         if(!window_point(x,y,scene,revision,nx,ny)) { retire_hover_locked(); return {true,0,0}; }
-        return wheel_locked(frame,nx,ny,direction);
+        const int steps=resolve(surface_.kind==SurfaceKind::none ? 0 : epoch_);
+        return steps ? wheel_locked(frame,nx,ny,steps) : PointerResult{true,0,0};
+    }
+    PointerResult wheel_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,int steps) {
+        return wheel_window(frame,x,y,scene,revision,[steps](std::uint64_t){return steps;});
     }
     PointerResult drag(std::uint64_t frame,int x,int y,bool release=false) {
         auto lock=lock_input();
@@ -258,8 +286,9 @@ private:
         PointerResult result{true, 0, surface_.generation};
         if (x < 0 || y < 0 || x >= 65536 || y >= 65536) return result;
         if (!right && surface_geometry_ && !contains_geometry(x,y)) return result;
-        if (!right && uses_scene_picture(PointerAction::activate)) {
-            emit_scene_pick(PointerAction::activate,frame,x,y);
+        const auto action=right ? PointerAction::cancel : PointerAction::activate;
+        if ((!right || surface_.can_cancel) && uses_scene_picture(action)) {
+            emit_scene_pick(action,frame,x,y);
             return result;
         }
         if(!right && surface_.kind==SurfaceKind::menu && surface_.drag_owner && allowed()) {
@@ -284,11 +313,15 @@ private:
         PointerResult result{true,0,surface_.generation};
         if(!fresh(frame) || !direction || x<0 || y<0 || x>=65536 || y>=65536 || size_==commands_.size())return result;
         const auto action=direction>0 ? PointerAction::increment : PointerAction::decrement;
-        const auto steps=unsigned(std::min<std::int64_t>(direction>0 ? std::int64_t(direction) : -std::int64_t(direction),
-                                                        commands_.size()-size_));
-        for(unsigned n=0;n<steps;++n) {
-            if (uses_scene_picture(action)) emit_scene_pick(action,frame,x,y);
-            else emit({action,surface_.generation,frame,x,y,surface_.frame});
+        // The battle selector changes the ACKed target or ring. Multiple
+        // detents cannot act on the next choice before it has been shown.
+        if (uses_scene_picture(action)) {
+            emit_scene_pick(action,frame,x,y);
+        } else {
+            const auto room = int(commands_.size() - size_);
+            const int steps = std::clamp(direction, -room, room);
+            for (int n=0; n<std::abs(steps); ++n)
+                emit({action,surface_.generation,frame,x,y,surface_.frame});
         }
         return result;
     }
@@ -299,25 +332,34 @@ public:
                (cancel ? surface_.can_cancel : surface_.can_advance);
     }
     bool take(std::uint64_t frame, std::uint64_t generation, PointerCommand &out, bool scroll_only = false) {
+        return take_if(frame,generation,out,[scroll_only](PointerAction action) {
+            return !scroll_only || action==PointerAction::increment || action==PointerAction::decrement;
+        });
+    }
+    template<std::predicate<PointerAction> Accept>
+    bool take_if(std::uint64_t frame,std::uint64_t generation,PointerCommand &out,Accept accept) {
         auto lock=lock_input();
+        // A late reader cannot retire a newer menu's input. Publication,
+        // viewport and focus changes already revoke their own commands.
+        if (!size_ || generation != surface_.generation || frame < surface_.frame) return false;
         const bool current=fresh(frame);
-        if ((!current && !field_cancel_available()) || generation != surface_.generation) { size_ = 0; return false; }
+        if (!current && !field_cancel_available()) { size_ = 0; return false; }
         while (size_) {
-            auto command = commands_[0];
-            if (command.action == PointerAction::position) command.generation = surface_.generation;
-            const bool live = command.generation == generation && command.frame <= frame && frame - command.frame <= 2 &&
+            const auto &command = queued(0);
+            if (command.frame > frame) return false;
+            const bool live = (command.action == PointerAction::position || command.generation == generation) &&
+                frame - command.frame <= 2 &&
                 (command.action != PointerAction::position || command.gesture == gesture_);
             if (live && uses_scene_picture(command.action) &&
                 (!current || command.presented_frame>surface_.frame)) return false;
-            // An earlier source hook may consume wheel only. Preserve a valid
-            // click/cancel at the head for its established original handler.
-            if (scroll_only && live && command.action != PointerAction::increment &&
-                command.action != PointerAction::decrement) return false;
-            for (unsigned i = 1; i < size_; ++i) commands_[i - 1] = commands_[i];
+            // Separate wheel, confirm and cancel reads must leave each other's
+            // live event at the head until its original handler runs.
+            if (live && !accept(command.action)) return false;
+            head_ = (head_ + 1) % unsigned(commands_.size());
             --size_;
-            if (!live) continue;
-            if (command.action == PointerAction::cancel && !surface_.can_cancel) continue;
+            if (!live || (command.action == PointerAction::cancel && !surface_.can_cancel)) continue;
             out = command;
+            if (out.action == PointerAction::position) out.generation = generation;
             return true;
         }
         return false;
@@ -342,7 +384,7 @@ private:
     // device retires it even if the ordered host dispatcher still holds it.
     void retire_hover_locked() {
         ++hover_epoch_;
-        if (size_ && commands_[size_-1].action == PointerAction::hover) --size_;
+        if (size_ && queued(size_-1).action == PointerAction::hover) --size_;
     }
     void retire_commands(bool clicks = true, bool drag = true) {
         if (!clicks && !drag) return;
@@ -354,11 +396,13 @@ private:
         if (clicks && drag) {
             size_ = 0;
         } else {
-            const auto end = std::remove_if(commands_.begin(), commands_.begin() + size_,
-                [&](const PointerCommand &command) {
-                    return command.action == PointerAction::position ? drag : clicks;
-                });
-            size_ = static_cast<unsigned>(end - commands_.begin());
+            unsigned keep = 0;
+            for (unsigned i = 0; i < size_; ++i) {
+                if (queued(i).action == PointerAction::position ? drag : clicks) continue;
+                if (keep != i) queued(keep) = queued(i);
+                ++keep;
+            }
+            size_ = keep;
         }
     }
     void cancel_drag_locked() { if (captured_target_) retire_commands(); }
@@ -376,12 +420,14 @@ private:
     bool uses_scene_picture(PointerAction action) const {
         if (surface_.scene_pointer==ScenePointer::none) return false;
         return action==PointerAction::activate || action==PointerAction::hover ||
-            (surface_.scene_pointer==ScenePointer::battle_commands &&
+            (action==PointerAction::cancel && surface_.scene_pointer==ScenePointer::battle_targets) ||
+            (surface_.scene_pointer!=ScenePointer::field &&
              (action==PointerAction::increment || action==PointerAction::decrement));
     }
     void emit_scene_pick(PointerAction action,std::uint64_t frame,int x,int y) {
         const auto shown=shown_scene_ ? shown_scene_ : surface_.frame;
         PointerCommand command{action,surface_.generation,frame,x,y,shown};
+        if(action==PointerAction::hover) command.gesture=hover_epoch_;
         if(surface_.scene_pointer==ScenePointer::field) {
             if(!shown_camera_)return;
             command.visual_camera=shown_camera_;
@@ -391,14 +437,15 @@ private:
     bool queue_command(const PointerCommand &command) {
         // Discrete commands take priority over pending hover even when host
         // dispatch is deferred. There can only be one hover, at the tail.
-        if (size_ && commands_[size_-1].action == PointerAction::hover) --size_;
+        if (size_ && queued(size_-1).action == PointerAction::hover) --size_;
         // A field click replaces the current destination or an awaiting pick.
         if(command.action==PointerAction::position ||
            (surface_.scene_pointer==ScenePointer::field && command.action==PointerAction::activate)) {
-            size_=1;commands_[0]=command;return true;
+            size_=0;
         }
         if(size_==commands_.size())return false;
-        commands_[size_++]=command;return true;
+        queued(size_++)=command;
+        return true;
     }
     void emit(const PointerCommand &command) {
         if (event_sink_) event_sink_({command, command_epoch(command.action)});
@@ -426,6 +473,10 @@ private:
                 surface_geometry_->identity.viewport==environment_.viewport_revision &&
                 surface_geometry_->identity.source==surface_.frame;
         if (surface_.scene_pointer==ScenePointer::field && field_scene_current_locked(surface_.frame)) return true;
+        // A battle click carries the exact displayed frame. A new picture can
+        // arrive before its ACK is drained; take_if waits for that receipt.
+        if ((surface_.scene_pointer==ScenePointer::battle_commands || surface_.scene_pointer==ScenePointer::battle_targets) &&
+            shown_scene_>=surface_.frame && frame>=shown_scene_) return true;
         return frame-surface_.frame<=2+surface_history_ticks_ ||
             (surface_.scene_pointer!=ScenePointer::none && shown_scene_>surface_.frame && frame>=shown_scene_ &&
              frame-shown_scene_<=2+shown_history_ticks_);
@@ -510,7 +561,8 @@ private:
     GeometryReceipt surface_geometry_;
     bool surface_admitted_{};
     std::array<PointerCommand, 16> commands_{};
-    unsigned size_{};
+    unsigned head_{},size_{};
+    PointerCommand &queued(unsigned offset) { return commands_[(head_+offset)%commands_.size()]; }
 };
 inline PointerBridge &pointer_bridge() { static PointerBridge bridge; return bridge; }
 } // namespace desktop_input

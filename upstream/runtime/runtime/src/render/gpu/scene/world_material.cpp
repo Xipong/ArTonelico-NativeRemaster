@@ -37,7 +37,6 @@ scene_snapshot_batch::Rect particle_sample_bounds(scene_snapshot_batch::Rect box
 
 void WorldDrawPreparation::republish(unsigned changes) {
     if(!changes)return;
-    if(observation) {observation->pose.invalidate();observation->program.reset();}
     if(changes&pose_inputs) {held_local.reset();panorama.reset();pending_source_pose=true;}
     if(changes&(pose_inputs|material_inputs))source_pc_proof.reset();
     if(prepared_native && (changes&(native_inputs|material_inputs|pose_inputs)))prepared_native->reset();
@@ -49,7 +48,7 @@ void reset_world_preparation(WorldInstance &node) {
     if(node.preparations.physical)node.preparations.physical->republish();
 }
 
-pc_material::Proof world_pc_proof(const WorldInstance &node,
+static pc_material::Proof world_pc_proof(const WorldInstance &node,
         const SampledWorld &sample,const WorldDrawParameters &state,const WorldModelUniform &program,
         WorldDrawPreparation &preparation) {
     // A held pose owns immutable opacity inputs, including the decoded view.
@@ -70,7 +69,7 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
             else vertices=pc_material::model_alpha(node.mesh->model_alpha_min,node.mesh->model_alpha_max,
                 program.info[0]==9 || program.info[0]==10 ? program.color[3] : 1.f);
         }
-        const auto texture=material.replacement ? material.replacement->texture : node.sampled_texture();
+        const auto &texture=node.resolved_texture();
         const auto tint=sample.pose.tint>>24;
         inputs.source_alpha=pc_material::shaded_alpha(raster,
             texture ? texture->alpha : pc_material::AlphaRange{},vertices,tint);
@@ -80,14 +79,14 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
         // the sampled pose's full vertex/tint range before dropping a gate.
         constexpr unsigned point_bounds=4u|32u|262144u; // clamp UV or texel address, preserve the fetched value
         if (raster.tests_opacity() && texture && texture->binary_level_zero && !material.replacement && !node.sampled_surface &&
-            !(material.setup[41]&~point_bounds) && !material.setup[52] && !(raster.flags&16384u) &&
+            !(material.setup[raster_word::source_flags]&~point_bounds) && !material.setup[raster_word::mip_policy] && !(raster.flags&16384u) &&
             (raster.texture_opacity==pc_material::TextureOpacity::modulate ||
              raster.texture_opacity==pc_material::TextureOpacity::replace)) {
             const auto opaque=pc_material::shaded_alpha(raster,pc_material::AlphaRange::constant(128),vertices,tint);
             only_zero_can_fail=(raster.alpha_fail==1 || raster.alpha_fail==3) &&
                 !pc_material::passes_alpha(raster.alpha,0,raster.reference) &&
                 pc_material::coverage(raster.alpha,raster.reference,opaque)==1;
-            if(node.source.native_image && !material.setup[41])point_ink=opaque;
+            if(node.source.native_image && !material.setup[raster_word::source_flags])point_ink=opaque;
         }
         // The source chart already includes every addressed bilinear neighbor.
         // Use that same opacity interval for blending and coverage: unrelated
@@ -156,14 +155,15 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
         (mask<=0xffffffu && depth.supports_native_compare(mask)));
 }
 
-std::optional<WorldCoverage> world_coverage(const WorldInstance &node,const pc_material::Material &material,
-        const SampledWorld &draw,const WorldDrawParameters &state,
-        const scene_source::Camera &camera,unsigned vertices) noexcept {
-    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+bool world_coverage(WorldPaint &paint,qmap_alpha_support::RasterCoverage &regions,
+        const WorldInstance &node,const pc_material::Material &material,
+        const SampledWorld &draw,const WorldDrawParameters &state,unsigned vertices) noexcept {
+    const auto &camera=draw.camera;
+    constexpr auto &identity=world_chart_identity;
     constexpr scene_source::Basis billboard{identity[0],identity[1],identity[2]};
-    WorldCoverage coverage{node.scissor};
+    paint.scissor=node.scissor;
     using Gate=pc_material::Gate;
-    coverage.paired=node.mesh->arity==3 && vertices>3 && material.pass_count==2 &&
+    paint.paired_coverage=node.mesh->arity==3 && vertices>3 && material.pass_count==2 &&
         material.passes[0].gate==Gate::passed && material.passes[1].gate==Gate::failed &&
         !material.passes[0].alpha_only && !material.passes[1].alpha_only &&
         material.passes[0].dual_source==material.passes[1].dual_source;
@@ -171,7 +171,7 @@ std::optional<WorldCoverage> world_coverage(const WorldInstance &node,const pc_m
     // on each component even when a gate consumes the complete mesh.
     const bool independent=material.pass_count==2 && !material.passes[0].depth_write &&
         !material.passes[1].depth_write && !(material.passes[0].color_mask&material.passes[1].color_mask);
-    coverage.count=material.pass_count==1 || coverage.paired || independent ? vertices : node.mesh->arity;
+    paint.count=material.pass_count==1 || paint.paired_coverage || independent ? vertices : node.mesh->arity;
     // The scissor trims raster work on the two native opacity outcomes. It
     // leaves their order, original mesh, sample interpolants and depth tests
     // intact. A sampled projection outside this affine billboard chart uses
@@ -181,29 +181,29 @@ std::optional<WorldCoverage> world_coverage(const WorldInstance &node,const pc_m
     // The two triangles of a certified rectangle own disjoint samples. Each
     // gate can draw the complete mesh without interleaving per triangle.
     // Recheck the camera on every sampled pose, including a prepared mesh.
-    if (coverage.paired && node.mesh->rectangle_pair && !draw.program &&
+    if (paint.paired_coverage && node.mesh->rectangle_pair && !draw.program &&
         source.space!=scene_source::WorldSpace::particle && !state.parameters[2] &&
         !state.floor_info[0] && !state.floor_info[1] && field_rectangle_chart(state,camera))
-        coverage.paired=false;
+        paint.paired_coverage=false;
     const auto &owner=*node.material;
     if(!owner.qmap_support || node.source.native_image!=owner.native_image || node.source.replacement ||
        material.intent!=pc_material::Intent::source_over || material.pass_count!=2 ||
        node.mesh->source!=owner.qmap_geometry || sample.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
        source.space!=scene_source::WorldSpace::billboard || sample.model!=identity ||
-       sample.billboard!=billboard || draw.program || sample.floor_plane_count || state.parameters[2]!=0.f)return coverage;
+       sample.billboard!=billboard || draw.program || sample.floor_plane_count || state.parameters[2]!=0.f)return true;
     const auto &asset=*owner.qmap_support;
-    if(!asset.count)return {};
+    if(!asset.count)return false;
     const auto crop=[&](const auto &bounds) {
         return qmap_alpha_support::project({bounds,asset.outer.original},state.billboard[3],camera,state.rect,
-                                           state.parameters[1],state.xy_kind,coverage.scissor);
+                                           state.parameters[1],state.xy_kind,paint.scissor);
     };
-    coverage.scissor=crop(asset.outer.support);
+    paint.scissor=crop(asset.outer.support);
     if(asset.count==2) {
-        coverage.regions=qmap_alpha_support::raster_coverage(crop(asset.regions[0]),crop(asset.regions[1]),coverage.scissor);
-        if(!coverage.regions.count)return {};
-        if(coverage.regions.count==1)coverage.scissor=coverage.regions.strips[0];
+        regions=qmap_alpha_support::raster_coverage(crop(asset.regions[0]),crop(asset.regions[1]),paint.scissor);
+        if(!regions.count)return false;
+        if(regions.count==1)paint.scissor=regions.strips[0];
     }
-    return coverage.scissor[2] && coverage.scissor[3] ? std::optional{coverage} : std::nullopt;
+    return paint.scissor[2] && paint.scissor[3];
 }
 
 bool record_model_coverage(At1VkEncoder encoder,SceneRenderPass &pass,const WorldAttachments &target,
@@ -247,12 +247,13 @@ bool record_model_coverage(At1VkEncoder encoder,SceneRenderPass &pass,const Worl
 bool can_use_stock_level_zero(const WorldMaterial &material) {
     const auto &words=material.setup;
     if (!(words[0]&2u)) return true; // untextured color never enters the sampler
-    if (!material.native_image || material.replacement || words[52] || (words[41]&surface_sampling_charts)) return false;
+    if (!material.native_image || material.replacement || words[raster_word::mip_policy] ||
+        (words[raster_word::source_flags]&surface_sampling_charts)) return false;
     // The native anisotropic footprint is only enabled for direct color.
     // Indexed atlases retain their authored bilinear taps at every scale.
     const auto format=words[14];
     const bool direct=format==PSMCT32 || format==PSMCT24 || format==PSMCT16 || format==PSMCT16S;
-    return !direct || words[41]!=1048576u || !(words[0]&16384u);
+    return !direct || words[raster_word::source_flags]!=1048576u || !(words[0]&16384u);
 }
 
 At1VkDescriptorSet covered_depth_input(At1VkTexture texture,At1VkDescriptorSet &input) {
@@ -270,7 +271,7 @@ static bool decoded_repeat_modulate_texture(const WorldMaterial &owner) {
     const auto &w=owner.setup;
     const unsigned flags=16u|8192u|16384u; // ST/Q, TCC, linear
     if (!owner.native_image || owner.native_image->levels!=1 || (w[0]&flags)!=(8192u|16384u) ||
-        (w[7]&0x0f300000u) || (w[41]&~1048576u)) return false;
+        (w[7]&0x0f300000u) || (w[raster_word::source_flags]&~1048576u)) return false;
     return owner.native_image->width==(1u<<(w[15]&15u)) &&
            owner.native_image->height==(1u<<((w[15]>>8)&15u));
 }
@@ -293,9 +294,10 @@ static WorldMaterial::Routes world_material_routes(const WorldMaterial &owner) {
     return routes;
 }
 
-bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,const NativeBufferSlice &pose,
+bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,
         SceneBindings &bindings,const WorldMaterialPlan &plan,PairedMaterial mode) {
-    if (!paint.literal && paint.pose_page && paint.camera_page) {
+    if (!paint.literal) {
+        assert(paint.pose_page && paint.camera_page);
         // The instance roster supplies this draw's real pose and setup offsets.
         // Its material descriptor covers their full immutable setup page.
         auto &key=paint.indirect_key;
@@ -305,9 +307,6 @@ bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,const Nati
         if(!paint.material)return false;
         paint.indirect=true;paint.native=true;paint.cull=false;
         paint.copy_color=paint.copy_depth=false;
-    } else if (!paint.literal) {
-        paint.camera=ordered_rigid_pose(pose,bindings);
-        paint.camera_offset=0;
     }
     paint.count=3u*node.mesh->rigid_triangles;
     const bool literal=bool(paint.literal);
@@ -410,24 +409,26 @@ std::optional<scene_snapshot_batch::Rect> projected_triangle_writes(const WorldI
 const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParameters> &evaluated,
         const WorldInstance &node,const SampledWorld &sample,const Gen &target,bool physical) {
     auto &preparation=node.preparation(physical);
-    // A source can be overwritten or retired without ever being sampled.
-    // Bind its reference pose to the first actual viewport. Later viewports
-    // and interpolated poses take the normal evaluation and comparison below.
+    const auto &source=node.source.object;
+    // Camera motion alone leaves the local pose untouched. Particles bake
+    // the camera into their pose, and a panorama depends on the aperture.
     if(preparation.pending_source_pose) {
-        const auto state=world_uniform(node.source,SampledWorld{node.source.object,node.source.object,node.source.object.source.camera},
+        const auto state=world_uniform(node.source,SampledWorld{source,source,source.source.camera},
             target,*node.mesh,node.skin_prefix.get());
-        // Only the last owner can recycle this instance. Its uniform slice
-        // can survive the next publication if the complete pose still agrees.
         if(preparation.uniform && preparation.state!=state)preparation.uniform={};
         preparation.state=state;
         preparation.pending_source_pose=false;
-        if(&sample.pose==&node.source.object)return preparation.state;
+        if(&sample.pose==&source && &sample.camera==&source.source.camera && &sample.author==&source)
+            return preparation.state;
     }
     const std::array rect{float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale};
-    if(&sample.pose!=&node.source.object || !preparation.held_local.value_or(false) || preparation.state.rect!=rect ||
-       preparation.state.parameters[1]!=float(target.w) || sample.author.panorama_edge!=scene_source::PanoramaEdge::none)
-        evaluated=world_uniform(node.source,sample,target,*node.mesh,node.skin_prefix.get());
-    return evaluated && !(*evaluated==preparation.state) ? *evaluated : preparation.state;
+    if(&sample.author==&source && source.space!=scene_source::WorldSpace::particle &&
+       source.panorama_edge==scene_source::PanoramaEdge::none && preparation.state.rect==rect &&
+       preparation.state.parameters[1]==float(target.w) && (&sample.pose==&source ||
+           !std::memcmp(&sample.pose,static_cast<const scene_source::WorldPose *>(&source),sizeof(sample.pose))))
+        return preparation.state;
+    evaluated=world_uniform(node.source,sample,target,*node.mesh,node.skin_prefix.get());
+    return *evaluated==preparation.state ? preparation.state : *evaluated;
 }
 
 void resolve_world_texture(const WorldInstance &node) {
@@ -458,26 +459,23 @@ void resolve_world_texture(const WorldInstance &node) {
 }
 
 const WorldParameters &world_source_parameters(const WorldInstance &node,WorldDrawPreparation &preparation,
-        const scene_source::Matrix *chart,const WorldUniform *panel,bool field_chart) {
-    if(panel) {chart=&panel->billboard;field_chart=false;}
+        const scene_source::Matrix *chart,const WorldUniform *panel) {
+    if(panel)chart=&panel->billboard;
     if(chart) {
         const auto edge=panel ? panel->parameters[2] : 0.f;
         if(!preparation.uniform || !preparation.uploaded_chart || preparation.uploaded_edge!=edge ||
-           preparation.uploaded_field_chart!=field_chart ||
            std::memcmp(&*preparation.uploaded_chart,chart,sizeof(*chart))) {
             WorldUniform packed=bind_world_geometry(preparation.state,node);
             packed.billboard=*chart;
             packed.parameters[2]=edge;
-            if(field_chart)packed.xy_kind[2]+=float(world_field_chart_bit);
+            if(!panel)packed.xy_kind[2]+=float(world_packed_chart_bit);
             preparation.uniform=upload_world_parameters(packed);
             preparation.uploaded_chart=*chart;
             preparation.uploaded_edge=edge;
-            preparation.uploaded_field_chart=field_chart;
         }
     } else if(!preparation.uniform || preparation.uploaded_chart) {
         preparation.uniform=upload_world_parameters(bind_world_geometry(preparation.state,node));
         preparation.uploaded_chart.reset();
-        preparation.uploaded_field_chart=false;
     }
     return preparation.uniform;
 }

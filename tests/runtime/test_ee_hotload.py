@@ -1,9 +1,10 @@
-"""Actual public save/load paths must retire cached native-image matches."""
+"""Public save/load paths restore guest data under immutable ELF dispatch."""
 import os
 from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import zlib
 
 
 def build_state_fixture(exe, fixture_sources, *, with_spu2=False, sanitize=False):
@@ -37,7 +38,13 @@ def test_ee_hotload(tmp_path):
     result = subprocess.run([str(exe), str(tmp_path / 'synthetic.state')], env=env,
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert 'hot-load cache: 0 failed' in result.stdout
+    assert 'hot-load: 0 failed' in result.stdout
+    png = (tmp_path / 'synthetic.state.png').read_bytes()
+    assert png[:8] == b'\x89PNG\r\n\x1a\n'
+    assert png[37:41] == b'IDAT'
+    end = 41 + int.from_bytes(png[33:37], 'big')
+    assert zlib.crc32(png[37:end]) == int.from_bytes(png[end:end + 4], 'big')
+    assert zlib.decompress(png[41:end]) == (b'\0' + b'\x11\x22\x33' * 16000) * 2
 
 
 def test_quick_file_writer_bounded_shutdown(tmp_path):

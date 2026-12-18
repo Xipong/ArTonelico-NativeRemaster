@@ -1,6 +1,7 @@
 #include "internal.hpp"
 #include "../../at1_retail_elf.hpp"
 #include "../../at1_help_layout.hpp"
+#include "../../at1_status_panel.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -11,22 +12,13 @@ decltype(state.metrics)::iterator glyph_metric(std::uint16_t pair) {
         [](const auto &m,std::uint16_t key){return m.first<key;});
     return it!=state.metrics.end() && it->first==pair?it:state.metrics.end();
 }
-namespace plain_help {
-constexpr unsigned widgets=0x435390, box=widgets+864;
-constexpr unsigned cell=18, gap=4, columns=13;
-// The real type-13 paper is 288x365. Its type-15 text starts at (24,39).
-// Keep twelve pixels inside the paper's right and bottom edges.
-constexpr unsigned width=252*16, height=314*16;
-// Illustrated paper shares the width but the 256px artwork starts at y=178.
-constexpr unsigned illustrated_height=(178-39-3)*16;
-}
-
 // Same ordinary-glyph adapter for all plain measured UI runs. Preserve
 // authored CR and every pair, reserve the last complete glyph quad, and
 // leave inline images, alternate fonts and other controls to their owners.
 std::optional<std::vector<flow::Token>> plain_tokens(const Target &t,unsigned cell,
                                                     bool reserve_cell,flow::Wrap wrap) {
     std::vector<flow::Token> tokens;
+    tokens.reserve(t.target.size()/2);
     for(std::size_t at=0;at+1<t.target.size();) {
         if(t.target[at]=='C' && t.target[at+1]=='R') {
             tokens.push_back({unsigned(at),2,0,0,0,0,false,false,true});at+=2;continue;
@@ -60,9 +52,11 @@ flow::Error plain_plan(const Target &t,unsigned cell,unsigned width,flow::Layout
 // policy, including explicit NBSP hints, linking words and atomic quantities.
 flow::Error readable_plan(const Target &t,unsigned cell,unsigned width,flow::Layout &out,
                           bool reserve_cell,unsigned rows) {
-    const auto error=plain_plan(t,cell,width,out,reserve_cell,flow::Wrap::readable,rows);
+    const auto tokens=plain_tokens(t,cell,reserve_cell,flow::Wrap::readable);
+    if(!tokens)return flow::Error::input;
+    const auto error=flow::plan(t.target,*tokens,width,out,flow::Wrap::readable,rows);
     if(error!=flow::Error::none && !t.join_offsets.empty())
-        return plain_plan(t,cell,width,out,reserve_cell,flow::Wrap::readable_flexible,rows);
+        return flow::plan(t.target,*tokens,width,out,flow::Wrap::readable_flexible,rows);
     return error;
 }
 
@@ -73,9 +67,10 @@ void prepare_help_pages(std::span<const std::uint8_t> elf) {
         require(RetailElf::contains_initialized(va, 4), "Help catalog outside bound ELF segment");
         return word(elf, RetailElf::file_offset + (va - RetailElf::guest_base));
     };
-    for(const auto &[table,topics]:{std::pair{0x891280u,16u},std::pair{0x891780u,73u}})
-    for(unsigned topic=0;topic<topics;++topic)for(unsigned page=0;page<9;++page) {
-        const auto row=table+80*topic+8+8*page,source=read(row);
+    namespace help=at1_help_layout;
+    for(const auto section:help::sections)
+    for(unsigned topic=0;topic<section.topics;++topic)for(unsigned page=0;page<help::pages_per_topic;++page) {
+        const auto row=section.row(topic,page),source=read(row);
         if(!source)break;
         const auto index=indexed_row(state.static_sources,source);
         if(index==state.targets.size())continue;
@@ -85,11 +80,11 @@ void prepare_help_pages(std::span<const std::uint8_t> elf) {
            std::any_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag!="CR";}))continue;
         HelpPage result;result.illustrated=illustrated;
         const auto try_style=[&](unsigned cell,unsigned gap) {
-            const auto height=illustrated?plain_help::illustrated_height:plain_help::height;
+            const auto height=illustrated?help::illustrated_height:help::plain_height;
             flow::Layout layout;
             const unsigned rows=height/((cell+gap)*16);
-            const auto error=illustrated?readable_plan(t,cell*16,plain_help::width,layout,true,rows):
-                plain_plan(t,cell*16,plain_help::width,layout,true,flow::Wrap::greedy,rows);
+            const auto error=illustrated?readable_plan(t,cell*16,help::width,layout,true,rows):
+                plain_plan(t,cell*16,help::width,layout,true,flow::Wrap::greedy,rows);
             if(error!=flow::Error::none || layout.lines*(cell+gap)*16>height)return false;
             result.cell=cell;result.gap=gap;result.layout=std::move(layout);return true;
         };
@@ -97,46 +92,17 @@ void prepare_help_pages(std::span<const std::uint8_t> elf) {
             // Same finite square-font roles and physical aperture used by the
             // illustrated producer; choose the largest complete measured run.
             // Compact control/inline-image pages retain their established path.
-            for(const auto style:at1_help_layout::styles) {
-                if(style.columns==13 || style.columns>=24)
+            for(const auto style:help::styles) {
+                if(style.columns==help::stock.columns || style.columns>=24)
                     if(try_style(style.cell,style.gap))break;
             }
-        } else try_style(plain_help::cell,plain_help::gap);
+        } else try_style(help::stock.cell,help::stock.gap);
         if(!result.cell)continue;
         result.blob_offset=unsigned(state.blob.size());
         state.blob.insert(state.blob.end(),result.layout.bytes.begin(),result.layout.bytes.end());
         state.blob.resize((state.blob.size()+31)&~std::size_t(15),0);
         t.help_page=unsigned(state.help_pages.size());state.help_pages.push_back(std::move(result));
     }
-}
-
-bool plain_help_owner(const Cpu &c,unsigned object) {
-    using namespace plain_help;
-    const auto sp=c.r[29].w[0];
-    if(c.r[31].w[0]!=0x117640 || c.r[21].w[0]!=box || object!=sp+464 || (sp&15u) || !span(sp,2352) ||
-       ld32(sp+2216)!=0x1163f4 || ld32(sp+2256)!=0x11907c || ld32(sp+2272)!=0x11e4e8 ||
-       ld32(sp+2304)!=0x11e430 || ld32(sp+2336)!=0x2ccdf0)return false;
-    const auto owner=ld32(sp+2320);
-    if((owner&3) || !span(owner,9828) || ld32(owner+7424)!=widgets)return false;
-    const unsigned table=ld32(owner+9824),topic=ld16(owner+9816),page=ld16(owner+9818);
-    const auto topics=table==0x891280?16u:table==0x891780?73u:0u;
-    if(topic>=topics || page>=9)return false;
-    const auto row=table+80*topic+8+page*8;
-    return ld16(row+4)==65535 && ld32(row)==ld32(object) && ld32(box+24)==ld32(object) &&
-        ld32(widgets)==0x4111e0 && !ld32(widgets+4) && ld32(widgets+12)==13 && ld32(widgets+16)==288 && ld32(widgets+20)==365 &&
-        ld32(0x56e288)==0x3f800000 && ld32(0x56e28c)==0x3f800000 &&
-        ld32(box)==0xc265b0 && ld16(box+4)==24 && ld16(box+6)==39 && ld32(box+12)==15 &&
-        ld32(box+16)==0x040d && !ld32(box+20) &&
-        ld8(object+4)==16 && !ld16(object+20) && ld16(object+22)==cell*16 && ld16(object+24)==cell*16 &&
-        !ld16(object+26) && ld16(object+28)==gap*16 && ld8(object+30)==columns && ld8(object+31)==255 &&
-        !ld16(object+48) && ld16(object+174)==100 && ld16(object+176)==100 &&
-        ld32(object+8)==c.r[22].w[0]+24*16 && ld32(object+12)==c.r[30].w[0]+39*16;
-}
-
-bool illustrated_help_owner(const Cpu &c,unsigned object,const HelpPage &page) {
-    return page.illustrated && at1_help_layout::illustrated_owner(c,0x117640) &&
-        at1_help_layout::illustrated_style(c,object) &&
-        ld32(object+8)==c.r[22].w[0]+24*16 && ld32(object+12)==c.r[30].w[0]+39*16;
 }
 
 // The recorded Skill panel is full-reveal, left-aligned, nine-column.
@@ -181,6 +147,35 @@ bool items_card_draw(const Cpu &c,unsigned object) {
         ld32(descriptor+24)==ld32(object) && ld32(object+8)==c.r[22].w[0]+24*16 &&
         ld32(object+12)==c.r[30].w[0]+151*16 && stock_description_style(object,18,4,13);
 }
+// Status page 2 uses 100-column, one-line text objects on a 280px
+// card. The stock Japanese left column is only 54px. Give the three
+// preference rows their own wider label column and keep the age number,
+// portrait and ruled paper fixed. Only the live panel may opt in.
+ProfileCell profile_cell(const Cpu &c,const Target &t,unsigned o) {
+    const auto sp=c.r[29].w[0],w=c.r[21].w[0];
+    if(!state.proportional || t.external || t.format || t.help_source ||
+       c.r[31].w[0]!=0x117640 || o!=sp+464 ||
+       !((t.source>=0x94d388 && t.source<=0x94d3e0) || (t.source>=0xa29520 && t.source<=0xa2cc70) ||
+         t.source==0xa79478))return {};
+    const auto list=at1_status_panel::list(c,sp,w);
+    if(!list || ld32(w)!=0xc265b0 || ld32(w+12)!=15 || ld32(w+24)!=t.source ||
+       ld32(o+8)!=c.r[22].w[0]+ld16(w+4)*16u || ld32(o+12)!=c.r[30].w[0]+ld16(w+6)*16u)return {};
+    const auto slot=(w-list)/48;
+    if(slot==15 && ld32(list)==0x4111e0 && ld32(list+16)==292 && ld32(list+20)==347 &&
+       ld32(w+4)==0x15001b && ld32(w+16)==0x40d && stock_description_style(o,18,4,13) &&
+       t.source>=0xa297b0 && t.source<=0xa2cc70 && std::all_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag=="CR";}))
+        return {27,234,14}; // 14 rows at 22px from y=21 leave 18px below
+    if((slot!=9 && (slot<20 || slot>25)) || ld32(list)!=0x411020 ||
+       ld32(list+16)!=280 || ld32(list+20)!=160 || ld32(w+4)!=ld32(0x41b470+slot*48+4) ||
+       !t.controls.empty() || !stock_description_style(o,18,0,100))return {};
+    if(slot==9)return t.source==0x94d388 ? ProfileCell{11,56,1} : ProfileCell{};
+    if(slot%2==0)return ld32(0x41b470+slot*48+24)==t.source ? ProfileCell{12,77,1} : ProfileCell{};
+    // Only the matching likes/dislikes/dream field from a retail character.
+    for(unsigned actor=0;actor<8;++actor)
+        if(ld32(0x890bf8+actor*28+((slot-21)/2)*4)==t.source)return {94,174,1};
+    return {};
+}
+
 bool plain_controls(const Target &t) {
     return std::none_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag!="CR";});
 }
@@ -302,13 +297,13 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
     scope.pointer=pointer;
     scope.flow=FlowScope{it->second,slot,box.cell_x,box.cell_y,box.gap,ld8(o+30),y};
     if(scope.frame==2160)
-        for(unsigned at=0;at<scope.help_layout.size();++at)scope.help_layout[at]=ld8(o+48+at);
+        std::copy_n(ram_access_range(o+48,scope.help_layout.size()),scope.help_layout.size(),scope.help_layout.begin());
     return true;
 }
 void begin_flow_scope(const Scope &scope) {
     const auto &fit=*scope.flow->fit;
     const auto o=scope.object;
-    for(unsigned i=0;i<fit.layout.bytes.size();++i)st8(scope.pointer+i,fit.layout.bytes[i]);
+    copy_to_ram(scope.pointer,fit.layout.bytes.data(),fit.layout.bytes.size());
     st16(o+22,fit.cell_x);st16(o+24,fit.cell_y);st16(o+28,fit.gap);
     // The four horizontal rules still own their original row spacing.
     // Center the uniformly scaled glyph cell within each authored row.
@@ -324,6 +319,20 @@ unsigned proportional_advance(unsigned cell,unsigned scale,unsigned advance) {
     return cell*scale*advance/2400;
 }
 
+// The source pen advances proportionally but the last quad is a full cell.
+unsigned caption_width(const Target &t,unsigned cell,bool require_metrics) {
+    unsigned width=cell;
+    for(std::size_t i=0;i<t.ordinary.size();++i) {
+        if(t.ordinary[i]!=2*i)return 0;
+        const auto pair=std::uint16_t(t.target[2*i]*256u+t.target[2*i+1]);
+        const auto m=glyph_metric(pair);
+        if(require_metrics && m==state.metrics.end() && at1_text::translated_glyph_scalar(pair))return 0;
+        if(i+1<t.ordinary.size())
+            width+=state.proportional && m!=state.metrics.end()?proportional_advance(cell,100,m->second.advance):cell;
+    }
+    return width;
+}
+
 constexpr unsigned attack_template=0x4a3b28, attack_widget_stride=48;
 constexpr unsigned attack_cell=20*16, attack_inset=27, attack_shadow_x=2, attack_max_width=640;
 // Share one width policy between the plate producer and both type-16 text
@@ -333,18 +342,8 @@ constexpr unsigned attack_cell=20*16, attack_inset=27, attack_shadow_x=2, attack
 AttackCaptionLayout attack_caption_layout(const Target &t) {
     const auto count=t.ordinary.size();
     if(t.external || t.format || !count || count>=100 || !t.controls.empty() || t.target.size()!=2*count+1)return {};
-    std::array<unsigned,99> advances{};
-    for(std::size_t i=0;i<count;++i) {
-        if(t.ordinary[i]!=2*i)return {};
-        const auto pair=std::uint16_t(t.target[2*i]*256+t.target[2*i+1]);
-        const auto m=glyph_metric(pair);
-        advances[i]=state.proportional && m!=state.metrics.end()?unsigned(m->second.advance):24;
-    }
-    const auto ink_width=[&](unsigned cell) {
-        auto width=cell;
-        for(std::size_t i=0;i+1<count;++i)width+=proportional_advance(cell,100,advances[i]);
-        return width;
-    };
+    const auto ink=caption_width(t,attack_cell,false);
+    if(!ink)return {};
     const auto plate_width=[](unsigned ink) {
         // Original `320 - width/2` is integer. An even width keeps both caps
         // equidistant from the original anchor at every stage of the fade.
@@ -353,7 +352,7 @@ AttackCaptionLayout attack_caption_layout(const Target &t) {
     // The banner's plate may grow with the caption, but its font is a
     // property of the attack-title role. Do not horizontally squash an
     // individual long name (height remained at the stock cell before).
-    const auto ink=ink_width(attack_cell),plate=plate_width(ink);
+    const auto plate=plate_width(ink);
     if(plate>attack_max_width)return {};
     return {plate,attack_cell,ink};
 }
@@ -414,14 +413,8 @@ bool fit_centered_widget(const Cpu &c,const Target &t,Scope &s) {
     const auto anchor=ld32(o+8);
     const auto expected=std::int64_t(c.r[22].w[0])+std::int64_t(std::int16_t(ld16(w+4)))*16;
     if(expected<0 || expected>UINT32_MAX || anchor!=unsigned(expected))return false;
-    std::uint64_t width=cell;
-    for(std::size_t i=0;i<count;++i) {
-        if(t.ordinary[i]!=2*i)return false;
-        const auto pair=std::uint16_t(t.target[2*i]*256u+t.target[2*i+1]);
-        const auto m=glyph_metric(pair);
-        if(at1_text::translated_glyph_scalar(pair) && m==state.metrics.end())return false;
-        if(i+1<count)width+=m==state.metrics.end()?cell:proportional_advance(cell,100,unsigned(m->second.advance));
-    }
+    const auto width=caption_width(t,cell,true);
+    if(!width)return false;
     const auto stock=std::uint64_t(count)*cell;
     if(width>stock || anchor>UINT32_MAX-(stock/2-width/2))return false;
     s.caption_anchor=anchor;s.caption_cell=cell;
@@ -515,17 +508,18 @@ void end(Cpu &c,std::uint32_t pc) {
                     "UI derived flow end drift; terminate session");
             st32(s.object,s.original);st16(s.object+22,run.d);st16(s.object+24,run.h);
             st16(s.object+28,run.gap);st8(s.object+30,run.columns);
+            if(s.caption_anchor)st32(s.object+8,s.caption_anchor);
             if(frame==2160 && fit.cell_y!=run.h)st32(s.object+12,run.y);
             if(frame==2160)
-                for(unsigned at=0;at<s.help_layout.size();++at)st8(s.object+48+at,s.help_layout[at]);
-            for(unsigned at=0;at<fit.layout.bytes.size();++at)st8(s.pointer+at,0);
+                copy_to_ram(s.object+48,s.help_layout.data(),s.help_layout.size());
+            fill_ram(s.pointer,0,fit.layout.bytes.size());
         } else if(s.help_page!=~0u) {
             const auto &page=state.help_pages.at(s.help_page);
             require(equal(s.pointer,page.layout.bytes) && equal(s.original,state.targets[s.target].original) &&
                     ld8(s.object+30)==255,"Help derived scope buffer drift; terminate session");
             st32(s.object,s.original);st8(s.object+30,s.help_columns);
             st16(s.object+22,s.help_cell);st16(s.object+24,s.help_cell);st16(s.object+28,s.help_gap);
-            for(unsigned at=0;at<s.help_layout.size();++at)st8(s.object+48+at,s.help_layout[at]);
+            copy_to_ram(s.object+48,s.help_layout.data(),s.help_layout.size());
         } else if(s.copy_generation) {
             auto *b=find_copy(s.object);
             require(b && b->generation==s.copy_generation,"UI copied-dialogue scope generation drift; terminate session");
@@ -534,7 +528,7 @@ void end(Cpu &c,std::uint32_t pc) {
                     state.composed_saved.size()==state.composed_draw.target.size(),"Composed heading scoped bytes drift; terminate session");
             st32(s.object,s.original);
             if(s.caption_cell)st16(s.object+22,s.caption_cell);
-            for(std::size_t at=0;at<state.composed_saved.size();++at)st8(s.pointer+at,state.composed_saved[at]);
+            copy_to_ram(s.pointer,state.composed_saved.data(),state.composed_saved.size());
             state.composed_saved.clear();state.composed_draw={};
         } else {
             require(equal(s.pointer,state.targets[s.target].target),"UI scoped immutable buffer drift; terminate session");
@@ -552,6 +546,35 @@ void end(Cpu &c,std::uint32_t pc) {
 
 namespace ps2::at1_ui_text {
 using namespace detail;
+
+void size_choice_caption(Cpu &c) {
+    // 18be88 and 18bf30 both use 75 + 20 * (max_bytes / 2). At 28 cells
+    // the stock right anchor (630 - width) is negative. Only remeasure rows
+    // which would take the group off screen. Keep the retail maximum, row
+    // stores, selection order and anchor calculation together.
+    constexpr unsigned pitch=20,chrome=75,inset=10,max_cells=(640-2*inset-chrome)/pitch;
+    const auto bytes=c.r[2].d[0];
+    if(bytes<=2*max_cells || !state.configured || !state.proportional ||
+       state.mode!=at1_text::Mode::present || c.r[28].d[0]!=0xa7ea70 || c.r[31].d[0]!=0x18be60 ||
+       ld32(0x18be58)!=0x0c0f5c19 || ld32(0x18be60)!=0x00021400)return;
+    const auto desc=c.r[17].w[0],group=c.r[21].w[0],row=c.r[18].w[0],ptr=c.r[7].w[0];
+    if(!span(desc,1111) || ld8(desc+1110) || group>=20 || group>=ld16(desc+0x330) ||
+       row>=9 || c.r[16].d[0]!=row+1 || c.r[20].d[0]!=desc+16+group*40 ||
+       ld32(c.r[20].w[0]+row*4)!=ptr)return;
+    const auto it=state.dynamic_pointers.find(ptr);
+    if(it==state.dynamic_pointers.end())return;
+    const auto &t=state.targets[it->second];
+    if(!t.live || !t.external || !t.generation || t.pointer!=ptr || !t.controls.empty() ||
+       t.ordinary.size()>=100 || bytes!=2*t.ordinary.size() || t.target.size()!=bytes+1 ||
+       !equal_owned(t.target_proof,ptr,t.target) || !equal(t.source,t.original) || !binding())return;
+    // The type-15 selector label at 73b2e0 + 144 defaults to an 18 px cell.
+    constexpr unsigned label=0x73b370;
+    if(ld32(label)!=0x411100 || ld32(label+4)!=0x2000a || ld16(label+12)!=15 ||
+       ld32(label+16) || ld32(label+20))return;
+    const auto extent=caption_width(t,18*16,true);
+    if(!extent || extent>(chrome+pitch*max_cells-2*inset)*16)return;
+    c.r[2].d[0]=2*std::min(max_cells,(extent+pitch*16-1)/(pitch*16));
+}
 
 void size_attack_caption(Cpu &c) {
     // 2b9850 has calculated the original width from the original string.

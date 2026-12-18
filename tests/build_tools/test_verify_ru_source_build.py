@@ -68,6 +68,33 @@ with pathlib.Path('observed.jsonl').open('a') as out:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 runner.batch_text('C:\\work', [['tool.exe', value]], 'C:\\temp')
 
+    def test_compile_contract_accepts_only_owned_pch_stubs(self):
+        runtime = self.root / 'upstream/runtime'
+        generated = self.root / 'generated'
+        build = self.root / 'build'
+        group = build / 'CMakeFiles/at1_scene_objects.dir'
+        game = build / 'CMakeFiles/ps2game_camera.dir'
+        for directory in (runtime, generated, group, game):
+            directory.mkdir(parents=True)
+        for path in (generated / 'unit.cpp', game / 'unit.cpp.obj', group / 'scene.cpp.obj',
+                     build / 'CMakeCache.txt', build / 'build.ninja', build / 'libps2game.a',
+                     build / 'libps2runtime.a', group / 'cmake_pch.hxx.cxx', game / 'cmake_pch.hxx.cxx'):
+            path.touch()
+        files = [self.root / 'native/port_launcher.cpp', runtime / 'host/window.cpp',
+                 generated / 'unit.cpp', game / 'cmake_pch.hxx.cxx', group / 'cmake_pch.hxx.cxx']
+        plan = build / 'compile_commands.json'
+
+        def verify():
+            plan.write_text(json.dumps([{'file': str(f), 'command': '-DAT1_EMBEDDED_PLAYER'} for f in files]))
+            with patch.object(runner, 'win', str):
+                return runner.compile_contract(build, runtime, generated)
+
+        self.assertEqual(verify()['runtime_object_count'], 1)
+        files[-1] = group / 'other.cxx'
+        files[-1].touch()
+        with self.assertRaisesRegex(ValueError, 'foreign compile source'):
+            verify()
+
     def source_chain(self, name='chain'):
         """Invented producers; the canonical runner and identity validator are real.
 
@@ -83,12 +110,12 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         build = runner.module(PATH.with_name('build_windows.py'), '_source_chain_build_' + name)
         stages = build.load_tool(PATH.with_name('aot_stage.py')).NATIVE_STAGES
         native_plan = build.load_tool(PATH.with_name('native_plan.py'))
-        self.planned_modes = tuple(mode for mode in stages if mode in native_plan.PLANNED_STAGES)
-        legacy_modes = tuple(mode for mode in stages if mode not in native_plan.GENERATED_STAGES)
+        self.planned_modes = stages
+        transform_modes = tuple(mode for mode in stages if mode not in native_plan.GENERATED_STAGES)
         self.native_invocations = 0
         emitted = ''.join('// native ' + mode + '\n' for mode in self.planned_modes).encode()
         self.expected_source = ((raw / 'unit_0000.cpp').read_bytes() + emitted +
-                                ''.join('// ' + mode + '\n' for mode in legacy_modes).encode())
+                                ''.join('// ' + mode + '\n' for mode in transform_modes).encode())
         # Only the ELF fixture boundary changes. The compiler, producer order,
         # immutable inventories and publication/reader validation are real.
         compiler = (PATH.with_name('aot_stage.py').read_text() +
@@ -111,7 +138,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         with plan.open('a') as stream:
             stream.write(textwrap.dedent('''\
                 \ndef plan_for(modes, image, *, stages):
-                    assert modes == tuple(mode for mode in stages if mode in PLANNED_STAGES)
+                    assert modes == stages
                     plan = ('invented native plan\\n' + '\\n'.join(modes) + '\\n').encode()
                     return plan, {mode: {'format': 'at1-native-plan-v1',
                                         'elf_sha256': sha(image), 'plan_sha256': sha(plan)}
@@ -137,6 +164,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         self.generation_options = {'translator': translator, 'entries': entries, 'run': emit}
         script = textwrap.dedent('''\
             from aot_stage import sha
+            MODULES = ('tools/aot_stage.py',)
             def transform(stage, elf, **options):
                 before = sha(stage['unit_0000.cpp'])
                 data = stage['unit_0000.cpp'] + ('// '+MODE+'\\n').encode()
@@ -145,7 +173,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
                           'units':{'unit_0000.cpp':{'before':before, 'after':sha(data)}}}
                 return files, record
             ''')
-        for mode in legacy_modes:
+        for mode in transform_modes:
             (source / 'tools' / ('instrument_' + mode + '_units.py')).write_text(
                 'MODE=' + repr(mode) + '\n' + script)
         native = {'build_profile': 'at1-native-pc-v1', 'elf_sha256': runner.sha(elf)}

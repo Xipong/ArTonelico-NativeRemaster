@@ -50,11 +50,6 @@ impl DepthAttachment<'_> {
         }))
     }
 }
-struct VertexRange {
-    buffer: Arc<Buffer>,
-    offset: u64,
-    size: u64,
-}
 pub(super) struct RenderTargets<'a> {
     colors: [Option<ColorAttachment<'a>>; COLOR_PLANES],
     depth: Option<DepthAttachment<'a>>,
@@ -76,13 +71,13 @@ pub(super) struct RenderState {
     render_area: vk::Rect2D,
     pipeline: Option<Arc<RenderPipeline>>,
     sets: [Option<BoundDescriptorSet>; MAX_DESCRIPTOR_SETS as usize],
-    vertices: [Option<VertexRange>; MAX_VERTEX_BUFFERS as usize],
+    // retain_input pins each buffer in the encoder through GPU completion.
+    vertices: [Option<(vk::Buffer, u64)>; MAX_VERTEX_BUFFERS as usize],
     scissor: vk::Rect2D,
     blend: [f32; 4],
     pipeline_dirty: bool,
     material_dirty: bool,
     sets_dirty: u64,
-    applied_sets: u64,
     vertices_dirty: u32,
     vertex_slots: u32,
 }
@@ -286,13 +281,12 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
         stencil_ref: 0,
         pipeline: None,
         sets: std::array::from_fn(|_| None),
-        vertices: std::array::from_fn(|_| None),
+        vertices: [None; MAX_VERTEX_BUFFERS as usize],
         scissor: render_area,
         blend: [0.; 4],
         pipeline_dirty: true,
         material_dirty: true,
-        sets_dirty: 0,
-        applied_sets: 0,
+        sets_dirty: u64::MAX,
         vertices_dirty: u32::MAX,
         vertex_slots: 0,
     });
@@ -402,7 +396,7 @@ unsafe fn set_pipeline(
         render_error(device, encoder, "Pipeline belongs to another device");
         return;
     }
-    if pipeline.color_formats != state.color_formats[..state.color_count]
+    if pipeline.color_formats.as_slice() != &state.color_formats[..state.color_count]
         || pipeline.depth_format != state.depth_format
     {
         render_error(
@@ -419,7 +413,7 @@ unsafe fn set_pipeline(
     state.pipeline = Some(pipeline);
     state.pipeline_dirty |= program_changed;
     state.material_dirty = true;
-    if layout_changed { state.applied_sets = 0; }
+    if layout_changed { state.sets_dirty = u64::MAX; }
 }
 unsafe fn set_group(
     device: &Device,
@@ -470,32 +464,34 @@ unsafe fn set_vertex(
         render_error(device, encoder, "Invalid vertex range");
         return;
     }
-    if let Some(old) = slot
-        .as_mut()
-        .filter(|old| Arc::as_ptr(&old.buffer) == handle.cast())
-    {
-        if old.offset == offset && old.size == size {
-            return;
-        }
-        old.offset = offset;
-        old.size = size;
-    } else {
+    // Size validates the requested range but is not part of vkCmdBindVertexBuffers.
+    if *slot == Some((buffer.raw, offset)) { return; }
+    if slot.is_none_or(|(raw, _)| raw != buffer.raw) {
         encoder.retain_input(buffer);
-        *slot = Some(VertexRange {
-            buffer: clone_handle::<Buffer, _>(handle),
-            offset,
-            size,
-        });
     }
+    *slot = Some((buffer.raw, offset));
     state.vertices_dirty |= 1 << index;
     state.vertex_slots |= 1 << index;
 }
 unsafe fn set_scissor(device: &Device, encoder: &mut EncoderState, state: &mut RenderState,
     coords: [u32; 4]) {
-    let Some(rect) = render_rect(coords, state.extent) else {
-        render_error(device, encoder, "Scissor outside render area");
+    let Some(mut rect) = render_rect(coords, state.extent) else {
+        render_error(device, encoder, "Scissor outside render target");
         return;
     };
+    // A render area limits attachment operations, not shader storage writes.
+    // A scene-wide scissor must never widen a retained damage pass.
+    let area = state.render_area;
+    if area.extent != state.extent {
+        let clip = |start: i32, size: u32, origin: i32, span: u32| {
+            let end = origin as u32 + span;
+            let left = (start.max(origin) as u32).min(end);
+            let right = (start as u32 + size).min(end);
+            (left as i32, right.saturating_sub(left))
+        };
+        (rect.offset.x, rect.extent.width) = clip(rect.offset.x, rect.extent.width, area.offset.x, area.extent.width);
+        (rect.offset.y, rect.extent.height) = clip(rect.offset.y, rect.extent.height, area.offset.y, area.extent.height);
+    }
     if state.scissor != rect {
         state.scissor = rect;
         if state.opened { encoder.emit(Command::Scissor(rect)); }
@@ -626,6 +622,7 @@ impl RenderTargets<'_> {
     unsafe fn begin(&self, encoder: &mut EncoderState, color_count: usize,
                     scissor: vk::Rect2D, pad_colorless: bool, clear_rects: &[vk::ClearRect], domain: AccessDomain,
                     profile_label: Option<Arc<str>>) {
+        // begin_render_pass already pinned every target for this encoder.
         let fragment = vk::PipelineStageFlags2::FRAGMENT_SHADER;
         if let Some(buffer) = &self.field_samples {
             // The gather writes primitive samples. The subsequent field draw
@@ -635,15 +632,15 @@ impl RenderTargets<'_> {
             } else {
                 vk::AccessFlags2::SHADER_STORAGE_WRITE
             };
-            encoder.use_buffer(buffer, buffer_access(fragment, access));
+            encoder.access_retained_buffer(buffer, buffer_access(fragment, access));
         }
         for image in self.ordered_images.iter().flatten() {
-            encoder.use_texture(image, image.range(), image_access(fragment,
+            encoder.access_retained_texture(image, image.range(), image_access(fragment,
                 vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE,
                 vk::ImageLayout::GENERAL));
         }
         for color in self.colors.iter().flatten() {
-            encoder.use_texture(color.view, color.view.range(), image_access(
+            encoder.access_retained_texture(color.view, color.view.range(), image_access(
                 vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT | if color.layout == vk::ImageLayout::RENDERING_LOCAL_READ_KHR {
                     vk::PipelineStageFlags2::FRAGMENT_SHADER
                 } else { vk::PipelineStageFlags2::empty() },
@@ -655,7 +652,7 @@ impl RenderTargets<'_> {
         }
         let [depth, stencil] = self.depth.as_ref().map_or([None; 2], |depth| {
             let access = depth.access();
-            encoder.use_texture(depth.view, depth.view.range(), access);
+            encoder.access_retained_texture(depth.view, depth.view.range(), access);
             depth.attachments(access.layout)
         });
         let mut colors = [vk::RenderingAttachmentInfo::default(); COLOR_PLANES];
@@ -743,7 +740,7 @@ impl RenderState {
             render_error(device, encoder, "Missing vertex stream");
             return false;
         }
-        let dirty = pipeline.used_sets & (self.sets_dirty | !self.applied_sets);
+        let dirty = pipeline.used_sets & self.sets_dirty;
         let mut pending = dirty;
         while pending != 0 {
             let index = pending.trailing_zeros() as usize;
@@ -768,15 +765,14 @@ impl RenderState {
             self.material_dirty = false;
         }
         bind_sets(encoder, vk::PipelineBindPoint::GRAPHICS, &pipeline.layout, &mut self.sets, dirty);
-        self.applied_sets |= dirty;
         self.sets_dirty &= !dirty;
         let mut slots = self.vertices_dirty & pipeline.used_vertex_slots;
         self.vertices_dirty &= !slots;
         while slots != 0 {
             let index = slots.trailing_zeros() as usize;
             slots &= slots - 1;
-            let stream = self.vertices[index].as_ref().unwrap();
-            encoder.emit(Command::Vertex(index as u32, stream.buffer.raw, stream.offset));
+            let (buffer, offset) = self.vertices[index].unwrap();
+            encoder.emit(Command::Vertex(index as u32, buffer, offset));
         }
         true
     }
@@ -810,40 +806,25 @@ unsafe fn apply_state(
     let Some(p) = pending.as_ref() else {
         return;
     };
-    if (p.setMask | p.vertexMask) & !3 != 0 {
+    if p.setMask >> p.sets.len() != 0 || p.vertexMask >> p.streams.len() != 0 {
         render_error(device, encoder, "Invalid batched draw slots");
         return;
     }
     if p.setPipeline != 0 {
         set_pipeline(device, encoder, state, p.pipeline);
     }
-    for index in 0..2 {
+    for (index, binding) in p.sets.iter().enumerate() {
         if p.setMask & (1 << index) != 0 {
-            let binding = &p.sets[index];
-            if binding.offsetCount > 2 {
+            let Some(offsets) = binding.offsets.get(..binding.offsetCount as usize) else {
                 render_error(device, encoder, "Too many dynamic offsets");
                 return;
-            }
-            set_group(
-                device,
-                encoder,
-                state,
-                index as u32,
-                binding.set,
-                &binding.offsets[..binding.offsetCount as usize],
-            );
+            };
+            set_group(device, encoder, state, index as u32, binding.set, offsets);
         }
+    }
+    for (index, stream) in p.streams.iter().enumerate() {
         if p.vertexMask & (1 << index) != 0 {
-            let v = &p.streams[index];
-            set_vertex(
-                device,
-                encoder,
-                state,
-                index as u32,
-                v.buffer,
-                v.offset,
-                v.size,
-            );
+            set_vertex(device, encoder, state, index as u32, stream.buffer, stream.offset, stream.size);
         }
     }
     if p.setScissor != 0 {

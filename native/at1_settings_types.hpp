@@ -32,7 +32,12 @@ enum class Command : std::uint32_t {
     advanced, basic, audio, background_audio, audio_output, display, aspect,
     language, wall_textures, soundtrack, controls, key_edit, key_page, key_save,
     controls_back, packs, packs_back, choose_textures, clear_textures, choose_music,
-    clear_music, finish
+    clear_music, finish, quit_to_desktop
+};
+struct AudioOutputLabel {
+    unsigned index{}, count{}; // index 0 for an unavailable named device
+    std::array<char32_t,31> name{}; // display only; exact UTF-8 stays host-owned
+    bool operator==(const AudioOutputLabel &) const = default;
 };
 struct HostView {
     bool available = false, preview = false, recovery = false;
@@ -55,13 +60,14 @@ struct HostView {
     unsigned controls_page = 0;
     struct KeyRow {
         unsigned action{};
-        std::array<char,41> keys{};
+        // Display only. The settings footer can show two 30-glyph lines.
+        std::array<char,61> keys{};
         bool operator==(const KeyRow &) const = default;
     };
     std::array<KeyRow,4> key_rows{};
     int audio_background = -1;
     bool audio_output_default=true;
-    std::array<char,31> audio_output_name{}; // printable ASCII preview, exact UTF-8 stays host-owned
+    AudioOutputLabel audio_output_label;
     // Active game aspect, independent of the next-boot request above. The
     // PC child composes wide columns and keeps the affine for glyph shape.
     bool widescreen = false;

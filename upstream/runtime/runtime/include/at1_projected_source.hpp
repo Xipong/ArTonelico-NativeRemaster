@@ -17,7 +17,7 @@ namespace ps2::projected_source {
 // Resource callbacks retain source order; projection uses native values rather
 // than temporary VU registers, flags and a generated instruction sequence.
 inline bool source_matches() noexcept {
-    return source_witness::matches<source_witness::Proof::projected_source>();
+    return source_witness::matches(source_witness::Proof::projected_source);
 }
 inline void require_source() {
     if(!source_matches())throw std::runtime_error("Projected source author changed");
@@ -157,7 +157,8 @@ inline bool native_projector(Cpu &c,bool resume=false) {
 }
 inline void publish(Cpu &c,screen_source::Draw &draw) {
     require_source();
-    const auto node=projected_strip::projections.extract({projected_strip::context(),c.r[29].w[0]});
+    const auto stack=ram_address::offset(c.r[29].w[0]);
+    const auto node=projected_strip::projections.extract({projected_strip::context(),stack});
     if(node) {
         const auto &source=node.mapped();
         bool matches=source.coherent && source.count==draw.count && source.mask==(1u<<source.count)-1;

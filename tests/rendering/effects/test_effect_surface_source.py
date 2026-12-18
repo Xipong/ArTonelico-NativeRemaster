@@ -1,9 +1,8 @@
 """Execute original and native effect surfaces from identical source records."""
 import os
 from pathlib import Path
+from rendering.geometry.geometry_probe import check_screen_writer
 import re
-import shlex
-import subprocess
 import sys
 
 import pytest
@@ -18,7 +17,7 @@ from aot_stage import source_block_with_newline as body
 def test_effect_surface_source(tmp_path):
     elf=os.environ.get('AT1_ELF');generated=os.environ.get('AT1_GENERATED')
     if not elf or not generated:pytest.skip('requires retail ELF and original generated AOT')
-    raw=Path(generated);image=Path(elf).read_bytes()
+    raw=Path(generated)
     originals={name:(raw/name).read_text() for name in ('unit_0004.cpp','unit_001E.cpp','unit_001F.cpp','unit_008F.cpp')}
     geometry=planned_sources(raw, Path(elf), ('screen',), output=tmp_path)
     native={name:(geometry[name] if name=='unit_0004.cpp' else
@@ -51,16 +50,5 @@ def test_effect_surface_source(tmp_path):
     for lo,hi,label in ((0x33d6e0,0x33d8c8,'setup'),(0x33d8c8,0x33d9d0,'fill')):
         parts.append(function('oracle_'+label,body(originals['unit_008F.cpp'],lo,hi),lo))
     (tmp_path/'effect_surface_aot.inc').write_text('\n'.join(parts))
-    binary=tmp_path/'effect-surface-source'
-    result=subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-w',
-        '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
-        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-        '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
-        '-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(tmp_path),
-        str(Path(__file__).with_name('effect_surface_source_cpu.cpp')),'-o',str(binary)],
-        capture_output=True,text=True,timeout=180)
-    assert result.returncode==0,result.stdout+result.stderr
-    result=subprocess.run([str(binary),elf],capture_output=True,text=True,timeout=90,
-        env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
-    assert result.returncode==0,result.stdout+result.stderr
-    assert 'PASS source surfaces' in result.stdout
+    check_screen_writer(tmp_path, Path(__file__).with_name('effect_surface_source_cpu.cpp'), elf,
+                        'PASS source surfaces', sanitize=True)

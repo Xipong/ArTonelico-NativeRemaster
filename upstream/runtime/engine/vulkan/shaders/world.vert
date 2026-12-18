@@ -22,7 +22,7 @@ void main() {
     world_view=world_view_uniform;
     // The packed object chart needs no camera reads. A shared identity
     // chart needs only the certified matrix, not its raw operands.
-    if(!world_has_field_chart()) {
+    if(!world_has_packed_chart()) {
         world_camera.chart_flags=world_camera_uniform.chart_flags;
         if(world_shared_model_axes())
             world_camera.identity_chart=world_camera_uniform.identity_chart;

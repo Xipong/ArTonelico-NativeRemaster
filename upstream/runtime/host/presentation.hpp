@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <optional>
 #include <string_view>
 #include <vector>
 #include "../runtime/include/ps2/at1_session_timing.hpp"
@@ -66,43 +67,29 @@ struct Snapshot {
     std::uint64_t deadline_resyncs{};
     double deadline_p95_ms{}, deadline_p99_ms{};
 };
-// Render-owner policy: an elastic, ordered source journal must not turn
-// into an unbounded input-to-image delay. Source commands are never dropped.
-// In overload, spend fewer credits on optional visual samples until the
-// consumer is close to the producer; still offer periodic display progress.
-class SourceCatchup {
+// One request at a time. A slow preparation finishes its chosen scene even
+// if newer states arrive. Once admitted, the next request samples the latest
+// publication, with no simulation or wall-time quota for replaying old frames.
+class SceneDemand {
+    std::uint64_t selection_{};
+    bool fresh_{},for_display_{};
 public:
-    bool allow_visual(std::uint64_t pending, bool exact_or_interactive,
-                      Clock::time_point now = Clock::now()) {
-        peak_pending_ = std::max(peak_pending_, pending);
-        if (exact_or_interactive || pending <= 1) active_ = false;
-        else if (pending >= 3 && !active_) {
-            active_ = true;
-            ++episodes_;
+    bool allow_visual(std::uint64_t pending) const noexcept {
+        return !selection_ && (fresh_ || !pending);
+    }
+    std::uint64_t select(std::uint64_t consumed,std::uint64_t pending,bool ready,bool observation,std::uint64_t (*pin)()=nullptr) {
+        // An observer can require a surface while the window has no drawable.
+        if(!selection_ && pending && (observation || (ready && !fresh_))) {
+            selection_=pin ? pin() : consumed+pending;
+            for_display_=ready;
         }
-        const bool allow = !active_ || !have_admitted_ ||
-            now - last_admitted_ >= std::chrono::milliseconds(50);
-        if (!allow) ++deferred_turns_;
-        return allow;
+        return selection_;
     }
-    void admitted(Clock::time_point now = Clock::now()) {
-        last_admitted_ = now;
-        have_admitted_ = true;
-    }
-    // An expired cap constrains source work only when it is actually the
-    // reason a new image cannot be recorded. An occupied WSI/recording slot
-    // must not fragment the source into quarter-millisecond turns.
-    double source_budget_ms(double cap_budget, bool cap_limited) const noexcept {
-        return active_ ? 4.0 : cap_limited ? cap_budget : 1.0;
-    }
-    unsigned source_limit() const noexcept { return active_ ? 4u : 1u; }
-    std::uint64_t peak_pending() const { return peak_pending_; }
-    std::uint64_t episodes() const { return episodes_; }
-    std::uint64_t deferred_turns() const { return deferred_turns_; }
-private:
-    bool active_{}, have_admitted_{};
-    Clock::time_point last_admitted_{};
-    std::uint64_t peak_pending_{}, episodes_{}, deferred_turns_{};
+    // A readback requested during a WSI stall may run early. It must not
+    // force presentation of an obsolete picture when the window recovers.
+    void prepared() noexcept {selection_=0;fresh_=for_display_;}
+    void admitted() noexcept {fresh_=false;}
+    bool preparing() const noexcept {return selection_!=0;}
 };
 
 class Boundary {
@@ -132,7 +119,7 @@ public:
         if (now >= next) return std::min(maximum, 0.25);
         return std::min(maximum, std::max(0.25, std::chrono::duration<double, std::milli>(next - now).count()));
     }
-    // Call immediately BEFORE the actual SDL_RenderPresent/at1VkSurfacePresent.
+    // Reserve a visual sample after acquiring the drawable and recording credits.
     // No sleep or source-clock change. Keep phase across normal source jitter,
     // but discard a full missed period instead of accumulating a catch-up debt.
     bool begin(Clock::time_point now = Clock::now()) {
@@ -246,7 +233,6 @@ private:
 // One instance shared with the native GPU completion owner, including its
 // asynchronous submit thread. Do NOT replace with one TU-local instance.
 inline Boundary boundary;
-inline bool begin() { return boundary.begin(); }
 
 using SourceAckWindow = ps2::diagnostics::SourceFrameRange<4096>;
 

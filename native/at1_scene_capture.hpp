@@ -93,7 +93,7 @@ struct Part {
     Parameters parameters{};
     scene_source::WorldDraw draw;
     std::shared_ptr<const scene_source::WorldDraw> held;
-    visual_state::ObjectOwner visual;
+    visual_state::ActorPartOwner visual;
     std::uint64_t observation{};
 };
 struct WarmPose {
@@ -108,9 +108,7 @@ struct WarmPose {
 struct ActorState {
     unsigned address{};
     std::uint64_t registration{};
-    scene_source::VisualTime birth_time{};
     visual_state::ActorOwner placement;
-    std::shared_ptr<const visual_state::ActorCurve> placement_curve;
     std::vector<Part> parts;
     WarmPose warm;
     std::optional<SpriteTransform> common_transform;
@@ -221,22 +219,25 @@ struct ActorState {
             for(const auto &part:parts)if(part.draw.actor_local_revision && part.draw.visual)
                 next->push_back({part.draw.actor_local_revision,INT64_MAX,part.draw.visual->object});
             std::ranges::sort(*next,{},&scene_source::ActorPartCurve::revision);
+            // Both rosters are ordered by chart revision. Walk them once,
+            // retaining a retired chart only for its last sample interval.
             const auto active=next->size();
-            if(charts)for(auto old:*charts) {
-                const auto at=std::lower_bound(next->begin(),next->begin()+active,old.revision,
-                    [](const auto &entry,std::uint64_t revision){return entry.revision<revision;});
-                if(at!=next->begin()+active && at->revision==old.revision)continue;
-                if(old.retired_ns==INT64_MAX)old.retired_ns=time.time_ns;
-                if(old.retired_ns>=time.time_ns-scene_source::visual_history_ns)next->push_back(std::move(old));
+            std::size_t cursor=0;
+            if(charts)for(const auto &old:*charts) {
+                while(cursor<active && (*next)[cursor].revision<old.revision)++cursor;
+                if(cursor<active && (*next)[cursor].revision==old.revision)continue;
+                const auto retired=old.retired_ns==INT64_MAX ? time.time_ns : old.retired_ns;
+                if(retired>=time.time_ns-scene_source::visual_history_ns)
+                    next->push_back({old.revision,retired,old.curve});
             }
-            std::ranges::sort(*next,{},&scene_source::ActorPartCurve::revision);
+            if(next->size()!=active)std::ranges::sort(*next,{},&scene_source::ActorPartCurve::revision);
             charts=std::move(next);parts_dirty=false;
         }
         // Root placement/tint and all compatible local curves are one lease.
         // A suspended material callback may leave staged parts uncommitted;
         // it must not prevent the independent simulation root from advancing.
         updates->publish(std::make_shared<const scene_source::VisualWorldState>(
-            scene_source::VisualWorldState{time,{},placement_curve,{},{},std::move(charts)}));
+            scene_source::VisualWorldState{time,{},placement.current(),{},{},std::move(charts)}));
     }
     void finish_pose() {
         if(!edit.stack)return;
@@ -245,7 +246,7 @@ struct ActorState {
         common_cel=edit.cel;common_time=edit.time;edit={};
     }
     void reset() noexcept {
-        address=0;registration={};birth_time={};warm={};placement={};placement_curve.reset();
+        address=0;registration={};warm={};placement={};
         parts.clear();common_transform.reset();common_group.reset();common_cel={};common_time={};updates.reset();
         next_local_revision=0;parts_dirty=false;edit={};previous={};current={};
     }
@@ -300,7 +301,7 @@ inline bool parameters(const Parameters &in,scene_source::WorldDraw &draw) noexc
     draw.resource=actor_namespace|(rectangle ? 2u : 1u);
     draw.prim=rectangle ? 0x156u : 0x154u;
     draw.source.version=scene_source::qmap_version;
-    draw.source.kind=rectangle ? scene_source::qmap_rectangle : scene_source::actor_strip;
+    draw.source.kind=scene_source::actor_sprite;
     draw.source.local={};
     for(unsigned i=0;i<draw.geometry->count;++i)draw.source.local[i]=draw.geometry->vertex(i).local;
     return true;
@@ -382,9 +383,7 @@ inline Part *prepare_part(ActorState &actor,unsigned ordinal,const at1_actor_pro
         updated.actor_opacity=::at1::hse_source::part_alpha(128,part.flags);
         draw=std::move(updated);
         draw.visual=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
-            time,node.visual.publish(draw,time,new_chart,frame_number ? frame_number()+1 : 0,
-                                     visual_state::ObjectCurve::model),{}, {}});
-        if(!actor.updates)actor.updates=std::make_shared<scene_source::VisualWorldChannel>();
+            time,node.visual.publish(draw.model,time,new_chart,frame_number ? frame_number()+1 : 0),{}, {}});
         draw.visual_updates=actor.updates;
         actor.parts_dirty=true;
         node.parameters=source;
@@ -413,7 +412,7 @@ inline void simulation_updated(const Cpu &c) {
     pose.anchor=std::bit_cast<scene_source::Vector>(position);
     pose.rgba=ld32(address+64+116);
     if(!scene_source::finite(pose.anchor))throw std::runtime_error("Invalid actor simulation placement");
-    actor->placement_curve=actor->placement.publish(pose,time,false,
+    actor->placement.publish(pose,time,false,
         visual_state::ActorCurve::placement|visual_state::ActorCurve::appearance);
 
     // The local affine parameters are also simulation-owned. Existing parts
@@ -665,8 +664,6 @@ inline void actor_membership(unsigned slot,at1_scene_registry::ActorRegistration
             retire(previous.address,kActorBytes);
     auto &actor=actor_scene::actors[slot];
     actor.reset();actor.address=current.address;actor.registration=current.generation;
-    if(current.address)actor.birth_time={scene_source::visual_epoch,
-        scene_source::source_time_ns(ps2::now(),kEeClock)};
 }
 
 // The normal battle body supplies a view-space model before the part loop.
@@ -818,8 +815,14 @@ inline bool draw(Cpu &cpu,Shape shape) {
         placement.resource=placement.instance=(std::uint64_t(resource_tag+ordinal)<<32)|actor;
         placement.lifetime=slot.lifetime;
         placement.geometry=unchanged ? prior->geometry : make_mesh(geometry);
+        // A battle cel carries its UVs in the mesh and its part fade in
+        // tint. Publish them together at the HSE seal, including the first
+        // appearance after an omitted part. A palette-only change keeps
+        // this local chart and has its own material event.
+        placement.actor_local_revision=unchanged && prior->tint==tint ?
+            prior->actor_local_revision : at1_geometry::world_resources.next_revision();
         placement.source.version=scene_source::qmap_version;
-        placement.source.kind=rectangle ? scene_source::qmap_rectangle : scene_source::actor_strip;
+        placement.source.kind=scene_source::actor_sprite;
         placement.billboard=billboard;placement.anchor=anchor;
         placement.tint=tint;placement.prim=rectangle ? 0x156u : 0x154u;
         placement.tex0=tex0;placement.image_source=image_source;placement.palette_source=palette;

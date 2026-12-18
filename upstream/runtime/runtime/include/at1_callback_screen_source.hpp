@@ -9,7 +9,7 @@ namespace ps2::callback_screen_source {
 // These compact source authors are reachable through menu and display
 // callbacks. Their input records own the positions, colors and image index.
 inline void authenticate() {
-    if (!source_witness::matches<source_witness::Proof::callback_screen>())
+    if (!source_witness::matches(source_witness::Proof::callback_screen))
         throw std::runtime_error("Callback screen source changed");
 }
 inline unsigned address(unsigned at,unsigned size) {
