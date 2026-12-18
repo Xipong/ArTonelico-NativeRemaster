@@ -1,4 +1,5 @@
 #pragma once
+#include <limits>
 #include "at1_fmv_hooks.hpp"
 #include "at1_screen_source.hpp"
 
@@ -41,7 +42,12 @@ inline void sample_enlarged_frame(screen_source::Draw &draw) {
         draw.vertices[i].u+=8-phase;
         draw.vertices[i].v+=8-phase;
     }
-    draw.linear_cell=std::array<std::uint16_t,4>{0,0,w-1,h-1};
+    // Decoding an enlarged frame only divides these fixed viewport
+    // dimensions, so the inclusive texel bounds always fit the packet.
+    static_assert(width-1<=std::numeric_limits<std::uint16_t>::max() &&
+                  height-1<=std::numeric_limits<std::uint16_t>::max());
+    draw.linear_cell=std::array<std::uint16_t,4>{
+        0,0,static_cast<std::uint16_t>(w-1),static_cast<std::uint16_t>(h-1)};
 }
 
 // Both operands come from the authenticated decoded-image writer. Grow only
