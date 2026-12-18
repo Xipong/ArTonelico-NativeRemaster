@@ -19,6 +19,7 @@ struct WorldRetirements {
             return address>=begin && address-begin<bytes;
         }
     };
+    static constexpr unsigned capacity=32;
     WorldRetirements()=default;
     WorldRetirements(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime time={}) {
         append(begin,bytes,time);
@@ -34,15 +35,57 @@ struct WorldRetirements {
     bool covers(std::uint32_t address) const noexcept {
         return address>=first && std::uint64_t(address)<end;
     }
-    bool contains(std::uint32_t address) const noexcept {
-        if(covers(address))for(const auto &item:ranges())if(item.contains(address))return true;
-        return false;
-    }
 private:
-    std::array<Range,32> items{};
+    std::array<Range,capacity> items{};
     unsigned count{};
     std::uint32_t first{UINT32_MAX};
     std::uint64_t end{};
+};
+
+// Resource caches and idle pools only ask whether an address died, often
+// thousands of times per batch. Build one union for those lookups; never
+// use it to deliver authored times, which still come from the FIFO ranges.
+class WorldRetirementLookup {
+public:
+    explicit WorldRetirementLookup(const WorldRetirements &batch) noexcept : batch(batch) {
+        const auto ranges=batch.ranges();
+        if(ranges.size()<=4)return; // avoid sorting and indexing small releases
+        indexed=true;
+        for(const auto &range:ranges) {
+            if(range.bytes)intervals[size++]={range.begin,std::uint64_t(range.begin)+range.bytes};
+        }
+        // Unreachable addresses beyond the guest's 32-bit address space
+        // still need wide ends so a range at UINT32_MAX doesn't wrap.
+        std::sort(intervals.begin(),intervals.begin()+size,
+                  [](const Interval &a,const Interval &b){return a.begin<b.begin;});
+        unsigned merged{};
+        for(unsigned i=0;i<size;++i) {
+            const auto part=intervals[i];
+            if(merged && part.begin<=intervals[merged-1].end)
+                intervals[merged-1].end=std::max(intervals[merged-1].end,part.end);
+            else intervals[merged++]=part;
+        }
+        size=merged;
+    }
+    WorldRetirementLookup(WorldRetirements &&)=delete;
+    bool contains(std::uint32_t address) const noexcept {
+        if(!batch.covers(address))return false;
+        if(!indexed) {
+            for(const auto &range:batch.ranges())if(range.contains(address))return true;
+            return false;
+        }
+        const auto first=intervals.begin();
+        const auto after=std::upper_bound(first,first+size,address,
+            [](std::uint32_t value,const Interval &part){return value<part.begin;});
+        return after!=first && address<(after-1)->end;
+    }
+
+private:
+    struct Interval { std::uint32_t begin; std::uint64_t end; };
+    const WorldRetirements &batch;
+    std::array<Interval,WorldRetirements::capacity> intervals;
+    unsigned size{};
+    bool indexed{};
 };
 
 } // namespace ps2::renderer
