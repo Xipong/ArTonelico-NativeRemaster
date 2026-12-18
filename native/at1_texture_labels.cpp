@@ -156,6 +156,7 @@ constexpr CaptionMetrics caption_metrics(CaptionStyle style) {
     switch (style) {
     case CaptionStyle::menu: return {16, 8, true};
     case CaptionStyle::status_gradient: return {10, 8, true};
+    case CaptionStyle::tint_mask:
     case CaptionStyle::status_neutral: return {9, 8, true};
     case CaptionStyle::system_option: return {13, 4, true};
     case CaptionStyle::save_empty: return {0, 28, false};
@@ -172,16 +173,8 @@ constexpr CaptionMetrics caption_metrics(CaptionStyle style) {
     default: return {16, 8, false};
     }
 }
-// Every visible texel in the authenticated AT_MOJI sheet is white with alpha.
-// The status producer supplies the ink colour (dark on shop parchment, light
-// elsewhere). Other neutral atlases really contain an authored grey rim.
+// Retail draw authentication remains independent of the authored paint role.
 constexpr unsigned status_mask_texture=67;
-enum class InkContract { recipe, tint_mask };
-InkContract caption_ink_contract(const Source &source) {
-    return source.paint==CaptionStyle::status_neutral &&
-        ps2::load<std::uint16_t>(source.bytes.data())==status_mask_texture ?
-        InkContract::tint_mask : InkContract::recipe;
-}
 constexpr std::uint32_t critical_status_sprite=0x411e0c, burst_speed_status_sprite=0x411e84;
 bool status_caption_sprite(std::uint32_t sprite) {
     return sprite==critical_status_sprite || sprite==burst_speed_status_sprite;
@@ -197,8 +190,7 @@ constexpr bool is_result_style(CaptionStyle style) {
     return style == CaptionStyle::result_name || style == CaptionStyle::result_recovery;
 }
 bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
-               int *baseline=nullptr, CaptionStyle style=CaptionStyle::menu,
-               InkContract ink_contract=InkContract::recipe) {
+               int *baseline=nullptr, CaptionStyle style=CaptionStyle::menu) {
     if(baseline) *baseline=-1;
     // A heading occupies the shared menu rail, not the Japanese glyph cell.
     // Use the entire line at the chosen cap height, with denser spacing only
@@ -285,7 +277,7 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
             (style == CaptionStyle::map_selected || style == CaptionStyle::system_option ||
              style == CaptionStyle::enemy_name || multiplier) ? 6 :
             style == CaptionStyle::shop_category ? 5 : 4;
-        const bool plain=ink_contract==InkContract::tint_mask ||
+        const bool plain=style==CaptionStyle::tint_mask ||
             style == CaptionStyle::turn_marker || is_result_style(style);
         const auto rim=style == CaptionStyle::save_empty || plain ? Mask{} : dilate(ink,w,h,radius);
         const auto dark=(style == CaptionStyle::formation || style == CaptionStyle::enemy_name) ? dilate(ink,w,h,8) :
@@ -1322,10 +1314,9 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
             l.align = number(0, 2); l.padding = number(0, 16);
             l.width = number(1, 432); l.height = number(1, 268);
             require((l.layout == 1 && l.width == 154 && l.height == 32) ||
-                    (l.layout == 2 && source->paint == CaptionStyle::shop_page &&
-                     l.sprite == at1_item_sheet::page_caption_sprite && l.align == 2 &&
-                     l.width == at1_item_sheet::page_caption_width &&
-                     l.height == at1_item_sheet::page_caption_height) ||
+                    (l.layout == 2 && source->sibling.owner!=SiblingOwner::none &&
+                     l.align == 2 && l.width == source->sibling.width && source->sibling.gap<=16 &&
+                     l.height == ps2::load<std::int16_t>(source->bytes.data() + 12)) ||
                     (l.layout == 0 && (l.width == ps2::load<std::int16_t>(source->bytes.data() + 10) ||
                         (source->paint==CaptionStyle::system_option && l.width==system_width)) &&
                      l.height == ps2::load<std::int16_t>(source->bytes.data() + 12)), "native label geometry drift");
@@ -1358,7 +1349,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         for (std::size_t i = 0; i < labels.size(); ++i) {
             auto &label = labels[i];
             const auto &source = *sources[i];
-            if (!outline_a(label, faces, label.prepared, nullptr, source.paint,caption_ink_contract(source)))
+            if (!outline_a(label, faces, label.prepared, nullptr, source.paint))
                 throw std::runtime_error("caption text exceeds authored bounds for sprite " + std::to_string(label.sprite));
             // Item and Shop category tabs share the authored sprite atlas.
             // Replace its ink within the draw so TEST, depth and tint still
@@ -1541,6 +1532,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     if (heading && !caption_texels(sprite,draw,786,38,63,83,40)) return false;
     if (stat>=0 && !caption_texels(sprite,draw,785,stat==0 ? 192 : 218,85,stat==0 ? 26 : 28,14)) return false;
     const Label *row=nullptr;
+    SiblingAnchor sibling;
     if(supplementary) {
         if(!resident(b))return false;
         row=command ? &battle.commands[unsigned(index)] : name ? &battle.names[unsigned(index)] :
@@ -1553,6 +1545,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         if(original==b.sources.end() || !matches_bytes(sprite,original->bytes) || !resident(b)) {
             ++stats.refused;return false;
         }
+        sibling=original->sibling;
         const auto texture=ps2::load<std::uint16_t>(original->bytes.data());
         const auto x=ps2::load<std::uint16_t>(original->bytes.data()+2);
         const auto y=ps2::load<std::uint16_t>(original->bytes.data()+4);
@@ -1569,8 +1562,16 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         }
         if (!caption_texels(sprite,draw,texture,x,y,width,height)) return false;
     }
-    if (row->layout == 2 && (seam != 0x118b58 ||
-        !at1_item_sheet::page_caption_header(sp-96,widget))) return false;
+    std::optional<int> sibling_left;
+    if (row->layout == 2) {
+        switch (sibling.owner) {
+        case SiblingOwner::item_sheet_counter:
+            if (seam == 0x118b58) sibling_left=at1_item_sheet::page_counter_left(sp-96,widget);
+            break;
+        case SiblingOwner::none: break;
+        }
+        if(!sibling_left)return false;
+    }
     if (row->layout == 1) {
         // Widen a title only with its real menu/carousel parent frame,
         // including the 11e3d4 update wrapper (32 bytes).
@@ -1590,9 +1591,9 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     const auto actual_x0 = draw.vertices[0].x;
     const auto actual_x1 = draw.vertices[1].x;
     const auto right = source_x + original_width*16;
-    // Grow into the empty header to the left of the stock counter.
-    // Do not move the counter, slash, button, or source hit coordinates.
-    if (row->layout == 2) fx=right-(row->width+at1_item_sheet::page_counter_gap)*16;
+    // Resolve the anchor from the authored sibling, never from the width
+    // of the old text. The sibling and its hit coordinates stay untouched.
+    if (sibling_left) fx=c.r[22].sd[0]+(std::int64_t(*sibling_left)-row->width-sibling.gap)*16;
     static const bool geometry_trace=os::env("PS2_AT1_TEXT_GEOMETRY_TRACE")=="1";
     static at1::caption_geometry::Trace trace;
     const auto geometry=[&](at1::caption_geometry::Result result) {

@@ -57,8 +57,8 @@ function validateNativeSource(asset, region) {
   if (unknown.length) throw Error('Native labels не поддерживает поля области: ' + unknown.join(', ') + '. Они сохранены в JSON.');
   const layout = own(region,'native_layout') ? region.native_layout : asset.native_layout;
   // Recognize the layout without editing source identity. The builder still
-  // checks that item-page-left belongs to its bound retail Page caption.
-  if (layout !== undefined && !['original','shared-title-left','item-page-left'].includes(layout))
+  // checks that a trusted source provides the sibling anchor.
+  if (layout !== undefined && !['original','shared-title-left','before-sibling'].includes(layout))
     throw Error('Неизвестный native_layout: ' + String(layout));
   return layout;
 }
@@ -154,8 +154,8 @@ function validateFields(fields, rect, native, layout) {
   if (own(fields, 'render')) validateText(fields.render, 'render');
   if (own(fields, 'align') && !['left','center','right'].includes(fields.align)) throw Error('align: только left, center или right.');
   if (native) {
-    if (layout === 'item-page-left' && fields.align !== 'right')
-      throw Error('item-page-left: требуется align: right.');
+    if (layout === 'before-sibling' && fields.align !== 'right')
+      throw Error('before-sibling: требуется align: right.');
     const preferred = fields.font_size ?? 24, minimum = fields.minimum_font_size ?? 24;
     numeric(preferred,'native font_size',8,32,true);
     numeric(minimum,'native minimum_font_size',8,preferred,true);
