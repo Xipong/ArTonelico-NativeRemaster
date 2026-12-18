@@ -470,28 +470,25 @@ inline const std::shared_ptr<const scene_source::Camera> *resolve_lease(unsigned
     return publication ? camera_lease(*publication) : nullptr;
 }
 
-// A field room can temporarily rewrite the shared projection registers,
-// several times in one picture. Those per-layer matrices are draw operands,
-// not successive keys of the camera used for interpolation and picking.
-inline const std::shared_ptr<const scene_source::Camera> *resolve_room_lease(unsigned context) {
-    if(auto *publication=find_publication(context); publication && publication->source)
-        return camera_lease(*publication);
-    if((context&15u) || !span(context,208) || !current_epoch())return nullptr;
-    struct RoomMatrices {
+// Temporary draw matrices have no authority over the interpolated source
+// camera. Retain the exact endpoint independently of the live camera slots.
+inline const std::shared_ptr<const scene_source::Camera> *detached_matrices_lease(
+        unsigned context,const scene_source::Matrix &view,const scene_source::Matrix &projection) {
+    if(!context || !current_epoch())return nullptr;
+    struct DetachedMatrices {
         std::array<std::shared_ptr<const scene_source::Camera>,8> leases;
         std::uint64_t epoch{};
         unsigned next{};
     };
-    static RoomMatrices rooms;
-    if(rooms.epoch!=producer_epoch) {
-        rooms={};
-        rooms.epoch=producer_epoch;
+    static DetachedMatrices detached;
+    if(detached.epoch!=producer_epoch) {
+        detached={};
+        detached.epoch=producer_epoch;
     }
     scene_source::Camera value;
     value.identity=std::uint64_t(context)<<32;
-    std::memcpy(value.view.data(),ram_access_range(context+80,sizeof value.view),sizeof value.view);
-    std::memcpy(value.projection.data(),ram_access_range(context+144,sizeof value.projection),sizeof value.projection);
-    for(auto &lease:rooms.leases)
+    value.view=view;value.projection=projection;
+    for(auto &lease:detached.leases)
         if(lease && lease->identity==value.identity && lease->time.epoch==scene_source::visual_epoch &&
            !std::memcmp(&lease->view,&value.view,sizeof value.view) &&
            !std::memcmp(&lease->projection,&value.projection,sizeof value.projection))return &lease;
@@ -502,11 +499,46 @@ inline const std::shared_ptr<const scene_source::Camera> *resolve_room_lease(uns
     value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
     value.axes={scene_source::Vector{1,0,0,0},scene_source::Vector{0,1,0,0},scene_source::Vector{0,0,1,0}};
     value.eye={0,0,0,1};value.bias_zoom={0,0,1,0};
-    // No camera channel: a later room must never replace this lease's exact
+    // No camera channel: a later draw must never replace this lease's exact
     // matrix in a sealed tape. Reuse equal matrices without republishing.
-    auto &lease=rooms.leases[rooms.next++%rooms.leases.size()];
+    auto &lease=detached.leases[detached.next++%detached.leases.size()];
     lease=std::make_shared<const scene_source::Camera>(value);
     return &lease;
+}
+
+// A borrower of an explicit context can reuse its exact owner. A mismatch
+// may be a historical or per-layer matrix; do not make that observation
+// replace the pose author. Preserve the matrix-only path if there is no
+// typed owner in this context.
+inline const scene_source::Camera *borrow_matrices(unsigned context,const scene_source::Matrix &view,
+                                                  const scene_source::Matrix &projection) {
+    if(!context || !current_epoch())return nullptr;
+    for(const auto &entry:cameras) {
+        if(entry.context!=context || entry.camera.time.epoch!=scene_source::visual_epoch)continue;
+        if(entry.camera.generation &&
+           !std::memcmp(&entry.camera.view,&view,sizeof view) &&
+           !std::memcmp(&entry.camera.projection,&projection,sizeof projection))
+            return &entry.camera;
+        if(entry.source) {
+            const auto *lease=detached_matrices_lease(context,view,projection);
+            return lease ? lease->get() : nullptr;
+        }
+        break;
+    }
+    return hold_matrices(context,view,projection);
+}
+
+// A field room can temporarily rewrite the shared projection registers,
+// several times in one picture. Those per-layer matrices are draw operands,
+// not successive keys of the camera used for interpolation and picking.
+inline const std::shared_ptr<const scene_source::Camera> *resolve_room_lease(unsigned context) {
+    if(auto *publication=find_publication(context); publication && publication->source)
+        return camera_lease(*publication);
+    if((context&15u) || !span(context,208) || !current_epoch())return nullptr;
+    scene_source::Matrix view,projection;
+    std::memcpy(view.data(),ram_access_range(context+80,sizeof view),sizeof view);
+    std::memcpy(projection.data(),ram_access_range(context+144,sizeof projection),sizeof projection);
+    return detached_matrices_lease(context,view,projection);
 }
 
 // The ordinary field draw composes this exact world-to-clip matrix once

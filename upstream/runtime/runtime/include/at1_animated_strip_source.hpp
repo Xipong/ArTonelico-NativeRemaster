@@ -273,9 +273,10 @@ inline void geometry(screen_source::Draw &draw,screen_source::EffectGeometry val
             std::bit_cast<effect_math::Mat>(projection),std::bit_cast<effect_math::Mat>(view))),true};
     }
     value.projector=product.combined;
-    // This is the explicitly owned global camera ABI used by 12CB38. A
-    // changed matrix cuts its generation; no pose is inferred from a point.
-    if(const auto *camera=field_camera::hold_matrices(0xc26870u,view,projection)) {
+    // Borrow only the explicitly owned global camera ABI used by 12CB38.
+    // Unmatched draw matrices keep their exact endpoint without replacing an
+    // authoritative pose. Equal matrices from another context are not proof.
+    if(const auto *camera=field_camera::borrow_matrices(scene_camera::model_context,view,projection)) {
         value.source_camera=*camera;value.camera=field_camera::visual_snapshot(*camera);
     }
     value.lifetime=triangle_lifetime(value.owner,points);
