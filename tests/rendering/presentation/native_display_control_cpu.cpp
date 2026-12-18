@@ -227,9 +227,9 @@ bool publish_image_step(const at1_tim2_transfer::Upload &upload,std::vector<std:
 // Reject unexpected work instead of simulating a renderer operation.
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &){std::abort();}
 std::vector<WorldRetirements> world_retirements;
-void retire_world_geometry(const WorldRetirements &batch) {
+void retire_world_geometry(const WorldRetirementLookup &lookup) {
     assert(observe_model_cameras);
-    world_retirements.push_back(batch);
+    world_retirements.push_back(lookup.ordered());
 }
 bool check_pending_backdrop{};
 unsigned pending_bands{},pending_surfaces{};
