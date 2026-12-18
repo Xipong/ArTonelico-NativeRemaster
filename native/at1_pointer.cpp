@@ -27,7 +27,9 @@ bool layout(::at1::source_ui::SourceRamView r, Binding b, Rect bounds, Snapshot 
     const unsigned width = unsigned(bounds.right - 1);
     // Template is mutable shared guest data; do not trust an old stack rect after reuse.
     if (!row_template(r,choice_template,width)) return false;
-    if (std::uint64_t(x) + bounds.right > 640 || std::uint64_t(y) + count * 26 > 448) return false;
+    const auto rows=::at1::ui_coordinates::source::RowStack::make(
+        int(x),int(y),bounds.right,bounds.bottom,bounds.bottom,int(count));
+    if(!rows)return false;
     const auto strings = d + 16 + std::uint64_t(b.group) * 40;
     if (!r.eq32(strings + count * 4, 0)) return false;
     s.binding = b; s.menu = std::uint32_t(m); s.native_bounds = bounds;
@@ -43,8 +45,7 @@ bool layout(::at1::source_ui::SourceRamView r, Binding b, Rect bounds, Snapshot 
             if (!r.eq16(item + k * 8, k == 3 ? 2 : k - 1) ||
                 !r.eq16(item + k * 8 + 2, 1) || !r.eq32(item + k * 8 + 4, width)) return false;
         const unsigned bits = r[m + 28 + i];
-        s.items[i] = {{int(x), int(y + i * 26), int(x) + bounds.right,
-                       int(y + (i + 1) * 26)}, source, std::uint8_t(bits & 3)};
+        s.items[i] = {rows->row(int(i)),source,std::uint8_t(bits & 3)};
     }
     return true;
 }

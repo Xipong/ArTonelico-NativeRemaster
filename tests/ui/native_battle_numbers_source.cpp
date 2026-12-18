@@ -355,6 +355,45 @@ void refusal_guards() {
     check(threw && native_calls==1 && !stock_widgets,"commit exception propagates without original replay");
     same_live_ram(ram,"exception before ACK has no guest commit");
 }
+void atlas_overlap_scope() {
+    namespace transfer=ps2::at1_tim2_transfer;
+    constexpr auto texture=source::detail::texture;
+    const auto palette=[&](unsigned alpha) {
+        std::array<std::uint8_t,16*16*4> pixels{};
+        // A legal CT32 color, but not the neutral outline required when
+        // the slash and first digit both write the same destination cell.
+        pixels[0]=64;pixels[1]=80;pixels[2]=96;pixels[3]=alpha;
+        native_image_fixture::publish({{texture,1,7},16,16,0,pixels});
+    };
+    for(const Scenario s:{Scenario{},Scenario{.maximum=567},Scenario{.burst=true,.current=780}}) {
+        const bool overlap=!s.burst && s.maximum==5678;
+        auto c=list_entry(s);
+        const auto control=source::detail::prepare(c);
+        check(bool(control),"overlap fixture does not admit the original palette");
+        palette(128);
+        check(!transfer::battle_atlas_ready({texture,0,0},{texture,1,7}),
+              "fixture failed to reject the global overlap proof");
+        const auto plan=source::detail::prepare(c);
+        check(bool(plan)!=overlap,s.burst ? "a separate percent run depends on the HP slash proof" :
+              overlap ? "a true slash/digit overlap bypassed its color proof" :
+                        "a short HP row depends on a nonexistent slash overlap");
+        if(plan) {
+            check(plan->draw.row.width()==control->draw.row.width(),"palette change moved row endpoints");
+            const auto &row=plan->draw.row;
+            constexpr std::uint32_t color=0x80605040u;
+            std::vector<std::uint32_t> pixels(std::size_t(row.width())*row.height());
+            check(num::paint(row,[](unsigned,unsigned){return color;},pixels) &&
+                  std::ranges::count(pixels,color)>0 &&
+                  std::ranges::all_of(pixels,[](auto px){return !px || px==color;}),
+                  "the disjoint row cannot preserve the legal source color");
+            check(source::draw_list(c)==int(s.count()) && native_calls==1 && !stock_widgets && !formatter_calls,
+                  "non-overlapping source did not commit exactly its own numeric run");
+        }
+        c=list_entry(s);palette(129);const auto before=c;
+        check(source::draw_list(c)==0 && !native_calls && !std::memcmp(&before,&c,sizeof(c)),
+              "palette above admitted alpha was accepted without a physical overlap");
+    }
+}
 void continuation_cases() {
     Scenario s;s.prior=509;s.bank=1;
     auto c=list_entry(s);fixture_native=true;
@@ -421,6 +460,6 @@ int main(int argc,char**argv) {try {
     check(legacy && !num::percent_origin(legacy->draw.row),"collapsed cards require a live ticket to dock");
     const auto c=list_entry(Scenario{.burst=true,.current=2080,.burst_x=617});
     check(!source::detail::prepare(c),"classic overhang needs the authenticated wide roster");
-    refusal_guards();continuation_cases();placement_refusals();
+    refusal_guards();atlas_overlap_scope();continuation_cases();placement_refusals();
     std::cout<<"PASS "<<checks<<" checks: actual list/formatter geometry oracle, native numbers, live RAM/ABI, ordered prefix, fatal refusal, state/list continuation\n";
 } catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

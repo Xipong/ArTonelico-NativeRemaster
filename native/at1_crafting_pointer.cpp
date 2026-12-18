@@ -43,7 +43,9 @@ bool layout(::at1::source_ui::SourceRamView r, Binding b, Rect bounds, Snapshot 
         optional(15);
         for (int id : {16,12,13}) if (!take(id)) return false;
     }
-    if (j!=count || 50+count*26 > 448) return false;
+    const auto rows=::at1::ui_coordinates::source::RowStack::make(
+        int(r.u32(n+4)),int(r.u32(n+8)),bounds.right,bounds.bottom,bounds.bottom,int(count));
+    if(j!=count || !rows)return false;
     s.binding=b; s.native_bounds=bounds; s.count=int(count); s.selected=int(selected);
     s.craft_guard=b.mode==0?0:r[0xd06070]; s.selector_flags=std::uint16_t(flags);
     for (unsigned i=0;i<count;++i) {
@@ -51,7 +53,7 @@ bool layout(::at1::source_ui::SourceRamView r, Binding b, Rect bounds, Snapshot 
         const auto a=n+1120+i*8;
         if (!r.eq32(0x890b40+id*8-32,source) || !r.range(source,2) ||
             !r.eq16(a,3) || !r.eq16(a+2,3) || !r.eq32(a+4,source)) return false;
-        s.items[i]={{34,50+int(i)*26,225,50+int(i+1)*26},int(id),source,r[n+28+i]};
+        s.items[i]={rows->row(int(i)),int(id),source,r[n+28+i]};
     }
     return true;
 }

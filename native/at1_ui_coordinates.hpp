@@ -96,6 +96,24 @@ struct Rect { // half-open logical pixels
     int left{}, top{}, right{}, bottom{};
     bool operator==(const Rect &) const = default;
 };
+// All source popup rows use the same half-open chart; a separator can be
+// included in the hit rect or left in the pitch without inventing a gap hit.
+class RowStack {
+    int x,y,hit_width,hit_height,pitch,count;
+    constexpr RowStack(int x,int y,int w,int h,int pitch,int count) noexcept
+        : x(x),y(y),hit_width(w),hit_height(h),pitch(pitch),count(count) {}
+public:
+    static constexpr std::optional<RowStack> make(int x,int y,int w,int h,int pitch,int count) noexcept {
+        if(x<0 || y<0 || w<=0 || h<=0 || pitch<h || count<=0 ||
+           std::int64_t(x)+w>width || std::int64_t(y)+std::int64_t(count-1)*pitch+h>height)return {};
+        return RowStack(x,y,w,h,pitch,count);
+    }
+    constexpr Rect row(int i) const noexcept {
+        if(i<0 || i>=count)return {};
+        const auto top=y+i*pitch;
+        return {x,top,x+hit_width,top+hit_height};
+    }
+};
 struct AxisDock { Edge edge; int inset16{}; };
 struct GroupOffset { int dx16{}, dy16{}; };
 struct PixelSpan { std::uint32_t left{},width{}; };

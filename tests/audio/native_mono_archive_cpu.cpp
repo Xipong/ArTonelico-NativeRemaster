@@ -46,6 +46,9 @@ std::binary_semaphore replaced_read(0), release_replaced_read(0);
 enum class RestoreDelay { none, second_page, both_cues };
 std::atomic<RestoreDelay> restore_delay{RestoreDelay::none};
 std::counting_semaphore<2> restore_read(0), restore_release(0);
+std::atomic<bool> gate_voice_restore{}, fail_first_restore{};
+std::counting_semaphore<2> voice_restore_entered(0);
+std::binary_semaphore voice_restore_release[2]{std::binary_semaphore(0),std::binary_semaphore(0)};
 struct FirstBlockGate {
     std::string_view mode;
     std::binary_semaphore blocked{0}, resume{0}, prepared{0}, pending{0}, finish{0};
@@ -612,6 +615,12 @@ disc::NativeFile disc::open_native_file(const std::string &name) {
         }
         if (offset > 0) {
             const auto ordinal = ++payload_reads;
+            if (gate_voice_restore && (offset==2048 || offset==4096)) {
+                voice_restore_entered.release();
+                check(voice_restore_release[offset==2048?0:1].try_acquire_for(std::chrono::seconds(5)), "unreleased voice restore gate");
+                if (offset==2048 && fail_first_restore)
+                    throw std::runtime_error("first active voice read failed");
+            }
             if (!held_offset || held_offset == offset) hold_payload.wait(true);
             if (ordinal <= fail_through_read.load()) throw std::runtime_error("injected AFS read failure");
             if (opened_mount == truncate_mount.load() && truncate_payload.exchange(false))
@@ -712,6 +721,59 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 4 && std::string_view(argv[1]) == "--parallel-voice-restore") {
+            audio_root=argv[2];
+            std::ifstream track(audio_root/"music.adx",std::ios::binary);
+            fixture_music.assign(std::istreambuf_iterator<char>(track),{});
+            const bool fail=std::string_view(argv[3])=="fail-first";
+            const bool truncated=std::string_view(argv[3])=="truncated";
+            mono::initialize();
+            start(1,0); wait_for_audio();
+            control(1,1,0); start(1,1); wait_for_audio(); control(2,1,0);
+            for(unsigned i=0;i<1000 && payload_reads.load()<2;++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            check(payload_reads.load()>=2,"initial mono reads absent");
+            (void)next();
+            start(0,120);
+            for(unsigned i=0;i<1000 && music_reads.load()<2;++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            check(music_reads.load()>=2,"initial music not published");
+            state::Writer checkpoint;mono::source_state(checkpoint);
+            const auto baseline=next_music();
+            gate_voice_restore=true;fail_first_restore=fail;
+            restore_delay.store(RestoreDelay::both_cues);
+            std::exception_ptr failure;
+            std::binary_semaphore request_done(0);
+            std::jthread request([&]{
+                try {
+                    const auto size=checkpoint.out.size()-(truncated?1u:0u);
+                    state::Reader restore(checkpoint.out.data(),size);
+                    mono::source_state(restore);
+                } catch (...) {failure=std::current_exception();}
+                request_done.release();
+            });
+            const auto first=voice_restore_entered.try_acquire_for(std::chrono::seconds(2));
+            const auto second=!truncated && voice_restore_entered.try_acquire_for(std::chrono::seconds(1));
+            const auto music=restore_read.try_acquire_for(std::chrono::seconds(1));
+            voice_restore_release[0].release();
+            const auto aborted_early=fail && first && second && music &&
+                request_done.try_acquire_for(std::chrono::seconds(1));
+            voice_restore_release[1].release();restore_release.release();
+            request.join();
+            gate_voice_restore=false;fail_first_restore=false;restore_delay.store(RestoreDelay::none);
+            if (truncated)
+                check(!first && !second && !music,"invalid serialized lane started media I/O");
+            else check(first && second && music,"restore serialized mono/music reads");
+            if(fail || truncated) {
+                check(bool(failure),"invalid active audio did not propagate failure");
+                if(fail) check(aborted_early,"failed voice waited for unrelated held readers");
+                state::Reader rollback(checkpoint.out.data(),checkpoint.out.size());
+                mono::source_state(rollback);
+            } else if(failure)std::rethrow_exception(failure);
+            check(next_music()==baseline,"checkpoint/rollback changed mixed PCM");
+            mono::reset();
+            return 0;
+        }
         if (argc == 4 && std::string_view(argv[1]) == "--stalled-music-restore") {
             audio_root = argv[2];
             std::ifstream track(audio_root / "music.adx", std::ios::binary);

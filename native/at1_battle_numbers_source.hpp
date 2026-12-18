@@ -241,7 +241,6 @@ inline std::optional<Plan> prepare(const Cpu &c) {
         ((tex0>>34)&7)!=1 || ((tex0>>51)&1023)) return {};
     const auto image=at1_texture_manager::image_source(texture);
     const auto palette=at1_texture_manager::palette_source(texture,tex0);
-    if (!at1_tim2_transfer::battle_atlas_ready(image,palette.image)) return {};
     draw.texture={tex0,image,palette};
     plan.descriptors=burst?2:3;
     plan.atlas=burst?0x49d6d8:0x49da60;
@@ -281,6 +280,9 @@ inline std::optional<Plan> prepare(const Cpu &c) {
         if (!color || (i && draw.tint!=*color)) return {};
         draw.tint=*color;
     }
+    using Overlap=at1_tim2_transfer::BattleAtlasOverlap;
+    const auto overlap=numbers::has_glyph_overlap(draw.row) ? Overlap::require_outline : Overlap::none;
+    if (!at1_tim2_transfer::battle_atlas_ready(image,palette.image,overlap)) return {};
     return plan;
 }
 

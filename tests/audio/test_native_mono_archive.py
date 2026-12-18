@@ -64,6 +64,13 @@ def windowed_music(tmp_path, *, header_only=False, first=None):
     (tmp_path / 'music.adx').write_bytes(track)
 
 
+@pytest.mark.parametrize('case', ['ok', 'fail-first', 'truncated'])
+def test_voice_and_music_restore_share_admission(tmp_path, native_mono_fixture, case):
+    make_sse(tmp_path / 'SSE', 32 * 64)
+    windowed_music(tmp_path)
+    run_mono(native_mono_fixture, '--parallel-voice-restore', tmp_path, case)
+
+
 @pytest.mark.parametrize('which', ['second-page', 'both-cues'])
 def test_music_restore_awaits_only_initial_pcm_per_live_lane(tmp_path, native_mono_fixture, which):
     windowed_music(tmp_path)

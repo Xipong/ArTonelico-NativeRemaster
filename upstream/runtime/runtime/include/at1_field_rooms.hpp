@@ -14,6 +14,7 @@
 #include <map>
 #include <optional>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -74,6 +75,8 @@ public:
         routes_.clear();
         qmap_textures_.clear();
         proximity_.clear();
+        appearance_users_.clear();
+        appearance_candidates_.clear();
         indexed_=false;
     }
 
@@ -97,7 +100,13 @@ public:
                         if(it->second.empty())qmap_textures_.erase(it);
                     }
                 }
-            for(const auto entry:room->proximity)proximity_.erase(entry);
+            for(const auto entry:room->proximity) {
+                if(auto users=appearance_users_.find(entry->second.appearance);users!=appearance_users_.end()) {
+                    std::erase_if(users->second,[=](const auto &user) {return user.owner==index;});
+                    if(users->second.empty())appearance_users_.erase(users);
+                }
+                proximity_.erase(entry);
+            }
             if(auto group=groups_.find(room->group);group!=groups_.end()) {
                 std::erase(group->second,index);
                 if(group->second.empty())groups_.erase(group);
@@ -193,23 +202,37 @@ public:
                 // The checkpoint and the other EE field consumers still use
                 // the authored effect byte. The draw path consumes the event.
                 st8(item.appearance,opacity);
-                auto &plan=rooms_[item.owner].qmap;
-                if(item.member<plan.order.size()) {
-                    const auto entry=plan.order[item.member];
-                    if(entry.segment)plan.segments[entry.segment-1].appearance(entry.member,opacity);
-                }
+                // All admitted draws of a shared opacity byte observe the
+                // same value, even when a sibling is outside this effect.
+                const auto users=appearance_users_.find(item.appearance);
+                if(users!=appearance_users_.end())
+                    for(const auto &user:users->second) {
+                        auto &plan=rooms_[user.owner].qmap;
+                        const auto entry=plan.order[user.member];
+                        plan.segments[entry.segment-1].appearance(entry.member,opacity);
+                    }
             }
         };
         // The guard covers the VU's last-bit rounding at the range boundary.
         // The original three-dimensional radius is evaluated for all survivors.
+        auto first=proximity_.cbegin(),last=proximity_.cend();
         if(std::isfinite(source_x) && std::isfinite(source_radius) && source_radius>=0) {
             const auto margin=std::max({std::abs(source_x),source_radius,1.0})*0x1p-19;
             const auto reach=source_radius+margin;
-            const auto end=proximity_.upper_bound(source_x+reach);
-            for(auto it=proximity_.lower_bound(source_x-reach);it!=end;++it)apply(it->second);
-        } else {
-            for(const auto &[unused,item]:proximity_)apply(item);
+            first=proximity_.lower_bound(source_x-reach);
+            last=proximity_.upper_bound(source_x+reach);
         }
+        // The X index only rejects placements. Two placements may update
+        // one mesh byte; each rounded update reads the result of the previous
+        // authored update, so forwarding spatial order changes the effect.
+        auto &candidates=appearance_candidates_;
+        candidates.clear();
+        for(auto it=first;it!=last;++it)candidates.push_back(&it->second);
+        std::ranges::sort(candidates,{},[](const Proximity *item) {
+            return std::pair{item->owner,item->member};
+        });
+        for(const auto *item:candidates)apply(*item);
+        candidates.clear();
         c.budget-=2;
         c.pc=c.r[31].w[0];
     }
@@ -322,7 +345,11 @@ private:
         // A depth traversal may start on the first row to restore its sampler.
         if(room.reject_first!=room.roster)routes.front().second.next=room.reject_first;
         room.proximity.reserve(nearby.size());
-        for(const auto &[x,item]:nearby)room.proximity.push_back(proximity_.emplace(x,item));
+        for(const auto &[x,item]:nearby) {
+            room.proximity.push_back(proximity_.emplace(x,item));
+            if(room.qmap.order[item.member].segment)
+                appearance_users_[item.appearance].push_back({item.owner,item.member});
+        }
         routes_.insert(routes.begin(),routes.end());
         groups_[room.group].push_back(index);
         addresses_.emplace(address,index);
@@ -363,7 +390,10 @@ private:
     struct Binding { unsigned room,segment,index; };
     std::unordered_map<unsigned,Route> routes_;
     std::unordered_map<unsigned,std::vector<Binding>> qmap_textures_;
+    struct AppearanceUser { unsigned owner,member; };
     ProximityIndex proximity_;
+    std::unordered_map<unsigned,std::vector<AppearanceUser>> appearance_users_;
+    std::vector<const Proximity *> appearance_candidates_;
     inline static std::uint64_t next_placement_lifetime_=1ull<<63;
     bool indexed_{};
 };
