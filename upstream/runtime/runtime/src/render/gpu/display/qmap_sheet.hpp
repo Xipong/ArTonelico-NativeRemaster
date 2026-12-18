@@ -1,5 +1,6 @@
 #pragma once
 #include "../hwdraw.hpp"
+#include "../native_image_binding.hpp"
 #include "../qmap_alpha_support.hpp"
 #include <cmath>
 
@@ -55,6 +56,17 @@ class QmapSheets {
         return width!=0;
     }
 
+    static int side(float a,float b,unsigned samples,float c,float d,unsigned peer_samples) {
+        if(a==c && b==d)return samples==peer_samples ? 1 : -1;
+        if(a!=d && b!=c)return -1;
+        // Exact shared edge, equal world units per texel. Compare the
+        // cross-products in double without a division or guessed overlap.
+        const auto lhs=(double(b)-a)*peer_samples,rhs=(double(d)-c)*samples;
+        if(!std::isfinite(lhs) || !std::isfinite(rhs) || lhs<=0 || rhs<=0 ||
+           std::abs(lhs-rhs)>std::min(lhs,rhs)*1.e-5)return -1;
+        return a==d ? 0 : 2;
+    }
+
     static unsigned color(const Lease &t,unsigned x,unsigned y) {
         return t->palette->entries[t->images[0]->sample(std::size_t(y)*t->width+x)];
     }
@@ -70,17 +82,21 @@ class QmapSheets {
             const auto sx=std::clamp(x,1u,w)-1,sy=std::clamp(y,1u,h)-1;
             unsigned value=color(self,sx,sy);
             if(col!=1 || row!=1) {
+                unsigned peer_col=col,peer_row=row;
                 auto peer=neighbors[row*3+col];
-                unsigned tx=col==1 ? sx : col==0 ? w-1 : 0;
-                unsigned ty=row==1 ? sy : row==0 ? h-1 : 0;
                 if(!peer && col!=1 && row!=1) {
-                    if((peer=neighbors[3+col]))ty=sy;
-                    else if((peer=neighbors[row*3+1]))tx=sx;
+                    if((peer=neighbors[3+col]))peer_row=1;
+                    else if((peer=neighbors[row*3+1]))peer_col=1;
                 }
                 // Alpha belongs to this layer, including AREF and depth.
                 // Never import a transparent neighbor's hidden color.
                 if(peer && (value>>24)) {
-                    const auto adjacent=color(peer->source,tx,ty);
+                    const auto &t=peer->source;
+                    // Identical sample counts are required only along a
+                    // coincident axis, not across the shared edge.
+                    const unsigned tx=peer_col==1 ? sx : peer_col==0 ? t->width-1 : 0;
+                    const unsigned ty=peer_row==1 ? sy : peer_row==0 ? t->height-1 : 0;
+                    const auto adjacent=color(t,tx,ty);
                     if(adjacent>>24)value=(value&0xff000000u)|(adjacent&0xffffffu);
                 }
             }
@@ -112,7 +128,7 @@ public:
            d.geometry->count!=2 || (s[0]&linear_fst)!=linear_fst ||
            ((s[0]&8u) && ((s[7]>>12)&255u)!=0x44u) ||
            ((s[7]>>24)&15u)!=5 || !t->palette || t->levels!=1 || t->palette_format ||
-           t->images[0]->format!=0x13 || !d.image_source || !d.palette_source)return;
+           !t->images[0] || t->images[0]->format!=0x13 || !d.image_source || !d.palette_source)return;
         const auto w=t->width,h=t->height;
         if(w<2 || h<2 || w>512 || h>512 || t->images[0]->width!=w || t->images[0]->height!=h ||
            *d.atlas_cell!=std::array{0,0,int(w)-1,int(h)-1})return;
@@ -153,15 +169,11 @@ public:
             const auto &q=e.panel;
             if(&e==&*it || (e.last!=d.frame && e.last!=it->previous) ||
                !e.solid || !e.pixels.current() || !e.palette.current() ||
-               e.source->width!=w || e.source->height!=h ||
                p.camera!=q.camera || p.anchor!=q.anchor || p.billboard!=q.billboard ||
                p.tint!=q.tint || p.fog!=q.fog ||
                p.prim!=q.prim || p.near_z!=q.near_z || p.far_z!=q.far_z)continue;
-            const auto side=[](float a,float b,float c,float d) {
-                if(std::abs((b-a)-(d-c))>(b-a)*1.e-5f)return -1;
-                return a==d ? 0 : b==c ? 2 : a==c && b==d ? 1 : -1;
-            };
-            const int col=side(p.left,p.right,q.left,q.right),row=side(p.top,p.bottom,q.top,q.bottom);
+            const int col=side(p.left,p.right,w,q.left,q.right,e.source->width);
+            const int row=side(p.top,p.bottom,h,q.top,q.bottom,e.source->height);
             if(col<0 || row<0)continue;
             if(grid[3*row+col])return; // Ambiguous layer.
             grid[3*row+col]=&e;

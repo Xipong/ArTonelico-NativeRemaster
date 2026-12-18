@@ -11,7 +11,7 @@ inline Column movie_column(const Cpu &c,const screen_source::Primitive &draw) {
     return column+1==c.r[22].w[0]/16 ? Column::last : Column::more;
 }
 
-// A half-resolution movie is one continuous image, even if a yield
+// An enlarged movie is one continuous image, even if a yield
 // split its 16-texel columns across queue operands. Filter the *whole*
 // decoded lattice, not each column. Only the movie author above assigns
 // viewport placement to this descriptor. The original source registers,
@@ -20,16 +20,21 @@ inline void sample_enlarged_frame(screen_source::Draw &draw) {
     if(draw.projection!=screen_source::Projection::viewport || draw.texture.image.object!=image_descriptor ||
        draw.count!=2 || draw.topology!=scene_source::WorldTopology::rectangle ||
        !draw.textured || !draw.fixed_uv || draw.linear_cell || draw.paint)return;
-    constexpr Geometry profile{2};
-    constexpr unsigned w=profile.decoded_width(),h=profile.decoded_height();
-    constexpr unsigned phase=8/profile.scale;
     const auto &a=draw.vertices[0],&b=draw.vertices[1];
-    if(((draw.texture.tex0>>20)&63u) ||
+    if(a.u>=b.u || a.x>=b.x)return;
+    const unsigned du=b.u-a.u,dx=b.x-a.x;
+    const unsigned scale=dx/du;
+    // Infer only an exact integral chart of the authenticated movie writer,
+    // never from the padded texture dimensions. A clipped, anisotropic or
+    // fractional source keeps its original sampling.
+    if(dx%du || scale<=1 || width%scale || height%scale || 8%scale)return;
+    const Geometry profile{scale};
+    const unsigned w=profile.decoded_width(),h=profile.decoded_height(),phase=8/scale;
+    if(w%16 || ((draw.texture.tex0>>20)&63u) ||
        (1u<<((draw.texture.tex0>>26)&15u))!=std::bit_ceil(w+1) ||
        (1u<<((draw.texture.tex0>>30)&15u))!=std::bit_ceil(h) ||
        a.v!=phase || b.v!=h*16+phase || a.u%256!=phase || b.u%256!=phase ||
-       a.u>=b.u || b.u>w*16+phase || b.x!=a.x+profile.scale*(b.u-a.u) ||
-       b.y!=a.y+height*16)return;
+       b.u>w*16+phase || std::uint64_t(b.y)!=std::uint64_t(a.y)+height*16)return;
     // 14D230 uses 8/scale to center the first source sample. The native
     // linear-cell sampler expects phase eight and removes it at submission.
     for(unsigned i=0;i<2;++i) {

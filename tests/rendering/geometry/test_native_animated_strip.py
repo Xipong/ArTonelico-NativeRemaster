@@ -28,6 +28,6 @@ def oracle(raw, elf, folder):
 
 
 probe, test_native_animated_strip = retail_cases(
-    'animated_strip', ('geometry', 'retained', 'resources', 'suspend', 'guards', 'rotations', 'temporal', 'update', 'spawn'),
+    'animated_strip', ('geometry', 'retained', 'resources', 'suspend', 'guards', 'rotations', 'temporal', 'camera_owner', 'update', 'spawn'),
     oracle, timeout=180, case_timeout=60,
 )
