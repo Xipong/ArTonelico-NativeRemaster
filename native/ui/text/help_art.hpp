@@ -9,7 +9,8 @@
 
 namespace ps2::at1_ui_text::help_art {
 namespace art=at1_save_phase_art;
-struct Page { std::uint64_t rgb; unsigned topic; bool inn_and_camp{}; };
+enum class PlateLayout { title_only, inn_and_camp };
+struct Page { std::uint64_t rgb; unsigned topic; PlateLayout layout=PlateLayout::title_only; };
 // FNV-1a over the native IDEC RGB macroblock order. At the retail still entry
 // the IPU uses its reset-default MPEG intra matrix, not the flat SETIQ matrix
 // of the synthetic DMA test. HELP14_06 and HELP15_06 share one decoded plate.
@@ -22,7 +23,7 @@ inline constexpr Page pages[]{
     {0x2ded3b8f7e188a4full,1},{0x21d7fcbc8c96de00ull,1},{0xcb8611884b163614ull,1},
     {0xed36afba563db929ull,1},{0x7feb7427ed524c77ull,1},
     // HELP03
-    {0xf2398abe4c9f650bull,2,true},{0x061ca89c38c50d42ull,2},{0x4becd044c8863a90ull,2},
+    {0xf2398abe4c9f650bull,2,PlateLayout::inn_and_camp},{0x061ca89c38c50d42ull,2},{0x4becd044c8863a90ull,2},
     {0x162c53e786d60a9eull,2},{0x996df9c1539e6b9cull,2},{0xef6ca0c0369192c1ull,2},
     {0xf377afb2a65f2a85ull,2},{0x5df820613737fac0ull,2},{0xf77f6a38b2c4b6eaull,2},
     // HELP04
@@ -44,7 +45,7 @@ inline constexpr Page pages[]{
     // HELP08
     {0xa0ee0b1626b8176dull,7},{0x1721b92360366febull,7},{0x3aae998a3b176981ull,7},
     // HELP09
-    {0xe39c6ff6b43f0355ull,8,true},{0x2b24c43ff032ea09ull,8},{0xcc6b260a66ff038eull,8},
+    {0xe39c6ff6b43f0355ull,8,PlateLayout::inn_and_camp},{0x2b24c43ff032ea09ull,8},{0xcc6b260a66ff038eull,8},
     {0xf77b032de038c8eeull,8},{0x930c6455e1183587ull,8},{0xf52f5dc737ce4f0dull,8},
     {0x48c7021a5894f715ull,8},{0x61126098cd6697ceull,8},{0x1baae27cec720fa8ull,8},
     {0x587b5e1e2060d190ull,8},{0x45472726cef79833ull,8},{0x90630315459a601full,8},
@@ -157,15 +158,14 @@ inline void paint(unsigned rgb,const Panel &p) {
             copy_to_ram(address,pixel.data(),3);
     }
 }
-inline void paint_page(unsigned rgb,const Page &page) {
-    const auto label=title(page.topic);
+inline void paint_page(unsigned rgb,const Page &page,std::u32string_view label) {
     if(label.empty())return;
     std::array<Panel,3> panels{};
     unsigned count=0;
     try {
         // Keep the frame edge at y=57 and printed page counter at y=50.
         panels[count++]=prepare(248,15,344,35,{4,15,52},label,true);
-        if(page.inn_and_camp && (label==U"Грасмелк" || label==U"Установка")) {
+        if(page.layout==PlateLayout::inn_and_camp) {
             panels[count++]=prepare(132,70,126,37,{51,59,132},U"Гостиница");
             panels[count++]=prepare(396,70,114,37,{104,46,141},U"Лагерь");
         }
@@ -174,6 +174,7 @@ inline void paint_page(unsigned rgb,const Page &page) {
     }
     for(unsigned i=0;i<count;++i)paint(rgb,panels[i]);
 }
+inline void paint_page(unsigned rgb,const Page &page) { paint_page(rgb,page,title(page.topic)); }
 inline void localize(unsigned rgb) {
     if(!detail::state.configured || detail::state.mode!=at1_text::Mode::present ||
        !label_font_ready() || !art::decoded_frame(rgb))return;

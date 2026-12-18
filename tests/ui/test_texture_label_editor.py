@@ -73,7 +73,7 @@ class TextureLabelEditor(unittest.TestCase):
         source = PROJECT / 'localization/ru-opening/menu-labels.json'
         expected = json.loads(source.read_text())
         asset_index, region_index = next((ai, ri) for ai, asset in enumerate(expected['assets'])
-            for ri, region in enumerate(asset['text_regions']) if region.get('native_layout') == 'item-page-left')
+            for ri, region in enumerate(asset['text_regions']) if region.get('native_layout') == 'before-sibling')
         region = expected['assets'][asset_index]['text_regions'][region_index]
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=os.environ.get('AT1_TEXTURE_EDITOR_CHROMIUM'))
@@ -88,7 +88,7 @@ class TextureLabelEditor(unittest.TestCase):
             self.assertEqual(page.locator('#align').input_value(), 'right')
             page.locator('#align').select_option('left')
             self.assertTrue(page.locator('#export').is_disabled())
-            page.locator('#error').filter(has_text='item-page-left: требуется align: right').wait_for()
+            page.locator('#error').filter(has_text='before-sibling: требуется align: right').wait_for()
             page.locator('#align').select_option('right')
             page.locator('#ru').fill('Лист')
             with page.expect_download() as download:
@@ -103,7 +103,7 @@ class TextureLabelEditor(unittest.TestCase):
             page.locator('.region').filter(has_text=region['ja']).click()
             for field, rejected, error in (
                 ('native_layout', 'unknown-layout', 'Неизвестный native_layout'),
-                ('align', 'center', 'item-page-left: требуется align: right'),
+                ('align', 'center', 'before-sibling: требуется align: right'),
             ):
                 with self.subTest(field=field):
                     bad = deepcopy(expected)

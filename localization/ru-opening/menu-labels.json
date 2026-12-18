@@ -931,7 +931,7 @@
         {
           "ja": "Page",
           "ru": "Страница",
-          "native_layout": "item-page-left",
+          "native_layout": "before-sibling",
           "rect": [
             0,
             22,
