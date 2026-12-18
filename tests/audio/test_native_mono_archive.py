@@ -42,6 +42,15 @@ def test_replayed_mono_uses_current_member_bytes(tmp_path, native_mono_fixture):
     run_mono(native_mono_fixture, '--replay', tmp_path)
 
 
+@pytest.mark.parametrize('rate', [24000, 44100])
+def test_mono_resampling_matches_phase_and_final_carry(tmp_path, native_mono_fixture, rate):
+    make_sse(tmp_path / 'SSE', 32 * 64 + 13)
+    with (tmp_path / 'SSE/SSE.AFS').open('r+b') as archive:
+        archive.seek(2048 + 8)
+        archive.write(struct.pack('>I', rate))
+    run_mono(native_mono_fixture, '--mono-resampling', tmp_path)
+
+
 def test_stalled_archive_preserves_music_refills(tmp_path, native_mono_fixture):
     make_sse(tmp_path / 'SSE', 32 * 64)
     (tmp_path / 'music.adx').write_bytes(make_adx(131087, 2))

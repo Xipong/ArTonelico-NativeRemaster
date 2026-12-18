@@ -893,6 +893,42 @@ int main(int argc, char **argv) {
             std::cout << "music cancellation " << transition << ": exact replacement, refill and restore PASS\n";
             return 0;
         }
+        if (argc == 3 && std::string_view(argv[1]) == "--mono-resampling") {
+            audio_root = argv[2];
+            std::vector<std::int16_t> pcm;
+            const auto rate = iop::native_adx::decode_mono(member(audio_root / "SSE/SSE.AFS", 0), pcm);
+            check(rate == 24000 || rate == 44100, "invalid mono fixture");
+            constexpr unsigned one = 1u << 15;
+            const auto step = rate * one / 48000;
+            const auto extent = (pcm.size() * one + step - 1) / step + (rate == 24000);
+            const auto verify = [&](const Output &actual, std::size_t start, std::size_t count) {
+                for (std::size_t i = 0; i < count; ++i) {
+                    const auto frame = start + i;
+                    int sample = 0;
+                    if (frame < extent) {
+                        const auto index = frame * step / one;
+                        const auto fractional = int(frame * step % one);
+                        sample = index ? pcm[index - 1] : 0;
+                        if (fractional) sample += ((pcm[index] - sample) * fractional) >> 15;
+                    }
+                    check(actual[i] == ((sample * 180) >> 8), "resampled mono samples differ");
+                }
+            };
+            mono::initialize();
+            start(1, 0);
+            verify(wait_for_audio(), 0, batch);
+            for (std::size_t frame = batch, partition = 0; frame < extent; ++partition) {
+                constexpr std::array requests{1, 48, 3, 2, 19, 47, 21};
+                const auto count = requests[partition % requests.size()];
+                Output response{};
+                check(emit_mono(response.data(), count), "cue ended before final carry");
+                verify(response, frame, count);
+                frame += count;
+            }
+            check(silent(), "mono emitted samples past the last carry");
+            mono::reset();
+            return 0;
+        }
         if (argc == 3 && std::string_view(argv[1]) == "--partial-prefix") {
             audio_root = argv[2];
             stalled_voice(false, true);

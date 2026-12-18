@@ -58,7 +58,7 @@ struct Surface {
     }
 };
 
-[[nodiscard]] inline float source_height_step(float step) {
+[[nodiscard]] inline constexpr float source_height_step(float step) {
     std::uint32_t status = 0;
     return std::bit_cast<float>(ps2::fp::ee::mul(status, std::bit_cast<std::uint32_t>(-step),
                                                 std::bit_cast<std::uint32_t>(kHeightUnit)));
@@ -70,10 +70,25 @@ struct Surface {
                                                 std::bit_cast<std::uint32_t>(kCellSize)));
 }
 
+namespace collision_detail {
+
+// Byte heights and their difference are in [-255, 255]. Produce the table
+// with the source multiplier, including its rounding and signed zero.
+inline constexpr auto authored_height = [] {
+    std::array<float, 511> heights{};
+    for (int step = -255; step <= 255; ++step) {
+        heights[step + 255] = source_height_step(float(step));
+    }
+    return heights;
+}();
+
+} // namespace collision_detail
+
 [[nodiscard]] inline Surface decode_surface(Record record) {
+    const auto& height = collision_detail::authored_height;
     return {static_cast<std::uint8_t>(record.shape()), static_cast<std::uint8_t>(record.collision_category()),
-            record.height0, record.height1, source_height_step(record.height0), source_height_step(record.height1),
-            source_height_step(int(record.height1) - int(record.height0)), Surface::make_plane(record)};
+            record.height0, record.height1, height[255u + record.height0], height[255u + record.height1],
+            height[255u + record.height1 - record.height0], Surface::make_plane(record)};
 }
 
 struct Cell {

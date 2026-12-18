@@ -207,16 +207,51 @@ private:
     }
 
 public:
-    Pixels(const native_image::Image &source,unsigned width,unsigned height)
+    Pixels(const native_image::Image &source,unsigned width,unsigned height,unsigned *scanned_rows=nullptr)
         :source_{source.revision,source.width,source.height,source.format,source.pixels,{}},
          width_(width),height_(height),columns_((width+tile-1)/tile) {
         if(!width || !height || width>source.width || height>source.height || !source.complete())
             throw std::runtime_error("Incomplete native image program");
         first_=source.sample(0);
+        if(scanned_rows)*scanned_rows=height;
         const auto bits=native_image::bits_per_sample(source.format);
+        if(bits==8) {
+            const auto *pixels=source.pixels->packed.data();
+            for(unsigned y=0;y<height;++y) {
+                const auto *row=pixels+std::size_t(y)*source.width;
+                for(unsigned x=0;x<width;++x)used_.add(row[x]);
+                // A saturated mask cannot gain another index. Avoid
+                // scanning the rest of a large, already-proved atlas.
+                if(used_.full()) {
+                    if(scanned_rows)*scanned_rows=y+1;
+                    break;
+                }
+            }
+            return;
+        }
+        if(bits==4) {
+            unsigned mask{};
+            const auto *pixels=source.pixels->packed.data();
+            for(unsigned y=0;y<height;++y) {
+                const auto start=std::size_t(y)*source.width;
+                const auto *row=pixels+start/2;
+                unsigned x=0;
+                if(start&1u) {mask|=1u<<(*row++>>4);++x;}
+                for(;width-x>=2;x+=2) {
+                    const auto pair=*row++;
+                    mask|=(1u<<(pair&15u))|(1u<<(pair>>4));
+                }
+                if(x<width)mask|=1u<<(*row&15u);
+                if(mask==0xffffu) {
+                    if(scanned_rows)*scanned_rows=y+1;
+                    break;
+                }
+            }
+            used_.words[0]=mask;
+            return;
+        }
         for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
             const auto value=source.sample(std::size_t(y)*source.width+x);
-            if(indexed()) {used_.add(value);continue;}
             uniform_rgb_&=rgb(value)==rgb(first_);
             if(bits==16)alpha_classes_|=1u<<((value&0x8000u) ? 2 : (value&0x7fffu) ? 1 : 0);
             else if(bits==24)alpha_classes_|=1u<<(value ? 1 : 0);
@@ -330,8 +365,22 @@ public:
                 if(x<width_)out[x]=map.palette->rgba[*indices&15u];
             } else if(source_.word_backed()) {
                 std::copy_n(source_.pixels->samples.data()+row,width_,out);
+            } else if(bits==16) {
+                const auto *pixels=source_.pixels->packed.data()+2*row;
+                for(unsigned x=0;x<width_;++x)
+                    out[x]=expand16(native_image::read_texel<2>(pixels+2*std::size_t(x)),map.alpha0,map.alpha1,map.aem);
+            } else if(bits==24) {
+                const auto *pixels=source_.pixels->packed.data()+3*row;
+                for(unsigned x=0;x<width_;++x) {
+                    const auto sample=native_image::read_texel<3>(pixels+3*std::size_t(x));
+                    out[x]=sample|((map.aem && !sample ? 0u : map.alpha0)<<24);
+                }
             } else {
-                for(unsigned x=0;x<width_;++x)out[x]=color(source_.sample(row+x),map);
+                // A native 32-bit image on a big-endian host supplies
+                // packed little-endian bytes rather than borrowable words.
+                const auto *pixels=source_.pixels->packed.data()+4*row;
+                for(unsigned x=0;x<width_;++x)
+                    out[x]=native_image::read_texel<4>(pixels+4*std::size_t(x));
             }
             std::fill(out+width_,out+physical_width,out[width_-1]);
         }
@@ -411,8 +460,9 @@ public:
             entries_.erase(prior);
         }
         prune_expired(entries_,cursor_,[](const Entry &entry){return entry.live.expired();});
-        auto program=std::make_shared<Pixels>(image,width,height);
-        scanned_texels_+=std::uint64_t(width)*height;++builds_;
+        unsigned scanned_rows{};
+        auto program=std::make_shared<Pixels>(image,width,height,&scanned_rows);
+        scanned_texels_+=std::uint64_t(width)*scanned_rows;++builds_;
         auto &entry=entries_.try_emplace(key).first->second;
         entry.live=program;entry.charge=program->retention_charge();
         touch(entry,program);

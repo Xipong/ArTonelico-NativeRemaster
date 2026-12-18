@@ -370,6 +370,8 @@ jobs:
               tests/rendering/geometry/test_native_primitive_source.py
               tests/rendering/resources/test_vram_retirement.py
               tests/build_tools/test_game_source_bindings.py
+              tests/build_tools/test_at1_sha256.py
+              tests/ui/test_hud_layout.py::test_edited_hud_layout_consumers
               tests/ui/test_authored_encounter_atlas.py
           - name: owners-3
             suites: >-
@@ -379,6 +381,8 @@ jobs:
               tests/ui/test_native_ui_texture_source.py
               tests/runtime/test_native_memory.py
               tests/rendering/geometry/test_native_effect_mesh.py
+              tests/input/test_native_field_pointer.py::test_field_portable
+              tests/audio/test_native_mono_archive.py::test_mono_resampling_matches_phase_and_final_carry
               tests/ui/test_native_battle_charge_source.py
               tests/rendering/geometry/test_qmap_atlas_transport.py
               tests/rendering/geometry/test_qmap_local_record.py

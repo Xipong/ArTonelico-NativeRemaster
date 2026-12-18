@@ -185,6 +185,15 @@ static void atlas() {
         const auto alpha=oracle.analyze(*decoded,width-2,height-1);
         candidate.bind(pixels,mapping,pixels->classify(mapping).alpha,support);
         require(alpha==pixels->classify(mapping).alpha,"atlas admission alpha differs");
+        {
+            allocation_probe::Scope no_spatial_allocations(1);
+            // These taps touch every tile, including the cropped edge
+            // tiles, even though neither rectangle is the entire atlas.
+            require(candidate.range(0,0,width-3,height-2)==alpha &&
+                candidate.range(1,1,width-4,height-3)==alpha &&
+                !allocation_probe::calls,"whole atlas proof demanded tile storage");
+        }
+
         for(unsigned top=0;top<height-1;top+=3)for(unsigned left=0;left<width-2;left+=3)
             for(unsigned bottom=top;bottom<height-1;bottom+=5)for(unsigned right=left;right<width-2;right+=5)
                 require(candidate.range(left,top,right,bottom)==oracle.range(left,top,right,bottom),
@@ -279,7 +288,7 @@ static void allocation_retry() {
         bool threw=false;
         {
             allocation_probe::Scope probe(failure);
-            try {candidate.range(0,0,width-1,height-1);}
+            try {candidate.range(0,0,width-2*program::Pixels::tile,height-1);}
             catch(const std::bad_alloc &) {threw=true;}
         }
         require(threw==allocation_probe::failed,"coverage failed outside the injected allocation");
@@ -328,6 +337,36 @@ static void palette_coverage() {
     for(auto i:sparse)valid.set(i);
     entries[255]=0xff445566u;
     const auto subset=cache.acquire(registry.intern_palette(entries,valid),0,0,false);
+    // The global occupancy scan must respect the source stride, low/high
+    // nibble phase, and crop edge, even when late rows saturate the mask.
+    for(const auto format:{0x13u,0x14u})for(const auto source_w:{33u,65u,257u}) {
+        constexpr unsigned source_h=21;
+        const unsigned cap=format==0x13u ? 256u : 16u;
+        std::vector<std::uint8_t> bytes((source_w*source_h*(format==0x13u ? 8u : 4u)+7)/8);
+        for(unsigned i=0;i<source_w*source_h;++i) {
+            const auto idx=(i*37u+(i/source_w>14 ? 1u : 0u))%(cap-(i/source_w<15 ? 1u : 0u));
+            if(format==0x13u)bytes[i]=std::uint8_t(idx);
+            else bytes[i/2]|=std::uint8_t(idx<<(4*(i%2)));
+        }
+        const auto image=registry.upload({2},{source_w,source_h,format},bytes);
+        for(const auto width:{1u,source_w-2,source_w})for(const auto height:{1u,15u,source_h}) {
+            program::IndexSet expected;
+            unsigned scanned_rows=height;
+            for(unsigned y=0;y<height;++y) {
+                for(unsigned x=0;x<width;++x)expected.add(image->sample(y*source_w+x));
+                if(expected.full() || (format==0x14u && expected.words[0]==0xffffu)) {
+                    scanned_rows=y+1;
+                    break; // exhaustive oracle: there is no other valid index
+                }
+            }
+            program::Cache program_cache;
+            require(program_cache.acquire(*image,width,height)->used()==expected,
+                "packed crop occupancy changed index set");
+            require(program_cache.work().scanned_texels==std::uint64_t(width)*scanned_rows,
+                "packed crop did not stop scanning at, or count, the first complete mask");
+        }
+    }
+
     require(cache.work().entries==256+sparse.size(),"counted undefined colors as resolved");
     const auto all=classify(subset,sparse);
     require(!all.binary && !all.uniform_rgb_texel && all.alpha==hw::pc_material::AlphaRange{0,255,true},

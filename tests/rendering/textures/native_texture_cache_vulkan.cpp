@@ -479,7 +479,9 @@ void retained_texture_program() {
             "unpainted indexed program must already classify exact palette opacity");
     }
     const auto before=f.decoder.preparation_work();
-    require(before.scanned_texels==std::uint64_t(view.width)*view.height && before.programs==1 &&
+    // Every row supplies 85 consecutive indices, shifted by 17. Twelve
+    // rows prove the entire byte palette; the other 116 need not be scanned.
+    require(before.scanned_texels==std::uint64_t(view.width)*12 && before.programs==1 &&
             before.program_hits==95 && before.expanded_texels==0 && before.support_texels==0,
         "palette-only admissions expanded RGBA or rescanned the immutable index crop");
     require(uploaded_bytes==uploads && allocation_calls==allocations,

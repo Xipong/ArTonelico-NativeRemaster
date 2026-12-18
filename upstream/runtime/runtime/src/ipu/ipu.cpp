@@ -17,7 +17,11 @@
 #include <cstring>
 #include <vector>
 
-#if defined(__AVX2__)
+#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+#define AT1_IPU_RUNTIME_AVX2 1
+#endif
+
+#if defined(AT1_IPU_RUNTIME_AVX2) || defined(__AVX2__)
 #include <immintrin.h>
 #endif
 
@@ -369,10 +373,13 @@ void convert_block(const std::uint8_t *raw, std::uint8_t *dst) {
     }
 }
 
-#if defined(__AVX2__)
+#if defined(AT1_IPU_RUNTIME_AVX2) || defined(__AVX2__)
 // The same conversion eight pixels at a time (integer arithmetic only, so the same values in every pixel, checked against the plain
 // version above on random macroblocks and thresholds). One row of 16 pixels is two vectors; the chroma terms are shared by two pixels.
 template <bool Rgb16>
+#if defined(AT1_IPU_RUNTIME_AVX2)
+__attribute__((target("avx2")))
+#endif
 void convert_block_avx2(const std::uint8_t *raw, std::uint8_t *dst) {
     const __m256i th0 = _mm256_set1_epi32(g_th0), th1 = _mm256_set1_epi32(g_th1);
     const __m256i zero = _mm256_setzero_si256(), c255 = _mm256_set1_epi32(255), c128 = _mm256_set1_epi32(128);
@@ -446,13 +453,21 @@ void convert(const std::uint8_t *raw, bool rgb16) {
     const std::size_t at = g_out.size();
     g_out.resize(at + (rgb16 ? 512 : 1024));
     if (convert_studio_black(raw, g_out.data() + at, rgb16)) return;
-#if defined(__AVX2__)
+#if defined(AT1_IPU_RUNTIME_AVX2) && !defined(__AVX2__)
+    // Like IDCT, use AVX2 on capable CPUs without raising PLAYER's minimum ISA.
+    static const bool avx2 = __builtin_cpu_supports("avx2");
+    if (avx2) {
+        if (rgb16) convert_block_avx2<true>(raw, g_out.data() + at);
+        else convert_block_avx2<false>(raw, g_out.data() + at);
+        return;
+    }
+#elif defined(__AVX2__)
     if (rgb16) convert_block_avx2<true>(raw, g_out.data() + at);
     else convert_block_avx2<false>(raw, g_out.data() + at);
-#else
+    return;
+#endif
     if (rgb16) convert_block<true>(raw, g_out.data() + at);
     else convert_block<false>(raw, g_out.data() + at);
-#endif
 }
 
 void emit_raw16(const std::int16_t *raw) {
