@@ -587,6 +587,146 @@ void clip_events() {
     at(0,200,"new timeline reused a previous epoch's animation event");
 }
 
+void accent_policy() {
+    namespace accent=ps2::motion_accent;
+    auto wide=translation(Interpolation::linear);
+    wide.times={0,8};wide.set_keys({{0,0,0,1},{8,0,0,1}});
+    auto narrow=wide;narrow.joint=1;
+    narrow.times={0,6};narrow.set_keys({{0,0,0,1},{6,0,0,1}});
+    const AnimationClip ordered({wide,narrow},2);
+    const auto downstream=ordered.probe_seams(13.99,14.01);
+    near(ordered.continuous_probe(0,0,downstream) &&
+         !ordered.continuous_probe(1,0,downstream),1,"ordered 8→6 clock hid a downstream wrap");
+    const auto no_wrap=ordered.probe_seams(11.99,12.01);
+    near(ordered.continuous_probe(1,0,no_wrap),1,"raw modulus invented a wrap after upstream reduction");
+    const Vector zero{},gap{10,0,0,0},slow{.1f,0,0,0},fast{.5f,0,0,0},reverse{-.1f,0,0,0};
+    near(accent::duration(gap,zero,zero,zero)==0,1,"held pose cut must remain authored");
+    near(accent::duration(gap,slow,slow,zero)==accent::maximum_ns,1,"slow transition should get the longer window");
+    near(accent::duration(gap,fast,fast,zero)<accent::duration(gap,slow,slow,zero),1,
+         "fast action was stretched like a slow action");
+    near(accent::duration(gap,slow,reverse,Vector{.2f,0,0,0})<=accent::reversal_ns,1,
+         "reversal was smeared over the long window");
+    near(accent::duration(zero,slow,reverse,Vector{.2f,0,0,0})==accent::reversal_ns,1,
+         "equal pose with a derivative seam lost its short bridge");
+    near(accent::duration(gap,Vector{.01f,0,0,0},zero,zero)==0,1,"large pose cut was inferred as motion");
+    constexpr auto duration=20'000'000LL;
+    const auto at=accent::weights(0,duration),end=accent::weights(duration,duration);
+    near(at.pose,1,"residual does not meet its outgoing pose");near(at.velocity,0,"residual tangent offset at seam");
+    near(end.pose,0,"residual did not expire");near(end.velocity,0,"expired tangent");
+    near(accent::cel_phase(0,800,200),0,"authored HSE hold was shortened");
+    near(accent::cel_phase(0,800,500),.5,"HSE accent did not pass the midpoint");
+    near(accent::cel_phase(0,800,800),1,"HSE accent missed its endpoint");
+    float last=0;
+    for(int t=0;t<=800;++t) {
+        const auto phase=accent::cel_phase(0,800,t);
+        near(phase>=last && phase>=0 && phase<=1,1,"HSE spacing overshot or reversed");
+        last=phase;
+    }
+}
+
+void accent_clip_transitions() {
+    constexpr auto tick=ps2::scene_source::nominal_tick_ns;
+    const auto clip=[](float x,float dx,float angle,float scale,bool step=false) {
+        auto position=translation(step ? Interpolation::step : Interpolation::linear);
+        position.times={0,120};position.set_keys({{x,0,0,1},{x+120*dx,0,0,1}});
+        auto rotation=translation(Interpolation::linear);
+        rotation.group={false,true,false};rotation.times={0,120};
+        rotation.set_keys({{0,0,angle,0},{0,0,angle,0}});
+        auto size=translation(Interpolation::linear);
+        size.group={false,false,true};size.times={0,120};
+        size.set_keys({{scale,scale,scale,0},{scale,scale,scale,0}});
+        return std::make_shared<AnimationClip>(std::vector{position,rotation,size},1);
+    };
+    const auto a=clip(0,1,0,1),b=clip(5,1,1,2),held=clip(30,0,0,1),accent=clip(90,0,0,1),step=clip(150,1,0,1,true);
+    auto topology=std::make_shared<const SkeletonTopology>(std::initializer_list<HierarchyJoint>{{0,~0u,{}}});
+    AnimationClock clock;
+    std::shared_ptr<const VisualSkeletonTimeline> publication;
+    ps2::scene_source::VisualTime previous{51,0};
+    const auto publish=[&](const auto &authored,Word frame,std::int64_t ns,bool cut=false,unsigned epoch=51) {
+        const ps2::scene_source::VisualTime time{epoch,ns};
+        const ParentMotion motion{previous,time,identity,identity};
+        clock.publish(authored,frame,time,false);
+        std::vector<LocalJoint> local{initial()};authored->sample(frame,local);
+        const auto exact=compose_joint(local[0],{},identity,identity,0);
+        auto shared=std::make_shared<const std::vector<LocalJoint>>(std::move(local));
+        auto joints=std::make_shared<const ExactClipPose>(std::vector<JointTransform>{exact});
+        publication=std::make_shared<const VisualSkeletonTimeline>(VisualSkeletonPose{
+            topology,shared,joints,{},shared,previous,time,motion,clock,0,cut},publication.get(),true);
+        previous=time;
+    };
+    const auto sample=[&](std::int64_t time,bool smooth,
+                          ps2::visual_state::SceneHistory history=ps2::visual_state::SceneHistory::visual) {
+        Matrix world{},normal{};
+        {
+            ps2::visual_state::SceneSampleScope original(nullptr,false,{}, {},time,ps2::visual_state::SceneHistory::authored);
+            if(!publication->sample(time,0,world,normal))throw std::runtime_error("authored animation sample failed");
+        }
+        ps2::visual_state::SceneSampleScope scope(nullptr,false,{}, {},time,history,{},smooth);
+        ps2::scene_source::WorldDraw draw;
+        draw.animation=publication;
+        auto program=std::make_shared<ps2::scene_source::WorldModelState>();
+        auto skin=std::make_shared<ps2::scene_source::WorldSkin>();
+        skin->matrices[0]=world;
+        skin->joints[0]={publication,0,identity,{previous.epoch,time}};
+        program->skin=skin;draw.program=program;
+        return ps2::visual_state::evaluate(draw,{previous.epoch,time});
+    };
+    publish(a,0,0);publish(a,1,tick);publish(b,0,2*tick);
+    const auto start=2*tick;
+    const auto retained=publication;
+    const auto raw=sample(start,false);
+    near(raw.model[3][0],5,"disabled accent mode changed authored pose");
+    near(sample(start,true,ps2::visual_state::SceneHistory::authored).model[3][0],5,
+         "authored scope applied an accent bridge");
+    const auto begin=sample(start,true);
+    near(begin.model[3][0],2,"moving transition did not meet outgoing trajectory");
+    {
+        namespace v=ps2::visual_state;
+        v::SceneSampleScope accented_scope(nullptr,false,{}, {},start,v::SceneHistory::visual,{},true);
+        Matrix accented{},authored{},again{},normal{};
+        auto reader=publication->make_reader();
+        if(!reader || !reader->sample(start,0,accented,normal))throw std::runtime_error("accent cache probe failed");
+        {
+            // Same reader and nanosecond, different admission policy.
+            v::SceneSampleScope exact_scope(nullptr,true,{}, {},start,v::SceneHistory::authored);
+            if(!reader->sample(start,0,authored,normal))throw std::runtime_error("nested authored cache probe failed");
+        }
+        if(!reader->sample(start,0,again,normal))throw std::runtime_error("accent cache resume failed");
+        near(accented[3][0],2,"accented observation was not sampled");
+        near(authored[3][0],5,"nested physical observation borrowed an accented cached pose");
+        if(accented!=again)throw std::runtime_error("authored observation poisoned resumed accent");
+    }
+    if(!begin.skin)throw std::runtime_error("skin did not receive corrected pose at authored time");
+    near((*begin.skin)[0][3][0],2,"skinning disagreed with the visible moving pose");
+    // The static rotation and scale changes are intentional pose accents;
+    // smoothing translation must not inadvertently blend those channels.
+    near(std::hypot(begin.model[0][0],begin.model[0][1]),2,"held scale cut was smeared");
+    near(std::atan2(begin.model[0][1],begin.model[0][0]),1,"held rotation cut was smeared");
+    publish(b,1,3*tick);publish(b,2,4*tick);publish(b,3,5*tick);
+    const auto middle=start+tick;
+    const auto bridged=sample(middle,true).model[3][0],original=sample(middle,false).model[3][0];
+    near(bridged>2 && bridged<original,1,"moving accent did not converge toward incoming pose");
+    const auto finish=start+ps2::motion_accent::maximum_ns;
+    if(sample(finish,true).model!=sample(finish,false).model)
+        throw std::runtime_error("expired accent did not return to exact authored trajectory");
+    auto latest=publication;publication=retained;
+    near(sample(start,true).model[3][0],2,"later publication rewrote an older bridge");
+    publication=latest;
+    publish(held,0,6*tick,true);publish(held,1,7*tick);publish(accent,0,8*tick);
+    near(sample(8*tick,true).model[3][0],90,"two stationary poses must remain an authored cut");
+    publish(step,0,9*tick);
+    near(sample(9*tick,true).model[3][0],150,"step track was smoothed");
+    publish(b,0,0,true,52);
+    near(sample(0,true).model[3][0],5,"new epoch inherited old accent");
+    publish(a,119,0,true,53);
+    publish(b,0,tick,false,53);
+    near(sample(tick,true).model[3][0],5,"outgoing modulo wrap was mistaken for velocity");
+    // A replacement in the same authored turn must not revive a transition
+    // after a hard cut. A new clip in a new turn may still opt in normally.
+    publish(a,0,2*tick,true,53);publish(b,0,2*tick,false,53);
+    near(sample(2*tick,true).model[3][0],5,"same-time replacement revived a hard cut");
+}
+
 void irregular_clip_timing() {
     // Drive the same hierarchy publication and scene-sampling path used by
     // retained meshes. The source cursor advances at irregular intervals;
@@ -821,6 +961,6 @@ void same_time_publications() {
 }
 int main() {
     independent_coefficient_publication();concurrent_coefficient_readers();curves();cubic_publication_without_reader_join();sparse_visual_channel_ownership();
-    arbitrary_rates();source_order();hierarchy();compound_procedural_rotation();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();irregular_clip_timing();early_publication();coalesced_skin_anchor();same_time_publications();
+    arbitrary_rates();source_order();hierarchy();compound_procedural_rotation();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();accent_policy();accent_clip_transitions();irregular_clip_timing();early_publication();coalesced_skin_anchor();same_time_publications();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }
