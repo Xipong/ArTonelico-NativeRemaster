@@ -79,6 +79,17 @@ struct Row {
         return maximum.x+int((i-current.number.size-1)*9)*current.step;
     }
 };
+// Authenticated rows are in increasing X order. Only rows with
+// intersecting source cells need an atlas overlap-composition proof.
+inline bool has_glyph_overlap(const Row &row) {
+    auto right=row.current.x;
+    for(unsigned i=0;i<row.glyphs();++i) {
+        const auto left=row.x(i);
+        if(left<right)return true;
+        right=left+int(glyph(row.kind,row.scalar(i)).width)*row.current.step;
+    }
+    return false;
+}
 struct Draw {
     Row row;
     std::uint32_t tint{};

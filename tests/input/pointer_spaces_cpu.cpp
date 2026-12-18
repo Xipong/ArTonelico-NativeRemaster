@@ -1,9 +1,11 @@
+#include "at1_ui_coordinates.hpp"
 #include "desktop_pointer.hpp"
 #include "input_dispatcher.hpp"
 #include "ps2/native_video.hpp"
 #include <array>
 #include <cassert>
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 using namespace desktop_input;
@@ -11,6 +13,18 @@ using namespace desktop_input;
 int main() {
     unsigned checks=0;
     const auto check=[&](bool value){++checks;assert(value);};
+    namespace ui=at1::ui_coordinates::source;
+    const auto full=ui::RowStack::make(34,50,191,26,26,3);
+    const auto art=ui::RowStack::make(34,50,191,25,26,3);
+    check(full && art && full->row(1)==ui::Rect{34,76,225,102});
+    check(ui::contains(full->row(0),{34,75}) && !ui::contains(art->row(0),{34,75}));
+    check(!ui::contains(full->row(0),{225,50}) && !ui::contains(full->row(0),{34,76}));
+    check(full->row(-1)==ui::Rect{} && full->row(3)==ui::Rect{});
+    const auto edge=ui::RowStack::make(449,370,191,26,26,3);
+    check(edge && edge->row(2)==ui::Rect{449,422,640,448});
+    check(!ui::RowStack::make(450,370,191,26,26,3) && !ui::RowStack::make(449,371,191,26,26,3));
+    check(!ui::RowStack::make(0,0,20,20,19,3) && !ui::RowStack::make(-1,0,20,20,20,3));
+    check(!ui::RowStack::make(640,448,1,1,std::numeric_limits<int>::max(),std::numeric_limits<int>::max()));
     // SDL client and drawable sizes are deliberately not interchangeable.
     // Includes 4:3, 16:9, 21:9, Retina and rounded fractional DPI dimensions.
     for(const auto dimensions:{std::array{1440,1080,1440,1080},std::array{1920,1080,1920,1080},

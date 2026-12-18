@@ -29,6 +29,7 @@ RUNTIME = CORE + (
     "tests/audio/test_native_mono_archive.py::test_stalled_archive_preserves_music_refills",
     "tests/audio/test_native_mono_archive.py::test_synchronous_prefix_waits_at_vblank_without_stalling_host",
     "tests/audio/test_native_mono_archive.py::test_music_restore_awaits_only_initial_pcm_per_live_lane",
+    "tests/audio/test_native_mono_archive.py::test_voice_and_music_restore_share_admission",
     "tests/audio/test_native_mono_archive.py::test_resident_first_music_block",
     "tests/audio/test_native_mono_archive.py::test_released_music_chunk_refills_without_another_mixer_poll",
     "tests/audio/test_native_mono_archive.py::test_music_retires_at_exact_or_partial_chunk_end",

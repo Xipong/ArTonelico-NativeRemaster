@@ -279,6 +279,7 @@ struct Load {
             }
         }
         ready.store(true, std::memory_order_release);
+        ready.notify_all();
     }
 
 private:
@@ -763,7 +764,7 @@ void silence(Slot &slot) {
     slot.phase = Phase::ended;
 }
 
-void fetch(unsigned index, bool immediate = false) {
+void fetch(unsigned index) {
     auto &slot = slots[index];
     auto member = open_member(slot.bank, slot.member);
     if (!member) {
@@ -781,10 +782,7 @@ void fetch(unsigned index, bool immediate = false) {
     slot.request->member = std::move(member);
     const auto &range = banks[slot.bank - 1].members[slot.member];
     if (range.resident) slot.request->previous = *range.cached;
-    if (immediate) {
-        if (slot.request->member->primed) slot.request->member->wait_for_prefix();
-        slot.request->read();
-    } else voice_loader.set(index, slot.request);
+    voice_loader.set(index, slot.request);
 }
 
 bool ready(Slot &slot) {
@@ -1099,15 +1097,12 @@ void source_state(state::Stream &s) {
         if (slot.phase > Phase::ended || slot.start_tick > game_tick ||
             (slot.phase != Phase::inactive && (!active || slot.bank < 1 || slot.bank > banks.size())))
             throw std::runtime_error("invalid native ADX state");
-        if (slot.phase == Phase::queued) fetch(index);
-        if (slot.phase == Phase::playing) {
-            fetch(index, true);
-            if (!ready(slot)) throw std::runtime_error("unable to restore active ADX member");
-        }
     }
+    std::array<bool, slot_count> music_live{};
     for (unsigned index = 0; index < music.size(); ++index) {
         auto &slot = music[index];
-        bool live = bool(slot.stream);
+        bool &live = music_live[index];
+        live = bool(slot.stream);
         s.fields(live, slot.member, slot.played, slot.source, slot.attenuation, slot.paused);
         if (s.saving()) continue;
         slot.gain = stream_gain(slot.attenuation);
@@ -1116,17 +1111,36 @@ void source_state(state::Stream &s) {
             throw std::runtime_error("invalid music cue state");
         const auto &witness = at1_native_music::original_cue_witness;
         slot.witnessed = witness.enabled && witness.member == slot.member;
-        fetch_music(index, true);
-        if (!slot.stream) throw std::runtime_error("unable to restore active music cue");
     }
-    // Both independent source lanes can seek while checkpoint restoration
-    // waits, rather than doing the same two operations serially on F8.
     if (s.loading()) {
+        // Validate every serialized lane before scheduling I/O. Run the
+        // active source jobs together; queued voices aren't admission fences.
+        for (const auto &slot : slots)
+            if (slot.phase == Phase::playing && slot.member >= banks[slot.bank - 1].members.size())
+                throw std::runtime_error("invalid active ADX member");
+        for (unsigned index = 0; index < slots.size(); ++index) {
+            if (slots[index].phase != Phase::playing) continue;
+            fetch(index);
+            if (slots[index].phase != Phase::playing)
+                throw std::runtime_error("unable to restore active ADX member");
+        }
+        for (unsigned index = 0; index < music.size(); ++index) {
+            if (!music_live[index]) continue;
+            fetch_music(index, true);
+            if (!music[index].stream) throw std::runtime_error("unable to restore active music cue");
+        }
+        for (auto &slot : slots) {
+            if (slot.phase != Phase::playing) continue;
+            if (slot.request) slot.request->ready.wait(false, std::memory_order_acquire);
+            if (!ready(slot)) throw std::runtime_error("unable to restore active ADX member");
+        }
         for (auto &slot : music) {
             if (!slot.stream) continue;
             if (!slot.stream->await_restore())
                 throw std::runtime_error("unable to restore active music cue");
         }
+        for (unsigned index = 0; index < slots.size(); ++index)
+            if (slots[index].phase == Phase::queued) fetch(index);
     }
 }
 }

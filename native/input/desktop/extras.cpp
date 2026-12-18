@@ -297,15 +297,14 @@ void Coordinator::capture_extra_popup(const Cpu &c, SourceRam ram) {
     const int x = int(ram.u32(widget + 4)), y = int(ram.u32(widget + 8));
     const int width = int(ram.u32(table + 16)), height = int(ram.u32(table + 20));
     const int pitch = int(std::int16_t(ram.u16(sp + 6))) + 1;
-    if (ram.u16(sp) || ram.u16(sp + 2) || width <= 0 || width > 640 ||
-        height <= 0 || height > 448 || ram.u16(sp + 4) != unsigned(width) ||
-        pitch != height + 1 || x < 0 || x > 640 - width || y < 0 || y > 448 - int(count-1)*pitch - height) return;
+    const auto rows=::at1::ui_coordinates::source::RowStack::make(x,y,width,height,pitch,int(count));
+    if(!rows || ram.u16(sp) || ram.u16(sp+2) || ram.u16(sp+4)!=unsigned(width) ||
+       pitch!=height+1)return;
     extra_popup_.binding = binding;
     extra_popup_.count = count;
     if (viewer) extra_popup_.viewer = *portrait;
     for (unsigned i = 0; i < count; ++i) {
-        const int top = y + int(i)*pitch;
-        extra_popup_.rows[i] = {x,top,x+width,top+height};
+        extra_popup_.rows[i] = rows->row(int(i));
         extra_popup_.flags[i] = ram[widget + 28 + i];
     }
 }
