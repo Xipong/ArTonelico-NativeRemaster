@@ -314,6 +314,7 @@ AT1_SOURCE_WATCH(CODE, display_source, 0x33cff0, 0x1a0)
 AT1_SOURCE_WATCH(CODE, display_source, 0x33d2a8, 0x728)
 AT1_SOURCE_WATCH(CODE, display_source, 0x33ec78, 0x6d8)
 
+AT1_SOURCE_WATCH(CODE, camp_footer, 0x2bf64c, 0x18)
 AT1_SOURCE_WATCH(DATA, camp_footer, 0x418560, 0x8)
 AT1_SOURCE_WATCH(DATA, camp_footer, 0x418590, 0x8)
 AT1_SOURCE_WATCH(DATA, camp_footer, 0x4185c0, 0x8)

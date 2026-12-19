@@ -99,12 +99,13 @@ const ::at1::battle_text::Formats &battle_number_formats() {
 bool compose_battle_numbers(const battle_numbers::Draw &draw,const owned_image::Image &atlas,
                             const owned_image::Palette &palette,at1::native_ui::Canvas &canvas) {
     const auto &row=draw.row;
-    canvas.x=row.current.x/16; canvas.y=row.current.y/16;
-    canvas.width=row.width(); canvas.height=row.height();
+    const auto visual=battle_numbers::display_row(row,draw.wide);
+    canvas.x=visual.current.x/16; canvas.y=visual.current.y/16;
+    canvas.width=visual.width(); canvas.height=visual.height();
     canvas.rgba.resize(std::size_t(canvas.width)*canvas.height);
     const auto slot=row.kind==battle_numbers::Kind::burst ? ::at1::battle_text::burst_format : ::at1::battle_text::stats_format;
     const auto &format=battle_number_formats()[slot];
-    if (!battle_numbers::paint_display(row,format ? &*format : nullptr,
+    if (!battle_numbers::paint_display(visual,format ? &*format : nullptr,
             [&](unsigned x,unsigned y){return palette.entries[atlas.sample(y*atlas.width+x)];},canvas.rgba)) return false;
     // TFX=MODULATE with TCC=1, exactly the admitted original numeric material.
     const auto rgba=draw.tint;

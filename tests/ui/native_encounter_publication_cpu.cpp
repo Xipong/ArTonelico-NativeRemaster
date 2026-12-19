@@ -219,12 +219,34 @@ void check_camp_footer(at1_widescreen::Patch &patch) {
         check(left<=0.01 && left>-0.07 && right>=639.99 && right<640.07,"camp tile does not cover the aperture");
         check(native.vertices[0].y==y0 && native.vertices[1].y==y1 &&
               native.vertices[0].u==1384 && native.vertices[1].u==1512,"camp tile changed source samples");
-        st64(sp+2368,0x2bf664);
+        st64(sp+2368,0x2bf664); // Ordinary field main menu shares this footer.
         native=plate;
         patch.screen_draw(c,0x4120a4,6,native);
-        check(native.vertices[0].x==x0 && native.vertices[1].x==x1,"ordinary menu tile moved");
+        if(scale==1.f)
+            check(native.vertices[0].x==x0 && native.vertices[1].x==x1,"classic field footer moved");
+        else {
+            check(native.vertices[0].x<x0 && native.vertices[1].x>x1,
+                  "ordinary field footer did not cover wider sides");
+        }
         c.r[29].d[0]=sp;c.r[5].d[0]=base+2*48;
-        check(patch.camp_timer_x(c)==x0,"ordinary menu timer moved");
+        const auto ordinary_origin=patch.camp_timer_x(c);
+        if(scale==1.f)check(ordinary_origin==x0,"classic field timer moved");
+        else {
+            const auto displacement=double(std::int64_t(ordinary_origin)-x0)/16.0;
+            const auto digit_right=coords::wide_x(624+displacement,coords::Anchor::center,scale);
+            check(std::abs(digit_right-(640-16*scale))<=0.07,"ordinary field timer lost its right inset");
+        }
+        for(unsigned row=2;row<=6;++row) {
+            c.r[5].d[0]=base+row*48;
+            check(patch.camp_timer_x(c)==ordinary_origin,"ordinary field timer members split");
+        }
+        st64(sp+2368,0x2dbc6c); // Shop shares the footer atlas, but not the field owner.
+        check(patch.camp_timer_x(c)==x0,"unrelated shop timer moved");
+        c.r[29].d[0]=sp-80;
+        native=plate;
+        patch.screen_draw(c,0x4120a4,6,native);
+        check(native.vertices[0].x==x0 && native.vertices[1].x==x1,"unrelated shop footer moved");
+        c.r[29].d[0]=sp;c.r[5].d[0]=base+2*48;
         st64(sp+2368,0x2bf644);
     }
     ::at1::camera::publish_x_scale(0.75f);
@@ -232,6 +254,13 @@ void check_camp_footer(at1_widescreen::Patch &patch) {
     check(patch.camp_timer_x(c)==x0,"mutated timer table survived cached witness");
     st16(base+3*48+4,576);
     check(patch.camp_timer_x(c)!=x0,"restored timer table did not recover");
+    st64(sp+2368,0x2bf664);
+    check(patch.camp_timer_x(c)>x0,"ordinary source fixture missing");
+    const auto code=ld32(0x2bf65c);
+    st32(0x2bf65c,0);
+    check(patch.camp_timer_x(c)==x0,"unrecognized ordinary producer survived cached witness");
+    st32(0x2bf65c,code);
+    check(patch.camp_timer_x(c)>x0,"restored ordinary producer did not recover");
     patch.finish_frame(frame());
 }
 using Admission=at1_widescreen::Patch::EncounterAdmission;
