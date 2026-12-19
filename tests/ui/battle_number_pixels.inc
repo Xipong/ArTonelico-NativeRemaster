@@ -30,7 +30,7 @@ void publish_atlas(unsigned revision=0,unsigned psm=PSMT8,unsigned width=256) {
     publish_image({{n::texture_descriptor,1,revision},16,16,PSMCT32,colors});
 }
 n::Draw draw(unsigned bank=0,bool burst=false,unsigned psm=PSMT8,bool overhang=false) {
-    n::Draw result;result.frame=input_source_frame();result.epoch=7;result.wide=true;
+    n::Draw result;result.frame=input_source_frame();result.epoch=7;result.wide=burst;
     result.source_owner=0x00adeae0;
     result.texture={texture(psm),{n::texture_descriptor,0,0},
         {{n::texture_descriptor,1,bank},0,256,0,0,ps2::scene_source::PaletteSource::Order::index8}};
@@ -79,6 +79,13 @@ struct Cell {unsigned left,u,v,w,h;};
 // Independently authored atlas coordinates of 1926/2617 and 2520%.
 constexpr Cell stats[]={{0,192,58,9,13},{9,201,71,9,13},{18,201,58,9,13},{27,237,58,9,13},
     {37,210,71,9,14},{45,201,58,9,13},{54,237,58,9,13},{63,192,58,9,13},{72,183,71,9,13}};
+// Wide HP/MP stays right-aligned at x181. Its current number and slash
+// start two source pixels earlier than stock. Absolute columns 134 and
+// 144 are clear; 145 still starts the first maximum digit.
+constexpr Cell wide_stats[]={{0,192,58,9,13},{9,201,71,9,13},{18,201,58,9,13},{27,237,58,9,13},
+    {37,210,71,9,14},{47,201,58,9,13},{56,237,58,9,13},{65,192,58,9,13},{74,183,71,9,13}};
+constexpr Cell wide_short_stats[]={{0,192,58,9,13},{9,201,71,9,13},{18,201,58,9,13},{27,237,58,9,13},
+    {37,210,71,9,14},{56,201,58,9,13},{65,237,58,9,13},{74,192,58,9,13}};
 constexpr Cell burst[]={{0,38,0,19,22},{19,95,0,19,22},{38,38,0,19,22},
     {57,0,0,19,22},{77,190,0,21,22}};
 
@@ -191,7 +198,21 @@ void verify() {
         {width,height,display::ColorFormat::rgb8,display::DepthFormat::unsigned16},{width,height,true,false}));
     clear();
     const auto wide_background=read(ws,wide_width);
-    accept(ws,percentage);
+
+    // Check both the classic control and the relocated HP/MP row in the
+    // realized wide projection. The reference hand-authors every atlas
+    // origin and does not call either the production layout or painter.
+    accept(ws,good);
+    compare(wide_background,read(ws,wide_width),100,40,stats,128,0,3,320);
+    auto wide_good=good;
+    wide_good.wide=true;
+    clear();accept(ws,wide_good);
+    compare(wide_background,read(ws,wide_width),98,40,wide_stats,128,0,3,320);
+    auto short_max=wide_good;
+    short_max.row=*n::pair(wide_good.row.current,{*n::format(261),154*16,40*16,16});
+    clear();accept(ws,short_max);
+    compare(wide_background,read(ws,wide_width),98,40,wide_short_stats,128,0,3,320);
+    clear();accept(ws,percentage);
     compare(wide_background,read(ws,wide_width),531,151,burst,128,0,3,320);
     auto stale=percentage;
     ++stale.row.placement.epoch;
