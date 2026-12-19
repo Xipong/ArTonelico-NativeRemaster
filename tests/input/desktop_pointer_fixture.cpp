@@ -641,11 +641,16 @@ void menu_backdrop_art(ps2::at1_widescreen::Patch &patch,unsigned frame) {
          edge.material.second_context==original.material.second_context,
          "extension changed the texture owner, retired state, or pointer evidence");
    const auto &start=draw.vertices[0],&end=draw.vertices[1];
-   const auto u=side?end.u-16:start.u;
-   check(edge.vertices[0].x==(side?inner[side]:outer[side]) &&
+   // Use one bounded reflection span on both sides and all seven atlas
+   // members, including the 93-pixel top-right member. This keeps vertical
+   // UV neighbors in phase without sampling another atlas region.
+   const auto u0=side?end.u-16:start.u+90*16;
+   const auto u1=side?end.u-16-90*16:start.u;
+   check(u1>=start.u && u0<end.u && u0>u1 &&
+         edge.vertices[0].x==(side?inner[side]:outer[side]) &&
          edge.vertices[1].x==(side?outer[side]:inner[side]) &&
-         edge.vertices[0].u==u && edge.vertices[1].u==u && start.y==top,
-         "extension overlapped the center, sampled an atlas neighbor, or left a gap");
+         edge.vertices[0].u==u0 && edge.vertices[1].u==u1 && start.y==top,
+         "background margin dragged a scanline, overlapped the center, sampled an atlas neighbor, or left a gap");
    for(unsigned i=0;i<2;++i) {
     const auto &source=draw.vertices[i];
     check(writer::xyz(original.vertices[i])==writer::xyz(source) &&
@@ -659,7 +664,7 @@ void menu_backdrop_art(ps2::at1_widescreen::Patch &patch,unsigned frame) {
   }
   check(top==gy+coord::height*16,"extension did not reach the bottom of the chart");
  };
- for(const unsigned caller:{0x2bef44u,0x2c494cu}) {
+ for(const unsigned caller:{0x2bef44u,0x2c494cu,0x2ccc30u}) {
   ps2::st64(sp+2432,caller);
   ps2::st64(sp+2448,caller==0x2bef44?0x2bf654:0);
   verify(0,left);verify(1,right);

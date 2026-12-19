@@ -414,6 +414,42 @@ void continuation_cases() {
     check(c.r[16].w[0]==scenario.first()+144,"resume starts after acknowledged group");
     c.budget=100000;run(c);check(native_calls==1,"preempt cannot replay accepted group");
 }
+void wide_stat_spacing() {
+    const auto row=[](unsigned digits) {
+        const auto maximum=*num::format(std::int32_t(digits));
+        constexpr int u=16, current_right=500*u, end=current_right+45*u;
+        return *num::pair({*num::format(1234),current_right-36*u,200*u,u},
+                          {maximum,end-int(maximum.size)*9*u,200*u,u});
+    };
+    constexpr unsigned u=16;
+    constexpr std::uint32_t outline=0x80323232u;
+    const auto color=[&](unsigned,unsigned) {return outline;};
+    const auto full=row(5678);
+    const auto classic=num::display_row(full,false), wide=num::display_row(full,true);
+    check(num::has_glyph_overlap(classic) && !num::has_glyph_overlap(wide),
+          "wide stat slash still intersects the maximum's first digit");
+    check(classic.current.x==full.current.x && classic.delimiter_x()==full.delimiter_x() &&
+          classic.maximum.x==full.maximum.x && classic.width()==full.width(),
+          "wide stat spacing changed classic coordinates");
+    check(wide.current.x==full.current.x-2*u && wide.maximum.x==full.maximum.x &&
+          wide.current.y==full.current.y && wide.end_x()==full.end_x(),
+          "wide stat spacing moved the right anchor, baseline or digit widths");
+    check(num::display_row(row(678),true).delimiter_x()==wide.delimiter_x() &&
+          num::display_row(row(8),true).delimiter_x()==wide.delimiter_x(),
+          "wide stat slashes do not align across different maximum values");
+    std::vector<std::uint32_t> pixels(std::size_t(wide.width())*wide.height());
+    check(num::paint_display(wide,nullptr,color,pixels),"wide stat ink refused by the production painter");
+    const auto slash=unsigned((wide.delimiter_x()-wide.current.x)/u);
+    const auto maximum=unsigned((wide.maximum.x-wide.current.x)/u);
+    check(maximum==slash+10 && pixels[slash-2]==outline && pixels[slash-1]==0 &&
+          pixels[slash]==outline && pixels[maximum-1]==0 && pixels[maximum]==outline,
+          "wide stat separator lacks a clear pixel on either side");
+    const auto burst=*num::percentage({*num::format(550),300*u,200*u,u});
+    const auto visual_burst=num::display_row(burst,true);
+    check(visual_burst.current.x==burst.current.x && visual_burst.end_x()==burst.end_x(),
+          "wide stat spacing moved unrelated Burst percent ink");
+}
+
 void placement_refusals() {
     Scenario s;s.burst=true;
     for(unsigned fault=0;fault<3;++fault) {
@@ -460,6 +496,6 @@ int main(int argc,char**argv) {try {
     check(legacy && !num::percent_origin(legacy->draw.row),"collapsed cards require a live ticket to dock");
     const auto c=list_entry(Scenario{.burst=true,.current=2080,.burst_x=617});
     check(!source::detail::prepare(c),"classic overhang needs the authenticated wide roster");
-    refusal_guards();atlas_overlap_scope();continuation_cases();placement_refusals();
+    refusal_guards();atlas_overlap_scope();continuation_cases();placement_refusals();wide_stat_spacing();
     std::cout<<"PASS "<<checks<<" checks: actual list/formatter geometry oracle, native numbers, live RAM/ABI, ordered prefix, fatal refusal, state/list continuation\n";
 } catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

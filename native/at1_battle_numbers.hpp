@@ -90,6 +90,22 @@ inline bool has_glyph_overlap(const Row &row) {
     }
     return false;
 }
+// The original slash can overlap the first cell of the maximum by one
+// logical pixel. In the wide layout keep one pixel of breathing room
+// between both runs without moving the card's right-aligned maximum.
+// This is paint placement only; the original row still owns retirement.
+inline Row display_row(const Row &source, bool wide) {
+    if (!wide || source.kind!=Kind::stats) return source;
+    auto row=source;
+    const auto slash_width=int(glyph(source.kind,'/').width)*source.current.step;
+    const auto slash_right=source.delimiter_x()+slash_width;
+    // Reserve the complete four-digit column for every row, so HP/MP
+    // slashes with different digit counts still line up down the card.
+    const auto maximum_start=source.end_x()-4*slash_width;
+    const auto move=std::max(0,slash_right+source.current.step-maximum_start);
+    row.current.x-=std::min(move,source.current.x);
+    return row;
+}
 struct Draw {
     Row row;
     std::uint32_t tint{};
