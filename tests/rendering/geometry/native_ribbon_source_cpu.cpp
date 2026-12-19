@@ -1,5 +1,6 @@
 #include "../../fixtures/retail_ee_image.hpp"
 #include "../../fixtures/ee_ram_only.hpp"
+#include "../../fixtures/unrelated_vu0.hpp"
 #include "at1_ribbon_source.hpp"
 #include "at1_screen_record_source.hpp"
 #include "../../native_image_source_fixture.hpp"
@@ -35,7 +36,9 @@ namespace {
 #include "ribbon_oracle.inc"
 void native(Cpu &c,unsigned pc,unsigned depth=0) {
     if(pc==0x2f2944)native_image_fixture::seed(descriptor);
+    const auto vector_state=c.vu0;
     native_aot(c,pc,depth);
+    check(vu0_fixture::unchanged(vector_state,c.vu0),"native ribbon modified unrelated VU0 state");
 }
 void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
     if(unit==0x90 && entry==165) {
@@ -97,7 +100,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
 }
 void putf(unsigned at,float value){st32(at,std::bit_cast<unsigned>(value));}
 void identity(unsigned at) {for(unsigned i=0;i<16;++i)putf(at+4*i,i%5==0?1.f:0.f);}
-Cpu seed(unsigned variation,bool native_execution,unsigned resource=0) {
+Cpu seed(unsigned variation,bool native_execution,unsigned resource=0,bool alternate_vu0=false) {
     ++scene_source::visual_epoch;clock_cycles=kEeClock/60;source_frame=1;
     at1::hud_source::frame_provider.store(+[]()->std::uint64_t{return source_frame;});
     calls.clear();draws.clear();caps.clear();execute_caps=publishing_caps=false;accept=true;suspend_at=0;random_state=0x12345678;flushes=0;yield_all=false;
@@ -137,7 +140,8 @@ Cpu seed(unsigned variation,bool native_execution,unsigned resource=0) {
     st64(descriptor+32,0x2000u|(2ull<<14)|((resource&4?0x13ull:0ull)<<20)|(6ull<<26)|(6ull<<30)|(1ull<<34));
     st16(descriptor+304,3);st16(descriptor+306,resource&8?2:3);
     Cpu c{};for(unsigned i=1;i<32;++i){c.r[i].d[0]=0x1234000000000000ull+i;c.r[i].d[1]=0x5678000000000000ull+i;}
-    c.vu0.vf[0].w[3]=std::bit_cast<unsigned>(1.f);
+    if(native_execution)c.vu0=vu0_fixture::unrelated(alternate_vu0);
+    else c.vu0.vf[0].w[3]=std::bit_cast<unsigned>(1.f);
     c.r[4].d[0]=context;c.r[5].d[0]=object;c.r[29].d[0]=stack;c.r[31].d[0]=returned;c.budget=100000000;
     screen_source::submit.store(publish);
     return c;
@@ -191,17 +195,17 @@ void compare(unsigned variation,unsigned resource=0) {
     const auto expected=emitted();const auto expected_calls=native_image_fixture::source_calls(calls);
     std::array<unsigned char,2084> saved_object;std::memcpy(saved_object.data(),PS2_RAM+object,saved_object.size());
     const auto expected_random=random_state;
-    auto b=seed(variation,true,resource);const auto untouched_vector_state=b.vu0;native(b,0x2f2944);
-    check(a.pc==returned && b.pc==returned && a.r[29].d[0]==b.r[29].d[0],"ribbon return ABI changed");
-    for(unsigned i=16;i<24;++i)check(a.r[i].d[0]==b.r[i].d[0],"ribbon callee-saved register changed");
-    check(a.r[30].d[0]==b.r[30].d[0] && a.r[31].d[0]==b.r[31].d[0],"ribbon saved return registers changed");
-    check(a.fcr31==b.fcr31 && std::memcmp(a.f,b.f,sizeof a.f)==0,"ribbon FPU side effects changed");
-    // The author consumes no VU0 state and its caller reads no vector result.
-    // Native geometry must leave that unrelated architectural state alone.
-    check(std::memcmp(&untouched_vector_state,&b.vu0,sizeof b.vu0)==0,"native ribbon modified VU0 state");
-    check(expected_random==random_state && expected_calls==calls,"ribbon CPU callbacks changed");
-    check(std::memcmp(saved_object.data(),PS2_RAM+object,saved_object.size())==0,"ribbon animation state changed");
-    same(expected);unchanged_output(variation);
+    // The same retail endpoints must survive unrelated guest VU state.
+    for(const bool alternate:{false,true}) {
+        auto b=seed(variation,true,resource,alternate);native(b,0x2f2944);
+        check(a.pc==returned && b.pc==returned && a.r[29].d[0]==b.r[29].d[0],"ribbon return ABI changed");
+        for(unsigned i=16;i<24;++i)check(a.r[i].d[0]==b.r[i].d[0],"ribbon callee-saved register changed");
+        check(a.r[30].d[0]==b.r[30].d[0] && a.r[31].d[0]==b.r[31].d[0],"ribbon saved return registers changed");
+        check(a.fcr31==b.fcr31 && std::memcmp(a.f,b.f,sizeof a.f)==0,"ribbon FPU side effects changed");
+        check(expected_random==random_state && expected_calls==calls,"ribbon CPU callbacks changed");
+        check(std::memcmp(saved_object.data(),PS2_RAM+object,saved_object.size())==0,"ribbon animation state changed");
+        same(expected);unchanged_output(variation);
+    }
 }
 void geometry_case(){for(unsigned i=0;i<54;++i)compare(i);}
 void lifetime_case() {
@@ -209,13 +213,12 @@ void lifetime_case() {
         auto a=seed(13,false);set32(a.r[4],object);raw(a,pc);
         std::array<unsigned char,2084> expected;std::memcpy(expected.data(),PS2_RAM+object,expected.size());
         const auto expected_calls=calls;
-        auto b=seed(13,true);set32(b.r[4],object);const auto vector_state=b.vu0;
+        auto b=seed(13,true);set32(b.r[4],object);
         const auto old_lifetime=screen_source::effect_lifetime::current(ribbon_source::owner(object));
         native(b,pc);
         check(b.pc==returned && b.budget==a.budget && b.r[29].w[0]==stack,"ribbon lifecycle timing/ABI changed");
         check(calls==expected_calls && !std::memcmp(expected.data(),PS2_RAM+object,expected.size()),"ribbon lifecycle changed game state");
         check(a.fcr31==b.fcr31 && !std::memcmp(a.f,b.f,sizeof a.f),"ribbon lifecycle changed FPU state");
-        check(!std::memcmp(&vector_state,&b.vu0,sizeof vector_state),"ribbon lifecycle re-entered VU0");
         const auto &objects=screen_source::effect_lifetime::registry().objects;
         if(pc==0x2f2754)check(!objects.contains(ribbon_source::owner(object)),"ribbon reset retained its old lifetime");
         else check(objects.at(ribbon_source::owner(object))!=old_lifetime,"ribbon rebind reused its previous lifetime");

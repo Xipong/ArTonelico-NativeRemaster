@@ -27,7 +27,7 @@ void present_recipe(bool success=true,bool aspect=true){
 }
 void click_recipe(int x=40,int y=147){auto result=transport.click(tick,(x*65536+639)/640,(y*65536+447)/448,false);check(result.buttons==0,"global LMB confirm");}
 void run_mapping(){setup_cpu();g_cpu.budget=10000;mapping_native(g_cpu,0,0);}
-unsigned run_input(int mutation=0){
+unsigned run_input(int mutation=0,decltype(&input_native) selector=input_native){
  auto &c=g_cpu;c.budget=1000000;c.r[19].w[0]=R;c.r[4].w[0]=SEL;c.r[29].w[0]=SP-48;c.r[31].w[0]=0x1422b0;
  st32(SP-32,0x31ade8);st32(SP-16,0x313424);
  if(mutation==1)c.r[31].w[0]=0x12345678;
@@ -35,8 +35,34 @@ unsigned run_input(int mutation=0){
  if(mutation==3)c.r[29].w[0]-=16;
  if(mutation==4)c.r[4].w[0]+=1;
  if(mutation==5)st32(SP-16,0x11111110);
- input_native(c,0,0);return c.r[2].w[0];
+ selector(c,0,0);return c.r[2].w[0];
 }
+#ifndef AT1_TEST_WIDE_PACKETS
+void check_physical_input_parity() {
+ struct Case { unsigned pad, result; bool enabled; };
+ constexpr Case cases[]{{0,5,true},{0x2000,1,true},{0x2000,3,false},
+                        {0x4000,2,true},{0x6000,1,true}};
+ for(int mode:{3,4})for(int scroll:{0,4})for(const auto test:cases){
+  const auto exercise=[&](auto selector){
+   birth_recipe(mode,scroll);present_recipe();run_mapping();
+   if(!test.enabled)st8(SEL+scroll,1);
+   st32(0xadea30,test.pad);
+   const auto result=run_input(0,selector);
+   check(g_cpu.pc==0x1422b0&&g_cpu.r[29].w[0]==SP-48,"physical Recipe selector did not return to native caller");
+   check(ld32(0xadea30)==test.pad && ld32(0xadea28)==0,"physical Recipe selector changed pad words");
+   check(ld16(G+1088)==scroll && ld16(G+1092)==scroll && ld16(F+28810)==104,
+         "physical Recipe selector changed focus, scroll or recipe ID");
+   st32(0xadea30,0);
+   return result;
+  };
+  const auto stock=exercise(stock_input_native);
+  if(stock!=test.result || exercise(input_native)!=stock)
+   throw std::runtime_error("Recipe physical input parity: mode="+std::to_string(mode)+
+                            " scroll="+std::to_string(scroll)+" pad="+std::to_string(test.pad)+
+                            " enabled="+std::to_string(test.enabled)+" retail="+std::to_string(stock));
+ }
+}
+#endif
 #ifdef AT1_TEST_WIDE_PACKETS
 void request_cancel(){auto p=transport.click(tick,60000,60000,true);check(p.buttons==0,"recipe cancel leaked pad");setup_cpu();st32(SP+40,0x13cd18);g_cpu.budget=10000;mapping_native(g_cpu,0,0);}
 unsigned consume_cancel(){g_cpu.budget=1000000;g_cpu.r[19].w[0]=R;g_cpu.r[29].w[0]=SP;recipe_cancel_consumer(g_cpu,0,0);check(g_cpu.pc==0x13cd18&&g_cpu.r[29].w[0]==SP+48,"original Recipe stage epilogue");return g_cpu.r[2].w[0];}
@@ -187,6 +213,9 @@ int main(int argc,char **argv){try{
   return 0;
  }
 
+#ifndef AT1_TEST_WIDE_PACKETS
+ check_physical_input_parity();
+#endif
  // Exact native bounded call: all clicked slots, both modes, both getter routes.
  // Every success compares the ENTIRE CPU and charged native budget, including
  // vector/FPU/COP0/hi/lo/upper lanes, PC/RA and the previously latched r15.
