@@ -30,21 +30,12 @@ def test_recipe_composed_source_and_runtime(tmp_path, desktop_text_inputs):
     cxx = os.environ.get('CXX') or shutil.which('clang++')
     if not cxx:
         pytest.skip('existing Clang C++20 unavailable')
-    second, final = tmp_path / 'pointer', tmp_path / 'recipe'
-    compilation('pointer').write(second)
+    final = tmp_path / 'recipe'
     product = compilation('recipe_pointer')
     product.write(final)
     hooks = product.stages['recipe_pointer']['hooks']
     assert '0011E870' not in hooks
     assert hooks['0011E900']['callee'].endswith('.selector_pressed')
-    selector = 'unit_0007.cpp'
-    before, after = ((stage/selector).read_text() for stage in (second, final))
-    # The Recipe confirm read is still shared with the preceding desktop
-    # stage. Its unit now also carries Shop Cancel and quantity ownership.
-    def confirm_body(text):
-        return text[text.index('L_0011E830:\n'):text.index('L_0011E8C0:\n')]
-    assert confirm_body(before) == confirm_body(after)
-    assert before != after
     with pytest.raises(ValueError, match='raw translation'):
         compile_sources(final, elf)
     # The screen stage replaces provisional rendering calls in these units.
@@ -68,7 +59,14 @@ def test_recipe_composed_source_and_runtime(tmp_path, desktop_text_inputs):
     for pc in (0x142338, 0x3132e8):
         bodies = bodies.replace(f'L_{pc:08X}:\n', f'L_{pc:08X}:\n'+hooks[pc], 1)
     start, end = bodies.index('void input_native(Cpu &c,'), bodies.index('void accept_native(Cpu &c,')
-    bodies = bodies[:start]+fixture.wrap('input_native', fixture.part((final/'unit_0007.cpp').read_text(), 0x11e830, 0x11efbc))+bodies[end:]
+    # Real uninstrumented selector is the independent physical-input oracle.
+    # Reuse the same caller and run the complete original and final bodies.
+    stock = product.original['unit_0007.cpp'].decode('ascii')
+    final_selector = product.files['unit_0007.cpp'].decode('ascii')
+    bodies = (bodies[:start]
+              + fixture.wrap('input_native', fixture.part(final_selector, 0x11e830, 0x11efbc))
+              + fixture.wrap('stock_input_native', fixture.part(stock, 0x11e830, 0x11efbc))
+              + bodies[end:])
     seams = ''.join(f'void seam_{pc:x}(Cpu &c){{{line}}}\n' for pc, line in hooks.items())
     source = tmp_path/'recipe-desktop.cpp'
     source.write_text(fixture.desktop_program(bodies + seams))

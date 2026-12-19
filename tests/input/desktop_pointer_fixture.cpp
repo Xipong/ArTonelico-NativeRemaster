@@ -1222,10 +1222,18 @@ int main(int argc,char **argv){try{
  check(co.owner()==Owner::equipment&&!desktop_input::keyboard_navigation().active(409,transport.environment()),"equipment source entry inherited navigation");
  auto equipment_draw=[&](){c.r[5].w[0]=EO;c.r[29].w[0]=EO-64;c.r[31].w[0]=0x13cd50;equipment_hook_0030DAFC(c);
   ps2::st32(EO-96+24,0x13cd50);c.r[17].w[0]=EO;equipment_hook_0030DC90(c);};
+ // Merely reaching the real framework entry and submitting its first image
+ // does not activate navigation until a successful presentation.
+ auto equipment_submit=[&](){auto f=ps2::frame_count()+1;equipment_draw();clock_at(f);co.on_frame_submitted(ram,f,false);flush();return f;};
+ const auto first_equipment_frame=equipment_submit();
+ check(!keyboard_lease_active(),"unacknowledged Equipment frame granted keys");
+ check(ack(first_equipment_frame,false),"failed Equipment presentation was not processed");flush();
+ check(!keyboard_lease_active(),"failed first Equipment presentation granted keys");
  // A successful native draw owns keys even when queued projection falls back.
- equipment_draw();clock_at(410);co.on_frame_submitted(ram,410,false);ack(410);flush();
- check(desktop_input::keyboard_navigation().active(410,transport.environment()),"equipment completed draw ACK missing");
- check(!transport.click(410,10000,10000,false).owned,"equipment invented pointer surface");
+ const auto shown_equipment_frame=equipment_submit();
+ ack(shown_equipment_frame);flush();
+ check(keyboard_lease_active(),"equipment completed draw ACK missing");
+ check(!transport.click(shown_equipment_frame,10000,10000,false).owned,"equipment invented pointer surface");
  // Real equipment widget call site 2c2178 -> original selector11e830. Native
  // confirm/cancel results come from the original shared consumer, never stubs.
  mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+SELECTOR);
@@ -1237,25 +1245,26 @@ int main(int argc,char **argv){try{
   check(ps2::ld32(0xadea30)==button,"equipment adapter rewrote pad state");
  }
  ps2::st32(0xadea30,0);
- for(unsigned f=411;f<531;++f){clock_at(f);flush();check(desktop_input::keyboard_navigation().active(f,transport.environment()),"equipment held navigation oscillated");}
+ for(unsigned i=0;i<120;++i){clock_at(ps2::frame_count()+1);flush();check(keyboard_lease_active(),"equipment held navigation oscillated");}
  // Unknown child framework owns input until its real return; identical parent
  // RAM is not a new birth and cannot restore the previous admitted ACK.
  c.r[4].w[0]=0x1600000;c.r[29].w[0]=EO-1024;equipment_hook_0013CC38(c);flush();
- check(co.owner()!=Owner::equipment&&!desktop_input::keyboard_navigation().active(530,transport.environment()),"equipment leaked into unknown nested modal");
+ check(co.owner()!=Owner::equipment&&!keyboard_lease_active(),"equipment leaked into unknown nested modal");
  c.r[16].w[0]=0x1600000;c.r[29].w[0]=EO-1072;equipment_hook_0013CD68(c);flush();
- check(!desktop_input::keyboard_navigation().active(530,transport.environment()),"equipment parent resume invented ACK");
- equipment_draw();submit(531);ack(531);flush();
- check(desktop_input::keyboard_navigation().active(531,transport.environment()),"equipment resumed source ACK missing");
+ check(!keyboard_lease_active(),"equipment parent resume invented ACK");
+ const auto refresh_equipment=[&](){equipment_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count());flush();};
+ refresh_equipment();
+ check(keyboard_lease_active(),"equipment resumed source ACK missing");
  transport.publish_environment({true,false,false,12});flush();
- check(!desktop_input::keyboard_navigation().active(531,transport.environment()),"equipment focus loss kept keys");
+ check(!keyboard_lease_active(),"equipment focus loss kept keys");
  transport.publish_environment({true,true,false,12});flush();
- check(!desktop_input::keyboard_navigation().active(531,transport.environment()),"equipment focus regain invented ACK");
- equipment_draw();submit(532);ack(532);flush();
- ps2::st32(EO+432,0);flush();check(!desktop_input::keyboard_navigation().active(532,transport.environment()),"equipment callback mutation kept permit");
- ps2::st32(EO+432,equipment_inputs[0]);flush();check(!desktop_input::keyboard_navigation().active(532,transport.environment()),"restored callback resurrected ACK");
- equipment_draw();submit(533);ack(533);flush();
+ check(!keyboard_lease_active(),"equipment focus regain invented ACK");
+ refresh_equipment();
+ ps2::st32(EO+432,0);flush();check(!keyboard_lease_active(),"equipment callback mutation kept permit");
+ ps2::st32(EO+432,equipment_inputs[0]);flush();check(!keyboard_lease_active(),"restored callback resurrected ACK");
+ refresh_equipment();
  c.r[16].w[0]=EO;c.r[29].w[0]=EO-64;equipment_hook_0013CD68(c);flush();
- check(!desktop_input::keyboard_navigation().active(533,transport.environment()),"equipment original framework return kept permit");
+ check(!keyboard_lease_active(),"equipment original framework return kept permit");
  c.r[29].w[0]=EO;equipment_hook_00310604(c);
  // Status ID8 owns its exact allocation; both aspect modes are keyboard-only.
  for(bool wide:{false,true}){

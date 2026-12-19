@@ -10,7 +10,6 @@ def oracle(raw, elf, folder):
     planned=planned_sources(raw,elf,('texture_readiness',))
     native=stage.instrument_unit('unit_007C.cpp',planned['unit_007C.cpp'],elf.read_bytes())
     native_body = stage.block(native)
-    assert 'vu::' not in native_body and 'c.vu0' not in native_body
     for kind, text, body in (('raw', source, stage.block(source)), ('native_aot', native, native_body)):
         yield from dispatch_body(kind, stage.source_block(text, *stage.LIFETIME) + body, 'ribbon')
     helper=(raw/'unit_0090.cpp').read_text()

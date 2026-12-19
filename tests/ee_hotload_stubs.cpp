@@ -178,10 +178,14 @@ namespace ps2::at1_card_service {
 void reset() {}
 void state(ps2::state::Stream &s) { s.tag("at1-card"); }
 }
+// Full guest fixtures link the production disc registry for the restart
+// syscall. Lightweight clock and input fixtures still have no disc owner.
+#ifndef AT1_STATE_FIXTURE_WITH_DISC
 namespace ps2::disc {
 bool native_read_current(std::uint64_t) { return false; }
 std::optional<std::uint32_t> native_movie_sector(const std::string &) { return {}; }
 }
+#endif
 namespace ps2::iop::kernel {
 std::vector<Job> scheduled_movie_reads() { return {}; }
 }

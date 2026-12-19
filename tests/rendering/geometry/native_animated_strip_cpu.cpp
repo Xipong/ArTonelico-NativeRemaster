@@ -1,6 +1,7 @@
 #include "../../fixtures/ram_probe.hpp"
 #include "../../fixtures/retail_ee_image.hpp"
 #include "../../fixtures/ee_ram_only.hpp"
+#include "../../fixtures/unrelated_vu0.hpp"
 #include "at1_animated_strip_source.hpp"
 #include "../../native_image_source_fixture.hpp"
 #include <cmath>
@@ -67,7 +68,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
 }
 void putf(unsigned at,float value) {st32(at,std::bit_cast<unsigned>(value));}
 void identity(unsigned at) {for(unsigned i=0;i<16;++i)putf(at+4*i,i%5==0?1.f:0.f);}
-Cpu seed(unsigned count,unsigned variation,unsigned retained_mode,bool native_execution,unsigned resource=0) {
+Cpu seed(unsigned count,unsigned variation,unsigned retained_mode,bool native_execution,unsigned resource=0,bool alternate_vu0=false) {
     ++scene_source::visual_epoch;clock_cycles=kEeClock/60;source_frame=1;
     at1::hud_source::frame_provider.store(+[]()->std::uint64_t{return source_frame;});
     native_mode=native_execution;calls.clear();draws.clear();retail_draws.clear();
@@ -107,13 +108,21 @@ Cpu seed(unsigned count,unsigned variation,unsigned retained_mode,bool native_ex
     screen_source::submit.store(publish);
     Cpu c{};for(unsigned i=1;i<32;++i){c.r[i].d[0]=0x1234000000000000ull+i;c.r[i].d[1]=0x5678000000000000ull+i;}
     set32(c.r[4],env);set32(c.r[5],order);set32(c.r[6],state);set32(c.r[29],stack);set32(c.r[31],returned);
-    c.vu0.vf[0].w[3]=0x3f800000;c.budget=10000000;
+    if(native_execution)c.vu0=vu0_fixture::unrelated(alternate_vu0);
+    else c.vu0.vf[0].w[3]=0x3f800000u;
+    c.budget=10000000;
     return c;
 }
 void invoke(Cpu &c,unsigned pc) {
     pc&=~kUnwind;
     if(native_mode && (pc==0x169470 || pc==0x16bd04))native_image_fixture::seed(descriptor);
-    if(pc>=0x168de8 && pc<0x16bf54)(native_mode?native:raw)(c,pc,0);
+    if(pc>=0x168de8 && pc<0x16bf54) {
+        if(native_mode) {
+            const auto vector_state=c.vu0;
+            native(c,pc,0);
+            check(vu0_fixture::unchanged(vector_state,c.vu0),"native animated strip modified unrelated VU0 state");
+        } else raw(c,pc,0);
+    }
     else if(pc>=0x341f90 && pc<0x342200)rotations(c,pc,0);
     else helpers(c,pc,0);
 }
@@ -163,16 +172,19 @@ void compare(unsigned count,unsigned variation,unsigned kind,unsigned resource=0
     std::vector<std::uint8_t> records(PS2_RAM+objects,PS2_RAM+objects+count*object_bytes);
     std::vector<std::uint8_t> ordering(PS2_RAM+order,PS2_RAM+order+32768);
     const auto matrix=std::vector<std::uint8_t>(PS2_RAM+0xc26930,PS2_RAM+0xc26970);
-    auto next=seed(count,variation,kind,true,resource);finish(next,0x169470);
-    check(next.pc==returned && next.r[29].w[0]==stack,"animated strip source ABI changed");
-    check(calls==expected_calls,"animated strip resource/material order changed");
-    check(draws.size()==expected.size(),"animated strip draw count changed");
-    for(unsigned i=0;i<draws.size();++i)same(expected[i],draws[i]);
-    check(!std::memcmp(records.data(),PS2_RAM+objects,records.size()),"source projected records/depth keys changed");
-    check(!std::memcmp(ordering.data(),PS2_RAM+order,ordering.size()),"source depth sort changed");
-    check(!std::memcmp(matrix.data(),PS2_RAM+0xc26930,64),"source projection restore changed");
-    for(unsigned i=16;i<24;++i)check(old.r[i].d[0]==next.r[i].d[0],"animated callee register changed");
-    check(!flushes && ld32(env)==output && !ld32(env+48),"native animated strip advanced retired cursor");
+    // Run each source input against two different unowned register states.
+    for(const bool alternate:{false,true}) {
+        auto next=seed(count,variation,kind,true,resource,alternate);finish(next,0x169470);
+        check(next.pc==returned && next.r[29].w[0]==stack,"animated strip source ABI changed");
+        check(calls==expected_calls,"animated strip resource/material order changed");
+        check(draws.size()==expected.size(),"animated strip draw count changed");
+        for(unsigned i=0;i<draws.size();++i)same(expected[i],draws[i]);
+        check(!std::memcmp(records.data(),PS2_RAM+objects,records.size()),"source projected records/depth keys changed");
+        check(!std::memcmp(ordering.data(),PS2_RAM+order,ordering.size()),"source depth sort changed");
+        check(!std::memcmp(matrix.data(),PS2_RAM+0xc26930,64),"source projection restore changed");
+        for(unsigned i=16;i<24;++i)check(old.r[i].d[0]==next.r[i].d[0],"animated callee register changed");
+        check(!flushes && ld32(env)==output && !ld32(env+48),"native animated strip advanced retired cursor");
+    }
 }
 void rotations_case() {
     constexpr unsigned source_matrix=0x16d0000,destination=source_matrix+64;
@@ -452,9 +464,9 @@ void camera_owner_case() {
 }
 void retained_case() {
     for(unsigned kind:{1u,2u})for(unsigned variation:{0u,1u,2u,4u,16u,64u,128u})compare(5,variation,kind);
-    for(unsigned mask=0;mask<16;++mask) {
+    for(const bool alternate:{false,true})for(unsigned mask=0;mask<16;++mask) {
         const auto prepare=[&](bool native_execution) {
-            auto c=seed(2,0,1,native_execution);set32(c.r[5],objects);st16(objects+10,12);
+            auto c=seed(2,0,1,native_execution,0,alternate);set32(c.r[5],objects);st16(objects+10,12);
             for(unsigned i=0;i<4;++i) {
                 const auto at=objects+(i/2)*object_bytes+32+(i%2)*48;
                 for(unsigned j=0;j<3;++j)putf(at+j*4,.125f*(i+j+1));
