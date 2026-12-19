@@ -12,6 +12,7 @@ namespace at1::native_ui { struct Canvas; }
 namespace ps2::at1_ui_text {
 bool checkpoint_identity(std::array<std::uint8_t,32> &digest);
 void restore_checkpoint();
+void retire_replaced_heap();
 
 // AT1UI01's static package contract, shared by the UI and name readers.
 inline constexpr unsigned package_max_rows=8192;

@@ -90,6 +90,10 @@ void sync_iop();
 bool load_elf(const std::string &path, std::uint32_t &entry);
 bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry);
 void boot(std::uint32_t entry, const std::vector<std::string> &args);
+// Host-only: retain the checked installed program, not a guest-supplied image.
+bool arm_installed_restart(std::vector<std::uint8_t> image, const std::string &program);
+// EE syscall, serviced only after the current generated call stack unwinds.
+bool request_installed_restart(std::uint32_t path, std::uint32_t argc);
 int run();
 enum class SessionEnd { retain_ram, release_ram };
 int run(SessionEnd end);

@@ -783,6 +783,12 @@ void reset() {
     for (unsigned port = 0; port < 2; ++port)
         at1_native_controller::drive_motors(port, false, 0);
     g_dma[0] = g_dma[1] = Dma{};
+    // Reset transport registers, not the mounted image, writer or file lock.
+    {
+        const std::lock_guard hold(g_card.lock);
+        g_card.address = 0;
+        g_card.term = 0x55;
+    }
     load_card();
 }
 

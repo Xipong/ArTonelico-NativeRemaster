@@ -1050,7 +1050,10 @@ static int run_game(int argc, char **argv) {
             return 2;
         }
         retail_elf.reset();
-        std::vector<std::uint8_t>().swap(boot_bytes);
+        if (!ps2::arm_installed_restart(std::move(boot_bytes), ps2::host::game_program)) {
+            std::fputs("[ee] cannot bind the authenticated installed restart program\n", stderr);
+            return 2;
+        }
         boot_mark("ee-boot");
         ps2::boot(*boot_entry, args);
         if (load_path == "newest") {  // the newest quick save (F5) of this game

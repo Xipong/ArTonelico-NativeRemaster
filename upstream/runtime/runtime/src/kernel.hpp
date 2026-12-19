@@ -23,6 +23,7 @@ void validate_dynamic_blends();
 std::function<void()> alarm_action(int id);
 
 void reset();
+void retire_replaced_heap();
 void start_main_thread(std::uint32_t entry, std::uint32_t gp, std::uint32_t argc, std::uint32_t argv);
 void handle_syscall(Cpu &c, std::uint32_t pc);
 void service(Cpu &c);
