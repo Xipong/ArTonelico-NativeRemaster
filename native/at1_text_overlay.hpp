@@ -26,6 +26,7 @@ struct Counters {
 };
 // Gate startup state-load, quicksave/load AND warm reset before any EE/RAM change.
 bool state_requires_cold_boot();
+void retire_replaced_heap();
 // Live F5/F8 only. Both timelines must already own the same immutable
 // presentation profile; never bootstrap a cold process from guest RAM.
 bool checkpoint_identity(std::array<std::uint8_t,32> &digest);

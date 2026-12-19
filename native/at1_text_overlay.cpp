@@ -1371,6 +1371,16 @@ bool checkpoint_identity(Hash &digest) {
     digest=profile.finish();
     return true;
 }
+void retire_replaced_heap() {
+    config.guest_blob=0;
+    config.heap_declined=false;
+    config.font_proof=config.blob_proof={};
+    pending={};active={};selected={};slots={};
+    actor_source.revoke();balloon_draw={};
+    at1_name_text::reset_timeline();
+    at1_ui_text::retire_replaced_heap();
+}
+
 void checkpoint_state(state::Stream &s) {
     s.tag("ru-evd");
     auto base=config.guest_blob;

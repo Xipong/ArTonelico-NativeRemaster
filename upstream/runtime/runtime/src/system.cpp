@@ -56,6 +56,7 @@
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
 #include "at1_text_overlay.hpp"
+#include "at1_retail_elf.hpp"
 #include "at1_sha256.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_widescreen.hpp"
@@ -88,6 +89,7 @@
 #include <initializer_list>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -140,6 +142,13 @@ namespace {
 constexpr std::int64_t kMaxSlice = 20000;
 
 bool boot_started = false;
+struct InstalledRestart {
+    std::vector<std::uint8_t> image;
+    std::string program;
+    std::optional<disc::Entry> entry;
+    bool pending = false;
+};
+InstalledRestart installed_restart;
 bool native_labels_cold_boot() {
     // Lazy caption loading must not allow a pre-hook state restore to bypass
     // the cold-process contract. The first normal ELF load is still permitted.
@@ -467,6 +476,7 @@ std::uint64_t scheduled_at(int event) {
 }
 
 bool preempt(Cpu &c) {
+    if (installed_restart.pending) return true;
     refill(c, run_due_events());
     return g_halted || g_state_request || kernel::must_unwind();
 }
@@ -811,6 +821,8 @@ bool load_state(const std::string &path) {
 
 std::uint64_t frame_count() { return g_frames; }
 
+static bool install_elf_image(std::span<const std::uint8_t> data, std::uint32_t &entry, bool replace_all);
+
 bool load_elf(const std::string &path, std::uint32_t &entry) {
     std::ifstream file(os::path(path), std::ios::binary);
     if (!file) return false;
@@ -823,6 +835,10 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
         std::fprintf(stderr, "[elf] cannot reload: %s\n", error);
         return false;
     }
+    return install_elf_image(data, entry, false);
+}
+
+static bool install_elf_image(std::span<const std::uint8_t> data, std::uint32_t &entry, bool replace_all) {
     if (data.size() < 52 || std::memcmp(data.data(), "\x7f" "ELF", 4) != 0) return false;
     const auto u32 = [&](std::size_t o) { std::uint32_t v; std::memcpy(&v, data.data() + o, 4); return v; };
     const auto u16 = [&](std::size_t o) { std::uint16_t v; std::memcpy(&v, data.data() + o, 2); return v; };
@@ -862,9 +878,14 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
         at1_fastboot::session().cancel();
     // The validated overlay owns these bytes. Only the surviving ranges
     // can require a capture from the retiring graphics timeline.
-    for(const auto &segment:segments)
-        if(!segment.scratch)ram_overwrite(segment.at,std::max(segment.filesz,segment.memsz));
+    if (replace_all) ram_overwrite(0, kRamSize);
+    else for (const auto &segment : segments)
+        if (!segment.scratch) ram_overwrite(segment.at, std::max(segment.filesz, segment.memsz));
     retire_native_timeline(true);
+    if (replace_all) {
+        fill_ram(0, 0, kRamSize);
+        std::memset(g_spr, 0, kScratchpadSize);
+    }
     entry = u32(24);
     // The zero fill of every segment comes first and the file contents after it, so a later segment's zero fill (Tekken 5's
     // overlay area is a 24 MiB segment with no file contents that lies over its own loader code) never wipes the contents of an
@@ -905,23 +926,26 @@ void request_iop_sync() {
     if (g_cpu.budget > 64) set_budget(g_cpu, 64);
 }
 
-void boot(std::uint32_t entry, const std::vector<std::string> &args) {
+static void boot_machine(std::uint32_t entry, const std::vector<std::string> &args, bool replace_guest) {
     // The native host already mounted and checked its layout before loading
     // the ELF. Keep those exact component handles through guest boot.
     if (!g_options.game_data_dir.empty() && !disc::is_open())
         throw std::runtime_error("native component data was not mounted before boot");
-    if (const auto *error = timeline_admission_error(TimelineOperation::boot))
-        throw std::runtime_error(error);
+    if (!replace_guest) {
+        if (const auto *error = timeline_admission_error(TimelineOperation::boot))
+            throw std::runtime_error(error);
+    }
     if (boot_started) {
         at1_desktop_pointer::session().cancel();
         at1_fastboot::session().cancel();
     }
     reset_native_input();
-    retire_native_timeline(true);
+    if (!replace_guest) retire_native_timeline(true);
     at1_encounter_gauge::field_resources.store(at1_archive_io::warm_battle_resources,std::memory_order_release);
     boot_started = true;
     at1_native_resources::session().reset();
     hw::reset();
+    if (replace_guest) kernel::retire_replaced_heap();
     kernel::reset();
 
     iop::set_trace(g_options.trace_iop_modules, g_options.trace_iop_hle);
@@ -948,6 +972,68 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     // widescreen frame owner and pointer receipts before the first VBlank.
     at1_desktop_pointer::session().reset_timeline(renderer::reset_source_timeline(g_frames + 1));
     schedule(hw::kEventVblank, frame_cycles(), vblank);
+}
+
+void boot(std::uint32_t entry, const std::vector<std::string> &args) {
+    boot_machine(entry, args, false);
+}
+
+bool arm_installed_restart(std::vector<std::uint8_t> image, const std::string &program) {
+    // The host can arm once, after authenticating the ELF it actually loaded,
+    // before guest execution. Normal load_elf/load_state keep their admission.
+    if (boot_started || installed_restart.entry || RetailElf(image).bytes().empty()) return false;
+    const auto entry = disc::find(program);
+    if (!entry || entry->directory || !entry->component || entry->size != image.size()) return false;
+    installed_restart = {std::move(image), program, entry, false};
+    return true;
+}
+
+bool request_installed_restart(std::uint32_t path, std::uint32_t argc) {
+    if (argc || !installed_restart.entry || installed_restart.pending ||
+        installed_restart.entry->mount != disc::mount_revision())
+        return false;
+    const auto base = physical(path);
+    if (!base || base >= kRamSize) return false;
+    std::string name;
+    for (unsigned i = 0; i < 128 && base + i < kRamSize; ++i) {
+        const auto ch = ld8(base + i);
+        if (!ch) {
+            // Resolve through the mounted catalogue, never the host filesystem.
+            const auto target = disc::find(name);
+            if (!target || target->directory || target->mount != installed_restart.entry->mount ||
+                target->component != installed_restart.entry->component) return false;
+            installed_restart.pending = true;
+            return true;
+        }
+        name.push_back(static_cast<char>(ch));
+    }
+    return false;
+}
+
+static void restart_installed_machine() {
+    installed_restart.pending = false;
+    if (installed_restart.entry->mount != disc::mount_revision() ||
+        RetailElf(installed_restart.image).bytes().empty())
+        throw std::runtime_error("installed restart lost its authenticated source");
+    if (!flush_memory_card())
+        throw std::runtime_error("installed restart could not persist the memory card");
+    // All guest time and work are replaced; the outer host frame stream stays
+    // monotonic (input script, recorder, window and launcher remain attached).
+    std::uint32_t entry = 0;
+    if (!install_elf_image(installed_restart.image, entry, true))
+        throw std::runtime_error("installed restart rejected its boot ELF");
+    at1_text::retire_replaced_heap();
+    g_events.clear();
+    g_base = g_iop_synced = 0;
+    g_given = g_cpu.budget = 0;
+    g_resumed = g_state_request = g_file_state_request = false;
+    std::memset(g_vu0_code, 0, sizeof g_vu0_code);
+    std::memset(g_vu0_mem, 0, sizeof g_vu0_mem);
+    std::memset(iop::ram_ptr(0), 0, iop::kRamSize);
+    boot_machine(entry, {installed_restart.program}, true);
+    set_budget(g_cpu, kMaxSlice);
+    std::fprintf(stderr, "[ee] restarted installed program at host frame %llu\n",
+                 static_cast<unsigned long long>(g_frames));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1055,10 +1141,15 @@ int run(SessionEnd end) {
     // boot/load already retired the old timeline. A loaded checkpoint can
     // own a suspended effect whose first resumed leaf still needs its receipt.
     Cpu &c = g_cpu;
-    const std::uint64_t started_at = now();  // for the share of waiting loops skipped (hw.cpp)
+    std::uint64_t started_at = now();  // for the share of waiting loops skipped (hw.cpp)
     if (!g_resumed) set_budget(c, kMaxSlice);
     time_frames();
     while (!g_halted) {
+        if (installed_restart.pending) {
+            restart_installed_machine();
+            started_at = now();
+            continue;
+        }
         core_sample(Who::Emulation);
         if (g_state_request) {
             g_state_request = false;

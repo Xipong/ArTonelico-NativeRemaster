@@ -150,14 +150,14 @@ bool checkpoint_identity(std::array<std::uint8_t,32> &digest) {
     digest=state.package_digest;
     return true;
 }
-void restore_checkpoint() {
+void retire_replaced_heap() {
     // Keep cold data, discard the outgoing timeline's pointers and proofs.
     // The EVD owner republishes only choices proved against restored RAM.
     state.dynamic_sources.clear();
     state.dynamic_pointers.clear();
     state.targets.resize(state.static_sources.size());
     for(auto &t:state.targets){t.pointer=0;t.target_proof={};}
-    for(auto &page:state.help_pages)page.layout_proof={};
+    for(auto &page:state.help_pages){page.pointer=0;page.layout_proof={};}
     state.font_proof={};
     state.scopes.clear();
     state.copies={};
@@ -169,6 +169,9 @@ void restore_checkpoint() {
     state.flow_cache.clear();
     state.skill_flow_profiles.clear();
     state.base=0;
+}
+void restore_checkpoint() {
+    retire_replaced_heap();
     std::string why;
     if(!publish(at1_text::external_text_address(state.pool_offset,state.blob.size()),why))
         throw std::runtime_error(why);
