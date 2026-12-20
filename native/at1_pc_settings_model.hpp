@@ -424,7 +424,7 @@ inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale l
     case Command::language:
         if(!v.language_managed)return pending("language.no_package",U"Language: unavailable",U"Язык: недоступен",U"言語: 変更不可",v.language_pending);
         return v.next_russian?
-            pending("language.russian",U"Language: Russian opening",U"Язык: русский пролог",U"言語: ロシア語（序章）",v.language_pending):
+            pending("language.russian",U"Language: Russian",U"Язык: русский",U"言語: ロシア語",v.language_pending):
             pending("language.japanese",U"Language: Japanese",U"Язык: японский",U"言語: 日本語",v.language_pending);
     case Command::cursor: {
         if(!v.cursor)return label("cursor.size.auto");

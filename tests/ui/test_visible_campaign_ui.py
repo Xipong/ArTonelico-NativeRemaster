@@ -137,6 +137,29 @@ def test_visible_source_copies_have_their_own_translations(authored):
         assert authored['targets'][key(offset)]['parts'] == [short]
 
 
+def test_crafting_static_prompt_families_use_the_campaign_package(authored, retail):
+    data, segments, _ = retail
+    # Four nine-entry retail prompt groups: the default speaker and three
+    # character voices. Formatted messages use a different producer path.
+    active = set()
+    for pos in range(0x7bcfb0, 0x7bd038, 4):
+        pointer, = struct.unpack_from('<I', data, pos)
+        offset, = [
+            file_start + pointer - va
+            for file_start, va, size, _ in segments
+            if va <= pointer < va + size
+        ]
+        end = data.index(0, offset)
+        original = data[offset:end].decode('cp932')
+        if '%s' not in ui.tokens(original):
+            active.add(offset)
+    assert len(active) == 27
+    active.update((0x9609e8, 0x960a88, 0x960aa8, 0x960ac8, 0x960ae0))
+    rows, _ = compiled_rows(authored, data, active)
+    for source, target in rows.values():
+        assert source != target
+
+
 def test_rest_message_uses_the_embedded_dialogue_source(authored, retail):
     data, segments, read = retail
     offset = 0x93a438
