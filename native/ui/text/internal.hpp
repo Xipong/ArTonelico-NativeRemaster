@@ -175,6 +175,6 @@ bool fit_centered_widget(const Cpu &c,const Target &t,Scope &s);
 void metric(Cpu &c,std::uint32_t pc);
 void end(Cpu &c,std::uint32_t pc);
 bool ensure_published(Cpu &c,std::uint32_t pc);
-void save_location_text(Cpu &c);
+void save_slot_text(Cpu &c);
 
 } // namespace ps2::at1_ui_text::detail

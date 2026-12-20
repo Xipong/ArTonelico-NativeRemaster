@@ -14,7 +14,7 @@ using namespace detail;
 bool observe(Cpu &c,std::uint32_t pc) {
     if(!state.configured)return false;
     switch(pc) {
-    case 0x12d638:save_location_text(c);return false;
+    case 0x12d638:save_slot_text(c);return false;
     case 0x19be8c:case 0x2d94a8:case 0x19bf4c:case 0x19bf84:case 0x19bf9c:
     case 0x19bfb4:case 0x19c010:case 0x19c018:pickup_observe(c,pc);return false;
     default:break;
