@@ -19,7 +19,7 @@ from compile_native_text_overlay import (BINDING, ASCII_SPECIAL, VIRTUAL_ASCII, 
 MAGIC = b'AT1UI01\0'
 ROW = struct.Struct('<4I')
 MAX_PACKAGE = 32 << 20
-MAX_STATIC_ROWS = 8192
+MAX_STATIC_ROWS = 10240  # AT1UI01 static-row contract; keep the runtime limit in sync.
 # UI-only authoring hint; normalize to the owned ASCII blank on package load.
 # This is not a new font glyph or a guest/story control.
 JOIN_SPACE_PAIR = b'\xf0\xa2'
