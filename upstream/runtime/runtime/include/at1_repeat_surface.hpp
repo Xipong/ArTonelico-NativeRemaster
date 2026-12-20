@@ -126,7 +126,7 @@ void prepare_repeat_surface(std::span<Mesh> section) {
         if(wraps_s && wraps_t)break;
     }
     if(!wraps_s || !wraps_t)return;
-    std::map<Vector,std::size_t> owners;
+    std::map<std::array<Vector,2>,std::size_t> owners;
     std::vector<std::size_t> parent(section.size());
     const auto root=[&](std::size_t i) {
         while(parent[i]!=i) {parent[i]=parent[parent[i]];i=parent[i];}
@@ -143,11 +143,22 @@ void prepare_repeat_surface(std::span<Mesh> section) {
             mesh=std::move(original);
         }
         if(mesh->topology!=WorldTopology::strip)continue;
+        // The reprojection proof compares whole edges. Point contacts alone
+        // must not mix light or let an unrelated strip veto a genuine seam.
+        const auto join_edge=[&](const Vector &a,const Vector &b) {
+            const auto [it,inserted]=owners.try_emplace(a<b ? std::array{a,b} : std::array{b,a},i);
+            if(!inserted)parent[root(i)]=root(it->second);
+        };
+        WorldVertex a{},b{};
         for(unsigned j=0;j<mesh->count;++j) {
             const auto v=mesh->vertex(j);
-            if(!valid_vertex(v))continue;
-            const auto [it,inserted]=owners.emplace(v.local,i);
-            if(!inserted)parent[root(i)]=root(it->second);
+            if(j>=2 && valid_vertex(a) && valid_vertex(b) && valid_vertex(v) &&
+               a.local!=b.local && b.local!=v.local && a.local!=v.local) {
+                join_edge(a.local,b.local);
+                join_edge(b.local,v.local);
+                join_edge(v.local,a.local);
+            }
+            a=b;b=v;
         }
     }
     std::vector<std::vector<Mesh*>> groups(section.size());

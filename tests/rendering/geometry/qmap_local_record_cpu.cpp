@@ -281,15 +281,26 @@ void repeated_relief() {
         }
         return Mesh{mesh};
     };
-    std::vector<Mesh> shapes{make(0,false,0),make(0,true,.25f),make(8,true,0)};
+    // The third strip touches vertex 1 of the first two but shares no edge.
+    std::vector<Mesh> shapes{make(0,false,0),make(0,true,.25f),make(1,true,0),make(8,true,0)};
+    const auto point_only=shapes[2].geometry;
     const auto original=shapes.front().geometry;
     hip_scene::prepare_repeat_surface(std::span(shapes));
     const auto &left=shapes[0].geometry->repeat_surface,&right=shapes[1].geometry->repeat_surface;
-    check(left && right && !shapes[2].geometry->repeat_surface,"missed seam or changed disconnected mesh");
+    check(left && right && !shapes[3].geometry->repeat_surface,"missed seam or changed disconnected mesh");
+    check(shapes[2].geometry==point_only && !point_only->repeat_surface,
+          "point-only contact merged unrelated repeat surfaces");
     for(unsigned i=0;i<2;++i)
         check(left->vertex(i).uv==right->vertex(i).uv && left->vertex(i).extra[0]==96 &&
               left->vertex(i).local==original->vertex(i).local,"repeat edge split");
     check(original->vertex(0).extra[0]==128 && !original->repeat_surface,"source stream modified");
+    auto translucent=std::make_shared<WorldGeometry>(*point_only);
+    for(unsigned i=0;i<translucent->count;++i)translucent->vertices[i].extra[3]=64;
+    shapes[2].geometry=translucent;
+    hip_scene::prepare_repeat_surface(std::span(shapes));
+    check(shapes[0].geometry->repeat_surface && shapes[1].geometry->repeat_surface &&
+          shapes[2].geometry==translucent && !translucent->repeat_surface,
+          "unrelated translucent strip vetoed an opaque repeat edge");
     shapes[1]=make(0,true,1);
     hip_scene::prepare_repeat_surface(std::span(shapes));
     check(!shapes[0].geometry->repeat_surface && !shapes[1].geometry->repeat_surface,
