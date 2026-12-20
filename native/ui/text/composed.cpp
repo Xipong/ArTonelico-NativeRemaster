@@ -178,6 +178,83 @@ bool begin_crafting_heading(const Cpu &c,std::uint32_t o) {
         }
     return false;
 }
+namespace {
+constexpr unsigned salon_scratch=0x897670, salon_table=0x897048;
+constexpr unsigned salon_prices[]={0xa3de00,0xa3dfd0,0xa3e1c8,0xa3e3d0};
+bool salon_code() {
+    return ld32(0x2df5d4)==0x0c04c9fd && ld32(0x2df5d8)==0x03a0202d &&
+           ld32(0x2df5fc)==0x8de50018 && ld32(0x2df600)==0x0c0f5a46 &&
+           ld32(0x2df604)==0x03a0302d && ld32(0x2df6c8)==0x0c04fcf0 &&
+           ld32(0x2df6cc)==0x240a0001 && ld32(0x13f3c0)==0x27bdfff0;
+}
+bool salon_kind(unsigned owner,unsigned kind) {
+    return kind<std::size(salon_prices) && span(owner,0x87a) &&
+           ld16(owner+0x878)==kind && ld32(salon_table+0x4c*kind+0x18)==salon_prices[kind];
+}
+}
+void salon_price_observe(const Cpu &c,unsigned pc) {
+    auto &pending=state.salon_price;
+    const auto sp=c.r[29].w[0],owner=c.r[18].w[0];
+    if(pc==0x2df6d0) {
+        if(pending.cpu==&c && pending.sp==sp)pending={};
+        return;
+    }
+    if(pc==0x2df6c8) {
+        if(pending.cpu!=&c || pending.sp!=sp || pending.owner!=owner || pending.jp.empty() || pending.ru.empty() ||
+           !salon_kind(owner,pending.kind) || !salon_code() ||
+           c.r[4].d[0]!=salon_scratch || c.r[5].d[0]!=1 ||
+           c.r[10].d[0]!=1 || c.r[31].d[0]!=0x2df6d0 || !equal(salon_scratch,pending.jp))
+            pending={};
+        else pending.enqueued=true;
+        return;
+    }
+    if(pc==0x2df5d4) {
+        pending={};
+        if(state.mode!=at1_text::Mode::present || !state.proportional ||
+           c.r[28].d[0]!=0xa7ea70 || c.r[31].d[0]!=0x2df5dc || c.r[4].d[0]!=sp ||
+           (sp&15) || !span(sp,64) || !span(owner,0x87a) || !salon_code() ||
+           c.r[5].d[0]>0x7fffffffu)return;
+        const auto kind=ld16(owner+0x878);
+        if(salon_kind(owner,kind))pending={&c,owner,sp,kind,c.r[5].w[0],0,{},{},false};
+        return;
+    }
+    auto amount_witness=std::move(pending);pending={};
+    if(amount_witness.cpu!=&c || amount_witness.sp!=sp || amount_witness.owner!=owner ||
+       state.mode!=at1_text::Mode::present || !state.proportional ||
+       c.r[28].d[0]!=0xa7ea70 || c.r[31].d[0]!=0x2df608 || c.r[4].d[0]!=salon_scratch ||
+       c.r[6].d[0]!=sp || !span(sp,64) || (sp&15) || !span(owner,0x87a) || !salon_code())return;
+    const auto kind=ld16(owner+0x878);
+    if(kind!=amount_witness.kind || !salon_kind(owner,kind) || c.r[5].d[0]!=salon_prices[kind])return;
+    const auto row=find_source(salon_prices[kind]);
+    if(row==state.targets.size())return;
+    const auto &t=state.targets[row];
+    if(t.external || t.format!=1 || !equal(t.source,t.original))return;
+    const auto price=recipe_number(sp,10);
+    if(price.empty() || price[0]!=0x82)return;
+    std::uint64_t value=0;
+    for(std::size_t i=1;i<price.size();i+=2)value=value*10+price[i]-0x4f;
+    if(value!=amount_witness.amount)return;
+    const std::array<const Bytes*,1> slots{&price};
+    auto jp=recipe_expand(t.original,slots,234);
+    auto ru=recipe_expand(t.target,slots,234);
+    if(jp.empty() || ru.empty())return;
+    pending={&c,owner,sp,kind,amount_witness.amount,row,std::move(jp),std::move(ru),false};
+}
+
+std::size_t take_salon_price(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru) {
+    auto &p=state.salon_price;
+    const auto none=state.targets.size();const auto sp=c.r[29].w[0];
+    if(source!=salon_scratch || p.cpu!=&c || !p.enqueued || sp+128!=p.sp ||
+       !span(sp,128) || ld64(sp+48)!=p.owner || ld64(sp+104)!=0x13f3d8 ||
+       ld64(sp+112)!=0x2df6d0 || !copy_frame(c))return none;
+    auto witness=std::move(p);p={};
+    if(witness.row>=none || !salon_kind(witness.owner,witness.kind) || !salon_code() ||
+       !equal(salon_scratch,witness.jp))return none;
+    const auto &t=state.targets[witness.row];
+    if(!equal(t.source,t.original))return none;
+    jp=std::move(witness.jp);ru=std::move(witness.ru);return witness.row;
+}
+
 std::size_t take_recipe_copy(const Cpu &c,std::uint32_t source,Bytes &jp,Bytes &ru) {
     const auto &pending=state.recipe;const auto sp=c.r[29].w[0];
     if(!pending.owner || source!=pending.source || !span(sp,112) || !copy_frame(c))return state.targets.size();

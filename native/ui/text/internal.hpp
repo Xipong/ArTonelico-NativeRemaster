@@ -65,6 +65,15 @@ struct RecipeMessage {
     std::size_t format{},name{};
     Bytes jp,ru;
 };
+struct SalonPrice {
+    const Cpu *cpu{};
+    unsigned owner{},sp{},kind{},amount{};
+    std::size_t row{};
+    Bytes jp,ru;
+    bool enqueued{};
+};
+void salon_price_observe(const Cpu &,unsigned);
+std::size_t take_salon_price(const Cpu &,unsigned,Bytes &,Bytes &);
 struct PickupMessage {
     const Cpu *cpu{};
     unsigned sp{},show{},full_show{},dest{},item{},quantity{},name{},format{};
@@ -91,6 +100,7 @@ struct State {
     std::vector<Scope> scopes;
     std::array<CopyBinding,copy_count> copies{};std::uint64_t copy_generation{};
     RecipeMessage recipe,heading,crafting_heading;
+    SalonPrice salon_price{};
     PickupMessage pickup;
     bool heading_ready{};
     Target composed_draw;
