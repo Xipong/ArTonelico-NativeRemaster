@@ -156,6 +156,24 @@ int main() {
     prepare_prose_quotes(t);
     assert(t.replacement==lower(U"«Да»,"));
     assert(plan_layout(t,common_text).advances==std::vector<std::uint32_t>(5,10));
+    // A source-owned button sprite is not a foreign glyph: keep the
+    // original four command bytes and render the adjacent quotes at their
+    // measured width rather than through the full-width stock tile.
+    auto button=quoted;
+    button.insert(button.end()-1,{'I','M','0','0'});
+    t.replacement=button;
+    prepare_prose_quotes(t);
+    auto native_button=lower(U"«Да»,");
+    native_button.insert(native_button.end()-1,{'I','M','0','0'});
+    assert(t.replacement==native_button);
+    st32(0x58dfc8,0x413430);
+    put16(0x413430+10,20);put16(0x413430+12,22);
+    // Use real icon dimensions and a normal dialogue glyph cell.
+    put16(text+22,352);put16(text+24,352);g_ram[text+30]=16;
+    config.metrics[kCloseQuoteIndex]={6,5};
+    const auto icon=plan_layout(t,text);
+    assert(icon.layout==native_button && icon.offsets.size()==5 && icon.advances[3]==88);
+    put16(text+22,24);put16(text+24,24);
     const auto unchanged=[&](Bytes mixed) {
         t.replacement=mixed;
         prepare_prose_quotes(t);
@@ -166,6 +184,8 @@ int main() {
     auto foreign=quoted;foreign.insert(foreign.end()-1,{0x82,0xa0});unchanged(foreign);
     auto unmatched=quoted;unmatched.erase(unmatched.begin()+6,unmatched.begin()+8);unchanged(unmatched);
     auto special=quoted;special.insert(special.begin(),{'#','1','M'});unchanged(special);
+    auto unknown_image=button;unknown_image[unknown_image.size()-2]='F';unchanged(unknown_image);
+
     // Original Japanese metrics and kinsoku punctuation remain source-native.
     // Here two fullwidth glyphs fit per row: the comma travels with its owner.
     g_ram[text+30]=2;
