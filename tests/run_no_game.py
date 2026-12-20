@@ -86,6 +86,9 @@ VULKAN = (
     "tests/rendering/presentation/test_present_capture.py",
     "tests/rendering/textures/test_native_texture_cache.py",
 )
+if sys.platform.startswith("linux"):
+    RUNTIME += ("tests/ui/test_portable_guest_font.py",)
+
 GROUPS = {"core": CORE, "runtime": RUNTIME, "vulkan": VULKAN}
 
 
