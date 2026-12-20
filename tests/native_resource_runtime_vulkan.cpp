@@ -471,8 +471,15 @@ void offscreen_surface(bool full_rgb=false) {
     need(got==serial,"capture triangles changed color with batch frontier");
     need(joined_depth==read_crossed_depth(),"capture triangles changed native depth with batch frontier");
     ps2::state::Writer saved;surface_state(saved);
+    // Cold-load the live guest owners without the higher-numbered binding
+    // retained by that GPU checkpoint. There is no parked strip yet.
+    target::retire(other->object);
     restore_display(nullptr);
+    resources::detail::next_surface.store(lease->depth.value+1);
     ps2::state::Reader input(saved.out.data(),saved.out.size());surface_state(input);
+    const auto fresh=target::create(other->object,2,other->spec);
+    need(fresh->color.value>other->depth.value,"new surface aliases a restored renderer-only binding");
+    target::retire(fresh->object);
     flush_until(PresentationClock::time_point::max());wait_idle();
     read=hw::scene_read_color(lease->color.value);
     std::vector<U> restored;
