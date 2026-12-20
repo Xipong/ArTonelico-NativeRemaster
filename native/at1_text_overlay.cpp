@@ -480,8 +480,16 @@ void prepare_prose_quotes(Target &target) {
         if(b[i]<128) {
             const std::string_view tail(reinterpret_cast<const char*>(b.data()+i),b.size()-i);
             const auto token=at1_story_controls::ink_control(tail,target.grammar);
-            if(!token)return;
-            i+=token.consumed;
+            if(token) {
+                i+=token.consumed;
+                continue;
+            }
+            // Source authentication already validated the control stream.
+            // A button sprite owns no font slot and stays on its original
+            // renderer; it does not make the surrounding prose foreign ink.
+            const auto image=at1_story_controls::parse(b,i,target.grammar);
+            if(image.kind!=at1_story_controls::Kind::image)return;
+            i+=image.consumed;
             continue;
         }
         const auto pair=std::uint16_t(b[i]*256u+b[i+1]);
