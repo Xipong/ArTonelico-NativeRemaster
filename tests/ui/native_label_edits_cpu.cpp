@@ -369,6 +369,50 @@ int main() {try {
         check(classic.x==wide.x && classic.y==wide.y && classic.rgba==wide.rgba &&
               classic.rgba==other.rgba,"placement changed ink or source origin");
     }
+    {
+        // Each live craft heading has a different formatter and widget but
+        // uses the same stock type-16 centered draw, with the original plate
+        // anchoring the text. A proportionally spaced run keeps that anchor.
+        constexpr unsigned object=sp+656,owner=0x1900000,cell=288,origin=1728*16;
+        const labels::Bytes jp{0x82,0xa0,0x82,0xa0,0},ru{0x82,0x60,0x82,0x60,0x82,0x60,0};
+        labels::state.proportional=true;
+        labels::state.metrics={{0x8260,{12,12}}};
+        labels::state.targets.assign(2,{});
+        for(unsigned n=0;n<2;++n){
+            auto &t=labels::state.targets[n];
+            t.source=0x1760000+n*8;t.original=jp;
+            copy_to_ram(t.source,jp.data(),jp.size());
+        }
+        st64(sp+2216,0x1163f4);st64(sp+2240,owner);st64(sp+2256,0x11907c);
+        st32(0x119074,0x0c0458ec);st32(0x1163ec,0x0c045962);
+        st32(0x116560,0xae320000);st32(0x117638,0x0c04c8cf);
+        st8(object+4,17);st8(object+31,255);st8(object+30,13);
+        st16(object+22,cell);st16(object+24,cell);st16(object+174,100);st16(object+176,100);
+        constexpr unsigned authored_x[]={311,225,218};
+        unsigned n=0;
+        for(const auto &route:labels::crafting_headings) {
+            const auto source=owner+route.source_offset;
+            const auto anchor=origin+authored_x[n++]*16;
+            st16(route.widget+4,std::uint16_t((anchor-origin)/16));st16(route.widget+12,16);
+            st32(route.widget+24,source);st32(object,source);st32(object+8,anchor);
+            st64(sp+2272,route.draw_return);copy_to_ram(source,jp.data(),jp.size());
+            st32(route.call,0x0c0f5a46);st32(route.call+4,0x24a50000|(route.format&0xffff));
+            st32(route.call+8,0x26100000|((route.widget-96)&0xffff));st32(route.call+12,0xae110078);
+            st32(route.draw_return-8,0x0c046418);
+            labels::state.crafting_heading={owner,sp+2288,source,route.draw_return,route.call,0,1,jp,ru};
+            Cpu c{};c.r[21].d[0]=route.widget;c.r[22].d[0]=origin;c.r[28].d[0]=0xa7ea70;
+            c.r[29].d[0]=sp;c.r[31].d[0]=0x117640;
+            check(labels::begin_crafting_heading(c,object),"authenticated crafting heading refused");
+            // Retail begins at anchor-3*cell/2; native measures 2*cell
+            // because the first two advances are half a cell each.
+            check(ld32(object+8)==anchor+cell/2,"composed heading lost the stock center when glyph advances narrowed");
+            c.r[16].d[0]=object;c.r[29].d[0]=sp-2160;
+            labels::end(c,0x1324fc);
+            check(ld32(object+8)==anchor && ld16(object+22)==cell && ld32(object)==source &&
+                  labels::equal(source,jp) && labels::state.composed_saved.empty(),
+                  "composed heading did not restore the authored center, cell and source");
+        }
+    }
     std::cout<<"Native label startup, ownership and UTF-8 paint OK\n";
     return 0;
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}

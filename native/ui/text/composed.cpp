@@ -115,10 +115,11 @@ void commit_recipe_heading(const Cpu &c,std::uint32_t pc) {
     if(!state.heading_ready)state.heading={};
 }
 bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
-                           std::size_t row,Bytes bytes,unsigned max_width=0);
+                           std::size_t row,Bytes bytes,unsigned max_width=0,
+                           std::span<const std::uint8_t> original={});
 
 bool draw_recipe_heading(const Cpu &c,std::uint32_t o,const RecipeMessage &h) {
-    return draw_composed_heading(c,o,h.source,h.format,h.ru);
+    return draw_composed_heading(c,o,h.source,h.format,h.ru,0,h.jp);
 }
 bool begin_recipe_heading(const Cpu &c,std::uint32_t o) {
     if(!state.heading_ready || c.r[31].w[0]!=0x117640 || c.r[21].w[0]!=0x427e60)return false;
@@ -323,11 +324,12 @@ std::size_t take_pickup_copy(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru) {
     jp=std::move(witness.jp);ru=std::move(witness.ru);return fmt;
 }
 bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
-                           std::size_t row,Bytes bytes,unsigned max_width) {
+                           std::size_t row,Bytes bytes,unsigned max_width,
+                           std::span<const std::uint8_t> original) {
     const auto sp=c.r[29].w[0];
     if(!binding() || c.r[28].w[0]!=0xa7ea70 || !state.composed_saved.empty() ||
        state.scopes.size()>=64 || bytes.size()>511 || !recipe_plain_name(bytes))return false;
-    Target draw;draw.target=std::move(bytes);
+    Target draw;draw.source=source;draw.target=std::move(bytes);
     for(std::uint32_t i=0;i+1<draw.target.size();i+=2)draw.ordinary.push_back(i);
     if(!admission(draw,o))return false;
     // The Type 15/16 objects live at SP+464/656. Borrow the disjoint
@@ -354,6 +356,10 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
     const auto *scratch=ram_access_range(draw.pointer,draw.target.size());
     state.composed_saved.assign(scratch,scratch+draw.target.size());
     state.scopes.push_back(scope);
+    // The source-proven recipe formatter owns a type-16 caption, not an
+    // inventory or reward row. Apply the same stock-anchor correction as for
+    // static text after saving the scope and before publishing the glyphs.
+    if(!original.empty())(void)fit_centered_widget(c,draw,original,state.scopes.back());
     copy_to_ram(draw.pointer,draw.target.data(),draw.target.size());
     st32(o,draw.pointer);
     if(scope.caption_cell)st16(o+22,cell);
