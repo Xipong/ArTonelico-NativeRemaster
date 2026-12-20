@@ -170,6 +170,7 @@ void retire_replaced_heap() {
     state.font_proof={};
     state.scopes.clear();
     state.copies={};
+    state.salon_price={};
     state.recipe=state.heading=state.crafting_heading={};
     state.pickup={};
     state.heading_ready=false;
