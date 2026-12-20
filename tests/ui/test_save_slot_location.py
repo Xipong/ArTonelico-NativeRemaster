@@ -26,12 +26,19 @@ def part(unit, start, end):
 
 
 def save_slices(elf, output):
-    profile = shared.ins.PROFILE
+    from native_plan import NativePlan
+    plan = NativePlan()
+    shared.ins.ui(plan, elf, stages=())
+    # Use the actual source-bound plan as admission for the raw instruction
+    # slice. The single pre-instruction callback remains the production owner.
+    event, = (e for e in plan.events if e[:2] == ('before', '0012D638'))
+    assert event[2:] == ('0C04B0A9', 'at1_ui_text.hpp',
+                         'ps2::at1_ui_text::observe', 'continue', 'cpu', 'pc')
     source = lambda unit: (shared.GENERATED/f'unit_{unit}.cpp').read_text()
     stock = source('000B')
-    localized = shared.ins.instrument_save_location(stock, profile.validate(elf))
-    assert localized.removeprefix('#include "at1_ui_text.hpp"\n').replace(
-        '    ps2::at1_ui_text::observe(c, 0x0012D638u);\n', '', 1) == stock
+    label = 'L_0012D638:\n'
+    assert stock.count(label) == 1
+    localized = stock.replace(label, label + '    ps2::at1_ui_text::observe(c, 0x0012D638u);\n', 1)
     lookup = part(source('0083'), 0x30d2c4, 0x30d32c)
     renderer = part(stock, 0x12c2a4, 0x12c36c)
     fade = part(source('0004'), 0x1138f4, 0x113900)
@@ -65,19 +72,11 @@ def save_slices(elf, output):
     )
 
 
-def test_qa_save_location_reaches_original_draw_consumer(tmp_path):
-    archive = os.environ.get('AT1_QA_CARD_ARCHIVE')
-    if not archive or not shared.ELF or not shared.ELF.is_file() or not shared.GENERATED or not shared.GENERATED.is_dir():
-        pytest.skip('requires the pinned Viola QA card, Japanese retail ELF and text-stage AOT')
-    card = read_qa_card(Path(archive))
-    assert hashlib.sha256(card).hexdigest() == CARD_SHA256
-    # In this pinned card, 0x15ea0 is the first data cluster of GAMEFILE.
-    # The retail loader at 0x13bd40/0x13bde8 copies 48 bytes at file +9.
-    header = card[0x15ea0 + 9:0x15ea0 + 9 + 48]
-    assert header[0] and header[8] == 10 and struct.unpack_from('<H', header, 16)[0] == 681
-    assert struct.unpack_from('<I', header, 20)[0] == 804
-    header_file = tmp_path/'slot-header'
-    header_file.write_bytes(header)
+@pytest.fixture(scope='module')
+def save_consumer(tmp_path_factory):
+    if not shared.ELF or not shared.ELF.is_file() or not shared.GENERATED or not shared.GENERATED.is_dir():
+        pytest.skip('requires the pinned Japanese retail ELF and text-stage AOT')
+    tmp_path = tmp_path_factory.mktemp('save-consumer')
     elf = shared.ELF.read_bytes()
     package = os.environ.get('AT1_TEST_SAVE_UI')
     if not package:
@@ -94,6 +93,27 @@ def test_qa_save_location_reaches_original_draw_consumer(tmp_path):
                     *shared.ui_text_sources(PROJECT),
                     PROJECT/'native/at1_font_raster.cpp', PROJECT/'native/at1_name_text.cpp',
                     PROJECT/'native/at1_story_controls.cpp', '-Wl,--gc-sections', '-o', exe])
-    result = shared.command([exe,shared.ELF,package,header_file])
+    return [exe,shared.ELF,package]
+
+
+def test_playtime_caption_reaches_both_original_draw_consumers(save_consumer):
+    result = shared.command(save_consumer)
+    assert 'SAVE_TIME both_type15_templates=PASS stock_projection=PASS numeric_rail=PASS' in result.stdout
+
+
+def test_qa_save_location_reaches_original_draw_consumer(tmp_path, save_consumer):
+    archive = os.environ.get('AT1_QA_CARD_ARCHIVE')
+    if not archive:
+        pytest.skip('requires the pinned Viola QA card')
+    card = read_qa_card(Path(archive))
+    assert hashlib.sha256(card).hexdigest() == CARD_SHA256
+    # In this pinned card, 0x15ea0 is the first data cluster of GAMEFILE.
+    # The retail loader at 0x13bd40/0x13bde8 copies 48 bytes at file +9.
+    header = card[0x15ea0 + 9:0x15ea0 + 9 + 48]
+    assert header[0] and header[8] == 10 and struct.unpack_from('<H', header, 16)[0] == 681
+    assert struct.unpack_from('<I', header, 20)[0] == 804
+    header_file = tmp_path/'slot-header'
+    header_file.write_bytes(header)
+    result = shared.command([*save_consumer,header_file])
     assert 'SAVE_LOCATION area=681/683 both_widgets=PASS' in result.stdout
     print(result.stdout)

@@ -98,14 +98,26 @@ bool ensure_published(Cpu &c,std::uint32_t pc) {
     return true;
 }
 
-// Save/Load's animated slots use the 3D Type-15 text consumer. The two
-// location widgets retain their stock table pointer, attributes and transforms.
-void save_location_text(Cpu &c) {
-    constexpr unsigned call=0x12d638;
+// Save/Load's two authored carousel templates draw both labels through
+// the same 3D Type-15 consumer. Leave selection, fog, and number formatting
+// with the stock widget renderer.
+void save_slot_text(Cpu &c) {
+    constexpr unsigned call=0x12d638, descriptor_size=48, time_source=0x94d2d8;
     const auto widget=c.r[18].w[0],source=c.r[5].w[0];
-    if((widget!=0x42b190 && widget!=0x42b760) || state.mode!=at1_text::Mode::present ||
+    const bool location=widget==0x42b190 || widget==0x42b760;
+    const bool time=widget==0x42b1c0 || widget==0x42b790;
+    if((!location && !time) || state.mode!=at1_text::Mode::present ||
        c.r[28].w[0]!=0xa7ea70 || ld16(widget+12)!=15 || ld32(widget+24)!=source ||
        ld32(call)!=0x0c04b0a9 || ld32(0x985834)!=0x12d4d8 || !binding())return;
+    const auto next=widget+descriptor_size;
+    // The following owner is the time caption (Type 15) or the first
+    // number (Type 20). Only the caption's static authenticated source is
+    // accepted; never substitute or move the formatted number.
+    if(location ? ld16(next+12)!=15 || ld32(next+24)!=time_source
+                : source!=time_source || ld16(next+12)!=20)return;
+    const int advance=static_cast<int>(ld16(next+4))-static_cast<int>(ld16(widget+4));
+    if(advance<=12 || advance>214)return;
+    const unsigned width=unsigned(advance-12);
     const auto row=find_source(source);
     if(row==state.targets.size())return;
     auto &target=state.targets[row];
@@ -113,12 +125,9 @@ void save_location_text(Cpu &c) {
     const auto glyphs=target.ordinary.size();
     if(target.external || target.format || !target.controls.empty() || 2*glyphs+1!=target.target.size())return;
     const auto cell=c.r[6].w[0];
-    // The following time-label widget begins at x+214 in both templates.
-    // Keep an inset before it while preserving the original square cell.
-    constexpr unsigned width=202;
     if(!glyphs || glyphs>width || !cell || cell>24)return;
     if(!target.pointer && !ensure_published(c,call))return;
-    require(equal(target.pointer,target.target),"published save location translation drift; terminate session");
+    require(equal(target.pointer,target.target),"published save slot translation drift; terminate session");
     c.r[5].d[0]=target.pointer;
     c.r[6].d[0]=std::min<std::size_t>(cell,width/glyphs);
     ++stats.matched;++stats.draws;target.seen=true;
