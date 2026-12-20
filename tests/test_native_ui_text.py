@@ -152,6 +152,99 @@ class PackagedUILabelTests(unittest.TestCase):
                     self.assertIn('PASS Nemo native entry', command([exe, elf, package, text]).stdout)
 
 
+class EnlargedStaticUICapacityTests(unittest.TestCase):
+    def test_synthesis_rows_pass_the_legacy_boundary_but_keep_budget_guards(self):
+        elf_path = ELF or PROJECT/'game-data/boot.elf'
+        if not elf_path.is_file():
+            self.skipTest('set AT1_ELF to the Japanese retail executable')
+        cxx = os.environ.get('CXX') or shutil.which('clang++')
+        if not cxx:
+            self.skipTest('requires Clang C++20 for the native runtime headers')
+        from compile_campaign_targets import ui_catalog
+        elf = elf_path.read_bytes()
+        authored = comp.load_json(PROJECT/'localization/ru-campaign/ui.targets.json')
+        catalog = ui_catalog(elf, authored)
+        # Keep the number boundaries stable if the published campaign grows.
+        # The added fixture rows come from real 24-byte synthesis/naming records,
+        # never guessed C-string starts. Ж is a test glyph, not a translation.
+        previous_max = 8192
+        records = [{**row, 'ru': row['ru'].replace('\u00a0',' ')}
+                   for row in catalog['records'][:previous_max-1]]
+        records.sort(key=lambda row: int(row['offset_hex'],16), reverse=True)
+        seen = {row['id'] for row in records}
+        for cell in range(0x7b005c, 0x7bc3d4+1, 24):
+            if len(records) >= previous_max+1:
+                break
+            address, = struct.unpack_from('<I', elf, cell)
+            off = address - 0xff000
+            if not 0x9429c0 <= off <= 0x9604c0:
+                continue
+            key = f'SLPS_256.04:ui/cstr/{off:08x}'
+            if key in seen:
+                continue
+            end = elf.find(b'\0', off, off+4096)
+            if end <= off:
+                continue
+            raw = elf[off:end]
+            # Real rows with only double-byte CP932 glyphs are enough for
+            # this capacity fixture; no exemption for unchecked UI controls.
+            if len(raw)%2 or any(not(0x81 <= b <= 0x9f or 0xe0 <= b <= 0xfc) for b in raw[::2]):
+                continue
+            try:
+                ja = raw.decode('cp932')
+            except UnicodeDecodeError:
+                continue
+            records.append(dict(id=key, offset_hex=f'0x{off:08x}',
+                                source_hex=(raw+b'\0').hex(), ja=ja, ru='Ж'))
+            seen.add(key)
+        self.assertEqual(len(records), previous_max+1)
+        with tempfile.TemporaryDirectory(prefix='at1-synthesis-capacity-', dir=os.environ.get('AGENT_OUT_DIR')) as folder:
+            out = Path(folder)
+            exe = out/'probe'
+            command([*shlex.split(cxx), '-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',
+                     '-DUI_TEST_CAPACITY','-I',PROJECT/'native','-I',RUNTIME,
+                     PROJECT/'tests/native_ui_text_test.cpp', *ui_text_sources(PROJECT),
+                     *(PROJECT/'native'/f'at1_{name}.cpp' for name in ('font_raster','name_text','story_controls')),
+                     '-Wl,--gc-sections','-o',exe])
+
+            def run_rejected(wire, reason):
+                path = out/'rejected.at1ui'
+                path.write_bytes(wire)
+                result = subprocess.run(list(map(str, [exe, elf_path, path])),
+                                        capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+
+            for count in (previous_max, previous_max+1):
+                payload, report = comp.compile_package(elf, {**catalog, 'records': records[:count]})
+                self.assertEqual(report['count'], count)
+                unchanged, _ = comp.edit_package(elf, payload, {
+                    'base_sha256': hashlib.sha256(payload).hexdigest(), 'targets': {}})
+                self.assertEqual(payload, unchanged)
+                path = out/'static.at1ui'
+                path.write_bytes(payload)
+                self.assertIn(f'UI_CAPACITY static={count} ', command([exe, elf_path, path]).stdout)
+            for count, python_error, runtime_error in (
+                (comp.MAX_STATIC_ROWS, 'truncated UI base row', 'truncated UI/ELF word'),
+                (comp.MAX_STATIC_ROWS+1, 'UI base record count', 'UI target count'),
+            ):
+                header = payload[:40] + struct.pack('<I', count)
+                with self.assertRaisesRegex(ValueError, python_error):
+                    comp.edit_package(elf, header, {'base_sha256': hashlib.sha256(header).hexdigest(), 'targets': {}})
+                run_rejected(header, runtime_error)
+            with self.assertRaisesRegex(ValueError, 'UI record count'):
+                comp.compile_package(elf, {**catalog, 'records': records[:1]*(comp.MAX_STATIC_ROWS+1)})
+            # Valid authentic offsets and 255 translated glyphs per row can
+            # still exceed the 4 MiB aligned guest pool. It is not the package
+            # byte bound, nor any of the row count/size/source checks.
+            long_rows = [{**row, 'ru': 'Ж'*(255-len(comp.PROTECTED.sub('',row['ru']))) + row['ru']}
+                         for row in records]
+            long_payload, report = comp.compile_package(elf, {**catalog, 'records': long_rows})
+            self.assertEqual(report['count'], previous_max+1)
+            self.assertLess(len(long_payload), comp.MAX_PACKAGE)
+            run_rejected(long_payload, 'shared immutable text pool capacity exceeded')
+
+
 class DialogueFontAdmissionTests(unittest.TestCase):
     def test_missing_glyph_preserves_original_dialogue(self):
         cxx = os.environ.get('CXX') or shutil.which('clang++')
@@ -254,7 +347,7 @@ class UITests(unittest.TestCase):
         batches = sorted(candidates.glob('ui-*.json')) if candidates else []
         if not batches:
             self.skipTest('requires the private authored UI campaign candidate batches')
-        legacy_max, new_max = 4096, 8192
+        legacy_max, new_max = 4096, comp.MAX_STATIC_ROWS
         records = []
         for file in batches:
             batch = comp.load_json(file)
@@ -583,7 +676,7 @@ class NativeUIConsumerTests(unittest.TestCase):
         (self.out/'source-receipt.json').write_text(json.dumps(source_receipt,indent=2))
         print(result.stdout)
         bad_cases=[]
-        bad=bytearray(self.payload);struct.pack_into('<I',bad,40,8193);bad_cases.append((bad,'UI target count'))
+        bad=bytearray(self.payload);struct.pack_into('<I',bad,40,comp.MAX_STATIC_ROWS+1);bad_cases.append((bad,'UI target count'))
         bad=bytearray(self.payload);struct.pack_into('<I',bad,56,2);bad_cases.append((bad,'UI unbound printf template slots'))
         bad=bytearray(self.payload);bad[60]^=1;bad_cases.append((bad,'UI actual ELF C-string drift'))
         ns=struct.unpack_from('<I',self.payload,48)[0]

@@ -15,7 +15,7 @@ void restore_checkpoint();
 void retire_replaced_heap();
 
 // AT1UI01's static package contract, shared by the UI and name readers.
-inline constexpr unsigned package_max_rows=8192;
+inline constexpr unsigned package_max_rows=10240; // 7849 current + 1999 uncovered synthesis rows + headroom
 inline constexpr unsigned package_max_row_bytes=4096;
 inline constexpr std::size_t package_max_bytes=32u<<20;
 
