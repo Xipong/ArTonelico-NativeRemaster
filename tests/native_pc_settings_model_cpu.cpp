@@ -106,7 +106,7 @@ int main() {
     view.section=ps2::at1_system_menu::Section::game;view.next_widescreen=true;view.language_managed=view.next_russian=view.language_pending=true;
     expect(view,{Cmd::aspect,Cmd::language,Cmd::cursor,Cmd::apply,Cmd::basic});
     page=model::build(view,1);
-    assert(page.rows[1]=="> Language: Russian opening *"&&model::russian_line(2,page,ru)&&ru==U"> Язык: русский пролог *");
+    assert(page.rows[1]=="> Language: Russian *"&&model::russian_line(2,page,ru)&&ru==U"> Язык: русский *");
     view.section=ps2::at1_system_menu::Section::main;view.section=ps2::at1_system_menu::Section::audio;
     view.soundtrack_available=true;view.next_installed_soundtrack=view.soundtrack_pending=true;
     expect(view,{Cmd::audio_output,Cmd::background_audio,Cmd::soundtrack,Cmd::apply,Cmd::basic});
