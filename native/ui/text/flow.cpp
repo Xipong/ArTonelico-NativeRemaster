@@ -395,7 +395,7 @@ bool fit_attack_caption(const Cpu &c,const Target &t,Scope &s) {
 // attack names. A measured row already owns its width and must NOT shift.
 // Attack passes retain their stricter plate/width owner and cannot reach
 // this general adjustment through a failed/mismatched attack descriptor.
-bool fit_centered_widget(const Cpu &c,const Target &t,Scope &s) {
+bool fit_centered_widget(const Cpu &c,const Target &t,std::span<const std::uint8_t> original,Scope &s) {
     if(!state.proportional || t.external || t.format || !t.controls.empty() || s.flow ||
        c.r[31].w[0]!=0x117640)return false;
     const auto o=s.object,sp=s.sp,w=c.r[21].w[0];
@@ -409,7 +409,7 @@ bool fit_centered_widget(const Cpu &c,const Target &t,Scope &s) {
     const unsigned cell=ld16(o+22),columns=ld8(o+30);
     const auto count=t.ordinary.size();
     if(!cell || cell>512 || !count || count>=columns || t.target.size()!=2*count+1 ||
-       flow::stock_plain_rows(t.original,columns)!=1)return false;
+       flow::stock_plain_rows(original,columns)!=1)return false;
     const auto anchor=ld32(o+8);
     const auto expected=std::int64_t(c.r[22].w[0])+std::int64_t(std::int16_t(ld16(w+4)))*16;
     if(expected<0 || expected>UINT32_MAX || anchor!=unsigned(expected))return false;
@@ -527,7 +527,10 @@ void end(Cpu &c,std::uint32_t pc) {
             require(equal(s.pointer,state.composed_draw.target) && state.composed_draw.pointer==s.pointer &&
                     state.composed_saved.size()==state.composed_draw.target.size(),"Composed heading scoped bytes drift; terminate session");
             st32(s.object,s.original);
-            if(s.caption_cell)st16(s.object+22,s.caption_cell);
+            if(s.caption_cell) {
+                st32(s.object+8,s.caption_anchor);
+                st16(s.object+22,s.caption_cell);
+            }
             copy_to_ram(s.pointer,state.composed_saved.data(),state.composed_saved.size());
             state.composed_saved.clear();state.composed_draw={};
         } else {
