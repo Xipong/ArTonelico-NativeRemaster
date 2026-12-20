@@ -282,6 +282,12 @@ void surface_state(ps2::state::Stream &state) {
         }
     }
     if(state.loading()) {
+        // GPU checkpoint bindings may outlive their guest-side owners.
+        // Reserve them even if no parked strip references them: a cold load
+        // otherwise lets the next allocation reuse a still-bound color ID.
+        auto &next=::at1::display_resources::detail::next_surface;
+        for(const auto &binding:bindings)
+            ::at1::display_resources::detail::reserve(next,std::max(binding.color,binding.depth));
         wait_idle();g_surface_readbacks={};
         hw::scene_surface_bindings({});
         for(const auto &binding:bindings) {
