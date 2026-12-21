@@ -130,6 +130,23 @@ void campaign_pool_case(Cpu &c,const Bytes &wire,const std::vector<LoadSegment> 
     check(ui_offset==story_bytes && ui_size==s.blob.size() && name_size==11*48 &&
           name_offset>=ui_offset+ui_size && config.blob.size()>=name_offset+name_size,
           "campaign pool ranges overlap or omit a reservation");
+    constexpr auto budget=4u<<20;
+    const auto derived=5*kLayoutStride;
+    const auto total=config.blob.size()+derived;
+    check(total<=budget && !(total&15),"combined pool must fit before publication");
+    const auto remaining=budget-total;
+    // The append contract adds at least 16 bytes of aligned trailing space.
+    // Probe the first nonempty request that cannot fit, using the real story
+    // and UI consumption, before the one-shot allocation seals the pool.
+    const Bytes refused(remaining>=16?remaining-15:1,0);
+    const auto before=config.blob;
+    const auto ranges_before=config.external_ranges;
+    std::uint32_t refused_offset=1;
+    std::string refusal;
+    check(!reserve_external_text_blob(refused,refused_offset,refusal) &&
+          refusal=="shared immutable text pool capacity exceeded" && !refused_offset &&
+          config.blob==before && config.external_ranges==ranges_before && !config.guest_blob,
+          "combined pool overflow must refuse before any mutation");
     fixture_target=std::size_t(std::find_if(config.targets.begin(),config.targets.end(),
         [](const auto &t){return !t.is_choice();})-config.targets.begin());
     check(fixture_target<config.targets.size(),"campaign requires a real dialogue source");
@@ -182,10 +199,8 @@ void campaign_pool_case(Cpu &c,const Bytes &wire,const std::vector<LoadSegment> 
               page.pointer==base+page.blob_offset && equal_guest(page.pointer,page.layout.bytes),
               "campaign Help layout escaped its immutable range");
     const auto padding=config.blob.size()-story_bytes-ui_size-name_size;
-    const auto derived=5*kLayoutStride;
-    const auto total=config.blob.size()+derived;
-    constexpr auto budget=4u<<20;
-    check(total<=budget && kernel::last_allocation_size==total,"guest text budget or allocator request drift");
+    check(config.blob.size()+derived==total && kernel::last_allocation_size==total,
+          "guest text budget or allocator request drift");
     std::cout<<"{\"case\":\"campaign_shared_pool\",\"ui_rows\":"<<expected_rows
              <<",\"direct_rows\":"<<direct<<",\"templates\":"<<templates
              <<",\"story_bytes\":"<<story_bytes<<",\"static_ui_bytes\":"<<static_bytes
@@ -193,7 +208,7 @@ void campaign_pool_case(Cpu &c,const Bytes &wire,const std::vector<LoadSegment> 
              <<",\"name_bytes\":"<<name_size<<",\"alignment_bytes\":"<<padding
              <<",\"dialogue_scratch_bytes\":"<<derived<<",\"allocated_bytes\":"<<total
              <<",\"remaining_bytes\":"<<budget-total<<",\"heap_allocations\":"<<kernel::allocations
-             <<",\"all_ui_rows_read_back\":true,\"controlled_heap\":true}\n";
+             <<",\"all_ui_rows_read_back\":true,\"budget_refusal_without_mutation\":true,\"controlled_heap\":true}\n";
 }
 void choice_cases(Cpu &c,unsigned expected_choices){
     std::map<unsigned,std::vector<std::size_t>> events;
