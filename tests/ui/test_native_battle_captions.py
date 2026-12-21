@@ -98,7 +98,14 @@ class BattleCaptions(unittest.TestCase):
             return run_native(*command, mode, environment={**enabled, 'PS2_AT1_BATTLE_TEXT': str(table)},
                               drop_prefixes=('PS2_AT1_TEXTURE_LOCALE_ROOT',)).stdout
 
-        self.assertIn('PASS native battle heading source without loose resources', render(TABLE, 'source-heading'))
+        # Linux/direct component startup supplies the table and catalog, not
+        # Windows launcher-only family flags. Exercise production defaults.
+        source = run_native(*command, 'source-heading',
+                            environment={'PS2_AT1_BATTLE_TEXT': str(TABLE), 'PS2_AT1_TEXT_GEOMETRY_TRACE': '1'},
+                            drop_prefixes=('PS2_AT1_NATIVE_BATTLE_', 'PS2_AT1_TEXTURE_LOCALE_ROOT'),
+                            expect=('PASS native battle heading source without loose resources',))
+        self.assertIn('source=battle-heading result=prepared', source.stderr)
+        self.assertIn('source=battle-heading result=owner-refused', source.stderr)
         retail_rpk = os.environ.get('AT1_BATTLE_RPK')
         if retail_rpk:
             atlas = self.work / 'original-at-battle.tim2'
@@ -134,6 +141,8 @@ class BattleCaptions(unittest.TestCase):
                          'battle.name.shurelia': 'Шурэль', 'stat.hp': 'ОЗ', 'stat.mp': 'ОМ'})
         self.assertTrue(all(row.isdecimal() for row in modified))
         self.assertEqual([i for i, row in enumerate(modified) if row != default[i]], [0, 10, 17, 19, 20])
+        headings = edit({'heading.reyvateil': 'Певица', 'heading.commands': 'Приказы'})
+        self.assertEqual([i for i, row in enumerate(headings) if row != default[i]], [18])
 
     def test_turn_queue_source_pixels(self):
         rpk = os.environ.get('AT1_BATTLE_RPK')

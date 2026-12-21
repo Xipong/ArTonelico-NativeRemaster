@@ -292,15 +292,68 @@ Cpu prepare_charge(unsigned widget,unsigned caller,unsigned scale) {
 }
 }
 int main(int argc,char **argv)try {
-    system_root_only=argc==4 && std::string_view(argv[3])=="system-root";
-    check(argc==3 || (argc==4 && std::string_view(argv[3])=="menu-panels") || system_root_only);
-    fixture::load_retail_ram(argv[1]);
+    const std::string_view mode=argc==4 ? std::string_view(argv[3]) : std::string_view{};
+    system_root_only=mode=="system-root";
+    const bool heading_case=mode=="heading-jp-4x3" || mode=="heading-jp-16x9" ||
+        mode=="heading-ru-4x3" || mode=="heading-ru-16x9";
+    const bool heading_ru=mode.starts_with("heading-ru-");
+    check(argc==3 || mode=="menu-panels" || system_root_only || heading_case);
+    const auto elf=fixture::load_retail_ram(argv[1]);
     source_memory_revision::replace_ram(g_ram);std::string error;
-    if (!at1_texture_labels::load_catalog(argv[2],at1_texture_label_binding,error))
+    if ((!heading_case || heading_ru) && !at1_texture_labels::load_catalog(argv[2],at1_texture_label_binding,error))
         throw std::runtime_error(error);
     at1_texture_labels::startup_binding=&at1_texture_label_binding;
     at1::hud_source::frame_provider=frame;screen_source::submit=capture;at1_tim2_transfer::submit=capture_caption_image;
     if(system_root_only) {system_root_captions();return 0;}
+    if(heading_case) {
+        // Use the real wide source observer, not a second fabricated
+        // geometry contract. The JP mode starts without a caption catalog.
+        const bool wide=mode.ends_with("16x9");
+        auto &patch=at1_widescreen::session();
+        if(wide && !patch.bind_cold_boot(std::span<const std::uint8_t>(elf),error))
+            throw std::runtime_error(error);
+        at1::camera::request_aspect(wide ? at1::camera::wide_aspect : at1::camera::classic_aspect);
+        at1::camera::latch_aspect();
+        at1::window_ui::publish_display({wide?640:480,360,wide?640:480,360,1});
+        if(wide)check(patch.begin_frame(42));
+        namespace bm=at1::battle_materials;
+        const auto catalog=std::make_shared<at1::resources::SourceCatalog>();
+        const auto &sheet=bm::sheets[unsigned(bm::Atlas::headings)];
+        catalog->assets.push_back({"source:retail-heading-fixture",std::string(bm::container),
+            std::string(sheet.path)+".lzr",0,0,0,{}});
+        bm::sources.publish(catalog);
+        std::shared_ptr<const at1::image::Data> ink;
+        std::vector<std::uint8_t> before(kRamSize);
+        for(bool delivered:{false,true}) {
+            bm::battle_resource_served=delivered;
+            const auto initial=prepare(0x4a3a38,0,95);
+            st64(0xadeae0+786*320+32,0x2000050000000000ull|(std::uint64_t(sheet.psm)<<20)|
+                (std::uint64_t(sheet.width_bits)<<26)|(std::uint64_t(sheet.height_bits)<<30));
+            std::memcpy(before.data(),g_ram,kRamSize);auto original=initial;
+            caption_aot::retail(original);
+            std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
+            std::memcpy(g_ram,before.data(),kRamSize);
+            std::memset(g_spr,0xa5,kScratchpadSize);auto native=initial;caption_aot::native(native);
+            check(draws.size()==1);const auto &draw=draws.front();
+            check(draw.count==2 && draw.texture.image.object==0xadeae0+786*320);
+            check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
+            check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
+            check(draw.vertices[0].rgba==std::uint32_t(words[4]) && draw.vertices[1].rgba==draw.vertices[0].rgba);
+            check(native.pc==original.pc && native.budget==original.budget);
+            if(!heading_ru)check(!draw.canvas && !draw.caption && !draw.paint);
+            else if(delivered) {
+                check(draw.caption && !draw.canvas && draw.caption->image==ink);
+                check(draw.caption->rect==std::array<unsigned,4>{38,63,83,40});
+            } else {
+                check(draw.canvas && !draw.caption && draw.canvas->width==83 && draw.canvas->height==40);
+                check(at1::native_ui::valid(*draw.canvas) && draw.canvas->source_paint.has_value());
+                ink=draw.canvas->caption;check(bool(ink));
+            }
+        }
+        if(wide)check(patch.finish_frame(42).aspect==at1_widescreen::DisplayAspect::hor_plus_16_9);
+        std::printf("PASS %s: original source geometry and both caption policies\n",argv[3]);
+        return 0;
+    }
     std::vector<std::uint8_t> before(kRamSize),expected(kRamSize);
     std::vector<at1::native_ui::Canvas> canvases;
     for(const unsigned widget:{0x4a39a8u,0x4a2da8u,0x4a2f58u,0x4a3a38u,0x4a2dd8u,0x4a2f88u,0x4a30a8u}) {

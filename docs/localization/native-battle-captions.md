@@ -87,6 +87,13 @@ it, the source keeps its established area-filtered Canvas policy. Both use the
 same immutable pixels; graphics startup and a later catalog publication cannot
 change an already submitted caption. Japanese uses the original sprites.
 
+A selected, successfully parsed battle table also establishes the runtime
+defaults on direct/component-data startup, without a Windows launcher. Names and
+commands default to enabled with a table; headings and stats require at least
+one row in their respective group. An explicit group flag of `0` takes
+precedence. No table and no explicit opt-in retains the original Japanese
+sprites, even if a labels catalog is loaded.
+
 The asset-backed test in `tests/ui/test_native_battle_captions.py` exercises the
 original widgets, material dimensions and alpha, original-language path, UTF-8
 edits, and source choices across resource publication. The production HUD
@@ -95,7 +102,12 @@ and caption precedence over actual file overrides. The Vulkan window fixture
 compares both caption sampling policies against an independent pixel oracle.
 For full rendering acceptance, capture the displayed first command ring and
 full/collapsed party HUD. `PS2_AT1_TEXT_GEOMETRY_TRACE=1` reports caption selection
-at the original widget boundary for both policies.
+at the original widget boundary for both policies. It also reports the
+resolved caption groups and bounded early heading-owner refusals, before a
+geometry record would otherwise exist. The song-panel source test in
+`tests/ui/test_native_caption_source.py` covers JP/RU and classic/wide source
+observers, using the original generated writer and both resource delivery
+policies. This source matrix does not replace displayed-frame acceptance.
 
 
 The turn queue shows `БОСС` and `ХОД` in Russian. At native image publication,

@@ -1242,7 +1242,7 @@ class LauncherTests(LauncherFixture):
                 ((), dict(PS2_AT1_BATTLE_TEXT=builder.winpath(table), PS2_AT1_NATIVE_BATTLE_NAMES='1',
                           PS2_AT1_NATIVE_BATTLE_COMMANDS='1', PS2_AT1_NATIVE_BATTLE_HEADINGS=None)),
                 (('--battle-text', builder.winpath(custom), '--native-battle-names', '0'),
-                 dict(PS2_AT1_BATTLE_TEXT=builder.winpath(custom), PS2_AT1_NATIVE_BATTLE_NAMES=None,
+                 dict(PS2_AT1_BATTLE_TEXT=builder.winpath(custom), PS2_AT1_NATIVE_BATTLE_NAMES='0',
                       PS2_AT1_NATIVE_BATTLE_HEADINGS='1', PS2_AT1_NATIVE_BATTLE_STATS='1')),
                 (('--battle-text', 'off'), dict(PS2_AT1_BATTLE_TEXT=None, PS2_AT1_NATIVE_BATTLE_COMMANDS=None)),
             ):

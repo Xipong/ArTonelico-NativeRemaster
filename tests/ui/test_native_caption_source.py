@@ -46,12 +46,31 @@ def caption_fixture(tmp_path_factory):
            **{'PS2_AT1_NATIVE_BATTLE_' + s: '1' for s in ('NAMES', 'COMMANDS', 'HEADINGS', 'STATS')}}
 
     def draw(*modes):
+        if modes and modes[0].startswith('heading-'):
+            mode = modes[0]
+            settings = {**ASAN, 'PS2_AT1_TEXT_GEOMETRY_TRACE': '1'}
+            if mode.startswith('heading-ru-'):
+                settings['PS2_AT1_BATTLE_TEXT'] = str(ROOT / 'localization/ru-opening/battle.at1text')
+            path = os.environ.get('AT1_CAPTION_CATALOG') or catalog
+            result = run_native(binary, elf, path, mode, environment=settings, timeout=60,
+                                drop_prefixes=('PS2_AT1_NATIVE_BATTLE_', 'PS2_AT1_BATTLE_TEXT',
+                                               'PS2_AT1_NATIVE_LABELS'),
+                                expect=(f'PASS {mode}:',))
+            marker = 'source=battle-heading result=prepared'
+            assert (marker in result.stderr) == mode.startswith('heading-ru-')
+            return
         path = os.environ.get('AT1_CAPTION_CATALOG') if modes else catalog
         if not path:
             pytest.skip('menu and System comparison requires the real AT1_CAPTION_CATALOG')
         run_native(binary, elf, path, *modes, environment=env, timeout=60)
 
     return draw
+
+
+@pytest.mark.parametrize('locale', ('jp', 'ru'))
+@pytest.mark.parametrize('aspect', ('4x3', '16x9'))
+def test_song_panel_heading_source(caption_fixture, locale, aspect):
+    caption_fixture(f'heading-{locale}-{aspect}')
 
 
 def test_native_caption_source_minimal_catalog(caption_fixture):

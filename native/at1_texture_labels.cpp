@@ -544,11 +544,17 @@ void prepare_battle_captions() {
         std::fprintf(stderr,"[at1-battle-text] loaded editable captions\n");
     }
     const auto &battle_words = loaded_words ? *loaded_words : empty_words;
+    const auto groups=at1::battle_text::caption_groups(loaded_words,
+        os::env("PS2_AT1_NATIVE_BATTLE_NAMES"),os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS"),
+        os::env("PS2_AT1_NATIVE_BATTLE_HEADINGS"),os::env("PS2_AT1_NATIVE_BATTLE_STATS"));
+    if(os::env("PS2_AT1_TEXT_GEOMETRY_TRACE")=="1")
+        std::fprintf(stderr,"[at1-caption-geometry] battle-groups table=%d names=%d commands=%d headings=%d stats=%d\n",
+            loaded_words!=nullptr,groups.names,groups.commands,groups.headings,groups.stats);
     const auto warn_fit=[](std::string_view id) {
         std::fprintf(stderr,"[at1-battle-text] %.*s does not fit its game slot; original sprite retained\n",
                      int(id.size()),id.data());
     };
-    if(os::env("PS2_AT1_NATIVE_BATTLE_NAMES")=="1") {
+    if(groups.names) {
         std::array<std::u32string_view,std::size(at1::battle_names::names)> names;
         for(unsigned i=0;i<names.size();++i)
             names[i]=at1::battle_text::text_or(battle_words.names[i],at1::battle_names::names[i]);
@@ -562,13 +568,13 @@ void prepare_battle_captions() {
             }
         }
     }
-    if (os::env("PS2_AT1_NATIVE_BATTLE_HEADINGS")=="1") {
+    if (groups.headings) {
         const auto first = at1::battle_text::text_or(battle_words.headings[0],U"Рейватель");
         const auto second = at1::battle_text::text_or(battle_words.headings[1],U"Команды");
         if (paint_battle_headings(first,second,battle.headings.prepared)) battle.headings.preset = 1;
         else warn_fit("battle headings");
     }
-    if (os::env("PS2_AT1_NATIVE_BATTLE_STATS")=="1") {
+    if (groups.stats) {
         constexpr std::u32string_view labels[] = {U"HP",U"MP"};
         const auto catalog = material::sources.lease();
         const auto glyphs = catalog ? at1::battle_glyphs::find_atlas(*catalog) : std::nullopt;
@@ -589,7 +595,7 @@ void prepare_battle_captions() {
             else warn_fit(at1::battle_text::stat_ids[i]);
         }
     }
-    if(os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")=="1")
+    if(groups.commands)
         battle.commands_ready=prepare_command_family(battle_words,battle.commands);
     for(auto &row:battle.commands)row.prepared.retain_caption();
     for(auto &row:battle.names)row.prepared.retain_caption(at1::image::ArtProfile::painted2d);
@@ -685,14 +691,29 @@ bool battle_name_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam
 constexpr std::uint32_t battle_heading_widget = 0x4a3a38;
 constexpr std::uint32_t battle_heading_sprite = 0x49e118;
 bool battle_heading_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam) {
-    if (!battle.headings.preset || seam!=0x118b58 || widget!=battle_heading_widget || !span(sp,2280)) return false;
+    if (widget!=battle_heading_widget) return false;
+    // This precedes the completed-packet geometry trace: a missing prepared
+    // image or a rejected owner must not be indistinguishable from no draw.
+    static const bool trace=os::env("PS2_AT1_TEXT_GEOMETRY_TRACE")=="1";
+    static std::array<bool,3> logged{};
+    const auto refuse=[&](unsigned reason,const char *name) {
+        if(trace && !logged[reason]) {
+            logged[reason]=true;
+            std::fprintf(stderr,"[at1-caption-geometry] source=battle-heading result=%s widget=%08x sprite=%08x\n",
+                name,unsigned(widget),unsigned(battle_heading_sprite));
+        }
+        return false;
+    };
+    if (!battle.headings.preset) return refuse(0,"not-prepared");
+    if (seam!=0x118b58 || !span(sp,2280)) return refuse(1,"frame-refused");
     // Retail 1e6e54..1e6eb0 selects the separate song-panel list at 4a3a08.
     const auto hash=ram_source_hash(0x1e6e54,0x1e6eb0-0x1e6e54);
-    return hash==0x59a07df0u && read<std::uint64_t>(sp+2216)==0x1163f4 &&
-        read<std::uint64_t>(sp+2256)==0x11907c && read<std::uint64_t>(sp+2272)==0x1e6eb0 &&
-        read<std::uint32_t>(0x4a3a08)==0x49e12c && read<std::uint32_t>(0x4a3a68)==0x49e140 &&
-        read<std::uint32_t>(0x4a3a98)==0 && read<std::int16_t>(widget+4)==7 &&
-        read<std::int16_t>(widget+6)==-20;
+    if(hash!=0x59a07df0u || read<std::uint64_t>(sp+2216)!=0x1163f4 ||
+        read<std::uint64_t>(sp+2256)!=0x11907c || read<std::uint64_t>(sp+2272)!=0x1e6eb0 ||
+        read<std::uint32_t>(0x4a3a08)!=0x49e12c || read<std::uint32_t>(0x4a3a68)!=0x49e140 ||
+        read<std::uint32_t>(0x4a3a98)!=0 || read<std::int16_t>(widget+4)!=7 ||
+        read<std::int16_t>(widget+6)!=-20) return refuse(2,"owner-refused");
+    return true;
 }
 
 int battle_stat_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam) {
@@ -1680,7 +1701,8 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
 }
 bool draw_source(Cpu &c,const Binding &b,screen_source::Draw &draw) {
     prepare_catalog(b);
-    static const bool requested = os::env("PS2_AT1_NATIVE_BATTLE_NAMES")=="1" ||
+    static const bool requested = !os::env("PS2_AT1_BATTLE_TEXT").empty() ||
+                                  os::env("PS2_AT1_NATIVE_BATTLE_NAMES")=="1" ||
                                   os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")=="1" ||
                                   os::env("PS2_AT1_NATIVE_BATTLE_HEADINGS")=="1" ||
                                   os::env("PS2_AT1_NATIVE_BATTLE_STATS")=="1";
