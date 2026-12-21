@@ -853,7 +853,7 @@ struct PartyPiece {
     party_coords::Rect bounds{}; // GS 12.4, before native projection
     std::size_t op{}, run{}, vertex{};
     std::size_t phase = no_party_field, copy = no_party_field;
-    bool canvas{}, card{};
+    bool canvas{}, card{}, wide_panel{};
 };
 struct PartyRecording {
     ScenePartyTicket ticket{};

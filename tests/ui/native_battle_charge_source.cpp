@@ -85,8 +85,10 @@ void verify_charge_source(bool placed) {
           "exact battle effect caller identity");
     check(ld32(0x4a8058)==0x4a18dc && ld16(0x4a8058+12)==7 && ld32(numeric)==0x4a1940 &&
           ld16(numeric+12)==22, "purple effect descriptor sources/types");
+    const auto x_scale=::at1::camera::active_x_scale();
+    const auto wide=x_scale<::at1::camera::classic_x_scale;
     const auto verify=[&](unsigned d,unsigned count,unsigned caller,unsigned authored_x,
-                          unsigned y,unsigned top,unsigned bottom) {
+                          unsigned y,unsigned top,double height) {
         auto run=c;
         set32(run.r[5],d);
         set32(run.r[6],authored_x);
@@ -104,17 +106,25 @@ void verify_charge_source(bool placed) {
             check(charge_rows[i]==expected,"charge rail leaves authored list positions intact");
         }
         if(top) {
+            const auto stage_x=[](unsigned x) {
+                return ::at1::ui_coordinates::source::wide_x(double(x)/16-1728);
+            };
             for(const auto &q:charge_geometry) {
-                const auto stage_x=[](unsigned x) {
-                    return ::at1::ui_coordinates::source::wide_x(double(x)/16-1728);
-                };
-                // The rail begins at source x=438 in classic mode. Its
-                // projected left edge responds to wider stage apertures.
-                const auto rail_left=std::max(::at1::ui_coordinates::source::wide_x(438),
-                    632.0-255.0*::at1::camera::active_x_scale());
+                const auto rail_left=wide ? 632.0-306.0*.52*x_scale : 438.0;
                 check(stage_x(q[0])>=rail_left-.1 && stage_x(q[2])<=632.01 &&
-                      q[1]>=(1824+top)*16 && q[3]<=(1824+bottom)*16 && q[0]<q[2] && q[1]<q[3],
-                      "owned charge ink stays in its responsive slot above the action title");
+                      q[1]==(1824+top)*16 && q[3]==unsigned((1824+top+height)*16) && q[0]<q[2] && q[1]<q[3],
+                      "owned charge ink preserves the full shaped row above the action title");
+            }
+            if(wide) {
+                const auto min_x=std::ranges::min(charge_geometry,{},[](const auto &q){return q[0];})[0];
+                const auto max_x=std::ranges::max(charge_geometry,{},[](const auto &q){return q[2];})[2];
+                const auto authored_min=std::ranges::min(authored_geometry,{},[](const auto &q){return q[0];})[0];
+                const auto authored_max=std::ranges::max(authored_geometry,{},[](const auto &q){return q[2];})[2];
+                const auto width=std::min((authored_max-authored_min)/16.0,306.0);
+                const auto width_px=stage_x(max_x)-stage_x(min_x);
+                const auto center=(stage_x(max_x)+stage_x(min_x))*.5;
+                check(std::abs(width_px-width*.52*x_scale)<.09 && std::abs(center-(632.0-306.0*.52*x_scale*.5))<.09,
+                      "wide charge uses one optical scale and shared center independent of digit count");
             }
         } else check(charge_geometry==authored_geometry,"unowned charge leaves authored placement intact");
         if(charge_geometry.size()>1) {
@@ -130,22 +140,22 @@ void verify_charge_source(bool placed) {
         return charge_geometry;
     };
     st32(numeric+16,190);
-    verify(0x4a7f98,1,0x307a28,357,27,placed?8:0,27);
+    verify(0x4a7f98,1,0x307a28,357,27,placed?(wide?7:8):0,wide?54*.52:19);
     // Effect 7's setup gives the boost rectangle a live 120% horizontal scale.
     check(ld32(0x8ae7c4)==0x4a7ff8 && ld32(0x8ae7cc)==120,"retail boost scale");
     st32(0x4a7ff8+16,ld32(0x8ae7cc));
-    verify(0x4a7ff8,1,0x307a40,336,79,placed?30:0,49);
+    verify(0x4a7ff8,1,0x307a40,336,79,placed?(wide?36:30):0,wide?45*.52:19);
     st32(0x4a7ff8+16,100);
-    const auto stable=verify(0x4a8058,2,0x307a58,570,125,placed?52:0,74);
+    const auto stable=verify(0x4a8058,2,0x307a58,570,125,placed?(wide?60:52):0,wide?36*.52:22);
     st32(numeric+16,9);
-    verify(0x4a8058,2,0x307a58,570,125,placed?52:0,74);
+    verify(0x4a8058,2,0x307a58,570,125,placed?(wide?60:52):0,wide?36*.52:22);
     st32(numeric+16,2500);
-    verify(0x4a8058,2,0x307a58,570,125,placed?52:0,74);
+    verify(0x4a8058,2,0x307a58,570,125,placed?(wide?60:52):0,wide?36*.52:22);
     // The white Burst widget can move or disappear without moving the message.
     st16(battle+hud::burst_offset+40+100,500);
     st16(battle+hud::burst_offset+40+102,160);
     st32(numeric+16,190);
-    check(verify(0x4a8058,2,0x307a58,570,125,placed?52:0,74)==stable,
+    check(verify(0x4a8058,2,0x307a58,570,125,placed?(wide?60:52):0,wide?36*.52:22)==stable,
           "other headings and the white gauge cannot reposition the multiplier");
     verify(0x4a8058,2,0x307a40,570,125,0,0);
     st64(listsp+32,0x1cf414);

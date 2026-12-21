@@ -61,6 +61,7 @@ struct ScenePartyPart {
     ScenePartyTicket ticket;
     std::uint32_t ordinal{};
     bool card{}; // distinguish party chrome/ink from the Burst gauge in the union
+    bool wide_panel{}; // the Burst readout certifies the independently laid out gauge group
 };
 struct ScenePartySprite {
     std::uint32_t primitive;

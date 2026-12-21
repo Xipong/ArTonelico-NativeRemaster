@@ -67,12 +67,20 @@ inline constexpr unsigned charge_list=0x4a8058;
 namespace src = ::at1::ui_coordinates::source;
 // The three effect lists have fixed authored callers and share the same
 // visual stack. Each list applies its placement to all of its descriptors.
-struct ChargeListRow { unsigned list, sprite, caller, width, top, bottom; };
+struct ChargeListRow { unsigned list, sprite, caller, width, height, classic_top, classic_bottom, wide_top; };
 inline constexpr std::array charge_stack{
-    ChargeListRow{0x4a7f98,0x4a18b4,0x307a28,254,8,27},
-    ChargeListRow{0x4a7ff8,0x4a18c8,0x307a40,255,30,49},
-    ChargeListRow{charge_list,0x4a18dc,0x307a58,41,52,74},
+    ChargeListRow{0x4a7f98,0x4a18b4,0x307a28,254,54,8,27,7},
+    ChargeListRow{0x4a7ff8,0x4a18c8,0x307a40,255,45,30,49,36},
+    ChargeListRow{charge_list,0x4a18dc,0x307a58,41,36,52,74,60},
 };
+// Use one optical scale on both authored axes: the scene's existing X
+// projection already keeps a source pixel's display aspect correct.
+// The last notice ends before the retail attack plate starts at y80.
+inline constexpr double charge_wide_scale=.52, charge_wide_right=632.0;
+inline constexpr int charge_wide_max_width=255*120/100; // retail opening boost pulse
+static_assert(charge_stack[0].wide_top+charge_stack[0].height*charge_wide_scale<charge_stack[1].wide_top &&
+              charge_stack[1].wide_top+charge_stack[1].height*charge_wide_scale<charge_stack[2].wide_top &&
+              charge_stack[2].wide_top+charge_stack[2].height*charge_wide_scale<80);
 struct ChargePlacement {
     const Cpu *cpu{};
     unsigned stack{};
@@ -97,7 +105,11 @@ inline std::optional<src::Rect> charge_bounds(int x,int y) noexcept {
             half(s+6)-half(s+2)+1!=30 || half(s+8)-half(s+4)+1!=36) return {};
     }
     constexpr int units=src::gs_units;
-    const int sx=x+half(d+4)*units, sy=y+half(d+6)*units;
+    // Retail type 7 adds floor(unscaled width/2) in whole pixels,
+    // then subtracts the scaled half in GS units. Its odd 41 px sign
+    // starts half a pixel before the descriptor origin at 100%.
+    const int source_rounding=::at1::camera::active_x_scale()<::at1::camera::classic_x_scale ? units/2 : 0;
+    const int sx=x+half(d+4)*units-source_rounding, sy=y+half(d+6)*units;
     const int dx=x+half(d+48+4)*units, dy=y+half(d+48+6)*units;
     // Type 22 uses the right-aligned 11A870 number formatter. Its measured
     // run width is subtracted from the descriptor anchor before writing XYZ.
@@ -116,7 +128,7 @@ inline void place_charge_stack(Cpu &c,const ChargeListRow &row) noexcept {
         !ram(battle,hud::charge_offset+33) || ld64(sp+32)!=0x11907c || ld64(sp+48)!=row.caller ||
         ld64(sp+72)!=0x2f41c4 || ld64(sp+96)!=0x1cf4b4 || ld64(sp+64)!=battle+hud::charge_offset ||
         ld32(row.list)!=row.sprite || ld32(row.list+8) || ld32(row.list+12)!=7 ||
-        ld16(row.sprite+10)!=row.width) return;
+        ld16(row.sprite+10)!=row.width || ld16(row.sprite+12)!=row.height) return;
     src::Rect source{};
     if(row.list==charge_list) {
         constexpr int u=src::gs_units;
@@ -153,18 +165,39 @@ inline void paint_charge_placement(const ChargePlacement &placement,screen_sourc
                 int(b.x)-src::gs_origin_x*u,int(b.y)-src::gs_origin_y*u};
         if(source.left>=source.right || source.top>=source.bottom)return;
     }
-    // Reserve fixed slots above the action-title strip. The right edge comes
-    // from the active aperture, while the timeline retains the left side.
-    const auto right=src::original_x(632.0);
-    const auto available=std::min(255.0,right-438.0);
-    const auto center=right-available*.5;
-    const auto scale=available/255.0;
-    const auto width=row.list==charge_list ? (source.right-source.left)*std::min(scale,.68) : row.width*u*scale;
+    const auto x_scale=::at1::camera::active_x_scale();
+    if (!(x_scale>0.f && x_scale<=::at1::camera::classic_x_scale)) return;
+    const bool wide=x_scale<::at1::camera::classic_x_scale;
+    double center{},width{},top{},height{};
+    if (wide) {
+        const auto display_width=charge_wide_max_width*charge_wide_scale*x_scale;
+        const auto display_center=charge_wide_right-display_width*.5;
+        const auto authored_right=src::original_x(charge_wide_right,src::Anchor::center,x_scale);
+        if ((src::gs_origin_x+authored_right)*u>65535) return;
+        center=src::original_x(display_center,src::Anchor::center,x_scale);
+        // Preserve the live opening scale up to the original 120% pulse,
+        // but reserve its maximum footprint even for smaller notices.
+        const auto authored_width=std::min(source.right-source.left,charge_wide_max_width*u);
+        width=authored_width*charge_wide_scale;
+        const auto slot_height=row.height*charge_wide_scale;
+        height=std::min(slot_height,(source.bottom-source.top)*charge_wide_scale/u);
+        top=row.wide_top+(slot_height-height)*.5;
+    } else {
+        // Keep the existing classic HUD exact. Only wide display had the
+        // flattened banners combined with the newly responsive X layout.
+        const auto right=src::original_x(632.0);
+        const auto available=std::min(255.0,right-438.0);
+        center=right-available*.5;
+        const auto scale=available/255.0;
+        width=row.list==charge_list ? (source.right-source.left)*std::min(scale,.68) : row.width*u*scale;
+        top=row.classic_top;
+        height=row.classic_bottom-row.classic_top;
+    }
     const auto map=[&](auto &x,auto &y) {
         const auto tx=(std::int64_t(x)-(src::gs_origin_x*u+source.left))/double(source.right-source.left);
         const auto ty=(std::int64_t(y)-(src::gs_origin_y*u+source.top))/double(source.bottom-source.top);
         x=unsigned(src::floor_fixed((src::gs_origin_x+center)*u+(tx-.5)*width));
-        y=unsigned(src::floor_fixed((src::gs_origin_y+row.top+ty*(row.bottom-row.top))*u));
+        y=unsigned(src::floor_fixed((src::gs_origin_y+top+ty*height)*u));
     };
     map(draw.vertices[0].x,draw.vertices[0].y);
     map(draw.vertices[1].x,draw.vertices[1].y);
@@ -258,12 +291,11 @@ inline std::optional<Plan> prepare(const Cpu &c) {
     std::optional<numbers::Row> row;
     if (burst) {
         const bool overhang=numbers::Row{*current,{},kind}.end_x()>16*src::width;
-        if (overhang && !plan.party.ticket.invocation) return {};
         if (x>(src::gs_origin_x+src::width)*16 && !overhang) return {};
         numbers::PercentAnchor placement{};
-        if (draw.wide && ::at1::hud_source::enabled.load(std::memory_order_acquire))
-            if (const auto party=at1_battle_hud::burst_list_party_anchor(sp,overhang))
-                placement={*party,draw.frame,draw.epoch};
+        if (draw.wide && at1_battle_hud::burst_panel_enabled())
+            if (const auto party=at1_battle_hud::burst_panel_party(sp,d))
+                placement={*party,draw.frame,draw.epoch,::at1::camera::active_x_scale()};
         row=numbers::percentage(*current,placement);
     } else {
         const auto maximum=field(d+96);

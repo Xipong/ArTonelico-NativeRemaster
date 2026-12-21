@@ -62,7 +62,7 @@ struct ScenePartyTicket {
     ui_coordinates::DisplayMetrics display{};
     bool operator==(const ScenePartyTicket &) const = default;
 };
-struct PartyCanvas {ScenePartyTicket ticket; unsigned ordinal; bool card;};
+struct PartyCanvas {ScenePartyTicket ticket; unsigned ordinal; bool card, wide_panel{};};
 inline thread_local const PartyCanvas *active_party_canvas=nullptr;
 class PartyCanvasScope {
     const PartyCanvas *previous_;
