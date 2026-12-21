@@ -37,6 +37,25 @@ struct Table {
     Formats formats;
 };
 
+// The selected, successfully parsed table is the common runtime default.
+// A launcher may explicitly override a group with "0" or "1"; omission is
+// not an override. A labels catalog alone must not enable Russian battle ink.
+struct CaptionGroups {
+    bool names{}, commands{}, headings{}, stats{};
+    bool operator==(const CaptionGroups &) const = default;
+};
+inline CaptionGroups caption_groups(const Table *words, std::string_view names = {},
+    std::string_view commands = {}, std::string_view headings = {}, std::string_view stats = {}) {
+    const auto enabled=[](std::string_view choice,bool fallback) {
+        return choice.empty() ? fallback : choice=="1";
+    };
+    const auto any=[](const auto &rows) {
+        return std::any_of(rows.begin(),rows.end(),[](const auto &text){return !text.empty();});
+    };
+    return {enabled(names,words!=nullptr),enabled(commands,words!=nullptr),
+            enabled(headings,words && any(words->headings)),enabled(stats,words && any(words->stats))};
+}
+
 inline std::u32string_view text_or(std::u32string_view edited, std::u32string_view original) {
     return edited.empty() ? original : edited;
 }
