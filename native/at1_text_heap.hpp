@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <string_view>
 namespace ps2::at1_text {
+inline constexpr std::size_t guest_pool_bytes=4u<<20;
 // Append immutable UI bytes to the shared checked guest-heap allocation BEFORE
 // first use. offset is opaque; allocation remains owned by the text runtime.
 bool reserve_external_text_blob(std::span<const std::uint8_t> bytes,

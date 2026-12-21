@@ -154,7 +154,12 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
         auto u32=[&]() {auto w=word(bytes,pos);pos+=4;return w;};
         auto magic=take(8);require(std::memcmp(magic.data(),"AT1UI01\0",8)==0,"UI package format");
         require(std::ranges::equal(take(32), RetailElf::digest),"UI package ELF binding");
-        auto rows=u32();require(rows>0&&rows<=package_max_rows,"UI target count");std::set<std::uint32_t> offsets;std::set<char32_t> glyphs;
+        static_assert(sizeof(Target)+2*sizeof(IndexedRow)<=static_row_charge);
+        constexpr auto min_row_bytes=4*sizeof(std::uint32_t)+2; // header and two NULs
+        const auto rows=u32();
+        require(rows>0 && rows<=package_max_rows && rows<=(bytes.size()-pos)/min_row_bytes,
+                "UI target count");
+        std::set<std::uint32_t> offsets;std::set<char32_t> glyphs;
         state.targets.reserve(rows);state.static_sources.reserve(rows);state.static_blob_offsets.reserve(rows);
         for(unsigned i=0;i<rows;++i) {
             auto off=u32(),ns=u32(),nt=u32(),flags=u32();
@@ -170,8 +175,12 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
             for(auto at:t.ordinary)if(auto ch=at1_text::translated_glyph_scalar(std::uint16_t(t.target[at]*256+t.target[at+1])))glyphs.insert(ch);
             if(t.format)++stats.deferred_templates;
             else {
-                t.blob_offset=std::uint32_t(state.blob.size());state.blob.insert(state.blob.end(),t.target.begin(),t.target.end());
-                state.blob.resize((state.blob.size()+31)&~std::size_t(15),0);
+                const auto end=(state.blob.size()+t.target.size()+31)&~std::size_t(15);
+                if(mode==at1_text::Mode::present)
+                    require(end<=at1_text::guest_pool_bytes,"shared immutable text pool capacity exceeded");
+                t.blob_offset=std::uint32_t(state.blob.size());
+                state.blob.insert(state.blob.end(),t.target.begin(),t.target.end());
+                state.blob.resize(end,0);
                 state.static_blob_offsets.emplace_back(t.blob_offset,i); // packed in strictly increasing order
             }
             state.static_sources.emplace_back(t.source,i);

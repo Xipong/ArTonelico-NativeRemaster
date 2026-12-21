@@ -9,6 +9,7 @@
 #include "native_ui_text_fixture.hpp"
 #include "ps2/generated.hpp"
 #include "at1_input_prompts.hpp"
+#include "at1_name_text.hpp"
 #include <iostream>
 #include <set>
 using namespace ps2;
@@ -650,10 +651,28 @@ int main(int argc,char **argv) {try {
     // Real UI configure reserves its immutable bytes; only heap address and
     // font device are controlled, as in the existing no-window CPU fixtures.
     config.mode=Mode::present;config.blob.resize(32);config.targets.emplace_back();attempted=true;
-    check(ui::configure(argv[2],elf,Mode::present,font,why),why.c_str());
+    if(!ui::configure(argv[2],elf,Mode::present,font,why))throw std::runtime_error(why);
     const auto wire=at1_text::read_file(argv[2],32u<<20);
     const auto rows=at1_text::word(wire,40);
     check(rows>4096 && ui::state.targets.size()==rows,"native admission requires real >4096 rows");
+    const auto reserved=config.blob.size();
+    check(reserved==32+ui::guest_blob().size()+16 && config.external_ranges.size()==1,
+          "shared reservation includes the aligned UI and trailing guard");
+    if(!at1_name_text::configure(argv[2],elf,Mode::present,font,why,true))throw std::runtime_error(why);
+    check(at1_name_text::state_requires_cold_boot() && config.blob.size()==reserved &&
+          config.external_ranges.size()==1,"campaign names must not reserve a second guest range");
+    // With the full UI present, exercise the last legal append and first
+    // illegal byte, accounting for both the guard and five layout slots.
+    const auto room=(4u<<20)-reserved-5*kLayoutStride;
+    check(room>=32,"capacity fixture needs space for a guarded append");
+    Bytes extra(room-15,0);
+    std::uint32_t offset=1;
+    check(!reserve_external_text_blob(extra,offset,why) && !offset &&
+          why=="shared immutable text pool capacity exceeded" && config.blob.size()==reserved &&
+          config.external_ranges.size()==1,"oversized append mutated the shared pool");
+    extra.pop_back();
+    if(!reserve_external_text_blob(extra,offset,why))throw std::runtime_error(why);
+    check(offset==reserved && config.blob.size()+5*kLayoutStride==(4u<<20),"exact shared pool fit");
     ui::state.proportional=true;
     seed_ui_fixture_metrics({10,10});
 
@@ -683,6 +702,9 @@ int main(int argc,char **argv) {try {
         const auto original=std::span(wire).subspan(cursor,ns),target=std::span(wire).subspan(cursor+ns,nt);cursor+=ns+nt;
         const auto &t=ui::state.targets[i];
         Bytes expected(target.begin(),target.end());
+        // Interpret the wire-only join hint at glyph boundaries.
+        for(std::size_t j=0;j+1<expected.size();j+=expected[j]>=128?2:1)
+            if(expected[j]==0xf0 && expected[j+1]==0xa2)expected[j+1]=0x40;
         if(at1_text::save_console_wordmark_source(ui::address(file,ns))) {
             const auto wordmark=at1_text::save_console_wordmark;
             const auto at=std::search(expected.begin(),expected.end(),wordmark.begin(),wordmark.end());

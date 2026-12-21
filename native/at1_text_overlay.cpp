@@ -1119,7 +1119,7 @@ PreparedStory prepare_story(const std::filesystem::path &package,const ColdTextE
                 // Proportional dialogue is published from the live slot's layout.
                 // Only choices pass their original replacement bytes to the guest.
                 if (!proportional || t.is_choice()) {
-                    require(next.blob.size()+t.replacement.size()+32<=(4u<<20),"session text blob bound");
+                    require(next.blob.size()+t.replacement.size()+32<=guest_pool_bytes,"session text blob bound");
                     t.blob_offset=std::uint32_t(next.blob.size());
                     next.blob.insert(next.blob.end(),t.replacement.begin(),t.replacement.end());
                     next.blob.resize((next.blob.size()+31)&~std::size_t(15),0);
@@ -1168,7 +1168,7 @@ bool install_story(PreparedStory story,const NativeFontConfig &font,std::string 
         }
         if(count&&mode==Mode::present&&font.proportional){Tile ignored;std::string why;
             require(rasterize_russian(U' ',font,ignored,why,&next.blank),why.c_str());
-            require(next.blob.size()+5*kLayoutStride<=(4u<<20),"canonical plus five derived buffers exceed heap blob bound");}
+            require(next.blob.size()+5*kLayoutStride<=guest_pool_bytes,"canonical plus five derived buffers exceed heap blob bound");}
         auto &profile=story->profile;
         for(const auto &tile:next.tiles)profile.update(tile);
         state::Writer metrics;
@@ -1202,7 +1202,7 @@ bool reserve_external_text_blob(std::span<const std::uint8_t> bytes,std::uint32_
     offset=0;error.clear();
     if(!attempted||config.mode!=Mode::present||config.targets.empty()||config.guest_blob||config.heap_declined||bytes.empty()||bytes.back()!=0){error="external text requires configured cold immutable presentation pool";return false;}
     auto start=config.blob.size();auto end=(start+bytes.size()+31)&~std::size_t(15);
-    if(end+5*kLayoutStride>(4u<<20)){error="shared immutable text pool capacity exceeded";return false;}
+    if(end+5*kLayoutStride>guest_pool_bytes){error="shared immutable text pool capacity exceeded";return false;}
     config.blob.insert(config.blob.end(),bytes.begin(),bytes.end());config.blob.resize(end,0);
     offset=std::uint32_t(start);config.external_ranges.emplace_back(offset,std::uint32_t(bytes.size()));return true;
 }

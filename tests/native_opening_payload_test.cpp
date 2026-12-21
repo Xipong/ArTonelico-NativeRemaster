@@ -116,19 +116,17 @@ void shared_ui_case(Cpu &c,const Bytes &package,const std::vector<LoadSegment> &
 }
 // Current campaign admission, independent of the historical opening's layout
 // and choice coverage. Count the bytes actually passed to the guest allocator,
-// including the proportional Help, flow, name and dialogue scratch ranges.
+// including the proportional Help, flow and dialogue scratch ranges.
 void campaign_pool_case(Cpu &c,const Bytes &wire,const std::vector<LoadSegment> &segments,
-                        unsigned expected_rows,std::size_t story_bytes){
+                        unsigned expected_rows,std::size_t story_bytes,std::size_t name_bytes){
     namespace u=ps2::at1_ui_text;
     namespace d=ps2::at1_ui_text::detail;
     const auto &s=d::state;
     check(word(wire,40)==expected_rows && s.targets.size()==expected_rows &&
           s.static_sources.size()==expected_rows,"complete campaign static row admission");
-    check(config.external_ranges.size()==2,"campaign UI and name reservations");
+    check(config.external_ranges.size()==1,"campaign UI reservation");
     const auto [ui_offset,ui_size]=config.external_ranges[0];
-    const auto [name_offset,name_size]=config.external_ranges[1];
-    check(ui_offset==story_bytes && ui_size==s.blob.size() && name_size==11*48 &&
-          name_offset>=ui_offset+ui_size && config.blob.size()>=name_offset+name_size,
+    check(ui_offset==story_bytes && ui_size==s.blob.size() && config.blob.size()>=ui_offset+ui_size,
           "campaign pool ranges overlap or omit a reservation");
     constexpr auto budget=4u<<20;
     const auto derived=5*kLayoutStride;
@@ -169,11 +167,9 @@ void campaign_pool_case(Cpu &c,const Bytes &wire,const std::vector<LoadSegment> 
         pos+=ns+nt;
         const auto &t=s.targets[i];
         Bytes expected(target.begin(),target.end());
-        // The wire-only join hint is lowered to a plain private blank.
-        const Bytes join{0xf0,0xa2};
-        for(auto it=std::search(expected.begin(),expected.end(),join.begin(),join.end());
-            it!=expected.end();it=std::search(it+2,expected.end(),join.begin(),join.end()))
-            it[1]=0x40;
+        // Interpret the wire-only join hint at glyph boundaries.
+        for(std::size_t j=0;j+1<expected.size();j+=expected[j]>=128?2:1)
+            if(expected[j]==0xf0 && expected[j+1]==0xa2)expected[j+1]=0x40;
         if(at1_text::save_console_wordmark_source(source)){
             const auto art=at1_text::save_console_wordmark;
             const auto at=std::search(expected.begin(),expected.end(),art.begin(),art.end());
@@ -198,14 +194,14 @@ void campaign_pool_case(Cpu &c,const Bytes &wire,const std::vector<LoadSegment> 
         check(page.blob_offset>=static_bytes && page.blob_offset+page.layout.bytes.size()<=s.flow_offset &&
               page.pointer==base+page.blob_offset && equal_guest(page.pointer,page.layout.bytes),
               "campaign Help layout escaped its immutable range");
-    const auto padding=config.blob.size()-story_bytes-ui_size-name_size;
+    const auto padding=config.blob.size()-story_bytes-ui_size-name_bytes;
     check(config.blob.size()+derived==total && kernel::last_allocation_size==total,
           "guest text budget or allocator request drift");
     std::cout<<"{\"case\":\"campaign_shared_pool\",\"ui_rows\":"<<expected_rows
              <<",\"direct_rows\":"<<direct<<",\"templates\":"<<templates
              <<",\"story_bytes\":"<<story_bytes<<",\"static_ui_bytes\":"<<static_bytes
              <<",\"help_bytes\":"<<help_bytes<<",\"flow_bytes\":"<<flow_bytes
-             <<",\"name_bytes\":"<<name_size<<",\"alignment_bytes\":"<<padding
+             <<",\"name_bytes\":"<<name_bytes<<",\"alignment_bytes\":"<<padding
              <<",\"dialogue_scratch_bytes\":"<<derived<<",\"allocated_bytes\":"<<total
              <<",\"remaining_bytes\":"<<budget-total<<",\"heap_allocations\":"<<kernel::allocations
              <<",\"all_ui_rows_read_back\":true,\"budget_refusal_without_mutation\":true,\"controlled_heap\":true}\n";
@@ -287,15 +283,16 @@ int main(int argc,char **argv){try{
     check(guest_binding(c)&&equal_guest(0x644ef0,config.font),"actual ELF guest binding");
     check(config.targets.size()==std::size_t(dialogues)+choices&&config.proportional&&config.virtual_ascii,"full story target/provider admission");
     auto ui=read_file(std::filesystem::u8path(argv[3]),32u<<20);auto story_bytes=config.blob.size();
-    check(at1_ui_text::configure(std::filesystem::u8path(argv[3]),elf,Mode::present,font,why),why.c_str());
+    if(!at1_ui_text::configure(std::filesystem::u8path(argv[3]),elf,Mode::present,font,why))throw std::runtime_error(why);
     check(config.external_ranges.size()==1&&config.external_ranges[0].first==story_bytes,"UI did not reserve the shared pool");
+    const auto before_names=config.blob.size();
     if (campaign) {
-        if (!at1_name_text::configure(std::filesystem::u8path(argv[3]),elf,Mode::present,font,why))
+        if (!at1_name_text::configure(std::filesystem::u8path(argv[3]),elf,Mode::present,font,why,true))
             throw std::runtime_error("name bootstrap: "+why);
-        check(config.external_ranges.size()==2&&config.external_ranges[1].second==11*48,
-              "campaign name bootstrap did not reserve eleven exact name descriptors");
+        check(at1_name_text::state_requires_cold_boot() && config.external_ranges.size()==1 &&
+              config.blob.size()==before_names,"campaign names must reuse admitted UI rows");
         std::cout<<"{\"case\":\"campaign_name_bootstrap\",\"ui_rows\":"<<ui_rows
-                 <<",\"source_bound_name_descriptors\":11,\"shared_ui_ranges\":2}\n";
+                 <<",\"shared_ui_ranges\":1}\n";
     }
     const auto glyphs=at1_ui_text::required_glyphs();
     // Printable ASCII, 66 Cyrillic letters, plus the two private punctuation glyphs.
@@ -303,7 +300,7 @@ int main(int argc,char **argv){try{
           std::find(glyphs.begin(),glyphs.end(),U'№')!=glyphs.end(),"UI prewarm glyph domain drift");
     check(at1_ui_text::counters().deferred_templates==ui_templates&&state_requires_cold_boot(),"UI deferred template/cold gate");
     if(mode=="campaign-pool"){
-        campaign_pool_case(c,ui,segments,ui_rows,story_bytes);
+        campaign_pool_case(c,ui,segments,ui_rows,story_bytes,config.blob.size()-before_names);
         return 0;
     }
     auto layouts=all_layouts();

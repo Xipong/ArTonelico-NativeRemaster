@@ -119,7 +119,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
         self.assertEqual((pool['ui_rows'], pool['direct_rows'], pool['templates']),
                          (rows, rows-templates, templates))
         self.assertEqual(pool['flow_bytes'], 8*4096)
-        self.assertEqual(pool['name_bytes'], 11*48)
+        self.assertEqual(pool['name_bytes'], 0)
         self.assertEqual(pool['dialogue_scratch_bytes'], 5*4112)
         components = ('story_bytes', 'static_ui_bytes', 'help_bytes', 'flow_bytes',
                       'name_bytes', 'alignment_bytes', 'dialogue_scratch_bytes')

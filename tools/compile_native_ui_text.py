@@ -19,7 +19,10 @@ from compile_native_text_overlay import (BINDING, ASCII_SPECIAL, VIRTUAL_ASCII, 
 MAGIC = b'AT1UI01\0'
 ROW = struct.Struct('<4I')
 MAX_PACKAGE = 32 << 20
-MAX_STATIC_ROWS = 10240  # AT1UI01 static-row contract; keep the runtime limit in sync.
+# Match the native Target and two index reservations, independent of guest bytes.
+STATIC_INDEX_BUDGET = 8 << 20
+STATIC_ROW_CHARGE = 256
+MAX_STATIC_ROWS = STATIC_INDEX_BUDGET // STATIC_ROW_CHARGE
 # UI-only authoring hint; normalize to the owned ASCII blank on package load.
 # This is not a new font glyph or a guest/story control.
 JOIN_SPACE_PAIR = b'\xf0\xa2'
@@ -205,7 +208,7 @@ def edit_package(elf: bytes, base: bytes, edits):
             or base[:40] != MAGIC + bytes.fromhex(elf_hash)):
         raise ValueError('UI base package format or exact ELF binding')
     count, = struct.unpack_from('<I', base, 40)
-    if not 0 < count <= MAX_STATIC_ROWS:
+    if not 0 < count <= min(MAX_STATIC_ROWS, (len(base) - 44) // (ROW.size + 2)):
         raise ValueError('UI base record count')
     segments, pairs = load_segments(elf), font_pairs(elf)
     pos = 44
