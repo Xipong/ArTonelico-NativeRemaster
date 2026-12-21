@@ -114,6 +114,98 @@ void shared_ui_case(Cpu &c,const Bytes &package,const std::vector<LoadSegment> &
     std::cout<<"{\"case\":\"actual_ui_shared_pool_scope\",\"direct_rows_exercised\":1,\"admitted_rows\":"<<expected_rows
              <<",\"deferred_templates\":"<<at1_ui_text::counters().deferred_templates<<",\"allocations\":"<<kernel::allocations<<",\"source_va\":"<<source<<"}\n";
 }
+// Current campaign admission, independent of the historical opening's layout
+// and choice coverage. Count the bytes actually passed to the guest allocator,
+// including the proportional Help, flow and dialogue scratch ranges.
+void campaign_pool_case(Cpu &c,const Bytes &wire,const std::vector<LoadSegment> &segments,
+                        unsigned expected_rows,std::size_t story_bytes,std::size_t name_bytes){
+    namespace u=ps2::at1_ui_text;
+    namespace d=ps2::at1_ui_text::detail;
+    const auto &s=d::state;
+    check(word(wire,40)==expected_rows && s.targets.size()==expected_rows &&
+          s.static_sources.size()==expected_rows,"complete campaign static row admission");
+    check(config.external_ranges.size()==1,"campaign UI reservation");
+    const auto [ui_offset,ui_size]=config.external_ranges[0];
+    check(ui_offset==story_bytes && ui_size==s.blob.size() && config.blob.size()>=ui_offset+ui_size,
+          "campaign pool ranges overlap or omit a reservation");
+    constexpr auto budget=4u<<20;
+    const auto derived=5*kLayoutStride;
+    const auto total=config.blob.size()+derived;
+    check(total<=budget && !(total&15),"combined pool must fit before publication");
+    const auto remaining=budget-total;
+    // The append contract adds at least 16 bytes of aligned trailing space.
+    // Probe the first nonempty request that cannot fit, using the real story
+    // and UI consumption, before the one-shot allocation seals the pool.
+    const Bytes refused(remaining>=16?remaining-15:1,0);
+    const auto before=config.blob;
+    const auto ranges_before=config.external_ranges;
+    std::uint32_t refused_offset=1;
+    std::string refusal;
+    check(!reserve_external_text_blob(refused,refused_offset,refusal) &&
+          refusal=="shared immutable text pool capacity exceeded" && !refused_offset &&
+          config.blob==before && config.external_ranges==ranges_before && !config.guest_blob,
+          "combined pool overflow must refuse before any mutation");
+    fixture_target=std::size_t(std::find_if(config.targets.begin(),config.targets.end(),
+        [](const auto &t){return !t.is_choice();})-config.targets.begin());
+    check(fixture_target<config.targets.size(),"campaign requires a real dialogue source");
+    admit(c,fixture_target);
+    std::string why;
+    if(!ensure_external_text_blob(c,0x13f2e8,why))throw std::runtime_error(why);
+    check(kernel::allocations==1 && config.guest_blob && equal_guest(config.guest_blob,config.blob),
+          "combined immutable pool was not copied in one allocation");
+    const auto base=config.guest_blob+ui_offset;
+    check(external_text_address(ui_offset,ui_size)==base,"UI range not in shared pool");
+    if(!u::publish(base,why))throw std::runtime_error(why);
+    std::size_t pos=44,static_bytes=0,direct=0,templates=0;
+    for(unsigned i=0;i<expected_rows;++i){
+        const auto off=word(wire,pos),ns=word(wire,pos+4),nt=word(wire,pos+8),flags=word(wire,pos+12);
+        pos+=16;
+        check(pos+ns+nt<=wire.size(),"UI wire row bounds");
+        const auto source=va_for(segments,off,ns);
+        const auto original=std::span(wire).subspan(pos,ns);
+        const auto target=std::span(wire).subspan(pos+ns,nt);
+        pos+=ns+nt;
+        const auto &t=s.targets[i];
+        Bytes expected(target.begin(),target.end());
+        // Interpret the wire-only join hint at glyph boundaries.
+        for(std::size_t j=0;j+1<expected.size();j+=expected[j]>=128?2:1)
+            if(expected[j]==0xf0 && expected[j+1]==0xa2)expected[j+1]=0x40;
+        if(at1_text::save_console_wordmark_source(source)){
+            const auto art=at1_text::save_console_wordmark;
+            const auto at=std::search(expected.begin(),expected.end(),art.begin(),art.end());
+            check(at!=expected.end(),"source-bound save status lacks its wire wordmark");
+            expected.erase(at,at+art.size());
+        }
+        check(t.source==source && t.format==flags && std::ranges::equal(t.original,original) &&
+              t.target==expected && d::find_source(source)==i,"campaign row identity, bytes or index drift");
+        if(flags){check(!t.pointer,"template entered static guest pointer index");++templates;continue;}
+        check(t.blob_offset==static_bytes && t.pointer==base+static_bytes &&
+              equal_guest(t.pointer,expected),"campaign direct row guest readback");
+        ++direct;
+        static_bytes=(static_bytes+expected.size()+31)&~std::size_t(15);
+    }
+    check(pos==wire.size() && direct==s.static_blob_offsets.size() &&
+          templates==u::counters().deferred_templates,"campaign row EOF or template accounting");
+    const auto flow_bytes=d::flow_slots*d::flow_stride;
+    check(s.flow_offset && s.flow_offset>=static_bytes && s.flow_offset+flow_bytes==ui_size,
+          "campaign silently lost proportional flow scratch");
+    const auto help_bytes=s.flow_offset-static_bytes;
+    for(const auto &page:s.help_pages)
+        check(page.blob_offset>=static_bytes && page.blob_offset+page.layout.bytes.size()<=s.flow_offset &&
+              page.pointer==base+page.blob_offset && equal_guest(page.pointer,page.layout.bytes),
+              "campaign Help layout escaped its immutable range");
+    const auto padding=config.blob.size()-story_bytes-ui_size-name_bytes;
+    check(config.blob.size()+derived==total && kernel::last_allocation_size==total,
+          "guest text budget or allocator request drift");
+    std::cout<<"{\"case\":\"campaign_shared_pool\",\"ui_rows\":"<<expected_rows
+             <<",\"direct_rows\":"<<direct<<",\"templates\":"<<templates
+             <<",\"story_bytes\":"<<story_bytes<<",\"static_ui_bytes\":"<<static_bytes
+             <<",\"help_bytes\":"<<help_bytes<<",\"flow_bytes\":"<<flow_bytes
+             <<",\"name_bytes\":"<<name_bytes<<",\"alignment_bytes\":"<<padding
+             <<",\"dialogue_scratch_bytes\":"<<derived<<",\"allocated_bytes\":"<<total
+             <<",\"remaining_bytes\":"<<budget-total<<",\"heap_allocations\":"<<kernel::allocations
+             <<",\"all_ui_rows_read_back\":true,\"budget_refusal_without_mutation\":true,\"controlled_heap\":true}\n";
+}
 void choice_cases(Cpu &c,unsigned expected_choices){
     std::map<unsigned,std::vector<std::size_t>> events;
     for(std::size_t i=0;i<config.targets.size();++i)if(config.targets[i].is_choice())events[config.targets[i].event].push_back(i);
@@ -171,7 +263,7 @@ void choice_cases(Cpu &c,unsigned expected_choices){
 }
 int main(int argc,char **argv){try{
     check(argc==7||argc==10||argc==11,"MODE PACKAGE UI ELF RPK TTF [DIALOGUES CHOICES UI_ROWS [UI_TEMPLATES]]");std::string mode=argv[1],why;
-    const bool campaign=mode=="campaign";
+    const bool campaign=mode=="campaign"||mode=="campaign-pool";
     check(campaign?(argc==10||argc==11):argc==7,"campaign mode requires the expected row counts");
     const unsigned dialogues=campaign?std::stoul(argv[7]):1256;
     const unsigned choices=campaign?std::stoul(argv[8]):148;
@@ -191,21 +283,26 @@ int main(int argc,char **argv){try{
     check(guest_binding(c)&&equal_guest(0x644ef0,config.font),"actual ELF guest binding");
     check(config.targets.size()==std::size_t(dialogues)+choices&&config.proportional&&config.virtual_ascii,"full story target/provider admission");
     auto ui=read_file(std::filesystem::u8path(argv[3]),32u<<20);auto story_bytes=config.blob.size();
-    check(at1_ui_text::configure(std::filesystem::u8path(argv[3]),elf,Mode::present,font,why),why.c_str());
+    if(!at1_ui_text::configure(std::filesystem::u8path(argv[3]),elf,Mode::present,font,why))throw std::runtime_error(why);
     check(config.external_ranges.size()==1&&config.external_ranges[0].first==story_bytes,"UI did not reserve the shared pool");
+    const auto before_names=config.blob.size();
     if (campaign) {
-        if (!at1_name_text::configure(std::filesystem::u8path(argv[3]),elf,Mode::present,font,why))
+        if (!at1_name_text::configure(std::filesystem::u8path(argv[3]),elf,Mode::present,font,why,true))
             throw std::runtime_error("name bootstrap: "+why);
-        check(config.external_ranges.size()==2&&config.external_ranges[1].second==11*48,
-              "campaign name bootstrap did not reserve eleven exact name descriptors");
+        check(at1_name_text::state_requires_cold_boot() && config.external_ranges.size()==1 &&
+              config.blob.size()==before_names,"campaign names must reuse admitted UI rows");
         std::cout<<"{\"case\":\"campaign_name_bootstrap\",\"ui_rows\":"<<ui_rows
-                 <<",\"source_bound_name_descriptors\":11,\"shared_ui_ranges\":2}\n";
+                 <<",\"shared_ui_ranges\":1}\n";
     }
     const auto glyphs=at1_ui_text::required_glyphs();
     // Printable ASCII, 66 Cyrillic letters, plus the two private punctuation glyphs.
     check(glyphs.size()==163&&std::find(glyphs.begin(),glyphs.end(),U'…')!=glyphs.end()&&
           std::find(glyphs.begin(),glyphs.end(),U'№')!=glyphs.end(),"UI prewarm glyph domain drift");
     check(at1_ui_text::counters().deferred_templates==ui_templates&&state_requires_cold_boot(),"UI deferred template/cold gate");
+    if(mode=="campaign-pool"){
+        campaign_pool_case(c,ui,segments,ui_rows,story_bytes,config.blob.size()-before_names);
+        return 0;
+    }
     auto layouts=all_layouts();
     // Source-bound image guard is observed on an ACTUAL IM target after the
     // canonical table/descriptors were loaded from ELF PT_LOAD, never invented.

@@ -157,47 +157,37 @@ class EnlargedStaticUICapacityTests(unittest.TestCase):
         elf_path = ELF or PROJECT/'game-data/boot.elf'
         if not elf_path.is_file():
             self.skipTest('set AT1_ELF to the Japanese retail executable')
-        cxx = os.environ.get('CXX') or shutil.which('clang++')
+        cxx = os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
         if not cxx:
-            self.skipTest('requires Clang C++20 for the native runtime headers')
+            self.skipTest('requires a C++20 compiler')
         from compile_campaign_targets import ui_catalog
         elf = elf_path.read_bytes()
         authored = comp.load_json(PROJECT/'localization/ru-campaign/ui.targets.json')
         catalog = ui_catalog(elf, authored)
-        # Keep the number boundaries stable if the published campaign grows.
-        # The added fixture rows come from real 24-byte synthesis/naming records,
-        # never guessed C-string starts. Ж is a test glyph, not a translation.
-        previous_max = 8192
-        records = [{**row, 'ru': row['ru'].replace('\u00a0',' ')}
-                   for row in catalog['records'][:previous_max-1]]
-        records.sort(key=lambda row: int(row['offset_hex'],16), reverse=True)
-        seen = {row['id'] for row in records}
-        for cell in range(0x7b005c, 0x7bc3d4+1, 24):
-            if len(records) >= previous_max+1:
-                break
-            address, = struct.unpack_from('<I', elf, cell)
-            off = address - 0xff000
-            if not 0x9429c0 <= off <= 0x9604c0:
-                continue
-            key = f'SLPS_256.04:ui/cstr/{off:08x}'
-            if key in seen:
-                continue
-            end = elf.find(b'\0', off, off+4096)
-            if end <= off:
-                continue
-            raw = elf[off:end]
-            # Real rows with only double-byte CP932 glyphs are enough for
-            # this capacity fixture; no exemption for unchecked UI controls.
-            if len(raw)%2 or any(not(0x81 <= b <= 0x9f or 0xe0 <= b <= 0xfc) for b in raw[::2]):
-                continue
-            try:
-                ja = raw.decode('cp932')
-            except UnicodeDecodeError:
-                continue
-            records.append(dict(id=key, offset_hex=f'0x{off:08x}',
-                                source_hex=(raw+b'\0').hex(), ja=ja, ru='Ж'))
-            seen.add(key)
-        self.assertEqual(len(records), previous_max+1)
+        records = catalog['records']
+        self.assertGreater(len(records), 8193)
+        # Keep the historical probes non-monotone. The full catalog below
+        # retains the actual authoring order, controls and join hints.
+        prefix = sorted(records[:8193], key=lambda row: int(row['offset_hex'],16), reverse=True)
+        grown = records.copy()
+        if len(grown) <= 10240:
+            # Exercise the former ceiling with distinct, whole, aligned
+            # CP932 strings from the retail data. Ж is only a fixture glyph.
+            seen = {int(row['offset_hex'], 16) for row in records}
+            strings = re.compile(rb'(?<=\x00)(?:[\x81-\x9f\xe0-\xef][\x40-\x7e\x80-\xfc]){2,64}\x00')
+            for match in strings.finditer(elf, 0x880000):
+                off, raw = match.start(), match[0]
+                if off % 4 or off in seen:
+                    continue
+                try:
+                    ja = raw[:-1].decode('cp932')
+                except UnicodeDecodeError:
+                    continue
+                grown.append(dict(id=f'SLPS_256.04:ui/cstr/{off:08x}', offset_hex=f'0x{off:08x}',
+                                  source_hex=raw.hex(), ja=ja, ru='Ж'))
+                if len(grown) == 10241:
+                    break
+        self.assertGreater(len(grown), 10240)
         with tempfile.TemporaryDirectory(prefix='at1-synthesis-capacity-', dir=os.environ.get('AGENT_OUT_DIR')) as folder:
             out = Path(folder)
             exe = out/'probe'
@@ -215,32 +205,42 @@ class EnlargedStaticUICapacityTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
 
-            for count in (previous_max, previous_max+1):
-                payload, report = comp.compile_package(elf, {**catalog, 'records': records[:count]})
-                self.assertEqual(report['count'], count)
+            cases = [prefix[:8192], prefix, records]
+            if len(grown) > len(records):
+                cases.append(grown)
+            for rows in cases:
+                payload, report = comp.compile_package(elf, {**catalog, 'records': rows})
+                self.assertEqual(report['count'], len(rows))
                 unchanged, _ = comp.edit_package(elf, payload, {
                     'base_sha256': hashlib.sha256(payload).hexdigest(), 'targets': {}})
                 self.assertEqual(payload, unchanged)
                 path = out/'static.at1ui'
                 path.write_bytes(payload)
-                self.assertIn(f'UI_CAPACITY static={count} ', command([exe, elf_path, path]).stdout)
-            for count, python_error, runtime_error in (
-                (comp.MAX_STATIC_ROWS, 'truncated UI base row', 'truncated UI/ELF word'),
-                (comp.MAX_STATIC_ROWS+1, 'UI base record count', 'UI target count'),
+                result = command([exe, elf_path, path]).stdout
+                self.assertIn(f'UI_CAPACITY static={len(rows)} ', result)
+                print(result.strip(), f'package_bytes={len(payload)}', flush=True)
+            # Distinguish an impossible wire count from a plausible count
+            # exceeding host storage. At the budget itself row checks run.
+            limit = comp.MAX_STATIC_ROWS
+            for count, size, python_error, runtime_error in (
+                (1, 17, 'UI base record count', 'UI target count'),
+                (limit, limit*18, 'row bounds', 'UI row identity/bounds'),
+                (limit+1, (limit+1)*18, 'UI base record count', 'UI target count'),
+                (0xffffffff, 0, 'UI base record count', 'UI target count'),
             ):
-                header = payload[:40] + struct.pack('<I', count)
+                bad = payload[:40] + struct.pack('<I', count) + bytes(size)
                 with self.assertRaisesRegex(ValueError, python_error):
-                    comp.edit_package(elf, header, {'base_sha256': hashlib.sha256(header).hexdigest(), 'targets': {}})
-                run_rejected(header, runtime_error)
+                    comp.edit_package(elf, bad, {'base_sha256': hashlib.sha256(bad).hexdigest(), 'targets': {}})
+                run_rejected(bad, runtime_error)
             with self.assertRaisesRegex(ValueError, 'UI record count'):
                 comp.compile_package(elf, {**catalog, 'records': records[:1]*(comp.MAX_STATIC_ROWS+1)})
             # Valid authentic offsets and 255 translated glyphs per row can
             # still exceed the 4 MiB aligned guest pool. It is not the package
             # byte bound, nor any of the row count/size/source checks.
             long_rows = [{**row, 'ru': 'Ж'*(255-len(comp.PROTECTED.sub('',row['ru']))) + row['ru']}
-                         for row in records]
+                         for row in prefix]
             long_payload, report = comp.compile_package(elf, {**catalog, 'records': long_rows})
-            self.assertEqual(report['count'], previous_max+1)
+            self.assertEqual(report['count'], len(prefix))
             self.assertLess(len(long_payload), comp.MAX_PACKAGE)
             run_rejected(long_payload, 'shared immutable text pool capacity exceeded')
 
@@ -397,20 +397,6 @@ class UITests(unittest.TestCase):
         result = command([exe,ELF,package])
         self.assertIn('UI_CAPACITY static=4097', result.stdout)
         print(result.stdout.strip(), f"package_sha256={report['package_sha256']}", flush=True)
-        for count, reader_refusal, native_refusal in (
-            (new_max, 'truncated UI base row', 'truncated UI/ELF word'),
-            (new_max+1, 'UI base record count', 'UI target count'),
-        ):
-            # Historic retail has fewer authored rows than the new maximum;
-            # the envelope must admit the bound itself and refuse count+1.
-            bad = payload[:40] + struct.pack('<I', count)
-            with self.assertRaisesRegex(ValueError, reader_refusal):
-                comp.edit_package(self.elf,bad,{'base_sha256':hashlib.sha256(bad).hexdigest(),'targets':{}})
-            boundary = self.out/f'capacity-count-{count}.at1ui'
-            boundary.write_bytes(bad)
-            refused = subprocess.run(list(map(str,[exe,ELF,boundary])),capture_output=True,text=True,timeout=30)
-            self.assertNotEqual(refused.returncode,0)
-            self.assertIn(native_refusal,refused.stderr)
 
     def test_packaged_nemo_labels_edit_without_private_catalog(self):
         base = self.package
