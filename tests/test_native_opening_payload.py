@@ -128,6 +128,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
         self.assertGreaterEqual(pool['remaining_bytes'], 0)
         self.assertEqual(pool['heap_allocations'], 1)
         self.assertTrue(pool['all_ui_rows_read_back'])
+        self.assertTrue(pool['budget_refusal_without_mutation'])
         self.assertTrue(pool['controlled_heap'])
         (out/'receipt.json').write_text(json.dumps({
             'compiler_report': report, 'ui_package_bytes': len(wire), 'pool': pool,
