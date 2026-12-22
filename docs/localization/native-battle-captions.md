@@ -160,9 +160,14 @@ The original retail battle font contains two sizes. Party stat digits advance
 9 pixels and use the small slash; Burst digits advance 19 pixels and use the
 larger percent glyph. Stock palette colors, baseline, and field alignment come
 from the corresponding font and draw list. The native text run keeps neighboring
-atlas artwork out of the number coverage. In widescreen, the Burst percentage
-uses the verified live party aperture when the team is visible; its canonical
-source geometry and material ordering remain unchanged.
+atlas artwork out of the number coverage. At wider-than-classic aspect ratios,
+the four original gauge sprites and the complete readout share a fixed
+upper-right stack, below the action notices. As in 4:3, the number is centered
+above the gauge. The aperture reserves room for the entire widest supported
+value, so the center does not change with the camera or digit count. Both
+windowed and headless rendering keep that stack independently of the cards.
+The 4:3 presentation, canonical source geometry and material ordering are
+unchanged.
 
 `tests/ui/test_native_battle_numbers_source.py` compares the pinned retail list, widget, numeric formatting and glyph geometry with the direct native producer. The raw retail output supplies the oracle; production publication uses typed runs, immutable image/palette resources and explicit paint. Checks cover CPU state outside replaced output storage, source ordering, palette selection, depth, preemption and state restoration. Decimal conversion is a controlled boundary. The source list budget remains with its owner; removed formatting loops do not acquire an invented cycle estimate. These CPU and renderer fixtures do not establish gameplay timing or Windows PLAYER visual acceptance.
 

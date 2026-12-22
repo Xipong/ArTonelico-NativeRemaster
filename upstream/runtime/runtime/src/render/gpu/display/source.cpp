@@ -121,7 +121,7 @@ bool compose_battle_numbers(const battle_numbers::Draw &draw,const owned_image::
     canvas.source_paint=at1::native_ui::SourcePaint{
         row.x(last),row.current.y,row.x(last)+int(glyph.width*16),row.current.y+int(glyph.height*16),
         0,rgba>>24,row.end_x()>16*640};
-    if (draw.wide && row.placement.frame==draw.frame && row.placement.epoch==draw.epoch &&
+    if (battle_numbers::current_percent_placement(draw) &&
         at1::hud_source::enabled.load(std::memory_order_acquire))
         if (const auto origin=battle_numbers::percent_origin(row))
             if (!(origin->x&15) && !(origin->y&15)) canvas.wide_origin=std::array{origin->x/16,origin->y/16};
@@ -394,7 +394,8 @@ bool draw_battle_numbers(const at1::native_ui::CanvasTarget &target, const at1::
     // Every fallible source check is complete. The ordinary native canvas
     // owner copies pixels to its submit arena before this call returns.
     const auto &ticket=draw.party;
-    const at1::hud_source::PartyCanvas part{ticket,draw.party_ordinal,draw.row.kind==at1::battle_numbers::Kind::stats};
+    const at1::hud_source::PartyCanvas part{ticket,draw.party_ordinal,
+        draw.row.kind==at1::battle_numbers::Kind::stats,canvas.wide_origin.has_value()};
     const bool party=ticket.invocation && ticket.frame==draw.frame && ticket.epoch==draw.epoch;
     const at1::hud_source::PartyCanvasScope scoped_party(party?&part:nullptr);
     if (!draw_native_ui(target,canvas,reason)) return false;

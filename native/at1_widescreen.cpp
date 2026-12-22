@@ -1757,6 +1757,12 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
     if(kind==0 || kind==3)portrait_draw(c,kind,draw);
     if(kind==0 || kind==1)at1_battle_hud::record_party_sprite(c,kind==1,draw);
     if(kind==6)at1_battle_hud::record_burst_fill(c,draw);
+    if(wide && at1_battle_hud::place_burst_gauge(c,kind,sprite,draw) && draw.hud) {
+        for(unsigned i=0;i<2;++i) {
+            auto &proof=i ? draw.hud->second : draw.hud->first;
+            proof.original=proof.actual=at1_ui_screen::xyz(draw.vertices[i]);
+        }
+    }
 }
 void Patch::result_leaf_aperture(const Cpu &c,screen_source::Primitive &draw) noexcept {
     if(draw.projection!=screen_source::Projection::scene || draw.count!=2 ||

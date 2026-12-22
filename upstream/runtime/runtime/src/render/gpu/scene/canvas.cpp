@@ -15,7 +15,10 @@ void scene_party_record(const ScenePartyPart &part, const PartyPiece *piece) {
     for(auto &g:owner.groups) if(g.count && g.ticket.invocation==t.invocation) {
         if (!current || g.retained() || g.attachment || t!=g.ticket || g.gen!=SC.target().gen->id ||
             g.target!=portrait_target() || part.ordinal!=g.count || g.count==g.parts.size()) g.discard();
-        else { g.parts[g.count]=*piece; g.parts[g.count++].card=part.card; }
+        else {
+            auto &member=g.parts[g.count++];
+            member=*piece; member.card=part.card; member.wide_panel=part.wide_panel;
+        }
         return;
     }
     // Missing Begin or an early submit spends the serial; a suffix cannot
@@ -25,7 +28,7 @@ void scene_party_record(const ScenePartyPart &part, const PartyPiece *piece) {
     if(!current || part.ordinal) return;
     for (auto &g:owner.groups) if(!g.count) {
         g.ticket=t; g.gen=SC.target().gen->id; g.target=portrait_target(); g.width=SC.chart().width; g.height=SC.chart().height;
-        g.parts[0]=*piece; g.parts[0].card=part.card; g.count=1;
+        g.parts[0]=*piece; g.parts[0].card=part.card; g.parts[0].wide_panel=part.wide_panel; g.count=1;
         return;
     }
 }
@@ -148,7 +151,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
     namespace hud=at1::hud_source;
     if (const auto *p=hud::active_party_canvas) {
         const auto &t=p->ticket;
-        const ScenePartyPart part{{t.invocation,t.frame,t.epoch,t.display},p->ordinal,p->card};
+        const ScenePartyPart part{{t.invocation,t.frame,t.epoch,t.display},p->ordinal,p->card,p->wide_panel};
         return scene_canvas(target,canvas,param_offset,&part);
     }
     // A translated label can replace its source rectangle with a canvas.
@@ -275,7 +278,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
     }
     if (party && canvas.source_paint && !canvas.glyph_mode &&
         target.left==0 && target.right>=logical_w-1 && y>=target.top && y+canvas.height<=target.bottom+1 &&
-        x+source_width<=logical_w) {
+        (placement || x+source_width<=logical_w)) {
         // The baseline row may already have its own above-party placement.
         // Use that same origin, never the canonical GS write coordinates.
         constexpr auto u=party_coords::gs_units;
@@ -340,14 +343,18 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
     // sprites before the percentage canvas, followed by the cards.
     const bool has_rail=g.count>rail_parts && g.parts[rail_parts].canvas && !g.parts[rail_parts].card &&
         std::ranges::none_of(std::span(g.parts).first(rail_parts),[](const PartyPiece &p) {return p.card || p.canvas;});
-    const auto fill=has_rail ? g.parts[1].bounds : source::Rect{};
+    // Independently placed Burst keeps its own panel even when the real
+    // window later extends the status-card row into the wider aperture.
+    const bool fixed_panel=has_rail && g.parts[rail_parts].wide_panel;
+    const auto fixed=[=](unsigned i){return fixed_panel && i<=rail_parts;};
+    const auto fill=has_rail && !fixed_panel ? g.parts[1].bounds : source::Rect{};
     int card_right=-65535, rail_right=-65535;
     bool fill_under_card=false;
     const auto visible_y=[](const source::Rect &r) { return r.bottom>0 && r.top<source::height*u; };
     for (unsigned i=0;i<g.count;++i) {
         const auto &p=g.parts[i];
         const auto &r=p.bounds;
-        if (!visible_y(r)) continue;
+        if (fixed(i) || !visible_y(r)) continue;
         left=std::min(left,r.left);
         right=std::max(right,r.right);
         if (has_rail && i<rail_parts) rail_right=std::max(rail_right,r.right);
@@ -370,7 +377,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
     // already exposed fill at its authored origin, or clear the card edge
     // with the whole four-piece rail and include that extent in the dock.
     int rail_dx=0;
-    if (fill_under_card && fill.right<=card_right) {
+    if (!fixed_panel && fill_under_card && fill.right<=card_right) {
         const auto move=(card_right-fill.left+u-1)/u;
         if (rail_right+move*u<=aperture.right) {
             rail_dx=move;
@@ -396,7 +403,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
         const auto &op=LV.ops[member.op];
         const auto &r=member.bounds;
         last_op=member.op;
-        if (!visible_y(r)) continue;
+        if (fixed(i) || !visible_y(r)) continue;
         if (member.canvas) {
             if (!owns(op,LOp::SceneCanvas) || op.param%sizeof(ScenePartyParam) ||
                 op.param/sizeof(ScenePartyParam)>=params.size()) return;
@@ -441,7 +448,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
     // original command position, and shared uniforms keep the canonical lanes.
     for (unsigned i=0;i<g.count;++i) {
         const auto &member=g.parts[i];
-        if (!visible_y(member.bounds)) continue;
+        if (fixed(i) || !visible_y(member.bounds)) continue;
         const auto &e=edits[i];
         if (member.canvas) {
             auto &op=LV.ops[member.op];

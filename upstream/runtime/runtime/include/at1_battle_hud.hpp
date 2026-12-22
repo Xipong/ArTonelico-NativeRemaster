@@ -212,8 +212,9 @@ inline bool number(std::uint32_t sp) noexcept {
     return number_frame(sp) && detail::owns(sp+4352,ld32(sp+4280),20);
 }
 inline constexpr unsigned burst_sign=0x4a2c28+4*48;
+inline constexpr unsigned burst_base=burst_sign-4*48;
 inline bool burst_shape() noexcept {
-    constexpr unsigned base=burst_sign-4*48;
+    constexpr unsigned base=burst_base;
     if (ld32(base+6*48)) return false;
     constexpr std::array burst_rows{
         detail::Row{0x49d698,5}, detail::Row{0x49d6ac,5}, detail::Row{0x49d670,0},
@@ -474,7 +475,7 @@ inline void accept_party_number(const Cpu &c,const TypedPartyPart &part) noexcep
     ++p.next;
 }
 
-inline std::optional<::at1::battle_numbers::PartyAnchor> party_anchor(std::uint32_t party, bool overhang) noexcept {
+inline std::optional<::at1::battle_numbers::PartyAnchor> party_anchor(std::uint32_t party) noexcept {
     constexpr unsigned origins=0x890990;
     if (party<0x100000 || !detail::stack(party,456) || !(ld64(party+448)&0x10000)) return {};
     const int x=(std::int32_t(ld32(party+4))>>4)-1728;
@@ -491,12 +492,9 @@ inline std::optional<::at1::battle_numbers::PartyAnchor> party_anchor(std::uint3
         auto t=std::int64_t(y)+std::int32_t(ld32(origins+8*i+4));
         if (has_mp) t=std::min<std::int64_t>(t,325);
         if (l<0 || l+width>640 || t<0) return {};
-        // Only a clipped run needs the remaining visible card as a dock.
-        // An intact run stays above its original meter during the close-up.
-        if (t>=448) {
-            if (!overhang) return {};
-            continue;
-        }
+        // A collapsed card does not own screen space. A visible MP card
+        // still anchors the readout, independent of the current Burst X/Y.
+        if (t>=448) continue;
         left=std::min(left,int(l)); right=std::max(right,int(l+width)); top=std::min(top,int(t));
     }
     if (left>=right) return {};
@@ -505,12 +503,61 @@ inline std::optional<::at1::battle_numbers::PartyAnchor> party_anchor(std::uint3
 
 // 1CF408 passes battle+DD1D4 to 2F5898. The next callee, 2F4FEC,
 // saves that r16 before adding 40 to reach the drawable Burst object.
-inline std::optional<::at1::battle_numbers::PartyAnchor> burst_list_party_anchor(std::uint32_t sp, bool overhang) noexcept {
+// This is the same proof for its four gauge sprites and complete percent run.
+inline std::optional<std::uint32_t> burst_object(unsigned sp,unsigned d) noexcept {
     constexpr auto delta=burst_offset-party_offset;
-    if (!burst_list(sp,0x4a2c28+4*48) || ld64(sp+96)!=0x1cf414) return {};
+    if (d<burst_base || d>burst_sign+48 || (d-burst_base)%48 || !detail::stack(sp,104) ||
+        ld64(sp+32)!=0x11907c || ld64(sp+48)!=0x2f5034 || ld64(sp+80)!=0x2f58b8 ||
+        ld64(sp+96)!=0x1cf414 || !burst_shape()) return {};
     const auto owner=ld64(sp+64);
-    if (owner<delta+0x100000 || owner>kRamSize-128) return {};
-    return party_anchor(unsigned(owner)-delta,overhang);
+    if (owner<delta+0x100000 || owner>kRamSize-144) return {};
+    return unsigned(owner);
+}
+inline bool burst_panel_enabled() noexcept {
+    const auto scale=::at1::camera::active_x_scale();
+    return scale>0.f && scale<::at1::camera::classic_x_scale &&
+        ::at1::hud_source::enabled.load(std::memory_order_acquire);
+}
+inline std::optional<::at1::battle_numbers::PartyAnchor> burst_panel_party(unsigned sp,unsigned d) noexcept {
+    const auto owner=burst_object(sp,d);
+    return owner ? party_anchor(*owner-burst_offset+party_offset) : std::nullopt;
+}
+
+// The original 2F4FEC wrapper reads origin from the object, before applying
+// live descriptor placement and fill height. Translate each of its four
+// exact sprites by the same amount, preserving UVs, colors and composition.
+inline bool place_burst_gauge(const Cpu &c,unsigned kind,unsigned sprite,screen_source::Draw &draw) noexcept {
+    namespace coords=::at1::ui_coordinates::source;
+    using Panel=::at1::battle_numbers::BurstPanel;
+    if (!burst_panel_enabled() || (kind!=0 && kind!=6) || !draw.frame || draw.count!=2 ||
+        !draw.textured || !draw.fixed_uv || draw.paint || draw.canvas ||
+        draw.texture.image.object!=::at1::battle_numbers::texture_descriptor) return false;
+    const auto sp=c.r[29].w[0], depth=kind==6 ? 2304u : 2320u;
+    if(c.r[29].d[0]!=sp || !detail::stack(sp,depth+104)) return false;
+    const auto d=ld32(sp+40);
+    if(kind==6) {
+        if(d<burst_base || d>burst_base+48 || ld64(sp+2224)!=d ||
+            ld64(sp+64)!=0x116940 || ld64(sp+2296)!=0x1163f4) return false;
+    } else {
+        if(d<burst_sign-96 || d>burst_sign-48 || ld64(sp+48)!=0x114a70 ||
+            ld64(sp+80)!=0x118b90 || ld64(sp+2312)!=0x1163f4) return false;
+    }
+    const auto owner=burst_object(sp+depth,d);
+    if (!owner || ld32(d)!=sprite || ld16(sprite)!=785 ||
+        !party_anchor(*owner-burst_offset+party_offset)) return false;
+    constexpr int u=coords::gs_units;
+    const int x=(coords::gs_origin_x+std::int16_t(ld16(*owner+40+100)))*u;
+    const int y=(coords::gs_origin_y+std::int16_t(ld16(*owner+40+102)))*u;
+    const auto &a=draw.vertices[0],&b=draw.vertices[1];
+    if(int(a.x)<x || int(a.y)<y || a.x>=b.x || a.y>=b.y ||
+        int(b.x)>x+Panel::gauge_width*u || int(b.y)>y+Panel::gauge_height*u) return false;
+    const int dx=(coords::gs_origin_x+Panel::gauge_left(::at1::camera::active_x_scale()))*u-x;
+    const int dy=(coords::gs_origin_y+Panel::top)*u-y;
+    for(auto &v:std::span(draw.vertices).first(2)) {
+        v.x=unsigned(int(v.x)+dx);
+        v.y=unsigned(int(v.y)+dy);
+    }
+    return true;
 }
 
 inline bool bar(std::uint32_t sp) noexcept {

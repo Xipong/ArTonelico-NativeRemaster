@@ -91,18 +91,21 @@ constexpr Cell burst[]={{0,38,0,19,22},{19,95,0,19,22},{38,38,0,19,22},
 
 void compare(const Pixels &before,const Pixels &actual,unsigned left,unsigned top,
              std::span<const Cell> cells,unsigned opacity=128,unsigned bank=0,unsigned x_scale=1,unsigned x_offset=0) {
-    std::vector<unsigned> coverage(width*height);
+    const auto physical_width=unsigned(actual.size()/height);
+    // The widened chart extends past source x639. Model its full logical
+    // envelope before replicating each author's pixel in physical columns.
+    const auto envelope=(physical_width+x_scale-1)/x_scale;
+    std::vector<unsigned> coverage(envelope*height);
     for(const auto &g:cells)for(unsigned y=0;y<g.h;++y)for(unsigned x=0;x<g.w;++x) {
         const auto a=atlas_pixel(g.u+x,g.v+y,bank)>>24;
-        auto &dst=coverage[(top+y)*width+left+g.left+x];
+        auto &dst=coverage[(top+y)*envelope+left+g.left+x];
         dst+=a-(dst*a+64)/128;
     }
-    const auto physical_width=unsigned(actual.size()/height);
     for(unsigned i=0;i<actual.size();++i) {
         const unsigned x=i%physical_width,y=i/physical_width;
         auto expected=before[i];
-        const unsigned a=x<x_offset || x>=x_offset+width*x_scale ? 0 :
-            coverage[y*width+(x-x_offset)/x_scale]*opacity/128;
+        const unsigned a=x<x_offset ? 0 :
+            coverage[y*envelope+(x-x_offset)/x_scale]*opacity/128;
         for(unsigned shift:{0u,8u,16u}) {
             const auto original=(before[i]>>shift)&255;
             const auto out=(original*(128-a)+50*a)/128;
@@ -213,7 +216,7 @@ void verify() {
     clear();accept(ws,short_max);
     compare(wide_background,read(ws,wide_width),98,40,wide_short_stats,128,0,3,320);
     clear();accept(ws,percentage);
-    compare(wide_background,read(ws,wide_width),531,151,burst,128,0,3,320);
+    compare(wide_background,read(ws,wide_width),578,156,burst,128,0,3,320);
     auto stale=percentage;
     ++stale.row.placement.epoch;
     clear();accept(ws,stale);
@@ -229,33 +232,36 @@ void verify() {
         {57,0,0,19,22},{77,190,0,21,22}};
     clear();accept(ws,overhang);
     const auto docked=read(ws,wide_width);
-    compare(wide_background,docked,531,151,overhang_cells,128,0,3,320);
+    compare(wide_background,docked,578,156,overhang_cells,128,0,3,320);
     overhang.party={};
+    clear();accept(ws,overhang);
+    check(read(ws,wide_width)==docked,"headless Burst differs from the same authorized window readout");
+    overhang.row.placement={};
     refuse(ws,overhang);
     check(read(ws,wide_width)==docked,"unauthored Burst modified the dock");
 
     // The entire 780% source run is beyond the scissor in the close-up.
-    // The scene still owns all four glyphs above the visible MP card.
+    // The dedicated panel still owns all four glyphs above the gauge.
     auto close=draw(0,true,PSMT8,true);
     close.row.current={*n::format(780),723*16,117*16,16};
     close.row.placement.party.top=325*16;
     constexpr Cell close_cells[]={{0,133,0,19,22},{19,152,0,19,22},
         {38,0,0,19,22},{58,190,0,21,22}};
     clear();accept(ws,close);
-    compare(wide_background,read(ws,wide_width),550,301,close_cells,128,0,3,320);
+    compare(wide_background,read(ws,wide_width),588,156,close_cells,128,0,3,320);
     close.row.current={*n::format(2150),704*16,117*16,16};
     constexpr Cell four_cells[]={{0,38,0,19,22},{19,19,0,19,22},{38,95,0,19,22},
         {57,0,0,19,22},{77,190,0,21,22}};
     clear();accept(ws,close);
-    compare(wide_background,read(ws,wide_width),531,301,four_cells,128,0,3,320);
+    compare(wide_background,read(ws,wide_width),578,156,four_cells,128,0,3,320);
 
-    // In the same party state 1440% fits at its authored origin.
+    // A close camera cannot change the baseline or right edge as the
+    // authored origin passes through the side of the viewport.
     close.row.current={*n::format(1440),524*16,156*16,16};
-    close.row.placement={};
     constexpr Cell intact_cells[]={{0,19,0,19,22},{19,76,0,19,22},{38,76,0,19,22},
         {57,0,0,19,22},{77,190,0,21,22}};
     clear();accept(ws,close);
-    compare(wide_background,read(ws,wide_width),524,156,intact_cells,128,0,3,320);
+    compare(wide_background,read(ws,wide_width),578,156,intact_cells,128,0,3,320);
 
     // A clipped canvas at the same source position without a wide placement
     // must still retire without issuing a draw.
