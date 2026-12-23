@@ -59,6 +59,7 @@ struct State {
     std::vector<Face> faces;
     at1::identity::Hash profile{}, catalog_digest{};
     std::vector<Label> labels;
+    std::vector<std::uint8_t> ring_annotation_pixels;
     ui::Canvas status_title;
 } state;
 constexpr int system_width=74;
@@ -1271,6 +1272,92 @@ std::span<const std::uint8_t> localize_battle_turn_image(const at1_tim2_transfer
     return pixels;
 }
 
+
+// AT_RING is a source-authored 4-bit sheet; both live status rows refer to
+// the same 7 entries of 4a1d10. Localize the semantic atlas cells before any
+// projection, selection, draw or animation; keep the indexed material, every
+// palette bank, descriptor, transparent texel and all neighboring art intact.
+std::span<const std::uint8_t> localize_battle_ring_image(const at1_tim2_transfer::RamUpload &payload) {
+    constexpr unsigned size=256, cell=16, y0=239;
+    constexpr auto descriptor=at1_texture_manager::battle_ring_descriptor;
+    constexpr at1::identity::Hash original{
+        0x63,0x8a,0x89,0x61,0x14,0x14,0x18,0x3f,0x1f,0xec,0x97,0xe4,0xab,0x8c,0xfa,0x62,
+        0x01,0x36,0x44,0x13,0x5c,0xe4,0xb5,0x95,0xe7,0x2c,0x59,0xb8,0xc8,0x6a,0xd0,0xc9};
+    const auto &layout=payload.value;
+    if (layout.source!=scene_source::ImageSource{descriptor,0,0} || !state.ready ||
+        layout.width!=size || layout.height!=size || payload.bytes!=size*size/2 || layout.format!=0x14) return {};
+    // A labels catalog can be selected independently. Only the valid battle
+    // table opts into these Russian semantic captions, including direct startup.
+    const auto path=os::env("PS2_AT1_BATTLE_TEXT");
+    if(path.empty()) return {};
+    try { (void)at1::battle_text::load_runtime(os::path(path)); }
+    catch(const std::exception &) { return {}; }
+    const auto source=payload.observe();
+    if(at1::identity::sha256(source.pixels)!=original) return {};
+    struct Marker {
+        unsigned bank;
+        std::array<std::uint8_t,5> ramp;
+        std::u32string_view text;
+    };
+    // White-backed attack/defense/speed, then colored-fire/ice/wind/thunder.
+    // These ramps are subsets of the existing per-bank glyph colors, ordered
+    // from original background to foreground. No new CLUT colors are needed.
+    static constexpr std::array markers{
+        Marker{2,{1,12,8,11,14},U"А"},
+        Marker{3,{1,12,13,14,15},U"З"},
+        Marker{4,{1,3,4,5,6},U"С"},
+        Marker{2,{13,10,6,2,5},U"О"},
+        Marker{3,{6,8,10,3,5},U"Л"},
+        Marker{4,{8,10,5,12,15},U"В"},
+        Marker{5,{4,7,9,12,15},U"М"},
+    };
+    // Verify the exact immutable sprite ranges and banks. The two row owners
+    // select these entries dynamically, so their live positions and indices
+    // must not be used as translation identity.
+    for (unsigned i=0;i<markers.size();++i) {
+        const auto x=cell*i;
+        const std::array<std::uint16_t,10> words{789,std::uint16_t(x),y0,
+            std::uint16_t(x+cell-1),y0+cell-1,cell,cell,std::uint16_t(markers[i].bank),0,0};
+        for (unsigned j=0;j<words.size();++j)
+            if(read<std::uint16_t>(0x4a1d10u+i*20+j*2)!=words[j]) return {};
+    }
+    // The font/catalog is a process-once State, like the battle-text snapshot.
+    // Cache only successful preparation in that owner, not a local static
+    // which would permanently capture an earlier failed glyph attempt.
+    if(state.ring_annotation_pixels.empty()) {
+        std::vector<std::uint8_t> result(source.pixels.begin(),source.pixels.end());
+        constexpr unsigned density=4, max_coverage=128*density*density, inset=1, ink_size=cell-2*inset;
+        for(unsigned i=0;i<markers.size();++i) {
+            const auto &marker=markers[i];
+            Label label;
+            label.text=marker.text;label.width=label.height=ink_size;
+            label.preferred=label.minimum=14;label.align=1;
+            ui::Canvas canvas;
+            if(!outline_a(label,state.faces,canvas,nullptr,CaptionStyle::turn_marker))
+                return {}; // retain the complete original family
+            for(unsigned y=0;y<cell;++y) for(unsigned x=0;x<cell;++x) {
+                const unsigned at=(y0+y)*size+cell*i+x, shift=(at&1u)*4u;
+                auto &packed=result[at/2];
+                if(((packed>>shift)&15u)==0) continue; // preserve the silhouette exactly
+                unsigned coverage=0;
+                if(x>=inset && x<cell-inset && y>=inset && y<cell-inset)
+                    for(unsigned sy=0;sy<density;++sy) for(unsigned sx=0;sx<density;++sx)
+                        coverage+=canvas.rgba[((y-inset)*density+sy)*ink_size*density+(x-inset)*density+sx]>>24;
+                const auto index=marker.ramp[(4*coverage+max_coverage/2)/max_coverage];
+                packed=std::uint8_t((packed&~(15u<<shift))|(unsigned(index)<<shift));
+            }
+        }
+        state.ring_annotation_pixels=std::move(result);
+    }
+    return state.ring_annotation_pixels;
+}
+
+std::span<const std::uint8_t> localize_battle_annotation_image(const at1_tim2_transfer::RamUpload &payload) {
+    if(payload.value.source.object==at1_texture_manager::battle_ring_descriptor)
+        return localize_battle_ring_image(payload);
+    return localize_battle_turn_image(payload);
+}
+
 }
 
 bool load_catalog(const std::filesystem::path &path, const Binding &b, std::string &error) {
@@ -1406,7 +1493,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         stats.loaded = state.labels.size();
         stats.font_glyphs = state.faces.size() * at1::caption_outline::glyph_count;
         stats.prepared = state.labels.size();
-        at1_texture_manager::battle_turn_paint.store(localize_battle_turn_image,std::memory_order_release);
+        at1_texture_manager::battle_annotation_paint.store(localize_battle_annotation_image,std::memory_order_release);
         std::fprintf(stderr, "[at1-labels] loaded=%zu; explicit PS2_AT1_NATIVE_LABELS; native source sprites own unchanged labels\n", state.labels.size());
         return true;
     } catch (const std::exception &e) { error = e.what(); return false; }
