@@ -64,7 +64,8 @@ bool observe(Cpu &c,std::uint32_t pc) {
     const auto profile=pc==0x13233c ? profile_cell(c,t,o) : ProfileCell{};
     const auto fixed_rows=pc!=0x13233c?0u:profile.rows?profile.rows:
         skill_panel(t,o) && skill_card_draw(c,o)?skill_card_rows:items_card_draw(c,o)?items_card_rows:0u;
-    const auto box=help?std::optional<flow::Box>{}:profile.rows==1?
+    const auto detail_box=pc==0x13233c ? detail_card_box(c,t,o) : std::optional<flow::Box>{};
+    const auto box=detail_box?detail_box:help?std::optional<flow::Box>{}:profile.rows==1?
         flow::Box{profile.width*16,18*16,18*16,18*16,0}:direct_flow_box(t,o,fixed_rows);
     if(!binding() || c.r[28].w[0]!=0xa7ea70 || (!help && !box && !admission(t,o)) || state.scopes.size()>=64) {++stats.refusals;return false;}
     if(!t.pointer && !t.external && !ensure_published(c,pc))return false;
@@ -78,7 +79,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
         scope.help_cell=ld16(o+22);scope.help_gap=ld16(o+28);
         for(unsigned at=0;at<scope.help_layout.size();++at)scope.help_layout[at]=ld8(o+48+at);
     }
-    if(box && !prepare_flow_scope(t,*box,scope,fixed_rows)) {
+    if(box && !prepare_flow_scope(t,*box,scope,fixed_rows,bool(detail_box))) {
         if(!t.flow_refusal_logged) {
             t.flow_refusal_logged=true;
             std::fprintf(stderr,"[at1-ui] bounded flow refused source=%08x cols=%u width16=%u height16=%u cell16=%u/%u gap16=%u glyphs=%zu\n",
