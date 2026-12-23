@@ -131,6 +131,7 @@ jobs:
             tests/rendering/presentation/test_visual_clock.py
             tests/rendering/geometry/test_continuous_animation.py
             tests/rendering/materials/test_native_pc_material.py
+            tests/rendering/materials/test_texture_surface_budget.py
           )
           if [[ "$FULL" == true ]]; then
             suites+=(
