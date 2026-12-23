@@ -39,35 +39,56 @@ def save_slices(elf, output):
     label = 'L_0012D638:\n'
     assert stock.count(label) == 1
     localized = stock.replace(label, label + '    ps2::at1_ui_text::observe(c, 0x0012D638u);\n', 1)
-    lookup = part(source('0083'), 0x30d2c4, 0x30d32c)
+    lookup = part(source('0083'), 0x30d2c4, 0x30d47c)
+    glyph_event, = (e for e in plan.events if e[:2] == ('before', '0012C320'))
+    assert glyph_event[2:] == ('0C04B025', 'at1_ui_text.hpp',
+                              'ps2::at1_ui_text::observe', 'continue', 'cpu', 'pc')
     renderer = part(stock, 0x12c2a4, 0x12c36c)
+    assert renderer.count('    c.budget -= 10;') == 1
+    renderer = renderer.replace('    c.budget -= 10;', '    if (save_localized) ps2::at1_ui_text::observe(c, 0x0012C320u);\n    c.budget -= 10;', 1)
+    glyph_quad = part(stock, 0x12c094, 0x12c2a4)
+    # The center-aligned Type-20 arm enters at 12d70c, not the right-aligned arm.
+    timer = part(stock, 0x12d70c, 0x12d7dc)
+    digit_measure = part(source('0006'), 0x11955c, 0x1195f4)
+    digit_index = part(source('000C'), 0x130618, 0x130650)
     fade = part(source('0004'), 0x1138f4, 0x113900)
     length = part(source('00B5'), 0x3d7064, 0x3d71a0)
     function = (
         'void draw_save_{name}(Cpu &c, unsigned depth) {{\n'
-        'c.r[18]=c.r[5];c.r[19]=c.r[4];c.r[20]=c.r[6];c.f[20]=0x3f800000u;\n'
+        'c.r[18]=c.r[5];c.r[19]=c.r[4];c.r[20]=c.r[6];c.f[20]=ld32(c.r[6].w[0]);\n'
         '{widget}L_0012D640: return;\n'
         'L_0012DD38: throw std::runtime_error("unexpected empty widget");\n}}\n'
     )
     output.write_text(
         '#include "ps2/cpu.hpp"\n#include "ps2/fpu.hpp"\n#include "ps2/memory.hpp"\n'
         '#include "ps2/mmi.hpp"\n#include "ps2/generated.hpp"\n#include "at1_ui_text.hpp"\n'
-        '#include <stdexcept>\nvoid record_save_glyph(ps2::Cpu &);\n'
-        'namespace gen {\nusing namespace ps2;\n'
+        '#include <stdexcept>\nvoid record_save_glyph(ps2::Cpu &);\nvoid record_save_number(ps2::Cpu &);\nvoid format_save_number(ps2::Cpu &);\n'
+        'namespace gen {\nusing namespace ps2;\nbool save_localized;\n'
         'void unit_000C(Cpu &,unsigned,unsigned);\n'
         'void unit_00B5(Cpu &c,unsigned entry,unsigned depth) {\n'
+        'if(entry==225){::format_save_number(c);return;}\n'
         'if(entry!=254)throw std::runtime_error("unexpected strlen entry");\n'+length+'}\n'
+        'void unit_0006(Cpu &c,unsigned entry,unsigned depth) {\n'
+        'if(entry!=106)throw std::runtime_error("unexpected number measurement entry");\n'+digit_measure+'}\n'
+        'void save_digit_index(Cpu &c) {\n'+digit_index+'}\n'
+        'void save_glyph_quad(Cpu &c,unsigned depth) {\n'+glyph_quad+'}\n'
         'void unit_0004(Cpu &c,unsigned entry,unsigned depth) {\n'
         'if(entry!=256)throw std::runtime_error("unexpected alpha entry");\n'+fade+'}\n'
         'void unit_000B(Cpu &c,unsigned entry,unsigned depth) {\n'
         'if(entry==2){::record_save_glyph(c);return;}\n'
+        'if(entry==9){::record_save_number(c);return;}\n'
+        'if(entry==999)goto L_0012C300;\n'
         'if(entry!=4)throw std::runtime_error("unexpected 3D glyph-run entry");\n'+renderer+'}\n'
         'void save_location_source(Cpu &c) {\n'+lookup+
-        'L_0030D32C: return;\nL_0030D268: throw std::runtime_error("unexpected actor loop");\n}\n'
+        'L_0030D47C: return;\nL_0030D268: throw std::runtime_error("unexpected actor loop");\n}\n'
         + ''.join(function.format(name=name,widget=part(unit,0x12d4d8,0x12d584)+part(unit,0x12d638,0x12d640))
                   for name,unit in [('original',stock),('localized',localized)]) +
         'void save_location_draw(Cpu &c,bool enabled) {\n'
-        'if(enabled)draw_save_localized(c,0);else draw_save_original(c,0);\n}\n}\n',
+        'save_localized=enabled; if(enabled)draw_save_localized(c,0);else draw_save_original(c,0);\n}\n'
+        'void resume_save_glyphs(Cpu &c) {unit_000B(c,999,0); }\n'
+        + 'void save_number_draw(Cpu &c,unsigned depth) {\n'
+        'c.r[18]=c.r[5];c.r[19]=c.r[4];c.r[20]=c.r[6];c.f[20]=ld32(c.r[6].w[0]);\n'
+        +timer+'L_0012D7DC: return;\n}\n}\n',
         encoding='utf-8',
     )
 
@@ -96,9 +117,11 @@ def save_consumer(tmp_path_factory):
     return [exe,shared.ELF,package]
 
 
-def test_playtime_caption_reaches_both_original_draw_consumers(save_consumer):
+def test_all_save_locations_and_numeric_rail(save_consumer):
     result = shared.command(save_consumer)
-    assert 'SAVE_TIME both_type15_templates=PASS stock_projection=PASS numeric_rail=PASS' in result.stdout
+    assert 'SAVE_LOCATION all_770=PASS both_widgets=PASS' in result.stdout
+    assert 'SAVE_TIME actual_centered_digits=PASS' in result.stdout
+    print(result.stdout)
 
 
 def test_qa_save_location_reaches_original_draw_consumer(tmp_path, save_consumer):
@@ -115,5 +138,5 @@ def test_qa_save_location_reaches_original_draw_consumer(tmp_path, save_consumer
     header_file = tmp_path/'slot-header'
     header_file.write_bytes(header)
     result = shared.command([*save_consumer,header_file])
-    assert 'SAVE_LOCATION area=681/683 both_widgets=PASS' in result.stdout
+    assert 'SAVE_LOCATION all_770=PASS both_widgets=PASS' in result.stdout
     print(result.stdout)
