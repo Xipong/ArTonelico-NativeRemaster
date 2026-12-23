@@ -155,12 +155,13 @@ void scheduled_picture_pixels() {
         set_overlay(&white,1,1,0,0);
         need(g_overlay.on && buffer,"initialize overlay resources");
         rejected_upload=buffer;
-        bool refused=false;
-        try { set_overlay(&white,1,1,1,1); }
-        catch (const std::runtime_error &) { refused=true; }
+        set_overlay(&white,1,1,1,1);
         rejected_upload=nullptr;
-        need(refused && !g_overlay.on,"failed overlay upload left stale content enabled");
+        need(!g_overlay.on,"failed overlay upload left stale content enabled");
+        set_overlay(&white,1,1,1,1);
+        need(g_overlay.on && g_overlay.x==1 && g_overlay.y==1,"overlay retry did not publish");
     }
+    set_overlay(nullptr,0,0,0,0);
     host_presentation::boundary.configure(0);
     Owner owner;
     const auto pages=owner.initialize(0xaca000,1,{640,448,ColorFormat::rgb8,DepthFormat::unsigned16},{640,448,true,false});

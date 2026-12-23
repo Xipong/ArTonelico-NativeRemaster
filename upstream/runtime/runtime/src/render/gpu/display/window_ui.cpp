@@ -586,15 +586,22 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
     // A failed update must never expose stale pixels with a new rectangle.
     g_overlay.on=false;
     if (!rgba || !width || !height || !has_surface()) return;
+    // A runtime notice is optional: its failed update must not unwind SDL's
+    // graphics transaction and stop the game. A lost device still takes the
+    // normal terminal path, as do unexpected errors and required scene work.
+    const auto refuse=[](const char *why) {
+        require_live_device();
+        std::fprintf(stderr,"[gpu] optional overlay not shown: %s\n",why);
+    };
     const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
     const auto texels=std::uint64_t(width)*height;
-    if (texels>limit/4) throw std::runtime_error("overlay exceeds native buffer limits");
+    if (texels>limit/4) return refuse("overlay exceeds native buffer limits");
     const std::uint64_t bytes=texels*4;
-    if (!prepare_overlay_resources(bytes)) throw std::runtime_error("cannot allocate overlay resources");
+    if (!prepare_overlay_resources(bytes)) return refuse("cannot allocate overlay resources");
     const std::uint32_t rect[4]={x,y,width,height};
     if (!at1VkUploadBuffer(g_device,g_overlay.pixels,0,rgba,bytes) ||
         !at1VkUploadBuffer(g_device,g_overlay.rect,0,rect,sizeof rect))
-        throw std::runtime_error("native overlay upload failed");
+        return refuse("native overlay upload failed");
     at1::VisualContent content;
     content.add(rect);content.bytes(std::as_bytes(std::span(rgba,std::size_t(texels))));
     g_overlay.content_key=content.key();
