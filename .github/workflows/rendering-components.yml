@@ -344,6 +344,7 @@ jobs:
               tests/runtime/test_native_lzr.py
               tests/test_native_system_page.py
               tests/ui/test_native_dialogue_recovery.py
+              tests/ui/test_dialogue_prose_corpus.py
               tests/ui/test_native_name_source.py
               tests/rendering/effects/test_retail_effect_author.py
               tests/rendering/textures/test_native_hip_textures.py
