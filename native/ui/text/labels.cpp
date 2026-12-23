@@ -393,16 +393,25 @@ bool travel_command(unsigned list,unsigned row,unsigned source) {
     return true;
 }
 
-bool action_command(unsigned list,unsigned row,unsigned source) {
-    constexpr unsigned background=choices+2*48;
+unsigned action_width(unsigned list,unsigned row,unsigned source) {
     const auto commands=ld32(list+24);
-    if(ld32(list)!=choices || ld32(list+16)!=1 || !span(commands,8*(row+1)))return false;
+    if(ld32(list)!=choices || ld32(list+16)!=1 || !span(commands,8*(row+1)))return 0;
     const auto command=commands+8*row;
-    return ld32(command)==0x00030003 && ld32(command+4)==source &&
-        ld32(choice_caption)==0x411100 && ld16(choice_caption+12)==15 &&
-        ld32(choice_caption+4)==0x0002000a && !ld32(choice_caption+16) && !ld32(choice_caption+20) &&
-        ld32(background)==0x412220 && !ld32(background+4) && ld16(background+12)==25 &&
-        ld32(background+16)==190 && ld32(background+20)==23;
+    if(ld32(command)!=0x00030003 || ld32(command+4)!=source ||
+       ld32(choice_caption)!=0x411100 || ld16(choice_caption+12)!=15 ||
+       ld32(choice_caption+4)!=0x0002000a || ld32(choice_caption+16) || ld32(choice_caption+20))return 0;
+    // The three stock plates are resized together by the retail selector
+    // constructor (e.g. shop and synthesis). Admit the actual coherent
+    // aperture, never impose the shop's 190px width on all action menus.
+    const auto width=ld32(choices+16);
+    if(width<=20 || width>coordinates::width)return 0;
+    constexpr std::array<unsigned,3> sprites{0x412270,0x4122c0,0x412220};
+    for(unsigned i=0;i<sprites.size();++i) {
+        const auto plate=choices+48*i;
+        if(ld32(plate)!=sprites[i] || ld32(plate+4) || ld16(plate+12)!=25 ||
+           ld32(plate+16)!=width || ld32(plate+20)!=(i==2?23u:25u))return 0;
+    }
+    return width;
 }
 
 int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
@@ -414,8 +423,9 @@ int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
     if(list>=kRamSize || !span(unsigned(list),1080) || ld32(list+20) ||
        row>=ld32(list+12) || row>=1024)return 0;
     const auto source=ld32(w+24);
-    if(!(centered?travel_command(unsigned(list),unsigned(row),source):
-                   action_command(unsigned(list),unsigned(row),source)))return 0;
+    const auto width=centered?(travel_command(unsigned(list),unsigned(row),source)?200u:0u):
+                              action_width(unsigned(list),unsigned(row),source);
+    if(!width)return 0;
     if(ld32(o)!=source || ld8(o+4)!=(centered?17:16) || ld16(o+20) ||
        ld16(o+22)!=cell*16 || ld16(o+24)!=cell*16 || ld16(o+26) || ld16(o+28) ||
        ld8(o+31)!=255 || ld16(o+174)!=100 || ld16(o+176)!=100 ||
@@ -435,7 +445,7 @@ int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
     }
     const auto x=c.r[22].w[0],y=c.r[30].w[0];
     constexpr unsigned ox=coordinates::gs_origin_x*16,oy=coordinates::gs_origin_y*16;
-    const unsigned width=centered?200:190,height=centered?30:23;
+    const unsigned height=centered?30:23;
     if(x<ox || x>ox+(coordinates::width-width)*16 || y<oy || y>oy+(coordinates::height-height)*16 ||
        ((x|y)&15u) || ld32(o+8)!=x+ld16(w+4)*16u || ld32(o+12)!=y+ld16(w+6)*16u)return 0;
     const int left=int(x-ox)/16,top=int(y-oy)/16;
@@ -449,7 +459,7 @@ int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
         // A shared 180px ink box fits the exact same glyphs in both passes.
         // Centre their measured ink about the plate, preserving its 2px shadow.
         const coordinates::Rect clip=centered ? coordinates::Rect{left+9,top+2,left+189,top+26} :
-                                                 coordinates::Rect{left+10,top,left+180,top+23};
+                                                 coordinates::Rect{left+10,top,left+int(width)-10,top+23};
         if(!prepare_label({text.data(),n},ui::LabelRole::inventory_translation,
             clip.left*16,(top+2)*16,clip,color,opacity,canvas))return 0;
         if(centered) {

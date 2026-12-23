@@ -593,11 +593,12 @@ inline void animate_attack_caption(Cpu &c) { c.r[4].d[0] = c.r[17].d[0]; }
     # the caller's saved return and arguments already installed by the decoder.
     for pc in (0x314514, 0x315054, 0x315114, 0x317120, 0x3171e0, 0x315810,
                0x3145e4, 0x3167f4, 0x31ebb0, 0x31f474, 0x31fdd0,
-               0x19bf4c, 0x19bf84, 0x19bf9c, 0x19c010, 0x2d94a8, 0x2df5d4, 0x2df600, 0x2df6c8):
+               0x19bf4c, 0x19bf84, 0x19bf9c, 0x19c010, 0x2d94a8, 0x2df5d4, 0x2df600, 0x2df6c8,
+               0x2c52e0, 0x2c533c):
         after(pc + 4, 'ps2::at1_ui_text::observe', f'constant:{pc:X}')
     for pc in (0x314544, 0x315128, 0x3171f4, 0x315834, 0x3145ec, 0x3167fc,
                0x314a58, 0x316a90, 0x31ecf8, 0x31f6fc, 0x31fdf4,
-               0x12d638, 0x12c320, 0x19be8c, 0x19bfb4, 0x19c018, 0x2df6d0):
+               0x12d638, 0x12c320, 0x19be8c, 0x19bfb4, 0x19c018, 0x2df6d0, 0x2c5344):
         before(pc, 'ps2::at1_ui_text::observe', 'pc')
     before(0x132d70, 'ps2::at1_text_layout::reduce', result='jump_true:00132E24', header='at1_text_layout.hpp')
     bound(0x132370, 'ps2::ui_binding::begin_dialogue', result='jump_true:001323A8')
