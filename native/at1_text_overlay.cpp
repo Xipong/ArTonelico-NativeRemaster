@@ -465,6 +465,16 @@ bool descriptor(const Active &p,const EventSource &c,DescriptorPhase phase=Descr
     if(valid)p.checked_choices=p.translated_choices;
     return valid;
 }
+// The Japanese horizontal bar is also used intentionally in Russian authored
+// text. Keep its source-native cell without classifying the whole reply as
+// foreign prose. An ideograph or kana is never admitted by this exception.
+char32_t borrowed_prose_punctuation(std::uint16_t pair) {
+    switch(pair) {
+    case 0x815c: return U'―';
+    default: return 0;
+    }
+}
+
 // Both the story compiler and loose editor encode «» as CP932 8167/8168.
 // That pair normally selects full-width retail tiles, forcing *all* glyphs
 // in the translated balloon down the stock path. Give paired quotes their
@@ -499,8 +509,8 @@ void prepare_prose_quotes(Target &target) {
             offsets.push_back(i);
         } else {
             const auto index=glyph_index(pair);
-            if(index<0)return;
-            cyrillic|=index<kRussianCount;
+            if(index<0 && !borrowed_prose_punctuation(pair))return;
+            cyrillic|=index>=0 && index<kRussianCount;
         }
         i+=2;
     }
@@ -549,7 +559,7 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
         if(b[i]<128){
             auto token=at1_story_controls::parse(b,i,target.grammar);require(bool(token),"unsupported geometry/control before measurement");
             using Kind=at1_story_controls::Kind;
-            russian_prose &= token.kind==Kind::newline || token.kind==Kind::color;
+            russian_prose &= token.kind==Kind::newline || token.kind==Kind::color || token.kind==Kind::image;
             if(token.kind==Kind::newline){measured.push_back({std::uint32_t(i),token.consumed,0,0,0,0,false,false,true});}
             else if(token.kind==Kind::legacy_ascii){
                 // CS30 is TWO original ordinary fallback positions. Keep the
@@ -563,6 +573,7 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
                 const auto image_width=scaled_fixed(token.width_fixed,scale);
                 max_height=std::max(max_height,scaled_fixed(token.height_fixed,scale));
                 measured.push_back({std::uint32_t(i),token.consumed,image_width,image_width,image_width/s.d,0,false});
+                measured.back().inline_object=true;
             }else if(token.kind==Kind::spacing){
                 measured.push_back({std::uint32_t(i),token.consumed,token.parameter,0,0,0,false});
             }else{
@@ -587,8 +598,8 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
         auto advance=std::uint32_t(std::uint64_t(metric.advance)*cell_width/24);
         auto ink=std::uint32_t((std::uint64_t(metric.ink_right)*cell_width+23)/24);
         require(advance>0,"proportional quantized advance is zero");
-        const auto ch=owned<0?char32_t{}:glyph_scalar(owned);
-        russian_prose &= owned>=0;
+        const auto ch=owned<0?borrowed_prose_punctuation(std::uint16_t(pair)):glyph_scalar(owned);
+        russian_prose &= ch!=0;
         has_cyrillic |= (ch>=U'А' && ch<=U'я') || ch==U'Ё' || ch==U'ё';
         auto glyph=::at1::text_flow::glyph(std::uint32_t(i),std::uint16_t(pair),ch,advance,ink);
         // The virtual ASCII blank is part of the original story grammar.
@@ -620,7 +631,9 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
         width=std::min(width,width_limit);
     }
     const auto decode=[&](unsigned at){
-        return translated_glyph_scalar(std::uint16_t(b[at]*256u+b[at+1]));
+        const auto pair=std::uint16_t(b[at]*256u+b[at+1]);
+        const auto owned=translated_glyph_scalar(pair);
+        return owned ? owned : borrowed_prose_punctuation(pair);
     };
     flow::mark_russian_links(measured,decode);
     flow::Layout planned;
@@ -678,19 +691,21 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
         }
         if(!s.adaptive_width_extra && reflow(layout_width)) {
             planned=std::move(candidate);
-            // Give an awkward automatic cut at most one extra cell (and
-            // never >10%), not more rows or a different paragraph height.
+            // Give an awkward automatic cut or orphan line at most one extra
+            // cell (and never >10%), not more rows or a different paragraph height.
             // Make this exception only for the
             // common frame we know how to keep, with its chrome, in view.
             // A plan already widened for vertical fit is left alone.
-            if(common && layout_width==nominal_width && planned.prose_weak_breaks) {
+            if(common && layout_width==nominal_width && (planned.prose_weak_breaks || planned.prose_short_fragments)) {
                 const auto cap=std::min(nominal_width+std::min(unsigned(s.d),nominal_width/10u),
                                         std::uint32_t(width_limit));
                 const auto step=std::max(1u,unsigned(s.d)/4u);
                 for(auto available=nominal_width;available<cap;) {
                     available=std::min(available+step,cap);
-                    if(!reflow(available) || candidate.prose_weak_breaks>=planned.prose_weak_breaks ||
+                    if(!reflow(available) || candidate.prose_weak_breaks>planned.prose_weak_breaks ||
                        candidate.prose_short_fragments>planned.prose_short_fragments ||
+                       (candidate.prose_weak_breaks==planned.prose_weak_breaks &&
+                        candidate.prose_short_fragments==planned.prose_short_fragments) ||
                        candidate.prose_authored_rows!=planned.prose_authored_rows)continue;
                     planned=std::move(candidate);
                     s.adaptive_width_extra=std::uint16_t(available-nominal_width);

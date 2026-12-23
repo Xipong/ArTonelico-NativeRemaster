@@ -954,13 +954,36 @@ int main(int argc,char **argv) {try {
             }
 
         };
+        std::array<native::Canvas,14> jp_rows,ru_rows;
         for (unsigned i=0;i<14;++i) {
             const auto source=ld32(0x890b40+i*8);
             run(source,i,false,false);
             auto japanese=rasterized;
+            jp_rows[i]=presented;
             run(source,i,true,false);
+            ru_rows[i]=presented;
             check(japanese!=rasterized,"approved Russian label not selected");
+            check(jp_rows[i].visual_owner && jp_rows[i].visual_owner==ru_rows[i].visual_owner,
+                  "field-menu owner changed with localization");
+            for(unsigned previous=0;previous<i;++previous)
+                check(ru_rows[previous].visual_owner!=ru_rows[i].visual_owner,
+                      "reused field-menu widget conflated two authored action rows");
         }
+        // Missing and reordered rows must not migrate old visibility events
+        // to the next label in this reused widget, independent of language.
+        const auto previous_scale=at1::camera::active_x_scale();
+        for(const auto scale:{at1::camera::classic_x_scale,at1::camera::wide_x_scale})
+        for(bool russian:{false,true})for(unsigned i:{12u,0u,13u,12u,4u,13u}) {
+            at1::camera::publish_x_scale(scale);
+            run(ld32(0x890b40+i*8),i,russian,false);
+            const auto &prior=russian?ru_rows[i]:jp_rows[i];
+            check(presented.visual_owner==prior.visual_owner && presented.x==prior.x &&
+                  presented.y==prior.y && presented.width==prior.width &&
+                  presented.height==prior.height && presented.rgba==prior.rgba,
+                  "reordered field-menu row lost stable owner/ink geometry");
+        }
+        at1::camera::publish_x_scale(previous_scale);
+        std::cout<<"FIELD_MENU_VISUAL_IDENTITY rows=14 JP_RU=PASS aspect_4_3_16_9=PASS reordering_and_repeat=PASS source_pixels_equal=PASS\n";
         for (unsigned source : {0xa369d0u,0xa369e0u,0xa79578u,0xa79580u}) {
             yield_flush=true;run(source,-1,false,true);
             auto japanese=rasterized;
