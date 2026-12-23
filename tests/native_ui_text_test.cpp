@@ -1558,23 +1558,48 @@ int main(int argc,char **argv) {try {
             return card;
         };
         const auto full_card=draw_card(short_row);
-        // The production adapter must keep the one-letter conjunction
-        // attached to the following word, with no orphan final word.
-        const auto readable=ui::plain_tokens(ui::state.targets[short_row],full_card->cell_x,false,ui::flow::Wrap::readable);
-        check(bool(readable),"Skill readable token adapter");
-        const auto &body=ui::state.targets[short_row].target;
+        // Verify the visible row relationship instead of a private Token bit.
+        // Inserted line breaks must not split a one-letter conjunction from
+        // the next word. Every translated source pair is still consumed.
         const auto conjunction=translated_glyph_cp932(U'и');
         const auto blank=translated_glyph_cp932(U' ');
-        const auto has_pair=[&](std::size_t at,unsigned pair) {
-            return at+1<body.size() && body[at]==std::uint8_t(pair>>8) && body[at+1]==std::uint8_t(pair);
-        };
-        unsigned linked=0;
-        for(const auto &token:*readable)
-            if(token.offset>=2 && has_pair(token.offset-2,blank) && has_pair(token.offset,conjunction) &&
-               has_pair(token.offset+2,blank)) {
-                check(token.glue_right,"Skill adapter lost Russian linking-word glue");++linked;
+        const auto verify_links=[&](const Bytes &body,const Bytes &laid) {
+            std::vector<unsigned> rows;
+            Bytes restored;
+            unsigned row=0;
+            for(std::size_t at=0;at+1<laid.size();at+=2) {
+                if(laid[at]=='C' && laid[at+1]=='R'){++row;continue;}
+                restored.insert(restored.end(),laid.begin()+at,laid.begin()+at+2);
+                rows.push_back(row);
             }
-        check(linked==1,"Impulse linking-word witness");
+            restored.push_back(0);
+            check(restored==body,"Skill layout lost or changed translated content");
+            const auto pair=[&](std::size_t i){return unsigned(body[2*i])*256+body[2*i+1];};
+            unsigned linked=0;
+            for(std::size_t i=1;i+2<rows.size();++i)
+                if(pair(i-1)==blank && pair(i)==conjunction && pair(i+1)==blank && pair(i+2)!=blank) {
+                    check(rows[i]==rows[i+2],"Skill layout split conjunction from its next word");++linked;
+                }
+            check(linked==1,"Skill linking-word witness missing");
+        };
+        verify_links(ui::state.targets[short_row].target,full_card->layout.bytes);
+        // The real adapter must also preserve the relation under pressure:
+        // this aperture fits exactly the first word and conjunction, or the
+        // conjunction and next word, but not all three words together.
+        ui::Target narrow;
+        for(char32_t ch:std::u32string_view(U"Ааа и ббб")) {
+            const auto pair=translated_glyph_cp932(ch);
+            narrow.target.insert(narrow.target.end(),{std::uint8_t(pair>>8),std::uint8_t(pair)});
+        }
+        narrow.target.push_back(0);
+        const auto measured=ui::plain_tokens(narrow,288,false,ui::flow::Wrap::readable);
+        check(measured && measured->size()==9,"Skill narrow witness metrics missing");
+        unsigned width=0;
+        for(unsigned i=0;i<5;++i)width+=(*measured)[i].advance;
+        ui::flow::Layout narrow_layout;
+        check(ui::plain_plan(narrow,288,width,narrow_layout,false,ui::flow::Wrap::readable,2)==ui::flow::Error::none &&
+              narrow_layout.lines==2,"Skill narrow witness did not wrap into two rows");
+        verify_links(narrow.target,narrow_layout.bytes);
         unsigned words=0;bool in_word=false;
         const auto &laid=full_card->layout.bytes;
         for(std::size_t at=0;at+1<laid.size();at+=2) {
