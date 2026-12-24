@@ -17,7 +17,8 @@ bool observe(Cpu &c,std::uint32_t pc) {
     if(!state.configured)return false;
     switch(pc) {
     case 0x2df5d4:case 0x2df600:case 0x2df6c8:case 0x2df6d0:salon_price_observe(c,pc);return false;
-    case 0x19be8c:case 0x2d94a8:case 0x19bf4c:case 0x19bf84:case 0x19bf9c:
+    case 0x1beaac:case 0x2c52e0:case 0x2c5344:case 0x2db0d0:case 0x2db10c:
+    case 0x19be8c:case 0x19bef8:case 0x2d942c:case 0x2d94a8:case 0x19bf4c:case 0x19bf84:case 0x19bf9c:
     case 0x19bfb4:case 0x19c010:case 0x19c018:pickup_observe(c,pc);return false;
     default:break;
     }
@@ -47,7 +48,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
     }
     if(pc!=0x132af0 && pc!=0x13233c)return false;
     auto o=object(c,pc);if(!span(o,180))return false;
-    if(pc==0x13233c && (begin_reward_heading(c,o) || begin_crafting_heading(c,o) || begin_recipe_heading(c,o)))return false;
+    if(pc==0x13233c && (begin_song_description(c,o) || begin_reward_heading(c,o) || begin_crafting_heading(c,o) || begin_recipe_heading(c,o)))return false;
     if(state.mode==at1_text::Mode::present)if(auto *b=find_copy(o)) {
         require(binding() && c.r[28].w[0]==0xa7ea70 && state.scopes.size()<64,
             "published UI copied-dialogue consumer binding drift; terminate session");

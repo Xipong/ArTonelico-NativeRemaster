@@ -474,3 +474,47 @@ def test_element_labels_leave_room_for_three_digit_values(authored, retail):
             assert ink_right(STATS[off][1]) > available
             seen.add(off)
         assert seen == STATS.keys()
+
+
+def test_field_literals_and_reward_slots(authored, retail):
+    data, _, _ = retail
+    # Direct operands of the field message wrappers. Same-spelling sources
+    # at different addresses need independent bindings.
+    literals = {0x90c2e8, 0x90c308, 0x90c328, 0x9115f8, 0x911608,
+                0x924498, 0x940628, 0x940638}
+    compiled_rows(authored, data, literals)
+    formats = {0x90c260: ['%d'], 0x90c278: ['%s'], 0x90c2b0: ['%s', '%s'],
+               0x90c2d0: ['%s'], 0x9115d8: ['%s', '%s'], 0x92e0b0: ['%s'],
+               0x93d700: ['%s']}
+    for off, slots in formats.items():
+        source = data[off:data.index(0, off)].decode('cp932')
+        assert ui.tokens(source) == slots
+        assert ui.template_slots(off, slots) == len(authored['targets'][key(off)]['parts']) - 1
+    for off, bad in [(0x90c260, ['%s']), (0x90c2d0, ['%d']), (0x9115d8, ['%s']),
+                     (0x90c260, ['%d', '%d'])]:
+        with pytest.raises(ValueError):
+            ui.template_slots(off, bad)
+
+
+def test_song_card_descriptions_fit_both_baselines(authored, retail):
+    data, _, read = retail
+    # Pinned ELF .rodata mapping. 27 unused handles share an empty C string.
+    offsets = [read(0x70b118 + 144*i + 132, '<I')[0] - 0xff000 for i in range(105)]
+    assert [i for i, off in enumerate(offsets) if data[off]] == list(range(78))
+    used = set(offsets[:78])
+    assert len(used) == 49
+    compiled_rows(authored, data, used)
+    ImageFont = pytest.importorskip('PIL.ImageFont')
+    profiles = json.loads((PROJECT / 'assets/fonts/profiles.json').read_bytes())
+    profile = next(p for p in profiles['profiles'] if p['id'] == profiles['default_profile'])
+    face = ImageFont.truetype(str(PROJECT / profile['file']), profile['em_height_px'])
+    links = set('а и в к с у о на за по до от из об не ни но без для при над под или'.split())
+    # Reserve the final quad. Keep at least 16 of the original 18 horizontal
+    # pixels per cell without running into GD or the right edge of the panel.
+    for off in used:
+        line, = authored['targets'][key(off)]['parts']
+        widths = [math.floor(face.getlength(ch) + .5) for ch in line]
+        assert any((24 + sum(widths[:i-1])) * 16 <= 190 * 24 and
+                   (24 + sum(widths[i+1:-1])) * 16 <= 282 * 24
+                   for i, ch in enumerate(line) if ch == ' ' and
+                   line[:i].split()[-1].lower() not in links), (hex(off), line)

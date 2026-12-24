@@ -3,7 +3,7 @@
 
 AT1UI01: magic[8], ELF SHA256[32], row_count:u32, then rows
 (file_offset,source_size,target_size,flags):u32[4], source incl NUL, target incl NUL.
-Nonzero flags denote the number of %s slots, never a direct-render row.
+Nonzero flags denote the number of protected format slots, never a direct-render row.
 Multi-slot flags are reserved for authenticated Recipe and pickup templates.
 """
 from __future__ import annotations
@@ -29,14 +29,19 @@ JOIN_SPACE_PAIR = b'\xf0\xa2'
 # A legacy inline font command owns its complete ASCII payload, even if the
 # payload looks like a CR/IM tag. The next alternate-font prefix or non-ASCII
 # glyph ends the run; ## is the original zero-width explicit terminator.
-PROTECTED = re.compile(r'#[01][\x20-\x22\x24-\x7e]*|##|CR|IM[0-9A-Fa-f]{2}|SP[0-9A-Fa-f]{2}|%s')
+PROTECTED = re.compile(r'#[01][\x20-\x22\x24-\x7e]*|##|CR|IM[0-9A-Fa-f]{2}|SP[0-9A-Fa-f]{2}|%[sd]')
 VIOLA_WORKBOOK_BASE_SHA256 = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
 RECIPE_TEMPLATES = {0x960a50: 1, 0x960a78: 1, 0x960af8: 3, 0x960b38: 4,
                     0x960b88: 4, 0x960bd8: 1, 0x960ee8: 1, 0x960ef8: 1, 0x960f18: 1}
-PICKUP_TEMPLATES = {0x90c278: 1, 0x90c2b0: 2, 0x90c2d0: 1}
+PICKUP_TEMPLATES = {0x90c260: 1, 0x90c278: 1, 0x90c2b0: 2, 0x90c2d0: 1,
+                    0x9115d8: 2, 0x92e0b0: 1, 0x93d700: 1}
 
 
 def template_slots(offset, source_tokens):
+    if '%d' in source_tokens or offset == 0x90c260:
+        if offset != 0x90c260 or source_tokens != ['%d']:
+            raise ValueError('unbound currency template')
+        return 1
     slots = source_tokens.count('%s')
     expected = PICKUP_TEMPLATES.get(offset, RECIPE_TEMPLATES.get(offset))
     if (expected is not None and expected != slots) or (slots > 1 and expected is None):

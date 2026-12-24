@@ -47,8 +47,8 @@ std::vector<unsigned> glyphs(std::span<const std::uint8_t> characters) {
     return pairs;
 }
 
-void run(Cpu &c,unsigned entry,unsigned stop=end) {
-    c.pc=entry;c.r[31].w[0]=stop;
+void run(Cpu &c,unsigned entry,unsigned stop=end,unsigned caller=0) {
+    c.pc=entry;c.r[31].w[0]=caller?caller:stop;
     for (unsigned turns=0;c.pc!=stop && turns<200;++turns) {
         c.pc&=~kUnwind;
         ps2::dispatch(c,0,0);
@@ -64,6 +64,128 @@ void cache(std::span<const std::uint8_t> characters,std::span<const std::uint8_t
             fixture.target.insert(fixture.target.end(),{std::uint8_t(pair>>8),std::uint8_t(pair)});
         }
     prepare_cache(fixture);drawn.clear();
+}
+
+void song_cards(bool russian) {
+    constexpr unsigned panel=0x41be30;
+    for(unsigned test=0;test<79;++test) {
+        const auto id=test%78;
+        const bool stale=test==78;
+        const auto record=0x70b118+144*id,handle=0xd048a8+12*id;
+        st32(owner+0x88c,handle);st32(handle,record);st16(handle+4,id);
+        const auto &song=ui::state.targets.at(ui::find_source(ld32(record+132)));
+        Cpu c;baseline(c);c.r[20].w[0]=owner;c.r[16].w[0]=0x420000;
+        run(c,0x31ce1c,0x31ced8);
+        const auto a=ld32(panel+0x138),b=ld32(panel+0x168);
+        check(a==owner+0x896 && b==owner+0x8ab && !ld8(a+20) &&
+              ui::equal(a,std::span(song.original).first(20)) &&
+              ui::equal(b,std::span(song.original).subspan(20)),"song split drift");
+        if(stale)st16(handle+4,1);
+        const ui::Bytes snapshot(g_ram+owner,g_ram+owner+0x8c8);
+        cache(song.target,song.original);baseline(c);
+        c.r[20].w[0]=owner;c.r[4].w[0]=packet_context;c.r[5].w[0]=panel;
+        c.r[6].w[0]=(1728+300)*16;c.r[7].w[0]=(1824+90)*16;
+        recording=true;run(c,0x1163b0,0x31d164);recording=false;
+        auto expected=glyphs(russian && !stale?song.target:song.original);
+        std::erase(expected,translated_glyph_cp932(U' '));
+        std::erase(drawn,translated_glyph_cp932(U' '));
+        check(drawn==expected && ld32(packet_context)>packets,"song description glyphs");
+        check(ui::equal(owner,snapshot) && ld32(panel+0xa8)==ld32(record) &&
+              ld32(panel+0x138)==a && ld32(panel+0x168)==b &&
+              ui::state.scopes.empty() && ui::state.composed_saved.empty(),"song source changed");
+    }
+}
+
+void other_pickup(unsigned pc,bool russian,unsigned topic_id=0) {
+    constexpr unsigned stack=0x1800000;
+    const bool topic=pc==0x1beaac,delivery=pc==0x2db0d0;
+    const auto source=stack+(topic?176:0),row=0x7361b0+28*topic_id;
+    Cpu c;baseline(c);c.r[4].w[0]=text;
+    run(c,0x131a8c);
+    st16(copy_slot,0);st16(text+22,352);st16(text+24,352);st8(text+30,13);
+    if(delivery) {
+        baseline(c);c.r[4].w[0]=stack+256;c.r[5].w[0]=226;
+        run(c,0x2d92cc,0x2db0b0);
+    }
+    // Supply the caller frame at the end of the JAL delay slot. Execute
+    // retail sprintf, then the popup wrapper and its original copy path.
+    baseline(c);c.r[31].w[0]=pc+8;c.r[4].w[0]=source;c.r[15].w[0]=row;
+    c.r[5].w[0]=topic?0xa105d8:delivery?0xa3c700:0xa2d0b0;
+    c.r[6].w[0]=topic?ld32(0x6f2028+4*ld16(row)):delivery?stack+256:ld32(0x6eb1e8);
+    c.r[7].w[0]=topic?ld32(row+24):0;
+    check(!ps2::at1_ui_text::observe(c,pc),"formatter intercepted");
+    run(c,0x3d6918,pc+8);
+    const ui::Bytes jp(g_ram+source,g_ram+source+std::strlen(reinterpret_cast<char*>(g_ram+source))+1);
+    if(russian)check(ui::state.pickup.ready && ui::state.pickup.jp==jp,"formatter evidence");
+    baseline(c);
+    if(topic) {
+        c.r[29].w[0]-=32;c.r[16].w[0]=source;
+        st64(stack-8,0x1beb1c);
+        run(c,0x19bff8,0x13f2f4);
+    } else {
+        c.r[4].w[0]=source;
+        run(c,0x13f3c0,0x13f2f4,delivery?0x2db10c:0x2c5344);
+    }
+    check(ui::equal(source,jp) && ui::equal(copy_slot+244,jp),"reward bytes changed");
+    check((ld32(text)!=copy_slot+244)==russian && !ui::state.pickup.cpu,"reward language");
+}
+
+struct FieldCaller { unsigned resume,offset,success,failure; };
+constexpr FieldCaller callers[]={
+    {0x1be990,32,0x1be9dc,0x1be9a0}, {0x1bebf8,304,0x1bed8c,0x1bec08},
+    {0x1c08d4,464,0x1c0910,0x1c08e4}, {0x1c8f3c,32,0x1c8f88,0x1c8f4c},
+    {0x1c9068,32,0x1c909c,0x1c909c},
+};
+void field_pickup(unsigned item,unsigned count,bool full,bool russian,
+                  FieldCaller caller=callers[0],bool stale=false) {
+    constexpr unsigned stack=0x1800000,inventory=0xd26fb0;
+    const auto source=stack+caller.offset;
+    Cpu c;baseline(c);c.r[4].w[0]=text;
+    run(c,0x131a8c);
+    st16(copy_slot,0);st16(text+22,352);st16(text+24,352);st8(text+30,13);
+    if(item<925) {
+        st8(inventory+item*3,full?99:0);
+        st8(inventory+item*3+2,0);
+    }
+    baseline(c);c.r[4].w[0]=item;c.r[5].w[0]=count;c.r[6].w[0]=source;
+    run(c,0x19be8c,item==925?0x19bf0c:caller.resume,caller.resume);
+    if(item<925)check(c.r[2].w[0]==!full && ld8(inventory+item*3)==(full?99:0),"pickup result drift");
+    const auto &pending=ui::state.pickup;
+    if(russian && (!pending.ready || !ui::equal(source,pending.jp)))
+        throw std::runtime_error("pickup capture "+std::to_string(item));
+    const auto expected=pending.ru, badge=pending.badge;
+    if(russian && item>=226 && item<566)check(badge.size()==4,"lost crystal badge");
+    if(russian && item<925) {
+        const auto &name=ui::state.targets.at(ui::find_source(pending.name)).target;
+        ui::Bytes operand=badge;
+        operand.insert(operand.end(),name.begin(),name.end()-1);
+        check(std::search(expected.begin(),expected.end(),operand.begin(),operand.end())!=expected.end(),
+              "translated item or badge missing");
+    }
+    if(stale)st8(source+3,'F'); // invalidate the captured crystal badge
+    const ui::Bytes original(g_ram+source,g_ram+source+std::strlen(reinterpret_cast<char*>(g_ram+source))+1);
+    baseline(c);c.r[29].w[0]-=32;c.r[16].w[0]=source;
+    st64(stack-8,full?caller.failure:caller.success);
+    run(c,0x19bff8,0x13f2f4);
+    check(ui::equal(source,original) && ui::equal(copy_slot+244,original),"changed pickup bytes");
+    if(!russian || stale) {
+        check(ld32(text)==copy_slot+244 && !ui::state.pickup.cpu,"JP pickup replaced");return;
+    }
+    const auto &layout=ps2::at1_text::slots[0].layout;
+    check(ld32(text)!=copy_slot+244 && !ui::state.pickup.cpu,"pickup not consumed");
+    auto visible=[](ui::Bytes bytes) {
+        ui::Bytes result;
+        for(unsigned i=0;i+1<bytes.size();) {
+            if(bytes[i]>=128 || (bytes[i]=='C' && bytes[i+1]=='R')) {
+                const auto pair=256u*bytes[i]+bytes[i+1];
+                if(pair!=0x4352 && pair!=translated_glyph_cp932(U' '))
+                    result.insert(result.end(),{bytes[i],bytes[i+1]});
+                i+=2;
+            } else result.push_back(bytes[i++]);
+        }
+        return result;
+    };
+    check(visible(layout)==visible(expected),"pickup changed name, count or controls");
 }
 
 void rewards() {
@@ -373,10 +495,9 @@ void help_plates(const char *assets) {
     }
 }
 
-void popup(unsigned operand) {
-    const auto source=ld32(operand);
+void popup_source(unsigned source,bool russian) {
     const auto &entry=ui::state.targets.at(ui::find_source(source));
-    ui::state.mode=Mode::present;
+    ui::state.mode=russian?Mode::present:Mode::observe_only;
     Cpu c;baseline(c);c.r[4].w[0]=text;
     run(c,0x131a8c);
     st16(copy_slot,0);st16(text+22,352);st16(text+24,352);st8(text+30,13);
@@ -384,6 +505,10 @@ void popup(unsigned operand) {
     c.r[17].w[0]=copy_slot;c.r[30].w[0]=source;
     run(c,0x13f2ac,0x13f2f4);
     const auto derived=ld32(text);
+    if(!russian) {
+        check(derived==copy_slot+244 && ui::equal(derived,entry.original),"JP field dialogue changed");
+        return;
+    }
     check(ui::equal(copy_slot+244,entry.original) && derived==ps2::at1_text::slots[0].pointer &&
           derived!=copy_slot+244,"popup lost its source at the stock copy");
     const auto &layout=ps2::at1_text::slots[0].layout;
@@ -404,6 +529,7 @@ void popup(unsigned operand) {
           ld32(text)==derived && ui::state.scopes.empty(),
           "popup did not draw the localized layout");
 }
+void popup(unsigned operand,bool russian=true) {popup_source(ld32(operand),russian);}
 }
 
 namespace gen {
@@ -425,6 +551,13 @@ void dispatch(Cpu &c,unsigned,unsigned depth) {
     case 0x118000:gen::unit_0006(c,gen::entries_0006[entry],depth);return;
     case 0x130000:gen::unit_000C(c,gen::entries_000C[entry],depth);return;
     case 0x13c000:gen::unit_000F(c,gen::entries_000F[entry],depth);return;
+    case 0x184000:gen::unit_0021(c,gen::entries_0021[entry],depth);return;
+    case 0x188000:gen::unit_0022(c,gen::entries_0022[entry],depth);return;
+    case 0x198000:gen::unit_0026(c,gen::entries_0026[entry],depth);return;
+    case 0x19c000:gen::unit_0027(c,gen::entries_0027[entry],depth);return;
+    case 0x2d4000:gen::unit_0075(c,gen::entries_0075[entry],depth);return;
+    case 0x2d8000:gen::unit_0076(c,gen::entries_0076[entry],depth);return;
+    case 0x31c000:gen::unit_0087(c,gen::entries_0087[entry],depth);return;
     case 0x320000:gen::unit_0088(c,gen::entries_0088[entry],depth);return;
     case 0x3d0000:gen::unit_00B4(c,gen::entries_00B4[entry],depth);return;
     case 0x3d4000:gen::unit_00B5(c,gen::entries_00B5[entry],depth);return;
@@ -451,6 +584,35 @@ int main(int argc,char **argv) {
         config.blank={5,0};config.guest_blob=heap;
         std::copy(config.blob.begin(),config.blob.end(),g_ram+heap);
         check(ui::publish(heap+ui::state.pool_offset,why),why.c_str());
+        for(float scale:{1.0f,0.75f}) {
+            ::at1::camera::publish_x_scale(scale);
+            for(bool russian:{false,true}) {
+                ui::state.mode=russian?Mode::present:Mode::observe_only;
+                song_cards(russian);
+                unsigned references=0;
+                std::set<unsigned> hints;
+                for(unsigned p=0x7fc5c8;p<=0x82e2e4;p+=4) {
+                    const auto address=ld32(p);
+                    if(address<0xa10ac0 || address>0xa11700)continue;
+                    ++references;
+                    if(hints.insert(address).second)popup(p,russian);
+                }
+                check(references==186 && hints.size()==72,"field hint coverage");
+                for(unsigned source:{0xa0b2e8,0xa0b308,0xa0b328,0xa105f8,0xa10608,0xa23498,0xa3f628,0xa3f638})
+                    popup_source(source,russian);
+                for(unsigned i=0;i<925;++i)field_pickup(i,1,false,russian);
+                for(auto caller:callers) {
+                    field_pickup(226,12,false,russian,caller);
+                    field_pickup(227,1,true,russian,caller);
+                }
+                field_pickup(925,1234,false,russian);
+                field_pickup(226,1,false,russian,callers[0],true);
+                for(unsigned id=0;id<254;++id)other_pickup(0x1beaac,russian,id);
+                other_pickup(0x2c52e0,russian);
+                other_pickup(0x2db0d0,russian);
+            }
+        }
+        ::at1::camera::publish_x_scale(1.0f);
         rewards();
         choice_rows();
         help_plates(argc==4?argv[3]:nullptr);

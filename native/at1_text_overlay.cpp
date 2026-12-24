@@ -175,10 +175,19 @@ bool equal_owned(ram_revision::Proof &proof,std::uint32_t p,std::span<const std:
 constexpr auto &kKinsoku=::at1::text_flow::stock_closing_pairs;
 auto story_alternate(std::span<const std::uint8_t> b,std::size_t p,Grammar grammar) {
     using at1_story_controls::AlternateFontToken;
-    if(grammar!=Grammar::dialogue||b[p]!='#')return AlternateFontToken{};
+    if(b[p]!='#' || grammar==Grammar::interface_text)return AlternateFontToken{};
     auto token=at1_story_controls::parse_alternate_font(b,p);
     if(!token)return AlternateFontToken{};
     const std::string_view raw(reinterpret_cast<const char*>(token.raw.data()),token.raw.size());
+    // Authenticated card labels contain a numeric suffix or a model name.
+    // The full ordered token sequence must also match the source copy.
+    if(grammar==Grammar::field_pickup) {
+        if(raw=="##" || raw=="#1ELMA-I" || raw=="#1ELMA-II" || raw=="#1A.B.R." ||
+           raw=="#1A" || raw=="#1B" ||
+           (raw.starts_with("#1") && raw.size()<=4 && raw.find_first_not_of("0123456789",2)==raw.npos))
+            return token;
+        return AlternateFontToken{};
+    }
     return raw=="#1MULE_TEIWAZ_ARTONELICO"||raw=="#1MISYA_FEHU_EOLIA_ARTONELICO"?token:AlternateFontToken{};
 }
 std::size_t control(std::span<const std::uint8_t> b,std::size_t p,Grammar grammar=Grammar::dialogue) {

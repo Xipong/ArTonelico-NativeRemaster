@@ -76,7 +76,7 @@ void salon_price_observe(const Cpu &,unsigned);
 std::size_t take_salon_price(const Cpu &,unsigned,Bytes &,Bytes &);
 struct PickupMessage {
     const Cpu *cpu{};
-    unsigned sp{},show{},full_show{},dest{},item{},quantity{},name{},format{};
+    unsigned sp{},show{},full_show{},dest{},item{},quantity{},name{},format{},speaker{};
     Bytes badge,jp,ru;
     bool ready{},popup{};
 };
@@ -128,6 +128,8 @@ inline constexpr CraftingHeadingEdge crafting_headings[]={
     {0xa5fef8,0x31f474,0x31f6fc,0x426d50,1100},
     {0xa5ff18,0x31fdd0,0x31fdf4,0x427f20,436},
 };
+inline constexpr unsigned pickup_money=0xa0b260, pickup_topic=0xa105d8,
+    pickup_item=0xa2d0b0, pickup_delivery=0xa3c700;
 inline constexpr auto pickup_full=0xa0b278u,pickup_plural=0xa0b2b0u,pickup_single=0xa0b2d0u;
 inline constexpr unsigned skill_card_rows=4;
 inline constexpr unsigned items_card_rows=4;
@@ -177,6 +179,7 @@ ProfileCell profile_cell(const Cpu &c,const Target &t,unsigned object);
 std::optional<flow::Box> direct_flow_box(const Target &t,unsigned o,unsigned fixed_rows=0);
 bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsigned fixed_rows=0);
 void begin_flow_scope(const Scope &scope);
+bool begin_song_description(const Cpu &,unsigned);
 bool begin_reward_heading(const Cpu &c,std::uint32_t o);
 AttackCaptionLayout attack_caption_layout(const Target &t);
 bool attack_caption_pass(const Cpu &c,std::uint32_t o);
