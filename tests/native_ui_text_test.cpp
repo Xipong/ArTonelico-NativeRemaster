@@ -800,7 +800,7 @@ int main(int argc,char **argv) {try {
     }
     std::cout<<"PASS Nemo native entry and original fallback\n";
 #else
-    check(ui::configure(argv[2],elf,at1_text::Mode::observe_only,font,why),why.c_str());
+    if(!ui::configure(argv[2],elf,at1_text::Mode::observe_only,font,why))throw std::runtime_error(why);
     check(ui::state.targets.size()==264 && ui::stats.deferred_templates==1,"native 264 row admission");
     check(std::find(ui::state.glyphs.begin(),ui::state.glyphs.end(),U'…')!=ui::state.glyphs.end(),"choice punctuation absent from no-ellipsis UI prewarm domain");
     Cpu c{};fresh(c,ui::state.targets[0].source);auto before=c;
@@ -1572,13 +1572,16 @@ int main(int argc,char **argv) {try {
         for(const auto &token:*readable)
             if(token.offset>=2 && has_pair(token.offset-2,blank) && has_pair(token.offset,conjunction) &&
                has_pair(token.offset+2,blank)) {
-                check(token.glue_right,"Skill adapter lost Russian linking-word glue");++linked;
+                check(token.link,"Skill adapter lost Russian linking-word hint");++linked;
             }
         check(linked==1,"Impulse linking-word witness");
         unsigned words=0;bool in_word=false;
         const auto &laid=full_card->layout.bytes;
         for(std::size_t at=0;at+1<laid.size();at+=2) {
             if(laid[at]=='C' && laid[at+1]=='R') {
+                check(at<4 || laid[at-4]!=std::uint8_t(blank>>8) || laid[at-3]!=std::uint8_t(blank) ||
+                      laid[at-2]!=std::uint8_t(conjunction>>8) || laid[at-1]!=std::uint8_t(conjunction),
+                      "Skill line broke after the conjunction");
                 check(words>=2,"avoidable single-word Skill row");words=0;in_word=false;continue;
             }
             const bool space=laid[at]==std::uint8_t(blank>>8) && laid[at+1]==std::uint8_t(blank);
