@@ -1108,22 +1108,24 @@ bool submit_screen(Cpu &cpu,const screen_source::Draw &source) {
         !source.texture.surface && !source.canvas && !source.caption && !source.raster_band) {
         finish_field_placements();
         const auto stamp=world_stamp();
-        auto *prefix=pending_material(stamp);
         QueuedPrimitive primitive{stamp,source};
+        // These source proofs can resolve a device-owned guest RAM write.
+        // Acquire the unpublished material only after all such observations.
         at1_widescreen::Patch::result_leaf_aperture(cpu,primitive.primitive);
+        const auto phase=!source.effect_geometry && !hud && !source.linear_cell && !source.paint
+            ? at1_fmv::movie_column(cpu,source) : at1_fmv::Column::none;
+        auto *prefix=pending_material(stamp);
         if(prefix) {
-            auto &values=prefix->material.values;
+            auto values=prefix->material.values;
             values.overlay(primitive.primitive.material);
             primitive.primitive.material=values;
         }
-        if(!source.effect_geometry && !hud && !source.linear_cell && !source.paint) {
-            if(const auto phase=at1_fmv::movie_column(cpu,source);phase!=at1_fmv::Column::none) {
-                // The movie is presented in a classic viewport already. Do not
-                // squeeze the decoded image into that viewport a second time.
-                primitive.primitive.projection=screen_source::Projection::viewport;
-                submit_movie_column(std::move(primitive),prefix!=nullptr,phase==at1_fmv::Column::last);
-                return true;
-            }
+        if(phase!=at1_fmv::Column::none) {
+            // The movie is presented in a classic viewport already. Do not
+            // squeeze the decoded image into that viewport a second time.
+            primitive.primitive.projection=screen_source::Projection::viewport;
+            submit_movie_column(std::move(primitive),prefix!=nullptr,phase==at1_fmv::Column::last);
+            return true;
         }
         const auto submit=[&]<class Work>(Work row) {
             if(source.effect_geometry)

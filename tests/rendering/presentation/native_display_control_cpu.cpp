@@ -3151,6 +3151,7 @@ void saved_state() {
 }
 }
 void check_screen_source();
+void check_screen_aperture_observation();
 void check_battle_number_materials();
 void check_queued_battle_draws();
 void check_shared_ui_ink();
@@ -3193,6 +3194,7 @@ int main(int argc,char **argv) {
     if (std::string_view(argv[1])=="fan") {check_queued_screen_fan();return 0;}
     if (std::string_view(argv[1])=="queue") {check_queued_battle_draws();return 0;}
     if (std::string_view(argv[1])=="numbers") {check_battle_number_materials();return 0;}
+    if (std::string_view(argv[1])=="screen-aperture") {check_screen_aperture_observation();return 0;}
     if (std::string_view(argv[1])=="screen") {check_screen_source();return 0;}
     if (std::string_view(argv[1])=="stalled-presentation") {stalled_presentation();return 0;}
     if (std::string_view(argv[1])=="edges") {saturated_source_edges();return 0;}
