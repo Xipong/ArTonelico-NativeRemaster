@@ -1,4 +1,4 @@
-#include "world_retirements.hpp"
+#include "world_retirement_pages.hpp"
 #include <cassert>
 #include <chrono>
 #include <cstdio>
@@ -58,6 +58,34 @@ void parity() {
     std::puts("PASS retirement lookup parity");
 }
 
+// Compare every negative page proof against the exact admitted addresses.
+// This includes wrapped low words, aliases, large ranges and stale marks.
+void page_filter_parity() {
+    std::uint32_t seed=0x6ab8a7u;
+    for(unsigned iteration=0;iteration<256;++iteration) {
+        ps2::renderer::WorldRetirementPages pages;
+        std::array<std::uint32_t,64> addresses{};
+        for(auto &address:addresses) {address=next(seed);pages.mark(address);}
+        addresses[0]=UINT32_MAX;pages.mark(addresses[0]);
+        addresses[1]=0;pages.mark(addresses[1]);
+        for(unsigned batch_no=0;batch_no<256;++batch_no) {
+            WorldRetirements batch;
+            const unsigned size=1+(next(seed)>>27);
+            for(unsigned i=0;i<size;++i) {
+                const auto a=addresses[(next(seed)>>26)];
+                const auto start=i%3==0 ? a-(next(seed)&4095u) : next(seed);
+                const auto bytes=(next(seed)&511u)*(i%5==0 ? 4096u : 1u);
+                assert(batch.append(start,bytes,{1,i}));
+            }
+            const WorldRetirementLookup lookup(batch);
+            if(!pages.may_touch(lookup))for(auto a:addresses)assert(!lookup.contains(a));
+        }
+        pages.clear();
+        const WorldRetirements single{addresses[2],1};
+        assert(!pages.may_touch(WorldRetirementLookup{single}));
+    }
+}
+
 // Optional microbenchmark; no wall-clock threshold in CI. Include index
 // construction in each batch, and alternate the order to limit warmup bias.
 template<bool indexed>
@@ -86,6 +114,7 @@ auto measure(unsigned size,bool dense) {
 
 int main(int argc,char **argv) {
     parity();
+    page_filter_parity();
     if(argc!=2 || std::string_view(argv[1])!="--bench")return 0;
     for(unsigned size:{1u,4u,8u,16u,32u})for(bool dense:{false,true}) {
         for(unsigned order=0;order<4;++order) {

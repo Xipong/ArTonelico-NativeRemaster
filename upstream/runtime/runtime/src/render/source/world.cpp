@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "../world_retirement_pages.hpp"
 #include "picture.hpp"
 #include "queue_payload.hpp"
 #include "compact_payload.hpp"
@@ -108,10 +109,33 @@ struct VisualOwners {
     std::unordered_map<Key,Object,Hash> objects;
     std::unordered_map<Key,Actor,Hash> actors;
     std::unordered_map<Key,ModelRow,Hash> models;
+    // Current owners are discarded together at a scene/epoch boundary.
+    // Historical page coverage between boundaries is conservative; a false
+    // match only takes the existing exact walk.
+    WorldRetirementPages retirement_pages;
+    bool may_retire(const WorldRetirementLookup &lookup) const noexcept {
+        return retirement_pages.may_touch(lookup);
+    }
+    // The maps record only the current resource, never the object's
+    // instance key. Centralize assignment so the page proof cannot miss it.
+    Object &object_for(Key key,std::uint64_t resource) {
+        auto [at,inserted]=objects.try_emplace(key);
+        auto &entry=at->second;
+        if(inserted || entry.resource!=resource)retirement_pages.mark(std::uint32_t(resource));
+        entry.resource=resource;
+        return entry;
+    }
+    ModelRow &model_for(Key key,std::uint64_t resource) {
+        auto [at,inserted]=models.try_emplace(key);
+        auto &entry=at->second;
+        if(inserted)retirement_pages.mark(0);
+        if(inserted || entry.resource!=resource)retirement_pages.mark(std::uint32_t(resource));
+        return entry;
+    }
     void current(scene_source::VisualTime time,std::uint64_t scene) {
         if(epoch==time.epoch && world==scene)return;
         epoch=time.epoch;world=scene;
-        objects.clear();actors.clear();models.clear();
+        objects.clear();actors.clear();models.clear();retirement_pages.clear();
     }
     static unsigned missing_fields(const scene_source::WorldDraw &source) {
         return source.visual && source.visual->object ?
@@ -143,8 +167,7 @@ struct VisualOwners {
             publish_model(source,run ? *run : single,captured,time);
             return;
         }
-        auto &entry=objects[{source.lifetime,source.instance}];
-        entry.resource=source.resource;
+        auto &entry=object_for({source.lifetime,source.instance},source.resource);
         const auto curve=entry.owner.publish(source,time,false,source.frame+1,fields);
         const auto &view=captured->camera;
         if(!entry.state || entry.state->object!=curve || entry.state->camera!=view)
@@ -157,7 +180,9 @@ struct VisualOwners {
             const std::shared_ptr<const scene_source::VisualWorldState> &view_state,
             const scene_source::WorldActorPose &pose,std::uint64_t frame,scene_source::VisualTime time,std::uint64_t scene) {
         current(time,scene);
-        auto &entry=actors[{first.lifetime,std::uint32_t(first.resource)}];
+        auto [at,inserted]=actors.try_emplace(Key{first.lifetime,std::uint32_t(first.resource)});
+        if(inserted)retirement_pages.mark(std::uint32_t(first.resource));
+        auto &entry=at->second;
         if(!entry.state || entry.frame!=frame || entry.pose!=pose || entry.state->camera!=view_state->camera) {
             entry.state=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
                 time,{},entry.owner.publish(pose,time),view_state->camera,view_state->camera_updates});
@@ -167,7 +192,7 @@ struct VisualOwners {
     }
     void publish_model(scene_source::WorldDraw &draw,ModelRun &run,const CameraView &view,
                        scene_source::VisualTime time) {
-        auto &row=models[{draw.lifetime,draw.instance}];
+        auto &row=model_for({draw.lifetime,draw.instance},draw.resource);
         // Never join across a missing, retired or separately edited row.
         // Match resolved matrices (not joint IDs); a span can name a
         // different immutable joint. The batch owns one frame and camera.
@@ -190,6 +215,7 @@ struct VisualOwners {
         draw.visual=run.current->state;
     }
     void retire(const WorldRetirementLookup &lookup) {
+        if(!may_retire(lookup))return;
         const auto ranges=lookup.ordered().ranges();
         if(ranges.size()==1) {
             // Keep a single contiguous release on the old cheap range test.

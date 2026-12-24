@@ -47,13 +47,20 @@ int main() {
 
     // High-word identities are not guest addresses; only their low words
     // are used. Instance hits must not erase unrelated object/model rows.
-    g_visual_owners.objects[{1,999}].resource=tag|102;
-    g_visual_owners.objects[{1,103}].resource=tag|104;
-    g_visual_owners.objects[{1,777}].resource=tag|UINT32_MAX;
-    g_visual_owners.models[{1,999}].resource=tag|108;
-    g_visual_owners.models[{1,109}].resource=tag|200;
-    g_visual_owners.models[{1,777}].resource=tag|500;
+    g_visual_owners.object_for({1,999},tag|102);
+    g_visual_owners.object_for({1,103},tag|104);
+    g_visual_owners.object_for({1,777},tag|UINT32_MAX);
+    g_visual_owners.model_for({1,999},tag|108).resource=tag|108;
+    g_visual_owners.model_for({1,109},tag|200).resource=tag|200;
+    g_visual_owners.model_for({1,777},tag|500).resource=tag|500;
 
+    // A disjoint physical page is proven absent; a 32 MiB alias cannot
+    // suppress the original walk or retire an unrelated owner.
+    const WorldRetirements disjoint{0x8000,1}, alias{0x02000000u+102,1};
+    assert(!g_visual_owners.may_retire(WorldRetirementLookup{disjoint}));
+    assert(g_visual_owners.may_retire(WorldRetirementLookup{alias}));
+    g_visual_owners.retire(WorldRetirementLookup{alias});
+    assert(g_visual_owners.objects.size()==3 && g_visual_owners.actors.size()==2);
     const auto post=[&](std::uint32_t begin,std::uint32_t bytes,VisualTime time) {
         ring.prepare_operand<VisualTime>()=time;
         ring.post({queue::kWorldRetire,begin,bytes});
@@ -106,5 +113,23 @@ int main() {
     consume(1);
     assert(ring.empty() && gpu_calls==3 && gpu_batch.ranges().size()==1 && !gpu_batch.ranges()[0].bytes);
     assert(g_visual_owners.actors.at({1,102}).state==new_registration);
+    // New resource replacements must add coverage even when the key stays.
+    g_visual_owners.object_for({2,20},0x10000);
+    g_visual_owners.object_for({2,20},0x20000);
+    const WorldRetirements replacement{0x1ffff,2};
+    assert(g_visual_owners.may_retire(WorldRetirementLookup{replacement}));
+    g_visual_owners.retire(WorldRetirementLookup{replacement});
+    assert(!g_visual_owners.objects.contains({2,20}));
+    g_visual_owners.model_for({2,21},0x30000).resource=0x30000;
+    g_visual_owners.model_for({2,21},0x40000).resource=0x40000;
+    const WorldRetirements model_replacement{0x40000,1};
+    g_visual_owners.retire(WorldRetirementLookup{model_replacement});
+    assert(!g_visual_owners.models.contains({2,21}));
+    actor(0x50000,4,0);
+    const WorldRetirements registration{0x50000,1};
+    g_visual_owners.retire(WorldRetirementLookup{registration});
+    assert(!g_visual_owners.actors.contains({1,0x50000}));
+    g_visual_owners.current({8,0},12);
+    assert(!g_visual_owners.may_retire(WorldRetirementLookup{replacement}));
     std::puts("PASS visual owner retirement");
 }

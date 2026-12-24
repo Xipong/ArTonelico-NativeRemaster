@@ -1,6 +1,7 @@
 #pragma once
 
 #include "visual.hpp"
+#include "../../world_retirement_pages.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
@@ -432,27 +433,9 @@ struct SceneWork {
         // ever admitted to this owner. Old resource pages remain covered:
         // idle and delayed returns can still name earlier publications.
         // Aliases and stale pages only cause the ordinary retirement walk.
-        static constexpr std::size_t page_slots=8192;
-        std::array<std::uint64_t,page_slots/64> retirement_pages{};
-        void mark_retirement_address(std::uint32_t address) noexcept {
-            const auto page=(address>>12)&(page_slots-1);
-            retirement_pages[page/64]|=std::uint64_t(1)<<(page%64);
-        }
+        WorldRetirementPages retirement_pages;
         bool retirement_may_touch(const WorldRetirementLookup &lookup) const noexcept {
-            for(const auto &range:lookup.ordered().ranges()) {
-                if(!range.bytes)continue;
-                const auto first=std::uint64_t(range.begin)>>12;
-                const auto end=std::min(std::uint64_t(range.begin)+range.bytes,std::uint64_t(1)<<32);
-                const auto last_page=(end-1)>>12;
-                // Large releases keep the existing exact lookup; bound
-                // the cost of the rejection proof regardless of range size.
-                if(last_page-first>=64)return true;
-                for(auto page=first;page<=last_page;++page) {
-                    const auto slot=page&(page_slots-1);
-                    if(retirement_pages[slot/64]&(std::uint64_t(1)<<(slot%64)))return true;
-                }
-            }
-            return false;
+            return retirement_pages.may_touch(lookup);
         }
         Table::value_type *find(const WorldKey &key) {
             if(last && last->following && last->following->first==key)return last->following;
@@ -462,19 +445,19 @@ struct SceneWork {
         WorldState &admit(const WorldKey &key,Table::value_type *entry) {
             if(!entry) {
                 entry=&*entries.try_emplace(key).first;
-                mark_retirement_address(std::uint32_t(key.second));
+                retirement_pages.mark(std::uint32_t(key.second));
                 // Acquisition may fail before publishing the resource.
-                mark_retirement_address(0);
+                retirement_pages.mark(0);
             }
             if(last)last->following=entry;
             last=&entry->second;
             return *last;
         }
         void publish_resource(WorldState &state,std::uint64_t resource) noexcept {
-            if(state.resource!=resource)mark_retirement_address(std::uint32_t(resource));
+            if(state.resource!=resource)retirement_pages.mark(std::uint32_t(resource));
             state.resource=resource;
         }
-        void clear() {last=nullptr;entries.clear();retirement_pages.fill(0);}
+        void clear() {last=nullptr;entries.clear();retirement_pages.clear();}
         void retire(const WorldRetirementLookup &);
     } world_states;
     // Index immutable replacements independently of mutable world instances.
