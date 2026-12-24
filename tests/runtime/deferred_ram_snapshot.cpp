@@ -44,6 +44,10 @@ static void check_owner_handoff() {
         catch(const std::logic_error &) {return true;}
         return false;
     };
+    // Empty and non-RAM observations remain no-ops, including on a
+    // different thread. A real disjoint EE access must still reject.
+    ram_observe(address,0);
+    ram_overwrite(kRamSize,16);
     assert(rejects([]{(void)ld8(0);}));
     assert(rejects([]{store(g_ram,std::uint8_t{'!'});}));
     assert(rejects([&]{(void)ram_access_range(address,1);}));
@@ -147,7 +151,32 @@ static void check_combined_owner_gaps() {
     assert(!deferred_ram::pending.load());
 }
 
+// A scalar may cross either end of a projection without starting inside it.
+// At the physical RAM edge the owned interval ends at kRamSize, not address 0.
+static void check_scalar_edges() {
+    using namespace ps2;
+    constexpr unsigned at=kRamSize-20;
+    unsigned reads=0;
+    publish_ram_probe(at,4,[&](auto *out) {++reads;std::memcpy(out,"EDGE",4);});
+    ram_observe(at,0);
+    ram_overwrite(at,0);
+    ram_observe(UINT32_MAX-7,16); // Wrapped end does not alias low RAM.
+    ram_observe(at-16,16);
+    ram_overwrite(at+4,16);
+    assert(reads==0 && deferred_ram::pending.load());
+    ram_observe(at-15,16);
+    assert(reads==1 && !deferred_ram::pending.load() && ld32(at)==0x45474445u);
+
+    publish_ram_probe(kRamSize-1,1,[&](auto *out) {++reads;*out='X';});
+    ram_overwrite(kRamSize-8,16);
+    assert(reads==1 && !deferred_ram::pending.load());
+    publish_ram_probe(kRamSize-1,1,[&](auto *out) {++reads;*out='X';});
+    ram_observe(kRamSize-2,SIZE_MAX);
+    assert(reads==2 && !deferred_ram::pending.load() && ld8(kRamSize-1)=='X');
+}
+
 int main() {
+    check_scalar_edges();
     using namespace ps2;
     constexpr unsigned base=0x2000;
     std::memset(g_ram+base,'_',32);
