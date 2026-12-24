@@ -15,7 +15,7 @@ int main() {
     SceneWork::WorldPublications world;
     const auto publish=[&](unsigned instance,unsigned resource) {
         const SceneWork::WorldKey key{1,instance};
-        world.admit(key,world.find(key)).resource=resource;
+        world.publish_resource(world.admit(key,world.find(key)),resource);
     };
     publish(20,102);  // retired by resource
     publish(31,150);  // retired by instance
@@ -42,5 +42,30 @@ int main() {
     }
     publish(20,199);
     assert(world.find({1,20})->second.resource==199);
+    world.clear();
+    publish(0x00100010u,0x0020000fu);
+    publish(0x00101010u,0x00201000u);
+    // Disjoint page and aliased page both preserve these live entries.
+    {
+        WorldRetirements miss{0x00300000u,8};
+        world.retire(WorldRetirementLookup(miss));
+        assert(world.find({1,0x00100010u}) && world.find({1,0x00101010u}));
+        WorldRetirements aliased{0x0220000fu,1};
+        world.retire(WorldRetirementLookup(aliased));
+        assert(world.find({1,0x00100010u}));
+    }
+    publish(0x00100010u,0x00400000u);
+    WorldRetirements old{0x0020000fu,1};
+    world.retire(WorldRetirementLookup(old));
+    assert(world.find({1,0x00100010u})->second.resource==0x00400000u);
+    // A range crosses a page boundary and hits only its actual owner.
+    WorldRetirements cross{0x00200fffu,2};
+    world.retire(WorldRetirementLookup(cross));
+    assert(!world.find({1,0x00101010u}) && world.find({1,0x00100010u}));
+    world.clear();
+    publish(0x00101010u,UINT32_MAX);
+    WorldRetirements upper{UINT32_MAX,4};
+    world.retire(WorldRetirementLookup(upper));
+    assert(!world.find({1,0x00101010u}));
     std::puts("PASS world publication retirement");
 }

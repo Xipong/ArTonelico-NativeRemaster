@@ -37,7 +37,7 @@ void world_publication_reuse() {
         auto *entry=world.find(id);
         need(prior ? entry && entry->second.resource==prior : !entry,
              "reordered World publication must resolve its own instance and lifetime");
-        world.admit(id,entry).resource=resource;
+        world.publish_resource(world.admit(id,entry),resource);
     };
     publish({1,1},0,11);publish({1,2},0,22);
     for(unsigned i=3;i<256;++i)publish({1,i},0,100+i);

@@ -700,6 +700,7 @@ void live::SceneWork::WorldPublications::retire(const WorldRetirementLookup &loo
     // Rehash preserves references, erasure does not. Drop all successor
     // links in the same walk that retires pooled instances.
     last=nullptr;
+    if(!retirement_may_touch(lookup))return;
     std::erase_if(entries,[&](const auto &entry) {
         return lookup.contains(std::uint32_t(entry.second.resource)) ||
             lookup.contains(std::uint32_t(entry.first.second));
@@ -838,7 +839,7 @@ void scene_world_draw(SceneWorldDraw &&draw) {
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,geometry->variant},geometry,
         [&] { return resident_mesh(geometry); },
         [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);},&parameters.mesh);
-    parameters.resource=object.resource;
+    LV.world_states.publish_resource(parameters,object.resource);
     const bool same_image=[&] {
         if(!parameters.material)return false;
         const auto &image=parameters.material->replacement;
