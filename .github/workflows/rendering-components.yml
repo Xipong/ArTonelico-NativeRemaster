@@ -331,6 +331,7 @@ jobs:
               tests/rendering/geometry/test_effect_camera_provenance.py
               tests/rendering/effects/test_effect_projection.py
               tests/rendering/geometry/test_native_sdk_retirement.py
+              tests/rendering/geometry/test_world_resource_lifetimes.py
               tests/rendering/geometry/test_native_geometry_records.py
               tests/test_new_game_native_capture.py
               tests/rendering/presentation/test_native_graphics_boot.py
@@ -706,6 +707,7 @@ jobs:
             --suite tests/resources/test_archive_service.py \
             --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
             --suite tests/rendering/geometry/test_room_appearance_order.py \
+            --suite tests/rendering/geometry/test_world_resource_lifetimes.py \
             --suite tests/test_new_game_native_capture.py \
             --suite tests/rendering/presentation/test_native_capture_source.py \
             --suite tests/rendering/geometry/test_native_model_visibility.py \
