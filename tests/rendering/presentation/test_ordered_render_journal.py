@@ -14,6 +14,12 @@ test_ordered_render_journal = NativeProgram(
     includes=(RUNTIME / 'include', RUNTIME / 'src'), flags=FLAGS, compiler='g++',
 ).test(environment={'ASAN_OPTIONS': 'detect_leaks=1:halt_on_error=1'}, expect=('PASS',), timeout=90)
 
+test_compact_screen_payload = NativeProgram(
+    (QUEUE, HERE / 'compact_screen_payload_cpu.cpp'),
+    includes=(RUNTIME / 'include', RUNTIME / 'src', RUNTIME.parent / 'engine/include', Path('native')),
+    flags=FLAGS, compiler='g++',
+).test(expect=('Compact ordered screen payload PASS',), timeout=20)
+
 test_ui_raster_spool = NativeProgram(
     (HERE / 'ui_raster_spool_cpu.cpp',), includes=(RUNTIME / 'src',), flags=FLAGS, compiler='g++',
 ).test(expect=('UI asynchronous raster spool PASS',), timeout=10)

@@ -1,6 +1,7 @@
 #include "internal.hpp"
 #include "picture.hpp"
 #include "queue_payload.hpp"
+#include "compact_payload.hpp"
 #include "at1_geometry.hpp"
 #include "at1_field_camera.hpp"
 #include "at1_visual_state.hpp"
@@ -59,6 +60,7 @@ struct FieldPlacementRun {
     std::size_t count=1;
     std::optional<std::uint64_t> frame;
     unsigned owner{};
+    std::unique_ptr<FieldGlobalEdits> edits{};
 };
 scene_source::VisualTime visual_time() noexcept {
     return {scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
@@ -493,24 +495,31 @@ bool has_material_bindings(const scene_source::WorldMaterial &source) {
         });
 }
 
-struct QueuedPrimitive {
+template<class Primitive>
+struct PrimitiveWork {
     authored_scene::transport::Stamp stamp;
-    screen_source::Primitive primitive;
+    Primitive primitive;
 };
+using QueuedPrimitive=PrimitiveWork<screen_source::Primitive>;
+using QueuedCompactPrimitive=PrimitiveWork<CompactScreenPrimitive>;
 // A projected key can acquire a camera update after the EE posts it.
 // Retain the channel even when the primitive fits inline.
-struct QueuedEffectPrimitive : QueuedPrimitive {
+template<class Primitive> struct EffectPrimitive : Primitive {
     std::shared_ptr<const screen_source::EffectGeometry> geometry;
 };
-struct QueuedSampledPrimitive : QueuedPrimitive {
+template<class Primitive> struct SampledPrimitive : Primitive {
     screen_source::SamplingOverrides sampling;
 };
+using QueuedEffectPrimitive=EffectPrimitive<QueuedPrimitive>;
+using CompactEffectPrimitive=EffectPrimitive<QueuedCompactPrimitive>;
+using QueuedSampledPrimitive=SampledPrimitive<QueuedPrimitive>;
+using CompactSampledPrimitive=SampledPrimitive<QueuedCompactPrimitive>;
 static_assert(sizeof(QueuedEffectPrimitive)<=sizeof(QueuedSampledPrimitive));
 static_assert(std::is_trivially_copyable_v<QueuedSampledPrimitive> && sizeof(QueuedSampledPrimitive)<=sizeof(QueuedPicture));
 // A HUD sprite has one owner ticket and two pairs of coordinates. No
 // allocation accompanies an owner ticket. Only fold endpoints satisfying
 // same_sprite(), which compares every field other than original/actual.
-struct QueuedHudPrimitive : QueuedPrimitive {
+template<class Primitive> struct HudPrimitive : Primitive {
     at1::hud_source::Vertex first;
     std::uint64_t second_original,second_actual;
     decltype(screen_source::Draw::linear_cell) linear_cell;
@@ -522,6 +531,8 @@ struct QueuedHudPrimitive : QueuedPrimitive {
         return {first,second};
     }
 };
+using QueuedHudPrimitive=HudPrimitive<QueuedPrimitive>;
+using CompactHudPrimitive=HudPrimitive<QueuedCompactPrimitive>;
 static_assert(std::is_trivially_copyable_v<QueuedHudPrimitive> &&
               sizeof(QueuedHudPrimitive)<=sizeof(QueuedSampledPrimitive) &&
               alignof(QueuedHudPrimitive)<=alignof(QueuedSampledPrimitive));
@@ -650,7 +661,18 @@ struct MaterialChanges {
     }
     void capture(const QueuedFieldPlacements &row) {
         const auto &run=row.run;
-        for(std::size_t n=0;n<run.count;++n)world(run.schedule ? *(*run.schedule)[n] : *run.first,true);
+        std::size_t edit=0;
+        const auto before=[&](std::size_t n) {
+            if(run.edits)run.edits->visit_before(n,edit,[&](const auto &globals) {
+                scene_source::WorldMaterial value;
+                static_cast<scene_source::WorldMaterialGlobals &>(value.values)=globals;
+                write(value);
+            });
+        };
+        for(std::size_t n=0;n<run.count;++n) {
+            before(n);world(run.schedule ? *(*run.schedule)[n] : *run.first,true);
+        }
+        before(run.count);
     }
     void capture(const RoomTile &tile) {
         const auto &p=tile.view.visibility->placement(tile.view.member);
@@ -664,6 +686,7 @@ struct MaterialChanges {
         }
     }
     void capture(const QueuedPrimitive &row) {screen(row.primitive);}
+    void capture(const QueuedCompactPrimitive &row) {screen(row.primitive.expand());}
     void capture(const QueuedScreenDraw &row) {screen(row.draw);}
     void capture(const QueuedScreenRun &row) {screen(row.run.draw);}
     void apply(std::size_t n) const {
@@ -721,7 +744,9 @@ struct SceneColumns {
         std::vector<QueuedFieldPlacements>,std::vector<QueuedActor>,std::vector<RoomRange>,
         std::vector<RoomTile>,std::vector<WorldDrawSubmission>,std::vector<QueuedMaterial>,
         std::vector<QueuedEffectPrimitive>,std::vector<QueuedHudPrimitive>,
-        std::vector<QueuedSampledPrimitive>,std::vector<QueuedScreenDraw>,std::vector<QueuedScreenRun>,
+        std::vector<QueuedSampledPrimitive>,std::vector<CompactEffectPrimitive>,
+        std::vector<CompactHudPrimitive>,std::vector<CompactSampledPrimitive>,
+        std::vector<QueuedScreenDraw>,std::vector<QueuedScreenRun>,
         std::vector<QueuedUi>,std::vector<QueuedNumbers>>;
     Tables tables;
     struct Index {
@@ -737,18 +762,34 @@ struct SceneColumns {
     struct Pattern {
         SceneTable<Index>::Version order;
         SceneTable<QueuedPrimitive>::Version sprites;
+        SceneTable<QueuedCompactPrimitive>::Version compact_sprites;
     };
     SceneTable<Index> order;
     SceneTable<QueuedPrimitive> sprites;
+    SceneTable<QueuedCompactPrimitive> compact_sprites;
+    template<class T> static constexpr bool sprite_type=std::is_same_v<T,QueuedPrimitive> || std::is_same_v<T,QueuedCompactPrimitive>;
+    template<class T> auto &sprite_table() {
+        if constexpr(std::is_same_v<T,QueuedPrimitive>)return sprites;
+        else return compact_sprites;
+    }
+    template<class T> const auto &sprite_table() const {
+        if constexpr(std::is_same_v<T,QueuedPrimitive>)return sprites;
+        else return compact_sprites;
+    }
+    template<class T> static auto &sprite_pattern(Pattern &latest) {
+        if constexpr(std::is_same_v<T,QueuedPrimitive>)return latest.sprites;
+        else return latest.compact_sprites;
+    }
     template<class T> static void *resolve(SceneColumns &columns,unsigned i) {
-        if constexpr(std::is_same_v<T,QueuedPrimitive>)return &columns.sprites.rows()[i];
+        if constexpr(sprite_type<T>)return &columns.sprite_table<T>().rows()[i];
         else return &std::get<std::vector<T>>(columns.tables)[i];
     }
     template<class T> T *append(Pattern &latest,queue::Header header,T &&value) {
         unsigned index;
-        if constexpr(std::is_same_v<T,QueuedPrimitive>) {
-            index=unsigned(sprites.count);
-            sprites.append(latest.sprites,std::move(value),[](const T &a,const T &b) {
+        if constexpr(sprite_type<T>) {
+            auto &column=sprite_table<T>();
+            index=unsigned(column.count);
+            column.append(sprite_pattern<T>(latest),std::move(value),[](const T &a,const T &b) {
                 return a.stamp==b.stamp && a.primitive==b.primitive;
             },scene_reuse.sprites);
         } else {
@@ -757,13 +798,13 @@ struct SceneColumns {
             table.push_back(std::move(value));
         }
         order.append(latest.order,Index{header,index,resolve<T>,[](MaterialChanges &changes,const SceneColumns &rows,unsigned n) {
-            if constexpr(std::is_same_v<T,QueuedPrimitive>)changes.capture(rows.sprites.rows()[n]);
+            if constexpr(sprite_type<T>)changes.capture(rows.sprite_table<T>().rows()[n]);
             else changes.capture(std::get<std::vector<T>>(rows.tables)[n]);
         }},[](const Index &a,const Index &b){return a.same(b);},scene_reuse.indices);
         return static_cast<T *>(resolve<T>(*this,index));
     }
     void clear() {
-        order={};sprites={};
+        order={};sprites={};compact_sprites={};
         std::apply([](auto &...columns){(columns.clear(),...);},tables);
     }
 };
@@ -831,7 +872,9 @@ struct SceneLayer {
         // and pointer proofs have to be resolved before source selection.
         const auto &t=columns->tables;
         return std::get<std::vector<QueuedHudPrimitive>>(t).empty() &&
+               std::get<std::vector<CompactHudPrimitive>>(t).empty() &&
                std::get<std::vector<QueuedEffectPrimitive>>(t).empty() &&
+               std::get<std::vector<CompactEffectPrimitive>>(t).empty() &&
                std::get<std::vector<QueuedScreenDraw>>(t).empty() &&
                std::get<std::vector<QueuedScreenRun>>(t).empty() &&
                std::get<std::vector<QueuedUi>>(t).empty() &&
@@ -929,7 +972,9 @@ std::pair<T *,std::uint64_t> defer_world_operand(unsigned marker,T draw) {
         };
         const auto &values=prefix->material.values;
         if(values.writes_contexts())return join(values);
-        return join(static_cast<const scene_source::WorldMaterialGlobals &>(values));
+        const auto &globals=static_cast<const scene_source::WorldMaterialGlobals &>(values);
+        if(const auto packed=SmallGlobals::pack_write(globals))return join(*packed);
+        return join(globals);
     }
     const auto receipt=reserve_fifo_payload(message,std::move(draw));
     return {&ring.deferred_operand<T>(receipt),receipt};
@@ -1066,20 +1111,27 @@ bool submit_screen(Cpu &cpu,const screen_source::Draw &source) {
             values.overlay(primitive.primitive.material);
             primitive.primitive.material=values;
         }
-        if(source.effect_geometry)
-            submit_screen_operand(QueuedEffectPrimitive{std::move(primitive),source.effect_geometry},prefix!=nullptr);
-        else if(hud)
-            submit_screen_operand(QueuedHudPrimitive{std::move(primitive),hud->first,hud->second.original,
-                                  hud->second.actual,source.linear_cell},prefix!=nullptr);
-        else if(source.linear_cell || source.paint)
-            submit_screen_operand(QueuedSampledPrimitive{std::move(primitive),source},prefix!=nullptr);
-        else if(const auto phase=at1_fmv::movie_column(cpu,source);phase!=at1_fmv::Column::none) {
-            // The movie is presented in a classic viewport already. Do not
-            // squeeze the decoded image into that viewport a second time.
-            primitive.primitive.projection=screen_source::Projection::viewport;
-            submit_movie_column(std::move(primitive),prefix!=nullptr,phase==at1_fmv::Column::last);
-        } else
-            submit_screen_operand(std::move(primitive),prefix!=nullptr);
+        if(!source.effect_geometry && !hud && !source.linear_cell && !source.paint) {
+            if(const auto phase=at1_fmv::movie_column(cpu,source);phase!=at1_fmv::Column::none) {
+                // The movie is presented in a classic viewport already. Do not
+                // squeeze the decoded image into that viewport a second time.
+                primitive.primitive.projection=screen_source::Projection::viewport;
+                submit_movie_column(std::move(primitive),prefix!=nullptr,phase==at1_fmv::Column::last);
+                return true;
+            }
+        }
+        const auto submit=[&]<class Work>(Work row) {
+            if(source.effect_geometry)
+                submit_screen_operand(EffectPrimitive<Work>{std::move(row),source.effect_geometry},prefix!=nullptr);
+            else if(hud)
+                submit_screen_operand(HudPrimitive<Work>{std::move(row),hud->first,hud->second.original,
+                                      hud->second.actual,source.linear_cell},prefix!=nullptr);
+            else if(source.linear_cell || source.paint)
+                submit_screen_operand(SampledPrimitive<Work>{std::move(row),source},prefix!=nullptr);
+            else submit_screen_operand(std::move(row),prefix!=nullptr);
+        };
+        if(auto packed=CompactScreenPrimitive::pack(primitive.primitive))submit(QueuedCompactPrimitive{stamp,std::move(*packed)});
+        else submit(std::move(primitive));
         return true;
     }
     QueuedScreenDraw queued{world_stamp(),source,{}};
@@ -1096,10 +1148,25 @@ bool submit_screen_material(Cpu &,const scene_source::WorldMaterial &source) {
         QueuedMaterial queued{world_stamp(),source};
         return submit_screen_resource(queued,queued.material.values);
     }
-    finish_field_placements();
     const auto stamp=world_stamp();
-    if(writing_bank())return submit_component(0,QueuedMaterial{stamp,source});
     const bool binds=has_material_bindings(source);
+    // The global setter is ordered work, but does not need its own marker
+    // between placements already grouped under one unpublished run. Keep
+    // its exact row position even if an observer closes the run before the
+    // next placement. Bindings and more complex writes use their usual path.
+    auto &pending=g_field_placements;
+    const auto *bank=writing_bank();
+    const bool same_owner=pending.layer ? bank && bank->receipt==pending.receipt : !bank;
+    if(!binds && !source.values.writes_contexts() && pending.ring && same_owner &&
+       pending.stamp==stamp && pending.ring->can_extend(pending.receipt)) {
+        if(const auto small=SmallGlobals::pack_write(source.values)) {
+            auto &run=*pending.run;
+            if(!run.edits)run.edits=std::make_unique<FieldGlobalEdits>();
+            if(run.edits->append(run.count,*small))return true;
+        }
+    }
+    finish_field_placements();
+    if(writing_bank())return submit_component(0,QueuedMaterial{stamp,source});
     if(auto *prefix=pending_material(stamp)) {
         auto &values=prefix->material.values;
         values.overlay(source.values);
@@ -1281,6 +1348,9 @@ T &world_operand(queue::Ring &ring,Stamp stamp) {
             if constexpr(std::is_same_v<decltype(joined.values),scene_source::WorldMaterialGlobals>) {
                 apply_world_globals(joined.values);
                 ++g_setup_generation;
+            } else if constexpr(std::is_same_v<decltype(joined.values),SmallGlobals>) {
+                apply_world_globals(joined.values.expand());
+                ++g_setup_generation;
             } else {
                 scene_source::WorldMaterial material;
                 material.values=joined.values;
@@ -1290,6 +1360,7 @@ T &world_operand(queue::Ring &ring,Stamp stamp) {
         }
         return joined.draw;
     };
+    if(auto *packed=ring.template front_operand_if<WithMaterial<T,SmallGlobals>>())return apply(*packed);
     if(auto *globals=ring.template front_operand_if<WithMaterial<T,scene_source::WorldMaterialGlobals>>())
         return apply(*globals);
     return apply(ring.template front_operand<WithMaterial<T,scene_source::WorldMaterialValues>>());
@@ -1320,11 +1391,21 @@ Delivery draw_component(Input &ring,unsigned marker,SourceDeadline deadline) {
                 state=g_visual_owners.actor(*run.schedule->front(),state,actor->pose,*run.frame,actor->time,stamp.scene);
             }
             const auto visual=raster ? item.camera.resolve(*run.camera) : nullptr;
-            return placements(item,run.count,run.frame.has_value(),[&](auto i) {
+            const auto before=[&](std::size_t ordinal) {
+                if(run.edits)run.edits->apply_before(ordinal,[](const auto &globals) {
+                    apply_world_globals(globals);++g_setup_generation;
+                });
+            };
+            const auto result=placements(item,run.count,run.frame.has_value(),[&](auto i) {
+                before(i);
                 const auto &instance=run.schedule ? (*run.schedule)[i] : run.first;
                 draw_field_placement(*instance,*run.camera,run.frame.value_or(run.camera->sample),raster,
                                      actor ? &actor->pose : nullptr,nullptr,visual);
             });
+            // No next draw is required for a setter to take effect. On a
+            // partial delivery, the exact next row owns its pending edits.
+            if(result==Delivery::delivered)before(run.count);
+            return result;
         });
     }
     if(marker==room_tile_marker)return deliver(world_operand<RoomTile>(ring,stamp),[&](RoomTile &tile,bool raster) {
@@ -1411,24 +1492,29 @@ void draw_primitive(Input &ring,const queue::Header &header,std::uint64_t sequen
         return;
     }
     screen_source::Draw draw;
-    const auto &work=[&]() -> const QueuedPrimitive & {
-        if(const auto *hud=ring.template front_operand_if<QueuedHudPrimitive>()) {
-            draw.hud=hud->endpoints();
-            draw.linear_cell=hud->linear_cell;
-            return *hud;
+    Stamp work_stamp;
+    const auto assign=[&](const auto &work) {
+        work_stamp=work.stamp;
+        if constexpr(std::is_same_v<std::decay_t<decltype(work.primitive)>,CompactScreenPrimitive>)
+            static_cast<screen_source::Primitive &>(draw)=work.primitive.expand();
+        else static_cast<screen_source::Primitive &>(draw)=work.primitive;
+    };
+    const auto receive=[&]<class Work>() {
+        if(const auto *hud=ring.template front_operand_if<HudPrimitive<Work>>()) {
+            draw.hud=hud->endpoints();draw.linear_cell=hud->linear_cell;assign(*hud);return true;
         }
-        if(const auto *sampled=ring.template front_operand_if<QueuedSampledPrimitive>()) {
-            static_cast<screen_source::SamplingOverrides &>(draw)=sampled->sampling;
-            return *sampled;
+        if(const auto *sampled=ring.template front_operand_if<SampledPrimitive<Work>>()) {
+            static_cast<screen_source::SamplingOverrides &>(draw)=sampled->sampling;assign(*sampled);return true;
         }
-        if(auto *effect=ring.template front_operand_if<QueuedEffectPrimitive>()) {
-            draw.effect_geometry=std::move(effect->geometry);
-            return *effect;
+        if(auto *effect=ring.template front_operand_if<EffectPrimitive<Work>>()) {
+            draw.effect_geometry=std::move(effect->geometry);assign(*effect);return true;
         }
-        return ring.template front_operand<QueuedPrimitive>();
-    }();
-    if (work.stamp.scene==stamp.scene) {
-        static_cast<screen_source::Primitive &>(draw)=work.primitive;
+        if(const auto *plain=ring.template front_operand_if<Work>()) {assign(*plain);return true;}
+        return false;
+    };
+    if(!receive.template operator()<QueuedCompactPrimitive>() && !receive.template operator()<QueuedPrimitive>())
+        throw std::logic_error("missing ordered screen primitive");
+    if (work_stamp.scene==stamp.scene) {
         at1_fmv::sample_enlarged_frame(draw);
         // Two consecutive plain draws with the same selection and no
         // authored setters leave exactly the same material for the next draw.
@@ -1449,12 +1535,12 @@ void draw_primitive(Input &ring,const queue::Header &header,std::uint64_t sequen
         const bool plain=!draw.paint && !draw.linear_cell && !draw.hud && draw.material.empty();
         if (!plain || previous.next!=sequence || previous.generation!=g_setup_generation ||
             previous.context!=draw.context || previous.textured!=draw.textured ||
-            previous.texture!=draw.texture || previous.stamp!=work.stamp)
+            previous.texture!=draw.texture || previous.stamp!=work_stamp)
             apply_screen_material(draw);
-        if (!state_only && stamp.layout==work.stamp.layout && !draw.material_only)
+        if (!state_only && stamp.layout==work_stamp.layout && !draw.material_only)
             draw_screen_vertices(draw,std::span(draw.vertices).first(draw.count));
         previous={sequence+1,g_setup_generation,draw.context,draw.textured,draw.texture,
-                  plain ? work.stamp : authored_scene::transport::Stamp{}};
+                  plain ? work_stamp : authored_scene::transport::Stamp{}};
     }
 }
 
