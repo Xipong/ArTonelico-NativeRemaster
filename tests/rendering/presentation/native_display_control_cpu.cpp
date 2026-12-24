@@ -10,6 +10,7 @@
 #include "at1_native_capture_source.hpp"
 #include "at1_scene_epoch.hpp"
 #include "at1_screen_source.hpp"
+#include "at1_screen_rect_run.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_battle_pointer.hpp"
@@ -525,6 +526,65 @@ void scene_residency(unsigned interval=0) {
     assert(callbacks==2 && !ring.pending_pictures() && gpu::world_calls==2*objects*rows);
     drain_commands();
     assert(gpu::drawn.frame==ticks+4 && gpu::world_calls==3*objects*rows);
+}
+
+void rectangle_parts_scene() {
+    auto &ring=start_emulation(64,true);
+    ring.use_live_scene();
+    reset_source_timeline(fixture_frame);
+    display::Owner owner;
+    owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
+    std::vector<std::uint64_t> screen;
+    gpu::effect_raster_order=&screen;
+    const auto *parts=screen_source::rectangle_parts.load();
+    auto quad=screen_source::Draw{};
+    quad.count=2;quad.textured=quad.blend=true;quad.material.second_context=false;
+    quad.texture={0x91400000,{0x10000,0,0},{{0x10000,1,3},0,16}};
+    quad.vertices[0]={1728*16,1824*16,0,0x80808080u,8,24};
+    quad.vertices[1]={1760*16,1840*16,0,0x80808080u,520,280};
+    for(unsigned n=1;n<=4;++n) {
+        queue::role()=queue::Role::Emulation;
+        fixture_frame=n;
+        publish(owner.turn(n,{true,0x80000000u+n,0}));
+        assert(ring.writing_scene());
+        auto material=scene_source::WorldMaterial{};
+        material.values.fields=scene_source::WorldMaterialGlobals::fog_color;
+        material.values.fog_color_value=n;
+        publish(material);
+        const auto first=ring.producer_work_end();
+        for(unsigned i=0;i<5;++i)assert(parts->part(ee,quad,5-i));
+        parts->finish();
+        // Live-bank sprite table, not a new ordered FIFO marker per glyph.
+        assert(ring.producer_work_end()==first && ring.writing_scene());
+        if(n==4) {
+            // Real live mode can require ordered FIFO after an observer
+            // invalidates both banks. That same path must support runs.
+            ring.observe_scene();
+            assert(!ring.writing_scene());
+            material.values.fog_color_value=79;
+            publish(material);
+            const auto prior=ring.producer_work_end();
+            for(unsigned i=0;i<5;++i)assert(parts->part(ee,quad,5-i));
+            parts->finish();
+            assert(ring.producer_work_end()==prior);
+        }
+        ps2::post_present();
+        ps2::renderer::vblank();
+        assert(ps2::pin_latest_scene()==n);
+        auto result=Rendered::busy;
+        while(result==Rendered::busy)
+            result=ps2::renderer::render_pending(true,[](const DisplayPicture &){},1000,{n,false});
+        assert(result==Rendered::presented);
+    }
+    assert(source::scene_reuse.sprites>=10);
+    drain_commands();
+    assert(ring.empty());
+    // Four live writers plus the ordered continuation of the fourth, exact
+    // material inheritance after the dependency transition.
+    assert(screen.size()==25);
+    for(unsigned i=0;i<20;++i)assert(screen[i]==1+i/5);
+    for(unsigned i=20;i<25;++i)assert(screen[i]==79);
+    gpu::effect_raster_order=nullptr;
 }
 
 void writer_dependencies() {
@@ -3166,6 +3226,7 @@ int main(int argc,char **argv) {
 #endif
     if (std::string_view(argv[1])=="scene-every-tick") {scene_residency(1);return 0;}
     if (std::string_view(argv[1])=="scene-half-rate") {scene_residency(2);return 0;}
+    if (std::string_view(argv[1])=="rectangle-parts-scene") {rectangle_parts_scene();return 0;}
     if (std::string_view(argv[1])=="writer-dependencies") {writer_dependencies();return 0;}
     if (std::string_view(argv[1])=="scene-residency") {scene_residency();return 0;}
     if (std::string_view(argv[1])=="latest-scene") {latest_scene(false);return 0;}

@@ -9,6 +9,7 @@
 #include "at1_backdrop_source.hpp"
 #include "at1_fmv_hooks.hpp"
 #include "at1_movie_rectangle.hpp"
+#include "at1_screen_rect_run.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "ui_storage.hpp"
@@ -507,6 +508,34 @@ struct PrimitiveWork {
 };
 using QueuedPrimitive=PrimitiveWork<screen_source::Primitive>;
 using QueuedCompactPrimitive=PrimitiveWork<CompactScreenPrimitive>;
+// Each ordered rectangle retains its authored endpoints and aperture.
+// A run shares only the immutable selection and plain glyph style; material
+// writes, including a preceding setter on the first row, are replayed.
+struct QueuedRectangleParts {
+    struct Row {
+        std::array<screen_source::Vertex,2> vertices;
+        screen_source::Projection projection;
+    };
+    Stamp stamp;
+    ::at1::hud_source::TextureSource texture;
+    std::uint64_t frame{};
+    unsigned context{};
+    std::vector<Row> rows;
+    std::unique_ptr<scene_source::WorldMaterialValues> first_material;
+    std::size_t next{};
+
+    screen_source::Draw draw() const {
+        screen_source::Draw result;
+        result.textured=true;
+        result.blend=true;
+        result.count=2;
+        result.texture=texture;
+        result.frame=frame;
+        result.context=context;
+        result.material.second_context=context!=0;
+        return result;
+    }
+};
 // A projected key can acquire a camera update after the EE posts it.
 // Retain the channel even when the primitive fits inline.
 template<class Primitive> struct EffectPrimitive : Primitive {
@@ -1146,6 +1175,88 @@ bool submit_screen(Cpu &cpu,const screen_source::Draw &source) {
     return submit_screen_resource(queued,queued.draw.material);
 }
 
+struct PendingRectangleParts {
+    std::uint64_t receipt{};
+    unsigned remaining{};
+};
+PendingRectangleParts pending_rectangle_parts;
+void finish_rectangle_parts() noexcept {
+    if(!queue::producing())return;
+    if(pending_rectangle_parts.receipt)
+        queue::render().finish_deferred(pending_rectangle_parts.receipt);
+    pending_rectangle_parts={};
+}
+
+bool plain_rectangle_part(const screen_source::Draw &source) {
+    return source.context<2 && source.topology==scene_source::WorldTopology::rectangle &&
+        source.count==2 && source.fixed_uv && source.textured && source.blend &&
+        !source.smooth && !source.fog && !source.antialias && !source.material_only &&
+        source.material.second_context==(source.context!=0) &&
+        !source.material.fields && !source.material.writes_contexts() &&
+        source.sample_u==decltype(source.sample_u){} &&
+        source.projection==screen_source::Projection::scene && !source.effect_geometry &&
+        !source.effect_alternative && !source.surface_lease && !source.texture.surface &&
+        !source.hud && !source.canvas && !source.caption && !source.raster_band &&
+        !source.linear_cell && !source.paint;
+}
+
+bool submit_rectangle_part(Cpu &cpu,const screen_source::Draw &source,unsigned remaining) {
+    // Live scene banks retain unchanged sprite rows across source turns. Leave
+    // that independent reuse path intact. Only the exact ordered FIFO can
+    // merge an unpublished run without changing published scene ownership.
+    if(!scene_producer())return false;
+    const auto single=[&] {
+        finish_rectangle_parts();
+        return submit_screen(cpu,source);
+    };
+    if(writing_bank() || !remaining || remaining>127 ||
+       !plain_rectangle_part(source) || !valid_screen(source) ||
+       at1_fmv::movie_column(cpu,source)!=at1_fmv::Column::none)
+        return single();
+
+    finish_field_placements();
+    const auto stamp=world_stamp();
+    auto &ring=queue::render();
+    auto &pending=pending_rectangle_parts;
+    if(remaining==1 && !ring.can_extend(pending.receipt))return single();
+    // Aperture authentication can observe deferred guest RAM. That observer
+    // may publish and consume our previous prefix. Resolve the entire row
+    // before acquiring a mutable receipt, then check admission again.
+    screen_source::Primitive projected=source;
+    at1_widescreen::Patch::result_leaf_aperture(cpu,projected);
+    const QueuedRectangleParts::Row row{{projected.vertices[0],projected.vertices[1]},projected.projection};
+    if(ring.can_extend(pending.receipt) && pending.remaining==remaining+1) {
+        auto &work=ring.deferred_operand<QueuedRectangleParts>(pending.receipt);
+        if(work.stamp==stamp && work.texture==source.texture &&
+           work.frame==source.frame && work.context==source.context) {
+            work.rows.push_back(row);
+            pending.remaining=remaining;
+            if(remaining==1)finish_rectangle_parts();
+            return true;
+        }
+    }
+    // A source observer, another command or changed selection seals the prior
+    // prefix. The following draw belongs to its own ordered marker.
+    finish_rectangle_parts();
+    if(remaining==1)return submit_screen(cpu,source);
+    QueuedRectangleParts work;
+    work.stamp=stamp;work.texture=source.texture;work.frame=source.frame;work.context=source.context;
+    work.rows.reserve(remaining);
+    work.rows.push_back(row);
+    constexpr queue::Header message{queue::kWorldScene,0,0};
+    std::uint64_t receipt{};
+    if(const auto *prefix=pending_material(stamp)) {
+        auto merged=prefix->material.values;
+        merged.overlay(source.material);
+        work.first_material=std::make_unique<scene_source::WorldMaterialValues>(merged);
+        if(!ring.replace_deferred_operand(pending_material_receipt,message,std::move(work)))
+            throw std::logic_error("unpublished rectangle material lost its ordered marker");
+        receipt=std::exchange(pending_material_receipt,0);
+    } else receipt=reserve_fifo_payload(message,std::move(work));
+    pending={receipt,remaining};
+    return true;
+}
+
 bool submit_screen_material(Cpu &,const scene_source::WorldMaterial &source) {
     if(!scene_producer())return false;
     // A binding holding an offscreen allocation keeps its ordered resource
@@ -1390,6 +1501,25 @@ Delivery draw_component(Input &ring,unsigned marker,SourceDeadline deadline) {
         }
         return draw_members(count,work.next,deadline,draw);
     };
+    if constexpr(std::is_same_v<Input,queue::Ring>) {
+        if(auto *parts=ring.template front_operand_if<QueuedRectangleParts>())
+            return deliver(*parts,[&](QueuedRectangleParts &item,bool raster) {
+                auto draw=item.draw();
+                const auto selection=draw.material;
+                if(!item.next && item.first_material)draw.material=*item.first_material;
+                return draw_members(item.rows.size(),item.next,deadline,[&](auto ordinal) {
+                    const auto &row=item.rows[ordinal];
+                    draw.vertices[0]=row.vertices[0];
+                    draw.vertices[1]=row.vertices[1];
+                    draw.projection=row.projection;
+                    // Admission excluded movie columns and only the scene
+                    // and source-right-edge projections are possible.
+                    apply_screen_material(draw);
+                    if(raster)draw_screen_vertices(draw,std::span(draw.vertices).first(2));
+                    if(!ordinal && item.first_material)draw.material=selection;
+                });
+            });
+    }
     auto *actor=marker==0 ? ring.template front_operand_if<QueuedActor>() : nullptr;
     if(actor || marker==field_placements_marker) {
         auto &work=actor ? static_cast<QueuedFieldPlacements &>(*actor) : world_operand<QueuedFieldPlacements>(ring,stamp);
@@ -1637,6 +1767,8 @@ void install_consumers() {
     at1_geometry::world_actor_submit.store(submit_world_actor,std::memory_order_release);
     at1_geometry::finish_world_placements.store(finish_field_placements,std::memory_order_release);
     screen_source::submit.store(submit_screen,std::memory_order_release);
+    static const screen_source::RectangleParts rectangle_parts{submit_rectangle_part,finish_rectangle_parts};
+    screen_source::rectangle_parts.store(&rectangle_parts,std::memory_order_release);
     screen_source::submit_run.store(submit_screen_run,std::memory_order_release);
     screen_source::submit_material.store(submit_screen_material,std::memory_order_release);
     at1_geometry::world_material.store([](Cpu &cpu,unsigned,const scene_source::WorldMaterial &material) {
