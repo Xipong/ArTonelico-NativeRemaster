@@ -103,7 +103,7 @@ bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,const HeldCanvas
 
 bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
         const ::at1::vulkan_scene::VisualTarget &output,SceneDepth &scratch,scene_snapshot_batch::Rect area={},
-        std::optional<scene_snapshot_batch::Rect> previous_suffix={},bool same_depth_revision=false);
+        std::optional<scene_snapshot_batch::Rect> previous_suffix={},bool same_depth_revision=false,bool seed_depth_current=false);
 
 } // namespace live
 } // namespace ps2::renderer::gpu::hw
