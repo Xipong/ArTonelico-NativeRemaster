@@ -27,7 +27,7 @@ enum class ResolveMode : std::uint32_t {
     reconstruct = 0, exact_area = 1, bounded_reduction = 2, float_area = 3,
     exact_double = 4, exact_five_four = 5, exact_three_two = 6
 };
-enum class BlitPipeline { general, native_size, fractional_area, double_area };
+enum class BlitPipeline { general, point_sample, fractional_area, double_area };
 
 struct BlitParams {
     std::uint32_t source_width{}, source_height{}, target_width{}, target_height{}, options{};
@@ -85,9 +85,19 @@ struct BlitParams {
             return reduction_mode();
         return ResolveMode::reconstruct;
     }
-    constexpr BlitPipeline pipeline() const {
+    constexpr BlitPipeline pipeline(bool unorm8, std::uint32_t drawable_width, std::uint32_t drawable_height) const {
         if (!output_driven()) return BlitPipeline::general;
-        if (unity()) return BlitPipeline::native_size;
+        // In the crisp look at exactly 2x, the pixel centres are at 1/4
+        // and 3/4 of a texel. Both fall on sample_scene's flat interior:
+        // it returns the same texel as the existing point-sampled pipeline.
+        // Test the fitted viewport itself (50% rounds up on odd extents).
+        // The general shader's interpolated UV can drift slightly from the
+        // exact centre. Keep its original arithmetic for sRGB conversion,
+        // and for large drawables where drift can change an 8-bit result.
+        if (unity() || (unorm8 && drawable_width <= 4096 && drawable_height <= 4096 &&
+                        options == kOutputDriven && source_width && source_height &&
+                        target_width == 2ull * source_width && target_height == 2ull * source_height))
+            return BlitPipeline::point_sample;
         const auto mode=resolve_mode();
         if (mode == ResolveMode::exact_double) return BlitPipeline::double_area;
         if (mode == ResolveMode::exact_five_four || mode == ResolveMode::exact_three_two)

@@ -313,8 +313,10 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         at1VkRenderPassSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
                                         static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
         auto pipeline=g_programs->blit;
-        switch (params.pipeline()) {
-        case native_video::BlitPipeline::native_size: pipeline=g_programs->native_size; break;
+        const bool unorm8=g_programs->format==At1VkTextureFormat_BGRA8Unorm ||
+                          g_programs->format==At1VkTextureFormat_RGBA8Unorm;
+        switch (params.pipeline(unorm8,drawable.width,drawable.height)) {
+        case native_video::BlitPipeline::point_sample: pipeline=g_programs->native_size; break;
         case native_video::BlitPipeline::fractional_area: if (g_programs->area) pipeline=g_programs->area; break;
         case native_video::BlitPipeline::double_area: if (g_programs->double_area) pipeline=g_programs->double_area; break;
         case native_video::BlitPipeline::general: break;
