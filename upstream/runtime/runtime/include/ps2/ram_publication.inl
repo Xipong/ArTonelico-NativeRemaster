@@ -30,11 +30,20 @@ inline void refresh_pending(ProjectedRam &owner) {
     refresh_pending(owner);
 }
 [[gnu::noinline]] AT1_RAM_FUNCTION void access(std::uint32_t at,std::size_t bytes,bool overwrite) {
-    if(!bytes || at>=kRamSize)return;
-    auto *owner=current();
-    if(!owner)return;
-    const auto end=at+static_cast<std::uint32_t>(std::min(bytes,std::size_t(kRamSize-at)));
-    if(owner->intersects(at,end))resolve(*owner,at,end,overwrite);
+    if(auto *owner=active) [[likely]] {
+        // Most observations are scalar CPU reads/writes. Reject a disjoint
+        // access before calculating a clipped, size_t-length RAM range.
+        // A start outside of RAM is disjoint even if its 32-bit end wraps:
+        // ProjectedRam's last byte is always below kRamSize.
+        if(bytes<=16) [[likely]] {
+            const auto end=at+static_cast<std::uint32_t>(bytes);
+            if(!owner->intersects(at,end) || !bytes)return;
+            resolve(*owner,at,std::min(end,kRamSize),overwrite);
+        } else if(at<kRamSize) {
+            const auto end=at+static_cast<std::uint32_t>(std::min(bytes,std::size_t(kRamSize-at)));
+            if(owner->intersects(at,end))resolve(*owner,at,end,overwrite);
+        }
+    } else if(bytes && at<kRamSize) (void)current(); // Retain foreign-owner validation.
 }
 
 AT1_RAM_FUNCTION void discard(ProjectedRam &owner) {
