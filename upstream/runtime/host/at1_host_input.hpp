@@ -79,6 +79,86 @@ inline prompts::Label key_label(const keymap::Config &c,int action) {
     case SDL_SCANCODE_NUMLOCKCLEAR:s="NUMLK";break;
     case SDL_SCANCODE_SCROLLLOCK:s="SCRLK";break;
     case SDL_SCANCODE_PRINTSCREEN:s="PRTSC";break;
+    // Long SDL names do not fit the 20x22 source icon. Prefer compact
+    // physical-key labels: ordinary punctuation uses the literal glyph.
+    case SDL_SCANCODE_APPLICATION:s="APP";break;
+    case SDL_SCANCODE_LGUI:s="LGUI";break;
+    case SDL_SCANCODE_RGUI:s="RGUI";break;
+    case SDL_SCANCODE_KP_EQUALS:s="KP=";break;
+    case SDL_SCANCODE_KP_COMMA:s="KP,";break;
+    case SDL_SCANCODE_KP_EQUALSAS400:s="KP400";break;
+    case SDL_SCANCODE_VOLUMEUP:s="VOLUP";break;
+    case SDL_SCANCODE_VOLUMEDOWN:s="VOLDOWN";break;
+    case SDL_SCANCODE_ALTERASE:s="ALTERAS";break;
+    case SDL_SCANCODE_SEPARATOR:s="SEP";break;
+    case SDL_SCANCODE_CLEARAGAIN:s="CLRAGN";break;
+    case SDL_SCANCODE_KP_00:s="KP00";break;
+    case SDL_SCANCODE_KP_000:s="KP000";break;
+    case SDL_SCANCODE_THOUSANDSSEPARATOR:s="1000SEP";break;
+    case SDL_SCANCODE_DECIMALSEPARATOR:s="DECSEP";break;
+    case SDL_SCANCODE_CURRENCYUNIT:s="CURUNIT";break;
+    case SDL_SCANCODE_CURRENCYSUBUNIT:s="CURSUB";break;
+    case SDL_SCANCODE_KP_LEFTPAREN:s="KPLPAR";break;
+    case SDL_SCANCODE_KP_RIGHTPAREN:s="KPRPAR";break;
+    case SDL_SCANCODE_KP_LEFTBRACE:s="KPLBRC";break;
+    case SDL_SCANCODE_KP_RIGHTBRACE:s="KPRBRC";break;
+    case SDL_SCANCODE_KP_TAB:s="KPTAB";break;
+    case SDL_SCANCODE_KP_BACKSPACE:s="KPBKSP";break;
+    case SDL_SCANCODE_KP_A:case SDL_SCANCODE_KP_B:case SDL_SCANCODE_KP_C:
+    case SDL_SCANCODE_KP_D:case SDL_SCANCODE_KP_E:case SDL_SCANCODE_KP_F:
+        s=std::string("KP")+char('A'+input-SDL_SCANCODE_KP_A);break;
+    case SDL_SCANCODE_KP_XOR:s="KPXOR";break;
+    case SDL_SCANCODE_KP_POWER:s="KPPOW";break;
+    case SDL_SCANCODE_KP_PERCENT:s="KPPCT";break;
+    case SDL_SCANCODE_KP_LESS:s="KPLESS";break;
+    case SDL_SCANCODE_KP_GREATER:s="KPGTR";break;
+    case SDL_SCANCODE_KP_AMPERSAND:s="KPAND";break;
+    case SDL_SCANCODE_KP_DBLAMPERSAND:s="KPAND2";break;
+    case SDL_SCANCODE_KP_VERTICALBAR:s="KPOR";break;
+    case SDL_SCANCODE_KP_DBLVERTICALBAR:s="KPOR2";break;
+    case SDL_SCANCODE_KP_COLON:s="KP:";break;
+    case SDL_SCANCODE_KP_HASH:s="KP#";break;
+    case SDL_SCANCODE_KP_SPACE:s="KPSPACE";break;
+    case SDL_SCANCODE_KP_AT:s="KPAT";break;
+    case SDL_SCANCODE_KP_EXCLAM:s="KPEXCL";break;
+    case SDL_SCANCODE_KP_MEMSTORE:s="KPMST";break;
+    case SDL_SCANCODE_KP_MEMRECALL:s="KPMR";break;
+    case SDL_SCANCODE_KP_MEMCLEAR:s="KPMC";break;
+    case SDL_SCANCODE_KP_MEMADD:s="KPM+";break;
+    case SDL_SCANCODE_KP_MEMSUBTRACT:s="KPM-";break;
+    case SDL_SCANCODE_KP_MEMMULTIPLY:s="KPM*";break;
+    case SDL_SCANCODE_KP_MEMDIVIDE:s="KPM/";break;
+    case SDL_SCANCODE_KP_PLUSMINUS:s="KP+/-";break;
+    case SDL_SCANCODE_KP_CLEAR:s="KPCLR";break;
+    case SDL_SCANCODE_KP_CLEARENTRY:s="KPCE";break;
+    case SDL_SCANCODE_KP_BINARY:s="KPBIN";break;
+    case SDL_SCANCODE_KP_OCTAL:s="KPOCT";break;
+    case SDL_SCANCODE_KP_DECIMAL:s="KPDEC";break;
+    case SDL_SCANCODE_KP_HEXADECIMAL:s="KPHEX";break;
+    case SDL_SCANCODE_MODE:s="MODE";break;
+    case SDL_SCANCODE_AUDIONEXT:s="NEXT";break;
+    case SDL_SCANCODE_AUDIOPREV:s="PREV";break;
+    case SDL_SCANCODE_AUDIOSTOP:s="AUDSTOP";break;
+    case SDL_SCANCODE_AUDIOPLAY:s="PLAY";break;
+    case SDL_SCANCODE_AUDIOMUTE:s="AUDMUTE";break;
+    case SDL_SCANCODE_MEDIASELECT:s="MEDIA";break;
+    case SDL_SCANCODE_CALCULATOR:s="CALC";break;
+    case SDL_SCANCODE_COMPUTER:s="COMP";break;
+    case SDL_SCANCODE_AC_SEARCH:s="SEARCH";break;
+    case SDL_SCANCODE_AC_FORWARD:s="FORWARD";break;
+    case SDL_SCANCODE_AC_REFRESH:s="REFRESH";break;
+    case SDL_SCANCODE_AC_BOOKMARKS:s="BOOKMRK";break;
+    case SDL_SCANCODE_BRIGHTNESSDOWN:s="BRIGHT-";break;
+    case SDL_SCANCODE_BRIGHTNESSUP:s="BRIGHT+";break;
+    case SDL_SCANCODE_DISPLAYSWITCH:s="DISPLAY";break;
+    case SDL_SCANCODE_KBDILLUMTOGGLE:s="KBLIGHT";break;
+    case SDL_SCANCODE_KBDILLUMDOWN:s="KBLIT-";break;
+    case SDL_SCANCODE_KBDILLUMUP:s="KBLIT+";break;
+    case SDL_SCANCODE_AUDIOREWIND:s="REWIND";break;
+    case SDL_SCANCODE_AUDIOFASTFORWARD:s="FASTFWD";break;
+    case SDL_SCANCODE_SOFTLEFT:s="SOFT L";break;
+    case SDL_SCANCODE_SOFTRIGHT:s="SOFT R";break;
+
     case keymap::kMouseLeft:s="M1";mark=prompts::Mark::mouse_left;break;
     case keymap::kMouseMiddle:s="M3";mark=prompts::Mark::mouse_middle;break;
     case keymap::kMouseRight:s="M2";mark=prompts::Mark::mouse_right;break;
@@ -88,7 +168,12 @@ inline prompts::Label key_label(const keymap::Config &c,int action) {
     case keymap::kWheelDown:s="WDOWN";mark=prompts::Mark::wheel_down;break;
     default:s=keymap::input_name(input);for(auto &ch:s)ch=char(std::toupper(static_cast<unsigned char>(ch)));break;
     }
-    return {mark,s}; // exact binding; rasterizer refuses unknown/overlong names
+    // SDL can add keys or return platform-specific names. For a valid
+    // scancode outside the readable alphabet use its stable keys.ini identity,
+    // never fall back to the original PlayStation button.
+    if(mark==prompts::Mark::keycap && !prompts::keycap_text(s))
+        s="KEY "+std::to_string(input);
+    return {mark,s};
 }
 inline void publish(const keymap::Config &c) {
     auto confirm=key_label(c,keymap::Circle);
