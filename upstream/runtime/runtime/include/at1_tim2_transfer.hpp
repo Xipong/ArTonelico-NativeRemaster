@@ -175,11 +175,22 @@ struct BattleAtlasProof {
 struct Publications {
     struct Object {
         bool image{};
-        std::unordered_set<unsigned> palettes;
+        // Ordinary CLUTs fit in a word in the object receipt. Keep arbitrary
+        // higher banks sparse rather than allocating through their index.
+        std::uint32_t palette_mask{};
+        std::unordered_set<unsigned> other_palettes;
+        bool has_palette(unsigned bank) const {
+            return bank<32 ? (palette_mask >> bank) & 1u : other_palettes.contains(bank);
+        }
+        void remember_palette(unsigned bank) {
+            if(bank<32)palette_mask|=std::uint32_t{1} << bank;
+            else other_palettes.insert(bank);
+        }
+        bool has_palettes() const { return palette_mask || !other_palettes.empty(); }
         bool invalidate(unsigned part) {
-            const bool changed=(part!=1 && image) || (part!=0 && !palettes.empty());
+            const bool changed=(part!=1 && image) || (part!=0 && has_palettes());
             if (part!=1) image=false;
-            if (part!=0) palettes.clear();
+            if (part!=0) { palette_mask=0;other_palettes.clear(); }
             return changed;
         }
     };
@@ -188,11 +199,11 @@ struct Publications {
     bool contains(scene_source::ImageSource source) const {
         const auto found=objects.find(source.object);
         return found!=objects.end() && (source.part==0 ? !source.bank && found->second.image :
-            source.part==1 && found->second.palettes.contains(source.bank));
+            source.part==1 && found->second.has_palette(source.bank));
     }
     void remember(scene_source::ImageSource source,std::optional<BattleAtlasProof::Payload> proof) {
         auto &entry=objects[source.object];
-        if(source.part)entry.palettes.insert(source.bank);
+        if(source.part)entry.remember_palette(source.bank);
         else entry.image=true;
         if(source.object==battle_atlas_descriptor)battle_atlas.publish(source,std::move(proof));
     }
@@ -287,7 +298,7 @@ inline void invalidate(std::uint64_t object,unsigned part=2) {
     const auto revoke=[&](auto it) {
         auto &entry=it->second;
         if (entry.invalidate(part) && !(it->first&kNativeSourceBit)) descriptors_retired=true;
-        if (!entry.image && entry.palettes.empty()) return values.objects.erase(it);
+        if (!entry.image && !entry.has_palettes()) return values.objects.erase(it);
         return std::next(it);
     };
     if (object) {
