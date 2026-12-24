@@ -380,8 +380,7 @@ jobs:
               tests/ui/test_native_battle_numbers_source.py
               tests/ui/test_native_ui_texture_source.py
               tests/runtime/test_native_memory.py
-              tests/runtime/test_deferred_ram_access.py::test_deferred_ram_observations
-              tests/runtime/test_deferred_ram_access.py::test_linked_ram_rebuild_boundary
+              tests/runtime/test_deferred_ram_access.py
               tests/rendering/geometry/test_native_effect_mesh.py
               tests/input/test_native_field_pointer.py::test_field_portable
               tests/audio/test_native_mono_archive.py::test_mono_resampling_matches_phase_and_final_carry
@@ -715,8 +714,7 @@ jobs:
             --suite tests/rendering/resources/test_vram_retirement.py \
             --suite tests/rendering/textures/test_native_texture_manager.py \
             --suite tests/runtime/test_ipu_output.py \
-            --suite tests/runtime/test_deferred_ram_access.py::test_deferred_ram_observations \
-            --suite tests/runtime/test_deferred_ram_access.py::test_linked_ram_rebuild_boundary \
+            --suite tests/runtime/test_deferred_ram_access.py \
             --suite tests/runtime/test_recompiler_indexed_jump_table.py \
             --suite tests/ui/test_native_system_menu.py \
             --suite tests/ui/test_encounter_publication.py \
