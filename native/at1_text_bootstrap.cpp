@@ -2,9 +2,7 @@
 #include "at1_font_profiles.hpp"
 #include "at1_ui_text.hpp"
 #include "at1_name_text.hpp"
-#ifdef _WIN32
 #include "at1_font_raster.hpp"
-#endif
 #include "at1_resource_selection.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/os.hpp"
@@ -97,18 +95,16 @@ bool install_prepared(PreparedText text, const ColdTextElf &source_elf, std::str
         const auto &font = text.font;
         const auto mode = text.mode;
         const auto &ui_package = text.ui_package;
-#ifdef _WIN32
+        // Both native font owners authenticate one cold transaction.
+        // Linux also re-reads the exact bundled bytes at finish().
         font_backend::ColdRasterScope cold_font;
-#endif
         if (!install_story(std::move(text.story), font, error)) return false;
         if (!ui_package.empty()) {
             if (!at1_ui_text::configure(ui_package, source_elf, mode, font, error)) return false;
             // Names extend the same immutable UI pool before any guest allocation.
             if (!at1_name_text::configure(ui_package, source_elf, mode, font, error, text.campaign_names)) return false;
         }
-#ifdef _WIN32
         if (!cold_font.finish(error)) return false;
-#endif
         if (mode == Mode::present) at1_ui_text::set_dialogue_font(font);
         std::fprintf(stderr, "[at1-text] configured source-bound mode=%s proportional=%d font=%s; original EVD/VM remain unchanged\n",
                      mode == Mode::present ? "present" : "observe", font.proportional, font.face.c_str());
