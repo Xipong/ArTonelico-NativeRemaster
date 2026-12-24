@@ -1,4 +1,5 @@
 #include "at1_screen_source.hpp"
+#include "ps2/memory.hpp"
 #include "at1_effect_depth.hpp"
 #include "at1_effect_geometry.hpp"
 #include "at1_ui_screen.hpp"
@@ -31,6 +32,7 @@ struct Rendered {
     scene_source::ImageSource image;
     std::uint32_t setup_generation{};
     bool temporal{};
+    screen_source::Projection projection{};
 };
 std::vector<Rendered> rendered;
 extern scene_source::PaletteSource selected;
@@ -49,14 +51,14 @@ bool allow_canvas=true;
 bool fail_draw=false;
 void (*observe_render_turn)(){};
 std::vector<std::uint64_t> *effect_raster_order{};
-void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t,const ps2::screen_source::CaptionPaint *caption,ps2::screen_source::Projection,
+void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t,const ps2::screen_source::CaptionPaint *caption,ps2::screen_source::Projection projection,
           const std::shared_ptr<const ps2::screen_source::EffectGeometry> &effect,std::array<std::uint8_t,3>) {
     if(fail_draw)throw std::runtime_error("test refusal");
     if(caption)selected_captions.push_back(*caption);
     if(observe_render_turn)observe_render_turn();
     if(effect_raster_order)effect_raster_order->push_back(material.fogcol);
     if(at1::hud_source::window_pair())hud_draws.push_back(*at1::hud_source::window_pair());
-    rendered.push_back({material,{vertices,vertices+count},false,image.image,g_setup_generation,bool(effect)});
+    rendered.push_back({material,{vertices,vertices+count},false,image.image,g_setup_generation,bool(effect),projection});
 }
 bool draw_native_ui(const at1::native_ui::CanvasTarget &,const at1::native_ui::Canvas &canvas,const char **reason) {
     if(!allow_canvas){if(reason)*reason="missing native target";return false;}
@@ -70,6 +72,23 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &,const at1::native_ui::C
     rendered.push_back({{}, {},true,{}});return true;
 }
 }
+namespace {
+struct ApertureCapture final : ps2::DeviceRamBytes {
+    mutable unsigned copies{};
+    bool readable() const override {return true;}
+    void copy(std::size_t extent,std::size_t offset,std::span<std::uint8_t> out) const override {
+        assert(extent==8 && offset+out.size()<=extent);
+        ++copies;
+        auto &queue=ps2::renderer::queue::render();
+        queue.flush();
+        assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
+        ps2::renderer::queue::role()=ps2::renderer::queue::Role::Emulation;
+        constexpr std::array<std::uint8_t,8> signature{0xf4,0x63,0x11,0,0,0,0,0};
+        std::ranges::copy(std::span(signature).subspan(offset,out.size()),out.begin());
+    }
+};
+}
+
 void check_screen_source() {
     using namespace ps2;
     using namespace ps2::renderer;
@@ -244,6 +263,39 @@ void check_screen_source() {
     gpu::initialized=true;
     ring.flush();
     assert(ring.empty() && gpu::rendered.size()==4);
+}
+
+void check_screen_aperture_observation() {
+    using namespace ps2;
+    using namespace ps2::renderer;
+    auto &ring=queue::render();
+    ring.start(64);
+    queue::role()=queue::Role::Emulation;
+    Cpu cpu{};
+    cpu.r[29].w[0]=0x100000;
+    cpu.r[31].w[0]=0x1324e0;
+    st64(0x100000+4424,0x1163f4);st64(0x100000+4464,0x322e28);
+    st32(0x322e20,0x0c0458ec);
+    screen_source::Draw glyph;
+    glyph.textured=glyph.blend=true;glyph.count=2;glyph.context=1;
+    glyph.material.second_context=true;
+    glyph.texture={0x91400000,{0x10000,0,0},{{0x10000,1,3},0,16}};
+    glyph.vertices[0]={2330u*16u,1824u*16u,41,0x80665544u,8,24};
+    glyph.vertices[1]={2374u*16u,1840u*16u,41,0x80776655u,520,280};
+    scene_source::WorldMaterial prefix;
+    prefix.values.contexts[1].fields=scene_source::WorldMaterialContext::blend;
+    prefix.values.contexts[1].blend_value=0x8e;
+    // Once an observation publishes a scalar setter, the subsequent draw
+    // must inherit its value rather than trying to retype a retired marker.
+    assert(screen_source::submit_material.load()(cpu,prefix));
+    const auto capture=std::make_shared<ApertureCapture>();
+    publish_device_ram(0x100000+4424,8,capture);
+    assert(screen_source::submit.load()(cpu,glyph));
+    ring.flush();
+    assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle);
+    assert(capture->copies==1 && ring.empty() && gpu::rendered.size()==1);
+    assert(gpu::rendered.back().projection==screen_source::Projection::source_right_edge &&
+           gpu::rendered.back().material.ctx[1].alpha==0x8e);
 }
 
 void check_queued_screen_fan() {
