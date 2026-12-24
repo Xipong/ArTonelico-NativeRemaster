@@ -202,8 +202,35 @@ private:
     mutable std::vector<IndexSet> tiles_;
     mutable std::vector<std::uint8_t> tile_ready_;
 
-    unsigned rgb(std::uint32_t sample) const noexcept {
-        return sample&(native_image::bits_per_sample(source_.format)==16 ? 0x7fffu : 0xffffffu);
+    // Dispatch by storage once per crop. Row pitch still belongs to the source;
+    // bytes outside the sampled rectangle must not influence material classification.
+    template<unsigned Bytes>
+    void scan_direct(unsigned *scanned_rows) noexcept {
+        const auto bytes=source_.source_bytes();
+        constexpr auto mask=Bytes==2 ? 0x7fffu : 0xffffffu;
+        unsigned different=0,classes=0,low=255,high=0,alpha_bits=0;
+        for(unsigned y=0;y<height_;++y) {
+            const auto *row=bytes.data()+std::size_t(y)*source_.width*Bytes;
+            for(unsigned x=0;x<width_;++x) {
+                const auto value=native_image::read_texel<Bytes>(row+std::size_t(x)*Bytes);
+                different|=(value^first_)&mask;
+                if constexpr(Bytes==2)classes|=(value&0x8000u) ? 4u : value ? 2u : 1u;
+                else if constexpr(Bytes==3)classes|=value ? 2u : 1u;
+                else {
+                    const auto alpha=value>>24;
+                    low=std::min(low,alpha);high=std::max(high,alpha);alpha_bits|=alpha;
+                }
+            }
+            // All classes and both endpoints are absorbing. Beyond this row,
+            // no sample could change the result for any future TEXA/AEM.
+            const bool saturated=Bytes==2 ? classes==7 : Bytes==3 ? classes==3 : low==0 && high==255;
+            if(different && saturated) {
+                if(scanned_rows)*scanned_rows=y+1;
+                break;
+            }
+        }
+        uniform_rgb_=!different;alpha_classes_=classes;alpha_bits_=alpha_bits;
+        direct_alpha_={low,high,true};
     }
 
 public:
@@ -250,18 +277,9 @@ public:
             used_.words[0]=mask;
             return;
         }
-        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
-            const auto value=source.sample(std::size_t(y)*source.width+x);
-            uniform_rgb_&=rgb(value)==rgb(first_);
-            if(bits==16)alpha_classes_|=1u<<((value&0x8000u) ? 2 : (value&0x7fffu) ? 1 : 0);
-            else if(bits==24)alpha_classes_|=1u<<(value ? 1 : 0);
-            else {
-                const auto alpha=value>>24;
-                direct_alpha_.minimum=std::min(direct_alpha_.minimum,alpha);
-                direct_alpha_.maximum=std::max(direct_alpha_.maximum,alpha);
-                alpha_bits_|=alpha;
-            }
-        }
+        if(bits==16)scan_direct<2>(scanned_rows);
+        else if(bits==24)scan_direct<3>(scanned_rows);
+        else scan_direct<4>(scanned_rows);
     }
 
     bool indexed() const noexcept {return native_image::bits_per_sample(source_.format)<=8;}
