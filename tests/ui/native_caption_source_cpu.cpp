@@ -10,6 +10,7 @@
 #include "at1_ui_screen.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_battle_materials.hpp"
+#include "at1_caption_image.hpp"
 #include "at1_font_source.hpp"
 #include "at1_map_captions.hpp"
 #include "at1_result_captions.hpp"
@@ -247,6 +248,59 @@ void system_root_captions() {
     std::printf("NATIVE_SYSTEM_CAPTION_SOURCE PASS labels=%u cases=%u checks=%u catalog=installed geometry=original_aot image=retained_exact\n",labels,cases,checks);
 }
 
+// Preserve every channel, even nonzero RGB beneath alpha=0, and the zero
+// sampling border. The same bytes must survive loss of a GPU publication.
+std::vector<std::uint8_t> expected_retained;
+unsigned retained_uploads{};
+bool retained_failure{};
+bool capture_retained(Cpu &,unsigned context,const at1_tim2_transfer::Upload &value) {
+    check(context==0 && value.valid() && value.width==32 && value.height==16 && value.format==0);
+    check(std::equal(value.pixels.begin(),value.pixels.end(),expected_retained.begin(),expected_retained.end()));
+    ++retained_uploads;return !retained_failure;
+}
+void retained_caption() {
+    namespace image=at1_caption_image;
+    at1::native_ui::Canvas canvas{0,0,9,5,{},2};
+    canvas.rgba.resize(18*10);
+    canvas.rgba[0]=0x12345678;
+    canvas.rgba[4]=0x001f80ff;  // RGB retained even without alpha.
+    canvas.rgba[5*18+17]=0x80ffc0aa;
+    canvas.rgba.back()=0x70fa2456;
+    const auto packed=image::prepare(canvas);
+    expected_retained.assign(32*16*4,0);
+    for(unsigned y=0;y<10;++y)for(unsigned x=0;x<18;++x)
+        for(unsigned c=0;c<4;++c)expected_retained[(y*32+x)*4+c]=std::uint8_t(canvas.rgba[y*18+x]>>(c*8));
+    const auto sink=at1_tim2_transfer::submit.exchange(capture_retained);
+    Cpu cpu{};screen_source::Draw draw;
+    constexpr scene_source::ImageSource id{at1_tim2_transfer::kNativeSourceBit|0x47,0,0};
+    check(image::paint(cpu,packed,id,{0,0,18*16,10*16},draw));
+    check(retained_uploads==1);
+    const auto first=draw.paint->texture;
+    check(image::paint(cpu,packed,id,{0,0,18*16,10*16},draw));
+    check(retained_uploads==1 && draw.paint->texture==first);
+    at1_tim2_transfer::reset_publications();
+    check(image::paint(cpu,packed,id,{0,0,18*16,10*16},draw));
+    check(retained_uploads==2 && draw.paint->texture==first);
+
+    // Empty ink is still a valid, all-zero original-sized texture. A failed
+    // publication must not install a paint or mark the source as resident.
+    std::fill(canvas.rgba.begin(),canvas.rgba.end(),0);
+    const auto empty=image::prepare(canvas);
+    std::fill(expected_retained.begin(),expected_retained.end(),0);
+    constexpr scene_source::ImageSource empty_id{at1_tim2_transfer::kNativeSourceBit|0x48,0,0};
+    draw.paint.reset();
+    retained_failure=true;
+    bool threw=false;
+    try {image::paint(cpu,empty,empty_id,{0,0,18*16,10*16},draw);}
+    catch(const std::runtime_error &) {threw=true;}
+    check(threw && !draw.paint && !at1_tim2_transfer::published(empty_id) && retained_uploads==3);
+    retained_failure=false;
+    check(image::paint(cpu,empty,empty_id,{0,0,18*16,10*16},draw));
+    check(retained_uploads==4 && at1_tim2_transfer::published(empty_id));
+    at1_tim2_transfer::submit.store(sink);
+    at1_tim2_transfer::reset_publications();
+}
+
 enum class ResultPath { names, settled, animated, stretched };
 Cpu prepare_result(ResultPath path,unsigned index,bool foreign=false) {
     namespace result=at1::result_captions;
@@ -304,6 +358,7 @@ int main(int argc,char **argv)try {
         throw std::runtime_error(error);
     at1_texture_labels::startup_binding=&at1_texture_label_binding;
     at1::hud_source::frame_provider=frame;screen_source::submit=capture;at1_tim2_transfer::submit=capture_caption_image;
+    retained_caption();
     if(system_root_only) {system_root_captions();return 0;}
     if(heading_case) {
         // Use the real wide source observer, not a second fabricated

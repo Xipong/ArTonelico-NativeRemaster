@@ -16,7 +16,7 @@ inline constexpr std::uint64_t image_owner=0xca15000000000000ull;
 
 struct PreparedCaption {
     unsigned width{};
-    ps2::at1_caption_image::Image image;
+    ps2::at1_caption_image::PreparedImage image;
 };
 
 struct Caption {
@@ -270,7 +270,7 @@ bool draw(ps2::Cpu &cpu,unsigned widget,unsigned index,unsigned sprite,unsigned 
     // Let the same source scissor clip the name and its suffix in the wide
     // target. The original signed actor position can cross either source edge.
     const auto &image=prepared->image;
-    const auto u=prepared->width*image.scale*16, v=name->height*image.scale*16;
+    const auto u=prepared->width*image.raster_scale()*16, v=name->height*image.raster_scale()*16;
     if(!ps2::at1_caption_image::paint(cpu,image,{image_owner|name_index,0,0},{0,0,u,v},draw))
         return false;
     draw.paint->bounds=std::array<unsigned,4>{a.x,a.y,z.x+shift,z.y};

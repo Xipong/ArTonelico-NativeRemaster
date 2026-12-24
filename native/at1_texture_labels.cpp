@@ -47,7 +47,7 @@ struct Label {
     int preferred{}, minimum{}, align{}, padding{}, width{}, height{};
     unsigned preset{}, layout{};
     ui::Canvas prepared;
-    std::optional<at1_caption_image::Image> source_image;
+    std::optional<at1_caption_image::PreparedImage> source_image;
     std::u32string text;
 };
 // Accessed only on the EE execution thread. Immutable after first opt-in load;
@@ -761,15 +761,15 @@ bool map_source_code() {
     });
 }
 
-const at1_caption_image::Image &map_image(const map_label::Widget &widget,
+const at1_caption_image::PreparedImage &map_image(const map_label::Widget &widget,
                                           unsigned index,const map_label::Caption &row) {
-    static std::array<at1_caption_image::Image,map_label::world_names.size()> normal,selected;
-    static std::array<at1_caption_image::Image,map_label::town_names.size()> town;
+    static std::array<at1_caption_image::PreparedImage,map_label::world_names.size()> normal,selected;
+    static std::array<at1_caption_image::PreparedImage,map_label::town_names.size()> town;
     const auto style=widget.style==map_label::Style::town ? CaptionStyle::map_town :
         widget.style==map_label::Style::selected ? CaptionStyle::map_selected : CaptionStyle::map_place;
     auto &image=style==CaptionStyle::map_town ? town[index] :
         style==CaptionStyle::map_selected ? selected[index] : normal[index];
-    if (!image.width) {
+    if (!image.texture_width()) {
         ui::Canvas ink;
         require(paint_battle_label(row.name,int(row.width),int(row.height),style,ink),
                 "native map caption does not fit its source slot");
@@ -846,7 +846,7 @@ bool draw_map_caption(Cpu &c,const Binding &b,const map_label::Widget &w,
 
 const auto &result_images() {
     static const auto images=[] {
-        std::array<at1_caption_image::Image,result_label::name_slots.size()+1+result_label::summary.size()> out;
+        std::array<at1_caption_image::PreparedImage,result_label::name_slots.size()+1+result_label::summary.size()> out;
         using namespace result_label;
         const auto prepare=[](std::u32string_view text,Slot slot,CaptionStyle style) {
             ui::Canvas ink;
@@ -998,7 +998,7 @@ constexpr std::array charge_captions{
 };
 
 struct ChargeImage {
-    at1_caption_image::Image image;
+    at1_caption_image::PreparedImage image;
     std::array<unsigned,4> ink{};
 };
 
@@ -1056,8 +1056,8 @@ constexpr std::array<unsigned,2> charge_atlas_origin(unsigned index) {
     return {index==10 ? 64u : 1+index%charge_atlas_columns*31,1+index/charge_atlas_columns*38};
 }
 
-at1_caption_image::Image charge_outline;
-at1_caption_image::Image render_charge_outline(const at1::caption_outline::Font &font) {
+at1_caption_image::PreparedImage charge_outline;
+at1_caption_image::PreparedImage render_charge_outline(const at1::caption_outline::Font &font) {
     const std::u32string_view scalars=U"0123456789%";
     Face face{32,std::vector<DenseGlyph>(at1::caption_outline::glyph_count)};
     for(const auto scalar:scalars)face.glyphs[glyph_index(scalar)]=font.rasterize(scalar,face.em);
@@ -1100,7 +1100,7 @@ bool charge_source_code() {
 
 void paint_charge_glyph(Cpu &c,unsigned index,unsigned u,unsigned v,screen_source::Draw &draw) {
     const auto [x,y]=charge_atlas_origin(index);
-    const auto scale=charge_outline.scale;
+    const auto scale=charge_outline.raster_scale();
     const auto &a=draw.vertices[0],&z=draw.vertices[1];
     require(at1_caption_image::paint(c,charge_outline,{charge_multiplier_image,0,0},
         {(x*16+a.u-u*16)*scale,(y*16+a.v-v*16)*scale,
@@ -1202,7 +1202,7 @@ void draw_projected_save_caption(Cpu &c,const Binding &binding,screen_source::Dr
     if (source==binding.sources.end() || !matches_bytes(sprite,source->bytes)) return;
     constexpr std::uint64_t owner=0xca13000000000000ull;
     const auto &image=*label->source_image;
-    const auto x_scale=float(image.scale)/float(image.width), y_scale=float(image.scale)/float(image.height);
+    const auto x_scale=float(image.raster_scale())/float(image.texture_width()), y_scale=float(image.raster_scale())/float(image.texture_height());
     draw.paint=screen_source::ImagePaint{at1_caption_image::texture(c,image,{owner|sprite,0,0},draw)};
     draw.paint->projective_uv=screen_source::ImagePaint::ProjectiveUv{
         atlas_width*x_scale,atlas_height*y_scale,-u*x_scale,-v*y_scale};
@@ -1644,7 +1644,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         if (row->layout || row->width!=original_width) {
             const auto ink_width=unsigned(row->width)*16,ink_height=unsigned(row->height)*16;
             if (fx<0 || fy<0 || fx+ink_width>65535 || fy+ink_height>65535) return false;
-            require(at1_caption_image::paint(c,image,source,{0,0,ink_width*image.scale,ink_height*image.scale},draw),
+            require(at1_caption_image::paint(c,image,source,{0,0,ink_width*image.raster_scale(),ink_height*image.raster_scale()},draw),
                     "Native menu title exceeds its resident image");
             draw.paint->bounds=std::array<unsigned,4>{unsigned(fx),unsigned(fy),
                 unsigned(fx)+ink_width,unsigned(fy)+ink_height};
@@ -1767,7 +1767,7 @@ bool draw_system_source(Cpu &c,std::uint32_t sprite,screen_source::Draw &draw) {
     const unsigned w=unsigned(label->width)*16, h=unsigned(label->height)*16;
     if(!source_bounds(draw,origin.x,origin.y,field(10),field(12)) ||
        origin.x+w>65535 || origin.y+h>65535)return false;
-    require(at1_caption_image::paint(c,ink,identity,{0,0,w*ink.scale,h*ink.scale},draw),
+    require(at1_caption_image::paint(c,ink,identity,{0,0,w*ink.raster_scale(),h*ink.raster_scale()},draw),
             "Native System caption image could not match its owned sprite");
     draw.paint->bounds=std::array<unsigned,4>{origin.x,origin.y,origin.x+w,origin.y+h};
     ++stats.matched;++stats.submitted;
