@@ -725,7 +725,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         (!field_patch.area() || (retained_depth &&
             initial->exact_float_view && initial->z24_range && !raw_depth_pending(initial->authority))))
         previous_suffix=prior_room.suffix;
-    const bool seed_depth_current=source_background && previous_suffix && retained_depth &&
+    const bool seed_depth_current=(source_background || world_prefix.restore) && previous_suffix && retained_depth &&
         prior_room.color_only_seed;
     if (source_background) {
         // Screen bounds already include every raster draw. The World and
@@ -1608,11 +1608,15 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             paint->room.background=room_background;
             paint->room.suffix=*suffix;
             paint->room.seed_revision=room_background->revision;
-            // Direct source seed only: no prefix capture/replacement can
-            // contribute a different depth owner. Any World/authored effect
-            // or depth-aware Screen operation disqualifies this certificate.
-            paint->room.color_only_seed=source_background && !authored_depth_actions &&
-                std::ranges::all_of(actions,[](const auto &action) {
+            // A submitted full World prefix supplies the same immutable
+            // depth as a direct feedback seed. Its leading World writers
+            // are already inside the background: prove only the suffix.
+            // Clipped Screen prefixes still use ordinary repair.
+            const bool full_world=world_prefix.key &&
+                at1VkTextureGetWidth(room_background->color)==width &&
+                at1VkTextureGetHeight(room_background->color)==height;
+            paint->room.color_only_seed=(full_world || (source_background && !authored_depth_actions)) &&
+                std::ranges::all_of(actions.subspan(suffix_begin),[](const auto &action) {
                     if(std::holds_alternative<Canvas>(action) || std::holds_alternative<Copy>(action))return true;
                     const auto *draw=std::get_if<Draw>(&action);
                     if(!draw)return false;
