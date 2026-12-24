@@ -5,6 +5,7 @@
 #include "at1_display_source.hpp"
 #include "at1_glyph_cache.hpp"
 #include "at1_screen_source.hpp"
+#include "at1_screen_rect_run.hpp"
 #include "at1_texture_manager.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_widescreen.hpp"
@@ -95,6 +96,12 @@ inline void glyphs(Cpu &c) {
     const auto height=divided(unsigned(ld16(font+24))*ld16(text+62)*ld16(font+176),10000);
     const auto z=ld32(0xa7a798);
     const auto dx=at1_widescreen::session().field_menu_text_dx16(c);
+    struct Finish {
+        const screen_source::RectangleParts *parts;
+        ~Finish() {if(parts)parts->finish();}
+    // One or two glyphs use the existing direct path: opening a heap-backed
+    // run and its optional sink is not justified for these short sources.
+    } sink{count>2 ? screen_source::rectangle_parts.load(std::memory_order_acquire) : nullptr};
     for(unsigned i=0;i<count;++i) {
         const auto record=text+64+16*i;
         const auto x=ld32(record)+std::uint32_t(dx);
@@ -112,7 +119,11 @@ inline void glyphs(Cpu &c) {
         draw.vertices[0]=vertex(x,y,z,rgba,u+8,v+24);
         draw.vertices[1]=vertex(x+width,y+height,z,rgba,u+392,v+408);
         at1_widescreen::session().text_draw();
-        submit(c,draw);
+        if(sink.parts) {
+            draw.material.second_context=draw.context!=0;
+            draw.frame=::at1::hud_source::source_frame();
+            require(sink.parts->part(c,draw,count-i),"Native font draw publication failed");
+        } else submit(c,draw);
     }
     c.budget-=int(count*115);
 }
