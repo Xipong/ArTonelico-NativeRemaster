@@ -316,6 +316,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         switch (params.pipeline()) {
         case native_video::BlitPipeline::native_size: pipeline=g_programs->native_size; break;
         case native_video::BlitPipeline::fractional_area: if (g_programs->area) pipeline=g_programs->area; break;
+        case native_video::BlitPipeline::double_area: if (g_programs->double_area) pipeline=g_programs->double_area; break;
         case native_video::BlitPipeline::general: break;
         }
         at1VkRenderPassSetPipeline(rp,pipeline);
