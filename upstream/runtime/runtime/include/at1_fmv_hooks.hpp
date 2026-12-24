@@ -24,8 +24,43 @@ struct Image {
     std::vector<std::uint32_t> pixels;
 };
 inline thread_local Image image;
-using SubmitPixels=bool (*)(Cpu &,unsigned,const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> &&);
+// A queued movie owns only meaningful pixels after subtitle composition.
+// The renderer restores exactly the power-of-two view and edge texels on
+// consumption. Never hand this compact payload to an ordinary image subscriber.
+struct CompactPixels {
+    at1_tim2_transfer::Upload layout;
+    unsigned width{},height{};
+    std::vector<std::uint32_t> words;
+    bool valid() const noexcept {
+        return layout.pixels.empty() &&
+            layout.source==scene_source::ImageSource{image_descriptor,0,0} &&
+            layout.format==0 && width && width<2048 && !(width&15u) && height &&
+            layout.width==std::max(64u,std::bit_ceil(width+1u)) &&
+            std::has_single_bit(layout.height) && layout.height<=2048 && height<=layout.height &&
+            words.size()==std::uint64_t(width)*height &&
+            layout.valid(std::uint64_t(layout.width)*layout.height*sizeof(std::uint32_t));
+    }
+};
+using SubmitPixels=bool (*)(Cpu &,unsigned,CompactPixels &&);
 inline std::atomic<SubmitPixels> submit_pixels{};
+inline void expand_compact_pixels(std::vector<std::uint32_t> &pixels,unsigned width,unsigned height,
+                                  unsigned view_width,unsigned view_height) {
+    if(!width || !height || width>view_width || height>view_height ||
+       pixels.size()!=std::uint64_t(width)*height)
+        throw std::logic_error("Invalid compact movie pixels");
+    if(width==view_width && height==view_height)return;
+    std::vector<std::uint32_t> expanded(std::size_t(view_width)*view_height);
+    for(unsigned y=0;y<height;++y) {
+        auto *dst=expanded.data()+std::size_t(y)*view_width;
+        const auto *src=pixels.data()+std::size_t(y)*width;
+        std::copy_n(src,width,dst);
+        std::fill(dst+width,dst+view_width,dst[width-1]);
+    }
+    const auto *last=expanded.data()+std::size_t(height-1)*view_width;
+    for(unsigned y=height;y<view_height;++y)
+        std::copy_n(last,view_width,expanded.data()+std::size_t(y)*view_width);
+    pixels=std::move(expanded);
+}
 inline bool span(unsigned address,std::uint64_t bytes) noexcept {
     return address && address<=kRamSize && bytes<=kRamSize-address;
 }
@@ -128,7 +163,9 @@ inline void begin_native(Cpu &c) {
 
     // Subtitle geometry uses the decoded extent. Both the decoder and the
     // compositor address rows in the final sampled image.
-    out.pixels.resize(std::size_t(view_width)*view_height);
+    const auto compact=native::submit_pixels.load(std::memory_order_acquire);
+    const auto pitch=compact ? width : view_width;
+    out.pixels.resize(std::size_t(pitch)*(compact ? height : view_height));
     // Each source column is a stack of 64-byte lines. Finish a short band
     // at a time so power-of-two destination rows do not evict one another.
     constexpr unsigned band_rows=8;
@@ -137,14 +174,29 @@ inline void begin_native(Cpu &c) {
         for (unsigned column=0;column<width/16;++column) {
             const auto offset=(column*source_height+top)*64u;
             const auto *src=ram_access_range(decoded+offset,rows*64u);
-            auto *dst=out.pixels.data()+std::size_t(top)*view_width+column*16;
+            auto *dst=out.pixels.data()+std::size_t(top)*pitch+column*16;
             for (unsigned row=0;row<rows;++row)
-                std::memcpy(dst+row*view_width,src+row*64,64);
+                std::memcpy(dst+row*pitch,src+row*64,64);
         }
     }
     if (track)
         subtitles::apply(*track,movie->record,picture,rate,width,height,
-                         std::span(out.pixels).first(std::size_t(view_width)*height),movie->card_outline,view_width);
+                         std::span(out.pixels).first(std::size_t(pitch)*height),movie->card_outline,pitch);
+    if(compact) {
+        native::CompactPixels payload{{{image_descriptor,0,0},view_width,view_height,0,{}},
+            width,height,std::move(out.pixels)};
+        if(!payload.valid() ||
+           !at1_tim2_transfer::accept(c,ld32(loop+16),payload.layout,
+               std::size_t(view_width)*view_height*sizeof(std::uint32_t),
+               [&](Cpu &cpu,unsigned owner,const auto &) {
+                   return compact(cpu,owner,std::move(payload));
+               },[&](at1_tim2_transfer::Publications &values){
+                   values.remember(scene_source::ImageSource{image_descriptor,0,0},std::nullopt);
+               }))
+            throw std::runtime_error("Native compact movie publication failed");
+        st64(image_descriptor+32,(tex0&~(15ull<<26))|(std::uint64_t(std::bit_width(view_width)-1)<<26));
+        return;
+    }
     for (unsigned y=0;y<height;++y) {
         auto *row=out.pixels.data()+std::size_t(y)*view_width;
         std::fill(row+width,row+view_width,row[width-1]);
@@ -154,14 +206,7 @@ inline void begin_native(Cpu &c) {
         std::copy_n(last,view_width,out.pixels.data()+std::size_t(y)*view_width);
     const at1_tim2_transfer::Upload value{{image_descriptor,0,0},view_width,view_height,0,
         {reinterpret_cast<const std::uint8_t *>(out.pixels.data()),out.pixels.size()*4}};
-    // Transfer the image allocation to the render queue. Ordinary image
-    // subscribers that only accept a borrowed view copy before returning.
-    const auto submit=native::submit_pixels.load(std::memory_order_acquire);
-    const auto display=ld32(loop+16);
-    const bool published=submit ? at1_tim2_transfer::publish_with(c,display,value,
-        [&](Cpu &cpu,unsigned owner,const auto &upload){return submit(cpu,owner,upload,std::move(out.pixels));})
-        : at1_tim2_transfer::publish(c,display,value);
-    if(!published)
+    if(!at1_tim2_transfer::publish(c,ld32(loop+16),value))
         throw std::runtime_error("Native movie image publication failed");
     st64(image_descriptor+32,(tex0&~(15ull<<26))|(std::uint64_t(std::bit_width(view_width)-1)<<26));
 }
