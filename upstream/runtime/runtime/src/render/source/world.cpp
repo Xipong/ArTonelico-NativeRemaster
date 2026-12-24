@@ -316,6 +316,7 @@ struct ImageUploadWork {
     std::vector<std::uint8_t> pixels;
     std::vector<std::uint32_t> words;
     std::optional<OwnedRamSnapshot> snapshot;
+    unsigned movie_width{},movie_height{};
     ImageUploadWork()=default;
     explicit ImageUploadWork(const at1_tim2_transfer::Upload &value)
         :source(value.source),width(value.width),height(value.height),format(value.format) {
@@ -329,6 +330,10 @@ struct ImageUploadWork {
     ImageUploadWork(const at1_tim2_transfer::Upload &value,OwnedRamSnapshot &&pending)
         :source(value.source),width(value.width),height(value.height),format(value.format),snapshot(std::move(pending)) {}
     bool resolve() {
+        if(movie_width) {
+            at1_fmv::native::expand_compact_pixels(words,movie_width,movie_height,width,height);
+            movie_width=movie_height=0;
+        }
         if(!snapshot)return true;
         if(!snapshot->ready())return false;
         if(format==0 && std::endian::native==std::endian::little) {
@@ -1131,9 +1136,11 @@ bool submit_image_snapshot(Cpu &,unsigned,const at1_tim2_transfer::Upload &layou
     return submit_world_work(image_marker,ImageUploadWork{layout,std::move(pixels)});
 }
 
-bool submit_movie_pixels(Cpu &,unsigned,const at1_tim2_transfer::Upload &source,std::vector<std::uint32_t> &&rgba) {
-    if(!scene_producer() || !source.valid())return false;
-    return submit_world_work(image_marker,ImageUploadWork{source,std::move(rgba)});
+bool submit_movie_pixels(Cpu &,unsigned,at1_fmv::native::CompactPixels &&payload) {
+    if(!scene_producer() || !payload.valid())return false;
+    ImageUploadWork work{payload.layout,std::move(payload.words)};
+    work.movie_width=payload.width;work.movie_height=payload.height;
+    return submit_world_work(image_marker,std::move(work));
 }
 
 void retire_source_images(Cpu &,std::uint64_t object) {

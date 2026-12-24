@@ -74,6 +74,14 @@ bool publish(Cpu&,unsigned owner,const at1_tim2_transfer::Upload &value) {
     }
     return true;
 }
+bool publish_owned(Cpu &cpu,unsigned owner,movie::native::CompactPixels &&payload) {
+    assert(payload.valid());
+    movie::native::expand_compact_pixels(payload.words,payload.width,payload.height,
+                                        payload.layout.width,payload.layout.height);
+    payload.layout.pixels={reinterpret_cast<const std::uint8_t *>(payload.words.data()),
+                           payload.words.size()*sizeof(std::uint32_t)};
+    return ::publish(cpu,owner,payload.layout);
+}
 void retire(Cpu&,std::uint64_t id) {assert(id==descriptor);registry.release_object(id);retirements.push_back(id);}
 bool draw(Cpu &cpu,const screen_source::Draw &value) {
     assert(native_execution && value.texture.image.object==descriptor && !value.texture.palette);
@@ -447,9 +455,11 @@ static void benchmark_frames(bool captions,const char *output) {
     seed(true,640,448,false,35);
     decorate=captions;
     static std::vector<std::uint32_t> last_frame;
-    movie::native::submit_pixels.store(+[](Cpu&,unsigned,const at1_tim2_transfer::Upload&,
-                                          std::vector<std::uint32_t> &&pixels) {
-        last_frame=std::move(pixels);
+    movie::native::submit_pixels.store(+[](Cpu&,unsigned,movie::native::CompactPixels &&payload) {
+        assert(payload.valid());
+        last_frame=std::move(payload.words);
+        movie::native::expand_compact_pixels(last_frame,payload.width,payload.height,
+                                            payload.layout.width,payload.layout.height);
         return true;
     });
     Cpu c{};
@@ -477,6 +487,7 @@ int main(int argc,char **argv) {
     input.seekg(0x1000);input.read(reinterpret_cast<char *>(PS2_RAM+0x100000),9938616);
     assert(input);
     at1_tim2_transfer::submit.store(publish);at1_tim2_transfer::retire.store(retire);screen_source::submit.store(draw);
+    movie::native::submit_pixels.store(publish_owned);
     const std::string test=argv[2];
     if (argc==4) {
         if (test!="bench" && test!="bench-captions") return 2;

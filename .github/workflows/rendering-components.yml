@@ -320,6 +320,7 @@ jobs:
               tests/rendering/presentation/test_native_display_source.py
               tests/runtime/test_native_strings.py
               tests/runtime/test_native_movie_images.py
+              tests/runtime/test_native_movie_compact.py
               tests/resources/test_fastboot_instrumentation.py
               tests/runtime/test_native_event_script.py
               tests/rendering/effects/test_effect_projected_hse.py
