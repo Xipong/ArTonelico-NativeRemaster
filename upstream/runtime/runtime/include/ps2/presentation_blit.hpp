@@ -27,7 +27,7 @@ enum class ResolveMode : std::uint32_t {
     reconstruct = 0, exact_area = 1, bounded_reduction = 2, float_area = 3,
     exact_double = 4, exact_five_four = 5, exact_three_two = 6
 };
-enum class BlitPipeline { general, native_size, fractional_area };
+enum class BlitPipeline { general, native_size, fractional_area, double_area };
 
 struct BlitParams {
     std::uint32_t source_width{}, source_height{}, target_width{}, target_height{}, options{};
@@ -89,6 +89,7 @@ struct BlitParams {
         if (!output_driven()) return BlitPipeline::general;
         if (unity()) return BlitPipeline::native_size;
         const auto mode=resolve_mode();
+        if (mode == ResolveMode::exact_double) return BlitPipeline::double_area;
         if (mode == ResolveMode::exact_five_four || mode == ResolveMode::exact_three_two)
             return BlitPipeline::fractional_area;
         return BlitPipeline::general;

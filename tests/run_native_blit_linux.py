@@ -87,7 +87,7 @@ class VulkanBlit:
                     ('source_width', 'source_height', 'target_width', 'target_height', 'options')]
     Scissor = ctypes.c_uint32 * 4
 
-    def __init__(self, out):
+    def __init__(self, out, *, bgra=False):
         vulkan = library_path()
         fixture_library = out / 'native-blit.so'
         source = ROOT / 'tests/native_blit_vulkan.cpp'
@@ -98,8 +98,8 @@ class VulkanBlit:
             '-o', str(fixture_library),
         ], check=True, timeout=90)
         lib = ctypes.CDLL(str(fixture_library))
-        lib.blit_open.argtypes = []
-        lib.blit_open.restype = ctypes.c_void_p
+        lib.blit_open_format.argtypes = [ctypes.c_int]
+        lib.blit_open_format.restype = ctypes.c_void_p
         lib.blit_close.argtypes = [ctypes.c_void_p]
         lib.blit_close.restype = None
         lib.blit_adapter.argtypes = [ctypes.c_void_p]
@@ -112,7 +112,7 @@ class VulkanBlit:
                                            ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)]
         lib.blit_project_region.restype = ctypes.c_int
         self.lib = lib
-        self.handle = lib.blit_open()
+        self.handle = lib.blit_open_format(int(bgra))
         if not self.handle:
             raise RuntimeError(lib.blit_error().decode())
         self.adapter = {'device': lib.blit_adapter(self.handle).decode(), 'backend_type': 'Vulkan'}
@@ -182,8 +182,9 @@ def check_pixels(render, args):
         assert np.all(pixels[:, :, 3] == 255)
         # Production may use the general kernel when a fractional surface
         # program is unavailable. Both entry points must agree at the byte
-        # level for 5:4 and 3:2, whose rational weights have odd denominators.
-        if (4*sw == 5*w and 4*sh == 5*h) or (2*sw == 3*w and 2*sh == 3*h):
+        # level for 5:4 and 3:2, whose rational weights have odd denominators,
+        # and for 2:1, including its half-byte ties.
+        if (4*sw == 5*w and 4*sh == 5*h) or (2*sw == 3*w and 2*sh == 3*h) or (sw == 2*w and sh == 2*h):
             general = render(source, w, h, options=0x80000000, general=True)
             assert np.array_equal(general, pixels), (sw, sh, w, h, "fractional/general")
         records.append({'output_driven': True, 'source': [sw, sh], 'output': [w, h],
@@ -197,6 +198,29 @@ def check_pixels(render, args):
         assert np.array_equal(render(source,w,h,options=0x80000000),expected)
         records.append({'source':[sw,sh], 'output':[w,h], 'bounded_reduction':'PASS'})
     records.extend(check_projected_regions(render))
+    return records
+
+
+def check_double_area(render, smoke):
+    # The dedicated 2:1 program must agree with the general fallback,
+    # including byte ties under both UNORM swapchain formats.
+    rng = np.random.default_rng(9182)
+    cases = [(1, 1), (64, 64), (61, 45), (641, 361)]
+    if not smoke:
+        cases.append((1920, 1080))
+    records = []
+    for w, h in cases:
+        source = rng.integers(0, 256, (2*h, 2*w, 4), dtype=np.uint8)
+        # 2x2 byte totals of 4n+2 are exact half-byte ties. Put a whole
+        # row of such blocks beside independent random examples.
+        colors = np.arange(w, dtype=np.uint32) % 255
+        source[0:2, 0::2, :3] = colors[None, :, None]
+        source[0:2, 1::2, :3] = colors[None, :, None] + 1
+        for scissor in (None, (0, 0, max(1,w//2), max(1,h//2))):
+            exact = render(source, w, h, scissor=scissor, options=0x80000000)
+            fallback = render(source, w, h, scissor=scissor, options=0x80000000, general=True)
+            assert np.array_equal(exact, fallback), (w, h, scissor, "2:1/general")
+        records.append({"double_area_exact": [w, h], "pixels": w*h, "scissor": "PASS"})
     return records
 
 
@@ -266,8 +290,16 @@ def main():
     render = VulkanBlit(args.out)
     try:
         records = check_pixels(render, args)
+        records.extend(check_double_area(render, args.smoke))
     finally:
         render.close()
+    bgra_output = args.out / "bgra"
+    bgra_output.mkdir(exist_ok=True)
+    bgra = VulkanBlit(bgra_output, bgra=True)
+    try:
+        records.extend(dict(row, format="BGRA8Unorm") for row in check_double_area(bgra, args.smoke))
+    finally:
+        bgra.close()
     report={'adapter':render.adapter,'graphics':'native-vulkan','shader_sha256':bindings,'comparison':'independent area integration and bounded bilinear reconstruction','private_names':bool(args.names),'smoke':args.smoke,'results':records,'native_texture':'all cases read the independent source texture','scope':'Offscreen production vertex and fragment shaders'}
     (args.out/'report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
 if __name__=='__main__':main()

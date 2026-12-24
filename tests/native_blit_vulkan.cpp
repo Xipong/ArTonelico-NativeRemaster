@@ -18,14 +18,16 @@ using namespace vulkan_test;
 struct BlitProbe : Gpu {
     std::unique_ptr<vulkan_test::NativePipelineLayout> layout;
     Owned<At1VkRenderPipeline, at1VkRenderPipelineRelease> pipeline;
-    Owned<At1VkRenderPipeline, at1VkRenderPipelineRelease> native_size, area;
+    Owned<At1VkRenderPipeline, at1VkRenderPipelineRelease> native_size, area, double_area;
     Owned<At1VkSampler, at1VkSamplerRelease> point_sampler;
-    BlitProbe() : Gpu("vulkan") {
+    At1VkTextureFormat output_format;
+    explicit BlitProbe(At1VkTextureFormat format=At1VkTextureFormat_RGBA8Unorm)
+        : Gpu("vulkan"),output_format(format) {
         Owned<At1VkShaderModule, at1VkShaderModuleRelease> module(
             at1VkLoadShaderProgram(device.get(), At1VkShaderProgram_Blit));
         require(bool(module), "load shipping blit program");
         auto color = AT1_VK_COLOR_TARGET_STATE_INIT;
-        color.format = At1VkTextureFormat_RGBA8Unorm;
+        color.format = output_format;
         auto fragment = AT1_VK_FRAGMENT_STATE_INIT;
         fragment.module = module.get();
         fragment.entryPoint = text("fs");
@@ -44,6 +46,8 @@ struct BlitProbe : Gpu {
         pipeline.reset(at1VkDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
         fragment.entryPoint = text("fs_native_size");
         native_size.reset(at1VkDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
+        fragment.entryPoint = text("fs_double_area");
+        double_area.reset(at1VkDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
         pipeline_desc.vertex.entryPoint = text("vs_area");
         fragment.entryPoint = text("fs_area");
         area.reset(at1VkDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
@@ -51,7 +55,7 @@ struct BlitProbe : Gpu {
         sampler.minFilter = sampler.magFilter = At1VkFilterMode_Nearest;
         sampler.addressModeU = sampler.addressModeV = At1VkAddressMode_ClampToEdge;
         point_sampler.reset(at1VkDeviceCreateSampler(device.get(), &sampler));
-        require(pipeline && native_size && area && point_sampler, "blit programs or sampler unavailable");
+        require(pipeline && native_size && area && double_area && point_sampler, "blit programs or sampler unavailable");
     }
 
     void render(const void *fields, const BlitParams &params,
@@ -83,7 +87,7 @@ struct BlitProbe : Gpu {
             at1VkDeviceCreateDescriptorSet(device.get(), &group_desc));
         require(bool(group), "blit bind group creation");
 
-        auto target = texture(size, At1VkTextureFormat_RGBA8Unorm, At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc);
+        auto target = texture(size, output_format, At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc);
         Owned<At1VkTexture, at1VkTextureRelease> target_view(
             at1VkTextureAddRef(target.get()));
         Owned<At1VkEncoder, at1VkEncoderRelease> encoder(at1VkBeginEncoding(device.get()));
@@ -100,7 +104,8 @@ struct BlitProbe : Gpu {
             require(bool(pass), "begin blit pass");
             const auto mode=general ? BlitPipeline::general : params.pipeline();
             at1VkRenderPassSetPipeline(pass, mode==BlitPipeline::native_size ? native_size.get() :
-                mode==BlitPipeline::fractional_area ? area.get() : pipeline.get());
+                mode==BlitPipeline::fractional_area ? area.get() :
+                mode==BlitPipeline::double_area ? double_area.get() : pipeline.get());
             at1VkRenderPassSetDescriptorSet(pass, 0, group.get(), 0, nullptr);
             if (scissor)
                 at1VkRenderPassSetScissorRect(pass, scissor[0], scissor[1], scissor[2], scissor[3]);
@@ -116,10 +121,11 @@ std::string error;
 }
 
 extern "C" {
-BlitProbe *blit_open() {
-    try { return new BlitProbe(); }
+BlitProbe *blit_open_format(int bgra) {
+    try { return new BlitProbe(bgra ? At1VkTextureFormat_BGRA8Unorm : At1VkTextureFormat_RGBA8Unorm); }
     catch (const std::exception &e) { error = e.what(); return nullptr; }
 }
+BlitProbe *blit_open() { return blit_open_format(0); }
 void blit_close(BlitProbe *probe) { delete probe; }
 const char *blit_adapter(BlitProbe *probe) { return probe->name.c_str(); }
 const char *blit_error() { return error.c_str(); }

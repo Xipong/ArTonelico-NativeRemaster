@@ -176,7 +176,7 @@ struct SurfacePrograms {
     SurfacePrograms(const SurfacePrograms &)=delete;
     ~SurfacePrograms();
     const At1VkTextureFormat format;
-    At1VkRenderPipeline blit{},native_size{},area{},window{},overlay{},field_marker{};
+    At1VkRenderPipeline blit{},native_size{},area{},double_area{},window{},overlay{},field_marker{};
 };
 
 extern const SurfacePrograms *g_programs;
