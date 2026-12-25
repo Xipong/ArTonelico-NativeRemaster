@@ -1,6 +1,6 @@
 // No game data: every UNPACK form (V1 to V4, 32/16/8 bits, V4-5, signed and unsigned), with and without the write mask, under every
 // STMOD (none, offset, difference, keep row) and write cycle (normal, skipping, filling), fed through the VIF and compared with a plain
-// lane-by-lane model of the unpack rules, on both units. The VIF has fast forms for the common cases; this checks they write exactly
+// lane-by-lane model of the unpack rules, on VIF0. The VIF has fast forms for the common cases; this checks they write exactly
 // what the lane-by-lane rules write, the row registers included (a later UNPACK in offset mode shows them).
 // Build and run: ninja ps2vifunpacktest && build/<dir>/ps2vifunpacktest
 #include "hw.hpp"
@@ -14,9 +14,6 @@
 #include <vector>
 
 namespace {
-
-std::uint8_t *vu_mem(int unit) { return ps2::g_vu0_mem; }
-std::uint32_t vu_qwords(int unit) { return 256u; }
 
 // The unpack rules, one lane at a time (the PS2's VIF documentation: STCYCL, STMOD, STMASK, STROW, STCOL and the UNPACK formats).
 struct Model {
@@ -104,9 +101,9 @@ int main() {
         constexpr int unit = 0;
         ps2::vif::reset();
         Model m;
-        m.mem.assign(vu_qwords(unit) * 16, 0);
+        m.mem.assign(256u * 16, 0);
         for (std::size_t i = 0; i < m.mem.size(); ++i) m.mem[i] = static_cast<std::uint8_t>(rng());
-        std::memcpy(vu_mem(unit), m.mem.data(), m.mem.size());
+        std::memcpy(ps2::g_vu0_mem, m.mem.data(), m.mem.size());
         std::vector<std::uint32_t> w;
         for (int k = 0; k < 12; ++k) {
             switch (rnd(8)) {
@@ -152,9 +149,9 @@ int main() {
         } else {
             ps2::vif::transfer_words(unit, w.data(), static_cast<std::uint32_t>(w.size()));
         }
-        if (std::memcmp(vu_mem(unit), m.mem.data(), m.mem.size()) != 0) {
+        if (std::memcmp(ps2::g_vu0_mem, m.mem.data(), m.mem.size()) != 0) {
             std::size_t at = 0;
-            while (vu_mem(unit)[at] == m.mem[at]) ++at;
+            while (ps2::g_vu0_mem[at] == m.mem[at]) ++at;
             std::fprintf(stderr, "FAIL round %d (VIF%d): VU memory differs first at byte %zu (quadword %zu)\n", round, unit, at, at / 16);
             ++failed;
         }

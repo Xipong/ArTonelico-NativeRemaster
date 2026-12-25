@@ -460,7 +460,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     const auto first=LV.cursor;
     std::size_t required_end{};
     while (LV.cursor < LV.ops.size() && LV.ops[LV.cursor].after <= upto) {
-        const auto *next=&LV.ops[LV.cursor];
         // A copy and its prepared consumer share transient depth/field
         // operands. A COW replacement may still own the preceding alpha.
         // Submit these groups intact before an independent output can draw.

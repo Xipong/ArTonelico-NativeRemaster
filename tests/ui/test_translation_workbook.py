@@ -433,7 +433,7 @@ class InstalledWorkbookTests(unittest.TestCase):
             finally:
                 wb.close()
             tool("translation_workbook.py", "import", "--catalog", source, "--workbook", workbook, "--out", overlay)
-            tool("compile_native_text_overlay.py", "--version", 3, "--installed-game-data", installed,
+            tool("compile_native_text_overlay.py", "--installed-game-data", installed,
                  "--catalog", source, "--overlay", overlay, "--output", package)
             edits = export_edits(package.read_bytes()).splitlines()
             self.assertEqual([row for row in edits if row.startswith("Event/")],

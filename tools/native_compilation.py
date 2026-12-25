@@ -23,14 +23,14 @@ def native_tool_imports(directory):
 
 def read_translation(raw, elf):
     """Read the bound retail input for either a full or a selective native plan."""
-    from aot_stage import (FileInventory, RAW_RECEIPT, file_hashes, load_binding, plain_path, read_inputs,
+    from aot_stage import (FileInventory, RAW_RECEIPT, file_hashes, parse_binding, plain_path, read_inputs,
                            require_retail_elf, sha)
     raw = plain_path(raw).resolve()
     original = read_inputs(raw)
     if RAW_RECEIPT not in original:
         raise ValueError('raw translation producer receipt missing')
-    provenance = load_binding(raw / RAW_RECEIPT)
     raw_proof = original.pop(RAW_RECEIPT)
+    provenance = parse_binding(raw_proof)
     original = FileInventory(original)
     image = require_retail_elf(plain_path(elf).read_bytes())
     if (provenance.get('format') != 'at1-raw-ee-translation-v1' or

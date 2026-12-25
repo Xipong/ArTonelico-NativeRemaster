@@ -72,7 +72,7 @@ private:
     std::shared_ptr<const WorldModelMeshes> meshes_;
     std::vector<Span> spans_;
     unsigned count_{};
-    bool geometry_{},material_only_{},surface_{};
+    bool geometry_{},surface_{};
 public:
     WorldModelBatch()=default;
     WorldModelBatch(WorldModelBatch &&) noexcept=default;
@@ -86,7 +86,6 @@ public:
     unsigned size() const noexcept {return meshes_ ? count_ : 0;}
     bool has_geometry() const noexcept {return geometry_;}
     bool reads_surface() const noexcept {return surface_;}
-    bool has_material_only() const noexcept {return material_only_;}
     const std::vector<Span> &spans() const noexcept {return spans_;}
     unsigned record{},attributes{},joint{};
     scene_source::Camera camera;
@@ -115,7 +114,6 @@ public:
         surface_|=material.reads_surface();
         count_+=length;
         if(mesh.geometry)geometry_=true;
-        else material_only_=true;
     }
     // Only the first row of a span can change the inherited texture binding.
     // Its primitive selects the context independently of the material registers.

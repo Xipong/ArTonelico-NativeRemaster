@@ -789,7 +789,6 @@ struct Scene {
         const auto *g=target().gen.get();
         return g ? SceneOutput{unsigned(g->w),unsigned(g->h),g->logical_w,g->logical_h,g->widescreen,g->x_scale} : scene_output;
     }
-    const char *reason = "no full clear";
     std::uint32_t culprit[6] = {};
     bool selection_allows_motion = false;
     bool selection_allows_pointer = false;

@@ -608,21 +608,6 @@ inline Box scale_role_cell(Box box,std::uint32_t cell_x) noexcept {
     return box;
 }
 
-// Choose one scale for the entire static description family.
-// Equal coverage keeps the largest profile. An impossible outlier must
-// not shrink other entries without improving complete-run coverage.
-template<class Score>
-std::uint32_t choose_role_width(std::uint32_t authored,Score score) {
-    if(!authored || authored>65535)return 0;
-    auto best=authored;auto coverage=score(best);
-    for(unsigned percent:{95u,90u,85u,80u,75u}) {
-        const auto candidate=std::max(1u,(authored*percent+99u)/100u);
-        const auto count=score(candidate);
-        if(count>coverage){best=candidate;coverage=count;}
-    }
-    return best;
-}
-
 // Common profile should be good typography for almost the whole family,
 // not the worst outlier's cell on every selection. Keep at least 95% of
 // all feasible complete runs at the largest shared style; only individually

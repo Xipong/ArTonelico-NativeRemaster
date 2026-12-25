@@ -31,12 +31,7 @@ enum class BlitPipeline { general, point_sample, fractional_area, double_area };
 
 struct BlitParams {
     std::uint32_t source_width{}, source_height{}, target_width{}, target_height{}, options{};
-    constexpr bool operator==(const BlitParams &other) const {
-        return source_width == other.source_width && source_height == other.source_height &&
-            target_width == other.target_width && target_height == other.target_height &&
-            options == other.options;
-    }
-    constexpr bool operator!=(const BlitParams &other) const { return !(*this == other); }
+    constexpr bool operator==(const BlitParams &) const = default;
 
     constexpr bool output_driven() const { return (options & kOutputDriven) != 0; }
     constexpr bool edge_aa() const { return (options & kEdgeAA) != 0; }
@@ -122,9 +117,7 @@ constexpr BlitUniform blit_uniform(BlitParams params) { return {params, params.r
 
 struct PixelRect {
     std::uint32_t x{}, y{}, width{}, height{};
-    constexpr bool operator==(const PixelRect &other) const {
-        return x == other.x && y == other.y && width == other.width && height == other.height;
-    }
+    constexpr bool operator==(const PixelRect &) const = default;
     constexpr bool empty() const { return !width || !height; }
     constexpr bool inside(std::uint32_t w, std::uint32_t h) const {
         return x <= w && y <= h && width <= w - x && height <= h - y;

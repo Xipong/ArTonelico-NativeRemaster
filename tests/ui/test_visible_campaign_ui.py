@@ -359,7 +359,7 @@ def test_battle_skill_description_and_hp_label_source_rows(authored, retail, ski
     # initializer sets 9 columns and a 6 px gap, independently of the text.
     assert read(0x1cf51c, '<I') == (0x0c0ca804,)
     assert read(0x32a090, '<I') == (0x0c060f8f,) and read(0x183e40, '<I') == (0x8c820014,)
-    assert read(0x32a098, '<I') == (0xae020198,) and 0x435f90 + 0x198 == 0x436110 + 24
+    assert read(0x32a098, '<I') == (0xae020198,)
     assert read(0x329fc0, '<3I') == (0x3c0e0043, 0x240f0609, 0xadcf6120)
     assert read(0x436110 + 4, '<2h') == (13, 83)
     for off in skill_offsets:

@@ -83,7 +83,7 @@ def widescreen(plan, image, *, stages):
     plan.replace(0x161000, 0x161078, instruction(image, 0x161000), header,
                  prefix + 'prepare_field_list_basis', 'cpu', result='jump:00161078')
     plan.entry(0x161040, instruction(image, 0x161040), header,
-               prefix + 'resume_field_list_basis', 'cpu', result='jump:00161078')
+               prefix + 'prepare_field_list_basis', 'cpu', result='jump:00161078')
     plan.replace(0x161244, 0x16130c, instruction(image, 0x161244), header,
                  prefix + 'prepare_field_record_basis<true>', 'cpu', result='jump:0016130C')
     for first, end, target, method in (

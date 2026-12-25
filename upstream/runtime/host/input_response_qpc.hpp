@@ -5,34 +5,19 @@
 #ifdef _WIN32
 #include <array>
 #include <atomic>
-#include <charconv>
+#include "ps2/source_frame_range.hpp"
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <string_view>
 
 namespace at1_input_response {
 using Number=unsigned long long;
 
 inline const auto &range() {
-    static const auto window=[] {
-        std::array<std::uint64_t,2> result{};
-        const auto *text=std::getenv("AT1_INPUT_RESPONSE_TRACE");
-        if (!text) return result;
-        const std::string_view value(text);
-        const auto split=value.find(':');
-        if (split==value.npos) return result;
-        auto left=value.data(),middle=left+split,end=left+value.size();
-        const auto a=std::from_chars(left,middle,result[0]);
-        const auto b=std::from_chars(middle+1,end,result[1]);
-        if (a.ec!=std::errc{} || a.ptr!=middle || b.ec!=std::errc{} || b.ptr!=end ||
-            !result[0] || result[1]<result[0] || result[1]-result[0]>=512) return decltype(result){};
-        return result;
-    }();
+    static const auto window=ps2::diagnostics::SourceFrameRange<512>::from_environment("AT1_INPUT_RESPONSE_TRACE");
     return window;
 }
-inline bool enabled() { return range()[0]!=0; }
-inline bool includes(std::uint64_t frame) { return enabled() && frame>=range()[0] && frame<=range()[1]; }
+inline bool enabled() { return bool(range()); }
+inline bool includes(std::uint64_t frame) { return range().includes(frame); }
 std::uint64_t qpc() noexcept;
 
 // x/z values are f32 bits; host input coordinates are packed integer values.

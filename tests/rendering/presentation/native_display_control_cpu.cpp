@@ -1,3 +1,4 @@
+#include "../../fixtures/retail_ee_image.hpp"
 #include "../../fixtures/ram_probe.hpp"
 #include "at1_texture_manager.hpp"
 #include "at1_display_resources.hpp"
@@ -54,8 +55,6 @@
 namespace ps2 {
 Options g_options{};
 
-#ifdef AT1_RETAIL_EFFECT_LEAF
-#endif
 std::uint64_t fixture_frame=1;
 std::uint64_t frame_count(){return fixture_frame;}
 std::uint64_t now(){return fixture_frame*(kEeClock/60);}
@@ -739,7 +738,7 @@ void latest_scene(bool exact) {
     assert(gpu::presented_source.token==6 && gpu::scanned.native_color==resources->colors[1].value);
     assert(gpu::retirements.size()==6 && callbacks==(exact?6u:1u));
     std::printf("ticks=6 world=%u screen=%zu publications=%u replaced=%llu\n",
-        gpu::world_calls,screen.size(),callbacks,static_cast<unsigned long long>(source::replaced_turns));
+        gpu::world_calls,screen.size(),gpu::publications,static_cast<unsigned long long>(source::replaced_turns));
     if(exact)return;
     // No full overwrite can be inferred through a partial turn or RGB reader.
     tick(8,false);
@@ -846,11 +845,9 @@ void retail_plain(Cpu &c) {
 }
 void retail_effect_batch() {
     namespace cut=at1_effect_graph_cut;
-    std::ifstream input(std::getenv("AT1_ELF"),std::ios::binary);
-    std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
-    constexpr unsigned offset=0x1000,size=9938616,base=0x100000;
-    assert(elf.size()>=offset+size);
-    std::memcpy(g_ram+base,elf.data()+offset,size);
+    const auto *elf_path=std::getenv("AT1_ELF");
+    if (!elf_path) throw std::runtime_error("AT1_ELF required");
+    ee_fixture::load_retail_payload(elf_path,g_ram);
     source_memory_revision::replace_ram(g_ram);
     auto &display=at1_display_source::owner;
     display.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
@@ -2144,7 +2141,7 @@ void model_batch_contract() {
     batch.append(9,{},{});
     batch.append(10,{},material);
     batch.append(11,{},material);
-    assert(batch.size()==4 && batch.spans().size()==3 && batch.has_material_only() && batch.has_geometry());
+    assert(batch.size()==4 && batch.spans().size()==3 && batch.has_geometry());
     assert(batch[0].material==material && !batch[1].material && batch[2].material_only && !batch[3].material_only);
     for(unsigned i=0;i<batch.size();++i) {
         const auto draw=batch[i];
@@ -2729,18 +2726,26 @@ void retained_with_pending_direct_block() {
     assert(gpu::retained_draws[512][2]==4 && gpu::retained_draws[513][0]==900 && gpu::retained_draws[513][2]==5);
 }
 
+auto placement_part() {
+    auto geometry = std::make_shared<scene_source::WorldGeometry>();
+    geometry->revision = 1;
+    geometry->count = 3;
+    geometry->topology = scene_source::WorldTopology::triangles;
+    scene_source::WorldDraw part;
+    part.resource = 1;
+    part.instance = 21;
+    part.lifetime = 1;
+    part.geometry = geometry;
+    part.source.version = scene_source::qmap_version;
+    part.source.kind = scene_source::actor_strip;
+    part.image_source = image_a;
+    part.tex0 = tex0;
+    return std::pair{std::move(geometry), std::move(part)};
+}
+
 void actor_placements() {
     start_emulation(8);
-    auto geometry=std::make_shared<scene_source::WorldGeometry>();
-    geometry->revision=1;
-    geometry->count=3;
-    geometry->topology=scene_source::WorldTopology::triangles;
-    scene_source::WorldDraw part;
-    part.resource=1;part.instance=21;part.lifetime=1;part.geometry=geometry;
-    part.source.version=scene_source::qmap_version;
-    part.source.kind=scene_source::actor_strip;
-    part.image_source=image_a;
-    part.tex0=tex0;
+    auto [geometry, part] = placement_part();
     part.actor_opacity=96;
     auto first=std::make_shared<const scene_source::WorldDraw>(part);
     part.instance=22;part.actor_opacity=60;
@@ -2775,23 +2780,6 @@ void actor_placements() {
     assert(at1_geometry::world_placement_batch_submit.load()(ee,0,roster,camera,93));
     drain_commands();
     assert(gpu::drawn.tint==second->tint && gpu::drawn.anchor==second->anchor && recorded.size()==4);
-}
-
-auto placement_part() {
-    auto geometry = std::make_shared<scene_source::WorldGeometry>();
-    geometry->revision = 1;
-    geometry->count = 3;
-    geometry->topology = scene_source::WorldTopology::triangles;
-    scene_source::WorldDraw part;
-    part.resource = 1;
-    part.instance = 21;
-    part.lifetime = 1;
-    part.geometry = geometry;
-    part.source.version = scene_source::qmap_version;
-    part.source.kind = scene_source::actor_strip;
-    part.image_source = image_a;
-    part.tex0 = tex0;
-    return std::pair{std::move(geometry), std::move(part)};
 }
 
 void shared_placement_inputs() {
@@ -2954,7 +2942,7 @@ void shared_placement_inputs() {
         auto row=std::make_shared<scene_source::WorldDraw>(*first);
         row->instance=id;
         row->geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
-        return row;
+        return std::shared_ptr<const scene_source::WorldDraw>(std::move(row));
     };
     for(unsigned i=0;i<600;++i)big->push_back(new_mesh(3000+i));
     auto overlapping=std::make_shared<at1_geometry::WorldPlacementRoster>(big->begin()+2,big->end());
@@ -2986,20 +2974,14 @@ void shared_placement_inputs() {
     // A tail owning one more distinct mesh publishes before any prefix is drawn.
     queue::role()=queue::Role::Emulation;
     gpu::retained_draws.clear();
-    const auto fresh=[&](unsigned id) {
-        auto draw=std::make_shared<scene_source::WorldDraw>(*first);
-        draw->instance=id;
-        draw->geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
-        return std::shared_ptr<const scene_source::WorldDraw>(std::move(draw));
-    };
     for(unsigned i=0;i<256;++i) {
         const auto lease=std::make_shared<const at1_geometry::WorldPlacementRoster>(
-            at1_geometry::WorldPlacementRoster{fresh(2*i+1000),fresh(2*i+1001)});
+            at1_geometry::WorldPlacementRoster{new_mesh(2*i+1000),new_mesh(2*i+1001)});
         assert(submit_run(ee,0,lease,camera,2000+i));
     }
     ring.flush();
     const auto tail=std::make_shared<const at1_geometry::WorldPlacementRoster>(
-        at1_geometry::WorldPlacementRoster{fresh(1512)});
+        at1_geometry::WorldPlacementRoster{new_mesh(1512)});
     std::promise<void> started;
     auto producer=std::async(std::launch::async,[&] {
         queue::role()=queue::Role::Emulation;

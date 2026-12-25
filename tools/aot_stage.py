@@ -354,9 +354,8 @@ def file_hashes(files):
     return {name: sha(data) for name, data in files.items()}
 
 
-def load_binding(path):
-    path = plain_path(path)
-    if path.stat().st_size > 4 << 20:
+def parse_binding(data):
+    if len(data) > 4 << 20:
         raise ValueError('binding size bound')
 
     def unique(pairs):
@@ -367,8 +366,15 @@ def load_binding(path):
             result[key] = value
         return result
 
-    return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique,
+    return json.loads(data.decode('utf-8'), object_pairs_hook=unique,
                       parse_constant=lambda v: (_ for _ in ()).throw(ValueError('invalid JSON constant: ' + v)))
+
+
+def load_binding(path):
+    path = plain_path(path)
+    if path.stat().st_size > 4 << 20:
+        raise ValueError('binding size bound')
+    return parse_binding(path.read_bytes())
 
 
 def publish(output, files):

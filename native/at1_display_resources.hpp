@@ -98,6 +98,11 @@ class Owner {
     std::uint64_t serial_{};
     Clear last_clear_{};
     std::array<SurfaceId,2> texture_colors_{};
+    static constexpr bool valid_display(SurfaceSpec spec,Scanout scanout) noexcept {
+        return spec.width && spec.height && spec.width<=4096 && spec.height<=4096 &&
+            spec.color<=ColorFormat::rgba5551 && spec.depth<=DepthFormat::unsigned16 &&
+            scanout.width && scanout.height && scanout.width<=4096 && scanout.height<=8192;
+    }
 public:
     const Lease &current() const noexcept { return current_; }
     void reset() noexcept { current_.reset();texture_colors_={}; }
@@ -118,11 +123,7 @@ public:
         if (!epoch || !resources.object || !resources.lifetime ||
             !resources.colors[0] || !resources.colors[1] || !resources.depth ||
             resources.colors[0]==resources.colors[1] || resources.colors[0]==resources.depth ||
-            resources.colors[1]==resources.depth || !resources.spec.width || !resources.spec.height ||
-            resources.spec.width>4096 || resources.spec.height>4096 ||
-            resources.spec.color>ColorFormat::rgba5551 || resources.spec.depth>DepthFormat::unsigned16 ||
-            !resources.scanout.width || !resources.scanout.height ||
-            resources.scanout.width>4096 || resources.scanout.height>8192)
+            resources.colors[1]==resources.depth || !valid_display(resources.spec,resources.scanout))
             throw std::invalid_argument("invalid native display snapshot");
         for(auto id:saved.texture_colors)
             if(id && id!=resources.colors[0] && id!=resources.colors[1])
@@ -137,10 +138,7 @@ public:
         texture_colors_=saved.texture_colors;
     }
     Lease initialize(std::uint64_t object,std::uint64_t epoch,SurfaceSpec spec,Scanout scanout) {
-        if (!object || !epoch || !spec.width || !spec.height ||
-            spec.width>4096 || spec.height>4096 ||
-            spec.color>ColorFormat::rgba5551 || spec.depth>DepthFormat::unsigned16 ||
-            !scanout.width || !scanout.height || scanout.width>4096 || scanout.height>8192)
+        if (!object || !epoch || !valid_display(spec,scanout))
             throw std::invalid_argument("invalid native display dimensions or owner");
         const auto first=detail::take(detail::next_surface,3);
         current_=std::make_shared<const DisplayResources>(DisplayResources{

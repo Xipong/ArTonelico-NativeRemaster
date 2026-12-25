@@ -15,7 +15,7 @@ import resource_profile as rp
 from resource_profile import HEADER, ROW, header, row_bytes
 import artonelico_resources as ar
 from at1_tim2 import inspect_tim2
-from asset_filesystem import parent_fd, regular_at, write_new, rename_new
+from asset_filesystem import parent_fd, regular_at, write_new, rename_new, sync_directory
 
 FORMAT = 'at1-native-resources-edited-v1'
 
@@ -135,7 +135,7 @@ def publish(destination, payloads):
         fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
         for member, data in payloads:
             write_new(fd, member, data)
-        os.fsync(fd)
+        sync_directory(fd, recursive=True)
         owned = os.fstat(fd); current = os.stat(stage, dir_fd=parent, follow_symlinks=False)
         if (owned.st_dev, owned.st_ino) != (current.st_dev, current.st_ino):
             raise ValueError('edit staging identity changed')

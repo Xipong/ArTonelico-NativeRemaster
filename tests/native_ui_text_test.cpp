@@ -1376,7 +1376,13 @@ int main(int argc,char **argv) {try {
     check(ui::bind_external(1,0x1750000,first.original,0x1770000,first.target,why),why.c_str());
     fresh(c,0x1750000);c.r[4].w[0]=object_address;call_native(c,0x132af0);ui::unbind_external(1);
     fresh(c,0x1750000);check(!ui::wants_buffer(c,0x132af0),"expired external generation reused");
-    std::size_t at=0;for(auto &t:ui::state.targets)if(!t.external){check(equal_guest(t.source,t.original),"source ELF C-string was written");at+=t.original.size();}
+    std::size_t at=0;
+    for(const auto &t:ui::state.targets)if(!t.external){
+        check(t.original.size()<=originals.size()-at,"source totals");
+        check(std::equal(t.original.begin(),t.original.end(),originals.begin()+at),"source identity changed");
+        check(equal_guest(t.source,t.original),"source ELF C-string was written");
+        at+=t.original.size();
+    }
     check(at==originals.size(),"source totals");
     // Direct multiline UI: exercise the actual observe / measure / draw /
     // unwind owners with a controlled source-bound row and proportional

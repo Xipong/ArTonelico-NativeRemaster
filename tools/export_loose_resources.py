@@ -91,7 +91,7 @@ def snapshot(game_data):
 
 def produce(game_data, output):
     files, receipt = snapshot(game_data)
-    publish(output, [*files, ('loose-resource-receipt.json', json_bytes(receipt))], prefix='.at1-loose-')
+    publish(output, [*files, ('loose-resource-receipt.json', json_bytes(receipt))])
     return receipt
 
 

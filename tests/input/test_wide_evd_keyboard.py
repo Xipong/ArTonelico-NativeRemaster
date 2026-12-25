@@ -31,7 +31,7 @@ def test_acknowledged_wide_evd_routes_real_keyboard_to_native_result(transformed
         pytest.skip('existing C++20 compiler unavailable')
     sdl, _ = sdl_flags()
 
-    _, units, _ = transformed
+    units = transformed
     selector = units / 'unit_0007.cpp'
     menu = units / 'unit_006F.cpp'
     evd = units / 'unit_0023.cpp'

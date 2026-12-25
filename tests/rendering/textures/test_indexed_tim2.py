@@ -90,7 +90,6 @@ def test_exact_noop_and_index_only(bits,ct,version):
     if bits==4:expected[64]=0xef
     else:expected[64:66]=bytes([15,14])
     assert changed==expected
-    assert changed[:64]==raw[:64] and changed[64+(8 if bits==8 else 4):]==raw[64+(8 if bits==8 else 4):]
 
 
 def test_csm1_exchange_alpha_and_duplicate_colours():

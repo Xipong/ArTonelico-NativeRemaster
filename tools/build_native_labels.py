@@ -393,10 +393,12 @@ def remaining_locale(source_dir, output, elf_sha):
         for row in kept:
             old = source_dir / row['path']
             if (old.is_symlink() or old.parent.is_symlink() or not old.is_file()
-                    or not 128 <= old.stat().st_size == row['size'] <= 64 << 20
-                    or ar.file_digest(old) != row['sha256']):
+                    or not 128 <= old.stat().st_size == row['size'] <= 64 << 20):
                 raise ValueError('localized artwork payload mismatch: ' + row['path'])
-            shutil.copyfile(old, stage / row['path'])
+            copied = stage / row['path']
+            shutil.copyfile(old, copied)
+            if copied.stat().st_size != row['size'] or ar.file_digest(copied) != row['sha256']:
+                raise ValueError('localized artwork payload mismatch: ' + row['path'])
         doc['textures'] = kept
         if 'counts' in doc:
             distinct = {row['source'].get('member_name') or row['source']['root_name']: row for row in kept}

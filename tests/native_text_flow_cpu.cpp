@@ -197,14 +197,11 @@ int main() {
     assert(!flow::fit_static_panel({400,160,128,128,32},short_measure,110,fitted));
     assert(fitted.cell_x==96 && fitted.cell_y==96 && fitted.gap==64 && fitted.layout.lines==1);
 
-    assert(flow::choose_role_width(320,[](unsigned){return 4;})==320);
-    assert(flow::choose_role_width(320,[](unsigned d){return d<=272?3u:d<=304?2u:1u;})==272);
-    assert(flow::choose_role_width(320,[](unsigned d){return d<=240?4u:3u;})==240);
+    assert(flow::choose_common_role_width(320,[](unsigned){return 4;})==320);
     // One exceptional long description previously reduced every selection
     // to the 75% font. Prefer the largest shared style that covers at least
     // 95% of feasible rows; only a genuinely overflowing row compacts.
     const auto coverage=[](unsigned d) {return d<=240?35u:d<=272?34u:d<=288?28u:d<=304?25u:18u;};
-    assert(flow::choose_role_width(320,coverage)==240);
     const auto common=flow::choose_common_role_width(320,coverage);
     assert(common==272);
     std::vector<unsigned> attempted;

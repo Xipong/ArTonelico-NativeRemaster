@@ -249,6 +249,7 @@ void slow_st128(std::uint32_t a, const Reg128 &v) {
     const Target t = resolve(a,16);
     if (t.host) {
         std::memcpy(t.host, &v, 16);
+        if (t.region == Region::Vu && (t.address & 0x4000u) == 0) vu::code_changed();
     }
     else if (t.region == Region::Io) hw::write128(t.address, v);
     else unmapped("write128", a);

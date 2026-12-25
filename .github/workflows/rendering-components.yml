@@ -133,6 +133,14 @@ jobs:
             tests/rendering/geometry/test_continuous_animation.py
             tests/rendering/materials/test_native_pc_material.py
             tests/rendering/materials/test_texture_surface_budget.py
+            tests/audio/test_pcm_capture.py
+            tests/audio/test_wavcheck_diagnostics.py
+            tests/rendering/presentation/test_title_strip_receipt.py
+            tests/runtime/test_mmi_wrap.py
+            tests/test_benchmark_native_qhd_draw.py
+            tests/test_profile_start.py
+            tests/test_retail_workload_clock.py
+            tests/resources/test_loose_resources.py
           )
           if [[ "$FULL" == true ]]; then
             suites+=(
@@ -256,7 +264,7 @@ jobs:
       - name: Install test runner
         run: python -m pip install 'pytest==8.4.2'
       - name: Install SDL2 for host timing, settings and mouse routes
-        if: matrix.name == 'runtime-a' || matrix.name == 'owners-2'
+        if: matrix.name == 'runtime-a'
         run: |
           if ! pkg-config --exists sdl2; then
             sudo apt-get update -qq

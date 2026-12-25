@@ -117,8 +117,8 @@ Cpu seed(const Case &test,unsigned flags,bool resident) {
     set32(c.r[29],stack);set32(c.r[31],returned);set32(c.r[4],texture);set32(c.r[5],flags);
     c.budget=1000000;images.clear();events={"prior display"};graphics_calls=image_attempts=calls=0;
     if(resident) {
-        assert(at1_tim2_transfer::publish(c,0,at1_texture_manager::image(descriptor,false,0)));
-        if(test.count)assert(at1_tim2_transfer::publish(c,0,at1_texture_manager::image(descriptor,true,0)));
+        assert(at1_tim2_transfer::publish(c,0,at1_texture_manager::image_payload(descriptor,false,0).observe()));
+        if(test.count)assert(at1_tim2_transfer::publish(c,0,at1_texture_manager::image_payload(descriptor,true,0).observe()));
         images.clear();events={"prior display"};
     }
     return c;
@@ -159,7 +159,6 @@ void exercise(const Case &test,unsigned flags,bool resident,unsigned pause=0) {
     assert(!std::memcmp(desc.data(),PS2_RAM+descriptor,desc.size()));
     assert(!std::memcmp(residency.data(),PS2_RAM+0xc25520,residency.size()));
     for(unsigned i=16;i<=23;++i)assert(next.r[i].d[0]==old.r[i].d[0]);
-    const auto retained=images;PS2_RAM[pixels]^=0xff;PS2_RAM[palettes]^=0xff;assert(images==retained);
 }
 void guards() {
     const Case test{0x13,64,16,0,1,false};

@@ -1,3 +1,4 @@
+#include "../fixtures/retail_ee_image.hpp"
 #include "../fixtures/ram_probe.hpp"
 #include "at1_native_strings.hpp"
 #include "ps2/memory.hpp"
@@ -5,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
-#include <fstream>
 #include <iostream>
 #include <random>
 #include <stdexcept>
@@ -57,15 +57,7 @@ int main(int argc, char **argv) { try {
         if (!ok) throw std::runtime_error("strings check " + std::to_string(checks) + " case " + std::to_string(cases));
     };
     check(argc == 2);
-    std::ifstream file(argv[1], std::ios::binary);
-    std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(file)), {});
-    const auto word = [&](unsigned p) { std::uint32_t v; std::memcpy(&v, elf.data()+p, 4); return v; };
-    for (unsigned i = 0; i < (elf[44] | unsigned(elf[45]) << 8); ++i) {
-        const auto p = word(28) + i*32;
-        if (word(p) != 1) continue;
-        check(word(p+8) + word(p+16) <= kRamSize);
-        std::memcpy(g_ram+word(p+8), elf.data()+word(p+4), word(p+16));
-    }
+    ee_fixture::load_retail_payload(argv[1],g_ram);
     std::mt19937 random(77064);
     std::vector<std::uint8_t> before(kRamSize);
     const auto make_cpu = [&]() {

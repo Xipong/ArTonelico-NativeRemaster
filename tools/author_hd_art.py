@@ -292,7 +292,7 @@ def build(args):
 
 
 def generate_witness(args):
-    row, original, data, _, directory = catalog_source(args.catalog, args.asset)
+    row, _, data, _, directory = catalog_source(args.catalog, args.asset)
     if sha(data) != row["decoded_sha256"]:
         raise ValueError("TIM2 bytes differ from catalog")
     if len(data) < 64 or data[4] not in (3, 4) or data[32] != 0:
@@ -322,7 +322,9 @@ def generate_witness(args):
         # Enable upload tracking with one valid CT32 sentinel. The indexed
         # probe cannot match it, leaving native hash generation independent.
         (textures / "0-00000000.dds").write_bytes(encode_bc3(Image.new("RGBA", (4, 4))))
-        run = subprocess.run([str(binary), str(original), f"{psm:x}", str(textures)],
+        admitted = temp / "source.tm2"
+        admitted.write_bytes(data)
+        run = subprocess.run([str(binary), str(admitted), f"{psm:x}", str(textures)],
                              env=env, text=True, capture_output=True, check=False, timeout=30)
         if run.returncode:
             raise ValueError(f"native texture probe failed: {run.stderr.strip()}")

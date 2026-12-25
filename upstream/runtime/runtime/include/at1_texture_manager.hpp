@@ -170,13 +170,6 @@ inline at1_tim2_transfer::RamUpload image_payload(unsigned address,bool palette,
     if(!upload.valid(bytes))throw std::runtime_error("Invalid source texture-manager image");
     return {upload,unsigned(pixels),std::size_t(bytes)};
 }
-inline at1_tim2_transfer::Upload image(unsigned address,bool palette,unsigned bank) {
-    return image_payload(address,palette,bank).observe();
-}
-inline at1_tim2_transfer::Upload image(unsigned address,bool palette) {
-    return image(address,palette,palette ? unsigned(ld16(address+304)) : 0u);
-}
-
 inline void ensure(Cpu &c,unsigned address,bool palette,unsigned bank,unsigned display=0,
                    unsigned source_pc=0) {
     if(surface_ready(ram_address::offset(address)))return;

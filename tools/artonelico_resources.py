@@ -95,10 +95,10 @@ def read_id(data: bytes, rpk_size: int) -> list[Entry]:
     entries = []
     cursor = 0
     while cursor < len(data):
-        if not data[cursor:].strip():
-            break
         match = ID_ROW.match(data, cursor)
         if match is None:
+            if not data[cursor:].strip():
+                break
             raise FormatError(f"Unrecognized RPK.ID syntax at byte {cursor}")
         entries.append(Entry(match[1].decode("ascii"), int(match[2]), int(match[3])))
         cursor = match.end()

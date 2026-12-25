@@ -60,6 +60,10 @@ flow::Error readable_plan(const Target &t,unsigned cell,unsigned width,flow::Lay
     return error;
 }
 
+bool plain_controls(const Target &t) {
+    return std::none_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag!="CR";});
+}
+
 void prepare_help_pages(std::span<const std::uint8_t> elf) {
     if(!state.proportional)return;
     require(!state.base && state.help_pages.empty(),"Help layout requires cold immutable UI pool");
@@ -77,7 +81,7 @@ void prepare_help_pages(std::span<const std::uint8_t> elf) {
         auto &t=state.targets[index];t.help_source=true;
         const bool illustrated=(read(row+4)&65535u)!=65535u;
         if(t.help_page!=~0u || t.format || t.external ||
-           std::any_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag!="CR";}))continue;
+           !plain_controls(t))continue;
         HelpPage result;result.illustrated=illustrated;
         const auto try_style=[&](unsigned cell,unsigned gap) {
             const auto height=illustrated?help::illustrated_height:help::plain_height;
@@ -157,7 +161,7 @@ std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o
     constexpr unsigned lists[]={0x41d8d0,0x41dc90};
     const auto sp=c.r[29].w[0],w=c.r[21].w[0];
     if(!state.proportional || !state.flow_offset || t.external || t.format || t.help_source ||
-       std::any_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag!="CR";}) || (sp&15u) || !span(sp,2288) || o!=sp+464 ||
+       !plain_controls(t) || (sp&15u) || !span(sp,2288) || o!=sp+464 ||
        c.r[31].w[0]!=0x117640 || ld32(sp+2216)!=0x1163f4 ||
        ld32(sp+2256)!=0x31dce0 || !stock_description_style(o,18,6,7))return {};
     for(const auto list:lists) {
@@ -191,7 +195,7 @@ ProfileCell profile_cell(const Cpu &c,const Target &t,unsigned o) {
     const auto slot=(w-list)/48;
     if(slot==15 && ld32(list)==0x4111e0 && ld32(list+16)==292 && ld32(list+20)==347 &&
        ld32(w+4)==0x15001b && ld32(w+16)==0x40d && stock_description_style(o,18,4,13) &&
-       t.source>=0xa297b0 && t.source<=0xa2cc70 && std::all_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag=="CR";}))
+       t.source>=0xa297b0 && t.source<=0xa2cc70 && plain_controls(t))
         return {27,234,14}; // 14 rows at 22px from y=21 leave 18px below
     if((slot!=9 && (slot<20 || slot>25)) || ld32(list)!=0x411020 ||
        ld32(list+16)!=280 || ld32(list+20)!=160 || ld32(w+4)!=ld32(0x41b470+slot*48+4) ||
@@ -202,10 +206,6 @@ ProfileCell profile_cell(const Cpu &c,const Target &t,unsigned o) {
     for(unsigned actor=0;actor<8;++actor)
         if(ld32(0x890bf8+actor*28+((slot-21)/2)*4)==t.source)return {94,174,1};
     return {};
-}
-
-bool plain_controls(const Target &t) {
-    return std::none_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag!="CR";});
 }
 
 // A stock plain multiline text object supplies a conservative aperture:

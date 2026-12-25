@@ -271,19 +271,19 @@ inline void pdivbw(Cpu &c, const Reg128 &s, const Reg128 &t) {
 }
 
 inline void pmulth(Cpu &c, Reg128 &d, const Reg128 &s, const Reg128 &t, int mode) {
-    std::int32_t p[8];
-    for (int i = 0; i < 8; ++i) p[i] = static_cast<std::int32_t>(s.sh[i]) * t.sh[i];
+    std::uint32_t p[8];
+    for (int i = 0; i < 8; ++i) p[i] = static_cast<std::uint32_t>(static_cast<std::int32_t>(s.sh[i]) * t.sh[i]);
     constexpr int kLo[4] = {0, 1, 4, 5}, kHi[4] = {2, 3, 6, 7};
     for (int k = 0; k < 4; ++k) {
         if (mode == 0) {
-            c.lo.sw[k] = p[kLo[k]];
-            c.hi.sw[k] = p[kHi[k]];
+            c.lo.w[k] = p[kLo[k]];
+            c.hi.w[k] = p[kHi[k]];
         } else if (mode == 1) {
-            c.lo.sw[k] += p[kLo[k]];
-            c.hi.sw[k] += p[kHi[k]];
+            c.lo.w[k] += p[kLo[k]];
+            c.hi.w[k] += p[kHi[k]];
         } else {
-            c.lo.sw[k] -= p[kLo[k]];
-            c.hi.sw[k] -= p[kHi[k]];
+            c.lo.w[k] -= p[kLo[k]];
+            c.hi.w[k] -= p[kHi[k]];
         }
     }
     Reg128 r;

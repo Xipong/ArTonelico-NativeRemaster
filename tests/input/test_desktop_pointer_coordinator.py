@@ -43,17 +43,17 @@ def checked(command):
 @pytest.fixture
 def transformed(tmp_path, desktop_text_inputs):
     elf, generated = desktop_text_inputs
-    first,last=tmp_path/'dialogue',tmp_path/'desktop'
-    compile_until(first, 'dialogue_pointer')
-    receipt=compile_until(last, 'pointer')
-    return first,last,receipt
+    units=tmp_path/'desktop'
+    compile_until(units, 'pointer')
+    return units
 
 
-def test_exact_composition_and_raw_admission(transformed,tmp_path,desktop_text_inputs):
+def test_exact_composition_and_raw_admission(tmp_path,desktop_text_inputs):
     ELF, _ = desktop_text_inputs
-    first,last,receipt=transformed
+    product=compilation('pointer')
+    receipt=product.stages['pointer']
     assert receipt['desktop_modal'] is True
-    assert set(DESKTOP_SOURCES) <= compilation('pointer').sources.keys()
+    assert set(DESKTOP_SOURCES) <= product.sources.keys()
     assert set(receipt['hooks']) == {f'{pc:08X}' for pc in (*POINTER_SITES, *POINTER_MENU_SITES, *FIELD_SITES, 0x199650, 0x11e870)}
     for pc in POINTER_MENU_SITES:
         assert receipt['hooks'][f'{pc:08X}']['callee'].endswith('.before_instruction')
@@ -65,11 +65,10 @@ def test_exact_composition_and_raw_admission(transformed,tmp_path,desktop_text_i
         compile_native_sources(drift, ELF, ROOT / 'upstream/runtime', through='pointer')
 
 
-def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,desktop_text_inputs):
+def test_actual_cpu_modal_lifetimes_and_presented_mailbox(tmp_path,desktop_text_inputs):
     ELF, GENERATED = desktop_text_inputs
     cxx=os.environ.get('CXX') or shutil.which('clang++')
     if not cxx:pytest.skip('existing C++20 compiler unavailable')
-    _,original_out,_=transformed
     out=tmp_path/'equipment'
     compile_until(out, 'menu_keyboard')
     from native_compilation import compile_native_sources

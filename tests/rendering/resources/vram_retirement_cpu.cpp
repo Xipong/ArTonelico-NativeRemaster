@@ -15,8 +15,6 @@ unsigned checks{},cases{},calls{};bool native_mode{};
 void check(bool value,const char *why){++checks;if(!value)throw std::runtime_error(why);}
 void callee(Cpu &c,unsigned,unsigned){check(!native_mode,"native caller retained a VRAM allocator");++calls;c.pc=c.r[31].w[0];}
 }
-namespace ps2 {
-}
 namespace {
 #include "vram_retirement_oracle.inc"
 Cpu seed(bool current) {

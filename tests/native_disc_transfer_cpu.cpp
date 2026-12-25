@@ -130,12 +130,14 @@ void prepare(const std::string &consumer, const std::vector<std::uint8_t> &sourc
         if (streaming)
             check(ps2::ld32(0x200) == args[1], "the EE stream reports the scheduled sector count");
     }
-    std::copy_n(memory(), memory_size(), before.begin());
-    std::copy(before.begin(), before.end(), expected.begin());
     const auto amount = ee ? std::min<std::size_t>(requested, ps2::kRamSize - destination) : requested;
     for (std::size_t i = 0; i < amount; ++i)
+        check(memory()[(destination + i) % memory_size()] == 0xa5, "submission did not publish data");
+    check(!stores && !completions, "submission does not complete or write memory");
+    std::copy_n(memory(), memory_size(), before.begin());
+    std::copy(before.begin(), before.end(), expected.begin());
+    for (std::size_t i = 0; i < amount; ++i)
         expected[(destination + i) % memory_size()] = source[31 * ps2::disc::kSector + i];
-    check(std::equal(before.begin(), before.end(), memory()), "submission did not publish data");
 }
 void execute(const std::string &consumer) {
     if (consumer == "ioman")

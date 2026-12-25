@@ -10,28 +10,22 @@ int main() {
     auto event=[&](int x,int y){SDL_Event e{};e.type=SDL_MOUSEBUTTONDOWN;
         e.button.windowID=SDL_GetWindowID(window);e.button.button=SDL_BUTTON_LEFT;
         e.button.x=x;e.button.y=y;return e;};
-    int x=0,y=0;
-    auto e=event(120,90);
+    auto e=event(480,360);
     SDL_WarpMouseInWindow(window,700,600);
-    assert(desktop_input::mouse_event_position(e,window,x,y) && x==120 && y==90);
-    e.type=SDL_MOUSEMOTION;e.motion.windowID=SDL_GetWindowID(window);e.motion.x=210;e.motion.y=140;
-    assert(desktop_input::mouse_event_position(e,window,x,y) && x==210 && y==140);
-    e.motion.windowID+=1;assert(!desktop_input::mouse_event_position(e,window,x,y));
-    assert(!desktop_input::mouse_event_position(e,nullptr,x,y));
-    e={};e.type=SDL_KEYDOWN;assert(!desktop_input::mouse_event_position(e,window,x,y));
-
-    e=event(480,360);
     desktop_input::State state;state.bind(window);state.set_focus(true);
     state.publish_environment(false, true);
     auto &bridge=desktop_input::pointer_bridge();
     bridge.publish({desktop_input::SurfaceKind::menu,77,10,true,false});
-    state.handle(e,true,false,10);desktop_input::PointerCommand command;
+    auto foreign=e;foreign.button.windowID+=1;
+    desktop_input::PointerCommand command;
+    state.handle(foreign,true,false,10);assert(!bridge.take(10,77,command));
+    state.handle(e,true,false,10);
     assert(bridge.take(10,77,command));assert(command.x==32768&&command.y==32768);
     e.type=SDL_MOUSEBUTTONUP;state.handle(e,true,false,10);
     SDL_SetWindowSize(window,1280,720);
     state.publish_environment(false, true);
     bridge.publish({desktop_input::SurfaceKind::menu,77,10,true,false});
-    e=event(640,360);assert(desktop_input::mouse_event_position(e,window,x,y)&&x==640&&y==360);
+    e=event(640,360);
     state.handle(e,true,false,10);assert(bridge.take(10,77,command));assert(command.x==32768&&command.y==32768);
     e.type=SDL_MOUSEBUTTONUP;state.handle(e,true,false,10);
     // Outside the fitted game viewport stays outside; no clamp turns a border
@@ -39,9 +33,8 @@ int main() {
     e=event(20,360);state.handle(e,true,false,10);assert(!bridge.take(10,77,command));
     SDL_Event scroll{};scroll.type=SDL_MOUSEWHEEL;scroll.wheel.windowID=SDL_GetWindowID(window);
     scroll.wheel.mouseX=640;scroll.wheel.mouseY=360;scroll.wheel.y=1;
-    assert(desktop_input::mouse_event_position(scroll,window,x,y)&&x==640&&y==360);
     state.handle(scroll,true,false,10);assert(state.sample(10).test(keymap::kWheelUp));
-    e=event(640,360);assert(desktop_input::mouse_event_position(e,window,x,y)&&x==640&&y==360);
+    e=event(640,360);
     desktop_input::Surface menu{desktop_input::SurfaceKind::menu,77,10,true,false};
     SDL_Event motion{};
     motion.type=SDL_MOUSEMOTION;
