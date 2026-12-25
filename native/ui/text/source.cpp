@@ -274,7 +274,7 @@ void retire_replaced_heap() {
     state.copies={};
     state.salon_price={};
     state.recipe=state.heading=state.crafting_heading={};
-    state.pickup={};
+    state.pickup={};state.receipt={};
     state.heading_ready=false;
     state.composed_draw={};
     state.composed_saved.clear();

@@ -689,6 +689,8 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     struct RoomPaint {
         std::weak_ptr<const Seed> background;
         scene_snapshot_batch::Rect suffix;
+        std::uint64_t seed_revision{};
+        bool color_only_seed{};
     };
     struct RecordingBindings {
         using Group=std::shared_ptr<std::remove_pointer_t<At1VkDescriptorSet>>;

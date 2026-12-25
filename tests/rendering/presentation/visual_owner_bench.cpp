@@ -81,8 +81,8 @@ int main(int argc,char **argv) try {
         });
         if(tick)for(unsigned i=0;i<count;++i) {
             const float expected=(float(((tick-1+i)/8)%256)+float(((tick+i)/8)%256))*.5f;
-            if(std::abs(owners[i].draw.particle.translation[0]-(tick+i-.5f))>.0001f ||
-               std::abs(owners[i].draw.fog-expected)>.0001f)
+            if(!(std::abs(owners[i].draw.particle.translation[0]-(tick+i-.5f))<=.0001f) ||
+               !(std::abs(owners[i].draw.fog-expected)<=.0001f))
                 throw std::runtime_error("invalid sampled particle position or fog");
         }
     }

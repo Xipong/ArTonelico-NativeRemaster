@@ -14,7 +14,6 @@ void check(bool value,const char *why) {if(!value)throw std::runtime_error(why);
 constexpr unsigned display=0xade9c0,env=0xade670,stack=0x1f00000,gp=0x1e00000,returned=0x12345678;
 constexpr unsigned local=0x1c00000,global=0x1c01000;
 std::map<unsigned,std::uint64_t> hardware;
-std::vector<std::pair<unsigned,std::uint64_t>> hardware_writes;
 std::vector<scene_source::WorldMaterial> materials;
 std::vector<::at1::display_resources::Turn> turns;
 std::vector<unsigned> order,calls;
@@ -40,7 +39,7 @@ std::uint8_t slow_ld8(unsigned a) {return slow_ld64(a);}
 void slow_st64(unsigned at,std::uint64_t v) {
     if((at==0x10009000 || at==0x1000a000) && (v&256))
         throw std::runtime_error("boot attempted retired graphics DMA");
-    hardware[at]=v;hardware_writes.emplace_back(at,v);
+    hardware[at]=v;
     if(at==0x12001000 && (v&512))order.push_back(3);
 }
 void slow_st32(unsigned a,std::uint32_t v) {slow_st64(a,v);}
@@ -113,7 +112,7 @@ void setup() {
     st16(display+58,1);st16(display+60,1);st16(display+62,58);
     st32(gp-32408,0x1800000);st32(gp-32404,0x1804000);
     screen_source::submit_material.store(material);::at1::display_resources::consumer.store(display_turn);
-    hardware.clear();hardware_writes.clear();materials.clear();turns.clear();order.clear();calls.clear();sync_calls=0;
+    hardware.clear();materials.clear();turns.clear();order.clear();calls.clear();sync_calls=0;
     at1_game_cadence::reset();
     clock_now=100;
     accept=true;oracle_material=false;
@@ -144,7 +143,7 @@ void boot() {
 void frames() {
     setup();initialize();const auto resources=turns.back().resources;
     for(unsigned counter:{0u,1u,2u,0xffffffffu})for(bool clear:{false,true}) {
-        turns.clear();order.clear();hardware_writes.clear();st32(display+32,counter);st32(display+64,counter&1);
+        turns.clear();order.clear();st32(display+32,counter);st32(display+64,counter&1);
         st32(display+48,77);st32(display+80,clear);st32(display+84,31);st32(display+88,61);st32(display+92,97);
         clock_now+=3*scanline_period;
         auto c=registers();oracle::main(c,0x10682c);

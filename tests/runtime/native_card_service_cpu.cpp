@@ -139,24 +139,6 @@ std::vector<std::uint8_t> disk_image(const char *file) {
     return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
 
-class Checkpoint : public ps2::state::Stream {
-public:
-    Checkpoint() : Stream(true) {}
-    explicit Checkpoint(std::vector<std::uint8_t> saved) : Stream(false), payload(std::move(saved)) {}
-    std::vector<std::uint8_t> payload;
-    std::size_t next{};
-
-    void bytes(void *data, std::size_t size) override {
-        auto *begin = static_cast<std::uint8_t *>(data);
-        if (saving()) {
-            payload.insert(payload.end(), begin, begin + size);
-        } else {
-            assert(next <= payload.size() && size <= payload.size() - next);
-            std::copy_n(payload.begin() + next, size, begin);
-            next += size;
-        }
-    }
-};
 
 }
 
@@ -269,7 +251,7 @@ int main(int argc, char **argv) {
     test.submit(Operation::write, name_at, payload_at, offset, static_cast<unsigned>(bytes.size()));
     test.poll(0);
     assert(disk_image(argv[1]) == on_disk_before);
-    Checkpoint snapshot;
+    ps2::state::Writer snapshot;
     game::state(snapshot);
     game::close(test.cpu);
     test.expect(0);
@@ -278,8 +260,9 @@ int main(int argc, char **argv) {
     game::reset();
     game::open(test.cpu);
     test.expect(status(0x8001));
-    Checkpoint restored(std::move(snapshot.payload));
+    ps2::state::Reader restored(snapshot.out.data(),snapshot.out.size());
     game::state(restored);
+    restored.require_end();
     assert(test.poll(1) == static_cast<std::int32_t>(bytes.size()));
     st32(gp - 17264u, 0);
     test.poll(-1);

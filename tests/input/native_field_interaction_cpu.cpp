@@ -1,10 +1,10 @@
+#include "../fixtures/retail_ee_image.hpp"
 #include "field_cpu.hpp"
 #include "at1_field_interaction.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstring>
-#include <fstream>
 #include <iostream>
 #include <random>
 #include <stdexcept>
@@ -49,20 +49,7 @@ void check(bool pass, const char *description) {
     if (!pass) throw std::runtime_error(description);
 }
 
-void load_elf(const char *path) {
-    std::ifstream in(path, std::ios::binary);
-    std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(in)), {});
-    check(elf.size() > 0x97a700, "interaction oracle needs the original ELF");
-    const auto word = [&](unsigned offset) { return load<std::uint32_t>(elf.data() + offset); };
-    const unsigned phnum = load<std::uint16_t>(elf.data() + 44);
-    for (unsigned i = 0; i < phnum; ++i) {
-        const auto header = word(28) + 32 * i;
-        if (word(header) != 1) continue;
-        const auto file = word(header + 4), ram = word(header + 8), length = word(header + 16);
-        check(file + length <= elf.size() && ram + length <= kRamSize, "invalid ELF load range");
-        std::memcpy(g_ram + ram, elf.data() + file, length);
-    }
-}
+
 
 unsigned original_direction(float dx, float dz) {
     Cpu c{};
@@ -234,7 +221,7 @@ void source_interactions() {
 int main(int argc, char **argv) {
     try {
         fixture::check(argc == 2, "expected boot ELF");
-        fixture::load_elf(argv[1]);
+        ee_fixture::load_retail_payload(argv[1],ps2::g_ram);
         fixture::sector_edges();
         fixture::source_interactions();
         std::cout << "field interaction PASS\n";

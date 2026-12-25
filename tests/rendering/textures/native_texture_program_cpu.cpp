@@ -103,6 +103,42 @@ static void formats() {
     }
 }
 
+// Alpha endpoints alone cannot prove a uniform RGB value. Ignore the
+// sentinel outside each crop, and observe a real outlier in its final row.
+static void direct_crop_proofs() {
+    image::Registry registry;
+    const auto test=[&](unsigned format, std::array<unsigned,9> texels) {
+        const auto bytes=image::bits_per_sample(format)/8;
+        std::vector<std::uint8_t> data;
+        for(auto texel:texels)for(unsigned b=0;b<bytes;++b)data.push_back(std::uint8_t(texel>>(8*b)));
+        auto source=registry.upload({1},{3,3,format},data);
+        for(unsigned height:{2u,3u})for(bool aem:{false,true}) {
+            program::Pixels pixels(*source,2,height);
+            const auto map=program::mapping(nullptr,0,0x8061u,aem);
+            auto words=image::decode(*source,nullptr,0x8000000061ull,aem,2,height,0);
+            require(bool(words),"direct crop reference missing");
+            const auto summary=pixels.classify(map);
+            bool binary=false;
+            const auto uniform=std::ranges::all_of(*words,[first=words->front()](auto v){
+                return !((v^first)&0xffffffu);
+            });
+            require(summary.alpha==hw::pc_material::alpha_range(*words,&binary) &&
+                summary.binary==binary && summary.uniform_rgb_texel==
+                    (uniform ? std::optional{words->front()} : std::nullopt),
+                "direct crop leaked padded texels or lost its last distinct color or alpha class");
+        }
+    };
+    test(0, {0xff010203,0x00010203,0x00445566,
+             0x7f010203,0x80010203,0x00778899,
+             0xff010203,0x01000000,0x00112233});
+    test(1, {0x112233,0x112233,0,
+             0x112233,0x112233,0,
+             0x112233,0,0});
+    test(2, {0x1234,0x9234,0,
+             0x9234,0x1234,0,
+             0,0x7fff,0});
+}
+
 static hw::qmap_alpha_support::Chart chart(unsigned width,unsigned height,unsigned mode) {
     hw::qmap_alpha_support::Chart result;
     result.extrema={-3.f,-2.f,float(width+2),float(height+1)};
@@ -460,7 +496,7 @@ static void palette_programs() {
 int main(int argc,char **argv) {
     if(argc!=2)return 2;
     const std::string_view test=argv[1];
-    if(test=="formats")formats();
+    if(test=="formats"){formats();direct_crop_proofs();}
     else if(test=="atlas")atlas();
     else if(test=="lifetime")lifetime();
     else if(test=="allocation-retry")allocation_retry();

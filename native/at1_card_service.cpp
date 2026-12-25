@@ -184,7 +184,7 @@ bool decode(Cpu &cpu, Job &job) {
         return true;
     case Operation::info:
         job.data = cpu.r[5].w[0];
-        return valid_buffer(job.data, 12);
+        return true;
     case Operation::idle:
         return false;
     default:
@@ -200,7 +200,7 @@ bool decode(Cpu &cpu, Job &job) {
         return true;
     case Operation::stat:
         job.data = cpu.r[6].w[0];
-        return valid_buffer(job.data, directory_stride);
+        return true;
     case Operation::set_mode:
         job.offset = cpu.r[6].w[0] & 0xffff;
         return true;
@@ -209,7 +209,7 @@ bool decode(Cpu &cpu, Job &job) {
         job.data = cpu.r[6].w[0];
         job.offset = cpu.r[7].w[0];
         job.length = cpu.r[8].w[0];
-        return valid_buffer(job.data, job.length);
+        return true;
     default:
         return true;
     }

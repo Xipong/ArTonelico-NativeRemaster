@@ -86,6 +86,55 @@ int main() {
                 assert(g_ram[p]==before[i]);
         }
     }
+    // A fully opaque caption is not enough to admit fixed-size hit boxes:
+    // the row and its mirrored arrow still use the original scene scale.
+    // Check publication against the same ordered chrome recipe at both
+    // aspects for every PC page, selection and locale.
+    const auto assert_page_hits=[&](bool root) {
+        constexpr int gx=1728*16, gy=1824*16;
+        const auto &page=*menu::prepared_page;
+        const auto &model=page.model;
+        const auto count=root ? 1u+model.exit_available : model.controls.count;
+        for(const auto &[sx,sy]:std::array{std::pair{.75f,1.f},std::pair{1.f,.75f},
+                                          std::pair{.75f,.75f},std::pair{1.f,1.f}}) {
+            st32(0x56e288,std::bit_cast<std::uint32_t>(sx));
+            st32(0x56e28c,std::bit_cast<std::uint32_t>(sy));
+            menu::PointerSnapshot pointer;
+            const auto scene=menu::page_scene(c,binding,page,gx,gy,&pointer);
+            const bool settled=sx==1.f && sy==1.f;
+            for(unsigned i=0;i<count;++i) {
+                const auto p=root?(i?menu::exit_plate:menu::pc_entry_plate(model.exit_available)):menu::child_plate(i);
+                const auto expected=settled?menu::plate_box(p,0,0,model.view.widescreen,at1::camera::active_x_scale()):std::array<int,4>{};
+                assert(pointer.bounds[i]==expected);
+                // The authored nine-slice pieces occupy the full bounds at
+                // scale 1, but a smaller box in at least one axis otherwise.
+                bool full_corner=false,full_end=false;
+                for(const auto &sprite:scene.sprites) {
+                    const auto &r=sprite.fixed16;
+                    if(sprite.mode!=at1::pc_settings::SpriteMode::ordinary || sprite.additive)continue;
+                    full_corner|=r.x==gx+16*p.x && r.y==gy+16*p.y && r.width==64 && r.height==64;
+                    full_end|=r.x+r.width==gx+16*(p.x+p.width) && r.y+r.height==gy+16*(p.y+p.height) && r.width==64 && r.height==64;
+                }
+                assert((full_corner && full_end)==settled);
+            }
+            const auto adjust=!root && menu::child_adjustable(model.view,model.controls,model.selected,model.waiting);
+            if(adjust && settled) {
+                assert(pointer.arrow_row==model.selected);
+                const auto p=menu::child_plate(model.selected);
+                for(unsigned i=0;i<2;++i)assert(pointer.arrows[i]==menu::plate_box(menu::child_arrow(p,i),0,0,model.view.widescreen,at1::camera::active_x_scale()));
+            } else {
+                assert(pointer.arrow_row==at1::pc_settings::row_count);
+                assert((pointer.arrows==std::array<std::array<int,4>,2>{}));
+            }
+        }
+    };
+    for(auto candidate:views)for(bool wide:{false,true})for(bool japanese:{false,true}) {
+        candidate.widescreen=wide;candidate.japanese=japanese;
+        for(unsigned row=0;row<at1::pc_settings::layout(candidate).count;++row) {
+            g_ram[owner+20]=row;menu::host_publish(candidate);menu::decorate_page(c,binding);
+            assert_page_hits(false);
+        }
+    }
     host.section=ps2::at1_system_menu::Section::display;g_ram[owner+20]=3;menu::host_publish(host);menu::decorate_page(c,binding);
     assert(line(4)=="> Present cap: Unlimited");
     std::u32string translated;assert(at1::pc_settings::russian_line(4,menu::prepared_page->model,translated) && translated==U"> Лимит FPS: выкл.");
@@ -114,6 +163,12 @@ int main() {
     // order as its neighbours, not just an unframed highlight.
     assert(entry_scene.size()==33 && !entry_scene[0].additive && entry_scene[9].additive);
     assert(!entry_scene[18].additive && !entry_scene[21].additive);
+    for(bool wide:{false,true})for(bool japanese:{false,true}) {
+        auto candidate=host;candidate.widescreen=wide;candidate.japanese=japanese;
+        menu::host_publish(candidate);menu::decorate_page(c,binding);assert_page_hits(true);
+    }
+    menu::host_publish(host);menu::decorate_page(c,binding);
+
     assert(line(9)=="  PC settings" && line(10)=="  Quit to desktop");
     g_ram[owner+20]=5;menu::decorate_page(c,binding);
     entry_scene=menu::page_scene(c,binding,*menu::prepared_page,0,0).sprites;

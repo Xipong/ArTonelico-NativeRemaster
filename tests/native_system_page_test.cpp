@@ -70,6 +70,7 @@ unsigned native_canvases = 0, native_attempts = 0;
 unsigned wide_child_canvases = 0;
 unsigned japanese_pages = 0, japanese_canvases = 0, japanese_ink = 0;
 bool mixed_edit = false, saw_mixed_ink = false;
+bool mixed_device=false, high_device=false, saw_device=false;
 unsigned japanese_fps_commands = 0;
 unsigned controls_page = 0, controls_canvases = 0;
 // Real action IDs in PC Settings page order, including the multi-key defaults.
@@ -107,12 +108,16 @@ unsigned root_caption_source=0,root_lists=0,root_records=0,root_value_canvases=0
 void check_root_canvas(const at1::native_ui::Canvas &);
 constexpr unsigned draw_context = 0x00ade9c0;
 bool fixture_raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
-    check(!japanese || (mixed_edit && std::u32string_view(U"Я: 0123456789x").find(scalar)!=std::u32string_view::npos),
+    if(mixed_device && scalar==U'音')return false;
+    check(!japanese || mixed_device || (mixed_edit && std::u32string_view(U"Я: 0123456789x").find(scalar)!=std::u32string_view::npos),
           "an unedited Japanese settings row borrowed the host font");
     if (scalar != U' ') glyph.alpha4.fill(0xff);
     glyph.alpha4[0] = std::uint8_t(scalar);
     glyph.alpha4[1] = std::uint8_t(scalar>>8);
     if (scalar == U'Я') glyph.alpha4[2]=0x9b;
+    if(mixed_device && high_device) {
+        auto high=std::make_shared<at1::native_ui::HighGlyph>(); high->fill(0xff); glyph.high=high;
+    }
     glyph.advance = scalar == U'W' ? 24 : 12; return true;
 }
 void export_ink(const at1::native_ui::Canvas &canvas, const char *name) {
@@ -148,6 +153,21 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
     check(std::any_of(canvas.glyphs.begin(), canvas.glyphs.end(), [](const auto &q) {
         return std::any_of(q.glyph.alpha4.begin(),q.glyph.alpha4.end(),[](auto p){return p!=0;});
     }), "native canvas has no visible glyph geometry");
+    if(child && mixed_device && japanese_subpage && !ps2::ld64(0x01800000 - 192 + 24)) {
+        const auto *tile=ps2::g_ram+ps2::ld32(0x58dea8)+620*288; // authenticated retail 音
+        for(const auto &q:canvas.glyphs)if(q.y>=306 &&
+            std::equal(q.glyph.alpha4.begin(),q.glyph.alpha4.end(),tile)) {
+            const bool high=!japanese && high_device;
+            check(bool(q.glyph.high)==high && canvas.raster_scale==(high?4u:2u),
+                  "audio device ink does not match the page density");
+            if(high)for(unsigned y=0;y<96;++y)for(unsigned x=0;x<96;++x) {
+                unsigned source=(tile[(y/4)*12+x/8]>>(((x/4)%2)*4))&15;
+                unsigned actual=((*q.glyph.high)[y*48+x/2]>>((x%2)*4))&15;
+                check(actual==source,"expanded retail audio ink differs from authenticated bitmap");
+            }
+            saw_device=true;
+        }
+    }
     if(japanese) {
         const auto matches_bank=[&](const auto &q,unsigned pair) {
             const auto bank=ps2::ld32(0x58dea8),list=ps2::ld32(0x58de80);
@@ -261,7 +281,7 @@ menu::HostView host_view() {
     v.available = true; v.preview = settings.preview; v.widescreen = widescreen;
     v.japanese = japanese;
     v.section = display_in_transaction ? ps2::at1_system_menu::Section::display : ps2::at1_system_menu::Section::main;
-    if(japanese && japanese_subpage) {
+    if((japanese || mixed_device) && japanese_subpage) {
         using enum ps2::at1_system_menu::Section;
         const std::array sections{main, display, game, audio, packs, controls};
         v.section = sections.at(japanese_pages);
@@ -276,6 +296,11 @@ menu::HostView host_view() {
     if(v.fullscreen && desktop_drawable) { v.desktop_width=2560; v.desktop_height=1440; }
     v.cursor = settings.draft.cursor; v.render_percent = settings.draft.render_percent;
     v.note=diagnostic_note.empty()?settings.note:at1::settings::StatusMessage{at1::settings::StatusCode::diagnostic,diagnostic_note};
+    if(mixed_device && v.section==menu::Section::audio) {
+        v.note={};v.audio_output_default=false;
+        v.audio_output_label.index=v.audio_output_label.count=1;
+        v.audio_output_label.name[0]=U'Я';v.audio_output_label.name[1]=U'音';
+    }
     if(v.note.code==at1::settings::StatusCode::preview)v.preview_seconds=settings.remaining(frame*100);
     return v;
 }
@@ -326,7 +351,7 @@ void service() {
             if(display_in_transaction) {display_in_transaction=false;break;}
             constexpr std::array expected{menu::Command::cancel,menu::Command::basic,menu::Command::basic,
                 menu::Command::basic,menu::Command::packs_back,menu::Command::controls_back};
-            check(japanese && japanese_subpage && expected.at(japanese_pages)==request.command,
+            check((japanese || mixed_device) && japanese_subpage && expected.at(japanese_pages)==request.command,
                   "Back did not request the immediate parent of the displayed page");
             japanese_subpage=false; break;
         }
@@ -898,6 +923,15 @@ int main(int argc, char **argv) {
             wrapper(true,false,drawable);
             check(japanese_canvases>before && requests==sent+3,"fullscreen row refused its canvas or submitted a resize");
         }
+        mixed_device=true;
+        for(bool jp:{false,true})for(bool high:{false,true})for(bool wide:{false,true}) {
+            japanese=jp;high_device=high;widescreen=wide;
+            japanese_pages=3;japanese_subpage=true;saw_device=false;
+            frames={{16,6},{8192,0},{0,0},{16384,0},{0,0},{16384,0},{0,6},{16384,6}};
+            wrapper(true);
+            check(saw_device,"named audio device lost authenticated Japanese glyph");
+        }
+        mixed_device=false; high_device=false;
         japanese=false;
         widescreen=false;
         {

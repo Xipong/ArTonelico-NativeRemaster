@@ -1163,10 +1163,15 @@ struct DrawState {
     std::optional<unsigned> last_palette_row;
     std::uint64_t texture_revision{},material_revision{};
 };
+struct PanoramaRecordInput;
+struct PanoramaDescriptorInput;
+struct PanoramaSentinelInput;
 struct Roster {
     unsigned base{},end{};
     std::vector<Placement> placements;
     std::map<std::tuple<unsigned,Role,unsigned>,DrawState> by_context;
+    bool panorama_owner{};
+    std::shared_ptr<at1_geometry::WorldResources::InputChange> panorama_inputs;
 };
 struct MeshInput;
 struct MaterialRowInput;
@@ -1244,16 +1249,53 @@ public:
         }
     }
 
+    static void refresh_panorama(Roster &roster) {
+        if(!roster.panorama_owner ||
+           (roster.panorama_inputs && !roster.panorama_inputs->pending))return;
+        auto input=std::make_shared<at1_geometry::WorldResources::InputChange>();
+        auto &resources=at1_geometry::world_resources;
+        for(const auto &item:roster.placements) {
+            // Right continuation is certified by the entire band's geometry,
+            // including strips outside the current resident material run.
+            const auto record=item.record,descriptor=item.descriptor;
+            if(!resources.watch_input<PanoramaRecordInput>(record,353,
+                    {{record,6},{record+192,64},{record+352,1}},input) ||
+               !resources.watch_input<PanoramaDescriptorInput>(descriptor,16,
+                    {{descriptor,4},{descriptor+12,2}},input))
+                throw std::runtime_error("Invalid panorama proof input");
+        }
+        if(!roster.placements.empty()) {
+            const auto source=roster.placements.front().descriptor;
+            const auto bytes=unsigned(roster.placements.size())*48u;
+            if(field_camera::span(source,bytes+4) &&
+               !resources.watch_input<PanoramaSentinelInput>(source+bytes,4,{{source+bytes,4}},input))
+                throw std::runtime_error("Invalid panorama proof sentinel");
+            // A band edit must retire any held draw that consumed a changed
+            // certificate, even if its own mesh bytes did not change. Previously
+            // queued scenes retain their immutable placement publications.
+            std::vector<scene_source::PanoramaEdge> previous;
+            previous.reserve(roster.placements.size());
+            for(auto &item:roster.placements)
+                previous.push_back(std::exchange(item.panorama,scene_source::PanoramaEdge::none));
+            mark_panorama(roster.placements);
+            if(!std::ranges::equal(previous,roster.placements,{},{},&Placement::panorama))
+                std::erase_if(roster.by_context,[](const auto &entry){return std::get<1>(entry.first)==Role::panorama;});
+        }
+        roster.panorama_inputs=std::move(input);
+    }
+
 private:
     enum class RosterKind { layer, floor, decor };
 
     static void mark_panorama(std::span<Placement> placements) {
         using Edge=scene_source::PanoramaEdge;
-        if(placements.empty() || ld16(placements.front().record+4)!=1)return;
+        if(placements.empty() || ld16(placements.front().record+4)!=1 ||
+           ld32(placements.front().record)!=placements.front().descriptor)return;
         placements.front().panorama=Edge::left;
         if(placements.size()==1)return;
-        // The last member extends right only if the entire imported roster
-        // is one ordered, continuous type-50 band ending at its sentinel.
+        // Continuation requires a complete type-50 rectangle of one or more
+        // contiguous rows, each owning both edges. Descriptor order is paint
+        // order, not geometric order: sort only the proof, never the draws.
         constexpr unsigned descriptor_bytes=48;
         const auto first=placements.front().record;
         const auto source=placements.front().descriptor;
@@ -1263,27 +1305,52 @@ private:
             return std::bit_cast<float>(ld32(vertex+4*axis));
         };
         const auto reference=first+192;
-        const auto top=coordinate(reference,1),bottom=coordinate(reference+32,1),depth=coordinate(reference,2);
-        if (!(top<bottom) || !std::isfinite(top) || !std::isfinite(bottom) || !std::isfinite(depth))
-            return;
-        auto right=coordinate(reference,0);
+        const auto depth=coordinate(reference,2);
+        if(!std::isfinite(depth))return;
+        struct Span {float left,right,top,bottom;Placement *placement;};
+        std::vector<Span> spans;
+        spans.reserve(placements.size());
         unsigned descriptor=source;
-        for(const auto &item:placements) {
+        for(auto &item:placements) {
             const auto record=item.record;
-            if(item.descriptor!=descriptor || ld16(record+4)!=1 || ld8(record+352)!=4 ||
+            if(item.descriptor!=descriptor || ld32(record)!=descriptor || ld16(record+4)!=1 || ld8(record+352)!=4 ||
                 !ld32(descriptor) || ld16(descriptor+12)!=50) return;
             const auto a=record+192,b=a+16,c=a+32,d=a+48;
             const auto x=coordinate(a,0),next=coordinate(b,0);
-            if (!std::isfinite(x) || !std::isfinite(next) || x!=right || !(x<next) ||
+            const auto top=coordinate(a,1),bottom=coordinate(c,1);
+            if (!std::isfinite(x) || !std::isfinite(next) || !(x<next) ||
+                !std::isfinite(top) || !std::isfinite(bottom) || !(top<bottom) ||
                 coordinate(c,0)!=next || coordinate(d,0)!=x ||
-                coordinate(a,1)!=top || coordinate(b,1)!=top ||
-                coordinate(c,1)!=bottom || coordinate(d,1)!=bottom) return;
+                coordinate(b,1)!=top || coordinate(d,1)!=bottom) return;
             for (const auto vertex:{a,b,c,d})
                 if (coordinate(vertex,2)!=depth || coordinate(vertex,3)!=1.f) return;
-            right=next;
+            spans.push_back({x,next,top,bottom,&item});
             descriptor+=descriptor_bytes;
         }
-        placements.back().panorama=Edge::right;
+        std::ranges::sort(spans,[](const Span &a,const Span &b) {
+            return std::tie(a.top,a.left)<std::tie(b.top,b.left);
+        });
+        const auto left=spans.front().left;
+        float right{},bottom=spans.front().top;
+        std::vector<std::pair<Placement*,Placement*>> rows;
+        for(unsigned i=0;i<spans.size();) {
+            const auto &row=spans[i];
+            // Horizontal rows must start at the same left edge and the exact
+            // previous bottom. Gaps, overlaps and incomplete rows keep the
+            // original conservative owner. One panel cannot own both edges.
+            if(row.left!=left || row.top!=bottom)return;
+            unsigned j=i+1;
+            for(;j<spans.size() && spans[j].top==row.top;++j)
+                if(spans[j].bottom!=row.bottom || spans[j-1].right!=spans[j].left)return;
+            if(j==i+1 || (!rows.empty() && spans[j-1].right!=right))return;
+            right=spans[j-1].right;bottom=row.bottom;
+            rows.emplace_back(row.placement,spans[j-1].placement);
+            i=j;
+        }
+        placements.front().panorama=Edge::none;
+        for(const auto &[left_panel,right_panel]:rows) {
+            left_panel->panorama=Edge::left;right_panel->panorama=Edge::right;
+        }
     }
 
     static Roster import(unsigned stage,unsigned base,RosterKind kind) {
@@ -1320,7 +1387,7 @@ private:
                 if(slot>4 && !(ld16(row+14)&0x100u))item.resident_run=1;
             }
         }
-        if(kind==RosterKind::layer && base==stage+roster_offset)mark_panorama(roster.placements);
+        roster.panorama_owner=kind==RosterKind::layer && base==stage+roster_offset;
         unsigned next=0;
         for(auto it=roster.placements.rbegin();it!=roster.placements.rend();++it) {
             next=it->resident_run ? next+1u : 0u;
@@ -1362,9 +1429,10 @@ inline unsigned roster_end(unsigned address) {
 }
 inline scene_source::PanoramaEdge edge(unsigned mesh) {
     if(!panorama_roster)return scene_source::PanoramaEdge::none;
-    const auto *roster=stage_lists.find(panorama_roster);
+    auto *roster=stage_lists.find(panorama_roster);
     if(!roster || mesh<roster->base+16 || mesh>=roster->end || (mesh-roster->base-16)%record_bytes)
         return scene_source::PanoramaEdge::none;
+    StageLists::refresh_panorama(*roster);
     return roster->placements[(mesh-roster->base-16)/record_bytes].panorama;
 }
 
@@ -1428,6 +1496,7 @@ inline bool bind_static_placements(StageDraws &draws,DrawState &version,
 
 inline bool submit_placements(Cpu &c,unsigned context,Roster &roster,unsigned start,Role role) {
     const bool floor=role==Role::floor;
+    if(role==Role::panorama)StageLists::refresh_panorama(roster);
     if(!field_camera::span(context,1160) || (floor && !field_camera::floor_pose.context))
         throw std::runtime_error("Invalid stage source context");
     const auto *camera=field_camera::resolve_lease(context);

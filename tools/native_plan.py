@@ -285,15 +285,21 @@ def _translation(original, provenance, elf, translator, entries, *, plan=None,
                 (('translator', translator), ('entries', entries), ('elf', plain_path(elf)))}
 
     admitted = {name: inputs.get(name) for name in ('translator', 'entries', 'elf')}
-    if identity() != admitted:
-        raise ValueError('native generation producer differs from admitted raw translator/entries/ELF')
+    actual = identity()
+    if actual != admitted:
+        different = ', '.join(name for name in admitted if actual[name] != admitted[name])
+        raise ValueError('native generation producer differs from admitted raw translator/entries/ELF: ' + different)
     flags = inputs.get('flags')
     if (not isinstance(flags, list) or any(not isinstance(flag, str) for flag in flags) or
             any(flag in ('--entries', '--out', '--native-plan', '--fixture-plan', '--raw-out') for flag in flags)):
         raise ValueError('native generation requires admitted translator flags')
     environment = {name: os.environ.get(name) for name in ('PS2_EE_COUNTDOWN', 'LD_LIBRARY_PATH', 'LD_PRELOAD')}
     if 'environment' in inputs and inputs['environment'] != environment:
-        raise ValueError('native generation environment differs from admitted raw translator')
+        expected = inputs['environment']
+        different = ', '.join(sorted(name for name in set(environment) | set(expected)
+                                     if name not in environment or name not in expected or
+                                     environment[name] != expected[name])) if isinstance(expected, dict) else 'receipt field'
+        raise ValueError('native generation environment differs from admitted raw translator: ' + different)
     def produce():
         with tempfile.TemporaryDirectory(prefix='at1-' + mode + '-') as temporary:
             root = Path(temporary)
@@ -336,3 +342,48 @@ def _translation(original, provenance, elf, translator, entries, *, plan=None,
             environment != {name: os.environ.get(name) for name in environment}):
         raise ValueError('native generation producer changed during invocation')
     return result
+
+
+def plan_rows_at(encoded, pc):
+    """Select the actual wire rows, including the entry of a containing range."""
+    rows = [line.split('\t') for line in encoded.decode('ascii').splitlines()[1:]]
+    starts = {int(row[1], 16) for row in rows
+              if row[0] == 'range' and int(row[1], 16) <= pc < int(row[2], 16)}
+    for row in rows:
+        first = int(row[1], 16)
+        if row[0] == 'range':
+            selected = first <= pc < int(row[2], 16)
+        elif row[0] == 'owner':
+            selected = first <= pc < int(row[-1].removeprefix('end:'), 16)
+        else:
+            selected = first == pc or first in starts
+        if selected:
+            yield '\t'.join(row)
+
+
+def main():
+    import argparse
+    from aot_stage import NATIVE_STAGES, require_retail_elf
+
+    parser = argparse.ArgumentParser(description='Inspect decoded native plan ownership without generating C++; excludes later source transforms.')
+    parser.add_argument('--pc', required=True, type=lambda value: int(value, 16),
+                        help='guest instruction address in hexadecimal')
+    parser.add_argument('--elf', type=Path,
+                        default=Path(__file__).resolve().parents[1] / 'game-data/boot.elf')
+    parser.add_argument('--through', choices=NATIVE_STAGES,
+                        help='prefix of the production stage sequence (default: all stages)')
+    args = parser.parse_args()
+    stages = NATIVE_STAGES if args.through is None else NATIVE_STAGES[:NATIVE_STAGES.index(args.through) + 1]
+    try:
+        image = require_retail_elf(plain_path(args.elf).read_bytes())
+        encoded, _, _ = plan_for(stages, image, stages=stages)
+    except (OSError, ValueError) as error:
+        parser.exit(2, f'{error}\n')
+    rows = list(plan_rows_at(encoded, args.pc))
+    if not rows:
+        parser.exit(1, f'No decoded plan rows at {args.pc:08X}; later source transforms are not queried.\n')
+    print('\n'.join(rows))
+
+
+if __name__ == '__main__':
+    main()

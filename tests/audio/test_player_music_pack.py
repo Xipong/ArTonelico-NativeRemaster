@@ -97,3 +97,13 @@ def test_flac_damage_after_loop_is_reported_on_full_decode(check_command, tmp_pa
         deep = check(check_command, tmp_path, track + " 32 128 - -", True, 4)
         assert not deep["pcm_fully_verified"] and deep["tracks"][0]["verified_prefix_frames"] < 20033
         assert check(check_command, tmp_path, track + " - - 100 500", True, 0)["tracks"][0]["verified_prefix_frames"] == 400
+
+@pytest.mark.parametrize("frame_header", ["fff8101800d7", "fff81a180050"])
+def test_flac_sample_rate_from_streaminfo(check_command, tmp_path, frame_header):
+    # Fixed 192-frame stereo silence, 16-bit, 48 kHz; frame code 0 or 10.
+    # A valid STREAMINFO and frame CRCs; no external encoder required.
+    streaminfo = bytes.fromhex("664c61438000002200c000c00000000000000bb802f0000000c000000000000000000000000000000000")
+    footer = "000000000000c2a4" if frame_header == "fff8101800d7" else "0000000000008d56"
+    (tmp_path / "rate.flac").write_bytes(streaminfo + bytes.fromhex(frame_header + footer))
+    result = check(check_command, tmp_path, '0 17 "rate.flac" - - - -', True, 0)
+    assert result["pcm_fully_verified"] and result["tracks"][0]["verified_prefix_frames"] == 192

@@ -14,7 +14,7 @@ from aot_stage import replace_once
 from items_kernel_sources import bind_selector_cancel, build_kernel_fixture, WIDE_LIST_KERNEL_SOURCES, wide_list_producers
 
 
-def test_recipe_actions(tmp_path, raw_aot, wide_stage):
+def test_recipe_actions(tmp_path, raw_aot):
     elf = Path(os.environ['AT1_ELF'])
     bodies = original.retail_recipe_bodies(raw_aot, elf)
     common='ps2::at1_desktop_pointer::session().recipe_observe(c,ps2::at1_recipe_pointer::Seam::'
@@ -41,7 +41,7 @@ def test_recipe_actions(tmp_path, raw_aot, wide_stage):
     branch=replace_once(branch,'L_00313558:\n','L_00313558:\n'+common+'recipe_return,ram());\n')
     bodies+=original.wrap('recipe_cancel_consumer',branch)
 
-    bodies += wide_list_producers(wide_stage, elf)
+    bodies += wide_list_producers(raw_aot, elf)
     bodies=replace_once(bodies,'void unit_0005(Cpu &c,unsigned e,unsigned d) {','void unit_0005(Cpu &c,unsigned e,unsigned d) {\n if(e==24){caps(c,d);return;}if(e==39){fill(c,d);return;}')
     bodies=replace_once(bodies,'if(e==270) {c.pc=c.r[31].w[0];return;}','if(e==270) {if(packet_mode)strip(c,d);else c.pc=c.r[31].w[0];return;}')
     for pc,seam in ((0x317488,'allocation_ready'),(0x312ec8,'recipe_enter'),(0x313558,'recipe_return'),(0x317490,'allocation_retire')):

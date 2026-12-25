@@ -262,6 +262,13 @@ void main() {
     vec3 c;
     uvec2 size = uvec2(blit.width,blit.height);
     uvec2 out_size = uvec2(blit.out_width,blit.out_height);
+#ifdef AT1_DOUBLE_ONLY
+    // Use exactly the same resolve arithmetic as the general program.
+    // The host proves the 2:1 relation; the constant mode avoids retaining
+    // unrelated reconstruction paths in the fragment program.
+    uvec2 pixel = uvec2(clamp(floor(uv * vec2(out_size)), vec2(0.0), vec2(out_size) - 1.0));
+    output_color = vec4(clamp(resolve_four(pixel,size,out_size,0u),vec3(0.0),vec3(1.0)),1.0);
+#else
     if (blit.resolve_mode == RESOLVE_EXACT_AREA || blit.resolve_mode == RESOLVE_EXACT_DOUBLE ||
         blit.resolve_mode == RESOLVE_EXACT_FIVE_FOUR || blit.resolve_mode == RESOLVE_EXACT_THREE_TWO) {
         output_color = vec4(clamp(output_resolve(uv,size,out_size),vec3(0.0),vec3(1.0)),1.0);
@@ -279,4 +286,5 @@ void main() {
     else c = scene(uv);
     if ((blit.options & LOOK_EDGE_AA) != 0u) c = edge_aa(uv,c);
     output_color = vec4(clamp(c,vec3(0.0),vec3(1.0)),1.0);
+#endif
 }

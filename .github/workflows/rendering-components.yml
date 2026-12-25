@@ -119,6 +119,8 @@ jobs:
         run: |
           suites=(
             tests/build_tools/test_ci_vulkan_runtime.py
+            tests/build_tools/test_aot_stage.py
+            tests/build_tools/test_native_plan_navigation.py
             tests/ui/test_native_dialogue_ink.py
             tests/ui/test_native_text_flow.py
             tests/ui/test_native_utf8.py
@@ -129,8 +131,18 @@ jobs:
             tests/rendering/effects/test_native_effect_geometry.py
             tests/rendering/presentation/test_visual_state.py
             tests/rendering/presentation/test_visual_clock.py
+            tests/rendering/presentation/test_optional_overlay.py
             tests/rendering/geometry/test_continuous_animation.py
             tests/rendering/materials/test_native_pc_material.py
+            tests/rendering/materials/test_texture_surface_budget.py
+            tests/audio/test_pcm_capture.py
+            tests/audio/test_wavcheck_diagnostics.py
+            tests/rendering/presentation/test_title_strip_receipt.py
+            tests/runtime/test_mmi_wrap.py
+            tests/test_benchmark_native_qhd_draw.py
+            tests/test_profile_start.py
+            tests/test_retail_workload_clock.py
+            tests/resources/test_loose_resources.py
           )
           if [[ "$FULL" == true ]]; then
             suites+=(
@@ -254,7 +266,7 @@ jobs:
       - name: Install test runner
         run: python -m pip install 'pytest==8.4.2'
       - name: Install SDL2 for host timing, settings and mouse routes
-        if: matrix.name == 'runtime-a' || matrix.name == 'owners-2'
+        if: matrix.name == 'runtime-a'
         run: |
           if ! pkg-config --exists sdl2; then
             sudo apt-get update -qq
@@ -346,6 +358,7 @@ jobs:
               tests/runtime/test_native_lzr.py
               tests/test_native_system_page.py
               tests/ui/test_native_dialogue_recovery.py
+              tests/ui/test_dialogue_prose_corpus.py
               tests/ui/test_native_name_source.py
               tests/rendering/effects/test_retail_effect_author.py
               tests/rendering/textures/test_native_hip_textures.py
@@ -372,6 +385,7 @@ jobs:
               tests/rendering/geometry/test_native_primitive_source.py
               tests/rendering/resources/test_vram_retirement.py
               tests/build_tools/test_game_source_bindings.py
+              tests/build_tools/test_native_compilation_cli.py
               tests/build_tools/test_at1_sha256.py
               tests/ui/test_hud_layout.py::test_edited_hud_layout_consumers
               tests/ui/test_authored_encounter_atlas.py
@@ -523,7 +537,13 @@ jobs:
       - name: Verify native resources and material pixels
         if: matrix.group == 'vulkan-and-resources'
         run: |
-          python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py \
+          # The seal fixture compiles the full painter, then executes real
+          # software Vulkan. Avoid competing with the resource suite's four
+          # compiler jobs and keep the original per-test deadlines.
+          status=0
+          python -m pytest -q --capture=tee-sys tests/rendering/textures/test_scene_texture_seal.py \
+            --junitxml="$RUNNER_TEMP/native-gpu-seal.xml" || status=1
+          python -m pytest -q tests/rendering/materials/test_engine_vertex_reuse.py \
             tests/rendering/materials/test_engine_scene_material_vulkan.py \
             tests/rendering/presentation/test_native_rgb_surface_vulkan.py \
             --junitxml="$RUNNER_TEMP/native-gpu.xml" &
@@ -531,7 +551,6 @@ jobs:
           python -m pytest -q tests/rendering/resources/test_native_resource_runtime.py \
             --junitxml="$RUNNER_TEMP/native-gpu-resources.xml" &
           resource_pid=$!
-          status=0
           wait "$material_pid" || status=1
           wait "$resource_pid" || status=1
           exit "$status"
@@ -615,6 +634,7 @@ jobs:
           name: native-gpu-${{ matrix.group }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}/native-gpu.xml
+            ${{ runner.temp }}/native-gpu-seal.xml
             ${{ runner.temp }}/native-gpu-resources.xml
             ${{ runner.temp }}/native-effect-gpu.xml
             ${{ runner.temp }}/native-effect-family-gpu.xml

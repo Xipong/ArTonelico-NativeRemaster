@@ -44,7 +44,7 @@ bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,const HeldCanvas
 
 bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
         const ::at1::vulkan_scene::VisualTarget &output,SceneDepth &scratch,scene_snapshot_batch::Rect area,
-        std::optional<scene_snapshot_batch::Rect> previous_suffix,bool retained_depth) {
+        std::optional<scene_snapshot_batch::Rect> previous_suffix,bool retained_depth,bool seed_depth_current) {
     const bool retain_exact=retained_depth && seed.exact_float_view && seed.z24_range;
     // A clipped Field seed is stored at image origin. A previously painted
     // target needs only the intersection of its disturbed area and that
@@ -56,6 +56,16 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     } else if(!area.area())area={0,0,output.layout().width,output.layout().height};
     const At1VkExtent3D extent{area.w,area.h,1};
     const At1VkOrigin3D destination{area.x,area.y,0};
+    // The completed exclusive visual target already owns all of this seed's
+    // depth. Its previous suffix consumed and wrote color only. Preserve
+    // that exact owner, including a deferred integer clear or export state.
+    if (seed_depth_current) {
+        if (!previous_suffix || patch.area() || !retained_depth)
+            throw std::logic_error("Invalid retained source depth certificate");
+        if(area.area())
+            copy_seed_attachments(encoder,extent,{{{seed.color,output.color()}}},destination,destination);
+        return true;
+    }
     if(seed.exact && !scratch.integer) {
         // A clipped import preserves the initialized surroundings. A whole
         // independent raw seed overwrites the new allocation completely.
@@ -711,9 +721,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     // A clipped Field prefix preserves the untouched R32 of this completed
     // output, independently of any intervening output or source recording.
     if (room_background && prior_room.background.lock()==room_background &&
+        prior_room.seed_revision==room_background->revision &&
         (!field_patch.area() || (retained_depth &&
             initial->exact_float_view && initial->z24_range && !raw_depth_pending(initial->authority))))
         previous_suffix=prior_room.suffix;
+    const bool seed_depth_current=(source_background || world_prefix.restore) && previous_suffix && retained_depth &&
+        prior_room.color_only_seed;
     if (source_background) {
         // Screen bounds already include every raster draw. The World and
         // Canvas recorders add their sampled footprints as they execute.
@@ -968,7 +981,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // which can already belong to a newer bank.
             copy_seed_attachments(encoder,{width,height,1},{{{initial->color,output.color()}}});
         } else if (initial) {
-            if (!record_motion_seed(encoder,*initial,output,replay_depth,patch,previous_suffix,retained_depth)) throw std::runtime_error("Cannot restore retained motion seed");
+            if (!record_motion_seed(encoder,*initial,output,replay_depth,patch,previous_suffix,retained_depth,seed_depth_current)) throw std::runtime_error("Cannot restore retained motion seed");
         }
     }
     // The current output's certificates come from its seed/clear or its
@@ -1594,6 +1607,23 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (suffix && suffix->area()<pixels/2 && room_background) {
             paint->room.background=room_background;
             paint->room.suffix=*suffix;
+            paint->room.seed_revision=room_background->revision;
+            // A submitted full World prefix supplies the same immutable
+            // depth as a direct feedback seed. Its leading World writers
+            // are already inside the background: prove only the suffix.
+            // Clipped Screen prefixes still use ordinary repair.
+            const bool full_world=world_prefix.key &&
+                at1VkTextureGetWidth(room_background->color)==width &&
+                at1VkTextureGetHeight(room_background->color)==height;
+            paint->room.color_only_seed=(full_world || (source_background && !authored_depth_actions)) &&
+                std::ranges::all_of(actions.subspan(suffix_begin),[](const auto &action) {
+                    if(std::holds_alternative<Canvas>(action) || std::holds_alternative<Copy>(action))return true;
+                    const auto *draw=std::get_if<Draw>(&action);
+                    if(!draw)return false;
+                    const auto &look=draw->run.look;
+                    return !look.ztest && !look.zwrite && !look.two_pass && !look.sloped_depth &&
+                        !look.live_exact_depth && !look.ct24_depth_sprite;
+                });
         }
         paint->damage=damage;
         if (previous_suffix && suffix) {

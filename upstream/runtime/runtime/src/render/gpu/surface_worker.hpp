@@ -20,6 +20,11 @@ public:
     struct Acquisition {
         At1VkSurfaceTexture image = AT1_VK_SURFACE_TEXTURE_INIT;
         Clock::duration elapsed{};
+        bool drawable_ready() const noexcept {
+            return image.texture &&
+                (image.status==At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal ||
+                 image.status==At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal);
+        }
     };
     struct Completion {
         At1VkStatus status{};
@@ -82,6 +87,15 @@ public:
     std::optional<At1VkSurfaceGetCurrentTextureStatus> acquired_status() const {
         if (phase_.load(std::memory_order_acquire) == Phase::acquired) return acquisition_.image.status;
         return {};
+    }
+    bool drawable_ready() const {
+        return phase_.load(std::memory_order_acquire)==Phase::acquired && acquisition_.drawable_ready();
+    }
+    std::optional<Acquisition> take_failed_acquisition() {
+        // A returned status is not a drawable. Retire a failed acquisition
+        // without waiting for the frame cap or a native recording credit.
+        if (phase_.load(std::memory_order_acquire)!=Phase::acquired || acquisition_.drawable_ready()) return {};
+        return take_image();
     }
     void configure(At1VkSurface surface, const At1VkSurfaceConfiguration &config, std::uint64_t frame = 0) {
         frame_ = frame;

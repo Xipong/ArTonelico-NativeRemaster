@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 using ps2::renderer::WorldRetirements;
 using ps2::renderer::WorldRetirementLookup;
@@ -24,22 +25,27 @@ void parity() {
     for(unsigned size=0;size<=WorldRetirements::capacity;++size) {
         for(unsigned iteration=0;iteration<96;++iteration) {
             WorldRetirements batch;
+            std::vector<std::pair<std::uint32_t,std::uint32_t>> expected;
             for(unsigned i=0;i<size;++i) {
                 const auto base=i%3==0 ? UINT32_MAX-255u : 0u;
                 const auto begin=base+(next(seed)>>24);
                 const auto bytes=(next(seed)>>24)%24;
+                expected.emplace_back(begin,bytes);
                 assert(batch.append(begin,bytes,{i+1,100-i}));
             }
             if(size==WorldRetirements::capacity)assert(!batch.append(24,16,{}));
             const WorldRetirementLookup lookup(batch);
             assert(batch.ranges().size()==size);
             for(unsigned i=0;i<size;++i) {
+                assert(batch.ranges()[i].begin==expected[i].first && batch.ranges()[i].bytes==expected[i].second);
                 assert(batch.ranges()[i].retired.epoch==i+1);
                 assert(batch.ranges()[i].retired.time_ns==100-i);
             }
             for(std::uint32_t j=0;j<320;++j)
                 for(auto address:{j,UINT32_MAX-j,next(seed)})
-                    assert(lookup.contains(address)==original_contains(batch,address));
+                    assert(lookup.contains(address)==std::any_of(expected.begin(),expected.end(),[address](auto range){
+                        return address>=range.first && std::uint64_t(address)<std::uint64_t(range.first)+range.second;
+                    }));
         }
     }
 

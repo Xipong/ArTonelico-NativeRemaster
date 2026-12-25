@@ -712,7 +712,7 @@ void reset() {
     g_bit = g_out_pos = 0;
     g_ctrl = g_result = g_command = 0;
     g_last = -1;
-    g_busy = g_decoding = false;
+    g_busy = g_decoding = g_starved = false;
     std::memcpy(g_intra_iq, kDefaultIntra, 64);
     std::fill(std::begin(g_nonintra_iq), std::end(g_nonintra_iq), 16);
     std::memset(g_vqclut, 0, sizeof g_vqclut);

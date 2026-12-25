@@ -133,7 +133,7 @@ std::mutex pc_settings_text_mutex;
 std::shared_ptr<const PcSettingsText> pc_settings_text;
 constexpr std::uint32_t extra_bytes = 192, magic = 0x34504353;
 constexpr std::uint32_t root_offset = 128, child_offset = 48, widget_bytes = 48;
-static_assert(child_offset+widget_bytes+4<=root_offset);
+static_assert(child_offset+widget_bytes+4<=root_offset && root_offset+widget_bytes+4<=extra_bytes);
 constexpr unsigned rows = ::at1::pc_settings::row_count;
 constexpr unsigned text_lines = rows + 2;
 constexpr unsigned help_index = rows + 1, entry_index = text_lines, exit_index = entry_index+1;
@@ -482,7 +482,7 @@ void reserve_page(Cpu &c, const PageBinding &b) {
     const auto sp = c.r[29].w[0];
     const auto state = view();
     if (!state.view.available || !help_layout_valid(b) ||
-        root_offset+widget_bytes+4>extra_bytes || c.r[29].d[0] != sp ||
+        c.r[29].d[0] != sp ||
         (c.r[31].d[0] != b.wrapper_caller && (c.r[31].d[0]!=b.title_wrapper_caller || !title_options_origin(sp,b))) || c.r[28].d[0] != b.global_pointer ||
         sp < b.owner_bytes + extra_bytes || sp - b.owner_bytes - extra_bytes < b.stack_floor ||
         (sp & 15u) ||
@@ -990,7 +990,24 @@ bool audio_device_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
         return rasterize_japanese_pc_glyph(U'?',out);
     }
     if(face && face(scalar,out))return true;
-    if(rasterize_japanese_pc_glyph(scalar,out))return true;
+    if(rasterize_japanese_pc_glyph(scalar,out)) {
+        // Keep the authenticated retail ink and its advances, but match the
+        // PC page's coverage lattice. A mixed-density canvas cannot submit.
+        at1::native_ui::Glyph probe;
+        if(face && face(U'?',probe) && probe.high) {
+            auto high=std::make_shared<at1::native_ui::HighGlyph>();
+            for(unsigned y=0;y<24;++y)for(unsigned x=0;x<24;++x) {
+                const auto a=(out.alpha4[y*12+x/2]>>((x&1)*4))&15;
+                const auto packed=std::uint8_t(a|(a<<4));
+                for(unsigned dy=0;dy<4;++dy) {
+                    const auto i=(y*4+dy)*48+x*2;
+                    (*high)[i]=(*high)[i+1]=packed;
+                }
+            }
+            out.high=std::move(high);
+        }
+        return true;
+    }
     return face && face(U'?',out);
 }
 
@@ -1200,17 +1217,22 @@ PageScene page_scene(const Cpu &cpu,const PageBinding &b,const PreparedPage &pag
         return pc::Rect{16*(x+p.x+(int(p.width)-w)/2),16*(y+p.y+(int(p.height)-h)/2),16*w,16*h};
     };
     const auto plate=[&](Plate p,bool selected=false) {
-        pc::nine_slice(out,b.pc_skin.data()+(selected?pc::selection_art:pc::plate_art),scaled(p),selected);
+        const auto geometry=scaled(p);
+        pc::nine_slice(out,b.pc_skin.data()+(selected?pc::selection_art:pc::plate_art),geometry,selected);
+        // Match the root retail-panel policy: a fully opaque glyph run may
+        // precede the end of the plate scale animation. The settled hit rect
+        // is not owned until the actual painted plate occupies it.
+        return geometry.width==16*p.width && geometry.height==16*p.height;
     };
     const auto bezel=[&](Plate p) {
         pc::horizontal_slice(out,b.pc_skin.data()+pc::bezel_art,fixed(p));
     };
     if(model.root) {
         const auto action=[&](Plate p,unsigned row) {
-            plate(p);
+            const bool settled=plate(p);
             if(model.selected==row)plate(p,true);
             bezel(p);
-            if(pointer)pointer->bounds[row-first_pc_row]=bounds(p);
+            if(pointer && settled)pointer->bounds[row-first_pc_row]=bounds(p);
         };
         action(pc_entry_plate(model.exit_available),first_pc_row);
         if(model.exit_available)action(exit_plate,exit_row);
@@ -1219,8 +1241,8 @@ PageScene page_scene(const Cpu &cpu,const PageBinding &b,const PreparedPage &pag
     const auto &layout=model.controls;
     for(unsigned i=0;i<layout.count;++i) {
         const auto row=child_plate(i);
-        plate(row);
-        if(pointer)pointer->bounds[i]=bounds(row);
+        const bool settled=plate(row);
+        if(pointer && settled)pointer->bounds[i]=bounds(row);
     }
     const auto help=help_plate(b);
     plate(help);
@@ -1237,7 +1259,10 @@ PageScene page_scene(const Cpu &cpu,const PageBinding &b,const PreparedPage &pag
         r.width=scale(s.width)*16;
         r.height=scale(s.height,true)*16;
         out.push_back({s,r,pc::SpriteMode::mirrored,true});
-        if(pointer) {
+        // The mirrored arrow uses scaled source extents. Do not publish a
+        // full-size arrow pair while either it or its owning plate is moving.
+        if(pointer && pointer->bounds[model.selected]!=std::array<int,4>{} &&
+           r.width==16*right.width && r.height==16*right.height) {
             pointer->arrow_row=model.selected;
             pointer->arrows={bounds(left),bounds(right)};
         }

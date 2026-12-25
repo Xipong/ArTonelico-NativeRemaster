@@ -126,3 +126,28 @@ def test_diagnostic_stage_is_prefix_of_the_same_compiler(compilation):
     with pytest.raises(ValueError, match='incomplete native compilation'):
         stage.validate_compilation_record(prefix.record)
     stage.validate_compilation_record(prefix.record, complete=False)
+
+def test_raw_receipt_admission_uses_captured_bytes(tmp_path, monkeypatch):
+    from native_compilation import read_translation
+
+    elf = ROOT / 'game-data/boot.elf'
+    if not elf.is_file():
+        pytest.skip('requires the retail ELF')
+    files = {'units.hpp': b'// header', 'unit_0000.cpp': b'// body'}
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(data)
+    proof = tmp_path / stage.RAW_RECEIPT
+    proof.write_bytes(b'{broken receipt')
+    valid = json.dumps({'format': 'at1-raw-ee-translation-v1',
+                        'files': stage.file_hashes(files),
+                        'inputs': {'elf': stage.ELF_SHA256, 'translator': '0' * 64}})
+    read_inputs = stage.read_inputs
+
+    def replace_after_capture(folder):
+        captured = read_inputs(folder)
+        proof.write_text(valid, encoding='utf-8')
+        return captured
+
+    monkeypatch.setattr(stage, 'read_inputs', replace_after_capture)
+    with pytest.raises(ValueError):
+        read_translation(tmp_path, elf)

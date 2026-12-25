@@ -116,7 +116,7 @@ void commit_recipe_heading(const Cpu &c,std::uint32_t pc) {
 }
 bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
                            std::size_t row,Bytes bytes,unsigned max_width=0,
-                           std::span<const std::uint8_t> original={},unsigned cell_limit=0);
+                           std::span<const std::uint8_t> original={},unsigned shared_cell=0,bool allow_empty=false);
 
 bool draw_recipe_heading(const Cpu &c,std::uint32_t o,const RecipeMessage &h) {
     return draw_composed_heading(c,o,h.source,h.format,h.ru,0,h.jp);
@@ -281,6 +281,58 @@ std::size_t take_recipe_copy(const Cpu &c,std::uint32_t source,Bytes &jp,Bytes &
     if(!equal(t.source,t.original) || !equal(n.source,n.original))return state.targets.size();
     jp=std::move(r.jp);ru=std::move(r.ru);return r.format;
 }
+// Common inventory receipt producer, distinct from field pickup badge
+// formatting. Capture its item-name operand before the stock sprintf, then
+// consume only the resulting, proven copy. The item/menu state and JP buffer
+// are never overwritten by the localized text.
+constexpr unsigned receipt_format=0xa2d0b0;
+bool receipt_code() {
+    return ld32(0x2c5290)==0x27bdfee0 && ld32(0x2c52cc)==0x0c0b6079 &&
+        ld32(0x2c52d4)==0x0040302d && ld32(0x2c52d8)==0x03a0202d &&
+        ld32(0x2c52dc)==0x3c0500a3 && ld32(0x2c52e0)==0x0c0f5a46 &&
+        ld32(0x2c52e4)==0x24a5d0b0 && ld32(0x2c5324)==0x03a0202d &&
+        ld32(0x2c533c)==0x0c04fcf0 && ld32(0x2c5340)==0x240a0001;
+}
+void receipt_observe(const Cpu &c,unsigned pc) {
+    auto &p=state.receipt;
+    const auto sp=c.r[29].w[0],owner=c.r[17].w[0];
+    if(pc==0x2c5344) {
+        if(p.cpu==&c && p.sp==sp)p={};
+        return;
+    }
+    if(pc==0x2c533c) {
+        if(p.cpu!=&c || p.sp!=sp || p.owner!=owner || !receipt_code() ||
+           c.r[31].d[0]!=0x2c5344 || c.r[4].d[0]!=sp || c.r[5].d[0]!=6 ||
+           c.r[10].d[0]!=1 || !equal(sp,p.jp))p={};
+        else p.enqueued=true;
+        return;
+    }
+    p={};
+    if(state.mode!=at1_text::Mode::present || !state.proportional || !receipt_code() ||
+       c.r[28].d[0]!=0xa7ea70 || c.r[31].d[0]!=0x2c52e8 || (sp&15) ||
+       !span(sp,288) || !span(owner,0x7306) || c.r[4].d[0]!=sp ||
+       c.r[5].d[0]!=receipt_format || c.r[6].d[0]!=c.r[2].d[0])return;
+    const auto name=c.r[6].w[0];const auto format=find_source(receipt_format),n=find_source(name);
+    if(format==state.targets.size() || n==state.targets.size())return;
+    const auto &fmt=state.targets[format],&item=state.targets[n];
+    if(fmt.external || fmt.format!=1 || item.external || item.format || !item.controls.empty() ||
+       !recipe_plain_name(item.original) || !recipe_plain_name(item.target))return;
+    const std::array<const Bytes*,1> source{&item.original},target{&item.target};
+    auto jp=recipe_expand(fmt.original,source,234),ru=recipe_expand(fmt.target,target,4096);
+    if(jp.empty() || ru.empty())return;
+    p={&c,sp,owner,name,format,std::move(jp),std::move(ru),false};
+}
+std::size_t take_receipt_copy(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru) {
+    auto &p=state.receipt;
+    const auto none=state.targets.size();const auto sp=c.r[29].w[0];
+    if(p.cpu!=&c || !p.enqueued || source!=p.sp || sp+128!=p.sp ||
+       !span(sp,128) || ld64(sp+104)!=0x13f3d8 || ld64(sp+112)!=0x2c5344 || !copy_frame(c))return none;
+    auto witness=std::move(p);p={};
+    if(!receipt_code() || witness.format!=find_source(receipt_format) || witness.format==none ||
+       find_source(witness.name)==none || !equal(source,witness.jp))return none;
+    jp=std::move(witness.jp);ru=std::move(witness.ru);return witness.format;
+}
+
 // Field pickups keep the retail formatter and both strcpy calls, which
 // still execute with their original operands. The only substitution is the
 // derived layout consumed by the existing copied-dialogue owner.
@@ -362,22 +414,17 @@ void pickup_observe(const Cpu &c,unsigned pc) {
         if(!capture_badge(c,pc,p))p={};
         return;
     }
-    // A conversation topic uses two independent ELF keys. The card reward
-    // uses a bare name. Both are formatted directly in the caller's frame.
-    if(pc==0x1beaac || pc==0x2c52e0) {
+    // A conversation topic uses two independent ELF keys from the same record.
+    if(pc==0x1beaac) {
         p={};
-        const bool topic=pc==0x1beaac;
-        if(!span(sp,topic?432:256) || ra!=pc+8 || ld32(pc)!=0x0c0f5a46 ||
-           a0!=sp+(topic?176:0) || a1!=(topic?pickup_topic:pickup_item))return;
-        if(topic) {
-            const auto row=c.r[15].w[0];
-            if(ld32(pc+4)!=0x8de70018 || row<0x7361b0 || row>=0x7361b0+254*28 ||
-               (row-0x7361b0)%28 || ld32(row+24)!=c.r[7].w[0] || ld16(row)>=8 ||
-               ld32(0x6f2028+4*ld16(row))!=c.r[6].w[0] || ld32(0x1beb14)!=0x0c066ff5)return;
-            p.speaker=c.r[6].w[0];
-        } else if(ld32(pc+4)!=0x24a5d0b0)return;
-        p.cpu=&c;p.sp=sp;p.dest=a0;p.show=topic?0x1beb1c:0x2c5344;
-        p.name=c.r[topic?7:6].w[0];
+        const auto row=c.r[15].w[0];
+        if(!span(sp,432) || ra!=pc+8 || ld32(pc)!=0x0c0f5a46 ||
+           a0!=sp+176 || a1!=pickup_topic ||
+           ld32(pc+4)!=0x8de70018 || row<0x7361b0 || row>=0x7361b0+254*28 ||
+           (row-0x7361b0)%28 || ld32(row+24)!=c.r[7].w[0] || ld16(row)>=8 ||
+           ld32(0x6f2028+4*ld16(row))!=c.r[6].w[0] || ld32(0x1beb14)!=0x0c066ff5)return;
+        p.cpu=&c;p.sp=sp;p.dest=a0;p.show=0x1beb1c;
+        p.speaker=c.r[6].w[0];p.name=c.r[7].w[0];
     }
     if(p.cpu!=&c)return;
     if(pc==0x19bef8) {
@@ -398,7 +445,7 @@ void pickup_observe(const Cpu &c,unsigned pc) {
         return;
     }
     if(pc==0x19bf4c || pc==0x19bf84 || pc==0x19bf9c ||
-       pc==0x1beaac || pc==0x2c52e0 || pc==0x2db0d0) {
+       pc==0x1beaac || pc==0x2db0d0) {
         const bool full=pc==0x19bf4c,plural=pc==0x19bf84,topic=pc==0x1beaac;
         const bool field=full || plural || pc==0x19bf9c;
         if(field) {
@@ -463,7 +510,7 @@ std::size_t take_pickup_copy(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru) {
     auto &p=state.pickup;
     const auto sp=c.r[29].w[0];
     const auto none=state.targets.size();
-    const bool direct=p.show==0x2c5344 || p.show==0x2db10c;
+    const bool direct=p.show==0x2db10c;
     const auto frame=direct?128u:160u;
     if(p.cpu!=&c || !p.popup || source!=p.dest || sp+frame!=p.sp || !span(sp,frame) ||
        ld64(sp+104)!=0x13f3d8 || ld64(sp+112)!=(direct?p.show:0x19c018) ||
@@ -476,10 +523,11 @@ std::size_t take_pickup_copy(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru) {
 }
 bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
                            std::size_t row,Bytes bytes,unsigned max_width,
-                           std::span<const std::uint8_t> original,unsigned cell_limit) {
+                           std::span<const std::uint8_t> original,unsigned shared_cell,bool allow_empty) {
     const auto sp=c.r[29].w[0];
     if(!binding() || c.r[28].w[0]!=0xa7ea70 || !state.composed_saved.empty() ||
-       state.scopes.size()>=64 || bytes.size()>511 || !recipe_plain_name(bytes))return false;
+       state.scopes.size()>=64 || bytes.size()>511 ||
+       (!recipe_plain_name(bytes) && !(allow_empty && bytes==Bytes{0})))return false;
     Target draw;draw.source=source;draw.target=std::move(bytes);
     for(std::uint32_t i=0;i+1<draw.target.size();i+=2)draw.ordinary.push_back(i);
     if(!admission(draw,o))return false;
@@ -495,15 +543,20 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
             const auto metric=glyph_metric(code);
             units+=metric==state.metrics.end()?24u:unsigned(metric->second.advance);
         }
-        cell_limit=max_width*24/units;
-        if(!cell_limit)return false;
-    }
-    if(cell_limit) {
-        const auto fitted=std::min(cell,cell_limit);
+        const auto fitted=std::min(cell,max_width*24/units);
+        if(!fitted)return false;
         if(fitted!=cell) {
             scope.caption_cell=cell;
             scope.caption_anchor=ld32(o+8);
             cell=fitted;
+        }
+    }
+    if(shared_cell) {
+        if(shared_cell>cell)return false;
+        if(shared_cell!=cell) {
+            scope.caption_cell=cell;
+            scope.caption_anchor=ld32(o+8);
+            cell=shared_cell;
         }
     }
     if(!span(draw.pointer,draw.target.size()))return false;
@@ -521,58 +574,80 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
     return true;
 }
 
-// 31ce44 reads the short description through the song handle, then copies
-// the first 20 bytes and the remainder into separate Type 15 text objects.
-// Recover the original key from that handle, never from a matching substring.
-bool begin_song_description(const Cpu &c,unsigned o) {
-    constexpr unsigned panel=0x41be30,first=panel+0x120,second=first+48;
-    const auto widget=c.r[21].w[0],sp=c.r[29].w[0];
-    if((widget!=first && widget!=second) || state.mode!=at1_text::Mode::present || !state.proportional ||
+// The stock song panel copies the first ten Japanese glyphs into one
+// buffer and the remainder into the next. Neither widget then carries an
+// ELF source pointer. Rejoin only after checking BOTH buffers against the
+// selected catalogue record. Lay out the translated whole, not two guessed
+// fragments; both stock text rows retain their positions and font height.
+struct SongDescriptionRows { std::array<Bytes,2> rows; unsigned cell{}; };
+SongDescriptionRows song_description_rows(const Target &target,unsigned cell,unsigned width) {
+    const auto n=target.ordinary.size();
+    if(!n || n>255 || target.target.size()!=2*n+1 || !recipe_plain_name(target.target))return {};
+    std::array<unsigned,256> advances{};
+    for(std::size_t i=0;i<n;++i) {
+        const auto pair=std::uint16_t(target.target[2*i]*256u+target.target[2*i+1]);
+        const auto metric=glyph_metric(pair);
+        advances[i+1]=advances[i]+(metric==state.metrics.end()?24u:unsigned(metric->second.advance));
+    }
+    const auto units=[&](std::size_t lo,std::size_t hi) {return lo==hi?0u:24+advances[hi-1]-advances[lo];};
+    const auto fitted=[&](unsigned units) {return units?std::min(cell,width*24/units):cell;};
+    if(fitted(units(0,n))==cell)return {{target.target,Bytes{0}},cell};
+    std::size_t split=0;unsigned best=0,best_units=~0u;
+    // Prefer a whole-word split that retains a readable common cell. If an
+    // unbroken word is too long, the same general glyph fallback is used.
+    std::size_t glyph_split=0;unsigned glyph_best=0,glyph_units=~0u;
+    for(std::size_t i=1;i<n;++i) {
+        const auto widest=std::max(units(0,i),units(i,n));
+        const auto fit=fitted(widest);
+        if(fit>glyph_best || (fit==glyph_best && widest<glyph_units)) {
+            glyph_split=i;glyph_best=fit;glyph_units=widest;
+        }
+        const auto pair=std::uint16_t(target.target[2*i-2]*256u+target.target[2*i-1]);
+        if((pair==flow::ui_plain_space || pair==0x8140) && (fit>best || (fit==best && widest<best_units))) {
+            split=i;best=fit;best_units=widest;
+        }
+    }
+    if(!split || best*4<glyph_best*3){split=glyph_split;best=glyph_best;}
+    if(!split || !best)return {};
+    Bytes left(target.target.begin(),target.target.begin()+2*split);left.push_back(0);
+    Bytes right(target.target.begin()+2*split,target.target.end());
+    return {{std::move(left),std::move(right)},best};
+}
+
+bool begin_song_description(const Cpu &c,std::uint32_t o) {
+    constexpr unsigned list=0x41be30,first=list+6*48,second=first+48;
+    const auto sp=c.r[29].w[0],widget=c.r[21].w[0];
+    if(state.mode!=at1_text::Mode::present || !state.proportional || (widget!=first && widget!=second) ||
        c.r[31].w[0]!=0x117640 || o!=sp+464 || !span(sp,2272) ||
        ld64(sp+2216)!=0x1163f4 || ld64(sp+2256)!=0x31d164 ||
-       ld32(0x31ce44)!=0x0c061f91 || ld32(0x31d15c)!=0x0c0458ec)return false;
-    const auto owner=ld32(sp+2176); // saved S4 of 116588
-    if(!span(owner,0x8c8))return false;
-    const auto handle=ld32(owner+0x88c);
-    if(handle<0xd048a8 || handle>=0xd048a8+105*12 || (handle-0xd048a8)%12)return false;
-    const unsigned id=ld16(handle+4),record=0x70b118+144*id;
-    if(id>=105 || handle!=0xd048a8+12*id || ld32(handle)!=record ||
-       ld32(panel+0xa8)!=ld32(record))return false;
-    const auto row=find_source(ld32(record+132));
+       ld32(0x31ce44)!=0x0c061f91 || ld32(0x31ce60)!=0xa1cf0000 ||
+       ld32(0x31d15c)!=0x0c0458ec || ld32(list)!=0x411020 || ld32(list+16)!=306 ||
+       ld32(first)!=0xc265b0 || ld32(second)!=0xc265b0 ||
+       ld16(first+12)!=15 || ld16(second+12)!=15 || ld16(first+4)!=12 || ld16(second+4)!=12 ||
+       ld16(first+6)!=55 || ld16(second+6)!=79 || ld8(o+4)!=16 || ld16(o+20) || ld16(o+26) ||
+       ld16(o+22)!=288 || ld16(o+24)!=288 || ld8(o+30)!=100 || ld8(o+31)!=255 ||
+       ld16(o+48) || ld16(o+174)!=100 || ld16(o+176)!=100)return false;
+    const auto owner64=ld64(sp+2176);
+    if(owner64>=kRamSize || !span(unsigned(owner64),2256))return false;
+    const auto owner=unsigned(owner64),selection=ld32(owner+2188);
+    if(!span(selection,6))return false;
+    const auto song=ld16(selection+4);
+    if(song>=105)return false;
+    const auto src=ld32(0x70b118+144*song+132);const auto row=find_source(src);
     if(row==state.targets.size())return false;
-    const auto &song=state.targets[row];
-    const auto a=owner+0x896,b=owner+0x8ab;
-    if(song.external || song.format || !song.controls.empty() || !recipe_plain_name(song.target) ||
-       song.original.size()<=21 || song.original.size()>53 ||
-       !equal(a,std::span(song.original).first(20)) || ld8(a+20) ||
-       !equal(b,std::span(song.original).subspan(20)) ||
-       ld32(first+24)!=a || ld32(second+24)!=b || ld32(o)!=(widget==first?a:b) ||
-       ld32(first+4)!=0x37000c || ld32(second+4)!=0x4f000c || ld16(panel+0x184)!=206 ||
-       ld32(panel+16)!=306 || ld16(first+12)!=15 || ld16(second+12)!=15 ||
-       ld16(o+22)!=288 || ld16(o+24)!=288 ||
-       ld8(o+30)!=100 || ld8(o+31)!=255 || ld16(o+26) || (ld8(o+4)&15) ||
-       ld16(o+174)!=100 || ld16(o+176)!=100)return false;
-
-    // First baseline ends before GD. The lower one spans the card. Choose
-    // one scale for both runs, reserving a full final quad on each line.
-    const auto tokens=plain_tokens(song,24,true,flow::Wrap::readable);
-    if(!tokens || tokens->size()<3)return false;
-    const auto &run=*tokens;
-    unsigned total=24;
-    for(std::size_t i=0;i+1<run.size();++i)total+=run[i].advance;
-    unsigned prefix=0,cell=0,split=0;
-    for(std::size_t i=1;i+1<run.size();++i) {
-        prefix+=run[i-1].advance;
-        if(!run[i].space || run[i-1].link || run[i].join_space)continue;
-        const unsigned upper=prefix-run[i-1].advance+24,lower=total-prefix-run[i].advance;
-        const auto fit=std::min(190u*16*24/upper,282u*16*24/lower);
-        if(fit>cell){cell=fit;split=run[i].offset;}
-    }
-    if(!cell)return false;
-    auto bytes=song.target;
-    if(widget==first){bytes.resize(split);bytes.push_back(0);}
-    else bytes.erase(bytes.begin(),bytes.begin()+split+2);
-    return draw_composed_heading(c,o,ld32(o),row,std::move(bytes),0,{},cell);
+    const auto &target=state.targets[row];
+    if(target.external || target.format || !target.controls.empty() || !recipe_plain_name(target.original) ||
+       target.original.size()>80)return false;
+    const auto left=owner+2198,right=owner+2219;
+    const auto split=std::min<std::size_t>(20,target.original.size()-1);
+    if(ld32(first+24)!=left || ld32(second+24)!=right || ld32(o)!=(widget==first?left:right) ||
+       !equal(left,std::span(target.original).first(split)) || ld8(left+split)!=0 ||
+       !equal(right,std::span(target.original).subspan(split)))return false;
+    // Stock panel 306 px with 12 px on both sides. Use the same horizontal
+    // cell for both rows; no per-song exceptions or shortened descriptions.
+    auto plan=song_description_rows(target,ld16(o+22),(ld32(list+16)-24)*16);
+    if(!plan.cell)return false;
+    return draw_composed_heading(c,o,ld32(o),row,std::move(plan.rows[widget==second]),0,{},plan.cell,true);
 }
 
 bool begin_reward_heading(const Cpu &c,std::uint32_t o) {

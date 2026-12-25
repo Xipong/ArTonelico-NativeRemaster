@@ -50,12 +50,32 @@ bool capture_caption_image(Cpu &,unsigned context,const at1_tim2_transfer::Uploa
     check(context==0 && image.valid() && image.source.native() && image.format==0);
     if ((image.source.object>>48)==0xca14) {
         check(image.width==1024 && (image.height==128 || image.height==256));
-        unsigned ink=0;
+        // Measure the paint actually uploaded for every source caption, not
+        // only its destination quad. Padding outside the authored slot stays
+        // transparent, and the complete outline remains centered in that slot.
+        unsigned slot_width=0,slot_height=0;
+        const auto sprite=std::uint32_t(image.source.object);
+        for(const auto &widget:at1::map_captions::widgets) {
+            const auto count=widget.style==at1::map_captions::Style::town ?
+                at1::map_captions::town_names.size() : at1::map_captions::world_names.size();
+            for(unsigned index=0;index<count;++index) {
+                const auto row=at1::map_captions::caption(widget,index);
+                if(row.sprite==sprite) {slot_width=row.width*4;slot_height=row.height*4;}
+            }
+        }
+        check(slot_width && slot_height);
+        unsigned left=image.width,right=0,top=image.height,bottom=0;
         for(std::size_t i=3;i<image.pixels.size();i+=4) {
             check(image.pixels[i]<=128);
-            if(image.pixels[i])++ink;
+            if(!image.pixels[i])continue;
+            const auto x=unsigned((i/4)%image.width),y=unsigned((i/4)/image.width);
+            check(x<slot_width && y<slot_height);
+            left=std::min(left,x);right=std::max(right,x+1);
+            top=std::min(top,y);bottom=std::max(bottom,y+1);
         }
-        check(ink>0);
+        check(left<right && top<bottom);
+        check(std::abs(int(left+right)-int(slot_width))<=8);
+        check(std::abs(int(top+bottom)-int(slot_height))<=8);
         ++map_uploads;return true;
     }
     if ((image.source.object>>48)==0xca13) {
@@ -657,26 +677,28 @@ int main(int argc,char **argv)try {
         }
         check(panel_uploads==3);
     }
-    for(unsigned i=0;i<at1::map_captions::widgets.size();++i) {
-        ++cases;
-        const auto &widget=at1::map_captions::widgets[i];
-        const auto index=i==0?27u:i==5?2u:24u;
-        auto c=prepare_map(widget,index);
-        std::memcpy(before.data(),g_ram,kRamSize);auto original=c;caption_aot::retail(original);
-        std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
-        std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
-        caption_aot::native(c);
-        check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
-        const auto &draw=draws[0];
-        const auto row=at1::map_captions::caption(widget,index);
-        check((draw.paint->uv==std::array<unsigned,4>{32,32,row.width*64+32,row.height*64+32}));
-        check(draw.vertices[0].rgba==std::uint32_t(words[4]) && draw.vertices[0].rgba>>24==95);
-        check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
-        check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
-        check(c.budget==original.budget && c.pc==original.pc);
-        check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
+    for(const auto &widget:at1::map_captions::widgets) {
+        const auto count=widget.style==at1::map_captions::Style::town ?
+            at1::map_captions::town_names.size() : at1::map_captions::world_names.size();
+        for(unsigned index=0;index<count;++index) {
+            ++cases;
+            auto c=prepare_map(widget,index);
+            std::memcpy(before.data(),g_ram,kRamSize);auto original=c;caption_aot::retail(original);
+            std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
+            std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
+            caption_aot::native(c);
+            check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
+            const auto &draw=draws[0];
+            const auto row=at1::map_captions::caption(widget,index);
+            check((draw.paint->uv==std::array<unsigned,4>{32,32,row.width*64+32,row.height*64+32}));
+            check(draw.vertices[0].rgba==std::uint32_t(words[4]) && draw.vertices[0].rgba>>24==95);
+            check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
+            check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
+            check(c.budget==original.budget && c.pc==original.pc);
+            check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
+        }
     }
-    check(map_uploads==3);
+    check(map_uploads==2*at1::map_captions::world_names.size()+at1::map_captions::town_names.size());
     for(const auto path:{ResultPath::names,ResultPath::settled,ResultPath::animated,ResultPath::stretched}) {
         const bool stretched=path==ResultPath::stretched,name=path==ResultPath::names;
         for(unsigned i=0;i<(name?8u:1u);++i) {

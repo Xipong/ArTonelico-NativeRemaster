@@ -234,7 +234,7 @@ bool scene_requested() {
         return authored_map_selection && shown && g_picture.pointer_source==shown &&
             display_receipt.ack_source==shown && !g_present_capture.armed();
     }
-    return surface_worker->acquired_status() && host_presentation::boundary.ready();
+    return surface_worker->drawable_ready() && host_presentation::boundary.ready();
 }
 
 bool waiting_for_surface() { return surface_worker && surface_worker->busy(); }
@@ -285,6 +285,19 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
         configure_surface();
         return PictureAdmission::pending;
     }
+    // Recovery belongs to the WSI receipt, not to visual scene preparation.
+    // Do this even if the picture owner has no sample ready or the cap is
+    // closed: a failed acquisition cannot become renderable with another turn.
+    if (surface_worker) {
+        if (const auto failed=surface_worker->take_failed_acquisition()) {
+            submission_turns.cancel(SubmissionTurns::Work::visual);
+            if (failed->image.texture) surface_worker->discard(failed->image.texture);
+            require_live_device();
+            note_acquire(failed->image.status,std::chrono::duration<double,std::milli>(failed->elapsed).count());
+            host_presentation::completed(false);
+            return PictureAdmission::rejected;
+        }
+    }
     if (!scheduled_picture_available()) {
         submission_turns.cancel(SubmissionTurns::Work::visual);
         return PictureAdmission::no_work;
@@ -315,7 +328,7 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
     // Only the cap can shorten the source slice. Until WSI has delivered
     // a drawable and the scene clock is ready, keep the full source budget
     // and leave the last recording credit available to the ordered journal.
-    if (!surface_worker->acquired_status() || (output.needs_sample() && !visual::clock.available())) {
+    if (!surface_worker->drawable_ready() || (output.needs_sample() && !visual::clock.available())) {
         submission_turns.cancel(SubmissionTurns::Work::visual);
         return PictureAdmission::pending;
     }
@@ -345,11 +358,6 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
     require_live_device();
     note_acquire(drawable.status,
         std::chrono::duration<double,std::milli>(acquisition->elapsed).count());
-    if (!drawable.texture || (drawable.status!=At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal &&
-                              drawable.status!=At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal)) {
-        host_presentation::completed(false);
-        return PictureAdmission::rejected;
-    }
     if (!host_presentation::boundary.begin()) return PictureAdmission::deferred;
     // Sample after drawable acquisition so a blocking FIFO wait never makes
     // the camera/pose older before recording starts. There is one sampled

@@ -21,7 +21,9 @@ CAMPAIGN = ui.PROJECT / 'localization/ru-campaign'
 OWNER = (0x2ccc60, 0x2ccde4)
 ITEM_SOURCE = (0x2c5d60, 0x2c5d80)
 SKILL_SOURCE = (0x32a090, 0x32a0ac)
-INTERNAL_ENTRIES = {'0073': OWNER[0], '0071': ITEM_SOURCE[0], '008A': SKILL_SOURCE[0]}
+DETAIL_SOURCE = (0x31dc3c, 0x31dc64)
+FOOTER_SOURCE = (0x2c55a8, 0x2c55c8)
+INTERNAL_ENTRIES = {'0073': OWNER[0], '0071': ITEM_SOURCE[0], '008A': SKILL_SOURCE[0], '0087': DETAIL_SOURCE[0]}
 SPANS = {
     '0073': [OWNER],
     '0003': [(0x10e5ec, 0x10e79c), (0x10ecbc, 0x10ed04)],
@@ -30,10 +32,11 @@ SPANS = {
     '0006': [(0x118b58, 0x118b98), (0x118fe4, 0x119060)],
     '000C': [(0x130adc, 0x132e54), (0x132fec, 0x133ad0)],
     '0020': [(0x183e3c, 0x183e44)],
-    '0071': [ITEM_SOURCE],
+    '0071': [ITEM_SOURCE, FOOTER_SOURCE],
     '0075': [(0x2d7768, 0x2d77cc)],
-    '0076': [(0x2d8b70, 0x2d8c94), (0x2d9204, 0x2d924c)],
+    '0076': [(0x2d8b70, 0x2d8dd4), (0x2d9204, 0x2d924c)],
     '008A': [SKILL_SOURCE],
+    '0087': [DETAIL_SOURCE],
     '00B5': [(0x3d6f50, 0x3d71a0), (0x3d7350, 0x3d7508)],
 }
 
@@ -50,12 +53,14 @@ def make_slices(folder, output):
         raw = (folder / f'unit_{unit}.cpp').read_text()
         body = ''
         for begin, end in spans:
-            suffix = (f'{c_label(end)} c.pc = 0x1fff000u; return;\n' if (begin, end) in (OWNER, ITEM_SOURCE, SKILL_SOURCE) else
+            suffix = (f'{c_label(end)} c.pc = 0x1fff000u; return;\n' if (begin, end) in (OWNER, ITEM_SOURCE, SKILL_SOURCE, DETAIL_SOURCE, FOOTER_SOURCE) else
                       f'{c_label(end)} throw std::runtime_error("Help slice fallthrough {end:08x}");\n')
             start = raw.index(c_label(begin) + '\n')
             if (begin, end) == ITEM_SOURCE:
                 # End after the config store, before the unrelated ability query.
                 stop = raw.index('    c.budget -= 5;', raw.index(c_label(0x2c5d74), start))
+            elif (begin, end) == DETAIL_SOURCE:
+                stop = raw.index('    c.budget -= 6;', raw.index(c_label(0x31dc4c), start))
             else:
                 stop = raw.index(c_label(end) + '\n', start)
             fragment = raw[start:stop]
@@ -73,6 +78,8 @@ def make_slices(folder, output):
         if unit in INTERNAL_ENTRIES:
             # Enter the producer continuation after unrelated selector/chrome setup.
             extra_entries.append(('65534', c_label(INTERNAL_ENTRIES[unit])[:-1]))
+        if unit == '0071':
+            extra_entries.append(('65533', c_label(FOOTER_SOURCE[0])[:-1]))
         if unit == '0003':
             # VRAM texture residency is not the measured geometry boundary.
             extra_entries += [('92', 'cache_texture'), ('175', 'cache_texture')]
@@ -88,12 +95,14 @@ def make_slices(folder, output):
         entry = f'gen::entries_{unit}[(c.pc-0x{base:x})>>2]'
         if unit in INTERNAL_ENTRIES:
             entry = f'c.pc==0x{INTERNAL_ENTRIES[unit]:x}?65534u:{entry}'
+        if unit == "0071":
+            entry = f"c.pc==0x{FOOTER_SOURCE[0]:x}?65533u:{entry}"
         parts.append(f'case 0x{base:x}: gen::unit_{unit}(c,{entry},depth);return;\n')
     parts += ['default: throw std::runtime_error("unexecuted Help dispatch " + std::to_string(c.pc));}}}\n']
     output.write_text(''.join(parts))
 
 
-def compile_fixture(elf, output, *, descriptions=False, profiles=False):
+def compile_fixture(elf, output, *, descriptions=False, profiles=False, details=False):
     art = {
         ptr - 0xff000 for rr in range(0x792280, 0x793e50, 80) for n in range(9)
         for ptr, im in [struct.unpack_from('<Ih', elf, rr + 8 + n * 8)] if ptr and im >= 0
@@ -108,6 +117,13 @@ def compile_fixture(elf, output, *, descriptions=False, profiles=False):
         raise AssertionError('retail complete Help page census')
     if descriptions:
         pages = {0x8c52d8, 0x8c5f98, 0x8a3600}
+    if details:
+        pages = {struct.unpack_from("<I", elf, 0x7056c8 - 0xff000 + 68*i + 64)[0]-0xff000 for i in range(340)}
+        assert len(pages)==335
+        pages.update(struct.unpack_from('<I',elf,base-0xff000+(id-start)*stride+field)[0]-0xff000
+                     for base,start,stride,field,id in ((0x711d90,0,112,108,9),(0x711d90,0,112,108,13),
+                         (0x70f088,119,64,60,138),(0x70f088,119,64,60,140)))
+        pages.update(p-0xff000 for p in (0xa5fc10,0xa5fc48,0xa5fc60,0xa5fcc0,0xa5fd08,0xa5fd50,0xa5fd98))
     if profiles:
         # Keep every version, including short early entries and late route
         # variants with explicit line breaks. The retail tables are the oracle.
@@ -148,6 +164,8 @@ class HelpGeometryTest(unittest.TestCase):
             slices, package, executable = out/'help.cpp', out/'help.at1ui', out/'help-cpu'
             descriptions = out/'descriptions.at1ui'
             profiles = out/'profiles.at1ui'
+            details = out/'details.at1ui'
+            compile_fixture(elf, details, details=True)
             compile_fixture(elf, profiles, profiles=True)
             make_slices(generated, slices)
             compile_fixture(elf, package)
@@ -162,6 +180,7 @@ class HelpGeometryTest(unittest.TestCase):
             print(ui.command([executable, ui.ELF, package, 'wide']).stdout, end='')
             print(ui.command([executable, ui.ELF, descriptions, 'descriptions']).stdout, end='')
             print(ui.command([executable, ui.ELF, profiles, 'profiles']).stdout, end='')
+            print(ui.command([executable, ui.ELF, details, 'details']).stdout, end='')
 
 
 if __name__ == '__main__':

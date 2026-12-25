@@ -66,28 +66,37 @@ def discover_suites() -> dict[str, Path]:
     }
 
 
+def split_selection(name: str) -> tuple[Path, str]:
+    source, separator, node = name.partition('::')
+    if separator and (not node or any(char in node for char in '\0\r\n')):
+        raise ValueError(f'invalid pytest node selector: {name!r}')
+    return Path(source), separator + node
+
+
 def select_suites(discovered: dict[str, Path], requested: list[str]) -> dict[str, Path]:
     selected = {name: path for name, path in discovered.items() if name not in EXCLUDED}
     if not requested:
         return selected
-    resolved = set()
+    resolved: dict[str, set[str]] = {}
     for name in requested:
-        path = Path(name)
+        path, node = split_selection(name)
         key = path.as_posix()
-        if key in selected:
-            resolved.add(key)
-            continue
-        if len(path.parts) == 1:
+        if key not in selected and len(path.parts) == 1:
             # Check every discovered suite, including excluded ones. Never
             # silently resolve an ambiguous basename by filtering prerequisites.
             matches = [suite for suite, source in discovered.items() if source.name == key]
             if len(matches) > 1:
                 raise ValueError(f'ambiguous suite {name!r}: ' + ', '.join(matches))
-            if len(matches) == 1 and matches[0] in selected:
-                resolved.add(matches[0])
-                continue
-        raise ValueError('unknown or nonportable suite: ' + name)
-    return {name: path for name, path in selected.items() if name in resolved}
+            if len(matches) == 1:
+                key = matches[0]
+        if key not in selected:
+            raise ValueError('unknown or nonportable suite: ' + name)
+        resolved.setdefault(key, set()).add(node)
+    for key, nodes in resolved.items():
+        if '' in nodes and len(nodes) > 1:
+            raise ValueError('cannot combine a whole suite with its node selectors: ' + key)
+    return {name + node: path for name, path in selected.items()
+            for node in sorted(resolved.get(name, ()))}
 
 
 def redact(text: str, output: Path, elf: Path) -> str:
@@ -413,14 +422,18 @@ def pytest_shard(value: str, args: list[str]) -> int:
 
 def run_suite(path: Path, output: Path, compiler: str, aot: dict, elf: Path, *,
               private_stage: bool = False, case_shard: tuple[int, int] | None = None,
-              aot_dir: Path | None = None) -> dict:
-    name = path.relative_to(ROOT).as_posix()
+              aot_dir: Path | None = None, node: str = '') -> dict:
+    relative = path.relative_to(ROOT).as_posix()
+    name = relative + node
     # Mirror the source path, including .py: same-named suites in different
     # directories must never share scratch, even during parallel execution.
-    directory = output / name
+    directory = output / relative
+    if node:
+        # Parameter IDs may contain path separators. Keep the exact selector
+        # in the command/receipt but never use it as a filesystem component.
+        directory /= 'node-' + hashlib.sha256(os.fsencode(node)).hexdigest()
     log = directory / 'pytest.log'
     xml = directory / 'results.xml'
-    relative = name
     command = [sys.executable, '-B', '-u']
     # This driver sets its own pytest options. Keep the checkout's node
     # IDs and conftests, not configuration from a containing workspace.
@@ -434,7 +447,7 @@ def run_suite(path: Path, output: Path, compiler: str, aot: dict, elf: Path, *,
     command += ['-q', '-rs', '-p', 'no:cacheprovider',
                 '-c', os.devnull, '--rootdir=.', '--confcutdir=.',
                 '-o', 'junit_logging=out-err', '-o', 'junit_log_passing_tests=false',
-                relative, '--junitxml=' + str(xml)]
+                name, '--junitxml=' + str(xml)]
     entry = {'suite': name, 'driver': 'pytest', 'command': [Path(sys.executable).name,
              *(redact(arg, output, elf) for arg in command[1:])],
              'status': 'failed', 'returncode': None}
@@ -509,7 +522,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, help='new directory for logs/receipts; default is a fresh temporary directory')
     parser.add_argument('--compiler', help='host C++20 compiler executable (default: clang++ or g++)')
-    parser.add_argument('--suite', action='append', default=[], help='run an included repo-relative suite path (unique basename also accepted); may repeat')
+    parser.add_argument('--suite', action='append', default=[], help='run an included repo-relative suite or pytest node ID (unique basename also accepted); may repeat')
     parser.add_argument('--jobs', type=int, choices=range(1, 9), default=1,
                         help='maximum concurrent suites (default: 1)')
     parser.add_argument('--case-shard', type=parse_shard,
@@ -574,10 +587,11 @@ def main() -> int:
             report['elapsed_seconds'] = round(time.monotonic() - started, 3)
             save_summary(output, report)
             return 0 if report['status'] == 'passed' else 1
-    def timed_suite(path: Path) -> dict:
+    def timed_suite(name: str, path: Path) -> dict:
         began = time.monotonic()
         entry = run_suite(path, output, compiler, report.get('aot', {}), elf,
-                          private_stage=args.jobs > 1, case_shard=args.case_shard, aot_dir=aot_dir)
+                          private_stage=args.jobs > 1, case_shard=args.case_shard, aot_dir=aot_dir,
+                          node=split_selection(name)[1])
         entry['elapsed_seconds'] = round(time.monotonic() - began, 3)
         return entry
 
@@ -595,15 +609,19 @@ def main() -> int:
 
     # Explicit suite order lets CI start long witnesses first. The summary
     # remains canonical and independent of scheduling/completion order.
-    requested_order = {Path(name).as_posix(): i for i, name in enumerate(args.suite)}
-    schedule = sorted(selected.items(), key=lambda item:
-                      requested_order.get(item[0], requested_order.get(item[1].name, len(requested_order))))
+    requested_order = {path.as_posix() + node: i for i, name in enumerate(args.suite)
+                       for path, node in (split_selection(name),)}
+    def priority(item):
+        name, path = item
+        return requested_order.get(name, requested_order.get(path.name + split_selection(name)[1],
+                                                              len(requested_order)))
+    schedule = sorted(selected.items(), key=priority)
     if args.jobs == 1:
-        for _, path in schedule:
-            record(timed_suite(path))
+        for name, path in schedule:
+            record(timed_suite(name, path))
     else:
         with ThreadPoolExecutor(max_workers=min(args.jobs, len(selected))) as pool:
-            futures = [pool.submit(timed_suite, path) for _, path in schedule]
+            futures = [pool.submit(timed_suite, name, path) for name, path in schedule]
             for task in as_completed(futures):
                 record(task.result())
     report['totals'] = {key: sum(s.get(key, 0) for s in report['suites'])

@@ -1,6 +1,5 @@
 """Screen source owners compiled directly at decoded retail instructions."""
-from aot_stage import ELF_VMA_BIAS
-from native_service_plan import instruction
+from aot_stage import ELF_VMA_BIAS, retail_instruction as instruction
 
 
 MATERIALS = (

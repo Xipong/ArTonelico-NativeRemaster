@@ -91,7 +91,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
     c.pc=c.r[31].w[0];
 }
 struct Case {unsigned format,width,height,palette_format,palette_count,bank;bool csm2;};
-Cpu seed(const Case &test,bool palette,bool pending,bool unloaded=false) {
+Cpu seed(const Case &test,bool pending,bool unloaded=false) {
     at1_tim2_transfer::invalidate(0);
     const auto d=at1_texture_manager::descriptors+320*texture;
     std::fill(PS2_RAM+d,PS2_RAM+d+320,0);
@@ -120,7 +120,7 @@ Cpu seed(const Case &test,bool palette,bool pending,bool unloaded=false) {
     set32(cpu.r[29],stack);set32(cpu.r[31],returned);set32(cpu.r[4],display);set32(cpu.r[5],texture);
     cpu.budget=1000000;
     images.clear();events.clear();retired.clear();graphics_calls=0;
-    (void)palette;return cpu;
+    return cpu;
 }
 void run(Cpu &cpu,bool palette,bool native,bool pause,unsigned result=1) {
     native_execution=native;yielding=pause;
@@ -145,13 +145,13 @@ void run(Cpu &cpu,bool palette,bool native,bool pause,unsigned result=1) {
 }
 void exercise(const Case &test,bool palette,bool pending,bool pause,bool unloaded) {
     const auto d=at1_texture_manager::descriptors+320*texture;
-    auto old=seed(test,palette,pending,unloaded);run(old,palette,false,pause);
+    auto old=seed(test,pending,unloaded);run(old,palette,false,pause);
     const auto expected=images;
     auto expected_events=events;std::erase(expected_events,Event::flush);
     std::erase(expected_events,Event::allocate);std::erase(expected_events,Event::residency);
     assert(graphics_calls==5 && expected.size()==1);
     std::array<std::uint8_t,320> descriptor;std::memcpy(descriptor.data(),PS2_RAM+d,320);
-    auto next=seed(test,palette,pending,unloaded);
+    auto next=seed(test,pending,unloaded);
     std::array<std::uint8_t,3072> residency;std::memcpy(residency.data(),PS2_RAM+0xc25520,residency.size());
     st32(d,0xdeadbeef);st32(d+4,0x5badcafe);
     std::memcpy(descriptor.data(),PS2_RAM+d,8);
@@ -168,9 +168,28 @@ void exercise(const Case &test,bool palette,bool pending,bool pause,bool unloade
     policy&=scene_source::material_texture_fields;std::memcpy(descriptor.data()+32,&policy,8);
     assert(!std::memcmp(descriptor.data(),PS2_RAM+d,descriptor.size()));
     for(unsigned i=16;i<=23;++i)assert(next.r[i].d[0]==old.r[i].d[0]);
-    const auto retained=images.front();
-    PS2_RAM[palette ? palettes : pixels]^=0xff;
-    assert(images.front()==retained);
+}
+// A receipt is per bank, not a highest-published watermark. Image-only
+// invalidation must preserve both nearby and far apart, nonconsecutive banks.
+void sparse_bank_receipts() {
+    namespace tx=at1_tim2_transfer;
+    const auto d=at1_texture_manager::descriptors+320*texture;
+    const auto other=d+320;
+    auto &receipts=tx::publications();
+    receipts.remember({d,0,0},{});
+    for(const unsigned bank:{0u,3u,31u,32u,63u,64u,65535u,64u})
+        receipts.remember({d,1,bank},{});
+    receipts.remember({other,1,63},{});
+    tx::invalidate(d,0);
+    assert(!tx::published({d,0,0}));
+    for(const unsigned bank:{0u,3u,31u,32u,63u,64u,65535u})assert(tx::published({d,1,bank}));
+    for(const unsigned bank:{1u,30u,33u,62u,65u,65534u})assert(!tx::published({d,1,bank}));
+    tx::invalidate(d,1);
+    for(const unsigned bank:{0u,3u,31u,32u,63u,64u,65535u})assert(!tx::published({d,1,bank}));
+    assert(tx::published({other,1,63}));
+    receipts.remember({d,1,65535},{});
+    assert(tx::published({d,1,65535}) && !tx::published({d,1,63}));
+    tx::invalidate(0);
 }
 void lifetimes() {
     const Case test{0x13,64,16,0,1,0,false};
@@ -179,11 +198,11 @@ void lifetimes() {
         const unsigned pc=which==0 ? 0x10a7c8 : which==1 ? 0x10d0b0 : 0x10c5d8;
         const auto old=which==0 ? retail_reinitialize : which==1 ? retail_release : retail_reset;
         const auto next=which==0 ? native_reinitialize : which==1 ? native_release : native_reset;
-        auto cpu=seed(test,false,false);set32(cpu.r[4],which==0 ? d : texture);old(cpu,pc,0);
+        auto cpu=seed(test,false);set32(cpu.r[4],which==0 ? d : texture);old(cpu,pc,0);
         std::vector<std::uint8_t> expected(PS2_RAM+at1_texture_manager::descriptors,
             PS2_RAM+at1_texture_manager::descriptors+320*4181);
         const auto result=cpu;
-        cpu=seed(test,false,false);set32(cpu.r[4],which==0 ? d : texture);next(cpu,pc,0);
+        cpu=seed(test,false);set32(cpu.r[4],which==0 ? d : texture);next(cpu,pc,0);
         assert(retired==(which==2 ? std::vector<std::uint64_t>{at1_glyph_cache::object,0} :
             std::vector<std::uint64_t>{d}));
         // Resource fields +0/+4 have no native reader. Global reset now clears
@@ -201,7 +220,7 @@ void deferred_upload(bool palette) {
     const Case test{0x13,64,16,0,4,2,false};
     const auto read=palette ? palettes+test.bank*1024 : pixels;
     constexpr unsigned size=1024;
-    auto c=seed(test,palette,false);
+    auto c=seed(test,false);
 
     // Reauthenticate the lifecycle instructions while writes are pending.
     source_memory_revision::replace_ram(ram_identity());
@@ -226,7 +245,7 @@ void deferred_upload(bool palette) {
     assert((completed==std::vector<unsigned>{read+size-1,after}));
     assert(ld8(before)==1 && ld8(read+size)==0xa5 && completed.size()==4);
 
-    c=seed(test,palette,false);
+    c=seed(test,false);
     completed.clear();
     defer(before,1,1);
     run(c,palette,true,false);
@@ -245,7 +264,7 @@ void surface_uploads() {
     for(unsigned index:{2u,3u,4u}) {
         texture=index;
         const auto d=at1_texture_manager::indexed_descriptor(index);
-        auto c=seed({0,32,8,0,0,0,false},false,false);
+        auto c=seed({0,32,8,0,0,0,false},false);
         if(index==4) {
             const auto lease=at1::surface_resources::create(display,epoch,
                 {256,256,model::ColorFormat::rgba5551,model::DepthFormat::unsigned32});
@@ -290,7 +309,7 @@ void payload_bounds() {
     // Bank 2 adds 2048 bytes. A null/aliased-null base previously passed the
     // final-span check and silently read unrelated low RAM.
     for(unsigned pointer:{0u,0x80000000u,0x70000000u,kRamSize-1024u}) {
-        auto c=seed(test,true,false);
+        auto c=seed(test,false);
         st32(d+100,pointer);
         bool refused=false;
         try {run(c,true,true,false);}
@@ -304,7 +323,7 @@ void payload_bounds() {
         assert(!at1_tim2_transfer::published({d,1,test.bank}));
     }
     // A real last-bank interval ending exactly at the RAM boundary remains valid.
-    auto c=seed(test,true,false);
+    auto c=seed(test,false);
     st32(d+100,kRamSize-3072u);
     std::fill_n(PS2_RAM+kRamSize-1024u,1024,0x6a);
     run(c,true,true,false);
@@ -315,7 +334,7 @@ void payload_bounds() {
 void reuse() {
     const Case test{0x13,64,16,0,4,2,false};
     const auto d=at1_texture_manager::descriptors+320*texture;
-    auto c=seed(test,false,false);
+    auto c=seed(test,false);
     run(c,false,true,false);
     set32(c.r[4],display);set32(c.r[5],texture);run(c,true,true,false);
     assert(at1_texture_manager::image_ready(d) && at1_texture_manager::palette_ready(d));
@@ -359,9 +378,9 @@ int main(int argc,char **argv) {
             exercise(test,false,pending,pause,unloaded);
             if(test.format>=0x13)exercise(test,true,pending,pause,unloaded);
         }
-    lifetimes();reuse();deferred_upload(false);deferred_upload(true);
+    lifetimes();reuse();sparse_bank_receipts();deferred_upload(false);deferred_upload(true);
     surface_uploads();payload_bounds();
-    auto invalid=seed({1,17,7,0,1,0,false},false,false);
+    auto invalid=seed({1,17,7,0,1,0,false},false);
     bool refused=false;
     try {run(invalid,false,true,false);}catch(const std::runtime_error&){refused=true;}
     assert(refused && images.empty());

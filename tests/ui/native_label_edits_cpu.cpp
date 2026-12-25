@@ -4,6 +4,7 @@
 #include <iostream>
 
 #include "../fixtures/ee_ram_only.hpp"
+#include "../input/selector_inputs.hpp"
 namespace ps2 {
 namespace at1_text { char32_t translated_glyph_scalar(std::uint16_t n) {return n==0x8260 ? U'A' : 0;} }
 }
@@ -333,7 +334,7 @@ int main() {try {
     {
         // Feed the generated label dispatcher the localized action route it
         // takes before the generic menu-label painter.
-        constexpr unsigned table=0x417c30,ink=table+144,plate=table+96,
+        constexpr unsigned table=0x417c30,ink=table+144,
             list=sp+2224+48+16+96,command=0x1790000;
         st32(0x132af0,0x27bdf780);st32(0x13233c,0x27bdf790);
         st32(0x58de80,0x644ef0);st8(0x644ef0,42);
@@ -342,26 +343,33 @@ int main() {try {
         target.target={0x82,0x60,0};target.ordinary={0x8260};
         st8(source,0x81);st8(source+1,0x40);st8(source+2,0);
         labels::state.targets={target};labels::state.static_sources={{source,0}};
-        st32(ink,0x411100);st32(ink+4,0x0002000a);st16(ink+12,15);st32(ink+24,source);
-        st32(plate,0x412220);st16(plate+12,25);st32(plate+16,190);st32(plate+20,23);
+        selector_sprites(table,st16,st32);
+        st32(ink+24,source);
         st32(command,0x00030003);st32(command+4,source);
         st64(sp+2216,0x1163f4);st64(sp+2224,list);st64(sp+2232,0);st64(sp+2256,0x11907c);
         st64(sp+2272,0x2bedf4);st64(list-8,0x2bf688);
         st32(list,table);st32(list+4,34);st32(list+8,50);st32(list+12,1);st32(list+16,1);st32(list+24,command);
         st32(o,source);st8(o+4,16);st16(o+22,288);st16(o+24,288);st16(o+174,100);st16(o+176,100);
         st32(o+8,(1728+44)*16);st32(o+12,(1824+52)*16);st8(o+19,96);st8(o+30,8);
-        auto action=[&](float scale,unsigned root) {
+        auto action=[&](float scale,unsigned root,bool valid=true) {
             ::at1::camera::publish_x_scale(scale);st64(list-8,root);
             Cpu c{};c.r[4].d[0]=ctx;c.r[5].d[0]=o;c.r[21].d[0]=ink;c.r[23].d[0]=ctx;
             c.r[22].d[0]=(1728+34)*16;c.r[30].d[0]=(1824+50)*16;
             c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=sp;c.r[31].d[0]=0x117640;
             const auto before=submitted;drawn.clear();
-            check(labels::draw_menu_label(c,menu,{},{},codec)==2 && submitted==before+1 && drawn==U"A",
-                  "localized action was not painted exactly once");
+            const auto initial=c;
+            const auto outcome=labels::draw_menu_label(c,menu,{},{},codec);
+            if(valid)check(outcome==2 && submitted==before+1 && drawn==U"A",
+                           "localized action was not painted exactly once");
+            else check(!outcome && submitted==before && drawn.empty() &&
+                       std::memcmp(&c,&initial,sizeof c)==0,"incoherent choice plate reached label draw");
             check(ld32(o+8)==(1728+44)*16 && ld32(command+4)==source,
                   "dock mutated the source action");
             return captured;
         };
+        st32(table+48+16,191); // different width on one of the three plates
+        action(1.f,0x2bf688,false);
+        st32(table+48+16,190);
         const auto classic=action(1.f,0x2bf688),wide=action(.75f,0x2bf688),other=action(.75f,0x2bf68c);
         check(!classic.wide_origin && !other.wide_origin && wide.wide_origin &&
               (*wide.wide_origin)[0]==wide.x+::at1::ui_coordinates::source::left_dock_delta(.75f) &&

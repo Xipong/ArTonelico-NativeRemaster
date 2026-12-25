@@ -172,15 +172,7 @@ public:
         }
         std::sort(old.begin(), old.end());
         for (std::size_t i = 0; i + 9 < old.size(); ++i) std::filesystem::remove(old[i], error);
-        const std::time_t t = std::time(nullptr);
-        std::tm local{};
-#ifdef _WIN32
-        localtime_s(&local, &t);
-#else
-        localtime_r(&t, &local);
-#endif
-        char stamp[32];
-        std::strftime(stamp, sizeof stamp, "%Y-%m-%d_%H-%M-%S", &local);
+        const auto stamp = ps2::os::local_file_stamp();
         // two runs that start in the same second must not share a file
         std::filesystem::path file = folder / (std::string("ps2run_") + stamp + ".log");
         for (int n = 2; std::filesystem::exists(file, error) && n < 100; ++n) file = folder / (std::string("ps2run_") + stamp + "_" + std::to_string(n) + ".log");

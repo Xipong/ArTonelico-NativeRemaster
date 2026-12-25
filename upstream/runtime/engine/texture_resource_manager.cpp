@@ -173,7 +173,16 @@ bool TextureResourceManager::prepare_surfaces(std::span<const TextureExtent> siz
     const auto trim=[&](auto &cache,std::span<const TextureExtent> active) {
         for (std::size_t i=0;i<cache.size();++i) {
             auto &surface=cache[i];
-            if (!surface || (i<active.size() && active[i].width)) continue;
+            if (!surface) continue;
+            if (i<active.size() && active[i].width) {
+                // The admitted budget accounts for the new active extents,
+                // not both sizes. Release every superseded cache lease before
+                // allocating any replacement, across both kinds of targets.
+                // Published work retains its own Vulkan references.
+                if (surface->extent.width!=active[i].width || surface->extent.height!=active[i].height)
+                    surface.reset();
+                continue;
+            }
             const auto footprint=(surface->depth ? 8ull : 4ull)*surface->extent.width*surface->extent.height;
             if (footprint>spare_bytes) surface.reset();
             else spare_bytes-=footprint;
@@ -186,8 +195,7 @@ bool TextureResourceManager::prepare_surfaces(std::span<const TextureExtent> siz
             const auto size=active[i];
             if (!size.width) continue;
             auto &surface=cache[i];
-            if (!surface || surface->extent.width!=size.width || surface->extent.height!=size.height)
-                surface=make_surface(size,snapshot,!snapshot || i==0);
+            if (!surface) surface=make_surface(size,snapshot,!snapshot || i==0);
             if (!surface) return false;
         }
         return true;

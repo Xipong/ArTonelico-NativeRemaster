@@ -21,6 +21,8 @@ struct Token {
     bool space{}, glue_left{}, glue_right{}, decimal{};
     bool sentence_end{}, hyphen{}, join_space{}, link{};
     ProseBreak prose_break{};
+    // Measured authored sprite: it has width/columns, but no ordinary glyph.
+    bool inline_object{};
 };
 // Authored U+00A0 in AT1UI01. The static UI loader strips the private wire
 // hint into an ordinary blank plus a token boundary constraint. It never
@@ -101,7 +103,8 @@ inline bool weak_phrase_boundary(std::u32string_view left,std::u32string_view ri
     return right==U"бы" || right==U"же" || right==U"ли" || right==U"б" || right==U"ж" ||
         std::find(std::begin(prepositions),std::end(prepositions),left)!=std::end(prepositions) ||
         (right==U"что" && (left==U"так" || left==U"потому" || left==U"только")) ||
-        (left==U"как" && right==U"будто") || (left==U"так" && right==U"как") ||
+        (left==U"как" || left==U"что" || left==U"чтобы" || left==U"если" || left==U"когда") ||
+        (left==U"так" && right==U"как") ||
         (left==U"то" && right==U"есть") || (left==U"всё" && right==U"равно");
 }
 
@@ -166,9 +169,21 @@ void mark_russian_links(std::span<Token> tokens,Decode decode, bool dialogue_pro
 template<class Decode>
 void mark_dialogue_prose(std::span<Token> tokens,Decode decode) {
     mark_russian_links(tokens,decode,true);
-    for(auto &t:tokens)if(t.metric && decode(t.offset)==U'…')t.glue_left=t.sentence_end=true;
+    unsigned quotes=0;
+    for(auto &t:tokens) {
+        if(t.metric) {
+            const auto ch=decode(t.offset);
+            if(ch==U'«')++quotes;
+            if(ch==U'»' && quotes)--quotes;
+            if(ch==U'…')t.glue_left=t.sentence_end=true;
+        }
+        // A short quoted term is usually one semantic unit. Long quotations
+        // may still wrap, and authored CRs remain authoritative.
+        if(t.newline)quotes=0;
+        if(quotes && t.space)t.prose_break=ProseBreak::discouraged;
+    }
     for(std::size_t i=0;i<tokens.size();++i) {
-        if(!tokens[i].space)continue;
+        if(!tokens[i].space || tokens[i].prose_break==ProseBreak::discouraged)continue;
         auto next=i+1;
         while(next<tokens.size() && !tokens[next].newline &&
               (!visible(tokens[next]) || tokens[next].glue_right))++next;
@@ -247,6 +262,14 @@ inline bool short_fragment(const ReadableLine &line,unsigned width,bool inner) {
     return line.words==1 && 2*line.used<width && inner;
 }
 
+// A tiny two-word continuation (for example a preposition and pronoun)
+// is an orphan too. It must not be used to "fix" a one-word widow merely
+// by moving it to a different row. This is only a bounded prose preference.
+inline bool dialogue_short_fragment(const ReadableLine &line,unsigned width,bool inner) {
+    return short_fragment(line,width,inner) ||
+        (inner && line.words>0 && line.words<=2 && 3*line.used<width);
+}
+
 inline bool complete_dialogue_line(const ReadableLine &line,unsigned width,bool automatic,
                                    const Token *preceding) {
     return !automatic && preceding && line.sentence &&
@@ -275,7 +298,13 @@ inline Error choose_breaks(std::span<const Token> tokens, const std::vector<bool
         if (!t.newline) {
             // The dialogue adapter admits only known neutral controls here.
             // They occupy bytes, but not a glyph, column or reveal operation.
-            if(!(dialogue && !visible(t) && !t.operations)) {
+            if(dialogue && t.inline_object) {
+                // A source-authenticated inline image owns its native width,
+                // not an ordinary text operation. Its bytes and extent remain
+                // indivisible when selecting a word boundary near the image.
+                if(t.metric || t.operations || !t.advance || !t.ink || t.ink!=t.advance || t.space)
+                    return Error::input;
+            } else if(!(dialogue && !visible(t) && !t.operations)) {
                 if (!t.metric || t.operations!=1 || t.columns!=1) return Error::input;
                 if (++glyphs>255) return Error::glyphs;
             }
@@ -342,7 +371,8 @@ inline Error choose_breaks(std::span<const Token> tokens, const std::vector<bool
                         cost+=substance && edge.prose_break==ProseBreak::clause ? unit/16 : unit/3;
                 }
                 if (automatic && edge.hyphen) cost+=unit/4;
-                if (!complete && short_fragment(line,width,i || !final))
+                if (!complete && (dialogue?dialogue_short_fragment(line,width,i || !final):
+                                            short_fragment(line,width,i || !final)))
                     cost+=unit/2;
                 if (bounded) cost+=unit/16;
                 const unsigned broken=automatic && edge.join_space;
@@ -492,11 +522,16 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
                 detail::ReadableLine line;
                 line.extend(tokens.subspan(first,end-first));
                 next.prose_weak_breaks+=automatic && tokens[end-1].prose_break==ProseBreak::discouraged;
-                next.prose_short_fragments+=detail::short_fragment(line,width,first || authored || automatic) &&
+                next.prose_short_fragments+=detail::dialogue_short_fragment(line,width,first || authored || automatic) &&
                     !detail::complete_dialogue_line(line,width,automatic,first ? &tokens[first-1] : nullptr);
             }
             const auto extent=dialogue && automatic ? measure(first,end,0) : Extent{};
-            const bool trim_tail=!dialogue || (automatic && extent.pen>width);
+            // The solver measures visible automatic rows without trailing
+            // word separators. Publish that same extent to the native body
+            // and ink renderer; a fitting but invisible separator cannot
+            // widen the centered balloon. Authored CR and final rows keep
+            // their explicitly authored spaces and every reveal operation.
+            const bool trim_tail=!dialogue || automatic;
             const auto error=append(first,end,extent.trim,trim_tail);
             if (error!=Error::none) return error;
             if (authored || after<tokens.size()) {
@@ -571,21 +606,6 @@ inline Box scale_role_cell(Box box,std::uint32_t cell_x) noexcept {
     box.gap+=box.cell_y-cell_y;
     box.cell_x=cell_x;box.cell_y=cell_y;
     return box;
-}
-
-// Choose one scale for the entire static description family.
-// Equal coverage keeps the largest profile. An impossible outlier must
-// not shrink other entries without improving complete-run coverage.
-template<class Score>
-std::uint32_t choose_role_width(std::uint32_t authored,Score score) {
-    if(!authored || authored>65535)return 0;
-    auto best=authored;auto coverage=score(best);
-    for(unsigned percent:{95u,90u,85u,80u,75u}) {
-        const auto candidate=std::max(1u,(authored*percent+99u)/100u);
-        const auto count=score(candidate);
-        if(count>coverage){best=candidate;coverage=count;}
-    }
-    return best;
 }
 
 // Common profile should be good typography for almost the whole family,

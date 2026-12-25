@@ -1,9 +1,9 @@
+#include "../fixtures/retail_ee_image.hpp"
 #include "at1_battle_admission_source.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/state.hpp"
 
 #include <cstring>
-#include <fstream>
 #include <iostream>
 #include <utility>
 #include <vector>
@@ -236,10 +236,7 @@ void initial(unsigned count) {
 int main(int argc, char **argv) {
     try {
         check(argc == 2, "retail ELF path");
-        std::ifstream source(argv[1], std::ios::binary);
-        const std::vector<char> image((std::istreambuf_iterator<char>(source)), {});
-        check(image.size() == 9974324, "retail ELF size");
-        std::memcpy(g_ram + 0x100000, image.data() + 0x1000, 9938616);
+        ee_fixture::load_retail_payload(argv[1],g_ram);
         for (unsigned count = 0; count <= initiative::capacity; ++count) initial(count);
 
         begin();

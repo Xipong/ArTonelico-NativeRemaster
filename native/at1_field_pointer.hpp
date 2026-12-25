@@ -31,39 +31,35 @@ struct Area {
     explicit operator bool()const{return generation!=0;}
 };
 inline Area area(Ram ram){
-    if(!View(ram).range(actor,1600))return {};
+    if(!ram.range(actor,1600))return {};
     auto& owner=::at1::field_grid::collision_owner();
     return owner.field(ram,grid) ? Area{owner.generation()} : Area{};
 }
 inline Position position(Ram ram,std::uint32_t p){
-    const View r(ram);
-    return {std::bit_cast<float>(r.u32(p)),std::bit_cast<float>(r.u32(p+4)),std::bit_cast<float>(r.u32(p+8))};
+    return {std::bit_cast<float>(ram.u32(p)),std::bit_cast<float>(ram.u32(p+4)),std::bit_cast<float>(ram.u32(p+8))};
 }
 inline bool finite(const Position& p){
     return std::isfinite(p[0])&&std::isfinite(p[1])&&std::isfinite(p[2]);
 }
 inline bool begin_owner(const Cpu&c,Ram ram){
-    const View r(ram);
     const auto sp=c.r[29].w[0];
     // Only ordinary exploration loop, NOT the other update/draw callers used
     // while original scripts, special areas or transitions own the same actor.
     return c.r[4].w[0]==actor&&c.r[5].w[0]==grid&&c.r[31].w[0]==0x199130u&&
-        !(sp&15)&&r.range(sp,16)&&r.u32(sp+8)==0x198f60u&&area(ram);
+        !(sp&15)&&ram.range(sp,16)&&ram.u32(sp+8)==0x198f60u&&area(ram);
 }
 inline bool motion_owner(const Cpu&c,Ram ram,std::uint32_t entry_stack,std::uint32_t expected_ra){
-    const View r(ram);
     const auto sp=c.r[29].w[0];
     return c.r[17].w[0]==actor&&c.r[19].w[0]==grid&&c.r[31].w[0]==expected_ra&&
-        std::uint64_t(sp)+112==entry_stack&&r.range(sp,128)&&
-        r.u32(sp+104)==0x199130u&&r.u32(sp+120)==0x198f60u;
+        std::uint64_t(sp)+112==entry_stack&&ram.range(sp,128)&&
+        ram.u32(sp+104)==0x199130u&&ram.u32(sp+120)==0x198f60u;
 }
 inline bool manual(const Cpu&c,Ram ram){
-    const View r(ram);
     // At 1C1548, $v0 already reports the original 1C1988 stick/D-pad
     // decision. Raw axes need not be exactly centered for that decision to
     // be neutral; don't discard a click on drift inside its dead zone.
-    if(c.r[2].d[0]||c.r[20].d[0]||!r.range(0xadea28u,12))return true;
-    return at1_pointer::pad_activity(r.u32(0xadea30u),r.u32(0xadea28u));
+    if(c.r[2].d[0]||c.r[20].d[0]||!ram.range(0xadea28u,12))return true;
+    return at1_pointer::pad_activity(ram.u32(0xadea30u),ram.u32(0xadea28u));
 }
 struct Image {
     std::uint64_t frame{}, viewport{};
@@ -77,13 +73,12 @@ struct CameraSample {
     Matrix matrix;
 };
 inline bool camera_capture(const Cpu&c,Ram ram,CameraSample& out,const Matrix *qualified=nullptr){
-    const View r(ram);
-    const auto sp=c.r[29].w[0],context=r.u32(camera_slot);
-    if(!context||(context&15)||!r.range(context,1024)||!r.range(sp,48)||
-       r.u32(sp+32)!=draw_done_pc||c.r[14].w[0]!=context||
+    const auto sp=c.r[29].w[0],context=ram.u32(camera_slot);
+    if(!context||(context&15)||!ram.range(context,1024)||!ram.range(sp,48)||
+       ram.u32(sp+32)!=draw_done_pc||c.r[14].w[0]!=context||
        std::uint64_t(context)+208!=c.r[15].w[0])return false;
     for(unsigned i=0;i<16;++i){
-        out.matrix[i]=qualified ? (*qualified)[i] : std::bit_cast<float>(r.u32(context+960+4*i));
+        out.matrix[i]=qualified ? (*qualified)[i] : std::bit_cast<float>(ram.u32(context+960+4*i));
         if(!std::isfinite(out.matrix[i]))return false;
     }
     // Retail orthographic rooms use a positive constant clip W.
@@ -146,7 +141,7 @@ public:
         return drawn_&&picture_.frame==frame&&matches(picture_,ram)?picture_:Image{};
     }
     bool matches(const Image&i,Ram ram)const{
-        return i.frame&&i.area==area_&&i.area==area(ram)&&i.camera==View(ram).u32(camera_slot);
+        return i.frame&&i.area==area_&&i.area==area(ram)&&i.camera==ram.u32(camera_slot);
     }
     void remember(const Image& image){history_.remember(image);}
     // A displayed picture with no valid camera retires input to the old
@@ -197,7 +192,7 @@ public:
         constexpr double run_step=12.;
         const double scale=std::min(1.0,run_step/d);
         const auto direction=facing(dx,dz);
-        const auto raw_flags=View(ram).u32(actor+416);
+        const auto raw_flags=ram.u32(actor+416);
         const auto flags=(raw_flags&~0xfeu)|4u|direction;
         const auto x=std::bit_cast<std::uint32_t>(static_cast<float>(p[0]+dx*scale));
         const auto z=std::bit_cast<std::uint32_t>(static_cast<float>(p[2]+dz*scale));

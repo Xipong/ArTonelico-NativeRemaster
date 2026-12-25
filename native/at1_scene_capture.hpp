@@ -254,7 +254,6 @@ inline bool parameters(const Parameters &in,scene_source::WorldDraw &draw) noexc
     draw.uv_transform={(uv[2]-uv[0])/16.f,(uv[3]-uv[1])/16.f,uv[0]/16.f,uv[1]/16.f};
     const bool rectangle=shape->rectangle;
     draw.geometry=mesh(rectangle);
-    draw.resource=actor_namespace|(rectangle ? 2u : 1u);
     draw.prim=rectangle ? 0x156u : 0x154u;
     draw.source.version=scene_source::qmap_version;
     draw.source.kind=scene_source::actor_sprite;

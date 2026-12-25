@@ -1,3 +1,4 @@
+#include "../../fixtures/retail_ee_image.hpp"
 // The optional Python driver extracts authenticated retail bodies privately.
 #include "../../fixtures/ram_probe.hpp"
 #include "at1_field_camera.hpp"
@@ -9,7 +10,6 @@
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
-#include <fstream>
 #include <iterator>
 #include <limits>
 #include <stdexcept>
@@ -46,24 +46,7 @@ template<class T> std::remove_cv_t<T> read(unsigned address) {
 template<class T> void write(unsigned address,const T &value) {
     std::memcpy(g_ram+address,&value,sizeof value);
 }
-void load_elf(const char *path) {
-    std::ifstream file(path,std::ios::binary);
-    const std::vector<std::uint8_t> image{std::istreambuf_iterator<char>(file),{}};
-    const auto word=[&](std::size_t at,unsigned count) {
-        check(at<=image.size() && count<=image.size()-at,"ELF bounds");
-        unsigned value=0;for(unsigned i=0;i<count;++i)value|=unsigned(image[at+i])<<(i*8);return value;
-    };
-    check(word(0,4)==0x464c457f && word(4,1)==1,"ELF32 required");
-    const auto ph=word(28,4),width=word(42,2),count=word(44,2);
-    for(unsigned i=0;i<count;++i) {
-        const auto at=ph+i*width;
-        if(word(at,4)!=1)continue;
-        const auto offset=word(at+4,4),address=word(at+8,4),size=word(at+16,4);
-        check(offset<=image.size() && size<=image.size()-offset && address<=kRamSize && size<=kRamSize-address,
-              "ELF segment bounds");
-        std::memcpy(g_ram+address,image.data()+offset,size);
-    }
-}
+
 
 struct Produced {Camera camera;Cpu cpu;Matrix world_to_screen;};
 Produced produce(unsigned index) {
@@ -438,7 +421,7 @@ void focus_probe() {
 
 int main(int argc,char **argv) {
     try {
-        check(argc==2,"retail ELF argument required");load_elf(argv[1]);
+        check(argc==2,"retail ELF argument required");ee_fixture::load_retail_payload(argv[1],g_ram);
         camera_math();battle_camera();map_model_camera();publication_lifetime();source_switch_event();focus_probe();
         std::puts("raw field camera: 2048 field and 128 battle source poses, exact publication and lifetime guards PASS");
         return 0;

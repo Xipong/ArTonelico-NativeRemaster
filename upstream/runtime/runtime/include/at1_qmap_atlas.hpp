@@ -650,9 +650,6 @@ inline void prepare_field_record_basis(Cpu &c) {
 inline void prepare_field_list_basis(Cpu &c) {
     publish_field_basis(c,22);c.budget-=14;
 }
-inline void resume_field_list_basis(Cpu &c) {
-    publish_field_basis(c,22);c.budget-=14;
-}
 
 // A room anchor projection is independent of the residency decision. Keep
 // its exact VU inputs and outputs, and leave the live room walk in charge of

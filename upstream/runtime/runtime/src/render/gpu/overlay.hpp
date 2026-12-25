@@ -9,5 +9,7 @@
 namespace ps2::renderer::gpu {
 
 // rgba: straight alpha, red in the low byte, `width` x `height`, its top left corner at x, y in window pixels. nullptr takes it away.
+// A refused optional update hides the previous overlay and logs the cause;
+// a later update can retry. Terminal device loss and other faults are not hidden.
 void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height, std::uint32_t x, std::uint32_t y);
 }  // namespace ps2::renderer::gpu

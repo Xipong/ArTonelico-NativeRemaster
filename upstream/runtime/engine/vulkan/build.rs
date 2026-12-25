@@ -212,6 +212,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         shader("vs", "blit.vert", &[]),
         shader("vs_area", "blit_area.vert", &[(0, 1, "UNIFORM_BUFFER")]),
         shader("fs", "blit.frag", &[(0, 1, "UNIFORM_BUFFER"), (0, 2, "SAMPLED_IMAGE")]),
+        shader("fs_double_area", "blit_double_area.frag", &[(0, 1, "UNIFORM_BUFFER"), (0, 2, "SAMPLED_IMAGE")])
+            .from_source("blit.frag", &["AT1_DOUBLE_ONLY"]),
         shader("fs_native_size", "blit_native_size.frag", &[(0, 0, "SAMPLER"), (0, 2, "SAMPLED_IMAGE")]),
         shader("fs_area", "blit_area.frag", &[(0, 0, "SAMPLER"), (0, 2, "SAMPLED_IMAGE")]),
     ]),

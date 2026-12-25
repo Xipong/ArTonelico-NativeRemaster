@@ -102,6 +102,65 @@ int main(int argc,char**argv){
   std::cout << "PASS RU turn queue changes only the two glyph regions\n";
   return 0;
  }
+ if (mode=="ring-jp" || mode=="ring-disabled" || mode=="ring-ru") {
+  const auto original=file(std::getenv("AT1_TEST_RING_INDEXED_IMAGE"));
+  const auto palette=file(std::getenv("AT1_TEST_RING_PALETTE"));
+  constexpr unsigned size=256, cell=16, y0=239;
+  assert(original.size()==size*size/2 && palette.size()==7*32);
+  namespace manager=ps2::at1_texture_manager;
+  namespace transfer=ps2::at1_tim2_transfer;
+  constexpr unsigned ring=manager::descriptors+789*manager::stride,pixels=0x1850000,clut=0x1858000;
+  ps2::Cpu cpu{};
+  transfer::submit.store(capture_turn_upload);
+  const auto publish=[&](unsigned address,const std::vector<std::uint8_t> &input) {
+   put(address+8,std::uint16_t(0x14));put(address+22,std::uint16_t(size));put(address+24,std::uint16_t(size));
+   put(address+96,pixels);std::copy(input.begin(),input.end(),ps2::g_ram+pixels);
+   transfer::invalidate(address,0);manager::ensure(cpu,address,false,0);
+   assert(std::equal(input.begin(),input.end(),ps2::g_ram+pixels));
+   return turn_upload;
+  };
+  const auto localized=publish(ring,original);
+  if(mode!="ring-ru") {
+   assert(localized==original);
+   std::cout << "PASS " << mode << ": stock indexed status atlas retained\n";
+   return 0;
+  }
+  assert(localized.size()==original.size());
+  assert(publish(ring+320,original)==original);
+  auto foreign=original;++foreign.front();assert(publish(ring,foreign)==foreign);
+  // The resident sprite table must still identify the authenticated semantic cells.
+  put(0x4a1d10u+14,std::uint16_t(1));assert(publish(ring,original)==original);
+  put(0x4a1d10u+14,std::uint16_t(2));assert(publish(ring,original)==localized);
+  put(ring+10,std::uint16_t(2));put(ring+16,std::uint16_t(7));put(ring+100,clut);
+  put(ring+32,std::uint64_t(0));std::copy(palette.begin(),palette.end(),ps2::g_ram+clut);
+  for(unsigned bank=0;bank<7;++bank) {
+   manager::ensure(cpu,ring,true,bank);
+   assert(turn_upload==std::vector<std::uint8_t>(palette.begin()+bank*32,palette.begin()+bank*32+32));
+  }
+  assert(std::equal(palette.begin(),palette.end(),ps2::g_ram+clut));
+  constexpr std::array<unsigned,7> background{1,1,1,13,6,8,4}, foreground{14,15,6,5,5,15,15};
+  std::array<unsigned,7> changed{}, ink{};
+  const auto index=[](const auto &data,unsigned x,unsigned y) {
+   const auto at=y*size+x;return (data[at/2]>>((at&1)*4))&15;
+  };
+  for(unsigned y=0;y<size;++y) for(unsigned x=0;x<size;++x) {
+   const unsigned stock=index(original,x,y),ru=index(localized,x,y);
+   assert((stock==0)==(ru==0));
+   if(y<y0 || y>=y0+cell || x>=7*cell) assert(ru==stock);
+   else {
+    const auto i=x/cell;changed[i]+=stock!=ru;ink[i]+=ru==foreground[i];
+    // Any original frame/solid background outside our authored interior is retained.
+    if((x%cell==0 || x%cell==cell-1 || y==y0 || y==y0+cell-1) && stock==background[i])
+     assert(ru==stock);
+   }
+  }
+  for(unsigned i=0;i<changed.size();++i) assert(changed[i]>55 && ink[i]>8);
+  if(const auto out=std::getenv("AT1_TEST_RING_OUTPUT")) {
+   std::ofstream f(out,std::ios::binary);f.write(reinterpret_cast<const char*>(localized.data()),localized.size());
+  }
+  std::cout << "PASS ring-ru: all seven semantic cells, unchanged outside ink, stock palette banks\n";
+  return 0;
+ }
  const unsigned sp=0x1800000,ctx=0x1700000;ps2::Cpu c{};c.budget=100000;
  c.r[28].d[0]=binding.global_pointer;c.r[23].d[0]=ctx;c.r[29].d[0]=sp;c.r[22].d[0]=1828*16;c.r[30].d[0]=1924*16;
  put(0x56e288,0x3f800000u);put(0x56e28c,0x3f800000u);put(0xa7a778,std::uint64_t(0x3f80000080808080ull));

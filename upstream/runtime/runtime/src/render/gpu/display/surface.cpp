@@ -78,7 +78,7 @@ const SurfacePrograms *g_programs{};
 static std::vector<std::unique_ptr<SurfacePrograms>> programs;
 
 SurfacePrograms::~SurfacePrograms() {
-    for(auto handle:{blit,native_size,area,window,overlay,field_marker})
+    for(auto handle:{blit,native_size,area,double_area,window,overlay,field_marker})
         if(handle)at1VkRenderPipelineRelease(handle);
 }
 
@@ -471,7 +471,8 @@ bool select_surface_programs() {
         auto blit=std::async(std::launch::async,[&pending] {
             return create_surface_programs(g_blit_shader,At1VkShaderProgram_Blit,g_blit_layout,pending,
                 {{"fs",&SurfacePrograms::blit},{"fs_native_size",&SurfacePrograms::native_size},
-                 {"fs_area",&SurfacePrograms::area,"vs_area",true}},false);
+                 {"fs_area",&SurfacePrograms::area,"vs_area",true},
+                 {"fs_double_area",&SurfacePrograms::double_area,"vs",true}},false);
         });
         auto window=std::async(std::launch::async,[&pending] {
             return create_surface_programs(g_window_shader,At1VkShaderProgram_WindowUi,g_window_layout,pending,{{"fs",&SurfacePrograms::window}},true);
@@ -480,7 +481,7 @@ bool select_surface_programs() {
             {{"fs",&SurfacePrograms::overlay},{"fs_marker",&SurfacePrograms::field_marker,"vs_marker"}},true);
         const bool blit_ready=blit.get(),window_ready=window.get();
         if(!blit_ready || !window_ready || !overlay)return false;
-        std::fprintf(stderr,"[gpu] surface programs=%u prepared in %.2f ms\n",5u+bool(pending.area),
+        std::fprintf(stderr,"[gpu] surface programs=%u prepared in %.2f ms\n",5u+bool(pending.area)+bool(pending.double_area),
             std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count());
         programs.push_back(std::move(candidate));
         program=std::prev(programs.end());

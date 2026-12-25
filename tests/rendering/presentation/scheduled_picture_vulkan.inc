@@ -6,6 +6,7 @@ struct At1VkSurfaceImpl {
 namespace {
 At1VkTexture scheduled_drawable{};
 std::atomic<bool> hold_scheduled_acquire{};
+std::atomic<At1VkSurfaceGetCurrentTextureStatus> scheduled_acquire_status{At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal};
 unsigned scheduled_surfaces{};
 At1VkTexture retained_drawable{};
 std::uint64_t retained_tag{},pending_tag{};
@@ -29,6 +30,11 @@ extern "C" void at1VkSurfaceConfigurePreservingContents(At1VkSurface surface,con
 }
 extern "C" void at1VkSurfaceGetCurrentTexture(At1VkSurface surface,At1VkBool,At1VkSurfaceTexture *out) {
     hold_scheduled_acquire.wait(true);
+    const auto status=scheduled_acquire_status.load();
+    if (status!=At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal) {
+        *out={nullptr,status};
+        return;
+    }
     auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     desc.size={surface->width,surface->height,1};
     desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
@@ -155,12 +161,13 @@ void scheduled_picture_pixels() {
         set_overlay(&white,1,1,0,0);
         need(g_overlay.on && buffer,"initialize overlay resources");
         rejected_upload=buffer;
-        bool refused=false;
-        try { set_overlay(&white,1,1,1,1); }
-        catch (const std::runtime_error &) { refused=true; }
+        set_overlay(&white,1,1,1,1);
         rejected_upload=nullptr;
-        need(refused && !g_overlay.on,"failed overlay upload left stale content enabled");
+        need(!g_overlay.on,"failed overlay upload left stale content enabled");
+        set_overlay(&white,1,1,1,1);
+        need(g_overlay.on && g_overlay.x==1 && g_overlay.y==1,"overlay retry did not publish");
     }
+    set_overlay(nullptr,0,0,0,0);
     host_presentation::boundary.configure(0);
     Owner owner;
     const auto pages=owner.initialize(0xaca000,1,{640,448,ColorFormat::rgb8,DepthFormat::unsigned16},{640,448,true,false});
@@ -211,6 +218,37 @@ void scheduled_picture_pixels() {
     surface_worker->wait();
     need(waiting==PictureAdmission::pending && present_scheduled_picture()==PictureAdmission::deferred,
          "report a cap-limited turn only after drawable acquisition");
+    // A cap-closed or optional visual turn must consume a failed WSI
+    // receipt immediately, without touching selection or submission work.
+    surface_worker->discard_acquisition();
+    surface_worker->wait();
+    for (const auto status:{At1VkSurfaceGetCurrentTextureStatus_Timeout,
+                            At1VkSurfaceGetCurrentTextureStatus_Occluded,
+                            At1VkSurfaceGetCurrentTextureStatus_Outdated}) {
+        scheduled_acquire_status.store(status);
+        need(present_scheduled_picture(false)==PictureAdmission::pending,"start a failed WSI acquisition on an optional turn");
+        surface_worker->wait();
+        const auto before=host_presentation::boundary.snapshot();
+        const auto deadline=host_presentation::boundary.deadline();
+        const auto generation=visual::output->source_generation();
+        const auto renders=visual::rendered;
+        const auto submits=g_submits;
+        need(!surface_worker->drawable_ready() && !scene_requested(),"failure is not a drawable-ready source demand");
+        need(present_scheduled_picture(false)==PictureAdmission::rejected,"consume returned failure before visual admission");
+        const auto after=host_presentation::boundary.snapshot();
+        need(after.failed==before.failed+1 && after.presents==before.presents && after.capped==before.capped &&
+             host_presentation::boundary.deadline()==deadline && visual::rendered==renders && g_submits==submits &&
+             visual::output->source_generation()==generation && !g_present_inflight.load() &&
+             !surface_worker->acquired_status(),"failure spent no cap, credit, scene or drawable ownership");
+        const bool outdated=status==At1VkSurfaceGetCurrentTextureStatus_Outdated;
+        need(surface_recovery_pending()==outdated,"only an outdated generation requires recreation in this sample");
+        if (outdated) {
+            need(present_scheduled_picture(false)==PictureAdmission::pending,"service recovery before admission");
+            surface_worker->wait();
+            need(!surface_recovery_pending(),"scheduled recovery consumed while cap is closed");
+        }
+    }
+    scheduled_acquire_status.store(At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal);
     host_presentation::boundary.configure(0);
     rejected_upload=g_blit_params;
     bool refused=false;

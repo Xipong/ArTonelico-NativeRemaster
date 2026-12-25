@@ -93,14 +93,14 @@ int main() {
     assert((key_label(rebound,keymap::Cross)==prompts::Label{prompts::Mark::keycap,"CAPS"}));
     assert((key_label(rebound,keymap::Start)==prompts::Label{prompts::Mark::keycap,"F4"}));
     const auto pressed=[](int key){desktop_input::Snapshot snapshot;return snapshot.set(key);};
-    assert(desktop_input::buttons(config,pressed(SDL_SCANCODE_RETURN))==0x2000);
-    assert(desktop_input::buttons(config,pressed(SDL_SCANCODE_SPACE))==0x2000);
-    assert(desktop_input::buttons(config,pressed(SDL_SCANCODE_P))==0x0008);
-    assert(desktop_input::buttons(rebound,pressed(SDL_SCANCODE_PAGEDOWN))==0x2000);
-    assert(desktop_input::buttons(rebound,pressed(SDL_SCANCODE_SPACE))==0x2000);
-    assert(desktop_input::buttons(rebound,pressed(SDL_SCANCODE_F4))==0x0008);
-    assert(desktop_input::buttons(rebound,pressed(SDL_SCANCODE_RETURN))==0);
-    assert(desktop_input::buttons(rebound,pressed(SDL_SCANCODE_P))==0);
+    assert(desktop_input::project_source_pad(desktop_input::resolve_actions(config,pressed(SDL_SCANCODE_RETURN)))==0x2000);
+    assert(desktop_input::project_source_pad(desktop_input::resolve_actions(config,pressed(SDL_SCANCODE_SPACE)))==0x2000);
+    assert(desktop_input::project_source_pad(desktop_input::resolve_actions(config,pressed(SDL_SCANCODE_P)))==0x0008);
+    assert(desktop_input::project_source_pad(desktop_input::resolve_actions(rebound,pressed(SDL_SCANCODE_PAGEDOWN)))==0x2000);
+    assert(desktop_input::project_source_pad(desktop_input::resolve_actions(rebound,pressed(SDL_SCANCODE_SPACE)))==0x2000);
+    assert(desktop_input::project_source_pad(desktop_input::resolve_actions(rebound,pressed(SDL_SCANCODE_F4)))==0x0008);
+    assert(desktop_input::project_source_pad(desktop_input::resolve_actions(rebound,pressed(SDL_SCANCODE_RETURN)))==0);
+    assert(desktop_input::project_source_pad(desktop_input::resolve_actions(rebound,pressed(SDL_SCANCODE_P)))==0);
     SDL_Event e{}; e.type=SDL_CONTROLLERDEVICEADDED;
     activity.motion(e,7,prompts::Device::xbox,true);
     assert(prompts::active==prompts::Device::keyboard_mouse);
@@ -176,7 +176,7 @@ int main() {
     assert(bridge.take(frame,generation,command));
     assert(command.x==32768 && command.y==32768);
     assert(command.action==desktop_input::PointerAction::activate);
-    assert(!desktop_input::buttons(config,state.sample(frame))); // never Square/Triangle
+    assert(!desktop_input::project_source_pad(desktop_input::resolve_actions(config,state.sample(frame)))); // never Square/Triangle
     // Held duplicate and release never re-activate the selected row.
     state.handle(e,true,false,frame);assert(!bridge.take(frame,generation,command));
     e.type=SDL_MOUSEBUTTONUP;state.handle(e,true,false,frame);
@@ -184,7 +184,7 @@ int main() {
     SDL_SetWindowSize(window,1280,720);
     e.type=SDL_MOUSEBUTTONDOWN;e.button.x=10;e.button.y=360;
     state.handle(e,true,false,frame);assert(!bridge.take(frame,generation,command));
-    assert(!desktop_input::buttons(config,state.sample(frame)));
+    assert(!desktop_input::project_source_pad(desktop_input::resolve_actions(config,state.sample(frame))));
     // Focus loss revokes queued clicks, not just keyboard bits.
     e.type=SDL_MOUSEBUTTONUP;state.handle(e,true,false,frame);
     e.type=SDL_MOUSEBUTTONDOWN;e.button.x=640;state.handle(e,true,false,frame);

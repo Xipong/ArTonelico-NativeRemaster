@@ -132,17 +132,13 @@ def installed_source_index(root):
         raise ValueError('unsupported installed boot executable')
     catalog = music_hall_catalog(data)
     archive = root / stream_audio.COMPONENT_PATH
+    with (archive / stream_audio.COMPAT_FILE).open('rb') as stream:
+        installed = stream_audio.InstalledStream(stream.read(stream_audio.COMPAT_BYTES + 1))
     with (archive / stream_audio.TRACK_CATALOG).open('rb') as stream:
-        size = stream_audio.TRACK_RECORD.size * stream_audio.COUNT
-        raw = stream.read(size + 1)
-        if len(raw) != size:
-            raise ValueError('wrong installed music catalog length')
-    members = [(length, name.partition(b'\0')[0].decode('ascii'))
-               for length, name in stream_audio.TRACK_RECORD.iter_unpack(raw)]
+        if stream.read(len(installed.catalog) + 1) != installed.catalog:
+            raise ValueError('installed music catalog differs from authenticated archive table')
     rows = []
-    for member, (length, name) in enumerate(members):
-        if not name.endswith('.adx') or not name.isascii() or not all(ch.isalnum() or ch in '_.-' for ch in name):
-            raise ValueError('invalid installed track name')
+    for member, (_, length, name) in enumerate(installed.members):
         path = archive / name
         if not path.is_file() or path.stat().st_size != length:
             raise ValueError(f'missing or incorrectly sized installed cue {name}')
