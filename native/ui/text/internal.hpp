@@ -74,6 +74,17 @@ struct SalonPrice {
 };
 void salon_price_observe(const Cpu &,unsigned);
 std::size_t take_salon_price(const Cpu &,unsigned,Bytes &,Bytes &);
+// Inventory grant notices compose any selected item through the common
+// stock formatter. Its JP bytes stay canonical until the copied layout.
+struct ItemReceipt {
+    const Cpu *cpu{};
+    unsigned sp{},owner{},name{};
+    std::size_t format{};
+    Bytes jp,ru;
+    bool enqueued{};
+};
+void receipt_observe(const Cpu &,unsigned);
+std::size_t take_receipt_copy(const Cpu &,unsigned,Bytes &,Bytes &);
 struct PickupMessage {
     const Cpu *cpu{};
     unsigned sp{},show{},full_show{},dest{},item{},quantity{},name{},format{};
@@ -102,6 +113,7 @@ struct State {
     RecipeMessage recipe,heading,crafting_heading;
     SalonPrice salon_price{};
     PickupMessage pickup;
+    ItemReceipt receipt;
     bool heading_ready{};
     Target composed_draw;
     Bytes composed_saved;
@@ -179,6 +191,7 @@ std::optional<flow::Box> direct_flow_box(const Target &t,unsigned o,unsigned fix
 bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsigned fixed_rows=0,bool detail_card=false);
 void begin_flow_scope(const Scope &scope);
 bool begin_reward_heading(const Cpu &c,std::uint32_t o);
+bool begin_song_description(const Cpu &c,std::uint32_t o);
 AttackCaptionLayout attack_caption_layout(const Target &t);
 bool attack_caption_pass(const Cpu &c,std::uint32_t o);
 bool fit_attack_caption(const Cpu &c,const Target &t,Scope &s);

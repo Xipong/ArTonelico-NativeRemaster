@@ -155,6 +155,13 @@ def test_crafting_static_prompt_families_use_the_campaign_package(authored, reta
             active.add(offset)
     assert len(active) == 27
     active.update((0x9609e8, 0x960a88, 0x960aa8, 0x960ac8, 0x960ae0))
+    # The actual decision selector expands the stock action plates and
+    # installs the three options through this shared source constructor.
+    assert struct.unpack_from('<4I', data, 0x314c94 - 0xff000) == (
+        0x240f0157, 0xacaf0010, 0xacaf0040, 0xacaf0070)
+    for address, lower in ((0x314cb8, 0xfaa8), (0x314ccc, 0xfac8), (0x314ce0, 0xfae0)):
+        assert struct.unpack_from('<2I', data, address - 0xff000) == (0x3c0f00a6, 0x25ef0000|lower)
+
     rows, _ = compiled_rows(authored, data, active)
     for source, target in rows.values():
         assert source != target
@@ -497,3 +504,69 @@ def test_element_labels_leave_room_for_three_digit_values(authored, retail):
             assert ink_right(STATS[off][1]) > available
             seen.add(off)
         assert seen == STATS.keys()
+
+
+def test_field_interaction_message_catalog_has_every_retail_reference(authored, retail):
+    data, segments, read = retail
+    # The retail field interaction records share a contiguous static feedback
+    # pool, independent of EVD dialog and NPC/shop tables. Derive coverage from
+    # every descriptor pointer rather than pinning the one reported exit.
+    start = ui.guest_address(segments, 0x911ac0, 1)
+    end = ui.guest_address(segments, 0x912700, 1)
+    by_source = {}
+    for operand in range(0x7fbb00, 0x829520, 4):
+        pointer, = read(operand, '<I')
+        if start <= pointer <= end and not pointer % 8:
+            by_source.setdefault(pointer - start + 0x911ac0, []).append(operand)
+    assert len(by_source) == 72
+    assert sum(map(len, by_source.values())) == 186
+    assert len(by_source[0x912230]) == 8  # shared restriction from issue #498
+    rows, _ = compiled_rows(authored, data, by_source.keys())
+    for source, target in rows.values():
+        assert source != target
+        assert ui.tokens(source[:-1].decode('cp932')) == ui.tokens(target[:-1].decode('cp932'))
+    assert rows[0x912230][1] == ui.lower('Сейчас не время идти туда!', ui.font_pairs(data))
+
+
+def test_song_table_nonempty_battle_descriptions_have_authored_targets(authored, retail):
+    data, segments, read = retail
+    # The original song accessors read each 0x90-byte record; the selected
+    # detail and bonus come from different pointers. Empty unused records
+    # are not translated just to satisfy a raw record-count assertion.
+    assert read(0x187e44, '<2I') == (0x03e00008, 0x8c820084)
+    assert read(0x187e54, '<2I') == (0x03e00008, 0x8c82008c)
+    members = set()
+    descriptions = 0
+    for index in range(105):
+        base = 0x70b118 + index * 0x90
+        for field in (0x84, 0x88, 0x8c):
+            pointer, = read(base + field, '<I')
+            offset = pointer - 0xff000
+            if not data[offset]:
+                continue
+            assert ui.guest_address(segments, offset, 1) == pointer
+            members.add(offset)
+            if field == 0x84:
+                descriptions += 1
+    assert descriptions == 78 and 0x8bade8 in members
+    compiled_rows(authored, data, members)
+
+
+def test_inventory_receipt_template_is_a_distinct_authenticated_owner(authored, retail):
+    data, segments, read = retail
+    off = 0x92e0b0
+    assert read(0x2c52cc, '<7I') == (
+        0x0c0b6079, 0x85e47304, 0x0040302d, 0x03a0202d,
+        0x3c0500a3, 0x0c0f5a46, 0x24a5d0b0)
+    assert read(0x2c5324, '<8I') == (
+        0x03a0202d, 0x24050006, 0x2406ffff, 0x2407ffff,
+        0x24080032, 0x2409ffff, 0x0c04fcf0, 0x240a0001)
+    selected = {**authored, 'targets': {key(off): authored['targets'][key(off)]}}
+    payload, report = ui.compile_package(data, campaign.ui_catalog(data, selected))
+    assert report['inventory_receipt_templates'] == 1 and report['direct_candidates'] == 0
+    row, ns, nt, flags = ui.ROW.unpack_from(payload, 44)
+    assert row == off and flags == 1
+    assert payload[60:60+ns] == data[off:off+ns]
+    assert payload[60+ns:] == ui.lower('Получен предмет: «%s».', ui.font_pairs(data))
+    with pytest.raises(ValueError, match='unbound UI printf template slots'):
+        ui.template_slots(off, [])

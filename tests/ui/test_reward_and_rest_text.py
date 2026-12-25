@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
 from aot_slices import text_hooks
 from native_ui_text_build import ui_text_sources
-UNITS = ('0003', '0005', '0006', '000C', '000F', '0021', '0088',
+UNITS = ('0003', '0005', '0006', '000C', '000F', '0021', '0087', '0088',
          '00B4', '00B5', '00B6', '00B7')
 
 
@@ -47,8 +47,14 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
     # Leave chrome and item effects outside the reward text test. Run the
     # unmodified Type 15 producer and return through its stock list epilogue.
     sources['0005'] = insert(sources['0005'], 0x116588,
-                             'if (c.r[5].w[0] != 0x4a4788 && c.r[5].w[0] != 0x417cc0 && c.r[5].w[0] != 0x8955d0 && c.r[5].w[0] != 0x895600 && c.r[5].w[0] != 0x417de0 && c.r[5].w[0] != 0x428610 && (c.r[5].w[0] < 0x429510 || c.r[5].w[0] >= 0x42a260)) { c.pc = c.r[31].w[0]; return; }')
+                             'if (c.r[5].w[0] != 0x4a4788 && c.r[5].w[0] != 0x417cc0 && c.r[5].w[0] != 0x8955d0 && c.r[5].w[0] != 0x895600 && c.r[5].w[0] != 0x417de0 && c.r[5].w[0] != 0x428610 && c.r[5].w[0] != 0x41bf50 && c.r[5].w[0] != 0x41bf80 && (c.r[5].w[0] < 0x429510 || c.r[5].w[0] >= 0x42a260)) { c.pc = c.r[31].w[0]; return; }')
     sources['0088'] = insert(sources['0088'], 0x323e8c, 'c.pc = 0x323e8c; return;')
+    # The song description copy/pointer stores are original. Stop before the
+    # unrelated selected song's GD/bonus calculation, not inside the copy loop.
+    statement = '{ c.r[31].sd[0] = static_cast<std::int32_t>(0x0031CED8u);'
+    assert sources['0087'].count(statement) == 1
+    sources['0087'] = sources['0087'].replace(statement, '{ c.pc = 0x0031CED8u; return;')
+
     sources['000F'] = insert(sources['000F'], 0x13f2e8, ' '.join(text_hooks(0x13f2e8)))
     sources['000F'] = insert(sources['000F'], 0x13f2f4, 'c.pc = 0x13f2f4; return;')
     written = []

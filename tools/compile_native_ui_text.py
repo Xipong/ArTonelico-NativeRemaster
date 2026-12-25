@@ -34,11 +34,12 @@ VIOLA_WORKBOOK_BASE_SHA256 = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5
 RECIPE_TEMPLATES = {0x960a50: 1, 0x960a78: 1, 0x960af8: 3, 0x960b38: 4,
                     0x960b88: 4, 0x960bd8: 1, 0x960ee8: 1, 0x960ef8: 1, 0x960f18: 1}
 PICKUP_TEMPLATES = {0x90c278: 1, 0x90c2b0: 2, 0x90c2d0: 1}
+RECEIPT_TEMPLATES = {0x92e0b0: 1}
 
 
 def template_slots(offset, source_tokens):
     slots = source_tokens.count('%s')
-    expected = PICKUP_TEMPLATES.get(offset, RECIPE_TEMPLATES.get(offset))
+    expected = PICKUP_TEMPLATES.get(offset, RECIPE_TEMPLATES.get(offset, RECEIPT_TEMPLATES.get(offset)))
     if (expected is not None and expected != slots) or (slots > 1 and expected is None):
         raise ValueError('unbound UI printf template slots')
     return slots
@@ -153,6 +154,7 @@ def compile_package(elf: bytes, catalog):
                                       'source_bytes': len(source), 'target_bytes': len(target),
                                       'status': ('recipe_consumer_template' if off in RECIPE_TEMPLATES and flags
                                                  else 'field_pickup_template' if off in PICKUP_TEMPLATES and flags
+                                                 else 'inventory_receipt_template' if off in RECEIPT_TEMPLATES and flags
                                                  else 'deferred_printf_template' if flags else 'direct_consumer_candidate')})
         except (ValueError, UnicodeError, KeyError, TypeError) as exc:
             raise ValueError(f"{r.get('id', '?')}: {exc}") from exc
@@ -161,6 +163,8 @@ def compile_package(elf: bytes, catalog):
     report['deferred_templates'] = sum(r['status'] == 'deferred_printf_template' for r in report['records'])
     report['recipe_templates'] = sum(r['status'] == 'recipe_consumer_template' for r in report['records'])
     report['field_pickup_templates'] = sum(r['status'] == 'field_pickup_template' for r in report['records'])
+    if any(r['status'] == 'inventory_receipt_template' for r in report['records']):
+        report['inventory_receipt_templates'] = 1
     report['package_sha256'] = hashlib.sha256(out).hexdigest()
     return bytes(out), report
 
