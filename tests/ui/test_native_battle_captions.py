@@ -144,6 +144,46 @@ class BattleCaptions(unittest.TestCase):
         headings = edit({'heading.reyvateil': 'Певица', 'heading.commands': 'Приказы'})
         self.assertEqual([i for i, row in enumerate(headings) if row != default[i]], [18])
 
+    def test_status_annotation_source_pixels(self):
+        rpk = os.environ.get('AT1_BATTLE_RPK')
+        if not rpk:
+            self.skipTest('AT1_BATTLE_RPK required for AT_RING')
+        catalog = self.retail_catalog()
+        tim = self.asset(rpk, 1256869888, 7799,
+                         '25d55341b5f09428297c07562409ef1ce222945bf25401de9284c3702dabacae', 65536)
+        self.assertEqual(unpack_from('<II', tim), (0x10, 8))
+        palette_bytes = unpack_from('<I', tim, 8)[0]
+        self.assertEqual(unpack_from('<HH', tim, 16), (16, 7))
+        palette = tim[20:8 + palette_bytes]
+        self.assertEqual(unpack_from('<HH', tim, 8 + palette_bytes + 8), (64, 256))
+        pixels = tim[8 + palette_bytes + 12:]
+        self.assertEqual(len(pixels), 256 * 256 // 2)
+        self.assertEqual(hashlib.sha256(pixels).hexdigest(),
+                         '638a89611414183f1fec97e4ab8cfa62013644135ce4b595e72c59b8c86ad0c9')
+        # The exact retail source descriptors own the seven index-plane cells
+        # and both lists reference the same table with dynamic indices.
+        elf = self.elf.read_bytes()
+        read = instrument.elf_reader(elf, self.binding[0])
+        for i, bank in enumerate((2, 3, 4, 2, 3, 4, 5)):
+            self.assertEqual(unpack_from('<10H', read(0x4a1d10 + i * 20, 20)),
+                             (789, 16*i, 239, 16*i+15, 254, 16, 16, bank, 0, 0))
+            for row in (0x4a7608, 0x4a77b8):
+                self.assertEqual(unpack_from('<I', read(row + 48*i, 4))[0], 0x4a1d10)
+        image = self.work / 'ring-indexed.bin'
+        image.write_bytes(pixels)
+        colors = self.work / 'ring-colors.bin'
+        colors.write_bytes(palette)
+        invalid = self.work / 'invalid-battle.at1text'
+        invalid.write_text('invalid\n', encoding='utf-8')
+        for mode, table in (('ring-jp', None), ('ring-disabled', invalid), ('ring-ru', TABLE)):
+            with self.subTest(mode=mode):
+                env = {'AT1_TEST_RING_INDEXED_IMAGE': str(image), 'AT1_TEST_RING_PALETTE': str(colors)}
+                if table is not None:
+                    env['PS2_AT1_BATTLE_TEXT'] = str(table)
+                run_native(self.consumer, self.elf, catalog, mode, environment=env,
+                           drop_prefixes=('PS2_AT1_NATIVE_BATTLE_', 'PS2_AT1_BATTLE_TEXT'),
+                           expect=(f'PASS {mode}:',))
+
     def test_turn_queue_source_pixels(self):
         rpk = os.environ.get('AT1_BATTLE_RPK')
         if not rpk:
