@@ -67,6 +67,19 @@ void cache(std::span<const std::uint8_t> characters,std::span<const std::uint8_t
     prepare_cache(fixture);drawn.clear();
 }
 
+ui::Bytes visible_reward(const ui::Bytes &bytes) {
+    ui::Bytes result;
+    for(unsigned i=0;i+1<bytes.size();) {
+        if(bytes[i]>=128 || (bytes[i]=='C' && bytes[i+1]=='R')) {
+            const auto pair=256u*bytes[i]+bytes[i+1];
+            if(pair!=0x4352 && pair!=translated_glyph_cp932(U' '))
+                result.insert(result.end(),{bytes[i],bytes[i+1]});
+            i+=2;
+        } else result.push_back(bytes[i++]);
+    }
+    return result;
+}
+
 void other_pickup(unsigned pc,bool russian,unsigned topic_id=0) {
     constexpr unsigned stack=0x1800000;
     const bool topic=pc==0x1beaac;
@@ -125,6 +138,12 @@ void field_pickup(unsigned item,unsigned count,bool full,bool russian,
     if(russian && (!pending.ready || !ui::equal(source,pending.jp)))
         throw std::runtime_error("pickup capture "+std::to_string(item));
     const auto expected=pending.ru, badge=pending.badge;
+    if(russian && item==925) {
+        ui::Bytes digits;
+        for(char d:std::to_string(count))digits.insert(digits.end(),{0x82,std::uint8_t(0x4f+d-'0')});
+        check(std::search(expected.begin(),expected.end(),digits.begin(),digits.end())!=expected.end(),
+              "pickup lost fullwidth Leaf amount");
+    }
     if(russian && item>=226 && item<566)check(badge.size()==4,"lost crystal badge");
     if(russian && item<925) {
         const auto &name=ui::state.targets.at(ui::find_source(pending.name)).target;
@@ -144,19 +163,7 @@ void field_pickup(unsigned item,unsigned count,bool full,bool russian,
     }
     const auto &layout=ps2::at1_text::slots[0].layout;
     check(ld32(text)!=copy_slot+244 && !ui::state.pickup.cpu,"pickup not consumed");
-    auto visible=[](ui::Bytes bytes) {
-        ui::Bytes result;
-        for(unsigned i=0;i+1<bytes.size();) {
-            if(bytes[i]>=128 || (bytes[i]=='C' && bytes[i+1]=='R')) {
-                const auto pair=256u*bytes[i]+bytes[i+1];
-                if(pair!=0x4352 && pair!=translated_glyph_cp932(U' '))
-                    result.insert(result.end(),{bytes[i],bytes[i+1]});
-                i+=2;
-            } else result.push_back(bytes[i++]);
-        }
-        return result;
-    };
-    check(visible(layout)==visible(expected),"pickup changed name, count or controls");
+    check(visible_reward(layout)==visible_reward(expected),"pickup changed name, count or controls");
 }
 
 void rewards() {
@@ -531,6 +538,61 @@ void popup_source(unsigned source,bool japanese=false) {
 
 void popup(unsigned operand,bool japanese=false) {popup_source(ld32(operand),japanese);}
 
+ui::Bytes receipt_text(ui::Bytes format,const ui::Bytes &item) {
+    constexpr std::array<std::uint8_t,2> mark{'%','s'};
+    const auto at=std::search(format.begin(),format.end(),mark.begin(),mark.end());
+    check(at!=format.end(),"receipt slot missing");
+    const auto pos=at-format.begin();
+    format.erase(at,at+2);format.insert(format.begin()+pos,item.begin(),item.end()-1);
+    return format;
+}
+
+void card_receipts(bool russian) {
+    // 18446c draws up to five rewards from one of 19 packs. Exercise the
+    // union of actual candidates without depending on the random shuffle.
+    std::set<unsigned> ids;
+    for(unsigned pack=0;pack<19;++pack)for(unsigned slot=0;slot<50;++slot) {
+        const auto id=ld16(0x6ec958+108*pack+6+2*slot);
+        if(id!=0xffff)ids.insert(id);
+    }
+    const auto &fmt=ui::state.targets.at(ui::find_source(0xa2d0b0));
+    unsigned marked=0;
+    auto receipt=[&](unsigned id,bool stale) {
+        check(id>=566 && id<925,"invalid pack reward");
+        const auto address=id<674?0x6eab24+16*(id-566):
+                           id<798?0x6eb1e8+24*(id-674):
+                           id<826?0x6ebda8+52*(id-798):0x6ec334+16*(id-826);
+        const auto &item=ui::state.targets.at(ui::find_source(ld32(address)));
+        if(!stale && !item.controls.empty())++marked;
+        Cpu c;baseline(c);c.r[4].w[0]=text;
+        run(c,0x131a8c);
+        st16(copy_slot,0);st16(text+22,352);st16(text+24,352);st8(text+30,13);
+        st16(owner+0x7304,1);st16(owner+0x7306,id);
+        st8(0xd26fb0+3*id+2,0);
+        baseline(c);c.r[4].w[0]=owner;
+        const auto source=c.r[29].w[0]-288;
+        run(c,0x2c5290,0x2c52e8);
+        auto jp=receipt_text(fmt.original,item.original);
+        check(ui::equal(source,jp),"retail resolver or formatter changed");
+        if(stale) {
+            // Change the model code after capture, before the stock enqueue.
+            const auto at=std::find(jp.begin(),jp.end(),'#');
+            check(jp.end()-at>2 && at[1]=='1' && at[2]=='E',"expected ELMA card");
+            at[2]='X';st8(source+(at-jp.begin())+2,'X');
+        }
+        run(c,0x2c5324,0x13f2f4);
+        check(ui::equal(source,jp) && ui::equal(copy_slot+244,jp),"card receipt changed JP bytes");
+        check(!ui::state.receipt.cpu,"card receipt survived copy");
+        if(!russian || stale)check(ld32(text)==copy_slot+244,"JP card receipt replaced");
+        else if(ld32(text)!=ps2::at1_text::slots[0].pointer || ld32(text)==copy_slot+244 ||
+                visible_reward(ps2::at1_text::slots[0].layout)!=visible_reward(receipt_text(fmt.target,item.target)))
+            throw std::runtime_error("untranslated card receipt "+std::to_string(id));
+    };
+    for(auto id:ids)receipt(id,false);
+    check(ids.size()==299 && marked==41 && ids.contains(779),"card control coverage drift");
+    receipt(779,true);
+}
+
 void item_receipts() {
     // The production grant formatter runs unchanged. Only its unrelated
     // item mutation is outside this slice. Three real resolver names from
@@ -538,15 +600,7 @@ void item_receipts() {
     for (unsigned name:{0x9bde70u,0x9be878u,0x9bfb40u}) {
         const auto &item=ui::state.targets.at(ui::find_source(name));
         const auto &fmt=ui::state.targets.at(ui::find_source(0xa2d0b0));
-        auto expand=[](ui::Bytes format,const ui::Bytes &item) {
-            constexpr std::array<std::uint8_t,2> mark{'%','s'};
-            const auto at=std::search(format.begin(),format.end(),mark.begin(),mark.end());
-            check(at!=format.end(),"receipt slot missing");
-            const auto pos=at-format.begin();
-            format.erase(at,at+2);format.insert(format.begin()+pos,item.begin(),item.end()-1);
-            return format;
-        };
-        const auto jp=expand(fmt.original,item.original),ru=expand(fmt.target,item.target);
+        const auto jp=receipt_text(fmt.original,item.original),ru=receipt_text(fmt.target,item.target);
         check(!jp.empty() && !ru.empty(),"bad receipt fixture names");
         for (auto mode:{Mode::present,Mode::observe_only}) {
             ui::state.mode=mode;config.mode=mode;
@@ -645,6 +699,7 @@ void dispatch(Cpu &c,unsigned,unsigned depth) {
     case 0x188000:gen::unit_0022(c,gen::entries_0022[entry],depth);return;
     case 0x198000:gen::unit_0026(c,gen::entries_0026[entry],depth);return;
     case 0x19c000:gen::unit_0027(c,gen::entries_0027[entry],depth);return;
+    case 0x2c4000:gen::unit_0071(c,gen::entries_0071[entry],depth);return;
     case 0x2d4000:gen::unit_0075(c,gen::entries_0075[entry],depth);return;
     case 0x2d8000:gen::unit_0076(c,gen::entries_0076[entry],depth);return;
     case 0x31c000:gen::unit_0087(c,gen::entries_0087[entry],depth);return;
@@ -682,6 +737,7 @@ int main(int argc,char **argv) {
                 for(unsigned source:{0xa0b2e8,0xa0b308,0xa0b328,0xa105f8,0xa10608,0xa23498,0xa3f628,0xa3f638})
                     popup_source(source,!russian);
                 ui::state.mode=russian?Mode::present:Mode::observe_only;config.mode=ui::state.mode;
+                card_receipts(russian);
                 for(unsigned i=0;i<925;++i)field_pickup(i,1,false,russian);
                 for(auto caller:callers) {
                     field_pickup(226,12,false,russian,caller);
@@ -723,7 +779,10 @@ int main(int argc,char **argv) {
         }
         check(field_sources.size()==72 && field_references==186,"field feedback coverage drift");
         item_receipts();
-        song_descriptions();
+        for(float scale:{1.0f,0.75f}) {
+            ::at1::camera::publish_x_scale(scale);
+            song_descriptions();
+        }
         return 0;
     } catch (const std::exception &error) {
         std::cerr<<error.what()<<'\n';return 1;

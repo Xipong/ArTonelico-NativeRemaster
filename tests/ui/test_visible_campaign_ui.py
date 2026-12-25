@@ -549,7 +549,11 @@ def test_song_table_nonempty_battle_descriptions_have_authored_targets(authored,
             if field == 0x84:
                 descriptions += 1
     assert descriptions == 78 and 0x8bade8 in members
-    compiled_rows(authored, data, members)
+    rows, _ = compiled_rows(authored, data, members)
+    # The longest all-element description must retain both effects and timing.
+    assert rows[0x8bd238][1] == ui.lower(
+        'Во время пения повышает устойчивость ко всем стихиям и добавляет к ударам урон от каждой из них.',
+        ui.font_pairs(data))
 
 
 def test_inventory_receipt_template_is_a_distinct_authenticated_owner(authored, retail):
@@ -573,12 +577,26 @@ def test_inventory_receipt_template_is_a_distinct_authenticated_owner(authored, 
 
 
 def test_field_literals_and_reward_slots(authored, retail):
-    data, _, _ = retail
+    data, _, read = retail
+    # The JP pickup says コール, but the next call credits the ordinary Leaf wallet.
+    assert read(0x19bf0c, '<I') == (0x0c000000 | (0x2bfcfc >> 2),)
+    assert authored['targets'][key(0x90c260)]['parts'] == ['Получено лифов: ', '.']
     # Direct operands of the field message wrappers. Same-spelling sources
     # at different addresses need independent bindings.
-    literals = {0x90c2e8, 0x90c308, 0x90c328, 0x9115f8, 0x911608,
-                0x924498, 0x940628, 0x940638}
-    compiled_rows(authored, data, literals)
+    # Six messages go in register 9, two go through the A0 wrapper.
+    # In both cases the ADDIU completing the pointer is in the JAL delay slot.
+    literals = {
+        0x90c2e8: (0x19cd88, 0x19cd90), 0x90c308: (0x19cf1c, 0x19cf24),
+        0x90c328: (0x19cf40, 0x19cf48), 0x9115f8: (0x1c0450, 0x1c05c0),
+        0x911608: (0x1c04c0, 0x1c04c8), 0x924498: (0x1cbbe0, 0x1cbbe8),
+        0x940628: (0x2f04a0, 0x2f0668), 0x940638: (0x2f050c, 0x2f0514),
+    }
+    rows, _ = compiled_rows(authored, data, literals.keys())
+    for off, (upper, lower) in literals.items():
+        assert_source_pointer(retail, off, len(rows[off][0]), upper, lower, same_destination=True)
+        register = read(upper, '<I')[0] >> 16 & 31
+        consumer = {9: 0x19b14c, 4: 0x19b11c}[register]
+        assert read(lower - 4, '<I') == (0x0c000000 | (consumer >> 2),)
     formats = {0x90c260: ['%d'], 0x90c278: ['%s'], 0x90c2b0: ['%s', '%s'],
                0x90c2d0: ['%s'], 0x9115d8: ['%s', '%s'], 0x92e0b0: ['%s'],
                0x93d700: ['%s']}
