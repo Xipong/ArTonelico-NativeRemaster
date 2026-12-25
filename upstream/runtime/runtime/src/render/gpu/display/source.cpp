@@ -109,12 +109,7 @@ bool compose_battle_numbers(const battle_numbers::Draw &draw,const owned_image::
             [&](unsigned x,unsigned y){return palette.entries[atlas.sample(y*atlas.width+x)];},canvas.rgba)) return false;
     // TFX=MODULATE with TCC=1, exactly the admitted original numeric material.
     const auto rgba=draw.tint;
-    for (auto &pixel:canvas.rgba) {
-        std::uint32_t tinted=0;
-        for (unsigned shift=0;shift<32;shift+=8)
-            tinted|=std::min(255u,((pixel>>shift)&255u)*((rgba>>shift)&255u)/128u)<<shift;
-        pixel=tinted;
-    }
+    for (auto &pixel:canvas.rgba) pixel=at1::native_ui::tint_pixel(pixel,rgba);
     // The source draws the percent sign first and the final digit last.
     const auto last=row.kind==battle_numbers::Kind::burst ? row.current.number.size-1 : row.glyphs()-1;
     const auto glyph=battle_numbers::glyph(row.kind,row.scalar(last));

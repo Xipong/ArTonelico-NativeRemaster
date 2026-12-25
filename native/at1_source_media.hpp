@@ -36,6 +36,12 @@ struct GalleryRow {
 };
 using GalleryRows = MediaRows<GalleryRow,60>;
 
+inline bool live_media_row(SourceRamView memory,std::uint32_t object,unsigned index,
+                           unsigned count,unsigned row,unsigned ordinals) {
+    return row<count && memory.u16(object+ordinals+2*row)==index &&
+        memory.u16(object+3328+8*row)==0 && memory.u16(object+3330+8*row)==3;
+}
+
 inline std::optional<MusicRows> observe_music_rows(SourceRamView memory,
                                                   std::uint32_t object) {
     if(!memory.range(object,4768)||!memory.range(0xc3f8a8,99)||!memory.range(0x8963d0,99*16))return {};
@@ -44,8 +50,7 @@ inline std::optional<MusicRows> observe_music_rows(SourceRamView memory,
     MusicRows result;result.count=count;
     unsigned row=0;
     for(unsigned i=0;i<99;++i)if(memory[0xc3f8a8+i]) {
-        if(row>=count||memory.u16(object+4540+2*row)!=i||memory.u16(object+3328+8*row)!=0||
-           memory.u16(object+3330+8*row)!=3)return {};
+        if(!live_media_row(memory,object,i,count,row,4540))return {};
         const auto label=memory.u32(0x8963d0+16*i),track=memory.u32(0x8963d4+16*i);
         if(!memory.range(label,1)||memory.u32(object+3332+8*row)!=label)return {};
         result.entries[row++]={static_cast<std::uint16_t>(i),label,track};
@@ -62,8 +67,7 @@ inline std::optional<MovieRows> observe_movie_rows(SourceRamView memory,
     MovieRows result;result.count=count;
     unsigned row=0;
     for(unsigned i=0;i<23;++i)if(i==0||memory[0xc3f887+i]) {
-        if(row>=count||memory.u16(object+3928+2*row)!=i||memory.u16(object+3328+8*row)!=0||
-           memory.u16(object+3330+8*row)!=3)return {};
+        if(!live_media_row(memory,object,i,count,row,3928))return {};
         const auto label=memory.u32(0x896a00+16*i);
         if(!memory.range(label,1)||memory.u32(object+3332+8*row)!=label)return {};
         result.entries[row++]={static_cast<std::uint16_t>(i),label,memory.u32(0x896a04+16*i),
@@ -81,8 +85,7 @@ inline std::optional<GalleryRows> observe_gallery_rows(SourceRamView memory,
     GalleryRows result;result.count=count;
     unsigned row=0;
     for(unsigned i=0;i<60;++i)if(memory.u16(0x896b76+12*i)==1||memory[0xc3f823+i]) {
-        if(row>=count||memory.u16(object+4020+2*row)!=i||memory.u16(object+3328+8*row)!=0||
-           memory.u16(object+3330+8*row)!=3)return {};
+        if(!live_media_row(memory,object,i,count,row,4020))return {};
         const auto label=memory.u32(0x896b70+12*i),resource=memory.u16(0x896b74+12*i);
         if(!memory.range(label,1)||resource>32767||memory.u32(object+3332+8*row)!=label)return {};
         result.entries[row++]={static_cast<std::uint16_t>(i),label,resource,

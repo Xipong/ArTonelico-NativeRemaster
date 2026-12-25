@@ -34,7 +34,6 @@ int main(int argc, char **argv) {
         assert(rejects([&] { presentation_environment(Settings{{"present_mode", mode}}); }));
     for (const std::string latency : {"9", "-1", "", "02", " 2", "10000000000000000000", "1.5", "auto"}) {
         assert(!frame_latency(latency));
-        assert(frame_latency(latency).value_or(0)==0);
         assert(rejects([&] { presentation_environment(Settings{{"frame_latency", latency}}); }));
     }
     const std::map<std::wstring, std::wstring> wide{{L"present_mode", L"mailbox"}, {L"frame_latency", L"2"}};

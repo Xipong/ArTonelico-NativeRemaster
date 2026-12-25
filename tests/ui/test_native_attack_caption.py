@@ -1,8 +1,8 @@
 """Composed attack-banner owner + retail consumer slices (no game window).
 
-AT1_GENERATED accepts raw AOT from portable --aot or an explicit post-UI
-composition. Use raw bodies for the other calls to isolate the selected UI
-owner. AT1_RAW_GENERATED optionally overrides those consumer inputs.
+AT1_GENERATED accepts authenticated raw AOT from portable --aot. The
+production compiler composes the selected UI owner; other calls execute
+raw bodies. AT1_RAW_GENERATED optionally overrides raw consumer inputs.
 """
 import hashlib
 import importlib
@@ -106,10 +106,9 @@ class AttackCaption(unittest.TestCase):
             assert_raw_mutations_rejected(Path(directory),
                 [('unit_006E.cpp',drift.encode()) for drift in mutations],raw=raw,elf=ELF)
 
-    @unittest.skipUnless(shutil.which('clang++') and ELF is not None and ELF.is_file() and GENERATED,
-                         'requires clang++, retail ELF and raw or post-UI AT1_GENERATED')
+    @unittest.skipUnless(shutil.which('clang++') and ELF is not None and ELF.is_file() and caption_inputs(),
+                         'requires clang++, retail ELF and raw AOT')
     def test_retail_caption_producer_and_consumer(self):
-        assert GENERATED is not None
         raw = caption_inputs()
         self.assertEqual(hashlib.sha256(ELF.read_bytes()).hexdigest(), ELF_SHA256)
         if raw is None or not (raw/'units.hpp').is_file():

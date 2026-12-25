@@ -91,6 +91,30 @@ class SDKCache(unittest.TestCase):
         self.assertEqual(len(calls),1)
         self.assertFalse((self.root/'out2/ready.json').exists())
 
+    def test_notice_cache_never_delivers_modified_or_legacy_receipts(self):
+        cache_root=self.root/'notices'
+        calls=[]
+        def prepare(path):
+            calls.append(path);path.mkdir(parents=True)
+            for name in ('LICENSE.MIT.txt','LICENSE.APACHE.txt','NOTICE.txt','source-inventory.txt'):
+                (path/name).write_bytes(b'verified notice')
+            return 23
+        cache=cache_root/ci.notice_key()
+        ci.prepare_notices(cache_root,self.root/'out0',prepare)
+        for index,change in enumerate((
+            lambda: (cache/'NOTICE.txt').write_bytes(b''),
+            lambda: (cache/'NOTICE.txt').write_bytes(b'other contents'),
+            lambda: (cache/'NOTICE.txt').unlink(),
+            lambda: (cache/'ready.json').write_text(json.dumps({'key':ci.notice_key(),'packages':23})),
+            lambda: (cache/'unexpected').write_bytes(b'not a reviewed notice'),
+        ),1):
+            change()
+            output=self.root/f'out{index}'
+            self.assertEqual(ci.prepare_notices(cache_root,output,prepare),(23,False))
+            self.assertEqual((output/'NOTICE.txt').read_bytes(),b'verified notice')
+            self.assertFalse((output/'unexpected').exists())
+        self.assertEqual(len(calls),6)
+
 
 class CIWorkspaceIntegration(unittest.TestCase):
     """Exercise the actual driver staging and invocation path without Windows."""

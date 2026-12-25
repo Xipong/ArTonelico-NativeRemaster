@@ -13,9 +13,9 @@ namespace at1::battle_names {
 // These are fixed texture captions, not arbitrary dialogue or user names.
 inline constexpr std::u32string_view names[]{U"Лайнер",U"Орика",U"Миша",U"Джек",U"Круше",U"Радольф",U"Аятанэ",U"Шурелия"};
 namespace detail {
-inline constexpr int scale_num=ui_layout::battle_names.font_px, scale_den=ui_layout::battle_source_em;
+inline constexpr int scale_den=ui_layout::battle_source_em;
 inline std::uint8_t sample(const std::vector<std::uint8_t> &body,int bw,int bh,int x,int y,
-                           int numerator=scale_num) {
+                           int numerator) {
     // Integrate the exact outline at half-logical-pixel resolution. This is
     // source coverage, not a threshold/quantization of already rendered RGB.
     // Dense destination pairs share one footprint, with 48/13 source samples

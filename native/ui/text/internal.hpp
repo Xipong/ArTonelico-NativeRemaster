@@ -15,6 +15,7 @@
 #include <vector>
 
 namespace ps2::at1_ui_text::detail {
+constexpr unsigned retail_rgb(unsigned intensity) { return std::min(255u,(intensity*255u+64u)/128u); }
 using Bytes = std::vector<std::uint8_t>;
 using IndexedRow = std::pair<std::uint32_t,std::size_t>;
 struct Target {

@@ -182,7 +182,7 @@ void direct_color(const std::filesystem::path &directory) {
           "successful reload mutated a retained package generation");
     std::cout<<"DIRECT_COLOR_SOURCE PASS checks="<<checks<<" gpu=NOT_RUN\n";
 }
-void cases(const std::filesystem::path &directory,const std::filesystem::path &font) {
+void cases(const std::filesystem::path &directory) {
     std::string error;
     for (const auto &test:source_cases) {
         const auto path=test.file[0]=='/'?std::filesystem::path(test.file):directory/test.file;
@@ -225,16 +225,17 @@ void cases(const std::filesystem::path &directory,const std::filesystem::path &f
               "accepted a package without source ancestry");
         check(!session.configure(path,"wrong-elf",error,test.binding) && !at1::resources::source_catalog.lease(),"failed session retained catalog");
     }
-    check(!font.empty(),"font source input missing");
 }
 }
 int main(int argc,char **argv) {
     try {
-        check(argc==3 || argc==4,"fixture directory and font required");
-        if (argc==4) {
-            if (std::string_view(argv[3])=="--direct-color")direct_color(argv[1]);
-            else published_source_key(argv[1]);
-        } else {cases(argv[1],argv[2]);std::cout<<"RESOURCE_PROVENANCE PASS checks="<<checks<<" gpu=NOT_RUN pointer_lineage=UNRESOLVED\n";}
+        check(argc==2 || argc==3,"fixture directory and optional mode required");
+        if (argc==3) {
+            const std::string_view mode=argv[2];
+            if (mode=="--direct-color") direct_color(argv[1]);
+            else if (mode=="--source-keys") published_source_key(argv[1]);
+            else throw std::runtime_error("unknown fixture mode");
+        } else {cases(argv[1]);std::cout<<"RESOURCE_PROVENANCE PASS checks="<<checks<<" gpu=NOT_RUN pointer_lineage=UNRESOLVED\n";}
         return 0;
     } catch (const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }

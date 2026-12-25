@@ -119,24 +119,11 @@ inline void publish(Cpu &c,const Binding &binding) {
     const auto sp=object_address(c.r[29].d[0],80);
     if (sp<80) unsupported("invalid native display publisher stack");
 
-    model::SurfaceSpec spec{ld16(object+52),ld16(object+54)};
+    const model::SurfaceSpec spec{ld16(object+52),ld16(object+54),model::ColorFormat::rgb8,model::DepthFormat::unsigned16};
     // This closed owner is the retail 183CFC author, not a generic SDK entry.
-    // Z16S and Z16 have identical native precision but distinct legacy aliases.
     if (spec.width!=640 || spec.height!=448 || ld16(object+56)!=1 || ld16(object+58)!=1 ||
         ld16(object+60)!=1 || ld16(object+62)!=58)
         unsupported("native main display source configuration changed");
-    switch (ld16(object+60)) {
-    case 0:spec.color=model::ColorFormat::rgba8;break;
-    case 1:spec.color=model::ColorFormat::rgb8;break;
-    case 2:case 10:spec.color=model::ColorFormat::rgba5551;break;
-    default:unsupported("unowned native display color format");
-    }
-    switch (ld16(object+62)) {
-    case 48:spec.depth=model::DepthFormat::unsigned32;break;
-    case 49:spec.depth=model::DepthFormat::unsigned24;break;
-    case 50:case 58:spec.depth=model::DepthFormat::unsigned16;break;
-    default:unsupported("unowned native display depth format");
-    }
     // The pinned init explicitly requests interlaced field mode. The game
     // dimensions describe an entire authored image; scheduling still owns
     // field timing independently of this resource's extent.

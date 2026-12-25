@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <exception>
 #include <filesystem>
 #include <string>
@@ -20,6 +21,20 @@
 // Paths and environment values are UTF-8 inside the runner. Windows reads a char* path in the ANSI code page, so a name with
 // characters outside it (a Chinese folder name, say) breaks there; every file the runner opens for the user goes through these.
 namespace ps2::os {
+
+inline std::string local_file_stamp() {
+    const std::time_t t = std::time(nullptr);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &t);
+#else
+    localtime_r(&t, &local);
+#endif
+    char text[32]{};
+    std::strftime(text, sizeof text, "%Y-%m-%d_%H-%M-%S", &local);
+    return text;
+}
+
 
 inline std::filesystem::path path(const std::string &text) {
     try {

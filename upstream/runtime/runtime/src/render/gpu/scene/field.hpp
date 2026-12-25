@@ -59,7 +59,7 @@ class NativePassCommands : public ::at1::vulkan_draw_calls::Commands {
 public:
     using Commands::Commands;
     void draw(std::uint32_t count,std::uint32_t first,std::uint32_t instance=0,std::uint32_t instances=1) {
-        draw_trace::direct_draw();
+        ::at1::vulkan_draw_calls::record();
         Commands::draw(count,first,instance,instances);
     }
     void draw_indirect(At1VkBuffer arguments,std::uint64_t offset,unsigned draw_capacity,std::uint64_t count_offset,

@@ -172,7 +172,7 @@ Input prepared(unsigned progress=37,std::uint32_t obsolete=0) {
     return input;
 }
 void publish(Input &input,bool palette,unsigned bank=0) {
-    const auto value=manager::image(texture,palette,bank);
+    const auto value=manager::image_payload(texture,palette,bank).observe();
     check(transfer::publish(input.cpu,0,value)==accept_upload,"publication result");
 }
 void check_camp_footer(at1_widescreen::Patch &patch) {

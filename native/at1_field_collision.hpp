@@ -114,14 +114,10 @@ namespace collision_source {
     return a <= b ? b - a < n : a - b < m;
 }
 
-[[nodiscard]] inline std::uint32_t read32(Bytes ram, std::size_t address) {
-    return ram.u32(static_cast<std::uint32_t>(address));
-}
-
 [[nodiscard]] inline Source identify(Bytes ram, std::uint32_t map) {
     if (!map || (map & 3u) || !has(ram, map, 20)) return {};
-    const auto header = read32(ram, map);
-    const auto cells = read32(ram, map + 12);
+    const auto header = ram.u32(map);
+    const auto cells = ram.u32(map + 12);
     const auto size = 8u * ((header >> 16) & 255u) * (header >> 24);
     if ((header & 0xFFFFu) == 0xFFFFu || !size || !cells || (cells & 3u) ||
         !has(ram, cells, size) || overlaps(cells, size, map, 20)) return {ram.identity(), header, 0};
@@ -153,7 +149,7 @@ public:
             auto& cell = field.cells_[index];
             cell.origin = {axis[index % field.width_], axis[index / field.width_]};
             if (!count) continue;
-            auto records = read32(ram, address + 4);
+            auto records = ram.u32(address + 4);
             if (!records || !has(ram, records, count * 3u) ||
                 overlaps(records, count * 3u, source.cells, cell_bytes) ||
                 overlaps(records, count * 3u, map, 20)) {

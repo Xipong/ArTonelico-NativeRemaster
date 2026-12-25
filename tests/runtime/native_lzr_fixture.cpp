@@ -1,3 +1,4 @@
+#include "../fixtures/retail_ee_image.hpp"
 // Original production AOT, controlled interrupts/preempt only. No game or GPU.
 #include "../fixtures/ram_probe.hpp"
 #include "at1_native_lzr.hpp"
@@ -16,7 +17,6 @@
 #include <array>
 #include <chrono>
 #include <cstring>
-#include <fstream>
 #include <iostream>
 #include <random>
 #include <set>
@@ -597,10 +597,7 @@ static void general_engine() {
 
 int main(int argc, char **argv) { try {
     require(argc == 2 || (argc == 3 && std::string(argv[2]) == "--benchmark"), "ELF argument [--benchmark]");
-    std::ifstream file(argv[1], std::ios::binary | std::ios::ate);
-    require(bool(file) && file.tellg() == 9974324, "ELF size");
-    file.seekg(0x1000); file.read(reinterpret_cast<char*>(g_ram + 0x100000), 9938616);
-    require(bool(file), "ELF read");
+    ee_fixture::load_retail_payload(argv[1],g_ram);
     for (unsigned i = 0; i < 128; ++i) {
         const auto p = 0x8fb800 + i * 8; st32(p + 8, p); st32(p + 12, p);
     }

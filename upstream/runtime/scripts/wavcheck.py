@@ -49,7 +49,7 @@ def runs(mask):
 
 def spectrum(mono, rate, size=4096):
     """Average power spectrum over windows that carry sound (Welch, Hann window)."""
-    hops = range(0, len(mono) - size, size // 2)
+    hops = range(0, len(mono) - size + 1, size // 2)
     window = np.hanning(size)
     total, used = np.zeros(size // 2 + 1), 0
     for at in hops:
@@ -71,7 +71,7 @@ def tuning(mono, rate, size=16384):
     """
     window = np.hanning(size)
     total, used = np.zeros(size // 2 + 1), 0
-    for at in range(0, len(mono) - size, size // 2):
+    for at in range(0, len(mono) - size + 1, size // 2):
         chunk = mono[at:at + size]
         if np.sqrt(np.mean(chunk ** 2)) < 0.003:
             continue
@@ -223,24 +223,27 @@ def check(path, args):
 
 
 def verdicts(r):
+    def metric(value, spec):
+        return "n/a" if value is None else format(value, spec)
+
     out = []
     f = r['format']
     out.append(('ok' if f['rate'] == 48000 and f['channels'] == 2 else 'CHECK', f'format {f["rate"]} Hz, {f["channels"]} channels, {f["bits"]} bit'))
     if 'expected_seconds' in r:
         ratio = r['seconds_per_expected']
         out.append(('ok' if ratio and 0.97 <= ratio <= 1.001 else 'CHECK',
-                    f'{r["format"]["frames"] / f["rate"]:.2f} s of sound for {r["expected_seconds"]:.2f} s of emulated time ({ratio:.4f})'))
+                    f'{r["format"]["frames"] / f["rate"]:.2f} s of sound for {r["expected_seconds"]:.2f} s of emulated time ({metric(ratio, ".4f")})'))
     for i, c in enumerate(r['channels']):
         name = 'left' if i == 0 else 'right' if i == 1 else f'channel {i}'
         out.append(('ok' if c['clipped_share'] < 1e-4 else 'CHECK',
-                    f'{name}: level {c["rms_dbfs"]:.1f} dBFS, peak {c["peak_dbfs"]:.1f} dBFS, {c["clipped"]} clipped samples, DC {c["dc"]:+.5f}'))
+                    f'{name}: level {metric(c["rms_dbfs"], ".1f")} dBFS, peak {metric(c["peak_dbfs"], ".1f")} dBFS, {c["clipped"]} clipped samples, DC {c["dc"]:+.5f}'))
         if abs(c['dc']) > 0.01:
             out.append(('CHECK', f'{name}: DC offset {c["dc"]:+.4f} of full scale'))
     st = r.get('stereo')
     if st:
         both = all(c['rms_dbfs'] is not None and c['rms_dbfs'] > -70 for c in r['channels'])
         out.append(('ok' if both and not st['identical'] else 'CHECK',
-                    'left and right ' + ('are identical (mono)' if st['identical'] else f'differ (correlation {st["correlation"]:.2f}, side/mid {st["side_to_mid_db"]:.1f} dB)')
+                    'left and right ' + ('are identical (mono)' if st['identical'] else f'differ (correlation {metric(st["correlation"], ".2f")}, side/mid {st["side_to_mid_db"]:.1f} dB)')
                     + ('' if both else ', one channel is silent')))
     out.append(('ok' if r['silent_share'] < 0.5 else 'CHECK', f'silent {100 * r["silent_share"]:.1f} % of the time'
                 + (f', sound from {r["sound_from_to"][0]:.2f} s to {r["sound_from_to"][1]:.2f} s' if r['sound_from_to'] else ', no sound at all')))

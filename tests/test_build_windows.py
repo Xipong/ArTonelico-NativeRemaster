@@ -3,7 +3,6 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 from pathlib import Path
 import struct
-import hashlib
 import json
 import subprocess
 import shutil

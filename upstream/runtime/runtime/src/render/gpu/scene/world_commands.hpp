@@ -442,7 +442,5 @@ public:
     std::uint64_t copy_bytes() const { return published_+used_; }
 };
 
-// A rigid triangle reads the same camera × local chart at every corner.
-
 } // namespace live
 } // namespace ps2::renderer::gpu::hw

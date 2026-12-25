@@ -82,13 +82,15 @@ def test_retail_portrait_panel_draws(tmp_path, monkeypatch):
     owner = 'unit_0009.cpp'
     unit9 = transformed[owner].decode()
     session = 'ps2::at1_widescreen::session()'
-    mutations=[]
     for method in ('begin_portrait', 'finish_portrait'):
         hook = f'    {session}.{method}(c);\n'
         assert unit9.count(hook)==1
-        for edit in ('', hook+hook, hook+'    // outside both seams\n'):
-            mutations.append((owner,unit9.replace(hook,edit,1).encode()))
-    assert_raw_mutations_rejected(tmp_path,mutations)
+    # One real raw mutation at the producing owner proves raw admission.
+    # Altering already composed observer source cannot test observer semantics.
+    raw = files[owner]
+    marker=b'L_00124F34:\n'
+    assert marker in raw
+    assert_raw_mutations_rejected(tmp_path,[(owner,raw.replace(marker,marker+b'    c.budget -= 1;\n',1))])
     unit9 = unit9.replace(f'{session}.begin_portrait(c);',
                           f'if (fixture_begin()) {session}.begin_portrait(c);')
     unit9 = unit9.replace(f'{session}.finish_portrait(c);',

@@ -217,15 +217,13 @@ void shop_number_labels() {
     st32(0x56e288,0x3f800000);st32(0x56e28c,0x3f800000);
     st32(0xc265dc,128);
     st32(shop+8,shop);
-    for(const auto width:{597,796}) for(unsigned surface=0;surface<3;++surface)
+    for(unsigned surface=0;surface<3;++surface)
     for(const bool alt:{false,true}) {
         if(alt && surface==1)continue; // both shops share the exact same wallet owner
         const unsigned list=shop+(alt?7584:2224), quantity=shop+(alt?0x13480:73360);
         st32(shop+24,alt?0x2e1420:0x2dbba8);
         st32(list,table);st32(list+12,5);st32(list+16,6);st32(list+20,13);
         st32(list+28,13);st32(list+32,5);
-        const auto viewport=at1::ui_coordinates::source::Viewport{0,0,double(width),448,1};
-        check(at1::ui_coordinates::source::valid(viewport),"invalid 4:3/16:9 test viewport");
         const int base=surface==2?285:16;
         const unsigned n=surface==0?15u:surface==1?1u:1u;
         for(unsigned j=0;j<n;++j) {
@@ -284,8 +282,8 @@ void shop_number_labels() {
                     check(presented.x>=min_x && ink_right<=max_x &&
                           (suffix?presented.x>=base+peer_x+4:ink_right<=base+peer_x-12*digits-4),
                           "Shop text touched a retail numeric cell");
-                    const double a=presented.x*(viewport.width/640),b=ink_right*(viewport.width/640);
-                    check(a>=0 && b<=viewport.width && b>a,"Shop label lost aspect-independent fit");
+                    check(presented.x>=0 && ink_right<=640 && ink_right>presented.x,
+                          "Shop label left its source-space bounds");
                 }
                 st32(descriptor+24,stock);
             }

@@ -82,8 +82,6 @@ bool preempt(Cpu &c);
 bool advance_cadence_wait(Cpu &c);
 
 bool has_code(std::uint32_t pc);
-void raise_intc(unsigned cause);
-void request_reschedule();
 void request_iop_sync();
 void sync_iop();
 

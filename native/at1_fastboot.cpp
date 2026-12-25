@@ -43,17 +43,14 @@ constexpr Word kScenarioMovieWords[] = {
 bool span_ok(::at1::source_ui::SourceRamView ram, std::uint32_t at, std::size_t n) {
     return at <= ram.size() && n <= ram.size() - at;
 }
-std::uint32_t word(::at1::source_ui::SourceRamView ram, std::uint32_t at) {
-    return ram.u32(at);
-}
 bool words_match(::at1::source_ui::SourceRamView ram,std::span<const Word> words) {
     if (ram.size() != kRamBytes) return false;
-    for (const auto &w : words) if (word(ram, w.at) != w.value) return false;
+    for (const auto &w : words) if (ram.u32(w.at) != w.value) return false;
     return true;
 }
 bool title_source_in_place(::at1::source_ui::SourceRamView ram) {
     if (!words_match(ram,kTitleWords)) return false;
-    if (word(ram, kMovieTableItem) != kMovieName) return false;
+    if (ram.u32(kMovieTableItem) != kMovieName) return false;
     for (std::size_t i = 0; i < sizeof kOpening; ++i)
         if (ram[kMovieName+i] != std::uint8_t(kOpening[i])) return false;
     return true;
@@ -63,15 +60,15 @@ enum class MoviePoll { none, blocking, scenario };
 // scenario decoder. Admit only continuations that honor the Start result (2).
 MoviePoll movie_poll_context(const Cpu &c,::at1::source_ui::SourceRamView ram) {
     const auto sp=c.r[29].w[0], context=c.r[16].w[0];
-    if(c.r[28].w[0]!=kGp || (sp&15) || !span_ok(ram,sp,32) || word(ram,sp+20))
+    if(c.r[28].w[0]!=kGp || (sp&15) || !span_ok(ram,sp,32) || ram.u32(sp+20))
         return MoviePoll::none;
-    switch(word(ram,sp+16)) {
+    switch(ram.u32(sp+16)) {
     case 0x0014d034:
         if(std::uint64_t(sp)+32==context && span_ok(ram,context,464)) return MoviePoll::blocking;
         break;
     case 0x00305cb4:
-        if(context==kScenarioDecoder && word(ram,sp)==0x00d10000 && !word(ram,sp+4) &&
-           words_match(ram,kScenarioMovieWords) && word(ram,context+kScenarioDecoderMode)<=1)
+        if(context==kScenarioDecoder && ram.u32(sp)==0x00d10000 && !ram.u32(sp+4) &&
+           words_match(ram,kScenarioMovieWords) && ram.u32(context+kScenarioDecoderMode)<=1)
             return MoviePoll::scenario;
         break;
     }
@@ -116,12 +113,12 @@ bool SkipOpening::before_instruction(Cpu &c, std::uint32_t pc,
         const auto consumer=words_match(ram,kMovieWords)?movie_poll_context(c,ram):MoviePoll::none;
         const auto context=c.r[16].w[0];
         const bool title_poll=phase_==Phase::playing && consumer==MoviePoll::blocking && context==context_ &&
-            title_source_in_place(ram) && word(ram,kMovieId)==35;
+            title_source_in_place(ram) && ram.u32(kMovieId)==35;
         if(phase_==Phase::playing && !title_poll)cancel();
-        if(consumer==MoviePoll::none || c.r[15].d[0] || !word(ram,context+56) ||
-           word(ram,context+200)<31 || ram[kSkipLock]!=0)return false;
+        if(consumer==MoviePoll::none || c.r[15].d[0] || !ram.u32(context+56) ||
+           ram.u32(context+200)<31 || ram[kSkipLock]!=0)return false;
         if(!take_native_movie_skip() &&
-           !(title_poll && (automatic_pending_ || (word(ram,kPadEdges)&kCircle))))return false;
+           !(title_poll && (automatic_pending_ || (ram.u32(kPadEdges)&kCircle))))return false;
         c.r[15].d[0]=8;
         if(title_poll) {
             ++skip_requests_;
@@ -145,7 +142,7 @@ bool SkipOpening::before_instruction(Cpu &c, std::uint32_t pc,
         // Only the observed JP opening is authorized, not alternate IDs 41/102.
         const auto sp = c.r[29].w[0];
         if (c.r[31].w[0] != 0x0014ca60 || c.r[4].w[0] != kMovieName ||
-            word(ram, kMovieId) != 35 || sp < 464 || (sp & 15) ||
+            ram.u32(kMovieId) != 35 || sp < 464 || (sp & 15) ||
             !span_ok(ram, sp - 464, 464)) { cancel(); return false; }
         context_ = sp - 464; // 0014cfe4 creates this exact stack-owned object
         phase_ = Phase::playing;

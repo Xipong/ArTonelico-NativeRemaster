@@ -388,7 +388,7 @@ static void family_test() {
 }
 
 #ifdef AT1_RECIPE_RETAIL
-static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts) {
+static void retail_test(const char *elf) {
     using namespace ps2;
     ee_fixture::load_retail_payload(elf,g_ram);
     using namespace retail_fixture;
@@ -543,13 +543,8 @@ int main(int argc,char **argv) {
     mode5_cpu_test();
 #endif
 #ifdef AT1_RECIPE_RETAIL
-#ifdef AT1_RECIPE_CONTINUATION
-    assert(argc==3);
-    retail_test(argv[1],argv[2]);
-#else
     assert(argc==2);
-    retail_test(argv[1],nullptr);
-#endif
+    retail_test(argv[1]);
 #else
     (void)argc; (void)argv;
 #endif

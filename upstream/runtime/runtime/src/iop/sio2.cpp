@@ -398,19 +398,6 @@ std::filesystem::path backups_dir(const std::string &card) {
     return p.parent_path() / name;
 }
 
-std::string now_text() {
-    const std::time_t t = std::time(nullptr);
-    std::tm local{};
-#ifdef _WIN32
-    localtime_s(&local, &t);
-#else
-    localtime_r(&t, &local);
-#endif
-    char text[32];
-    std::strftime(text, sizeof text, "%Y-%m-%d_%H-%M-%S", &local);
-    return text;
-}
-
 // the backups of a card, newest first (by the time the file was written, as quick saves: the clock goes back an hour once a year)
 std::vector<std::filesystem::path> list_backups(const std::string &card) {
     namespace fs = std::filesystem;
@@ -451,7 +438,7 @@ bool back_up(Card &c, bool must) {
     const fs::path dir = backups_dir(c.file);
     std::error_code error;
     fs::create_directories(dir, error);
-    const std::string base = os::utf8(os::path(c.file).stem()) + "_" + now_text();
+    const std::string base = os::utf8(os::path(c.file).stem()) + "_" + os::local_file_stamp();
     fs::path target = dir / os::path(base + ".ps2");
     for (int n = 2; fs::exists(target, error) && n < 100; ++n) target = dir / os::path(base + "_" + std::to_string(n) + ".ps2");
     if (!os::replace_file(os::utf8(target), current.data(), current.size(), &why)) {
@@ -473,7 +460,7 @@ bool back_up(Card &c, bool must) {
 std::string keep_damaged(const std::string &named, std::string &why) {
     namespace fs = std::filesystem;
     const fs::path source = os::path(named);
-    const std::string stamp = "damaged-" + now_text();
+    const std::string stamp = "damaged-" + os::local_file_stamp();
     std::error_code ec;
     const bool plain_source = fs::is_regular_file(fs::symlink_status(source, ec));
     for (unsigned n = 1; n <= 100; ++n) {

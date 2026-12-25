@@ -55,7 +55,7 @@ bool scene_init(Context &ctx) {
 
 void scene_reset_work() {
     using namespace live;
-    scene_refuse("no full clear");
+    scene_refuse();
     SC.target().triangles = SC.target().rgba8_draws = SC.target().sprites = SC.target().canvases = 0;
     SC.non_movie_source=false;
     SC.target().non_movie_source=false;

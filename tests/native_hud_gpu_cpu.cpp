@@ -499,7 +499,8 @@ void localized_material() {
     // Extra catalog records no longer make an explicit source identity
     // ambiguous: this draw already names its exact expected package record.
     auto duplicate=sheet();duplicate.catalog->assets.push_back(duplicate.catalog->assets.front());
-    check(draw(s,v,p,{},&paint) && last().pixels==retained,"unrelated catalog inventory affected selected artwork");
+    const auto duplicate_paint=selected_caption(battle::names,localized(),duplicate.catalog);
+    check(draw(s,v,p,{},&duplicate_paint) && last().pixels==retained,"unrelated catalog inventory affected selected artwork");
 }
 void caption_override_priority() {
     begin("source-selected caption precedes real file overrides in scene and HUD");

@@ -46,11 +46,12 @@ struct Images {
             auto *f = std::fopen(name, "r");
             if (!f) fail("cannot open recorded image clock");
             Image row{};
-            while (std::fscanf(f, "%llu %llu %lld", &row.source, &row.epoch, &row.game_ns) == 3) {
+            int fields;
+            while ((fields = std::fscanf(f, "%llu %llu %lld", &row.source, &row.epoch, &row.game_ns)) == 3) {
                 if (!schedule.empty() && row.source < schedule.back().source) fail("source clock decreased");
                 schedule.push_back(row);
             }
-            if (!std::feof(f) || schedule.empty()) fail("invalid recorded image clock");
+            if (fields != EOF || std::ferror(f) || schedule.empty()) fail("invalid recorded image clock");
             std::fclose(f);
         }
     }
@@ -118,11 +119,12 @@ struct Audio {
             auto *f = std::fopen(replay, "r");
             if (!f) fail("cannot open recorded audio clock");
             AudioEvent e{};
-            while (std::fscanf(f, " %c %u %la %llx", &e.kind, &e.units, &e.now, &e.checksum) == 4) {
+            int fields;
+            while ((fields = std::fscanf(f, " %c %u %la %llx", &e.kind, &e.units, &e.now, &e.checksum)) == 4) {
                 if (e.kind != 'P' && e.kind != 'F' && e.kind != 'W' && e.kind != 'C') fail("unknown audio callback kind");
                 events.push_back(e);
             }
-            if (!std::feof(f) || events.empty()) fail("invalid recorded audio clock");
+            if (fields != EOF || std::ferror(f) || events.empty()) fail("invalid recorded audio clock");
             std::fclose(f);
         }
     }

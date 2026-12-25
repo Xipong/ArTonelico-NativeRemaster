@@ -1045,19 +1045,15 @@ bool ChoiceLiteral::matches(std::span<const std::uint8_t> target) const {
     return ordinary_run(target.subspan(front,target.size()-front-back));
 }
 
-static bool rasterize_glyph(char32_t c,const NativeFontConfig &font,Tile &out,std::string &error,NativeGlyphMetrics *metrics,int pen_inset) {
-    return font_backend::rasterize(c,font,out,error,metrics,pen_inset);
-}
-
 bool rasterize_translated_glyph(char32_t c,const NativeFontConfig &font,Tile &out,std::string &error,NativeGlyphMetrics *metrics){
     // One shared guard pixel for ALL owned glyphs in the virtual domain. Mplus
     // 'j' has bearing -1. Preserve its ink/advance without clipping or per-glyph
     // recentering: the complete translated run is uniformly inset by one texel.
-    return rasterize_glyph(c,font,out,error,metrics,1);
+    return font_backend::rasterize(c,font,out,error,metrics,1);
 }
 bool rasterize_russian(char32_t c,const NativeFontConfig &font,Tile &out,std::string &error,NativeGlyphMetrics *metrics){
     if(russian_index(c)<0&&!(c==U' '&&metrics)){out.fill(0);error="not one of the 66 Russian letters";return false;}
-    return rasterize_glyph(c,font,out,error,metrics,0);
+    return font_backend::rasterize(c,font,out,error,metrics,0);
 }
 struct StoryCandidate {
     Config next;

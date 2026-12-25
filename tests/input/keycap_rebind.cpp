@@ -19,7 +19,7 @@ int main() {
         keymap::parse(saved,loaded,problems);
         assert(problems.empty()&&loaded.inputs[keymap::Triangle]==std::vector<int>{input});
         desktop_input::Snapshot down;down.set(input);
-        assert(desktop_input::buttons(loaded,down)==0x1000);
+        assert(desktop_input::project_source_pad(desktop_input::resolve_actions(loaded,down))==0x1000);
         // Publish via the production host-to-native consumer. The actual
         // page-number icon and menu footer use the same bitmap painter.
         at1_host_input::publish(loaded);

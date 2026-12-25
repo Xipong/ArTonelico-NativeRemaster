@@ -410,9 +410,7 @@ def read_workbook(catalog_path: Path, workbook_path: Path) -> tuple[dict, dict]:
         if not header_seen or seen != expected.keys():
             raise at.FormatError(f"Missing text segment rows: expected {len(expected)}, got {len(seen)}")
         overlay = {"format": at.OVERLAY_FORMAT, "binding": dict(catalog["binding"]), "targets": targets}
-        # Both typed validation and the exact consumer seam, without byte-fit limits.
-        for record_id, target in targets.items():
-            at.validate_segments(records[record_id]["segments"], target["segments"])
+        # The canonical compiler validates typed segments and source binding.
         compiled = at.compile_overlay(catalog, overlay)
         receipt = {"format": FORMAT, "catalog_sha256": sha, "binding": catalog["binding"],
                    **info["stats"], "translated_segment_rows": translated,

@@ -376,7 +376,7 @@ void start_edges(const keymap::Config &keys,SDL_Scancode start) {
         e.key.keysym.scancode=key;e.key.repeat=repeat;
         state.handle(e,true,false,10);
     };
-    const auto pressed=[&](unsigned frame){return (desktop_input::buttons(keys,state.sample(frame)) & 8u)!=0;};
+    const auto pressed=[&](unsigned frame){return (desktop_input::project_source_pad(desktop_input::resolve_actions(keys,state.sample(frame))) & 8u)!=0;};
     event(SDL_KEYDOWN,start);event(SDL_KEYUP,start);
     assert(pressed(10) && pressed(10) && !pressed(11));
     event(SDL_KEYDOWN,start);assert(pressed(12) && pressed(13));
@@ -394,7 +394,7 @@ void start_edges(const keymap::Config &keys,SDL_Scancode start) {
     for(auto key:{SDL_SCANCODE_F2,SDL_SCANCODE_F5,SDL_SCANCODE_F8,SDL_SCANCODE_F9,SDL_SCANCODE_F11}) {
         auto hand_edited=keys;hand_edited.inputs[keymap::Start]={key};
         event(SDL_KEYDOWN,key);event(SDL_KEYUP,key);
-        assert(!(desktop_input::buttons(hand_edited,state.sample(frame++)) & 8u));
+        assert(!(desktop_input::project_source_pad(desktop_input::resolve_actions(hand_edited,state.sample(frame++))) & 8u));
     }
     assert(at1_host_input::pad_mask(SDL_CONTROLLER_BUTTON_START)==8);
     assert(!(at1_host_input::pad_mask(SDL_CONTROLLER_BUTTON_A)&8));

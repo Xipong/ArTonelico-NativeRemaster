@@ -186,8 +186,7 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
     if (x<ox || x>=ox+coordinates::width*16 || y<oy || y>=oy+coordinates::height*16) return false;
     const auto opacity=ld8(o+19);
     if (!opacity) return true; // Intentional hide, not a failed visible draw.
-    const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
-    const auto color=rgb(ld8(o+16))|(rgb(ld8(o+17))<<8)|(rgb(ld8(o+18))<<16);
+    const auto color=retail_rgb(ld8(o+16))|(retail_rgb(ld8(o+17))<<8)|(retail_rgb(ld8(o+18))<<16);
     ui::Canvas canvas;
     const auto *prepared=prepare_menu_text(*text,role,int(x-ox),int(y-oy),clip,color,opacity,canvas);
     canvas.visual_owner={ui::VisualProducer::menu_label,owner,visual_part};
@@ -352,8 +351,7 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
     const int right=left+int(std::int16_t(ld16(quantity+4)))-int(std::int16_t(ld16(w+4)))-int(12*digits);
     const int bottom=top+24;
     ui::Canvas canvas;
-    const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
-    const auto color=rgb(ld8(object+16))|(rgb(ld8(object+17))<<8)|(rgb(ld8(object+18))<<16);
+    const auto color=retail_rgb(ld8(object+16))|(retail_rgb(ld8(object+17))<<8)|(retail_rgb(ld8(object+18))<<16);
     const auto *prepared=prepare_label({text.data(),n},localized?ru_role:stock_role,int(x-ox),int(y-oy),
                                       {left,top,right,bottom},color,ld8(object+19),canvas,localized?0:cell16);
     require(prepared,"owned native Items layout refused");
@@ -454,8 +452,7 @@ int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
     if(opacity) {
         const auto submit=ui::submitter.load();
         if(!submit || !label_font_ready() || opacity>128)return 0;
-        const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
-        const auto color=rgb(ld8(o+16))|(rgb(ld8(o+17))<<8)|(rgb(ld8(o+18))<<16);
+        const auto color=retail_rgb(ld8(o+16))|(retail_rgb(ld8(o+17))<<8)|(retail_rgb(ld8(o+18))<<16);
         ui::Canvas canvas;
         // A shared 180px ink box fits the exact same glyphs in both passes.
         // Centre their measured ink about the plate, preserving its 2px shadow.
@@ -605,8 +602,7 @@ int draw_shop_number_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
     const auto submit=ui::submitter.load();
     const auto alpha=ld8(object+19);
     if(!submit || !label_font_ready() || !alpha || alpha>128)return 0;
-    const auto rgb=[](unsigned n){return std::min(255u,(n*255u+64u)/128u);};
-    const auto color=rgb(ld8(object+16))|(rgb(ld8(object+17))<<8)|(rgb(ld8(object+18))<<16);
+    const auto color=retail_rgb(ld8(object+16))|(retail_rgb(ld8(object+17))<<8)|(retail_rgb(ld8(object+18))<<16);
     ui::Canvas canvas;
     if(!prepare_label({text.data(),count},ui::LabelRole::inventory_translation,
                       (x+left)*16,y*16,{x+left,y,x+right,y+24},color,alpha,canvas) ||
