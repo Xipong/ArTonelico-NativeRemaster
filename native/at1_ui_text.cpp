@@ -18,7 +18,8 @@ bool observe(Cpu &c,std::uint32_t pc) {
     switch(pc) {
     case 0x2c52e0:case 0x2c533c:case 0x2c5344:receipt_observe(c,pc);return false;
     case 0x2df5d4:case 0x2df600:case 0x2df6c8:case 0x2df6d0:salon_price_observe(c,pc);return false;
-    case 0x19be8c:case 0x2d94a8:case 0x19bf4c:case 0x19bf84:case 0x19bf9c:
+    case 0x1beaac:case 0x2db0d0:case 0x2db10c:
+    case 0x19be8c:case 0x19bef8:case 0x2d942c:case 0x2d94a8:case 0x19bf4c:case 0x19bf84:case 0x19bf9c:
     case 0x19bfb4:case 0x19c010:case 0x19c018:pickup_observe(c,pc);return false;
     default:break;
     }

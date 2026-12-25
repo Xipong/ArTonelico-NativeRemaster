@@ -90,14 +90,14 @@ static void parse_impl(Target &t, bool translated, at1_text::ChoiceLiteral liter
             if((b[i]=='I'&&b[i+1]=='M')||(b[i]=='S'&&b[i+1]=='P')) {
                 require(i+4<b.size() && hex(b[i+2]) && hex(b[i+3]),"UI IM/SP argument");n=4;
             }
-            if(b[i]=='%'&&b[i+1]=='s')n=2;
+            if(b[i]=='%' && (b[i+1]=='s' || (t.source==pickup_money && b[i+1]=='d')))n=2;
             require(n>0,"UI unknown native control/ASCII run");
             controls.emplace_back(reinterpret_cast<const char*>(b.data()+i),n);i+=n;
         }
     }
     if(translated) {
         require(controls==t.controls,"UI protected native controls/format tokens changed");
-        require(std::count(controls.begin(),controls.end(),"%s")==int(t.format),"UI template flag drift");
+        require(std::count(controls.begin(),controls.end(),t.source==pickup_money?"%d":"%s")==int(t.format),"UI template flag drift");
         require(ordinary.size()<=255,"UI native glyph counter exceeds 255");t.ordinary=std::move(ordinary);
     } else t.controls=std::move(controls);
 }
@@ -166,8 +166,9 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
             require(offsets.insert(off).second && ns>0 && ns<=package_max_row_bytes && nt>0 && nt<=package_max_row_bytes,"UI row identity/bounds");
             Target t;t.source=address(off,ns);t.original=take(ns);t.target=take(nt);t.format=flags;
             t.skill_description=skill_description_offset(off);
-            const auto slots=t.source==pickup_plural?2u:
-                t.source==pickup_single || t.source==pickup_full || t.source==0xa2d0b0?1u:recipe_slots(t.source);
+            const auto slots=t.source==pickup_plural || t.source==pickup_topic?2u:
+                t.source==pickup_single || t.source==pickup_full || t.source==0xa2d0b0 ||
+                t.source==pickup_delivery || t.source==pickup_money?1u:recipe_slots(t.source);
             require(slots?flags==slots:flags<=1,"UI unbound printf template slots");
             parse_authenticated_elf_source(t,elf.subspan(off,ns));
             parse(t,true);

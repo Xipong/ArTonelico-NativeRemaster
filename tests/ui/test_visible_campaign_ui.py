@@ -570,3 +570,23 @@ def test_inventory_receipt_template_is_a_distinct_authenticated_owner(authored, 
     assert payload[60+ns:] == ui.lower('Получен предмет: «%s».', ui.font_pairs(data))
     with pytest.raises(ValueError, match='unbound UI printf template slots'):
         ui.template_slots(off, [])
+
+
+def test_field_literals_and_reward_slots(authored, retail):
+    data, _, _ = retail
+    # Direct operands of the field message wrappers. Same-spelling sources
+    # at different addresses need independent bindings.
+    literals = {0x90c2e8, 0x90c308, 0x90c328, 0x9115f8, 0x911608,
+                0x924498, 0x940628, 0x940638}
+    compiled_rows(authored, data, literals)
+    formats = {0x90c260: ['%d'], 0x90c278: ['%s'], 0x90c2b0: ['%s', '%s'],
+               0x90c2d0: ['%s'], 0x9115d8: ['%s', '%s'], 0x92e0b0: ['%s'],
+               0x93d700: ['%s']}
+    for off, slots in formats.items():
+        source = data[off:data.index(0, off)].decode('cp932')
+        assert ui.tokens(source) == slots
+        assert ui.template_slots(off, slots) == len(authored['targets'][key(off)]['parts']) - 1
+    for off, bad in [(0x90c260, ['%s']), (0x90c2d0, ['%d']), (0x9115d8, ['%s']),
+                     (0x90c260, ['%d', '%d'])]:
+        with pytest.raises(ValueError):
+            ui.template_slots(off, bad)

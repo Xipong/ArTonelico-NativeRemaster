@@ -16,6 +16,16 @@ Token parse(std::span<const std::uint8_t> b, std::size_t at, Grammar grammar) no
     if (grammar == Grammar::field_pickup) {
         // 58dfc8 indexed by the original IM decoder. Each retail item badge
         // descriptor is 22x22, neither a text glyph nor a synthesized icon.
+        // Family 7 formats IM%02X from four groups of four crystal ranks.
+        if (tail.starts_with("IM") && tail.size()>=4) {
+            constexpr std::string_view hex="0123456789ABCDEF";
+            const auto low=hex.find(tail[3]);
+            if ((tail[2]=='0' || tail[2]=='1') && low!=hex.npos) {
+                const auto id=unsigned(tail[2]-'0')*16+unsigned(low);
+                if (id>=10 && id<26)
+                    return {Kind::image,4,std::uint16_t(id),352,352,0,0x412ad0+20*(id-10)};
+            }
+        }
         constexpr std::string_view names[]={"IM1A","IM1B","IM1C","IM1D","IM1E","IM1F","IM20","IM21"};
         constexpr std::uint32_t descriptors[]={0x412c24,0x412c38,0x412c4c,0x412c60,
                                               0x412cc4,0x412cd8,0x412cec,0x412d00};

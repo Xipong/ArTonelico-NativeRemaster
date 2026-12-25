@@ -800,7 +800,7 @@ int main(int argc,char **argv) {try {
     }
     std::cout<<"PASS Nemo native entry and original fallback\n";
 #else
-    check(ui::configure(argv[2],elf,at1_text::Mode::observe_only,font,why),why.c_str());
+    if(!ui::configure(argv[2],elf,at1_text::Mode::observe_only,font,why))throw std::runtime_error(why);
     check(ui::state.targets.size()==264 && ui::stats.deferred_templates==1,"native 264 row admission");
     check(std::find(ui::state.glyphs.begin(),ui::state.glyphs.end(),U'…')!=ui::state.glyphs.end(),"choice punctuation absent from no-ellipsis UI prewarm domain");
     Cpu c{};fresh(c,ui::state.targets[0].source);auto before=c;

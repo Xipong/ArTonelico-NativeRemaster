@@ -51,10 +51,10 @@ Bytes recipe_quality(std::uint32_t pointer) {
     if(ld32(0x8bc038+4*i)!=pointer || ld16(pointer)!=(low[i]*256+0x82) || ld8(pointer+2))return {};
     return {0x82,low[i],0};
 }
-Bytes recipe_expand(const Bytes &format,std::span<const Bytes *const> slots,std::size_t limit) {
+Bytes recipe_expand(const Bytes &format,std::span<const Bytes *const> slots,std::size_t limit,char spec='s') {
     Bytes bytes;std::size_t slot=0;
     for(std::size_t at=0;at<format.size()-1;) {
-        if(format[at]=='%' && format[at+1]=='s') {
+        if(format[at]=='%' && format[at+1]==spec) {
             if(slot>=slots.size())return {};
             const auto &operand=*slots[slot++];
             if(operand.empty() || bytes.size()+operand.size()>limit)return {};
@@ -352,62 +352,125 @@ bool pickup_route_binding(const PickupRoute &r) {
     return ld32(r.make-8)==0x0c066fa3 && ld32(r.make-4)==r.make_delay &&
            popup(r.success) && (r.success.resume==r.full.resume || popup(r.full));
 }
+// Both callers of 2d92cc retain the same authenticated name operand. The
+// fixed badges use %s, crystals use IM%02X%s and put the name in A3.
+bool capture_badge(const Cpu &c,unsigned pc,PickupMessage &p) {
+    const auto sp=c.r[29].w[0],fmt=c.r[5].w[0];
+    const bool crystal=pc==0x2d942c;
+    if(!span(sp,48) || c.r[31].w[0]!=pc+8 || ld32(pc)!=0x0c0f5a46 ||
+       ld32(0x2d92cc)!=0x27bdffd0 || c.r[4].w[0]!=sp+304)return false;
+    const auto item=c.r[17].w[0];
+    if(item>=925)return false;
+    if(ld64(sp+32)==0x2db0b0 && ld32(0x2db0a8)==0x0c0b64b3) {
+        p={};p.cpu=&c;p.sp=sp+48;p.dest=p.sp;p.show=0x2db10c;p.item=item;
+    } else if(ld64(sp+32)!=0x19bee0 || ld32(0x19bed8)!=0x0c0b64b3 ||
+              p.cpu!=&c || sp+624!=p.sp || item!=p.item)return false;
+
+    if(crystal) {
+        constexpr std::string_view hex="0123456789ABCDEF";
+        const auto id=c.r[6].w[0];
+        if(item<226 || item>=566 || fmt!=0xa3c1b0 || ld32(pc+4)!=0x0200302d ||
+           !equal(fmt,Bytes{'I','M','%','0','2','X','%','s',0}))return false;
+        const auto row=0x7056c8+68*(item-226);
+        const auto group=ld16(row+12),rank=ld16(row+6);
+        if(group>3 || !rank || rank>4 || id!=9u+4u*group+rank || c.r[7].w[0]!=ld32(row))return false;
+        p.badge={'I','M',std::uint8_t(hex[id/16]),std::uint8_t(hex[id%16])};
+    } else {
+        constexpr std::string_view codes[]={"1D","1A","","1B","1C","1E","1F","20","21"};
+        if(fmt<0xa796b0 || fmt>0xa796f0 || (fmt&7) || ld32(pc+4))return false;
+        const auto code=codes[(fmt-0xa796b0)/8];
+        p.badge.clear();
+        if(!code.empty())p.badge={'I','M',std::uint8_t(code[0]),std::uint8_t(code[1])};
+        auto syntax=p.badge;
+        syntax.insert(syntax.end(),{'%','s',0});
+        if(!equal(fmt,syntax))return false;
+    }
+    p.name=c.r[crystal?7:6].w[0];
+    return true;
+}
+
+bool pickup_name(const Target &name) {
+    return !name.external && !name.format &&
+        std::all_of(name.controls.begin(),name.controls.end(),[](auto &s){return s.starts_with('#');});
+}
+
 void pickup_observe(const Cpu &c,unsigned pc) {
     auto &p=state.pickup;
     const auto sp=c.r[29].w[0],ra=c.r[31].w[0],a0=c.r[4].w[0],a1=c.r[5].w[0];
+    if(state.mode!=at1_text::Mode::present || !state.proportional || c.r[28].w[0]!=0xa7ea70) {
+        p={};return;
+    }
     if(pc==0x19be8c) {
         p={};
-        if(state.mode!=at1_text::Mode::present || !state.proportional || c.r[28].w[0]!=0xa7ea70)return;
         const auto route=std::find_if(std::begin(pickup_routes),std::end(pickup_routes),[&](auto &r){return r.make==ra;});
         if(route==std::end(pickup_routes) || !pickup_route_binding(*route) || sp<0x100000+624 ||
-           !span(sp,route->offset+234) || c.r[6].w[0]!=sp+route->offset || a0>=925 ||
-           !a1 || a1>99 || ld32(pc)!=0x27bdfdc0)return;
+           !span(sp,route->offset+234) || c.r[6].w[0]!=sp+route->offset || a0>925 ||
+           !a1 || a1>(a0==925?0x7fffffffu:99u) || ld32(pc)!=0x27bdfdc0)return;
         p.cpu=&c;p.sp=sp;p.show=route->success.resume;p.full_show=route->full.resume;
         p.dest=c.r[6].w[0];p.item=a0;p.quantity=a1;
         return;
     }
-    if(p.cpu!=&c)return;
-    if(pc==0x2d94a8) {
-        // The name operand is captured at the exact badge formatter edge,
-        // while it is still a resolver pointer (not materialized text).
-        if(sp+624!=p.sp || ld64(sp+32)!=0x19bee0 || ld32(0x19bed8)!=0x0c0b64b3 ||
-           ld32(0x2d92cc)!=0x27bdffd0 || ra!=pc+8 || ld32(pc)!=0x0c0f5a46 ||
-           a0!=sp+304 || c.r[17].w[0]!=p.item)return;
-        const auto raw_name=c.r[6].w[0];
-        const auto name=find_source(raw_name);
-        if(name==state.targets.size())return;
-        const auto &row=state.targets[name];
-        if(row.external || row.format || !row.controls.empty() || !recipe_plain_name(row.original) ||
-           !recipe_plain_name(row.target))return;
-        // Family 7 supplies a dynamic icon through a different call site;
-        // it deliberately falls through to retail here.
-        constexpr std::string_view badge_codes[]={"1D","1A","","1B","1C","1E","1F","20","21"};
-        if(a1<0xa796b0 || a1>0xa796f0 || (a1&7))return;
-        const auto badge=badge_codes[(a1-0xa796b0)/8];
-        Bytes syntax;
-        if(!badge.empty())syntax={'I','M',std::uint8_t(badge[0]),std::uint8_t(badge[1])};
-        p.badge=syntax;
-        syntax.insert(syntax.end(),{'%','s',0});
-        if(!equal(a1,syntax))return;
-        p.name=raw_name;
+    if(pc==0x2d942c || pc==0x2d94a8) {
+        if(!capture_badge(c,pc,p))p={};
         return;
     }
-    if(pc==0x19bf4c || pc==0x19bf84 || pc==0x19bf9c) {
-        const bool full=pc==0x19bf4c,plural=pc==0x19bf84;
-        const auto format=full?pickup_full:plural?pickup_plural:pickup_single;
-        if(sp+576!=p.sp || !p.name || c.r[19].w[0]!=p.dest || c.r[17].w[0]!=p.quantity ||
-           (plural && p.quantity<2) || (!full && !plural && p.quantity!=1) ||
-           a0!=sp || a1!=format || c.r[6].w[0]!=sp+256 || ra!=pc+8 || ld32(pc)!=0x0c0f5a46)return;
+    // A conversation topic uses two independent ELF keys from the same record.
+    if(pc==0x1beaac) {
+        p={};
+        const auto row=c.r[15].w[0];
+        if(!span(sp,432) || ra!=pc+8 || ld32(pc)!=0x0c0f5a46 ||
+           a0!=sp+176 || a1!=pickup_topic ||
+           ld32(pc+4)!=0x8de70018 || row<0x7361b0 || row>=0x7361b0+254*28 ||
+           (row-0x7361b0)%28 || ld32(row+24)!=c.r[7].w[0] || ld16(row)>=8 ||
+           ld32(0x6f2028+4*ld16(row))!=c.r[6].w[0] || ld32(0x1beb14)!=0x0c066ff5)return;
+        p.cpu=&c;p.sp=sp;p.dest=a0;p.show=0x1beb1c;
+        p.speaker=c.r[6].w[0];p.name=c.r[7].w[0];
+    }
+    if(p.cpu!=&c)return;
+    if(pc==0x19bef8) {
+        // Retail expands %d, then 130934 converts it to fullwidth digits.
+        // Match that final copy before allowing the popup to use its layout.
+        if(p.item!=925 || sp+576!=p.sp || a0!=sp || a1!=pickup_money || ra!=pc+8 ||
+           c.r[6].w[0]!=p.quantity || ld32(pc)!=0x0c0f5a46 || ld32(pc+4)!=0x0220302d ||
+           ld32(0x19bf04)!=0x0c04c24d)return;
+        const auto f=find_source(a1);
+        if(f==state.targets.size() || state.targets[f].format!=1)return;
+        Bytes amount;
+        for(char digit:std::to_string(p.quantity))amount.insert(amount.end(),{0x82,std::uint8_t(0x4f+digit-'0')});
+        amount.push_back(0);
+        const std::array<const Bytes*,1> args{&amount};
+        p.jp=recipe_expand(state.targets[f].original,args,234,'d');
+        p.ru=recipe_expand(state.targets[f].target,args,4096,'d');
+        p.format=a1;p.ready=!p.jp.empty() && !p.ru.empty();
+        return;
+    }
+    if(pc==0x19bf4c || pc==0x19bf84 || pc==0x19bf9c ||
+       pc==0x1beaac || pc==0x2db0d0) {
+        const bool full=pc==0x19bf4c,plural=pc==0x19bf84,topic=pc==0x1beaac;
+        const bool field=full || plural || pc==0x19bf9c;
+        if(field) {
+            const auto format=full?pickup_full:plural?pickup_plural:pickup_single;
+            if(sp+576!=p.sp || c.r[19].w[0]!=p.dest || c.r[17].w[0]!=p.quantity ||
+               (plural && p.quantity<2) || (!full && !plural && p.quantity!=1) ||
+               a0!=sp || a1!=format || c.r[6].w[0]!=sp+256)return;
+        } else if(pc==0x2db0d0 && (p.sp!=sp || p.show!=0x2db10c || a0!=sp ||
+                  ld32(pc+4)!=0x0240302d || a1!=pickup_delivery || c.r[6].w[0]!=sp+256))return;
+        if(ra!=pc+8 || ld32(pc)!=0x0c0f5a46)return;
         const auto f=find_source(a1),n=find_source(p.name);
         if(f==state.targets.size() || n==state.targets.size())return;
         const auto &fmt=state.targets[f],&name=state.targets[n];
-        if(fmt.external || fmt.format!=(plural?2u:1u))return;
+        if(fmt.external || fmt.format!=((plural || topic)?2u:1u) || !pickup_name(name))return;
         auto jp_name=p.badge,ru_name=p.badge;
         jp_name.insert(jp_name.end(),name.original.begin(),name.original.end());
         ru_name.insert(ru_name.end(),name.target.begin(),name.target.end());
-        if(!equal(sp+256,jp_name))return;
+        if((field || pc==0x2db0d0) && !equal(sp+256,jp_name))return;
         Bytes count;
-        if(plural) {
+        std::array<const Bytes*,2> jp{&jp_name,&count},ru{&ru_name,&count};
+        if(topic) {
+            const auto actor=find_source(p.speaker);
+            if(actor==state.targets.size() || !pickup_name(state.targets[actor]))return;
+            jp={&state.targets[actor].original,&jp_name};ru={&state.targets[actor].target,&ru_name};
+        } else if(plural) {
             if(c.r[7].w[0]!=sp+512 || ld32(0x19bf6c)!=0x0c04c9fd)return;
             count=recipe_number(sp+512,2);
             unsigned quantity=0;
@@ -415,12 +478,14 @@ void pickup_observe(const Cpu &c,unsigned pc) {
             for(std::size_t i=1;i<count.size();i+=2)quantity=10*quantity+(count[i]-0x4f);
             if(quantity!=p.quantity)return;
         }
-        const auto nslots=std::size_t(fmt.format);
-        const std::array<const Bytes*,2> jp{&jp_name,&count},ru{&ru_name,&count};
-        p.jp=recipe_expand(fmt.original,std::span(jp).first(nslots),234);
-        p.ru=recipe_expand(fmt.target,std::span(ru).first(nslots),4096);
+        p.jp=recipe_expand(fmt.original,std::span(jp).first(fmt.format),234);
+        p.ru=recipe_expand(fmt.target,std::span(ru).first(fmt.format),4096);
         p.format=a1;
         if(full)p.show=p.full_show;
+        if(!field) {
+            p.ready=!p.jp.empty() && !p.ru.empty();
+            p.popup=p.ready && !topic;
+        }
         return;
     }
     if(pc==0x19bfb4) {
@@ -439,17 +504,21 @@ void pickup_observe(const Cpu &c,unsigned pc) {
         else p.popup=true;
         return;
     }
-    if(pc==0x19c018 && sp+32==p.sp)p={};
+    if((pc==0x19c018 && sp+32==p.sp) || (pc==p.show && sp==p.sp))p={};
 }
 std::size_t take_pickup_copy(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru) {
     auto &p=state.pickup;
     const auto sp=c.r[29].w[0];
     const auto none=state.targets.size();
-    if(p.cpu!=&c || !p.popup || source!=p.dest || sp+160!=p.sp || !span(sp,160) ||
-       ld64(sp+104)!=0x13f3d8 || ld64(sp+112)!=0x19c018 || ld64(sp+152)!=p.show || !copy_frame(c))return none;
+    const bool direct=p.show==0x2db10c;
+    const auto frame=direct?128u:160u;
+    if(p.cpu!=&c || !p.popup || source!=p.dest || sp+frame!=p.sp || !span(sp,frame) ||
+       ld64(sp+104)!=0x13f3d8 || ld64(sp+112)!=(direct?p.show:0x19c018) ||
+       (direct?ld32(p.show-8)!=0x0c04fcf0:ld64(sp+152)!=p.show) || !copy_frame(c))return none;
     auto witness=std::move(p);p={};
-    const auto fmt=find_source(witness.format),name=find_source(witness.name);
-    if(fmt==none || name==none || !equal(source,witness.jp))return none;
+    const auto fmt=find_source(witness.format);
+    if(fmt==none || (witness.format!=pickup_money && find_source(witness.name)==none) ||
+       (witness.speaker && find_source(witness.speaker)==none) || !equal(source,witness.jp))return none;
     jp=std::move(witness.jp);ru=std::move(witness.ru);return fmt;
 }
 bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,

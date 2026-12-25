@@ -10,9 +10,11 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
-from aot_slices import text_hooks
+from aot_slices import text_hooks, unit_file
 from native_ui_text_build import ui_text_sources
-UNITS = ('0003', '0005', '0006', '000C', '000F', '0021', '0087', '0088',
+from native_fixture_build import NativeProgram
+UNITS = ('0003', '0004', '0005', '0006', '000C', '000F', '0021', '0022', '0026', '0027',
+         '0075', '0076', '0087', '0088',
          '00B4', '00B5', '00B6', '00B7')
 
 
@@ -37,6 +39,19 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
     package.write_bytes(payload)
 
     sources = {unit: (generated / f'unit_{unit}.cpp').read_text() for unit in UNITS}
+    # Execute both badge formatters, not a reconstruction of their hooks.
+    from ui_source_oracle import ui_features
+    emitted, _ = ui_features(raw=generated, elf=elf)
+    for pc in (0x1beaac, 0x2c52e0, 0x2db0d0, 0x2d942c, 0x19bef8):
+        assert f'ps2::at1_ui_text::observe(c, 0x{pc:08X}u)' in emitted[unit_file(pc)].decode()
+    for unit in ('0026', '0027', '0076'):
+        sources[unit] = emitted[f'unit_{unit}.cpp'].decode()
+    # Stop before applying money. The popup test controls the chosen free
+    # slot and geometry, then runs the actual strcpy and publication hooks.
+    sources['0026'] = insert(sources['0026'], 0x19bf0c, 'c.pc = 0x19bf0c; return;')
+    sources['000F'] = insert(sources['000F'], 0x13ed88,
+        'c.r[29].w[0] -= 112; st64(c.r[29].w[0]+104,c.r[31].d[0]); '
+        'c.r[17].w[0] = 0xc3fb98; c.r[30].d[0] = c.r[4].d[0]; c.pc = 0x13f2ac; return;')
     for pc in (0x13233c, 0x1324fc, 0x132af0, 0x132e34, 0x1321d4, 0x132cd8, 0x132c0c):
         hooks = (text_hooks(pc) if pc in (0x1321d4, 0x132cd8) else
                  [f'if (ps2::at1_ui_text::observe(c, 0x{pc:x})) return;'])
@@ -70,14 +85,14 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
     binary = tmp_path / 'reward-and-rest'
     native = ROOT / 'native'
     runtime = ROOT / 'upstream/runtime/runtime'
-    subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++20', '-O0', '-w',
-                    '-ffunction-sections', '-fdata-sections', '-I', generated, '-I', native,
-                    '-I', runtime / 'include', '-I', runtime / 'src',
-                    Path(__file__).with_name('reward_and_rest_text_cpu.cpp'),
-                    *ui_text_sources(ROOT),
-                    *written, stub, native / 'at1_story_controls.cpp', native / 'at1_font_raster.cpp',
-                    native / 'at1_name_text.cpp', runtime / 'src/ipu/ipu.cpp',
-                    runtime / 'src/ipu/idct.cpp', '-Wl,--gc-sections', '-o', binary], check=True, timeout=120)
+    NativeProgram((Path(__file__).with_name('reward_and_rest_text_cpu.cpp'),
+                   *ui_text_sources(ROOT), *written, stub,
+                   native / 'at1_story_controls.cpp', native / 'at1_font_raster.cpp',
+                   native / 'at1_name_text.cpp', runtime / 'src/ipu/ipu.cpp',
+                   runtime / 'src/ipu/idct.cpp'),
+                  includes=(generated, native, runtime / 'include', runtime / 'src'),
+                  flags=('-O0', '-w', '-ffunction-sections', '-fdata-sections'),
+                  link=('-Wl,--gc-sections',), timeout=120).build(binary, jobs=3)
     run = [binary, elf, package]
     if inputs := os.environ.get('AT1_AUTHENTIC_HELP_IPU_ROOT'):
         run.append(inputs)

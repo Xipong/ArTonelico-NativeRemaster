@@ -648,13 +648,14 @@ class NativeUIConsumerTests(unittest.TestCase):
         self.assertEqual(copy['callee'], 'ps2::at1_text::publish_dialogue')
         self.assertEqual(copy['result'], 'return_true')
         with self.assertRaisesRegex(ValueError,'existing output'):product.write(staged)
-        command(['clang++','-std=c++20','-fsyntax-only','-w','-I',PROJECT/'native','-I',RUNTIME,staged/'unit_000C.cpp'])
+        cxx = shlex.split(os.environ.get('CXX', 'clang++'))
+        command([*cxx,'-std=c++20','-fsyntax-only','-w','-I',PROJECT/'native','-I',RUNTIME,staged/'unit_000C.cpp'])
         consumer=self.out/'ui-consumer'
         write_ui_text_fixture(consumer,raw=GENERATED,elf=ELF)
         slices=self.out/'ui-slices.cpp'
         source_receipt=make_slices(consumer,slices)
         exe=self.out/'ui-cpu'
-        command(['clang++','-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',
+        command([*cxx,'-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',
                  '-I',PROJECT/'native','-I',RUNTIME,'-I',consumer,
                  PROJECT/'tests/native_ui_text_test.cpp', *ui_text_sources(PROJECT),PROJECT/'native/at1_font_raster.cpp',PROJECT/'native/at1_name_text.cpp',PROJECT/'native/at1_story_controls.cpp',PROJECT/'native/at1_input_prompts.cpp',slices,'-Wl,--gc-sections','-o',exe])
         result=command([exe,ELF,self.package])

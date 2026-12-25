@@ -66,7 +66,11 @@ void proportional_scale(Cpu &c){
     };
     auto image=target;image.replacement=bytes("SC50IM00"+a);st8(t+30,2);
     rejected(image,"width"); // the admitted image is 800 > available 704, not 320
-    st8(t+30,3);st16(t+24,27000);rejected(target,"height overflow");st16(t+24,352);
+    st8(t+30,3);st16(t+24,27000);
+    rejected(target,"row exceeds the common balloon safe area");
+    // A non-common style bypasses the screen aperture but must still reject
+    // overflowing the original 16-bit layout height.
+    st8(t-64+18,1);rejected(target,"height overflow");st8(t-64+18,0);st16(t+24,352);
     st16(t+174,150);rejected(target,"object scale");st16(t+174,100);
 
     // Publish the actual planner result; native measure and draw retain the
@@ -128,6 +132,17 @@ int main(int argc,char **argv){try{
     check(parse("1X").kind==story::Kind::scale&&parse("1X").parameter==100,"1X is scale not CR");
     check(parse("CS30").kind==story::Kind::legacy_ascii&&parse("CS30").ordinary_pairs==2,"CS30 pair count");
     check(!story::parse({},0)&&!story::parse({},~std::size_t{}),"empty or out-of-bounds token");
+    for(unsigned id=10;id<=33;++id) {
+        const std::string hex="0123456789ABCDEF";
+        const auto code=std::string("IM")+hex[id/16]+hex[id%16];
+        const auto badge=parse(code,story::Grammar::field_pickup);
+        check(badge.kind==story::Kind::image && badge.consumed==4 && badge.parameter==id &&
+              badge.descriptor==ld32(0x58dfc8+4*id) && badge.width_fixed==16u*ld16(badge.descriptor+10) &&
+              badge.height_fixed==16u*ld16(badge.descriptor+12),"pickup badge descriptor");
+        check(!parse(code) && !parse(code,story::Grammar::interface_text),"pickup grammar escaped");
+    }
+    for(const std::string code:{"IM09","IM0a","IM1","IM1G","IM22"})
+        check(!parse(code,story::Grammar::field_pickup),"foreign pickup badge");
     const auto pickup=parse("IM1A",story::Grammar::field_pickup);
     check(pickup.kind==story::Kind::image&&pickup.consumed==4&&pickup.parameter==0x1a,
           "field pickup badge not admitted by its internal grammar");
