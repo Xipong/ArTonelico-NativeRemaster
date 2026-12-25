@@ -120,6 +120,7 @@ jobs:
           suites=(
             tests/build_tools/test_ci_vulkan_runtime.py
             tests/build_tools/test_aot_stage.py
+            tests/build_tools/test_native_plan_navigation.py
             tests/ui/test_native_dialogue_ink.py
             tests/ui/test_native_text_flow.py
             tests/ui/test_native_utf8.py
