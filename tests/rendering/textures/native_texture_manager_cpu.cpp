@@ -172,6 +172,28 @@ void exercise(const Case &test,bool palette,bool pending,bool pause,bool unloade
     PS2_RAM[palette ? palettes : pixels]^=0xff;
     assert(images.front()==retained);
 }
+// A receipt is per bank, not a highest-published watermark. Image-only
+// invalidation must preserve both nearby and far apart, nonconsecutive banks.
+void sparse_bank_receipts() {
+    namespace tx=at1_tim2_transfer;
+    const auto d=at1_texture_manager::descriptors+320*texture;
+    const auto other=d+320;
+    auto &receipts=tx::publications();
+    receipts.remember({d,0,0},{});
+    for(const unsigned bank:{0u,3u,31u,32u,63u,64u,65535u,64u})
+        receipts.remember({d,1,bank},{});
+    receipts.remember({other,1,63},{});
+    tx::invalidate(d,0);
+    assert(!tx::published({d,0,0}));
+    for(const unsigned bank:{0u,3u,31u,32u,63u,64u,65535u})assert(tx::published({d,1,bank}));
+    for(const unsigned bank:{1u,30u,33u,62u,65u,65534u})assert(!tx::published({d,1,bank}));
+    tx::invalidate(d,1);
+    for(const unsigned bank:{0u,3u,31u,32u,63u,64u,65535u})assert(!tx::published({d,1,bank}));
+    assert(tx::published({other,1,63}));
+    receipts.remember({d,1,65535},{});
+    assert(tx::published({d,1,65535}) && !tx::published({d,1,63}));
+    tx::invalidate(0);
+}
 void lifetimes() {
     const Case test{0x13,64,16,0,1,0,false};
     const auto d=at1_texture_manager::descriptors+320*texture;
@@ -359,7 +381,7 @@ int main(int argc,char **argv) {
             exercise(test,false,pending,pause,unloaded);
             if(test.format>=0x13)exercise(test,true,pending,pause,unloaded);
         }
-    lifetimes();reuse();deferred_upload(false);deferred_upload(true);
+    lifetimes();reuse();sparse_bank_receipts();deferred_upload(false);deferred_upload(true);
     surface_uploads();payload_bounds();
     auto invalid=seed({1,17,7,0,1,0,false},false,false);
     bool refused=false;
