@@ -119,6 +119,7 @@ jobs:
         run: |
           suites=(
             tests/build_tools/test_ci_vulkan_runtime.py
+            tests/build_tools/test_aot_stage.py
             tests/ui/test_native_dialogue_ink.py
             tests/ui/test_native_text_flow.py
             tests/ui/test_native_utf8.py
@@ -383,6 +384,7 @@ jobs:
               tests/rendering/geometry/test_native_primitive_source.py
               tests/rendering/resources/test_vram_retirement.py
               tests/build_tools/test_game_source_bindings.py
+              tests/build_tools/test_native_compilation_cli.py
               tests/build_tools/test_at1_sha256.py
               tests/ui/test_hud_layout.py::test_edited_hud_layout_consumers
               tests/ui/test_authored_encounter_atlas.py

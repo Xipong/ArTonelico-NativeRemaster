@@ -1,5 +1,5 @@
 """Authored audio boundaries and resumable ADX leaves in the retail program."""
-from native_service_plan import instruction
+from aot_stage import retail_instruction as instruction
 from native_sources import AUDIO_PROJECT_ADAPTERS, AUDIO_RUNTIME_ADAPTERS
 
 

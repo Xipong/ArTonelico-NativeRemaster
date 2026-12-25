@@ -41,16 +41,15 @@ def checked(command):
 
 
 @pytest.fixture
-def transformed(tmp_path, desktop_text_inputs):
-    elf, generated = desktop_text_inputs
+def transformed(tmp_path, raw_aot):
     units=tmp_path/'desktop'
-    compile_until(units, 'pointer')
+    compile_until(units, 'pointer', raw=raw_aot)
     return units
 
 
-def test_exact_composition_and_raw_admission(tmp_path,desktop_text_inputs):
-    ELF, _ = desktop_text_inputs
-    product=compilation('pointer')
+def test_exact_composition_and_raw_admission(tmp_path,raw_aot):
+    ELF = Path(os.environ['AT1_ELF'])
+    product=compilation('pointer', raw=raw_aot)
     receipt=product.stages['pointer']
     assert receipt['desktop_modal'] is True
     assert set(DESKTOP_SOURCES) <= product.sources.keys()
@@ -58,8 +57,7 @@ def test_exact_composition_and_raw_admission(tmp_path,desktop_text_inputs):
     for pc in POINTER_MENU_SITES:
         assert receipt['hooks'][f'{pc:08X}']['callee'].endswith('.before_instruction')
     from native_compilation import compile_native_sources
-    raw = Path(os.environ['AT1_GENERATED'])
-    drift=tmp_path/'drift'; shutil.copytree(raw,drift)
+    drift=tmp_path/'drift'; shutil.copytree(raw_aot,drift)
     with (drift/'unit_000F.cpp').open('a') as stream: stream.write('// drift\n')
     with pytest.raises(ValueError,match='raw translation'):
         compile_native_sources(drift, ELF, ROOT / 'upstream/runtime', through='pointer')

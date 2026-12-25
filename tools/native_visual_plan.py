@@ -1,6 +1,5 @@
 """Native scene owners and presentation observations at decoded retail PCs."""
-from aot_stage import retail_elf_binding
-from native_service_plan import instruction
+from aot_stage import retail_elf_binding, retail_instruction as instruction
 
 
 def widescreen(plan, image, *, stages):
