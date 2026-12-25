@@ -147,6 +147,34 @@ bool items_card_draw(const Cpu &c,unsigned object) {
         ld32(descriptor+24)==ld32(object) && ld32(object+8)==c.r[22].w[0]+24*16 &&
         ld32(object+12)==c.r[30].w[0]+151*16 && stock_description_style(object,18,4,13);
 }
+// The shared item detail painter 31DBC4 serves inventory, shops, synthesis
+// and the crystal gallery. It sets Type-15 description style to 0x0607
+// regardless of its 196px plate. The two immutable list templates differ in
+// vertical placement, but both reserve 67px between description and divider.
+// Do not use the Japanese seven-column / occupied-row envelope for a longer
+// translated description. Fit four compact isotropic rows in the actual card.
+std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o) {
+    constexpr unsigned lists[]={0x41d8d0,0x41dc90};
+    const auto sp=c.r[29].w[0],w=c.r[21].w[0];
+    if(!state.proportional || !state.flow_offset || t.external || t.format || t.help_source ||
+       std::any_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag!="CR";}) || (sp&15u) || !span(sp,2288) || o!=sp+464 ||
+       c.r[31].w[0]!=0x117640 || ld32(sp+2216)!=0x1163f4 ||
+       ld32(sp+2256)!=0x31dce0 || !stock_description_style(o,18,6,7))return {};
+    for(const auto list:lists) {
+        if(w!=list+9*48)continue;
+        const auto owner=ld32(sp+2232);
+        if(!span(owner,2580) || ld32(owner+2576)!=list || !ld8(owner+40) ||
+           ld32(list)!=0x411020 || ld32(list+12)!=14 || ld32(list+16)!=196 ||
+           ld32(w)!=0xc265b0 || ld32(w+12)!=15 || ld32(w+16)!=0x607 ||
+           ld32(w+20) || ld32(w+24)!=t.source || ld32(o)!=t.source ||
+           ld16(w+4)!=10 || ld32(w+48)!=0x41207c || ld16(w+48+6)!=ld16(w+6)+67 ||
+           ld32(o+8)!=c.r[22].w[0]+ld16(w+4)*16u ||
+           ld32(o+12)!=c.r[30].w[0]+ld16(w+6)*16u)return {};
+        return flow::Box{176*16,64*16,14*16,14*16,2*16};
+    }
+    return {};
+}
+
 // Status page 2 uses 100-column, one-line text objects on a 280px
 // card. The stock Japanese left column is only 54px. Give the three
 // preference rows their own wider label column and keep the age number,
@@ -253,11 +281,11 @@ bool skill_excerpt(const Target &t,const flow::Box &box,flow::Fit &out) {
     return true;
 }
 
-bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsigned fixed_rows) {
+bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsigned fixed_rows,bool detail_card) {
     const auto o=scope.object;
     const bool skill=skill_panel(t,o);
     const bool static_plain=!skill && ld8(o+31)==255;
-    const unsigned role=skill?(fixed_rows?2u:1u):(fixed_rows?4u:static_plain?3u:0u);
+    const unsigned role=detail_card?5u:skill?(fixed_rows?2u:1u):(fixed_rows?4u:static_plain?3u:0u);
     const std::array<unsigned,7> key{unsigned(scope.target),box.width,box.height,box.cell_x,box.cell_y,box.gap,role};
     auto it=state.flow_cache.find(key);
     if(it==state.flow_cache.end()) {
@@ -270,9 +298,20 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
             return static_plain?readable_plan(t,cell,box.width,layout,false,rows):plain_plan(t,cell,box.width,layout);
         };
         std::shared_ptr<const flow::Fit> result;
-        const bool complete=skill?flow::try_role_cells(box.cell_x,profile.cell_x,[&](unsigned cell) {
+        bool complete=skill?flow::try_role_cells(box.cell_x,profile.cell_x,[&](unsigned cell) {
             return fit_skill_description(t,flow::scale_role_cell(box,cell),fit);
         }):static_plain?flow::fit_static_panel(profile,measured,12*16,fit):flow::fit_box(profile,measured,fit);
+        // A long shared detail card may need five rows. Use the same
+        // physical aperture, a second stable isotropic style and a shorter
+        // pitch rather than reverting to Japanese or clipping the suffix.
+        if(!complete && detail_card) {
+            auto compact=profile;
+            compact.cell_x=compact.cell_y=12*16;
+            compact.gap=12; // 0.75px; five complete rows in 64px
+            complete=flow::fit_box(compact,[&](unsigned cell,flow::Layout &layout){
+                return readable_plan(t,cell,compact.width,layout,false,5);
+            },fit);
+        }
         if(complete || (skill && fixed_rows && skill_excerpt(t,profile,fit))) {
             if(fit.excerpt)std::fprintf(stderr,"[at1-ui] skill description %08x exceeds shared profile; bounded Russian excerpt\n",t.source);
             result=std::make_shared<const flow::Fit>(std::move(fit));
@@ -292,10 +331,12 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
     require(std::all_of(scratch,scratch+bytes.size(),[](auto b){return b==0;}),
             "UI derived flow scratch drift; terminate session");
     const auto y=ld32(o+12);
-    const auto inset=(box.cell_y-it->second->cell_y)/2;
+    const auto stock_h=ld16(o+24);
+    if(it->second->cell_y>stock_h)return false;
+    const auto inset=(stock_h-it->second->cell_y)/2;
     if(scope.frame==2160 && y>UINT32_MAX-inset)return false;
     scope.pointer=pointer;
-    scope.flow=FlowScope{it->second,slot,box.cell_x,box.cell_y,box.gap,ld8(o+30),y};
+    scope.flow=FlowScope{it->second,slot,ld16(o+22),ld16(o+24),ld16(o+28),ld8(o+30),y};
     if(scope.frame==2160)
         std::copy_n(ram_access_range(o+48,scope.help_layout.size()),scope.help_layout.size(),scope.help_layout.begin());
     return true;

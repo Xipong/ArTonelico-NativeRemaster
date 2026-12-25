@@ -160,6 +160,29 @@ def test_crafting_static_prompt_families_use_the_campaign_package(authored, reta
         assert source != target
 
 
+def test_later_crafting_prompt_sources_and_crystal_table(authored, retail):
+    data, segments, read = retail
+    prompts = {
+        0xa5fc10: [(0x315cf0, 0x315cf8)],
+        0xa5fc48: [(0x3166e4, 0x3166ec)],
+        0xa5fc60: [(0x316d9c, 0x316da4)],
+        0xa5fcc0: [(0x317bcc, 0x317bd4), (0x318004, 0x31800c)],
+        0xa5fd08: [(0x3180d0, 0x3180d8), (0x318134, 0x31813c)],
+        0xa5fd50: [(0x318220, 0x318228)],
+        0xa5fd98: [(0x318b0c, 0x318b14)],
+    }
+    for source, edges in prompts.items():
+        for hi, lo in edges:
+            assert read(hi, '<I')[0] == 0x3c0500a6
+            assert read(lo, '<I')[0] == 0x24a50000 | (source & 65535)
+            assert read(hi+4, '<I')[0] == 0x0c000000 | (0x2c5554 // 4)
+    descriptions = {read(0x7056c8+i*68+64,'<I')[0]-0xff000 for i in range(340)}
+    assert len(descriptions) == 335
+    rows, _ = compiled_rows(authored, data, descriptions | {p-0xff000 for p in prompts})
+    for source,target in rows.values():
+        assert source != target
+
+
 def test_rest_message_uses_the_embedded_dialogue_source(authored, retail):
     data, segments, read = retail
     offset = 0x93a438
