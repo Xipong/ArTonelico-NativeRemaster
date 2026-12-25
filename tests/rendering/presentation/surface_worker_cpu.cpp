@@ -20,7 +20,8 @@ extern "C" void at1VkSurfaceGetCurrentTexture(At1VkSurface,At1VkBool wait,At1VkS
     entered.release();
     proceed.acquire();
     out->status=acquisition_status;
-    out->texture=acquisition_status==At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal ? image : nullptr;
+    out->texture=(acquisition_status==At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal ||
+                  acquisition_status==At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal) ? image : nullptr;
 }
 extern "C" At1VkStatus at1VkSurfacePresent(At1VkSurface) {
     entered.release();
@@ -77,11 +78,12 @@ int main() {
     auto surface=reinterpret_cast<At1VkSurface>(13);
     worker.acquire(surface);
     entered.acquire();
-    assert(worker.busy() && !worker.take_image());
+    assert(worker.busy() && !worker.take_image() && !worker.drawable_ready() && !worker.take_failed_acquisition());
     worker.retire_receipt(); // hiding must return even while acquire is blocked
     worker.acquire(surface); // restore reuses the outstanding native acquisition
     proceed.release();
     wakes.acquire();
+    assert(worker.drawable_ready() && !worker.take_failed_acquisition());
     const auto acquired=worker.take_image();
     assert(acquired && acquired->image.texture==image && !worker.take_image());
 
@@ -129,17 +131,34 @@ int main() {
     proceed.release();
     entered.acquire();
     worker.wait();
-    const auto timeout=worker.take_image();
-    assert(timeout && !timeout->image.texture && releases==2);
-    acquisition_status=At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal;
+    const auto timeout=worker.take_failed_acquisition();
+    assert(timeout && !timeout->drawable_ready() && !timeout->image.texture && releases==2);
+    assert(!worker.take_failed_acquisition() && !worker.drawable_ready());
+    wakes.acquire(); // timeout
+    for (const auto status:{At1VkSurfaceGetCurrentTextureStatus_Outdated,
+                            At1VkSurfaceGetCurrentTextureStatus_Lost,
+                            At1VkSurfaceGetCurrentTextureStatus_Error,
+                            At1VkSurfaceGetCurrentTextureStatus_Occluded}) {
+        acquisition_status=status;
+        worker.acquire(surface);
+        entered.acquire();
+        proceed.release();
+        wakes.acquire();
+        assert(worker.acquired_status()==status && !worker.drawable_ready());
+        const auto failure=worker.take_failed_acquisition();
+        assert(failure && failure->image.status==status && !failure->image.texture);
+        assert(!worker.take_failed_acquisition() && !worker.take_image());
+    }
+    acquisition_status=At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal;
     worker.acquire(surface);
     proceed.release();
     entered.acquire();
     worker.wait();
+    assert(worker.drawable_ready() && !worker.take_failed_acquisition());
     worker.discard_acquisition();
     worker.wait();
     assert(!worker.take_image() && releases==3);
-    wakes.acquire(); // timeout
+    acquisition_status=At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal;
     wakes.acquire(); // acquired, then discarded
     wakes.acquire(); // discard returned
 
