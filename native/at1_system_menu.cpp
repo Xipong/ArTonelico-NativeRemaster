@@ -1200,17 +1200,22 @@ PageScene page_scene(const Cpu &cpu,const PageBinding &b,const PreparedPage &pag
         return pc::Rect{16*(x+p.x+(int(p.width)-w)/2),16*(y+p.y+(int(p.height)-h)/2),16*w,16*h};
     };
     const auto plate=[&](Plate p,bool selected=false) {
-        pc::nine_slice(out,b.pc_skin.data()+(selected?pc::selection_art:pc::plate_art),scaled(p),selected);
+        const auto geometry=scaled(p);
+        pc::nine_slice(out,b.pc_skin.data()+(selected?pc::selection_art:pc::plate_art),geometry,selected);
+        // Match the root retail-panel policy: a fully opaque glyph run may
+        // precede the end of the plate scale animation. The settled hit rect
+        // is not owned until the actual painted plate occupies it.
+        return geometry.width==16*p.width && geometry.height==16*p.height;
     };
     const auto bezel=[&](Plate p) {
         pc::horizontal_slice(out,b.pc_skin.data()+pc::bezel_art,fixed(p));
     };
     if(model.root) {
         const auto action=[&](Plate p,unsigned row) {
-            plate(p);
+            const bool settled=plate(p);
             if(model.selected==row)plate(p,true);
             bezel(p);
-            if(pointer)pointer->bounds[row-first_pc_row]=bounds(p);
+            if(pointer && settled)pointer->bounds[row-first_pc_row]=bounds(p);
         };
         action(pc_entry_plate(model.exit_available),first_pc_row);
         if(model.exit_available)action(exit_plate,exit_row);
@@ -1219,8 +1224,8 @@ PageScene page_scene(const Cpu &cpu,const PageBinding &b,const PreparedPage &pag
     const auto &layout=model.controls;
     for(unsigned i=0;i<layout.count;++i) {
         const auto row=child_plate(i);
-        plate(row);
-        if(pointer)pointer->bounds[i]=bounds(row);
+        const bool settled=plate(row);
+        if(pointer && settled)pointer->bounds[i]=bounds(row);
     }
     const auto help=help_plate(b);
     plate(help);
@@ -1237,7 +1242,10 @@ PageScene page_scene(const Cpu &cpu,const PageBinding &b,const PreparedPage &pag
         r.width=scale(s.width)*16;
         r.height=scale(s.height,true)*16;
         out.push_back({s,r,pc::SpriteMode::mirrored,true});
-        if(pointer) {
+        // The mirrored arrow uses scaled source extents. Do not publish a
+        // full-size arrow pair while either it or its owning plate is moving.
+        if(pointer && pointer->bounds[model.selected]!=std::array<int,4>{} &&
+           r.width==16*right.width && r.height==16*right.height) {
             pointer->arrow_row=model.selected;
             pointer->arrows={bounds(left),bounds(right)};
         }
