@@ -537,7 +537,13 @@ jobs:
       - name: Verify native resources and material pixels
         if: matrix.group == 'vulkan-and-resources'
         run: |
-          python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py \
+          # The seal fixture compiles the full painter, then executes real
+          # software Vulkan. Avoid competing with the resource suite's four
+          # compiler jobs and keep the original per-test deadlines.
+          status=0
+          python -m pytest -q --capture=tee-sys tests/rendering/textures/test_scene_texture_seal.py \
+            --junitxml="$RUNNER_TEMP/native-gpu-seal.xml" || status=1
+          python -m pytest -q tests/rendering/materials/test_engine_vertex_reuse.py \
             tests/rendering/materials/test_engine_scene_material_vulkan.py \
             tests/rendering/presentation/test_native_rgb_surface_vulkan.py \
             --junitxml="$RUNNER_TEMP/native-gpu.xml" &
@@ -545,7 +551,6 @@ jobs:
           python -m pytest -q tests/rendering/resources/test_native_resource_runtime.py \
             --junitxml="$RUNNER_TEMP/native-gpu-resources.xml" &
           resource_pid=$!
-          status=0
           wait "$material_pid" || status=1
           wait "$resource_pid" || status=1
           exit "$status"
@@ -629,6 +634,7 @@ jobs:
           name: native-gpu-${{ matrix.group }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}/native-gpu.xml
+            ${{ runner.temp }}/native-gpu-seal.xml
             ${{ runner.temp }}/native-gpu-resources.xml
             ${{ runner.temp }}/native-effect-gpu.xml
             ${{ runner.temp }}/native-effect-family-gpu.xml
