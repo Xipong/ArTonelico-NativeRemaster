@@ -281,6 +281,12 @@ std::size_t take_recipe_copy(const Cpu &c,std::uint32_t source,Bytes &jp,Bytes &
     if(!equal(t.source,t.original) || !equal(n.source,n.original))return state.targets.size();
     jp=std::move(r.jp);ru=std::move(r.ru);return r.format;
 }
+
+bool pickup_name(const Target &name) {
+    return !name.external && !name.format &&
+        std::all_of(name.controls.begin(),name.controls.end(),[](auto &s){return s.starts_with('#');});
+}
+
 // Common inventory receipt producer, distinct from field pickup badge
 // formatting. Capture its item-name operand before the stock sprintf, then
 // consume only the resulting, proven copy. The item/menu state and JP buffer
@@ -315,8 +321,8 @@ void receipt_observe(const Cpu &c,unsigned pc) {
     const auto name=c.r[6].w[0];const auto format=find_source(receipt_format),n=find_source(name);
     if(format==state.targets.size() || n==state.targets.size())return;
     const auto &fmt=state.targets[format],&item=state.targets[n];
-    if(fmt.external || fmt.format!=1 || item.external || item.format || !item.controls.empty() ||
-       !recipe_plain_name(item.original) || !recipe_plain_name(item.target))return;
+    if(fmt.external || fmt.format!=1 || !pickup_name(item))return;
+    if(item.controls.empty() && (!recipe_plain_name(item.original) || !recipe_plain_name(item.target)))return;
     const std::array<const Bytes*,1> source{&item.original},target{&item.target};
     auto jp=recipe_expand(fmt.original,source,234),ru=recipe_expand(fmt.target,target,4096);
     if(jp.empty() || ru.empty())return;
@@ -387,11 +393,6 @@ bool capture_badge(const Cpu &c,unsigned pc,PickupMessage &p) {
     }
     p.name=c.r[crystal?7:6].w[0];
     return true;
-}
-
-bool pickup_name(const Target &name) {
-    return !name.external && !name.format &&
-        std::all_of(name.controls.begin(),name.controls.end(),[](auto &s){return s.starts_with('#');});
 }
 
 void pickup_observe(const Cpu &c,unsigned pc) {

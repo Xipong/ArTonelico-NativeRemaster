@@ -47,11 +47,13 @@ void copied_dialogue(Cpu &c) {
     const auto source=c.r[30].w[0];auto i=find_source(source);
     Bytes jp,ru;
     if(i==state.targets.size())i=take_pickup_copy(c,source,jp,ru);
+    // Both item producers can return card labels with protected # runs.
+    // Share only the layout grammar after consuming their independent proofs.
+    if(i==state.targets.size())i=take_receipt_copy(c,source,jp,ru);
     const auto origin=i<state.targets.size() && !jp.empty()?at1_text::CopyOrigin::field_pickup:
         at1_text::save_console_wordmark_source(source)?at1_text::CopyOrigin::save_status:at1_text::CopyOrigin::elf_ui;
     if(i==state.targets.size())i=take_recipe_copy(c,source,jp,ru);
     if(i==state.targets.size())i=take_salon_price(c,source,jp,ru);
-    if(i==state.targets.size())i=take_receipt_copy(c,source,jp,ru);
     if(i==state.targets.size() || state.targets[i].external || (state.targets[i].format && jp.empty()))return;
     auto &t=state.targets[i];
     const auto &original=t.format?jp:t.original,&replacement=t.format?ru:t.target;

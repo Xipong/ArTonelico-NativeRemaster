@@ -14,7 +14,7 @@ from aot_slices import text_hooks, unit_file
 from native_ui_text_build import ui_text_sources
 from native_fixture_build import NativeProgram
 UNITS = ('0003', '0004', '0005', '0006', '000C', '000F', '0021', '0022', '0026', '0027',
-         '0075', '0076', '0087', '0088',
+         '0071', '0075', '0076', '0087', '0088',
          '00B4', '00B5', '00B6', '00B7')
 
 
@@ -42,10 +42,13 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
     # Execute both badge formatters, not a reconstruction of their hooks.
     from ui_source_oracle import ui_features
     emitted, _ = ui_features(raw=generated, elf=elf)
-    for pc in (0x1beaac, 0x2c52e0, 0x2db0d0, 0x2d942c, 0x19bef8):
+    for pc in (0x1beaac, 0x2c52e0, 0x2c533c, 0x2c5344, 0x2db0d0, 0x2d942c, 0x19bef8):
         assert f'ps2::at1_ui_text::observe(c, 0x{pc:08X}u)' in emitted[unit_file(pc)].decode()
-    for unit in ('0026', '0027', '0076'):
+    for unit in ('0026', '0027', '0071', '0076'):
         sources[unit] = emitted[f'unit_{unit}.cpp'].decode()
+    # Run the inventory resolver, formatter and enqueue with the emitted hooks.
+    # Skip only the intervening item animation and window setup.
+    sources['0071'] = insert(sources['0071'], 0x2c52e8, 'c.pc = 0x2c52e8; return;')
     # Stop before applying money. The popup test controls the chosen free
     # slot and geometry, then runs the actual strcpy and publication hooks.
     sources['0026'] = insert(sources['0026'], 0x19bf0c, 'c.pc = 0x19bf0c; return;')
