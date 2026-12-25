@@ -51,6 +51,39 @@ int main() {
     };
     assert(soft_break(U"aaa aaa aaa",7,7)==8);
     assert(soft_break(U"aaa aaa",3,3)==8);
+    // Separator ownership is at the automatic break, not the next row or
+    // the visible bounds of the centered balloon. Authored/final spaces,
+    // source bytes, and typewriter operations remain intact.
+    const Bytes with_space{'A','B',' ','C','R','C','D',' ','E','F',' ',0};
+    const std::vector<flow::Token> with_space_tokens{
+        {0,1,7,7,1,1,true},{1,1,7,7,1,1,true},{2,1,3,0,1,1,true,true,false,true},
+        {3,2,0,0,0,0,false,false,true},
+        {5,1,7,7,1,1,true},{6,1,7,7,1,1,true},{7,1,3,0,1,1,true,true,false,true},
+        {8,1,7,7,1,1,true},{9,1,7,7,1,1,true},{10,1,3,0,1,1,true,true,false,true}};
+    flow::Layout separators;
+    assert(flow::plan(with_space,with_space_tokens,20,separators,flow::Wrap::dialogue_prose,3)==flow::Error::none);
+    assert((separators.bytes==Bytes{'A','B',' ','C','R','C','D',' ','C','R','E','F',' ',0}));
+    assert((separators.advances==std::vector<std::uint32_t>{7,7,3,7,7,0,7,7,3}));
+    // A native inline sprite is a measured, indivisible source token, not
+    // an ordinary glyph or a zero-width control. Keep its following period.
+    const Bytes prompt{'A','B',' ','I','M','0','0','.',' ','D','E',0};
+    std::vector<flow::Token> prompt_tokens{
+        {0,1,7,7,1,1,true},{1,1,7,7,1,1,true},{2,1,3,0,1,1,true,true,false,true},
+        {3,4,10,10,1,0,false},{7,1,5,5,1,1,true,false,false,false,true},
+        {8,1,3,0,1,1,true,true,false,true},{9,1,7,7,1,1,true},{10,1,7,7,1,1,true}};
+    prompt_tokens[3].inline_object=true;
+    flow::Layout inline_prompt;
+    assert(flow::plan(prompt,prompt_tokens,32,inline_prompt,flow::Wrap::dialogue_prose,2)==flow::Error::none);
+    assert(inline_prompt.advances.size()==7 && inline_prompt.lines==2);
+    auto preserved_prompt=inline_prompt.bytes;
+    const auto cut=std::find(preserved_prompt.begin(),preserved_prompt.end(),'C');
+    assert(cut!=preserved_prompt.end() && cut[1]=='R');
+    preserved_prompt.erase(cut,cut+2);
+    assert(preserved_prompt==prompt);
+    assert(std::search(inline_prompt.bytes.begin(),inline_prompt.bytes.end(),prompt.begin()+3,prompt.begin()+8)!=inline_prompt.bytes.end());
+    prompt_tokens[3].operations=1;
+    assert(flow::plan(prompt,prompt_tokens,32,inline_prompt,flow::Wrap::dialogue_prose,2)==flow::Error::input);
+
     const auto saved=out;
     auto refuse=[&](const Bytes &bytes,const std::vector<flow::Token> &runs,unsigned width,flow::Error wanted){
         assert(flow::plan(bytes,runs,width,out)==wanted);

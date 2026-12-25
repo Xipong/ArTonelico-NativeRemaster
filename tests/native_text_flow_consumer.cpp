@@ -18,7 +18,7 @@ int main() {
     auto out=plan_layout(t,text);
     assert((out.layout==Bytes{0x84,0x50,0xf0,0x40,'C','R','C','L','R','E',0x84,0x51,0x84,0x52,0}));
     assert((out.offsets==std::vector<std::uint32_t>{0,2,10,12}));
-    assert((out.advances==std::vector<std::uint32_t>{10,4,10,10}));
+    assert((out.advances==std::vector<std::uint32_t>{10,0,10,10}));
     assert(out.d==24 && out.h==24 && out.v==2 && out.metric);
     // Punctuation owns the nearest nonblank glyph across ordinary spaces and
     // colour controls. A preferred word break cannot strand either side.
@@ -173,6 +173,16 @@ int main() {
     config.metrics[kCloseQuoteIndex]={6,5};
     const auto icon=plan_layout(t,text);
     assert(icon.layout==native_button && icon.offsets.size()==5 && icon.advances[3]==88);
+    // Russian source prose can contain the intentional CP932 bar without
+    // forcing both quote glyphs back to full-width stock spacing.
+    auto dash=quoted;
+    dash.insert(dash.begin(),{0x81,0x5c,0xf0,0x40});
+    t.replacement=dash;prepare_prose_quotes(t);
+    auto native_dash=lower(U"«Да»,");
+    native_dash.insert(native_dash.begin(),{0x81,0x5c,0xf0,0x40});
+    assert(t.replacement==native_dash);
+    const auto mixed_dash=plan_layout(t,text);
+    assert(mixed_dash.layout==native_dash && mixed_dash.advances.front()==352 && mixed_dash.advances[5]==88);
     put16(text+22,24);put16(text+24,24);
     const auto unchanged=[&](Bytes mixed) {
         t.replacement=mixed;

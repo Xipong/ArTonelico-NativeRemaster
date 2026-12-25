@@ -174,7 +174,8 @@ const ui::Canvas *prepare_menu_text(const LabelText &text,ui::LabelRole role,int
 }
 
 bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std::uint32_t o,std::uint32_t owner,
-                 ui::LabelRole role,coordinates::Rect clip,std::u32string_view edit={},int wide_dx=0) try {
+                 ui::LabelRole role,coordinates::Rect clip,std::u32string_view edit={},int wide_dx=0,
+                 unsigned visual_part=0) try {
     const auto submit=ui::submitter.load();
     if (!submit || ld16(o+20) || ld16(o+26) || ld16(o+28) || ld8(o+31)!=255 ||
         ld8(o+4)!=(ui::label_style(role).centered?17:16)) return false;
@@ -189,7 +190,7 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
     const auto color=rgb(ld8(o+16))|(rgb(ld8(o+17))<<8)|(rgb(ld8(o+18))<<16);
     ui::Canvas canvas;
     const auto *prepared=prepare_menu_text(*text,role,int(x-ox),int(y-oy),clip,color,opacity,canvas);
-    canvas.visual_owner={ui::VisualProducer::menu_label,owner,0};
+    canvas.visual_owner={ui::VisualProducer::menu_label,owner,visual_part};
     if(prepared && wide_dx)canvas.wide_origin={{canvas.x+wide_dx,canvas.y}};
     return prepared && submit(*prepared);
 } catch(const std::bad_alloc &) {
@@ -683,8 +684,13 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
     const int wide_dx=field && at1_crafting_pointer::field_menu_row(
         guest_source_ram(),sp,w)
         ? ::at1::ui_coordinates::source::left_dock_delta() : 0;
+    // Every field-menu action is an authored row in the same reused type-15
+    // widget. Using its semantic row avoids associating retained ink with
+    // another action when a row is absent or drawn in a new order. System
+    // values keep their widget identity: a changed value is the same owner.
+    const unsigned visual_part=field?unsigned(row)+1u:0u;
     require(menu_canvas(*label,pairs,object,w,field?ui::LabelRole::menu_item:ui::LabelRole::setting_value,
-                                   {0,0,coordinates::width,coordinates::height},edit,wide_dx),
+                                   {0,0,coordinates::width,coordinates::height},edit,wide_dx,visual_part),
             "owned native menu draw refused");
     c.r[31].d[0]=caller;c.pc=caller;return 2;
 }
