@@ -5,6 +5,10 @@
 
 namespace ps2::hip_scene {
 
+// UV phase is signed. A repeated relief can cross either boundary of the
+// unit texture; the integer tile translation does not change its material.
+inline bool outside_repeat_unit(float value) noexcept {return value<0.f || value>1.f;}
+
 // Separate HiP strips can share a physical edge but disagree on both
 // the phase of a repeated image and baked light. Build a raster variant
 // once per static material section, before splitting it into draw blocks.
@@ -39,7 +43,7 @@ void project_repeat_surface(std::span<Mesh*> section) {
         for(unsigned i=0;i<mesh.count;++i) {
             const auto v=mesh.vertex(i);
             if(!valid_vertex(v) || v.q!=1 || v.local[3]!=1 || v.extra[3]!=128)return;
-            wrap_u|=v.uv[0]>1;wrap_v|=v.uv[1]>1;
+            wrap_u|=outside_repeat_unit(v.uv[0]);wrap_v|=outside_repeat_unit(v.uv[1]);
             auto &corner=corners[v.local];
             ++corner.count;
             for(unsigned k=0;k<3;++k)corner.light[k]+=v.extra[k];
@@ -120,7 +124,7 @@ void prepare_repeat_surface(std::span<Mesh> section) {
         if(mesh->topology!=WorldTopology::strip)continue;
         for(unsigned j=0;j<mesh->count;++j) {
             const auto uv=mesh->vertex(j).uv;
-            wraps_s|=uv[0]>1;wraps_t|=uv[1]>1;
+            wraps_s|=outside_repeat_unit(uv[0]);wraps_t|=outside_repeat_unit(uv[1]);
             if(wraps_s && wraps_t)break;
         }
         if(wraps_s && wraps_t)break;
