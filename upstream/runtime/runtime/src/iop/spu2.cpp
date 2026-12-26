@@ -211,7 +211,7 @@ Routing routing(const Core &k) {
 // each time a timer runs out; the timer counts down by 4..7 each sample and is reloaded with 0x20000 >> shift. The rate comes from the
 // core's attribute register, bits 8-9 (the step) and 10-13 (the shift). A voice whose bit is set in NON (0x184/0x186) plays the
 // register's value instead of its sound data (the data still runs on, for its loop and end flags), through its envelope and volumes.
-// GTA Vice City's sound driver times the chip at start-up by watching a quiet noise voice change the core's output ring (issue 100).
+// The noise generator must advance even for a quiet voice: its output ring can be sampled as a clock.
 // Its state lives in two unused words of the core's register array (0x3D0, 0x3D2/0x3D4), so a saved state needs nothing new.
 constexpr std::uint32_t kNoiseLevel = 0x3D0, kNoiseTimer = 0x3D2;
 void run_noise(Core &k, std::int16_t *out) {
@@ -335,7 +335,7 @@ void feed_chunk(int core, Transfer &t) {
     t.bytes -= chunk;
     // The channel's address register moves on with each piece the chip takes in, as on the console, where the chip asks for the
     // next piece each time 256 samples of its input buffer have played. Drivers read it to see how far a looping stream has got
-    // (libsd's BlockTransStatus); GTA Vice City's sound driver times the chip with it at start-up (issue 100). Only the
+    // (libsd's BlockTransStatus). Only the
     // newest transfer shows there: an older one still queued ahead of it is not what the register holds.
     if (t.channel >= 0 && k.transfers.size() == 1) hw::dma_progress(static_cast<unsigned>(t.channel), t.madr);
 }
@@ -565,8 +565,8 @@ void run_reverb(Core &k, std::uint64_t step_base, const std::int32_t (*in)[2], s
 }
 
 // Each core streams every sample into fixed rings in SPU RAM, per core c at c*0x800: input L/R (core 1's input is core 0's
-// output), voice 1, voice 3; at 0x1000+c*0x800: dry L/R, wet L/R. Those writes trip IRQA, and some games (Burnout 3:
-// IRQA 0x400) use that as their audio clock. One range check per ring per batch keeps it cheap.
+// output), voice 1, voice 3; at 0x1000+c*0x800: dry L/R, wet L/R. Ring writes can trigger IRQA
+// (e.g. at 0x400). Check each ring once per batch to preserve audio interrupt timing.
 void write_rings(int core, const std::int16_t (*rings)[kBatch]) {
     const auto pos = static_cast<std::uint32_t>(g_next_tick / (kBatch * kCyclesPerSample) % (kRingWords / kBatch) * kBatch);
     for (std::uint32_t r = 0; r < 8; ++r) {
@@ -907,7 +907,7 @@ namespace {
 // for the next piece each time it has played half of it, so a piece only ever goes into the half that is not playing. The first piece
 // therefore plays from the next half boundary on, and every later one comes in exactly as a half ends, in step with the output rings.
 // Here the buffer is a queue: start it at the ring position the next batch plays, with silence up to that boundary. A driver that times
-// the chip with the stream (GTA Vice City's sound driver at start-up, issue 100) sees the pieces come at the moments it expects.
+// the chip with the stream can then observe each block at the expected time.
 static_assert(kInputFrames == kRingWords, "the input buffer runs in step with the output rings");
 void align_input(Core &k) {
     const auto pos = static_cast<unsigned>(g_next_tick / (kBatch * kCyclesPerSample) % (kRingWords / kBatch) * kBatch);

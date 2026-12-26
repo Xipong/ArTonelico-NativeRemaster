@@ -54,10 +54,9 @@ std::uint32_t write_length(const Unit &u) {
 }
 
 // CYCLE = 0 (the state after power-on, before any STCYCL, or an explicit STCYCL 0) acts like CL = WL: a normal write, every output
-// takes its own data and nothing is skipped. FIFA Street 2 sends an UNPACK there with its data behind it (Ridge Racer V's log shows
-// CL 0 but not WL), and the stream stays in step on the console. A cycle length of 0 with a write length above 0 is not that: Tekken 5 sends STCYCL 0x0500, a
-// STMASK and then several UNPACK headers back to back with no data, so that stays a filling write that takes none. What the console does
-// at CL 0 is not measured (dma/vif/stcycl shows only where the quadwords land, and no test unpacks with CL 0); see docs/vif-cycle.md.
+// takes its own data and nothing is skipped. In contrast, CL=0 with WL>0 fills from the column register
+// without consuming the next command as payload. This CL=0 behavior is covered by
+// tests/vif_cycle.cpp but has not been measured on hardware.
 std::uint32_t cycle_length(const Unit &u, std::uint32_t wl) {
     const std::uint32_t cl = u.cycle & 0xFFu;
     return cl == 0 && (u.cycle & 0xFF00u) == 0 ? wl : cl;
@@ -587,10 +586,7 @@ void write(int unit, std::uint32_t reg, std::uint32_t value) {
         if (value & 1u) {
             // A reset stops the unit and clears its status, error and mark and the command it was decoding. The registers that
             // VIF commands set (the write cycle, the add-row mode, the mask, ROW and COL, ITOPS, BASE and OFFSET) keep their values:
-            // Downhill Domination sets ROW once and resets the VIF before every frame, and Zone of the Enders sets the write
-            // cycle (STCYCL 4,4) once at start-up, resets the VIF later without sending it again, and then unpacks with it. A cycle
-            // that a reset had cleared to 0 made every UNPACK take no data, so the vectors that follow were read as commands (CL 0
-            // is a normal write now, see cycle_length, but the cycle a game set is still the one it unpacks with).
+            // A subsequent UNPACK may reuse ROW and STCYCL without reissuing either command.
             Unit fresh{};
             std::memcpy(fresh.row, u.row, sizeof fresh.row);
             std::memcpy(fresh.col, u.col, sizeof fresh.col);

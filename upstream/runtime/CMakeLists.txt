@@ -264,11 +264,11 @@ at1_runtime_test(ps2iopboundstest tests/iop_bounds.cpp)
 at1_runtime_test(ps2iopdecodetest tests/iop_decode.cpp)
 # an EE sceSifSetDma whose transfer list or packet is in the scratchpad (issues 96 and 101, no game needed): ninja ps2sifsprtest
 at1_runtime_test(ps2sifsprtest tests/sif_spr_dma.cpp)
-# an IOP reset with no image (SifIopReset("", 0), Need for Speed) and the waits after it, no game needed: ninja ps2iopresettest
+# an IOP reset with no image (SifIopReset("", 0)) and the waits after it, no game needed: ninja ps2iopresettest
 at1_runtime_test(ps2iopresettest tests/iop_reboot_empty.cpp)
 # SMFLAG's SIFINIT, CMDINIT and BOOTEND while the IOP boots after a reset (public issue 61, no game needed): ninja ps2iopbootflagstest
 at1_runtime_test(ps2iopbootflagstest tests/iop_boot_flags.cpp)
-# a SIF command from the EE that no IOP module handles (public issue 70, Madagascar's 0x80000004), no game needed: ninja ps2sifunhandledtest
+# a SIF command from the EE that no IOP module handles (command 0x80000004), no game needed: ninja ps2sifunhandledtest
 at1_runtime_test(ps2sifunhandledtest tests/sif_unhandled_cmd.cpp)
 # Rewritten EE instructions after FlushCache/iFlushCache (no game data).
 add_executable(ps2icachetest EXCLUDE_FROM_ALL tests/ee_icache.cpp)

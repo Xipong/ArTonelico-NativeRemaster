@@ -1,7 +1,7 @@
 // No game data: an IOP module's sceSifSetDma (and sceSifSetDmaIntr) with SIF_DMA_INT_O raises the EE's SIF0 interrupt, DMA channel 5,
 // whose handlers the EE kernel runs (AddDmacHandler(5, ...)); without the attribute it does not. On the console INT_O sets the IRQ bit of
 // the EE's DMA tag (ps2sdk sifman.c, AFL-2.0): the EE's channel stops after the transfer and raises CIS5, as it does after every command
-// packet, and the EE's handler starts it again with isceSifSetDChain. Public report 71 (Over the Hedge) waits for something like this.
+// packet, and the EE's handler starts it again with isceSifSetDChain.
 // The IOP side is a synthetic module importing sifman's sceSifSetDma (#7) and sceSifSetDmaIntr (#32) and sifcmd's sceSifSendCmd (#12);
 // the EE side is played with the calls ps2sdk's sifcmd.c makes (INIT_CMD, then isceSifSetDChain at the end of the interrupt handler).
 #include "iop_module_fixture.hpp"

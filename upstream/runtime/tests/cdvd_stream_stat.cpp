@@ -1,5 +1,4 @@
-// No game data: sceCdStStat, the stream command 6 of the N-command server 0x80000595 (public issue 44, HSX Hypersonic Xtreme, whose log
-// shows 271 031 calls to that server in 4 034 frames while its intro movie waits). In ps2sdk's cdvdstm.c the command answers how many
+// sceCdStStat (stream command 6 on server 0x80000595) must return how many
 // sectors the stream buffer holds; the runtime answered the call's lbn field, which sceCdStStat sets to 0, so a game that waits for data
 // in the buffer before it reads waited for ever. Here the EE side is played with made-up packets (the call of tests/fileio_layouts.cpp):
 // sceCdStInit (command 5), sceCdStStart (1), sceCdStStat (6), sceCdStStop (3).

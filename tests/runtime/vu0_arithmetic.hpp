@@ -62,7 +62,7 @@ inline std::vector<Pair> finish(std::vector<Pair> p) {
 inline std::vector<Case> cases() {
     const Pair W = {kLnop, add(6, 3, 4)}, C = {kLnop, clip(1, 0)}, A = {kLnop, add(7, 6, 4)}, G = {fcget(2), kUnop};
     std::vector<Case> c;
-    c.push_back({"gow2 shape: CLIP, a pair that waits for an FMAC result, a pair, FCGET reads the new flags", finish({W, C, A, kNop, G}), 0, 2, 0xA95});
+    c.push_back({"FMAC stall: FCGET reads the new CLIP flags", finish({W, C, A, kNop, G}), 0, 2, 0xA95});
     c.push_back({"no wait: FCGET three pairs after CLIP reads the old flags", finish({kNop, C, A, kNop, G}), 0, 2, 0x2A});
     c.push_back({"no wait: FCGET four pairs after CLIP reads the new flags", finish({kNop, C, kNop, kNop, kNop, G}), 0, 2, 0xA95});
     c.push_back({"a store of the FMAC result waits too", finish({W, C, {sq(15, 6, 0, 10), kUnop}, kNop, G}), 0, 2, 0xA95});
@@ -75,12 +75,12 @@ inline std::vector<Case> cases() {
     const std::vector<Pair> join = {{branch(0x28, 1, 0, 0, 24), kUnop}, kNop, W, C, A, kNop, G};
     c.push_back({"a join: the path with an ADD in flight waits", finish(join), 1, 2, 0xA95});
     c.push_back({"a join: the path without does not", finish(join), 0, 2, 0x2A});
-    // Tekken 5: LOI 3 and MAXi vf3, vf0, I in one pair; the denormal 3 must come out as it went in (MTIR vi2, vf3.x reads 3).
+    // LOI 3 and MAXi vf3, vf0, I in one pair; the denormal 3 must come out as it went in (MTIR vi2, vf3.x reads 3).
     const Pair L3 = {3u, kUnop | kLoi}, M = {kLnop, fmac(0x1D, 15, 3, 0, 0)}, T = {lower_special(0x3C, 0, 2, 3), kUnop};
     c.push_back({"MAXi keeps a denormal operand", finish({L3, M, kNop, T}), 0, 2, 3});
     const Pair N = {kLnop, fmac(0x1F, 15, 3, 0, 0)};
     c.push_back({"MINIi keeps a denormal operand (vf0.x = 0 against 3: the smaller is 0)", finish({L3, N, kNop, T}), 0, 2, 0});
-    // Upstream 701d64b (Metal Gear Solid 2 and 3): the clip flags arrive four cycles after CLIP with the cycles the vector unit
+    // Upstream 701d64b: the clip flags arrive four cycles after CLIP with the cycles the vector unit
     // waits counted. vf1 = {2, 2, 2, 2} gives the clip flags 0x15, vf2 = {-2, -2, -2, -2} gives 0x2A (against vf0.w = 1).
     const Pair C1 = {kLnop, clip(1, 0)}, C2 = {kLnop, clip(2, 0)}, FIR = {lower_special(0x3D, 8, 5, 0), clip(1, 0)}, TIR = {lower_special(0x3C, 0, 4, 5), kUnop};
     // The shape of upstream's own test: an MTIR waits two cycles for the MFIR before it, so the FCGET after it sees both CLIPs.
@@ -95,11 +95,11 @@ inline std::vector<Case> cases() {
     const Pair S = {kLnop, add(6, 2, 2)};
     c.push_back({"FMOR ORs the MAC flags into the register", finish({S, kNop, kNop, kNop, kNop, {fmflag(0x1B, 2, 1), kUnop}}), 0x1200, 2, 0x12F0});
     c.push_back({"FSOR ORs the status flags into the register", finish({S, kNop, kNop, kNop, kNop, {fsflag(0x17, 2, 0x100), kUnop}}), 0, 2, 0x182});
-    // FSSET (Metal Gear Solid 3, upstream b7371e8): the sticky bits it sets take effect after the upper instruction of its pair has
+    // FSSET (upstream b7371e8): the sticky bits it sets take effect after the upper instruction of its pair has
     // written its flags (the ADD gives MAC 0xF0 and the sign flag 0x02, and used to bring the sticky 0x80 back after the FSSET).
     c.push_back({"FSSET clears the sticky flags the upper instruction of its pair set", finish({{fsflag(0x15, 0, 0), add(6, 2, 2)}, kNop}), 0, 2, 0, 0xF0, 0x02});
     c.push_back({"FSSET sets sticky flags next to an upper instruction that wrote flags", finish({{fsflag(0x15, 0, 0x40), add(6, 2, 2)}, kNop}), 0, 2, 0, 0xF0, 0x42});
-    // Champions of Norrath: 4-instruction SQI (vi2++) write chain before IBNE vi3, vi2 reads vi2 from 4 cycles back (4*k - 1 == 251).
+    // 4-instruction SQI (vi2++) write chain before IBNE vi3, vi2 reads vi2 from 4 cycles back (4*k - 1 == 251).
     const std::vector<Pair> sqi4 = {
         {0x10010040u, kUnop},
         {0x10020000u, kUnop},
@@ -111,7 +111,7 @@ inline std::vector<Case> cases() {
         {0x81E2237Du, kUnop},
         kNop,
     };
-    c.push_back({"Champions of Norrath: 4-cycle SQI (vi2++) chain before IBNE", finish(sqi4), 0, 2, 256});
+    c.push_back({"4-cycle SQI (vi2++) chain before IBNE", finish(sqi4), 0, 2, 256});
     return c;
 }
 

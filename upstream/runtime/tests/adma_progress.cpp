@@ -2,7 +2,7 @@
 // MIT Copyright (c) 2026 Samir Nuri, exoteric33; see ../LICENSE.
 // No game data: a sound stream sent to the sound chip by auto-DMA (ADMA) moves the IOP DMA channel's address register on as the chip
 // takes the data in (48,000 stereo samples a second, 4 bytes each), as on the console, instead of leaving it at the start until the
-// whole block is in. Issue 100 (GTA Vice City, the first loading screen never ends): the game's sound driver times the chip at
+// whole block is in. A driver can calibrate playback at
 // start-up by reading that register (libsd's BlockTransStatus) while a looping stream plays, and waits until the position it reads lies
 // in a plausible range; with the register standing still it never did. The data must still land where it did (the chip's input buffer
 // at SPU2 0x2000 left / 0x2200 right) and the channel must still finish when the last piece is taken.
@@ -32,7 +32,7 @@ void check(bool ok, const char *message, unsigned got) {
 constexpr std::uint32_t kSpu2 = 0x1F900000u;
 constexpr std::uint32_t kMadr4 = 0x1F8010C0u, kBcr4 = 0x1F8010C4u, kChcr4 = 0x1F8010C8u, kDicr = 0x1F8010F4u;
 constexpr std::uint64_t kSampleEeCycles = 294'912'000 / 48'000;  // one stereo sample of the chip in EE cycles
-constexpr std::uint32_t kBuffer = 0x6A980;                         // where GTA Vice City keeps its calibration stream
+constexpr std::uint32_t kBuffer = 0x6A980;
 
 void reg(std::uint32_t offset, std::uint32_t value) { spu2::write(kSpu2 + offset, value, 2); }
 std::uint32_t position() { return hw::read(kMadr4, 4) - kBuffer; }
@@ -103,7 +103,7 @@ int main() {
     check(ram[0x8000] == 0x100 && ram[0x8000 + 127] == 0x17F, "a plain upload copies its data at once", ram[0x8000 + 127]);
     check((hw::read(kChcr4, 4) & 0x01000000u) == 0, "a plain upload finishes", hw::read(kChcr4, 4));
 
-    // The other half of the driver's clock: a quiet noise voice (core 1, voice 23, noise clock 30, as GTA Vice City sets it up) whose
+    // The other half of the driver's clock: a quiet noise voice (core 1, voice 23, noise clock 30) whose
     // sound the driver watches change at the start of the core's dry-left output ring (SPU2 0x1800). The noise generator replaces the
     // voice's sound data; with none, the voice plays the zeros at its start address and the ring never changes.
     reg(0x400 + 0x19A, 0x8000 | (30u << 8));  // core 1 on, noise clock 30

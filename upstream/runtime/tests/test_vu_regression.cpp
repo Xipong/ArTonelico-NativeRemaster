@@ -171,7 +171,7 @@ int main() {
         if (!branch_taken) failures++;
     }
 
-    printf("\n=== Test 4: Champions of Norrath 4-SQI post-increment branch VI delay chain ===\n");
+    printf("\n=== Test 4: 4-SQI post-increment branch VI delay chain ===\n");
     {
         // Integer branch-history regression: four stores advance the same index.
         // 0x00: IADDIU vi1, vi0, 0x0040

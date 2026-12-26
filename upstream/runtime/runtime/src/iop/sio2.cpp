@@ -383,8 +383,8 @@ CardFile read_card_file(const std::string &file, std::vector<std::uint8_t> &data
 
 // ---- backups ----
 
-// Every card file has a folder of copies beside it: "<folder>/<name>.backups/<name>_<date>_<time>.ps2" (gow2.ps2 ->
-// gow2.backups/gow2_2026-11-06_20-36-07.ps2). A copy is made of the file as it is just before the runner replaces it: the first time
+// PLAYER keeps copies of user-data/card.ps2 in user-data/card.backups/card_<date>_<time>.ps2.
+// Copy the previous contents before replacing the card for the first time
 // on each run (so the card as it was when the game started is kept) and then at most every kBackupEvery while the game goes on
 // saving. Only a file that passes card_problem is copied, a copy the same as the newest one is not made again, and the newest
 // kKeepBackups are kept. A card file found damaged when a run starts is replaced by the newest good copy (load_card).
@@ -731,9 +731,8 @@ void process() {
 void run_transfer() {
     Dma &in = g_dma[0], &out = g_dma[1];
     if (in.armed) {
-        // A transfer by DMA starts at the first send3 entry, whatever the one before did (mcman sends a read of several packets
-        // and then the next transfer without writing the control register's reset bits in between; Resident Evil 4's save failed
-        // because the second transfer was read with the entries 16 to 26, so its commands and sizes did not match).
+        // Each DMA starts at the first SEND3 entry. Consecutive mcman transfers can omit the
+        // control reset, so carrying the previous index would select the wrong commands and packet sizes.
         g_index = 0;
         g_in.clear();
         for (std::uint32_t b = 0; b < in.blocks; ++b) {

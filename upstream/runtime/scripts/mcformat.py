@@ -331,7 +331,7 @@ def check_file_system(raw, page_data, alloc_offset, alloc_end, root_cluster, bac
             continue
         data = b"".join(cluster_bytes(alloc_offset + c) for c in chain)
         # the entry count is in the "." entry of the root directory; in any other directory the "." entry holds 0 and the
-        # count is the length field of the entry that points at the directory, as [mymc] dir_open does (seen on the card Gran Turismo 4 wrote)
+        # count is the length field of the entry that points at the directory, as [mymc] dir_open does
         count = struct.unpack("<L", data[4:8])[0] if expected is None else expected
         if not 2 <= count <= len(data) // DIRENT_LENGTH:
             problem("directory %s says it has %d entries, its %d cluster(s) hold at most %d" % (path, count, len(chain), len(data) // DIRENT_LENGTH))

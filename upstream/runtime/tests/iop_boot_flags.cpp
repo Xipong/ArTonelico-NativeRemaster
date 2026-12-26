@@ -65,9 +65,9 @@ int main() {
     sif::set_reg(4, kAll);
     check((sif::get_reg(4) & (kCmdInit | kBootEnd)) == (kCmdInit | kBootEnd), "an EE write outside a reset does not take the bits down (nothing would raise them)");
 
-    // 1. a reset with an image (what the IOPRP games do, Gundam: Ichinen Sensou)
+    // 1. Reset with an IOPRP image.
     reset_and_wait("rom0:UDNL cdrom0:\\IOPRP300.IMG;1", "with an image");
-    // 2. a reset with no image (Need for Speed)
+    // 2. Reset without an image.
     reset_and_wait("", "with no image");
     // 3. the same again: the bits go down again
     reset_and_wait("rom0:UDNL cdrom0:\\IOPRP300.IMG;1", "a second time");

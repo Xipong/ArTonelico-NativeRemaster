@@ -1,8 +1,7 @@
 // Adapted from exoteric33/ps2-native-recomp 82b8f2f8.
 // MIT Copyright (c) 2026 Samir Nuri, exoteric33; see ../LICENSE.
 // No game data: an interrupt that is pending when the program turns interrupts back on is taken at once, as on the console, not at
-// the next preemption point some instructions later. Issue 100 (GTA Vice City, black screen after the opening films): the
-// game's DMA queue kick calls EnableDmac(1) inside DI ... EI while channel 1's status bit is still set from a transfer that ended under
+// the next preemption point some instructions later. A DMA queue kick calls EnableDmac(1) inside DI ... EI while channel 1's status bit is still set from a transfer that ended under
 // the mask; on the console the handler runs at the EI, here it ran only later, after the kick had read the state the handler changes,
 // and the kick then started an empty queue slot that never finished. The handler here is kHandlerReturn (it returns at once), so
 // "taken" shows as the channel's status bit being cleared (the kernel acknowledges the channel before it runs the handlers).
