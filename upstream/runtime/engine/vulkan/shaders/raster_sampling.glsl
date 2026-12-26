@@ -577,18 +577,31 @@ vec4 captured_backdrop_band(Tex tex, uint b, vec2 uv, bool linear) {
     ivec2 first=ivec2(floor(vec2(left,top*yscale)));
     ivec2 last=min(ivec2(ceil(vec2(right,(top+32.0)*yscale)))-ivec2(1),ivec2(extent)-ivec2(1));
     precise vec2 position=vec2((xy.x/width*xs+offset)*extent.x,xy.y*yscale);
-    if (xy.x<0.0 || xy.x>=width) {
+    // A physical menu band owns the complete retained scene. The 640
+    // guest columns only describe its center. Use the same projection as
+    // the neutral full-frame copy, including taps crossing the old seam.
+    // Ordinary unpadded bands must still clamp to their authored crop.
+    bool wide_band=padding!=0.0 && xs<1.0;
+    if (wide_band) {
+        first.x=0;
+        last.x=int(extent.x)-1;
+    }
+    if (wide_band ? (position.x<0.0 || position.x>=extent.x) : (xy.x<0.0 || xy.x>=width)) {
         precise float scale=float(setups[b+31u]);
         bool right_edge=xy.x>=width;
         precise float edge=((right_edge)?(width-1.0):(0.0))+0.5/scale;
         precise float row=(floor(xy.y)+0.5/scale)*yscale;
         ivec2 pixel=ivec2(vec2((edge/width*xs+offset)*extent.x,row));
+        if (wide_band) pixel.x=right_edge ? last.x : first.x;
         uvec3 sampled=uvec3(roundEven(texelFetch(src_tex,clamp(pixel,first,last),int(0)).rgb*255.0));
-        precise float distance=((right_edge)?(floor(xy.x)-width):(-1.0-floor(xy.x)));
+        // A shifted band can expose space beyond the retained raster.
+        // Start the fallback there, not at the former 4:3 boundary.
+        precise float apron=wide_band ? width*offset/xs : 0.0;
+        precise float distance=right_edge ? floor(xy.x-width-apron) : -1.0-floor(xy.x+apron);
         if (padding!=0.0) {
             int y=clamp(int(floor(xy.y)),int(top),int(top)+31);
             sampled=backdrop_surround(sampled,clamp(pixel.x,first.x,last.x),y,int(height),
-                vec2(0.5/scale,yscale),uint(distance),96u,uvec3(12u,16u,26u));
+                vec2(0.5/scale,yscale),uint(max(distance,0.0)),96u,uvec3(12u,16u,26u));
         }
         return captured_band_rgb(tex,sampled);
     }
