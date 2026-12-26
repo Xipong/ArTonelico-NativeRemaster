@@ -523,7 +523,7 @@ void exercise_retail_panorama_catalog(std::span<const std::uint8_t> elf) {
     struct Panel {int left,right,top,bottom;unsigned descriptor,image,slot;};
     const auto w=ld32(0xa77ce4);
     st32(0xa77ce4,std::bit_cast<unsigned>(1.f));
-    unsigned pure=0,continuous=0,unordered=0,stacked=0,layered=0;
+    unsigned pure=0,continuous=0,unordered=0,stacked=0,layered=0,lapped=0;
     for(unsigned i=0;i<70;++i) {
         const auto first=load<unsigned>(retail_at(table+i*352+28,4).data());
         if(!first)continue;
@@ -652,6 +652,45 @@ void exercise_retail_panorama_catalog(std::span<const std::uint8_t> elf) {
                     env::StageLists::refresh_panorama(*roster);check();
                 }
             }
+        } else if(std::ranges::all_of(panels,[&](const Panel &p){
+            return p.top==min_y && p.bottom==max_y && p.right-p.left==panels[0].right-panels[0].left;
+        }) && panels.size()>2) {
+            // Count coverage at every source column without relying on paint
+            // order. Each joint has a separate interval of double coverage.
+            unsigned joints=0,previous=0;
+            for(int x=min_x;x<max_x;++x) {
+                const auto n=std::ranges::count_if(panels,[&](const Panel &p){return p.left<=x && x<p.right;});
+                assert(n==1 || n==2);
+                joints+=n==2 && previous==1;
+                previous=unsigned(n);
+            }
+            assert(previous==1 && joints+1==panels.size());
+            const auto check=[&] {
+                for(unsigned j=0;j<panels.size();++j) {
+                    const auto &p=panels[j];
+                    assert(roster->placements[j].panorama==(p.left==min_x ? Edge::left :
+                           p.right==max_x ? Edge::right : Edge::none));
+                }
+            };
+            check();
+            // Move the entire second panel. A gap or a duplicate must
+            // invalidate its neighbour's edge even if that panel is unchanged.
+            const auto &p=sorted[1];
+            const auto record=base+(p.descriptor-first)/48*env::record_bytes+192;
+            const auto move=[&](int left) {
+                for(unsigned v=0;v<4;++v) {
+                    const auto x=left+((v==1 || v==2)?p.right-p.left:0);
+                    st32(record+16*v,std::bit_cast<unsigned>(float(x)));
+                }
+                env::StageLists::refresh_panorama(*roster);
+            };
+            for(const auto x:{min_x,sorted[0].right+1}) {
+                move(x);
+                assert(roster->placements.front().panorama==Edge::left);
+                for(unsigned j=1;j<panels.size();++j)assert(roster->placements[j].panorama==Edge::none);
+                move(p.left);check();
+            }
+            ++lapped;
         } else if(std::ranges::all_of(panels,[&](const Panel &p){return p.top==min_y || p.bottom==max_y;}) &&
                   std::ranges::any_of(panels,[&](const Panel &p){return p.top==min_y && p.bottom<max_y;})) {
             // Two overlaid strips. Prove coverage independently by summing
@@ -685,8 +724,8 @@ void exercise_retail_panorama_catalog(std::span<const std::uint8_t> elf) {
         env::stage_lists.retire(stage);
     }
     st32(0xa77ce4,w);
-    assert(pure==33 && continuous==23 && unordered==3 && stacked==1 && layered==2);
-    std::puts("retail panorama catalog: 70 stage rows, 33 type-50 rosters, 23 complete tiled bands including 3 unordered and 1 multi-row, 2 layered PASS");
+    assert(pure==33 && continuous==23 && unordered==3 && stacked==1 && layered==2 && lapped==2);
+    std::puts("retail panorama catalog: 70 stage rows, 33 type-50 rosters, 23 complete tiled bands including 3 unordered and 1 multi-row, 2 layered, 2 lapped PASS");
 }
 
 void exercise_map_picture() {

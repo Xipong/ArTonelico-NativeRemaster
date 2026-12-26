@@ -1323,14 +1323,26 @@ private:
         std::ranges::sort(spans,[](const Span &a,const Span &b) {
             return std::tie(a.top,a.left)<std::tie(b.top,b.left);
         });
+        // Some skies repeat equal tiles with every joint overlapped. Admit
+        // only a single strip with a separate doubly covered interval at
+        // each joint. A coincident tile, gap or third layer is ambiguous.
+        const bool lapped=spans.size()>2 && spans.front().top==spans.back().top &&
+            spans.front().right>spans[1].left;
         const Span *previous=nullptr;
         float right{};
         std::vector<std::pair<Placement*,Placement*>> rows;
         for(unsigned i=0;i<spans.size();) {
             const auto &row=spans[i];
             unsigned j=i+1;
-            for(;j<spans.size() && spans[j].top==row.top;++j)
-                if(spans[j].bottom!=row.bottom || spans[j-1].right!=spans[j].left)return;
+            for(;j<spans.size() && spans[j].top==row.top;++j) {
+                const auto &last=spans[j-1],&tile=spans[j];
+                if(tile.bottom!=row.bottom)return;
+                if(lapped) {
+                    if(tile.right-tile.left!=row.right-row.left || tile.left<=last.left ||
+                       tile.left>=last.right || tile.right<=last.right ||
+                       (j>=2 && tile.left<=spans[j-2].right))return;
+                } else if(last.right!=tile.left)return;
+            }
             if(j==i+1)return;
             const auto end=spans[j-1].right;
             if(previous) {
