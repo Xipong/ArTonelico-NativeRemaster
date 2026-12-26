@@ -471,17 +471,18 @@ bool make_ink_stream(const Canvas &c,Resolve resolve,std::vector<std::uint32_t> 
 }
 // Shared source-bound PC label painter. Geometry is in logical source units;
 // four samples per logical pixel is ink density, not a render-percent override.
-enum class LabelRole { menu_item, setting_value, actor_name, inventory_translation, speaker_name };
+enum class LabelRole { menu_item, setting_value, actor_name, inventory_translation, speaker_name, centered_choice };
 struct LabelStyle { int cell, baseline; bool centered; };
 inline constexpr int speaker_box_width=116;
 inline constexpr unsigned label_glyph_limit(LabelRole role) {
     if(role==LabelRole::speaker_name)return 24u;
-    return role==LabelRole::inventory_translation?48u:21u;
+    return role==LabelRole::inventory_translation || role==LabelRole::centered_choice ? 48u : 21u;
 }
 inline constexpr LabelStyle label_style(LabelRole role) {
     switch (role) {
     case LabelRole::menu_item: return {18,14,false};
     case LabelRole::inventory_translation: return {18,14,false};
+    case LabelRole::centered_choice: return {18,0,true};
     case LabelRole::setting_value: return {16,13,true};
     case LabelRole::actor_name: return {18,14,false};
     case LabelRole::speaker_name: return {24,0,true}; // authored tile top, not a UI baseline

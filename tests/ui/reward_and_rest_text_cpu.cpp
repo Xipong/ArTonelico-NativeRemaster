@@ -267,12 +267,13 @@ void choice_rows() {
     native::install(nullptr,nullptr);
 }
 
-void town_rows() {
+void town_rows(bool russian) {
     using namespace menu_draw_fixture;
     constexpr unsigned table=0x895570,shadow=table+2*48,face=table+3*48;
     constexpr unsigned list=owner+1036,commands=list+1080;
+    config.mode=ui::state.mode=russian?Mode::present:Mode::observe_only;
     st32(list,table);st32(list+4,413);st32(list+8,20);
-    st32(list+12,4);st32(list+16,3);st32(list+20,0);st32(list+24,commands);
+    st32(list+12,5);st32(list+16,3);st32(list+20,0);st32(list+24,commands);
     st8(0xc265dc,96);
     static native::Canvas shadow_ink;
     native::install(+[](native::Canvas canvas) {
@@ -281,16 +282,16 @@ void town_rows() {
     },nullptr);
     ui::label_font=raster;
     for(unsigned item=0;item<=24;++item) {
-        const auto row=item==24?3:item%3,command=commands+24*row;
+        const auto row=item==24?4:item%4,command=commands+24*row;
         const auto source=item==24?0xa398a8:ld32(0x895450+12*item);
         st32(command,0x00030002);st32(command+4,source);
         st32(command+8,0x00030003);st32(command+12,source);
-        st32(command+16,0);st32(command+20,row==3);
+        st32(command+16,0);st32(command+20,row==4);
         st32(shadow+24,source);st32(face+24,source);
         const auto &entry=ui::state.targets.at(ui::find_source(source));
         const auto before=draws;
         rasterized.clear();
-        cache(entry.target);
+        cache(entry.target,entry.original);
         Cpu c;baseline(c);
         c.r[16].w[0]=list;c.r[17].w[0]=row;
         c.r[4].w[0]=packet_context;c.r[5].w[0]=table;
@@ -298,18 +299,38 @@ void town_rows() {
         recording=true;
         run(c,0x119060,0x2bedf4);
         recording=false;
-        const int center=413+95,top=20+30*int(row);
+        if(!russian) {
+            const auto original=glyphs(entry.original);
+            auto both=original;
+            both.insert(both.end(),original.begin(),original.end());
+            check(draws==before && drawn==both && ld32(packet_context)>packets,
+                  "town JP face/shadow no longer use the original glyph writer");
+            continue;
+        }
+        // The text descriptor's X is 95, but both normal and selected
+        // plates are 200 wide. Use the actual plate as the independent oracle.
+        const auto sprite=ld32(table+48*(item&1));
+        const int center=413+ld16(sprite+10)/2,top=20+30*int(row),mid=top+ld16(sprite+12)/2;
         check(draws==before+2 && drawn.empty() && ld32(packet_context)==packets &&
               presented.raster_scale==4 && presented.x>=center-90 &&
               presented.x+int(presented.width)<=center+90 &&
               std::abs(2*(presented.x-center)+int(presented.width))<=1 &&
-              presented.y>=top+2 && presented.y+int(presented.height)<=top+26 &&
+              presented.y>=mid-12 && presented.y+int(presented.height)<=mid+12 &&
               rasterized.size()==2*entry.ordinary.size(),
               "town title/shadow failed to fit the 200x30 plate");
+        int left=10000,right=0,upper=10000,lower=0;
+        const int stride=4*int(presented.width);
+        for(int i=0;i<int(presented.rgba.size());++i)if(presented.rgba[i]>>24) {
+            const int x=4*presented.x+i%stride,y=4*presented.y+i/stride;
+            left=std::min(left,x);right=std::max(right,x+1);
+            upper=std::min(upper,y);lower=std::max(lower,y+1);
+        }
+        check(std::abs(left+right-8*center)<=1 && std::abs(upper+lower-8*mid)<=1,
+              "visible town ink shifted off the plate centre");
         check(shadow_ink.visual_owner.part==row && presented.visual_owner.part==row &&
               shadow_ink.x==presented.x+2 && shadow_ink.y==presented.y+2 &&
               shadow_ink.width==presented.width && shadow_ink.height==presented.height &&
-              std::abs(2*(presented.y-top-14)+int(presented.height))<=1,
+              std::abs(2*(presented.y-mid)+int(presented.height))<=1,
               "town face and shadow lost original type-16 anchor separation");
         if(item==1)check(rasterized.starts_with(U"Гостиница «Под башней»"),"town quotes lost");
     }
@@ -991,7 +1012,10 @@ int main(int argc,char **argv) {
         rewards();
         choice_rows();
         help_plates(argc==4?argv[3]:nullptr);
-        town_rows();
+        for(float scale:{0.75f,1.0f}) {
+            ::at1::camera::publish_x_scale(scale);
+            for(bool russian:{false,true})town_rows(russian);
+        }
         shop_number_labels();
         popup(0x82fb34); // plaza cat
         // Complete retail shop, five inn, and synthesis tutorial tables.

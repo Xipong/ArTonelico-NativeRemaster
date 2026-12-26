@@ -78,10 +78,11 @@ inline bool layout_label(std::u32string_view text, native_ui::LabelRole role, in
     }
     const bool speaker=role==Role::speaker_name && !fixed_cell16;
     const bool inventory=role==Role::inventory_translation && !fixed_cell16;
+    const bool choice=role==Role::centered_choice && !fixed_cell16;
     const int margin=speaker ? 1 : 0;
     const int requested=x16*(unit/16);
     const int cell=fixed_cell16 ? fixed_cell16/16 : style.cell;
-    const int minimum=inventory || (speaker && fit_speaker) ? 1 : cell;
+    const int minimum=inventory || choice || (speaker && fit_speaker) ? 1 : cell;
     for(int em=cell;em>=minimum;--em) {
         int pen=0,left=unit*source::width,top=unit*source::height,right=0,bottom=0;
         for(std::size_t i=0;i<text.size();++i) {
@@ -98,7 +99,10 @@ inline bool layout_label(std::u32string_view text, native_ui::LabelRole role, in
             bottom=std::max(bottom,p.y+b.y1*em);
         }
         if(!right){out={};return true;}
-        int dx=style.centered ? (2*requested-left-right)/2 : requested,dy=0;
+        // A two-pass choice is centred on its plate by visible ink. Do this
+        // before integer canvas rounding, including when a long title shrinks.
+        int dx=style.centered ? (2*requested-left-right)/2 : requested;
+        int dy=choice ? (y16*(unit/8)-top-bottom)/2 : 0;
         const int x0=(clip.left+margin)*unit-left,x1=(clip.right-margin)*unit-right;
         const int y0=(clip.top+margin)*unit-top,y1=(clip.bottom-margin)*unit-bottom;
         if(x0>x1 || y0>y1) {
