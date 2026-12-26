@@ -16,7 +16,7 @@ import re
 import struct
 from game_source_bindings import ElfImage
 from compile_native_text_overlay import (BINDING, ASCII_SPECIAL, VIRTUAL_ASCII, VIRTUAL_PUNCTUATION,
-                                         RUSSIAN, exact_keys, font_pairs, load_json)
+                                         VIRTUAL_PAIRS, RUSSIAN, exact_keys, font_pairs, load_json)
 
 MAGIC = b'AT1UI01\0'
 ROW = struct.Struct('<4I')
@@ -28,10 +28,10 @@ MAX_STATIC_ROWS = STATIC_INDEX_BUDGET // STATIC_ROW_CHARGE
 # UI-only authoring hint; normalize to the owned ASCII blank on package load.
 # This is not a new font glyph or a guest/story control.
 JOIN_SPACE_PAIR = b'\xf0\xa2'
-# Decode only the UI-owned wire pairs. All other glyphs and native
-# commands must survive the very same lowering as a newly authored row.
-WIRE_TEXT = str.maketrans({pair.decode('cp932'): ch for ch, pair in
-                           (VIRTUAL_ASCII | VIRTUAL_PUNCTUATION | {'\u00a0': JOIN_SPACE_PAIR}).items()})
+AUTHORED_GLYPHS = VIRTUAL_ASCII | VIRTUAL_PUNCTUATION
+WIRE_GLYPHS = {pair.decode('cp932'): pair for pair in VIRTUAL_PAIRS}
+WIRE_JOIN = JOIN_SPACE_PAIR.decode('cp932')
+WIRE_SPACE = VIRTUAL_ASCII[' '].decode('cp932')
 # A legacy inline font command owns its complete ASCII payload, even if the
 # payload looks like a CR/IM tag. The next alternate-font prefix or non-ASCII
 # glyph ends the run; ## is the original zero-width explicit terminator.
@@ -76,9 +76,14 @@ def tokens(text):
     return PROTECTED.findall(text)
 
 
-def lower(text, pairs, *, source_tokens=None):
+def lower(text, pairs, *, source_tokens=None, inherited=False):
     if not isinstance(text, str) or not text:
         raise ValueError('missing Russian translation')
+    # Keep private glyphs distinct from both retail glyphs and ASCII commands.
+    # Only the join hint needs its text semantics before validating the row.
+    glyphs = WIRE_GLYPHS if inherited else AUTHORED_GLYPHS
+    if inherited:
+        text = text.replace(WIRE_JOIN, '\u00a0')
     matches = list(PROTECTED.finditer(text))
     if source_tokens is not None and [m[0] for m in matches] != source_tokens:
         raise ValueError('protected native controls/format tokens changed')
@@ -96,15 +101,16 @@ def lower(text, pairs, *, source_tokens=None):
         segment = text[at:end]
         for index, ch in enumerate(segment):
             if ch == '\u00a0':
-                if index == 0 or index+1 == len(segment) or segment[index-1].isspace() or segment[index+1].isspace():
+                if (index == 0 or index+1 == len(segment)
+                        or any(c.isspace() or (inherited and c == WIRE_SPACE)
+                               for c in (segment[index-1], segment[index+1]))):
                     raise ValueError('UI nonbreaking space must join two plain text tokens')
                 out += JOIN_SPACE_PAIR
-            elif ch in VIRTUAL_ASCII:
-                out += VIRTUAL_ASCII[ch]
-            elif ch in VIRTUAL_PUNCTUATION:
-                out += VIRTUAL_PUNCTUATION[ch]
+            elif ch in glyphs:
+                out += glyphs[ch]
             else:
-                ch = ASCII_SPECIAL.get(ch, ch)
+                if not inherited:
+                    ch = ASCII_SPECIAL.get(ch, ch)
                 if ord(ch) < 32 or 0xe000 <= ord(ch) <= 0xf8ff:
                     raise ValueError(f'unsupported authored scalar U+{ord(ch):04X}')
                 raw = ch.encode('cp932', errors='strict')
@@ -249,8 +255,8 @@ def edit_package(elf: bytes, base: bytes, edits):
                 raise ValueError('UI base flags drift')
             # A matching file digest proves which input was edited, not
             # that an unchanged row can be consumed by the native parser.
-            inherited = target[:-1].decode('cp932').translate(WIRE_TEXT)
-            if lower(inherited, pairs, source_tokens=controls) != target:
+            inherited = target[:-1].decode('cp932')
+            if lower(inherited, pairs, source_tokens=controls, inherited=True) != target:
                 raise ValueError('UI base target encoding drift')
             if key not in targets:
                 out += base[pos:end]
