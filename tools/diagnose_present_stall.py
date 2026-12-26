@@ -83,6 +83,81 @@ def summarize_stalls(rows, gpu, native, first=0, last=None, limit=8, rank_by='pr
     return reports[:limit]
 
 
+WSI_BOUNDARY = re.compile(r'^\[at1-wsi-timing\] (begin|end) surface=(\d+) samples=(\d+) dropped=(\d+)$')
+WSI_ROW = re.compile(
+    r'^\[at1-wsi-timing\] surface=(\d+) attempt=(\d+) generation=(\d+) slot=(\d+) '
+    r'target=(\d+) timeout_ns=(\d+) status=(\d+) timeline_ns=(\d+|-) fence_ns=(\d+|-) '
+    r'acquire_ns=(\d+|-) present_submit=(\d+|-) present_ns=(\d+|-) present_vk=(-?\d+|-)$')
+WSI_KEYS = ('surface', 'attempt', 'generation', 'slot', 'target', 'timeout_ns', 'status',
+            'timeline_ns', 'fence_ns', 'acquire_ns', 'present_submit', 'present_ns', 'present_vk')
+
+
+def wsi_summary(lines, limit=8):
+    """Report only complete per-surface host journals; no cross-device GPU join."""
+    active, completed = {}, {}
+    for line in map(str.rstrip, lines):
+        if not line.startswith('[at1-wsi-timing]'):
+            continue
+        if boundary := WSI_BOUNDARY.fullmatch(line):
+            kind, surface, count, dropped = boundary.groups()
+            surface, count, dropped = map(int, (surface, count, dropped))
+            if dropped or count > 65536:
+                raise ValueError('overflowed WSI journal; shorten the capture')
+            if kind == 'begin':
+                if surface in active or surface in completed:
+                    raise ValueError('duplicate WSI journal')
+                active[surface] = (count, [])
+            elif surface not in active:
+                raise ValueError('WSI footer without header')
+            else:
+                expected, rows = active.pop(surface)
+                if expected != count or len(rows) != count:
+                    raise ValueError('WSI journal count mismatch')
+                completed[surface] = rows
+            continue
+        row_match = WSI_ROW.fullmatch(line)
+        if not row_match:
+            raise ValueError('malformed WSI journal row')
+        row = dict(zip(WSI_KEYS, (None if x == '-' else int(x) for x in row_match.groups())))
+        if row['surface'] not in active:
+            raise ValueError('WSI row without header')
+        count, rows = active[row['surface']]
+        paired = [row[k] is not None for k in ('present_submit', 'present_ns', 'present_vk')]
+        success = row['status'] in (1, 2)
+        if (row['attempt'] != len(rows) + 1 or len(rows) >= count
+                or row['status'] not in (1, 2, 3, 4, 5, 6)
+                or row['timeline_ns'] is None or (success and row['acquire_ns'] is None)
+                or (any(paired) and (not all(paired) or not success or row['present_submit'] < 1))):
+            raise ValueError('inconsistent WSI journal row')
+        rows.append(row)
+    if active or not completed:
+        raise ValueError('missing or incomplete WSI journal (AT1_VK_WSI_TIMING=1, exit normally)')
+
+    reports = []
+    for surface, rows in sorted(completed.items()):
+        spans = {}
+        for field in ('timeline_ns', 'fence_ns', 'acquire_ns', 'present_ns'):
+            values = sorted(r[field] for r in rows if r[field] is not None)
+            worst = sorted((r for r in rows if r[field] is not None),
+                           key=lambda r: r[field], reverse=True)[:limit]
+            spans[field] = {
+                'samples': len(values),
+                'p50_ns': values[(len(values) - 1) * 50 // 100] if values else None,
+                'p95_ns': values[(len(values) - 1) * 95 // 100] if values else None,
+                'p99_ns': values[(len(values) - 1) * 99 // 100] if values else None,
+                'max_ns': values[-1] if values else None,
+                'over_240hz_budget': sum(v > 1e9 / 240 for v in values),
+                'over_120hz_budget': sum(v > 1e9 / 120 for v in values),
+                'worst': worst,
+            }
+        reports.append({'surface': surface, 'attempts': len(rows),
+                        'acquisition_status_counts': {status: sum(r['status'] == status for r in rows)
+                                                      for status in sorted({r['status'] for r in rows})},
+                        'present_calls': sum(r['present_ns'] is not None for r in rows),
+                        'spans': spans})
+    return reports
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('log', type=Path, nargs='?')
@@ -94,6 +169,7 @@ def main():
     parser.add_argument('--rank-by', choices=('present', 'gap', 'gpu'), default='present')
     detail = parser.add_mutually_exclusive_group()
     detail.add_argument('--gpu-passes', action='store_true', help='join pass timing to Present and preceding submissions')
+    detail.add_argument('--wsi-only', action='store_true', help='summarize native WSI host spans without GPU timing')
     detail.add_argument('--gpu-passes-only', action='store_true', help='rank GPU scopes without requiring Present receipts')
     parser.add_argument('--submission', type=int, action='append', default=[], help='explicit GPU submission index (repeatable)')
     parser.add_argument('--lookback-submissions', type=int, default=16, help='preceding submissions, never attributed to the Present frame')
@@ -112,6 +188,10 @@ def main():
     if args.submission and not (args.gpu_passes or args.gpu_passes_only):
         parser.error('--submission requires --gpu-passes or --gpu-passes-only')
     try:
+        if args.wsi_only:
+            with native_log(args.log) as lines:
+                print(json.dumps(wsi_summary(lines, args.limit), indent=2))
+            return
         passes = None
         if args.gpu_passes or args.gpu_passes_only:
             with native_log(args.log) as lines:

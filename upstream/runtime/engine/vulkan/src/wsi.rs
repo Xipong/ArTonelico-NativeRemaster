@@ -22,6 +22,81 @@ use std::{
 const ACQUIRE_TIMEOUT_NS: u64 = 1_000_000_000;
 const MAX_FRAME_SLOTS: u32 = 8;
 
+// Host-clock durations only, independent of GPU timestamp queries. Collect at
+// the existing SurfaceState lock and emit at teardown, not on the hot path.
+const WSI_TIMING_LIMIT: usize = 65_536;
+fn wsi_timing_requested() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("AT1_VK_WSI_TIMING").is_some_and(|v| v == "1"))
+}
+
+fn timed<T>(elapsed: Option<&mut Option<u64>>, call: impl FnOnce() -> T) -> T {
+    if let Some(elapsed) = elapsed {
+        let start = std::time::Instant::now();
+        let result = call();
+        *elapsed = Some(start.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+        result
+    } else {
+        call()
+    }
+}
+
+#[derive(Default)]
+struct WsiSample {
+    generation: u64,
+    slot: usize,
+    target: u64,
+    timeout: u64,
+    status: u32,
+    timeline_ns: Option<u64>,
+    fence_ns: Option<u64>,
+    acquire_ns: Option<u64>,
+    present_submit: Option<u64>,
+    present_ns: Option<u64>,
+    present_vk: Option<i32>,
+}
+
+struct WsiTiming {
+    id: u64,
+    generation: u64,
+    rows: Vec<WsiSample>,
+    dropped: usize,
+    pending: Option<usize>,
+}
+impl WsiTiming {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), generation: 0,
+            rows: Vec::new(), dropped: 0, pending: None }
+    }
+
+    fn record(&mut self, mut sample: WsiSample, status: u32, acquired: bool) {
+        self.pending = None;
+        if self.rows.len() == WSI_TIMING_LIMIT {
+            self.dropped += 1;
+            return;
+        }
+        sample.generation = self.generation;
+        sample.status = status;
+        if acquired { self.pending = Some(self.rows.len()); }
+        self.rows.push(sample);
+    }
+
+    fn report(&self) {
+        fn value<T: std::fmt::Display>(v: Option<T>) -> String {
+            v.map(|v| v.to_string()).unwrap_or_else(|| "-".into())
+        }
+        eprintln!("[at1-wsi-timing] begin surface={} samples={} dropped={}", self.id, self.rows.len(), self.dropped);
+        for (i, row) in self.rows.iter().enumerate() {
+            eprintln!("[at1-wsi-timing] surface={} attempt={} generation={} slot={} target={} timeout_ns={} status={} timeline_ns={} fence_ns={} acquire_ns={} present_submit={} present_ns={} present_vk={}",
+                self.id, i + 1, row.generation, row.slot, row.target, row.timeout, row.status,
+                value(row.timeline_ns), value(row.fence_ns), value(row.acquire_ns),
+                value(row.present_submit), value(row.present_ns), value(row.present_vk));
+        }
+        eprintln!("[at1-wsi-timing] end surface={} samples={} dropped={}", self.id, self.rows.len(), self.dropped);
+    }
+}
+
 /// Kept by swapchain generations as well as the public surface. Outstanding
 /// views may outlive unconfigure, but can never outlive their native surface.
 pub(crate) struct NativeSurface {
@@ -92,6 +167,7 @@ struct SurfaceState {
     // the adapter until an acquire observes restoration, even before the
     // first generation exists. An explicit zero-size request stays dormant.
     occluded_device: Option<Arc<Device>>,
+    timing: Option<WsiTiming>,
 }
 
 impl Default for SurfaceState {
@@ -103,6 +179,7 @@ impl Default for SurfaceState {
             next_slot: 0,
             unavailable: At1VkSurfaceGetCurrentTextureStatus_Error,
             occluded_device: None,
+            timing: wsi_timing_requested().then(WsiTiming::new),
         }
     }
 }
@@ -297,7 +374,7 @@ impl SurfaceFrame {
                 self.generation.predecessors_complete.store(true, Ordering::Release);
             }
         }
-        match self.queue_present(0) {
+        match self.queue_present(0, None) {
             Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::ERROR_SURFACE_LOST_KHR) => Ok(()),
             Err(error) => Err(error),
         }
@@ -446,7 +523,7 @@ impl SurfaceFrame {
         }
     }
 
-    unsafe fn queue_present(&self, content: u64) -> Result<bool, vk::Result> {
+    unsafe fn queue_present(&self, content: u64, elapsed: Option<&mut Option<u64>>) -> Result<bool, vk::Result> {
         let generation = &self.generation;
         let slot = &generation.slots[self.slot];
         let semaphores = [self.present_signal()];
@@ -480,9 +557,9 @@ impl SurfaceFrame {
             "begin vkQueuePresentKHR image={} slot={} submission={} repeated={}",
             self.image, self.slot, self.submitted(), repeated
         ));
-        let result = generation
+        let result = timed(elapsed, || generation
             .loader
-            .queue_present(*present_queue, &present);
+            .queue_present(*present_queue, &present));
         generation.last_presented_content.store(
             if matches!(result, Ok(false)) { content } else { 0 }, Ordering::Relaxed,
         );
@@ -678,28 +755,35 @@ impl SwapchainGeneration {
         Ok(Arc::new(generation))
     }
 
-    unsafe fn slot_ready(&self, index: usize, timeout: u64) -> Result<bool, vk::Result> {
+    unsafe fn slot_ready(&self, index: usize, timeout: u64, mut timing: Option<&mut WsiSample>) -> Result<bool, vk::Result> {
         let slot = &self.slots[index];
         let submission = slot.submission.load(Ordering::Acquire);
-        if !self.device.wait_for_timeline(submission, timeout)? {
+        if let Some(row) = timing.as_deref_mut() { row.target = submission; }
+        if !timed(timing.as_deref_mut().map(|row| &mut row.timeline_ns),
+                  || self.device.wait_for_timeline(submission, timeout))? {
             return Ok(false);
         }
         if slot.present_pending.load(Ordering::Acquire) {
-            if !self.device.raw.get_fence_status(slot.present_fence)? {
-                if timeout == 0 {
-                    return Ok(false);
+            // Include the fence status check, possible wait and reset as one
+            // presentation-retirement admission span, separate from timeline.
+            return timed(timing.map(|row| &mut row.fence_ns), || {
+                if !self.device.raw.get_fence_status(slot.present_fence)? {
+                    if timeout == 0 {
+                        return Ok(false);
+                    }
+                    match self
+                        .device
+                        .raw
+                        .wait_for_fences(&[slot.present_fence], true, timeout)
+                    {
+                        Err(vk::Result::TIMEOUT) => return Ok(false),
+                        result => result?,
+                    }
                 }
-                match self
-                    .device
-                    .raw
-                    .wait_for_fences(&[slot.present_fence], true, timeout)
-                {
-                    Err(vk::Result::TIMEOUT) => return Ok(false),
-                    result => result?,
-                }
-            }
-            self.device.raw.reset_fences(&[slot.present_fence])?;
-            slot.present_pending.store(false, Ordering::Release);
+                self.device.raw.reset_fences(&[slot.present_fence])?;
+                slot.present_pending.store(false, Ordering::Release);
+                Ok(true)
+            });
         }
         Ok(true)
     }
@@ -1060,6 +1144,7 @@ impl Drop for Surface {
                 eprintln!("[at1-vulkan] surface teardown: {error}");
             }
         }
+        if let Some(timing) = &state.timing { timing.report(); }
     }
 }
 
@@ -1137,6 +1222,10 @@ unsafe fn configure(
                 state.retired.push(old);
             }
             state.next_slot = 0;
+            if let Some(timing) = &mut state.timing {
+                timing.generation += 1;
+                timing.pending = None;
+            }
             state.unavailable = 0;
             state.reap_retired();
         }
@@ -1266,13 +1355,23 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
     state.reap_retired();
     let slot = state.next_slot;
     let timeout = if wait == 0 { 0 } else { ACQUIRE_TIMEOUT_NS };
-    match generation.slot_ready(slot, timeout) {
+    let mut sample = state.timing.as_ref().map(|_| WsiSample {
+        slot, timeout, ..Default::default()
+    });
+    let record = |state: &mut SurfaceState, sample: Option<WsiSample>, status, acquired| {
+        if let (Some(timing), Some(sample)) = (&mut state.timing, sample) {
+            timing.record(sample, status, acquired);
+        }
+    };
+    match generation.slot_ready(slot, timeout, sample.as_mut()) {
         Ok(true) => {}
         Ok(false) => {
             out.status = At1VkSurfaceGetCurrentTextureStatus_Timeout;
+            record(&mut state, sample, out.status, false);
             return;
         }
         Err(error) => {
+            record(&mut state, sample, out.status, false);
             drop(state);
             if error == vk::Result::ERROR_DEVICE_LOST {
                 generation
@@ -1288,18 +1387,19 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
         }
     }
     trace_vulkan(format_args!("begin vkAcquireNextImageKHR slot={slot} timeout={timeout}"));
-    let result = generation.loader.acquire_next_image(
+    let result = timed(sample.as_mut().map(|row| &mut row.acquire_ns), || generation.loader.acquire_next_image(
         generation.raw,
         timeout,
         generation.slots[slot].acquire,
         vk::Fence::null(),
-    );
+    ));
     trace_vulkan(format_args!("end vkAcquireNextImageKHR result={result:?}"));
     match result {
         Ok((image, suboptimal)) => {
             if image as usize >= generation.images.len() {
                 generation.poisoned.store(true, Ordering::Release);
                 state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Error;
+                record(&mut state, sample, out.status, false);
                 drop(state);
                 generation
                     .device
@@ -1348,6 +1448,7 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
             } else {
                 At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal
             };
+            record(&mut state, sample, out.status, true);
         }
         Err(error) => {
             out.status = match error {
@@ -1364,6 +1465,7 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
                 }
                 _ => At1VkSurfaceGetCurrentTextureStatus_Error,
             };
+            record(&mut state, sample, out.status, false);
             drop(state);
             if error == vk::Result::ERROR_DEVICE_LOST {
                 generation
@@ -1432,7 +1534,21 @@ pub unsafe extern "C" fn at1VkSurfacePresent(surface: At1VkSurface) -> At1VkStat
         return At1VkStatus_Error;
     }
     let content = frame.next_content.load(Ordering::Acquire);
-    let result = frame.queue_present(content);
+    let paired = state.timing.as_mut().and_then(|timing| {
+        timing.pending.take().map(|i| &mut timing.rows[i])
+    });
+    let elapsed = paired.as_ref().is_some();
+    let mut span = None;
+    let result = frame.queue_present(content, elapsed.then_some(&mut span));
+    if let Some(row) = paired {
+        row.present_submit = Some(frame.submitted());
+        row.present_ns = span;
+        row.present_vk = Some(match result {
+            Ok(false) => vk::Result::SUCCESS.as_raw(),
+            Ok(true) => vk::Result::SUBOPTIMAL_KHR.as_raw(),
+            Err(error) => error.as_raw(),
+        });
+    }
     match result {
         Ok(suboptimal) => {
             if generation.preserve_pixels {
@@ -1788,6 +1904,17 @@ mod tests {
             let retained = acquire(surface);
             let retained_view = at1VkTextureAddRef(retained);
             clear_submit(device, queue, retained);
+            if let Some(timing) = &ref_handle::<Surface, _>(surface).state.lock().timing {
+                let transfer = usize::from(surface_usages & At1VkTextureUsage_CopyDst != 0);
+                assert_eq!(timing.dropped, 0);
+                assert_eq!(timing.rows.len(), 83 + 2 * transfer);
+                let presents: Vec<_> = timing.rows.iter().filter(|row| row.present_submit.is_some()).collect();
+                assert_eq!(presents.len(), 40 + transfer);
+                assert!(presents.windows(2).all(|pair| pair[0].present_submit < pair[1].present_submit));
+                assert!(presents.iter().all(|row| row.present_ns.is_some() && row.present_vk == Some(0)));
+                assert!(timing.rows.iter().all(|row| row.timeline_ns.is_some() && row.acquire_ns.is_some()));
+                assert!(timing.rows.iter().any(|row| row.fence_ns.is_some()) == maintenance);
+            }
             // Destroy the public surface before polling this submission. Its
             // final generation lease may be released by queue retirement;
             // teardown must not reenter a still-held queue-state mutex.
