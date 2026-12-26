@@ -63,8 +63,8 @@ void transfer(unsigned id, bool to_spu, std::uint32_t words) {
         return event.kind != 0xffffffffu || (event.tsa == spu_start && event.before == initial_word);
     }), "IRQ observes the original TSA and sample bank before publication");
     const auto &done = fixture::events.back();
-    fixture::check(done.kind == ps2::iop::kernel::kJobDmaDone && done.arg == 4 && done.at == 1064 + words / 4,
-                   "DMA completion retains its guest-clock boundary");
+    fixture::check(done.kind == ps2::iop::kernel::kJobDmaDone && done.arg == 4 && done.at == 1000,
+                   "completion is eligible after copying all words");
     fixture::check(fixture::events.front().kind == ps2::iop::kernel::kJobSpuTick &&
                    fixture::events.front().at == 1000 + 32 * 768, "sample clock starts before transfer publication");
 }
@@ -75,8 +75,8 @@ void empty_adma() {
     fixture::check(spu::g_cores[0].input_count == 0 && spu::g_cores[0].transfers.empty(),
                    "empty ADMA completes without inventing a stereo frame");
     const auto &done = fixture::events.back();
-    fixture::check(done.kind == ps2::iop::kernel::kJobDmaDone && done.arg == 4 && done.at == 1032,
-                   "empty ADMA preserves FIFO completion latency");
+    fixture::check(done.kind == ps2::iop::kernel::kJobDmaDone && done.arg == 4 && done.at == 1000,
+                   "empty ADMA can signal completion without a timer");
 }
 }
 int main() {

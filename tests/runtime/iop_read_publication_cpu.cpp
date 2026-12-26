@@ -191,8 +191,6 @@ std::uint32_t kernel::def(const std::string &lib, std::uint32_t index, const cha
 namespace kernel {
 bool g_trace_hle = false;
 std::uint64_t now() { return fixture::clock; }
-// Identity conversion gives the fixture a readable clock unit; production job
-// scheduling still calls the original usec_to_cycles expressions unchanged.
 std::uint64_t usec_to_cycles(std::uint64_t us) { return us; }
 void register_job(std::uint32_t kind, JobHandler handler) { fixture::jobs[kind] = handler; }
 std::vector<Job> scheduled_movie_reads() {
@@ -375,7 +373,7 @@ void asynchronous(bool fsv) {
     start(fsv, dst, sectors);
     check(scheduled.size() == 1 && reads == 0 && stores == 0, "submission schedules one job without reading or publishing");
     const auto first = scheduled.front();
-    check(first.at == clock + 400 + sectors * (fsv ? 200 : 250), "original read delay");
+    check(first.at == clock, "both readers are eligible at the first dispatch");
     check(first.job.kind == (fsv ? k::kJobFsvIopRead : k::kJobCdRead) && first.job.a == 31 && first.job.b == sectors && first.job.c == dst, "original serialized job payload");
     if (!fsv) { call("cdvdman", 11); check(blocks == 1 && k::cd_busy(), "sync waiter blocks while busy"); }
     const auto state = saved(fsv);
@@ -433,15 +431,14 @@ void overlapping_jobs() {
         check(a.cv.wait_for(lock, std::chrono::seconds(2), [&] { return a.entered; }), "first host read has the credit");
     }
 
-    // The shorter FSV request is due first. It must use the ordinary reader
-    // while the earlier CDVD's host read is still stuck, not steal its credit.
+    // Deliver FSV first to exercise independent ownership while CDVD is blocked.
     start(true, fast_dst, 1);
-    check(scheduled.size() == 2 && scheduled[1].at < scheduled[0].at, "original due order reverses submission order");
+    check(scheduled.size() == 2 && scheduled[0].at == clock && scheduled[1].at == clock, "no size-based deadline for either request");
     want(fast_dst, offset, ps2::disc::kSector);
     clock = scheduled[1].at;
     jobs.at(scheduled[1].job.kind)(scheduled[1].job);
     published(fast_dst, offset, ps2::disc::kSector);
-    check(reads == 1 && completions == 1 && !callbacks && !wakes && k::cd_busy(), "earlier due FSV only completes itself");
+    check(reads == 1 && completions == 1 && !callbacks && !wakes && k::cd_busy(), "independent FSV only completes itself");
 
     before_read.assign(iop::g_ram, iop::g_ram + iop::kRamSize);
     want(slow_dst, offset, 2 * ps2::disc::kSector);
@@ -487,7 +484,7 @@ void host_overlap(bool remount, std::string_view route) {
             if (route=="stream") check(issue(9,1) && !issue(9,2),"original EE stream start/read contract");
             else check(!issue(1,0),"EE RPC stays pending");
         }
-        check(scheduled.size()==1 && scheduled.front().at==clock+(fsv?600:650) && !reads && !stores,
+        check(scheduled.size()==1 && scheduled.front().at==clock && !reads && !stores,
               "worker must leave exact guest due job and untouched RAM");
         const auto edge=scheduled.front();
         {
@@ -556,7 +553,7 @@ void named_movie_io() {
         const std::uint32_t args[]={lsn,count,to,0};
         std::memcpy(ps2::g_ram+0x100,args,sizeof args);
         check(!servers.at(0x80000595u)(1,0x100,sizeof args,0x200,4),"source uses original asynchronous N01");
-        check(scheduled.back().at==clock+400+200*count,"source preserves real device deadline");
+        check(scheduled.back().at==clock,"movie read is eligible at the first dispatch");
         return scheduled.back().job.d;
     };
     const auto deliver=[] {

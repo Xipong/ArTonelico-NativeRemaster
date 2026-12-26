@@ -302,7 +302,7 @@ void feed_input(int core) {
         const int channel = t.channel;
         k.transfers.pop_front();
         if (channel >= 0)
-            kernel::schedule(kernel::now() + 32, kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
+            kernel::schedule(kernel::now(), kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
     }
 }
 
@@ -866,7 +866,7 @@ void dma(int core, std::uint32_t madr, std::uint32_t words, bool to_spu, int cha
         iop_offset = (iop_offset + count) & (iop::kRamSize - 1);
     }
     k.tsa = static_cast<std::uint32_t>(k.tsa + halfwords) & kRamMask;
-    if (channel >= 0) kernel::schedule(kernel::now() + 64 + words / 4, kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
+    if (channel >= 0) kernel::schedule(kernel::now(), kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
 }
 
 // The game stopped the DMA channel of the core (the start bit written as 0): the auto-DMA blocks that were still waiting to go into the
