@@ -490,15 +490,18 @@ int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx,std::span<const
         if(!submit || !label_font_ready() || opacity>128)return 0;
         const auto color=retail_rgb(ld8(o+16))|(retail_rgb(ld8(o+17))<<8)|(retail_rgb(ld8(o+18))<<16);
         ui::Canvas canvas;
-        // Type 16 uses stock cell anchors. The translated face belongs in
-        // the centre of the plate, with the same relative shadow displacement.
-        const auto dx=centered ? int(ld16(w+4))-int(ld16(travel_face+4)) : 0;
-        const auto dy=centered ? int(ld16(w+6))-int(ld16(travel_face+6)) : 0;
-        const auto inset=centered ? 3 : 0;
-        const coordinates::Rect clip{left+10+dx,top+inset+dy,left+int(width)-10+dx,top+int(height)-inset+dy};
         const auto prepare=[&](std::u32string_view value) {
-            if(centered)return prepare_label(value,ui::LabelRole::centered_choice,
-                (clip.left+clip.right)*8,(clip.top+clip.bottom)*8,clip,color,opacity,canvas);
+            if(centered) {
+                // Type 16 positions each run at its horizontal centre and
+                // cell top. Centre visible ink on the original cell band
+                // for both passes, retaining the same space to fit long rows.
+                const int cx=left+ld16(w+4),cy=top+ld16(w+6)+int(cell/2);
+                const int half_width=int(width/2)-10,half_height=int(height/2)-3;
+                const coordinates::Rect clip{cx-half_width,cy-half_height,cx+half_width,cy+half_height};
+                return prepare_label(value,ui::LabelRole::centered_choice,
+                    cx*16,cy*16,clip,color,opacity,canvas);
+            }
+            const coordinates::Rect clip{left+10,top,left+int(width)-10,top+int(height)};
             return prepare_label(value,ui::LabelRole::inventory_translation,
                 clip.left*16,(top+2)*16,clip,color,opacity,canvas);
         };

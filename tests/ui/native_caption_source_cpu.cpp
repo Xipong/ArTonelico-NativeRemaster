@@ -63,8 +63,8 @@ bool capture_caption_image(Cpu &,unsigned context,const at1_tim2_transfer::Uploa
                 const auto row=at1::map_captions::caption(widget,index);
                 if(row.sprite==sprite) {
                     town=widget.style==at1::map_captions::Style::town;
-                    slot_width=(town ? 124u : row.width)*4;
-                    slot_height=(town ? 31u : row.height)*4;
+                    slot_width=row.width*4;
+                    slot_height=row.height*4;
                 }
             }
         }
@@ -241,14 +241,9 @@ void check_map_sources(std::vector<std::uint8_t> &before,bool localized,bool tow
             check(draws.size()==1 && bool(draws[0].paint)==localized && !draws[0].canvas && !draws[0].caption);
             const auto &draw=draws[0];
             const auto row=at1::map_captions::caption(widget,index);
-            if(localized && town) {
-                // Both children use the owner at (100,100). The Japanese
-                // glyph packet stays untouched while the translated paint
-                // occupies the lower rail to the right of the medallion.
-                constexpr unsigned x=(1728+100)*16,y=(1824+100)*16;
-                check(draw.paint->bounds==std::array<unsigned,4>{x+64*16,y+16*16,x+188*16,y+47*16});
-                check(draw.paint->uv==std::array<unsigned,4>{0,0,124*64,31*64});
-            } else if(localized) {
+            if(localized) {
+                // In TOWNMAP2 the title overlaps the medallion. Both languages
+                // keep the retail quad and half-texel origin, even in widescreen.
                 check(!draw.paint->bounds);
                 check(draw.paint->uv==std::array<unsigned,4>{32,32,row.width*64+32,row.height*64+32});
             }

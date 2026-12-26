@@ -391,29 +391,18 @@ std::optional<std::uint64_t> map_caption(const at1::map_captions::Widget &widget
     if(variant=="scale") draw.texture.tex0^=1u<<26;
     if(variant=="texture") ++c.r[18].d[0];
     if(variant=="loop") ++ps2::g_ram[sp+2416];
-    if(variant=="plate")st16(widget.list+4,1);
     const auto before=c;
     const bool native=at1_texture_labels::draw_source(c,at1_texture_label_binding,draw);
-    if(variant=="plate")st16(widget.list+4,0);
     check(native==(enabled && variant.empty()),"map source ownership");
     check(!std::memcmp(&before,&c,sizeof c),"map caption changed source continuation");
     if(!native) return {};
-    const bool town=widget.style==map::Style::town;
-    const int left=town ? x-widget.x+64 : x,top=town ? y-widget.y+16 : y;
-    const unsigned width=town ? 124 : row.width,height=town ? 31 : row.height;
-    if(!(color>>24) || left+int(width)<=0 || top+int(height)<=0 ||
-        left>=640 || top>=448) {
+    if(!(color>>24) || x+int(row.width)<=0 || y+int(row.height)<=0 ||
+        x>=640 || y>=448) {
         check(draw.material_only && !draw.paint && !draw.canvas,"invisible map caption produced a draw");
         return {};
     }
-    if(town) {
-        const unsigned px=(1728+left)*16,py=(1824+top)*16;
-        check(draw.paint && draw.paint->bounds==std::array{px,py,px+width*16,py+height*16} &&
-              draw.paint->uv==std::array{0u,0u,width*64,height*64},"town title did not follow its plate");
-        const auto &image=caption_images.at(draw.paint->texture.image.object);
-        check(image.width>width*4 && image.height>height*4 &&
-              std::any_of(image.pixels.begin(),image.pixels.end(),[](auto p){return p>>24;}),"empty town title");
-    } else caption_image(draw,row.width,row.height);
+    caption_image(draw,row.width,row.height);
+    check(!draw.paint->bounds,"map translation overrode the authored sprite rectangle");
     check(draw.vertices[0].x==fx && draw.vertices[0].y==fy &&
           draw.vertices[1].x==fx+row.width*16 && draw.vertices[1].y==fy+row.height*16,
           "map source position or native clipping changed");
@@ -446,17 +435,16 @@ void map_captions(bool enabled) {
     map_caption(selected,24,-128,-2,neutral);
     map_caption(selected,24,8,8,0);
     check(at1_texture_labels::counters().submitted-before.submitted==66,"map submissions duplicated or missing");
-    map_caption(town,1,8,8,neutral,"plate");
-    // At the left and top edges the new paint can still be visible after
-    // the original cell has left the screen. The opposite edges invert it.
-    const auto visible=map_caption(town,1,36,386,neutral);
-    check(visible && visible==map_caption(town,1,-168,-34,0x40808080),
+    // A translated town uses the exact same visibility edges as the original.
+    const auto row=map::caption(town,1);
+    const auto title=map_caption(town,1,8,8,neutral);
+    check(title && title==map_caption(town,1,1-int(row.width),1-int(row.height),0x40808080),
           "clipped town title lost its resident image");
-    map_caption(town,1,-172,386,neutral);
-    map_caption(town,1,592,386,neutral);
-    map_caption(town,1,36,-44,neutral);
-    map_caption(town,1,36,435,neutral);
-    map_caption(town,1,36,386,0);
+    map_caption(town,1,-int(row.width),8,neutral);
+    map_caption(town,1,8,-int(row.height),neutral);
+    map_caption(town,1,640,8,neutral);
+    map_caption(town,1,8,448,neutral);
+    map_caption(town,1,8,8,0);
     // Load/rollback changes the whole RAM image, including source witnesses.
     // Prime the positive result above, then replace the reference image twice.
     constexpr unsigned call=0x2cfa14;

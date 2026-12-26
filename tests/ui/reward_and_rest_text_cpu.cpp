@@ -267,11 +267,10 @@ void choice_rows() {
     native::install(nullptr,nullptr);
 }
 
-void town_rows(bool russian) {
+void town_rows() {
     using namespace menu_draw_fixture;
     constexpr unsigned table=0x895570,shadow=table+2*48,face=table+3*48;
     constexpr unsigned list=owner+1036,commands=list+1080;
-    config.mode=ui::state.mode=russian?Mode::present:Mode::observe_only;
     st32(list,table);st32(list+4,413);st32(list+8,20);
     st32(list+12,5);st32(list+16,3);st32(list+20,0);st32(list+24,commands);
     st8(0xc265dc,96);
@@ -290,27 +289,35 @@ void town_rows(bool russian) {
         st32(shadow+24,source);st32(face+24,source);
         const auto &entry=ui::state.targets.at(ui::find_source(source));
         const auto before=draws;
-        rasterized.clear();
-        cache(entry.target,entry.original);
-        Cpu c;baseline(c);
-        c.r[16].w[0]=list;c.r[17].w[0]=row;
-        c.r[4].w[0]=packet_context;c.r[5].w[0]=table;
-        c.r[6].w[0]=413;c.r[7].w[0]=20+30*row;
-        recording=true;
-        run(c,0x119060,0x2bedf4);
-        recording=false;
-        if(!russian) {
-            const auto original=glyphs(entry.original);
-            auto both=original;
-            both.insert(both.end(),original.begin(),original.end());
-            check(draws==before && drawn==both && ld32(packet_context)>packets,
-                  "town JP face/shadow no longer use the original glyph writer");
-            continue;
-        }
-        // The text descriptor's X is 95, but both normal and selected
-        // plates are 200 wide. Use the actual plate as the independent oracle.
-        const auto sprite=ld32(table+48*(item&1));
-        const int center=413+ld16(sprite+10)/2,top=20+30*int(row),mid=top+ld16(sprite+12)/2;
+        const auto draw_row=[&](Mode mode) {
+            config.mode=ui::state.mode=mode;
+            rasterized.clear();
+            cache(entry.target,entry.original);
+            Cpu c;baseline(c);
+            c.r[16].w[0]=list;c.r[17].w[0]=row;
+            c.r[4].w[0]=packet_context;c.r[5].w[0]=table;
+            c.r[6].w[0]=413;c.r[7].w[0]=20+30*row;
+            recording=true;
+            run(c,0x119060,0x2bedf4);
+            recording=false;
+        };
+        draw_row(Mode::observe_only);
+        const auto original=glyphs(entry.original);
+        auto both=original;
+        both.insert(both.end(),original.begin(),original.end());
+        // Each JP pass emits 128 bytes of setup, one UV/XYZ pair per
+        // corner of each sprite, and 64 bytes restoring the GS state.
+        const unsigned glyph_bytes=32*unsigned(original.size()),pass=128+glyph_bytes+64;
+        check(draws==before && drawn==both && glyph_bytes && ld32(packet_context)==packets+2*pass,
+              "town JP face/shadow no longer use the original glyph writer");
+        const unsigned first=packets+pass+128;
+        const auto a=::at1::ui_coordinates::source::gs_point(ld32(first+8));
+        const auto b=::at1::ui_coordinates::source::gs_point(ld32(first+glyph_bytes-8));
+        const int center=int((a.x+b.x)/2),mid=int((a.y+b.y)/2);
+        check(center==413+95 && mid==20+30*int(row)+14 &&
+              ld32(first-pass+8)==ld32(first+8)+0x00200020,
+              "town JP text band or shadow displacement changed");
+        draw_row(Mode::present);
         check(draws==before+2 && drawn.empty() && ld32(packet_context)==packets &&
               presented.raster_scale==4 && presented.x>=center-90 &&
               presented.x+int(presented.width)<=center+90 &&
@@ -326,7 +333,7 @@ void town_rows(bool russian) {
             upper=std::min(upper,y);lower=std::max(lower,y+1);
         }
         check(std::abs(left+right-8*center)<=1 && std::abs(upper+lower-8*mid)<=1,
-              "visible town ink shifted off the plate centre");
+              "visible town ink shifted off the original JP text band");
         check(shadow_ink.visual_owner.part==row && presented.visual_owner.part==row &&
               shadow_ink.x==presented.x+2 && shadow_ink.y==presented.y+2 &&
               shadow_ink.width==presented.width && shadow_ink.height==presented.height &&
@@ -1017,7 +1024,7 @@ int main(int argc,char **argv) {
         help_plates(argc==4?argv[3]:nullptr);
         for(float scale:{0.75f,1.0f}) {
             ::at1::camera::publish_x_scale(scale);
-            for(bool russian:{false,true})town_rows(russian);
+            town_rows();
         }
         shop_number_labels();
         popup(0x82fb34); // plaza cat

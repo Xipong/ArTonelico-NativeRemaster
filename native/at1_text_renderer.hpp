@@ -99,8 +99,8 @@ inline bool layout_label(std::u32string_view text, native_ui::LabelRole role, in
             bottom=std::max(bottom,p.y+b.y1*em);
         }
         if(!right){out={};return true;}
-        // A two-pass choice is centred on its plate by visible ink. Do this
-        // before integer canvas rounding, including when a long title shrinks.
+        // Centre each pass on its own retail text anchor by visible ink.
+        // Apply this before canvas rounding, even when a long title shrinks.
         int dx=style.centered ? (2*requested-left-right)/2 : requested;
         int dy=choice ? (y16*(unit/8)-top-bottom)/2 : 0;
         const int x0=(clip.left+margin)*unit-left,x1=(clip.right-margin)*unit-right;
