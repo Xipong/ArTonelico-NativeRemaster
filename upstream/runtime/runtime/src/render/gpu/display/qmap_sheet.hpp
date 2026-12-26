@@ -126,7 +126,12 @@ class QmapSheets {
         const auto w=t->width,h=t->height;
         if(w<2 || h<2 || w>512 || h>512 || t->images[0]->width!=w || t->images[0]->height!=h ||
            *d.atlas_cell!=std::array{0,0,int(w)-1,int(h)-1})return {};
-        const auto &a=d.geometry->vertex(0),&b=d.geometry->vertex(1);
+        // A flat rectangle may submit the bottom-right endpoint first.
+        // Order the two references together and still require an ascending
+        // full-image UV chart. The shader keeps the original depth owner.
+        const auto &first=d.geometry->vertex(0),&last=d.geometry->vertex(1);
+        const bool reversed=first.local[0]>last.local[0] && first.local[2]==last.local[2];
+        const auto &a=reversed?last:first,&b=reversed?first:last;
         if(a.uv[0]!=0 || a.uv[1]!=0 || b.uv[0]!=w || b.uv[1]!=h ||
            a.local[0]>=b.local[0] || a.local[1]>=b.local[1])return {};
         return Panel{d.instance,d.lifetime,d.source.camera.identity,d.anchor,d.billboard,a.local[0],a.local[1],b.local[0],b.local[1],

@@ -51,6 +51,50 @@ unsigned sample(const gpu::hw::SceneWorldDraw &d,unsigned x,unsigned y) {
     return t.images[0]->sample(y*t.width+x);
 }
 
+// Compare the continuous FST chart against a single untiled 6x5 image.
+// The fixtures encode a distinct red value per texel at constant opacity.
+template<class Tap>
+float bilinear(float u,float v,Tap tap) {
+    const int x=int(std::floor(u-.5f)),y=int(std::floor(v-.5f));
+    const auto row=[&](int j) {
+        return std::lerp(float(tap(x,j)),float(tap(x+1,j)),u-.5f-float(x));
+    };
+    return std::lerp(row(y),row(y+1),v-.5f-float(y));
+}
+
+void check_sheet(image::Registry &registry,std::array<gpu::hw::SceneWorldDraw,4> tiles) {
+    constexpr unsigned red[5][6]={{10,11,40,41,42,43},{12,13,44,45,46,47},
+        {80,81,120,121,122,123},{82,83,124,125,126,127},{84,85,128,129,130,131}};
+    gpu::detail::QmapSheets sheets;
+    for(auto draw:tiles)sheets.bind(draw,registry);
+    std::ranges::reverse(tiles);
+    for(auto &draw:tiles) {
+        draw.object.frame=3;
+        sheets.bind(draw,registry);
+        const auto &mesh=*draw.object.geometry;
+        const auto start=mesh.vertex(0).local[0]<mesh.vertex(1).local[0]?0u:1u;
+        const auto &a=mesh.vertex(start),&b=mesh.vertex(1-start);
+        const auto &uv=draw.object.uv_transform;
+        check(((draw.setup[7]>>24)&15)==10,"missing region clamp at sheet joint");
+        const auto addressed=[&](int x,int y) {
+            const auto clamp=[](int coord,unsigned bounds) {
+                return unsigned(std::clamp(coord,int(bounds&65535u),int(bounds>>16)));
+            };
+            return sample(draw,clamp(x,draw.setup[18]),clamp(y,draw.setup[19]))&255u;
+        };
+        // Include both panels' limits at every shared edge and at the
+        // four-way corner, plus all sixteenth-texel phases between them.
+        for(float y=a.local[1];y<=b.local[1];y+=1.f/16)
+        for(float x=a.local[0];x<=b.local[0];x+=1.f/16) {
+            const auto expected=bilinear(x,y,[&](int i,int j) {
+                return red[std::clamp(j,0,4)][std::clamp(i,0,5)];
+            });
+            const auto u=(x-a.local[0])*uv[0]+uv[2],v=(y-a.local[1])*uv[1]+uv[3];
+            check(bilinear(u,v,addressed)==expected,"discontinuity in filtered sheet");
+        }
+    }
+}
+
 int main() try {
     image::Registry registry;
     gpu::detail::QmapSheets sheets;
@@ -58,6 +102,21 @@ int main() try {
     const auto b=tile(registry,11,4,2,2,0,6,2,40);
     const auto c=tile(registry,12,2,3,0,2,2,5,80);
     const auto d=tile(registry,13,4,3,2,2,6,5,120);
+    check_sheet(registry,{a,b,c,d});
+    // Swapping both positions and UVs preserves the complete chart.
+    auto peer_mesh=std::make_shared<scene::WorldGeometry>(*b.object.geometry);
+    std::swap(peer_mesh->vertices[0],peer_mesh->vertices[1]);
+    auto reversed=b;reversed.object.geometry=peer_mesh;
+    check_sheet(registry,{a,reversed,c,d});
+    check(peer_mesh->vertex(0).uv[0]==4,"sheet rewrote source vertex order");
+    // Reversing only the texture would require different border texels.
+    auto flipped=std::make_shared<scene::WorldGeometry>(*b.object.geometry);
+    std::swap(flipped->vertices[0].uv,flipped->vertices[1].uv);
+    auto reflected=b;reflected.object.geometry=flipped;
+    gpu::detail::QmapSheets isolated;
+    isolated.bind(reflected,registry);
+    auto neighbor=a;isolated.bind(neighbor,registry);
+    check(neighbor.native_image==a.native_image,"mirrored source joined an ascending sheet");
     auto first=a;sheets.bind(first,registry);
     check(first.native_image==a.native_image,"cold publication read ahead");
     for(auto q:{b,c,d})sheets.bind(q,registry);
