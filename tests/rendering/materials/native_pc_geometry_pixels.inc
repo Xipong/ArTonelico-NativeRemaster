@@ -252,11 +252,15 @@ void panorama_camera_switch() {
     // Keep the physical scissor open to isolate the panel's own coverage.
     // At 16:9 this fan starts at x=8 on the 64px target. Only a reflected
     // instance can cover x=0, whereas x=16 always belongs to the source.
-    const auto scissored=[&](unsigned left,unsigned right) {
+    const auto scissored=[&](unsigned left,unsigned right,bool opposite=false) {
         WorldInstance draw=node;
         draw.source.setup[SceneRasterState::scissor_x]=(right<<16)|left;
-        const auto &object=draw.source.object;
-        return paint(draw,{object,object,initial});
+        auto &object=draw.source.object;
+        if(opposite) {
+            object.panorama_edge=scene_source::PanoramaEdge::right;
+            object.anchor[0]=640.f-layer.w;
+        }
+        return paint(draw,{object,object,object.source.camera});
     };
     constexpr unsigned edge=width*(height/3),body=edge+16;
     need(first.color[edge]!=background && first.color[edge]==first.color[body] &&
@@ -271,6 +275,19 @@ void panorama_camera_switch() {
     }
     need(same(paint(node,sheared),expected),"retained material falls back when camera no longer proves a panel");
     need(same(paint(node,original),first),"retained material restores the exact projected RGBA and depth");
+    // At the other edge the original panel ends at x=56. A clipped
+    // aperture must suppress the reflection without losing its source.
+    constexpr unsigned end=edge+width-1;
+    const auto right=scissored(0,2047,true),clipped=scissored(0,638,true);
+    need(right.color[end]==first.color[body] && right.depth[end]==first.depth[body] &&
+         clipped.color[end]==background && clipped.depth[end]==0 &&
+         clipped.color[end-16]==first.color[body] && clipped.depth[end-16]==first.depth[body],
+         "right panorama extends only for a full aperture");
+    target->widescreen=false;target->x_scale=1.f;
+    const auto classic=scissored(0,639);
+    need(classic.color[edge]==first.color[body] && classic.color[edge+39]==first.color[body] &&
+         classic.color[edge+40]==background && classic.depth[edge+40]==0,
+         "4:3 keeps the authored 400 of 640 logical pixels");
     std::puts("PASS panorama camera changes: indicated vertex entry and exact RGBA8/D32 survive hot/cold switches.");
 }
 
