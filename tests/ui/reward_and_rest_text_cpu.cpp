@@ -643,6 +643,54 @@ void department_store_pickup(bool russian) {
                      "department store name, badge or translation drift");
 }
 
+void learned_skills(bool russian) {
+    const auto target=[](unsigned source)->const ui::Target & {
+        return ui::state.targets.at(ui::find_source(source));
+    };
+    // Lyner learns one or two skills, skipping a previously acquired
+    // middle slot. Jack uses his own actor and skill rows.
+    for(unsigned test=0;test<4;++test) {
+        const bool multiple=test==1,stale=test==3;
+        const auto actor=test==2?3u:0u,first=actor?275u:264u;
+        const auto stats=0xd03c70+228*actor,skills=stats+88;
+        st8(stats,10);st32(stats+84,0);
+        for(unsigned slot=0;slot<9;++slot) {
+            const auto row=skills+12*slot,id=first+slot;
+            const bool valid=slot==0 || (multiple && slot<=2);
+            st16(row,valid?id:0xffff);
+            st32(row+4,valid?0x6e64a0+24*(id+stale):0);
+            st8(row+8,slot==1);
+        }
+        st16(owner,0);st32(owner+8,owner);st32(owner+32+11*4,0x308c90);
+        st32(owner+1032,0);st16(owner+1036,actor);st32(owner+1052,0);
+        st16(owner+1088,1);st16(owner+17412,0);
+        const auto skill=[&](unsigned id)->const ui::Target & {
+            const auto row=0x6e64a0+24*id;
+            return target(ld8(ld32(row+4))?ld32(row+4):ld32(row));
+        };
+        auto entry=target(0xa40880);
+        for(auto field:{&ui::Target::original,&ui::Target::target}) {
+            auto list=receipt_text(target(0xa40860).*field,skill(first).*field);
+            if(multiple)list=receipt_text(receipt_text(target(0xa40870).*field,list),skill(first+2).*field);
+            entry.*field=receipt_text(receipt_text(entry.*field,target(ld32(0x6f2028+4*actor)).*field),list);
+        }
+        ui::state.mode=russian?Mode::present:Mode::observe_only;
+        config.mode=ui::state.mode;
+        Cpu c;baseline(c);c.r[4].w[0]=text;
+        run(c,0x131a8c);
+        st16(copy_slot,0);st16(text+22,352);st16(text+24,352);st8(text+30,13);
+        // After the animation gate, run the actor loop, all three formatters,
+        // mode 11 dispatch and confirmation popup through the stock copy.
+        baseline(c);c.r[18].w[0]=owner;
+        const auto mode=ld8(0xc40503);
+        run(c,0x3088b4,0x13f2f4);
+        st8(0xc40503,mode);
+        check(ld16(owner)==11 && ui::equal(owner+58657,entry.original),
+              "skill announcement changed the original name or list");
+        check_popup(c,entry,!russian || stale);
+    }
+}
+
 void procurement_offers(bool russian) {
     // All 15 stock tiers, including the three branch boundaries and
     // two-digit amounts. An impossible 14th item must retain the JP copy.
@@ -825,6 +873,7 @@ void dispatch(Cpu &c,unsigned,unsigned depth) {
     case 0x118000:gen::unit_0006(c,gen::entries_0006[entry],depth);return;
     case 0x130000:gen::unit_000C(c,gen::entries_000C[entry],depth);return;
     case 0x13c000:gen::unit_000F(c,gen::entries_000F[entry],depth);return;
+    case 0x180000:gen::unit_0020(c,gen::entries_0020[entry],depth);return;
     case 0x184000:gen::unit_0021(c,gen::entries_0021[entry],depth);return;
     case 0x188000:gen::unit_0022(c,gen::entries_0022[entry],depth);return;
     case 0x198000:gen::unit_0026(c,gen::entries_0026[entry],depth);return;
@@ -832,6 +881,7 @@ void dispatch(Cpu &c,unsigned,unsigned depth) {
     case 0x2c4000:gen::unit_0071(c,gen::entries_0071[entry],depth);return;
     case 0x2d4000:gen::unit_0075(c,gen::entries_0075[entry],depth);return;
     case 0x2d8000:gen::unit_0076(c,gen::entries_0076[entry],depth);return;
+    case 0x308000:gen::unit_0082(c,gen::entries_0082[entry],depth);return;
     case 0x31c000:gen::unit_0087(c,gen::entries_0087[entry],depth);return;
     case 0x320000:gen::unit_0088(c,gen::entries_0088[entry],depth);return;
     case 0x3d0000:gen::unit_00B4(c,gen::entries_00B4[entry],depth);return;
@@ -871,6 +921,7 @@ int main(int argc,char **argv) {
                 popup(0x8bbfc8,!russian); // synthesis new/old item decision
                 menu_popups(!russian);
                 procurement_offers(russian);
+                learned_skills(russian);
                 ui::state.mode=russian?Mode::present:Mode::observe_only;config.mode=ui::state.mode;
                 card_receipts(russian);
                 department_store_pickup(russian);

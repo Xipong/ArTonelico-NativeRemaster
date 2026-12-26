@@ -287,6 +287,64 @@ std::size_t take_procurement_copy(const Cpu &c,unsigned source,Bytes &jp,Bytes &
     jp=std::move(original);ru=std::move(translated);return row;
 }
 
+// 30894c builds a list in the caller's stack frame, then formats the
+// actor and that list into the result object's popup buffer. Mode 11
+// displays it synchronously, while both original buffers are still live.
+std::size_t take_learned_skills(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru) {
+    const auto none=state.targets.size();
+    const auto sp=c.r[29].w[0];
+    if(!span(sp,192+256) || ld64(sp+104)!=0x13f408 || ld64(sp+112)!=0x308ccc ||
+       ld64(sp+136)!=0x13cca4 || ld64(sp+176)!=0x308a48 || !copy_frame(c) ||
+       ld32(0x3089c0)!=0x0c0f5a46 || ld32(0x3089f4)!=0x0c0f5a46 ||
+       ld32(0x308a34)!=0x0c0f5a46 || ld32(0x308a40)!=0x0c04f30e ||
+       ld32(0x13cc9c)!=0x01e0f809 || ld32(0x308cc4)!=0x0c04fcf9)return none;
+    const auto owner=ld64(sp+160),actor=ld64(sp+72),level=ld64(sp+152);
+    if(owner>=kRamSize || !span(unsigned(owner),58657+234) || source!=owner+58657 ||
+       ld64(sp+128)!=owner || ld32(owner+8)!=owner || ld16(owner)!=11 ||
+       ld32(owner+32+11*4)!=0x308c90 || actor>=8 || level>100)return none;
+    const unsigned skills=0xd03c70+228*unsigned(actor)+88;
+    if(ld64(sp+168)!=skills)return none;
+
+    // Reuse the catalog's exact C-string identities for every operand.
+    // Rebuild both languages in parallel. No guest text is replaced here.
+    auto lookup=[](unsigned address,unsigned slots)->const Target * {
+        const auto row=find_source(address);
+        if(row==state.targets.size())return nullptr;
+        const auto &t=state.targets[row];
+        if(t.external || t.format!=slots || !equal(address,t.original) ||
+           (!slots && !t.controls.empty()))return nullptr;
+        return &t;
+    };
+    const auto *person=lookup(ld32(0x6f2028+4*unsigned(actor)),0);
+    const auto *message=lookup(learned_skills,2);
+    if(!person || !message)return none;
+    Bytes original,list;
+    for(unsigned slot=skills;slot<skills+9*12;slot+=12) {
+        const auto id=ld16(slot);
+        const auto record=ld32(slot+4);
+        if(!record || (id&0x8000) || ld8(slot+8))continue;
+        if(id>=309 || record!=0x6e64a0+24u*id)return none;
+        if(std::int16_t(ld16(record+8))>int(level))continue;
+        const auto alternate=ld32(record+4);
+        if(!span(alternate,1))return none;
+        const auto *name=lookup(ld8(alternate)?alternate:ld32(record),0);
+        const bool first=original.empty();
+        const auto *format=lookup(first?first_skill:next_skill,first?1:2);
+        if(!format || !name)return none;
+        const std::array<const Bytes*,2> args{&original,&name->original},translated{&list,&name->target};
+        original=recipe_expand(format->original,std::span(args).subspan(first?1:0),256);
+        list=recipe_expand(format->target,std::span(translated).subspan(first?1:0),4096);
+        if(original.empty() || list.empty())return none;
+    }
+    if(original.empty() || !equal(sp+192,original))return none;
+    const std::array<const Bytes*,2> args{&person->original,&original},translated{&person->target,&list};
+    auto expanded=recipe_expand(message->original,args,234);
+    if(expanded.empty() || !equal(source,expanded))return none;
+    auto replacement=recipe_expand(message->target,translated,4096);
+    if(replacement.empty())return none;
+    jp=std::move(expanded);ru=std::move(replacement);return find_source(learned_skills);
+}
+
 std::size_t take_recipe_copy(const Cpu &c,std::uint32_t source,Bytes &jp,Bytes &ru) {
     const auto &pending=state.recipe;const auto sp=c.r[29].w[0];
     if(!pending.owner || source!=pending.source || !span(sp,112) || !copy_frame(c))return state.targets.size();

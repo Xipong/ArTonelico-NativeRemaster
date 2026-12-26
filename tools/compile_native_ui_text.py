@@ -4,7 +4,7 @@
 AT1UI01: magic[8], ELF SHA256[32], row_count:u32, then rows
 (file_offset,source_size,target_size,flags):u32[4], source incl NUL, target incl NUL.
 Nonzero flags denote the number of protected format slots, never a direct-render row.
-Multi-slot flags are reserved for authenticated Recipe and pickup templates.
+Multi-slot flags require a source-bound template with a matching slot count.
 """
 from __future__ import annotations
 import argparse
@@ -37,7 +37,16 @@ PICKUP_TEMPLATES = {0x90c260: 1, 0x90c278: 1, 0x90c2b0: 2, 0x90c2d0: 1,
                      0x9115d8: 2, 0x93d700: 1}
 RECEIPT_TEMPLATES = {0x92e0b0: 1}
 PROCUREMENT_TEMPLATES = {0x93d538: 1, 0x93d590: 1, 0x93d5e0: 1, 0x93d630: 1}
-UI_TEMPLATES = RECIPE_TEMPLATES | PICKUP_TEMPLATES | RECEIPT_TEMPLATES | PROCUREMENT_TEMPLATES
+LEARNED_SKILL_TEMPLATES = {0x941860: 1, 0x941870: 2, 0x941880: 2}
+TEMPLATE_GROUPS = {
+    'recipe_consumer_template': RECIPE_TEMPLATES,
+    'field_pickup_template': PICKUP_TEMPLATES,
+    'inventory_receipt_template': RECEIPT_TEMPLATES,
+    'procurement_template': PROCUREMENT_TEMPLATES,
+    'learned_skill_template': LEARNED_SKILL_TEMPLATES,
+}
+UI_TEMPLATES = {off: slots for group in TEMPLATE_GROUPS.values() for off, slots in group.items()}
+TEMPLATE_STATUS = {off: status for status, group in TEMPLATE_GROUPS.items() for off in group}
 
 
 def template_slots(offset, source_tokens):
@@ -159,11 +168,8 @@ def compile_package(elf: bytes, catalog):
                 raise ValueError('UI package exceeds 32 MiB')
             report['records'].append({'id': r['id'], 'source_va': f'0x{va:08x}',
                                       'source_bytes': len(source), 'target_bytes': len(target),
-                                      'status': ('recipe_consumer_template' if off in RECIPE_TEMPLATES and flags
-                                                 else 'field_pickup_template' if off in PICKUP_TEMPLATES and flags
-                                                 else 'inventory_receipt_template' if off in RECEIPT_TEMPLATES and flags
-                                                 else 'procurement_template' if off in PROCUREMENT_TEMPLATES and flags
-                                                 else 'deferred_printf_template' if flags else 'direct_consumer_candidate')})
+                                      'status': (TEMPLATE_STATUS.get(off, 'deferred_printf_template')
+                                                 if flags else 'direct_consumer_candidate')})
         except (ValueError, UnicodeError, KeyError, TypeError) as exc:
             raise ValueError(f"{r.get('id', '?')}: {exc}") from exc
     report['count'] = len(records)
@@ -175,6 +181,8 @@ def compile_package(elf: bytes, catalog):
         report['inventory_receipt_templates'] = 1
     if offers := sum(r['status'] == 'procurement_template' for r in report['records']):
         report['procurement_templates'] = offers
+    if skills := sum(r['status'] == 'learned_skill_template' for r in report['records']):
+        report['learned_skill_templates'] = skills
     report['package_sha256'] = hashlib.sha256(out).hexdigest()
     return bytes(out), report
 

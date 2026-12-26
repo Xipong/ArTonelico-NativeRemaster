@@ -244,6 +244,26 @@ def test_popup_sources_and_procurement_offers(authored, retail):
             ui.template_slots(off, ['CR'])
 
 
+def test_learned_skill_list_keeps_slots_and_newlines(authored, retail):
+    data, _, read = retail
+    expected = {
+        0x941860: ('«%s»CR', 0x3089c0),
+        0x941870: ('%s«%s»CR', 0x3089f4),
+        0x941880: ('%s — новые навыкиCR%s', 0x308a34),
+    }
+    targets = {key(off): authored['targets'][key(off)] for off in expected}
+    catalog = campaign.ui_catalog(data, {**authored, 'targets': targets})
+    _, report = ui.compile_package(data, catalog)
+    assert report['learned_skill_templates'] == 3 and report['deferred_templates'] == 0
+    for row in catalog['records']:
+        off = int(row['offset_hex'], 16)
+        translated, pc = expected[off]
+        assert row['ru'] == translated
+        assert read(pc, '<I') == (0x0c000000 | (0x3d6918 >> 2),)
+        with pytest.raises(ValueError, match='unbound UI printf template slots'):
+            ui.template_slots(off, ui.tokens(translated.replace('%s', '', 1)))
+
+
 def test_rest_message_uses_the_embedded_dialogue_source(authored, retail):
     data, segments, read = retail
     offset = 0x93a438
