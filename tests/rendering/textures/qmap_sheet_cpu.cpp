@@ -201,6 +201,56 @@ void check_registration(image::Registry &registry) {
     sheets.bind(pan,registry);
     check(pan.native_image==aligned.native_image && pan.object.anchor==aligned.object.anchor,
           "camera pan rebuilt the same registration");
+    // A one-texel rim on the outside of the page cannot prove isolation
+    // with an empty separator. Require proof on each axis independently.
+    for(unsigned mode=0;mode<3;++mode) {
+        const int inset=mode==2?2:1;
+        std::array<unsigned,120> opacity{};
+        opacity.fill(128);
+        if(mode==2)for(int i=0;i<12;++i)opacity[i]=opacity[108+i]=0;
+        auto rim=tile(registry,70+mode,12,10,0,0,24,20,20,opacity);
+        rim.object.source=cut.source;
+        rim.object.anchor=cut.anchor;
+        rim.object.billboard=cut.billboard;
+        if(mode==1) {
+            // The top strip is unrelated. The bottom has only a tie.
+            // Neither should leak, even with both vertical guards valid.
+            std::array<std::uint8_t,120> indices{};
+            for(unsigned i=0;i<indices.size();++i)indices[i]=i+1;
+            std::fill_n(indices.begin(),12,32);
+            std::fill_n(indices.begin()+109,5,32);
+            const auto key=scene::ImageSource{180,0,0};
+            registry.upload(key,{12,10,0x13},indices);
+            rim.object.image_source=key;
+            auto t=std::make_shared<image::Texture>(*rim.native_image);
+            t->images[0]=registry.find(key);
+            rim.native_image=t;
+        }
+        rim.object.atlas_cell=std::array{1,inset,10,9-inset};
+        auto mesh=std::make_shared<scene::WorldGeometry>(*quad);
+        for(unsigned i=0;i<4;++i) {
+            const float u=i&1?11.f:1.f,v=float(i&2?10-inset:inset);
+            mesh->vertices[i].local={2*u,2*v,u-v,1};
+            mesh->vertices[i].uv={u,v};
+        }
+        rim.object.geometry=mesh;
+        gpu::detail::QmapSheets test;
+        panel=back;test.bind(panel,registry);
+        test.bind(rim,registry);
+        check(rim.object.anchor==scene::Vector{0,0,30,1},"lost registration on a page boundary");
+        const auto red=[&](int x,int y){return sample(rim,x,y)&255u;};
+        const int last=11-2*inset;
+        for(int x=1;x<=10;++x) {
+            check(red(x,0)==unsigned(20+x+12*(inset-1+(mode==1))),"top strip admission");
+            check(red(x,last)==unsigned(20+x+12*(10-inset-(mode==1))),"bottom strip admission");
+        }
+        for(int y=1;y<last;++y) {
+            const unsigned origin=20+12*(y+inset-1);
+            const unsigned clamp=mode==2?1:0; // six pairs alone cannot prove registration
+            check(red(0,y)==origin+clamp && red(11,y)==origin+11-clamp,"left/right strip admission");
+        }
+        check(red(0,0)!=20 && red(11,last)!=139,"unproven diagonal read");
+    }
     // Two pieces of one cutout can have very different overlap with the
     // same background panel. Here just 23 of 47 opaque samples match, but
     // 23 of the 30 samples actually on that panel match unambiguously.

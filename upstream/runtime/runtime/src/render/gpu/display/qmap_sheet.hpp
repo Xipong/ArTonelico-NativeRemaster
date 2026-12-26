@@ -198,37 +198,62 @@ class QmapSheets {
         return Offset{pair.origin[0]+i%3,pair.origin[1]+i/3};
     }
 
-    // A cutout can have one painted guard column outside its authored
-    // cell. Require an isolated strip of opaque pairs with a clear column
-    // beyond it. Keep the clamped alpha even at the ends of the guard.
-    static Lease guard_columns(const Lease &t,const Cell &cell) {
+    // A painted strip can extend one texel beyond any side of a cutout.
+    // Require a clear separator from the next cell. At the texture boundary
+    // there is no separator to inspect. Require a majority of exact matches
+    // to the registered painting, with better support than repeating the rim.
+    static Lease guard_view(const Lease &t,const Lease &back,const Cell &cell,Offset shift) {
         using namespace hw::native_image;
         const auto [left,top,right,bottom]=cell;
         const unsigned w=right-left+3,h=bottom-top+3;
-        std::array<Edge,2> edges{};
-        for(int i=0;i<2;++i) {
-            const int x=i?right:left,step=i?1:-1;
-            if(unsigned(x+2*step)>=t->width)continue;
-            auto &edge=edges[i];
-            for(int y=top;y<=bottom;++y) {
-                const auto alpha=[&](int u) {
-                    const auto index=t->images[0]->sample(y*t->width+u);
-                    return t->palette->valid.test(index) ? t->palette->entries[index]>>24 : 255u;
+        std::array<Edge,4> edges{}; // left, top, right, bottom
+        for(int side=0;side<4;++side) {
+            const int axis=side%2,along=1-axis,step=side<2?-1:1;
+            const auto extent=axis?t->height:t->width;
+            const int inside=cell[side],outside=inside+step;
+            if(unsigned(outside)>=extent)continue;
+            const bool boundary=unsigned(outside+step)>=extent;
+            auto &edge=edges[side];
+            Edge covered,hits,repeated;
+            for(int i=cell[along];i<=cell[along+2];++i) {
+                const auto sample=[&](int n) {
+                    const auto index=t->images[0]->sample(axis?n*t->width+i:i*t->width+n);
+                    return t->palette->valid.test(index) ? t->palette->entries[index] : 0xffffffffu;
                 };
-                if(alpha(x+2*step)!=0){edge.reset();break;}
-                if(alpha(x)==128 && alpha(x+step)==128)edge.set(y);
+                if(!boundary && (sample(outside+step)>>24)!=0){edge.reset();break;}
+                const auto guard=sample(outside);
+                if((sample(inside)>>24)!=128 || (guard>>24)!=128)continue;
+                if(boundary) {
+                    const unsigned x=(axis?i:outside)+shift[0],y=(axis?outside:i)+shift[1];
+                    if(x<back->width && y<back->height) {
+                        const auto rgba=color(back,x,y);
+                        covered.set(i);
+                        hits.set(i,rgba==guard);
+                        repeated.set(i,rgba==sample(inside));
+                    }
+                }
+                edge.set(i);
             }
             edge&=(edge<<1)|(edge>>1);
+            if(boundary) {
+                const auto overlap=(covered&edge).count(),same=(hits&edge).count();
+                if(overlap*2<=edge.count() || same<8 || same*2<=overlap || same<=(repeated&edge).count())
+                    edge.reset();
+            }
         }
-        if(!edges[0].any() && !edges[1].any())return {};
+        if(std::ranges::none_of(edges,[](const Edge &edge){return edge.any();}))return {};
         auto pixels=std::make_shared<ImagePixels>();
         pixels->revision=publication_revision();
         pixels->samples.resize(w*h);
         for(unsigned v=0;v<h;++v)for(unsigned u=0;u<w;++u) {
-            const auto y=std::clamp(top+int(v)-1,top,bottom);
+            auto y=std::clamp(top+int(v)-1,top,bottom);
             auto x=std::clamp(left+int(u)-1,left,right);
+            // A corner is not proof of a diagonal neighbour. Extend only
+            // one validated edge there and preserve the original alpha.
             if(!u && edges[0][y])--x;
-            if(u+1==w && edges[1][y])++x;
+            else if(u+1==w && edges[2][y])++x;
+            else if(!v && edges[1][x])--y;
+            else if(v+1==h && edges[3][x])++y;
             pixels->samples[v*w+u]=color(t,x,y);
         }
         return direct(std::move(pixels),w,h);
@@ -294,7 +319,7 @@ class QmapSheets {
             if(match==matches_.end()) {
                 if(matches_.size()==128)matches_.erase(matches_.begin());
                 const auto shift=register_cell(t,back,key);
-                matches_.push_back({key,shift,shift?guard_columns(t,cell):Lease{}});
+                matches_.push_back({key,shift,shift?guard_view(t,back,cell,*shift):Lease{}});
                 match=matches_.end()-1;
             }
             if(!match->shift)continue;
