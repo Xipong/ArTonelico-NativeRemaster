@@ -57,7 +57,7 @@ int main() {
     sif::set_reg(1, kPacket);
     ps2::state::Writer out;
     sif::state(out);
-    sif::reset();
+    iop::reset(); // Reinstall host endpoints before restoring their state.
     ps2::state::Reader in(out.out.data(), out.out.size());
     sif::state(in);
     in.require_end();

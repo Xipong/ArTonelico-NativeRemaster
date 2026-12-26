@@ -247,6 +247,8 @@ void stream_checkpoint() {
         check(servers.at(0x80000595u)(9,0x100,sizeof args,0x200,4),"stream command");
         return ps2::load<std::uint32_t>(ps2::g_ram+0x200);
     };
+    check(servers.at(0x80000595u)(8,0x100,16,0x200,4) && scheduled.empty() && !reads && !stores,
+          "seek on an installed file completes without a read or a timer");
     command(5,128,4);command(1,42);
     const auto bytes=saved(true);
     command(5,64,2);
