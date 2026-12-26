@@ -117,6 +117,84 @@ class Profiles(unittest.TestCase):
             self.assertEqual(set(decoded.convert("RGBA").getchannel("A").tobytes()), {0, 128})
         self.assertEqual(dds.read_bytes(), art.encode_bc3(source))
 
+
+    def test_lossless_authored_raw_master_and_mask(self):
+        inputs = self.root / "input"
+        inputs.mkdir()
+        dds = inputs / "123-000008c0.dds"
+        dds.write_bytes(art.encode_bc3(self.image()))
+        master, mask = inputs/"master.png", inputs/"mask.png"
+        rgb = Image.new("RGB",(16,8))
+        rgb.putdata([(i*37%256, (255-i)%256, i*13%256) for i in range(128)])
+        rgb.save(master)
+        alpha = Image.new("L",rgb.size)
+        alpha.putdata([(0,1,63,127,128,129,255)[i%7] for i in range(128)])
+        alpha.save(mask)
+        expected = rgb.copy()
+        expected.putalpha(alpha)
+        output = self.root/"raw"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(art.main(["build","--dds",str(dds),"--scale","2","--dds-format","rgba8",
+                "--master",str(master),"--alpha-mask",str(mask),"--output",str(output)]),0)
+        receipt=json.loads((output/"art-receipt.json").read_text())
+        self.assertEqual(receipt["dds_format"],"RGBA8_UNORM")
+        replacement=output/receipt["dds"]
+        data=replacement.read_bytes()
+        self.assertEqual(data[128:],expected.tobytes())
+        with Image.open(replacement) as decoded:
+            self.assertEqual(decoded.convert("RGBA").tobytes(),expected.tobytes())
+        fields=(output/receipt["style"]).read_text().split()
+        self.assertEqual(fields,["AT1STYLE1",receipt["key"],"16","8","4",
+                                 art.sha(expected.tobytes()),"painted2d"])
+        self.assertEqual(receipt["base_payload_sha256"],fields[5])
+        self.assertEqual(receipt["dds_sha256"],art.sha(data))
+        # Raw output can itself be exported as a source without losing hidden RGB.
+        exported=self.root/"exported"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(art.main(["export","--dds",str(replacement),"--output",str(exported)]),0)
+        with Image.open(exported/"source-rgb.png") as original:
+            self.assertEqual(original.tobytes(),rgb.tobytes())
+        with Image.open(exported/"source-alpha-raw.png") as original:
+            self.assertEqual(original.tobytes(),alpha.tobytes())
+        # Explicit BC3 and implicit default must retain the identical artifact.
+        first, second = self.root/"first", self.root/"second"
+        common=["build","--dds",str(dds),"--scale","2","--master",str(master),"--alpha-mask",str(mask)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(art.main(common+["--output",str(first)]),0)
+            self.assertEqual(art.main(common+["--output",str(second),"--dds-format","bc3"]),0)
+        for file in first.rglob("*"):
+            if file.is_file():
+                self.assertEqual(file.read_bytes(),(second/file.relative_to(first)).read_bytes())
+
+    def test_raw_has_no_block_alignment_constraint(self):
+        inputs = self.root / "input"
+        inputs.mkdir()
+        # A cropped key with 3x3 source dimensions, immutable raw source,
+        # and a one-texel guard around the single artwork interior.
+        dds = inputs / "123-r3x3-00000880.dds"
+        source = Image.new("RGBA",(3,3),(17,19,23,128))
+        source.putpixel((1,1),(3,7,11,0))
+        dds.write_bytes(art.encode_rgba8(source))
+        output = self.root/"raw"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(art.main(["build","--dds",str(dds),"--scale","1","--dds-format","rgba8",
+                "--atlas-regions",str(self.regions([[0,0,3,3]])),"--output",str(output)]),0)
+        receipt=json.loads((output/"art-receipt.json").read_text())
+        self.assertEqual((output/receipt["dds"]).read_bytes()[128:],source.tobytes())
+
+    def test_raw_submission_bound(self):
+        # 8192-axis and 31 MiB rules are distinct; 4096x2048 fits BC3
+        # but not raw (32 MiB), and refusal precedes output publication.
+        inputs=self.root/"input"
+        inputs.mkdir()
+        dds=inputs/"123-000008c0.dds"
+        dds.write_bytes(art.encode_bc3(self.image()))
+        with contextlib.redirect_stderr(io.StringIO()):
+            output=self.root/"oversized"
+            self.assertEqual(art.main(["build","--dds",str(dds),"--scale","512","--dds-format","rgba8",
+                                       "--output",str(output)]),1)
+            self.assertFalse(output.exists())
+
     def test_bad_layout_does_not_publish_partial_pack(self):
         inputs = self.root / "input"
         inputs.mkdir()
