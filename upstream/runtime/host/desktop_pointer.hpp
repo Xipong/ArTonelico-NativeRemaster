@@ -140,10 +140,10 @@ public:
         surface_ = surface;
         surface_history_ticks_=history_ticks_locked(surface.frame);
         surface_geometry_=std::move(geometry);
-        // A surface is usable only in the host context in which it was
-        // published. Regaining focus or restoring a viewport cannot revive the
-        // previous presentation; the native owner must publish it again.
-        surface_admitted_ = allowed() && space_available();
+        // A late source ACK cannot restore input after display loss. Require
+        // a visible image before accepting a new publication in that case.
+        // Startup and independent menus may have no scene history at all.
+        surface_admitted_ = allowed() && space_available() && (!observed_forget_ || shown_scene_);
     }
     // An unchanged native settings page may reach the display before the
     // next ACK is drained. Extend only the already admitted range. Never
