@@ -25,6 +25,8 @@ The [caption fixtures](../../../tests/ui/test_native_battle_captions.py) use the
 
 The battle-result panes retain the original projected right edge while sliding. Only pane sprites and the authenticated item text, separators and numbers get that clip; the separate result ribbon and the rest of the widescreen frame do not. This is a physical raster scissor, not a crop of sprite coordinates or atlas UVs.
 
+The lower statistics list at `0x4a3ee8` enters from x=640. Its seven Type 20 values use the number writer, so clipping the plate sprites alone leaves digits visible to the right of the plate in 16:9. The [HUD source fixture](../../../tests/ui/native_hud_source_cpu.cpp) checks the call at `0x323090` with the first digit at x=700–717 during the slide. The original 4:3 scissor and digit positions stay unchanged.
+
 For [#484](https://github.com/Xipong/ArTonelico-NativeRemaster/issues/484), compare the same animation phase on both systems. The retail party list at `0x4a3c78` draws the EXP value right-aligned at x=244 and the unit at x=246–279 within each row. The subsequent level-up draw uses a 172×42 sprite (`0x49e194`). Its settled x=112–283 already spans both columns of text. The second party column adds 172 to the effect anchor and subtracts it from the widget offset. Check the effect's Y, opacity and duration against the original before changing placement. The horizontal overlap alone follows the retail layout.
 
 [Screen sources](../../../upstream/runtime/runtime/include/at1_screen_source.hpp) publish owned geometry and explicit materials directly. Font, prompt and caption owners keep their source coordinates, alpha, depth and ordering; no scratch packet, GIF walker, register retirement or raw replay owns the result.
