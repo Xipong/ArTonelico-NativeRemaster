@@ -49,7 +49,7 @@ env:
   MOTION_MATERIAL_CASES: >-
     native-pc-materials native-pc-field-local-feedback native-map-interlock
     native-ct24-sprite-interlock native-source-seed-receipt native-world-resource-demand
-    native-unlit-triangles native-hip-snapshot-bounds native-pc-depth-domain
+    native-unlit-triangles native-hip-snapshot-bounds native-pc-depth-domain world-panorama-camera-switch
   MOTION_PROGRAM_CASES: >-
     native-program-closure native-program-immutable-color native-program-init-failure
 
