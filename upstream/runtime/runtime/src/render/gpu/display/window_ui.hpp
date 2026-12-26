@@ -23,6 +23,7 @@ struct WindowLayerPaint {
 
 struct WindowPlan {
     native_video::SceneExtent drawable{};
+    native_video::PixelRect overlay{};
     std::array<WindowDraw,3> draws{}; // carried base, HUD and modal
     std::array<const WindowLayer *,3> layers{};
     unsigned count{};

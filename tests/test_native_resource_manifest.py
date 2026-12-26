@@ -24,6 +24,7 @@ import artonelico_resources as ar
 import asset_registry as registry
 import build_native_resources as producer
 import resource_profile as profile
+from resource_elf_fixture import fake_elf
 
 
 def tim2(seed):
@@ -262,16 +263,7 @@ class NativeResourceManifest(unittest.TestCase):
                    ar.Entry('res/TIM/test/bad.tm2.lzr', 1, 4)]
         rpk = encoded + bytes(2048 - len(encoded)) + b'BAD!'
         (root / 'RPK.BIN').write_bytes(rpk)
-        elf = bytearray(4096);elf[:7] = b'\x7fELF\x01\x01\x01'
-        struct.pack_into('<HHI', elf, 16, 2, 8, 1)
-        struct.pack_into('<I', elf, 28, 52)
-        struct.pack_into('<HHH', elf, 40, 52, 32, 1)
-        struct.pack_into('<8I', elf, 52, 1, 0, 0x100000, 0x100000, len(elf), len(elf), 7, 4096)
-        cursor = 0x600
-        for i, entry in enumerate(entries):
-            name = entry.name.encode() + b'\0';elf[cursor:cursor + len(name)] = name
-            struct.pack_into('<3I', elf, 0x100 + i * 12, 0x100000 + cursor, entry.sector, entry.size)
-            cursor += len(name)
+        elf = fake_elf(entries)
         (root / 'SLPS_256.04').write_bytes(elf)
         (root / 'RPK.ID').write_text(''.join(f'{{ "{e.name}", {e.sector}, {e.size}, }},\n' for e in entries))
         output = self.out / 'catalog.json'

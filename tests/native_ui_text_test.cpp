@@ -690,6 +690,24 @@ int main(int argc,char **argv) {try {
     const auto blob=ui::guest_blob();std::copy(blob.begin(),blob.end(),g_ram+heap);
     check(ui::publish(heap,why),why.c_str());
     check(ui::state.targets[rows].pointer==target_proxy,"static publication must not overwrite the live external pointer");
+    // A translated choice is not a new source, even if the caller can
+    // present exactly the bytes at that address. Refuse before publishing.
+    const auto fresh_source=original_proxy+stride,fresh_pointer=target_proxy+stride;
+    std::copy(stock.begin(),stock.end(),g_ram+fresh_source);
+    std::copy(translated.begin(),translated.end(),g_ram+fresh_pointer);
+    auto refuse=[&](auto source,auto original,auto pointer,auto target) {
+        check(!ui::bind_external(2,source,original,pointer,target,why) &&
+              why=="duplicate UI external alias" && ui::state.targets.size()==rows+1 &&
+              ui::find_source(original_proxy)==rows && ui::find_source(fresh_source)==rows+1,
+              "overlapping choice sources/pointers must not acquire either identity");
+    };
+    refuse(target_proxy,translated,fresh_pointer,translated);
+    refuse(fresh_source,stock,original_proxy,stock);
+    refuse(fresh_source,stock,fresh_source+1,std::span(stock).subspan(1));
+    refuse(fresh_source,stock,target_proxy+2,std::span(translated).subspan(2));
+    refuse(heap,blob.first(1),fresh_pointer,translated);
+    const auto &pinned=ui::state.targets.front();
+    refuse(fresh_source,stock,pinned.source,pinned.original);
     for(unsigned i=1;i<slots;++i)if(!bind(i,i+1))throw std::runtime_error(why);
     check(!bind(slots,slots+1) && why=="UI external generation/binding capacity","independent external slot limit+1 must fail");
     check(ui::state.targets.size()==rows+slots,"independent 4096 live external slots");
@@ -763,6 +781,28 @@ int main(int argc,char **argv) {try {
     check(ui::find_source(original_proxy+slots*stride)==rows+slots-1 && ui::state.targets.size()==rows+slots,
           "reuse must retain the slot index without appending");
     auto c=acquire(original_proxy+slots*stride);release(c,original_proxy+slots*stride);
+    ui::unbind_external(2);ui::unbind_external(3);
+    const auto reused_source=original_proxy+stride;
+    config.guest_blob=target_proxy+stride;
+    config.targets[0].original=stock;config.targets[0].replacement=translated;
+    EventSource choices;choices.choice_targets={0,0};
+    Active event{};event.raw=reused_source;event.generation=slots+2;
+    bool refused=false;
+    try {bind_choices(event,choices);} catch(const std::runtime_error &e) {
+        refused=std::string_view(e.what())=="duplicate UI external alias";
+    }
+    check(refused && ui::find_source(reused_source)==ui::state.targets.size(),
+          "a refusal must roll back earlier choices before publishing any pointers");
+    check(bind(1,event.generation) && bind(2,event.generation),"rebind a whole choice generation");
+    ui::unbind_external(event.generation);
+    check(ui::find_source(reused_source)==ui::state.targets.size() &&
+          ui::find_source(reused_source+stride)==ui::state.targets.size() &&
+          ui::find_source(original_proxy)==rows,"revoke only the selected generation");
+    ui::retire_replaced_heap();
+    check(ui::state.targets.size()==rows && bind(0,1) && ui::find_source(original_proxy)==rows,
+          "restored heap retained old choices or slot indices");
+    std::copy(blob.begin(),blob.end(),g_ram+original_proxy);
+    check(!ui::publish(original_proxy,why),"published over a live choice");
     std::cout<<"UI_CAPACITY static="<<rows<<" published_bytes="<<published<<" external="<<slots
              <<" exact_readback=PASS early_late_metrics=PASS source_drift=PASS revoke_reuse=PASS\n";
 #elif defined(UI_TEST_NEMO_LABELS)
@@ -820,7 +860,7 @@ int main(int argc,char **argv) {try {
     check(!ui::publish(0xe00001,why),"unaligned publication");
     check(ui::publish(0xe00000,why),why.c_str());
     check(ui::state.targets.back().pointer==0x1770000,"late UI publication stole an external generation's target");
-    ui::unbind_external(1005);ui::state.targets.pop_back(); // isolate later row census
+    ui::unbind_external(1005);ui::state.targets.pop_back();ui::state.external_slots.clear(); // isolate later row census
     Bytes originals;for(auto &t:ui::state.targets)originals.insert(originals.end(),t.original.begin(),t.original.end());
     unsigned measured=0,drawn=0,draw_packets=0;
     for(auto &t:ui::state.targets) {

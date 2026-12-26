@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 import tempfile
 import struct
+from resource_elf_fixture import fake_elf
 from test_native_resource_manifest import producer, ar, package_fixture
 
 class NativeDiscResources(unittest.TestCase):
@@ -23,7 +24,7 @@ class NativeDiscResources(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.expected, self.receipt, self.members, self.pack, self.source, self.refs, _ = package_fixture(self.root/'assets', 2)
         self.elf = self.root/'boot.elf'
-        self.elf.write_bytes(b'synthetic ELF')
+        self.elf.write_bytes(fake_elf([self.source]))
         self.iso = self.root/'source.iso'
         def record(name, sector, size):
             row = bytearray(34 + len(name))
@@ -47,7 +48,7 @@ class NativeDiscResources(unittest.TestCase):
             image.seek(10000 * 2048 + self.source.offset)
             image.write(self.pack)
         self.stack = contextlib.ExitStack(); self.addCleanup(self.stack.close)
-        self.stack.enter_context(patch.object(producer, 'bound_elf', return_value=self.elf.read_bytes()))
+        self.stack.enter_context(patch.object(producer, 'bound_elf', return_value=ar.ElfImage(self.elf.read_bytes())))
         self.stack.enter_context(patch.object(ar, 'read_retail_index', return_value=[]))
         self.stack.enter_context(patch.object(producer.registry, 'fp_tables', return_value=[(17,self.source,0,0x200,self.members)]))
     def build(self):

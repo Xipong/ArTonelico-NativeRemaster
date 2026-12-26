@@ -11,6 +11,8 @@ import sys
 import tempfile
 import unittest
 
+from resource_elf_fixture import fake_elf
+
 TOOL = Path(__file__).resolve().parents[1] / "tools/artonelico_resources.py"
 spec = importlib.util.spec_from_file_location("artonelico_resources", TOOL)
 at = importlib.util.module_from_spec(spec)
@@ -32,21 +34,6 @@ def event(raw=b"\x82\x60\0", choices=(b"\x82\x61\0",), padding_byte=0xA5):
     return data
 
 
-def fake_elf(entries, table=0x100, base=0x100000):
-    data = bytearray(0x1000)
-    data[:6] = b"\x7fELF\x01\x01"
-    struct.pack_into("<I", data, 28, 52)
-    struct.pack_into("<HH", data, 42, 32, 1)
-    struct.pack_into("<8I", data, 52, 1, 0, base, base, len(data), len(data), 7, 4096)
-    cursor = 0x600
-    for i, entry in enumerate(entries):
-        name = entry.name.encode("ascii") + b"\0"
-        data[cursor:cursor+len(name)] = name
-        struct.pack_into("<3I", data, table+i*12, base+cursor, entry.sector, entry.size)
-        cursor += len(name)
-    return bytes(data)
-
-
 def synthetic_root(root):
     payload = event()
     second = event("テスト".encode("cp932") + b"\0", ())
@@ -56,6 +43,60 @@ def synthetic_root(root):
     (root/"RPK.ID").write_text("".join(f'\t{{ "{e.name}", {e.sector}, {e.size}, }},\n' for e in entries), encoding="ascii")
     (root/"SLPS_256.04").write_bytes(fake_elf(entries))
     return entries
+
+
+class ElfSourceTests(unittest.TestCase):
+    entries = [at.Entry("Event/start.evd", 0, 20), at.Entry("Event/end.evd", 1, 12)]
+
+    def test_exact_mappings_and_nonempty_spans(self):
+        raw = fake_elf(self.entries, base=0x700000)
+        image = at.ElfImage(raw)
+        self.assertEqual(image.address(0x120, 10), 0x700120)
+        self.assertEqual(image.offset(0x700fff, 1), 0xfff)
+        self.assertEqual(at.read_fp_index(image, 0x100, 2, 4096), at.read_elf_index(raw, 4096))
+        for start, size in ((-1, 1), (0, 0), (False, 1), (1, True), (0xfff, 2)):
+            with self.subTest(start=start, size=size), self.assertRaises(ValueError):
+                image.address(start, size)
+        with self.assertRaises(at.FormatError):
+            at.read_elf_index(raw, 4096, [])
+
+    def test_alias_or_bss_shadow_is_rejected_at_admission(self):
+        for offset, base, size in ((0x700, 0x110000, 32), (0xa00, 0x100600, 32),
+                                   (0xa00, 0x100600, 0), (0xa00, 0x1008ff, 1)):
+            data = bytearray(fake_elf(self.entries))
+            struct.pack_into("<H", data, 44, 2)
+            struct.pack_into("<II", data, 52+16, 0x800, 0x900)
+            struct.pack_into("<8I", data, 84, 1, offset, base, base, size, 32, 7, 1)
+            with self.subTest(offset=offset, base=base, size=size), self.assertRaisesRegex(ValueError, "overlap"):
+                at.ElfImage(data)
+
+    def test_table_and_name_scans_are_local_to_each_segment(self):
+        data = bytearray(fake_elf(self.entries))
+        struct.pack_into("<H", data, 44, 2)
+        struct.pack_into("<8I", data, 52, 1, 0x100, 0x200000, 0, 24, 24, 7, 1)
+        struct.pack_into("<8I", data, 84, 1, 0x600, 0x100600, 0, 128, 128, 7, 1)
+        data[0x5ff] = ord("z")  # not part of the mapped name
+        before = at.read_elf_index(data, 4096, self.entries)
+        self.assertEqual([row.name for row in before], [row.name for row in self.entries])
+        # File-adjacent rows at unrelated virtual addresses are two fragments.
+        struct.pack_into("<H", data, 44, 3)
+        struct.pack_into("<II", data, 52+16, 12, 12)
+        struct.pack_into("<8I", data, 116, 1, 0x10c, 0x300000, 0, 12, 12, 7, 1)
+        for expected in (self.entries, None):
+            with self.subTest(expected=expected), self.assertRaises(at.FormatError):
+                at.read_elf_index(data, 4096, expected)
+
+    def test_resource_names_and_tables_cannot_escape_mapped_data(self):
+        # The file still contains the bytes. Cut just the last terminator
+        # out of PT_LOAD, or move the table to the non-loaded file tail.
+        for table, limit in ((0x100, 0x600 + sum(len(e.name)+1 for e in self.entries)-1),
+                             (0x900, 0x800)):
+            data = bytearray(fake_elf(self.entries, table=table))
+            struct.pack_into("<I", data, 52+16, limit)
+            with self.subTest(table=table), self.assertRaises(at.FormatError):
+                at.read_elf_index(data, 4096, self.entries)
+            with self.subTest(table=table), self.assertRaises(at.FormatError):
+                at.read_fp_index(data, table, 2, 4096)
 
 
 class CompressionTests(unittest.TestCase):

@@ -17,16 +17,19 @@ import re
 import struct
 import sys
 import unicodedata
-# Keep explicit spec_from_file_location consumers independent of sys.path.
-def _load_lzr_codec():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('at1_lzr', Path(__file__).with_name('at1_lzr.py'))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.decompress_lzr
 
+if __package__:
+    from .at1_lzr import decompress_lzr as _decode_lzr
+    from .game_source_bindings import ElfImage
+else:
+    # Also support launching by absolute path via spec_from_file_location.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from at1_lzr import decompress_lzr as _decode_lzr
+        from game_source_bindings import ElfImage
+    finally:
+        sys.path.pop(0)
 
-_decode_lzr = _load_lzr_codec()
 
 SECTOR = 2048
 CATALOG_FORMAT = "artonelico-source-catalog-v1"
@@ -105,23 +108,6 @@ def read_id(data: bytes, rpk_size: int) -> list[Entry]:
     return validate_index(entries, rpk_size)
 
 
-def elf_segments(data: bytes) -> list[tuple[int, int, int]]:
-    if len(data) < 52 or data[:6] != b"\x7fELF\x01\x01":
-        raise FormatError("Expected little-endian ELF32")
-    phoff = struct.unpack_from("<I", data, 28)[0]
-    entsize, count = struct.unpack_from("<HH", data, 42)
-    if entsize < 32 or phoff + entsize * count > len(data):
-        raise FormatError("Invalid ELF program headers")
-    result = []
-    for i in range(count):
-        typ, off, va, _, size, *_ = struct.unpack_from("<8I", data, phoff + entsize * i)
-        if typ == 1:
-            if off + size > len(data):
-                raise FormatError("ELF load segment out of bounds")
-            result.append((off, va, size))
-    return result
-
-
 def _retail_entries(bank):
     from install_rpk_assets import ELF_TABLE_OFFSET
     return [Entry(name, offset // SECTOR, size, ELF_TABLE_OFFSET + ordinal * 12)
@@ -144,52 +130,55 @@ def read_elf_index(data: bytes, rpk_size: int, expected: list[Entry] | None = No
     With RPK.ID, require exactly one complete matching table. Without it, use a
     unique longest contiguous candidate; this is discovery, not a universal ABI.
     """
-    segments = elf_segments(data)
+    if expected is not None and not expected:
+        raise FormatError("Empty RPK.ID index")
+    try:
+        image = ElfImage(data)
+    except ValueError as exc:
+        raise FormatError(str(exc)) from exc
     names = {}
-    for match in re.finditer(rb"[A-Za-z0-9_./-]+\x00", data):
-        raw = match[0][:-1]
-        if b"/" not in raw:
-            continue
-        name = raw.decode("ascii")
-        try:
-            safe_name(name)
-        except FormatError:
-            continue
-        for off, va, size in segments:
-            if off <= match.start() < off + size:
-                names[va + match.start() - off] = name
-    valid = {}
-    for off in range(0, len(data) - 11, 4):
-        ptr, sector, size = struct.unpack_from("<3I", data, off)
-        if ptr in names and size > 0 and sector * SECTOR + size <= rpk_size:
-            valid[off] = Entry(names[ptr], sector, size, off)
-    if expected is not None:
-        matches = []
-        first = expected[0]
-        for off, entry in valid.items():
-            if (entry.name, entry.sector, entry.size) != (first.name, first.sector, first.size):
+    pattern = re.compile(rb"[A-Za-z0-9_./-]+\x00")
+    for start, va, length in image.segments:
+        for match in pattern.finditer(image.data, start, start + length):
+            raw = match[0][:-1]
+            if b"/" not in raw:
                 continue
-            run = [valid.get(off + 12 * i) for i in range(len(expected))]
-            if all(a is not None and (a.name, a.sector, a.size) == (b.name, b.sector, b.size)
-                   for a, b in zip(run, expected)):
-                matches.append(run)
-        if len(matches) != 1:
-            raise FormatError(f"RPK.ID/ELF index mismatch or ambiguity ({len(matches)} matches)")
-        return validate_index(matches[0], rpk_size)
-    runs = []
-    for off in sorted(valid):
-        if off - 12 in valid:
-            continue
-        run = []
-        cursor = off
-        while cursor in valid:
-            run.append(valid[cursor])
-            cursor += 12
-        if len(run) >= 2:
             try:
-                runs.append(validate_index(run, rpk_size))
+                names[va + match.start() - start] = safe_name(raw.decode("ascii"))
             except FormatError:
-                pass
+                continue
+
+    # A pointer can refer to a name in another segment. A contiguous table
+    # cannot continue there, even when the file offsets happen to be adjacent.
+    runs = []
+    for start, _, length in image.segments:
+        valid = {}
+        for off in range((start + 3) & ~3, start + length - 11, 4):
+            ptr, sector, size = struct.unpack_from("<3I", image.data, off)
+            if ptr in names and size > 0 and sector * SECTOR + size <= rpk_size:
+                valid[off] = Entry(names[ptr], sector, size, off)
+        for off, entry in valid.items():
+            if expected is not None:
+                first = expected[0]
+                if (entry.name, entry.sector, entry.size) != (first.name, first.sector, first.size):
+                    continue
+                run = [valid.get(off + 12 * i) for i in range(len(expected))]
+                if all(a is not None and (a.name, a.sector, a.size) == (b.name, b.sector, b.size)
+                       for a, b in zip(run, expected)):
+                    runs.append(run)
+            elif off - 12 not in valid and off + 12 in valid:
+                run = []
+                while off in valid:
+                    run.append(valid[off])
+                    off += 12
+                try:
+                    runs.append(validate_index(run, rpk_size))
+                except FormatError:
+                    pass
+    if expected is not None:
+        if len(runs) != 1:
+            raise FormatError(f"RPK.ID/ELF index mismatch or ambiguity ({len(runs)} matches)")
+        return validate_index(runs[0], rpk_size)
     if not runs:
         raise FormatError("No plausible ELF resource table")
     longest = max(map(len, runs))
@@ -199,27 +188,23 @@ def read_elf_index(data: bytes, rpk_size: int, expected: list[Entry] | None = No
     return winners[0]
 
 
-def read_fp_index(elf: bytes, table_offset: int, count: int, pack_size: int) -> list[Entry]:
+def read_fp_index(elf: bytes | ElfImage, table_offset: int, count: int, pack_size: int) -> list[Entry]:
     """FP tables live in this build's ELF too; caller supplies evidenced bounds."""
-    segments = elf_segments(elf)
-    if table_offset < 0 or count < 1 or table_offset + count * 12 > len(elf):
-        raise FormatError("FP table outside ELF")
+    if type(count) is not int or count < 1:
+        raise FormatError("Invalid FP member count")
     entries = []
-    for index in range(count):
-        off = table_offset + index * 12
-        ptr, sector, size = struct.unpack_from("<3I", elf, off)
-        string_off = next((o + ptr - va for o, va, n in segments if va <= ptr < va + n), None)
-        if string_off is None:
-            raise FormatError("FP name pointer outside ELF load segment")
-        segment_remaining = next(n - (ptr - va) for o, va, n in segments if va <= ptr < va + n)
-        end = elf.find(b"\0", string_off, string_off + min(260, segment_remaining))
-        if end < 0:
-            raise FormatError("Unterminated FP member name")
-        try:
-            name = elf[string_off:end].decode("ascii")
-        except UnicodeDecodeError as exc:
-            raise FormatError("Non-ASCII FP member name") from exc
-        entries.append(Entry(name, sector, size, off))
+    try:
+        image = ElfImage(elf) if isinstance(elf, (bytes, bytearray, memoryview)) else elf
+        image.address(table_offset, count * 12)
+        for index in range(count):
+            off = table_offset + index * 12
+            ptr, sector, size = struct.unpack_from("<3I", image.data, off)
+            name = image.cstring(ptr, 260)[:-1].decode("ascii")
+            entries.append(Entry(name, sector, size, off))
+    except UnicodeDecodeError as exc:
+        raise FormatError("Non-ASCII FP member name") from exc
+    except ValueError as exc:
+        raise FormatError(str(exc)) from exc
     return validate_index(entries, pack_size)
 
 

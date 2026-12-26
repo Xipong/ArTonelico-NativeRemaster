@@ -1,4 +1,4 @@
-#include "display/state.hpp"
+#include "display/window_ui.hpp"
 
 #include <cassert>
 #include <cstring>
@@ -98,6 +98,26 @@ int main() {
     fail_group=false;
     gpu::set_overlay(large.data(),1024,512,0,0);
     assert(o.on && o.width==1024 && o.height==512 && o.capacity==2u<<20 && buffers==2 && groups==1);
+    // Resize without a new upload. A panel touching the outside edge must
+    // not draw a one-pixel stripe or invalidate a reusable scene paint.
+    gpu::set_overlay(large.data(),1024,512,100,50);
+    const auto recorded=uploads;
+    gpu::VisualSceneOutput::SampledImage image;
+    image.paint_serial=1;
+    const auto verify=[&](unsigned width,unsigned height,ps2::native_video::PixelRect expected) {
+        const auto plan=detail::plan_window_ui({}, {0,0,int(width),int(height)}, {width,height});
+        assert(plan.overlay==expected);
+        const ps2::native_video::BlitParams params{width,height,width,height,0};
+        const auto tag=detail::visual::blit_tag(image,params,plan);
+        assert(bool(tag)==expected.empty() && uploads==recorded);
+    };
+    verify(100,300,{});
+    verify(300,50,{});
+    verify(80,40,{});
+    verify(101,51,{100,50,1,1});
+    verify(200,150,{100,50,100,100});
+    verify(1280,720,{100,50,1024,512});
+    assert(o.width==1024 && o.height==512 && o.on);
     auto count=uploads;
     gpu::set_overlay(&white,UINT32_MAX,UINT32_MAX,0,0);
     assert(!o.on && uploads==count);

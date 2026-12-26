@@ -73,6 +73,7 @@ RUNTIME = CORE + (
     "tests/test_review_dialogue.py",
     "tests/test_native_text_plan.py",
     "tests/ui/test_native_settings_schema.py",
+    "tests/ui/test_native_pc_window.py::NativePcWindow::test_retail_chrome_glyph_canvas_and_source_hit_bounds",
     "tests/input/test_native_input_protocol.py",
     "tests/input/test_native_input_events.py::test_live_and_recorded_controller_ticks",
     "tests/input/test_input_contracts.py::test_pointer_presentation_retirement",

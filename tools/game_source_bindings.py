@@ -328,33 +328,49 @@ class ElfImage:
         ehsize, entsize, count = struct.unpack_from('<HHH', data, 40)
         if ehsize != 52 or entsize != 32 or not 0 < count <= 64 or phoff < 52 or phoff + count * entsize > len(data):
             raise ValueError('ELF program header bounds')
-        segments, memory_end = [], 0
+        segments, memory_spans = [], []
         for i in range(count):
             kind, offset, address, _, size, memory, _, _ = struct.unpack_from('<8I', data, phoff + i * entsize)
             if kind != 1:
                 continue
             if size > memory or offset + size > len(data) or address + memory > address_limit:
                 raise ValueError('ELF PT_LOAD bounds')
+            # A source byte must have a unique guest identity in both
+            # directions. A later load (even just its BSS) cannot shadow
+            # any part of an earlier span, including the last NUL.
+            if size and any(n and offset < start + n and start < offset + size
+                            for start, _, n in segments):
+                raise ValueError('overlapping ELF PT_LOAD file spans')
+            if memory and any(address < end and start < address + memory
+                              for start, end in memory_spans):
+                raise ValueError('overlapping ELF PT_LOAD memory spans')
+            if memory:
+                memory_spans.append((address, address + memory))
             segments.append((offset, address, size))
-            memory_end = max(memory_end, address + memory)
         if not segments:
             raise ValueError('ELF has no loadable segment')
-        self.data, self.segments = data, segments
-        self._memory_end = memory_end
+        self.data, self.segments = data, tuple(segments)
+        self._memory_end = max((end for _, end in memory_spans), default=0)
 
     @property
     def memory_end(self):
         """Exclusive end of validated PT_LOAD memory spans, including BSS."""
         return self._memory_end
 
-    def offset(self, address, size):
-        if type(address) is not int or type(size) is not int or address < 0 or size <= 0:
+    def _map(self, start, size, source):
+        if type(start) is not int or type(size) is not int or start < 0 or size <= 0:
             raise ValueError('invalid source span')
-        offsets = [off + address - va for off, va, length in self.segments
-                   if va <= address and address + size <= va + length]
-        if len(offsets) != 1:
-            raise ValueError(f'source span is not in exactly one file-backed PT_LOAD: {address:08X}+{size}')
-        return offsets[0]
+        for segment in self.segments:
+            delta = start - segment[source]
+            if 0 <= delta and delta + size <= segment[2]:
+                return segment[1 - source] + delta, segment[2] - delta
+        raise ValueError(f'source span is not in exactly one file-backed PT_LOAD: {start:08X}+{size}')
+
+    def offset(self, address, size):
+        return self._map(address, size, 1)[0]
+
+    def address(self, offset, size):
+        return self._map(offset, size, 0)[0]
 
     def read(self, address, size):
         offset = self.offset(address, size)
@@ -368,11 +384,9 @@ class ElfImage:
             raise ValueError('invalid C-string bound')
         # Source text must remain in one file-backed mapping up to and including
         # its terminator; BSS, cross-segment strings and aliases are not sources.
-        offset = self.offset(address, 1)
-        length = next(size - (address - va) for _, va, size in self.segments
-                      if va <= address < va + size)
+        offset, length = self._map(address, 1, 1)
         raw = self.data[offset:offset + min(maximum, length)]
         end = raw.find(b'\0')
         if end < 0:
             raise ValueError('unterminated source C-string')
-        return self.read(address, end + 1)
+        return raw[:end + 1]

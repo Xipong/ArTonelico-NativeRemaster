@@ -16,13 +16,9 @@ void request_surface_recovery(SurfaceRecovery request) {
         observed,request,std::memory_order_release,std::memory_order_relaxed)) {}
 }
 
-void note_surface_acquire(unsigned status) {
-    if (status==At1VkSurfaceGetCurrentTextureStatus_Lost)
-        request_surface_recovery(SurfaceRecovery::surface);
-    else if (status==At1VkSurfaceGetCurrentTextureStatus_Outdated ||
-             status==At1VkSurfaceGetCurrentTextureStatus_Error ||
-             status==At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal)
-        request_surface_recovery(SurfaceRecovery::swapchain);
+void revoke_display_input() {
+    desktop_input::pointer_bridge().forget_scene();
+    at1::window_ui::reset_presented();
 }
 
 bool require_presented(At1VkStatus status, const char *route, std::uint64_t frame) {
@@ -31,6 +27,7 @@ bool require_presented(At1VkStatus status, const char *route, std::uint64_t fram
     if (status==At1VkStatus_Outdated || status==At1VkStatus_SurfaceLost) {
         // Present consumed this image. Retire this attempt negatively and let
         // the render owner recover after the submit worker releases its job.
+        if (status==At1VkStatus_SurfaceLost) revoke_display_input();
         request_surface_recovery(status==At1VkStatus_SurfaceLost ?
             SurfaceRecovery::surface : SurfaceRecovery::swapchain);
         std::fprintf(stderr,"[gpu] surface recovery requested: route=%s frame=%llu status=%u\n",
@@ -213,12 +210,9 @@ void collect_surface_replacement() {
 
 void configure_surface() {
     require_live_device();
-    if (surface_worker) {
-        // A returned Present still has a receipt until collect_display.
-        // Keep the request pending while the driver or its receipt owns WSI.
-        if (!surface_worker->can_update()) return;
-        if (const auto status = surface_worker->acquired_status()) note_surface_acquire(*status);
-    }
+    // Keep recovery pending until every returned Present or failed
+    // acquisition has been consumed by the render owner.
+    if (surface_worker && !surface_worker->can_update()) return;
     const auto recovery = g_surface_recovery.exchange(SurfaceRecovery::none, std::memory_order_acq_rel);
     if (recovery == SurfaceRecovery::surface) {
         surface_worker->replace(std::exchange(g_surface, nullptr), g_instance, g_native_surface_descriptor,tail_trace::source_frame);
@@ -417,7 +411,16 @@ const char *acquire_status_name(unsigned status) {
 // acquisition can reuse the same swapchain, even after repeated timeouts.
 
 void note_acquire(unsigned status, double ms) {
-    note_surface_acquire(status);
+    // Timeout retains the visible image. Occlusion and surface loss leave
+    // no visible camera or HUD, but do not consume the next source ACK.
+    if (status==At1VkSurfaceGetCurrentTextureStatus_Occluded || status==At1VkSurfaceGetCurrentTextureStatus_Lost)
+        revoke_display_input();
+    if (status==At1VkSurfaceGetCurrentTextureStatus_Lost)
+        request_surface_recovery(SurfaceRecovery::surface);
+    else if (status==At1VkSurfaceGetCurrentTextureStatus_Outdated ||
+             status==At1VkSurfaceGetCurrentTextureStatus_Error ||
+             status==At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal)
+        request_surface_recovery(SurfaceRecovery::swapchain);
     const bool success = status == At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal ||
                          status == At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal;
     if (success && ms <= 500.0) return;

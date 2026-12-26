@@ -22,6 +22,7 @@ namespace desktop_input {
 struct SettingsKeyboardScope {
     std::uint32_t header{};
     std::uint64_t epoch{};
+    bool preview{}, recovery{};
     bool operator==(const SettingsKeyboardScope &) const = default;
 };
 class KeyboardNavigation {
@@ -53,9 +54,11 @@ public:
     }
     bool take_settings_finish(SettingsKeyboardScope settings) {
         std::lock_guard lock(mutex_);
-        if(!finish_pending_ || settings_!=settings)return false;
+        if(!finish_pending_ || settings_.header!=settings.header || settings_.epoch!=settings.epoch)return false;
+        // An ordinary edit can settle before Escape. A rollback changes what
+        // Escape would do, so consume the old press without acting on it.
         finish_pending_=false;
-        return true;
+        return settings_==settings;
     }
     bool fresh(std::uint64_t frame) const {
         const auto granted=frame_.load(std::memory_order_relaxed);
@@ -127,18 +130,23 @@ public:
             geometry.reset();
         }
         const bool new_context = !surface.generation || surface.kind != surface_.kind ||
-            surface.space != surface_.space || surface.scene_pointer != surface_.scene_pointer;
+            surface.space != surface_.space || surface.scene_pointer != surface_.scene_pointer ||
+            !same_action_map(surface_geometry_,geometry);
+        // A retained menu can lose Back or wheel support while an activation
+        // is in flight. Revoke only the affected commands in both queues.
         retire_commands(new_context || surface.generation != surface_.generation,
                         new_context || surface.drag_owner != surface_.drag_owner ||
-                            (surface.drag_owner && surface.drag_regions != surface_.drag_regions));
+                            (surface.drag_owner && surface.drag_regions != surface_.drag_regions),
+                        surface_.can_cancel && !surface.can_cancel,
+                        surface_.can_adjust != surface.can_adjust);
         if (surface_.can_hover && !surface.can_hover) retire_hover_locked();
         surface_ = surface;
         surface_history_ticks_=history_ticks_locked(surface.frame);
         surface_geometry_=std::move(geometry);
-        // A surface is usable only in the host context in which it was
-        // published. Regaining focus or restoring a viewport cannot revive the
-        // previous presentation; the native owner must publish it again.
-        surface_admitted_ = allowed() && space_available();
+        // A late source ACK cannot restore input after display loss. Require
+        // a visible image before accepting a new publication in that case.
+        // Startup and independent menus may have no scene history at all.
+        surface_admitted_ = allowed() && space_available() && (!observed_forget_ || shown_scene_);
     }
     // An unchanged native settings page may reach the display before the
     // next ACK is drained. Extend only the already admitted range. Never
@@ -155,6 +163,12 @@ public:
             !fresh(next))return false;
         surface_.equivalent_through=static_cast<std::uint32_t>(next);
         return true;
+    }
+    // Native input supersedes both queues. Keep the acknowledged picture
+    // available for the next physical event, even without another Present.
+    void discard_commands(std::uint64_t generation) {
+        auto lock=lock_input();
+        if (generation && generation==surface_.generation) retire_commands();
     }
     void clear() {
         auto lock=lock_input();
@@ -204,7 +218,7 @@ public:
     }
     bool image_current(const GeometryReceipt &image) {
         auto lock=lock_input();
-        return image && (image==shown_geometry_ || same_visible_ui(image,shown_geometry_)) && allowed() &&
+        return image && same_action_map(image,shown_geometry_) && allowed() &&
             image->identity.viewport==environment_.viewport_revision;
     }
     bool image_fresh(std::uint64_t frame,std::uint64_t source) {
@@ -251,7 +265,7 @@ public:
         auto lock=lock_input();
         int nx=0,ny=0;
         if(!window_point(x,y,scene,revision,nx,ny)) { retire_hover_locked(); return {true,0,0}; }
-        const int steps=resolve(surface_.kind==SurfaceKind::none ? 0 : epoch_);
+        const int steps=resolve(surface_.kind==SurfaceKind::none ? 0 : wheel_epoch_);
         return steps ? wheel_locked(frame,nx,ny,steps) : PointerResult{true,0,0};
     }
     PointerResult wheel_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,int steps) {
@@ -333,7 +347,7 @@ public:
     }
     bool take(std::uint64_t frame, std::uint64_t generation, PointerCommand &out, bool scroll_only = false) {
         return take_if(frame,generation,out,[scroll_only](PointerAction action) {
-            return !scroll_only || action==PointerAction::increment || action==PointerAction::decrement;
+            return !scroll_only || is_wheel(action);
         });
     }
     template<std::predicate<PointerAction> Accept>
@@ -366,7 +380,7 @@ public:
     }
 private:
     std::uint32_t captured_target_{};
-    std::uint64_t gesture_{},epoch_{},hover_epoch_{};
+    std::uint64_t gesture_{},activate_epoch_{},cancel_epoch_{},wheel_epoch_{},hover_epoch_{};
     bool allowed() const {return environment_.published && environment_.focused && environment_.viewport_revision;}
     bool space_available() const {
         return surface_.space==PointerSpace::source_scene ||
@@ -374,11 +388,16 @@ private:
              environment_.client_width>0 && environment_.client_height>0 &&
              environment_.drawable_width>0 && environment_.drawable_height>0);
     }
+    static bool is_wheel(PointerAction action) {
+        return action==PointerAction::increment || action==PointerAction::decrement;
+    }
     // Clicks belong to one surface publication. A slider gesture can span
     // redraws until its source owner, hit region or coordinate space changes.
     std::uint64_t command_epoch(PointerAction action) const {
         if (action == PointerAction::hover) return hover_epoch_;
-        return action == PointerAction::position ? gesture_ : epoch_;
+        if (action == PointerAction::cancel) return cancel_epoch_;
+        if (is_wheel(action)) return wheel_epoch_;
+        return action == PointerAction::position ? gesture_ : activate_epoch_;
     }
     // Hover is replaceable motion. A newer point, a click or another input
     // device retires it even if the ordered host dispatcher still holds it.
@@ -386,9 +405,11 @@ private:
         ++hover_epoch_;
         if (size_ && queued(size_-1).action == PointerAction::hover) --size_;
     }
-    void retire_commands(bool clicks = true, bool drag = true) {
-        if (!clicks && !drag) return;
-        if (clicks) { ++epoch_; retire_hover_locked(); }
+    void retire_commands(bool clicks = true, bool drag = true, bool cancel = false, bool wheel = false) {
+        if (!clicks && !drag && !cancel && !wheel) return;
+        if (clicks) { ++activate_epoch_; retire_hover_locked(); }
+        if (clicks || cancel) ++cancel_epoch_;
+        if (clicks || wheel) ++wheel_epoch_;
         if (drag) {
             captured_target_ = 0;
             ++gesture_;
@@ -398,7 +419,9 @@ private:
         } else {
             unsigned keep = 0;
             for (unsigned i = 0; i < size_; ++i) {
-                if (queued(i).action == PointerAction::position ? drag : clicks) continue;
+                const auto action = queued(i).action;
+                if (action == PointerAction::position ? drag : clicks) continue;
+                if ((cancel && action == PointerAction::cancel) || (wheel && is_wheel(action))) continue;
                 if (keep != i) queued(keep) = queued(i);
                 ++keep;
             }
@@ -421,8 +444,7 @@ private:
         if (surface_.scene_pointer==ScenePointer::none) return false;
         return action==PointerAction::activate || action==PointerAction::hover ||
             (action==PointerAction::cancel && surface_.scene_pointer==ScenePointer::battle_targets) ||
-            (surface_.scene_pointer!=ScenePointer::field &&
-             (action==PointerAction::increment || action==PointerAction::decrement));
+            (surface_.scene_pointer!=ScenePointer::field && is_wheel(action));
     }
     void emit_scene_pick(PointerAction action,std::uint64_t frame,int x,int y) {
         const auto shown=shown_scene_ ? shown_scene_ : surface_.frame;
@@ -460,6 +482,11 @@ private:
     bool admitted() const {
         return surface_admitted_ && allowed() && space_available() && surface_.kind!=SurfaceKind::none && surface_.generation;
     }
+    // A redraw can replace the color or source frame without changing any
+    // action. Surfaces without a renderer receipt use their own generation.
+    static bool same_action_map(const GeometryReceipt &a,const GeometryReceipt &b) {
+        return a==b || same_visible_ui(a,b);
+    }
     bool field_cancel_available() const {
         // Stopping a current walk has no spatial hit to prove.
         return surface_.scene_pointer==ScenePointer::field && surface_.can_cancel && admitted();
@@ -469,7 +496,7 @@ private:
         if (surface_.equivalent_through)
             return surface_.frame<=shown_scene_ && shown_scene_<=surface_.equivalent_through;
         if (surface_geometry_)
-            return (surface_geometry_==shown_geometry_ || same_visible_ui(surface_geometry_,shown_geometry_)) &&
+            return same_action_map(surface_geometry_,shown_geometry_) &&
                 surface_geometry_->identity.viewport==environment_.viewport_revision &&
                 surface_geometry_->identity.source==surface_.frame;
         if (surface_.scene_pointer==ScenePointer::field && field_scene_current_locked(surface_.frame)) return true;

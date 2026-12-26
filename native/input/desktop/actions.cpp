@@ -69,11 +69,11 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
             } else if (popup->binding!=extra_binding(ram) || std::uint64_t(sp)+96!=o ||
                        ret!=0x2d42b4 || ram.u32(sp+40)!=0x13cd18) return original;
         }
-        desktop_input::PointerCommand command;
         if (original || native_pad_activity(ram)) {
-            while (transport_.take(frame_,menu_surface_,command)) {}
+            transport_.discard_commands(menu_surface_);
             return original;
         }
+        desktop_input::PointerCommand command;
         // Extra and its viewer popups have a native Back branch at 11E900.
         // Keep RMB in the live mailbox across the preceding Confirm read.
         if (cancelling) {
@@ -173,8 +173,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
         // Preserve the native edge/held navigation before touching focus. A
         // queued pointer command must not replace Cancel or replay afterwards.
         if (original || native_pad_activity(ram)) {
-            desktop_input::PointerCommand discarded{};
-            for(unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,discarded);++n) {}
+            transport_.discard_commands(menu_surface_);
             return original;
         }
         if (!image_fresh(choice_presented_.frame)) {
@@ -196,8 +195,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
     // A native edge must discard a queued cancel before an early confirm return.
     if (owner_==Owner::main_menu && (original || native_pad_activity(ram))) {
         main_cancel_pending_=false; main_cancel_image_={};
-        desktop_input::PointerCommand discarded{};
-        for(unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,discarded);++n) {}
+        transport_.discard_commands(menu_surface_);
         return original;
     }
     if (owner_!=Owner::main_menu || !presented_valid_ || consumed_menu_==live.generation ||

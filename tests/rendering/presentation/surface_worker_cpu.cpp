@@ -9,6 +9,8 @@ static std::binary_semaphore entered(0), proceed(0);
 static std::counting_semaphore<> wakes(0);
 static At1VkTexture image=reinterpret_cast<At1VkTexture>(17);
 static unsigned releases{};
+static bool malformed{};
+static std::thread::id release_owner;
 static At1VkSurface replacement = reinterpret_cast<At1VkSurface>(19);
 static At1VkSurface old_surface{};
 static At1VkSurfaceConfiguration observed_config{};
@@ -20,8 +22,9 @@ extern "C" void at1VkSurfaceGetCurrentTexture(At1VkSurface,At1VkBool wait,At1VkS
     entered.release();
     proceed.acquire();
     out->status=acquisition_status;
-    out->texture=(acquisition_status==At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal ||
-                  acquisition_status==At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal) ? image : nullptr;
+    const bool success=acquisition_status==At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal ||
+                       acquisition_status==At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal;
+    out->texture=(success!=malformed) ? image : nullptr;
 }
 extern "C" At1VkStatus at1VkSurfacePresent(At1VkSurface) {
     entered.release();
@@ -30,6 +33,7 @@ extern "C" At1VkStatus at1VkSurfacePresent(At1VkSurface) {
 }
 extern "C" void at1VkTextureRelease(At1VkTexture texture) {
     assert(texture==image);
+    release_owner=std::this_thread::get_id();
     ++releases;
 }
 
@@ -131,8 +135,10 @@ int main() {
     proceed.release();
     entered.acquire();
     worker.wait();
+    // A concurrent resize cannot consume the error as an obsolete image.
+    assert(!worker.can_update() && !worker.take_image());
     const auto timeout=worker.take_failed_acquisition();
-    assert(timeout && !timeout->drawable_ready() && !timeout->image.texture && releases==2);
+    assert(timeout && timeout->image.status==acquisition_status && !timeout->image.texture && releases==2);
     assert(!worker.take_failed_acquisition() && !worker.drawable_ready());
     wakes.acquire(); // timeout
     for (const auto status:{At1VkSurfaceGetCurrentTextureStatus_Outdated,
@@ -144,10 +150,10 @@ int main() {
         entered.acquire();
         proceed.release();
         wakes.acquire();
-        assert(worker.acquired_status()==status && !worker.drawable_ready());
+        assert(!worker.can_update() && !worker.drawable_ready() && !worker.take_image());
         const auto failure=worker.take_failed_acquisition();
         assert(failure && failure->image.status==status && !failure->image.texture);
-        assert(!worker.take_failed_acquisition() && !worker.take_image());
+        assert(worker.can_update() && !worker.take_failed_acquisition() && !worker.take_image());
     }
     acquisition_status=At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal;
     worker.acquire(surface);
@@ -169,7 +175,7 @@ int main() {
     assert(!worker.can_update());
     proceed.release();
     wakes.acquire();
-    assert(worker.can_update() && worker.acquired_status()==acquisition_status);
+    assert(worker.can_update() && worker.drawable_ready());
     auto config = AT1_VK_SURFACE_CONFIGURATION_INIT;
     config.width = 1224; config.height = 768;
     worker.configure(surface, config);
@@ -219,4 +225,23 @@ int main() {
     const auto final=worker.take_completion();
     assert(final && final->retired && worker.admission()==44 &&
            releases==5 && worker.can_update());
+
+    // A malformed native response cannot enter the recorder. A stray handle
+    // must be released on WSI before reporting failure to the graphics owner.
+    malformed=true;
+    for (const auto status:{At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal,
+                            At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal,
+                            At1VkSurfaceGetCurrentTextureStatus_Lost}) {
+        acquisition_status=status;
+        worker.acquire(surface);
+        entered.acquire();
+        proceed.release();
+        worker.wait();
+        assert(!worker.can_update() && !worker.take_image() && !worker.drawable_ready());
+        const auto failure=worker.take_failed_acquisition();
+        const bool lost=status==At1VkSurfaceGetCurrentTextureStatus_Lost;
+        assert(failure && !failure->image.texture &&
+               failure->image.status==(lost ? status : At1VkSurfaceGetCurrentTextureStatus_Error));
+        assert(releases==5u+lost && release_owner!=std::this_thread::get_id() && worker.can_update());
+    }
 }

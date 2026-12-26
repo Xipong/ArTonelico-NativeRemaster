@@ -22,7 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tests"))
 # Reuse the evidenced source/index fixture, without changing its production tests.
-from test_artonelico_resources import at, fake_elf
+from resource_elf_fixture import fake_elf
+from test_artonelico_resources import at
 import translation_workbook as tw
 
 

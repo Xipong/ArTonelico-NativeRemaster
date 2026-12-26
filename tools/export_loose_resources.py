@@ -51,7 +51,7 @@ def encode(root_ordinal, root, table, selected, pack, decoded_limit):
 
 
 def snapshot(game_data):
-    boot = bound_elf(game_data / 'boot.elf')
+    boot = bound_elf(game_data / 'boot.elf').data
     parent = directory_fd(game_data / PHYSICAL_PATH)
     try:
         roots = ar.read_retail_index(boot, ARCHIVE_BYTES)

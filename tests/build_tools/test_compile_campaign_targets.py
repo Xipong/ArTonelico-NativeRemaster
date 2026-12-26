@@ -85,6 +85,42 @@ def literal(source, parts):
                                 'source_size': len(raw)}], 'parts': parts}
 
 
+def test_sparse_edits_preserve_bound_retail_glyphs_and_canonicalize_new_text():
+    elf = (ROOT / 'game-data/boot.elf').read_bytes()
+    base = (ROOT / 'localization/ru-opening/basic-ui.at1ui').read_bytes()
+    # Both glyphs decode to an ellipsis for the reader, but the game and
+    # the translation have separate glyph owners and measurements.
+    original, western = bytes.fromhex('8163'), bytes.fromhex('f0a0')
+    assert original in ui.font_pairs(elf)
+    off, ns, nt, flags = ui.ROW.unpack_from(base, 44)
+    assert not flags
+    end = 44 + ui.ROW.size + ns + nt
+    other, _, _, flags = ui.ROW.unpack_from(base, end)
+    assert not flags
+    key = f'SLPS_256.04:ui/cstr/{off:08x}'
+    other_key = f'SLPS_256.04:ui/cstr/{other:08x}'
+    start = end - nt
+
+    def replace(payload):
+        return (base[:44] + ui.ROW.pack(off, ns, len(payload)+1, 0)
+                + base[44+ui.ROW.size:start] + payload + b'\0' + base[end:])
+
+    def edit(wire, targets):
+        return ui.edit_package(elf, wire, {'base_sha256': kit.sha(wire), 'targets': targets})
+
+    inherited = replace(original + western)
+    assert edit(inherited, {})[0] == inherited
+    changed, report = edit(inherited, {other_key: 'Надпись'})
+    assert report['changed_ids'] == [other_key]
+    assert changed[:start+5] == inherited[:start+5]
+    assert edit(inherited, {key: '……'})[0] == replace(western * 2)
+    missing = 'π'.encode('cp932')
+    assert missing not in ui.font_pairs(elf)
+    for bad in (b'CR', b'X', b'\x81', b'\xf0\xa3', missing, original + ui.JOIN_SPACE_PAIR + ui.VIRTUAL_ASCII[' ']):
+        with pytest.raises(ValueError, match=key):
+            edit(replace(bad), {other_key: 'Надпись'})
+
+
 def test_observed_literals_compile_only_under_pinned_elf_identity(monkeypatch):
     raw, target = literal('装備選択IM06　決定IM00　戻るIM01',
                           ['Снаряжение', '　ОК', '　Назад', ''])
@@ -92,6 +128,8 @@ def test_observed_literals_compile_only_under_pinned_elf_identity(monkeypatch):
     # both contain the same literal. Only the latter is a source candidate.
     data = bytearray(1024)
     data[:7] = b'\x7fELF\x01\x01\x01'
+    struct.pack_into('<HHI', data, 16, 2, 8, 1)
+    struct.pack_into('<H', data, 40, 52)
     struct.pack_into('<I', data, 28, 52)  # program header offset
     struct.pack_into('<I', data, 32, 128)  # section header offset
     struct.pack_into('<4H', data, 42, 32, 1, 40, 3)
@@ -122,6 +160,18 @@ def test_observed_literals_compile_only_under_pinned_elf_identity(monkeypatch):
     monkeypatch.setattr(ui, 'font_pairs', lambda _: {b'\x81\x40'})
     package, summary = ui.compile_package(data, catalog)
     assert summary['count'] == 2 and package.startswith(ui.MAGIC + bytes.fromhex(pinned))
+    # A sparse edit also authenticates the unchanged rows, even when the
+    # caller supplies a matching digest for a damaged base package.
+    edits = {'base_sha256': kit.sha(package), 'targets': {'SLPS_256.04:ui/cstr/00000260': 'Меч'}}
+    changed, edit_report = ui.edit_package(data, package, edits)
+    assert changed != package and edit_report['changed_ids'] == list(edits['targets'])
+    at = package.rindex(b'IM06')
+    for replacement in (b'IM00', b'ZZ06', ui.VIRTUAL_ASCII['I'] + ui.VIRTUAL_ASCII['M']):
+        damaged = package[:at] + replacement + package[at+4:]
+        with pytest.raises(ValueError, match='00000200: protected native controls'):
+            ui.edit_package(data, damaged, {**edits, 'base_sha256': kit.sha(damaged)})
+    with pytest.raises(ValueError, match='record must be an object'):
+        ui.compile_package(data, {**catalog, 'records': [None]})
     with pytest.raises(ValueError, match='retail ELF binding drift'):
         kit.ui_catalog(data[:-1] + b'\xff', authored, observed_report=[])
     # A stripped section table or a data section outside PT_LOAD must leave

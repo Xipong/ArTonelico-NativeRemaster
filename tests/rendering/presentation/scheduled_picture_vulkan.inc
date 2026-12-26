@@ -222,9 +222,12 @@ void scheduled_picture_pixels() {
     // receipt immediately, without touching selection or submission work.
     surface_worker->discard_acquisition();
     surface_worker->wait();
-    for (const auto status:{At1VkSurfaceGetCurrentTextureStatus_Timeout,
-                            At1VkSurfaceGetCurrentTextureStatus_Occluded,
-                            At1VkSurfaceGetCurrentTextureStatus_Outdated}) {
+    struct AcquireCase { At1VkSurfaceGetCurrentTextureStatus status; bool resize; };
+    for (const auto [status,resize]:{
+             AcquireCase{At1VkSurfaceGetCurrentTextureStatus_Timeout,false},
+             AcquireCase{At1VkSurfaceGetCurrentTextureStatus_Occluded,false},
+             AcquireCase{At1VkSurfaceGetCurrentTextureStatus_Outdated,false},
+             AcquireCase{At1VkSurfaceGetCurrentTextureStatus_Outdated,true}}) {
         scheduled_acquire_status.store(status);
         need(present_scheduled_picture(false)==PictureAdmission::pending,"start a failed WSI acquisition on an optional turn");
         surface_worker->wait();
@@ -233,19 +236,28 @@ void scheduled_picture_pixels() {
         const auto generation=visual::output->source_generation();
         const auto renders=visual::rendered;
         const auto submits=g_submits;
+        // A settings change can race the receipt. Recovery must not swallow
+        // the failed acquisition or count it a second time on the next turn.
+        if (resize) {
+            ps2::resize_window(96,72);
+            ps2::resize_window(80,60);
+            need(surface_recovery_pending(),"resize did not queue swapchain recovery");
+        }
         need(!surface_worker->drawable_ready() && !scene_requested(),"failure is not a drawable-ready source demand");
         need(present_scheduled_picture(false)==PictureAdmission::rejected,"consume returned failure before visual admission");
         const auto after=host_presentation::boundary.snapshot();
         need(after.failed==before.failed+1 && after.presents==before.presents && after.capped==before.capped &&
              host_presentation::boundary.deadline()==deadline && visual::rendered==renders && g_submits==submits &&
              visual::output->source_generation()==generation && !g_present_inflight.load() &&
-             !surface_worker->acquired_status(),"failure spent no cap, credit, scene or drawable ownership");
+             surface_worker->can_update() && !surface_worker->drawable_ready(),
+             "failure spent no cap, credit, scene or drawable ownership");
         const bool outdated=status==At1VkSurfaceGetCurrentTextureStatus_Outdated;
         need(surface_recovery_pending()==outdated,"only an outdated generation requires recreation in this sample");
         if (outdated) {
             need(present_scheduled_picture(false)==PictureAdmission::pending,"service recovery before admission");
             surface_worker->wait();
-            need(!surface_recovery_pending(),"scheduled recovery consumed while cap is closed");
+            need(!surface_recovery_pending() && host_presentation::boundary.snapshot().failed==after.failed,
+                 "scheduled recovery consumed while cap is closed");
         }
     }
     scheduled_acquire_status.store(At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal);
@@ -261,6 +273,11 @@ void scheduled_picture_pixels() {
     need(refused && !post::g_blit_valid && !g_present_inflight.load() && surface_worker->can_update(),
          "failed uniform upload published a receipt or cached unwritten data");
     present();check(80,60,0xff);
+    // The overlay begins exactly one pixel beyond the last valid column.
+    // No corner pixel may survive on the actual drawable.
+    set_overlay(&white,1,1,80,59);
+    present();check(80,60,0xff);
+    set_overlay(nullptr,0,0,0,0);
     sparse_visual_presentation();
 
     HeldVisualSubmit held;

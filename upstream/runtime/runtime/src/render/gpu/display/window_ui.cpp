@@ -188,7 +188,7 @@ std::optional<PaintRect> changed_window_layers(std::uint64_t previous,std::uint6
 
 std::uint64_t blit_tag(const VisualSceneOutput::SampledImage &image,const native_video::BlitParams &params,const WindowPlan &window,
                        std::optional<std::array<unsigned,4>> black_bounds) {
-    if(g_overlay.on || !window.content || !image.paint_serial)return 0;
+    if(!window.overlay.empty() || !window.content || !image.paint_serial)return 0;
     // Remember a few completed paints: alternating native display banks can
     // return while the matching pixels still occupy an acquired image.
     const BlitIdentity current{image.paint_serial,params,window.drawable.width,window.drawable.height,
@@ -338,13 +338,11 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     content.add(content_key);content.add(params.source_width);content.add(params.source_height);
     content.add(params.target_width);content.add(params.target_height);content.add(params.options);content.add(window_content);
     content.add(drawable.width);content.add(drawable.height);
-    const bool overlay_drawn=g_overlay.on && g_overlay.group && drawable.width && drawable.height;
+    const bool overlay_drawn=!window.overlay.empty();
     content.add(overlay_drawn);
     if (overlay_drawn) {
         content.add(g_overlay.content_key);
-        // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
-        const std::uint32_t ox = std::min(g_overlay.x, drawable.width - 1), oy = std::min(g_overlay.y, drawable.height - 1);
-        const std::uint32_t ow = std::min(g_overlay.width, drawable.width - ox), oh = std::min(g_overlay.height, drawable.height - oy);
+        const auto [ox,oy,ow,oh]=window.overlay;
         at1VkRenderPassSetScissorRect(rp, 0, 0, drawable.width, drawable.height); // independent of the HUD aperture
         at1VkRenderPassSetViewport(rp, static_cast<float>(ox), static_cast<float>(oy), static_cast<float>(ow), static_cast<float>(oh), 0.0f, 1.0f);
         at1VkRenderPassSetPipeline(rp, g_programs->overlay);
@@ -377,6 +375,7 @@ WindowPlan plan_window_ui(const WindowPicture &window,WindowRect fitted,native_v
                           const std::optional<at1::vulkan_scene::VisualCamera> &camera) {
     WindowPlan plan;
     plan.drawable=drawable;
+    plan.overlay=g_overlay.visible_rect(drawable);
     at1::VisualContent content;
     bool known=true;
     plan.content=content.key();
@@ -400,7 +399,7 @@ WindowPlan plan_window_ui(const WindowPicture &window,WindowRect fitted,native_v
         return true;
     };
     // A carried base contributes just its prefix and has no current UI ticket.
-    if(const auto &base=window.encounter_base;base && !g_overlay.on)
+    if(const auto &base=window.encounter_base;base && plan.overlay.empty())
         append(*base,base->packet.encounter_base_draws);
     for(unsigned i=0;i<window.layers.size();++i) {
         const auto &layer=window.layers[i];

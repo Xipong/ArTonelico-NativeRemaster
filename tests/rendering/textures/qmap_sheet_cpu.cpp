@@ -87,6 +87,48 @@ int main() try {
     auto other=b;other.object.anchor[2]=1;separate.bind(other,registry);
     fresh=a;separate.bind(fresh,registry);
     check(fresh.native_image==a.native_image,"foreign layer joined a sheet");
+
+    // A picture can be replayed after its panel changes use. The old
+    // texture remains resident, but the old placement is no longer a peer.
+    for(unsigned mode=0;mode<4;++mode) {
+        gpu::detail::QmapSheets changed;
+        auto peer=b;changed.bind(peer,registry);
+        auto retained=a;changed.bind(retained,registry);
+        check(sample(retained,3,2)==0x8000002cu,"failed to establish peer");
+        peer=b;peer.object.frame=3;
+        if(mode==0)peer.object.atlas_cell.reset();
+        if(mode==1)peer.setup[0]&=~16384u;
+        if(mode==2)peer.native_image.reset();
+        if(mode==3)peer.object.source.kind=scene::qmap_quad;
+        changed.bind(peer,registry);
+        fresh=a;fresh.object.frame=3;changed.bind(fresh,registry);
+        check(fresh.native_image==a.native_image,"ineligible publication left stale neighbor RGB");
+        check(sample(retained,3,2)==0x8000002cu,"panel change rewrote a retained picture");
+        peer=b;peer.object.frame=5;changed.bind(peer,registry);
+        fresh=a;fresh.object.frame=5;changed.bind(fresh,registry);
+        check(sample(fresh,3,2)==0x8000002cu,"recertified panel did not rejoin");
+    }
+
+    gpu::detail::QmapSheets history;
+    auto peer=b;peer.object.frame=0;history.bind(peer,registry);
+    fresh=a;fresh.object.frame=5;history.bind(fresh,registry);
+    check(fresh.native_image==a.native_image,"cold panel inherited unrelated frame zero");
+    peer=b;peer.object.frame=5;history.bind(peer,registry);
+    fresh=a;fresh.object.frame=8;history.bind(fresh,registry);
+    check(sample(fresh,3,2)==0x8000002cu,"interleaved layer lost its own prior publication");
+
+    // TextureViews can intern equivalent palette colors from two distinct
+    // uploads. Only the currently selected publication certifies a neighbor.
+    const auto alias=tile(registry,20,4,2,2,0,6,2,40);
+    check(alias.native_image->palette==b.native_image->palette,"palette alias not interned");
+    gpu::detail::QmapSheets aliases;
+    peer=b;aliases.bind(peer,registry);
+    peer=b;peer.object.palette_source=alias.object.palette_source;aliases.bind(peer,registry);
+    fresh=a;aliases.bind(fresh,registry);
+    check(sample(fresh,3,2)==0x8000002cu,"identical palette changed the chart");
+    registry.release_object(alias.object.palette_source.image.object);
+    fresh=a;aliases.bind(fresh,registry);
+    check(fresh.native_image==a.native_image,"retired palette alias inherited a live receipt");
     registry.release_object(b.object.image_source.object);
     center=a;sheets.bind(center,registry);
     check(sample(center,3,2)==0x8000000du,"retired neighbor RGB was reused");

@@ -78,7 +78,7 @@ def retail():
     def read(address, fmt):
         return struct.unpack(fmt, image.read(address, struct.calcsize(fmt)))
 
-    return data, ui.load_segments(data), read
+    return data, image, read
 
 
 @pytest.fixture(scope='module')
@@ -116,7 +116,7 @@ def compiled_rows(authored, data, offsets):
 
 
 def assert_source_pointer(retail, off, size, upper, lower, *, same_destination=False):
-    _, segments, read = retail
+    _, image, read = retail
     high, = read(upper, '<I')
     low, = read(lower, '<I')
     assert high >> 26 == 15 and low >> 26 == 9  # LUI, ADDIU
@@ -125,7 +125,7 @@ def assert_source_pointer(retail, off, size, upper, lower, *, same_destination=F
     if same_destination:
         assert (low >> 16) & 31 == register
     pointer = ((high & 0xffff) << 16) + (low & 0x7fff) - (low & 0x8000)
-    assert pointer == ui.guest_address(segments, off, size)
+    assert pointer == image.address(off, size)
 
 
 def test_visible_source_copies_have_their_own_translations(authored):
@@ -138,7 +138,7 @@ def test_visible_source_copies_have_their_own_translations(authored):
 
 
 def test_crafting_static_prompt_families_use_the_campaign_package(authored, retail):
-    data, segments, _ = retail
+    data, image, _ = retail
     # Four nine-entry retail prompt groups: the default speaker and three
     # character voices. Formatted messages use a different producer path.
     active = set()
@@ -146,7 +146,7 @@ def test_crafting_static_prompt_families_use_the_campaign_package(authored, reta
         pointer, = struct.unpack_from('<I', data, pos)
         offset, = [
             file_start + pointer - va
-            for file_start, va, size, _ in segments
+            for file_start, va, size in image.segments
             if va <= pointer < va + size
         ]
         end = data.index(0, offset)
@@ -168,7 +168,7 @@ def test_crafting_static_prompt_families_use_the_campaign_package(authored, reta
 
 
 def test_later_crafting_prompt_sources_and_crystal_table(authored, retail):
-    data, segments, read = retail
+    data, image, read = retail
     prompts = {
         0xa5fc10: [(0x315cf0, 0x315cf8)],
         0xa5fc48: [(0x3166e4, 0x3166ec)],
@@ -283,10 +283,10 @@ def test_learned_skill_list_keeps_slots_and_newlines(authored, retail):
 
 
 def test_rest_message_uses_the_embedded_dialogue_source(authored, retail):
-    data, segments, read = retail
+    data, image, read = retail
     offset = 0x93a438
     original = '『ＨＰ、ＭＰが全快した！』'
-    source = ui.guest_address(segments, offset, len(original.encode('cp932')) + 1)
+    source = image.address(offset, len(original.encode('cp932')) + 1)
     # The message operand belongs to this retail rest script. An identical
     # spelling elsewhere in the image would be a different dialogue source.
     assert read(0x8949d0, '<3I') == (0x0001ffff, source, 0x7ffff02b)
@@ -333,7 +333,7 @@ def test_skill_editorial_groups_are_short_and_mechanics_read_naturally(authored,
 
 
 def test_pr56_equipment_formation_and_enemy_text_has_explicit_retail_rows(authored, retail):
-    data, segments, read = retail
+    data, image, read = retail
     footers = {0x92de00: 0x2c2b68, 0x92e508: 0x2c8440, 0x92e598: 0x2c880c,
                0x942580: 0x30deb0, 0x9425b0: 0x30e644, 0x9426d0: 0x30f2c0,
                0x942720: 0x30fa64, 0x942758: 0x30fca0, 0x942868: 0x310194,
@@ -357,7 +357,7 @@ def test_pr56_equipment_formation_and_enemy_text_has_explicit_retail_rows(author
         high, setter, low = read(pc, '<3I')
         assert high >> 16 == 0x3c05 and setter == 0x0c0b1555 and low >> 16 == 0x24a5
         addr = ((high & 0xffff) << 16) + (low & 0x7fff) - (low & 0x8000)
-        assert addr == ui.guest_address(segments, off, 1)
+        assert addr == image.address(off, 1)
         source = data[off:data.index(b'\0', off)].decode('cp932')
         controls = ui.tokens(source)
         assert controls[-2:] == ['IM00', 'IM01']
@@ -369,13 +369,13 @@ def test_pr56_equipment_formation_and_enemy_text_has_explicit_retail_rows(author
         assert parts[-3:] == ['　Подтвердить', '　Назад', '']
         expected[off] = source, ''.join(p+t for p, t in zip(parts, [*controls, ''], strict=True))
     for off, field in names.items():
-        assert read(field, '<I') == (ui.guest_address(segments, off, 7),)
+        assert read(field, '<I') == (image.address(off, 7),)
         expected[off] = 'にょ？', 'Нё?'
     compiled_rows(authored, data, expected)
 
 
 def test_cards_and_equipment_labels_keep_their_retail_source_identity(authored, retail):
-    data, segments, read = retail
+    data, image, read = retail
     expected = {
         # Cards item use effect and monster appearance/trophy headings.
         0x92e230: ('使用効果', 'Эффект', [(0x2c5f44, 0x2c5f50)]),
@@ -430,21 +430,21 @@ def test_battle_skill_description_and_hp_label_source_rows(authored, retail, ski
         0x9622d0: ('回復スキル', 'Лечение'),
         0x9622e0: ('消費ＨＰ', 'Цена HP'),
     }
-    data, segments, read = retail
+    data, image, read = retail
     compiled_rows(authored, data, expected)
     for offset, (_, translated) in expected.items():
         assert authored['targets'][key(offset)]['parts'] == [translated]
     # Three branches of the Skill-card constructor replace the descriptor's
     # source pointer before the list draw; the HP value lives in the next row.
     label_slot = 0x435f90 + 11 * 48 + 24
-    assert read(label_slot, '<I') == (ui.guest_address(segments, 0x84e7a8, 1),)
+    assert read(label_slot, '<I') == (image.address(0x84e7a8, 1),)
     for off, pc, store in ((0x9622c0, 0x32a12c, 0x32a138),
                            (0x9622d0, 0x32a13c, 0x32a148),
                            (0x9622e0, 0x32a164, 0x32a16c)):
         high, low = read(pc, '<2I')
         assert high >> 16 == 0x3c0f and low >> 16 == 0x25ef
         immediate, = struct.unpack('<h', struct.pack('<H', low & 0xffff))
-        assert ((high & 0xffff) << 16) + immediate == ui.guest_address(segments, off, 1)
+        assert ((high & 0xffff) << 16) + immediate == image.address(off, 1)
         assert read(store, '<I') == ({0x32a138: 0xadcf0228, 0x32a148: 0xadcf61b8,
                                       0x32a16c: 0xae0f0228}[store],)
     assert read(0x32a174, '<I') == (0x0c061042,)  # read cost, not a text renderer
@@ -531,7 +531,7 @@ def test_retail_producers_and_package_keep_exact_sources_and_back_icon(authored,
 
 def test_element_labels_leave_room_for_three_digit_values(authored, retail):
     ImageFont = pytest.importorskip('PIL.ImageFont')
-    _, segments, read = retail
+    _, image, read = retail
     profiles = json.loads((PROJECT / 'assets/fonts/profiles.json').read_bytes())
     profile = next(p for p in profiles['profiles'] if p['id'] == profiles['default_profile'])
     font_path = PROJECT / profile['file']
@@ -575,7 +575,7 @@ def test_element_labels_leave_room_for_three_digit_values(authored, retail):
         if candidate['id'] == 'pt-serif-caption':
             assert ink_right(authored['targets'][key(0x84e7a8)]['parts'][0], face) > available
 
-    source_map = {ui.guest_address(segments, off, 1): off for off in STATS}
+    source_map = {image.address(off, 1): off for off in STATS}
     # Status, equipment comparison, and its alternate page share the strings
     # but have different widget spacing and element order.
     for begin, end in ((0x41a240, 0x41a9c0), (0x423360, 0x423a20), (0x423f00, 0x424560)):
@@ -602,12 +602,12 @@ def test_element_labels_leave_room_for_three_digit_values(authored, retail):
 
 
 def test_field_interaction_message_catalog_has_every_retail_reference(authored, retail):
-    data, segments, read = retail
+    data, image, read = retail
     # The retail field interaction records share a contiguous static feedback
     # pool, independent of EVD dialog and NPC/shop tables. Derive coverage from
     # every descriptor pointer rather than pinning the one reported exit.
-    start = ui.guest_address(segments, 0x911ac0, 1)
-    end = ui.guest_address(segments, 0x912700, 1)
+    start = image.address(0x911ac0, 1)
+    end = image.address(0x912700, 1)
     by_source = {}
     for operand in range(0x7fbb00, 0x829520, 4):
         pointer, = read(operand, '<I')
@@ -624,7 +624,7 @@ def test_field_interaction_message_catalog_has_every_retail_reference(authored, 
 
 
 def test_song_table_nonempty_battle_descriptions_have_authored_targets(authored, retail):
-    data, segments, read = retail
+    data, image, read = retail
     # The original song accessors read each 0x90-byte record; the selected
     # detail and bonus come from different pointers. Empty unused records
     # are not translated just to satisfy a raw record-count assertion.
@@ -639,7 +639,7 @@ def test_song_table_nonempty_battle_descriptions_have_authored_targets(authored,
             offset = pointer - 0xff000
             if not data[offset]:
                 continue
-            assert ui.guest_address(segments, offset, 1) == pointer
+            assert image.address(offset, 1) == pointer
             members.add(offset)
             if field == 0x84:
                 descriptions += 1
@@ -652,7 +652,7 @@ def test_song_table_nonempty_battle_descriptions_have_authored_targets(authored,
 
 
 def test_inventory_receipt_template_is_a_distinct_authenticated_owner(authored, retail):
-    data, segments, read = retail
+    data, image, read = retail
     off = 0x92e0b0
     assert read(0x2c52cc, '<7I') == (
         0x0c0b6079, 0x85e47304, 0x0040302d, 0x03a0202d,

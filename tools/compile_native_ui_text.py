@@ -8,13 +8,15 @@ Multi-slot flags require a source-bound template with a matching slot count.
 """
 from __future__ import annotations
 import argparse
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
 import re
 import struct
+from game_source_bindings import ElfImage
 from compile_native_text_overlay import (BINDING, ASCII_SPECIAL, VIRTUAL_ASCII, VIRTUAL_PUNCTUATION,
-                                         RUSSIAN, exact_keys, font_pairs, load_json)
+                                         VIRTUAL_PAIRS, RUSSIAN, exact_keys, font_pairs, load_json)
 
 MAGIC = b'AT1UI01\0'
 ROW = struct.Struct('<4I')
@@ -26,6 +28,10 @@ MAX_STATIC_ROWS = STATIC_INDEX_BUDGET // STATIC_ROW_CHARGE
 # UI-only authoring hint; normalize to the owned ASCII blank on package load.
 # This is not a new font glyph or a guest/story control.
 JOIN_SPACE_PAIR = b'\xf0\xa2'
+AUTHORED_GLYPHS = VIRTUAL_ASCII | VIRTUAL_PUNCTUATION
+WIRE_GLYPHS = {pair.decode('cp932'): pair for pair in VIRTUAL_PAIRS}
+WIRE_JOIN = JOIN_SPACE_PAIR.decode('cp932')
+WIRE_SPACE = VIRTUAL_ASCII[' '].decode('cp932')
 # A legacy inline font command owns its complete ASCII payload, even if the
 # payload looks like a CR/IM tag. The next alternate-font prefix or non-ASCII
 # glyph ends the run; ## is the original zero-width explicit terminator.
@@ -66,58 +72,45 @@ def template_slots(offset, source_tokens):
     return slots
 
 
-def load_segments(elf: bytes):
-    if elf[:7] != b'\x7fELF\x01\x01\x01':
-        raise ValueError('requires ELF32 little endian')
-    phoff, = struct.unpack_from('<I', elf, 28)
-    entsize, count = struct.unpack_from('<HH', elf, 42)
-    if entsize != 32 or not 0 < count <= 64:
-        raise ValueError('program headers')
-    result = []
-    for i in range(count):
-        typ, off, va, _, size, memsize, flags, align = struct.unpack_from('<8I', elf, phoff+i*entsize)
-        if typ == 1:
-            if off+size > len(elf) or memsize < size or va+memsize > 0x2000000:
-                raise ValueError('PT_LOAD bounds')
-            result.append((off, va, size, memsize))
-    return result
-
-
-def guest_address(segments, offset, size):
-    hits = [va+offset-off for off, va, n, _ in segments if off <= offset and offset+size <= off+n]
-    if len(hits) != 1:
-        raise ValueError('source is not in exactly one file-backed PT_LOAD')
-    return hits[0]
-
-
 def tokens(text):
     return PROTECTED.findall(text)
 
 
-def lower(text, pairs):
+def lower(text, pairs, *, source_tokens=None, inherited=False):
+    if not isinstance(text, str) or not text:
+        raise ValueError('missing Russian translation')
+    # Keep private glyphs distinct from both retail glyphs and ASCII commands.
+    # Only the join hint needs its text semantics before validating the row.
+    glyphs = WIRE_GLYPHS if inherited else AUTHORED_GLYPHS
+    if inherited:
+        text = text.replace(WIRE_JOIN, '\u00a0')
+    matches = list(PROTECTED.finditer(text))
+    if source_tokens is not None and [m[0] for m in matches] != source_tokens:
+        raise ValueError('protected native controls/format tokens changed')
     if '\u00a0' in text:
         if JOIN_SPACE_PAIR in pairs:
             raise ValueError('UI nonbreaking space collides with original FontList')
-        if any(token != 'CR' for token in tokens(text)):
+        if any(m[0] != 'CR' for m in matches):
             raise ValueError('UI nonbreaking space requires plain static text')
-    if len(PROTECTED.sub('', text)) > 255:
+    if len(text) - sum(len(m[0]) for m in matches) > 255:
         raise ValueError('native glyph counter exceeds 255')
     out = bytearray()
     at = 0
-    for match in list(PROTECTED.finditer(text)) + [None]:
+    for match in [*matches, None]:
         end = match.start() if match else len(text)
         segment = text[at:end]
         for index, ch in enumerate(segment):
             if ch == '\u00a0':
-                if index == 0 or index+1 == len(segment) or segment[index-1].isspace() or segment[index+1].isspace():
+                if (index == 0 or index+1 == len(segment)
+                        or any(c.isspace() or (inherited and c == WIRE_SPACE)
+                               for c in (segment[index-1], segment[index+1]))):
                     raise ValueError('UI nonbreaking space must join two plain text tokens')
                 out += JOIN_SPACE_PAIR
-            elif ch in VIRTUAL_ASCII:
-                out += VIRTUAL_ASCII[ch]
-            elif ch in VIRTUAL_PUNCTUATION:
-                out += VIRTUAL_PUNCTUATION[ch]
+            elif ch in glyphs:
+                out += glyphs[ch]
             else:
-                ch = ASCII_SPECIAL.get(ch, ch)
+                if not inherited:
+                    ch = ASCII_SPECIAL.get(ch, ch)
                 if ord(ch) < 32 or 0xe000 <= ord(ch) <= 0xf8ff:
                     raise ValueError(f'unsupported authored scalar U+{ord(ch):04X}')
                 raw = ch.encode('cp932', errors='strict')
@@ -138,7 +131,7 @@ def compile_package(elf: bytes, catalog):
         raise ValueError('actual ELF/catalog binding drift')
     if catalog['format'] != 'artonelico-retail-elf-ui-candidate-v1':
         raise ValueError('UI source format')
-    segments, pairs = load_segments(elf), font_pairs(elf)
+    image, pairs = ElfImage(elf), font_pairs(elf)
     records = catalog['records']
     if not 0 < len(records) <= MAX_STATIC_ROWS:
         raise ValueError('UI record count')
@@ -147,6 +140,8 @@ def compile_package(elf: bytes, catalog):
     report = {'format': 'at1-native-ui-compile-v1', 'elf_sha256': elf_hash,
               'records': [], 'coverage': 'prepared targets, NOT runtime reachability or visual acceptance'}
     for r in records:
+        if not isinstance(r, dict):
+            raise ValueError('UI record must be an object')
         try:
             if not re.fullmatch(r'0x[0-9a-fA-F]{8}', r['offset_hex']):
                 raise ValueError('file offset format')
@@ -157,16 +152,11 @@ def compile_package(elf: bytes, catalog):
             source = bytes.fromhex(r['source_hex'])
             if not 0 < len(source) <= 4096 or source[-1] != 0 or 0 in source[:-1]:
                 raise ValueError('source C-string bounds/NUL')
-            va = guest_address(segments, off, len(source))
+            va = image.address(off, len(source))
             if elf[off:off+len(source)] != source or source[:-1].decode('cp932') != r['ja']:
                 raise ValueError('actual source bytes/ja drift')
-            ru = r['ru']
-            if not isinstance(ru, str) or not ru:
-                raise ValueError('missing Russian translation')
             source_tokens = tokens(r['ja'])
-            if source_tokens != tokens(ru):
-                raise ValueError('protected native controls/format tokens changed')
-            target = lower(ru, pairs)
+            target = lower(r['ru'], pairs, source_tokens=source_tokens)
             flags = template_slots(off, source_tokens)
             out += ROW.pack(off, len(source), len(target), flags) + source + target
             if len(out) > MAX_PACKAGE:
@@ -184,14 +174,15 @@ def compile_package(elf: bytes, catalog):
             if row['status'] == 'item_category_template':
                 row['status'] = 'deferred_printf_template'
     report['count'] = len(records)
-    report['direct_candidates'] = sum(r['status'] == 'direct_consumer_candidate' for r in report['records'])
-    report['deferred_templates'] = sum(r['status'] == 'deferred_printf_template' for r in report['records'])
-    report['recipe_templates'] = sum(r['status'] == 'recipe_consumer_template' for r in report['records'])
-    report['field_pickup_templates'] = sum(r['status'] == 'field_pickup_template' for r in report['records'])
+    counts = Counter(row['status'] for row in report['records'])
+    report['direct_candidates'] = counts['direct_consumer_candidate']
+    report['deferred_templates'] = counts['deferred_printf_template']
+    report['recipe_templates'] = counts['recipe_consumer_template']
+    report['field_pickup_templates'] = counts['field_pickup_template']
     for status in ('inventory_receipt_template', 'procurement_template', 'learned_skill_template',
                    'salon_price_template', 'item_category_template'):
-        if count := sum(r['status'] == status for r in report['records']):
-            report[status + 's'] = count
+        if counts[status]:
+            report[status + 's'] = counts[status]
     report['package_sha256'] = hashlib.sha256(out).hexdigest()
     return bytes(out), report
 
@@ -241,7 +232,7 @@ def edit_package(elf: bytes, base: bytes, edits):
     count, = struct.unpack_from('<I', base, 40)
     if not 0 < count <= min(MAX_STATIC_ROWS, (len(base) - 44) // (ROW.size + 2)):
         raise ValueError('UI base record count')
-    segments, pairs = load_segments(elf), font_pairs(elf)
+    image, pairs = ElfImage(elf), font_pairs(elf)
     pos = 44
     out = bytearray(base[:pos])
     seen, changed = set(), []
@@ -255,26 +246,30 @@ def edit_package(elf: bytes, base: bytes, edits):
             raise ValueError(f'{key}: duplicate UI base ID or row bounds')
         seen.add(key)
         source, target = base[begin:begin+ns], base[begin+ns:end]
-        guest_address(segments, offset, ns)
+        image.address(offset, ns)
         if source != elf[offset:offset+ns] or any(s[-1] != 0 or 0 in s[:-1] for s in (source, target)):
             raise ValueError(f'{key}: UI base source bytes or C-string terminator drift')
-        ja = source[:-1].decode('cp932')
-        if flags != template_slots(offset, tokens(ja)):
-            raise ValueError(f'{key}: UI base flags drift')
-        if key in targets:
-            text = targets[key]
+        try:
+            controls = tokens(source[:-1].decode('cp932'))
+            if flags != template_slots(offset, controls):
+                raise ValueError('UI base flags drift')
+            # A matching file digest proves which input was edited, not
+            # that an unchanged row can be consumed by the native parser.
+            inherited = target[:-1].decode('cp932')
+            if lower(inherited, pairs, source_tokens=controls, inherited=True) != target:
+                raise ValueError('UI base target encoding drift')
+            if key not in targets:
+                out += base[pos:end]
+                pos = end
+                continue
             if flags:
-                raise ValueError(f'{key}: deferred printf template is not a direct UI label')
-            if not isinstance(text, str) or not text:
-                raise ValueError(f'{key}: missing Russian translation')
-            if tokens(ja) != tokens(text):
-                raise ValueError(f'{key}: protected native controls/format tokens changed')
-            edited = lower(text, pairs)
-            if edited != target:
-                changed.append(key)
-            out += ROW.pack(offset, ns, len(edited), flags) + source + edited
-        else:
-            out += base[pos:end]
+                raise ValueError('deferred printf template is not a direct UI label')
+            edited = lower(targets[key], pairs, source_tokens=controls)
+        except ValueError as exc:
+            raise ValueError(f'{key}: {exc}') from exc
+        if edited != target:
+            changed.append(key)
+        out += ROW.pack(offset, ns, len(edited), flags) + source + edited
         pos = end
     if pos != len(base):
         raise ValueError('UI base package has trailing bytes')

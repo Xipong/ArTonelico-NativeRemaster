@@ -536,7 +536,7 @@ void metric(Cpu &c,std::uint32_t pc) {
             if(t.live && t.pointer==start){apply(t);return;}
         }
     }
-    if(const auto it=state.dynamic_pointers.find(start);it!=state.dynamic_pointers.end()) {
+    if(const auto it=state.external_ranges.find(start);it!=state.external_ranges.end()) {
         const auto &t=state.targets[it->second];
         if(t.live && t.pointer && t.pointer==start && !t.format)apply(t);
     }
@@ -610,8 +610,8 @@ void size_choice_caption(Cpu &c) {
     if(!span(desc,1111) || ld8(desc+1110) || group>=20 || group>=ld16(desc+0x330) ||
        row>=9 || c.r[16].d[0]!=row+1 || c.r[20].d[0]!=desc+16+group*40 ||
        ld32(c.r[20].w[0]+row*4)!=ptr)return;
-    const auto it=state.dynamic_pointers.find(ptr);
-    if(it==state.dynamic_pointers.end())return;
+    const auto it=state.external_ranges.find(ptr);
+    if(it==state.external_ranges.end())return;
     const auto &t=state.targets[it->second];
     if(!t.live || !t.external || !t.generation || t.pointer!=ptr || !t.controls.empty() ||
        t.ordinary.size()>=100 || bytes!=2*t.ordinary.size() || t.target.size()!=bytes+1 ||

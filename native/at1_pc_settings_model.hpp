@@ -488,6 +488,16 @@ inline const std::u32string &line(const Page &page,unsigned index) {
     if(index==row_count+3)return page.exit;
     return page.rows.at(index-1);
 }
+// Apply, Keep and Retry can occupy the same row with the same command ID.
+// Check the transaction and page identity even before another draw is ready.
+inline bool same_control_scope(const View &a,const View &b) {
+    return a.section==b.section && a.packs_available==b.packs_available &&
+        a.controls_page==b.controls_page && a.key_capture==b.key_capture &&
+        (a.section!=Section::controls || a.key_rows==b.key_rows) &&
+        a.walls_available==b.walls_available && a.soundtrack_available==b.soundtrack_available &&
+        a.fullscreen==b.fullscreen && a.preview==b.preview && a.recovery==b.recovery &&
+        a.unchanged==b.unchanged && a.save_for_restart==b.save_for_restart;
+}
 // Focus is painted by the native chrome; row layout discards the two focus
 // prefix characters. Moving that marker does not change a shown row's action
 // or value. Help/status are independent of the retained row targets too.
@@ -495,12 +505,7 @@ inline bool same_controls(const Page &left,const Page &right) {
     if(left.root!=right.root)return false;
     if(left.root)return left.entry==right.entry && left.exit_available==right.exit_available &&
         left.exit_armed==right.exit_armed && left.exit==right.exit;
-    const auto &a=left.view,&b=right.view;
-    if(a.section!=b.section || a.packs_available!=b.packs_available ||
-       a.controls_page!=b.controls_page || a.key_capture!=b.key_capture ||
-       (a.section==Section::controls && a.key_rows!=b.key_rows) ||
-       a.walls_available!=b.walls_available || a.soundtrack_available!=b.soundtrack_available ||
-       a.fullscreen!=b.fullscreen || left.controls!=right.controls)return false;
+    if(!same_control_scope(left.view,right.view) || left.controls!=right.controls)return false;
     const auto body=[](std::u32string_view row){return row.substr(std::min(std::size_t(2),row.size()));};
     return std::equal(left.rows.begin(),left.rows.end(),right.rows.begin(),
         [&](const auto &x,const auto &y){return body(x)==body(y);});

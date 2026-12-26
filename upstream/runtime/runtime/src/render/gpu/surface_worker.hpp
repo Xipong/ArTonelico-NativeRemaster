@@ -20,11 +20,6 @@ public:
     struct Acquisition {
         At1VkSurfaceTexture image = AT1_VK_SURFACE_TEXTURE_INIT;
         Clock::duration elapsed{};
-        bool drawable_ready() const noexcept {
-            return image.texture &&
-                (image.status==At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal ||
-                 image.status==At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal);
-        }
     };
     struct Completion {
         At1VkStatus status{};
@@ -50,12 +45,11 @@ public:
         surface_ = surface;
         dispatch(Phase::acquiring);
     }
-    std::optional<Acquisition> take_image() {
-        if (phase_.load(std::memory_order_acquire) != Phase::acquired) return {};
-        auto result = std::exchange(acquisition_, {});
-        phase_.store(Phase::idle, std::memory_order_release);
-        return result;
+    bool drawable_ready() const {
+        return phase_.load(std::memory_order_acquire)==Phase::acquired;
     }
+    std::optional<Acquisition> take_image() { return take_acquisition(Phase::acquired); }
+    std::optional<Acquisition> take_failed_acquisition() { return take_acquisition(Phase::failed); }
     // There is exactly one acquired drawable. Its recorder can release the
     // source FIFO while native command recording and admission are pending.
     void begin_submission(At1VkSurface surface, At1VkTexture image) {
@@ -80,22 +74,11 @@ public:
     }
     // Configuration can retire an unused image through QueuePresent. Its
     // public texture and the old native handle stay on the WSI owner.
+    // A failed acquire must reach the render owner first, even when it
+    // returns between a recovery poll and a concurrent resize.
     bool can_update() const {
         const auto phase = phase_.load(std::memory_order_acquire);
         return phase == Phase::idle || phase == Phase::acquired;
-    }
-    std::optional<At1VkSurfaceGetCurrentTextureStatus> acquired_status() const {
-        if (phase_.load(std::memory_order_acquire) == Phase::acquired) return acquisition_.image.status;
-        return {};
-    }
-    bool drawable_ready() const {
-        return phase_.load(std::memory_order_acquire)==Phase::acquired && acquisition_.drawable_ready();
-    }
-    std::optional<Acquisition> take_failed_acquisition() {
-        // A returned status is not a drawable. Retire a failed acquisition
-        // without waiting for the frame cap or a native recording credit.
-        if (phase_.load(std::memory_order_acquire)!=Phase::acquired || acquisition_.drawable_ready()) return {};
-        return take_image();
     }
     void configure(At1VkSurface surface, const At1VkSurfaceConfiguration &config, std::uint64_t frame = 0) {
         frame_ = frame;
@@ -152,8 +135,8 @@ public:
         }
     }
     void discard_acquisition() {
-        if (auto result = take_image(); result && result->image.texture)
-            discard(result->image.texture);
+        if (auto result = take_image()) discard(result->image.texture);
+        else take_failed_acquisition();
     }
     // The owner may release a taken image before recording (e.g. a cancelled
     // admission). On core WSI even this release can submit and wait a fence.
@@ -162,7 +145,13 @@ public:
         dispatch(Phase::discarding);
     }
 private:
-    enum class Phase { idle, acquiring, acquired, submitting, presenting, presented, configuring, replacing, replaced, discarding, stop };
+    enum class Phase { idle, acquiring, acquired, failed, submitting, presenting, presented, configuring, replacing, replaced, discarding, stop };
+    std::optional<Acquisition> take_acquisition(Phase expected) {
+        if (phase_.load(std::memory_order_acquire)!=expected) return {};
+        auto result=std::exchange(acquisition_, {});
+        phase_.store(Phase::idle, std::memory_order_release);
+        return result;
+    }
     static bool working(Phase phase) {
         return phase == Phase::acquiring || phase == Phase::presenting ||
                phase == Phase::configuring || phase == Phase::replacing || phase == Phase::discarding;
@@ -189,7 +178,18 @@ private:
                 const auto start = Clock::now();
                 at1VkSurfaceGetCurrentTexture(surface_, true, &acquisition_.image);
                 acquisition_.elapsed = Clock::now() - start;
-                dispatch(Phase::acquired);
+                auto &image=acquisition_.image;
+                const bool success=image.status==At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal ||
+                                   image.status==At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal;
+                if (success && image.texture) {
+                    dispatch(Phase::acquired);
+                } else {
+                    // Only publish a drawable when both parts of the native
+                    // response agree. Release any stray lease on this owner.
+                    if (success) image.status=At1VkSurfaceGetCurrentTextureStatus_Error;
+                    if (image.texture) at1VkTextureRelease(std::exchange(image.texture,nullptr));
+                    dispatch(Phase::failed);
+                }
             } else if (phase == Phase::presenting) {
                 completion_.status = at1VkSurfacePresent(surface_);
                 completion_.returned = Clock::now();

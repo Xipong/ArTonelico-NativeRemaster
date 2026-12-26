@@ -182,9 +182,17 @@ inline Settings read(const fs::path &path,bool required=false) {
 inline Settings read_player(const fs::path &path) {
     auto s=read(path);for(const auto &[key,value]:s){(void)value;require(player_keys.count(key),"unsupported player setting: "+key);}return s;
 }
+inline void valid_ini_value(const std::string &value) {
+    require(value.find_first_of("\r\n")==std::string::npos && value==trim(value),"invalid persisted setting");
+    valid_utf8(value);
+}
 inline std::string serialize(const Settings &values) {
     std::string bytes="[launcher]\r\n";
-    for(const auto &[key,value]:values){require(ini_key(key)&&value.find_first_of("\r\n\0",0,3)==std::string::npos&&value==trim(value),"invalid persisted setting");valid_utf8(value);bytes+=key+'='+value+"\r\n";}
+    for(const auto &[key,value]:values) {
+        require(ini_key(key),"invalid persisted setting");
+        valid_ini_value(value);
+        bytes+=key+'='+value+"\r\n";
+    }
     require(bytes.size()<=65536,"INI exceeds 64 KiB");return bytes;
 }
 // Commit only after the caller has checked the snapshot it originally edited.
@@ -279,7 +287,9 @@ struct Video {
     Soundtrack soundtrack=Soundtrack::unavailable;
     bool operator==(const Video &) const = default;
 };
-inline Settings video_patch(const Video &v) {
+// A mixed edit must be representable before it changes the live window.
+// Validation alone does not need to construct and discard an INI overlay.
+inline void validate_video(const Video &v) {
     require(v.width>0&&v.height>0&&v.fps>=0,"invalid video setting");
     require(std::find(render_percentages.begin(),render_percentages.end(),v.render_percent)!=render_percentages.end(),"invalid render percentage");
     require(v.cursor==0||v.cursor==100||v.cursor==150||v.cursor==200,"invalid cursor setting");
@@ -287,11 +297,17 @@ inline Settings video_patch(const Video &v) {
     require(v.audio_mode>=-1&&v.audio_mode<=1,"invalid audio mode");
     require(v.audio_background>=-1&&v.audio_background<=1,"invalid background audio");
     require(v.audio_buffer==-1||std::find(audio_buffers.begin(),audio_buffers.end(),v.audio_buffer)!=audio_buffers.end(),"invalid audio buffer");
+    if(v.audio_device_known)valid_audio_device(v.audio_device);
+    if(v.texture_pack)valid_ini_value(*v.texture_pack);
+    if(v.music_pack)valid_ini_value(*v.music_pack);
+}
+inline Settings video_patch(const Video &v) {
+    validate_video(v);
     Settings patch{{"profile","custom"},{"width",std::to_string(v.width)},{"height",std::to_string(v.height)},{"fullscreen",v.fullscreen?"1":"0"},{"fps_limit",std::to_string(v.fps)},{"cursor_scale",v.cursor?std::to_string(v.cursor):"auto"},{"widescreen",v.widescreen?"1":"0"}};
     patch["render_percent"]=std::to_string(v.render_percent);
     if(v.texture_pack)patch["textures"]=*v.texture_pack;
     if(v.music_pack)patch["music_pack"]=*v.music_pack;
-    if(v.audio_device_known){valid_audio_device(v.audio_device);patch["audio_device"]=v.audio_device;}
+    if(v.audio_device_known)patch["audio_device"]=v.audio_device;
     if(v.audio_background>=0)patch["background_audio"]=v.audio_background?"mute":"play";
     if(v.audio_buffer>=0)patch["audio_buffer"]=std::to_string(v.audio_buffer);
     if(v.audio_mode>=0)patch["audio_mode"]=v.audio_mode?"direct":"adaptive";
