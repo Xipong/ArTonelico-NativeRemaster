@@ -1080,11 +1080,11 @@ public:
 };
 inline thread_local SceneSampler *active_scene_sampler=nullptr;
 
-// A process-start experiment, not a simulation or save-state setting.
+// Read once for publication and presentation. Exact samples opt out separately.
 inline bool animation_transitions_enabled() noexcept {
     static const bool enabled=[] {
         const auto *value=std::getenv("AT1_ACCENTED_ANIMATION");
-        return value && value[0]=='1' && value[1]=='\0';
+        return !(value && value[0]=='0' && value[1]=='\0');
     }();
     return enabled;
 }

@@ -626,12 +626,12 @@ void accent_policy() {
 
 void accent_clip_transitions() {
     constexpr auto tick=ps2::scene_source::nominal_tick_ns;
-    const auto clip=[](float x,float dx,float angle,float scale,bool step=false) {
+    const auto clip=[](float x,float dx,float angle,float scale,bool step=false,float turn=0.f) {
         auto position=translation(step ? Interpolation::step : Interpolation::linear);
         position.times={0,120};position.set_keys({{x,0,0,1},{x+120*dx,0,0,1}});
         auto rotation=translation(Interpolation::linear);
         rotation.group={false,true,false};rotation.times={0,120};
-        rotation.set_keys({{0,0,angle,0},{0,0,angle,0}});
+        rotation.set_keys({{0,0,angle,0},{0,0,angle+120*turn,0}});
         auto size=translation(Interpolation::linear);
         size.group={false,false,true};size.times={0,120};
         size.set_keys({{scale,scale,scale,0},{scale,scale,scale,0}});
@@ -716,6 +716,29 @@ void accent_clip_transitions() {
     near(sample(8*tick,true).model[3][0],90,"two stationary poses must remain an authored cut");
     publish(step,0,9*tick);
     near(sample(9*tick,true).model[3][0],150,"step track was smoothed");
+    // The usual one-tick lookahead must not discard the part of a bridge
+    // still visible before its expiry inside the newly sealed interval.
+    const auto turning=clip(0,1,0,1,false,.02f);
+    const auto angle=[](const Matrix &m){return std::atan2(m[0][1],m[0][0]);};
+    const auto check_tail=[&](float dx,std::int64_t duration) {
+        const auto incoming=clip(8,dx,.16f,1,false,.02f*dx);
+        const auto seam=previous.time_ns+3*tick;
+        publish(turning,0,seam-2*tick,true);publish(turning,1,seam-tick);
+        const Word last=(duration-1)/tick;
+        for(Word i=0;i<=last;++i)publish(incoming,i,seam+i*tick);
+        const auto inside=seam+(last*tick+duration)/2;
+        const auto early=sample(inside,true).model,raw_pose=sample(inside,false).model;
+        near(early[3][0]<raw_pose[3][0],1,"missing accent before interval closure");
+        near(angle(early)<angle(raw_pose),1,"missing angular accent before interval closure");
+        publish(incoming,last+1,seam+(last+1)*tick);
+        const auto closed=sample(inside,true).model;
+        near(closed[3][0],early[3][0],"closing tick truncated the active accent");
+        near(angle(closed),angle(early),"closing tick truncated the joint rotation");
+        if(sample(seam+duration,true).model!=sample(seam+duration,false).model)
+            throw std::runtime_error("accent survived its expiry inside a source tick");
+    };
+    check_tail(-1,ps2::motion_accent::reversal_ns);
+    check_tail(1,ps2::motion_accent::maximum_ns);
     publish(b,0,0,true,52);
     near(sample(0,true).model[3][0],5,"new epoch inherited old accent");
     publish(a,119,0,true,53);
@@ -960,6 +983,7 @@ void same_time_publications() {
 }
 }
 int main() {
+    std::cout<<"animation transitions "<<(ps2::visual_state::animation_transitions_enabled() ? "on" : "off")<<'\n';
     independent_coefficient_publication();concurrent_coefficient_readers();curves();cubic_publication_without_reader_join();sparse_visual_channel_ownership();
     arbitrary_rates();source_order();hierarchy();compound_procedural_rotation();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();accent_policy();accent_clip_transitions();irregular_clip_timing();early_publication();coalesced_skin_anchor();same_time_publications();
     std::cout<<checks<<" authored fractional animation checks passed\n";

@@ -1205,8 +1205,10 @@ class VisualSkeletonTimeline final : public scene_source::WorldAnimation,
                 const auto &left=*history[distinct-1];
                 if(visual_state::ordered(left.end,pose.end) && left.topology==pose.topology) {
                     if(left.clock.clip!=pose.clock.clip)pose.transition=pose.transition_from(left);
+                    // This pose also serves samples between the two ticks. Keep
+                    // the tail even if it expires before the new tick ends.
                     else if(left.clock.start_ns==pose.clock.start_ns && left.transition &&
-                            left.transition->active_at(pose.end.time_ns))pose.transition=left.transition;
+                            left.transition->active_at(left.end.time_ns))pose.transition=left.transition;
                     else if(left.clock.start_ns!=pose.clock.start_ns)pose.hard_cut=true;
                 }
             }
