@@ -155,12 +155,23 @@ struct VisualOwners {
     }
     std::shared_ptr<const scene_source::VisualWorldState> actor(const scene_source::WorldDraw &first,
             const std::shared_ptr<const scene_source::VisualWorldState> &view_state,
-            const scene_source::WorldActorPose &pose,std::uint64_t frame,scene_source::VisualTime time,std::uint64_t scene) {
+            const scene_source::WorldActorPose &pose,std::uint64_t frame,scene_source::VisualTime time,std::uint64_t scene,
+            bool battle=false) {
         current(time,scene);
-        auto &entry=actors[{first.lifetime,std::uint32_t(first.resource)}];
+        // Field registrations and battle slots have independent lifetimes.
+        // Preserve the allocation in the low word for range retirement.
+        const auto key=(std::uint64_t(battle)<<32)|std::uint32_t(first.resource);
+        auto &entry=actors[{first.lifetime,key}];
         if(!entry.state || entry.frame!=frame || entry.pose!=pose || entry.state->camera!=view_state->camera) {
+            // Battle matrices already place the body in view space. A camera
+            // cut cannot join these endpoints. Part tint is baked into the cel.
+            const bool cut=battle && entry.state &&
+                (entry.state->camera->endpoint().identity!=view_state->camera->endpoint().identity ||
+                 entry.state->camera->endpoint().generation!=view_state->camera->endpoint().generation);
+            using Curve=visual_state::ActorCurve;
+            const unsigned fields=battle ? Curve::placement|Curve::orientation : unsigned(Curve::all);
             entry.state=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
-                time,{},entry.owner.publish(pose,time),view_state->camera,view_state->camera_updates});
+                time,{},entry.owner.publish(pose,time,cut,fields),view_state->camera,view_state->camera_updates});
             entry.frame=frame;entry.pose=pose;
         }
         return entry.state;
@@ -578,12 +589,12 @@ struct QueuedFieldPlacements {
     authored_scene::transport::Stamp stamp;
     QueuedWorldCamera camera;
     FieldPlacementRun run;
+    scene_source::VisualTime time;
     std::size_t next{};
 };
 constexpr unsigned field_placements_marker=0xfffffffcu;
 struct QueuedActor : QueuedFieldPlacements {
     scene_source::WorldActorPose pose;
-    scene_source::VisualTime time;
 };
 // A roster already owns its geometry and exact texture revision. The FIFO
 // pins just this segment, even when a room is replaced before consumption.
@@ -1023,8 +1034,9 @@ void post_world_operand(unsigned marker,T draw) {
 // allocates a full WorldDraw or screen canvas just to retain a placement.
 bool submit_field_placements(FieldPlacementRun run,Stamp stamp,bool extend) {
     finish_field_placements();
+    const auto time=run.owner ? visual_time() : scene_source::VisualTime{};
     auto [queued,receipt]=defer_world_operand(field_placements_marker,
-        QueuedFieldPlacements{stamp,queue_world_camera(*run.camera),std::move(run)});
+        QueuedFieldPlacements{stamp,queue_world_camera(*run.camera),std::move(run),time});
     auto &ring=queue::render();
     if(extend) {
         g_field_schedules.admit(stamp.scene);
@@ -1039,7 +1051,7 @@ bool submit_world_actor(Cpu &,unsigned,const std::shared_ptr<const at1_geometry:
     if (!scene_producer() || !roster || roster->empty() || !camera || !scene_source::valid(pose)) return false;
     observe_roster(*roster);
     return submit_component(0,QueuedActor{{world_stamp(),queue_world_camera(*camera),
-        {camera,{},roster,roster->size(),frame,0}},pose,visual_time()});
+        {camera,{},roster,roster->size(),frame,0},visual_time()},pose});
 }
 
 bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
@@ -1528,6 +1540,12 @@ Delivery draw_component(Input &ring,unsigned marker,SourceDeadline deadline) {
             if(actor && !state_only && !item.next) {
                 auto &state=item.camera.resolve(*run.camera);
                 state=g_visual_owners.actor(*run.schedule->front(),state,actor->pose,*run.frame,actor->time,stamp.scene);
+            } else if(run.owner && run.first->actor_local_revision && !state_only && !item.next) {
+                // Material callbacks may split a body into several ordered
+                // runs. All parts share the first observation of this pose.
+                const auto &part=*run.first;
+                auto &state=item.camera.resolve(*run.camera);
+                state=g_visual_owners.actor(part,state,{part.anchor,part.billboard},*run.frame,item.time,stamp.scene,true);
             }
             const auto visual=raster ? item.camera.resolve(*run.camera) : nullptr;
             const auto before=[&](std::size_t ordinal) {
