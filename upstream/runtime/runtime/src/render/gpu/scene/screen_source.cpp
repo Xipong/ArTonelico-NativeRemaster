@@ -1,5 +1,6 @@
 // Screen primitive admission, projection and ordered source batches.
 #include "source.hpp"
+#include "../texture_coverage.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
@@ -684,6 +685,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                                   point_span(r.rectangle().origin[1],r.rectangle().extent[1],r.stq[0][1],r.stq[1][1])};
             }
             footprint.apply(w,SC.chart().width);
+        } else if (owned_image && !l.scene_rgba8 && !mipmapped && !material.mip_policy &&
+                   native_sprite_sampling::linear_sprite_centers(s,r,sprite_bounds)) {
+            using namespace native_sprite_sampling;
+            Footprint{sprite_bounds,Chart::linear_centers}.apply(w);
         } else if (static_sprite_scale && (static_sprite_scale==1 || !mipmapped)) {
             using namespace native_sprite_sampling;
             Footprint footprint{sprite_bounds,Chart::linear_centers};
@@ -706,6 +711,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             footprint.apply(w);
         }
         const auto source_flags=w[raster_word::source_flags];
+        if(owned_image && !replacement && !r.effect && !feedback && !material.mip_policy &&
+           !(source_flags&~32u) && scene_indexed_psm(s[14]) && (s[0]&16384u))
+            texture_coverage::prepare(w[0],pc_material::decode(material.raster.data()));
         // An unmodulated RGB copy between CT24 surfaces observes neither
         // alpha nor depth. The source chart has already excluded wrapping,
         // alternate mip levels and texture replacement.

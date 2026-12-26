@@ -1,7 +1,8 @@
 #pragma once
 #include "../hwdraw.hpp"
 #include "../native_image_binding.hpp"
-#include "../qmap_alpha_support.hpp"
+#include "../texture_coverage.hpp"
+#include "at1_room_visibility.hpp"
 #include <bitset>
 #include <cmath>
 #include <optional>
@@ -134,27 +135,189 @@ class QmapSheets {
             }
             pixels->samples[y*(w+2)+x]=value;
         }
+        return direct(std::move(pixels),w+2,h+2);
+    }
+    static Lease direct(std::shared_ptr<hw::native_image::ImagePixels> pixels,unsigned w,unsigned h) {
+        using namespace hw::native_image;
         auto texture=std::make_shared<Texture>();
-        texture->width=w+2;texture->height=h+2;
-        texture->images[0]=std::make_shared<Image>(Image{pixels->revision,w+2,h+2,0,pixels});
+        texture->width=w;texture->height=h;
+        texture->images[0]=std::make_shared<Image>(Image{pixels->revision,w,h,0,pixels});
         return texture;
     }
-    static std::optional<Panel> panel(const hw::SceneWorldDraw &draw) {
+    // Some sloped depth masks repeat a piece of the painting underneath.
+    // The mask's world anchor and the background grid were quantized
+    // independently. Rounding the anchor alone can pick the wrong texel.
+    using Cell=std::array<int,4>;
+    using Offset=std::array<int,2>;
+    struct Pair {
+        std::array<std::uint64_t,4> revisions;
+        Cell cell;
+        Offset origin;
+        bool operator==(const Pair &) const = default;
+    };
+    struct Match {
+        Pair pair;
+        std::optional<Offset> shift;
+        Lease view;
+    };
+    std::vector<Match> matches_;
+
+    static std::optional<Offset> register_cell(const Lease &front,const Lease &back,const Pair &pair) {
+        const auto [left,top,right,bottom]=pair.cell;
+        // Count against the entire opaque silhouette, not just the portion
+        // inside this panel. Tiny intersections and flat colors prove nothing.
+        std::array<unsigned,4> hits{};
+        unsigned opaque=0;
+        std::bitset<256> colors;
+        for(int y=top;y<=bottom;++y)for(int x=left;x<=right;++x) {
+            const auto index=front->images[0]->sample(y*front->width+x);
+            const auto rgba=front->palette->entries[index];
+            if(!front->palette->valid.test(index) || (rgba>>24)>128)return {};
+            if((rgba>>24)!=128)continue;
+            colors.set(index);
+            ++opaque;
+            for(int i=0;i<4;++i) {
+                const unsigned u=x+pair.origin[0]+(i&1),v=y+pair.origin[1]+(i>>1);
+                if(u<back->width && v<back->height && color(back,u,v)==rgba)++hits[i];
+            }
+        }
+        const auto best=std::ranges::max_element(hits);
+        if(colors.count()<4 || *best<16 || *best<=opaque/2)return {};
+        const auto i=int(best-hits.begin());
+        *best=0;
+        if(std::ranges::max(hits)>opaque/2)return {};
+        return Offset{pair.origin[0]+(i&1),pair.origin[1]+(i>>1)};
+    }
+
+    // A cutout can have one painted guard column outside its authored
+    // cell. Require an isolated strip of opaque pairs with a clear column
+    // beyond it. Keep the clamped alpha even at the ends of the guard.
+    static Lease guard_columns(const Lease &t,const Cell &cell) {
+        using namespace hw::native_image;
+        const auto [left,top,right,bottom]=cell;
+        const unsigned w=right-left+3,h=bottom-top+3;
+        std::array<Edge,2> edges{};
+        for(int i=0;i<2;++i) {
+            const int x=i?right:left,step=i?1:-1;
+            if(unsigned(x+2*step)>=t->width)continue;
+            auto &edge=edges[i];
+            for(int y=top;y<=bottom;++y) {
+                const auto alpha=[&](int u) {
+                    const auto index=t->images[0]->sample(y*t->width+u);
+                    return t->palette->valid.test(index) ? t->palette->entries[index]>>24 : 255u;
+                };
+                if(alpha(x+2*step)!=0){edge.reset();break;}
+                if(alpha(x)==128 && alpha(x+step)==128)edge.set(y);
+            }
+            edge&=(edge<<1)|(edge>>1);
+        }
+        if(!edges[0].any() && !edges[1].any())return {};
+        auto pixels=std::make_shared<ImagePixels>();
+        pixels->revision=publication_revision();
+        pixels->samples.resize(w*h);
+        for(unsigned v=0;v<h;++v)for(unsigned u=0;u<w;++u) {
+            const auto y=std::clamp(top+int(v)-1,top,bottom);
+            auto x=std::clamp(left+int(u)-1,left,right);
+            if(!u && edges[0][y])--x;
+            if(u+1==w && edges[1][y])++x;
+            pixels->samples[v*w+u]=color(t,x,y);
+        }
+        return direct(std::move(pixels),w,h);
+    }
+
+    void align_cutout(hw::SceneWorldDraw &draw) {
+        auto &d=draw.object;
+        const auto &camera=d.source.camera;
+        const auto &t=draw.native_image;
+        const auto &mesh=*d.geometry;
+        if(mesh.topology!=scene_source::WorldTopology::strip || mesh.count!=4 ||
+           d.anchor[3]!=1.f || !scene_source::RoomAperture::orthographic(camera,d.billboard))return;
+        const auto cell=*d.atlas_cell;
+        const auto [left,top,right,bottom]=cell;
+        if(left<0 || top<0 || left>=right || top>=bottom ||
+           unsigned(right)>=t->width || unsigned(bottom)>=t->height)return;
+        const auto a=mesh.vertex(0),b=mesh.vertex(1),c=mesh.vertex(2),z=mesh.vertex(3);
+        if(a.uv!=std::array{float(left),float(top)} || z.uv!=std::array{float(right+1),float(bottom+1)} ||
+           b.uv!=std::array{z.uv[0],a.uv[1]} || c.uv!=std::array{a.uv[0],z.uv[1]} ||
+           a.local[0]!=c.local[0] || b.local[0]!=z.local[0] ||
+           a.local[1]!=b.local[1] || c.local[1]!=z.local[1] ||
+           a.local[0]>=b.local[0] || a.local[1]>=c.local[1] || a.local[2]==b.local[2])return;
+        std::optional<std::array<float,2>> correction;
+        Lease view;
+        for(const auto &e:entries_) {
+            const auto &p=e.panel;
+            if(e.last!=d.frame || p.instance==d.instance || e.fill!=Fill::rectangle || p.camera!=camera.identity ||
+               p.billboard!=d.billboard || p.anchor[3]!=1.f || p.near_z!=p.far_z ||
+               p.tint!=d.tint || p.fog!=d.fog || !e.pixels.current() || !e.palette.current())continue;
+            const auto &back=e.source;
+            const std::array pitch{(p.right-p.left)/back->width,(p.bottom-p.top)/back->height};
+            std::array<float,2> delta{};
+            Offset origin{};
+            bool overlap=true;
+            for(int axis=0;axis<2;++axis) {
+                const auto length=z.local[axis]-a.local[axis];
+                const auto span=pitch[axis]*(z.uv[axis]-a.uv[axis]);
+                if(!(std::abs(length-span)<=length*1.e-5f)){overlap=false;break;}
+                double diff=double(a.local[axis])-(axis?p.top:p.left);
+                for(int j=0;j<3;++j)diff+=(double(d.anchor[j])-p.anchor[j])*camera.view[j][axis];
+                const double phase=diff/pitch[axis]-a.uv[axis];
+                if(!(phase+z.uv[axis]>0 && phase+a.uv[axis]<(axis?back->height:back->width))) {
+                    overlap=false;break;
+                }
+                origin[axis]=int(std::floor(phase));
+                delta[axis]=float(phase);
+            }
+            if(!overlap)continue;
+            // Relative phase is invariant under pans and zoom. Cache misses
+            // as well as hits until an image, palette or search window changes.
+            const Pair key{{t->images[0]->revision,t->palette->revision,
+                             back->images[0]->revision,back->palette->revision},cell,origin};
+            auto match=std::ranges::find(matches_,key,&Match::pair);
+            if(match==matches_.end()) {
+                if(matches_.size()==128)matches_.erase(matches_.begin());
+                const auto shift=register_cell(t,back,key);
+                matches_.push_back({key,shift,shift?guard_columns(t,cell):Lease{}});
+                match=matches_.end()-1;
+            }
+            if(!match->shift)continue;
+            if(correction)return; // competing background layers
+            for(int axis=0;axis<2;++axis)delta[axis]=((*match->shift)[axis]-delta[axis])*pitch[axis];
+            correction=delta;
+            view=match->view;
+        }
+        if(!correction)return;
+        // Rotate the camera-plane correction back to world coordinates.
+        // Leave the immutable mesh, depth slopes and alpha chart untouched.
+        for(int j=0;j<3;++j)
+            d.anchor[j]+=(*correction)[0]*camera.view[j][0]+(*correction)[1]*camera.view[j][1];
+        if(view) {
+            bind_view(draw,view,left,top);
+            // The material also consults the cell for an identity UV transform.
+            d.atlas_cell=Cell{0,0,int(view->width)-1,int(view->height)-1};
+        }
+    }
+
+    std::optional<Panel> panel(hw::SceneWorldDraw &draw) {
         const auto &d=draw.object;
         const auto &s=draw.setup;
         const auto &t=draw.native_image;
         constexpr unsigned linear_fst=2u|16u|16384u;
         if(!t || draw.replacement || draw.mip_policy || d.program || d.floor_plane_count ||
-           d.source.version!=scene_source::qmap_version || d.source.kind!=scene_source::qmap_rectangle ||
+           d.source.version!=scene_source::qmap_version ||
            d.space!=scene_source::WorldSpace::billboard || d.panorama_edge!=scene_source::PanoramaEdge::none ||
            !d.atlas_cell || d.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
-           !d.geometry || d.geometry->topology!=scene_source::WorldTopology::rectangle ||
-           d.geometry->count!=2 || (s[0]&linear_fst)!=linear_fst ||
+           !d.geometry || (s[0]&linear_fst)!=linear_fst ||
            ((s[0]&8u) && ((s[7]>>12)&255u)!=0x44u) ||
            ((s[7]>>24)&15u)!=5 || !t->palette || t->levels!=1 || t->palette_format ||
            !t->images[0] || t->images[0]->format!=0x13 || !d.image_source || !d.palette_source)return {};
         const auto w=t->width,h=t->height;
-        if(w<2 || h<2 || w>Edge{}.size() || h>Edge{}.size() || t->images[0]->width!=w || t->images[0]->height!=h ||
+        if(w<2 || h<2 || w>Edge{}.size() || h>Edge{}.size() || t->images[0]->width!=w || t->images[0]->height!=h)return {};
+        if(d.source.kind==scene_source::qmap_quad) {
+            align_cutout(draw);
+            return {};
+        }
+        if(d.source.kind!=scene_source::qmap_rectangle ||
+           d.geometry->topology!=scene_source::WorldTopology::rectangle || d.geometry->count!=2 ||
            *d.atlas_cell!=std::array{0,0,int(w)-1,int(h)-1})return {};
         // A flat rectangle may submit the bottom-right endpoint first.
         // Order the two references together and still require an ascending
@@ -177,7 +340,6 @@ public:
     void bind(hw::SceneWorldDraw &draw,hw::native_image::Registry &registry) {
         auto &d=draw.object;
         if((d.resource&0xff00000000000000ull)!=scene_source::field_qmap_resource)return;
-        auto &s=draw.setup;
         const auto &t=draw.native_image;
         // A layer can publish every other field while a different one
         // is on screen in between. Remember this panel's own previous
@@ -252,16 +414,21 @@ public:
             it->apron=signature;
         }
         if(!it->result)return;
+        bind_view(draw,it->result);
+    }
+private:
+    static void bind_view(hw::SceneWorldDraw &draw,const Lease &view,int left=0,int top=0) {
+        auto &d=draw.object;
+        auto &s=draw.setup;
         // Bias the continuous FST chart by one; REGION_CLAMP names all
         // physical taps, including those outside the original power of two.
         // Preserve the indexed chart's zero-alpha padding rule when its
         // padded RGB is materialized into the direct-color view.
-        if(!(s[0]&1024u) && hw::qmap_alpha_support::zero_opacity_is_inert(hw::pc_material::decode(s.data())))
-            s[0]|=65536u;
-        draw.native_image=it->result;
-        d.uv_transform={1.f,1.f,1.f,1.f};
+        hw::texture_coverage::prepare(s[0],hw::pc_material::decode(s.data()));
+        draw.native_image=view;
+        d.uv_transform={1.f,1.f,1.f-float(left),1.f-float(top)};
         s[7]=(s[7]&~(15u<<24))|(10u<<24);
-        s[18]=(w+1)<<16;s[19]=(h+1)<<16;
+        s[18]=(view->width-1)<<16;s[19]=(view->height-1)<<16;
     }
 };
 

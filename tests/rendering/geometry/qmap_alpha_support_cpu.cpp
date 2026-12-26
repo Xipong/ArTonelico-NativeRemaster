@@ -1,3 +1,4 @@
+#include "texture_coverage.hpp"
 #include "native_image_resources.hpp"
 #include "qmap_alpha_support.hpp"
 
@@ -216,12 +217,12 @@ void run() {
         const auto image=archive_opacity(pixels);
         auto setup=authored_setup(mode);
         auto raster=pc_material::decode(setup.data());
-        assert(coverage::zero_opacity_is_inert(raster));
+        assert(ps2::renderer::gpu::hw::texture_coverage::zero_opacity_is_inert(raster));
         raster.reference=0;
-        assert(!coverage::zero_opacity_is_inert(raster));
+        assert(!ps2::renderer::gpu::hw::texture_coverage::zero_opacity_is_inert(raster));
         raster.reference=64;
         raster.alpha_fail=2;
-        assert(!coverage::zero_opacity_is_inert(raster));
+        assert(!ps2::renderer::gpu::hw::texture_coverage::zero_opacity_is_inert(raster));
         for(bool mirror:{false,true})for(bool irregular:{false,true}) {
             scene::WorldGeometry geometry;
             geometry.count=4;

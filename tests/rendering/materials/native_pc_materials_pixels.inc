@@ -3151,6 +3151,9 @@ void field_cutout_edges() {
     need(reference.depth[left]>0 && reference.depth[right]==0 && reference.color[right]!=background,
          "cutout samples straddle AREF and both contribute color");
     need(black==reference && magenta==reference,"hidden RGB tinted a field edge or changed its depth");
+    need(sample(0,false,leaf_color,leaf_color)==reference &&
+         sample(0xff00ff,false,leaf_color,leaf_color)==reference,
+         "hidden RGB tinted an indexed cutout outside field maps");
     // A soft edge mixes opaque, partially transparent and clear taps.
     // Using alpha as RGB weight would also distort visible colors, so
     // check a completely nonzero, multi-colour gradient independently.
@@ -4813,7 +4816,40 @@ void mixed_screen_passes() {
     need(calls==2*(cells+3) && next==7+cells*6+15,"mixed Screen passes cover the complete run");
 }
 
+void replacement_filter_pixels() {
+    using Profile=at1::hd::ArtProfile;
+    constexpr std::array profiles{Profile::original_filter,Profile::model,Profile::painted2d};
+    constexpr std::array texels{0x80102040u,0x80f0c080u,0x80102040u,0x80f0c080u};
+    initialize(PSMCT32);
+    std::vector<Layer> expected;
+    for(unsigned row=0;row<profiles.size();++row) {
+        auto image=std::make_shared<at1::hd::Image>();
+        image->width=image->height=2;image->format=4;image->art_profile=profiles[row];
+        image->blocks=std::vector<std::uint32_t>(texels.begin(),texels.end());
+        for(bool min_linear:{false,true})for(bool minify:{false,true}) {
+            Layer tile;
+            tile.x=(2*min_linear+minify)*16;tile.y=row*16;tile.w=tile.h=16;
+            tile.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5801ull;
+            tile.texels.fill(0x80808080u); // A missed replacement cannot match the oracle.
+            auto item=recipe(tile,PSMCT32,0x5800u+unsigned(expected.size()));
+            // MXL=0, opposite MMAG/MMIN. Fixed LOD 0 selects MMAG and +1 selects MMIN.
+            item.state.ctx[0].tex1=1ull|(min_linear ? 1ull<<6 : 1ull<<5)|(minify ? 16ull<<32 : 0ull);
+            auto draw=queue(item)->source;
+            draw.object.instance+=0x100000;
+            draw.replacement=gpu::hd_replacement(image,0,0,2,2);
+            scene_world_draw(std::move(draw));
+            tile.texels=texels;
+            tile.linear=profiles[row]!=Profile::painted2d && (minify ? min_linear : !min_linear);
+            expected.push_back(tile);
+        }
+    }
+    const auto encoder=encode();
+    oracle(read(encoder,SC.target().gen->color,SC.target().gen->depth),expected,PSMCT32,
+        "HD level-zero MMAG/MMIN and painted2d override");
+}
+
 void pixels() {
+    replacement_filter_pixels();
     mixed_screen_passes();
     for(unsigned format:{PSMCT24,PSMCT32}) {
         // Each blend recipe occupies independent pixels in one target.

@@ -108,6 +108,15 @@ inline bool atlas_opacity_taps(const std::uint32_t *s,
 }
 
 namespace detail {
+inline bool sprite_format(unsigned psm) noexcept {
+    return psm==0 || psm==1 || psm==2 || psm==0xau || psm==0x13u ||
+           psm==0x14u || psm==0x1bu || psm==0x24u || psm==0x2cu;
+}
+
+inline unsigned mirror_axes(const ps2::renderer::gpu::hw::ScenePrimitive &r) noexcept {
+    return unsigned(r.stq[1][0]<r.stq[0][0])|(unsigned(r.stq[1][1]<r.stq[0][1])<<1);
+}
+
 // Authored one-texel-per-cell sprites use half-texel UV centers.
 // Their continuous PC edge may reach the next atlas row/column even though no
 // original GS sample does. Return only the centers actually sampled by those
@@ -139,13 +148,19 @@ inline bool unit_texel_centers(const std::uint32_t *s, const ps2::renderer::gpu:
         // The mirrored writer can add a whole texture extent to both ends.
         // Normalize a shared repeat period of the covered centers only;
         // a sprite that actually crosses the wrap is not a bounded span.
-        if ((repeat_axes&(1u<<axis)) && mode==0 && lo>=extent) {
-            const double period=std::floor(lo/extent)*extent;
-            lo-=period; hi-=period;
-        }
+        const double period=(repeat_axes&(1u<<axis)) && mode==0 && lo>=extent ?
+            std::floor(lo/extent)*extent : 0.;
+        lo-=period; hi-=period;
         if (lo<.5 || hi>extent-.5 || std::floor(lo)!=lo-.5 || std::floor(hi)!=hi-.5) return false;
         const auto region=s[18+axis];
         if (mode==3 || (mode==2 && ((region&65535u)>lo || (region>>16)<hi-.5))) return false;
+        // Point cells reconstruct wrapped indices from XY. Linear filtering
+        // clamps interpolated UV *before* wrapping and needs the original
+        // period, or a mirrored strip collapses to a single edge texel.
+        if (s[0]&16384u) {
+            lo+=period;hi+=period;
+            if (hi>=65536.) return false;
+        }
         result[axis]=static_cast<std::uint32_t>(lo) | (static_cast<std::uint32_t>(hi)<<16);
     }
     bounds=result;
@@ -156,6 +171,16 @@ inline bool unit_texel_centers(const std::uint32_t *s, const ps2::renderer::gpu:
 inline bool unit_texel_centers(const std::uint32_t *s, const ps2::renderer::gpu::hw::ScenePrimitive &r,
                                std::array<std::uint32_t,2> &bounds) noexcept {
     return s[14]<=1 && detail::unit_texel_centers(s,r,bounds);
+}
+
+// CT32/24 have their own static-sprite contract. Indexed and 16-bit sprites
+// also place level-zero taps at exact texel centers. A neighbouring palette
+// entry or 16-bit pixel can be unrelated art even on the same texture page.
+inline bool linear_sprite_centers(const std::uint32_t *s, const ps2::renderer::gpu::hw::ScenePrimitive &r,
+                                  std::array<std::uint32_t,2> &bounds) noexcept {
+    if (!(s[0]&16384u) || s[14]<=1 || !detail::sprite_format(s[14]) || r.effect ||
+        (r.provenance&ps2::renderer::gpu::hw::kSceneRenderedTexture)) return false;
+    return detail::unit_texel_centers(s,r,bounds,detail::mirror_axes(r));
 }
 
 // A 2x point-sampled film strip places its first tap .25 texel after an
@@ -190,10 +215,8 @@ inline bool point_cells(const std::uint32_t *s, const ps2::renderer::gpu::hw::Sc
                                     std::array<std::int32_t,2> &offset, unsigned &mirror_axes) noexcept {
     constexpr unsigned required=2u|16u, bilinear=16384u;
     if (r.kind()!=ps2::renderer::gpu::hw::ScenePrimitive::Kind::rectangle ||
-        (s[0]&(required|bilinear))!=required ||
-        (s[14]!=0 && s[14]!=1 && s[14]!=2 && s[14]!=0xau &&
-         s[14]!=0x13u && s[14]!=0x14u && s[14]!=0x1bu && s[14]!=0x24u && s[14]!=0x2cu)) return false;
-    const unsigned mirrored=unsigned(r.stq[1][0]<r.stq[0][0])|(unsigned(r.stq[1][1]<r.stq[0][1])<<1);
+        (s[0]&(required|bilinear))!=required || !detail::sprite_format(s[14])) return false;
+    const unsigned mirrored=detail::mirror_axes(r);
     if (!(r.rectangle().extent[0]>0 && r.rectangle().extent[1]>0) ||
         !detail::unit_texel_centers(s,r,bounds,mirrored)) return false;
     mirror_axes=mirrored;

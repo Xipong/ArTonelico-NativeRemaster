@@ -1,5 +1,6 @@
 // Resident world resources and ordered source geometry intake.
 #include "source.hpp"
+#include "../texture_coverage.hpp"
 #include "at1_model_matrix.hpp"
 #include <cmath>
 
@@ -974,13 +975,9 @@ void scene_world_draw(SceneWorldDraw &&draw) {
             if (native_sprite_sampling::atlas_opacity_taps(words.data(),uv,taps)) atlas_taps=taps;
         }
         const auto raster=pc_material::decode(words.data());
-        // F_FIELD_CUTOUT uses a native flag above the 16 authored bits.
-        // Only linear indexed field art with ordinary source-over may
-        // discard hidden RGB. Never change additive effects or depth gates.
-        if((qmap || object.atlas_cell) && authored_chart && draw.native_image && !surface &&
-           !draw.replacement && !draw.mip_policy && scene_indexed_psm(words[14]) &&
-           (words[0]&(16384u|1024u))==16384u && qmap_alpha_support::zero_opacity_is_inert(raster))
-            words[0]|=65536u;
+        if(draw.native_image && !surface && !draw.replacement && !draw.mip_policy &&
+           !(words[raster_word::source_flags]&1048576u) && scene_indexed_psm(words[14]))
+            texture_coverage::prepare(words[0],raster);
         std::optional<qmap_alpha_support::Chart> qmap_chart;
         const auto &mesh_shape=*object.geometry;
         const bool billboard_chart=(mesh_shape.topology==scene_source::WorldTopology::rectangle && mesh_shape.count==2) ||
@@ -988,7 +985,7 @@ void scene_world_draw(SceneWorldDraw &&draw) {
         if(qmap && billboard_chart && draw.native_image &&
            draw.native_image->levels==1 && draw.native_image->palette && !draw.replacement &&
            authored_chart &&
-           qmap_alpha_support::zero_opacity_is_inert(raster)) {
+           texture_coverage::zero_opacity_is_inert(raster)) {
             qmap_chart=qmap_alpha_support::authored_chart(words.data(),qmap_alpha_support::source_uv(*object.geometry));
         }
         // The UV chart belongs to the decoded image revision. The mapped XY

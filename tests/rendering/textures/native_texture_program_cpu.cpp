@@ -156,7 +156,72 @@ static bool same(const std::optional<hw::qmap_alpha_support::AtlasFootprint> &a,
     return true;
 }
 
+static void linear_sprite_atlas() {
+    using namespace native_sprite_sampling;
+    std::array<std::uint32_t,hw::raster_word::count> setup{};
+    setup[0]=2u|16u|16384u;
+    setup[15]=8u|(8u<<8);
+    hw::ScenePrimitive button;
+    button.geometry=hw::ScenePrimitive::Rectangle{{413,20},{200,30}};
+    button.stq[0]={8,488,1};
+    button.stq[1]={3208,968,1};
+    std::array<std::uint32_t,2> bounds{};
+    for(unsigned format:{2u,0xau,0x13u,0x14u,0x1bu,0x24u,0x2cu}) {
+        setup[14]=format;
+        require(linear_sprite_centers(setup.data(),button,bounds),
+                "unit linear sprite lost its atlas footprint");
+        auto draw=setup;
+        Footprint{bounds,Chart::linear_centers}.apply(draw.data());
+        require(draw[hw::raster_word::source_flags]==32u,"linear sprite must retain interpolation");
+        // A 200x30 cell starts on row 30. The final subpixel must not
+        // blend with row 60 or column 200, even with no transparent gutter.
+        for(unsigned axis=0;axis<2;++axis) {
+            const auto span=draw[hw::raster_word::chart+axis];
+            const float lo=axis ? 30.5f : .5f,hi=axis ? 59.5f : 199.5f;
+            const auto sample=[span](float uv) {
+                return std::clamp(uv,float(span&65535u)+.5f,float(span>>16)+.5f);
+            };
+            require(sample(lo-.25f)==lo && sample(hi+.75f)==hi && sample(hi-.25f)==hi-.25f,
+                    "atlas taps must stay in the cell and keep the last interior blend");
+        }
+    }
+
+    // Mirrored coordinates may be encoded one repeat period higher. The
+    // shader sees these UVs before addressing; the point path uses indices.
+    auto mirror=button;
+    mirror.stq[0][0]=455.5f*16;
+    mirror.stq[1][0]=255.5f*16;
+    require(linear_sprite_centers(setup.data(),mirror,bounds) && bounds[0]==(256u|(455u<<16)),
+            "linear mirror collapsed to a single texel before repeat");
+    auto point=setup;point[0]&=~16384u;
+    std::array<std::int32_t,2> offset{};
+    unsigned axes{};
+    require(!linear_sprite_centers(point.data(),mirror,bounds) &&
+            point_cells(point.data(),mirror,bounds,offset,axes) && axes==1 && bounds[0]==(199u<<16),
+            "point mirror must reconstruct wrapped indices");
+    mirror.stq[0][0]-=16;mirror.stq[1][0]-=16;
+    require(!linear_sprite_centers(setup.data(),mirror,bounds),"real wrap crossing must survive");
+    auto reverse=button;
+    reverse.geometry=hw::ScenePrimitive::Rectangle{{613,50},{-200,-30}};
+    std::swap(reverse.stq[0],reverse.stq[1]);
+    require(linear_sprite_centers(setup.data(),reverse,bounds) &&
+            bounds==std::array{199u<<16,30u|(59u<<16)},"corner order changed atlas bounds");
+    auto fractional=button;
+    fractional.geometry=hw::ScenePrimitive::Rectangle{{413,20.5f},{200,30}};
+    auto scaled=button;scaled.stq[1][1]+=16;
+    auto rendered=button;rendered.provenance=hw::kSceneRenderedTexture;
+    auto region=setup;region[7]=2u<<26;region[19]=31u|(59u<<16);
+    auto projective=setup;projective[0]&=~16u;
+    require(!linear_sprite_centers(setup.data(),fractional,bounds) &&
+            !linear_sprite_centers(setup.data(),scaled,bounds) &&
+            !linear_sprite_centers(setup.data(),rendered,bounds) &&
+            !linear_sprite_centers(region.data(),button,bounds) &&
+            !linear_sprite_centers(projective.data(),button,bounds),
+            "non-unit or independently addressed sprites must keep their authored sampler");
+}
+
 static void atlas() {
+    linear_sprite_atlas();
     // At 1:1 the mirrored strip samples width..1, never the neighboring
     // texel zero. Swapping both corners must not change its footprint.
     // At half-pixel placement and 2:1 minification the samples are the

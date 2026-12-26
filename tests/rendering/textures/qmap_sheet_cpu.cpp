@@ -138,8 +138,95 @@ void check_contour(image::Registry &registry,bool transpose) {
     }
 }
 
+// An occluding cutout is a second copy of part of the room painting.
+// The closest integer placement is wrong along X. Only the picture
+// distinguishes the four nearby alignments.
+void check_registration(image::Registry &registry) {
+    auto back=tile(registry,50,12,10,0,0,24,20,20);
+    std::array<unsigned,120> alpha{};
+    alpha.fill(128);
+    for(unsigned y=0;y<10;++y)alpha[12*y]=0;
+    alpha[12*4+1]=64; // translucent gutter
+    alpha[12*5+2]=0;  // silhouette
+    auto front=tile(registry,51,12,10,0,0,24,20,20,alpha);
+    scene::Camera camera{};
+    camera.identity=camera.sample=camera.generation=1;
+    camera.view={{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    camera.projection={{{1280,0,0,0},{0,1280,0,0},{0,0,-1280,0},{0,0,0,1024}}};
+    for(auto *d:{&back.object,&front.object}) {
+        d->source.camera=camera;
+        d->anchor={0,0,0,1};
+        d->billboard={{{1,0,0,0},{0,1,0,0},{0,0,1,0}}};
+    }
+    auto &cut=front.object;
+    cut.source.kind=scene::qmap_quad;
+    cut.atlas_cell=std::array{2,2,9,7};
+    cut.anchor={-1.6f,.4f,30,1};
+    auto quad=std::make_shared<scene::WorldGeometry>();
+    quad->count=4;quad->topology=scene::WorldTopology::strip;
+    for(unsigned i=0;i<4;++i) {
+        const float u=i&1?10:2,v=i&2?8:2;
+        quad->vertices[i].local={2*u,2*v,u-v,1};
+        quad->vertices[i].uv={u,v};
+    }
+    cut.geometry=quad;
+    gpu::detail::QmapSheets sheets;
+    auto first=front;sheets.bind(first,registry);
+    check(first.object.anchor==cut.anchor,"a lone depth mask moved");
+    auto panel=back;sheets.bind(panel,registry);
+    auto aligned=front;sheets.bind(aligned,registry);
+    check(aligned.object.anchor==scene::Vector{0,0,30,1},
+          "cutout missed the underlying image");
+    check(aligned.object.anchor[2]==30 && aligned.object.geometry==quad &&
+          aligned.object.atlas_cell==std::array{0,0,9,7},"changed the local depth or lost the padded chart");
+    check(aligned.object.uv_transform==std::array{1.f,1.f,-1.f,-1.f} &&
+          aligned.native_image->width==10 && aligned.native_image->height==8 &&
+          aligned.setup[18]==(9u<<16) && aligned.setup[19]==(7u<<16),"cutout chart bounds");
+    for(unsigned y=0;y<8;++y)for(unsigned x=0;x<10;++x) {
+        const auto row=std::clamp(y+1,2u,7u);
+        const auto col=std::clamp(x+1,2u,9u);
+        // Only the left guard is isolated from other cells. Its opaque
+        // pairs are on rows 2/3 and 6/7. No tap may change coverage.
+        const bool guard=x==0 && row!=4 && row!=5;
+        const auto index=row*12+col;
+        const auto expected=(alpha[index]<<24)+20+index-unsigned(guard);
+        check(sample(aligned,x,y)==expected,"cutout guard leaked RGB or changed alpha");
+    }
+    auto pan=front;pan.object.source.camera.view[3][0]=42;
+    sheets.bind(pan,registry);
+    check(pan.native_image==aligned.native_image && pan.object.anchor==aligned.object.anchor,
+          "camera pan rebuilt the same registration");
+    for(unsigned mode=0;mode<6;++mode) {
+        panel=back;sheets.bind(panel,registry);
+        auto other=front;
+        if(mode==0)other.object.source.camera.projection[2][3]=1;
+        if(mode==1)other.object.source.camera.identity++;
+        if(mode==2)other.object.frame++;
+        if(mode==3)other.object.anchor[0]=-2.25f;
+        if(mode==5)other.object.instance=back.object.instance;
+        if(mode==4) {
+            auto different=tile(registry,52,12,10,0,0,24,20,190);
+            other.native_image=different.native_image;
+            other.object.image_source=different.object.image_source;
+            other.object.palette_source=different.object.palette_source;
+        }
+        const auto anchor=other.object.anchor;
+        sheets.bind(other,registry);
+        check(other.object.anchor==anchor,"reused a stale registration or mismatched the chart");
+    }
+    panel=back;sheets.bind(panel,registry);
+    panel=back;panel.object.instance=53;
+    sheets.bind(panel,registry);
+    auto ambiguous=front;sheets.bind(ambiguous,registry);
+    check(ambiguous.object.anchor==cut.anchor,"guessed between two matching layers");
+    registry.release_object(back.object.image_source.object);
+    auto retired=front;sheets.bind(retired,registry);
+    check(retired.object.anchor==cut.anchor,"registered against a retired panel");
+}
+
 int main() try {
     image::Registry registry;
+    check_registration(registry);
     check_contour(registry,false);
     check_contour(registry,true);
     gpu::detail::QmapSheets sheets;

@@ -31,7 +31,7 @@ const uint F_ZTE = 512u;
 const uint F_TCC = 8192u;
 const uint F_BILINEAR = 16384u;
 const uint F_AEM = 32768u;
-const uint F_FIELD_CUTOUT = 65536u;
+const uint F_CUTOUT_PADDING = 65536u;
 const uint F_ACTOR_FILTER = 131072u;
 const uint F_FBA = 4096u;
 const uint F_ABE = 8u;
@@ -756,9 +756,9 @@ vec2 actor_uv(vec2 uv, vec2 dx, vec2 dy) {
 ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, bool covered) {
 #ifdef AT1_COVERED_BILLBOARD
     // Ordered fixed-UV MODULATE uses the same four authored taps both for
-    // foliage and actors. Only the former has transparent padding removed.
+    // foliage and actors. Material admission determines padding support.
     const bool exact_billboard=true;
-    uint flags = (setups[b] & (F_ACTOR_FILTER | F_FGE | F_FIELD_CUTOUT)) | F_TME | F_FST | F_TCC | F_BILINEAR;
+    uint flags = (setups[b] & (F_ACTOR_FILTER | F_FGE | F_CUTOUT_PADDING)) | F_TME | F_FST | F_TCC | F_BILINEAR;
     uint modes = setups[b + 7u] & 0x0f000000u;
 #else
     const bool exact_billboard=false;
@@ -800,7 +800,20 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
 #endif
         precise vec4 t;
 #if !AT1_NATIVE_SURFACE_LEVEL_ZERO
-        bool cutout=(flags&F_FIELD_CUTOUT)!=0u;
+#if !defined(AT1_DECODED_FEEDBACK) && !defined(AT1_STOCK_MODEL_TRIANGLES)
+        if (!field && (setups[b+25u] & 32u) != 0u) {
+            // Stock 1:1 sprites such as the title's 640x32 upload strips use
+            // half-texel endpoints. Native subpixels past the last GS sample
+            // must stay on its texel, not wrap into row zero or an atlas neighbour.
+            // The original point/linear filter remains in force inside the art.
+            uvec2 bounds = uvec2(setups[b+26u],setups[b+27u]);
+            precise vec2 lo = vec2(bounds & uvec2(65535u)) + vec2(0.5);
+            precise vec2 hi = vec2(bounds >> uvec2(16u)) + vec2(0.5);
+            precise vec2 uv = clamp(vec2(u,vv),lo,hi);
+            u=uv.x; vv=uv.y;
+        }
+#endif
+        bool cutout=(flags&F_CUTOUT_PADDING)!=0u;
         if (cutout || exact_billboard) {
             uvec2 wrap=uvec2(modes>>24u,modes>>26u)&3u;
             uvec2 region=uvec2(setups[b+18u],setups[b+19u]);
@@ -843,17 +856,6 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         }
 #else
         uint source = source_flags;
-        if ((source & 32u) != 0u) {
-            // Stock 1:1 sprites such as the title's 640x32 upload strips use
-            // half-texel endpoints. Native subpixels past the last GS sample
-            // must stay on its texel, not wrap into row zero or an atlas neighbour.
-            // The original point/linear filter remains in force inside the art.
-            uvec2 bounds = uvec2(setups[b+26u],setups[b+27u]);
-            precise vec2 lo = vec2(bounds & uvec2(65535u)) + vec2(0.5);
-            precise vec2 hi = vec2(bounds >> uvec2(16u)) + vec2(0.5);
-            precise vec2 uv = clamp(vec2(u,vv),lo,hi);
-            u=uv.x; vv=uv.y;
-        }
         // A conditional alpha gate is discrete: texture interpolation must
         // not cross AREF just because a native UNORM sampler rounds differently.
         // Leave proven all-pass/all-fail PC draws and RGB-only textures on
@@ -942,10 +944,12 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             }
         } else if (replacement) {
             uint format=setups[b+43u];
-            if (material && (format&256u)==0u) {
+            // Replacements own only level zero, but TEX1 can still switch
+            // between point and linear filtering at that level.
+            if (material && mip.linear && (format&256u)==0u) {
                 t = pc_hd_material(b, vec2(u,vv), dx, dy, exact_texel_filter);
             } else {
-                t = pc_hd_sample(b,vec2(u,vv),linear,frag.world_uv_bounds,exact_texel_filter);
+                t = pc_hd_sample(b,vec2(u,vv),mip.linear,frag.world_uv_bounds,exact_texel_filter);
             }
         }
 #endif
