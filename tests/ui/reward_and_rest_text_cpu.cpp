@@ -617,6 +617,32 @@ ui::Bytes receipt_text(ui::Bytes format,const ui::Bytes &item) {
     return format;
 }
 
+void department_store_pickup(bool russian) {
+    // Q33's upper counter (#495) uses the second field caller, with the
+    // message at SP+304. Resolve its payload from the retail room table.
+    constexpr unsigned room=37;
+    const auto object=ld32(0x835fc8+76*room);
+    check(ld16(object)==54 && ld32(object+12)==std::bit_cast<unsigned>(6.0f),
+          "department store upper pickup moved");
+    const auto action=ld8(0x7ed570+40*ld16(object));
+    check(ld32(0xa10654+4*action)==0x1beb34,"department store interaction changed");
+    const auto payload=ld32(object+36);
+    const auto id=ld16(payload),count=ld16(payload+2);
+    check(id==852 && count==1,"department store pickup changed");
+    field_pickup(id,count,false,russian,callers[1]);
+
+    // Compare the copy and visible layout independently of the captured badge.
+    const auto &name=ui::state.targets.at(ui::find_source(ld32(0x6ec334+16*(id-826))));
+    const auto &fmt=ui::state.targets.at(ui::find_source(0xa0b2d0));
+    auto message=[](const ui::Bytes &format,ui::Bytes item) {
+        item.insert(item.begin(),{'I','M','2','1'});
+        return receipt_text(format,item);
+    };
+    check(ui::equal(copy_slot+244,message(fmt.original,name.original)),"department store JP copy drift");
+    if(russian)check(visible_reward(ps2::at1_text::slots[0].layout)==visible_reward(message(fmt.target,name.target)),
+                     "department store name, badge or translation drift");
+}
+
 void procurement_offers(bool russian) {
     // All 15 stock tiers, including the three branch boundaries and
     // two-digit amounts. An impossible 14th item must retain the JP copy.
@@ -847,6 +873,7 @@ int main(int argc,char **argv) {
                 procurement_offers(russian);
                 ui::state.mode=russian?Mode::present:Mode::observe_only;config.mode=ui::state.mode;
                 card_receipts(russian);
+                department_store_pickup(russian);
                 for(unsigned i=0;i<925;++i)field_pickup(i,1,false,russian);
                 for(auto caller:callers) {
                     field_pickup(226,12,false,russian,caller);
