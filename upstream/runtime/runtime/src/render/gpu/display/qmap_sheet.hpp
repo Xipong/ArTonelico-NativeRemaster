@@ -111,10 +111,15 @@ class QmapSheets {
     static unsigned cell_color(const Entry &e,unsigned x,unsigned y) {
         return color(e.source,e.panel.cell[0]+x,e.panel.cell[1]+y);
     }
+    // Continuous P8 backgrounds can carry soft gradients across whole
+    // pages. A packed page, even a filled rectangle, needs local proof.
+    static bool background_page(const Entry &e) {
+        return e.panel.full && e.fill==Fill::rectangle && e.source->images[0]->format==0x13;
+    }
     static Edge shared_edge(const Entry &self,const Entry &peer,unsigned side) {
         Edge edge;
         const auto &a=self.panel,&b=peer.panel;
-        if(a.full && b.full && self.fill==Fill::rectangle && peer.fill==Fill::rectangle)return edge.set();
+        if(background_page(self) && background_page(peer))return edge.set();
         const bool horizontal=side==1 || side==7;
         const auto length=horizontal?std::min(a.width(),b.width()):std::min(a.height(),b.height());
         for(unsigned i=0;i<length;++i) {
@@ -161,7 +166,7 @@ class QmapSheets {
                     const unsigned tx=peer_col==1 ? sx : peer_col==0 ? p.width()-1 : 0;
                     const unsigned ty=peer_row==1 ? sy : peer_row==0 ? p.height()-1 : 0;
                     const auto adjacent=cell_color(*peer,tx,ty);
-                    if((adjacent>>24) && ((p.full && self.panel.full && peer->fill==Fill::rectangle && self.fill==Fill::rectangle) ||
+                    if((adjacent>>24) && ((background_page(self) && background_page(*peer)) ||
                        ((value>>24)==128 && (adjacent>>24)==128)))
                         value=(value&0xff000000u)|(adjacent&0xffffffu);
                 }
@@ -201,13 +206,15 @@ class QmapSheets {
         // can vote. Flat colours and ambiguous translations prove nothing.
         std::array<unsigned,9> hits{},overlap{};
         unsigned opaque=0;
-        std::bitset<256> colors;
+        // Count distinct matched colours per translation. Multiple CLUT
+        // entries can name one colour, and unrelated pixels cannot vote.
+        std::array<std::array<unsigned,4>,9> colors{};
+        std::array<unsigned,9> distinct{};
         for(int y=top;y<=bottom;++y)for(int x=left;x<=right;++x) {
             const auto index=front->images[0]->sample(y*front->width+x);
             const auto rgba=front->palette->entries[index];
             if(!front->palette->valid.test(index) || (rgba>>24)>128)return {};
             if((rgba>>24)!=128)continue;
-            colors.set(index);
             ++opaque;
             for(int j=pair.origin[1];j<=pair.limit[1];++j) {
                 const unsigned v=y+j;
@@ -217,14 +224,19 @@ class QmapSheets {
                     if(u>=back->width)continue;
                     const auto k=(j-pair.origin[1])*3+i-pair.origin[0];
                     ++overlap[k];
-                    if(color(back,u,v)==rgba)++hits[k];
+                    if(color(back,u,v)!=rgba)continue;
+                    ++hits[k];
+                    auto &n=distinct[k];
+                    auto &values=colors[k];
+                    if(n<values.size() && std::ranges::find(values,rgba)==values.end())
+                        values[n++]=rgba;
                 }
             }
         }
         const auto best=std::ranges::max_element(hits);
         const auto i=int(best-hits.begin());
         const auto covered=overlap[i];
-        if(colors.count()<4 || *best<16 || covered<=opaque/2 || *best*3<=covered*2)return {};
+        if(distinct[i]<4 || *best<16 || covered<=opaque/2 || *best*3<=covered*2)return {};
         *best=0;
         if(std::ranges::max(hits)>covered/2)return {};
         return Offset{pair.origin[0]+i%3,pair.origin[1]+i/3};
@@ -316,8 +328,7 @@ class QmapSheets {
         Lease view;
         for(const auto &e:entries_) {
             const auto &p=e.panel;
-            if(e.last!=d.frame || p.instance==d.instance || !p.full || e.fill!=Fill::rectangle ||
-               e.source->images[0]->format!=0x13 || p.camera!=camera.identity ||
+            if(e.last!=d.frame || p.instance==d.instance || !background_page(e) || p.camera!=camera.identity ||
                p.billboard!=d.billboard || p.anchor[3]!=1.f ||
                p.tint!=d.tint || p.fog!=d.fog || !e.pixels.current() || !e.palette.current())continue;
             const auto &back=e.source;

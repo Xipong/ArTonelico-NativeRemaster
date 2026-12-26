@@ -12,7 +12,7 @@ void check(bool value,const char *reason) {
 
 gpu::hw::SceneWorldDraw tile(image::Registry &registry,unsigned id,unsigned w,unsigned h,
                              float x,float y,float right,float bottom,unsigned base,
-                             std::span<const unsigned> alpha={}) {
+                             std::span<const unsigned> alpha={},std::span<const unsigned> rgb={}) {
     gpu::hw::SceneWorldDraw draw;
     auto &source=draw.object;
     source.instance=id;source.lifetime=1;source.frame=1;
@@ -26,7 +26,8 @@ gpu::hw::SceneWorldDraw tile(image::Registry &registry,unsigned id,unsigned w,un
     std::vector<std::uint8_t> indices(w*h);
     for(unsigned i=0;i<indices.size();++i) indices[i]=i+1;
     std::array<std::uint32_t,256> entries{};
-    for(unsigned i=0;i<indices.size();++i)entries[i+1]=((alpha.empty()?128u:alpha[i])<<24)+base+i;
+    for(unsigned i=0;i<indices.size();++i)
+        entries[i+1]=((alpha.empty()?128u:alpha[i])<<24)+(rgb.empty()?base+i:rgb[i]);
     registry.upload(source.image_source,{w,h,0x13},indices);
     registry.upload(source.palette_source.image,{256,1,0},
                     {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries});
@@ -234,6 +235,33 @@ void check_cells(image::Registry &registry) {
     auto image=std::make_shared<image::Texture>(*p4.native_image);
     image->images[0]=registry.find(p4.object.image_source);
     p4.native_image=image;
+    // A filled rectangle can still have a translucent edge. Full packed
+    // pages need the same 2x2 proof as a cell within a larger atlas.
+    for(bool packed_left:{false,true}) {
+        auto full=tile(registry,86,4,3,0,0,4,3,20);
+        if(packed_left) {
+            registry.upload(full.object.image_source,{4,3,0x14},packed);
+            auto t=std::make_shared<image::Texture>(*full.native_image);
+            t->images[0]=registry.find(full.object.image_source);
+            full.native_image=t;
+        }
+        auto peer=p4;
+        gpu::detail::QmapSheets test;
+        test.bind(full,registry);test.bind(peer,registry);test.bind(full,registry);
+        check(sample(full,5,1)==0x80000064 && sample(full,5,2)==0x80000068 &&
+              sample(peer,0,1)==0x80000017 && sample(peer,0,2)==0x8000001b,
+              "lost an opaque contact on a packed page");
+        check(sample(full,5,3)==0x8000001f && sample(peer,0,3)==0x4000006c,
+              "full packed page borrowed a translucent contact");
+    }
+    // Continuous full-page backgrounds also occur at 127/128 opacity.
+    std::array<unsigned,12> soft{};
+    soft.fill(127);
+    auto first=tile(registry,87,4,3,0,0,4,3,20,soft);
+    auto second=tile(registry,88,4,3,4,0,8,3,100,soft);
+    gpu::detail::QmapSheets background;
+    background.bind(first,registry);background.bind(second,registry);
+    check(sample(second,0,3)==0x7f00001f,"split a continuous 8-bit background");
     p4.object.source.camera=a.object.source.camera;
     p4.object.billboard=a.object.billboard;
     auto mesh=std::make_shared<scene::WorldGeometry>(*p4.object.geometry);
@@ -309,6 +337,32 @@ void check_registration(image::Registry &registry) {
     sheets.bind(pan,registry);
     check(pan.native_image==aligned.native_image && pan.object.anchor==aligned.object.anchor,
           "camera pan rebuilt the same registration");
+    // Sixteen different indices can encode just one colour. The sparse
+    // pattern has a unique translation, even for a flat-colour palette.
+    for(unsigned colors:{1u,3u,4u}) {
+        std::array<unsigned,120> mask{},rgb{};
+        for(unsigned i=0;i<16;++i) {
+            const auto at=(2+i/4*2)*12+2+i%4*2;
+            mask[at]=128;
+            rgb[at]=1+i%colors;
+        }
+        auto painting=tile(registry,90,12,10,0,0,24,20,0,{},rgb);
+        auto overlay=tile(registry,91,12,10,0,0,24,20,0,mask,rgb);
+        painting.object.source=back.object.source;
+        painting.object.anchor=back.object.anchor;
+        painting.object.billboard=back.object.billboard;
+        overlay.object.source=cut.source;
+        overlay.object.anchor=cut.anchor;
+        overlay.object.billboard=cut.billboard;
+        overlay.object.atlas_cell=std::array{2,2,9,9};
+        auto square=std::make_shared<scene::WorldGeometry>(*quad);
+        for(auto &v:square->vertices)if(v.uv[1]==8){v.uv[1]=10;v.local[1]=20;}
+        overlay.object.geometry=square;
+        gpu::detail::QmapSheets test;
+        test.bind(painting,registry);test.bind(overlay,registry);
+        check(overlay.object.anchor==(colors==4?scene::Vector{0,0,30,1}:cut.anchor),
+              "counted palette aliases as distinct matching colours");
+    }
     // A one-texel rim on the outside of the page cannot prove isolation
     // with an empty separator. Require proof on each axis independently.
     for(unsigned mode=0;mode<3;++mode) {
