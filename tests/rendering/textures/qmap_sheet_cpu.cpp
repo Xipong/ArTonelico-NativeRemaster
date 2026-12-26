@@ -143,6 +143,11 @@ void check_contour(image::Registry &registry,bool transpose) {
 // distinguishes the four nearby alignments.
 void check_registration(image::Registry &registry) {
     auto back=tile(registry,50,12,10,0,0,24,20,20);
+    // A room billboard encodes a depth gradient even on full-image panels.
+    auto ramp=std::make_shared<scene::WorldGeometry>(*back.object.geometry);
+    ramp->vertices[0].local[2]=-20.f/3.6f;
+    ramp->vertices[1].local[2]=0;
+    back.object.geometry=ramp;
     std::array<unsigned,120> alpha{};
     alpha.fill(128);
     for(unsigned y=0;y<10;++y)alpha[12*y]=0;
@@ -220,7 +225,7 @@ void check_registration(image::Registry &registry) {
             else check(piece.object.anchor==before,"a small intersection moved the whole mask");
         }
     }
-    for(unsigned mode=0;mode<6;++mode) {
+    for(unsigned mode=0;mode<7;++mode) {
         panel=back;sheets.bind(panel,registry);
         auto other=front;
         if(mode==0)other.object.source.camera.projection[2][3]=1;
@@ -228,6 +233,7 @@ void check_registration(image::Registry &registry) {
         if(mode==2)other.object.frame++;
         if(mode==3)other.object.anchor[0]=-2.25f;
         if(mode==5)other.object.instance=back.object.instance;
+        if(mode==6)other.object.source.camera.view[0][0]=1.01f;
         if(mode==4) {
             auto different=tile(registry,52,12,10,0,0,24,20,190);
             other.native_image=different.native_image;

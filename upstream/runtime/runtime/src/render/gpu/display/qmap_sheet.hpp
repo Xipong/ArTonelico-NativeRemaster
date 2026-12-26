@@ -2,6 +2,7 @@
 #include "../hwdraw.hpp"
 #include "../native_image_binding.hpp"
 #include "at1_room_visibility.hpp"
+#include "at1_scene_camera.hpp"
 #include <bitset>
 #include <cmath>
 #include <optional>
@@ -240,6 +241,10 @@ class QmapSheets {
         const auto &mesh=*d.geometry;
         if(mesh.topology!=scene_source::WorldTopology::strip || mesh.count!=4 ||
            d.anchor[3]!=1.f || !scene_source::RoomAperture::orthographic(camera,d.billboard))return;
+        // A background rectangle may carry a depth ramp. Under orthographic
+        // projection its Z never enters the image registration. Inverting
+        // the view rotation by transposition does require a rigid basis.
+        if(!scene_camera::detail::rigid({camera.view[0],camera.view[1],camera.view[2]}))return;
         const auto cell=*d.atlas_cell;
         const auto [left,top,right,bottom]=cell;
         if(left<0 || top<0 || left>=right || top>=bottom ||
@@ -255,7 +260,7 @@ class QmapSheets {
         for(const auto &e:entries_) {
             const auto &p=e.panel;
             if(e.last!=d.frame || p.instance==d.instance || e.fill!=Fill::rectangle || p.camera!=camera.identity ||
-               p.billboard!=d.billboard || p.anchor[3]!=1.f || p.near_z!=p.far_z ||
+               p.billboard!=d.billboard || p.anchor[3]!=1.f ||
                p.tint!=d.tint || p.fog!=d.fog || !e.pixels.current() || !e.palette.current())continue;
             const auto &back=e.source;
             const std::array pitch{(p.right-p.left)/back->width,(p.bottom-p.top)/back->height};
