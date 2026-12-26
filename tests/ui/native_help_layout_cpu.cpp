@@ -309,7 +309,7 @@ int main(int argc,char **argv) {try {
             st64(sp+2216,0x1163f4);st64(sp+2256,0x11907c);
             if(widget==item_body) {
                 st64(sp+2224,detail);st64(sp+2272,0x11e4e8);st64(sp+2304,0x11e430);
-                st64(sp+2336,0x2c6368);st64(sp+2368,items);st64(sp+2440,foreign?0x2c49a0:0x2c4988);
+                st64(sp+2288,detail);st64(sp+2336,0x2c6368);st64(sp+2368,items);st64(sp+2440,foreign?0x2c49a0:0x2c4988);
             } else {
                 st64(sp+2272,0x32a198);st64(sp+2328,foreign?0x1cf528:0x1cf524);
             }

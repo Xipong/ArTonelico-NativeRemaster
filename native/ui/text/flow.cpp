@@ -135,16 +135,21 @@ bool skill_card_draw(const Cpu &c,unsigned object) {
         ld32(object+12)==c.r[30].w[0]+83*16 &&
         stock_description_style(object,18,6,9);
 }
-// In Field Items mode 0 the body and category belong to the same detail.
+// The same mode-0 detail sheet is drawn by inventory, shops and synthesis.
+// Bind to the shared painter and its two saved copies of the live detail.
+// The outer menus do not all keep their owner in s0 or at the same offset.
 unsigned item_detail_owner(const Cpu &c) {
     constexpr unsigned widgets=0x421920;
     const auto sp=c.r[29].w[0];
     if((sp&15u) || !span(sp,2448) || c.r[31].w[0]!=0x117640 ||
-       ld32(sp+2216)!=0x1163f4 || ld32(sp+2256)!=0x11907c || ld32(sp+2272)!=0x11e4e8 ||
-       ld32(sp+2304)!=0x11e430 || ld32(sp+2336)!=0x2c6368 || ld32(sp+2440)!=0x2c4988)return 0;
-    const auto detail=ld32(sp+2224),items=ld32(sp+2368);
-    return !(detail&3) && span(detail,116) && span(items,25484+116) && detail==items+25484 &&
-        ld32(detail)==widgets && ld32(detail+112)==widgets && ld32(detail+96)==1 && !ld32(detail+104)?detail:0;
+       ld64(sp+2216)!=0x1163f4 || ld64(sp+2256)!=0x11907c || ld64(sp+2272)!=0x11e4e8 ||
+       ld64(sp+2304)!=0x11e430 || ld64(sp+2336)!=0x2c6368)return 0;
+    const auto caller=ld64(sp+2440),detail=ld64(sp+2224);
+    if(caller>=kRamSize || (caller&3) || !RetailElf::contains_initialized(unsigned(caller)-8,8) ||
+       ld32(unsigned(caller)-8)!=0x0c0b16b9 || // jal 2c5ae4
+       detail>=kRamSize || (detail&3) || !span(unsigned(detail),148) || ld64(sp+2288)!=detail)return 0;
+    const auto d=unsigned(detail);
+    return ld32(d)==widgets && ld32(d+112)==widgets && ld32(d+96)==1 && !ld32(d+104)?d:0;
 }
 // Four authored 22px rows before the next text field at y=243.
 bool items_card_draw(const Cpu &c,unsigned object) {
