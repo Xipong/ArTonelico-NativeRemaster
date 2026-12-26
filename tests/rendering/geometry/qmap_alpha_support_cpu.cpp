@@ -199,6 +199,11 @@ void fractional_chart_edges() {
 }
 
 void run() {
+    assert(!texture_coverage::may_have_fringe(pc_material::AlphaRange::constant(128)));
+    assert(!texture_coverage::may_have_fringe(pc_material::AlphaRange::constant(0)));
+    assert(!texture_coverage::may_have_fringe({1,128,true}));
+    assert(texture_coverage::may_have_fringe({0,128,true}));
+    assert(texture_coverage::may_have_fringe({}));
     constexpr Pixel prior{32,20};
     assert(reference_overlay(prior,0,500)==prior);
     assert(reference_overlay(prior,1,500).color!=prior.color && reference_overlay(prior,63,500).depth==prior.depth);
@@ -218,12 +223,22 @@ void run() {
         auto setup=authored_setup(mode);
         auto raster=pc_material::decode(setup.data());
         assert(texture_coverage::zero_opacity_is_inert(raster));
-        for(unsigned flip:{0u,2u,8u,16u,64u,1024u,8192u,16384u}) {
+        for(unsigned coordinates:{0u,16u})for(unsigned flip:{0u,2u,8u,64u,1024u,8192u,16384u}) {
             auto state=setup;
-            state[0]^=flip;
+            state[0]^=coordinates|flip;
             auto flags=state[0];
             texture_coverage::prepare(flags,pc_material::decode(state.data()));
             assert(flags==(state[0]|(flip ? 0u : texture_coverage::filter_padding)));
+        }
+        auto stq=setup;
+        stq[0]&=~16u;
+        assert(!coverage::authored_chart(stq.data(),whole)); // No affine UV crop for ST/Q.
+        for(unsigned reference:{0u,1u,64u,255u})for(unsigned fail:{0u,1u,2u,3u}) {
+            stq[7]=(setup[7]&~0x30u)|(fail<<4);
+            stq[8]=reference;
+            auto flags=stq[0];
+            texture_coverage::prepare(flags,pc_material::decode(stq.data()));
+            assert(bool(flags&texture_coverage::filter_padding)==(reference && fail==1));
         }
         auto pabe=raster;
         pabe.flags|=1024u;

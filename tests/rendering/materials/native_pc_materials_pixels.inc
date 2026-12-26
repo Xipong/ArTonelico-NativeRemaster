@@ -1160,6 +1160,53 @@ void stock_model_address_pixels(bool ordered=false) {
         "PASS unlit HiP stock sampler matches every GS address pair for point, hardware and alpha-tested bilinear.");
 }
 
+void model_cutout_edges() {
+    constexpr unsigned ink=0x80684828u;
+    initialize(PSMCT24,width,height,PSMZ16);
+    const auto sample=[&](unsigned program,unsigned wrap,unsigned padding) {
+        Layer leaf;
+        leaf.w=32;leaf.linear=true;leaf.blend=Blend::over;
+        leaf.alpha_test=true;leaf.alpha_fail=1;leaf.reference=64;
+        leaf.image=at1_tim2_transfer::kNativeSourceBit|0x53545100ull;
+        leaf.texels={ink,padding,ink,padding};
+        auto item=recipe(leaf,PSMCT24,0x53545100u+program,PSMZ16);
+        item.source.program=fixture_model(program);
+        item.state.ctx[0].clamp=wrap;
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        for(auto &vertex:mesh->vertices) {
+            vertex.extra={128,128,128,128};
+            vertex.q=.75f+.25f*vertex.uv[0];
+        }
+        item.source.geometry=mesh;
+        const auto before=repeat_modulate_draws;
+        queue(item);measure_world=true;
+        const auto encoder=encode();
+        measure_world=false;
+        if(program==6 && !wrap && (padding>>24)==128 && g_gpu.world_indirect && g_gpu.pc_dual_source)
+            need(repeat_modulate_draws>before,"opaque ST/Q retains the hardware repeat sampler");
+        return read_exact_planes(encoder,*SC.target().gen);
+    };
+    for(unsigned wrap:{0u,5u})for(unsigned program:{6u,8u}) {
+        const auto reference=sample(program,wrap,ink&0xffffffu);
+        for(unsigned padding:{0u,0xff00ffu})
+            need(same_planes(sample(program,wrap,padding),reference),
+                 "transparent RGB tinted a projected ST/Q edge or changed its depth");
+        // On either side of AREF, calculate the exact center weight from S/Q.
+        // The rejected sample still contributes to RGB through FB_ONLY.
+        for(unsigned x:{21u,22u}) {
+            const double s=(x+.5-8)/32,q=.75+.25*s;
+            const unsigned alpha=unsigned(std::lround(128*(1.5-2*s/q)));
+            const auto color=compose(background,(ink&0xffffffu)|(alpha<<24),Blend::over,PSMCT24);
+            const auto at=20*width+x,z=alpha>=64 ? 100u : 0u;
+            need(reference.exact[at]==z && reference.depth[at]==z*depth_unit,"ST/Q edge changed AREF");
+            for(unsigned shift:{0u,8u,16u})
+                need(std::abs(int((reference.color[at]>>shift)&255u)-int((color>>shift)&255u))<=1,
+                     "ST/Q edge changed the authored opacity");
+        }
+    }
+    sample(6,0,0x80415161u);
+}
+
 void uniform_repeat_feedback_pixels(unsigned log_width,unsigned log_height) {
     if (!g_gpu.covered_field_module || !g_gpu.map_ordered_local) return;
     initialize(PSMCT24,width,height,PSMZ16);
@@ -4934,6 +4981,7 @@ void pixels() {
     prepared_depth_bound_pixels();
     stock_model_address_pixels();
     stock_model_address_pixels(true);
+    model_cutout_edges();
     std::puts("PASS PC materials: CT24/CT32 blends, cutouts, zero-alpha depth, crossing depths and accumulated layers.");
 }
 

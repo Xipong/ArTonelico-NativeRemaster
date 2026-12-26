@@ -138,6 +138,117 @@ void check_contour(image::Registry &registry,bool transpose) {
     }
 }
 
+scene::Camera room_camera() {
+    scene::Camera camera{};
+    camera.identity=camera.sample=camera.generation=1;
+    camera.view={{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    camera.projection={{{1280,0,0,0},{0,1280,0,0},{0,0,-1280,0},{0,0,0,1024}}};
+    return camera;
+}
+
+// One packed page contains three consecutive sections of a painting and
+// unrelated pixels. The two terminal tiles are shorter than the main tile.
+void check_cells(image::Registry &registry) {
+    using Draw=gpu::hw::SceneWorldDraw;
+    std::array<unsigned,80> alpha{};
+    alpha.fill(128);
+    alpha[0]=255; // This effect belongs to a different cell.
+    const auto page=tile(registry,80,10,8,0,0,10,8,20,alpha);
+    const auto cell=[&](unsigned id,int u,int v,int w,int h,float x,float y) {
+        auto draw=page;
+        auto &d=draw.object;
+        d.instance=id;
+        d.source.camera=room_camera();
+        d.billboard={{{1,0,0,0},{0,1,0,0},{0,0,1,0}}};
+        d.atlas_cell=std::array{u,v,u+w-1,v+h-1};
+        auto mesh=std::make_shared<scene::WorldGeometry>(*d.geometry);
+        mesh->vertices[0].uv={float(u),float(v)};
+        mesh->vertices[1].uv={float(u+w),float(v+h)};
+        mesh->vertices[0].local={x,y,-float(h)/3.6f,1};
+        mesh->vertices[1].local={x+w,y+h,0,1};
+        d.geometry=mesh;
+        return draw;
+    };
+    const auto a=cell(81,1,1,4,4,0,0);
+    const auto b=cell(82,6,2,2,3,4,0);
+    const auto c=cell(83,1,5,3,2,0,4);
+    gpu::detail::QmapSheets sheets;
+    const auto bind=[&](Draw draw) {
+        sheets.bind(draw,registry);
+        return draw;
+    };
+    check(bind(a).native_image==page.native_image,"cold atlas tile sampled an unrelated sprite");
+    auto right=bind(b),bottom=bind(c),center=bind(a);
+    check(center.object.uv_transform==std::array{1.f,1.f,0.f,0.f} &&
+          center.object.atlas_cell==std::array{0,0,5,5} && center.setup[19]==(5u<<16),
+          "identity atlas transform kept the old bounds");
+    check(right.object.uv_transform==std::array{1.f,1.f,-5.f,-1.f} &&
+          right.native_image->width==4 && right.native_image->height==5 &&
+          bottom.object.uv_transform==std::array{1.f,1.f,0.f,-4.f},
+          "terminal cell kept its page dimensions");
+    const auto rgba=[](int x,int y){return 0x80000000u+20+x+y*10;};
+    for(int y=1;y<=4;++y)for(int x=1;x<=4;++x)
+        check(sample(center,x,y)==rgba(x,y),"atlas interior changed");
+    for(int i=1;i<=3;++i) {
+        check(sample(center,5,i)==rgba(6,i+1) && sample(right,0,i)==rgba(4,i),"cropped X joint");
+        check(sample(center,i,5)==rgba(i,5) && sample(bottom,i,0)==rgba(i,4),"cropped Y joint");
+    }
+    check(sample(center,5,4)==rgba(4,4) && sample(center,4,5)==rgba(4,4) &&
+          sample(center,5,5)==rgba(4,4),"short edge read past its own atlas cell");
+    check(bind(a).native_image==center.native_image,"identical atlas apron rebuilt");
+    // A different cell of the same image and palette must invalidate the
+    // old footprint without overwriting an already submitted direct view.
+    bind(cell(82,8,2,2,3,4,0));
+    auto next=bind(a);
+    check(sample(next,5,1)==rgba(8,2) && sample(center,5,1)==rgba(6,2),"stale atlas apron");
+    for(unsigned mode=0;mode<9;++mode) {
+        gpu::detail::QmapSheets test;
+        auto peer=b,main=a;
+        auto mesh=std::make_shared<scene::WorldGeometry>(*peer.object.geometry);
+        if(mode==0)mesh->vertices[0].local[2]+=.01f;
+        if(mode==1)mesh->vertices[0].uv[0]+=.0625f;
+        if(mode==2)peer.object.tint^=1;
+        if(mode==3)peer.object.fog+=1;
+        if(mode==4)peer.object.atlas_cell=std::array{6,2,10,4};
+        if(mode==5)main.object.source.camera.projection[2][3]=.1f;
+        if(mode==6)for(auto &v:mesh->vertices)v.local[0]+=.0625f;
+        peer.object.geometry=mesh;
+        test.bind(peer,registry);
+        if(mode>=7) {
+            auto second=cell(84,8,2,2,3,4,mode==7?0:1);
+            test.bind(second,registry);
+        }
+        test.bind(main,registry);
+        check(main.native_image==page.native_image,"uncertified or ambiguous atlas edge");
+    }
+    bind(cell(84,6,2,2,3,4,0));
+    auto conflict=bind(a);
+    check(sample(conflict,5,1)==rgba(4,1) && sample(conflict,1,5)==rgba(1,5),
+          "competing horizontal donors removed an unambiguous vertical joint");
+    // A packed four-bit neighbour must read odd and even nibbles through
+    // the palette. Preserve local alpha at a translucent contact.
+    constexpr std::array<unsigned,12> alphas{128,128,128,128,128,128,128,128,64,128,128,128};
+    auto p4=tile(registry,85,4,3,4,0,8,3,100,alphas);
+    constexpr std::array<std::uint8_t,6> packed{0x21,0x43,0x65,0x87,0xa9,0xcb};
+    registry.upload(p4.object.image_source,{4,3,0x14},packed);
+    auto image=std::make_shared<image::Texture>(*p4.native_image);
+    image->images[0]=registry.find(p4.object.image_source);
+    p4.native_image=image;
+    p4.object.source.camera=a.object.source.camera;
+    p4.object.billboard=a.object.billboard;
+    auto mesh=std::make_shared<scene::WorldGeometry>(*p4.object.geometry);
+    mesh->vertices[0].local[2]=-3.f/3.6f;
+    mesh->vertices[1].local[2]=0;
+    p4.object.geometry=mesh;
+    auto left=a;
+    gpu::detail::QmapSheets mixed;
+    mixed.bind(left,registry);mixed.bind(p4,registry);mixed.bind(left,registry);
+    check(sample(left,5,1)==0x80000064 && sample(left,5,2)==0x80000068 &&
+          sample(left,5,3)==rgba(4,3),"mixed palette apron crossed a translucent edge");
+    check(sample(p4,0,1)==rgba(4,1) && sample(p4,0,3)==0x4000006c &&
+          sample(p4,2,1)==0x80000065,"packed source or alpha mismatch");
+}
+
 // An occluding cutout is a second copy of part of the room painting.
 // The closest integer placement is wrong along X. Only the picture
 // distinguishes the four nearby alignments.
@@ -154,10 +265,7 @@ void check_registration(image::Registry &registry) {
     alpha[12*4+1]=64; // translucent gutter
     alpha[12*5+2]=0;  // silhouette
     auto front=tile(registry,51,12,10,0,0,24,20,20,alpha);
-    scene::Camera camera{};
-    camera.identity=camera.sample=camera.generation=1;
-    camera.view={{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
-    camera.projection={{{1280,0,0,0},{0,1280,0,0},{0,0,-1280,0},{0,0,0,1024}}};
+    const auto camera=room_camera();
     for(auto *d:{&back.object,&front.object}) {
         d->source.camera=camera;
         d->anchor={0,0,0,1};
@@ -306,6 +414,7 @@ void check_registration(image::Registry &registry) {
 
 int main() try {
     image::Registry registry;
+    check_cells(registry);
     check_registration(registry);
     check_contour(registry,false);
     check_contour(registry,true);

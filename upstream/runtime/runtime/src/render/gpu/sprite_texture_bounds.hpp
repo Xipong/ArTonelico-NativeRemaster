@@ -7,6 +7,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <span>
 
 namespace native_sprite_sampling {
 namespace raster_word=ps2::renderer::gpu::hw::raster_word;
@@ -73,6 +74,33 @@ inline void apply_atlas_cell(std::uint32_t *s,const std::array<std::int32_t,4> &
         s[7]=(s[7]&~(3u<<shift))|(2u<<shift);
         bounds=lo|(hi<<16);
     }
+}
+
+// Each word carries a half-open interval from the source writer. A split
+// panel or either triangle of a rotated quad inherits the entire cell.
+inline void apply_sprite_cell(std::uint32_t *s,std::uint32_t u,std::uint32_t v,bool replacement) noexcept {
+    if((u&65535u)>=(u>>16) || (v && (v&65535u)>=(v>>16)))return;
+    const std::array bounds{u-65536u,v?v-65536u:0xffff0000u};
+    if(!v) {
+        Footprint{bounds,Chart::linear_centers}.apply(s);
+        return;
+    }
+    if((s[0]&(2u|16u))!=(2u|16u) || s[raster_word::mip_policy])return;
+    const unsigned tw=s[15]&255u,th=s[15]>>8;
+    if(tw>10 || th>10)return;
+    if((s[0]&16384u) && (u>>16)<=(1u<<tw) && (v>>16)<=(1u<<th)) {
+        apply_atlas_cell(s,{int(u&65535u),int(v&65535u),int(bounds[0]>>16),int(bounds[1]>>16)});
+        return;
+    }
+    // Region-clamp addresses a physical page. A mirror in a later repeat
+    // period must instead clamp in its original coordinates before repeat.
+    for(unsigned axis=0;axis<2;++axis) {
+        const auto mode=(s[7]>>(24+2*axis))&3u;
+        const auto shift=axis ? th : tw;
+        const auto first=bounds[axis]&65535u,last=bounds[axis]>>16;
+        if(mode>=2 || (first>>shift)!=(last>>shift) || (mode==1 && last>=(1u<<shift)))return;
+    }
+    Footprint{bounds,replacement ? Chart::replacement_samples : Chart::linear_centers}.apply(s);
 }
 
 // These are the immutable source vertex UV extrema, after the authored
@@ -178,6 +206,14 @@ inline bool linear_sprite_centers(const std::uint32_t *s, const ps2::renderer::g
     // A common repeat period is valid on either axis in either corner
     // order. The covered centers still have to fit in that single period.
     return detail::unit_texel_centers(s,r,bounds,3u);
+}
+
+// Crops have their own offset and extent. Only a whole-page replacement
+// shares the original sprite's texel indices, including its repeat period.
+inline bool replacement_page(const std::uint32_t *s,std::span<const std::uint32_t> image) noexcept {
+    const unsigned tw=s[15]&255u,th=s[15]>>8;
+    return image.size()>=6 && !image[2] && !image[3] && tw<=11 && th<=11 &&
+           image[4]==(1u<<tw) && image[5]==(1u<<th);
 }
 
 // A 2x point-sampled film strip places its first tap .25 texel after an

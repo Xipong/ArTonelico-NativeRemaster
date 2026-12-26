@@ -203,6 +203,18 @@ static void linear_sprite_atlas() {
                     "linear mirror lost its repeat period or depended on corner order");
     }
     auto point=setup;point[0]&=~16384u;
+    std::array<unsigned,7> hd{768,512,0,0,256,256,4};
+    require(replacement_page(setup.data(),hd),"non-uniform HD scale lost the full-page chart");
+    auto scaled_chart=setup;
+    Footprint{bounds,Chart::replacement_samples}.apply(scaled_chart.data());
+    require(scaled_chart[hw::raster_word::source_flags]==4u &&
+            scaled_chart[hw::raster_word::chart+1]==(256u|(455u<<16)) &&
+            scaled_chart[hw::raster_word::chart+2]==(30u|(59u<<16)),
+            "HD replacement must keep guest cells in the original repeat period");
+    for(unsigned i:{2u,3u,4u,5u}) {
+        auto crop=hd;crop[i]^=1u;
+        require(!replacement_page(setup.data(),crop),"cropped art inherited full-page bounds");
+    }
     std::array<std::int32_t,2> offset{};
     unsigned axes{};
     require(!linear_sprite_centers(point.data(),mirror,bounds) &&
@@ -251,6 +263,22 @@ static void atlas() {
     setup[14]=0x13;
     setup[15]=10u|(10u<<8);
     const auto base=setup;
+    auto stretched=base;
+    native_sprite_sampling::apply_sprite_cell(stretched.data(),24u|(48u<<16),208u|(232u<<16),false);
+    require(stretched[18]==(24u|(47u<<16)) && stretched[19]==(208u|(231u<<16)) &&
+            (stretched[7]>>24)==10,"stretched tile must constrain both bilinear taps");
+    for(bool hd:{false,true}) {
+        auto mirror=base;
+        mirror[15]=8u|(7u<<8);
+        native_sprite_sampling::apply_sprite_cell(mirror.data(),256u|(320u<<16),70u|(128u<<16),hd);
+        const auto chart=hw::raster_word::chart+unsigned(hd);
+        require(mirror[hw::raster_word::source_flags]==(hd?4u:32u) &&
+                mirror[chart]==(256u|(319u<<16)) && mirror[chart+1]==(70u|(127u<<16)),
+                "repeated HUD tile must not collapse horizontally or wrap into row zero");
+    }
+    auto crossing=base;
+    native_sprite_sampling::apply_sprite_cell(crossing.data(),1000u|(1040u<<16),70u|(128u<<16),false);
+    require(crossing==base,"independent atlas policy cannot replace a true wrap");
     native_sprite_sampling::apply_atlas_cell(setup.data(),{992,992,1023,1023});
     std::array<unsigned,4> taps{};
     require(native_sprite_sampling::atlas_opacity_taps(setup.data(),{992,992,1024,1024},taps) &&

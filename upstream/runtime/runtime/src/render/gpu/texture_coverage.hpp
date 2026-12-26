@@ -18,9 +18,16 @@ inline bool zero_opacity_is_inert(const pc_material::AuthoredRaster &raster) noe
 // rendered surfaces have independent sampling contracts.
 inline constexpr unsigned filter_padding=1u<<16;
 inline void prepare(unsigned &flags,const pc_material::AuthoredRaster &raster) noexcept {
-    constexpr unsigned required=2u|16u|16384u; // textured, fixed UV, linear
+    // Both FST and perspective ST/Q reach the same four decoded taps.
+    constexpr unsigned required=2u|16384u; // textured, linear
     if((flags&required)==required && zero_opacity_is_inert(raster))
         flags|=filter_padding;
+}
+
+// Only a footprint with both clear and visible taps can need RGB repair.
+// The decoded lease already owns the opacity proof for the current palette.
+inline bool may_have_fringe(pc_material::AlphaRange alpha) noexcept {
+    return !alpha.known || (alpha.minimum==0 && alpha.maximum!=0);
 }
 
 } // namespace ps2::renderer::gpu::hw::texture_coverage

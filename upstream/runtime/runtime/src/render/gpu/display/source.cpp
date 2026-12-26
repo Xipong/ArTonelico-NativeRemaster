@@ -475,7 +475,7 @@ Batch &begin_primitive(const Context &target,const std::uint32_t *setup) {
 }
 
 void draw_impl(const State &st, const Vertex *v, int count, const at1::hud_source::TextureSource &image,
-                      std::uint32_t sample_u,
+                      std::uint64_t sample_bounds,
                       const ::at1::display_resources::RasterBand &band={},
                       const screen_source::CaptionPaint *caption=nullptr,screen_source::Projection projection={},
                       const std::shared_ptr<const screen_source::EffectGeometry> &effect={},
@@ -492,7 +492,7 @@ void draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
     // The guest chart produces ordinary level-zero PSMCT24 texels. Other
     // image interpretations and replacement lookups need the exact bytes.
     if(!sampled && g_band_image.band && is_band_image(image.image) && !image.surface && !image.palette &&
-       prim==6 && count==2 && !sample_u && !cache.mip_top && setup[14]==PSMCT24 &&
+       prim==6 && count==2 && !sample_bounds && !cache.mip_top && setup[14]==PSMCT24 &&
        (flags&(2u|16u))==(2u|16u) && !hd_material_tracking()) {
         const auto [width,height]=owned_image::source_texture_extent(setup);
         if(width>=::at1::backdrop::width+2*g_band_image.band.padding && width<=g_band_image.width &&
@@ -502,7 +502,9 @@ void draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
     sampled.tiles.reset();
     const auto request=hd_request(st,attr);
     auto source_image=sampled ? hw::SceneTextureBinding{} : scene_sprite_image(image,setup,cache.mip_top,request,caption);
-    source_image.sample_u=sample_u;source_image.raster_band=std::move(sampled);
+    source_image.sample_u=std::uint32_t(sample_bounds);
+    source_image.sample_v=std::uint32_t(sample_bounds>>32);
+    source_image.raster_band=std::move(sampled);
     const bool fst = flags & 16u, iip = flags & 1u;
     const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
     const int scax0 = static_cast<int>(setup[10] & 0xFFFFu), scax1 = static_cast<int>(setup[10] >> 16);
@@ -644,10 +646,10 @@ void draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
     if (wide_only || b.primitives.size()>=65536) flush_all();
 }
 
-void draw(const State &st,const Vertex *v,int count,const at1::hud_source::TextureSource &image,std::uint32_t sample_u,
+void draw(const State &st,const Vertex *v,int count,const at1::hud_source::TextureSource &image,std::uint64_t sample_bounds,
           const screen_source::CaptionPaint *caption,screen_source::Projection projection,
           const std::shared_ptr<const screen_source::EffectGeometry> &effect,std::array<std::uint8_t,3> effect_vertices) {
-    draw_impl(st,v,count,image,sample_u,{},caption,projection,effect,effect_vertices);
+    draw_impl(st,v,count,image,sample_bounds,{},caption,projection,effect,effect_vertices);
 }
 
 void publish_band_image(const ::at1::display_resources::BandImage &image) {

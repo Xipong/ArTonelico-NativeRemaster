@@ -625,13 +625,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         }
         const bool indexed_sprite = !r.effect && scene_indexed_point_sprite(s, r, false);
         const bool atlas_bounds = indexed_sprite && !l.scene_rgba8;
-        // A full-page replacement preserves each guest texel's identity (but
-        // has more samples per texel). Cropped/transformed replacements do not
-        // share that contract and use the declared source sampling policy.
-        const auto tw = s[15]&255u, th = s[15]>>8;
-        const bool replacement_bounds = indexed_sprite && !rgba8.empty() &&
-            !rgba8[2] && !rgba8[3] && tw <= 11 && th <= 11 &&
-            rgba8[4] == (1u<<tw) && rgba8[5] == (1u<<th);
+        const bool replacement_page=native_sprite_sampling::replacement_page(s,rgba8);
         std::array<std::int32_t,2> cell_offset{};
         unsigned cell_mirror_axes=0;
         const bool point_cells=(!r.effect || r.effect->slide) && !l.scene_rgba8 && !full_surface &&
@@ -668,13 +662,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             w[raster_word::chart+5]=native_source->surface_layout.color_format;
         } else if (physical_bank_copy) {
             w[raster_word::source_flags] = 8u; // exact physical sample from an ordered native color view
-        } else if (material.sample_u) {
-            using namespace native_sprite_sampling;
-            const auto upper_center=(material.sample_u>>16)-1u;
-            const auto centers=(material.sample_u&65535u)|(upper_center<<16);
-            // The producer only supplies this chart for V at or above its
-            // first possible texel center. Keep the existing V sampling.
-            Footprint{{centers,0xffff0000u},Chart::linear_centers}.apply(w);
+        } else if (material.sample_u && !point_cells && (!l.scene_rgba8 || replacement_page)) {
+            native_sprite_sampling::apply_sprite_cell(w,material.sample_u,material.sample_v,replacement_page);
         } else if (point_cells || atlas_bounds) {
             using namespace native_sprite_sampling;
             Footprint footprint;
@@ -685,10 +674,11 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                                   point_span(r.rectangle().origin[1],r.rectangle().extent[1],r.stq[0][1],r.stq[1][1])};
             }
             footprint.apply(w,SC.chart().width);
-        } else if (!static_sprite_scale && owned_image && !l.scene_rgba8 && !material.mip_policy &&
+        } else if (!static_sprite_scale && ((owned_image && !l.scene_rgba8) || replacement_page) &&
+                   !material.mip_policy &&
                    native_sprite_sampling::linear_sprite_centers(s,r,sprite_bounds)) {
             using namespace native_sprite_sampling;
-            Footprint{sprite_bounds,Chart::linear_centers}.apply(w);
+            Footprint{sprite_bounds,replacement_page ? Chart::replacement_samples : Chart::linear_centers}.apply(w);
         } else if (static_sprite_scale && (static_sprite_scale==1 || !mipmapped)) {
             using namespace native_sprite_sampling;
             Footprint footprint{sprite_bounds,Chart::linear_centers};
@@ -704,7 +694,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                 }
             }
             footprint.apply(w,SC.chart().width);
-        } else if (replacement_bounds) {
+        } else if (indexed_sprite && replacement_page) {
             using namespace native_sprite_sampling;
             const Footprint footprint{{point_span(r.rectangle().origin[0],r.rectangle().extent[0],r.stq[0][0],r.stq[1][0]),
                                        point_span(r.rectangle().origin[1],r.rectangle().extent[1],r.stq[0][1],r.stq[1][1])},Chart::replacement_samples};

@@ -1,5 +1,6 @@
 // Native world draw recording, batching and depth authority.
 #include "world_material.hpp"
+#include "../texture_coverage.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
@@ -344,14 +345,19 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const bool resident=node.resident_material();
     const bool uniform_texel=resident &&
         material.texture && material.texture->uniform_rgb_texel && (material.setup[0]&2u) && material.routes.repeat_texture;
-    if (uniform_texel && !material.uniform_texel_buffer) {
+    if ((uniform_texel && !material.uniform_texel_buffer) || (!uniform_texel && !material.buffer)) {
         auto words=material.setup;
-        const auto alpha=material.texture->alpha;
-        words[raster_word::uniform_mode]=alpha.known && alpha.minimum==alpha.maximum ? 3u : 1u;
-        words[raster_word::uniform_texel]=*material.texture->uniform_rgb_texel;
-        std::tie(material.uniform_texel_buffer,material.uniform_texel_words)=resident_world_material(words);
-    } else if (!uniform_texel && !material.buffer)
-        std::tie(material.buffer,material.setup_words)=resident_world_material(material.setup);
+        // Keep the original ST/Q sampler for fully occupied or empty images.
+        // Specialize the uploaded descriptor, preserving the source identity.
+        if (!(words[0]&16u) && material.texture && !texture_coverage::may_have_fringe(material.texture->alpha))
+            words[0]&=~texture_coverage::filter_padding;
+        if (uniform_texel) {
+            const auto alpha=material.texture->alpha;
+            words[raster_word::uniform_mode]=alpha.known && alpha.minimum==alpha.maximum ? 3u : 1u;
+            words[raster_word::uniform_texel]=*material.texture->uniform_rgb_texel;
+            std::tie(material.uniform_texel_buffer,material.uniform_texel_words)=resident_world_material(words);
+        } else std::tie(material.buffer,material.setup_words)=resident_world_material(words);
+    }
     const auto setup_words=uniform_texel ? node.material->uniform_texel_words : node.material->setup_words;
     // Classification and output reuse may inspect an image without painting
     // it. Materialize texels after the exact material and geometry have

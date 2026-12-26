@@ -97,7 +97,7 @@ struct SceneTextureBinding {
     std::shared_ptr<const native_image::Texture> image;
     std::uint64_t surface{};
     SceneReplacement replacement;
-    std::uint32_t sample_u{}; // half-open U range, first low and past-last high
+    std::uint32_t sample_u{},sample_v{}; // half-open ranges, first low and past-last high
     ::at1::display_resources::RasterBand raster_band{};
     bool operator==(const SceneTextureBinding &) const = default;
 };

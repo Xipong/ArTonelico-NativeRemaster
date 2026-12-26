@@ -526,6 +526,7 @@ struct QueuedRectangleParts {
     struct Row {
         std::array<screen_source::Vertex,2> vertices;
         screen_source::Projection projection;
+        std::array<std::uint16_t,2> sample_u,sample_v;
     };
     Stamp stamp;
     ::at1::hud_source::TextureSource texture;
@@ -1205,7 +1206,6 @@ bool plain_rectangle_part(const screen_source::Draw &source) {
         !source.smooth && !source.fog && !source.antialias && !source.material_only &&
         source.material.second_context==(source.context!=0) &&
         !source.material.fields && !source.material.writes_contexts() &&
-        source.sample_u==decltype(source.sample_u){} &&
         source.projection==screen_source::Projection::scene && !source.effect_geometry &&
         !source.effect_alternative && !source.surface_lease && !source.texture.surface &&
         !source.hud && !source.canvas && !source.caption && !source.raster_band &&
@@ -1236,7 +1236,8 @@ bool submit_rectangle_part(Cpu &cpu,const screen_source::Draw &source,unsigned r
     // before acquiring a mutable receipt, then check admission again.
     screen_source::Primitive projected=source;
     at1_widescreen::Patch::result_leaf_aperture(cpu,projected);
-    const QueuedRectangleParts::Row row{{projected.vertices[0],projected.vertices[1]},projected.projection};
+    const QueuedRectangleParts::Row row{{projected.vertices[0],projected.vertices[1]},projected.projection,
+                                        projected.sample_u,projected.sample_v};
     if(ring.can_extend(pending.receipt) && pending.remaining==remaining+1) {
         auto &work=ring.deferred_operand<QueuedRectangleParts>(pending.receipt);
         if(work.stamp==stamp && work.texture==source.texture &&
@@ -1524,6 +1525,7 @@ Delivery draw_component(Input &ring,unsigned marker,SourceDeadline deadline) {
                     draw.vertices[0]=row.vertices[0];
                     draw.vertices[1]=row.vertices[1];
                     draw.projection=row.projection;
+                    draw.sample_u=row.sample_u;draw.sample_v=row.sample_v;
                     // Admission excluded movie columns and only the scene
                     // and source-right-edge projections are possible.
                     apply_screen_material(draw);

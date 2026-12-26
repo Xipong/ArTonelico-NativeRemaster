@@ -159,14 +159,15 @@ vec4 pc_hd_filtered(vec2 p, uvec2 size) {
     return textureLod(sampler2D(decoded_tex,decoded_sampler),p/vec2(size),0.0)*255.0;
 }
 
+#define AT1_DECODED_PRECISION precise
+#include "decoded_texture.glsl"
+#undef AT1_DECODED_PRECISION
+
 // Wrap each axis once per endpoint. The diagonal pair specifies the
 // complete 2x2 footprint even across a repeat or region boundary.
-vec4 decoded_level_zero_bilinear(ivec2 a, ivec2 b, vec2 f) {
-    precise vec4 tl=decoded_level_zero(a);
-    precise vec4 bl=decoded_level_zero(ivec2(a.x,b.y));
-    precise vec4 top=tl+(decoded_level_zero(ivec2(b.x,a.y))-tl)*f.x;
-    precise vec4 bottom=bl+(decoded_level_zero(b)-bl)*f.x;
-    return top+(bottom-top)*f.y;
+vec4 decoded_level_zero_bilinear(ivec2 a, ivec2 b, vec2 f, bool cutout) {
+    return decoded_bilinear(decoded_level_zero(a),decoded_level_zero(ivec2(b.x,a.y)),
+        decoded_level_zero(ivec2(a.x,b.y)),decoded_level_zero(b),f,cutout);
 }
 
 vec4 pc_hd_linear(SceneTexture t, vec2 p, bool direct) {
@@ -174,7 +175,7 @@ vec4 pc_hd_linear(SceneTexture t, vec2 p, bool direct) {
     precise vec2 center=p-0.5;
     ivec2 cell=ivec2(floor(center));
     precise vec2 f=center-vec2(cell);
-    return decoded_level_zero_bilinear(pc_hd_cell(t,cell),pc_hd_cell(t,cell+1),f);
+    return decoded_level_zero_bilinear(pc_hd_cell(t,cell),pc_hd_cell(t,cell+1),f,false);
 }
 
 vec4 pc_round_sample(vec4 c) {
@@ -224,23 +225,21 @@ bool source_texture_has_alpha_test(uint b) {
 vec4 pc_hd_sample(uint b, vec2 uv, bool linear, vec4 world_bounds, bool exact) {
     SceneTexture t = pc_hd_texture(b);
     precise vec2 p = (uv - vec2(t.origin)) * vec2(t.scale);
-    if (!linear || (t.format&256u)!=0u) {
-        ivec2 tap = ivec2(floor(p));
-        if ((setups[b + 25u] & 4u) != 0u) {
-            // Keep subtexel detail inside the guest footprint, then apply
-            // addressing. A guest span intentionally crossing the page edge
-            // must still repeat; only extra native coverage is excluded.
-            uvec2 bounds = uvec2(setups[b + 27u], setups[b + 28u]);
-            ivec2 lo = ivec2(bounds & uvec2(65535u)) * t.scale;
-            ivec2 hi = (ivec2(bounds >> uvec2(16u)) + 1) * t.scale - 1;
-            if((setups[b+25u]&262144u)!=0u) {
-                lo=(ivec2(world_bounds.xy)-t.origin)*t.scale;
-                hi=(ivec2(world_bounds.zw)+ivec2(1)-t.origin)*t.scale-ivec2(1);
-            }
-            tap = clamp(tap, lo, hi);
-        }
-        return decoded_level_zero(pc_hd_cell(t,tap));
+    uint chart=setups[b+25u];
+    bool point=!linear || (t.format&256u)!=0u;
+    if ((chart & (4u|262144u))==4u) {
+        // A certified full-page sprite owns every HD subtexel of its
+        // guest cells. Clamp in the scaled lattice, before repeat wrapping.
+        uvec2 bounds=uvec2(setups[b+27u],setups[b+28u]);
+        ivec2 lo=ivec2(bounds&uvec2(65535u))*t.scale;
+        ivec2 end=(ivec2(bounds>>uvec2(16u))+1)*t.scale;
+        p=clamp(p,vec2(lo)+0.5,vec2(end)-0.5);
+    } else if (point && (chart & (4u|262144u))==(4u|262144u)) {
+        ivec2 lo=(ivec2(world_bounds.xy)-t.origin)*t.scale;
+        ivec2 end=(ivec2(world_bounds.zw)+1-t.origin)*t.scale;
+        p=clamp(p,vec2(lo)+0.5,vec2(end)-0.5);
     }
+    if (point) return decoded_level_zero(pc_hd_cell(t,ivec2(floor(p))));
     return pc_round_sample(pc_hd_linear(t,p,!exact && pc_hd_direct(t)));
 }
 
@@ -259,9 +258,6 @@ vec4 pc_hd_material(uint b, vec2 uv, vec2 dx, vec2 dy, bool exact) {
 }
 
 #ifndef AT1_HD_SAMPLE_ONLY
-#define AT1_DECODED_PRECISION precise
-#include "decoded_texture.glsl"
-#undef AT1_DECODED_PRECISION
 
 uint native_mip_level(uint level) {
 #ifdef AT1_STOCK_LEVEL_ZERO
@@ -673,7 +669,7 @@ ivec4 repeat_modulate_source(RasterVertex frag) {
             precise vec2 intersection=vec2(a+1)/vec2(size);
             precise float alpha=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),intersection,3),f);
             texel.a=int(floor(clamp(alpha+0.5,0.0,255.0)));
-        } else texel=ivec4(pc_round_sample(decoded_level_zero_bilinear(a,b,f)));
+        } else texel=ivec4(pc_round_sample(decoded_level_zero_bilinear(a,b,f,(setups[setup]&F_CUTOUT_PADDING)!=0u)));
     }
     float bias=(frag.si&TRUNCATE_TEST_ALPHA)!=0u ? 0.0 : 0.001;
     precise vec4 color=frag.col+vec4(0.001,0.001,0.001,bias);
@@ -721,7 +717,7 @@ vec4 stock_triangle_sample(uint b, vec2 uv, ivec2 size, uint flags) {
         all(equal(a,cell)) && all(equal(b1,cell+1)))
         return pc_round_sample(covered_gather(cell,extent,f));
 #endif
-    return pc_round_sample(decoded_level_zero_bilinear(a,b1,f));
+    return pc_round_sample(decoded_level_zero_bilinear(a,b1,f,false));
 }
 #endif
 
