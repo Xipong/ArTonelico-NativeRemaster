@@ -617,6 +617,55 @@ ui::Bytes receipt_text(ui::Bytes format,const ui::Bytes &item) {
     return format;
 }
 
+void item_categories(bool russian) {
+    constexpr unsigned detail=owner+25484,widgets=0x421920,heading=0x421e30,source=detail+116;
+    constexpr unsigned labels[]={0xa794c0,0xa794c8,0xa2d178,0xa2d158,0xa2d168,0xa794d0};
+    std::array<unsigned,6> counts{};
+    const auto &format=ui::state.targets.at(ui::find_source(0xa2d128));
+    const auto previous=ld32(heading+24);
+    st32(0xc265dc,128);
+    st32(detail,widgets);st32(detail+112,widgets);st32(detail+96,1);st32(detail+104,0);
+    for(unsigned item=119;item<191;++item) {
+        // The retail producer selects one of six uses, formats the heading
+        // and installs the detail buffer in the Type 16 widget.
+        Cpu c;baseline(c);st32(detail+100,item);c.r[4].w[0]=detail;
+        run(c,0x2c58fc);
+        check(ld32(heading+24)==source,"item category lost its detail buffer");
+        const auto label=std::ranges::find_if(labels,[&](unsigned address) {
+            const auto &name=ui::state.targets.at(ui::find_source(address));
+            return ui::equal(source,receipt_text(format.original,name.original));
+        });
+        check(label!=std::end(labels),"unknown retail item category");
+        const auto &name=ui::state.targets.at(ui::find_source(*label));
+        const auto jp=receipt_text(format.original,name.original),ru=receipt_text(format.target,name.target);
+        const bool first=++counts[label-labels]==1;
+        // For each category, reject both a foreign call chain and the
+        // preceding item's buffer after selection switches to equipment.
+        for(unsigned drift=0;drift<(russian && first?3u:1u);++drift) {
+            st32(detail+100,drift==2?49:item);
+            cache(ru,jp);baseline(c);
+            const auto sp=c.r[29].w[0];
+            st64(sp+2216,0x1163f4);st64(sp+2224,detail);st64(sp+2256,0x11907c);
+            st64(sp+2272,0x11e4e8);st64(sp+2304,0x11e430);st64(sp+2336,0x2c6368);
+            st64(sp+2368,owner);st64(sp+2440,drift==1?0x2c49a0:0x2c4988);
+            c.r[21].w[0]=heading;c.r[23].w[0]=packet_context;
+            c.r[22].w[0]=(1728+60)*16;c.r[30].w[0]=(1824+40)*16;
+            recording=true;run(c,0x11724c,0x1163f4);recording=false;
+            auto expected=glyphs(russian && !drift?ru:jp);
+            std::erase(expected,translated_glyph_cp932(U' '));
+            std::erase(drawn,translated_glyph_cp932(U' '));
+            if(drawn!=expected || ld32(packet_context)<=packets)
+                throw std::runtime_error("item category "+std::to_string(item)+
+                    (russian?" RU":" JP")+" drift "+std::to_string(drift));
+            check(ui::equal(source,jp) && ld32(detail+112)==widgets &&
+                  ld32(heading+24)==source && ld32(sp+656)==source && ld16(sp+656+22)==18*16 &&
+                  c.r[29].w[0]==sp+2224 && ui::state.scopes.empty(),"item category failed to unwind");
+        }
+    }
+    check(counts==std::array<unsigned,6>{24,9,3,8,9,19},"retail item category coverage drift");
+    st32(heading+24,previous);
+}
+
 void department_store_pickup(bool russian) {
     // Q33's upper counter (#495) uses the second field caller, with the
     // message at SP+304. Resolve its payload from the retail room table.
@@ -923,6 +972,7 @@ int main(int argc,char **argv) {
                 procurement_offers(russian);
                 learned_skills(russian);
                 ui::state.mode=russian?Mode::present:Mode::observe_only;config.mode=ui::state.mode;
+                item_categories(russian);
                 card_receipts(russian);
                 department_store_pickup(russian);
                 for(unsigned i=0;i<925;++i)field_pickup(i,1,false,russian);

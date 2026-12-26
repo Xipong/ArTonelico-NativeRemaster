@@ -174,6 +174,8 @@ const RecipeEdge *recipe_edge(std::uint32_t pc);
 void capture_recipe_message(const Cpu &c,const RecipeEdge &e);
 void commit_recipe_heading(const Cpu &c,std::uint32_t pc);
 bool begin_recipe_heading(const Cpu &c,std::uint32_t o);
+unsigned item_detail_owner(const Cpu &c);
+bool begin_item_category(const Cpu &c,unsigned object);
 void capture_crafting_heading(const Cpu &c,const CraftingHeadingEdge &e);
 bool begin_crafting_heading(const Cpu &c,std::uint32_t o);
 std::size_t take_recipe_copy(const Cpu &c,std::uint32_t source,Bytes &jp,Bytes &ru);

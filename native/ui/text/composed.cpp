@@ -121,6 +121,53 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
 bool draw_recipe_heading(const Cpu &c,std::uint32_t o,const RecipeMessage &h) {
     return draw_composed_heading(c,o,h.source,h.format,h.ru,0,h.jp);
 }
+
+// 2c58fc uses a formatted category only for consumables. Follow the
+// original subtype dispatch tables to reject a stale card after scrolling.
+static unsigned item_category_operand(unsigned id) {
+    if(id<119 || id>=191 || ld16(0x896e4a)!=119 || ld16(0x896e4c)!=191 ||
+       ld16(0x896e6a)!=5 || ld32(0xa3c044)!=0x2d86f4)return 0;
+    const auto record=0x70f0a6+(id-119)*64;
+    switch(ld16(record+16)) {
+    case 0:return 0xa794c0; // recovery
+    case 2:return 0xa2d178; // field
+    case 3:return 0xa794d0; // cards
+    case 1:break;
+    default:return 0;
+    }
+    const auto subtype=ld16(record+18),effect=ld16(record);
+    if(subtype>=10)return 0;
+    switch(ld32(0xa2d184+4*subtype)) {
+    case 0x2c59c8:return 0xa2d158;
+    case 0x2c5998:return effect==76?0xa2d158:0xa794c0;
+    case 0x2c59ec:
+        if(effect>=33)return 0xa2d168;
+        switch(ld32(0xa2d1ac+4*effect)) {
+        case 0x2c5a14:return 0xa794c8;
+        case 0x2c5a38:return 0xa2d168;
+        }
+    }
+    return 0;
+}
+
+bool begin_item_category(const Cpu &c,unsigned o) {
+    constexpr unsigned widget=0x421e30,format=0xa2d128;
+    if(c.r[21].w[0]!=widget || o!=c.r[29].w[0]+656 || state.mode!=at1_text::Mode::present)return false;
+    const auto detail=item_detail_owner(c),source=detail+116;
+    if(!detail || ld32(widget)!=0xc265b0 || ld32(widget+4)!=0x00700063 || ld32(widget+12)!=16 ||
+       ld32(widget+24)!=source || ld32(o)!=source || ld32(0x890f04)!=format ||
+       ld32(0x2c5a9c)!=0x0c0f5a46 || ld32(0x2c5ab0)!=0xadcf0528)return false;
+    const auto row=find_source(format),operand=find_source(item_category_operand(ld16(detail+100)));
+    if(row==state.targets.size() || operand==state.targets.size())return false;
+    const auto &f=state.targets[row],&name=state.targets[operand];
+    if(f.external || f.format!=1 || name.external || name.format || !name.controls.empty() ||
+       !equal(f.source,f.original) || !equal(name.source,name.original))return false;
+    const std::array jp{&name.original},ru{&name.target};
+    const auto original=recipe_expand(f.original,jp,128);
+    if(original.empty() || !equal(source,original))return false;
+    return draw_composed_heading(c,o,source,row,recipe_expand(f.target,ru,511),160*16,original);
+}
+
 bool begin_recipe_heading(const Cpu &c,std::uint32_t o) {
     if(!state.heading_ready || c.r[31].w[0]!=0x117640 || c.r[21].w[0]!=0x427e60)return false;
     const auto sp=c.r[29].w[0];const auto &h=state.heading;
@@ -654,13 +701,12 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
     const auto *scratch=ram_access_range(draw.pointer,draw.target.size());
     state.composed_saved.assign(scratch,scratch+draw.target.size());
     state.scopes.push_back(scope);
-    // The source-proven recipe formatter owns a type-16 caption, not an
-    // inventory or reward row. Apply the same stock-anchor correction as for
-    // static text after saving the scope and before publishing the glyphs.
+    // Center Type 16 captions with the fitted cell. Retain the original
+    // cell in the scope so the stock epilogue restores both cell and anchor.
+    if(scope.caption_cell)st16(o+22,cell);
     if(!original.empty())(void)fit_centered_widget(c,draw,original,state.scopes.back());
     copy_to_ram(draw.pointer,draw.target.data(),draw.target.size());
     st32(o,draw.pointer);
-    if(scope.caption_cell)st16(o+22,cell);
     state.composed_draw=std::move(draw);++stats.draws;++stats.matched;state.targets[row].seen=true;
     return true;
 }

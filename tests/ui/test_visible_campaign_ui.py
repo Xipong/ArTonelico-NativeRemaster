@@ -244,6 +244,24 @@ def test_popup_sources_and_procurement_offers(authored, retail):
             ui.template_slots(off, ['CR'])
 
 
+def test_campaign_item_use_operands_and_salon_prices(authored, retail):
+    data, _, read = retail
+    fmt = 0x92e128
+    uses = {0x92e158, 0x92e168, 0x92e178, 0x97a4c0, 0x97a4c8, 0x97a4d0}
+    prices = {0x93ee00, 0x93efd0, 0x93f1c8, 0x93f3d0}
+    assert read(0x890f04, '<I') == (fmt + 0xff000,)
+    assert read(0x2c5a9c, '<I') == (0x0c000000 | (0x3d6918 >> 2),)
+    assert read(0x896e4a, '<2H') == (119, 191)
+    for operands in (uses, uses - {0x92e158}, set()):
+        targets = {key(i): authored['targets'][key(i)] for i in operands | prices | {fmt}}
+        catalog = campaign.ui_catalog(data, {**authored, 'targets': targets})
+        _, report = ui.compile_package(data, catalog)
+        assert report['direct_candidates'] == len(operands)
+        assert report['salon_price_templates'] == 4
+        assert report.get('item_category_templates', 0) == int(operands == uses)
+        assert report['deferred_templates'] == int(operands != uses)
+
+
 def test_learned_skill_list_keeps_slots_and_newlines(authored, retail):
     data, _, read = retail
     expected = {

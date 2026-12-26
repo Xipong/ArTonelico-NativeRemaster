@@ -10,7 +10,7 @@ Cache keys include decoded text, ink role, cell metrics, fractional pen phase an
 
 ## Direct strings and their owners
 
-[catalog.cpp](../../../native/ui/text/catalog.cpp) verifies the retail ELF, maps one PT_LOAD file span and checks the NUL-inclusive bytes against guest RAM. The [UI plan](../../../tools/native_ui_plan.py) reads instruction events and ordering from the [binding](../../../config/game-bindings/slps-25604-ui.json); the translator emits their calls and continuations with the decoded instructions. The opening .at1ui includes 264 records. 263 are direct candidates. The bound 使用【%s】 at file offset 0092e128 requires a formatted-string producer.
+[catalog.cpp](../../../native/ui/text/catalog.cpp) verifies the retail ELF, maps one PT_LOAD file span and checks the NUL-inclusive bytes against guest RAM. The [UI plan](../../../tools/native_ui_plan.py) reads instruction events and ordering from the [binding](../../../config/game-bindings/slps-25604-ui.json); the translator emits their calls and continuations with the decoded instructions. The opening .at1ui includes 264 records. 263 are direct candidates. The opening workbook carries the format at `0092e128` without all six operands. The campaign supplies them. In Field Items, `0x2c58fc` formats the use category into the current card's buffer for the centered Type 16 label. The [text fixture](../../../tests/ui/reward_and_rest_text_cpu.cpp) follows this call for all 72 consumables and checks that a mismatched caller or a card with a stale item ID keeps the original text. The four salon price templates use their own [price capture](../../../tests/salon_price_cpu.cpp).
 
 | Source | Admission and effect |
 |---|---|

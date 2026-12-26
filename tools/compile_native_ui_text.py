@@ -36,12 +36,17 @@ RECIPE_TEMPLATES = {0x960a50: 1, 0x960a78: 1, 0x960af8: 3, 0x960b38: 4,
 PICKUP_TEMPLATES = {0x90c260: 1, 0x90c278: 1, 0x90c2b0: 2, 0x90c2d0: 1,
                      0x9115d8: 2, 0x93d700: 1}
 RECEIPT_TEMPLATES = {0x92e0b0: 1}
+ITEM_CATEGORY = 0x92e128
+ITEM_USES = {0x92e158, 0x92e168, 0x92e178, 0x97a4c0, 0x97a4c8, 0x97a4d0}
+SALON_TEMPLATES = {0x93ee00: 1, 0x93efd0: 1, 0x93f1c8: 1, 0x93f3d0: 1}
 PROCUREMENT_TEMPLATES = {0x93d538: 1, 0x93d590: 1, 0x93d5e0: 1, 0x93d630: 1}
 LEARNED_SKILL_TEMPLATES = {0x941860: 1, 0x941870: 2, 0x941880: 2}
 TEMPLATE_GROUPS = {
     'recipe_consumer_template': RECIPE_TEMPLATES,
     'field_pickup_template': PICKUP_TEMPLATES,
     'inventory_receipt_template': RECEIPT_TEMPLATES,
+    'salon_price_template': SALON_TEMPLATES,
+    'item_category_template': {ITEM_CATEGORY: 1},
     'procurement_template': PROCUREMENT_TEMPLATES,
     'learned_skill_template': LEARNED_SKILL_TEMPLATES,
 }
@@ -172,17 +177,21 @@ def compile_package(elf: bytes, catalog):
                                                  if flags else 'direct_consumer_candidate')})
         except (ValueError, UnicodeError, KeyError, TypeError) as exc:
             raise ValueError(f"{r.get('id', '?')}: {exc}") from exc
+    # The opening workbook ships the format alone. It cannot supply the
+    # six item-use operands found in the complete campaign catalog.
+    if ITEM_CATEGORY in seen and not ITEM_USES <= seen:
+        for row in report['records']:
+            if row['status'] == 'item_category_template':
+                row['status'] = 'deferred_printf_template'
     report['count'] = len(records)
     report['direct_candidates'] = sum(r['status'] == 'direct_consumer_candidate' for r in report['records'])
     report['deferred_templates'] = sum(r['status'] == 'deferred_printf_template' for r in report['records'])
     report['recipe_templates'] = sum(r['status'] == 'recipe_consumer_template' for r in report['records'])
     report['field_pickup_templates'] = sum(r['status'] == 'field_pickup_template' for r in report['records'])
-    if any(r['status'] == 'inventory_receipt_template' for r in report['records']):
-        report['inventory_receipt_templates'] = 1
-    if offers := sum(r['status'] == 'procurement_template' for r in report['records']):
-        report['procurement_templates'] = offers
-    if skills := sum(r['status'] == 'learned_skill_template' for r in report['records']):
-        report['learned_skill_templates'] = skills
+    for status in ('inventory_receipt_template', 'procurement_template', 'learned_skill_template',
+                   'salon_price_template', 'item_category_template'):
+        if count := sum(r['status'] == status for r in report['records']):
+            report[status + 's'] = count
     report['package_sha256'] = hashlib.sha256(out).hexdigest()
     return bytes(out), report
 

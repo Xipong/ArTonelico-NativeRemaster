@@ -193,7 +193,7 @@
     "SLPS_256.04:ui/cstr/0092e0f8": {"source_sha256": "a9d4f24e0015052644b63f1d0bf98ae13d6cf03a297b3dead35382875e76ec78", "parts": ["Сюжетный"]},
     "SLPS_256.04:ui/cstr/0092e108": {"source_sha256": "f93ba7b4eef61db7574b7a92340fa9391c035709e9afeed726311105e3743cdb", "parts": ["Сырьё: сбор"]},
     "SLPS_256.04:ui/cstr/0092e118": {"source_sha256": "a824ad6a153edc392f68502f00beb47415d93891eb5f8eb2b8dbe0c04338025b", "parts": ["Сырьё: синтез"]},
-    "SLPS_256.04:ui/cstr/0092e128": {"source_sha256": "41a568d8bbcf0c40eb90faca81d7e38d21f64b4213a905a4344b02601d39e12f", "parts": ["Использование [", "]"]},
+    "SLPS_256.04:ui/cstr/0092e128": {"source_sha256": "41a568d8bbcf0c40eb90faca81d7e38d21f64b4213a905a4344b02601d39e12f", "parts": ["Применение [", "]"]},
     "SLPS_256.04:ui/cstr/0092e138": {"source_sha256": "30e1c1d8e05e181c460e6e9d537c50519994ffad4b7a8db32aed1f85fbc130ec", "parts": ["Оружие"]},
     "SLPS_256.04:ui/cstr/0092e148": {"source_sha256": "907a6ab434edb32627ffc0fb7c811789990ad94592c3ae40c62685b8b3b9bacb", "parts": ["Кристалл грасно"]},
     "SLPS_256.04:ui/cstr/0092e240": {"source_sha256": "c829767c5c40cc6f6138f1207c43287e360eaaefd808b2d1f32864af27bb0fca", "parts": ["Эффект экипировки"]},
@@ -10393,6 +10393,9 @@
     "SLPS_256.04:ui/cstr/00961eb0": {"source_sha256": "0cb82cfe71636ccf8a15ce06e8d2175605e3d78c0d58b0081bc278b6974c0589", "parts": ["Установите кристалл и попробуйте применить эту песенную магию в бою."]},
     "SLPS_256.04:ui/cstr/00941860": {"source_sha256": "b9ee252c4d4a9e2ccf3a1f5b34acbf156c9aead0002c5a50af0c6853843c444b", "parts": ["«", "»", ""]},
     "SLPS_256.04:ui/cstr/00941870": {"source_sha256": "2d729bb381c8c5ee8313e17e8bdc8a7ab2d6a602ca14c0a5b8f87905c1e063db", "parts": ["", "«", "»", ""]},
-    "SLPS_256.04:ui/cstr/00941880": {"source_sha256": "66d2ae4397f8d5dc53a5bf44132293ff00881322cd8f9415a7e3e9a2e4b64b5f", "parts": ["", " — новые навыки", "", ""]}
+    "SLPS_256.04:ui/cstr/00941880": {"source_sha256": "66d2ae4397f8d5dc53a5bf44132293ff00881322cd8f9415a7e3e9a2e4b64b5f", "parts": ["", " — новые навыки", "", ""]},
+    "SLPS_256.04:ui/cstr/0092e158": {"source_sha256": "cdad76f21539e391039dbe8c08c9bcea33beab32cb1cb5460c2e3fe3b5356dbd", "parts": ["Только РТ"]},
+    "SLPS_256.04:ui/cstr/0092e168": {"source_sha256": "8fcbc90c7e6099ced4806338de71bf0b905131a4b6aa9be16080f4825ec33848", "parts": ["Поддержка"]},
+    "SLPS_256.04:ui/cstr/0092e178": {"source_sha256": "9430d9cf9c30bcb18fe062abfc1654a9f5f5c97af6ba871dc8ca2c1eb2b8685c", "parts": ["На поле"]}
   }
 }
