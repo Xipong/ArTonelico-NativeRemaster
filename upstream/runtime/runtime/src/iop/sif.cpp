@@ -78,9 +78,7 @@ constexpr std::uint32_t kCmdRend = 0x80000008u;
 constexpr std::uint32_t kCmdSetSreg = 0x80000001u;
 constexpr std::uint32_t kIopRpcPacketSize = 64u;
 constexpr std::uint32_t kIopRpcPacketCount = 32u;
-// An HLE server answers after about the time a call takes on a real IOP. Games
-// depend on it: the calling thread blocks meanwhile and lower priority threads
-// run, as Downhill Domination's loader needs its worker to reach SleepThread.
+// A delayed HLE reply blocks the caller long enough for lower-priority workers to run and reach SleepThread.
 constexpr std::uint64_t kHleReplyUsec = 50;
 
 struct Header {
@@ -323,9 +321,8 @@ std::uint32_t g_iop_dma_id = 1, g_ee_dma_id = 1;
 std::uint64_t g_ee_dma_done = 0;
 
 // Where the EE address `a` lives on the host: the scratchpad (0x70000000..0x70003FFF) or main RAM, whatever segment the address
-// names. A game may keep the transfer list of a sceSifSetDma, or the packet it sends, in the scratchpad (NASCAR 06, Need for Speed:
-// Most Wanted, issues 96 and 101); masking such an address into main RAM read zeros, took the call for the IOP reset transfer
-// (destination 0) and dropped the command.
+// names. Both the sceSifSetDma list and its packet can live in scratchpad. Masking the address into
+// main RAM can read a zero destination and misidentify the command as an IOP reset.
 const std::uint8_t *ee_ptr(std::uint32_t a,std::size_t bytes) {
     if ((a >> 14) == (kScratchpadBase >> 14)) return g_spr + (a & (kScratchpadSize - 1));
     return ram_access_range(a & (kRamSize - 1),bytes);
@@ -605,7 +602,7 @@ void read_reboot_image(const std::string &image_path) {
 // The IOP starts booting: SMFLAG shows no SIFINIT, CMDINIT or BOOTEND until the boot time is over (get_reg). On the console the EE
 // clears these bits itself just before and after the reset command (ps2sdk's SifIopReset: SifSetReg(SMFLAG, ...)) and the IOP sets
 // them again as its modules start. A library may wait for the bit to be down first (a vendor SifIopSync that returns 1 while
-// BOOTEND is up, polled in a loop that ends when it returns 0); with the bits always up that loop never ended (docs/ichinen-boot.md).
+// BOOTEND is up, polled in a loop that ends when it returns 0); with the bits always up that loop never ended.
 void begin_boot() { g_boot_end = iop::kernel::now() + iop::kernel::usec_to_cycles(kIopBootUsec); }
 
 std::uint32_t smflag() {

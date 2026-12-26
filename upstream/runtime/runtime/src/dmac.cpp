@@ -279,7 +279,7 @@ void run_chain(int ch) {
         if (tte && (ch == 0 || ch == 1)) {
             // The upper 64 bits of the tag go to the unit as two words, nothing else. (Padding them to a quadword with two zero words
             // looked harmless, since a zero word is a NOP, but a command still waiting for its data takes those words as data:
-            // Tekken 5 sends an UNPACK across a tag, and the two extra words pushed its last two data words out as commands.)
+            // an UNPACK spanning a tag would then decode its last two data words as commands.)
             std::uint32_t q[2];
             std::memcpy(q, tagp + 8, 8);
             vif::transfer_words(ch, q, 2);

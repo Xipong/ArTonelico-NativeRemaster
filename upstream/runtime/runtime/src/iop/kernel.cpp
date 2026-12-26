@@ -752,7 +752,7 @@ void run(std::uint64_t ee_cycles) {
         // A thread inside CpuSuspendIntr cannot be preempted: interrupt delivery and thread
         // switching wait for CpuResumeIntr. The SPU2 and the DMA controller, however, keep
         // running: a game that enters a critical section to wait for a voice transfer or a
-        // DMA to finish (Dynasty Warriors 4 does, polling a voice's NAX) must not deadlock.
+        // DMA to finish by polling a voice's NAX must not deadlock.
         g_events.consume_through(g_now);
         deliver_interrupts();
         if (g_switch && preemption_allowed()) do_switch();

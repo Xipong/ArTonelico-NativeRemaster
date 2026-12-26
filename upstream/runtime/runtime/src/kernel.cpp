@@ -295,8 +295,7 @@ void remove_handler(Cpu &c, std::vector<Handler> &list) {
     const auto end = std::remove_if(list.begin(), list.end(), [&](const Handler &h) { return h.id == id; });
     const bool found = end != list.end();
     list.erase(end, list.end());
-    // The console returns the handler id when it removed a handler and a negative number when there was none. Silent Hill 2's
-    // film player depends on it: it re-enables the vertical blank interrupt only when the removal returned non-zero.
+    // Return the removed handler ID or a negative result if absent. Callers may gate VBlank re-enabling on this result.
     ret(c, found ? id : -1);
 }
 
@@ -975,11 +974,9 @@ void reset() {
     g_pending_alarms.clear();
     g_display_decode_commands = ipu::decode_commands();
     // The console's setup word (the layout of ps2sdk's ConfigParam): screen type in bits 1-2 (2 is 16:9), "the system language is not
-    // Japanese" in bit 4, version in bits 13-15 (2 is a console that knows the Japanese flag), language in bits 16-20. A game that
-    // picks its text from it shows Japanese when it is 0 (Silent Hill 2 does, on its US disc). PS2_LANGUAGE=<n> picks another one (1 English,
-    // 2 French, 3 Spanish, 4 German, 5 Italian, 6 Dutch, 7 Portuguese). It stays 0 by default: with English God of War II takes another way
-    // at the start (an unhandled syscall 0x6F), so the default is not changed until that is understood.
-    // --language (g_options.language) wins over the environment value.
+    // Japanese" in bit 4, version in bits 13-15 and language in bits 16-20. SLPS-25604 defaults to
+    // Japanese (zero). The console setting is independent of the native Russian resource pack.
+    // A nonzero console language option takes precedence over PS2_LANGUAGE.
     unsigned language = g_options.language & 31u;
     if (const char *text = std::getenv("PS2_LANGUAGE"); text && !language) language = static_cast<unsigned>(std::strtoul(text, nullptr, 10)) & 31u;
     g_osd_config = (g_options.widescreen ? 2u << 1 : 0u) | (language ? (1u << 4) | (2u << 13) | (language << 16) : 0u);
@@ -1467,8 +1464,7 @@ void syscall(Cpu &c, std::uint32_t pc) {
     // once, before the next instruction of the caller. That matters when the call itself unmasked it: EnableDmac(1) with the
     // channel's status bit already set (a transfer that ended while the channel was masked) runs the DMAC handler right on
     // return. Without this the handler ran only at the next preemption point, some instructions later, after the caller had
-    // already looked at the state the handler changes (GTA Vice City's DMA queue: the kick saw "not busy", the handler then
-    // started and drained the queue, and the kick started an empty slot that nothing ever finished: black screen after the films).
+    // already read stale DMA queue state and could start an empty slot after the handler drained the queue.
     if (kernel::interruptible() && (hw::intc_pending() || hw::dmac_pending())) c.pc |= kUnwind;
 }
 

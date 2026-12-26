@@ -200,9 +200,8 @@ std::uint64_t g_slow_seq = 0;
 
 namespace {
 
-// Skipping a waiting loop. A game that waits for the next picture reads INTC_STAT again and again in a loop of a few instructions
-// (sceGsSyncV): on the real console it just burns the time, here it burned half of the emulation thread (about 5 ms of every
-// 20 ms frame in Robotech, about 4 ms in God of War II). When the loop is a fixed point (the same value read, the same registers
+// The sceGsSyncV wait polls INTC_STAT until the next display interrupt.
+// When the loop is a fixed point (the same value read, the same registers
 // and the same number of cycles between three reads in a row, and no other hardware access or system call in between) every
 // further turn would do exactly the same, so the clock is moved forward by whole turns instead of running them. The budget of
 // the slice never goes past the next event, so the clock never passes one; the registers, the memory and the hardware are the

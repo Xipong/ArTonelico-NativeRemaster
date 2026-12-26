@@ -610,7 +610,7 @@ bool run_command() {
     }
     case kFdec: {
         // A player that ends a film looks for the sequence end code (00 00 01 B7) with FDEC, and waits for the IPU to be idle OR for
-        // ECD in IPU_CTRL (Robotech: Battlecry's film player does). When the end code is at the read position, or where this
+        // ECD in IPU_CTRL. When the end code is at the read position, or where this
         // command's result will be taken from, ECD is set at once: the command itself may then wait for bits behind the end of the
         // last film, which nothing sends (the stream ends with the code).
         for (const std::size_t at : {g_bit, g_bit + (cmd & 0x3Fu)})
@@ -751,8 +751,7 @@ std::uint32_t read32(std::uint32_t a) {
     }
 }
 
-// A 64-bit load of a register pair (the game reads the command result this way, about 6,700 times a frame in God of War II's film):
-// the two 32-bit reads, which change nothing, in one call
+// Read the command result and its adjacent register together. Neither 32-bit read has side effects.
 std::uint64_t read64(std::uint32_t a) {
     const std::uint32_t low = read32(a);
     return low | (static_cast<std::uint64_t>(read32(a + 4)) << 32);

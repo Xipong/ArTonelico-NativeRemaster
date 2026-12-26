@@ -7,8 +7,7 @@
 // Who does what. The window thread only sets a request (quick_request) and shows the answer (quick_notice). The emulation thread
 // does the work at the first frame boundary after the request, the same safe point `--save-state` uses (a request makes vblank
 // ask for it, run() serves it): it serializes the machine into memory, which is the only part that must stand still. The files
-// are written by a worker thread, so a save costs the game the time of the serializing (about a tenth of a second for God of War
-// II), not the time of the disk. The picture of a report is read back by the thread that draws, at its next present.
+// are written by a worker after serialization. The rendering thread captures the report image at its next present.
 
 namespace quick {
 

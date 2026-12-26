@@ -107,8 +107,7 @@ void elf_tests() {
     { Segment s; s.vaddr = ps2::kRamSize - 0x10; s.filesz = 0x100; s.memsz = 0x10; check(!boot(s), "boot ELF contents past the end of memory: refused"); }
     check(!boot({}, 0xFFFFFF00u), "boot ELF program headers past the end: refused");
 
-    // The empty entry that ends the boot ELFs of Pro Evolution Soccer 2 and 2008 (as the tester reported them): no contents,
-    // 0x800 bytes, wholly past the 32 MiB of memory. Built here without a disc.
+    // Synthetic trailing ELF entry with no file data and 0x800 bytes beyond the 32 MiB RAM boundary.
     for (const std::uint32_t at : {0x03000000u, 0x04000000u}) {
         char name[96];
         std::uint8_t *const guard = ps2::g_ram + ps2::kRamSize;    // the bytes just past the end of memory must stay as they are

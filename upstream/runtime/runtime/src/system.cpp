@@ -887,9 +887,7 @@ static bool install_elf_image(std::span<const std::uint8_t> data, std::uint32_t 
         std::memset(g_spr, 0, kScratchpadSize);
     }
     entry = u32(24);
-    // The zero fill of every segment comes first and the file contents after it, so a later segment's zero fill (Tekken 5's
-    // overlay area is a 24 MiB segment with no file contents that lies over its own loader code) never wipes the contents of an
-    // earlier one. Memory is zero at power-on, so this is what a loader that only copies the file contents gives.
+    // Zero all segments before loading any file contents. A later overlapping BSS segment must not erase the loader.
     for (const bool copy : {false, true}) {
         for (const auto &segment : segments) {
             const auto [at, offset, filesz, memsz, scratch] = segment;

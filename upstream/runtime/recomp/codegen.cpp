@@ -737,7 +737,7 @@ private:
 
     // A delay loop: the branch at i goes back to t over nothing but one `addiu rX, rX, -1` and nops, its delay slot is a nop,
     // and it loops while rX is not zero. Returns X, or 0 when the branch is anything else. Such a loop only counts down and
-    // uses up cycles; games wait in them (God of War: 2000 turns between two looks at a counter that an interrupt raises).
+    // consumes cycles even when the only observable effect is delaying the next interrupt counter read.
     std::uint32_t countdown_register(const Insn &i, const Insn &ds) {
         if (countdown_off_ || i.op != Bne || ds.word != 0u) return 0;
         const std::uint32_t x = i.rt() == 0 ? i.rs() : i.rs() == 0 ? i.rt() : 0u;

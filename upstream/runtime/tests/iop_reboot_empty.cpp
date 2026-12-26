@@ -1,4 +1,4 @@
-// No game data: an IOP reset with no image, as the Need for Speed games issue it (ps2sdk's SifIopReset("", 0)), and the waits that follow.
+// Exercise SifIopReset("", 0) without a reboot image and check the subsequent waits.
 // The EE side is played here with the same calls ps2sdk's iopcontrol.c, sifcmd.c and sifrpc.c make into the runtime; the IOP side is a
 // synthetic module that sends SIF commands to the EE (the way a sound, pad or network module of a game does all the time).
 #include "iop_module_fixture.hpp"
