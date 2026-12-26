@@ -100,10 +100,17 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
     const bool reusable=label_font==bundled_label_glyph && label_renderer.ready();
     const int origin_x=int(coordinates::floor_div(x,16)),origin_y=int(coordinates::floor_div(y,16));
     const auto phase_x=x-origin_x*16,phase_y=y-origin_y*16;
-    // All translated rows fit to the live aperture, including the 23px
-    // action plates shared by the field, shop and synthesis selectors.
-    const bool inventory_row=role==ui::LabelRole::inventory_translation;
-    const auto clip_key=(speaker_extended || fit_speaker || inventory_row)
+    // Narrow action plates and inventory rows can shrink or vertically
+    // clamp the ink. When even full cells fit around the baseline, integer
+    // translation alone must reuse the same immutable coverage.
+    bool fit_row=false;
+    if(role==ui::LabelRole::inventory_translation && !cell && text.size()<=ui::label_glyph_limit(role)) {
+        const auto style=ui::label_style(role);
+        const auto baseline=origin_y+style.baseline;
+        fit_row=clip.left>origin_x || clip.right<origin_x+int(text.size())*style.cell+(phase_x!=0) ||
+                clip.top>baseline-style.cell || clip.bottom<baseline+style.cell+(phase_y!=0);
+    }
+    const auto clip_key=(speaker_extended || fit_speaker || fit_row)
         ? std::array{clip.left-origin_x,clip.top-origin_y,clip.right-origin_x,clip.bottom-origin_y}
         : std::array<int,4>{};
     const auto visible=[&]{
