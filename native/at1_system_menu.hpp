@@ -140,7 +140,14 @@ inline constexpr bool adjustment_command(Command c) {
 inline constexpr bool setting_enabled(Command c, bool fullscreen) {
     return c != Command::resolution || !fullscreen;
 }
-struct HostRequest { std::uint64_t id{}; Command command{}; int step = 1; };
+struct HostRequest {
+    std::uint64_t id{};
+    Command command{};
+    int step = 1;
+    // Keep and Retry share a command ID. Bind it to the originating transaction.
+    bool preview{}, recovery{};
+    bool operator==(const HostRequest &) const = default;
+};
 
 // A cold-start read-only catalog for authored PC labels. PC menus share
 // the bundled glyph atlas prepared during window startup.

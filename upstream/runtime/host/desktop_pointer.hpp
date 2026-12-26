@@ -22,6 +22,7 @@ namespace desktop_input {
 struct SettingsKeyboardScope {
     std::uint32_t header{};
     std::uint64_t epoch{};
+    bool preview{}, recovery{};
     bool operator==(const SettingsKeyboardScope &) const = default;
 };
 class KeyboardNavigation {
@@ -53,9 +54,11 @@ public:
     }
     bool take_settings_finish(SettingsKeyboardScope settings) {
         std::lock_guard lock(mutex_);
-        if(!finish_pending_ || settings_!=settings)return false;
+        if(!finish_pending_ || settings_.header!=settings.header || settings_.epoch!=settings.epoch)return false;
+        // An ordinary edit can settle before Escape. A rollback changes what
+        // Escape would do, so consume the old press without acting on it.
         finish_pending_=false;
-        return true;
+        return settings_==settings;
     }
     bool fresh(std::uint64_t frame) const {
         const auto granted=frame_.load(std::memory_order_relaxed);

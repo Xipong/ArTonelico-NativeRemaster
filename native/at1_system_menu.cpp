@@ -365,13 +365,6 @@ HostState view() {
     std::lock_guard lock(host_mutex);
     return {host_view, epoch, completed, completion_ok};
 }
-std::uint64_t submit(Command command, int step) {
-    std::lock_guard lock(host_mutex);
-    if (queued || taken || !host_view.available) return 0;
-    request = {++sequence, command, step};
-    queued = true;
-    return request.id;
-}
 template<class T> void put(std::uint32_t address, T value) {
     if constexpr (sizeof(T) == 1) st8(address, std::uint8_t(value));
     else if constexpr (sizeof(T) == 2) st16(address, std::uint16_t(value));
@@ -439,11 +432,6 @@ void root(std::uint32_t owner, std::uint32_t h, const PageBinding &b) {
     put(h+exit_armed_offset,std::uint32_t(0));
     put(h + 12, std::uint32_t(1));
 }
-void send(std::uint32_t h, Command command, int step) {
-    if (const auto id = submit(command, step)) {
-        put(h + 24, id); put(h + 32, std::uint32_t(command));
-    }
-}
 }
 
 void host_set_pc_settings_text(::at1::pc_settings_text::Catalog catalog) {
@@ -466,8 +454,7 @@ bool host_take(HostRequest &value) {
 }
 bool host_complete(const HostRequest &value, const HostView &snapshot, bool accepted) {
     std::lock_guard lock(host_mutex);
-    if (!taken || value.id != request.id || value.command != request.command ||
-        value.step != request.step) return false;
+    if (!taken || value != request) return false;
     completed = value.id; completion_ok = accepted; taken = false;
     host_view = snapshot; return true;
 }
@@ -529,7 +516,7 @@ void navigation_renew(std::uint32_t owner,std::uint32_t h,const PageBinding &b,b
        read<std::uint64_t>(h+24) || ps2::frame_count()!=ps2::frames_run() || !env.published || !env.focused || env.viewport_revision!=n.viewport || env.widescreen!=v.widescreen) {
         navigation_reset();return;
     }
-    const auto settings=admit && phase==2 ? desktop_input::SettingsKeyboardScope{h,p.epoch} : desktop_input::SettingsKeyboardScope{};
+    const auto settings=admit && phase==2 ? desktop_input::SettingsKeyboardScope{h,p.epoch,v.preview,v.recovery} : desktop_input::SettingsKeyboardScope{};
     desktop_input::keyboard_navigation().publish(ps2::frame_count(),n.viewport,settings);
 }
 }
@@ -579,6 +566,18 @@ bool update_page(Cpu &c, const PageBinding &b) {
         put(h + 16, state.epoch); put(h + 24, std::uint64_t(0)); root(owner, h, b);
         c.r[2].sd[0] = 0; return true;
     }
+    const auto send=[&](Command command,int step) {
+        std::uint64_t id;
+        {
+            std::lock_guard lock(host_mutex);
+            if(queued || taken || !host_view.available || epoch!=state.epoch ||
+               !::at1::pc_settings::same_control_scope(state.view,host_view))return;
+            id=++sequence;
+            request={id,command,step,state.view.preview,state.view.recovery};
+            queued=true;
+        }
+        put(h+24,id);put(h+32,std::uint32_t(command));
+    };
     auto result=c.r[2].d[0];
     if(phase!=1) {
         if(selected>=rows)throw std::runtime_error("System page selector drift");
@@ -649,7 +648,7 @@ bool update_page(Cpu &c, const PageBinding &b) {
                         put(h+exit_armed_offset,exit_warning_serial);
                         exit_warning={env.viewport_revision,0};
                     } else if(exit_warning.shown==armed) {
-                        send(h,Command::quit_to_desktop,1);
+                        send(Command::quit_to_desktop,1);
                         disarm();
                     }
                     // Pre-ACK confirmations are consumed, never replayed.
@@ -664,7 +663,7 @@ bool update_page(Cpu &c, const PageBinding &b) {
             return true;
         }
         if (c.r[2].d[0] == 1 && state.view.available) {
-            send(h, Command::begin, 1);
+            send(Command::begin, 1);
             if (read<std::uint64_t>(h + 24)) {
                 pointer_reset();
                 put(h + 12, std::uint32_t(2)); put(owner, h + child_offset);
@@ -677,25 +676,31 @@ bool update_page(Cpu &c, const PageBinding &b) {
     if(state.view.section == Section::controls && state.view.key_capture)return true;
     // Apply a coordinate command already accepted for this picture first.
     // The modal keeps Escape until the corresponding host edit has settled.
-    if (!mouse && desktop_input::keyboard_navigation().take_settings_finish({h,state.epoch})) {
+    const desktop_input::SettingsKeyboardScope scope{h,state.epoch,state.view.preview,state.view.recovery};
+    if (!mouse && desktop_input::keyboard_navigation().take_settings_finish(scope)) {
         const auto command=state.view.section == Section::controls ? ::at1::pc_settings::back_action(state.view).command : Command::finish;
-        send(h,command,1);
+        send(command,1);
         at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
         return true;
     }
+    // The guest selector still refers to the rows installed by decorate_page.
+    // After timeout its Keep row can already mean Back or Retry in the host.
+    if(!mouse && result==1 && prepared_page && !prepared_page->model.root &&
+       prepared_page->owner==owner && prepared_page->epoch==state.epoch &&
+       !::at1::pc_settings::same_control_scope(prepared_page->model.view,state.view))return true;
     const auto layout=::at1::pc_settings::layout(state.view);
-    if(result==2)send(h,::at1::pc_settings::back_action(state.view).command,1);
+    if(result==2)send(::at1::pc_settings::back_action(state.view).command,1);
     else if(selected<layout.count) {
         const auto command=layout.actions[selected];
         const auto buttons=read<std::uint32_t>(b.input+8);
         const int step=mouse?mouse->step:(buttons&128)?-1:(buttons&32)||result==1?1:0;
         if(command==Command::key_edit) {
-            if(result==1)send(h,command,int(selected)+1);
+            if(result==1)send(command,int(selected)+1);
         } else if(command==Command::key_page) {
-            if(step)send(h,command,step);
+            if(step)send(command,step);
         } else if(!adjustment_command(command)) {
-            if(result==1)send(h,command,1);
-        } else if(step && child_adjustable(state.view,layout,selected,false))send(h,command,step);
+            if(result==1)send(command,1);
+        } else if(step && child_adjustable(state.view,layout,selected,false))send(command,step);
     }
     if (mouse && read<std::uint64_t>(h+24))
         at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);

@@ -385,6 +385,12 @@ void service_system_settings() {
     namespace page = ps2::at1_system_menu;
     page::HostRequest request;
     if (page::host_take(request)) {
+        // Focus loss or the timeout poll can roll back between enqueue and
+        // delivery. Complete the old request without closing or retrying.
+        if(request.preview!=g_settings.preview || request.recovery!=g_settings.recovery) {
+            page::host_complete(request,system_settings_view(),false);
+            return;
+        }
         if(request.command==page::Command::quit_to_desktop) {
             const bool accepted=g_window && g_desktop.focused() &&
                 !g_system_settings && admit_card_shutdown();

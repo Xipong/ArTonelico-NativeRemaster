@@ -255,10 +255,13 @@ int main() {
     binding.update_continuation=0x7000;binding.update_caller=0x8000;
     binding.input=0x2000;binding.fade=0x2100;
     auto &bridge=desktop_input::pointer_bridge();
-    for(unsigned input=0;input<8;++input) {
+    enum { click_apply, right, confirm, back, repeat_y, repeat_x, click_back,
+           stale_click, stale_confirm, stale_finish, keep, retry, finish, retry_back, cases };
+    for(unsigned input=0;input<cases;++input) {
         menu::host_reset();menu::pointer_reset();bridge.clear();
         host={};host.available=true;host.section=ps2::at1_system_menu::Section::display;
-        if(input==7)host.preview=true;
+        host.preview=input>=stale_click;
+        host.recovery=input==retry || input==retry_back;
         menu::host_publish(host);
         put32(h+12,2);put64(h+16,menu::view().epoch);put64(h+24,0);
         put32(owner,h+menu::child_offset);st16(owner+binding.selected_offset,3);
@@ -268,7 +271,7 @@ int main() {
         menu::PointerSnapshot candidate{};
         candidate.generation=1;candidate.frame=10;candidate.viewport=1;
         candidate.epoch=menu::view().epoch;candidate.owner=owner;candidate.header=h;
-        candidate.bounds[input==6?5:4]={0,0,640*menu::pointer_units,448*menu::pointer_units}; // Apply hit, independent of selected FPS
+        candidate.bounds[input==click_back?5:4]={0,0,640*menu::pointer_units,448*menu::pointer_units}; // Apply hit, independent of selected FPS
         Cpu decoration{};decoration.r[17].d[0]=owner;decoration.r[29].d[0]=owner-32;
         decoration.r[31].d[0]=binding.prepare_continuation;decoration.r[28].d[0]=binding.global_pointer;
         menu::decorate_page(decoration,binding);
@@ -277,15 +280,24 @@ int main() {
         const auto *presented=menu::pointer_collect(10,1,true);
         assert(presented && menu::pointer_present(*presented,100));
         bridge.publish({desktop_input::SurfaceKind::menu,100,10,false,true,true});
-        assert(bridge.click(10,32768,32768,false).owned);
+        if(input==finish || input==stale_finish)
+            assert(desktop_input::keyboard_navigation().request_settings_finish(bridge.environment()));
+        else assert(bridge.click(10,32768,32768,false).owned);
         c={};c.r[16].d[0]=owner;c.r[29].d[0]=owner-32;
         c.r[28].d[0]=binding.global_pointer;c.r[31].d[0]=binding.update_continuation;
-        if(input==1)st32(binding.input+8,32); // original adjustment
-        if(input==2)c.r[2].d[0]=1;           // original confirm on FPS
-        if(input==3)c.r[2].d[0]=2;           // original cancel
-        if(input==4)st16(binding.input+26,1);// original vertical repeat
-        if(input==5)st16(binding.input+30,1);// original horizontal repeat
-        if(input==7) {
+        if(input==right)st32(binding.input+8,32); // original adjustment
+        if(input==confirm)c.r[2].d[0]=1;           // original confirm on FPS
+        if(input==back)c.r[2].d[0]=2;           // original cancel
+        if(input==repeat_y)st16(binding.input+26,1);// original vertical repeat
+        if(input==repeat_x)st16(binding.input+30,1);// original horizontal repeat
+        if(input==stale_confirm) {
+            st16(owner+binding.selected_offset,4); // Keep becomes Back after rollback.
+            c.r[2].d[0]=1;
+            host.preview=false;host.unchanged=true;
+            menu::host_publish(host);
+        }
+        if(input==retry_back)c.r[2].d[0]=2;
+        if(input==stale_click || input==stale_finish) {
             // A timeout rollback can fail between presentation and delivery.
             // Keep and Retry occupy the same row and use the same command.
             host.recovery=true;
@@ -293,12 +305,26 @@ int main() {
         }
         assert(menu::update_page(c,binding));
         menu::HostRequest request{};
-        if(input<4 || input==6) {
+        if(input>=keep) {
+            assert(menu::host_take(request) && request.preview && request.recovery==host.recovery);
+            const auto expected=input==finish ? menu::Command::finish :
+                                input==retry_back ? menu::Command::cancel : menu::Command::apply;
+            assert(request.command==expected);
+            auto wrong=request;wrong.recovery=!request.recovery;
+            assert(!menu::host_complete(wrong,host,true));
+            assert(menu::host_complete(request,host,false));
+            assert(menu::update_page(c,binding) && !ld64(h+24) && ld32(h+12)==2);
+        } else if(input<=back || input==click_back) {
             assert(menu::host_take(request));
-            assert(request.command==(input==6?menu::Command::basic:input==0?menu::Command::apply:input==3?menu::Command::basic:menu::Command::fps));
+            const auto expected=input==click_back || input==back ? menu::Command::basic :
+                                input==click_apply ? menu::Command::apply : menu::Command::fps;
+            assert(request.command==expected && !request.preview && !request.recovery);
         } else {
             assert(!menu::host_take(request));
-            assert(ld16(owner+binding.selected_offset)==3);
+            assert(ld16(owner+binding.selected_offset)==(input==stale_confirm?4:3));
+            if(input==stale_finish) {
+                host.recovery=false;menu::host_publish(host); // no replay on another preview
+            }
             std::memset(g_ram+binding.input,0,40);
             assert(menu::update_page(c,binding));
             assert(!menu::host_take(request)); // a discarded click cannot replay

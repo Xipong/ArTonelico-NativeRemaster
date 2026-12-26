@@ -19,6 +19,7 @@ using namespace host_window;
 static Uint32 now=100;
 static int drawable_w=3440,drawable_h=1440;
 static bool refuse_set=false;
+static unsigned configure_calls=0;
 static int applied_render_percent=0,applied_frame_latency=-1;
 
 // The dummy SDL window has no Vulkan surface. Observe the same RGBA overlay
@@ -83,6 +84,7 @@ bool flush_memory_card(bool){++flushes;return card_ok;}
 bool memory_card_write_failed() noexcept{return false;}
 void halt(const std::string&){++halts;}
 const char *configure_window_video(std::uint32_t,std::uint32_t,int render_percent,int,int frame_latency) {
+    ++configure_calls;
     if(refuse_set)return "drawable Ж unavailable";
     applied_render_percent=render_percent;
     applied_frame_latency=frame_latency;
@@ -106,10 +108,18 @@ void host_reset(){queued=false;snapshot={};}
 }
 
 
-bool send(page::Command c,int step=1){
-    ++page::request.id;page::request.command=c;page::request.step=step;page::queued=true;
+void enqueue(page::Command c,int step=1) {
+    assert(!page::queued);
+    page::request={page::request.id+1,c,step,page::snapshot.preview,page::snapshot.recovery};
+    page::queued=true;
+}
+bool receive() {
     const auto before=page::completions;service_system_settings();assert(page::completions==before+1);
     return page::accepted;
+}
+bool send(page::Command c,int step=1) {
+    enqueue(c,step);
+    return receive();
 }
 void settings_scenario(int argc,char **argv){
     assert(argc==3);
@@ -604,6 +614,36 @@ void recovery_scenario(const std::filesystem::path &directory) {
     g_settings.boot=g_live_video=g_settings.current;
     at1_player_settings::atomic_ini(g_settings.path,at1_player_settings::video_patch(g_settings.current));
     const auto before=at1_player_settings::read_player(g_settings.path);
+    // poll() expires the live transaction before servicing an already queued
+    // Keep / Finish. A failed rollback must wait for an explicit new command.
+    using Code=at1::settings::StatusCode;
+    for(auto command:{C::apply,C::finish})for(bool failed:{false,true})for(bool focused:{true,false}) {
+        assert(send(C::begin) && send(C::display) && send(C::render_percent));
+        assert(send(C::apply) && page::snapshot.preview && applied_render_percent==125);
+        enqueue(command);
+        refuse_set=failed;
+        const auto calls=configure_calls;
+        now+=focused?15000:1;
+        assert(g_settings.tick(now,focused,set_player_video));
+        refuse_set=false; // a spurious retry would succeed
+        assert(!receive() && configure_calls==calls+1);
+        assert(page::snapshot.section==page::Section::display && g_system_settings);
+        assert(page::snapshot.preview==failed && page::snapshot.recovery==failed);
+        const auto reason=focused?Code::timeout_reverted:Code::focus_reverted;
+        assert(page::snapshot.note.code==(failed?Code::diagnostic:reason));
+        if(failed) {
+            assert(applied_render_percent==125);
+            if(command==C::finish) {
+                assert(send(C::cancel) && !g_system_settings);
+            } else {
+                assert(!send(C::apply) && g_system_settings && page::snapshot.note.code==Code::restored);
+            }
+            assert(configure_calls==calls+2);
+        }
+        assert(!page::snapshot.preview && !page::snapshot.recovery && applied_render_percent==100);
+        assert(at1_player_settings::read_player(g_settings.path)==before);
+        if(g_system_settings)assert(send(C::cancel));
+    }
     assert(send(C::begin) && !send(C::render_percent));
     assert(send(C::display) && send(C::render_percent));
     assert(send(C::apply) && page::snapshot.preview);
