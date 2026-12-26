@@ -54,11 +54,41 @@ void delayed_focus_click(bool wide,bool root,unsigned target) {
     const int expected=on_row?int(!root):(target?1:-1);
     assert(click && !click->hover && click->row==1 && click->step==expected);
 }
+
+// Two draws can be in flight while the first row and its arrows are still
+// on screen. Returning to that row must not invalidate the visible controls.
+void visible_arrow_click(bool wide,unsigned side,bool round_trip) {
+    Fixture f(display,wide);
+    f.draw();const auto first=f.collect();f.present(first);
+    assert(first.arrow_row==0);
+    auto &bridge=desktop_input::pointer_bridge();
+    desktop_input::Surface surface{desktop_input::SurfaceKind::menu,777,first.frame,false,true,true};
+    surface.can_hover=true;bridge.publish(surface);
+    if(round_trip)for(unsigned row:{1u,0u}) {
+        const auto [x,y]=Fixture::center(first.bounds[row]);
+        bridge.hover_window(ps2::pc_frame,x,y,{0,0,65536,65536},display.revision);
+        f.update();
+        assert(page::read<std::uint16_t>(f.owner+f.binding.selected_offset)==row);
+        f.draw();const auto pending=f.collect();
+        assert(pending.generation==first.generation && pending.arrow_row==row);
+    }
+    const auto [x,y]=Fixture::center(first.arrows[side]);
+    assert(bridge.click(ps2::pc_frame,x,y,false).generation);
+    if(!round_trip) {
+        // A later acknowledgement with unchanged focus also owns the press.
+        f.draw();const auto same=f.collect();f.present(same);
+        assert(same.generation==first.generation && same.arrows==first.arrows);
+    }
+    const auto click=page::pointer_take();
+    assert(click && !click->hover && click->row==0 && click->step==(side?1:-1));
+}
 }
 
 int main() {
     for(bool wide:{false,true})for(bool root:{false,true})for(unsigned target:{0u,1u,2u})
         delayed_focus_click(wide,root,target);
+    for(bool wide:{false,true})for(unsigned side:{0u,1u})for(bool round_trip:{false,true})
+        visible_arrow_click(wide,side,round_trip);
     for(bool wide:{false,true}) {
         Fixture f(display,wide);
         const std::vector before(ps2::g_ram+f.header,ps2::g_ram+f.header+page::extra_bytes);

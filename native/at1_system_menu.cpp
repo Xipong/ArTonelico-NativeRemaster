@@ -347,13 +347,13 @@ std::uint32_t exit_warning_serial{};
 // Unchanged pages can outlive the short queue of individual EE submissions.
 struct PointerRun { std::uint64_t first{}, last{}, generation{}; };
 PointerRun pointer_run{};
-std::uint64_t pointer_shown_through{}, pointer_focus_frame{};
+std::uint64_t pointer_shown_through{};
 std::optional<unsigned> pointer_hover_selection;
 struct NavigationOwner {std::shared_ptr<const PreparedPage> page;std::uint64_t viewport{};} navigation_owner;
 void navigation_reset(){navigation_owner={};desktop_input::keyboard_navigation().revoke();}
 void navigation_renew(std::uint32_t,std::uint32_t,const PageBinding &,bool admit=false);
 struct MouseAdjustment { std::uint32_t owner{},header{},row{},mask{};std::uint64_t epoch{},frame{},viewport{};bool wide{}; int level=-1; } mouse_adjustment,level_adjustment;
-void pointer_reset() { prepared_page.reset();pointer_run={};pointer_shown_through=pointer_focus_frame=0;pointer_hover_selection.reset();navigation_reset();mouse_adjustment={};level_adjustment={};pointer_draw={}; pointer_shown={}; pointer_surface=0; pointer_pending_draw=false;exit_warning={}; }
+void pointer_reset() { prepared_page.reset();pointer_run={};pointer_shown_through=0;pointer_hover_selection.reset();navigation_reset();mouse_adjustment={};level_adjustment={};pointer_draw={}; pointer_shown={}; pointer_surface=0; pointer_pending_draw=false;exit_warning={}; }
 struct PointerInput {
     unsigned row{}; // guest selector index, including row 6 for the PC entry
     int step{}, level=-1;
@@ -1478,7 +1478,7 @@ int draw_native_list_impl(Cpu &c, const PageBinding &b, ChromeLoadRequest *cold)
         ::at1::pc_settings::same_controls(pointer_draw.page->model,prepared->model) &&
         (focus_moved || (pointer_draw.page->model.selected==prepared->model.selected && pointer_draw.original==pointer.original &&
                          pointer_draw.arrows==pointer.arrows && pointer_draw.arrow_row==pointer.arrow_row));
-    if (focus_moved && same) pointer_focus_frame=pointer.frame;
+    pointer.focus_frame=(!same || focus_moved) ? pointer.frame : pointer_draw.focus_frame;
     if (!same) {
         if (pointer_serial==UINT64_MAX) { pointer_reset();return 2; }
         ++pointer_serial;
@@ -1643,9 +1643,9 @@ std::optional<PointerInput> pointer_take() {
             else {pointer_revoke();bridge.clear();}
             return PointerInput{target,focus_only?0:direction,-1,focus_only};
         };
-        // Hover keeps the row generation alive. An input queued before the
-        // new focus was shown can still hit a row, but not its new arrows.
-        const bool current_arrows=same_selection && cmd.presented_frame>=pointer_focus_frame;
+        // Arrows belong to the displayed focus. A queued press may predate
+        // those arrows, or a later draw may still be waiting for presentation.
+        const bool current_arrows=same_selection && cmd.presented_frame>=p.focus_frame;
         if((cmd.action==desktop_input::PointerAction::activate || focus_only) && current_arrows && p.arrow_row<rows)
             for(unsigned i=0;i<p.arrows.size();++i)
                 if(within(p.arrows[i]))return select(p.arrow_row,i?1:-1);
@@ -1687,7 +1687,7 @@ const PointerSnapshot *pointer_collect(std::uint64_t frame,std::uint64_t viewpor
         // own receipt, as do arrows masked by recovery of an older image.
         if(pointer_surface && pointer_shown_through==pointer_run.last &&
            pointer_shown.generation==pointer_draw.generation &&
-           pointer_shown.frame>=pointer_run.first && pointer_shown.frame>=pointer_focus_frame &&
+           pointer_shown.frame>=pointer_run.first && pointer_shown.frame>=pointer_draw.focus_frame &&
            pointer_shown.page->model.selected==pointer_draw.page->model.selected &&
            pointer_shown.original==pointer_draw.original && pointer_shown.arrows==pointer_draw.arrows &&
            pointer_shown.arrow_row==pointer_draw.arrow_row &&
@@ -1705,7 +1705,7 @@ std::uint64_t recover_pointer_source(std::uint64_t frame,std::uint64_t displayed
         !pointer_matches(pointer_draw,true)) return 0;
     out=pointer_draw;
     // The selected row's arrow pair is usable after its own picture is shown.
-    if (frame<pointer_focus_frame || displayed<pointer_focus_frame) {
+    if (frame<out.focus_frame || displayed<out.focus_frame) {
         std::fill(out.original.begin()+6,out.original.begin()+18,RootTarget{});
         out.arrows={};
         out.arrow_row=::at1::pc_settings::row_count;
