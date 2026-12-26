@@ -85,6 +85,22 @@ class ElfSourceTests(unittest.TestCase):
             with self.subTest(offset=offset, base=base, size=size), self.assertRaisesRegex(ValueError, "overlap"):
                 at.ElfImage(data)
 
+    def test_table_and_name_scans_are_local_to_each_segment(self):
+        data = bytearray(fake_elf(self.entries))
+        struct.pack_into("<H", data, 44, 2)
+        struct.pack_into("<8I", data, 52, 1, 0x100, 0x200000, 0, 24, 24, 7, 1)
+        struct.pack_into("<8I", data, 84, 1, 0x600, 0x100600, 0, 128, 128, 7, 1)
+        data[0x5ff] = ord("z")  # not part of the mapped name
+        before = at.read_elf_index(data, 4096, self.entries)
+        self.assertEqual([row.name for row in before], [row.name for row in self.entries])
+        # File-adjacent rows at unrelated virtual addresses are two fragments.
+        struct.pack_into("<H", data, 44, 3)
+        struct.pack_into("<II", data, 52+16, 12, 12)
+        struct.pack_into("<8I", data, 116, 1, 0x10c, 0x300000, 0, 12, 12, 7, 1)
+        for expected in (self.entries, None):
+            with self.subTest(expected=expected), self.assertRaises(at.FormatError):
+                at.read_elf_index(data, 4096, expected)
+
     def test_resource_names_and_tables_cannot_escape_mapped_data(self):
         # The file still contains the bytes. Cut just the last terminator
         # out of PT_LOAD, or move the table to the non-loaded file tail.

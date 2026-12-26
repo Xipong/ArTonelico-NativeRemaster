@@ -137,50 +137,48 @@ def read_elf_index(data: bytes, rpk_size: int, expected: list[Entry] | None = No
     except ValueError as exc:
         raise FormatError(str(exc)) from exc
     names = {}
-    for match in re.finditer(rb"[A-Za-z0-9_./-]+\x00", data):
-        raw = match[0][:-1]
-        if b"/" not in raw:
-            continue
-        name = raw.decode("ascii")
-        try:
-            safe_name(name)
-            address = image.address(match.start(), len(match[0]))
-        except ValueError:
-            continue
-        names[address] = name
-    valid = {}
+    pattern = re.compile(rb"[A-Za-z0-9_./-]+\x00")
+    for start, va, length in image.segments:
+        for match in pattern.finditer(image.data, start, start + length):
+            raw = match[0][:-1]
+            if b"/" not in raw:
+                continue
+            try:
+                names[va + match.start() - start] = safe_name(raw.decode("ascii"))
+            except FormatError:
+                continue
+
+    # A pointer can refer to a name in another segment. A contiguous table
+    # cannot continue there, even when the file offsets happen to be adjacent.
+    runs = []
     for start, _, length in image.segments:
+        valid = {}
         for off in range((start + 3) & ~3, start + length - 11, 4):
-            ptr, sector, size = struct.unpack_from("<3I", data, off)
+            ptr, sector, size = struct.unpack_from("<3I", image.data, off)
             if ptr in names and size > 0 and sector * SECTOR + size <= rpk_size:
                 valid[off] = Entry(names[ptr], sector, size, off)
-    if expected is not None:
-        matches = []
-        first = expected[0]
         for off, entry in valid.items():
-            if (entry.name, entry.sector, entry.size) != (first.name, first.sector, first.size):
-                continue
-            run = [valid.get(off + 12 * i) for i in range(len(expected))]
-            if all(a is not None and (a.name, a.sector, a.size) == (b.name, b.sector, b.size)
-                   for a, b in zip(run, expected)):
-                matches.append(run)
-        if len(matches) != 1:
-            raise FormatError(f"RPK.ID/ELF index mismatch or ambiguity ({len(matches)} matches)")
-        return validate_index(matches[0], rpk_size)
-    runs = []
-    for off in sorted(valid):
-        if off - 12 in valid:
-            continue
-        run = []
-        cursor = off
-        while cursor in valid:
-            run.append(valid[cursor])
-            cursor += 12
-        if len(run) >= 2:
-            try:
-                runs.append(validate_index(run, rpk_size))
-            except FormatError:
-                pass
+            if expected is not None:
+                first = expected[0]
+                if (entry.name, entry.sector, entry.size) != (first.name, first.sector, first.size):
+                    continue
+                run = [valid.get(off + 12 * i) for i in range(len(expected))]
+                if all(a is not None and (a.name, a.sector, a.size) == (b.name, b.sector, b.size)
+                       for a, b in zip(run, expected)):
+                    runs.append(run)
+            elif off - 12 not in valid and off + 12 in valid:
+                run = []
+                while off in valid:
+                    run.append(valid[off])
+                    off += 12
+                try:
+                    runs.append(validate_index(run, rpk_size))
+                except FormatError:
+                    pass
+    if expected is not None:
+        if len(runs) != 1:
+            raise FormatError(f"RPK.ID/ELF index mismatch or ambiguity ({len(runs)} matches)")
+        return validate_index(runs[0], rpk_size)
     if not runs:
         raise FormatError("No plausible ELF resource table")
     longest = max(map(len, runs))
@@ -196,7 +194,7 @@ def read_fp_index(elf: bytes | ElfImage, table_offset: int, count: int, pack_siz
         raise FormatError("Invalid FP member count")
     entries = []
     try:
-        image = elf if isinstance(elf, ElfImage) else ElfImage(elf)
+        image = ElfImage(elf) if isinstance(elf, (bytes, bytearray, memoryview)) else elf
         image.address(table_offset, count * 12)
         for index in range(count):
             off = table_offset + index * 12
