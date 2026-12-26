@@ -92,6 +92,8 @@ def test_observed_literals_compile_only_under_pinned_elf_identity(monkeypatch):
     # both contain the same literal. Only the latter is a source candidate.
     data = bytearray(1024)
     data[:7] = b'\x7fELF\x01\x01\x01'
+    struct.pack_into('<HHI', data, 16, 2, 8, 1)
+    struct.pack_into('<H', data, 40, 52)
     struct.pack_into('<I', data, 28, 52)  # program header offset
     struct.pack_into('<I', data, 32, 128)  # section header offset
     struct.pack_into('<4H', data, 42, 32, 1, 40, 3)

@@ -16,6 +16,7 @@ import struct
 import tempfile
 import zlib
 import artonelico_resources as ar
+from game_source_bindings import ElfImage
 
 PROFILE = Path(__file__).resolve().parents[1] / 'config/game-bindings/slps-25604-texture-labels.json'
 MAGIC = b'AT1LBL3\0'
@@ -121,11 +122,7 @@ def sibling_anchor(source):
 
 def elf_reader(data, p):
     if sha(data) != p['elf_sha256']: raise ValueError('texture label ELF binding drift')
-    segments = ar.elf_segments(data)
-    def read(va, count):
-        found = [off + va - base for off, base, size in segments if base <= va and va + count <= base + size]
-        if len(found) != 1: raise ValueError('label ELF PT_LOAD bounds')
-        return data[found[0]:found[0] + count]
+    read = ElfImage(data).read
     for s in p['source_spans']:
         if sha(read(int(s['begin'], 16), s['size'])) != s['sha256']:
             raise ValueError('label source body drift: ' + s['name'])

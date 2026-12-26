@@ -16,14 +16,6 @@ from game_source_bindings import load_profile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def address_of(image, offset, size=1):
-    hits = [va + offset - off for off, va, length in image.segments
-            if off <= offset and offset + size <= off + length]
-    if len(hits) != 1:
-        return None
-    return hits[0]
-
-
 def executable_ranges(image):
     # Use executable sections rather than interpreting all retail data as code.
     shoff, = struct.unpack_from('<I', image.data, 32)
@@ -111,9 +103,7 @@ def inspect(data, file_offset, authored):
     profile = load_profile()
     image = profile.validate(data)
     row = authored['targets'][f'{profile.serial}:ui/cstr/{file_offset:08x}']
-    va = address_of(image, file_offset)
-    if va is None:
-        raise ValueError('source offset is not uniquely mapped')
+    va = image.address(file_offset, 1)
     source = image.cstring(va)
     if hashlib.sha256(source).hexdigest() != row['source_sha256']:
         raise ValueError('source C-string identity drift')
@@ -124,8 +114,11 @@ def inspect(data, file_offset, authored):
         at = data.find(source[:-1], at)
         if at < 0:
             break
-        address = address_of(image, at, len(source)-1)
-        if address is not None:
+        try:
+            address = image.address(at, len(source)-1)
+        except ValueError:
+            pass  # Occurrence is not a mapped string in this executable.
+        else:
             copies[address] = {'offset': f'{at:08x}', 'exact_nul': data[at+len(source)-1:at+len(source)] == b'\0'}
         at += 1
     if len(copies) > 64:

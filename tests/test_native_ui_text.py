@@ -339,8 +339,9 @@ class UITests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'protected'):comp.compile_package(self.elf,bad)
         # Mapping is PT_LOAD-based: identical physical offsets need not imply the
         # retail VA displacement for another segment layout.
-        self.assertEqual(comp.guest_address([(0x100,0x700000,0x100,0x200)],0x120,10),0x700020)
-        with self.assertRaises(ValueError):comp.guest_address([(0x100,0x700000,10,100)],0x108,8)
+        image = ins.PROFILE.validate(self.elf)
+        self.assertEqual(image.address(0x1020,10),0x100020)
+        with self.assertRaises(ValueError):image.address(0xfff,8)
 
     def test_authored_capacity_and_independent_external_slots(self):
         candidates = private_path('localization/ru-campaign/candidates', 'AT1_UI_CAPACITY_CANDIDATES')
@@ -585,14 +586,13 @@ class UITests(unittest.TestCase):
         self.assertEqual(len(labels), 26)
         text = [image.read(source, 17).split(b'\0', 1)[0].decode('cp932') for source in labels]
         reverse = {pair: ch for ch, pair in (comp.VIRTUAL_ASCII | comp.VIRTUAL_PUNCTUATION).items()}
-        segments = comp.load_segments(self.elf)
         seen = set()
         pos = 44
         while pos < len(self.payload):
             off, size, translated_size, flags = comp.ROW.unpack_from(self.payload, pos)
             start = pos + comp.ROW.size + size
             pos = start + translated_size
-            source = comp.guest_address(segments, off, size)
+            source = image.address(off, size)
             if source not in labels:
                 continue
             seen.add(source)
