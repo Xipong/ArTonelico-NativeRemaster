@@ -9,6 +9,7 @@ from pathlib import Path
 import os
 import re
 import subprocess
+import struct
 import sys
 import tempfile
 
@@ -20,11 +21,12 @@ from extract_texture_localization import ELF_SHA256, decode_tm2, preview_rgba, s
 from index_hd_pack import PALETTED, parse_name, read_dds
 
 
-# The renderer's compressed per-submit arena is at most 32 MiB and also needs
+# The renderer's per-submit arena is at most 32 MiB and also needs
 # room for other submission data. This bound leaves its fixed 1 MiB reserve.
 MAX_AXIS = 8192
-MAX_BC3_BYTES = 31 << 20
-NATIVE_FORMATS = {"BC1_UNORM", "BC2_UNORM", "BC3_UNORM"}
+MAX_PAYLOAD_BYTES = 31 << 20
+RAW_FORMATS = {"RGBA8_UNORM": "RGBA", "BGRA8_UNORM": "BGRA"}
+NATIVE_FORMATS = {"BC1_UNORM", "BC2_UNORM", "BC3_UNORM"} | RAW_FORMATS.keys()
 PROJECT = Path(__file__).resolve().parents[1]
 WITNESS_FORMAT = "at1-texture-source-key-witness-v1"
 
@@ -77,10 +79,9 @@ def read_source(args):
         key = checked_key(original.name)
         metadata = read_dds(data[:148], len(data))
         if metadata["color_format"] not in NATIVE_FORMATS or metadata["alpha_mode"] in (2, 4):
-            raise ValueError("unsupported native BC1/BC2/BC3 source DDS")
-        check_size((metadata["width"], metadata["height"]), key)
-        with Image.open(io.BytesIO(data), formats=["DDS"]) as image:
-            source = image.convert("RGBA")
+            raise ValueError("unsupported native source DDS")
+        check_size((metadata["width"], metadata["height"]), key, raw=metadata["color_format"] in RAW_FORMATS)
+        source = decode_dds(data, metadata)
         provenance = {"kind": "existing-dds", "filename": original.name, "sha256": sha(data)}
         roots = [original.parent]
         roots.extend(parent.parent for parent in original.parents if parent.name.lower() == "replacements")
@@ -117,14 +118,36 @@ def read_source(args):
     return source, key, provenance, [directory]
 
 
-def check_size(size, key):
+def check_size(size, key, *, raw=False):
     width, height = size
     sw, sh = key["source_width"], key["source_height"]
+    payload_size = width * height * 4 if raw else ((width + 3) // 4) * ((height + 3) // 4) * 16
     if (not 1 <= width <= MAX_AXIS or not 1 <= height <= MAX_AXIS or
-            ((width + 3) // 4) * ((height + 3) // 4) * 16 > MAX_BC3_BYTES):
+            payload_size > MAX_PAYLOAD_BYTES):
         raise ValueError("image exceeds native HD dimension or submission bounds")
     if width % sw or height % sh or width // sw != height // sh:
         raise ValueError(f"image needs a uniform positive integer scale of the GS source {sw}x{sh}")
+
+
+def encode_rgba8(image):
+    if image.mode != "RGBA":
+        raise ValueError("RGBA8 requires RGBA")
+    header = bytearray(128)
+    header[:4] = b"DDS "
+    struct.pack_into("<7I", header, 4, 124, 0x100f, image.height, image.width, image.width * 4, 0, 0)
+    struct.pack_into("<8I", header, 76, 32, 0x41, 0, 32, 0xff, 0xff00, 0xff0000, 0xff000000)
+    struct.pack_into("<I", header, 108, 0x1000)
+    return bytes(header) + image.tobytes()
+
+
+def decode_dds(data, metadata):
+    raw_mode = RAW_FORMATS.get(metadata["color_format"])
+    if raw_mode:
+        mip = metadata["mips"][0]
+        return Image.frombytes("RGBA", (metadata["width"], metadata["height"]),
+                               data[mip["offset"]:mip["offset"] + mip["size"]], "raw", raw_mode)
+    with Image.open(io.BytesIO(data), formats=["DDS"]) as image:
+        return image.convert("RGBA")
 
 
 def read_png(path, size, *, mask=False):
@@ -216,7 +239,7 @@ def render_master(source, size, args):
         composed = nearest.copy()
         scale = size[0] // source.width
         for x0, y0, x1, y1 in boxes:
-            if any((edge * scale) % 4 for edge in (x0, y0, x1, y1)):
+            if getattr(args, "dds_format", "bc3") == "bc3" and any((edge * scale) % 4 for edge in (x0, y0, x1, y1)):
                 raise ValueError("scaled atlas boundaries must align to BC3 four-pixel blocks")
             interior = ((x0 + 1) * scale, (y0 + 1) * scale,
                         (x1 - 1) * scale, (y1 - 1) * scale)
@@ -255,24 +278,25 @@ def build(args):
         if args.scale < 1:
             raise ValueError("--scale must be a positive integer")
         size = (source.width * args.scale, source.height * args.scale)
-        check_size(size, key)
-        if size[0] % 4 or size[1] % 4:
+        raw = args.dds_format == "rgba8"
+        check_size(size, key, raw=raw)
+        if not raw and (size[0] % 4 or size[1] % 4):
             raise ValueError("BC3 authoring requires dimensions divisible by four")
         master, method, inputs = render_master(source, size, args)
-        data = encode_bc3(master)
+        data = encode_rgba8(master) if raw else encode_bc3(master)
         metadata = read_dds(data[:148], len(data))
-        with Image.open(io.BytesIO(data), formats=["DDS"]) as image:
-            decoded = image.convert("RGBA")
+        decoded = decode_dds(data, metadata)
         path = f"replacements/{key['lookup_name']}.dds"
         report = {**base, "profile": args.profile, "method": method, **inputs, "size": list(size),
                   "alpha": "authored-raw-mask" if args.alpha_mask else "nearest-original-raw",
                   "master_alpha_range": list(master.getchannel("A").getextrema()),
                   "dds_alpha_range": list(decoded.getchannel("A").getextrema()),
                   "dds": path, "dds_format": metadata["color_format"], "dds_sha256": sha(data)}
-        # One legacy BC3 level. Bind runtime sampling policy to the exact
-        # compressed bytes, not a filename hint or an inferred asset category.
-        payload_digest = sha(data[128:])
-        style = (f"AT1STYLE1 {key['lookup_name']} {size[0]} {size[1]} 3 "
+        # Bind runtime sampling policy to the exact base payload and native
+        # format, not a filename hint or an inferred asset category.
+        mip = metadata["mips"][0]
+        payload_digest = sha(data[mip["offset"]:mip["offset"] + mip["size"]])
+        style = (f"AT1STYLE1 {key['lookup_name']} {size[0]} {size[1]} {4 if raw else 3} "
                  f"{payload_digest} {args.profile}\n")
         report["style"] = path + ".at1style"
         report["base_payload_sha256"] = payload_digest
@@ -355,6 +379,8 @@ def main(argv=None):
         command.add_argument("--output", type=Path, required=True, help="new directory under an existing parent")
         if action == "build":
             command.add_argument("--scale", type=int, required=True, help="scale relative to selected input")
+            command.add_argument("--dds-format", choices=("bc3", "rgba8"), default="bc3",
+                                 help="BC3 (default) or lossless raw RGBA8 for selected artwork")
             artist = command.add_mutually_exclusive_group()
             artist.add_argument("--master", type=Path, help="RGB artwork PNG at the requested output size")
             artist.add_argument("--nearest", action="store_true", help="nearest instead of Lanczos RGB")

@@ -31,6 +31,26 @@ def dds(width=8, height=8, fourcc=b"DXT5", mips=0, dxgi=77):
     return bytes(header) + b"\x12" * sum(sizes)
 
 
+
+def raw_dds(width=7, height=5, mips=3, *, bgra=False, dx10=False):
+    """Independent byte fixture with intermediate alpha and nonzero hidden RGB."""
+    header = bytearray(128)
+    header[:4] = b"DDS "
+    struct.pack_into("<7I", header, 4, 124, 6 | 8 | (0x20000 if mips else 0),
+                     height, width, width * 4, 0, mips)
+    if dx10:
+        struct.pack_into("<2I4s", header, 76, 32, 5, b"DX10")
+        header += struct.pack("<5I", 87 if bgra else 28, 3, 0, 1, 0)
+    else:
+        red, blue = (0xff0000, 0xff) if bgra else (0xff, 0xff0000)
+        struct.pack_into("<8I", header, 76, 32, 0x41, 0, 32, red, 0xff00, blue, 0xff000000)
+    n = sum(max(1, width >> i) * max(1, height >> i) for i in range(max(1, mips)))
+    rgba = bytes(v for i in range(n) for v in (i*37%256, (255-i)%256, i*13%256, (0,1,63,127,128,255)[i%6]))
+    payload = (bytes(v for i in range(0, len(rgba), 4) for v in
+                     (rgba[i+2], rgba[i+1], rgba[i], rgba[i+3])) if bgra else rgba)
+    return bytes(header) + payload, rgba[:width*height*4]
+
+
 def cli(*args):
     return subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True, timeout=30)
 
@@ -127,6 +147,70 @@ class DdsTests(unittest.TestCase):
                          ("BC3_UNORM_SRGB", "explicit_srgb", 1))
         self.assertEqual(meta["mips"][0]["offset"], 148)
         self.assertEqual((meta["width"], meta["height"]), (3840, 2160))
+
+
+    @unittest.skipUnless(shutil.which("c++"), "C++ compiler not installed")
+    def test_raw_native_parser_and_pixels(self):
+        # The production codec independently checks headers and decodes pixel
+        # words, including RGB hidden under alpha zero and raw GS opacity 128.
+        cpp = r"""
+#include "at1_dds.hpp"
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <vector>
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    std::ifstream in(argv[1], std::ios::binary);
+    std::vector<std::uint8_t> b{std::istreambuf_iterator<char>(in), {}};
+    try {
+        const auto l = at1::dds::inspect(b,b.size());
+        std::vector<std::uint32_t> words(l.bytes / 4);
+        for (std::size_t i = 0;i < words.size();++i)
+            words[i] = at1::dds::detail::u32(b,l.offset+i*4);
+        at1::dds::View view{l.width,l.height,l.format,words};
+        for (unsigned y=0;y<l.height;++y)
+            for (unsigned x=0;x<l.width;++x) {
+                auto p=at1::dds::decode_texel(view,x,y);
+                for (unsigned c=0;c<4;++c) std::cout.put(char(p>>(8*c)));
+            }
+    } catch (const std::runtime_error &) { return 1; }
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            source, exe, fixture = path/"raw.cpp", path/"raw", path/"raw.dds"
+            source.write_text(cpp)
+            built = subprocess.run([shutil.which("c++"), "-std=c++20", "-Wall", "-Wextra", "-Werror",
+                                    "-I", ROOT/"upstream/runtime/runtime/src/render/gpu", source, "-o", exe],
+                                   capture_output=True, text=True, timeout=60)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            for bgra in (False, True):
+                for dx10 in (False, True):
+                    good, pixels = raw_dds(bgra=bgra, dx10=dx10)
+                    meta = metadata(good)
+                    self.assertEqual(meta["color_format"], "BGRA8_UNORM" if bgra else "RGBA8_UNORM")
+                    self.assertEqual([m["size"] for m in meta["mips"]], [140,24,4])
+                    self.assertEqual([m["row_bytes"] for m in meta["mips"]], [28,12,4])
+                    fixture.write_bytes(good)
+                    result = subprocess.run([exe, fixture], capture_output=True, timeout=10)
+                    self.assertEqual((result.returncode, result.stdout), (0,pixels))
+                    fields = [(20, 32), (8,6), (8,0x8000e), (8,0x80000e),
+                              (16,8193), (28,4), (112,0x200), (24,2)]
+                    fields += [(128,29),(128,90),(144,2),(144,3),(144,4),(136,1),(140,2),(132,4)] if dx10 else [(104,0),(96,0),(80,0x40),(88,24)]
+                    variants = [good[:-1], good+b"x"]
+                    for offset, value in fields:
+                        bad = bytearray(good)
+                        struct.pack_into("<I",bad,offset,value)
+                        variants.append(bytes(bad))
+                    for bad in variants:
+                        with self.assertRaises(ValueError):
+                            metadata(bad)
+                        fixture.write_bytes(bad)
+                        self.assertEqual(subprocess.run([exe,fixture], capture_output=True,timeout=10).returncode,1)
+
+    def test_compressed_archival_index_retains_bc7(self):
+        self.assertEqual(metadata(dds(fourcc=b"DX10",dxgi=98))["color_format"], "BC7_UNORM")
 
     def test_reject_corrupt_headers_payloads_volumes_and_arrays(self):
         good = dds()
