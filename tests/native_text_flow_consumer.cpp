@@ -130,6 +130,13 @@ int main() {
     t.replacement=lower(U"HP и MP|восстановлены");
     const auto authored=plan_layout(t,common_text);
     assert(authored.layout==t.replacement && authored.adaptive_width_extra<=12);
+    // Event/199.evd:dialogue/2. The word fits at 130, but keeping its
+    // short preposition with it would require 164. Release that optional
+    // link before accepting an emergency cut inside the word.
+    t.replacement=lower(U"для строительства");
+    const auto linked=plan_layout(t,common_text);
+    assert(linked.layout==lower(U"для |строительства") && linked.offsets.size()==17 &&
+           linked.adaptive_width_extra>0 && linked.adaptive_width_extra<=12);
     t.replacement=lower(U"восстановлены!");
     const auto beyond_cap=plan_layout(t,common_text);
     assert(!beyond_cap.adaptive_width_extra && beyond_cap.layout.size()>t.replacement.size());

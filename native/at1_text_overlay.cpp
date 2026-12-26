@@ -650,14 +650,17 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     flow::mark_russian_links(measured,decode);
     flow::Layout planned;
     std::uint32_t layout_width{};
-    const auto attempt=[&](std::uint32_t available) {
-        layout_width=available;
-        const auto error=flow::plan(b,measured,available,planned,flow::Wrap::dialogue,line_limit);
+    const auto fit=[&](std::uint32_t available,flow::Layout &result,unsigned rows) {
+        const auto error=flow::plan(b,measured,available,result,flow::Wrap::dialogue,rows);
         // Keep full text at the same width when a phrase cannot fit or the
         // extra line would overflow the original balloon or its byte budget.
         if(error==flow::Error::width || error==flow::Error::lines || error==flow::Error::bytes)
-            return flow::plan(b,measured,available,planned,flow::Wrap::greedy,line_limit);
+            return flow::plan(b,measured,available,result,flow::Wrap::greedy,rows);
         return error;
+    };
+    const auto attempt=[&](std::uint32_t available) {
+        layout_width=available;
+        return fit(available,planned,line_limit);
     };
     const auto nominal_width=std::uint32_t(width);
     auto error=attempt(nominal_width);
@@ -706,9 +709,11 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
         // A word just wider than the nominal box forces the emergency
         // splitter. The prose solver cannot accept that cut, so give the
         // whole word the same bounded room as an orphan before reflow.
+        // As at nominal width, a short preposition may need to stay on
+        // the previous row so the next word can fit intact.
         const bool fit_word=!s.adaptive_width_extra && common && layout_width==nominal_width &&
             planned.split_word && prose_cap>nominal_width &&
-            flow::plan(b,measured,prose_cap,candidate,flow::Wrap::dialogue,planned.lines)==flow::Error::none &&
+            fit(prose_cap,candidate,planned.lines)==flow::Error::none &&
             !candidate.split_word;
         if(fit_word) {
             planned=std::move(candidate);
