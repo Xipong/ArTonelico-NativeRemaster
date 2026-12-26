@@ -174,12 +174,23 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
 bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
         WorldPath path,std::array<At1VkRenderPipeline,4> &out,bool paired_depth=false);
 
+// Apply the transient repair only to the local draw copy. The resident
+// preparation must retain its authored scissor for later complete frames.
+inline bool clip_field_repair(WorldPaint &paint,scene_snapshot_batch::Rect repair) {
+    if (!repair.area())return true;
+    auto &s=paint.scissor;
+    const auto box=scene_snapshot_batch::intersection({s[0],s[1],s[2],s[3]},repair);
+    s={box.x,box.y,box.w,box.h};
+    return box.area()!=0;
+}
+
 bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         SceneBindings &transient_bindings,const WorldInstance &node,WorldDrawPreparation &preparation,WorldPreparedNative &prepared,Gen &target,
         At1VkTexture color,At1VkTexture depth_view,
         const scene_source::Camera &sample_camera,unsigned instances,bool share_charts,bool room_visible,bool physical,
         const scene_source::Matrix *chart,const WorldUniform *panel,
-        const auto &write_bounds,const auto &own_raster,const WorldTargetInitialization *initialize) {
+        const auto &write_bounds,const auto &own_raster,const WorldTargetInitialization *initialize,
+        scene_snapshot_batch::Rect repair) {
     auto paint=prepared.paint;
     if (room_visible && prepared.vertices<=6) paint.cull=false;
     qmap_alpha_support::RasterCoverage regions;
@@ -188,6 +199,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         world_pass.audit_object(node,*target.depth_owner,prepared.material,nullptr,0,0,"empty_bounds");
         return true;
     }
+    if (!clip_field_repair(paint,repair))return true;
     admit_world_geometry(node,encoder);
     const auto &texture=node.resolved_texture();
     if(texture && paint.indirect_key.image==texture->texture)texture->use(encoder);
@@ -284,7 +296,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         VisualWorldUploads &uploads,
         std::optional<scene_snapshot_batch::Rect> *content_bounds=nullptr,bool room_visible=false,
         scene_snapshot_batch::Rect *suffix=nullptr,bool physical=false,std::uint64_t field_samples_in_use=0,
-        const WorldTargetInitialization *initialize=nullptr);
+        const WorldTargetInitialization *initialize=nullptr,scene_snapshot_batch::Rect repair={});
 
 } // namespace live
 } // namespace ps2::renderer::gpu::hw

@@ -1555,6 +1555,71 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             reset_physical_prefix();
         }
 
+        // The second layer moves on every frame. Its old footprint must be
+        // erased as well as its new footprint painted. All lower layers
+        // blend, so drawing them twice over a restored image changes RGB.
+        {
+            constexpr unsigned image=0xeed200;
+            constexpr std::array<unsigned,4> texels{0x80808080u,0x80607080u,0x80408080u,0x80808060u};
+            gpu::publish_image({{image,0,0},2,2,PSMCT32,
+                {reinterpret_cast<const std::uint8_t *>(texels.data()),sizeof texels}});
+            auto field=gpu::state(0,PSMCT24,width,height);
+            field.prim=5u|16u|64u; // Textured fan, source over, always write Z.
+            auto &ctx=field.ctx[0];
+            ctx.alpha=0x44;ctx.test=0x30000;ctx.zbuf=0x80|(10ull<<24);
+            ctx.tex0=(320u*32u)|(1ull<<14)|(1ull<<26)|(1ull<<30)|(1ull<<34);
+            ctx.tex1=0x60;
+            const auto fan=[&](unsigned layer,unsigned frame,Quad box,unsigned tint) {
+                auto mesh=std::make_shared<scene_source::WorldGeometry>();
+                mesh->revision=frame;mesh->count=4;mesh->topology=scene_source::WorldTopology::fan;
+                for(unsigned i=0;i<4;++i) {
+                    auto &v=mesh->vertices[i];
+                    const float u=float(i==1 || i==2),t=float(i>=2);
+                    v.local={float(box.x+u*box.w),float(box.y+t*box.h),float(30+layer),1.f};
+                    v.uv={u,t};v.rgba=0x80808080u;
+                }
+                auto object=source;
+                object.visual.reset();object.visual_updates.reset();
+                object.instance=object.resource=500+layer;object.frame=frame;
+                object.geometry=mesh;object.prim=field.prim;object.tint=tint;
+                object.source.kind=scene_source::qmap_quad;
+                object.image_source={image,0,0};
+                gpu::draw_world_geometry(field,object);
+                return OwnedScene::World{LV.ops.back().world};
+            };
+            const auto field_scene=[&](unsigned frame,Quad cloud) {
+                auto scene=make_scene();
+                scene->actions.front()=fan(0,frame,{0,0,width,height},0x78502060u);
+                scene->actions.emplace_back(fan(1,frame,cloud,0x60807020u));
+                for(unsigned layer=2;layer<10;++layer) {
+                    const double inset=layer-2;
+                    scene->actions.emplace_back(fan(layer,frame,{inset,16,width-2*inset,16},
+                        0x40308010u+layer*0x050003u));
+                }
+                submitted();
+                return scene;
+            };
+            const auto a=field_scene(1,{2,8,14,6});
+            const auto b=field_scene(2,{21,1,14,6});
+            const auto c=field_scene(3,{42,2,14,6});
+            const auto cold=[&](const auto &scene) {
+                reset_physical_prefix();
+                return physical_paint(true,scene.get());
+            };
+            const auto expected_c=cold(c),expected_b=cold(b),expected_a=cold(a);
+            constexpr unsigned old=10*width+6,latest=4*width+46,bottom=20*width+32;
+            need(expected_a[old]!=expected_c[old] && expected_a[plane+old]==31 &&
+                 expected_c[plane+old]==30 && expected_c[plane+latest]==31 &&
+                 expected_a[plane+bottom]==39 && expected_a[bottom]==expected_c[bottom],
+                 "moving field fan changes color and Z above a dense static background");
+            expect_pixels(physical_paint(true,b.get()),expected_b,"capture moving field on second frame");
+            expect_pixels(physical_paint(true,c.get()),expected_c,"restore unchanged field and repaint moving fan");
+            need(physical_prefix.captures==1 && physical_prefix.restores==1,
+                 "a moving second fan still permits one partial background restore");
+            reset_physical_prefix();
+            gpu::retire_images(image);
+        }
+
         auto room_source=source;
         room_source.source.kind=scene_source::qmap_quad;
         room_source.space=scene_source::WorldSpace::billboard;

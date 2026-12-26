@@ -275,6 +275,9 @@ struct PhysicalPrefixKey {
     // Immutable Screen draws may lie between World runs; no command is moved.
     using Operand=std::variant<Screen,PhysicalWorldOperand>;
     std::vector<Operand> actions;
+    // Present only for an opening consisting entirely of local field layers.
+    // These are the conservative footprints in the captured camera.
+    std::vector<scene_snapshot_batch::Rect> layer_bounds;
     std::size_t leading_screen{},screen_count{};
     std::size_t end() const {return actions.size();}
     void finish() {
@@ -294,6 +297,7 @@ struct PhysicalPrefixCache {
         Key key;
         Planes restore;
         bool capture{};
+        scene_snapshot_batch::Rect repair{};
     };
     struct Capture {
         Key key;
@@ -310,6 +314,9 @@ struct PhysicalPrefixCache {
 #endif
     std::uint64_t restores{},captures{};
     bool previous_probe{};
+
+    std::optional<Selection> select_layers(const OwnedScene &,const Gen &,const OwnedScene::Execution &,
+        const auto &room_outside,const PhysicalPaintBase &,const CaptureLease &cached);
 
     Selection select(const OwnedScene &scene,const Gen &target,const OwnedScene::Execution &execution,const auto &room_outside,
                      bool visual,const PhysicalPrefixCache &other) {
@@ -373,6 +380,11 @@ struct PhysicalPrefixCache {
         auto cached=ready(*this),alternate=ready(other);
         if(!cached)cached=std::exchange(alternate,{});
         if(alternate && alternate->key==cached->key)alternate.reset();
+        if (!first_world && !scene.seed && kind==scene_source::qmap_quad &&
+            (*opening)->source.object.space==scene_source::WorldSpace::world) {
+            if (auto result=select_layers(scene,target,execution,room_outside,base,cached))
+                return *result;
+        }
         const bool same_opening=same_start(previous);
         const bool comparable=same_opening && previous->end()>first_world;
 
@@ -522,6 +534,127 @@ struct PhysicalPrefixCache {
         previous.reset();previous_probe=false;restores=captures=0;
     }
 };
+// Only for the ordered, stock Qmap fan run. A writer may republish all its
+// fans when a single row scrolls. Compare the sampled rows before deciding
+// which pixels of the old run can survive that publication.
+inline bool same_field_sample(const PhysicalWorldObservation &now,const PhysicalWorldOperand &old) {
+    if (now.matches(old))return true;
+    const auto &node=*now.node;
+    if (now.program || old.program || node.skin_prefix || old.skin_prefix ||
+        node.scissor!=old.scissor || now.recipe!=old.recipe || now.parameters!=old.parameters ||
+        !equal_raster_bytes(now.camera->view,old.camera.view) ||
+        !equal_raster_bytes(now.camera->projection,old.camera.projection)) return false;
+
+    const auto &a=*node.material,&b=*old.material;
+    if (now.texture!=old.texture.get() || a.native_image!=b.native_image) return false;
+    if (node.material!=old.material &&
+        (a.setup!=b.setup || a.atlas_taps!=b.atlas_taps || a.look!=b.look ||
+         a.look.hardware_z!=b.look.hardware_z || a.look.live_exact_depth!=b.look.live_exact_depth ||
+         a.look.fused_afail!=b.look.fused_afail || a.look.reads_fork_alpha!=b.look.reads_fork_alpha)) return false;
+
+
+    if (node.mesh==old.mesh) return true;
+    const auto &x=*node.mesh->source,&y=*old.mesh->source;
+    return x.topology==scene_source::WorldTopology::fan && x.topology==y.topology &&
+        x.count==4 && !x.vertex_view && !y.vertex_view && !x.normal_plan && !y.normal_plan &&
+        !x.repeat_surface && !y.repeat_surface && x.variant==y.variant &&
+        x.same_guards(y,false) && x.same_vertices(y,false);
+}
+
+// A local ordered stack can be repaired from its original clear. Restrict
+// this to immutable field fans with one unconditional native depth domain.
+// No feedback, arbitrary shader, external UV producer or actor can enter it.
+std::optional<PhysicalPrefixCache::Selection> PhysicalPrefixCache::select_layers(
+        const OwnedScene &scene,const Gen &target,const OwnedScene::Execution &execution,
+        const auto &room_outside,const PhysicalPaintBase &base,const CaptureLease &cached) {
+    using Box=scene_snapshot_batch::Rect;
+    constexpr unsigned max_layers=128;
+    std::size_t count=0;
+    for (const auto &action:scene.actions) {
+        const auto *world=std::get_if<OwnedScene::World>(&action);
+        if (!world || !world->object)break;
+        const auto &source=world->object->source.object;
+        if (source.source.kind!=scene_source::qmap_quad || source.space!=scene_source::WorldSpace::world ||
+            !source.geometry || source.geometry->topology!=scene_source::WorldTopology::fan ||
+            source.geometry->count!=4 || source.program)break;
+        if (++count>max_layers)return {};
+    }
+    if (count<8)return {};
+    const auto compatible=[&](const Key &key) {
+        return key && key->base==base && key->layer_bounds.size()==count && key->end()==count;
+    };
+    const bool ready=cached && compatible(cached->key);
+    const auto &reference=ready ? cached->key : previous;
+    const bool comparable=compatible(reference);
+    const auto frame=std::uint64_t(scene.width)*scene.height;
+    const auto sample_layer=[&](std::size_t i) {
+        return physical_world_observation(execution,i,target,room_outside);
+    };
+    Box damage{};
+    std::uint64_t covered=0;
+    unsigned depth_mask=0;
+    std::array<Box,max_layers> bounds;
+    for(std::size_t i=0;i<count;++i) {
+        const auto item=sample_layer(i);
+        if (!item || !item->node)return {};
+        const auto &node=*item->node;
+        const auto &art=*node.material;
+        const auto &geo=*node.mesh->source;
+        const auto &pc=item->recipe;
+        const auto &p=item->parameters;
+        if (!i)depth_mask=art.setup[23];
+        if (!g_native_color_state || !pc.hardware() || pc.depth!=pc_material::DepthCompare::always ||
+            pc.pass_count!=1 || !pc.passes[0].depth_write || pc.passes[0].gate!=pc_material::Gate::all ||
+            (depth_mask!=0xffffu && depth_mask!=0xffffffu) || art.setup[23]!=depth_mask ||
+            !node.mesh->unit_w || geo.topology!=scene_source::WorldTopology::fan || geo.count!=4 ||
+            geo.vertex_view || geo.normal_plan || geo.repeat_surface || geo.guard_count ||
+            p.parameters[2] || p.floor_info[0] || p.floor_info[1] || p.xy_kind[3]>=2.f ||
+            item->program || node.program_state().info[0] || node.program_state().info[1] ||
+            node.skin_prefix || !node.resident_material() ||
+            art.replacement || art.qmap_chart || art.qmap_support ||
+            ((art.setup[0]&2u) && (!art.native_image || !item->texture)))return {};
+        const bool unchanged=comparable && same_field_sample(*item,
+            std::get<PhysicalWorldOperand>(reference->actions[i]));
+        bounds[i]=unchanged ? reference->layer_bounds[i] :
+            world_sample_bounds(node,p,*item->camera);
+        covered+=bounds[i].area();
+        if (comparable && !unchanged) {
+            for (auto part:{reference->layer_bounds[i],bounds[i]})
+                if(part.area())damage=scene_snapshot_batch::unite(damage,part);
+        }
+    }
+    if (covered<2*frame)return {};
+    const bool worthwhile=comparable && damage.area()*3<=frame*2;
+    if (ready && worthwhile) {
+        ++restores;
+        return Selection{reference,cached->planes,false,damage};
+    }
+    // Keep an immutable reference. A scroll within a stable screen band
+    // needs no new capture or per-frame replacement of its resource leases.
+    auto key=std::make_shared<PhysicalPrefixKey>();
+    key->base=base;
+    key->layer_bounds.assign(bounds.begin(),bounds.begin()+count);
+    key->actions.reserve(count);
+    for(std::size_t i=0;i<count;++i)key->actions.emplace_back(sample_layer(i)->retain());
+    const bool capture=!ready && worthwhile;
+    // A previous camera's published image can survive while the new
+    // camera settles. Compare against the immediately preceding sample too.
+    bool settled=false;
+    if (ready && !worthwhile && compatible(previous)) {
+        Box changes{};
+        for(std::size_t i=0;i<count;++i) {
+            if (same_field_sample(*sample_layer(i),std::get<PhysicalWorldOperand>(previous->actions[i])))continue;
+            for (auto part:{previous->layer_bounds[i],bounds[i]})
+                if (part.area())changes=scene_snapshot_batch::unite(changes,part);
+        }
+        settled=changes.area()*3<=frame*2;
+    }
+    previous=key;
+    previous_probe=false;
+    if (capture || settled)return Selection{std::move(key),{},true};
+    return Selection{};
+}
+
 extern PhysicalPrefixCache physical_prefix;
 extern PhysicalPrefixCache visual_model_prefix;
 void reset_physical_prefix() noexcept;

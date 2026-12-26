@@ -11,7 +11,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         VisualWorldUploads &uploads,
         std::optional<scene_snapshot_batch::Rect> *content_bounds,bool room_visible,
         scene_snapshot_batch::Rect *suffix,bool physical,std::uint64_t field_samples_in_use,
-        const WorldTargetInitialization *initialize) {
+        const WorldTargetInitialization *initialize,scene_snapshot_batch::Rect repair) {
     const auto &sample_camera=sample.camera;
     auto &preparation=node.preparation(physical);
     if (draw_trace::current) [[unlikely]] {
@@ -191,7 +191,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         ++uploads.prepared_worlds;
         const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,preparation,*preparation.prepared_native,target,
             color,depth_view,sample_camera,instances,uploads.precompose_camera,room_visible,physical,
-            packed_chart,panel,write_bounds,own_raster,initialize);
+            packed_chart,panel,write_bounds,own_raster,initialize,repair);
 #ifdef _WIN32
         if(recorded)observe_player(preparation.prepared_native->paint.writes&scene_snapshot_batch::color);
 #endif
@@ -513,6 +513,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             if(!preparation.prepared_native)preparation.prepared_native=std::make_shared<WorldPreparedNative>();
             preparation.prepared_native->prepare(paint,pc,key,draw_count,vertex_path);
         }
+        if (!clip_field_repair(paint,repair))return true;
         // The room hierarchy already tested this member at the sampled
         // camera. Its one or two surviving triangles can use the hardware
         // scissor without constructing a second GPU visibility roster.
