@@ -23,6 +23,13 @@ inline constexpr std::array<std::u32string_view,5> town_names{
 };
 inline constexpr std::array<unsigned,5> town_v{0,68,34,102,136};
 
+// Coordinates in the town's 206 x 50 backing sprite, before projection.
+// The medallion and the sloped end leave a rectangular writing area on
+// the lower rail. The 168 x 34 cells in TOWNMAP2 include Japanese padding.
+struct Box { int x,y; unsigned width,height; };
+inline constexpr Box town_title{64,16,124,31};
+inline constexpr std::uint32_t town_plate_sprite=0x41453c;
+
 struct Widget {
     std::uint32_t address, list, sprites, caller;
     int x,y,loop_index;

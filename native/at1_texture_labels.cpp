@@ -155,7 +155,8 @@ std::uint32_t over(std::uint32_t dst, std::array<int,3> rgb, unsigned a) {
 struct CaptionMetrics { int inset, tracking; bool fit_width; };
 constexpr CaptionMetrics caption_metrics(CaptionStyle style) {
     switch (style) {
-    case CaptionStyle::menu: return {16, 8, true};
+    case CaptionStyle::menu:
+    case CaptionStyle::map_town: return {16, 8, true};
     case CaptionStyle::status_gradient: return {10, 8, true};
     case CaptionStyle::tint_mask:
     case CaptionStyle::status_neutral: return {9, 8, true};
@@ -726,15 +727,21 @@ int battle_stat_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam)
     return index;
 }
 
-bool caption_texels(std::uint32_t sprite,const screen_source::Draw &draw,
-                    std::uint16_t texture,unsigned x,unsigned y,unsigned width,unsigned height,
-                    std::uint16_t variant=0) {
+bool caption_sprite(std::uint32_t sprite,std::uint16_t texture,unsigned x,unsigned y,
+                    unsigned width,unsigned height,std::uint16_t variant=0) {
     const std::array<std::uint16_t,10> descriptor{
         texture, std::uint16_t(x), std::uint16_t(y), std::uint16_t(x+width-1),
         std::uint16_t(y+height-1), std::uint16_t(width), std::uint16_t(height), variant, 0, 0};
     for (unsigned i=0; i<descriptor.size(); ++i)
         if (read<std::uint16_t>(sprite+i*2)!=descriptor[i]) return false;
-    return draw.vertices[0].u==x*16+8 && draw.vertices[0].v==y*16+8 &&
+    return true;
+}
+
+bool caption_texels(std::uint32_t sprite,const screen_source::Draw &draw,
+                    std::uint16_t texture,unsigned x,unsigned y,unsigned width,unsigned height,
+                    std::uint16_t variant=0) {
+    return caption_sprite(sprite,texture,x,y,width,height,variant) &&
+        draw.vertices[0].u==x*16+8 && draw.vertices[0].v==y*16+8 &&
         draw.vertices[1].u==(x+width)*16+8 && draw.vertices[1].v==(y+height)*16+8;
 }
 
@@ -763,7 +770,7 @@ bool map_source_code() {
 }
 
 const at1_caption_image::PreparedImage &map_image(const map_label::Widget &widget,
-                                          unsigned index,const map_label::Caption &row) {
+                                          unsigned index,const map_label::Caption &row,map_label::Box box) {
     static std::array<at1_caption_image::PreparedImage,map_label::world_names.size()> normal,selected;
     static std::array<at1_caption_image::PreparedImage,map_label::town_names.size()> town;
     const auto style=widget.style==map_label::Style::town ? CaptionStyle::map_town :
@@ -772,8 +779,8 @@ const at1_caption_image::PreparedImage &map_image(const map_label::Widget &widge
         style==CaptionStyle::map_selected ? selected[index] : normal[index];
     if (!image.texture_width()) {
         ui::Canvas ink;
-        require(paint_battle_label(row.name,int(row.width),int(row.height),style,ink),
-                "native map caption does not fit its source slot");
+        require(paint_battle_label(row.name,int(box.width),int(box.height),style,ink),
+                "native map caption does not fit its writing area");
         image=at1_caption_image::prepare(ink);
     }
     return image;
@@ -825,21 +832,37 @@ bool draw_map_caption(Cpu &c,const Binding &b,const map_label::Widget &w,
     if(!map_source_code() || !resident(b)) return false;
 
     namespace coord=at1::ui_coordinates::source;
-    const int x=read<std::int16_t>(unsigned(owner)+8)+w.x;
-    const int y=read<std::int16_t>(unsigned(owner)+10)+w.y;
-    if(!source_bounds(draw,(coord::gs_origin_x+x)*16,(coord::gs_origin_y+y)*16,
+    const int left=read<std::int16_t>(unsigned(owner)+8);
+    const int top=read<std::int16_t>(unsigned(owner)+10);
+    if(!source_bounds(draw,(coord::gs_origin_x+left+w.x)*16,(coord::gs_origin_y+top+w.y)*16,
                       int(row.width),int(row.height))) return false;
+    const bool town=w.style==map_label::Style::town;
+    if(town && (read<unsigned>(w.list)!=map_label::town_plate_sprite || read<unsigned>(w.list+4) ||
+       read<unsigned>(w.list+8) || read<unsigned>(w.list+12) ||
+       !caption_sprite(map_label::town_plate_sprite,22,0,90,206,50)))return false;
+    const auto box=town ? map_label::town_title : map_label::Box{w.x,w.y,row.width,row.height};
+    const int x=left+box.x,y=top+box.y;
     const auto opacity=draw.vertices[0].rgba>>24;
     if (opacity>128) return false;
-    if (!opacity || x+int(row.width)<=0 || y+int(row.height)<=0 ||
+    if (!opacity || x+int(box.width)<=0 || y+int(box.height)<=0 ||
         x>=coord::width || y>=coord::height) {
         draw.material_only=true;
     } else {
-        constexpr std::uint64_t map_caption_image=0xca14000000000000ull;
-        // The native sprite owns scissoring, tint and transition state.
-        require(at1_caption_image::paint(c,map_image(w,index,row),
-            {map_caption_image|sprite,0,0},row.u,row.v,draw),
-            "Native map caption image could not match the source sprite");
+        const scene_source::ImageSource id{0xca14000000000000ull|sprite,0,0};
+        const auto &ink=map_image(w,index,row,box);
+        if(town) {
+            // Only the replacement follows the plate. Keep the retail quad,
+            // tint, scissor and transition state intact for the source owner.
+            const unsigned gx=(coord::gs_origin_x+x)*16,gy=(coord::gs_origin_y+y)*16;
+            const auto width=box.width*16,height=box.height*16;
+            require(at1_caption_image::paint(c,ink,id,
+                {0,0,width*ink.raster_scale(),height*ink.raster_scale()},draw),
+                "Native town caption image does not fit its plate");
+            draw.paint->bounds=std::array{gx,gy,gx+width,gy+height};
+        } else {
+            require(at1_caption_image::paint(c,ink,id,row.u,row.v,draw),
+                    "Native map caption image could not match the source sprite");
+        }
     }
     ++stats.matched;++stats.submitted;
     return true;
