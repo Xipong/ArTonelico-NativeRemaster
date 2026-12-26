@@ -335,7 +335,7 @@ unsafe fn submit_with(
     if let Some(record) = start {
         lists.push(record);
     }
-    queue.inflight.push_back(Submission { index, _lists: lists, _tail: tail });
+    queue.inflight.push_back(Submission { index, lists, _tail: tail });
     if timing_pair.is_some() {
         claims.writer.timing.as_mut().unwrap().record(index);
     }
@@ -440,6 +440,18 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
     }
     let ready = completed >= target.unwrap_or(committed);
     drop(queue);
+    // Lists outside the capture window or over the journal budget still
+    // own their timestamp pools. Only this completed prefix may recycle them.
+    // Cancelled or lost work also drops Recorded, without that proof.
+    if device.pass_timing.is_some() {
+        for submission in &mut retired {
+            for list in &mut submission.lists {
+                if let Some(timing) = list.native.as_mut().and_then(|native| native.detail.take()) {
+                    timing.recycle_completed();
+                }
+            }
+        }
+    }
     drop(retired);
     for done in callbacks {
         if let Some(callback) = done.info.callback {

@@ -202,7 +202,8 @@ fn detailed_timing_keeps_immediate_deferred_and_cancelled_lists_distinct() {
         let handle = test_api::device(ptr::null());
         let device = clone_handle::<Device, _>(handle);
         assert!(device.pass_timing.is_some(), "set AT1_VK_PASS_TIMING=1");
-        let buffer = resources::create_buffer_named(device.clone(), 4,
+        let limit = 8usize; // Per-device idle pool budget.
+        let buffer = resources::create_buffer_named(device.clone(), 4 * (limit + 1) as u64,
             At1VkBufferUsage_CopyDst, At1VkMemory_Readback, "timed fill").unwrap();
         let target = Arc::as_ptr(&buffer).cast_mut().cast();
         let mut indices = Vec::new();
@@ -229,6 +230,37 @@ fn detailed_timing_keeps_immediate_deferred_and_cancelled_lists_distinct() {
         }
         let samples = device.submission.lock().detail.as_mut().unwrap().test_samples(&device);
         assert_eq!(samples, indices.into_iter().map(|index| (index, "transfer", true)).collect::<Vec<_>>());
+
+        // Overflow the journal and the idle cache. Even if the driver has
+        // finished, none of these pools is available until the host observes
+        // the completed prefix. A subsequent list must reuse an idle pool.
+        let timing = device.pass_timing.as_ref().unwrap();
+        device.submission.lock().detail.as_mut().unwrap().test_saturate();
+        let submit_fill = |slot: usize| {
+            let enc = at1VkBeginDeferredEncoding(handle);
+            transfer::at1VkEncoderClearBuffer(enc, target, 4 * slot as u64, 4);
+            let commands = at1VkEncoderFinish(enc);
+            assert!(!commands.is_null());
+            let index = queue::submit(&device, &[commands]);
+            assert_ne!(index, 0);
+            at1VkCommandBufferRelease(commands);
+            at1VkEncoderRelease(enc);
+            index
+        };
+        let mut last = submit_fill(0);
+        for slot in 1..=limit { last = submit_fill(slot); }
+        assert_eq!(timing.test_idle_count(), 0);
+        assert!(queue::poll(&device, true, Some(last)));
+        assert_eq!(timing.test_idle_count(), limit);
+        last = submit_fill(0);
+        assert_eq!(timing.test_idle_count(), limit - 1);
+        assert!(queue::poll(&device, true, Some(last)));
+        assert_eq!(timing.test_idle_count(), limit);
+        let mut writer = device.submission.lock();
+        let detail = writer.detail.as_mut().unwrap();
+        assert_eq!(detail.test_skipped(), (limit + 2, limit + 2));
+        assert_eq!(detail.test_samples(&device), samples);
+        drop(writer);
         drop((buffer, device));
         at1VkDeviceRelease(handle);
     }

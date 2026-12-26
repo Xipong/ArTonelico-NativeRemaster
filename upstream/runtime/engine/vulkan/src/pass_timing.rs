@@ -48,8 +48,8 @@ struct Scope {
     statistics: Option<u32>,
 }
 
-// Shared by encoders of one device. Only the completed journal may return
-// pools here, after copying results. Abandoned recorders keep ordinary Drop.
+// Shared by encoders of one device. Submitted pools return only after
+// completion and, for journaled lists, readback. Abandoned recorders keep Drop.
 type Idle = Arc<parking_lot::Mutex<Vec<QueryPools>>>;
 const IDLE_LIMIT: usize = 8;
 pub(crate) struct Timing {
@@ -60,6 +60,8 @@ impl Timing {
     pub(crate) fn new(capacity: u32) -> Self {
         Self { capacity, idle: Default::default() }
     }
+    #[cfg(test)]
+    pub(crate) fn test_idle_count(&self) -> usize { self.idle.lock().len() }
 }
 struct QueryPools {
     raw: Arc<ash::Device>,
@@ -241,7 +243,7 @@ impl RecorderTiming {
             Some((a, b, elapsed_ticks(a, b, bits) as f64 * period))
         }).collect()
     }
-    fn recycle_completed(self) {
+    pub(crate) fn recycle_completed(self) {
         if self.queries.pool == vk::QueryPool::null() { return; }
         let mut idle = self.idle.lock();
         if idle.len() < IDLE_LIMIT { idle.push(self.queries); }
@@ -359,6 +361,10 @@ impl Journal {
         eprintln!("[at1-gpu-pass] end lists={} scopes={scopes} dropped={dropped} skipped_lists={} skipped_scopes={} pending={}",
             self.finished.len(), self.skipped_lists, self.skipped_scopes, self.pending.len());
     }
+    #[cfg(test)]
+    pub(crate) fn test_saturate(&mut self) { self.limit = self.accepted; }
+    #[cfg(test)]
+    pub(crate) fn test_skipped(&self) -> (usize, usize) { (self.skipped_lists, self.skipped_scopes) }
     #[cfg(test)]
     pub(crate) unsafe fn test_samples(&mut self, device: &Device) -> Vec<(u64, &'static str, bool)> {
         self.harvest(device, usize::MAX);
