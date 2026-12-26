@@ -122,7 +122,32 @@ static void verify_independent_visual_clock() {
     assert(future.sample(wall(second),false).time_ns==second);
 }
 
+static void verify_cap_phase_after_late_drawable() {
+    using namespace std::chrono;
+    namespace hp=host_presentation;
+    hp::Boundary cap;
+    cap.configure(60);
+    const auto origin=hp::Clock::time_point(seconds(10));
+    const auto edge=[&](int slot) { return origin+nanoseconds(slot*1'000'000'000ll/60); };
+    // A drawable arrives three 240 Hz refreshes late. The next 60 Hz
+    // slot stays on the original grid, independent of the prior admission
+    // and the return timestamp. No extra sample before that slot either.
+    assert(cap.begin(origin));
+    for (int i=1;i<=360;++i) {
+        const auto due=edge(i);
+        hp::source_stamp={std::uint64_t(i),due,edge(i+1)-due};
+        const auto ready=due+(i%3==1 ? microseconds(12500) : microseconds(0));
+        assert(cap.deadline()==due && !cap.ready(due-1ns));
+        assert(cap.ready(ready) && cap.begin(ready));
+        cap.completed(true,ready+1ms);
+        assert(cap.deadline()==edge(i+1));
+    }
+    assert(cap.snapshot().deadline_resyncs==0);
+    hp::source_stamp={};
+}
+
 int main() {
+    verify_cap_phase_after_late_drawable();
     verify_deadline_wait();
     verify_independent_visual_clock();
     // The simulation owner, not a host/presentation branch, selects all

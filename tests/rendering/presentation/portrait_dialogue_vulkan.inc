@@ -761,6 +761,25 @@ void scheduled_pointer_geometry_pixels(bool wide=false) {
          "displayed replacement inherited an unrelated action roster");
     check_pixels();click(first+3,77,false);
     draw(first+4,true);publish(first+4);present();accept(first+4,first+4,78);
+
+    // Keep the original display revision throughout. Native occlusion may
+    // precede SDL's visibility event or never produce a resize.
+    const auto visible=acks.back().geometry;
+    const auto ack_count=acks.size();
+    for (const auto status:{At1VkSurfaceGetCurrentTextureStatus_Timeout,
+                            At1VkSurfaceGetCurrentTextureStatus_Occluded}) {
+        scheduled_acquire_status.store(status);
+        need(present_scheduled_picture(false)==PictureAdmission::pending,"start asynchronous acquisition");
+        surface_worker->wait();
+        need(present_scheduled_picture(false)==PictureAdmission::rejected && acks.size()==ack_count,
+             "acquisition failure must not invent a source ACK");
+        const bool still_visible=status==At1VkSurfaceGetCurrentTextureStatus_Timeout;
+        need(input.image_current(visible)==still_visible && input.displayed_source()==(still_visible ? first+4 : 0),
+             "host input must track actual visibility across WSI stalls");
+        click(first+4,78,still_visible,first+4);
+    }
+    scheduled_acquire_status.store(At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal);
+    draw(first+5,true);publish(first+5);present();accept(first+5,first+5,79);
     stop_presentation();
     input.clear();input.reset_scene_timeline(0);
     at1VkTextureRelease(std::exchange(scheduled_drawable,nullptr));

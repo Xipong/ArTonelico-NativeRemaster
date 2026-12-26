@@ -169,8 +169,7 @@ void suspend_presentation() {
     submission_turns.cancel(SubmissionTurns::Work::visual);
     if (surface_worker) surface_worker->retire_receipt();
     if (const auto source=g_inflight_present_source.exchange(0)) native_pointer_presented(source,false);
-    desktop_input::pointer_bridge().forget_scene();
-    at1::window_ui::reset_presented();
+    revoke_display_input();
     g_present_capture.discard(g_picture.capture_frame,"presentation suspended");
     g_picture.capture_deadline={};
     retire_pending_picture();
@@ -280,23 +279,22 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
     require_live_device();
     collect_display();
     collect_surface_replacement();
-    if (surface_worker && surface_recovery_pending()) {
-        submission_turns.cancel(SubmissionTurns::Work::visual);
-        configure_surface();
-        return PictureAdmission::pending;
-    }
     // Recovery belongs to the WSI receipt, not to visual scene preparation.
     // Do this even if the picture owner has no sample ready or the cap is
     // closed: a failed acquisition cannot become renderable with another turn.
     if (surface_worker) {
         if (const auto failed=surface_worker->take_failed_acquisition()) {
             submission_turns.cancel(SubmissionTurns::Work::visual);
-            if (failed->image.texture) surface_worker->discard(failed->image.texture);
             require_live_device();
             note_acquire(failed->image.status,std::chrono::duration<double,std::milli>(failed->elapsed).count());
             host_presentation::completed(false);
             return PictureAdmission::rejected;
         }
+    }
+    if (surface_worker && surface_recovery_pending()) {
+        submission_turns.cancel(SubmissionTurns::Work::visual);
+        configure_surface();
+        return PictureAdmission::pending;
     }
     if (!scheduled_picture_available()) {
         submission_turns.cancel(SubmissionTurns::Work::visual);
