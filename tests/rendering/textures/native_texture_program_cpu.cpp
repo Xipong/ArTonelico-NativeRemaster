@@ -166,7 +166,8 @@ static void linear_sprite_atlas() {
     button.stq[0]={8,488,1};
     button.stq[1]={3208,968,1};
     std::array<std::uint32_t,2> bounds{};
-    for(unsigned format:{2u,0xau,0x13u,0x14u,0x1bu,0x24u,0x2cu}) {
+    constexpr std::array formats{0u,1u,2u,0xau,0x13u,0x14u,0x1bu,0x24u,0x2cu};
+    for(unsigned format:formats) {
         setup[14]=format;
         require(linear_sprite_centers(setup.data(),button,bounds),
                 "unit linear sprite lost its atlas footprint");
@@ -191,8 +192,16 @@ static void linear_sprite_atlas() {
     auto mirror=button;
     mirror.stq[0][0]=455.5f*16;
     mirror.stq[1][0]=255.5f*16;
-    require(linear_sprite_centers(setup.data(),mirror,bounds) && bounds[0]==(256u|(455u<<16)),
-            "linear mirror collapsed to a single texel before repeat");
+    auto reversed_mirror=mirror;
+    reversed_mirror.geometry=hw::ScenePrimitive::Rectangle{{613,50},{-200,-30}};
+    std::swap(reversed_mirror.stq[0],reversed_mirror.stq[1]);
+    for(unsigned format:formats) {
+        setup[14]=format;
+        for(const auto *order:{&mirror,&reversed_mirror})
+            require(linear_sprite_centers(setup.data(),*order,bounds) &&
+                    bounds==std::array{256u|(455u<<16),30u|(59u<<16)},
+                    "linear mirror lost its repeat period or depended on corner order");
+    }
     auto point=setup;point[0]&=~16384u;
     std::array<std::int32_t,2> offset{};
     unsigned axes{};

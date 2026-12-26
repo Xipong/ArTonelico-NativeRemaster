@@ -113,10 +113,6 @@ inline bool sprite_format(unsigned psm) noexcept {
            psm==0x14u || psm==0x1bu || psm==0x24u || psm==0x2cu;
 }
 
-inline unsigned mirror_axes(const ps2::renderer::gpu::hw::ScenePrimitive &r) noexcept {
-    return unsigned(r.stq[1][0]<r.stq[0][0])|(unsigned(r.stq[1][1]<r.stq[0][1])<<1);
-}
-
 // Authored one-texel-per-cell sprites use half-texel UV centers.
 // Their continuous PC edge may reach the next atlas row/column even though no
 // original GS sample does. Return only the centers actually sampled by those
@@ -173,14 +169,15 @@ inline bool unit_texel_centers(const std::uint32_t *s, const ps2::renderer::gpu:
     return s[14]<=1 && detail::unit_texel_centers(s,r,bounds);
 }
 
-// CT32/24 have their own static-sprite contract. Indexed and 16-bit sprites
-// also place level-zero taps at exact texel centers. A neighbouring palette
-// entry or 16-bit pixel can be unrelated art even on the same texture page.
+// The static CT32/24 path covers unshifted coordinates. Indexed, 16-bit
+// and repeat-shifted mirrored sprites can own the same level-zero footprint.
 inline bool linear_sprite_centers(const std::uint32_t *s, const ps2::renderer::gpu::hw::ScenePrimitive &r,
                                   std::array<std::uint32_t,2> &bounds) noexcept {
-    if (!(s[0]&16384u) || s[14]<=1 || !detail::sprite_format(s[14]) || r.effect ||
+    if (!(s[0]&16384u) || !detail::sprite_format(s[14]) || r.effect ||
         (r.provenance&ps2::renderer::gpu::hw::kSceneRenderedTexture)) return false;
-    return detail::unit_texel_centers(s,r,bounds,detail::mirror_axes(r));
+    // A common repeat period is valid on either axis in either corner
+    // order. The covered centers still have to fit in that single period.
+    return detail::unit_texel_centers(s,r,bounds,3u);
 }
 
 // A 2x point-sampled film strip places its first tap .25 texel after an
@@ -216,7 +213,7 @@ inline bool point_cells(const std::uint32_t *s, const ps2::renderer::gpu::hw::Sc
     constexpr unsigned required=2u|16u, bilinear=16384u;
     if (r.kind()!=ps2::renderer::gpu::hw::ScenePrimitive::Kind::rectangle ||
         (s[0]&(required|bilinear))!=required || !detail::sprite_format(s[14])) return false;
-    const unsigned mirrored=detail::mirror_axes(r);
+    const unsigned mirrored=unsigned(r.stq[1][0]<r.stq[0][0])|(unsigned(r.stq[1][1]<r.stq[0][1])<<1);
     if (!(r.rectangle().extent[0]>0 && r.rectangle().extent[1]>0) ||
         !detail::unit_texel_centers(s,r,bounds,mirrored)) return false;
     mirror_axes=mirrored;

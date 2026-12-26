@@ -1063,7 +1063,8 @@ void native_source_sprite_pixels() {
         constexpr unsigned clear=0x80123456u, alpha=93u;
         const auto texel=[&](unsigned version,unsigned x,unsigned y) {
             if(!atlas_edges)return pixel(version,x,y);
-            return x>=3 && x<=6 ? 0x80c08840u+version*8u : 0x803000f0u;
+            const bool cell=x>=9 && x<=12 && y>=6 && y<=9;
+            return (x>=3 && x<=6) || cell ? 0x80c08840u+version*8u : 0x803000f0u;
         };
         gpu::restore_display(nullptr);
         gpu::wait_idle();gpu::reset_native_images();
@@ -1135,6 +1136,26 @@ void native_source_sprite_pixels() {
             // Keep the last sprite unbounded to check that the edge policy
             // lives with its draw and that this fixture exposes outside taps.
             gpu::draw(state,vertices.data(),2,sample,atlas_edges && ordinal<3 ? (period+3)|((period+7)<<16) : 0);
+            // Same color as the bounded strip, surrounded on all four
+            // sides by the contrasting control color. No supplied U chart.
+            if(transform==6 && ordinal<2) {
+                const double start=mirror ? 28.5 : 9.5;
+                auto cell=gpu::make_sprite({double(1728+strip_left[ordinal]),1824,4,4,
+                    start,6.5,mirror ? -4. : 4.,4.},0x80808080u);
+                for(auto &vertex:cell)vertex.a=alpha;
+                if(mirror)std::swap(cell[0],cell[1]);
+                gpu::draw(state,cell.data(),2,sample);
+                if(mirror) {
+                    // This neighbour selects its own MMAG/MMIN policy.
+                    // Its presence must not disable the first cell's chart.
+                    auto mixed=state;
+                    mixed.ctx[0].tex1=1u<<5;
+                    for(auto &vertex:cell)vertex.x+=8*16;
+                    ++::ps2::renderer::g_setup_generation;
+                    gpu::draw(mixed,cell.data(),2,sample);
+                    ++::ps2::renderer::g_setup_generation;
+                }
+            }
             // The same mirrored strip in both corner orders. Logical samples
             // span U=41..1, so the last physical pixel must clamp to 1.
             if(indexed && transform==0 && !ordinal)for(unsigned left:strip_left) {
@@ -1163,6 +1184,16 @@ void native_source_sprite_pixels() {
             const auto actual=tiles.rgb();
             need(actual.size()==768,
                 "capture source-owned sprite after image retirement");
+            if(transform==6 && ordinal<2) {
+                const auto tile=gpu::capture_span({resources,resources->colors[0],strip_left[ordinal]/16,1});
+                const auto cell=tile.rgb();
+                need(cell.size()==768,"capture linear sprite atlas cell");
+                for(unsigned y=0;y<4;++y)for(unsigned x=0;x<4;++x)for(unsigned lane=0;lane<3;++lane)
+                    need(cell[(y*16+x)*3+lane]==actual[lane],
+                         "unit linear sprite blends a neighbouring atlas row or column");
+                if(ordinal==1)need(cell[(3*16+8)*3]!=actual[0],
+                                   "independent MMAG/MMIN sprite lost its own sampler");
+            }
             if(writes_depth && !ordinal) {
                 const auto bank=resources->colors[0].value;
                 const auto surface=hw::scene_read_surface(bank);

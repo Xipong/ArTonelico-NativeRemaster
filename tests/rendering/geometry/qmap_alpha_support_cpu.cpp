@@ -217,12 +217,27 @@ void run() {
         const auto image=archive_opacity(pixels);
         auto setup=authored_setup(mode);
         auto raster=pc_material::decode(setup.data());
-        assert(ps2::renderer::gpu::hw::texture_coverage::zero_opacity_is_inert(raster));
+        assert(texture_coverage::zero_opacity_is_inert(raster));
+        for(unsigned flip:{0u,2u,8u,16u,64u,1024u,8192u,16384u}) {
+            auto state=setup;
+            state[0]^=flip;
+            auto flags=state[0];
+            texture_coverage::prepare(flags,pc_material::decode(state.data()));
+            assert(flags==(state[0]|(flip ? 0u : texture_coverage::filter_padding)));
+        }
+        auto pabe=raster;
+        pabe.flags|=1024u;
+        assert(!texture_coverage::zero_opacity_is_inert(pabe));
+        auto additive=raster;
+        additive.blend_b=2;
+        auto unchanged=setup[0];
+        texture_coverage::prepare(unchanged,additive);
+        assert(unchanged==setup[0]);
         raster.reference=0;
-        assert(!ps2::renderer::gpu::hw::texture_coverage::zero_opacity_is_inert(raster));
+        assert(!texture_coverage::zero_opacity_is_inert(raster));
         raster.reference=64;
         raster.alpha_fail=2;
-        assert(!ps2::renderer::gpu::hw::texture_coverage::zero_opacity_is_inert(raster));
+        assert(!texture_coverage::zero_opacity_is_inert(raster));
         for(bool mirror:{false,true})for(bool irregular:{false,true}) {
             scene::WorldGeometry geometry;
             geometry.count=4;

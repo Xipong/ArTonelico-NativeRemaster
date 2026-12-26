@@ -3119,7 +3119,7 @@ void field_sheet_edges() {
 void field_cutout_edges() {
     constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x45444745ull;
     constexpr unsigned depth_format=0x3au,leaf_color=0x80684828u;
-    const auto sample=[&](unsigned padding,bool field,unsigned lower,unsigned upper) {
+    const auto sample=[&](unsigned padding,bool field,unsigned lower,unsigned upper,bool direct=false) {
         initialize(PSMCT24,width,height,depth_format);
         const std::array<std::uint8_t,4> indices{1,0,2,0};
         std::array<unsigned,256> entries{padding,upper,lower};
@@ -3142,6 +3142,14 @@ void field_cutout_edges() {
         auto &context=draw.state.ctx[0];
         context.clamp=5;context.tex1=0x60;
         context.tex0=(1ull<<14)|(std::uint64_t(PSMT8)<<20)|(1ull<<26)|(1ull<<30)|(1ull<<34);
+        if(direct) {
+            const std::array<unsigned,4> pixels{upper,padding,lower,padding};
+            gpu::publish_image({{image+2,0,0},2,2,PSMCT32,
+                {reinterpret_cast<const std::uint8_t *>(pixels.data()),sizeof pixels}});
+            draw.source.image_source={image+2,0,0};
+            draw.source.palette_source={};
+            context.tex0&=~(63ull<<20);
+        }
         queue(draw);
         return read_exact_planes(encode(),*SC.target().gen);
     };
@@ -3154,6 +3162,9 @@ void field_cutout_edges() {
     need(sample(0,false,leaf_color,leaf_color)==reference &&
          sample(0xff00ff,false,leaf_color,leaf_color)==reference,
          "hidden RGB tinted an indexed cutout outside field maps");
+    need(sample(0,false,leaf_color,leaf_color,true)==reference &&
+         sample(0xff00ff,false,leaf_color,leaf_color,true)==reference,
+         "direct and paletted alpha edges disagree");
     // A soft edge mixes opaque, partially transparent and clear taps.
     // Using alpha as RGB weight would also distort visible colors, so
     // check a completely nonzero, multi-colour gradient independently.

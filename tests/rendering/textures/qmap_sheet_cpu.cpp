@@ -196,6 +196,30 @@ void check_registration(image::Registry &registry) {
     sheets.bind(pan,registry);
     check(pan.native_image==aligned.native_image && pan.object.anchor==aligned.object.anchor,
           "camera pan rebuilt the same registration");
+    // Two pieces of one cutout can have very different overlap with the
+    // same background panel. Here just 23 of 47 opaque samples match, but
+    // 23 of the 30 samples actually on that panel match unambiguously.
+    for(unsigned offset:{5u,7u}) {
+        std::array<unsigned,120> backdrop{};
+        backdrop.fill(128);
+        std::fill_n(backdrop.begin()+24,5,64);
+        std::fill_n(backdrop.begin()+36,2,64);
+        auto part=tile(registry,60+offset,12,10,0,0,24,20,20+offset,backdrop);
+        part.object.source.camera=camera;
+        part.object.anchor=back.object.anchor;
+        part.object.billboard=back.object.billboard;
+        gpu::detail::QmapSheets split;
+        split.bind(part,registry);
+        for(float error:{-1.f,1.f}) {
+            auto piece=front;
+            piece.object.anchor[0]=2.f*(error-float(offset));
+            const auto before=piece.object.anchor;
+            split.bind(piece,registry);
+            if(offset==5)
+                check(piece.object.anchor==scene::Vector{-10,0,30,1},"partial panel lost a registered half");
+            else check(piece.object.anchor==before,"a small intersection moved the whole mask");
+        }
+    }
     for(unsigned mode=0;mode<6;++mode) {
         panel=back;sheets.bind(panel,registry);
         auto other=front;

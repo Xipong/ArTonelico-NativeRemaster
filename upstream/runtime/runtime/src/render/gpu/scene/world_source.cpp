@@ -976,7 +976,7 @@ void scene_world_draw(SceneWorldDraw &&draw) {
         }
         const auto raster=pc_material::decode(words.data());
         if(draw.native_image && !surface && !draw.replacement && !draw.mip_policy &&
-           !(words[raster_word::source_flags]&1048576u) && scene_indexed_psm(words[14]))
+           !(words[raster_word::source_flags]&1048576u) && scene_alpha_image_psm(words[14]))
             texture_coverage::prepare(words[0],raster);
         std::optional<qmap_alpha_support::Chart> qmap_chart;
         const auto &mesh_shape=*object.geometry;

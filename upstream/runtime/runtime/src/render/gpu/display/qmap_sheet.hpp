@@ -1,7 +1,6 @@
 #pragma once
 #include "../hwdraw.hpp"
 #include "../native_image_binding.hpp"
-#include "../texture_coverage.hpp"
 #include "at1_room_visibility.hpp"
 #include <bitset>
 #include <cmath>
@@ -152,7 +151,7 @@ class QmapSheets {
     struct Pair {
         std::array<std::uint64_t,4> revisions;
         Cell cell;
-        Offset origin;
+        Offset origin,limit;
         bool operator==(const Pair &) const = default;
     };
     struct Match {
@@ -164,9 +163,10 @@ class QmapSheets {
 
     static std::optional<Offset> register_cell(const Lease &front,const Lease &back,const Pair &pair) {
         const auto [left,top,right,bottom]=pair.cell;
-        // Count against the entire opaque silhouette, not just the portion
-        // inside this panel. Tiny intersections and flat colors prove nothing.
-        std::array<unsigned,4> hits{};
+        // A mask can straddle two panels. Only the panel covering most of
+        // its silhouette can establish a match, and only its own samples
+        // can vote. Flat colours and ambiguous translations prove nothing.
+        std::array<unsigned,9> hits{},overlap{};
         unsigned opaque=0;
         std::bitset<256> colors;
         for(int y=top;y<=bottom;++y)for(int x=left;x<=right;++x) {
@@ -176,17 +176,25 @@ class QmapSheets {
             if((rgba>>24)!=128)continue;
             colors.set(index);
             ++opaque;
-            for(int i=0;i<4;++i) {
-                const unsigned u=x+pair.origin[0]+(i&1),v=y+pair.origin[1]+(i>>1);
-                if(u<back->width && v<back->height && color(back,u,v)==rgba)++hits[i];
+            for(int j=pair.origin[1];j<=pair.limit[1];++j) {
+                const unsigned v=y+j;
+                if(v>=back->height)continue;
+                for(int i=pair.origin[0];i<=pair.limit[0];++i) {
+                    const unsigned u=x+i;
+                    if(u>=back->width)continue;
+                    const auto k=(j-pair.origin[1])*3+i-pair.origin[0];
+                    ++overlap[k];
+                    if(color(back,u,v)==rgba)++hits[k];
+                }
             }
         }
         const auto best=std::ranges::max_element(hits);
-        if(colors.count()<4 || *best<16 || *best<=opaque/2)return {};
         const auto i=int(best-hits.begin());
+        const auto covered=overlap[i];
+        if(colors.count()<4 || *best<16 || covered<=opaque/2 || *best*3<=covered*2)return {};
         *best=0;
-        if(std::ranges::max(hits)>opaque/2)return {};
-        return Offset{pair.origin[0]+(i&1),pair.origin[1]+(i>>1)};
+        if(std::ranges::max(hits)>covered/2)return {};
+        return Offset{pair.origin[0]+i%3,pair.origin[1]+i/3};
     }
 
     // A cutout can have one painted guard column outside its authored
@@ -252,7 +260,7 @@ class QmapSheets {
             const auto &back=e.source;
             const std::array pitch{(p.right-p.left)/back->width,(p.bottom-p.top)/back->height};
             std::array<float,2> delta{};
-            Offset origin{};
+            Offset origin{},limit{};
             bool overlap=true;
             for(int axis=0;axis<2;++axis) {
                 const auto length=z.local[axis]-a.local[axis];
@@ -264,14 +272,19 @@ class QmapSheets {
                 if(!(phase+z.uv[axis]>0 && phase+a.uv[axis]<(axis?back->height:back->width))) {
                     overlap=false;break;
                 }
-                origin[axis]=int(std::floor(phase));
+                // Include both neighbours at an integral phase. Camera
+                // projection in float can drift across the integer by a
+                // small fraction of a texel during a pan.
+                constexpr double radius=1.001;
+                origin[axis]=int(std::ceil(phase-radius));
+                limit[axis]=int(std::floor(phase+radius));
                 delta[axis]=float(phase);
             }
             if(!overlap)continue;
             // Relative phase is invariant under pans and zoom. Cache misses
             // as well as hits until an image, palette or search window changes.
             const Pair key{{t->images[0]->revision,t->palette->revision,
-                             back->images[0]->revision,back->palette->revision},cell,origin};
+                             back->images[0]->revision,back->palette->revision},cell,origin,limit};
             auto match=std::ranges::find(matches_,key,&Match::pair);
             if(match==matches_.end()) {
                 if(matches_.size()==128)matches_.erase(matches_.begin());
@@ -422,9 +435,8 @@ private:
         auto &s=draw.setup;
         // Bias the continuous FST chart by one; REGION_CLAMP names all
         // physical taps, including those outside the original power of two.
-        // Preserve the indexed chart's zero-alpha padding rule when its
-        // padded RGB is materialized into the direct-color view.
-        hw::texture_coverage::prepare(s[0],hw::pc_material::decode(s.data()));
+        // Keep the authored PSM. Material preparation applies the original
+        // indexed image's padding rule to the direct-color view as well.
         draw.native_image=view;
         d.uv_transform={1.f,1.f,1.f-float(left),1.f-float(top)};
         s[7]=(s[7]&~(15u<<24))|(10u<<24);
