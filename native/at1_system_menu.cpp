@@ -414,8 +414,7 @@ void native_slot(std::uint32_t address) {
     put(address+widget_bytes,std::uint32_t(0));
 }
 bool child_adjustable(const HostView &v, const ::at1::pc_settings::Layout &p, unsigned selected, bool waiting) {
-    return v.section != Section::controls && !waiting && !v.preview && !v.recovery && selected+1<p.count &&
-        p.actions[selected]!=Command::apply && adjustment_command(p.actions[selected]) &&
+    return !waiting && !v.preview && !v.recovery && selected<p.count && adjustment_command(p.actions[selected]) &&
         setting_enabled(p.actions[selected],v.fullscreen);
 }
 constexpr int presented_x24(std::int64_t x24,bool wide,float x_scale=::at1::camera::active_x_scale()) {
@@ -525,7 +524,7 @@ void navigation_renew(std::uint32_t owner,std::uint32_t h,const PageBinding &b,b
     if((!admit && !desktop_input::keyboard_navigation().active(ps2::frame_count(),env)) ||
        p.owner!=owner || p.header!=h || !h || header(owner,b)!=h ||
        state.epoch!=p.epoch || !state.view.available || state.view.widescreen!=v.widescreen ||
-       (phase==2&&(state.view.section!=v.section||state.view.packs_available!=v.packs_available||state.view.controls_page!=v.controls_page||state.view.key_capture!=v.key_capture)) ||
+       (phase==2 && !::at1::pc_settings::same_control_scope(v,state.view)) ||
        read<std::uint32_t>(h+12)!=phase || read<std::uint32_t>(owner)!=h+(phase==1?root_offset:child_offset) ||
        read<std::uint64_t>(h+24) || ps2::frame_count()!=ps2::frames_run() || !env.published || !env.focused || env.viewport_revision!=n.viewport || env.widescreen!=v.widescreen) {
         navigation_reset();return;
@@ -582,7 +581,7 @@ bool update_page(Cpu &c, const PageBinding &b) {
     }
     auto result=c.r[2].d[0];
     if(phase!=1) {
-        if(selected>=7)throw std::runtime_error("System page selector drift");
+        if(selected>=rows)throw std::runtime_error("System page selector drift");
         if(phase!=2)throw std::runtime_error("System page lifetime drift");
         c.r[2].sd[0]=0;
         if (const auto pending = read<std::uint64_t>(h + 24)) {
@@ -694,10 +693,9 @@ bool update_page(Cpu &c, const PageBinding &b) {
             if(result==1)send(h,command,int(selected)+1);
         } else if(command==Command::key_page) {
             if(step)send(h,command,step);
-        } else if(selected+1u==layout.count || command==Command::apply || command==Command::key_save ||
-                  !adjustment_command(command)) {
+        } else if(!adjustment_command(command)) {
             if(result==1)send(h,command,1);
-        } else if(step && setting_enabled(command,state.view.fullscreen))send(h,command,step);
+        } else if(step && child_adjustable(state.view,layout,selected,false))send(h,command,step);
     }
     if (mouse && read<std::uint64_t>(h+24))
         at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
@@ -1570,9 +1568,9 @@ namespace {
 bool pointer_live(const PointerSnapshot &p,const HostState &state) {
     if(!p.page)return false;
     const auto &v=p.page->model.view;
-    if(!p.root && v.fullscreen!=state.view.fullscreen)return false;
+    if(!p.root && !::at1::pc_settings::same_control_scope(v,state.view))return false;
     return p.generation && state.view.available && state.epoch==p.epoch &&
-        state.view.widescreen==p.wide && (p.root||(state.view.section==v.section&&state.view.packs_available==v.packs_available&&state.view.controls_page==v.controls_page&&state.view.key_capture==v.key_capture&&state.view.walls_available==v.walls_available&&state.view.soundtrack_available==v.soundtrack_available)) && header(p.owner,pointer_binding)==p.header &&
+        state.view.widescreen==p.wide && header(p.owner,pointer_binding)==p.header &&
         read<std::uint32_t>(p.header+12)==(p.root?1u:2u) &&
         read<std::uint32_t>(p.owner)==p.header+(p.root?root_offset:child_offset) &&
         read<std::uint32_t>(p.header+(p.root?root_offset:child_offset))==
@@ -1651,12 +1649,7 @@ std::optional<PointerInput> pointer_take() {
                 if(within(p.arrows[i]))return select(p.arrow_row,i?1:-1);
         for(unsigned i=0;i<(p.root?1u+p.page->model.exit_available:layout.count);++i) if(within(p.bounds[i])) {
             const bool adjustment=cmd.action==desktop_input::PointerAction::increment || cmd.action==desktop_input::PointerAction::decrement;
-            if(adjustment) {
-                if(p.root || i+1==layout.count)continue;
-                const auto command=layout.actions[i];
-                if(command==Command::apply || command==Command::key_save)continue;
-                if(!adjustment_command(command) || !setting_enabled(command,v.fullscreen))continue;
-            }
+            if(adjustment && (p.root || !child_adjustable(v,layout,i,false)))continue;
             return select(p.root?first_pc_row+i:i,cmd.action==desktop_input::PointerAction::decrement?-1:1);
         }
         if(p.root)for(unsigned i=0;i<p.original.size();++i)if(p.original[i].shown) {

@@ -255,9 +255,11 @@ int main() {
     binding.update_continuation=0x7000;binding.update_caller=0x8000;
     binding.input=0x2000;binding.fade=0x2100;
     auto &bridge=desktop_input::pointer_bridge();
-    for(unsigned input=0;input<7;++input) {
+    for(unsigned input=0;input<8;++input) {
         menu::host_reset();menu::pointer_reset();bridge.clear();
-        host={};host.available=true;host.section=ps2::at1_system_menu::Section::display;menu::host_publish(host);
+        host={};host.available=true;host.section=ps2::at1_system_menu::Section::display;
+        if(input==7)host.preview=true;
+        menu::host_publish(host);
         put32(h+12,2);put64(h+16,menu::view().epoch);put64(h+24,0);
         put32(owner,h+menu::child_offset);st16(owner+binding.selected_offset,3);
         put64(owner-16,binding.update_caller);st8(binding.fade,128);
@@ -283,6 +285,12 @@ int main() {
         if(input==3)c.r[2].d[0]=2;           // original cancel
         if(input==4)st16(binding.input+26,1);// original vertical repeat
         if(input==5)st16(binding.input+30,1);// original horizontal repeat
+        if(input==7) {
+            // A timeout rollback can fail between presentation and delivery.
+            // Keep and Retry occupy the same row and use the same command.
+            host.recovery=true;
+            menu::host_publish(host);
+        }
         assert(menu::update_page(c,binding));
         menu::HostRequest request{};
         if(input<4 || input==6) {
@@ -293,7 +301,7 @@ int main() {
             assert(ld16(owner+binding.selected_offset)==3);
             std::memset(g_ram+binding.input,0,40);
             assert(menu::update_page(c,binding));
-            assert(!menu::host_take(request)); // discarded click cannot replay after key release
+            assert(!menu::host_take(request)); // a discarded click cannot replay
         }
     }
     std::cout<<"PASS actual PC settings decorator: source admission, rows, note, root entry, untouched CPU/ownership\n";

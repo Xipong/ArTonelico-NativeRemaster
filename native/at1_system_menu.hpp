@@ -81,14 +81,14 @@ struct CommandDescriptor {
     Section target = Section::main;
 };
 inline constexpr std::array command_dispatch{
-    CommandDescriptor{Command::begin, CommandRoute::player},
+    CommandDescriptor{Command::begin, CommandRoute::player, CommandInput::activation},
     CommandDescriptor{Command::resolution, CommandRoute::player},
     CommandDescriptor{Command::fullscreen, CommandRoute::player},
     CommandDescriptor{Command::fps, CommandRoute::player},
     CommandDescriptor{Command::cursor, CommandRoute::player},
     CommandDescriptor{Command::render_percent, CommandRoute::player},
-    CommandDescriptor{Command::apply, CommandRoute::player},
-    CommandDescriptor{Command::cancel, CommandRoute::player},
+    CommandDescriptor{Command::apply, CommandRoute::player, CommandInput::activation},
+    CommandDescriptor{Command::cancel, CommandRoute::player, CommandInput::activation},
     CommandDescriptor{Command::advanced, CommandRoute::navigation, CommandInput::navigation, Section::game},
     CommandDescriptor{Command::basic, CommandRoute::navigation, CommandInput::navigation},
     CommandDescriptor{Command::audio, CommandRoute::navigation, CommandInput::navigation, Section::audio},
@@ -102,7 +102,7 @@ inline constexpr std::array command_dispatch{
     CommandDescriptor{Command::controls, CommandRoute::controls, CommandInput::navigation},
     CommandDescriptor{Command::key_edit, CommandRoute::controls, CommandInput::activation},
     CommandDescriptor{Command::key_page, CommandRoute::controls, CommandInput::navigation},
-    CommandDescriptor{Command::key_save, CommandRoute::controls},
+    CommandDescriptor{Command::key_save, CommandRoute::controls, CommandInput::activation},
     CommandDescriptor{Command::controls_back, CommandRoute::controls, CommandInput::navigation},
     CommandDescriptor{Command::packs, CommandRoute::packs, CommandInput::navigation},
     CommandDescriptor{Command::packs_back, CommandRoute::packs, CommandInput::navigation},
@@ -190,7 +190,7 @@ struct PointerSnapshot {
     std::uint32_t owner{}, header{}, exit_warning{};
     bool wide{}, root{};
     std::array<RootTarget,24> original{}; // labels, arrows, meters, and value panels
-    std::array<std::array<int,4>,7> bounds{}; // screen edges in pointer_units per pixel
+    std::array<std::array<int,4>,::at1::pc_settings::row_count> bounds{}; // screen edges in pointer_units per pixel
     std::array<std::array<int,4>,2> arrows{}; // shown wide child decrement/increment
     unsigned arrow_row = ::at1::pc_settings::row_count;
     std::shared_ptr<const PreparedPage> page; // same immutable owner as native captions

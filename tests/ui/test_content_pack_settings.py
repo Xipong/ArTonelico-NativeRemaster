@@ -25,6 +25,10 @@ int main(int argc, char **argv) {
     namespace ui=at1::pc_settings;
     using C=menu::Command;
     assert(argc==2);
+    for (C command : {C::begin,C::apply,C::cancel,C::key_save,C::finish,C::clear_music})
+        assert(!menu::adjustment_command(command));
+    for (C command : {C::fps,C::resolution,C::aspect,C::language,C::background_audio,C::wall_textures})
+        assert(menu::adjustment_command(command));
     menu::HostView view;
     view.unchanged=true;
     const auto root=ui::layout(view);
@@ -78,7 +82,7 @@ int main(int argc, char **argv) {
     session.draft.fps=90;
     assert(!session.restart_only()&&session.apply(200,setter)&&session.preview&&setters==1);
     assert(prefs::read_player(session.path)==saved);
-    assert(session.keep(setter));
+    assert(session.apply(201,setter));
     saved=prefs::read_player(session.path);
     assert(saved.at("textures").empty() && saved.at("music_pack").empty());
     assert(saved.at("wall_textures")=="original" && saved.at("soundtrack")=="original");
