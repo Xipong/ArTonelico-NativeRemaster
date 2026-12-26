@@ -1284,8 +1284,11 @@ std::span<const std::uint8_t> localize_battle_ring_image(const at1_tim2_transfer
         0x63,0x8a,0x89,0x61,0x14,0x14,0x18,0x3f,0x1f,0xec,0x97,0xe4,0xab,0x8c,0xfa,0x62,
         0x01,0x36,0x44,0x13,0x5c,0xe4,0xb5,0x95,0xe7,0x2c,0x59,0xb8,0xc8,0x6a,0xd0,0xc9};
     const auto &layout=payload.value;
+    // T4, T4HL and T4HH carry the same packed index plane at this boundary.
+    // Keep the transfer's format and authenticate the complete plane below.
     if (layout.source!=scene_source::ImageSource{descriptor,0,0} || !state.ready ||
-        layout.width!=size || layout.height!=size || payload.bytes!=size*size/2 || layout.format!=0x14) return {};
+        layout.width!=size || layout.height!=size || payload.bytes!=size*size/2 ||
+        at1_tim2_transfer::transfer_bits(layout.format)!=4) return {};
     // A labels catalog can be selected independently. Only the valid battle
     // table opts into these Russian semantic captions, including direct startup.
     const auto path=os::env("PS2_AT1_BATTLE_TEXT");

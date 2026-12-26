@@ -112,14 +112,16 @@ int main(int argc,char**argv){
   constexpr unsigned ring=manager::descriptors+789*manager::stride,pixels=0x1850000,clut=0x1858000;
   ps2::Cpu cpu{};
   transfer::submit.store(capture_turn_upload);
-  const auto publish=[&](unsigned address,const std::vector<std::uint8_t> &input) {
-   put(address+8,std::uint16_t(0x14));put(address+22,std::uint16_t(size));put(address+24,std::uint16_t(size));
+  const auto publish=[&](unsigned address,const std::vector<std::uint8_t> &input,std::uint16_t format=0x14) {
+   put(address+8,format);put(address+22,std::uint16_t(size));put(address+24,std::uint16_t(size));
    put(address+96,pixels);std::copy(input.begin(),input.end(),ps2::g_ram+pixels);
    transfer::invalidate(address,0);manager::ensure(cpu,address,false,0);
+   assert(((ps2::ld64(address+32)>>20)&63)==format);
    assert(std::equal(input.begin(),input.end(),ps2::g_ram+pixels));
    return turn_upload;
   };
   const auto localized=publish(ring,original);
+  for(auto alias:{0x24,0x2c}) assert(publish(ring,original,alias)==localized);
   if(mode!="ring-ru") {
    assert(localized==original);
    std::cout << "PASS " << mode << ": stock indexed status atlas retained\n";

@@ -582,7 +582,16 @@ int main(int argc,char**argv) {try {
     ::at1::camera::publish_x_scale(::at1::camera::classic_x_scale);
     const auto classic_plan=source::detail::prepare(classic);
     check(classic_plan && !num::percent_origin(classic_plan->draw.row),"4:3 keeps authored Burst position");
+    const auto stats=list_entry(Scenario{});
+    const auto classic_stats=source::detail::prepare(stats);
+    check(classic_stats && !classic_stats->draw.wide,"returning to 4:3 kept wide HP/MP spacing");
     ::at1::camera::publish_x_scale(::at1::camera::wide_x_scale);
+    const auto wide_stats=source::detail::prepare(stats);
+    check(wide_stats && wide_stats->draw.wide,"returning to 16:9 lost wide HP/MP spacing");
+    const auto painted=[](const num::Draw &draw){return num::display_row(draw.row,draw.wide);};
+    check(painted(classic_stats->draw).delimiter_x()==classic_stats->draw.row.delimiter_x() &&
+          painted(wide_stats->draw).delimiter_x()==classic_stats->draw.row.delimiter_x()-2*16,
+          "queued HP/MP rows must retain the aspect active at submission");
     refusal_guards();atlas_overlap_scope();continuation_cases();placement_refusals();wide_stat_spacing();wide_burst_panel();centered_burst_aperture();
     std::cout<<"PASS "<<checks<<" checks: actual list/formatter geometry oracle, native numbers, live RAM/ABI, ordered prefix, fatal refusal, state/list continuation\n";
 } catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
