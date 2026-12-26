@@ -378,7 +378,8 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
     ps2::visual_state::SceneSampleScope sample_scope(&visual::scene_sampler,true,
         fixed ? std::span<const visual_state::CameraBinding>{} : g_picture.cameras.view(),
         {},scene_time,fixed ? visual_state::SceneHistory::authored : visual_state::SceneHistory::visual,
-        fixed ? scene_source::CameraKey{} : g_picture.cameras.field_camera);
+        fixed ? scene_source::CameraKey{} : g_picture.cameras.field_camera,
+        !exact_time && !fixed && visual_state::animation_transitions_enabled());
     const auto encode_begin=PresentationClock::now();
     const double cpu_begin_ms=host_presentation::visual_journal() ? hitch::thread_cpu_ms() : 0.;
     using Encoder=std::unique_ptr<std::remove_pointer_t<At1VkEncoder>,void(*)(At1VkEncoder)>;

@@ -6,6 +6,7 @@
 #include "at1_published_lease.hpp"
 #include "ps2/at1_scene_trace.hpp"
 #include <algorithm>
+#include <cstdlib>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -960,6 +961,7 @@ private:
     Samples<std::shared_ptr<const scene_source::WorldUvAnimation>,Timed<std::array<std::uint32_t,2>>> uvs_;
     Samples<std::shared_ptr<WorldLifetime>,Pinned<std::int64_t>> memberships_;
     SceneHistory history_{SceneHistory::visual};
+    bool smooth_transitions_{};
 public:
     CameraSampler cameras;
     scene_source::CameraKey field_camera{};
@@ -968,8 +970,9 @@ public:
     std::uint64_t effect_prepared_points{},effect_coefficient_points{};
 
     void begin(std::span<const CameraBinding> source,std::int64_t time,SceneHistory scene_history,
-               scene_source::CameraKey field={}) {
+               scene_source::CameraKey field={},bool smooth_transitions=false) {
         history_=scene_history;
+        smooth_transitions_=smooth_transitions && history_==SceneHistory::visual;
         field_camera=field;
         cameras.begin(source,time,scene_history);
         actors_.begin();animations_.begin();skins_.begin();
@@ -978,6 +981,7 @@ public:
     }
     void reset() {
         field_camera={};
+        smooth_transitions_=false;
         cameras.reset();effect_projectors.reset();
         actors_.reset();animations_.reset();skins_.reset();
         uvs_.reset();memberships_.reset();world_publications_.reset();observations_.reset();effects_.reset();effect_programs_.reset();effect_perspectives_.reset();
@@ -987,6 +991,8 @@ public:
     std::int64_t retirement(const std::shared_ptr<WorldLifetime> &life) {
         return memberships_.get(life).get([&] {return life->retirement();});
     }
+
+    bool smooth_transitions() const noexcept {return smooth_transitions_;}
 
     Animation::Reader *reader(const std::shared_ptr<const Animation> &publication) {
         auto &sample=animations_.get(publication,*publication);
@@ -1074,6 +1080,18 @@ public:
 };
 inline thread_local SceneSampler *active_scene_sampler=nullptr;
 
+// Read once for publication and presentation. Exact samples opt out separately.
+inline bool animation_transitions_enabled() noexcept {
+    static const bool enabled=[] {
+        const auto *value=std::getenv("AT1_ACCENTED_ANIMATION");
+        return !(value && value[0]=='0' && value[1]=='\0');
+    }();
+    return enabled;
+}
+inline bool smooth_animation_transitions() noexcept {
+    return active_scene_sampler && active_scene_sampler->smooth_transitions();
+}
+
 inline auto sample_uv_literal(const std::shared_ptr<const scene_source::WorldUvAnimation> &clip,std::int64_t time) {
     return active_scene_sampler ? active_scene_sampler->sample_uv(clip,time) : clip->sample(time);
 }
@@ -1100,10 +1118,10 @@ public:
                               std::span<const CameraBinding> source={},
                               std::span<const CameraBinding> recording={},std::int64_t time=-1,
                               SceneHistory scene_history=SceneHistory::visual,
-                              scene_source::CameraKey field={}) {
-        if(!previous_ || !inherit) {
-            auto *sampler=persistent ? persistent : &local_.emplace();
-            sampler->begin(source,time,scene_history,field);
+                              scene_source::CameraKey field={},bool smooth_transitions=false) {
+        if(!previous_ || !inherit || (scene_history==SceneHistory::authored && previous_->smooth_transitions())) {
+            auto *sampler=persistent && persistent!=previous_ ? persistent : &local_.emplace();
+            sampler->begin(source,time,scene_history,field,smooth_transitions);
             active_scene_sampler=sampler;
         }
         active_scene_sampler->cameras.bind_recording(recording,time);
@@ -1212,7 +1230,8 @@ inline void evaluate_into(WorldSample &draw,const WorldMotion &motion,VisualTime
             for(unsigned i=0;i<skin.joints.size();++i) {
                 const auto &binding=skin.joints[i];
                 Matrix value;
-                if(binding.animation && binding.time.time_ns!=time.time_ns) {
+                if(binding.animation && (binding.time.time_ns!=time.time_ns ||
+                   (smooth_animation_transitions() && lease(binding.animation).value->visual_adjusted_at(time.time_ns)))) {
                     Matrix world,normal;
                     if(!lease(binding.animation).sample(time.time_ns,binding.joint,world,normal))
                         throw std::runtime_error("Invalid visual skin joint");
