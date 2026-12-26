@@ -273,6 +273,11 @@ void scheduled_picture_pixels() {
     need(refused && !post::g_blit_valid && !g_present_inflight.load() && surface_worker->can_update(),
          "failed uniform upload published a receipt or cached unwritten data");
     present();check(80,60,0xff);
+    // The overlay begins exactly one pixel beyond the last valid column.
+    // No corner pixel may survive on the actual drawable.
+    set_overlay(&white,1,1,80,59);
+    present();check(80,60,0xff);
+    set_overlay(nullptr,0,0,0,0);
     sparse_visual_presentation();
 
     HeldVisualSubmit held;

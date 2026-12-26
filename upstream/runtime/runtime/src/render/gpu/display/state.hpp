@@ -209,6 +209,13 @@ struct Overlay {
     std::uint32_t x = 0, y = 0, width = 0, height = 0;
     std::uint64_t content_key{};
     bool on = false;
+
+    // A window can shrink after upload. Preserve the panel's origin and
+    // source row stride, even when the new drawable cuts off the whole panel.
+    native_video::PixelRect visible_rect(native_video::SceneExtent drawable) const {
+        if (!on || !group || x>=drawable.width || y>=drawable.height) return {};
+        return {x,y,std::min(width,drawable.width-x),std::min(height,drawable.height-y)};
+    }
 };
 
 extern Overlay g_overlay;

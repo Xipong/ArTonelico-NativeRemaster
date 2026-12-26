@@ -194,7 +194,8 @@ void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::
             frame,native_pointer_source_timeline(source),epoch,next.texture.encounter_field,
             display,{rect.x,rect.y,int(blit.target_width),int(blit.target_height)},{src.native_color},
             picture.source_viewport_matches && !src.movie_observed &&
-                !g_overlay.on && !picture.window.layers[1] && !picture.side_balloon};
+                g_overlay.visible_rect({g_surface_width,g_surface_height}).empty() &&
+                !picture.window.layers[1] && !picture.side_balloon};
         auto preceding=std::exchange(g_pending_encounter_base,{});
         if (preceding.source.applies(field,hud && hud->packet.encounter_base_draws) &&
             (!hud || hud->packet.owner_epoch==epoch))
