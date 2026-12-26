@@ -20,6 +20,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <map>
 #include <set>
 #include <span>
@@ -78,10 +79,6 @@ constexpr std::uint32_t kCmdRend = 0x80000008u;
 constexpr std::uint32_t kCmdSetSreg = 0x80000001u;
 constexpr std::uint32_t kIopRpcPacketSize = 64u;
 constexpr std::uint32_t kIopRpcPacketCount = 32u;
-// An HLE server answers after about the time a call takes on a real IOP. Games
-// depend on it: the calling thread blocks meanwhile and lower priority threads
-// run, as Downhill Domination's loader needs its worker to reach SleepThread.
-constexpr std::uint64_t kHleReplyUsec = 50;
 
 struct Header {
     std::uint32_t size_word, dest, cid, opt;
@@ -134,15 +131,10 @@ struct IopBind {
 std::map<std::uint32_t, IopBind> g_iop_binds;  // by client
 constexpr std::uint64_t kIopBindRetryUsec = 1000;
 constexpr std::uint64_t kIopBindTimeoutUsec = 4000000;
-constexpr std::uint32_t kIopBindRetryJob = 1;  // Job::a of a kJobSifReply job that sends an IOP bind again (b client, c server)
 
-// SMFLAG bits the IOP raises when it is up: SIFINIT (sifman), CMDINIT (sifcmd) and BOOTEND (the end of the boot, what SifIopSync
-// looks at); a booted console has all three. A reset takes them down for the time the IOP needs to boot (kIopBootUsec, IOP clock),
-// then they come back. g_boot_end is the IOP clock when that is over, 0 when no boot is running.
+// The installed module image and SIF endpoints are ready together.
 constexpr std::uint32_t kSmflagUp = 0x70000u;
-constexpr std::uint64_t kIopBootUsec = 2000;
 std::uint32_t g_mainaddr = 0, g_msflag = 0, g_smflag = kSmflagUp;
-std::uint64_t g_boot_end = 0;
 std::uint32_t g_ee_recv = 0;
 std::uint32_t g_data_addr = 0;
 bool g_processed = true;
@@ -170,7 +162,6 @@ HostEndpoint *active_host(std::uint32_t id) {
 std::vector<Server> g_guest_servers;
 std::map<std::uint32_t, PendingBind> g_binds;
 std::map<std::uint32_t, Call> g_held_calls;
-std::deque<Call> g_hle_replies;
 std::map<std::uint32_t, std::deque<Request>> g_requests;
 std::map<std::uint32_t, int> g_queue_threads;
 std::set<std::uint32_t> g_reported_commands;
@@ -320,7 +311,6 @@ bool send_iop_bind(std::uint32_t client, std::uint32_t server) {
 
 std::uint32_t g_loop_stub = 0, g_finish_stub = 0;
 std::uint32_t g_iop_dma_id = 1, g_ee_dma_id = 1;
-std::uint64_t g_ee_dma_done = 0;
 
 // Where the EE address `a` lives on the host: the scratchpad (0x70000000..0x70003FFF) or main RAM, whatever segment the address
 // names. A game may keep the transfer list of a sceSifSetDma, or the packet it sends, in the scratchpad (NASCAR 06, Need for Speed:
@@ -450,15 +440,12 @@ void call(const Call &c) {
             reply_call(c);
             return;
         }
-        // The IOP runs behind the EE by up to a slice; catch it up so the reply
-        // latency counts from the moment of the call.
+        // Observe earlier IOP work before invoking the host service. LOADFILE
+        // can complete inside invoke(), so publish the pending call first.
         sync_iop();
         g_held_calls[sid] = c;
-        if (host->invoke(c.rpc_number, g_data_addr, c.send_size, c.recv & (kRamSize - 1), c.recv_size)) {
-            g_held_calls.erase(sid);
-            g_hle_replies.push_back(c);
-            iop::kernel::schedule(iop::kernel::now() + iop::kernel::usec_to_cycles(kHleReplyUsec), iop::kernel::Job{iop::kernel::kJobSifReply});
-        }
+        if (host->invoke(c.rpc_number, g_data_addr, c.send_size, c.recv & (kRamSize - 1), c.recv_size))
+            complete_call(sid);
         return;
     }
     const Server &s = *guest;
@@ -552,7 +539,7 @@ void command(std::uint32_t src) {
                     // A job, not a lambda: an IOP event that is a lambda cannot be saved, so a save state taken while the bind
                     // waits would fail (kernel.cpp).
                     iop::kernel::schedule(iop::kernel::now() + iop::kernel::usec_to_cycles(kIopBindRetryUsec),
-                                          iop::kernel::Job{iop::kernel::kJobSifReply, kIopBindRetryJob, client, server});
+                                          iop::kernel::Job{iop::kernel::kJobSifBindRetry, client, server});
                     break;
                 }
                 if (!reply.server_data) std::fprintf(stderr, "[sif] IOP bind to EE server 0x%08X (client 0x%08X) timed out\n", server, client);
@@ -592,70 +579,34 @@ void command(std::uint32_t src) {
 std::uint32_t g_fileio_result = 0;
 char g_loadfile_version[4] = {'3', '0', '0', '0'};
 
-void read_reboot_image(const std::string &image_path) {
+bool read_reboot_image(const std::string &image_path) {
     std::vector<std::uint8_t> image;
-    if (!disc::read_file(image_path, 16u << 20, image) || image.empty()) return;
+    if (!disc::read_file(image_path, 16u << 20, image) || image.empty()) return false;
     static const char kTag[] = "PsIIloadfile";
     const auto it = std::search(image.begin(), image.end(), kTag, kTag + sizeof kTag - 1);
-    if (image.end() - it < static_cast<std::ptrdiff_t>(sizeof kTag + 3)) return;
+    if (image.end() - it < static_cast<std::ptrdiff_t>(sizeof kTag + 3)) return false;
     std::memcpy(g_loadfile_version, &*(it + sizeof kTag - 1), 4);
     std::fprintf(stderr, "[sif] LOADFILE from %s reports %.4s\n", image_path.c_str(), g_loadfile_version);
+    return true;
 }
 
-// The IOP starts booting: SMFLAG shows no SIFINIT, CMDINIT or BOOTEND until the boot time is over (get_reg). On the console the EE
-// clears these bits itself just before and after the reset command (ps2sdk's SifIopReset: SifSetReg(SMFLAG, ...)) and the IOP sets
-// them again as its modules start. A library may wait for the bit to be down first (a vendor SifIopSync that returns 1 while
-// BOOTEND is up, polled in a loop that ends when it returns 0); with the bits always up that loop never ended (docs/ichinen-boot.md).
-void begin_boot() { g_boot_end = iop::kernel::now() + iop::kernel::usec_to_cycles(kIopBootUsec); }
+// SLPS-25604 sends the installed module image in a 104-byte reset command.
+// The image is read synchronously. Report readiness when the new endpoints
+// are installed, without an extra timer or a poll that changes state.
+void reboot(std::uint32_t src, std::uint32_t size) {
+    constexpr std::string_view prefix = "rom0:UDNL ";
+    if (size < 24 || ee_read<std::uint32_t>(src + 8) != 0x80000003u) return;
+    const auto length = ee_read<std::uint32_t>(src + 16);
+    if (length > size - 24 || length > 80) throw std::runtime_error("Invalid IOP reboot command length");
+    const auto command = ee_text(src + 24, length);
+    if (!command.starts_with(prefix) || !read_reboot_image(command.substr(prefix.size())))
+        throw std::runtime_error("Cannot initialize the installed IOP module image");
 
-std::uint32_t smflag() {
-    if (!g_boot_end) return g_smflag;
-    if (iop::kernel::now() < g_boot_end) return g_smflag & ~kSmflagUp;
-    g_boot_end = 0;
-    g_smflag |= kSmflagUp;
-    return g_smflag;
-}
-
-// What the EE sends with ps2sdk's SifIopReset(arg, mode) and the vendor library's sceSifRebootIop(image): SIF command 0x80000003,
-// the text length at +16, the mode at +20 and the text at +24 (iopcontrol.c, AFL-2.0). The text is "rom0:UDNL <image>" to start the
-// IOP again from an image that replaces the ROM's modules (IOPRP*.IMG), or empty (SifIopReset("", 0)) to start it from the ROM's
-// own modules. The console forgets everything the game loaded in both cases; `reboot` wipes the IOP only for the empty text, because
-// an image's modules are not read here (only their LOADFILE version) and the games that reboot with one are the ones
-// that work today (docs/iop-reboot-empty.md).
-void reboot(std::uint32_t src) {
-    constexpr std::uint32_t kCmdReset = 0x80000003u;
-    const std::uint8_t *packet = ee_ptr(src,24);
-    std::uint32_t cid, args_size, mode;
-    std::memcpy(&cid, packet + 8, 4);
-    std::memcpy(&args_size, packet + 16, 4);
-    std::memcpy(&mode, packet + 20, 4);
-    const auto text=ee_ptr(src+24,std::min<std::uint32_t>(args_size,80));
-    const std::string path(reinterpret_cast<const char *>(text), strnlen(reinterpret_cast<const char *>(text),std::min<std::uint32_t>(args_size,80)));
-    std::fprintf(stderr, "[sif] IOP reboot requested with \"%s\"\n", path.c_str());
-    if (const auto space = path.find(' '); space != std::string::npos) read_reboot_image(path.substr(space + 1));
-    std::string image = path;
-    if (image.rfind("rom0:UDNL", 0) == 0) image.erase(0, 9);
-    image.erase(0, image.find_first_not_of(' '));
-    if (cid != kCmdReset) {
-        std::fprintf(stderr, "[sif] that transfer to IOP address 0 carries command 0x%08X, not a reset\n", cid);
-        return;
-    }
-    if (!image.empty()) {
-        begin_boot();
-        return;
-    }
-    // The new IOP has none of the game's modules, threads, servers or queued answers: a packet or thread of the old one that survived
-    // would write into EE memory the game has reused, and an answer still queued for the EE would meet the new handshake. The EE's
-    // view (its receive address, the two flag registers) stays; the boot-end, command and SIF bits of SMFLAG go down and come back
-    // when the IOP's boot time is over (begin_boot).
-    const std::size_t modules = iop::kernel::modules().size(), threads = iop::kernel::thread_count();
-    const std::uint32_t mainaddr = g_mainaddr, msflag = g_msflag, ee_recv = g_ee_recv;
+    const auto mainaddr = g_mainaddr, msflag = g_msflag, ee_recv = g_ee_recv;
     iop::soft_reset();
     g_mainaddr = mainaddr;
     g_msflag = msflag;
     g_ee_recv = ee_recv;
-    begin_boot();
-    std::fprintf(stderr, "[sif] the IOP starts from its own modules (mode %u): %zu modules and %zu threads of the game are gone\n", mode, modules, threads);
 }
 
 using iop::kernel::arg;
@@ -736,22 +687,15 @@ void rpc_finish(iop::Cpu &c) {
 
 void install_iop_side() {
     iop::kernel::register_job(iop::kernel::kJobSifDmaCallback, [](const iop::kernel::Job &j) { iop::kernel::call_guest(j.a, j.b); });
-    iop::kernel::register_job(iop::kernel::kJobSifReply, [](const iop::kernel::Job &j) {
-        if (j.a == kIopBindRetryJob) {
-            const std::uint32_t client = j.b, server = j.c;
-            const auto pending = g_iop_binds.find(client);
-            if (pending == g_iop_binds.end() || pending->second.server != server) return;
-            if (!send_iop_bind(client, server)) {
-                std::fprintf(stderr, "[sif] IOP bind to EE server 0x%08X (client 0x%08X) has no request packet\n", server, client);
-                g_iop_binds.erase(client);
-                finish_iop_bind(client, 0, 0, 0);
-            }
-            return;
+    iop::kernel::register_job(iop::kernel::kJobSifBindRetry, [](const iop::kernel::Job &j) {
+        const std::uint32_t client = j.a, server = j.b;
+        const auto pending = g_iop_binds.find(client);
+        if (pending == g_iop_binds.end() || pending->second.server != server) return;
+        if (!send_iop_bind(client, server)) {
+            std::fprintf(stderr, "[sif] IOP bind to EE server 0x%08X (client 0x%08X) has no request packet\n", server, client);
+            g_iop_binds.erase(client);
+            finish_iop_bind(client, 0, 0, 0);
         }
-        if (g_hle_replies.empty()) return;
-        const Call c = g_hle_replies.front();
-        g_hle_replies.pop_front();
-        reply_call(c);
     });
     g_loop_stub = iop::kernel::hle_stub(rpc_loop);
     g_finish_stub = iop::kernel::hle_stub(rpc_finish);
@@ -791,14 +735,14 @@ void install_iop_side() {
             }
         }
         c.r[2] = g_iop_dma_id++;
-        if (callback) iop::kernel::schedule(iop::kernel::now() + 32, iop::kernel::Job{iop::kernel::kJobSifDmaCallback, callback, data});
+        if (callback) iop::kernel::schedule(iop::kernel::now(), iop::kernel::Job{iop::kernel::kJobSifDmaCallback, callback, data});
         if (interrupt) pump();
     };
     def("sifman", 7, "sceSifSetDma", [](iop::Cpu &c) { set_dma(c, 0, 0); });
     def("sifman", 8, "sceSifDmaStat", [](iop::Cpu &c) { c.r[2] = static_cast<std::uint32_t>(-1); });
     def("sifman", 29, "sceSifCheckInit", fixed_result<1>);
     def("sifman", 32, "sceSifSetDmaIntr", [](iop::Cpu &c) { set_dma(c, arg(c, 2), arg(c, 3)); });
-    def("sifman", 23, "sceSifGetSMFlag", [](iop::Cpu &c) { c.r[2] = smflag(); });
+    def("sifman", 23, "sceSifGetSMFlag", [](iop::Cpu &c) { c.r[2] = g_smflag; });
     def("sifman", 24, "sceSifSetSMFlag", [](iop::Cpu &c) { g_smflag |= arg(c, 0); c.r[2] = 0; });
 
     def("sifcmd", 12, "sceSifSendCmd", [](iop::Cpu &c) {
@@ -1109,7 +1053,6 @@ void install_servers() {
 void reset() {
     g_mainaddr = g_msflag = 0;
     g_smflag = kSmflagUp;
-    g_boot_end = 0;
     g_ee_recv = g_data_addr = 0;
     g_processed = true;
     g_outgoing.clear();
@@ -1118,13 +1061,11 @@ void reset() {
     g_binds.clear();
     g_iop_binds.clear();
     g_held_calls.clear();
-    g_hle_replies.clear();
     g_requests.clear();
     g_queue_threads.clear();
     g_iop_clients.clear();
     std::memset(g_sreg, 0, sizeof g_sreg);
     g_iop_dma_id = g_ee_dma_id = 1;
-    g_ee_dma_done = 0;
     g_packets = {};
     g_fileio_result = 0;
 }
@@ -1134,7 +1075,7 @@ std::uint32_t get_reg(std::uint32_t reg) {
     case 1: return g_mainaddr;
     case 2: return kCmdBuffer;
     case 3: return g_msflag;
-    case 4: return smflag();
+    case 4: return g_smflag;
     case 0x80000000u: return 0;
     case 0x80000002u: return 1;
     default: return 0;
@@ -1148,7 +1089,6 @@ void set_reg(std::uint32_t reg, std::uint32_t value) {
 
 std::uint32_t set_dma(std::uint32_t transfers, std::uint32_t count) {
     if (!count) count = 1;
-    std::uint64_t bytes = 0;
     for (std::uint32_t i = 0; i < count; ++i) {
         const std::uint32_t base = transfers + i * 16;
         const std::uint32_t src_address = ee_read<std::uint32_t>(base);
@@ -1156,9 +1096,8 @@ std::uint32_t set_dma(std::uint32_t transfers, std::uint32_t count) {
         const bool src_in_spr = (src_address >> 14) == (kScratchpadBase >> 14);
         const std::uint32_t dst = ee_read<std::uint32_t>(base + 4);
         const std::uint32_t size = ee_read<std::uint32_t>(base + 8) & 0x7FFFFFFFu;
-        bytes += size;
         if (dst == kRpcRecvAddr) g_data_addr = src;
-        else if (dst == 0) reboot(src_address);
+        else if (dst == 0) reboot(src_address, size);
         else if (dst == kCmdBuffer) command(src_address);
         else {
             iop::watch_copy("EE DMA (sceSifSetDma)", dst, src, size, 0);
@@ -1171,11 +1110,8 @@ std::uint32_t set_dma(std::uint32_t transfers, std::uint32_t count) {
             g_packets.complete(dst);
         }
     }
-    g_ee_dma_done = std::max(g_ee_dma_done, now()) + 256u + bytes * 2u;
     return g_ee_dma_id++;
 }
-
-int dma_stat(std::uint32_t id) { return id + 1 == g_ee_dma_id && now() < g_ee_dma_done ? 0 : -1; }
 
 void packet_processed() {
     g_processed = true;
@@ -1240,7 +1176,8 @@ namespace ps2::sif {
 
 void state(ps2::state::Stream &s) {
     s.tag("sif");
-    s.fields(g_mainaddr, g_msflag, g_smflag, g_boot_end);
+    s.fields(g_mainaddr, g_msflag, g_smflag);
+    s.pod(g_loadfile_version);
     s.map(g_iop_binds, [&s](IopBind &bind) { s.fields(bind.server, bind.deadline, bind.reported); });
     s.fields(g_ee_recv, g_data_addr, g_processed);
     s.deque(g_outgoing, [&s](std::vector<std::uint8_t> &packet) { s.vec(packet); });
@@ -1271,9 +1208,8 @@ void state(ps2::state::Stream &s) {
     s.map(g_iop_clients);
     s.fields(g_packets.id, g_packets.base, g_packets.next, g_packets.busy, g_packets.reply);
     // RPC return stubs are installed by the current IOP boot.
-    s.fields(g_iop_dma_id, g_ee_dma_id, g_ee_dma_done);
+    s.fields(g_iop_dma_id, g_ee_dma_id);
     s.pod(g_fileio_result);
-    s.deque(g_hle_replies, [&s](Call &c) { s.pod(c); });
 }
 
 }

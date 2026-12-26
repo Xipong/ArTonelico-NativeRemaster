@@ -39,7 +39,6 @@ std::uint8_t g_ram[kRamSize + 16]{};
 void bad_span(const char *, std::uint32_t, std::uint64_t, const char *) { std::abort(); }
 }
 namespace ps2::iop::hw {
-void dma_progress(unsigned, std::uint32_t) {}
 void raise_interrupt(unsigned) {}
 }
 namespace ps2::iop::kernel {

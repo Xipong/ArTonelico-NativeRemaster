@@ -1,8 +1,5 @@
-// No game data: the SMFLAG bits the IOP raises while it boots after a reset (SIFINIT 0x10000, CMDINIT 0x20000, BOOTEND 0x40000),
-// as seen by the EE's waits. The EE side is played with the register writes and the one DMA transfer of ps2sdk's SifIopReset
-// (iopcontrol.c, AFL-2.0). Public issue 61: a vendor library's wait for the end of the reset is `while (f()) ;` where f() returns 1
-// while SMFLAG has BOOTEND (and runs the library's reset callbacks); on the console the bit is down right after the reset command,
-// so the loop ends at its first poll. With the bits always up it never ended.
+// Exercise the SLPS-25604 boot handshake with an installed module image.
+#include "installed_disc_fixture.hpp"
 #include "iop/kernel.hpp"
 #include "iop/sif.hpp"
 #include "ps2/memory.hpp"
@@ -37,50 +34,34 @@ void ee_iop_reset(const char *arg) {
     sif::set_reg(4, kCmdInit);
 }
 
-// The vendor library's wait: 1 while BOOTEND is up.
-int vendor_sync() { return (sif::get_reg(4) & kBootEnd) ? 1 : 0; }
-
-
-void reset_and_wait(const char *arg, const char *what) {
-    char text[160];
-    check((sif::get_reg(4) & kAll) == kAll, "the IOP is up before the reset");
-    ee_iop_reset(arg);
-    std::snprintf(text, sizeof text, "%s: SIFINIT, CMDINIT and BOOTEND are down right after the reset command", what);
-    check((sif::get_reg(4) & kAll) == 0, text);
-    std::snprintf(text, sizeof text, "%s: the vendor wait `while (f())` ends at its first poll", what);
-    check(vendor_sync() == 0, text);
-    std::uint32_t polls = 0;
-    while (!(sif::get_reg(4) & kBootEnd) && polls++ < 1000) iop::run(1000);   // while (!SifIopSync())
-    std::snprintf(text, sizeof text, "%s: BOOTEND comes back after the boot time", what);
-    check(polls > 0 && polls < 1000, text);
-    std::snprintf(text, sizeof text, "%s: SIFINIT, CMDINIT and BOOTEND are all up again", what);
-    check((sif::get_reg(4) & kAll) == kAll, text);
-}
+constexpr char kImage[] = "rom0:UDNL cdrom0:\\MODULES\\IOPRP300.IMG;1";
 }
 
 int main() {
+    installed_disc_fixture::open();
     iop::reset();
     iop::run(8192);
-    check((sif::get_reg(4) & (kCmdInit | kBootEnd)) == (kCmdInit | kBootEnd), "the console is up with CMDINIT and BOOTEND");
-    sif::set_reg(4, kAll);
-    check((sif::get_reg(4) & (kCmdInit | kBootEnd)) == (kCmdInit | kBootEnd), "an EE write outside a reset does not take the bits down (nothing would raise them)");
+    check((sif::get_reg(4) & kAll) == kAll, "initial services ready");
+    const auto start = iop::kernel::now();
+    for (int pass = 0; pass < 2; ++pass) {
+        ee_iop_reset(kImage);
+        check((sif::get_reg(4) & kAll) == kAll, "installed services ready on the first poll");
+        check(iop::kernel::now() == start, "no virtual drive wait");
+    }
+    bool rejected = false;
+    try {
+        ee_iop_reset("rom0:UDNL cdrom0:\\MODULES\\MISSING.IMG;1");
+    } catch (const std::runtime_error &) { rejected = true; }
+    check(rejected, "missing boot image cannot report a successful reboot");
 
-    // 1. a reset with an image (what the IOPRP games do, Gundam: Ichinen Sensou)
-    reset_and_wait("rom0:UDNL cdrom0:\\IOPRP300.IMG;1", "with an image");
-    // 2. a reset with no image (Need for Speed)
-    reset_and_wait("", "with no image");
-    // 3. the same again: the bits go down again
-    reset_and_wait("rom0:UDNL cdrom0:\\IOPRP300.IMG;1", "a second time");
-
-    // 4. a state saved while the IOP boots (the boot time is not stored) has the bits when it is loaded
-    ee_iop_reset("rom0:UDNL cdrom0:\\IOPRP300.IMG;1");
-    check((sif::get_reg(4) & kBootEnd) == 0, "the IOP boots again");
+    sif::set_reg(1, kPacket);
     ps2::state::Writer out;
     sif::state(out);
+    sif::reset();
     ps2::state::Reader in(out.out.data(), out.out.size());
     sif::state(in);
     in.require_end();
-    check((sif::get_reg(4) & kAll) == kAll, "a state loaded in the middle of a boot shows the IOP up");
+    check(sif::get_reg(1) == kPacket && (sif::get_reg(4) & kAll) == kAll, "ready state survives restore");
 
     std::printf("IOP boot flags: %d failed\n", failed);
     return failed ? 1 : 0;

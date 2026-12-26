@@ -20,7 +20,6 @@ namespace dmac { void reset() {} }
 namespace ipu { void reset() {} }
 namespace sif {
 void pump() {}
-std::int32_t dma_stat(std::uint32_t) { std::abort(); }
 std::uint32_t set_dma(std::uint32_t, std::uint32_t) { std::abort(); }
 void packet_processed() { std::abort(); }
 std::uint32_t get_reg(std::uint32_t) { std::abort(); }

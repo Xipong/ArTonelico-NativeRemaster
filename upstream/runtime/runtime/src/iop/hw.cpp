@@ -217,10 +217,6 @@ void dma_done(unsigned ch) {
     g_istat |= 8u;
 }
 
-void dma_progress(unsigned ch, std::uint32_t madr) {
-    if (ch < 14 && (g_dma[ch].chcr & 0x01000000u)) g_dma[ch].madr = madr;
-}
-
 std::uint32_t read(std::uint32_t a, unsigned size) {
     if (a >= 0x1F900000u && a < 0x1F900800u) return spu2::read(a, size);
     if (a >= 0x1F808200u && a < 0x1F808280u) return sio2::read(a);

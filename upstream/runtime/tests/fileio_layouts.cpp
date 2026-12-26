@@ -38,7 +38,6 @@ std::uint32_t ee_call(std::uint32_t method, const std::vector<std::uint8_t> &arg
     const std::uint32_t list[8] = {kArgs, 0xDEADBEF0u, size, 0, kPacket, 0x0001E000u, sizeof packet, 0};
     std::memcpy(ps2::g_ram + kList, list, sizeof list);
     sif::set_dma(kList, 2);
-    iop::run(4096);
     return word(kRecv);
 }
 
@@ -64,7 +63,7 @@ std::string dest_text(std::size_t n) { return std::string(reinterpret_cast<const
 // Start the IOP boot handshake used by the retail title.
 void reboot_with_image() {
     constexpr std::uint32_t kReboot = 0x00120000, kRebootList = 0x00121000, kBootEnd = 0x40000;
-    const char arg[] = "rom0:UDNL IOPRP300.IMG";
+    const char arg[] = "rom0:UDNL cdrom0:\\MODULES\\IOPRP300.IMG;1";
     std::memset(ps2::g_ram + kReboot, 0, 104);
     ps2::st32(kReboot, 104); ps2::st32(kReboot + 8, 0x80000003u); ps2::st32(kReboot + 16, sizeof arg - 1);
     std::memcpy(ps2::g_ram + kReboot + 24, arg, sizeof arg - 1);
@@ -79,10 +78,11 @@ void reboot_with_image() {
 
 int main() {
     iop::reset();
+    open_disc();
     reboot_with_image();
 
     // The EE registers its result buffer before opening a file.
-    ee_call(255, Packet(16).u32(0, kResult).bytes);
+    check(ee_call(255, Packet(16).u32(0, kResult).bytes) == 0x30303033u, "LOADFILE version from installed module");
 
     std::uint32_t fd = file_call(0, Packet(276).u32(0, kResult).u32(12, 1).text(20, "rom0:ROMVER"));
     check(fd >= 3 && fd < 64, "open rom0:ROMVER gives a descriptor");

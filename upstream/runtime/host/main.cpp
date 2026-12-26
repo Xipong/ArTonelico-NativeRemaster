@@ -94,14 +94,6 @@ bool read_decimal(std::string_view text, Number &value) {
     return error == std::errc{} && next == end;
 }
 
-unsigned language_number(std::string_view text) {
-    static constexpr std::string_view codes[] = {"", "en", "fr", "es", "de", "it", "nl", "pt"};
-    for (unsigned n = 1; n < std::size(codes); ++n)
-        if (text == codes[n]) return n;
-    unsigned n = 0;
-    return read_decimal(text, n) && n >= 1 && n < std::size(codes) ? n : 0;
-}
-
 int usage() {
     std::fprintf(stderr,
                  "audio outputs: ArTonelico.exe --list-audio-devices\n"
@@ -632,10 +624,6 @@ static int run_game(int argc, char **argv) {
         else if (a == "--trace-syscalls") ps2::g_options.trace_syscalls = true;
         else if (a == "--widescreen") ps2::g_options.widescreen = true;
         else if (a == "--skip-title-opening") skip_title_opening = true;
-        else if (a == "--language" && i + 1 < argc) {
-            ps2::g_options.language = language_number(argv[++i]);
-            if (!ps2::g_options.language) return usage();
-        }
         else if (a == "--trace-io") ps2::g_options.trace_io = true;
         else if (a == "--trace-threads") ps2::g_options.trace_threads = true;
         else if (a == "--user-data" && i + 1 < argc) user_dir = argv[++i];

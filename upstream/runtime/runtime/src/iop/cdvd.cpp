@@ -95,7 +95,7 @@ public:
         const cost::Timer time_it(cost::kDisc);
         if (cost::g_on) cost::g_disc_bytes+=size;
         const at1_io_tail::ReadScope trace("disc-cdvd-await",std::uint64_t(job.a)*disc::kSector,size);
-        return result_.get(); // if late, wait only at the original due job
+        return result_.get(); // the consumer joins here, never before dispatch
     }
 
     void reset() noexcept {
@@ -150,11 +150,6 @@ void finish_read() {
     if (g_cd.callback) call_guest(g_cd.callback, 1);
 }
 
-std::uint64_t read_cycles(std::uint32_t sectors) {
-    return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(250);
-}
-
-
 }
 
 // More sectors than fit in the IOP's 2 MiB are cut to 2 MiB: the memory is mirrored, so more would only write over the same bytes
@@ -208,7 +203,7 @@ bool start_read(std::uint32_t lsn, std::uint32_t sectors, std::uint32_t buffer) 
     g_cd.busy = true;
     g_cd.error = 0;
     const Job job{kJobCdRead, lsn, sectors, buffer};
-    schedule(now() + read_cycles(sectors), job);
+    schedule(now(), job);
     stage_disc_read(job);
     return true;
 }

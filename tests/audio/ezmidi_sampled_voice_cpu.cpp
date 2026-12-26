@@ -97,17 +97,21 @@ Pcm baseline(const seq::BankAsset &asset, std::span<const SynthWrite> registers,
     for (const auto &write : registers) reg(write.address, write.value);
     reg(0x1a2, key_mask);
     Pcm pcm;
+    spu2::set_sink([&](const std::int16_t *samples, std::size_t frames) {
+        pcm.insert(pcm.end(), samples, samples + frames * 2);
+    });
     for (unsigned batch = 0; batch < audible_batches; ++batch) {
         clock_now = next_tick;
         tick_handler({kernel::kJobSpuTick});
-        // Compare dry buses before the unchanged core output and master volume.
-        const auto position = (clock_now / (32 * 768) % 16) * 32;
-        for (unsigned i = 0; i < 32; ++i) {
-            pcm.push_back(static_cast<std::int16_t>(spu2::ram()[0x1000 + position + i]));
-            pcm.push_back(static_cast<std::int16_t>(spu2::ram()[0x1200 + position + i]));
-        }
     }
+    spu2::set_sink({});
     return pcm;
+}
+
+// The reference now captures the final stereo sink. Apply CORE0's
+// original master volume independently to the native sequencer bus.
+std::int16_t output_pcm(std::int32_t sample) {
+    return static_cast<std::int16_t>(std::clamp<std::int64_t>((std::int64_t(sample) * 32766) >> 15, -32768, 32767));
 }
 
 Pcm native(unsigned bank, unsigned port, unsigned first_quantum, bool effect, unsigned gain = 125) {
@@ -133,7 +137,7 @@ Pcm native(unsigned bank, unsigned port, unsigned first_quantum, bool effect, un
         } else {
             require(!dry[1][0][0] && !dry[1][0][1], "original first pair belongs to core 0");
             for (unsigned channel = 0; channel < 2; ++channel)
-                pcm.push_back(std::clamp(dry[0][0][channel], -32768, 32767));
+                pcm.push_back(output_pcm(dry[0][0][channel]));
         }
         if (effect && i == start) {
             require(!player.effect_running(port, 0), "authored SYSTEM status ends in the launch quantum");
@@ -215,7 +219,7 @@ void qv_lifecycle() {
             if (cycle >= 195 * quantum_cycles && cycle < 196 * quantum_cycles)
                 differs_after_channel_gain |= differs;
             if (cycle >= restarted_note) {
-                for (auto sample : volume[0][0]) quiet_chord.push_back(std::clamp(sample, -32768, 32767));
+                for (auto sample : volume[0][0]) quiet_chord.push_back(output_pcm(sample));
             }
         }
         if (cycle < stop) {
@@ -454,7 +458,6 @@ void bad_span(const char *, std::uint32_t, std::uint64_t, const char *) { std::a
 }
 
 namespace ps2::iop::hw {
-void dma_progress(unsigned, std::uint32_t) {}
 void raise_interrupt(unsigned) {}
 }
 

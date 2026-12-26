@@ -55,6 +55,9 @@ inline void open(std::span<const std::uint8_t> resource = {},
     const std::vector<std::uint8_t> default_resource(ps2::disc::kSector);
     append("system/MODULES/FIXTURE.IRX", resource.empty() ? std::span(default_resource) : resource);
     align();
+    constexpr char image[] = "PsIIloadfile3000";
+    append("system/MODULES/IOPRP300.IMG", {reinterpret_cast<const std::uint8_t *>(image), sizeof image});
+    align();
     const auto index = storage.root / "disc.at1layout";
     { std::ofstream file(index, std::ios::binary | std::ios::trunc);
       file << "AT1LAY01\n" << offset << '\t' << std::string(64, '0') << '\n' << rows;

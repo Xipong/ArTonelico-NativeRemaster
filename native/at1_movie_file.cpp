@@ -1,11 +1,9 @@
 #include "at1_movie_file.hpp"
 #include "at1_movie_read_source.hpp"
 #include "at1_archive_io.hpp"
-#include "iop/read_deadline.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
-#include "ps2/system.hpp"
 
 #include <algorithm>
 #include <array>
@@ -35,7 +33,6 @@ constexpr std::uint32_t slot_count = 40;
 constexpr std::uint32_t synchronous_reads = 0x8e9dd4;
 constexpr std::size_t path_limit = 512;
 using Bytes = std::vector<std::uint8_t>;
-using iop::kernel::DiscReadDeadline;
 
 enum class Status : std::uint8_t { idle, ready, pending, error };
 
@@ -45,7 +42,6 @@ struct Range {
 
 struct Pending {
     Range range;
-    DiscReadDeadline deadline;
     std::shared_ptr<std::atomic_bool> canceled;
     std::future<Bytes> result;
 };
@@ -71,9 +67,9 @@ public:
         thread_.join();
     }
 
-    Pending submit(disc::NativeFile file, Range range, DiscReadDeadline deadline) {
+    Pending submit(disc::NativeFile file, Range range) {
         Job job{std::move(file), range, {}, std::make_shared<std::atomic_bool>(false)};
-        Pending pending{range, deadline, job.canceled, job.completion.get_future()};
+        Pending pending{range, job.canceled, job.completion.get_future()};
         if (!range.size) {
             job.completion.set_value(Bytes{});
             return pending;
@@ -161,9 +157,9 @@ bool aligned_file(const disc::NativeFile &source) {
 
 constexpr std::uint64_t slot_bit(unsigned index) { return std::uint64_t{1} << index; }
 
-void begin_read(unsigned index, Range range, DiscReadDeadline deadline) {
+void begin_read(unsigned index, Range range) {
     auto &file = *opened[index];
-    file.pending.emplace(reader.submit(file.source, range, deadline));
+    file.pending.emplace(reader.submit(file.source, range));
     file.status = Status::pending;
     pending_slots |= slot_bit(index);
 }
@@ -189,13 +185,15 @@ void complete(unsigned index, bool synchronous) {
         file.status = Status::error;
         return;
     }
-    if (!synchronous && !file.pending->deadline.due()) return;
     auto pending = std::move(*file.pending);
     file.pending.reset();
     pending_slots &= ~slot_bit(index);
     try {
+        // The first DVCI service after admission owns publication. Join the
+        // actual read here so worker scheduling cannot shift the reply a tick.
         const auto bytes = pending.result.get();
-        if (bytes.size() != pending.range.size || !valid(file, pending.range))
+        if (!disc::native_read_current(file.source.mount) ||
+            bytes.size() != pending.range.size || !valid(file, pending.range))
             throw std::runtime_error("invalid movie read result");
         if (!bytes.empty()) copy_to_ram(pending.range.destination, bytes.data(), bytes.size());
         file.cursor += pending.range.size;
@@ -434,10 +432,8 @@ void read(Cpu &cpu) {
         file.status = Status::error;
         return finish(cpu);
     }
-    // Retail N command 0x01 first synchronizes the IOP at RPC admission.
-    sync_iop();
     try {
-        begin_read(*index, range, DiscReadDeadline::after(iop::kernel::cdvdfsv_read_cycles(admitted)));
+        begin_read(*index, range);
     } catch (const std::exception &) {
         file.status = Status::error;
         return finish(cpu);
@@ -564,11 +560,9 @@ void source_state(ps2::state::Stream &stream) {
         stream.pod(range.size);
         stream.pod(range.destination);
         stream.pod(range.requested);
-        auto deadline = stream.saving() ? file.pending->deadline : DiscReadDeadline{};
-        deadline.state(stream, iop::kernel::cdvdfsv_read_cycles(range.size / disc::kSector));
         if (stream.loading()) {
             if (!valid(file, range)) throw std::runtime_error("invalid movie read checkpoint");
-            begin_read(index, range, deadline);
+            begin_read(index, range);
         }
     }
 }

@@ -143,7 +143,7 @@ DISC_READ_NATIVE_SOURCES = ('native/at1_movie_file.cpp', 'native/at1_movie_file.
                             'native/at1_archive_io.cpp', 'native/at1_archive_io.hpp')
 DISC_READ_RUNTIME_ADAPTERS = (
     'runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp', 'runtime/src/disc.cpp',
-    'runtime/src/iop/read_deadline.hpp', 'runtime/src/iop/cdvdfsv.cpp',
+    'runtime/src/iop/cdvdfsv.cpp',
     'runtime/src/iop/kernel.hpp', 'runtime/src/iop/kernel.cpp', 'runtime/include/ps2/state.hpp',
 )
 

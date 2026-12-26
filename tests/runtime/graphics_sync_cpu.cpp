@@ -28,6 +28,7 @@ std::uint64_t hblank_cycles() { return 100; }
 std::uint64_t scheduled_at(int) { return UINT64_MAX; }
 void schedule(int,std::uint64_t,std::function<void()>) { unexpected(); }
 namespace ipu {
+void decode_event() { unexpected(); }
 void reset() {}
 void dma_started(int channel) { if (channel != 3 && channel != 4) unexpected(); }
 unsigned read32(unsigned) { unexpected(); }
@@ -48,6 +49,7 @@ unsigned tpc() { unexpected(); }
 void run(unsigned) { unexpected(); }
 }
 namespace renderer {
+void vblank() { unexpected(); }
 void reset() {}
 unsigned surface_resets{};
 void reset_source_surfaces() {++surface_resets;}
