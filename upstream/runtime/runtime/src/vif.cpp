@@ -21,8 +21,22 @@ namespace ps2::vif {
 
 namespace {
 
+// VIF0 payload sizing and writes must use the same transfer schedule.
+// A zero CYCLE consumes a full block. A nonzero WL with CL=0 consumes
+// no payload: the mask and ROW/COL supply the output instead.
+struct TransferCycle {
+    std::uint32_t cl = 256, wl = 256;
+
+    static TransferCycle decode(std::uint32_t bits) {
+        const auto write = (bits >> 8) & 255u;
+        return {bits ? bits & 255u : 256u, write ? write : 256u};
+    }
+    std::uint32_t encoded() const { return (cl & 255u) | ((wl & 255u) << 8); }
+};
+
 struct Unit {
-    std::uint32_t stat = 0, err = 0, mark = 0, cycle = 0, mode = 0, num = 0, mask = 0, code = 0;
+    std::uint32_t stat = 0, err = 0, mark = 0, mode = 0, num = 0, mask = 0, code = 0;
+    TransferCycle cycle;
     std::uint32_t itops = 0, base = 0, ofst = 0, tops = 0, itop = 0, top = 0;
     std::uint32_t row[4] = {}, col[4] = {};
     bool dbf = false, stalled = false;
@@ -47,25 +61,9 @@ std::uint32_t element_bits(std::uint32_t vl) {
     }
 }
 
-// A write length of 0 acts like 256: the whole UNPACK is one write cycle, a fill write after the first CL.
-std::uint32_t write_length(const Unit &u) {
-    const std::uint32_t wl = (u.cycle >> 8) & 0xFFu;
-    return wl ? wl : 256u;
-}
-
-// CYCLE = 0 (the state after power-on, before any STCYCL, or an explicit STCYCL 0) acts like CL = WL: a normal write, every output
-// takes its own data and nothing is skipped. FIFA Street 2 sends an UNPACK there with its data behind it (Ridge Racer V's log shows
-// CL 0 but not WL), and the stream stays in step on the console. A cycle length of 0 with a write length above 0 is not that: Tekken 5 sends STCYCL 0x0500, a
-// STMASK and then several UNPACK headers back to back with no data, so that stays a filling write that takes none. What the console does
-// at CL 0 is not measured (dma/vif/stcycl shows only where the quadwords land, and no test unpacks with CL 0); see docs/vif-cycle.md.
-std::uint32_t cycle_length(const Unit &u, std::uint32_t wl) {
-    const std::uint32_t cl = u.cycle & 0xFFu;
-    return cl == 0 && (u.cycle & 0xFF00u) == 0 ? wl : cl;
-}
-
 std::uint32_t unpack_words(std::uint32_t cmd, const Unit &u, std::uint32_t num) {
     const std::uint32_t vn = (cmd >> 26) & 3u, vl = (cmd >> 24) & 3u;
-    const std::uint32_t wl = write_length(u), cl = cycle_length(u, wl);
+    const auto [cl, wl] = u.cycle;
     std::uint32_t data = num;
     if (wl > cl) data = (num / wl) * cl + std::min(num % wl, cl);
     const std::uint32_t bits = (vn == 3 && vl == 3) ? 16u : (vn + 1) * element_bits(vl);
@@ -282,7 +280,7 @@ void unpack(std::uint32_t cmd, const std::uint32_t *data, Unit &u) {
     std::uint32_t num = (cmd >> 16) & 0xFFu;
     if (!num) num = 256;
     std::uint32_t addr = cmd & 0x3FFu;
-    const std::uint32_t wl = write_length(u), cl = cycle_length(u, wl);
+    const auto [cl, wl] = u.cycle;
     const std::uint32_t components = vn + 1;
     const std::uint32_t bits = element_bits(vl);
     std::size_t bit_pos = 0;
@@ -373,7 +371,7 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, Unit &u) {
     switch (op) {
     case 0x00: break;
     case 0x01:
-        u.cycle = imm;
+        u.cycle = TransferCycle::decode(imm);
         break;
     case 0x02: u.ofst = imm & 0x3FFu; u.dbf = false; u.tops = u.base; break;
     case 0x03: u.base = imm & 0x3FFu; break;
@@ -457,16 +455,6 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, Unit &u) {
     }
 }
 
-// A command whose data has not all arrived is already decoded: CODE shows it, and NUM holds the length of an UNPACK.
-void decode(int unit, std::uint32_t cmd) {
-    Unit &u = state(unit);
-    u.code = cmd;
-    if (((cmd >> 24) & 0x60u) == 0x60u) {
-        const std::uint32_t num = (cmd >> 16) & 0xFFu;
-        u.num = unit == 1 && !num ? 256u : num;
-    }
-}
-
 std::size_t run(int unit, const std::uint32_t *words, std::size_t count) {
     Unit &u = g_units[unit];
     std::size_t pos = 0;
@@ -481,7 +469,9 @@ std::size_t run(int unit, const std::uint32_t *words, std::size_t count) {
         const std::size_t start = pos + 1;
         const std::uint32_t need = data_words(cmd, u);
         if (start + need > count) {
-            decode(unit, cmd);
+            // CODE and the VIF0 NUM field are visible while waiting for data.
+            u.code = cmd;
+            if ((op & 0x60u) == 0x60u) u.num = (cmd >> 16) & 255u;
             break;
         }
         execute(unit, cmd, words + start, u);
@@ -559,7 +549,7 @@ std::uint32_t read(int unit, std::uint32_t reg) {
     }
     case 0x20: return u.err;
     case 0x30: return u.mark;
-    case 0x40: return u.cycle;
+    case 0x40: return u.cycle.encoded();
     case 0x50: return u.mode;
     case 0x60: return u.num;
     case 0x70: return u.mask;
@@ -585,12 +575,7 @@ void write(int unit, std::uint32_t reg, std::uint32_t value) {
         break;
     case 0x10:
         if (value & 1u) {
-            // A reset stops the unit and clears its status, error and mark and the command it was decoding. The registers that
-            // VIF commands set (the write cycle, the add-row mode, the mask, ROW and COL, ITOPS, BASE and OFFSET) keep their values:
-            // Downhill Domination sets ROW once and resets the VIF before every frame, and Zone of the Enders sets the write
-            // cycle (STCYCL 4,4) once at start-up, resets the VIF later without sending it again, and then unpacks with it. A cycle
-            // that a reset had cleared to 0 made every UNPACK take no data, so the vectors that follow were read as commands (CL 0
-            // is a normal write now, see cycle_length, but the cycle a game set is still the one it unpacks with).
+            // FBRST cancels the pending command but keeps the upload configuration.
             Unit fresh{};
             std::memcpy(fresh.row, u.row, sizeof fresh.row);
             std::memcpy(fresh.col, u.col, sizeof fresh.col);
@@ -631,7 +616,9 @@ void state(ps2::state::Stream &s) {
         s.pod(u->stat);
         s.pod(u->err);
         s.pod(u->mark);
-        s.pod(u->cycle);
+        auto cycle = u->cycle.encoded();
+        s.pod(cycle);
+        if (s.loading()) u->cycle = TransferCycle::decode(cycle);
         s.pod(u->mode);
         s.pod(u->num);
         s.pod(u->mask);

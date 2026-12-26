@@ -39,9 +39,9 @@ void advance(unsigned cycles) { run(cycles * kClockDivider); }
 void checkpoint() {
     const auto at = now();
     interrupt_state(true);
-    schedule(at, Job{kJobFsvComplete, 1});
+    schedule(at, Job{kJobFsvRead, 1});
     schedule(at, Job{kJobSpuTick, 2});
-    schedule(at + 2, Job{kJobFsvComplete, 3});
+    schedule(at + 2, Job{kJobFsvRead, 3});
     schedule(at + 2, Job{kJobDmaDone, 4});
     advance(1);
     assert((events == std::vector<unsigned>{2}));
@@ -104,7 +104,7 @@ void masked_deadlines() {
     const auto at = now();
     events.clear();
     interrupt_state(true);
-    schedule(at, Job{kJobFsvComplete, 1});
+    schedule(at, Job{kJobFsvRead, 1});
     schedule(at + 17, Job{kJobDmaDone, 2});
     schedule(at + 33, Job{kJobSpuTick, 3});
     advance(18);
@@ -119,7 +119,7 @@ void masked_deadlines() {
     // Changing the mask in the first callback also holds its due sibling.
     register_job(kJobAlarm, [](const Job &) { interrupt_state(true); });
     schedule(now(), Job{kJobAlarm});
-    schedule(now(), Job{kJobFsvComplete, 4});
+    schedule(now(), Job{kJobFsvRead, 4});
     schedule(now(), Job{kJobDmaDone, 5});
     advance(1);
     assert((events == std::vector<unsigned>{5}));
@@ -148,8 +148,8 @@ void exercise(bool masked) {
     interrupt_state(masked);
     constexpr unsigned count = 32;
     for (unsigned i = 0; i < count; ++i) {
-        if (i % 2 == 0) schedule(at, Job{kJobFsvComplete, i});
-        else schedule(at, Job{kJobSifReply, i});
+        if (i % 2 == 0) schedule(at, Job{kJobFsvRead, i});
+        else schedule(at, Job{kJobSifBindRetry, i});
     }
     schedule(at, Job{kJobSpuTick, count, count + 2});
     schedule(at, Job{kJobDmaDone, count + 1});
@@ -172,8 +172,8 @@ void exercise(bool masked) {
 
 int main(int argc, char **) {
     events.reserve(40);
-    register_job(kJobFsvComplete, mark);
-    register_job(kJobSifReply, mark);
+    register_job(kJobFsvRead, mark);
+    register_job(kJobSifBindRetry, mark);
     register_job(kJobSpuTick, mark);
     register_job(kJobDmaDone, mark);
     start_thread(create_thread(0x1000, 0x400, 8, 0, 0, 0), 0);
