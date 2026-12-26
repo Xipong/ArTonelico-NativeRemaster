@@ -2,6 +2,7 @@
 #include "../hwdraw.hpp"
 #include "../native_image_binding.hpp"
 #include "../qmap_alpha_support.hpp"
+#include <bitset>
 #include <cmath>
 #include <optional>
 
@@ -15,6 +16,8 @@ class QmapSheets {
     using Lease=hw::native_image::TextureLease;
     using Receipt=hw::native_image::SourceReceipt;
     using Signature=std::array<std::array<std::uint64_t,2>,9>;
+    enum class Fill {none,rectangle,contour};
+    using Edge=std::bitset<512>;
     struct Panel {
         std::uint64_t instance{},lifetime{},camera{};
         scene_source::Vector anchor;
@@ -28,7 +31,7 @@ class QmapSheets {
         Lease source;
         scene_source::ImageSource image_key,palette_key;
         Receipt pixels,palette;
-        bool solid{};
+        Fill fill{};
         std::uint64_t last{},previous{};
         Signature apron{};
         Lease result;
@@ -36,26 +39,28 @@ class QmapSheets {
     std::vector<Entry> entries_;
     std::uint64_t frame_{};
 
-    static bool solid(const Lease &t) {
+    static Fill classify(const Lease &t) {
         // A terminal panel may have a clear suffix on its right/bottom.
-        // Require one filled rectangle rooted at (0,0), never a sprite,
-        // cutout with holes or signed effect. Inspect used entries only.
+        // Foreground contours instead need a local proof at every joint.
+        // Neither kind can contain signed effects or unknown palette data.
         const auto &palette=*t->palette;
         unsigned width=0;
-        bool ended=false;
+        bool ended=false,rectangle=true,opaque=false;
         for(unsigned y=0;y<t->height;++y) {
             unsigned filled=0;
             for(unsigned x=0;x<t->width;++x) {
                 const auto index=t->images[0]->sample(y*t->width+x);
                 const auto alpha=palette.entries[index]>>24;
-                if(!palette.valid.test(index) || alpha>128)return false;
-                if(alpha && filled++!=x)return false;
+                if(!palette.valid.test(index) || alpha>128)return Fill::none;
+                if(alpha && filled++!=x)rectangle=false;
+                if(alpha==128 && (!x || x+1==t->width || !y || y+1==t->height))opaque=true;
             }
             if(!y)width=filled;
             if(!filled)ended=true;
-            else if(ended || filled!=width)return false;
+            else if(ended || filled!=width)rectangle=false;
         }
-        return width!=0;
+        if(rectangle && width)return Fill::rectangle;
+        return opaque?Fill::contour:Fill::none;
     }
 
     static int side(float a,float b,unsigned samples,float c,float d,unsigned peer_samples) {
@@ -72,10 +77,32 @@ class QmapSheets {
     static unsigned color(const Lease &t,unsigned x,unsigned y) {
         return t->palette->entries[t->images[0]->sample(std::size_t(y)*t->width+x)];
     }
+    static Edge shared_edge(const Entry &self,const Entry &peer,unsigned side) {
+        Edge edge;
+        if(self.fill==Fill::rectangle && peer.fill==Fill::rectangle)return edge.set();
+        const auto &a=self.source,&b=peer.source;
+        const bool horizontal=side==1 || side==7;
+        const auto length=horizontal?a->width:a->height;
+        for(unsigned i=0;i<length;++i) {
+            const auto first=horizontal?color(a,i,side==1?0:a->height-1):color(a,side==3?0:a->width-1,i);
+            const auto second=horizontal?color(b,i,side==1?b->height-1:0):color(b,side==3?b->width-1:0,i);
+            if((first>>24)==128 && (second>>24)==128)edge.set(i);
+        }
+        // Each borrowed texel must belong to a complete opaque 2x2
+        // footprint. A lone contact or translucent fringe keeps its clamp.
+        return edge & ((edge<<1) | (edge>>1));
+    }
     static Lease extend(const std::array<const Entry *,9> &neighbors) {
         using namespace hw::native_image;
         const auto &self=neighbors[4]->source;
         const auto w=self->width,h=self->height;
+        std::array<Edge,9> edges{};
+        bool joined=false;
+        for(unsigned side:{1u,3u,5u,7u})if(neighbors[side]) {
+            edges[side]=shared_edge(*neighbors[4],*neighbors[side],side);
+            joined|=edges[side].any();
+        }
+        if(!joined)return {};
         auto pixels=std::make_shared<ImagePixels>();
         pixels->revision=publication_revision();
         pixels->samples.resize((w+2)*(h+2));
@@ -84,22 +111,25 @@ class QmapSheets {
             const auto sx=std::clamp(x,1u,w)-1,sy=std::clamp(y,1u,h)-1;
             unsigned value=color(self,sx,sy);
             if(col!=1 || row!=1) {
-                unsigned peer_col=col,peer_row=row;
-                auto peer=neighbors[row*3+col];
-                if(!peer && col!=1 && row!=1) {
-                    if((peer=neighbors[3+col]))peer_row=1;
-                    else if((peer=neighbors[row*3+1]))peer_col=1;
+                unsigned peer_col=edges[3+col][sy]?col:1;
+                unsigned peer_row=edges[row*3+1][sx]?row:1;
+                auto peer=neighbors[peer_row*3+peer_col];
+                if(!peer && peer_col!=1 && peer_row!=1) {
+                    peer=neighbors[3+peer_col];
+                    peer_row=1;
                 }
                 // Alpha belongs to this layer, including AREF and depth.
                 // Never import a transparent neighbor's hidden color.
-                if(peer && (value>>24)) {
+                if(peer && peer!=neighbors[4] && (value>>24)) {
                     const auto &t=peer->source;
                     // Identical sample counts are required only along a
                     // coincident axis, not across the shared edge.
                     const unsigned tx=peer_col==1 ? sx : peer_col==0 ? t->width-1 : 0;
                     const unsigned ty=peer_row==1 ? sy : peer_row==0 ? t->height-1 : 0;
                     const auto adjacent=color(t,tx,ty);
-                    if(adjacent>>24)value=(value&0xff000000u)|(adjacent&0xffffffu);
+                    if((adjacent>>24) && ((peer->fill==Fill::rectangle && neighbors[4]->fill==Fill::rectangle) ||
+                       ((value>>24)==128 && (adjacent>>24)==128)))
+                        value=(value&0xff000000u)|(adjacent&0xffffffu);
                 }
             }
             pixels->samples[y*(w+2)+x]=value;
@@ -124,7 +154,7 @@ class QmapSheets {
            ((s[7]>>24)&15u)!=5 || !t->palette || t->levels!=1 || t->palette_format ||
            !t->images[0] || t->images[0]->format!=0x13 || !d.image_source || !d.palette_source)return {};
         const auto w=t->width,h=t->height;
-        if(w<2 || h<2 || w>512 || h>512 || t->images[0]->width!=w || t->images[0]->height!=h ||
+        if(w<2 || h<2 || w>Edge{}.size() || h>Edge{}.size() || t->images[0]->width!=w || t->images[0]->height!=h ||
            *d.atlas_cell!=std::array{0,0,int(w)-1,int(h)-1})return {};
         // A flat rectangle may submit the bottom-right endpoint first.
         // Order the two references together and still require an ascending
@@ -188,17 +218,17 @@ public:
             }
             // A new placement has no past. Frame zero is itself a valid sample.
             *it={p,t,d.image_source,d.palette_source.image,pixels.receipt,palette.receipt,
-                 solid(t),d.frame,d.frame,{},{}};
+                 classify(t),d.frame,d.frame,{},{}};
         }
         it->panel=p;
         if(it->last!=d.frame){it->previous=it->last;it->last=d.frame;}
-        if(!it->solid)return;
+        if(it->fill==Fill::none)return;
         std::array<const Entry *,9> grid{};
         grid[4]=&*it;
         for(const auto &e:entries_) {
             const auto &q=e.panel;
             if(&e==&*it || (e.last!=d.frame && e.last!=it->previous) ||
-               !e.solid || !e.pixels.current() || !e.palette.current() ||
+               e.fill==Fill::none || !e.pixels.current() || !e.palette.current() ||
                p.camera!=q.camera || p.anchor!=q.anchor || p.billboard!=q.billboard ||
                p.tint!=q.tint || p.fog!=q.fog ||
                p.prim!=q.prim || p.near_z!=q.near_z || p.far_z!=q.far_z)continue;
@@ -215,10 +245,13 @@ public:
         Signature signature{};
         for(unsigned i=0;i<9;++i)if(grid[i])
             signature[i]={grid[i]->source->images[0]->revision,grid[i]->source->palette->revision};
-        if(!it->result || it->apron!=signature) {
+        // Cache a rejected contour as well. A new source or palette
+        // revision changes the signature and rechecks the affected edges.
+        if(it->apron!=signature) {
             it->result=extend(grid);
             it->apron=signature;
         }
+        if(!it->result)return;
         // Bias the continuous FST chart by one; REGION_CLAMP names all
         // physical taps, including those outside the original power of two.
         // Preserve the indexed chart's zero-alpha padding rule when its

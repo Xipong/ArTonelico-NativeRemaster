@@ -11,7 +11,8 @@ void check(bool value,const char *reason) {
 }
 
 gpu::hw::SceneWorldDraw tile(image::Registry &registry,unsigned id,unsigned w,unsigned h,
-                             float x,float y,float right,float bottom,unsigned base) {
+                             float x,float y,float right,float bottom,unsigned base,
+                             std::span<const unsigned> alpha={}) {
     gpu::hw::SceneWorldDraw draw;
     auto &source=draw.object;
     source.instance=id;source.lifetime=1;source.frame=1;
@@ -25,7 +26,7 @@ gpu::hw::SceneWorldDraw tile(image::Registry &registry,unsigned id,unsigned w,un
     std::vector<std::uint8_t> indices(w*h);
     for(unsigned i=0;i<indices.size();++i) indices[i]=i+1;
     std::array<std::uint32_t,256> entries{};
-    for(unsigned i=0;i<indices.size();++i)entries[i+1]=0x80000000u+base+i;
+    for(unsigned i=0;i<indices.size();++i)entries[i+1]=((alpha.empty()?128u:alpha[i])<<24)+base+i;
     registry.upload(source.image_source,{w,h,0x13},indices);
     registry.upload(source.palette_source.image,{256,1,0},
                     {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries});
@@ -95,8 +96,52 @@ void check_sheet(image::Registry &registry,std::array<gpu::hw::SceneWorldDraw,4>
     }
 }
 
+// A foreground layer has a clear silhouette. Only two adjacent opaque
+// pairs certify a full bilinear footprint across the common edge.
+void check_contour(image::Registry &registry,bool transpose) {
+    const unsigned w=transpose?8:4,h=transpose?4:8;
+    const auto offset=[&](unsigned x,unsigned y){return transpose?x*w+y:y*w+x;};
+    std::array<unsigned,32> a{},b{};
+    a.fill(128);b.fill(128);
+    for(unsigned x=0;x<4;++x)a[offset(x,0)]=b[offset(x,0)]=0;
+    a[offset(3,4)]=0;
+    b[offset(0,5)]=0;
+    b[offset(0,6)]=64;
+    auto left=tile(registry,35,w,h,0,0,w,h,10,a);
+    const auto other=[&](unsigned id) {
+        return tile(registry,id,w,h,transpose?0:w,transpose?h:0,transpose?w:2*w,transpose?2*h:h,160,b);
+    };
+    auto right=other(36);
+    gpu::detail::QmapSheets sheets;
+    auto cold=left;sheets.bind(cold,registry);
+    sheets.bind(right,registry);sheets.bind(left,registry);
+    check(left.native_image!=cold.native_image && right.native_image->width==w+2,"opaque foreground edge skipped");
+    const auto tap=[&](const auto &draw,unsigned x,unsigned y) {
+        return transpose?sample(draw,y,x):sample(draw,x,y);
+    };
+    for(unsigned i=0;i<8;++i) {
+        const unsigned p=offset(3,i),q=offset(0,i);
+        const unsigned src=(a[p]<<24)+10+p,dst=(b[q]<<24)+160+q;
+        const bool shared=i>=1 && i<=3;
+        check(tap(left,4,i+1)==src && tap(right,1,i+1)==dst,"changed source color or alpha");
+        check(tap(left,5,i+1)==(shared?dst:src) && tap(right,0,i+1)==(shared?src:dst),
+              "contour borrowed hidden, fractional or isolated RGB");
+    }
+    // Neither an isolated opaque texel nor a signed effect can join a sheet.
+    for(unsigned mode:{0u,1u}) {
+        b[offset(0,2)]=mode?128:0;
+        b[offset(2,2)]=mode?129:128;
+        gpu::detail::QmapSheets isolated;
+        auto neighbor=other(37+mode),fresh=cold;
+        isolated.bind(neighbor,registry);isolated.bind(fresh,registry);
+        check(fresh.native_image==cold.native_image,"uncertified foreground joined sheet");
+    }
+}
+
 int main() try {
     image::Registry registry;
+    check_contour(registry,false);
+    check_contour(registry,true);
     gpu::detail::QmapSheets sheets;
     const auto a=tile(registry,10,2,2,0,0,2,2,10);
     const auto b=tile(registry,11,4,2,2,0,6,2,40);
