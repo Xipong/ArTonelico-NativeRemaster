@@ -121,6 +121,53 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
 bool draw_recipe_heading(const Cpu &c,std::uint32_t o,const RecipeMessage &h) {
     return draw_composed_heading(c,o,h.source,h.format,h.ru,0,h.jp);
 }
+
+// 2c58fc uses a formatted category only for consumables. Follow the
+// original subtype dispatch tables to reject a stale card after scrolling.
+static unsigned item_category_operand(unsigned id) {
+    if(id<119 || id>=191 || ld16(0x896e4a)!=119 || ld16(0x896e4c)!=191 ||
+       ld16(0x896e6a)!=5 || ld32(0xa3c044)!=0x2d86f4)return 0;
+    const auto record=0x70f0a6+(id-119)*64;
+    switch(ld16(record+16)) {
+    case 0:return 0xa794c0; // recovery
+    case 2:return 0xa2d178; // field
+    case 3:return 0xa794d0; // cards
+    case 1:break;
+    default:return 0;
+    }
+    const auto subtype=ld16(record+18),effect=ld16(record);
+    if(subtype>=10)return 0;
+    switch(ld32(0xa2d184+4*subtype)) {
+    case 0x2c59c8:return 0xa2d158;
+    case 0x2c5998:return effect==76?0xa2d158:0xa794c0;
+    case 0x2c59ec:
+        if(effect>=33)return 0xa2d168;
+        switch(ld32(0xa2d1ac+4*effect)) {
+        case 0x2c5a14:return 0xa794c8;
+        case 0x2c5a38:return 0xa2d168;
+        }
+    }
+    return 0;
+}
+
+bool begin_item_category(const Cpu &c,unsigned o) {
+    constexpr unsigned widget=0x421e30,format=0xa2d128;
+    if(c.r[21].w[0]!=widget || o!=c.r[29].w[0]+656 || state.mode!=at1_text::Mode::present)return false;
+    const auto detail=item_detail_owner(c),source=detail+116;
+    if(!detail || ld32(widget)!=0xc265b0 || ld32(widget+4)!=0x00700063 || ld32(widget+12)!=16 ||
+       ld32(widget+24)!=source || ld32(o)!=source || ld32(0x890f04)!=format ||
+       ld32(0x2c5a9c)!=0x0c0f5a46 || ld32(0x2c5ab0)!=0xadcf0528)return false;
+    const auto row=find_source(format),operand=find_source(item_category_operand(ld16(detail+100)));
+    if(row==state.targets.size() || operand==state.targets.size())return false;
+    const auto &f=state.targets[row],&name=state.targets[operand];
+    if(f.external || f.format!=1 || name.external || name.format || !name.controls.empty() ||
+       !equal(f.source,f.original) || !equal(name.source,name.original))return false;
+    const std::array jp{&name.original},ru{&name.target};
+    const auto original=recipe_expand(f.original,jp,128);
+    if(original.empty() || !equal(source,original))return false;
+    return draw_composed_heading(c,o,source,row,recipe_expand(f.target,ru,511),160*16,original);
+}
+
 bool begin_recipe_heading(const Cpu &c,std::uint32_t o) {
     if(!state.heading_ready || c.r[31].w[0]!=0x117640 || c.r[21].w[0]!=0x427e60)return false;
     const auto sp=c.r[29].w[0];const auto &h=state.heading;
@@ -253,6 +300,96 @@ std::size_t take_salon_price(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru) {
     const auto &t=state.targets[witness.row];
     if(!equal(t.source,t.original))return none;
     jp=std::move(witness.jp);ru=std::move(witness.ru);return witness.row;
+}
+
+// Rirura formats an offer at SP, then immediately passes it to 13f3c0.
+// The popup prologue saves the number pointer, format, count and menu
+// owner (s0..s3). All four operands are still live at the stock copy.
+std::size_t take_procurement_copy(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru) {
+    const auto none=state.targets.size();
+    const auto sp=c.r[29].w[0];
+    if(source!=sp+128 || !span(sp,128+320) || !copy_frame(c) ||
+       ld64(sp+104)!=0x13f3d8 || ld64(sp+112)!=0x2daa4c ||
+       ld32(0x2da9fc)!=0x0c04c9fd || ld32(0x2daa0c)!=0x0c0f5a46 ||
+       ld32(0x2daa44)!=0x0c04fcf0 || ld64(sp+32)!=source+256)return none;
+    const auto owner=ld64(sp+56),format=ld64(sp+40);
+    if(owner>=kRamSize || !span(unsigned(owner),1038) || ld16(owner+1036)!=0)return none;
+    const auto at=std::ranges::find(procurement_formats,format);
+    if(at==procurement_formats.end() || ld32(0x896f28+4*(at-procurement_formats.begin()))!=format)return none;
+    const auto row=find_source(*at);
+    if(row==none)return none;
+    const auto &t=state.targets[row];
+    if(t.external || t.format!=1 || !equal(t.source,t.original))return none;
+    // 1846f0 selects four counts from 6ed650. Their sum ranges from 1 to 13.
+    const auto count=recipe_number(source+256,2);
+    if(count.empty() || count.front()!=0x82 || count[1]==0x4f)return none;
+    unsigned value=0;
+    for(std::size_t i=1;i<count.size();i+=2)value=10*value+count[i]-0x4f;
+    if(value>13 || value!=ld64(sp+48))return none;
+    const std::array<const Bytes*,1> slots{&count};
+    auto original=recipe_expand(t.original,slots,234);
+    if(original.empty() || !equal(source,original))return none;
+    auto translated=recipe_expand(t.target,slots,4096);
+    if(translated.empty())return none;
+    jp=std::move(original);ru=std::move(translated);return row;
+}
+
+// 30894c builds a list in the caller's stack frame, then formats the
+// actor and that list into the result object's popup buffer. Mode 11
+// displays it synchronously, while both original buffers are still live.
+std::size_t take_learned_skills(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru) {
+    const auto none=state.targets.size();
+    const auto sp=c.r[29].w[0];
+    if(!span(sp,192+256) || ld64(sp+104)!=0x13f408 || ld64(sp+112)!=0x308ccc ||
+       ld64(sp+136)!=0x13cca4 || ld64(sp+176)!=0x308a48 || !copy_frame(c) ||
+       ld32(0x3089c0)!=0x0c0f5a46 || ld32(0x3089f4)!=0x0c0f5a46 ||
+       ld32(0x308a34)!=0x0c0f5a46 || ld32(0x308a40)!=0x0c04f30e ||
+       ld32(0x13cc9c)!=0x01e0f809 || ld32(0x308cc4)!=0x0c04fcf9)return none;
+    const auto owner=ld64(sp+160),actor=ld64(sp+72),level=ld64(sp+152);
+    if(owner>=kRamSize || !span(unsigned(owner),58657+234) || source!=owner+58657 ||
+       ld64(sp+128)!=owner || ld32(owner+8)!=owner || ld16(owner)!=11 ||
+       ld32(owner+32+11*4)!=0x308c90 || actor>=8 || level>100)return none;
+    const unsigned skills=0xd03c70+228*unsigned(actor)+88;
+    if(ld64(sp+168)!=skills)return none;
+
+    // Reuse the catalog's exact C-string identities for every operand.
+    // Rebuild both languages in parallel. No guest text is replaced here.
+    auto lookup=[](unsigned address,unsigned slots)->const Target * {
+        const auto row=find_source(address);
+        if(row==state.targets.size())return nullptr;
+        const auto &t=state.targets[row];
+        if(t.external || t.format!=slots || !equal(address,t.original) ||
+           (!slots && !t.controls.empty()))return nullptr;
+        return &t;
+    };
+    const auto *person=lookup(ld32(0x6f2028+4*unsigned(actor)),0);
+    const auto *message=lookup(learned_skills,2);
+    if(!person || !message)return none;
+    Bytes original,list;
+    for(unsigned slot=skills;slot<skills+9*12;slot+=12) {
+        const auto id=ld16(slot);
+        const auto record=ld32(slot+4);
+        if(!record || (id&0x8000) || ld8(slot+8))continue;
+        if(id>=309 || record!=0x6e64a0+24u*id)return none;
+        if(std::int16_t(ld16(record+8))>int(level))continue;
+        const auto alternate=ld32(record+4);
+        if(!span(alternate,1))return none;
+        const auto *name=lookup(ld8(alternate)?alternate:ld32(record),0);
+        const bool first=original.empty();
+        const auto *format=lookup(first?first_skill:next_skill,first?1:2);
+        if(!format || !name)return none;
+        const std::array<const Bytes*,2> args{&original,&name->original},translated{&list,&name->target};
+        original=recipe_expand(format->original,std::span(args).subspan(first?1:0),256);
+        list=recipe_expand(format->target,std::span(translated).subspan(first?1:0),4096);
+        if(original.empty() || list.empty())return none;
+    }
+    if(original.empty() || !equal(sp+192,original))return none;
+    const std::array<const Bytes*,2> args{&person->original,&original},translated{&person->target,&list};
+    auto expanded=recipe_expand(message->original,args,234);
+    if(expanded.empty() || !equal(source,expanded))return none;
+    auto replacement=recipe_expand(message->target,translated,4096);
+    if(replacement.empty())return none;
+    jp=std::move(expanded);ru=std::move(replacement);return find_source(learned_skills);
 }
 
 std::size_t take_recipe_copy(const Cpu &c,std::uint32_t source,Bytes &jp,Bytes &ru) {
@@ -564,13 +701,12 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
     const auto *scratch=ram_access_range(draw.pointer,draw.target.size());
     state.composed_saved.assign(scratch,scratch+draw.target.size());
     state.scopes.push_back(scope);
-    // The source-proven recipe formatter owns a type-16 caption, not an
-    // inventory or reward row. Apply the same stock-anchor correction as for
-    // static text after saving the scope and before publishing the glyphs.
+    // Center Type 16 captions with the fitted cell. Retain the original
+    // cell in the scope so the stock epilogue restores both cell and anchor.
+    if(scope.caption_cell)st16(o+22,cell);
     if(!original.empty())(void)fit_centered_widget(c,draw,original,state.scopes.back());
     copy_to_ram(draw.pointer,draw.target.data(),draw.target.size());
     st32(o,draw.pointer);
-    if(scope.caption_cell)st16(o+22,cell);
     state.composed_draw=std::move(draw);++stats.draws;++stats.matched;state.targets[row].seen=true;
     return true;
 }

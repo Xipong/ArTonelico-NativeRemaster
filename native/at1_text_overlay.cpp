@@ -127,7 +127,9 @@ struct Target {
     Bytes replacement;
     ChoiceLiteral literal;
     bool virtual_ascii{}; // text contains glyphs from the translation atlas
+    bool copied_prose{}; // authenticated popup, still using the interface control grammar
     bool is_choice() const {return (ordinal&0x80000000u)!=0;}
+    bool is_prose() const {return !is_choice() && (grammar==Grammar::dialogue || copied_prose);}
     unsigned group() const {return (ordinal>>16)&0x7fffu;}
     unsigned option() const {return ordinal&0xffffu;}
     std::string id() const { return "Event/"+std::to_string(event)+".evd:"+(is_choice()?"choice/"+std::to_string(group())+"/"+std::to_string(option()):"dialogue/"+std::to_string(ordinal)); }
@@ -484,14 +486,14 @@ char32_t borrowed_prose_punctuation(std::uint16_t pair) {
     }
 }
 
-// Both the story compiler and loose editor encode «» as CP932 8167/8168.
+// The story and UI compilers and loose editor encode «» as CP932 8167/8168.
 // That pair normally selects full-width retail tiles, forcing *all* glyphs
 // in the translated balloon down the stock path. Give paired quotes their
 // own proportional cache keys only in otherwise owned Russian prose. Leave
 // source bytes, control offsets and the number of reveal operations intact.
 void prepare_prose_quotes(Target &target) {
     auto &b=target.replacement;
-    if(target.is_choice() || target.grammar!=Grammar::dialogue ||
+    if(!target.is_prose() ||
        std::find(b.begin(),b.end(),0x81)==b.end())return;
     std::vector<std::size_t> offsets;
     bool cyrillic=false,open=false;
@@ -500,6 +502,7 @@ void prepare_prose_quotes(Target &target) {
             const std::string_view tail(reinterpret_cast<const char*>(b.data()+i),b.size()-i);
             const auto token=at1_story_controls::ink_control(tail,target.grammar);
             if(token) {
+                if(token.kind==at1_story_controls::Kind::spacing)return;
                 i+=token.consumed;
                 continue;
             }
@@ -544,7 +547,7 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     auto cell_width=std::uint32_t(s.d);
     const auto &b=target.replacement;
     bool alternate_font=false;
-    bool russian_prose=target.grammar==Grammar::dialogue, has_cyrillic=false;
+    bool russian_prose=target.is_prose(), has_cyrillic=false;
     for(std::size_t i=0;i+1<b.size();){
         if(auto token=story_alternate(b,i,target.grammar)){
             const auto metric=at1_story_controls::measure_alternate_font(token,ld16(text+174),s.d);
@@ -647,14 +650,17 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     flow::mark_russian_links(measured,decode);
     flow::Layout planned;
     std::uint32_t layout_width{};
-    const auto attempt=[&](std::uint32_t available) {
-        layout_width=available;
-        const auto error=flow::plan(b,measured,available,planned,flow::Wrap::dialogue,line_limit);
+    const auto fit=[&](std::uint32_t available,flow::Layout &result,unsigned rows) {
+        const auto error=flow::plan(b,measured,available,result,flow::Wrap::dialogue,rows);
         // Keep full text at the same width when a phrase cannot fit or the
         // extra line would overflow the original balloon or its byte budget.
         if(error==flow::Error::width || error==flow::Error::lines || error==flow::Error::bytes)
-            return flow::plan(b,measured,available,planned,flow::Wrap::greedy,line_limit);
+            return flow::plan(b,measured,available,result,flow::Wrap::greedy,rows);
         return error;
+    };
+    const auto attempt=[&](std::uint32_t available) {
+        layout_width=available;
+        return fit(available,planned,line_limit);
     };
     const auto nominal_width=std::uint32_t(width);
     auto error=attempt(nominal_width);
@@ -675,10 +681,12 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     require(error!=flow::Error::lines || !common,"translated dialogue exceeds the common balloon safe area; split the reply or shorten its lines");
     require(error==flow::Error::none,flow::message(error));
     if(russian_prose && has_cyrillic && planned.lines>1) {
+        flow::Layout candidate;
+        const auto prose_cap=std::min(nominal_width+std::min(unsigned(s.d),nominal_width/10u),
+                                      std::uint32_t(width_limit));
         // Keep the admitted row count; on an unsplittable phrase keep the
         // proven original plan unchanged.
         flow::mark_dialogue_prose(measured,decode);
-        flow::Layout candidate;
         const auto reflow=[&](std::uint32_t available) {
             return flow::plan(b,measured,available,candidate,flow::Wrap::dialogue_prose,planned.lines)
                 ==flow::Error::none;
@@ -698,7 +706,21 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
                 s.adaptive_width_extra=std::uint16_t(cap-nominal_width);
             }
         }
-        if(!s.adaptive_width_extra && reflow(layout_width)) {
+        // A word just wider than the nominal box forces the emergency
+        // splitter. The prose solver cannot accept that cut, so give the
+        // whole word the same bounded room as an orphan before reflow.
+        // As at nominal width, a short preposition may need to stay on
+        // the previous row so the next word can fit intact.
+        const bool fit_word=!s.adaptive_width_extra && common && layout_width==nominal_width &&
+            planned.split_word && prose_cap>nominal_width &&
+            fit(prose_cap,candidate,planned.lines)==flow::Error::none &&
+            !candidate.split_word;
+        if(fit_word) {
+            planned=std::move(candidate);
+            layout_width=prose_cap;
+            s.adaptive_width_extra=std::uint16_t(prose_cap-nominal_width);
+        }
+        if((!s.adaptive_width_extra || fit_word) && reflow(layout_width)) {
             planned=std::move(candidate);
             // Give an awkward automatic cut or orphan line at most one extra
             // cell (and never >10%), not more rows or a different paragraph height.
@@ -706,11 +728,9 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
             // common frame we know how to keep, with its chrome, in view.
             // A plan already widened for vertical fit is left alone.
             if(common && layout_width==nominal_width && (planned.prose_weak_breaks || planned.prose_short_fragments)) {
-                const auto cap=std::min(nominal_width+std::min(unsigned(s.d),nominal_width/10u),
-                                        std::uint32_t(width_limit));
                 const auto step=std::max(1u,unsigned(s.d)/4u);
-                for(auto available=nominal_width;available<cap;) {
-                    available=std::min(available+step,cap);
+                for(auto available=nominal_width;available<prose_cap;) {
+                    available=std::min(available+step,prose_cap);
                     if(!reflow(available) || candidate.prose_weak_breaks>planned.prose_weak_breaks ||
                        candidate.prose_short_fragments>planned.prose_short_fragments ||
                        (candidate.prose_weak_breaks==planned.prose_weak_breaks &&
@@ -1280,7 +1300,13 @@ bool present_external_dialogue(Cpu &c,std::uint32_t source,std::span<const std::
             controls_source.insert(controls_source.end(),at+save_console_wordmark.size(),original.end());
             target.original=controls_source;
         }
-        validate_target(target,config.font);planned=plan_layout(target,slot+64);
+        validate_target(target,config.font);
+        // A validated ELF message now belongs to a dialogue balloon. Apply
+        // typography only to this private copy, after checking the original
+        // UI controls. Receipts, pickups and save status keep their grammar.
+        target.copied_prose=origin==CopyOrigin::elf_ui;
+        if(config.virtual_ascii)prepare_prose_quotes(target);
+        planned=plan_layout(target,slot+64);
     } catch(const std::exception &e){error=e.what();return false;}
     // From this point, never catch a fatal partial allocator execution.
     if(!ensure_external_text_blob(c,0x13f2e8,error))return false;

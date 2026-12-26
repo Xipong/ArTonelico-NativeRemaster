@@ -261,7 +261,11 @@ inline std::optional<Plan> prepare(const Cpu &c) {
     draw.frame=::at1::hud_source::source_frame();
     draw.epoch=::at1::hud_source::epoch.load(std::memory_order_acquire);
     if (!draw.frame || !draw.epoch) return {};
-    draw.wide=at1_widescreen::session().native_ui_active();
+    // The native UI stays bound when a resize restores the 4:3 aperture.
+    // Keep the submitted row's spacing tied to its source frame.
+    const auto x_scale=::at1::camera::active_x_scale();
+    draw.wide=at1_widescreen::session().native_ui_active() &&
+              x_scale>0.f && x_scale<::at1::camera::classic_x_scale;
     // The list's exact sprite descriptors select texture-manager record 785.
     // Its named image and versioned palette must already be published. A
     // replacement or palette animation passes through its native image owner.
@@ -295,7 +299,7 @@ inline std::optional<Plan> prepare(const Cpu &c) {
         numbers::PercentAnchor placement{};
         if (draw.wide && at1_battle_hud::burst_panel_enabled())
             if (const auto party=at1_battle_hud::burst_panel_party(sp,d))
-                placement={*party,draw.frame,draw.epoch,::at1::camera::active_x_scale()};
+                placement={*party,draw.frame,draw.epoch,x_scale};
         row=numbers::percentage(*current,placement);
     } else {
         const auto maximum=field(d+96);

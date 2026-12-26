@@ -61,7 +61,7 @@ def test_field_world_projection_consumer(tmp_path):
     markers = ['typed world matrix matches original composer; per-object basis, stale sample, watcher and cut guards pass']
     if elf:
         markers.append('battle stage decor: 278 retail placements and full author capacity, ordered draws and lifetime PASS')
-        markers.append('retail panorama catalog: 70 stage rows, 33 type-50 rosters, 23 complete tiled bands including 3 unordered and 1 multi-row PASS')
+        markers.append('retail panorama catalog: 70 stage rows, 33 type-50 rosters, 23 complete tiled bands including 3 unordered and 1 multi-row, 2 layered, 2 lapped PASS')
     run_native(program.build(tmp_path / 'field-world-projection'), *((elf,) if elf else ()),
                drop_prefixes=('AT1_EXPERIMENTAL_MAP_',), expect=markers)
 

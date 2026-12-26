@@ -49,7 +49,8 @@ bool observe(Cpu &c,std::uint32_t pc) {
     }
     if(pc!=0x132af0 && pc!=0x13233c)return false;
     auto o=object(c,pc);if(!span(o,180))return false;
-    if(pc==0x13233c && (begin_reward_heading(c,o) || begin_song_description(c,o) || begin_crafting_heading(c,o) || begin_recipe_heading(c,o)))return false;
+    if(pc==0x13233c && (begin_reward_heading(c,o) || begin_song_description(c,o) ||
+       begin_crafting_heading(c,o) || begin_recipe_heading(c,o) || begin_item_category(c,o)))return false;
     if(state.mode==at1_text::Mode::present)if(auto *b=find_copy(o)) {
         require(binding() && c.r[28].w[0]==0xa7ea70 && state.scopes.size()<64,
             "published UI copied-dialogue consumer binding drift; terminate session");

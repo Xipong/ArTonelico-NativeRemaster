@@ -13,8 +13,8 @@ sys.path.insert(0, str(ROOT / 'tests'))
 from aot_slices import text_hooks, unit_file
 from native_ui_text_build import ui_text_sources
 from native_fixture_build import NativeProgram
-UNITS = ('0003', '0004', '0005', '0006', '000C', '000F', '0021', '0022', '0026', '0027',
-         '0071', '0075', '0076', '0087', '0088',
+UNITS = ('0003', '0004', '0005', '0006', '000C', '000F', '0020', '0021', '0022', '0026', '0027',
+         '0071', '0075', '0076', '0082', '0087', '0088',
          '00B4', '00B5', '00B6', '00B7')
 
 
@@ -52,9 +52,14 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
     # Stop before applying money. The popup test controls the chosen free
     # slot and geometry, then runs the actual strcpy and publication hooks.
     sources['0026'] = insert(sources['0026'], 0x19bf0c, 'c.pc = 0x19bf0c; return;')
-    sources['000F'] = insert(sources['000F'], 0x13ed88,
-        'c.r[29].w[0] -= 112; st64(c.r[29].w[0]+104,c.r[31].d[0]); '
-        'c.r[17].w[0] = 0xc3fb98; c.r[30].d[0] = c.r[4].d[0]; c.pc = 0x13f2ac; return;')
+    # Keep the original frame and saved operands. Bypass slot selection
+    # only after the popup has saved all four procurement arguments.
+    sources['000F'] = insert(sources['000F'], 0x13edf8,
+        'c.r[17].w[0] = 0xc3fb98; c.pc = 0x13f2ac; return;')
+    # Keep the skill list, mode switch and confirmation wrapper intact.
+    # The fixture has already cleared the previous popup for this call.
+    sources['000F'] = insert(sources['000F'], 0x13e4c0,
+        'if (c.r[31].w[0] == 0x308ca4) { c.pc = 0x308ca4; return; }')
     for pc in (0x13233c, 0x1324fc, 0x132af0, 0x132e34, 0x1321d4, 0x132cd8, 0x132c0c):
         hooks = (text_hooks(pc) if pc in (0x1321d4, 0x132cd8) else
                  [f'if (ps2::at1_ui_text::observe(c, 0x{pc:x})) return;'])
@@ -84,7 +89,8 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
     stub = tmp_path / 'omitted.cpp'
     stub.write_text('#include "units.hpp"\n#include <stdexcept>\nnamespace gen {\n' + ''.join(
         f'void unit_{unit}(ps2::Cpu &c, unsigned entry, unsigned) {{ throw std::runtime_error("omitted unit {unit} entry " + std::to_string(entry) + " at return " + std::to_string(c.r[31].w[0])); }}\n'
-        for unit in sorted(omitted)) + '}\n')
+        for unit in sorted(omitted)) + '}\n'
+        'namespace ps2 { void ctc2(Cpu &, unsigned, unsigned) { throw std::runtime_error("unexpected COP2 write"); } }\n')
     binary = tmp_path / 'reward-and-rest'
     native = ROOT / 'native'
     runtime = ROOT / 'upstream/runtime/runtime'

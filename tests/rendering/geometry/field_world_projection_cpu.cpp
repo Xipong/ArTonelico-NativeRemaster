@@ -6,6 +6,7 @@
 #include "at1_scene_lists.hpp"
 #include "at1_room_objects_source.hpp"
 #include <cassert>
+#include <climits>
 #include <cstdio>
 #include <fstream>
 #define AT1_FIXTURE_ABORT_MMIO
@@ -236,6 +237,29 @@ void exercise_stage_environment(unsigned context) {
     st32(source+96,0);
     assert(draw_list(panorama,decor,0x1ddaac)->back()->panorama_edge==scene_source::PanoramaEdge::right);
     assert(draw_list(panorama,backdrop,0x12fbd4)->front()->panorama_edge==scene_source::PanoramaEdge::none);
+    // At the guest recursion limit the list has already unwound when the
+    // fan runs. Suspend its palette call once more before the first draw.
+    const auto resume_fan=[&](unsigned caller,bool break_band) {
+        constexpr unsigned item=0x1d0000;
+        const auto mesh=panorama+env::record_bytes+16;
+        Cpu exec{};set32(exec.r[29],item);set32(exec.r[31],0x15ab60);
+        set32(exec.r[4],context);set32(exec.r[5],mesh);set32(exec.r[16],mesh-16);
+        st64(item+384,decor.resume);st64(item+400+16,caller);
+        const auto before=field_draws.size();
+        render_field_direct(exec,decor_fan.entry,kMaxDepth,decor_fan);
+        assert(exec.pc==0x10e194 && exec.r[31].w[0]==decor_fan.clut && field_draws.size()==before);
+        if(break_band)st32(source+96,material);
+        render_field_direct(exec,decor_fan.clut,0,decor_fan);
+        assert(exec.pc==0x15ab60 && exec.r[29].w[0]==item && field_draws.size()==before+1);
+        if(break_band)st32(source+96,0);
+        field_draws.pop_back();
+        return field_placements.back();
+    };
+    const auto right=resume_fan(0x1ddaac,false);
+    assert(right->panorama_edge==scene_source::PanoramaEdge::right);
+    assert(resume_fan(0x1ddaac,true)->panorama_edge==scene_source::PanoramaEdge::none);
+    assert(resume_fan(0x1dd904,false)->panorama_edge==scene_source::PanoramaEdge::none);
+    assert(resume_fan(0x1ddaac,false)->panorama_edge==right->panorama_edge);
     assert(draw_list(decor_list,decor,0x1dd904)->size()==1);
     st32(context+1152,1);
     const scene_source::Vector origin{1,2,3,1},normal{1,0,0,0};
@@ -499,7 +523,7 @@ void exercise_retail_panorama_catalog(std::span<const std::uint8_t> elf) {
     struct Panel {int left,right,top,bottom;unsigned descriptor,image,slot;};
     const auto w=ld32(0xa77ce4);
     st32(0xa77ce4,std::bit_cast<unsigned>(1.f));
-    unsigned pure=0,continuous=0,unordered=0,stacked=0;
+    unsigned pure=0,continuous=0,unordered=0,stacked=0,layered=0,lapped=0;
     for(unsigned i=0;i<70;++i) {
         const auto first=load<unsigned>(retail_at(table+i*352+28,4).data());
         if(!first)continue;
@@ -628,6 +652,70 @@ void exercise_retail_panorama_catalog(std::span<const std::uint8_t> elf) {
                     env::StageLists::refresh_panorama(*roster);check();
                 }
             }
+        } else if(std::ranges::all_of(panels,[&](const Panel &p){
+            return p.top==min_y && p.bottom==max_y && p.right-p.left==panels[0].right-panels[0].left;
+        }) && panels.size()>2) {
+            // Count coverage at every source column without relying on paint
+            // order. Each joint has a separate interval of double coverage.
+            unsigned joints=0,previous=0;
+            for(int x=min_x;x<max_x;++x) {
+                const auto n=std::ranges::count_if(panels,[&](const Panel &p){return p.left<=x && x<p.right;});
+                assert(n==1 || n==2);
+                joints+=n==2 && previous==1;
+                previous=unsigned(n);
+            }
+            assert(previous==1 && joints+1==panels.size());
+            const auto check=[&] {
+                for(unsigned j=0;j<panels.size();++j) {
+                    const auto &p=panels[j];
+                    assert(roster->placements[j].panorama==(p.left==min_x ? Edge::left :
+                           p.right==max_x ? Edge::right : Edge::none));
+                }
+            };
+            check();
+            // Move the entire second panel. A gap or a duplicate must
+            // invalidate its neighbour's edge even if that panel is unchanged.
+            const auto &p=sorted[1];
+            const auto record=base+(p.descriptor-first)/48*env::record_bytes+192;
+            const auto move=[&](int left) {
+                for(unsigned v=0;v<4;++v) {
+                    const auto x=left+((v==1 || v==2)?p.right-p.left:0);
+                    st32(record+16*v,std::bit_cast<unsigned>(float(x)));
+                }
+                env::StageLists::refresh_panorama(*roster);
+            };
+            for(const auto x:{min_x,sorted[0].right+1}) {
+                move(x);
+                assert(roster->placements.front().panorama==Edge::left);
+                for(unsigned j=1;j<panels.size();++j)assert(roster->placements[j].panorama==Edge::none);
+                move(p.left);check();
+            }
+            ++lapped;
+        } else if(std::ranges::all_of(panels,[&](const Panel &p){return p.top==min_y || p.bottom==max_y;}) &&
+                  std::ranges::any_of(panels,[&](const Panel &p){return p.top==min_y && p.bottom<max_y;})) {
+            // Two overlaid strips. Prove coverage independently by summing
+            // widths in each disjoint row and locating the extreme panels.
+            struct Row {int left=INT_MAX,right=INT_MIN,top=INT_MAX,bottom=INT_MIN,width=0;};
+            std::array<Row,2> rows{};
+            for(const auto &p:panels) {
+                auto &row=rows[p.top!=min_y];
+                row.left=std::min(row.left,p.left);row.right=std::max(row.right,p.right);
+                row.top=std::min(row.top,p.top);row.bottom=std::max(row.bottom,p.bottom);
+                row.width+=p.right-p.left;
+            }
+            const auto &[upper,lower]=rows;
+            assert(upper.left<lower.left && lower.right<upper.right && lower.top<upper.bottom &&
+                   upper.bottom<lower.bottom);
+            for(unsigned j=0;j<panels.size();++j) {
+                const auto &p=panels[j];
+                const auto &row=rows[p.top!=min_y];
+                assert(row.width==row.right-row.left && p.top==row.top && p.bottom==row.bottom);
+                for(unsigned k=0;k<j;++k)if(panels[k].top==p.top)
+                    assert(panels[k].right<=p.left || p.right<=panels[k].left);
+                assert(roster->placements[j].panorama==(p.left==row.left ? Edge::left :
+                       p.right==row.right ? Edge::right : Edge::none));
+            }
+            ++layered;
         } else {
             assert(roster->placements.front().panorama==Edge::left);
             for(unsigned j=1;j<panels.size();++j)
@@ -636,8 +724,8 @@ void exercise_retail_panorama_catalog(std::span<const std::uint8_t> elf) {
         env::stage_lists.retire(stage);
     }
     st32(0xa77ce4,w);
-    assert(pure==33 && continuous==23 && unordered==3 && stacked==1);
-    std::puts("retail panorama catalog: 70 stage rows, 33 type-50 rosters, 23 complete tiled bands including 3 unordered and 1 multi-row PASS");
+    assert(pure==33 && continuous==23 && unordered==3 && stacked==1 && layered==2 && lapped==2);
+    std::puts("retail panorama catalog: 70 stage rows, 33 type-50 rosters, 23 complete tiled bands including 3 unordered and 1 multi-row, 2 layered, 2 lapped PASS");
 }
 
 void exercise_map_picture() {

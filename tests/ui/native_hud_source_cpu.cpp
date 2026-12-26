@@ -316,6 +316,30 @@ void viewport_during_present_ack() {
     check(sampling.get());
     check(window_ui::display()==resized && !window_ui::presented(10,29,17,window_ui::Layer::hud));
 }
+void sliding_result_numbers() {
+    // The lower pane's first Type 20 value ends at pane x + 312. During
+    // entry its digits can lie wholly in the extra 16:9 area.
+    constexpr unsigned sp=listsp-4352;
+    for(bool wide:{false,true}) {
+        begin(wide);
+        std::memset(g_ram+sp,0,4352+2400);
+        const auto cpu=registers(sp);
+        st64(listsp+2216,0x1163f4);st64(listsp+2256,0x323098);
+        st32(0x323090,0x0c0458ec);
+        auto projection=[&] {
+            auto draw=draw_values();
+            draw.vertices[0].x=(1728+700)*16;draw.vertices[1].x=(1728+718)*16;
+            at1_widescreen::session().hud_number_draw(cpu,draw);
+            check(!draw.hud && draw.vertices[0].x==(1728+700)*16 && draw.vertices[1].x==(1728+718)*16);
+            return draw.projection;
+        };
+        check(projection()==screen_source::Projection::source_right_edge);
+        st32(0x323090,0);
+        check(projection()==screen_source::Projection::scene);
+        st32(0x323090,0x0c0458ec);st64(listsp+2256,0x32309c);
+        check(projection()==screen_source::Projection::scene);
+    }
+}
 void native_resource_identity() {
     auto texture=draw_values().texture;check(hud::valid(texture));
     texture.palette.image={at1_tim2_transfer::kNativeSourceBit|8,1,3};texture.palette.count=16;
@@ -328,6 +352,7 @@ void native_resource_identity() {
 }
 int main() try {
     inventory_page_key_roster();
+    sliding_result_numbers();
     for(bool wide:{false,true})for(bool mp:{false,true})for(bool stretch:{false,true}) {
         const auto base=mp?hpmp:hp;
         for(unsigned piece=0;piece<9;++piece){begin(wide);pair(frame_piece(base,piece,stretch));}

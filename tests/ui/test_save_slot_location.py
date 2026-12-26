@@ -47,8 +47,9 @@ def save_slices(elf, output):
     assert renderer.count('    c.budget -= 10;') == 1
     renderer = renderer.replace('    c.budget -= 10;', '    if (save_localized) ps2::at1_ui_text::observe(c, 0x0012C320u);\n    c.budget -= 10;', 1)
     glyph_quad = part(stock, 0x12c094, 0x12c2a4)
-    # The center-aligned Type-20 arm enters at 12d70c, not the right-aligned arm.
-    timer = part(stock, 0x12d70c, 0x12d7dc)
+    # Dispatch through the actual descriptor type and the bound retail
+    # jump table. Type 20 subtracts the full measured width in the delay slot at 12d708.
+    timer = part(stock, 0x12d67c, 0x12d70c) + part(stock, 0x12d7a4, 0x12d7dc)
     digit_measure = part(source('0006'), 0x11955c, 0x1195f4)
     digit_index = part(source('000C'), 0x130618, 0x130650)
     fade = part(source('0004'), 0x1138f4, 0x113900)
@@ -88,6 +89,8 @@ def save_slices(elf, output):
         'void resume_save_glyphs(Cpu &c) {unit_000B(c,999,0); }\n'
         + 'void save_number_draw(Cpu &c,unsigned depth) {\n'
         'c.r[18]=c.r[5];c.r[19]=c.r[4];c.r[20]=c.r[6];c.f[20]=ld32(c.r[6].w[0]);\n'
+        'if(ld32(0x9857f8+4*ld16(c.r[5].w[0]+12))!=0x12d67c)'
+        'throw std::runtime_error("unexpected save number dispatch");\n'
         +timer+'L_0012D7DC: return;\n}\n}\n',
         encoding='utf-8',
     )
@@ -120,7 +123,7 @@ def save_consumer(tmp_path_factory):
 def test_all_save_locations_and_numeric_rail(save_consumer):
     result = shared.command(save_consumer)
     assert 'SAVE_LOCATION all_770=PASS both_widgets=PASS' in result.stdout
-    assert 'SAVE_TIME actual_centered_digits=PASS' in result.stdout
+    assert 'SAVE_TIME actual_right_aligned_digits=PASS' in result.stdout
     print(result.stdout)
 
 

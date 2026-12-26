@@ -351,7 +351,7 @@ int main() {try {
         st32(list,table);st32(list+4,34);st32(list+8,50);st32(list+12,1);st32(list+16,1);st32(list+24,command);
         st32(o,source);st8(o+4,16);st16(o+22,288);st16(o+24,288);st16(o+174,100);st16(o+176,100);
         st32(o+8,(1728+44)*16);st32(o+12,(1824+52)*16);st8(o+19,96);st8(o+30,8);
-        auto action=[&](float scale,unsigned root,bool valid=true) {
+        auto action=[&](float scale,unsigned root,bool valid=true,std::u32string_view expected=U"A") {
             ::at1::camera::publish_x_scale(scale);st64(list-8,root);
             Cpu c{};c.r[4].d[0]=ctx;c.r[5].d[0]=o;c.r[21].d[0]=ink;c.r[23].d[0]=ctx;
             c.r[22].d[0]=(1728+34)*16;c.r[30].d[0]=(1824+50)*16;
@@ -359,7 +359,7 @@ int main() {try {
             const auto before=submitted;drawn.clear();
             const auto initial=c;
             const auto outcome=labels::draw_menu_label(c,menu,{},{},codec);
-            if(valid)check(outcome==2 && submitted==before+1 && drawn==U"A",
+            if(valid)check(outcome==2 && submitted==before+1 && drawn==expected,
                            "localized action was not painted exactly once");
             else check(!outcome && submitted==before && drawn.empty() &&
                        std::memcmp(&c,&initial,sizeof c)==0,"incoherent choice plate reached label draw");
@@ -376,6 +376,60 @@ int main() {try {
               (*wide.wide_origin)[1]==wide.y,"localized action diverged from plate/pointer dock");
         check(classic.x==wide.x && classic.y==wide.y && classic.rgba==wide.rgba &&
               classic.rgba==other.rgba,"placement changed ink or source origin");
+        // A newly available field command moves this item to the next
+        // ordinal. The same template must retain its authored action ID.
+        st32(list+12,2);st64(sp+2232,1);
+        st32(command+8,0x00030003);st32(command+12,source);
+        const auto reordered=action(.75f,0x2bf688);
+        check(classic.visual_owner==wide.visual_owner && wide.visual_owner==reordered.visual_owner &&
+              classic.visual_owner==ui::VisualOwner{ui::VisualProducer::menu_label,ink,1},
+              "field action lost its identity on the real shared widget");
+        // Field overrides follow the source ID even when a new row has
+        // moved it to ordinal 1. Another selector reusing the same table
+        // and source must continue to use its original translation.
+        labels::parse_label_edits("AT1-NATIVE-LABELS-1\nfield.4=BB\nfield.5=C\n");
+        const auto edited=action(.75f,0x2bf688,true,U"BB");
+        check(edited.width>wide.width && edited.visual_owner==reordered.visual_owner &&
+              edited.wide_origin==wide.wide_origin && action(1.f,0x2bf688,true,U"BB").rgba==edited.rgba,
+              "field edit lost its ink, identity or dock");
+        action(.75f,0x2bf68c);
+        labels::state.configured=false;
+        action(.75f,0x2bf688,true,U"BB");
+        action(.75f,0x2bf68c,false);
+        st8(source+1,0x41);
+        action(.75f,0x2bf688,false);
+        st8(source+1,0x40);
+        labels::state.configured=true;
+        labels::parse_label_edits("AT1-NATIVE-LABELS-1\nfield.4=猫\n");
+        check(action(.75f,0x2bf688).rgba==wide.rgba,"missing edit glyph lost the catalog caption");
+        labels::parse_label_edits("AT1-NATIVE-LABELS-1\nfield.4=123456789\n");
+        action(1.f,0x2bf688); // exceeds this widget's live limit
+        labels::parse_label_edits("AT1-NATIVE-LABELS-1\n");
+        labels::state.configured=false;
+        action(1.f,0x2bf688,false); // untouched native JP fallback
+        labels::state.configured=true;
+        // The same caption is used on narrow and expanded 23px action
+        // plates. Both orders must behave exactly like a cold draw.
+        check(labels::label_renderer.bind(+[](char32_t,ui::HighGlyph &tile,int &advance) {
+            tile.fill(255);advance=96;return true;
+        },76),"bind test action font");
+        labels::label_font=labels::bundled_label_glyph;
+        const auto cached=action(1.f,0x2bf688,true,U"");
+        labels::parse_label_edits("AT1-NATIVE-LABELS-1\nfield.4=BB\n");
+        check(action(.75f,0x2bf688,true,U"").width==2*cached.width &&
+              action(.75f,0x2bf68c,true,U"").rgba==cached.rgba,
+              "cached field edit leaked between selectors");
+        labels::parse_label_edits("AT1-NATIVE-LABELS-1\n");
+        check(action(.75f,0x2bf688,true,U"").rgba==cached.rgba,
+              "cached edited caption survived removal");
+        for(int width:{323,170,323,170}) {
+            ui::Canvas ink;
+            check(labels::prepare_label(U"Текущая цель",ui::LabelRole::inventory_translation,
+                      44*16,52*16,{44,50,44+width,73},0,96,ink) &&
+                  ink.width==(width==323?216u:168u) && ink.x==44,
+                  "cached action failed to refit to the current plate");
+        }
+        labels::label_font=glyph;
     }
     {
         // Each live craft heading has a different formatter and widget but

@@ -2780,6 +2780,66 @@ void actor_placements() {
     assert(at1_geometry::world_placement_batch_submit.load()(ee,0,roster,camera,93));
     drain_commands();
     assert(gpu::drawn.tint==second->tint && gpu::drawn.anchor==second->anchor && recorded.size()==4);
+
+    // Battle bodies use ordered parts, sometimes split by a material callback.
+    // Their matrix camera can stay unchanged for many ticks. The actor moves
+    // on EE time, while each part's already modulated tint belongs to its cel.
+    const auto ordered=at1_geometry::world_ordered_part_submit.load();
+    const auto finish=at1_geometry::finish_world_placements.load();
+    gpu::observe_retained=true;
+    part.source.kind=scene_source::actor_sprite;
+    part.billboard=pose.billboard;
+    part.actor_opacity=128;
+    const auto body=[&](unsigned address,float x,std::uint64_t life,bool split=false) {
+        part.anchor={x,0,0,1};
+        part.lifetime=life;
+        for(unsigned i=0;i<2;++i) {
+            part.instance=part.resource=(std::uint64_t(0x42482000u+i)<<32)|address;
+            part.actor_local_revision=fixture_frame*2+i;
+            part.tint=i ? 0x40706050u : 0x80203040u;
+            assert(ordered(ee,address,std::make_shared<const scene_source::WorldDraw>(part),camera,fixture_frame));
+            if(split && !i)finish();
+        }
+        finish();
+        return scene_source::source_time_ns(ps2::now(),kEeClock);
+    };
+    const auto a=body(100,10,1);
+    body(200,40,2);
+    ++fixture_frame;
+    ++sample.sample; // another publication within the same camera generation
+    camera=std::make_shared<const scene_source::Camera>(sample);
+    const auto b=body(100,18,1,true);
+    body(200,20,2);
+    drain_commands();
+    const auto &states=gpu::retained_cameras;
+    assert(states.size()==8 && states[4]==states[5] && states[6]==states[7]);
+    const auto position=[&](unsigned row,std::int64_t time) {
+        auto draw=gpu::drawn;
+        draw.placement_visual=states.at(row);
+        draw.tint=0x40706050u;
+        const auto sampled=visual_state::evaluate(draw,time);
+        assert(sampled.tint==draw.tint);
+        return sampled.anchor[0];
+    };
+    // The second publication is active. Sample the preceding source tick
+    // at 120 Hz, then request the exact source endpoint without interpolation.
+    host_presentation::VisualClock clock;
+    const auto host=host_presentation::VisualClock::Clock::time_point(std::chrono::seconds(1));
+    clock.publish(1,b,1'000'000'000,b-a);
+    assert(position(4,clock.sample(host).time_ns)==10);
+    const auto half=host+std::chrono::nanoseconds((b-a)/2);
+    const auto mid=clock.sample(half).time_ns;
+    assert(std::abs(position(5,mid)-14)<1e-5f && std::abs(position(6,mid)-30)<1e-5f);
+    assert(position(4,clock.sample(half,false).time_ns)==18);
+    ++fixture_frame;
+    body(100,50,3);
+    ++sample.generation;
+    ++sample.sample;
+    camera=std::make_shared<const scene_source::Camera>(sample);
+    const auto c=body(200,70,2);
+    drain_commands();
+    assert(position(8,(b+c)/2)==50); // fresh occupant, no trajectory from the old allocation
+    assert(position(10,c-1)==20 && position(10,c)==70); // cut with the matrix camera
 }
 
 void shared_placement_inputs() {

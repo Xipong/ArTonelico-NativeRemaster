@@ -135,17 +135,21 @@ bool skill_card_draw(const Cpu &c,unsigned object) {
         ld32(object+12)==c.r[30].w[0]+83*16 &&
         stock_description_style(object,18,6,9);
 }
-// Field Items mode 0, not the neighboring item preview, list name or
-// category. Four authored 22px rows before the next text field at y=243.
-bool items_card_draw(const Cpu &c,unsigned object) {
-    constexpr unsigned descriptor=0x421ec0,widgets=0x421920;
+// In Field Items mode 0 the body and category belong to the same detail.
+unsigned item_detail_owner(const Cpu &c) {
+    constexpr unsigned widgets=0x421920;
     const auto sp=c.r[29].w[0];
-    if((sp&15u) || !span(sp,2448) || object!=sp+464 || c.r[31].w[0]!=0x117640 || c.r[21].w[0]!=descriptor ||
+    if((sp&15u) || !span(sp,2448) || c.r[31].w[0]!=0x117640 ||
        ld32(sp+2216)!=0x1163f4 || ld32(sp+2256)!=0x11907c || ld32(sp+2272)!=0x11e4e8 ||
-       ld32(sp+2304)!=0x11e430 || ld32(sp+2336)!=0x2c6368 || ld32(sp+2440)!=0x2c4988)return false;
+       ld32(sp+2304)!=0x11e430 || ld32(sp+2336)!=0x2c6368 || ld32(sp+2440)!=0x2c4988)return 0;
     const auto detail=ld32(sp+2224),items=ld32(sp+2368);
     return !(detail&3) && span(detail,116) && span(items,25484+116) && detail==items+25484 &&
-        ld32(detail)==widgets && ld32(detail+112)==widgets && ld32(detail+96)==1 && !ld32(detail+104) &&
+        ld32(detail)==widgets && ld32(detail+112)==widgets && ld32(detail+96)==1 && !ld32(detail+104)?detail:0;
+}
+// Four authored 22px rows before the next text field at y=243.
+bool items_card_draw(const Cpu &c,unsigned object) {
+    constexpr unsigned descriptor=0x421ec0;
+    return c.r[21].w[0]==descriptor && object==c.r[29].w[0]+464 && item_detail_owner(c) &&
         ld32(descriptor)==0xc265b0 && ld16(descriptor+4)==24 && ld16(descriptor+6)==151 &&
         ld32(descriptor+12)==15 && ld32(descriptor+16)==0x40d && !ld32(descriptor+20) &&
         ld32(descriptor+24)==ld32(object) && ld32(object+8)==c.r[22].w[0]+24*16 &&
@@ -458,7 +462,8 @@ bool fit_centered_widget(const Cpu &c,const Target &t,std::span<const std::uint8
     if(!width)return false;
     const auto stock=std::uint64_t(count)*cell;
     if(width>stock || anchor>UINT32_MAX-(stock/2-width/2))return false;
-    s.caption_anchor=anchor;s.caption_cell=cell;
+    s.caption_anchor=anchor;
+    if(!s.caption_cell)s.caption_cell=cell;
     st32(o+8,unsigned(anchor+stock/2-width/2));
     return true;
 }
