@@ -915,11 +915,22 @@ struct LocalQmapAdmission {
         return result;
     }
 
-    [[nodiscard]] unsigned comparison(const Extents &query) const noexcept {
-        for(unsigned axis=0;axis<ordered.size();++axis) {
-            if(axis&1u ? query[axis]<ordered[axis] : query[axis]>ordered[axis])return axis;
-        }
-        return unsigned(ordered.size());
+    // The guest compares right, left, bottom, top, in this order. A group
+    // passes iff every member passes each inclusive comparison. Retain the
+    // strictest operand on each axis in the EE comparison domain.
+    static bool rejects(unsigned axis,std::int32_t query,std::int32_t bound) noexcept {
+        return axis&1u ? query<bound : query>bound;
+    }
+
+    static unsigned comparison(const Extents &bounds,const Extents &query) noexcept {
+        for(unsigned axis=0;axis<bounds.size();++axis)
+            if(rejects(axis,query[axis],bounds[axis]))return axis;
+        return unsigned(bounds.size());
+    }
+
+    static void intersect(Extents &bounds,const Extents &other) noexcept {
+        for(unsigned axis=0;axis<bounds.size();++axis)
+            if(rejects(axis,bounds[axis],other[axis]))bounds[axis]=other[axis];
     }
 
     void return_to_ee(Cpu &c,const Aperture &query) const noexcept {
@@ -927,7 +938,7 @@ struct LocalQmapAdmission {
         // instruction charge. Earlier skipped cells have the same continuation.
         constexpr std::array costs{10,17,23,30,29};
         constexpr std::array result_axes{0u,2u,3u,3u,3u};
-        const auto stage=comparison(query.ordered);
+        const auto stage=comparison(ordered,query.ordered);
         const auto axis=std::min(stage,3u);
         set32(c.r[14],data);
         set32(c.r[15],query.integer[result_axes[stage]]);
@@ -1015,7 +1026,7 @@ public:
         auto cursor=offset/record_bytes;
         if(cursor>=members_.size())return nullptr;
         const auto &member=members_[cursor];
-        if(c.budget<20 || member.comparison(query)==4)return &member;
+        if(c.budget<20 || LocalQmapAdmission::comparison(member.ordered,query)==4)return &member;
 
         const auto begin=cursor;
         auto remaining=c.budget;
@@ -1043,8 +1054,8 @@ private:
                 const bool lesser=(axis&1u)!=0;
                 const auto agree=lesser ? lower[axis] : upper[axis];
                 const auto disagree=lesser ? upper[axis] : lower[axis];
-                if(lesser ? query[axis]<agree : query[axis]>agree)return costs[axis];
-                if(lesser ? query[axis]<disagree : query[axis]>disagree)return 0;
+                if(LocalQmapAdmission::rejects(axis,query[axis],agree))return costs[axis];
+                if(LocalQmapAdmission::rejects(axis,query[axis],disagree))return 0;
             }
             return 0;
         }
@@ -1109,33 +1120,16 @@ struct LocalQmapDrawRun {
     RosterPages<32> source;
     scene_source::Basis billboard;
     unsigned tint{};
-    int examined_x{},examined_y{};
+    using Extents=LocalQmapAdmission::Extents;
+    Extents examined_query{},limits{};
     int total_cost{};
-    std::array<int,4> aperture{-1000000,-1000000,1000000,1000000};
     std::shared_ptr<const Roster> roster;
 
-    bool admits(int x,int y) const noexcept {
-        return x>=aperture[0] && y>=aperture[1] && x<=aperture[2] && y<=aperture[3];
+    bool admits(const Extents &query) const noexcept {
+        return roster ? LocalQmapAdmission::comparison(limits,query)==query.size() : examined_query==query;
     }
 
-    bool narrow_aperture(unsigned data,int x,int y) {
-        const auto axis=[](unsigned at){return double(std::bit_cast<float>(ld32(at)));};
-        const auto left=axis(data),top=axis(data+4),right=axis(data+12),bottom=axis(data+16);
-        const auto bounded=[](double value){return std::isfinite(value) && std::abs(value)<1000000.;};
-        if(!bounded(left)||!bounded(top)||!bounded(right)||!bounded(bottom))return false;
-        auto limited=aperture;
-        // Exact integer-to-single conversion holds over this interval.
-        // Leave the equality edges to the ordinary EE admission predicate.
-        limited[0]=std::max(limited[0],int(std::floor(left-320))+1);
-        limited[1]=std::max(limited[1],int(std::floor(top-224))+1);
-        limited[2]=std::min(limited[2],int(std::ceil(right+320))-1);
-        limited[3]=std::min(limited[3],int(std::ceil(bottom+224))-1);
-        if(x<limited[0] || y<limited[1] || x>limited[2] || y>limited[3])return false;
-        aperture=limited;
-        return true;
-    }
-
-    std::shared_ptr<const scene_source::WorldDraw> existing_member(unsigned slot,unsigned kind,int x,int y) {
+    std::shared_ptr<const scene_source::WorldDraw> existing_member(unsigned slot,unsigned kind,const Extents &query) {
         if(kind>=world_records.size() || (kind<2 && !inactive_lights) ||
            !source.watch(slot,40) || !source.watch(world_records[kind].tag,32) ||
            ld32(kind_table+kind*4)!=kind_route[kind])return {};
@@ -1187,12 +1181,16 @@ struct LocalQmapDrawRun {
         case 3: geometry=world_geometry<3>(data);break;
         case 4: geometry=world_geometry<4>(data);break;
         }
-        if(draw->geometry!=geometry || !narrow_aperture(data,x,y))return {};
+        if(draw->geometry!=geometry)return {};
+        const auto bounds=LocalQmapAdmission::read(data).ordered;
+        if(LocalQmapAdmission::comparison(bounds,query)!=query.size())return {};
+        if(slot==first)limits=bounds;
+        else LocalQmapAdmission::intersect(limits,bounds);
         return draw;
     }
 
-    [[gnu::noinline]] void examine(int x,int y) {
-        examined=true;examined_x=x;examined_y=y;
+    [[gnu::noinline]] void examine(const Extents &query) {
+        examined=true;
         if(!source.watch(kind_table,4*kind_route.size()) || !source.watch(type_table+50*4,8) ||
            !source.watch(context_mode_table+4*(50-43),8))return;
         Roster entries;
@@ -1200,7 +1198,7 @@ struct LocalQmapDrawRun {
         for(auto slot=first;field_camera::span(slot,40) && ld32(slot);
             slot+=record_bytes) {
             const auto kind=ld8(slot+32);
-            auto member=existing_member(slot,kind,x,y);
+            auto member=existing_member(slot,kind,query);
             if(!member)break;
             last_cost=guest_cost(kind);
             cost+=last_cost;
@@ -1227,7 +1225,7 @@ struct LocalQmapRoom {
     if(!publish || depth>=max_direct_depth || c.budget<4*179 || !field_camera::span(first,40))return false;
     if(!field_camera::span(context,664) || ld32(context+656)!=1 || ld32(context+660)!=1 ||
        ld32(LocalQmapDrawRun::fog_callback))return false;
-    const int x=std::int32_t(c.f[0]),y=std::int32_t(fp::cvt_w_s(c.f[20]));
+    const auto query=LocalQmapAdmission::Aperture::centered(c.f[0],fp::cvt_w_s(c.f[20])).ordered;
     const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
     const auto device=at1_tim2_transfer::publication_epoch.load(std::memory_order_acquire);
     const auto textures=at1_tim2_transfer::descriptor_revision;
@@ -1240,19 +1238,18 @@ struct LocalQmapRoom {
        section.device!=device || section.textures!=textures || section.tint!=tint ||
        section.alpha_from_record!=alpha_from_record || section.inactive_lights!=inactive_lights ||
        std::memcmp(section.billboard.data(),ram_access_range(context+336,sizeof section.billboard),sizeof section.billboard) ||
-       (section.examined && !section.source.current()) ||
-       (section.roster ? !section.admits(x,y) : section.examined_x!=x || section.examined_y!=y)) {
+       (section.examined && !section.source.current()) || !section.admits(query)) {
         section={};
         section.first=first;section.context=context;section.epoch=epoch;section.device=device;
         section.textures=textures;section.tint=tint;section.alpha_from_record=alpha_from_record;
         section.inactive_lights=inactive_lights;
-        section.examined_x=x;section.examined_y=y;
+        section.examined_query=query;
         std::memcpy(section.billboard.data(),ram_access_range(context+336,sizeof section.billboard),sizeof section.billboard);
         // Existing placement versions are prepared by the ordinary resource
         // owners before the first registration of a section.
         return false;
     }
-    if(!section.examined)section.examine(x,y);
+    if(!section.examined)section.examine(query);
     if(!section.roster || !device || section.total_cost>c.budget)return false;
     const auto *camera=field_camera::resolve_lease(context);
     if(!camera)throw std::runtime_error("Qmap static section camera is not published");
