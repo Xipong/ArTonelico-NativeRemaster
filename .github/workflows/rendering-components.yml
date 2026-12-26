@@ -191,7 +191,8 @@ jobs:
           python -m pytest -q tests/ui/test_texture_label_editor.py \
             tests/resources/test_asset_workspace_cli.py tests/test_artonelico_resources.py \
             tests/test_author_hd_art_profiles.py tests/test_texture_authoring.py \
-            tests/build_tools/test_compile_campaign_targets.py tests/audio/test_player_music_pack.py
+            tests/build_tools/test_compile_campaign_targets.py tests/audio/test_player_music_pack.py \
+            tests/test_native_ui_text.py::EnlargedStaticUICapacityTests
 
   no-game:
     name: Source-only acceptance (no game)
