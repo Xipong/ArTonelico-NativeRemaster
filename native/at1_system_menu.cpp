@@ -1643,7 +1643,10 @@ std::optional<PointerInput> pointer_take() {
             else {pointer_revoke();bridge.clear();}
             return PointerInput{target,focus_only?0:direction,-1,focus_only};
         };
-        if((cmd.action==desktop_input::PointerAction::activate || focus_only) && same_selection && p.arrow_row<rows)
+        // Hover keeps the row generation alive. An input queued before the
+        // new focus was shown can still hit a row, but not its new arrows.
+        const bool current_arrows=same_selection && cmd.presented_frame>=pointer_focus_frame;
+        if((cmd.action==desktop_input::PointerAction::activate || focus_only) && current_arrows && p.arrow_row<rows)
             for(unsigned i=0;i<p.arrows.size();++i)
                 if(within(p.arrows[i]))return select(p.arrow_row,i?1:-1);
         for(unsigned i=0;i<(p.root?1u+p.page->model.exit_available:layout.count);++i) if(within(p.bounds[i])) {
@@ -1658,7 +1661,7 @@ std::optional<PointerInput> pointer_take() {
         }
         if(p.root)for(unsigned i=0;i<p.original.size();++i)if(p.original[i].shown) {
             if (!focus_only && i>=18 && i<20)continue; // meter presses use the displayed drag range
-            if(!same_selection && i>=6 && i<18)continue;
+            if(!current_arrows && i>=6 && i<18)continue;
             const auto &r=p.original[i].bounds64;
             if(::at1::ui_coordinates::source::normalized_hit(cmd.x,cmd.y,r,64)) {
                 const unsigned source_row=i<6?i:i<18?(i-6)/2:i<20?3+(i-18):value_panel_rows[i-20];
