@@ -168,7 +168,8 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
             t.skill_description=skill_description_offset(off);
             const auto slots=t.source==pickup_plural || t.source==pickup_topic?2u:
                 t.source==pickup_single || t.source==pickup_full || t.source==0xa2d0b0 ||
-                t.source==pickup_delivery || t.source==pickup_money?1u:recipe_slots(t.source);
+                t.source==pickup_delivery || t.source==pickup_money ||
+                std::ranges::find(procurement_formats,t.source)!=procurement_formats.end()?1u:recipe_slots(t.source);
             require(slots?flags==slots:flags<=1,"UI unbound printf template slots");
             parse_authenticated_elf_source(t,elf.subspan(off,ns));
             parse(t,true);

@@ -52,9 +52,10 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
     # Stop before applying money. The popup test controls the chosen free
     # slot and geometry, then runs the actual strcpy and publication hooks.
     sources['0026'] = insert(sources['0026'], 0x19bf0c, 'c.pc = 0x19bf0c; return;')
-    sources['000F'] = insert(sources['000F'], 0x13ed88,
-        'c.r[29].w[0] -= 112; st64(c.r[29].w[0]+104,c.r[31].d[0]); '
-        'c.r[17].w[0] = 0xc3fb98; c.r[30].d[0] = c.r[4].d[0]; c.pc = 0x13f2ac; return;')
+    # Keep the original frame and saved operands. Bypass slot selection
+    # only after the popup has saved all four procurement arguments.
+    sources['000F'] = insert(sources['000F'], 0x13edf8,
+        'c.r[17].w[0] = 0xc3fb98; c.pc = 0x13f2ac; return;')
     for pc in (0x13233c, 0x1324fc, 0x132af0, 0x132e34, 0x1321d4, 0x132cd8, 0x132c0c):
         hooks = (text_hooks(pc) if pc in (0x1321d4, 0x132cd8) else
                  [f'if (ps2::at1_ui_text::observe(c, 0x{pc:x})) return;'])

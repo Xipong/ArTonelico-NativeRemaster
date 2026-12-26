@@ -143,6 +143,7 @@ inline constexpr CraftingHeadingEdge crafting_headings[]={
 };
 inline constexpr unsigned pickup_money=0xa0b260, pickup_topic=0xa105d8,
     pickup_delivery=0xa3c700;
+inline constexpr std::array<unsigned,4> procurement_formats{0xa3c538,0xa3c590,0xa3c5e0,0xa3c630};
 inline constexpr auto pickup_full=0xa0b278u,pickup_plural=0xa0b2b0u,pickup_single=0xa0b2d0u;
 inline constexpr unsigned skill_card_rows=4;
 inline constexpr unsigned items_card_rows=4;
@@ -175,6 +176,7 @@ bool begin_recipe_heading(const Cpu &c,std::uint32_t o);
 void capture_crafting_heading(const Cpu &c,const CraftingHeadingEdge &e);
 bool begin_crafting_heading(const Cpu &c,std::uint32_t o);
 std::size_t take_recipe_copy(const Cpu &c,std::uint32_t source,Bytes &jp,Bytes &ru);
+std::size_t take_procurement_copy(const Cpu &,unsigned,Bytes &,Bytes &);
 void pickup_observe(const Cpu &c,unsigned pc);
 std::size_t take_pickup_copy(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru);
 void copied_dialogue(Cpu &c);

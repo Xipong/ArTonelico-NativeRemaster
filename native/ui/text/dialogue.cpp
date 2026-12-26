@@ -54,6 +54,7 @@ void copied_dialogue(Cpu &c) {
         at1_text::save_console_wordmark_source(source)?at1_text::CopyOrigin::save_status:at1_text::CopyOrigin::elf_ui;
     if(i==state.targets.size())i=take_recipe_copy(c,source,jp,ru);
     if(i==state.targets.size())i=take_salon_price(c,source,jp,ru);
+    if(i==state.targets.size())i=take_procurement_copy(c,source,jp,ru);
     if(i==state.targets.size() || state.targets[i].external || (state.targets[i].format && jp.empty()))return;
     auto &t=state.targets[i];
     const auto &original=t.format?jp:t.original,&replacement=t.format?ru:t.target;

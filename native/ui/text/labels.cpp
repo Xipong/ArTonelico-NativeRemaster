@@ -523,11 +523,10 @@ constexpr unsigned shop_list_table=0x429510,shop_wallet_table=0x417d20,shop_tota
 struct ShopNumberLabel {
     unsigned number=0,source=0,index=0;
     int panel_width=0;
-    bool suffix=false;
+    bool suffix=false,price=false;
 };
 ShopNumberLabel shop_number_label(unsigned sp,unsigned w) {
-    // All three producers keep the type-20 amount in the adjacent widget.
-    // Decode the original owners, not an item, scene, price or word spelling.
+    // Identify each type-20 amount from the original owner and row layout.
     if(w>=shop_list_table+6*48 && w<shop_list_table+71*48 &&
        (w-shop_list_table)%48==0 && span(sp,2416)) {
         const auto i=(w-shop_list_table)/48-6, field=i%13;
@@ -538,7 +537,7 @@ ShopNumberLabel shop_number_label(unsigned sp,unsigned w) {
         const auto list=ld64(sp+2232);
         if(list>=kRamSize || list<0x100000+2224 || (list&15))return {};
         // The shop framework has two entry points; both pass the same
-        // layout to 2E62D4, with different arena offsets and source literals.
+        // layout to 2E62D4, with different arena offsets.
         const auto g=unsigned(list),caller=unsigned(ld64(sp+2400));
         const bool standard=caller==0x2dbc14 || caller==0x2dbc58;
         const auto offset=standard?2224u:7584u;
@@ -558,8 +557,17 @@ ShopNumberLabel shop_number_label(unsigned sp,unsigned w) {
                 0x2e15bc,0x2e1628,0x2e1658,0x2e1694,0,0};
             if(phase>=std::size(returns) || !returns[phase] || caller!=returns[phase])return {};
         }
-        const unsigned source=standard ? (field==5?0x94d600u:field==7?0x94d608u:0x94d2a8u) :
-                                         (field==5?0xa797b0u:field==7?0xa797b8u:0xa797c0u);
+        // Both stores call 2E6BE0 with mode 1 for sales. 2E66FC replaces
+        // the stock caption, hides field 8 and puts the price in field 9.
+        if(field==7 && ld16(g+0x10bb0)==1) {
+            if(ld32(w+48)!=shop_glyph_table || ld16(w+48+12)!=20 || ld16(w+48+8)!=0xffff)return {};
+            return {w+2*48,0xa3f188,i/13,289,false,true};
+        }
+        // The standard table has initial literals of its own. Both stores
+        // also receive the row pointers written by 2E6450 and 2E66FC.
+        const unsigned initial=field==5?0x94d600u:field==7?0x94d608u:0x94d2a8u;
+        const unsigned live=field==5?0xa797b0u:field==7?0xa797b8u:0xa797c0u;
+        const unsigned source=standard && ld32(w+24)==initial ? initial : live;
         return {field==10?w-48:w+48,source,i/13,289,field==10};
     }
     if(!span(sp,2320) || ld64(sp+2216)!=0x1163f4 || ld64(sp+2256)!=0x11907c)return {};
@@ -606,7 +614,7 @@ int draw_shop_number_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
     // Type 20 is a right-aligned stock decimal (119A94, all ten glyphs
     // have 12px source advance). No number packets, tint or anchor change.
     const auto value=ld32(pair.number+16);
-    if(value>(pair.suffix ? 99999999u : 99u))return 0;
+    if(value>(pair.suffix || pair.price ? 99999999u : 99u))return 0;
     int digits=1;
     for(auto d=value;d>=10;d/=10)++digits;
     const int label_x=std::int16_t(ld16(w+4)), label_y=std::int16_t(ld16(w+6));
@@ -620,8 +628,7 @@ int draw_shop_number_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
     const int x=(base_x-ox)/16, y=(base_y-oy)/16+label_y;
     const int right=pair.suffix ? pair.panel_width-5 : number_x-shop_digit_width*digits-shop_label_gap;
     const int left=pair.suffix ? std::max(label_x,number_x+shop_label_gap) : label_x;
-    // The live counts are <=99. Refuse impossible substituted values
-    // rather than painting a 1px-high label over another numeric field.
+    // Reject a substituted layout without enough space for a readable label.
     if(left<4 || right-left<16 || y<0 || y+24>coordinates::height) return 0;
 
     const auto index=find_source(pair.source);

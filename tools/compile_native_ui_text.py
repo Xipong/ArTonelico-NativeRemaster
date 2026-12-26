@@ -36,6 +36,8 @@ RECIPE_TEMPLATES = {0x960a50: 1, 0x960a78: 1, 0x960af8: 3, 0x960b38: 4,
 PICKUP_TEMPLATES = {0x90c260: 1, 0x90c278: 1, 0x90c2b0: 2, 0x90c2d0: 1,
                      0x9115d8: 2, 0x93d700: 1}
 RECEIPT_TEMPLATES = {0x92e0b0: 1}
+PROCUREMENT_TEMPLATES = {0x93d538: 1, 0x93d590: 1, 0x93d5e0: 1, 0x93d630: 1}
+UI_TEMPLATES = RECIPE_TEMPLATES | PICKUP_TEMPLATES | RECEIPT_TEMPLATES | PROCUREMENT_TEMPLATES
 
 
 def template_slots(offset, source_tokens):
@@ -44,7 +46,7 @@ def template_slots(offset, source_tokens):
             raise ValueError('unbound currency template')
         return 1
     slots = source_tokens.count('%s')
-    expected = PICKUP_TEMPLATES.get(offset, RECIPE_TEMPLATES.get(offset, RECEIPT_TEMPLATES.get(offset)))
+    expected = UI_TEMPLATES.get(offset)
     if (expected is not None and expected != slots) or (slots > 1 and expected is None):
         raise ValueError('unbound UI printf template slots')
     return slots
@@ -160,6 +162,7 @@ def compile_package(elf: bytes, catalog):
                                       'status': ('recipe_consumer_template' if off in RECIPE_TEMPLATES and flags
                                                  else 'field_pickup_template' if off in PICKUP_TEMPLATES and flags
                                                  else 'inventory_receipt_template' if off in RECEIPT_TEMPLATES and flags
+                                                 else 'procurement_template' if off in PROCUREMENT_TEMPLATES and flags
                                                  else 'deferred_printf_template' if flags else 'direct_consumer_candidate')})
         except (ValueError, UnicodeError, KeyError, TypeError) as exc:
             raise ValueError(f"{r.get('id', '?')}: {exc}") from exc
@@ -170,6 +173,8 @@ def compile_package(elf: bytes, catalog):
     report['field_pickup_templates'] = sum(r['status'] == 'field_pickup_template' for r in report['records'])
     if any(r['status'] == 'inventory_receipt_template' for r in report['records']):
         report['inventory_receipt_templates'] = 1
+    if offers := sum(r['status'] == 'procurement_template' for r in report['records']):
+        report['procurement_templates'] = offers
     report['package_sha256'] = hashlib.sha256(out).hexdigest()
     return bytes(out), report
 

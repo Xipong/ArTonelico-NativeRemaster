@@ -255,6 +255,38 @@ std::size_t take_salon_price(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru) {
     jp=std::move(witness.jp);ru=std::move(witness.ru);return witness.row;
 }
 
+// Rirura formats an offer at SP, then immediately passes it to 13f3c0.
+// The popup prologue saves the number pointer, format, count and menu
+// owner (s0..s3). All four operands are still live at the stock copy.
+std::size_t take_procurement_copy(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru) {
+    const auto none=state.targets.size();
+    const auto sp=c.r[29].w[0];
+    if(source!=sp+128 || !span(sp,128+320) || !copy_frame(c) ||
+       ld64(sp+104)!=0x13f3d8 || ld64(sp+112)!=0x2daa4c ||
+       ld32(0x2da9fc)!=0x0c04c9fd || ld32(0x2daa0c)!=0x0c0f5a46 ||
+       ld32(0x2daa44)!=0x0c04fcf0 || ld64(sp+32)!=source+256)return none;
+    const auto owner=ld64(sp+56),format=ld64(sp+40);
+    if(owner>=kRamSize || !span(unsigned(owner),1038) || ld16(owner+1036)!=0)return none;
+    const auto at=std::ranges::find(procurement_formats,format);
+    if(at==procurement_formats.end() || ld32(0x896f28+4*(at-procurement_formats.begin()))!=format)return none;
+    const auto row=find_source(*at);
+    if(row==none)return none;
+    const auto &t=state.targets[row];
+    if(t.external || t.format!=1 || !equal(t.source,t.original))return none;
+    // 1846f0 selects four counts from 6ed650. Their sum ranges from 1 to 13.
+    const auto count=recipe_number(source+256,2);
+    if(count.empty() || count.front()!=0x82 || count[1]==0x4f)return none;
+    unsigned value=0;
+    for(std::size_t i=1;i<count.size();i+=2)value=10*value+count[i]-0x4f;
+    if(value>13 || value!=ld64(sp+48))return none;
+    const std::array<const Bytes*,1> slots{&count};
+    auto original=recipe_expand(t.original,slots,234);
+    if(original.empty() || !equal(source,original))return none;
+    auto translated=recipe_expand(t.target,slots,4096);
+    if(translated.empty())return none;
+    jp=std::move(original);ru=std::move(translated);return row;
+}
+
 std::size_t take_recipe_copy(const Cpu &c,std::uint32_t source,Bytes &jp,Bytes &ru) {
     const auto &pending=state.recipe;const auto sp=c.r[29].w[0];
     if(!pending.owner || source!=pending.source || !span(sp,112) || !copy_frame(c))return state.targets.size();
