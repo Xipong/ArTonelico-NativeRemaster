@@ -30,6 +30,8 @@ std::uint32_t physical(std::uint32_t a) { if (a >= kRamSize) std::abort(); retur
 #include "iop/sio2.hpp"
 namespace fixture {
 bool fail_snapshot{};
+std::function<void(const ps2::renderer::DisplayPicture &)> delayed_report;
+unsigned report_color{}, report_reads{};
 bool text_cold_boot{}, labels_cold_boot{};
 std::uint8_t story_id{}, label_id{};
 std::uint64_t next_wide_frame{};
@@ -134,7 +136,16 @@ namespace ps2 {
 namespace renderer {
 void vblank(){std::abort();}
 DisplayPicture display_picture(){std::abort();}
-bool display(const DisplayPicture&,std::vector<std::uint32_t>&,unsigned&,unsigned&){std::abort();}
+void request_report_picture(std::function<void(const DisplayPicture &)> read) {
+    if (!fixture::report_color) fixture::delayed_report = std::move(read);
+    else read({fixture::report_color, 1, 1});
+}
+bool display(const DisplayPicture &picture,std::vector<std::uint32_t> &pixels,unsigned &w,unsigned &h) {
+    ++fixture::report_reads;
+    pixels.assign(1, static_cast<unsigned>(picture.native_color));
+    w = h = 1;
+    return true;
+}
 void profile_frame_boundary(std::uint64_t,std::uint64_t){std::abort();}
 }
 std::uint64_t primitives_drawn(){std::abort();}

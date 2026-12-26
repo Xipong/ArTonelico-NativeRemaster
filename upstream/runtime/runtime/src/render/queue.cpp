@@ -111,7 +111,7 @@ bool Ring::put(Header message) {
     slot.header = message;
     ++write_;
     switch(message.type) {
-    case kState: case kNativeCapture: case kProfileBoundary:
+    case kState: case kNativeCapture: case kProfileBoundary: case kReportPicture:
         observation_.store(write_,std::memory_order_release);
         [[fallthrough]];
     case kReset: case kSoftReset: case kWorldEpoch: case kAuthoredScene:
