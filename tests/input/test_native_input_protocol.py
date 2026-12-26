@@ -86,6 +86,43 @@ int main() {
         if (deferred) assert(!bridge.submit(delayed.back(),41));
         assert(!bridge.take(41,surface.generation,command));
     }
+    // Dropping one capability must preserve the other and a pending click,
+    // whether the host has delivered these events or still holds them.
+    const auto wheel_owner = [&] {
+        std::uint64_t token = 0;
+        bridge.wheel_window(41,10,10,{0,0,640,480},environment.viewport_revision,
+                            [&](std::uint64_t owner) { token=owner; return 0; });
+        assert(token);
+        return token;
+    };
+    for (bool deferred : {false,true}) for (bool wheel : {false,true}) {
+        bridge.publish(surface);
+        delayed.clear();
+        bridge.click(41,5000,6000,true);
+        bridge.wheel(41,5000,6000,-1);
+        bridge.click(41,7000,8000,false);
+        assert(delayed.size()==3);
+        if (!deferred) for (auto event : delayed) assert(bridge.submit(event,41));
+        const auto owner=wheel_owner();
+        auto disabled=surface;
+        if (wheel) disabled.can_adjust=false;
+        else disabled.can_cancel=false;
+        bridge.publish(disabled);
+        const auto interim=wheel_owner();
+        assert((owner!=interim)==wheel);
+        bridge.publish(surface);
+        assert((interim!=wheel_owner())==wheel);
+        if (deferred) {
+            assert(bridge.submit(delayed[0],41)==wheel);
+            assert(bridge.submit(delayed[1],41)!=wheel);
+            assert(bridge.submit(delayed[2],41));
+        }
+        assert(bridge.take(41,surface.generation,command));
+        assert(command.action==(wheel ? PointerAction::cancel : PointerAction::decrement));
+        assert(bridge.take(41,surface.generation,command));
+        assert(command.action==PointerAction::activate && command.x==7000);
+        assert(!bridge.take(41,surface.generation,command));
+    }
     // A native pad edge supersedes the pending click without requiring
     // another frame. An older reader cannot discard the new menu's input.
     bridge.click(41,5000,6000,false);
