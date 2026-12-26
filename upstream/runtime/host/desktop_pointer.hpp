@@ -127,8 +127,13 @@ public:
             geometry.reset();
         }
         const bool new_context = !surface.generation || surface.kind != surface_.kind ||
-            surface.space != surface_.space || surface.scene_pointer != surface_.scene_pointer;
-        retire_commands(new_context || surface.generation != surface_.generation,
+            surface.space != surface_.space || surface.scene_pointer != surface_.scene_pointer ||
+            !same_action_map(surface_geometry_,geometry);
+        // A retained menu ID can lose actions between draws. Retire the
+        // dispatcher tokens as well as queued presses before they can return.
+        const bool disabled = (surface_.can_cancel && !surface.can_cancel) ||
+            (surface_.can_adjust && !surface.can_adjust);
+        retire_commands(new_context || disabled || surface.generation != surface_.generation,
                         new_context || surface.drag_owner != surface_.drag_owner ||
                             (surface.drag_owner && surface.drag_regions != surface_.drag_regions));
         if (surface_.can_hover && !surface.can_hover) retire_hover_locked();
@@ -155,6 +160,12 @@ public:
             !fresh(next))return false;
         surface_.equivalent_through=static_cast<std::uint32_t>(next);
         return true;
+    }
+    // Native input supersedes both queues. Keep the acknowledged picture
+    // available for the next physical event, even without another Present.
+    void discard_commands(std::uint64_t generation) {
+        auto lock=lock_input();
+        if (generation && generation==surface_.generation) retire_commands();
     }
     void clear() {
         auto lock=lock_input();
@@ -204,7 +215,7 @@ public:
     }
     bool image_current(const GeometryReceipt &image) {
         auto lock=lock_input();
-        return image && (image==shown_geometry_ || same_visible_ui(image,shown_geometry_)) && allowed() &&
+        return image && same_action_map(image,shown_geometry_) && allowed() &&
             image->identity.viewport==environment_.viewport_revision;
     }
     bool image_fresh(std::uint64_t frame,std::uint64_t source) {
@@ -460,6 +471,11 @@ private:
     bool admitted() const {
         return surface_admitted_ && allowed() && space_available() && surface_.kind!=SurfaceKind::none && surface_.generation;
     }
+    // A redraw can replace the color or source frame without changing any
+    // action. Surfaces without a renderer receipt use their own generation.
+    static bool same_action_map(const GeometryReceipt &a,const GeometryReceipt &b) {
+        return a==b || same_visible_ui(a,b);
+    }
     bool field_cancel_available() const {
         // Stopping a current walk has no spatial hit to prove.
         return surface_.scene_pointer==ScenePointer::field && surface_.can_cancel && admitted();
@@ -469,7 +485,7 @@ private:
         if (surface_.equivalent_through)
             return surface_.frame<=shown_scene_ && shown_scene_<=surface_.equivalent_through;
         if (surface_geometry_)
-            return (surface_geometry_==shown_geometry_ || same_visible_ui(surface_geometry_,shown_geometry_)) &&
+            return same_action_map(surface_geometry_,shown_geometry_) &&
                 surface_geometry_->identity.viewport==environment_.viewport_revision &&
                 surface_geometry_->identity.source==surface_.frame;
         if (surface_.scene_pointer==ScenePointer::field && field_scene_current_locked(surface_.frame)) return true;

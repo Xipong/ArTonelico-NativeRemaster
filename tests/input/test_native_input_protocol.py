@@ -69,6 +69,32 @@ int main() {
     assert(!bridge.submit(delayed.back(), 44)); // stale source event
     bridge.clear();
     assert(!bridge.submit(delayed.back(), 41));
+    // A redraw can temporarily disable scroll or Back on the same menu.
+    // Re-enabling it must not replay old commands from either queue.
+    for (bool deferred : {false,true}) for (bool wheel : {false,true}) {
+        bridge.publish(surface);
+        delayed.clear();
+        if (wheel) bridge.wheel(41,5000,6000,1);
+        else bridge.click(41,5000,6000,true);
+        assert(delayed.size()==1);
+        if (!deferred) assert(bridge.submit(delayed.back(),41));
+        auto disabled=surface;
+        if (wheel) disabled.can_adjust=false;
+        else disabled.can_cancel=false;
+        bridge.publish(disabled);
+        bridge.publish(surface);
+        if (deferred) assert(!bridge.submit(delayed.back(),41));
+        assert(!bridge.take(41,surface.generation,command));
+    }
+    // A native pad edge supersedes the pending click without requiring
+    // another frame. An older reader cannot discard the new menu's input.
+    bridge.click(41,5000,6000,false);
+    bridge.discard_commands(surface.generation);
+    assert(!bridge.submit(delayed.back(),41));
+    bridge.click(41,7000,8000,false);
+    bridge.discard_commands(surface.generation-1);
+    assert(bridge.submit(delayed.back(),41));
+    assert(bridge.take(41,surface.generation,command) && command.x==7000);
 }
 ''')
     program = NativeProgram((source,), ('upstream/runtime/host',), (*WARNINGS, '-pthread'), compiler='g++', timeout=30)

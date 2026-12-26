@@ -1046,10 +1046,19 @@ int main(int argc,char **argv){try{
  c.r[16].w[0]=ef::M;c.r[29].w[0]=ef::SP;common_draw(c);submit(19);ack(19);flush();check(co.owner()==Owner::choice,"EVD precedence");
  // Queued mouse activation must not replace a simultaneous native cancel,
  // nor replay once that native edge has been consumed by the original selector.
- for(unsigned pad_address:{0xadea30u,0xadea28u}){ dclick(110,297);ps2::st32(pad_address,0x4000);
+ for(bool deferred:{false,true})for(unsigned pad_address:{0xadea30u,0xadea28u}){
+ desktop_input::PointerDispatch delayed;
+ if(deferred)transport.set_event_sink([&](const auto &event){delayed=event;});
+ dclick(110,297);ps2::st32(pad_address,0x4000);
  c.budget=1000000;c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;native_confirm(c,0,0);
  check((pad_address==0xadea30u?c.r[2].w[0]==2:c.r[2].w[0]!=1)&&ps2::ld16(ef::M+1058)==0&&ps2::ld32(pad_address)==0x4000,"choice mouse overrode native cancel/focus");
- ps2::st32(pad_address,0);c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;native_confirm(c,0,0);
+ ps2::st32(pad_address,0);
+ if(deferred){
+   transport.set_event_sink({});
+   check(delayed.command.frame==ps2::test_frame&&!transport.submit(delayed,ps2::test_frame),
+         "deferred choice click survived native cancellation");
+ }
+ c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;native_confirm(c,0,0);
  check(c.r[2].w[0]!=1&&ps2::ld16(ef::M+1058)==0,"choice queued click replayed native cancel");}
 
  transport.hover_window(ps2::test_frame,110,297,{0,0,640,448},transport.environment().viewport_revision);
