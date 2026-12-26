@@ -144,12 +144,17 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
     return &scratch;
 }
 
+std::span<const std::uint8_t> menu_source_bytes(const MenuLabel &label,std::array<std::uint8_t,17> &original) {
+    std::size_t size=0;
+    for (auto p:label.pairs) if (p) { original[size++]=p>>8;original[size++]=p&255; }
+    original[size]=0;
+    return std::span(original).first(size+1);
+}
+
 std::optional<LabelText> menu_text(const MenuLabel &label,std::span<const MenuCodepoint> pairs,
                                    unsigned limit,std::u32string_view edit) {
     std::array<std::uint8_t,17> original{};
-    std::size_t size=0;
-    for (auto p:label.pairs) if (p) { original[size++]=p>>8;original[size++]=p&255; }
-    const auto source_bytes=std::span(original).first(size+1);
+    const auto source_bytes=menu_source_bytes(label,original);
     if (!equal(label.source,source_bytes)) return {};
     LabelText result;
     if(edit.size()<=limit && edit.size()<=result.edited.size()) {
@@ -425,7 +430,7 @@ unsigned action_width(unsigned list,unsigned row,unsigned source) {
 int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx,std::span<const MenuLabel> main) {
     const bool centered=w==travel_shadow || w==travel_face;
     const unsigned o=sp+(centered?656:464),cell=centered?20:18;
-    if(!state.configured || state.mode!=at1_text::Mode::present ||
+    if((state.configured && state.mode!=at1_text::Mode::present) ||
        c.r[5].d[0]!=o || c.r[4].d[0]!=ctx)return 0;
     const auto list=ld64(sp+2224),row=ld64(sp+2232);
     if(list>=kRamSize || !span(unsigned(list),1080) || ld32(list+20) ||
@@ -438,18 +443,40 @@ int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx,std::span<const
        ld16(o+22)!=cell*16 || ld16(o+24)!=cell*16 || ld16(o+26) || ld16(o+28) ||
        ld8(o+31)!=255 || ld16(o+174)!=100 || ld16(o+176)!=100 ||
        ld8(0xa76fb2) || ld8(0xa76fb3))return 0;
-    const auto index=find_source(source);
-    if(index>=state.targets.size() || !binding())return 0;
-    const auto &t=state.targets[index];
-    const auto n=t.ordinary.size();
-    if(t.external || t.format || !t.controls.empty() || !n || n>=ld8(o+30) ||
-       n>ui::label_glyph_limit(ui::LabelRole::inventory_translation) || t.target.size()!=2*n+1)return 0;
+    // The field selector shares its widget with shops and synthesis.
+    // Only its own authenticated action ID may read a field.* override.
+    const bool field=!centered && at1_crafting_pointer::field_menu_row(guest_source_ram(),sp,w);
+    auto part=row;
+    std::u32string_view edit;
+    if(field) {
+        const auto label=std::find_if(main.begin(),main.end(),[&](const auto &v){return v.source==source;});
+        if(label!=main.end()) {
+            const auto id=std::size_t(label-main.begin());
+            part=id+1;
+            if(id<label_edits.field.size()) {
+                const auto &value=label_edits.field[id];
+                std::array<std::uint8_t,17> original;
+                if(!value.empty() && value.size()<=ld8(o+30) && equal(source,menu_source_bytes(*label,original)))
+                    edit=value;
+            }
+        }
+    }
+    if(!state.configured && edit.empty())return 0;
     std::array<char32_t,ui::label_glyph_limit(ui::LabelRole::inventory_translation)> text{};
-    for(unsigned i=0;i<n;++i) {
-        const auto pair=std::uint16_t(t.target[2*i]*256+t.target[2*i+1]);
-        // The Russian compiler lowers both guillemets to retail double quotes.
-        text[i]=pair==0x8167 ? U'«' : pair==0x8168 ? U'»' : at1_text::translated_glyph_scalar(pair);
-        if(!text[i])return 0;
+    std::size_t n=0;
+    if(state.configured) {
+        const auto index=find_source(source);
+        if(index>=state.targets.size() || !binding())return 0;
+        const auto &t=state.targets[index];
+        n=t.ordinary.size();
+        if(t.external || t.format || !t.controls.empty() || !n || n>=ld8(o+30) ||
+           n>text.size() || t.target.size()!=2*n+1)return 0;
+        for(unsigned i=0;i<n;++i) {
+            const auto pair=std::uint16_t(t.target[2*i]*256+t.target[2*i+1]);
+            // The Russian compiler lowers both guillemets to retail double quotes.
+            text[i]=pair==0x8167 ? U'«' : pair==0x8168 ? U'»' : at1_text::translated_glyph_scalar(pair);
+            if(!text[i])return 0;
+        }
     }
     const auto x=c.r[22].w[0],y=c.r[30].w[0];
     constexpr unsigned ox=coordinates::gs_origin_x*16,oy=coordinates::gs_origin_y*16;
@@ -469,17 +496,15 @@ int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx,std::span<const
         const auto cx=left+int(ld16(w+4)), cy=top+int(ld16(w+6))+int(cell)/2;
         const coordinates::Rect clip=centered ? coordinates::Rect{cx-90,cy-12,cx+90,cy+12} :
                                                  coordinates::Rect{left+10,top,left+int(width)-10,top+23};
-        if(!prepare_label({text.data(),n},ui::LabelRole::inventory_translation,
-            clip.left*16,(centered?clip.top:top+2)*16,clip,color,opacity,canvas))return 0;
-        auto part=row;
+        const auto prepare=[&](std::u32string_view value) {
+            return prepare_label(value,ui::LabelRole::inventory_translation,
+                clip.left*16,(centered?clip.top:top+2)*16,clip,color,opacity,canvas);
+        };
+        if((edit.empty() || !prepare(edit)) && (!n || !prepare({text.data(),n})))return 0;
         if(centered) {
             canvas.x=clip.left+(180-int(canvas.width))/2;
             canvas.y=clip.top+(24-int(canvas.height))/2;
-        } else if(at1_crafting_pointer::field_menu_row(guest_source_ram(),sp,w)) {
-            // The original field menu reuses this action widget. Optional
-            // items can change a label's ordinal without changing its ID.
-            const auto label=std::find_if(main.begin(),main.end(),[&](const auto &v){return v.source==source;});
-            if(label!=main.end())part=unsigned(label-main.begin())+1u;
+        } else if(field) {
             const auto dx=::at1::ui_coordinates::source::left_dock_delta();
             if(dx)canvas.wide_origin={{canvas.x+dx,canvas.y}};
         }
