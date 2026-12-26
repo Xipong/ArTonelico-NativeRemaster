@@ -104,3 +104,16 @@ def test_stage_invocation_counts_follow_the_exact_pipeline_scope():
     for malformed in (line.replace('pass=1', 'pass=2'), line.replace('scope=2', 'scope=3')):
         with pytest.raises(ValueError):
             read_passes([*fixture()[:-1], malformed, fixture()[-1]])
+
+
+def test_local_log_preserves_reports_but_rejects_gaps_inside_the_journal(tmp_path):
+    from native_fixture_build import NativeProgram, WARNINGS, run_native
+
+    binary = NativeProgram((Path(__file__).with_name('bounded_log_cpu.cpp'),),
+                           includes=('upstream/runtime/host',), flags=WARNINGS).build(tmp_path / 'bounded-log')
+    gap = run_native(binary).stdout.strip()
+    data = fixture()
+    # Missing optional counters would otherwise pass all footer checks.
+    with pytest.raises(ValueError, match='full launcher log'):
+        read_passes([*data[:-1], gap, data[-1]])
+    assert read_passes([gap, *data, gap]) == read_passes(data)
