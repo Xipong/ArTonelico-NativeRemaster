@@ -11,7 +11,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import shlex
 import struct
 import subprocess
@@ -24,7 +23,7 @@ from native_compilation_fixture import compilation, compile_until, assert_raw_mu
 from ui_source_oracle import write_ui_text_fixture
 
 PROJECT = Path(__file__).resolve().parents[1]
-from native_ui_text_build import ui_text_sources
+from native_ui_text_build import build_ui_probe, ui_text_sources
 sys.path.insert(0, str(PROJECT/'tools'))
 import compile_native_ui_text as comp
 import native_ui_plan as ins
@@ -126,14 +125,6 @@ def make_slices(folder, output, *, elf_path=ELF, choices=False):
     return receipt
 
 
-def compile_nemo_probe(exe):
-    command([*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O1', '-w',
-             '-ffunction-sections', '-fdata-sections', '-DUI_TEST_NEMO_LABELS',
-             '-I', PROJECT/'native', '-I', RUNTIME, PROJECT/'tests/native_ui_text_test.cpp', *ui_text_sources(PROJECT),
-             PROJECT/'native/at1_font_raster.cpp', PROJECT/'native/at1_story_controls.cpp',
-             '-Wl,--gc-sections', '-o', exe])
-
-
 class PackagedUILabelTests(unittest.TestCase):
     def test_packaged_nemo_label_and_original_guest_text(self):
         elf = ELF or PROJECT/'game-data/boot.elf'
@@ -146,7 +137,7 @@ class PackagedUILabelTests(unittest.TestCase):
         target = comp.lower('Немо — город-аэропорт', pairs).hex()
         with tempfile.TemporaryDirectory() as work:
             exe = Path(work)/'nemo-ui-probe'
-            compile_nemo_probe(exe)
+            build_ui_probe(exe, 'NEMO_LABELS')
             for package, text in ((package_path, target), ('-', '')):
                 with self.subTest(package=package):
                     self.assertIn('PASS Nemo native entry', command([exe, elf, package, text]).stdout)
@@ -157,9 +148,6 @@ class EnlargedStaticUICapacityTests(unittest.TestCase):
         elf_path = ELF or PROJECT/'game-data/boot.elf'
         if not elf_path.is_file():
             self.skipTest('set AT1_ELF to the Japanese retail executable')
-        cxx = os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
-        if not cxx:
-            self.skipTest('requires a C++20 compiler')
         from compile_campaign_targets import ui_catalog
         elf = elf_path.read_bytes()
         authored = comp.load_json(PROJECT/'localization/ru-campaign/ui.targets.json')
@@ -191,11 +179,7 @@ class EnlargedStaticUICapacityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='at1-synthesis-capacity-', dir=os.environ.get('AGENT_OUT_DIR')) as folder:
             out = Path(folder)
             exe = out/'probe'
-            command([*shlex.split(cxx), '-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',
-                     '-DUI_TEST_CAPACITY','-I',PROJECT/'native','-I',RUNTIME,
-                     PROJECT/'tests/native_ui_text_test.cpp', *ui_text_sources(PROJECT),
-                     *(PROJECT/'native'/f'at1_{name}.cpp' for name in ('font_raster','name_text','story_controls')),
-                     '-Wl,--gc-sections','-o',exe])
+            build_ui_probe(exe, 'CAPACITY')
 
             def run_rejected(wire, reason):
                 path = out/'rejected.at1ui'
@@ -247,15 +231,9 @@ class EnlargedStaticUICapacityTests(unittest.TestCase):
 
 class DialogueFontAdmissionTests(unittest.TestCase):
     def test_missing_glyph_preserves_original_dialogue(self):
-        cxx = os.environ.get('CXX') or shutil.which('clang++')
-        if not cxx:
-            self.skipTest('requires Clang C++20 for the native runtime headers')
         with tempfile.TemporaryDirectory(prefix='at1-dialogue-font-', dir=os.environ.get('AGENT_OUT_DIR')) as folder:
             exe = Path(folder)/'dialogue-font'
-            command([cxx, '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
-                     '-DUI_TEST_DIALOGUE_ADMISSION',
-                      '-I', PROJECT/'native', '-I', PROJECT/'upstream/runtime/runtime/include',
-                     PROJECT/'tests/native_ui_text_test.cpp', *ui_text_sources(PROJECT), '-Wl,--gc-sections', '-o', exe])
+            build_ui_probe(exe, 'DIALOGUE_ADMISSION')
             result = command([exe])
             self.assertIn('DIALOGUE_FONT complete_line=PASS', result.stdout)
             self.assertIn('guest_unchanged=PASS next_line=PASS', result.stdout)
@@ -388,11 +366,7 @@ class UITests(unittest.TestCase):
             comp.compile_package(self.elf, {**catalog, 'records': rows[:1]*(new_max+1)})
 
         exe = self.out/'ui-capacity'
-        command(['clang++','-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',
-                 '-DUI_TEST_CAPACITY','-I',PROJECT/'native',
-                 '-I',PROJECT/'upstream/runtime/runtime/include',PROJECT/'tests/native_ui_text_test.cpp', *ui_text_sources(PROJECT),
-                 *(PROJECT/'native'/f'at1_{name}.cpp' for name in ('font_raster','name_text','story_controls')),
-                 '-Wl,--gc-sections','-o',exe])
+        build_ui_probe(exe, 'CAPACITY')
         package = self.out/'authored-capacity.at1ui'
         package.write_bytes(payload)
         result = command([exe,ELF,package])
@@ -431,7 +405,7 @@ class UITests(unittest.TestCase):
         self.assertEqual(output.read_bytes(), edited_workbook[:40] + original[40:44]
                          + edited_workbook[44:] + appended)
         exe = self.out/'nemo-ui-probe'
-        compile_nemo_probe(exe)
+        build_ui_probe(exe, 'NEMO_LABELS')
         pairs = comp.font_pairs(self.elf)
         target = comp.lower('Город-аэропорт Немо', pairs).hex()
         self.assertIn('PASS Nemo native entry', command([exe, elf, output, target]).stdout)
