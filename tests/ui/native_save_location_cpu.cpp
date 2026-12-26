@@ -45,14 +45,17 @@ void record_save_glyph(Cpu &c) {
     g.quad_left=f(0);g.quad_top=f(4);g.quad_right=f(48);g.quad_bottom=f(52);
     for(unsigned i=0;i<g.paint.size();++i)g.paint[i]=ld32(record+64+i*4);
     check(f(8)==g.z && f(56)==g.z,"retail glyph depth changed");
-    check(g.quad_right-g.quad_left==g.cell && g.quad_bottom-g.quad_top==g.cell,
+    // Fractional X positions round in the EE's addition of the whole
+    // cell. Compare the resulting vertex in the same precision.
+    const auto right=fp::ee::add(c.fcr31,std::bit_cast<unsigned>(g.quad_left),fp::cvt_s_w(g.cell));
+    check(std::bit_cast<float>(right)==g.quad_right && g.quad_bottom-g.quad_top==g.cell,
           "retail emitted quad differs from requested cell");
     glyphs.push_back(g);
 }
 struct Number {float x,y,z;std::string value;bool operator==(const Number&) const=default;};
 Number number{};
 void format_save_number(Cpu &c) {
-    check(c.r[31].w[0]==0x12d76c && ld32(c.r[5].w[0])==0x6425,"unexpected numeric format");
+    check(c.r[31].w[0]==0x12d6dc && ld32(c.r[5].w[0])==0x6425,"unexpected numeric format");
     const auto text=std::to_string(static_cast<std::int32_t>(c.r[6].w[0]));
     std::copy(text.c_str(),text.c_str()+text.size()+1,g_ram+c.r[4].w[0]);
     set32(c.r[2],text.size());c.pc=c.r[31].w[0];
@@ -137,7 +140,7 @@ void check_rails(const std::vector<Glyph>&run,const std::vector<Glyph>&caption,c
         }
         for(const auto& g:caption) {
             check(screen(g.quad_right)+12*scale<=screen(digits.x-origin)+1e-5,
-                  "caption quad overlaps actual centered numeric rail");
+                  "caption quad overlaps actual right-aligned numeric rail");
             check(g.y>=caption.front().y && g.y+g.cell<=caption.front().y+18,"caption escaped row height");
         }
     }
@@ -187,7 +190,8 @@ int main(int argc,char **argv) {try {
             for(const auto hours:{0u,19u,9999u,1193046u}) {
                 st32(numeric+16,hours);
                 const auto digits=draw_number(numeric,-2.1f);
-                check(digits.value==std::to_string(hours),"formatted timer changed");
+                check(digits.value==std::to_string(hours) && digits.x+12*digits.value.size()==ld16(numeric+4),
+                      "formatted timer lost its right alignment");
                 const auto original=draw(widget,false,-1.9f);
                 assert_drawn(original,jp);
                 stock_overflows+=original.back().x+original.back().cell>ld16(time+4);
@@ -211,7 +215,7 @@ int main(int argc,char **argv) {try {
                     if(resumes<8){check(draw(widget,true,-1.9f,true)==fitted_ru,"wrapped glyph resume changed output");++resumes;}
                 }
                 if(area==0&&hours==9999&&widget==0x42b190){
-                    const unsigned legacy_cell=(ld16(numeric+4)-ld16(time+4)-12)/caption_ru.size();
+                    const unsigned legacy_cell=(ld16(numeric+4)-6*digits.value.size()-ld16(time+4)-12)/caption_ru.size();
                     const auto legacy_right=ld16(time+4)+legacy_cell*caption_ru.size();
                     check(legacy_right>digits.x,"legacy numeric overlap not reproduced");
                     std::cout<<"LEGACY_TIME right="<<legacy_right<<" actual_digits_left="<<digits.x<<"\n";
@@ -228,9 +232,49 @@ int main(int argc,char **argv) {try {
             st16(time+12,14);check(draw(widget,true)==draw(widget,false),"unrecognized following owner admitted");st16(time+12,15);
         }
     }
+    // Controlled cold font metrics exercise the actual 3D leaf, including
+    // proportional spaces. Stock/observe-only coverage above stays independent.
+    ui::state.proportional=true;
+    seed_ui_fixture_metrics({5,0});
+    const auto space=translated_glyph_cp932(U' ');
+    const auto check_spacing=[&](const std::vector<Glyph> &run,const Bytes &text) {
+        check(!run.empty() && text.size()==2*run.size()+1,"proportional save label lost characters");
+        unsigned pen=0;
+        for(std::size_t i=0;i<run.size();++i) {
+            const auto &g=run[i];
+            if(i && g.y!=run[i-1].y)pen=0;
+            check(g.pair==text[2*i]*256+text[2*i+1] && g.cell==run.front().cell &&
+                  g.x==run.front().x+float(pen*g.cell)/24.f &&
+                  g.z==run.front().z && g.paint==run.front().paint,
+                  "projected glyph ignored its measured advance, depth or paint");
+            pen+=g.pair==space?5:at1_text::translated_glyph_scalar(g.pair)?10:24;
+        }
+    };
+    unsigned proportional=0;
+    for(unsigned area=0;area<770;++area) {
+        const auto row=ui::find_source(save_location_source(area));
+        if(row==ui::state.targets.size())continue;
+        for(const auto widget:{0x42b190u,0x42b760u}) {
+            const auto time=widget+48,numeric=widget+96;
+            const auto timer_row=ui::find_source(ld32(time+24));
+            for(unsigned hours:{0u,19u,9999u,1193046u}) {
+                st32(numeric+16,hours);
+                const auto digits=draw_number(numeric,-2.1f);
+                const auto location=draw(widget,true,-1.9f),caption=draw(time,true,-2.f);
+                check_rails(location,caption,digits);
+                check_spacing(location,ui::state.targets.at(row).target);
+                check_spacing(caption,ui::state.targets.at(timer_row).target);
+                if(!hours)check(caption.front().cell==18 && caption.back().y==caption.front().y,
+                               "short timer needlessly shrank the proportional caption");
+                if(proportional<8)check(draw(time,true,-2.f,true)==caption,"proportional resume drift");
+                ++proportional;
+            }
+        }
+    }
+    check(proportional==translated*8,"incomplete proportional carousel coverage");
     st16(slot+16,681);check(equal_guest(slot,header),"save header changed while drawing");
     check(translated>0 && wrapped>0 && stock_overflows>0 && resumes>0,"catalog did not exercise the overflow and wrap cases");
     std::cout<<"SAVE_LOCATION all_770=PASS both_widgets=PASS cases="<<cases<<" translated="<<translated<<" wrapped="<<wrapped<<" stock_overflows="<<stock_overflows<<" resumes="<<resumes<<"\n";
-    std::cout<<"SAVE_TIME actual_centered_digits=PASS both_modes=PASS\n";
+    std::cout<<"SAVE_TIME actual_right_aligned_digits=PASS both_modes=PASS proportional="<<proportional<<"\n";
     return 0;
 }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

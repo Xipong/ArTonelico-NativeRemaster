@@ -16,7 +16,7 @@ Cache keys include decoded text, ink role, cell metrics, fractional pen phase an
 |---|---|
 | Field menu | Table 0x890b40 has 14 pointer/ID pairs. 0x2bf1d0 builds the items. 0x11e274 → 0x11e0ec → 0x11e16c stores widget+24. 0x116510 constructs the type-15 object |
 | Actor table | 0x185120 returns a pointer from 0x6f2028 for index < 8. The caller proof determines the admitted draw |
-| Save/Load location | Metadata selects from 0x844418. Both animated type-15 templates fit the location before the play-time caption at 0x12d638. The time caption fits before the **left edge** of the center-aligned type-20 hour field (the actual digit widths, not the descriptor center). Long plain labels can occupy two lines inside the same 18 px row; the original 0x12c320 glyph call relocates the second line only. Source text, numeric formatting, record count, paint, depth and carousel transform stay with the original producers. The stock Japanese path also fits oversized area names; observe-only mode remains unchanged. [Original consumer test](../../../tests/ui/test_save_slot_location.py) |
+| Save/Load location | Metadata selects from 0x844418. Both animated type-15 templates fit the location before the play-time caption at 0x12d638. The type-20 hour field dispatches through 0x985848 to 0x12d67c. The time caption ends before its **left edge**, measured from the right anchor minus all digit widths. The 0x12c320 glyph call positions translated text with the selected font’s advances and reserves a full final quad. Long labels can occupy two lines in the 18 px row. Source text, numeric formatting, record count, paint, depth and carousel transform stay with the original producers. The stock Japanese path also fits oversized area names; observe-only mode remains unchanged. [Original consumer test](../../../tests/ui/test_save_slot_location.py) |
 | Generic measure/draw | At 0x132af0 (a0) or 0x13233c (a1), verify GP, pointer, bytes, font, scope and capacity. Substitute the pointer and restore it before 0x132e34/0x1324fc. Preserve reveal and selection. Threshold observer is 0x132c0c |
 
 Configure the [UI API](../../../native/at1_ui_text.hpp) after story/core and before boot or first allocation, using the same profile. Prewarm the 161 supported scalars (66 Russian, 95 printable ASCII). An empty package disables UI. Present mode reserves immutable spans in the shared guest allocation. The core owns metrics and glyph-cache fills. Active scopes survive budget yields by frame, object and target. Published-pointer drift fails the run. Restore/reset admission checks state_requires_cold_boot. Memory-card saves use the retail format.
@@ -27,7 +27,8 @@ draw_menu_label verifies the original caller chain, object and source bytes for 
 
 | Role | Cell and baseline offset | Alignment and clip |
 |---|---|---|
-| 14 field menu items, type 15 | 18 px, +14 | Left, original 640×448 viewport |
+| 14 field menu items, type 15 | 18 px, +14 | Left. The shared translated action widget fits the live plate and keeps the original action ID across optional rows |
+| Town destinations, type 16 | Up to 18 px, centered in a 20 px cell | Separate retail anchors for the face (+95,+4) and shadow (+97,+6). The same 180×24 px ink budget applies to both passes |
 | Four stock System values, type 16 | 16 px, +13 | Visible ink centered, original 640×448 viewport |
 | Items target name, mode 0/type 15 | 18 px, +14 | Left at card (+17,+9), 192×94 card |
 

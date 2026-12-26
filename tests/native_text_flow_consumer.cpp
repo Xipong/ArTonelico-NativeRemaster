@@ -115,6 +115,27 @@ int main() {
     constexpr unsigned common_text=0xc3fbd8;
     put16(common_text+22,24);put16(common_text+24,24);put16(common_text+28,2);
     put16(common_text+174,100);put16(common_text+176,100);g_ram[common_text+30]=5;
+    // At 130 units the final word misses a 120-unit balloon by less
+    // than one cell. A fixed panel must still respect its original width.
+    t.replacement=lower(U"HP и MP восстановлены");
+    const auto intact=plan_layout(t,common_text);
+    assert(intact.layout==lower(U"HP и MP |восстановлены") && intact.offsets.size()==21 &&
+           intact.adaptive_width_extra>0 && intact.adaptive_width_extra<=12 &&
+           intact.d==24 && intact.h==24 && intact.v==2);
+    g_ram[common_text-64+18]=1;
+    const auto narrow=plan_layout(t,common_text);
+    assert(!narrow.adaptive_width_extra && narrow.layout==lower(U"HP и MP |восстановлен|ы") &&
+           narrow.offsets.size()==intact.offsets.size());
+    g_ram[common_text-64+18]=0;
+    t.replacement=lower(U"HP и MP|восстановлены");
+    const auto authored=plan_layout(t,common_text);
+    assert(authored.layout==t.replacement && authored.adaptive_width_extra<=12);
+    t.replacement=lower(U"восстановлены!");
+    const auto beyond_cap=plan_layout(t,common_text);
+    assert(!beyond_cap.adaptive_width_extra && beyond_cap.layout.size()>t.replacement.size());
+    t.replacement=lower(U"HP и MP|восстановлены!");
+    const auto failed=plan_layout(t,common_text);
+    assert(!failed.adaptive_width_extra && failed.layout==lower(U"HP и MP|восстановлен|ы!"));
     t.replacement=lower(U"друг сказал #бы вслепую.");
     const auto expanded=plan_layout(t,common_text);
     assert(expanded.adaptive_width_extra>0 && expanded.adaptive_width_extra<=12);
@@ -189,7 +210,14 @@ int main() {
         prepare_prose_quotes(t);
         assert(t.replacement==mixed);
     };
-    t.grammar=Grammar::interface_text;unchanged(quoted);t.grammar=Grammar::dialogue;
+    t.grammar=Grammar::interface_text;unchanged(quoted);
+    t.copied_prose=true;
+    t.replacement=quoted;prepare_prose_quotes(t);
+    assert(t.replacement==lower(U"«Да»,"));
+    auto positioned=quoted;
+    positioned.insert(positioned.begin(),{'S','P','0','8'});
+    unchanged(positioned);
+    t.copied_prose=false;t.grammar=Grammar::dialogue;
     t.ordinal=0x80000000u;unchanged(quoted);t.ordinal=0;
     auto foreign=quoted;foreign.insert(foreign.end()-1,{0x82,0xa0});unchanged(foreign);
     auto unmatched=quoted;unmatched.erase(unmatched.begin()+6,unmatched.begin()+8);unchanged(unmatched);

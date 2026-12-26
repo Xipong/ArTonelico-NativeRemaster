@@ -118,11 +118,12 @@ SaveField save_field(unsigned widget) {
     const int left=static_cast<int>(static_cast<std::int16_t>(ld16(widget+4)));
     int right=static_cast<int>(static_cast<std::int16_t>(ld16(next+4)));
     if(time) {
-        // Type 20 (12d76c..12d7a4) measures the formatted %d and subtracts
-        // half that width. Its descriptor X is the CENTER, not its left edge.
-        // Read the same digit sprite widths as 11955c, leaving the number alone.
+        // The widget table sends type 20 to 12d67c. The delay slot at
+        // 12d708 subtracts the FULL width returned by 11955c. Only type
+        // 21 (12d70c) halves it. Leave the actual timer sprites untouched.
         const auto atlas=ld32(next);
-        if(atlas!=0x40ce90 || ld32(0xa76ec8)!=0x00006425 || ld32(0x12d794)!=0x00027fc2) return {};
+        if(atlas!=0x40ce90 || ld32(0xa76ec8)!=0x00006425 ||
+           ld32(0x985848)!=0x12d67c || ld32(0x12d708)!=0x02028023) return {};
         auto value=ld32(next+16);
         if(value>0x7fffffffu)return {};
         unsigned pixels=0;
@@ -131,7 +132,7 @@ SaveField save_field(unsigned widget) {
             if(!digit || digit>24)return {};
             pixels+=digit;value/=10;
         } while(value);
-        right-=int(pixels/2);
+        right-=int(pixels);
     }
     const int width=right-left-int(field_gap);
     if(width<=0 || width>202)return {};
@@ -155,26 +156,52 @@ unsigned stock_save_glyphs(unsigned source) {
     }
     return 0;
 }
-struct SaveFit { unsigned cell{}, split{}; };
-SaveFit fit_save_field(unsigned source,unsigned glyphs,unsigned cell,unsigned width) {
-    if(!glyphs || !cell || cell>24 || !span(source,2*glyphs+1))return {};
-    const unsigned single=std::min({cell,row_height,width/glyphs});
-    if(single>=two_line_cell || glyphs<2)return {single,0};
-    // Two lines stay inside the original 18px high field. Prefer a nearby
-    // word boundary; retain every original pair, including a trailing space.
-    unsigned split=(glyphs+1)/2;
-    unsigned best_distance=~0u;
+struct SaveFit {
+    unsigned cell{},split{};
+    // Native advances are in 24ths of the square cell. Keep a prefix for
+    // absolute positioning across preemption and fractional pen movement.
+    std::array<std::uint16_t,256> pen{};
+    unsigned source{},requested{},width{},count{};
+};
+// Only the last immutable translated run is reusable. The fitting decisions
+// depend on the cold font, caption bytes, field aperture and requested size.
+SaveFit save_fit;
+const SaveFit &fit_save_field(unsigned source,unsigned glyphs,unsigned cell,unsigned width,bool translated) {
+    auto &fit=save_fit;
+    const bool proportional=translated && state.proportional;
+    if(proportional && fit.source==source && fit.count==glyphs &&
+       fit.requested==cell && fit.width==width)return fit;
+    fit.source=0;fit.cell=fit.split=0;
+    if(!glyphs || glyphs>=fit.pen.size() || !cell || cell>24 || !span(source,2*glyphs+1))return fit;
     const auto *bytes=ram_access_range(source,2*glyphs+1);
-    for(unsigned i=1;i<glyphs;++i) {
-        const auto pair=std::uint16_t(bytes[(i-1)*2]*256+bytes[(i-1)*2+1]);
-        if(pair!=0x8140 && pair!=at1_text::translated_glyph_cp932(U' '))continue;
-        const unsigned longer=std::max(i,glyphs-i);
-        if(width/longer<std::min(two_line_cell,width/std::max(split,glyphs-split)))continue;
-        const unsigned distance=unsigned(std::abs(int(i)-int((glyphs+1)/2)));
-        if(distance<best_distance){split=i;best_distance=distance;}
+    const auto pair=[&](unsigned i){return std::uint16_t(bytes[2*i]*256u+bytes[2*i+1]);};
+    for(unsigned i=0;i<glyphs;++i) {
+        const auto metric=proportional?glyph_metric(pair(i)):state.metrics.end();
+        const unsigned advance=metric!=state.metrics.end()?unsigned(metric->second.advance):24u;
+        fit.pen[i+1]=std::uint16_t(fit.pen[i]+advance);
     }
-    const unsigned fitted=std::min({cell,two_line_cell,width/std::max(split,glyphs-split)});
-    return fitted>single?SaveFit{fitted,split}:SaveFit{single,0};
+    // Reserve the entire last quad of each line, including its side bearing.
+    const auto extent=[&](unsigned start,unsigned end){return fit.pen[end-1]-fit.pen[start]+24u;};
+    fit.cell=std::min({cell,row_height,24*width/extent(0,glyphs)});
+    if(fit.cell<two_line_cell && glyphs>1) {
+        // Prefer complete words and then the most balanced lines at the best
+        // size. A tie with a single line never justifies a second line.
+        const auto single=fit.cell;
+        bool word=false;
+        unsigned best=~0u;
+        for(unsigned i=1;i<glyphs;++i) {
+            const unsigned longer=std::max(extent(0,i),extent(i,glyphs));
+            const unsigned size=std::min({cell,two_line_cell,24*width/longer});
+            if(size<=single || size<fit.cell)continue;
+            const bool space=pair(i-1)==0x8140 || pair(i-1)==at1_text::translated_glyph_cp932(U' ');
+            if(size==fit.cell && (space<word || (space==word && longer>=best)))continue;
+            fit.cell=size;fit.split=i;word=space;best=longer;
+        }
+    }
+    if(proportional) {
+        fit.source=source;fit.count=glyphs;fit.requested=cell;fit.width=width;
+    }
+    return fit;
 }
 }
 void save_slot_text(Cpu &c) {
@@ -200,26 +227,27 @@ void save_slot_text(Cpu &c) {
         }
     }
     if(!glyphs)glyphs=stock_save_glyphs(source);
-    const auto fit=fit_save_field(pointer,glyphs,requested,field.width);
+    const auto &fit=fit_save_field(pointer,glyphs,requested,field.width,pointer!=source);
     if(!fit.cell || (pointer==source && ((fit.cell==requested&&!fit.split) || !stock_save_source(source))))return;
     c.r[5].d[0]=pointer;c.r[6].d[0]=fit.cell;
 }
 
-// The original run walks a single horizontal line. Reposition only its
-// second line at the verified leaf, with no extra records, pointer mutation,
-// persistent scope, or change to the caller's depth/fade/number state.
+// Position the existing glyphs at the verified leaf. Keep record count,
+// pointer progression, depth, fade and numeric widgets with the retail loop.
 void save_slot_glyph(Cpu &c) {
     const auto sp=c.r[29].w[0];
     if(c.r[28].w[0]!=0xa7ea70 || !span(sp,64) || ld64(sp+40)!=0x12d640 ||
        ld32(save_glyph_call)!=0x0c04b025 || (state.configured&&state.mode!=at1_text::Mode::present))return;
     const auto index=c.r[17].w[0], glyphs=c.r[19].w[0], cell=c.r[20].w[0];
-    if(glyphs<2 || glyphs>255 || index>=glyphs || cell>two_line_cell ||
+    if(!index || glyphs>255 || index>=glyphs || !cell || cell>row_height ||
        c.r[16].w[0]<2*index)return;
     const auto widget=ld32(sp+16);
     const auto field=save_field(widget);
-    if(!field.width || glyphs*two_line_cell<=field.width)return;
+    if(!field.width)return;
     const auto source=c.r[16].w[0]-2*index;
-    if(source!=field.source) {
+    const bool translated=source!=field.source;
+    if((!translated || !state.proportional) && (cell>two_line_cell || glyphs*two_line_cell<=field.width))return;
+    if(translated) {
         if(!state.configured || !binding())return;
         const auto row=find_source(field.source);
         if(row==state.targets.size() || state.targets[row].pointer!=source ||
@@ -229,10 +257,12 @@ void save_slot_glyph(Cpu &c) {
     // including after EE preemption/resume. Do not retain a host-side cursor.
     auto requested=ld32(widget+20);
     if(static_cast<std::int32_t>(requested)<=0)requested=18;
-    const auto fit=fit_save_field(source,glyphs,requested,field.width);
-    if(!fit.split || fit.cell!=cell || index<fit.split)return;
-    c.f[12]=std::bit_cast<std::uint32_t>(std::bit_cast<float>(c.f[22])+float((index-fit.split)*cell));
-    c.f[13]=std::bit_cast<std::uint32_t>(std::bit_cast<float>(c.f[21])+float(cell));
+    const auto &fit=fit_save_field(source,glyphs,requested,field.width,translated);
+    if(fit.cell!=cell)return;
+    const auto start=index>=fit.split?fit.split:0u;
+    const auto offset=float((fit.pen[index]-fit.pen[start])*cell)/24.f;
+    c.f[12]=std::bit_cast<std::uint32_t>(std::bit_cast<float>(c.f[22])+offset);
+    if(start)c.f[13]=std::bit_cast<std::uint32_t>(std::bit_cast<float>(c.f[21])+float(cell));
 }
 
 } // namespace ps2::at1_ui_text::detail
@@ -264,6 +294,7 @@ bool checkpoint_identity(std::array<std::uint8_t,32> &digest) {
 void retire_replaced_heap() {
     // Keep cold data, discard the outgoing timeline's pointers and proofs.
     // The EVD owner republishes only choices proved against restored RAM.
+    save_fit={};
     state.dynamic_sources.clear();
     state.dynamic_pointers.clear();
     state.targets.resize(state.static_sources.size());

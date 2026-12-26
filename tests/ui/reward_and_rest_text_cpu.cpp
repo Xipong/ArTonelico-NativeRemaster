@@ -273,7 +273,11 @@ void town_rows() {
     st32(list,table);st32(list+4,413);st32(list+8,20);
     st32(list+12,4);st32(list+16,3);st32(list+20,0);st32(list+24,commands);
     st8(0xc265dc,96);
-    native::install(submit,nullptr);
+    static native::Canvas shadow_ink;
+    native::install(+[](native::Canvas canvas) {
+        if(canvas.visual_owner.object==shadow)shadow_ink=canvas;
+        return submit(std::move(canvas));
+    },nullptr);
     ui::label_font=raster;
     for(unsigned item=0;item<=24;++item) {
         const auto row=item==24?3:item%3,command=commands+24*row;
@@ -293,7 +297,7 @@ void town_rows() {
         recording=true;
         run(c,0x119060,0x2bedf4);
         recording=false;
-        const int center=413+99,top=20+30*int(row);
+        const int center=413+95,top=20+30*int(row);
         check(draws==before+2 && drawn.empty() && ld32(packet_context)==packets &&
               presented.raster_scale==4 && presented.x>=center-90 &&
               presented.x+int(presented.width)<=center+90 &&
@@ -301,6 +305,11 @@ void town_rows() {
               presented.y>=top+2 && presented.y+int(presented.height)<=top+26 &&
               rasterized.size()==2*entry.ordinary.size(),
               "town title/shadow failed to fit the 200x30 plate");
+        check(shadow_ink.visual_owner.part==row && presented.visual_owner.part==row &&
+              shadow_ink.x==presented.x+2 && shadow_ink.y==presented.y+2 &&
+              shadow_ink.width==presented.width && shadow_ink.height==presented.height &&
+              std::abs(2*(presented.y-top-14)+int(presented.height))<=1,
+              "town face and shadow lost original type-16 anchor separation");
         if(item==1)check(rasterized.starts_with(U"Гостиница «Под башней»"),"town quotes lost");
     }
     native::install(nullptr,nullptr);
@@ -524,14 +533,23 @@ void popup_source(unsigned source,bool japanese=false) {
         std::erase(pairs,0x4352u); // wrapping may replace a blank with CR
         return pairs;
     };
-    check(visible(layout)==visible(entry.target),"copy changed the localized text or button control");
+    // The catalog carries CP932 quotes. These Russian popup rows must
+    // reach both the measured slot and glyph writer as real guillemets.
+    auto expected=entry.target;
+    for(std::size_t i=0;i+1<expected.size();i+=2) {
+        const auto pair=unsigned(expected[i])*256+expected[i+1];
+        if(pair!=0x8167 && pair!=0x8168)continue;
+        const auto quote=translated_glyph_cp932(pair==0x8167?U'«':U'»');
+        expected[i]=quote>>8;expected[i+1]=quote;
+    }
+    check(visible(layout)==visible(expected),"copy changed the localized text or button control");
     // IM00 is drawn by the prompt renderer, outside the ordinary glyph slice.
     if(!entry.controls.empty() && std::ranges::find(entry.controls,"IM00")!=entry.controls.end())return;
-    cache(entry.target);baseline(c);
+    cache(expected);baseline(c);
     c.r[4].w[0]=packet_context;c.r[5].w[0]=text;st8(text+31,255);
     recording=true;run(c,0x13233c);recording=false;
     std::erase(drawn,translated_glyph_cp932(U' '));
-    check(drawn==visible(entry.target) && ld32(packet_context)>packets &&
+    check(drawn==visible(expected) && ld32(packet_context)>packets &&
           ld32(text)==derived && ui::state.scopes.empty(),
           "popup did not draw the localized layout");
 }
@@ -736,6 +754,8 @@ int main(int argc,char **argv) {
                 config.mode=ui::state.mode;
                 for(unsigned source:{0xa0b2e8,0xa0b308,0xa0b328,0xa105f8,0xa10608,0xa23498,0xa3f628,0xa3f638})
                     popup_source(source,!russian);
+                popup(0x8949d4,!russian); // post-rest recovery, full reveal
+                popup(0x8bbfc8,!russian); // synthesis new/old item decision
                 ui::state.mode=russian?Mode::present:Mode::observe_only;config.mode=ui::state.mode;
                 card_receipts(russian);
                 for(unsigned i=0;i<925;++i)field_pickup(i,1,false,russian);
@@ -756,9 +776,7 @@ int main(int argc,char **argv) {
         help_plates(argc==4?argv[3]:nullptr);
         town_rows();
         shop_number_labels();
-        popup(0x8949d4); // post-rest recovery
         popup(0x82fb34); // plaza cat
-        popup(0x8bbfc8); // synthesis new/old item decision
         // Complete retail shop, five inn, and synthesis tutorial tables.
         // Each has its own pointer entries, independent of EVD translations.
         for(unsigned i=0;i<13;++i)popup(0x896f98+4*i);

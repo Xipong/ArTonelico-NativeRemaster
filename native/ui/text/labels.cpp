@@ -100,7 +100,9 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
     const bool reusable=label_font==bundled_label_glyph && label_renderer.ready();
     const int origin_x=int(coordinates::floor_div(x,16)),origin_y=int(coordinates::floor_div(y,16));
     const auto phase_x=x-origin_x*16,phase_y=y-origin_y*16;
-    const bool inventory_row=role==ui::LabelRole::inventory_translation && clip.bottom-clip.top==24;
+    // All translated rows fit to the live aperture, including the 23px
+    // action plates shared by the field, shop and synthesis selectors.
+    const bool inventory_row=role==ui::LabelRole::inventory_translation;
     const auto clip_key=(speaker_extended || fit_speaker || inventory_row)
         ? std::array{clip.left-origin_x,clip.top-origin_y,clip.right-origin_x,clip.bottom-origin_y}
         : std::array<int,4>{};
@@ -413,7 +415,7 @@ unsigned action_width(unsigned list,unsigned row,unsigned source) {
     return width;
 }
 
-int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
+int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx,std::span<const MenuLabel> main) {
     const bool centered=w==travel_shadow || w==travel_face;
     const unsigned o=sp+(centered?656:464),cell=centered?20:18;
     if(!state.configured || state.mode!=at1_text::Mode::present ||
@@ -454,24 +456,27 @@ int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
         if(!submit || !label_font_ready() || opacity>128)return 0;
         const auto color=retail_rgb(ld8(o+16))|(retail_rgb(ld8(o+17))<<8)|(retail_rgb(ld8(o+18))<<16);
         ui::Canvas canvas;
-        // A shared 180px ink box fits the exact same glyphs in both passes.
-        // Centre their measured ink about the plate, preserving its 2px shadow.
-        const coordinates::Rect clip=centered ? coordinates::Rect{left+9,top+2,left+189,top+26} :
+        // A type-16 descriptor anchors its own pass at the horizontal
+        // centre and the top of a 20px cell. Preserve the retail face and
+        // shadow offsets independently, with the same 180x24 fit for both.
+        const auto cx=left+int(ld16(w+4)), cy=top+int(ld16(w+6))+int(cell)/2;
+        const coordinates::Rect clip=centered ? coordinates::Rect{cx-90,cy-12,cx+90,cy+12} :
                                                  coordinates::Rect{left+10,top,left+int(width)-10,top+23};
         if(!prepare_label({text.data(),n},ui::LabelRole::inventory_translation,
-            clip.left*16,(top+2)*16,clip,color,opacity,canvas))return 0;
+            clip.left*16,(centered?clip.top:top+2)*16,clip,color,opacity,canvas))return 0;
+        auto part=row;
         if(centered) {
-            const int shift=w==travel_shadow?2:0;
-            canvas.x=clip.left+(180-int(canvas.width))/2+shift;
-            canvas.y=clip.top+(24-int(canvas.height))/2+shift;
-        }
-        // This early translated action path bypasses menu_canvas. The same
-        // proof and displacement as the type-25 plates keep all rows aligned.
-        if(!centered && at1_crafting_pointer::field_menu_row(guest_source_ram(),sp,w)) {
+            canvas.x=clip.left+(180-int(canvas.width))/2;
+            canvas.y=clip.top+(24-int(canvas.height))/2;
+        } else if(at1_crafting_pointer::field_menu_row(guest_source_ram(),sp,w)) {
+            // The original field menu reuses this action widget. Optional
+            // items can change a label's ordinal without changing its ID.
+            const auto label=std::find_if(main.begin(),main.end(),[&](const auto &v){return v.source==source;});
+            if(label!=main.end())part=unsigned(label-main.begin())+1u;
             const auto dx=::at1::ui_coordinates::source::left_dock_delta();
             if(dx)canvas.wide_origin={{canvas.x+dx,canvas.y}};
         }
-        canvas.visual_owner={ui::VisualProducer::menu_label,w,row};
+        canvas.visual_owner={ui::VisualProducer::menu_label,w,part};
         require(submit(canvas),"owned native choice submission refused");
     }
     c.pc=menu_draw_caller;
@@ -671,7 +676,7 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
     const auto outer=ld64(sp+widget_frame+list_frame);
     if(context_ok && outer==0x2bedf4 && static_cast<std::int32_t>(ld32(ctx+100))>=0 &&
        (w==choice_caption || w==travel_shadow || w==travel_face))
-        return draw_choice_label(c,sp,w,ctx);
+        return draw_choice_label(c,sp,w,ctx,main);
     const bool field=outer==0x2bedf4 && ld16(w+12)==15;
     const bool base_system=outer==0x11e4e8 && ld16(w+12)==16 &&
         ld64(sp+widget_frame+list_frame+pixel_frame+16)==0x11e430 &&

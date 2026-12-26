@@ -77,6 +77,7 @@ struct Layout {
     std::vector<std::uint8_t> bytes;
     std::vector<std::uint32_t> offsets, advances;
     unsigned lines = 1, semantic_breaks = 0;
+    bool split_word{}; // emergency cut inside an otherwise indivisible run
     unsigned prose_weak_breaks{}, prose_short_fragments{};
     std::uint32_t prose_authored_rows{};
 };
@@ -568,6 +569,7 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
                 part.pen+=part.trim?0:t.advance;part.columns+=t.columns;
                 if (!fits(part,0,0)) {
                     if (cut==first) return Error::width;
+                    next.split_word=true;
                     auto error=append(first,cut,false);if(error!=Error::none)return error;
                     error=newline();if(error!=Error::none)return error;
                     first=cut;split=true;break;

@@ -376,6 +376,30 @@ int main() {try {
               (*wide.wide_origin)[1]==wide.y,"localized action diverged from plate/pointer dock");
         check(classic.x==wide.x && classic.y==wide.y && classic.rgba==wide.rgba &&
               classic.rgba==other.rgba,"placement changed ink or source origin");
+        // A newly available field command moves this item to the next
+        // ordinal. The same template must retain its authored action ID.
+        st32(list+12,2);st64(sp+2232,1);
+        st32(command+8,0x00030003);st32(command+12,source);
+        const auto reordered=action(.75f,0x2bf688);
+        check(classic.visual_owner==wide.visual_owner && wide.visual_owner==reordered.visual_owner &&
+              classic.visual_owner==ui::VisualOwner{ui::VisualProducer::menu_label,ink,1},
+              "field action lost its identity on the real shared widget");
+    }
+    {
+        // The same caption is used on narrow and expanded 23px action
+        // plates. Both orders must behave exactly like a cold draw.
+        check(labels::label_renderer.bind(+[](char32_t,ui::HighGlyph &tile,int &advance) {
+            tile.fill(255);advance=96;return true;
+        },76),"bind test action font");
+        labels::label_font=labels::bundled_label_glyph;
+        for(int width:{323,170,323,170}) {
+            ui::Canvas ink;
+            check(labels::prepare_label(U"Текущая цель",ui::LabelRole::inventory_translation,
+                      44*16,52*16,{44,50,44+width,73},0,96,ink) &&
+                  ink.width==(width==323?216u:168u) && ink.x==44,
+                  "cached action failed to refit to the current plate");
+        }
+        labels::label_font=glyph;
     }
     {
         // Each live craft heading has a different formatter and widget but
