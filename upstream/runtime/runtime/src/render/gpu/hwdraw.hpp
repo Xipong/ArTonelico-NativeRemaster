@@ -61,6 +61,7 @@ struct ScenePartyPart {
     ScenePartyTicket ticket;
     std::uint32_t ordinal{};
     bool card{}; // distinguish party chrome/ink from the Burst gauge in the union
+    bool wide_panel{}; // the Burst readout certifies the independently laid out gauge group
 };
 struct ScenePartySprite {
     std::uint32_t primitive;
@@ -197,7 +198,7 @@ void scene_world_draw(SceneWorldDraw &&);
 void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue>);
 // Release the owner's meshes/materials at the actual location/resource unload.
 // In-flight source and sampled frames retain their immutable GPU allocations.
-void scene_world_retire(const WorldRetirements &);
+void scene_world_retire(const WorldRetirementLookup &);
 void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired={});
 
 // Output clip in physical samples and the logical viewport that maps to them.

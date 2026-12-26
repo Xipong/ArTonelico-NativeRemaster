@@ -29,6 +29,7 @@ RUNTIME = CORE + (
     "tests/audio/test_native_mono_archive.py::test_stalled_archive_preserves_music_refills",
     "tests/audio/test_native_mono_archive.py::test_synchronous_prefix_waits_at_vblank_without_stalling_host",
     "tests/audio/test_native_mono_archive.py::test_music_restore_awaits_only_initial_pcm_per_live_lane",
+    "tests/audio/test_native_mono_archive.py::test_voice_and_music_restore_share_admission",
     "tests/audio/test_native_mono_archive.py::test_resident_first_music_block",
     "tests/audio/test_native_mono_archive.py::test_released_music_chunk_refills_without_another_mixer_poll",
     "tests/audio/test_native_mono_archive.py::test_music_retires_at_exact_or_partial_chunk_end",
@@ -56,6 +57,8 @@ RUNTIME = CORE + (
     "tests/runtime/test_native_state_layout.py::test_state_restore_and_rollback_timeline_without_retail_package",
     "tests/runtime/test_native_movie_subtitles.py",
     "tests/rendering/textures/test_native_image_resources.py",
+    "tests/rendering/textures/test_qmap_sheet.py",
+    "tests/rendering/resources/test_world_retirement_lookup.py",
     "tests/rendering/textures/test_native_image_views.py",
     "tests/rendering/textures/test_native_texture_program.py",
     "tests/rendering/textures/test_texture_overrides.py::TextureOverrides::test_source_publications_retain_catalog_and_reject_shapes_before_lookup",
@@ -74,6 +77,7 @@ RUNTIME = CORE + (
     "tests/input/test_native_input_events.py::test_live_and_recorded_controller_ticks",
     "tests/input/test_input_contracts.py::test_pointer_presentation_retirement",
     "tests/input/test_keymap_atomic_file.py",
+    "tests/input/test_keycap_rebind.py",
     "tests/audio/test_audio_codec_boundary.py",
     "tests/audio/test_player_music_pack.py::test_authored_pack_probes_and_decodes_selected_window[checker-16]",
     "tests/audio/test_player_music_pack.py::test_authored_pack_probes_and_decodes_selected_window[checker-24]",
@@ -83,6 +87,9 @@ VULKAN = (
     "tests/rendering/presentation/test_present_capture.py",
     "tests/rendering/textures/test_native_texture_cache.py",
 )
+if sys.platform.startswith("linux"):
+    RUNTIME += ("tests/ui/test_portable_guest_font.py",)
+
 GROUPS = {"core": CORE, "runtime": RUNTIME, "vulkan": VULKAN}
 
 

@@ -214,12 +214,12 @@ WIDE_LIST_EXTRAS = (
 WIDE_LIST_KERNEL_SOURCES = ITEMS_KERNEL_SOURCES + WIDE_LIST_EXTRAS
 
 
-def wide_list_producers(text_stage: Path, elf: Path) -> str:
+def wide_list_producers(raw: Path, elf: Path) -> str:
     """Extract the cap, fill and strip writers used by the displayed list."""
     import instrument_screen_ui_units as screen
     from ui_source_oracle import wide_features
 
-    files, composed = wide_features(elf=elf, texture_readiness=True)
+    files, composed = wide_features(raw=raw, elf=elf, texture_readiness=True)
     name = "unit_0005.cpp"
     retail = elf.read_bytes()
     sprites = screen.instrument_unit(name, composed[name].decode("ascii"), retail)

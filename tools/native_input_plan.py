@@ -2,6 +2,8 @@
 from pathlib import Path
 import re
 
+from aot_stage import retail_instruction as instruction
+
 
 DIALOGUE_UNITS = ('unit_000F.cpp', 'unit_0010.cpp')
 DIALOGUE_WORDS = {
@@ -74,12 +76,6 @@ def keyboard(plan):
         for pc in pcs:
             plan.before(pc, KEYBOARD_WORDS[pc], 'input/desktop/coordinator.hpp',
                         'ps2::at1_desktop_pointer::session().menu_keyboard_observe', 'cpu', 'pc')
-
-
-# Consumer identity is an instruction address. The admitted ELF supplies the
-# decoded word; generated unit partitioning and C++ layout are not bindings.
-def instruction(image, pc):
-    return int.from_bytes(image[pc - 0xff000:pc - 0xff000 + 4], 'little')
 
 
 POINTER_SITES = (0x18bdd0, 0x18c0a8, 0x2bee10, 0x195d74)

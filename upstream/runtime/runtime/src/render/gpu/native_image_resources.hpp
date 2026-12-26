@@ -283,6 +283,16 @@ class Registry {
         }
     }
 
+    bool release_guest_images() {
+        // ImageSource orders by its unsigned object first. The namespace
+        // bit therefore separates a guest prefix from all native images,
+        // including their palette banks. No native entry needs a visit.
+        const auto first=images_.begin();
+        if(first==images_.end() || first->first.native())return false;
+        images_.erase(first,images_.lower_bound({at1_tim2_transfer::kNativeSourceBit,0,0}));
+        return true;
+    }
+
     template<class BeforeChange>
     void invalidate(ImageSource key,BeforeChange before_change) {
         const auto found=images_.find(key);
@@ -312,6 +322,15 @@ public:
     }
     void release(ImageSource key) { invalidate(key,[] {}); }
     bool release_object(std::uint64_t object) {return release_object_ordered(object,[] {});}
+    bool release_objects(std::span<const std::uint64_t> objects) {
+        const bool reset_guest=std::ranges::find(objects,0u)!=objects.end();
+        bool changed=reset_guest && release_guest_images();
+        // Object zero already removed every guest publication. Only
+        // explicitly named native objects can add anything to that reset.
+        for(auto object:objects)
+            if(!reset_guest || ImageSource{object}.native())changed|=release_object(object);
+        return changed;
+    }
     template<class BeforeChange> bool release_object_ordered(std::uint64_t object, BeforeChange before_change) {
         const auto first=object ? images_.lower_bound({object,0,0}) : images_.begin();
         if(first==images_.end() || (object && first->first.object!=object))return false;
@@ -319,19 +338,6 @@ public:
         before_change();
         images_.erase(first,last);
         return true;
-    }
-    template<class Predicate> bool release_if(Predicate matches) {
-        return release_if_ordered(matches,[] {});
-    }
-    template<class Predicate,class BeforeChange>
-    bool release_if_ordered(Predicate matches, BeforeChange before_change) {
-        bool changed=false;
-        for(auto it=images_.begin();it!=images_.end();) {
-            if(!matches(it->first)) {++it;continue;}
-            if(!changed) {before_change();changed=true;}
-            it=images_.erase(it);
-        }
-        return changed;
     }
     std::vector<SavedImage> snapshot() const {
         std::vector<SavedImage> result;result.reserve(images_.size());

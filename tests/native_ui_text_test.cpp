@@ -9,6 +9,7 @@
 #include "native_ui_text_fixture.hpp"
 #include "ps2/generated.hpp"
 #include "at1_input_prompts.hpp"
+#include "at1_name_text.hpp"
 #include <iostream>
 #include <set>
 using namespace ps2;
@@ -650,10 +651,28 @@ int main(int argc,char **argv) {try {
     // Real UI configure reserves its immutable bytes; only heap address and
     // font device are controlled, as in the existing no-window CPU fixtures.
     config.mode=Mode::present;config.blob.resize(32);config.targets.emplace_back();attempted=true;
-    check(ui::configure(argv[2],elf,Mode::present,font,why),why.c_str());
+    if(!ui::configure(argv[2],elf,Mode::present,font,why))throw std::runtime_error(why);
     const auto wire=at1_text::read_file(argv[2],32u<<20);
     const auto rows=at1_text::word(wire,40);
     check(rows>4096 && ui::state.targets.size()==rows,"native admission requires real >4096 rows");
+    const auto reserved=config.blob.size();
+    check(reserved==32+ui::guest_blob().size()+16 && config.external_ranges.size()==1,
+          "shared reservation includes the aligned UI and trailing guard");
+    if(!at1_name_text::configure(argv[2],elf,Mode::present,font,why,true))throw std::runtime_error(why);
+    check(at1_name_text::state_requires_cold_boot() && config.blob.size()==reserved &&
+          config.external_ranges.size()==1,"campaign names must not reserve a second guest range");
+    // With the full UI present, exercise the last legal append and first
+    // illegal byte, accounting for both the guard and five layout slots.
+    const auto room=(4u<<20)-reserved-5*kLayoutStride;
+    check(room>=32,"capacity fixture needs space for a guarded append");
+    Bytes extra(room-15,0);
+    std::uint32_t offset=1;
+    check(!reserve_external_text_blob(extra,offset,why) && !offset &&
+          why=="shared immutable text pool capacity exceeded" && config.blob.size()==reserved &&
+          config.external_ranges.size()==1,"oversized append mutated the shared pool");
+    extra.pop_back();
+    if(!reserve_external_text_blob(extra,offset,why))throw std::runtime_error(why);
+    check(offset==reserved && config.blob.size()+5*kLayoutStride==(4u<<20),"exact shared pool fit");
     ui::state.proportional=true;
     seed_ui_fixture_metrics({10,10});
 
@@ -683,6 +702,9 @@ int main(int argc,char **argv) {try {
         const auto original=std::span(wire).subspan(cursor,ns),target=std::span(wire).subspan(cursor+ns,nt);cursor+=ns+nt;
         const auto &t=ui::state.targets[i];
         Bytes expected(target.begin(),target.end());
+        // Interpret the wire-only join hint at glyph boundaries.
+        for(std::size_t j=0;j+1<expected.size();j+=expected[j]>=128?2:1)
+            if(expected[j]==0xf0 && expected[j+1]==0xa2)expected[j+1]=0x40;
         if(at1_text::save_console_wordmark_source(ui::address(file,ns))) {
             const auto wordmark=at1_text::save_console_wordmark;
             const auto at=std::search(expected.begin(),expected.end(),wordmark.begin(),wordmark.end());
@@ -778,7 +800,7 @@ int main(int argc,char **argv) {try {
     }
     std::cout<<"PASS Nemo native entry and original fallback\n";
 #else
-    check(ui::configure(argv[2],elf,at1_text::Mode::observe_only,font,why),why.c_str());
+    if(!ui::configure(argv[2],elf,at1_text::Mode::observe_only,font,why))throw std::runtime_error(why);
     check(ui::state.targets.size()==264 && ui::stats.deferred_templates==1,"native 264 row admission");
     check(std::find(ui::state.glyphs.begin(),ui::state.glyphs.end(),U'…')!=ui::state.glyphs.end(),"choice punctuation absent from no-ellipsis UI prewarm domain");
     Cpu c{};fresh(c,ui::state.targets[0].source);auto before=c;
@@ -932,13 +954,36 @@ int main(int argc,char **argv) {try {
             }
 
         };
+        std::array<native::Canvas,14> jp_rows,ru_rows;
         for (unsigned i=0;i<14;++i) {
             const auto source=ld32(0x890b40+i*8);
             run(source,i,false,false);
             auto japanese=rasterized;
+            jp_rows[i]=presented;
             run(source,i,true,false);
+            ru_rows[i]=presented;
             check(japanese!=rasterized,"approved Russian label not selected");
+            check(jp_rows[i].visual_owner && jp_rows[i].visual_owner==ru_rows[i].visual_owner,
+                  "field-menu owner changed with localization");
+            for(unsigned previous=0;previous<i;++previous)
+                check(ru_rows[previous].visual_owner!=ru_rows[i].visual_owner,
+                      "reused field-menu widget conflated two authored action rows");
         }
+        // Missing and reordered rows must not migrate old visibility events
+        // to the next label in this reused widget, independent of language.
+        const auto previous_scale=at1::camera::active_x_scale();
+        for(const auto scale:{at1::camera::classic_x_scale,at1::camera::wide_x_scale})
+        for(bool russian:{false,true})for(unsigned i:{12u,0u,13u,12u,4u,13u}) {
+            at1::camera::publish_x_scale(scale);
+            run(ld32(0x890b40+i*8),i,russian,false);
+            const auto &prior=russian?ru_rows[i]:jp_rows[i];
+            check(presented.visual_owner==prior.visual_owner && presented.x==prior.x &&
+                  presented.y==prior.y && presented.width==prior.width &&
+                  presented.height==prior.height && presented.rgba==prior.rgba,
+                  "reordered field-menu row lost stable owner/ink geometry");
+        }
+        at1::camera::publish_x_scale(previous_scale);
+        std::cout<<"FIELD_MENU_VISUAL_IDENTITY rows=14 JP_RU=PASS aspect_4_3_16_9=PASS reordering_and_repeat=PASS source_pixels_equal=PASS\n";
         for (unsigned source : {0xa369d0u,0xa369e0u,0xa79578u,0xa79580u}) {
             yield_flush=true;run(source,-1,false,true);
             auto japanese=rasterized;
@@ -1331,7 +1376,13 @@ int main(int argc,char **argv) {try {
     check(ui::bind_external(1,0x1750000,first.original,0x1770000,first.target,why),why.c_str());
     fresh(c,0x1750000);c.r[4].w[0]=object_address;call_native(c,0x132af0);ui::unbind_external(1);
     fresh(c,0x1750000);check(!ui::wants_buffer(c,0x132af0),"expired external generation reused");
-    std::size_t at=0;for(auto &t:ui::state.targets)if(!t.external){check(equal_guest(t.source,t.original),"source ELF C-string was written");at+=t.original.size();}
+    std::size_t at=0;
+    for(const auto &t:ui::state.targets)if(!t.external){
+        check(t.original.size()<=originals.size()-at,"source totals");
+        check(std::equal(t.original.begin(),t.original.end(),originals.begin()+at),"source identity changed");
+        check(equal_guest(t.source,t.original),"source ELF C-string was written");
+        at+=t.original.size();
+    }
     check(at==originals.size(),"source totals");
     // Direct multiline UI: exercise the actual observe / measure / draw /
     // unwind owners with a controlled source-bound row and proportional
@@ -1536,23 +1587,48 @@ int main(int argc,char **argv) {try {
             return card;
         };
         const auto full_card=draw_card(short_row);
-        // The production adapter must keep the one-letter conjunction
-        // attached to the following word, with no orphan final word.
-        const auto readable=ui::plain_tokens(ui::state.targets[short_row],full_card->cell_x,false,ui::flow::Wrap::readable);
-        check(bool(readable),"Skill readable token adapter");
-        const auto &body=ui::state.targets[short_row].target;
+        // Verify the visible row relationship instead of a private Token bit.
+        // Inserted line breaks must not split a one-letter conjunction from
+        // the next word. Every translated source pair is still consumed.
         const auto conjunction=translated_glyph_cp932(U'и');
         const auto blank=translated_glyph_cp932(U' ');
-        const auto has_pair=[&](std::size_t at,unsigned pair) {
-            return at+1<body.size() && body[at]==std::uint8_t(pair>>8) && body[at+1]==std::uint8_t(pair);
-        };
-        unsigned linked=0;
-        for(const auto &token:*readable)
-            if(token.offset>=2 && has_pair(token.offset-2,blank) && has_pair(token.offset,conjunction) &&
-               has_pair(token.offset+2,blank)) {
-                check(token.glue_right,"Skill adapter lost Russian linking-word glue");++linked;
+        const auto verify_links=[&](const Bytes &body,const Bytes &laid) {
+            std::vector<unsigned> rows;
+            Bytes restored;
+            unsigned row=0;
+            for(std::size_t at=0;at+1<laid.size();at+=2) {
+                if(laid[at]=='C' && laid[at+1]=='R'){++row;continue;}
+                restored.insert(restored.end(),laid.begin()+at,laid.begin()+at+2);
+                rows.push_back(row);
             }
-        check(linked==1,"Impulse linking-word witness");
+            restored.push_back(0);
+            check(restored==body,"Skill layout lost or changed translated content");
+            const auto pair=[&](std::size_t i){return unsigned(body[2*i])*256+body[2*i+1];};
+            unsigned linked=0;
+            for(std::size_t i=1;i+2<rows.size();++i)
+                if(pair(i-1)==blank && pair(i)==conjunction && pair(i+1)==blank && pair(i+2)!=blank) {
+                    check(rows[i]==rows[i+2],"Skill layout split conjunction from its next word");++linked;
+                }
+            check(linked==1,"Skill linking-word witness missing");
+        };
+        verify_links(ui::state.targets[short_row].target,full_card->layout.bytes);
+        // The real adapter must also preserve the relation under pressure:
+        // this aperture fits exactly the first word and conjunction, or the
+        // conjunction and next word, but not all three words together.
+        ui::Target narrow;
+        for(char32_t ch:std::u32string_view(U"Ааа и ббб")) {
+            const auto pair=translated_glyph_cp932(ch);
+            narrow.target.insert(narrow.target.end(),{std::uint8_t(pair>>8),std::uint8_t(pair)});
+        }
+        narrow.target.push_back(0);
+        const auto measured=ui::plain_tokens(narrow,288,false,ui::flow::Wrap::readable);
+        check(measured && measured->size()==9,"Skill narrow witness metrics missing");
+        unsigned width=0;
+        for(unsigned i=0;i<5;++i)width+=(*measured)[i].advance;
+        ui::flow::Layout narrow_layout;
+        check(ui::plain_plan(narrow,288,width,narrow_layout,false,ui::flow::Wrap::readable,2)==ui::flow::Error::none &&
+              narrow_layout.lines==2,"Skill narrow witness did not wrap into two rows");
+        verify_links(narrow.target,narrow_layout.bytes);
         unsigned words=0;bool in_word=false;
         const auto &laid=full_card->layout.bytes;
         for(std::size_t at=0;at+1<laid.size();at+=2) {

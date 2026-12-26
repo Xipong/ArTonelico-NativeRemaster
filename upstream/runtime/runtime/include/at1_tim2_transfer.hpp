@@ -73,6 +73,7 @@ inline constexpr unsigned battle_stats_slash_u=210, battle_stats_slash_v=71;
 inline constexpr std::array<unsigned,2> battle_stats_digit_uv(unsigned index) {
     return {183+9*(index%7),58+13*(index/7)};
 }
+enum class BattleAtlasOverlap { none, require_outline };
 struct BattleAtlasProof {
     struct Payload {
         struct Slice { unsigned offset; OwnedRamSnapshot value; };
@@ -140,15 +141,19 @@ struct BattleAtlasProof {
             palettes.insert_or_assign(source.bank,std::move(palette));
         } else palettes.erase(source.bank);
     }
-    bool ready(unsigned bank) {
+    bool ready(unsigned bank,BattleAtlasOverlap overlap) {
         const auto found=palettes.find(bank);
         if(!columns || found==palettes.end())return false;
         auto &palette=found->second;
-        if(palette.compatible)return *palette.compatible;
         if(!palette.decode()) {
             palettes.erase(found);
             return false;
         }
+        // A disjoint run still requires an admitted image and a decoded
+        // CLUT with valid alpha. The rejected slash composition cached
+        // for another row says nothing about these non-overlapping cells.
+        if(overlap==BattleAtlasOverlap::none)return true;
+        if(palette.compatible)return *palette.compatible;
         const auto samples=columns->resolve();
         for(unsigned row=0;row<samples.size();row+=11) {
             const unsigned slash=samples[row];
@@ -170,11 +175,22 @@ struct BattleAtlasProof {
 struct Publications {
     struct Object {
         bool image{};
-        std::unordered_set<unsigned> palettes;
+        // Ordinary CLUTs fit in a word in the object receipt. Keep arbitrary
+        // higher banks sparse rather than allocating through their index.
+        std::uint32_t palette_mask{};
+        std::unordered_set<unsigned> other_palettes;
+        bool has_palette(unsigned bank) const {
+            return bank<32 ? (palette_mask >> bank) & 1u : other_palettes.contains(bank);
+        }
+        void remember_palette(unsigned bank) {
+            if(bank<32)palette_mask|=std::uint32_t{1} << bank;
+            else other_palettes.insert(bank);
+        }
+        bool has_palettes() const { return palette_mask || !other_palettes.empty(); }
         bool invalidate(unsigned part) {
-            const bool changed=(part!=1 && image) || (part!=0 && !palettes.empty());
+            const bool changed=(part!=1 && image) || (part!=0 && has_palettes());
             if (part!=1) image=false;
-            if (part!=0) palettes.clear();
+            if (part!=0) { palette_mask=0;other_palettes.clear(); }
             return changed;
         }
     };
@@ -183,11 +199,11 @@ struct Publications {
     bool contains(scene_source::ImageSource source) const {
         const auto found=objects.find(source.object);
         return found!=objects.end() && (source.part==0 ? !source.bank && found->second.image :
-            source.part==1 && found->second.palettes.contains(source.bank));
+            source.part==1 && found->second.has_palette(source.bank));
     }
     void remember(scene_source::ImageSource source,std::optional<BattleAtlasProof::Payload> proof) {
         auto &entry=objects[source.object];
-        if(source.part)entry.palettes.insert(source.bank);
+        if(source.part)entry.remember_palette(source.bank);
         else entry.image=true;
         if(source.object==battle_atlas_descriptor)battle_atlas.publish(source,std::move(proof));
     }
@@ -216,12 +232,13 @@ inline bool published(scene_source::ImageSource source) {
     if (!source_memory_revision::ram_generation || !publication_epoch.load(std::memory_order_acquire)) return false;
     return publications().contains(source);
 }
-inline bool battle_atlas_ready(scene_source::ImageSource image,scene_source::ImageSource palette) {
+inline bool battle_atlas_ready(scene_source::ImageSource image,scene_source::ImageSource palette,
+                               BattleAtlasOverlap overlap=BattleAtlasOverlap::require_outline) {
     const auto epoch=publication_epoch.load(std::memory_order_acquire);
     if (image!=scene_source::ImageSource{battle_atlas_descriptor,0,0} ||
         palette.object!=image.object || palette.part!=1 || !source_memory_revision::ram_generation || !epoch)
         return false;
-    return publications().battle_atlas.ready(palette.bank) && epoch==publication_epoch.load(std::memory_order_acquire);
+    return publications().battle_atlas.ready(palette.bank,overlap) && epoch==publication_epoch.load(std::memory_order_acquire);
 }
 template<class Sink,class Remember>
 inline bool accept(Cpu &c,unsigned display,const Upload &value,std::size_t bytes,Sink consume,Remember remember) {
@@ -281,7 +298,7 @@ inline void invalidate(std::uint64_t object,unsigned part=2) {
     const auto revoke=[&](auto it) {
         auto &entry=it->second;
         if (entry.invalidate(part) && !(it->first&kNativeSourceBit)) descriptors_retired=true;
-        if (!entry.image && entry.palettes.empty()) return values.objects.erase(it);
+        if (!entry.image && !entry.has_palettes()) return values.objects.erase(it);
         return std::next(it);
     };
     if (object) {

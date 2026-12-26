@@ -12,7 +12,7 @@ using namespace ps2::hip_pose;
 unsigned checks{};
 void near(float actual,double expected,const char *label) {
     ++checks;
-    if(std::abs(actual-expected)>2e-5*std::max(1.,std::abs(expected))) {
+    if(!(std::abs(actual-expected)<=2e-5*std::max(1.,std::abs(expected)))) {
         std::cerr<<label<<": "<<actual<<" != "<<expected<<'\n';
         throw std::runtime_error(label);
     }
@@ -347,16 +347,16 @@ void hierarchy() {
     if(pose->sample(500'000'000,9,world,normal))throw std::runtime_error("invalid joint accepted");
     clock.rate=0.;
     const auto paused=fixture_pose(order,local,exact,identity,512,clock,{1,500'000'000});
-    paused->sample(9'000'000'000,0,world,normal);
+    if(!paused->sample(9'000'000'000,0,world,normal))throw std::runtime_error("expected source pose unavailable");
     if(world!=exact[0].world)throw std::runtime_error("paused source clock advanced on render");
     clock.rate=60.;clock.start_ns=500'000'000;
     const auto seek=fixture_pose(order,local,exact,identity,512,clock,{2,500'000'000});
-    seek->sample(0,0,world,normal);
+    if(!seek->sample(0,0,world,normal))throw std::runtime_error("expected source pose unavailable");
     if(world!=exact[0].world)throw std::runtime_error("seek evaluated before the new author origin");
     // Both the clip and local input outlive neither the publication nor the
     // renderer. A later source edit cannot change an already queued pose.
     local[0].translation[0]=100;
-    pose->sample(250'000'000,0,world,normal);
+    if(!pose->sample(250'000'000,0,world,normal))throw std::runtime_error("expected source pose unavailable");
     near(world[3][0],1+std::cos(pi/4),"source mutation changed a retained visual binding");
 }
 
@@ -567,7 +567,7 @@ void clip_events() {
            "forced clock resume jumped instead of following the observed step");
     }
     at(5*tick,152,"forced clock resume lost its source pose");
-    paused->sample(3*tick+tick/2,0,world,normal);
+    if(!paused->sample(3*tick+tick/2,0,world,normal))throw std::runtime_error("expected source pose unavailable");
     near(world[3][0],136,"resume changed a retained hold publication");
     publish(b,8,6*tick);
     at(5*tick+tick/2,157.5,"seek rewrote the preceding animation interval");
@@ -579,7 +579,7 @@ void clip_events() {
     at(6*tick+tick/2,465,"same-time author values were not coalesced");
     publish(e,9,12*tick);
     if(old_a.expired())throw std::runtime_error("source compaction mutated an in-flight animation publication");
-    retained->sample(tick+tick/2,0,world,normal);
+    if(!retained->sample(tick+tick/2,0,world,normal))throw std::runtime_error("expected source pose unavailable");
     near(world[3][0],16.5,"retained animation changed after source event compaction");
     retained.reset();
     if(!old_a.expired())throw std::runtime_error("animation events retained data outside the supported history");
@@ -837,12 +837,12 @@ void early_publication() {
         old_root=root;old_local=local;previous=time;
     }
     Matrix world{},normal{};
-    retained->sample(tick/2,0,world,normal);
+    if(!retained->sample(tick/2,0,world,normal))throw std::runtime_error("expected source pose unavailable");
     near(world[3][0],double(tick/2)*130./1.e9,
          "a producer stall replaced the retained image's earlier immutable animation");
     channel->publish(std::make_shared<const SkeletonPublication>(SkeletonPublication{
         {12,0},channel->lease()->pose}));
-    retained->sample(tick/3,0,world,normal);
+    if(!retained->sample(tick/3,0,world,normal))throw std::runtime_error("expected source pose unavailable");
     near(world[3][0],double(tick/3)*130./1.e9,
          "a new epoch replaced an already retained skeleton binding");
 }

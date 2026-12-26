@@ -10,9 +10,11 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
-from aot_slices import text_hooks
+from aot_slices import text_hooks, unit_file
 from native_ui_text_build import ui_text_sources
-UNITS = ('0003', '0005', '0006', '000C', '000F', '0021', '0088',
+from native_fixture_build import NativeProgram
+UNITS = ('0003', '0004', '0005', '0006', '000C', '000F', '0020', '0021', '0022', '0026', '0027',
+         '0071', '0075', '0076', '0082', '0087', '0088',
          '00B4', '00B5', '00B6', '00B7')
 
 
@@ -37,6 +39,27 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
     package.write_bytes(payload)
 
     sources = {unit: (generated / f'unit_{unit}.cpp').read_text() for unit in UNITS}
+    # Execute both badge formatters, not a reconstruction of their hooks.
+    from ui_source_oracle import ui_features
+    emitted, _ = ui_features(raw=generated, elf=elf)
+    for pc in (0x1beaac, 0x2c52e0, 0x2c533c, 0x2c5344, 0x2db0d0, 0x2d942c, 0x19bef8):
+        assert f'ps2::at1_ui_text::observe(c, 0x{pc:08X}u)' in emitted[unit_file(pc)].decode()
+    for unit in ('0026', '0027', '0071', '0076'):
+        sources[unit] = emitted[f'unit_{unit}.cpp'].decode()
+    # Run the inventory resolver, formatter and enqueue with the emitted hooks.
+    # Skip only the intervening item animation and window setup.
+    sources['0071'] = insert(sources['0071'], 0x2c52e8, 'c.pc = 0x2c52e8; return;')
+    # Stop before applying money. The popup test controls the chosen free
+    # slot and geometry, then runs the actual strcpy and publication hooks.
+    sources['0026'] = insert(sources['0026'], 0x19bf0c, 'c.pc = 0x19bf0c; return;')
+    # Keep the original frame and saved operands. Bypass slot selection
+    # only after the popup has saved all four procurement arguments.
+    sources['000F'] = insert(sources['000F'], 0x13edf8,
+        'c.r[17].w[0] = 0xc3fb98; c.pc = 0x13f2ac; return;')
+    # Keep the skill list, mode switch and confirmation wrapper intact.
+    # The fixture has already cleared the previous popup for this call.
+    sources['000F'] = insert(sources['000F'], 0x13e4c0,
+        'if (c.r[31].w[0] == 0x308ca4) { c.pc = 0x308ca4; return; }')
     for pc in (0x13233c, 0x1324fc, 0x132af0, 0x132e34, 0x1321d4, 0x132cd8, 0x132c0c):
         hooks = (text_hooks(pc) if pc in (0x1321d4, 0x132cd8) else
                  [f'if (ps2::at1_ui_text::observe(c, 0x{pc:x})) return;'])
@@ -47,8 +70,14 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
     # Leave chrome and item effects outside the reward text test. Run the
     # unmodified Type 15 producer and return through its stock list epilogue.
     sources['0005'] = insert(sources['0005'], 0x116588,
-                             'if (c.r[5].w[0] != 0x4a4788 && c.r[5].w[0] != 0x417cc0 && c.r[5].w[0] != 0x8955d0 && c.r[5].w[0] != 0x895600 && c.r[5].w[0] != 0x417de0 && c.r[5].w[0] != 0x428610 && (c.r[5].w[0] < 0x429510 || c.r[5].w[0] >= 0x42a260)) { c.pc = c.r[31].w[0]; return; }')
+                             'if (c.r[5].w[0] != 0x4a4788 && c.r[5].w[0] != 0x417cc0 && c.r[5].w[0] != 0x8955d0 && c.r[5].w[0] != 0x895600 && c.r[5].w[0] != 0x417de0 && c.r[5].w[0] != 0x428610 && c.r[5].w[0] != 0x41bf50 && c.r[5].w[0] != 0x41bf80 && (c.r[5].w[0] < 0x429510 || c.r[5].w[0] >= 0x42a260)) { c.pc = c.r[31].w[0]; return; }')
     sources['0088'] = insert(sources['0088'], 0x323e8c, 'c.pc = 0x323e8c; return;')
+    # The song description copy/pointer stores are original. Stop before the
+    # unrelated selected song's GD/bonus calculation, not inside the copy loop.
+    statement = '{ c.r[31].sd[0] = static_cast<std::int32_t>(0x0031CED8u);'
+    assert sources['0087'].count(statement) == 1
+    sources['0087'] = sources['0087'].replace(statement, '{ c.pc = 0x0031CED8u; return;')
+
     sources['000F'] = insert(sources['000F'], 0x13f2e8, ' '.join(text_hooks(0x13f2e8)))
     sources['000F'] = insert(sources['000F'], 0x13f2f4, 'c.pc = 0x13f2f4; return;')
     written = []
@@ -60,18 +89,19 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
     stub = tmp_path / 'omitted.cpp'
     stub.write_text('#include "units.hpp"\n#include <stdexcept>\nnamespace gen {\n' + ''.join(
         f'void unit_{unit}(ps2::Cpu &c, unsigned entry, unsigned) {{ throw std::runtime_error("omitted unit {unit} entry " + std::to_string(entry) + " at return " + std::to_string(c.r[31].w[0])); }}\n'
-        for unit in sorted(omitted)) + '}\n')
+        for unit in sorted(omitted)) + '}\n'
+        'namespace ps2 { void ctc2(Cpu &, unsigned, unsigned) { throw std::runtime_error("unexpected COP2 write"); } }\n')
     binary = tmp_path / 'reward-and-rest'
     native = ROOT / 'native'
     runtime = ROOT / 'upstream/runtime/runtime'
-    subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++20', '-O0', '-w',
-                    '-ffunction-sections', '-fdata-sections', '-I', generated, '-I', native,
-                    '-I', runtime / 'include', '-I', runtime / 'src',
-                    Path(__file__).with_name('reward_and_rest_text_cpu.cpp'),
-                    *ui_text_sources(ROOT),
-                    *written, stub, native / 'at1_story_controls.cpp', native / 'at1_font_raster.cpp',
-                    native / 'at1_name_text.cpp', runtime / 'src/ipu/ipu.cpp',
-                    runtime / 'src/ipu/idct.cpp', '-Wl,--gc-sections', '-o', binary], check=True, timeout=120)
+    NativeProgram((Path(__file__).with_name('reward_and_rest_text_cpu.cpp'),
+                   *ui_text_sources(ROOT), *written, stub,
+                   native / 'at1_story_controls.cpp', native / 'at1_font_raster.cpp',
+                   native / 'at1_name_text.cpp', runtime / 'src/ipu/ipu.cpp',
+                   runtime / 'src/ipu/idct.cpp'),
+                  includes=(generated, native, runtime / 'include', runtime / 'src'),
+                  flags=('-O0', '-w', '-ffunction-sections', '-fdata-sections'),
+                  link=('-Wl,--gc-sections',), timeout=120).build(binary, jobs=3)
     run = [binary, elf, package]
     if inputs := os.environ.get('AT1_AUTHENTIC_HELP_IPU_ROOT'):
         run.append(inputs)

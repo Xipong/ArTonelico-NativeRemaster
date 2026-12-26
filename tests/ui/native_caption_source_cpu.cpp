@@ -10,6 +10,7 @@
 #include "at1_ui_screen.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_battle_materials.hpp"
+#include "at1_caption_image.hpp"
 #include "at1_font_source.hpp"
 #include "at1_map_captions.hpp"
 #include "at1_result_captions.hpp"
@@ -49,12 +50,32 @@ bool capture_caption_image(Cpu &,unsigned context,const at1_tim2_transfer::Uploa
     check(context==0 && image.valid() && image.source.native() && image.format==0);
     if ((image.source.object>>48)==0xca14) {
         check(image.width==1024 && (image.height==128 || image.height==256));
-        unsigned ink=0;
+        // Measure the paint actually uploaded for every source caption, not
+        // only its destination quad. Padding outside the authored slot stays
+        // transparent, and the complete outline remains centered in that slot.
+        unsigned slot_width=0,slot_height=0;
+        const auto sprite=std::uint32_t(image.source.object);
+        for(const auto &widget:at1::map_captions::widgets) {
+            const auto count=widget.style==at1::map_captions::Style::town ?
+                at1::map_captions::town_names.size() : at1::map_captions::world_names.size();
+            for(unsigned index=0;index<count;++index) {
+                const auto row=at1::map_captions::caption(widget,index);
+                if(row.sprite==sprite) {slot_width=row.width*4;slot_height=row.height*4;}
+            }
+        }
+        check(slot_width && slot_height);
+        unsigned left=image.width,right=0,top=image.height,bottom=0;
         for(std::size_t i=3;i<image.pixels.size();i+=4) {
             check(image.pixels[i]<=128);
-            if(image.pixels[i])++ink;
+            if(!image.pixels[i])continue;
+            const auto x=unsigned((i/4)%image.width),y=unsigned((i/4)/image.width);
+            check(x<slot_width && y<slot_height);
+            left=std::min(left,x);right=std::max(right,x+1);
+            top=std::min(top,y);bottom=std::max(bottom,y+1);
         }
-        check(ink>0);
+        check(left<right && top<bottom);
+        check(std::abs(int(left+right)-int(slot_width))<=8);
+        check(std::abs(int(top+bottom)-int(slot_height))<=8);
         ++map_uploads;return true;
     }
     if ((image.source.object>>48)==0xca13) {
@@ -247,6 +268,59 @@ void system_root_captions() {
     std::printf("NATIVE_SYSTEM_CAPTION_SOURCE PASS labels=%u cases=%u checks=%u catalog=installed geometry=original_aot image=retained_exact\n",labels,cases,checks);
 }
 
+// Preserve every channel, even nonzero RGB beneath alpha=0, and the zero
+// sampling border. The same bytes must survive loss of a GPU publication.
+std::vector<std::uint8_t> expected_retained;
+unsigned retained_uploads{};
+bool retained_failure{};
+bool capture_retained(Cpu &,unsigned context,const at1_tim2_transfer::Upload &value) {
+    check(context==0 && value.valid() && value.width==32 && value.height==16 && value.format==0);
+    check(std::equal(value.pixels.begin(),value.pixels.end(),expected_retained.begin(),expected_retained.end()));
+    ++retained_uploads;return !retained_failure;
+}
+void retained_caption() {
+    namespace image=at1_caption_image;
+    at1::native_ui::Canvas canvas{0,0,9,5,{},2};
+    canvas.rgba.resize(18*10);
+    canvas.rgba[0]=0x12345678;
+    canvas.rgba[4]=0x001f80ff;  // RGB retained even without alpha.
+    canvas.rgba[5*18+17]=0x80ffc0aa;
+    canvas.rgba.back()=0x70fa2456;
+    const auto packed=image::prepare(canvas);
+    expected_retained.assign(32*16*4,0);
+    for(unsigned y=0;y<10;++y)for(unsigned x=0;x<18;++x)
+        for(unsigned c=0;c<4;++c)expected_retained[(y*32+x)*4+c]=std::uint8_t(canvas.rgba[y*18+x]>>(c*8));
+    const auto sink=at1_tim2_transfer::submit.exchange(capture_retained);
+    Cpu cpu{};screen_source::Draw draw;
+    constexpr scene_source::ImageSource id{at1_tim2_transfer::kNativeSourceBit|0x47,0,0};
+    check(image::paint(cpu,packed,id,{0,0,18*16,10*16},draw));
+    check(retained_uploads==1);
+    const auto first=draw.paint->texture;
+    check(image::paint(cpu,packed,id,{0,0,18*16,10*16},draw));
+    check(retained_uploads==1 && draw.paint->texture==first);
+    at1_tim2_transfer::reset_publications();
+    check(image::paint(cpu,packed,id,{0,0,18*16,10*16},draw));
+    check(retained_uploads==2 && draw.paint->texture==first);
+
+    // Empty ink is still a valid, all-zero original-sized texture. A failed
+    // publication must not install a paint or mark the source as resident.
+    std::fill(canvas.rgba.begin(),canvas.rgba.end(),0);
+    const auto empty=image::prepare(canvas);
+    std::fill(expected_retained.begin(),expected_retained.end(),0);
+    constexpr scene_source::ImageSource empty_id{at1_tim2_transfer::kNativeSourceBit|0x48,0,0};
+    draw.paint.reset();
+    retained_failure=true;
+    bool threw=false;
+    try {image::paint(cpu,empty,empty_id,{0,0,18*16,10*16},draw);}
+    catch(const std::runtime_error &) {threw=true;}
+    check(threw && !draw.paint && !at1_tim2_transfer::published(empty_id) && retained_uploads==3);
+    retained_failure=false;
+    check(image::paint(cpu,empty,empty_id,{0,0,18*16,10*16},draw));
+    check(retained_uploads==4 && at1_tim2_transfer::published(empty_id));
+    at1_tim2_transfer::submit.store(sink);
+    at1_tim2_transfer::reset_publications();
+}
+
 enum class ResultPath { names, settled, animated, stretched };
 Cpu prepare_result(ResultPath path,unsigned index,bool foreign=false) {
     namespace result=at1::result_captions;
@@ -292,15 +366,69 @@ Cpu prepare_charge(unsigned widget,unsigned caller,unsigned scale) {
 }
 }
 int main(int argc,char **argv)try {
-    system_root_only=argc==4 && std::string_view(argv[3])=="system-root";
-    check(argc==3 || (argc==4 && std::string_view(argv[3])=="menu-panels") || system_root_only);
-    fixture::load_retail_ram(argv[1]);
+    const std::string_view mode=argc==4 ? std::string_view(argv[3]) : std::string_view{};
+    system_root_only=mode=="system-root";
+    const bool heading_case=mode=="heading-jp-4x3" || mode=="heading-jp-16x9" ||
+        mode=="heading-ru-4x3" || mode=="heading-ru-16x9";
+    const bool heading_ru=mode.starts_with("heading-ru-");
+    check(argc==3 || mode=="menu-panels" || system_root_only || heading_case);
+    const auto elf=fixture::load_retail_ram(argv[1]);
     source_memory_revision::replace_ram(g_ram);std::string error;
-    if (!at1_texture_labels::load_catalog(argv[2],at1_texture_label_binding,error))
+    if ((!heading_case || heading_ru) && !at1_texture_labels::load_catalog(argv[2],at1_texture_label_binding,error))
         throw std::runtime_error(error);
     at1_texture_labels::startup_binding=&at1_texture_label_binding;
     at1::hud_source::frame_provider=frame;screen_source::submit=capture;at1_tim2_transfer::submit=capture_caption_image;
+    retained_caption();
     if(system_root_only) {system_root_captions();return 0;}
+    if(heading_case) {
+        // Use the real wide source observer, not a second fabricated
+        // geometry contract. The JP mode starts without a caption catalog.
+        const bool wide=mode.ends_with("16x9");
+        auto &patch=at1_widescreen::session();
+        if(wide && !patch.bind_cold_boot(std::span<const std::uint8_t>(elf),error))
+            throw std::runtime_error(error);
+        at1::camera::request_aspect(wide ? at1::camera::wide_aspect : at1::camera::classic_aspect);
+        at1::camera::latch_aspect();
+        at1::window_ui::publish_display({wide?640:480,360,wide?640:480,360,1});
+        if(wide)check(patch.begin_frame(42));
+        namespace bm=at1::battle_materials;
+        const auto catalog=std::make_shared<at1::resources::SourceCatalog>();
+        const auto &sheet=bm::sheets[unsigned(bm::Atlas::headings)];
+        catalog->assets.push_back({"source:retail-heading-fixture",std::string(bm::container),
+            std::string(sheet.path)+".lzr",0,0,0,{}});
+        bm::sources.publish(catalog);
+        std::shared_ptr<const at1::image::Data> ink;
+        std::vector<std::uint8_t> before(kRamSize);
+        for(bool delivered:{false,true}) {
+            bm::battle_resource_served=delivered;
+            const auto initial=prepare(0x4a3a38,0,95);
+            st64(0xadeae0+786*320+32,0x2000050000000000ull|(std::uint64_t(sheet.psm)<<20)|
+                (std::uint64_t(sheet.width_bits)<<26)|(std::uint64_t(sheet.height_bits)<<30));
+            std::memcpy(before.data(),g_ram,kRamSize);auto original=initial;
+            caption_aot::retail(original);
+            std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
+            std::memcpy(g_ram,before.data(),kRamSize);
+            std::memset(g_spr,0xa5,kScratchpadSize);auto native=initial;caption_aot::native(native);
+            check(draws.size()==1);const auto &draw=draws.front();
+            check(draw.count==2 && draw.texture.image.object==0xadeae0+786*320);
+            check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
+            check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
+            check(draw.vertices[0].rgba==std::uint32_t(words[4]) && draw.vertices[1].rgba==draw.vertices[0].rgba);
+            check(native.pc==original.pc && native.budget==original.budget);
+            if(!heading_ru)check(!draw.canvas && !draw.caption && !draw.paint);
+            else if(delivered) {
+                check(draw.caption && !draw.canvas && draw.caption->image==ink);
+                check(draw.caption->rect==std::array<unsigned,4>{38,63,83,40});
+            } else {
+                check(draw.canvas && !draw.caption && draw.canvas->width==83 && draw.canvas->height==40);
+                check(at1::native_ui::valid(*draw.canvas) && draw.canvas->source_paint.has_value());
+                ink=draw.canvas->caption;check(bool(ink));
+            }
+        }
+        if(wide)check(patch.finish_frame(42).aspect==at1_widescreen::DisplayAspect::hor_plus_16_9);
+        std::printf("PASS %s: original source geometry and both caption policies\n",argv[3]);
+        return 0;
+    }
     std::vector<std::uint8_t> before(kRamSize),expected(kRamSize);
     std::vector<at1::native_ui::Canvas> canvases;
     for(const unsigned widget:{0x4a39a8u,0x4a2da8u,0x4a2f58u,0x4a3a38u,0x4a2dd8u,0x4a2f88u,0x4a30a8u}) {
@@ -549,26 +677,28 @@ int main(int argc,char **argv)try {
         }
         check(panel_uploads==3);
     }
-    for(unsigned i=0;i<at1::map_captions::widgets.size();++i) {
-        ++cases;
-        const auto &widget=at1::map_captions::widgets[i];
-        const auto index=i==0?27u:i==5?2u:24u;
-        auto c=prepare_map(widget,index);
-        std::memcpy(before.data(),g_ram,kRamSize);auto original=c;caption_aot::retail(original);
-        std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
-        std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
-        caption_aot::native(c);
-        check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
-        const auto &draw=draws[0];
-        const auto row=at1::map_captions::caption(widget,index);
-        check((draw.paint->uv==std::array<unsigned,4>{32,32,row.width*64+32,row.height*64+32}));
-        check(draw.vertices[0].rgba==std::uint32_t(words[4]) && draw.vertices[0].rgba>>24==95);
-        check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
-        check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
-        check(c.budget==original.budget && c.pc==original.pc);
-        check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
+    for(const auto &widget:at1::map_captions::widgets) {
+        const auto count=widget.style==at1::map_captions::Style::town ?
+            at1::map_captions::town_names.size() : at1::map_captions::world_names.size();
+        for(unsigned index=0;index<count;++index) {
+            ++cases;
+            auto c=prepare_map(widget,index);
+            std::memcpy(before.data(),g_ram,kRamSize);auto original=c;caption_aot::retail(original);
+            std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
+            std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
+            caption_aot::native(c);
+            check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
+            const auto &draw=draws[0];
+            const auto row=at1::map_captions::caption(widget,index);
+            check((draw.paint->uv==std::array<unsigned,4>{32,32,row.width*64+32,row.height*64+32}));
+            check(draw.vertices[0].rgba==std::uint32_t(words[4]) && draw.vertices[0].rgba>>24==95);
+            check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
+            check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
+            check(c.budget==original.budget && c.pc==original.pc);
+            check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}));
+        }
     }
-    check(map_uploads==3);
+    check(map_uploads==2*at1::map_captions::world_names.size()+at1::map_captions::town_names.size());
     for(const auto path:{ResultPath::names,ResultPath::settled,ResultPath::animated,ResultPath::stretched}) {
         const bool stretched=path==ResultPath::stretched,name=path==ResultPath::names;
         for(unsigned i=0;i<(name?8u:1u);++i) {

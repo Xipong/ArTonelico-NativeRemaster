@@ -65,6 +65,8 @@ python tools/retail_workload/run.py --before run/base --after run/candidate \
 
 Compare pad inputs, 15-tick EE checkpoints, source/device PCM and the final memory card. Keep display-hashes.jsonl, seed, receipts and logs. Capture, CPU and GPU measurements run separately.
 
+For Russian text on Linux, use the bundled default Rounded Mplus 1c Medium profile. Its guest tiles are rasterized from the build-pinned font, not substituted with a system font. PT Serif Caption at the Windows profile metrics does not fit every Linux guest tile; keep using the default profile for Linux Russian playback. This does not change Windows GDI metrics.
+
 ### Guest checkpoints in input recordings
 
 The recorder writes `ps2-inputs 1` and `check-every 15 slices 64`. Each frame hashes registers, scratchpad, guest clock and one of 64 rotating RAM slices. Replays with checkpoints require that exact schedule. Input-only scripts may omit the schedule. Playback rejects other versions and the retired `pace` directive.

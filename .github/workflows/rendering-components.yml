@@ -49,7 +49,7 @@ env:
   MOTION_MATERIAL_CASES: >-
     native-pc-materials native-pc-field-local-feedback native-map-interlock
     native-ct24-sprite-interlock native-source-seed-receipt native-world-resource-demand
-    native-unlit-triangles native-hip-snapshot-bounds native-pc-depth-domain
+    native-unlit-triangles native-hip-snapshot-bounds native-pc-depth-domain world-panorama-camera-switch
   MOTION_PROGRAM_CASES: >-
     native-program-closure native-program-immutable-color native-program-init-failure
 
@@ -119,6 +119,8 @@ jobs:
         run: |
           suites=(
             tests/build_tools/test_ci_vulkan_runtime.py
+            tests/build_tools/test_aot_stage.py
+            tests/build_tools/test_native_plan_navigation.py
             tests/ui/test_native_dialogue_ink.py
             tests/ui/test_native_text_flow.py
             tests/ui/test_native_utf8.py
@@ -129,8 +131,18 @@ jobs:
             tests/rendering/effects/test_native_effect_geometry.py
             tests/rendering/presentation/test_visual_state.py
             tests/rendering/presentation/test_visual_clock.py
+            tests/rendering/presentation/test_optional_overlay.py
             tests/rendering/geometry/test_continuous_animation.py
             tests/rendering/materials/test_native_pc_material.py
+            tests/rendering/materials/test_texture_surface_budget.py
+            tests/audio/test_pcm_capture.py
+            tests/audio/test_wavcheck_diagnostics.py
+            tests/rendering/presentation/test_title_strip_receipt.py
+            tests/runtime/test_mmi_wrap.py
+            tests/test_benchmark_native_qhd_draw.py
+            tests/test_profile_start.py
+            tests/test_retail_workload_clock.py
+            tests/resources/test_loose_resources.py
           )
           if [[ "$FULL" == true ]]; then
             suites+=(
@@ -254,7 +266,7 @@ jobs:
       - name: Install test runner
         run: python -m pip install 'pytest==8.4.2'
       - name: Install SDL2 for host timing, settings and mouse routes
-        if: matrix.name == 'runtime-a' || matrix.name == 'owners-2'
+        if: matrix.name == 'runtime-a'
         run: |
           if ! pkg-config --exists sdl2; then
             sudo apt-get update -qq
@@ -320,6 +332,7 @@ jobs:
               tests/rendering/presentation/test_native_display_source.py
               tests/runtime/test_native_strings.py
               tests/runtime/test_native_movie_images.py
+              tests/runtime/test_native_movie_compact.py
               tests/resources/test_fastboot_instrumentation.py
               tests/runtime/test_native_event_script.py
               tests/rendering/effects/test_effect_projected_hse.py
@@ -331,6 +344,7 @@ jobs:
               tests/rendering/geometry/test_effect_camera_provenance.py
               tests/rendering/effects/test_effect_projection.py
               tests/rendering/geometry/test_native_sdk_retirement.py
+              tests/rendering/geometry/test_world_resource_lifetimes.py
               tests/rendering/geometry/test_native_geometry_records.py
               tests/test_new_game_native_capture.py
               tests/rendering/presentation/test_native_graphics_boot.py
@@ -344,6 +358,7 @@ jobs:
               tests/runtime/test_native_lzr.py
               tests/test_native_system_page.py
               tests/ui/test_native_dialogue_recovery.py
+              tests/ui/test_dialogue_prose_corpus.py
               tests/ui/test_native_name_source.py
               tests/rendering/effects/test_retail_effect_author.py
               tests/rendering/textures/test_native_hip_textures.py
@@ -370,6 +385,9 @@ jobs:
               tests/rendering/geometry/test_native_primitive_source.py
               tests/rendering/resources/test_vram_retirement.py
               tests/build_tools/test_game_source_bindings.py
+              tests/build_tools/test_native_compilation_cli.py
+              tests/build_tools/test_at1_sha256.py
+              tests/ui/test_hud_layout.py::test_edited_hud_layout_consumers
               tests/ui/test_authored_encounter_atlas.py
           - name: owners-3
             suites: >-
@@ -378,9 +396,13 @@ jobs:
               tests/ui/test_native_battle_numbers_source.py
               tests/ui/test_native_ui_texture_source.py
               tests/runtime/test_native_memory.py
+              tests/runtime/test_deferred_ram_access.py
               tests/rendering/geometry/test_native_effect_mesh.py
+              tests/input/test_native_field_pointer.py::test_field_portable
+              tests/audio/test_native_mono_archive.py::test_mono_resampling_matches_phase_and_final_carry
               tests/ui/test_native_battle_charge_source.py
               tests/rendering/geometry/test_qmap_atlas_transport.py
+              tests/rendering/geometry/test_room_appearance_order.py
               tests/rendering/geometry/test_qmap_local_record.py
               tests/rendering/geometry/test_native_font_sdk_retirement.py
               tests/rendering/geometry/test_native_font_source.py
@@ -515,7 +537,13 @@ jobs:
       - name: Verify native resources and material pixels
         if: matrix.group == 'vulkan-and-resources'
         run: |
-          python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py \
+          # The seal fixture compiles the full painter, then executes real
+          # software Vulkan. Avoid competing with the resource suite's four
+          # compiler jobs and keep the original per-test deadlines.
+          status=0
+          python -m pytest -q --capture=tee-sys tests/rendering/textures/test_scene_texture_seal.py \
+            --junitxml="$RUNNER_TEMP/native-gpu-seal.xml" || status=1
+          python -m pytest -q tests/rendering/materials/test_engine_vertex_reuse.py \
             tests/rendering/materials/test_engine_scene_material_vulkan.py \
             tests/rendering/presentation/test_native_rgb_surface_vulkan.py \
             --junitxml="$RUNNER_TEMP/native-gpu.xml" &
@@ -523,7 +551,6 @@ jobs:
           python -m pytest -q tests/rendering/resources/test_native_resource_runtime.py \
             --junitxml="$RUNNER_TEMP/native-gpu-resources.xml" &
           resource_pid=$!
-          status=0
           wait "$material_pid" || status=1
           wait "$resource_pid" || status=1
           exit "$status"
@@ -607,6 +634,7 @@ jobs:
           name: native-gpu-${{ matrix.group }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}/native-gpu.xml
+            ${{ runner.temp }}/native-gpu-seal.xml
             ${{ runner.temp }}/native-gpu-resources.xml
             ${{ runner.temp }}/native-effect-gpu.xml
             ${{ runner.temp }}/native-effect-family-gpu.xml
@@ -700,6 +728,8 @@ jobs:
             --suite tests/resources/test_resource_archive_hook_count.py \
             --suite tests/resources/test_archive_service.py \
             --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
+            --suite tests/rendering/geometry/test_room_appearance_order.py \
+            --suite tests/rendering/geometry/test_world_resource_lifetimes.py \
             --suite tests/test_new_game_native_capture.py \
             --suite tests/rendering/presentation/test_native_capture_source.py \
             --suite tests/rendering/geometry/test_native_model_visibility.py \
@@ -707,6 +737,7 @@ jobs:
             --suite tests/rendering/resources/test_vram_retirement.py \
             --suite tests/rendering/textures/test_native_texture_manager.py \
             --suite tests/runtime/test_ipu_output.py \
+            --suite tests/runtime/test_deferred_ram_access.py \
             --suite tests/runtime/test_recompiler_indexed_jump_table.py \
             --suite tests/ui/test_native_system_menu.py \
             --suite tests/ui/test_encounter_publication.py \

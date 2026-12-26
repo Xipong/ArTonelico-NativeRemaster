@@ -130,7 +130,6 @@ bool has_illustrated_help_plan(std::uint32_t) {
                        '-I' + str(ROOT / 'upstream/runtime/engine/include'),
                        '-I' + str(ROOT / 'upstream/runtime/runtime/src'),
                        '-I' + str(ROOT / 'upstream/runtime/engine/vulkan/include'),
-                       '-I' + str(ROOT / 'upstream/runtime/engine/include'),
                        '-I' + str(ROOT / 'upstream/runtime/host'),
                        str(ROOT / 'tests/native_system_page_test.cpp'), str(ROOT / 'native/at1_system_menu.cpp'),
                        str(ROOT / 'native/at1_widescreen.cpp'),

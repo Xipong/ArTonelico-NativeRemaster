@@ -23,9 +23,11 @@ void baseline(Cpu &c){c={};c.r[28].w[0]=0xa7ea70;c.r[29].w[0]=0x1800000;c.r[31].
 
 namespace ps2::kernel {
 static unsigned allocations{}; static bool decline{};
+static std::uint32_t last_allocation_size{};
 bool allocate_text_blob(Cpu &,std::uint32_t pc,std::uint32_t size,std::span<const TextProtectedSpan> spans,std::uint32_t &base,std::string &error){
     check((pc==0x13f2e8||pc==0x18bdd0)&&size&&size<=(4u<<20)&&!(size&15)&&!spans.empty(),"controlled heap boundary ABI");++allocations;
-    if(decline){error="controlled refusal";return false;}base=0xe00000;return true;
+    if(decline){error="controlled refusal";return false;}
+    last_allocation_size=size;base=0xe00000;return true;
 }
 }
 constexpr std::uint32_t desc=0x180000,raw=0x200000,array=0x190000;

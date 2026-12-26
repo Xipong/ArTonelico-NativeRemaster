@@ -10,6 +10,14 @@ int main(int argc, char **argv) {
     for (const auto &caption : installed.names) assert(!caption.empty());
     assert(installed.headings[0] == U"Рейватель" && installed.headings[1] == U"Команды");
     assert(installed.stats[0] == U"HP" && installed.stats[1] == U"MP");
+    assert((caption_groups(&installed)==CaptionGroups{true,true,true,true}));
+    assert((caption_groups(nullptr)==CaptionGroups{}));
+    assert((caption_groups(&installed,"0","","0","0")==CaptionGroups{false,true,false,false}));
+    assert((caption_groups(nullptr,"","1","1")==CaptionGroups{false,true,true,false}));
+    const auto sparse=parse("AT1BATTLE1\nheading.commands\tКоманды\n");
+    assert((caption_groups(&sparse)==CaptionGroups{true,true,true,false}));
+    const auto numeric_only=parse("AT1BATTLE1\nformat.stats\t{current}/{max}\n");
+    assert((caption_groups(&numeric_only)==CaptionGroups{true,true,false,false}));
 
     const auto edited = parse("\xef\xbb\xbf" "AT1BATTLE1\r\n# Тест\r\n"
                               "battle.command.attack\tУдар\r\nbattle.name.lyner\tЛайнёр\r\n"

@@ -172,15 +172,7 @@ public:
         }
         std::sort(old.begin(), old.end());
         for (std::size_t i = 0; i + 9 < old.size(); ++i) std::filesystem::remove(old[i], error);
-        const std::time_t t = std::time(nullptr);
-        std::tm local{};
-#ifdef _WIN32
-        localtime_s(&local, &t);
-#else
-        localtime_r(&t, &local);
-#endif
-        char stamp[32];
-        std::strftime(stamp, sizeof stamp, "%Y-%m-%d_%H-%M-%S", &local);
+        const auto stamp = ps2::os::local_file_stamp();
         // two runs that start in the same second must not share a file
         std::filesystem::path file = folder / (std::string("ps2run_") + stamp + ".log");
         for (int n = 2; std::filesystem::exists(file, error) && n < 100; ++n) file = folder / (std::string("ps2run_") + stamp + "_" + std::to_string(n) + ".log");
@@ -1050,7 +1042,10 @@ static int run_game(int argc, char **argv) {
             return 2;
         }
         retail_elf.reset();
-        std::vector<std::uint8_t>().swap(boot_bytes);
+        if (!ps2::arm_installed_restart(std::move(boot_bytes), ps2::host::game_program)) {
+            std::fputs("[ee] cannot bind the authenticated installed restart program\n", stderr);
+            return 2;
+        }
         boot_mark("ee-boot");
         ps2::boot(*boot_entry, args);
         if (load_path == "newest") {  // the newest quick save (F5) of this game
@@ -1068,12 +1063,13 @@ static int run_game(int argc, char **argv) {
         } else {
             ps2::record_begin_run();
         }
-        if (window) {
-            ps2::at1_ui_text::prepare_label_font();
+        // Headless capture shares the native label renderer with windowed play.
+        ps2::at1_ui_text::prepare_label_font();
 #ifdef _WIN32
+        if (window) {
             ps2::at1_texture_labels::prepare_selected_catalog();
-#endif
         }
+#endif
         const auto run_session = [&]() -> int {
             try {
                 const int status = ps2::run(ps2::SessionEnd::release_ram);

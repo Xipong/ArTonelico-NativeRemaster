@@ -98,15 +98,25 @@ int main(int argc,char **argv) { try {
     ui::state.font={0x81,0x40};ui::index_original_font();
     check(ui::original_pair(0x8140) && !ui::original_pair(0x8148),"UI font index leaked old members");
 
-    // A verified, unrenderable retail source literal grants no new display
-    // rights, even to a translation at the same address or an external row.
+    // Two authenticated source positions may contain non-rendered CP932
+    // pairs. Neither a malformed source nor unowned output inherits that right.
     ui::Target missing;missing.source=0x8c87e8+0xff000;
     missing.original=missing.target={0x81,0x40,0x81,0x40,0x81,0x40,0x93,0xda,0};
+    const auto retail=missing.original;
+    ui::parse_authenticated_elf_source(missing,retail);
     rejects([&]{ui::parse(missing,true);},"UI glyph absent from owned/original FontList");
-    missing.external=true;
+    missing.source=0xa00000;
+    missing.original={0x81,0x40,0x93,0xda,'C','R',0};
+    const auto other=missing.original;
+    ui::parse_authenticated_elf_source(missing,other);
+    check(missing.controls==std::vector<std::string>{"CR"},"opaque source swallowed a protected control");
     rejects([&]{ui::parse(missing,false);},"UI glyph absent from owned/original FontList");
-    missing.external=false;++missing.source;
-    rejects([&]{ui::parse(missing,false);},"UI glyph absent from owned/original FontList");
+    rejects([&]{ui::parse_authenticated_elf_source(missing,retail);},"UI actual ELF C-string drift");
+    missing.original={0x93,0x7f,0};
+    const auto malformed=missing.original;
+    rejects([&]{ui::parse_authenticated_elf_source(missing,malformed);},"UI glyph absent from owned/original FontList");
+    missing.external=true;missing.original=other;
+    rejects([&]{ui::parse_authenticated_elf_source(missing,other);},"UI actual ELF C-string drift");
     std::cout<<"FONT_VALIDATION exact_65536=PASS owned_collisions=PASS mixed_text=PASS controls=PASS reset=PASS\n";
     return 0;
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;} }

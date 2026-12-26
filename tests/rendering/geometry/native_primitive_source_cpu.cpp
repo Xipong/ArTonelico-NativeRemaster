@@ -43,7 +43,7 @@ Cpu cpu() {
     calls.clear();draws.clear();pointers.clear();return c;
 }
 void float_at(unsigned address,float value){st32(address,std::bit_cast<unsigned>(value));}
-struct Expected {std::vector<screen_source::Vertex> vertices;std::vector<bool> emit;unsigned primitive{};std::uint64_t color{},st{},uv{};};
+struct Expected {std::vector<screen_source::Vertex> vertices;std::vector<bool> emit;unsigned primitive{};};
 Expected packed(unsigned count,bool stq,bool fog) {
     Expected out;out.primitive=unsigned(ld64(packet)>>47)&2047;
     unsigned rgba=0;float q=1;
@@ -54,22 +54,22 @@ Expected packed(unsigned count,bool stq,bool fog) {
         if(stq) {
             const auto p=packet+32+48*i;v.s=std::bit_cast<float>(ld32(p));v.t=std::bit_cast<float>(ld32(p+4));q=std::bit_cast<float>(ld32(p+8));
             rgba=(ld32(p+16)&255)|((ld32(p+20)&255)<<8)|((ld32(p+24)&255)<<16)|((ld32(p+28)&255)<<24);
-            out.st=ld64(p);position=p+32;
+            position=p+32;
         } else {
             const auto p=packet+48+32*i;v.u=ld32(p)&16383;v.v=ld32(p+4)&16383;
-            out.uv=v.u|(std::uint64_t(v.v)<<16);position=p+16;
+            position=p+16;
         }
         v.x=ld32(position)&65535;v.y=ld32(position+4)&65535;v.z=fog?(ld32(position+8)>>4)&0xffffff:ld32(position+8);
         v.fog=fog?std::uint8_t(ld32(position+12)>>4):0;v.rgba=rgba;v.q=q;
         out.vertices.push_back(v);out.emit.push_back(!(ld32(position+12)&0x8000));
     }
-    out.color=std::uint64_t(rgba)|(std::uint64_t(std::bit_cast<unsigned>(q))<<32);return out;
+    return out;
 }
 Expected reglist(unsigned count) {
-    Expected out;out.primitive=ld32(packet+16);out.color=ld64(packet+24);
+    Expected out;out.primitive=ld32(packet+16);const auto color=ld64(packet+24);
     for(unsigned i=0;i<count;++i) {
         const auto xy=ld64(packet+32+8*i);screen_source::Vertex v;
-        v.x=unsigned(xy)&65535;v.y=unsigned(xy>>16)&65535;v.z=unsigned(xy>>32);v.rgba=unsigned(out.color);
+        v.x=unsigned(xy)&65535;v.y=unsigned(xy>>16)&65535;v.z=unsigned(xy>>32);v.rgba=unsigned(color);
         out.vertices.push_back(v);out.emit.push_back(true);
     }
     return out;

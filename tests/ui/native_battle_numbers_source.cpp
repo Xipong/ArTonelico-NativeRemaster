@@ -270,27 +270,23 @@ void differential(Scenario s) {
     check(!std::memcmp(g_ram+0xc26120,ready_ram.data()+0xc26120,1024) &&
           !std::memcmp(g_ram+0xa7a75c,ready_ram.data()+0xa7a75c,4),"native numbers changed retired texture residency");
     same_abi(original.cpu,c);same_live_ram(original.ram,"accepted live RAM differential");packet_runs(original,captured);
-    if(s.collapsed && s.current==1440) {
-        check(captured.wide && captured.party.invocation && !num::percent_origin(captured.row) &&
-              captured.row.current.x==524*16 && captured.row.current.y==156*16,
-              "an intact 1440% stays above its original meter");
-    } else if(s.burst) {
+    if(s.burst) {
         check(captured.wide && captured.row.placement.frame==42 && captured.row.placement.epoch==7,"live Burst party lineage");
         const auto target=num::percent_origin(captured.row);
-        check(bool(target)==(captured.row.current.number.size<=5),"Burst bounded live placement");
-        if(s.collapsed) {
-            const bool three=s.current==780;
-            check(captured.row.current.x==(three?723:704)*16 && captured.row.current.y==117*16 &&
-                  target && target->x==(three?550:531)*16 && target->y==301*16,
-                  "780% and 2150% fit above the visible MP card");
+        check(bool(target),"one- through six-digit Burst bounded by the roster lane");
+        check(target->x+int(captured.row.width()/2)*16==627*16 && target->y==156*16,
+              "entire Burst run shares the dedicated gauge row without clipping");
+        if(s.collapsed && captured.row.end_x()>640*16) {
             auto classic=captured;classic.wide=false;
-            auto stale=captured;++stale.party.frame;
-            auto foreign=captured;foreign.party={};
+            auto stale=captured;++stale.row.placement.epoch;
+            auto no_anchor=captured;no_anchor.row.placement={};
             auto invalid=captured;invalid.row.placement.party.right=641*16;
-            check(!num::valid(classic) && !num::valid(stale) && !num::valid(foreign) && !num::valid(invalid),
-                  "crossing the leftmost digit needs the live wide roster");
-        } else if(target) {
-            check(target->x+int(captured.row.width()*16)==636*16 && target->y==(228-24)*16,"Burst follows first visible party slot");
+            check(!num::valid(classic) && !num::valid(stale) && !num::valid(no_anchor) && !num::valid(invalid),
+                  "offscreen source needs an authenticated wide roster");
+            if(s.party_ticket) {
+                auto stale_ticket=captured;++stale_ticket.party.frame;
+                check(!num::valid(stale_ticket),"discard stale window transaction");
+            }
         }
     }
     c=seed(s);fixture_native=true;accept_native=false;bool failed=false;
@@ -355,6 +351,45 @@ void refusal_guards() {
     check(threw && native_calls==1 && !stock_widgets,"commit exception propagates without original replay");
     same_live_ram(ram,"exception before ACK has no guest commit");
 }
+void atlas_overlap_scope() {
+    namespace transfer=ps2::at1_tim2_transfer;
+    constexpr auto texture=source::detail::texture;
+    const auto palette=[&](unsigned alpha) {
+        std::array<std::uint8_t,16*16*4> pixels{};
+        // A legal CT32 color, but not the neutral outline required when
+        // the slash and first digit both write the same destination cell.
+        pixels[0]=64;pixels[1]=80;pixels[2]=96;pixels[3]=alpha;
+        native_image_fixture::publish({{texture,1,7},16,16,0,pixels});
+    };
+    for(const Scenario s:{Scenario{},Scenario{.maximum=567},Scenario{.burst=true,.current=780}}) {
+        const bool overlap=!s.burst && s.maximum==5678;
+        auto c=list_entry(s);
+        const auto control=source::detail::prepare(c);
+        check(bool(control),"overlap fixture does not admit the original palette");
+        palette(128);
+        check(!transfer::battle_atlas_ready({texture,0,0},{texture,1,7}),
+              "fixture failed to reject the global overlap proof");
+        const auto plan=source::detail::prepare(c);
+        check(bool(plan)!=overlap,s.burst ? "a separate percent run depends on the HP slash proof" :
+              overlap ? "a true slash/digit overlap bypassed its color proof" :
+                        "a short HP row depends on a nonexistent slash overlap");
+        if(plan) {
+            check(plan->draw.row.width()==control->draw.row.width(),"palette change moved row endpoints");
+            const auto &row=plan->draw.row;
+            constexpr std::uint32_t color=0x80605040u;
+            std::vector<std::uint32_t> pixels(std::size_t(row.width())*row.height());
+            check(num::paint(row,[](unsigned,unsigned){return color;},pixels) &&
+                  std::ranges::count(pixels,color)>0 &&
+                  std::ranges::all_of(pixels,[](auto px){return !px || px==color;}),
+                  "the disjoint row cannot preserve the legal source color");
+            check(source::draw_list(c)==int(s.count()) && native_calls==1 && !stock_widgets && !formatter_calls,
+                  "non-overlapping source did not commit exactly its own numeric run");
+        }
+        c=list_entry(s);palette(129);const auto before=c;
+        check(source::draw_list(c)==0 && !native_calls && !std::memcmp(&before,&c,sizeof(c)),
+              "palette above admitted alpha was accepted without a physical overlap");
+    }
+}
 void continuation_cases() {
     Scenario s;s.prior=509;s.bank=1;
     auto c=list_entry(s);fixture_native=true;
@@ -375,6 +410,42 @@ void continuation_cases() {
     check(c.r[16].w[0]==scenario.first()+144,"resume starts after acknowledged group");
     c.budget=100000;run(c);check(native_calls==1,"preempt cannot replay accepted group");
 }
+void wide_stat_spacing() {
+    const auto row=[](unsigned digits) {
+        const auto maximum=*num::format(std::int32_t(digits));
+        constexpr int u=16, current_right=500*u, end=current_right+45*u;
+        return *num::pair({*num::format(1234),current_right-36*u,200*u,u},
+                          {maximum,end-int(maximum.size)*9*u,200*u,u});
+    };
+    constexpr unsigned u=16;
+    constexpr std::uint32_t outline=0x80323232u;
+    const auto color=[&](unsigned,unsigned) {return outline;};
+    const auto full=row(5678);
+    const auto classic=num::display_row(full,false), wide=num::display_row(full,true);
+    check(num::has_glyph_overlap(classic) && !num::has_glyph_overlap(wide),
+          "wide stat slash still intersects the maximum's first digit");
+    check(classic.current.x==full.current.x && classic.delimiter_x()==full.delimiter_x() &&
+          classic.maximum.x==full.maximum.x && classic.width()==full.width(),
+          "wide stat spacing changed classic coordinates");
+    check(wide.current.x==full.current.x-2*u && wide.maximum.x==full.maximum.x &&
+          wide.current.y==full.current.y && wide.end_x()==full.end_x(),
+          "wide stat spacing moved the right anchor, baseline or digit widths");
+    check(num::display_row(row(678),true).delimiter_x()==wide.delimiter_x() &&
+          num::display_row(row(8),true).delimiter_x()==wide.delimiter_x(),
+          "wide stat slashes do not align across different maximum values");
+    std::vector<std::uint32_t> pixels(std::size_t(wide.width())*wide.height());
+    check(num::paint_display(wide,nullptr,color,pixels),"wide stat ink refused by the production painter");
+    const auto slash=unsigned((wide.delimiter_x()-wide.current.x)/u);
+    const auto maximum=unsigned((wide.maximum.x-wide.current.x)/u);
+    check(maximum==slash+10 && pixels[slash-2]==outline && pixels[slash-1]==0 &&
+          pixels[slash]==outline && pixels[maximum-1]==0 && pixels[maximum]==outline,
+          "wide stat separator lacks a clear pixel on either side");
+    const auto burst=*num::percentage({*num::format(550),300*u,200*u,u});
+    const auto visual_burst=num::display_row(burst,true);
+    check(visual_burst.current.x==burst.current.x && visual_burst.end_x()==burst.end_x(),
+          "wide stat spacing moved unrelated Burst percent ink");
+}
+
 void placement_refusals() {
     Scenario s;s.burst=true;
     for(unsigned fault=0;fault<3;++fault) {
@@ -386,6 +457,89 @@ void placement_refusals() {
         check(bool(plan) && !num::percent_origin(plan->draw.row),"hidden/foreign/empty party cannot relocate Burst");
     }
 }
+void wide_burst_panel() {
+    namespace h=ps2::at1_battle_hud;
+    constexpr int u=16, base_x=1728*u, base_y=1824*u;
+    constexpr unsigned owner=party+h::burst_offset-h::party_offset;
+    for(const std::array camera : std::array{std::array{469,168},std::array{759,141}}) {
+        const auto [x,y]=camera;
+        const auto list=list_entry(Scenario{.burst=true});
+        const auto sp=list.r[29].w[0];
+        st16(owner+40+100,x);
+        st16(owner+40+102,y);
+        // Full track, partial bottom-up fill, top rail and bottom cap.
+        constexpr std::array bounds{std::array{7,20,17,120},std::array{7,43,17,120},
+                                    std::array{0,0,26,106},std::array{0,106,26,141}};
+        for(unsigned i=0;i<bounds.size();++i) {
+            const bool fill=i<2;
+            auto leaf=list;
+            const auto leaf_sp=sp-(fill?2304u:2320u);
+            set32(leaf.r[29],leaf_sp);
+            const auto desc=h::burst_base+48*i;
+            st64(leaf_sp+40,desc);
+            if(fill) {
+                st64(leaf_sp+2224,desc);
+                st64(leaf_sp+64,0x116940);
+                st64(leaf_sp+2296,0x1163f4);
+            } else {
+                st64(leaf_sp+48,0x114a70);
+                st64(leaf_sp+80,0x118b90);
+                st64(leaf_sp+2312,0x1163f4);
+            }
+            const auto sprite=ld32(desc);
+            const auto [x0,y0,x1,y1]=bounds[i];
+            screen_source::Draw draw;
+            draw.count=2;draw.frame=42;draw.textured=true;draw.fixed_uv=true;
+            draw.texture.image={num::texture_descriptor,0,0};
+            draw.vertices[0]={unsigned(base_x+(x+x0)*u),unsigned(base_y+(y+y0)*u),42,0x80706050,108,124};
+            draw.vertices[1]={unsigned(base_x+(x+x1)*u),unsigned(base_y+(y+y1)*u),42,0x80706050,188,924};
+            const auto old=draw;
+            check(h::place_burst_gauge(leaf,fill?6:0,sprite,draw),"owned gauge accepts all four sprites");
+            for(unsigned j=0;j<2;++j) {
+                const auto &a=old.vertices[j],&b=draw.vertices[j];
+                check(int(b.x)-int(a.x)==(614-x)*u && int(b.y)-int(a.y)==(180-y)*u &&
+                      a.u==b.u && a.v==b.v && a.z==b.z && a.rgba==b.rgba,
+                      "gauge uses a stable common translation without rescaling its live fill");
+            }
+            auto other=old;
+            check(!h::place_burst_gauge(leaf,fill?6:0,sprite+20,other) && other.vertices[0].x==old.vertices[0].x,
+                  "foreign sprite cannot use Burst's lane");
+            ::at1::camera::publish_x_scale(::at1::camera::classic_x_scale);
+            check(!h::place_burst_gauge(leaf,fill?6:0,sprite,other) && other.vertices[0].y==old.vertices[0].y,
+                  "classic gauge is not moved even with wide session bound");
+            ::at1::camera::publish_x_scale(::at1::camera::wide_x_scale);
+        }
+    }
+}
+
+void centered_burst_aperture() {
+    namespace coords=at1::ui_coordinates::source;
+    namespace camera=at1::camera;
+    constexpr int u=coords::gs_units;
+    for(const auto scale:{camera::wide_x_scale,camera::x_scale({16,10}),camera::x_scale({21,9}),.999f}) {
+        int center=-1;
+        for(const auto value:{0,9,99,999,9999,99999,999999}) {
+            const num::PercentAnchor party{{505*u,629*u,325*u},42,7,scale};
+            const auto row=num::percentage({*num::format(value),700*u,117*u,u},party);
+            check(bool(row),"wide aperture admits full percentage run even when its source is totally offscreen");
+            const auto origin=num::percent_origin(*row);
+            check(bool(origin),"admitted percentage has a wide origin");
+            const int midpoint=origin->x/u+int(row->width()/2);
+            if(center<0)center=midpoint;
+            const auto left=coords::wide_x(origin->x/double(u),coords::Anchor::center,scale);
+            const auto right=coords::wide_x(origin->x/double(u)+row->width(),coords::Anchor::center,scale);
+            check(midpoint==center && midpoint==num::BurstPanel::center_x(scale) &&
+                  left>=8 && right<=632.5,
+                  "all digit counts stay centered over their gauge and within the fitted right margin");
+            check(origin->y/u==156 && origin->y/u+int(row->height())==178,
+                  "full number stays below notices and above the gauge");
+        }
+    }
+    const auto to_stage=[](double x) {return coords::wide_x(x,coords::Anchor::center,camera::wide_x_scale);};
+    check(to_stage(num::BurstPanel::center_x(camera::wide_x_scale))==550.25,
+          "16:9 panel anchors near the exact 4:3 viewport fraction");
+}
+
 int main(int argc,char**argv) {try {
     check(argc==2,"retail ELF input");
     std::ifstream input(argv[1],std::ios::binary);const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
@@ -414,13 +568,30 @@ int main(int argc,char**argv) {try {
     st32(party+64+2*96+80,2617);
     live.r[18].sd[0]=INT64_MAX-15;
     check(!source::detail::prepare(live),"unrepresentable Burst origin");
+    // The headless/native 16:9 canvas has no host-window party transaction.
+    // The exact same list and visible card still own the placement.
+    differential({.burst=true,.current=780,.burst_x=759,.burst_y=141,.collapsed=true});
+    differential({.burst=true,.current=780,.burst_x=530,.burst_y=180,.collapsed=true});
+    differential({.burst=true,.current=999999,.burst_x=759,.burst_y=141,.collapsed=true});
     const auto clipped=list_entry(Scenario{.burst=true,.current=780,.burst_x=759,.burst_y=141,.collapsed=true});
-    check(!source::detail::prepare(clipped),"a hidden first digit needs a live ticket");
-    const auto unowned=list_entry(Scenario{.burst=true,.current=780,.burst_x=530,.collapsed=true});
-    const auto legacy=source::detail::prepare(unowned);
-    check(legacy && !num::percent_origin(legacy->draw.row),"collapsed cards require a live ticket to dock");
-    const auto c=list_entry(Scenario{.burst=true,.current=2080,.burst_x=617});
-    check(!source::detail::prepare(c),"classic overhang needs the authenticated wide roster");
-    refusal_guards();continuation_cases();placement_refusals();
+    st64(party+448,0);
+    check(!source::detail::prepare(clipped),"a hidden first digit needs a visible roster");
+    auto classic=list_entry(Scenario{.burst=true});
+    // A window can be resized back to 4:3 without unbinding the native
+    // renderer. Preserve stock placement through that transition as well.
+    ::at1::camera::publish_x_scale(::at1::camera::classic_x_scale);
+    const auto classic_plan=source::detail::prepare(classic);
+    check(classic_plan && !num::percent_origin(classic_plan->draw.row),"4:3 keeps authored Burst position");
+    const auto stats=list_entry(Scenario{});
+    const auto classic_stats=source::detail::prepare(stats);
+    check(classic_stats && !classic_stats->draw.wide,"returning to 4:3 kept wide HP/MP spacing");
+    ::at1::camera::publish_x_scale(::at1::camera::wide_x_scale);
+    const auto wide_stats=source::detail::prepare(stats);
+    check(wide_stats && wide_stats->draw.wide,"returning to 16:9 lost wide HP/MP spacing");
+    const auto painted=[](const num::Draw &draw){return num::display_row(draw.row,draw.wide);};
+    check(painted(classic_stats->draw).delimiter_x()==classic_stats->draw.row.delimiter_x() &&
+          painted(wide_stats->draw).delimiter_x()==classic_stats->draw.row.delimiter_x()-2*16,
+          "queued HP/MP rows must retain the aspect active at submission");
+    refusal_guards();atlas_overlap_scope();continuation_cases();placement_refusals();wide_stat_spacing();wide_burst_panel();centered_burst_aperture();
     std::cout<<"PASS "<<checks<<" checks: actual list/formatter geometry oracle, native numbers, live RAM/ABI, ordered prefix, fatal refusal, state/list continuation\n";
 } catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

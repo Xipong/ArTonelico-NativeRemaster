@@ -87,6 +87,13 @@ it, the source keeps its established area-filtered Canvas policy. Both use the
 same immutable pixels; graphics startup and a later catalog publication cannot
 change an already submitted caption. Japanese uses the original sprites.
 
+A selected, successfully parsed battle table also establishes the runtime
+defaults on direct/component-data startup, without a Windows launcher. Names and
+commands default to enabled with a table; headings and stats require at least
+one row in their respective group. An explicit group flag of `0` takes
+precedence. No table and no explicit opt-in retains the original Japanese
+sprites, even if a labels catalog is loaded.
+
 The asset-backed test in `tests/ui/test_native_battle_captions.py` exercises the
 original widgets, material dimensions and alpha, original-language path, UTF-8
 edits, and source choices across resource publication. The production HUD
@@ -95,7 +102,12 @@ and caption precedence over actual file overrides. The Vulkan window fixture
 compares both caption sampling policies against an independent pixel oracle.
 For full rendering acceptance, capture the displayed first command ring and
 full/collapsed party HUD. `PS2_AT1_TEXT_GEOMETRY_TRACE=1` reports caption selection
-at the original widget boundary for both policies.
+at the original widget boundary for both policies. It also reports the
+resolved caption groups and bounded early heading-owner refusals, before a
+geometry record would otherwise exist. The song-panel source test in
+`tests/ui/test_native_caption_source.py` covers JP/RU and classic/wide source
+observers, using the original generated writer and both resource delivery
+policies. This source matrix does not replace displayed-frame acceptance.
 
 
 The turn queue shows `БОСС` and `ХОД` in Russian. At native image publication,
@@ -103,6 +115,21 @@ the caption owner authenticates the original `TURNICON2` indices and replaces
 only the two letter regions. The original palette, frame, icons and animation
 use their existing material and draw. The retail-backed `test_turn_queue_source_pixels`
 compares the two regions and every other index in both languages.
+
+The target-status annotations use the seven cells of `AT_RING` (texture 789,
+source sprite table `4a1d10`). Both rows select from the same semantic family:
+`攻 防 速 炎 氷 風 雷` — атака, защита, скорость, огонь, лёд, ветер, молния.
+In the Russian battle-text profile the indexed upload reuses the original
+palette ramps for `А З С О Л В М` in the same 16×16 source cells. The published
+plane must match the pinned original TIM4 contents and all seven descriptor
+geometries and palette banks. Its transparent silhouette and all neighboring
+atlas art remain unchanged. No draw coordinates, row animation or per-target
+index mapping are replaced. Loading only the native labels catalog, or an
+invalid battle text table, does not localize this family. The retail-backed
+`test_status_annotation_source_pixels` exercises both lists' exact source
+records, the normal texture publication boundary, every index and palette
+bank, and refusal of changed source data. This source-level test is independent
+of the output aspect; it does not establish final PLAYER screenshots.
 
 ## Live battle numbers
 
@@ -148,9 +175,14 @@ The original retail battle font contains two sizes. Party stat digits advance
 9 pixels and use the small slash; Burst digits advance 19 pixels and use the
 larger percent glyph. Stock palette colors, baseline, and field alignment come
 from the corresponding font and draw list. The native text run keeps neighboring
-atlas artwork out of the number coverage. In widescreen, the Burst percentage
-uses the verified live party aperture when the team is visible; its canonical
-source geometry and material ordering remain unchanged.
+atlas artwork out of the number coverage. At wider-than-classic aspect ratios,
+the four original gauge sprites and the complete readout share a fixed
+upper-right stack, below the action notices. As in 4:3, the number is centered
+above the gauge. The aperture reserves room for the entire widest supported
+value, so the center does not change with the camera or digit count. Both
+windowed and headless rendering keep that stack independently of the cards.
+The 4:3 presentation, canonical source geometry and material ordering are
+unchanged.
 
 `tests/ui/test_native_battle_numbers_source.py` compares the pinned retail list, widget, numeric formatting and glyph geometry with the direct native producer. The raw retail output supplies the oracle; production publication uses typed runs, immutable image/palette resources and explicit paint. Checks cover CPU state outside replaced output storage, source ordering, palette selection, depth, preemption and state restoration. Decimal conversion is a controlled boundary. The source list budget remains with its owner; removed formatting loops do not acquire an invented cycle estimate. These CPU and renderer fixtures do not establish gameplay timing or Windows PLAYER visual acceptance.
 

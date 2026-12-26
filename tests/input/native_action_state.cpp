@@ -25,18 +25,15 @@ std::uint16_t buttons(const keymap::Config &config,const Snapshot &state) {
 static_assert(std::is_same_v<original::Snapshot,desktop_input::Snapshot>);
 static_assert(desktop_input::kPointerConfirm==1020 && desktop_input::kPointerCancel==1021 && desktop_input::kInputCount==1024);
 static_assert(keymap::DpadUp==0 && keymap::Cross==12 && keymap::Circle==13 && keymap::Select==23 && keymap::kChangeableCount==24 && keymap::Help==24 && keymap::ActionCount==25);
-static_assert(std::is_same_v<decltype(&desktop_input::buttons),decltype(&original::buttons)>);
-static_assert(std::is_same_v<decltype(&desktop_input::action_down),decltype(&original::action_down)>);
 std::uint64_t cases=0;
 void check(const keymap::Config &config,const original::Snapshot &state) {
     const auto actions=desktop_input::resolve_actions(config,state);
     for(int i=0;i<keymap::ActionCount;++i) {
         assert(actions.down.test(i)==original::action_down(config,state,i));
-        assert(desktop_input::action_down(config,state,i)==original::action_down(config,state,i));
     }
     assert(actions.pointer_confirm==state.test(1020));assert(actions.pointer_cancel==state.test(1021));
     assert(desktop_input::project_source_pad(actions)==original::buttons(config,state));
-    assert(desktop_input::buttons(config,state)==original::buttons(config,state));++cases;
+    ++cases;
 }
 int main() {
     for(int action=0;action<keymap::ActionCount;++action) for(int input=0;input<1024;++input) {

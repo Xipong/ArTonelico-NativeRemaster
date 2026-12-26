@@ -58,8 +58,7 @@ bool publish(Cpu&,unsigned owner,const at1_tim2_transfer::Upload &value) {
 }
 void retire(Cpu&,std::uint64_t object) {
     retired.push_back(object);
-    if(object)registry.release_object(object);
-    else registry.release_if([](const auto &key){return !(key.object&at1_tim2_transfer::kNativeSourceBit);});
+    registry.release_objects({&object,1});
 }
 #include "glyph_oracle.inc"
 

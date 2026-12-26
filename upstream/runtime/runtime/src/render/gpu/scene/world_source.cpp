@@ -51,7 +51,7 @@ struct SceneWork::WorldInstancePool : std::enable_shared_from_this<WorldInstance
         return {std::shared_ptr<WorldInstance>(instance.release(),std::move(release)),reused};
     }
 
-    void retire(const WorldRetirements &batch) {
+    void retire(const WorldRetirementLookup &lookup) {
         std::array<std::unique_ptr<WorldInstance>,capacity> retired;
         std::size_t retired_count{};
         {
@@ -60,10 +60,10 @@ struct SceneWork::WorldInstancePool : std::enable_shared_from_this<WorldInstance
             // Retirement of another instance must not turn this instance's
             // entire live backlog into cold allocations.
             const auto selected=std::uint32_t(resource);
-            if(batch.contains(selected))++generation;
+            if(lookup.contains(selected))++generation;
             for(std::size_t i=0;i<count;) {
                 const auto address=std::uint32_t(idle[i]->source.object.resource);
-                if(!batch.contains(address)) {++i;continue;}
+                if(!lookup.contains(address)) {++i;continue;}
                 retired[retired_count++]=std::move(idle[i]);
                 if(i!=--count)idle[i]=std::move(idle[count]);
             }
@@ -191,8 +191,11 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
          object.space==scene_source::WorldSpace::world ? 1u : 0u));
     for (unsigned i=0;i<4;++i) state.tint[i]=float((pose.tint>>(8*i))&255u)/128.f;
     state.uv_transform=pose.uv_transform;
+    // The raster opens the entire aperture even when SCISSOR.X1 extends
+    // past the last logical pixel. Use the same rule for its sky panels.
     const bool extend=sample.author.panorama_edge!=scene_source::PanoramaEdge::none && target.widescreen && target.x_scale<1.f &&
-        target.logical_w==640 && draw.setup[2]==640 && draw.setup[10]==(639u<<16) &&
+        target.logical_w==640 && draw.setup[SceneRasterState::target_width]==target.logical_w &&
+        live::scene_full_x_scissor(draw.setup[SceneRasterState::scissor_x],target.logical_w) &&
         object.geometry->topology==scene_source::WorldTopology::fan && object.geometry->count==4;
     state.parameters[0]=pose.fog/255.f;
     state.parameters[2]=extend ? float(sample.author.panorama_edge) : 0.f;
@@ -665,10 +668,12 @@ void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue> value) {
 }
 
 void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired) {
-    scene_world_retire({begin,bytes,retired});
+    const WorldRetirements batch{begin,bytes,retired};
+    scene_world_retire(WorldRetirementLookup{batch});
 }
 
-void scene_world_retire(const WorldRetirements &batch) {
+void scene_world_retire(const WorldRetirementLookup &lookup) {
+    const auto &batch=lookup.ordered();
     if(batch.ranges().empty())return;
     const auto retire=[&](live::OwnedScene::World &world) {
         const auto &source=world.object->source.object;
@@ -689,24 +694,25 @@ void scene_world_retire(const WorldRetirements &batch) {
         for(auto &action:scene->actions)
             if(auto *world=std::get_if<live::OwnedScene::World>(&action))retire(*world);
     live::LV.world_resources.erase_if([&](const auto &key) {
-        return batch.contains(std::uint32_t(key.resource));
+        return lookup.contains(std::uint32_t(key.resource));
     });
-    live::LV.world_states.retire(batch);
+    live::LV.world_states.retire(lookup);
 }
 
-void live::SceneWork::WorldPublications::retire(const WorldRetirements &batch) {
+void live::SceneWork::WorldPublications::retire(const WorldRetirementLookup &lookup) {
     // Rehash preserves references, erasure does not. Drop all successor
     // links in the same walk that retires pooled instances.
     last=nullptr;
+    if(!retirement_may_touch(lookup))return;
     std::erase_if(entries,[&](const auto &entry) {
-        return batch.contains(std::uint32_t(entry.second.resource)) ||
-            batch.contains(std::uint32_t(entry.first.second));
+        return lookup.contains(std::uint32_t(entry.second.resource)) ||
+            lookup.contains(std::uint32_t(entry.first.second));
     });
     // Drop retired idle resources and reject later returns from the old
     // lifetime. Captured readers keep their independent immutable leases.
     for(auto &[key,state]:entries) {
         state.following=nullptr;
-        if(state.instances)state.instances->retire(batch);
+        if(state.instances)state.instances->retire(lookup);
     }
 }
 
@@ -836,7 +842,7 @@ void scene_world_draw(SceneWorldDraw &&draw) {
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,geometry->variant},geometry,
         [&] { return resident_mesh(geometry); },
         [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);},&parameters.mesh);
-    parameters.resource=object.resource;
+    LV.world_states.publish_resource(parameters,object.resource);
     const bool same_image=[&] {
         if(!parameters.material)return false;
         const auto &image=parameters.material->replacement;

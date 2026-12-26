@@ -212,11 +212,12 @@ struct CanvasTarget {
             unsigned(c.x)+c.width>left && unsigned(c.y)+c.height>top &&
             left<=right && top<=bottom) return true;
         // A clipped source run can lie entirely outside the canonical
-        // scissor. Keep its visible wide placement for scene_canvas.
+        // scissor. Keep its wide placement for scene_canvas, which maps the
+        // widened source chart and performs the final physical scissor test.
         if (!c.wide_origin || !c.source_paint || !c.source_paint->clip_to_surface ||
             left || right<max_canvas_width-1) return false;
         const auto [x,y]=*c.wide_origin;
-        return x>=0 && unsigned(x)+c.width<=max_canvas_width &&
+        return x>=0 && unsigned(x)+c.width<=2*max_canvas_width &&
             y>=0 && unsigned(y)>=top && unsigned(y)+c.height-1<=bottom;
     }
     const char *refusal(const Canvas &c) const {
@@ -387,8 +388,6 @@ inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out, 
     }
     next[2] = unsigned(next.size());
     for (const auto *g : atlas) append_glyph_words(next,*g);
-    // Worst case: 540 unique 96px tiles plus bounded tile lists/quad metadata.
-    if(next.size()>700000) return false;
     direct_high=high && direct_high_coverage(c,atlas,indices,next,tiles);
     out = std::move(next); return true;
 }

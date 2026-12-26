@@ -9,11 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from at1_lzr import decompress_lzr
 
 
-def stream(modes, payload, output_size):
-    flags = bytearray((len(modes) + 3) // 4)
-    for i, mode in enumerate(modes):
-        flags[i // 4] |= mode << (6 - 2 * (i % 4))
-    return b"LZR\0" + struct.pack("<III", 2 * len(modes), len(payload), output_size) + flags + payload
+from lzr_wire import encoded as stream
 
 
 def test_invalid_streams_fail_without_returning_partial_output():

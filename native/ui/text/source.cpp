@@ -5,6 +5,8 @@
 #include "../../at1_text_heap.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
+#include <bit>
+#include <cstdlib>
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
@@ -98,30 +100,169 @@ bool ensure_published(Cpu &c,std::uint32_t pc) {
     return true;
 }
 
-// Save/Load's animated slots use the 3D Type-15 text consumer. The two
-// location widgets retain their stock table pointer, attributes and transforms.
-void save_location_text(Cpu &c) {
-    constexpr unsigned call=0x12d638;
+// Save/Load share one two-field row in each of the retail carousel lists.
+// This is card-local geometry, before the original perspective/fog transform.
+namespace {
+constexpr unsigned save_call=0x12d638, save_glyph_call=0x12c320;
+constexpr unsigned descriptor_size=48, time_source=0x94d2d8, area_table=0x844418, area_count=770;
+constexpr unsigned row_height=18, field_gap=12, two_line_cell=row_height/2;
+struct SaveField { unsigned width{}, source{}; };
+SaveField save_field(unsigned widget) {
+    const bool location=widget==0x42b190 || widget==0x42b760;
+    const bool time=widget==0x42b1c0 || widget==0x42b790;
+    if ((!location&&!time) || ld16(widget+12)!=15 || ld16(widget+8)!=0 ||
+        ld32(save_call)!=0x0c04b0a9 || ld32(0x985834)!=0x12d4d8) return {};
+    const auto next=widget+descriptor_size, source=ld32(widget+24);
+    if (location ? ld16(next+12)!=15 || ld32(next+24)!=time_source
+                 : source!=time_source || ld16(next+12)!=20 || ld16(next+8)!=0) return {};
+    const int left=static_cast<int>(static_cast<std::int16_t>(ld16(widget+4)));
+    int right=static_cast<int>(static_cast<std::int16_t>(ld16(next+4)));
+    if(time) {
+        // The widget table sends type 20 to 12d67c. The delay slot at
+        // 12d708 subtracts the FULL width returned by 11955c. Only type
+        // 21 (12d70c) halves it. Leave the actual timer sprites untouched.
+        const auto atlas=ld32(next);
+        if(atlas!=0x40ce90 || ld32(0xa76ec8)!=0x00006425 ||
+           ld32(0x985848)!=0x12d67c || ld32(0x12d708)!=0x02028023) return {};
+        auto value=ld32(next+16);
+        if(value>0x7fffffffu)return {};
+        unsigned pixels=0;
+        do {
+            const auto digit=ld16(atlas+20*(value%10)+10);
+            if(!digit || digit>24)return {};
+            pixels+=digit;value/=10;
+        } while(value);
+        right-=int(pixels);
+    }
+    const int width=right-left-int(field_gap);
+    if(width<=0 || width>202)return {};
+    return {unsigned(width),source};
+}
+bool stock_save_source(unsigned source) {
+    if(source==time_source || source==0x94d3c0)return true;
+    for(unsigned i=0;i<area_count;++i)if(ld32(area_table+i*4)==source)return true;
+    return false;
+}
+unsigned stock_save_glyphs(unsigned source) {
+    // The pinned area lookup admits only 770 entries. Never read arbitrary
+    // strings or modify other Type-15 consumers, including on a JP boot.
+    if(source!=time_source && source!=0x94d3c0 && (source<0xa1a788 || source>0xa1bd48 || (source&7)))return 0;
+    for(unsigned n=0;n<64;++n) {
+        if(!RetailElf::contains_initialized(source+n*2,2))return 0;
+        const auto lead=ld8(source+n*2), trail=ld8(source+n*2+1);
+        if(!lead)return n;
+        if(!((lead>=0x81&&lead<=0x9f)||(lead>=0xe0&&lead<=0xfc)) ||
+           !((trail>=0x40&&trail<=0x7e)||(trail>=0x80&&trail<=0xfc)))return 0;
+    }
+    return 0;
+}
+struct SaveFit {
+    unsigned cell{},split{};
+    // Native advances are in 24ths of the square cell. Keep a prefix for
+    // absolute positioning across preemption and fractional pen movement.
+    std::array<std::uint16_t,256> pen{};
+    unsigned source{},requested{},width{},count{};
+};
+// Only the last immutable translated run is reusable. The fitting decisions
+// depend on the cold font, caption bytes, field aperture and requested size.
+SaveFit save_fit;
+const SaveFit &fit_save_field(unsigned source,unsigned glyphs,unsigned cell,unsigned width,bool translated) {
+    auto &fit=save_fit;
+    const bool proportional=translated && state.proportional;
+    if(proportional && fit.source==source && fit.count==glyphs &&
+       fit.requested==cell && fit.width==width)return fit;
+    fit.source=0;fit.cell=fit.split=0;
+    if(!glyphs || glyphs>=fit.pen.size() || !cell || cell>24 || !span(source,2*glyphs+1))return fit;
+    const auto *bytes=ram_access_range(source,2*glyphs+1);
+    const auto pair=[&](unsigned i){return std::uint16_t(bytes[2*i]*256u+bytes[2*i+1]);};
+    for(unsigned i=0;i<glyphs;++i) {
+        const auto metric=proportional?glyph_metric(pair(i)):state.metrics.end();
+        const unsigned advance=metric!=state.metrics.end()?unsigned(metric->second.advance):24u;
+        fit.pen[i+1]=std::uint16_t(fit.pen[i]+advance);
+    }
+    // Reserve the entire last quad of each line, including its side bearing.
+    const auto extent=[&](unsigned start,unsigned end){return fit.pen[end-1]-fit.pen[start]+24u;};
+    fit.cell=std::min({cell,row_height,24*width/extent(0,glyphs)});
+    if(fit.cell<two_line_cell && glyphs>1) {
+        // Prefer complete words and then the most balanced lines at the best
+        // size. A tie with a single line never justifies a second line.
+        const auto single=fit.cell;
+        bool word=false;
+        unsigned best=~0u;
+        for(unsigned i=1;i<glyphs;++i) {
+            const unsigned longer=std::max(extent(0,i),extent(i,glyphs));
+            const unsigned size=std::min({cell,two_line_cell,24*width/longer});
+            if(size<=single || size<fit.cell)continue;
+            const bool space=pair(i-1)==0x8140 || pair(i-1)==at1_text::translated_glyph_cp932(U' ');
+            if(size==fit.cell && (space<word || (space==word && longer>=best)))continue;
+            fit.cell=size;fit.split=i;word=space;best=longer;
+        }
+    }
+    if(proportional) {
+        fit.source=source;fit.count=glyphs;fit.requested=cell;fit.width=width;
+    }
+    return fit;
+}
+}
+void save_slot_text(Cpu &c) {
+    if(c.r[28].w[0]!=0xa7ea70 || (state.configured&&state.mode!=at1_text::Mode::present))return;
     const auto widget=c.r[18].w[0],source=c.r[5].w[0];
-    if((widget!=0x42b190 && widget!=0x42b760) || state.mode!=at1_text::Mode::present ||
-       c.r[28].w[0]!=0xa7ea70 || ld16(widget+12)!=15 || ld32(widget+24)!=source ||
-       ld32(call)!=0x0c04b0a9 || ld32(0x985834)!=0x12d4d8 || !binding())return;
-    const auto row=find_source(source);
-    if(row==state.targets.size())return;
-    auto &target=state.targets[row];
-    // This consumer walks two bytes per glyph and has no inline controls.
-    const auto glyphs=target.ordinary.size();
-    if(target.external || target.format || !target.controls.empty() || 2*glyphs+1!=target.target.size())return;
-    const auto cell=c.r[6].w[0];
-    // The following time-label widget begins at x+214 in both templates.
-    // Keep an inset before it while preserving the original square cell.
-    constexpr unsigned width=202;
-    if(!glyphs || glyphs>width || !cell || cell>24)return;
-    if(!target.pointer && !ensure_published(c,call))return;
-    require(equal(target.pointer,target.target),"published save location translation drift; terminate session");
-    c.r[5].d[0]=target.pointer;
-    c.r[6].d[0]=std::min<std::size_t>(cell,width/glyphs);
-    ++stats.matched;++stats.draws;target.seen=true;
+    const auto field=save_field(widget);
+    if(!field.width || field.source!=source)return;
+    const auto requested=c.r[6].w[0];
+    if(!requested || requested>24 || (state.configured&&!binding()))return;
+    auto pointer=source;
+    unsigned glyphs=0;
+    if(state.configured) {
+        const auto row=find_source(source);
+        if(row!=state.targets.size()) {
+            auto &target=state.targets[row];
+            // No controls, external buffers or dynamic formats in this consumer.
+            if(target.external || target.format || !target.controls.empty() || target.ordinary.empty() ||
+               2*target.ordinary.size()+1!=target.target.size())return;
+            if(!target.pointer && !ensure_published(c,save_call))return;
+            require(equal(target.pointer,target.target),"published save slot translation drift; terminate session");
+            pointer=target.pointer;glyphs=unsigned(target.ordinary.size());
+            ++stats.matched;++stats.draws;target.seen=true;
+        }
+    }
+    if(!glyphs)glyphs=stock_save_glyphs(source);
+    const auto &fit=fit_save_field(pointer,glyphs,requested,field.width,pointer!=source);
+    if(!fit.cell || (pointer==source && ((fit.cell==requested&&!fit.split) || !stock_save_source(source))))return;
+    c.r[5].d[0]=pointer;c.r[6].d[0]=fit.cell;
+}
+
+// Position the existing glyphs at the verified leaf. Keep record count,
+// pointer progression, depth, fade and numeric widgets with the retail loop.
+void save_slot_glyph(Cpu &c) {
+    const auto sp=c.r[29].w[0];
+    if(c.r[28].w[0]!=0xa7ea70 || !span(sp,64) || ld64(sp+40)!=0x12d640 ||
+       ld32(save_glyph_call)!=0x0c04b025 || (state.configured&&state.mode!=at1_text::Mode::present))return;
+    const auto index=c.r[17].w[0], glyphs=c.r[19].w[0], cell=c.r[20].w[0];
+    if(!index || glyphs>255 || index>=glyphs || !cell || cell>row_height ||
+       c.r[16].w[0]<2*index)return;
+    const auto widget=ld32(sp+16);
+    const auto field=save_field(widget);
+    if(!field.width)return;
+    const auto source=c.r[16].w[0]-2*index;
+    const bool translated=source!=field.source;
+    if((!translated || !state.proportional) && (cell>two_line_cell || glyphs*two_line_cell<=field.width))return;
+    if(translated) {
+        if(!state.configured || !binding())return;
+        const auto row=find_source(field.source);
+        if(row==state.targets.size() || state.targets[row].pointer!=source ||
+           state.targets[row].ordinary.size()!=glyphs)return;
+    } else if(stock_save_glyphs(source)!=glyphs || !stock_save_source(source))return;
+    // Recover the original cell to make the same choice at every glyph,
+    // including after EE preemption/resume. Do not retain a host-side cursor.
+    auto requested=ld32(widget+20);
+    if(static_cast<std::int32_t>(requested)<=0)requested=18;
+    const auto &fit=fit_save_field(source,glyphs,requested,field.width,translated);
+    if(fit.cell!=cell)return;
+    const auto start=index>=fit.split?fit.split:0u;
+    const auto offset=float((fit.pen[index]-fit.pen[start])*cell)/24.f;
+    c.f[12]=std::bit_cast<std::uint32_t>(std::bit_cast<float>(c.f[22])+offset);
+    if(start)c.f[13]=std::bit_cast<std::uint32_t>(std::bit_cast<float>(c.f[21])+float(cell));
 }
 
 } // namespace ps2::at1_ui_text::detail
@@ -150,25 +291,30 @@ bool checkpoint_identity(std::array<std::uint8_t,32> &digest) {
     digest=state.package_digest;
     return true;
 }
-void restore_checkpoint() {
+void retire_replaced_heap() {
     // Keep cold data, discard the outgoing timeline's pointers and proofs.
     // The EVD owner republishes only choices proved against restored RAM.
+    save_fit={};
     state.dynamic_sources.clear();
     state.dynamic_pointers.clear();
     state.targets.resize(state.static_sources.size());
     for(auto &t:state.targets){t.pointer=0;t.target_proof={};}
-    for(auto &page:state.help_pages)page.layout_proof={};
+    for(auto &page:state.help_pages){page.pointer=0;page.layout_proof={};}
     state.font_proof={};
     state.scopes.clear();
     state.copies={};
+    state.salon_price={};
     state.recipe=state.heading=state.crafting_heading={};
-    state.pickup={};
+    state.pickup={};state.receipt={};
     state.heading_ready=false;
     state.composed_draw={};
     state.composed_saved.clear();
     state.flow_cache.clear();
     state.skill_flow_profiles.clear();
     state.base=0;
+}
+void restore_checkpoint() {
+    retire_replaced_heap();
     std::string why;
     if(!publish(at1_text::external_text_address(state.pool_offset,state.blob.size()),why))
         throw std::runtime_error(why);

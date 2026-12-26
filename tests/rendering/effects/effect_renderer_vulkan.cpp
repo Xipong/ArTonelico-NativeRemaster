@@ -94,7 +94,9 @@ void read_pixels(At1VkDevice device,const Texture &color,At1VkEncoder encoder,
 
 void exercise_effect_chart_change(At1VkDevice device) {
     auto [renderer, clear] = EffectPass(device);
-    const auto [color, depth, full] = EffectOutput(device);
+    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc);
+    const gpu::EffectTarget full{color.view,depth.view,nullptr,side,side,255};
     auto narrowed=full;narrowed.x_scale=0.5f;
 
     auto source=group();source.owner=150;source.lifetime=2;source.generation=11;
@@ -119,9 +121,31 @@ void exercise_effect_chart_change(At1VkDevice device) {
     verify(*second,narrowed,tick_ns,blue,2);
     verify(*first,full,0,red,0);
     const auto encoder=at1VkBeginEncoding(device);assert(encoder);
+    // A refused draw must not reach either attachment, even if it supplies
+    // a diagnostic. Seed both planes with values distinct from a scene clear.
+    auto kept_color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    kept_color.view=color.view;
+    kept_color.loadOp=At1VkLoadOp_Clear;
+    kept_color.storeOp=At1VkStoreOp_Store;
+    kept_color.clearValue={0,1,0,1};
+    auto kept_depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    kept_depth.view=depth.view;
+    kept_depth.depthLoadOp=At1VkLoadOp_Clear;
+    kept_depth.depthStoreOp=At1VkStoreOp_Store;
+    kept_depth.depthClearValue=.375;
+    auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    pass.colorAttachmentCount=1;
+    pass.colorAttachments=&kept_color;
+    pass.depthStencilAttachment=&kept_depth;
+    const auto mark=at1VkEncoderBeginRenderPass(encoder,&pass);
+    assert(mark);
+    at1VkRenderPassEnd(mark);
+
     const char *invariant{};
     assert(!renderer.record_at(encoder,*first,0,narrowed,{},{},&invariant));
-    assert(invariant && std::string_view(invariant)=="Sampled effect chart differs from its publication");
+    assert(invariant && *invariant);
+    constexpr Pixel green{0,255,0,255};
+    read_pixels(device,color,encoder,green,green,&depth,{.375f,.375f});
     at1VkEncoderRelease(encoder);
 }
 

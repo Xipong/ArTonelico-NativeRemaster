@@ -328,8 +328,6 @@ static void ordered_upload() {
           "retiring a missing object closed an ordered draw batch");
     check(owner.release_object_ordered(1,before_retire) && barriers==2 && !owner.find(key) &&
           owner.find({2,0,0})==unrelated && second->sample(0)==5,"retirement crossed an owner or invalidated a recorded lease");
-    check(!owner.release_if_ordered([](ImageSource source){return source.object==1;},before_retire) && barriers==2,
-          "empty filtered retirement closed an ordered draw batch");
     const auto before_reject=[&] {
         ++barriers;
         check(owner.find({2,0,0})==unrelated,"invalid upload retired its image before the ordering barrier");
@@ -388,7 +386,7 @@ static void publication_receipts() {
     check(current.image==changed && current.receipt.current(),"new publication did not receive its own receipt");
     owner.release_object(43);
     check(current.receipt.current(),"foreign object retirement revoked the selected source");
-    owner.release_if([](const auto &key){return key.object==42;});
+    owner.release_object(42);
     check(!current.receipt.current() && changed->sample(0)==0x80010209u,
           "logical retirement either retained readiness or destroyed old pixels");
     owner.upload(source,{2,1,0},bytes);
@@ -420,6 +418,36 @@ static void publication_receipts() {
     check(!final.receipt.current() && final.image->sample(0)==1,"reset broke retained pixels or left readiness");
 }
 
+static void ordered_retire_batch() {
+    constexpr auto mask=ps2::at1_tim2_transfer::kNativeSourceBit;
+    const auto payload=words(std::array{0x80112233u});
+    constexpr ImageSource guest{16},guest_bank{16,1,7},guest_other{32};
+    constexpr ImageSource keep{mask|1},keep_bank{mask|1,1,7};
+    constexpr ImageSource drop{UINT64_MAX,1,0xffff};
+    const std::array keys{guest,guest_bank,guest_other,keep,keep_bank,drop};
+    Registry actual;
+    for(const auto key:keys)
+        check(bool(actual.upload(key,{1,1,0},payload)),"retirement seed upload");
+    const auto old=actual.observe(guest_bank),live=actual.observe(keep_bank),retired=actual.observe(drop);
+    const std::array<std::uint64_t,3> single{guest_other.object,guest_other.object,48u};
+    check(actual.release_objects(single) && !actual.find(guest_other) &&
+          old.receipt.current() && live.receipt.current() && retired.receipt.current(),
+          "explicit retirement changed an unrelated source");
+    check(!actual.release_objects(single),"duplicate or absent explicit IDs report a false invalidation");
+    const std::array<std::uint64_t,5> reset{drop.object,guest.object,0,drop.object,0};
+    check(actual.release_objects(reset),"mixed reset missed live sources");
+    check(!actual.find(guest) && !actual.find(guest_bank) && !actual.find(drop) &&
+          actual.find(keep)==actual.observe(keep).image && !old.receipt.current() &&
+          !retired.receipt.current() && live.receipt.current() && actual.find(keep_bank)==live.image &&
+          old.image->sample(0)==0x80112233u && retired.image->sample(0)==0x80112233u,
+          "guest reset or explicit native release crossed a lease boundary");
+    const std::array<std::uint64_t,1> guests{0};
+    check(!actual.release_objects(guests) && !actual.release_objects({}),
+          "missing guest or empty batch reported a false invalidation");
+    check(bool(actual.upload(guest_bank,{1,1,0},payload)) && actual.observe(guest_bank).receipt.current() &&
+          !old.receipt.current(),"republishing the address resurrected a revoked receipt");
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     const std::string_view test = argv[1];
@@ -431,6 +459,7 @@ int main(int argc, char **argv) {
     else if (test == "invalidity") invalidity();
     else if (test == "ordered-upload") {ordered_upload();resumable_upload();}
     else if (test == "publication-receipts") publication_receipts();
+    else if (test == "retire-batch") ordered_retire_batch();
     else return 2;
     std::cout << "PASS " << test << '\n';
 }

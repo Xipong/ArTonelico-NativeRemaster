@@ -55,6 +55,7 @@ struct PartyAnchor { int left{}, right{}, top{}; }; // live card aperture in sou
 struct PercentAnchor {
     PartyAnchor party;
     std::uint64_t frame{}, epoch{};
+    float x_scale=::at1::camera::wide_x_scale; // source-latched, not the renderer's later frame
 };
 struct Row {
     Field current, maximum;
@@ -79,6 +80,33 @@ struct Row {
         return maximum.x+int((i-current.number.size-1)*9)*current.step;
     }
 };
+// Authenticated rows are in increasing X order. Only rows with
+// intersecting source cells need an atlas overlap-composition proof.
+inline bool has_glyph_overlap(const Row &row) {
+    auto right=row.current.x;
+    for(unsigned i=0;i<row.glyphs();++i) {
+        const auto left=row.x(i);
+        if(left<right)return true;
+        right=left+int(glyph(row.kind,row.scalar(i)).width)*row.current.step;
+    }
+    return false;
+}
+// The original slash can overlap the first cell of the maximum by one
+// logical pixel. In the wide layout keep one pixel of breathing room
+// between both runs without moving the card's right-aligned maximum.
+// This is paint placement only; the original row still owns retirement.
+inline Row display_row(const Row &source, bool wide) {
+    if (!wide || source.kind!=Kind::stats) return source;
+    auto row=source;
+    const auto slash_width=int(glyph(source.kind,'/').width)*source.current.step;
+    const auto slash_right=source.delimiter_x()+slash_width;
+    // Reserve the complete four-digit column for every row, so HP/MP
+    // slashes with different digit counts still line up down the card.
+    const auto maximum_start=source.end_x()-4*slash_width;
+    const auto move=std::max(0,slash_right+source.current.step-maximum_start);
+    row.current.x-=std::min(move,source.current.x);
+    return row;
+}
 struct Draw {
     Row row;
     std::uint32_t tint{};
@@ -111,21 +139,34 @@ inline std::optional<Row> pair(Field current, Field maximum) {
         maximum.x<row.delimiter_x()+8*current.step) return {};
     return row;
 }
-// Preserve the stock run, advances and UVs. Apply the party layout gap
-// above the visible team's top card, not a per-label offset.
-// All live values share the same right anchor, regardless of digit count.
+// Keep the retail silhouette: centered number above the vertical gauge.
+// In 16:9 this is ~86% across, with the gauge top 40% down (source y180).
+// Reserve the right margin for the longest supported width, not the live
+// digit count, so value changes never shift the gauge or the center line.
+struct BurstPanel {
+    static constexpr int center=627, top=180, gauge_width=26, gauge_height=141;
+    static constexpr int gap=ui_layout::battle_party.burst_gap16/ui_coordinates::source::gs_units;
+    static constexpr int max_ink_width=19*max_digits+22;
+    static constexpr int safe_right=632;
+    static constexpr int center_x(float scale) noexcept {
+        namespace coords=ui_coordinates::source;
+        if (!(scale>0.f && scale<::at1::camera::classic_x_scale)) return center;
+        return int(std::min(double(center),coords::original_x(safe_right,coords::Anchor::center,scale)-max_ink_width/2));
+    }
+    static constexpr int gauge_left(float scale) noexcept {return center_x(scale)-gauge_width/2;}
+};
 struct PercentOrigin { int x{}, y{}; };
 inline std::optional<PercentOrigin> percent_origin(const Row &row) noexcept {
     if (row.kind != Kind::burst || !row.placement.frame || !row.placement.epoch ||
-        !valid(row.current,row.kind) || row.current.step!=16 || row.current.number.size>5) return {};
-    const auto [left,right,top]=row.placement.party;
-    if (left<0 || right>640*16 || left>=right || top>448*16) return {};
+        !valid(row.current,row.kind) || row.current.step!=16) return {};
     namespace coords = ui_coordinates::source;
-    constexpr auto end=ui_coordinates::Edge::end;
-    const auto move=coords::dock_group({row.current.x,row.current.y,row.end_x(),row.current.y+int(row.height())*coords::gs_units},
-        {left,0,right,top},coords::AxisDock{end},coords::AxisDock{end,ui_layout::battle_party.burst_gap16});
-    if (!move) return {};
-    return PercentOrigin{row.current.x+move->dx16,row.current.y+move->dy16};
+    const auto [left,right,top]=row.placement.party;
+    if (left<0 || right>coords::width*coords::gs_units || left>=right ||
+        top<0 || top>coords::height*coords::gs_units) return {};
+    const auto scale=row.placement.x_scale;
+    if (!(scale>0.f && scale<::at1::camera::classic_x_scale)) return {};
+    return PercentOrigin{(BurstPanel::center_x(scale)-int(row.width())/2)*coords::gs_units,
+                         (BurstPanel::top-BurstPanel::gap-int(row.height()))*coords::gs_units};
 }
 
 inline std::optional<Row> percentage(Field value, PercentAnchor placement = {}) {
@@ -136,6 +177,13 @@ inline std::optional<Row> percentage(Field value, PercentAnchor placement = {}) 
     return row;
 }
 
+// Exact list provenance authenticates the dock; the optional window ticket
+// only authorizes later movement of the assembled roster with its meter.
+inline bool current_percent_placement(const Draw &draw) noexcept {
+    const auto &placement=draw.row.placement;
+    return draw.wide && placement.frame==draw.frame && placement.epoch==draw.epoch &&
+        (!draw.party.invocation || (draw.party.frame==draw.frame && draw.party.epoch==draw.epoch));
+}
 inline bool valid(const Draw &draw) {
     const auto &row=draw.row;
     const auto field=[&](const Field &f) {
@@ -152,9 +200,7 @@ inline bool valid(const Draw &draw) {
         atlas.palette.first || atlas.palette.count!=256 ||
         atlas.palette.order!=ps2::scene_source::PaletteSource::Order::index8) return false;
     const bool burst=row.kind==Kind::burst;
-    const bool dock=draw.wide && draw.party.invocation &&
-        draw.party.frame==draw.frame && draw.party.epoch==draw.epoch &&
-        row.placement.frame==draw.frame && row.placement.epoch==draw.epoch;
+    const bool dock=current_percent_placement(draw);
     if (burst ? (!percentage(row.current,dock ? row.placement : PercentAnchor{}) ||
         row.maximum.number.size) :
         (!field(row.maximum) || !pair(row.current,row.maximum))) return false;

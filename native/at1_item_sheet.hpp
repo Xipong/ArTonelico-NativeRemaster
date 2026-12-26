@@ -2,13 +2,13 @@
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <array>
+#include <optional>
 
 namespace ps2::at1_item_sheet {
 // The Page legend is decoration in the inventory detail panel. Its Triangle
 // art is also used elsewhere: identify the retail widget, not just its atlas.
 inline constexpr unsigned page_sprite=0x4134a8; // Triangle button
 inline constexpr unsigned page_caption_sprite=0x41386c;
-inline constexpr unsigned page_caption_width=80, page_caption_height=15, page_counter_gap=3;
 struct PageHint {
     unsigned widget{},owner{},row{};
     explicit operator bool() const noexcept {return widget!=0;}
@@ -38,15 +38,16 @@ inline PageHint page_hint(std::uint64_t sp) {
     const auto sheet=page_sheet(sp);
     return sheet && ld64(unsigned(sp)+40)==sheet.widget ? sheet : PageHint{};
 }
-inline bool page_caption_header(std::uint64_t sp,unsigned widget) {
+inline std::optional<int> page_counter_left(std::uint64_t sp,unsigned widget) {
     const auto sheet=page_sheet(sp);
-    if(!sheet || widget+4*48!=sheet.widget || ld64(unsigned(sp)+40)!=widget)return false;
+    if(!sheet || widget+4*48!=sheet.widget || ld64(unsigned(sp)+40)!=widget)return {};
     const unsigned y=sheet.row+7;
     const auto digit=widget+48;
     const auto sprite=ld32(digit);
-    return ld32(widget)==page_caption_sprite && ld16(widget+4)==165 && ld16(widget+6)==y &&
-           ld32(widget+8)==0 && ld32(widget+12)==0 && ld32(digit+4)==(y<<16|209u) &&
-           ld32(digit+8)==0 && ld32(digit+12)==0 &&
-           (sprite==0x413894 || sprite==0x4138a8 || sprite==0x4138bc || sprite==0x4138d0);
+    if(ld32(widget)!=page_caption_sprite || ld16(widget+4)!=165 || ld16(widget+6)!=y ||
+       ld32(widget+8) || ld32(widget+12) || ld32(digit+4)!=(y<<16|209u) ||
+       ld32(digit+8) || ld32(digit+12) ||
+       (sprite!=0x413894 && sprite!=0x4138a8 && sprite!=0x4138bc && sprite!=0x4138d0))return {};
+    return std::int16_t(ld16(digit+4));
 }
 } // namespace ps2::at1_item_sheet

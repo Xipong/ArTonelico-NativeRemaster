@@ -47,6 +47,39 @@ static packets::Pair pair(coords::CanvasSpace s,coords::RectD r,packets::Family 
 static void put16(auto &bytes,unsigned at,int value) {
     bytes[at]=std::uint8_t(value);bytes[at+1]=std::uint8_t(unsigned(value)>>8);
 }
+static void tim2_palette_expansion() {
+    // All palette entries appear exactly once, including indices on both
+    // sides of CSM1's swapped eight-entry groups. Keep authored alpha raw.
+    std::array<std::uint8_t,64+256+1024> tim2{};
+    const auto put32=[&](unsigned offset,std::uint32_t value) {
+        put16(tim2,offset,value&65535u);
+        put16(tim2,offset+2,value>>16);
+    };
+    put32(0,0x324d4954);tim2[4]=4;tim2[6]=1;
+    put32(16,48+256+1024);put32(20,1024);put32(24,256);
+    put16(tim2,28,48);put16(tim2,30,256);
+    tim2[33]=1;tim2[34]=3;tim2[35]=5;
+    put16(tim2,36,16);put16(tim2,38,16);
+    put32(40,(19u<<20)|(4u<<26));put32(44,1); // height exponent 4 spans the 32-bit boundary
+    for(unsigned i=0;i<256;++i) {
+        tim2[64+i]=static_cast<std::uint8_t>(i^85u);
+        put32(64+256+4*i,i*0x010101u|((i%129u)<<24));
+    }
+    const auto image=authored::decode_tim2(24,tim2);
+    check(image && image->bank==24 && image->width==16 && image->height==16 &&
+          image->rgba128.size()==256,"native TIM2 extent or atlas metadata changed");
+    constexpr unsigned csm1[4]{0,16,8,24};
+    for(unsigned i=0;i<256;++i) {
+        const auto index=i^85u;
+        const auto slot=(index/32u)*32u+csm1[(index/8u)%4u]+index%8u;
+        check(image->rgba128[i]==(slot*0x010101u|((slot%129u)<<24)),
+              "native TIM2 changed channel/alpha or source palette order");
+    }
+    check(!authored::decode_tim2(24,std::span(tim2).first(tim2.size()-1)),
+          "native TIM2 accepted truncated palette");
+    tim2.back()=129;
+    check(!authored::decode_tim2(24,tim2),"native TIM2 accepted invalid authored alpha");
+}
 struct Source {
     std::array<std::uint8_t,48> descriptor{};
     std::array<std::uint8_t,20> sprite{};
@@ -240,6 +273,7 @@ static void aperture_transport() {
 }
 
 int main(int argc,char **argv) {try {
+    tim2_palette_expansion();
     const bool edited=argc==2 && std::string_view(argv[1])=="edited";
     check(argc==1 || edited,"unknown layout test mode");
     const Placement encounter=edited?Placement{Anchor::left,-18,-12}:Placement{Anchor::right,0,0};

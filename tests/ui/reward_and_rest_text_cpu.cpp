@@ -5,6 +5,8 @@
 #include "units.hpp"
 #include "ui/text/help_art.hpp"
 #include "ipu/ipu.hpp"
+#include <bit>
+#include <set>
 
 namespace help_ipu_fixture {
 std::function<void()> scheduled;
@@ -47,8 +49,8 @@ std::vector<unsigned> glyphs(std::span<const std::uint8_t> characters) {
     return pairs;
 }
 
-void run(Cpu &c,unsigned entry,unsigned stop=end) {
-    c.pc=entry;c.r[31].w[0]=stop;
+void run(Cpu &c,unsigned entry,unsigned stop=end,unsigned caller=0) {
+    c.pc=entry;c.r[31].w[0]=caller?caller:stop;
     for (unsigned turns=0;c.pc!=stop && turns<200;++turns) {
         c.pc&=~kUnwind;
         ps2::dispatch(c,0,0);
@@ -64,6 +66,105 @@ void cache(std::span<const std::uint8_t> characters,std::span<const std::uint8_t
             fixture.target.insert(fixture.target.end(),{std::uint8_t(pair>>8),std::uint8_t(pair)});
         }
     prepare_cache(fixture);drawn.clear();
+}
+
+ui::Bytes visible_reward(const ui::Bytes &bytes) {
+    ui::Bytes result;
+    for(unsigned i=0;i+1<bytes.size();) {
+        if(bytes[i]>=128 || (bytes[i]=='C' && bytes[i+1]=='R')) {
+            const auto pair=256u*bytes[i]+bytes[i+1];
+            if(pair!=0x4352 && pair!=translated_glyph_cp932(U' '))
+                result.insert(result.end(),{bytes[i],bytes[i+1]});
+            i+=2;
+        } else result.push_back(bytes[i++]);
+    }
+    return result;
+}
+
+void other_pickup(unsigned pc,bool russian,unsigned topic_id=0) {
+    constexpr unsigned stack=0x1800000;
+    const bool topic=pc==0x1beaac;
+    const auto source=stack+(topic?176:0),row=0x7361b0+28*topic_id;
+    Cpu c;baseline(c);c.r[4].w[0]=text;
+    run(c,0x131a8c);
+    st16(copy_slot,0);st16(text+22,352);st16(text+24,352);st8(text+30,13);
+    if(!topic) {
+        baseline(c);c.r[4].w[0]=stack+256;c.r[5].w[0]=226;
+        run(c,0x2d92cc,0x2db0b0);
+    }
+    // Supply the caller frame at the end of the JAL delay slot. Execute
+    // retail sprintf, then the popup wrapper and its original copy path.
+    baseline(c);c.r[31].w[0]=pc+8;c.r[4].w[0]=source;c.r[15].w[0]=row;
+    c.r[5].w[0]=topic?0xa105d8:0xa3c700;
+    c.r[6].w[0]=topic?ld32(0x6f2028+4*ld16(row)):stack+256;
+    c.r[7].w[0]=topic?ld32(row+24):0;
+    check(!ps2::at1_ui_text::observe(c,pc),"formatter intercepted");
+    run(c,0x3d6918,pc+8);
+    const ui::Bytes jp(g_ram+source,g_ram+source+std::strlen(reinterpret_cast<char*>(g_ram+source))+1);
+    if(russian)check(ui::state.pickup.ready && ui::state.pickup.jp==jp,"formatter evidence");
+    baseline(c);
+    if(topic) {
+        c.r[29].w[0]-=32;c.r[16].w[0]=source;
+        st64(stack-8,0x1beb1c);
+        run(c,0x19bff8,0x13f2f4);
+    } else {
+        c.r[4].w[0]=source;
+        run(c,0x13f3c0,0x13f2f4,0x2db10c);
+    }
+    check(ui::equal(source,jp) && ui::equal(copy_slot+244,jp),"reward bytes changed");
+    check((ld32(text)!=copy_slot+244)==russian && !ui::state.pickup.cpu,"reward language");
+}
+
+struct FieldCaller { unsigned resume,offset,success,failure; };
+constexpr FieldCaller callers[]={
+    {0x1be990,32,0x1be9dc,0x1be9a0}, {0x1bebf8,304,0x1bed8c,0x1bec08},
+    {0x1c08d4,464,0x1c0910,0x1c08e4}, {0x1c8f3c,32,0x1c8f88,0x1c8f4c},
+    {0x1c9068,32,0x1c909c,0x1c909c},
+};
+void field_pickup(unsigned item,unsigned count,bool full,bool russian,
+                  FieldCaller caller=callers[0],bool stale=false) {
+    constexpr unsigned stack=0x1800000,inventory=0xd26fb0;
+    const auto source=stack+caller.offset;
+    Cpu c;baseline(c);c.r[4].w[0]=text;
+    run(c,0x131a8c);
+    st16(copy_slot,0);st16(text+22,352);st16(text+24,352);st8(text+30,13);
+    if(item<925) {
+        st8(inventory+item*3,full?99:0);
+        st8(inventory+item*3+2,0);
+    }
+    baseline(c);c.r[4].w[0]=item;c.r[5].w[0]=count;c.r[6].w[0]=source;
+    run(c,0x19be8c,item==925?0x19bf0c:caller.resume,caller.resume);
+    if(item<925)check(c.r[2].w[0]==!full && ld8(inventory+item*3)==(full?99:0),"pickup result drift");
+    const auto &pending=ui::state.pickup;
+    if(russian && (!pending.ready || !ui::equal(source,pending.jp)))
+        throw std::runtime_error("pickup capture "+std::to_string(item));
+    const auto expected=pending.ru, badge=pending.badge;
+    if(russian && item==925) {
+        ui::Bytes digits;
+        for(char d:std::to_string(count))digits.insert(digits.end(),{0x82,std::uint8_t(0x4f+d-'0')});
+        check(std::search(expected.begin(),expected.end(),digits.begin(),digits.end())!=expected.end(),
+              "pickup lost fullwidth Leaf amount");
+    }
+    if(russian && item>=226 && item<566)check(badge.size()==4,"lost crystal badge");
+    if(russian && item<925) {
+        const auto &name=ui::state.targets.at(ui::find_source(pending.name)).target;
+        ui::Bytes operand=badge;
+        operand.insert(operand.end(),name.begin(),name.end()-1);
+        check(std::search(expected.begin(),expected.end(),operand.begin(),operand.end())!=expected.end(),
+              "translated item or badge missing");
+    }
+    if(stale)st8(source+3,'F'); // invalidate the captured crystal badge
+    const ui::Bytes original(g_ram+source,g_ram+source+std::strlen(reinterpret_cast<char*>(g_ram+source))+1);
+    baseline(c);c.r[29].w[0]-=32;c.r[16].w[0]=source;
+    st64(stack-8,full?caller.failure:caller.success);
+    run(c,0x19bff8,0x13f2f4);
+    check(ui::equal(source,original) && ui::equal(copy_slot+244,original),"changed pickup bytes");
+    if(!russian || stale) {
+        check(ld32(text)==copy_slot+244 && !ui::state.pickup.cpu,"JP pickup replaced");return;
+    }
+    const auto &layout=ps2::at1_text::slots[0].layout;
+    check(ld32(text)!=copy_slot+244 && !ui::state.pickup.cpu,"pickup not consumed");
+    check(visible_reward(layout)==visible_reward(expected),"pickup changed name, count or controls");
 }
 
 void rewards() {
@@ -136,6 +237,33 @@ void choice_rows() {
                   "choice failed to use the native 4x label renderer within its own row");
         }
     }
+    // The stock synthesis constructor expands the same three plates before
+    // adding the three authored commands. Native text follows that width.
+    st32(list+12,3);
+    for(unsigned i=0;i<3;++i)st32(table+48*i+16,343);
+    constexpr std::array<unsigned,3> sources{0xa5faa8,0xa5fac8,0xa5fae0};
+    constexpr std::array<std::u32string_view,3> expected{U"Смешать старые и новые",U"Продать старые",U"Продать новые"};
+    for(unsigned row=0;row<sources.size();++row) {
+        const auto source=sources[row],command=commands+8*row;
+        st32(command,0x00030003);st32(command+4,source);st32(caption+24,source);
+        const auto &entry=ui::state.targets.at(ui::find_source(source));
+        for(bool malformed:{false,true}) {
+            if(malformed)st32(table+48+16,190);
+            const auto before=draws;rasterized.clear();cache(entry.target);
+            Cpu c;baseline(c);c.r[16].w[0]=list;c.r[17].w[0]=row;
+            c.r[4].w[0]=packet_context;c.r[5].w[0]=table;
+            c.r[6].w[0]=120;c.r[7].w[0]=224+25*row;
+            recording=true;run(c,0x119060,0x2bedf4);recording=false;
+            if(malformed)check(draws==before && !drawn.empty(),"incoherent plates accepted native choice");
+            else check(draws==before+1 && drawn.empty() && rasterized==expected[row] &&
+                       presented.x>=130 && presented.x+presented.width<=453 &&
+                       presented.y>=224+25*row && presented.y+presented.height<=247+25*row,
+                       "wide synthesis selector failed to fit native ink");
+            check(ld32(caption+24)==source && ui::state.scopes.empty(),"synthesis choice altered source");
+            st32(table+48+16,343);
+        }
+    }
+    for(unsigned i=0;i<3;++i)st32(table+48*i+16,190);
     native::install(nullptr,nullptr);
 }
 
@@ -146,7 +274,11 @@ void town_rows() {
     st32(list,table);st32(list+4,413);st32(list+8,20);
     st32(list+12,4);st32(list+16,3);st32(list+20,0);st32(list+24,commands);
     st8(0xc265dc,96);
-    native::install(submit,nullptr);
+    static native::Canvas shadow_ink;
+    native::install(+[](native::Canvas canvas) {
+        if(canvas.visual_owner.object==shadow)shadow_ink=canvas;
+        return submit(std::move(canvas));
+    },nullptr);
     ui::label_font=raster;
     for(unsigned item=0;item<=24;++item) {
         const auto row=item==24?3:item%3,command=commands+24*row;
@@ -166,7 +298,7 @@ void town_rows() {
         recording=true;
         run(c,0x119060,0x2bedf4);
         recording=false;
-        const int center=413+99,top=20+30*int(row);
+        const int center=413+95,top=20+30*int(row);
         check(draws==before+2 && drawn.empty() && ld32(packet_context)==packets &&
               presented.raster_scale==4 && presented.x>=center-90 &&
               presented.x+int(presented.width)<=center+90 &&
@@ -174,6 +306,11 @@ void town_rows() {
               presented.y>=top+2 && presented.y+int(presented.height)<=top+26 &&
               rasterized.size()==2*entry.ordinary.size(),
               "town title/shadow failed to fit the 200x30 plate");
+        check(shadow_ink.visual_owner.part==row && presented.visual_owner.part==row &&
+              shadow_ink.x==presented.x+2 && shadow_ink.y==presented.y+2 &&
+              shadow_ink.width==presented.width && shadow_ink.height==presented.height &&
+              std::abs(2*(presented.y-top-14)+int(presented.height))<=1,
+              "town face and shadow lost original type-16 anchor separation");
         if(item==1)check(rasterized.starts_with(U"Гостиница «Под башней»"),"town quotes lost");
     }
     native::install(nullptr,nullptr);
@@ -189,15 +326,17 @@ void shop_number_labels() {
     st32(0x56e288,0x3f800000);st32(0x56e28c,0x3f800000);
     st32(0xc265dc,128);
     st32(shop+8,shop);
-    for(const auto width:{597,796}) for(unsigned surface=0;surface<3;++surface)
-    for(const bool alt:{false,true}) {
+    for(unsigned surface=0;surface<3;++surface)
+    for(const bool alt:{false,true})
+    for(unsigned variant=0;variant<(surface==0?3u:1u);++variant) {
         if(alt && surface==1)continue; // both shops share the exact same wallet owner
+        // Initial standard descriptors, populated buy list, populated sell list.
+        if(alt && surface==0 && variant==0)continue;
+        const bool sell=variant==2;
         const unsigned list=shop+(alt?7584:2224), quantity=shop+(alt?0x13480:73360);
         st32(shop+24,alt?0x2e1420:0x2dbba8);
         st32(list,table);st32(list+12,5);st32(list+16,6);st32(list+20,13);
         st32(list+28,13);st32(list+32,5);
-        const auto viewport=at1::ui_coordinates::source::Viewport{0,0,double(width),448,1};
-        check(at1::ui_coordinates::source::valid(viewport),"invalid 4:3/16:9 test viewport");
         const int base=surface==2?285:16;
         const unsigned n=surface==0?15u:surface==1?1u:1u;
         for(unsigned j=0;j<n;++j) {
@@ -205,11 +344,13 @@ void shop_number_labels() {
             const auto descriptor=surface==1?wallet:surface==2?total:
                 material+(j%3==0?5:j%3==1?7:10)*48;
             const bool suffix=surface||j%3==2;
-            const auto peer=suffix?descriptor-48:descriptor+48;
+            const bool price=sell && j%3==1;
+            const auto peer=suffix?descriptor-48:descriptor+(price?2:1)*48;
             check(ld32(peer)==number,"changed retail Shop numeric fixture");
             for(unsigned value:{0u,42u,123u,12345u,12345678u}) {
                 const auto stock=ld32(descriptor+24);
-                const auto source=alt?(surface==2?0xa79a18u:j%3==0?0xa797b0u:j%3==1?0xa797b8u:0xa797c0u):stock;
+                const auto live=surface==2?0xa79a18u:j%3==0?0xa797b0u:j%3==1?0xa797b8u:0xa797c0u;
+                const auto source=price?0xa3f188u:(alt || variant)?live:stock;
                 st32(descriptor+24,source);
                 const auto &text=ui::state.targets.at(ui::find_source(source));
                 const auto pos=ld32(descriptor+4);
@@ -217,7 +358,7 @@ void shop_number_labels() {
                 const unsigned outer=surface==0?0x116480:0x1163f4;
                 st32(peer+16,value);
                 const auto digits=int(std::to_string(value).size());
-                for(const unsigned control:{0u,1u,2u}) {
+                for(unsigned control=0;control<(price?5u:3u);++control) {
                     Cpu c;baseline(c);
                     c.r[4].w[0]=packet_context;c.r[5].w[0]=descriptor;
                     c.r[6].w[0]=(1728+base)*16;c.r[7].w[0]=(1824+19)*16;
@@ -227,8 +368,12 @@ void shop_number_labels() {
                     st64(sp+2272,surface==2?0x309578:0x2bfe50);
                     st64(sp+2280,0x142658);st64(sp+2312,alt?0x2e163c:0x2dbce0);
                     st64(sp+2352,0x14278c);st64(sp+2384,0x2e62e4);
-                    st64(sp+2400,alt?0x2e148c:0x2dbc14);
-                    st16(shop,surface==2?(alt?10:6):(alt?4:3));st16(shop+2,ld16(shop));
+                    st64(sp+2400,sell?(alt?0x2e15bc:0x2dbc58):(alt?0x2e148c:0x2dbc14));
+                    st16(shop,sell?(alt?16:10):surface==2?(alt?10:6):(alt?4:3));st16(shop+2,ld16(shop));
+                    // A stale price pointer with a buy mode or visible stock
+                    // count must never claim the wider space of a sale row.
+                    st16(list+0x10bb0,sell && control!=3);
+                    if(price)st16(descriptor+48+8,control==4?0:0xffff);
                     if(control==2) {
                         // Reject a foreign outer chain even with identical
                         // words, number descriptors, mode and coordinates.
@@ -244,7 +389,7 @@ void shop_number_labels() {
                     check(c.r[29].w[0]==sp+2224 && ld32(descriptor+4)==pos &&
                           ld32(descriptor+24)==source && ld32(peer+16)==value,
                           "Shop caption modified retail widget or number state");
-                    if(control || (!suffix && value>99)) {
+                    if(control || (!suffix && !price && value>99)) {
                         check(draws==before && !drawn.empty(),"foreign/JP/impossible label changed");
                         continue;
                     }
@@ -256,8 +401,8 @@ void shop_number_labels() {
                     check(presented.x>=min_x && ink_right<=max_x &&
                           (suffix?presented.x>=base+peer_x+4:ink_right<=base+peer_x-12*digits-4),
                           "Shop text touched a retail numeric cell");
-                    const double a=presented.x*(viewport.width/640),b=ink_right*(viewport.width/640);
-                    check(a>=0 && b<=viewport.width && b>a,"Shop label lost aspect-independent fit");
+                    check(presented.x>=0 && ink_right<=640 && ink_right>presented.x,
+                          "Shop label left its source-space bounds");
                 }
                 st32(descriptor+24,stock);
             }
@@ -307,7 +452,7 @@ void help_plates(const char *assets) {
     for(unsigned i=0;i<help::topics.topics;++i)
         check(!help::title(i).empty(),"missing translated Help title");
     const auto page=std::find_if(std::begin(help::pages),std::end(help::pages),
-        [](auto p){return p.topic==2 && p.inn_and_camp;});
+        [](auto p){return p.topic==2 && p.layout==help::PlateLayout::inn_and_camp;});
     check(page!=std::end(help::pages),"missing synthesis Help resource");
     std::vector<std::uint8_t> original(art::bytes,0x55);
     original[0]=17;original[1]=14;original[2]=19;
@@ -334,6 +479,14 @@ void help_plates(const char *assets) {
               "Help caption touched alpha, illustration or page counter");
     }
     check(!ui::equal(rgb,original),"Help caption emitted no ink");
+    copy_to_ram(rgb,original.data(),original.size());
+    rasterized.clear();
+    help::paint_page(rgb,*page,U"Alchemy");
+    check(rasterized==U"AlchemyГостиницаЛагерь","Help body geometry depended on title spelling");
+    rasterized.clear();
+    const help::Page plain{page->rgb,page->topic};
+    help::paint_page(rgb,plain,U"Грасмелк");
+    check(rasterized==U"Грасмелк","title text activated un-authored body panels");
 
     // Optional authenticated retail IPU inputs; neither assets nor derived
     // image pixels are tracked in the repository. Hit the production hook,
@@ -365,17 +518,14 @@ void help_plates(const char *assets) {
     }
 }
 
-void popup(unsigned operand) {
-    const auto source=ld32(operand);
-    const auto &entry=ui::state.targets.at(ui::find_source(source));
-    ui::state.mode=Mode::present;
-    Cpu c;baseline(c);c.r[4].w[0]=text;
-    run(c,0x131a8c);
-    st16(copy_slot,0);st16(text+22,352);st16(text+24,352);st8(text+30,13);
-    baseline(c);c.r[29].w[0]-=112;st64(c.r[29].w[0]+104,0x13f4ac);
-    c.r[17].w[0]=copy_slot;c.r[30].w[0]=source;
-    run(c,0x13f2ac,0x13f2f4);
+void check_popup(Cpu &c,const ui::Target &entry,bool japanese) {
     const auto derived=ld32(text);
+    if(japanese) {
+        check(derived==copy_slot+244 && ui::equal(copy_slot+244,entry.original),
+              "JP field popup changed original slot");
+        config.mode=Mode::present;ui::state.mode=Mode::present;
+        return;
+    }
     check(ui::equal(copy_slot+244,entry.original) && derived==ps2::at1_text::slots[0].pointer &&
           derived!=copy_slot+244,"popup lost its source at the stock copy");
     const auto &layout=ps2::at1_text::slots[0].layout;
@@ -385,17 +535,372 @@ void popup(unsigned operand) {
         std::erase(pairs,0x4352u); // wrapping may replace a blank with CR
         return pairs;
     };
-    check(visible(layout)==visible(entry.target),"copy changed the localized text or button control");
+    // The catalog carries CP932 quotes. These Russian popup rows must
+    // reach both the measured slot and glyph writer as real guillemets.
+    auto expected=entry.target;
+    for(std::size_t i=0;i+1<expected.size();i+=2) {
+        const auto pair=unsigned(expected[i])*256+expected[i+1];
+        if(pair!=0x8167 && pair!=0x8168)continue;
+        const auto quote=translated_glyph_cp932(pair==0x8167?U'«':U'»');
+        expected[i]=quote>>8;expected[i+1]=quote;
+    }
+    check(visible(layout)==visible(expected),"copy changed the localized text or button control");
     // IM00 is drawn by the prompt renderer, outside the ordinary glyph slice.
     if(!entry.controls.empty() && std::ranges::find(entry.controls,"IM00")!=entry.controls.end())return;
-    cache(entry.target);baseline(c);
+    cache(expected);baseline(c);
     c.r[4].w[0]=packet_context;c.r[5].w[0]=text;st8(text+31,255);
     recording=true;run(c,0x13233c);recording=false;
     std::erase(drawn,translated_glyph_cp932(U' '));
-    check(drawn==visible(entry.target) && ld32(packet_context)>packets &&
+    check(drawn==visible(expected) && ld32(packet_context)>packets &&
           ld32(text)==derived && ui::state.scopes.empty(),
           "popup did not draw the localized layout");
 }
+
+void popup_source(unsigned source,bool japanese=false,unsigned wrapper=0) {
+    const auto &entry=ui::state.targets.at(ui::find_source(source));
+    ui::state.mode=japanese?Mode::observe_only:Mode::present;
+    config.mode=ui::state.mode;
+    Cpu c;baseline(c);c.r[4].w[0]=text;
+    run(c,0x131a8c);
+    st16(copy_slot,0);st16(text+22,352);st16(text+24,352);st8(text+30,13);
+    baseline(c);
+    if(wrapper) {
+        c.r[4].w[0]=source;
+        const auto mode=ld8(0xc40503);
+        run(c,wrapper,0x13f2f4);
+        st8(0xc40503,mode); // the 13f3e4 wrapper sets the confirmation mode
+    } else {
+        c.r[29].w[0]-=112;st64(c.r[29].w[0]+104,0x13f4ac);
+        c.r[17].w[0]=copy_slot;c.r[30].w[0]=source;
+        run(c,0x13f2ac,0x13f2f4);
+    }
+    check_popup(c,entry,japanese);
+}
+
+void popup(unsigned operand,bool japanese=false) {popup_source(ld32(operand),japanese);}
+
+void menu_popups(bool japanese) {
+    for(unsigned source:{0xa2cf98,0xa2d800,0xa3c380,0xa3ec08,0xa3f560,0xa3f590})
+        popup_source(source,japanese,0x13f3c0);
+    // Equipment mode 7 reads its question at owner+0x18000+2044.
+    // The song menu supplies its own, byte-identical duplicate directly.
+    for(unsigned source:{0xa41680,0xa41788,0xa417f0,0xa41958})
+        popup_source(source,japanese,0x13f3e4);
+    // Rirura's 17 slots include four quantity formats and two pickup
+    // formats. A static popup consumes the original pointer directly.
+    for(unsigned i:{0u,1u,2u,3u,4u,5u,10u,11u,13u,14u,16u})
+        popup_source(ld32(0x896f10+4*i),japanese,0x13f3c0);
+
+    // 328af0 selects a lesson from the pointer table. 32893c reads the
+    // speaker and source in each row. Speaker -1 is valid for help text,
+    // so the terminator is the null pointer, not the speaker.
+    constexpr unsigned counts[]={11,6,11,6,6,3};
+    std::set<unsigned> sources;
+    for(unsigned lesson=0;lesson<std::size(counts);++lesson) {
+        const auto base=ld32(0x8bdb38+4*lesson);
+        for(unsigned row=0;row<counts[lesson];++row) {
+            const auto source=ld32(base+8*row+4);
+            sources.insert(source);
+            popup_source(source,japanese,0x13f3c0);
+        }
+        check(!ld32(base+8*counts[lesson]+4),"installation lesson length drift");
+    }
+    check(sources.size()==32,"installation lesson source coverage drift");
+}
+
+ui::Bytes receipt_text(ui::Bytes format,const ui::Bytes &item) {
+    constexpr std::array<std::uint8_t,2> mark{'%','s'};
+    const auto at=std::search(format.begin(),format.end(),mark.begin(),mark.end());
+    check(at!=format.end(),"receipt slot missing");
+    const auto pos=at-format.begin();
+    format.erase(at,at+2);format.insert(format.begin()+pos,item.begin(),item.end()-1);
+    return format;
+}
+
+void item_categories(bool russian) {
+    constexpr unsigned detail=owner+25484,widgets=0x421920,heading=0x421e30,source=detail+116;
+    constexpr unsigned labels[]={0xa794c0,0xa794c8,0xa2d178,0xa2d158,0xa2d168,0xa794d0};
+    std::array<unsigned,6> counts{};
+    const auto &format=ui::state.targets.at(ui::find_source(0xa2d128));
+    const auto previous=ld32(heading+24);
+    st32(0xc265dc,128);
+    st32(detail,widgets);st32(detail+112,widgets);st32(detail+96,1);st32(detail+104,0);
+    for(unsigned item=119;item<191;++item) {
+        // The retail producer selects one of six uses, formats the heading
+        // and installs the detail buffer in the Type 16 widget.
+        Cpu c;baseline(c);st32(detail+100,item);c.r[4].w[0]=detail;
+        run(c,0x2c58fc);
+        check(ld32(heading+24)==source,"item category lost its detail buffer");
+        const auto label=std::ranges::find_if(labels,[&](unsigned address) {
+            const auto &name=ui::state.targets.at(ui::find_source(address));
+            return ui::equal(source,receipt_text(format.original,name.original));
+        });
+        check(label!=std::end(labels),"unknown retail item category");
+        const auto &name=ui::state.targets.at(ui::find_source(*label));
+        const auto jp=receipt_text(format.original,name.original),ru=receipt_text(format.target,name.target);
+        const bool first=++counts[label-labels]==1;
+        // For each category, reject both a foreign call chain and the
+        // preceding item's buffer after selection switches to equipment.
+        for(unsigned drift=0;drift<(russian && first?3u:1u);++drift) {
+            st32(detail+100,drift==2?49:item);
+            cache(ru,jp);baseline(c);
+            const auto sp=c.r[29].w[0];
+            st64(sp+2216,0x1163f4);st64(sp+2224,detail);st64(sp+2256,0x11907c);
+            st64(sp+2272,0x11e4e8);st64(sp+2304,0x11e430);st64(sp+2336,0x2c6368);
+            st64(sp+2368,owner);st64(sp+2440,drift==1?0x2c49a0:0x2c4988);
+            c.r[21].w[0]=heading;c.r[23].w[0]=packet_context;
+            c.r[22].w[0]=(1728+60)*16;c.r[30].w[0]=(1824+40)*16;
+            recording=true;run(c,0x11724c,0x1163f4);recording=false;
+            auto expected=glyphs(russian && !drift?ru:jp);
+            std::erase(expected,translated_glyph_cp932(U' '));
+            std::erase(drawn,translated_glyph_cp932(U' '));
+            if(drawn!=expected || ld32(packet_context)<=packets)
+                throw std::runtime_error("item category "+std::to_string(item)+
+                    (russian?" RU":" JP")+" drift "+std::to_string(drift));
+            check(ui::equal(source,jp) && ld32(detail+112)==widgets &&
+                  ld32(heading+24)==source && ld32(sp+656)==source && ld16(sp+656+22)==18*16 &&
+                  c.r[29].w[0]==sp+2224 && ui::state.scopes.empty(),"item category failed to unwind");
+        }
+    }
+    check(counts==std::array<unsigned,6>{24,9,3,8,9,19},"retail item category coverage drift");
+    st32(heading+24,previous);
+}
+
+void department_store_pickup(bool russian) {
+    // Q33's upper counter (#495) uses the second field caller, with the
+    // message at SP+304. Resolve its payload from the retail room table.
+    constexpr unsigned room=37;
+    const auto object=ld32(0x835fc8+76*room);
+    check(ld16(object)==54 && ld32(object+12)==std::bit_cast<unsigned>(6.0f),
+          "department store upper pickup moved");
+    const auto action=ld8(0x7ed570+40*ld16(object));
+    check(ld32(0xa10654+4*action)==0x1beb34,"department store interaction changed");
+    const auto payload=ld32(object+36);
+    const auto id=ld16(payload),count=ld16(payload+2);
+    check(id==852 && count==1,"department store pickup changed");
+    field_pickup(id,count,false,russian,callers[1]);
+
+    // Compare the copy and visible layout independently of the captured badge.
+    const auto &name=ui::state.targets.at(ui::find_source(ld32(0x6ec334+16*(id-826))));
+    const auto &fmt=ui::state.targets.at(ui::find_source(0xa0b2d0));
+    auto message=[](const ui::Bytes &format,ui::Bytes item) {
+        item.insert(item.begin(),{'I','M','2','1'});
+        return receipt_text(format,item);
+    };
+    check(ui::equal(copy_slot+244,message(fmt.original,name.original)),"department store JP copy drift");
+    if(russian)check(visible_reward(ps2::at1_text::slots[0].layout)==visible_reward(message(fmt.target,name.target)),
+                     "department store name, badge or translation drift");
+}
+
+void learned_skills(bool russian) {
+    const auto target=[](unsigned source)->const ui::Target & {
+        return ui::state.targets.at(ui::find_source(source));
+    };
+    // Lyner learns one or two skills, skipping a previously acquired
+    // middle slot. Jack uses his own actor and skill rows.
+    for(unsigned test=0;test<4;++test) {
+        const bool multiple=test==1,stale=test==3;
+        const auto actor=test==2?3u:0u,first=actor?275u:264u;
+        const auto stats=0xd03c70+228*actor,skills=stats+88;
+        st8(stats,10);st32(stats+84,0);
+        for(unsigned slot=0;slot<9;++slot) {
+            const auto row=skills+12*slot,id=first+slot;
+            const bool valid=slot==0 || (multiple && slot<=2);
+            st16(row,valid?id:0xffff);
+            st32(row+4,valid?0x6e64a0+24*(id+stale):0);
+            st8(row+8,slot==1);
+        }
+        st16(owner,0);st32(owner+8,owner);st32(owner+32+11*4,0x308c90);
+        st32(owner+1032,0);st16(owner+1036,actor);st32(owner+1052,0);
+        st16(owner+1088,1);st16(owner+17412,0);
+        const auto skill=[&](unsigned id)->const ui::Target & {
+            const auto row=0x6e64a0+24*id;
+            return target(ld8(ld32(row+4))?ld32(row+4):ld32(row));
+        };
+        auto entry=target(0xa40880);
+        for(auto field:{&ui::Target::original,&ui::Target::target}) {
+            auto list=receipt_text(target(0xa40860).*field,skill(first).*field);
+            if(multiple)list=receipt_text(receipt_text(target(0xa40870).*field,list),skill(first+2).*field);
+            entry.*field=receipt_text(receipt_text(entry.*field,target(ld32(0x6f2028+4*actor)).*field),list);
+        }
+        ui::state.mode=russian?Mode::present:Mode::observe_only;
+        config.mode=ui::state.mode;
+        Cpu c;baseline(c);c.r[4].w[0]=text;
+        run(c,0x131a8c);
+        st16(copy_slot,0);st16(text+22,352);st16(text+24,352);st8(text+30,13);
+        // After the animation gate, run the actor loop, all three formatters,
+        // mode 11 dispatch and confirmation popup through the stock copy.
+        baseline(c);c.r[18].w[0]=owner;
+        const auto mode=ld8(0xc40503);
+        run(c,0x3088b4,0x13f2f4);
+        st8(0xc40503,mode);
+        check(ld16(owner)==11 && ui::equal(owner+58657,entry.original),
+              "skill announcement changed the original name or list");
+        check_popup(c,entry,!russian || stale);
+    }
+}
+
+void procurement_offers(bool russian) {
+    // All 15 stock tiers, including the three branch boundaries and
+    // two-digit amounts. An impossible 14th item must retain the JP copy.
+    for(unsigned tier=0;tier<=15;++tier) {
+        const unsigned score=tier*10,variant=score<=20?0:score<=50?1:score<=90?2:3;
+        const auto source=ld32(0x896f28+4*variant);
+        auto entry=ui::state.targets.at(ui::find_source(source));
+        ui::state.mode=russian?Mode::present:Mode::observe_only;
+        config.mode=ui::state.mode;
+        Cpu c;baseline(c);c.r[4].w[0]=text;
+        run(c,0x131a8c);
+        st16(copy_slot,0);st16(text+22,352);st16(text+24,352);st8(text+30,13);
+        baseline(c);c.r[4].w[0]=score;
+        run(c,0x1846f0);
+        unsigned count=0;
+        for(unsigned i=0;i<4;++i)count+=ld16(c.r[2].w[0]+2*i);
+        check(count && count<=13,"unexpected procurement quantity");
+        if(tier==15)count=14;
+        ui::Bytes digits;
+        for(char d:std::to_string(count))digits.insert(digits.end(),{0x82,std::uint8_t(0x4f+d-'0')});
+        digits.push_back(0);
+        entry.original=receipt_text(entry.original,digits);
+        entry.target=receipt_text(entry.target,digits);
+        // Execute the offer selection, number conversion, sprintf and copy.
+        baseline(c);c.r[19].w[0]=owner;c.r[18].w[0]=count;
+        const auto buffer=c.r[29].w[0];
+        st16(owner+1036,0);st32(owner+2176,std::bit_cast<unsigned>(float(score)));
+        run(c,0x2da938,0x13f2f4);
+        check(ui::equal(buffer,entry.original) && ui::equal(buffer+256,digits),
+              "procurement changed the offer or quantity buffer");
+        check_popup(c,entry,!russian || tier==15);
+    }
+}
+
+void card_receipts(bool russian) {
+    // 18446c draws up to five rewards from one of 19 packs. Exercise the
+    // union of actual candidates without depending on the random shuffle.
+    std::set<unsigned> ids;
+    for(unsigned pack=0;pack<19;++pack)for(unsigned slot=0;slot<50;++slot) {
+        const auto id=ld16(0x6ec958+108*pack+6+2*slot);
+        if(id!=0xffff)ids.insert(id);
+    }
+    const auto &fmt=ui::state.targets.at(ui::find_source(0xa2d0b0));
+    unsigned marked=0;
+    auto receipt=[&](unsigned id,bool stale) {
+        check(id>=566 && id<925,"invalid pack reward");
+        const auto address=id<674?0x6eab24+16*(id-566):
+                           id<798?0x6eb1e8+24*(id-674):
+                           id<826?0x6ebda8+52*(id-798):0x6ec334+16*(id-826);
+        const auto &item=ui::state.targets.at(ui::find_source(ld32(address)));
+        if(!stale && !item.controls.empty())++marked;
+        Cpu c;baseline(c);c.r[4].w[0]=text;
+        run(c,0x131a8c);
+        st16(copy_slot,0);st16(text+22,352);st16(text+24,352);st8(text+30,13);
+        st16(owner+0x7304,1);st16(owner+0x7306,id);
+        st8(0xd26fb0+3*id+2,0);
+        baseline(c);c.r[4].w[0]=owner;
+        const auto source=c.r[29].w[0]-288;
+        run(c,0x2c5290,0x2c52e8);
+        auto jp=receipt_text(fmt.original,item.original);
+        check(ui::equal(source,jp),"retail resolver or formatter changed");
+        if(stale) {
+            // Change the model code after capture, before the stock enqueue.
+            const auto at=std::find(jp.begin(),jp.end(),'#');
+            check(jp.end()-at>2 && at[1]=='1' && at[2]=='E',"expected ELMA card");
+            at[2]='X';st8(source+(at-jp.begin())+2,'X');
+        }
+        run(c,0x2c5324,0x13f2f4);
+        check(ui::equal(source,jp) && ui::equal(copy_slot+244,jp),"card receipt changed JP bytes");
+        check(!ui::state.receipt.cpu,"card receipt survived copy");
+        if(!russian || stale)check(ld32(text)==copy_slot+244,"JP card receipt replaced");
+        else if(ld32(text)!=ps2::at1_text::slots[0].pointer || ld32(text)==copy_slot+244 ||
+                visible_reward(ps2::at1_text::slots[0].layout)!=visible_reward(receipt_text(fmt.target,item.target)))
+            throw std::runtime_error("untranslated card receipt "+std::to_string(id));
+    };
+    for(auto id:ids)receipt(id,false);
+    check(ids.size()==299 && marked==41 && ids.contains(779),"card control coverage drift");
+    receipt(779,true);
+}
+
+void item_receipts() {
+    // The production grant formatter runs unchanged. Only its unrelated
+    // item mutation is outside this slice. Three real resolver names from
+    // different inventory families exercise the same receipt template.
+    for (unsigned name:{0x9bde70u,0x9be878u,0x9bfb40u}) {
+        const auto &item=ui::state.targets.at(ui::find_source(name));
+        const auto &fmt=ui::state.targets.at(ui::find_source(0xa2d0b0));
+        const auto jp=receipt_text(fmt.original,item.original),ru=receipt_text(fmt.target,item.target);
+        check(!jp.empty() && !ru.empty(),"bad receipt fixture names");
+        for (auto mode:{Mode::present,Mode::observe_only}) {
+            ui::state.mode=mode;config.mode=mode;
+            Cpu c;baseline(c);c.r[4].w[0]=text;
+            run(c,0x131a8c);
+            st16(copy_slot,0);st16(text+22,352);st16(text+24,352);st8(text+30,13);
+            baseline(c);const auto sp=c.r[29].w[0];
+            c.r[17].w[0]=owner;c.r[4].w[0]=sp;c.r[5].w[0]=fmt.source;
+            c.r[2].w[0]=name;c.r[6].w[0]=name;c.r[31].w[0]=0x2c52e8;
+            ui::receipt_observe(c,0x2c52e0);
+            check((ui::state.receipt.cpu==&c)==(mode==Mode::present),"receipt capture failed");
+            run(c,0x3d6918,0x2c52e8);
+            check(ui::equal(sp,jp),"stock receipt formatter produced different bytes");
+            c.r[4].d[0]=sp;c.r[5].d[0]=6;c.r[10].d[0]=1;c.r[31].d[0]=0x2c5344;
+            if(mode==Mode::present) {
+                check(c.r[29].w[0]==sp,"receipt formatter changed SP");
+                check(c.r[17].w[0]==owner,"receipt formatter changed owner");
+                check(ui::equal(sp,ui::state.receipt.jp),"receipt formatter differs from captured expectation");
+            }
+            ui::receipt_observe(c,0x2c533c);
+            check(ui::state.receipt.enqueued==(mode==Mode::present),"receipt enqueue failed");
+            c.r[29].w[0]=sp-128;st64(sp-24,0x13f3d8);st64(sp-16,0x2c5344);
+            c.r[17].w[0]=copy_slot;c.r[30].w[0]=sp;
+            run(c,0x13f2ac,0x13f2f4);
+            check(ui::equal(copy_slot+244,jp) && ui::equal(sp,jp),"receipt changed canonical guest data");
+            if(mode==Mode::present) {
+                check(ld32(text)==ps2::at1_text::slots[0].pointer && ld32(text)!=copy_slot+244,
+                      "receipt lost localized layout at copied owner");
+                cache(ru);baseline(c);c.r[4].w[0]=packet_context;c.r[5].w[0]=text;st8(text+31,255);
+                recording=true;run(c,0x13233c);recording=false;
+                auto expected=glyphs(ru);std::erase(expected,translated_glyph_cp932(U' '));
+                std::erase(drawn,translated_glyph_cp932(U' '));
+                check(drawn==expected,"receipt glyph writer did not show translated full message");
+            } else check(ld32(text)==copy_slot+244,"JP receipt was replaced");
+            check(ui::state.receipt.cpu==nullptr,"receipt witness survived its consumption");
+        }
+    }
+    config.mode=Mode::present;ui::state.mode=Mode::present;
+}
+
+
+void song_descriptions() {
+    constexpr unsigned list=0x41be30,first=list+6*48,second=first+48;
+    for(unsigned song=0;song<78;++song) {
+        const auto src=ld32(0x70b118+144*song+132);
+        const auto &entry=ui::state.targets.at(ui::find_source(src));
+        st32(owner+2188,inputs);st16(inputs+4,song);
+        Cpu c;baseline(c);c.r[20].w[0]=owner;c.r[2].w[0]=src;
+        run(c,0x31ce4c,0x31ced8);
+        const auto left=owner+2198,right=owner+2219;
+        const auto split=std::min<std::size_t>(20,entry.original.size()-1);
+        check(ld32(first+24)==left && ld32(second+24)==right &&
+              ui::equal(left,std::span(entry.original).first(split)) && !ld8(left+split) &&
+              ui::equal(right,std::span(entry.original).subspan(split)),"stock song description producer changed");
+        for(bool russian:{true,false}) {
+            ui::state.mode=russian?Mode::present:Mode::observe_only;
+            const auto &expected=russian?entry.target:entry.original;
+            cache(entry.target,entry.original);baseline(c);
+            c.r[20].w[0]=owner;c.r[4].w[0]=packet_context;c.r[5].w[0]=list;
+            c.r[6].w[0]=(1728+40)*16;c.r[7].w[0]=(1824+60)*16;st8(0xc265dc,128);
+            recording=true;run(c,0x1163b0,0x31d164);recording=false;
+            auto desired=glyphs(expected);std::erase(desired,translated_glyph_cp932(U' '));
+            std::erase(drawn,translated_glyph_cp932(U' '));
+            check(drawn==desired,"song description did not reach both stock glyph rows");
+            check(ld32(first+24)==left && ld32(second+24)==right &&
+                  ui::equal(left,std::span(entry.original).first(split)) && !ld8(left+split) &&
+                  ui::equal(right,std::span(entry.original).subspan(split)) && ui::state.scopes.empty(),
+                  "song description changed original buffers or scope");
+        }
+    }
+    ui::state.mode=Mode::present;
+}
+
 }
 
 namespace gen {
@@ -417,6 +922,16 @@ void dispatch(Cpu &c,unsigned,unsigned depth) {
     case 0x118000:gen::unit_0006(c,gen::entries_0006[entry],depth);return;
     case 0x130000:gen::unit_000C(c,gen::entries_000C[entry],depth);return;
     case 0x13c000:gen::unit_000F(c,gen::entries_000F[entry],depth);return;
+    case 0x180000:gen::unit_0020(c,gen::entries_0020[entry],depth);return;
+    case 0x184000:gen::unit_0021(c,gen::entries_0021[entry],depth);return;
+    case 0x188000:gen::unit_0022(c,gen::entries_0022[entry],depth);return;
+    case 0x198000:gen::unit_0026(c,gen::entries_0026[entry],depth);return;
+    case 0x19c000:gen::unit_0027(c,gen::entries_0027[entry],depth);return;
+    case 0x2c4000:gen::unit_0071(c,gen::entries_0071[entry],depth);return;
+    case 0x2d4000:gen::unit_0075(c,gen::entries_0075[entry],depth);return;
+    case 0x2d8000:gen::unit_0076(c,gen::entries_0076[entry],depth);return;
+    case 0x308000:gen::unit_0082(c,gen::entries_0082[entry],depth);return;
+    case 0x31c000:gen::unit_0087(c,gen::entries_0087[entry],depth);return;
     case 0x320000:gen::unit_0088(c,gen::entries_0088[entry],depth);return;
     case 0x3d0000:gen::unit_00B4(c,gen::entries_00B4[entry],depth);return;
     case 0x3d4000:gen::unit_00B5(c,gen::entries_00B5[entry],depth);return;
@@ -443,12 +958,41 @@ int main(int argc,char **argv) {
         config.blank={5,0};config.guest_blob=heap;
         std::copy(config.blob.begin(),config.blob.end(),g_ram+heap);
         check(ui::publish(heap+ui::state.pool_offset,why),why.c_str());
+        st8(0xc40504,1); // active popup manager, skip unrelated setup at 13edf0
+        for(float scale:{1.0f,0.75f}) {
+            ::at1::camera::publish_x_scale(scale);
+            for(bool russian:{false,true}) {
+                ui::state.mode=russian?Mode::present:Mode::observe_only;
+                config.mode=ui::state.mode;
+                for(unsigned source:{0xa0b2e8,0xa0b308,0xa0b328,0xa105f8,0xa10608,0xa23498,0xa3f628,0xa3f638})
+                    popup_source(source,!russian);
+                popup(0x8949d4,!russian); // post-rest recovery, full reveal
+                popup(0x8bbfc8,!russian); // synthesis new/old item decision
+                menu_popups(!russian);
+                procurement_offers(russian);
+                learned_skills(russian);
+                ui::state.mode=russian?Mode::present:Mode::observe_only;config.mode=ui::state.mode;
+                item_categories(russian);
+                card_receipts(russian);
+                department_store_pickup(russian);
+                for(unsigned i=0;i<925;++i)field_pickup(i,1,false,russian);
+                for(auto caller:callers) {
+                    field_pickup(226,12,false,russian,caller);
+                    field_pickup(227,1,true,russian,caller);
+                }
+                field_pickup(925,1234,false,russian);
+                field_pickup(226,1,false,russian,callers[0],true);
+                for(unsigned id=0;id<254;++id)other_pickup(0x1beaac,russian,id);
+                other_pickup(0x2db0d0,russian);
+            }
+        }
+        ::at1::camera::publish_x_scale(1.0f);
+        config.mode=Mode::present;ui::state.mode=Mode::present;
         rewards();
         choice_rows();
         help_plates(argc==4?argv[3]:nullptr);
         town_rows();
         shop_number_labels();
-        popup(0x8949d4); // post-rest recovery
         popup(0x82fb34); // plaza cat
         // Complete retail shop, five inn, and synthesis tutorial tables.
         // Each has its own pointer entries, independent of EVD translations.
@@ -458,6 +1002,22 @@ int main(int argc,char **argv) {
         for(unsigned i=0;i<5;++i)
             for(unsigned j=0;j<5;++j)popup(0x8971d0+28*i+4*j);
         for(unsigned i=0;i<17;++i)popup(0x8bdaac+8*i);
+        // Every distinct short field-interaction message, not just the
+        // eight repeated records for the reported blocked exit.
+        std::set<unsigned> field_sources;
+        unsigned field_references=0;
+        for(unsigned operand=0x7fbb00;operand<0x829520;operand+=4) {
+            const auto source=ld32(operand);
+            if(source<0xa10ac0 || source>0xa11700 || source%8)continue;
+            ++field_references;
+            if(field_sources.insert(source).second){popup(operand);popup(operand,true);}
+        }
+        check(field_sources.size()==72 && field_references==186,"field feedback coverage drift");
+        item_receipts();
+        for(float scale:{1.0f,0.75f}) {
+            ::at1::camera::publish_x_scale(scale);
+            song_descriptions();
+        }
         return 0;
     } catch (const std::exception &error) {
         std::cerr<<error.what()<<'\n';return 1;

@@ -42,7 +42,7 @@ bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest,s
     };
     while((status=manifest_line(input,line,consumed))==ManifestLine::line) {
         ++line_number;
-        if(line.size()>4096||line.find('\0')!=std::string::npos)return fail("row exceeds 4096 bytes or contains NUL");
+        if(line.find('\0')!=std::string::npos)return fail("row exceeds 4096 bytes or contains NUL");
         if(line.empty()||line[0]=='#')continue;
         if(++count>4096)return fail("manifest exceeds 4096 tracks");
         std::istringstream fields(line);

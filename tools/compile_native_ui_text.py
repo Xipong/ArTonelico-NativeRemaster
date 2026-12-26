@@ -3,8 +3,8 @@
 
 AT1UI01: magic[8], ELF SHA256[32], row_count:u32, then rows
 (file_offset,source_size,target_size,flags):u32[4], source incl NUL, target incl NUL.
-Nonzero flags denote the number of %s slots, never a direct-render row.
-Multi-slot flags are reserved for authenticated Recipe and pickup templates.
+Nonzero flags denote the number of protected format slots, never a direct-render row.
+Multi-slot flags require a source-bound template with a matching slot count.
 """
 from __future__ import annotations
 import argparse
@@ -19,23 +19,48 @@ from compile_native_text_overlay import (BINDING, ASCII_SPECIAL, VIRTUAL_ASCII, 
 MAGIC = b'AT1UI01\0'
 ROW = struct.Struct('<4I')
 MAX_PACKAGE = 32 << 20
-MAX_STATIC_ROWS = 8192
+# Match the native Target and two index reservations, independent of guest bytes.
+STATIC_INDEX_BUDGET = 8 << 20
+STATIC_ROW_CHARGE = 256
+MAX_STATIC_ROWS = STATIC_INDEX_BUDGET // STATIC_ROW_CHARGE
 # UI-only authoring hint; normalize to the owned ASCII blank on package load.
 # This is not a new font glyph or a guest/story control.
 JOIN_SPACE_PAIR = b'\xf0\xa2'
 # A legacy inline font command owns its complete ASCII payload, even if the
 # payload looks like a CR/IM tag. The next alternate-font prefix or non-ASCII
 # glyph ends the run; ## is the original zero-width explicit terminator.
-PROTECTED = re.compile(r'#[01][\x20-\x22\x24-\x7e]*|##|CR|IM[0-9A-Fa-f]{2}|SP[0-9A-Fa-f]{2}|%s')
+PROTECTED = re.compile(r'#[01][\x20-\x22\x24-\x7e]*|##|CR|IM[0-9A-Fa-f]{2}|SP[0-9A-Fa-f]{2}|%[sd]')
 VIOLA_WORKBOOK_BASE_SHA256 = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
 RECIPE_TEMPLATES = {0x960a50: 1, 0x960a78: 1, 0x960af8: 3, 0x960b38: 4,
                     0x960b88: 4, 0x960bd8: 1, 0x960ee8: 1, 0x960ef8: 1, 0x960f18: 1}
-PICKUP_TEMPLATES = {0x90c278: 1, 0x90c2b0: 2, 0x90c2d0: 1}
+PICKUP_TEMPLATES = {0x90c260: 1, 0x90c278: 1, 0x90c2b0: 2, 0x90c2d0: 1,
+                     0x9115d8: 2, 0x93d700: 1}
+RECEIPT_TEMPLATES = {0x92e0b0: 1}
+ITEM_CATEGORY = 0x92e128
+ITEM_USES = {0x92e158, 0x92e168, 0x92e178, 0x97a4c0, 0x97a4c8, 0x97a4d0}
+SALON_TEMPLATES = {0x93ee00: 1, 0x93efd0: 1, 0x93f1c8: 1, 0x93f3d0: 1}
+PROCUREMENT_TEMPLATES = {0x93d538: 1, 0x93d590: 1, 0x93d5e0: 1, 0x93d630: 1}
+LEARNED_SKILL_TEMPLATES = {0x941860: 1, 0x941870: 2, 0x941880: 2}
+TEMPLATE_GROUPS = {
+    'recipe_consumer_template': RECIPE_TEMPLATES,
+    'field_pickup_template': PICKUP_TEMPLATES,
+    'inventory_receipt_template': RECEIPT_TEMPLATES,
+    'salon_price_template': SALON_TEMPLATES,
+    'item_category_template': {ITEM_CATEGORY: 1},
+    'procurement_template': PROCUREMENT_TEMPLATES,
+    'learned_skill_template': LEARNED_SKILL_TEMPLATES,
+}
+UI_TEMPLATES = {off: slots for group in TEMPLATE_GROUPS.values() for off, slots in group.items()}
+TEMPLATE_STATUS = {off: status for status, group in TEMPLATE_GROUPS.items() for off in group}
 
 
 def template_slots(offset, source_tokens):
+    if '%d' in source_tokens or offset == 0x90c260:
+        if offset != 0x90c260 or source_tokens != ['%d']:
+            raise ValueError('unbound currency template')
+        return 1
     slots = source_tokens.count('%s')
-    expected = PICKUP_TEMPLATES.get(offset, RECIPE_TEMPLATES.get(offset))
+    expected = UI_TEMPLATES.get(offset)
     if (expected is not None and expected != slots) or (slots > 1 and expected is None):
         raise ValueError('unbound UI printf template slots')
     return slots
@@ -148,16 +173,25 @@ def compile_package(elf: bytes, catalog):
                 raise ValueError('UI package exceeds 32 MiB')
             report['records'].append({'id': r['id'], 'source_va': f'0x{va:08x}',
                                       'source_bytes': len(source), 'target_bytes': len(target),
-                                      'status': ('recipe_consumer_template' if off in RECIPE_TEMPLATES and flags
-                                                 else 'field_pickup_template' if off in PICKUP_TEMPLATES and flags
-                                                 else 'deferred_printf_template' if flags else 'direct_consumer_candidate')})
+                                      'status': (TEMPLATE_STATUS.get(off, 'deferred_printf_template')
+                                                 if flags else 'direct_consumer_candidate')})
         except (ValueError, UnicodeError, KeyError, TypeError) as exc:
             raise ValueError(f"{r.get('id', '?')}: {exc}") from exc
+    # The opening workbook ships the format alone. It cannot supply the
+    # six item-use operands found in the complete campaign catalog.
+    if ITEM_CATEGORY in seen and not ITEM_USES <= seen:
+        for row in report['records']:
+            if row['status'] == 'item_category_template':
+                row['status'] = 'deferred_printf_template'
     report['count'] = len(records)
     report['direct_candidates'] = sum(r['status'] == 'direct_consumer_candidate' for r in report['records'])
     report['deferred_templates'] = sum(r['status'] == 'deferred_printf_template' for r in report['records'])
     report['recipe_templates'] = sum(r['status'] == 'recipe_consumer_template' for r in report['records'])
     report['field_pickup_templates'] = sum(r['status'] == 'field_pickup_template' for r in report['records'])
+    for status in ('inventory_receipt_template', 'procurement_template', 'learned_skill_template',
+                   'salon_price_template', 'item_category_template'):
+        if count := sum(r['status'] == status for r in report['records']):
+            report[status + 's'] = count
     report['package_sha256'] = hashlib.sha256(out).hexdigest()
     return bytes(out), report
 
@@ -205,7 +239,7 @@ def edit_package(elf: bytes, base: bytes, edits):
             or base[:40] != MAGIC + bytes.fromhex(elf_hash)):
         raise ValueError('UI base package format or exact ELF binding')
     count, = struct.unpack_from('<I', base, 40)
-    if not 0 < count <= MAX_STATIC_ROWS:
+    if not 0 < count <= min(MAX_STATIC_ROWS, (len(base) - 44) // (ROW.size + 2)):
         raise ValueError('UI base record count')
     segments, pairs = load_segments(elf), font_pairs(elf)
     pos = 44

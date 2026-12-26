@@ -69,10 +69,21 @@ bool quantity_state(Ram r,Binding b,QuantitySnapshot &s) {
  s.binding=b;std::ranges::copy(r.read(q,88),s.widget.begin());
  if(!read_item(r,o,s.item))return false;
  const int x=r.s16(q+4),y=r.s16(q+6);
- s.panel={x+6,y+11,x+109,y+45};s.decrement={x+13,y+18,x+28,y+40};s.increment={x+87,y+18,x+102,y+40};
+ const auto rect=[&](unsigned i,int w,int h) {
+  const auto a=0x428490+i*48;
+  const int left=x+r.s16(a+4),top=y+r.s16(a+6);
+  return Rect{left,top,left+w,top+h};
+ };
+ s.panel=rect(1,int(r.u32(0x4284c0+16)),int(r.u32(0x4284c0+20)));
+ const int arrow_w=r.s16(0x412454+10),arrow_h=r.s16(0x412454+12);
+ s.decrement=rect(4,arrow_w,arrow_h);
+ s.increment=rect(5,arrow_w,arrow_h);
  return true;
 }
-bool quantity_identity(const QuantitySnapshot&a,const QuantitySnapshot&b){return a.binding==b.binding&&a.widget==b.widget&&a.item==b.item;}
+bool quantity_identity(const QuantitySnapshot &a,const QuantitySnapshot &b) {
+ return a.binding==b.binding && a.widget==b.widget && a.item==b.item &&
+        a.panel==b.panel && a.decrement==b.decrement && a.increment==b.increment;
+}
 }
 bool quantity_matches(Ram r,const QuantitySnapshot&p){QuantitySnapshot s{};return quantity_state(r,p.binding,s)&&quantity_identity(p,s);}
 bool same_surface(const QuantitySnapshot&a,const QuantitySnapshot&b){return quantity_identity(a,b)&&a.viewport == b.viewport;}
@@ -87,9 +98,13 @@ bool QuantityBridge::row(Ram r,unsigned sp,unsigned descriptor){
  if(seen_||descriptor!=0x4284c0||!r.range(sp,2320)||!quantity_matches(r,staged_)||
     r.u32(sp+2216)!=0x1163f4||r.u32(sp+2256)!=0x11907c||r.u32(sp+2272)!=0x309578||
     r.u32(sp+2232)!=staged_.binding.owner+73360||r.u32(sp+2312)!=0x2dbce0)return fail();
- const auto p=sp+272;const int x=staged_.panel.left,y=staged_.panel.top;
- if(r.u32(p)!=0x411570||r.u32(p+4)!=unsigned((x+1728)*16)||r.u32(p+8)!=unsigned((y+1824)*16)||
-    r.u32(p+12)!=103*16||r.u32(p+16)!=34*16)return fail();
+ namespace ui=::at1::ui_coordinates::source;
+ const auto p=sp+272;
+ const auto panel=staged_.panel;
+ if(r.u32(p)!=0x411570 || r.u32(p+4)!=unsigned((panel.left+ui::gs_origin_x)*ui::gs_units) ||
+    r.u32(p+8)!=unsigned((panel.top+ui::gs_origin_y)*ui::gs_units) ||
+    r.u32(p+12)!=unsigned((panel.right-panel.left)*ui::gs_units) ||
+    r.u32(p+16)!=unsigned((panel.bottom-panel.top)*ui::gs_units))return fail();
  seen_=true;return true;
 }
 bool QuantityBridge::finish(Ram r,unsigned sp,unsigned object,QuantitySnapshot&out){
@@ -99,8 +114,9 @@ bool QuantityBridge::finish(Ram r,unsigned sp,unsigned object,QuantitySnapshot&o
 }
 unsigned QuantityBridge::direction(Ram r,const QuantitySnapshot&p,double x,double y,int action,std::uint64_t revision)const{
  if(!supported_||revision!=p.viewport.revision||!::at1::ui_coordinates::source::valid(p.viewport)||!std::isfinite(x)||!std::isfinite(y)||!quantity_matches(r,p))return 0;
- const auto point=::at1::ui_coordinates::source::to_logical(p.viewport,{x,y});x=point.x;y=point.y;
- const auto hit=[&](Rect a){return x>=a.left&&x<a.right&&y>=a.top&&y<a.bottom;};
+ namespace ui=::at1::ui_coordinates::source;
+ const auto point=ui::to_logical(p.viewport,{x,y});
+ const auto hit=[&](Rect a){return ui::contains(a,point);};
  if(action)return hit(p.panel)?(action>0?0x20:0x80):0;
  return hit(p.decrement)?0x80:hit(p.increment)?0x20:0;
 }

@@ -18,14 +18,16 @@ using namespace vulkan_test;
 struct BlitProbe : Gpu {
     std::unique_ptr<vulkan_test::NativePipelineLayout> layout;
     Owned<At1VkRenderPipeline, at1VkRenderPipelineRelease> pipeline;
-    Owned<At1VkRenderPipeline, at1VkRenderPipelineRelease> native_size, area;
+    Owned<At1VkRenderPipeline, at1VkRenderPipelineRelease> native_size, area, double_area;
     Owned<At1VkSampler, at1VkSamplerRelease> point_sampler;
-    BlitProbe() : Gpu("vulkan") {
+    At1VkTextureFormat output_format;
+    explicit BlitProbe(At1VkTextureFormat format=At1VkTextureFormat_RGBA8Unorm)
+        : Gpu("vulkan"),output_format(format) {
         Owned<At1VkShaderModule, at1VkShaderModuleRelease> module(
             at1VkLoadShaderProgram(device.get(), At1VkShaderProgram_Blit));
         require(bool(module), "load shipping blit program");
         auto color = AT1_VK_COLOR_TARGET_STATE_INIT;
-        color.format = At1VkTextureFormat_RGBA8Unorm;
+        color.format = output_format;
         auto fragment = AT1_VK_FRAGMENT_STATE_INIT;
         fragment.module = module.get();
         fragment.entryPoint = text("fs");
@@ -44,6 +46,8 @@ struct BlitProbe : Gpu {
         pipeline.reset(at1VkDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
         fragment.entryPoint = text("fs_native_size");
         native_size.reset(at1VkDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
+        fragment.entryPoint = text("fs_double_area");
+        double_area.reset(at1VkDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
         pipeline_desc.vertex.entryPoint = text("vs_area");
         fragment.entryPoint = text("fs_area");
         area.reset(at1VkDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
@@ -51,15 +55,16 @@ struct BlitProbe : Gpu {
         sampler.minFilter = sampler.magFilter = At1VkFilterMode_Nearest;
         sampler.addressModeU = sampler.addressModeV = At1VkAddressMode_ClampToEdge;
         point_sampler.reset(at1VkDeviceCreateSampler(device.get(), &sampler));
-        require(pipeline && native_size && area && point_sampler, "blit programs or sampler unavailable");
+        require(pipeline && native_size && area && double_area && point_sampler, "blit programs or sampler unavailable");
     }
 
     void render(const void *fields, const BlitParams &params,
-                const std::uint32_t *scissor, std::uint8_t *out, bool general) {
+                const std::uint32_t *scissor, const std::uint32_t *drawable, std::uint8_t *out, bool general) {
         const auto sw = params.source_width, sh = params.source_height;
         const auto w=params.target_width,h=params.target_height;
         const std::size_t field_bytes = std::size_t(sw) * sh * 4;
-        const At1VkExtent3D size{w, h, 1};
+        const At1VkExtent3D size{drawable ? drawable[0] : w, drawable ? drawable[1] : h, 1};
+        require(size.width >= w && size.height >= h,"viewport outside test drawable");
         const auto uniform=blit_uniform(params);
         auto params_gpu = buffer(sizeof uniform, At1VkBufferUsage_Uniform, &uniform);
         const At1VkExtent3D source_size{sw,sh,1};
@@ -83,7 +88,7 @@ struct BlitProbe : Gpu {
             at1VkDeviceCreateDescriptorSet(device.get(), &group_desc));
         require(bool(group), "blit bind group creation");
 
-        auto target = texture(size, At1VkTextureFormat_RGBA8Unorm, At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc);
+        auto target = texture(size, output_format, At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc);
         Owned<At1VkTexture, at1VkTextureRelease> target_view(
             at1VkTextureAddRef(target.get()));
         Owned<At1VkEncoder, at1VkEncoderRelease> encoder(at1VkBeginEncoding(device.get()));
@@ -98,9 +103,13 @@ struct BlitProbe : Gpu {
         {
             const auto pass = at1VkEncoderBeginRenderPass(encoder.get(), &desc);
             require(bool(pass), "begin blit pass");
-            const auto mode=general ? BlitPipeline::general : params.pipeline();
-            at1VkRenderPassSetPipeline(pass, mode==BlitPipeline::native_size ? native_size.get() :
-                mode==BlitPipeline::fractional_area ? area.get() : pipeline.get());
+            if (drawable)
+                at1VkRenderPassSetViewport(pass,float((size.width-w)/2),float((size.height-h)/2),float(w),float(h),0.f,1.f);
+            const bool unorm8=output_format==At1VkTextureFormat_RGBA8Unorm || output_format==At1VkTextureFormat_BGRA8Unorm;
+            const auto mode=general ? BlitPipeline::general : params.pipeline(unorm8,size.width,size.height);
+            at1VkRenderPassSetPipeline(pass, mode==BlitPipeline::point_sample ? native_size.get() :
+                mode==BlitPipeline::fractional_area ? area.get() :
+                mode==BlitPipeline::double_area ? double_area.get() : pipeline.get());
             at1VkRenderPassSetDescriptorSet(pass, 0, group.get(), 0, nullptr);
             if (scissor)
                 at1VkRenderPassSetScissorRect(pass, scissor[0], scissor[1], scissor[2], scissor[3]);
@@ -108,7 +117,7 @@ struct BlitProbe : Gpu {
             at1VkRenderPassEnd(pass);
         }
 
-        read_texture(encoder.get(), target.get(), w, h, out);
+        read_texture(encoder.get(), target.get(), size.width, size.height, out);
     }
 };
 
@@ -116,10 +125,12 @@ std::string error;
 }
 
 extern "C" {
-BlitProbe *blit_open() {
-    try { return new BlitProbe(); }
+BlitProbe *blit_open_format(int bgra, int srgb) {
+    try { return new BlitProbe(srgb ? (bgra ? At1VkTextureFormat_BGRA8UnormSrgb : At1VkTextureFormat_RGBA8UnormSrgb)
+                                    : (bgra ? At1VkTextureFormat_BGRA8Unorm : At1VkTextureFormat_RGBA8Unorm)); }
     catch (const std::exception &e) { error = e.what(); return nullptr; }
 }
+BlitProbe *blit_open() { return blit_open_format(0,0); }
 void blit_close(BlitProbe *probe) { delete probe; }
 const char *blit_adapter(BlitProbe *probe) { return probe->name.c_str(); }
 const char *blit_error() { return error.c_str(); }
@@ -135,8 +146,8 @@ int blit_project_region(const BlitParams *params, const std::uint32_t *source,
     return crop.draws() ? 2 : 1;
 }
 int blit_read(BlitProbe *probe, const void *fields, const BlitParams *params,
-              const std::uint32_t *scissor, std::uint8_t *out, int general) {
-    try { probe->render(fields, *params, scissor, out, general != 0); return 1; }
+              const std::uint32_t *scissor, const std::uint32_t *drawable, std::uint8_t *out, int general) {
+    try { probe->render(fields, *params, scissor, drawable, out, general != 0); return 1; }
     catch (const std::exception &e) { error = e.what(); return 0; }
 }
 }

@@ -11,13 +11,19 @@ namespace ps2::at1_texture_labels {
 enum class CaptionStyle : std::uint8_t {
     menu, status_gradient, status_neutral, system_option, save_empty, formation, shop_category, shop_page,
     command, heading, stat, map_place, map_selected, map_town, result_name, result_recovery, enemy_name,
-    charge_harmony, charge_boost, charge_level, charge_multiplier, turn_marker,
+    charge_harmony, charge_boost, charge_level, charge_multiplier, turn_marker, tint_mask,
+};
+enum class SiblingOwner : std::uint8_t { none, item_sheet_counter };
+struct SiblingAnchor {
+    SiblingOwner owner=SiblingOwner::none;
+    std::uint16_t width{},gap{};
 };
 struct Source {
     std::uint32_t sprite;
     std::array<std::uint8_t, 20> bytes;
     CaptionStyle paint = CaptionStyle::menu;
     bool resident_ink = false;
+    SiblingAnchor sibling{};
 };
 struct Guard { std::uint32_t address; std::span<const std::uint8_t> bytes; };
 // Generated only from the pinned actual ELF/profile, never supplied by a label

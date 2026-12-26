@@ -46,7 +46,7 @@ std::size_t retail_item_literal(std::uint32_t source,std::span<const std::uint8_
         std::equal(f.text.begin(),f.text.end(),b.begin()+i))return f.text.size();
     return 0;
 }
-void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal) {
+static void parse_impl(Target &t, bool translated, at1_text::ChoiceLiteral literal, bool elf_attested) {
     auto &b=translated?t.target:t.original;
     require(!b.empty() && b.size()<=4096 && b.back()==0 && std::find(b.begin(),b.end()-1,0)==b.end()-1,"UI C-string NUL/bounds");
     // Only the authenticated external choice bridge supplies a literal.
@@ -68,13 +68,14 @@ void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal) {
                 pair=flow::ui_plain_space;
                 b[i]=std::uint8_t(pair>>8);b[i+1]=std::uint8_t(pair);
             }
-            // The retail full-inventory notice spells 整理整頓 with 頓, which is
-            // missing from the disc FontList. Only accept this source byte pair
-            // in the ELF-verified literal; never expose it as a renderable glyph.
-            const bool source_literal=!translated && !t.external &&
-                t.source==0x8c87e8+0xff000 && i==6 && pair==0x93da;
+            // Exact ELF bytes identify the source text; only the bytes of
+            // the replacement must have drawable glyphs.
+            const auto lead=b[i],trail=b[i+1];
+            const bool opaque_source_pair=elf_attested &&
+                ((lead>=0x81 && lead<=0x9f) || (lead>=0xe0 && lead<=0xfc)) &&
+                ((trail>=0x40 && trail<=0x7e) || (trail>=0x80 && trail<=0xfc));
             require((translated && at1_text::translated_glyph_scalar(pair)) || original_pair(pair) ||
-                    source_literal,"UI glyph absent from owned/original FontList");
+                    opaque_source_pair,"UI glyph absent from owned/original FontList");
             ordinary.push_back(std::uint32_t(i));i+=2;
         } else if(b[i]=='#') {
             const auto token=at1_story_controls::parse_alternate_font(b,i);
@@ -89,16 +90,23 @@ void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal) {
             if((b[i]=='I'&&b[i+1]=='M')||(b[i]=='S'&&b[i+1]=='P')) {
                 require(i+4<b.size() && hex(b[i+2]) && hex(b[i+3]),"UI IM/SP argument");n=4;
             }
-            if(b[i]=='%'&&b[i+1]=='s')n=2;
+            if(b[i]=='%' && (b[i+1]=='s' || (t.source==pickup_money && b[i+1]=='d')))n=2;
             require(n>0,"UI unknown native control/ASCII run");
             controls.emplace_back(reinterpret_cast<const char*>(b.data()+i),n);i+=n;
         }
     }
     if(translated) {
         require(controls==t.controls,"UI protected native controls/format tokens changed");
-        require(std::count(controls.begin(),controls.end(),"%s")==int(t.format),"UI template flag drift");
+        require(std::count(controls.begin(),controls.end(),t.source==pickup_money?"%d":"%s")==int(t.format),"UI template flag drift");
         require(ordinary.size()<=255,"UI native glyph counter exceeds 255");t.ordinary=std::move(ordinary);
     } else t.controls=std::move(controls);
+}
+void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal) {
+    parse_impl(t,translated,literal,false);
+}
+void parse_authenticated_elf_source(Target &t, std::span<const std::uint8_t> source) {
+    require(!t.external && std::ranges::equal(t.original,source),"UI actual ELF C-string drift");
+    parse_impl(t,false,{},true);
 }
 void remove_save_console_wordmark(Target &target) {
     if (!at1_text::save_console_wordmark_source(target.source)) return;
@@ -146,24 +154,36 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
         auto u32=[&]() {auto w=word(bytes,pos);pos+=4;return w;};
         auto magic=take(8);require(std::memcmp(magic.data(),"AT1UI01\0",8)==0,"UI package format");
         require(std::ranges::equal(take(32), RetailElf::digest),"UI package ELF binding");
-        auto rows=u32();require(rows>0&&rows<=package_max_rows,"UI target count");std::set<std::uint32_t> offsets;std::set<char32_t> glyphs;
+        static_assert(sizeof(Target)+2*sizeof(IndexedRow)<=static_row_charge);
+        constexpr auto min_row_bytes=4*sizeof(std::uint32_t)+2; // header and two NULs
+        const auto rows=u32();
+        require(rows>0 && rows<=package_max_rows && rows<=(bytes.size()-pos)/min_row_bytes,
+                "UI target count");
+        std::set<std::uint32_t> offsets;std::set<char32_t> glyphs;
         state.targets.reserve(rows);state.static_sources.reserve(rows);state.static_blob_offsets.reserve(rows);
         for(unsigned i=0;i<rows;++i) {
             auto off=u32(),ns=u32(),nt=u32(),flags=u32();
             require(offsets.insert(off).second && ns>0 && ns<=package_max_row_bytes && nt>0 && nt<=package_max_row_bytes,"UI row identity/bounds");
             Target t;t.source=address(off,ns);t.original=take(ns);t.target=take(nt);t.format=flags;
             t.skill_description=skill_description_offset(off);
-            const auto slots=t.source==pickup_plural?2u:
-                t.source==pickup_single || t.source==pickup_full?1u:recipe_slots(t.source);
+            const auto slots=t.source==pickup_plural || t.source==pickup_topic ||
+                t.source==next_skill || t.source==learned_skills?2u:
+                t.source==pickup_single || t.source==pickup_full || t.source==0xa2d0b0 ||
+                t.source==pickup_delivery || t.source==pickup_money || t.source==first_skill ||
+                std::ranges::find(procurement_formats,t.source)!=procurement_formats.end()?1u:recipe_slots(t.source);
             require(slots?flags==slots:flags<=1,"UI unbound printf template slots");
-            require(std::equal(t.original.begin(),t.original.end(),elf.begin()+off),"UI actual ELF C-string drift");
-            parse(t,false);parse(t,true);
+            parse_authenticated_elf_source(t,elf.subspan(off,ns));
+            parse(t,true);
             remove_save_console_wordmark(t);
             for(auto at:t.ordinary)if(auto ch=at1_text::translated_glyph_scalar(std::uint16_t(t.target[at]*256+t.target[at+1])))glyphs.insert(ch);
             if(t.format)++stats.deferred_templates;
             else {
-                t.blob_offset=std::uint32_t(state.blob.size());state.blob.insert(state.blob.end(),t.target.begin(),t.target.end());
-                state.blob.resize((state.blob.size()+31)&~std::size_t(15),0);
+                const auto end=(state.blob.size()+t.target.size()+31)&~std::size_t(15);
+                if(mode==at1_text::Mode::present)
+                    require(end<=at1_text::guest_pool_bytes,"shared immutable text pool capacity exceeded");
+                t.blob_offset=std::uint32_t(state.blob.size());
+                state.blob.insert(state.blob.end(),t.target.begin(),t.target.end());
+                state.blob.resize(end,0);
                 state.static_blob_offsets.emplace_back(t.blob_offset,i); // packed in strictly increasing order
             }
             state.static_sources.emplace_back(t.source,i);

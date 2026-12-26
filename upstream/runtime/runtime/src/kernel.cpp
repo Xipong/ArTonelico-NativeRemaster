@@ -527,7 +527,7 @@ bool allocate_text_blob(Cpu &c, std::uint32_t continuation, std::uint32_t bytes,
         return refuse("text heap exact retail continuation/GP binding");
     if (g_text_call || g_recipe_call || g_battle_call || g_in_handler || !g_guest_calls.empty() || g_reschedule || !g_pending_alarms.empty() || halted())
         return refuse("text heap handler/reentrancy/scheduler guard");
-    if (g_text_attempted) return refuse("text heap one attempt per process");
+    if (g_text_attempted) return refuse("text heap one attempt per guest boot");
     if (!bytes || bytes > (4u<<20) || (bytes & 15)) return refuse("text blob padded size bound");
     if (!ram(c.r[29].w[0], 16) || (c.r[29].w[0] & 15) || (c.cop0[12] & 7) != 1)
         return refuse("text heap stack/exception/interrupt guard");
@@ -950,6 +950,13 @@ bool set_battle_target_pointer_focus(Cpu &c, std::uint32_t continuation,
     return true;
 }
 
+void retire_replaced_heap() {
+    if (g_text_call || g_battle_call || g_recipe_call || g_in_handler ||
+        !g_guest_calls.empty() || std::this_thread::get_id() != g_ee_thread)
+        throw std::runtime_error("installed restart cannot retire a live guest continuation");
+    g_text_attempted = g_text_owned = false;
+}
+
 void reset() {
     if (g_battle_call) throw std::runtime_error("AT1 battle setter incomplete; cold restart required");
     if (g_recipe_call) throw std::runtime_error("AT1 recipe setter incomplete; cold restart required");
@@ -1159,7 +1166,17 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     switch (n) {
     case 0x02: hw::set_video_mode(arg(c, 0), arg(c, 1), arg(c, 2)); ret(c, 0); break;
     case 0x04: halt("Exit"); break;
-    case 0x06: case 0x07: halt("program asked to run another executable"); break;
+    case 0x06: // LoadExecPS2: only the same authenticated installed program.
+        if (&c == &g_cpu && std::this_thread::get_id() == g_ee_thread &&
+            !g_in_handler && g_guest_calls.empty() && !g_battle_call && !g_recipe_call &&
+            request_installed_restart(arg(c, 0), arg(c, 1))) {
+            c.pc |= kUnwind; // Do not execute any more of the outgoing caller.
+            break;
+        }
+        [[fallthrough]];
+    case 0x07: // ExecPS2 supplies an arbitrary RAM entry, not an installed file.
+        halt("program asked to run an unsupported executable");
+        break;
     case 0x10: add_handler(c, g_intc_handlers); break;
     case 0x11: remove_handler(c, g_intc_handlers); break;
     case 0x12: add_handler(c, g_dmac_handlers); break;

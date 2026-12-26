@@ -125,17 +125,19 @@ public:
     }
 
     Hash finish() const {
+        // Short asset identities have no complete message blocks. Reuse the
+        // same runtime-selected compressor for their padding as for the body.
         auto final=*this;
         const auto used=std::size_t(length%pending.size());
         final.pending[used]=0x80;
         std::fill(final.pending.begin()+used+1,final.pending.end(),0);
         if (used>=56) {
-            final.block(final.pending.data());
+            final.blocks(final.pending.data(), 1);
             final.pending.fill(0);
         }
         for (unsigned i=0;i<8;++i)
             final.pending[63-i]=std::uint8_t((length*8)>>(8*i));
-        final.block(final.pending.data());
+        final.blocks(final.pending.data(), 1);
         Hash result{};
         for (unsigned i=0;i<result.size();++i)
             result[i]=std::uint8_t(final.h[i/4]>>(24-8*(i%4)));

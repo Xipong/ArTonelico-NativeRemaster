@@ -72,7 +72,7 @@ private:
     std::shared_ptr<const WorldModelMeshes> meshes_;
     std::vector<Span> spans_;
     unsigned count_{};
-    bool geometry_{},material_only_{},surface_{};
+    bool geometry_{},surface_{};
 public:
     WorldModelBatch()=default;
     WorldModelBatch(WorldModelBatch &&) noexcept=default;
@@ -86,7 +86,6 @@ public:
     unsigned size() const noexcept {return meshes_ ? count_ : 0;}
     bool has_geometry() const noexcept {return geometry_;}
     bool reads_surface() const noexcept {return surface_;}
-    bool has_material_only() const noexcept {return material_only_;}
     const std::vector<Span> &spans() const noexcept {return spans_;}
     unsigned record{},attributes{},joint{};
     scene_source::Camera camera;
@@ -115,7 +114,6 @@ public:
         surface_|=material.reads_surface();
         count_+=length;
         if(mesh.geometry)geometry_=true;
-        else material_only_=true;
     }
     // Only the first row of a span can change the inherited texture binding.
     // Its primitive selects the context independently of the material registers.
@@ -301,6 +299,7 @@ private:
     struct ViewKey {
         const void *type{};
         std::uint64_t context{};
+        bool operator==(const ViewKey &) const = default;
         bool operator<(const ViewKey &other) const noexcept {
             return type!=other.type ? std::less<const void *>{}(type,other.type) : context<other.context;
         }
@@ -480,11 +479,30 @@ private:
         index.members.resize(index.members.size()-previous+count);
         index.dirty=true;
     }
+    // Exact-address reads dominate a stable scene. Pages still own every lease
+    // and index overlapping *writes*. This bounded read cursor never retains an
+    // allocation or bypasses its dirty/extent checks. Entries and Views are
+    // heap-stable while registered; release and clear discard their cursors.
+    struct Cursor {
+        std::uint32_t address{};
+        Entry *entry{};
+        ViewKey key{};
+        View *view{};
+    };
+    static constexpr unsigned cursor_bits=9;
+    mutable std::array<Cursor,1u<<cursor_bits> cursors_{};
+    Cursor &cursor(std::uint32_t address) const noexcept {
+        return cursors_[(address*0x9e3779b9u)>>(32-cursor_bits)];
+    }
     Entry *find(std::uint32_t address) const noexcept {
         if(page_at(address)>=pages_.size())return nullptr;
+        auto &slot=cursor(address);
+        if(slot.address==address && slot.entry)return slot.entry;
         const auto &page=pages_[page_at(address)].entries;
         const auto it=position(page,address);
-        return it!=page.end() && it->source==address ? it->entry.get() : nullptr;
+        if(it==page.end() || it->source!=address)return nullptr;
+        slot={address,it->entry.get(),{},nullptr};
+        return slot.entry;
     }
     void remove_page(unsigned page,std::uint32_t address) noexcept {
         auto &owner=pages_[page];
@@ -499,11 +517,15 @@ private:
 public:
     explicit WorldResources(scene_source::WorldWriteObserver observer=nullptr) noexcept
         : observer_(observer) {}
+    // One EE owner keeps the page registry and its non-owning cursors together.
+    WorldResources(const WorldResources &)=delete;
+    WorldResources &operator=(const WorldResources &)=delete;
     std::uint64_t lifetime(std::uint32_t source) const noexcept {
         const auto entry=find(ram_address::offset(source));
         return entry ? entry->lifetime : 0;
     }
     void clear() noexcept {
+        cursors_.fill({});
         for(unsigned page=0;page<pages_.size();++page) {
             auto &owner=pages_[page];
             if(owner.entries.empty())continue;
@@ -594,7 +616,12 @@ public:
             auto &owner=pages_[page];
             auto &leases=owner.entries;
             if(std::erase_if(leases,[&](const PageEntry &lease) {
-                return lease.source<end && begin<lease.source+lease.entry->bytes;
+                if(lease.source>=end || begin>=lease.source+lease.entry->bytes)return false;
+                if(page==page_at(lease.source)) {
+                    auto &slot=cursor(lease.source);
+                    if(slot.address==lease.source)slot={};
+                }
+                return true;
             })) {
                 reindex(owner,page);
                 if(observer_ && leases.empty())scene_registry_revision::watch_world_page(page,false);
@@ -807,12 +834,15 @@ private:
         if(epoch_!=world_epoch.load(std::memory_order_acquire))clear();
         const auto first=page_at(address);
         auto &page=pages_[first].entries;
-        const auto it=position(page,address);
-        const bool known=it!=page.end() && it->source==address;
-        auto *view=known ? it->entry->find(id) : nullptr;
-        if(view && view->bytes==bytes)return {view,it->entry->lifetime};
+        auto *known=find(address);
+        auto &slot=cursor(address);
+        auto *view=known ? (slot.key==id ? slot.view : known->find(id)) : nullptr;
+        if(view && view->bytes==bytes) {
+            slot.key=id;slot.view=view;
+            return {view,known->lifetime};
+        }
 
-        const auto entry=known ? it->entry : std::make_shared<Entry>();
+        const auto entry=known ? position(page,address)->entry : std::make_shared<Entry>();
         auto extent=std::max(bytes,entry->bytes);
         if(view && view->bytes==entry->bytes && bytes<entry->bytes) {
             extent=bytes;
@@ -878,6 +908,7 @@ private:
         view->bytes=bytes;
         view->dirty_first=0;
         view->dirty_last=bytes;
+        slot={address,entry.get(),id,view};
         return {view,entry->lifetime};
     }
 };

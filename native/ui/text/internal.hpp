@@ -15,6 +15,7 @@
 #include <vector>
 
 namespace ps2::at1_ui_text::detail {
+constexpr unsigned retail_rgb(unsigned intensity) { return std::min(255u,(intensity*255u+64u)/128u); }
 using Bytes = std::vector<std::uint8_t>;
 using IndexedRow = std::pair<std::uint32_t,std::size_t>;
 struct Target {
@@ -65,9 +66,29 @@ struct RecipeMessage {
     std::size_t format{},name{};
     Bytes jp,ru;
 };
+struct SalonPrice {
+    const Cpu *cpu{};
+    unsigned owner{},sp{},kind{},amount{};
+    std::size_t row{};
+    Bytes jp,ru;
+    bool enqueued{};
+};
+void salon_price_observe(const Cpu &,unsigned);
+std::size_t take_salon_price(const Cpu &,unsigned,Bytes &,Bytes &);
+// Inventory grant notices compose any selected item through the common
+// stock formatter. Its JP bytes stay canonical until the copied layout.
+struct ItemReceipt {
+    const Cpu *cpu{};
+    unsigned sp{},owner{},name{};
+    std::size_t format{};
+    Bytes jp,ru;
+    bool enqueued{};
+};
+void receipt_observe(const Cpu &,unsigned);
+std::size_t take_receipt_copy(const Cpu &,unsigned,Bytes &,Bytes &);
 struct PickupMessage {
     const Cpu *cpu{};
-    unsigned sp{},show{},full_show{},dest{},item{},quantity{},name{},format{};
+    unsigned sp{},show{},full_show{},dest{},item{},quantity{},name{},format{},speaker{};
     Bytes badge,jp,ru;
     bool ready{},popup{};
 };
@@ -91,7 +112,9 @@ struct State {
     std::vector<Scope> scopes;
     std::array<CopyBinding,copy_count> copies{};std::uint64_t copy_generation{};
     RecipeMessage recipe,heading,crafting_heading;
+    SalonPrice salon_price{};
     PickupMessage pickup;
+    ItemReceipt receipt;
     bool heading_ready{};
     Target composed_draw;
     Bytes composed_saved;
@@ -118,6 +141,10 @@ inline constexpr CraftingHeadingEdge crafting_headings[]={
     {0xa5fef8,0x31f474,0x31f6fc,0x426d50,1100},
     {0xa5ff18,0x31fdd0,0x31fdf4,0x427f20,436},
 };
+inline constexpr unsigned pickup_money=0xa0b260, pickup_topic=0xa105d8,
+    pickup_delivery=0xa3c700;
+inline constexpr std::array<unsigned,4> procurement_formats{0xa3c538,0xa3c590,0xa3c5e0,0xa3c630};
+inline constexpr unsigned first_skill=0xa40860,next_skill=0xa40870,learned_skills=0xa40880;
 inline constexpr auto pickup_full=0xa0b278u,pickup_plural=0xa0b2b0u,pickup_single=0xa0b2d0u;
 inline constexpr unsigned skill_card_rows=4;
 inline constexpr unsigned items_card_rows=4;
@@ -134,6 +161,7 @@ bool skill_description_offset(unsigned offset);
 bool original_pair(std::uint16_t p);
 void index_original_font();
 void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal={});
+void parse_authenticated_elf_source(Target &t, std::span<const std::uint8_t> source);
 std::uint32_t address(std::uint32_t offset, std::uint32_t n);
 std::uint32_t object(const Cpu &c,std::uint32_t pc);
 std::size_t indexed_row(const std::vector<IndexedRow> &index,std::uint32_t key);
@@ -146,9 +174,13 @@ const RecipeEdge *recipe_edge(std::uint32_t pc);
 void capture_recipe_message(const Cpu &c,const RecipeEdge &e);
 void commit_recipe_heading(const Cpu &c,std::uint32_t pc);
 bool begin_recipe_heading(const Cpu &c,std::uint32_t o);
+unsigned item_detail_owner(const Cpu &c);
+bool begin_item_category(const Cpu &c,unsigned object);
 void capture_crafting_heading(const Cpu &c,const CraftingHeadingEdge &e);
 bool begin_crafting_heading(const Cpu &c,std::uint32_t o);
 std::size_t take_recipe_copy(const Cpu &c,std::uint32_t source,Bytes &jp,Bytes &ru);
+std::size_t take_procurement_copy(const Cpu &,unsigned,Bytes &,Bytes &);
+std::size_t take_learned_skills(const Cpu &,unsigned,Bytes &,Bytes &);
 void pickup_observe(const Cpu &c,unsigned pc);
 std::size_t take_pickup_copy(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru);
 void copied_dialogue(Cpu &c);
@@ -161,19 +193,23 @@ void prepare_help_pages(std::span<const std::uint8_t> elf);
 bool skill_panel(const Target &t,unsigned object);
 bool skill_card_draw(const Cpu &c,unsigned object);
 bool items_card_draw(const Cpu &c,unsigned object);
+std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned object);
 struct ProfileCell { unsigned x,width,rows; };
 ProfileCell profile_cell(const Cpu &c,const Target &t,unsigned object);
 std::optional<flow::Box> direct_flow_box(const Target &t,unsigned o,unsigned fixed_rows=0);
-bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsigned fixed_rows=0);
+bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsigned fixed_rows=0,bool detail_card=false);
 void begin_flow_scope(const Scope &scope);
+bool begin_song_description(const Cpu &,unsigned);
 bool begin_reward_heading(const Cpu &c,std::uint32_t o);
+bool begin_song_description(const Cpu &c,std::uint32_t o);
 AttackCaptionLayout attack_caption_layout(const Target &t);
 bool attack_caption_pass(const Cpu &c,std::uint32_t o);
 bool fit_attack_caption(const Cpu &c,const Target &t,Scope &s);
-bool fit_centered_widget(const Cpu &c,const Target &t,Scope &s);
+bool fit_centered_widget(const Cpu &c,const Target &t,std::span<const std::uint8_t> original,Scope &s);
 void metric(Cpu &c,std::uint32_t pc);
 void end(Cpu &c,std::uint32_t pc);
 bool ensure_published(Cpu &c,std::uint32_t pc);
-void save_location_text(Cpu &c);
+void save_slot_text(Cpu &c);
+void save_slot_glyph(Cpu &c);
 
 } // namespace ps2::at1_ui_text::detail

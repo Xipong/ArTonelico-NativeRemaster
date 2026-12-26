@@ -428,19 +428,54 @@ struct SceneWork {
         using Table=std::unordered_map<WorldKey,WorldState,WorldHash>;
         Table entries;
         WorldState *last{};
+        // A conservative address-page index over every instance and resource
+        // ever admitted to this owner. Old resource pages remain covered:
+        // idle and delayed returns can still name earlier publications.
+        // Aliases and stale pages only cause the ordinary retirement walk.
+        static constexpr std::size_t page_slots=8192;
+        std::array<std::uint64_t,page_slots/64> retirement_pages{};
+        void mark_retirement_address(std::uint32_t address) noexcept {
+            const auto page=(address>>12)&(page_slots-1);
+            retirement_pages[page/64]|=std::uint64_t(1)<<(page%64);
+        }
+        bool retirement_may_touch(const WorldRetirementLookup &lookup) const noexcept {
+            for(const auto &range:lookup.ordered().ranges()) {
+                if(!range.bytes)continue;
+                const auto first=std::uint64_t(range.begin)>>12;
+                const auto end=std::min(std::uint64_t(range.begin)+range.bytes,std::uint64_t(1)<<32);
+                const auto last_page=(end-1)>>12;
+                // Large releases keep the existing exact lookup; bound
+                // the cost of the rejection proof regardless of range size.
+                if(last_page-first>=64)return true;
+                for(auto page=first;page<=last_page;++page) {
+                    const auto slot=page&(page_slots-1);
+                    if(retirement_pages[slot/64]&(std::uint64_t(1)<<(slot%64)))return true;
+                }
+            }
+            return false;
+        }
         Table::value_type *find(const WorldKey &key) {
             if(last && last->following && last->following->first==key)return last->following;
             const auto prior=entries.find(key);
             return prior==entries.end() ? nullptr : &*prior;
         }
         WorldState &admit(const WorldKey &key,Table::value_type *entry) {
-            if(!entry)entry=&*entries.try_emplace(key).first;
+            if(!entry) {
+                entry=&*entries.try_emplace(key).first;
+                mark_retirement_address(std::uint32_t(key.second));
+                // Acquisition may fail before publishing the resource.
+                mark_retirement_address(0);
+            }
             if(last)last->following=entry;
             last=&entry->second;
             return *last;
         }
-        void clear() {last=nullptr;entries.clear();}
-        void retire(const WorldRetirements &);
+        void publish_resource(WorldState &state,std::uint64_t resource) noexcept {
+            if(state.resource!=resource)mark_retirement_address(std::uint32_t(resource));
+            state.resource=resource;
+        }
+        void clear() {last=nullptr;entries.clear();retirement_pages.fill(0);}
+        void retire(const WorldRetirementLookup &);
     } world_states;
     // Index immutable replacements independently of mutable world instances.
     // Only actual material/history leases keep their GPU allocations alive.
@@ -754,7 +789,6 @@ struct Scene {
         const auto *g=target().gen.get();
         return g ? SceneOutput{unsigned(g->w),unsigned(g->h),g->logical_w,g->logical_h,g->widescreen,g->x_scale} : scene_output;
     }
-    const char *reason = "no full clear";
     std::uint32_t culprit[6] = {};
     bool selection_allows_motion = false;
     bool selection_allows_pointer = false;
@@ -853,7 +887,7 @@ struct PartyPiece {
     party_coords::Rect bounds{}; // GS 12.4, before native projection
     std::size_t op{}, run{}, vertex{};
     std::size_t phase = no_party_field, copy = no_party_field;
-    bool canvas{}, card{};
+    bool canvas{}, card{}, wide_panel{};
 };
 struct PartyRecording {
     ScenePartyTicket ticket{};

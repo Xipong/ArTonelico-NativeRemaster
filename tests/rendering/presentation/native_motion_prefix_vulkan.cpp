@@ -75,6 +75,7 @@ struct IndirectCall {
 std::vector<IndirectCall> *capture_indirect_calls{};
 At1VkEncoder captured_pass_encoder{};
 std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{},rgba_z_copy_bytes{};
+std::array<std::uint64_t,3> measured_seed_plane_bytes{};
 unsigned world_compute_dispatches{}, world_visibility_dispatches{}, visibility_dependencies{};
 enum class LimitedWorldCaps { none, storage_buffers, dynamic_storage, indirect_feature, indirect_minimum };
 LimitedWorldCaps limited_world_caps{};
@@ -571,6 +572,9 @@ static void count_world_copy(const At1VkTexelCopyTextureInfo *b,const At1VkExten
     const auto bytes=std::uint64_t(n->width)*n->height*n->depthOrArrayLayers*4;
     if (format==At1VkTextureFormat_RGBA8Unorm || format==At1VkTextureFormat_R32Uint ||
         format==At1VkTextureFormat_Depth32Float)rgba_z_copy_bytes+=bytes;
+    if(format==At1VkTextureFormat_RGBA8Unorm)measured_seed_plane_bytes[0]+=bytes;
+    if(format==At1VkTextureFormat_R32Uint)measured_seed_plane_bytes[1]+=bytes;
+    if(format==At1VkTextureFormat_Depth32Float)measured_seed_plane_bytes[2]+=bytes;
     if (at1VkTextureGetUsage(b->texture)==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst)) {
         if (format==At1VkTextureFormat_RGBA8Unorm) { ++world_color_copies; world_color_copy_bytes+=bytes; }
         if (format==At1VkTextureFormat_R32Uint) { ++world_depth_copies; world_depth_copy_bytes+=bytes; }
@@ -1687,6 +1691,65 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             reset_physical_prefix();
         }
 
+        // A held World prefix also owns complete immutable depth. A
+        // moving color-only Screen suffix needs only the color repair.
+        {
+            const auto colored=[&](unsigned x,bool depth) {
+                auto composition=std::make_shared<OwnedScene>(*room);
+                composition->geometry_current=false;
+                OwnedScene::RasterSetup setup{};
+                setup[0]=2048u | (depth ? 512u : 0u);
+                setup[3]=PSMCT24;setup[6]=PSMZ16S;
+                setup[7]=1u<<8;setup[23]=0xffffu;setup[32]=91;
+                OwnedScene::Draw tile{};
+                tile.run.look.zwrite=depth;tile.run.look.mask=7;
+                tile.run.shapes=1;tile.run.vertices=6;
+                tile.run.scissor[2]=width;tile.run.scissor[3]=height;
+                const auto v=[](float x,float y) {
+                    return Vtx{x,y,91.f/16777216.f,90,110,130,128,0,0,1,0,0};
+                };
+                const auto l=float(x),r=l+6;
+                const std::array corners{v(l,16),v(r,16),v(l,21),v(r,16),v(r,21),v(l,21)};
+                composition->hold_draw(tile,setup.data(),corners);
+                return composition;
+            };
+            const auto left=colored(46,false),right=colored(52,false),writer=colored(52,true);
+            const auto a=room_paint(*left),b=room_paint(*right),z=room_paint(*writer);
+            need(a!=b && b!=z && std::equal(a.begin()+plane,a.end(),room_planes.begin()+plane) &&
+                 std::equal(b.begin()+plane,b.end(),room_planes.begin()+plane),
+                 "color-only World suffix leaves background depth intact");
+            reset_physical_prefix();
+            expect_pixels(room_paint(*left),a,"cold World prefix color suffix");
+            expect_pixels(room_paint(*left),a,"capture complete World prefix");
+            need(visual_model_prefix.captures==1,"capture exact World background");
+            const auto measure=[&](const OwnedScene &next,const OwnedScene &prior,int time) {
+                const auto begin=measured_seed_plane_bytes;
+                measure_world=true;
+                const auto pixels=room_paint(next,&prior,time);
+                measure_world=false;
+                auto bytes=measured_seed_plane_bytes;
+                for(unsigned i=0;i<bytes.size();++i)bytes[i]-=begin[i];
+                return std::pair{pixels,bytes};
+            };
+            const auto [moving,bytes]=measure(*right,*left,125);
+            expect_pixels(moving,b,"World prefix restore moving color suffix");
+            std::cout<<"[world-color-only-seed] color="<<bytes[0]<<" raw="<<bytes[1]<<" float="<<bytes[2]<<std::endl;
+            need(visual_model_prefix.restores==1 && bytes[0] && !bytes[1] && !bytes[2],
+                 "completed World prefix redrawing color does not restore depth");
+            const auto [changed_z,writer_bytes]=measure(*writer,*right,150);
+            expect_pixels(changed_z,z,"World prefix subsequent Z writer");
+            need(writer_bytes[0] && !writer_bytes[1] && !writer_bytes[2],
+                 "World prefix depth valid before a genuine writer");
+            const auto [restored,restore_bytes]=measure(*left,*writer,175);
+            expect_pixels(restored,a,"World prefix restores depth after a writer");
+            need(restore_bytes[0] && restore_bytes[1] && restore_bytes[2],
+                 "World prefix cannot retain changed depth");
+            std::cout<<"[world-color-only-seed] after_writer="<<restore_bytes[0]<<","<<restore_bytes[1]<<","<<restore_bytes[2]<<'\n';
+            reset_physical_prefix();
+            expect_pixels(room_paint(*room),room_planes,"return to ordinary room after color-only suffix");
+            reset_physical_prefix();
+        }
+
         // Freeze the actual Qmap as source feedback, then move one World
         // actor over that input without a Field or World prefix in either tape.
         {
@@ -1701,6 +1764,96 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             background->z16_range=z.z16_range;background->z24_range=z.z24_range;
             background->authority=z.authority;
             read(freeze,*visual_target,&z);
+
+            // A color-only moving suffix over the same immutable direct
+            // seed should restore only color. Both exact depth representations
+            // still belong to this completed output, even at an intermediate
+            // sample. A following Z writer must still get the original depth.
+            const auto colored=[&](unsigned x,bool depth,const std::shared_ptr<OwnedScene::Seed> &input={}) {
+                auto composition=make_scene();
+                composition->actions.clear();composition->seed=input ? input : background;
+                OwnedScene::RasterSetup setup{};
+                setup[0]=2048u | (depth ? 512u : 0u);
+                setup[3]=PSMCT24;setup[6]=PSMZ16S;
+                setup[7]=1u<<8;setup[23]=0xffffu;setup[32]=91;
+                OwnedScene::Draw tile{};
+                tile.run.look.zwrite=depth;tile.run.look.mask=7;
+                tile.run.shapes=1;tile.run.vertices=6;
+                tile.run.scissor[2]=width;tile.run.scissor[3]=height;
+                const auto v=[](float x,float y) {
+                    return Vtx{x,y,91.f/16777216.f,90,110,130,128,0,0,1,0,0};
+                };
+                const auto l=float(x),r=l+6;
+                const std::array corners{v(l,16),v(r,16),v(l,21),v(r,16),v(r,21),v(l,21)};
+                composition->hold_draw(tile,setup.data(),corners);
+                return composition;
+            };
+            auto ink_left=colored(4,false),ink_right=colored(12,false),depth_right=colored(12,true);
+            const auto ink_a=room_paint(*ink_left),ink_b=room_paint(*ink_right);
+            const auto depth_b=room_paint(*depth_right);
+            need(ink_a!=ink_b&&ink_b!=depth_b,"seeded color and depth writers produce distinct samples");
+            need(std::equal(ink_a.begin()+plane,ink_a.end(),room_planes.begin()+plane) &&
+                 std::equal(ink_b.begin()+plane,ink_b.end(),room_planes.begin()+plane),
+                 "color-only seed retains exact raw and floating depth");
+            const auto measure_seed=[&](const OwnedScene &next,const OwnedScene *prior,std::int64_t time) {
+                const auto begin=measured_seed_plane_bytes;
+                measure_world=true;
+                const auto pixels=room_paint(next,prior,time);
+                measure_world=false;
+                auto bytes=measured_seed_plane_bytes;
+                for(unsigned i=0;i<bytes.size();++i)bytes[i]-=begin[i];
+                return std::pair{pixels,bytes};
+            };
+            need(room_paint(*ink_left)==ink_a,"paint first color-only suffix");
+            const auto [ink_moved,color_bytes]=measure_seed(*ink_right,ink_left.get(),125);
+            expect_pixels(ink_moved,ink_b,"moving color-only seed");
+            std::cout<<"[visual-color-only-seed] color="<<color_bytes[0]<<" raw="<<color_bytes[1]
+                     <<" float="<<color_bytes[2]<<std::endl;
+            need(color_bytes[0] && !color_bytes[1] && !color_bytes[2],
+                 "same direct seed at intermediate time restores only prior color footprint");
+            const auto [depth_moved,depth_bytes]=measure_seed(*depth_right,ink_right.get(),150);
+            expect_pixels(depth_moved,depth_b,"next Z writer starts from the still-current seed depth");
+            need(depth_bytes[0] && !depth_bytes[1] && !depth_bytes[2],
+                 "no seed depth transfers before a writer if its old contents are exact");
+            const auto [ink_restored,restored_bytes]=measure_seed(*ink_left,depth_right.get(),175);
+            expect_pixels(ink_restored,ink_a,"restore original color and Z after writer");
+            need(restored_bytes[0] && restored_bytes[1] && restored_bytes[2],
+                 "a previous depth writer cannot reuse the color-only seed proof");
+            // A recycled backing version can never inherit a seed proof.
+            ++background->revision;
+            const auto [revised,revised_bytes]=measure_seed(*ink_right,ink_left.get(),200);
+            expect_pixels(revised,ink_b,"changed seed revision retains exact samples");
+            need(revised_bytes[0]>=plane*4u && revised_bytes[1]>=plane*4u && revised_bytes[2]>=plane*4u,
+                 "changed seed revision forces whole seed restoration");
+            std::cout<<"[visual-color-only-seed] after_writer="<<restored_bytes[0]<<","<<restored_bytes[1]
+                     <<","<<restored_bytes[2]<<" changed_revision="<<revised_bytes[0]<<","<<revised_bytes[1]
+                     <<","<<revised_bytes[2]<<'\n';
+
+            // Exercise the alternate depth ownership modes as well. A
+            // deferred uniform clear and a D32-derived raw plane both remain
+            // valid after a color-only suffix, without inventing a raw writer.
+            auto float_seed=std::make_shared<OwnedScene::Seed>();
+            at1VkTextureAddRef(background->color);
+            at1VkTextureAddRef(background->depth);
+            float_seed->color=background->color;float_seed->depth=background->depth;
+            float_seed->authority=DepthAuthority::raster;
+            auto constant_seed=std::make_shared<OwnedScene::Seed>();
+            at1VkTextureAddRef(background->color);constant_seed->color=background->color;
+            constant_seed->known_depth=SeedDepthValue{13,true};
+            constant_seed->exact_float_view=constant_seed->z16_range=constant_seed->z24_range=true;
+            for(const auto &input:{float_seed,constant_seed}) {
+                const auto l=colored(4,false,input),r=colored(12,false,input),w=colored(12,true,input);
+                const auto cold_l=room_paint(*l),cold_r=room_paint(*r),cold_w=room_paint(*w);
+                need(room_paint(*l)==cold_l,"initialize alternate seed color-only output");
+                const auto [moved,bytes]=measure_seed(*r,l.get(),125);
+                expect_pixels(moved,cold_r,"alternate seed preserves both depth planes");
+                need(bytes[0] && !bytes[1] && !bytes[2],"alternate seed restores only color");
+                const auto [writer,writer_bytes]=measure_seed(*w,r.get(),150);
+                expect_pixels(writer,cold_w,"alternate seed remains exact for the next depth writer");
+                need(writer_bytes[0] && !writer_bytes[1] && !writer_bytes[2],
+                     "alternate seed needs no depth transfer before later writer");
+                expect_pixels(room_paint(*l,w.get(),175),cold_l,"restore alternate seed after depth write");
+            }
 
             auto moved=actor;
             moved.model[3][0]=6.f;

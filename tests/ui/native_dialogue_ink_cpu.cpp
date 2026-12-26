@@ -289,7 +289,7 @@ int main(int argc,char **argv) { try {
             const unsigned measured=d+(count-1)*advance;
             const auto left_before=anchor-count*d/2;
             check(left_before+measured/2<anchor-3*16,"fixture did not reproduce left title drift");
-            check(labels::fit_centered_widget(card,row,scope),"authenticated centered widget not fitted");
+            check(labels::fit_centered_widget(card,row,row.original,scope),"authenticated centered widget not fitted");
             const auto left=ld32(o+8)-count*d/2;
             check(left+measured/2==anchor && ld16(o+22)==d && scope.caption_anchor==anchor,
                   "translated title did not center its measured glyph span");
@@ -301,9 +301,9 @@ int main(int argc,char **argv) { try {
             card.r[29].w[0]=base;scope={base,o,jp,ru,2160,0};
             // Measured widths and partial reveal already have separate
             // semantics. Never compensate twice or disturb a foreign object.
-            st16(o+48,1);check(!labels::fit_centered_widget(card,row,scope),"measured layout compensated twice");st16(o+48,0);
-            st8(o+31,4);check(!labels::fit_centered_widget(card,row,scope),"partial-reveal title compensated");st8(o+31,255);
-            st32(widget+24,jp+2);check(!labels::fit_centered_widget(card,row,scope),"foreign source admitted");st32(widget+24,jp);
+            st16(o+48,1);check(!labels::fit_centered_widget(card,row,row.original,scope),"measured layout compensated twice");st16(o+48,0);
+            st8(o+31,4);check(!labels::fit_centered_widget(card,row,row.original,scope),"partial-reveal title compensated");st8(o+31,255);
+            st32(widget+24,jp+2);check(!labels::fit_centered_widget(card,row,row.original,scope),"foreign source admitted");st32(widget+24,jp);
             check(ld32(o+8)==anchor && !scope.caption_cell,"refusal shifted source anchor");
         }
         check(submitted==0,"centered stock glyph path must not claim native canvas receipt");

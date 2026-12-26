@@ -74,6 +74,14 @@ bool publish(Cpu&,unsigned owner,const at1_tim2_transfer::Upload &value) {
     }
     return true;
 }
+bool publish_owned(Cpu &cpu,unsigned owner,movie::native::CompactPixels &&payload) {
+    assert(payload.valid());
+    movie::native::expand_compact_pixels(payload.words,payload.width,payload.height,
+                                        payload.layout.width,payload.layout.height);
+    payload.layout.pixels={reinterpret_cast<const std::uint8_t *>(payload.words.data()),
+                           payload.words.size()*sizeof(std::uint32_t)};
+    return ::publish(cpu,owner,payload.layout);
+}
 void retire(Cpu&,std::uint64_t id) {assert(id==descriptor);registry.release_object(id);retirements.push_back(id);}
 bool draw(Cpu &cpu,const screen_source::Draw &value) {
     assert(native_execution && value.texture.image.object==descriptor && !value.texture.palette);
@@ -333,10 +341,11 @@ void lifetime() {
     assert(old->pixels->samples==old_samples && old->revision!=retained[0]->revision);
 }
 void geometry() {
-    // The movie writer still emits its retail quarter-texel phase. Only the
-    // presentation copy changes, with one shared clamp across a split frame.
-    for(unsigned width:{320u,640u}) {
-        seed(true,width,width==320?224:448);
+    // Exercise the real authored geometry at every full-raster integer
+    // profile, including a split queue and the non-filtered 1:1 path.
+    for(unsigned width:{160u,320u,640u}) {
+        const auto scale=640u/width,height=448u/scale;
+        seed(true,width,height);
         pause_enabled=true;
         execute();
         assert(draws.size()==2);
@@ -346,11 +355,13 @@ void geometry() {
             assert(!draw.linear_cell); // the viewport owner must authorize it
             draw.projection=screen_source::Projection::viewport;
             movie::sample_enlarged_frame(draw);
-            assert(bool(draw.linear_cell)==(width==320));
-            if(width==320) {
-                assert((*draw.linear_cell==std::array<std::uint16_t,4>{0,0,319,223}));
+            assert(bool(draw.linear_cell)==(scale>1));
+            if(scale>1) {
+                assert((*draw.linear_cell==std::array<std::uint16_t,4>{0,0,
+                    std::uint16_t(width-1),std::uint16_t(height-1)}));
                 for(unsigned i=0;i<2;++i) {
-                    assert(draw.vertices[i].u==before[i].u+4 && draw.vertices[i].v==before[i].v+4);
+                    assert(draw.vertices[i].u==before[i].u+8-8/scale &&
+                           draw.vertices[i].v==before[i].v+8-8/scale);
                     assert(draw.vertices[i].x==before[i].x && draw.vertices[i].y==before[i].y);
                 }
             }
@@ -444,9 +455,11 @@ static void benchmark_frames(bool captions,const char *output) {
     seed(true,640,448,false,35);
     decorate=captions;
     static std::vector<std::uint32_t> last_frame;
-    movie::native::submit_pixels.store(+[](Cpu&,unsigned,const at1_tim2_transfer::Upload&,
-                                          std::vector<std::uint32_t> &&pixels) {
-        last_frame=std::move(pixels);
+    movie::native::submit_pixels.store(+[](Cpu&,unsigned,movie::native::CompactPixels &&payload) {
+        assert(payload.valid());
+        last_frame=std::move(payload.words);
+        movie::native::expand_compact_pixels(last_frame,payload.width,payload.height,
+                                            payload.layout.width,payload.layout.height);
         return true;
     });
     Cpu c{};
@@ -474,6 +487,7 @@ int main(int argc,char **argv) {
     input.seekg(0x1000);input.read(reinterpret_cast<char *>(PS2_RAM+0x100000),9938616);
     assert(input);
     at1_tim2_transfer::submit.store(publish);at1_tim2_transfer::retire.store(retire);screen_source::submit.store(draw);
+    movie::native::submit_pixels.store(publish_owned);
     const std::string test=argv[2];
     if (argc==4) {
         if (test!="bench" && test!="bench-captions") return 2;

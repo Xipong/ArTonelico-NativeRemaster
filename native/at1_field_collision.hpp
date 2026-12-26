@@ -58,7 +58,7 @@ struct Surface {
     }
 };
 
-[[nodiscard]] inline float source_height_step(float step) {
+[[nodiscard]] inline constexpr float source_height_step(float step) {
     std::uint32_t status = 0;
     return std::bit_cast<float>(ps2::fp::ee::mul(status, std::bit_cast<std::uint32_t>(-step),
                                                 std::bit_cast<std::uint32_t>(kHeightUnit)));
@@ -70,10 +70,25 @@ struct Surface {
                                                 std::bit_cast<std::uint32_t>(kCellSize)));
 }
 
+namespace collision_detail {
+
+// Byte heights and their difference are in [-255, 255]. Produce the table
+// with the source multiplier, including its rounding and signed zero.
+inline constexpr auto authored_height = [] {
+    std::array<float, 511> heights{};
+    for (int step = -255; step <= 255; ++step) {
+        heights[step + 255] = source_height_step(float(step));
+    }
+    return heights;
+}();
+
+} // namespace collision_detail
+
 [[nodiscard]] inline Surface decode_surface(Record record) {
+    const auto& height = collision_detail::authored_height;
     return {static_cast<std::uint8_t>(record.shape()), static_cast<std::uint8_t>(record.collision_category()),
-            record.height0, record.height1, source_height_step(record.height0), source_height_step(record.height1),
-            source_height_step(int(record.height1) - int(record.height0)), Surface::make_plane(record)};
+            record.height0, record.height1, height[255u + record.height0], height[255u + record.height1],
+            height[255u + record.height1 - record.height0], Surface::make_plane(record)};
 }
 
 struct Cell {
@@ -99,14 +114,10 @@ namespace collision_source {
     return a <= b ? b - a < n : a - b < m;
 }
 
-[[nodiscard]] inline std::uint32_t read32(Bytes ram, std::size_t address) {
-    return ram.u32(static_cast<std::uint32_t>(address));
-}
-
 [[nodiscard]] inline Source identify(Bytes ram, std::uint32_t map) {
     if (!map || (map & 3u) || !has(ram, map, 20)) return {};
-    const auto header = read32(ram, map);
-    const auto cells = read32(ram, map + 12);
+    const auto header = ram.u32(map);
+    const auto cells = ram.u32(map + 12);
     const auto size = 8u * ((header >> 16) & 255u) * (header >> 24);
     if ((header & 0xFFFFu) == 0xFFFFu || !size || !cells || (cells & 3u) ||
         !has(ram, cells, size) || overlaps(cells, size, map, 20)) return {ram.identity(), header, 0};
@@ -138,7 +149,7 @@ public:
             auto& cell = field.cells_[index];
             cell.origin = {axis[index % field.width_], axis[index / field.width_]};
             if (!count) continue;
-            auto records = read32(ram, address + 4);
+            auto records = ram.u32(address + 4);
             if (!records || !has(ram, records, count * 3u) ||
                 overlaps(records, count * 3u, source.cells, cell_bytes) ||
                 overlaps(records, count * 3u, map, 20)) {

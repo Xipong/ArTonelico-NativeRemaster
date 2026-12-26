@@ -281,15 +281,64 @@ void repeated_relief() {
         }
         return Mesh{mesh};
     };
-    std::vector<Mesh> shapes{make(0,false,0),make(0,true,.25f),make(8,true,0)};
+    // The third strip touches vertex 1 of the first two but shares no edge.
+    std::vector<Mesh> shapes{make(0,false,0),make(0,true,.25f),make(1,true,0),make(8,true,0)};
+    // A repeat sampler is periodic on both sides of the unit tile. An
+    // integer UV translation must not change the seam admission proof, and
+    // a separate tile translation of either strip is still equivalent.
+    std::array<std::shared_ptr<const WorldGeometry>,2> positive;
+    for (const auto &[u,v] : std::array{std::pair{0.f,0.f},std::pair{-2.f,-2.f},
+                                       std::pair{-2.f,0.f},std::pair{0.f,-2.f}}) {
+        std::array<Mesh,2> shifted{make(0,false,0),make(0,true,.25f)};
+        for (auto &item:shifted) {
+            auto mesh=std::make_shared<WorldGeometry>(*item.geometry);
+            for (unsigned i=0;i<mesh->count;++i) {
+                mesh->vertices[i].uv[0]+=u;
+                mesh->vertices[i].uv[1]+=v;
+            }
+            item.geometry=std::move(mesh);
+        }
+        const auto untouched=shifted[0].geometry;
+        hip_scene::prepare_repeat_surface(std::span<Mesh>(shifted));
+        const auto &a=shifted[0].geometry->repeat_surface,&b=shifted[1].geometry->repeat_surface;
+        check(a && b,"integer-equivalent negative tile phase missed a repeat seam");
+        for (unsigned i=0;i<2;++i)
+            check(a->vertex(i).uv==b->vertex(i).uv && a->vertex(i).extra[0]==96 &&
+                  a->vertex(i).local==untouched->vertex(i).local,"negative phase repair changed common edge");
+        check(shifted[0].geometry->same_vertices(*untouched),"negative phase source chart changed");
+        if(!positive[0])positive={a,b};
+        else check(a->same_vertices(*positive[0]) && b->same_vertices(*positive[1]),
+                   "periodic source phase produced different raster vertices");
+        // Turning the mismatch into an exact integer phase must still retire
+        // the repaired chart; no smoothing when the original edge tiles.
+        shifted[1]=make(0,true,1);
+        auto whole=std::make_shared<WorldGeometry>(*shifted[1].geometry);
+        for (unsigned i=0;i<whole->count;++i) {
+            whole->vertices[i].uv[0]+=u;whole->vertices[i].uv[1]+=v;
+        }
+        shifted[1].geometry=std::move(whole);
+        hip_scene::prepare_repeat_surface(std::span<Mesh>(shifted));
+        check(!shifted[0].geometry->repeat_surface && !shifted[1].geometry->repeat_surface,
+              "an integer-equivalent seam was unnecessarily reprojected");
+    }
+    const auto point_only=shapes[2].geometry;
     const auto original=shapes.front().geometry;
     hip_scene::prepare_repeat_surface(std::span(shapes));
     const auto &left=shapes[0].geometry->repeat_surface,&right=shapes[1].geometry->repeat_surface;
-    check(left && right && !shapes[2].geometry->repeat_surface,"missed seam or changed disconnected mesh");
+    check(left && right && !shapes[3].geometry->repeat_surface,"missed seam or changed disconnected mesh");
+    check(shapes[2].geometry==point_only && !point_only->repeat_surface,
+          "point-only contact merged unrelated repeat surfaces");
     for(unsigned i=0;i<2;++i)
         check(left->vertex(i).uv==right->vertex(i).uv && left->vertex(i).extra[0]==96 &&
               left->vertex(i).local==original->vertex(i).local,"repeat edge split");
     check(original->vertex(0).extra[0]==128 && !original->repeat_surface,"source stream modified");
+    auto translucent=std::make_shared<WorldGeometry>(*point_only);
+    for(unsigned i=0;i<translucent->count;++i)translucent->vertices[i].extra[3]=64;
+    shapes[2].geometry=translucent;
+    hip_scene::prepare_repeat_surface(std::span(shapes));
+    check(shapes[0].geometry->repeat_surface && shapes[1].geometry->repeat_surface &&
+          shapes[2].geometry==translucent && !translucent->repeat_surface,
+          "unrelated translucent strip vetoed an opaque repeat edge");
     shapes[1]=make(0,true,1);
     hip_scene::prepare_repeat_surface(std::span(shapes));
     check(!shapes[0].geometry->repeat_surface && !shapes[1].geometry->repeat_surface,

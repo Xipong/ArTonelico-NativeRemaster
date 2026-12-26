@@ -37,14 +37,15 @@ void world_publication_reuse() {
         auto *entry=world.find(id);
         need(prior ? entry && entry->second.resource==prior : !entry,
              "reordered World publication must resolve its own instance and lifetime");
-        world.admit(id,entry).resource=resource;
+        world.publish_resource(world.admit(id,entry),resource);
     };
     publish({1,1},0,11);publish({1,2},0,22);
     for(unsigned i=3;i<256;++i)publish({1,i},0,100+i);
     publish({1,1},11,11);publish({1,2},22,23);
     publish({1,1},11,11);publish({2,2},0,42);
     publish({1,1},11,12);publish({2,2},42,43);publish({2,2},43,44);
-    world.retire({44,1});
+    const WorldRetirements release{44,1};
+    world.retire(WorldRetirementLookup(release));
     publish({1,1},12,12);publish({2,2},0,45);publish({1,2},23,23);
     world.clear();
     publish({1,1},0,22);
@@ -76,8 +77,9 @@ void world_retirement_boundaries() {
     batch.append(100,1,{7,50}); // overlap cannot postpone an explicit end
     batch.append(149,1,{7,20}); // exclusive end, outside the adjacent object
     batch.append(UINT32_MAX-1,4,{7,15});
-    need(batch.contains(UINT32_MAX) && !batch.contains(0),"release extending past 32 bits never wraps");
-    scene_world_retire(batch);
+    const WorldRetirementLookup lookup(batch);
+    need(lookup.contains(UINT32_MAX) && !lookup.contains(0),"release extending past 32 bits never wraps");
+    scene_world_retire(lookup);
     const auto &pending=std::get<OwnedScene::World>(scene->actions[0]);
     const auto &gap=std::get<OwnedScene::World>(scene->actions[1]);
     need(sealed.select(39).node && !sealed.select(40).node && sealed.select(40,true).node,

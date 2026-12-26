@@ -22,7 +22,6 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 import build_native_labels as labels
-import build_native_labels as hook
 from native_fixture_build import NativeProgram, WARNINGS, SANITIZERS
 
 
@@ -35,7 +34,7 @@ test_circular_caption_coverage = NativeProgram(
 
 def caption_consumer(elf,out):
     p,digest=labels.profile()
-    (out/'caption_source_binding.hpp').write_text(hook.binding_header(elf.read_bytes(),p,digest))
+    (out/'caption_source_binding.hpp').write_text(labels.binding_header(elf.read_bytes(),p,digest))
     binary=out/'caption-test'
     command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g','-Wall','-Wextra','-Werror',
         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer','-no-pie',
@@ -78,6 +77,32 @@ def test_caption_native_consumer_with_minimal_catalog(tmp_path):
                        check=True,timeout=30)
 
 
+def test_authored_sibling_and_mask_reach_the_native_draw(tmp_path):
+    import pytest
+    elf=Path(os.environ.get('AT1_ELF',ROOT/'game-data/boot.elf'))
+    if not elf.is_file():pytest.skip('requires authenticated source ELF')
+    profile,digest=labels.profile()
+    assets={a['id']:a for a in labels.load(ROOT/'localization/ru-opening/menu-labels.json')['assets']}
+    rows=[]
+    for src in profile['labels']:
+        asset=assets[src['asset_id']]
+        region=next(r for r in asset['text_regions'] if (r['ja'],r['rect'])==(src['ja'],src['rect']))
+        text,fields,layout=labels.caption_fields(region,src,asset)
+        raw=text.encode()
+        rows.append(labels.CAPTION_ROW.pack(1,layout,int(src['sprite'],16),*fields,len(raw))+raw)
+    font=labels.FONT_FILE.read_bytes()
+    body=labels.HEADER.pack(labels.MAGIC,bytes.fromhex(profile['elf_sha256']),bytes.fromhex(digest),
+                            len(rows),len(font))+font+b''.join(rows)
+    catalog=tmp_path/'authored.at1labels'
+    catalog.write_bytes(body+struct.pack('<I',zlib.crc32(body)))
+    binary,_=caption_consumer(elf,tmp_path)
+    env=os.environ|{'PS2_AT1_NATIVE_LABELS':str(catalog),'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'}
+    # Native packet fixtures use authenticated stock widgets and texture
+    # descriptors. Only catalog assembly is synthetic (no private RPK).
+    for mode in ('status','extra'):
+        subprocess.run([binary,elf,mode],env=env,check=True,timeout=30)
+
+
 class CaptionFontTests(unittest.TestCase):
     def test_menu_only_sizes_keep_shared_pc_and_battle_font(self):
         # Exercise the real recipe compiler with the retail source/font
@@ -114,10 +139,20 @@ class CaptionFontTests(unittest.TestCase):
         self.assertEqual((text,values,layout),('Справка',(24,24,0,0,*source['size']),0))
         page=next(row for row in labels.profile()[0]['labels'] if row['ja']=='Page')
         full=dict(ja='Page',rect=page['rect'],ru='Страница',native_preset=labels.PRESET,
-                  native_layout='item-page-left',align='right',font_size=14,minimum_font_size=14)
+                  native_layout='before-sibling',align='right',font_size=14,minimum_font_size=14)
         self.assertEqual(labels.caption_fields(full,page,{}),('Страница',(14,14,2,0,80,15),2))
         with self.assertRaises(ValueError): labels.caption_fields(full,source,{})
         with self.assertRaises(ValueError): labels.caption_fields(dict(full,align='left'),page,{})
+        # Geometry belongs to the bound source, not a particular word, paint
+        # style, sprite address, or a built-in Page width.
+        other = dict(source, sibling_anchor=dict(owner='item_sheet_counter', width=102, gap=5))
+        self.assertEqual(labels.caption_fields(full,other,{})[1][-2:],(102,source['size'][1]))
+        for anchor in (dict(owner='unbound',width=80,gap=3),
+                       dict(owner='item_sheet_counter',width=0,gap=3),
+                       dict(owner='item_sheet_counter',width=80,gap=17)):
+            with self.subTest(anchor=anchor), self.assertRaises(ValueError):
+                labels.caption_fields(full,dict(page,sibling_anchor=anchor),{})
+
         r.pop('native_preset')
         with self.assertRaises(ValueError): labels.caption_fields(r,source,{})
         r['native_preset'] = labels.PRESET
@@ -125,6 +160,13 @@ class CaptionFontTests(unittest.TestCase):
                       dict(stroke_width=1),dict(letter_spacing=1),dict(minimum_font_size=25),dict(ru='\nСправка')]:
             with self.subTest(patch=patch), self.assertRaises(ValueError):
                 labels.caption_fields(dict(r,**patch),source,{})
+
+    def test_authored_tint_masks_do_not_change_outlined_captions(self):
+        rows = {r['sprite']:r for r in labels.profile()[0]['labels']}
+        self.assertEqual({addr for addr,r in rows.items() if r.get('paint') == 'tint-mask'},
+                         {'00411e0c','00411e84'})
+        self.assertEqual(rows['004119e4']['paint'],'status-neutral')
+        self.assertEqual(labels.CAPTION_ROLES['tint-mask'],labels.CAPTION_ROLES['status-neutral'])
 
     def test_shipped_heading_roles(self):
         profile,_=labels.profile()
@@ -206,7 +248,7 @@ class CaptionFontTests(unittest.TestCase):
             # A valid older caption package still uses the original 44×15.
             short_recipe=json.loads(recipes.read_text())
             page=next(region for asset in short_recipe['assets'] for region in asset['text_regions']
-                      if region.get('native_layout')=='item-page-left')
+                      if region.get('native_layout')=='before-sibling')
             page.pop('native_layout')
             page['ru']='Стр.'
             path=out/'short.json'

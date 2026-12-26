@@ -54,6 +54,88 @@ from export_native_text_edits import story_rows
 
 
 class NativeOpeningPayloadTests(unittest.TestCase):
+    def test_full_campaign_shared_pool_windows(self):
+        # Compile from the current authored sources, not a retained opening
+        # package, a truncated prefix or a synthetic replacement catalog.
+        if PRIVATE is None or not all((PRIVATE/'retail-files'/name).is_file()
+                                     for name in ('SLPS_256.04', 'RPK.BIN')):
+            self.skipTest('explicit AT1_PRIVATE_ROOT with retail sources required')
+        if not COMPILER.is_file():
+            self.skipTest('Windows compiler required through WINDOWS_CXX, AT1_WINDOWS_CXX or AT1_SDK_ROOT')
+        self.assertIn('AGENT_OUT_DIR', os.environ, 'run through agent-storage')
+        out = Path(os.environ['AGENT_OUT_DIR'])/'campaign-shared-pool'
+        out.mkdir(exist_ok=False)
+        source = PRIVATE/'retail-files'
+        authored = PROJECT/'localization/ru-campaign'
+        compiled = command([sys.executable, PROJECT/'tools/compile_campaign_targets.py',
+                            '--source', source, '--targets', authored, '--out', out])
+        report = json.loads(compiled.stdout)
+        story_path, ui_path = out/'story.at1ru', out/'ui.at1ui'
+        wire = ui_path.read_bytes()
+        self.assertEqual(hashlib.sha256(wire).hexdigest(), report['ui_sha256'])
+        self.assertEqual(digest(story_path), report['story_sha256'])
+        rows, = struct.unpack_from('<I', wire, 40)
+        self.assertGreater(rows, 8192, 'exercise the campaign beyond the historical limit')
+        self.assertEqual(rows, report['ui_rows'])
+        ids, templates, pos = set(), 0, 44
+        for _ in range(rows):
+            offset, ns, nt, flags = struct.unpack_from('<4I', wire, pos)
+            key = f'SLPS_256.04:ui/cstr/{offset:08x}'
+            self.assertNotIn(key, ids)
+            ids.add(key)
+            templates += bool(flags)
+            pos += 16 + ns + nt
+        self.assertEqual(pos, len(wire))
+        authored_ids = set(ui.load_json(authored/'ui.targets.json')['targets'])
+        self.assertLessEqual(authored_ids, ids)
+        self.assertEqual(len(ids), rows)
+        elf = (source/'SLPS_256.04').read_bytes()
+        unchanged, _ = ui.edit_package(elf, wire, {
+            'base_sha256': report['ui_sha256'], 'targets': {}})
+        self.assertEqual(unchanged, wire, 'full campaign no-op editing must preserve every wire row')
+        counts = collections.Counter(is_choice for _, _, _, is_choice in story_rows(story_path.read_bytes()))
+        runtime = PROJECT/'upstream/runtime/runtime/include'
+        env = windows_env(out)
+        exe = out/'native-campaign-pool.exe'
+        command([COMPILER, '-std=c++20', '-O1', '-g0', '-static', '-Wall', '-Wextra',
+                 '-Wno-deprecated-declarations', '-I'+winpath(PROJECT/'native'), '-I'+winpath(runtime),
+                 winpath(PROJECT/'tests/native_opening_payload_test.cpp'),
+                 winpath(PROJECT/'native/at1_font_raster.cpp'),
+                 *(winpath(p) for p in ui_text_sources(PROJECT)),
+                 winpath(PROJECT/'native/at1_name_text.cpp'), winpath(PROJECT/'native/at1_story_controls.cpp'),
+                 '-lgdi32', '-lbcrypt', '-o', winpath(exe)], env=env)
+        exe.chmod(0o700)
+        native = subprocess.run(list(map(str, [exe, 'campaign-pool', winpath(story_path), winpath(ui_path),
+                                winpath(source/'SLPS_256.04'), winpath(source/'RPK.BIN'), winpath(FONT),
+                                counts[False], counts[True], rows, templates])),
+                                capture_output=True, text=True, encoding='utf-8', errors='replace',
+                                timeout=600, env=env)
+        (out/'native-result.txt').write_text(native.stdout + native.stderr, encoding='utf-8')
+        self.assertEqual(native.returncode, 0, native.stdout + native.stderr)
+        cases = [json.loads(line) for line in native.stdout.splitlines() if line.startswith('{')]
+        pools = [case for case in cases if case['case'] == 'campaign_shared_pool']
+        self.assertEqual(len(pools), 1)
+        pool = pools[0]
+        self.assertEqual((pool['ui_rows'], pool['direct_rows'], pool['templates']),
+                         (rows, rows-templates, templates))
+        self.assertEqual(pool['flow_bytes'], 8*4096)
+        self.assertEqual(pool['name_bytes'], 0)
+        self.assertEqual(pool['dialogue_scratch_bytes'], 5*4112)
+        components = ('story_bytes', 'static_ui_bytes', 'help_bytes', 'flow_bytes',
+                      'name_bytes', 'alignment_bytes', 'dialogue_scratch_bytes')
+        self.assertEqual(pool['allocated_bytes'], sum(pool[key] for key in components))
+        self.assertEqual(pool['remaining_bytes'], (4 << 20) - pool['allocated_bytes'])
+        self.assertGreaterEqual(pool['remaining_bytes'], 0)
+        self.assertEqual(pool['heap_allocations'], 1)
+        self.assertTrue(pool['all_ui_rows_read_back'])
+        self.assertTrue(pool['budget_refusal_without_mutation'])
+        self.assertTrue(pool['controlled_heap'])
+        (out/'receipt.json').write_text(json.dumps({
+            'compiler_report': report, 'ui_package_bytes': len(wire), 'pool': pool,
+            'scope': 'full authored story/UI, production Windows font and cold text admission; controlled guest allocator, not a game boot',
+        }, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
+        print(json.dumps(pool, sort_keys=True))
+
     def test_retained_full_opening_native_windows(self):
         if PRIVATE is None or not all((PRIVATE / name).is_file() for name in (
                 'retail-files/SLPS_256.04', 'retail-files/RPK.BIN', 'localization/retail-catalog.json',
@@ -132,7 +214,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
             self.assertEqual(CANONICAL_UI.stat().st_size, 18428)
             self.assertEqual(digest(CANONICAL_UI), EXPECTED_UI)
             self.assertEqual(ui_bytes, CANONICAL_UI.read_bytes())
-            receipt['story'] = {'size': len(payload), 'sha256': EXPECTED_STORY, 'version': 3,
+            receipt['story'] = {'size': len(payload), 'sha256': EXPECTED_STORY, 'version': 4,
                                 'authored_records': 1405, 'targets': 1404, 'dialogues': 1256, 'choices': 148,
                                 'source_validated_noops': noops, 'all_emitted_editorial_bytes_match_canonical_lowering': True,
                                 'compile_stdout': compile_result.stdout.strip()}

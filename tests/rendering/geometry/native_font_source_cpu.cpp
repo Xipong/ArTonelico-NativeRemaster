@@ -20,7 +20,7 @@ namespace {
 constexpr unsigned queue=0x1700000,packet=0x1710000,source=0x1720000,font=0x1730000,stack=0x1e00000;
 constexpr unsigned returned=0x12345678;
 std::vector<screen_source::Draw> draws;
-unsigned checks{},rng_calls{},cases{};
+unsigned checks{},rng_calls{},cases{},parts_finished{},remaining_parts{};
 void check(bool value,const char *why){++checks;if(!value)throw std::runtime_error(why);}
 void test_callee(Cpu &,unsigned);
 #include "font_aot.inc"
@@ -63,7 +63,7 @@ int main(int argc,char **argv){try{
     screen_source::submit.store(+[](Cpu&,const screen_source::Draw &draw){draws.push_back(draw);return true;});
     st64(at1_glyph_cache::descriptor+32,20ull<<20);
     st32(0xa7a798,0x89abcdef);
-    for(unsigned count:{0u,1u,7u,127u})for(unsigned scale:{37u,100u,163u})for(bool lines:{false,true}) {
+    for(unsigned count:{0u,1u,2u,3u,7u,127u})for(unsigned scale:{37u,100u,163u})for(bool lines:{false,true}) {
         std::fill(g_ram+source,g_ram+source+2100,0);
         st32(source,32);st32(source+4,91);st32(source+8,177);st32(source+12,63);
         st16(source+60,scale);st16(source+62,scale+13);
@@ -76,6 +76,24 @@ int main(int argc,char **argv){try{
         auto value=cpu();st32(source+2096,count);native_glyphs(value);
         check(value.pc==old.pc && value.r[29].d[0]==old.r[29].d[0] && value.r[2].d[0]==old.r[2].d[0] && ld32(source+2096)==0,"glyph continuation/count");
         textured(count);++cases;
+        // The optional ordered sink sees the same retail rectangles at each
+        // source position, with a decrementing continuation and final seal.
+        static const screen_source::RectangleParts parts{
+            +[](Cpu&,const screen_source::Draw &draw,unsigned remaining) {
+                check(remaining && remaining==remaining_parts--,"glyph part order");
+                draws.push_back(draw);return true;
+            },
+            +[]() noexcept {++parts_finished;}
+        };
+        screen_source::rectangle_parts.store(&parts);
+        remaining_parts=count>2 ? count : 0u;
+        const auto sealed=parts_finished;
+        value=cpu();st32(source+2096,count);native_glyphs(value);
+        check(!remaining_parts && parts_finished==sealed+(count>2 ? 1u : 0u),"glyph part seal");
+        check(value.pc==old.pc && value.r[29].d[0]==old.r[29].d[0] &&
+              value.r[2].d[0]==old.r[2].d[0] && ld32(source+2096)==0,"grouped glyph continuation/count");
+        textured(count);++cases;
+        screen_source::rectangle_parts.store(nullptr);
     }
     // Both positive non-integer scales and signed/large inputs execute the
     // retail conversion oracle; no host floating-point cast defines it.

@@ -44,6 +44,7 @@ constexpr ModelSource portrait_code{0x18bb2c,0x54,0xf4108ad7u,Proof::portrait};
 constexpr ModelSource encounter_tint_code{0x11660c,0x5c,0x5e744ab7u,Proof::encounter_tint};
 constexpr ModelSource encounter_layout_code{0x118b58,0x30,0xda0ee52du,Proof::encounter_layout};
 constexpr ModelSource field_menu_encounter_code{0x2bf62c,0x18,0x6f1700b6u,Proof::encounter_layout};
+constexpr ModelSource ordinary_field_footer_code{0x2bf64c,0x18,0x3b74e79bu,Proof::camp_footer};
 constexpr unsigned encounter_tail_frame_bytes=2384;
 constexpr ModelSource actor_projector_spans[]{
     {0x127a88,0x34,0x129902c6}, {0x127abc,0xd1c,0x24e95b9d},
@@ -53,7 +54,7 @@ constexpr ModelSource actor_projector_spans[]{
 static_assert([] {
     for (const auto span:actor_projector_spans)
         if (!source_memory_revision::covers_code(span.proof,span.address,span.size)) return false;
-    for (const auto span:{portrait_code,encounter_tint_code,encounter_layout_code,field_menu_encounter_code})
+    for (const auto span:{portrait_code,encounter_tint_code,encounter_layout_code,field_menu_encounter_code,ordinary_field_footer_code})
         if (!source_memory_revision::covers_code(span.proof,span.address,span.size)) return false;
     return true;
 }());
@@ -493,6 +494,7 @@ bool result_pane_text(const Cpu &c,unsigned root) noexcept {
     switch(ld64(sp+root)) {
     case 0x322e28:return ld32(0x322e20)==0x0c0458ec; // Money panel
     case 0x322ef8:return ld32(0x322ef0)==0x0c0458ec; // Party + EXP
+    case 0x323098:return ld32(0x323090)==0x0c0458ec; // Lower statistics panel
     case 0x323e8c:return ld32(0x323e84)==0x0c0458ec; // Item reward list
     default:return false;
     }
@@ -571,21 +573,30 @@ bool classic_camp_encounter(std::uint32_t wrapper_stack) noexcept {
 }
 
 constexpr unsigned camp_footer_list=0x418500, camp_footer_tile=0x4120a4;
-constexpr unsigned camp_footer_frame_bytes=2384;
+constexpr unsigned field_footer_frame_bytes=2384;
+enum class FieldFooter { none, camp, menu };
 
-// 2BF63C -> 2C5570 -> 11E3D4 -> 11E444 -> 119060 -> 1163B0 -> 116588.
-// The same footer descriptor table also serves shops and other menus.
-bool camp_footer_stack(std::uint32_t sp) noexcept {
+// The two native field-menu states share the retail footer widget:
+// 2BF63C (camp) or 2BF65C (ordinary) -> 2C5570 -> 11E3D4 -> 11E444 ->
+// 119060 -> 1163B0 -> 116588. Shops also share the table, not this caller.
+FieldFooter field_footer(std::uint32_t sp) noexcept {
     constexpr unsigned footer_offset=44676, menu_bytes=44848;
-    if(!stack_fits(sp,camp_footer_frame_bytes+menu_bytes) || ld64(sp+2216)!=0x1163f4 ||
+    if(!stack_fits(sp,field_footer_frame_bytes+menu_bytes) || ld64(sp+2216)!=0x1163f4 ||
        ld64(sp+2256)!=0x11907c || ld64(sp+2272)!=0x11e4e8 || ld64(sp+2304)!=0x11e430 ||
-       ld64(sp+2336)!=0x2c5678 || ld64(sp+2368)!=0x2bf644)return false;
-    const auto footer=sp+camp_footer_frame_bytes+footer_offset;
+       ld64(sp+2336)!=0x2c5678)return FieldFooter::none;
+    const auto footer=sp+field_footer_frame_bytes+footer_offset;
     if(ld64(sp+2320)!=footer || ld32(footer)!=camp_footer_list || ld32(footer+96)!=1 ||
        ld32(footer+72)!=0 || ld32(footer+76)!=404 ||
-       (ld32(footer+100)!=1 && !ld32(footer+104)))return false;
-    static source_memory_revision::CachedCheck witness;
-    return match_model_source(field_menu_encounter_code,witness);
+       (ld32(footer+100)!=1 && !ld32(footer+104)))return FieldFooter::none;
+    static source_memory_revision::CachedCheck camp, menu;
+    switch(ld64(sp+2368)) {
+    case 0x2bf644:
+        return match_model_source(field_menu_encounter_code,camp)?FieldFooter::camp:FieldFooter::none;
+    case 0x2bf664:
+        return match_model_source(ordinary_field_footer_code,menu)?FieldFooter::menu:FieldFooter::none;
+    default:
+        return FieldFooter::none;
+    }
 }
 
 bool title_sprite(std::uint32_t sp, std::uint32_t record, std::uint32_t sprite) noexcept {
@@ -1421,10 +1432,12 @@ std::optional<screen_source::Draw> extend_menu_backdrop(const Cpu &c,const scree
     if(tile==std::end(menu_backdrop_edges) || !stack_fits(sp,2456) ||
        type0_descriptor(sp)!=tile->descriptor || ld64(sp+2312)!=0x1163f4 ||
        ld64(sp+2352)!=0x11907c || ld64(sp+2368)!=0x2bf88c)return {};
-    // Items draws 2BF828 directly. The Main wrapper has a second caller
-    // for the fade; match the steady menu's return above the wrapper too.
+    // Items and Help submit the same complete menu atlas directly.
+    // The Main wrapper also has an opening caller; admit only the settled
+    // menu, so the side panel never borrows moving/fading source tiles.
     const auto caller=ld64(sp+2432);
-    if(caller!=0x2c494c && !(caller==0x2bef44 && ld64(sp+2448)==0x2bf654))return {};
+    if(caller!=0x2c494c && caller!=0x2ccc30 &&
+       !(caller==0x2bef44 && ld64(sp+2448)==0x2bf654))return {};
     const auto descriptor=tile->descriptor;
     const auto image=at1_texture_manager::descriptors+tile->texture*at1_texture_manager::stride;
     if(ld32(descriptor)!=sprite || ld32(descriptor+8) || ld32(descriptor+12) ||
@@ -1442,13 +1455,19 @@ std::optional<screen_source::Draw> extend_menu_backdrop(const Cpu &c,const scree
     const auto fixed=left?std::floor(outer):std::ceil(outer);
     if(fixed<0 || fixed>65535)return {};
 
-    // Keep the entire authored chart and its local material. Continue the
-    // outermost texel column, keeping the tile's original V mapping.
+    // These are background-only tiles, not a composited menu image. Reflect
+    // a bounded strip of their chart so high-frequency detail does not drag
+    // one texel across each scanline. Use the same span for every tile: a
+    // narrow tile must not change sampling at a horizontal join.
+    constexpr auto safe_columns=90u;
+    const auto distance=left?a.x-unsigned(fixed):unsigned(fixed)-b.x;
+    const auto span=std::min(distance,safe_columns*units);
     auto edge=draw;
     edge.hud.reset();
     edge.vertices[0].x=left?unsigned(fixed):b.x;
     edge.vertices[1].x=left?a.x:unsigned(fixed);
-    edge.vertices[0].u=edge.vertices[1].u=left?a.u:b.u-units;
+    edge.vertices[0].u=left?a.u+span:b.u-units;
+    edge.vertices[1].u=left?a.u:b.u-units-span;
     return edge;
 }
 
@@ -1573,8 +1592,10 @@ std::uint64_t Patch::camp_timer_x(const Cpu &c) noexcept {
     const auto scale=::at1::camera::active_x_scale();
     const auto sp=c.r[29].w[0];
     constexpr unsigned origin=coord::gs_origin_x*coord::gs_units;
-    if(!compose_ui() || scale>=1.f || scale<=0.f || x!=origin || c.r[31].d[0]!=0x1163f4 ||
-       !camp_footer_stack(sp))return x;
+    if(!compose_ui() || scale>=1.f || scale<=0.f || x!=origin || c.r[31].d[0]!=0x1163f4)
+        return x;
+    const auto footer=field_footer(sp);
+    if(footer==FieldFooter::none)return x;
     constexpr unsigned positions[]{448,576,588,600,612};
     constexpr unsigned resources[]{0xc265b0,0x40ce90,0x40cf94,0x40ce90,0x40ce90};
     static source_memory_revision::CachedCheck witness;
@@ -1591,19 +1612,20 @@ std::uint64_t Patch::camp_timer_x(const Cpu &c) noexcept {
     // art. Both coordinates are expressed in the same authored UI chart.
     using coord::Anchor;
     constexpr double gauge_left=436, gap=16, last_digit_end=624;
+    const auto right_extension=coord::original_x(coord::width,Anchor::center,scale)-coord::width;
     const auto gauge_edge=coord::wide_x(gauge_left,Anchor::right,scale);
-    const auto room=coord::original_x(gauge_edge,Anchor::center,scale)-gap-last_digit_end;
-    const auto offset=std::clamp(room,-300.0,0.0);
+    const auto gauge_limit=coord::original_x(gauge_edge,Anchor::center,scale)-gap-last_digit_end;
+    const auto offset=footer==FieldFooter::camp ? std::clamp(gauge_limit,-300.0,0.0) : right_extension;
     return std::uint64_t(std::int64_t(x)+coord::floor_fixed(offset*coord::gs_units));
 }
 
 namespace {
-void spread_camp_footer(const Cpu &c,screen_source::Draw &draw) noexcept {
+void spread_field_footer(const Cpu &c,screen_source::Draw &draw) noexcept {
     namespace coord=::at1::ui_coordinates::source;
     const auto scale=::at1::camera::active_x_scale();
     const auto sp=c.r[29].w[0];
-    if(scale>=1.f || scale<=0.f || !stack_fits(sp,camp_footer_frame_bytes+80) ||
-       ld64(sp+64)!=0x116940 || ld64(sp+40)!=camp_footer_list || !camp_footer_stack(sp+80) ||
+    if(scale>=1.f || scale<=0.f || !stack_fits(sp,field_footer_frame_bytes+80) ||
+       ld64(sp+64)!=0x116940 || ld64(sp+40)!=camp_footer_list || field_footer(sp+80)==FieldFooter::none ||
        ld32(camp_footer_list)!=camp_footer_tile || ld32(camp_footer_list+12)!=5 ||
        ld32(camp_footer_list+16)!=coord::width || ld32(camp_footer_list+20)!=44)return;
     constexpr unsigned x0=coord::gs_origin_x*coord::gs_units, x1=(coord::gs_origin_x+coord::width)*coord::gs_units;
@@ -1642,7 +1664,7 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
     if(draw.count!=2)return;
     if(result_pane_sprite(sprite,draw) || (kind==0 && c.r[31].w[0]==0x114a70 &&
        result_pane_text(c,2352)))draw.projection=screen_source::Projection::source_right_edge;
-    if(kind==6 && sprite==camp_footer_tile && compose_ui())spread_camp_footer(c,draw);
+    if(kind==6 && sprite==camp_footer_tile && compose_ui())spread_field_footer(c,draw);
     namespace title=at1_title_captions;
     if(kind==0 && sprite>=title::first_sprite &&
        sprite<title::first_sprite+title::captions.size()*title::sprite_stride &&
@@ -1736,6 +1758,12 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
     if(kind==0 || kind==3)portrait_draw(c,kind,draw);
     if(kind==0 || kind==1)at1_battle_hud::record_party_sprite(c,kind==1,draw);
     if(kind==6)at1_battle_hud::record_burst_fill(c,draw);
+    if(wide && at1_battle_hud::place_burst_gauge(c,kind,sprite,draw) && draw.hud) {
+        for(unsigned i=0;i<2;++i) {
+            auto &proof=i ? draw.hud->second : draw.hud->first;
+            proof.original=proof.actual=at1_ui_screen::xyz(draw.vertices[i]);
+        }
+    }
 }
 void Patch::result_leaf_aperture(const Cpu &c,screen_source::Primitive &draw) noexcept {
     if(draw.projection!=screen_source::Projection::scene || draw.count!=2 ||

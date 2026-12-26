@@ -47,9 +47,15 @@ void copied_dialogue(Cpu &c) {
     const auto source=c.r[30].w[0];auto i=find_source(source);
     Bytes jp,ru;
     if(i==state.targets.size())i=take_pickup_copy(c,source,jp,ru);
+    // Both item producers can return card labels with protected # runs.
+    // Share only the layout grammar after consuming their independent proofs.
+    if(i==state.targets.size())i=take_receipt_copy(c,source,jp,ru);
     const auto origin=i<state.targets.size() && !jp.empty()?at1_text::CopyOrigin::field_pickup:
         at1_text::save_console_wordmark_source(source)?at1_text::CopyOrigin::save_status:at1_text::CopyOrigin::elf_ui;
     if(i==state.targets.size())i=take_recipe_copy(c,source,jp,ru);
+    if(i==state.targets.size())i=take_salon_price(c,source,jp,ru);
+    if(i==state.targets.size())i=take_procurement_copy(c,source,jp,ru);
+    if(i==state.targets.size())i=take_learned_skills(c,source,jp,ru);
     if(i==state.targets.size() || state.targets[i].external || (state.targets[i].format && jp.empty()))return;
     auto &t=state.targets[i];
     const auto &original=t.format?jp:t.original,&replacement=t.format?ru:t.target;
@@ -346,9 +352,8 @@ bool dialogue_glyph(Cpu &c) {
     }
     auto y=ld32(frame+20);
     if(ld16(text+48))y+=ld16(text+130+line*2)-ld16(text+24)*scale/100;
-    const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
-    st16(next,rgb(ld32(frame))|(rgb(ld32(frame+4))<<8));
-    st16(next+2,rgb(ld32(frame+8))|(std::min(128u,ld32(frame+12))<<8));
+    st16(next,retail_rgb(ld32(frame))|(retail_rgb(ld32(frame+4))<<8));
+    st16(next+2,retail_rgb(ld32(frame+8))|(std::min(128u,ld32(frame+12))<<8));
     st16(next+4,ld32(frame+16));st16(next+6,y);
     st16(next+8,std::uint16_t(ld8(p)*256u+ld8(p+1)));
     st32(frame+dialogue_count,count+1);

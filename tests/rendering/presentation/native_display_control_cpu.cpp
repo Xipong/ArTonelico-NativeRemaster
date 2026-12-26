@@ -1,3 +1,4 @@
+#include "../../fixtures/retail_ee_image.hpp"
 #include "../../fixtures/ram_probe.hpp"
 #include "at1_texture_manager.hpp"
 #include "at1_display_resources.hpp"
@@ -10,6 +11,7 @@
 #include "at1_native_capture_source.hpp"
 #include "at1_scene_epoch.hpp"
 #include "at1_screen_source.hpp"
+#include "at1_screen_rect_run.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_battle_pointer.hpp"
@@ -53,8 +55,6 @@
 namespace ps2 {
 Options g_options{};
 
-#ifdef AT1_RETAIL_EFFECT_LEAF
-#endif
 std::uint64_t fixture_frame=1;
 std::uint64_t frame_count(){return fixture_frame;}
 std::uint64_t now(){return fixture_frame*(kEeClock/60);}
@@ -227,9 +227,9 @@ bool publish_image_step(const at1_tim2_transfer::Upload &upload,std::vector<std:
 // Reject unexpected work instead of simulating a renderer operation.
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &){std::abort();}
 std::vector<WorldRetirements> world_retirements;
-void retire_world_geometry(const WorldRetirements &batch) {
+void retire_world_geometry(const WorldRetirementLookup &lookup) {
     assert(observe_model_cameras);
-    world_retirements.push_back(batch);
+    world_retirements.push_back(lookup.ordered());
 }
 bool check_pending_backdrop{};
 unsigned pending_bands{},pending_surfaces{};
@@ -527,6 +527,65 @@ void scene_residency(unsigned interval=0) {
     assert(gpu::drawn.frame==ticks+4 && gpu::world_calls==3*objects*rows);
 }
 
+void rectangle_parts_scene() {
+    auto &ring=start_emulation(64,true);
+    ring.use_live_scene();
+    reset_source_timeline(fixture_frame);
+    display::Owner owner;
+    owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
+    std::vector<std::uint64_t> screen;
+    gpu::effect_raster_order=&screen;
+    const auto *parts=screen_source::rectangle_parts.load();
+    auto quad=screen_source::Draw{};
+    quad.count=2;quad.textured=quad.blend=true;quad.material.second_context=false;
+    quad.texture={0x91400000,{0x10000,0,0},{{0x10000,1,3},0,16}};
+    quad.vertices[0]={1728*16,1824*16,0,0x80808080u,8,24};
+    quad.vertices[1]={1760*16,1840*16,0,0x80808080u,520,280};
+    for(unsigned n=1;n<=4;++n) {
+        queue::role()=queue::Role::Emulation;
+        fixture_frame=n;
+        publish(owner.turn(n,{true,0x80000000u+n,0}));
+        assert(ring.writing_scene());
+        auto material=scene_source::WorldMaterial{};
+        material.values.fields=scene_source::WorldMaterialGlobals::fog_color;
+        material.values.fog_color_value=n;
+        publish(material);
+        const auto first=ring.producer_work_end();
+        for(unsigned i=0;i<5;++i)assert(parts->part(ee,quad,5-i));
+        parts->finish();
+        // Live-bank sprite table, not a new ordered FIFO marker per glyph.
+        assert(ring.producer_work_end()==first && ring.writing_scene());
+        if(n==4) {
+            // Real live mode can require ordered FIFO after an observer
+            // invalidates both banks. That same path must support runs.
+            ring.observe_scene();
+            assert(!ring.writing_scene());
+            material.values.fog_color_value=79;
+            publish(material);
+            const auto prior=ring.producer_work_end();
+            for(unsigned i=0;i<5;++i)assert(parts->part(ee,quad,5-i));
+            parts->finish();
+            assert(ring.producer_work_end()==prior);
+        }
+        ps2::post_present();
+        ps2::renderer::vblank();
+        assert(ps2::pin_latest_scene()==n);
+        auto result=Rendered::busy;
+        while(result==Rendered::busy)
+            result=ps2::renderer::render_pending(true,[](const DisplayPicture &){},1000,{n,false});
+        assert(result==Rendered::presented);
+    }
+    assert(source::scene_reuse.sprites>=10);
+    drain_commands();
+    assert(ring.empty());
+    // Four live writers plus the ordered continuation of the fourth, exact
+    // material inheritance after the dependency transition.
+    assert(screen.size()==25);
+    for(unsigned i=0;i<20;++i)assert(screen[i]==1+i/5);
+    for(unsigned i=20;i<25;++i)assert(screen[i]==79);
+    gpu::effect_raster_order=nullptr;
+}
+
 void writer_dependencies() {
     auto &ring=start_emulation(4,true);
     ring.use_live_scene();
@@ -679,7 +738,7 @@ void latest_scene(bool exact) {
     assert(gpu::presented_source.token==6 && gpu::scanned.native_color==resources->colors[1].value);
     assert(gpu::retirements.size()==6 && callbacks==(exact?6u:1u));
     std::printf("ticks=6 world=%u screen=%zu publications=%u replaced=%llu\n",
-        gpu::world_calls,screen.size(),callbacks,static_cast<unsigned long long>(source::replaced_turns));
+        gpu::world_calls,screen.size(),gpu::publications,static_cast<unsigned long long>(source::replaced_turns));
     if(exact)return;
     // No full overwrite can be inferred through a partial turn or RGB reader.
     tick(8,false);
@@ -786,11 +845,9 @@ void retail_plain(Cpu &c) {
 }
 void retail_effect_batch() {
     namespace cut=at1_effect_graph_cut;
-    std::ifstream input(std::getenv("AT1_ELF"),std::ios::binary);
-    std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
-    constexpr unsigned offset=0x1000,size=9938616,base=0x100000;
-    assert(elf.size()>=offset+size);
-    std::memcpy(g_ram+base,elf.data()+offset,size);
+    const auto *elf_path=std::getenv("AT1_ELF");
+    if (!elf_path) throw std::runtime_error("AT1_ELF required");
+    ee_fixture::load_retail_payload(elf_path,g_ram);
     source_memory_revision::replace_ram(g_ram);
     auto &display=at1_display_source::owner;
     display.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
@@ -2084,7 +2141,7 @@ void model_batch_contract() {
     batch.append(9,{},{});
     batch.append(10,{},material);
     batch.append(11,{},material);
-    assert(batch.size()==4 && batch.spans().size()==3 && batch.has_material_only() && batch.has_geometry());
+    assert(batch.size()==4 && batch.spans().size()==3 && batch.has_geometry());
     assert(batch[0].material==material && !batch[1].material && batch[2].material_only && !batch[3].material_only);
     for(unsigned i=0;i<batch.size();++i) {
         const auto draw=batch[i];
@@ -2669,18 +2726,26 @@ void retained_with_pending_direct_block() {
     assert(gpu::retained_draws[512][2]==4 && gpu::retained_draws[513][0]==900 && gpu::retained_draws[513][2]==5);
 }
 
+auto placement_part() {
+    auto geometry = std::make_shared<scene_source::WorldGeometry>();
+    geometry->revision = 1;
+    geometry->count = 3;
+    geometry->topology = scene_source::WorldTopology::triangles;
+    scene_source::WorldDraw part;
+    part.resource = 1;
+    part.instance = 21;
+    part.lifetime = 1;
+    part.geometry = geometry;
+    part.source.version = scene_source::qmap_version;
+    part.source.kind = scene_source::actor_strip;
+    part.image_source = image_a;
+    part.tex0 = tex0;
+    return std::pair{std::move(geometry), std::move(part)};
+}
+
 void actor_placements() {
     start_emulation(8);
-    auto geometry=std::make_shared<scene_source::WorldGeometry>();
-    geometry->revision=1;
-    geometry->count=3;
-    geometry->topology=scene_source::WorldTopology::triangles;
-    scene_source::WorldDraw part;
-    part.resource=1;part.instance=21;part.lifetime=1;part.geometry=geometry;
-    part.source.version=scene_source::qmap_version;
-    part.source.kind=scene_source::actor_strip;
-    part.image_source=image_a;
-    part.tex0=tex0;
+    auto [geometry, part] = placement_part();
     part.actor_opacity=96;
     auto first=std::make_shared<const scene_source::WorldDraw>(part);
     part.instance=22;part.actor_opacity=60;
@@ -2715,23 +2780,66 @@ void actor_placements() {
     assert(at1_geometry::world_placement_batch_submit.load()(ee,0,roster,camera,93));
     drain_commands();
     assert(gpu::drawn.tint==second->tint && gpu::drawn.anchor==second->anchor && recorded.size()==4);
-}
 
-auto placement_part() {
-    auto geometry = std::make_shared<scene_source::WorldGeometry>();
-    geometry->revision = 1;
-    geometry->count = 3;
-    geometry->topology = scene_source::WorldTopology::triangles;
-    scene_source::WorldDraw part;
-    part.resource = 1;
-    part.instance = 21;
-    part.lifetime = 1;
-    part.geometry = geometry;
-    part.source.version = scene_source::qmap_version;
-    part.source.kind = scene_source::actor_strip;
-    part.image_source = image_a;
-    part.tex0 = tex0;
-    return std::pair{std::move(geometry), std::move(part)};
+    // Battle bodies use ordered parts, sometimes split by a material callback.
+    // Their matrix camera can stay unchanged for many ticks. The actor moves
+    // on EE time, while each part's already modulated tint belongs to its cel.
+    const auto ordered=at1_geometry::world_ordered_part_submit.load();
+    const auto finish=at1_geometry::finish_world_placements.load();
+    gpu::observe_retained=true;
+    part.source.kind=scene_source::actor_sprite;
+    part.billboard=pose.billboard;
+    part.actor_opacity=128;
+    const auto body=[&](unsigned address,float x,std::uint64_t life,bool split=false) {
+        part.anchor={x,0,0,1};
+        part.lifetime=life;
+        for(unsigned i=0;i<2;++i) {
+            part.instance=part.resource=(std::uint64_t(0x42482000u+i)<<32)|address;
+            part.actor_local_revision=fixture_frame*2+i;
+            part.tint=i ? 0x40706050u : 0x80203040u;
+            assert(ordered(ee,address,std::make_shared<const scene_source::WorldDraw>(part),camera,fixture_frame));
+            if(split && !i)finish();
+        }
+        finish();
+        return scene_source::source_time_ns(ps2::now(),kEeClock);
+    };
+    const auto a=body(100,10,1);
+    body(200,40,2);
+    ++fixture_frame;
+    ++sample.sample; // another publication within the same camera generation
+    camera=std::make_shared<const scene_source::Camera>(sample);
+    const auto b=body(100,18,1,true);
+    body(200,20,2);
+    drain_commands();
+    const auto &states=gpu::retained_cameras;
+    assert(states.size()==8 && states[4]==states[5] && states[6]==states[7]);
+    const auto position=[&](unsigned row,std::int64_t time) {
+        auto draw=gpu::drawn;
+        draw.placement_visual=states.at(row);
+        draw.tint=0x40706050u;
+        const auto sampled=visual_state::evaluate(draw,time);
+        assert(sampled.tint==draw.tint);
+        return sampled.anchor[0];
+    };
+    // The second publication is active. Sample the preceding source tick
+    // at 120 Hz, then request the exact source endpoint without interpolation.
+    host_presentation::VisualClock clock;
+    const auto host=host_presentation::VisualClock::Clock::time_point(std::chrono::seconds(1));
+    clock.publish(1,b,1'000'000'000,b-a);
+    assert(position(4,clock.sample(host).time_ns)==10);
+    const auto half=host+std::chrono::nanoseconds((b-a)/2);
+    const auto mid=clock.sample(half).time_ns;
+    assert(std::abs(position(5,mid)-14)<1e-5f && std::abs(position(6,mid)-30)<1e-5f);
+    assert(position(4,clock.sample(half,false).time_ns)==18);
+    ++fixture_frame;
+    body(100,50,3);
+    ++sample.generation;
+    ++sample.sample;
+    camera=std::make_shared<const scene_source::Camera>(sample);
+    const auto c=body(200,70,2);
+    drain_commands();
+    assert(position(8,(b+c)/2)==50); // fresh occupant, no trajectory from the old allocation
+    assert(position(10,c-1)==20 && position(10,c)==70); // cut with the matrix camera
 }
 
 void shared_placement_inputs() {
@@ -2894,7 +3002,7 @@ void shared_placement_inputs() {
         auto row=std::make_shared<scene_source::WorldDraw>(*first);
         row->instance=id;
         row->geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
-        return row;
+        return std::shared_ptr<const scene_source::WorldDraw>(std::move(row));
     };
     for(unsigned i=0;i<600;++i)big->push_back(new_mesh(3000+i));
     auto overlapping=std::make_shared<at1_geometry::WorldPlacementRoster>(big->begin()+2,big->end());
@@ -2926,20 +3034,14 @@ void shared_placement_inputs() {
     // A tail owning one more distinct mesh publishes before any prefix is drawn.
     queue::role()=queue::Role::Emulation;
     gpu::retained_draws.clear();
-    const auto fresh=[&](unsigned id) {
-        auto draw=std::make_shared<scene_source::WorldDraw>(*first);
-        draw->instance=id;
-        draw->geometry=std::make_shared<const scene_source::WorldGeometry>(*geometry);
-        return std::shared_ptr<const scene_source::WorldDraw>(std::move(draw));
-    };
     for(unsigned i=0;i<256;++i) {
         const auto lease=std::make_shared<const at1_geometry::WorldPlacementRoster>(
-            at1_geometry::WorldPlacementRoster{fresh(2*i+1000),fresh(2*i+1001)});
+            at1_geometry::WorldPlacementRoster{new_mesh(2*i+1000),new_mesh(2*i+1001)});
         assert(submit_run(ee,0,lease,camera,2000+i));
     }
     ring.flush();
     const auto tail=std::make_shared<const at1_geometry::WorldPlacementRoster>(
-        at1_geometry::WorldPlacementRoster{fresh(1512)});
+        at1_geometry::WorldPlacementRoster{new_mesh(1512)});
     std::promise<void> started;
     auto producer=std::async(std::launch::async,[&] {
         queue::role()=queue::Role::Emulation;
@@ -3151,6 +3253,7 @@ void saved_state() {
 }
 }
 void check_screen_source();
+void check_screen_aperture_observation();
 void check_battle_number_materials();
 void check_queued_battle_draws();
 void check_shared_ui_ink();
@@ -3165,6 +3268,7 @@ int main(int argc,char **argv) {
 #endif
     if (std::string_view(argv[1])=="scene-every-tick") {scene_residency(1);return 0;}
     if (std::string_view(argv[1])=="scene-half-rate") {scene_residency(2);return 0;}
+    if (std::string_view(argv[1])=="rectangle-parts-scene") {rectangle_parts_scene();return 0;}
     if (std::string_view(argv[1])=="writer-dependencies") {writer_dependencies();return 0;}
     if (std::string_view(argv[1])=="scene-residency") {scene_residency();return 0;}
     if (std::string_view(argv[1])=="latest-scene") {latest_scene(false);return 0;}
@@ -3193,6 +3297,7 @@ int main(int argc,char **argv) {
     if (std::string_view(argv[1])=="fan") {check_queued_screen_fan();return 0;}
     if (std::string_view(argv[1])=="queue") {check_queued_battle_draws();return 0;}
     if (std::string_view(argv[1])=="numbers") {check_battle_number_materials();return 0;}
+    if (std::string_view(argv[1])=="screen-aperture") {check_screen_aperture_observation();return 0;}
     if (std::string_view(argv[1])=="screen") {check_screen_source();return 0;}
     if (std::string_view(argv[1])=="stalled-presentation") {stalled_presentation();return 0;}
     if (std::string_view(argv[1])=="edges") {saturated_source_edges();return 0;}

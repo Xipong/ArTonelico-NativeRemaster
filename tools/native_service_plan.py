@@ -1,12 +1,5 @@
 """Native device ownership at the original guest call and continuation ABI."""
-import struct
-
-from aot_stage import ELF_VMA_BIAS
-
-
-def instruction(image, pc):
-    return struct.unpack_from('<I', image, pc - ELF_VMA_BIAS)[0]
-
+from aot_stage import retail_instruction as instruction
 
 def controller(plan, image):
     header, owner = 'at1_native_controller.hpp', 'ps2::at1_native_controller::'

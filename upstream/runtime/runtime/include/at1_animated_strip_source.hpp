@@ -117,7 +117,7 @@ inline effect_math::Mat rotation(Cpu &c,unsigned axis) {
 }
 inline void rotate(Cpu &c,unsigned axis) {
     const auto destination=c.r[4].w[0],source=c.r[5].w[0];
-    strip_math::store(destination,strip_math::compose(rotation(c,axis),strip_math::matrix(source)));
+    strip_math::store(destination,effect_math::multiply(rotation(c,axis),strip_math::matrix(source)));
     set32(c.r[4],destination+64);set32(c.r[5],source+64);set32(c.r[7],0);
     c.budget-=axis==2?96:97;
 }
@@ -140,14 +140,14 @@ inline void bind_camera(Cpu &c) {
     const auto view=strip_math::matrix(0xc268b0u),projection=strip_math::matrix(0xc26870u);
     strip_math::store(frame(c,parent_at,64),parent);
     strip_math::store(frame(c,view_at,64),view);strip_math::store(frame(c,projection_at,64),projection);
-    strip_math::store(0xc26930u,strip_math::compose(projection,strip_math::compose(view,parent)));
+    strip_math::store(0xc26930u,effect_math::multiply(projection,effect_math::multiply(view,parent)));
     c.budget-=64;
 }
 inline void capture_projection(Cpu &c,unsigned left,unsigned right) {
-    strip_math::store(frame(c,projector_at,64),strip_math::compose(strip_math::matrix(left),strip_math::matrix(right)));
+    strip_math::store(frame(c,projector_at,64),effect_math::multiply(strip_math::matrix(left),strip_math::matrix(right)));
     auto model=strip_math::matrix(frame(c,parent_at,64));
-    if(!ld32(c.r[30].w[0]+428))model=strip_math::compose(model,strip_math::matrix(c.r[17].w[0]+256));
-    strip_math::store(frame(c,model_at,64),strip_math::compose(model,strip_math::matrix(right)));
+    if(!ld32(c.r[30].w[0]+428))model=effect_math::multiply(model,strip_math::matrix(c.r[17].w[0]+256));
+    strip_math::store(frame(c,model_at,64),effect_math::multiply(model,strip_math::matrix(right)));
 }
 inline void color(Cpu &c,unsigned source) {
     const auto value=strip_math::vector(source);
@@ -269,13 +269,14 @@ inline void geometry(screen_source::Draw &draw,screen_source::EffectGeometry val
     static Product product;
     if(!product.ready || std::memcmp(product.view.data(),view.data(),sizeof view) ||
        std::memcmp(product.projection.data(),projection.data(),sizeof projection)) {
-        product={view,projection,std::bit_cast<scene_source::Matrix>(strip_math::compose(
+        product={view,projection,std::bit_cast<scene_source::Matrix>(effect_math::multiply(
             std::bit_cast<effect_math::Mat>(projection),std::bit_cast<effect_math::Mat>(view))),true};
     }
     value.projector=product.combined;
-    // This is the explicitly owned global camera ABI used by 12CB38. A
-    // changed matrix cuts its generation; no pose is inferred from a point.
-    if(const auto *camera=field_camera::hold_matrices(0xc26870u,view,projection)) {
+    // Borrow only the explicitly owned global camera ABI used by 12CB38.
+    // Unmatched draw matrices keep their exact endpoint without replacing an
+    // authoritative pose. Equal matrices from another context are not proof.
+    if(const auto *camera=field_camera::borrow_matrices(scene_camera::model_context,view,projection)) {
         value.source_camera=*camera;value.camera=field_camera::visual_snapshot(*camera);
     }
     value.lifetime=triangle_lifetime(value.owner,points);

@@ -1,6 +1,7 @@
 #include "../../fixtures/ram_probe.hpp"
 #include "../../fixtures/retail_ee_image.hpp"
 #include "../../fixtures/ee_ram_only.hpp"
+#include "../../fixtures/unrelated_vu0.hpp"
 #include "at1_animated_strip_source.hpp"
 #include "../../native_image_source_fixture.hpp"
 #include <cmath>
@@ -67,7 +68,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
 }
 void putf(unsigned at,float value) {st32(at,std::bit_cast<unsigned>(value));}
 void identity(unsigned at) {for(unsigned i=0;i<16;++i)putf(at+4*i,i%5==0?1.f:0.f);}
-Cpu seed(unsigned count,unsigned variation,unsigned retained_mode,bool native_execution,unsigned resource=0) {
+Cpu seed(unsigned count,unsigned variation,unsigned retained_mode,bool native_execution,unsigned resource=0,bool alternate_vu0=false) {
     ++scene_source::visual_epoch;clock_cycles=kEeClock/60;source_frame=1;
     at1::hud_source::frame_provider.store(+[]()->std::uint64_t{return source_frame;});
     native_mode=native_execution;calls.clear();draws.clear();retail_draws.clear();
@@ -78,9 +79,8 @@ Cpu seed(unsigned count,unsigned variation,unsigned retained_mode,bool native_ex
     std::memset(PS2_RAM+stack-8192,0x6a,8192);
     st32(env,output);st32(env+4,output);st32(env+48,0);
     st32(0xc2654c,~0u);st32(0xc26550,0);
-    st32(state+60972,pointers);st32(state+60976,count);st32(state+60980,instance);st32(state+60984,~0u);
     for(unsigned i=0;i<=900;++i)putf(state+57372+4*i,float(std::sin(double(i)*3.141592653589793/1800)));
-    // The final trigonometric sample shares no owner fields: restore them.
+    // The final trigonometric sample overlaps the owner pointer; install ownership after the table.
     st32(state+60972,pointers);st32(state+60976,count);st32(state+60980,instance);st32(state+60984,~0u);
     st32(instance,settings);putf(instance+112,1);putf(instance+116,1);putf(instance+120,1);putf(instance+204,93);
     st32(settings+376,variation&1?3:0);st32(settings+388,variation&4?1:0);
@@ -107,13 +107,21 @@ Cpu seed(unsigned count,unsigned variation,unsigned retained_mode,bool native_ex
     screen_source::submit.store(publish);
     Cpu c{};for(unsigned i=1;i<32;++i){c.r[i].d[0]=0x1234000000000000ull+i;c.r[i].d[1]=0x5678000000000000ull+i;}
     set32(c.r[4],env);set32(c.r[5],order);set32(c.r[6],state);set32(c.r[29],stack);set32(c.r[31],returned);
-    c.vu0.vf[0].w[3]=0x3f800000;c.budget=10000000;
+    if(native_execution)c.vu0=vu0_fixture::unrelated(alternate_vu0);
+    else c.vu0.vf[0].w[3]=0x3f800000u;
+    c.budget=10000000;
     return c;
 }
 void invoke(Cpu &c,unsigned pc) {
     pc&=~kUnwind;
     if(native_mode && (pc==0x169470 || pc==0x16bd04))native_image_fixture::seed(descriptor);
-    if(pc>=0x168de8 && pc<0x16bf54)(native_mode?native:raw)(c,pc,0);
+    if(pc>=0x168de8 && pc<0x16bf54) {
+        if(native_mode) {
+            const auto vector_state=c.vu0;
+            native(c,pc,0);
+            check(vu0_fixture::unchanged(vector_state,c.vu0),"native animated strip modified unrelated VU0 state");
+        } else raw(c,pc,0);
+    }
     else if(pc>=0x341f90 && pc<0x342200)rotations(c,pc,0);
     else helpers(c,pc,0);
 }
@@ -163,16 +171,19 @@ void compare(unsigned count,unsigned variation,unsigned kind,unsigned resource=0
     std::vector<std::uint8_t> records(PS2_RAM+objects,PS2_RAM+objects+count*object_bytes);
     std::vector<std::uint8_t> ordering(PS2_RAM+order,PS2_RAM+order+32768);
     const auto matrix=std::vector<std::uint8_t>(PS2_RAM+0xc26930,PS2_RAM+0xc26970);
-    auto next=seed(count,variation,kind,true,resource);finish(next,0x169470);
-    check(next.pc==returned && next.r[29].w[0]==stack,"animated strip source ABI changed");
-    check(calls==expected_calls,"animated strip resource/material order changed");
-    check(draws.size()==expected.size(),"animated strip draw count changed");
-    for(unsigned i=0;i<draws.size();++i)same(expected[i],draws[i]);
-    check(!std::memcmp(records.data(),PS2_RAM+objects,records.size()),"source projected records/depth keys changed");
-    check(!std::memcmp(ordering.data(),PS2_RAM+order,ordering.size()),"source depth sort changed");
-    check(!std::memcmp(matrix.data(),PS2_RAM+0xc26930,64),"source projection restore changed");
-    for(unsigned i=16;i<24;++i)check(old.r[i].d[0]==next.r[i].d[0],"animated callee register changed");
-    check(!flushes && ld32(env)==output && !ld32(env+48),"native animated strip advanced retired cursor");
+    // Run each source input against two different unowned register states.
+    for(const bool alternate:{false,true}) {
+        auto next=seed(count,variation,kind,true,resource,alternate);finish(next,0x169470);
+        check(next.pc==returned && next.r[29].w[0]==stack,"animated strip source ABI changed");
+        check(calls==expected_calls,"animated strip resource/material order changed");
+        check(draws.size()==expected.size(),"animated strip draw count changed");
+        for(unsigned i=0;i<draws.size();++i)same(expected[i],draws[i]);
+        check(!std::memcmp(records.data(),PS2_RAM+objects,records.size()),"source projected records/depth keys changed");
+        check(!std::memcmp(ordering.data(),PS2_RAM+order,ordering.size()),"source depth sort changed");
+        check(!std::memcmp(matrix.data(),PS2_RAM+0xc26930,64),"source projection restore changed");
+        for(unsigned i=16;i<24;++i)check(old.r[i].d[0]==next.r[i].d[0],"animated callee register changed");
+        check(!flushes && ld32(env)==output && !ld32(env+48),"native animated strip advanced retired cursor");
+    }
 }
 void rotations_case() {
     constexpr unsigned source_matrix=0x16d0000,destination=source_matrix+64;
@@ -350,11 +361,111 @@ void temporal_case() {
         }
     }
 }
+void camera_owner_case() {
+    namespace camera=ps2::field_camera;
+    constexpr auto context=scene_camera::model_context;
+    for(unsigned retained_mode:{0u,1u}) {
+        auto c=seed(5,0,retained_mode,true);
+        for(unsigned i=0;i<5;++i)animated_strip_source::born(objects+object_bytes*i);
+        const auto author=[&] {
+            set32(c.r[4],env);set32(c.r[5],order);set32(c.r[6],state);set32(c.r[31],returned);
+            c.budget=10000000;fill_ram(order,0,32768);finish(c,0x169470);
+            if(retained_mode)for(unsigned i=0;i<4;++i) {
+                set32(c.r[4],env);set32(c.r[5],objects+object_bytes*i);
+                set32(c.r[31],returned);finish(c,0x16bd04);
+            }
+        };
+        const auto publish_camera=[&](float x) {
+            scene_source::Camera value;
+            value.axes={scene_source::Vector{1,0,0,0},scene_source::Vector{0,1,0,0},scene_source::Vector{0,0,1,0}};
+            value.eye={x,0,0,1};value.bias_zoom={0,0,1,0};
+            value.view=scene_camera::view_from_pose(value.axes,value.eye,value.bias_zoom);
+            value.projection=std::bit_cast<scene_source::Matrix>(strip_math::matrix(context));
+            copy_to_ram(context+64,value.view.data(),sizeof(value.view));
+            check(camera::current_epoch(),"fixture camera epoch was rejected");
+            // A foreign same-matrix record appears before the live owner.
+            auto foreign=value;
+            check(camera::publish_camera(0xd01850,0x865000,foreign,camera::CameraWrite::endpoint),
+                  "fixture foreign camera was rejected");
+            const auto *own=camera::publish_camera(context,scene_camera::look_at_source,value,camera::CameraWrite::endpoint);
+            check(own,"fixture model camera was rejected");
+            return value;
+        };
+        const auto a=publish_camera(0);
+        const auto channel=camera::visual_updates(a);
+        check(bool(channel),"fixture canonical camera has no live history");
+        author();check(draws.size()==8,"camera fixture lost authored triangles");
+        const auto first=draws;
+        for(const auto &draw:first) {
+            check(draw.effect_geometry && draw.effect_geometry->camera && draw.effect_geometry->source_camera==a &&
+                  draw.effect_geometry->camera->camera_updates==channel,
+                  "animated strip replaced its live camera with a matrix-only or foreign record");
+            check(camera::visual_updates(a)==channel,"strip draw revoked the model camera's live history");
+        }
+        draws.clear();calls.clear();clock_cycles+=kEeClock/60;++source_frame;
+        const auto b=publish_camera(12);
+        check(a.generation==b.generation && camera::visual_updates(b)==channel,
+              "animated strip split the canonical camera across consecutive shots");
+        author();check(draws.size()==first.size(),"camera movement changed admitted topology");
+        for(unsigned i=0;i<draws.size();++i) {
+            const auto &old=*first[i].effect_geometry;
+            const auto &next=draws[i].effect_geometry;
+            check(next && next->camera && next->source_camera==b && next->camera->camera_updates==channel,
+                  "animated strip lost the canonical camera after motion");
+            const auto time=(old.time.time_ns+next->time.time_ns)/2;
+            std::optional<scene_source::Camera> observed;
+            const auto mid=screen_source::sample_effect(old,time,false,&observed);
+            check(observed && std::abs(observed->eye[0]-6)<.01f && observed->identity==a.identity &&
+                  mid.vertices!=old.endpoint && mid.vertices!=next->endpoint &&
+                  std::abs(int(mid.vertices[0].x)-int((old.endpoint[0].x+next->endpoint[0].x)/2))<=1,
+                  "strip did not sample the canonical moving camera at the same time");
+            check(screen_source::sample_effect(old,time,true).vertices==old.endpoint &&
+                  screen_source::sample_effect(*next,time,true).vertices==next->endpoint,
+                  "camera sampling changed a physical endpoint");
+        }
+        const auto second=draws;
+        draws.clear();calls.clear();clock_cycles+=kEeClock/60;++source_frame;
+        putf(context+48,1740); // off-diagonal projection shift is a shot cut
+        const auto cut=publish_camera(12);
+        check(cut.generation==b.generation && !scene_camera::compatible(b,cut),
+              "fixture lost the same-owner projection cut");
+        author();check(draws.size()==second.size(),"projection cut changed admitted topology");
+        for(unsigned i=0;i<draws.size();++i) {
+            const auto &old=*second[i].effect_geometry;
+            const auto &next=draws[i].effect_geometry;
+            check(next && next->source_camera==cut && !next->curve,
+                  "animated strip paired across a discrete projection change");
+            const auto time=(old.time.time_ns+next->time.time_ns)/2;
+            check(screen_source::sample_effect(old,time).vertices==old.endpoint &&
+                  screen_source::sample_effect(*next,next->time.time_ns).vertices==next->endpoint &&
+                  next->endpoint!=old.endpoint,"projection cut did not retain both exact endpoints");
+        }
+        // A draw-only view differs from the canonical cut. Offer an exact
+        // foreign lookalike to ensure this path does not borrow by bytes alone.
+        draws.clear();calls.clear();clock_cycles+=kEeClock/60;++source_frame;
+        auto foreign=cut;
+        foreign.eye[0]=36;
+        foreign.view=scene_camera::view_from_pose(foreign.axes,foreign.eye,foreign.bias_zoom);
+        copy_to_ram(context+64,foreign.view.data(),sizeof(foreign.view));
+        check(camera::publish_camera(0xd01850,0x865000,foreign,camera::CameraWrite::endpoint),
+              "fixture foreign camera was rejected during fallback");
+        author();check(draws.size()==second.size(),"temporary view changed admitted topology");
+        for(const auto &draw:draws) {
+            check(draw.effect_geometry && draw.effect_geometry->camera &&
+                  draw.effect_geometry->source_camera.identity==(std::uint64_t(context)<<32) &&
+                  draw.effect_geometry->source_camera.view==foreign.view &&
+                  !draw.effect_geometry->camera->camera_updates,
+                  "unmatched draw did not retain an isolated, exact matrix endpoint");
+            check(camera::visual_updates(cut)==channel,
+                  "a temporary matrix evicted the canonical pose publisher");
+        }
+    }
+}
 void retained_case() {
     for(unsigned kind:{1u,2u})for(unsigned variation:{0u,1u,2u,4u,16u,64u,128u})compare(5,variation,kind);
-    for(unsigned mask=0;mask<16;++mask) {
+    for(const bool alternate:{false,true})for(unsigned mask=0;mask<16;++mask) {
         const auto prepare=[&](bool native_execution) {
-            auto c=seed(2,0,1,native_execution);set32(c.r[5],objects);st16(objects+10,12);
+            auto c=seed(2,0,1,native_execution,0,alternate);set32(c.r[5],objects);st16(objects+10,12);
             for(unsigned i=0;i<4;++i) {
                 const auto at=objects+(i/2)*object_bytes+32+(i%2)*48;
                 for(unsigned j=0;j<3;++j)putf(at+j*4,.125f*(i+j+1));
@@ -451,7 +562,7 @@ int main(int argc,char **argv) {
     try {
         check(argc==3,"requires retail ELF and case");ee_fixture::load_retail_payload(argv[1], PS2_RAM);
         source_memory_revision::replace_ram(PS2_RAM);const std::string action=argv[2];
-        if(action=="rotations")rotations_case();else if(action=="update")update_case();else if(action=="spawn")spawn_case();else if(action=="geometry")geometry_case();else if(action=="temporal")temporal_case();else if(action=="retained")retained_case();else if(action=="resources")resources_case();
+        if(action=="rotations")rotations_case();else if(action=="update")update_case();else if(action=="spawn")spawn_case();else if(action=="geometry")geometry_case();else if(action=="temporal")temporal_case();else if(action=="camera_owner")camera_owner_case();else if(action=="retained")retained_case();else if(action=="resources")resources_case();
         else if(action=="suspend")suspend_case();else if(action=="guards")guards_case();else throw std::runtime_error("unknown case");
         std::printf("PASS %s\n",argv[2]);return 0;
     }catch(const std::exception &error){std::fprintf(stderr,"FAIL %s (count=%u variation=%u kind=%u native=%u)\n",error.what(),active_count,active_variation,active_kind,unsigned(native_mode));return 1;}

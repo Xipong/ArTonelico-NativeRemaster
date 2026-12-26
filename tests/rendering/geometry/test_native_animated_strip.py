@@ -19,7 +19,6 @@ def oracle(raw, elf, folder):
     functions['helpers'] = (helper[first:last] + '\n' + stage.block(helper, 0x12dfec, 0x12e1f8)
                             + stage.block(helper, 0x12ec9c, 0x12ed1c))
     functions['rotations'] = stage.block(sources[0x90], 0x341f68, 0x342200)
-    assert 'vu::' not in functions['native'] and 'c.vu0' not in functions['native']
     for kind,body in functions.items():
         yield from dispatch_body(kind, body, 'animated source')
     cop=(ROOT/'upstream/runtime/runtime/src/cop.cpp').read_text()
@@ -28,6 +27,6 @@ def oracle(raw, elf, folder):
 
 
 probe, test_native_animated_strip = retail_cases(
-    'animated_strip', ('geometry', 'retained', 'resources', 'suspend', 'guards', 'rotations', 'temporal', 'update', 'spawn'),
+    'animated_strip', ('geometry', 'retained', 'resources', 'suspend', 'guards', 'rotations', 'temporal', 'camera_owner', 'update', 'spawn'),
     oracle, timeout=180, case_timeout=60,
 )

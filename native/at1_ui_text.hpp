@@ -12,9 +12,13 @@ namespace at1::native_ui { struct Canvas; }
 namespace ps2::at1_ui_text {
 bool checkpoint_identity(std::array<std::uint8_t,32> &digest);
 void restore_checkpoint();
+void retire_replaced_heap();
 
-// AT1UI01's static package contract, shared by the UI and name readers.
-inline constexpr unsigned package_max_rows=8192;
+// AT1UI01 cold admission. Charge the three static vector reservations
+// independently of variable payloads and the shared guest allocation.
+inline constexpr std::size_t static_index_budget=8u<<20;
+inline constexpr std::size_t static_row_charge=256;
+inline constexpr auto package_max_rows=static_index_budget/static_row_charge;
 inline constexpr unsigned package_max_row_bytes=4096;
 inline constexpr std::size_t package_max_bytes=32u<<20;
 

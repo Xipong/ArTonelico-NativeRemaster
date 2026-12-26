@@ -99,28 +99,24 @@ const ::at1::battle_text::Formats &battle_number_formats() {
 bool compose_battle_numbers(const battle_numbers::Draw &draw,const owned_image::Image &atlas,
                             const owned_image::Palette &palette,at1::native_ui::Canvas &canvas) {
     const auto &row=draw.row;
-    canvas.x=row.current.x/16; canvas.y=row.current.y/16;
-    canvas.width=row.width(); canvas.height=row.height();
+    const auto visual=battle_numbers::display_row(row,draw.wide);
+    canvas.x=visual.current.x/16; canvas.y=visual.current.y/16;
+    canvas.width=visual.width(); canvas.height=visual.height();
     canvas.rgba.resize(std::size_t(canvas.width)*canvas.height);
     const auto slot=row.kind==battle_numbers::Kind::burst ? ::at1::battle_text::burst_format : ::at1::battle_text::stats_format;
     const auto &format=battle_number_formats()[slot];
-    if (!battle_numbers::paint_display(row,format ? &*format : nullptr,
+    if (!battle_numbers::paint_display(visual,format ? &*format : nullptr,
             [&](unsigned x,unsigned y){return palette.entries[atlas.sample(y*atlas.width+x)];},canvas.rgba)) return false;
     // TFX=MODULATE with TCC=1, exactly the admitted original numeric material.
     const auto rgba=draw.tint;
-    for (auto &pixel:canvas.rgba) {
-        std::uint32_t tinted=0;
-        for (unsigned shift=0;shift<32;shift+=8)
-            tinted|=std::min(255u,((pixel>>shift)&255u)*((rgba>>shift)&255u)/128u)<<shift;
-        pixel=tinted;
-    }
+    for (auto &pixel:canvas.rgba) pixel=at1::native_ui::tint_pixel(pixel,rgba);
     // The source draws the percent sign first and the final digit last.
     const auto last=row.kind==battle_numbers::Kind::burst ? row.current.number.size-1 : row.glyphs()-1;
     const auto glyph=battle_numbers::glyph(row.kind,row.scalar(last));
     canvas.source_paint=at1::native_ui::SourcePaint{
         row.x(last),row.current.y,row.x(last)+int(glyph.width*16),row.current.y+int(glyph.height*16),
         0,rgba>>24,row.end_x()>16*640};
-    if (draw.wide && row.placement.frame==draw.frame && row.placement.epoch==draw.epoch &&
+    if (battle_numbers::current_percent_placement(draw) &&
         at1::hud_source::enabled.load(std::memory_order_acquire))
         if (const auto origin=battle_numbers::percent_origin(row))
             if (!(origin->x&15) && !(origin->y&15)) canvas.wide_origin=std::array{origin->x/16,origin->y/16};
@@ -393,7 +389,8 @@ bool draw_battle_numbers(const at1::native_ui::CanvasTarget &target, const at1::
     // Every fallible source check is complete. The ordinary native canvas
     // owner copies pixels to its submit arena before this call returns.
     const auto &ticket=draw.party;
-    const at1::hud_source::PartyCanvas part{ticket,draw.party_ordinal,draw.row.kind==at1::battle_numbers::Kind::stats};
+    const at1::hud_source::PartyCanvas part{ticket,draw.party_ordinal,
+        draw.row.kind==at1::battle_numbers::Kind::stats,canvas.wide_origin.has_value()};
     const bool party=ticket.invocation && ticket.frame==draw.frame && ticket.epoch==draw.epoch;
     const at1::hud_source::PartyCanvasScope scoped_party(party?&part:nullptr);
     if (!draw_native_ui(target,canvas,reason)) return false;
@@ -761,11 +758,11 @@ void draw_retained_world_geometry(const MaterialState &state,scene_source::World
     emit_world_geometry(state,std::move(draw),&camera,frame,nullptr,nullptr,texture_surface);
 }
 
-void retire_world_geometry(const WorldRetirements &batch) {
+void retire_world_geometry(const WorldRetirementLookup &lookup) {
     // Finish prior ordered source-value preparation before removing its live
     // resource key. Retained frame leases continue to own the encoded buffers.
     flush_all();
-    hw::scene_world_retire(batch);
+    hw::scene_world_retire(lookup);
 }
 
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &value) {

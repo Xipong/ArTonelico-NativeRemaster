@@ -279,6 +279,7 @@ struct Load {
             }
         }
         ready.store(true, std::memory_order_release);
+        ready.notify_all();
     }
 
 private:
@@ -763,7 +764,7 @@ void silence(Slot &slot) {
     slot.phase = Phase::ended;
 }
 
-void fetch(unsigned index, bool immediate = false) {
+void fetch(unsigned index) {
     auto &slot = slots[index];
     auto member = open_member(slot.bank, slot.member);
     if (!member) {
@@ -781,10 +782,7 @@ void fetch(unsigned index, bool immediate = false) {
     slot.request->member = std::move(member);
     const auto &range = banks[slot.bank - 1].members[slot.member];
     if (range.resident) slot.request->previous = *range.cached;
-    if (immediate) {
-        if (slot.request->member->primed) slot.request->member->wait_for_prefix();
-        slot.request->read();
-    } else voice_loader.set(index, slot.request);
+    voice_loader.set(index, slot.request);
 }
 
 bool ready(Slot &slot) {
@@ -855,6 +853,34 @@ bool mix_music(std::int32_t (*bus)[2], std::size_t frames) {
     return produced;
 }
 
+// The common 24 kHz cues alternate carried samples and midpoints. Run
+// whole pairs without re-extracting the Q15 phase and reloading the same
+// source samples twice, while preserving the original signed rounding.
+void mix_half_rate(std::int32_t (*bus)[2], std::size_t count,
+                   std::span<const std::int16_t> pcm, std::uint32_t frame, std::int32_t gain) {
+    auto index = frame / 2;
+    std::int32_t previous = index ? pcm[index - 1] : 0;
+    const auto emit = [gain](std::int32_t (&out)[2], std::int32_t sample) {
+        const auto output = (sample * gain) >> 8;
+        out[0] += output;
+        out[1] += output;
+    };
+    if ((frame & 1u) && count) {
+        const std::int32_t next = pcm[index++];
+        emit(*bus++, (previous + next) >> 1);
+        previous = next;
+        --count;
+    }
+    while (count >= 2) {
+        const std::int32_t next = pcm[index++];
+        emit(*bus++, previous);
+        emit(*bus++, (previous + next) >> 1);
+        previous = next;
+        count -= 2;
+    }
+    if (count) emit(*bus, previous);
+}
+
 bool mix(std::int32_t (*bus)[2], std::size_t frames) {
     if (!initialized || !disc::native_read_current(mount)) return false;
     bool produced = mix_music(bus, frames);
@@ -865,16 +891,20 @@ bool mix(std::int32_t (*bus)[2], std::size_t frames) {
         // path (+0xaca8) advances the source only when the phase crosses 1.
         const auto count = std::min(frames, slot.output_limit - slot.output_frame);
         const auto &pcm = slot.clip->pcm;
-        auto phase = std::uint64_t(slot.output_frame) * slot.sample_step;
-        for (std::size_t i = 0; i < count; ++i, phase += slot.sample_step) {
-            const auto index = phase >> 15;
-            const auto fraction = static_cast<std::int32_t>(phase & (phase_one - 1));
-            const std::int32_t previous = index ? pcm[index - 1] : 0;
-            auto sample = previous;
-            if (fraction) sample += ((pcm[index] - previous) * fraction) >> 15;
-            const auto output = (sample * slot.gain) >> 8;
-            bus[i][0] += output;
-            bus[i][1] += output;
+        if (count >= 3 && slot.sample_step == phase_one / 2) {
+            mix_half_rate(bus, count, pcm, slot.output_frame, slot.gain);
+        } else {
+            auto phase = std::uint64_t(slot.output_frame) * slot.sample_step;
+            for (std::size_t i = 0; i < count; ++i, phase += slot.sample_step) {
+                const auto index = phase >> 15;
+                const auto fraction = static_cast<std::int32_t>(phase & (phase_one - 1));
+                const std::int32_t previous = index ? pcm[index - 1] : 0;
+                auto sample = previous;
+                if (fraction) sample += ((pcm[index] - previous) * fraction) >> 15;
+                const auto output = (sample * slot.gain) >> 8;
+                bus[i][0] += output;
+                bus[i][1] += output;
+            }
         }
         slot.output_frame += count;
         produced |= count != 0;
@@ -1099,15 +1129,12 @@ void source_state(state::Stream &s) {
         if (slot.phase > Phase::ended || slot.start_tick > game_tick ||
             (slot.phase != Phase::inactive && (!active || slot.bank < 1 || slot.bank > banks.size())))
             throw std::runtime_error("invalid native ADX state");
-        if (slot.phase == Phase::queued) fetch(index);
-        if (slot.phase == Phase::playing) {
-            fetch(index, true);
-            if (!ready(slot)) throw std::runtime_error("unable to restore active ADX member");
-        }
     }
+    std::array<bool, slot_count> music_live{};
     for (unsigned index = 0; index < music.size(); ++index) {
         auto &slot = music[index];
-        bool live = bool(slot.stream);
+        bool &live = music_live[index];
+        live = bool(slot.stream);
         s.fields(live, slot.member, slot.played, slot.source, slot.attenuation, slot.paused);
         if (s.saving()) continue;
         slot.gain = stream_gain(slot.attenuation);
@@ -1116,17 +1143,36 @@ void source_state(state::Stream &s) {
             throw std::runtime_error("invalid music cue state");
         const auto &witness = at1_native_music::original_cue_witness;
         slot.witnessed = witness.enabled && witness.member == slot.member;
-        fetch_music(index, true);
-        if (!slot.stream) throw std::runtime_error("unable to restore active music cue");
     }
-    // Both independent source lanes can seek while checkpoint restoration
-    // waits, rather than doing the same two operations serially on F8.
     if (s.loading()) {
+        // Validate every serialized lane before scheduling I/O. Run the
+        // active source jobs together; queued voices aren't admission fences.
+        for (const auto &slot : slots)
+            if (slot.phase == Phase::playing && slot.member >= banks[slot.bank - 1].members.size())
+                throw std::runtime_error("invalid active ADX member");
+        for (unsigned index = 0; index < slots.size(); ++index) {
+            if (slots[index].phase != Phase::playing) continue;
+            fetch(index);
+            if (slots[index].phase != Phase::playing)
+                throw std::runtime_error("unable to restore active ADX member");
+        }
+        for (unsigned index = 0; index < music.size(); ++index) {
+            if (!music_live[index]) continue;
+            fetch_music(index, true);
+            if (!music[index].stream) throw std::runtime_error("unable to restore active music cue");
+        }
+        for (auto &slot : slots) {
+            if (slot.phase != Phase::playing) continue;
+            if (slot.request) slot.request->ready.wait(false, std::memory_order_acquire);
+            if (!ready(slot)) throw std::runtime_error("unable to restore active ADX member");
+        }
         for (auto &slot : music) {
             if (!slot.stream) continue;
             if (!slot.stream->await_restore())
                 throw std::runtime_error("unable to restore active music cue");
         }
+        for (unsigned index = 0; index < slots.size(); ++index)
+            if (slots[index].phase == Phase::queued) fetch(index);
     }
 }
 }

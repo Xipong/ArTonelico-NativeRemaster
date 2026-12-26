@@ -49,7 +49,6 @@ std::atomic<bool> g_running{false};
 std::thread g_thread;
 std::vector<Sample> g_samples;
 std::atomic<std::size_t> g_count{0};
-std::uint64_t g_from = 0;
 bool g_armed = false;
 DWORD64 g_image_begin = 0, g_image_end = 0;  // ps2run.exe in memory
 
@@ -289,16 +288,7 @@ void write_at1_ee_cpu_trace() {
 }
 
 void start_profile(std::uint64_t from_frame) {
-    g_from = from_frame;
-    if (!g_from) {
-        arm();
-        return;
-    }
-    auto previous = ps2::g_options.on_vblank;
-    ps2::g_options.on_vblank = [previous]() {
-        if (ps2::frame_count() == g_from) arm();
-        if (previous) previous();
-    };
+    arm_profile_from(from_frame, arm);
 }
 
 void write_profile(const char *path) {

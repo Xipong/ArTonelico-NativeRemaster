@@ -127,7 +127,9 @@ struct Target {
     Bytes replacement;
     ChoiceLiteral literal;
     bool virtual_ascii{}; // text contains glyphs from the translation atlas
+    bool copied_prose{}; // authenticated popup, still using the interface control grammar
     bool is_choice() const {return (ordinal&0x80000000u)!=0;}
+    bool is_prose() const {return !is_choice() && (grammar==Grammar::dialogue || copied_prose);}
     unsigned group() const {return (ordinal>>16)&0x7fffu;}
     unsigned option() const {return ordinal&0xffffu;}
     std::string id() const { return "Event/"+std::to_string(event)+".evd:"+(is_choice()?"choice/"+std::to_string(group())+"/"+std::to_string(option()):"dialogue/"+std::to_string(ordinal)); }
@@ -175,10 +177,19 @@ bool equal_owned(ram_revision::Proof &proof,std::uint32_t p,std::span<const std:
 constexpr auto &kKinsoku=::at1::text_flow::stock_closing_pairs;
 auto story_alternate(std::span<const std::uint8_t> b,std::size_t p,Grammar grammar) {
     using at1_story_controls::AlternateFontToken;
-    if(grammar!=Grammar::dialogue||b[p]!='#')return AlternateFontToken{};
+    if(b[p]!='#' || grammar==Grammar::interface_text)return AlternateFontToken{};
     auto token=at1_story_controls::parse_alternate_font(b,p);
     if(!token)return AlternateFontToken{};
     const std::string_view raw(reinterpret_cast<const char*>(token.raw.data()),token.raw.size());
+    // Authenticated card labels contain a numeric suffix or a model name.
+    // The full ordered token sequence must also match the source copy.
+    if(grammar==Grammar::field_pickup) {
+        if(raw=="##" || raw=="#1ELMA-I" || raw=="#1ELMA-II" || raw=="#1A.B.R." ||
+           raw=="#1A" || raw=="#1B" ||
+           (raw.starts_with("#1") && raw.size()<=4 && raw.find_first_not_of("0123456789",2)==raw.npos))
+            return token;
+        return AlternateFontToken{};
+    }
     return raw=="#1MULE_TEIWAZ_ARTONELICO"||raw=="#1MISYA_FEHU_EOLIA_ARTONELICO"?token:AlternateFontToken{};
 }
 std::size_t control(std::span<const std::uint8_t> b,std::size_t p,Grammar grammar=Grammar::dialogue) {
@@ -465,14 +476,24 @@ bool descriptor(const Active &p,const EventSource &c,DescriptorPhase phase=Descr
     if(valid)p.checked_choices=p.translated_choices;
     return valid;
 }
-// Both the story compiler and loose editor encode «» as CP932 8167/8168.
+// The Japanese horizontal bar is also used intentionally in Russian authored
+// text. Keep its source-native cell without classifying the whole reply as
+// foreign prose. An ideograph or kana is never admitted by this exception.
+char32_t borrowed_prose_punctuation(std::uint16_t pair) {
+    switch(pair) {
+    case 0x815c: return U'―';
+    default: return 0;
+    }
+}
+
+// The story and UI compilers and loose editor encode «» as CP932 8167/8168.
 // That pair normally selects full-width retail tiles, forcing *all* glyphs
 // in the translated balloon down the stock path. Give paired quotes their
 // own proportional cache keys only in otherwise owned Russian prose. Leave
 // source bytes, control offsets and the number of reveal operations intact.
 void prepare_prose_quotes(Target &target) {
     auto &b=target.replacement;
-    if(target.is_choice() || target.grammar!=Grammar::dialogue ||
+    if(!target.is_prose() ||
        std::find(b.begin(),b.end(),0x81)==b.end())return;
     std::vector<std::size_t> offsets;
     bool cyrillic=false,open=false;
@@ -480,8 +501,17 @@ void prepare_prose_quotes(Target &target) {
         if(b[i]<128) {
             const std::string_view tail(reinterpret_cast<const char*>(b.data()+i),b.size()-i);
             const auto token=at1_story_controls::ink_control(tail,target.grammar);
-            if(!token)return;
-            i+=token.consumed;
+            if(token) {
+                if(token.kind==at1_story_controls::Kind::spacing)return;
+                i+=token.consumed;
+                continue;
+            }
+            // Source authentication already validated the control stream.
+            // A button sprite owns no font slot and stays on its original
+            // renderer; it does not make the surrounding prose foreign ink.
+            const auto image=at1_story_controls::parse(b,i,target.grammar);
+            if(image.kind!=at1_story_controls::Kind::image)return;
+            i+=image.consumed;
             continue;
         }
         const auto pair=std::uint16_t(b[i]*256u+b[i+1]);
@@ -491,8 +521,8 @@ void prepare_prose_quotes(Target &target) {
             offsets.push_back(i);
         } else {
             const auto index=glyph_index(pair);
-            if(index<0)return;
-            cyrillic|=index<kRussianCount;
+            if(index<0 && !borrowed_prose_punctuation(pair))return;
+            cyrillic|=index>=0 && index<kRussianCount;
         }
         i+=2;
     }
@@ -517,7 +547,7 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     auto cell_width=std::uint32_t(s.d);
     const auto &b=target.replacement;
     bool alternate_font=false;
-    bool russian_prose=target.grammar==Grammar::dialogue, has_cyrillic=false;
+    bool russian_prose=target.is_prose(), has_cyrillic=false;
     for(std::size_t i=0;i+1<b.size();){
         if(auto token=story_alternate(b,i,target.grammar)){
             const auto metric=at1_story_controls::measure_alternate_font(token,ld16(text+174),s.d);
@@ -541,7 +571,7 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
         if(b[i]<128){
             auto token=at1_story_controls::parse(b,i,target.grammar);require(bool(token),"unsupported geometry/control before measurement");
             using Kind=at1_story_controls::Kind;
-            russian_prose &= token.kind==Kind::newline || token.kind==Kind::color;
+            russian_prose &= token.kind==Kind::newline || token.kind==Kind::color || token.kind==Kind::image;
             if(token.kind==Kind::newline){measured.push_back({std::uint32_t(i),token.consumed,0,0,0,0,false,false,true});}
             else if(token.kind==Kind::legacy_ascii){
                 // CS30 is TWO original ordinary fallback positions. Keep the
@@ -555,6 +585,7 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
                 const auto image_width=scaled_fixed(token.width_fixed,scale);
                 max_height=std::max(max_height,scaled_fixed(token.height_fixed,scale));
                 measured.push_back({std::uint32_t(i),token.consumed,image_width,image_width,image_width/s.d,0,false});
+                measured.back().inline_object=true;
             }else if(token.kind==Kind::spacing){
                 measured.push_back({std::uint32_t(i),token.consumed,token.parameter,0,0,0,false});
             }else{
@@ -579,8 +610,8 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
         auto advance=std::uint32_t(std::uint64_t(metric.advance)*cell_width/24);
         auto ink=std::uint32_t((std::uint64_t(metric.ink_right)*cell_width+23)/24);
         require(advance>0,"proportional quantized advance is zero");
-        const auto ch=owned<0?char32_t{}:glyph_scalar(owned);
-        russian_prose &= owned>=0;
+        const auto ch=owned<0?borrowed_prose_punctuation(std::uint16_t(pair)):glyph_scalar(owned);
+        russian_prose &= ch!=0;
         has_cyrillic |= (ch>=U'А' && ch<=U'я') || ch==U'Ё' || ch==U'ё';
         auto glyph=::at1::text_flow::glyph(std::uint32_t(i),std::uint16_t(pair),ch,advance,ink);
         // The virtual ASCII blank is part of the original story grammar.
@@ -612,19 +643,24 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
         width=std::min(width,width_limit);
     }
     const auto decode=[&](unsigned at){
-        return translated_glyph_scalar(std::uint16_t(b[at]*256u+b[at+1]));
+        const auto pair=std::uint16_t(b[at]*256u+b[at+1]);
+        const auto owned=translated_glyph_scalar(pair);
+        return owned ? owned : borrowed_prose_punctuation(pair);
     };
     flow::mark_russian_links(measured,decode);
     flow::Layout planned;
     std::uint32_t layout_width{};
-    const auto attempt=[&](std::uint32_t available) {
-        layout_width=available;
-        const auto error=flow::plan(b,measured,available,planned,flow::Wrap::dialogue,line_limit);
+    const auto fit=[&](std::uint32_t available,flow::Layout &result,unsigned rows) {
+        const auto error=flow::plan(b,measured,available,result,flow::Wrap::dialogue,rows);
         // Keep full text at the same width when a phrase cannot fit or the
         // extra line would overflow the original balloon or its byte budget.
         if(error==flow::Error::width || error==flow::Error::lines || error==flow::Error::bytes)
-            return flow::plan(b,measured,available,planned,flow::Wrap::greedy,line_limit);
+            return flow::plan(b,measured,available,result,flow::Wrap::greedy,rows);
         return error;
+    };
+    const auto attempt=[&](std::uint32_t available) {
+        layout_width=available;
+        return fit(available,planned,line_limit);
     };
     const auto nominal_width=std::uint32_t(width);
     auto error=attempt(nominal_width);
@@ -645,10 +681,12 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     require(error!=flow::Error::lines || !common,"translated dialogue exceeds the common balloon safe area; split the reply or shorten its lines");
     require(error==flow::Error::none,flow::message(error));
     if(russian_prose && has_cyrillic && planned.lines>1) {
+        flow::Layout candidate;
+        const auto prose_cap=std::min(nominal_width+std::min(unsigned(s.d),nominal_width/10u),
+                                      std::uint32_t(width_limit));
         // Keep the admitted row count; on an unsplittable phrase keep the
         // proven original plan unchanged.
         flow::mark_dialogue_prose(measured,decode);
-        flow::Layout candidate;
         const auto reflow=[&](std::uint32_t available) {
             return flow::plan(b,measured,available,candidate,flow::Wrap::dialogue_prose,planned.lines)
                 ==flow::Error::none;
@@ -668,21 +706,35 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
                 s.adaptive_width_extra=std::uint16_t(cap-nominal_width);
             }
         }
-        if(!s.adaptive_width_extra && reflow(layout_width)) {
+        // A word just wider than the nominal box forces the emergency
+        // splitter. The prose solver cannot accept that cut, so give the
+        // whole word the same bounded room as an orphan before reflow.
+        // As at nominal width, a short preposition may need to stay on
+        // the previous row so the next word can fit intact.
+        const bool fit_word=!s.adaptive_width_extra && common && layout_width==nominal_width &&
+            planned.split_word && prose_cap>nominal_width &&
+            fit(prose_cap,candidate,planned.lines)==flow::Error::none &&
+            !candidate.split_word;
+        if(fit_word) {
             planned=std::move(candidate);
-            // Give an awkward automatic cut at most one extra cell (and
-            // never >10%), not more rows or a different paragraph height.
+            layout_width=prose_cap;
+            s.adaptive_width_extra=std::uint16_t(prose_cap-nominal_width);
+        }
+        if((!s.adaptive_width_extra || fit_word) && reflow(layout_width)) {
+            planned=std::move(candidate);
+            // Give an awkward automatic cut or orphan line at most one extra
+            // cell (and never >10%), not more rows or a different paragraph height.
             // Make this exception only for the
             // common frame we know how to keep, with its chrome, in view.
             // A plan already widened for vertical fit is left alone.
-            if(common && layout_width==nominal_width && planned.prose_weak_breaks) {
-                const auto cap=std::min(nominal_width+std::min(unsigned(s.d),nominal_width/10u),
-                                        std::uint32_t(width_limit));
+            if(common && layout_width==nominal_width && (planned.prose_weak_breaks || planned.prose_short_fragments)) {
                 const auto step=std::max(1u,unsigned(s.d)/4u);
-                for(auto available=nominal_width;available<cap;) {
-                    available=std::min(available+step,cap);
-                    if(!reflow(available) || candidate.prose_weak_breaks>=planned.prose_weak_breaks ||
+                for(auto available=nominal_width;available<prose_cap;) {
+                    available=std::min(available+step,prose_cap);
+                    if(!reflow(available) || candidate.prose_weak_breaks>planned.prose_weak_breaks ||
                        candidate.prose_short_fragments>planned.prose_short_fragments ||
+                       (candidate.prose_weak_breaks==planned.prose_weak_breaks &&
+                        candidate.prose_short_fragments==planned.prose_short_fragments) ||
                        candidate.prose_authored_rows!=planned.prose_authored_rows)continue;
                     planned=std::move(candidate);
                     s.adaptive_width_extra=std::uint16_t(available-nominal_width);
@@ -1022,19 +1074,15 @@ bool ChoiceLiteral::matches(std::span<const std::uint8_t> target) const {
     return ordinary_run(target.subspan(front,target.size()-front-back));
 }
 
-static bool rasterize_glyph(char32_t c,const NativeFontConfig &font,Tile &out,std::string &error,NativeGlyphMetrics *metrics,int pen_inset) {
-    return font_backend::rasterize(c,font,out,error,metrics,pen_inset);
-}
-
 bool rasterize_translated_glyph(char32_t c,const NativeFontConfig &font,Tile &out,std::string &error,NativeGlyphMetrics *metrics){
     // One shared guard pixel for ALL owned glyphs in the virtual domain. Mplus
     // 'j' has bearing -1. Preserve its ink/advance without clipping or per-glyph
     // recentering: the complete translated run is uniformly inset by one texel.
-    return rasterize_glyph(c,font,out,error,metrics,1);
+    return font_backend::rasterize(c,font,out,error,metrics,1);
 }
 bool rasterize_russian(char32_t c,const NativeFontConfig &font,Tile &out,std::string &error,NativeGlyphMetrics *metrics){
     if(russian_index(c)<0&&!(c==U' '&&metrics)){out.fill(0);error="not one of the 66 Russian letters";return false;}
-    return rasterize_glyph(c,font,out,error,metrics,0);
+    return font_backend::rasterize(c,font,out,error,metrics,0);
 }
 struct StoryCandidate {
     Config next;
@@ -1111,7 +1159,7 @@ PreparedStory prepare_story(const std::filesystem::path &package,const ColdTextE
                 // Proportional dialogue is published from the live slot's layout.
                 // Only choices pass their original replacement bytes to the guest.
                 if (!proportional || t.is_choice()) {
-                    require(next.blob.size()+t.replacement.size()+32<=(4u<<20),"session text blob bound");
+                    require(next.blob.size()+t.replacement.size()+32<=guest_pool_bytes,"session text blob bound");
                     t.blob_offset=std::uint32_t(next.blob.size());
                     next.blob.insert(next.blob.end(),t.replacement.begin(),t.replacement.end());
                     next.blob.resize((next.blob.size()+31)&~std::size_t(15),0);
@@ -1160,7 +1208,7 @@ bool install_story(PreparedStory story,const NativeFontConfig &font,std::string 
         }
         if(count&&mode==Mode::present&&font.proportional){Tile ignored;std::string why;
             require(rasterize_russian(U' ',font,ignored,why,&next.blank),why.c_str());
-            require(next.blob.size()+5*kLayoutStride<=(4u<<20),"canonical plus five derived buffers exceed heap blob bound");}
+            require(next.blob.size()+5*kLayoutStride<=guest_pool_bytes,"canonical plus five derived buffers exceed heap blob bound");}
         auto &profile=story->profile;
         for(const auto &tile:next.tiles)profile.update(tile);
         state::Writer metrics;
@@ -1194,7 +1242,7 @@ bool reserve_external_text_blob(std::span<const std::uint8_t> bytes,std::uint32_
     offset=0;error.clear();
     if(!attempted||config.mode!=Mode::present||config.targets.empty()||config.guest_blob||config.heap_declined||bytes.empty()||bytes.back()!=0){error="external text requires configured cold immutable presentation pool";return false;}
     auto start=config.blob.size();auto end=(start+bytes.size()+31)&~std::size_t(15);
-    if(end+5*kLayoutStride>(4u<<20)){error="shared immutable text pool capacity exceeded";return false;}
+    if(end+5*kLayoutStride>guest_pool_bytes){error="shared immutable text pool capacity exceeded";return false;}
     config.blob.insert(config.blob.end(),bytes.begin(),bytes.end());config.blob.resize(end,0);
     offset=std::uint32_t(start);config.external_ranges.emplace_back(offset,std::uint32_t(bytes.size()));return true;
 }
@@ -1252,7 +1300,13 @@ bool present_external_dialogue(Cpu &c,std::uint32_t source,std::span<const std::
             controls_source.insert(controls_source.end(),at+save_console_wordmark.size(),original.end());
             target.original=controls_source;
         }
-        validate_target(target,config.font);planned=plan_layout(target,slot+64);
+        validate_target(target,config.font);
+        // A validated ELF message now belongs to a dialogue balloon. Apply
+        // typography only to this private copy, after checking the original
+        // UI controls. Receipts, pickups and save status keep their grammar.
+        target.copied_prose=origin==CopyOrigin::elf_ui;
+        if(config.virtual_ascii)prepare_prose_quotes(target);
+        planned=plan_layout(target,slot+64);
     } catch(const std::exception &e){error=e.what();return false;}
     // From this point, never catch a fatal partial allocator execution.
     if(!ensure_external_text_blob(c,0x13f2e8,error))return false;
@@ -1371,6 +1425,16 @@ bool checkpoint_identity(Hash &digest) {
     digest=profile.finish();
     return true;
 }
+void retire_replaced_heap() {
+    config.guest_blob=0;
+    config.heap_declined=false;
+    config.font_proof=config.blob_proof={};
+    pending={};active={};selected={};slots={};
+    actor_source.revoke();balloon_draw={};
+    at1_name_text::reset_timeline();
+    at1_ui_text::retire_replaced_heap();
+}
+
 void checkpoint_state(state::Stream &s) {
     s.tag("ru-evd");
     auto base=config.guest_blob;

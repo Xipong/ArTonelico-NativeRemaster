@@ -552,17 +552,21 @@ Plan plan(const W &root, const W &executable, Settings settings, const Diagnosti
             const auto words=at1::battle_text::load(fs::path(captions));
             p.environment[L"PS2_AT1_BATTLE_TEXT"]=captions;
             battle_text_active=true;
-            if(std::any_of(words.headings.begin(),words.headings.end(),[](const auto &text){return !text.empty();}))
-                p.environment[L"PS2_AT1_NATIVE_BATTLE_HEADINGS"]=L"1";
-            if(std::any_of(words.stats.begin(),words.stats.end(),[](const auto &text){return !text.empty();}))
-                p.environment[L"PS2_AT1_NATIVE_BATTLE_STATS"]=L"1";
+            const auto groups=at1::battle_text::caption_groups(&words);
+            if(groups.headings) p.environment[L"PS2_AT1_NATIVE_BATTLE_HEADINGS"]=L"1";
+            if(groups.stats) p.environment[L"PS2_AT1_NATIVE_BATTLE_STATS"]=L"1";
         }
     }
     // Explicit group values override the installed text table's defaults.
     for (const auto &[key, env] : Settings{{L"native_battle_names", L"PS2_AT1_NATIVE_BATTLE_NAMES"},
                                          {L"native_battle_commands", L"PS2_AT1_NATIVE_BATTLE_COMMANDS"}}) {
         const bool enabled = settings.count(key) ? number(settings[key], 0, 1, utf8(key).c_str()) != 0 : battle_text_active;
-        if (!enabled) continue;
+        if (!enabled) {
+            // With a table selected, absence now means the shared runtime
+            // default. Preserve an explicit launcher opt-out across handoff.
+            if(battle_text_active) p.environment[env]=L"0";
+            continue;
+        }
         require(sources || p.language == L"ru-opening",
                 utf8(key) + " requires language=ru-opening or resource_pack");
         require(p.environment.count(L"PS2_AT1_NATIVE_LABELS") != 0,

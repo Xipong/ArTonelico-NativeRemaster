@@ -155,7 +155,11 @@ def prepare_qa_resume(state: Path, source_card: Path, run: Path, stop_frame: int
         if (before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns) != (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns):
             raise ValueError('QA source changed while copying')
         return digest.hexdigest()
-    state_sha = copy(state, targets[0]); card_sha = copy(source_card, targets[1])
+    state_sha = copy(state, targets[0])
+    with targets[0].open('rb') as f:
+        if read_layout(f) != layout:
+            raise ValueError('QA checkpoint changed after preflight')
+    card_sha = copy(source_card, targets[1])
     if copy(targets[1], targets[2]) != card_sha:
         raise ValueError('QA checkpoint card sidecar copy mismatch')
     return {'scope':'explicit QA copies only; native reader owns full validation',

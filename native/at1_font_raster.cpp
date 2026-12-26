@@ -4,6 +4,9 @@
 #include <stdexcept>
 #include <utility>
 #include <vector>
+#if defined(__linux__) && defined(AT1_PC_FONT_SHA256)
+#include "at1_caption_outline.hpp"
+#endif
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -246,6 +249,17 @@ std::unique_ptr<Session> &label_session(LabelFont role) {
     thread_local std::unique_ptr<Session> menu, dialogue;
     return role == LabelFont::translated_dialogue ? dialogue : menu;
 }
+#elif defined(__linux__) && defined(AT1_PC_FONT_SHA256)
+namespace outline=::at1::caption_outline;
+struct PortableFace {
+    const NativeFontConfig config;
+    const std::vector<std::uint8_t> bytes;
+    const outline::Font face;
+    explicit PortableFace(const NativeFontConfig &c)
+        : config(c),bytes(outline::read_bundled_face(c.file)),face(bytes,outline::bundled_face) {}
+};
+thread_local bool portable_cold=false;
+thread_local std::unique_ptr<PortableFace> portable_batch;
 #endif
 } // namespace
 
@@ -254,11 +268,16 @@ ColdRasterScope::ColdRasterScope() {
     if (cold_batch.active) throw std::logic_error("nested cold font preparation");
     cold_batch.active=true;
     active_=true;
+#elif defined(__linux__) && defined(AT1_PC_FONT_SHA256)
+    if(portable_cold) throw std::logic_error("nested cold font preparation");
+    portable_cold=active_=true;
 #endif
 }
 ColdRasterScope::~ColdRasterScope() {
 #ifdef _WIN32
     if (active_) cold_batch={};
+#elif defined(__linux__) && defined(AT1_PC_FONT_SHA256)
+    if(active_){portable_batch.reset();portable_cold=false;}
 #endif
 }
 bool ColdRasterScope::finish(std::string &error) {
@@ -274,6 +293,14 @@ bool ColdRasterScope::finish(std::string &error) {
     }
     if (active_) cold_batch={};
     active_=false;
+#elif defined(__linux__) && defined(AT1_PC_FONT_SHA256)
+    try {
+        if(active_ && portable_batch &&
+           outline::read_bundled_face(portable_batch->config.file)!=portable_batch->bytes) {
+            error="private TTF changed during cold text preparation";return false;
+        }
+    } catch(const std::exception &e) {error=e.what();return false;}
+    if(active_){portable_batch.reset();portable_cold=active_=false;}
 #else
     (void)error;
 #endif
@@ -347,6 +374,40 @@ bool rasterize(char32_t c, const NativeFontConfig &font, Tile &out, std::string 
     } catch (const std::exception &e) {
         cached.reset(); error = e.what(); return false;
     }
+#elif defined(__linux__) && defined(AT1_PC_FONT_SHA256)
+    try {
+        constexpr int side=24;
+        if(pen_inset<0 || pen_inset>1 || font.em<8 || font.em>24 || font.baseline<0 || font.baseline>24){
+            error="invalid portable glyph metrics";return false;
+        }
+        std::unique_ptr<PortableFace> one;
+        if(!portable_cold)one=std::make_unique<PortableFace>(font);
+        else if(!portable_batch)portable_batch=std::make_unique<PortableFace>(font);
+        if(portable_cold && portable_batch->config!=font){
+            error="cold text consumers selected different fonts";return false;
+        }
+        const auto &face=(portable_cold?portable_batch:one)->face;
+        const auto glyph=face.rasterize_pixels(c,unsigned(font.em));
+        const int advance=(glyph.advance+32)/64;
+        if(advance<1 || advance>side){error="portable glyph advance bound";return false;}
+        if(c==U' '){if(metrics)*metrics={advance,0};return true;}
+        const int w=int(glyph.width),h=int(glyph.height);
+        const int x=font.proportional?glyph.x+pen_inset:(side-w)/2;
+        int y=font.baseline+glyph.y;
+        if(c==U'…'){
+            const auto period=face.rasterize_pixels(U'.',unsigned(font.em));
+            y=font.baseline+period.y+int(period.height)-h;
+        }
+        if(x<0 || y<0 || x+w>side || y+h>side){error="portable glyph would crop: "+std::to_string(c);return false;}
+        for(int row=0;row<h;++row)for(int col=0;col<w;++col) {
+            const auto a=(unsigned(glyph.alpha[row*w+col])*15+127)/255;
+            const int px=x+col;
+            out[(y+row)*(side/2)+px/2]|=std::uint8_t(a<<((px&1)*4));
+        }
+        if(std::none_of(out.begin(),out.end(),[](auto n){return n!=0;})){error="empty actual portable glyph";return false;}
+        if(metrics)*metrics={advance,x+w};
+        return true;
+    } catch(const std::exception &e) {error=e.what();return false;}
 #else
     (void)font; (void)metrics; (void)pen_inset;
     error = "actual Windows GDI required"; return false;

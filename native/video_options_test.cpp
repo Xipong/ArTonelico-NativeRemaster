@@ -79,7 +79,17 @@ int main(int argc, char **argv) {
     using P = v::BlitPipeline;
     constexpr v::BlitParams point{100,80,100,80,v::kOutputDriven};
     constexpr v::PixelRect viewport{20,10,100,80};
-    static_assert(point.pipeline() == P::native_size);
+    static_assert(point.pipeline(true,1920,1080) == P::point_sample);
+    static_assert(v::BlitParams{61,45,122,90,v::kOutputDriven}.pipeline(true,1920,1080) == P::point_sample);
+    static_assert(v::BlitParams{61,45,121,90,v::kOutputDriven}.pipeline(true,1920,1080) == P::general);
+    static_assert(v::BlitParams{61,45,122,89,v::kOutputDriven}.pipeline(true,1920,1080) == P::general);
+    static_assert(v::BlitParams{61,45,122,90,0}.pipeline(true,1920,1080) == P::general);
+    constexpr v::BlitParams doubled{61,45,122,90,v::kOutputDriven};
+    static_assert(doubled.pipeline(false,122,90) == P::general);
+    static_assert(doubled.pipeline(true,4097,90) == P::general);
+    static_assert(doubled.pipeline(true,122,4097) == P::general);
+    for (unsigned look = 1; look < 8; ++look)
+        assert((v::BlitParams{61,45,122,90,v::kOutputDriven | look}.pipeline(true,1920,1080) == P::general));
     static_assert(v::project_affected_region(point,{0,0,100,80},viewport).kind == K::full);
     static_assert(v::project_affected_region(point,{50,40,0,0},viewport).kind == K::empty);
     constexpr auto crop = v::project_affected_region(point,{3,4,5,6},viewport);
@@ -88,8 +98,8 @@ int main(int argc, char **argv) {
     static_assert(v::project_affected_region(point,{0,0,1,1},{20,10,99,80}).kind == K::full);
     static_assert(v::project_affected_region({100,80,100,80,0},{3,4,5,6},viewport).kind == K::full);
     static_assert(v::project_affected_region({0,80,100,80,v::kOutputDriven},{0,0,0,0},viewport).kind == K::full);
-    static_assert(v::BlitParams{125,100,100,80,v::kOutputDriven}.pipeline() == P::fractional_area);
-    static_assert(v::BlitParams{150,120,100,80,v::kOutputDriven}.pipeline() == P::fractional_area);
+    static_assert(v::BlitParams{125,100,100,80,v::kOutputDriven}.pipeline(true,1920,1080) == P::fractional_area);
+    static_assert(v::BlitParams{150,120,100,80,v::kOutputDriven}.pipeline(true,1920,1080) == P::fractional_area);
     static_assert(v::blit_uniform({800,640,100,80,v::kOutputDriven}).resolve_mode == M::exact_area);
     static_assert(v::blit_uniform({801,640,100,80,v::kOutputDriven}).resolve_mode == M::bounded_reduction);
     static_assert(v::project_affected_region({801,640,100,80,v::kOutputDriven},{1,1,1,1},viewport).kind == K::full);
@@ -104,7 +114,7 @@ int main(int argc, char **argv) {
     static_assert(v::blit_uniform({125,101,100,80,v::kOutputDriven}).resolve_mode == M::exact_area);
     // A non-representable integer interval must not select the specialized pipeline.
     constexpr v::BlitParams huge_ratio{100000,100000,80000,80000,v::kOutputDriven};
-    static_assert(huge_ratio.pipeline() == P::general && huge_ratio.resolve_mode() == M::float_area);
+    static_assert(huge_ratio.pipeline(true,1920,1080) == P::general && huge_ratio.resolve_mode() == M::float_area);
     static_assert(v::blit_uniform({100000,100,65535,80,v::kOutputDriven}).resolve_mode == M::float_area);
     constexpr v::BlitParams up{50,40,100,80,v::kOutputDriven | v::kEdgeAA};
     static_assert(v::project_affected_region(up,{20,15,2,2},viewport).rect == v::PixelRect{51,31,22,22});

@@ -10,7 +10,7 @@ from ui_source_oracle import wide_features
 
 
 def main():
- p=Path(os.environ['AT1_WIDE_GENERATED']); elf=Path(os.environ['AT1_ELF'])
+ elf=Path(os.environ['AT1_ELF'])
  original,out=wide_features(elf=elf)
  assert hashlib.sha256(elf.read_bytes()).hexdigest()=='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
  hashes={'0003':'797c58180db2693d30e70d280c45442c760e9ef50b0478213885b678a831429a','0006':'940eb5b431238624181d2ab3bac34b643b38fd1a474b9cd58eb9a223fa06cb63','0008':'96b3b8e562ef843868ce30e038c567854266a5f0356b40022dc65a6c0d437d36','0009':'27536dc616467d7c54746e6e53f50536cfe4907deb475e1130d5952bdd0aaa6f','000D':'0e6a24c1d42905447ffe1e6bed5bfc8da71385ac2e7cd9fdc83798027672fd75'}
