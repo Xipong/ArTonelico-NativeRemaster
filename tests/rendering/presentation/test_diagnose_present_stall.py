@@ -68,3 +68,29 @@ def test_trace_stamper_preserves_other_receipts_and_line_bytes():
     sink = io.BytesIO()
     stamp_vulkan([b'\xff ordinary\n', b'[at1-vulkan-trace] begin\n'], sink, lambda: 25)
     assert sink.getvalue() == b'\xff ordinary\n25 [at1-vulkan-trace] begin\n'
+
+
+def test_wsi_journal_distinguishes_admission_timeout_discard_and_present():
+    from diagnose_present_stall import wsi_summary
+    lines = [
+        '[at1-wsi-timing] begin surface=1 samples=3 dropped=0',
+        '[at1-wsi-timing] surface=1 attempt=1 generation=1 slot=0 target=5 timeout_ns=0 status=3 timeline_ns=6000000 fence_ns=- acquire_ns=- present_submit=- present_ns=- present_vk=-',
+        '[at1-wsi-timing] surface=1 attempt=2 generation=1 slot=0 target=5 timeout_ns=1000000000 status=1 timeline_ns=10 fence_ns=200 acquire_ns=10000000 present_submit=- present_ns=- present_vk=-',
+        '[at1-wsi-timing] surface=1 attempt=3 generation=2 slot=0 target=0 timeout_ns=1000000000 status=1 timeline_ns=5 fence_ns=- acquire_ns=12 present_submit=7 present_ns=300 present_vk=0',
+        '[at1-wsi-timing] end surface=1 samples=3 dropped=0',
+    ]
+    report, = wsi_summary(lines, limit=1)
+    assert report['attempts'] == 3
+    assert report['acquisition_status_counts'] == {1: 2, 3: 1}
+    assert report['present_calls'] == 1
+    assert report['spans']['timeline_ns']['over_240hz_budget'] == 1
+    assert report['spans']['acquire_ns']['samples'] == 2
+    assert report['spans']['acquire_ns']['over_120hz_budget'] == 1
+    assert report['spans']['fence_ns']['samples'] == 1
+    assert report['spans']['present_ns']['worst'][0]['present_submit'] == 7
+    for bad in (lines[:-1], lines[:2] + lines[3:],
+                [line.replace('dropped=0', 'dropped=1') for line in lines],
+                [line.replace('attempt=2', 'attempt=1') for line in lines],
+                [line.replace('present_vk=0', 'present_vk=-') for line in lines]):
+        with pytest.raises(ValueError):
+            wsi_summary(bad)
