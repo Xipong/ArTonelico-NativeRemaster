@@ -220,6 +220,15 @@ void panorama_camera_switch() {
     const auto base=internal::world_uniform(node.source,original,*target,*node.mesh);
     need(project_panorama(base,author,initial,*node.mesh).has_value() &&
          !project_panorama(base,author,rotated,*node.mesh).has_value(),"camera enters and leaves the panel proof");
+    const auto scissored=[&](unsigned left,unsigned right) {
+        node.source.setup[SceneRasterState::scissor_x]=(right<<16)|left;
+        return internal::world_uniform(node.source,original,*target,*node.mesh);
+    };
+    need(scissored(0,640)==base && scissored(0,2047)==base,
+         "a full scissor beyond the last logical pixel must preserve the panorama");
+    need(!scissored(1,639).parameters[2] && !scissored(0,638).parameters[2],
+         "a partial scissor must not extend an authored panel");
+    node.source.setup[SceneRasterState::scissor_x]=639u<<16;
     const auto paint=[&](const WorldInstance &draw,const SampledWorld &sample) {
         const auto encoder=at1VkBeginEncoding(g_device);
         clear(encoder,*target);

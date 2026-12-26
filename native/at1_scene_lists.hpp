@@ -842,26 +842,21 @@ enum class Role : unsigned { decor, panorama, backdrop, floor };
 inline bool submit(Cpu &c,unsigned address,Role role);
 inline unsigned submit_run(Cpu &c,unsigned context,unsigned address,Role role);
 inline unsigned roster_end(unsigned address);
-inline scene_source::PanoramaEdge edge(unsigned record);
 inline std::optional<at1_qmap_records::Cell> strip_cell(unsigned mesh,int slot);
-inline unsigned panorama_roster{};
+inline constexpr unsigned panorama_return=0x1ddaac;
 }
 
 namespace detail {
 inline bool field_placement_batch=false;
 
-// Both placement coalescing and the panorama owner follow the same list
-// through nested callbacks. Close the visited prefix on unwind or exit.
+// Close the visited prefix on unwind or exit.
 struct FieldPlacementScope {
     bool previous;
-    unsigned previous_panorama;
-    FieldPlacementScope(bool enabled,unsigned panorama) noexcept
-        :previous(std::exchange(field_placement_batch,enabled)),
-         previous_panorama(std::exchange(stage_environment::panorama_roster,panorama)) {}
+    explicit FieldPlacementScope(bool enabled) noexcept
+        :previous(std::exchange(field_placement_batch,enabled)) {}
     ~FieldPlacementScope() {
         if(std::exchange(field_placement_batch,previous))
             if(const auto finish=at1_geometry::finish_world_placements.load(std::memory_order_acquire))finish();
-        stage_environment::panorama_roster=previous_panorama;
     }
 };
 }
@@ -872,12 +867,11 @@ inline void field_list(Cpu &c,unsigned pc,unsigned depth,FieldList list) {
     const auto caller=entry ? c.r[31].w[0] : ld32(c.r[29].w[0]+16);
     const auto role=list.entry==floor.entry ? stage_environment::Role::floor :
         list.entry==backdrop.entry ? stage_environment::Role::backdrop :
-        caller==0x1ddaac ? stage_environment::Role::panorama : stage_environment::Role::decor;
+        caller==stage_environment::panorama_return ? stage_environment::Role::panorama : stage_environment::Role::decor;
     if(entry && stage_environment::submit(c,base,role))return;
     const auto end=stage_environment::roster_end(entry ? base : c.r[16].w[0]);
     const auto has_record=[end](unsigned address){return end ? address<end : ld32(address)!=0;};
-    const detail::FieldPlacementScope placements(list.entry!=floor.entry,
-        role==stage_environment::Role::panorama ? (entry ? base : c.r[16].w[0]) : 0u);
+    const detail::FieldPlacementScope placements(list.entry!=floor.entry);
     constexpr std::array<unsigned,3> saved{16,17,31};
     if(pc==list.entry) {
         detail::save(c,32,0,saved);
@@ -1293,8 +1287,7 @@ private:
            ld32(placements.front().record)!=placements.front().descriptor)return;
         placements.front().panorama=Edge::left;
         if(placements.size()==1)return;
-        // Continuation requires a complete type-50 rectangle of one or more
-        // contiguous rows, each owning both edges. Descriptor order is paint
+        // Each complete type-50 strip owns both its edges. Descriptor order is paint
         // order, not geometric order: sort only the proof, never the draws.
         constexpr unsigned descriptor_bytes=48;
         const auto first=placements.front().record;
@@ -1330,20 +1323,28 @@ private:
         std::ranges::sort(spans,[](const Span &a,const Span &b) {
             return std::tie(a.top,a.left)<std::tie(b.top,b.left);
         });
-        const auto left=spans.front().left;
-        float right{},bottom=spans.front().top;
+        const Span *previous=nullptr;
+        float right{};
         std::vector<std::pair<Placement*,Placement*>> rows;
         for(unsigned i=0;i<spans.size();) {
             const auto &row=spans[i];
-            // Horizontal rows must start at the same left edge and the exact
-            // previous bottom. Gaps, overlaps and incomplete rows keep the
-            // original conservative owner. One panel cannot own both edges.
-            if(row.left!=left || row.top!=bottom)return;
             unsigned j=i+1;
             for(;j<spans.size() && spans[j].top==row.top;++j)
                 if(spans[j].bottom!=row.bottom || spans[j-1].right!=spans[j].left)return;
-            if(j==i+1 || (!rows.empty() && spans[j-1].right!=right))return;
-            right=spans[j-1].right;bottom=row.bottom;
+            if(j==i+1)return;
+            const auto end=spans[j-1].right;
+            if(previous) {
+                const bool stacked=row.top==previous->bottom && row.left==previous->left && end==right;
+                // A lower strip can overlap the sky in Y while its two
+                // outer edges lie strictly inside the sky's span. Require
+                // both rows to be complete and the lower one to continue
+                // below the sky. A decal or a broken grid is insufficient.
+                const bool inset=row.top<previous->bottom && row.bottom>previous->bottom &&
+                    row.left>previous->left && end<right;
+                if(!stacked && !inset)return;
+            }
+            previous=&row;
+            right=end;
             rows.emplace_back(row.placement,spans[j-1].placement);
             i=j;
         }
@@ -1427,11 +1428,16 @@ inline unsigned roster_end(unsigned address) {
     const auto *roster=stage_lists.find(address);
     return roster ? roster->end : 0u;
 }
-inline scene_source::PanoramaEdge edge(unsigned mesh) {
-    if(!panorama_roster)return scene_source::PanoramaEdge::none;
-    auto *roster=stage_lists.find(panorama_roster);
-    if(!roster || mesh<roster->base+16 || mesh>=roster->end || (mesh-roster->base-16)%record_bytes)
-        return scene_source::PanoramaEdge::none;
+inline scene_source::PanoramaEdge edge(unsigned mesh,unsigned sp) {
+    // The host list scope may already have unwound before the fan enters,
+    // or a material callback may have changed a neighbouring panel. Resolve
+    // the live edge at submission from the saved fan, item and list frames.
+    constexpr unsigned item=decor_fan.frame,list=item+400;
+    constexpr auto none=scene_source::PanoramaEdge::none;
+    if(mesh<16 || !field_camera::span(sp,list+32) || ld32(sp+item-8)!=0x15ab60 ||
+       ld32(sp+item+384)!=decor.resume || ld32(sp+list+16)!=panorama_return)return none;
+    auto *roster=stage_lists.find(mesh-16);
+    if(!roster || !roster->panorama_owner || mesh-16==roster->end)return none;
     StageLists::refresh_panorama(*roster);
     return roster->placements[(mesh-roster->base-16)/record_bytes].panorama;
 }
@@ -1599,12 +1605,6 @@ inline void render_field_direct(Cpu &c,unsigned pc,unsigned depth,FieldDirect fl
         st32(sp,r[4].w[0]);
         r[flow.data_reg].d[0]=r[5].d[0];
         set32(r[flow.display_reg],ld32(r[4].w[0]));
-        // The mesh is resolved once, at submit, where its placement witness
-        // also admits a resumed continuation after RAM replacement.
-        const auto record=r[flow.data_reg].w[0];
-        const auto edge=flow.entry==decor_fan.entry ? stage_environment::edge(record) :
-            scene_source::PanoramaEdge::none;
-        st32(sp+4,unsigned(edge));
         c.budget-=10;goto material;
     }
     if(pc==flow.clut || pc==flow.upload)goto material;
@@ -1634,8 +1634,9 @@ submit: {
             placement=created.first;lifetime=created.second;
         }
         if(!placement)throw std::runtime_error("Invalid environment placement resource");
-        detail::refresh_field_placement(*placement,lifetime,record,context,flow.fixed,
-            static_cast<scene_source::PanoramaEdge>(ld32(sp+4)),**camera);
+        const auto edge=flow.entry==decor_fan.entry ? stage_environment::edge(record,sp) :
+            scene_source::PanoramaEdge::none;
+        detail::refresh_field_placement(*placement,lifetime,record,context,flow.fixed,edge,**camera);
         if(!at1_qmap_material::is_surface(placement->slot))
             (void)select_texture(placement->slot); // Preserve the guest result of the descriptor multiply.
         const auto consumer=at1_geometry::world_placement_submit.load(std::memory_order_acquire);
