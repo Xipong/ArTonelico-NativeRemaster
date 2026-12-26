@@ -124,6 +124,18 @@ def test_observed_literals_compile_only_under_pinned_elf_identity(monkeypatch):
     monkeypatch.setattr(ui, 'font_pairs', lambda _: {b'\x81\x40'})
     package, summary = ui.compile_package(data, catalog)
     assert summary['count'] == 2 and package.startswith(ui.MAGIC + bytes.fromhex(pinned))
+    # A sparse edit also authenticates the unchanged rows, even when the
+    # caller supplies a matching digest for a damaged base package.
+    edits = {'base_sha256': kit.sha(package), 'targets': {'SLPS_256.04:ui/cstr/00000260': 'Меч'}}
+    changed, edit_report = ui.edit_package(data, package, edits)
+    assert changed != package and edit_report['changed_ids'] == list(edits['targets'])
+    at = package.rindex(b'IM06')
+    for replacement in (b'IM00', b'ZZ06'):
+        damaged = package[:at] + replacement + package[at+4:]
+        with pytest.raises(ValueError, match='00000200: protected native controls'):
+            ui.edit_package(data, damaged, {**edits, 'base_sha256': kit.sha(damaged)})
+    with pytest.raises(ValueError, match='record must be an object'):
+        ui.compile_package(data, {**catalog, 'records': [None]})
     with pytest.raises(ValueError, match='retail ELF binding drift'):
         kit.ui_catalog(data[:-1] + b'\xff', authored, observed_report=[])
     # A stripped section table or a data section outside PT_LOAD must leave

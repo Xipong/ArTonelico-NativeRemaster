@@ -8,6 +8,7 @@ Multi-slot flags require a source-bound template with a matching slot count.
 """
 from __future__ import annotations
 import argparse
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -27,6 +28,10 @@ MAX_STATIC_ROWS = STATIC_INDEX_BUDGET // STATIC_ROW_CHARGE
 # UI-only authoring hint; normalize to the owned ASCII blank on package load.
 # This is not a new font glyph or a guest/story control.
 JOIN_SPACE_PAIR = b'\xf0\xa2'
+# Decode only the UI-owned wire pairs. All other glyphs and native
+# commands must survive the very same lowering as a newly authored row.
+WIRE_TEXT = str.maketrans({pair.decode('cp932'): ch for ch, pair in
+                           (VIRTUAL_ASCII | VIRTUAL_PUNCTUATION | {'\u00a0': JOIN_SPACE_PAIR}).items()})
 # A legacy inline font command owns its complete ASCII payload, even if the
 # payload looks like a CR/IM tag. The next alternate-font prefix or non-ASCII
 # glyph ends the run; ## is the original zero-width explicit terminator.
@@ -71,17 +76,22 @@ def tokens(text):
     return PROTECTED.findall(text)
 
 
-def lower(text, pairs):
+def lower(text, pairs, *, source_tokens=None):
+    if not isinstance(text, str) or not text:
+        raise ValueError('missing Russian translation')
+    matches = list(PROTECTED.finditer(text))
+    if source_tokens is not None and [m[0] for m in matches] != source_tokens:
+        raise ValueError('protected native controls/format tokens changed')
     if '\u00a0' in text:
         if JOIN_SPACE_PAIR in pairs:
             raise ValueError('UI nonbreaking space collides with original FontList')
-        if any(token != 'CR' for token in tokens(text)):
+        if any(m[0] != 'CR' for m in matches):
             raise ValueError('UI nonbreaking space requires plain static text')
-    if len(PROTECTED.sub('', text)) > 255:
+    if len(text) - sum(len(m[0]) for m in matches) > 255:
         raise ValueError('native glyph counter exceeds 255')
     out = bytearray()
     at = 0
-    for match in list(PROTECTED.finditer(text)) + [None]:
+    for match in [*matches, None]:
         end = match.start() if match else len(text)
         segment = text[at:end]
         for index, ch in enumerate(segment):
@@ -124,6 +134,8 @@ def compile_package(elf: bytes, catalog):
     report = {'format': 'at1-native-ui-compile-v1', 'elf_sha256': elf_hash,
               'records': [], 'coverage': 'prepared targets, NOT runtime reachability or visual acceptance'}
     for r in records:
+        if not isinstance(r, dict):
+            raise ValueError('UI record must be an object')
         try:
             if not re.fullmatch(r'0x[0-9a-fA-F]{8}', r['offset_hex']):
                 raise ValueError('file offset format')
@@ -137,13 +149,8 @@ def compile_package(elf: bytes, catalog):
             va = image.address(off, len(source))
             if elf[off:off+len(source)] != source or source[:-1].decode('cp932') != r['ja']:
                 raise ValueError('actual source bytes/ja drift')
-            ru = r['ru']
-            if not isinstance(ru, str) or not ru:
-                raise ValueError('missing Russian translation')
             source_tokens = tokens(r['ja'])
-            if source_tokens != tokens(ru):
-                raise ValueError('protected native controls/format tokens changed')
-            target = lower(ru, pairs)
+            target = lower(r['ru'], pairs, source_tokens=source_tokens)
             flags = template_slots(off, source_tokens)
             out += ROW.pack(off, len(source), len(target), flags) + source + target
             if len(out) > MAX_PACKAGE:
@@ -161,14 +168,15 @@ def compile_package(elf: bytes, catalog):
             if row['status'] == 'item_category_template':
                 row['status'] = 'deferred_printf_template'
     report['count'] = len(records)
-    report['direct_candidates'] = sum(r['status'] == 'direct_consumer_candidate' for r in report['records'])
-    report['deferred_templates'] = sum(r['status'] == 'deferred_printf_template' for r in report['records'])
-    report['recipe_templates'] = sum(r['status'] == 'recipe_consumer_template' for r in report['records'])
-    report['field_pickup_templates'] = sum(r['status'] == 'field_pickup_template' for r in report['records'])
+    counts = Counter(row['status'] for row in report['records'])
+    report['direct_candidates'] = counts['direct_consumer_candidate']
+    report['deferred_templates'] = counts['deferred_printf_template']
+    report['recipe_templates'] = counts['recipe_consumer_template']
+    report['field_pickup_templates'] = counts['field_pickup_template']
     for status in ('inventory_receipt_template', 'procurement_template', 'learned_skill_template',
                    'salon_price_template', 'item_category_template'):
-        if count := sum(r['status'] == status for r in report['records']):
-            report[status + 's'] = count
+        if counts[status]:
+            report[status + 's'] = counts[status]
     report['package_sha256'] = hashlib.sha256(out).hexdigest()
     return bytes(out), report
 
@@ -235,23 +243,27 @@ def edit_package(elf: bytes, base: bytes, edits):
         image.address(offset, ns)
         if source != elf[offset:offset+ns] or any(s[-1] != 0 or 0 in s[:-1] for s in (source, target)):
             raise ValueError(f'{key}: UI base source bytes or C-string terminator drift')
-        ja = source[:-1].decode('cp932')
-        if flags != template_slots(offset, tokens(ja)):
-            raise ValueError(f'{key}: UI base flags drift')
-        if key in targets:
-            text = targets[key]
+        try:
+            controls = tokens(source[:-1].decode('cp932'))
+            if flags != template_slots(offset, controls):
+                raise ValueError('UI base flags drift')
+            # A matching file digest proves which input was edited, not
+            # that an unchanged row can be consumed by the native parser.
+            inherited = target[:-1].decode('cp932').translate(WIRE_TEXT)
+            if lower(inherited, pairs, source_tokens=controls) != target:
+                raise ValueError('UI base target encoding drift')
+            if key not in targets:
+                out += base[pos:end]
+                pos = end
+                continue
             if flags:
-                raise ValueError(f'{key}: deferred printf template is not a direct UI label')
-            if not isinstance(text, str) or not text:
-                raise ValueError(f'{key}: missing Russian translation')
-            if tokens(ja) != tokens(text):
-                raise ValueError(f'{key}: protected native controls/format tokens changed')
-            edited = lower(text, pairs)
-            if edited != target:
-                changed.append(key)
-            out += ROW.pack(offset, ns, len(edited), flags) + source + edited
-        else:
-            out += base[pos:end]
+                raise ValueError('deferred printf template is not a direct UI label')
+            edited = lower(targets[key], pairs, source_tokens=controls)
+        except ValueError as exc:
+            raise ValueError(f'{key}: {exc}') from exc
+        if edited != target:
+            changed.append(key)
+        out += ROW.pack(offset, ns, len(edited), flags) + source + edited
         pos = end
     if pos != len(base):
         raise ValueError('UI base package has trailing bytes')
