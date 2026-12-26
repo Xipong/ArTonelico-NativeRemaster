@@ -1402,7 +1402,12 @@ static void bind_choices(const Active &a,const EventSource &source) {
     for(auto index:source.choice_targets){
         const auto &t=config.targets[index];
         if(!at1_ui_text::bind_external(a.generation,a.raw+t.offset,t.original,
-                config.guest_blob+t.blob_offset,t.replacement,why))throw std::runtime_error(why);
+                config.guest_blob+t.blob_offset,t.replacement,why)){
+            // No descriptor pointers have been published yet. Do not retain
+            // earlier rows if a later option fails admission.
+            at1_ui_text::unbind_external(a.generation);
+            throw std::runtime_error(why);
+        }
     }
 }
 

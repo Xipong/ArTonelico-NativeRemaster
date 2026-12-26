@@ -102,7 +102,10 @@ struct State {
     // The AT1UI01 prefix is immutable and keeps its wire order/row indices.
     // External generations reuse slots only in the independent suffix.
     std::vector<IndexedRow> static_sources,static_blob_offsets;
-    std::map<std::uint32_t,std::size_t> dynamic_sources,dynamic_pointers;
+    // Sources and translations share guest RAM. Index both disjoint spans
+    // by start, and own each row by generation (zero means a reusable slot).
+    std::map<std::uint32_t,std::size_t> external_ranges;
+    std::multimap<std::uint64_t,std::size_t> external_slots;
     std::vector<char32_t> glyphs;
     std::vector<std::pair<std::uint16_t,at1_text::NativeGlyphMetrics>> metrics;
     std::vector<HelpPage> help_pages;

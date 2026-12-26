@@ -50,7 +50,7 @@ std::size_t find_source(std::uint32_t p) {
         const auto &t=state.targets[row];
         if(t.live && equal(p,t.original))return row;
     }
-    if(const auto it=state.dynamic_sources.find(p);it!=state.dynamic_sources.end()) {
+    if(const auto it=state.external_ranges.find(p);it!=state.external_ranges.end()) {
         const auto &t=state.targets[it->second];
         if(t.live && t.source==p && equal(p,t.original))return it->second;
     }
@@ -270,9 +270,28 @@ void save_slot_glyph(Cpu &c) {
 namespace ps2::at1_ui_text {
 using namespace detail;
 
+// Disjoint half-open spans including the terminator. Only the predecessor
+// and successor can overlap, even when the new span contains a whole row.
+static bool overlaps_external(std::uint32_t begin,std::size_t size) {
+    const auto next=state.external_ranges.lower_bound(begin);
+    if(next!=state.external_ranges.end() && next->first<begin+size)return true;
+    if(next==state.external_ranges.begin())return false;
+    const auto [start,row]=*std::prev(next);
+    const auto &t=state.targets[row];
+    return begin<start+(start==t.source?t.original.size():t.target.size());
+}
+static bool choice_span(std::uint32_t begin,std::size_t size) {
+    // Choice buffers are writable event data and heap allocations. They
+    // cannot borrow bytes from the loaded program or the published UI pool.
+    return begin>=RetailElf::guest_base+RetailElf::initialized_size &&
+        (!state.base || begin+size<=state.base || begin>=state.base+state.blob.size()) &&
+        !overlaps_external(begin,size);
+}
+
 bool publish(std::uint32_t base,std::string &error) {
     error.clear();
-    if(!state.configured || state.mode!=at1_text::Mode::present || state.base || (base&15) || base<RetailElf::guest_base+RetailElf::memory_size || !equal(base,state.blob)) {
+    if(!state.configured || state.mode!=at1_text::Mode::present || state.base || (base&15) || base<RetailElf::guest_base+RetailElf::memory_size ||
+       !equal(base,state.blob) || overlaps_external(base,state.blob.size())) {
         error="UI publication requires copied immutable legal heap subspan, alignment, cold process";return false;
     }
     state.base=base;
@@ -295,8 +314,8 @@ void retire_replaced_heap() {
     // Keep cold data, discard the outgoing timeline's pointers and proofs.
     // The EVD owner republishes only choices proved against restored RAM.
     save_fit={};
-    state.dynamic_sources.clear();
-    state.dynamic_pointers.clear();
+    state.external_ranges.clear();
+    state.external_slots.clear();
     state.targets.resize(state.static_sources.size());
     for(auto &t:state.targets){t.pointer=0;t.target_proof={};}
     for(auto &page:state.help_pages){page.pointer=0;page.layout_proof={};}
@@ -334,11 +353,14 @@ std::span<const std::uint8_t> direct_layout_target(std::uint32_t source) {
 bool bind_external(std::uint64_t generation,std::uint32_t source,std::span<const std::uint8_t> original,
                    std::uint32_t translated,std::span<const std::uint8_t> target,std::string &error) {
     error.clear();try {
-        auto reusable=std::find_if(state.targets.begin()+state.static_sources.size(),state.targets.end(),[](auto &t){return t.external&&!t.live;});
-        require(state.configured && generation && (state.targets.size()-state.static_sources.size()<max_external_slots || reusable!=state.targets.end()),
+        const auto reusable=state.external_slots.find(0);
+        require(state.configured && generation &&
+                (reusable!=state.external_slots.end() || state.external_slots.size()<max_external_slots),
                 "UI external generation/binding capacity");
-        require(source!=translated && equal(source,original) && equal(translated,target),"UI external source/translation readback");
-        for(auto &t:state.targets)if(t.live)require(t.source!=source && t.pointer!=translated,"duplicate UI external alias");
+        require(equal(source,original) && equal(translated,target),"UI external source/translation readback");
+        require((source+original.size()<=translated || translated+target.size()<=source) &&
+                choice_span(source,original.size()) && choice_span(translated,target.size()),
+                "duplicate UI external alias");
         Target t;t.source=source;t.pointer=translated;t.original.assign(original.begin(),original.end());t.target.assign(target.begin(),target.end());t.external=true;t.generation=generation;
         const auto literal=at1_text::choice_literal(original);
         parse(t,false,literal);t.format=std::find(t.controls.begin(),t.controls.end(),"%s")!=t.controls.end();parse(t,true,literal);
@@ -347,20 +369,21 @@ bool bind_external(std::uint64_t generation,std::uint32_t source,std::span<const
             require(!state.proportional || glyph_metric(std::uint16_t(t.target[at]*256+t.target[at+1]))!=state.metrics.end(),"external glyph metrics not prewarmed");
             require(std::find(state.glyphs.begin(),state.glyphs.end(),ch)!=state.glyphs.end(),"external glyph provider not admitted by UI configuration");
         }
-        const auto row=std::size_t(reusable-state.targets.begin());
-        const auto [source_it,source_added]=state.dynamic_sources.emplace(source,row);
-        require(source_added,"duplicate UI dynamic source key");
+        const bool append=reusable==state.external_slots.end();
+        const auto row=append?state.targets.size():reusable->second;
+        auto slot=state.external_slots.emplace(generation,row);
         try {
-            const auto [pointer_it,pointer_added]=state.dynamic_pointers.emplace(translated,row);
-            require(pointer_added,"duplicate UI dynamic pointer key");
-            try {
-                if(reusable==state.targets.end())state.targets.push_back(std::move(t));else *reusable=std::move(t);
-            } catch(...) {
-                state.dynamic_pointers.erase(pointer_it);
-                throw;
+            state.external_ranges.emplace(source,row);
+            state.external_ranges.emplace(translated,row);
+            if(append)state.targets.push_back(std::move(t));
+            else {
+                state.targets[row]=std::move(t);
+                state.external_slots.erase(reusable);
             }
         } catch(...) {
-            state.dynamic_sources.erase(source_it);
+            state.external_ranges.erase(source);
+            state.external_ranges.erase(translated);
+            state.external_slots.erase(slot);
             throw;
         }
         ++stats.external_bindings;return true;
@@ -368,12 +391,15 @@ bool bind_external(std::uint64_t generation,std::uint32_t source,std::span<const
 }
 void unbind_external(std::uint64_t generation) {
     for(auto &s:state.scopes)require(!state.targets[s.target].external || state.targets[s.target].generation!=generation,"revoke active UI choice scope; terminate session");
-    for(auto i=state.static_sources.size();i<state.targets.size();++i) {
-        auto &t=state.targets[i];
-        if(t.external && t.live && t.generation==generation) {
-            state.dynamic_sources.erase(t.source);state.dynamic_pointers.erase(t.pointer);
-            t.live=false;
-        }
+    if(!generation)return;
+    auto [it,end]=state.external_slots.equal_range(generation);
+    while(it!=end) {
+        auto slot=state.external_slots.extract(it++);
+        auto &t=state.targets[slot.mapped()];
+        state.external_ranges.erase(t.source);state.external_ranges.erase(t.pointer);
+        t.live=false;
+        slot.key()=0;
+        state.external_slots.insert(std::move(slot));
     }
 }
 at1_input_prompts::SourceIdentity prompt_source_identity(const Cpu &c,std::uint32_t pc) {
