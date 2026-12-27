@@ -139,12 +139,24 @@ int main() try {
     need(prepared_world_vertices().usage().promotions==before_duplicate,
          "duplicate rows in a new run do not prove cross-recording recurrence");
 
+    // These known opaque, full-image indexed materials are filtered by the
+    // production recorder. The ownership oracle must prepare the exact same
+    // descriptor and AF bit: otherwise its cancelled recording and the
+    // subsequent production draw exercise different CPU row keys.
+    const auto prepare_rows=[&](VisualWorldUploads &uploads,const WorldInstance &value,const WorldModelUniform &view) {
+        const auto &material=*value.material;
+        const bool filtered=native_texture_decoder.mip_filtering();
+        need(filtered ? bool(material.mip_buffer) : bool(material.buffer),
+             "production has published the fixture's selected material variant");
+        return uploads.prepare_vertices(value,view.camera,view,
+            filtered ? material.mip_words : material.setup_words,material.setup.data(),false,filtered);
+    };
     const auto observe=[&](const WorldInstance &value,unsigned phase) {
         const auto encoder=at1VkBeginEncoding(g_device);
         {
             VisualWorldUploads uploads(g_device,encoder,0);
             const auto view=program(phase);
-            (void)uploads.prepare_vertices(value,view.camera,view,value.material->setup_words,value.material->setup.data(),false);
+            (void)prepare_rows(uploads,value,view);
         }
         at1VkEncoderRelease(encoder);
     };
@@ -155,11 +167,11 @@ int main() try {
             VisualWorldUploads uploads(g_device,encoder,0);
             const auto view=program(phase);
             const auto before=vertex_work;
-            const auto rows=uploads.prepare_vertices(*node,view.camera,view,node->material->setup_words,node->material->setup.data(),false);
+            const auto rows=prepare_rows(uploads,*node,view);
             need(vertex_work.allocations==before.allocations && vertex_work.seals==before.seals &&
                  uploads.vertices.copy_bytes()==0,"a CPU row lease does not allocate, copy or publish a GPU page");
             if(!admit) {
-                need(!rows && !uploads.prepare_vertices(*node,view.camera,view,node->material->setup_words,node->material->setup.data(),false),
+                need(!rows && !prepare_rows(uploads,*node,view),
                      "one-use observations and their same-encoder repeats keep the GPU geometry path");
                 need(uploads.finish(),"finish an observation without speculative uploads");
                 at1VkEncoderRelease(encoder);
@@ -214,7 +226,7 @@ int main() try {
             VisualWorldUploads uploads(g_device,encoder,0);
             need(uploads.vertices.recording()==identity,"both bank owners use the native encoder identity");
             const auto view=program(phase);
-            const auto rows=uploads.prepare_vertices(*node,view.camera,view,node->material->setup_words,node->material->setup.data(),false);
+            const auto rows=prepare_rows(uploads,*node,view);
             need(!rows && uploads.finish() && uploads.vertices.copy_bytes()==0,
                  "same-encoder bank repetition does not prepare a one-use chart");
         }
@@ -251,7 +263,7 @@ int main() try {
         clear(encoder,*target);
         SceneRenderPass pass;SceneBindings bindings;VisualWorldUploads uploads(g_device,encoder,0);
         const auto view=program(phase);
-        const auto lease=uploads.prepare_vertices(*node,view.camera,view,node->material->setup_words,node->material->setup.data(),false);
+        const auto lease=prepare_rows(uploads,*node,view);
         record(*node,phase,false,encoder,*target,pass,bindings,uploads);
         if(stage)need(pass.finish() && uploads.finish(),"publish native commands before cache retirement");
         const auto live_owners=stage ? 1l : 2l; // this observer and, before flush, pending_
@@ -262,7 +274,7 @@ int main() try {
             while(lease.rows.use_count()>live_owners && probes<16384) {
                 const auto next=program(1000+probes++);
                 observe(*node,1000+probes-1);
-                need(bool(cpu_pressure.prepare_vertices(*node,next.camera,next,node->material->setup_words,node->material->setup.data(),false)),
+                need(bool(prepare_rows(cpu_pressure,*node,next)),
                      "build pressure rows through the production recipe cache");
             }
         }
@@ -411,8 +423,7 @@ int main() try {
                 VisualWorldUploads uploads(g_device,encoder,0);
                 const auto view=program(phase*16);
                 for(const auto &member:cohort) {
-                    const auto rows=uploads.prepare_vertices(*member,view.camera,view,
-                        member->material->setup_words,member->material->setup.data(),false);
+                    const auto rows=prepare_rows(uploads,*member,view);
                     need(bool(rows)==bool(observation),
                          "every mesh in a recurring source frame is admitted on its second camera observation");
                 }
@@ -456,8 +467,7 @@ int main() try {
             for(unsigned i=0;i<ids.size();++i) {
                 auto view=program(0);
                 view.camera[3][0]=float(2*i+1)/2048.f;
-                const auto input=uploads.prepare_vertices(*node,view.camera,view,
-                    node->material->setup_words,node->material->setup.data(),false);
+                const auto input=prepare_rows(uploads,*node,view);
                 need(bool(input)==bool(frame),"a complete repeated source admits every prepared instance");
                 if(frame==1)ids[i]=input.rows->identity;
                 if(frame==2)need(input.rows->identity==ids[i],"a warm source preserves every prepared row identity");
