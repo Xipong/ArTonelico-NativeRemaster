@@ -27,6 +27,9 @@ def read_passes(lines):
     scope_count = 0
     counts = {}
     for raw in lines:
+        # Optional invocation records are not included in the footer totals.
+        if header is not None and footer is None and raw.startswith('[log] local log truncated '):
+            raise ValueError('incomplete GPU pass journal in local log; use the full launcher log or stderr')
         if raw.startswith(COUNTER_PREFIX):
             match = COUNTERS.fullmatch(raw[len(COUNTER_PREFIX):].rstrip('\r\n'))
             if not match or header is None or footer is not None:

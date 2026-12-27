@@ -101,10 +101,10 @@ public:
 template<class Primitive>
 auto primitive_shape(Primitive &primitive) noexcept {
     auto &[topology,context,smooth,textured,fog,blend,antialias,fixed_uv,vertices,count,
-           material_only,projection,texture,material,sample_u,frame]=primitive;
+           material_only,projection,texture,material,sample_u,sample_v,frame]=primitive;
     (void)material;
     return std::tie(topology,context,smooth,textured,fog,blend,antialias,fixed_uv,vertices,count,
-                    material_only,projection,texture,sample_u,frame);
+                    material_only,projection,texture,sample_u,sample_v,frame);
 }
 struct CopyPrimitiveShape {
     template<class... T>

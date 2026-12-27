@@ -1160,6 +1160,53 @@ void stock_model_address_pixels(bool ordered=false) {
         "PASS unlit HiP stock sampler matches every GS address pair for point, hardware and alpha-tested bilinear.");
 }
 
+void model_cutout_edges() {
+    constexpr unsigned ink=0x80684828u;
+    initialize(PSMCT24,width,height,PSMZ16);
+    const auto sample=[&](unsigned program,unsigned wrap,unsigned padding) {
+        Layer leaf;
+        leaf.w=32;leaf.linear=true;leaf.blend=Blend::over;
+        leaf.alpha_test=true;leaf.alpha_fail=1;leaf.reference=64;
+        leaf.image=at1_tim2_transfer::kNativeSourceBit|0x53545100ull;
+        leaf.texels={ink,padding,ink,padding};
+        auto item=recipe(leaf,PSMCT24,0x53545100u+program,PSMZ16);
+        item.source.program=fixture_model(program);
+        item.state.ctx[0].clamp=wrap;
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        for(auto &vertex:mesh->vertices) {
+            vertex.extra={128,128,128,128};
+            vertex.q=.75f+.25f*vertex.uv[0];
+        }
+        item.source.geometry=mesh;
+        const auto before=repeat_modulate_draws;
+        queue(item);measure_world=true;
+        const auto encoder=encode();
+        measure_world=false;
+        if(program==6 && !wrap && (padding>>24)==128 && g_gpu.world_indirect && g_gpu.pc_dual_source)
+            need(repeat_modulate_draws>before,"opaque ST/Q retains the hardware repeat sampler");
+        return read_exact_planes(encoder,*SC.target().gen);
+    };
+    for(unsigned wrap:{0u,5u})for(unsigned program:{6u,8u}) {
+        const auto reference=sample(program,wrap,ink&0xffffffu);
+        for(unsigned padding:{0u,0xff00ffu})
+            need(same_planes(sample(program,wrap,padding),reference),
+                 "transparent RGB tinted a projected ST/Q edge or changed its depth");
+        // On either side of AREF, calculate the exact center weight from S/Q.
+        // The rejected sample still contributes to RGB through FB_ONLY.
+        for(unsigned x:{21u,22u}) {
+            const double s=(x+.5-8)/32,q=.75+.25*s;
+            const unsigned alpha=unsigned(std::lround(128*(1.5-2*s/q)));
+            const auto color=compose(background,(ink&0xffffffu)|(alpha<<24),Blend::over,PSMCT24);
+            const auto at=20*width+x,z=alpha>=64 ? 100u : 0u;
+            need(reference.exact[at]==z && reference.depth[at]==z*depth_unit,"ST/Q edge changed AREF");
+            for(unsigned shift:{0u,8u,16u})
+                need(std::abs(int((reference.color[at]>>shift)&255u)-int((color>>shift)&255u))<=1,
+                     "ST/Q edge changed the authored opacity");
+        }
+    }
+    sample(6,0,0x80415161u);
+}
+
 void uniform_repeat_feedback_pixels(unsigned log_width,unsigned log_height) {
     if (!g_gpu.covered_field_module || !g_gpu.map_ordered_local) return;
     initialize(PSMCT24,width,height,PSMZ16);
@@ -3119,7 +3166,7 @@ void field_sheet_edges() {
 void field_cutout_edges() {
     constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x45444745ull;
     constexpr unsigned depth_format=0x3au,leaf_color=0x80684828u;
-    const auto sample=[&](unsigned padding,bool field,unsigned lower,unsigned upper) {
+    const auto sample=[&](unsigned padding,bool field,unsigned lower,unsigned upper,bool direct=false) {
         initialize(PSMCT24,width,height,depth_format);
         const std::array<std::uint8_t,4> indices{1,0,2,0};
         std::array<unsigned,256> entries{padding,upper,lower};
@@ -3142,6 +3189,14 @@ void field_cutout_edges() {
         auto &context=draw.state.ctx[0];
         context.clamp=5;context.tex1=0x60;
         context.tex0=(1ull<<14)|(std::uint64_t(PSMT8)<<20)|(1ull<<26)|(1ull<<30)|(1ull<<34);
+        if(direct) {
+            const std::array<unsigned,4> pixels{upper,padding,lower,padding};
+            gpu::publish_image({{image+2,0,0},2,2,PSMCT32,
+                {reinterpret_cast<const std::uint8_t *>(pixels.data()),sizeof pixels}});
+            draw.source.image_source={image+2,0,0};
+            draw.source.palette_source={};
+            context.tex0&=~(63ull<<20);
+        }
         queue(draw);
         return read_exact_planes(encode(),*SC.target().gen);
     };
@@ -3151,6 +3206,12 @@ void field_cutout_edges() {
     need(reference.depth[left]>0 && reference.depth[right]==0 && reference.color[right]!=background,
          "cutout samples straddle AREF and both contribute color");
     need(black==reference && magenta==reference,"hidden RGB tinted a field edge or changed its depth");
+    need(sample(0,false,leaf_color,leaf_color)==reference &&
+         sample(0xff00ff,false,leaf_color,leaf_color)==reference,
+         "hidden RGB tinted an indexed cutout outside field maps");
+    need(sample(0,false,leaf_color,leaf_color,true)==reference &&
+         sample(0xff00ff,false,leaf_color,leaf_color,true)==reference,
+         "direct and paletted alpha edges disagree");
     // A soft edge mixes opaque, partially transparent and clear taps.
     // Using alpha as RGB weight would also distort visible colors, so
     // check a completely nonzero, multi-colour gradient independently.
@@ -4813,7 +4874,40 @@ void mixed_screen_passes() {
     need(calls==2*(cells+3) && next==7+cells*6+15,"mixed Screen passes cover the complete run");
 }
 
+void replacement_filter_pixels() {
+    using Profile=at1::hd::ArtProfile;
+    constexpr std::array profiles{Profile::original_filter,Profile::model,Profile::painted2d};
+    constexpr std::array texels{0x80102040u,0x80f0c080u,0x80102040u,0x80f0c080u};
+    initialize(PSMCT32);
+    std::vector<Layer> expected;
+    for(unsigned row=0;row<profiles.size();++row) {
+        auto image=std::make_shared<at1::hd::Image>();
+        image->width=image->height=2;image->format=4;image->art_profile=profiles[row];
+        image->blocks=std::vector<std::uint32_t>(texels.begin(),texels.end());
+        for(bool min_linear:{false,true})for(bool minify:{false,true}) {
+            Layer tile;
+            tile.x=(2*min_linear+minify)*16;tile.y=row*16;tile.w=tile.h=16;
+            tile.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5801ull;
+            tile.texels.fill(0x80808080u); // A missed replacement cannot match the oracle.
+            auto item=recipe(tile,PSMCT32,0x5800u+unsigned(expected.size()));
+            // MXL=0, opposite MMAG/MMIN. Fixed LOD 0 selects MMAG and +1 selects MMIN.
+            item.state.ctx[0].tex1=1ull|(min_linear ? 1ull<<6 : 1ull<<5)|(minify ? 16ull<<32 : 0ull);
+            auto draw=queue(item)->source;
+            draw.object.instance+=0x100000;
+            draw.replacement=gpu::hd_replacement(image,0,0,2,2);
+            scene_world_draw(std::move(draw));
+            tile.texels=texels;
+            tile.linear=profiles[row]!=Profile::painted2d && (minify ? min_linear : !min_linear);
+            expected.push_back(tile);
+        }
+    }
+    const auto encoder=encode();
+    oracle(read(encoder,SC.target().gen->color,SC.target().gen->depth),expected,PSMCT32,
+        "HD level-zero MMAG/MMIN and painted2d override");
+}
+
 void pixels() {
+    replacement_filter_pixels();
     mixed_screen_passes();
     for(unsigned format:{PSMCT24,PSMCT32}) {
         // Each blend recipe occupies independent pixels in one target.
@@ -4887,6 +4981,7 @@ void pixels() {
     prepared_depth_bound_pixels();
     stock_model_address_pixels();
     stock_model_address_pixels(true);
+    model_cutout_edges();
     std::puts("PASS PC materials: CT24/CT32 blends, cutouts, zero-alpha depth, crossing depths and accumulated layers.");
 }
 

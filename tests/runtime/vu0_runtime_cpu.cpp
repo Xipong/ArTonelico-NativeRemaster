@@ -226,6 +226,12 @@ void unpack_results() {
         stream.push_back(0x07004321u);
         const unsigned split = 1 + random() % (unsigned(stream.size()) - 1);
         vif::transfer_words(0, stream.data(), split);
+        if (attempt % 17 == 0) {
+            state::Writer checkpoint; vif::state(checkpoint);
+            vif::reset();
+            state::Reader restore(checkpoint.out.data(), checkpoint.out.size()); vif::state(restore);
+        }
+        check(vif::read(0, 0x40) == cycle, "STCYCL readback changed across fragmented upload");
         vif::transfer_words(0, stream.data() + split, unsigned(stream.size()) - split);
         check(!std::memcmp(g_vu0_mem, expected.data(), sizeof g_vu0_mem), "VIF0 upload changed bytes or write positions");
         for (unsigned lane = 0; lane < 4; ++lane)

@@ -40,21 +40,39 @@ int main() {
     iop::reset();
     iop::run(8192);
 
+    constexpr auto receive = 0x00123000u;
+    ps2::st32(kRamPacket, 32);
+    ps2::st32(kRamPacket + 8, 0x80000002u);
+    ps2::st32(kRamPacket + 16, receive);
+    make_list(kRamList, kRamPacket);
+    ps2::st32(kRamList + 8, 32);
+    sif::set_dma(kRamList, 1);
+
     // Bytes that main RAM holds at the scratchpad offsets (what the old mask read): zeros, so the old code saw a transfer to address 0.
     std::memset(ps2::g_ram + (kSprList & 0x3FFFu), 0, 16);
     std::memset(ps2::g_ram + (kSprPacket & 0x3FFFu), 0, 56);
 
     // 1. The list in the scratchpad, the packet in main RAM: the command reaches the IOP.
     make_packet(kRamPacket);
+    ps2::st32(kRamPacket + 24, 1);
     make_list(kSprList, kRamPacket);
     check(sif::set_dma(kSprList, 1) != 0, "sceSifSetDma takes a list in the scratchpad");
     check(ps2::ld32(kResult) == iop::kRamSize, "a command whose transfer list is in the scratchpad reaches the IOP");
 
+    check(ps2::ld32(receive + 8) == 0x80000008u && ps2::ld32(receive + 24) == 1,
+          "completed heap RPC sends its reply without advancing IOP time");
+
     // 2. The list in main RAM, the packet in the scratchpad.
     make_packet(kSprPacket);
+    ps2::st32(kSprPacket + 24, 2);
     make_list(kRamList, kSprPacket);
     sif::set_dma(kRamList, 1);
     check(ps2::ld32(kResult) == iop::kRamSize, "a command whose packet is in the scratchpad reaches the IOP");
+
+    check(ps2::ld32(receive + 24) == 1, "an unread reply cannot be overwritten");
+    sif::packet_processed();
+    check(ps2::ld32(receive + 24) == 2, "SIF0 acknowledgement releases the next reply");
+    sif::packet_processed();
 
     // 3. Both in the scratchpad.
     make_packet(kSprPacket);

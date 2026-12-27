@@ -1063,7 +1063,8 @@ void native_source_sprite_pixels() {
         constexpr unsigned clear=0x80123456u, alpha=93u;
         const auto texel=[&](unsigned version,unsigned x,unsigned y) {
             if(!atlas_edges)return pixel(version,x,y);
-            return x>=3 && x<=6 ? 0x80c08840u+version*8u : 0x803000f0u;
+            const bool cell=x>=9 && x<=12 && y>=6 && y<=9;
+            return (x>=3 && x<=6) || cell ? 0x80c08840u+version*8u : 0x803000f0u;
         };
         gpu::restore_display(nullptr);
         gpu::wait_idle();gpu::reset_native_images();
@@ -1135,6 +1136,36 @@ void native_source_sprite_pixels() {
             // Keep the last sprite unbounded to check that the edge policy
             // lives with its draw and that this fixture exposes outside taps.
             gpu::draw(state,vertices.data(),2,sample,atlas_edges && ordinal<3 ? (period+3)|((period+7)<<16) : 0);
+            // Same color as the bounded strip, surrounded on all four
+            // sides by the contrasting control color. No supplied U chart.
+            if(transform==6 && ordinal<2) {
+                const double start=mirror ? 28.5 : 9.5;
+                auto cell=gpu::make_sprite({double(1728+strip_left[ordinal]),1824,4,4,
+                    start,6.5,mirror ? -4. : 4.,4.},0x80808080u);
+                for(auto &vertex:cell)vertex.a=alpha;
+                if(mirror)std::swap(cell[0],cell[1]);
+                gpu::draw(state,cell.data(),2,sample);
+                if(mirror) {
+                    // Opposite MMAG/MMIN still address a single level.
+                    auto mixed=state;
+                    mixed.ctx[0].tex1=1u<<5;
+                    for(auto &vertex:cell)vertex.x+=8*16;
+                    ++::ps2::renderer::g_setup_generation;
+                    gpu::draw(mixed,cell.data(),2,sample);
+                    // A stretched 5x4 cell contains a contrasting first
+                    // column. Probe both filters there and both edges on
+                    // the last row/column, with no adjacent atlas bleed.
+                    constexpr auto bounds=8ull|(13ull<<16)|(6ull<<32)|(10ull<<48);
+                    for(unsigned min_linear:{0u,1u})for(unsigned minify:{0u,1u}) {
+                        mixed.ctx[0].tex1=1ull|(min_linear ? 1ull<<6 : 1ull<<5)|(std::uint64_t(minify)*16<<32);
+                        auto tile=gpu::make_sprite({1728.+240+minify*8,1824.+min_linear*8,8,8,8.5,6.5,5,4},0x80808080u);
+                        for(auto &vertex:tile)vertex.a=alpha;
+                        ++::ps2::renderer::g_setup_generation;
+                        gpu::draw(mixed,tile.data(),2,sample,bounds);
+                    }
+                    ++::ps2::renderer::g_setup_generation;
+                }
+            }
             // The same mirrored strip in both corner orders. Logical samples
             // span U=41..1, so the last physical pixel must clamp to 1.
             if(indexed && transform==0 && !ordinal)for(unsigned left:strip_left) {
@@ -1163,6 +1194,27 @@ void native_source_sprite_pixels() {
             const auto actual=tiles.rgb();
             need(actual.size()==768,
                 "capture source-owned sprite after image retirement");
+            if(transform==6 && ordinal<2) {
+                const auto tile=gpu::capture_span({resources,resources->colors[0],strip_left[ordinal]/16,1});
+                const auto cell=tile.rgb();
+                need(cell.size()==768,"capture linear sprite atlas cell");
+                for(unsigned y=0;y<4;++y)for(unsigned x=0;x<4;++x)for(unsigned lane=0;lane<3;++lane)
+                    need(cell[(y*16+x)*3+lane]==actual[lane],
+                         "unit linear sprite blends a neighbouring atlas row or column");
+                if(ordinal==1) {
+                    for(unsigned y=0;y<4;++y)for(unsigned x=8;x<12;++x)for(unsigned lane=0;lane<3;++lane)
+                        need(cell[(y*16+x)*3+lane]==actual[lane],"mixed sampler lost its mirrored cell");
+                    const auto mixed=gpu::capture_span({resources,resources->colors[0],240/16,1});
+                    const auto samples=mixed.rgb();
+                    need(samples.size()==768,"capture mixed sprite samplers");
+                    const auto red=[&](unsigned x,unsigned y){return samples[(y*16+x)*3];};
+                    need(red(0,0)==red(8,8) && red(8,0)==red(0,8) && red(0,0)!=red(8,0),
+                         "interior sprite samples must switch filters with LOD");
+                    for(unsigned y=0;y<16;++y)for(unsigned x=0;x<16;++x)if((x%8)>=2)
+                        for(unsigned lane=0;lane<3;++lane)
+                            need(samples[(y*16+x)*3+lane]==actual[lane],"mixed sampler crossed a stretched cell edge");
+                }
+            }
             if(writes_depth && !ordinal) {
                 const auto bank=resources->colors[0].value;
                 const auto surface=hw::scene_read_surface(bank);

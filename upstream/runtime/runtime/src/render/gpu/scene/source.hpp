@@ -121,6 +121,12 @@ constexpr bool scene_indexed_psm(std::uint32_t psm) noexcept {
     }
 }
 
+// Formats with per-texel alpha after ordinary palette or TEXA expansion.
+// Rendered surfaces, replacement art and effects have separate owners.
+constexpr bool scene_alpha_image_psm(std::uint32_t psm) noexcept {
+    return psm==PSMCT32 || psm==PSMCT16 || psm==PSMCT16S || scene_indexed_psm(psm);
+}
+
 inline bool scene_indexed_point_sprite(const std::uint32_t *s, const ScenePrimitive &r, bool rgba8) {
     constexpr unsigned texture = 2, fixed_uv = 16, bilinear = 16384;
     return !rgba8 && r.kind()==ScenePrimitive::Kind::rectangle && (s[0]&(texture|fixed_uv|bilinear))==(texture|fixed_uv) && scene_indexed_psm(s[14]);

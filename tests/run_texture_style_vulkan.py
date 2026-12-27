@@ -79,6 +79,37 @@ def main():
                       'bilinear': linear, 'exact': True, 'expected': expected}
                      for name, _, linear, expected in repeat)
 
+    # A sprite owns source cells [1,3) on each axis. Every HD texel has
+    # a distinct colour, so clamping at the original 1.5 / 2.5 centres
+    # instead of the scaled outermost centres also fails this check.
+    def colour(x, y):
+        return 0x80000000 | round(10*x) | (round(10*y) << 8)
+
+    for scale in (2, 3):
+        side = 4 * scale
+        payload = [colour(x, y) for y in range(side) for x in range(side)]
+        for bias in (0, 4):
+            for exact in (False, True):
+                setups = replacement_setup(4, 4, 4, scale)
+                setups[0] = 2 | 16 | 8192 | 16384 | (64 if exact else 0)
+                setups[7] = 5 if exact else 0
+                setups[25] = 4
+                setups[27] = (1 + bias) | ((2 + bias) << 16)
+                setups[28] = 1 | (2 << 16)
+                last = 3 * scale - 1
+                checks = (
+                    ('first_corner', .875, .875, colour(scale, scale)),
+                    ('last_corner', 3.25, 3.25, colour(last, last)),
+                    ('opposite_edges', .75, 3., colour(scale, last)),
+                    ('interior_detail', 1+1/scale, 3-1/scale, colour(scale+.5, last-.5)),
+                )
+                probes = b''.join(struct.pack('<I2f', True, u+bias, v) for _, u, v, _ in checks)
+                inputs.append(probe_input(words(*setups) + probes, words(0), 4, side, side,
+                                          words(*payload), len(checks), len(checks)))
+                cases.extend({'probe': name, 'format': 4, 'scale': scale, 'bias': bias, 'painted': False,
+                              'bilinear': True, 'exact': exact, 'expected': expected}
+                             for name, _, _, expected in checks)
+
     # A BC3 hardware interpolant between 128 and 127 may round upward.
     # Coverage and PABE require the integer decoded alpha of 127 even then.
     alpha_bits = 128 | (127 << 8) | sum(2 << (16 + 3*i) for i in range(16))

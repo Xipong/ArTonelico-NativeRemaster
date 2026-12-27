@@ -5,12 +5,20 @@ set -euo pipefail
 # ignored here means runtime-dependent, not optional in the GPU gate.
 vulkan_tests="$AT1_LINUX_VULKAN_ROOT/bin/at1-vulkan-tests"
 profiler_test=commands::packet::tests::detailed_timing_keeps_immediate_deferred_and_cancelled_lists_distinct
-env -u AT1_VK_PASS_TIMING "$vulkan_tests" --include-ignored --test-threads=1 --skip "$profiler_test"
+env -u AT1_VK_PASS_TIMING -u AT1_VK_WSI_TIMING "$vulkan_tests" --include-ignored --test-threads=1 --skip "$profiler_test"
 
 # Keep profiling off in smoke tests; enable it only for its integration test.
 # An exact filter alone succeeds with zero tests if the fixture is renamed.
 "$vulkan_tests" --list --format terse --include-ignored --exact "$profiler_test" | grep -Fx "$profiler_test: test"
 AT1_VK_PASS_TIMING=1 "$vulkan_tests" --include-ignored --test-threads=1 --exact "$profiler_test"
+
+# Check the host journal against the same real WSI lifetime fixtures, both
+# with presentation fences and without. Do not mix it with GPU timestamps.
+for wsi_test in wsi::tests::native_wsi_acquire_present_discard_and_resize \
+                wsi::tests::native_wsi_vulkan14_without_maintenance; do
+    "$vulkan_tests" --list --format terse --include-ignored --exact "$wsi_test" | grep -Fx "$wsi_test: test"
+    env -u AT1_VK_PASS_TIMING AT1_VK_WSI_TIMING=1 "$vulkan_tests" --include-ignored --test-threads=1 --exact "$wsi_test"
+done
 
 if xvfb-run -a python tests/rendering/source_memory/run_vulkan_compute_order.py --surface-x11 --resource-rounds 20 --backend vulkan-cpu --work-dir "$RUNNER_TEMP/vulkan-compute"; then
     :

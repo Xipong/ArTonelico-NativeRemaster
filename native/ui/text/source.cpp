@@ -288,10 +288,15 @@ static bool choice_span(std::uint32_t begin,std::size_t size) {
         !overlaps_external(begin,size);
 }
 
+static bool valid_publication(std::uint32_t base) {
+    return state.configured && state.mode==at1_text::Mode::present && !(base&15) &&
+        base>=RetailElf::guest_base+RetailElf::memory_size && equal(base,state.blob) &&
+        !overlaps_external(base,state.blob.size());
+}
+
 bool publish(std::uint32_t base,std::string &error) {
     error.clear();
-    if(!state.configured || state.mode!=at1_text::Mode::present || state.base || (base&15) || base<RetailElf::guest_base+RetailElf::memory_size ||
-       !equal(base,state.blob) || overlaps_external(base,state.blob.size())) {
+    if(state.base || !valid_publication(base)) {
         error="UI publication requires copied immutable legal heap subspan, alignment, cold process";return false;
     }
     state.base=base;
@@ -304,9 +309,13 @@ bool publish(std::uint32_t base,std::string &error) {
 bool checkpoint_identity(std::array<std::uint8_t,32> &digest) {
     // Flow scratch is only ever borrowed inside a scope. A live scope
     // also owns temporarily rewritten object fields in guest RAM.
-    if(!state.configured || !state.proportional || !state.base ||
-       !state.scopes.empty() || !state.composed_saved.empty() ||
-       state.base!=at1_text::external_text_address(state.pool_offset,state.blob.size()))return false;
+    if(!state.proportional || state.static_blob_offsets.empty() ||
+       !state.scopes.empty() || !state.composed_saved.empty())return false;
+    // A story line can allocate and copy the shared pool before the first
+    // static UI draw. Check the same bytes and owners as restore_checkpoint
+    // without publishing pointers or allocating memory during capture.
+    const auto base=at1_text::external_text_address(state.pool_offset,state.blob.size());
+    if((state.base && state.base!=base) || !valid_publication(base))return false;
     digest=state.package_digest;
     return true;
 }

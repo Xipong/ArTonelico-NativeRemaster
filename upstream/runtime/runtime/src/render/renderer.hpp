@@ -73,6 +73,9 @@ struct DisplayPicture {
     explicit operator bool() const noexcept { return native_color && width && height; }
 };
 DisplayPicture display_picture();
+// EE observer. Deliver the selected surface on the render owner without
+// waiting for a future frame or publishing another picture to the window.
+void request_report_picture(std::function<void(const DisplayPicture &)> read);
 
 bool display(const DisplayPicture &picture, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 void profile_frame_boundary(std::uint64_t first,std::uint64_t frame);

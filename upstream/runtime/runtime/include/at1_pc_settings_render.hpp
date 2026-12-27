@@ -60,6 +60,8 @@ inline void submit_chrome(Cpu &c,std::span<const ::at1::pc_settings::ChromeSprit
         at1_ui_screen::vertex(draw.vertices[0],at1_ui_screen::xy(r.x,r.y,z),at1_ui_screen::xy(u0,v0),color);
         at1_ui_screen::vertex(draw.vertices[1],at1_ui_screen::xy(r.x+r.width,r.y+r.height,z),at1_ui_screen::xy(u1,v1),color);
         if(item.caption_source)at1_texture_labels::draw_system_source(c,item.caption_source,draw);
+        if(item.mode==SpriteMode::stretched || item.mode==SpriteMode::mirrored || item.mode==SpriteMode::extent)
+            screen_source::bound_sprite_cell(draw,s.u0,s.v0,s.u1,s.v1);
         at1_ui_screen::publish(c,draw);
     }
     // Numeric emission deliberately leaves FIX zero. The next ordinary

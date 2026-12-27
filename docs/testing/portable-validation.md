@@ -173,6 +173,25 @@ python -m pytest -q tests/rendering/presentation/test_retail_movie_playback.py \
   tests/ui/test_native_text_bootstrap.py tests/audio/test_player_music_pack.py
 ```
 
+### Из гостиницы в Карулу
+
+Для [сравнения JP и RU](../../tests/rendering/presentation/test_karulu_player.py) задайте те же
+`AT1_RETAIL_PLAYER` и `AT1_INSTALLED_GAME_DATA`. Укажите в `AT1_KARULU_CARD` путь
+к карте, где после одного нажатия «вниз» в списке загрузки выбран слот гостиницы
+«Под башней» (0:38). В `AT1_KARULU_RU` укажите каталог со собранными
+`story.at1ru`, `ui.at1ui` и `menu.at1labels`. Тест копирует карту в отдельный
+профиль для каждого запуска. Для программного Vulkan задайте `AT1_TEST_SOFTWARE_ADAPTER=1`.
+
+```sh
+python -m pytest -q tests/rendering/presentation/test_karulu_player.py
+```
+
+В 4:3 и 16:9 тест сравнивает четыре пары кадров при выходе из гостиницы и пять
+пар на карте города. В гостинице должны совпасть все пиксели. В Карулу должны
+различаться название и каждая из пяти строк, а за их пределами кадры должны
+совпадать. Общий для обоих языков шов проверяйте отдельно
+[по выборкам на стыках и регистрации масок](../../tests/rendering/textures/test_qmap_sheet.py).
+
 ## Когда нужен AOT
 
 Runner принимает точный японский `boot.elf` (по умолчанию game-data/boot.elf; `--elf FILE` переопределяет), собирает translator и публикует raw-каталог с `at1-raw-ee-translation.json`. **Не подставляйте production generated**: он уже содержит native-вызовы. Один подготовленный raw-вход можно использовать в нескольких независимых проверках:

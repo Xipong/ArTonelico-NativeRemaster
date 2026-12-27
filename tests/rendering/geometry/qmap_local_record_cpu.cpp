@@ -244,6 +244,23 @@ template<unsigned Kind> void mirrored_cell() {
 void atlas_orientations() {
     using namespace at1_qmap_records;
     scene_source::WorldGeometry mesh;
+    // The mirrored page-edge variant still owns the entire V interval.
+    // Cell admission alone cannot certify a mismatched mesh.
+    std::array<std::int16_t,7> row{7,255,96,119,255,-136,160};
+    const auto read_cell=[&] { return cell(reinterpret_cast<const std::uint8_t *>(row.data())); };
+    const auto edge=read_cell();
+    check(edge && edge->left==255 && edge->right==119,"lost page-edge mirror");
+    mesh.count=2;mesh.topology=scene_source::WorldTopology::rectangle;
+    mesh.vertices[0].uv={255,96};mesh.vertices[1].uv={120,256};
+    check(atlas_bounds(mesh,*edge)==std::array{119,96,255,255},"mirrored page-edge bounds");
+    mesh.vertices[1].uv[1]=255;
+    check(!atlas_bounds(mesh,*edge),"wrong page-edge UV admitted");
+    row[5]=-135;
+    check(!read_cell(),"wrong page-edge width admitted");
+    row[1]=254;
+    check(!read_cell(),"interior mirror accepted a delta");
+    row[1]=255;row[5]=-136;row[6]=159;
+    check(!read_cell(),"wrong page-edge height admitted");
     for(bool rectangle:{false,true})for(bool flip_u:{false,true})for(bool flip_v:{false,true})
         for(bool rotate:{false,true}) {
         mesh.count=rectangle ? 2 : 4;

@@ -973,13 +973,9 @@ void reset() {
     g_game_audio_waits = 0;
     g_pending_alarms.clear();
     g_display_decode_commands = ipu::decode_commands();
-    // The console's setup word (the layout of ps2sdk's ConfigParam): screen type in bits 1-2 (2 is 16:9), "the system language is not
-    // Japanese" in bit 4, version in bits 13-15 and language in bits 16-20. SLPS-25604 defaults to
-    // Japanese (zero). The console setting is independent of the native Russian resource pack.
-    // A nonzero console language option takes precedence over PS2_LANGUAGE.
-    unsigned language = g_options.language & 31u;
-    if (const char *text = std::getenv("PS2_LANGUAGE"); text && !language) language = static_cast<unsigned>(std::strtoul(text, nullptr, 10)) & 31u;
-    g_osd_config = (g_options.widescreen ? 2u << 1 : 0u) | (language ? (1u << 4) | (2u << 13) | (language << 16) : 0u);
+    // SLPS-25604 reads the Japanese console profile. PLAYER chooses translated
+    // resources separately, without changing the boot program's OSD language.
+    g_osd_config = g_options.widescreen ? 2u << 1 : 0u;
     fill_ram(kSyscallTable, 0, 0x400);
 }
 
@@ -1400,7 +1396,9 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         else std::fprintf(stderr, "[sys] SetSyscall(0x%X) not supported\n", arg(c, 0));
         ret(c, 0);
         break;
-    case 0x76: ret(c, sif::dma_stat(arg(c, 0))); break;
+    // set_dma publishes each transfer before returning its ID. RPC
+    // completion still arrives separately through channel 5.
+    case 0x76: ret(c, -1); break;
     case 0x77: {
         if (g_options.trace_io) {
             const std::uint32_t list = arg(c, 0), count = arg(c, 1);

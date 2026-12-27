@@ -34,6 +34,7 @@ struct Rendered {
     std::uint32_t setup_generation{};
     bool temporal{};
     screen_source::Projection projection{};
+    std::uint64_t sample_bounds{};
 };
 std::vector<Rendered> rendered;
 extern scene_source::PaletteSource selected;
@@ -52,14 +53,14 @@ bool allow_canvas=true;
 bool fail_draw=false;
 void (*observe_render_turn)(){};
 std::vector<std::uint64_t> *effect_raster_order{};
-void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t,const ps2::screen_source::CaptionPaint *caption,ps2::screen_source::Projection projection,
+void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint64_t sample_bounds,const ps2::screen_source::CaptionPaint *caption,ps2::screen_source::Projection projection,
           const std::shared_ptr<const ps2::screen_source::EffectGeometry> &effect,std::array<std::uint8_t,3>) {
     if(fail_draw)throw std::runtime_error("test refusal");
     if(caption)selected_captions.push_back(*caption);
     if(observe_render_turn)observe_render_turn();
     if(effect_raster_order)effect_raster_order->push_back(material.fogcol);
     if(at1::hud_source::window_pair())hud_draws.push_back(*at1::hud_source::window_pair());
-    rendered.push_back({material,{vertices,vertices+count},false,image.image,g_setup_generation,bool(effect),projection});
+    rendered.push_back({material,{vertices,vertices+count},false,image.image,g_setup_generation,bool(effect),projection,sample_bounds});
 }
 bool draw_native_ui(const at1::native_ui::CanvasTarget &,const at1::native_ui::Canvas &canvas,const char **reason) {
     if(!allow_canvas){if(reason)*reason="missing native target";return false;}
@@ -284,6 +285,10 @@ void check_screen_source() {
         row.vertices[0].x+=i*16;row.vertices[1].x+=i*16;
         row.vertices[0].u+=i*16;row.vertices[1].u+=i*16;
         row.vertices[0].rgba+=i;row.vertices[1].rgba+=i*17;
+        if(i%2) {
+            row.sample_u={std::uint16_t(i),std::uint16_t(i+24)};
+            row.sample_v={std::uint16_t(24*i+1),std::uint16_t(24*i+25)};
+        }
         return row;
     };
     constexpr unsigned glyph_count=7;
@@ -324,6 +329,7 @@ void check_screen_source() {
     assert(gpu::source_palettes-palettes_before==2*palette_count);
     for(unsigned i=0;i<glyph_count;++i) {
         const auto &a=reference[i],&b=gpu::rendered[first_ordinal+i];
+        assert(a.sample_bounds==b.sample_bounds && bool(b.sample_bounds)==bool(i%2));
         assert(a.projection==b.projection && a.image==b.image && a.material.prim==b.material.prim);
         assert(a.material.ctx[1].alpha==b.material.ctx[1].alpha &&
                a.material.ctx[1].tex0==b.material.ctx[1].tex0 &&
@@ -880,6 +886,37 @@ void check_inline_screen_atlas() {
     }
     gpu::selected_captions.clear();
     assert(artwork[0].expired() && artwork[1].expired() && originals[0].expired() && originals[1].expired());
+
+    // A stretched fill stops at an edge, not the next texel center. Both
+    // triangles of the rotated mirror must still name one complete tile.
+    queue::role()=queue::Role::Emulation;
+    const auto first_cell=gpu::rendered.size();
+    auto fill=source;
+    fill.texture.tex0=(1ull<<14)|(8ull<<26)|(8ull<<30)|(1ull<<34);
+    fill.vertices[0]={0,0,17,0x80808080,24*16+8,208*16+8};
+    fill.vertices[1]={96*16,48*16,17,0x80808080,48*16,232*16};
+    assert(screen_source::bound_sprite_cell(fill,24,208,47,231));
+    assert(submit(cpu,fill));
+    auto quad=source;
+    quad.texture=fill.texture;
+    quad.count=4;quad.topology=scene_source::WorldTopology::strip;
+    quad.vertices[0]={32*16,0,17,0x80808080,303*16+8,208*16+8};
+    quad.vertices[1]={64*16,32*16,17,0x80808080,280*16-8,208*16+8};
+    quad.vertices[2]={0,32*16,17,0x80808080,303*16+8,232*16+8};
+    quad.vertices[3]={32*16,64*16,17,0x80808080,280*16-8,232*16+7};
+    assert(!screen_source::bound_sprite_cell(quad,24,208,47,231));
+    ++quad.vertices[3].v;
+    assert(screen_source::bound_sprite_cell(quad,24,208,47,231));
+    assert(submit(cpu,quad));
+    while(!queue::render().empty())ps2::renderer::render_pending(false,{},10);
+    assert(gpu::rendered.size()==first_cell+3);
+    for(unsigned i=0;i<3;++i) {
+        const auto &cell=gpu::rendered[first_cell+i];
+        const auto period=i ? 256ull : 0ull;
+        assert(cell.sample_bounds==((period+24)|((period+48)<<16)|(208ull<<32)|(232ull<<48)));
+        assert(cell.vertices.size()==(i ? 3 : 2) && cell.material.ctx[1].tex1==0x200);
+        assert(cell.vertices[0].u==(i ? quad.vertices[i-1].u : fill.vertices[0].u));
+    }
 
     // A scaled CT32 movie keeps one continuous chart across a queue
     // boundary. A regular draw with that same resource inherits no override.

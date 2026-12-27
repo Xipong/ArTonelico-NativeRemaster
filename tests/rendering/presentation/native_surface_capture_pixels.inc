@@ -203,17 +203,12 @@ void native_surface_capture_pixels() {
         }
         need(read_sample(band_color.color,chart_left,2u*g_scale)==(target_alpha|(clear&0x00ffffffu)),
             "backdrop band affected pixels outside its destination");
-        if(wide)for(unsigned x:{8u*g_scale,80u*g_scale}) {
-            const auto y=36u*g_scale;
-            const auto cell=static_cast<int>(std::floor((double(x)+.5-chart_left)/(1.05*g_scale)));
-            const auto fade=unsigned(-cell-1);
-            unsigned expected=target_alpha;
-            for(unsigned channel=0;channel<3;++channel) {
-                const auto edge=[&](unsigned row){return (sample(chart_left,row*g_scale,0)>>(channel*8))&255u;};
-                const auto light=at1::backdrop::surround_light(193,edge);
-                expected|=at1::backdrop::surround_sample(edge(193),light,channel,fade)<<(channel*8);
-            }
-            need(read_sample(band_color.color,x,y)==expected,"backdrop band changed its authored surround ramp");
+        // A physical menu capture already has both sides. A tinted or
+        // transitioning band must match the full-frame copy there too.
+        if(wide)for(unsigned x:{0u,8u*g_scale,80u*g_scale,chart_left-1,chart_left,
+                                width-chart_left-1,width-chart_left,width-1}) {
+            need(read_sample(band_color.color,x,36u*g_scale)==want(x,193u*g_scale,0),
+                 "physical menu band replaced captured side pixels with an edge gradient");
         }
         // Exercise the physical band with ABE and a real destination
         // read, rather than an opaque copy or a guest-grid decoded image.

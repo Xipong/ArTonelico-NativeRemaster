@@ -1,4 +1,4 @@
-"""Upstream ADMA/noise regression using production IOP clock, DMA and SPU2."""
+"""CRI stereo playback and DMA completion regression using production IOP clock, DMA and SPU2."""
 import hashlib
 import json
 import os

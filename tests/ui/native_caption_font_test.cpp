@@ -402,6 +402,7 @@ std::optional<std::uint64_t> map_caption(const at1::map_captions::Widget &widget
         return {};
     }
     caption_image(draw,row.width,row.height);
+    check(!draw.paint->bounds,"map translation overrode the authored sprite rectangle");
     check(draw.vertices[0].x==fx && draw.vertices[0].y==fy &&
           draw.vertices[1].x==fx+row.width*16 && draw.vertices[1].y==fy+row.height*16,
           "map source position or native clipping changed");
@@ -414,7 +415,11 @@ void map_captions(bool enabled) {
     namespace map=at1::map_captions;
     constexpr auto normal=map::widgets[0], selected=map::widgets[1], town=map::widgets.back();
     constexpr unsigned neutral=0x80808080u;
-    if(!enabled) {map_caption(normal,0,8,8,neutral,{},false);return;}
+    if(!enabled) {
+        map_caption(normal,0,8,8,neutral,{},false);
+        map_caption(town,1,8,8,neutral,{},false);
+        return;
+    }
     const auto before=at1_texture_labels::counters();
     for(unsigned i=0;i<map::world_names.size();++i) {
         map_caption(normal,i,8,8,neutral);
@@ -430,6 +435,16 @@ void map_captions(bool enabled) {
     map_caption(selected,24,-128,-2,neutral);
     map_caption(selected,24,8,8,0);
     check(at1_texture_labels::counters().submitted-before.submitted==66,"map submissions duplicated or missing");
+    // A translated town uses the exact same visibility edges as the original.
+    const auto row=map::caption(town,1);
+    const auto title=map_caption(town,1,8,8,neutral);
+    check(title && title==map_caption(town,1,1-int(row.width),1-int(row.height),0x40808080),
+          "clipped town title lost its resident image");
+    map_caption(town,1,-int(row.width),8,neutral);
+    map_caption(town,1,8,-int(row.height),neutral);
+    map_caption(town,1,640,8,neutral);
+    map_caption(town,1,8,448,neutral);
+    map_caption(town,1,8,8,0);
     // Load/rollback changes the whole RAM image, including source witnesses.
     // Prime the positive result above, then replace the reference image twice.
     constexpr unsigned call=0x2cfa14;

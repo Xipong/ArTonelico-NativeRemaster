@@ -78,7 +78,10 @@ bool g_trace_hle = false;
 std::uint64_t now() { return 10000; }
 std::uint64_t usec_to_cycles(std::uint64_t us) { return us; }
 void register_job(std::uint32_t kind, JobHandler handler) { fixture::jobs[kind] = handler; }
-void schedule(std::uint64_t, const Job &job) { fixture::scheduled.push_back(job); }
+void schedule(std::uint64_t at, const Job &job) {
+    fixture::check(at == now(), "installed read is eligible at the first IOP dispatch");
+    fixture::scheduled.push_back(job);
+}
 Thread *current() { return nullptr; }
 Thread *thread(int) { return nullptr; }
 void block(Cpu &, WaitKind, int) {}

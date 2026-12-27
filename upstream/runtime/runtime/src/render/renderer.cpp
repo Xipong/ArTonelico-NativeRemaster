@@ -71,6 +71,18 @@ void vblank() {
     queue::render().publish_vblank(static_cast<std::uint32_t>(frame));
 }
 
+struct ReportPicture {
+    DisplayPicture picture;
+    std::function<void(const DisplayPicture &)> read;
+};
+
+void request_report_picture(std::function<void(const DisplayPicture &)> read) {
+    finish_field_placements();
+    auto &ring=queue::render();
+    ring.prepare_operand<ReportPicture>()={display_picture(),std::move(read)};
+    ring.post_boundary({queue::kReportPicture,0,0});
+}
+
 struct ProfileBoundary {
     std::uint64_t first,frame,epoch;
 };
@@ -166,7 +178,7 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
         const bool trace_message = hitch_history_on && (h.type == queue::kScreenPrimitive || h.type == queue::kWorldScene || h.type == queue::kImageRetire ||
             h.type == queue::kRestoreDisplay || h.type == queue::kAuthoredScene ||
             h.type == queue::kNativeUi || h.type == queue::kPresent || h.type == queue::kState ||
-            h.type == queue::kNativeCapture || h.type == queue::kVblank);
+            h.type == queue::kNativeCapture || h.type == queue::kReportPicture || h.type == queue::kVblank);
         const hitch_history::Scope message(trace_message ? "render-message" : nullptr, "graphics", next_seal, h.type, h.arg0,
                                           std::chrono::microseconds(250));
         switch (h.type) {
@@ -215,6 +227,11 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
         }
         case queue::kState:
             serve_state(); break;
+        case queue::kReportPicture: {
+            auto request=std::move(queue::render().front_operand<ReportPicture>());
+            request.read(request.picture);
+            break;
+        }
         case queue::kProfileBoundary: {
             const auto &marker=queue::render().front_operand<ProfileBoundary>();
             measure_boundary(marker);
@@ -272,7 +289,7 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
                 }
                 if (total > hitch::threshold_ms()) {
                     std::fprintf(stderr, "[hitch] window thread, picture after frame %u: %.1f ms busy (CPU %.1f ms):", last_frame, total, hitch::thread_cpu_ms() - cpu_at_start);
-                    static const char *const names[] = {"reset", "soft-reset", "vblank", "present", "state", "native-ui", "authored-scene", "world-scene", "world-retire", "dialogue", "capture", "image-retire", "restore-display", "screen-primitive", "profile-boundary", "world-epoch", "other"};
+                    static const char *const names[] = {"reset", "soft-reset", "vblank", "present", "state", "native-ui", "authored-scene", "world-scene", "world-retire", "dialogue", "capture", "image-retire", "restore-display", "screen-primitive", "profile-boundary", "world-epoch", "report-picture", "other"};
                     static_assert(std::size(names)==queue::kTypeCount+1);
                     for (unsigned k = 0; k < messages.size(); ++k)
                         if (messages[k]) std::fprintf(stderr, " %s %u msgs %.1f ms;", names[k], messages[k], busy[k]);
