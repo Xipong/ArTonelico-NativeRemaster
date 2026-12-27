@@ -37,10 +37,22 @@ class Case:
     wrap_v: bool = False
     effect_scale: int = 0
     effect_psm: int = 2
+    mip_af: int = 0
+    alpha_test: bool = False
+    atlas: bool = False
+    explicit_lod: bool = False
 
 
 SHEAR = ((6.25, 5.375), (0.25, -0.25))
+MINIFY = ((4, 0), (0, 4))
 CASES = (
+    Case('mip_af1', MINIFY, mip_af=1, af=True),
+    Case('mip_af8', MINIFY, mip_af=8, af=True),
+    Case('mip_point', MINIFY, mip_af=8, point=True),
+    Case('mip_alpha', MINIFY, mip_af=8, alpha_test=True),
+    Case('mip_tex1', MINIFY, mip_af=8, explicit_lod=True),
+    Case('mip_atlas', MINIFY, mip_af=8, atlas=True),
+    Case('mip_painted', MINIFY, mip_af=8, hd=True, authored_point=True),
     Case('vram_periodic', ((8, 0), (0, 2)), af=True, wrap_v=True),
     Case('hd_periodic', ((8, 0), (0, 2)), hd=True, af=True, wrap_v=True),
     Case('vram_oblique_8', SHEAR, af=True),
@@ -83,6 +95,15 @@ def pack(case, pixels, marked):
     s[14] = 0x13 if case.clut else 0
     s[15] = (w.bit_length() - 1) | ((h.bit_length() - 1) << 8)
     s[25] = 8 if case.feedback else 0
+    if case.alpha_test:
+        s[0] |= 64
+        s[7] |= 5
+        s[8] = 96
+    if case.explicit_lod:
+        # Fixed GS LOD 1, three lower levels, linear magnification and linear mip nearest.
+        s[36] = 1 | (3 << 1) | (1 << 4) | (4 << 5) | (16 << 16)
+    if case.atlas:
+        s[25:28] = [32, 5 << 16, 5 << 16]
     if case.hd:
         s[36:44] = [0, 8, 8, 0, 0, w, h, 4 | (256 if case.authored_point else 0)]
     if case.feedback:
@@ -122,7 +143,7 @@ def pack(case, pixels, marked):
     payload = pixels.astype('u1').tobytes()
     world_geometry = bytes(4)
     view = struct.pack('<4f', SIDE, SIDE, SIDE, 0)
-    return struct.pack('<2I', case.hd, source_side) + source_image + verts + setup.tobytes() + world_geometry + view + payload
+    return struct.pack('<3I', case.hd, source_side, case.mip_af) + source_image + verts + setup.tobytes() + world_geometry + view + payload
 
 
 def effect_oracle(case):
@@ -176,6 +197,7 @@ def oracle(case, pixels):
 
 
 def build(fixture, obj, software, vulkan_library=None):
+    engine = ROOT / 'upstream/runtime/core/engine/include'
     if software:
         if vulkan_library is None:
             from vulkan_fixture import library_path
@@ -184,7 +206,7 @@ def build(fixture, obj, software, vulkan_library=None):
             dll = vulkan_library.resolve(strict=True)
         exe = obj / 'pc-scene-anisotropy'
         headers = ROOT / 'upstream/runtime/core/engine/vulkan/include'
-        subprocess.run([os.getenv('CXX', 'g++'), '-std=c++20', '-O2', '-pthread', '-I' + str(headers),
+        subprocess.run([os.getenv('CXX', 'g++'), '-std=c++20', '-O2', '-pthread', '-I' + str(headers), '-I' + str(engine),
                         str(fixture), str(dll), '-Wl,-rpath,' + str(dll.parent), '-o', str(exe)],
                        check=True, timeout=120)
         return exe, dll, os.environ.copy()
@@ -193,7 +215,7 @@ def build(fixture, obj, software, vulkan_library=None):
     exe = obj / 'pc-scene-anisotropy.exe'
     env = windows_env(obj)
     subprocess.run([str(COMPILER), '-std=c++20', '-O2', '-static-libgcc', '-static-libstdc++',
-                    '-I' + winpath(VULKAN / 'include'), winpath(fixture),
+                    '-I' + winpath(VULKAN / 'include'), '-I' + winpath(engine), winpath(fixture),
                     winpath(VULKAN / 'lib/libat1_vulkan.dll.a'), '-o', winpath(exe)],
                    env=env, check=True, timeout=120)
     return exe, dll, env
@@ -217,6 +239,8 @@ def main():
     striped = pixels.copy()
     striped[..., 1] = 16 + (y // 4) * 224  # authored bands orthogonal to the alias
     def art(case):
+        if case.mip_af:
+            return np.full((8, 8, 4), (255, 0, 0, 128), dtype='u1')
         return striped if case.name.endswith('_periodic') else pixels
 
     y, x = np.mgrid[:SIDE, :SIDE]
@@ -252,7 +276,16 @@ def main():
         assert np.any(old[..., 3]), (case.name, 'must cover actual pixels')
         changed = int(np.count_nonzero(np.any(result != old, axis=-1)))
         row = {'case': case.name, 'changed_pixels': changed}
-        if case.effect_scale:
+        if case.mip_af:
+            # A 4:1 isotropic footprint reads level two only on eligible draws.
+            # The authored TEX1 choice wins even on the marked shape.
+            levels = ([255, 0, 0, 128], [0, 255, 0, 128], [0, 0, 255, 128])
+            native = int(case.explicit_lod)
+            expected = 2 if case.af else native
+            assert np.all(old == levels[native]), case.name
+            assert np.all(result == levels[expected]), (case.name, result[0, 0])
+            row.update(requested_af=case.mip_af, expected_level=expected)
+        elif case.effect_scale:
             expected = effect_oracle(case)
             errors = np.abs(result.astype(int) - expected)
             err = int(errors.max())

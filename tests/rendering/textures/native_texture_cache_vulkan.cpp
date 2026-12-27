@@ -192,10 +192,15 @@ void generated_mips() {
     auto replacement=f.replacement(5,3,0);
     replacement->blocks=input;
     auto buffer=f.sample_rgb(5,3,replacement->blocks);
+    const auto before=uploaded_bytes;
     auto sampled=f.sample_replacement(replacement,false);
-    require(buffer->rgb_words && sampled->texture &&
+    require(sampled==buffer && !sampled->rgb_words && sampled->texture &&
+            sampled->bytes==72 && uploaded_bytes==before+12 &&
+            pixels(f.gpu,sampled->texture)==input &&
             pixels(f.gpu,sampled->texture,2)==pixels(f.gpu,texture,2),
-            "a live RGB buffer cannot suppress a sampled replacement's lower mips");
+            "RGB promotion reuses the base, stages only lower mips and charges the full image");
+    require(f.sample_rgb(5,3,replacement->blocks)==sampled && uploaded_bytes==before+12,
+            "the promoted texture also serves later RGB consumers");
     auto authored=f.native(2,8,8,0x80553311);
     authored.levels=2;
     authored.images[1]=f.native(3,4,4,0x80446688).images[0];
@@ -382,7 +387,7 @@ void cancelled_admission(unsigned kind) {
     } else {
         auto source=f.replacement(8,8,color);
         value=f.decoder.prepare_replacement(source,false);
-        if(kind==4) {
+        if(kind>=4) {
             require(f.sample_rgb(8,8,source->blocks)==value && value->rgb_words,
                 "RGB publication shares the pending sampled recipe");
         }
@@ -412,6 +417,8 @@ void cancelled_admission(unsigned kind) {
     if(kind<3)require(uploaded_bytes==bytes+(levels==2 ? 320 : 340),
         "native initialization uploads each authored mip exactly once");
     if(kind==3)require(uploaded_bytes==bytes+340,"HD initialization uploads its full chain once");
+    if(kind==5)require(uploaded_bytes==bytes+84 && value->bytes==340,
+        "cancelled RGB promotion retains a full chain with one staged suffix");
     bool rejected=false;
     try {f.decoder.image(value,nullptr);} catch(const std::logic_error &) {rejected=true;}
     require(rejected,"a missing recorder cannot consume a pending initialization");
@@ -422,6 +429,8 @@ void cancelled_admission(unsigned kind) {
     const auto uploaded=uploaded_bytes,allocated=allocation_calls;
     require(sampled_pixels(f,value)==std::vector<std::uint32_t>(64,color),
         "ordinary source consumer executes the cancelled visual image initialization");
+    if(kind==5)require(sampled_pixels(f,value,3)==std::vector<std::uint32_t>(1,color),
+        "cancelled RGB promotion keeps its generated suffix after the source expires");
     if(levels==2)require(sampled_pixels(f,value,1)==std::vector<std::uint32_t>(16,lower),
         "cancelled visual image preserves every authored mip");
     require(sampled_pixels(f,value)==std::vector<std::uint32_t>(64,color) &&
@@ -430,7 +439,7 @@ void cancelled_admission(unsigned kind) {
 }
 
 void admission_retry(unsigned kind) {
-    Fixture f(Fixture::Filtering::level_zero);
+    Fixture f(kind==3 ? Fixture::Filtering::automatic : Fixture::Filtering::level_zero);
     constexpr std::uint32_t color=0x80553311u;
     std::shared_ptr<hw::DecodedTexture> value;
     if(kind==0) {
@@ -439,9 +448,10 @@ void admission_retry(unsigned kind) {
     } else {
         auto replacement=f.replacement(8,8,color);
         value=f.decoder.prepare_replacement(replacement,false);
-        if(kind==2) {
+        if(kind>=2) {
             require(f.sample_rgb(8,8,replacement->blocks)==value,"share RGB retry recipe");
-            fail_buffer_promotion=true;
+            if(kind==2)fail_buffer_promotion=true;
+            else fail_texture_upload=true;
         } else fail_texture_upload=true;
     }
     auto rgb=value->rgb_words;
@@ -454,8 +464,13 @@ void admission_retry(unsigned kind) {
         try {f.decoder.image(value,cancelled.get());} catch(const std::runtime_error &) {failed=true;}
         require(failed && !value->texture && value->upload && value->rgb_words==rgb,
             "failed image admission retains its complete CPU or RGB recipe for retry");
+        if(kind==3)require(f.decoder.cache_usage().bytes==256,
+            "a failed mip upload keeps only the original RGB charge");
         f.decoder.image(value,cancelled.get());
     }
+    if(kind==3)require(f.decoder.cache_usage().bytes==340 &&
+            sampled_pixels(f,value,3)==std::vector<std::uint32_t>(1,color),
+            "retry replaces the RGB charge and initializes every mip");
     require(sampled_pixels(f,value)==std::vector<std::uint32_t>(64,color),
         "retry publishes the original immutable pixels across cancelled recording ownership");
 }
@@ -1086,8 +1101,8 @@ int main(int argc,char **argv) {
     else if(test=="cancelled-recycled")cancelled_admission(1);
     else if(test=="cancelled-mips")cancelled_admission(2);
     else if(test=="cancelled-hd")cancelled_admission(3);
-    else if(test=="cancelled-rgb")cancelled_admission(4);
-    else if(test=="admission-retry"){admission_retry(0);admission_retry(1);admission_retry(2);}
+    else if(test=="cancelled-rgb"){cancelled_admission(4);cancelled_admission(5);}
+    else if(test=="admission-retry"){admission_retry(0);admission_retry(1);admission_retry(2);admission_retry(3);}
     else if(test=="deferred-sampling")deferred_sampling();
     else if(test=="texture-program")retained_texture_program();
     else if(test=="prepared-frames")retained_preparations();

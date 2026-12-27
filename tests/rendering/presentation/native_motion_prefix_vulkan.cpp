@@ -87,6 +87,10 @@ bool measure_sampled_images{};
 // copy without changing the strict sampling-only snapshot image contract.
 bool readable_feedback_attachment{};
 std::uint64_t sampled_image_allocations{},sampled_image_upload_bytes{};
+// Independent byte totals for one complete RGBA8 upload at each fixture size.
+constexpr std::size_t rgba_2x2_bytes=(2*2+1)*sizeof(std::uint32_t);
+constexpr std::size_t rgba_4x2_bytes=(4*2+2+1)*sizeof(std::uint32_t);
+constexpr std::size_t rgba_4x4_bytes=(4*4+2*2+1)*sizeof(std::uint32_t);
 
 // Measure actual Vulkan admission, including host-visible parameter suffixes.
 // Labels identify production owners without adding counters to their hot paths.

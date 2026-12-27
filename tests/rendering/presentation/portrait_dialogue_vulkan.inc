@@ -620,7 +620,7 @@ void scheduled_pointer_geometry_pixels(bool wide=false) {
     ps2::g_options.widescreen=wide;
     ::at1::camera::request_aspect(aspect);
     ::at1::camera::latch_aspect();
-    WindowTarget target{WindowTarget::X11,nullptr,1,nullptr,unsigned(width),unsigned(height)};
+    WindowTarget target{WindowTarget::X11,&synthetic_display,1,nullptr,unsigned(width),unsigned(height)};
     need(prepare_surface(target) && attach_surface(target),"attach pointer WSI fixture");
     start_presentation(nullptr,nullptr);
     host_presentation::boundary.configure(0);

@@ -270,6 +270,7 @@ int main() {
     // Later material sampling uses the same texels and their exact alpha bounds.
     const auto material=decoder.acquire_replacement(immutable,false,encoder);
     assert(material==resident && material->texture && !material->rgb_words);
+    assert(at1VkTextureGetMipLevelCount(material->texture)==(decoder.mip_filtering() ? 3u : 1u));
     assert(material->alpha==hw::pc_material::alpha_range(original));
     assert(decoder.acquire_replacement(immutable,false,encoder)->texture==material->texture);
     surfaces.rgb24(context.device,encoder,centered.views[0],{width,height,.5f},view(immutable),false,clear);

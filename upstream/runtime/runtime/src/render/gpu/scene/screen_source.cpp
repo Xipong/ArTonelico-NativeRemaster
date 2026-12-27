@@ -201,6 +201,9 @@ bool scene_material_af(const std::uint32_t *s, const ScenePrimitive &r,
                        std::span<const std::uint32_t> replacement) {
     // This bit belongs to a shape's vertices, not to its shared setup. UI,
     // feedback and alpha-gated effects keep their authored sampler.
+    constexpr unsigned region=(2u<<24)|(2u<<26),actor_filter=1u<<17;
+    if(r.effect || s[raster_word::mip_policy] || s[raster_word::source_flags] ||
+       (s[7]&region) || (s[0]&(actor_filter|texture_coverage::filter_padding)))return false;
     if ((r.kind()!=ScenePrimitive::Kind::triangle || (r.provenance&0x700u)) || (s[0]&(2u|8u|64u|512u|16384u))!=(2u|512u|16384u) ||
         !((s[7]>>8)&2u)) return false;
     if (!replacement.empty()) return !(replacement[6]&256u); // bounded immutable, not painted2d
@@ -734,7 +737,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // still needs its ordered destination read. Both export exact Z.
         l.ct24_depth_sprite=ct24_over_sprite && l.zwrite &&
             (w[raster_word::attachment]==3u || (!texture_flags && !w[raster_word::attachment]));
-        const bool material_af=!feedback && scene_material_af(s,r,rgba8);
+        const bool material_af=!feedback && scene_material_af(w,r,rgba8);
         l.captured_band=g_native_color_state && bool(band) && source_flags==4194304u && !material.mip_policy;
         l.stock_level_zero=screen_uses_decoded_level_zero(w,l.scene_rgba8,material_af);
         // These charts already select a native framebuffer sample, including
