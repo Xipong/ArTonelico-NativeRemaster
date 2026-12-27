@@ -11,7 +11,8 @@ from pathlib import Path
 import shlex
 import subprocess
 
-from vulkan_fixture import HEADERS, ROOT, library_path
+from native_fixture_build import core_includes
+from vulkan_fixture import ROOT, library_path
 
 os.environ.setdefault('XDG_RUNTIME_DIR', '/tmp')
 os.environ.setdefault('MESA_SHADER_CACHE_DIR', '/tmp/at1-mesa-cache')
@@ -94,7 +95,8 @@ class VulkanBlit:
         subprocess.run([
             *shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O2',
             '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
-            '-I', str(HEADERS), str(source), str(vulkan), f'-Wl,-rpath,{vulkan.parent}',
+            *('-I' + str(path) for path in core_includes()),
+            str(source), str(vulkan), f'-Wl,-rpath,{vulkan.parent}',
             '-o', str(fixture_library),
         ], check=True, timeout=90)
         lib = ctypes.CDLL(str(fixture_library))
