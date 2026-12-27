@@ -1146,13 +1146,23 @@ void native_source_sprite_pixels() {
                 if(mirror)std::swap(cell[0],cell[1]);
                 gpu::draw(state,cell.data(),2,sample);
                 if(mirror) {
-                    // This neighbour selects its own MMAG/MMIN policy.
-                    // Its presence must not disable the first cell's chart.
+                    // Opposite MMAG/MMIN still address a single level.
                     auto mixed=state;
                     mixed.ctx[0].tex1=1u<<5;
                     for(auto &vertex:cell)vertex.x+=8*16;
                     ++::ps2::renderer::g_setup_generation;
                     gpu::draw(mixed,cell.data(),2,sample);
+                    // A stretched 5x4 cell contains a contrasting first
+                    // column. Probe both filters there and both edges on
+                    // the last row/column, with no adjacent atlas bleed.
+                    constexpr auto bounds=8ull|(13ull<<16)|(6ull<<32)|(10ull<<48);
+                    for(unsigned min_linear:{0u,1u})for(unsigned minify:{0u,1u}) {
+                        mixed.ctx[0].tex1=1ull|(min_linear ? 1ull<<6 : 1ull<<5)|(std::uint64_t(minify)*16<<32);
+                        auto tile=gpu::make_sprite({1728.+240+minify*8,1824.+min_linear*8,8,8,8.5,6.5,5,4},0x80808080u);
+                        for(auto &vertex:tile)vertex.a=alpha;
+                        ++::ps2::renderer::g_setup_generation;
+                        gpu::draw(mixed,tile.data(),2,sample,bounds);
+                    }
                     ++::ps2::renderer::g_setup_generation;
                 }
             }
@@ -1191,8 +1201,19 @@ void native_source_sprite_pixels() {
                 for(unsigned y=0;y<4;++y)for(unsigned x=0;x<4;++x)for(unsigned lane=0;lane<3;++lane)
                     need(cell[(y*16+x)*3+lane]==actual[lane],
                          "unit linear sprite blends a neighbouring atlas row or column");
-                if(ordinal==1)need(cell[(3*16+8)*3]!=actual[0],
-                                   "independent MMAG/MMIN sprite lost its own sampler");
+                if(ordinal==1) {
+                    for(unsigned y=0;y<4;++y)for(unsigned x=8;x<12;++x)for(unsigned lane=0;lane<3;++lane)
+                        need(cell[(y*16+x)*3+lane]==actual[lane],"mixed sampler lost its mirrored cell");
+                    const auto mixed=gpu::capture_span({resources,resources->colors[0],240/16,1});
+                    const auto samples=mixed.rgb();
+                    need(samples.size()==768,"capture mixed sprite samplers");
+                    const auto red=[&](unsigned x,unsigned y){return samples[(y*16+x)*3];};
+                    need(red(0,0)==red(8,8) && red(8,0)==red(0,8) && red(0,0)!=red(8,0),
+                         "interior sprite samples must switch filters with LOD");
+                    for(unsigned y=0;y<16;++y)for(unsigned x=0;x<16;++x)if((x%8)>=2)
+                        for(unsigned lane=0;lane<3;++lane)
+                            need(samples[(y*16+x)*3+lane]==actual[lane],"mixed sampler crossed a stretched cell edge");
+                }
             }
             if(writes_depth && !ordinal) {
                 const auto bank=resources->colors[0].value;

@@ -203,6 +203,9 @@ static void linear_sprite_atlas() {
                     "linear mirror lost its repeat period or depended on corner order");
     }
     auto point=setup;point[0]&=~16384u;
+    require(linear_sprite_centers(point.data(),mirror,bounds,true) &&
+            bounds==std::array{256u|(455u<<16),30u|(59u<<16)},
+            "a mixed sampler with point MMAG needs original repeating UVs for both filters");
     std::array<unsigned,7> hd{768,512,0,0,256,256,4};
     require(replacement_page(setup.data(),hd),"non-uniform HD scale lost the full-page chart");
     auto scaled_chart=setup;
@@ -267,6 +270,26 @@ static void atlas() {
     native_sprite_sampling::apply_sprite_cell(stretched.data(),24u|(48u<<16),208u|(232u<<16),false);
     require(stretched[18]==(24u|(47u<<16)) && stretched[19]==(208u|(231u<<16)) &&
             (stretched[7]>>24)==10,"stretched tile must constrain both bilinear taps");
+    // TEX1 with MXL=0 can switch between two filters on the same
+    // level. Preserve the choice and the complete original cell.
+    for(bool hd:{false,true})for(bool linear_mag:{false,true})for(bool minify:{false,true}) {
+        const auto tex1=1ull|(linear_mag ? 1ull<<5 : 1ull<<6)|(minify ? 16ull<<32 : 0ull);
+        const auto policy=ps2::renderer::material_program::sampler_policy(tex1);
+        auto mixed=base;
+        if(!linear_mag)mixed[0]&=~16384u;
+        mixed[hw::raster_word::mip_policy]=policy;
+        native_sprite_sampling::apply_sprite_cell(mixed.data(),24u|(48u<<16),208u|(232u<<16),hd);
+        const auto chart=hw::raster_word::chart+unsigned(hd);
+        require(policy && mixed[hw::raster_word::mip_policy]==policy &&
+                mixed[hw::raster_word::source_flags]==(hd?4u:32u) &&
+                mixed[chart]==(24u|(47u<<16)) && mixed[chart+1]==(208u|(231u<<16)),
+                "mixed-filter sprite lost its cell or altered the sampler");
+    }
+    auto chain=base;
+    chain[hw::raster_word::mip_policy]=ps2::renderer::material_program::sampler_policy((2ull<<2)|(5ull<<6));
+    const auto original=chain;
+    native_sprite_sampling::apply_sprite_cell(chain.data(),24u|(48u<<16),208u|(232u<<16),false);
+    require(chain==original,"real mip chains must retain authored addressing");
     for(bool hd:{false,true}) {
         auto mirror=base;
         mirror[15]=8u|(7u<<8);

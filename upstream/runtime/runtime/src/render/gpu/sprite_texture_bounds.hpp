@@ -1,6 +1,7 @@
 #pragma once
 #include "native_raster_state.hpp"
 #include "native_raster_shape.hpp"
+#include "source_material_program.hpp"
 
 #include <algorithm>
 #include <array>
@@ -76,6 +77,12 @@ inline void apply_atlas_cell(std::uint32_t *s,const std::array<std::int32_t,4> &
     }
 }
 
+// A TEX1 policy may only switch the level-zero filter. Replacements
+// always have one level. Leave actual mip chains to their own sampler.
+inline bool level_zero_policy(std::uint32_t policy,bool replacement) noexcept {
+    return replacement || !ps2::renderer::material_program::mip_top(policy);
+}
+
 // Each word carries a half-open interval from the source writer. A split
 // panel or either triangle of a rotated quad inherits the entire cell.
 inline void apply_sprite_cell(std::uint32_t *s,std::uint32_t u,std::uint32_t v,bool replacement) noexcept {
@@ -85,10 +92,11 @@ inline void apply_sprite_cell(std::uint32_t *s,std::uint32_t u,std::uint32_t v,b
         Footprint{bounds,Chart::linear_centers}.apply(s);
         return;
     }
-    if((s[0]&(2u|16u))!=(2u|16u) || s[raster_word::mip_policy])return;
+    const auto policy=s[raster_word::mip_policy];
+    if((s[0]&(2u|16u))!=(2u|16u) || !level_zero_policy(policy,replacement))return;
     const unsigned tw=s[15]&255u,th=s[15]>>8;
     if(tw>10 || th>10)return;
-    if((s[0]&16384u) && (u>>16)<=(1u<<tw) && (v>>16)<=(1u<<th)) {
+    if(!policy && (s[0]&16384u) && (u>>16)<=(1u<<tw) && (v>>16)<=(1u<<th)) {
         apply_atlas_cell(s,{int(u&65535u),int(v&65535u),int(bounds[0]>>16),int(bounds[1]>>16)});
         return;
     }
@@ -150,7 +158,7 @@ inline bool sprite_format(unsigned psm) noexcept {
 // here. Exact rendered-source modes still cannot use this sampling contract.
 inline bool unit_texel_centers(const std::uint32_t *s, const ps2::renderer::gpu::hw::ScenePrimitive &r,
                                std::array<std::uint32_t,2> &bounds,
-                               unsigned repeat_axes = 0) noexcept {
+                               unsigned repeat_axes = 0,bool point_indices = false) noexcept {
     const auto provenance=r.provenance&~0x100u;
     if ((r.kind()!=ps2::renderer::gpu::hw::ScenePrimitive::Kind::rectangle || (provenance&0x700u)) || (s[0]&(2u|16u))!=(2u|16u)) return false;
     const unsigned exponent[2]={s[15]&255u,s[15]>>8};
@@ -178,10 +186,10 @@ inline bool unit_texel_centers(const std::uint32_t *s, const ps2::renderer::gpu:
         if (lo<.5 || hi>extent-.5 || std::floor(lo)!=lo-.5 || std::floor(hi)!=hi-.5) return false;
         const auto region=s[18+axis];
         if (mode==3 || (mode==2 && ((region&65535u)>lo || (region>>16)<hi-.5))) return false;
-        // Point cells reconstruct wrapped indices from XY. Linear filtering
-        // clamps interpolated UV *before* wrapping and needs the original
+        // Point cells reconstruct wrapped indices from XY. UV charts
+        // clamp interpolated UV *before* wrapping and need the original
         // period, or a mirrored strip collapses to a single edge texel.
-        if (s[0]&16384u) {
+        if (!point_indices) {
             lo+=period;hi+=period;
             if (hi>=65536.) return false;
         }
@@ -200,8 +208,8 @@ inline bool unit_texel_centers(const std::uint32_t *s, const ps2::renderer::gpu:
 // The static CT32/24 path covers unshifted coordinates. Indexed, 16-bit
 // and repeat-shifted mirrored sprites can own the same level-zero footprint.
 inline bool linear_sprite_centers(const std::uint32_t *s, const ps2::renderer::gpu::hw::ScenePrimitive &r,
-                                  std::array<std::uint32_t,2> &bounds) noexcept {
-    if (!(s[0]&16384u) || !detail::sprite_format(s[14]) || r.effect ||
+                                  std::array<std::uint32_t,2> &bounds,bool mixed_filter=false) noexcept {
+    if ((!(s[0]&16384u) && !mixed_filter) || !detail::sprite_format(s[14]) || r.effect ||
         (r.provenance&ps2::renderer::gpu::hw::kSceneRenderedTexture)) return false;
     // A common repeat period is valid on either axis in either corner
     // order. The covered centers still have to fit in that single period.
@@ -251,7 +259,7 @@ inline bool point_cells(const std::uint32_t *s, const ps2::renderer::gpu::hw::Sc
         (s[0]&(required|bilinear))!=required || !detail::sprite_format(s[14])) return false;
     const unsigned mirrored=unsigned(r.stq[1][0]<r.stq[0][0])|(unsigned(r.stq[1][1]<r.stq[0][1])<<1);
     if (!(r.rectangle().extent[0]>0 && r.rectangle().extent[1]>0) ||
-        !detail::unit_texel_centers(s,r,bounds,mirrored)) return false;
+        !detail::unit_texel_centers(s,r,bounds,mirrored,true)) return false;
     mirror_axes=mirrored;
     const auto x=static_cast<std::int32_t>(r.rectangle().origin[0]), y=static_cast<std::int32_t>(r.rectangle().origin[1]);
     offset[0]=(mirrored&1u) ? static_cast<std::int32_t>(bounds[0]>>16)+x :
