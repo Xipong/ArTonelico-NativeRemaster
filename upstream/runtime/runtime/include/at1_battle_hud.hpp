@@ -149,15 +149,11 @@ bool submit_harmonics(Cpu &c,const screen_source::Draw &draw,Submit submit) {
     // The widened chart exposes the subpixels after the final stock
     // texel center. Keep taps in the complete authored tile, even when a
     // cap divides it in two or the mirrored writer adds a repeat period.
-    const auto extent=1u<<((draw.texture.tex0>>26)&15u);
-    const auto period=(a.u/units)&~(extent-1u);
-    const unsigned min_u=ld16(source+2),past_u=ld16(source+6)+1u;
-    const auto sample_u=min_u<past_u && past_u<=extent && std::min(a.v,b.v)>=units/2
-        ? std::array{std::uint16_t(period+min_u),std::uint16_t(period+past_u)} : draw.sample_u;
+    auto tile=draw;
+    screen_source::bound_sprite_cell(tile,ld16(source+2),ld16(source+4),ld16(source+6),ld16(source+8));
     const auto emit=[&](unsigned left,unsigned right) {
-        auto part=draw;
+        auto part=tile;
         part.hud.reset(); // the canonical sprite bounds describe the unsplit source
-        part.sample_u=sample_u;
         part.vertices[0].x=unsigned(position(int(left)));
         part.vertices[1].x=unsigned(position(int(right)));
         part.vertices[0].u=texel(left);

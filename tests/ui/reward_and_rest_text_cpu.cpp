@@ -272,7 +272,7 @@ void town_rows() {
     constexpr unsigned table=0x895570,shadow=table+2*48,face=table+3*48;
     constexpr unsigned list=owner+1036,commands=list+1080;
     st32(list,table);st32(list+4,413);st32(list+8,20);
-    st32(list+12,4);st32(list+16,3);st32(list+20,0);st32(list+24,commands);
+    st32(list+12,5);st32(list+16,3);st32(list+20,0);st32(list+24,commands);
     st8(0xc265dc,96);
     static native::Canvas shadow_ink;
     native::install(+[](native::Canvas canvas) {
@@ -281,35 +281,63 @@ void town_rows() {
     },nullptr);
     ui::label_font=raster;
     for(unsigned item=0;item<=24;++item) {
-        const auto row=item==24?3:item%3,command=commands+24*row;
+        const auto row=item==24?4:item%4,command=commands+24*row;
         const auto source=item==24?0xa398a8:ld32(0x895450+12*item);
         st32(command,0x00030002);st32(command+4,source);
         st32(command+8,0x00030003);st32(command+12,source);
-        st32(command+16,0);st32(command+20,row==3);
+        st32(command+16,0);st32(command+20,row==4);
         st32(shadow+24,source);st32(face+24,source);
         const auto &entry=ui::state.targets.at(ui::find_source(source));
         const auto before=draws;
-        rasterized.clear();
-        cache(entry.target);
-        Cpu c;baseline(c);
-        c.r[16].w[0]=list;c.r[17].w[0]=row;
-        c.r[4].w[0]=packet_context;c.r[5].w[0]=table;
-        c.r[6].w[0]=413;c.r[7].w[0]=20+30*row;
-        recording=true;
-        run(c,0x119060,0x2bedf4);
-        recording=false;
-        const int center=413+95,top=20+30*int(row);
+        const auto draw_row=[&](Mode mode) {
+            config.mode=ui::state.mode=mode;
+            rasterized.clear();
+            cache(entry.target,entry.original);
+            Cpu c;baseline(c);
+            c.r[16].w[0]=list;c.r[17].w[0]=row;
+            c.r[4].w[0]=packet_context;c.r[5].w[0]=table;
+            c.r[6].w[0]=413;c.r[7].w[0]=20+30*row;
+            recording=true;
+            run(c,0x119060,0x2bedf4);
+            recording=false;
+        };
+        draw_row(Mode::observe_only);
+        const auto original=glyphs(entry.original);
+        auto both=original;
+        both.insert(both.end(),original.begin(),original.end());
+        // Each JP pass emits 128 bytes of setup, one UV/XYZ pair per
+        // corner of each sprite, and 64 bytes restoring the GS state.
+        const unsigned glyph_bytes=32*unsigned(original.size()),pass=128+glyph_bytes+64;
+        check(draws==before && drawn==both && glyph_bytes && ld32(packet_context)==packets+2*pass,
+              "town JP face/shadow no longer use the original glyph writer");
+        const unsigned first=packets+pass+128;
+        const auto a=::at1::ui_coordinates::source::gs_point(ld32(first+8));
+        const auto b=::at1::ui_coordinates::source::gs_point(ld32(first+glyph_bytes-8));
+        const int center=int((a.x+b.x)/2),mid=int((a.y+b.y)/2);
+        check(center==413+95 && mid==20+30*int(row)+14 &&
+              ld32(first-pass+8)==ld32(first+8)+0x00200020,
+              "town JP text band or shadow displacement changed");
+        draw_row(Mode::present);
         check(draws==before+2 && drawn.empty() && ld32(packet_context)==packets &&
               presented.raster_scale==4 && presented.x>=center-90 &&
               presented.x+int(presented.width)<=center+90 &&
               std::abs(2*(presented.x-center)+int(presented.width))<=1 &&
-              presented.y>=top+2 && presented.y+int(presented.height)<=top+26 &&
+              presented.y>=mid-12 && presented.y+int(presented.height)<=mid+12 &&
               rasterized.size()==2*entry.ordinary.size(),
               "town title/shadow failed to fit the 200x30 plate");
+        int left=10000,right=0,upper=10000,lower=0;
+        const int stride=4*int(presented.width);
+        for(int i=0;i<int(presented.rgba.size());++i)if(presented.rgba[i]>>24) {
+            const int x=4*presented.x+i%stride,y=4*presented.y+i/stride;
+            left=std::min(left,x);right=std::max(right,x+1);
+            upper=std::min(upper,y);lower=std::max(lower,y+1);
+        }
+        check(std::abs(left+right-8*center)<=1 && std::abs(upper+lower-8*mid)<=1,
+              "visible town ink shifted off the original JP text band");
         check(shadow_ink.visual_owner.part==row && presented.visual_owner.part==row &&
               shadow_ink.x==presented.x+2 && shadow_ink.y==presented.y+2 &&
               shadow_ink.width==presented.width && shadow_ink.height==presented.height &&
-              std::abs(2*(presented.y-top-14)+int(presented.height))<=1,
+              std::abs(2*(presented.y-mid)+int(presented.height))<=1,
               "town face and shadow lost original type-16 anchor separation");
         if(item==1)check(rasterized.starts_with(U"Гостиница «Под башней»"),"town quotes lost");
     }
@@ -622,7 +650,9 @@ void item_categories(bool russian) {
     constexpr unsigned labels[]={0xa794c0,0xa794c8,0xa2d178,0xa2d158,0xa2d168,0xa794d0};
     std::array<unsigned,6> counts{};
     const auto &format=ui::state.targets.at(ui::find_source(0xa2d128));
-    const auto previous=ld32(heading+24);
+    const auto previous=ld32(heading+24),next=ld32(heading+48);
+    st32(heading+48,0); // terminate the retail widget list after this row
+    constexpr unsigned callers[]{0x2c4988,0x2c657c,0x2e14a0,0x2e1558,0x2e15d0,0x312cf0};
     st32(0xc265dc,128);
     st32(detail,widgets);st32(detail+112,widgets);st32(detail+96,1);st32(detail+104,0);
     for(unsigned item=119;item<191;++item) {
@@ -639,31 +669,32 @@ void item_categories(bool russian) {
         const auto &name=ui::state.targets.at(ui::find_source(*label));
         const auto jp=receipt_text(format.original,name.original),ru=receipt_text(format.target,name.target);
         const bool first=++counts[label-labels]==1;
-        // For each category, reject both a foreign call chain and the
-        // preceding item's buffer after selection switches to equipment.
-        for(unsigned drift=0;drift<(russian && first?3u:1u);++drift) {
+        // Exercise all retail callers and reject an unrelated call, a stale
+        // buffer after switching items and a different detail in the parent.
+        for(unsigned caller:callers)for(unsigned drift=0;drift<(russian && first?4u:1u);++drift) {
             st32(detail+100,drift==2?49:item);
             cache(ru,jp);baseline(c);
             const auto sp=c.r[29].w[0];
-            st64(sp+2216,0x1163f4);st64(sp+2224,detail);st64(sp+2256,0x11907c);
-            st64(sp+2272,0x11e4e8);st64(sp+2304,0x11e430);st64(sp+2336,0x2c6368);
-            st64(sp+2368,owner);st64(sp+2440,drift==1?0x2c49a0:0x2c4988);
-            c.r[21].w[0]=heading;c.r[23].w[0]=packet_context;
-            c.r[22].w[0]=(1728+60)*16;c.r[30].w[0]=(1824+40)*16;
-            recording=true;run(c,0x11724c,0x1163f4);recording=false;
+            st64(sp+2288,drift==3?detail+4:detail);st64(sp+2304,0x11e430);
+            st64(sp+2336,0x2c6368);st64(sp+2368,caller==0x2c4988?owner:0);
+            st64(sp+2440,drift==1?0x2c49a0:caller);
+            c.r[29].w[0]=sp+2288;c.r[16].w[0]=detail;
+            c.r[4].w[0]=packet_context;c.r[5].w[0]=heading;
+            c.r[6].w[0]=60;c.r[7].w[0]=40;
+            recording=true;run(c,0x119060,0x11e4e8);recording=false;
             auto expected=glyphs(russian && !drift?ru:jp);
             std::erase(expected,translated_glyph_cp932(U' '));
             std::erase(drawn,translated_glyph_cp932(U' '));
             if(drawn!=expected || ld32(packet_context)<=packets)
-                throw std::runtime_error("item category "+std::to_string(item)+
+                throw std::runtime_error("item category "+std::to_string(item)+" caller "+std::to_string(caller)+
                     (russian?" RU":" JP")+" drift "+std::to_string(drift));
             check(ui::equal(source,jp) && ld32(detail+112)==widgets &&
                   ld32(heading+24)==source && ld32(sp+656)==source && ld16(sp+656+22)==18*16 &&
-                  c.r[29].w[0]==sp+2224 && ui::state.scopes.empty(),"item category failed to unwind");
+                  c.r[29].w[0]==sp+2288 && ui::state.scopes.empty(),"item category failed to unwind");
         }
     }
     check(counts==std::array<unsigned,6>{24,9,3,8,9,19},"retail item category coverage drift");
-    st32(heading+24,previous);
+    st32(heading+24,previous);st32(heading+48,next);
 }
 
 void department_store_pickup(bool russian) {
@@ -991,7 +1022,10 @@ int main(int argc,char **argv) {
         rewards();
         choice_rows();
         help_plates(argc==4?argv[3]:nullptr);
-        town_rows();
+        for(float scale:{0.75f,1.0f}) {
+            ::at1::camera::publish_x_scale(scale);
+            town_rows();
+        }
         shop_number_labels();
         popup(0x82fb34); // plaza cat
         // Complete retail shop, five inn, and synthesis tutorial tables.

@@ -37,12 +37,16 @@ bool valid_screen(const screen_source::Draw &draw) {
            ((grid==Grid::physical || draw.raster_band.padding) && width!=::at1::backdrop::band_view_width) ||
            !draw.raster_band.valid() || !draw.textured || draw.texture || draw.texture.palette ||
            !draw.fixed_uv || draw.topology!=T::rectangle || draw.material_only || draw.canvas || draw.caption || draw.paint ||
-           draw.sample_u[0] || draw.sample_u[1] || draw.linear_cell)return false;
+           draw.sample_u[0] || draw.sample_u[1] || draw.sample_v[0] || draw.sample_v[1] || draw.linear_cell)return false;
     } else if(draw.textured && !at1::hud_source::valid(draw.texture))return false;
     const auto [first_u,past_u]=draw.sample_u;
-    if((first_u || past_u) && (!draw.textured || !draw.texture.image || !draw.fixed_uv || draw.canvas || draw.caption || draw.paint ||
-                  draw.topology!=T::rectangle || first_u>=past_u ||
-                  std::min(draw.vertices[0].v,draw.vertices[1].v)<8))return false;
+    const auto [first_v,past_v]=draw.sample_v;
+    if(first_u || past_u || first_v || past_v) {
+        const bool quad=draw.topology==T::strip && draw.count==4 && past_v;
+        if(!draw.textured || !draw.texture.image || !draw.fixed_uv || draw.canvas || draw.caption || draw.paint ||
+           (!quad && draw.topology!=T::rectangle) || first_u>=past_u ||
+           ((first_v || past_v) ? first_v>=past_v : std::min(draw.vertices[0].v,draw.vertices[1].v)<8))return false;
+    }
     if(draw.linear_cell) {
         const auto [left,top,right,bottom]=*draw.linear_cell;
         if(!draw.textured || !draw.texture.image || !draw.fixed_uv || draw.canvas || draw.caption || draw.paint || first_u || past_u ||
@@ -258,6 +262,9 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
         ? draw.effect_geometry : nullptr;
     const auto emit=[&](const Vertex *v,unsigned count,std::array<std::uint8_t,3> effect_vertices=std::array<std::uint8_t,3>{0,1,2}) {
         const auto [first_u,past_u]=draw.sample_u;
+        const auto [first_v,past_v]=draw.sample_v;
+        const auto bounds=std::uint64_t(first_u)|(std::uint64_t(past_u)<<16)|
+                          (std::uint64_t(first_v)<<32)|(std::uint64_t(past_v)<<48);
         if(draw.raster_band.pending) {
             auto texture=draw.texture;
             if(auto band=resolve_backdrop_band(draw.raster_band)) {
@@ -269,7 +276,7 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
             }
         } else if(draw.raster_band) gpu::draw_raster_band(state,v,draw.raster_band);
         else gpu::draw(state,v,int(count),draw.paint ? draw.paint->texture : draw.texture,
-                       std::uint32_t(first_u)|(std::uint32_t(past_u)<<16),draw.caption ? &*draw.caption : nullptr,
+                       bounds,draw.caption ? &*draw.caption : nullptr,
                        draw.projection,effect,effect_vertices);
         ++g_primitives;
     };

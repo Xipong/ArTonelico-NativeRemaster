@@ -4,21 +4,9 @@ vec4 decoded_tap(ivec2 xy, uint mip, ivec2 extent) {
     return roundEven(texelFetch(decoded_tex,clamp(xy,ivec2(0),extent-1),int(mip))*255.0);
 }
 
-vec4 decoded_exact_linear(uint mip, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx, ivec2 extent, bool cutout) {
-    AT1_DECODED_PRECISION vec2 center=uv-0.5;
-    ivec2 cell=ivec2(floor(center));
-    AT1_DECODED_PRECISION vec2 f=center-vec2(cell);
-    int xa=wrap_coord(cell.x,size.x,mode.x,mn.x,mx.x);
-    int xb=wrap_coord(cell.x+1,size.x,mode.x,mn.x,mx.x);
-    int ya=wrap_coord(cell.y,size.y,mode.y,mn.y,mx.y);
-    int yb=wrap_coord(cell.y+1,size.y,mode.y,mn.y,mx.y);
-    AT1_DECODED_PRECISION vec4 a=decoded_tap(ivec2(xa,ya),mip,extent);
-    AT1_DECODED_PRECISION vec4 c=decoded_tap(ivec2(xa,yb),mip,extent);
-    AT1_DECODED_PRECISION vec4 b=decoded_tap(ivec2(xb,ya),mip,extent);
-    AT1_DECODED_PRECISION vec4 d=decoded_tap(ivec2(xb,yb),mip,extent);
-    // Transparent padding must not tint a field edge. Reject only the
-    // hidden RGB taps, not the whole footprint when one leaf texel has
-    // fractional alpha. Keep the original alpha for modulation and AREF.
+vec4 decoded_bilinear(vec4 a, vec4 b, vec4 c, vec4 d, vec2 f, bool cutout) {
+    // Exclude only the RGB of fully transparent taps. Keep the original
+    // alpha interpolation for modulation and AREF, including soft edges.
     // Normalize by *spatial* support, not alpha: two nonzero neighbors
     // retain their authored straight-color interpolation even on a fringe.
     AT1_DECODED_PRECISION float support=128.0;
@@ -43,6 +31,18 @@ vec4 decoded_exact_linear(uint mip, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, u
     AT1_DECODED_PRECISION vec4 value=top+(bottom-top)*f.y;
     if(edge && value.a>=0.5 && support>0.0) value.rgb*=128.0/support;
     return value;
+}
+
+vec4 decoded_exact_linear(uint mip, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx, ivec2 extent, bool cutout) {
+    AT1_DECODED_PRECISION vec2 center=uv-0.5;
+    ivec2 cell=ivec2(floor(center));
+    AT1_DECODED_PRECISION vec2 f=center-vec2(cell);
+    int xa=wrap_coord(cell.x,size.x,mode.x,mn.x,mx.x);
+    int xb=wrap_coord(cell.x+1,size.x,mode.x,mn.x,mx.x);
+    int ya=wrap_coord(cell.y,size.y,mode.y,mn.y,mx.y);
+    int yb=wrap_coord(cell.y+1,size.y,mode.y,mn.y,mx.y);
+    return decoded_bilinear(decoded_tap(ivec2(xa,ya),mip,extent),decoded_tap(ivec2(xb,ya),mip,extent),
+        decoded_tap(ivec2(xa,yb),mip,extent),decoded_tap(ivec2(xb,yb),mip,extent),f,cutout);
 }
 
 vec4 decoded_linear(uint mip, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx, bool exact) {

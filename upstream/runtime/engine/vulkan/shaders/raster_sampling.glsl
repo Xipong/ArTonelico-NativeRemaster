@@ -31,7 +31,7 @@ const uint F_ZTE = 512u;
 const uint F_TCC = 8192u;
 const uint F_BILINEAR = 16384u;
 const uint F_AEM = 32768u;
-const uint F_FIELD_CUTOUT = 65536u;
+const uint F_CUTOUT_PADDING = 65536u;
 const uint F_ACTOR_FILTER = 131072u;
 const uint F_FBA = 4096u;
 const uint F_ABE = 8u;
@@ -159,14 +159,15 @@ vec4 pc_hd_filtered(vec2 p, uvec2 size) {
     return textureLod(sampler2D(decoded_tex,decoded_sampler),p/vec2(size),0.0)*255.0;
 }
 
+#define AT1_DECODED_PRECISION precise
+#include "decoded_texture.glsl"
+#undef AT1_DECODED_PRECISION
+
 // Wrap each axis once per endpoint. The diagonal pair specifies the
 // complete 2x2 footprint even across a repeat or region boundary.
-vec4 decoded_level_zero_bilinear(ivec2 a, ivec2 b, vec2 f) {
-    precise vec4 tl=decoded_level_zero(a);
-    precise vec4 bl=decoded_level_zero(ivec2(a.x,b.y));
-    precise vec4 top=tl+(decoded_level_zero(ivec2(b.x,a.y))-tl)*f.x;
-    precise vec4 bottom=bl+(decoded_level_zero(b)-bl)*f.x;
-    return top+(bottom-top)*f.y;
+vec4 decoded_level_zero_bilinear(ivec2 a, ivec2 b, vec2 f, bool cutout) {
+    return decoded_bilinear(decoded_level_zero(a),decoded_level_zero(ivec2(b.x,a.y)),
+        decoded_level_zero(ivec2(a.x,b.y)),decoded_level_zero(b),f,cutout);
 }
 
 vec4 pc_hd_linear(SceneTexture t, vec2 p, bool direct) {
@@ -174,7 +175,7 @@ vec4 pc_hd_linear(SceneTexture t, vec2 p, bool direct) {
     precise vec2 center=p-0.5;
     ivec2 cell=ivec2(floor(center));
     precise vec2 f=center-vec2(cell);
-    return decoded_level_zero_bilinear(pc_hd_cell(t,cell),pc_hd_cell(t,cell+1),f);
+    return decoded_level_zero_bilinear(pc_hd_cell(t,cell),pc_hd_cell(t,cell+1),f,false);
 }
 
 vec4 pc_round_sample(vec4 c) {
@@ -224,23 +225,21 @@ bool source_texture_has_alpha_test(uint b) {
 vec4 pc_hd_sample(uint b, vec2 uv, bool linear, vec4 world_bounds, bool exact) {
     SceneTexture t = pc_hd_texture(b);
     precise vec2 p = (uv - vec2(t.origin)) * vec2(t.scale);
-    if (!linear || (t.format&256u)!=0u) {
-        ivec2 tap = ivec2(floor(p));
-        if ((setups[b + 25u] & 4u) != 0u) {
-            // Keep subtexel detail inside the guest footprint, then apply
-            // addressing. A guest span intentionally crossing the page edge
-            // must still repeat; only extra native coverage is excluded.
-            uvec2 bounds = uvec2(setups[b + 27u], setups[b + 28u]);
-            ivec2 lo = ivec2(bounds & uvec2(65535u)) * t.scale;
-            ivec2 hi = (ivec2(bounds >> uvec2(16u)) + 1) * t.scale - 1;
-            if((setups[b+25u]&262144u)!=0u) {
-                lo=(ivec2(world_bounds.xy)-t.origin)*t.scale;
-                hi=(ivec2(world_bounds.zw)+ivec2(1)-t.origin)*t.scale-ivec2(1);
-            }
-            tap = clamp(tap, lo, hi);
-        }
-        return decoded_level_zero(pc_hd_cell(t,tap));
+    uint chart=setups[b+25u];
+    bool point=!linear || (t.format&256u)!=0u;
+    if ((chart & (4u|262144u))==4u) {
+        // A certified full-page sprite owns every HD subtexel of its
+        // guest cells. Clamp in the scaled lattice, before repeat wrapping.
+        uvec2 bounds=uvec2(setups[b+27u],setups[b+28u]);
+        ivec2 lo=ivec2(bounds&uvec2(65535u))*t.scale;
+        ivec2 end=(ivec2(bounds>>uvec2(16u))+1)*t.scale;
+        p=clamp(p,vec2(lo)+0.5,vec2(end)-0.5);
+    } else if (point && (chart & (4u|262144u))==(4u|262144u)) {
+        ivec2 lo=(ivec2(world_bounds.xy)-t.origin)*t.scale;
+        ivec2 end=(ivec2(world_bounds.zw)+1-t.origin)*t.scale;
+        p=clamp(p,vec2(lo)+0.5,vec2(end)-0.5);
     }
+    if (point) return decoded_level_zero(pc_hd_cell(t,ivec2(floor(p))));
     return pc_round_sample(pc_hd_linear(t,p,!exact && pc_hd_direct(t)));
 }
 
@@ -259,9 +258,6 @@ vec4 pc_hd_material(uint b, vec2 uv, vec2 dx, vec2 dy, bool exact) {
 }
 
 #ifndef AT1_HD_SAMPLE_ONLY
-#define AT1_DECODED_PRECISION precise
-#include "decoded_texture.glsl"
-#undef AT1_DECODED_PRECISION
 
 uint native_mip_level(uint level) {
 #ifdef AT1_STOCK_LEVEL_ZERO
@@ -577,18 +573,31 @@ vec4 captured_backdrop_band(Tex tex, uint b, vec2 uv, bool linear) {
     ivec2 first=ivec2(floor(vec2(left,top*yscale)));
     ivec2 last=min(ivec2(ceil(vec2(right,(top+32.0)*yscale)))-ivec2(1),ivec2(extent)-ivec2(1));
     precise vec2 position=vec2((xy.x/width*xs+offset)*extent.x,xy.y*yscale);
-    if (xy.x<0.0 || xy.x>=width) {
+    // A physical menu band owns the complete retained scene. The 640
+    // guest columns only describe its center. Use the same projection as
+    // the neutral full-frame copy, including taps crossing the old seam.
+    // Ordinary unpadded bands must still clamp to their authored crop.
+    bool wide_band=padding!=0.0 && xs<1.0;
+    if (wide_band) {
+        first.x=0;
+        last.x=int(extent.x)-1;
+    }
+    if (wide_band ? (position.x<0.0 || position.x>=extent.x) : (xy.x<0.0 || xy.x>=width)) {
         precise float scale=float(setups[b+31u]);
         bool right_edge=xy.x>=width;
         precise float edge=((right_edge)?(width-1.0):(0.0))+0.5/scale;
         precise float row=(floor(xy.y)+0.5/scale)*yscale;
         ivec2 pixel=ivec2(vec2((edge/width*xs+offset)*extent.x,row));
+        if (wide_band) pixel.x=right_edge ? last.x : first.x;
         uvec3 sampled=uvec3(roundEven(texelFetch(src_tex,clamp(pixel,first,last),int(0)).rgb*255.0));
-        precise float distance=((right_edge)?(floor(xy.x)-width):(-1.0-floor(xy.x)));
+        // A shifted band can expose space beyond the retained raster.
+        // Start the fallback there, not at the former 4:3 boundary.
+        precise float apron=wide_band ? width*offset/xs : 0.0;
+        precise float distance=right_edge ? floor(xy.x-width-apron) : -1.0-floor(xy.x+apron);
         if (padding!=0.0) {
             int y=clamp(int(floor(xy.y)),int(top),int(top)+31);
             sampled=backdrop_surround(sampled,clamp(pixel.x,first.x,last.x),y,int(height),
-                vec2(0.5/scale,yscale),uint(distance),96u,uvec3(12u,16u,26u));
+                vec2(0.5/scale,yscale),uint(max(distance,0.0)),96u,uvec3(12u,16u,26u));
         }
         return captured_band_rgb(tex,sampled);
     }
@@ -660,7 +669,7 @@ ivec4 repeat_modulate_source(RasterVertex frag) {
             precise vec2 intersection=vec2(a+1)/vec2(size);
             precise float alpha=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),intersection,3),f);
             texel.a=int(floor(clamp(alpha+0.5,0.0,255.0)));
-        } else texel=ivec4(pc_round_sample(decoded_level_zero_bilinear(a,b,f)));
+        } else texel=ivec4(pc_round_sample(decoded_level_zero_bilinear(a,b,f,(setups[setup]&F_CUTOUT_PADDING)!=0u)));
     }
     float bias=(frag.si&TRUNCATE_TEST_ALPHA)!=0u ? 0.0 : 0.001;
     precise vec4 color=frag.col+vec4(0.001,0.001,0.001,bias);
@@ -708,7 +717,7 @@ vec4 stock_triangle_sample(uint b, vec2 uv, ivec2 size, uint flags) {
         all(equal(a,cell)) && all(equal(b1,cell+1)))
         return pc_round_sample(covered_gather(cell,extent,f));
 #endif
-    return pc_round_sample(decoded_level_zero_bilinear(a,b1,f));
+    return pc_round_sample(decoded_level_zero_bilinear(a,b1,f,false));
 }
 #endif
 
@@ -743,9 +752,9 @@ vec2 actor_uv(vec2 uv, vec2 dx, vec2 dy) {
 ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, bool covered) {
 #ifdef AT1_COVERED_BILLBOARD
     // Ordered fixed-UV MODULATE uses the same four authored taps both for
-    // foliage and actors. Only the former has transparent padding removed.
+    // foliage and actors. Material admission determines padding support.
     const bool exact_billboard=true;
-    uint flags = (setups[b] & (F_ACTOR_FILTER | F_FGE | F_FIELD_CUTOUT)) | F_TME | F_FST | F_TCC | F_BILINEAR;
+    uint flags = (setups[b] & (F_ACTOR_FILTER | F_FGE | F_CUTOUT_PADDING)) | F_TME | F_FST | F_TCC | F_BILINEAR;
     uint modes = setups[b + 7u] & 0x0f000000u;
 #else
     const bool exact_billboard=false;
@@ -787,7 +796,20 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
 #endif
         precise vec4 t;
 #if !AT1_NATIVE_SURFACE_LEVEL_ZERO
-        bool cutout=(flags&F_FIELD_CUTOUT)!=0u;
+#if !defined(AT1_DECODED_FEEDBACK) && !defined(AT1_STOCK_MODEL_TRIANGLES)
+        if (!field && (setups[b+25u] & 32u) != 0u) {
+            // Stock 1:1 sprites such as the title's 640x32 upload strips use
+            // half-texel endpoints. Native subpixels past the last GS sample
+            // must stay on its texel, not wrap into row zero or an atlas neighbour.
+            // The original point/linear filter remains in force inside the art.
+            uvec2 bounds = uvec2(setups[b+26u],setups[b+27u]);
+            precise vec2 lo = vec2(bounds & uvec2(65535u)) + vec2(0.5);
+            precise vec2 hi = vec2(bounds >> uvec2(16u)) + vec2(0.5);
+            precise vec2 uv = clamp(vec2(u,vv),lo,hi);
+            u=uv.x; vv=uv.y;
+        }
+#endif
+        bool cutout=(flags&F_CUTOUT_PADDING)!=0u;
         if (cutout || exact_billboard) {
             uvec2 wrap=uvec2(modes>>24u,modes>>26u)&3u;
             uvec2 region=uvec2(setups[b+18u],setups[b+19u]);
@@ -830,17 +852,6 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         }
 #else
         uint source = source_flags;
-        if ((source & 32u) != 0u) {
-            // Stock 1:1 sprites such as the title's 640x32 upload strips use
-            // half-texel endpoints. Native subpixels past the last GS sample
-            // must stay on its texel, not wrap into row zero or an atlas neighbour.
-            // The original point/linear filter remains in force inside the art.
-            uvec2 bounds = uvec2(setups[b+26u],setups[b+27u]);
-            precise vec2 lo = vec2(bounds & uvec2(65535u)) + vec2(0.5);
-            precise vec2 hi = vec2(bounds >> uvec2(16u)) + vec2(0.5);
-            precise vec2 uv = clamp(vec2(u,vv),lo,hi);
-            u=uv.x; vv=uv.y;
-        }
         // A conditional alpha gate is discrete: texture interpolation must
         // not cross AREF just because a native UNORM sampler rounds differently.
         // Leave proven all-pass/all-fail PC draws and RGB-only textures on
@@ -929,10 +940,12 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             }
         } else if (replacement) {
             uint format=setups[b+43u];
-            if (material && (format&256u)==0u) {
+            // Replacements own only level zero, but TEX1 can still switch
+            // between point and linear filtering at that level.
+            if (material && mip.linear && (format&256u)==0u) {
                 t = pc_hd_material(b, vec2(u,vv), dx, dy, exact_texel_filter);
             } else {
-                t = pc_hd_sample(b,vec2(u,vv),linear,frag.world_uv_bounds,exact_texel_filter);
+                t = pc_hd_sample(b,vec2(u,vv),mip.linear,frag.world_uv_bounds,exact_texel_filter);
             }
         }
 #endif

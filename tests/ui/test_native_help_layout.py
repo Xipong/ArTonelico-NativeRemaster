@@ -120,6 +120,9 @@ def compile_fixture(elf, output, *, descriptions=False, profiles=False, details=
     if details:
         pages = {struct.unpack_from("<I", elf, 0x7056c8 - 0xff000 + 68*i + 64)[0]-0xff000 for i in range(340)}
         assert len(pages)==335
+        # The six-row crystal list and both detail cards share the same 340 records.
+        pages.update(struct.unpack_from('<I', elf, 0x7056c8 - 0xff000 + 68*i)[0]-0xff000 for i in range(340))
+        pages.add(0x84e440)  # Quality, immediately followed by stars in compact panels.
         pages.update(struct.unpack_from('<I',elf,base-0xff000+(id-start)*stride+field)[0]-0xff000
                      for base,start,stride,field,id in ((0x711d90,0,112,108,9),(0x711d90,0,112,108,13),
                          (0x70f088,119,64,60,138),(0x70f088,119,64,60,140)))

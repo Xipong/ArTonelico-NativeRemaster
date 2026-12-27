@@ -60,8 +60,9 @@ def test_caption_native_consumer_with_minimal_catalog(tmp_path):
     raw+=struct.pack('<I',zlib.crc32(raw));catalog.write_bytes(raw)
     binary,_=caption_consumer(elf,tmp_path)
     env=os.environ|{'PS2_AT1_NATIVE_LABELS':str(catalog),'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'}
-    for mode in ('enabled','all','ordinary'):
+    for mode in ('enabled','all','ordinary','map'):
         subprocess.run([str(binary),str(elf),mode],env=env,check=True,timeout=30)
+    subprocess.run([str(binary),str(elf),'map-disabled'],env=env|{'PS2_AT1_NATIVE_LABELS':''},check=True,timeout=30)
     broken=tmp_path/'trailing.at1labels';broken.write_bytes(raw+b'!')
     subprocess.run([str(binary),str(elf),'disabled'],env=env|{'PS2_AT1_NATIVE_LABELS':str(broken)},check=True,timeout=30)
     edited=tmp_path/'edited.at1labels'

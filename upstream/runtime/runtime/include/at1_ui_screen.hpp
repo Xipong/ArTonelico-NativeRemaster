@@ -109,6 +109,8 @@ inline screen_source::Draw sprite(Cpu &c,Writer writer) {
     vertex(draw.vertices[0],xy(x,y,z),uv0,rgbaq);
     vertex(draw.vertices[1],xy(x1,y1,z),uv1,rgbaq);
     if (writer==Writer::sprite)dialogue_frame_corner(source,draw);
+    if(stretched || burst)
+        screen_source::bound_sprite_cell(draw,ld16(source+2),ld16(source+4),ld16(source+6),ld16(source+8));
     return draw;
 }
 // 113e98's unrotated branch has already resolved mirroring and source scale.
@@ -122,6 +124,17 @@ inline screen_source::Draw mirrored(const Cpu &c) {
     auto draw=make_sprite(Writer::mirrored,c.r[17].w[0],ld16(sp+116));
     vertex(draw.vertices[0],xy(c.r[21].w[0]<<4,c.r[22].w[0]<<4,c.r[23].w[0]),c.r[20].d[0],rgbaq);
     vertex(draw.vertices[1],xy(ld32(sp)<<4,ld32(sp+4)<<4,c.r[30].w[0]),ld64(sp+8),rgbaq);
+    // This writer has already consumed its descriptor. It emits the first
+    // center and exactly one center beyond the opposite end, in either
+    // direction. Recover the cell in the original page before scaling XY.
+    const auto interval=[](unsigned a,unsigned b,unsigned exponent) {
+        const auto mask=(1u<<exponent)-1u;
+        return std::array{(a<b ? a/16 : b/16+1)&mask,(a<b ? b/16-1 : a/16)&mask};
+    };
+    const auto &a=draw.vertices[0],&b=draw.vertices[1];
+    const auto [left,right]=interval(a.u,b.u,(draw.texture.tex0>>26)&15u);
+    const auto [top,bottom]=interval(a.v,b.v,(draw.texture.tex0>>30)&15u);
+    screen_source::bound_sprite_cell(draw,left,top,right,bottom);
     return draw;
 }
 inline screen_source::Draw record(const Cpu &c) {
@@ -181,6 +194,7 @@ inline screen_source::Draw quad(Cpu &c) {
         const auto v=(i==3 && (mirror&2))?((v0*ov)<<4)-8:vs[(i>>1)&1];
         vertex(draw.vertices[i],xy(px&65535,py&65535,c.r[(i&2)?30:23].w[0]),xy(us[i&1],v),color);
     }
+    screen_source::bound_sprite_cell(draw,u0,v0,u1,v1);
     return draw;
 }
 inline screen_source::Draw tile(const Cpu &c,unsigned kind) {
@@ -197,6 +211,9 @@ inline screen_source::Draw tile(const Cpu &c,unsigned kind) {
     return draw;
 }
 inline void publish(Cpu &c,screen_source::Draw &draw) {
+    // A translated label can replace the source after the sprite writer.
+    // Its own crop, dimensions and sampling policy supersede the stock cell.
+    if(draw.paint || draw.caption || draw.canvas || draw.linear_cell)draw.sample_u=draw.sample_v={};
     draw.material.second_context=draw.context!=0;
     const auto consume=screen_source::submit.load(std::memory_order_acquire);
     if(!consume || !consume(c,draw))throw std::runtime_error("Native screen submission failed");

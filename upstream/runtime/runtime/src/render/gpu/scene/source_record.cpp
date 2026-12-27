@@ -1,6 +1,7 @@
 // Ordered source command recording and attachment passes.
 #include "internal.hpp"
 #include "../additive_ribbon.hpp"
+#include "../texture_coverage.hpp"
 
 namespace ps2::renderer::gpu::hw {
 
@@ -88,7 +89,9 @@ bool field_capture_material(const Look &look,const std::uint32_t *s) {
     // are evaluated by the ordinary shader during gather. The fold is an
     // explicit CT24 source-over equation with GEQUAL 16-bit Z and
     // GEQUAL/FB_ONLY alpha. The gather stores the per-shape alpha reference.
-    constexpr unsigned required=0x0a48u, source_flags=0xe016u;
+    // Both gather and ordered shading use source_rgba. Padding uses its
+    // four level-zero taps and needs no screen derivatives.
+    constexpr unsigned required=0x0a48u, source_flags=0xe016u|texture_coverage::filter_padding;
     return look.native_compose && look.sloped_depth && look.two_pass &&
         !look.scene_rgba8 && (s[0]&~source_flags)==required &&
         s[4]==0u && field_capture_family(s) &&

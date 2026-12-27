@@ -82,7 +82,7 @@ inline bool paired_screen_draw(const OwnedScene &scene,const OwnedScene::Draw &d
     if (!look.ztest || (run.vertices!=3 && !fb_only_cell)) return false;
     const bool z16=w[6]==PSMZ16 || (fb_only_cell && w[6]==PSMZ16S);
     // These chart bits only bound/sample the immutable decoded texture.
-    constexpr unsigned bounded_source_cells=4u|64u;
+    constexpr unsigned bounded_source_cells=4u|32u|64u;
     const unsigned charts=fb_only_cell && draw.texture ? bounded_source_cells : 0u;
     return w[3]==PSMCT24 && z16 && w[23]==0xffffu && w[4]==0 &&
         !(w[raster_word::source_flags]&~charts) && !w[raster_word::attachment] && !(w[0]&128u);

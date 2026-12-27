@@ -392,7 +392,7 @@ impl SubmissionUploads {
 
 struct Submission {
     index: u64,
-    _lists: SubmittedLists,
+    lists: SubmittedLists,
     _tail: Option<Recorded>,
 }
 struct UploadPage {

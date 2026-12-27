@@ -1772,6 +1772,28 @@ void stalled_presentation() {
     assert(!ring.empty() && gpu::retirements.empty());
     assert(ps2::renderer::render_pending(true,{},1000)==Rendered::idle);
     assert(ring.empty() && gpu::retirements==std::vector<std::uint64_t>{771});
+
+    // F9 can stop EE at a boundary with no successor and the drawable
+    // held. Each read must wake maintenance without publishing a fake seal.
+    const auto consumed=ring.consumed_pictures();
+    const auto selected=gpu::scanned.native_color;
+    unsigned reports=0;
+    for(unsigned n=0;n<4;++n) {
+        queue::role()=queue::Role::Emulation;
+        ring.hold();
+        request_report_picture([&](const DisplayPicture &picture) {
+            assert(queue::role()==queue::Role::Render && picture.native_color==selected);
+            std::vector<unsigned> pixels;
+            unsigned width{},height{};
+            assert(ps2::renderer::display(picture,pixels,width,height));
+            assert(gpu::readback_color==selected && width==2*spec.width && height==2*spec.height);
+            ++reports;
+        });
+        assert(!ring.pending_pictures() && ring.observation_pending() && reports==n);
+        assert(ps2::renderer::render_pending(false,{},1000,{0,true})==Rendered::idle);
+        assert(ring.empty() && !ring.observation_pending() && reports==n+1);
+        assert(ring.consumed_pictures()==consumed && gpu::scanned.native_color==selected);
+    }
 }
 
 void display_control() {

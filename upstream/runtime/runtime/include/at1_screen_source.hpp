@@ -54,7 +54,9 @@ struct Primitive {
     Projection projection{};
     ::at1::hud_source::TextureSource texture{};
     scene_source::WorldMaterialValues material{};
-    std::array<std::uint16_t,2> sample_u{}; // half-open texel span in the original UV period
+    // Half-open texel spans in the original UV period. A split or rotated
+    // primitive keeps the entire source cell, not its own UV extrema.
+    std::array<std::uint16_t,2> sample_u{},sample_v{};
     std::uint64_t frame{};
 };
 struct SamplingOverrides {
@@ -70,6 +72,36 @@ struct Draw : Primitive, SamplingOverrides {
     std::optional<CaptionPaint> caption;
     ::at1::display_resources::RasterBand raster_band;
 };
+
+// Only the sprite writer knows the authored cell. Enlargement can stop at
+// the final center, stretching can stop between centers, and a mirrored
+// writer may place both endpoints in the following repeat period.
+inline bool bound_sprite_cell(Draw &draw,unsigned left,unsigned top,unsigned right,unsigned bottom) noexcept {
+    using T=scene_source::WorldTopology;
+    const bool quad=draw.topology==T::strip && draw.count==4;
+    if((!quad && (draw.topology!=T::rectangle || draw.count!=2)) || !draw.fixed_uv || !draw.textured ||
+       !draw.texture.image || draw.texture.surface || draw.canvas || draw.paint || draw.caption || draw.linear_cell)
+        return false;
+    const auto &a=draw.vertices[0],&b=draw.vertices[draw.count-1];
+    if(quad && (draw.vertices[1].u!=b.u || draw.vertices[1].v!=a.v ||
+                draw.vertices[2].u!=a.u || draw.vertices[2].v!=b.v))return false;
+    const auto span=[](unsigned first,unsigned last,unsigned lo,unsigned hi,unsigned exponent) {
+        std::array<std::uint16_t,2> result{};
+        if(exponent>10 || lo>hi || hi>=(1u<<exponent))return result;
+        const auto period=(first/16)&~((1u<<exponent)-1u);
+        lo+=period;hi+=period;
+        if(first<=last) {
+            if(first!=lo*16+8 || last<hi*16+8 || last>hi*16+24)return result;
+        } else if(first!=hi*16+8 || last+8!=lo*16)return result;
+        return std::array{std::uint16_t(lo),std::uint16_t(hi+1)};
+    };
+    const auto tex0=draw.texture.tex0;
+    const auto u=span(a.u,b.u,left,right,(tex0>>26)&15u);
+    const auto v=span(a.v,b.v,top,bottom,(tex0>>30)&15u);
+    if(!u[1] || !v[1])return false;
+    draw.sample_u=u;draw.sample_v=v;
+    return true;
+}
 // A source grid stores two quadwords per point; the final word is padding.
 // Keep the native vertex packing and ADC topology with the render consumer.
 struct GridPoint {

@@ -56,7 +56,7 @@ extern bool initialized;
 bool init(const WindowTarget *target);
 // Render owner after producers stop; also registered after Vulkan startup.
 void shutdown() noexcept;
-void draw(const State &s, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint32_t sample_u=0,
+void draw(const State &s, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint64_t sample_bounds=0,
           const screen_source::CaptionPaint *caption=nullptr, screen_source::Projection projection={},
           const std::shared_ptr<const screen_source::EffectGeometry> &effect={},
           std::array<std::uint8_t,3> effect_vertices={0,1,2});

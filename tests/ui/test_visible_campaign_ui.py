@@ -183,9 +183,15 @@ def test_later_crafting_prompt_sources_and_crystal_table(authored, retail):
             assert read(hi, '<I')[0] == 0x3c0500a6
             assert read(lo, '<I')[0] == 0x24a50000 | (source & 65535)
             assert read(hi+4, '<I')[0] == 0x0c000000 | (0x2c5554 // 4)
+    names = {read(0x7056c8+i*68,'<I')[0]-0xff000 for i in range(340)}
     descriptions = {read(0x7056c8+i*68+64,'<I')[0]-0xff000 for i in range(340)}
-    assert len(descriptions) == 335
-    rows, _ = compiled_rows(authored, data, descriptions | {p-0xff000 for p in prompts})
+    assert len(names) == 340 and len(descriptions) == 335
+    for off in names | descriptions:
+        # Fullwidth numbers, units and symbols occupy one complete Japanese
+        # cell apiece next to the stock quantity and crystal model.
+        for part in authored['targets'][key(off)]['parts']:
+            assert not any('\uff01' <= ch <= '\uff5e' for ch in part), key(off)
+    rows, _ = compiled_rows(authored, data, names | descriptions | {p-0xff000 for p in prompts})
     for source,target in rows.values():
         assert source != target
 
