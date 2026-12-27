@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from native_fixture_build import NativeProgram, ROOT, SANITIZERS, SECTIONS, WARNINGS, run_native
+from native_fixture_build import NativeProgram, ROOT, SANITIZERS, SECTIONS, WARNINGS, run_native, runtime_core
 
 
 @pytest.fixture(scope='module')
@@ -33,7 +33,8 @@ def renderer(tmp_path_factory):
         (Path(__file__).with_name('native_display_control_cpu.cpp'),
          'tests/rendering/geometry/screen_source_draw_cpu.cpp', 'tests/native_battle_numbers_material_cpu.cpp',
          runtime/'src/render/renderer.cpp', *sorted((runtime/'src/render/source').glob('*.cpp')),
-         runtime/'src/render/queue.cpp', runtime/'src/graphics_sync.cpp', 'native/at1_widescreen.cpp'),
+         runtime/'src/render/queue.cpp', runtime/'src/graphics_sync.cpp',
+         runtime_core()/'runtime/src/os.cpp', 'native/at1_widescreen.cpp'),
         includes=(runtime/'include', runtime/'src', 'native', runtime.parent/'engine/include',
                   runtime.parent/'engine/vulkan/include'),
         flags=('-O0', '-g1', *WARNINGS, *SANITIZERS, *SECTIONS, '-pthread', *private),
