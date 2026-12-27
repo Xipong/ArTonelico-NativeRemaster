@@ -698,6 +698,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         (at1VkTextureGetUsage(output.color()) & At1VkTextureUsage_CopySrc) &&
         (at1VkTextureGetUsage(output.depth()) & At1VkTextureUsage_CopySrc) ?
         world_cache.select(*this,target,*execution,room_outside,!physical,physical ? visual_model_prefix : physical_prefix) : PhysicalPrefixCache::Selection{};
+    const auto repair=world_prefix.repair;
     if (world_prefix.restore) {
         // Screen receipts are structural. World still samples its ordinary
         // visibility, camera and content below, skipping only the raster work.
@@ -720,6 +721,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto suffix_begin=cache_prefix ? geometry->field_prefix : world_prefix.key ? world_prefix.key->end() : 0;
     // A clipped Field prefix preserves the untouched R32 of this completed
     // output, independently of any intervening output or source recording.
+    if (repair.area())room_background.reset();
     if (room_background && prior_room.background.lock()==room_background &&
         prior_room.seed_revision==room_background->revision &&
         (!field_patch.area() || (retained_depth &&
@@ -982,6 +984,14 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             copy_seed_attachments(encoder,{width,height,1},{{{initial->color,output.color()}}});
         } else if (initial) {
             if (!record_motion_seed(encoder,*initial,output,replay_depth,patch,previous_suffix,retained_depth,seed_depth_current)) throw std::runtime_error("Cannot restore retained motion seed");
+            if (repair.area()) {
+                // All attachments must start from the original clear in the
+                // damaged region, including pixels vacated by a moved layer.
+                auto clear_region=pass(true,false,repair);
+                if(!clear_region)throw std::runtime_error("Cannot clear changed field layers");
+                end_pass(clear_region);
+                replay_depth.checkpoint_z={};
+            }
         }
     }
     // The current output's certificates come from its seed/clear or its
@@ -1303,7 +1313,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 content.add(execution->world_visual_key(observed,program));
             }
             camera.observe(sample.camera,projection);
-            if (world_prefix.restore && i<world_prefix.key->end()) {
+            const bool restoring=world_prefix.restore && i<world_prefix.key->end();
+            if (restoring && !repair.area()) {
                 scene_trace::world(sample.camera,sample.author,sample.pose,bool(sample.program),node.source.object.space,
                     game_time_ns,i,0,scene_trace::WorldRoute::prefix);
                 continue;
@@ -1324,7 +1335,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (!record_world_instance(encoder,worlds->pass,*bindings.materials,node,sample,target,
                     output.color(),actual.depth,attachment_compare,program,worlds->uploads,&content_bounds,
                     membership==RoomMember::visible,suffix && i>=suffix_begin ? &*suffix : nullptr,physical!=nullptr,
-                    field_samples_in_use,clear_pending ? &initialize_world : nullptr)) throw std::runtime_error("Cannot record World instance");
+                    field_samples_in_use,clear_pending ? &initialize_world : nullptr,restoring ? repair : Box{})) throw std::runtime_error("Cannot record World instance");
             continue;
         }
         // Screen operands in the restored ordered prefix contribute no new
