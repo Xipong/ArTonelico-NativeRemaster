@@ -1207,6 +1207,48 @@ void model_cutout_edges() {
     sample(6,0,0x80415161u);
 }
 
+void indexed_minification_pixels() {
+    initialize(PSMCT24,width,height,PSMZ16);
+    constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x494d494eull;
+    // Four texels per pixel in both axes. At pixel centers the GS reads
+    // black. Every lower level of this checkerboard is exactly mid-grey.
+    std::array<std::uint8_t,128*64> rows{};
+    for(unsigned i=0;i<rows.size();++i)rows[i]=(i/64)%2 ? 0x01 : 0x10;
+    gpu::publish_image({{image,0,0},128,128,PSMT4,rows});
+    Layer layer;layer.w=layer.h=32;layer.blend=Blend::over;
+    layer.alpha_test=true;layer.alpha_fail=1;layer.reference=64;
+    auto item=recipe(layer,PSMCT24,0x494d494e,PSMZ16);
+    item.source.program=fixture_model(6);
+    item.source.prim|=16u;item.state.prim=item.source.prim;
+    item.source.image_source={image,0,0};
+    item.source.palette_source={{image+1,0,0},0,16,0,0,scene_source::PaletteSource::Order::linear};
+    auto &ctx=item.state.ctx[0];
+    ctx.tex0=(1ull<<14)|(std::uint64_t(PSMT4)<<20)|(7ull<<26)|(7ull<<30)|(1ull<<34);
+    ctx.tex1=(1u<<5)|(1u<<6);ctx.clamp=0;
+    auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+    for(auto &v:mesh->vertices) {
+        v.extra={128,128,128,128};
+        for(auto &c:v.uv)c+=.5f/128;
+    }
+    item.source.geometry=mesh;
+    for(bool opaque:{true,false,true}) {
+        std::array<unsigned,16> palette{};
+        palette.fill(0x80fefefeu);palette[0]=opaque ? 0x80000000u : 0;
+        gpu::publish_image({{image+1,0,0},16,1,PSMCT32,
+            {reinterpret_cast<const std::uint8_t *>(palette.data()),sizeof palette}});
+        ++item.source.frame;
+        queue(item);
+        const auto pixels=read_exact_planes(encode(),*SC.target().gen);
+        for(unsigned y=6;y<34;++y)for(unsigned x=10;x<38;++x) {
+            const auto i=y*width+x,z=opaque ? 100u : 0u;
+            need(pixels.exact[i]==z && pixels.depth[i]==z*depth_unit,"indexed minification changed FB_ONLY depth");
+            if(!opaque)need(pixels.color[i]==background,"transparent taps changed the background");
+            else for(unsigned shift:{0u,8u,16u})
+                need(std::abs(int((pixels.color[i]>>shift)&255u)-127)<=1,"opaque indexed minification lost mip sampling");
+        }
+    }
+}
+
 void uniform_repeat_feedback_pixels(unsigned log_width,unsigned log_height) {
     if (!g_gpu.covered_field_module || !g_gpu.map_ordered_local) return;
     initialize(PSMCT24,width,height,PSMZ16);
@@ -5067,6 +5109,7 @@ void pixels() {
     atlas_framebuffer_only_coverage();
     textured_alpha_comparisons();
     model_pixels();
+    indexed_minification_pixels();
     for (const auto extent:{std::array{2u,2u},std::array{0u,4u},std::array{4u,0u}})
         uniform_repeat_feedback_pixels(extent[0],extent[1]);
     for (auto depth:{PSMZ16,PSMZ24,PSMZ32}) repeat_modulate_pixels(depth);

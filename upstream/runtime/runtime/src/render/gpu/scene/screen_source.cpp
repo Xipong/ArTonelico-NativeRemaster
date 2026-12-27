@@ -212,6 +212,22 @@ bool scene_material_af(const std::uint32_t *s, const ScenePrimitive &r,
     return true;
 }
 
+// Screen has no World pose proof. Keep conditional coverage and all
+// authored cells exact. A rectangle must address the entire image.
+static bool whole_screen_image(const std::uint32_t *s,const ScenePrimitive &r,const native_image::Texture &image) {
+    if(r.effect || (r.provenance&(0x700u|kSceneRenderedTexture)) ||
+       !whole_image_filter(s,image) || (s[0]&texture_coverage::filter_padding) ||
+       ((s[0]&64u) && (s[7]&7u)>1u))return false;
+    if(r.kind()==ScenePrimitive::Kind::triangle)return true;
+    if(r.kind()!=ScenePrimitive::Kind::rectangle)return false;
+    for(unsigned axis=0;axis<2;++axis) {
+        const float a=r.stq[0][axis],b=r.stq[1][axis];
+        const float end=(s[0]&16u) ? 16.f*float(axis ? image.height : image.width) : r.stq[1][2];
+        if(!(end>0.f) || !((a==0.f && b==end) || (b==0.f && a==end)))return false;
+    }
+    return true;
+}
+
 void stock_triangle_address(std::array<std::uint32_t,kHwSetup> &words) {
     unsigned eligible=1,regions=0,bits=0;
     for (unsigned axis=0;axis<2;++axis) {
@@ -737,7 +753,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // still needs its ordered destination read. Both export exact Z.
         l.ct24_depth_sprite=ct24_over_sprite && l.zwrite &&
             (w[raster_word::attachment]==3u || (!texture_flags && !w[raster_word::attachment]));
-        const bool material_af=!feedback && scene_material_af(w,r,rgba8);
+        const bool material_af=!feedback && !band && !bank_copy && native_texture_decoder.mip_filtering() &&
+            (replacement ? scene_material_af(w,r,rgba8) : owned_image && whole_screen_image(w,r,*owned_image));
         l.captured_band=g_native_color_state && bool(band) && source_flags==4194304u && !material.mip_policy;
         l.stock_level_zero=screen_uses_decoded_level_zero(w,l.scene_rgba8,material_af);
         // These charts already select a native framebuffer sample, including
