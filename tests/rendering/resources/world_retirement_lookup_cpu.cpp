@@ -64,31 +64,66 @@ void parity() {
     std::puts("PASS retirement lookup parity");
 }
 
-// Compare every negative page proof against the exact admitted addresses.
-// This includes wrapped low words, aliases, large ranges and stale marks.
 void page_filter_parity() {
+    constexpr std::uint32_t page=4096,window=8192*page;
+    ps2::renderer::WorldRetirementPages pages;
+    const auto touches=[&](std::uint32_t begin,std::uint32_t bytes) {
+        const WorldRetirements batch{begin,bytes};
+        return pages.may_touch(WorldRetirementLookup{batch});
+    };
+
+    // Each side of a word boundary and the last-to-first slot alias.
+    for(const auto boundary:{64*page,window}) {
+        pages.mark(boundary);
+        assert(!touches(boundary-1,1) && touches(boundary-1,2));
+        assert(!touches(boundary,0) && touches(boundary,1));
+        pages.clear();
+        pages.mark(boundary-1);
+        assert(touches(boundary-1,2) && !touches(boundary,1));
+        pages.clear();
+    }
+    // Exclude marked neighbours in the same word and across two words.
+    pages.mark(60*page);
+    pages.mark(63*page);
+    assert(!touches(61*page,2*page) && touches(61*page,2*page+1));
+    pages.clear();
+    pages.mark(60*page);
+    pages.mark(66*page);
+    assert(!touches(61*page,5*page) && touches(61*page,5*page+1));
+    pages.clear();
+    pages.mark(0);
+    assert(touches(window,1) && !touches(UINT32_MAX,2)); // clip instead of wrapping
+    assert(!touches(64*page,64*page) && touches(64*page,64*page+1));
+    pages.mark(UINT32_MAX);
+    assert(touches(UINT32_MAX,2));
+    pages.clear();
+    assert(!touches(0,1) && !touches(UINT32_MAX,1));
+
+    // Pair each guaranteed miss with an exact hit in the last FIFO slot.
+    // Owners occupy the lower half of every alias window. Keep all misses
+    // in the upper half and below the large-release fallback threshold.
+    constexpr auto half=window/2;
     std::uint32_t seed=0x6ab8a7u;
     for(unsigned iteration=0;iteration<256;++iteration) {
-        ps2::renderer::WorldRetirementPages pages;
-        std::array<std::uint32_t,64> addresses{};
-        for(auto &address:addresses) {address=next(seed);pages.mark(address);}
-        addresses[0]=UINT32_MAX;pages.mark(addresses[0]);
-        addresses[1]=0;pages.mark(addresses[1]);
-        for(unsigned batch_no=0;batch_no<256;++batch_no) {
-            WorldRetirements batch;
-            const unsigned size=1+(next(seed)>>27);
-            for(unsigned i=0;i<size;++i) {
-                const auto a=addresses[(next(seed)>>26)];
-                const auto start=i%3==0 ? a-(next(seed)&4095u) : next(seed);
-                const auto bytes=(next(seed)&511u)*(i%5==0 ? 4096u : 1u);
-                assert(batch.append(start,bytes,{1,i}));
-            }
-            const WorldRetirementLookup lookup(batch);
-            if(!pages.may_touch(lookup))for(auto a:addresses)assert(!lookup.contains(a));
-        }
         pages.clear();
-        const WorldRetirements single{addresses[2],1};
-        assert(!pages.may_touch(WorldRetirementLookup{single}));
+        std::array<std::uint32_t,64> addresses{};
+        for(auto &address:addresses) {
+            address=next(seed)&~half;
+            pages.mark(address);
+        }
+        for(unsigned n=0;n<128;++n) {
+            WorldRetirements batch;
+            for(unsigned i=0;i<n%WorldRetirements::capacity;++i) {
+                const auto begin=next(seed)|half;
+                const auto bytes=std::min(next(seed)%(63*page+1),window-begin%window);
+                assert(batch.append(begin,bytes,{}));
+            }
+            assert(!pages.may_touch(WorldRetirementLookup{batch}));
+            const auto address=addresses[next(seed)>>26];
+            const auto offset=std::min(address,next(seed)%(63*page));
+            assert(batch.append(address-offset,offset+1,{}));
+            assert(pages.may_touch(WorldRetirementLookup{batch}));
+        }
     }
 }
 

@@ -434,9 +434,6 @@ struct SceneWork {
         // idle and delayed returns can still name earlier publications.
         // Aliases and stale pages only cause the ordinary retirement walk.
         WorldRetirementPages retirement_pages;
-        bool retirement_may_touch(const WorldRetirementLookup &lookup) const noexcept {
-            return retirement_pages.may_touch(lookup);
-        }
         Table::value_type *find(const WorldKey &key) {
             if(last && last->following && last->following->first==key)return last->following;
             const auto prior=entries.find(key);

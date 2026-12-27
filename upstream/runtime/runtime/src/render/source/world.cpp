@@ -113,23 +113,15 @@ struct VisualOwners {
     // Historical page coverage between boundaries is conservative; a false
     // match only takes the existing exact walk.
     WorldRetirementPages retirement_pages;
-    bool may_retire(const WorldRetirementLookup &lookup) const noexcept {
-        return retirement_pages.may_touch(lookup);
-    }
-    // The maps record only the current resource, never the object's
-    // instance key. Centralize assignment so the page proof cannot miss it.
-    Object &object_for(Key key,std::uint64_t resource) {
-        auto [at,inserted]=objects.try_emplace(key);
+    // Objects and HiP meshes retire by resource, not instance. Keep the
+    // address and its mark together, including replacements under a live key.
+    auto &resource_owner(auto &rows,const scene_source::WorldDraw &draw) {
+        auto [at,inserted]=rows.try_emplace(Key{draw.lifetime,draw.instance});
         auto &entry=at->second;
-        if(inserted || entry.resource!=resource)retirement_pages.mark(std::uint32_t(resource));
-        entry.resource=resource;
-        return entry;
-    }
-    ModelRow &model_for(Key key,std::uint64_t resource) {
-        auto [at,inserted]=models.try_emplace(key);
-        auto &entry=at->second;
-        if(inserted)retirement_pages.mark(0);
-        if(inserted || entry.resource!=resource)retirement_pages.mark(std::uint32_t(resource));
+        if(inserted || entry.resource!=draw.resource) {
+            retirement_pages.mark(std::uint32_t(draw.resource));
+            entry.resource=draw.resource;
+        }
         return entry;
     }
     void current(scene_source::VisualTime time,std::uint64_t scene) {
@@ -167,7 +159,7 @@ struct VisualOwners {
             publish_model(source,run ? *run : single,captured,time);
             return;
         }
-        auto &entry=object_for({source.lifetime,source.instance},source.resource);
+        auto &entry=resource_owner(objects,source);
         const auto curve=entry.owner.publish(source,time,false,source.frame+1,fields);
         const auto &view=captured->camera;
         if(!entry.state || entry.state->object!=curve || entry.state->camera!=view)
@@ -203,7 +195,7 @@ struct VisualOwners {
     }
     void publish_model(scene_source::WorldDraw &draw,ModelRun &run,const CameraView &view,
                        scene_source::VisualTime time) {
-        auto &row=model_for({draw.lifetime,draw.instance},draw.resource);
+        auto &row=resource_owner(models,draw);
         // Never join across a missing, retired or separately edited row.
         // Match resolved matrices (not joint IDs); a span can name a
         // different immutable joint. The batch owns one frame and camera.
@@ -222,11 +214,11 @@ struct VisualOwners {
                 scene_source::VisualWorldState{time,curve,{},view->camera,view->camera_updates});
             run.current=std::move(next);
         }
-        row={draw.resource,run.current};
+        row.motion=run.current;
         draw.visual=run.current->state;
     }
     void retire(const WorldRetirementLookup &lookup) {
-        if(!may_retire(lookup))return;
+        if(!retirement_pages.may_touch(lookup))return;
         const auto ranges=lookup.ordered().ranges();
         if(ranges.size()==1) {
             // Keep a single contiguous release on the old cheap range test.
