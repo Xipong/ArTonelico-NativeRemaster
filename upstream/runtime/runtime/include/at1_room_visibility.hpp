@@ -52,17 +52,22 @@ class RoomAperture {
 public:
     bool operator==(const RoomAperture &) const = default;
 
-    static std::optional<RoomAperture> make(const Camera &camera,const Basis &billboard,
-            RoomViewport viewport,std::array<unsigned,2> origin) noexcept {
+    static bool orthographic(const Camera &camera,const Basis &billboard) noexcept {
         constexpr Basis identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0}}};
         const auto &p=camera.projection,&v=camera.view;
-        if(billboard!=identity || !valid(camera) || !viewport.width || !viewport.height ||
+        return billboard==identity && valid(camera) &&
+           p[0][3]==0.f && p[1][3]==0.f && p[2][3]==0.f && p[3][3]==1024.f &&
+           v[0][3]==0.f && v[1][3]==0.f && v[2][3]==0.f && v[3][3]==1.f &&
+           p[0][1]==0.f && p[1][0]==0.f && p[2][0]==0.f && p[2][1]==0.f &&
+           p[0][0]>0.f && p[1][1]>0.f;
+    }
+
+    static std::optional<RoomAperture> make(const Camera &camera,const Basis &billboard,
+            RoomViewport viewport,std::array<unsigned,2> origin) noexcept {
+        if(!orthographic(camera,billboard) || !viewport.width || !viewport.height ||
            viewport.width>65536 || viewport.height>65536 ||
-           !(viewport.x_scale>0.f && viewport.x_scale<=1.f) ||
-           p[0][3]!=0.f || p[1][3]!=0.f || p[2][3]!=0.f || p[3][3]!=1024.f ||
-           v[0][3]!=0.f || v[1][3]!=0.f || v[2][3]!=0.f || v[3][3]!=1.f ||
-           p[0][1]!=0.f || p[1][0]!=0.f || p[2][0]!=0.f || p[2][1]!=0.f ||
-           !(p[0][0]>0.f && p[1][1]>0.f))return {};
+           !(viewport.x_scale>0.f && viewport.x_scale<=1.f))return {};
+        const auto &p=camera.projection,&v=camera.view;
         RoomAperture result;
         for(unsigned axis=0;axis<2;++axis) {
             auto &plane=result.planes_[axis];

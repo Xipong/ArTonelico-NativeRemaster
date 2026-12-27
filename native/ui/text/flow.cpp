@@ -135,16 +135,21 @@ bool skill_card_draw(const Cpu &c,unsigned object) {
         ld32(object+12)==c.r[30].w[0]+83*16 &&
         stock_description_style(object,18,6,9);
 }
-// In Field Items mode 0 the body and category belong to the same detail.
+// The same mode-0 detail sheet is drawn by inventory, shops and synthesis.
+// Bind to the shared painter and its two saved copies of the live detail.
+// The outer menus do not all keep their owner in s0 or at the same offset.
 unsigned item_detail_owner(const Cpu &c) {
     constexpr unsigned widgets=0x421920;
     const auto sp=c.r[29].w[0];
     if((sp&15u) || !span(sp,2448) || c.r[31].w[0]!=0x117640 ||
-       ld32(sp+2216)!=0x1163f4 || ld32(sp+2256)!=0x11907c || ld32(sp+2272)!=0x11e4e8 ||
-       ld32(sp+2304)!=0x11e430 || ld32(sp+2336)!=0x2c6368 || ld32(sp+2440)!=0x2c4988)return 0;
-    const auto detail=ld32(sp+2224),items=ld32(sp+2368);
-    return !(detail&3) && span(detail,116) && span(items,25484+116) && detail==items+25484 &&
-        ld32(detail)==widgets && ld32(detail+112)==widgets && ld32(detail+96)==1 && !ld32(detail+104)?detail:0;
+       ld64(sp+2216)!=0x1163f4 || ld64(sp+2256)!=0x11907c || ld64(sp+2272)!=0x11e4e8 ||
+       ld64(sp+2304)!=0x11e430 || ld64(sp+2336)!=0x2c6368)return 0;
+    const auto caller=ld64(sp+2440),detail=ld64(sp+2224);
+    if(caller>=kRamSize || (caller&3) || !RetailElf::contains_initialized(unsigned(caller)-8,8) ||
+       ld32(unsigned(caller)-8)!=0x0c0b16b9 || // jal 2c5ae4
+       detail>=kRamSize || (detail&3) || !span(unsigned(detail),148) || ld64(sp+2288)!=detail)return 0;
+    const auto d=unsigned(detail);
+    return ld32(d)==widgets && ld32(d+112)==widgets && ld32(d+96)==1 && !ld32(d+104)?d:0;
 }
 // Four authored 22px rows before the next text field at y=243.
 bool items_card_draw(const Cpu &c,unsigned object) {
@@ -155,30 +160,53 @@ bool items_card_draw(const Cpu &c,unsigned object) {
         ld32(descriptor+24)==ld32(object) && ld32(object+8)==c.r[22].w[0]+24*16 &&
         ld32(object+12)==c.r[30].w[0]+151*16 && stock_description_style(object,18,4,13);
 }
-// The shared item detail painter 31DBC4 serves inventory, shops, synthesis
-// and the crystal gallery. It sets Type-15 description style to 0x0607
-// regardless of its 196px plate. The two immutable list templates differ in
-// vertical placement, but both reserve 67px between description and divider.
-// Do not use the Japanese seven-column / occupied-row envelope for a longer
-// translated description. Fit four compact isotropic rows in the actual card.
+// Item widgets own independent siblings. Use the next count, first star or
+// divider to bound translated Type-15 text before laying out any glyphs.
 std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o) {
-    constexpr unsigned lists[]={0x41d8d0,0x41dc90};
     const auto sp=c.r[29].w[0],w=c.r[21].w[0];
     if(!state.proportional || !state.flow_offset || t.external || t.format || t.help_source ||
        !plain_controls(t) || (sp&15u) || !span(sp,2288) || o!=sp+464 ||
-       c.r[31].w[0]!=0x117640 || ld32(sp+2216)!=0x1163f4 ||
-       ld32(sp+2256)!=0x31dce0 || !stock_description_style(o,18,6,7))return {};
+       c.r[31].w[0]!=0x117640 || !span(w,96) || ld32(w)!=0xc265b0 || ld32(w+12)!=15 ||
+       ld32(w+24)!=t.source || ld32(o)!=t.source || ld32(o+8)!=c.r[22].w[0]+ld16(w+4)*16u ||
+       ld32(o+12)!=c.r[30].w[0]+ld16(w+6)*16u)return {};
+    const unsigned left=ld16(w+4),peer=w+48;
+    if(t.controls.empty() && !ld32(w+16) && !ld32(w+20) && stock_description_style(o,18,0,100)) {
+        unsigned inset=0;
+        if(ld32(sp+2216)==0x116480 && (ld32(sp+2280)==0x142658 || ld32(sp+2280)==0x1426b8) &&
+           span(sp,2392) && ld32(sp+2352)==0x14278c && ld32(sp+2384)==0x31ae04 &&
+           ld32(peer)==0x40ce90 && ld32(peer+12)==20 && ld16(peer+6)==ld16(w+6)+1) {
+            // Mode 2 has six rows. Type 20 right-aligns the current quantity
+            // at a 12px pitch. Leave a further 4px gap before its first digit.
+            constexpr unsigned table=0x41e110,first=table+6*48;
+            const auto list=ld32(sp+2232);
+            if(!span(list,24) || ld32(list)!=table || ld32(list+12)!=6 || ld32(list+16)!=6 ||
+               ld32(list+20)!=4 || w<first || (w-first)%(4*48) || (w-first)/(4*48)>=6 ||
+               ld32(peer+16)>127)return {};
+            const auto count=ld32(peer+16);
+            inset=4+12*(count<10?1:count<100?2:3);
+        } else if(ld32(sp+2216)==0x1163f4 && ld32(peer)==0x4138e4 && !ld32(peer+12) &&
+                  ld16(peer+6)+1==ld16(w+6)) {
+            // Only the compact plates share a baseline with their stars.
+            inset=2;
+        } else return {};
+        const unsigned right=ld16(peer+4);
+        if(right<=left+inset)return {};
+        return flow::Box{(right-left-inset)*16,18*16,18*16,18*16,0};
+    }
+    // Both variants of the shared detail painter (31DBC4) reserve the
+    // trailing portion of the plate for the crystal model.
+    constexpr unsigned lists[]={0x41d8d0,0x41dc90};
+    if(ld32(sp+2216)!=0x1163f4 || ld32(sp+2256)!=0x31dce0 ||
+       !stock_description_style(o,18,6,7))return {};
     for(const auto list:lists) {
         if(w!=list+9*48)continue;
         const auto owner=ld32(sp+2232);
         if(!span(owner,2580) || ld32(owner+2576)!=list || !ld8(owner+40) ||
            ld32(list)!=0x411020 || ld32(list+12)!=14 || ld32(list+16)!=196 ||
-           ld32(w)!=0xc265b0 || ld32(w+12)!=15 || ld32(w+16)!=0x607 ||
-           ld32(w+20) || ld32(w+24)!=t.source || ld32(o)!=t.source ||
-           ld16(w+4)!=10 || ld32(w+48)!=0x41207c || ld16(w+48+6)!=ld16(w+6)+67 ||
-           ld32(o+8)!=c.r[22].w[0]+ld16(w+4)*16u ||
-           ld32(o+12)!=c.r[30].w[0]+ld16(w+6)*16u)return {};
-        return flow::Box{176*16,64*16,14*16,14*16,2*16};
+           ld32(w+16)!=0x607 || ld32(w+20) || left!=10 || ld32(peer)!=0x41207c ||
+           ld16(peer+4)!=7 || ld32(peer+16)!=134 || ld16(peer+6)!=ld16(w+6)+67)return {};
+        const unsigned right=ld16(peer+4)+ld32(peer+16);
+        return flow::Box{(right-left)*16,64*16,14*16,14*16,2*16};
     }
     return {};
 }
@@ -305,10 +333,12 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
         bool complete=skill?flow::try_role_cells(box.cell_x,profile.cell_x,[&](unsigned cell) {
             return fit_skill_description(t,flow::scale_role_cell(box,cell),fit);
         }):static_plain?flow::fit_static_panel(profile,measured,12*16,fit):flow::fit_box(profile,measured,fit);
-        // A long shared detail card may need five rows. Use the same
-        // physical aperture, a second stable isotropic style and a shorter
-        // pitch rather than reverting to Japanese or clipping the suffix.
-        if(!complete && detail_card) {
+        if(!complete && detail_card && rows==1) {
+            // The compact quality label has only two stock cells before
+            // the stars. Keep the line pitch and scale both axes together.
+            complete=flow::fit_static_panel(flow::scale_role_cell(profile,12*16),measured,9*16,fit);
+        } else if(!complete && detail_card) {
+            // A long description can use a fifth line in the same aperture.
             auto compact=profile;
             compact.cell_x=compact.cell_y=12*16;
             compact.gap=12; // 0.75px; five complete rows in 64px

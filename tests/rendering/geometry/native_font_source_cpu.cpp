@@ -61,7 +61,7 @@ int main(int argc,char **argv){try{
     check(argc==2,"retail ELF required");
     ee_fixture::load_retail_payload(argv[1],g_ram);
     screen_source::submit.store(+[](Cpu&,const screen_source::Draw &draw){draws.push_back(draw);return true;});
-    st64(at1_glyph_cache::descriptor+32,20ull<<20);
+    st64(at1_glyph_cache::descriptor+32,(20ull<<20)|(9ull<<26)|(9ull<<30));
     st32(0xa7a798,0x89abcdef);
     for(unsigned count:{0u,1u,2u,3u,7u,127u})for(unsigned scale:{37u,100u,163u})for(bool lines:{false,true}) {
         std::fill(g_ram+source,g_ram+source+2100,0);
@@ -76,6 +76,12 @@ int main(int argc,char **argv){try{
         auto value=cpu();st32(source+2096,count);native_glyphs(value);
         check(value.pc==old.pc && value.r[29].d[0]==old.r[29].d[0] && value.r[2].d[0]==old.r[2].d[0] && ld32(source+2096)==0,"glyph continuation/count");
         textured(count);++cases;
+        for(unsigned i=0;i<count;++i) {
+            const auto slot=i*23%441,x=slot%21*24,y=slot/21*24+1;
+            check(draws[i].sample_u[0]==x && draws[i].sample_u[1]==x+24 &&
+                  draws[i].sample_v[0]==y && draws[i].sample_v[1]==y+24,
+                  "scaled glyph samples a neighbouring cache cell");
+        }
         // The optional ordered sink sees the same retail rectangles at each
         // source position, with a decrementing continuation and final seal.
         static const screen_source::RectangleParts parts{

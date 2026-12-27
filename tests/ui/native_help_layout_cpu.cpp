@@ -56,7 +56,7 @@ void help_flush(Cpu &c,unsigned e) {
 int main(int argc,char **argv) {try {
     const auto arg=argc==4?std::string_view(argv[3]):std::string_view{};
     const bool wide=arg=="wide",descriptions=arg=="descriptions",profiles=arg=="profiles",details=arg=="details";
-    check(argc==3 || wide || descriptions || profiles || details,"ELF AT1UI01 [wide|descriptions|profiles]");
+    check(argc==3 || wide || descriptions || profiles || details,"ELF AT1UI01 [wide|descriptions|profiles|details]");
     if(profiles || details)at1_text::font_backend::controlled_advance=12;
     if(wide)at1_text::font_backend::controlled_advance=24;
     if(descriptions)at1_text::font_backend::controlled_advance=16;
@@ -74,11 +74,67 @@ int main(int argc,char **argv) {try {
     check(ui::configure(argv[2],elf,at1_text::Mode::present,font,why),why.c_str());
     if(details) {
         std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
-        check(ui::publish(0xe00000,why) && ui::state.targets.size()==346,"detail card package");
+        check(ui::publish(0xe00000,why) && ui::state.targets.size()==687,"detail card package");
         constexpr unsigned detail=0x1900000;
         st8(detail+40,1);
         st32(0xc265dc,128);
         unsigned complete=0;
+        // Render the Type-15 guest through both real row passes. The neighbouring
+        // Type-20 count and first star are separate widgets, never part of text.
+        const auto label=[&](unsigned w,unsigned limit,bool list,bool front) {
+            const auto source=ld32(w+24);
+            const auto &t=ui::state.targets.at(ui::find_source(source));
+            const auto peer=ld32(w+48+16);
+            const unsigned stock_cell=(ld32(w+20)?ld32(w+20):18)*16;
+            for(bool jp:{false,true}) {
+                auto cached=t;
+                if(jp){cached.target=t.original;cached.ordinary.clear();ui::parse(cached,true);}
+                ui::state.mode=jp?Mode::observe_only:Mode::present;
+                prepare_cache(cached);text_packets.clear();help_entry={};
+                Cpu c;baseline(c);const auto sp=c.r[29].w[0];
+                const auto caller=list?0x116480u:0x1163f4u;
+                st64(sp+2216,caller);st64(sp+2232,detail);
+                st64(sp+2256,list?0:0x31dce0);
+                st64(sp+2280,list?(front?0x1426b8:0x142658):0);
+                st64(sp+2352,list?0x14278c:0);st64(sp+2384,list?0x31ae04:0);
+                c.r[21].d[0]=w;c.r[22].d[0]=x;c.r[30].d[0]=y;c.r[23].d[0]=packet_context;
+                const auto before=ui::stats.draws;
+                c.r[31].d[0]=caller;c.pc=0x117164;
+                for(unsigned i=0;i<10000 && c.pc!=caller;++i) {
+                    c.pc&=~kUnwind;ps2::dispatch(c,0,0);
+                }
+                const auto o=help_entry.r[5].w[0];
+                check(c.pc==caller && o==sp+464 && ld32(o)==source && ld32(w+24)==source &&
+                      ld32(w+48+16)==peer && ui::state.scopes.empty() &&
+                      ld32(o+12)==y+ld16(w+6)*16u && ld16(o+22)==stock_cell && ld16(o+24)==stock_cell &&
+                      ld8(o+30)==100 && ui::stats.draws==before+unsigned(!jp),"item label ownership or restore");
+                unsigned glyphs=0;
+                for(auto p:text_packets)for(unsigned g=0;g<p.count;++g) {
+                    const auto a=ld32(p.begin+72+32*g),b=ld32(p.begin+88+32*g);
+                    const auto cell=(b&65535)-(a&65535),pos=cached.ordinary.at(glyphs++);
+                    const auto m=ui::glyph_metric(cached.target[pos]*256u+cached.target[pos+1]);
+                    const auto ink=jp || m==ui::state.metrics.end()?cell:(cell*m->second.ink_right+23)/24;
+                    check(cell==(b>>16)-(a>>16) && cell<=stock_cell && cell>=9*16,"item label square cell");
+                    if(jp || w==0x421c80)check(cell==stock_cell,"unexpected item label resize");
+                    if(!jp && ink && ((a&65535)+ink>x+limit*16 || (b>>16)>y+ld16(w+6)*16u+stock_cell))
+                        throw std::runtime_error("item label overlaps neighbour source="+std::to_string(source));
+                }
+                check(glyphs==cached.ordinary.size(),"item label glyph loss");
+                ++complete;
+            }
+        };
+        constexpr unsigned table=0x41e110;
+        st32(detail,table);st32(detail+12,6);st32(detail+16,6);st32(detail+20,4);
+        for(unsigned i=0;i<340;++i) {
+            const auto w=table+(6+(i%6)*4)*48;
+            st32(w+24,ld32(0x7056c8+i*68));
+            for(unsigned count:{3u,99u,127u}) {
+                st32(w+48+16,count);
+                label(w,224-12*(count<10?1:count<100?2:3)-4,true,count==3);
+            }
+        }
+        for(unsigned w:{0x41db10u,0x41ded0u,0x428010u,0x4282e0u,0x421c80u})
+            label(w,w==0x421c80?184u:ld16(w+48+4)-2u,false,false);
         for(unsigned list:{0x41d8d0u,0x41dc90u}) {
             st32(detail+2576,list);
             std::vector<unsigned> ids{9,13,138,140};
@@ -120,7 +176,7 @@ int main(int argc,char **argv) {try {
                             check(cell==(b>>16)-(a>>16),"detail glyph lost aspect");
                             const auto m=ui::glyph_metric(cached.target[offset]*256u+cached.target[offset+1]);
                             const auto ink=m==ui::state.metrics.end()?cell:(cell*m->second.ink_right+23)/24;
-                            if(ink && ((a&65535)+ink>x+186*16 || (b>>16)>y+(ld16(widget+6)+67)*16))
+                            if(ink && ((a&65535)+ink>x+141*16 || (b>>16)>y+(ld16(widget+6)+67)*16))
                                 throw std::runtime_error("detail ink outside card id="+std::to_string(id)+" x="+
                                     std::to_string(int((a&65535)+ink)-int(x))+" y="+std::to_string(int(b>>16)-int(y)));
                         }
@@ -253,7 +309,7 @@ int main(int argc,char **argv) {try {
             st64(sp+2216,0x1163f4);st64(sp+2256,0x11907c);
             if(widget==item_body) {
                 st64(sp+2224,detail);st64(sp+2272,0x11e4e8);st64(sp+2304,0x11e430);
-                st64(sp+2336,0x2c6368);st64(sp+2368,items);st64(sp+2440,foreign?0x2c49a0:0x2c4988);
+                st64(sp+2288,detail);st64(sp+2336,0x2c6368);st64(sp+2368,items);st64(sp+2440,foreign?0x2c49a0:0x2c4988);
             } else {
                 st64(sp+2272,0x32a198);st64(sp+2328,foreign?0x1cf528:0x1cf524);
             }

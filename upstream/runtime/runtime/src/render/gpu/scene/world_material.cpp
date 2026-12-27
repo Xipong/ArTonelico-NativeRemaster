@@ -1,5 +1,6 @@
 // World coverage, material proofs and sampled draw parameters.
 #include "world_material.hpp"
+#include "../texture_coverage.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
@@ -444,6 +445,12 @@ void resolve_world_texture(const WorldInstance &node) {
         // Material and reuse proofs consume immutable opacity, not a GPU
         // image. Only an admitted raster reader promotes the prepared view.
         material.texture=native_texture_decoder.prepare(*material.native_image);
+        // The single-pass repeat program uses a hardware linear sample.
+        // A mixed silhouette needs the exact four taps. Keep the ordered
+        // repeat programs, which already read them for the alpha test.
+        if((material.setup[0]&texture_coverage::filter_padding) &&
+           !material.texture->uniform_rgb_texel && texture_coverage::may_have_fringe(material.texture->alpha))
+            material.routes.repeat_modulate=false;
         if (material.atlas_taps) {
             const auto [left,top,right,bottom]=*material.atlas_taps;
             material.atlas_alpha=material.texture->atlas_opacity.range(left,top,right,bottom);

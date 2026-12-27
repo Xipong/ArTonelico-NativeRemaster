@@ -118,6 +118,10 @@ inline void glyphs(Cpu &c) {
         draw.textured=true;draw.blend=true;draw.count=2;draw.texture=image;
         draw.vertices[0]=vertex(x,y,z,rgba,u+8,v+24);
         draw.vertices[1]=vertex(x+width,y+height,z,rgba,u+392,v+408);
+        // The 21-column cache starts one scanline into the upload. A glyph
+        // owns all 24x24 texels regardless of pen size and line scaling.
+        if(slot>=0 && slot<21*21)
+            screen_source::bound_sprite_cell(draw,u/16,v/16+1,u/16+23,v/16+24);
         at1_widescreen::session().text_draw();
         if(sink.parts) {
             draw.material.second_context=draw.context!=0;
@@ -171,6 +175,8 @@ inline void numbers(Cpu &c) {
             if(charge)charge(c,glyph,draw);
             at1_battle_numbers_source::place_charge_digit(c,draw);
         }
+        if(ld16(glyph)==image_index)
+            screen_source::bound_sprite_cell(draw,ld16(glyph+2),ld16(glyph+4),ld16(glyph+6),ld16(glyph+8));
         submit(c,draw);
     }
     c.r[23].sd[0]=std::int32_t(first+count);

@@ -156,7 +156,96 @@ static bool same(const std::optional<hw::qmap_alpha_support::AtlasFootprint> &a,
     return true;
 }
 
+static void linear_sprite_atlas() {
+    using namespace native_sprite_sampling;
+    std::array<std::uint32_t,hw::raster_word::count> setup{};
+    setup[0]=2u|16u|16384u;
+    setup[15]=8u|(8u<<8);
+    hw::ScenePrimitive button;
+    button.geometry=hw::ScenePrimitive::Rectangle{{413,20},{200,30}};
+    button.stq[0]={8,488,1};
+    button.stq[1]={3208,968,1};
+    std::array<std::uint32_t,2> bounds{};
+    constexpr std::array formats{0u,1u,2u,0xau,0x13u,0x14u,0x1bu,0x24u,0x2cu};
+    for(unsigned format:formats) {
+        setup[14]=format;
+        require(linear_sprite_centers(setup.data(),button,bounds),
+                "unit linear sprite lost its atlas footprint");
+        auto draw=setup;
+        Footprint{bounds,Chart::linear_centers}.apply(draw.data());
+        require(draw[hw::raster_word::source_flags]==32u,"linear sprite must retain interpolation");
+        // A 200x30 cell starts on row 30. The final subpixel must not
+        // blend with row 60 or column 200, even with no transparent gutter.
+        for(unsigned axis=0;axis<2;++axis) {
+            const auto span=draw[hw::raster_word::chart+axis];
+            const float lo=axis ? 30.5f : .5f,hi=axis ? 59.5f : 199.5f;
+            const auto sample=[span](float uv) {
+                return std::clamp(uv,float(span&65535u)+.5f,float(span>>16)+.5f);
+            };
+            require(sample(lo-.25f)==lo && sample(hi+.75f)==hi && sample(hi-.25f)==hi-.25f,
+                    "atlas taps must stay in the cell and keep the last interior blend");
+        }
+    }
+
+    // Mirrored coordinates may be encoded one repeat period higher. The
+    // shader sees these UVs before addressing; the point path uses indices.
+    auto mirror=button;
+    mirror.stq[0][0]=455.5f*16;
+    mirror.stq[1][0]=255.5f*16;
+    auto reversed_mirror=mirror;
+    reversed_mirror.geometry=hw::ScenePrimitive::Rectangle{{613,50},{-200,-30}};
+    std::swap(reversed_mirror.stq[0],reversed_mirror.stq[1]);
+    for(unsigned format:formats) {
+        setup[14]=format;
+        for(const auto *order:{&mirror,&reversed_mirror})
+            require(linear_sprite_centers(setup.data(),*order,bounds) &&
+                    bounds==std::array{256u|(455u<<16),30u|(59u<<16)},
+                    "linear mirror lost its repeat period or depended on corner order");
+    }
+    auto point=setup;point[0]&=~16384u;
+    require(linear_sprite_centers(point.data(),mirror,bounds,true) &&
+            bounds==std::array{256u|(455u<<16),30u|(59u<<16)},
+            "a mixed sampler with point MMAG needs original repeating UVs for both filters");
+    std::array<unsigned,7> hd{768,512,0,0,256,256,4};
+    require(replacement_page(setup.data(),hd),"non-uniform HD scale lost the full-page chart");
+    auto scaled_chart=setup;
+    Footprint{bounds,Chart::replacement_samples}.apply(scaled_chart.data());
+    require(scaled_chart[hw::raster_word::source_flags]==4u &&
+            scaled_chart[hw::raster_word::chart+1]==(256u|(455u<<16)) &&
+            scaled_chart[hw::raster_word::chart+2]==(30u|(59u<<16)),
+            "HD replacement must keep guest cells in the original repeat period");
+    for(unsigned i:{2u,3u,4u,5u}) {
+        auto crop=hd;crop[i]^=1u;
+        require(!replacement_page(setup.data(),crop),"cropped art inherited full-page bounds");
+    }
+    std::array<std::int32_t,2> offset{};
+    unsigned axes{};
+    require(!linear_sprite_centers(point.data(),mirror,bounds) &&
+            point_cells(point.data(),mirror,bounds,offset,axes) && axes==1 && bounds[0]==(199u<<16),
+            "point mirror must reconstruct wrapped indices");
+    mirror.stq[0][0]-=16;mirror.stq[1][0]-=16;
+    require(!linear_sprite_centers(setup.data(),mirror,bounds),"real wrap crossing must survive");
+    auto reverse=button;
+    reverse.geometry=hw::ScenePrimitive::Rectangle{{613,50},{-200,-30}};
+    std::swap(reverse.stq[0],reverse.stq[1]);
+    require(linear_sprite_centers(setup.data(),reverse,bounds) &&
+            bounds==std::array{199u<<16,30u|(59u<<16)},"corner order changed atlas bounds");
+    auto fractional=button;
+    fractional.geometry=hw::ScenePrimitive::Rectangle{{413,20.5f},{200,30}};
+    auto scaled=button;scaled.stq[1][1]+=16;
+    auto rendered=button;rendered.provenance=hw::kSceneRenderedTexture;
+    auto region=setup;region[7]=2u<<26;region[19]=31u|(59u<<16);
+    auto projective=setup;projective[0]&=~16u;
+    require(!linear_sprite_centers(setup.data(),fractional,bounds) &&
+            !linear_sprite_centers(setup.data(),scaled,bounds) &&
+            !linear_sprite_centers(setup.data(),rendered,bounds) &&
+            !linear_sprite_centers(region.data(),button,bounds) &&
+            !linear_sprite_centers(projective.data(),button,bounds),
+            "non-unit or independently addressed sprites must keep their authored sampler");
+}
+
 static void atlas() {
+    linear_sprite_atlas();
     // At 1:1 the mirrored strip samples width..1, never the neighboring
     // texel zero. Swapping both corners must not change its footprint.
     // At half-pixel placement and 2:1 minification the samples are the
@@ -177,6 +266,42 @@ static void atlas() {
     setup[14]=0x13;
     setup[15]=10u|(10u<<8);
     const auto base=setup;
+    auto stretched=base;
+    native_sprite_sampling::apply_sprite_cell(stretched.data(),24u|(48u<<16),208u|(232u<<16),false);
+    require(stretched[18]==(24u|(47u<<16)) && stretched[19]==(208u|(231u<<16)) &&
+            (stretched[7]>>24)==10,"stretched tile must constrain both bilinear taps");
+    // TEX1 with MXL=0 can switch between two filters on the same
+    // level. Preserve the choice and the complete original cell.
+    for(bool hd:{false,true})for(bool linear_mag:{false,true})for(bool minify:{false,true}) {
+        const auto tex1=1ull|(linear_mag ? 1ull<<5 : 1ull<<6)|(minify ? 16ull<<32 : 0ull);
+        const auto policy=ps2::renderer::material_program::sampler_policy(tex1);
+        auto mixed=base;
+        if(!linear_mag)mixed[0]&=~16384u;
+        mixed[hw::raster_word::mip_policy]=policy;
+        native_sprite_sampling::apply_sprite_cell(mixed.data(),24u|(48u<<16),208u|(232u<<16),hd);
+        const auto chart=hw::raster_word::chart+unsigned(hd);
+        require(policy && mixed[hw::raster_word::mip_policy]==policy &&
+                mixed[hw::raster_word::source_flags]==(hd?4u:32u) &&
+                mixed[chart]==(24u|(47u<<16)) && mixed[chart+1]==(208u|(231u<<16)),
+                "mixed-filter sprite lost its cell or altered the sampler");
+    }
+    auto chain=base;
+    chain[hw::raster_word::mip_policy]=ps2::renderer::material_program::sampler_policy((2ull<<2)|(5ull<<6));
+    const auto original=chain;
+    native_sprite_sampling::apply_sprite_cell(chain.data(),24u|(48u<<16),208u|(232u<<16),false);
+    require(chain==original,"real mip chains must retain authored addressing");
+    for(bool hd:{false,true}) {
+        auto mirror=base;
+        mirror[15]=8u|(7u<<8);
+        native_sprite_sampling::apply_sprite_cell(mirror.data(),256u|(320u<<16),70u|(128u<<16),hd);
+        const auto chart=hw::raster_word::chart+unsigned(hd);
+        require(mirror[hw::raster_word::source_flags]==(hd?4u:32u) &&
+                mirror[chart]==(256u|(319u<<16)) && mirror[chart+1]==(70u|(127u<<16)),
+                "repeated HUD tile must not collapse horizontally or wrap into row zero");
+    }
+    auto crossing=base;
+    native_sprite_sampling::apply_sprite_cell(crossing.data(),1000u|(1040u<<16),70u|(128u<<16),false);
+    require(crossing==base,"independent atlas policy cannot replace a true wrap");
     native_sprite_sampling::apply_atlas_cell(setup.data(),{992,992,1023,1023});
     std::array<unsigned,4> taps{};
     require(native_sprite_sampling::atlas_opacity_taps(setup.data(),{992,992,1024,1024},taps) &&

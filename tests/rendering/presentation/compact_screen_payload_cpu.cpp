@@ -29,6 +29,7 @@ static Primitive source_primitive(unsigned i) {
     p.texture.palette.image={std::uint64_t(i)+2,19};
     p.texture.surface=i+3;
     p.sample_u={std::uint16_t(i*3),std::uint16_t(i*7)};
+    p.sample_v={std::uint16_t(i*5),std::uint16_t(i*11)};
     p.frame=std::uint64_t(i)*0x100000001ull;
     if(i%3)p.material.second_context=bool(i%2);
     const auto value=std::uint64_t(i)*0x100000001ull;

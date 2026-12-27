@@ -79,15 +79,16 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <cstdlib>
 #include <filesystem>
 #include <iterator>
 #include <stdexcept>
-#include <condition_variable>
 #include <ctime>
 #include <deque>
 #include <initializer_list>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -545,22 +546,30 @@ bool wide_menu_picture(at1_desktop_pointer::Coordinator::MenuCheckpoint &menu,bo
                    : input.capture_menu_checkpoint(guest_source_ram(),call.return_pc,call.stack,menu);
 }
 
-bool admit_wide_quick(WideQuickProfile &profile) {
+struct QuickRefusal {
+    const char *reason{}, *russian{};
+};
+
+QuickRefusal wide_quick_error(WideQuickProfile &profile) {
     using at1_desktop_pointer::Owner;
     using at1_fastboot::Phase;
     const auto &skip=at1_fastboot::session();
-    const auto owner=at1_desktop_pointer::session().owner();
-    if(!at1_widescreen::session().enabled() || replay_active() ||
-       (skip.phase()!=Phase::finished && (skip.state_requires_cold_boot() ||
-           (skip.phase()!=Phase::disabled && skip.phase()!=Phase::waiting_title))))return false;
+    if(!at1_widescreen::session().enabled())return {"native quick saves require widescreen", "F5/F8 недоступны. Используйте сохранения в игре."};
+    if(replay_active())return {"replay active", "F5/F8 недоступны во время повтора."};
+    if(skip.phase()!=Phase::finished && (skip.state_requires_cold_boot() ||
+       (skip.phase()!=Phase::disabled && skip.phase()!=Phase::waiting_title)))
+        return {"opening skip has not finished", "F5/F8. Дождитесь окончания заставки."};
     if(wide_play_picture()) {
-        if(owner!=(ld32(world_map_timing::owner_slot) ? Owner::none : Owner::field))return false;
+        const auto expected=ld32(world_map_timing::owner_slot) ? Owner::none : Owner::field;
+        if(at1_desktop_pointer::session().owner()!=expected)
+            return {"input not owned by the active field or world map", "F5/F8. Дождитесь возврата управления."};
     } else {
         at1_desktop_pointer::Coordinator::MenuCheckpoint menu;
-        if(!wide_menu_picture(menu,false))return false;
+        if(!wide_menu_picture(menu,false))return {"no stable field, world map or supported menu", "F5/F8 недоступны в этой сцене."};
     }
-    return at1_text::checkpoint_identity(profile.text) &&
-           at1_texture_labels::checkpoint_identity(profile.labels);
+    if(!at1_text::checkpoint_identity(profile.text))return {"text profile unavailable", "F5/F8. Текст перевода ещё не готов."};
+    if(!at1_texture_labels::checkpoint_identity(profile.labels))return {"label profile unavailable", "F5/F8. Подписи перевода недоступны."};
+    return {};
 }
 
 enum class TimelineOperation { state, elf, boot };

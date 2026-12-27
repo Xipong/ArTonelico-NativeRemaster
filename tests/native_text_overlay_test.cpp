@@ -106,7 +106,21 @@ void source_contracts(bool actual_gdi){
 }
 void proportional_contracts(bool actual_gdi){
     config.proportional=true;config.mode=Mode::present;
-    if(!actual_gdi){for(auto &m:config.metrics)m={10,10};config.blank={5,0};}
+    if(!actual_gdi){
+        for(auto &m:config.metrics)m={10,10};
+        config.blank={5,0};
+        // The story and UI share one guest allocation. Reserve the UI
+        // before the first dialogue, but don't draw a static UI row yet.
+        auto &ui=at1_ui_text::detail::state;
+        ui.mode=Mode::present;
+        ui.configured=ui.proportional=cold_only=attempted=true;
+        ui.targets.resize(1);ui.static_sources.emplace_back(0x700000,0);
+        ui.static_blob_offsets.emplace_back(0,0);
+        ui.blob=ui.targets[0].target={0x84,0x50,0};
+        ui.blob.resize(32,0);
+        std::string why;
+        check(reserve_external_text_blob(ui.blob,ui.pool_offset,why),"UI reservation failed");
+    }
     bind_guest();Cpu c{};entry(c);copy_parse(c);nochange(c,0x196014);
     auto geometry=[&](unsigned i){choose(c,i,target().ordinal);auto text=c.r[17].w[0]+64;st16(text+22,352);st16(text+24,352);st16(text+28,16);st16(text+174,100);st16(text+176,100);st32(text+4,0);st16(text+26,0);};
     for(unsigned i=0;i<5;++i){geometry(i);check(!text_event(c,0x13f2e8),"prop publication fallthrough");auto &s=slots[i];
@@ -122,22 +136,28 @@ void proportional_contracts(bool actual_gdi){
     geometry(0);st32(c.r[17].w[0]+64+4,1);nochange(c,0x13f2e8);check(!slots[0].metric,"unsupported alignment retained metric binding");
     choose(c,0,0);nochange(c,0x13f2e8);check(!slots[0].metric&&ld8(0xc3fb98+0x5e)==13,"unmatched original inherited proportional mode");
     if(!actual_gdi){
-        // Reuse the controlled heap as a one-row UI publication. The real
-        // Event/1.evd descriptor is live, with no pending slot or parser.
+        // The EVD descriptor is live, with no pending slot or parser.
         auto &ui=at1_ui_text::detail::state;
-        ui.mode=Mode::present;
-        ui.configured=ui.proportional=cold_only=true;
-        ui.targets.resize(1);ui.static_sources.emplace_back(0x700000,0);
-        ui.static_blob_offsets.emplace_back(0,0);
-        ui.blob=config.blob;
-        config.external_ranges.emplace_back(0,ui.blob.size());
-        std::string why;
-        check(at1_ui_text::publish(config.guest_blob,why),why.c_str());
         Hash digest;
         check(!checkpoint_identity(digest),"active dialogue admitted to a field quick save");
         for(unsigned i=0;i<5;++i)st16(0xc3fb98+480*i,0xffff);
-        check(checkpoint_identity(digest),"idle translated field rejected");
-        const auto address=config.guest_blob;
+        const auto address=config.guest_blob+ui.pool_offset;
+        check(idle_pool(config.guest_blob) && equal_guest(address,ui.blob),"story did not copy the UI reservation");
+        check(checkpoint_identity(digest),"idle translated field rejected before the first UI draw");
+        check(!ui.base && !ui.targets[0].pointer,"capture published UI pointers");
+        Hash probe;
+        st8(address,ld8(address)^1);
+        check(!checkpoint_identity(probe),"corrupt reserved UI bytes admitted");
+        st8(address,ld8(address)^1);
+        ui.blob.back()^=1;
+        check(!checkpoint_identity(probe),"UI and story reservations disagree");
+        ui.blob.back()^=1;
+        ui.base=address+16;
+        check(!checkpoint_identity(probe),"wrong published UI owner admitted");
+        ui.base=0;
+        ui.scopes.emplace_back();
+        check(!checkpoint_identity(probe),"active UI scope admitted");
+        ui.scopes.clear();
         const auto gen=active[0].generation;
         state::Writer image;checkpoint_state(image);
         const auto restore=[&]{
@@ -150,6 +170,8 @@ void proportional_contracts(bool actual_gdi){
         check(std::equal(before.begin(),before.end(),g_ram),"text adoption wrote guest bytes");
         check(active[0].used && active[0].generation>gen && ui.targets[0].pointer==address &&
               !slots[1].pointer,"restore lost EVD or retained stale layout");
+        check(ui.base==address && checkpoint_identity(probe) && probe==digest,
+              "publishing the restored UI changed the translation identity");
         geometry(0);
         check(!text_event(c,0x13f2e8) && slots[0].metric && kernel::allocations==warmed_allocations,
               "restored EVD did not republish a translated line in the retained heap");

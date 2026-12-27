@@ -103,7 +103,7 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
     // Narrow action plates and inventory rows can shrink or vertically
     // clamp the ink. When even full cells fit around the baseline, integer
     // translation alone must reuse the same immutable coverage.
-    bool fit_row=false;
+    bool fit_row=role==ui::LabelRole::centered_choice;
     if(role==ui::LabelRole::inventory_translation && !cell && text.size()<=ui::label_glyph_limit(role)) {
         const auto style=ui::label_style(role);
         const auto baseline=origin_y+style.baseline;
@@ -490,21 +490,23 @@ int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx,std::span<const
         if(!submit || !label_font_ready() || opacity>128)return 0;
         const auto color=retail_rgb(ld8(o+16))|(retail_rgb(ld8(o+17))<<8)|(retail_rgb(ld8(o+18))<<16);
         ui::Canvas canvas;
-        // A type-16 descriptor anchors its own pass at the horizontal
-        // centre and the top of a 20px cell. Preserve the retail face and
-        // shadow offsets independently, with the same 180x24 fit for both.
-        const auto cx=left+int(ld16(w+4)), cy=top+int(ld16(w+6))+int(cell)/2;
-        const coordinates::Rect clip=centered ? coordinates::Rect{cx-90,cy-12,cx+90,cy+12} :
-                                                 coordinates::Rect{left+10,top,left+int(width)-10,top+23};
         const auto prepare=[&](std::u32string_view value) {
+            if(centered) {
+                // Type 16 positions each run at its horizontal centre and
+                // cell top. Centre visible ink on the original cell band
+                // for both passes, retaining the same space to fit long rows.
+                const int cx=left+ld16(w+4),cy=top+ld16(w+6)+int(cell/2);
+                const int half_width=int(width/2)-10,half_height=int(height/2)-3;
+                const coordinates::Rect clip{cx-half_width,cy-half_height,cx+half_width,cy+half_height};
+                return prepare_label(value,ui::LabelRole::centered_choice,
+                    cx*16,cy*16,clip,color,opacity,canvas);
+            }
+            const coordinates::Rect clip{left+10,top,left+int(width)-10,top+int(height)};
             return prepare_label(value,ui::LabelRole::inventory_translation,
-                clip.left*16,(centered?clip.top:top+2)*16,clip,color,opacity,canvas);
+                clip.left*16,(top+2)*16,clip,color,opacity,canvas);
         };
         if((edit.empty() || !prepare(edit)) && (!n || !prepare({text.data(),n})))return 0;
-        if(centered) {
-            canvas.x=clip.left+(180-int(canvas.width))/2;
-            canvas.y=clip.top+(24-int(canvas.height))/2;
-        } else if(field) {
+        if(field) {
             const auto dx=::at1::ui_coordinates::source::left_dock_delta();
             if(dx)canvas.wide_origin={{canvas.x+dx,canvas.y}};
         }

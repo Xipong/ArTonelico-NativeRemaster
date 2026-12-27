@@ -55,7 +55,7 @@ inline void sample_enlarged_frame(screen_source::Draw &draw) {
 inline bool extend_rectangle(screen_source::Primitive &prior,const screen_source::Primitive &next) {
     const auto &material=next.material;
     if(prior.frame!=next.frame || prior.texture!=next.texture || prior.context!=next.context ||
-       prior.sample_u!=next.sample_u || prior.projection!=next.projection ||
+       prior.sample_u!=next.sample_u || prior.sample_v!=next.sample_v || prior.projection!=next.projection ||
        prior.material.second_context!=material.second_context ||
        material.fields || material.contexts[0].fields || material.contexts[1].fields)return false;
     const auto &a=prior.vertices[0],&b=prior.vertices[1],&c=next.vertices[0],&d=next.vertices[1];

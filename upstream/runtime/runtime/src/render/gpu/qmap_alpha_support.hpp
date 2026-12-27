@@ -67,14 +67,6 @@ struct Chart {
     auto operator<=>(const Chart &) const = default;
 };
 
-inline bool zero_opacity_is_inert(const pc_material::AuthoredRaster &raster) noexcept {
-    return raster.color_mask==7 && !raster.partial_mask && raster.blends_rgb() &&
-        raster.blend_a==0 && raster.blend_b==1 && raster.blend_c==0 && raster.blend_d==1 &&
-        raster.alpha==pc_material::AlphaCompare::greater_equal && raster.reference>0 && raster.alpha_fail==1 &&
-        (raster.texture_opacity==pc_material::TextureOpacity::modulate ||
-         raster.texture_opacity==pc_material::TextureOpacity::replace);
-}
-
 inline std::optional<Chart> authored_chart(const std::uint32_t *setup,const UvQuad &uv) noexcept {
     constexpr unsigned textured_fixed_linear=2u|16u|16384u;
     // Alternate source sampling, anisotropic footprints and mip selection

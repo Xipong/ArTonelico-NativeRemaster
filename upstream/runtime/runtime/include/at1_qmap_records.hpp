@@ -62,7 +62,12 @@ inline std::optional<Cell> cell(const std::uint8_t *row) noexcept {
     // Signed dimensions include both endpoints. Keep their order until
     // we have matched the writer's actual (possibly mirrored) UVs.
     const auto span=[](int first,int last){return last-first+(last<first ? -1 : 1);};
-    if(word<std::int16_t>(row+10)!=span(value.left,value.right) ||
+    // Type 50 also encodes a mirrored U starting at the last column
+    // of a 256-texel page as a signed delta. Its recorded UV endpoints
+    // are unchanged. Both diagonals still have to match in atlas_bounds.
+    const auto width=word<std::int16_t>(row+10);
+    const bool page_edge=value.left==0xff && value.right<value.left && width==value.right-value.left;
+    if((!page_edge && width!=span(value.left,value.right)) ||
        word<std::int16_t>(row+12)!=span(value.top,value.bottom))return {};
     return value;
 }

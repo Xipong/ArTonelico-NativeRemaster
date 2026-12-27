@@ -1,5 +1,6 @@
 #include "crash.hpp"
 #include "build_identity.hpp"
+#include "bounded_log.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/at1_scene_trace.hpp"
 #include "ps2/crash.hpp"
@@ -216,16 +217,19 @@ public:
     void flush_or_write(int wait_ms, const char *last, std::size_t size) {
         if (!active_) return;
         if (flush(wait_ms)) return;
-        if (path_.empty() || !size) return;
+        if (path_.empty() || !size || !local_.reserve_emergency(1 + size)) return;
 #ifdef _WIN32
         const HANDLE h = CreateFileW(ps2::os::path(path_).c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
         if (h == INVALID_HANDLE_VALUE) return;
         DWORD written = 0;
+        WriteFile(h, "\n", 1, &written, nullptr);
         WriteFile(h, last, static_cast<DWORD>(size), &written, nullptr);
         CloseHandle(h);
 #else
         const int fd = open(path_.c_str(), O_WRONLY | O_APPEND);
         if (fd < 0) return;
+        const ssize_t separator = write(fd, "\n", 1);
+        (void)separator;
         const ssize_t ignored = write(fd, last, size);
         (void)ignored;
         close(fd);
@@ -274,7 +278,6 @@ private:
     // The marker acknowledges all preceding bytes and stays out of log output.
     static constexpr std::string_view kMarker = "\x1e<ps2run-log-flush>\x1e\n";
     static constexpr std::size_t kRingLines = 600, kHeadLines = 100;
-    static constexpr std::size_t kFileLimit = 64u << 20;
 
     static void close_fd(int fd) {
 #ifdef _WIN32
@@ -323,12 +326,14 @@ private:
 #endif
             if (n <= 0) {
                 if (pending) record({buffer, pending});
+                if (file_) local_.flush(file_);
                 return;
             }
             std::string_view chunk(buffer, pending + static_cast<std::size_t>(n));
             for (auto at = chunk.find(kMarker); at != std::string_view::npos; at = chunk.find(kMarker)) {
                 if (at) record(chunk.substr(0, at));
                 chunk.remove_prefix(at + kMarker.size());
+                if (file_) local_.flush(file_);
                 ++seen_;
             }
             // Pipe reads can split a marker. Retain only a matching suffix.
@@ -343,12 +348,7 @@ private:
     void record(std::string_view part) {
         put(saved_, part.data(), part.size());
         std::lock_guard<std::mutex> hold(m_);
-        if (file_ && written_ < kFileLimit) {
-            std::fwrite(part.data(), 1, part.size(), file_);
-            std::fflush(file_);
-            written_ += part.size();
-            if (written_ >= kFileLimit) std::fputs("\n[log] this file reached 64 MB and stops here\n", file_);
-        }
+        if (file_) local_.record(file_, part);
         for (const char c : part) {
             if (c != '\n') {
                 if (partial_.size() < 4000) partial_ += c;
@@ -369,7 +369,7 @@ private:
     std::thread thread_;
     std::mutex m_;
     std::atomic<std::uint64_t> sent_{0}, seen_{0};
-    std::uint64_t written_ = 0;
+    ps2::host::BoundedLog local_;
     std::deque<std::string> ring_;
     std::vector<std::string> head_;
     std::string partial_;
