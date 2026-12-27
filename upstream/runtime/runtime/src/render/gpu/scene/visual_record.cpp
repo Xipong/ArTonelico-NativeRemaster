@@ -803,6 +803,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     RecordingBindings transient;
     auto &bindings=source_paint ? source_paint->bindings : paint ? paint->bindings : transient;
     if (!source_raster) bindings.use(geometry);
+    // Native gather operations depend on the original sampler even when
+    // the shader bypasses textureGrad. Use the same choice for batching.
+    const auto sampler_for=[&](const Draw &draw) {
+        const bool material_af=draw.texture && !draw.run.effect && draw.run.vertices &&
+            (raster_vertices()[draw.run.first_vertex].si&0x80000000u);
+        return native_texture_decoder.sampler(draw.texture ? setup_for(draw).data() : nullptr,material_af);
+    };
     const auto bind_for=[&](const Draw &draw,bool destination,bool exact_depth,At1VkTexture under=nullptr,
                             At1VkBuffer projectors=nullptr) -> At1VkDescriptorSet {
         if (draw.material) {
@@ -811,7 +818,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         }
         SceneBindingKey key{sb,projectors ? projectors : LV.dummy_buf,view,
             draw.texture ? native_texture_decoder.image(draw.texture,encoder) : LV.dummy_tex,
-            native_texture_decoder.sampler(draw.texture ? setup_for(draw).data() : nullptr),
+            sampler_for(draw),
             draw.source ? draw.source : draw.self_source ? frozen_source : LV.dummy_tex,
             under ? under : destination ? color_snapshot : LV.dummy_tex,
             draw.run.look.live_exact_depth ? target.depth_owner->integer : exact_depth ? depth_snapshot : LV.dummy_depth};
@@ -1533,7 +1540,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             group[0]={draw_bounds,&draw};
             unsigned members=1;
             auto union_bounds=draw_bounds;
-            const auto sampler=native_texture_decoder.sampler(draw.texture ? setup_for(draw).data() : nullptr);
+            const auto sampler=sampler_for(draw);
             while(members<group.size() && i+1<actions.size() && n<sampled.size()) {
                 if((bounded_pass_end && i+1>=bounded_pass_end) ||
                    (!sprite_spans.empty() && i+1>=sprite_spans.front().first) ||
@@ -1553,7 +1560,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 // Same source, texture, pass operands and sampler imply the
                 // same descriptor. Do not look up a second group that could
                 // retire the first before its draw is recorded.
-                if(native_texture_decoder.sampler(next->texture ? setup_for(*next).data() : nullptr)!=sampler)break;
+                if(sampler_for(*next)!=sampler)break;
                 if(stats && stats->snapshot)stats->snapshot(i+1,0,0);
                 after_draw_depth(look,*next,range,box);
                 raw_depth_write(range,box);

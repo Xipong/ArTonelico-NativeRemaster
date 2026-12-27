@@ -3,9 +3,6 @@
 namespace pc_transition_test {
 using namespace pc_material_test;
 
-constexpr auto stock_mip_bytes=(2*2+1*1)*sizeof(std::uint32_t);
-constexpr auto hd_mip_bytes=(4*4+2*2+1*1)*sizeof(std::uint32_t);
-
 Layer tinted(Layer layer,unsigned alpha) {
     for(auto &texel:layer.texels) {
         const auto opacity=std::min(255u,(texel>>24)*alpha/128);
@@ -82,7 +79,7 @@ void unpainted_images() {
         const auto visible=read(encode(),SC.target().gen->color,SC.target().gen->depth);
         measure_sampled_images=false;
         oracle(visible,std::span(&leaf,1),format,"late visibility promotes the selected image");
-        const auto expected_bytes=hd ? hd_mip_bytes : stock_mip_bytes;
+        const auto expected_bytes=hd ? rgba_4x4_bytes : rgba_2x2_bytes;
         need(sampled_image_allocations<=1 && sampled_image_upload_bytes==expected_bytes && prepared->texture,
             "first visible consumer uploads exactly one selected image");
         std::printf("World sampled image admission: format=%u hd=%u hidden_allocations=0 hidden_bytes=0 visible_allocations=%llu visible_bytes=%llu\n",
@@ -143,10 +140,10 @@ void constant_images() {
         measure_sampled_images=false;
         oracle(general,std::span(&leaf,1),format,"general consumer promotes the same constant image");
         need(general==constant && prepared->texture && sampled_image_allocations<=1 &&
-            sampled_image_upload_bytes==stock_mip_bytes,
+            sampled_image_upload_bytes==rgba_2x2_bytes,
             "real sampler uploads the selected pixels once after a texture-free consumer");
         std::printf("World constant image admission: format=%u constant_image_bytes=%u sampler_bytes=%llu\n",
-            format,constant_route ? 0u : unsigned(stock_mip_bytes),
+            format,constant_route ? 0u : unsigned(rgba_2x2_bytes),
             static_cast<unsigned long long>(sampled_image_upload_bytes));
     }
 }
@@ -199,7 +196,7 @@ void retired_selection() {
         record(newer,changed);
         record(older,original);
         measure_sampled_images=false;
-        need(sampled_image_allocations<=2 && sampled_image_upload_bytes==2*hd_mip_bytes,
+        need(sampled_image_allocations<=2 && sampled_image_upload_bytes==2*rgba_4x4_bytes,
             "each retained selection uploads exactly its own image on its first consumer");
     }
 }

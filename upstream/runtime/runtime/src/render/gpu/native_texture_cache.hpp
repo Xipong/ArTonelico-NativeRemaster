@@ -3,6 +3,7 @@
 // packed memory, page revision or GPU palette slot enters this cache.
 #include <at1/vulkan.h>
 #include <at1/texture_sampling.hpp>
+#include <at1/immutable_image.hpp>
 #include <at1/vulkan_upload_stream.hpp>
 #include <algorithm>
 #include <array>
@@ -45,18 +46,7 @@ struct SampledStorageLayout {
     auto operator<=>(const SampledStorageLayout &) const = default;
 };
 
-struct TextureReplacementKey {
-    std::weak_ptr<const void> payload;
-    // An immutable owner can supply several nonoverlapping views.
-    const void *origin{};
-    std::array<unsigned,4> layout;
-    bool operator<(const TextureReplacementKey &other) const {
-        if(payload.owner_before(other.payload))return true;
-        if(other.payload.owner_before(payload))return false;
-        if(origin!=other.origin)return std::less<const void *>{}(origin,other.origin);
-        return layout<other.layout;
-    }
-};
+using TextureReplacementKey=::at1::texture_sampling::ImmutableImageKey<>;
 
 struct SampledUpload {
     struct Level {
@@ -431,9 +421,9 @@ public:
         return device_;
     }
     bool mip_filtering() const {return mip_samplers_[0]!=nullptr;}
-    At1VkSampler sampler(const std::uint32_t *setup,bool allow_mips=true) const {
+    At1VkSampler sampler(const std::uint32_t *setup,bool material_af) const {
         const auto address=setup ? ((setup[7]>>24)&1u)|((setup[7]>>25)&2u) : 0u;
-        return setup && allow_mips && mip_filtering() ? mip_samplers_[address] : linear_samplers_[address];
+        return setup && material_af && mip_filtering() ? mip_samplers_[address] : linear_samplers_[address];
     }
     // Admit the immutable sampling program and its color/coverage proof. The
     // program owns source facts independently of palette and TEXA revisions;
@@ -540,7 +530,10 @@ public:
         if(!at1VkBufferFlush(buffer.get(),0,bytes))
             throw std::runtime_error("Cannot publish immutable RGB pixels");
         value->rgb_words=buffer.release();
-        if(value->upload)value->upload->levels[0]={};
+        if(value->upload) {
+            value->upload->levels[0]={};
+            value->upload->generated.clear();
+        }
         value->bytes=bytes;
         remember(replacements_,key,value,key.payload,{At1VkTextureFormat_RGBA8Unorm,width,height,1});
         return value;
@@ -611,12 +604,11 @@ public:
         // Fresh initial layouts and every uploaded level belong to one
         // receipt. Recycled allocations keep the same pixel dependency.
         if(!texture)texture.reset(allocate_sampled_texture(device_,format,width,height,levels));
+        auto bytes=value->bytes;
         if(value->rgb_words) {
-            auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-            to.texture=texture.get();
-            const auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-            const At1VkExtent3D extent{width,height,1};
-            if(!at1VkUploadTextureFromBuffer(device_,&to,value->rgb_words,&layout,&extent))
+            const ::at1::texture_sampling::RgbaMips mips(width,height,levels);
+            bytes=mips.bytes();
+            if(!mips.upload_from_buffer(device_,texture.get(),value->rgb_words))
                 throw std::runtime_error("Cannot promote immutable RGB pixels to a sampled texture");
         } else if(!replacement || upload.generate_mips) {
             ::at1::texture_sampling::RgbaMips mips(width,height,levels);
@@ -638,6 +630,11 @@ public:
         value->initialization=capture.seal();
         value->texture=texture.release();
         if(value->rgb_words) {
+            // Retire the old charge and storage index only after all levels
+            // have an initialization receipt. Failed attempts keep the buffer.
+            if(entry.retained)unretain(entry);
+            entry.layout=upload.layout;
+            value->bytes=bytes;
             value->rgb_binding.reset();
             at1VkBufferRelease(std::exchange(value->rgb_words,nullptr));
         }
@@ -653,16 +650,16 @@ private:
         const bool compressed=source_format<=3;
         // BC3 hardware interpolation can move an integer alpha across a
         // coverage/PABE boundary. The first sampler needs integer RGBA.
-        // BC and RGBA replacements use the same integer mip builder. A raw
-        // RGB surface is still a single-level buffer and cannot back this view.
+        // Mip generation is fixed for a decoder lifetime. An immutable
+        // RGBA source keeps its identity across RGB and sampled consumers.
         const auto levels=source_format<=4 ? sampled_levels(width,height) : 1u;
         const bool transcode=compressed && (levels>1 || !supports_bc_ || (source_format==3 && exact_alpha));
         const ReplacementKey key{pixels.storage_identity(),pixels.data(),
-            {width,height,source_format,unsigned(transcode)|(levels>1 ? 2u : 0u)}};
+            {width,height,source_format,transcode}};
         if(auto value=reuse(replacements_,key,key.payload,sample)) {
             if(value->rgb_words && !value->upload) {
                 value->upload=std::make_unique<SampledUpload>();
-                value->upload->layout={At1VkTextureFormat_RGBA8Unorm,width,height,1};
+                value->upload->layout={At1VkTextureFormat_RGBA8Unorm,width,height,levels};
                 value->upload->key=key;
             }
             return value;

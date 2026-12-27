@@ -94,7 +94,6 @@ void world_resource_demand() {
     world_publication_reuse();
     world_retirement_boundaries();
     using Work=world_resource_probe::Work;
-    constexpr auto image_bytes=(2*2+1*1)*sizeof(std::uint32_t);
     constexpr auto first_image=at1_tim2_transfer::kNativeSourceBit|0x44454d4100ull;
     unsigned serial=0;
     const auto report=[](const char *family,const char *phase,Work work) {
@@ -200,7 +199,7 @@ void world_resource_demand() {
         require_idle(probe.work,"a visible prefix probe is observation, not an upload consumer");
         const auto first_pixels=painted(*older,*target,first,"first demanded native or replacement texture");
         report(family,"first-raster",probe.work);
-        need(probe.work.uploads==1 && probe.work.bytes==image_bytes,"the first used texture uploads exactly one immutable value");
+        need(probe.work.uploads==1 && probe.work.bytes==rgba_2x2_bytes,"the first used texture uploads exactly one immutable value");
         const auto uploaded=probe.work;
         need(painted(*older,*target,first,"repeated sample reuses the physical image")==first_pixels,
              "identical sampled inputs preserve every attachment bit");
@@ -214,7 +213,7 @@ void world_resource_demand() {
         need(probe.work==uploaded,"republication cannot upload a new revision before its reader");
         const auto second_pixels=painted(*newer,*target,second,"changed pixels use the new immutable revision");
         need(second_pixels!=first_pixels,"republication must actually change sampled color");
-        need(probe.work.uploads==2 && probe.work.bytes==2*image_bytes,"a changed revision uploads exactly once");
+        need(probe.work.uploads==2 && probe.work.bytes==2*rgba_2x2_bytes,"a changed revision uploads exactly once");
         const auto changed_work=probe.work;
         need(painted(*older,*target,first,"retained older scene survives descriptor and palette changes")==first_pixels,
              "retained scene changed when its source descriptor was rebound");
@@ -240,7 +239,7 @@ void world_resource_demand() {
         need(node->material->texture && !node->material->texture->texture && node->material->texture->upload,
                        "failed materialization retains its immutable recipe for retry");
         painted(*node,*target,retry,"retry the same immutable texture after upload refusal");
-        need(probe.work.uploads==1 && probe.work.bytes==image_bytes,"retry publishes exactly one complete sampled image");
+        need(probe.work.uploads==1 && probe.work.bytes==rgba_2x2_bytes,"retry publishes exactly one complete sampled image");
         report("rgba","upload-refusal-retry",probe.work);
     }
     std::puts("PASS World resource demand: source/probe/zero-pass work, first sample, replay and retained revisions preserve RGBA8/R32/D32.");
