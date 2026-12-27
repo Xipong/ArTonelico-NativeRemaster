@@ -48,6 +48,7 @@ env:
     native-source-depth-demand native-latest-color-demand native-source-depth-lifetime source-resize-demand
   MOTION_MATERIAL_CASES: >-
     native-pc-materials native-pc-field-local-feedback native-map-interlock
+    native-screen-disjoint-fb-only
     native-ct24-sprite-interlock native-source-seed-receipt native-world-resource-demand
     native-unlit-triangles native-hip-snapshot-bounds native-pc-depth-domain world-panorama-camera-switch
   MOTION_PROGRAM_CASES: >-

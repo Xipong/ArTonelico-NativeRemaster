@@ -4112,6 +4112,100 @@ void fogged_screen_ordered_color() {
     std::puts("PASS fogged Screen attachment reads: no RGB snapshots, exact RGBA/R32/D32 for overlapping CT24");
 }
 
+
+void screen_disjoint_fb_only() {
+    auto texture=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,2,1,1);
+    const std::array texels{0x80e0c011u,0x203060a0u};
+    const At1VkRgba8MipData mip{texels.data(),texels.size()};
+    need(at1VkUploadRgba8MipChain(g_device,texture->texture,1,&mip),"upload mixed Screen alpha");
+    auto background_gen=make_gen(width,height,width,height);
+    auto clear_encoder=at1VkBeginEncoding(g_device);
+    need(background_gen->depth_owner->allocate_integer(width,height,0,clear_encoder),
+         "allocate independent Screen seed depth");
+    At1VkRenderPassColorAttachment colors[2]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+    colors[0].view=background_gen->color;
+    colors[0].clearValue={36./255.,48./255.,64./255.,149./255.};
+    colors[1].view=background_gen->depth_owner->integer;colors[1].clearValue.r=183;
+    for(auto &color:colors){color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;}
+    auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    depth.view=background_gen->depth;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
+    depth.depthClearValue=183.5*depth_unit;
+    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    desc.colorAttachments=colors;desc.colorAttachmentCount=2;desc.depthStencilAttachment=&depth;
+    const auto pass=at1VkEncoderBeginRenderPass(clear_encoder,&desc);
+    need(pass,"clear independent fractional Screen seed");at1VkRenderPassEnd(pass);submit(clear_encoder);
+    auto seed=std::make_shared<OwnedScene::Seed>();
+    seed->color=background_gen->color;seed->depth=background_gen->depth;seed->exact=background_gen->depth_owner->integer;
+    for(auto plane:{seed->color,seed->depth,seed->exact})at1VkTextureAddRef(plane);
+    seed->authority=DepthAuthority::paired;seed->z16_range=seed->z24_range=true;seed->exact_float_view=false;
+
+    const auto render=[&](unsigned arrangement,bool barriers,bool local) {
+        auto planes=make_gen(width,height,width,height);
+        const auto target=::at1::vulkan_scene::VisualTarget::retain({1,width,height},planes->id,planes->color,planes->depth,0xffffu);
+        OwnedScene scene;scene.device=g_device;scene.continuity=1;scene.projection=1.f;scene.seed=seed;
+        scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
+        const std::array<std::array<unsigned,4>,3> xs{{{2,20,38,2},{2,14,26,38},{2,20,4,43}}};
+        const std::array zs{400u,300u,250u,500u};
+        for(unsigned i=0;i<4;++i) {
+            OwnedScene::RasterSetup setup{};
+            setup[0]=0xaa1au|64u;setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[7]=0x44215u;
+            setup[8]=64;setup[15]=1u;setup[23]=0xffffu;setup[32]=zs[i];
+            OwnedScene::Draw draw{};draw.texture=texture;draw.destination=true;draw.run.shapes=1;draw.run.vertices=6;
+            draw.run.snapshot_afail=1;
+            draw.run.look=classify(setup.data(),true);draw.run.look.stock_level_zero=true;
+            draw.run.scissor[2]=width;draw.run.scissor[3]=height;
+            need(draw.run.look.two_pass && draw.run.look.native_compose && draw.run.look.zwrite,
+                 "fixture exercises both framebuffer-only coverage gates");
+            const auto v=[&](float x,float y,float u) {
+                return Vtx{x,y,float(zs[i])*depth_unit,float(64+i*32),128,128,128,u,8,1,0,0};
+            };
+            const float x=float(xs[arrangement][i]),y=arrangement==0 && i==3 ? 26.f:2.f;
+            const std::array vertices{v(x,y,0),v(x+12,y,32),v(x,y+12,0),
+                                      v(x+12,y,32),v(x+12,y+12,32),v(x,y+12,0)};
+            if(barriers && i)scene.actions.emplace_back(OwnedScene::Canvas{});
+            scene.hold_draw(draw,setup.data(),vertices);
+            const auto &held=std::get<OwnedScene::Draw>(scene.actions.back());
+            need(paired_screen_draw(scene,held,scene.setup_for(held),target->color()),
+                 "fixture cell qualifies for paired Screen attachment reads");
+        }
+        auto encoder=at1VkBeginEncoding(g_device);
+        auto &raster=ensure_visual_target_planes(*target);
+        const bool supports=g_gpu.local_color_pl && g_gpu.screen_pair_layout &&
+            raster.supports_ordered_feedback(target->color(),target->depth());
+        const auto layout=g_gpu.screen_pair_layout;if(!local)g_gpu.screen_pair_layout=nullptr;
+        const auto before=world_raster_draws;measure_world=true;
+        const bool recorded=scene.record_at(1,encoder,*target);
+        measure_world=false;g_gpu.screen_pair_layout=layout;
+        need(recorded,"record split Screen cells");
+        const auto draws=world_raster_draws-before;
+        auto &z=*visual_target_planes(*target)->depth_owner;
+        z.ensure_integer(encoder,width,height,target->depth());
+        auto pixels=read(encoder,target->color(),planes->depth,width,height,z.integer);
+        scene.recording_submitted(*target);
+        return std::tuple{std::move(pixels),draws,supports};
+    };
+    for(unsigned arrangement=0;arrangement<3;++arrangement) {
+        const auto [reference,isolated,supported]=render(arrangement,true,true);
+        const auto [grouped,calls,_]=render(arrangement,false,true);
+        const auto [snapshot,unused,also]=render(arrangement,true,false);
+        need(same_planes(grouped,reference) && same_planes(grouped,snapshot),
+             "disjoint, edge-adjacent and non-neighbor overlapping cells preserve exact RGBA8/R32/D32");
+        need(grouped.exact.front()==183 && grouped.depth.front()==183.5f*depth_unit &&
+             std::ranges::count(grouped.exact,400u)>0 &&
+             grouped.color[width*5+10]!=grouped.color.front(),
+             "fixture covers alpha pass, fractional depth preservation and color writes");
+        if(supported) {
+            const unsigned expected=arrangement==2 ? 4u:2u;
+            if(isolated!=8 || calls!=expected)
+                throw std::runtime_error("Screen split grouping expected 8 -> "+std::to_string(expected)+
+                    ", observed "+std::to_string(isolated)+" -> "+std::to_string(calls));
+        }
+        std::printf("SCREEN_FB_ONLY arrangement=%u calls=%u -> %u local=%u\n",arrangement,
+            unsigned(isolated),unsigned(calls),unsigned(supported));
+    }
+    std::puts("PASS disjoint Screen FB_ONLY draws: exact color, raw Z and fractional D32; overlap splits.");
+}
+
 void opaque_screen_depth() {
     auto planes=make_gen(width,height,width,height);
     const auto target=::at1::vulkan_scene::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffu);

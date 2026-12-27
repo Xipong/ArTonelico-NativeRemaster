@@ -19,6 +19,7 @@ struct RasterCommand {
     std::span<const scene_snapshot_batch::Rect> regions{};
     bool clipped{};
     std::uint32_t first_instance{};
+    bool disjoint_split{}; // planner certified nonoverlapping samples for both passes
 };
 
 // Both source and retained Screen work use this pass owner and emitter. The
@@ -62,7 +63,11 @@ public:
                 ++draws;
             }
         };
-        if (command.look.two_pass) {
+        if (command.disjoint_split) {
+            assert(command.look.two_pass && command.prepared && !command.clipped);
+            emit(command.prepared->color,command.look,false,command.run.first_vertex,command.vertices);
+            emit(command.prepared->depth,command.look,true,command.run.first_vertex,command.vertices);
+        } else if (command.look.two_pass) {
             record_split_shapes(command.run,command.look,command.run.first_vertex,emit,
                                 WorldPath::none,command.prepared);
         } else {

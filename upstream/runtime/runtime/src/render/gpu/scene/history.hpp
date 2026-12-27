@@ -91,6 +91,7 @@ inline bool paired_screen_draw(const OwnedScene &scene,const OwnedScene::Draw &d
 // Conservative copy boxes include a one-pixel apron. Two CT24 strips that
 // share an unclipped invariant edge have exclusive raster sample ownership,
 // even when that edge falls directly on a sample center.
+bool adjacent_screen_quads(const OwnedScene &scene,const OwnedScene::Draw &a,const OwnedScene::Draw &b);
 bool adjacent_screen_strips(const OwnedScene &scene,const OwnedScene::Draw &a,const OwnedScene::Draw &b);
 
 // Raw Screen triangles use the same xy expression and clip w=1 in vs and
