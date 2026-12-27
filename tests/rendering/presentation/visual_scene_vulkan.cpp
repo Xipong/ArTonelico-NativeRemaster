@@ -1,5 +1,6 @@
 #include "visual_scene_output.hpp"
 #include "at1/vulkan_hse.hpp"
+#include "at1/vulkan_effect.hpp"
 #include "at1/vulkan_wave.hpp"
 #include "../../vulkan_offscreen.hpp"
 #include <at1/vulkan.h>
