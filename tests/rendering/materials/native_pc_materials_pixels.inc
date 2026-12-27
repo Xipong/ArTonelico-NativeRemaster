@@ -1277,7 +1277,12 @@ void uniform_repeat_feedback_pixels(unsigned log_width,unsigned log_height) {
                 });
             };
             const auto reference=draw(8),actual=draw(6);
-            need(same_planes(actual,reference),"uniform repeat seams, finite large ST and fractional alpha preserve RGBA8/R32/D32");
+            if(!same_planes(actual,reference)) {
+                std::fprintf(stderr,"repeat %ux%u texture=%u mode=%u uv=%u color=%d R32=%d D32=%d\n",
+                    1u<<log_width,1u<<log_height,unsigned(texture),mode,uv_case,
+                    actual.color==reference.color,actual.exact==reference.exact,same_d32(actual,reference));
+                throw std::runtime_error("uniform repeat seams, finite large ST and fractional alpha preserve RGBA8/R32/D32");
+            }
             if (uv_case==0) {
                 need(std::ranges::any_of(actual.exact,[](auto z){return z!=0;}) &&
                      std::ranges::any_of(actual.color,[](auto color){return color!=background;}),

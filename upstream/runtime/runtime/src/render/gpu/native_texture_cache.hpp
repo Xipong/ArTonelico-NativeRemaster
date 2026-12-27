@@ -431,9 +431,9 @@ public:
         return device_;
     }
     bool mip_filtering() const {return mip_samplers_[0]!=nullptr;}
-    At1VkSampler sampler(const std::uint32_t *setup) const {
+    At1VkSampler sampler(const std::uint32_t *setup,bool allow_mips=true) const {
         const auto address=setup ? ((setup[7]>>24)&1u)|((setup[7]>>25)&2u) : 0u;
-        return setup && mip_filtering() ? mip_samplers_[address] : linear_samplers_[address];
+        return setup && allow_mips && mip_filtering() ? mip_samplers_[address] : linear_samplers_[address];
     }
     // Admit the immutable sampling program and its color/coverage proof. The
     // program owns source facts independently of palette and TEXA revisions;

@@ -3,6 +3,8 @@
 namespace pc_coverage_admission_test {
 using namespace pc_material_test;
 
+constexpr auto qmap_mip_bytes=(4*2+2*1+1*1)*sizeof(std::uint32_t);
+
 void oracle_columns(const Pixels &pixels,const Layer &leaf,unsigned format,const char *label,
         float offset=0.f,unsigned scissor_left=0) {
     std::vector<Layer> columns;
@@ -52,7 +54,7 @@ void cancelled_prepared_image(const std::shared_ptr<const WorldInstance> &hidden
     }
     measure_sampled_images=false;
     const auto &prepared=visible->preparation(false).prepared_native;
-    need(prepared && prepared->ready && sampled_image_upload_bytes==2*sizeof leaf.texels,
+    need(prepared && prepared->ready && sampled_image_upload_bytes==qmap_mip_bytes,
         "cancelled first consumer freezes prepared bindings and initializes the selected image once");
     const auto command=at1VkEncoderFinish(cancelled);
     need(command,"finish the private Qmap recording before cancellation");
@@ -71,7 +73,7 @@ void cancelled_prepared_image(const std::shared_ptr<const WorldInstance> &hidden
     need(!sampled_image_allocations && !sampled_image_upload_bytes,
         "prepared consumer reuses selected texels without reallocation or duplicate upload");
     std::printf("World prepared image admission: format=%u private_cancel_bytes=%zu prepared_reuse_bytes=0\n",
-        format,2*sizeof leaf.texels);
+        format,qmap_mip_bytes);
 }
 
 void cancelled_feedback_pool() {
@@ -431,7 +433,7 @@ void pixels() {
             measure_sampled_images=false;
             auto observable=leaf;observable.texels={palette[1],palette[2],palette[1],palette[2]};
             oracle_columns(alpha,observable,PSMCT32,"unmasked transparent samples still write source alpha",0,54);
-            need(sampled_image_upload_bytes==2*sizeof leaf.texels && alpha.color!=blank.color,
+            need(sampled_image_upload_bytes==qmap_mip_bytes && alpha.color!=blank.color,
                 "observable zero-opacity alpha retains real image admission and output writes");
         }
     }

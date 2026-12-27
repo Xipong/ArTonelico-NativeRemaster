@@ -144,9 +144,15 @@ static void source_raster_upload_retry() {
     source.source_raster_uploaded=false;
 }
 
+static WindowTarget scheduled_window_target(unsigned width,unsigned height) {
+    // X11 needs both handles. Keep the opaque display identity across surface replacement.
+    static unsigned char display;
+    return {WindowTarget::X11,&display,1,nullptr,width,height};
+}
+
 void scheduled_picture_pixels() {
     using namespace ::at1::display_resources;
-    WindowTarget target{WindowTarget::X11,nullptr,1,nullptr,80,60};
+    const auto target=scheduled_window_target(80,60);
     ::ps2::os::set_env("PS2_PRESENT_MODE","mailbox");
     need(prepare_surface(target) && attach_surface(target),"attach synthetic WSI to the Vulkan renderer");
     need(::ps2::window_present_mode()==0,"FIFO-only startup must expose Auto");
