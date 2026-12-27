@@ -155,5 +155,10 @@ int main() {
     assert(pages.may_touch(WorldRetirementLookup{after_reset}));
     g_visual_owners.current({8,0},11);
     assert(!pages.may_touch(WorldRetirementLookup{after_reset}));
+    // Clearing all source owners must not suppress a timed GPU release.
+    post(0x60000,1,{8,91});
+    consume(1);
+    assert(gpu_calls==5 && gpu_batch.ranges().size()==1);
+    assert(gpu_batch.ranges().front().retired.epoch==8 && gpu_batch.ranges().front().retired.time_ns==91);
     std::puts("PASS visual owner retirement");
 }

@@ -218,6 +218,9 @@ struct VisualOwners {
         draw.visual=run.current->state;
     }
     void retire(const WorldRetirementLookup &lookup) {
+        // A scene can release many allocations without publishing any
+        // fallback curves. In that case even the page probe is unnecessary.
+        if(objects.empty() && models.empty() && actors.empty())return;
         if(!retirement_pages.may_touch(lookup))return;
         const auto ranges=lookup.ordered().ranges();
         if(ranges.size()==1) {
