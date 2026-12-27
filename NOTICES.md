@@ -4,7 +4,7 @@ This is an unofficial native port. Original game data and third-party artwork re
 
 The Git repository includes some game/localization files as documented in `game-data/README.md`. SOURCE export excludes retail ELF, generated game C++, compiled localization payloads and original game data. A SOURCE archive and the Git checkout therefore have different inventories.
 
-The pinned PS2NativeRuntime checkout records source revisions and additional notices in `upstream/runtime/core/PROVENANCE.md`. The runtime derives from exoteric33/ps2-native-recomp; its license and IPU attribution are retained in `licenses/runtime` and the corresponding runtime source files. Runtime xxHash and bundled audio decoder sources retain their own notices.
+The pinned TwinPulse checkout records source revisions and additional notices in `upstream/runtime/core/PROVENANCE.md`. The runtime derives from exoteric33/ps2-native-recomp; its license and IPU attribution are retained in `licenses/runtime` and the corresponding runtime source files. Runtime xxHash and bundled audio decoder sources retain their own notices.
 
 The supported player uses the project's native Vulkan renderer using ash and gpu-allocator. The external PCSX2 GS adapter, its vendor source tree and its dependency bundle have been removed. Project-owned HD replacement naming adapters remain part of the native renderer and preserve their source comments and format attribution.
 

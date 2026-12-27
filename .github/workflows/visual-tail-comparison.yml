@@ -26,7 +26,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/checkout-runtime
         with:
-          token: ${{ secrets.PS2_RUNTIME_READ_TOKEN }}
           gitlink: upstream/runtime/core
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
@@ -40,7 +39,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/checkout-runtime
         with:
-          token: ${{ secrets.PS2_RUNTIME_READ_TOKEN }}
           gitlink: upstream/runtime/core
           checkout-root: comparison-baseline
       - name: Build baseline with the same pinned tools

@@ -1,9 +1,6 @@
-name: Checkout pinned private runtime
-description: Check out only the recorded PS2NativeRuntime commit with a dedicated read-only credential.
+name: Checkout TwinPulse
+description: Fetch and verify the exact public TwinPulse commit recorded by the parent.
 inputs:
-  token:
-    description: Read-only token scoped to Xipong/PS2NativeRuntime
-    required: true
   checkout-root:
     description: Path to the parent repository checkout
     default: .
@@ -18,7 +15,6 @@ runs:
       env:
         CHECKOUT_ROOT: ${{ inputs.checkout-root }}
         GITLINK: ${{ inputs.gitlink }}
-        RUNTIME_TOKEN: ${{ inputs.token }}
       run: |
         set -euo pipefail
         entry=$(git -C "$CHECKOUT_ROOT" ls-tree HEAD -- "$GITLINK")
@@ -28,21 +24,16 @@ runs:
         fi
         read -r mode type pin path <<< "$entry"
         if [[ "$mode" != 160000 || "$type" != commit || ! "$pin" =~ ^[0-9a-f]{40}$ || "$path" != "$GITLINK" ]]; then
-          echo '::error::PS2NativeRuntime must be pinned by an exact gitlink.'
-          exit 1
-        fi
-        if [[ -z "$RUNTIME_TOKEN" ]]; then
-          echo '::error::Private runtime access is required. Set PS2_RUNTIME_READ_TOKEN to a Contents: read credential for Xipong/PS2NativeRuntime; fork PRs cannot receive this secret.'
+          echo '::error::TwinPulse must be pinned by an exact gitlink.'
           exit 1
         fi
         printf 'present=true\npin=%s\n' "$pin" >> "$GITHUB_OUTPUT"
     - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       if: steps.pin.outputs.present == 'true'
       with:
-        repository: Xipong/PS2NativeRuntime
+        repository: Xipong/TwinPulse
         ref: ${{ steps.pin.outputs.pin }}
         path: ${{ inputs.checkout-root }}/${{ inputs.gitlink }}
-        token: ${{ inputs.token }}
         persist-credentials: false
     - if: steps.pin.outputs.present == 'true'
       shell: bash

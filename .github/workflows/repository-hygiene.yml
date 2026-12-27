@@ -21,7 +21,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/checkout-runtime
         with:
-          token: ${{ secrets.PS2_RUNTIME_READ_TOKEN }}
           gitlink: upstream/runtime/core
       - name: Verify documentation links and anchors
         run: |

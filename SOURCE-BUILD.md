@@ -5,7 +5,7 @@
 Игровой C++ генерируют eerecomp и [единый native-компилятор](tools/native_compilation.py), который вызывается из [драйвера](tools/build_windows.py). Правьте генератор, адаптеры в native/ или upstream/runtime/. После изменения состава исходников выполните `python tools/native_sources.py --check`. [Карта кода](docs/PROJECT_MAP.md) · [Авторинг UI](docs/ui/ui-authoring.md)
 
 После клонирования выполните `git submodule update --init upstream/runtime/core`.
-Подмодуль PS2NativeRuntime содержит компилятор EE, общую часть устройств, NativeScene и Vulkan.
+Подмодуль [TwinPulse](https://github.com/Xipong/TwinPulse) содержит компилятор EE, общую часть устройств, NativeScene и Vulkan.
 При смене ревизии обновляйте его той же командой. Для сборки SOURCE из архива Git не нужен,
 проверенные исходники ядра уже разложены в этом каталоге. Версия формата состояний,
 владельцы VIF и IOP, проекция, профиль материалов и игровые хуки остаются в адаптере.
