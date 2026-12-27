@@ -15,11 +15,14 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <vector>
 namespace ps2::quick {
 void service();
 void on_present(const renderer::DisplayPicture &);
-bool take_picture(std::vector<std::uint32_t> &, std::uint32_t &, std::uint32_t &, bool);
+struct ReportShot;
+std::pair<unsigned, std::shared_ptr<ReportShot>> claim_requests();
+bool take_picture(const std::shared_ptr<ReportShot> &, std::vector<std::uint32_t> &, std::uint32_t &, std::uint32_t &, bool);
 void load() { quick_request(QuickKey::load); service(); }
 bool finish();
 std::vector<std::uint8_t> make_png(const std::uint32_t *, std::uint32_t, std::uint32_t);
@@ -29,6 +32,7 @@ extern bool fail_snapshot;
 extern std::function<void(const ps2::renderer::DisplayPicture &)> delayed_report;
 extern unsigned report_color, report_reads;
 unsigned busy_snapshots = 0;
+bool request_report_during_snapshot = false;
 extern bool text_cold_boot, labels_cold_boot;
 extern std::uint8_t story_id, label_id;
 extern std::uint64_t next_wide_frame;
@@ -47,6 +51,11 @@ void Session::state(ps2::state::Stream& s,bool){
         if (fixture::busy_snapshots) {
             --fixture::busy_snapshots;
             throw ps2::kernel::CheckpointBusy{};
+        }
+        if (fixture::request_report_during_snapshot) {
+            fixture::request_report_during_snapshot = false;
+            ps2::quick_request(ps2::QuickKey::report);
+            ps2::quick::on_present({77,1,1});
         }
     }
     if (s.saving() && fixture::fail_snapshot) throw std::runtime_error("fixture: cannot snapshot");
@@ -343,13 +352,27 @@ int main(int argc,char** argv) {
     check(!fs::exists(refused/"report.state") && fs::exists(refused/"picture.png") &&
           info_text(refused).find("text profile unavailable")!=std::string::npos,
           "refused F9 explains the missing state and keeps the picture");
+    // Keep the first picture across a busy checkpoint. The next F9 arrives
+    // inside serialization, before the EE collects the first report's pixels.
+    fixture::busy_snapshots=1;
     field_report();
+    fixture::request_report_during_snapshot=true;
+    ps2::quick::service();
+    fixture::story_id=0;
+    ps2::quick::service();
+    fixture::story_id=3;
     ps2::quick::load();
     expect_quick(2,"F9 leaves the original wide slot usable");
-    fs::path accepted;
-    for(const auto &it:fs::directory_iterator(reports))
-        if(it.path()!=refused)accepted=it.path();
+    fs::path accepted,second;
+    for(const auto &it:fs::directory_iterator(reports)) {
+        if(fs::exists(it.path()/"report.state"))accepted=it.path();
+        else if(it.path()!=refused)second=it.path();
+    }
     if(accepted.empty())return 4;
+    const std::uint32_t first_pixel=63,second_pixel=77;
+    check(!second.empty() && read((accepted/"picture.png").string().c_str())==ps2::quick::make_png(&first_pixel,1,1)
+          && read((second/"picture.png").string().c_str())==ps2::quick::make_png(&second_pixel,1,1),
+          "overlapping F9 requests keep their own pictures through a checkpoint retry");
     std::array<unsigned char,76> prefix{}; // magic, version and both profile identities
     std::ifstream report_state(accepted/"report.state",std::ios::binary);
     report_state.read(reinterpret_cast<char*>(prefix.data()),prefix.size());
@@ -482,22 +505,25 @@ int main(int argc,char** argv) {
     ps2::renderer::queue::render().start();
     std::vector<std::uint32_t> report_pixels;
     unsigned w{}, h{};
+    const auto take_picture=[&](bool emergency) {
+        return ps2::quick::take_picture(ps2::quick::claim_requests().second,report_pixels,w,h,emergency);
+    };
     // A completely stalled owner cannot prevent a text-only report. Its
     // pending read must not consume GPU work or fulfill a later request.
-    check(!ps2::quick::take_picture(report_pixels,w,h,false) && bool(fixture::delayed_report),
+    check(!take_picture(false) && bool(fixture::delayed_report),
           "F9 bounded wait without a new source");
     ps2::quick_request(ps2::QuickKey::report);
     if (fixture::delayed_report) fixture::delayed_report({77,1,1});
     check(fixture::report_reads==previous_reads,"retired F9 does not read a stale picture");
     fixture::report_color=42;
-    check(ps2::quick::take_picture(report_pixels,w,h,false) && w==1 && h==1 && report_pixels==std::vector<unsigned>{42},
+    check(take_picture(false) && w==1 && h==1 && report_pixels==std::vector<unsigned>{42},
           "F9 takes the current picture without another EE tick");
     ps2::quick_request(ps2::QuickKey::report);
     ps2::quick::on_present({63,1,1});
-    check(ps2::quick::take_picture(report_pixels,w,h,true) && report_pixels==std::vector<unsigned>{63},
+    check(take_picture(true) && report_pixels==std::vector<unsigned>{63},
           "watchdog can use the completed graphics-owner read");
     ps2::quick_request(ps2::QuickKey::report);
-    check(!ps2::quick::take_picture(report_pixels,w,h,true) && fixture::report_reads==previous_reads+2,
+    check(!take_picture(true) && fixture::report_reads==previous_reads+2,
           "watchdog never enters the GPU from the window thread");
     std::remove(argv[1]);std::printf("hot-load: %d failed\n",failed);return failed?1:0;
 }

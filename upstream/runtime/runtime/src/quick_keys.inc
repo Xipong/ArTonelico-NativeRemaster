@@ -7,8 +7,8 @@
 // Who does what. The window thread only sets a request (quick_request) and shows the answer (quick_notice). The emulation thread
 // does the work at the first frame boundary after the request, the same safe point `--save-state` uses (a request makes vblank
 // ask for it, run() serves it): it serializes the machine into memory, which is the only part that must stand still. The files
-// are written by a worker thread, so a save costs the game the time of the serializing (about a tenth of a second for God of War
-// II), not the time of the disk. The graphics thread reads back a report picture at a source seal or an explicit FIFO boundary.
+// are written by a worker after serialization. The graphics thread reads back a report picture at a source seal or an explicit
+// FIFO boundary.
 
 namespace quick {
 
@@ -653,6 +653,7 @@ void load(const WideQuickProfile *profile) {
 // A timed-out read can finish after the next keypress. Keep pixels and
 // completion together so a late result can only reach its own report.
 struct ReportShot {
+    bool pending = true; // guarded by g_shot_lock until the graphics owner starts the read
     std::vector<std::uint32_t> pixels;
     std::uint32_t width{}, height{};
     std::promise<bool> done;
@@ -671,6 +672,14 @@ std::atomic<bool> g_shot_wanted{false};
 std::mutex g_shot_lock;
 std::shared_ptr<ReportShot> g_shot;
 
+// Claim the key and its picture together, before serializing RAM. Keep the
+// current slot available for on_present and for a busy checkpoint's retry.
+std::pair<unsigned, std::shared_ptr<ReportShot>> claim_requests() {
+    std::lock_guard hold(g_shot_lock);
+    const unsigned bits = g_requests.exchange(0);
+    return {bits, bits & kReport ? g_shot : nullptr};
+}
+
 // The graphics owner can capture the next selected picture while EE is
 // still working, even when only the window watchdog can finish the report.
 void on_present(const renderer::DisplayPicture &picture) {
@@ -680,19 +689,23 @@ void on_present(const renderer::DisplayPicture &picture) {
         std::lock_guard hold(g_shot_lock);
         if (!g_shot_wanted.exchange(false)) return;
         shot = g_shot;
+        shot->pending = false;
     }
     shot->read(picture);
 }
 
-bool take_picture(std::vector<std::uint32_t> &pixels, std::uint32_t &w, std::uint32_t &h, bool emergency) {
-    std::shared_ptr<ReportShot> shot;
+bool take_picture(const std::shared_ptr<ReportShot> &shot, std::vector<std::uint32_t> &pixels,
+                  std::uint32_t &w, std::uint32_t &h, bool emergency) {
+    if (!shot) return false;
     bool pending;
     {
         std::lock_guard hold(g_shot_lock);
-        shot = std::move(g_shot);
-        pending = g_shot_wanted.exchange(false);
+        pending = shot->pending;
+        if (shot == g_shot) {
+            g_shot.reset();
+            g_shot_wanted = false;
+        }
     }
-    if (!shot) return false;
     if (pending) {
         // SDL owns neither the EE producer nor the GPU. Never wait for
         // another emulated frame while the EE is here writing its report.
@@ -839,7 +852,8 @@ std::string report_info(std::uint64_t frame, bool emergency, const fs::path &dir
     return t;
 }
 
-void report(bool emergency, const WideQuickProfile *profile = nullptr, const char *blocked = nullptr) {
+void report(const std::shared_ptr<ReportShot> &shot, bool emergency,
+            const WideQuickProfile *profile = nullptr, const char *blocked = nullptr) {
     if (!worker().available()) {
         notice(QuickKey::report,4,"File writer busy; retry F9");
         return;
@@ -882,7 +896,7 @@ void report(bool emergency, const WideQuickProfile *profile = nullptr, const cha
     const bool has_card = memory_card_image(card, !emergency);
     std::vector<std::uint32_t> pixels;
     std::uint32_t w = 0, h = 0;
-    const bool has_picture = take_picture(pixels, w, h, emergency) && w && h && pixels.size() == std::uint64_t(w) * h;
+    const bool has_picture = take_picture(shot, pixels, w, h, emergency) && w && h && pixels.size() == std::uint64_t(w) * h;
     // the pad recording since the last quick save or load (or the start of the run), and the state it began from: with those the
     // report can be replayed (docs/replay.md)
     std::string inputs;
@@ -948,7 +962,7 @@ bool vblank_tick() {
 
 // on the emulation thread, at the safe point
 void service() {
-    const unsigned want = g_requests.exchange(0);
+    const auto [want, shot] = claim_requests();
     if (!want) return;
     const auto start = Clock::now();
     // Decide on the EE thread, once for all keys. A refused checkpoint
@@ -958,7 +972,7 @@ void service() {
     const auto blocked = restricted ? wide_quick_error(wide) : QuickRefusal{};
     const auto *why = blocked.reason;
     const auto *profile = restricted && !why ? &wide : nullptr;
-    if (want & kReport) report(false, profile, why);
+    if (want & kReport) report(shot, false, profile, why);
     if (why && (want & (kSave | kLoad))) {
         g_save.reset();
         g_load.reset();
@@ -1070,12 +1084,15 @@ void quick_request(QuickKey key) {
         bit = quick::kReport;
         text = "Writing a report (F9)...";
         russian_text = {};
-        std::lock_guard hold(quick::g_shot_lock);
-        quick::g_shot = std::make_shared<quick::ReportShot>();
-        quick::g_shot_wanted = true;
     }
     // Publish progress before the EE can post a terminal result for this key.
     quick::notice(key, 0, text, russian_text);
+    std::unique_lock hold(quick::g_shot_lock, std::defer_lock);
+    if (bit == quick::kReport) {
+        hold.lock();
+        quick::g_shot = std::make_shared<quick::ReportShot>();
+        quick::g_shot_wanted = true;
+    }
     if (quick::g_requests.fetch_or(bit) == 0) quick::g_asked_at.store(quick::now_ms());
 }
 
@@ -1101,8 +1118,8 @@ void quick_watchdog() {
         return;
     }
     if (now - quick::g_asked_at.load() < quick::kGiveUpMs) return;
-    const unsigned dropped = quick::g_requests.exchange(0);
-    if (dropped & quick::kReport) quick::report(true);
+    const auto [dropped, shot] = quick::claim_requests();
+    if (dropped & quick::kReport) quick::report(shot, true);
     if (dropped & (quick::kSave | quick::kLoad))
         quick::notice(dropped & quick::kLoad ? QuickKey::load : QuickKey::save, 4,
                       "The game does not answer; nothing was saved or loaded",
