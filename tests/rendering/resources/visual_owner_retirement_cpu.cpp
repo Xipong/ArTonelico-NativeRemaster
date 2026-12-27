@@ -25,13 +25,13 @@ int main() {
     ring.start(64);
     constexpr std::uint64_t tag=std::uint64_t{1}<<63;
     constexpr std::int64_t tick=scene_source::nominal_tick_ns;
-    const auto camera=std::make_shared<const scene_source::VisualWorldState>();
-    const auto actor=[&](unsigned addr,std::uint64_t frame,float x) {
+    const auto camera=field_camera::detached_visual_snapshot({});
+    const auto actor=[&](unsigned addr,std::uint64_t frame,float x,bool battle=false) {
         scene_source::WorldDraw draw;
         draw.lifetime=1;draw.resource=tag|addr;draw.instance=200;
         scene_source::WorldActorPose pose;
         pose.anchor[0]=x;
-        return g_visual_owners.actor(draw,camera,pose,frame,{7,std::int64_t(frame)*tick},11);
+        return g_visual_owners.actor(draw,camera,pose,frame,{7,std::int64_t(frame)*tick},11,battle);
     };
     actor(102,1,0);actor(104,1,0);
     const auto old=actor(102,2,8);
@@ -47,12 +47,19 @@ int main() {
 
     // High-word identities are not guest addresses; only their low words
     // are used. Instance hits must not erase unrelated object/model rows.
-    g_visual_owners.objects[{1,999}].resource=tag|102;
-    g_visual_owners.objects[{1,103}].resource=tag|104;
-    g_visual_owners.objects[{1,777}].resource=tag|UINT32_MAX;
-    g_visual_owners.models[{1,999}].resource=tag|108;
-    g_visual_owners.models[{1,109}].resource=tag|200;
-    g_visual_owners.models[{1,777}].resource=tag|500;
+    const auto publish=[&](unsigned instance,std::uint64_t resource) {
+        scene_source::WorldDraw draw;
+        draw.lifetime=1;draw.instance=instance;draw.resource=resource;
+        draw.placement_visual=camera;
+        g_visual_owners.publish(draw,{7,2*tick},11);
+    };
+    constexpr auto object_tag=std::uint64_t{1}<<48;
+    publish(999,object_tag|102);
+    publish(103,object_tag|104);
+    publish(777,object_tag|UINT32_MAX);
+    publish(999,tag|108);
+    publish(109,tag|200);
+    publish(777,tag|500);
 
     const auto post=[&](std::uint32_t begin,std::uint32_t bytes,VisualTime time) {
         ring.prepare_operand<VisualTime>()=time;
@@ -106,5 +113,52 @@ int main() {
     consume(1);
     assert(ring.empty() && gpu_calls==3 && gpu_batch.ranges().size()==1 && !gpu_batch.ranges()[0].bytes);
     assert(g_visual_owners.actors.at({1,102}).state==new_registration);
+
+    // Even a proven miss on the source side must still reach the GPU.
+    const WorldRetirements disjoint{0x8000,1}, alias{0x02000000u+102,1};
+    const auto &pages=g_visual_owners.retirement_pages;
+    assert(!pages.may_touch(WorldRetirementLookup{disjoint}));
+    post(0x8000,1,{7,81});
+    consume(1);
+    assert(gpu_calls==4 && gpu_batch.ranges().front().begin==0x8000);
+    assert(pages.may_touch(WorldRetirementLookup{alias}));
+    g_visual_owners.retire(WorldRetirementLookup{alias});
+    assert(g_visual_owners.actors.at({1,102}).state==new_registration);
+
+    // Replacing a resource under the same key retains conservative marks.
+    // The old release must leave the new motion alive.
+    publish(20,object_tag|0x10000);
+    publish(20,object_tag|0x20000);
+    publish(21,tag|0x30000);
+    publish(21,tag|0x40000);
+    const WorldRetirements prior{0x10000,1}, replacement{0x1ffff,2}, mesh{0x40000,1};
+    const auto motion=g_visual_owners.objects.at({1,20}).state;
+    g_visual_owners.retire(WorldRetirementLookup{prior});
+    assert(g_visual_owners.objects.at({1,20}).state==motion);
+    g_visual_owners.retire(WorldRetirementLookup{replacement});
+    assert(!g_visual_owners.objects.contains({1,20}) && g_visual_owners.models.contains({1,21}));
+    g_visual_owners.retire(WorldRetirementLookup{mesh});
+    assert(!g_visual_owners.models.contains({1,21}));
+
+    // Field and battle can share the low word but never a pose history.
+    const auto field=actor(0x50000,4,0), battle=actor(0x50000,4,12,true);
+    assert(field!=battle && sample(field,4*tick)==0 && sample(battle,4*tick)==12);
+    assert(g_visual_owners.actors.size()==3);
+    const WorldRetirements registration{0x50000,1};
+    g_visual_owners.retire(WorldRetirementLookup{registration});
+    assert(g_visual_owners.actors.size()==1 && g_visual_owners.actors.contains({1,102}));
+    assert(sample(battle,4*tick)==12);
+    g_visual_owners.current({7,5*tick},12);
+    assert(!pages.may_touch(WorldRetirementLookup{registration}));
+    publish(22,tag|0x60000);
+    const WorldRetirements after_reset{0x60000,1};
+    assert(pages.may_touch(WorldRetirementLookup{after_reset}));
+    g_visual_owners.current({8,0},11);
+    assert(!pages.may_touch(WorldRetirementLookup{after_reset}));
+    // Clearing all source owners must not suppress a timed GPU release.
+    post(0x60000,1,{8,91});
+    consume(1);
+    assert(gpu_calls==5 && gpu_batch.ranges().size()==1);
+    assert(gpu_batch.ranges().front().retired.epoch==8 && gpu_batch.ranges().front().retired.time_ns==91);
     std::puts("PASS visual owner retirement");
 }

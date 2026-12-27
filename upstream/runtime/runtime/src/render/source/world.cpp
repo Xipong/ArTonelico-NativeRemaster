@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "../world_retirement_pages.hpp"
 #include "picture.hpp"
 #include "queue_payload.hpp"
 #include "compact_payload.hpp"
@@ -108,10 +109,25 @@ struct VisualOwners {
     std::unordered_map<Key,Object,Hash> objects;
     std::unordered_map<Key,Actor,Hash> actors;
     std::unordered_map<Key,ModelRow,Hash> models;
+    // Current owners are discarded together at a scene/epoch boundary.
+    // Historical page coverage between boundaries is conservative; a false
+    // match only takes the existing exact walk.
+    WorldRetirementPages retirement_pages;
+    // Objects and HiP meshes retire by resource, not instance. Keep the
+    // address and its mark together, including replacements under a live key.
+    auto &resource_owner(auto &rows,const scene_source::WorldDraw &draw) {
+        auto [at,inserted]=rows.try_emplace(Key{draw.lifetime,draw.instance});
+        auto &entry=at->second;
+        if(inserted || entry.resource!=draw.resource) {
+            retirement_pages.mark(std::uint32_t(draw.resource));
+            entry.resource=draw.resource;
+        }
+        return entry;
+    }
     void current(scene_source::VisualTime time,std::uint64_t scene) {
         if(epoch==time.epoch && world==scene)return;
         epoch=time.epoch;world=scene;
-        objects.clear();actors.clear();models.clear();
+        objects.clear();actors.clear();models.clear();retirement_pages.clear();
     }
     static unsigned missing_fields(const scene_source::WorldDraw &source) {
         return source.visual && source.visual->object ?
@@ -143,8 +159,7 @@ struct VisualOwners {
             publish_model(source,run ? *run : single,captured,time);
             return;
         }
-        auto &entry=objects[{source.lifetime,source.instance}];
-        entry.resource=source.resource;
+        auto &entry=resource_owner(objects,source);
         const auto curve=entry.owner.publish(source,time,false,source.frame+1,fields);
         const auto &view=captured->camera;
         if(!entry.state || entry.state->object!=curve || entry.state->camera!=view)
@@ -161,7 +176,9 @@ struct VisualOwners {
         // Field registrations and battle slots have independent lifetimes.
         // Preserve the allocation in the low word for range retirement.
         const auto key=(std::uint64_t(battle)<<32)|std::uint32_t(first.resource);
-        auto &entry=actors[{first.lifetime,key}];
+        auto [at,inserted]=actors.try_emplace(Key{first.lifetime,key});
+        if(inserted)retirement_pages.mark(std::uint32_t(key));
+        auto &entry=at->second;
         if(!entry.state || entry.frame!=frame || entry.pose!=pose || entry.state->camera!=view_state->camera) {
             // Battle matrices already place the body in view space. A camera
             // cut cannot join these endpoints. Part tint is baked into the cel.
@@ -178,7 +195,7 @@ struct VisualOwners {
     }
     void publish_model(scene_source::WorldDraw &draw,ModelRun &run,const CameraView &view,
                        scene_source::VisualTime time) {
-        auto &row=models[{draw.lifetime,draw.instance}];
+        auto &row=resource_owner(models,draw);
         // Never join across a missing, retired or separately edited row.
         // Match resolved matrices (not joint IDs); a span can name a
         // different immutable joint. The batch owns one frame and camera.
@@ -197,10 +214,14 @@ struct VisualOwners {
                 scene_source::VisualWorldState{time,curve,{},view->camera,view->camera_updates});
             run.current=std::move(next);
         }
-        row={draw.resource,run.current};
+        row.motion=run.current;
         draw.visual=run.current->state;
     }
     void retire(const WorldRetirementLookup &lookup) {
+        // A scene can release many allocations without publishing any
+        // fallback curves. In that case even the page probe is unnecessary.
+        if(objects.empty() && models.empty() && actors.empty())return;
+        if(!retirement_pages.may_touch(lookup))return;
         const auto ranges=lookup.ordered().ranges();
         if(ranges.size()==1) {
             // Keep a single contiguous release on the old cheap range test.

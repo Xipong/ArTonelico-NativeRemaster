@@ -43,6 +43,13 @@ int main() {
     publish(20,199);
     assert(world.find({1,20})->second.resource==199);
     world.clear();
+    // A failed acquisition can leave just the default resource. It must
+    // retire at zero even if the instance belongs to a distant page.
+    world.admit({1,0x00100010u},nullptr);
+    const WorldRetirements zero{0,1};
+    world.retire(WorldRetirementLookup{zero});
+    assert(world.entries.empty() && !world.last);
+
     publish(0x00100010u,0x0020000fu);
     publish(0x00101010u,0x00201000u);
     // Disjoint page and aliased page both preserve these live entries.
@@ -56,6 +63,7 @@ int main() {
     }
     publish(0x00100010u,0x00400000u);
     WorldRetirements old{0x0020000fu,1};
+    assert(world.retirement_pages.may_touch(WorldRetirementLookup(old)));
     world.retire(WorldRetirementLookup(old));
     assert(world.find({1,0x00100010u})->second.resource==0x00400000u);
     // A range crosses a page boundary and hits only its actual owner.
