@@ -168,11 +168,15 @@ void roundtrip(unsigned pitch, unsigned before) {
     fixture::check(uninterrupted == fixture::pcm, "cold save/load is sample-exact, including loop/block prefix history");
 }
 void wet_and_rekey() {
+    // Route a voice only through the studio effect and check its actual audible tail.
+    configure(0x1001, 0, false, true);
+    spu::set_sequence_studio_reverb(0);
+    spu::set_sequence_reverb_depth(0, 0x3fff);
+    reg(0x188, 0); reg(0x190, 0);
+    fixture::advance(512);
+    fixture::check(std::ranges::any_of(fixture::pcm, [](auto v) { return v != 0; }),
+                   "Gaussian voices reach the PCM sink with dry routing disabled");
     configure(0x1001, 0, false, true); fixture::advance(7);
-    // Wet PCM still reaches production reverb input rings (rather than muting effects).
-    bool wet_nonzero = false;
-    for (unsigned n = 0; n != 32; ++n) wet_nonzero |= spu::ram()[0x1400 + 224 + n] != 0;
-    fixture::check(wet_nonzero, "Gaussian voices retain wet routing and active reverb input");
     reg(0x1a0, 1); reg(0x0a, 0x7fff); fixture::pcm.clear(); fixture::advance(1);
     const auto after_rekey = fixture::pcm;
     configure(0x1001, 0, false, true); fixture::advance(1);

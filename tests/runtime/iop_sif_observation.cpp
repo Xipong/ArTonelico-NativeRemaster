@@ -29,14 +29,14 @@ int main() {
     assert(sif::ee_read<std::uint8_t>(capture)==0x6a);
     assert(joins==1 && !deferred_ram::pending.load());
 
-    // Restore both kinds of endpoint and the original pending deadlines.
+    // Restore both kinds of endpoint and the original pending bind deadline and transfer IDs.
     using namespace ps2::sif;
     g_hle_servers[17]={[](auto...){return true;}};
     register_endpoint({123,19,0,66});
     register_endpoint({321,19,0,88});
     register_endpoint({123,19,0,77}); // retain priority on an in-place update
     g_iop_binds[42]={19,567,true};
-    g_boot_end=80;g_ee_dma_done=90;
+    g_iop_dma_id=80;g_ee_dma_id=90;
     constexpr auto client=0x100u, result=0x800u, pool=0x1000u;
     g_packets.base=pool;
     std::uint32_t record{};
@@ -50,7 +50,7 @@ int main() {
     active_host(17)->active=false;
     assert(!active_host(17));
     g_guest_servers.clear();g_iop_binds.clear();
-    g_boot_end=g_ee_dma_done=0;
+    g_iop_dma_id=g_ee_dma_id=0;
     g_packets={};
     state::Reader restored(saved.out.data(),saved.out.size());
     sif::state(restored);
@@ -63,7 +63,7 @@ int main() {
     register_endpoint({123,19,0,77});
     assert(!first_guest_server(20) && first_guest_server(19)->sd==321);
     assert(g_iop_binds.at(42).deadline==567 && g_iop_binds.at(42).reported);
-    assert(g_boot_end==80 && g_ee_dma_done==90);
+    assert(g_iop_dma_id==80 && g_ee_dma_id==90);
 
     // A stale client and an unaligned address must leave the ring full.
     iop::write32(client+4,0);

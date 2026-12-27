@@ -29,7 +29,6 @@ std::uint64_t graphics_interrupt_mask() { unexpected_boundary(); }
 void set_graphics_interrupt_mask(std::uint64_t) { unexpected_boundary(); }
 }
 namespace sif {
-int dma_stat(std::uint32_t) { unexpected_boundary(); }
 std::uint32_t set_dma(std::uint32_t, std::uint32_t) { unexpected_boundary(); }
 void packet_processed() { unexpected_boundary(); }
 void set_reg(std::uint32_t, std::uint32_t) { unexpected_boundary(); }

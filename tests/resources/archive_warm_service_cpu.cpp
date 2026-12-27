@@ -92,11 +92,6 @@ bool admit_warm=true;
 }
 
 namespace ps2 {
-void sync_iop() {}
-namespace iop::kernel {
-std::uint64_t now() {return 0;}
-std::uint64_t usec_to_cycles(std::uint64_t us) {return us;}
-}
 namespace disc {
 std::optional<ArchiveMember> archive_member(std::string_view name) {
     const auto found=std::ranges::find(names,name);

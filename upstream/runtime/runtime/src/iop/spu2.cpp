@@ -40,8 +40,7 @@ constexpr unsigned kBatch = 32;
 constexpr unsigned kInputFrames = 512;
 constexpr std::uint32_t kInputBase[2] = {0x2000u, 0x2400u};
 constexpr unsigned kSpuLine = 9;
-constexpr std::uint32_t kRingWords = 0x200;
-static_assert(kRingWords % kBatch == 0, "a batch must not straddle the ring end");
+static_assert(kInputFrames % kBatch == 0);
 
 using audio::voice_dsp::Envelope;
 using audio::voice_dsp::Phase;
@@ -206,50 +205,10 @@ Routing routing(const Core &k) {
 }
 
 // Adapted from exoteric33/ps2-native-recomp 82b8f2f8 (MIT; see upstream/runtime/LICENSE).
-// The noise generator, one per core, as the public PlayStation hardware documentation (nocash's psx-spx, "SPU Noise Generator")
-// describes the first PlayStation's: a 16-bit shift register that takes in one new bit (the inverted parity of bits 15, 12, 11 and 10)
-// each time a timer runs out; the timer counts down by 4..7 each sample and is reloaded with 0x20000 >> shift. The rate comes from the
-// core's attribute register, bits 8-9 (the step) and 10-13 (the shift). A voice whose bit is set in NON (0x184/0x186) plays the
-// register's value instead of its sound data (the data still runs on, for its loop and end flags), through its envelope and volumes.
-// GTA Vice City's sound driver times the chip at start-up by watching a quiet noise voice change the core's output ring (issue 100).
-// Its state lives in two unused words of the core's register array (0x3D0, 0x3D2/0x3D4), so a saved state needs nothing new.
-constexpr std::uint32_t kNoiseLevel = 0x3D0, kNoiseTimer = 0x3D2;
-void run_noise(Core &k, std::int16_t *out) {
-    const unsigned clock = (k.attr >> 8) & 0x3Fu, step = 4 + (clock & 3u), reload = 0x20000u >> (clock >> 2);
-    std::uint16_t level = k.regs[kNoiseLevel >> 1];
-    std::int32_t timer = static_cast<std::int32_t>(static_cast<std::uint32_t>(k.regs[kNoiseTimer >> 1]) | static_cast<std::uint32_t>(k.regs[(kNoiseTimer + 2) >> 1]) << 16);
-    if (timer > static_cast<std::int32_t>(reload)) timer = static_cast<std::int32_t>(reload);  // the rate was just made faster
-    const auto shift = [&level] {
-        const unsigned parity = ((level >> 15) ^ (level >> 12) ^ (level >> 11) ^ (level >> 10) ^ 1u) & 1u;
-        level = static_cast<std::uint16_t>(level << 1 | parity);
-    };
-    // Without a voice reading the waveform only the final register state is
-    // observable. With at most one reload per sample its deadline can advance
-    // a whole batch at once. Keep the hardware's double-reload rule for a
-    // fast clock or an explicitly negative timer.
-    if (!out && timer >= 0 && step <= reload) {
-        timer -= static_cast<std::int32_t>(kBatch * step);
-        while (timer < 0) {
-            shift();
-            timer += static_cast<std::int32_t>(reload);
-        }
-    } else {
-        for (unsigned n = 0; n < kBatch; ++n) {
-            timer -= static_cast<std::int32_t>(step);
-            if (timer < 0) {
-                shift();
-                timer += static_cast<std::int32_t>(reload);
-                if (timer < 0) timer += static_cast<std::int32_t>(reload);
-            }
-            if (out) out[n] = static_cast<std::int16_t>(level);
-        }
-    }
-    k.regs[kNoiseLevel >> 1] = level;
-    k.regs[kNoiseTimer >> 1] = static_cast<std::uint16_t>(timer);
-    k.regs[(kNoiseTimer + 2) >> 1] = static_cast<std::uint16_t>(static_cast<std::uint32_t>(timer) >> 16);
-}
-
-void render_voice(Voice &v, unsigned voice, const Routing &route, std::int32_t (*dry)[2], std::int32_t (*wet)[2], std::int16_t *raw, const std::int16_t *noise) {
+// Retail libsd clears NON on both cores (+0x18e0..18ec). The remaining
+// CRI movie driver imports neither SetSwitch nor SetAddr; sequence voices
+// reach the native dry/wet buses directly. No noise oscillator is needed.
+void render_voice(Voice &v, unsigned voice, const Routing &route, std::int32_t (*dry)[2], std::int32_t (*wet)[2]) {
     const std::uint32_t bit = 1u << voice;
     const std::uint32_t step = std::min<std::uint32_t>(v.pitch, 0x3FFFu);
     const bool sweep_l = v.voll & 0x8000u, sweep_r = v.volr & 0x8000u;
@@ -258,7 +217,7 @@ void render_voice(Voice &v, unsigned voice, const Routing &route, std::int32_t (
     std::uint32_t position = v.position;
     for (unsigned n = 0; n < kBatch; ++n) {
         if (v.phase == kOff) break;
-        const std::int32_t sample = noise ? noise[n] : audio::voice_dsp::gaussian_sample(samples, v.history, position);
+        const std::int32_t sample = audio::voice_dsp::gaussian_sample(samples, v.history, position);
         position += step;
         while ((position >> 12) >= 28) {
             position -= 28u << 12;
@@ -278,7 +237,6 @@ void render_voice(Voice &v, unsigned voice, const Routing &route, std::int32_t (
         }
         audio::voice_dsp::update_envelope(v.env, v.phase, v.adsr1, v.adsr2);
         const std::int32_t out = sample * v.env.level >> 15;
-        if (raw) raw[n] = clamp16(out);
         // the volume sweeps step once per sample whatever the voice is sent to
         const std::int32_t l = out * (sweep_l ? volume(v.voll, v.vol[0]) : fixed_l) >> 15;
         const std::int32_t r = out * (sweep_r ? volume(v.volr, v.vol[1]) : fixed_r) >> 15;
@@ -323,21 +281,15 @@ void feed_chunk(int core, Transfer &t) {
         const auto *left = src + copied * 2;
         const auto *right = src + chunk / 2 + copied * 2;
         audio::native_pcm::interleave(left, right, count, k.input + slot);
-        // Compatibility-visible planar rings receive the same owned span,
-        // before input_count or DMA completion makes it available to use.
-        std::memcpy(g_ram.data() + kInputBase[core] + slot, left, count * 2);
-        std::memcpy(g_ram.data() + kInputBase[core] + 0x200 + slot, right, count * 2);
         copied += count;
     }
     k.input_count += frames;
     audio_clock::accepted(core,frames,k.input_count,kernel::now());
     t.madr += chunk;
     t.bytes -= chunk;
-    // The channel's address register moves on with each piece the chip takes in, as on the console, where the chip asks for the
-    // next piece each time 256 samples of its input buffer have played. Drivers read it to see how far a looping stream has got
-    // (libsd's BlockTransStatus); GTA Vice City's sound driver times the chip with it at start-up (issue 100). Only the
-    // newest transfer shows there: an older one still queued ahead of it is not what the register holds.
-    if (t.channel >= 0 && k.transfers.size() == 1) hw::dma_progress(static_cast<unsigned>(t.channel), t.madr);
+    // CRI_ADXI +0x5320 reads BlockTransStatus, then shifts by 24 at
+    // +0x5328. Only libsd's bank index matters. The private cursor above
+    // feeds the next chunk; DMA completion advances the guest bank.
 }
 
 void feed_input(int core) {
@@ -350,12 +302,12 @@ void feed_input(int core) {
         const int channel = t.channel;
         k.transfers.pop_front();
         if (channel >= 0)
-            kernel::schedule(kernel::now() + 32, kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
+            kernel::schedule(kernel::now(), kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
     }
 }
 
 void render_input(int core, const Routing &route, std::int32_t *dry, std::int32_t *wet,
-                  std::int16_t &raw_l, std::int16_t &raw_r, const std::int32_t *stream = nullptr) {
+                  const std::int32_t *stream = nullptr) {
     Core &k = g_cores[core];
     if (!k.input_count && !stream) return;
     std::int32_t left = stream ? stream[0] : 0, right = stream ? stream[1] : 0;
@@ -369,8 +321,8 @@ void render_input(int core, const Routing &route, std::int32_t *dry, std::int32_
     }
     // The retail CRI bus saturates its 32-bit stream sum symmetrically before
     // it sends PCM16 to BVol. Apply the same bounds when adding native cues.
-    raw_l = static_cast<std::int16_t>(stream ? std::clamp(left, -32767, 32767) : left);
-    raw_r = static_cast<std::int16_t>(stream ? std::clamp(right, -32767, 32767) : right);
+    const auto raw_l = static_cast<std::int16_t>(stream ? std::clamp(left, -32767, 32767) : left);
+    const auto raw_r = static_cast<std::int16_t>(stream ? std::clamp(right, -32767, 32767) : right);
     const std::int32_t l = raw_l * static_cast<std::int16_t>(k.bvol[0]) >> 15;
     const std::int32_t r = raw_r * static_cast<std::int16_t>(k.bvol[1]) >> 15;
     dry[0] += l;
@@ -384,11 +336,10 @@ void render_input(int core, const Routing &route, std::int32_t *dry, std::int32_
 // not a second decoder/sink. SSE2 is baseline on the x64 production target;
 // other targets, short tails and interrupt-bearing spans keep render_input.
 void render_inputs(int core, const Routing &route, std::int32_t (*dry)[2], std::int32_t (*wet)[2],
-                   std::int16_t *raw_l, std::int16_t *raw_r, const std::int32_t (*stream)[2] = nullptr) {
-    std::int16_t unused[2];
+                   const std::int32_t (*stream)[2] = nullptr) {
     if (stream) {
         for (unsigned n = 0; n < kBatch; ++n)
-            render_input(core, route, dry[n], wet[n], unused[0], unused[1], stream[n]);
+            render_input(core, route, dry[n], wet[n], stream[n]);
         return;
     }
     Core &k = g_cores[core];
@@ -426,17 +377,13 @@ void render_inputs(int core, const Routing &route, std::int32_t (*dry)[2], std::
                 _mm_storeu_si128(echo, _mm_add_epi32(_mm_loadu_si128(echo), _mm_and_si128(scaled[pair], mask)));
             }
         }
-        for (unsigned i = 0; i < 4; ++i) {
-            if (raw_l) raw_l[n + i] = k.input[slot + i][0];
-            if (raw_r) raw_r[n + i] = k.input[slot + i][1];
-        }
         k.input_read = (slot + 4) % kInputFrames;
         k.input_count -= 4;
         n += 4;
     }
 #endif
     for (; n < frames; ++n)
-        render_input(core, route, dry[n], wet[n], raw_l ? raw_l[n] : unused[0], raw_r ? raw_r[n] : unused[1]);
+        render_input(core, route, dry[n], wet[n]);
 }
 
 std::int32_t master(std::uint16_t reg) { return reg & 0x8000u ? 0x7FFF : static_cast<std::int16_t>(reg << 1); }
@@ -564,25 +511,14 @@ void run_reverb(Core &k, std::uint64_t step_base, const std::int32_t (*in)[2], s
     }
 }
 
-// Each core streams every sample into fixed rings in SPU RAM, per core c at c*0x800: input L/R (core 1's input is core 0's
-// output), voice 1, voice 3; at 0x1000+c*0x800: dry L/R, wet L/R. Those writes trip IRQA, and some games (Burnout 3:
-// IRQA 0x400) use that as their audio clock. One range check per ring per batch keeps it cheap.
-void write_rings(int core, const std::int16_t (*rings)[kBatch]) {
-    const auto pos = static_cast<std::uint32_t>(g_next_tick / (kBatch * kCyclesPerSample) % (kRingWords / kBatch) * kBatch);
-    for (std::uint32_t r = 0; r < 8; ++r) {
-        const std::uint32_t at = (r < 4 ? 0u : 0x1000u) + core * 0x800u + (r & 3u) * kRingWords + pos;
-        std::memcpy(g_ram.data() + at, rings[r], sizeof rings[r]);
-        check_irq(at, kBatch);
-    }
-}
-
+// CRI consumes stream banks and DMA completion, never the SPU diagnostic
+// output rings. Keep the two cores in wide buses until the final PCM sink.
 void tick() {
     const cost::Timer time_it(cost::kSpuTick);
     const bool capture_audio=audio_clock::enabled();
     const auto input_before=capture_audio?std::array<std::uint64_t,2>{g_cores[0].input_count,g_cores[1].input_count}:std::array<std::uint64_t,2>{};
     std::int16_t out[kBatch * 2];
     std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {};
-    std::int16_t rings[2][8][kBatch] = {};
     std::int32_t stream[kBatch][2]{};
     const bool stream_present = g_native_stream_input && g_native_stream_input(stream, kBatch);
     if (g_native_sequence_input)
@@ -592,9 +528,6 @@ void tick() {
     for (int c = 0; c < 2; ++c) {
         Core &core = g_cores[c];
         const Routing route = routing(core);
-        std::int16_t noise[kBatch];
-        const std::uint32_t non = core.regs[0x184 >> 1] | static_cast<std::uint32_t>(core.regs[0x186 >> 1] & 0xFFu) << 16;
-        run_noise(core, (non & core.active_voices) ? noise : nullptr);
         for (auto voices = core.active_voices; voices; voices &= voices - 1) {
             const auto i = std::countr_zero(voices);
             Voice &v = core.voices[i];
@@ -602,23 +535,15 @@ void tick() {
                 ++active;
                 ++phases[v.phase];
             }
-            render_voice(v, static_cast<unsigned>(i), route, sum[c], wet[c], i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr,
-                         (non >> i) & 1u ? noise : nullptr);
+            render_voice(v, static_cast<unsigned>(i), route, sum[c], wet[c]);
             if (v.phase == kOff) core.active_voices &= ~(1u << i);
         }
-        for (unsigned n = 0; n < kBatch; ++n) {
-            rings[c][4][n] = clamp16(sum[c][n][0]);
-            rings[c][5][n] = clamp16(sum[c][n][1]);
-        }
-        render_inputs(c, route, sum[c], wet[c], c ? nullptr : rings[0][0], c ? nullptr : rings[0][1],
-                      c && stream_present ? stream : nullptr);
+        render_inputs(c, route, sum[c], wet[c], c && stream_present ? stream : nullptr);
         if (route.reverb) {
             std::int32_t echo[kBatch][2];
             run_reverb(core, g_next_tick / (2 * kCyclesPerSample), wet[c], echo, g_reverb_history[c]);
             const auto left = master(core.evol[0]), right = master(core.evol[1]);
             for (unsigned n = 0; n < kBatch; ++n) {
-                rings[c][6][n] = clamp16(wet[c][n][0]);
-                rings[c][7][n] = clamp16(wet[c][n][1]);
                 sum[c][n][0] += scale15(echo[n][0], left);
                 sum[c][n][1] += scale15(echo[n][1], right);
             }
@@ -628,17 +553,12 @@ void tick() {
     const auto left1 = master(g_cores[1].mvol[0]), right1 = master(g_cores[1].mvol[1]);
     for (unsigned n = 0; n < kBatch; ++n) {
         audio::native_pcm::StereoMixer mix;
-        // Only the diagnostic ring clips core 0 before summation.
-        const auto ring = mix.add(sum[0][n][0], sum[0][n][1], left0, right0).pcm16();
-        rings[1][0][n] = ring[0];
-        rings[1][1][n] = ring[1];
+        mix.add(sum[0][n][0], sum[0][n][1], left0, right0);
         mix.add(sum[1][n][0], sum[1][n][1], left1, right1);
         const auto pcm = mix.pcm16();
         out[n * 2] = pcm[0];
         out[n * 2 + 1] = pcm[1];
     }
-    write_rings(0, rings[0]);
-    write_rings(1, rings[1]);
     if (count && ++ticks % 15000 == 0)
         std::fprintf(stderr, "[spu2] %.1f voices per batch (attack %.1f decay %.1f sustain %.1f release %.1f)\n", static_cast<double>(active) / ticks,
                      static_cast<double>(phases[1]) / ticks, static_cast<double>(phases[2]) / ticks, static_cast<double>(phases[3]) / ticks, static_cast<double>(phases[4]) / ticks);
@@ -902,15 +822,9 @@ void write(std::uint32_t a, std::uint32_t v, unsigned size) {
 
 namespace {
 
-// A stream starts into an empty input buffer (the first block, or the first after the game turned ADMA off, which empties it). On the
-// console the input buffer is a ring of 512 samples that the chip reads at the same position as it writes its output rings, and it asks
-// for the next piece each time it has played half of it, so a piece only ever goes into the half that is not playing. The first piece
-// therefore plays from the next half boundary on, and every later one comes in exactly as a half ends, in step with the output rings.
-// Here the buffer is a queue: start it at the ring position the next batch plays, with silence up to that boundary. A driver that times
-// the chip with the stream (GTA Vice City's sound driver at start-up, issue 100) sees the pieces come at the moments it expects.
-static_assert(kInputFrames == kRingWords, "the input buffer runs in step with the output rings");
+// Begin a new CRI stream at the next 256-frame half-buffer boundary.
 void align_input(Core &k) {
-    const auto pos = static_cast<unsigned>(g_next_tick / (kBatch * kCyclesPerSample) % (kRingWords / kBatch) * kBatch);
+    const auto pos = static_cast<unsigned>(g_next_tick / (kBatch * kCyclesPerSample) % (kInputFrames / kBatch) * kBatch);
     const unsigned silence = kInputFrames / 2 - pos % (kInputFrames / 2);
     k.input_read = pos;
     for (unsigned i = 0; i < silence; ++i) k.input[(pos + i) % kInputFrames][0] = k.input[(pos + i) % kInputFrames][1] = 0;
@@ -952,7 +866,7 @@ void dma(int core, std::uint32_t madr, std::uint32_t words, bool to_spu, int cha
         iop_offset = (iop_offset + count) & (iop::kRamSize - 1);
     }
     k.tsa = static_cast<std::uint32_t>(k.tsa + halfwords) & kRamMask;
-    if (channel >= 0) kernel::schedule(kernel::now() + 64 + words / 4, kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
+    if (channel >= 0) kernel::schedule(kernel::now(), kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
 }
 
 // The game stopped the DMA channel of the core (the start bit written as 0): the auto-DMA blocks that were still waiting to go into the

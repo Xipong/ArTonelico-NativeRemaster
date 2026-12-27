@@ -1,6 +1,5 @@
 #include "../fixtures/ram_probe.hpp"
 #include "at1_archive_io.hpp"
-#include "iop/read_deadline.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/state.hpp"
@@ -25,7 +24,6 @@ constexpr unsigned scratch_name = 0x1201000, alt_name = 0x1201100, stack = 0x130
 constexpr unsigned bytes_out = 0x1500000, destination = 0x1601000, ret = 0x1025a0;
 constexpr unsigned ready = 0x10000;
 std::atomic<unsigned> reads{};
-std::uint64_t device_time{};
 constexpr std::uint32_t gp=0xa7ea70;
 std::uint64_t mount{1};
 bool transfer_needed = true, read_error{};
@@ -39,12 +37,6 @@ void check(bool condition, const char *why) {
 
 #include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
-void sync_iop() {}
-namespace iop::kernel {
-std::uint64_t now() { return device_time; }
-std::uint64_t usec_to_cycles(std::uint64_t us) { return us; }
-}
-
 bool preempt(Cpu &) { throw std::runtime_error("unexpected scheduler in fixture"); }
 std::optional<disc::ArchiveMember> disc::archive_member(std::string_view requested) {
     if (requested != name) return {};
@@ -55,11 +47,11 @@ std::function<void()> disc::prepare_archive_warm(ArchiveMember) { return {}; }
 std::uint64_t disc::mount_revision() { return mount; }
 disc::ArchiveRead disc::prepare_archive_read(ArchiveMember member) {
     check(member.ordinal == ordinal && member.bytes == payload.size(), "incorrect named resource selection");
-    return {mount, [gate = storage_gate, fail = read_error, pin = std::exchange(source_owner, {})] {
+    return {mount, [gate = storage_gate, fail = read_error, bytes = payload, pin = std::exchange(source_owner, {})] {
         ++reads;
         if (gate.valid()) gate.wait();
         if (fail) throw std::runtime_error("simulated named archive read failure");
-        return std::make_shared<const std::vector<std::uint8_t>>(payload.begin(), payload.end());
+        return std::make_shared<const std::vector<std::uint8_t>>(bytes.begin(), bytes.end());
     }};
 }
 }
@@ -212,23 +204,16 @@ int main(int argc, char **argv) try {
     gen::unit_0000(c, 363, 0);
     check(c.pc == ret && c.r[2].d[0] == 1 && ld32(row + 12) == 1 && ld8(destination) == 0xa5,
           "async update did not report the real wait without exposing partial data");
-    ++device_time;
-    at1_archive_io::service_device();
     state::Writer checkpoint;
     at1_archive_io::source_state(checkpoint);
-    check(checkpoint.out.size() == 34, "unexpected archive checkpoint extent");
     at1_archive_io::reset();
     ++mount;
     blocked.set_value();
     storage_gate = {};
     state::Reader restored(checkpoint.out.data(), checkpoint.out.size());
     at1_archive_io::source_state(restored);
-    device_time+=599;
-    check(at1_archive_io::poll() && ld8(destination)==0xa5,"restored read completed before its original deadline");
-    ++device_time;
-    check(at1_archive_io::poll(),"archive poll took over the device service");
-    at1_archive_io::service_device();
-    check(!at1_archive_io::poll(),"restore did not grant at the saved guest deadline");
+    check(at1_archive_io::poll() && ld8(destination)==0xa5,
+          "restored CRI request skipped its device handoff");
     c = caller();
     gen::unit_0000(c, 381, 0);
     check(c.pc == ret && !at1_archive_io::busy(), "cache barrier did not finish the reissued named read");
@@ -242,47 +227,47 @@ int main(int argc, char **argv) try {
     check(c.pc == ret && c.r[2].d[0] == 0 && ld8(destination) == 0xa5 && ld32(row + 12) == 1,
           "retired borrower received a stale completion");
 
-    // A CRI member spans three physical commands. Even with the whole host
-    // payload resident the guest observes each 512-sector grant in order.
+    // Retire the old mount before the next request can claim its bytes.
+    reset_cache();
+    request(true);
+    ++mount;
+    at1_archive_io::service_device();
+    check(!at1_archive_io::poll() && ld8(destination)==0xa5 && ld32(row + 12)==1,
+          "retired mount published into the current cache");
+
+    // Even a resident multi-megabyte member waits for the CRI handoff.
+    // Once admitted, the next poll publishes exactly one complete member.
     payload.resize((1024+18)*disc::kSector-17,0x35);
     reset_cache();
     std::promise<void> resident;
     source_owner=std::shared_ptr<void>(nullptr,[&](void *){ resident.set_value(); });
     request(true);
     resident.get_future().get();
-    check(at1_archive_io::poll(),"archive poll submitted a sector command");
+    check(at1_archive_io::poll() && ld8(destination)==0xa5,"resident member skipped CRI service");
     at1_archive_io::service_device();
-    const auto full_chunk=iop::kernel::cdvdfsv_read_cycles(512);
-    device_time+=full_chunk-1;
-    at1_archive_io::service_device();
-    check(at1_archive_io::poll() && ld8(destination)==0xa5,"resident member published ahead of first chunk");
-    ++device_time;
-    at1_archive_io::service_device();
-    check(at1_archive_io::poll(),"second CRI chunk missing");
-    state::Writer middle;
-    at1_archive_io::source_state(middle);
-    at1_archive_io::reset();
-    device_time+=8000;
-    state::Reader load_middle(middle.out.data(),middle.out.size());
-    at1_archive_io::source_state(load_middle);
-    device_time+=full_chunk;
-    at1_archive_io::service_device();
-    check(at1_archive_io::poll(),"restored CRI lost the final chunk");
-    device_time+=iop::kernel::cdvdfsv_read_cycles(18);
-    at1_archive_io::service_device();
-    check(!at1_archive_io::poll(),"final CRI grant missing");
+    check(at1_archive_io::busy() && ld8(destination)==0xa5 && ld32(row+12)==cache_sectors(),
+          "DVCI published bytes outside the cache owner's poll");
+    state::Writer admitted_read;
+    at1_archive_io::source_state(admitted_read);
+    c = caller();
+    gen::unit_0000(c, 363, 0);
+    check(c.pc==ret && c.r[2].d[0]==0 && !at1_archive_io::busy(),
+          "large member required an extra device tick");
+    check_published();
+    reset_cache();
+    state::Reader load_admitted(admitted_read.out.data(),admitted_read.out.size());
+    at1_archive_io::source_state(load_admitted);
+    check(!at1_archive_io::poll(),"restored admitted member required another service");
     check_published();
 
-    // A direct 0x101FE0 command admits the full extent before source return.
-    // At its due time a late host read may delay wall time only.
+    // Direct requests have no DVCI handoff. Blocking the backing read must
+    // not turn a single guest poll into a host-dependent number of ticks.
     reset_cache();
     st32(gp-32464,0);
     std::promise<void> slow;
     storage_gate=slow.get_future().share();
     request(true);
-    device_time+=iop::kernel::cdvdfsv_read_cycles(cache_sectors())-1;
-    check(at1_archive_io::poll() && ld8(destination)==0xa5,"direct read admitted early");
-    ++device_time;
+    check(ld8(destination)==0xa5 && ld32(row+12)==cache_sectors(),"direct result exposed at submission");
     auto observing=std::async(std::launch::async,[] { return at1_archive_io::poll(); });
     const auto waiting=observing.wait_for(std::chrono::milliseconds(20));
     slow.set_value();

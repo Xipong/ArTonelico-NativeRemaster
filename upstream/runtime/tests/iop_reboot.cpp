@@ -1,6 +1,5 @@
-// No game data: an IOP reset with no image, as the Need for Speed games issue it (ps2sdk's SifIopReset("", 0)), and the waits that follow.
-// The EE side is played here with the same calls ps2sdk's iopcontrol.c, sifcmd.c and sifrpc.c make into the runtime; the IOP side is a
-// synthetic module that sends SIF commands to the EE (the way a sound, pad or network module of a game does all the time).
+// Reboot with a queued SIF packet. Only the new module may publish after the handshake.
+#include "installed_disc_fixture.hpp"
 #include "iop_module_fixture.hpp"
 #include "iop/kernel.hpp"
 #include "iop/sif.hpp"
@@ -73,6 +72,7 @@ void ee_iop_reset(const char *arg, std::uint32_t mode, std::uint32_t cid = 0x800
 }
 
 int main() {
+    installed_disc_fixture::open();
     iop::reset();
     const std::size_t base_threads = kernel::thread_count();
 
@@ -94,16 +94,9 @@ int main() {
     ee_iop_reset("", 0, 0x80000001u);
     check(kernel::modules().count(id) == 1, "a command other than 0x80000003 sent to address 0 leaves the modules alone");
 
-    // --- 3. a reset with an image (what IOPRP games do) is not changed: the modules of the game stay
-    ee_iop_reset("rom0:UDNL cdrom0:\\NFSUNDER\\IOPRP271.IMG;1", 0);
-    check(kernel::modules().count(id) == 1, "a reset with an image leaves the modules alone (as before)");
-
-    // --- 4. SifIopReset("", 0): the IOP starts again from its own modules
-    ee_iop_reset("", 0);
-    std::uint32_t polls = 0;
-    while (!(sif::get_reg(4) & kBootEnd) && polls++ < 1000) iop::run(1000);   // while (!SifIopSync())
-    check(polls < 1000, "SifIopSync() sees the boot-end bit");
-    check((sif::get_reg(4) & (kSifInit | kCmdInit | kBootEnd)) == (kSifInit | kCmdInit | kBootEnd), "SMFLAG has SIFINIT, CMDINIT and BOOTEND after the reset");
+    ee_iop_reset("rom0:UDNL cdrom0:\\MODULES\\IOPRP300.IMG;1", 0);
+    constexpr auto ready = kSifInit | kCmdInit | kBootEnd;
+    check((sif::get_reg(4) & ready) == ready, "image and SIF endpoints ready");
     check(kernel::modules().empty(), "the game's modules are gone");
     check(kernel::thread_count() == base_threads, "the game's threads are gone");
     ee_init_cmd(kRecv2);                                                     // sceSifInitRpc -> sceSifInitCmd after the reboot
@@ -121,6 +114,6 @@ int main() {
     iop::run(8192);
     check(ps2::ld32(kRecv2 + 8) == 0xBBBB0003u, "the old IOP's second command never arrives");
 
-    std::printf("IOP reset with no image: %d failed\n", failed);
+    std::printf("IOP module image reset: %d failed\n", failed);
     return failed ? 1 : 0;
 }

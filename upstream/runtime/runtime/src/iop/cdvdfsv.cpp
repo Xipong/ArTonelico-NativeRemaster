@@ -102,7 +102,8 @@ void read_to_ee(const Job &job) {
 }
 
 void schedule_read(const Job &job) {
-    schedule(now() + cdvdfsv_read_cycles(job.b),job);
+    // Publish at the next unmasked IOP dispatch, after the read has been submitted.
+    schedule(now(), job);
     if(job.d) stage_disc_read(job,at1_movie_read_source::source(job.d,job.a,job.b,job.c));
     else stage_disc_read(job);
 }
@@ -119,7 +120,6 @@ void install_cdvdfsv() {
         read_to_ee(j);
         sif::complete_call(0x80000595u);
     });
-    register_job(kJobFsvComplete, [](const Job &) { sif::complete_call(0x80000595u); });
     register_job(kJobFsvIopRead, [](const Job &j) {
         complete_iop_disc_read(j);
         sif::complete_call(0x80000595u);
@@ -169,9 +169,7 @@ void install_cdvdfsv() {
             return false;
         case 0x04: set_ee32(ret, 1); return true;
         case 0x05: return true;
-        case 0x08:
-            schedule(now() + cdvdfsv_read_cycles(0), Job{kJobFsvComplete});
-            return false;
+        case 0x08: return true;  // seek has no outstanding work on an installed file
         case 0x09: {
             const std::uint32_t cmd = ee32(args + 12);
             if (g_trace_hle) std::fprintf(stderr, "[cdvdfsv] stream cmd %u (pos %u)\n", cmd, g_stream_pos);
