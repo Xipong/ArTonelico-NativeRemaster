@@ -64,6 +64,7 @@ inline bool switch_pending() {
                      : (g_slice_shortened || (g_switch && preemption_allowed()));
 }
 
+inline constexpr std::int64_t kSlice = 512;
 std::uint64_t now();
 std::uint64_t usec_to_cycles(std::uint64_t usec);
 enum JobKind : std::uint32_t {
@@ -94,6 +95,7 @@ std::vector<Job> scheduled_movie_reads();
 void stage_disc_read(const Job &job);
 void stage_disc_read(const Job &job, disc::NativeRead source);
 void discard_disc_read(const Job &job);
+bool movie_read_ready(const Job &job);
 std::unique_ptr<std::uint8_t[]> await_disc_read(const Job &job);
 std::uint32_t iop_disc_sector_count(const char *what, std::uint32_t dst, std::uint32_t count);
 void complete_iop_disc_read(const Job &job);

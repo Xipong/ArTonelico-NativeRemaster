@@ -256,24 +256,38 @@ int main(int argc, char **argv) try {
     check_published();
     reset_cache();
     state::Reader load_admitted(admitted_read.out.data(),admitted_read.out.size());
+    std::promise<void> reloaded;
+    source_owner=std::shared_ptr<void>(nullptr,[&](void *){ reloaded.set_value(); });
     at1_archive_io::source_state(load_admitted);
+    reloaded.get_future().get();
     check(!at1_archive_io::poll(),"restored admitted member required another service");
     check_published();
 
-    // Direct requests have no DVCI handoff. Blocking the backing read must
-    // not turn a single guest poll into a host-dependent number of ticks.
-    reset_cache();
-    st32(gp-32464,0);
-    std::promise<void> slow;
-    storage_gate=slow.get_future().share();
-    request(true);
-    check(ld8(destination)==0xa5 && ld32(row+12)==cache_sectors(),"direct result exposed at submission");
-    auto observing=std::async(std::launch::async,[] { return at1_archive_io::poll(); });
-    const auto waiting=observing.wait_for(std::chrono::milliseconds(20));
-    slow.set_value();
-    check(!observing.get() && waiting==std::future_status::timeout,"host delay changed guest completion");
-    check_published();
-    storage_gate={};
+    // A cold direct read and a CRI read after its grant must both return
+    // busy from the retail poll. The second poll needs no new device tick.
+    for (bool cri : {false, true}) {
+        reset_cache();
+        st32(gp-32464,cri);
+        std::promise<void> slow, completed;
+        storage_gate=slow.get_future().share();
+        source_owner=std::shared_ptr<void>(nullptr,[&](void *){ completed.set_value(); });
+        request(true);
+        if (cri) at1_archive_io::service_device();
+        auto observing=std::async(std::launch::async,[] {
+            auto cpu = caller();
+            gen::unit_0000(cpu, 363, 0);
+            return cpu.pc==ret && cpu.r[2].d[0]==1 && at1_archive_io::busy() &&
+                   ld8(destination)==0xa5 && ld32(row+12)==cache_sectors();
+        });
+        const auto status=observing.wait_for(std::chrono::seconds(2));
+        slow.set_value();
+        const bool busy=observing.get();
+        completed.get_future().get();
+        storage_gate={};
+        check(status==std::future_status::ready && busy,"cold archive poll waited or exposed bytes");
+        check(!at1_archive_io::poll() && !at1_archive_io::busy(),"ready member missed next poll");
+        check_published();
+    }
 
     payload.resize(7);
     reset_cache();

@@ -198,10 +198,9 @@ bool finish(bool block) {
         reset();
         return false;
     }
-    if (!block && pending->awaiting_service) return true;
-
-    // Join the real read here. Sampling worker readiness to choose a later
-    // poll would make the replay frame depend on filesystem and thread timing.
+    // Only the explicit cache barrier needs bytes now. Keep the borrower
+    // live across a cold poll so remount and slot reuse are checked again.
+    if (!block && (pending->awaiting_service || !disc::read_ready(pending->result))) return true;
 
     const auto member = pending->target.member;
     auto result = std::move(pending->result);

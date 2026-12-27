@@ -67,7 +67,7 @@ std::uint32_t stream_full() {
     return (g_stream_banks - 1) * (g_stream_buffer / g_stream_banks);
 }
 
-void read_to_ee(const Job &job) {
+bool read_to_ee(const Job &job) {
     const std::uint32_t at = job.c & (ps2::kRamSize - 1);
     const auto bytes = static_cast<std::size_t>(job.b) * disc::kSector;
     const auto admitted = std::min<std::size_t>(bytes, ps2::kRamSize - at);
@@ -75,17 +75,18 @@ void read_to_ee(const Job &job) {
         if (offset < admitted) copy_to_ram(at + static_cast<std::uint32_t>(offset), data, std::min(n, admitted - offset));
     };
     if(job.d) {
-        auto source=at1_movie_read_source::source(job.d,job.a,job.b,job.c);
-        if(!source.read) {
+        const auto *owner=at1_movie_read_source::owner(job.d,job.a,job.b,job.c);
+        if(!owner) {
             discard_disc_read(job);
             if(!at1_movie_read_source::canceled(job.d))set_disc_error(0x30);
         } else if(bytes) {
+            if (!movie_read_ready(job)) return false;
             std::unique_ptr<std::uint8_t[]> data;
             try {
                 data=await_disc_read(job);
                 if(!data) {
                     data=std::make_unique_for_overwrite<std::uint8_t[]>(bytes);
-                    source.read(data.get());
+                    at1_movie_read_source::source(*owner,job.a,job.b).read(data.get());
                 }
             } catch(const std::exception &) {
                 data.reset();
@@ -94,18 +95,20 @@ void read_to_ee(const Job &job) {
             if(data)publish(0,data.get(),bytes);
         }
         at1_movie_read_source::finish(job.d);
-        return;
+        return true;
     }
     if (auto data=await_disc_read(job)) publish(0,data.get(),bytes);
     else if (bytes)
         disc::read_sectors(job.a, job.b, publish);
+    return true;
 }
 
 void schedule_read(const Job &job) {
-    // Publish at the next unmasked IOP dispatch, after the read has been submitted.
+    // First check at the next unmasked IOP dispatch.
     schedule(now(), job);
-    if(job.d) stage_disc_read(job,at1_movie_read_source::source(job.d,job.a,job.b,job.c));
-    else stage_disc_read(job);
+    if (!job.d) return stage_disc_read(job);
+    if (const auto *owner=at1_movie_read_source::owner(job.d,job.a,job.b,job.c))
+        stage_disc_read(job,at1_movie_read_source::source(*owner,job.a,job.b));
 }
 
 }
@@ -116,8 +119,13 @@ void install_cdvdfsv() {
     g_stream_buffer = 0;
     g_stream_banks = 0;
     register_job(kJobFsvRead, [](const Job &j) {
+        if (!read_to_ee(j)) {
+            // consume_through drains all jobs due now. Yield one IOP slice
+            // before rechecking this same grant, without rereading or ACKing.
+            schedule(now() + kSlice, j);
+            return;
+        }
         if (g_trace_hle) std::fprintf(stderr, "[cdvdfsv] stream write lsn %u count %u to 0x%08X\n", j.a, j.b, j.c);
-        read_to_ee(j);
         sif::complete_call(0x80000595u);
     });
     register_job(kJobFsvIopRead, [](const Job &j) {

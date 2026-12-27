@@ -124,6 +124,25 @@ void replay_input(const char *path) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && std::string_view(argv[1]) == "read-polls") {
+        std::promise<void> pending, done;
+        auto cold = pending.get_future(), warm = done.get_future();
+        done.set_value();
+        quick::record_start(argv[2], {}, quick::CardAt::own);
+        latch_pads_now();
+        assert(!disc::read_ready(cold) && !disc::read_ready(cold));
+        assert(disc::read_ready(warm));
+        assert(!disc::read_ready(cold));
+        quick::record_stop();
+        assert(disc::read_ready(warm) && !disc::read_ready(cold));
+        g_options.replay_path = argv[2];
+        assert(replay_begin());
+        // Reverse host readiness. The replay still sees the recorded polls.
+        assert(!disc::read_ready(warm) && !disc::read_ready(warm));
+        assert(disc::read_ready(cold));
+        assert(!disc::read_ready(warm) && disc::read_ready(cold));
+        return 0;
+    }
     assert(argc == 2);
     live_input();
     reset_native_input();

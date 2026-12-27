@@ -38,7 +38,6 @@ constexpr std::uint32_t kKernelBase = 0x00001000u;
 constexpr std::uint32_t kUserBase = 0x00020000u;
 constexpr std::uint32_t kInterruptStack = 0x0001F000u;
 constexpr int kDefaultModulePriority = 8;
-constexpr std::int64_t kSlice = 512;
 
 // Only the outer execute() advances the IOP clock. A nested HLE call can
 // schedule work for this slice, but must first return its guest result.

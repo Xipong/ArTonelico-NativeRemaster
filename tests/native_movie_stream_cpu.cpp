@@ -69,7 +69,12 @@ std::int32_t move(std::uint32_t file, std::int32_t offset, std::uint32_t origin 
 }
 
 void complete(std::uint32_t file, unsigned status) {
-    call(movie::pump, 0);
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (call(movie::status, file) == 2) {
+        assert(std::chrono::steady_clock::now() < limit);
+        call(movie::pump, 0);
+        std::this_thread::yield();
+    }
     assert(call(movie::status, file) == status);
 }
 
@@ -141,7 +146,8 @@ void check_service_boundary(std::uint32_t first, std::uint32_t second, bool late
     ps2::fill_ram(scratch, blank, 3 * disc::kSector);
     using namespace std::chrono_literals;
     // Hold either the first read or the second (first already complete).
-    // Both must publish at the same service boundary in either replay.
+    // The first slot has the higher index. A stalled lower slot must
+    // not hide already completed bytes later in the same service pass.
     gate_at_read = opening_reads + (late ? 1 : 2);
     assert(call(movie::read, first, 1, scratch) == 1);
     assert(call(movie::read, second, 2, scratch + disc::kSector) == 2);
@@ -156,10 +162,20 @@ void check_service_boundary(std::uint32_t first, std::uint32_t second, bool late
         call(movie::pump, 0);
     });
     entered.get_future().wait();
-    const auto blocked = service.wait_for(20ms);
-    release_worker.release();
+    assert(service.wait_for(2s) == std::future_status::ready);
     service.get();
-    assert(blocked == std::future_status::timeout);
+    assert(movie::has_pending_reads() && call(movie::status, second) == 2);
+    assert(call(movie::tell, second) == 0 && call(movie::completed_bytes, second) == 0);
+    untouched(scratch + disc::kSector, 2 * disc::kSector);
+    if (late) {
+        assert(call(movie::status, first) == 2);
+        untouched(scratch, disc::kSector);
+    } else {
+        assert(call(movie::status, first) == 1 && ps2::ld32(scratch) == 0xba010000);
+    }
+    release_worker.release();
+    complete(first, 1);
+    complete(second, 1);
     assert(!movie::has_pending_reads());
     assert(call(movie::status, first) == 1 && call(movie::tell, first) == 1);
     assert(call(movie::completed_bytes, first) == disc::kSector && ps2::ld32(scratch) == 0xba010000);
@@ -183,9 +199,12 @@ void check_pending_restore(std::uint32_t file) {
     movie::source_state(restore);
     assert(movie::has_pending_reads() && call(movie::status, file) == 2);
     untouched(scratch, disc::kSector);
-    release_worker.release();
     call(movie::pump, 0);
-    assert(call(movie::status, file) == 1 && ps2::ld32(scratch) == 0xba010000);
+    assert(call(movie::status, file) == 2);
+    untouched(scratch, disc::kSector);
+    release_worker.release();
+    complete(file, 1);
+    assert(ps2::ld32(scratch) == 0xba010000);
     gate_at_read = 0;
 }
 

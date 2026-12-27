@@ -93,7 +93,9 @@ inline std::uint32_t claim(std::uint32_t lsn,std::uint32_t sectors,std::uint32_t
     return next_token;
 }
 
-inline disc::NativeRead source(std::uint32_t token,std::uint32_t lsn,std::uint32_t sectors,std::uint32_t destination) {
+// Revalidate the grant on every dispatch without allocating a new file
+// closure while an existing read is still in flight.
+inline const Binding *owner(std::uint32_t token,std::uint32_t lsn,std::uint32_t sectors,std::uint32_t destination) {
     const auto grant=grants.find(token);
     if(grant==grants.end() || grant->second.lsn!=lsn || grant->second.sectors!=sectors ||
        grant->second.destination!=ram_address::offset(destination))
@@ -101,6 +103,10 @@ inline disc::NativeRead source(std::uint32_t token,std::uint32_t lsn,std::uint32
     if(!binding || binding->slot!=grant->second.slot || !disc::native_read_current(binding->source.mount))return {};
     const auto &b=*binding;
     if(b.canceled || guest_word(b.slot+28)!=b.request)return {};
+    return &b;
+}
+
+inline disc::NativeRead source(const Binding &b,std::uint32_t lsn,std::uint32_t sectors) {
     const auto bytes=std::size_t{sectors}*disc::kSector;
     const auto offset=std::uint64_t{lsn-b.file_sector}*disc::kSector;
     return {b.source.mount,[file=b.source,offset,bytes](void *out) { if(bytes)file.read(offset,out,bytes); }};

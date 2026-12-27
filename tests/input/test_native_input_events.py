@@ -20,3 +20,7 @@ def test_live_and_recorded_controller_ticks(tmp_path):
                       "p2 3 4000 128 128 128 128 255 255 0\n"
                       "p1 4 0000 211 128 128 128 255 255 1\ne 4\n")
     run_native(binary, replay)
+    recorded = tmp_path / "cold.inputs"
+    run_native(binary, "read-polls", recorded)
+    assert [line for line in recorded.read_text().splitlines() if line.startswith("io-wait")] == [
+        "io-wait 1 2", "io-wait 4 4"]
