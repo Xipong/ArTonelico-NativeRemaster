@@ -1521,6 +1521,47 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         after_draw_depth(look,draw,run,draw_bounds);
         auto count=run.vertices;
         Look shader=look;
+        // A split FB_ONLY cell writes RGB before its own conditional depth.
+        // For a group of sample-disjoint cells, all colors can be issued
+        // before all depth writes, without changing either plane's values.
+        // Keep the material, pipeline and ordered pass unchanged.
+        bool disjoint_split=false;
+        if(paired && look.two_pass && !under && !damage.area() && !snapshots &&
+            !cache_prefix && !world_prefix.key && !selected && !sprites) {
+            struct Member {Box bounds;const Draw *draw;};
+            std::array<Member,32> group;
+            group[0]={draw_bounds,&draw};
+            unsigned members=1;
+            auto union_bounds=draw_bounds;
+            const auto sampler=native_texture_decoder.sampler(draw.texture ? setup_for(draw).data() : nullptr);
+            while(members<group.size() && i+1<actions.size() && n<sampled.size()) {
+                if((bounded_pass_end && i+1>=bounded_pass_end) ||
+                   (!sprite_spans.empty() && i+1>=sprite_spans.front().first) ||
+                   field_batch(wave_index,batch_index,i+1))break;
+                const auto *next=std::get_if<Draw>(&actions[i+1]);
+                if(!next || !paired_screen(*next) || !same_material(draw,*next))break;
+                const auto &range=next->run;
+                const auto box=sampled[n];
+                if(!box.area() || !(range.look==run.look) || range.first_vertex!=at+count ||
+                    flat_attachment_compare(range,replay_depth.exact_float_view,replay_depth.raw_upper_bound()))break;
+                constexpr unsigned both=snapshot::color|snapshot::depth;
+                if(snapshot::snapshot_conflict(union_bounds,both,box,both) &&
+                    std::ranges::any_of(std::span(group).first(members),[&](const Member &prior) {
+                        return snapshot::snapshot_conflict(prior.bounds,both,box,both) &&
+                            !adjacent_screen_quads(*this,*prior.draw,*next);
+                    }))break;
+                // Same source, texture, pass operands and sampler imply the
+                // same descriptor. Do not look up a second group that could
+                // retire the first before its draw is recorded.
+                if(native_texture_decoder.sampler(next->texture ? setup_for(*next).data() : nullptr)!=sampler)break;
+                if(stats && stats->snapshot)stats->snapshot(i+1,0,0);
+                after_draw_depth(look,*next,range,box);
+                raw_depth_write(range,box);
+                group[members++]={box,next};union_bounds=snapshot::unite(union_bounds,box);
+                count+=range.vertices;++i;++n;++joined;
+            }
+            disjoint_split=members>1;
+        }
         // A single local depth sprite cannot join the next range. Fades
         // have no texture, so their dormant filter bit is immaterial.
         if (local && look.ct24_depth_sprite && !run.effect && run.shapes==1 && count==6) {
@@ -1584,7 +1625,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             RasterPipelines{g_gpu.sprite_ordered_pipeline};
         raster.vertices(selected ? selected->buffer : vb);
         const auto recorded=raster.record({run,shader,bind,count,(ordered || paired) ? &prepared : nullptr,color_group,
-                                          std::span(regions).first(region_count),clipped,selected ? selected->first_instance : 0u});
+                                          std::span(regions).first(region_count),clipped,selected ? selected->first_instance : 0u,disjoint_split});
         if (stats) stats->draws+=recorded;
         raw_depth_write(run,draw_bounds);
         if (i+1==bounded_pass_end) finish_pass();

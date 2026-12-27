@@ -368,9 +368,9 @@ static std::optional<ScreenSpriteRect> screen_sprite_rect(const OwnedScene &scen
     return screen_quad_rect(scene,draw);
 }
 
-bool adjacent_screen_strips(const OwnedScene &scene,const OwnedScene::Draw &a,const OwnedScene::Draw &b) {
-    if (a.run.effect || b.run.effect || a.run.look.ct24_depth_sprite!=b.run.look.ct24_depth_sprite) return false;
-    const auto x=screen_sprite_rect(scene,a),y=screen_sprite_rect(scene,b);
+bool adjacent_screen_quads(const OwnedScene &scene,const OwnedScene::Draw &a,const OwnedScene::Draw &b) {
+    if (a.run.effect || b.run.effect) return false;
+    const auto x=screen_quad_rect(scene,a),y=screen_quad_rect(scene,b);
     if (!x || !y) return false;
     const bool vertical=x->top==y->top && x->bottom==y->bottom && (x->right==y->left || y->right==x->left);
     const bool horizontal=x->left==y->left && x->right==y->right && (x->bottom==y->top || y->bottom==x->top);
@@ -381,6 +381,13 @@ bool adjacent_screen_strips(const OwnedScene &scene,const OwnedScene::Draw &a,co
                 [](const Vtx &v){return v.z>=0 && v.z<=1;});
     };
     return unclipped(a,*x) && unclipped(b,*y);
+}
+
+bool adjacent_screen_strips(const OwnedScene &scene,const OwnedScene::Draw &a,const OwnedScene::Draw &b) {
+    if (a.run.look.ct24_depth_sprite!=b.run.look.ct24_depth_sprite ||
+        (!a.run.look.ct24_sprite && !a.run.look.ct24_depth_sprite) ||
+        (!b.run.look.ct24_sprite && !b.run.look.ct24_depth_sprite)) return false;
+    return adjacent_screen_quads(scene,a,b);
 }
 
 bool adjacent_screen_triangles(const OwnedScene &scene,const OwnedScene::Draw &a,const OwnedScene::Draw &b) {
