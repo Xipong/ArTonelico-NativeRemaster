@@ -7,12 +7,12 @@ SURFACE = DISPLAY / 'surface.cpp'
 PRESENTATION = DISPLAY / 'presentation.cpp'
 STATE = DISPLAY / 'state.cpp'
 STATE_HEADER = DISPLAY / 'state.hpp'
-WORKER = DISPLAY.parent / 'surface_worker.hpp'
+WORKER = Path('upstream/runtime/core/runtime/src/render/gpu/surface_worker.hpp')
 GPU_OWNERS = (DEVICE, SURFACE, PRESENTATION, STATE, STATE_HEADER, WORKER)
 
 
 def observe_worker(edit):
-    edit(WORKER, '#pragma once', '#pragma once\n#include "../../../../host/retail_workload_clock.hpp"')
+    edit(WORKER, '#pragma once', '#pragma once\n#include "retail_workload_clock.hpp"')
     acquire = ('                at1VkSurfaceGetCurrentTexture(surface_, true, &acquisition_.image);\n'
                '                acquisition_.elapsed = Clock::now() - start;')
     edit(WORKER, acquire, acquire + '\n                workload_acquisition_.acquired(acquisition_.image.texture);')
@@ -57,8 +57,10 @@ const char *g_replay_output_directory=std::getenv("AT1_TEST_OUTPUT_CAPTURE_DIR")
     usage = 'config.usage = At1VkTextureUsage_ColorAttachment | g_present_capture.extra_usage();'
     edit(SURFACE, usage, usage + '''
     if (g_replay_output_directory) config.usage |= At1VkTextureUsage_CopySrc;''')
-    restricted = 'const bool software_probe = !target && std::getenv("AT1_TEST_SOFTWARE_ADAPTER") != nullptr;'
-    edit(DEVICE, restricted, restricted.replace('!target && ', '') if software else restricted)
+    # Only the disposable workload tree may opt a window into the offscreen
+    # device policy. This keeps the production surface and its WSI path intact.
+    restricted = 'descriptor.preference = device_preference(descriptor.surface);'
+    edit(DEVICE, restricted, restricted.replace('descriptor.surface', 'nullptr') if software else restricted)
     finish = '    at1VkFinishQueueTiming(g_device);'
     release = '    release(g_device,at1VkDeviceRelease);'
     edit(DEVICE, finish + '\n' + release, finish + r'''

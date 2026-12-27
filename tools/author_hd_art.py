@@ -329,8 +329,10 @@ def generate_witness(args):
     flags = ["-std=c++20", "-O1", "-ffp-contract=off", "-pthread",
              "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
              "-Wno-missing-field-initializers"]
-    includes = (gpu, runtime / "src", runtime / "include", runtime.parent / "engine/include", PROJECT / "native",
-                PROJECT / "tests", args.vulkan_include)
+    core = runtime.parent / "core"
+    includes = (gpu, runtime / "src", runtime / "include", runtime.parent / "engine/include",
+                core / "runtime/src/render/gpu", core / "runtime/include", core / "engine/include",
+                PROJECT / "native", PROJECT / "tests", args.vulkan_include)
     env = {key: value for key, value in os.environ.items() if not key.startswith("PS2_")}
     output = args.output.resolve()
     if output.is_relative_to(directory) or output.exists():
@@ -396,7 +398,7 @@ def main(argv=None):
     witness.add_argument("--asset", required=True)
     witness.add_argument("--output", type=Path, required=True)
     witness.add_argument("--cxx", default="clang++")
-    witness.add_argument("--vulkan-include", type=Path, default=PROJECT / "upstream/runtime/engine/vulkan/include")
+    witness.add_argument("--vulkan-include", type=Path, default=PROJECT / "upstream/runtime/core/engine/vulkan/include")
 
     args = parser.parse_args(argv)
     try:

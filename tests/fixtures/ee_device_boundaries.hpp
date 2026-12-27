@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ps2/system.hpp"
+#include "ps2/disc.hpp"
 #include "iop/sif.hpp"
 #define AT1_FIXTURE_ABORT_MMIO
 #include "ee_ram_only.hpp"
@@ -8,6 +9,15 @@
 // Dispatch, kernel and hardware registers execute their production code.
 // These fixtures admit no peripheral DMA or rendered surface operations.
 namespace ps2 {
+// These CPU fixtures use physical RAM only.
+std::uint32_t physical(std::uint32_t a) { if (a >= kRamSize) std::abort(); return a; }
+#ifndef AT1_STATE_FIXTURE_WITH_DISC
+// An unarmed restart must never reach the disc in an unmounted machine.
+namespace disc {
+std::uint64_t mount_revision() { std::abort(); }
+std::optional<Entry> find(const std::string &) { std::abort(); }
+}
+#endif
 namespace renderer {
 void reset() {}
 void reset_source_surfaces() { std::abort(); }

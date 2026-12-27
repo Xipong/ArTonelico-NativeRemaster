@@ -30,7 +30,7 @@
 
 ## Границы повторного использования
 
-[VisualScene::Sample](../../../upstream/runtime/engine/include/at1/visual_scene.hpp) принадлежит одному решению о выводе. [OwnedScene::Execution](../../../upstream/runtime/runtime/src/render/gpu/scene/visual_sampling.cpp) владеет ленивой выборкой World, модельных констант и эффектов. Пробы reuse и запись читают одно наблюдение. Новое решение, даже на том же игровом времени, не наследует численные значения прошлого. Физическая и визуальная выборки сохраняют собственную семантику.
+[VisualScene::Sample](../../../upstream/runtime/core/engine/include/at1/visual_scene.hpp) принадлежит одному решению о выводе. [OwnedScene::Execution](../../../upstream/runtime/runtime/src/render/gpu/scene/visual_sampling.cpp) владеет ленивой выборкой World, модельных констант и эффектов. Пробы reuse и запись читают одно наблюдение. Новое решение, даже на том же игровом времени, не наследует численные значения прошлого. Физическая и визуальная выборки сохраняют собственную семантику.
 
 При запросе удержания Execution сохраняет результат по индексу действия и observation; иначе использует временную строку. Модельные константы вычисляются у потребителя и переиспользуются в пределах того же удержанного значения. При уничтожении Execution освобождает заимствованные указатели и sampled palettes; повторно используемая память не является повторно используемой выборкой.
 
@@ -71,7 +71,7 @@ Vulkan fixture считает реальные barriers только в тест
 
 ```sh
 AT1_TEST_SOFTWARE_ADAPTER=1 AT1_VK_VALIDATION=1 AT1_VK_PASS_TIMING=1 \
-  cargo test --manifest-path upstream/runtime/engine/vulkan/Cargo.toml \
+  cargo test --manifest-path upstream/runtime/core/engine/vulkan/Cargo.toml \
   --features shader-fixtures --locked \
   interleaved_transfers_preserve_pixels_subresources_and_cancelled_recorders \
   -- --include-ignored --nocapture --test-threads=1

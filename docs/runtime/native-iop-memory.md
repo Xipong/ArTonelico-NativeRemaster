@@ -1,6 +1,6 @@
 # Память и строки: границы EE и IOP
 
-Сначала определите исполнителя. `native/at1_native_memory.cpp` и [`at1_native_strings.cpp`](../../native/at1_native_strings.cpp) обслуживают **проверенные циклы JP EE AOT**. [IOP `libs.cpp`](../../upstream/runtime/runtime/src/iop/libs.cpp) напротив вызывает [`native_memory.hpp`](../../upstream/runtime/runtime/src/iop/native_memory.hpp) из зарегистрированных сервисов `sysclib`. Перенос алгоритма на host не меняет вызывающую конвенцию, очереди/устройства, бюджет инструкций или формат state.
+Сначала определите исполнителя. `native/at1_native_memory.cpp` и [`at1_native_strings.cpp`](../../native/at1_native_strings.cpp) обслуживают **проверенные циклы JP EE AOT**. [IOP `libs.cpp`](../../upstream/runtime/runtime/src/iop/libs.cpp) напротив вызывает [`native_memory.hpp`](../../upstream/runtime/core/runtime/src/iop/native_memory.hpp) из зарегистрированных сервисов `sysclib`. Перенос алгоритма на host не меняет вызывающую конвенцию, очереди/устройства, бюджет инструкций или формат state.
 
 ## EE: сохранять исходную границу возврата
 
@@ -14,7 +14,7 @@
 callback, RPC ACK или wakeup. Настройки диагностического bulk epoch и registry
 не управляют производственным наблюдателем сцены.
 
-[`ram_address.hpp`](../../upstream/runtime/runtime/include/ps2/ram_address.hpp)
+[`ram_address.hpp`](../../upstream/runtime/core/runtime/include/ps2/ram_address.hpp)
 задаёт общую нормализацию адресов для памяти и наблюдателей: uncached
 `0x20000000/0x30000000`, kernel aliases и 32 MiB mirrors обозначают тот же
 физический диапазон. MMIO, ROM и scratchpad не становятся EE RAM после

@@ -1,12 +1,12 @@
 #include "spu2.hpp"
 
-#include "hw.hpp"
+#include "iop/iop_hw.hpp"
 #include "iop.hpp"
 #include "kernel.hpp"
 #include "native_adpcm.hpp"
 #include "native_pcm.hpp"
 #include "voice_dsp.hpp"
-#include "../load_stats.hpp"
+#include "load_stats.hpp"
 #include "ps2/os.hpp"
 #include "ps2/pcm_capture.hpp"
 

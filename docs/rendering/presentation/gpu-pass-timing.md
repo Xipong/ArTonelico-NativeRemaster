@@ -121,8 +121,8 @@ and the [main/candidate comparison runner](pixel-interlock-comparison.md).
 
 ```sh
 python -m pytest -q tests/rendering/presentation/test_gpu_pass_timing.py tests/rendering/presentation/test_diagnose_present_stall.py
-cargo test --locked --manifest-path upstream/runtime/engine/vulkan/Cargo.toml pass_timing::tests
-AT1_VK_PASS_TIMING=1 cargo test --locked --manifest-path upstream/runtime/engine/vulkan/Cargo.toml \
+cargo test --locked --manifest-path upstream/runtime/core/engine/vulkan/Cargo.toml pass_timing::tests
+AT1_VK_PASS_TIMING=1 cargo test --locked --manifest-path upstream/runtime/core/engine/vulkan/Cargo.toml \
   detailed_timing_keeps_immediate_deferred_and_cancelled_lists_distinct -- --ignored --test-threads=1
 ```
 

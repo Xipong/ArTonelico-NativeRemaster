@@ -1,7 +1,8 @@
 #include "kernel.hpp"
-#include "read_publication.hpp"
+#include "iop/cdvd.hpp"
+#include "iop/read_publication.hpp"
 #include "../at1_io_tail.hpp"
-#include "../load_stats.hpp"
+#include "load_stats.hpp"
 
 #include "ps2/disc.hpp"
 #include "ps2/at1_hitch_history.hpp"
@@ -23,20 +24,6 @@ namespace ps2::iop {
 namespace kernel {
 
 namespace {
-
-struct CdState {
-    bool busy = false;
-    std::uint32_t callback = 0;
-    std::uint32_t error = 0;
-    std::vector<int> sync_waiters;
-    // What sceCdSC (#50) keeps for its callers, with the values cdvdman starts with (ps2sdk cdvdman.c, AFL-2.0).
-    std::uint32_t stream_flag = 0;
-    std::int32_t sync_timeout = 15000;    // milliseconds
-    std::int32_t stream_timeout = 5000;   // milliseconds
-    std::int32_t read_timeout = 0;
-    std::int32_t spin_control = 0;
-    std::int32_t ee_call = 0;             // the EE's N command that runs (cdvdfsv tells it with code 0xFFFFFFF6)
-} g_cd;
 
 // One host-only read lane. Neither the guest's scheduler/RAM nor any drive
 // status is accessible to its worker. A canceled in-flight buffer still
@@ -144,39 +131,6 @@ private:
     Job job_{};
 } g_read_ahead;
 
-std::uint8_t bcd(int v) { return static_cast<std::uint8_t>(((v / 10) << 4) | (v % 10)); }
-
-void finish_read() {
-    g_cd.busy = false;
-    for (int id : g_cd.sync_waiters)
-        if (Thread *t = thread(id)) wake(*t, 0);
-    if (!g_cd.sync_waiters.empty()) reschedule();
-    g_cd.sync_waiters.clear();
-    if (g_cd.callback) call_guest(g_cd.callback, 1);
-}
-
-}
-
-// More sectors than fit in the IOP's 2 MiB are cut to 2 MiB: the memory is mirrored, so more would only write over the same bytes
-// again, and a bad count must not ask the host for a buffer of up to 8 TB.
-std::uint32_t iop_disc_sector_count(const char *what, std::uint32_t dst, std::uint32_t sectors) {
-    constexpr std::uint32_t kMost = kRamSize / disc::kSector;
-    if (sectors <= kMost) return sectors;
-    bad_span(what, dst, std::uint64_t{sectors} * disc::kSector, "cut to 2 MiB");
-    return kMost;
-}
-
-// Both RPCs expose the complete console calendar in JST, including day rollover.
-std::array<std::uint8_t, 8> disc_clock() {
-    const auto now=static_cast<std::time_t>(rtc_seconds() + 9 * 3600);
-    std::tm date{};
-#ifdef _WIN32
-    if (gmtime_s(&date, &now)) return {};
-#else
-    if (!gmtime_r(&now, &date)) return {};
-#endif
-    return {0, bcd(date.tm_sec), bcd(date.tm_min), bcd(date.tm_hour), 0,
-            bcd(date.tm_mday), bcd(date.tm_mon + 1), bcd(date.tm_year % 100)};
 }
 
 void complete_iop_disc_read(const Job &job) {
@@ -189,8 +143,8 @@ void stage_disc_read(const Job &job) { g_read_ahead.begin(job); }
 void stage_disc_read(const Job &job,disc::NativeRead source) { g_read_ahead.begin(job,std::move(source)); }
 void discard_disc_read(const Job &job) { if(g_read_ahead.matches(job))g_read_ahead.reset(); }
 std::unique_ptr<std::uint8_t[]> await_disc_read(const Job &job) { return g_read_ahead.take(job); }
-void set_disc_error(std::uint32_t error) { g_cd.error=error; }
-std::uint32_t disc_error() { return g_cd.error; }
+void set_disc_error(std::uint32_t error) { cdvd::drive.error=error; }
+std::uint32_t disc_error() { return cdvd::drive.error; }
 
 std::vector<std::uint8_t> read_disc_file(const std::string &path) {
     // Whole modules and small text files keep their existing host allocation
@@ -203,111 +157,27 @@ std::vector<std::uint8_t> read_disc_file(const std::string &path) {
 
 namespace {
 
-bool start_read(std::uint32_t lsn, std::uint32_t sectors, std::uint32_t buffer) {
-    if (g_cd.busy) return false;
-    sectors = iop_disc_sector_count("sceCdRead", buffer, sectors);
-    g_cd.busy = true;
-    g_cd.error = 0;
-    const Job job{kJobCdRead, lsn, sectors, buffer};
+void issue_read(const Job &job) {
     schedule(now(), job);
     stage_disc_read(job);
-    return true;
 }
 
 }
 
 void install_cdvd() {
     g_read_ahead.reset();
-    g_cd = CdState{};
+    cdvd::drive = {};
     register_job(kJobCdRead, [](const Job &j) {
         complete_iop_disc_read(j);
-        finish_read();
+        cdvd::finish_read();
     });
-    def("cdvdman", 4, "sceCdInit", fixed_result<1>);
-    def("cdvdman", 5, "sceCdStandby", fixed_result<1>);
-    def("cdvdman", 6, "sceCdRead", [](Cpu &c) {
-        if (g_trace_hle) std::fprintf(stderr, "[cdvd] read lsn %u count %u to 0x%08X\n", arg(c, 0), arg(c, 1), arg(c, 2));
-        c.r[2] = start_read(arg(c, 0), arg(c, 1), arg(c, 2)) ? 1u : 0u;
-    });
-    def("cdvdman", 7, "sceCdSeek", fixed_result<1>);
-    def("cdvdman", 8, "sceCdGetError", [](Cpu &c) { c.r[2] = g_cd.error; });
-    def("cdvdman", 10, "sceCdSearchFile", [](Cpu &c) {
-        const std::string name = ram_string(arg(c, 1), 256);
-        const auto entry = disc::find(name);
-        if (!entry) { c.r[2] = 0; return; }
-        const std::uint32_t p = arg(c, 0);
-        write32(p, entry->sector);
-        write32(p + 4, entry->size);
-        const std::string base = name.substr(name.find_last_of("\\/") == std::string::npos ? 0 : name.find_last_of("\\/") + 1);
-        for (std::uint32_t i = 0; i < 16; ++i) write8(p + 8 + i, i < base.size() ? static_cast<std::uint8_t>(base[i]) : 0);
-        c.r[2] = 1;
-    });
-    def("cdvdman", 11, "sceCdSync", [](Cpu &c) {
-        if (arg(c, 0) == 1 || arg(c, 0) == 17) { c.r[2] = g_cd.busy ? 1u : 0u; return; }
-        c.r[2] = 0;
-        if (!g_cd.busy || !current()) return;
-        g_cd.sync_waiters.push_back(current()->id);
-        block(c, kWaitHle, 0);
-    });
-    def("cdvdman", 12, "sceCdGetDiskType", fixed_result<0x14>);
-    def("cdvdman", 13, "sceCdDiskReady", fixed_result<2>);
-    def("cdvdman", 14, "sceCdTrayReq", [](Cpu &c) { if (arg(c, 1)) write32(arg(c, 1), 0); c.r[2] = 1; });
-    def("cdvdman", 15, "sceCdStop", fixed_result<1>);
-    def("cdvdman", 22, "sceCdRI", [](Cpu &c) {
-        for (std::uint32_t i = 0; i < 8; ++i) write8(arg(c, 0) + i, 0);
-        if (arg(c, 1)) write32(arg(c, 1), 0);
-        c.r[2] = 1;
-    });
-    def("cdvdman", 24, "sceCdReadClock", [](Cpu &c) {
-        const auto clock=disc_clock();
-        auto address=arg(c, 0);
-        for (auto byte:clock) write8(address++, byte);
-        c.r[2] = 1;
-    });
-    // sceCdSC(code, param) is cdvdman's back door for the other IOP modules of the disc system (cdvdstm, cdvdfsv, mcman, a game's own):
-    // `code` is a negative number that picks a value to read or set, `param` is a pointer to an int for some of them. The answers of the
-    // codes a disc in a working drive gives are here; a code that cdvdman does not know answers 0, as it does. Not answered (they hand out
-    // pointers into cdvdman's own variables, or event flags this driver does not create): 0xFFFFFFF0, 0xFFFFFFF2, 0xFFFFFFF5 (the
-    // interrupt event flag's id, what the stream module cdvdstm asks for when it starts, public issue 57), 0xFFFFFFE7 (the S command's flag)
-    // and 0xFFFFFFE9 (the second layer's sector change). They read 0, and a WaitEventFlag on 0 fails at once instead of waiting, which
-    // suits a drive that is always ready.
-    def("cdvdman", 50, "sceCdSC", [](Cpu &c) {
-        const std::uint32_t code = arg(c, 0), param = arg(c, 1);
-        c.r[2] = 0;
-        switch (code) {
-        case 0xFFFFFFFFu: case 0: case 1: case 2:  // the last error goes to *param; codes 0 to 2 also set the stream flag, -1 reads it
-            if (param) write32(param, g_cd.error & 0xFF);
-            if (code != 0xFFFFFFFFu) g_cd.stream_flag = code;
-            c.r[2] = g_cd.stream_flag;
-            break;
-        case 0xFFFFFFFEu:  // set the last error from the byte at *param
-            if (param) { g_cd.error = read8(param); c.r[2] = g_cd.error; }
-            break;
-        case 0xFFFFFFFDu: c.r[2] = g_cd.busy ? 1u : 0u; break;  // a read is running
-        case 0xFFFFFFFCu: c.r[2] = 0; break;                    // the disc's key is not set (no copy-protected disc here)
-        case 0xFFFFFFF8u: if (param) g_cd.spin_control = static_cast<std::int32_t>(read32(param)); c.r[2] = 1; break;
-        case 0xFFFFFFF7u: c.r[2] = 0x0226; break;               // cdvdman's version, 2.38 (IRX_ID("cdvd_driver", 2, 38))
-        case 0xFFFFFFF6u:                                       // cdvdfsv: the EE's N command that runs now, 0 when none
-            if (param) { g_cd.ee_call = static_cast<std::int32_t>(read32(param)); c.r[2] = static_cast<std::uint32_t>(g_cd.ee_call); }
-            break;
-        case 0xFFFFFFF4u: c.r[2] = 1; break;                    // the disc's kind fits the drive's mode: always
-        case 0xFFFFFFF3u: c.r[2] = 1; break;                    // set the drive's mode from the boot mode (nothing to set)
-        case 0xFFFFFFF1u: c.r[2] = static_cast<std::uint32_t>(g_cd.sync_timeout); break;
-        case 0xFFFFFFEFu: c.r[2] = static_cast<std::uint32_t>(g_cd.stream_timeout); break;
-        case 0xFFFFFFEEu: if (param) g_cd.read_timeout = static_cast<std::int32_t>(read32(param)); break;
-        case 0xFFFFFFEAu: c.r[2] = 1; break;                    // the disc's layer information was read
-        case 0xFFFFFFE6u: if (param) write32(param, 0); break;  // no power-off callback (sceCdPOffCallback); its user data is 0
-        default: break;
-        }
-    });
-    def("cdvdman", 28, "sceCdStatus", [](Cpu &c) { c.r[2] = g_cd.busy ? 0x06u : 0x0Au; });
-    def("cdvdman", 37, "sceCdCallback", [](Cpu &c) { c.r[2] = g_cd.callback; g_cd.callback = arg(c, 0); });
-    def("cdvdman", 38, "sceCdPause", fixed_result<1>);
-    def("cdvdman", 39, "sceCdBreak", fixed_result<1>);
+    cdvd::install_commands<issue_read>(def);
+    cdvd::install_control(def);
+    cdvd::install_status(def);
     def("cdvdman", 61, "sceCdStStop", fixed_result<1>);
 }
 
-bool cd_busy() { return g_cd.busy; }
+bool cd_busy() { return cdvd::drive.busy; }
 
 }
 
@@ -329,8 +199,8 @@ namespace ps2::iop::kernel {
 void cdvd_state(ps2::state::Stream &s) {
     if (s.loading()) g_read_ahead.reset();
     s.tag("cdvd");
-    s.fields(g_cd.busy, g_cd.callback, g_cd.error);
-    s.vec(g_cd.sync_waiters);
+    s.fields(cdvd::drive.busy, cdvd::drive.callback, cdvd::drive.error);
+    s.vec(cdvd::drive.sync_waiters);
 }
 
 }

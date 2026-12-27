@@ -28,7 +28,7 @@ def _build_tests(sdk, target_dir):
     receipt = json.loads((sdk / 'build-receipt.json').read_text())
     if source_binding(staged) != sources or receipt.get('sources') != sources:
         raise ValueError('Vulkan test source binding drift before compilation')
-    manifest = staged / 'upstream/runtime/engine/vulkan/Cargo.toml'
+    manifest = staged / 'upstream/runtime/core/engine/vulkan/Cargo.toml'
     result = subprocess.run([
         'cargo', 'test', '--manifest-path', str(manifest), '--locked', '--release', '--features', 'shader-fixtures',
         '--lib', '--no-run', '--message-format=json', '--target-dir', str(target_dir),
@@ -61,13 +61,13 @@ def verify(sdk, *, seal=False):
     sources = source_binding(ROOT)
     if (receipt.get('implementation') != 'at1-vulkan'
             or receipt.get('target') is not None
-            or receipt.get('cargo_lock_sha256') != sources['upstream/runtime/engine/vulkan/Cargo.lock']
+            or receipt.get('cargo_lock_sha256') != sources['upstream/runtime/core/engine/vulkan/Cargo.lock']
             or receipt.get('sources') != sources
             or receipt.get('library_sha256') != digest(static)):
         raise ValueError('Vulkan SDK source or static archive binding drift')
     for name, sha in sources.items():
-        if name.startswith('upstream/runtime/engine/vulkan/include/'):
-            if digest(sdk / name.removeprefix('upstream/runtime/engine/vulkan/')) != sha:
+        if name.startswith('upstream/runtime/core/engine/vulkan/include/'):
+            if digest(sdk / name.removeprefix('upstream/runtime/core/engine/vulkan/')) != sha:
                 raise ValueError('Vulkan declaration binding drift: ' + name)
     shared_digest = digest(shared)
     binding = sdk / 'shared.sha256'

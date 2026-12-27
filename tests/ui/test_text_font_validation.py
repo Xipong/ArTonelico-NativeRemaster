@@ -25,7 +25,7 @@ class TextFontValidationTests(unittest.TestCase):
         cls.exe = Path(cls.folder.name) / 'font-validation'
         subprocess.run([cxx, '-std=c++20', '-O2', '-g0', '-ffunction-sections', '-fdata-sections',
                         '-I', str(PROJECT/'native'),
-                        '-I', str(PROJECT/'upstream/runtime/runtime/include'),
+                        '-I', str(PROJECT/'upstream/runtime/runtime/include'), '-I', str(PROJECT/'upstream/runtime/core/runtime/include'),
                         str(PROJECT/'tests/ui/text_font_validation_cpu.cpp'), *ui_text_sources(PROJECT),
                         str(PROJECT/'native/at1_story_controls.cpp'),
                         str(PROJECT/'native/at1_font_raster.cpp'),

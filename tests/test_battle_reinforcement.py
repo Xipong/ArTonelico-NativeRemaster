@@ -87,7 +87,7 @@ def test_summoning_keeps_action_owner_and_recipient(raw_aot, tmp_path):
     exe = tmp_path/'reinforcement'
     subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-mavx2',
                     '-Wno-attributes', '-I'+str(ROOT/'native'), '-I'+str(tmp_path),
-                    '-I'+str(ROOT/'upstream/runtime/runtime/include'),
+                    '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),
                     str(Path(__file__).with_name('battle_reinforcement.cpp')), '-o', str(exe)], check=True)
     subprocess.run([str(exe), str(elf)], check=True)
 

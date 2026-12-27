@@ -277,7 +277,7 @@ class BattleTests(unittest.TestCase):
         harness=self.out/'battle-private.cpp';harness.write_text(HARNESS+headers+bodies)
         binary=self.out/'battle-private'
         self.run_checked([self.cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-Wno-misleading-indentation','-Wno-attributes',
-            '-I'+str(PROJECT/'native'),'-I'+str(PROJECT/'tests'),'-I'+str(RUNTIME/'runtime/include'),'-I'+str(RUNTIME/'engine/include'),
+            '-I'+str(PROJECT/'native'),'-I'+str(PROJECT/'tests'),'-I'+str(RUNTIME/'runtime/include'), '-I'+str(RUNTIME/'core/runtime/include'),'-I'+str(RUNTIME/'engine/include'), '-I'+str(RUNTIME/'core/engine/include'),
             PROJECT/'native/at1_battle_pointer.cpp',harness,'-o',binary])
         print(self.run_checked([binary,self.elf]),end='')
 

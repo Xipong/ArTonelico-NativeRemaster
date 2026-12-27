@@ -150,7 +150,7 @@ def main():
     report = {'scope': 'CPU-only actual observe and production JSON serializer; controlled hook CPU/RAM, no game/AOT/playback',
               'commands': [], 'results': {}}
     files = [P/'native/at1_native_music.cpp', P/'native/at1_native_music.hpp', Path(__file__),
-             P/'tests/native_music_trace.cpp', R/'runtime/include/ps2/cpu.hpp', R/'runtime/include/ps2/memory.hpp']
+             P/'tests/native_music_trace.cpp', R / 'core/runtime/include/ps2/cpu.hpp', R/'runtime/include/ps2/memory.hpp']
     bound = {str(p.relative_to(W)): digest(p.read_bytes()) for p in files}
     report['bound_sources'] = bound
     def run(argv):

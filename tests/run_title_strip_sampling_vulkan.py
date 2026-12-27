@@ -46,7 +46,7 @@ def main():
     args = parser.parse_args()
     work = args.work_dir.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    shader_root = ROOT/'upstream/runtime/engine/vulkan/shaders'
+    shader_root = ROOT/'upstream/runtime/core/engine/vulkan/shaders'
     fixture = ROOT/'tests/title_strip_sampling_vulkan.cpp'
     paths = [path for path in sorted(shader_root.rglob('*')) if path.is_file()]
     paths += [fixture, ROOT/'tests/vulkan_offscreen.hpp', HEADERS/'at1/vulkan.h', Path(__file__)]

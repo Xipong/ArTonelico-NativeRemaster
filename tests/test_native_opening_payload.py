@@ -98,7 +98,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
         env = windows_env(out)
         exe = out/'native-campaign-pool.exe'
         command([COMPILER, '-std=c++20', '-O1', '-g0', '-static', '-Wall', '-Wextra',
-                 '-Wno-deprecated-declarations', '-I'+winpath(PROJECT/'native'), '-I'+winpath(runtime),
+                 '-Wno-deprecated-declarations', '-I'+winpath(PROJECT/'native'), '-I'+winpath(runtime), '-I'+winpath(runtime.parents[1] / 'core/runtime/include'),
                  winpath(PROJECT/'tests/native_opening_payload_test.cpp'),
                  winpath(PROJECT/'native/at1_font_raster.cpp'),
                  *(winpath(p) for p in ui_text_sources(PROJECT)),
@@ -232,7 +232,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
             env = windows_env(out)
             exe = out / 'native-opening.exe'
             build = command([COMPILER, '-std=c++20', '-O1', '-g0', '-static', '-Wall', '-Wextra', '-Wno-deprecated-declarations',
-                             '-I'+winpath(PROJECT / 'native'), '-I'+winpath(runtime),
+                             '-I'+winpath(PROJECT / 'native'), '-I'+winpath(runtime), '-I'+winpath(runtime.parents[1] / 'core/runtime/include'),
                              winpath(PROJECT / 'tests/native_opening_payload_test.cpp'),
                              winpath(PROJECT / 'native/at1_font_raster.cpp'),
                              *(winpath(source) for source in ui_text_sources(PROJECT)),

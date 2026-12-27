@@ -86,7 +86,7 @@ int main(int argc, char **argv) {
     exe = tmp_path / 'material'
     subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-                    '-I', ROOT / 'upstream/runtime/engine/include', fixture, '-o', exe], check=True, timeout=60)
+                    '-I', ROOT / 'upstream/runtime/engine/include', '-I', ROOT / 'upstream/runtime/core/engine/include', fixture, '-o', exe], check=True, timeout=60)
     decoded = []
     with pack_path.open('rb') as stream:
         for member, name, digest in (

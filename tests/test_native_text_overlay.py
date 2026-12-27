@@ -274,7 +274,7 @@ class NativeOverlayTests(unittest.TestCase):
         cls.probe = cls.out / 'virtual-probe.cpp'
         cls.probe.write_text(VIRTUAL_PROBE.replace('@FIXTURE@', (PROJECT/'tests/native_text_overlay_test.cpp').as_posix()))
         cls.lexe = cls.out / 'contracts'
-        cls.includes = ['-I'+str(PROJECT/'native'), '-I'+str(RUNTIME/'include')]
+        cls.includes = ['-I'+str(PROJECT/'native'), '-I'+str(RUNTIME/'include'), '-I'+str(RUNTIME.parent / 'core/runtime/include')]
         command([cls.cxx, '-std=c++20', '-O1', '-g0', '-Wall', '-Wextra', *cls.includes,
                  PROJECT / 'tests/native_text_overlay_test.cpp', PROJECT / 'native/at1_font_raster.cpp', *ui_text_sources(PROJECT), PROJECT / 'native/at1_name_text.cpp', PROJECT / 'native/at1_story_controls.cpp', '-o', cls.lexe])
     def raw_generated(self):
@@ -737,7 +737,7 @@ class NativeOverlayTests(unittest.TestCase):
         exe = self.out/'virtual-probe.exe'
         env = windows_env(self.out)
         command([WCXX,'-std=c++20','-O1','-g0','-static','-Wall','-Wextra',
-                 '-I'+winpath(PROJECT/'native'), '-I'+winpath(RUNTIME/'include'),winpath(probe),winpath(PROJECT/'native/at1_font_raster.cpp'),*(winpath(source) for source in ui_text_sources(PROJECT)),winpath(PROJECT/'native/at1_name_text.cpp'),winpath(PROJECT/'native/at1_story_controls.cpp'),'-lgdi32','-lbcrypt','-o',winpath(exe)],env=env)
+                 '-I'+winpath(PROJECT/'native'), '-I'+winpath(RUNTIME/'include'), '-I'+winpath(RUNTIME.parent / 'core/runtime/include'),winpath(probe),winpath(PROJECT/'native/at1_font_raster.cpp'),*(winpath(source) for source in ui_text_sources(PROJECT)),winpath(PROJECT/'native/at1_name_text.cpp'),winpath(PROJECT/'native/at1_story_controls.cpp'),'-lgdi32','-lbcrypt','-o',winpath(exe)],env=env)
         exe.chmod(0o700)
         profiles = json.loads((PROJECT/'assets/fonts/profiles.json').read_text())['profiles']
         def font_args(profile):
@@ -794,7 +794,7 @@ class NativeOverlayTests(unittest.TestCase):
         exe = self.out/'native-text-test.exe'
         env = windows_env(self.out)
         command([WCXX, '-std=c++20', '-O1', '-g0', '-static', '-Wall', '-Wextra',
-                 '-I'+winpath(PROJECT/'native'), '-I'+winpath(RUNTIME/'include'),
+                 '-I'+winpath(PROJECT/'native'), '-I'+winpath(RUNTIME/'include'), '-I'+winpath(RUNTIME.parent / 'core/runtime/include'),
                  winpath(PROJECT/'tests/native_text_overlay_test.cpp'), winpath(PROJECT/'native/at1_font_raster.cpp'), *(winpath(source) for source in ui_text_sources(PROJECT)),winpath(PROJECT/'native/at1_name_text.cpp'), winpath(PROJECT/'native/at1_story_controls.cpp'), '-lgdi32','-lbcrypt', '-o', winpath(exe)], env=env)
         exe.chmod(0o700)  # native Windows producer creates a non-executable WSL inode
         profiles = json.loads((PROJECT/'assets/fonts/profiles.json').read_text())
@@ -874,7 +874,7 @@ class NativeTextCompilationTests(unittest.TestCase):
         cls.temporary=tempfile.TemporaryDirectory(prefix='native-text-compilation-',dir=os.environ.get('AGENT_OUT_DIR'))
         cls.addClassCleanup(cls.temporary.cleanup)
         cls.out=Path(cls.temporary.name)
-        cls.includes=['-I'+str(PROJECT/'native'),'-I'+str(RUNTIME/'include')]
+        cls.includes=['-I'+str(PROJECT/'native'),'-I'+str(RUNTIME/'include'), '-I'+str(RUNTIME.parent / 'core/runtime/include')]
 
     def test_real_generated_direct_label_instrumentation(self):
         generated = self.generated

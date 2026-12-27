@@ -5,7 +5,7 @@ import os
 import shlex
 import subprocess
 import pytest
-from native_fixture_build import NativeProgram, WARNINGS, compile_objects, run_native
+from native_fixture_build import runtime_core, NativeProgram, WARNINGS, compile_objects, run_native
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -17,8 +17,8 @@ def test_guest_ram_backing_only_at_owner():
         "upstream/runtime/runtime/src/memory.cpp",
     }
     iop = {
-        "iop.hpp", "hw.cpp", "cpu.cpp", "kernel.cpp", "libs.cpp",
-        "spu2.cpp", "read_publication.hpp",
+        "iop.hpp", "hw.cpp", "kernel.cpp", "libs.cpp",
+        "spu2.cpp",
     }
     unexpected = []
     for root in ("native", "upstream/runtime/runtime", "upstream/runtime/host"):
@@ -54,7 +54,7 @@ def test_linked_ram_rebuild_boundary(tmp_path):
     owner = tmp_path / "owner.cpp"
     owner.write_text('#include "ps2/memory.hpp"\n#include "ps2/ram_publication.inl"\n')
     flags = ["-std=c++20", "-DAT1_LINKED_RAM", "-pthread", *WARNINGS,
-             "-I" + str(ROOT / "upstream/runtime/runtime/include")]
+             "-I" + str(ROOT / "upstream/runtime/runtime/include"), "-I" + str(runtime_core() / "runtime/include")]
     consumer = ROOT / "tests/runtime/deferred_ram_snapshot.cpp"
     objects = compile_objects([consumer, owner], compiler, flags, tmp_path, dependencies=True)
     reader, writer = [path.with_suffix(".d").read_text() for path in objects]

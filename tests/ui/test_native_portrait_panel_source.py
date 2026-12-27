@@ -52,7 +52,7 @@ def test_retail_portrait_panel_source(tmp_path):
     exe = tmp_path / 'portrait-panel'
     subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-mavx2', '-O1', '-g',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                    '-I'+str(tmp_path), '-I'+str(RT/'include'),
+                    '-I'+str(tmp_path), '-I'+str(RT/'include'), '-I'+str(RT.parent / 'core/runtime/include'),
                     str(ROOT/'tests/ui/native_portrait_panel_source.cpp'), '-o', str(exe)],
                    check=True, timeout=90)
     subprocess.run([str(exe), str(elf)], check=True, timeout=30,
@@ -130,7 +130,10 @@ def test_retail_portrait_panel_draws(tmp_path, monkeypatch):
     subprocess.run([os.environ.get('CXX','g++'), '-std=c++20', '-mavx2', '-O1', '-g',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie', '-Wno-attributes',
                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                    *['-I'+str(p) for p in (tmp_path, ROOT/'native', RT/'include', RT/'src', RT.parent/'engine/include',RT.parent/'host')],
+                    *['-I'+str(p) for p in (tmp_path, ROOT/'native', RT/'include', RT/'src',
+                                             RT.parent/'engine/include', RT.parent/'host',
+                                             RT.parent/'core/runtime/include', RT.parent/'core/runtime/src',
+                                             RT.parent/'core/engine/include', RT.parent/'core/host')],
                     str(ROOT/'tests/ui/native_portrait_panel_draws.cpp'), str(ROOT/'native/at1_widescreen.cpp'),str(ROOT/'native/at1_texture_labels.cpp'),str(ROOT/'native/at1_system_menu.cpp'),str(ROOT/'native/at1_text_overlay.cpp'),
                     '-o', str(binary)], check=True, timeout=110)
     subprocess.run([str(binary),str(elf)], check=True, timeout=30,

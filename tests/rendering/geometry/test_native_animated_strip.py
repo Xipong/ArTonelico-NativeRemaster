@@ -21,7 +21,7 @@ def oracle(raw, elf, folder):
     functions['rotations'] = stage.block(sources[0x90], 0x341f68, 0x342200)
     for kind,body in functions.items():
         yield from dispatch_body(kind, body, 'animated source')
-    cop=(ROOT/'upstream/runtime/runtime/src/cop.cpp').read_text()
+    cop=(ROOT/'upstream/runtime/core/runtime/src/cop.cpp').read_text()
     (folder/'animated_strip_cop.inc').write_text('namespace ps2 { unsigned g_vi24{};\n'+
         cop[cop.index('std::uint32_t cfc2('):cop.index('bool vu0_busy(')]+'\n}\n')
 

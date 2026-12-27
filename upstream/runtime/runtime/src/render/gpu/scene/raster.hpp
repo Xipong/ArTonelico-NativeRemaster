@@ -3,6 +3,7 @@
 #include "includes.hpp"
 
 namespace ps2::renderer::gpu::hw {
+namespace live { extern TextureDecoder native_texture_decoder; }
 namespace internal {}
 using namespace internal;
 

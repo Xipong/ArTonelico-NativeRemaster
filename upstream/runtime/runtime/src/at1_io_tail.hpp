@@ -145,3 +145,5 @@ inline void finish(std::FILE *out) {
     journal.reset();
 }
 } // namespace ps2::at1_io_tail
+
+namespace ps2 { namespace ipu_observer = at1_io_tail; }

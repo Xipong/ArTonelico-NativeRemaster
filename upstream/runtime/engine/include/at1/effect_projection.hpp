@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <vector>
-#include "../../../runtime/include/ps2/cpu.hpp" // value-only local arithmetic workspace
+#include "ps2/cpu.hpp" // value-only local arithmetic workspace
 
 namespace at1::effect_projection {
 

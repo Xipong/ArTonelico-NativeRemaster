@@ -10,7 +10,7 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from native_fixture_build import run_native
+from native_fixture_build import core_includes, run_native
 from test_component_disc_reader import SECTOR, layout_bytes, named_package
 from test_native_file_io import ROOT, RUNTIME, compile_fixture
 from native_compilation_fixture import compilation, assert_raw_mutations_rejected
@@ -126,7 +126,7 @@ def test_movie_retail_aot(raw_aot, tmp_path):
         unit = tmp_path / name
         unit.write_bytes(product.files[name])
         units.append(unit)
-    includes = (raw_aot, ROOT / 'native', RUNTIME / 'include', RUNTIME.parent / 'engine/include')
+    includes = (raw_aot, ROOT / 'native', RUNTIME / 'include', RUNTIME.parent / 'engine/include', *core_includes())
     compiler = shlex.split(os.environ.get('CXX', 'clang++'))
     result = subprocess.run([*compiler, '-std=c++20', '-fsyntax-only',
                              *('-I' + str(path) for path in includes), *units],

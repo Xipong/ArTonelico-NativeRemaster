@@ -18,6 +18,7 @@ import sys
 import tempfile
 import unittest
 from native_compilation_fixture import compilation
+from native_fixture_build import runtime_core, core_includes
 from ui_source_oracle import ui_features
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -64,6 +65,7 @@ class NativeSystemMenuTests(unittest.TestCase):
                        '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                        '-I' + str(ROOT / 'upstream/runtime/engine/include'),
                        '-I' + str(ROOT / 'upstream/runtime/host'),
+                       *('-I' + str(path) for path in core_includes()),
                        str(ROOT / 'tests/ui/native_system_menu_test.cpp'),
                        str(ROOT / 'native/at1_system_menu.cpp'), '-o', str(executable)]
             if os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1':
@@ -94,8 +96,7 @@ class NativeSystemMenuTests(unittest.TestCase):
                     'native/at1_native_ui.hpp', 'native/at1_text_renderer.hpp',
                     'tests/ui/native_system_menu_test.cpp', 'tests/ui/test_native_system_menu.py',
                     'tools/native_ui_plan.py', 'tools/native_plan.py', 'tools/game_source_bindings.py',
-                    *('upstream/runtime/runtime/include/ps2/' + name
-                      for name in ('cpu.hpp', 'memory.hpp', 'mmi.hpp', 'generated.hpp')),
+                    'upstream/runtime/runtime/include/ps2/memory.hpp',
                 ]
                 receipt = {
                     'format': 'at1-system-menu-native-checks-v1', 'status': 'passed',
@@ -106,7 +107,12 @@ class NativeSystemMenuTests(unittest.TestCase):
                     'original_aot': {'unit_sha256': digest(Path(generated) / 'unit_0073.cpp'),
                                      'body_sha256': proof['aot_sha256'],
                                      'source_function_sha256': proof['source_sha256']},
-                    'sources': {name: digest(ROOT / name) for name in source_paths},
+                    'sources': {
+                        **{name: digest(ROOT / name) for name in source_paths},
+                        **{'upstream/runtime/core/runtime/include/ps2/' + name:
+                           digest(runtime_core() / 'runtime/include/ps2' / name)
+                           for name in ('cpu.hpp', 'mmi.hpp', 'generated.hpp')},
+                    },
                     'harness_sha256': digest(output / 'system_menu_actual_aot.hpp'),
                     'binary_sha256': digest(executable),
                     'compile_command': command,

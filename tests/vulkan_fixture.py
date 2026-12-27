@@ -5,10 +5,10 @@ import os
 from pathlib import Path
 import sys
 
-from native_fixture_build import NativeProgram
+from native_fixture_build import NativeProgram, runtime_core
 
 ROOT = Path(__file__).resolve().parents[1]
-HEADERS = ROOT / 'upstream/runtime/engine/vulkan/include'
+HEADERS = runtime_core() / 'engine/vulkan/include'
 
 def sdk_root():
     root = os.environ.get('AT1_LINUX_VULKAN_ROOT')

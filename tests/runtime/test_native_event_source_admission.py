@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 import pytest
+from native_fixture_build import runtime_core
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -92,7 +93,7 @@ def test_opening_event_source_admission(tmp_path):
     native = ROOT / 'native'
     exe = tmp_path / 'contracts'
     subprocess.run([*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O1',
-                    '-I', native, '-I', ROOT / 'upstream/runtime/runtime/include',
+                    '-I', native, '-I', ROOT / 'upstream/runtime/runtime/include', '-I', runtime_core() / 'runtime/include',
                     ROOT / 'tests/native_text_overlay_test.cpp',
                     *(native / f'at1_{name}.cpp' for name in ('font_raster', 'ui_text', 'name_text', 'story_controls')),
                     '-o', exe], check=True, timeout=180)

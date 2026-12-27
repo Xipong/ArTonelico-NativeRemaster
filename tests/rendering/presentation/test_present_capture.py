@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from native_fixture_build import WARNINGS, run_native
+from native_fixture_build import WARNINGS, run_native, runtime_core
 from vulkan_fixture import ROOT, build_linux_fixture, linux_run_env, sdk_root
 
 
@@ -14,7 +14,7 @@ def test_capture_request_lifecycle(tmp_path):
     runtime = ROOT / 'upstream/runtime/runtime'
     binary = build_linux_fixture(
         tmp_path / 'present-capture', sdk,
-        (Path(__file__).with_name('present_capture_offscreen.cpp'), runtime / 'src/os.cpp'),
+        (Path(__file__).with_name('present_capture_offscreen.cpp'), runtime_core() / 'runtime/src/os.cpp'),
         includes=(runtime / 'src', runtime / 'include', runtime.parent / 'engine/include'),
         flags=WARNINGS)
     run_native(binary, tmp_path, timeout=20, expect=('PASS requested capture lifecycle',),

@@ -23,7 +23,7 @@ UI = PROJECT / 'localization/ru-opening/basic-ui.at1ui'
 STORY = PROJECT / 'localization/ru-opening/opening.at1ru'
 FONT = PROJECT / 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf'
 CXX = os.environ.get('CXX') or shutil.which('c++')
-INCLUDES = PROJECT / 'upstream/runtime/runtime/include'
+INCLUDES = (PROJECT / 'upstream/runtime/runtime/include', PROJECT / 'upstream/runtime/core/runtime/include')
 sys.path.insert(0, str(PROJECT/'tools'))
 from windows_toolchain import DEFAULT_CXX, windows_env, winpath
 from export_native_text_edits import read_events, PACKAGE_HEADER
@@ -74,14 +74,14 @@ class ExternalDialogueTests(unittest.TestCase):
         support = [PROJECT / 'native' / n for n in ('at1_font_raster.cpp', 'at1_name_text.cpp', 'at1_story_controls.cpp')]
         sources = [PROJECT / 'tests/native_external_dialogue_test.cpp', *support, *ui_text_sources(PROJECT)]
         cls.exe = cls.out / 'external-dialogue'
-        result = command([CXX, '-std=c++20', '-O1', '-g0', '-Wall', '-Wextra', '-I'+str(PROJECT/'native'), '-I'+str(INCLUDES), *sources, '-o', cls.exe])
+        result = command([CXX, '-std=c++20', '-O1', '-g0', '-Wall', '-Wextra', '-I'+str(PROJECT/'native'), *('-I'+str(path) for path in INCLUDES), *sources, '-o', cls.exe])
         cls.receipt['builds'].append({'backend': 'linux-controlled', 'exit': result.returncode, 'stderr': result.stderr[-6000:]})
         if result.returncode:
             cls.save_receipt()
             raise AssertionError(result.stdout + result.stderr)
         cls.backends['linux-controlled'] = (cls.exe, [ELF, UI, 'controlled'], None)
         cls.oldexe = cls.out / 'old-evd-contracts'
-        result = command([CXX, '-std=c++20', '-O1', '-g0', '-I'+str(PROJECT/'native'), '-I'+str(INCLUDES), PROJECT / 'tests/native_text_overlay_test.cpp',
+        result = command([CXX, '-std=c++20', '-O1', '-g0', '-I'+str(PROJECT/'native'), *('-I'+str(path) for path in INCLUDES), PROJECT / 'tests/native_text_overlay_test.cpp',
                           *support, *ui_text_sources(PROJECT), '-o', cls.oldexe])
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
@@ -99,7 +99,7 @@ class ExternalDialogueTests(unittest.TestCase):
             exe = cls.out / 'external-dialogue.exe'
             env = windows_env(cls.out)
             result = command([WCXX, '-std=c++20', '-O1', '-g0', '-static', '-Wall', '-Wextra', '-Wno-deprecated-declarations',
-                              '-I'+winpath(PROJECT/'native'), '-I'+winpath(INCLUDES), *[winpath(p) for p in sources], '-lgdi32', '-lbcrypt', '-o', winpath(exe)], env=env)
+                              '-I'+winpath(PROJECT/'native'), *('-I'+winpath(path) for path in INCLUDES), *[winpath(p) for p in sources], '-lgdi32', '-lbcrypt', '-o', winpath(exe)], env=env)
             cls.receipt['builds'].append({'backend': 'windows-gdi', 'exit': result.returncode, 'stderr': result.stderr[-6000:]})
             if result.returncode:
                 cls.save_receipt()

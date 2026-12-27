@@ -1,8 +1,14 @@
 // Synthetic Win32 drawable probe. No game, input, music, or desktop switch.
-#include "../../native_pipeline_layout.hpp"
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
+#ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
+#endif
+#include "../../native_pipeline_layout.hpp"
 #include <windows.h>
 #include "render/gpu/present_capture.hpp"
 #include "ps2/native_video.hpp"

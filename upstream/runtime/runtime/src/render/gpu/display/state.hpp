@@ -7,19 +7,19 @@
 #include "at1_field_camera.hpp"
 #include "../sprite_texture_bounds.hpp"
 #include "../gpu.hpp"
-#include "../vulkan_descriptors.hpp"
+#include "vulkan_descriptors.hpp"
 #include "at1_surface_resources.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/at1_hitch_history.hpp"
 #include "ps2/at1_session_timing.hpp"
 #include "ps2/at1_draw_trace.hpp"
 #include "../hwdraw.hpp"
-#include "../visual_scene_output.hpp"
-#include "../surface_worker.hpp"
-#include "../submission_turns.hpp"
+#include "visual_scene_output.hpp"
+#include "surface_worker.hpp"
+#include "submission_turns.hpp"
 #include "at1/visual_content.hpp"
-#include "../../../../../host/visual_clock.hpp"
-#include "../../../../../host/visual_timing.hpp"
+#include "visual_clock.hpp"
+#include "visual_timing.hpp"
 #include "../native_image_binding.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "at1_display_resources.hpp"
@@ -38,7 +38,7 @@
 #include "at1_encounter_hud_carry.hpp"
 #include "at1_hud_bridge.hpp"
 #include "at1_battle_text.hpp"
-#include "../replacement_stream.hpp"
+#include "replacement_stream.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/terminal_log.hpp"
 #include "ps2/os.hpp"
@@ -53,7 +53,7 @@
 #include <at1/vulkan_upload_stream.hpp>
 #include "../present_capture.hpp"
 #ifdef _WIN32
-#include "../vulkan_pipeline_cache.hpp"
+#include "vulkan_pipeline_cache.hpp"
 #endif
 
 #include <algorithm>

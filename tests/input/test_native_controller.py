@@ -5,12 +5,13 @@ import subprocess
 import pytest
 
 from native_compilation_fixture import compilation, compile_sources
+from native_fixture_build import core_includes
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / 'upstream/runtime'
 INCLUDES = (
     ROOT / 'native', RUNTIME / 'runtime/include', RUNTIME / 'runtime/src',
-    RUNTIME / 'engine/include', RUNTIME / 'host',
+    RUNTIME / 'engine/include', RUNTIME / 'host', *core_includes(),
 )
 
 

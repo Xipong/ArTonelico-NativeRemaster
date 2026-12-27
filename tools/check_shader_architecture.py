@@ -6,8 +6,8 @@ import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-CRATE = ROOT / 'upstream/runtime/engine/vulkan'
-paths = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode().split('\0')
+CRATE = ROOT / 'upstream/runtime/core/engine/vulkan'
+paths = subprocess.check_output(['git', 'ls-files', '--recurse-submodules', '-z'], cwd=ROOT).decode().split('\0')
 errors = []
 for name in paths:
     if name.lower().endswith('.wgsl'):

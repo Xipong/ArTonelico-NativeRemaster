@@ -5,6 +5,7 @@ import subprocess
 import zipfile
 
 import pytest
+from native_fixture_build import runtime_core, core_includes
 
 from aot_slices import unit_source
 from native_compilation_fixture import compilation
@@ -14,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / 'upstream/runtime'
 INCLUDES = (
     ROOT / 'native', RUNTIME / 'runtime/include', RUNTIME / 'runtime/src',
-    RUNTIME / 'engine/include', RUNTIME / 'host',
+    RUNTIME / 'engine/include', RUNTIME / 'host', *core_includes(),
 )
 
 
@@ -38,7 +39,7 @@ def build_witness(result, *extra):
         *extra,
         ROOT / 'tests/runtime/native_card_service_cpu.cpp', ROOT / 'native/at1_card_service.cpp',
         RUNTIME / 'runtime/src/iop/card_filesystem.cpp', RUNTIME / 'runtime/src/iop/sio2.cpp',
-        ROOT / 'native/at1_native_controller.cpp', RUNTIME / 'runtime/src/os.cpp', '-o', result,
+        ROOT / 'native/at1_native_controller.cpp', runtime_core() / 'runtime/src/os.cpp', '-o', result,
     )
 
 

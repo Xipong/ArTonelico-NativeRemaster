@@ -36,7 +36,8 @@ def main():
         env=windows_env(Path(os.environ['AGENT_RUN_DIR']))
         flags=['-std=c++20','-O2','-static','-municode','-DSDL_MAIN_HANDLED','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections',
                '-I'+win(P/'native'),'-I'+win(R/'host'),'-I'+win(out),'-I'+win(R/'runtime/include'),
-               '-I'+win(R/'engine/include'),'-I'+win(sdk/'include/SDL2')]
+               '-I'+win(R/'engine/include'),'-I'+win(R/'core/host'),
+               '-I'+win(R/'core/runtime/include'),'-I'+win(R/'core/engine/include'),'-I'+win(sdk/'include/SDL2')]
         exe=out/'pc-input.exe'
         run([compiler,*flags,win(P/'tests/pc_input_prompts_win32.cpp'),win(R/'host/keymap.cpp'),win(P/'native/at1_input_prompts.cpp'),'-L'+win(sdk/'lib'),'-lSDL2.dll','-luser32','-Wl,--gc-sections','-o',win(exe)],env=env)
         exe.chmod(0o755);run([exe,win(out/'pc-native.json')],env=env)

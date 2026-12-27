@@ -171,6 +171,49 @@ void video_interrupts() {
     assert((hw::read64(0x12001000)&~0x2000ull)==0x551b4000ull);
 }
 
+void interrupt_timeline() {
+    hw::reset();
+    constexpr unsigned stat = 0x1000f000;
+    hw::intc_raise(4);
+    state::Writer checkpoint;
+    hw::state(checkpoint);
+    hw::write32(stat, 1u << 4);
+    hw::intc_raise(5);
+    hw::intc_ack(5);
+    assert(hw::read32(stat) == (1u << 5));
+    state::Reader restore(checkpoint.out.data(), checkpoint.out.size());
+    hw::state(restore);
+    restore.require_end();
+    hw::intc_ack(4);
+    assert(hw::read32(stat) == (1u << 4));
+    hw::write32(stat, 1u << 4);
+    assert(hw::read32(stat) == 0);
+}
+
+void scratchpad_wrap() {
+    hw::reset();
+    constexpr unsigned from_spr = 0x1000d000, to_spr = 0x1000d400;
+    constexpr unsigned src = 0x10000, dst = 0x20000;
+    constexpr unsigned bytes = kScratchpadSize + 48;
+    const auto send = [](unsigned ch, unsigned ram) {
+        dmac::write(ch + 0x10, ram);
+        dmac::write(ch + 0x20, bytes / 16);
+        dmac::write(ch + 0x80, kScratchpadSize - 16);
+        dmac::write(ch, ch == to_spr ? 0x101 : 0x100);
+        assert(dmac::read(ch + 0x80) == 32);
+        assert(dmac::read(ch + 0x10) == ram + bytes);
+        assert(!dmac::read(ch + 0x20));
+    };
+    for (unsigned i = 0; i < bytes; ++i) g_ram[src + i] = std::uint8_t(i ^ (i >> 10));
+    send(to_spr, src);
+    send(from_spr, dst);
+    for (unsigned i = 0; i < bytes; ++i) {
+        const auto last = i < 48 ? i + kScratchpadSize : i;
+        assert(g_ram[dst + i] == g_ram[src + last]);
+    }
+    assert((hw::read32(0x1000e010) & 0x300u) == 0x300u);
+}
+
 void ee_control() {
     hw::reset();
     constexpr unsigned source=0x4000;
@@ -306,6 +349,7 @@ void dma_capture_visibility() {
 }
 
 int main() {
+    interrupt_timeline();scratchpad_wrap();
     graphics_ports();ipu_dma_input();video_interrupts();ee_control();owned_source_writes();dma_capture_visibility();
     std::puts("graphics boundary: raw rejection, EE controls/IRQ/checkpoint and owned source writes PASS");
 }

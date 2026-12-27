@@ -173,7 +173,7 @@ def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, raw_a
     cxx = os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
     assert cxx, 'requires existing C++20 compiler'
     flags = [cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Wno-unused-label', '-Wno-unused-parameter',
-             '-ffunction-sections', '-fdata-sections', '-I' + str(ROOT / 'native'), '-I' + str(RUNTIME / 'include')]
+             '-ffunction-sections', '-fdata-sections', '-I' + str(ROOT / 'native'), '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME.parent / 'core/runtime/include')]
     # The complete transformed AOT units must also compile against real headers.
     checked([*flags, '-fsyntax-only', output / OWNER])
     title_unit = tmp_path / 'unit_0074.cpp'

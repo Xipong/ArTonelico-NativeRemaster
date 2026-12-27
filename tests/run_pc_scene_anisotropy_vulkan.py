@@ -17,7 +17,7 @@ import numpy as np
 from vulkan_test_support import COMPILER, VULKAN, require_windows_fixture, sha, windows_env, winpath
 
 ROOT = Path(__file__).resolve().parents[1]
-SHADERS = Path('upstream/runtime/engine/vulkan/shaders')
+SHADERS = Path('upstream/runtime/core/engine/vulkan/shaders')
 SIDE = 16
 
 
@@ -183,7 +183,7 @@ def build(fixture, obj, software, vulkan_library=None):
         else:
             dll = vulkan_library.resolve(strict=True)
         exe = obj / 'pc-scene-anisotropy'
-        headers = ROOT / 'upstream/runtime/engine/vulkan/include'
+        headers = ROOT / 'upstream/runtime/core/engine/vulkan/include'
         subprocess.run([os.getenv('CXX', 'g++'), '-std=c++20', '-O2', '-pthread', '-I' + str(headers),
                         str(fixture), str(dll), '-Wl,-rpath,' + str(dll.parent), '-o', str(exe)],
                        check=True, timeout=120)

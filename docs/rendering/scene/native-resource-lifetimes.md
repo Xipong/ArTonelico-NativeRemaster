@@ -193,7 +193,7 @@ indirect firstInstance используются обычные нативные 
 
 ## Интерфейсы и зависимости Vulkan
 
-[`BindingInterfaces`](../../../upstream/runtime/engine/vulkan/src/pipeline.rs)
+[`BindingInterfaces`](../../../upstream/runtime/core/engine/vulkan/src/pipeline.rs)
 принадлежит устройству и канонизирует живые layouts по точному интерфейсу:
 
 | Layout | Поля ключа |
@@ -217,7 +217,7 @@ vertex/fragment; нулевой размер означает отсутстви
 освобождает native resource. Освобождение пользовательского handle не отзывает
 layout у уже записанной работы.
 
-[`EncoderState`](../../../upstream/runtime/engine/vulkan/src/commands/recording.rs)
+[`EncoderState`](../../../upstream/runtime/core/engine/vulkan/src/commands/recording.rs)
 владеет ожидающими зависимостями buffer целиком и диапазонов mip/layer image.
 Общий depth/stencil формат использует один layout для обеих частей.
 Явные copy, fill и upload изменяют только свои operands. Повторное обращение

@@ -101,8 +101,8 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
     NativeProgram((Path(__file__).with_name('reward_and_rest_text_cpu.cpp'),
                    *ui_text_sources(ROOT), *written, stub,
                    native / 'at1_story_controls.cpp', native / 'at1_font_raster.cpp',
-                   native / 'at1_name_text.cpp', runtime / 'src/ipu/ipu.cpp',
-                   runtime / 'src/ipu/idct.cpp'),
+                   native / 'at1_name_text.cpp', runtime.parent / 'core/runtime/src/ipu/ipu.cpp',
+                   runtime.parent / 'core/runtime/src/ipu/idct.cpp'),
                   includes=(generated, native, runtime / 'include', runtime / 'src'),
                   flags=('-O0', '-w', '-ffunction-sections', '-fdata-sections'),
                   link=('-Wl,--gc-sections',), timeout=120).build(binary, jobs=3)

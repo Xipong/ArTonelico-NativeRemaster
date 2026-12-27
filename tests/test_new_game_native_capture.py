@@ -79,7 +79,7 @@ def test_retail_aot_native_surface_capture(raw_dir, tmp_path):
         exe = tmp_path/('marked' if patched else 'original')
         run = subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++20', '-O1',
                               '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie',
-                              '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'native'), '-I'+str(tmp_path),
+                              '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/core/runtime/include'), '-I'+str(ROOT/'native'), '-I'+str(tmp_path),
                               str(ROOT/'tests/new_game_native_capture_cpu.cpp'), '-o', str(exe)],
                              capture_output=True, text=True)
         assert run.returncode == 0, run.stderr
@@ -121,6 +121,6 @@ def test_retail_aot_native_surface_capture(raw_dir, tmp_path):
 def test_retained_raster_tracks_guest_edits(tmp_path):
     exe = tmp_path / 'capture-ram-edits'
     subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-pthread',
-                    '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                    '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'), '-I' + str(ROOT / 'upstream/runtime/core/runtime/include'),
                     str(ROOT / 'tests/native_capture_ram_edits.cpp'), '-o', exe], check=True)
     subprocess.run([exe], check=True)

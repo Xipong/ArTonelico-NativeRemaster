@@ -156,15 +156,14 @@ void exercise(At1VkDevice device, NearDepth near, bool perspective) {
     at1VkBufferRelease(rb); at1VkBufferRelease(vb);
 }
 void exercise_image_identity(At1VkDevice device) {
-    namespace author=at1::effect_author;
-    namespace source=at1::hse_source;
+    namespace input=at1::scene_input;
     scene::Painter painter;
     assert(painter.init(device,NearDepth::small));
     scene::TextureResourceManager manager(painter.materials(),device);
     assert(manager.ready());
-    const auto rgba=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{{128,96,64,128}}});
-    author::Image image{1,author::Image::Rgba{rgba},1,false};
-    const auto acquire=[&](const author::Image &candidate,source::Opacity opacity={}) {
+    const auto rgba=std::make_shared<input::RgbaImage>(input::RgbaImage{1,1,{{128,96,64,128}}});
+    input::Image image{1,input::Image::Rgba{rgba},1,false};
+    const auto acquire=[&](const input::Image &candidate,input::Opacity opacity={}) {
         std::array<std::shared_ptr<scene::ImageMaterial>,1> result{};
         assert(manager.acquire(std::span(&candidate,1),opacity,result));
         return result[0];
@@ -173,7 +172,7 @@ void exercise_image_identity(At1VkDevice device) {
     assert(acquire(image,{1,2,3})==first); // RGBA owns its alpha
     auto changed=image;changed.linear=true;
     assert(acquire(changed)!=first);
-    changed=image;changed.sampling=author::Image::Sampling::straight_alpha128;
+    changed=image;changed.sampling=input::Image::Sampling::straight_alpha128;
     assert(acquire(changed)!=first);
     manager.reset();
     const auto oldest=acquire(image);

@@ -1,7 +1,7 @@
 #pragma once
 
-#include "cpu.hpp"
-#include "ee_clock.hpp"
+#include "ps2/cpu.hpp"
+#include "ps2/ee_clock.hpp"
 #include "at1_input_events.hpp"
 #include "scripted_input.hpp"
 

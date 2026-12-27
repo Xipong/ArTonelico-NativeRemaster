@@ -1,11 +1,12 @@
 #include "kernel.hpp"
+#include "ps2/iop_event_queue.hpp"
 
-#include "hw.hpp"
+#include "iop/iop_hw.hpp"
 #include "io.hpp"
 #include "sio2.hpp"
 #include "spu2.hpp"
 #include "../kernel.hpp"
-#include "../load_stats.hpp"
+#include "load_stats.hpp"
 
 #include "ps2/state.hpp"
 
@@ -59,26 +60,12 @@ struct Event {
     std::uint64_t at;
     std::uint64_t seq;
     Job job;
-    bool operator>(const Event &o) const { return at != o.at ? at > o.at : seq > o.seq; }
+    bool hardware() const { return job.kind == kJobSpuTick || job.kind == kJobDmaDone; }
 };
 
 JobHandler g_jobs[kJobCount] = {[](const Job &) {}};
 
-// Hardware events stay eligible inside CpuSuspendIntr. Masking interrupts
-// changes which head is visible without moving pending jobs.
-class Events {
-    using Heap = std::vector<Event>;
-    Heap hardware_, software_;
-
-    Heap &heap_for(const Job &job) {
-        return job.kind == kJobSpuTick || job.kind == kJobDmaDone ? hardware_ : software_;
-    }
-
-    bool software_first(bool software_enabled) const {
-        return software_enabled && !software_.empty() &&
-               (hardware_.empty() || hardware_.front() > software_.front());
-    }
-
+class Events : public EventQueue<Event> {
 public:
     std::vector<Job> movie_reads() const {
         std::vector<Job> result;
@@ -86,36 +73,12 @@ public:
             if(event.job.kind==kJobFsvRead && event.job.d)result.push_back(event.job);
         return result;
     }
-    void push(Event event) {
-        auto &heap = heap_for(event.job);
-        heap.push_back(std::move(event));
-        std::push_heap(heap.begin(), heap.end(), std::greater<Event>{});
-        reconsider_deadline();
-    }
-
-    const Event *next(bool software_enabled = true) const {
-        const auto &heap = software_first(software_enabled) ? software_ : hardware_;
-        return heap.empty() ? nullptr : &heap.front();
-    }
 
     void reconsider_deadline() const {
         const auto *slice = ActiveSlice::current;
         if (!slice) return;
         const auto *event = next(preemption_allowed());
         if (event && event->at < slice->end) g_slice_shortened = true;
-    }
-
-    void consume_through(const std::uint64_t &now) {
-        for (;;) {
-            // A callback can change the interrupt mask before the next job.
-            auto &heap = software_first(preemption_allowed()) ? software_ : hardware_;
-            if (heap.empty() || heap.front().at > now) return;
-            std::pop_heap(heap.begin(), heap.end(), std::greater<Event>{});
-            const Job job = heap.back().job;
-            heap.pop_back();
-            const cost::Timer job_time(cost::kIopJobs);
-            g_jobs[job.kind](job);
-        }
     }
 
     void cancel_alarms(std::uint32_t handler, std::uint32_t arg) {
@@ -130,18 +93,14 @@ public:
         for (Heap *heap : {&hardware_, &software_}) {
             s.vec(*heap, [&](Event &event) {
                 s.fields(event.at, event.seq, event.job);
-                if (s.loading() && (event.job.kind >= kJobCount || !g_jobs[event.job.kind] || &heap_for(event.job) != heap))
+                if (s.loading() && (event.job.kind >= kJobCount || !g_jobs[event.job.kind] || &heap_for(event) != heap))
                     throw std::runtime_error("invalid scheduled IOP job");
             });
-            if (s.loading() && !std::is_heap(heap->begin(), heap->end(), std::greater<Event>{}))
+            if (s.loading() && !std::is_heap(heap->begin(), heap->end(), Later{}))
                 throw std::runtime_error("invalid IOP event order");
         }
     }
 
-    void clear() {
-        hardware_.clear();
-        software_.clear();
-    }
 };
 
 struct Interrupt {
@@ -404,6 +363,7 @@ void cancel_alarms(std::uint32_t handler, std::uint32_t arg) { g_events.cancel_a
 
 void schedule(std::uint64_t at, const Job &job) {
     g_events.push(Event{at, ++g_event_seq, job});
+    g_events.reconsider_deadline();
 }
 
 Thread *current() {
@@ -752,7 +712,10 @@ void run(std::uint64_t ee_cycles) {
         // switching wait for CpuResumeIntr. The SPU2 and the DMA controller, however, keep
         // running: a game that enters a critical section to wait for a voice transfer or a
         // DMA to finish by polling a voice's NAX must not deadlock.
-        g_events.consume_through(g_now);
+        g_events.consume_through(g_now, preemption_allowed, [](const Event &event) {
+            const cost::Timer job_time(cost::kIopJobs);
+            g_jobs[event.job.kind](event.job);
+        });
         deliver_interrupts();
         if (g_switch && preemption_allowed()) do_switch();
         // A software job held by CpuSuspendIntr must not hide an earlier

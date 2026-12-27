@@ -70,7 +70,7 @@ def test_source_vs_original_writer(tmp_path):
     source,elf=source_fixture(tmp_path)
     exe=tmp_path/'particle'
     subprocess.run([os.getenv('AT1_EFFECT_TRACE_CXX','clang++'),'-std=c++20','-O1','-UNDEBUG','-ffp-contract=off',
-        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I',RUNTIME,'-I',ENGINE/'include',
-        '-I',ROOT/'native','-I',ROOT/'tests','-I',RUNTIME.parent/'src',source,RUNTIME.parent/'src/render/battle_particle_ingress.cpp',
+        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I',RUNTIME, '-I', RUNTIME.parents[1] / 'core/runtime/include','-I',ENGINE/'include',
+        '-I',ROOT/'native','-I',ROOT/'tests','-I',RUNTIME.parent/'src', '-I', RUNTIME.parents[1] / 'core/runtime/include'.parent/'src',source,RUNTIME.parent/'src/render/battle_particle_ingress.cpp',
         '-o',exe],check=True,timeout=120)
     subprocess.run([exe,elf],check=True,timeout=30)

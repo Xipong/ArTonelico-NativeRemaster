@@ -1,5 +1,5 @@
 #pragma once
-#include "platform.hpp"
+#include "window/platform.hpp"
 #include "../settings.hpp"
 namespace host_window {
 void initialize_audio(int buffer_frames, bool muted);

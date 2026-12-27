@@ -40,7 +40,7 @@ int main(){
         p=Path(tmp);(p/'test.cpp').write_text(source)
         command=['g++','-std=c++20','-O1','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections',
                  '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-Wl,--gc-sections',
-                 '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
+                 '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),
                  str(p/'test.cpp'),str(ROOT/'native/at1_texture_labels.cpp'),'-o',str(p/'test')]
         built=subprocess.run(command,capture_output=True,text=True,timeout=90)
         assert built.returncode==0,built.stdout+built.stderr

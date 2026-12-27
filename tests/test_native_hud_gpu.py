@@ -19,7 +19,7 @@ def build_cpu_hud(source_root, binary, headers=None):
     runtime = source_root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
     includes = [source_root / 'native', gpu, runtime / 'src', runtime / 'include',
-                runtime.parent / 'engine/include', source_root / 'upstream/runtime/engine/vulkan/include']
+                runtime.parent / 'engine/include', source_root / 'upstream/runtime/core/engine/vulkan/include']
     if headers:
         includes.insert(0, headers)
     renderer = runtime / 'src/render'

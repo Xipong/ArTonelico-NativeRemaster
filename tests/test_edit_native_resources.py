@@ -109,8 +109,9 @@ def test_producer_generated_header_actual_session(baseline,tmp_path,use_default)
                           default_elf=ROOT/'game-data/boot.elf' if use_default else None)
     assert source.read_bytes()==blob
     native=tmp_path/'native';shutil.copytree(ROOT/'native',native)
-    include = Path('upstream/runtime/runtime/include')
-    shutil.copytree(ROOT/include, tmp_path/include)
+    includes = (Path('upstream/runtime/runtime/include'), Path('upstream/runtime/core/runtime/include'))
+    for include in includes:
+        shutil.copytree(ROOT/include, tmp_path/include)
     shutil.copyfile(produced/'at1_resource_manifest.hpp',native/'at1_resource_manifest.hpp')
     # Compile the real generated header, not a separately reconstructed new binding.
     current=(produced/'fonts.at1res').read_bytes()
@@ -133,7 +134,7 @@ def test_producer_generated_header_actual_session(baseline,tmp_path,use_default)
     flags=['-std=c++20','-O1','-g','-Wall','-Wextra','-Werror']
     if os.environ.get('AT1_RESOURCE_SANITIZE')=='1':flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie']
     exe=tmp_path/'session'
-    subprocess.run([*compiler,*flags,'-I'+str(tmp_path),'-I'+str(native),'-I'+str(tmp_path/include),str(ROOT/'tests/native_resource_manifest_cpu.cpp'),str(native/'at1_native_resources.cpp'), str(native/'at1_resource_package.cpp'), str(native/'at1_resource_file.cpp'),'-o',str(exe)],check=True,capture_output=True,text=True,timeout=180)
+    subprocess.run([*compiler,*flags,'-I'+str(tmp_path),'-I'+str(native),*('-I'+str(tmp_path/path) for path in includes),str(ROOT/'tests/native_resource_manifest_cpu.cpp'),str(native/'at1_native_resources.cpp'), str(native/'at1_resource_package.cpp'), str(native/'at1_resource_file.cpp'),'-o',str(exe)],check=True,capture_output=True,text=True,timeout=180)
     for mode in ('packages','sessions'):
         result=subprocess.run([str(exe),mode,str(tmp_path)],check=True,capture_output=True,text=True,timeout=60)
         assert 'NATIVE_RESOURCE_MANIFEST PASS mode='+mode in result.stdout

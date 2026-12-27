@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ps2/cpu.hpp"
+#include "ps2/ee_interrupts.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -36,14 +37,6 @@ enum Event {
 };
 
 void vblank_start();
-std::uint32_t intc_pending();
-void intc_raise(unsigned cause);
-void intc_ack(unsigned cause);
-bool intc_set_mask(unsigned cause, bool enabled);
-std::uint32_t dmac_pending();
-void dmac_ack(unsigned channel);
-void dmac_raise(unsigned channel);
-bool dmac_set_mask(unsigned channel, bool enabled);
 std::uint64_t graphics_interrupt_mask();
 std::uint64_t graphics_status();
 void set_graphics_interrupt_mask(std::uint64_t value);
@@ -53,13 +46,6 @@ void set_video_mode(std::uint32_t interlace, std::uint32_t mode, std::uint32_t f
 std::uint32_t crt_mode();
 
 std::uint32_t read32(std::uint32_t a);
-// INTC_STAT read straight from the memory slow path (the game's waiting loops hammer it), with the waiting-loop skip of hw.cpp
-std::uint32_t read_intc_stat();
-// Counts the memory accesses that went the slow way (hardware registers, scratch memory of the vector units, ...) and system calls: a
-// waiting loop is only skipped when none happened between two of its reads
-extern std::uint64_t g_slow_seq;
-// Cycles of waiting loops skipped so far (for the line at the end of a run)
-std::uint64_t spin_skipped_cycles();
 void write32(std::uint32_t a, std::uint32_t v);
 std::uint64_t read64(std::uint32_t a);
 void write64(std::uint32_t a, std::uint64_t v);

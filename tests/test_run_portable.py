@@ -383,7 +383,7 @@ def prepared_aot(tmp_path, monkeypatch):
         pytest.skip('compiler dependency scan requires a C++ compiler')
     project = tmp_path / '''project O'Neil "quoted" with spaces # and $'''
     runtime = project / 'upstream/runtime'
-    recomp, include = runtime / 'recomp', runtime / 'runtime/include'
+    recomp, include = runtime / 'core/recomp', runtime / 'core/runtime/include'
     recomp.mkdir(parents=True)
     include.mkdir(parents=True)
     (project / 'tools').mkdir()

@@ -477,7 +477,7 @@ class DialogueTests(unittest.TestCase):
         # Compile complete transformed units too: a selected-slice harness alone
         # cannot certify the real generated namespace/includes/direct call sites.
         checked([self.cxx,'-std=c++20','-fsyntax-only','-I'+str(PROJECT/'native'),
-                 '-I'+str(RUNTIME/'runtime/include'),'-I'+str(self.transformed),
+                 '-I'+str(RUNTIME/'runtime/include'), '-I'+str(RUNTIME/'core/runtime/include'),'-I'+str(self.transformed),
                  self.transformed/'unit_000F.cpp',self.transformed/'unit_0010.cpp'])
         ram=bytearray(32*1024*1024)
         ram[0x100000:0x100000+9938616]=self.data[0x1000:0x1000+9938616]
@@ -536,7 +536,7 @@ bool fit_dialogue_balloon(Cpu &){return false;}
         binary=self.out/'dialogue-contract'
         checked([self.cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-pthread',
                  '-Wno-unused-label','-Wno-unused-parameter','-I'+str(PROJECT/'native'),
-                 '-I'+str(RUNTIME/'host'),'-I'+str(RUNTIME/'runtime/include'),'-I'+str(PROJECT/'tests'),
+                 '-I'+str(RUNTIME/'host'), '-I'+str(RUNTIME/'core/host'),'-I'+str(RUNTIME/'runtime/include'), '-I'+str(RUNTIME/'core/runtime/include'),'-I'+str(PROJECT/'tests'),
                  PROJECT/'native/at1_dialogue_pointer.cpp',harness,slices,'-o',binary])
         print(checked([binary,image]),end='')
 

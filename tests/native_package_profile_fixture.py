@@ -80,7 +80,7 @@ def install(test, port, project, put, json_put):
         '\n'.join(sorted({n for n in (*inventory.RUNTIME_MODULES, *build.ADX_SOURCES)
                           if n.endswith('.cpp')}
                          | {"${AT1_NATIVE_SOURCE_DIR}/" + Path(public).name for public in inventory.PROJECT_MODULES if public.endswith(".cpp")})) + '\n')
-    put(test.runtime, 'engine/vulkan/build.rs', '// synthetic registry: raster_color.frag\n')
+    put(test.runtime, 'core/engine/vulkan/build.rs', '// synthetic registry: raster_color.frag\n')
     test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in inventory.CANONICAL_SOURCES}
     test.native_receipt['entrypoint_source_files'] = {name: port.digest(test.project / name) for name in port.EMBEDDED_ENTRY_SOURCES}
     fonts = build.font_profile_tools()

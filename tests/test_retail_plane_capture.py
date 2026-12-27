@@ -24,7 +24,7 @@ class RetailRendererArchive(unittest.TestCase):
             (tree / 'tools').mkdir()
             for name in ('build_vulkan.py', 'build_workspace.py'):
                 shutil.copyfile(ROOT / 'tools' / name, tree / 'tools' / name)
-            crate = tree / 'upstream/runtime/engine/vulkan'
+            crate = tree / 'upstream/runtime/core/engine/vulkan'
             crate.mkdir(parents=True)
             lock = crate / 'Cargo.lock'
             lock.write_bytes(b'lock')

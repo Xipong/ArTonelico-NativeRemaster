@@ -19,7 +19,7 @@
 #include <thread>
 #include "pacing.hpp"
 #include "../window.hpp"
-#include "../big_stack_thread.hpp"
+#include "big_stack_thread.hpp"
 #include "../presentation.hpp"
 #include "../native_snapshot.hpp"
 #include "ps2/at1_tail_trace.hpp"

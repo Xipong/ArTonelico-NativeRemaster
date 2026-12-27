@@ -2,7 +2,7 @@
 
 // Canonical numeric operations of the source author; this header is pure
 // arithmetic and has no machine state, renderer, or resource dependencies.
-#include "../runtime/include/ps2/fpu.hpp"
+#include "ps2/fpu.hpp"
 
 #include <algorithm>
 #include <bit>

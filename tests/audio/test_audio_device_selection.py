@@ -8,7 +8,7 @@ class AudioDeviceSelection(unittest.TestCase):
   from sdl_host_build import build, RUNTIME
   with tempfile.TemporaryDirectory() as folder:
    exe=Path(folder)/'device'
-   build(exe, Path(__file__).with_name('audio_device_selection_cpu.cpp'), RUNTIME/'host/stretch.cpp', sanitize=True)
+   build(exe, Path(__file__).with_name('audio_device_selection_cpu.cpp'), RUNTIME/'core/host/stretch.cpp', sanitize=True)
    result=subprocess.run([str(exe)],text=True,capture_output=True,timeout=15)
    self.assertEqual(result.returncode,0,result.stderr)
    report=json.loads(result.stdout)

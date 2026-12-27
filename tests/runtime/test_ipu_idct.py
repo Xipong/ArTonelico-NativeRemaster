@@ -3,8 +3,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from native_fixture_build import runtime_core
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / "upstream/runtime"
@@ -17,8 +21,8 @@ class IpuIdct(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / "idct"
             subprocess.run([cxx, "-std=c++20", "-O2", "-ffp-contract=off",
-                "-I" + str(RUNTIME / "runtime/src"),
-                str(RUNTIME / "runtime/src/ipu/idct.cpp"),
+                "-I" + str(runtime_core() / "runtime/src"),
+                str(runtime_core() / "runtime/src/ipu/idct.cpp"),
                 str(RUNTIME / "tests/idct_exact.cpp"), "-o", str(binary)], check=True)
             subprocess.run([str(binary), "20000"], check=True)
 

@@ -15,7 +15,8 @@ from test_native_file_io import RUNTIME, compile_fixture, payload  # noqa: F401:
 @pytest.fixture(scope='module')
 def native_io_tail(tmp_path_factory):
     return compile_fixture(tmp_path_factory, 'native-io-tail', 'native_io_tail_cpu.cpp',
-                           [RUNTIME / 'src/ipu/ipu.cpp', RUNTIME / 'src/ipu/idct.cpp'])
+                           [RUNTIME.parent / 'core/runtime/src/ipu/ipu.cpp', RUNTIME.parent / 'core/runtime/src/ipu/idct.cpp'],
+                           extra_flags=('-DPS2_IPU_OBSERVER_HEADER="at1_io_tail.hpp"',))
 
 
 def trace(executable, layout, selection, mode='normal'):

@@ -32,7 +32,7 @@ def main():
     binary = work / "geometry-admission"
     flags = ["-std=c++20", "-O2", "-DNDEBUG", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror"]
     subprocess.run([*compiler, *flags, "-I" + str(work),
-                    "-I" + str(ROOT / "upstream/runtime/runtime/include"), "-I" + str(ROOT / "native"),
+                    "-I" + str(ROOT / "upstream/runtime/runtime/include"), "-I" + str(ROOT / "upstream/runtime/core/runtime/include"), "-I" + str(ROOT / "native"),
                     str(Path(__file__).with_name("benchmark_world_geometry_admission.cpp")),
                     "-o", str(binary)], check=True)
     cpu = None

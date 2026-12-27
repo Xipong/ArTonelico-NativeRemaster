@@ -3,7 +3,7 @@
 // CRI uses DMA bank completion and the resulting samples, not the physical
 // address of each sub-block. Test both cores through the final stereo sink.
 // Build: ninja ps2admaprogresstest, run build/.../ps2admaprogresstest (prints "adma progress: 0 failed").
-#include "iop/hw.hpp"
+#include "iop/iop_hw.hpp"
 #include "iop/iop.hpp"
 #include "iop/spu2.hpp"
 

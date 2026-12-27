@@ -102,8 +102,8 @@ def instrumentation(out, evidence):
     except ValueError:
         pass
     for n in sorted(changed):
-        run(['clang++','-std=c++20','-mavx2','-Wno-unknown-attributes','-fsyntax-only','-I'+str(R/'runtime/include'),
-             '-I'+str(P/'native'),'-I'+str(R/'engine/include'),'-I'+str(dest),dest/n],evidence)
+        run(['clang++','-std=c++20','-mavx2','-Wno-unknown-attributes','-fsyntax-only','-I'+str(R/'runtime/include'), '-I'+str(R/'core/runtime/include'),
+             '-I'+str(P/'native'),'-I'+str(R/'engine/include'), '-I'+str(R/'core/engine/include'),'-I'+str(dest),dest/n],evidence)
     return {'hooks': receipt['hooks'], 'input_elf_sha256': binding['elf_sha256'],
             'input_changed_units': {n: binding['files'][n] for n in sorted(changed)},
             'output_changed_units': {n: outputs[n] for n in sorted(changed)}}, dest
@@ -133,7 +133,7 @@ def aot_execution(out, dest, evidence):
                 ''.join(f'case {n}u: goto L_{pc:08X};\n' for n,pc in cases),
                 'default: throw std::runtime_error("slice bad entry"); }\n',f'L_{start:08X}:\n',body,'} }\n']
         (work/'native_music_aot_slices.hpp').write_text(''.join(snippets))
-        run(['clang++','-std=c++20','-O2','-I'+str(R/'runtime/include'),'-I'+str(P/'native'),
+        run(['clang++','-std=c++20','-O2','-I'+str(R/'runtime/include'), '-I'+str(R/'core/runtime/include'),'-I'+str(P/'native'),
              '-I'+str(G),'-I'+str(work),P/'tests/native_music_aot.cpp',P/'native/at1_native_music.cpp',
              '-o',work/'aot'],evidence)
         results.append(json.loads(run([work/'aot',ELF],evidence)))
@@ -183,7 +183,7 @@ def main(argv=None):
         data,report['fixture']=original_member()
         fixture=out/'original.adx'; fixture.write_bytes(data)
         sources=[P/'tests/native_music_cpu.cpp',R/'runtime/src/iop/native_adx.cpp',P/'native/at1_native_music.cpp']
-        flags=['-std=c++20','-O2','-Wall','-Wextra','-Werror','-I'+str(R/'runtime/include'),
+        flags=['-std=c++20','-O2','-Wall','-Wextra','-Werror','-I'+str(R/'runtime/include'), '-I'+str(R/'core/runtime/include'),
                '-I'+str(R/'runtime/src/iop'),'-I'+str(P/'native')]
         for compiler,extra,name in [('clang++',[],'clang'),('g++',['-fsanitize=undefined','-fno-sanitize-recover=all'],'ubsan')]:
             exe=out/name
@@ -223,7 +223,7 @@ def main(argv=None):
         else:
             exe=out/'music-cpu.exe'
             winflags=['-std=c++20','-O2','-static','-Wall','-Wextra','-Werror',
-                      '-I'+wp(R/'runtime/include'),'-I'+wp(R/'runtime/src/iop'),'-I'+wp(P/'native')]
+                      '-I'+wp(R/'runtime/include'), '-I'+wp(R/'core/runtime/include'),'-I'+wp(R/'runtime/src/iop'),'-I'+wp(P/'native')]
             env=windows_env(out)
             run([win,*winflags,*[wp(p) for p in sources],'-o',wp(exe)],report['commands'],env=env)
             code='import subprocess,sys; p=subprocess.run(sys.argv[1:],capture_output=True,text=True,creationflags=0x08000000); print(p.stdout,end=""); print(p.stderr,end="",file=sys.stderr); sys.exit(p.returncode)'

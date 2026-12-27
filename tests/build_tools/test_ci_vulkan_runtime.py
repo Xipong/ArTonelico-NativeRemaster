@@ -50,7 +50,7 @@ class VulkanArchiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work, patch.object(sys, 'path', [str(ROOT / 'tools'), *sys.path]):
             import build_vulkan
             root = Path(work)
-            crate = root / 'upstream/runtime/engine/vulkan'
+            crate = root / 'upstream/runtime/core/engine/vulkan'
             (crate / 'include').mkdir(parents=True)
             (crate / 'include/vulkan.h').write_bytes(b'header')
             (crate / 'Cargo.lock').write_bytes(b'lock')

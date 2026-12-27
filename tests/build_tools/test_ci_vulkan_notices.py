@@ -34,7 +34,7 @@ class Notices(unittest.TestCase):
                     info.size = len(data)
                     tar.addfile(info, io.BytesIO(data))
             checksum = hashlib.sha256(crate.read_bytes()).hexdigest()
-            lock = project / 'upstream/runtime/engine/vulkan/Cargo.lock'
+            lock = project / 'upstream/runtime/core/engine/vulkan/Cargo.lock'
             lock.parent.mkdir(parents=True)
             lock.write_text('[[package]]\nname="at1-vulkan"\nversion="1.0.0"\n'
                             '[[package]]\nname="ash"\nversion="1.0.0"\n'

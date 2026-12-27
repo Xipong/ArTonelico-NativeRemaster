@@ -22,7 +22,12 @@ def repository_files(root: Path) -> set[Path]:
         names = subprocess.check_output(
             ['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'],
             cwd=root).decode().split('\0')
-        return {root / name for name in names if name}
+        files = {root / name for name in names if name}
+        core = root / 'upstream/runtime/core'
+        if core in files and (core / '.git').exists():
+            members = subprocess.check_output(['git', 'ls-files', '-z'], cwd=core).decode().split('\0')
+            files.update(core / name for name in members if name)
+        return files
     # An extracted SOURCE has no Git metadata. Do not walk arbitrary build trees.
     paths = set(root.glob('*'))
     paths.update(root / name for name in ('.github/AGENTS.md', 'game-data/AGENTS.md'))

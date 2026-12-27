@@ -12,8 +12,8 @@
 | HD и локализованное artwork | Получение нового shared owner неизменённого каталога на каждом материале; lookup заведомо неподходящей формы | [`PublishedLease::Observer`](../../../upstream/runtime/runtime/include/at1_published_lease.hpp), `at1::hd::Consumer` |
 | Боевые подписи | Получение publication lease и линейный поиск атласа при каждом обращении | [`battle_materials::SourceBindings`](../../../native/at1_battle_materials.hpp) с тремя выбранными атласами |
 | Видимость комнаты | Построение маски при неизменных численных границах камеры | [`RoomVisibility::sample`](../../../upstream/runtime/runtime/include/at1_room_visibility.hpp) конкретного неизменяемого room roster |
-| Объявления Vulkan | Создание одинаковых живых shader/layout объектов; подготовленный допуск новых descriptor sets | [`LiveDeclarations`](../../../upstream/runtime/engine/vulkan/src/pipeline/declarations.rs), [`BindingPlan`](../../../upstream/runtime/engine/vulkan/src/pipeline/bindings.rs) |
-| Запись Vulkan | Повторные bind и dynamic-state команды после окончания логической rendering scope | [`CommandState`](../../../upstream/runtime/engine/vulkan/src/commands/state.rs) конкретного command buffer |
+| Объявления Vulkan | Создание одинаковых живых shader/layout объектов; подготовленный допуск новых descriptor sets | [`LiveDeclarations`](../../../upstream/runtime/core/engine/vulkan/src/pipeline/declarations.rs), [`BindingPlan`](../../../upstream/runtime/core/engine/vulkan/src/pipeline/bindings.rs) |
+| Запись Vulkan | Повторные bind и dynamic-state команды после окончания логической rendering scope | [`CommandState`](../../../upstream/runtime/core/engine/vulkan/src/commands/state.rs) конкретного command buffer |
 | Чтение установленного RPK | Разбор имени и повторный обход каждого закреплённого родителя при открытии члена | [`installed_file::Source`](../../../native/at1_installed_file_source.hpp) и Windows opener закреплённого корня |
 
 ## Точные зависимости и отзыв
@@ -246,7 +246,7 @@ Vulkan fixtures требуют доступного ICD. Для программ
 export AT1_LINUX_VULKAN_ROOT="$AGENT_OUT_DIR/retained-sdk"
 python3 tools/build_vulkan.py --sdk "$AT1_LINUX_VULKAN_ROOT" \
   --target-dir "$AGENT_OUT_DIR/retained-vulkan" --jobs 4
-cargo test --manifest-path upstream/runtime/engine/vulkan/Cargo.toml \
+cargo test --manifest-path upstream/runtime/core/engine/vulkan/Cargo.toml \
   --locked --offline --features shader-fixtures \
   --target-dir "$AGENT_OUT_DIR/retained-vulkan" --lib -- \
   --skip wsi::tests --skip commands::queue::tests \

@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from native_renderer_build import ENGINE_SOURCES
+from native_renderer_sources import engine_sources
 from vulkan_fixture import ROOT, build_linux_fixture, linux_run_env
 
 HERE = Path(__file__).resolve().parent
@@ -15,7 +15,7 @@ def build_effect(binary, sdk, *sources, flags=('-Wall', '-Wextra', '-Werror'),
                  production=(), includes=(), wraps=(), cxx=None, timeout=90):
     return build_linux_fixture(
         binary, sdk, [*(HERE / source for source in sources), *production,
-                      *(ENGINE / source for source in ENGINE_SOURCES)],
+                      *engine_sources()],
         includes=(ENGINE / 'include', *includes), flags=flags, wraps=wraps,
         cxx=cxx, timeout=timeout)
 

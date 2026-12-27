@@ -5,7 +5,7 @@ import shlex
 import shutil
 import subprocess
 
-from native_fixture_build import NativeProgram
+from native_fixture_build import NativeProgram, runtime_core
 from unittest import SkipTest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,7 +58,8 @@ def build(exe, fixture, *extra, wraps=(), sanitize=False):
     host = RUNTIME / 'host'
     runtime = RUNTIME / 'runtime'
     generated = exe.parent / 'generated'
-    subprocess.run(['cmake', f'-DAT1_CURSOR_ASSETS={ROOT / "assets/cursors"}',
+    assets = Path(os.environ.get('AT1_PLAYER_ASSETS', ROOT / 'assets'))
+    subprocess.run(['cmake', f'-DAT1_CURSOR_ASSETS={assets / "cursors"}',
                     f'-DAT1_CURSOR_HEADER={generated / "at1_cursor_art.hpp"}',
                     '-P', RUNTIME / 'cmake/embed-cursors.cmake'],
                    check=True, timeout=30)
@@ -68,7 +69,7 @@ def build(exe, fixture, *extra, wraps=(), sanitize=False):
     if sanitize:
         flags += ('-fsanitize=undefined', '-fno-sanitize-recover=all')
     return NativeProgram(
-        (fixture, host / 'keymap.cpp', runtime / 'src/os.cpp', *extra),
+        (fixture, host / 'keymap.cpp', runtime_core() / 'runtime/src/os.cpp', *extra),
         includes=tuple(includes), flags=flags, sdl=True, timeout=240,
         link=('-Wl,--gc-sections', *('-Wl,--wrap=' + name for name in wraps)),
     ).build(exe)

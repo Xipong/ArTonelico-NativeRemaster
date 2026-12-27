@@ -34,7 +34,7 @@ def shared_cache_dir(cache_root):
 def source_binding(project=ROOT):
     project = Path(project).resolve()
     files = {}
-    for path in sorted((project / 'upstream/runtime/engine/vulkan').rglob('*')):
+    for path in sorted((project / 'upstream/runtime/core/engine/vulkan').rglob('*')):
         if path.is_file() and 'target' not in path.relative_to(project).parts:
             files[path.relative_to(project).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     return files
@@ -93,7 +93,7 @@ def build(*, project=ROOT, target=None, target_dir=None, sdk=None, linker=None,
 def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
     project = Path(project).resolve()
     inputs = source_binding(project)
-    if 'upstream/runtime/engine/vulkan/Cargo.lock' not in inputs:
+    if 'upstream/runtime/core/engine/vulkan/Cargo.lock' not in inputs:
         raise RuntimeError('Vulkan renderer requires its checked-in Cargo.lock')
     target_dir = Path(target_dir or project / 'build/vulkan-target').resolve()
     # Cargo's path-crate fingerprint and bindgen's absolute header dependency
@@ -104,11 +104,11 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
     workspace = module_from_spec(spec)
     spec.loader.exec_module(workspace)
     staged = target_dir / 'crate-source'
-    workspace.sync_tree(project / 'upstream/runtime/engine/vulkan', staged / 'upstream/runtime/engine/vulkan',
-                        names=(name.removeprefix('upstream/runtime/engine/vulkan/') for name in inputs))
+    workspace.sync_tree(project / 'upstream/runtime/core/engine/vulkan', staged / 'upstream/runtime/core/engine/vulkan',
+                        names=(name.removeprefix('upstream/runtime/core/engine/vulkan/') for name in inputs))
     if source_binding(staged) != inputs or source_binding(project) != inputs:
         raise RuntimeError('Vulkan sources changed during staging')
-    manifest = staged / 'upstream/runtime/engine/vulkan/Cargo.toml'
+    manifest = staged / 'upstream/runtime/core/engine/vulkan/Cargo.toml'
     lock = manifest.with_name('Cargo.lock')
     cargo = str(cargo or os.environ.get('CARGO', 'cargo'))
     env = os.environ.copy()
@@ -170,7 +170,7 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
     if sdk is not None:
         sdk = Path(sdk).resolve()
         sdk.mkdir(parents=True, exist_ok=True)
-        workspace.sync_tree(staged / 'upstream/runtime/engine/vulkan/include', sdk / 'include')
+        workspace.sync_tree(staged / 'upstream/runtime/core/engine/vulkan/include', sdk / 'include')
         (sdk / 'lib').mkdir(exist_ok=True)
         fixture_libraries = {}
         for name in (library.name, 'at1_vulkan.dll', 'libat1_vulkan.dll.a',

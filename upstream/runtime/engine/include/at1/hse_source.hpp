@@ -1,5 +1,7 @@
 #pragma once
 
+#include "at1/scene_material.hpp"
+
 #include <algorithm>
 #include <array>
 #include <memory>
@@ -134,13 +136,11 @@ inline std::optional<Pose> pose(std::span<const std::uint8_t> src, unsigned cel,
     return animation ? animation->select(cel,image_slots) : std::nullopt;
 }
 
-// Narrow original TIM8 layout used by the HSE source. Preserve palette words
-// in image-index order. Any alpha/material interpretation stays with caller.
-struct IndexedImage {
-    static constexpr unsigned width=256,height=256;
-    std::array<std::uint16_t,256> palette{};
-    std::vector<std::uint8_t> indices;
-};
+using scene_input::IndexedImage;
+using scene_input::Opacity;
+using scene_input::Pixel;
+using scene_input::AlphaEncoding;
+using scene_input::expand;
 
 struct Atlas {
     std::shared_ptr<const IndexedImage> image;
@@ -163,39 +163,6 @@ inline std::shared_ptr<const IndexedImage> tim8(std::span<const std::uint8_t> sr
     if (current && current->palette==result.palette && std::ranges::equal(current->indices,pixels)) return current;
     result.indices.assign(pixels.begin(),pixels.end());
     return std::make_shared<const IndexedImage>(std::move(result));
-}
-
-// Opacity is authored by the material, not inferred from the sprite or the
-// atlas. In particular, a palette entry with RGB=0 and bit 15 set is not a
-// clear texel. Expansion defaults to straight RGBA8; an immutable upload may
-// instead premultiply the palette before looking up the image's pixels.
-struct Opacity {
-    std::uint8_t zero, unflagged, flagged;
-};
-using Pixel = std::array<std::uint8_t,4>;
-enum class AlphaEncoding { straight, premultiplied };
-
-inline bool expand(const IndexedImage &source, Opacity opacity, std::span<Pixel> pixels,
-                   AlphaEncoding encoding=AlphaEncoding::straight) noexcept {
-    constexpr auto count = IndexedImage::width * IndexedImage::height;
-    if (source.indices.size()!=count || pixels.size()!=count ||
-        (encoding!=AlphaEncoding::straight && encoding!=AlphaEncoding::premultiplied)) return false;
-    std::array<Pixel,256> colors;
-    const auto expand5=[](unsigned value) {
-        value &= 31;
-        // A PSMCT16 CLUT supplies the high five bits of each RGB channel.
-        return static_cast<std::uint8_t>(value<<3);
-    };
-    for (unsigned i=0;i<colors.size();++i) {
-        const auto value=source.palette[i];
-        colors[i]={expand5(value),expand5(value>>5),expand5(value>>10),
-            value&0x8000 ? opacity.flagged : value ? opacity.unflagged : opacity.zero};
-        if (encoding==AlphaEncoding::premultiplied)
-            for (unsigned channel=0;channel<3;++channel)
-                colors[i][channel]=static_cast<std::uint8_t>((unsigned(colors[i][channel])*colors[i][3]+127)/255);
-    }
-    for (unsigned i=0;i<count;++i) pixels[i]=colors[source.indices[i]];
-    return true;
 }
 
 } // namespace at1::hse_source

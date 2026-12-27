@@ -15,6 +15,7 @@ import subprocess
 import sys
 
 import pytest
+from native_fixture_build import runtime_core
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
@@ -76,7 +77,7 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
     header = tmp_path / 'native_lzr_actual_aot.hpp'
     # These integer-only bodies need the original set32/depth and MMI helpers,
     # not the unrelated Clang-only VU arithmetic header pulled by generated.hpp.
-    runtime_header = (ROOT / 'upstream/runtime/runtime/include/ps2/generated.hpp').read_text()
+    runtime_header = (runtime_core() / 'runtime/include/ps2/generated.hpp').read_text()
     helpers = re.search(r'^inline void set32\([^\n]+\n', runtime_header, re.M)[0]
     helpers += re.search(r'^inline constexpr std::uint32_t kMaxDepth = [^\n]+\n', runtime_header, re.M)[0]
     header.write_text('namespace ps2 {\n' + helpers + '}\n' + actual + native)
@@ -84,7 +85,7 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
                '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-variable',
                '-Wno-unused-parameter', '-Wno-attributes', '-I' + str(tmp_path), '-I' + str(ROOT / 'native'),
-               '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+               '-I' + str(ROOT / 'upstream/runtime/runtime/include'), '-I' + str(runtime_core() / 'runtime/include'),
                str(ROOT / 'tests/runtime/native_lzr_fixture.cpp'), str(ROOT / 'native/at1_native_lzr.cpp'),
                str(ROOT / 'native/at1_native_strings.cpp'),
                '-o', str(binary)]

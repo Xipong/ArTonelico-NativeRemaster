@@ -9,6 +9,7 @@ import subprocess
 import zlib
 
 import pytest
+from native_fixture_build import runtime_core, core_includes
 
 
 def build_state_fixture(exe, fixture_sources, *, with_spu2=False, sanitize=False):
@@ -17,8 +18,10 @@ def build_state_fixture(exe, fixture_sources, *, with_spu2=False, sanitize=False
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
     assert compiler
     sources = [*fixture_sources, project / 'tests/ee_hotload_stubs.cpp', project / 'native/at1_native_controller.cpp']
-    sources += [runtime / ('runtime/src/' + n + '.cpp') for n in (
-        'hw', 'kernel', 'system', 'dispatch', 'os', 'graphics_sync', 'disc')]
+    core = runtime_core()
+    sources += [runtime / 'runtime/src' / (n + '.cpp') for n in (
+        'hw', 'kernel', 'system', 'graphics_sync', 'disc')]
+    sources += [core / 'runtime/src' / (n + '.cpp') for n in ('dispatch', 'os', 'ee_interrupts')]
     sources += [project / 'native/at1_game_data_layout.cpp', runtime / 'runtime/src/render/queue.cpp']
     seam = project / 'tests/ee_pending_gcc.hpp'
     flags = ['-fsanitize=undefined', '-fno-sanitize-recover=all'] if sanitize or os.environ.get('AT1_EE_SANITIZE') else []
@@ -30,6 +33,7 @@ def build_state_fixture(exe, fixture_sources, *, with_spu2=False, sanitize=False
                '-include', str(seam), '-I' + str(runtime / 'host'),
                '-I' + str(runtime / 'engine/include'),
                '-I' + str(runtime / 'runtime/include'), '-I' + str(project / 'native'), '-I' + str(runtime / 'runtime/src'),
+               *('-I' + str(path) for path in core_includes()),
                *map(str, sources), '-Wl,--gc-sections', '-o', str(exe)]
     env = {k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
     build = subprocess.run(command, env=env, capture_output=True, text=True, timeout=360)
@@ -147,5 +151,6 @@ int main() {
     exe = tmp_path / 'file-worker'
     subprocess.run([*compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
                     '-I' + str(project / 'upstream/runtime/runtime/include'),
+                    '-I' + str(runtime_core() / 'runtime/include'),
                     str(cpp), '-o', str(exe)], check=True, timeout=30)
     subprocess.run([str(exe)], check=True, timeout=5)

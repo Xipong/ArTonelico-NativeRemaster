@@ -42,7 +42,9 @@ def main() -> int:
     report = out / 'desktop-input-native.json'
     env = windows_env(Path(os.environ['AGENT_RUN_DIR']))
     flags = ['-std=c++20', '-O2', '-g0', '-static', '-municode', '-DSDL_MAIN_HANDLED', '-Wall', '-Wextra', '-Werror',
-             '-I' + winpath(Path(__file__).resolve().parents[1] / 'native'), '-I' + winpath(runtime / 'host'), '-I' + winpath(runtime / 'runtime/include'), '-I' + winpath(sdl / 'include/SDL2')]
+             '-I' + winpath(Path(__file__).resolve().parents[1] / 'native'), '-I' + winpath(runtime / 'host'), '-I' + winpath(runtime / 'runtime/include'),
+             '-I' + winpath(runtime / 'core/host'), '-I' + winpath(runtime / 'core/runtime/include'),
+             '-I' + winpath(sdl / 'include/SDL2')]
     command = [str(compiler), *flags, winpath(harness), winpath(runtime / 'host/keymap.cpp'),
                '-L' + winpath(sdl / 'lib'), '-lSDL2.dll', '-luser32', '-o', winpath(exe)]
     receipt = {'schema': 1, 'scope': 'NO GAME SDL/Win32 input on private non-input desktop',

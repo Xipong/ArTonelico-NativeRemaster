@@ -55,7 +55,7 @@ def test_retail_battle_target_plan(tmp_path):
     )
     binary = tmp_path / 'battle-targets'
     cmd = shlex.split(os.environ.get('CXX') or shutil.which('clang++') or 'clang++')
-    cmd += ['-std=c++20', '-O1', '-Wno-attributes', '-I'+str(ROOT/'native'), '-I'+str(RUNTIME/'include'),
+    cmd += ['-std=c++20', '-O1', '-Wno-attributes', '-I'+str(ROOT/'native'), '-I'+str(RUNTIME/'include'), '-I'+str(RUNTIME.parent / 'core/runtime/include'),
             '-I'+str(tmp_path), str(Path(__file__).with_name('native_battle_targets_cpu.cpp')),
             str(ROOT/'native/at1_battle_pointer.cpp'), '-o', str(binary)]
     for args in (cmd, [str(binary), str(ELF)]):

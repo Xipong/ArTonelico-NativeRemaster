@@ -1,5 +1,5 @@
 #pragma once
-#include "../simulation_clock.hpp"
+#include "simulation_clock.hpp"
 #include <chrono>
 #include <cstdint>
 namespace host_window {

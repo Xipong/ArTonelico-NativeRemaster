@@ -1,7 +1,7 @@
 #pragma once
 
 #include "at1_scene_source.hpp"
-#include "source_frame_range.hpp"
+#include "ps2/source_frame_range.hpp"
 #include <array>
 #include <bit>
 #include <cstdio>

@@ -562,17 +562,17 @@ class ExportTests(unittest.TestCase):
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
     def test_source_retains_render_and_settings_dependencies_without_compiler_outputs(self):
-        crate = 'upstream/runtime/engine/vulkan/'
+        crate = 'upstream/runtime/core/engine/vulkan/'
         names = [crate + path for path in ('Cargo.toml', 'Cargo.lock', 'build.rs', 'include/at1/vulkan.h', 'src/lib.rs')]
-        names += ['upstream/runtime/runtime/src/render/gpu/visual_publication.hpp']
+        names += ['upstream/runtime/core/runtime/src/render/gpu/visual_publication.hpp']
         expected = {name: (PROJECT / name).read_bytes() for name in (*names, *port.RENDERER_DECLARATION_LICENSES)}
         for name, data in expected.items():
             if name.startswith('upstream/runtime/'):
                 put(self.runtime, name.removeprefix('upstream/runtime/'), data)
             else:
                 put(self.project, name, data)
-        excluded = 'upstream/runtime/engine/vulkan/target/debug/build/generated.rs'
-        put(self.runtime, 'engine/vulkan/.gitignore', '/target/\n')
+        excluded = 'upstream/runtime/core/engine/vulkan/target/debug/build/generated.rs'
+        put(self.runtime, 'core/engine/vulkan/.gitignore', '/target/\n')
         put(self.runtime, excluded.removeprefix('upstream/runtime/'), b'compiler output')
         self.rebind_runtime_receipt()
         self.call(source=True)

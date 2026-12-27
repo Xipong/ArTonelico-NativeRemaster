@@ -1,6 +1,6 @@
 #pragma once
 // Host presentation only. Never used by EE/SPU pacing or source-queue fences.
-#include "../runtime/include/ps2/source_frame_range.hpp"
+#include "ps2/source_frame_range.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -13,7 +13,7 @@
 #include <optional>
 #include <string_view>
 #include <vector>
-#include "../runtime/include/ps2/at1_session_timing.hpp"
+#include "ps2/at1_session_timing.hpp"
 
 namespace host_presentation {
 using Clock = std::chrono::steady_clock;

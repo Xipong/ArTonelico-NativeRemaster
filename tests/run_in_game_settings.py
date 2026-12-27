@@ -43,6 +43,7 @@ def main():
              '-P',str(r/'cmake/embed-cursors.cmake')])
         include=['-I'+builder.winpath(path) for path in
                  (generated,r/'host',r/'runtime/include',r/'engine/include',P/'native',
+                  r/'core/host',r/'core/runtime/include',r/'core/engine/include',r/'core/engine/vulkan/include',
                   builder.SDK_ROOT/'ps2-native-deps/windows-x64/sdl2/include/SDL2')]
 
         for path in [*window_sources, r/'host/quickmenu.cpp']:

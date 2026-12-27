@@ -241,6 +241,7 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
     }
     At1VkRasterMaterialState state{};
     std::ranges::copy(parameters,state.parameters);
+    state.parameters[0]=live::native_texture_decoder.mip_filtering();
     if(desc.depthStencil) {
         state.depthTestEnabled=desc.depthStencil->depthCompare!=At1VkCompareFunction_Undefined;
         state.depthWriteEnabled=desc.depthStencil->depthWriteEnabled!=0;

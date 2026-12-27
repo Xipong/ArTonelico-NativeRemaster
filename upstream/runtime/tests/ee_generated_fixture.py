@@ -34,11 +34,12 @@ def compile_program(out: Path, program: str, name: str = 'observed') -> Path:
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('clang++') or '')
     if not compiler:
         raise RuntimeError('a Clang C++20 compiler is required to execute translator output')
+    core = Path(os.environ.get('PS2_RUNTIME_ROOT', ROOT / 'core'))
     source = out.parent / (name + '.cpp')
     source.write_text(BOUNDARIES + program)
     exe = out.parent / name
     result = subprocess.run([
-        *compiler, '-std=c++20', '-O2', '-I' + str(ROOT / 'runtime/include'),
+        *compiler, '-std=c++20', '-O2', '-I' + str(ROOT / 'runtime/include'), '-I' + str(core / 'runtime/include'),
         '-I' + str(out), *map(str, sorted(out.glob('*.cpp'))), str(source), '-o', str(exe),
     ], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr

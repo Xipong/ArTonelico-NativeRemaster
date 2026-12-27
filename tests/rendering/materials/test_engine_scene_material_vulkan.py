@@ -2,9 +2,10 @@
 import subprocess
 import sys
 
+from native_fixture_build import runtime_core
 from vulkan_fixture import ROOT, build_linux_fixture, linux_run_env
 
-ENGINE = ROOT / 'upstream/runtime/engine'
+ENGINE = runtime_core() / 'engine'
 
 
 def test_engine_scene_material_vulkan(tmp_path, linux_vulkan_sdk):

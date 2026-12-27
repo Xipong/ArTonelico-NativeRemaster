@@ -7,7 +7,7 @@ import shutil
 import pytest
 from native_compilation_fixture import compilation
 
-from native_fixture_build import NativeProgram, ROOT, SANITIZERS, run_native
+from native_fixture_build import NativeProgram, ROOT, SANITIZERS, run_native, runtime_core
 from rendering.geometry.geometry_probe import ASAN, HERE, INCLUDES, WIDESCREEN
 from ui_source_oracle import wide_features
 from aot_stage import sha
@@ -61,7 +61,7 @@ def test_title_packets(tmp_path):
 
     # This closure uses no VU instructions; avoid importing Clang-specific VU
     # intrinsics so it can also use the current GCC sanitizer runtime.
-    include = ROOT / 'upstream/runtime/runtime/include'
+    include = runtime_core() / 'runtime/include'
     header = (include / 'ps2/generated.hpp').read_text()
     helpers = '\n'.join(next(line for line in header.splitlines() if line.startswith(prefix))
                         for prefix in ('inline constexpr std::uint32_t kMaxDepth', 'inline void set32(',

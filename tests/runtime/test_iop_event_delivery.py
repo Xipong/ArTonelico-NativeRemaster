@@ -1,4 +1,4 @@
-from native_fixture_build import NativeProgram, SECTIONS
+from native_fixture_build import NativeProgram, SECTIONS, runtime_core
 
 
 test_iop_masked_delivery = NativeProgram(
@@ -11,7 +11,7 @@ test_iop_masked_delivery = NativeProgram(
 
 test_iop_masked_cpu = NativeProgram(
     ('tests/runtime/iop_masked_cpu.cpp', 'upstream/runtime/runtime/src/iop/kernel.cpp',
-     'upstream/runtime/runtime/src/iop/cpu.cpp'),
+     runtime_core() / 'runtime/src/iop/cpu.cpp'),
     includes=('upstream/runtime/runtime/src', 'upstream/runtime/runtime/include'),
     flags=('-O2', *SECTIONS),
     link=('-Wl,--gc-sections',),

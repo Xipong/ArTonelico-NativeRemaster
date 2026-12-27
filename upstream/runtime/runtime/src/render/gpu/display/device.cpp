@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "native_surface.hpp"
 
 namespace ps2::renderer::gpu::detail {
 
@@ -94,7 +95,6 @@ void shutdown_native(bool process_exit) noexcept;
 // resources. Headless probes may explicitly request a CPU Vulkan adapter.
 
 bool open_vulkan(const WindowTarget *target = nullptr) {
-    const bool software_probe = !target && std::getenv("AT1_TEST_SOFTWARE_ADAPTER") != nullptr;
     if (os::env("PS2_GPU_VULKAN_LOG")=="1") {
         at1VkSetLogCallback(+[](At1VkLogLevel level,At1VkStringView message,void *) {
             if (!message.data) return;
@@ -121,8 +121,7 @@ bool open_vulkan(const WindowTarget *target = nullptr) {
     if (target && !prepare_surface(*target)) return give_up();
     auto descriptor = AT1_VK_DEVICE_DESCRIPTOR_INIT;
     descriptor.surface = g_surface;
-    descriptor.preference = software_probe ? At1VkDevicePreference_Software :
-        std::getenv("PS2_GPU_LOW_POWER") ? At1VkDevicePreference_LowPower : At1VkDevicePreference_HighPerformance;
+    descriptor.preference = device_preference(descriptor.surface);
     descriptor.uncapturedErrorCallbackInfo.callback = on_error;
     descriptor.deviceLostCallbackInfo.callback = on_device_lost;
     g_device = at1VkCreateDevice(g_instance, &descriptor);
@@ -134,7 +133,7 @@ bool open_vulkan(const WindowTarget *target = nullptr) {
     if (at1VkDeviceGetInfo(g_device, &info) != At1VkStatus_Success) return give_up();
     g_discrete_adapter = info.deviceType == At1VkDeviceType_DiscreteGPU;
     const bool software = info.deviceType == At1VkDeviceType_CPU;
-    if (software && !software_probe) {
+    if (software && descriptor.preference != At1VkDevicePreference_Software) {
         std::fprintf(stderr, "[gpu] Vulkan CPU device refused (%.*s): native graphics requires a hardware GPU\n",
                      int(info.device.length), info.device.data);
         return give_up();
@@ -144,7 +143,7 @@ bool open_vulkan(const WindowTarget *target = nullptr) {
     if (g_surface && !query_surface()) return give_up();
     if (at1VkDeviceGetLimits(g_device, &g_video_limits) != At1VkStatus_Success) return give_up();
 #ifdef _WIN32
-    g_save_vulkan_pipeline_cache = target && vulkan_pipeline_cache::enable(g_device);
+    g_save_vulkan_pipeline_cache = target && vulkan_pipeline_cache::enable(g_device, vulkan_pipeline_cache::filename);
 #endif
     return true;
 }
@@ -332,7 +331,7 @@ namespace ps2::renderer::gpu::detail { bool g_save_vulkan_pipeline_cache = false
 namespace ps2::renderer::gpu {
 void save_vulkan_pipeline_cache() {
     if (g_save_vulkan_pipeline_cache && g_device && !g_device_lost.load(std::memory_order_acquire))
-        vulkan_pipeline_cache::save(g_device);
+        vulkan_pipeline_cache::save(g_device, vulkan_pipeline_cache::filename);
 }
 
 }

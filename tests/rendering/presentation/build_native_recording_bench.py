@@ -19,7 +19,7 @@ from tempfile import mkdtemp
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tests'))
-from native_fixture_build import compile_objects
+from native_fixture_build import compile_objects, core_includes
 from native_renderer_sources import painter_boundary, painter_support_sources
 
 
@@ -67,7 +67,7 @@ def build_benchmark(root, fixture_root, objects, output, compiler, headers, libr
              '-ffunction-sections', '-fdata-sections', '-pthread',
              '-DAT1_BENCH_FIXTURE="' + str(fixture) + '"',
              *['-I' + str(p) for p in (directory, gpu, runtime / 'src', runtime / 'include',
-                                     root / 'native', fixture_root / 'tests', engine / 'include', headers)]]
+                                     root / 'native', fixture_root / 'tests', engine / 'include', headers, *core_includes(root))]]
     if workload == 'dense':
         flags.append('-DAT1_NATIVE_PC_ONLY')
     compiled = compile_objects(sources, compiler, flags, directory, jobs=jobs,
@@ -107,7 +107,7 @@ def main():
     library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
     # Refuse a mismatched SDK before spending time compiling production owners.
     receipt = json.loads((sdk / 'build-receipt.json').read_text())
-    shader_root = root / 'upstream/runtime/engine/vulkan'
+    shader_root = root / 'upstream/runtime/core/engine/vulkan'
     crate_sources = {p.relative_to(root).as_posix(): sha(p)
                      for p in sorted(shader_root.rglob('*')) if p.is_file()
                      and 'target' not in p.relative_to(root).parts}

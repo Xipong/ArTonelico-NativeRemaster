@@ -44,7 +44,7 @@ class DialogueRecovery(unittest.TestCase):
                 "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
                 "-DUI_TEST_DIALOGUE_RECOVERY",
                  "-include", ROOT / "tests/ee_pending_gcc.hpp",
-                "-I", ROOT / "native", "-I", runtime / "include", "-I", staged,
+                "-I", ROOT / "native", "-I", runtime / "include", '-I', runtime.parent / 'core/runtime/include', "-I", staged,
                 ROOT / "tests/native_ui_text_test.cpp", *ui_text_sources(ROOT), slices,
                 ROOT / "native/at1_font_raster.cpp", ROOT / "native/at1_name_text.cpp",
                 ROOT / "native/at1_story_controls.cpp", ROOT / "native/at1_input_prompts.cpp",

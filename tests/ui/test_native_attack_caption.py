@@ -120,7 +120,7 @@ class AttackCaption(unittest.TestCase):
             code.write_text(slices(composed, raw))
             exe = out / 'caption'
             subprocess.run(['clang++', '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
-                            '-DCAPTION_AOT', '-I', PROJECT/'native', '-I', PROJECT/'upstream/runtime/runtime/include',
+                            '-DCAPTION_AOT', '-I', PROJECT/'native', '-I', PROJECT/'upstream/runtime/runtime/include', '-I', PROJECT/'upstream/runtime/core/runtime/include',
                             '-I', raw, '-I', composed, PROJECT/'tests/ui/native_attack_caption_cpu.cpp', *ui_text_sources(PROJECT), code,
                             PROJECT/'native/at1_story_controls.cpp', PROJECT/'native/at1_font_raster.cpp',
                             '-Wl,--gc-sections', '-o', exe], check=True, timeout=90)

@@ -72,7 +72,7 @@ int main(){
    d=Path(d);src=d/'test.cpp';src.write_text(code);exe=d/'test'
    include = ROOT / 'upstream/runtime'
    subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all',
-                   '-I'+str(ROOT/'native'),'-I'+str(include/'host'),'-I'+str(include/'runtime/include'),
-                   str(src),str(include/'host/stretch.cpp'),'-pthread','-o',str(exe)],check=True)
+                   '-I'+str(ROOT/'native'),'-I'+str(include/'host'),'-I'+str(include/'core/host'),'-I'+str(include/'core/runtime/include'),'-I'+str(include/'runtime/include'),
+                   str(src),str(include/'core/host/stretch.cpp'),'-pthread','-o',str(exe)],check=True)
    subprocess.run([str(exe)],check=True)
 if __name__=='__main__':unittest.main()

@@ -1,251 +1,79 @@
-#include "kernel.hpp"
-#include "sif.hpp"
+#include "iop/cdvdfsv.hpp"
 #include "at1_movie_read_source.hpp"
-
-#include "ps2/disc.hpp"
-#include "ps2/memory.hpp"
-
 #include "ps2/state.hpp"
-#include "ps2/system.hpp"
-
-#include <cstdio>
 
 namespace ps2::iop::kernel {
-
 namespace {
 
-// A read the EE asks for is cut to the sectors that reach the end of the memory it goes to (the last one may be partial, as before),
-// so a bad count does not ask the host for a buffer of up to 8 TB: up to the end of EE memory, or 2 MiB for the IOP (mirrored).
-std::uint32_t ee_sectors(std::uint32_t dst, std::uint32_t count) {
-    const std::uint32_t most = (ps2::kRamSize - (dst & (ps2::kRamSize - 1)) + disc::kSector - 1) / disc::kSector;
-    if (count <= most) return count;
-    bad_span("cdvdfsv read to EE", dst, std::uint64_t{count} * disc::kSector, "cut at the end of EE memory");
-    return most;
-}
+struct InstalledMedia {
+    static constexpr auto access = ps2::ram_access_range;
+    static constexpr auto write = ps2::copy_to_ram;
 
-// A name in EE memory, read byte by byte round the 32 MiB and at most `limit` long, so one without its 0 cannot run past g_ram.
-std::string ee_text(std::uint32_t a, std::size_t limit) {
-    std::string s;
-    for (std::size_t i = 0; i < limit; ++i) {
-        const char ch = static_cast<char>(*ps2::ram_access_range((a + i) & (ps2::kRamSize - 1),1));
-        if (!ch) break;
-        s += ch;
-    }
-    return s;
-}
+    static auto find(const std::string &name, int) { return disc::find(name); }
+    static std::uint32_t layer1_start() { return 0; }
+    static std::uint32_t error() { return disc_error(); }
+    static bool seek() { return true; } // no pending work for an installed file
+    static std::uint64_t retry_cycles() { return kSlice; }
 
-std::uint32_t ee32(std::uint32_t a) {
-    const auto at=a&(ps2::kRamSize-1);
-    std::uint32_t v;
-    const auto first=std::min<std::size_t>(sizeof v,ps2::kRamSize-at);
-    std::memcpy(&v,ps2::ram_access_range(at,first),first);
-    if(first!=sizeof v)
-        std::memcpy(reinterpret_cast<std::uint8_t *>(&v)+first,ps2::ram_access_range(0,sizeof v-first),sizeof v-first);
-    return v;
-}
-void write_ee(std::uint32_t address, const void *value, std::size_t size) {
-    const auto at=address&(ps2::kRamSize-1);
-    const auto first=std::min<std::size_t>(size,ps2::kRamSize-at);
-    const auto *bytes=static_cast<const std::uint8_t *>(value);
-    copy_to_ram(at,bytes,first);
-    if(first!=size)copy_to_ram(0,bytes+first,size-first);
-}
-void set_ee32(std::uint32_t a, std::uint32_t v) {write_ee(a,&v,sizeof v);}
-
-bool g_streaming = false;
-std::uint32_t g_stream_pos = 0;
-// sceCdStInit supplies the sector capacity and bank count used by sceCdStStat.
-std::uint32_t g_stream_buffer = 0;
-std::uint32_t g_stream_banks = 0;
-constexpr std::uint32_t kStreamBufferDefault = 16;
-
-// sceCdStStat of a full buffer. cdvdstm.c fills one bank after the other and never the bank the reader is in, so a full buffer holds all
-// banks but one: (banks - 1) times the sectors of a bank.
-std::uint32_t stream_full() {
-    if (!g_stream_buffer) return kStreamBufferDefault;
-    if (g_stream_banks < 2) return g_stream_buffer;
-    return (g_stream_banks - 1) * (g_stream_buffer / g_stream_banks);
-}
-
-bool read_to_ee(const Job &job) {
-    const std::uint32_t at = job.c & (ps2::kRamSize - 1);
-    const auto bytes = static_cast<std::size_t>(job.b) * disc::kSector;
-    const auto admitted = std::min<std::size_t>(bytes, ps2::kRamSize - at);
-    const auto publish = [at, admitted](std::size_t offset, const std::uint8_t *data, std::size_t n) {
-        if (offset < admitted) copy_to_ram(at + static_cast<std::uint32_t>(offset), data, std::min(n, admitted - offset));
-    };
-    if(job.d) {
-        const auto *owner=at1_movie_read_source::owner(job.d,job.a,job.b,job.c);
-        if(!owner) {
-            discard_disc_read(job);
-            if(!at1_movie_read_source::canceled(job.d))set_disc_error(0x30);
-        } else if(bytes) {
-            if (!movie_read_ready(job)) return false;
-            std::unique_ptr<std::uint8_t[]> data;
-            try {
-                data=await_disc_read(job);
-                if(!data) {
-                    data=std::make_unique_for_overwrite<std::uint8_t[]>(bytes);
-                    at1_movie_read_source::source(*owner,job.a,job.b).read(data.get());
-                }
-            } catch(const std::exception &) {
-                data.reset();
-                set_disc_error(0x30); // SCECdErREAD
-            }
-            if(data)publish(0,data.get(),bytes);
-        }
-        at1_movie_read_source::finish(job.d);
-        return true;
-    }
-    if (auto data=await_disc_read(job)) publish(0,data.get(),bytes);
-    else if (bytes)
-        disc::read_sectors(job.a, job.b, publish);
-    return true;
-}
-
-void schedule_read(const Job &job) {
-    // First check at the next unmasked IOP dispatch.
-    schedule(now(), job);
-    if (!job.d) return stage_disc_read(job);
-    if (const auto *owner=at1_movie_read_source::owner(job.d,job.a,job.b,job.c))
-        stage_disc_read(job,at1_movie_read_source::source(*owner,job.a,job.b));
-}
-
-}
-
-void install_cdvdfsv() {
-    g_streaming = false;
-    g_stream_pos = 0;
-    g_stream_buffer = 0;
-    g_stream_banks = 0;
-    register_job(kJobFsvRead, [](const Job &j) {
-        if (!read_to_ee(j)) {
-            // consume_through drains all jobs due now. Yield one IOP slice
-            // before rechecking this same grant, without rereading or ACKing.
-            schedule(now() + kSlice, j);
-            return;
-        }
-        if (g_trace_hle) std::fprintf(stderr, "[cdvdfsv] stream write lsn %u count %u to 0x%08X\n", j.a, j.b, j.c);
-        sif::complete_call(0x80000595u);
-    });
-    register_job(kJobFsvIopRead, [](const Job &j) {
-        complete_iop_disc_read(j);
-        sif::complete_call(0x80000595u);
-    });
-    sif::register_hle_server(0x80000592u, [](std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t ret, std::uint32_t ret_size) {
-        if (ret_size >= 16) set_ee32(ret + 12, 0xFF);
-        return true;
-    });
-    sif::register_hle_server(0x80000593u, [](std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t ret_size) {
-        switch (method) {
-        case 0x01: {
-            std::array<std::uint8_t, 12> reply{1};
-            const auto clock=disc_clock();
-            std::copy(clock.begin(),clock.end(),reply.begin()+4);
-            write_ee(ret,reply.data(),std::min<std::size_t>(ret_size,reply.size()));
-            break;
-        }
-        case 0x03: set_ee32(ret, 0x14); break;
-        case 0x04: set_ee32(ret, disc_error()); break;
-        case 0x05: set_ee32(ret, 1); set_ee32(ret + 4, 0); break;
-        case 0x0C: set_ee32(ret, g_streaming ? 0x12u : 0x0Au); break;
-        case 0x16: set_ee32(ret, 1); break;
-        case 0x22: set_ee32(ret, 1); break;
-        case 0x27:  // One installed logical layer.
-            set_ee32(ret, 1);
-            set_ee32(ret + 4, 0);
-            if (ret_size >= 12) set_ee32(ret + 8, 0);
-            break;
-        default:
-            std::fprintf(stderr, "[cdvdfsv] S command 0x%X\n", method);
-            set_ee32(ret, 1);
-            break;
-        }
-        (void)args;
-        return true;
-    });
-    sif::register_hle_server(0x80000595u, [](std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t ret_size) {
-        const std::uint32_t sector = ee32(args), dst = ee32(args + 8);
-        std::uint32_t count = ee32(args + 4);
-        if (g_trace_hle) std::fprintf(stderr, "[cdvdfsv] N 0x%X sector %u count %u to 0x%08X\n", method, sector, count, dst);
-        switch (method) {
-        case 0x01:
-            if (ret_size >= 4) set_ee32(ret, 0);
-            count = ee_sectors(dst, count);
+    static void issue(Job job, cdvdfsv::ReadSource source) {
+        if (job.kind == kJobFsvRead && source == cdvdfsv::ReadSource::disc) {
             set_disc_error(0);
-            schedule_read(Job{kJobFsvRead, sector, count, dst, at1_movie_read_source::claim(sector,count,dst)});
-            return false;
-        case 0x04: set_ee32(ret, 1); return true;
-        case 0x05: return true;
-        case 0x08: return true;  // seek has no outstanding work on an installed file
-        case 0x09: {
-            const std::uint32_t cmd = ee32(args + 12);
-            if (g_trace_hle) std::fprintf(stderr, "[cdvdfsv] stream cmd %u (pos %u)\n", cmd, g_stream_pos);
-            switch (cmd) {
-            case 1: g_stream_pos = sector; g_streaming = true; set_ee32(ret, 1); return true;
-            case 2: {
-                count = ee_sectors(dst, count);
-                const std::uint32_t pos = g_stream_pos;
-                g_stream_pos += count;
-                set_ee32(ret, count);
-                schedule_read(Job{kJobFsvRead, pos, count, dst});
-                return false;
-            }
-            case 3: g_streaming = false; set_ee32(ret, 1); return true;
-            case 4: case 9: g_stream_pos = sector; set_ee32(ret, 1); return true;
-            case 5: g_stream_buffer = sector; g_stream_banks = count; set_ee32(ret, 1); return true;
-            // sceCdStStat: how many sectors the stream buffer holds now (ps2sdk cdvdstm.c, command 6: the filled banks times the sectors
-            // per bank). The disc is always ahead here, so a started stream has its buffer full, a stopped one nothing.
-            // This used to answer the lbn field of the call, which is 0, so a game waiting for data in the buffer waited for ever.
-            case 6: set_ee32(ret, g_streaming ? stream_full() : 0u); return true;
-            default: set_ee32(ret, 1); return true;
-            }
+            job.d = at1_movie_read_source::claim(job.a, job.b, job.c);
         }
-        case 0x0D:
-            if (ret_size >= 4) set_ee32(ret, 0);
-            count = iop_disc_sector_count("cdvdfsv read to IOP", dst, count);
-            schedule_read(Job{kJobFsvIopRead, sector, count, dst});
-            return false;
-        case 0x0E: set_ee32(ret, 2); return true;
-        default:
-            std::fprintf(stderr, "[cdvdfsv] N command 0x%X\n", method);
-            set_ee32(ret, 1);
+        // First check at the next unmasked IOP dispatch.
+        schedule(now(), job);
+        if (!job.d) return stage_disc_read(job);
+        if (const auto *owner=at1_movie_read_source::owner(job.d,job.a,job.b,job.c))
+            stage_disc_read(job,at1_movie_read_source::source(*owner,job.a,job.b));
+    }
+
+    static bool publish(const Job &job) {
+        if (job.kind == kJobFsvIopRead) {
+            complete_iop_disc_read(job);
             return true;
         }
-    });
-    sif::register_hle_server(0x80000596u, [](std::uint32_t method, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
-        return method != 0x01;
-    });
-    sif::register_hle_server(0x80000597u, [](std::uint32_t, std::uint32_t args, std::uint32_t size, std::uint32_t ret, std::uint32_t) {
-        const std::uint32_t offset = size == 0x124 ? 0x20u : 0x24u;
-        const std::string path = ee_text((args & (ps2::kRamSize - 1)) + offset, 1024);
-        // The 0x12C packet (ps2sdk libcdvd-rpc.h cdvdfsv_rpc4_sz12c_inpacket_t: file, attributes, path, EE address, layer) is
-        // sceCdLayerSearchFile; the newer EE library's sceCdSearchFile sends it too, with layer 0. The smaller packets have no layer.
-        const int layer = size == 0x12C ? static_cast<int>(ee32(args + 0x128)) : 0;
-        const auto entry = disc::find(path);
-        if (entry) {
-            set_ee32(args, entry->sector);
-            set_ee32(args + 4, entry->size);
+        const auto bytes = static_cast<std::size_t>(job.b) * disc::kSector;
+        const auto publish = cdvdfsv::ee_sink(job, write);
+        if(job.d) {
+            const auto *owner=at1_movie_read_source::owner(job.d,job.a,job.b,job.c);
+            if(!owner) {
+                discard_disc_read(job);
+                if(!at1_movie_read_source::canceled(job.d))set_disc_error(0x30);
+            } else if(bytes) {
+                if (!movie_read_ready(job)) return false;
+                std::unique_ptr<std::uint8_t[]> data;
+                try {
+                    data=await_disc_read(job);
+                    if(!data) {
+                        data=std::make_unique_for_overwrite<std::uint8_t[]>(bytes);
+                        at1_movie_read_source::source(*owner,job.a,job.b).read(data.get());
+                    }
+                } catch(const std::exception &) {
+                    data.reset();
+                    set_disc_error(0x30); // SCECdErREAD
+                }
+                if(data)publish(0,data.get(),bytes);
+            }
+            at1_movie_read_source::finish(job.d);
+            return true;
         }
-        std::fprintf(stderr, "[cdvdfsv] search %s (layer %d) -> %s\n", path.c_str(), layer, entry ? "found" : "missing");
-        set_ee32(ret, entry ? 1u : 0u);
+        if (auto data=await_disc_read(job)) publish(0,data.get(),bytes);
+        else if (bytes)
+            disc::read_sectors(job.a, job.b, publish);
         return true;
-    });
-    const auto ready = [](std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t ret, std::uint32_t) {
-        set_ee32(ret, 2);
-        return true;
-    };
-    sif::register_hle_server(0x8000059Au, ready);
-    sif::register_hle_server(0x8000059Cu, ready);
-}
+    }
+};
 
-}
+} // namespace
 
-namespace ps2::iop::kernel {
+void install_cdvdfsv() {
+    cdvdfsv::Rpc<InstalledMedia>::install();
+}
 
 void cdvdfsv_state(ps2::state::Stream &s) {
+    auto &stream = cdvdfsv::stream;
     s.tag("cdvdfsv");
-    s.fields(g_streaming, g_stream_pos, g_stream_buffer, g_stream_banks);
+    s.fields(stream.active, stream.position, stream.capacity, stream.banks);
 }
 
-}
+} // namespace ps2::iop::kernel

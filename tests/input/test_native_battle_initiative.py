@@ -64,7 +64,7 @@ def test_retail_battle_initiative(tmp_path):
     )
     binary = tmp_path / 'battle-initiative'
     cmd = shlex.split(os.environ.get('CXX') or shutil.which('clang++') or 'clang++')
-    cmd += ['-std=c++20', '-O1', '-Wno-attributes', '-I'+str(ROOT/'native'), '-I'+str(RUNTIME/'include'),
+    cmd += ['-std=c++20', '-O1', '-Wno-attributes', '-I'+str(ROOT/'native'), '-I'+str(RUNTIME/'include'), '-I'+str(RUNTIME.parent / 'core/runtime/include'),
             '-I'+str(tmp_path), str(Path(__file__).with_name('native_battle_initiative_cpu.cpp')), '-o', str(binary)]
     for args in (cmd, [str(binary), str(ELF)]):
         run = subprocess.run(args, text=True, capture_output=True, timeout=120)
@@ -236,7 +236,7 @@ int main() {
     binary = tmp_path / 'battle-lifecycle'
     cmd = shlex.split(os.environ.get('CXX') or shutil.which('clang++') or 'clang++')
     cmd += ['-std=c++20', '-O1', '-Wno-attributes', '-I'+str(ROOT/'native'),
-            '-I'+str(RUNTIME/'include'), str(source), '-o', str(binary)]
+            '-I'+str(RUNTIME/'include'), '-I'+str(RUNTIME.parent / 'core/runtime/include'), str(source), '-o', str(binary)]
     for args in (cmd, [str(binary)]):
         run = subprocess.run(args, text=True, capture_output=True, timeout=120)
         assert run.returncode == 0, run.stdout + run.stderr

@@ -1,7 +1,7 @@
 #include "sio2.hpp"
 #include "at1_native_controller.hpp"
 
-#include "hw.hpp"
+#include "iop/iop_hw.hpp"
 #include "iop.hpp"
 #include "ps2/os.hpp"
 #include "ps2/system.hpp"

@@ -4,7 +4,7 @@
 // owners, or output in the append path. The graphics owner writes one lane;
 // startup allocates it before workers begin, and the existing joined-owner
 // scene-trace finish boundary dumps it. Never use these runs for timing claims.
-#include "source_frame_range.hpp"
+#include "ps2/source_frame_range.hpp"
 #include <array>
 #include <atomic>
 #include <bit>

@@ -66,7 +66,7 @@ def test_scripted_stand_ins_receive_one_reward(raw_aot, tmp_path):
     (tmp_path / 'battle_results.inc').write_text(code)
     exe = tmp_path / 'results'
     subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-mavx2',
-                    '-O1', '-Wno-attributes', '-I'+str(ROOT/'upstream/runtime/runtime/include'),
+                    '-O1', '-Wno-attributes', '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),
                     '-I'+str(tmp_path), '-I'+str(ROOT/'native'), str(Path(__file__).with_name('battle_result_roster.cpp')),
                     '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

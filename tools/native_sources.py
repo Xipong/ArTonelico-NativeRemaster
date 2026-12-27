@@ -83,10 +83,12 @@ RUNTIME_PREFIX = 'upstream/runtime/'
 HD_RUNTIME = (
     *('runtime/src/render/gpu/' + name for name in (
         'at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'display/source.cpp', 'display/source.hpp',
-        'display/state.hpp', 'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp',
+        'display/state.hpp')),
+    *('core/runtime/src/render/gpu/' + name for name in (
+        'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp',
         'pcsx2_replacement_key.hpp', 'replacement_stream.hpp')),
-    'runtime/src/render/at1_asset_input.hpp',
-    *('engine/vulkan/shaders/' + name for name in (
+    'core/runtime/src/render/at1_asset_input.hpp',
+    *('core/engine/vulkan/shaders/' + name for name in (
         'raster_sampling.glsl', 'decoded_texture.glsl', 'indexed_sprite_cell.glsl', 'texture_address.glsl')),
 )
 HD_NATIVE_SOURCES = tuple(RUNTIME_PREFIX + name for name in HD_RUNTIME)
@@ -143,14 +145,17 @@ DISC_READ_NATIVE_SOURCES = ('native/at1_movie_file.cpp', 'native/at1_movie_file.
                             'native/at1_archive_io.cpp', 'native/at1_archive_io.hpp')
 DISC_READ_RUNTIME_ADAPTERS = (
     'runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp', 'runtime/src/disc.cpp',
-    'runtime/src/iop/cdvdfsv.cpp',
+    'runtime/src/iop/cdvd.cpp', 'runtime/src/iop/cdvdfsv.cpp', 'runtime/src/iop/io.hpp',
     'runtime/src/iop/kernel.hpp', 'runtime/src/iop/kernel.cpp', 'runtime/include/ps2/state.hpp',
+    'core/runtime/src/iop/cdvd.hpp', 'core/runtime/src/iop/cdvdfsv.hpp',
+    'core/runtime/src/iop/read_publication.hpp', 'core/runtime/src/iop/cpu_memory.hpp',
+    'core/runtime/include/ps2/iop_event_queue.hpp', 'core/runtime/include/ps2/state_stream.hpp',
 )
 
 AUDIO_RUNTIME_ADAPTERS = ('runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp', 'runtime/include/ps2/native_lossless_game.hpp',
                           'runtime/src/iop/at1_mono_audio.cpp', 'runtime/src/iop/native_adx.cpp',
                           'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_lossless_game.cpp',
-                          'runtime/include/at1_sequence_source.hpp', 'runtime/src/iop/voice_dsp.hpp',
+                          'runtime/include/at1_sequence_source.hpp', 'core/runtime/src/iop/voice_dsp.hpp',
                           'runtime/src/iop/at1_ezmidi_bank.cpp', 'runtime/src/iop/at1_ezmidi_bank.hpp',
                           'runtime/src/iop/at1_ezmidi_bytes.hpp',
                           'runtime/src/iop/at1_ezmidi_sequence.hpp', 'runtime/src/iop/at1_sequence_catalog.hpp',
@@ -168,7 +173,7 @@ AUDIO_RUNTIME_ADAPTERS = ('runtime/include/ps2/disc.hpp', 'runtime/include/ps2/n
 ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp',
                *AUDIO_RUNTIME_ADAPTERS,
                'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
-               'runtime/src/iop/native_pcm.hpp',
+               'core/runtime/src/iop/native_pcm.hpp',
                'runtime/src/iop/native_lossless_reader.inc',
                'runtime/src/iop/native_lossless_manifest.inc',
                'runtime/src/iop/vendor/dr_flac.h')

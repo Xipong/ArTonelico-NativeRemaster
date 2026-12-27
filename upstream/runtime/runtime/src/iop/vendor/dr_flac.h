@@ -410,7 +410,7 @@ DRFLAC_API drflac_bool32 drflac_seek_to_pcm_frame(drflac* pFlac, drflac_uint64 p
 #define dr_flac_c
 
 #include <bit>
-#include "../native_pcm.hpp"
+#include "native_pcm.hpp"
 
 /* Disable some annoying warnings. */
 #if defined(__clang__) || (defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 6)))

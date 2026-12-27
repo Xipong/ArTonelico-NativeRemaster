@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tests'))
+from native_fixture_build import runtime_core
 from vulkan_fixture import HEADERS
 
 
@@ -28,7 +29,7 @@ def main():
     runtime.mkdir(mode=0o700, exist_ok=True)
     binary = work / ('vulkan-pipeline-outputs.exe' if windows else 'vulkan-pipeline-outputs')
     source = Path(__file__).with_name('pipeline_outputs.cpp')
-    runtime_source = ROOT / 'upstream/runtime/runtime'
+    runtime_source = runtime_core() / 'runtime'
 
     def compiler_path(path):
         if windows and os.name != 'nt':
@@ -59,8 +60,8 @@ def verify_cache(binary, work, env):
         isolated = Path(path)
         cache = isolated / 'native-vulkan-pipeline-cache.bin'
 
-        def run(mode):
-            probe = subprocess.run([binary, 'vulkan-cache'], cwd=isolated, check=True,
+        def run(mode, *profile):
+            probe = subprocess.run([binary, 'vulkan-cache', *profile], cwd=isolated, check=True,
                                    capture_output=True, text=True, timeout=90,
                                    env={**env, 'AT1_VK_PIPELINE_CACHE': mode,
                                         'AT1_VK_GPU_PROFILE': '0', 'MESA_SHADER_CACHE_DISABLE': 'true'})
@@ -87,6 +88,24 @@ def verify_cache(binary, work, env):
         assert f'verified_bytes={len(complete) - 40}' in replay and 'seed rejected' not in replay
         assert f'initial_blob_bytes={len(complete) - 80} ' in replay
         assert cache.read_bytes() == complete
+
+        # A session with an explicit profile cannot read or overwrite the
+        # launch directory's warm cache. No profile means memory only.
+        profile = isolated / 'profile'
+        profile.mkdir()
+        target = profile / cache.name
+        assert 'verified_bytes=0' in run('persist', target)
+        own = target.read_bytes()
+        assert len(own) > 40 and cache.read_bytes() == complete
+        assert f'verified_bytes={len(own) - 40}' in run('replay', target)
+        assert 'verified_bytes=0' in run('persist', '')
+        assert cache.read_bytes() == complete and target.read_bytes() == own
+        if os.name != 'nt':
+            link = isolated / 'link'
+            link.symlink_to(profile, target_is_directory=True)
+            skipped = run('persist', link / cache.name)
+            assert 'verified_bytes=0' in skipped and 'written_bytes=0' in skipped
+            assert target.read_bytes() == own
 
         cache.write_bytes(complete[:-1])
         assert 'verified_bytes=0' in run('replay')

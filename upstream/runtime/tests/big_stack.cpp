@@ -1,5 +1,5 @@
 // Exercise the EE thread reservation by touching 32 MiB in nested calls.
-#include "../host/big_stack_thread.hpp"
+#include "big_stack_thread.hpp"
 
 #include <cstdio>
 #include <cstdlib>

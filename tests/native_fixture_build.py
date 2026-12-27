@@ -14,6 +14,18 @@ SECTIONS = ('-ffunction-sections', '-fdata-sections')
 SANITIZERS = ('-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie')
 
 
+def runtime_core(root=ROOT):
+    """Use the same runtime checkout as the consumer's CMake build."""
+    return Path(os.environ.get('PS2_RUNTIME_ROOT', root / 'upstream/runtime/core')).resolve()
+
+
+def core_includes(root=ROOT):
+    core = runtime_core(root)
+    return tuple(core / name for name in (
+        'host', 'engine/include', 'engine/vulkan/include', 'runtime/include', 'runtime/src',
+        'runtime/src/iop', 'runtime/src/ipu', 'runtime/src/render', 'runtime/src/render/gpu'))
+
+
 @dataclass(frozen=True)
 class NativeProgram:
     """One executable recipe; pytest and standalone consumers use the same build.
@@ -47,6 +59,7 @@ class NativeProgram:
             flags.extend(options)
             libraries.extend(dependencies)
         flags.extend('-I' + str(ROOT / path) for path in self.includes)
+        flags.extend('-I' + str(path) for path in core_includes())
         # Sanitizer runtimes and threading are required at both compiler and
         # linker boundaries; linker-only switches must not reach -c with -Werror.
         libraries[:0] = [flag for flag in flags if flag.startswith(('-fsanitize=', '-Wl,'))

@@ -34,7 +34,7 @@ def fixture(tmp_path):
     (source / 'game.cpp').write_text('extern "C" int native_value(int);\nextern "C" int game_value(int x) { return native_value(x) + 4; }\n')
     (source / 'main.cpp').write_text('extern "C" int game_value(int);\nint main() { return game_value(3) != 30; }\n')
     (source / 'tool.cpp').write_text('int main() { return 0; }\n')
-    module = (ROOT / 'upstream/runtime/cmake/optimization.cmake').as_posix()
+    module = (ROOT / 'upstream/runtime/core/cmake/optimization.cmake').as_posix()
     (source / 'CMakeLists.txt').write_text(f'''cmake_minimum_required(VERSION 3.20)
 project(OptimizationProbe CXX)
 include("{module}")

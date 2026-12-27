@@ -1,6 +1,6 @@
 // Offline test of the sound stretcher (host/stretch.cpp): no game, no sound device, no SDL.
 //
-//   clang++ -std=c++20 -O2 tests/stretch_test.cpp host/stretch.cpp -o /tmp/ps2-stretch-test
+//   clang++ -std=c++20 -O2 tests/stretch_test.cpp -I"$CORE/host" "$CORE/host/stretch.cpp" -o /tmp/ps2-stretch-test
 //   /tmp/ps2-stretch-test
 //
 // Part 1 feeds known signals through the Stretcher: at tempo 1 the samples come out bit for bit as they went in; at ratios 1.5, 2,
@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-#include "../host/stretch.hpp"
+#include "stretch.hpp"
 
 using namespace ps2sound;
 

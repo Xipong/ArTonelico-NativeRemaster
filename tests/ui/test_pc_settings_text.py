@@ -111,7 +111,7 @@ int main(int argc, char **argv) {
     binary = tmp_path / "pc-settings-text"
     subprocess.run(["g++", "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie",
-                    "-I" + str(ROOT / "upstream/runtime/runtime/include"), "-I" + str(ROOT / "native"),
-                    "-I" + str(ROOT / "upstream/runtime/host"), str(source),
+                    "-I" + str(ROOT / "upstream/runtime/runtime/include"), "-I" + str(ROOT / "upstream/runtime/core/runtime/include"), "-I" + str(ROOT / "native"),
+                    "-I" + str(ROOT / "upstream/runtime/host"), "-I" + str(ROOT / "upstream/runtime/core/host"), str(source),
                     "-o", str(binary)], check=True)
     subprocess.run([str(binary), str(ROOT / "localization/pc-settings.lang")], check=True)

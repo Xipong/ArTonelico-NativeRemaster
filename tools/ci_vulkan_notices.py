@@ -114,7 +114,7 @@ def prepare(out):
     out=Path(out)
     if out.exists():raise ValueError('notice output must be fresh')
     root=Path(__file__).resolve().parents[1]
-    lock=(root/'upstream/runtime/engine/vulkan/Cargo.lock').read_bytes()
+    lock=(root/'upstream/runtime/core/engine/vulkan/Cargo.lock').read_bytes()
     packages=tomllib.loads(lock.decode('utf-8'))['package']
     local=[p for p in packages if 'source' not in p]
     if len(local)!=1 or local[0]['name']!='at1-vulkan':
@@ -125,7 +125,7 @@ def prepare(out):
         records=list(pool.map(collect_package,[p for p in packages if 'source' in p]))
     vulkan=next(r for r in records if r['name']=='ash')
     chunks=['Ar tonelico native Vulkan 1.3+ renderer (ash and gpu-allocator).\n'
-            'Dependencies bound by upstream/runtime/engine/vulkan/Cargo.lock, including build/other-platform crates.\n'
+            'Dependencies bound by upstream/runtime/core/engine/vulkan/Cargo.lock, including build/other-platform crates.\n'
             'The Rust standard library is MIT OR Apache-2.0, copyright The Rust Project Developers.\n'
             'No claim of exact linked-crate selection.\n']
     for r in records:

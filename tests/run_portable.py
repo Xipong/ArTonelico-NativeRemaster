@@ -217,7 +217,7 @@ def environment(directory: Path, compiler: str) -> dict:
 
 
 def aot_compile_options() -> list[str]:
-    return ['-std=c++20', '-O2', '-I' + str(RUNTIME / 'runtime/include')]
+    return ['-std=c++20', '-O2', '-I' + str(RUNTIME / 'core/runtime/include')]
 
 
 def aot_dependencies(makefile: str) -> set[Path]:
@@ -240,7 +240,7 @@ def aot_dependencies(makefile: str) -> set[Path]:
 
 def aot_source_files(compiler: str) -> tuple[list[Path], list[Path]]:
     """Bind only sources actually included by the translator sources."""
-    sources = [RUNTIME / 'recomp' / name for name in
+    sources = [RUNTIME / 'core/recomp' / name for name in
                ('codegen.cpp', 'main.cpp', 'r5900.cpp', 'elf.cpp', 'analysis.cpp')]
     scanned = subprocess.run([compiler, *aot_compile_options(), '-MM', '-MT', 'aot', *map(str, sources)],
                              cwd=ROOT, capture_output=True, text=True, timeout=120, check=True)

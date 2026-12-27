@@ -28,7 +28,7 @@ class PortableGuestFont(unittest.TestCase):
                 [*shlex.split(os.environ.get("CXX", "c++")), "-std=c++20",
                  "-Wall", "-Wextra", "-Werror", "-O1",
                  "-I" + str(ROOT / "native"),
-                 "-I" + str(ROOT / "upstream/runtime/runtime/include"),
+                 "-I" + str(ROOT / "upstream/runtime/runtime/include"), "-I" + str(ROOT / "upstream/runtime/core/runtime/include"),
                  '-DAT1_PC_FONT_SHA256="' + digest + '"',
                  str(ROOT / "native/at1_font_raster.cpp"),
                  str(ROOT / "tests/ui/portable_guest_font_cpu.cpp"),

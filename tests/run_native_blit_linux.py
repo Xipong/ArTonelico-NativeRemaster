@@ -312,7 +312,7 @@ def main():
         parser.error('--names requires the full-frame tests')
     args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=True)
-    shader_dir = ROOT / 'upstream/runtime/engine/vulkan/shaders'
+    shader_dir = ROOT / 'upstream/runtime/core/engine/vulkan/shaders'
     shaders = sorted(shader_dir.glob('blit*'))
     bindings = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in shaders}
     bindings['renderer_library'] = hashlib.sha256(library_path().read_bytes()).hexdigest()

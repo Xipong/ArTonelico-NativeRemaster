@@ -50,6 +50,6 @@ int main(){
 ''')
     exe=tmp_path/'defaults'
     subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',
-                    '-fno-sanitize-recover=all','-I'+str(HOST),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),*flags,
+                    '-fno-sanitize-recover=all','-I'+str(HOST),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),*flags,
                     str(source),str(HOST/'keymap.cpp'),*libs,'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)

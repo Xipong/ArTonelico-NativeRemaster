@@ -7,7 +7,6 @@ an actual GPU and an enabled interlock capability in both requested-on cells.
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import os
 from pathlib import Path
@@ -16,8 +15,8 @@ import shutil
 from statistics import median
 import subprocess
 import sys
-import tarfile
 
+from native_benchmark_snapshot import extract_sources, renderer_manifest, runtime_root
 from benchmark_native_pc_world import (
     ROOT, RUNNER, BATTLE_SCENES, battle_pixel_receipts, digest,
     fixture_library_digest, git, gpu_work_counts, gpu_work_delta, run, submission_times,
@@ -124,22 +123,20 @@ def main():
         for revision, sdk in zip(revisions, (args.baseline_sdk, args.candidate_sdk)):
             source = out / revision[:12]
             source.mkdir()
-            archive = git('archive', '--format=tar', revision, 'native', 'upstream/runtime', 'tools/windows_toolchain.py')
-            report['sources'][revision] = digest(archive)
-            with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-                tar.extractall(source, filter='data')
+            report['sources'][revision] = extract_sources(
+                ROOT, revision, source, 'native', 'upstream/runtime', 'tools/windows_toolchain.py')
             shutil.copytree(harness, source / 'tests')
             sdk = sdk.resolve(strict=True)
             library = sdk / 'lib/libat1_vulkan.so'
             receipt = json.loads((sdk / 'build-receipt.json').read_text())
-            manifest = {path.relative_to(source).as_posix(): digest(path.read_bytes())
-                        for path in (source / 'upstream/runtime/engine/vulkan').rglob('*') if path.is_file()}
+            manifest = renderer_manifest(source)
             if manifest != receipt['sources']:
                 raise ValueError(f'Vulkan SDK does not match source revision {revision}')
             sdk_hashes[revision] = fixture_library_digest(sdk, library.name, receipt)
             obj = source / 'obj'
             run([sys.executable, str(source / RUNNER), '--build-only', '--optimize', '--build-jobs', str(args.build_jobs)],
-                cwd=source, env=env | {'AGENT_OBJ_DIR': str(obj), 'AT1_LINUX_VULKAN_ROOT': str(sdk)},
+                cwd=source, env=env | {'AGENT_OBJ_DIR': str(obj), 'AT1_LINUX_VULKAN_ROOT': str(sdk),
+                                       'PS2_RUNTIME_ROOT': str(runtime_root(source))},
                 log=source / 'build.log', timeout=900)
             binaries[revision] = obj / 'native-motion-prefix'
             sources[revision] = source

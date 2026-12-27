@@ -124,8 +124,13 @@ class NativePlan:
                   *((f'budget:{budget}',) if budget else ())))
 
     def encode(self):
+        # The guest RAM view is a game provider. Declare it through the same
+        # per-unit include contract as every other binding in this plan.
+        views = dict.fromkeys(('include', event[1], event[2], 'at1_guest_source_ram.hpp')
+                              for event in self.events
+                              if 'source_ram' in event[6:] or 'writable_source_ram' in event[6:])
         return ('at1-native-plan-v1\n' + ''.join('\t'.join(event) + '\n'
-                                                for event in (*self.ranges, *self.events))).encode()
+                                                for event in (*self.ranges, *views, *self.events))).encode()
 
 
 def fastboot(plan, image):

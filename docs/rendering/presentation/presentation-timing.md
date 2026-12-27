@@ -128,7 +128,7 @@ vkQueueSubmit2 выдаёт timeline receipt. Command pool, ресурсы и up
 | Неудача показа | Вернуть отрицательную квитанцию. Поздний результат остаётся в замере и захвате |
 | Отказ от drawable | Maintenance1 release или Present после layout transition |
 
-[Запись](../../../upstream/runtime/engine/vulkan/src/commands/recording.rs) · [Пакеты](../../../upstream/runtime/engine/vulkan/src/commands/packet.rs) · [WSI](../../../upstream/runtime/engine/vulkan/src/wsi.rs) · [Графический поток](../../../upstream/runtime/host/graphics_thread.hpp)
+[Запись](../../../upstream/runtime/core/engine/vulkan/src/commands/recording.rs) · [Пакеты](../../../upstream/runtime/core/engine/vulkan/src/commands/packet.rs) · [WSI](../../../upstream/runtime/core/engine/vulkan/src/wsi.rs) · [Графический поток](../../../upstream/runtime/core/host/graphics_thread.hpp)
 
 ## Что измерять отдельно
 

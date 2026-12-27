@@ -71,7 +71,7 @@ def dependency_key():
 def notice_key():
     names = ('ci_vulkan_notices.py', 'ci_vulkan_legal_pins.json')
     files={name:digest(Path(__file__).with_name(name)) for name in names}
-    files['Cargo.lock']=digest(Path(__file__).resolve().parents[1]/'upstream/runtime/engine/vulkan/Cargo.lock')
+    files['Cargo.lock']=digest(Path(__file__).resolve().parents[1]/'upstream/runtime/core/engine/vulkan/Cargo.lock')
     return hashlib.sha256(json.dumps(files,sort_keys=True).encode()).hexdigest()[:20]
 
 
@@ -277,7 +277,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     timings['package']=round(time.perf_counter()-started,3)
     receipt={'source_sha':head,'vulkan_notice_packages':cache['notice_packages'],'build_profile':'at1-native-pc-v1','native_compilation':instrumentation,'entrypoint':{'format':'at1-embedded-windows-v1','public':'ArTonelico.exe'},'pe_closure':pe_closure,'dependencies':DEPS,'elf_sha256':ELF_SHA,'files':inventory(out),'tests':'Windows --help, crash reporting and portable caption/source-function fixtures; retail consumer skipped without private catalog','game_gpu_tested':False,'release':False,'jobs':jobs,'build_cache':cache,'timings_seconds':timings}
     receipt['optimization']=optimization.receipt()
-    receipt['graphics']={'implementation':'at1-vulkan','cargo_lock_sha256':digest(src/'upstream/runtime/engine/vulkan/Cargo.lock'),'library_sha256':digest(vulkan_library),'sources':vulkan_source_binding(src)}
+    receipt['graphics']={'implementation':'at1-vulkan','cargo_lock_sha256':digest(src/'upstream/runtime/core/engine/vulkan/Cargo.lock'),'library_sha256':digest(vulkan_library),'sources':vulkan_source_binding(src)}
     if font_assets is not None:
         receipt['required_external_font_assets']=font_assets
     (out/'build-receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')

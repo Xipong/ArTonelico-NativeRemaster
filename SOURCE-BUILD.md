@@ -4,6 +4,12 @@
 
 Игровой C++ генерируют eerecomp и [единый native-компилятор](tools/native_compilation.py), который вызывается из [драйвера](tools/build_windows.py). Правьте генератор, адаптеры в native/ или upstream/runtime/. После изменения состава исходников выполните `python tools/native_sources.py --check`. [Карта кода](docs/PROJECT_MAP.md) · [Авторинг UI](docs/ui/ui-authoring.md)
 
+После клонирования выполните `git submodule update --init upstream/runtime/core`.
+Подмодуль PS2NativeRuntime содержит компилятор EE, общую часть устройств, NativeScene и Vulkan.
+При смене ревизии обновляйте его той же командой. Для сборки SOURCE из архива Git не нужен,
+проверенные исходники ядра уже разложены в этом каталоге. Версия формата состояний,
+владельцы VIF и IOP, проекция, профиль материалов и игровые хуки остаются в адаптере.
+
 ## Рабочие каталоги
 
 Выделите новый каталог вне checkout для каждого запуска (не один на весь swarm). Держите SDK, исходный game-data и постоянный кэш отдельно, не помещайте результаты в их деревья. `tests/run_portable.py --output` готовит рабочие каталоги автоматически.
@@ -38,9 +44,9 @@ python3 tools/build_windows.py \
 
 ## Сборка Vulkan renderer
 
-Нужны Rust 1.93+, libclang, glslangValidator и spirv-val. Инструменты обнаруживаются через PATH, VULKAN_SDK или AT1_GLSLANG/AT1_SPIRV_VAL. При отдельном libclang задайте LIBCLANG_PATH и при необходимости BINDGEN_EXTRA_CLANG_ARGS. Для x86_64-pc-windows-gnu требуется host dlltool (AT1_VK_DLLTOOL). CMake собирает at1_vulkan или получает архив от builder. Cargo встраивает проверенный SPIR-V, feature shader-fixtures добавляет тестовые шейдеры. Версии Rust-зависимостей закреплены в [Cargo.lock](upstream/runtime/engine/vulkan/Cargo.lock).
+Нужны Rust 1.93+, libclang, glslangValidator и spirv-val. Инструменты обнаруживаются через PATH, VULKAN_SDK или AT1_GLSLANG/AT1_SPIRV_VAL. При отдельном libclang задайте LIBCLANG_PATH и при необходимости BINDGEN_EXTRA_CLANG_ARGS. Для x86_64-pc-windows-gnu требуется host dlltool (AT1_VK_DLLTOOL). CMake собирает at1_vulkan или получает архив от builder. Cargo встраивает проверенный SPIR-V, feature shader-fixtures добавляет тестовые шейдеры. Версии Rust-зависимостей закреплены в [Cargo.lock](upstream/runtime/core/engine/vulkan/Cargo.lock).
 
-Минимум для устройства — Vulkan 1.3, synchronization2, timeline semaphores, dynamic rendering, maintenance4. Vulkan 1.4 или maintenance5 дают inline SPIR-V. Выбор устройства и поверхности определён в [device.rs](upstream/runtime/engine/vulkan/src/device.rs) и [wsi.rs](upstream/runtime/engine/vulkan/src/wsi.rs).
+Минимум для устройства — Vulkan 1.3, synchronization2, timeline semaphores, dynamic rendering, maintenance4. Vulkan 1.4 или maintenance5 дают inline SPIR-V. Выбор устройства и поверхности определён в [device.rs](upstream/runtime/core/engine/vulkan/src/device.rs) и [wsi.rs](upstream/runtime/core/engine/vulkan/src/wsi.rs).
 
 ```sh
 python tools/build_vulkan.py --sdk build/vulkan-sdk

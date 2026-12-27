@@ -19,6 +19,11 @@ def test_export_relocate_and_verify_contributor_source(tmp_path):
     checkout = tmp_path / 'checkout'
     subprocess.run(['git', 'clone', '--quiet', '--depth=1', ROOT.as_uri(), checkout], check=True)
 
+    subprocess.run(['git', 'clone', '--quiet', '--no-checkout', ROOT / 'upstream/runtime/core',
+                    checkout / 'upstream/runtime/core'], check=True)
+    pin = subprocess.check_output(['git', '-C', checkout, 'rev-parse', 'HEAD:upstream/runtime/core'], text=True).strip()
+    subprocess.run(['git', '-C', checkout / 'upstream/runtime/core', 'checkout', '--detach', pin], check=True)
+
     def revision():
         return subprocess.check_output(['git', '-C', checkout, 'rev-parse', 'HEAD'], text=True).strip()
 
@@ -37,7 +42,7 @@ def test_export_relocate_and_verify_contributor_source(tmp_path):
     kit = tmp_path / 'unpacked kit with spaces'
     with zipfile.ZipFile(archive) as bundle:
         bundle.extractall(kit)
-    shaders = Path('upstream/runtime/engine/vulkan/shaders')
+    shaders = Path('upstream/runtime/core/engine/vulkan/shaders')
     expected = {path.relative_to(checkout): path.read_bytes()
                 for path in (checkout / shaders).rglob('*') if path.is_file()}
     assert expected
