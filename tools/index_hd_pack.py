@@ -21,7 +21,7 @@ NAME = re.compile(r"([0-9a-fA-F]{1,16})(?:-([0-9a-fA-F]{1,16}))?"
                   r"(?:-r([0-9]+x[0-9]+|[0-9a-fA-F]{1,16}))?-([0-9a-fA-F]{8})\.dds", re.I)
 SERIAL = re.compile(r"[A-Z]{4}-[0-9]{5}")
 PALETTED = {0x13, 0x14, 0x1B, 0x24, 0x2C}
-# Deliberately restricted to block-compressed 2D images; not a general DDS loader.
+# Block-compressed 2D formats for archival inspection; some are not native formats.
 LEGACY = {b"DXT1": ("BC1_UNORM", 8), b"DXT3": ("BC2_UNORM", 16),
           b"DXT5": ("BC3_UNORM", 16), b"ATI1": ("BC4_UNORM", 8),
           b"BC4U": ("BC4_UNORM", 8), b"BC4S": ("BC4_SNORM", 8),
@@ -34,6 +34,10 @@ DXGI = {71: ("BC1_UNORM", 8), 72: ("BC1_UNORM_SRGB", 8),
         83: ("BC5_UNORM", 16), 84: ("BC5_SNORM", 16),
         95: ("BC6H_UF16", 16), 96: ("BC6H_SF16", 16),
         98: ("BC7_UNORM", 16), 99: ("BC7_UNORM_SRGB", 16)}
+
+
+RAW_DXGI = {28: "RGBA8_UNORM", 87: "BGRA8_UNORM"}
+RAW_MASKS = {(0xff, 0xff0000): "RGBA8_UNORM", (0xff0000, 0xff): "BGRA8_UNORM"}
 
 
 class FormatError(ValueError):
@@ -100,20 +104,50 @@ def read_dds(header: bytes, file_size: int) -> dict:
     size, flags, height, width, pitch, depth, mip_count = fields[:7]
     pf_size, pf_flags = fields[18:20]
     caps, caps2 = fields[26:28]
-    if size != 124 or pf_size != 32 or flags & 0x1007 != 0x1007:
+    if size != 124 or pf_size != 32:
         raise FormatError("Invalid required DDS header fields")
-    if not width or not height or width > 65536 or height > 65536:
-        raise FormatError("DDS dimensions out of intake bounds (1..65536)")
-    if depth not in (0, 1) or caps2 != 0 or not caps & 0x1000 or pf_flags != 4:
-        raise FormatError("Only FOURCC, non-cubemap, non-volume DDS textures are supported")
-    if bool(flags & 0x20000) != bool(mip_count) or mip_count > max(width, height).bit_length():
-        raise FormatError("Inconsistent DDS mip count/flags")
-    levels = max(1, mip_count)
-    if levels > 1 and caps & 0x400008 != 0x400008:
-        raise FormatError("Mip chain requires DDSCAPS_COMPLEX and DDSCAPS_MIPMAP")
     fourcc = header[84:88]
     offset, dxgi, alpha_mode = 128, None, None
-    if fourcc == b"DX10":
+    raw = pf_flags == 0x41 or (fourcc == b"DX10" and len(header) >= 148
+                              and struct.unpack_from("<I", header, 128)[0] in RAW_DXGI)
+    if raw:
+        # Mirror the native reader's raw 32-bit UNORM envelope. Caps and
+        # mip-count flags are advisory, but shape, pitch and extent are not.
+        if (flags & 6 != 6 or not 1 <= width <= 8192 or not 1 <= height <= 8192 or
+                depth not in (0, 1) or caps2 or flags & 0x800000 or
+                (flags & 0x20000 and not mip_count) or
+                mip_count > max(width, height).bit_length()):
+            raise FormatError("Invalid native raw DDS dimensions/flags/mips")
+        if not flags & 8 or flags & 0x80000 or pitch != width * 4:
+            raise FormatError("DDS raw row pitch must be exactly width * 4")
+        if fourcc == b"DX10":
+            if len(header) < 148:
+                raise FormatError("Truncated DX10 header")
+            dxgi, dimension, misc, array_size, alpha_mode = struct.unpack_from("<5I", header, 128)
+            if (pf_flags & ~1 != 4 or dxgi not in RAW_DXGI or dimension != 3 or
+                    misc or array_size != 1 or alpha_mode not in (0, 1)):
+                raise FormatError("Unsupported native raw DX10 shape/alpha")
+            fmt = RAW_DXGI[dxgi], 4
+            offset = 148
+        else:
+            bit_count, red, green, blue, alpha = fields[21:26]
+            color = RAW_MASKS.get((red, blue))
+            if fourcc != b"\0"*4 or bit_count != 32 or green != 0xff00 or alpha != 0xff000000 or not color:
+                raise FormatError("Unsupported native raw DDS color masks")
+            fmt = color, 4
+    else:
+        if flags & 0x1007 != 0x1007:
+            raise FormatError("Invalid required DDS header fields")
+        if not width or not height or width > 65536 or height > 65536:
+            raise FormatError("DDS dimensions out of intake bounds (1..65536)")
+        if depth not in (0, 1) or caps2 != 0 or not caps & 0x1000 or pf_flags != 4:
+            raise FormatError("Only FOURCC, non-cubemap, non-volume DDS textures are supported")
+        if bool(flags & 0x20000) != bool(mip_count) or mip_count > max(width, height).bit_length():
+            raise FormatError("Inconsistent DDS mip count/flags")
+        if mip_count > 1 and caps & 0x400008 != 0x400008:
+            raise FormatError("Mip chain requires DDSCAPS_COMPLEX and DDSCAPS_MIPMAP")
+    levels = max(1, mip_count)
+    if not raw and fourcc == b"DX10":
         if len(header) < 148:
             raise FormatError("Truncated DX10 header")
         dxgi, dimension, misc, array_size, misc2 = struct.unpack_from("<5I", header, 128)
@@ -121,7 +155,7 @@ def read_dds(header: bytes, file_size: int) -> dict:
             raise FormatError("Only a single 2D DX10 DDS with a defined alpha mode is supported")
         fmt = DXGI.get(dxgi)
         offset, alpha_mode = 148, misc2 & 7
-    else:
+    elif not raw:
         fmt = LEGACY.get(fourcc)
     if fmt is None:
         raise FormatError(f"Unsupported compressed DDS format: {fourcc!r}, DXGI={dxgi}")
@@ -129,8 +163,9 @@ def read_dds(header: bytes, file_size: int) -> dict:
     mips = []
     for level in range(levels):
         w, h = max(1, width >> level), max(1, height >> level)
-        row_bytes = max(1, (w + 3) // 4) * block_bytes
-        payload_size = row_bytes * max(1, (h + 3) // 4)
+        block_extent = 1 if raw else 4
+        row_bytes = ((w + block_extent - 1) // block_extent) * block_bytes
+        payload_size = row_bytes * ((h + block_extent - 1) // block_extent)
         mips.append({"level": level, "width": w, "height": h, "offset": offset,
                      "size": payload_size, "row_bytes": row_bytes})
         offset += payload_size
@@ -138,7 +173,7 @@ def read_dds(header: bytes, file_size: int) -> dict:
         raise FormatError(f"DDS payload size mismatch: expected {offset}, got {file_size}")
     if flags & 0x80000 and pitch != mips[0]["size"]:
         raise FormatError("DDS linear size disagrees with the base-level payload")
-    return {"width": width, "height": height, "fourcc": fourcc.decode("ascii"),
+    return {"width": width, "height": height, "fourcc": None if raw and dxgi is None else fourcc.decode("ascii"),
             "color_format": color_format, "dxgi_format": dxgi,
             "color_space": "explicit_srgb" if color_format.endswith("SRGB") else
                            ("unspecified_legacy" if dxgi is None else "explicit_non_srgb"),
