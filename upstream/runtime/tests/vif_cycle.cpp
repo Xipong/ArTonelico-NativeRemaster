@@ -1,5 +1,5 @@
 // No game data: an UNPACK while CYCLE is 0 (the state after power-on, before any STCYCL, or STCYCL 0) takes all its data, so the
-// commands behind it are still read as commands; with CL 0 and WL above 0 (Tekken 5) it takes none. Build and run: ninja ps2viftest && build/<dir>/ps2viftest
+// commands behind it are still read as commands; with CL 0 and WL above 0 it takes none. Build and run: ninja ps2viftest && build/<dir>/ps2viftest
 #include "graphics_sync.hpp"
 #include "hw.hpp"
 #include "vif.hpp"
@@ -68,14 +68,14 @@ void in_step(int unit, const char *what, std::uint32_t cycle, bool set_cycle, st
 
 void run() {
     constexpr int unit=0;
-    // Before any STCYCL (CYCLE is 0 after power-on): the 8 words of a 2-quadword V4-32 UNPACK are data, not commands (the FIFA Street 2 case).
+    // Before any STCYCL (CYCLE is 0 after power-on): the 8 words of a 2-quadword V4-32 UNPACK are data, not commands.
     in_step(unit, "first UNPACK before any STCYCL", 0, false, 2, 2);
     check(quad_word(0, 0) == kData && quad_word(0, 3) == kData + 3 && quad_word(1, 0) == kData + 4 && quad_word(1, 3) == kData + 7,
           "first UNPACK before any STCYCL: both quadwords written, in order", unit);
     check(quad_word(2, 0) == 0, "first UNPACK before any STCYCL: nothing written behind", unit);
     in_step(unit, "first UNPACK before any STCYCL, cut inside the data", 0, false, 2, 2, 4);
 
-    // The same with the large NUM the Ridge Racer V case has, on the VU0 memory size, and the cut anywhere.
+    // Repeat with NUM 91 on VU0, including cuts inside the payload.
     in_step(unit, "NUM 91 before any STCYCL", 0, false, 91, 91);
     in_step(unit, "NUM 91 before any STCYCL, cut", 0, false, 91, 91, 100);
 
@@ -99,7 +99,7 @@ void run() {
     check(layout, "CYCLE 0 with all-column mask: 1 2 3 4 4 4 4 4", unit);
     check(ps2::vif::read(unit, 0x30) == 0x77, "CYCLE 0 with all-column mask: the MARK ran", unit);
 
-    // CL 0 with WL above 0 is a filling write that takes no data (Tekken 5: STCYCL 0x0500, STMASK, then UNPACK headers back to back,
+    // CL 0 with WL above 0 is a filling write that takes no data (STCYCL 0x0500, STMASK, then UNPACK headers back to back,
     // each filling 6 quadwords from the column register). The next headers must run as commands, and the stream must be in step.
     for (std::uint32_t wl : {1u, 5u}) {
         ps2::vif::reset();

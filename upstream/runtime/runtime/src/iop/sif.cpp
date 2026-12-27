@@ -313,9 +313,8 @@ std::uint32_t g_loop_stub = 0, g_finish_stub = 0;
 std::uint32_t g_iop_dma_id = 1, g_ee_dma_id = 1;
 
 // Where the EE address `a` lives on the host: the scratchpad (0x70000000..0x70003FFF) or main RAM, whatever segment the address
-// names. A game may keep the transfer list of a sceSifSetDma, or the packet it sends, in the scratchpad (NASCAR 06, Need for Speed:
-// Most Wanted, issues 96 and 101); masking such an address into main RAM read zeros, took the call for the IOP reset transfer
-// (destination 0) and dropped the command.
+// names. Both the sceSifSetDma list and its packet can live in scratchpad. Masking the address into
+// main RAM can read a zero destination and misidentify the command as an IOP reset.
 const std::uint8_t *ee_ptr(std::uint32_t a,std::size_t bytes) {
     if ((a >> 14) == (kScratchpadBase >> 14)) return g_spr + (a & (kScratchpadSize - 1));
     return ram_access_range(a & (kRamSize - 1),bytes);

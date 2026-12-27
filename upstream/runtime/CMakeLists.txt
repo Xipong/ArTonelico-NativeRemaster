@@ -267,7 +267,7 @@ at1_runtime_test(ps2sifsprtest tests/sif_spr_dma.cpp)
 # Installed module restart and EE handshake.
 at1_runtime_test(ps2iopresettest tests/iop_reboot.cpp)
 at1_runtime_test(ps2iopbootflagstest tests/iop_boot_flags.cpp)
-# a SIF command from the EE that no IOP module handles (public issue 70, Madagascar's 0x80000004), no game needed: ninja ps2sifunhandledtest
+# a SIF command from the EE that no IOP module handles (command 0x80000004), no game needed: ninja ps2sifunhandledtest
 at1_runtime_test(ps2sifunhandledtest tests/sif_unhandled_cmd.cpp)
 # Rewritten EE instructions after FlushCache/iFlushCache (no game data).
 add_executable(ps2icachetest EXCLUDE_FROM_ALL tests/ee_icache.cpp)

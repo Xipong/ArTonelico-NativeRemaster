@@ -51,6 +51,6 @@ For a visual check with a fresh Japanese profile, open **オプション → PC�
 
 ## Controls
 
-Public control changes go through the native System child and its host mailbox. The native binding editor exposes the 24 physical actions `DpadUp` through `Select`; old `roll`/`rage` entries are unknown, not reassigned. Explicit Save writes only the displayed actions, not Help or unrelated file lines. Assignment still enforces reserved keys, conflict/swap rules and autosave. Changed `keys.ini` content reloads after regaining focus or reopening the editor; reopening discards session-only edits. Back restores the originating selection and clears capture/confirmation state.
+Public control changes go through the native System child and its host mailbox. The native binding editor exposes the 24 physical actions `DpadUp` through `Select`; unknown action names never acquire a physical binding. Explicit Save writes only the displayed actions, not Help or unrelated file lines. Assignment still enforces reserved keys, conflict/swap rules and autosave. Changed `keys.ini` content reloads after regaining focus or reopening the editor; reopening discards session-only edits. Back restores the originating selection and clears capture/confirmation state.
 
 The native controls page uses the same authored rows for keyboard, controller and drawn pointer targets. Settings commands travel directly from System to the host transaction; [the host bridge tests](../../../tests/ui/test_system_settings_host.py) check preview, rollback, persistence and stale-request boundaries.

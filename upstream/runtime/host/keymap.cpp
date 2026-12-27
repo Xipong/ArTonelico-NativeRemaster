@@ -22,22 +22,22 @@ struct Info {
 
 // One row for every Action, in the order of the enum.
 constexpr Info kInfo[ActionCount] = {
-    {"dpad_up", "D-pad: the menus, and whatever the game does with it"},
+    {"dpad_up", "D-pad: navigate menus"},
     {"dpad_down", ""},
     {"dpad_left", ""},
     {"dpad_right", ""},
-    {"left_up", "left stick (walking): all the way in one direction; two keys make a diagonal"},
+    {"left_up", "Left stick: move in the field. Hold two directions to move diagonally."},
     {"left_down", ""},
     {"left_left", ""},
     {"left_right", ""},
-    {"right_up", "right stick"},
+    {"right_up", "Right stick directions"},
     {"right_down", ""},
     {"right_left", ""},
     {"right_right", ""},
     {"cross", "Jump in the field / Back in game menus (Cross)"},
-    {"circle", ""},
-    {"square", ""},
-    {"triangle", ""},
+    {"circle", "Talk / Confirm (Circle)"},
+    {"square", "Show or hide the Gallery overlay (Square)"},
+    {"triangle", "Open the game menu (Triangle)"},
     {"l1", "the four shoulder buttons"},
     {"r1", ""},
     {"l2", ""},
@@ -323,6 +323,7 @@ std::string list(const Config &c, int action) {
 std::string default_file_text() {
     const Config c = defaults();
     std::string t =
+        "# Ar tonelico keyboard and mouse controls.\n"
         "# Edit a binding, save, then return focus to the game. Delete this file to restore defaults on restart.\n"
         "# Use comma-separated SDL key names or 'none'. Names refer to physical key positions.\n"
         "# Mouse inputs include Left Mouse, Right Mouse, Middle Mouse, Mouse X1, Mouse X2, Wheel Up and Wheel Down.\n"
@@ -337,13 +338,13 @@ std::string default_file_text() {
 }
 
 std::string card_text(const Config &c) {
-    std::string t = "The game window must be in front.\n\n";
+    std::string t = "Ar tonelico controls (game window active)\n\n";
     const auto line = [&](const std::string &label, const std::string &keys) { t += label + ":  " + keys + "\n"; };
     line("Walk (up, left, down, right)", list(c, LeftUp) + ", " + list(c, LeftLeft) + ", " + list(c, LeftDown) + ", " + list(c, LeftRight));
     line("Jump in the field", list(c, Cross));
     line("Back in menus / Finish PC settings", input_name(SDL_SCANCODE_ESCAPE));
     line("Area map (show / hide)", list(c, R2));
-    line("Square", list(c, Square));
+    line("Gallery overlay (Square)", list(c, Square));
     line("Game menu", list(c, Triangle));
     line("Talk / Confirm", list(c, Circle));
     line("L1", list(c, L1));
@@ -354,9 +355,9 @@ std::string card_text(const Config &c) {
     line("D-pad (menus)", list(c, DpadUp) + ", " + list(c, DpadDown) + ", " + list(c, DpadLeft) + ", " + list(c, DpadRight));
     line("L3, R3 (sticks pressed in)", list(c, L3) + ", " + list(c, R3));
     t += "\nUse the in-game System menu for PC settings and controls.\n";
-    t += "F5 quick save   F8 quick load   F9 something is wrong   F11 full screen\n";
+    t += "F5 quick save   F8 quick load   F9 save problem report   F11 full screen\n";
     t += "F2 picture look, now: " + std::string(look_name(c.look < 0 ? kDefaultLook : c.look)) + " (sharp + smooth edges, sharp, crisp, crisp + smooth edges, soft, soft + smooth edges)\n";
-    t += "On some laptops the F keys need the Fn key held down. The buttons below work without Fn.\n";
+    t += "On some laptops the F keys need the Fn key held down.\n";
     if (!c.inputs[Help].empty()) t += "This card at once: " + list(c, Help) + "\n";
     return t;
 }

@@ -8,10 +8,8 @@ int failed = 0;
 void check(bool ok, const char* why) { if (!ok) { ++failed; std::printf("FAIL %s\n", why); } }
 template<class T> void put(std::vector<std::uint8_t>& b, std::size_t at, T value) { std::memcpy(b.data()+at, &value, sizeof value); }
 int main() {
-    // The static translator must ignore empty or out-of-RAM segments
-    // (Champions of Norrath's 0-byte entry at 0, PES 6's 0x03000000, Onimusha's 0x03800000, WRC 3's 0x70000000) and
-    // bound 16 KiB window stepping by each overlay slot's extent (Yu-Gi-Oh! Duelists of the Roses's 833 overlay headers
-    // sharing a 32 KiB slot at 0x01E00000).
+    // Ignore empty or out-of-RAM segments. Bound each 16 KiB scan step by the overlay slot,
+    // even when many program headers share the same 32 KiB range.
     {
         std::vector<std::uint8_t> elf(52 + 56 * 32 + 0x100);
         std::memcpy(elf.data(), "\177ELF\1\1\1", 7);
@@ -22,9 +20,9 @@ int main() {
             put(elf, at + 16, filesz); put(elf, at + 20, memsz); put(elf, at + 24, flags);
         };
         add_ph(0, 52 + 56 * 32, 0x00100000u, 0x20u, 0x40u, 5u);   // main executable code
-        add_ph(1, 0, 0x00000000u, 0u, 0u, 7u);                    // empty executable header at 0 (Champions of Norrath)
-        add_ph(2, 0, 0x03000000u, 0u, 0x800u, 7u);                // empty executable header past 32 MiB (PES 6 / Onimusha)
-        add_ph(3, 0, 0x70000000u, 0u, 0x1000u, 6u);               // scratchpad BSS header (WRC 3)
+        add_ph(1, 0, 0x00000000u, 0u, 0u, 7u);                    // empty executable header at 0
+        add_ph(2, 0, 0x03000000u, 0u, 0x800u, 7u);                // empty executable header past 32 MiB
+        add_ph(3, 0, 0x70000000u, 0u, 0x1000u, 6u);               // scratchpad BSS header
         add_ph(4, 0, 0x00200000u, 0u, 0x1000u, 6u);               // overlapping non-executable BSS headers
         add_ph(5, 0, 0x00200000u, 0u, 0x3000u, 6u);
         for (std::size_t i = 0; i < 50; ++i)

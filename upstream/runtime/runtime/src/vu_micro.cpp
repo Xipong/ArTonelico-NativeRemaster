@@ -27,9 +27,7 @@ constexpr std::uint32_t kCodeMask = 4095u;
 struct MicroPipeline {
     vuops::FlagPipe flags;
     // FSSET waits for the upper instruction of its pair: the sticky flags it
-    // sets replace those of the status that instruction writes (Metal Gear
-    // Solid 3 clears them next to an OPMSUB before testing its collision
-    // triangles). Follows upstream b7371e8.
+    // sets replace the status written by that instruction, including OPMSUB (upstream b7371e8).
     std::int32_t fsset = -1;
 };
 

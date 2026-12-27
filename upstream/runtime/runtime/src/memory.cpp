@@ -131,9 +131,8 @@ namespace {
 
 constexpr std::uint32_t kIpuBase = 0x10002000u;  // the IPU registers, 0x10002000..0x1000203F
 
-// Short ways for the two kinds of access a film player makes by the million (God of War II's opening film: 26 million accesses to the
-// RAM mirrors and 16 million to the IPU registers in a 2,600 frame run). They give what the long way through resolve() and hw::read32 /
-// hw::write32 gives, bit for bit; the access counter for the waiting-loop skip (hw::g_slow_seq) is still moved once per access.
+// Fast paths for movie playback. Preserve resolve() and hardware access semantics, including
+// one increment of hw::g_slow_seq per access for the polling-loop detector.
 //  - RAM through a mirror: the inline path in memory.hpp only takes the first 32 MB at their own address; the same memory seen at
 //    0x20000000 / 0x30000000 (uncached), 0x80000000 / 0xA0000000 and so on comes here.
 //  - IPU registers, 32 and 64 bits: hw.cpp hands them to ipu::read32 / ipu::write32 after checks that no IPU address passes.
@@ -142,7 +141,7 @@ inline std::uint8_t *ram_mirror(std::uint32_t p,std::size_t bytes) { return p < 
 // The IPU registers, the same calls on both ways in: the first test in slow_ld32 / slow_ld64 / slow_st32 / slow_st64 below (the
 // address exactly as the game's code passes it, 0x10002000..0x1000203F: physical() leaves it as it is, it is no RAM mirror and not
 // INTC_STAT, so the long tests before the IPU's turn could only fall through) and load_fast / store_fast (the same registers seen
-// through a mirror such as 0xB0002000). God of War II's film makes about 20,000 of these accesses a frame.
+// through a mirror such as 0xB0002000).
 inline std::uint32_t ipu_load32(std::uint32_t p) {
     ++hw::g_slow_seq;
     return ipu::read32(p & ~3u) >> ((p & 3u) * 8u);

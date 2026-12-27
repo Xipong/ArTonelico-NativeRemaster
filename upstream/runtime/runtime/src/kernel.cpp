@@ -295,8 +295,7 @@ void remove_handler(Cpu &c, std::vector<Handler> &list) {
     const auto end = std::remove_if(list.begin(), list.end(), [&](const Handler &h) { return h.id == id; });
     const bool found = end != list.end();
     list.erase(end, list.end());
-    // The console returns the handler id when it removed a handler and a negative number when there was none. Silent Hill 2's
-    // film player depends on it: it re-enables the vertical blank interrupt only when the removal returned non-zero.
+    // Return the removed handler ID or a negative result if absent. Callers may gate VBlank re-enabling on this result.
     ret(c, found ? id : -1);
 }
 
@@ -1463,8 +1462,7 @@ void syscall(Cpu &c, std::uint32_t pc) {
     // once, before the next instruction of the caller. That matters when the call itself unmasked it: EnableDmac(1) with the
     // channel's status bit already set (a transfer that ended while the channel was masked) runs the DMAC handler right on
     // return. Without this the handler ran only at the next preemption point, some instructions later, after the caller had
-    // already looked at the state the handler changes (GTA Vice City's DMA queue: the kick saw "not busy", the handler then
-    // started and drained the queue, and the kick started an empty slot that nothing ever finished: black screen after the films).
+    // already read stale DMA queue state and could start an empty slot after the handler drained the queue.
     if (kernel::interruptible() && (hw::intc_pending() || hw::dmac_pending())) c.pc |= kUnwind;
 }
 

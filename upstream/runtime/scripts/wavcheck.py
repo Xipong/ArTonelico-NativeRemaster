@@ -184,8 +184,7 @@ def check(path, args):
             clicks.append({'channel': c, 'at': round((i + lo) / rate, 4), 'jump': round(float(d[i]), 3)})
     report['clicks'] = sorted(clicks, key=lambda e: e['at'])
     # Clicks that come back at the same spot of a regular block (the sound chip's streamed music arrives in blocks of 64 ms or half or a
-    # quarter of that): the sign of a stream whose blocks do not join, not of a sound in the music. GTA III's film had it (2784 and 3040
-    # samples into every 3072-sample block, about 30 % of the blocks) until the queued blocks were dropped when the game stops the DMA.
+    # quarter of that): periodic discontinuities can indicate queued blocks surviving a DMA stop.
     report['click_repeat'] = None
     for period in (0.064, 0.032, 0.016):
         if len(clicks) < 8:

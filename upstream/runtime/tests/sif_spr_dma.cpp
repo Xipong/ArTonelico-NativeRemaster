@@ -1,5 +1,5 @@
 // No game data: an EE sceSifSetDma whose transfer list, or whose source packet, lives in the scratchpad (0x70000000..0x70003FFF).
-// NASCAR 06 (issue 96), NASCAR Thunder 2004 and Need for Speed: Most Wanted (issue 101) keep the list of the DMA call
+// Place the DMA list for the call
 // that sends a SIF command in the scratchpad. The runtime read the list through the main RAM mask, so a list at 0x700031C0 became
 // RAM at 0x31C0 (zeros): "source 0, destination 0, size 0", which it took for the IOP reset transfer ("IOP reboot requested with
 // ''", "carries command 0x00000000, not a reset"), and the real command never reached the IOP.
