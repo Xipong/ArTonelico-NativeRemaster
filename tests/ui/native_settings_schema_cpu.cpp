@@ -56,6 +56,25 @@ int main(int argc,char **argv) {
     assert(session.apply(100,setter)&&session.tick(15100,true,setter));
     assert(live_fps==60&&bytes(path)==baseline);
 
+    // Keep can arrive between the last poll and the next timeout check,
+    // including across SDL's 32-bit tick wrap.
+    for (const auto start : {100u,0xfffffff0u}) for (bool finish : {false,true}) {
+        session.edit();session.draft.fps=120;
+        assert(session.apply(start,setter));
+        assert(!session.tick(start+14999,true,setter) && session.remaining(start+14999)==1);
+        assert(!session.apply(start+15000,setter,finish));
+        assert(!session.preview && live_fps==60 && bytes(path)==baseline);
+        assert(session.note.code==at1::settings::StatusCode::timeout_reverted);
+    }
+
+    // A restart-only value that cannot be persisted must not start a mixed
+    // display preview, even if the requested live mode itself is valid.
+    for (const auto *bad : {"trailing ", "two\nlines", "\xc0\x80"}) {
+        session.edit();session.draft.fps=120;session.draft.music_pack=bad;
+        assert(!session.apply(100,setter));
+        assert(!session.preview && live_fps==60 && bytes(path)==baseline);
+    }
+
     // An external edit invalidates the original snapshot before any save.
     session.edit();session.draft.fps=120;assert(session.apply(100,setter));
     const std::string external="[launcher]\nrender_percent=75\n"
@@ -82,6 +101,15 @@ int main(int argc,char **argv) {
     assert(session.restart_only()&&session.apply(400,setter)&&!session.preview);
     assert(!prefs::read_player(path).contains("scale"));
     assert(prefs::read_player(path).at("language")=="ru-opening");
+    // Finish accepts a fresh live edit immediately, but the same conflict
+    // rollback applies if another process edited the file in the meantime.
+    session.edit();session.draft.fps=90;
+    assert(session.apply(500,setter,true) && !session.preview && live_fps==90);
+    assert(prefs::read_player(path).at("fps_limit")=="90");
+    session.edit();session.draft.fps=165;
+    write(path,external);
+    assert(!session.apply(600,setter,true) && !session.preview && live_fps==90);
+    assert(session.note.code==at1::settings::StatusCode::save_conflict && bytes(path)==external);
     for(const auto &entry:fs::directory_iterator(path.parent_path()))
         assert(entry.path().filename().string().find(".new-")==std::string::npos);
     std::cout<<"PASS native settings: obsolete input refusal, explicit saves and stale edit refusal\n";

@@ -70,3 +70,12 @@ def test_planned_text_owners_compile_as_emitted(rows, tmp_path):
                              '-I', ROOT / 'upstream/runtime/runtime/include', source],
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_native_plan_navigation_refuses_wrong_elf_without_writing(tmp_path):
+    wrong = tmp_path / 'not-retail.elf'
+    wrong.write_bytes(b'wrong input')
+    refused = subprocess.run([sys.executable, ROOT / 'tools/native_plan.py', '--elf', wrong,
+                              '--pc','13f2e8'],capture_output=True,text=True,cwd=tmp_path)
+    assert refused.returncode == 2 and 'unsupported actual ELF' in refused.stderr
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['not-retail.elf']

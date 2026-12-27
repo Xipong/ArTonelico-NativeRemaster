@@ -24,6 +24,21 @@ ELF_VMA_BIAS = 0xff000
 ELF_PT_LOAD = (1, 0x1000, 0x100000, 0x100000, 9938616, 12745834, 7, 4096)
 
 
+def retail_instruction(image, pc):
+    """Read one EE instruction from the fixed, file-backed retail mapping.
+
+    Callers still authenticate the whole image through require_retail_elf or
+    retail_elf_binding; this helper does not replace source admission.
+    """
+    _, _, first, _, size, *_ = ELF_PT_LOAD
+    if type(pc) is not int or pc % 4 or not first <= pc <= first + size - 4:
+        raise ValueError(f'EE instruction outside retail code mapping: {pc!r}')
+    offset = pc - ELF_VMA_BIAS
+    if offset + 4 > len(image):
+        raise ValueError(f'truncated EE instruction at {pc:08X}')
+    return struct.unpack_from('<I', image, offset)[0]
+
+
 def require_retail_elf(data):
     """Admit the exact immutable retail image used by all native transforms.
 
@@ -57,7 +72,7 @@ def retail_elf_binding(data, words, *, invalid='unsupported actual ELF SHA-256/s
     if phoff > len(data) - 32 or struct.unpack_from('<8I', data, phoff) != ELF_PT_LOAD:
         raise ValueError(mapping_error)
     for pc, word in words.items():
-        if struct.unpack_from('<I', data, pc - ELF_VMA_BIAS)[0] != word:
+        if retail_instruction(data, pc) != word:
             raise ValueError(opcode_error.format(pc))
     return {'sha256': ELF_SHA256, 'size': len(data),
             'words': {f'{pc:08X}': f'{word:08X}' for pc, word in sorted(words.items())}}
@@ -319,6 +334,18 @@ def frozen_files(files, *, previous=None):
     return files if isinstance(files, FileInventory) else FileInventory(files, previous=previous)
 
 
+def fresh_compilation_output(output, origin=None):
+    """Check publication ownership before work and again at the actual write."""
+    output = plain_path(output).resolve()
+    if origin is not None:
+        origin = plain_path(origin).resolve()
+        if output.is_relative_to(origin) or origin.is_relative_to(output):
+            raise ValueError('input/output overlap: fresh disjoint output required')
+    if output.exists():
+        raise ValueError('existing output refused: fresh disjoint output required')
+    return output
+
+
 class Compilation:
     """One original source view, one evolving result, and one publication."""
 
@@ -337,11 +364,7 @@ class Compilation:
                 'sources': self.sources, 'stages': self.stages}
 
     def write(self, output):
-        output = plain_path(output).resolve()
-        if self.origin is not None and (output.is_relative_to(self.origin) or self.origin.is_relative_to(output)):
-            raise ValueError('input/output overlap: fresh disjoint output required')
-        if output.exists():
-            raise ValueError('existing output refused: fresh disjoint output required')
+        output = fresh_compilation_output(output, self.origin)
         record = validate_compilation_record(self.record, complete=False)
         publish(output, {**self.files, COMPILATION_RECEIPT:
             (json.dumps(record, indent=2) + '\n').encode()})
@@ -354,9 +377,8 @@ def file_hashes(files):
     return {name: sha(data) for name, data in files.items()}
 
 
-def load_binding(path):
-    path = plain_path(path)
-    if path.stat().st_size > 4 << 20:
+def parse_binding(data):
+    if len(data) > 4 << 20:
         raise ValueError('binding size bound')
 
     def unique(pairs):
@@ -367,8 +389,15 @@ def load_binding(path):
             result[key] = value
         return result
 
-    return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique,
+    return json.loads(data.decode('utf-8'), object_pairs_hook=unique,
                       parse_constant=lambda v: (_ for _ in ()).throw(ValueError('invalid JSON constant: ' + v)))
+
+
+def load_binding(path):
+    path = plain_path(path)
+    if path.stat().st_size > 4 << 20:
+        raise ValueError('binding size bound')
+    return parse_binding(path.read_bytes())
 
 
 def publish(output, files):

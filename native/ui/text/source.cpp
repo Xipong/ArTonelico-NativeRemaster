@@ -50,7 +50,7 @@ std::size_t find_source(std::uint32_t p) {
         const auto &t=state.targets[row];
         if(t.live && equal(p,t.original))return row;
     }
-    if(const auto it=state.dynamic_sources.find(p);it!=state.dynamic_sources.end()) {
+    if(const auto it=state.external_ranges.find(p);it!=state.external_ranges.end()) {
         const auto &t=state.targets[it->second];
         if(t.live && t.source==p && equal(p,t.original))return it->second;
     }
@@ -118,11 +118,12 @@ SaveField save_field(unsigned widget) {
     const int left=static_cast<int>(static_cast<std::int16_t>(ld16(widget+4)));
     int right=static_cast<int>(static_cast<std::int16_t>(ld16(next+4)));
     if(time) {
-        // Type 20 (12d76c..12d7a4) measures the formatted %d and subtracts
-        // half that width. Its descriptor X is the CENTER, not its left edge.
-        // Read the same digit sprite widths as 11955c, leaving the number alone.
+        // The widget table sends type 20 to 12d67c. The delay slot at
+        // 12d708 subtracts the FULL width returned by 11955c. Only type
+        // 21 (12d70c) halves it. Leave the actual timer sprites untouched.
         const auto atlas=ld32(next);
-        if(atlas!=0x40ce90 || ld32(0xa76ec8)!=0x00006425 || ld32(0x12d794)!=0x00027fc2) return {};
+        if(atlas!=0x40ce90 || ld32(0xa76ec8)!=0x00006425 ||
+           ld32(0x985848)!=0x12d67c || ld32(0x12d708)!=0x02028023) return {};
         auto value=ld32(next+16);
         if(value>0x7fffffffu)return {};
         unsigned pixels=0;
@@ -131,7 +132,7 @@ SaveField save_field(unsigned widget) {
             if(!digit || digit>24)return {};
             pixels+=digit;value/=10;
         } while(value);
-        right-=int(pixels/2);
+        right-=int(pixels);
     }
     const int width=right-left-int(field_gap);
     if(width<=0 || width>202)return {};
@@ -155,26 +156,52 @@ unsigned stock_save_glyphs(unsigned source) {
     }
     return 0;
 }
-struct SaveFit { unsigned cell{}, split{}; };
-SaveFit fit_save_field(unsigned source,unsigned glyphs,unsigned cell,unsigned width) {
-    if(!glyphs || !cell || cell>24 || !span(source,2*glyphs+1))return {};
-    const unsigned single=std::min({cell,row_height,width/glyphs});
-    if(single>=two_line_cell || glyphs<2)return {single,0};
-    // Two lines stay inside the original 18px high field. Prefer a nearby
-    // word boundary; retain every original pair, including a trailing space.
-    unsigned split=(glyphs+1)/2;
-    unsigned best_distance=~0u;
+struct SaveFit {
+    unsigned cell{},split{};
+    // Native advances are in 24ths of the square cell. Keep a prefix for
+    // absolute positioning across preemption and fractional pen movement.
+    std::array<std::uint16_t,256> pen{};
+    unsigned source{},requested{},width{},count{};
+};
+// Only the last immutable translated run is reusable. The fitting decisions
+// depend on the cold font, caption bytes, field aperture and requested size.
+SaveFit save_fit;
+const SaveFit &fit_save_field(unsigned source,unsigned glyphs,unsigned cell,unsigned width,bool translated) {
+    auto &fit=save_fit;
+    const bool proportional=translated && state.proportional;
+    if(proportional && fit.source==source && fit.count==glyphs &&
+       fit.requested==cell && fit.width==width)return fit;
+    fit.source=0;fit.cell=fit.split=0;
+    if(!glyphs || glyphs>=fit.pen.size() || !cell || cell>24 || !span(source,2*glyphs+1))return fit;
     const auto *bytes=ram_access_range(source,2*glyphs+1);
-    for(unsigned i=1;i<glyphs;++i) {
-        const auto pair=std::uint16_t(bytes[(i-1)*2]*256+bytes[(i-1)*2+1]);
-        if(pair!=0x8140 && pair!=at1_text::translated_glyph_cp932(U' '))continue;
-        const unsigned longer=std::max(i,glyphs-i);
-        if(width/longer<std::min(two_line_cell,width/std::max(split,glyphs-split)))continue;
-        const unsigned distance=unsigned(std::abs(int(i)-int((glyphs+1)/2)));
-        if(distance<best_distance){split=i;best_distance=distance;}
+    const auto pair=[&](unsigned i){return std::uint16_t(bytes[2*i]*256u+bytes[2*i+1]);};
+    for(unsigned i=0;i<glyphs;++i) {
+        const auto metric=proportional?glyph_metric(pair(i)):state.metrics.end();
+        const unsigned advance=metric!=state.metrics.end()?unsigned(metric->second.advance):24u;
+        fit.pen[i+1]=std::uint16_t(fit.pen[i]+advance);
     }
-    const unsigned fitted=std::min({cell,two_line_cell,width/std::max(split,glyphs-split)});
-    return fitted>single?SaveFit{fitted,split}:SaveFit{single,0};
+    // Reserve the entire last quad of each line, including its side bearing.
+    const auto extent=[&](unsigned start,unsigned end){return fit.pen[end-1]-fit.pen[start]+24u;};
+    fit.cell=std::min({cell,row_height,24*width/extent(0,glyphs)});
+    if(fit.cell<two_line_cell && glyphs>1) {
+        // Prefer complete words and then the most balanced lines at the best
+        // size. A tie with a single line never justifies a second line.
+        const auto single=fit.cell;
+        bool word=false;
+        unsigned best=~0u;
+        for(unsigned i=1;i<glyphs;++i) {
+            const unsigned longer=std::max(extent(0,i),extent(i,glyphs));
+            const unsigned size=std::min({cell,two_line_cell,24*width/longer});
+            if(size<=single || size<fit.cell)continue;
+            const bool space=pair(i-1)==0x8140 || pair(i-1)==at1_text::translated_glyph_cp932(U' ');
+            if(size==fit.cell && (space<word || (space==word && longer>=best)))continue;
+            fit.cell=size;fit.split=i;word=space;best=longer;
+        }
+    }
+    if(proportional) {
+        fit.source=source;fit.count=glyphs;fit.requested=cell;fit.width=width;
+    }
+    return fit;
 }
 }
 void save_slot_text(Cpu &c) {
@@ -200,26 +227,27 @@ void save_slot_text(Cpu &c) {
         }
     }
     if(!glyphs)glyphs=stock_save_glyphs(source);
-    const auto fit=fit_save_field(pointer,glyphs,requested,field.width);
+    const auto &fit=fit_save_field(pointer,glyphs,requested,field.width,pointer!=source);
     if(!fit.cell || (pointer==source && ((fit.cell==requested&&!fit.split) || !stock_save_source(source))))return;
     c.r[5].d[0]=pointer;c.r[6].d[0]=fit.cell;
 }
 
-// The original run walks a single horizontal line. Reposition only its
-// second line at the verified leaf, with no extra records, pointer mutation,
-// persistent scope, or change to the caller's depth/fade/number state.
+// Position the existing glyphs at the verified leaf. Keep record count,
+// pointer progression, depth, fade and numeric widgets with the retail loop.
 void save_slot_glyph(Cpu &c) {
     const auto sp=c.r[29].w[0];
     if(c.r[28].w[0]!=0xa7ea70 || !span(sp,64) || ld64(sp+40)!=0x12d640 ||
        ld32(save_glyph_call)!=0x0c04b025 || (state.configured&&state.mode!=at1_text::Mode::present))return;
     const auto index=c.r[17].w[0], glyphs=c.r[19].w[0], cell=c.r[20].w[0];
-    if(glyphs<2 || glyphs>255 || index>=glyphs || cell>two_line_cell ||
+    if(!index || glyphs>255 || index>=glyphs || !cell || cell>row_height ||
        c.r[16].w[0]<2*index)return;
     const auto widget=ld32(sp+16);
     const auto field=save_field(widget);
-    if(!field.width || glyphs*two_line_cell<=field.width)return;
+    if(!field.width)return;
     const auto source=c.r[16].w[0]-2*index;
-    if(source!=field.source) {
+    const bool translated=source!=field.source;
+    if((!translated || !state.proportional) && (cell>two_line_cell || glyphs*two_line_cell<=field.width))return;
+    if(translated) {
         if(!state.configured || !binding())return;
         const auto row=find_source(field.source);
         if(row==state.targets.size() || state.targets[row].pointer!=source ||
@@ -229,10 +257,12 @@ void save_slot_glyph(Cpu &c) {
     // including after EE preemption/resume. Do not retain a host-side cursor.
     auto requested=ld32(widget+20);
     if(static_cast<std::int32_t>(requested)<=0)requested=18;
-    const auto fit=fit_save_field(source,glyphs,requested,field.width);
-    if(!fit.split || fit.cell!=cell || index<fit.split)return;
-    c.f[12]=std::bit_cast<std::uint32_t>(std::bit_cast<float>(c.f[22])+float((index-fit.split)*cell));
-    c.f[13]=std::bit_cast<std::uint32_t>(std::bit_cast<float>(c.f[21])+float(cell));
+    const auto &fit=fit_save_field(source,glyphs,requested,field.width,translated);
+    if(fit.cell!=cell)return;
+    const auto start=index>=fit.split?fit.split:0u;
+    const auto offset=float((fit.pen[index]-fit.pen[start])*cell)/24.f;
+    c.f[12]=std::bit_cast<std::uint32_t>(std::bit_cast<float>(c.f[22])+offset);
+    if(start)c.f[13]=std::bit_cast<std::uint32_t>(std::bit_cast<float>(c.f[21])+float(cell));
 }
 
 } // namespace ps2::at1_ui_text::detail
@@ -240,9 +270,28 @@ void save_slot_glyph(Cpu &c) {
 namespace ps2::at1_ui_text {
 using namespace detail;
 
+// Disjoint half-open spans including the terminator. Only the predecessor
+// and successor can overlap, even when the new span contains a whole row.
+static bool overlaps_external(std::uint32_t begin,std::size_t size) {
+    const auto next=state.external_ranges.lower_bound(begin);
+    if(next!=state.external_ranges.end() && next->first<begin+size)return true;
+    if(next==state.external_ranges.begin())return false;
+    const auto [start,row]=*std::prev(next);
+    const auto &t=state.targets[row];
+    return begin<start+(start==t.source?t.original.size():t.target.size());
+}
+static bool choice_span(std::uint32_t begin,std::size_t size) {
+    // Choice buffers are writable event data and heap allocations. They
+    // cannot borrow bytes from the loaded program or the published UI pool.
+    return begin>=RetailElf::guest_base+RetailElf::initialized_size &&
+        (!state.base || begin+size<=state.base || begin>=state.base+state.blob.size()) &&
+        !overlaps_external(begin,size);
+}
+
 bool publish(std::uint32_t base,std::string &error) {
     error.clear();
-    if(!state.configured || state.mode!=at1_text::Mode::present || state.base || (base&15) || base<RetailElf::guest_base+RetailElf::memory_size || !equal(base,state.blob)) {
+    if(!state.configured || state.mode!=at1_text::Mode::present || state.base || (base&15) || base<RetailElf::guest_base+RetailElf::memory_size ||
+       !equal(base,state.blob) || overlaps_external(base,state.blob.size())) {
         error="UI publication requires copied immutable legal heap subspan, alignment, cold process";return false;
     }
     state.base=base;
@@ -264,8 +313,9 @@ bool checkpoint_identity(std::array<std::uint8_t,32> &digest) {
 void retire_replaced_heap() {
     // Keep cold data, discard the outgoing timeline's pointers and proofs.
     // The EVD owner republishes only choices proved against restored RAM.
-    state.dynamic_sources.clear();
-    state.dynamic_pointers.clear();
+    save_fit={};
+    state.external_ranges.clear();
+    state.external_slots.clear();
     state.targets.resize(state.static_sources.size());
     for(auto &t:state.targets){t.pointer=0;t.target_proof={};}
     for(auto &page:state.help_pages){page.pointer=0;page.layout_proof={};}
@@ -274,7 +324,7 @@ void retire_replaced_heap() {
     state.copies={};
     state.salon_price={};
     state.recipe=state.heading=state.crafting_heading={};
-    state.pickup={};
+    state.pickup={};state.receipt={};
     state.heading_ready=false;
     state.composed_draw={};
     state.composed_saved.clear();
@@ -303,11 +353,14 @@ std::span<const std::uint8_t> direct_layout_target(std::uint32_t source) {
 bool bind_external(std::uint64_t generation,std::uint32_t source,std::span<const std::uint8_t> original,
                    std::uint32_t translated,std::span<const std::uint8_t> target,std::string &error) {
     error.clear();try {
-        auto reusable=std::find_if(state.targets.begin()+state.static_sources.size(),state.targets.end(),[](auto &t){return t.external&&!t.live;});
-        require(state.configured && generation && (state.targets.size()-state.static_sources.size()<max_external_slots || reusable!=state.targets.end()),
+        const auto reusable=state.external_slots.find(0);
+        require(state.configured && generation &&
+                (reusable!=state.external_slots.end() || state.external_slots.size()<max_external_slots),
                 "UI external generation/binding capacity");
-        require(source!=translated && equal(source,original) && equal(translated,target),"UI external source/translation readback");
-        for(auto &t:state.targets)if(t.live)require(t.source!=source && t.pointer!=translated,"duplicate UI external alias");
+        require(equal(source,original) && equal(translated,target),"UI external source/translation readback");
+        require((source+original.size()<=translated || translated+target.size()<=source) &&
+                choice_span(source,original.size()) && choice_span(translated,target.size()),
+                "duplicate UI external alias");
         Target t;t.source=source;t.pointer=translated;t.original.assign(original.begin(),original.end());t.target.assign(target.begin(),target.end());t.external=true;t.generation=generation;
         const auto literal=at1_text::choice_literal(original);
         parse(t,false,literal);t.format=std::find(t.controls.begin(),t.controls.end(),"%s")!=t.controls.end();parse(t,true,literal);
@@ -316,20 +369,21 @@ bool bind_external(std::uint64_t generation,std::uint32_t source,std::span<const
             require(!state.proportional || glyph_metric(std::uint16_t(t.target[at]*256+t.target[at+1]))!=state.metrics.end(),"external glyph metrics not prewarmed");
             require(std::find(state.glyphs.begin(),state.glyphs.end(),ch)!=state.glyphs.end(),"external glyph provider not admitted by UI configuration");
         }
-        const auto row=std::size_t(reusable-state.targets.begin());
-        const auto [source_it,source_added]=state.dynamic_sources.emplace(source,row);
-        require(source_added,"duplicate UI dynamic source key");
+        const bool append=reusable==state.external_slots.end();
+        const auto row=append?state.targets.size():reusable->second;
+        auto slot=state.external_slots.emplace(generation,row);
         try {
-            const auto [pointer_it,pointer_added]=state.dynamic_pointers.emplace(translated,row);
-            require(pointer_added,"duplicate UI dynamic pointer key");
-            try {
-                if(reusable==state.targets.end())state.targets.push_back(std::move(t));else *reusable=std::move(t);
-            } catch(...) {
-                state.dynamic_pointers.erase(pointer_it);
-                throw;
+            state.external_ranges.emplace(source,row);
+            state.external_ranges.emplace(translated,row);
+            if(append)state.targets.push_back(std::move(t));
+            else {
+                state.targets[row]=std::move(t);
+                state.external_slots.erase(reusable);
             }
         } catch(...) {
-            state.dynamic_sources.erase(source_it);
+            state.external_ranges.erase(source);
+            state.external_ranges.erase(translated);
+            state.external_slots.erase(slot);
             throw;
         }
         ++stats.external_bindings;return true;
@@ -337,12 +391,15 @@ bool bind_external(std::uint64_t generation,std::uint32_t source,std::span<const
 }
 void unbind_external(std::uint64_t generation) {
     for(auto &s:state.scopes)require(!state.targets[s.target].external || state.targets[s.target].generation!=generation,"revoke active UI choice scope; terminate session");
-    for(auto i=state.static_sources.size();i<state.targets.size();++i) {
-        auto &t=state.targets[i];
-        if(t.external && t.live && t.generation==generation) {
-            state.dynamic_sources.erase(t.source);state.dynamic_pointers.erase(t.pointer);
-            t.live=false;
-        }
+    if(!generation)return;
+    auto [it,end]=state.external_slots.equal_range(generation);
+    while(it!=end) {
+        auto slot=state.external_slots.extract(it++);
+        auto &t=state.targets[slot.mapped()];
+        state.external_ranges.erase(t.source);state.external_ranges.erase(t.pointer);
+        t.live=false;
+        slot.key()=0;
+        state.external_slots.insert(std::move(slot));
     }
 }
 at1_input_prompts::SourceIdentity prompt_source_identity(const Cpu &c,std::uint32_t pc) {

@@ -1,8 +1,8 @@
+#include "../fixtures/retail_ee_image.hpp"
 #include "../fixtures/ee_ram_only.hpp"
 #include "at1_room_objects_source.hpp"
 
 #include <cstring>
-#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -121,20 +121,7 @@ void check(bool pass, const char* description) {
     if (!pass) throw std::runtime_error(description);
 }
 
-void load_elf(const char* path) {
-    std::ifstream in(path, std::ios::binary);
-    std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(in)), {});
-    check(elf.size() > 0x97a700, "room-tick oracle needs the original ELF");
-    const auto word = [&](unsigned offset) { return load<std::uint32_t>(elf.data() + offset); };
-    const unsigned phnum = load<std::uint16_t>(elf.data() + 44);
-    for (unsigned i = 0; i < phnum; ++i) {
-        const auto header = word(28) + 32 * i;
-        if (word(header) != 1) continue;
-        const auto file = word(header + 4), ram = word(header + 8), length = word(header + 16);
-        check(file + length <= elf.size() && ram + length <= kRamSize, "invalid ELF load range");
-        std::memcpy(g_ram + ram, elf.data() + file, length);
-    }
-}
+
 
 Observation run(bool installed) {
     installed_source = installed;
@@ -378,7 +365,7 @@ std::pair<PlaneWords, PlaneWords> script_extent_snapshot(bool installed, bool pa
 int main(int argc, char** argv) {
     using namespace fixture;
     check(argc == 2, "ELF path required");
-    load_elf(argv[1]);
+    ee_fixture::load_retail_payload(argv[1],g_ram);
     auto old = run(false);
     auto installed = run(true);
     check(old.events == installed.events, "observable callback order and shared RNG");

@@ -132,7 +132,7 @@ def ecc_verdict(chunk, stored):
     d4 = ((d0 & 0x70) >> 4) ^ (d0 & 0x07)
     if d3 == 0x7F and d4 == 0x07:
         return "corrected"
-    if bin(d3).count("1") + bin(d4).count("1") == 1 or (not d0 and not d1 and not d2):
+    if bin(d3).count("1") + bin(d4).count("1") == 1:
         return "corrected"
     return "bad"
 

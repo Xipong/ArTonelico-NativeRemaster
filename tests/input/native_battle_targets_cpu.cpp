@@ -1,10 +1,10 @@
+#include "../fixtures/retail_ee_image.hpp"
 #include "at1_battle_targets_source.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/state.hpp"
 
 #include <bit>
 #include <cstring>
-#include <fstream>
 #include <iostream>
 
 #include "../fixtures/ee_ram_only.hpp"
@@ -190,10 +190,7 @@ void checkpoint_lifecycle() {
 int main(int argc, char **argv) {
     try {
         check(argc == 2, "retail ELF path");
-        std::ifstream source(argv[1], std::ios::binary);
-        const std::vector<char> image((std::istreambuf_iterator<char>(source)), {});
-        check(image.size() == 9974324, "retail ELF size");
-        std::memcpy(g_ram + 0x100000, image.data() + 0x1000, 9938616);
+        ee_fixture::load_retail_payload(argv[1],g_ram);
         for (unsigned kind = 0; kind <= 5; ++kind) {
             for (int side : {0, 1}) for (int mode = -1; mode <= 11; ++mode) {
                 fixture(kind, side);

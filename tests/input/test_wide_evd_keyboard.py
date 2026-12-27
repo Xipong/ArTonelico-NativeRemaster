@@ -1,6 +1,7 @@
 """Source-bound EVD keyboard regression; no window, game, renderer or save."""
 import os
 import re
+from pathlib import Path
 import shutil
 
 import pytest
@@ -8,7 +9,8 @@ import pytest
 from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
 from sdl_host_build import sdl_flags
 
-from test_desktop_pointer_coordinator import ROOT, checked, transformed
+from native_fixture_build import NativeProgram, WARNINGS, SECTIONS, run_native
+from test_desktop_pointer_coordinator import ROOT, transformed
 
 
 def part(unit, start, end):
@@ -24,14 +26,14 @@ def wrap(name, body):
     return f'void {name}(Cpu &c, unsigned, unsigned depth) {{\n{body}{traps}}}\n'
 
 
-def test_acknowledged_wide_evd_routes_real_keyboard_to_native_result(transformed, desktop_text_inputs, tmp_path):
-    elf, _ = desktop_text_inputs
+def test_acknowledged_wide_evd_routes_real_keyboard_to_native_result(transformed, tmp_path):
+    elf = Path(os.environ['AT1_ELF'])
     cxx = os.environ.get('CXX') or shutil.which('clang++')
     if not cxx:
         pytest.skip('existing C++20 compiler unavailable')
     sdl, _ = sdl_flags()
 
-    _, units, _ = transformed
+    units = transformed
     selector = units / 'unit_0007.cpp'
     menu = units / 'unit_006F.cpp'
     evd = units / 'unit_0023.cpp'
@@ -58,8 +60,11 @@ def test_acknowledged_wide_evd_routes_real_keyboard_to_native_result(transformed
     runtime = ROOT / 'upstream/runtime'
     source = ROOT / 'native'
     binary = tmp_path / 'wide-evd'
-    checked([cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label',
-             '-Wno-unused-parameter', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-pthread', *sdl, '-I' + str(tmp_path), '-I' + str(runtime/'host'),
-             '-I' + str(runtime/'engine/include'), '-I' + str(runtime/'runtime/include'), '-I' + str(source), *[source / (module + '.cpp') for module in PC_DESKTOP_LINK_MODULES],
-             ROOT / 'tests/input/wide_evd_keyboard.cpp', '-o', binary])
-    assert 'wide EVD original keyboard focus and result PASS' in checked([binary, elf])
+    NativeProgram(
+        (*(source / (module + '.cpp') for module in PC_DESKTOP_LINK_MODULES),
+         ROOT / 'tests/input/wide_evd_keyboard.cpp'),
+        includes=(tmp_path, runtime/'host', runtime/'engine/include', runtime/'runtime/include', source),
+        flags=('-O1', *WARNINGS, '-Wno-unused-label', '-Wno-unused-parameter', *SECTIONS, '-pthread', *sdl),
+        link=('-Wl,--gc-sections',), compiler=cxx, compiler_env=None,
+    ).build(binary)
+    run_native(binary, elf, expect=('wide EVD original keyboard focus and result PASS',), timeout=120)

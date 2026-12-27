@@ -283,6 +283,39 @@ int main() {
     check(battle.take(43,93,command) && command.presented_frame==43 && command.action==PointerAction::decrement);
     check(battle.take(43,93,command) && command.presented_frame==43 && command.action==PointerAction::activate);
 
+    // A pre-loss ACK may reach the EE after WSI retired the image. Settings
+    // and battle have no geometry receipt to guard their short age fallback.
+    for (auto scene : {ScenePointer::none,ScenePointer::battle_commands,ScenePointer::battle_targets}) {
+        PointerBridge lost;
+        HostEnvironment context{true,true,true,41,1920,1080,1920,1080};
+        lost.publish_environment(context);
+        lost.reset_scene_timeline(5);
+        Surface page{SurfaceKind::menu,94,50,false,true,true};
+        page.scene_pointer=scene;
+        lost.shown_scene(5,50);
+        lost.publish(page);
+        lost.click(50,100,200,false);
+        check(lost.take(50,94,command));
+        lost.forget_scene();
+        lost.publish(page);
+        lost.click(50,100,200,false);
+        check(!lost.take(50,94,command));
+        ++context.viewport_revision;
+        context.drawable_width=1600;
+        lost.publish_environment(context);
+        lost.shown_scene(4,51); // an old timeline cannot restore the window
+        lost.publish(page);
+        lost.wheel(51,100,200,1);
+        check(!lost.take(51,94,command));
+        lost.shown_scene(5,51);
+        lost.click(51,100,200,false);
+        check(!lost.take(51,94,command)); // no new owner publication yet
+        page.frame=51;
+        lost.publish(page);
+        lost.click(51,100,200,false);
+        check(lost.take(51,94,command) && command.presented_frame==51);
+    }
+
     // Controlled renderer receipts exercise the real host transport. Source
     // roster authentication and semantic actions have separate integration
     // witnesses; this boundary must retain the exact displayed image, while

@@ -108,6 +108,12 @@ class CompareSourceScanout(unittest.TestCase):
         self.assertIn('scanout_present_keys_differ', report['blockers'])
         self.assertIsNone(report['physical_scanout'])
 
+    def test_duplicate_outside_capture_cannot_hide_crossing_display(self):
+        for duplicate in ('1','NA','5'):
+            report=self.analyze(rows=self.rows+[(-1,'5'),(-1,duplicate)])
+            self.assertEqual(report['status'],'invalid_evidence')
+            self.assertRegex(report['error'],'duplicate.*present')
+
     def bracket(self, start, end, frame, serial, *, success=1, frequency=1000000, pid=42):
         return (f'[native-present-qpc] pid={pid} tid=17 frame={frame} source=999 serial={serial} '
                 f'begin={self.origin + start} end={self.origin + end} frequency={frequency} success={success}\n')

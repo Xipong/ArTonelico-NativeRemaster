@@ -161,7 +161,8 @@ class NativeOpeningPayloadTests(unittest.TestCase):
             'native/at1_name_text.cpp', 'native/at1_name_text.hpp',
             'native/at1_story_controls.cpp', 'native/at1_story_controls.hpp',
             'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py',
-            'tools/artonelico_resources.py', 'tools/at1_lzr.py', 'tests/native_text_overlay_test.cpp',
+            'tools/artonelico_resources.py', 'tools/at1_lzr.py', 'tools/game_source_bindings.py',
+            'tests/native_text_overlay_test.cpp',
             'tests/native_opening_payload_test.cpp', 'tests/test_native_opening_payload.py')]
         sources.extend(sorted((PROJECT / 'native/ui/text').glob('*.[ch]pp')))
         sources.append(PROJECT / 'tests/native_ui_text_build.py')
@@ -214,7 +215,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
             self.assertEqual(CANONICAL_UI.stat().st_size, 18428)
             self.assertEqual(digest(CANONICAL_UI), EXPECTED_UI)
             self.assertEqual(ui_bytes, CANONICAL_UI.read_bytes())
-            receipt['story'] = {'size': len(payload), 'sha256': EXPECTED_STORY, 'version': 3,
+            receipt['story'] = {'size': len(payload), 'sha256': EXPECTED_STORY, 'version': 4,
                                 'authored_records': 1405, 'targets': 1404, 'dialogues': 1256, 'choices': 148,
                                 'source_validated_noops': noops, 'all_emitted_editorial_bytes_match_canonical_lowering': True,
                                 'compile_stdout': compile_result.stdout.strip()}

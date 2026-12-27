@@ -73,11 +73,34 @@ int main() {
     assert(next!=held && !next->shared().raster && band_view(resources,base,band+1,true,false)->shared().raster==raster);
     const auto below=channel(strip(next,band+1),outer,0);
     assert(below>before && channel(strip(held,band+1),outer,0)==before);
-    const auto prior=strip(band_view(resources,base,band,true,false,band_padding),band);
+    const auto prior_snapshot=band_view(resources,base,band,true,false,band_padding);
+    const auto prior=strip(prior_snapshot,band);
     assert(channel(prior,band_padding,31)==255 && channel(prior,band_padding-1,31)==255);
     const auto above=channel(prior,outer,31);
     assert(above>=below && above-below<=4 && above<70);
     assert(channel(prior,band_padding+width+12,31)==before);
+    // Materialized RGB24 must agree with the guest fade through the entire
+    // apron, including the last two endpoint texels and the longer clamped
+    // descriptor exposed to the sampler in 4:3.
+    const auto flat_snapshot=band_view(resources,base,band+1,true,false);
+    for(const auto stride:{band_view_width,2*band_view_width}) {
+        const auto flat=flat_snapshot->linear_band(
+            (band+1)*band_height,stride,0);
+        const auto right=width-1;
+        for(unsigned x=width;x<stride;++x)
+            for(unsigned c=0;c<pixel_bytes;++c)assert(flat[x*pixel_bytes+c]==flat[right*pixel_bytes+c]);
+    }
+    // Last source row has a one-channel flash on the left, testing near-edge
+    // smoothing independently of the constant right-hand edge.
+    for(unsigned c=0;c<pixel_bytes;++c) {
+        const auto y=(band+1)*band_height-1;
+        const auto edge=[&](unsigned row){return !c && row==y ? 255u : 45u;};
+        const auto light=surround_light(y,edge);
+        for(unsigned x=0;x<band_padding;++x)
+            assert(prior[3*(31*band_view_width+x)+c]==surround_sample(edge(y),light,c,band_padding-1-x));
+        for(unsigned x=width+band_padding;x<band_view_width;++x)
+            assert(prior[3*(31*band_view_width+x)+c]==surround_sample(45,45,c,x-width-band_padding));
+    }
     // Only the authored old/current sprite for this record may consume it.
     Cpu cpu{};cpu.r[29].w[0]=0x5000-48;
     for(auto caller:{0x134724u,0x134788u,0x134888u}) {

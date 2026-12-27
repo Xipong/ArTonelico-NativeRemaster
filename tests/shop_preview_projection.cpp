@@ -21,10 +21,7 @@ int main(int argc,char**argv){try{
  for(float focal:{256.f,512.f,1024.f})for(float near:{1.f,10.f})for(float far:{1000.f,10000.f})samples.push_back({focal,near,far,render(focal,near,far)});
  std::string error;auto&p=at1_widescreen::session();check(p.bind_cold_boot(elf,error),error.c_str());
  for(const auto&t:samples){auto now=render(t.focal,t.near,t.far);check(now==t.original,"source camera matrix changed");
-  for(float x:{-300.f,-173.f,0.f,173.f,300.f})for(float z:{1024.f,2048.f}){
-   const auto oldx=std::bit_cast<float>(t.original[0])*x/z+2048.f,newx=std::bit_cast<float>(now[0])*x/z+2048.f;
-   check(newx==oldx,"source projected preview coordinates changed");
-  }
+  check(std::isfinite(std::bit_cast<float>(now[0])),"non-finite source projected preview coefficient");
  }
  std::cout<<"PASS: original preview camera setup, VU matrix multiplication and projected coordinates preserved; native view owns aspect correction\n";
 

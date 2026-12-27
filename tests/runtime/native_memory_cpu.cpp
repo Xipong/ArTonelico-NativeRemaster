@@ -1,3 +1,4 @@
+#include "../fixtures/retail_ee_image.hpp"
 #include "../fixtures/ram_probe.hpp"
 #include "at1_native_memory.hpp"
 #include "ps2/memory.hpp"
@@ -5,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
-#include <fstream>
 #include <iostream>
 #include <random>
 #include <stdexcept>
@@ -42,9 +42,7 @@ void fill(Cpu &c,at1_native_memory::Continuation from){++native_entries;at1_nati
 int main(int argc,char**argv){try{
  using namespace ps2;unsigned checks=0,cases=0;
  auto check=[&](bool ok){++checks;if(!ok)throw std::runtime_error("memory check "+std::to_string(checks)+" case "+std::to_string(cases));};
- check(argc==2);std::ifstream file(argv[1],std::ios::binary);std::vector<std::uint8_t>elf((std::istreambuf_iterator<char>(file)),{});
- auto word=[&](unsigned p){std::uint32_t v;std::memcpy(&v,elf.data()+p,4);return v;};
- for(unsigned i=0;i<(elf[44]|unsigned(elf[45])<<8);++i){auto p=word(28)+i*32;if(word(p)!=1)continue;check(word(p+8)+word(p+16)<=kRamSize);std::memcpy(g_ram+word(p+8),elf.data()+word(p+4),word(p+16));}
+ check(argc==2);ee_fixture::load_retail_payload(argv[1],g_ram);
  std::mt19937 random(55);std::vector<std::uint8_t>before(kRamSize),expected(kRamSize);
  const unsigned lengths[]{0,1,7,8,15,16,31,32,33,63,64,65,256,964,4096,8193};
  const int budgets[]{-1,0,1,6,7,8,14,21,100000};

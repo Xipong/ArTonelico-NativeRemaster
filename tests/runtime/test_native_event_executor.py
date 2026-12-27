@@ -5,6 +5,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 import struct
+import subprocess
 import sys
 
 import pytest
@@ -107,6 +108,14 @@ def run_events(executor, events):
 
 def test_native_event_executor_embedded(executor):
     run_events(executor, '--embedded')
+
+
+def test_executor_rejects_truncated_elf(executor, tmp_path):
+    truncated = tmp_path / 'truncated.elf'
+    truncated.write_bytes(b'\x7fELF')
+    result = subprocess.run([executor[0], truncated, '--embedded'], capture_output=True,
+                            text=True, timeout=15, env=os.environ | {'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
+    assert result.returncode != 0 and 'retail ELF extent' in result.stderr, result.stdout + result.stderr
 
 
 def test_native_event_executor(executor):

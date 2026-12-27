@@ -26,20 +26,19 @@ SPANS = {
 }
 
 
-def test_retail_dialogue_advance_packets(tmp_path, wide_stage):
-    elf_path, seed_path = os.environ.get('AT1_ELF'), os.environ.get('AT1_WIDE_GENERATED')
-    if not elf_path or not seed_path:
-        pytest.skip('set AT1_ELF and AT1_WIDE_GENERATED for the pinned private retail ELF/text-stage AOT')
-    assert elf_path and seed_path
-    elf, seed = Path(elf_path), Path(seed_path)
-    originals, transformed = wide_features(elf=elf)
+def test_retail_dialogue_advance_packets(tmp_path):
+    elf_path = os.environ.get('AT1_ELF')
+    if not elf_path:
+        pytest.skip('set AT1_ELF, AT1_GENERATED, AT1_TRANSLATOR and AT1_ENTRIES for pinned retail AOT')
+    elf = Path(elf_path)
+    _, transformed = wide_features(elf=elf)
     units = {unit: transformed[f'unit_{unit}.cpp'].decode() for unit in ('0005', '0006')}
+    admitted = compilation('text',elf=elf)
     for unit, digest in PINS.items():
-        contents = (seed / f'unit_{unit}.cpp').read_bytes()
-        admitted=compilation('text',elf=elf)
-        original = (admitted.original if unit=='0010' else admitted.files)[f'unit_{unit}.cpp']
+        name = f'unit_{unit}.cpp'
+        original = (admitted.original if unit=='0010' else admitted.files)[name]
         assert sha(original) == digest, f'{unit} AOT drift'
-        units[unit] = contents.decode()
+        units[unit] = admitted.files[name].decode()
 
     include = ROOT / 'upstream/runtime/runtime/include'
     # The selected paths need no VU intrinsics; preserve the generated helpers.

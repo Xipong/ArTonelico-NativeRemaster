@@ -1081,8 +1081,6 @@ std::string tune_item(const char *name, int index) {
 
 void thread_tune(Who who) {
 #ifdef _WIN32
-    static const bool cores = !os::env("PS2_CORES").empty();
-    (void)cores;
     struct Throttling {
         unsigned long version, control, state;
     };

@@ -85,6 +85,33 @@ class OverlayTest(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('c++') and sys.platform == 'linux', 'requires a native C++20 compiler')
 class RetailClockTest(unittest.TestCase):
+    def test_truncated_last_row_refused_by_both_replay_readers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree=Path(tmp)
+            copy_owners(tree)
+            install(tree,False)
+            source=tree/'replay.cpp'
+            source.write_text(r'''#include "upstream/runtime/host/retail_workload_clock.hpp"
+int main(int argc, char **) {
+    if (argc==2) { at1::workload_clock::Images clock; return clock.schedule.size()!=1; }
+    at1::workload_clock::Audio audio; return audio.events.size()!=1;
+}
+''')
+            exe=tree/'replay'
+            subprocess.run(['c++','-std=c++20','-pthread',str(source),'-o',str(exe)],check=True)
+            env={k:v for k,v in os.environ.items() if not k.startswith(('AT1_TEST_AUDIO_', 'AT1_TEST_VISUAL_'))}
+            journal=tree/'journal'
+            for mode,var,row,partial in (
+                (['image'],'AT1_TEST_VISUAL_REPLAY','1 1 1','2 1'),
+                ([], 'AT1_TEST_AUDIO_REPLAY','P 4 0x1p+0 12','C 4 0x1p+0'),
+            ):
+                journal.write_text(row)
+                self.assertEqual(subprocess.run([exe,*mode],env=env|{var:str(journal)}).returncode,0)
+                journal.write_text(row+'\n'+partial)
+                result=subprocess.run([exe,*mode],env=env|{var:str(journal)},capture_output=True,text=True)
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn('invalid recorded',result.stderr)
+
     def test_return_journal_cannot_hide_a_lost_displayed_output(self):
         event = '[workload-wsi-return] return=1 acquisition=3 phase=discarding reason=shutdown\n'
         footer = '[workload-wsi-retired] acquired=3 presented=2 returned=1\n'

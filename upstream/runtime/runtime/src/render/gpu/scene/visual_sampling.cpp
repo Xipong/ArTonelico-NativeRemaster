@@ -1,10 +1,48 @@
 // Visual pose sampling, reuse and physical-prefix identity.
 #include "sampling.hpp"
+#include "at1_motion_accent.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
 
 namespace {
+bool same_rigid_world_chart(const WorldInstance &,const WorldInstance &);
+
+// Only the local part chart is reconstructed. The camera, root placement,
+// resource seal, alpha, lifetime and simulation retain their own authors.
+void sample_hse_bridge(scene_source::WorldSample &pose,const OwnedScene::World &world,
+                       const WorldInstance &node,std::int64_t time) {
+    if(world.lifetime && !visual_state::world_visible(world.lifetime,time))return;
+    const auto *past=world.resources.get();
+    if(!past || past->empty() || !world.object || time>=past->back().until_ns)return;
+    const auto event=std::ranges::upper_bound(*past,time,{},&OwnedScene::PastResource::until_ns);
+    if(event==past->end() || event->value.get()!=&node)return;
+    const auto next=std::next(event);
+    const auto &target_node=next==past->end() ? *world.object : *next->value;
+    const auto &old=node.source.object;
+    const auto &target=target_node.source.object;
+    const auto end=event->until_ns;
+    auto begin=end-visual_state::tick_ns;
+    if(event!=past->begin())begin=std::max(begin,std::prev(event)->until_ns);
+    if(world.lifetime)begin=std::max(begin,world.lifetime->born_ns);
+    if(time<=begin || time>=end || !old.actor_local_revision ||
+       target.actor_previous_revision!=old.actor_local_revision ||
+       target.actor_local_revision==old.actor_local_revision ||
+       target.instance!=old.instance || target.lifetime!=old.lifetime ||
+       target.actor_opacity!=old.actor_opacity || target.tint!=old.tint ||
+       target.uv_transform!=old.uv_transform ||
+       target.tex0!=old.tex0 || target.image_source!=old.image_source ||
+       target.palette_source!=old.palette_source || target.geometry!=old.geometry ||
+       !same_rigid_world_chart(node,target_node))return;
+    const auto phase=motion_accent::cel_phase(begin,end,time);
+    if(phase==0.f)return;
+    if(pose.model[0]==target.model[0] && pose.model[1]==target.model[1] && pose.model[2]==target.model[2]) {
+        pose.model[3]=visual_state::mix(pose.model[3],target.model[3],phase);
+    } else {
+        const visual_state::TransformMotion motion;
+        pose.model=motion.at(pose.model,target.model,phase);
+    }
+}
 // Completed executions return capacity only. Two bounded workspaces cover an
 // output and a nested physical reader; larger transition tapes are released.
 thread_local std::array<std::unique_ptr<OwnedScene::Execution::Storage>,2> sample_storage;
@@ -13,7 +51,8 @@ thread_local std::array<std::unique_ptr<visual_state::SceneSampler>,2> sample_sa
 // Select immutable authors before asking for numerical storage. A held
 // author needs no local pose, while a live evaluation is born in its final
 // owner instead of being copied out of a recorder-wide scratch object.
-SampledWorld sample_world_into(OwnedScene::Execution::WorldValue &selected,std::int64_t time,bool physical) {
+SampledWorld sample_world_into(const OwnedScene::World &world,OwnedScene::Execution::WorldValue &selected,
+                              std::int64_t time,bool physical,bool authored) {
     const auto &node=*selected.node;
     auto &preparation=node.preparation(physical);
     const auto &source=node.source.object;
@@ -40,6 +79,8 @@ SampledWorld sample_world_into(OwnedScene::Execution::WorldValue &selected,std::
     const auto *parent=discrete_part ? &current : nullptr;
     auto &pose=selected.value.emplace<scene_source::WorldSample>(author,discrete_part ? current.source.camera : author.source.camera);
     visual_state::evaluate_into(pose,author,{0,time},parent);
+    if(discrete_part && !authored && visual_state::smooth_animation_transitions())
+        sample_hse_bridge(pose,world,node,time);
     SampledWorld result(author,pose,pose.camera,&pose,parent);
     if(bool(result.program)!=bool(source.program) ||
        (result.program && result.program->program!=source.program->program))
@@ -85,7 +126,8 @@ OwnedScene::Execution::~Execution() {
 
 OwnedScene::Execution::Execution(const OwnedScene &owner,std::int64_t time,bool source)
     :Sample(time),scene(owner),physical(source),authored_samples(source || owner.authored_only()) {
-    if(!physical) sampler=visual_state::active_scene_sampler;
+    if(!physical && (!authored_samples || !visual_state::smooth_animation_transitions()))
+        sampler=visual_state::active_scene_sampler;
     if(!sampler) {
         for(auto &available:sample_samplers)if(available) {
             local_sampler=std::move(available);break;
@@ -123,7 +165,7 @@ const OwnedScene::Execution::WorldValue &OwnedScene::Execution::world(std::size_
     }
     auto &value=*selected;
     if(!sample_pose || !value.node || value.sampled)return value;
-    value.sampled.emplace(sample_world_into(value,time_ns,physical));
+    value.sampled.emplace(sample_world_into(world,value,time_ns,physical,authored_samples));
     ++sampled_work.world_evaluations;
     const auto &sampled=*value.sampled;
     // A held local pose can still receive a new camera product or gloss eye.
@@ -232,7 +274,8 @@ bool OwnedScene::WorldSamples::matches(const Entry &entry,const SampledWorld &sa
 // A new EE publication may acquire a fresh instance for the same rigid draw
 // while its preceding image is in flight. Compare the retained raster inputs
 // separately from the local pose and camera sampled at presentation time.
-static bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b) {
+namespace {
+bool same_rigid_world_chart(const WorldInstance &a,const WorldInstance &b) {
     const auto &s=a.source, &t=b.source;
     const auto &x=s.object, &y=t.object;
     // Source leases and any explicit decoded view describe the sampled
@@ -252,11 +295,16 @@ static bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b)
         a.mesh==b.mesh && a.material==b.material && a.texture==b.texture &&
         s.native_image==t.native_image && x.atlas_cell==y.atlas_cell &&
         x.prim==y.prim && x.source.kind==y.source.kind && x.source.version==y.source.version &&
-        x.source.local==y.source.local && x.anchor==y.anchor &&
+        x.source.local==y.source.local &&
         s.room_visibility==t.room_visibility && s.room_member==t.room_member &&
         s.width==t.width && s.height==t.height && s.xy_offset==t.xy_offset && a.scissor==b.scissor &&
         !x.floor_plane_count && !y.floor_plane_count && s.replacement==t.replacement &&
         s.setup==t.setup && s.mip_policy==t.mip_policy;
+}
+} // namespace
+
+static bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b) {
+    return same_rigid_world_chart(a,b) && a.source.object.anchor==b.source.object.anchor;
 }
 
 bool same_raster_state(const OwnedScene::Draw &left,const OwnedScene::Draw &right) {

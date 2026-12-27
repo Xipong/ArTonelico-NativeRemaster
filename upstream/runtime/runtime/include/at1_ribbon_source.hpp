@@ -83,7 +83,7 @@ inline const CameraBinding &camera_binding(unsigned stack,bool fresh=false) {
         const auto projector=strip_math::matrix(stack+projector_at),model=strip_math::matrix(stack+model_at);
         cached.binding=effect_camera::capture(ld32(stack+544),projector,model);
         if(cached.binding) {
-            cached.projector=std::bit_cast<scene_source::Matrix>(strip_math::compose(
+            cached.projector=std::bit_cast<scene_source::Matrix>(effect_math::multiply(
                 std::bit_cast<effect_math::Mat>(cached.binding->source.projection),
                 std::bit_cast<effect_math::Mat>(cached.binding->source.view)));
             effect_math::Mat identity{};for(unsigned i=0;i<4;++i)identity[i][i]=fp::kOne;

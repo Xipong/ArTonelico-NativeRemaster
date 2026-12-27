@@ -28,9 +28,7 @@ def elf_fixture(path, fault=None, split=False, variant='inline'):
         data = data[:8]  # second slot exists only in zero-fill, not in the ELF
     if fault == 'inline_pointer_entry':
         data = struct.pack('<I', BASE + 0x10) + data[4:]
-    if fault == 'hop_pointer_entry':
-        data = struct.pack('<I', BASE + 0x18) + data[4:]
-    if fault == 'split_delay_entry':
+    if fault in ('hop_pointer_entry', 'split_delay_entry'):
         data = struct.pack('<I', BASE + 0x18) + data[4:]
     if variant == 'nested':
         data += struct.pack('<2I', BASE + 0x200, BASE + 0x240)

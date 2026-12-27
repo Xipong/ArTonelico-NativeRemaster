@@ -1,5 +1,6 @@
 """Authentic Save/Load producer wiring, no window or save I/O."""
-import json
+import os
+import shlex
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,10 +15,10 @@ from native_compilation_fixture import compilation, compile_sources, assert_raw_
 from aot_stage import sha
 
 
-def test_exact_retail_predecessor_and_one_site(tmp_path, desktop_text_inputs):
-    elf, _ = desktop_text_inputs
-    prior = compilation('name_text')
-    product = compilation('save_backgrounds')
+def test_exact_retail_predecessor_and_one_site(tmp_path, raw_aot):
+    elf = Path(os.environ['AT1_ELF'])
+    prior = compilation('name_text', raw=raw_aot, elf=elf)
+    product = compilation('save_backgrounds', raw=raw_aot, elf=elf)
     new = tmp_path / 'save'
     product.write(new)
     receipt = product.stages['save_backgrounds']
@@ -35,18 +36,15 @@ def test_exact_retail_predecessor_and_one_site(tmp_path, desktop_text_inputs):
     image = bytearray(elf.read_bytes()); image[10000] ^= 1; other.write_bytes(image)
     with pytest.raises(ValueError, match='ELF'):
         compile_sources(product.origin, other, through='save_backgrounds')
-    compiler = shutil.which('clang++')
-    assert compiler, 'real AOT compile requires clang++'
+    compiler = shlex.split(os.environ.get('CXX', 'clang++'))
+    assert compiler and shutil.which(compiler[0]), 'real AOT compile requires Clang C++20 (CXX)'
     runtime = ROOT / 'upstream/runtime/runtime/include'
-    subprocess.run([compiler, '-std=c++20', '-I'+str(runtime), '-I'+str(ROOT/'native'),
+    subprocess.run([*compiler, '-std=c++20', '-I'+str(runtime), '-I'+str(ROOT/'native'),
                     '-I'+str(new), '-c', str(new/unit), '-o', str(tmp_path/'save-owner.o')],
                    check=True, timeout=60)
 
 
 def test_pack_hook_observes_only_its_source_ram(tmp_path):
-    import os
-    import shlex
-
     compiler = shlex.split(os.environ.get('CXX', 'clang++'))
     binary = tmp_path / 'save-background-ram'
     runtime = ROOT / 'upstream/runtime/runtime/include'

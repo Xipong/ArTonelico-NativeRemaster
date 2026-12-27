@@ -15,16 +15,16 @@ from ui_source_oracle import wide_features, ui_features, observer_prefix
 from native_compilation_fixture import compilation
 
 
-def test_retail_battle_charge_source(wide_stage, tmp_path):
+def test_retail_battle_charge_source(raw_aot, tmp_path):
     elf = Path(os.environ['AT1_ELF'])
-    _, transformed = wide_features(elf=elf)
+    _, transformed = wide_features(raw=raw_aot, elf=elf)
     caller = block(transformed['unit_0006.cpp'].decode(), 0x119060, 0x119088)
     loop = block(transformed['unit_0005.cpp'].decode(), 0x1163b0, 0x116420)
     anchor = 'L_001163E4:\n'
     assert loop.count(anchor) == 1
-    native, _ = ui_features()
+    native, _ = ui_features(raw=raw_aot, elf=elf)
     (tmp_path/'at1_ui_bindings.hpp').write_bytes(native['at1_ui_bindings.hpp'])
-    prefix = observer_prefix(0x1163e4, native, compilation('text').original)
+    prefix = observer_prefix(0x1163e4, native, compilation('text', raw=raw_aot, elf=elf).original)
     # The unrelated System page is an explicitly refused boundary for this list.
     loop = loop.replace(anchor, anchor + prefix, 1)
     source = tmp_path / 'charge-source.cpp'

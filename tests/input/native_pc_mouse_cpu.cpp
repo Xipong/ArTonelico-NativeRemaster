@@ -58,6 +58,10 @@ int main() {
     page::write(owner, h+page::child_offset); page::write<std::uint64_t>(sp + 32, b.native_list_caller);
     page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);
     page::write<std::uint8_t>(b.fade, 128);
+    // The settled original renderer supplies these global EE scale words.
+    // Opacity alone does not make the painted plate full-size.
+    page::write<std::uint32_t>(0x56e288,0x3f800000u);
+    page::write<std::uint32_t>(0x56e28c,0x3f800000u);
     page::native_slot(h+page::child_offset);
     ps2::Cpu c{}; c.budget = 1000;
     c.r[16].d[0] = list; c.r[19].d[0] = context; c.r[29].d[0] = sp; c.r[28].d[0] = b.global_pointer;
@@ -150,6 +154,23 @@ int main() {
         transport.hover_window(ps2::pc_frame,(r[0]+r[2])/(2*pu),(r[1]+r[3])/(2*pu),
             {0,0,640,448},transport.environment().viewport_revision);
     };
+    // A fully opaque but still shrinking plate does not own its settled
+    // bounds. Use the actual submitted/presented page and the previous
+    // full-size target, not a direct check of the internal scale helper.
+    const auto apply_box=page::pointer_shown.bounds[4];
+    const unsigned selected=page::read<std::uint16_t>(owner+b.selected_offset);
+    const int apply_x=(apply_box[0]+apply_box[2])/(2*pu);
+    const int apply_y=(apply_box[1]+apply_box[3])/(2*pu);
+    page::write<std::uint32_t>(0x56e288,0x3f400000u); // .75, fully opaque
+    draw();seal();
+    check((page::pointer_shown.bounds[4]==std::array<int,4>{}));
+    check(page::pointer_shown.arrow_row==at1::pc_settings::row_count);
+    transport.hover_window(ps2::pc_frame,apply_x,apply_y,{0,0,640,448},transport.environment().viewport_revision);
+    const auto withheld=transport.click(ps2::pc_frame,apply_x*65536/640,apply_y*65536/448,false);
+    check(!withheld.buttons);update();
+    check(page::read<std::uint16_t>(owner+b.selected_offset)==selected && !page::host_take(request));
+    page::write<std::uint32_t>(0x56e288,0x3f800000u);
+    draw();seal();
     hover(4);update(); // Apply is focusable without submitting the display transaction.
     check(page::read<std::uint16_t>(owner+b.selected_offset)==4 && !page::host_take(request));
     check(ps2::at1_input_prompts::snapshot().device==ps2::at1_input_prompts::Device::keyboard_mouse);

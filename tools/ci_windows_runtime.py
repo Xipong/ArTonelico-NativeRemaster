@@ -123,18 +123,34 @@ def prepare_notices(root, output, prepare):
     cache=root/notice_key()
     marker=cache/'ready.json'
     required=('LICENSE.MIT.txt','LICENSE.APACHE.txt','NOTICE.txt','source-inventory.txt')
+    def notice_bytes():
+        # Deliver the same bytes whose hashes we check, not a second file read.
+        return {name:(cache/name).read_bytes() for name in required}
+
+    def hashes(payload):
+        return {name:hashlib.sha256(data).hexdigest() for name,data in payload.items()}
+
+    hit=False
     try:
         record=json.loads(marker.read_text())
-        if record['key']==notice_key() and all((cache/name).is_file() for name in required):
-            shutil.copytree(cache,output,ignore=shutil.ignore_patterns('ready.json'))
-            return record['packages'], True
+        if record['key']==notice_key() and {p.name for p in cache.iterdir()}=={*required,'ready.json'}:
+            payload=notice_bytes()
+            hit=record['sha256']==hashes(payload) and all(payload.values())
+            count=record['packages']
     except (OSError, ValueError, KeyError, TypeError):
-        pass
-    if cache.exists():shutil.rmtree(cache)
-    count=prepare(cache)
-    marker.write_text(json.dumps({'key':notice_key(),'packages':count})+'\n',encoding='utf-8')
-    shutil.copytree(cache,output,ignore=shutil.ignore_patterns('ready.json'))
-    return count, False
+        hit=False
+    if not hit:
+        if cache.exists():shutil.rmtree(cache)
+        count=prepare(cache)
+        payload=notice_bytes()
+        if not all(payload.values()) or {p.name for p in cache.iterdir()}!=set(required):
+            raise ValueError('incomplete verified notice collection')
+        marker.write_text(json.dumps({'key':notice_key(),'packages':count,'sha256':hashes(payload)})+'\n',encoding='utf-8')
+    output.mkdir(parents=True)
+    for name,data in payload.items():
+        (output/name).write_bytes(data)
+    return count,hit
+
 
 def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings, cache, optimization=None):
     helpers=build_helpers()

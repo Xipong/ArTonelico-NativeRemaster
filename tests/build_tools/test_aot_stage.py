@@ -8,6 +8,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 from aot_stage import publish
 
 
+
+def test_retail_instruction_reads_complete_aligned_file_backed_word():
+    from aot_stage import ELF_PT_LOAD, ELF_VMA_BIAS, retail_instruction
+
+    # Synthetic bytes exercise mapping boundaries, not source authentication.
+    # Whole-image admission is independently tested on the pinned retail ELF.
+    first, size = ELF_PT_LOAD[2], ELF_PT_LOAD[4]
+    image = bytearray(first - ELF_VMA_BIAS + 8)
+    image[-8:] = bytes.fromhex('44332211 ddbbccaa')
+    assert retail_instruction(image, first) == 0x11223344
+    assert retail_instruction(image, first + 4) == 0xaaccbbdd
+    for pc in (first - 4, first + 1, first + size):
+        with pytest.raises(ValueError, match='outside retail'):
+            retail_instruction(image, pc)
+    with pytest.raises(ValueError, match='truncated'):
+        retail_instruction(image, first + 8)
+
+
 def test_tool_inventory_follows_nested_imports_without_executing_them(tmp_path):
     import aot_stage
 

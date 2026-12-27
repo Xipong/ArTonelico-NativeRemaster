@@ -73,6 +73,8 @@ public:
     // An empty lease means this provider is already immutable; its caller's
     // existing shared ownership keeps it alive for all joint samples.
     virtual std::shared_ptr<const WorldAnimation> lease_at(std::int64_t) const { return {}; }
+    // A visual-only channel can replace an otherwise exact skin anchor.
+    virtual bool visual_adjusted_at(std::int64_t) const noexcept {return false;}
     // A dynamic binding can replace an exact joint at the very same time.
     // Use the already pinned publication and its author's matrix arithmetic.
     // False preserves the palette supplied by the draw.
@@ -388,6 +390,9 @@ struct WorldMotion {
     std::uint8_t actor_opacity{128}; // HSE part opacity in /128 units
     // One immutable HSE local chart; the parent may move without replacing its cel.
     std::uint64_t actor_local_revision{};
+    // Optional source-witnessed compatible predecessor of a new HSE chart.
+    // The sealed resource event still owns material selection and lifetime.
+    std::uint64_t actor_previous_revision{};
     std::shared_ptr<const VisualWorldState> visual,placement_visual;
     std::shared_ptr<const WorldAnimation> animation;
     unsigned animation_joint{};

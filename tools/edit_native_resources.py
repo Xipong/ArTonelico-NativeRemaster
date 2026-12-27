@@ -15,7 +15,7 @@ import resource_profile as rp
 from resource_profile import HEADER, ROW, header, row_bytes
 import artonelico_resources as ar
 from at1_tim2 import inspect_tim2
-from asset_filesystem import parent_fd, regular_at, write_new, rename_new
+from asset_filesystem import parent_fd, regular_at, write_new, rename_new, sync_directory
 
 FORMAT = 'at1-native-resources-edited-v1'
 
@@ -135,7 +135,7 @@ def publish(destination, payloads):
         fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
         for member, data in payloads:
             write_new(fd, member, data)
-        os.fsync(fd)
+        sync_directory(fd, recursive=True)
         owned = os.fstat(fd); current = os.stat(stage, dir_fd=parent, follow_symlinks=False)
         if (owned.st_dev, owned.st_ino) != (current.st_dev, current.st_ino):
             raise ValueError('edit staging identity changed')
@@ -155,13 +155,13 @@ def checked_default(profile, raw_profile, elf_path):
         raise ValueError('default edit requires the reviewed profile')
     package = profile['default_package']
     elf = bounded_read(elf_path, profile['elf_size'])
-    rp.validate_elf(elf, profile)
+    image = rp.validate_elf(elf, profile)
     # Actual ELF descriptor traversal, not receipt assertions about source rows.
     root_bound = package['root_sector'] * ar.SECTOR + package['root_size']
-    root = ar.read_fp_index(elf, package['root_table_offset'], 1, root_bound)[0]
+    root = ar.read_fp_index(image, package['root_table_offset'], 1, root_bound)[0]
     if (root.name,root.sector,root.size) != (package['root_name'],package['root_sector'],package['root_size']):
         raise ValueError('default root differs from ELF descriptor')
-    members = ar.read_fp_index(elf,package['inner_elf_offset'],package['asset_count'],package['root_size'])
+    members = ar.read_fp_index(image,package['inner_elf_offset'],package['asset_count'],package['root_size'])
     for ordinal,(member,row) in enumerate(zip(members,package['assets'])):
         if (member.name,member.sector,member.size,ordinal) != (row['original'],row['sector'],row['compressed_size'],row['source_ordinal']):
             raise ValueError('default row differs from ELF descriptor')

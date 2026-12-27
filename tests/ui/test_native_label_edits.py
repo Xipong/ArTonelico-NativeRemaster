@@ -9,7 +9,6 @@ class NativeLabelEditsCPU(NativeTestCase):
                            'native/at1_story_controls.cpp', sanitize=False, timeout=120)
 
     def test_native_host_label_overrides(self):
-        self.assertFalse((ROOT / 'upstream/runtime/runtime/src/at1_ui_text.cpp').exists())
         with TemporaryDirectory() as profile:
             run_native(self.executable, cwd=profile)
 

@@ -8,6 +8,7 @@
 #include "at1_pc_caption_font.hpp"
 #include <fstream>
 #include <iostream>
+#include <source_location>
 
 #include "at1_input_prompts.hpp"
 namespace ps2::at1_input_prompts { void accepted_input(Device) {} }
@@ -20,7 +21,7 @@ namespace {
 unsigned checks = 0, submissions = 0;
 bool accept = true;
 at1::native_ui::Canvas captured;
-void check(bool ok) { ++checks; if (!ok) throw std::runtime_error("PC density check " + std::to_string(checks)); }
+void check(bool ok, std::source_location loc=std::source_location::current()) { ++checks; if (!ok) throw std::runtime_error("PC density check " + std::to_string(checks)+" line "+std::to_string(loc.line())); }
 bool high_font=false;
 int advance=12;
 bool raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
@@ -210,6 +211,13 @@ int main(int argc, char **argv) {
     // The real page producer preserves 13/24-em advances through both column
     // alignment and pointer publication. There is no whole-pixel pen rounding.
     high_font=false;advance=13;
+    // Fully opaque text does not imply the plates have finished animating.
+    // First keep retail scale at zero and confirm no row can be clicked.
+    check(page::draw_native_list(c,b)==2 && ui::valid(captured));
+    for (const auto &box : page::pointer_draw.bounds)
+        check(box==std::array<int,4>{});
+    // Set both retail GS scale inputs to 1.0 before testing settled geometry.
+    page::write(0x56e288,0x3f800000u);page::write(0x56e28c,0x3f800000u);
     check(page::draw_native_list(c,b)==2 && ui::valid(captured));
     check(std::any_of(captured.glyphs.begin(),captured.glyphs.end(),[](const auto &q){return q.fraction24!=0;}));
     const auto row_count=at1::pc_settings::layout(host).count;

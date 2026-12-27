@@ -177,7 +177,7 @@ void test_identity() {
     check(!s.stretching(), "never started stretching");
 }
 
-void test_ratio(const char *name, const Frames &in, double hz, double ratio, bool pitch_check = true, bool smooth_check = true) {
+void test_ratio(const char *name, const Frames &in, double ratio, bool pitch_check = true, bool smooth_check = true) {
     const double tempo = 1.0 / ratio;
     const Run run = run_stretcher(in, tempo);
     const double expected = (static_cast<double>(in.size() / 2) - (Stretcher::kSeek + Stretcher::kHop)) * ratio;  // the last step needs its search range in the input
@@ -188,7 +188,6 @@ void test_ratio(const char *name, const Frames &in, double hz, double ratio, boo
         const std::size_t from = run.out.size() / 4 / 2;  // somewhere in the middle
         const double f_in = dominant_hz(in, in.size() / 4 / 2), f_out = dominant_hz(run.out, from);
         check(std::fabs(f_out - f_in) < 0.005 * f_in, fmt("pitch: %.2f Hz in, %.2f Hz out", f_in, f_out).c_str(), name);
-        (void)hz;
     }
     if (smooth_check) {
         const bool hiss = std::strcmp(name, "noise") == 0;
@@ -231,7 +230,7 @@ void test_switching() {
     }
     const int step_in = max_step(in, 0, total);
     check(max_step(out, 0, out.size() / 2) <= step_in * 1.25 + 8, "no click anywhere, also at the two switches", fmt("steepest step %.0f, input %.0f", max_step(out, 0, out.size() / 2), step_in).c_str());
-    check(std::memcmp(out.data(), in.data(), 60000 * 4) == 0, "the first 60000 frames (tempo 1) are still bit for bit");
+    check(out.size() >= 120000 && std::memcmp(out.data(), in.data(), 60000 * 4) == 0, "the first 60000 frames (tempo 1) are still bit for bit");
     check(!s.stretching(), "back to plain copying at the end");
 }
 
@@ -422,7 +421,7 @@ void report(const char *name, const SimResult &r) {
 
 }  // namespace
 
-int simulation_main() {
+void simulation_main() {
     std::printf("\nthe pipe in virtual time (a pretend game, a pretend device)\n");
     PipeConfig on;
     {
@@ -707,7 +706,6 @@ int simulation_main() {
         check(r.stats.stretched == 0 && r.stats.slowest == 1.0, "never stretched");
         check(r.stats.silence / 48000.0 > 3.0, "the sound has silence in it", fmt("%.1f s", r.stats.silence / 48000.0).c_str());
     }
-    return 0;
 }
 
 
@@ -767,14 +765,14 @@ int main(int argc, char **argv) {
         const Frames tone = sine(440, 48000 * 12), melody = note(220, 48000 * 12), hiss = noise(48000 * 12, 11);
         for (const double ratio : {1.5, 2.0, 3.0, 5.0}) {
             std::printf("ratio %.1f\n", ratio);
-            test_ratio("sine 440 Hz", tone, 440, ratio);
-            test_ratio("note 220 Hz with harmonics and vibrato", melody, 220, ratio);
-            test_ratio("noise", hiss, 0, ratio, false);
+            test_ratio("sine 440 Hz", tone, ratio);
+            test_ratio("note 220 Hz with harmonics and vibrato", melody, ratio);
+            test_ratio("noise", hiss, ratio, false);
         }
         test_switching();
     }
-    const int sim = simulation_main();
+    simulation_main();
     std::printf("\n%d of %d checks passed\n", g_checked - g_failed, g_checked);
-    return (g_failed || sim) ? 1 : 0;
+    return g_failed ? 1 : 0;
 }
 

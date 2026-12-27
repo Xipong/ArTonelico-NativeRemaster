@@ -22,7 +22,6 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 import build_native_labels as labels
-import build_native_labels as hook
 from native_fixture_build import NativeProgram, WARNINGS, SANITIZERS
 
 
@@ -35,7 +34,7 @@ test_circular_caption_coverage = NativeProgram(
 
 def caption_consumer(elf,out):
     p,digest=labels.profile()
-    (out/'caption_source_binding.hpp').write_text(hook.binding_header(elf.read_bytes(),p,digest))
+    (out/'caption_source_binding.hpp').write_text(labels.binding_header(elf.read_bytes(),p,digest))
     binary=out/'caption-test'
     command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g','-Wall','-Wextra','-Werror',
         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer','-no-pie',

@@ -6,6 +6,7 @@
 #include "at1_scene_lists.hpp"
 #include "at1_room_objects_source.hpp"
 #include <cassert>
+#include <climits>
 #include <cstdio>
 #include <fstream>
 #define AT1_FIXTURE_ABORT_MMIO
@@ -27,6 +28,7 @@ unsigned suspend_callback{};
 bool test_stage_callbacks{};
 std::vector<unsigned> stage_order;
 std::vector<unsigned> *stage_quad_sources{};
+bool stage_panorama_author{};
 void publish(unsigned descriptor,bool palette,unsigned bank=0) {
     static constexpr std::array<std::uint8_t,16> pixels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
     Cpu cpu{};
@@ -35,6 +37,13 @@ void publish(unsigned descriptor,bool palette,unsigned bank=0) {
     assert(at1_tim2_transfer::publish(cpu,0xade9c0,value));
 }
 void material(Cpu &c) {
+    // Catalog proof exercises the actual native descriptor and quad
+    // writers. Its only stub is texture loading; the edge certificate
+    // consumes positions and descriptor ownership, not sampled texels.
+    if(stage_panorama_author && c.pc==0x15b7f8) {
+        at1_scene_lists::field_quad(c,c.pc,0);return;
+    }
+    if(stage_panorama_author && c.pc==0x10cb58) {c.pc=c.r[31].w[0];return;}
     if(stage_quad_sources && c.pc==0x15b7f8) {
         stage_quad_sources->push_back(c.r[6].w[0]);
         c.pc=c.r[31].w[0];
@@ -201,7 +210,56 @@ void exercise_stage_environment(unsigned context) {
     assert((*faded)[0]->tint==0x80706040 && (*faded)[0]->geometry==(*first)[0]->geometry);
     assert((*faded)[1]->tint==0x80656667);
     assert(matching->front()->tint==0x80656667 && first->front()->tint==0x80706050);
+    // The full-band certificate belongs to the source records, not the
+    // first camera or the last strip alone. An edit to the left strip must
+    // invalidate the independently retained right-edge continuation, and
+    // restoring the shared edge must allow it again. Keep queued reads.
+    const auto left_edge=panorama+192;
+    st32(left_edge+16,std::bit_cast<unsigned>(-1.f));
+    st32(left_edge+32,std::bit_cast<unsigned>(-1.f));
+    const auto split_band=draw_list(panorama,decor,0x1ddaac);
+    assert(split_band!=faded && split_band->size()==2 &&
+           split_band->front()->panorama_edge==scene_source::PanoramaEdge::left &&
+           split_band->back()->panorama_edge==scene_source::PanoramaEdge::none &&
+           first->back()->panorama_edge==scene_source::PanoramaEdge::right);
+    st32(left_edge+16,std::bit_cast<unsigned>(0.f));
+    st32(left_edge+32,std::bit_cast<unsigned>(0.f));
+    const auto continuous_band=draw_list(panorama,decor,0x1ddaac);
+    assert(continuous_band!=split_band && continuous_band->back()->panorama_edge==scene_source::PanoramaEdge::right &&
+           split_band->back()->panorama_edge==scene_source::PanoramaEdge::none);
+    // A descriptor list sentinel is not part of any rendered mesh. Its
+    // write must still invalidate the band certificate without modifying
+    // any individual quad; clearing it restores the original certificate.
+    st32(source+96,material);
+    const auto unbounded_band=draw_list(panorama,decor,0x1ddaac);
+    assert(unbounded_band!=continuous_band && unbounded_band->back()->panorama_edge==scene_source::PanoramaEdge::none &&
+           unbounded_band->back()->geometry==continuous_band->back()->geometry);
+    st32(source+96,0);
+    assert(draw_list(panorama,decor,0x1ddaac)->back()->panorama_edge==scene_source::PanoramaEdge::right);
     assert(draw_list(panorama,backdrop,0x12fbd4)->front()->panorama_edge==scene_source::PanoramaEdge::none);
+    // At the guest recursion limit the list has already unwound when the
+    // fan runs. Suspend its palette call once more before the first draw.
+    const auto resume_fan=[&](unsigned caller,bool break_band) {
+        constexpr unsigned item=0x1d0000;
+        const auto mesh=panorama+env::record_bytes+16;
+        Cpu exec{};set32(exec.r[29],item);set32(exec.r[31],0x15ab60);
+        set32(exec.r[4],context);set32(exec.r[5],mesh);set32(exec.r[16],mesh-16);
+        st64(item+384,decor.resume);st64(item+400+16,caller);
+        const auto before=field_draws.size();
+        render_field_direct(exec,decor_fan.entry,kMaxDepth,decor_fan);
+        assert(exec.pc==0x10e194 && exec.r[31].w[0]==decor_fan.clut && field_draws.size()==before);
+        if(break_band)st32(source+96,material);
+        render_field_direct(exec,decor_fan.clut,0,decor_fan);
+        assert(exec.pc==0x15ab60 && exec.r[29].w[0]==item && field_draws.size()==before+1);
+        if(break_band)st32(source+96,0);
+        field_draws.pop_back();
+        return field_placements.back();
+    };
+    const auto right=resume_fan(0x1ddaac,false);
+    assert(right->panorama_edge==scene_source::PanoramaEdge::right);
+    assert(resume_fan(0x1ddaac,true)->panorama_edge==scene_source::PanoramaEdge::none);
+    assert(resume_fan(0x1dd904,false)->panorama_edge==scene_source::PanoramaEdge::none);
+    assert(resume_fan(0x1ddaac,false)->panorama_edge==right->panorama_edge);
     assert(draw_list(decor_list,decor,0x1dd904)->size()==1);
     st32(context+1152,1);
     const scene_source::Vector origin{1,2,3,1},normal{1,0,0,0};
@@ -446,6 +504,228 @@ void exercise_battle_decor(unsigned context,std::span<const std::uint8_t> elf) {
 #endif
     assert(!env::roster_end(decor_base));
     std::puts("battle stage decor: 278 retail placements and full author capacity, ordered draws and lifetime PASS");
+}
+
+void exercise_retail_panorama_catalog(std::span<const std::uint8_t> elf) {
+    if(elf.empty())return;
+    using namespace at1_scene_lists;
+    using Edge=scene_source::PanoramaEdge;
+    namespace env=stage_environment;
+    // The pinned 1DC27C/1DC34C stage loader selects 70 rows of 352 bytes;
+    // +28 is the first panorama descriptor list. The original source tables
+    // are the oracle, not manually selected scene names or test meshes.
+    constexpr unsigned table=0x887bf0,stage=0x1b00000,base=stage+env::roster_offset;
+    constexpr auto stack=0x1d0000u;
+    const auto retail_at=[&](unsigned address,unsigned count) {
+        assert(address>=0x100000u && std::uint64_t(address)-0xff000u+count<=elf.size());
+        return elf.subspan(address-0xff000u,count);
+    };
+    struct Panel {int left,right,top,bottom;unsigned descriptor,image,slot;};
+    const auto w=ld32(0xa77ce4);
+    st32(0xa77ce4,std::bit_cast<unsigned>(1.f));
+    unsigned pure=0,continuous=0,unordered=0,stacked=0,layered=0,lapped=0;
+    for(unsigned i=0;i<70;++i) {
+        const auto first=load<unsigned>(retail_at(table+i*352+28,4).data());
+        if(!first)continue;
+        std::vector<Panel> panels;
+        bool pure_type50=true;
+        for(unsigned j=0;j<=128;++j) {
+            const auto descriptor=first+48*j;
+            const auto *source=retail_at(descriptor,4).data();
+            const auto images=load<unsigned>(source);
+            if(!images)break;
+            source=retail_at(descriptor,48).data();
+            const auto index=load<std::int16_t>(source+8);
+            if(j==128 || index<0 || load<std::uint16_t>(source+12)!=50) {pure_type50=false;break;}
+            const auto image=images+20u*unsigned(index);
+            const auto *row=retail_at(image,20).data();
+            const auto left=int(std::int16_t(load<std::int16_t>(source+4)+load<std::int16_t>(row+16)));
+            const auto top=int(std::int16_t(load<std::int16_t>(source+6)+load<std::int16_t>(row+18)));
+            const auto width=int(load<std::int16_t>(row+10))*load<std::int32_t>(source+16);
+            const auto height=int(load<std::int16_t>(row+12))*load<std::int32_t>(source+20);
+            panels.push_back({left,left+width,top,top+height,descriptor,image,load<std::uint16_t>(row)});
+        }
+        if(!pure_type50 || panels.empty())continue;
+        ++pure;
+        const auto copy=[&](unsigned address,unsigned count) {
+            const auto source=retail_at(address,count);
+            std::memcpy(PS2_RAM+address,source.data(),count);
+            at1_geometry::world_resource_written(address,count);
+        };
+        copy(first,unsigned(panels.size())*48+4);
+        for(const auto &panel:panels) {
+            copy(panel.image,20);
+            const auto texture=0xadeaf0+panel.slot*320;
+            st16(texture+2,8);st16(texture+4,8);
+        }
+        st32(stage+env::source_globals+env::layer_count_offset,1);
+        st32(stage+env::visual_floor_offset,0);st32(stage+env::decor_offset,0);
+        Cpu exec{};exec.budget=100000;
+        set32(exec.r[4],base);set32(exec.r[5],1);set32(exec.r[6],128);
+        set32(exec.r[7],first);set32(exec.r[8],-1);set32(exec.r[9],-1);
+        set32(exec.r[29],stack);set32(exec.r[31],0x1dc374);
+        stage_panorama_author=true;author_fields(exec,0x159fc4,0);stage_panorama_author=false;
+        assert(exec.pc==0x1dc374 && exec.r[29].w[0]==stack);
+        env::stage_lists.publish(stage);
+        auto *roster=env::stage_lists.find(base);
+        assert(roster && roster->placements.size()==panels.size());
+        env::StageLists::refresh_panorama(*roster);
+        // Independent source rectangles must occupy the same authored slots,
+        // even when geometry order differs from display order.
+        for(unsigned j=0;j<panels.size();++j) {
+            const auto &p=panels[j];const auto &placement=roster->placements[j];
+            assert(placement.record==base+j*env::record_bytes && placement.descriptor==p.descriptor);
+            const auto xyz=placement.record+192;
+            assert(std::bit_cast<float>(ld32(xyz))==float(p.left) &&
+                   std::bit_cast<float>(ld32(xyz+16))==float(p.right) &&
+                   std::bit_cast<float>(ld32(xyz+4))==float(p.top) &&
+                   std::bit_cast<float>(ld32(xyz+36))==float(p.bottom));
+        }
+        auto sorted=panels;
+        std::ranges::sort(sorted,[](const Panel &a,const Panel &b) {
+            return std::tie(a.top,a.left)<std::tie(b.top,b.left);
+        });
+        const auto min_x=std::ranges::min(panels,{},&Panel::left).left;
+        const auto max_x=std::ranges::max(panels,{},&Panel::right).right;
+        const auto min_y=std::ranges::min(panels,{},&Panel::top).top;
+        const auto max_y=std::ranges::max(panels,{},&Panel::bottom).bottom;
+        // Independent source-space union proof: no overlap, every strip in
+        // the same horizontal row, and exact area of the bounding rectangle.
+        // Every row must admit two distinct edge owners.
+        bool band=panels.size()>1;
+        std::int64_t area=0;
+        for(unsigned j=0;j<panels.size();++j) {
+            const auto &p=panels[j];
+            band=band && p.left<p.right && p.top<p.bottom && !(p.left==min_x && p.right==max_x);
+            area+=std::int64_t(p.right-p.left)*(p.bottom-p.top);
+            for(unsigned k=0;k<j;++k) {
+                const auto &q=panels[k];
+                if(p.top<q.bottom && q.top<p.bottom)
+                    band=band && p.top==q.top && p.bottom==q.bottom &&
+                         (p.right<=q.left || q.right<=p.left);
+            }
+        }
+        band=band && area==std::int64_t(max_x-min_x)*(max_y-min_y);
+        if(band) {
+            ++continuous;
+            const bool reordered=!std::ranges::equal(panels,sorted,{},&Panel::descriptor,&Panel::descriptor);
+            const bool multiple_rows=sorted.front().top!=sorted.back().top;
+            unordered+=reordered;stacked+=multiple_rows;
+            const auto check=[&] {
+                for(unsigned j=0;j<panels.size();++j)
+                    assert(roster->placements[j].panorama==(panels[j].left==min_x ? Edge::left :
+                          panels[j].right==max_x ? Edge::right : Edge::none));
+            };
+            const auto check_refusal=[&] {
+                env::StageLists::refresh_panorama(*roster);
+                assert(roster->placements.front().panorama==Edge::left);
+                for(unsigned j=1;j<panels.size();++j)assert(roster->placements[j].panorama==Edge::none);
+            };
+            check();
+            if(reordered || multiple_rows) {
+                // The geometrically leftmost strip may be neither first nor
+                // last in draw order. A gap must retire *all* old edge flags;
+                // returning the authored corner must re-certify the band.
+                const auto where=std::ranges::find(panels,sorted.front().descriptor,&Panel::descriptor);
+                const auto corner=base+unsigned(where-panels.begin())*env::record_bytes+192+16;
+                const auto right=ld32(corner);
+                st32(corner,std::bit_cast<unsigned>(std::bit_cast<float>(right)-1.f));
+                st32(corner+16,std::bit_cast<unsigned>(std::bit_cast<float>(right)-1.f));
+                check_refusal();
+                st32(corner,right);st32(corner+16,right);
+                env::StageLists::refresh_panorama(*roster);check();
+            }
+            if(multiple_rows) {
+                // Even if each row itself remains continuous, a vertical
+                // gap or overlap disqualifies the complete rectangle.
+                for(float offset : {-1.f,1.f}) {
+                    std::vector<std::pair<unsigned,unsigned>> changed;
+                    for(unsigned j=0;j<panels.size();++j)if(panels[j].top==min_y) {
+                        const auto a=base+j*env::record_bytes+192;
+                        for(auto corner:{a+36,a+52}) {
+                            const auto y=ld32(corner);changed.emplace_back(corner,y);
+                            st32(corner,std::bit_cast<unsigned>(std::bit_cast<float>(y)+offset));
+                        }
+                    }
+                    check_refusal();
+                    for(const auto &[corner,y]:changed)st32(corner,y);
+                    env::StageLists::refresh_panorama(*roster);check();
+                }
+            }
+        } else if(std::ranges::all_of(panels,[&](const Panel &p){
+            return p.top==min_y && p.bottom==max_y && p.right-p.left==panels[0].right-panels[0].left;
+        }) && panels.size()>2) {
+            // Count coverage at every source column without relying on paint
+            // order. Each joint has a separate interval of double coverage.
+            unsigned joints=0,previous=0;
+            for(int x=min_x;x<max_x;++x) {
+                const auto n=std::ranges::count_if(panels,[&](const Panel &p){return p.left<=x && x<p.right;});
+                assert(n==1 || n==2);
+                joints+=n==2 && previous==1;
+                previous=unsigned(n);
+            }
+            assert(previous==1 && joints+1==panels.size());
+            const auto check=[&] {
+                for(unsigned j=0;j<panels.size();++j) {
+                    const auto &p=panels[j];
+                    assert(roster->placements[j].panorama==(p.left==min_x ? Edge::left :
+                           p.right==max_x ? Edge::right : Edge::none));
+                }
+            };
+            check();
+            // Move the entire second panel. A gap or a duplicate must
+            // invalidate its neighbour's edge even if that panel is unchanged.
+            const auto &p=sorted[1];
+            const auto record=base+(p.descriptor-first)/48*env::record_bytes+192;
+            const auto move=[&](int left) {
+                for(unsigned v=0;v<4;++v) {
+                    const auto x=left+((v==1 || v==2)?p.right-p.left:0);
+                    st32(record+16*v,std::bit_cast<unsigned>(float(x)));
+                }
+                env::StageLists::refresh_panorama(*roster);
+            };
+            for(const auto x:{min_x,sorted[0].right+1}) {
+                move(x);
+                assert(roster->placements.front().panorama==Edge::left);
+                for(unsigned j=1;j<panels.size();++j)assert(roster->placements[j].panorama==Edge::none);
+                move(p.left);check();
+            }
+            ++lapped;
+        } else if(std::ranges::all_of(panels,[&](const Panel &p){return p.top==min_y || p.bottom==max_y;}) &&
+                  std::ranges::any_of(panels,[&](const Panel &p){return p.top==min_y && p.bottom<max_y;})) {
+            // Two overlaid strips. Prove coverage independently by summing
+            // widths in each disjoint row and locating the extreme panels.
+            struct Row {int left=INT_MAX,right=INT_MIN,top=INT_MAX,bottom=INT_MIN,width=0;};
+            std::array<Row,2> rows{};
+            for(const auto &p:panels) {
+                auto &row=rows[p.top!=min_y];
+                row.left=std::min(row.left,p.left);row.right=std::max(row.right,p.right);
+                row.top=std::min(row.top,p.top);row.bottom=std::max(row.bottom,p.bottom);
+                row.width+=p.right-p.left;
+            }
+            const auto &[upper,lower]=rows;
+            assert(upper.left<lower.left && lower.right<upper.right && lower.top<upper.bottom &&
+                   upper.bottom<lower.bottom);
+            for(unsigned j=0;j<panels.size();++j) {
+                const auto &p=panels[j];
+                const auto &row=rows[p.top!=min_y];
+                assert(row.width==row.right-row.left && p.top==row.top && p.bottom==row.bottom);
+                for(unsigned k=0;k<j;++k)if(panels[k].top==p.top)
+                    assert(panels[k].right<=p.left || p.right<=panels[k].left);
+                assert(roster->placements[j].panorama==(p.left==row.left ? Edge::left :
+                       p.right==row.right ? Edge::right : Edge::none));
+            }
+            ++layered;
+        } else {
+            assert(roster->placements.front().panorama==Edge::left);
+            for(unsigned j=1;j<panels.size();++j)
+                assert(roster->placements[j].panorama==Edge::none);
+        }
+        env::stage_lists.retire(stage);
+    }
+    st32(0xa77ce4,w);
+    assert(pure==33 && continuous==23 && unordered==3 && stacked==1 && layered==2 && lapped==2);
+    std::puts("retail panorama catalog: 70 stage rows, 33 type-50 rosters, 23 complete tiled bands including 3 unordered and 1 multi-row, 2 layered, 2 lapped PASS");
 }
 
 void exercise_map_picture() {
@@ -902,6 +1182,7 @@ int main(int argc,char **argv){
     field_draws.resize(10);ordinary_resources=false;suspend_callback=0;
     exercise_stage_environment(address);
     exercise_battle_decor(address,elf);
+    exercise_retail_panorama_catalog(elf);
 
     // The full entry paths must select a captured surface before consulting
     // any ordinary image descriptor. dispatch() rejects every ordinary resource

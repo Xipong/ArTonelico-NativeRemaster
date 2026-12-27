@@ -247,7 +247,23 @@ void check_escape(unsigned offset, bool mpeg_one, int level) {
     for (unsigned i = 0; i < 64; ++i) assert(raw[(i / 8) * 16 + i % 8] == expected[i]);
 }
 
+void check_reset_after_starvation() {
+    using namespace ps2;
+    constexpr unsigned command = 0x10002000;
+    std::array<std::uint8_t, 16> qword{};
+    ipu::reset();
+    ipu::write_fifo(qword.data());
+    assert((ld32(command + 0x10) & 15u) == 1);
+    ipu::reset();
+    st32(command, 0x70000001u); // CSC waits for input.
+    assert(ld32(command + 0x10) & 0x80000000u);
+    ipu::reset();
+    ipu::write_fifo(qword.data());
+    assert((ld32(command + 0x10) & 15u) == 1);
+}
+
 int main() {
+    check_reset_after_starvation();
     for (unsigned offset = 100; offset <= 127; ++offset)
         for (int level : {-194, 183})
             for (bool mpeg_one : {false, true}) check_escape(offset, mpeg_one, level);

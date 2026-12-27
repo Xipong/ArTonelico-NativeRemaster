@@ -1,6 +1,6 @@
 """Native renderer ownership at decoded retail source instructions."""
 from native_screen_plan import guard_asset
-from native_service_plan import instruction
+from aot_stage import retail_instruction as instruction
 
 
 # Source authors whose values define the display resource lifetime. The texture

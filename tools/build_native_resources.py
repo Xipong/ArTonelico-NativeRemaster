@@ -45,9 +45,7 @@ def bound_elf(path):
     path = plain(path)
     if path.stat().st_size != ELF_SIZE:
         raise ValueError('unsupported ELF size')
-    data = path.read_bytes()
-    rp.validate_elf(data, PROFILE)
-    return data
+    return rp.validate_elf(path.read_bytes(), PROFILE)
 
 
 def package_parts(selected, pack, *, root, root_ordinal, table_offset, elf_sha256, limit):
@@ -124,7 +122,8 @@ def encode_package(members, pack, references, *, root, root_ordinal, table_offse
 
 
 def build(elf, rpk, references, *, root_name=None, includes=(), native_disc=None):
-    data = bound_elf(elf)
+    image = bound_elf(elf)
+    data = image.data
     if (rpk is None) == (native_disc is None):
         raise ValueError('exactly one RPK or native disc source required')
     source = plain(native_disc if native_disc is not None else rpk)
@@ -145,10 +144,10 @@ def build(elf, rpk, references, *, root_name=None, includes=(), native_disc=None
         default_package = root_name is None and not includes
         if default_package:
             # Preserve the bounded source read and exact shipped binary binding.
-            root = ar.read_fp_index(data, ROOT_TABLE_OFFSET, 1, rpk_size)[0]
+            root = ar.read_fp_index(image, ROOT_TABLE_OFFSET, 1, rpk_size)[0]
             if (root.name, root.sector, root.size) != (DEFAULT_PACKAGE['root_name'], ROOT_SECTOR, ROOT_SIZE):
                 raise ValueError('root FP binding drift')
-            members = ar.read_fp_index(data, INNER_TABLE_OFFSET, DEFAULT_PACKAGE['asset_count'], ROOT_SIZE)
+            members = ar.read_fp_index(image, INNER_TABLE_OFFSET, DEFAULT_PACKAGE['asset_count'], ROOT_SIZE)
             root_ordinal, table_offset = ROOT_ORDINAL, INNER_TABLE_OFFSET
         else:
             roots = ar.read_retail_index(data, rpk_size)

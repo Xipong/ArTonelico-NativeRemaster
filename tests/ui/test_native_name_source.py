@@ -24,10 +24,10 @@ def test_native_name_source(tmp_path, elf):
 
 
 def producer(elf, unit):
-    generated = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
+    generated = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED')
     if not generated or not (generated / unit).is_file():
         pytest.skip('requires authenticated retail ELF and AOT')
-    return compilation('text', elf=elf)
+    return compilation('text', raw=generated, elf=elf)
 
 
 def run_probe(tmp_path, name, source, *args):

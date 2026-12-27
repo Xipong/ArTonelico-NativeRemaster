@@ -79,9 +79,8 @@ Cpu seed(unsigned count,unsigned variation,unsigned retained_mode,bool native_ex
     std::memset(PS2_RAM+stack-8192,0x6a,8192);
     st32(env,output);st32(env+4,output);st32(env+48,0);
     st32(0xc2654c,~0u);st32(0xc26550,0);
-    st32(state+60972,pointers);st32(state+60976,count);st32(state+60980,instance);st32(state+60984,~0u);
     for(unsigned i=0;i<=900;++i)putf(state+57372+4*i,float(std::sin(double(i)*3.141592653589793/1800)));
-    // The final trigonometric sample shares no owner fields: restore them.
+    // The final trigonometric sample overlaps the owner pointer; install ownership after the table.
     st32(state+60972,pointers);st32(state+60976,count);st32(state+60980,instance);st32(state+60984,~0u);
     st32(instance,settings);putf(instance+112,1);putf(instance+116,1);putf(instance+120,1);putf(instance+204,93);
     st32(settings+376,variation&1?3:0);st32(settings+388,variation&4?1:0);

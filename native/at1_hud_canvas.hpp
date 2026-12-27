@@ -87,11 +87,7 @@ inline ui_layout::Placement placement(hud_source::Family family) noexcept {
 }
 inline bool geometry(const Pair &p,const CanvasSpace &space,Mapping &out,std::optional<RectD> source_clip={}) {
     if(!metadata(p,space) || (source_clip && !rectangle(*source_clip)))return false;
-    const auto source_point=[](std::uint64_t xyz) {
-        return ui_coordinates::Point{(int(xyz&65535u)-1728*16)/16.0,
-            (int((xyz>>16)&65535u)-1824*16)/16.0};
-    };
-    const auto a=source_point(p.first.original),b=source_point(p.second.original);
+    const auto a=ui_coordinates::source::gs_point(p.first.original),b=ui_coordinates::source::gs_point(p.second.original);
     if(a.x==b.x || a.y==b.y)return false;
     const auto transform=hud_layout::resolve(space,placement(p.first.family));
     if(!transform.valid())return false;
@@ -156,7 +152,6 @@ inline bool material_pixel(std::uint32_t texel,Material m,std::uint32_t &out) {
         }
         if(m.tcc)alpha=texture_alpha*vertex_alpha/128u;
     } else if(m.tcc)alpha=texture_alpha;
-    if(alpha>128)return false;
     out=conventional_alpha(rgb|(alpha<<24));return true;
 }
 

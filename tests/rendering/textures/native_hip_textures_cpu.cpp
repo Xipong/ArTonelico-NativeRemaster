@@ -1,3 +1,4 @@
+#include "../../fixtures/retail_ee_image.hpp"
 #include "../../fixtures/ram_probe.hpp"
 #include "../../fixtures/ee_ram_only.hpp"
 #include "at1_hip_scene.hpp"
@@ -5,7 +6,6 @@
 #include "native_image_resources.hpp"
 #include "ps2/mmi.hpp"
 #include <cstdio>
-#include <fstream>
 #include <iostream>
 #include <map>
 #include <string>
@@ -664,8 +664,7 @@ void invalid_case() {
 int main(int argc,char **argv) {
     try {
         check(argc==3,"expected retail ELF and case");
-        std::ifstream input(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
-        check(elf.size()==9974324,"retail ELF missing");std::memcpy(PS2_RAM+0x100000,elf.data()+0x1000,0x97a6b8);
+        ee_fixture::load_retail_payload(argv[1],PS2_RAM);
         source_memory_revision::replace_ram(PS2_RAM);
         const std::string name=argv[2];
         if (name=="embedded") embedded_case();else if (name=="tim2") tim2_case();else if (name=="ordering") ordering_case();

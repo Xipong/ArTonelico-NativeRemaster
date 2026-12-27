@@ -680,10 +680,11 @@ static void exercise_static_qmap_section(unsigned kind,bool mixed=false) {
     auto initial=seed(kind,false);
     yield_at=0;static_roster_test=true;
     fill_ram(roster,0,48*(count+1));fill_ram(records,0,96*count);
-    st32(setup+22784,0);
+    st32(setup+22784,0);st32(setup+22784+8,0);
     st8(0xd10de0+19,0);st8(0xd10de0+51,0);
     st32(context+656,1);st32(context+660,1);
     st32(setup+22944,std::bit_cast<unsigned>(1.f));
+    st32(setup+22960+8,std::bit_cast<unsigned>(1.f));
     st32(asset,rows);st16(asset+8,0);st32(asset+12,50);
     st32(asset+16,rows);st16(asset+24,0);st32(asset+28,51);
     st16(rows,handle);st16(rows+14,0);
@@ -746,6 +747,14 @@ static void exercise_static_qmap_section(unsigned kind,bool mixed=false) {
     compare(true);
     const auto held=static_roster;
     const auto previous_camera=draws.front().source.camera;
+    for(unsigned offset:{0u,8u})for(float sign:{-1.f,1.f}) {
+        const auto edge=sign*(offset ? 224.f : 320.f);
+        st32(setup+22784+offset,std::bit_cast<unsigned>(edge));
+        compare(true);
+        check(static_roster==held && draws.size()==count,
+              "touching a boundary must preserve the admitted section");
+        st32(setup+22784+offset,0);
+    }
     st32(setup+22784,std::bit_cast<unsigned>(8.f));
     st32(context+128,std::bit_cast<unsigned>(4.f));
     compare(true);
@@ -794,6 +803,22 @@ static void exercise_static_qmap_section(unsigned kind,bool mixed=false) {
     st32(setup+22784,std::bit_cast<unsigned>(480.f));
     compare(false);
     check(draws.empty(),"leaving the authored aperture drops the static section");
+    if(kind==0 && !mixed) {
+        // A middle record can be the sole limit on each axis. A fractional
+        // overlap must not round outward and let a cached run submit it.
+        for(unsigned offset:{0u,4u,12u,16u}) {
+            const auto member=records+96*2+offset;
+            const float sign=offset<12 ? 1.f : -1.f;
+            st32(member,std::bit_cast<unsigned>(sign*.25f));
+            st32(setup+22784,0);st32(setup+22784+8,0);
+            compare(false);compare(true);
+            const bool vertical=offset==4 || offset==16;
+            st32(setup+22784+(vertical ? 8 : 0),std::bit_cast<unsigned>(sign*(vertical ? 224.f : 320.f)));
+            compare(false);
+            check(draws.size()==count-1,"a single tighter record did not invalidate the section");
+            st32(member,0);
+        }
+    }
     at1_geometry::world_placement_batch_submit.store(nullptr);
     static_roster_test=false;
 }

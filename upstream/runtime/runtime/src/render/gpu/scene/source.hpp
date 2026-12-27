@@ -112,7 +112,7 @@ inline bool pipelines_ok(const Look &l) {
     return pipeline_for(l, false) && (!l.two_pass || pipeline_for(l, true));
 }
 
-void scene_refuse(const char *reason);
+void scene_refuse();
 
 constexpr bool scene_indexed_psm(std::uint32_t psm) noexcept {
     switch (psm) {

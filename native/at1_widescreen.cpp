@@ -494,6 +494,7 @@ bool result_pane_text(const Cpu &c,unsigned root) noexcept {
     switch(ld64(sp+root)) {
     case 0x322e28:return ld32(0x322e20)==0x0c0458ec; // Money panel
     case 0x322ef8:return ld32(0x322ef0)==0x0c0458ec; // Party + EXP
+    case 0x323098:return ld32(0x323090)==0x0c0458ec; // Lower statistics panel
     case 0x323e8c:return ld32(0x323e84)==0x0c0458ec; // Item reward list
     default:return false;
     }

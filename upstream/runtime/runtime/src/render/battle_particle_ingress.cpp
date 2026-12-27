@@ -22,7 +22,7 @@ constexpr std::uint64_t phase_cookie=std::uint64_t{0x5057524c}<<32;
 constexpr unsigned camera_address=0xc26870;
 struct Lifetime {
     std::uint64_t birth{},source_frame{};
-    unsigned pool{},countdown{},age{};
+    unsigned pool{},countdown{};
     scene_source::WorldDraw draw;
     std::uint32_t rotation{};
     bool has_rotation{};
@@ -195,7 +195,7 @@ void spawn(const Cpu &cpu) {
 void advance(const Cpu &cpu) {
     const auto slot=binding::updating_slot(cpu);
     if(!slot)throw std::runtime_error("Particle update source ABI changed");
-    auto &life=lifetime(*slot);life.age=cpu.r[15].w[0];
+    (void)lifetime(*slot);
 }
 void clear_pool(const Cpu &cpu) {
     current_lifetimes();const auto pool=cpu.r[4].w[0]+binding::pool_offset;

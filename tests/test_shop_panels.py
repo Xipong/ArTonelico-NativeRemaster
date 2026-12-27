@@ -14,9 +14,9 @@ def test_shop_panels(wide_stage):
     run_panels('shop_panels.cpp', extra_runs=(('preview',), ('footer',), ('highlight',)))
 
 
-def test_shop_preview_projection(wide_stage):
+def test_shop_preview_projection(raw_aot):
     elf = Path(os.environ['AT1_ELF'])
-    raw, wide = wide_features(elf=elf)
+    raw, wide = wide_features(raw=raw_aot, elf=elf)
     transforms = wide['unit_0090.cpp'].decode()
     parts = (
         ('identity', transforms, 0x341f68, 0x341f90),

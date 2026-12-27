@@ -86,6 +86,55 @@ int main() {
                 assert(g_ram[p]==before[i]);
         }
     }
+    // A fully opaque caption is not enough to admit fixed-size hit boxes:
+    // the row and its mirrored arrow still use the original scene scale.
+    // Check publication against the same ordered chrome recipe at both
+    // aspects for every PC page, selection and locale.
+    const auto assert_page_hits=[&](bool root) {
+        constexpr int gx=1728*16, gy=1824*16;
+        const auto &page=*menu::prepared_page;
+        const auto &model=page.model;
+        const auto count=root ? 1u+model.exit_available : model.controls.count;
+        for(const auto &[sx,sy]:std::array{std::pair{.75f,1.f},std::pair{1.f,.75f},
+                                          std::pair{.75f,.75f},std::pair{1.f,1.f}}) {
+            st32(0x56e288,std::bit_cast<std::uint32_t>(sx));
+            st32(0x56e28c,std::bit_cast<std::uint32_t>(sy));
+            menu::PointerSnapshot pointer;
+            const auto scene=menu::page_scene(c,binding,page,gx,gy,&pointer);
+            const bool settled=sx==1.f && sy==1.f;
+            for(unsigned i=0;i<count;++i) {
+                const auto p=root?(i?menu::exit_plate:menu::pc_entry_plate(model.exit_available)):menu::child_plate(i);
+                const auto expected=settled?menu::plate_box(p,0,0,model.view.widescreen,at1::camera::active_x_scale()):std::array<int,4>{};
+                assert(pointer.bounds[i]==expected);
+                // The authored nine-slice pieces occupy the full bounds at
+                // scale 1, but a smaller box in at least one axis otherwise.
+                bool full_corner=false,full_end=false;
+                for(const auto &sprite:scene.sprites) {
+                    const auto &r=sprite.fixed16;
+                    if(sprite.mode!=at1::pc_settings::SpriteMode::ordinary || sprite.additive)continue;
+                    full_corner|=r.x==gx+16*p.x && r.y==gy+16*p.y && r.width==64 && r.height==64;
+                    full_end|=r.x+r.width==gx+16*(p.x+p.width) && r.y+r.height==gy+16*(p.y+p.height) && r.width==64 && r.height==64;
+                }
+                assert((full_corner && full_end)==settled);
+            }
+            const auto adjust=!root && menu::child_adjustable(model.view,model.controls,model.selected,model.waiting);
+            if(adjust && settled) {
+                assert(pointer.arrow_row==model.selected);
+                const auto p=menu::child_plate(model.selected);
+                for(unsigned i=0;i<2;++i)assert(pointer.arrows[i]==menu::plate_box(menu::child_arrow(p,i),0,0,model.view.widescreen,at1::camera::active_x_scale()));
+            } else {
+                assert(pointer.arrow_row==at1::pc_settings::row_count);
+                assert((pointer.arrows==std::array<std::array<int,4>,2>{}));
+            }
+        }
+    };
+    for(auto candidate:views)for(bool wide:{false,true})for(bool japanese:{false,true}) {
+        candidate.widescreen=wide;candidate.japanese=japanese;
+        for(unsigned row=0;row<at1::pc_settings::layout(candidate).count;++row) {
+            g_ram[owner+20]=row;menu::host_publish(candidate);menu::decorate_page(c,binding);
+            assert_page_hits(false);
+        }
+    }
     host.section=ps2::at1_system_menu::Section::display;g_ram[owner+20]=3;menu::host_publish(host);menu::decorate_page(c,binding);
     assert(line(4)=="> Present cap: Unlimited");
     std::u32string translated;assert(at1::pc_settings::russian_line(4,menu::prepared_page->model,translated) && translated==U"> Лимит FPS: выкл.");
@@ -114,6 +163,12 @@ int main() {
     // order as its neighbours, not just an unframed highlight.
     assert(entry_scene.size()==33 && !entry_scene[0].additive && entry_scene[9].additive);
     assert(!entry_scene[18].additive && !entry_scene[21].additive);
+    for(bool wide:{false,true})for(bool japanese:{false,true}) {
+        auto candidate=host;candidate.widescreen=wide;candidate.japanese=japanese;
+        menu::host_publish(candidate);menu::decorate_page(c,binding);assert_page_hits(true);
+    }
+    menu::host_publish(host);menu::decorate_page(c,binding);
+
     assert(line(9)=="  PC settings" && line(10)=="  Quit to desktop");
     g_ram[owner+20]=5;menu::decorate_page(c,binding);
     entry_scene=menu::page_scene(c,binding,*menu::prepared_page,0,0).sprites;
@@ -200,9 +255,14 @@ int main() {
     binding.update_continuation=0x7000;binding.update_caller=0x8000;
     binding.input=0x2000;binding.fade=0x2100;
     auto &bridge=desktop_input::pointer_bridge();
-    for(unsigned input=0;input<7;++input) {
+    enum { click_apply, right, confirm, back, repeat_y, repeat_x, click_back,
+           stale_click, stale_confirm, stale_finish, keep, retry, finish, retry_back, cases };
+    for(unsigned input=0;input<cases;++input) {
         menu::host_reset();menu::pointer_reset();bridge.clear();
-        host={};host.available=true;host.section=ps2::at1_system_menu::Section::display;menu::host_publish(host);
+        host={};host.available=true;host.section=ps2::at1_system_menu::Section::display;
+        host.preview=input>=stale_click;
+        host.recovery=input==retry || input==retry_back;
+        menu::host_publish(host);
         put32(h+12,2);put64(h+16,menu::view().epoch);put64(h+24,0);
         put32(owner,h+menu::child_offset);st16(owner+binding.selected_offset,3);
         put64(owner-16,binding.update_caller);st8(binding.fade,128);
@@ -211,7 +271,7 @@ int main() {
         menu::PointerSnapshot candidate{};
         candidate.generation=1;candidate.frame=10;candidate.viewport=1;
         candidate.epoch=menu::view().epoch;candidate.owner=owner;candidate.header=h;
-        candidate.bounds[input==6?5:4]={0,0,640*menu::pointer_units,448*menu::pointer_units}; // Apply hit, independent of selected FPS
+        candidate.bounds[input==click_back?5:4]={0,0,640*menu::pointer_units,448*menu::pointer_units}; // Apply hit, independent of selected FPS
         Cpu decoration{};decoration.r[17].d[0]=owner;decoration.r[29].d[0]=owner-32;
         decoration.r[31].d[0]=binding.prepare_continuation;decoration.r[28].d[0]=binding.global_pointer;
         menu::decorate_page(decoration,binding);
@@ -220,25 +280,54 @@ int main() {
         const auto *presented=menu::pointer_collect(10,1,true);
         assert(presented && menu::pointer_present(*presented,100));
         bridge.publish({desktop_input::SurfaceKind::menu,100,10,false,true,true});
-        assert(bridge.click(10,32768,32768,false).owned);
+        if(input==finish || input==stale_finish)
+            assert(desktop_input::keyboard_navigation().request_settings_finish(bridge.environment()));
+        else assert(bridge.click(10,32768,32768,false).owned);
         c={};c.r[16].d[0]=owner;c.r[29].d[0]=owner-32;
         c.r[28].d[0]=binding.global_pointer;c.r[31].d[0]=binding.update_continuation;
-        if(input==1)st32(binding.input+8,32); // original adjustment
-        if(input==2)c.r[2].d[0]=1;           // original confirm on FPS
-        if(input==3)c.r[2].d[0]=2;           // original cancel
-        if(input==4)st16(binding.input+26,1);// original vertical repeat
-        if(input==5)st16(binding.input+30,1);// original horizontal repeat
+        if(input==right)st32(binding.input+8,32); // original adjustment
+        if(input==confirm)c.r[2].d[0]=1;           // original confirm on FPS
+        if(input==back)c.r[2].d[0]=2;           // original cancel
+        if(input==repeat_y)st16(binding.input+26,1);// original vertical repeat
+        if(input==repeat_x)st16(binding.input+30,1);// original horizontal repeat
+        if(input==stale_confirm) {
+            st16(owner+binding.selected_offset,4); // Keep becomes Back after rollback.
+            c.r[2].d[0]=1;
+            host.preview=false;host.unchanged=true;
+            menu::host_publish(host);
+        }
+        if(input==retry_back)c.r[2].d[0]=2;
+        if(input==stale_click || input==stale_finish) {
+            // A timeout rollback can fail between presentation and delivery.
+            // Keep and Retry occupy the same row and use the same command.
+            host.recovery=true;
+            menu::host_publish(host);
+        }
         assert(menu::update_page(c,binding));
         menu::HostRequest request{};
-        if(input<4 || input==6) {
+        if(input>=keep) {
+            assert(menu::host_take(request) && request.preview && request.recovery==host.recovery);
+            const auto expected=input==finish ? menu::Command::finish :
+                                input==retry_back ? menu::Command::cancel : menu::Command::apply;
+            assert(request.command==expected);
+            auto wrong=request;wrong.recovery=!request.recovery;
+            assert(!menu::host_complete(wrong,host,true));
+            assert(menu::host_complete(request,host,false));
+            assert(menu::update_page(c,binding) && !ld64(h+24) && ld32(h+12)==2);
+        } else if(input<=back || input==click_back) {
             assert(menu::host_take(request));
-            assert(request.command==(input==6?menu::Command::basic:input==0?menu::Command::apply:input==3?menu::Command::basic:menu::Command::fps));
+            const auto expected=input==click_back || input==back ? menu::Command::basic :
+                                input==click_apply ? menu::Command::apply : menu::Command::fps;
+            assert(request.command==expected && !request.preview && !request.recovery);
         } else {
             assert(!menu::host_take(request));
-            assert(ld16(owner+binding.selected_offset)==3);
+            assert(ld16(owner+binding.selected_offset)==(input==stale_confirm?4:3));
+            if(input==stale_finish) {
+                host.recovery=false;menu::host_publish(host); // no replay on another preview
+            }
             std::memset(g_ram+binding.input,0,40);
             assert(menu::update_page(c,binding));
-            assert(!menu::host_take(request)); // discarded click cannot replay after key release
+            assert(!menu::host_take(request)); // a discarded click cannot replay
         }
     }
     std::cout<<"PASS actual PC settings decorator: source admission, rows, note, root entry, untouched CPU/ownership\n";

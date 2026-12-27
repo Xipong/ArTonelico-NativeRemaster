@@ -22,7 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tests"))
 # Reuse the evidenced source/index fixture, without changing its production tests.
-from test_artonelico_resources import at, fake_elf
+from resource_elf_fixture import fake_elf
+from test_artonelico_resources import at
 import translation_workbook as tw
 
 
@@ -433,7 +434,7 @@ class InstalledWorkbookTests(unittest.TestCase):
             finally:
                 wb.close()
             tool("translation_workbook.py", "import", "--catalog", source, "--workbook", workbook, "--out", overlay)
-            tool("compile_native_text_overlay.py", "--version", 3, "--installed-game-data", installed,
+            tool("compile_native_text_overlay.py", "--installed-game-data", installed,
                  "--catalog", source, "--overlay", overlay, "--output", package)
             edits = export_edits(package.read_bytes()).splitlines()
             self.assertEqual([row for row in edits if row.startswith("Event/")],

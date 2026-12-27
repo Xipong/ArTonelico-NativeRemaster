@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import struct
+import subprocess
 import unittest
 import tempfile
 
@@ -90,7 +91,7 @@ class ResourceProvenance(unittest.TestCase):
                                                     (1, 2, 0, 24), (0, 3, 0, 32)))
         (out / 'direct-color.at1res').write_bytes(blob)
         binary = provenance_program(out, [('direct-color.at1res', receipt, [])], direct=True)
-        run_native(binary, out, 'unused-font', '--direct-color', drop_prefixes=('PS2_',),
+        run_native(binary, out, '--direct-color', drop_prefixes=('PS2_',),
                    environment={'PS2_AT1_SOURCE_TRACE': '0'}, expect=('DIRECT_COLOR_SOURCE PASS',))
 
     def test_source_package_image_palette_and_replacement_selection(self):
@@ -109,8 +110,11 @@ class ResourceProvenance(unittest.TestCase):
             (str(font), defaults, ids),
         ])
         for args, marker in (((), 'RESOURCE_PROVENANCE PASS'), (('--source-keys',), 'SOURCE_PUBLICATION PASS')):
-            run_native(binary, out, font, *args, timeout=90, drop_prefixes=('PS2_',),
+            run_native(binary, out, *args, timeout=90, drop_prefixes=('PS2_',),
                        environment={'PS2_AT1_SOURCE_TRACE': '0'}, expect=(marker,))
+        bad = subprocess.run([binary, out, '--unknown'], capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn('unknown fixture mode', bad.stderr)
         profile.validate_manifest(ROOT)
         from native_header_delivery import check_resource_header
         check_resource_header('at1_resource_identity.hpp')

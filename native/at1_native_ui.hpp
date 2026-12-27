@@ -388,8 +388,6 @@ inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out, 
     }
     next[2] = unsigned(next.size());
     for (const auto *g : atlas) append_glyph_words(next,*g);
-    // Worst case: 540 unique 96px tiles plus bounded tile lists/quad metadata.
-    if(next.size()>700000) return false;
     direct_high=high && direct_high_coverage(c,atlas,indices,next,tiles);
     out = std::move(next); return true;
 }

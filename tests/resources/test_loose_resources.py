@@ -10,6 +10,7 @@ import shutil
 
 import pytest
 
+from resource_elf_fixture import fake_elf
 from test_native_resource_manifest import package_fixture
 from test_native_tim2_consumer import compile_consumer, run_consumer, ROOT
 import export_loose_resources as loose
@@ -28,7 +29,8 @@ def test_export_selection_and_source_binding(tmp_path, monkeypatch):
     assert receipt['assets'] == binding['assets']
     assert index[128:] == blob[128:128 + 2 * 224]
     monkeypatch.setattr(loose, 'ROOTS', {root.name: (loose.sha(pack), receipt['blob_sha256'])})
-    monkeypatch.setattr(loose, 'bound_elf', lambda p: b'fixture')
+    image = loose.ar.ElfImage(fake_elf([root]))
+    monkeypatch.setattr(loose, 'bound_elf', lambda p: image)
     monkeypatch.setattr(loose.ar, 'read_retail_index', lambda *args: [root])
     table = [(17, root, 0, 0x200, [*members, unknown])]
     monkeypatch.setattr(loose.registry, 'fp_tables', lambda *args: table)

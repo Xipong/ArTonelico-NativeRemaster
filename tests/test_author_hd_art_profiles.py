@@ -9,6 +9,7 @@ import sys
 import tempfile
 import subprocess
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -70,6 +71,31 @@ class Profiles(unittest.TestCase):
             self.assertEqual(row['source_sha256'], entry['decoded_sha256'])
             self.assertFalse(row['actual_game_draw_observed'])
         self.assertEqual(keys[0], keys[1])
+
+    def test_witness_native_probe_receives_exact_admitted_source(self):
+        # The real native key calculation has its own integration proof above.
+        # This test controls the file-reopen race at the subprocess boundary.
+        original = self.root/'source.tm2'
+        data = bytearray(80);data[:5]=b"TIM2\x04";data=bytes(data)
+        original.write_bytes(data)
+        row={'id':'fixture','decoded_sha256':art.sha(data)}
+        target=self.root.parent/(self.root.name+'-witness.json')
+        self.addCleanup(target.unlink,missing_ok=True)
+        args=type('Args',(),dict(catalog=None,asset='fixture',output=target,cxx='unused',vulkan_include=self.root))()
+        observed=[]
+        def subprocess_boundary(command, **kwargs):
+            if not kwargs.get('capture_output'):
+                original.write_bytes(b'changed after admission')
+                return subprocess.CompletedProcess(command,0)
+            observed.append(Path(command[1]).read_bytes())
+            return subprocess.CompletedProcess(command,0,'SOURCE_UPLOAD_KEY 123-000008c0 indexed_match=0 ','')
+        with patch.object(art,'catalog_source',return_value=(row,original,data,None,self.root)), \
+                patch.object(art,'decode_tm2',return_value=(None,{'tex0':'0'})), \
+                patch.object(art.subprocess,'run',side_effect=subprocess_boundary):
+            report=art.generate_witness(args)
+        self.assertEqual(observed,[data])
+        self.assertEqual(report['rows'][0]['source_sha256'],art.sha(data))
+        self.assertEqual(original.read_bytes(),b'changed after admission')
 
     def test_end_to_end_dds_preserves_binary_raw_alpha(self):
         source = Image.new("RGBA", (8, 4), (255, 0, 0, 128))

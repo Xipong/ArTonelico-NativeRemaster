@@ -1,9 +1,6 @@
 # Проверка исходников без запуска игры
 
-Из корня checkout используйте Python 3.12+, Git, CMake, Make, Clang C++20,
-`pytest`, Pillow, NumPy, fonttools и openpyxl. Укажите новый `--output` или
-дайте runner создать временный каталог. Повторяйте `--suite` с путями от
-корня. Короткое имя подходит для однозначного модуля.
+Из корня checkout используйте Python 3.12+, Git, CMake, Make, Clang C++20, `pytest`, Pillow, NumPy, fonttools и openpyxl. Один запуск — новый `--output` либо временный каталог runner. Повторяйте `--suite` с путями от корня; короткое имя подходит только для уникального модуля. `--suite` принимает точный pytest node ID (`tests/путь.py::имя_теста`), в том числе конкретный параметр; запуск не расширяется до всего модуля.
 
 ```sh
 python3 tests/run_portable.py --list
@@ -15,6 +12,31 @@ python3 tests/run_portable.py --compiler clang++ --aot --output "$results"
 или `tests/rendering/{geometry,materials,textures,resources,source_memory,presentation,effects}`.
 Общие harnesses и межсистемные тесты лежат в `tests/`. Для прямого запуска
 fixtures подготовьте [рабочие каталоги](../../SOURCE-BUILD.md#рабочие-каталоги).
+
+## Выбор сценария
+
+| Уровень | Входы и команда | Что он не подтверждает |
+|---|---|---|
+| Source-only | `python -B tests/run_no_game.py --group core` или конкретный CPU pytest | Retail AOT, реальный драйвер и окно |
+| Retail AOT CPU | `tests/run_portable.py --aot --suite PATH`, или подготовленные входы ниже | Полную игру, SDL/WSI и аппаратную плавность |
+| Offscreen Vulkan | SDK того же checkout, явный ICD, readback RGBA/depth | Реальный Present и целевой GPU, если адаптер программный |
+| Windows compile / layout | [CI](../build/windows-runtime-ci.md) или `python tests/test_embedded_player_startup.py --layout PATH` | Игровую сессию: layout использует synthetic callback |
+| PLAYER | [Сквозной retail](#сквозные-retail-сценарии), [маршрут](native-player-baseline.md) с изолированной установкой, картой и настройками | Весь сюжет и непроверенные устройства |
+
+Выберите ближайший сценарий владельца; графический fixture не становится игровым E2E от того, что использует Vulkan.
+
+| Задача | Запуск и входы |
+|---|---|
+| Форматы и импорт | `tests/resources/test_asset_workspace_cli.py`, `tests/test_artonelico_resources.py` |
+| Редактор текстур | `python -m playwright install --only-shell chromium`, затем `AT1_TEXTURE_EDITOR_BROWSER=1 python -m pytest -q tests/ui/test_texture_label_editor.py` для HTML → правка → скачивание → загрузка |
+| EE control, DMA и состояние | `tests/runtime/test_graphics_sync.py`; `tests/runtime/test_native_state_layout.py` проверяет [текущий формат checkpoint](../../upstream/runtime/runtime/include/ps2/state.hpp) и требует оригинальный `fonts.at1res` |
+| Звук | `tests/audio/test_native_spu2_contracts.py`, `tests/audio/test_player_music_pack.py`, `tests/audio/test_audio_output_recovery.py`, `tests/audio/test_audio_cpu.py`. SDL через pkg-config/sdl2-config или `SDL2_INCLUDE_DIR`/`SDL2_LIBRARY`. Прямой pytest принимает `AT1_SDL_INCLUDE`/`AT1_SDL_LIBRARY`. Windows audio fixtures используют `WINDOWS_CXX`/`WINDOWS_PYTHON` |
+| Нативный UI и текст | `tests/ui/test_native_ui.py`, `tests/ui/test_native_dialogue_ink.py`, `tests/ui/test_native_label_edits.py`, `tests/ui/test_native_text_flow.py`, `tests/ui/test_native_utf8.py` |
+| Время и показ | `tests/rendering/presentation/test_visual_clock.py`, `tests/rendering/presentation/test_visual_timing.py`, `tests/rendering/presentation/test_native_display_control.py` |
+| Offscreen Vulkan | Подготовьте SDK через `python tools/build_vulkan.py --sdk build/vulkan-sdk`, задайте `AT1_LINUX_VULKAN_ROOT` и выберите ICD. `tests/rendering/geometry/run_native_geometry_vulkan.py --work-dir "$results"` проверяет геометрию, RGBA/depth и переходы размеров |
+| Движение сцены | `python -B tests/run_qmap_apron_vulkan.py --world-motion-only`, `--complete-motion-only` или `--particle-motion-only` с отдельными рабочими каталогами и SDK от того же checkout |
+| Оконные шейдеры | `tests/run_window_ui_vulkan.py --work-dir <new-output> --backend vulkan`, `tests/run_hud_layout_vulkan.py --work-dir <new-output>`, `tests/run_native_hud_window_vulkan.py --work-dir <new-output>` |
+| Запуск EXE | `python tests/test_embedded_player_startup.py --layout PATH` (synthetic callback), `--player PATH/ArTonelico.exe` (реальное окно). [Windows PLAYER](native-player-baseline.md) для игры, времени кадра и аппаратного показа |
 
 ## Как добавить сценарий
 
@@ -139,29 +161,11 @@ python3 -B "$p/compare_native_recording_bench.py" \
 синтетическая стоимость в данном окружении. Для вывода о плавности нужен
 отдельный замер на целевом оборудовании.
 
-## Выбор сценария
-
-| Задача | Запуск и входы |
-|---|---|
-| Форматы и импорт | `tests/resources/test_asset_workspace_cli.py`, `tests/test_artonelico_resources.py` |
-| Редактор текстур | `python -m playwright install --only-shell chromium`, затем `AT1_TEXTURE_EDITOR_BROWSER=1 python -m pytest -q tests/ui/test_texture_label_editor.py` для HTML → правка → скачивание → загрузка |
-| EE control, DMA и состояние | `tests/runtime/test_graphics_sync.py`; `tests/runtime/test_native_state_layout.py` проверяет [текущий формат checkpoint](../../upstream/runtime/runtime/include/ps2/state.hpp) и требует оригинальный `fonts.at1res` |
-| Звук | `tests/audio/test_native_spu2_contracts.py`, `tests/audio/test_player_music_pack.py`, `tests/audio/test_audio_output_recovery.py`, `tests/audio/test_audio_cpu.py`. SDL через pkg-config/sdl2-config или `SDL2_INCLUDE_DIR`/`SDL2_LIBRARY`. Прямой pytest принимает `AT1_SDL_INCLUDE`/`AT1_SDL_LIBRARY`. Windows audio fixtures используют `WINDOWS_CXX`/`WINDOWS_PYTHON` |
-| Нативный UI и текст | `tests/ui/test_native_ui.py`, `tests/ui/test_native_dialogue_ink.py`, `tests/ui/test_native_label_edits.py`, `tests/ui/test_native_text_flow.py`, `tests/ui/test_native_utf8.py` |
-| Время и показ | `tests/rendering/presentation/test_visual_clock.py`, `tests/rendering/presentation/test_visual_timing.py`, `tests/rendering/presentation/test_native_display_control.py` |
-| Offscreen Vulkan | Подготовьте SDK через `python tools/build_vulkan.py --sdk build/vulkan-sdk`, задайте `AT1_LINUX_VULKAN_ROOT` и выберите ICD. `tests/rendering/geometry/run_native_geometry_vulkan.py --work-dir "$results"` проверяет геометрию, RGBA/depth и переходы размеров |
-| Движение сцены | `python -B tests/run_qmap_apron_vulkan.py --world-motion-only`, `--complete-motion-only` или `--particle-motion-only` с отдельными рабочими каталогами и SDK от того же checkout |
-| Оконные шейдеры | `tests/run_window_ui_vulkan.py --work-dir <new-output> --backend vulkan`, `tests/run_hud_layout_vulkan.py`, `tests/run_native_hud_window_vulkan.py --work-dir <new-output>` |
-| Запуск EXE | `test_embedded_player_startup.py --layout` или `--player`. [Windows PLAYER](native-player-baseline.md) для игры, времени кадра и аппаратного показа |
-
 ## Сквозные retail-сценарии
 
 [Сквозные проверки мыши через код](mouse-player-e2e.md): SDL, штатная маршрутизация, оригинальные потребители, реальные Vulkan-пиксели и явные границы fixtures. Source-only settings не требуют retail-данных.
 
-Задайте `AT1_RETAIL_PLAYER` и `AT1_INSTALLED_GAME_DATA`. Ролику и
-восстановлению передайте `AT1_RETAIL_MOVIE_STATE` (EE9600) и
-`AT1_RETAIL_MOVIE_CARD`. Диалогу нужны `AT1_DIALOGUE_STATE` (EE15000) и
-`AT1_QA_CARD`. Запускайте pytest напрямую, чтобы сохранить окружение.
+Задайте `AT1_RETAIL_PLAYER` (путь к EXE) и `AT1_INSTALLED_GAME_DATA` (каталог). Для обычного checkpoint нужен `AT1_QA_CARD`, для ролика и его восстановления — `AT1_RETAIL_MOVIE_STATE` (EE9600) и `AT1_RETAIL_MOVIE_CARD`, для диалога — `AT1_DIALOGUE_STATE` (EE15000) и `AT1_QA_CARD`. Запускайте pytest напрямую: portable runner намеренно очищает частные переменные. Используйте копии карты/состояния, не живой профиль игрока.
 
 ```sh
 python -m pytest -q tests/rendering/presentation/test_retail_movie_playback.py \
@@ -169,23 +173,39 @@ python -m pytest -q tests/rendering/presentation/test_retail_movie_playback.py \
   tests/ui/test_native_text_bootstrap.py tests/audio/test_player_music_pack.py
 ```
 
-## Когда нужен `--aot`
+## Когда нужен AOT
 
-Runner собирает translator, проверяет японский `game-data/boot.elf` (или
-`--elf FILE`), берёт `.init`/`.fini` из `bootstrap_entries` и создаёт
-`aot/generated-raw` с `at1-raw-ee-translation.json` и отчёт `aot/receipt.json`. Для отдельных fixtures передайте
-`AT1_GENERATED` на этот raw каталог, `AT1_TRANSLATOR` на собранный eerecomp и `AT1_ENTRIES` на использованный bootstrap-entries.txt. Production PLAYER-дерево уже содержит
-перехваты и непригодно для повторного преобразования. Подготовленный AOT
-передаётся через `--prepared-aot` с проверкой SHA-256 входов, компилятора и
-всех выходов. Фактические исходники и заголовки шести единиц компиляции определяет
-сам компилятор: dependency scan перед сборкой сверяется с её depfiles. При повторном
-использовании вновь проверяются эта зависимость от исходников, параметры компиляции,
-ELF, вычисленные bootstrap entries и флаги перевода. Изменение адаптера runtime или
-скрипта сборки само по себе не требует повторного EE-перевода. При повторном использовании runner воспроизводит весь исходный перевод и сверяет каждый файл.
-При нативной генерации без кэша один разбор ELF обслуживает два независимых прохода: сначала
-чистый вывод через `--raw-out`, затем генерацию с нативным планом. Несовпадение любого
-исходного файла отменяет публикацию обоих результатов. Компилятор EE translator может быть GCC, runtime/VU
-используют Clang.
+Runner принимает точный японский `boot.elf` (по умолчанию game-data/boot.elf; `--elf FILE` переопределяет), собирает translator и публикует raw-каталог с `at1-raw-ee-translation.json`. **Не подставляйте production generated**: он уже содержит native-вызовы. Один подготовленный raw-вход можно использовать в нескольких независимых проверках:
+
+```sh
+# AT1_WORK — новый каталог из SOURCE-BUILD.md; результаты не должны существовать.
+export CXX=clang++  # или абсолютный путь к доступной версии Clang
+python -B tests/run_portable.py --compiler "$CXX" --prepare-aot --output "$AT1_WORK/prepared"
+python -B tests/run_portable.py --compiler "$CXX" --prepared-aot "$AT1_WORK/prepared/aot" \
+  --suite tests/runtime/test_native_memory.py::test_native_memset_actual_aot_and_production_binding \
+  --output "$AT1_WORK/memory"
+```
+
+`--prepared-aot` проверяет компилятор, dependency closure, ELF, entries, флаги,
+квитанцию и все байты повторным исходным переводом. Не меняйте подготовленный
+каталог; каждый suite или точный node ID получает отдельные временные каталоги.
+Если необходим прямой pytest (например, нестандартный приватный fixture),
+передайте **все** связанные входы:
+
+```sh
+AOT="$AT1_WORK/prepared/aot"
+export AT1_ELF="$PWD/game-data/boot.elf"
+export AT1_GENERATED="$AOT/generated-raw" AT1_TRANSLATOR="$AOT/eerecomp"
+export AT1_ENTRIES="$AT1_GENERATED/bootstrap-entries.txt" AT1_AOT_RECEIPT="$AOT/receipt.json"
+python -B -m pytest -q -rs tests/runtime/test_native_memory.py::test_native_memset_actual_aot_and_production_binding
+```
+
+При другом ELF передайте один путь в `--elf` и `AT1_ELF`. Для прямого pytest
+выделяйте новые `AGENT_RUN_DIR`, `AGENT_OBJ_DIR`, `AGENT_OUT_DIR` на каждый запуск
+(см. [рабочие каталоги](../../SOURCE-BUILD.md#рабочие-каталоги)); не делите
+редактируемый text-stage между процессами. Проверяйте причину skip через `-rs`.
+Компилятор translator может быть GCC, runtime/VU используют Clang.
+Точный порядок и независимость raw/native-проходов описаны в [пайплайне](../build/native-only-pipeline.md#сборка).
 
 [Общий fixture](../../tests/native_compilation_fixture.py) получает производственный
 префикс через `compilation` или `compile_until`. При изолированной проверке эффектов
@@ -235,6 +255,6 @@ Runner подготавливает рабочие каталоги отдель
 - Выполните штатный путь с заданным входом и проверьте наблюдаемый результат независимым эталоном: пиксели и глубину, PCM, доставленный ввод, сохранение, извлечённый архив или результат исходной функции.
 - Если важен lifetime, проверьте старый кадр после нового, отказ устаревшего действия, отмену и отсутствие повторной доставки. Для AOT сравнивайте CPU/RAM и внешние вызовы после yield и resume.
 - Сохраняйте точные значения на опубликованных границах. Для содержимого обновите внешние хеши повреждённого файла, чтобы reader проверил сам формат. Подтвердите результат экспорта из перемещённого дерева.
-- Держите внутренние размеры, слоты, имена helpers и число проходов диагностическими. Для регрессии проверьте, что намеренная порча результата ломает тест. Измеряйте стоимость отдельным прогоном.
+- Внутренние размеры, слоты, имена helpers и число проходов — диагностика, кроме случаев, где они сами являются контрактом (например, ограниченный бюджет или lifetime). Для новой регрессии подтвердите, что намеренно неверный результат ломает тест; используйте независимый эталон, а не тот же helper с обеих сторон. Требуйте непустое покрытие и проверяйте отказ правильной границы, а не случайную ошибку на входе. Измеряйте стоимость отдельным прогоном.
 
 [Маршрут с русской локализацией](qa-ru-nemo-route.md) · [Релизная приёмка](../RELEASE_SCOPE.md).

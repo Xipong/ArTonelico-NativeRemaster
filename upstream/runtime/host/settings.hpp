@@ -19,7 +19,6 @@ public:
     at1_player_settings::Settings expected;
     StatusMessage note;
     bool preview=false,recovery=false;
-    std::uint32_t deadline=0;
     void edit() { draft=current;note.clear();if(!path.empty())expected=at1_player_settings::read_player(path); }
     bool sync_present_mode(Video &live,int mode) {
         const auto previous=live.present_mode;
@@ -42,61 +41,59 @@ public:
            draft.render_percent!=current.render_percent || draft.present_mode!=current.present_mode ||
            draft.frame_latency!=current.frame_latency ||
            draft.audio_mode!=current.audio_mode || draft.audio_background!=current.audio_background) return false;
-        return draft.widescreen!=current.widescreen || draft.audio_buffer!=current.audio_buffer ||
-               draft.language!=current.language || draft.wall_textures!=current.wall_textures ||
-               draft.soundtrack!=current.soundtrack || draft.texture_pack!=current.texture_pack || draft.music_pack!=current.music_pack ||
-               (draft.audio_device_known && (!current.audio_device_known || draft.audio_device!=current.audio_device));
+        return restart_changed(current,draft);
     }
-    bool apply(std::uint32_t now,const Setter &set) {
+    bool apply(std::uint32_t now,const Setter &set,bool finish=false) {
         if(path.empty()){note={StatusCode::diagnostic,"Start with ArTonelico.exe to save settings."};return false;}
-        if(preview)return keep(set);
-        try{(void)at1_player_settings::video_patch(draft);}catch(const std::exception &e){note={StatusCode::diagnostic,e.what()};return false;}
-        if(restart_only()) {
-            // Nothing changes on screen or on the audio device. Persist the diff,
-            // not unrelated command-line overrides; the boot snapshot stays live.
-            try{expected=at1_player_settings::save_video(path,expected,draft,&current);}
-            catch(const at1_player_settings::Conflict &) {note=StatusCode::save_conflict;return false;}
-            catch(const std::exception &e) {note={StatusCode::diagnostic,"Not saved: "+std::string(e.what())};return false;}
-            return mark_saved();
+        if(recovery){
+            if(cancel(set))note=StatusCode::restored;
+            return false; // Never persist an unverified target after failed Apply.
         }
+        // The last poll can precede Keep by a tick. Enforce the deadline
+        // here too, before any write, even if Finish closes the menu.
+        if(preview)return !tick(now,true,set) && commit(set);
+        if(restart_only())return commit(set);
+        try{at1_player_settings::validate_video(draft);}catch(const std::exception &e){note={StatusCode::diagnostic,e.what()};return false;}
         std::string error;if(!set(draft,error)){
             // A partially applied host transition can also fail its rollback.
             // Verify restoration explicitly before releasing this transaction.
             std::string restore_error;
             if(!set(current,restore_error)){
-                preview=true;recovery=true;deadline=now;
+                preview=true;recovery=true;
                 note={StatusCode::diagnostic,"REVERT FAILED: "+restore_error+"; Apply failed: "+error};
             } else {recovery=false;note={StatusCode::diagnostic,"Apply failed: "+error};}
             return false;
         }
-        preview=true;deadline=now+15000;note=StatusCode::preview;return true;
+        preview=true;preview_start_=now;note=StatusCode::preview;
+        return !finish || commit(set);
     }
-    bool keep(const Setter &set) {
-        if(recovery){
-            if(cancel(set))note=StatusCode::restored;
-            return false; // Never persist an unverified target after failed Apply.
-        }
+private:
+    static bool restart_changed(const Video &before,const Video &after) {
+        return after.widescreen!=before.widescreen || after.audio_buffer!=before.audio_buffer ||
+               after.language!=before.language || after.wall_textures!=before.wall_textures ||
+               after.soundtrack!=before.soundtrack || after.texture_pack!=before.texture_pack || after.music_pack!=before.music_pack ||
+               (after.audio_device_known && (!before.audio_device_known || after.audio_device!=before.audio_device));
+    }
+    bool commit(const Setter &set) {
         try{expected=at1_player_settings::save_video(path,expected,draft,&current);}
         catch(const at1_player_settings::Conflict &e){return failed_save(set,e.what(),StatusCode::save_conflict);}
         catch(const std::exception &e){return failed_save(set,e.what(),StatusCode::diagnostic);}
-        return mark_saved();
+        current=draft;preview=false;
+        note=restart_changed(boot,current)?StatusCode::saved_restart:StatusCode::saved;
+        return true;
     }
-private:
     bool failed_save(const Setter &set,const std::string &error,StatusCode code) {
         // A failed rollback remains live and retryable. Its diagnostic precedes
         // the persistence failure even in a short display line.
-        if(cancel(set))note={code,code==StatusCode::diagnostic?"Not saved: "+error:std::string{}};
+        if(!preview || cancel(set))note={code,code==StatusCode::diagnostic?"Not saved: "+error:std::string{}};
         else note.detail+="; Not saved: "+error;
         return false;
     }
-    bool mark_saved() {
-        current=draft;preview=false;deadline=0;
-        note=current.widescreen!=boot.widescreen||current.audio_buffer!=boot.audio_buffer||
-             current.audio_device!=boot.audio_device||current.language!=boot.language||
-             current.wall_textures!=boot.wall_textures||current.soundtrack!=boot.soundtrack||
-             current.texture_pack!=boot.texture_pack||current.music_pack!=boot.music_pack
-             ? StatusCode::saved_restart : StatusCode::saved;
-        return true;
+    std::uint32_t preview_start_{};
+    std::uint32_t remaining_ms(std::uint32_t now) const {
+        constexpr std::uint32_t duration=15000;
+        const auto elapsed=now-preview_start_; // SDL ticks wrap modulo 2^32
+        return preview && !recovery && elapsed<duration ? duration-elapsed : 0;
     }
 public:
     bool tick(std::uint32_t now,bool focused,const Setter &set) {
@@ -104,11 +101,11 @@ public:
         // on every UI poll can continuously reset a refusing window/device and
         // replace the original error before the player can act. Keep recovery
         // latched until an explicit Apply/Cancel (or shutdown) retries it.
-        if(!preview || recovery || (focused&&static_cast<std::int32_t>(now-deadline)<0))return false;
+        if(!preview || recovery || (focused && remaining_ms(now)))return false;
         if(cancel(set))note=focused?StatusCode::timeout_reverted:StatusCode::focus_reverted;
         return true;
     }
-    int remaining(std::uint32_t now) const {return preview?std::max(0,int(static_cast<std::int32_t>(deadline-now)+999)/1000):0;}
+    int remaining(std::uint32_t now) const {return int((remaining_ms(now)+999)/1000);}
 };
 inline int cycle(int current,int step,std::span<const int> options) {
     auto it=std::find(options.begin(),options.end(),current);

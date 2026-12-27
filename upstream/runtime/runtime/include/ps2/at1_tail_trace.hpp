@@ -134,12 +134,7 @@ struct Scope {
 // wake, deadline, or native submit. The key is a source present marker, not an ACK.
 enum class WindowDecision : unsigned { hidden, unavailable, no_work, capped, rejected, admitted, deferred, pending };
 class WindowPresentTrace {
-    struct Sample {
-        const char *kind;
-        std::uint64_t frame, a, b;
-        Clock::time_point begin, end;
-    };
-    std::array<Sample,4096> samples_{};
+    std::array<Event,4096> samples_{};
     std::size_t size_{}, omitted_{};
     std::uint64_t marker_{};
     unsigned last_[2]{~0u,~0u};
@@ -167,15 +162,7 @@ public:
         }
     }
     void finish(std::FILE *stream) const {
-        const auto ns=[](Clock::time_point t) {
-            return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());
-        };
-        for (std::size_t i=0;i<size_;++i) {
-            const auto &s=samples_[i];
-            std::fprintf(stream,"[at1-tail] kind=%s frame=%llu a=%llu b=%llu begin=%lld end=%lld\n",s.kind,
-                         static_cast<unsigned long long>(s.frame),static_cast<unsigned long long>(s.a),
-                         static_cast<unsigned long long>(s.b),ns(s.begin),ns(s.end));
-        }
+        for (std::size_t i=0;i<size_;++i) write_event(stream,samples_[i]);
         std::fprintf(stream,"[at1-window-tail] records=%zu omitted=%zu\n",size_,omitted_);
     }
 };

@@ -77,13 +77,7 @@ def fp_tables(elf: bytes, roots: list[ar.Entry], profile: dict):
             raise ar.FormatError('invalid FP member count')
         member_offset = image.offset(members_va, count * 12)
         ordinal, root = by_name[name]
-        # Validate every name through the shared ELF mapper as well as the
-        # common FP extent decoder. Neither BSS nor an overlapping mapping can
-        # establish a source identity.
-        for member in range(count):
-            pointer, = struct.unpack_from('<I', elf, member_offset + member * 12)
-            image.cstring(pointer, 260)
-        members = ar.read_fp_index(elf, member_offset, count, root.size)
+        members = ar.read_fp_index(image, member_offset, count, root.size)
         result.append((ordinal, root, at, member_offset, members))
     return result
 

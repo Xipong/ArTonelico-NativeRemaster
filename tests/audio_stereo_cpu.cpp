@@ -28,7 +28,7 @@ Frames pipe_signal(bool side) {
             out.insert(out.end(), block.begin(), block.end());
             callback += 512.0 / kRate;
         }
-        Frames samples = polar_tone(32, 1);
+        Frames samples(32*2);
         for (int batch = 0; batch < 25; ++batch) {
             for (std::size_t n = 0; n < 32; ++n, ++input) {
                 const auto v = static_cast<std::int16_t>(std::lrint(9000 * std::sin(2 * M_PI * 440 * input / kRate)));
@@ -265,11 +265,11 @@ bool read_retail_pcm(const char *path, Frames &out) {
             if (!in.read(reinterpret_cast<char *>(enc.data()), enc.size())) return false;
             const auto h = Header::read(std::span<const std::uint8_t,2>(enc.data(), 2), 0, 0, 0);
             if (h.end) return false;
-            const auto b = decode_block(std::span<const std::uint8_t,16>(enc.data() + 2, 16), h.scale,
-                                        {7400, -3342}, histories[ch]);
-            histories[ch] = b.history;
+            std::array<std::int16_t,32> pcm;
+            histories[ch] = decode_block_into(std::span<const std::uint8_t,16>(enc.data() + 2, 16), h.scale,
+                                              {7400, -3342}, histories[ch], pcm);
             if (frame >= first)
-                for (std::size_t i = 0; i < 32; ++i) out[(frame - first + i) * 2 + ch] = b.pcm[i];
+                for (std::size_t i = 0; i < 32; ++i) out[(frame - first + i) * 2 + ch] = pcm[i];
         }
     }
     return in.peek() == std::char_traits<char>::eof() && rms(out, 0, kFreshFrames) > 100;
@@ -320,7 +320,7 @@ int main(int argc, char **argv) {
     // Near cancellation too: not just the exact-zero mid edge case.
     for (double gain : {-0.999, -0.95, 0.0}) {
         const Frames x = polar_tone(48000 * 3, gain);
-        test_ratio("near-side / one-channel tone", x, 440, 2);
+        test_ratio("near-side / one-channel tone", x, 2);
     }
     std::printf("stereo DSP: %d/%d passed\n", g_checked - g_failed, g_checked);
     return g_failed ? 1 : 0;

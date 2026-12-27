@@ -112,7 +112,7 @@ Output next() {
 
 bool silent() {
     Output answer{};
-    return !emit_mono(answer.data(), answer.size());
+    return !emit_mono(answer.data(), answer.size()) && answer==Output{};
 }
 
 void wait_for_reads(unsigned count) {

@@ -11,32 +11,6 @@ import shutil
 import sys
 
 
-def runtime_identity(modified_sources=None):
-    """Bind every file of the synthetic runtime, including unchanged sources."""
-    modified = {name: hashlib.sha256(data).hexdigest()
-                for name, data in (modified_sources or {}).items()}
-    snapshot = {
-        'format': 'at1-source-tree-v1',
-        'base_revision': '1' * 40,
-        'root_prefix': 'upstream/runtime',
-        'files': {
-            'CMakeLists.txt': hashlib.sha256(b'project(test-runtime)\n').hexdigest(),
-            **modified,
-        },
-        'diff_sha256': hashlib.sha256(b'synthetic reviewed diff' if modified else b'').hexdigest(),
-    }
-    encoded = json.dumps(snapshot, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-    return {
-        'revision': snapshot['base_revision'],
-        'root_prefix': snapshot['root_prefix'],
-        'modified_files': modified,
-        'source_files': snapshot['files'],
-        'diff_sha256': snapshot['diff_sha256'],
-        'binding_format': snapshot['format'],
-        'manifest_sha256': hashlib.sha256(encoded).hexdigest(),
-    }
-
-
 def install(test, port, project, put, json_put):
     original_modules = sys.modules.copy()
     fixture_project = test.project.resolve()
@@ -215,7 +189,6 @@ def install(test, port, project, put, json_put):
               'input': original, 'output': {p.name: port.digest(p) for p in generated.iterdir()},
               'stages': stages}
     bind_fixture_compilation(test, port, json_put, record)
-    test.complete_native_profile = True
 
 
 def bind_fixture_compilation(test, port, json_put, compilation=None):

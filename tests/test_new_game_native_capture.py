@@ -21,13 +21,6 @@ def raw_dir():
     return path
 
 
-@pytest.fixture
-def raw_sdk(raw_dir):
-    return (raw_dir / 'unit_008F.cpp').read_text()
-
-
-
-
 def test_retail_aot_native_surface_capture(raw_dir, tmp_path):
     elf_path = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
     if elf_path is None or not elf_path.is_file():

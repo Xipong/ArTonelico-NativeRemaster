@@ -100,8 +100,17 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
     const bool reusable=label_font==bundled_label_glyph && label_renderer.ready();
     const int origin_x=int(coordinates::floor_div(x,16)),origin_y=int(coordinates::floor_div(y,16));
     const auto phase_x=x-origin_x*16,phase_y=y-origin_y*16;
-    const bool inventory_row=role==ui::LabelRole::inventory_translation && clip.bottom-clip.top==24;
-    const auto clip_key=(speaker_extended || fit_speaker || inventory_row)
+    // Narrow action plates and inventory rows can shrink or vertically
+    // clamp the ink. When even full cells fit around the baseline, integer
+    // translation alone must reuse the same immutable coverage.
+    bool fit_row=false;
+    if(role==ui::LabelRole::inventory_translation && !cell && text.size()<=ui::label_glyph_limit(role)) {
+        const auto style=ui::label_style(role);
+        const auto baseline=origin_y+style.baseline;
+        fit_row=clip.left>origin_x || clip.right<origin_x+int(text.size())*style.cell+(phase_x!=0) ||
+                clip.top>baseline-style.cell || clip.bottom<baseline+style.cell+(phase_y!=0);
+    }
+    const auto clip_key=(speaker_extended || fit_speaker || fit_row)
         ? std::array{clip.left-origin_x,clip.top-origin_y,clip.right-origin_x,clip.bottom-origin_y}
         : std::array<int,4>{};
     const auto visible=[&]{
@@ -135,12 +144,17 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
     return &scratch;
 }
 
+std::span<const std::uint8_t> menu_source_bytes(const MenuLabel &label,std::array<std::uint8_t,17> &original) {
+    std::size_t size=0;
+    for (auto p:label.pairs) if (p) { original[size++]=p>>8;original[size++]=p&255; }
+    original[size]=0;
+    return std::span(original).first(size+1);
+}
+
 std::optional<LabelText> menu_text(const MenuLabel &label,std::span<const MenuCodepoint> pairs,
                                    unsigned limit,std::u32string_view edit) {
     std::array<std::uint8_t,17> original{};
-    std::size_t size=0;
-    for (auto p:label.pairs) if (p) { original[size++]=p>>8;original[size++]=p&255; }
-    const auto source_bytes=std::span(original).first(size+1);
+    const auto source_bytes=menu_source_bytes(label,original);
     if (!equal(label.source,source_bytes)) return {};
     LabelText result;
     if(edit.size()<=limit && edit.size()<=result.edited.size()) {
@@ -174,7 +188,8 @@ const ui::Canvas *prepare_menu_text(const LabelText &text,ui::LabelRole role,int
 }
 
 bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std::uint32_t o,std::uint32_t owner,
-                 ui::LabelRole role,coordinates::Rect clip,std::u32string_view edit={},int wide_dx=0) try {
+                 ui::LabelRole role,coordinates::Rect clip,std::u32string_view edit={},int wide_dx=0,
+                 unsigned visual_part=0) try {
     const auto submit=ui::submitter.load();
     if (!submit || ld16(o+20) || ld16(o+26) || ld16(o+28) || ld8(o+31)!=255 ||
         ld8(o+4)!=(ui::label_style(role).centered?17:16)) return false;
@@ -185,11 +200,10 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
     if (x<ox || x>=ox+coordinates::width*16 || y<oy || y>=oy+coordinates::height*16) return false;
     const auto opacity=ld8(o+19);
     if (!opacity) return true; // Intentional hide, not a failed visible draw.
-    const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
-    const auto color=rgb(ld8(o+16))|(rgb(ld8(o+17))<<8)|(rgb(ld8(o+18))<<16);
+    const auto color=retail_rgb(ld8(o+16))|(retail_rgb(ld8(o+17))<<8)|(retail_rgb(ld8(o+18))<<16);
     ui::Canvas canvas;
     const auto *prepared=prepare_menu_text(*text,role,int(x-ox),int(y-oy),clip,color,opacity,canvas);
-    canvas.visual_owner={ui::VisualProducer::menu_label,owner,0};
+    canvas.visual_owner={ui::VisualProducer::menu_label,owner,visual_part};
     if(prepared && wide_dx)canvas.wide_origin={{canvas.x+wide_dx,canvas.y}};
     return prepared && submit(*prepared);
 } catch(const std::bad_alloc &) {
@@ -351,8 +365,7 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
     const int right=left+int(std::int16_t(ld16(quantity+4)))-int(std::int16_t(ld16(w+4)))-int(12*digits);
     const int bottom=top+24;
     ui::Canvas canvas;
-    const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
-    const auto color=rgb(ld8(object+16))|(rgb(ld8(object+17))<<8)|(rgb(ld8(object+18))<<16);
+    const auto color=retail_rgb(ld8(object+16))|(retail_rgb(ld8(object+17))<<8)|(retail_rgb(ld8(object+18))<<16);
     const auto *prepared=prepare_label({text.data(),n},localized?ru_role:stock_role,int(x-ox),int(y-oy),
                                       {left,top,right,bottom},color,ld8(object+19),canvas,localized?0:cell16);
     require(prepared,"owned native Items layout refused");
@@ -393,49 +406,81 @@ bool travel_command(unsigned list,unsigned row,unsigned source) {
     return true;
 }
 
-bool action_command(unsigned list,unsigned row,unsigned source) {
-    constexpr unsigned background=choices+2*48;
+unsigned action_width(unsigned list,unsigned row,unsigned source) {
     const auto commands=ld32(list+24);
-    if(ld32(list)!=choices || ld32(list+16)!=1 || !span(commands,8*(row+1)))return false;
+    if(ld32(list)!=choices || ld32(list+16)!=1 || !span(commands,8*(row+1)))return 0;
     const auto command=commands+8*row;
-    return ld32(command)==0x00030003 && ld32(command+4)==source &&
-        ld32(choice_caption)==0x411100 && ld16(choice_caption+12)==15 &&
-        ld32(choice_caption+4)==0x0002000a && !ld32(choice_caption+16) && !ld32(choice_caption+20) &&
-        ld32(background)==0x412220 && !ld32(background+4) && ld16(background+12)==25 &&
-        ld32(background+16)==190 && ld32(background+20)==23;
+    if(ld32(command)!=0x00030003 || ld32(command+4)!=source ||
+       ld32(choice_caption)!=0x411100 || ld16(choice_caption+12)!=15 ||
+       ld32(choice_caption+4)!=0x0002000a || ld32(choice_caption+16) || ld32(choice_caption+20))return 0;
+    // The three stock plates are resized together by the retail selector
+    // constructor (e.g. shop and synthesis). Admit the actual coherent
+    // aperture, never impose the shop's 190px width on all action menus.
+    const auto width=ld32(choices+16);
+    if(width<=20 || width>coordinates::width)return 0;
+    constexpr std::array<unsigned,3> sprites{0x412270,0x4122c0,0x412220};
+    for(unsigned i=0;i<sprites.size();++i) {
+        const auto plate=choices+48*i;
+        if(ld32(plate)!=sprites[i] || ld32(plate+4) || ld16(plate+12)!=25 ||
+           ld32(plate+16)!=width || ld32(plate+20)!=(i==2?23u:25u))return 0;
+    }
+    return width;
 }
 
-int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
+int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx,std::span<const MenuLabel> main) {
     const bool centered=w==travel_shadow || w==travel_face;
     const unsigned o=sp+(centered?656:464),cell=centered?20:18;
-    if(!state.configured || state.mode!=at1_text::Mode::present ||
+    if((state.configured && state.mode!=at1_text::Mode::present) ||
        c.r[5].d[0]!=o || c.r[4].d[0]!=ctx)return 0;
     const auto list=ld64(sp+2224),row=ld64(sp+2232);
     if(list>=kRamSize || !span(unsigned(list),1080) || ld32(list+20) ||
        row>=ld32(list+12) || row>=1024)return 0;
     const auto source=ld32(w+24);
-    if(!(centered?travel_command(unsigned(list),unsigned(row),source):
-                   action_command(unsigned(list),unsigned(row),source)))return 0;
+    const auto width=centered?(travel_command(unsigned(list),unsigned(row),source)?200u:0u):
+                              action_width(unsigned(list),unsigned(row),source);
+    if(!width)return 0;
     if(ld32(o)!=source || ld8(o+4)!=(centered?17:16) || ld16(o+20) ||
        ld16(o+22)!=cell*16 || ld16(o+24)!=cell*16 || ld16(o+26) || ld16(o+28) ||
        ld8(o+31)!=255 || ld16(o+174)!=100 || ld16(o+176)!=100 ||
        ld8(0xa76fb2) || ld8(0xa76fb3))return 0;
-    const auto index=find_source(source);
-    if(index>=state.targets.size() || !binding())return 0;
-    const auto &t=state.targets[index];
-    const auto n=t.ordinary.size();
-    if(t.external || t.format || !t.controls.empty() || !n || n>=ld8(o+30) ||
-       n>ui::label_glyph_limit(ui::LabelRole::inventory_translation) || t.target.size()!=2*n+1)return 0;
+    // The field selector shares its widget with shops and synthesis.
+    // Only its own authenticated action ID may read a field.* override.
+    const bool field=!centered && at1_crafting_pointer::field_menu_row(guest_source_ram(),sp,w);
+    auto part=row;
+    std::u32string_view edit;
+    if(field) {
+        const auto label=std::find_if(main.begin(),main.end(),[&](const auto &v){return v.source==source;});
+        if(label!=main.end()) {
+            const auto id=std::size_t(label-main.begin());
+            part=id+1;
+            if(id<label_edits.field.size()) {
+                const auto &value=label_edits.field[id];
+                std::array<std::uint8_t,17> original;
+                if(!value.empty() && value.size()<=ld8(o+30) && equal(source,menu_source_bytes(*label,original)))
+                    edit=value;
+            }
+        }
+    }
+    if(!state.configured && edit.empty())return 0;
     std::array<char32_t,ui::label_glyph_limit(ui::LabelRole::inventory_translation)> text{};
-    for(unsigned i=0;i<n;++i) {
-        const auto pair=std::uint16_t(t.target[2*i]*256+t.target[2*i+1]);
-        // The Russian compiler lowers both guillemets to retail double quotes.
-        text[i]=pair==0x8167 ? U'«' : pair==0x8168 ? U'»' : at1_text::translated_glyph_scalar(pair);
-        if(!text[i])return 0;
+    std::size_t n=0;
+    if(state.configured) {
+        const auto index=find_source(source);
+        if(index>=state.targets.size() || !binding())return 0;
+        const auto &t=state.targets[index];
+        n=t.ordinary.size();
+        if(t.external || t.format || !t.controls.empty() || !n || n>=ld8(o+30) ||
+           n>text.size() || t.target.size()!=2*n+1)return 0;
+        for(unsigned i=0;i<n;++i) {
+            const auto pair=std::uint16_t(t.target[2*i]*256+t.target[2*i+1]);
+            // The Russian compiler lowers both guillemets to retail double quotes.
+            text[i]=pair==0x8167 ? U'«' : pair==0x8168 ? U'»' : at1_text::translated_glyph_scalar(pair);
+            if(!text[i])return 0;
+        }
     }
     const auto x=c.r[22].w[0],y=c.r[30].w[0];
     constexpr unsigned ox=coordinates::gs_origin_x*16,oy=coordinates::gs_origin_y*16;
-    const unsigned width=centered?200:190,height=centered?30:23;
+    const unsigned height=centered?30:23;
     if(x<ox || x>ox+(coordinates::width-width)*16 || y<oy || y>oy+(coordinates::height-height)*16 ||
        ((x|y)&15u) || ld32(o+8)!=x+ld16(w+4)*16u || ld32(o+12)!=y+ld16(w+6)*16u)return 0;
     const int left=int(x-ox)/16,top=int(y-oy)/16;
@@ -443,27 +488,27 @@ int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
     if(opacity) {
         const auto submit=ui::submitter.load();
         if(!submit || !label_font_ready() || opacity>128)return 0;
-        const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
-        const auto color=rgb(ld8(o+16))|(rgb(ld8(o+17))<<8)|(rgb(ld8(o+18))<<16);
+        const auto color=retail_rgb(ld8(o+16))|(retail_rgb(ld8(o+17))<<8)|(retail_rgb(ld8(o+18))<<16);
         ui::Canvas canvas;
-        // A shared 180px ink box fits the exact same glyphs in both passes.
-        // Centre their measured ink about the plate, preserving its 2px shadow.
-        const coordinates::Rect clip=centered ? coordinates::Rect{left+9,top+2,left+189,top+26} :
-                                                 coordinates::Rect{left+10,top,left+180,top+23};
-        if(!prepare_label({text.data(),n},ui::LabelRole::inventory_translation,
-            clip.left*16,(top+2)*16,clip,color,opacity,canvas))return 0;
+        // A type-16 descriptor anchors its own pass at the horizontal
+        // centre and the top of a 20px cell. Preserve the retail face and
+        // shadow offsets independently, with the same 180x24 fit for both.
+        const auto cx=left+int(ld16(w+4)), cy=top+int(ld16(w+6))+int(cell)/2;
+        const coordinates::Rect clip=centered ? coordinates::Rect{cx-90,cy-12,cx+90,cy+12} :
+                                                 coordinates::Rect{left+10,top,left+int(width)-10,top+23};
+        const auto prepare=[&](std::u32string_view value) {
+            return prepare_label(value,ui::LabelRole::inventory_translation,
+                clip.left*16,(centered?clip.top:top+2)*16,clip,color,opacity,canvas);
+        };
+        if((edit.empty() || !prepare(edit)) && (!n || !prepare({text.data(),n})))return 0;
         if(centered) {
-            const int shift=w==travel_shadow?2:0;
-            canvas.x=clip.left+(180-int(canvas.width))/2+shift;
-            canvas.y=clip.top+(24-int(canvas.height))/2+shift;
-        }
-        // This early translated action path bypasses menu_canvas. The same
-        // proof and displacement as the type-25 plates keep all rows aligned.
-        if(!centered && at1_crafting_pointer::field_menu_row(guest_source_ram(),sp,w)) {
+            canvas.x=clip.left+(180-int(canvas.width))/2;
+            canvas.y=clip.top+(24-int(canvas.height))/2;
+        } else if(field) {
             const auto dx=::at1::ui_coordinates::source::left_dock_delta();
             if(dx)canvas.wide_origin={{canvas.x+dx,canvas.y}};
         }
-        canvas.visual_owner={ui::VisualProducer::menu_label,w,row};
+        canvas.visual_owner={ui::VisualProducer::menu_label,w,part};
         require(submit(canvas),"owned native choice submission refused");
     }
     c.pc=menu_draw_caller;
@@ -478,11 +523,10 @@ constexpr unsigned shop_list_table=0x429510,shop_wallet_table=0x417d20,shop_tota
 struct ShopNumberLabel {
     unsigned number=0,source=0,index=0;
     int panel_width=0;
-    bool suffix=false;
+    bool suffix=false,price=false;
 };
 ShopNumberLabel shop_number_label(unsigned sp,unsigned w) {
-    // All three producers keep the type-20 amount in the adjacent widget.
-    // Decode the original owners, not an item, scene, price or word spelling.
+    // Identify each type-20 amount from the original owner and row layout.
     if(w>=shop_list_table+6*48 && w<shop_list_table+71*48 &&
        (w-shop_list_table)%48==0 && span(sp,2416)) {
         const auto i=(w-shop_list_table)/48-6, field=i%13;
@@ -493,7 +537,7 @@ ShopNumberLabel shop_number_label(unsigned sp,unsigned w) {
         const auto list=ld64(sp+2232);
         if(list>=kRamSize || list<0x100000+2224 || (list&15))return {};
         // The shop framework has two entry points; both pass the same
-        // layout to 2E62D4, with different arena offsets and source literals.
+        // layout to 2E62D4, with different arena offsets.
         const auto g=unsigned(list),caller=unsigned(ld64(sp+2400));
         const bool standard=caller==0x2dbc14 || caller==0x2dbc58;
         const auto offset=standard?2224u:7584u;
@@ -513,8 +557,17 @@ ShopNumberLabel shop_number_label(unsigned sp,unsigned w) {
                 0x2e15bc,0x2e1628,0x2e1658,0x2e1694,0,0};
             if(phase>=std::size(returns) || !returns[phase] || caller!=returns[phase])return {};
         }
-        const unsigned source=standard ? (field==5?0x94d600u:field==7?0x94d608u:0x94d2a8u) :
-                                         (field==5?0xa797b0u:field==7?0xa797b8u:0xa797c0u);
+        // Both stores call 2E6BE0 with mode 1 for sales. 2E66FC replaces
+        // the stock caption, hides field 8 and puts the price in field 9.
+        if(field==7 && ld16(g+0x10bb0)==1) {
+            if(ld32(w+48)!=shop_glyph_table || ld16(w+48+12)!=20 || ld16(w+48+8)!=0xffff)return {};
+            return {w+2*48,0xa3f188,i/13,289,false,true};
+        }
+        // The standard table has initial literals of its own. Both stores
+        // also receive the row pointers written by 2E6450 and 2E66FC.
+        const unsigned initial=field==5?0x94d600u:field==7?0x94d608u:0x94d2a8u;
+        const unsigned live=field==5?0xa797b0u:field==7?0xa797b8u:0xa797c0u;
+        const unsigned source=standard && ld32(w+24)==initial ? initial : live;
         return {field==10?w-48:w+48,source,i/13,289,field==10};
     }
     if(!span(sp,2320) || ld64(sp+2216)!=0x1163f4 || ld64(sp+2256)!=0x11907c)return {};
@@ -561,7 +614,7 @@ int draw_shop_number_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
     // Type 20 is a right-aligned stock decimal (119A94, all ten glyphs
     // have 12px source advance). No number packets, tint or anchor change.
     const auto value=ld32(pair.number+16);
-    if(value>(pair.suffix ? 99999999u : 99u))return 0;
+    if(value>(pair.suffix || pair.price ? 99999999u : 99u))return 0;
     int digits=1;
     for(auto d=value;d>=10;d/=10)++digits;
     const int label_x=std::int16_t(ld16(w+4)), label_y=std::int16_t(ld16(w+6));
@@ -575,8 +628,7 @@ int draw_shop_number_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
     const int x=(base_x-ox)/16, y=(base_y-oy)/16+label_y;
     const int right=pair.suffix ? pair.panel_width-5 : number_x-shop_digit_width*digits-shop_label_gap;
     const int left=pair.suffix ? std::max(label_x,number_x+shop_label_gap) : label_x;
-    // The live counts are <=99. Refuse impossible substituted values
-    // rather than painting a 1px-high label over another numeric field.
+    // Reject a substituted layout without enough space for a readable label.
     if(left<4 || right-left<16 || y<0 || y+24>coordinates::height) return 0;
 
     const auto index=find_source(pair.source);
@@ -594,8 +646,7 @@ int draw_shop_number_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx) {
     const auto submit=ui::submitter.load();
     const auto alpha=ld8(object+19);
     if(!submit || !label_font_ready() || !alpha || alpha>128)return 0;
-    const auto rgb=[](unsigned n){return std::min(255u,(n*255u+64u)/128u);};
-    const auto color=rgb(ld8(object+16))|(rgb(ld8(object+17))<<8)|(rgb(ld8(object+18))<<16);
+    const auto color=retail_rgb(ld8(object+16))|(retail_rgb(ld8(object+17))<<8)|(retail_rgb(ld8(object+18))<<16);
     ui::Canvas canvas;
     if(!prepare_label({text.data(),count},ui::LabelRole::inventory_translation,
                       (x+left)*16,y*16,{x+left,y,x+right,y+24},color,alpha,canvas) ||
@@ -664,7 +715,7 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
     const auto outer=ld64(sp+widget_frame+list_frame);
     if(context_ok && outer==0x2bedf4 && static_cast<std::int32_t>(ld32(ctx+100))>=0 &&
        (w==choice_caption || w==travel_shadow || w==travel_face))
-        return draw_choice_label(c,sp,w,ctx);
+        return draw_choice_label(c,sp,w,ctx,main);
     const bool field=outer==0x2bedf4 && ld16(w+12)==15;
     const bool base_system=outer==0x11e4e8 && ld16(w+12)==16 &&
         ld64(sp+widget_frame+list_frame+pixel_frame+16)==0x11e430 &&
@@ -683,8 +734,13 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
     const int wide_dx=field && at1_crafting_pointer::field_menu_row(
         guest_source_ram(),sp,w)
         ? ::at1::ui_coordinates::source::left_dock_delta() : 0;
+    // Every field-menu action is an authored row in the same reused type-15
+    // widget. Using its semantic row avoids associating retained ink with
+    // another action when a row is absent or drawn in a new order. System
+    // values keep their widget identity: a changed value is the same owner.
+    const unsigned visual_part=field?unsigned(row)+1u:0u;
     require(menu_canvas(*label,pairs,object,w,field?ui::LabelRole::menu_item:ui::LabelRole::setting_value,
-                                   {0,0,coordinates::width,coordinates::height},edit,wide_dx),
+                                   {0,0,coordinates::width,coordinates::height},edit,wide_dx,visual_part),
             "owned native menu draw refused");
     c.r[31].d[0]=caller;c.pc=caller;return 2;
 }

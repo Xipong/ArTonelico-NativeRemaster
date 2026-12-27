@@ -172,6 +172,7 @@ def present_rows(lines, pid: int, chain: int, bounds):
     qpc_field = next(iter(qpc_fields), None)
     has_display = 'msuntildisplayed' in fields
     outcomes, outside_display = {}, {}
+    seen = set()
     observed = 0
     loss = False
     for row in reader:
@@ -183,6 +184,9 @@ def present_rows(lines, pid: int, chain: int, bounds):
         qpc = integer(row[fields[qpc_field]]) if qpc_field else reader.line_num
         if not qpc:
             raise ValueError('zero Present_Start QPC')
+        if qpc in seen:
+            raise ValueError(f'duplicate PresentMon present for present_qpc={qpc}')
+        seen.add(qpc)
         dropped = row[fields['dropped']] if 'dropped' in fields else '0'
         if dropped not in {'0', '1'}:
             raise ValueError(f'invalid PresentMon Dropped flag: {dropped!r}')
@@ -201,7 +205,7 @@ def present_rows(lines, pid: int, chain: int, bounds):
                 outside_display[qpc] = outcome
             continue
         observed += isinstance(outcome, Decimal)
-        insert_once(outcomes, qpc, outcome, 'PresentMon present')
+        outcomes[qpc] = outcome
     return outcomes, observed, bool(qpc_field), has_display, loss, outside_display
 
 

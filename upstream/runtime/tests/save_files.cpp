@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -129,12 +130,15 @@ int child(const char *mode, const fs::path &p) {
 #else
     std::fflush(nullptr);
     const pid_t pid = fork();
+    if (pid < 0) return 128;
     if (pid == 0) {
         execl(g_self.c_str(), g_self.c_str(), mode, where.c_str(), static_cast<char *>(nullptr));
         _exit(127);
     }
     int status = 0;
-    waitpid(pid, &status, 0);
+    pid_t waited;
+    do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
+    if (waited != pid) return 128;
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
 #endif
 }

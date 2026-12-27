@@ -25,13 +25,13 @@ def checked(args):
     return p.stdout
 
 
-def test_recipe_composed_source_and_runtime(tmp_path, desktop_text_inputs):
-    elf, wide_stage = desktop_text_inputs
+def test_recipe_composed_source_and_runtime(tmp_path, raw_aot):
+    elf = Path(os.environ['AT1_ELF'])
     cxx = os.environ.get('CXX') or shutil.which('clang++')
     if not cxx:
         pytest.skip('existing Clang C++20 unavailable')
     final = tmp_path / 'recipe'
-    product = compilation('recipe_pointer')
+    product = compilation('recipe_pointer', raw=raw_aot, elf=elf)
     product.write(final)
     hooks = product.stages['recipe_pointer']['hooks']
     assert '0011E870' not in hooks
@@ -42,8 +42,7 @@ def test_recipe_composed_source_and_runtime(tmp_path, desktop_text_inputs):
     # The composition suite compiles every final unit. Here the extracted
     # Recipe hooks are compiled and executed with the current coordinator.
     # Reuse the existing private-source witness, retaining every original trap.
-    generated = Path(os.environ.get('AT1_GENERATED', wide_stage))
-    bodies = fixture.retail_recipe_bodies(generated, elf)
+    bodies = fixture.retail_recipe_bodies(raw_aot, elf)
     # Original production seams from authenticated composed bodies, not substitutes.
     from native_input_plan import RECIPE_SITES
     hooks = {}

@@ -435,7 +435,6 @@ void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){
 class DialogueTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        global GENERATED
         if not os.environ.get('AGENT_OUT_DIR'):
             raise RuntimeError('run through agent-storage; AGENT_OUT_DIR required')
         work = tempfile.TemporaryDirectory(prefix='dialogue-', dir=os.environ['AGENT_OUT_DIR'])
@@ -448,8 +447,8 @@ class DialogueTests(unittest.TestCase):
         if hashlib.sha256(cls.data).hexdigest()!=ELF_SHA256:
             raise AssertionError('wrong private retail ELF')
         cls.source=compilation('text',elf=ELF)
-        GENERATED = cls.out / 'dialogue-text'
-        publish(GENERATED,cls.source.files)
+        cls.generated_text = cls.out / 'dialogue-text'
+        publish(cls.generated_text,cls.source.files)
         cls.transformed=cls.out/'dialogue-generated'
         cls.files,metadata=emit_features(cls.source,ELF,('fastboot','text','dialogue_pointer'))
         cls.receipt=metadata['dialogue_pointer']
@@ -457,7 +456,7 @@ class DialogueTests(unittest.TestCase):
 
     def test_instrumenter_binding_and_preservation(self):
         changed = [path.name for path in self.transformed.iterdir()
-                   if path.read_bytes() != (GENERATED / path.name).read_bytes()]
+                   if path.read_bytes() != (self.generated_text / path.name).read_bytes()]
         self.assertEqual(set(changed), set(DIALOGUE_UNITS))
         self.assertEqual(self.receipt['format'],'at1-native-plan-v1')
         sites=self.receipt['hooks']
@@ -485,9 +484,9 @@ class DialogueTests(unittest.TestCase):
         image=self.out/'dialogue-ram.bin';image.write_bytes(ram)
         f=(self.transformed/'unit_000F.cpp').read_text()
         g=(self.transformed/'unit_0010.cpp').read_text()
-        text=(GENERATED/'unit_000C.cpp').read_text()
-        render=(GENERATED/'unit_0005.cpp').read_text()
-        ninepatch=(GENERATED/'unit_0008.cpp').read_text()
+        text=(self.generated_text/'unit_000C.cpp').read_text()
+        render=(self.generated_text/'unit_0005.cpp').read_text()
+        ninepatch=(self.generated_text/'unit_0008.cpp').read_text()
         source=ENDPOINTS
         # Keep the authenticated text-stage call in the extracted draw. This
         # fixture uses original text with no replacement package installed.
@@ -496,7 +495,7 @@ namespace ps2::at1_text {
 bool fit_dialogue_balloon(Cpu &){return false;}
 }
 '''
-        original_f=(GENERATED/'unit_000F.cpp').read_text()
+        original_f=(self.generated_text/'unit_000F.cpp').read_text()
         source+=wrap('native_birth',part(f,0x13eff8,0x13effc))
         source+=wrap('native_pool_reset',part(f,0x13e4c0,0x13e4fc))
         source+=wrap('native_setup',part(f,0x13ed88,0x13effc))

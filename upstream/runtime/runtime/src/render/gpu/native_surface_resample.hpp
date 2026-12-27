@@ -70,7 +70,7 @@ class SurfaceResampler {
         at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
         if(end>first) {
             at1VkRenderPassSetScissorRect(pass,first,0,end-first,height);
-            draw_trace::direct_draw();
+            ::at1::vulkan_draw_calls::record();
             at1VkRenderPassDraw(pass,3,1,0,0);
         }
         at1VkRenderPassEnd(pass);
@@ -297,7 +297,7 @@ public:
         }
         at1VkRenderPassSetPipeline(pass,pipeline);
         at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
-        draw_trace::direct_draw();
+        ::at1::vulkan_draw_calls::record();
         at1VkRenderPassDraw(pass,3,1,0,0);
         at1VkRenderPassEnd(pass);at1VkDescriptorSetRelease(group);
     }

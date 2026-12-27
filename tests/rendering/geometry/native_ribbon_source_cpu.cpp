@@ -18,7 +18,7 @@ struct Call {unsigned pc;std::array<unsigned,8> args{};std::array<unsigned,40> c
 std::vector<Call> calls;
 std::vector<screen_source::Draw> draws;
 std::vector<screen_source::Draw> caps;
-unsigned suspend_at{},random_state{},flushes{},checks{},cases{},yield_count{};
+unsigned suspend_at{},random_state{},checks{},cases{},yield_count{};
 bool native_mode{},accept=true,yield_all{};
 bool execute_caps{},publishing_caps{};
 std::uint64_t clock_cycles{},source_frame{};
@@ -58,7 +58,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
     else if(unit==0x0e && entry==18)pc=0x138348;
     else if(unit==4 && entry==131)pc=0x111b00;
     else if(unit==1 && entry==259) {
-        check(!native_mode,"native ribbon retained source drain");++flushes;c.pc=c.r[31].w[0];return;
+        check(!native_mode,"native ribbon retained source drain");c.pc=c.r[31].w[0];return;
     }
     check(pc!=0,"unexpected source ribbon callback");
     Call call;call.pc=pc;
@@ -103,7 +103,7 @@ void identity(unsigned at) {for(unsigned i=0;i<16;++i)putf(at+4*i,i%5==0?1.f:0.f
 Cpu seed(unsigned variation,bool native_execution,unsigned resource=0,bool alternate_vu0=false) {
     ++scene_source::visual_epoch;clock_cycles=kEeClock/60;source_frame=1;
     at1::hud_source::frame_provider.store(+[]()->std::uint64_t{return source_frame;});
-    calls.clear();draws.clear();caps.clear();execute_caps=publishing_caps=false;accept=true;suspend_at=0;random_state=0x12345678;flushes=0;yield_all=false;
+    calls.clear();draws.clear();caps.clear();execute_caps=publishing_caps=false;accept=true;suspend_at=0;random_state=0x12345678;yield_all=false;
     native_mode=native_execution;
     std::memset(PS2_RAM+object,0,8192);std::memset(PS2_RAM+context,0,2048);
     std::memset(PS2_RAM+output,0xa5,0x20000);std::memset(PS2_RAM+stack-4096,0x6a,4096);
@@ -326,7 +326,7 @@ void camera_cache_case() {
     copy_to_ram(other_frame,ram_access_range(frame,ribbon_source::frame_bytes),ribbon_source::frame_bytes);
     copy_to_ram(other_context,ram_access_range(context,1160),1160);
     st32(other_frame+544,other_context);putf(other_context+144+48,2700.f);
-    strip_math::store(other_frame+ribbon_source::projector_at,strip_math::compose(strip_math::compose(
+    strip_math::store(other_frame+ribbon_source::projector_at,effect_math::multiply(effect_math::multiply(
         strip_math::matrix(other_context+144),strip_math::matrix(other_context+80)),strip_math::matrix(other_context+16)));
     const auto &other=ribbon_source::camera_binding(other_frame);
     check(other.binding && other.binding->source.identity==(std::uint64_t(other_context)<<32),

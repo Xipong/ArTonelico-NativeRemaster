@@ -133,7 +133,7 @@ std::mutex pc_settings_text_mutex;
 std::shared_ptr<const PcSettingsText> pc_settings_text;
 constexpr std::uint32_t extra_bytes = 192, magic = 0x34504353;
 constexpr std::uint32_t root_offset = 128, child_offset = 48, widget_bytes = 48;
-static_assert(child_offset+widget_bytes+4<=root_offset);
+static_assert(child_offset+widget_bytes+4<=root_offset && root_offset+widget_bytes+4<=extra_bytes);
 constexpr unsigned rows = ::at1::pc_settings::row_count;
 constexpr unsigned text_lines = rows + 2;
 constexpr unsigned help_index = rows + 1, entry_index = text_lines, exit_index = entry_index+1;
@@ -347,13 +347,13 @@ std::uint32_t exit_warning_serial{};
 // Unchanged pages can outlive the short queue of individual EE submissions.
 struct PointerRun { std::uint64_t first{}, last{}, generation{}; };
 PointerRun pointer_run{};
-std::uint64_t pointer_shown_through{}, pointer_focus_frame{};
+std::uint64_t pointer_shown_through{};
 std::optional<unsigned> pointer_hover_selection;
 struct NavigationOwner {std::shared_ptr<const PreparedPage> page;std::uint64_t viewport{};} navigation_owner;
 void navigation_reset(){navigation_owner={};desktop_input::keyboard_navigation().revoke();}
 void navigation_renew(std::uint32_t,std::uint32_t,const PageBinding &,bool admit=false);
 struct MouseAdjustment { std::uint32_t owner{},header{},row{},mask{};std::uint64_t epoch{},frame{},viewport{};bool wide{}; int level=-1; } mouse_adjustment,level_adjustment;
-void pointer_reset() { prepared_page.reset();pointer_run={};pointer_shown_through=pointer_focus_frame=0;pointer_hover_selection.reset();navigation_reset();mouse_adjustment={};level_adjustment={};pointer_draw={}; pointer_shown={}; pointer_surface=0; pointer_pending_draw=false;exit_warning={}; }
+void pointer_reset() { prepared_page.reset();pointer_run={};pointer_shown_through=0;pointer_hover_selection.reset();navigation_reset();mouse_adjustment={};level_adjustment={};pointer_draw={}; pointer_shown={}; pointer_surface=0; pointer_pending_draw=false;exit_warning={}; }
 struct PointerInput {
     unsigned row{}; // guest selector index, including row 6 for the PC entry
     int step{}, level=-1;
@@ -364,13 +364,6 @@ struct HostState { HostView view; std::uint64_t epoch, completed; bool accepted;
 HostState view() {
     std::lock_guard lock(host_mutex);
     return {host_view, epoch, completed, completion_ok};
-}
-std::uint64_t submit(Command command, int step) {
-    std::lock_guard lock(host_mutex);
-    if (queued || taken || !host_view.available) return 0;
-    request = {++sequence, command, step};
-    queued = true;
-    return request.id;
 }
 template<class T> void put(std::uint32_t address, T value) {
     if constexpr (sizeof(T) == 1) st8(address, std::uint8_t(value));
@@ -414,8 +407,7 @@ void native_slot(std::uint32_t address) {
     put(address+widget_bytes,std::uint32_t(0));
 }
 bool child_adjustable(const HostView &v, const ::at1::pc_settings::Layout &p, unsigned selected, bool waiting) {
-    return v.section != Section::controls && !waiting && !v.preview && !v.recovery && selected+1<p.count &&
-        p.actions[selected]!=Command::apply && adjustment_command(p.actions[selected]) &&
+    return !waiting && !v.preview && !v.recovery && selected<p.count && adjustment_command(p.actions[selected]) &&
         setting_enabled(p.actions[selected],v.fullscreen);
 }
 constexpr int presented_x24(std::int64_t x24,bool wide,float x_scale=::at1::camera::active_x_scale()) {
@@ -440,11 +432,6 @@ void root(std::uint32_t owner, std::uint32_t h, const PageBinding &b) {
     put(h+exit_armed_offset,std::uint32_t(0));
     put(h + 12, std::uint32_t(1));
 }
-void send(std::uint32_t h, Command command, int step) {
-    if (const auto id = submit(command, step)) {
-        put(h + 24, id); put(h + 32, std::uint32_t(command));
-    }
-}
 }
 
 void host_set_pc_settings_text(::at1::pc_settings_text::Catalog catalog) {
@@ -467,8 +454,7 @@ bool host_take(HostRequest &value) {
 }
 bool host_complete(const HostRequest &value, const HostView &snapshot, bool accepted) {
     std::lock_guard lock(host_mutex);
-    if (!taken || value.id != request.id || value.command != request.command ||
-        value.step != request.step) return false;
+    if (!taken || value != request) return false;
     completed = value.id; completion_ok = accepted; taken = false;
     host_view = snapshot; return true;
 }
@@ -482,7 +468,7 @@ void reserve_page(Cpu &c, const PageBinding &b) {
     const auto sp = c.r[29].w[0];
     const auto state = view();
     if (!state.view.available || !help_layout_valid(b) ||
-        root_offset+widget_bytes+4>extra_bytes || c.r[29].d[0] != sp ||
+        c.r[29].d[0] != sp ||
         (c.r[31].d[0] != b.wrapper_caller && (c.r[31].d[0]!=b.title_wrapper_caller || !title_options_origin(sp,b))) || c.r[28].d[0] != b.global_pointer ||
         sp < b.owner_bytes + extra_bytes || sp - b.owner_bytes - extra_bytes < b.stack_floor ||
         (sp & 15u) ||
@@ -525,12 +511,12 @@ void navigation_renew(std::uint32_t owner,std::uint32_t h,const PageBinding &b,b
     if((!admit && !desktop_input::keyboard_navigation().active(ps2::frame_count(),env)) ||
        p.owner!=owner || p.header!=h || !h || header(owner,b)!=h ||
        state.epoch!=p.epoch || !state.view.available || state.view.widescreen!=v.widescreen ||
-       (phase==2&&(state.view.section!=v.section||state.view.packs_available!=v.packs_available||state.view.controls_page!=v.controls_page||state.view.key_capture!=v.key_capture)) ||
+       (phase==2 && !::at1::pc_settings::same_control_scope(v,state.view)) ||
        read<std::uint32_t>(h+12)!=phase || read<std::uint32_t>(owner)!=h+(phase==1?root_offset:child_offset) ||
        read<std::uint64_t>(h+24) || ps2::frame_count()!=ps2::frames_run() || !env.published || !env.focused || env.viewport_revision!=n.viewport || env.widescreen!=v.widescreen) {
         navigation_reset();return;
     }
-    const auto settings=admit && phase==2 ? desktop_input::SettingsKeyboardScope{h,p.epoch} : desktop_input::SettingsKeyboardScope{};
+    const auto settings=admit && phase==2 ? desktop_input::SettingsKeyboardScope{h,p.epoch,v.preview,v.recovery} : desktop_input::SettingsKeyboardScope{};
     desktop_input::keyboard_navigation().publish(ps2::frame_count(),n.viewport,settings);
 }
 }
@@ -580,9 +566,21 @@ bool update_page(Cpu &c, const PageBinding &b) {
         put(h + 16, state.epoch); put(h + 24, std::uint64_t(0)); root(owner, h, b);
         c.r[2].sd[0] = 0; return true;
     }
+    const auto send=[&](Command command,int step) {
+        std::uint64_t id;
+        {
+            std::lock_guard lock(host_mutex);
+            if(queued || taken || !host_view.available || epoch!=state.epoch ||
+               !::at1::pc_settings::same_control_scope(state.view,host_view))return;
+            id=++sequence;
+            request={id,command,step,state.view.preview,state.view.recovery};
+            queued=true;
+        }
+        put(h+24,id);put(h+32,std::uint32_t(command));
+    };
     auto result=c.r[2].d[0];
     if(phase!=1) {
-        if(selected>=7)throw std::runtime_error("System page selector drift");
+        if(selected>=rows)throw std::runtime_error("System page selector drift");
         if(phase!=2)throw std::runtime_error("System page lifetime drift");
         c.r[2].sd[0]=0;
         if (const auto pending = read<std::uint64_t>(h + 24)) {
@@ -650,7 +648,7 @@ bool update_page(Cpu &c, const PageBinding &b) {
                         put(h+exit_armed_offset,exit_warning_serial);
                         exit_warning={env.viewport_revision,0};
                     } else if(exit_warning.shown==armed) {
-                        send(h,Command::quit_to_desktop,1);
+                        send(Command::quit_to_desktop,1);
                         disarm();
                     }
                     // Pre-ACK confirmations are consumed, never replayed.
@@ -665,7 +663,7 @@ bool update_page(Cpu &c, const PageBinding &b) {
             return true;
         }
         if (c.r[2].d[0] == 1 && state.view.available) {
-            send(h, Command::begin, 1);
+            send(Command::begin, 1);
             if (read<std::uint64_t>(h + 24)) {
                 pointer_reset();
                 put(h + 12, std::uint32_t(2)); put(owner, h + child_offset);
@@ -678,26 +676,31 @@ bool update_page(Cpu &c, const PageBinding &b) {
     if(state.view.section == Section::controls && state.view.key_capture)return true;
     // Apply a coordinate command already accepted for this picture first.
     // The modal keeps Escape until the corresponding host edit has settled.
-    if (!mouse && desktop_input::keyboard_navigation().take_settings_finish({h,state.epoch})) {
+    const desktop_input::SettingsKeyboardScope scope{h,state.epoch,state.view.preview,state.view.recovery};
+    if (!mouse && desktop_input::keyboard_navigation().take_settings_finish(scope)) {
         const auto command=state.view.section == Section::controls ? ::at1::pc_settings::back_action(state.view).command : Command::finish;
-        send(h,command,1);
+        send(command,1);
         at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
         return true;
     }
+    // The guest selector still refers to the rows installed by decorate_page.
+    // After timeout its Keep row can already mean Back or Retry in the host.
+    if(!mouse && result==1 && prepared_page && !prepared_page->model.root &&
+       prepared_page->owner==owner && prepared_page->epoch==state.epoch &&
+       !::at1::pc_settings::same_control_scope(prepared_page->model.view,state.view))return true;
     const auto layout=::at1::pc_settings::layout(state.view);
-    if(result==2)send(h,::at1::pc_settings::back_action(state.view).command,1);
+    if(result==2)send(::at1::pc_settings::back_action(state.view).command,1);
     else if(selected<layout.count) {
         const auto command=layout.actions[selected];
         const auto buttons=read<std::uint32_t>(b.input+8);
         const int step=mouse?mouse->step:(buttons&128)?-1:(buttons&32)||result==1?1:0;
         if(command==Command::key_edit) {
-            if(result==1)send(h,command,int(selected)+1);
+            if(result==1)send(command,int(selected)+1);
         } else if(command==Command::key_page) {
-            if(step)send(h,command,step);
-        } else if(selected+1u==layout.count || command==Command::apply || command==Command::key_save ||
-                  !adjustment_command(command)) {
-            if(result==1)send(h,command,1);
-        } else if(step && setting_enabled(command,state.view.fullscreen))send(h,command,step);
+            if(step)send(command,step);
+        } else if(!adjustment_command(command)) {
+            if(result==1)send(command,1);
+        } else if(step && child_adjustable(state.view,layout,selected,false))send(command,step);
     }
     if (mouse && read<std::uint64_t>(h+24))
         at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
@@ -990,7 +993,24 @@ bool audio_device_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
         return rasterize_japanese_pc_glyph(U'?',out);
     }
     if(face && face(scalar,out))return true;
-    if(rasterize_japanese_pc_glyph(scalar,out))return true;
+    if(rasterize_japanese_pc_glyph(scalar,out)) {
+        // Keep the authenticated retail ink and its advances, but match the
+        // PC page's coverage lattice. A mixed-density canvas cannot submit.
+        at1::native_ui::Glyph probe;
+        if(face && face(U'?',probe) && probe.high) {
+            auto high=std::make_shared<at1::native_ui::HighGlyph>();
+            for(unsigned y=0;y<24;++y)for(unsigned x=0;x<24;++x) {
+                const auto a=(out.alpha4[y*12+x/2]>>((x&1)*4))&15;
+                const auto packed=std::uint8_t(a|(a<<4));
+                for(unsigned dy=0;dy<4;++dy) {
+                    const auto i=(y*4+dy)*48+x*2;
+                    (*high)[i]=(*high)[i+1]=packed;
+                }
+            }
+            out.high=std::move(high);
+        }
+        return true;
+    }
     return face && face(U'?',out);
 }
 
@@ -1200,17 +1220,22 @@ PageScene page_scene(const Cpu &cpu,const PageBinding &b,const PreparedPage &pag
         return pc::Rect{16*(x+p.x+(int(p.width)-w)/2),16*(y+p.y+(int(p.height)-h)/2),16*w,16*h};
     };
     const auto plate=[&](Plate p,bool selected=false) {
-        pc::nine_slice(out,b.pc_skin.data()+(selected?pc::selection_art:pc::plate_art),scaled(p),selected);
+        const auto geometry=scaled(p);
+        pc::nine_slice(out,b.pc_skin.data()+(selected?pc::selection_art:pc::plate_art),geometry,selected);
+        // Match the root retail-panel policy: a fully opaque glyph run may
+        // precede the end of the plate scale animation. The settled hit rect
+        // is not owned until the actual painted plate occupies it.
+        return geometry.width==16*p.width && geometry.height==16*p.height;
     };
     const auto bezel=[&](Plate p) {
         pc::horizontal_slice(out,b.pc_skin.data()+pc::bezel_art,fixed(p));
     };
     if(model.root) {
         const auto action=[&](Plate p,unsigned row) {
-            plate(p);
+            const bool settled=plate(p);
             if(model.selected==row)plate(p,true);
             bezel(p);
-            if(pointer)pointer->bounds[row-first_pc_row]=bounds(p);
+            if(pointer && settled)pointer->bounds[row-first_pc_row]=bounds(p);
         };
         action(pc_entry_plate(model.exit_available),first_pc_row);
         if(model.exit_available)action(exit_plate,exit_row);
@@ -1219,8 +1244,8 @@ PageScene page_scene(const Cpu &cpu,const PageBinding &b,const PreparedPage &pag
     const auto &layout=model.controls;
     for(unsigned i=0;i<layout.count;++i) {
         const auto row=child_plate(i);
-        plate(row);
-        if(pointer)pointer->bounds[i]=bounds(row);
+        const bool settled=plate(row);
+        if(pointer && settled)pointer->bounds[i]=bounds(row);
     }
     const auto help=help_plate(b);
     plate(help);
@@ -1237,7 +1262,10 @@ PageScene page_scene(const Cpu &cpu,const PageBinding &b,const PreparedPage &pag
         r.width=scale(s.width)*16;
         r.height=scale(s.height,true)*16;
         out.push_back({s,r,pc::SpriteMode::mirrored,true});
-        if(pointer) {
+        // The mirrored arrow uses scaled source extents. Do not publish a
+        // full-size arrow pair while either it or its owning plate is moving.
+        if(pointer && pointer->bounds[model.selected]!=std::array<int,4>{} &&
+           r.width==16*right.width && r.height==16*right.height) {
             pointer->arrow_row=model.selected;
             pointer->arrows={bounds(left),bounds(right)};
         }
@@ -1453,7 +1481,7 @@ int draw_native_list_impl(Cpu &c, const PageBinding &b, ChromeLoadRequest *cold)
         ::at1::pc_settings::same_controls(pointer_draw.page->model,prepared->model) &&
         (focus_moved || (pointer_draw.page->model.selected==prepared->model.selected && pointer_draw.original==pointer.original &&
                          pointer_draw.arrows==pointer.arrows && pointer_draw.arrow_row==pointer.arrow_row));
-    if (focus_moved && same) pointer_focus_frame=pointer.frame;
+    pointer.focus_frame=(!same || focus_moved) ? pointer.frame : pointer_draw.focus_frame;
     if (!same) {
         if (pointer_serial==UINT64_MAX) { pointer_reset();return 2; }
         ++pointer_serial;
@@ -1545,9 +1573,9 @@ namespace {
 bool pointer_live(const PointerSnapshot &p,const HostState &state) {
     if(!p.page)return false;
     const auto &v=p.page->model.view;
-    if(!p.root && v.fullscreen!=state.view.fullscreen)return false;
+    if(!p.root && !::at1::pc_settings::same_control_scope(v,state.view))return false;
     return p.generation && state.view.available && state.epoch==p.epoch &&
-        state.view.widescreen==p.wide && (p.root||(state.view.section==v.section&&state.view.packs_available==v.packs_available&&state.view.controls_page==v.controls_page&&state.view.key_capture==v.key_capture&&state.view.walls_available==v.walls_available&&state.view.soundtrack_available==v.soundtrack_available)) && header(p.owner,pointer_binding)==p.header &&
+        state.view.widescreen==p.wide && header(p.owner,pointer_binding)==p.header &&
         read<std::uint32_t>(p.header+12)==(p.root?1u:2u) &&
         read<std::uint32_t>(p.owner)==p.header+(p.root?root_offset:child_offset) &&
         read<std::uint32_t>(p.header+(p.root?root_offset:child_offset))==
@@ -1618,22 +1646,20 @@ std::optional<PointerInput> pointer_take() {
             else {pointer_revoke();bridge.clear();}
             return PointerInput{target,focus_only?0:direction,-1,focus_only};
         };
-        if((cmd.action==desktop_input::PointerAction::activate || focus_only) && same_selection && p.arrow_row<rows)
+        // Arrows belong to the displayed focus. A queued press may predate
+        // those arrows, or a later draw may still be waiting for presentation.
+        const bool current_arrows=same_selection && cmd.presented_frame>=p.focus_frame;
+        if((cmd.action==desktop_input::PointerAction::activate || focus_only) && current_arrows && p.arrow_row<rows)
             for(unsigned i=0;i<p.arrows.size();++i)
                 if(within(p.arrows[i]))return select(p.arrow_row,i?1:-1);
         for(unsigned i=0;i<(p.root?1u+p.page->model.exit_available:layout.count);++i) if(within(p.bounds[i])) {
             const bool adjustment=cmd.action==desktop_input::PointerAction::increment || cmd.action==desktop_input::PointerAction::decrement;
-            if(adjustment) {
-                if(p.root || i+1==layout.count)continue;
-                const auto command=layout.actions[i];
-                if(command==Command::apply || command==Command::key_save)continue;
-                if(!adjustment_command(command) || !setting_enabled(command,v.fullscreen))continue;
-            }
+            if(adjustment && (p.root || !child_adjustable(v,layout,i,false)))continue;
             return select(p.root?first_pc_row+i:i,cmd.action==desktop_input::PointerAction::decrement?-1:1);
         }
         if(p.root)for(unsigned i=0;i<p.original.size();++i)if(p.original[i].shown) {
             if (!focus_only && i>=18 && i<20)continue; // meter presses use the displayed drag range
-            if(!same_selection && i>=6 && i<18)continue;
+            if(!current_arrows && i>=6 && i<18)continue;
             const auto &r=p.original[i].bounds64;
             if(::at1::ui_coordinates::source::normalized_hit(cmd.x,cmd.y,r,64)) {
                 const unsigned source_row=i<6?i:i<18?(i-6)/2:i<20?3+(i-18):value_panel_rows[i-20];
@@ -1659,7 +1685,7 @@ const PointerSnapshot *pointer_collect(std::uint64_t frame,std::uint64_t viewpor
         // own receipt, as do arrows masked by recovery of an older image.
         if(pointer_surface && pointer_shown_through==pointer_run.last &&
            pointer_shown.generation==pointer_draw.generation &&
-           pointer_shown.frame>=pointer_run.first && pointer_shown.frame>=pointer_focus_frame &&
+           pointer_shown.frame>=pointer_run.first && pointer_shown.frame>=pointer_draw.focus_frame &&
            pointer_shown.page->model.selected==pointer_draw.page->model.selected &&
            pointer_shown.original==pointer_draw.original && pointer_shown.arrows==pointer_draw.arrows &&
            pointer_shown.arrow_row==pointer_draw.arrow_row &&
@@ -1677,7 +1703,7 @@ std::uint64_t recover_pointer_source(std::uint64_t frame,std::uint64_t displayed
         !pointer_matches(pointer_draw,true)) return 0;
     out=pointer_draw;
     // The selected row's arrow pair is usable after its own picture is shown.
-    if (frame<pointer_focus_frame || displayed<pointer_focus_frame) {
+    if (frame<out.focus_frame || displayed<out.focus_frame) {
         std::fill(out.original.begin()+6,out.original.begin()+18,RootTarget{});
         out.arrows={};
         out.arrow_row=::at1::pc_settings::row_count;

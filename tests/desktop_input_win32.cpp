@@ -77,7 +77,7 @@ struct Harness {
         e.window.event = value ? SDL_WINDOWEVENT_FOCUS_GAINED : SDL_WINDOWEVENT_FOCUS_LOST;
         SDL_PushEvent(&e); drain();
     }
-    std::uint16_t sample() { return desktop_input::buttons(config, state.sample(frame)); }
+    std::uint16_t sample() { return desktop_input::project_source_pad(desktop_input::resolve_actions(config, state.sample(frame))); }
     void reset() { state.set_focus(false); state.set_focus(true); state.publish_environment(false, true); ++frame; }
 };
 void cases() {

@@ -2,8 +2,7 @@
 from hashlib import sha256
 from struct import unpack_from
 
-from aot_stage import ELF_VMA_BIAS
-from native_service_plan import instruction
+from aot_stage import ELF_VMA_BIAS, retail_instruction as instruction
 from resource_profile import load_profile, validate_elf
 
 # The declarations at the seam bind its ABI only in the retail ELF. In

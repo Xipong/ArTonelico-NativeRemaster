@@ -104,22 +104,23 @@ struct Scope {
 std::vector<Scope> scopes;
 // 3x5 bitmap alphabet; exact labels only, no missing-glyph substitution.
 std::uint16_t glyph(char c) {
-    constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-+./ *";
+    constexpr auto alphabet = keycap_alphabet;
     constexpr std::uint16_t bits[] = {
       0x2bed,0x6bae,0x3923,0x6b6e,0x79a7,0x79a4,0x396b,0x5bed,0x7497,
       0x126a,0x5bad,0x4927,0x5fed,0x5ffd,0x2b6a,0x6ba4,0x2b7b,0x6bad,
       0x388e,0x7492,0x5b6f,0x5b6a,0x5bfd,0x5aad,0x5a92,0x72a7,0x7b6f,
       0x2c97,0x62a7,0x628e,0x5bc9,0x798e,0x39aa,0x7292,0x2aaa,0x2ace,
-      0x1c0,0x5d0,0x2,0x12a4,0x0,0xaa8};
-    static_assert(std::size(bits)==std::size(alphabet)-1);
-    auto it=std::find(std::begin(alphabet),std::end(alphabet)-1,c);
-    return it==std::end(alphabet)-1 ? 0xffff : bits[it-alphabet];
+      0x1c0,0x5d0,0x2,0x12a4,0x0,0xaa8,
+      0xe38,0x6926,0x324b,0x4889,0x5f7d,0x414,0x2400,0x4400,0x14,0x410};
+    static_assert(std::size(bits)==alphabet.size());
+    const auto index=alphabet.find(c);
+    return index==alphabet.npos ? 0xffff : bits[index];
 }
 bool drawable(const Label &l) {
     if (l.mark==Mark::cross || l.mark==Mark::circle ||
         (l.mark>=Mark::enter && l.mark<=Mark::wheel_down)) return true;
     if (l.mark!=Mark::keycap && l.mark!=Mark::letter) return false;
-    return !l.text.empty() && l.text.size()<=7 && std::all_of(l.text.begin(),l.text.end(),[](char c){return glyph(c)!=0xffff;});
+    return keycap_text(l.text);
 }
 // Resolve design strokes into the ORIGINAL 20x22 icon grid before emitting
 // spans. Scaling 1px strokes directly from 32 to 20 dropped entire mouse edges

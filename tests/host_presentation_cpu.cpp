@@ -255,7 +255,7 @@ void persisted_live_rate_changes(const std::filesystem::path &directory) {
     session.edit(); session.draft.fps = 200;
     assert(session.apply(100, setter));
     settings::save_video(session.path, settings::read_player(session.path), settings::Video{}); // concurrent writer
-    assert(!session.keep(setter) && !session.preview && applied == 60);
+    assert(!session.apply(101,setter) && !session.preview && applied == 60);
 }
 
 void select_scene_on_demand() {

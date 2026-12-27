@@ -117,6 +117,20 @@ def test_gpu_work_charges_uploads_and_failed_presents_to_the_next_success():
     assert timing.gpu_work_per_present(rows[2:], gpu)['incomplete_intervals'] == 1
 
 
+def test_missing_first_submission_cannot_be_replaced_by_index_zero(tmp_path):
+    row = dict(output=1, source=1, submit=1, success=1, game_ns=10)
+    report = timing.gpu_work_per_present([row], {0:7})
+    assert not report['complete_coverage'] and report['incomplete_intervals']==1
+    log=tmp_path/'invalid.log'
+    log.write_text('[visual-timing] begin version=1\n'
+                   '[visual-sample] output=1 source=1 epoch=1 game_ns=10 content=2 '
+                   'submit=1 begin_ns=100 submitted_ns=110 returned_ns=120 success=1\n'
+                   '[visual-timing] end records=1 overflow=0\n'
+                   '[at1-gpu-queue] submit=0 elapsed_ns=7\n')
+    with pytest.raises(ValueError,match='invalid GPU submission index'):
+        timing.load(log)
+
+
 def test_first_success_per_visible_token_and_epoch():
     def row(output, frame, visible_epoch, ready_ns, success=1):
         begin = output * 4_000_000

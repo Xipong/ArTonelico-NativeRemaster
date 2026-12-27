@@ -1,5 +1,5 @@
 """Retail encounter lifetimes, target selection and action continuations."""
-from native_service_plan import instruction
+from aot_stage import retail_instruction as instruction
 
 
 def battle(plan, image):

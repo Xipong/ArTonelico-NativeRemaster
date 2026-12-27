@@ -1,8 +1,6 @@
 """Synthetic DDS/name/intake contracts plus compile/run of the project C++ adapter."""
 import copy
-import importlib.util
 import json
-import os
 from pathlib import Path
 import shutil
 import struct
@@ -13,9 +11,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 TOOL = ROOT / "tools/index_hd_pack.py"
-spec = importlib.util.spec_from_file_location("index_hd_pack", TOOL)
-hd = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(hd)
 BASIC = "100dbaf6fe5b6618-8c4e4357aef7cb3-0000621b.dds"
 REGION = "3c700cb3e68cdcb8-752df612a47e3473-r80005000000000-00005de4.dds"
 
@@ -216,20 +211,17 @@ class IntakeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.index()
 
-    def cli(self, *args):
-        return subprocess.run([sys.executable, str(TOOL), *map(str, args)], capture_output=True, text=True)
-
     def test_cli_create_verify_refuse_pack_write_and_overwrite(self):
         out = self.root / "private-index.json"
         options = ["--source-elf", self.elf, "--source-serial", "SLPS-25604", "--pack-serial", "SLUS-21445"]
-        create = self.cli("index", self.pack, *options, "--out", out)
+        create = cli("index", self.pack, *options, "--out", out)
         self.assertEqual(create.returncode, 0, create.stderr)
-        verify = self.cli("verify", out, "--pack-root", self.pack, "--source-elf", self.elf)
+        verify = cli("verify", out, "--pack-root", self.pack, "--source-elf", self.elf)
         self.assertEqual(verify.returncode, 0, verify.stderr)
         self.assertTrue(json.loads(verify.stdout)["verified"])
-        self.assertEqual(self.cli("index", self.pack, *options, "--out", out).returncode, 1)
+        self.assertEqual(cli("index", self.pack, *options, "--out", out).returncode, 1)
         inside = self.pack / "index.json"
-        self.assertEqual(self.cli("index", self.pack, *options, "--out", inside).returncode, 1)
+        self.assertEqual(cli("index", self.pack, *options, "--out", inside).returncode, 1)
         self.assertFalse(inside.exists())
 
 

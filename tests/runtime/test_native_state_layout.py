@@ -202,3 +202,27 @@ def test_active_prefix_inspection_is_not_verified_package_load(production):
 
 def test_native_caption_cold_boot_policy_precedes_state_io(production):
     assert run([production[1], 'cold-boot-policy', BLOB, production[0]]).strip() == 'caption policy PASS'
+
+
+def test_qa_resume_refuses_state_changed_between_preflight_and_copy(tmp_path, monkeypatch):
+    state=tmp_path/'state'; card=tmp_path/'card'; card.write_bytes(b'owned QA fixture')
+    run_dir=tmp_path/'owned';run_dir.mkdir()
+    frame_offset=12+layout.RESOURCE_PREFIX_SIZE+8+layout.CPU_SIZE+layout.RAM_SIZE+layout.SCRATCHPAD_SIZE+16
+    with state.open('wb') as stream:
+        stream.write(b'PS2STATE'+struct.pack('<I',layout.CURRENT_STATE_VERSION))
+        stream.write(b'at1res\0\0'+bytes(layout.RESOURCE_PREFIX_SIZE-8))
+        stream.write(b'ee\0\0\0\0\0\0')
+        stream.seek(frame_offset)
+        stream.write(struct.pack('<QQ',100,0)+b'end\0\0\0\0\0')
+    read=layout.read_layout
+    def changed_after_preflight(stream):
+        result=read(stream)
+        if Path(stream.name)==state:
+            with state.open('r+b') as writable:
+                writable.seek(frame_offset);writable.write(struct.pack('<Q',500))
+        return result
+    monkeypatch.setattr(layout,'read_layout',changed_after_preflight)
+    with pytest.raises(ValueError,match='checkpoint changed after preflight'):
+        layout.prepare_qa_resume(state,card,run_dir,200)
+    assert not (run_dir/'card.ps2').exists()
+    assert card.read_bytes()==b'owned QA fixture'

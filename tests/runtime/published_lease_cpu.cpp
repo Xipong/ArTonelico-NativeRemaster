@@ -30,7 +30,6 @@ static void retained_observation() {
     check(other.refresh(observer) && *observer.value()==41,"observation crossed channel ownership");
     channel.publish(nullptr);
     check(channel.refresh(observer) && !observer.value(),"empty publication left the previous owner selected");
-    std::weak_ptr<const unsigned> alias=first;
     channel.publish(std::shared_ptr<const unsigned>(first,nullptr));
     check(channel.refresh(observer) && !observer.value() && observer.value().use_count(),
           "observer discarded an owning null alias");

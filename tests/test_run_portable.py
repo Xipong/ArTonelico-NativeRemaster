@@ -240,6 +240,10 @@ def test_list_and_unique_basename_select_nested_suite(portable):
     ('test_port_launcher.py', 'ambiguous suite'),  # exclusion must not hide ambiguity
     ('tests/test_port_launcher.py', 'unknown or nonportable suite'),
     ('not_the_owner/test_same.py', 'unknown or nonportable suite'),
+    ('test_same.py::test_visible', 'ambiguous suite'),
+    ('test_port_launcher.py::test_visible', 'ambiguous suite'),
+    ('tests/test_port_launcher.py::test_visible', 'unknown or nonportable suite'),
+    ('not_the_owner/test_same.py::test_visible', 'unknown or nonportable suite'),
 ])
 def test_suite_selection_rejects_ambiguous_and_incorrect_paths(portable, name, reason):
     case = 'def test_visible(): assert True'
@@ -252,20 +256,92 @@ def test_suite_selection_rejects_ambiguous_and_incorrect_paths(portable, name, r
     assert result.returncode == 2, result.stderr
     assert reason in result.stderr
     if reason == 'ambiguous suite':
-        assert f'tests/{name}' in result.stderr
-        assert f'tests/rendering/geometry/{name}' in result.stderr
+        module = name.partition('::')[0]
+        assert f'tests/{module}' in result.stderr
+        assert f'tests/rendering/geometry/{module}' in result.stderr
 
 
-def test_case_shards_partition_all_collected_cases_and_keep_failures(portable):
+def test_parallel_exact_nodes_share_no_scratch_or_receipts(portable):
+    source = '''import os
+from pathlib import Path
+import pytest
+@pytest.mark.parametrize('value', [1, 2], ids=['alpha/beta', 'other'])
+def test_value(value):
+    assert value == 1, 'unselected parameter ran'
+    (Path(os.environ['AGENT_RUN_DIR']) / 'ran').write_text('value')
+
+def test_skip():
+    pytest.skip('explicit opt-in')
+
+def test_unselected():
+    assert False, 'unselected test ran'
+'''
+    module = 'tests/input/test_nodes.py'
+    first = module + '::test_value[alpha/beta]'
+    second = module + '::test_skip'
+    result, output = portable({'input/test_nodes.py': source}, '--jobs', '2',
+        '--suite', first, '--suite', 'test_nodes.py::test_skip', '--suite', second)
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads((output / 'summary.json').read_text())
+    assert report['selected'] == sorted([first, second])
+    assert report['totals'] == {'tests': 2, 'passed': 1, 'failures': 0, 'errors': 0, 'skipped': 1}
+    entries = {entry['suite']: entry for entry in report['suites']}
+    assert set(entries) == {first, second}
+    assert first in entries[first]['command'] and second in entries[second]['command']
+    assert entries[first]['status'] == 'passed' and entries[second]['status'] == 'skipped'
+    assert entries[second]['skip_reasons'] == ['explicit opt-in']
+    paths = [output / entry['junit'] for entry in entries.values()]
+    assert len(set(paths)) == 2 and all(path.is_file() for path in paths)
+    assert all(path.parent.parent == output / module and path.parent.name.startswith('node-') for path in paths)
+    import xml.etree.ElementTree as ET
+    assert [case.get('name') for case in ET.parse(output / entries[first]['junit']).findall('.//testcase')] == ['test_value[alpha/beta]']
+    assert (output / entries[first]['junit']).parent.joinpath('run/ran').read_text() == 'value'
+
+
+def test_missing_pytest_node_fails_without_module_fallback(portable):
+    source = "def test_visible(): raise AssertionError('unselected case ran')"
+    result, output = portable({'test_nodes.py': source}, '--suite', 'test_nodes.py::test_absent')
+    assert result.returncode == 1
+    (entry,) = json.loads((output / 'summary.json').read_text())['suites']
+    assert entry['suite'] == 'tests/test_nodes.py::test_absent' and entry['status'] == 'failed'
+    assert entry['returncode'] != 0 and not entry.get('tests', 0)
+    assert 'unselected case ran' not in (output / entry['log']).read_text()
+
+
+def test_list_keeps_exact_node_ids_without_collecting(portable):
+    result, _ = portable({'test_nodes.py': 'raise RuntimeError("no collection in --list")'},
+                         '--list', '--suite', 'test_nodes.py::TestGroup::test_case')
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report['selected'] == ['tests/test_nodes.py::TestGroup::test_case']
+    assert report['drivers'] == dict.fromkeys(report['selected'], 'pytest')
+    assert not report['suites']
+
+
+@pytest.mark.parametrize('names, reason', [
+    (['test_nodes.py', 'test_nodes.py::test_case'], 'cannot combine a whole suite'),
+    (['test_nodes.py::'], 'invalid pytest node selector'),
+])
+def test_node_selection_rejects_empty_or_overlapping_whole_suite(portable, names, reason):
+    result, _ = portable({'test_nodes.py': 'def test_case(): pass'}, '--list',
+                         *(value for name in names for value in ('--suite', name)))
+    assert result.returncode == 2 and reason in result.stderr
+
+
+@pytest.mark.parametrize('node', [False, True])
+def test_case_shards_partition_all_collected_cases_and_keep_failures(portable, node):
     filename = 'test_sharded.py'
     source = """import pytest
 @pytest.mark.parametrize('value', range(7))
 def test_value(value):
     assert value != 4
 """
+    if node:
+        source += '\ndef test_unselected(): assert False\n'
+    requested = filename + ('::test_value' if node else '')
     observed = set()
     for shard in range(1, 4):
-        result, output = portable({filename: source}, '--suite', filename,
+        result, output = portable({filename: source}, '--suite', requested,
                                   '--case-shard', f'{shard}/3')
         data = json.loads((output / 'summary.json').read_text())
         entry, = data['suites']

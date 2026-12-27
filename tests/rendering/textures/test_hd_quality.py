@@ -9,6 +9,7 @@ import shlex
 import struct
 import subprocess
 import unittest
+from unittest import mock
 
 from PIL import Image
 import numpy as np
@@ -51,6 +52,7 @@ class HDQuality(unittest.TestCase):
         output = self.out / 'decoded.rgba'
         subprocess.run([self.binary, path, output], cwd=self.out, check=True, timeout=60)
         cpu = output.read_bytes()
+        self.assertEqual(len(cpu), len(reference), "decoded RGBA extent")
         a = np.frombuffer(cpu, np.uint8).astype(np.int16).reshape(-1, 4)
         b = np.frombuffer(reference, np.uint8).astype(np.int16).reshape(-1, 4)
         error = np.abs(a-b)
@@ -63,6 +65,18 @@ class HDQuality(unittest.TestCase):
         print(json.dumps(receipt, sort_keys=True))
         self.assertEqual(receipt['different_pixels'], 0, receipt)
         return receipt
+
+    def test_truncated_uniform_pixels_fail_extent(self):
+        source = dds(4, 4, b'DXT1', struct.pack('<HHI', 0xffff, 0xffff, 0))
+        path = self.out / 'uniform.dds'
+        path.write_bytes(source)
+
+        def truncated(command, **kwargs):
+            command[-1].write_bytes(bytes((255, 255, 255, 255)))
+
+        with mock.patch.object(subprocess, 'run', side_effect=truncated):
+            with self.assertRaisesRegex(AssertionError, 'decoded RGBA extent'):
+                self.compare(path, source)
 
     def test_independent_bc1_bc2_bc3_reference(self):
         # Endpoints both orders, all selectors incl. BC3 cross-word indices;

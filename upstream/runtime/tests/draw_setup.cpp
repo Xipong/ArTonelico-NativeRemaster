@@ -246,8 +246,10 @@ template <bool kVector>
         int box[4];
         const bool ok = kVector ? ps::triangle(rec, box, queue, 0x8000, 0x8000, 1.0f, full, full, false, true)
                                 : scalar_triangle(rec, box, queue, 0x8000, 0x8000, 1.0f, full, full, false, true);
-        if (ok) out[i & 4095]=rec;
-        sum += static_cast<std::uint32_t>(box[0]);
+        if (ok) {
+            out[i & 4095]=rec;
+            sum += static_cast<std::uint32_t>(box[0]);
+        }
     }
     const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / n;
     if (sum == 1) std::printf(" ");

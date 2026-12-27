@@ -11,9 +11,11 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import build_native_labels as labels
+from artonelico_resources import file_digest
 
 
 class NativeLabelTests(unittest.TestCase):
@@ -61,6 +63,16 @@ class NativeLabelTests(unittest.TestCase):
                              dict(removed_dds=11, converted_dds=11, unused_dds=0, remaining_dds=8))
             self.assertEqual(json.loads((foreign/manifest.name).read_text())['textures'], rows[11:])
             manifest.write_text(json.dumps(document))
+            # Mutate the copied bytes at publication instead of the original
+            # input; validating the old file alone would falsely admit this.
+            copyfile = labels.shutil.copyfile
+            def changed_copy(old, new):
+                copyfile(old, new)
+                new.write_bytes(body[::-1])
+            with patch.object(labels.shutil, 'copyfile', side_effect=changed_copy):
+                with self.assertRaisesRegex(ValueError, 'localized artwork payload mismatch'):
+                    labels.remaining_locale(source, root/'changed-copy', elf_sha)
+            self.assertFalse((root/'changed-copy').exists())
             (source/rows[-1]['path']).write_bytes(body[::-1])
             invalid = root/'invalid'
             with self.assertRaisesRegex(ValueError, 'localized artwork payload mismatch'):
@@ -114,7 +126,7 @@ class NativeLabelTests(unittest.TestCase):
         elf=Path(os.environ.get('AT1_ELF',ROOT/'game-data/boot.elf'))
         if not rpk or not elf.is_file():
             self.skipTest('exact read-only ELF/RPK required')
-        inputs={Path(path):hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        inputs={Path(path):file_digest(Path(path))
                 for path in (recipes,rpk,elf)}
         with tempfile.TemporaryDirectory() as directory:
             output=Path(directory)/'labels.at1labels'
@@ -122,6 +134,6 @@ class NativeLabelTests(unittest.TestCase):
             self.assertEqual(report['count'],len(labels.profile()[0]['labels']))
             self.assertTrue(all(row['fit'] for row in report['labels']))
             self.assertTrue(output.is_file())
-        self.assertEqual(inputs,{path:hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs})
+        self.assertEqual(inputs,{path:file_digest(Path(path)) for path in inputs})
 
 if __name__ == '__main__': unittest.main()

@@ -78,7 +78,7 @@ def retail():
     def read(address, fmt):
         return struct.unpack(fmt, image.read(address, struct.calcsize(fmt)))
 
-    return data, ui.load_segments(data), read
+    return data, image, read
 
 
 @pytest.fixture(scope='module')
@@ -116,7 +116,7 @@ def compiled_rows(authored, data, offsets):
 
 
 def assert_source_pointer(retail, off, size, upper, lower, *, same_destination=False):
-    _, segments, read = retail
+    _, image, read = retail
     high, = read(upper, '<I')
     low, = read(lower, '<I')
     assert high >> 26 == 15 and low >> 26 == 9  # LUI, ADDIU
@@ -125,7 +125,7 @@ def assert_source_pointer(retail, off, size, upper, lower, *, same_destination=F
     if same_destination:
         assert (low >> 16) & 31 == register
     pointer = ((high & 0xffff) << 16) + (low & 0x7fff) - (low & 0x8000)
-    assert pointer == ui.guest_address(segments, off, size)
+    assert pointer == image.address(off, size)
 
 
 def test_visible_source_copies_have_their_own_translations(authored):
@@ -138,7 +138,7 @@ def test_visible_source_copies_have_their_own_translations(authored):
 
 
 def test_crafting_static_prompt_families_use_the_campaign_package(authored, retail):
-    data, segments, _ = retail
+    data, image, _ = retail
     # Four nine-entry retail prompt groups: the default speaker and three
     # character voices. Formatted messages use a different producer path.
     active = set()
@@ -146,7 +146,7 @@ def test_crafting_static_prompt_families_use_the_campaign_package(authored, reta
         pointer, = struct.unpack_from('<I', data, pos)
         offset, = [
             file_start + pointer - va
-            for file_start, va, size, _ in segments
+            for file_start, va, size in image.segments
             if va <= pointer < va + size
         ]
         end = data.index(0, offset)
@@ -155,16 +155,138 @@ def test_crafting_static_prompt_families_use_the_campaign_package(authored, reta
             active.add(offset)
     assert len(active) == 27
     active.update((0x9609e8, 0x960a88, 0x960aa8, 0x960ac8, 0x960ae0))
+    # The actual decision selector expands the stock action plates and
+    # installs the three options through this shared source constructor.
+    assert struct.unpack_from('<4I', data, 0x314c94 - 0xff000) == (
+        0x240f0157, 0xacaf0010, 0xacaf0040, 0xacaf0070)
+    for address, lower in ((0x314cb8, 0xfaa8), (0x314ccc, 0xfac8), (0x314ce0, 0xfae0)):
+        assert struct.unpack_from('<2I', data, address - 0xff000) == (0x3c0f00a6, 0x25ef0000|lower)
+
     rows, _ = compiled_rows(authored, data, active)
     for source, target in rows.values():
         assert source != target
 
 
+def test_later_crafting_prompt_sources_and_crystal_table(authored, retail):
+    data, image, read = retail
+    prompts = {
+        0xa5fc10: [(0x315cf0, 0x315cf8)],
+        0xa5fc48: [(0x3166e4, 0x3166ec)],
+        0xa5fc60: [(0x316d9c, 0x316da4)],
+        0xa5fcc0: [(0x317bcc, 0x317bd4), (0x318004, 0x31800c)],
+        0xa5fd08: [(0x3180d0, 0x3180d8), (0x318134, 0x31813c)],
+        0xa5fd50: [(0x318220, 0x318228)],
+        0xa5fd98: [(0x318b0c, 0x318b14)],
+    }
+    for source, edges in prompts.items():
+        for hi, lo in edges:
+            assert read(hi, '<I')[0] == 0x3c0500a6
+            assert read(lo, '<I')[0] == 0x24a50000 | (source & 65535)
+            assert read(hi+4, '<I')[0] == 0x0c000000 | (0x2c5554 // 4)
+    descriptions = {read(0x7056c8+i*68+64,'<I')[0]-0xff000 for i in range(340)}
+    assert len(descriptions) == 335
+    rows, _ = compiled_rows(authored, data, descriptions | {p-0xff000 for p in prompts})
+    for source,target in rows.values():
+        assert source != target
+
+
+def test_song_and_item_prompts_keep_their_retail_controls(authored, retail):
+    data, _, read = retail
+    prompts = {
+        0x92e5e0: ('Выберите песню', 'IM06', (0x2c8928,)),
+        0x92e770: ('Применить ко всем', 'IM06', (0x2cc2b4, 0x2cc428)),
+        0x92e7b8: ('Выберите множитель', 'IM05', (0x2cc4a0,)),
+    }
+    rows, _ = compiled_rows(authored, data, prompts.keys())
+    for off, (title, direction, calls) in prompts.items():
+        original, _ = rows[off]
+        assert ui.tokens(original[:-1].decode('cp932')) == [direction, 'IM00', 'IM01']
+        assert authored['targets'][key(off)]['parts'] == [
+            title.ljust(23, '\u3000') + 'Выбор', '\u3000Подтвердить', '\u3000Назад', '']
+        for pc in calls:
+            assert_source_pointer(retail, off, len(original), pc - 4, pc + 4, same_destination=True)
+            assert read(pc, '<I') == (0x0c000000 | (0x2c5554 >> 2),)
+            assert read(pc + 4, '<I')[0] >> 16 == 0x24a5  # A1 in the delay slot
+
+
+def test_popup_sources_and_procurement_offers(authored, retail):
+    data, _, read = retail
+    # The equipment questions go through mode 7. The song menu passes a
+    # separate copy of the same question straight to the confirmation popup.
+    calls = {
+        0x92df98: [(0x2c51cc, 0x2c51e8, 0x13f3c0)],
+        0x92e800: [(0x2cc5a4, 0x2cc5bc, 0x13f3c0)],
+        0x93d380: [(0x2dabc4, 0x2dabdc, 0x13f3c0)],
+        0x93fc08: [(0x2e3840, 0x2e3858, 0x13f3c0)],
+        0x940560: [(0x2ecb8c, 0x2ecba4, 0x13f3c0), (0x2ed3f4, 0x2ed40c, 0x13f3c0)],
+        0x940590: [(0x2edef0, 0x2edf08, 0x13f3c0)],
+        0x942680: [(0x30ef70, 0x30ef7c, 0x13cc38), (0x30f4e0, 0x30f4ec, 0x13cc38)],
+        0x942788: [(0x30ff14, 0x30ff38, 0x13cc38)],
+        0x9427f0: [(0x30ff2c, 0x30ff38, 0x13cc38)],
+        0x942958: [(0x312074, 0x31208c, 0x13f3e4)],
+    }
+    rows, _ = compiled_rows(authored, data, calls.keys())
+    for off, sites in calls.items():
+        for lower, pc, consumer in sites:
+            assert_source_pointer(retail, off, len(rows[off][0]), lower - 4, lower, same_destination=True)
+            assert read(pc, '<I') == (0x0c000000 | (consumer >> 2),)
+    assert rows[0x942788] == rows[0x942958]
+
+    offers = [0x93d538, 0x93d590, 0x93d5e0, 0x93d630]
+    assert read(0x896f28, '<4I') == tuple(off + 0xff000 for off in offers)
+    targets = {key(off): authored['targets'][key(off)] for off in offers}
+    catalog = campaign.ui_catalog(data, {**authored, 'targets': targets})
+    _, report = ui.compile_package(data, catalog)
+    assert report['procurement_templates'] == 4 and report['deferred_templates'] == 0
+    for off, record in zip(offers, catalog['records'], strict=True):
+        assert ui.tokens(record['ru']) == ['%s', 'CR']
+        with pytest.raises(ValueError, match='unbound UI printf template slots'):
+            ui.template_slots(off, ['CR'])
+
+
+def test_campaign_item_use_operands_and_salon_prices(authored, retail):
+    data, _, read = retail
+    fmt = 0x92e128
+    uses = {0x92e158, 0x92e168, 0x92e178, 0x97a4c0, 0x97a4c8, 0x97a4d0}
+    prices = {0x93ee00, 0x93efd0, 0x93f1c8, 0x93f3d0}
+    assert read(0x890f04, '<I') == (fmt + 0xff000,)
+    assert read(0x2c5a9c, '<I') == (0x0c000000 | (0x3d6918 >> 2),)
+    assert read(0x896e4a, '<2H') == (119, 191)
+    for operands in (uses, uses - {0x92e158}, set()):
+        targets = {key(i): authored['targets'][key(i)] for i in operands | prices | {fmt}}
+        catalog = campaign.ui_catalog(data, {**authored, 'targets': targets})
+        _, report = ui.compile_package(data, catalog)
+        assert report['direct_candidates'] == len(operands)
+        assert report['salon_price_templates'] == 4
+        assert report.get('item_category_templates', 0) == int(operands == uses)
+        assert report['deferred_templates'] == int(operands != uses)
+
+
+def test_learned_skill_list_keeps_slots_and_newlines(authored, retail):
+    data, _, read = retail
+    expected = {
+        0x941860: ('«%s»CR', 0x3089c0),
+        0x941870: ('%s«%s»CR', 0x3089f4),
+        0x941880: ('%s — новые навыкиCR%s', 0x308a34),
+    }
+    targets = {key(off): authored['targets'][key(off)] for off in expected}
+    catalog = campaign.ui_catalog(data, {**authored, 'targets': targets})
+    _, report = ui.compile_package(data, catalog)
+    assert report['learned_skill_templates'] == 3 and report['deferred_templates'] == 0
+    for row in catalog['records']:
+        off = int(row['offset_hex'], 16)
+        translated, pc = expected[off]
+        assert row['ru'] == translated
+        assert read(pc, '<I') == (0x0c000000 | (0x3d6918 >> 2),)
+        with pytest.raises(ValueError, match='unbound UI printf template slots'):
+            ui.template_slots(off, ui.tokens(translated.replace('%s', '', 1)))
+
+
 def test_rest_message_uses_the_embedded_dialogue_source(authored, retail):
-    data, segments, read = retail
+    data, image, read = retail
     offset = 0x93a438
     original = '『ＨＰ、ＭＰが全快した！』'
-    source = ui.guest_address(segments, offset, len(original.encode('cp932')) + 1)
+    source = image.address(offset, len(original.encode('cp932')) + 1)
     # The message operand belongs to this retail rest script. An identical
     # spelling elsewhere in the image would be a different dialogue source.
     assert read(0x8949d0, '<3I') == (0x0001ffff, source, 0x7ffff02b)
@@ -211,7 +333,7 @@ def test_skill_editorial_groups_are_short_and_mechanics_read_naturally(authored,
 
 
 def test_pr56_equipment_formation_and_enemy_text_has_explicit_retail_rows(authored, retail):
-    data, segments, read = retail
+    data, image, read = retail
     footers = {0x92de00: 0x2c2b68, 0x92e508: 0x2c8440, 0x92e598: 0x2c880c,
                0x942580: 0x30deb0, 0x9425b0: 0x30e644, 0x9426d0: 0x30f2c0,
                0x942720: 0x30fa64, 0x942758: 0x30fca0, 0x942868: 0x310194,
@@ -235,7 +357,7 @@ def test_pr56_equipment_formation_and_enemy_text_has_explicit_retail_rows(author
         high, setter, low = read(pc, '<3I')
         assert high >> 16 == 0x3c05 and setter == 0x0c0b1555 and low >> 16 == 0x24a5
         addr = ((high & 0xffff) << 16) + (low & 0x7fff) - (low & 0x8000)
-        assert addr == ui.guest_address(segments, off, 1)
+        assert addr == image.address(off, 1)
         source = data[off:data.index(b'\0', off)].decode('cp932')
         controls = ui.tokens(source)
         assert controls[-2:] == ['IM00', 'IM01']
@@ -247,13 +369,13 @@ def test_pr56_equipment_formation_and_enemy_text_has_explicit_retail_rows(author
         assert parts[-3:] == ['　Подтвердить', '　Назад', '']
         expected[off] = source, ''.join(p+t for p, t in zip(parts, [*controls, ''], strict=True))
     for off, field in names.items():
-        assert read(field, '<I') == (ui.guest_address(segments, off, 7),)
+        assert read(field, '<I') == (image.address(off, 7),)
         expected[off] = 'にょ？', 'Нё?'
     compiled_rows(authored, data, expected)
 
 
 def test_cards_and_equipment_labels_keep_their_retail_source_identity(authored, retail):
-    data, segments, read = retail
+    data, image, read = retail
     expected = {
         # Cards item use effect and monster appearance/trophy headings.
         0x92e230: ('使用効果', 'Эффект', [(0x2c5f44, 0x2c5f50)]),
@@ -266,6 +388,8 @@ def test_cards_and_equipment_labels_keep_their_retail_source_identity(authored, 
         0x960c08: ('いいえ', 'Нет', [(0x315a2c, 0x315a30)]),
         # Status wardrobe and crafting detail widgets.
         0x960da8: ('コスチューム', 'Костюмы', [(0x319be0, 0x319be4)]),
+        0x960e90: ('詠唱を止める', 'Прервать пение', [(0x31c128, 0x31c12c)]),
+        0x940188: ('売却価格', 'Цена', [(0x2e6874, 0x2e6878)]),
         0x960eb0: ('始めは歌わない', 'Не петь в начале', [(0x31c54c, 0x31c550)]),
         0x960f08: ('グラスノ結晶', 'Кристалл грасно', [(0x31f530, 0x31f534)]),
         0x960f28: ('新しいアイテム', 'Новый предмет', [(0x31fe48, 0x31fe4c)]),
@@ -289,7 +413,8 @@ def test_cards_and_equipment_labels_keep_their_retail_source_identity(authored, 
         (0x2c6360, 0x11e3d4), (0x2c7dc0, 0x11e3d4), (0x11e4e0, 0x119060),
         (0x30ea90, 0x2bebb8), (0x30f0dc, 0x2bebb8), (0x315a54, 0x2bebb8),
         (0x2bedb8, 0x11e274), (0x11e2a8, 0x11e0ec), (0x2bedec, 0x119060),
-        (0x31c61c, 0x142ca8), (0x142400, 0x11e274), (0x1425f4, 0x1163b0),
+        (0x31c448, 0x142ca8), (0x31c61c, 0x142ca8), (0x2e6c78, 0x142ca8),
+        (0x142400, 0x11e274), (0x1425f4, 0x1163b0),
         (0x31f6f4, 0x119060), (0x31ff24, 0x1163b0),
         (0x119074, 0x1163b0), (0x1163ec, 0x116588), (0x117638, 0x13233c),
     ):
@@ -305,21 +430,21 @@ def test_battle_skill_description_and_hp_label_source_rows(authored, retail, ski
         0x9622d0: ('回復スキル', 'Лечение'),
         0x9622e0: ('消費ＨＰ', 'Цена HP'),
     }
-    data, segments, read = retail
+    data, image, read = retail
     compiled_rows(authored, data, expected)
     for offset, (_, translated) in expected.items():
         assert authored['targets'][key(offset)]['parts'] == [translated]
     # Three branches of the Skill-card constructor replace the descriptor's
     # source pointer before the list draw; the HP value lives in the next row.
     label_slot = 0x435f90 + 11 * 48 + 24
-    assert read(label_slot, '<I') == (ui.guest_address(segments, 0x84e7a8, 1),)
+    assert read(label_slot, '<I') == (image.address(0x84e7a8, 1),)
     for off, pc, store in ((0x9622c0, 0x32a12c, 0x32a138),
                            (0x9622d0, 0x32a13c, 0x32a148),
                            (0x9622e0, 0x32a164, 0x32a16c)):
         high, low = read(pc, '<2I')
         assert high >> 16 == 0x3c0f and low >> 16 == 0x25ef
         immediate, = struct.unpack('<h', struct.pack('<H', low & 0xffff))
-        assert ((high & 0xffff) << 16) + immediate == ui.guest_address(segments, off, 1)
+        assert ((high & 0xffff) << 16) + immediate == image.address(off, 1)
         assert read(store, '<I') == ({0x32a138: 0xadcf0228, 0x32a148: 0xadcf61b8,
                                       0x32a16c: 0xae0f0228}[store],)
     assert read(0x32a174, '<I') == (0x0c061042,)  # read cost, not a text renderer
@@ -329,7 +454,7 @@ def test_battle_skill_description_and_hp_label_source_rows(authored, retail, ski
     # initializer sets 9 columns and a 6 px gap, independently of the text.
     assert read(0x1cf51c, '<I') == (0x0c0ca804,)
     assert read(0x32a090, '<I') == (0x0c060f8f,) and read(0x183e40, '<I') == (0x8c820014,)
-    assert read(0x32a098, '<I') == (0xae020198,) and 0x435f90 + 0x198 == 0x436110 + 24
+    assert read(0x32a098, '<I') == (0xae020198,)
     assert read(0x329fc0, '<3I') == (0x3c0e0043, 0x240f0609, 0xadcf6120)
     assert read(0x436110 + 4, '<2h') == (13, 83)
     for off in skill_offsets:
@@ -406,7 +531,7 @@ def test_retail_producers_and_package_keep_exact_sources_and_back_icon(authored,
 
 def test_element_labels_leave_room_for_three_digit_values(authored, retail):
     ImageFont = pytest.importorskip('PIL.ImageFont')
-    _, segments, read = retail
+    _, image, read = retail
     profiles = json.loads((PROJECT / 'assets/fonts/profiles.json').read_bytes())
     profile = next(p for p in profiles['profiles'] if p['id'] == profiles['default_profile'])
     font_path = PROJECT / profile['file']
@@ -450,7 +575,7 @@ def test_element_labels_leave_room_for_three_digit_values(authored, retail):
         if candidate['id'] == 'pt-serif-caption':
             assert ink_right(authored['targets'][key(0x84e7a8)]['parts'][0], face) > available
 
-    source_map = {ui.guest_address(segments, off, 1): off for off in STATS}
+    source_map = {image.address(off, 1): off for off in STATS}
     # Status, equipment comparison, and its alternate page share the strings
     # but have different widget spacing and element order.
     for begin, end in ((0x41a240, 0x41a9c0), (0x423360, 0x423a20), (0x423f00, 0x424560)):
@@ -474,3 +599,107 @@ def test_element_labels_leave_room_for_three_digit_values(authored, retail):
             assert ink_right(STATS[off][1]) > available
             seen.add(off)
         assert seen == STATS.keys()
+
+
+def test_field_interaction_message_catalog_has_every_retail_reference(authored, retail):
+    data, image, read = retail
+    # The retail field interaction records share a contiguous static feedback
+    # pool, independent of EVD dialog and NPC/shop tables. Derive coverage from
+    # every descriptor pointer rather than pinning the one reported exit.
+    start = image.address(0x911ac0, 1)
+    end = image.address(0x912700, 1)
+    by_source = {}
+    for operand in range(0x7fbb00, 0x829520, 4):
+        pointer, = read(operand, '<I')
+        if start <= pointer <= end and not pointer % 8:
+            by_source.setdefault(pointer - start + 0x911ac0, []).append(operand)
+    assert len(by_source) == 72
+    assert sum(map(len, by_source.values())) == 186
+    assert len(by_source[0x912230]) == 8  # shared restriction from issue #498
+    rows, _ = compiled_rows(authored, data, by_source.keys())
+    for source, target in rows.values():
+        assert source != target
+        assert ui.tokens(source[:-1].decode('cp932')) == ui.tokens(target[:-1].decode('cp932'))
+    assert rows[0x912230][1] == ui.lower('Сейчас не время идти туда!', ui.font_pairs(data))
+
+
+def test_song_table_nonempty_battle_descriptions_have_authored_targets(authored, retail):
+    data, image, read = retail
+    # The original song accessors read each 0x90-byte record; the selected
+    # detail and bonus come from different pointers. Empty unused records
+    # are not translated just to satisfy a raw record-count assertion.
+    assert read(0x187e44, '<2I') == (0x03e00008, 0x8c820084)
+    assert read(0x187e54, '<2I') == (0x03e00008, 0x8c82008c)
+    members = set()
+    descriptions = 0
+    for index in range(105):
+        base = 0x70b118 + index * 0x90
+        for field in (0x84, 0x88, 0x8c):
+            pointer, = read(base + field, '<I')
+            offset = pointer - 0xff000
+            if not data[offset]:
+                continue
+            assert image.address(offset, 1) == pointer
+            members.add(offset)
+            if field == 0x84:
+                descriptions += 1
+    assert descriptions == 78 and 0x8bade8 in members
+    rows, _ = compiled_rows(authored, data, members)
+    # The longest all-element description must retain both effects and timing.
+    assert rows[0x8bd238][1] == ui.lower(
+        'Во время пения повышает устойчивость ко всем стихиям и добавляет к ударам урон от каждой из них.',
+        ui.font_pairs(data))
+
+
+def test_inventory_receipt_template_is_a_distinct_authenticated_owner(authored, retail):
+    data, image, read = retail
+    off = 0x92e0b0
+    assert read(0x2c52cc, '<7I') == (
+        0x0c0b6079, 0x85e47304, 0x0040302d, 0x03a0202d,
+        0x3c0500a3, 0x0c0f5a46, 0x24a5d0b0)
+    assert read(0x2c5324, '<8I') == (
+        0x03a0202d, 0x24050006, 0x2406ffff, 0x2407ffff,
+        0x24080032, 0x2409ffff, 0x0c04fcf0, 0x240a0001)
+    selected = {**authored, 'targets': {key(off): authored['targets'][key(off)]}}
+    payload, report = ui.compile_package(data, campaign.ui_catalog(data, selected))
+    assert report['inventory_receipt_templates'] == 1 and report['direct_candidates'] == 0
+    row, ns, nt, flags = ui.ROW.unpack_from(payload, 44)
+    assert row == off and flags == 1
+    assert payload[60:60+ns] == data[off:off+ns]
+    assert payload[60+ns:] == ui.lower('Получен предмет: «%s».', ui.font_pairs(data))
+    with pytest.raises(ValueError, match='unbound UI printf template slots'):
+        ui.template_slots(off, [])
+
+
+def test_field_literals_and_reward_slots(authored, retail):
+    data, _, read = retail
+    # The JP pickup says コール, but the next call credits the ordinary Leaf wallet.
+    assert read(0x19bf0c, '<I') == (0x0c000000 | (0x2bfcfc >> 2),)
+    assert authored['targets'][key(0x90c260)]['parts'] == ['Получено лифов: ', '.']
+    # Direct operands of the field message wrappers. Same-spelling sources
+    # at different addresses need independent bindings.
+    # Six messages go in register 9, two go through the A0 wrapper.
+    # In both cases the ADDIU completing the pointer is in the JAL delay slot.
+    literals = {
+        0x90c2e8: (0x19cd88, 0x19cd90), 0x90c308: (0x19cf1c, 0x19cf24),
+        0x90c328: (0x19cf40, 0x19cf48), 0x9115f8: (0x1c0450, 0x1c05c0),
+        0x911608: (0x1c04c0, 0x1c04c8), 0x924498: (0x1cbbe0, 0x1cbbe8),
+        0x940628: (0x2f04a0, 0x2f0668), 0x940638: (0x2f050c, 0x2f0514),
+    }
+    rows, _ = compiled_rows(authored, data, literals.keys())
+    for off, (upper, lower) in literals.items():
+        assert_source_pointer(retail, off, len(rows[off][0]), upper, lower, same_destination=True)
+        register = read(upper, '<I')[0] >> 16 & 31
+        consumer = {9: 0x19b14c, 4: 0x19b11c}[register]
+        assert read(lower - 4, '<I') == (0x0c000000 | (consumer >> 2),)
+    formats = {0x90c260: ['%d'], 0x90c278: ['%s'], 0x90c2b0: ['%s', '%s'],
+               0x90c2d0: ['%s'], 0x9115d8: ['%s', '%s'], 0x92e0b0: ['%s'],
+               0x93d700: ['%s']}
+    for off, slots in formats.items():
+        source = data[off:data.index(0, off)].decode('cp932')
+        assert ui.tokens(source) == slots
+        assert ui.template_slots(off, slots) == len(authored['targets'][key(off)]['parts']) - 1
+    for off, bad in [(0x90c260, ['%s']), (0x90c2d0, ['%d']), (0x9115d8, ['%s']),
+                     (0x90c260, ['%d', '%d'])]:
+        with pytest.raises(ValueError):
+            ui.template_slots(off, bad)

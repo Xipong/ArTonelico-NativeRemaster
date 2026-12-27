@@ -6,7 +6,7 @@ import pytest
 from aot_slices import pc_dispatch, pc_function, retarget_aot_calls
 from native_compilation_fixture import planned_sources
 from aot_stage import source_block
-from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
+from retail_render_probe import build_probe, check_case, retail_inputs
 
 
 @pytest.fixture(scope='module')
@@ -17,7 +17,6 @@ def cadence(tmp_path_factory):
     image = Path(elf).read_bytes()
     native = planned_sources(Path(raw), Path(elf), ('screen',), output=folder)
     translated = native['unit_0001.cpp']
-    original_wait = (Path(raw)/'unit_008F.cpp').read_text()
     translated_wait = native['unit_008F.cpp']
     for pc, owner in ((0x152dcc, 0x106b50), (0x1cf6b0, 0x106b50), (0x1cd008, 0x106b6c)):
         word = int.from_bytes(image[pc-0xff000:pc-0xff000+4], 'little')

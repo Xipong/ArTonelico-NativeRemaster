@@ -84,9 +84,10 @@ public:
     // untouched, while any completed uploads remain reusable cache entries.
     bool acquire(std::span<const effect_author::Image>, hse_source::Opacity,
                  std::span<std::shared_ptr<ImageMaterial>>);
-    // Reserve the whole active attachment set before allocation. Inactive
-    // surfaces stay warm only within the remaining budget. Callers retain
-    // Vulkan views when publishing work beyond the next resource transaction.
+    // Reserve the whole active attachment set and retire superseded cached
+    // extents before allocation. Inactive surfaces stay warm only within the
+    // remaining budget. Callers retain Vulkan views when publishing work
+    // beyond the next resource transaction.
     bool accepts_surfaces(std::span<const TextureExtent> sizes,
                           std::span<const TextureExtent> snapshots = {}) const noexcept {
         return surface_bytes(sizes,snapshots).has_value();

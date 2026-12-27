@@ -47,12 +47,18 @@ inline void publish_keyboard_page_icon(std::shared_ptr<const ::at1::native_ui::C
     std::lock_guard guard(detail::keyboard_page_ink_lock);
     detail::keyboard_page_ink.swap(ink);
 }
+// The native footer paints this compact alphabet, in one or two lines.
+// Share the admission rule with the desktop label producer: never publish a
+// keyboard legend that would fall back to an unrelated console icon.
+constexpr std::string_view keycap_alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-+./ *=[]\\#;'`,:";
+constexpr bool keycap_text(std::string_view key) {
+    return !key.empty() && key.size()<=7 &&
+        key.find_first_not_of(keycap_alphabet)==key.npos;
+}
 constexpr std::uint64_t title_key(std::string_view key) {
-    if (key.size()>8) return 0;
+    if (key.size()>8 || key.find_first_not_of(keycap_alphabet)!=key.npos) return 0;
     std::uint64_t packed=0;
     for (unsigned char ch:key) {
-        if (!((ch>='A' && ch<='Z') || (ch>='0' && ch<='9') || ch==' ' || ch=='-' || ch=='+' || ch=='/'))
-            return 0;
         packed=(packed<<8)|ch;
     }
     return packed;

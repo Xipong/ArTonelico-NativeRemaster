@@ -100,10 +100,42 @@ void verify_source_environment_during_input_dispatch() {
            !snapshot.widescreen && snapshot.viewport_revision==99 && snapshot.drawable_height==960);
 }
 
+void verify_action_replacement(float scale) {
+    // The host may have routed the click already, or it may still be waiting
+    // in the ordered dispatcher. Neither can apply to a different action map.
+    for (bool deferred : {false,true}) for (unsigned change=0; change<3; ++change) {
+        PointerBridge bridge;
+        bridge.publish_environment({true,true,scale<1.f,1});
+        const auto first=picture(11,111,7,scale);
+        const auto x=int(first->bounds[0].left+20), y=int(first->bounds[0].top+20);
+        bridge.shown_scene(0,11,{},first);
+        bridge.publish(menu(99,11),first);
+        PointerDispatch click;
+        bridge.set_event_sink([&](const PointerDispatch &event) {click=event;});
+        bridge.click(11,x,y,false);
+        assert(click.command.frame==11);
+        if (!deferred) assert(bridge.submit(click,11));
+        auto next=std::make_shared<PresentedGeometry>(*first);
+        ++next->identity.source;
+        ++next->identity.serial;
+        ++next->image;
+        if (change==1) ++next->actions_revision;
+        if (change==2) ++next->bounds[0].left;
+        bridge.shown_scene(0,12,{},next);
+        bridge.publish(menu(99,12),next);
+        if (deferred) assert(bridge.submit(click,12)==(change==0));
+        PointerCommand command{};
+        assert(bridge.take(12,99,command)==(change==0));
+        bridge.set_event_sink({});
+        expect_click(bridge,12,99,12,next);
+    }
+}
+
 int main() {
     verify_display_publication_during_retirement();
     verify_source_environment_during_input_dispatch();
     for (float scale : {1.f, .8333333f, .75f, .5714286f}) {
+        verify_action_replacement(scale);
         PointerBridge bridge;
         HostEnvironment environment{};
         environment.published = environment.focused = true;

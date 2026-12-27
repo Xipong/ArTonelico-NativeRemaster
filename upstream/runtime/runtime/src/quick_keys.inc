@@ -85,22 +85,9 @@ fs::path states_dir(const WideQuickProfile *profile=nullptr) {
 }
 fs::path reports_dir() { return base_dir() / "reports"; }
 
-std::string stamp() {
-    const std::time_t t = std::time(nullptr);
-    std::tm local{};
-#ifdef _WIN32
-    localtime_s(&local, &t);
-#else
-    localtime_r(&t, &local);
-#endif
+std::string frame_text(std::uint64_t frame) {
     char text[32];
-    std::strftime(text, sizeof text, "%Y-%m-%d_%H-%M-%S", &local);
-    return text;
-}
-
-std::string frame_text() {
-    char text[32];
-    std::snprintf(text, sizeof text, "f%06llu", static_cast<unsigned long long>(g_frames));
+    std::snprintf(text, sizeof text, "f%06llu", static_cast<unsigned long long>(frame));
     return text;
 }
 
@@ -302,7 +289,7 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
     header += "game-data " + g_options.game_data_dir + "\n";
     if (state.empty()) header += "start power-on frame 0\n";
     else header += "start state " + os::utf8(state.filename()) + " frame " + std::to_string(g_frames) + "\n";
-    header += "recorded " + stamp() + "\n";
+    header += "recorded " + os::local_file_stamp() + "\n";
     if (g_options.rtc_epoch) header += "rtc " + std::to_string(g_options.rtc_epoch) + "\n";
     const char *card_line = "card none\n";
     if (!g_options.memcard_path.empty()) {
@@ -472,7 +459,7 @@ void record_run_start() {
     }
     if (!g_options.auto_record) return;
     prune_runs();
-    record_start(states_dir() / ("run_" + stamp() + "_" + frame_text() + ".inputs"), os::path(g_options.load_state_path), CardAt::own);
+    record_start(states_dir() / ("run_" + os::local_file_stamp() + "_" + frame_text(g_frames) + ".inputs"), os::path(g_options.load_state_path), CardAt::own);
 }
 
 // A recording belongs to a state: <state>.inputs. The one before it (the attempt that ended with a quick load) is kept as <state>.prev.inputs.
@@ -579,7 +566,7 @@ void save(const WideQuickProfile *profile) {
         return;
     case Serialized::done: break;
     }
-    const std::string name = unique_name(dir, "quick_" + stamp() + "_" + frame_text());
+    const std::string name = unique_name(dir, "quick_" + os::local_file_stamp() + "_" + frame_text(g_frames));
     std::vector<std::uint8_t> card;
     const bool has_card = memory_card_image(card, true);
     const fs::path file = dir / (name + ".state");
@@ -795,7 +782,7 @@ std::string pick_lines(const std::string &text, std::initializer_list<const char
     return out;
 }
 
-std::string report_info(bool emergency, const fs::path &dir, bool has_state, bool has_card, bool has_picture, std::size_t state_bytes) {
+std::string report_info(std::uint64_t frame, bool emergency, const fs::path &dir, bool has_state, bool has_card, bool has_picture, std::size_t state_bytes) {
     std::string t;
     const auto add = [&](const std::string &label, const std::string &value) {
         t += label;
@@ -803,9 +790,9 @@ std::string report_info(bool emergency, const fs::path &dir, bool has_state, boo
         t += value + "\n";
     };
     t += "Problem report of ps2run (pressed F9 in the game window)\n\n";
-    add("written:", stamp() + " (local time)");
+    add("written:", os::local_file_stamp() + " (local time)");
     const double fps_target = g_options.pal ? 50.0 : 60.0;
-    add("frame:", std::to_string(g_frames) + " (about " + minutes_text(static_cast<double>(g_frames) / fps_target) + " of game time)");
+    add("frame:", std::to_string(frame) + " (about " + minutes_text(static_cast<double>(frame) / fps_target) + " of game time)");
     add("time since start:", minutes_text(std::chrono::duration<double>(Clock::now() - g_started).count()));
     char speed[200];
     double ago = 0.0;
@@ -849,7 +836,8 @@ void report(bool emergency) {
             std::fprintf(stderr, "[keys] the report has no save state: %s\n", why.c_str());
         }
     }
-    const fs::path dir = reports_dir() / (stamp() + "_" + frame_text() + (emergency ? "_noanswer" : ""));
+    const auto report_frame = frames_run();
+    const fs::path dir = reports_dir() / (os::local_file_stamp() + "_" + frame_text(report_frame) + (emergency ? "_noanswer" : ""));
     std::error_code error;
     fs::create_directories(dir, error);
     if (error) {
@@ -879,7 +867,7 @@ void report(bool emergency) {
         inputs_error = g_rec.error;
     }
     std::string log = g_options.recent_log ? g_options.recent_log(kReportLines) : std::string("(the log was not captured in this run)\n");
-    std::string info = report_info(emergency, dir, has_state, has_card, has_picture, state.size());
+    std::string info = report_info(report_frame, emergency, dir, has_state, has_card, has_picture, state.size());
     if (!inputs_error.empty()) info += "\nInput recording: " + inputs_error + "\n";
     if (!worker().post([dir, state = std::move(state), card = std::move(card), pixels = std::move(pixels), w, h,
                         log = std::move(log), info = std::move(info), has_state, has_card, has_picture,

@@ -53,6 +53,14 @@ def compile_retail_overlay(catalog, overlay):
         return blob
 
 
+def grayscale_png(width, height, pixels):
+    def chunk(tag, data):
+        return struct.pack('>I', len(data))+tag+data+struct.pack('>I', zlib.crc32(tag+data))
+    scanlines = b''.join(b'\0'+pixels[y*width:(y+1)*width] for y in range(height))
+    return (b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR', struct.pack('>2I5B',width,height,8,0,0,0,0))
+            +chunk(b'IDAT',zlib.compress(scanlines))+chunk(b'IEND',b''))
+
+
 def command(args, **kwargs):
     r = subprocess.run([str(a) for a in args], text=True, capture_output=True, timeout=240, **kwargs)
     if r.returncode:
@@ -576,15 +584,15 @@ class NativeOverlayTests(unittest.TestCase):
         with self.assertRaises((ValueError, ar.FormatError)):
             compile_retail_overlay(self.catalog, overlay)
 
-    def test_multiple_targets_and_choices_rejected(self):
+    def test_unchanged_ordinary_choice_does_not_add_overlay_entries(self):
+        row = next(r for r in self.catalog['records']
+                   if r['kind']=='choice' and not comp.choice_literal(bytes.fromhex(r['raw_hex'])))
         overlay = copy.deepcopy(self.overlay)
-        row = next(r for r in self.catalog['records'] if r['kind']=='choice')
         overlay['targets'] = {row['id']: {'source_sha256': row['source_sha256'], 'segments': row['segments']}}
-        with self.assertRaisesRegex(ValueError, 'dialogue'):
-            compile_retail_overlay(self.catalog, overlay)
+        empty = dict(self.overlay, targets={})
+        self.assertEqual(compile_retail_overlay(self.catalog, overlay), compile_retail_overlay(self.catalog, empty))
         overlay['targets'].update(copy.deepcopy(self.overlay['targets']))
-        with self.assertRaisesRegex(ValueError, 'dialogue'):
-            compile_retail_overlay(self.catalog, overlay)
+        self.assertEqual(compile_retail_overlay(self.catalog, overlay), self.package)
 
     def test_expansion_ascii_newlines_and_boundaries(self):
         source = [{'kind':'text','text':'親父'}]
@@ -772,12 +780,7 @@ class NativeOverlayTests(unittest.TestCase):
                     value = ((tile[y*12+x//2]>>((x%2)*4))&15)*17
                     pixels[(y+4)*width+left+x] = max(pixels[(y+4)*width+left+x],value)
             pen += advance
-        def chunk(tag,data):
-            return struct.pack('>I',len(data))+tag+data+struct.pack('>I',zlib.crc32(tag+data))
-        scanlines = b''.join(b'\0'+pixels[y*width:(y+1)*width] for y in range(height))
-        png = (b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>2I5B',width,height,8,0,0,0,0))
-               +chunk(b'IDAT',zlib.compress(scanlines))+chunk(b'IEND',b''))
-        (self.out/'virtual-smoke.png').write_bytes(png)
+        (self.out/'virtual-smoke.png').write_bytes(grayscale_png(width,height,pixels))
         receipt = {'scope':'actual-no-window-Windows-GDI-virtual-ASCII-not-game',
                    'font_profile':profile,'font_pairs':len(self.font),'virtual_collisions':0,
                    'package_sha256':hashlib.sha256(self.package).hexdigest(),
@@ -809,12 +812,7 @@ class NativeOverlayTests(unittest.TestCase):
         self.assertTrue(pgm.startswith(b'P5\n308 168\n255\n'))
         pixels = pgm[len(b'P5\n308 168\n255\n'):]
         self.assertEqual(len(pixels), 308*168)
-        def chunk(tag, data):
-            return struct.pack('>I', len(data))+tag+data+struct.pack('>I', zlib.crc32(tag+data))
-        scanlines = b''.join(b'\0'+pixels[y*308:(y+1)*308] for y in range(168))
-        png = (b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR', struct.pack('>2I5B',308,168,8,0,0,0,0))
-               +chunk(b'IDAT', zlib.compress(scanlines))+chunk(b'IEND',b''))
-        (self.out/'russian-66.png').write_bytes(png)
+        (self.out/'russian-66.png').write_bytes(grayscale_png(308,168,pixels))
         for c in comp.RUSSIAN:
             self.assertIn(f'{ord(c):x}:{c.encode("cp932").hex()}', r.stdout)
         for field,value in ((1,'M PLUS Rounded 1c'),(2,'400'),(3,'22'),(4,'0')):

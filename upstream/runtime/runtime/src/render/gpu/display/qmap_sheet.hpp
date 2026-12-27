@@ -3,6 +3,7 @@
 #include "../native_image_binding.hpp"
 #include "../qmap_alpha_support.hpp"
 #include <cmath>
+#include <optional>
 
 namespace ps2::renderer::gpu::detail {
 
@@ -25,6 +26,7 @@ class QmapSheets {
     struct Entry {
         Panel panel;
         Lease source;
+        scene_source::ImageSource image_key,palette_key;
         Receipt pixels,palette;
         bool solid{};
         std::uint64_t last{},previous{};
@@ -107,6 +109,29 @@ class QmapSheets {
         texture->images[0]=std::make_shared<Image>(Image{pixels->revision,w+2,h+2,0,pixels});
         return texture;
     }
+    static std::optional<Panel> panel(const hw::SceneWorldDraw &draw) {
+        const auto &d=draw.object;
+        const auto &s=draw.setup;
+        const auto &t=draw.native_image;
+        constexpr unsigned linear_fst=2u|16u|16384u;
+        if(!t || draw.replacement || draw.mip_policy || d.program || d.floor_plane_count ||
+           d.source.version!=scene_source::qmap_version || d.source.kind!=scene_source::qmap_rectangle ||
+           d.space!=scene_source::WorldSpace::billboard || d.panorama_edge!=scene_source::PanoramaEdge::none ||
+           !d.atlas_cell || d.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
+           !d.geometry || d.geometry->topology!=scene_source::WorldTopology::rectangle ||
+           d.geometry->count!=2 || (s[0]&linear_fst)!=linear_fst ||
+           ((s[0]&8u) && ((s[7]>>12)&255u)!=0x44u) ||
+           ((s[7]>>24)&15u)!=5 || !t->palette || t->levels!=1 || t->palette_format ||
+           !t->images[0] || t->images[0]->format!=0x13 || !d.image_source || !d.palette_source)return {};
+        const auto w=t->width,h=t->height;
+        if(w<2 || h<2 || w>512 || h>512 || t->images[0]->width!=w || t->images[0]->height!=h ||
+           *d.atlas_cell!=std::array{0,0,int(w)-1,int(h)-1})return {};
+        const auto &a=d.geometry->vertex(0),&b=d.geometry->vertex(1);
+        if(a.uv[0]!=0 || a.uv[1]!=0 || b.uv[0]!=w || b.uv[1]!=h ||
+           a.local[0]>=b.local[0] || a.local[1]>=b.local[1])return {};
+        return Panel{d.instance,d.lifetime,d.source.camera.identity,d.anchor,d.billboard,a.local[0],a.local[1],b.local[0],b.local[1],
+                      a.local[2],b.local[2],d.tint,d.prim,d.fog};
+    }
 public:
     void prune() {
         std::erase_if(entries_,[](const Entry &e) {
@@ -116,27 +141,9 @@ public:
 
     void bind(hw::SceneWorldDraw &draw,hw::native_image::Registry &registry) {
         auto &d=draw.object;
+        if((d.resource&0xff00000000000000ull)!=scene_source::field_qmap_resource)return;
         auto &s=draw.setup;
         const auto &t=draw.native_image;
-        constexpr unsigned linear_fst=2u|16u|16384u;
-        if(!t || draw.replacement || draw.mip_policy || d.program || d.floor_plane_count ||
-           (d.resource&0xff00000000000000ull)!=scene_source::field_qmap_resource ||
-           d.source.version!=scene_source::qmap_version || d.source.kind!=scene_source::qmap_rectangle ||
-           d.space!=scene_source::WorldSpace::billboard || d.panorama_edge!=scene_source::PanoramaEdge::none ||
-           !d.atlas_cell || d.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
-           !d.geometry || d.geometry->topology!=scene_source::WorldTopology::rectangle ||
-           d.geometry->count!=2 || (s[0]&linear_fst)!=linear_fst ||
-           ((s[0]&8u) && ((s[7]>>12)&255u)!=0x44u) ||
-           ((s[7]>>24)&15u)!=5 || !t->palette || t->levels!=1 || t->palette_format ||
-           !t->images[0] || t->images[0]->format!=0x13 || !d.image_source || !d.palette_source)return;
-        const auto w=t->width,h=t->height;
-        if(w<2 || h<2 || w>512 || h>512 || t->images[0]->width!=w || t->images[0]->height!=h ||
-           *d.atlas_cell!=std::array{0,0,int(w)-1,int(h)-1})return;
-        const auto &a=d.geometry->vertex(0),&b=d.geometry->vertex(1);
-        if(a.uv[0]!=0 || a.uv[1]!=0 || b.uv[0]!=w || b.uv[1]!=h ||
-           a.local[0]>=b.local[0] || a.local[1]>=b.local[1])return;
-        const Panel p{d.instance,d.lifetime,d.source.camera.identity,d.anchor,d.billboard,a.local[0],a.local[1],b.local[0],b.local[1],
-                      a.local[2],b.local[2],d.tint,d.prim,d.fog};
         // A layer can publish every other field while a different one
         // is on screen in between. Remember this panel's own previous
         // publication, never an assumed tick rate or another layer's time.
@@ -145,20 +152,38 @@ public:
             frame_=d.frame;
             prune();
         }
-        auto it=std::ranges::find(entries_,p.instance,[](const Entry &e){return e.panel.instance;});
-        if(it==entries_.end()) {
-            if(entries_.size()<64) {
-                entries_.emplace_back();
-                it=entries_.end()-1;
-            } else {
-                it=std::ranges::min_element(entries_,{},&Entry::last);
-                if(it->last==d.frame)return;
-            }
+        auto it=std::ranges::find(entries_,d.instance,[](const Entry &e){return e.panel.instance;});
+        // An incompatible reuse supersedes the last picture of this instance
+        // even when its old image and palette are still resident.
+        const auto candidate=panel(draw);
+        if(!candidate) {
+            if(it!=entries_.end())entries_.erase(it);
+            return;
         }
-        if(it->panel.instance!=p.instance || it->panel.lifetime!=p.lifetime || it->source!=t || !it->pixels.current() || !it->palette.current()) {
+        const auto &p=*candidate;
+        const auto w=t->width,h=t->height;
+        // Distinct uploads can share an interned palette and texture lease.
+        // A receipt still belongs to the source key used by this publication.
+        if(it==entries_.end() || it->panel.lifetime!=p.lifetime || it->source!=t ||
+           it->image_key!=d.image_source || it->palette_key!=d.palette_source.image ||
+           !it->pixels.current() || !it->palette.current()) {
             const auto pixels=registry.observe(d.image_source),palette=registry.observe(d.palette_source.image);
-            if(pixels.image!=t->images[0] || !palette.image)return;
-            *it={p,t,pixels.receipt,palette.receipt,solid(t),d.frame,0,{},{}};
+            if(pixels.image!=t->images[0] || !palette.image) {
+                if(it!=entries_.end())entries_.erase(it);
+                return;
+            }
+            if(it==entries_.end()) {
+                if(entries_.size()<64) {
+                    entries_.emplace_back();
+                    it=entries_.end()-1;
+                } else {
+                    it=std::ranges::min_element(entries_,{},&Entry::last);
+                    if(it->last==d.frame)return;
+                }
+            }
+            // A new placement has no past. Frame zero is itself a valid sample.
+            *it={p,t,d.image_source,d.palette_source.image,pixels.receipt,palette.receipt,
+                 solid(t),d.frame,d.frame,{},{}};
         }
         it->panel=p;
         if(it->last!=d.frame){it->previous=it->last;it->last=d.frame;}

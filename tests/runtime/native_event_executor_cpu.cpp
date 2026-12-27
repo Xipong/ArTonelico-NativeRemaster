@@ -1,4 +1,5 @@
 #include "../fixtures/ram_probe.hpp"
+#include "../../native/at1_retail_elf.hpp"
 #include "../fixtures/ee_ram_only.hpp"
 #include "at1/event.hpp"
 #include "at1_event_state.hpp"
@@ -362,11 +363,11 @@ void init_overlays(bool installed) {
     std::memset(g_ram + context, 0, 23300);
     st8(0x1009000 - 25737, 0);
     st8(context + 1148, 1);
-    for (unsigned layer = 0; layer < 3; ++layer) {
+    if (!installed) for (unsigned layer = 0; layer < 3; ++layer) {
         auto cpu = make(source);
         set32(cpu.r[4], context + 836 + 48 * layer);
         cpu.pc = 0x130e74;
-        if (!installed) retail_wait::run(cpu);
+        retail_wait::run(cpu);
     }
     activate_overlay(installed, Layer::foreground, std::uint32_t(-40), 4, false);
     activate_overlay(installed, Layer::world, 50, 5, true);
@@ -437,6 +438,7 @@ int main(int argc, char **argv) {
     try {
         check(argc == 3, "missing retail ELF and installed event inputs");
         const auto elf = read(argv[1]);
+        check(elf.size() == ps2::RetailElf::file_size, "retail ELF extent");
         copy_to_ram(0x73abb0, elf.data() + 0x73abb0 - 0xff000, event::opcode_width_entries * 4);
         for (const auto [address, length] : {std::pair{0xa09cacu, 72u}, {0xa76f98u, 24u}, {0x94b1e0u, 252u}}) {
             copy_to_ram(address, elf.data() + address - 0xff000, length);

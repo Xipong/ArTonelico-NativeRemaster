@@ -30,10 +30,6 @@ inline std::int32_t sample_sum(std::int32_t prediction, std::uint32_t delta, std
     return std::bit_cast<std::int32_t>(std::uint32_t(prediction) + delta * scale);
 }
 
-struct DecodedBlock {
-    std::array<std::int16_t, 32> pcm;
-    History history;
-};
 inline History decode_block_into(std::span<const std::uint8_t,16> payload, std::uint16_t scale,
                                  Coefficients coefficients, History history, std::span<std::int16_t,32> out) {
     std::int32_t newest = history.newest, older = history.older;
@@ -51,10 +47,4 @@ inline History decode_block_into(std::span<const std::uint8_t,16> payload, std::
     return {static_cast<std::int16_t>(newest), static_cast<std::int16_t>(older)};
 }
 
-inline DecodedBlock decode_block(std::span<const std::uint8_t,16> payload, std::uint16_t scale,
-                                Coefficients coefficients, History history) {
-    DecodedBlock block;
-    block.history = decode_block_into(payload, scale, coefficients, history, block.pcm);
-    return block;
-}
 }

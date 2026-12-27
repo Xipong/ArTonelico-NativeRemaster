@@ -31,16 +31,6 @@ inline bool desktop_event(const SDL_Event &e) {
            e.type == SDL_MOUSEBUTTONUP || e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEWHEEL;
 }
 
-// Use the position attached to THIS event, never the later polled cursor.
-// The Vulkan window receives SDL client coordinates directly.
-inline bool mouse_event_position(const SDL_Event &e, SDL_Window *window, int &x, int &y) {
-    if (!window || event_window(e) != SDL_GetWindowID(window)) return false;
-    if (e.type == SDL_MOUSEMOTION) { x=e.motion.x; y=e.motion.y; }
-    else if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) { x=e.button.x; y=e.button.y; }
-    else if (e.type == SDL_MOUSEWHEEL) { x=e.wheel.mouseX; y=e.wheel.mouseY; }
-    else return false;
-    return true;
-}
 inline int wheel_vertical(const SDL_MouseWheelEvent &e) {
     // Preserve the detent count. A synthetic INT_MIN flipped event must not
     // overflow; normal SDL wheel values fit without saturation.

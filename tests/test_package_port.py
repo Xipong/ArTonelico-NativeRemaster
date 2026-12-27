@@ -129,7 +129,6 @@ class ExportTests(unittest.TestCase):
             self.native_receipt['generated'] = str(generated)
             self.native_receipt['native_compilation']['path'] = str(generated / port.COMPILATION_RECEIPT)
             json_put(self.nb, 'build-receipt.json', self.native_receipt)
-            self.complete_native_profile = True
             return
         self.project.mkdir()
         for name in port.READER_FILES:
@@ -207,10 +206,6 @@ class ExportTests(unittest.TestCase):
         return {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-vulkan',
                 'source_files': {name: port.digest(self.project / name)
                                  for name in port.HD_NATIVE_SOURCES}}
-
-    def hd_sources(self):
-        """The shared fixture already stages the complete current profile."""
-        self.assertTrue(self.complete_native_profile)
 
     def call(self, *extra, source=False, success=True):
         command = [sys.executable, '-B', str(PROJECT / 'tools/package_port.py'), '--source-only' if source else '--player',
@@ -540,7 +535,6 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(result['provenance']['personalized_ini_keys'], ['textures'])
 
     def test_personalized_native_hd_does_not_select_external_gs(self):
-        self.hd_sources()
         texture = put(self.root, 'private HD pack/SLUS-21445/replacements/do-not-copy.png', b'invented private HD pixels')
         textures = str(texture.parent)
         original = (self.project / 'config/launcher-defaults.ini').read_bytes()
@@ -615,7 +609,6 @@ class ExportTests(unittest.TestCase):
 
 
     def test_native_hd_archive_requires_xxhash_notice_even_if_manifest_rewritten(self):
-        self.hd_sources()
         for source in (True, False):
             with self.subTest(kind='source' if source else 'player'):
                 self.call(source=source)
@@ -626,7 +619,6 @@ class ExportTests(unittest.TestCase):
                 self.destination.unlink()
 
     def test_personalized_ini_rejects_newline_injection(self):
-        self.hd_sources()
         for value in ['textures\nprofile=steam-deck', 'textures\rprofile=oops', 'x\u2028key=value', ' textures', 'textures ', '']:
             with self.subTest(value=value):
                 self.refused('unsafe --textures', '--textures', value)

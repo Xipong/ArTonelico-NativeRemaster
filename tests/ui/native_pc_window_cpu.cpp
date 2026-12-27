@@ -6,9 +6,89 @@ namespace {
 constexpr coords::DisplayMetrics display{1920,1080,1920,1080,1};
 constexpr int display_x96(int x,bool wide) { return wide ? 80*96+72*x : 96*x; }
 
+// A hover can move the arrow pair without replacing the page's row actions.
+// Queue an input on the old picture and consume it after the new focus is shown.
+void delayed_focus_click(bool wide,bool root,unsigned target) {
+    Fixture f(display,wide);
+    if(root) {
+        using namespace at1::system_menu;
+        static constexpr std::array<at1::pc_settings::Sprite,1> sprites{{
+            {108,16,0,31,19,16,20,256,0,0}}};
+        static constexpr std::array<Element,3> elements{{
+            {PaintKind::sprite,{9,38,0,0},{},0,0,1,-1,-1,-1,1},
+            {PaintKind::sprite,{85,47,0,0},{},0,0,1,1,-1,-1,8},
+            {PaintKind::mirror,{373,47,0,0},{},0,0,1,1,-1,-1,9}}};
+        f.binding.root_skin={elements,sprites};
+        page::write(0xa7a778,0x80808080u);
+        page::write(f.header+12,1u);page::write(f.owner,f.header+page::root_offset);
+        page::native_slot(f.header+page::root_offset);
+        f.cpu.r[16].d[0]=f.header+page::root_offset;
+    }
+    f.draw();const auto first=f.collect();f.present(first);
+    auto &bridge=desktop_input::pointer_bridge();
+    desktop_input::Surface surface{desktop_input::SurfaceKind::menu,777,first.frame,false,true,true};
+    surface.can_hover=true;bridge.publish(surface);
+    const auto row=root?Fixture::center(first.original[1].bounds64,64):Fixture::center(first.bounds[1]);
+    bridge.hover_window(ps2::pc_frame,row.first,row.second,{0,0,65536,65536},display.revision);
+    const auto hover=page::pointer_take();
+    assert(hover && hover->hover && hover->row==1);
+    page::write<std::uint16_t>(f.owner+f.binding.selected_offset,hover->row);
+    f.draw();const auto next=f.collect();
+    assert(next.generation==first.generation);
+    const bool on_row=target==2;
+    const auto [x,y]=on_row?row:root?Fixture::center(next.original[8+target].bounds64,64):
+                                     Fixture::center(next.arrows[target]);
+    const desktop_input::ClientViewport scene=wide?desktop_input::ClientViewport{0,0,1920,1080}:
+                                                  desktop_input::ClientViewport{240,0,1440,1080};
+    const auto press=[&] {
+        return bridge.click_window(ps2::pc_frame,scene.x+x*scene.width/65536,y*scene.height/65536,
+                                   scene,display.revision,false).generation;
+    };
+    assert(press());
+    f.present(next);
+    if(!on_row) {
+        assert(!page::pointer_take()); // no arrow existed here when clicked
+        assert(press());
+    }
+    const auto click=page::pointer_take();
+    const int expected=on_row?int(!root):(target?1:-1);
+    assert(click && !click->hover && click->row==1 && click->step==expected);
+}
+
+// Two draws can be in flight while the first row and its arrows are still
+// on screen. Returning to that row must not invalidate the visible controls.
+void visible_arrow_click(bool wide,unsigned side,bool round_trip) {
+    Fixture f(display,wide);
+    f.draw();const auto first=f.collect();f.present(first);
+    assert(first.arrow_row==0);
+    auto &bridge=desktop_input::pointer_bridge();
+    desktop_input::Surface surface{desktop_input::SurfaceKind::menu,777,first.frame,false,true,true};
+    surface.can_hover=true;bridge.publish(surface);
+    if(round_trip)for(unsigned row:{1u,0u}) {
+        const auto [x,y]=Fixture::center(first.bounds[row]);
+        bridge.hover_window(ps2::pc_frame,x,y,{0,0,65536,65536},display.revision);
+        f.update();
+        assert(page::read<std::uint16_t>(f.owner+f.binding.selected_offset)==row);
+        f.draw();const auto pending=f.collect();
+        assert(pending.generation==first.generation && pending.arrow_row==row);
+    }
+    const auto [x,y]=Fixture::center(first.arrows[side]);
+    assert(bridge.click(ps2::pc_frame,x,y,false).generation);
+    if(!round_trip) {
+        // A later acknowledgement with unchanged focus also owns the press.
+        f.draw();const auto same=f.collect();f.present(same);
+        assert(same.generation==first.generation && same.arrows==first.arrows);
+    }
+    const auto click=page::pointer_take();
+    assert(click && !click->hover && click->row==0 && click->step==(side?1:-1));
+}
 }
 
 int main() {
+    for(bool wide:{false,true})for(bool root:{false,true})for(unsigned target:{0u,1u,2u})
+        delayed_focus_click(wide,root,target);
+    for(bool wide:{false,true})for(unsigned side:{0u,1u})for(bool round_trip:{false,true})
+        visible_arrow_click(wide,side,round_trip);
     for(bool wide:{false,true}) {
         Fixture f(display,wide);
         const std::vector before(ps2::g_ram+f.header,ps2::g_ram+f.header+page::extra_bytes);

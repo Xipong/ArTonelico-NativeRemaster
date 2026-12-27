@@ -42,7 +42,7 @@ inline constexpr unsigned current_offset=0x6b640,old_offset=0x183640;
 // between adjacent eight-row averages at their centers. Only sample the
 // outer column: reflecting labels or other UI here would duplicate artwork.
 // Match backdrop_surround.glsl, including the integer blend and rounding.
-inline constexpr unsigned surround_fade=96;
+inline constexpr unsigned surround_fade=96,surround_soften=6;
 inline constexpr std::array<unsigned,3> surround_color{12,16,26};
 struct BandRows { unsigned first,count; };
 constexpr BandRows band_rows(unsigned top,unsigned side) noexcept {
@@ -62,11 +62,24 @@ template<class Read> constexpr unsigned surround_light(unsigned y,Read sample) {
     }
     return (a*(16-phase)+b*phase+64)/128;
 }
-constexpr unsigned surround_sample(unsigned edge,unsigned light,unsigned channel,unsigned distance) noexcept {
-    const auto soften=std::min(distance,6u);
-    const auto source=(edge*(6-soften)+light*soften+3)/6;
-    const auto fade=std::min(distance,surround_fade);
+constexpr unsigned surround_blend(unsigned source,unsigned channel,unsigned fade) noexcept {
     return (source*(surround_fade-fade)+surround_color[channel]*fade)/surround_fade;
+}
+constexpr unsigned surround_sample(unsigned edge,unsigned light,unsigned channel,unsigned distance) noexcept {
+    const auto soften=std::min(distance,surround_soften);
+    const auto source=(edge*(surround_soften-soften)+light*soften+surround_soften/2)/surround_soften;
+    return surround_blend(source,channel,std::min(distance,surround_fade));
+}
+// Repeat a whole RGB24 pixel, then double the initialized prefix with
+// nonoverlapping copies. Used for both clamped edges and the fully faded apron.
+inline void fill_pixels(std::uint8_t *dst,unsigned count,const std::uint8_t *color) {
+    if(!count)return;
+    std::memcpy(dst,color,pixel_bytes);
+    for(unsigned done=1;done<count;) {
+        const auto n=std::min(done,count-done);
+        std::memcpy(dst+done*pixel_bytes,dst,n*pixel_bytes);
+        done+=n;
+    }
 }
 // Tiles start at band_rows(top,side).first. The published descriptor itself
 // remains a single strip, with the original 640 columns byte-for-byte intact.
@@ -81,18 +94,29 @@ inline std::vector<std::uint8_t> linear_image(const std::uint8_t *tiles,unsigned
         auto *line=result.data()+std::size_t(row)*stride*pixel_bytes;
         for(unsigned x=0;x<width;x+=tile)
             std::memcpy(line+(side+x)*pixel_bytes,pixel(x,top+row),tile*pixel_bytes);
+        const auto ramp=std::min(side,surround_fade);
+        const auto softened=std::min(ramp,surround_soften);
         if(side)for(unsigned c=0;c<pixel_bytes;++c) {
             for(const auto x:{0u,width-1}) {
                 const auto light=surround_light(top+row,[&](unsigned y){return pixel(x,y)[c];});
                 const auto edge=line[pixel_bytes*(x+side)+c];
-                for(unsigned d=0;d<side;++d) {
-                    const auto column=x ? width+side+d : side-1-d;
-                    line[pixel_bytes*column+c]=surround_sample(edge,light,c,d);
-                }
+                const auto column=[&](unsigned d){return x ? width+side+d : side-1-d;};
+                for(unsigned d=0;d<softened;++d)
+                    line[pixel_bytes*column(d)+c]=surround_sample(edge,light,c,d);
+                // After softening, only the averaged light affects the ramp.
+                for(unsigned d=softened;d<ramp;++d)
+                    line[pixel_bytes*column(d)+c]=surround_blend(light,c,d);
             }
         }
-        for(unsigned x=width+2*side;x<stride;++x)
-            std::memcpy(line+pixel_bytes*x,line+pixel_bytes*(width+2*side-1),pixel_bytes);
+        if(side>surround_fade) {
+            constexpr std::array<std::uint8_t,3> solid{surround_color[0],surround_color[1],surround_color[2]};
+            fill_pixels(line,side-surround_fade,solid.data());
+            const auto right=width+side+surround_fade;
+            fill_pixels(line+right*pixel_bytes,stride-right,solid.data());
+        } else {
+            const auto end=width+2*side;
+            fill_pixels(line+end*pixel_bytes,stride-end,line+(end-1)*pixel_bytes);
+        }
     }
     return result;
 }

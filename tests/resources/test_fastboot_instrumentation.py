@@ -135,31 +135,27 @@ def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, raw_a
     assert json.loads((output / COMPILATION_RECEIPT).read_bytes()) == result
     text = (output / OWNER).read_text()
     original_text = (source / OWNER).read_text()
-    def part(lo, hi):
+    def part(text, lo, hi):
         return text[text.index(f'L_{lo:08X}:'):text.index(f'L_{hi:08X}:')]
     # Keep entire original selected blocks; only external callees become stubs.
-    bodies = {'native_title': part(0x14c8bc, 0x14c8d0),
-              'native_loop_entry': part(0x14cfe4, 0x14d01c),
-              'native_poll': part(0x14ced8, 0x14cf30),
-              'native_scenario_poll': part(0x14ce04, 0x14cf30),
-              'native_cleanup_return': part(0x14d054, 0x14d070),
-              'native_poll_result': part(0x14d034, 0x14d070),
-              'native_decoder_cleanup': part(0x14cf30, 0x14cfe4),
-              'native_decoder_video_mode': part(0x14cb88, 0x14cbc0),
-              'native_decoder_mode': part(0x14cbc0, 0x14cbc8)}
+    bodies = {'native_title': part(text, 0x14c8bc, 0x14c8d0),
+              'native_loop_entry': part(text, 0x14cfe4, 0x14d01c),
+              'native_poll': part(text, 0x14ced8, 0x14cf30),
+              'native_scenario_poll': part(text, 0x14ce04, 0x14cf30),
+              'native_cleanup_return': part(text, 0x14d054, 0x14d070),
+              'native_poll_result': part(text, 0x14d034, 0x14d070),
+              'native_decoder_cleanup': part(text, 0x14cf30, 0x14cfe4),
+              'native_decoder_video_mode': part(text, 0x14cb88, 0x14cbc0),
+              'native_decoder_mode': part(text, 0x14cbc0, 0x14cbc8)}
     scenario = (output / 'unit_0081.cpp').read_text()
-    def scenario_part(lo, hi):
-        return scenario[scenario.index(f'L_{lo:08X}:'):scenario.index(f'L_{hi:08X}:')]
-    bodies.update(native_scenario_movie_tick=scenario_part(0x305c40, 0x305c6c),
-                  native_scenario_movie_update=scenario_part(0x305c6c, 0x305cd4),
-                  native_scenario_movie_cleanup=scenario_part(0x305cd4, 0x305d34))
+    bodies.update(native_scenario_movie_tick=part(scenario, 0x305c40, 0x305c6c),
+                  native_scenario_movie_update=part(scenario, 0x305c6c, 0x305cd4),
+                  native_scenario_movie_cleanup=part(scenario, 0x305cd4, 0x305d34))
     # The title witness consumes the same published compiler prefix as PLAYER.
     title = compilation('menu_keyboard', raw=source, elf=elf).files['unit_0074.cpp'].decode()
-    def title_part(lo, hi):
-        return title[title.index(f'L_{lo:08X}:'):title.index(f'L_{hi:08X}:')]
-    bodies['native_title_wait'] = title_part(0x2d3868, 0x2d3940)
+    bodies['native_title_wait'] = part(title, 0x2d3868, 0x2d3940)
     # Stop at the original caller's return boundary; never fall into another slice.
-    bodies['native_title_movie_call'] = title_part(0x2d37d4, 0x2d37dc) + 'return;\n'
+    bodies['native_title_movie_call'] = part(title, 0x2d37d4, 0x2d37dc) + 'return;\n'
     slices = '#include "input/desktop/coordinator.hpp"\n#include "at1_fastboot.hpp"\n#include "ps2/generated.hpp"\n#include <stdexcept>\nusing namespace ps2;\n'
     slices += ''.join(f'void unit_{name}(Cpu&,std::uint32_t,std::uint32_t);\n'
                       for name in ('0000', '0001', '0003', '0004', '0010', '0011', '0013', '0073',

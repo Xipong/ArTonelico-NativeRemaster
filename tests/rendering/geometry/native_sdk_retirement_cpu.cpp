@@ -1,8 +1,8 @@
+#include "../../fixtures/retail_ee_image.hpp"
 #include "at1_graphics_sdk_source.hpp"
 #include "ps2/generated.hpp"
 #include <array>
 #include <cstring>
-#include <fstream>
 #include <iostream>
 #include <vector>
 
@@ -222,9 +222,8 @@ void guards() {
 }
 int main(int argc,char **argv) {
     try {
-        check(argc==2,"expected retail ELF");std::ifstream input(argv[1],std::ios::binary);
-        const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
-        check(elf.size()==9974324,"retail ELF missing");std::memcpy(ps2::PS2_RAM+0x100000,elf.data()+0x1000,0x97a6b8);
+        check(argc==2,"expected retail ELF");
+        ee_fixture::load_retail_payload(argv[1],ps2::PS2_RAM);
         ps2::source_memory_revision::replace_ram(ps2::PS2_RAM);
         init();common();waits();guards();
         std::cout<<"PASS native SDK source lifecycle: CPU arena/plugin setup, 48 Micro policies, 40 movie states and menu continuations, "

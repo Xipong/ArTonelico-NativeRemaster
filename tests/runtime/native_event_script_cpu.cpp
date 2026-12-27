@@ -1,3 +1,4 @@
+#include "../fixtures/retail_ee_image.hpp"
 #include "../fixtures/ram_probe.hpp"
 #include "at1_event_script.hpp"
 #include "at1_event_vm.hpp"
@@ -196,10 +197,7 @@ int main(int argc, char **argv) {
     try {
         check(argc == 4, "expected retail ELF, event directory and file count");
         const unsigned event_count = std::stoul(argv[3]);
-        std::ifstream input(argv[1], std::ios::binary);
-        const std::vector<std::uint8_t> elf(std::istreambuf_iterator<char>(input), {});
-        check(elf.size() == 9974324, "wrong ELF extent");
-        std::memcpy(g_ram + 0x100000, elf.data() + 0x1000, 9938616);
+        ee_fixture::load_retail_payload(argv[1],g_ram);
         for (unsigned id = 0; id < event_count; ++id) compare_event(argv[2], id);
         malformed_cases();
         std::cout << "EVD differential PASS files=" << event_count << " bytes=" << counts.file_bytes

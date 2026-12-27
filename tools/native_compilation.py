@@ -23,14 +23,14 @@ def native_tool_imports(directory):
 
 def read_translation(raw, elf):
     """Read the bound retail input for either a full or a selective native plan."""
-    from aot_stage import (FileInventory, RAW_RECEIPT, file_hashes, load_binding, plain_path, read_inputs,
+    from aot_stage import (FileInventory, RAW_RECEIPT, file_hashes, parse_binding, plain_path, read_inputs,
                            require_retail_elf, sha)
     raw = plain_path(raw).resolve()
     original = read_inputs(raw)
     if RAW_RECEIPT not in original:
         raise ValueError('raw translation producer receipt missing')
-    provenance = load_binding(raw / RAW_RECEIPT)
     raw_proof = original.pop(RAW_RECEIPT)
+    provenance = parse_binding(raw_proof)
     original = FileInventory(original)
     image = require_retail_elf(plain_path(elf).read_bytes())
     if (provenance.get('format') != 'at1-raw-ee-translation-v1' or
@@ -93,19 +93,30 @@ def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, 
 
 def main():
     import argparse
-    from aot_stage import NATIVE_STAGES
+    import os
+    from aot_stage import NATIVE_STAGES, fresh_compilation_output
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('input', 'elf', 'output', 'translator', 'entries'):
-        parser.add_argument('--' + name, type=Path, required=True)
+    for name, variable in (('input', 'AT1_GENERATED'), ('elf', 'AT1_ELF'),
+                           ('translator', 'AT1_TRANSLATOR'), ('entries', 'AT1_ENTRIES')):
+        default = os.environ.get(variable) or None
+        parser.add_argument('--' + name, type=Path, default=default, required=default is None,
+                            help=f'path (default: ${variable}; explicit option overrides it)')
+    parser.add_argument('--output', type=Path, required=True, help='fresh, disjoint output directory')
     parser.add_argument('--runtime', type=Path, default=Path(__file__).resolve().parents[1] / 'upstream/runtime')
     parser.add_argument('--through', choices=NATIVE_STAGES,
                         help='diagnostic prefix of the same production compiler')
     args = parser.parse_args()
-    result = compile_native_sources(args.input, args.elf, args.runtime, translator=args.translator,
-                                    entries=args.entries, through=args.through)
-    result.write(args.output)
+    try:
+        fresh_compilation_output(args.output, args.input)
+        result = compile_native_sources(args.input, args.elf, args.runtime, translator=args.translator,
+                                        entries=args.entries, through=args.through)
+        result.write(args.output)
+    except (OSError, ValueError) as error:
+        print(f'[native-compilation] {error}', file=sys.stderr)
+        return 1
     print(f'Compiled {len(result.files)} files through {next(reversed(result.stages))}')
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

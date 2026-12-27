@@ -8,10 +8,6 @@
 
 namespace ps2::at1_native_resources {
 namespace {
-std::uint32_t u32(std::span<const std::uint8_t> b, std::size_t p) {
-    if(p>b.size() || b.size()-p<4) throw std::runtime_error("AT1RES integer bounds");
-    return b[p] | (std::uint32_t(b[p+1])<<8) | (std::uint32_t(b[p+2])<<16) | (std::uint32_t(b[p+3])<<24);
-}
 void read_exact_file(const std::filesystem::path &path, std::span<std::uint8_t> out) {
     if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path)))
         throw std::runtime_error("AT1RES missing/nonregular file");
@@ -65,12 +61,12 @@ std::vector<std::uint8_t> read_loose_package_file(const std::filesystem::path &p
     read_exact_file(path/"index.at1res",index);
     if (package_sha256(index)!=index_digest)
         throw std::runtime_error("AT1RES loose index binding");
-    if (u32(bytes,12)!=binding.asset_count || u32(bytes,24)!=index_bytes)
+    if (detail::read_u32(bytes,12)!=binding.asset_count || detail::read_u32(bytes,24)!=index_bytes)
         throw std::runtime_error("AT1RES directory index geometry");
     std::uint32_t end=std::uint32_t(index_bytes);
     for (std::uint32_t i=0;i<binding.asset_count;++i) {
         const auto row=header_bytes+i*row_bytes;
-        const auto size=u32(bytes,row+140), offset=u32(bytes,row+144);
+        const auto size=detail::read_u32(bytes,row+140), offset=detail::read_u32(bytes,row+144);
         if (offset!=end || size<16 || size>kMaximumAssetBytes ||
             offset>bytes.size() || size>bytes.size()-offset)
             throw std::runtime_error("AT1RES directory payload bounds");

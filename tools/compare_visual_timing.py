@@ -103,6 +103,8 @@ def load(path: Path) -> tuple[list[dict], dict[int, int]]:
                 if not match:
                     raise ValueError('malformed GPU timestamp interval')
                 index, duration = map(int, match.groups())
+                if index <= 0:
+                    raise ValueError('invalid GPU submission index')
                 if index in gpu and gpu[index] != duration:
                     raise ValueError('conflicting GPU submission timestamps')
                 gpu[index] = duration
@@ -140,6 +142,7 @@ def gpu_work_per_present(rows: list[dict], gpu: dict[int, int], bounds=None) -> 
             continue
         last = row['submit']
         total = count = 0
+        first = sample[0] if sample is not None else None
         while sample is not None and sample[0] <= last:
             total += sample[1]
             count += 1
@@ -151,7 +154,7 @@ def gpu_work_per_present(rows: list[dict], gpu: dict[int, int], bounds=None) -> 
                 reused += 1
             else:
                 recorded += 1
-            if previous is None or count != last - previous:
+            if previous is None or first != previous + 1 or count != last - previous:
                 missing += 1
             else:
                 costs.append(total / 1e6)

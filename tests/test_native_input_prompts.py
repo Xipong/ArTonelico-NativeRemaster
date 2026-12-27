@@ -15,6 +15,7 @@ import unittest
 
 import test_native_ui_text as shared
 import compile_campaign_targets as campaign
+from game_source_bindings import ElfImage
 
 # NUL-inclusive identities independently pinned to the actual ELF, not generated
 # from the implementation's allowlist. This is not a bulk game-data fixture.
@@ -101,13 +102,13 @@ class PromptTests(unittest.TestCase):
         elf=shared.ELF.read_bytes()
         self.assertEqual(len(elf),9974324)
         self.assertEqual(hashlib.sha256(elf).hexdigest(),'2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
-        segments=shared.comp.load_segments(elf)
+        image=ElfImage(elf)
         source_rows=[]
         for va,size,digest,producer in SOURCES:
-            offsets=[off+va-base for off,base,n,_ in segments if base<=va and va+size<=base+n]
+            offsets=[off+va-base for off,base,n in image.segments if base<=va and va+size<=base+n]
             self.assertEqual(len(offsets),1)
             off=offsets[0];raw=elf[off:off+size]
-            self.assertEqual(shared.comp.guest_address(segments,off,size),va)
+            self.assertEqual(image.address(off,size),va)
             self.assertEqual(hashlib.sha256(raw).hexdigest(),digest)
             self.assertEqual(raw[-1],0);self.assertNotIn(0,raw[:-1])
             source_rows.append(dict(va=f'{va:08x}',file_offset=f'{off:08x}',nul_bytes=size,sha256=digest,

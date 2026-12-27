@@ -1,7 +1,5 @@
 """Resource execution boundaries in the authenticated retail instruction stream."""
-import struct
-
-from aot_stage import ELF_VMA_BIAS, sha
+from aot_stage import retail_instruction as instruction, sha
 
 
 def resource(plan, image):
@@ -9,7 +7,7 @@ def resource(plan, image):
     from native_field_plan import field
     from native_graphics_plan import resource_graphics
     previous_assets = set(plan.assets)
-    word = lambda pc: struct.unpack_from('<I', image, pc - ELF_VMA_BIAS)[0]
+    word = lambda pc: instruction(image, pc)
     for first, end, owner, method, entries in (
             (0x3d7064, 0x3d71a0, 'at1_native_strings', 'length', (
                 (0x3d7064, 'Entry'), (0x3d70dc, 'Vector'),
@@ -53,7 +51,7 @@ def resource(plan, image):
 
 
 def event_waits(plan, image):
-    word = lambda pc: struct.unpack_from('<I', image, pc - ELF_VMA_BIAS)[0]
+    word = lambda pc: instruction(image, pc)
     header, owner = 'at1_event_vm.hpp', 'ps2::at1_event_vm::'
     plan.replace(0x1b447c, 0x1b44d8, word(0x1b447c), header, owner + 'actor_motion_pending',
                  'cpu', result='guest_return')
@@ -92,7 +90,7 @@ def event_waits(plan, image):
 
 
 def campaign(plan, image):
-    word = lambda pc: struct.unpack_from('<I', image, pc - ELF_VMA_BIAS)[0]
+    word = lambda pc: instruction(image, pc)
     header, owner = 'at1_campaign_source.hpp', 'ps2::at1_campaign_source::'
     # After the enabled check and kind load, use the same inactive return
     # before either the interaction prompt or a held Confirm can win.
@@ -140,7 +138,7 @@ def packed_index(image):
 
 def archives(plan, image):
     from game_source_bindings import ElfImage
-    word = lambda pc: struct.unpack_from('<I', image, pc - ELF_VMA_BIAS)[0]
+    word = lambda pc: instruction(image, pc)
     plan.assets['at1_pack_members.hpp'] = packed_index(ElfImage(image))
     header, owner = 'at1_archive_io.hpp', 'ps2::at1_archive_io::'
     for first, last in ((0x102298, 0x102388), (0x102398, 0x1023d4), (0x1023e4, 0x1024b0)):

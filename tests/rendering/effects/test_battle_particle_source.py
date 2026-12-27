@@ -3,7 +3,6 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import re
-import struct
 import subprocess
 import sys
 
@@ -15,40 +14,6 @@ from test_native_battle_pointer import HARNESS
 ENGINE=ROOT/'upstream/runtime/engine'
 RUNTIME=ROOT/'upstream/runtime/runtime/include'
 sys.path.insert(0,str(ROOT/'tools'))
-
-
-def case_input(tmp_path, id_=231):
-    data = os.getenv('AT1_EFFECT_DATA', '')
-    if not data:
-        pytest.skip('requires installed retail data')
-    from install_rpk_assets import ARCHIVE_BYTES
-    from artonelico_resources import read_elf_index, decompress_lzr
-    from asset_registry import fp_tables
-    from resource_profile import load_profile, validate_elf
-
-    data = Path(data)
-    elf = (data / 'boot.elf').read_bytes()
-    profile = load_profile()
-    image = validate_elf(elf, profile)
-    variant, member, digest = {
-        231: (1, 15, '528f7fd317dcef0003efb92c82be4f3a5164fcc1d6d5357437c2b34702b4b5bc'),
-        232: (2, 17, '56572a29b6119f5e293f259b9a07ce52937b103b945dc8c9fd189bf83accad56'),
-    }[id_]
-    asset = f'res/TIM/effect/eff_{variant}.tm2'
-    texture_id, _, name = struct.unpack_from('<3I', elf, image.offset(0x4373a0+12*(id_-231), 12))
-    assert texture_id == id_ and image.cstring(name, 64) == asset.encode()+b'\0'
-    pack_path = data / 'assets/rpk/fpack/effect.fp'
-    roots = read_elf_index(elf, ARCHIVE_BYTES)
-    ordinal, pack, _, _, members = next(x for x in fp_tables(elf, roots, profile) if x[1].name == 'fpack/effect.fp')
-    eff = members[member]
-    assert ordinal == 2490 and eff.name == asset+'.lzr'
-    with pack_path.open('rb') as f:
-        f.seek(eff.offset)
-        tim = decompress_lzr(f.read(eff.size), maximum_size=1 << 20)
-    assert len(tim) == 0x4440 and sha256(tim).hexdigest() == digest
-    texture = tmp_path / f'eff{variant}.tm2'
-    texture.write_bytes(tim)
-    return data / 'boot.elf', texture, tim
 
 
 def source_fixture(tmp_path):

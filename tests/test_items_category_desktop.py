@@ -4,9 +4,9 @@ from items_kernel_sources import bind_selector_cancel, DESKTOP_PREAMBLE, WIDE_LI
 import os, sys
 import test_items_categories as source
 ROOT=Path(__file__).resolve().parents[1]
-def test_items_category_desktop(raw_aot, wide_stage, desktop_kernel):
+def test_items_category_desktop(raw_aot, desktop_kernel):
  prefix,endpoints,bodies=source.source_parts()
- raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
+ raw=raw_aot
  import items_list_sources as old
  bodies+=old.wrap('category_move_native',old.part((raw/'unit_0007.cpp').read_text(),0x11efbc,0x11f238))
  bodies=bodies.replace('check(tabs.row(ram(),c.r[29].w[0],record),"actual category packet chain");','ps2::at1_desktop_pointer::session().recipe_observe(c,ps2::at1_recipe_pointer::Seam::row_rendered,ram());')
@@ -25,7 +25,7 @@ def test_items_category_desktop(raw_aot, wide_stage, desktop_kernel):
  bodies,endpoints=items_empty_source_support.attach(bodies,endpoints,raw)
  # Exercise category captures alongside the real widescreen list producer.
  sys.path.insert(0,str(ROOT/"tools"))
- bodies += wide_list_producers(Path(os.environ.get('AT1_WIDE_GENERATED') or raw), Path(os.environ['AT1_ELF']))
+ bodies += wide_list_producers(raw, Path(os.environ['AT1_ELF']))
  prefix='bool packet_mode=false;unsigned omit_record=0; void caps(ps2::Cpu&,unsigned); void fill(ps2::Cpu&,unsigned); void strip(ps2::Cpu&,unsigned);\n'+prefix
  endpoints=endpoints.replace('void unit_0005(Cpu &c,unsigned e,unsigned d) {','void unit_0005(Cpu &c,unsigned e,unsigned d) {if(e==24){if(packet_mode)caps(c,d);else c.pc=c.r[31].w[0];return;}if(e==39){if(packet_mode)fill(c,d);else c.pc=c.r[31].w[0];return;}')
  endpoints=endpoints.replace('if(e==270) {c.pc=c.r[31].w[0];return;}','if(e==270) {if(packet_mode&&c.r[21].w[0]!=omit_record)strip(c,d);else c.pc=c.r[31].w[0];return;}')

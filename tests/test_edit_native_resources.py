@@ -1,6 +1,5 @@
 """Explicit edit provenance and bounded publication; no game assets committed."""
 import copy
-import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -83,7 +82,7 @@ def test_atomic_producer_no_overwrite_and_repeated_edit(baseline,tmp_path):
 
 @pytest.mark.parametrize('use_default',[False, True])
 def test_producer_generated_header_actual_session(baseline,tmp_path,use_default):
-    import os,shlex,shutil,subprocess
+    import os,shlex,shutil
     blob,receipt,p=baseline
     source=tmp_path/'baseline.at1res'
     rec=tmp_path/'baseline.json'

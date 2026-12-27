@@ -160,12 +160,17 @@ void suspend_case() {
     for(auto owner:{0x135e0cu,0x135fccu}) {
         auto expected=seed(owner,0,true);st32(descriptor,~0u);st16(descriptor+16,2);st32(descriptor+4,~0u);
         run(expected,owner,true);const auto saved_calls=calls;const auto saved_draws=draws;
+        check(!saved_draws.empty(),"unsuspended source failed to publish geometry");
         for(unsigned at=1;at<=saved_calls.size();++at) {
             auto c=seed(owner,0,true);st32(descriptor,~0u);st16(descriptor+16,2);st32(descriptor+4,~0u);pause_call=at;
             run(c,owner,true);check(c.pc==paused && draws.empty(),"source resource did not suspend before publication");
             run(c,c.r[31].w[0],true);
             check(c.pc==returned && calls==saved_calls && draws.size()==saved_draws.size(),"source resource resume changed");
-            for(unsigned i=0;i<draws[0].count;++i)check(same_vertex(draws[0].vertices[i],saved_draws[0].vertices[i]),"suspended geometry changed");
+            for(unsigned d=0;d<saved_draws.size();++d) {
+                const auto &actual=draws[d],&saved=saved_draws[d];
+                check(saved.count>0 && actual.count==saved.count && actual.topology==saved.topology, "suspended geometry topology/count changed");
+                for(unsigned i=0;i<saved.count;++i)check(same_vertex(actual.vertices[i],saved.vertices[i]),"suspended geometry changed");
+            }
         }
     }
 }

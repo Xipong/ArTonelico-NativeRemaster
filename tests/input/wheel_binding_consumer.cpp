@@ -44,11 +44,11 @@ int main(){
         assert(reloaded.inputs[keymap::Circle]==g_keys.inputs[keymap::Circle]);
         desktop_input::State state;state.bind(window);state.set_focus(true);
         state.handle(event,true,false,100);
-        assert(desktop_input::buttons(reloaded,state.sample(100))==(1u<<13));
+        assert(desktop_input::project_source_pad(desktop_input::resolve_actions(reloaded,state.sample(100)))==(1u<<13));
         // The opposite physical scroll is not silently bound to confirm too.
         desktop_input::State opposite;opposite.bind(window);opposite.set_focus(true);
         event.wheel.y=-sign;opposite.handle(event,true,false,100);
-        assert(!(desktop_input::buttons(reloaded,opposite.sample(100))&(1u<<13)));
+        assert(!(desktop_input::project_source_pad(desktop_input::resolve_actions(reloaded,opposite.sample(100)))&(1u<<13)));
         ++cases;
     }
     const auto before=writes;g_controls_capture=keymap::Circle;

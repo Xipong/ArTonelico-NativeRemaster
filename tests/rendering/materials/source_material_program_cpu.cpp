@@ -107,12 +107,10 @@ static void identity() {
         same(again,original(state,0x176u^(i%8)));
         same(again,first);
     }
-    const auto old=first;
     state.texa^=1u;
     const auto changed=cache.acquire(state,0x176,state.ctx[0]);
     require(changed.setup!=first.setup,"new TEXA did not change the sampled material");
     same(changed,original(state,0x176));
-    require(old.setup==first.setup,"later admission rewrote copied raster operands");
 }
 
 #if defined(__GNUC__) || defined(__clang__)

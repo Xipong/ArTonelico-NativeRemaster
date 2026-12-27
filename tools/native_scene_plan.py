@@ -1,5 +1,5 @@
 """Bind scene membership, simulation and presentation to decoded source operands."""
-from native_service_plan import instruction
+from aot_stage import retail_instruction as instruction
 
 
 def scene_observers(plan, image):

@@ -127,7 +127,7 @@ Cpu seed(const Case &test,bool native_execution,unsigned pause=0) {
         // bank. Conversion must inspect the committed source owner.
         st16(descriptor+304,2);st16(descriptor+306,0);
         if(native_execution && test.loaded) {
-            check(at1_tim2_transfer::publish(c,0,at1_texture_manager::image(descriptor,true,0)),
+            check(at1_tim2_transfer::publish(c,0,at1_texture_manager::image_payload(descriptor,true,0).observe()),
                   "failed to seed preceding native palette");
             images.clear();
         }

@@ -116,6 +116,21 @@ only the two letter regions. The original palette, frame, icons and animation
 use their existing material and draw. The retail-backed `test_turn_queue_source_pixels`
 compares the two regions and every other index in both languages.
 
+The target-status annotations use the seven cells of `AT_RING` (texture 789,
+source sprite table `4a1d10`). Both rows select from the same semantic family:
+`攻 防 速 炎 氷 風 雷` — атака, защита, скорость, огонь, лёд, ветер, молния.
+In the Russian battle-text profile the indexed upload reuses the original
+palette ramps for `А З С О Л В М` in the same 16×16 source cells. The published
+plane must match the pinned original TIM4 contents and all seven descriptor
+geometries and palette banks. Its transparent silhouette and all neighboring
+atlas art remain unchanged. No draw coordinates, row animation or per-target
+index mapping are replaced. Loading only the native labels catalog, or an
+invalid battle text table, does not localize this family. The retail-backed
+`test_status_annotation_source_pixels` exercises both lists' exact source
+records, the normal texture publication boundary, every index and palette
+bank, and refusal of changed source data. This source-level test is independent
+of the output aspect; it does not establish final PLAYER screenshots.
+
 ## Live battle numbers
 
 The native producer reads party HP/MP and Burst values from their live widget

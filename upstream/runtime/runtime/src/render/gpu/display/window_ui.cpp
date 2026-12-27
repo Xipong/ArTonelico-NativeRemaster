@@ -188,7 +188,7 @@ std::optional<PaintRect> changed_window_layers(std::uint64_t previous,std::uint6
 
 std::uint64_t blit_tag(const VisualSceneOutput::SampledImage &image,const native_video::BlitParams &params,const WindowPlan &window,
                        std::optional<std::array<unsigned,4>> black_bounds) {
-    if(g_overlay.on || !window.content || !image.paint_serial)return 0;
+    if(!window.overlay.empty() || !window.content || !image.paint_serial)return 0;
     // Remember a few completed paints: alternating native display banks can
     // return while the matching pixels still occupy an acquired image.
     const BlitIdentity current{image.paint_serial,params,window.drawable.width,window.drawable.height,
@@ -313,8 +313,10 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         at1VkRenderPassSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
                                         static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
         auto pipeline=g_programs->blit;
-        switch (params.pipeline()) {
-        case native_video::BlitPipeline::native_size: pipeline=g_programs->native_size; break;
+        const bool unorm8=g_programs->format==At1VkTextureFormat_BGRA8Unorm ||
+                          g_programs->format==At1VkTextureFormat_RGBA8Unorm;
+        switch (params.pipeline(unorm8,drawable.width,drawable.height)) {
+        case native_video::BlitPipeline::point_sample: pipeline=g_programs->native_size; break;
         case native_video::BlitPipeline::fractional_area: if (g_programs->area) pipeline=g_programs->area; break;
         case native_video::BlitPipeline::double_area: if (g_programs->double_area) pipeline=g_programs->double_area; break;
         case native_video::BlitPipeline::general: break;
@@ -336,13 +338,11 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     content.add(content_key);content.add(params.source_width);content.add(params.source_height);
     content.add(params.target_width);content.add(params.target_height);content.add(params.options);content.add(window_content);
     content.add(drawable.width);content.add(drawable.height);
-    const bool overlay_drawn=g_overlay.on && g_overlay.group && drawable.width && drawable.height;
+    const bool overlay_drawn=!window.overlay.empty();
     content.add(overlay_drawn);
     if (overlay_drawn) {
         content.add(g_overlay.content_key);
-        // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
-        const std::uint32_t ox = std::min(g_overlay.x, drawable.width - 1), oy = std::min(g_overlay.y, drawable.height - 1);
-        const std::uint32_t ow = std::min(g_overlay.width, drawable.width - ox), oh = std::min(g_overlay.height, drawable.height - oy);
+        const auto [ox,oy,ow,oh]=window.overlay;
         at1VkRenderPassSetScissorRect(rp, 0, 0, drawable.width, drawable.height); // independent of the HUD aperture
         at1VkRenderPassSetViewport(rp, static_cast<float>(ox), static_cast<float>(oy), static_cast<float>(ow), static_cast<float>(oh), 0.0f, 1.0f);
         at1VkRenderPassSetPipeline(rp, g_programs->overlay);
@@ -375,6 +375,7 @@ WindowPlan plan_window_ui(const WindowPicture &window,WindowRect fitted,native_v
                           const std::optional<at1::vulkan_scene::VisualCamera> &camera) {
     WindowPlan plan;
     plan.drawable=drawable;
+    plan.overlay=g_overlay.visible_rect(drawable);
     at1::VisualContent content;
     bool known=true;
     plan.content=content.key();
@@ -398,7 +399,7 @@ WindowPlan plan_window_ui(const WindowPicture &window,WindowRect fitted,native_v
         return true;
     };
     // A carried base contributes just its prefix and has no current UI ticket.
-    if(const auto &base=window.encounter_base;base && !g_overlay.on)
+    if(const auto &base=window.encounter_base;base && plan.overlay.empty())
         append(*base,base->packet.encounter_base_draws);
     for(unsigned i=0;i<window.layers.size();++i) {
         const auto &layer=window.layers[i];
@@ -587,15 +588,22 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
     // A failed update must never expose stale pixels with a new rectangle.
     g_overlay.on=false;
     if (!rgba || !width || !height || !has_surface()) return;
+    // A runtime notice is optional: its failed update must not unwind SDL's
+    // graphics transaction and stop the game. A lost device still takes the
+    // normal terminal path, as do unexpected errors and required scene work.
+    const auto refuse=[](const char *why) {
+        require_live_device();
+        std::fprintf(stderr,"[gpu] optional overlay not shown: %s\n",why);
+    };
     const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
     const auto texels=std::uint64_t(width)*height;
-    if (texels>limit/4) throw std::runtime_error("overlay exceeds native buffer limits");
+    if (texels>limit/4) return refuse("overlay exceeds native buffer limits");
     const std::uint64_t bytes=texels*4;
-    if (!prepare_overlay_resources(bytes)) throw std::runtime_error("cannot allocate overlay resources");
+    if (!prepare_overlay_resources(bytes)) return refuse("cannot allocate overlay resources");
     const std::uint32_t rect[4]={x,y,width,height};
     if (!at1VkUploadBuffer(g_device,g_overlay.pixels,0,rgba,bytes) ||
         !at1VkUploadBuffer(g_device,g_overlay.rect,0,rect,sizeof rect))
-        throw std::runtime_error("native overlay upload failed");
+        return refuse("native overlay upload failed");
     at1::VisualContent content;
     content.add(rect);content.bytes(std::as_bytes(std::span(rgba,std::size_t(texels))));
     g_overlay.content_key=content.key();

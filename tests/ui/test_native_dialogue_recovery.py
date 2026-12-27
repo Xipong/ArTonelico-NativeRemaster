@@ -32,7 +32,6 @@ from compile_native_text_overlay import BINDING
 class DialogueRecovery(unittest.TestCase):
     def test_dialogue_admission_refusal_and_source_oracle(self):
         runtime = ROOT / "upstream/runtime/runtime"
-        self.assertFalse((runtime / "src/at1_ui_text.cpp").exists())
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             staged = work / "ui"

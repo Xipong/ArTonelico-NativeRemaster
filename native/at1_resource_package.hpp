@@ -6,11 +6,18 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace ps2::at1_native_resources {
+namespace detail {
+inline std::uint32_t read_u32(std::span<const std::uint8_t> b, std::size_t p) {
+    if(p>b.size() || b.size()-p<4) throw std::runtime_error("AT1RES integer bounds");
+    return b[p] | (std::uint32_t(b[p+1])<<8) | (std::uint32_t(b[p+2])<<16) | (std::uint32_t(b[p+3])<<24);
+}
+}
 std::string package_sha256(std::span<const std::uint8_t> bytes);
 class Package {
 public:

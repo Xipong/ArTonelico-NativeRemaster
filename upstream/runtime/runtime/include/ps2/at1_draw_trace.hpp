@@ -102,10 +102,6 @@ inline void seal_source(std::uint64_t id) {
     }
 }
 
-inline void direct_draw() {
-    ::at1::vulkan_draw_calls::record();
-}
-
 inline void indirect_call(unsigned candidates,unsigned max_draws,bool count_command) {
     if (current) [[unlikely]] {
         ++current->indirect_calls;

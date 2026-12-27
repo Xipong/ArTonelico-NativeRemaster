@@ -1,8 +1,34 @@
 from pathlib import Path
 import json,os,struct,subprocess,sys,tempfile,unittest
+from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/'tools'))
 import music_pack_source_index as index
 class MusicSourceIndex(unittest.TestCase):
+ def test_installed_cue_order_bound_to_archive_table_before_reading_headers(self):
+  with tempfile.TemporaryDirectory() as folder:
+   root=Path(folder);stream=index.stream_audio
+   with (root/'boot.elf').open('wb') as boot:boot.truncate(9974324)
+   archive=root/stream.COMPONENT_PATH;archive.mkdir(parents=True)
+   compat=b'not an authenticated archive table'
+   (archive/stream.COMPAT_FILE).write_bytes(compat)
+   with patch.object(index,'music_hall_catalog',return_value=[]):
+    with self.assertRaisesRegex(ValueError,'complement SHA-256'):
+     index.installed_source_index(root)
+    members=[(2048,80,'test-a.adx'),(4096,80,'test-b.adx')]
+    catalog=stream.track_catalog(members)
+    # The complement parser owns authentic retail validation. This synthetic
+    # table isolates the installed index's use of its admitted roster.
+    with patch.object(stream,'from_complement',return_value=members):
+     for forged in (stream.track_catalog(members[::-1]),stream.track_catalog([members[0],members[0]]),b''):
+      (archive/stream.TRACK_CATALOG).write_bytes(forged)
+      with self.assertRaisesRegex(ValueError,'catalog differs'):
+       index.installed_source_index(root)
+     (archive/stream.TRACK_CATALOG).write_bytes(catalog)
+     for _,length,name in members:(archive/name).write_bytes(bytes(length))
+     with patch.object(index,'cue_metadata',side_effect=lambda n,name,length,read:dict(member=n,cue=name)):
+      answer=index.installed_source_index(root)
+     self.assertTrue(answer['archive_table_verified'])
+     self.assertEqual(answer['tracks'],[dict(member=0,cue='test-a.adx'),dict(member=1,cue='test-b.adx')])
  def test_installed_and_disc_index_parity(self):
   if not all(os.environ.get(key) for key in ('AT1_SOURCE_ISO','AT1_INSTALLED_GAME_DATA')):
    self.skipTest('private disc and installed game-data required')

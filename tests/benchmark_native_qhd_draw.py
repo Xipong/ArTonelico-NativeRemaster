@@ -158,7 +158,9 @@ def run(binary, args, workload):
     startup = [list(map(float, line.split()[1:])) for line in stdout.splitlines() if line.startswith('STARTUP ')]
     if len(startup) != 1 or len(startup[0]) != 3 or any(not math.isfinite(x) or x < 0 for x in startup[0]) or not 0 < startup[0][0] <= startup[0][2]:
         raise RuntimeError(f'invalid component startup output:\n{stdout}\n{stderr}')
-    if len(texture_hashes) != 2 or len(rows) != args.samples or any(not 0 < a <= b or cpu < 0 for a, b, cpu in rows):
+    if len(texture_hashes) != 2 or len(rows) != args.samples or any(
+            len(row) != 3 or not all(math.isfinite(x) for x in row) or not 0 < row[0] <= row[1] or row[2] < 0
+            for row in rows):
         raise RuntimeError(f'invalid benchmark output:\n{stdout}\n{stderr}')
     return {'adapter': adapter, 'compiler_route': settings_proof, 'texture': texture, 'hashes': texture_hashes,
             'startup_ms': dict(zip(('gpu_init_wall', 'gpu_init_thread_cpu', 'first_completed_frame_wall'), startup[0])),

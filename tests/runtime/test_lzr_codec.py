@@ -1,7 +1,6 @@
 """LZR bytes, rejection and wrapper behavior, independent of decoder structure."""
 from pathlib import Path
 import random
-import struct
 import sys
 import unittest
 
@@ -10,11 +9,7 @@ import at1_lzr as codec
 import artonelico_resources as resource
 
 
-def encoded(modes, payload, size):
-    flags = bytearray((len(modes) + 3) // 4)
-    for index, mode in enumerate(modes):
-        flags[index // 4] |= mode << (6 - (index % 4) * 2)
-    return b'LZR\0' + struct.pack('<III', len(modes) * 2, len(payload), size) + flags + payload
+from lzr_wire import encoded
 
 
 class CodecTests(unittest.TestCase):

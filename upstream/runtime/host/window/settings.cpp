@@ -41,7 +41,7 @@ host_settings::Session g_settings;
 host_settings::Video g_live_video;
 bool set_player_video(const host_settings::Video &target,std::string &error) {
     if(!g_window){error="no game window";return false;}
-    try{(void)at1_player_settings::video_patch(target);}catch(const std::exception &e){error=e.what();return false;}
+    try{at1_player_settings::validate_video(target);}catch(const std::exception &e){error=e.what();return false;}
     const auto before=g_live_video;
     static bool window_state_uncertain=false;
     const bool client_change=target.width!=before.width||target.height!=before.height;
@@ -122,8 +122,7 @@ bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
         if (command == Command::cancel) return g_settings.cancel(set_player_video);
         if (command==Command::apply || command==Command::finish) {
             if (!g_settings.preview && !g_settings.recovery && g_settings.draft==g_settings.current) return true;
-            if (!g_settings.apply(SDL_GetTicks(),set_player_video)) return false;
-            return command==Command::apply || !g_settings.preview || g_settings.keep(set_player_video);
+            return g_settings.apply(SDL_GetTicks(),set_player_video,command==Command::finish);
         }
         if (command == Command::begin) {
             if (g_settings.preview && !g_settings.cancel(set_player_video)) return false;
@@ -386,6 +385,12 @@ void service_system_settings() {
     namespace page = ps2::at1_system_menu;
     page::HostRequest request;
     if (page::host_take(request)) {
+        // Focus loss or the timeout poll can roll back between enqueue and
+        // delivery. Complete the old request without closing or retrying.
+        if(request.preview!=g_settings.preview || request.recovery!=g_settings.recovery) {
+            page::host_complete(request,system_settings_view(),false);
+            return;
+        }
         if(request.command==page::Command::quit_to_desktop) {
             const bool accepted=g_window && g_desktop.focused() &&
                 !g_system_settings && admit_card_shutdown();

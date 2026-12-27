@@ -34,7 +34,7 @@ int main(){
     assert(config.inputs[keymap::Cross]==std::vector<int>{SDL_SCANCODE_J});
     desktop_input::Snapshot retired;retired.set(350);retired.set(351);
     assert(desktop_input::resolve_actions(config,retired).down.none());
-    assert(desktop_input::buttons(config,retired)==0);
+    assert(desktop_input::project_source_pad(desktop_input::resolve_actions(config,retired))==0);
     std::vector<int> changed;std::string message;
     assert(keymap::assign_input(config,keymap::Square,SDL_SCANCODE_N,changed,message));
     const auto saved=at1_host_input::edited_file_text(file,config,changed);
@@ -44,7 +44,7 @@ int main(){
     assert(saved.starts_with(file)); // unrelated old/custom lines are retained
     problems.clear();keymap::parse("l3 = V\n",config,problems);assert(problems.empty());
     desktop_input::Snapshot v;v.set(SDL_SCANCODE_V);
-    assert(desktop_input::buttons(expected,v)==0&&desktop_input::buttons(config,v)==(1u<<1));
+    assert(desktop_input::project_source_pad(desktop_input::resolve_actions(expected,v))==0&&desktop_input::project_source_pad(desktop_input::resolve_actions(config,v))==(1u<<1));
 
 }
 ''')

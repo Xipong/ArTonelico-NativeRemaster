@@ -2,43 +2,31 @@
 
 Справочник для поиска нужной подсистемы и её контрактов; используйте релевантные строки, а не весь документ как обязательный порядок работы.
 
-| Подсистема | Где начинается работа |
+| Симптом / задача | Канонический владелец и ближайшая проверка |
 |---|---|
-| Запуск и настройки | [Вход Windows](../native/port_launcher.cpp) выбирает установку, язык и настройки. [Host](../upstream/runtime/host/main.cpp) запускает игровую сессию |
-| Игровая логика | [EE-транслятор](../upstream/runtime/recomp/main.cpp), [порядок преобразований](../tools/aot_stage.py), [запуск и сохранение состояния](../upstream/runtime/runtime/src/system.cpp) |
-| Публикация мира и время | [Команды мира](../upstream/runtime/runtime/src/render/source/world.cpp), [исходный кадр](../upstream/runtime/runtime/src/render/source/presentation.cpp), [часы визуальной сцены](../upstream/runtime/host/visual_clock.hpp), [контракт показа](rendering/presentation/presentation-timing.md) |
-| Рендеринг | [Команды сцены](../upstream/runtime/runtime/src/render/source), [запись GPU](../upstream/runtime/runtime/src/render/gpu/scene), [подготовка и показ кадра](../upstream/runtime/runtime/src/render/gpu/display), [очередь Vulkan](../upstream/runtime/engine/vulkan/src/commands/queue.rs) |
-| Потребители и завершение работы кадра | [Контракт работы по потребности](runtime/engine-demand-audit.md): реальные читатели, отмена, завершение и время жизни от EE и файлов до визуальной выборки и GPU. |
-| Qmap и пол | [Владелец atlas/placement](../upstream/runtime/runtime/include/at1_qmap_atlas.hpp), [альфа-покрытие](../upstream/runtime/runtime/src/render/gpu/native_texture_opacity.hpp), [Qmap alpha support](../upstream/runtime/runtime/src/render/gpu/qmap_alpha_support.hpp), [геометрия](rendering/widescreen/native-scene-side-clip.md) |
-| Проецируемые эффекты и Blend | [Нативная геометрия эффектов](rendering/native-effect-geometry.md): исходные точки, жизненный цикл частиц, общая камера, выборка времени и отдельные GPU-вершины |
-| Ресурсы | [Импорт установленных компонентов](../tools/build_component_data.py), [игровой доступ к файлам](runtime/native-file-io.md) |
-| Управление | [SDL](../upstream/runtime/host/window/input.cpp), [координатор](../native/input/desktop), [события](input/core/native-input-events.md), [мышь и PLAYER](testing/mouse-player-e2e.md) |
-| Настройки и UI | [Модель PC Settings](../native/at1_pc_settings_model.hpp), [host Session](../upstream/runtime/host/settings.hpp), [разметка интерфейса](ui/ui-authoring.md) |
-| Текст | [Цели кампании и компилятор](../localization/ru-campaign/README.md), [нативные подписи](localization/native-texture-labels.md) |
-| Звук | [AFS и MusicStream](../upstream/runtime/runtime/src/iop/at1_mono_audio.cpp), [SPU2](../upstream/runtime/runtime/src/iop/spu2.cpp), [SoundPipe](../upstream/runtime/host/stretch.cpp), [звуковые подсистемы](audio/README.md) |
-| Проверка и поставка | [Компоненты и AOT](testing/portable-validation.md), [Windows PLAYER](testing/native-player-baseline.md), [упаковка](build/portable-package.md) |
+| Запуск, настройки, перезапуск игры | [Windows entry](../native/port_launcher.cpp), [Host](../upstream/runtime/host/main.cpp), [Session](../upstream/runtime/host/settings.hpp), [Модель PC Settings](../native/at1_pc_settings_model.hpp), [контракт](ui/settings/native-pc-settings-model.md). [План запуска ≠ PLAYER](testing/portable-validation.md#выбор-сценария) |
+| Неверное игровое состояние, зависший вызов или AOT | [EE translator](../upstream/runtime/recomp/main.cpp), [порядок stages](../tools/aot_stage.py), [сессия и state](../upstream/runtime/runtime/src/system.cpp), [AOT-диагностика](runtime/aot-diagnostics.md) |
+| Фриз, рваная анимация или задержка ввода | [Команды World](../upstream/runtime/runtime/src/render/source/world.cpp), [публикация исходного кадра](../upstream/runtime/runtime/src/render/source/presentation.cpp), [visual clock](../upstream/runtime/host/visual_clock.hpp), [тайминг и ACK](rendering/presentation/presentation-timing.md), [профиль PLAYER](testing/native-player-baseline.md#timing-in-a-separate-run) |
+| Геометрия, материалы, неверные эффекты и GPU | [source](../upstream/runtime/runtime/src/render/source): World, Screen, material, UI, capture, checkpoint; [scene](../upstream/runtime/runtime/src/render/gpu/scene): ресурсы, история, проходы; [display](../upstream/runtime/runtime/src/render/gpu/display): устройство, исходные команды, сохранённый кадр, композит, захват и Present. [Vulkan queue](../upstream/runtime/engine/vulkan/src/commands/queue.rs), [владельцы рендера](rendering/native-render-ownership.md) |
+| Швы пола/Qmap, края и отсечение в wide | [Atlas/placement](../upstream/runtime/runtime/include/at1_qmap_atlas.hpp), [alpha coverage](../upstream/runtime/runtime/src/render/gpu/native_texture_opacity.hpp), [Qmap alpha support](../upstream/runtime/runtime/src/render/gpu/qmap_alpha_support.hpp), [геометрия](rendering/widescreen/native-scene-side-clip.md) |
+| Проецируемые эффекты и Blend | [Нативная геометрия эффектов](rendering/native-effect-geometry.md): исходные точки, lifetime частиц, общая камера, выборка времени и GPU-вершины |
+| Ресурсы, чтение, загрузка, хранилища | [Импорт](../tools/build_component_data.py), [файловые владельцы](runtime/native-file-io.md), [работа по потребности](runtime/engine-demand-audit.md) |
+| Мышь, клавиатура и игровой селектор | [host/window](../upstream/runtime/host/window): [SDL](../upstream/runtime/host/window/input.cpp), окно, настройки, аудиоустройство, диагностика; [native/input/desktop](../native/input/desktop): coordinator, поле, бой, инвентарь, действия и привязка к показанному изображению. [Input events](input/core/native-input-events.md), [проверка мыши](testing/mouse-player-e2e.md) |
+| Съехавший интерфейс, шрифты или локализация | [Разметка UI](ui/ui-authoring.md), [native/ui/text](../native/ui/text): каталог, исходные/составные строки, перенос, подписи, шрифты, диалог; [router](../native/at1_ui_text.cpp). [Кампания и компилятор](../localization/ru-campaign/README.md), [подписи](localization/native-texture-labels.md), [проверка текста](testing/dialogue-review.md) |
+| Звук | [AFS/MusicStream](../upstream/runtime/runtime/src/iop/at1_mono_audio.cpp), [SPU2](../upstream/runtime/runtime/src/iop/spu2.cpp), [SoundPipe](../upstream/runtime/host/stretch.cpp), [звуковые владельцы](audio/README.md) |
+| Проверка, сборка и поставка | [Выбор сценария](testing/portable-validation.md#выбор-сценария), [Windows PLAYER](testing/native-player-baseline.md), [SOURCE/PLAYER](build/portable-package.md), [CI](build/windows-runtime-ci.md) |
 
-## Где находится реализация
-
-| Каталог | Ответственность |
-|---|---|
-| [`render/source`](../upstream/runtime/runtime/src/render/source) | `world` публикует и принимает упорядоченные команды мира; `screen` собирает экранные примитивы; `material` ведёт привязки материалов и поверхностей. `ui` владеет очередью интерфейса и хранением растров, `capture` — квитанциями захвата, `presentation` — публикацией исходного кадра, `checkpoint` — сохранением и восстановлением. |
-| [`render/gpu/scene`](../upstream/runtime/runtime/src/render/gpu/scene) | GPU-ресурсы сцены, материалы, World/Screen/Canvas, история визуальных состояний и запись проходов. `hwdraw.cpp` оставляет вход и завершение подсистемы. |
-| [`render/gpu/display`](../upstream/runtime/runtime/src/render/gpu/display) | Устройство, загрузка изображений, исходные команды, сохранённый кадр, слои интерфейса, захват, отправка и показ. |
-| [`host/window`](../upstream/runtime/host/window) | SDL-ввод и привязки, аудиоустройство, настройки, быстрое меню, планирование показа и диагностика. `window.cpp` связывает жизненный цикл окна и сессии. |
-| [`native/input/desktop`](../native/input/desktop) | Единый координатор мыши: жизненный цикл ввода, меню, дополнительные экраны, поле, бой, инвентарь, действия и привязка к показанному изображению. |
-| [`native/ui/text`](../native/ui/text) | Каталог переводов, исходные строки, составные сообщения, перенос текста, подписи, шрифты и диалоги. `at1_ui_text.cpp` маршрутизирует наблюдения игрового кода. |
-
-`renderer.cpp` управляет жизненным циклом рендерера и диспетчеризует очередь.
-Приватные заголовки остаются рядом с реализацией; внешние потребители используют
-`renderer.hpp`, `gpu.hpp`, `hwdraw.hpp`, `window.hpp`, `input/desktop/coordinator.hpp`
-и `at1_ui_text.hpp`.
+Жизненный цикл и очередь связывает [renderer.cpp](../upstream/runtime/runtime/src/render/renderer.cpp).
+Внешние потребители используют `renderer.hpp`, `gpu.hpp`, `hwdraw.hpp`, `window.hpp`,
+`input/desktop/coordinator.hpp` и `at1_ui_text.hpp`. Владельцы подмодулей и приватные
+заголовки живут рядом с реализацией; source inventory задаёт [native_sources.py](../tools/native_sources.py),
+порядок AOT — [NATIVE_STAGES](../tools/aot_stage.py).
 
 ## Контракты между владельцами
 
 | Последовательность | Что сохраняется |
 |---|---|
-| Retail ELF → AOT → SOURCE / PLAYER | [Native compiler](../tools/native_compilation.py) один раз допускает raw-каталог по ELF и квитанции translator, собирает native-возможности из `NATIVE_STAGES` в общий [план инструкций](../tools/native_plan.py) и вызывает тот же eerecomp с этим планом. Оставшиеся преобразования получают его результат. [Compilation](../tools/aot_stage.py) удерживает исходные байты, текущий результат и метаданные всех преобразований; `write` публикует только итоговый каталог с `at1-native-compilation.json`. Windows, CI, SOURCE и PLAYER используют этот продукт и одну проверку его происхождения. [Кэш](../tools/build_workspace.py) сохраняет изменения файлов для того же перехода; попадание и пересчёт не создают промежуточных деревьев. [Проверка AOT](testing/portable-validation.md) |
+| Retail ELF → AOT → SOURCE / PLAYER | Один [native-компилятор](../tools/native_compilation.py) владеет допуском raw-перевода, общим планом, stages и публикацией итогового каталога. Windows, CI и экспорт используют одну квитанцию. [Сборка, происхождение и кэш](build/native-only-pipeline.md#сборка); [проверка AOT](testing/portable-validation.md#когда-нужен-aot). |
 | EE ↔ IOP | `sync_iop` продвигает IOP по истекшим циклам EE. SIF, DMA и IRQ сохраняют порядок. При маске IRQ DMA/SPU идут дальше, программные события ждут снятия маски. [Файлы и состояние IOP](runtime/native-file-io.md) |
 | Установка → RPK reader | Запрос удерживает версию установки до публикации. Читатели одного члена делят результат. LRU меняется под короткой блокировкой; потребители удерживают собственные байты. [Компоненты](content/resources/component-data-format.md) |
 | Имя файла → IOP / звук / видео | [Layout](../native/at1_game_data_layout.cpp) владеет единственным допущенным каталогом имён и геометрии файлов. `disc` добавляет поколение установки; отдельного индекса или повторной проверки каталога у него нет. [NativeFile](../upstream/runtime/runtime/include/ps2/native_file.hpp) удерживает конкретный файл и хранилище; дескриптор IOP хранит этот источник и свой курсор. Чтение не разрешает имя или ordinal заново. Проверка поколения перед публикацией остаётся у потребителя. [Файловый ввод](runtime/native-file-io.md) |

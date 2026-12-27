@@ -207,7 +207,6 @@ private:
     unsigned write_slot_ = 0;
     mutable unsigned read_slot_ = 1;
     mutable std::atomic<unsigned> exchange_slot_{2};
-    std::vector<std::int16_t> silence_;
 };
 
 }  // namespace ps2sound

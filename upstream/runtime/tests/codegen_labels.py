@@ -40,9 +40,14 @@ def run(*argv):
 def compile_check(out):
     """The compiler's errors for the generated units (none when there is no clang++ to ask)."""
     units = sorted(Path(out).glob('*.cpp'))
+    if not units:
+        return ['translator produced no C++ units']
     result = subprocess.run([*compiler, '-std=c++20', '-fsyntax-only', '-I' + str(root / 'runtime/include'), '-I' + str(out), *map(str, units)],
                             capture_output=True, text=True)
-    return [line for line in result.stderr.splitlines() if 'error' in line] if result.returncode else []
+    if not result.returncode:
+        return []
+    errors = [line for line in result.stderr.splitlines() if 'error' in line]
+    return errors or [f'compiler exited {result.returncode}: {result.stderr.strip()}']
 
 # The shape: A is a branch, its delay slot S is where the branch Q in the delay slot of P goes back to.
 #   A:  beq  t0, zero, done
@@ -119,6 +124,8 @@ int main(){
         if len(problems) > 5:
             break
 
+    if args.random > 0 and not checked:
+        problems.append("no random programs translated successfully")
     if problems:
         raise SystemExit('generated program does not compile:\n  ' + '\n  '.join(problems[:6]))
 print(f'Labels regression passed ({checked} random programs translated)')

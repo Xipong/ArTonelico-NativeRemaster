@@ -11,13 +11,12 @@ bool decodable_of(const std::uint32_t *s) {
     return inside(mu, s[18], tw) && inside(mv, s[19], th);
 }
 
-void scene_refuse(const char *reason) {
+void scene_refuse() {
     if (SC.target().gen) SC.target().gen->dialogue_paint={};
     scene_party.discard_unfinished_picture();
     scene_portrait_discard(PortraitDiscard::Current); // separately owned pictures survive a current-target refusal
     SC.target().valid = false;
     SC.target().wide_clear = false;
-    SC.reason = reason;
 }
 
 static unsigned scene_static_sprite_scale(const std::uint32_t *s,const ScenePrimitive &r,bool replacement,
@@ -399,7 +398,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
     const auto refuse=[&](const char *reason) {
         if(b.wide_only && b.audit_wide) scene_audit_wide_refusal(WideRefusal::scene,reason,b.frame,LV.at,
             {b.color_resource,b.depth_resource,b.color_format,b.depth_format,b.width,b.height});
-        scene_refuse(reason);
+        scene_refuse();
         throw std::runtime_error(std::string("Native draw could not be recorded: ")+reason);
     };
     scene_bind_target(b);
@@ -592,7 +591,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             (!depth_snapshot_only || scene_copy_exact_depth(l));
         const bool snapshot = feedback || copy_destination;
 
-        if (!sc[2] || !sc[3]) continue;
         const bool full_surface = !(r.provenance&kSceneSourceRightEdge) && !r.effect && unsigned(r.kind())==1 && scene_full_x_scissor(s[10]) &&
             !(s[11]&65535u) && (s[11]>>16)>=SC.chart().logical_h-1 &&
             r.rectangle().origin[0]<=0 && r.rectangle().origin[1]<=0 && r.rectangle().origin[0]+r.rectangle().extent[0]>=SC.chart().logical_w && r.rectangle().origin[1]+r.rectangle().extent[1]>=SC.chart().logical_h &&

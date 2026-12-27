@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import struct
+from game_source_bindings import ElfImage
 
 import artonelico_resources as resources
 import compile_native_text_overlay as story
@@ -106,9 +107,7 @@ def static_string_sections(elf):
     Source discovery is optional: a stripped or otherwise unmapped section
     cannot justify a new row but does not invalidate the explicit catalogue.
     """
-    segments = ui.load_segments(elf)
-    if len(elf) < 52:
-        return
+    image = ElfImage(elf)
     shoff, = struct.unpack_from('<I', elf, 32)
     entsize, count = struct.unpack_from('<HH', elf, 46)
     if not shoff or entsize != 40 or not count or shoff + entsize * count > len(elf):
@@ -119,7 +118,7 @@ def static_string_sections(elf):
             if off + size > len(elf):
                 continue
             try:
-                if ui.guest_address(segments, off, size) != va:
+                if image.address(off, size) != va:
                     continue
             except ValueError:
                 continue

@@ -25,10 +25,6 @@ std::string source_id(std::string_view root,std::string_view original) {
     const auto bytes="[\"at1-resource-path-v1\",[\"RPK.BIN\","+json_string(root)+"],"+json_string(original)+"]";
     return "at1:"+hex(sha256({reinterpret_cast<const std::uint8_t*>(bytes.data()),bytes.size()}));
 }
-std::uint32_t u32(std::span<const std::uint8_t> b, std::size_t p) {
-    if(p>b.size() || b.size()-p<4) throw std::runtime_error("AT1RES integer bounds");
-    return b[p] | (std::uint32_t(b[p+1])<<8) | (std::uint32_t(b[p+2])<<16) | (std::uint32_t(b[p+3])<<24);
-}
 std::uint16_t u16(std::span<const std::uint8_t> b, std::size_t p) {
     if (p>b.size() || b.size()-p<2) throw std::runtime_error("AT1RES short TIM2 field");
     return std::uint16_t(b[p] | (std::uint32_t(b[p+1])<<8));
@@ -45,7 +41,7 @@ void tim2_bounds(std::span<const std::uint8_t> b) {
     std::size_t cursor=alignment;
     for (unsigned i=0;i<count;++i) {
         if (cursor>b.size() || b.size()-cursor<48) throw std::runtime_error("AT1RES TIM2 picture bounds");
-        const auto total=u32(b,cursor), clut=u32(b,cursor+4), image=u32(b,cursor+8);
+        const auto total=detail::read_u32(b,cursor), clut=detail::read_u32(b,cursor+4), image=detail::read_u32(b,cursor+8);
         const auto header=u16(b,cursor+12), width=u16(b,cursor+20), height=u16(b,cursor+22);
         if (header<48 || !width || !height || !image || total>b.size()-cursor ||
             total!=std::uint64_t(header)+image+clut)
@@ -80,15 +76,15 @@ bool Package::load(std::vector<std::uint8_t> bytes, std::string &error, const Pa
         if (binding.blob_bytes < header_bytes || binding.blob_bytes > kMaximumResourceBytes ||
             b.size() != binding.blob_bytes || package_sha256(b) != binding.blob_sha256)
             throw std::runtime_error("AT1RES size/SHA-256 binding");
-        const auto count=u32(b,12), payload_start=u32(b,24);
+        const auto count=detail::read_u32(b,12), payload_start=detail::read_u32(b,24);
         if (!count || count>kMaximumResourceCount || count!=binding.asset_count ||
             std::uint64_t(header_bytes)+std::uint64_t(count)*row_bytes!=payload_start ||
             payload_start>b.size() || !binding.root_bytes || binding.root_bytes>kMaximumResourceBytes)
             throw std::runtime_error("AT1RES resource count/index bounds");
-        if (std::memcmp(b.data(),"AT1RES01",8) || u32(b,8)!=1 ||
-            u32(b,16)!=row_bytes || u32(b,20)!=header_bytes || u32(b,28)!=b.size() ||
-            u32(b,32)!=binding.root_ordinal || u32(b,36)!=binding.root_sector ||
-            u32(b,40)!=binding.root_bytes || u32(b,44)!=binding.member_table_offset ||
+        if (std::memcmp(b.data(),"AT1RES01",8) || detail::read_u32(b,8)!=1 ||
+            detail::read_u32(b,16)!=row_bytes || detail::read_u32(b,20)!=header_bytes || detail::read_u32(b,28)!=b.size() ||
+            detail::read_u32(b,32)!=binding.root_ordinal || detail::read_u32(b,36)!=binding.root_sector ||
+            detail::read_u32(b,40)!=binding.root_bytes || detail::read_u32(b,44)!=binding.member_table_offset ||
             std::any_of(b.begin()+112,b.begin()+128,[](auto v){return v!=0;}))
             throw std::runtime_error("AT1RES header/source extent binding");
         Hash elf_hash{}, source_hash{};
@@ -128,8 +124,8 @@ bool Package::load(std::vector<std::uint8_t> bytes, std::string &error, const Pa
             at1::resources::SourceAsset a;
             a.original_name=name(b,p);
             const auto logical_name=name(b,p+64);
-            a.package_ordinal=u32(b,p+128);a.source_sector=u32(b,p+132);a.compressed_bytes=u32(b,p+136);
-            const auto decoded_size=u32(b,p+140),offset=u32(b,p+144);
+            a.package_ordinal=detail::read_u32(b,p+128);a.source_sector=detail::read_u32(b,p+132);a.compressed_bytes=detail::read_u32(b,p+136);
+            const auto decoded_size=detail::read_u32(b,p+140),offset=detail::read_u32(b,p+144);
             auto folded=logical_name;
             for (auto &c:folded) if (c>='A' && c<='Z') c=char(c-'A'+'a');
             const std::uint64_t source_offset=std::uint64_t(a.source_sector)*sector_bytes;
@@ -140,7 +136,7 @@ bool Package::load(std::vector<std::uint8_t> bytes, std::string &error, const Pa
                 a.compressed_bytes>binding.root_bytes-source_offset ||
                 decoded_size<16 || decoded_size>kMaximumAssetBytes || offset!=end ||
                 offset>b.size() || decoded_size>b.size()-offset ||
-                u32(b,p+148)!=0 || std::any_of(b.begin()+p+216,b.begin()+p+224,[](auto v){return v!=0;}) ||
+                detail::read_u32(b,p+148)!=0 || std::any_of(b.begin()+p+216,b.begin()+p+224,[](auto v){return v!=0;}) ||
                 std::memcmp(b.data()+offset,"TIM2",4))
                 throw std::runtime_error("AT1RES indexed extent/name/format");
             Hash decoded_hash{}; std::copy_n(b.begin()+p+184,32,decoded_hash.begin());

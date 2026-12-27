@@ -55,9 +55,9 @@ void help_flush(Cpu &c,unsigned e) {
 
 int main(int argc,char **argv) {try {
     const auto arg=argc==4?std::string_view(argv[3]):std::string_view{};
-    const bool wide=arg=="wide",descriptions=arg=="descriptions",profiles=arg=="profiles";
-    check(argc==3 || wide || descriptions || profiles,"ELF AT1UI01 [wide|descriptions|profiles]");
-    if(profiles)at1_text::font_backend::controlled_advance=12;
+    const bool wide=arg=="wide",descriptions=arg=="descriptions",profiles=arg=="profiles",details=arg=="details";
+    check(argc==3 || wide || descriptions || profiles || details,"ELF AT1UI01 [wide|descriptions|profiles]");
+    if(profiles || details)at1_text::font_backend::controlled_advance=12;
     if(wide)at1_text::font_backend::controlled_advance=24;
     if(descriptions)at1_text::font_backend::controlled_advance=16;
     auto elf=at1_text::read_file(argv[1],16u<<20);
@@ -72,6 +72,117 @@ int main(int argc,char **argv) {try {
     at1_text::attempted=true;at1_text::config.mode=at1_text::Mode::present;
     at1_text::config.targets.emplace_back(); // already configured parent story pool
     check(ui::configure(argv[2],elf,at1_text::Mode::present,font,why),why.c_str());
+    if(details) {
+        std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
+        check(ui::publish(0xe00000,why) && ui::state.targets.size()==346,"detail card package");
+        constexpr unsigned detail=0x1900000;
+        st8(detail+40,1);
+        st32(0xc265dc,128);
+        unsigned complete=0;
+        for(unsigned list:{0x41d8d0u,0x41dc90u}) {
+            st32(detail+2576,list);
+            std::vector<unsigned> ids{9,13,138,140};
+            for(unsigned id=226;id<566;++id)ids.push_back(id);
+            for(unsigned id:ids) {
+                Cpu c;
+                baseline(c);st16(detail+104,id);c.r[17].d[0]=detail;c.r[16].d[0]=list;
+                const auto source=id<20?ld32(0x711d90+id*112+108):
+                    id<191?ld32(0x70f088+(id-119)*64+60):ld32(0x7056c8+(id-226)*68+64);
+                const auto widget=list+9*48;
+                call_native(c,0x31dc3c);
+                check(ld32(widget+24)==source && ld32(widget+16)==0x607,"retail detail description resolver/store");
+                const auto &t=ui::state.targets.at(ui::find_source(source));
+                for(bool jp:{false,true}) {
+                    auto cached=t;
+                    if(jp){cached.target=t.original;cached.ordinary.clear();ui::parse(cached,true);}
+                    ui::state.mode=jp?Mode::observe_only:Mode::present;
+                    prepare_cache(cached);text_packets.clear();help_entry={};
+                    baseline(c);const auto sp=c.r[29].w[0];
+                    st64(sp+2216,0x1163f4);st64(sp+2232,detail);st64(sp+2256,0x31dce0);
+                    c.r[21].d[0]=widget;c.r[22].d[0]=x;c.r[30].d[0]=y;c.r[23].d[0]=packet_context;
+                    const auto before=ui::stats.draws;
+                    c.r[31].d[0]=0x1163f4;c.pc=0x117164;
+                    for(unsigned i=0;i<10000 && c.pc!=0x1163f4;++i) {
+                        c.pc&=~kUnwind;ps2::dispatch(c,0,0);
+                    }
+                    const auto o=help_entry.r[5].w[0];
+                    check(c.pc==0x1163f4 && o==sp+464 && ld32(o)==source && ld32(widget+24)==source &&
+                          ui::state.scopes.empty() && ld16(o+22)==18*16 && ld16(o+24)==18*16 &&
+                          ld16(o+28)==6*16 && ld8(o+30)==7,"detail card scope restore");
+                    if(ui::stats.draws!=before+unsigned(!jp))
+                        throw std::runtime_error("description fallback id="+std::to_string(id));
+                    unsigned glyphs=0;
+                    for(auto p:text_packets)for(unsigned g=0;g<p.count;++g) {
+                        const auto a=ld32(p.begin+72+32*g),b=ld32(p.begin+88+32*g);
+                        const auto offset=cached.ordinary.at(glyphs++);
+                        if(!jp) {
+                            const auto cell=(b&65535)-(a&65535);
+                            check(cell==(b>>16)-(a>>16),"detail glyph lost aspect");
+                            const auto m=ui::glyph_metric(cached.target[offset]*256u+cached.target[offset+1]);
+                            const auto ink=m==ui::state.metrics.end()?cell:(cell*m->second.ink_right+23)/24;
+                            if(ink && ((a&65535)+ink>x+186*16 || (b>>16)>y+(ld16(widget+6)+67)*16))
+                                throw std::runtime_error("detail ink outside card id="+std::to_string(id)+" x="+
+                                    std::to_string(int((a&65535)+ink)-int(x))+" y="+std::to_string(int(b>>16)-int(y)));
+                        }
+                    }
+                    check(glyphs==cached.ordinary.size(),"detail glyph loss");
+                    ++complete;
+                }
+            }
+        }
+        for(unsigned source:{0xa5fc10u,0xa5fc48u,0xa5fc60u,0xa5fcc0u,0xa5fd08u,0xa5fd50u,0xa5fd98u}) {
+            Cpu c;
+            baseline(c);
+            st32(detail+104,source);c.r[16].d[0]=detail;
+            call_native(c,0x2c55a8);
+            constexpr unsigned widget=0x418530;
+            check(ld32(widget+24)==source,"retail footer source store");
+            const auto &t=ui::state.targets.at(ui::find_source(source));
+            for(bool jp:{false,true}) {
+                auto cached=t;
+                if(jp){cached.target=t.original;cached.ordinary.clear();ui::parse(cached,true);}
+                ui::state.mode=jp?Mode::observe_only:Mode::present;
+                prepare_cache(cached);text_packets.clear();icon_packets.clear();help_entry={};
+                baseline(c);const auto sp=c.r[29].w[0];st64(sp+2216,0x1163f4);
+                c.r[21].d[0]=widget;c.r[22].d[0]=x;c.r[30].d[0]=y;c.r[23].d[0]=packet_context;
+                const auto before=ui::stats.draws;
+                c.r[31].d[0]=0x1163f4;c.pc=0x117164;
+                for(unsigned i=0;i<10000 && c.pc!=0x1163f4;++i) {
+                    c.pc&=~kUnwind;ps2::dispatch(c,0,0);
+                }
+                check(c.pc==0x1163f4 && ld32(widget+24)==source && ui::state.scopes.empty() &&
+                      ui::stats.draws==before+unsigned(!jp),"footer translation or JP owner changed");
+                unsigned glyphs=0,ordinary=0;
+                const auto pair=[&](unsigned at) {
+                    const auto off=cached.ordinary.at(at);
+                    return cached.target[off]*256u+cached.target[off+1];
+                };
+                for(auto p:text_packets)for(unsigned g=0;g<p.count;++g) {
+                    const auto a=ld32(p.begin+72+32*g),b=ld32(p.begin+88+32*g);
+                    while(pair(ordinary)==0x8140)++ordinary; // stock blank advances without a packet
+                    const auto m=ui::glyph_metric(pair(ordinary++));
+                    ++glyphs;
+                    const auto cell=(b&65535)-(a&65535);
+                    const auto ink=jp || m==ui::state.metrics.end()?cell:(cell*m->second.ink_right+23)/24;
+                    if(!jp && ink)
+                        check((a&65535)+ink<=x+640*16 && (b>>16)<=y+44*16,
+                              "translated footer outside stock plate");
+                }
+                unsigned blanks=0;
+                for(auto off:cached.ordinary)blanks+=cached.target[off]==0x81 && cached.target[off+1]==0x40;
+                check(glyphs==cached.ordinary.size()-blanks,"footer ordinary glyph loss");
+                const auto icons=std::count_if(t.controls.begin(),t.controls.end(),[](const auto &v){return v.starts_with("IM");});
+                check(icon_packets.size()==std::size_t(icons),"footer button glyph loss");
+                for(auto p:icon_packets) {
+                    const auto b=ld32(p+64);
+                    if(!jp)check((b&65535)<=x+640*16 && (b>>16)<=y+44*16,"footer button outside plate");
+                }
+                ++complete;
+            }
+        }
+        std::cout<<"detail cards: "<<complete<<" actual JP/RU source/consumer cases\n";
+        return 0;
+    }
     if(profiles) {
         std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
         check(ui::publish(0xe00000,why),why.c_str());

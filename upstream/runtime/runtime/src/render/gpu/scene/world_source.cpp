@@ -191,8 +191,11 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
          object.space==scene_source::WorldSpace::world ? 1u : 0u));
     for (unsigned i=0;i<4;++i) state.tint[i]=float((pose.tint>>(8*i))&255u)/128.f;
     state.uv_transform=pose.uv_transform;
+    // The raster opens the entire aperture even when SCISSOR.X1 extends
+    // past the last logical pixel. Use the same rule for its sky panels.
     const bool extend=sample.author.panorama_edge!=scene_source::PanoramaEdge::none && target.widescreen && target.x_scale<1.f &&
-        target.logical_w==640 && draw.setup[2]==640 && draw.setup[10]==(639u<<16) &&
+        target.logical_w==640 && draw.setup[SceneRasterState::target_width]==target.logical_w &&
+        live::scene_full_x_scissor(draw.setup[SceneRasterState::scissor_x],target.logical_w) &&
         object.geometry->topology==scene_source::WorldTopology::fan && object.geometry->count==4;
     state.parameters[0]=pose.fog/255.f;
     state.parameters[2]=extend ? float(sample.author.panorama_edge) : 0.f;

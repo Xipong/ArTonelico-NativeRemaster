@@ -8,22 +8,13 @@ import pytest
 
 import test_build_windows as bw
 from test_build_windows import fixture_repo, build_inputs
-from test_native_only_package import fixture as package_case, edit_archive
+from test_native_only_package import fixture as package_case, edit_archive, arguments as export_args
 import test_package_port as ep
 
 ROOT = Path(__file__).resolve().parents[1]
 
 R = ROOT/'upstream/runtime'
 build = bw.module
-
-
-def export_args(test,player):
-    a=ep.port.parser().parse_args(['--player' if player else '--source-only'])
-    for key,value in dict(project=test.project,runtime_source=test.runtime,
-        runtime_build=test.nb,mingw_root=test.mingw,
-        sdl_root=test.sdl,vulkan_notices=test.notices,destination=test.destination,
-        runtime_binding=test.project/'config/runtime-text-binding.json').items():setattr(a,key,value)
-    return a
 
 
 def write_zip(target,payload,manifest):

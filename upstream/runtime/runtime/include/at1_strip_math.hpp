@@ -20,13 +20,8 @@ inline void store(unsigned at,const effect_math::Vec &value) {
 inline void store(unsigned at,const effect_math::Mat &value) {
     for(unsigned i=0;i<4;++i)store(at+16*i,value[i]);
 }
-inline effect_math::Mat compose(const effect_math::Mat &left,const effect_math::Mat &right) {
-    effect_math::Mat out;
-    for(unsigned i=0;i<4;++i)out[i]=effect_math::transform(left,right[i]);
-    return out;
-}
 inline void compose(unsigned destination,unsigned left,unsigned right) {
-    store(destination,compose(matrix(left),matrix(right)));
+    store(destination,effect_math::multiply(matrix(left),matrix(right)));
 }
 inline void transform(unsigned destination,unsigned matrix_at,unsigned point_at) {
     store(destination,effect_math::transform(matrix(matrix_at),vector(point_at)));
