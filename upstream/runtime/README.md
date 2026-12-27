@@ -1,6 +1,11 @@
 # Ar tonelico native runtime
 
-This directory contains the runtime and recompilers used by **Ar tonelico Native Remaster**. These are maintained first-party sources: edit the host, engine, runtime and recompilers here. The supported game target is the single embedded native PC player.
+This directory integrates **Ar tonelico Native Remaster** with the pinned
+[TwinPulse](https://github.com/Xipong/TwinPulse) checkout in `core/`. The local
+host, device bindings, scene authors and effects belong to AT. The EE translator,
+shared execution, NativeScene and Vulkan belong to TwinPulse. Fix shared behavior
+in the engine repository and update the gitlink here. See the
+[adapter boundary](../../AGENTS.md#граница-at-moe-и-twinpulse).
 
 - [Build the current native player](../../SOURCE-BUILD.md)
 - [Native pipeline and remaining engine boundaries](../../docs/build/native-only-pipeline.md)
