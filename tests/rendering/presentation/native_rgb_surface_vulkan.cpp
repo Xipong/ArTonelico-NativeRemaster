@@ -269,7 +269,16 @@ int main() {
     const std::array<std::uint8_t,4> clear{0x25,0x47,0xa8,0x89};
     // Later material sampling uses the same texels and their exact alpha bounds.
     const auto material=decoder.acquire_replacement(immutable,false,encoder);
-    assert(material==resident && material->texture && !material->rgb_words);
+    assert(material->texture && !material->rgb_words);
+    if(decoder.mip_filtering()) {
+        // A 4x2 sampled image needs 4x2, 2x1 and 1x1 levels. The original
+        // RGB buffer remains independently reusable by the surface passes.
+        assert(material!=resident && resident->rgb_words && !resident->texture);
+        assert(at1VkTextureGetMipLevelCount(material->texture)==3);
+        assert(sample(immutable)==resident);
+    } else {
+        assert(material==resident && at1VkTextureGetMipLevelCount(material->texture)==1);
+    }
     assert(material->alpha==hw::pc_material::alpha_range(original));
     assert(decoder.acquire_replacement(immutable,false,encoder)->texture==material->texture);
     surfaces.rgb24(context.device,encoder,centered.views[0],{width,height,.5f},view(immutable),false,clear);
