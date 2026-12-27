@@ -345,7 +345,18 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const bool resident=node.resident_material();
     const bool uniform_texel=resident &&
         material.texture && material.texture->uniform_rgb_texel && (material.setup[0]&2u) && material.routes.repeat_texture;
-    if ((uniform_texel && !material.uniform_texel_buffer) || (!uniform_texel && !material.buffer)) {
+    // ABE and Z testing alone do not determine the texture footprint.
+    // Only accept a conditional ATE when this pose and decoded publication
+    // prove one outcome for every tap. Keep the original GS comparison.
+    const bool coverage_fixed=!raster.tests_opacity() ||
+        (pc_plan.proof && pc_plan.proof->coverage_outcome>=0 && !pc_plan.proof->exact_texel_filter);
+    const bool filtered=native && resident && material.routes.whole_image && coverage_fixed &&
+        !uniform_texel && !particle && !source.atlas_cell && node.mesh->arity==3 &&
+        pc.pass_count==1 && pc.passes[0].gate==pc_material::Gate::all && !pc.exact_texel_filter;
+    const bool material_af=filtered || setup[raster_word::source_flags]==1048576u;
+    auto &setup_buffer=filtered ? material.mip_buffer : uniform_texel ? material.uniform_texel_buffer : material.buffer;
+    auto &setup_words=filtered ? material.mip_words : uniform_texel ? material.uniform_texel_words : material.setup_words;
+    if (!setup_buffer) {
         auto words=material.setup;
         // Keep the original ST/Q sampler for fully occupied or empty images.
         // Specialize the uploaded descriptor, preserving the source identity.
@@ -355,10 +366,13 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             const auto alpha=material.texture->alpha;
             words[raster_word::uniform_mode]=alpha.known && alpha.minimum==alpha.maximum ? 3u : 1u;
             words[raster_word::uniform_texel]=*material.texture->uniform_rgb_texel;
-            std::tie(material.uniform_texel_buffer,material.uniform_texel_words)=resident_world_material(words);
-        } else std::tie(material.buffer,material.setup_words)=resident_world_material(words);
+        } else if (filtered) {
+            words[raster_word::source_flags]=1048576u;
+            words[0]&=~texture_coverage::filter_padding;
+            if(raster.tests_opacity())words[0]|=1u<<18; // F_RESOLVED_COVERAGE
+        }
+        std::tie(setup_buffer,setup_words)=resident_world_material(words);
     }
-    const auto setup_words=uniform_texel ? node.material->uniform_texel_words : node.material->setup_words;
     // Classification and output reuse may inspect an image without painting
     // it. Materialize texels after the exact material and geometry have
     // admitted a consumer, preserving the selected publication's lease.
@@ -380,10 +394,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     }
     const auto ordered_targets=ordered_feedback ? target.bind_ordered_feedback(color,depth_view) : nullptr;
     if(ordered_feedback && !ordered_targets)throw std::runtime_error("Cannot bind demanded ordered depth");
-    SceneBindingKey key{(uniform_texel ? node.material->uniform_texel_buffer : node.material->buffer).get(),
+    SceneBindingKey key{setup_buffer.get(),
         node.mesh->storage.get(),uniform.buffer,sampled_image,
         native_texture_decoder.sampler((node.material->replacement || node.sampled_texture()) ? node.material->setup.data() : nullptr,
-            node.material->setup[raster_word::source_flags]==1048576u),
+            material_af),
         node.sampled_surface ? node.sampled_surface.color : LV.dummy_tex,
         LV.dummy_tex,look.live_exact_depth ? depth.integer : LV.dummy_depth,true,program_uniform.buffer,
         uv ? uv->value.slice.buffer : LV.dummy_buf,
@@ -426,7 +440,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     };
     const auto prepare_vertices=[&] {
         if (!g_gpu.paired_vertex_layout) return;
-        paint.literal=uploads.prepare_vertices(node,*triangle_chart,program,setup_words,setup,uniform_texel);
+        paint.literal=uploads.prepare_vertices(node,*triangle_chart,program,setup_words,setup,uniform_texel,filtered);
         if (!paint.literal) return;
         uploads.bind_vertices(paint,key,state,*triangle_chart,program,resident ? &sampled_texture : nullptr);
     };
