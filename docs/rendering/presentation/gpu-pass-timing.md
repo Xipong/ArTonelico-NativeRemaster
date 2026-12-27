@@ -156,3 +156,26 @@ Queue time includes the normal clear; `record_ms` and `complete_ms` are host
 spans. `timing=software-or-unknown` never establishes physical GPU performance.
 Use llvmpipe to verify pixels, not to infer the Radeon speedup.
 [Original captures and fixture measurements](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/c2959a9cdb2577360f754fb937be908ee842001c/docs/rendering/presentation/gpu-pass-timing.md).
+
+### WSI host admission and Present
+
+Use `AT1_VK_WSI_TIMING=1` on a short normal-exit run (independent of GPU query
+timing). Keep `AT1_VK_TRACE=0` for cadence measurements: direct trace logging
+can perturb the result.
+
+```sh
+python tools/diagnose_present_stall.py player.log --wsi-only --limit 8
+```
+
+The bounded journal records up to 65,536 admission attempts per surface,
+then reports overflow at surface teardown. It uses the existing surface lock,
+adds no GPU wait/query, and changes no admission decisions. Each reached stage
+has host-clock elapsed nanoseconds: timeline admission, maintenance presentation
+fence admission (status check, optional wait and reset), and actual
+`vkAcquireNextImageKHR`. A normal Present is paired to the same acquired lease,
+with its native submission and driver-call wall duration/result. Unreached
+stages and discarded leases are not zeros or successful presentations.
+Precondition/lock/recovery failures before slot admission are not covered.
+These durations are not GPU busy time or physical display latency, and cannot
+be summed across attempts as the frame interval. Journals with overflow,
+missing footer or inconsistent records are rejected by the summarizer.
