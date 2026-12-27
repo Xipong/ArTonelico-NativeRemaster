@@ -195,6 +195,21 @@ struct Recorder {
     std::uint64_t began = 0;
     int unflushed = 0;
     std::uint64_t last_frame = 0;  // the newest frame in the file (a quick load changes g_frames before the recording ends)
+    std::uint64_t read_poll{}, first_miss{};
+
+    // Store consecutive cold polls as a range, even if a read spans many
+    // scheduler slices. Split at frame boundaries for partial recordings.
+    void flush_misses() {
+        if (!first_miss) return;
+        pad_lines += "io-wait " + std::to_string(first_miss) + " " + std::to_string(read_poll) + "\n";
+        first_miss = 0;
+    }
+    bool observe_read(bool ready) {
+        if (ready) flush_misses();
+        else if (!first_miss) first_miss = read_poll + 1;
+        ++read_poll;
+        return ready;
+    }
 };
 Recorder g_rec;
 // Any failed recording in this session must reach the process exit status,
@@ -225,6 +240,8 @@ void close_recording() {
         (void)recording_active();
         g_rec.sink.reset();
     }
+    disc::observe_read_poll = nullptr;
+    g_rec.read_poll = g_rec.first_miss = 0;
     g_rec.pad_lines.clear();
     g_rec.unflushed=0;
 }
@@ -245,6 +262,7 @@ bool rec_flush(bool final,std::string_view trailer={}) {
 
 void record_stop() {
     if(!g_rec.sink)return;
+    g_rec.flush_misses();
     if(recording_active())
         (void)rec_flush(true,g_rec.pad_lines+"e "+std::to_string(g_rec.last_frame)+"\n");
     close_recording();
@@ -308,6 +326,7 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
     }
     header += card_line;
     if(!rec_flush(false,header)) {close_recording();return;}
+    disc::observe_read_poll = [](bool ready) { return !g_rec.error.empty() ? ready : g_rec.observe_read(ready); };
     std::fprintf(stderr, "[replay] recording the pad from frame %llu into %s\n", static_cast<unsigned long long>(g_frames), os::utf8(file).c_str());
 }
 
@@ -326,6 +345,14 @@ struct Replay {
     DigestSequence digests;
     std::map<std::uint64_t, std::vector<std::pair<int, PadSample>>> pads;
     std::map<std::uint64_t, std::uint32_t> checks;
+    std::uint64_t read_poll{};
+    std::deque<std::pair<std::uint64_t, std::uint64_t>> misses;
+    bool read_ready() {
+        ++read_poll;
+        if (misses.empty() || read_poll < misses.front().first) return true;
+        if (read_poll == misses.front().second) misses.pop_front();
+        return false;
+    }
 };
 Replay g_rep;
 
@@ -412,6 +439,7 @@ void frame_check() {
     if (!recording_active()) return;
     g_rec.last_frame=g_frames;
     try {
+        g_rec.flush_misses();
         auto sample=capture_frame_digest(g_frames);
         const bool flush=++g_rec.unflushed>=kFlushEvery;
         if(!g_rec.sink->post(std::move(sample),std::exchange(g_rec.pad_lines,{}),flush))
@@ -1045,6 +1073,18 @@ bool replay_begin() {
             s.connected = conn != 0;
             r.pads[frame].emplace_back(port - 1, s);
             r.end = std::max<std::uint64_t>(r.end, frame);
+        } else if (text.starts_with("io-wait")) {
+            std::uint64_t first{}, last{};
+            const auto number = [](std::string_view token, std::uint64_t &value) {
+                const auto end = token.data() + token.size();
+                const auto result = std::from_chars(token.data(), end, value);
+                return result.ec == std::errc{} && result.ptr == end;
+            };
+            const auto split = text.find(' ', 8);
+            valid = text.starts_with("io-wait ") && split != text.npos &&
+                    number(text.substr(8, split - 8), first) && number(text.substr(split + 1), last) &&
+                    first && first <= last && (r.misses.empty() || first > r.misses.back().second);
+            if (valid) r.misses.emplace_back(first, last);
         } else if (std::sscanf(line, "h %llu %x", &frame, &a0) == 2) {
             valid = checkpoints;
             r.checks[frame] = a0;
@@ -1066,6 +1106,8 @@ bool replay_begin() {
         r.status = 5;
         return false;
     }
+    // A v1 recording without misses used to join at the first eligible poll.
+    disc::observe_read_poll = [](bool) { return quick::g_rep.read_ready(); };
     r.active = true;
     std::fprintf(stderr, "[replay] %s: frames %llu to %llu, %zu checkpoints\n", g_options.replay_path.c_str(), static_cast<unsigned long long>(r.began),
                  static_cast<unsigned long long>(r.end), r.checks.size());

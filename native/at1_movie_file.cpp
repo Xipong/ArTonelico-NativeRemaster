@@ -185,12 +185,12 @@ void complete(unsigned index, bool synchronous) {
         file.status = Status::error;
         return;
     }
+    // Leave this slot pending without holding up other decoder buffers.
+    if (!synchronous && !disc::read_ready(file.pending->result)) return;
     auto pending = std::move(*file.pending);
     file.pending.reset();
     pending_slots &= ~slot_bit(index);
     try {
-        // The first DVCI service after admission owns publication. Join the
-        // actual read here so worker scheduling cannot shift the reply a tick.
         const auto bytes = pending.result.get();
         if (!disc::native_read_current(file.source.mount) ||
             bytes.size() != pending.range.size || !valid(file, pending.range))

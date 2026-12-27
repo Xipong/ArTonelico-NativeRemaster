@@ -85,6 +85,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <ctime>
+#include <charconv>
 #include <deque>
 #include <initializer_list>
 #include <map>
@@ -734,7 +735,7 @@ void machine_state(state::Stream &s, const WideQuickProfile *profile) {
     kernel::validate_dynamic_blends();
     renderer::state(s,&at1_tim2_transfer::publications());
     graphics_sync::state(s);
-    iop::state(s); // Restore the device clock before archive and movie deadlines.
+    iop::state(s); // Restore the IOP job queue before validating movie grants.
     at1_mono_audio::source_state(s);
     at1_sequence_source::source_state(s);
     sif::state(s);

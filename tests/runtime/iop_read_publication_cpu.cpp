@@ -10,6 +10,9 @@
 #include "ps2/state.hpp"
 #include "at1_geometry.hpp"
 #include "at1_movie_read_source.hpp"
+#include "at1_movie_file.hpp"
+#include "../fixtures/ee_ram_only.hpp"
+#include <future>
 
 #include <algorithm>
 #include <array>
@@ -106,16 +109,13 @@ std::vector<std::uint8_t> saved(bool fsv) {
 }
 }
 namespace ps2 {
-alignas(64) std::uint8_t g_ram[kRamSize];
 std::uint64_t rtc_seconds() { return fixture::rtc; }
 }
-namespace ps2::at1_movie_file {
-disc::NativeFile source_file(std::uint32_t slot,const std::string &name,std::uint32_t first_sector) {
-    if(slot!=0x8e9150 || name!="TEST.SFD" || first_sector!=100)return {};
-    return fixture::named_movie;
-}
-}
+namespace ps2::at1_archive_io { void service_device() {} }
 namespace ps2::disc {
+NativeFile open_native_movie(const std::string &name) {
+    return name=="TEST.SFD" ? fixture::named_movie : NativeFile{};
+}
 std::optional<std::uint32_t> native_movie_sector(const std::string &name) {
     return (name=="TEST.SFD" || name=="COPY.SFD") ? std::optional<std::uint32_t>(100) : std::nullopt;
 }
@@ -549,7 +549,18 @@ void named_movie_io() {
     using namespace ps2;
     namespace movie=ps2::at1_movie_read_source;
     clear(); k::install_cdvd(); k::install_cdvdfsv(); movie::reset();
-    constexpr std::uint32_t slot=0x8e9150, request=0x8e8418, dst=0x1900000, sector=disc::kSector;
+    namespace file=ps2::at1_movie_file;
+    using namespace std::chrono_literals;
+    constexpr std::uint32_t request=0x8e8418, dst=0x1900000, sector=disc::kSector, path=0x101000;
+    copy_to_ram(path,"TEST.SFD",9);
+    const auto invoke=[](auto fn, unsigned handle, unsigned count=0, unsigned buffer=0) {
+        ps2::Cpu cpu{};
+        cpu.r[4].w[0]=handle;
+        cpu.r[5].w[0]=count;
+        cpu.r[6].w[0]=buffer;
+        fn(cpu);
+        return cpu.r[2].w[0];
+    };
     const auto issue=[&](unsigned lsn,unsigned count,unsigned to,unsigned sender) {
         movie::select_request(sender);
         const std::uint32_t args[]={lsn,count,to,0};
@@ -558,25 +569,63 @@ void named_movie_io() {
         check(scheduled.back().at==clock,"movie read is eligible at the first dispatch");
         return scheduled.back().job.d;
     };
-    const auto deliver=[] {
+    const auto dispatch=[] {
         const auto edge=scheduled.front();
         scheduled.erase(scheduled.begin());
         clock=edge.at;
         jobs.at(edge.job.kind)(edge.job);
     };
+    const auto deliver=[&] {
+        const auto acks=completions;
+        const auto limit=std::chrono::steady_clock::now()+2s;
+        do {
+            check(!scheduled.empty() && std::chrono::steady_clock::now()<limit,"movie job lost or stuck");
+            dispatch();
+            if (completions==acks) std::this_thread::yield();
+        } while (completions==acks);
+        check(completions==acks+1,"movie command acknowledged more than once");
+    };
+    struct Gate {
+        std::promise<void> entered, release;
+        std::atomic_uint calls{};
+    };
+    auto gate=std::make_shared<Gate>();
     auto broken=std::make_shared<std::atomic<bool>>(false);
-    named_movie={async_read.mount,4*sector,[broken](std::uint64_t pos,void *out,std::size_t n) {
+    named_movie={async_read.mount,4*sector,[broken,gate](std::uint64_t pos,void *out,std::size_t n) {
+        if (++gate->calls==1) {
+            gate->entered.set_value();
+            if (gate->release.get_future().wait_for(5s)!=std::future_status::ready)
+                throw std::runtime_error("owner blocked on cold movie read");
+        }
         std::memset(out,0xf0+pos/disc::kSector,n);
         if(broken->load())throw std::runtime_error("short named file");
     }};
+    const auto slot=invoke(file::open_source,path);
+    check(slot && file::source_slot(slot),"retail movie descriptor was not admitted");
     std::memcpy(ps2::g_ram+slot+28,&request,sizeof request);
     const auto bind=[&](unsigned count) {
         const unsigned extent[]={101,count,dst};
         std::memcpy(ps2::g_ram+request+8,extent,sizeof extent);
         movie::bind(slot,request,"TEST.SFD",named_movie,100,101,count,dst);
     };
+    // A held N01 must yield a slice with the original grant still in the
+    // scheduler. Neither the retry nor serialization can consume the bytes.
+    bind(1);
+    ps2::g_ram[dst]=0x55;
+    const auto held=issue(101,1,dst,request);
+    check(gate->entered.get_future().wait_for(2s)==std::future_status::ready,"SFD worker did not start");
+    for (unsigned i=0;i<2;++i) {
+        dispatch();
+        check(scheduled.size()==1 && scheduled.front().job.d==held && scheduled.front().at>clock &&
+              movie::busy() && !completions && ps2::g_ram[dst]==0x55,"cold SFD did not yield intact");
+    }
+    state::Writer pending; movie::state(pending);
+    gate->release.set_value();
+    deliver();
+    check(!movie::busy() && scheduled.empty() && gate->calls==1 && ps2::g_ram[dst]==0xf1,
+          "SFD retry duplicated storage or missed publication");
     bind(2);
-    constexpr auto competing_slot = slot + 72;
+    const auto competing_slot = slot - 72;
     std::memcpy(ps2::g_ram+competing_slot+28,&request,sizeof request);
     bool second_owner_rejected = false;
     try { movie::bind(competing_slot,request,"TEST.SFD",named_movie,100,101,2,dst); }
@@ -648,6 +697,31 @@ void named_movie_io() {
     bind(1);issue(101,1,dst,request);++async_read.mount;deliver();
     check(ps2::g_ram[dst]==0x44 && reads==1 && !movie::busy() && k::disc_error()==0x30,
           "remount reports a drive error without substituting generic disc bytes");
+    file::release_source(slot);
+
+    // Check the direct DVCI transport too, without requiring a private SFD.
+    auto direct=std::make_shared<Gate>();
+    named_movie={async_read.mount,sector,[direct](std::uint64_t,void *out,std::size_t n) {
+        direct->entered.set_value();
+        if (direct->release.get_future().wait_for(5s)!=std::future_status::ready)
+            throw std::runtime_error("DVCI pump joined the worker");
+        std::memset(out,0x33,n);
+    }};
+    const auto handle=invoke(file::open,path);
+    check(handle && invoke(file::read,handle,1,dst)==1,"direct read not accepted");
+    check(direct->entered.get_future().wait_for(2s)==std::future_status::ready,"DVCI worker did not start");
+    invoke(file::pump,0);
+    check(file::has_pending_reads() && invoke(file::status,handle)==2 && !invoke(file::tell,handle) &&
+          !invoke(file::completed_bytes,handle) && ps2::g_ram[dst]==0x44,"cold DVCI pump advanced the decoder");
+    direct->release.set_value();
+    const auto limit=std::chrono::steady_clock::now()+2s;
+    while (file::has_pending_reads() && std::chrono::steady_clock::now()<limit) {
+        invoke(file::pump,0);
+        std::this_thread::yield();
+    }
+    check(invoke(file::status,handle)==1 && invoke(file::tell,handle)==1 &&
+          invoke(file::completed_bytes,handle)==sector && ps2::g_ram[dst]==0x33,"missing direct completion");
+    file::reset();
     named_movie={};
 }
 }
@@ -656,9 +730,9 @@ int main(int argc, char **argv) {
         fixture::boundaries(); fixture::ioman(); fixture::asynchronous(false); fixture::asynchronous(true);
         fixture::disc_clock_reply(); fixture::stream_checkpoint(); fixture::file_search_observation();
         fixture::ee_cache_publication();
+        fixture::named_movie_io();
         fixture::overlapping_jobs();
         fixture::host_overlap(argc>1 && std::string_view(argv[1])=="remount",argc>2?argv[2]:"cdvd");
-        fixture::named_movie_io();
         std::cout << "{\"case\":\"iop-read-publication\",\"consumers\":3,\"checks\":" << fixture::checks << "}\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

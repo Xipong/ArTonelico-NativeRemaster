@@ -46,3 +46,18 @@ def test_checkpoint_schema(clock_fixture, tmp_path, version, header, accepted):
     recording.write_bytes((f'ps2-inputs {version}\r\n{header}\r\n'
                            'p1 0 0 128 128 128 128 0 0 1\r\nh 15 aabbccdd\r\ne 15\r\n').encode())
     run(clock_fixture, 'accept' if accepted else 'reject', recording)
+
+
+@pytest.mark.parametrize('waits,accepted', [
+    ('io-wait 1 1\nio-wait 2 3', True),
+    ('io-wait 0 2', False),
+    ('io-wait 3 2', False),
+    ('io-wait 1 2\nio-wait 2 3', False),
+    ('io-wait 1 -1', False),
+    ('io-wait 2 18446744073709551616', False),
+    ('io-wait 1 2 trailing', False),
+])
+def test_replay_read_poll_ranges(clock_fixture, tmp_path, waits, accepted):
+    recording = tmp_path / 'reads.inputs'
+    recording.write_text(f'ps2-inputs 1\n{waits}\np1 0 0 128 128 128 128 0 0 1\ne 1\n')
+    run(clock_fixture, 'accept' if accepted else 'reject', recording)

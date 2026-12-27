@@ -85,6 +85,11 @@ public:
         return result_.valid() && job_.kind==job.kind && job_.a==job.a &&
                job_.b==job.b && job_.c==job.c && job_.d==job.d;
     }
+    bool movie_ready(const Job &job) const {
+        // A restored job or a second reader may have no staging credit.
+        // They still observe the same poll sequence during replay.
+        return matches(job) ? disc::read_ready(result_) : disc::read_ready(true);
+    }
     Bytes take(const Job &job) {
         if (!matches(job)) return {};
         if (!disc::native_read_current(mount_)) {
@@ -179,6 +184,7 @@ void complete_iop_disc_read(const Job &job) {
     else read_disc_to_iop(job.a,job.b,job.c);
 }
 
+bool movie_read_ready(const Job &job) { return g_read_ahead.movie_ready(job); }
 void stage_disc_read(const Job &job) { g_read_ahead.begin(job); }
 void stage_disc_read(const Job &job,disc::NativeRead source) { g_read_ahead.begin(job,std::move(source)); }
 void discard_disc_read(const Job &job) { if(g_read_ahead.matches(job))g_read_ahead.reset(); }
