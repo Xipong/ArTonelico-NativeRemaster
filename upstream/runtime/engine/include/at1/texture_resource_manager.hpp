@@ -33,9 +33,11 @@ public:
     ~ImageMaterial();
     ImageMaterial(const ImageMaterial &) = delete;
     ImageMaterial &operator=(const ImageMaterial &) = delete;
+    // Tightly packed RGBA8 levels, largest first.
     bool upload(const MaterialPipeline &materials, At1VkDevice device,
                 std::uint32_t width, std::uint32_t height,
-                std::span<const std::byte> rgba, bool linear,Encoding encoding=Encoding::premultiply);
+                std::span<const std::byte> rgba, bool linear,Encoding encoding=Encoding::premultiply,
+                unsigned repeat_axes=0, unsigned mip_count=1);
     At1VkDescriptorSet group() const noexcept { return group_; }
     bool supports(Paint paint) const noexcept {
         return group_ && paint<Paint::count &&
@@ -47,7 +49,8 @@ private:
     bool reuse_texture(const MaterialPipeline &, At1VkDevice, const ImageMaterial &, bool linear);
     bool upload_reusing(const MaterialPipeline &, At1VkDevice,
                         std::uint32_t, std::uint32_t, std::span<const std::byte>,
-                        bool, Encoding, std::uint32_t max_extent, std::vector<std::byte> &scratch);
+                        bool, Encoding, std::uint32_t max_extent, std::vector<std::byte> &scratch,
+                        unsigned repeat_axes=0, unsigned mip_count=1);
     At1VkTexture texture_{};
     At1VkDescriptorSet group_{};
     Encoding encoding_=Encoding::premultiply;

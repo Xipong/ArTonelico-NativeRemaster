@@ -40,6 +40,15 @@ public:
         typename Entries::value_type *entry_{};
     };
 
+    // A source adapter may deliver transient strips, not interned object pointers. Probe the
+    // immutable range before allocating a persistent copy of an incoming strip.
+    template<class Equal>
+    std::shared_ptr<const Mesh> find(const Key &key,Equal equal) const {
+        const auto it=entries_.find(key);
+        if(it==entries_.end() || !it->second || !equal(*it->second->geometry))return {};
+        return it->second->mesh;
+    }
+
     template<class Create>
     std::shared_ptr<const Mesh> get(const Key &key, const std::shared_ptr<const Geometry> &geometry, Create create) {
         return get(key,geometry,std::move(create),[](const Geometry &,const Geometry &){return false;});

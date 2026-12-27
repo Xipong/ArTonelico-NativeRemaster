@@ -2,7 +2,7 @@
 
 #include "cpu.hpp"
 #include "fpu.hpp"
-#include "memory.hpp"
+#include "ps2/memory.hpp"
 #include "mmi.hpp"
 #include "vu.hpp"
 

@@ -1,6 +1,9 @@
 #include "at1/texture_resource_manager.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <cstring>
 #include <vector>
 
 namespace at1::vulkan_scene {
@@ -41,23 +44,32 @@ bool ImageMaterial::reuse_texture(const MaterialPipeline &materials,At1VkDevice 
 
 bool ImageMaterial::upload(const MaterialPipeline &materials, At1VkDevice device,
                            std::uint32_t width, std::uint32_t height,
-                           std::span<const std::byte> rgba, bool linear,Encoding encoding) {
+                           std::span<const std::byte> rgba, bool linear,Encoding encoding,unsigned repeat_axes,unsigned mip_count) {
     if (texture_ || !device) return false;
     auto limits=AT1_VK_LIMITS_INIT;
     if (at1VkDeviceGetLimits(device,&limits)!=At1VkStatus_Success) return false;
     std::vector<std::byte> scratch;
     return upload_reusing(materials,device,width,height,rgba,linear,encoding,
-                          limits.maxTextureDimension2D,scratch);
+                          limits.maxTextureDimension2D,scratch,repeat_axes,mip_count);
 }
 
 bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1VkDevice device,
         std::uint32_t width,std::uint32_t height,std::span<const std::byte> rgba,
-        bool linear,Encoding encoding,std::uint32_t max_extent,std::vector<std::byte> &prepared) {
+        bool linear,Encoding encoding,std::uint32_t max_extent,std::vector<std::byte> &prepared,unsigned repeat_axes,unsigned mip_count) {
     if (texture_ || !device || !width || !height ||
         (encoding!=Encoding::premultiply && encoding!=Encoding::preserve_straight &&
          encoding!=Encoding::already_premultiplied)) return false;
     if (width>max_extent || height>max_extent || width>UINT32_MAX/4 ||
-        rgba.size()!=std::uint64_t(width)*4*height) return false;
+        !mip_count || mip_count>unsigned(std::bit_width(std::max(width,height)))) return false;
+    std::array<At1VkRgba8MipData,32> levels{};
+    std::size_t remaining=rgba.size();
+    for (unsigned i=0;i<mip_count;++i) {
+        const auto count=std::uint64_t(std::max(1u,width>>i))*std::max(1u,height>>i);
+        if (count>remaining/4) return false;
+        levels[i].wordCount=count;
+        remaining-=count*4;
+    }
+    if (remaining) return false;
 
     prepared.clear();
     for (std::size_t i=0;encoding==Encoding::premultiply && i<rgba.size();i+=4) {
@@ -73,11 +85,12 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1VkDevice
 
     auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     desc.size={width,height,1};
+    desc.mipLevelCount=mip_count;
     desc.format=MaterialPipeline::color_format;
     desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
     const auto texture=at1VkDeviceCreateTexture(device,&desc);
     if (!texture) return false;
-    const auto group=materials.create_material(device,texture,linear);
+    const auto group=materials.create_material(device,texture,linear,repeat_axes);
     if (!group) {
         at1VkTextureRelease(texture);
         return false;
@@ -88,7 +101,22 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1VkDevice
     auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     layout.bytesPerRow=width*4;
     layout.rowsPerImage=height;
-    if (!at1VkUploadTexture(device,&dst,rgba.data(),rgba.size(),&layout,&desc.size)) {
+    const auto upload=[&] {
+        if (mip_count==1) return at1VkUploadTexture(device,&dst,rgba.data(),rgba.size(),&layout,&desc.size);
+        // Vulkan's typed upload takes uint32_t words. A byte span may be unaligned.
+        std::vector<std::uint32_t> aligned;
+        auto bytes=rgba.data();
+        if(reinterpret_cast<std::uintptr_t>(bytes)%alignof(std::uint32_t)) {
+            aligned.resize(rgba.size()/4);std::memcpy(aligned.data(),bytes,rgba.size());
+            bytes=reinterpret_cast<const std::byte *>(aligned.data());
+        }
+        for (unsigned i=0;i<mip_count;++i) {
+            levels[i].pixels=reinterpret_cast<const std::uint32_t *>(bytes);
+            bytes+=4*levels[i].wordCount;
+        }
+        return at1VkUploadRgba8MipChain(device,texture,mip_count,levels.data());
+    };
+    if (!upload()) {
         at1VkDescriptorSetRelease(group);
         at1VkTextureRelease(texture);
         return false;

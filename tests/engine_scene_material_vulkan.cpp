@@ -190,6 +190,72 @@ void exercise_image_identity(At1VkDevice device) {
     changed.generation=2;
     assert(acquire(changed)!=second); // retained external reference is valid but evicted
 }
+void exercise_shared_profiles(At1VkDevice device) {
+    scene::Painter stock, extended;
+    assert(stock.init(device,NearDepth::small));
+    assert(extended.init(device,NearDepth::small,true,{true,true,true,8}));
+    scene::MaterialPolicy mask; mask.channels=1;
+    assert(!stock.materials().accepts(Paint::solid,mask));
+    assert(extended.materials().accepts(Paint::solid,mask));
+    assert(!stock.materials().accepts(Paint::masked_reflection,{}));
+    assert(extended.materials().select(Paint::masked_reflection,{}));
+    assert(extended.materials().select(Paint::solid,{},false,false,false,true));
+    // Deliberate high-frequency coordinates require level 2 (green), while
+    // the same base-level upload is red. Both use the production Painter.
+    std::array<Color,21> chain{};
+    for (unsigned i=0;i<16;++i) chain[i]={255,0,0,255};
+    for (unsigned i=16;i<20;++i) chain[i]=blue;
+    chain[20]=green;
+    scene::ImageMaterial base,mips;
+    assert(base.upload(stock.materials(),device,4,4,std::as_bytes(std::span(chain).first(16)),true));
+    assert(mips.upload(extended.materials(),device,4,4,std::as_bytes(std::span(chain)),true,
+                      scene::ImageMaterial::Encoding::already_premultiplied,3,3));
+    scene::ImageMaterial invalid;
+    assert(!invalid.upload(extended.materials(),device,4,4,std::as_bytes(std::span(chain).first(20)),true,
+                          scene::ImageMaterial::Encoding::already_premultiplied,3,3));
+    const Target target(device,scene::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Target depth(device,scene::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
+    std::vector<scene::Vertex> v;quad(v,0,height,.5f);
+    for(auto &vertex:v) {vertex.u*=128;vertex.v*=128;}
+    auto vb=buffer(device,v.size()*sizeof(scene::Vertex),At1VkBufferUsage_Vertex|At1VkBufferUsage_CopyDst);
+    assert(at1VkUploadBuffer(device,vb,0,v.data(),v.size()*sizeof(scene::Vertex)));
+    auto rb=buffer(device,pitch*height,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
+    const auto run=[&](scene::Painter &p,const scene::ImageMaterial &material,Color expected){
+        auto encoder=at1VkBeginEncoding(device);assert(encoder);
+        assert(p.encode(encoder,{target.view,depth.view},vb,v.size(),{{material.group(),0,6}}));
+        vulkan_test::copy_to_buffer(encoder,target.texture,rb,{width,height,1},{0,pitch,height});
+        auto submission=vulkan_test::submit_commands(device,encoder);
+        const auto *pixels=reinterpret_cast<const Color *>(vulkan_test::readback_data(device,rb,pitch*height,submission));
+        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)assert(pixels[y*pitch/4+x]==expected);
+        at1VkEncoderRelease(encoder);
+    };
+    run(stock,base,Color{255,0,0,255});run(extended,mips,green);
+    // The adapter publishes a model pose rather than baking world vertices
+    // on the CPU. The same renderer must project and sample the mip chain.
+    scene::ModelSample pose{};
+    for(auto *t:{&pose.left,&pose.right}) {
+        for(unsigned i=0;i<4;++i)t->matrix[i][i]=1.f;
+        t->viewport={1,1,0,0};t->depth={1,0,1,0};
+    }
+    auto pb=buffer(device,sizeof(pose),At1VkBufferUsage_Uniform|At1VkBufferUsage_CopyDst);
+    assert(at1VkUploadBuffer(device,pb,0,&pose,sizeof(pose)));
+    auto group=extended.materials().create_parameters(pb,sizeof(pose));assert(group);
+    scene::Draw model{mips.group(),0,6};
+    at1VkBufferAddRef(vb);
+    model.model={std::shared_ptr<At1VkBufferImpl>(vb,at1VkBufferRelease),0,
+                 {std::shared_ptr<At1VkDescriptorSetImpl>(group,at1VkDescriptorSetRelease),0}};
+    auto encoder=at1VkBeginEncoding(device);assert(encoder);
+    assert(!stock.encode(encoder,{target.view,depth.view},nullptr,0,{model}));
+    assert(extended.encode(encoder,{target.view,depth.view},nullptr,0,{model}));
+    vulkan_test::copy_to_buffer(encoder,target.texture,rb,{width,height,1},{0,pitch,height});
+    auto submission=vulkan_test::submit_commands(device,encoder);
+    const auto *pixels=reinterpret_cast<const Color *>(vulkan_test::readback_data(device,rb,pitch*height,submission));
+    for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)assert(pixels[y*pitch/4+x]==green);
+    at1VkEncoderRelease(encoder);at1VkBufferRelease(pb);
+
+    at1VkBufferRelease(rb);at1VkBufferRelease(vb);
+    std::cout<<"Shared native profiles: gated extended materials and actual mip-level readback\n";
+}
 } // namespace
 
 int main() {
@@ -201,6 +267,7 @@ int main() {
     for (const auto near:{NearDepth::small,NearDepth::large})
         for (const bool perspective:{false,true}) exercise(device,near,perspective);
     exercise_image_identity(device);
+    exercise_shared_profiles(device);
     at1VkDevicePoll(device,true,nullptr);
     assert(!context.errors.load());
     std::cout<<"Native Painter: perspective-correct UV, all alpha comparisons, independent color/depth effects, both depth conventions, and legacy paint defaults\n";

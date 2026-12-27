@@ -187,6 +187,9 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ]),
     ("SurfaceResize", &[
         FULLSCREEN,
+        shader("raster", "surface_resize_raster.frag", &[
+            (0, 0, "SAMPLED_IMAGE"), (0, 2, "SAMPLED_IMAGE"), (0, 3, "UNIFORM_BUFFER"),
+        ]).from_source("surface_resize.frag", &["AT1_RASTER_DEPTH"]),
         shader("fragment", "surface_resize.frag", &[
             (0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLED_IMAGE"), (0, 2, "SAMPLED_IMAGE"),
             (0, 3, "UNIFORM_BUFFER"),
@@ -225,8 +228,12 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ]),
     ("Materials", &[
         shader("vs", "material.vert", &[]),
+        shader("vs_model", "material_model.vert", &[(2, 0, "UNIFORM_BUFFER")]),
         shader("vs_sprite", "material_sprite.vert", &[(2, 0, "UNIFORM_BUFFER")]),
         shader("fs", "material.frag", MATERIAL_TEXTURE),
+        shader("fs_camera", "material_camera.frag", MATERIAL_TEXTURE).from_source("material.frag", &["AT1_CAMERA_MATERIAL"]),
+        shader("fs_grade", "material_grade.frag", MATERIAL_COVERAGE),
+        shader("fs_reflection", "material_reflection.frag", MATERIAL_COVERAGE),
         shader("fs_paired_depth", "material_paired_depth.frag", MATERIAL_TEXTURE),
         shader("fs_surface", "material_surface.frag", MATERIAL_TEXTURE),
         shader("fs_modulated_add_rgb", "material_add.frag", MATERIAL_TEXTURE),
@@ -236,6 +243,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         shader("fs_nonzero_source_over_rgb", "material_nonzero.frag", MATERIAL_COVERAGE),
     ]),
     ("MaterialColorLocal", &[
+        shader("fs_reflection", "material_reflection_local.frag", MATERIAL_COVERAGE_LOCAL)
+            .from_source("material_reflection.frag", &["AT1_LOCAL_COLOR"]),
         shader("fs_coverage_source_over_rgb", "material_coverage_local.frag", MATERIAL_COVERAGE_LOCAL)
             .from_source("material_coverage.frag", &["AT1_LOCAL_COLOR"]),
         shader("fs_nonzero_source_over_rgb", "material_nonzero_local.frag", MATERIAL_COVERAGE_LOCAL)

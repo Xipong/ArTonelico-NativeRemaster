@@ -39,12 +39,31 @@ inline constexpr std::size_t sprite_uniform_bytes =
     offsetof(SpriteState,model) + sizeof(SpriteState) - offsetof(SpriteState,wave);
 static_assert(sprite_uniform_bytes==13*16);
 
-struct SpriteParameters {
+struct ParameterBinding {
     // One descriptor and control block per page. The descriptor retains
     // the buffer after the producer rolls over to a new page.
     std::shared_ptr<At1VkDescriptorSetImpl> group;
     std::uint32_t offset{};
     explicit operator bool() const noexcept { return bool(group); }
+};
+
+using SpriteParameters=ParameterBinding;
+// std140 model vertex hook: independently authored endpoints. An adapter
+// publishes only immutable pose parameters; the engine owns projection.
+struct ModelTransform {
+    float matrix[4][4];
+    std::array<float,4> viewport,depth;
+};
+struct ModelSample {
+    ModelTransform left,right;
+    std::array<float,4> time;
+};
+static_assert(sizeof(ModelSample)==13*16);
+
+struct ModelBinding {
+    std::shared_ptr<At1VkBufferImpl> vertices;
+    std::uint64_t offset{};
+    ParameterBinding pose;
 };
 
 struct Draw {
@@ -58,6 +77,7 @@ struct Draw {
     SpriteParameters sprite{};
     std::uint32_t sprite_index=UINT32_MAX; // provisional plan index, resolved before publication
     std::uint32_t instances{}; // procedural source strips; zero denotes one ordinary instance
+    ModelBinding model{};
 };
 struct Pass {
     At1VkTexture color{}, depth{};
@@ -71,11 +91,22 @@ struct Pass {
     // same-pixel backdrop can be read locally if the output owns that usage.
     bool snapshot_local_candidate{};
     bool local_color{}; // ordered same-pixel reads with no snapshot backing
+    bool clear_depth{}; // new camera layer retaining the existing colour
     constexpr bool valid_scissor() const noexcept {
         const auto [x,y,w,h] = scissor;
         return (w && h) || !(x || y || w || h);
     }
 };
+struct EffectTarget {
+    At1VkTexture color{}, depth{};
+    At1VkDescriptorSet sampled{};
+    std::uint32_t width{}, height{};
+    std::uint32_t depth_max{};
+    // Horizontal camera aperture. A wider view keeps the original pixel
+    // aspect and vertical framing; the original design interval is centered.
+    float x_scale{1};
+};
+
 struct ScenePass {
     Pass target;
     std::vector<Draw> draws;
@@ -90,7 +121,7 @@ public:
     Painter() = default;
     Painter(const Painter &) = delete;
     Painter &operator=(const Painter &) = delete;
-    bool init(At1VkDevice device, NearDepth depth = NearDepth::small, bool allow_local_color=false);
+    bool init(At1VkDevice device, NearDepth depth = NearDepth::small, bool allow_local_color=false, MaterialProfile profile={});
     void reset();
     At1VkDescriptorSet create_material(At1VkDevice device,At1VkTexture texture,bool linear) const;
     bool encode(At1VkEncoder encoder, const Pass &pass, At1VkBuffer vertices,

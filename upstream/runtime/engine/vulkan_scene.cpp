@@ -48,8 +48,8 @@ Painter::~Painter() = default;
 
 void Painter::reset() { materials_.reset(); }
 
-bool Painter::init(At1VkDevice device, NearDepth depth, bool allow_local_color) {
-    return materials_.init(device,depth,allow_local_color);
+bool Painter::init(At1VkDevice device, NearDepth depth, bool allow_local_color, MaterialProfile profile) {
+    return materials_.init(device,depth,allow_local_color,profile);
 }
 
 At1VkDescriptorSet Painter::create_material(At1VkDevice device, At1VkTexture texture, bool linear) const {
@@ -72,7 +72,7 @@ bool Painter::encode_ordered(At1VkEncoder encoder, At1VkBuffer vertices,
 bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::span<const ScenePass> passes) const {
     if (passes.empty()) return false;
     const auto size = std::uint64_t{vertex_count} * sizeof(Vertex);
-    const auto has_vertex_range = [size](At1VkBuffer buffer, std::uint64_t offset) {
+    const auto has_vertex_range = [](At1VkBuffer buffer, std::uint64_t offset, std::uint64_t size) {
         if (!buffer || offset%4) return false;
         const auto available = at1VkBufferGetSize(buffer);
         return offset<=available && size<=available-offset &&
@@ -99,20 +99,26 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
             (target.load!=At1VkLoadOp_Clear && target.load!=At1VkLoadOp_Load)) return false;
         for (const auto &draw:entry.draws) {
             const bool resident=bool(draw.sprite);
-            has_draws|=!resident;
+            const bool model=bool(draw.model.vertices);
+            if(model!=bool(draw.model.pose))return false;
+            if(model && (resident || draw.instances || draw.first || draw.model.offset%sizeof(Vertex) || draw.model.offset/sizeof(Vertex)>UINT32_MAX-draw.count ||
+               !has_vertex_range(draw.model.vertices.get(),draw.model.offset,std::uint64_t(draw.count)*sizeof(Vertex))))return false;
+            has_draws|=!resident && !model;
             if(resident && (draw.first || draw.count!=6))return false;
-            if (!draw.material || !draw.count || draw.count%3 || (!resident && (draw.first>vertex_count ||
+            if (!draw.material || !draw.count || draw.count%3 || (!resident && !model && (draw.first>vertex_count ||
                 draw.count>vertex_count-draw.first)) || draw.paint>=Paint::count ||
-                !draw.policy.valid() ||
+                !materials_.accepts(draw.paint,draw.policy,model,target.local_color) ||
                 bool(draw.backdrop)!=(reads_backdrop(draw.paint) && !target.local_color)) return false;
         }
     }
-    return !has_draws || has_vertex_range(streams.vertices,streams.vertex_offset);
+    return !has_draws || has_vertex_range(streams.vertices,streams.vertex_offset,size);
 }
 
 bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingView> ordered,
                                 At1VkTexture scene_depth,At1VkTexture exact_depth,At1VkRenderPass scene_pass) const {
     if (!encoder || !materials_.ready() || ordered.empty()) return false;
+    if (scene_pass || exact_depth) for(const auto &view:ordered) for(const auto &entry:view.passes)
+        if(entry.target.clear_depth)return false; // an external or paired depth attachment cannot be implicitly cleared
     // External passes have validated ranges but no ownership proof. Keep
     // every explicit boundary and snapshot, even for matching attachments.
     const bool owned=scene_depth!=nullptr;
@@ -160,7 +166,7 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
             return false;
         }
         const bool shares=scene_pass || (owned && render && local==previous_local &&
-            target.load==At1VkLoadOp_Load && previous.color==target.color && previous.depth==target.depth);
+            !target.clear_depth && target.load==At1VkLoadOp_Load && previous.color==target.color && previous.depth==target.depth);
         if (!shares) {
             close();
             render=begin_pass(encoder,target,exact,local);
@@ -190,7 +196,7 @@ At1VkRenderPass Painter::begin_pass(At1VkEncoder encoder,const Pass &pass,At1VkT
     colors[1].storeOp = At1VkStoreOp_Store;
     auto depth = AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     depth.view = pass.depth;
-    depth.depthLoadOp = pass.load;
+    depth.depthLoadOp = pass.clear_depth ? At1VkLoadOp_Clear : pass.load;
     depth.depthStoreOp = At1VkStoreOp_Store;
     depth.depthClearValue = materials_.clear_depth();
     auto desc = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
@@ -219,10 +225,14 @@ void Painter::record_draws(vulkan_draw_calls::Commands &commands,const Recording
             if (const auto &sample=substitutions->sprites[draw.sprite_index]) sprite=&sample;
         }
         const bool resident=bool(*sprite);
-        if (resident) commands.binding(2,sprite->group.get(),&sprite->offset);
+        const bool model=bool(draw.model.vertices);
+        if(model) {
+            commands.binding(2,draw.model.pose.group.get(),&draw.model.pose.offset);
+            commands.vertices(0,draw.model.vertices.get());
+        } else if (resident) commands.binding(2,sprite->group.get(),&sprite->offset);
         else commands.vertices(0,view.streams.vertices,view.streams.vertex_offset,
                                std::uint64_t{view.vertex_count}*sizeof(Vertex));
-        commands.pipeline(materials_.select(draw.paint,draw.policy,resident,paired_depth,local_input!=nullptr));
+        commands.pipeline(materials_.select(draw.paint,draw.policy,resident,paired_depth,local_input!=nullptr,model));
         const auto material=material_for(draw);
         commands.binding(0,material);
         if (const auto backdrop=local_input ? local_input : draw.backdrop)
@@ -233,16 +243,21 @@ void Painter::record_draws(vulkan_draw_calls::Commands &commands,const Recording
         const auto alpha_test = MaterialPipeline::packed_policy(draw.policy);
         // Validated triangle lists in the same immutable streams. Keep primitive
         // order; never bridge a gap, a clip boundary or a material/snapshot change.
-        auto end = draw.first + draw.count;
+        const auto first=model ? std::uint32_t(draw.model.offset/sizeof(Vertex)) : draw.first;
+        auto end = first + draw.count;
         while (!resident && i + 1 < ordered_draws.size()) {
             const auto &next = ordered_draws[i + 1];
-            if (next.sprite || next.first != end || material_for(next)!=material || next.paint != draw.paint ||
+            if (next.sprite || next.model.vertices!=draw.model.vertices || material_for(next)!=material || next.paint != draw.paint ||
                 next.policy != draw.policy || next.backdrop != draw.backdrop) break;
+            if(model) {
+                if(next.model.offset!=std::uint64_t(end)*sizeof(Vertex) ||
+                   next.model.pose.group!=draw.model.pose.group || next.model.pose.offset!=draw.model.pose.offset)break;
+            } else if(next.first!=end)break;
             end += next.count;
             ++i;
         }
         ::at1::vulkan_draw_calls::record();
-        commands.draw(end-draw.first,draw.first,draw.instances ? 0u : alpha_test,draw.instances ? draw.instances : 1);
+        commands.draw(end-first,first,draw.instances ? 0u : alpha_test,draw.instances ? draw.instances : 1);
     }
 }
 

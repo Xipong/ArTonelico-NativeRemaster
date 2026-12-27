@@ -40,7 +40,7 @@ struct QDelay {
 QDelay g_q_kind[512];
 struct QBranches {
     std::uint64_t generation{};
-    QBranchIndex index;
+    QBranchIndex<512> index;
 };
 QBranches g_q_branches;
 
@@ -50,7 +50,7 @@ void read_q(vuops::FlagPipe &pipe, Vu0Regs &r, std::uint32_t pc, std::uint32_t h
     if (d.generation != g_generation) {
         const auto generation=g_generation;
         auto &branches=g_q_branches;
-        d.value=q_read_kind_with_branches(g_vu0_code,kCodeMask,pc,[&]() -> const QBranchIndex & {
+        d.value=q_read_kind_with_branches(g_vu0_code,kCodeMask,pc,[&]() -> const QBranchIndex<512> & {
             if(branches.generation!=generation) {
                 branches.index.rebuild(g_vu0_code,kCodeMask);
                 branches.generation=generation;

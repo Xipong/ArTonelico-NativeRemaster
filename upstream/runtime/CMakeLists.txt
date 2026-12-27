@@ -185,6 +185,8 @@ at1_runtime_test(ps2savetest tests/save_files.cpp runtime/src/os.cpp)
 target_compile_definitions(ps2savetest PRIVATE PS2_SAVE_FILES_TEST=1)
 
 include(engine/vulkan.cmake)
+include(engine/native_scene.cmake)
+at1_add_native_scene(at1_scene_core OBJECT)
 
 # Native hardware drawing and target caches used by the desktop renderer.
 at1_runtime_compile(ps2runtime)
@@ -233,8 +235,8 @@ set_source_files_properties(runtime/src/render/gpu/scene/raster.cpp
     runtime/src/render/gpu/scene/diagnostics.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 at1_render_objects(at1_scene_objects runtime/src/render/gpu/scene/source.hpp ${PS2_SCENE_SOURCES})
 target_sources(ps2runtime PRIVATE
-    engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp
-    engine/scene_renderer.cpp engine/vulkan_effect.cpp engine/visual_scene.cpp
+    $<TARGET_OBJECTS:at1_scene_core>
+    engine/scene_renderer.cpp engine/vulkan_effect.cpp
     runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp
     runtime/src/render/gpu/hwdraw.cpp)
 

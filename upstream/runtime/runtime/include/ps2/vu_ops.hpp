@@ -200,8 +200,8 @@ enum QRead : std::uint8_t { kQDynamic, kQNew, kQOld };
 // One-based links encode every VU0 source PC, including zero.
 // Prepending in source order gives the reverse branch order
 // formerly obtained by pushing the ascending list onto a LIFO stack.
-class QBranchIndex {
-    static constexpr unsigned capacity=512;
+template<unsigned capacity> class QBranchIndex {
+    static_assert(capacity && capacity<=65535 && std::has_single_bit(capacity));
     std::array<std::uint16_t,capacity> heads_{}, next_;
 public:
     struct Cursor {
@@ -216,7 +216,7 @@ public:
         }
     };
     void rebuild(const std::uint8_t *code,std::uint32_t mask) {
-        assert(mask == 4095u);
+        assert(mask == capacity*8u-1);
         heads_.fill(0);
         for(std::uint32_t at=0; at<=mask; at+=8) {
             std::uint32_t lo,hi;

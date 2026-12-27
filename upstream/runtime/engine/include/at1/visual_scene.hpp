@@ -1,6 +1,6 @@
 #pragma once
 
-#include "at1/vulkan_effect.hpp"
+#include "at1/vulkan_scene.hpp"
 #include <array>
 #include <cstdint>
 #include <memory>
