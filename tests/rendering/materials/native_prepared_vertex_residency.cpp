@@ -139,12 +139,17 @@ int main() try {
     need(prepared_world_vertices().usage().promotions==before_duplicate,
          "duplicate rows in a new run do not prove cross-recording recurrence");
 
-    // The full-page indexed material above takes the filtered World route.
-    // Direct observations must address the same rows as record_world_instance.
-    const auto prepare_rows=[](VisualWorldUploads &uploads,const WorldInstance &value,const WorldModelUniform &view) {
+    // These known opaque, full-image indexed materials are filtered by the
+    // production recorder. The ownership oracle must prepare the exact same
+    // descriptor and AF bit: otherwise its cancelled recording and the
+    // subsequent production draw exercise different CPU row keys.
+    const auto prepare_rows=[&](VisualWorldUploads &uploads,const WorldInstance &value,const WorldModelUniform &view) {
         const auto &material=*value.material;
-        need(material.mip_buffer && material.routes.whole_image,"World recorded the filtered fixture material");
-        return uploads.prepare_vertices(value,view.camera,view,material.mip_words,material.setup.data(),false,true);
+        const bool filtered=native_texture_decoder.mip_filtering();
+        need(filtered ? bool(material.mip_buffer) : bool(material.buffer),
+             "production has published the fixture's selected material variant");
+        return uploads.prepare_vertices(value,view.camera,view,
+            filtered ? material.mip_words : material.setup_words,material.setup.data(),false,filtered);
     };
     const auto observe=[&](const WorldInstance &value,unsigned phase) {
         const auto encoder=at1VkBeginEncoding(g_device);
