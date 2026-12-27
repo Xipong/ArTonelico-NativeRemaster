@@ -48,6 +48,8 @@ MINIFY = ((4, 0), (0, 4))
 CASES = (
     Case('mip_af1', MINIFY, mip_af=1, af=True),
     Case('mip_af8', MINIFY, mip_af=8, af=True),
+    Case('mip_1to1', ((1, 0), (0, 1)), mip_af=8),
+    Case('mip_magnified', ((0.25, 0), (0, 0.25)), mip_af=8),
     Case('mip_point', MINIFY, mip_af=8, point=True),
     Case('mip_alpha', MINIFY, mip_af=8, alpha_test=True),
     Case('mip_tex1', MINIFY, mip_af=8, explicit_lod=True),
@@ -239,7 +241,7 @@ def main():
     striped = pixels.copy()
     striped[..., 1] = 16 + (y // 4) * 224  # authored bands orthogonal to the alias
     def art(case):
-        if case.mip_af:
+        if case.mip_af and case.jacobian == MINIFY:
             return np.full((8, 8, 4), (255, 0, 0, 128), dtype='u1')
         return striped if case.name.endswith('_periodic') else pixels
 
@@ -276,7 +278,11 @@ def main():
         assert np.any(old[..., 3]), (case.name, 'must cover actual pixels')
         changed = int(np.count_nonzero(np.any(result != old, axis=-1)))
         row = {'case': case.name, 'changed_pixels': changed}
-        if case.mip_af:
+        if case.mip_af and case.jacobian != MINIFY:
+            # At 1:1 and under magnification an AF marker must not soften
+            # the alternating level-zero texels or change their alpha.
+            assert np.ptp(old[..., 0]) > 0 and changed == 0, (case.name, changed)
+        elif case.mip_af:
             # A 4:1 isotropic footprint reads level two only on eligible draws.
             # The authored TEX1 choice wins even on the marked shape.
             levels = ([255, 0, 0, 128], [0, 255, 0, 128], [0, 0, 255, 128])
