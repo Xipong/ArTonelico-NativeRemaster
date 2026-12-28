@@ -42,7 +42,6 @@ add_library(ps2runtime STATIC
     $<TARGET_OBJECTS:at1_engine_objects>
     runtime/src/memory.cpp
     runtime/src/system.cpp
-    runtime/src/kernel.cpp
     "${AT1_NATIVE_SOURCE_DIR}/at1_text_overlay.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_font_raster.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_ui_text.cpp"
@@ -100,7 +99,6 @@ add_library(ps2runtime STATIC
 "${AT1_NATIVE_SOURCE_DIR}/at1_recipe_pointer.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_battle_pointer.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.cpp"
-    runtime/src/hw.cpp
     runtime/src/disc.cpp
     runtime/src/dmac.cpp
     runtime/src/vif.cpp
@@ -110,18 +108,13 @@ add_library(ps2runtime STATIC
     runtime/src/render/battle_particle_ingress.cpp
     runtime/src/graphics_sync.cpp
     runtime/src/render/queue.cpp
-    runtime/src/iop/kernel.cpp
     runtime/src/iop/libs.cpp
-    runtime/src/iop/hw.cpp
-    runtime/src/iop/spu2.cpp
     runtime/src/iop/native_adx.cpp
     runtime/src/iop/at1_mono_audio.cpp
     runtime/src/iop/at1_ezmidi_bank.cpp
     runtime/src/iop/at1_sequence_player.cpp
     runtime/src/iop/at1_sequence_source.cpp
     runtime/src/iop/at1_sound_control.cpp
-    runtime/src/iop/sio2.cpp
-    runtime/src/iop/card_filesystem.cpp
     runtime/src/iop/io.cpp
     runtime/src/iop/cdvd.cpp
     runtime/src/iop/sif.cpp

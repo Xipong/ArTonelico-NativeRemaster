@@ -1,6 +1,6 @@
 #include "dmac.hpp"
 #include "graphics_sync.hpp"
-#include "hw.hpp"
+#include "ee/hw.hpp"
 #include "vif.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"

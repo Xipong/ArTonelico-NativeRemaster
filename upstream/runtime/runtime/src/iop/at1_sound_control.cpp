@@ -1,10 +1,10 @@
 #include "at1_sound_control.hpp"
-#include "../kernel.hpp"
+#include "ee/kernel.hpp"
 #include "iop/iop_hw.hpp"
-#include "iop.hpp"
-#include "kernel.hpp"
-#include "sif.hpp"
-#include "spu2.hpp"
+#include "iop/iop.hpp"
+#include "iop/kernel.hpp"
+#include "iop/sif.hpp"
+#include "iop/at1_spu_mixer.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 
@@ -55,7 +55,7 @@ bool omit_sound_module(Cpu &c) {
 }
 
 void initialize_sound(Cpu &c) {
-    if (!sif::cinematic_audio_ready()) {
+    if (!sif::guest_server_ready(0x90000200u)) {
         // CRI registers its guest endpoint after ColdInit and its SPU setup.
         // The module-load reply alone does not establish that order.
         c.pc = 0x143800;

@@ -3,7 +3,7 @@
 #include "at1_tim2_transfer.hpp"
 #include "at1_surface_source.hpp"
 #include "at1_backdrop_source.hpp"
-#include "../../kernel.hpp"
+#include "ee/kernel.hpp"
 #include "ps2/at1_session_timing.hpp"
 #include "ps2/system.hpp"
 #include <algorithm>

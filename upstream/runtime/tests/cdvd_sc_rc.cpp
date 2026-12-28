@@ -1,6 +1,6 @@
 // Exercise the retail cdvdman imports for the clock and device status.
 #include "iop_module_fixture.hpp"
-#include "hw.hpp"
+#include "ee/hw.hpp"
 #include "iop/kernel.hpp"
 #include "ps2/memory.hpp"
 

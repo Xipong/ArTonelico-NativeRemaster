@@ -1,6 +1,6 @@
 // Issue CSC through guest memory and supply the macroblock through the IPU FIFO.
 #include "dmac.hpp"
-#include "hw.hpp"
+#include "ee/hw.hpp"
 #include "ipu/ipu.hpp"
 #include "ipu/idct.hpp"
 #include "ps2/memory.hpp"

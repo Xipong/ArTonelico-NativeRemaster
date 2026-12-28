@@ -14,13 +14,13 @@ _ROOT = Path(__file__).resolve().parents[1]
 _NATIVE = _ROOT / "native"
 ITEMS_KERNEL_INCLUDES = tuple(
     f"-I{path}" for path in (_NATIVE, _ROOT / "tests", _ROOT / "upstream/runtime/runtime/include",
-                             _ROOT / "upstream/runtime/engine/include", _ROOT / "upstream/runtime/host", *core_includes())
+                             _ROOT / "upstream/runtime/runtime/src", _ROOT / "upstream/runtime/engine/include", _ROOT / "upstream/runtime/host", *core_includes())
 )
 ITEMS_KERNEL_SOURCES = tuple(_NATIVE / f'{name}.cpp' for name in PC_DESKTOP_LINK_MODULES)
 
 
 KERNEL_FLAGS = ('-std=c++20', '-ffunction-sections', '-fdata-sections', '-pthread',
-                *ITEMS_KERNEL_INCLUDES, f'-DAT1_KERNEL_CPP="{_ROOT}/upstream/runtime/runtime/src/kernel.cpp"')
+                *ITEMS_KERNEL_INCLUDES, f'-DAT1_KERNEL_CPP="{_ROOT}/upstream/runtime/core/runtime/src/ee/kernel.cpp"')
 
 
 def kernel_compiler():

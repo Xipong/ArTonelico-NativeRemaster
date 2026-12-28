@@ -171,9 +171,10 @@ def write_compile_database(build, generated, include, compiler, flags=None):
 def stage_complete_native_runtime(runtime):
     original = ROOT / 'upstream/runtime'
     for name in (*module._NATIVE_SOURCES.RUNTIME_MODULES, *module.ADX_SOURCES, *module._NATIVE_SOURCES.SCENE_CAMERA_HEADERS, 'CMakeLists.txt', 'host/game_data_boot.hpp',
-                 *module._NATIVE_SOURCES.DISC_READ_RUNTIME_ADAPTERS, 'runtime/src/kernel.cpp',
-                 'runtime/src/iop/sio2.cpp', 'runtime/src/iop/sio2.hpp',
-                 'runtime/src/iop/card_filesystem.cpp', 'runtime/src/iop/card_filesystem.hpp',
+                 *module._NATIVE_SOURCES.DISC_READ_RUNTIME_ADAPTERS, 'core/runtime/src/ee/kernel.cpp',
+                 'core/runtime/src/iop/sio2.cpp', 'core/runtime/src/iop/sio2.hpp',
+                 'core/runtime/src/iop/sio2_device.hpp', 'runtime/src/iop/sio2_bindings.hpp',
+                 'core/runtime/src/iop/card_filesystem.cpp', 'core/runtime/src/iop/card_filesystem.hpp',
                  'runtime/include/ps2/recipe_pointer_setter.hpp', 'runtime/include/ps2/items_target_setter.hpp',
                  'runtime/include/ps2/battle_pointer_setter.hpp', 'runtime/include/ps2/native_video.hpp',
                  'runtime/src/at1_encounter_gauge.cpp', 'runtime/include/at1_inventory_quantity.hpp',

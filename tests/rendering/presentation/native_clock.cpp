@@ -1,5 +1,5 @@
 // Include the production owner to inspect its private serialized thread state.
-#include "kernel.cpp"
+#include "ee/kernel.cpp"
 
 #include <cassert>
 #include <cstring>

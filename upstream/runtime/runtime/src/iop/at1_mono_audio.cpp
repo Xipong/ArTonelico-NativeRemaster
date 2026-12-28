@@ -7,7 +7,7 @@
 #include "ps2/state.hpp"
 #include "native_adx.hpp"
 #include "native_lossless_music.hpp"
-#include "spu2.hpp"
+#include "iop/spu2.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>

@@ -3,7 +3,7 @@
 // lane-by-lane model of the unpack rules, on VIF0. The VIF has fast forms for the common cases; this checks they write exactly
 // what the lane-by-lane rules write, the row registers included (a later UNPACK in offset mode shows them).
 // Build and run: ninja ps2vifunpacktest && build/<dir>/ps2vifunpacktest
-#include "hw.hpp"
+#include "ee/hw.hpp"
 #include "vif.hpp"
 
 #include <algorithm>

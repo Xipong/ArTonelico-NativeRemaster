@@ -1,6 +1,6 @@
 #include "iop/kernel.hpp"
 #include "iop/iop_hw.hpp"
-#include "kernel.hpp"
+#include "ee/kernel.hpp"
 #include "ps2/state.hpp"
 
 #include <algorithm>

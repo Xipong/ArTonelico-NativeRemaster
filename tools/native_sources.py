@@ -143,11 +143,19 @@ SLICE_NATIVE_SOURCES = native(
 DISC_READ_NATIVE_SOURCES = ('native/at1_movie_file.cpp', 'native/at1_movie_file.hpp',
                             'native/at1_movie_read_source.hpp',
                             'native/at1_archive_io.cpp', 'native/at1_archive_io.hpp')
+IOP_KERNEL_SOURCES = (
+    'core/runtime/src/iop/kernel.cpp', 'core/runtime/src/iop/kernel.hpp',
+    'core/runtime/src/iop/iop.hpp', 'core/runtime/src/iop/kernel_events.hpp',
+    'runtime/src/iop/kernel_profile.hpp',
+)
 DISC_READ_RUNTIME_ADAPTERS = (
     'runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp', 'runtime/src/disc.cpp',
     'runtime/src/iop/cdvd.cpp', 'runtime/src/iop/cdvdfsv.cpp', 'runtime/src/iop/io.hpp',
-    'runtime/src/iop/kernel.hpp', 'runtime/src/iop/kernel.cpp', 'runtime/include/ps2/state.hpp',
+    *IOP_KERNEL_SOURCES, 'runtime/include/ps2/state.hpp',
     'core/runtime/src/iop/cdvd.hpp', 'core/runtime/src/iop/cdvdfsv.hpp',
+    'core/runtime/src/iop/cdvd_media.inl', 'core/runtime/src/iop/cdvd_optical.inl',
+    'core/runtime/src/iop/cdvd_read_ahead.hpp', 'core/runtime/src/iop/file_cursor.hpp',
+    'core/runtime/src/iop/io_services.inl',
     'core/runtime/src/iop/read_publication.hpp', 'core/runtime/src/iop/cpu_memory.hpp',
     'core/runtime/include/ps2/iop_event_queue.hpp', 'core/runtime/include/ps2/state_stream.hpp',
 )
@@ -166,10 +174,15 @@ AUDIO_RUNTIME_ADAPTERS = ('runtime/include/ps2/disc.hpp', 'runtime/include/ps2/n
                           'runtime/src/iop/at1_sequence_time.hpp', 'runtime/src/iop/at1_sequence_voice.hpp',
                           'runtime/src/iop/at1_sequence_voices.hpp',
                           'runtime/include/at1_sound_control.hpp', 'runtime/src/iop/at1_sound_control.cpp',
-                          'runtime/src/kernel.cpp', 'runtime/src/kernel.hpp',
-                          'runtime/src/iop/kernel.cpp', 'runtime/src/iop/kernel.hpp',
-                          'runtime/src/iop/sif.cpp', 'runtime/src/iop/sif.hpp',
-                          'runtime/src/iop/spu2.cpp', 'runtime/src/iop/spu2.hpp', 'runtime/src/disc.cpp')
+                          'core/runtime/src/ee/kernel.cpp', 'core/runtime/src/ee/kernel.hpp',
+                          'core/runtime/src/ee/kernel_events.hpp', 'runtime/src/kernel_adapter.hpp',
+                          'runtime/src/kernel_adapter.inc', *IOP_KERNEL_SOURCES,
+                          'core/runtime/src/iop/sif_protocol.hpp', 'core/runtime/src/iop/sif_transport.inl',
+                          'core/runtime/src/iop/sif_rpc.inl', 'core/runtime/src/iop/sif_services.inl',
+                          'core/runtime/src/iop/spu2_state.hpp', 'runtime/src/iop/spu2_adapter.hpp',
+                          'runtime/src/iop/at1_spu_mixer.hpp',
+                          'runtime/src/iop/sif.cpp', 'core/runtime/src/iop/sif.hpp',
+                          'core/runtime/src/iop/spu2.cpp', 'core/runtime/src/iop/spu2.hpp', 'runtime/src/disc.cpp')
 ADX_SOURCES = ('core/runtime/include/ps2/audio_clock.hpp',
                *AUDIO_RUNTIME_ADAPTERS,
                'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',

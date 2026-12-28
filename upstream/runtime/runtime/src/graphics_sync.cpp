@@ -1,5 +1,5 @@
 #include "graphics_sync.hpp"
-#include "hw.hpp"
+#include "ee/hw.hpp"
 #include "ps2/state.hpp"
 
 #include <cstdio>

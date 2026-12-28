@@ -183,6 +183,29 @@ void wet_and_rekey() {
     fixture::check(after_rekey == fixture::pcm, "KON clears causal history; re-key does not reuse previous loop samples");
 }
 
+void cancel_pending_key() {
+    configure(0x1001);
+    fixture::advance(7);
+    const auto checkpoint = save();
+    fixture::pcm.clear();
+    fixture::advance();
+    const auto uninterrupted = fixture::pcm;
+
+    load(checkpoint);
+    auto &core = spu::g_cores[0];
+    // An adapter can restore a queued KON over a still-playing voice.
+    core.pending_keys = 1;
+    const auto phase = core.voices[0].phase;
+    reg(0x1a4, 1);
+    fixture::check(!core.pending_keys && core.voices[0].phase == phase && phase != spu::kOff,
+                   "KOFF cancels the queued KON without releasing the previous voice");
+    fixture::pcm.clear();
+    fixture::advance();
+    fixture::check(fixture::pcm == uninterrupted, "cancelled KON preserves playback through the next tick");
+    reg(0x1a4, 1);
+    fixture::check(core.voices[0].phase == spu::kRelease, "the next KOFF releases the active voice");
+}
+
 void all_voices() {
     configure(0x1001);
     for (unsigned core = 0; core != 2; ++core) {
@@ -228,6 +251,7 @@ int main() {
     for (unsigned pitch : {0u, 0x800u, 0x1001u, 0x3fffu})
         for (unsigned batch : {1u, 7u, 14u}) roundtrip(pitch, batch);
     wet_and_rekey();
+    cancel_pending_key();
     all_voices();
     std::printf("spu2-quality: %d/%d passed\n", fixture::checks - fixture::failed, fixture::checks);
     return fixture::failed ? 1 : 0;

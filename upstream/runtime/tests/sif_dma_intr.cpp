@@ -5,7 +5,7 @@
 // The IOP side is a synthetic module importing sifman's sceSifSetDma (#7) and sceSifSetDmaIntr (#32) and sifcmd's sceSifSendCmd (#12);
 // the EE side is played with the calls ps2sdk's sifcmd.c makes (INIT_CMD, then isceSifSetDChain at the end of the interrupt handler).
 #include "iop_module_fixture.hpp"
-#include "hw.hpp"
+#include "ee/hw.hpp"
 #include "iop/kernel.hpp"
 #include "iop/sif.hpp"
 #include "ps2/memory.hpp"

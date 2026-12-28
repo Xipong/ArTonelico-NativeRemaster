@@ -15,9 +15,8 @@ def test_upstream_adma_progress(tmp_path):
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
     assert compiler, 'C++20 compiler required'
     sources = [runtime / 'tests/adma_progress.cpp', project / 'tests/audio/upstream_adma_stubs.cpp']
-    sources += [runtime / ('runtime/src/iop/' + name + '.cpp') for name in ('hw', 'spu2', 'kernel')]
     shared = runtime_core() / 'runtime'
-    sources.append(shared / 'src/iop/cpu.cpp')
+    sources += [shared / f'src/iop/{name}.cpp' for name in ('cpu', 'hw', 'spu2', 'kernel')]
     bound = sources + list((runtime / 'runtime/include').rglob('*.hpp')) + list((runtime / 'runtime/src/iop').glob('*.hpp'))
     bound += [*shared.glob('include/ps2/*.hpp'), *shared.glob('src/iop/*.hpp')]
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in bound}

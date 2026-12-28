@@ -25,10 +25,12 @@ std::uint64_t g_slow_seq{};
 void set_video_mode(std::uint32_t, std::uint32_t, std::uint32_t) { unexpected_boundary(); }
 bool intc_set_mask(unsigned, bool) { unexpected_boundary(); }
 bool dmac_set_mask(unsigned, bool) { unexpected_boundary(); }
+std::uint64_t graphics_status() { unexpected_boundary(); }
 std::uint64_t graphics_interrupt_mask() { unexpected_boundary(); }
 void set_graphics_interrupt_mask(std::uint64_t) { unexpected_boundary(); }
 }
 namespace sif {
+int dma_stat(std::uint32_t) { unexpected_boundary(); }
 std::uint32_t set_dma(std::uint32_t, std::uint32_t) { unexpected_boundary(); }
 void packet_processed() { unexpected_boundary(); }
 void set_reg(std::uint32_t, std::uint32_t) { unexpected_boundary(); }

@@ -4,7 +4,7 @@
 #include "at1_sequence_gain.hpp"
 #include "at1_sequence_ramp.hpp"
 #include "at1_sequence_voice.hpp"
-#include "spu2.hpp"
+#include "iop/spu2.hpp"
 #include "ps2/state.hpp"
 
 #include <algorithm>

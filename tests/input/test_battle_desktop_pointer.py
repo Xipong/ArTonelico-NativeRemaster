@@ -1078,13 +1078,13 @@ def build_battle_desktop(tmp_path, sdl=None):
     sources = [source, *(ROOT/'native'/(n+'.cpp') for n in PC_DESKTOP_LINK_MODULES)]
     flags = ['-O1', *WARNINGS, *SECTIONS, '-pthread', '-Wno-unused-label', '-Wno-unused-parameter',
              '-Wno-misleading-indentation', '-Wno-unused-function',
-             '-DAT1_KERNEL_CPP="'+str(RUNTIME/'runtime/src/kernel.cpp')+'"']
+             '-DAT1_KERNEL_CPP="'+str(RUNTIME/'core/runtime/src/ee/kernel.cpp')+'"']
     if 'clang' not in Path(shlex.split(cxx)[0]).name:
         flags.extend(('-Wno-attributes', '-Wno-class-memaccess'))
     if sdl:
         sources.append(RUNTIME/'host/keymap.cpp')
         flags.extend(('-DAT1_BATTLE_SDL_HOST', *sdl[0]))
-    includes = (RUNTIME/'runtime/include', RUNTIME/'engine/include', RUNTIME/'host', ROOT/'native', ROOT/'tests')
+    includes = (RUNTIME/'runtime/include', RUNTIME/'runtime/src', RUNTIME/'engine/include', RUNTIME/'host', ROOT/'native', ROOT/'tests')
     NativeProgram(tuple(sources), includes, tuple(flags), ('-Wl,--gc-sections', *(sdl[1] if sdl else ())),
                   compiler=cxx, compiler_env=None, sanitize_env='AT1_SYSTEM_MENU_SANITIZE', timeout=180).build(binary)
     return binary, ELF

@@ -1,7 +1,7 @@
 #include "ps2/vu_ops.hpp"
 #include "vu_micro.hpp"
 #include "ps2/system.hpp"
-#include "hw.hpp"
+#include "ee/hw.hpp"
 #include <array>
 #include <cstdint>
 #include <cstdio>

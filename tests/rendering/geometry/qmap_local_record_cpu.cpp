@@ -6,7 +6,7 @@
 #include "at1_qmap_atlas.hpp"
 #include "at1_repeat_surface.hpp"
 #include "render/gpu/additive_ribbon.hpp"
-#include "hw.hpp"
+#include "ee/hw.hpp"
 #include "ipu/ipu.hpp"
 #include "vu_micro.hpp"
 #include <bit>

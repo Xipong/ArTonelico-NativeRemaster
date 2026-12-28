@@ -49,13 +49,14 @@ def test_audio_cpu(platform, consumer):
     obj.mkdir(exist_ok=True)
     out = Path(os.environ['AGENT_OUT_DIR']) / (platform + '-' + consumer + '.json')
     source = P / 'tests' / ('audio_spu2_cpu.cpp' if consumer == 'spu2' else 'audio_stereo_cpu.cpp')
-    production = R / ('runtime/src/iop/spu2.cpp' if consumer == 'spu2' else 'core/host/stretch.cpp')
+    production = R / ('core/runtime/src/iop/spu2.cpp' if consumer == 'spu2' else 'core/host/stretch.cpp')
     bound = [source, production, Path(__file__).resolve()]
     if consumer != 'spu2':
         bound += [R / 'core/host/stretch.hpp', R / 'core/tests/stretch_test.cpp',
                   R / 'core/host/window/audio_state.hpp', R / 'core/host/audio_output_device.hpp', P / 'native/at1_audio_codec.hpp']
     else:
-        bound += [R / 'runtime/src/iop/spu2.hpp', R / 'runtime/include/ps2/state.hpp',
+        bound += [R / 'core/runtime/src/iop/spu2.hpp', R / 'core/runtime/src/iop/spu2_state.hpp',
+                  R / 'runtime/src/iop/spu2_adapter.hpp', R / 'runtime/src/iop/at1_spu_mixer.hpp', R / 'runtime/include/ps2/state.hpp',
                   R / 'core/runtime/src/iop/native_adpcm.hpp', R / 'core/runtime/src/iop/native_pcm.hpp']
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in bound}
     receipt = {'scope': 'CPU-only actual audio consumer; no game, SDL, audio device or GPU',

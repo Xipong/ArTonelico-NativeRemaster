@@ -4,8 +4,8 @@
 #include "ps2/system.hpp"
 #include "render/renderer.hpp"
 #include "render/queue.hpp"
-#include "hw.hpp"
-#include "kernel.hpp"
+#include "ee/hw.hpp"
+#include "ee/kernel.hpp"
 #include "at1_hip_scene.hpp"
 #include <cstdio>
 #include <algorithm>

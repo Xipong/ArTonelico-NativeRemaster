@@ -1,7 +1,7 @@
 #include "vu_micro.hpp"
 
 #include "vif.hpp"
-#include "hw.hpp"
+#include "ee/hw.hpp"
 #include "ps2/system.hpp"
 #include "ps2/state.hpp"
 #include "ps2/vu_executor.hpp"

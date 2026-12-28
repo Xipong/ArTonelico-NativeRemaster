@@ -1,7 +1,7 @@
 // Only unrelated peripherals/HLE installers are stubbed. DMA registers,
 // SPU2 mixer, IOP event clock and interpreter are the production sources.
 #include "iop/iop.hpp"
-#include "kernel.hpp"
+#include "ee/kernel.hpp"
 #include <cstdlib>
 namespace ps2::iop {
 void bad_span(const char*, std::uint32_t, std::uint64_t, const char*) {}

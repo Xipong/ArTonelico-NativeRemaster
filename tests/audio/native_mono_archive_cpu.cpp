@@ -6,7 +6,7 @@
 #include "ps2/generated.hpp"
 #include "ps2/native_lossless_game.hpp"
 #include "ps2/state.hpp"
-#include "spu2.hpp"
+#include "iop/spu2.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>

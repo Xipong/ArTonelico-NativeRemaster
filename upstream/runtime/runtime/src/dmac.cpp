@@ -1,5 +1,5 @@
 #include "dmac.hpp"
-#include "hw.hpp"
+#include "ee/hw.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include "vu_micro.hpp"

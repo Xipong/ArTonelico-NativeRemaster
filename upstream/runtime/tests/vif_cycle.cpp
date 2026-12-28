@@ -1,7 +1,7 @@
 // No game data: an UNPACK while CYCLE is 0 (the state after power-on, before any STCYCL, or STCYCL 0) takes all its data, so the
 // commands behind it are still read as commands; with CL 0 and WL above 0 it takes none. Build and run: ninja ps2viftest && build/<dir>/ps2viftest
 #include "graphics_sync.hpp"
-#include "hw.hpp"
+#include "ee/hw.hpp"
 #include "vif.hpp"
 
 #include <cstdint>

@@ -15,7 +15,7 @@ def ee_program(source, stubs, *extra):
     flags = ('-fsanitize=undefined', '-fno-sanitize-recover=all') if os.environ.get('AT1_EE_SANITIZE') else ()
     return NativeProgram(
         sources=(source, Path(__file__).with_name(stubs),
-                 src / 'hw.cpp', core / 'src/ee_interrupts.cpp', src / 'kernel.cpp', src / 'system.cpp',
+                 core / 'src/ee/hw.cpp', core / 'src/ee_interrupts.cpp', core / 'src/ee/kernel.cpp', src / 'system.cpp',
                  *(core / 'src' / name for name in extra), src / 'graphics_sync.cpp'),
         includes=(runtime / 'runtime/include', 'native', runtime / 'engine/include', runtime / 'host', src),
         flags=('-O0', *SECTIONS, *flags, '-include', ROOT / 'tests/ee_pending_gcc.hpp'),

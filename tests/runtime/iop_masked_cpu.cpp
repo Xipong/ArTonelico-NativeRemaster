@@ -1,6 +1,6 @@
 #include "iop/kernel.hpp"
 #include "iop/iop_hw.hpp"
-#include "kernel.hpp"
+#include "ee/kernel.hpp"
 
 #include <cassert>
 #include <cstdio>

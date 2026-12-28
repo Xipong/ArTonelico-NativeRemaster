@@ -5,8 +5,8 @@
 // the mask; on the console the handler runs at the EI, here it ran only later, after the kick had read the state the handler changes,
 // and the kick then started an empty queue slot that never finished. The handler here is kHandlerReturn (it returns at once), so
 // "taken" shows as the channel's status bit being cleared (the kernel acknowledges the channel before it runs the handlers).
-#include "hw.hpp"
-#include "kernel.hpp"
+#include "ee/hw.hpp"
+#include "ee/kernel.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/system.hpp"
