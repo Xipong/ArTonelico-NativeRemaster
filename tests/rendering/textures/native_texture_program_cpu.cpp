@@ -346,6 +346,14 @@ static void atlas() {
         const auto alpha=oracle.analyze(*decoded,width-2,height-1);
         candidate.bind(pixels,mapping,pixels->classify(mapping).alpha,support);
         require(alpha==pixels->classify(mapping).alpha,"atlas admission alpha differs");
+        // The first texel becomes visible only in the last palette revision.
+        // A neighbouring row must not fill a transparent margin in this cell.
+        require(candidate.transparent_margin(0,0,4,1,false)==(revision==3 ? 0u : 1u) &&
+                candidate.transparent_margin(0,0,4,1,true)==0 &&
+                candidate.transparent_margin(0,0,10,1,true)==1 &&
+                candidate.transparent_margin(0,0,4,2,false)==0 &&
+                candidate.transparent_margin(0,0,1,1,false)==0,
+                "panorama margin must follow cell bounds, side and live palette");
         {
             allocation_probe::Scope no_spatial_allocations(1);
             // These taps touch every tile, including the cropped edge

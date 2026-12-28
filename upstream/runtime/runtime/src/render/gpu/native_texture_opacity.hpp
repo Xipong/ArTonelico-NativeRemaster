@@ -56,6 +56,8 @@ class AtlasOpacity {
     std::shared_ptr<TextureSupportCache> cache_;
     mutable std::shared_ptr<const qmap_alpha_support::Image> support_;
     mutable bool attempted_support_{};
+    struct Margin { unsigned left,top,right,bottom; bool from_right; unsigned columns; };
+    mutable std::optional<Margin> margin_;
 
     std::uint32_t tile_bounds(unsigned column,unsigned row) const {
         if(limits_.empty())limits_.resize(std::size_t(columns_)*((height_+tile-1)/tile));
@@ -121,6 +123,21 @@ public:
         attempted_support_=true;
         if(binary)*binary=!image.empty() && (alpha_bits&127u)==0;
         return range(0,0,width-1,height-1);
+    }
+
+    // Exclude only wholly transparent columns of the selected atlas cell.
+    // Cache on the decoded palette lease, not on the moving camera pose.
+    unsigned transparent_margin(unsigned left,unsigned top,unsigned right,unsigned bottom,bool from_right) const {
+        if(!program_ || left>=right || top>=bottom || right>width_ || bottom>height_)return 0;
+        if(margin_ && margin_->left==left && margin_->top==top && margin_->right==right &&
+           margin_->bottom==bottom && margin_->from_right==from_right)return margin_->columns;
+        margin_=Margin{left,top,right,bottom,from_right,0};
+        for(unsigned n=0;n<right-left;++n) {
+            const auto x=from_right ? right-1-n : left+n;
+            for(unsigned y=top;y<bottom;++y)
+                if(mapping_.palette->rgba[program_->index(x,y)]>>24)return margin_->columns=n;
+        }
+        return 0;
     }
 
     pc_material::AlphaRange range(unsigned left,unsigned top,unsigned right,unsigned bottom) const {
