@@ -1,6 +1,7 @@
 #include "session.hpp"
 #include "window/audio.hpp"
 #include "window/diagnostics.hpp"
+#include "window/save_shutdown.hpp"
 #include "controls.hpp"
 #include "../quickmenu.hpp"
 #include "ps2/system.hpp"
@@ -386,34 +387,18 @@ int run_window(const std::function<int()> &emulate,
     ps2::disc::report_archive_stats();
     ps2::report_render_statistics();
 
-    // The EE can complete another card operation after the close request.
-    // Retry from the final quiescent image; never exit successfully on failure.
-    while (!ps2::flush_memory_card()) {
-        const auto message=quickmenu::player_text(
+    const SaveShutdownText save_text{
+        "Ar Tonelico",
+        quickmenu::player_text(
             "The latest memory card could not be written. Retry after fixing the disk, or explicitly exit without the unsaved progress.",
-            "Не удалось записать карту памяти. Исправьте проблему с диском и повторите запись либо выйдите без несохранённого прогресса.");
-        const auto retry=quickmenu::player_text("Retry", "Повторить");
-        const auto discard=quickmenu::player_text("Exit without saving", "Выйти без сохранения");
-        const SDL_MessageBoxButtonData buttons[]={
-            {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT,1,retry.data()},
-            {0,0,discard.data()}};
-        SDL_MessageBoxData box{};
-        box.flags=SDL_MESSAGEBOX_ERROR;box.window=g_window;box.title="Ar Tonelico";
-        box.message=message.data();box.numbuttons=2;box.buttons=buttons;
-        int choice=-1;
-        if (SDL_ShowMessageBox(&box,&choice)==0 && choice==1) continue;
-        // A dismissed/failed dialog is an unsuccessful shutdown, not a save.
-        std::fprintf(stderr,"[mc] shutdown with unsaved memory card\n");
-        result=2;
-        break;
-    }
-    if (ps2::quick_file_shutdown_failed()) {
-        result=2;
-        const auto message=quickmenu::player_text(
+            "Не удалось записать карту памяти. Исправьте проблему с диском и повторите запись либо выйдите без несохранённого прогресса.").data(),
+        quickmenu::player_text("Retry", "Повторить").data(),
+        quickmenu::player_text("Exit without saving", "Выйти без сохранения").data(),
+        quickmenu::player_text(
             "File writer did not finish. Pending quick saves/reports may be incomplete.",
-            "Запись файлов не завершилась. Последние быстрые сохранения или отчёты могут быть неполными.");
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Ar Tonelico",message.data(),g_window);
-    }
+            "Запись файлов не завершилась. Последние быстрые сохранения или отчёты могут быть неполными.").data(),
+    };
+    if (!finish_save_files(g_window, save_text)) result = 2;
     finish_audio();
 #if defined(_WIN32)
     if (result == 0) ps2::renderer::gpu::save_vulkan_pipeline_cache();

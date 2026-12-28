@@ -39,7 +39,6 @@
 #include "iop/spu2.hpp"
 #include "ipu/ipu.hpp"
 #include "ps2/crash.hpp"
-#include "ps2/crc32.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/disc.hpp"
 #include "ee/kernel.hpp"
@@ -54,6 +53,8 @@
 #include "ps2/state.hpp"
 #include "ps2/quick_file_worker.hpp"
 #include "quick_report.hpp"
+#include "ps2/rgb.hpp"
+#include "ps2/crc32.hpp"
 #include "ps2/system.hpp"
 #include "ee/events.hpp"
 #include "ee/boot_image.hpp"
@@ -147,24 +148,6 @@ enum class Who { Emulation, Render };
 
 constexpr const char *kCoreNames[] = {"emulation", "window"};
 } // namespace
-
-namespace crash {
-namespace {
-// the name for the crash report and the shorter one the system shows (Linux keeps 15 characters)
-struct ThreadInfo {
-    const char *report;
-    const char *system;
-};
-constexpr ThreadInfo kThreads[] = {
-    {"main (window)", "ps2 main"},
-    {"emulation (EE)", "ps2 emulation"},
-    {"scene and visual rendering (GPU)", "ps2 gpu"},
-    {"sound", "ps2 sound"},
-    {"log copy", "ps2 log"},
-    {"watchdog", "ps2 watchdog"},
-};
-} // namespace
-} // namespace crash
 
 #include "ee/threads.inl"
 

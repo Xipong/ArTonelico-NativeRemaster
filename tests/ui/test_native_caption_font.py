@@ -39,6 +39,7 @@ def caption_consumer(elf,out):
     command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g','-Wall','-Wextra','-Werror',
         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer','-no-pie',
         '-I'+str(out),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
+        '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),
         str(ROOT/'tests/ui/native_caption_font_test.cpp'),str(ROOT/'native/at1_texture_labels.cpp'),'-o',str(binary)]
     subprocess.run(command,check=True,timeout=90)
     return binary,command

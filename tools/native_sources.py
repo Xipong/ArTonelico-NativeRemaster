@@ -92,7 +92,7 @@ HD_RUNTIME = (
         'raster_sampling.glsl', 'decoded_texture.glsl', 'indexed_sprite_cell.glsl', 'texture_address.glsl')),
 )
 HD_NATIVE_SOURCES = tuple(RUNTIME_PREFIX + name for name in HD_RUNTIME)
-RUNTIME_MODULES = (*HD_RUNTIME, 'runtime/include/ps2/crc32.hpp',
+RUNTIME_MODULES = (*HD_RUNTIME, 'core/runtime/include/ps2/crc32.hpp',
                     'runtime/include/at1_authored_hud.hpp', 'runtime/include/at1_battle_hud.hpp',
                     'runtime/include/at1_caption_geometry.hpp', 'runtime/include/at1_encounter_gauge.hpp',
                     'runtime/include/at1_encounter_hud.hpp', 'runtime/include/at1_encounter_hud_assets.hpp')

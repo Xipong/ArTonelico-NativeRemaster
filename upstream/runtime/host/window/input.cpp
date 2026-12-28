@@ -1,20 +1,16 @@
 #include "session.hpp"
 #include "window/audio.hpp"
-#include "window/diagnostics.hpp"
+#include "window/input_diagnostics.hpp"
 #include "controls_internal.hpp"
 #include "ps2/system.hpp"
-#include "ps2/os.hpp"
-#include "ps2/hitch.hpp"
 #include "ps2/video.hpp"
 #include <algorithm>
-#include <chrono>
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
-#include <vector>
 #include "keyboard_policy.hpp"
-#include "virtual_pad.hpp"
+#include "window/game_controller.hpp"
+#include "window/pad_script.hpp"
 #include "../input_response_qpc.hpp"
 #include "window/audio_state.hpp"
 
@@ -55,39 +51,8 @@ std::uint8_t axis(SDL_GameController *pad, SDL_GameControllerAxis a) {
 }
 
 void rumble(int port) {
-    static double last_strong[2] = {};
-    static bool last_weak[2] = {};
-    static Uint32 sent[2] = {};
-    SDL_GameController *pad = g_pads[port];
-    if (!pad) return;
-    const std::uint16_t motors = ps2::pad_rumble(port);
-    const double strong = (motors >> 8) < 16 ? 0.0 : std::sqrt((motors >> 8) / 255.0);
-    const bool weak = motors & 1u;
-    const Uint32 now = SDL_GetTicks();
-    if (std::fabs(strong - last_strong[port]) <= 0.08 && weak == last_weak[port] && (!(strong > 0.0 || weak) || now - sent[port] < 100)) return;
-    if (g_pad_log && (strong != last_strong[port] || weak != last_weak[port]))
-        std::fprintf(stderr, "[pad] frame %llu port %d rumble: large motor %u, small motor %s\n", static_cast<unsigned long long>(ps2::frames_run()), port + 1,
-                     motors >> 8, weak ? "on" : "off");
-    last_strong[port] = strong;
-    last_weak[port] = weak;
-    sent[port] = now;
-    SDL_GameControllerRumble(pad, static_cast<Uint16>(strong * 65535.0), weak ? 0xFFFF : 0, strong > 0.0 || weak ? 200 : 0);
+    update_rumble(g_pads[port], port, true, g_pad_log);
 }
-
-const char *pad_kind(SDL_GameController *pad) {
-    switch (SDL_GameControllerGetType(pad)) {
-    case SDL_CONTROLLER_TYPE_XBOX360: return "Xbox 360";
-    case SDL_CONTROLLER_TYPE_XBOXONE: return "Xbox One/Series";
-    case SDL_CONTROLLER_TYPE_PS3: return "DualShock 3";
-    case SDL_CONTROLLER_TYPE_PS4: return "DualShock 4";
-    case SDL_CONTROLLER_TYPE_PS5: return "DualSense";
-    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO: return "Switch Pro";
-    case SDL_CONTROLLER_TYPE_VIRTUAL: return "virtual";
-    default: return "generic";
-    }
-}
-
-const char *or_unknown(const char *name) { return name ? name : "a controller"; }
 
 // a new controller takes the first free port, the second one plugs in player 2
 void open_pad(int device) {
@@ -156,153 +121,10 @@ void controller_button_event(const SDL_Event &event, bool allowed) {
     }
 }
 
-// --- PS2_PAD_SCRIPT: virtual controllers, to test without hardware ---
-//
-// PS2_PAD_SCRIPT=<file> plugs in virtual game controllers (SDL's virtual joysticks, which go through the same game controller
-// code as a real pad) and plays a sequence on them, one step per line, at a video frame of the game:
-//   <frame> plug <n>                          plugs in virtual controller n (0 to 3)
-//   <frame> unplug <n>                        pulls it out again
-//   <frame> button <n> <name> <frames>        holds a button: a b x y back guide start leftstick rightstick leftshoulder
-//                                             rightshoulder dpup dpdown dpleft dpright
-//   <frame> axis <n> <name> <value> <frames>  holds a stick or a trigger: leftx lefty rightx righty from -32768 to 32767 (0 is
-//                                             the middle, negative is left or up), lefttrigger righttrigger from 0 to 32767
-// Lines starting with # are comments. Controller input then counts while the window is in the background too, so a test
-// does not depend on which window has the focus.
-struct Step {
-    enum Kind { kPlug, kUnplug, kButton, kAxis };
-    std::uint64_t frame = 0, frames = 0;
-    Kind kind = kPlug;
-    int pad = 0, control = 0, value = 0;
-};
-
-struct Hold {
-    std::uint64_t until = 0;
-    int pad = 0, control = 0;
-    bool axis = false;
-};
-
-struct VirtualPad {
-    SDL_Joystick *joystick = nullptr;
-    Uint16 low = 0, high = 0;
-};
-
-std::vector<Step> g_script;
-std::size_t g_next_step = 0;
-std::vector<Hold> g_holds;
-VirtualPad g_virtual[4];
-
-int SDLCALL virtual_rumble(void *user, Uint16 low, Uint16 high) {
-    const int n = static_cast<int>(reinterpret_cast<std::intptr_t>(user));
-    VirtualPad &v = g_virtual[n];
-    if (low != v.low || high != v.high)
-        std::fprintf(stderr, "[pad] frame %llu virtual controller %d rumbles: low %u high %u\n", static_cast<unsigned long long>(ps2::frames_run()), n, low, high);
-    v.low = low;
-    v.high = high;
-    return 0;
-}
-
-Sint16 raw_axis(int control, int value) {
-    // the game controller layer maps a trigger's whole joystick range onto 0..32767, so a trigger at rest is the joystick minimum
-    if (control == SDL_CONTROLLER_AXIS_TRIGGERLEFT || control == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)
-        return host_input::virtual_trigger_axis(value);
-    return static_cast<Sint16>(std::clamp(value, -32768, 32767));
-}
+static host_input::PadScript g_script;
 
 void load_pad_script(const std::string &path) {
-    std::FILE *f = ps2::os::open(path, "r");
-    if (!f) {
-        std::fprintf(stderr, "[pad] cannot read %s\n", path.c_str());
-        return;
-    }
-    char line[256];
-    int number = 0;
-    while (std::fgets(line, sizeof line, f)) {
-        ++number;
-        char what[32] = {}, name[32] = {};
-        unsigned long long frame = 0, frames = 0;
-        int pad = 0, value = 0;
-        if (line[0] == '#') continue;
-        const int fields = std::sscanf(line, "%llu %31s %d %31s", &frame, what, &pad, name);
-        if (fields <= 0) continue;
-        Step step;
-        step.frame = frame;
-        step.pad = pad;
-        const std::string w = what;
-        bool ok = fields >= 3 && pad >= 0 && pad < 4;
-        if (ok && (w == "plug" || w == "unplug")) step.kind = w == "plug" ? Step::kPlug : Step::kUnplug;
-        else if (ok && w == "button" && std::sscanf(line, "%*u %*s %*d %*s %llu", &frames) == 1) {
-            step.kind = Step::kButton;
-            step.control = SDL_GameControllerGetButtonFromString(name);
-            ok = step.control != SDL_CONTROLLER_BUTTON_INVALID;
-        } else if (ok && w == "axis" && std::sscanf(line, "%*u %*s %*d %*s %d %llu", &value, &frames) == 2) {
-            step.kind = Step::kAxis;
-            step.control = SDL_GameControllerGetAxisFromString(name);
-            step.value = value;
-            ok = step.control != SDL_CONTROLLER_AXIS_INVALID;
-        } else ok = false;
-        if (!ok) {
-            std::fprintf(stderr, "[pad] %s line %d is not a step: %s", path.c_str(), number, line);
-            continue;
-        }
-        step.frames = frames;
-        g_script.push_back(step);
-    }
-    std::fclose(f);
-    std::stable_sort(g_script.begin(), g_script.end(), [](const Step &a, const Step &b) { return a.frame < b.frame; });
-    std::fprintf(stderr, "[pad] playing %zu steps from %s on virtual controllers\n", g_script.size(), path.c_str());
-}
-
-void plug_virtual(int n, bool on) {
-    VirtualPad &v = g_virtual[n];
-    if (on == (v.joystick != nullptr)) return;
-    if (!on) {
-        host_input::detach_virtual_pad(v.joystick);
-        return;
-    }
-    static constexpr const char *names[] = {"ps2run virtual controller 0", "ps2run virtual controller 1",
-                                             "ps2run virtual controller 2", "ps2run virtual controller 3"};
-    v.joystick = host_input::attach_virtual_pad(names[n], reinterpret_cast<void *>(static_cast<std::intptr_t>(n)), virtual_rumble);
-    if (!v.joystick)
-        std::fprintf(stderr, "[pad] cannot attach virtual controller %d: %s\n", n, SDL_GetError());
-}
-
-// runs before SDL reads its events, which apply the values set here (and bring the plug and unplug events)
-void play_pad_script() {
-    const std::uint64_t now = ps2::frames_run();
-    for (auto h = g_holds.begin(); h != g_holds.end();) {
-        if (now < h->until) {
-            ++h;
-            continue;
-        }
-        if (SDL_Joystick *j = g_virtual[h->pad].joystick) {
-            if (h->axis) SDL_JoystickSetVirtualAxis(j, h->control, raw_axis(h->control, 0));
-            else SDL_JoystickSetVirtualButton(j, h->control, SDL_RELEASED);
-        }
-        h = g_holds.erase(h);
-    }
-    for (; g_next_step < g_script.size() && g_script[g_next_step].frame <= now; ++g_next_step) {
-        const Step &s = g_script[g_next_step];
-        if (s.kind == Step::kPlug || s.kind == Step::kUnplug) {
-            plug_virtual(s.pad, s.kind == Step::kPlug);
-            continue;
-        }
-        SDL_Joystick *j = g_virtual[s.pad].joystick;
-        if (!j) {
-            std::fprintf(stderr, "[pad] frame %llu: virtual controller %d is not plugged in\n", static_cast<unsigned long long>(now), s.pad);
-            continue;
-        }
-        if (s.kind == Step::kAxis) SDL_JoystickSetVirtualAxis(j, s.control, raw_axis(s.control, s.value));
-        else SDL_JoystickSetVirtualButton(j, s.control, SDL_PRESSED);
-        g_holds.push_back(Hold{now + s.frames, s.pad, s.control, s.kind == Step::kAxis});
-    }
-}
-
-// A stick pushed by keys: all the way in a direction; two keys make a diagonal that is as far from the middle as a straight push
-// (not 1.4 times as far, which the game would take as a push past the stick's circle).
-void push_stick(int dx, int dy, std::uint8_t &x, std::uint8_t &y) {
-    const bool diagonal = dx != 0 && dy != 0;
-    if (dx) x = diagonal ? static_cast<std::uint8_t>(0x80 + dx * 90) : (dx < 0 ? 0x00 : 0xFF);
-    if (dy) y = diagonal ? static_cast<std::uint8_t>(0x80 + dy * 90) : (dy < 0 ? 0x00 : 0xFF);
+    g_script.load(path, host_input::PadScript::Mode::windowed);
 }
 
 // the keyboard and the mouse as the first controller
@@ -454,28 +276,6 @@ void drain_native_actions() {
     g_input_dispatcher.dispatch(sinks);
 }
 
-// one event, took long (docs/hitches.md).
-bool timed_poll_event(SDL_Event &e) {
-    window_stage("asking the system for window events (SDL_PollEvent)");
-    if (!ps2::hitch::on()) return SDL_PollEvent(&e) != 0;
-    const auto t0 = ps2::hitch::Clock::now();
-    const bool got = SDL_PollEvent(&e) != 0;
-    const double ms = ps2::hitch::ms_since(t0);
-    if (ms > ps2::hitch::threshold_ms() / 3)
-        std::fprintf(stderr, "[hitch] SDL_PollEvent took %.1f ms (it returned %s, event type 0x%x)%s", ms, got ? "an event" : "nothing", got ? e.type : 0u, "\n");
-    return got;
-}
-
-struct EventTimer {
-    Uint32 type;
-    ps2::hitch::Clock::time_point t0 = ps2::hitch::on() ? ps2::hitch::Clock::now() : ps2::hitch::Clock::time_point{};
-    ~EventTimer() {
-        if (!ps2::hitch::on()) return;
-        const double ms = ps2::hitch::ms_since(t0);
-        if (ms > ps2::hitch::threshold_ms() / 3) std::fprintf(stderr, "[hitch] handling the event of type 0x%x took %.1f ms%s", type, ms, "\n");
-    }
-};
-
 void poll() {
     show_speed(g_pipe);
     window_stage("window thread: starting a pass of poll()");
@@ -487,7 +287,7 @@ void poll() {
     service_system_settings();
 
     g_desktop.publish_environment(ps2::g_options.widescreen, !g_port_gate[0].blocked());
-    if (scripted_pads()) play_pad_script();
+    if (scripted_pads()) g_script.play();
     ps2::quick_watchdog();
     take_key_card_answer();
     SDL_Event e;
@@ -583,15 +383,12 @@ void poll() {
     }
     if(g_pipe)g_pipe->request_muted(g_live_video.audio_background==1&&!g_desktop.focused());
     if(!ps2::halted())recover_audio_device(); // after draining events; never from the device callback
-    window_stage("reading the controllers");
-    const auto after_events = ps2::hitch::on() ? ps2::hitch::Clock::now() : ps2::hitch::Clock::time_point{};
+    const ControllerTimer timer;
     poll_port(0);
     poll_port(1);
     drain_native_actions();
     g_cursor.update(g_window);
     show_notice();
-    if (ps2::hitch::on() && ps2::hitch::ms_since(after_events) > ps2::hitch::threshold_ms() / 3)
-        std::fprintf(stderr, "[hitch] reading the controllers and the notice took %.1f ms%s", ps2::hitch::ms_since(after_events), "\n");
 }
 
 bool scripted_pads() { return !g_script.empty(); }
