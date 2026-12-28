@@ -229,7 +229,16 @@ def _file(root, name):
     except OSError as exc:
         raise ValueError('missing/unreadable source file: ' + name) from exc
     signature = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_mode)
-    if signature(before) != signature(after) or signature(after) != signature(current):
+    # On Windows stat and fstat may report different st_ctime semantics
+    # (creation vs. metadata change). Compare each clock with its own API.
+    def same_file(a, b):
+        if os.name == 'nt':
+            return (a.st_dev, a.st_ino, a.st_size, a.st_mtime_ns, a.st_mode) == (
+                b.st_dev, b.st_ino, b.st_size, b.st_mtime_ns, b.st_mode)
+        return signature(a) == signature(b)
+
+    if (signature(before) != signature(current) or signature(opened) != signature(after)
+            or not same_file(before, opened)):
         raise ValueError('source file changed while hashing: ' + name)
     return digest.hexdigest(), signature(current)
 

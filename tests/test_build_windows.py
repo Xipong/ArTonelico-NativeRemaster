@@ -116,7 +116,8 @@ def test_unresolved_include_dependencies_fail_closed(build_inputs, directive, me
 
 
 @pytest.mark.parametrize('text,expected', [
-    ('#include "a.hpp"\n' + 'x();\n' * 10000 + '#include "b.hpp"\ncode', ('"a.hpp"', '"b.hpp"')),
+    pytest.param('#include "a.hpp"\n' + 'x();\n' * 10000 + '#include "b.hpp"\ncode',
+                 ('"a.hpp"', '"b.hpp"'), id='includes-across-long-body'),
     ('#inc\\\nlude "last.hpp" // comment\ncode', ('"last.hpp" ',)),
     ('/* #include "hidden.hpp"\n*/\ncode', ()),
     ('#include /* multiline\n */"late.hpp"\ncode', ('"late.hpp"',)),
@@ -246,7 +247,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
             translated = Path(command[command.index('--out') + 1])
             for source in cache['old'].iterdir():
                 shutil.copy2(source, translated / source.name)
-        elif command[0].endswith('/cmd.exe'):
+        elif Path(command[0]).name == 'cmd.exe':
             shell = command[-1]
             # Model the actual mapped cwd, including disposable preflight trees,
             # and execute both stages when configure/build share one CMD.
@@ -491,7 +492,15 @@ def test_pointer_refuses_unverified_upstream_edits(raw_aot, tmp_path, drift):
 
 @pytest.mark.parametrize('failure', [False, True])
 def test_native_build_owns_shared_sdk_lock_and_releases_on_exit(build_inputs, tmp_path, monkeypatch, failure):
-    import fcntl
+    def try_lock(other):
+        if os.name == 'nt':
+            import msvcrt
+            other.seek(0)
+            msvcrt.locking(other.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch)
     output = module.subprocess.check_output
     lock_path = build_inputs['sdk'] / '.at1-windows-build.lock'
@@ -499,8 +508,8 @@ def test_native_build_owns_shared_sdk_lock_and_releases_on_exit(build_inputs, tm
     def while_native(command, **kwargs):
         if command == [str(build_inputs['compiler']), '-dumpmachine']:
             with lock_path.open('a+b') as other:
-                with pytest.raises(BlockingIOError):
-                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with pytest.raises(PermissionError if os.name == 'nt' else BlockingIOError):
+                    try_lock(other)
             observed.append(True)
             if failure:
                 raise RuntimeError('controlled native lock exit')
@@ -513,25 +522,24 @@ def test_native_build_owns_shared_sdk_lock_and_releases_on_exit(build_inputs, tm
         assert module.main() == 0
     assert observed == [True]
     with lock_path.open('a+b') as other:
-        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try_lock(other)
 
 
 @pytest.mark.parametrize('published_while_waiting', [True, False])
 def test_build_race_preserves_the_other_build_receipt(build_inputs, tmp_path, monkeypatch, published_while_waiting):
-    import fcntl
-
     _, _, destination, out = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch)
     winner_receipt = b'{"status":"built"}\n'
     check_output = module.subprocess.check_output
-    flock = fcntl.flock
+    workspace = module.build_workspace_tools()
+    acquire = workspace.acquire_lock
 
     def publish_winner():
         destination.mkdir()
         (destination / 'build-receipt.json').write_bytes(winner_receipt)
 
-    def lock_acquired(*args):
-        flock(*args)
-        if published_while_waiting:
+    def lock_acquired(stream):
+        acquire(stream)
+        if published_while_waiting and Path(stream.name).name == '.at1-windows-build.lock':
             publish_winner()
 
     def compiler_target(command, *args, **kwargs):
@@ -541,7 +549,7 @@ def test_build_race_preserves_the_other_build_receipt(build_inputs, tmp_path, mo
             raise FileExistsError('fixture build lost the output directory race')
         return check_output(command, *args, **kwargs)
 
-    monkeypatch.setattr(fcntl, 'flock', lock_acquired)
+    monkeypatch.setattr(workspace, 'acquire_lock', lock_acquired)
     monkeypatch.setattr(module.subprocess, 'check_output', compiler_target)
 
     with pytest.raises(FileExistsError):
@@ -577,6 +585,7 @@ def test_missing_build_prerequisite_is_reported_before_publication(build_inputs,
         at = argv.index('--sdk-root')
         del argv[at:at + 2]
         monkeypatch.delenv('AT1_SDK_ROOT', raising=False)
+        monkeypatch.setenv('AT1_WORKSPACE', str(tmp_path / 'missing-workspace'))
         expected = '--sdk-root or AT1_SDK_ROOT'
     elif missing == 'cmd':
         monkeypatch.delenv('AT1_WINDOWS_CMD', raising=False)

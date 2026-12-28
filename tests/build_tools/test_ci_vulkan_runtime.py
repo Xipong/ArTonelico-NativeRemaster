@@ -1,4 +1,5 @@
 """Behavioral checks for the relocated Vulkan CI runtime and its API gate."""
+import shlex
 import subprocess
 import shutil
 import sys
@@ -43,6 +44,65 @@ class VulkanArchiveTests(unittest.TestCase):
                     release.set()
                     with self.assertRaisesRegex(RuntimeError, 'renderer failed'):
                         finish()
+
+    def test_windows_sdk_selects_relocated_host_tools_and_respects_overrides(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as work, patch.object(sys, 'path', [str(ROOT / 'tools'), *sys.path]):
+            import build_vulkan
+            sdk = Path(work) / 'shared tools'
+            rust = sdk / 'at1-rust-1.97.1'
+            shaders = sdk / 'at1-offline-shader-tools'
+            linker = sdk / 'llvm/bin/clang++.exe'
+            env = {'PATH': 'existing'}
+            build_vulkan.windows_sdk_env(env, sdk, linker, None)
+            self.assertEqual(env, {'PATH': 'existing'})
+            for path in (rust / 'bin/cargo.exe', rust / 'bin/rustc.exe', rust / 'libclang/libclang.dll',
+                         shaders / 'glslangValidator.exe', shaders / 'spirv-val.exe'):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            build_vulkan.windows_sdk_env(env, sdk, linker, None)
+            self.assertEqual(env['CARGO'], str(rust / 'bin/cargo.exe'))
+            self.assertEqual(env['RUSTC'], str(rust / 'bin/rustc.exe'))
+            self.assertEqual(env['CARGO_HOME'], str(rust / 'cargo'))
+            self.assertEqual(env['LIBCLANG_PATH'], str(rust / 'libclang'))
+            self.assertEqual(env['AT1_GLSLANG'], str(shaders / 'glslangValidator.exe'))
+            self.assertEqual(env['AT1_SPIRV_VAL'], str(shaders / 'spirv-val.exe'))
+            self.assertIn(str(linker.parent), env['PATH'].split(os.pathsep))
+            mingw = rust / 'lib/rustlib/x86_64-pc-windows-gnu/lib/self-contained/libgcc.a'
+            mingw.parent.mkdir(parents=True)
+            mingw.touch()
+            env = {'PATH': 'existing', 'LIBRARY_PATH': 'custom'}
+            build_vulkan.windows_sdk_env(env, sdk, linker, None)
+            self.assertIn(str(linker.parent), env['PATH'].split(os.pathsep))
+            self.assertEqual(env['LIBRARY_PATH'].split(os.pathsep), ['custom', str(mingw.parent)])
+            overrides = {'CARGO': 'my-cargo', 'LIBCLANG_PATH': 'custom', 'VULKAN_SDK': 'custom'}
+            env = overrides.copy()
+            build_vulkan.windows_sdk_env(env, sdk, linker, None)
+            self.assertEqual(env, overrides)
+
+    def test_windows_bindgen_uses_gnu_abi_and_flat_mingw_headers(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as work, patch.object(sys, 'path', [str(ROOT / 'tools'), *sys.path]):
+            import build_vulkan
+            root = Path(work).resolve()
+            include = root / 'SDK with spaces/include'
+            include.mkdir(parents=True)
+            for name in ('stdint.h', 'crtdefs.h'):
+                (include / name).touch()
+            crate = root / 'upstream/runtime/core/engine/vulkan'
+            crate.mkdir(parents=True)
+            (crate / 'Cargo.lock').touch()
+            target = build_vulkan.WINDOWS_TARGET
+            with patch.dict(os.environ, BINDGEN_EXTRA_CLANG_ARGS=''), \
+                    patch.object(build_vulkan.subprocess, 'run', side_effect=InterruptedError) as run:
+                with self.assertRaises(InterruptedError):
+                    build_vulkan.build(project=root, target=target, target_dir=root / 'cache',
+                                       linker=include.parent / 'bin/clang++.exe')
+            args = shlex.split(run.call_args.kwargs['env']['BINDGEN_EXTRA_CLANG_ARGS'])
+            self.assertIn('--target=' + target, args)
+            self.assertEqual(args[args.index('-isystem') + 1], include.as_posix())
 
     def test_only_player_needs_a_cache_snapshot(self):
         from unittest.mock import patch
@@ -271,6 +331,7 @@ class QmapWorkflowTests(unittest.TestCase):
             from pathlib import Path
             import subprocess
             import sys
+            import threading
 
             runner = 'tests/run_qmap_apron_vulkan.py'
             if runner not in sys.argv:
@@ -284,9 +345,11 @@ class QmapWorkflowTests(unittest.TestCase):
             qmap.library_path = lambda: Path('unused-sdk/lib/libat1_vulkan.so')
             qmap.sdk_root = lambda: Path('unused-sdk')
 
+            # Windows append mode does not serialize the workers' seek/write pairs.
+            log_lock = threading.Lock()
             def run_case(command, **kwargs):
                 case = command[-1]
-                with open(os.environ['QMAP_CASE_LOG'], 'a', encoding='utf-8') as log:
+                with log_lock, open(os.environ['QMAP_CASE_LOG'], 'a', encoding='utf-8') as log:
                     log.write(case + '\\n')
                 failure = os.environ.get('QMAP_FAILURE') if case == 'ordinary-dialogue-motion' else None
                 return subprocess.CompletedProcess(command, 7 if failure == 'exit' else 0,
@@ -327,6 +390,10 @@ class QmapWorkflowTests(unittest.TestCase):
         env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ.get('PATH', ''),
                    RUNNER_TEMP=str(self.root), QMAP_CASE_LOG=str(self.log), QMAP_FAILURE=failure,
                    AT1_TEST_CASE_JOBS='2')
+        if os.name == 'nt':
+            # Git Bash passes the shim's POSIX path to native Python.
+            env.pop('MSYS_NO_PATHCONV', None)
+            env.pop('MSYS2_ARG_CONV_EXCL', None)
         result = subprocess.run([self.bash, '--noprofile', '--norc', '-e', '-o', 'pipefail',
                                  '-c', self.workflow_script()], cwd=ROOT, env=env,
                                 capture_output=True, text=True, timeout=15)

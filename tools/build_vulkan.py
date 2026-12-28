@@ -80,17 +80,44 @@ def prepare_player(*, jobs, **options):
             yield pool.submit(compile_archive).result
 
 
-def build(*, project=ROOT, target=None, target_dir=None, sdk=None, linker=None,
+def windows_sdk_env(env, root, linker, cargo):
+    """Use optional host tools from the selected SDK only in the Cargo child."""
+    root = Path(root).resolve()
+    rust = root / 'at1-rust-1.97.1'
+    shaders = root / 'at1-offline-shader-tools'
+    if (not cargo and not env.get('CARGO') and (rust / 'bin/cargo.exe').is_file()
+            and (rust / 'bin/rustc.exe').is_file()):
+        env['CARGO'] = str(rust / 'bin/cargo.exe')
+        env.setdefault('RUSTC', str(rust / 'bin/rustc.exe'))
+        env.setdefault('CARGO_HOME', str(rust / 'cargo'))
+        # LLVM's gcc alias disables rustc's bundled MinGW lookup but lacks libgcc.
+        paths = [str(rust / 'bin')]
+        if linker:
+            paths.append(str(Path(linker).absolute().parent))
+            mingw = rust / 'lib/rustlib' / WINDOWS_TARGET / 'lib/self-contained'
+            if (mingw / 'libgcc.a').is_file():
+                previous = env.get('LIBRARY_PATH')
+                env['LIBRARY_PATH'] = os.pathsep.join([previous, str(mingw)]) if previous else str(mingw)
+        env['PATH'] = os.pathsep.join([*paths, env.get('PATH', '')])
+    if (rust / 'libclang/libclang.dll').is_file():
+        env.setdefault('LIBCLANG_PATH', str(rust / 'libclang'))
+    if not env.get('VULKAN_SDK'):
+        for key, name in (('AT1_GLSLANG', 'glslangValidator.exe'), ('AT1_SPIRV_VAL', 'spirv-val.exe')):
+            if (shaders / name).is_file():
+                env.setdefault(key, str(shaders / name))
+
+
+def build(*, project=ROOT, target=None, target_dir=None, sdk=None, linker=None, sdk_root=None,
           cargo=None, jobs=None, dlltool=None):
     target_dir = Path(target_dir or Path(project) / 'build/vulkan-target').resolve()
     # Cargo's own lock ends before the archive is copied. Hold this lock until
     # its immutable snapshot and receipt have been published for this checkout.
     with cache_lock(target_dir):
         return _build(project=project, target=target, target_dir=target_dir,
-                      sdk=sdk, linker=linker, cargo=cargo, jobs=jobs, dlltool=dlltool)
+                      sdk=sdk, linker=linker, cargo=cargo, jobs=jobs, dlltool=dlltool, sdk_root=sdk_root)
 
 
-def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
+def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool, sdk_root):
     project = Path(project).resolve()
     inputs = source_binding(project)
     if 'upstream/runtime/core/engine/vulkan/Cargo.lock' not in inputs:
@@ -110,8 +137,10 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
         raise RuntimeError('Vulkan sources changed during staging')
     manifest = staged / 'upstream/runtime/core/engine/vulkan/Cargo.toml'
     lock = manifest.with_name('Cargo.lock')
-    cargo = str(cargo or os.environ.get('CARGO', 'cargo'))
     env = os.environ.copy()
+    if os.name == 'nt' and sdk_root is not None:
+        windows_sdk_env(env, sdk_root, linker, cargo)
+    cargo = str(cargo or env.get('CARGO', 'cargo'))
     if linker:
         if not target:
             raise ValueError('a Vulkan cross-linker requires an explicit Rust target')
@@ -138,14 +167,18 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
                 flags = '\x1f'.join(shlex.split(env['RUSTFLAGS']))
             env['CARGO_ENCODED_RUSTFLAGS'] = (flags + '\x1f' if flags else '') + '-C\x1fdlltool=' + os.path.abspath(candidate)
         clang_args = shlex.split(env.get('BINDGEN_EXTRA_CLANG_ARGS', ''))
+        # Native bindgen skips the target when HOST == TARGET. Windows libclang
+        # defaults to MSVC there, which makes the Vulkan enums signed.
+        if not any(arg in ('-target', '--target') or arg.startswith('--target=') for arg in clang_args):
+            clang_args.append('--target=' + target)
         if '-ffreestanding' not in clang_args:
             clang_args.append('-ffreestanding')
         if linker:
             toolchain = linker.parent.parent
-            for relative in ('x86_64-w64-mingw32/include', 'generic-w64-mingw32/include'):
+            for relative in ('x86_64-w64-mingw32/include', 'generic-w64-mingw32/include', 'include'):
                 include = toolchain / relative
-                if (include / 'stdint.h').is_file():
-                    clang_args += ['-isystem', str(include)]
+                if (include / 'stdint.h').is_file() and (relative != 'include' or (include / 'crtdefs.h').is_file()):
+                    clang_args += ['-isystem', include.as_posix()]
                     break
         env['BINDGEN_EXTRA_CLANG_ARGS'] = shlex.join(clang_args)
     operation = ['build'] if sdk is not None else ['rustc', '--lib', '--crate-type', 'staticlib']
@@ -225,6 +258,9 @@ def main():
     p.add_argument('--target')
     p.add_argument('--target-dir', type=Path)
     p.add_argument('--sdk', type=Path)
+    if os.name == 'nt':
+        from windows_toolchain import SDK_ROOT
+        p.add_argument('--sdk-root', type=Path, default=SDK_ROOT, help='Windows host tools, not fixture output')
     p.add_argument('--linker', type=Path)
     p.add_argument('--cargo')
     p.add_argument('--dlltool', type=Path, help='host llvm-dlltool or MinGW dlltool for Windows imports')

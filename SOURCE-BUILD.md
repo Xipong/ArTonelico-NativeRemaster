@@ -21,6 +21,29 @@ mkdir "$AT1_WORK/run" "$AT1_WORK/obj" "$AT1_WORK/out"
 export AGENT_RUN_DIR="$AT1_WORK/run" AGENT_OBJ_DIR="$AT1_WORK/obj" AGENT_OUT_DIR="$AT1_WORK/out"
 ```
 
+## Нативная Windows
+
+Для checkout в `projects/<проект>` общий SDK по умолчанию находится в соседнем с `projects` каталоге `toolchains`. Для другой структуры задайте `AT1_SDK_ROOT` или передайте `--sdk-root` обоим скриптам. Нужны Windows llvm-mingw, CMake, Ninja, SDL2 и инструменты Vulkan ниже. Точные пути внутри SDK указаны в [windows_toolchain.py](tools/windows_toolchain.py).
+
+Пример PowerShell из корня проекта. Укажите в `AT1_ELF` полный путь к `boot.elf`. Если изолированный запуск уже задал `AGENT_RUN_DIR`, `AGENT_OBJ_DIR` и `AGENT_OUT_DIR`, пропустите создание каталогов.
+
+```powershell
+$env:PYTHONUTF8 = '1'
+$env:AGENT_RUN_DIR = Join-Path $env:TEMP ("at1-" + [guid]::NewGuid())
+$env:AGENT_OBJ_DIR = Join-Path $env:AGENT_RUN_DIR 'obj'
+$env:AGENT_OUT_DIR = Join-Path $env:AGENT_RUN_DIR 'out'
+New-Item -ItemType Directory -Path $env:AGENT_OBJ_DIR,$env:AGENT_OUT_DIR | Out-Null
+
+$translator = python tools/build_local_translator.py
+if ($LASTEXITCODE) { throw 'eerecomp build failed' }
+python tools/build_windows.py --runtime upstream/runtime --translator $translator `
+  --elf $env:AT1_ELF --generated "$env:AGENT_OBJ_DIR/generated" `
+  --destination "$env:AGENT_OUT_DIR/windows-build"
+if ($LASTEXITCODE) { throw 'PLAYER build failed' }
+```
+
+`build_local_translator.py` собирает только `eerecomp.exe` и выводит его путь. В Windows `build_windows.py` использует `cmd.exe` без WSL. Для Cargo автоматически подхватываются `at1-rust-1.97.1/{bin,cargo,lib,libclang}` и `at1-offline-shader-tools` под корнем SDK, если они есть. Для `x86_64-pc-windows-gnu` нужен и компонент `rust-mingw` той же версии: LLVM-MinGW предоставляет `dlltool`, но не `libgcc` для сборочных скриптов Rust. Явные настройки Cargo, libclang и шейдеров имеют приоритет.
+
 ## Windows из WSL
 
 Подготовьте Linux translator, Windows llvm-mingw, CMake, Ninja, SDL2 и Windows interop. Соберите translator командой **python3 `tools/build_local_translator.py`** и передайте путь из результата. Скрипту нужен Linux Ninja (--ninja PATH). --runtime позволяет указать другое runtime-дерево и сохранить кэш build/local-translator. Для чистых CPU/AOT-fixtures Windows SDK не нужен: [проверки](docs/testing/portable-validation.md#когда-нужен-aot).
@@ -94,7 +117,7 @@ python3 tools/source_tree_binding.py snapshot \
 
 ## CI и сборка из SOURCE
 
-В приватном Windows CI укажите полный SHA. [Параметры, кэш и артефакты](docs/build/windows-runtime-ci.md). Для Contributor SOURCE подготовьте собственный matching ELF и готовый WSL toolchain. Verifier повторяет native-компиляцию и C++ compile closure из извлечённого SOURCE.
+В приватном Windows CI укажите полный SHA. [Параметры, кэш и артефакты](docs/build/windows-runtime-ci.md). Для Contributor SOURCE подготовьте собственный matching ELF и готовый Windows toolchain. Verifier повторяет native-компиляцию и C++ compile closure из извлечённого SOURCE.
 
 ```sh
 python tools/verify_ru_source_build.py --source-archive "$SOURCE_ZIP" --elf "$ELF"

@@ -173,6 +173,27 @@ def sync_tree(source: Path, destination: Path, names: Iterable[str] | None = Non
     return stats
 
 
+def acquire_lock(stream):
+    """Block until the SDK/workspace lock is held; close the stream to release."""
+    if os.name == 'nt':
+        import msvcrt
+        if stream.seek(0, os.SEEK_END) == 0:
+            stream.write(b'\0')
+            stream.flush()
+        while True:
+            stream.seek(0)
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except OSError as error:
+                if error.errno not in (13, 36):
+                    raise
+                time.sleep(0.1)
+    else:
+        import fcntl
+        fcntl.flock(stream, fcntl.LOCK_EX)
+
+
 class Workspace:
     """One locked, self-contained Ninja workspace for a toolchain configuration."""
 
@@ -193,23 +214,7 @@ class Workspace:
         self._lock = (self.cache_root / (self.key + '.lock')).open('a+b')
         started = time.monotonic()
         try:
-            if os.name == 'nt':
-                import msvcrt
-                if self._lock.seek(0, os.SEEK_END) == 0:
-                    self._lock.write(b'\0')
-                    self._lock.flush()
-                while True:
-                    self._lock.seek(0)
-                    try:
-                        msvcrt.locking(self._lock.fileno(), msvcrt.LK_NBLCK, 1)
-                        break
-                    except OSError as error:
-                        if error.errno not in (13, 36):
-                            raise
-                        time.sleep(0.1)
-            else:
-                import fcntl
-                fcntl.flock(self._lock, fcntl.LOCK_EX)
+            acquire_lock(self._lock)
             self.wait_seconds = round(time.monotonic() - started, 3)
             self.reused = (self.build / 'build.ninja').is_file()
             for path in (self.source, self.generated, self.build):
