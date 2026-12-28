@@ -135,6 +135,29 @@ void exercise_registry_run() {
 std::vector<std::shared_ptr<const at1_geometry::WorldPlacementRoster>> stages_drawn;
 unsigned stage_clamps{};
 
+void exercise_town_panels() {
+    using namespace at1_scene_lists;
+    namespace env=stage_environment;
+    using Edge=scene_source::PanoramaEdge;
+    constexpr unsigned stack=0x1800000,base=stack+1024,sheet=base+2048,row=sheet+512;
+    constexpr unsigned item=stack+decor_fan.frame,record=base+env::record_bytes,panel=sheet+48;
+    const auto previous=ld32(env::town_sheets);
+    st32(env::town_sheets,sheet);st32(base,sheet);st32(sheet,row);st16(sheet+12,5);
+    st32(sheet+16,720);st32(sheet+20,512);
+    st32(record,panel);st16(record+4,1);st8(record+352,4);st32(panel,row);
+    st16(row+10,256);st16(row+12,128);st16(panel+6,384);
+    st32(item-8,0x15ab60);st32(item+384,decor.resume);st32(item+416,env::town_return);
+    const auto edge=[] {return env::edge(record+16,stack);};
+    assert(edge()==Edge::left);
+    st16(panel+4,200);assert(edge()==Edge::none); // interior layer
+    st16(panel+4,462);assert(edge()==Edge::right);
+    st16(panel+6,120);assert(edge()==Edge::none); // floating icon at the same margin
+    st16(panel+12,5);st32(panel+16,256);st32(panel+20,392);assert(edge()==Edge::right);
+    st32(item+416,0);assert(edge()==Edge::none);
+    st32(item+416,env::town_return);st32(base,0);assert(edge()==Edge::none);
+    st32(env::town_sheets,previous);
+}
+
 void exercise_stage_environment(unsigned context) {
     using namespace at1_scene_lists;
     namespace env=stage_environment;
@@ -1180,6 +1203,7 @@ int main(int argc,char **argv){
         }
     }
     field_draws.resize(10);ordinary_resources=false;suspend_callback=0;
+    exercise_town_panels();
     exercise_stage_environment(address);
     exercise_battle_decor(address,elf);
     exercise_retail_panorama_catalog(elf);

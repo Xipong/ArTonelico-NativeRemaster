@@ -844,6 +844,7 @@ inline unsigned submit_run(Cpu &c,unsigned context,unsigned address,Role role);
 inline unsigned roster_end(unsigned address);
 inline std::optional<at1_qmap_records::Cell> strip_cell(unsigned mesh,int slot);
 inline constexpr unsigned panorama_return=0x1ddaac;
+inline constexpr unsigned town_return=0x2d21a8,town_sheets=0x895720;
 }
 
 namespace detail {
@@ -1440,6 +1441,40 @@ inline unsigned roster_end(unsigned address) {
     const auto *roster=stage_lists.find(address);
     return roster ? roster->end : 0u;
 }
+// The town selector builds a separate, depth-scaled decor list. Its base
+// painting defines the canvas, not the extent of every individual layer.
+// Only continue panels anchored to the bottom and reaching a lateral margin.
+// The vertex path tests the actual projected edge against the wide aperture.
+inline scene_source::PanoramaEdge town_edge(unsigned record) {
+    using Edge=scene_source::PanoramaEdge;
+    // Descriptor stride, list capacity and sheet table of the town author (0x2d0d64).
+    constexpr unsigned stride=48,capacity=30,sheet_count=5;
+    constexpr auto aperture=at1_scene_visibility::logical_width;
+    if(!field_camera::span(record,record_bytes) || ld16(record+4)!=1 || ld8(record+352)!=4)return Edge::none;
+    const Placement item{record,ld32(record)};
+    const auto panel=item.descriptor;
+    if(!panel || !field_camera::span(panel,stride) || !ld32(panel))return Edge::none;
+    for(unsigned i=0;i<sheet_count;++i) {
+        const auto sheet=ld32(town_sheets+4*i);
+        if(!sheet || panel<sheet || (panel-sheet)%stride || (panel-sheet)/stride>=capacity)continue;
+        const auto offset=(panel-sheet)/stride*record_bytes;
+        if(record<offset || ld32(record-offset)!=sheet || !ld32(sheet) || ld32(sheet+4) || ld16(sheet+12)!=5)continue;
+        const auto width=std::int32_t(ld32(sheet+16)),height=std::int32_t(ld32(sheet+20));
+        if(width<aperture || height<at1_scene_visibility::logical_height)return Edge::none;
+        const auto kind=ld16(panel+12);
+        const auto row=item.material_row();
+        if(!row || (kind!=0 && kind!=5 && kind!=54))return Edge::none;
+        const int x=std::int16_t(ld16(panel+4)+ld16(row+16));
+        const int y=std::int16_t(ld16(panel+6)+ld16(row+18));
+        const std::int64_t w=kind ? std::int32_t(ld32(panel+16)) : std::int16_t(ld16(row+10));
+        const std::int64_t h=kind ? std::int32_t(ld32(panel+20)) : std::int16_t(ld16(row+12));
+        if(w<=0 || h<=0 || y+h!=height)return Edge::none;
+        if(2*x<=width-aperture)return Edge::left;
+        if(2*(x+w)>=std::int64_t(width)+aperture)return Edge::right;
+        return Edge::none;
+    }
+    return Edge::none;
+}
 inline scene_source::PanoramaEdge edge(unsigned mesh,unsigned sp) {
     // The host list scope may already have unwound before the fan enters,
     // or a material callback may have changed a neighbouring panel. Resolve
@@ -1447,7 +1482,10 @@ inline scene_source::PanoramaEdge edge(unsigned mesh,unsigned sp) {
     constexpr unsigned item=decor_fan.frame,list=item+400;
     constexpr auto none=scene_source::PanoramaEdge::none;
     if(mesh<16 || !field_camera::span(sp,list+32) || ld32(sp+item-8)!=0x15ab60 ||
-       ld32(sp+item+384)!=decor.resume || ld32(sp+list+16)!=panorama_return)return none;
+       ld32(sp+item+384)!=decor.resume)return none;
+    const auto caller=ld32(sp+list+16);
+    if(caller==town_return)return town_edge(mesh-16);
+    if(caller!=panorama_return)return none;
     auto *roster=stage_lists.find(mesh-16);
     if(!roster || !roster->panorama_owner || mesh-16==roster->end)return none;
     StageLists::refresh_panorama(*roster);

@@ -39,7 +39,9 @@ scene_snapshot_batch::Rect particle_sample_bounds(scene_snapshot_batch::Rect box
 
 void WorldDrawPreparation::republish(unsigned changes) {
     if(!changes)return;
-    if(changes&pose_inputs) {held_local.reset();panorama.reset();pending_source_pose=true;}
+    if((changes&pose_inputs) || ((changes&material_inputs) && state.parameters[2])) {
+        held_local.reset();panorama.reset();pending_source_pose=true;
+    }
     if(changes&(pose_inputs|material_inputs))source_pc_proof.reset();
     if(prepared_native && (changes&(native_inputs|material_inputs|pose_inputs)))prepared_native->reset();
     // Preserve the immutable slice until the new chart has been evaluated.
@@ -408,6 +410,39 @@ std::optional<scene_snapshot_batch::Rect> projected_triangle_writes(const WorldI
     return area;
 }
 
+// Some painted panels include transparent packing columns. Place the
+// reflection at the last painted texel, not at the far side of the gap.
+static void trim_panorama(WorldDrawParameters &state,const WorldInstance &node) {
+    const auto &draw=node.source.object;
+    if(!state.parameters[2] || draw.space!=scene_source::WorldSpace::world || draw.program || state.floor_info[0] ||
+       state.model!=world_chart_identity || state.uv_transform!=scene_source::Vector{1,1,0,0} ||
+       !node.material->native_image || node.material->replacement || !node.resident_material())return;
+    resolve_world_texture(node);
+    if(!node.material->texture)return;
+    const auto &image=*node.material->native_image;
+    const auto &g=*draw.geometry;
+    const auto a=g.vertex(0),b=g.vertex(1),c=g.vertex(2),d=g.vertex(3);
+    if(a.local[0]!=d.local[0] || b.local[0]!=c.local[0] || a.local[0]>=b.local[0] ||
+       a.q!=1 || b.q!=1 || c.q!=1 || d.q!=1 || a.uv[0]!=d.uv[0] || b.uv[0]!=c.uv[0] ||
+       a.uv[1]!=b.uv[1] || c.uv[1]!=d.uv[1] || !(a.uv[0]>=0 && a.uv[0]<c.uv[0] && c.uv[0]<=1 &&
+       a.uv[1]>=0 && a.uv[1]<c.uv[1] && c.uv[1]<=1))return;
+    const bool right=state.parameters[2]==float(scene_source::PanoramaEdge::right);
+    const auto lo=a.uv[0]*image.width,hi=c.uv[0]*image.width;
+    const auto left=unsigned(std::floor(lo)),end=unsigned(std::ceil(hi));
+    const auto count=node.material->texture->atlas_opacity.transparent_margin(left,unsigned(a.uv[1]*image.height),
+        end,unsigned(std::ceil(c.uv[1]*image.height)),right);
+    if(!count)return;
+    const auto extent=right ? end-count-.5f-lo : hi-(left+count+.5f);
+    const auto scale=extent/(hi-lo);
+    if(!(scale>0.f && scale<1.f))return;
+    // Shorten the position and UV spans around the same fixed endpoint so
+    // the painting keeps its original scale, including during camera pans.
+    const auto &anchor=right ? a : c;
+    state.model[0][0]=state.uv_transform[0]=scale;
+    state.model[3][0]=anchor.local[0]*(1.f-scale);
+    state.uv_transform[2]=anchor.uv[0]*(1.f-scale);
+}
+
 const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParameters> &evaluated,
         const WorldInstance &node,const SampledWorld &sample,const Gen &target,bool physical) {
     auto &preparation=node.preparation(physical);
@@ -415,8 +450,9 @@ const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParamete
     // Camera motion alone leaves the local pose untouched. Particles bake
     // the camera into their pose, and a panorama depends on the aperture.
     if(preparation.pending_source_pose) {
-        const auto state=world_uniform(node.source,SampledWorld{source,source,source.source.camera},
+        auto state=world_uniform(node.source,SampledWorld{source,source,source.source.camera},
             target,*node.mesh,node.skin_prefix.get());
+        trim_panorama(state,node);
         if(preparation.uniform && preparation.state!=state)preparation.uniform={};
         preparation.state=state;
         preparation.pending_source_pose=false;
@@ -430,6 +466,7 @@ const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParamete
            !std::memcmp(&sample.pose,static_cast<const scene_source::WorldPose *>(&source),sizeof(sample.pose))))
         return preparation.state;
     evaluated=world_uniform(node.source,sample,target,*node.mesh,node.skin_prefix.get());
+    trim_panorama(*evaluated,node);
     return *evaluated==preparation.state ? preparation.state : *evaluated;
 }
 
