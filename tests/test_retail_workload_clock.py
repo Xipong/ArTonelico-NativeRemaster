@@ -10,7 +10,7 @@ from native_fixture_build import core_includes, runtime_core
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/retail_workload'))
-from overlay import HEADER, OWNERS, PACING, install
+from overlay import AUDIO, HEADER, OWNERS, PRESENTATION as WINDOW_PRESENTATION, install
 from gpu_overlay import DEVICE, PRESENTATION
 from run import checked_build, wsi_accounting
 from build import sha256, tree_files, write_json
@@ -51,10 +51,14 @@ class OverlayTest(unittest.TestCase):
                 tree = Path(tmp)
                 copy_owners(tree)
                 install(tree, software)
-                pacing = (tree / PACING).read_text()
-                self.assertEqual(pacing.count("audio().event('W', 0, finished - started,"), 1)
-                self.assertEqual(pacing.count('g_pipe->note_wait('), 1)
-                self.assertIn('g_pipe->note_wait(duration);', pacing)
+                audio = (tree / AUDIO).read_text()
+                self.assertEqual(audio.count("audio().event('F',0,started,"), 1)
+                window = (tree / WINDOW_PRESENTATION).read_text()
+                self.assertEqual(window.count('LimiterWait measured_wait;'), 1)
+                self.assertEqual(window.count('host_window::wait_until(target, frequency);'), 1)
+                self.assertEqual(audio.count("audio().event('W', 0, finished - started,"), 1)
+                self.assertEqual(audio.count('g_pipe->note_wait('), 1)
+                self.assertIn('g_pipe->note_wait(duration);', audio)
                 source = (tree / PRESENTATION).read_text()
                 self.assertIn(self.sample.replace('const auto sample=', 'auto sample='), source)
                 self.assertLess(source.index('sample.time_ns = recorded.game_ns;'),
@@ -74,8 +78,8 @@ class OverlayTest(unittest.TestCase):
                     device = tree / DEVICE
                     device.write_text(device.read_text() + self.sample)
                 elif mode == 'duplicate':
-                    pacing = tree / PACING
-                    pacing.write_text(pacing.read_text() + 'g_pipe->frame(started);')
+                    audio = tree / AUDIO
+                    audio.write_text(audio.read_text() + 'g_pipe->frame(started);')
                 else:
                     owner.write_text(source.replace(self.sample, 'const auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);'))
                 before = {path: (tree / path).read_bytes() for path in OWNERS}

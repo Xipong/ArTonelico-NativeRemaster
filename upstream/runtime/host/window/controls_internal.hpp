@@ -3,7 +3,7 @@
 #include "controls.hpp"
 #include "window/platform.hpp"
 #include "../at1_host_input.hpp"
-#include "../controller_button_state.hpp"
+#include "controller_button_state.hpp"
 #include "../input_dispatcher.hpp"
 #include "../at1_cursor.hpp"
 #include "../keymap_file.hpp"
@@ -27,7 +27,7 @@ enum Button : std::uint16_t {
 extern at1_host_input::Activity g_input_activity;
 extern at1_host_input::InputDispatcher g_input_dispatcher;
 extern at1_host_input::PortGate g_port_gate[2], g_connection_gate[2];
-extern at1_host_input::ControllerButtons g_pad_buttons[2];
+extern host_input::ControllerButtons g_pad_buttons[2];
 extern std::uint16_t g_pad_triggers[2];
 extern at1_host_input::Cursor g_cursor;
 extern SDL_GameController *g_pads[2];

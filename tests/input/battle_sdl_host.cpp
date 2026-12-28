@@ -13,7 +13,7 @@ namespace {
 desktop_input::State g_desktop;
 at1_host_input::InputDispatcher g_input_dispatcher;
 at1_host_input::PortGate g_port_gate[2];
-at1_host_input::ControllerButtons g_pad_buttons[2];
+host_input::ControllerButtons g_pad_buttons[2];
 SDL_GameController *g_pads[2]{};
 keymap::Config g_keys=keymap::defaults();
 int g_controls_capture=-1;

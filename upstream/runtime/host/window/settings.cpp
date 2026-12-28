@@ -20,7 +20,7 @@
 #include <utility>
 #include <vector>
 #include "audio_state.hpp"
-#include "../presentation.hpp"
+#include "presentation.hpp"
 #include <fstream>
 #if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
 #include <windows.h>

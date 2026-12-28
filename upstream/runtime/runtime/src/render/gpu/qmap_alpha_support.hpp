@@ -1,5 +1,5 @@
 #pragma once
-#include "native_raster_state.hpp"
+#include "ps2/native_raster_state.hpp"
 
 #include "at1_scene_source.hpp"
 #include "native_pc_material.hpp"

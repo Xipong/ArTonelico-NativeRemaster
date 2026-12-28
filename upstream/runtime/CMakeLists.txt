@@ -373,7 +373,7 @@ if(PS2_GENERATED)
         host/window/bindings.cpp
         host/window/diagnostics.cpp
         host/window/input.cpp
-        host/window/pacing.cpp
+        "${PS2_RUNTIME_ROOT}/host/window/pacing.cpp"
         host/window/presentation.cpp
         host/window/quick_menu.cpp
         host/window/settings.cpp)

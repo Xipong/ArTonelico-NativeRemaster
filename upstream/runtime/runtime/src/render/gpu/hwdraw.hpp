@@ -22,7 +22,7 @@
 #include "at1_native_capture.hpp"
 #include "at1_scene_source.hpp"
 #include "../world_retirements.hpp"
-#include "native_raster_state.hpp"
+#include "ps2/native_raster_state.hpp"
 #include "native_raster_shape.hpp"
 #include "native_rgb_binding.hpp"
 

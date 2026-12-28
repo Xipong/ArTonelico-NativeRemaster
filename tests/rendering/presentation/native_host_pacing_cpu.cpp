@@ -33,7 +33,7 @@ void step(unsigned token, Uint64 advance) {
     const auto start = counter;
     const auto count = posted.size();
     Clock::time_point begin, end;
-    const TimedSourcePost post{token, true, begin, end};
+    const TimedSourcePost post{token, ps2::g_options.pal, ps2::post_present, true, begin, end};
     pace(post);
     assert(posted.size() == count + 1 && posted.back().stamp.token == token);
     assert(posted.back().at == start && counter == start + advance);
@@ -74,7 +74,7 @@ void device_ceiling() {
     drain = true;
     fill_audio(272);
     Clock::time_point begin, end;
-    const TimedSourcePost post{1, true, begin, end};
+    const TimedSourcePost post{1, ps2::g_options.pal, ps2::post_present, true, begin, end};
     auto start = counter;
     pace(post);
     assert(counter > start && counter - start < frequency);
@@ -125,7 +125,7 @@ void device_ceiling_stretched(bool pal) {
     }
     assert(pipe.queued_ms() > host_simulation::Clock::audio_ceiling_ms && !pipe.full());
     Clock::time_point begin, end;
-    const TimedSourcePost post{1, true, begin, end};
+    const TimedSourcePost post{1, ps2::g_options.pal, ps2::post_present, true, begin, end};
     const auto start = counter;
     pace(post);
     assert(counter - start >= frequency && counter - start < 2 * frequency);

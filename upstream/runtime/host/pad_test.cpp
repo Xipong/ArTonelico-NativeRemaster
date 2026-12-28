@@ -102,11 +102,11 @@ int SDLCALL on_rumble(void *user, Uint16 low, Uint16 high) {
 void plug(int n) {
     g_virtual[n] = Virtual{};
     auto &pad = g_virtual[n];
-    pad.joystick = at1_host_input::attach_virtual_pad(n ? "pad test controller B" : "pad test controller A", &pad, on_rumble);
+    pad.joystick = host_input::attach_virtual_pad(n ? "pad test controller B" : "pad test controller A", &pad, on_rumble);
     if (!pad.joystick) std::printf("cannot attach a virtual controller: %s\n", SDL_GetError());
 }
 
-void unplug(int n) { at1_host_input::detach_virtual_pad(g_virtual[n].joystick); }
+void unplug(int n) { host_input::detach_virtual_pad(g_virtual[n].joystick); }
 
 struct GuideRelease {
     SDL_JoystickID controller;
@@ -144,7 +144,7 @@ void axis(int n, SDL_GameControllerAxis a, int value) {
 }
 
 // a trigger value as the game controller layer gives it (0..32767) set on the virtual joystick's whole range
-void trigger(int n, SDL_GameControllerAxis a, int value) { axis(n, a, at1_host_input::virtual_trigger_axis(value)); }
+void trigger(int n, SDL_GameControllerAxis a, int value) { axis(n, a, host_input::virtual_trigger_axis(value)); }
 
 struct Expect {
     SDL_GameControllerButton sdl;

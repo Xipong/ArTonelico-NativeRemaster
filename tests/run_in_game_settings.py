@@ -22,8 +22,8 @@ def main():
     args=parser.parse_args()
     out=Path(os.environ['AGENT_OUT_DIR']); obj=Path(os.environ['AGENT_OBJ_DIR'])
     r=args.runtime.resolve(strict=True)
-    window_sources = [r/'host/window.cpp', *sorted((r/'host/window').glob('*.cpp'))]
-    files=[P/'native/at1_player_settings.hpp',P/'native/at1_font_raster.cpp',r/'host/settings.hpp',r/'host/quickmenu.cpp',r/'host/quickmenu.hpp',*window_sources,*sorted((r/'host/window').glob('*.hpp')),P/'native/port_launcher.cpp',P/'tests/in_game_settings_cpu.cpp',Path(__file__)]
+    window_sources = [r/'host/window.cpp', r/'core/host/window/pacing.cpp', *sorted((r/'host/window').glob('*.cpp'))]
+    files=[P/'native/at1_player_settings.hpp',P/'native/at1_font_raster.cpp',r/'host/settings.hpp',r/'host/quickmenu.cpp',r/'host/quickmenu.hpp',*window_sources,r/'core/host/window/pacing.hpp',r/'core/host/presentation.hpp',*sorted((r/'host/window').glob('*.hpp')),P/'native/port_launcher.cpp',P/'tests/in_game_settings_cpu.cpp',Path(__file__)]
     hashes={str(p):builder.digest(p) for p in files}
     assert not (r/'host/at1_player_settings.hpp').exists(), 'retired settings copy shadows canonical owner'
     receipt={'scope':'CPU-only; no game, GUI, GPU or OS input','sources':hashes,'commands':[],'status':'started'}
@@ -34,7 +34,7 @@ def main():
         return result.stdout
     try:
         cpu=out/'settings-cpu'
-        command=['g++','-std=c++20','-Wall','-Wextra','-Werror','-I'+str(P/'native'),'-I'+str(r/'host'),str(P/'tests/in_game_settings_cpu.cpp'),str(r/'host/quickmenu.cpp'),'-o',str(cpu)]
+        command=['g++','-std=c++20','-Wall','-Wextra','-Werror','-I'+str(P/'native'),'-I'+str(r/'host'),'-I'+str(r/'core/host'),'-I'+str(r/'core/runtime/include'),str(P/'tests/in_game_settings_cpu.cpp'),str(r/'host/quickmenu.cpp'),'-o',str(cpu)]
         run(command);receipt['cpu']=run([str(cpu),str(out)])
         cxx=str(builder.require_compiler()); env=builder.windows_env(out)
         generated=obj/'generated-cursor'
@@ -56,7 +56,7 @@ def main():
         # Compile the production embedded entrypoint against the same settings
         # owner; this check has no second executable or process-spawn backend.
         startup=obj/'player-entry.obj'
-        run([cxx,'-std=c++20','-O1','-DAT1_EMBEDDED_PLAYER','-Wall','-Wextra','-Werror',
+        run([cxx,'-std=c++20','-O1','-DAT1_EMBEDDED_PLAYER','-Wall','-Wextra','-Werror',*include,'-I'+builder.winpath(r/'core/runtime/src/render/gpu'),
              '-c',builder.winpath(P/'native/port_launcher.cpp'),'-o',builder.winpath(startup)],env)
         receipt['player_entry_sha256']=builder.digest(startup)
         assert all(builder.digest(p)==hashes[str(p)] for p in files),'source drift during tests'

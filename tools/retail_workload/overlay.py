@@ -5,20 +5,22 @@ from gpu_overlay import GPU_OWNERS, observe_gpu
 
 HOST = Path('upstream/runtime/host')
 HEADER = HOST / 'retail_workload_clock.hpp'
-PACING = HOST / 'window/pacing.cpp'
 AUDIO = HOST / 'window/audio.cpp'
 PRESENTATION = HOST / 'window/presentation.cpp'
-WINDOW_OWNERS = (PACING, AUDIO, PRESENTATION)
+WINDOW_OWNERS = (AUDIO, PRESENTATION)
 OWNERS = (*GPU_OWNERS, *WINDOW_OWNERS)
 
 
 def observe_window(edit):
-    wait = 'void wait_until(std::uint64_t target, std::uint64_t frequency) {'
-    edit(PACING, wait, wait + '\n    ::at1::workload_clock::LimiterWait measured_wait;')
-    edit(PACING, 'g_pipe->frame(started);',
+    # Observe the real limiter around the call, leaving its deadline intact.
+    edit(PRESENTATION, 'pace(post);', """pace(post, [](std::uint64_t target, std::uint64_t frequency) {
+            ::at1::workload_clock::LimiterWait measured_wait;
+            host_window::wait_until(target, frequency);
+        });""")
+    edit(AUDIO, 'g_pipe->frame(started);',
          "::at1::workload_clock::audio().event('F',0,started,nullptr,"
          "[](double stamp){g_pipe->frame(stamp);});")
-    edit(PACING, 'g_pipe->note_wait(finished - started);',
+    edit(AUDIO, 'g_pipe->note_wait(finished - started);',
          "::at1::workload_clock::audio().event('W', 0, finished - started, nullptr, "
          "[](double duration){g_pipe->note_wait(duration);});")
 

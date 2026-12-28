@@ -3,6 +3,7 @@
 
 #include "at1_native_capture.hpp"
 #include "graphics_release_queue.hpp"
+#include "readback_pool.hpp"
 #include "ps2/at1_hitch_history.hpp"
 #include <at1/vulkan.h>
 #include <algorithm>
@@ -36,7 +37,7 @@ class CaptureReadback {
     Buffer coordinates_;
     // One normal resident mapping per display bank. A held tile view keeps
     // its allocation alive even if a later capture needs both slots.
-    std::array<Buffer,2> outputs_;
+    ReadbackPool<Buffer::element_type> outputs_;
 
     Buffer buffer(std::uint64_t size,At1VkBufferUsage usage,At1VkMemory memory=At1VkMemory_Device) {
         auto descriptor=AT1_VK_BUFFER_DESCRIPTOR_INIT;
@@ -47,13 +48,9 @@ class CaptureReadback {
             decltype(&at1VkBufferRelease)>(result,at1VkBufferRelease));
     }
     Buffer output(std::size_t required) {
-        for(auto &slot:outputs_) {
-            if(!slot)slot=buffer(bytes,At1VkBufferUsage_Storage,At1VkMemory_Readback);
-            if(slot.use_count()==1)return slot;
-        }
-        // Previous snapshots still have consumers. They release their own
-        // mappings after the last read, independently of the render owner.
-        return buffer(required,At1VkBufferUsage_Storage,At1VkMemory_Readback);
+        return outputs_.acquire(required,[this](std::uint64_t size) {
+            return buffer(size,At1VkBufferUsage_Storage,At1VkMemory_Readback);
+        },bytes);
     }
 public:
     struct Result final : at1::display_resources::CapturePixels {
@@ -123,7 +120,7 @@ public:
     void close_releases() noexcept {releases_.close();}
 
     void reset() noexcept {
-        outputs_={};coordinates_.reset();chart_={};
+        outputs_.reset();coordinates_.reset();chart_={};
         releases_.drain();
         if(layout_)at1VkDescriptorSetLayoutRelease(layout_);
         if(pipeline_)at1VkComputePipelineRelease(pipeline_);
@@ -147,7 +144,7 @@ public:
             if(!layout)throw std::runtime_error("Cannot create native capture pipeline layout");
             pipeline_=descriptors::compute(device_,layout.get(),module.get(),{"capture",7});
             if(!pipeline_)throw std::runtime_error("Cannot create native capture pipeline");
-            outputs_[0]=buffer(bytes,At1VkBufferUsage_Storage,At1VkMemory_Readback);
+            output(bytes); // preallocate the first resident mapping
         } catch(...) {
             reset();
             throw;

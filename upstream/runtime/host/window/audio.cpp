@@ -317,22 +317,26 @@ bool select_audio_output(host_settings::Video& video,int step,std::string& note)
     return true;
 }
 
-// once per video frame (from pace): the dump files, and a line when the sound had to stop for lack of sound
-void note_audio(double now) {
+bool audio_active() { return g_audio.id() != 0; }
+bool audio_full(double ceiling_ms) { return g_pipe && g_pipe->full(ceiling_ms); }
+void begin_audio_frame(double started) { g_pipe->frame(started); }
+
+void finish_audio_frame(double started, double finished) {
+    g_pipe->note_wait(finished - started);
     static std::uint64_t seen = 0;
     static double last_report = 0.0;
     write_audio_dumps();
-    g_pushlog.add(1, 0, now);
+    g_pushlog.add(1, 0, finished);
     const auto stats = g_pipe->stats();
     const auto dry = stats.dry;
-    if (dry > seen && (!last_report || now - last_report > 5.0)) {
+    if (dry > seen && (!last_report || finished - last_report > 5.0)) {
         const auto& block = stats.last_short;
         std::fprintf(stderr, "[audio-short] total=%llu report_frame=%llu callback_s=%.6f last_push_s=%.6f "
                      "callback_gap_ms=%.2f queued_ms=%.2f requested=%zu supplied=%zu muted=%u\n",
                      static_cast<unsigned long long>(dry), static_cast<unsigned long long>(ps2::frames_run()),
                      block.time, block.last_push, block.callback_gap * 1000, block.queued_ms,
                      block.requested, block.supplied, unsigned(block.muted));
-        last_report = now;
+        last_report = finished;
         seen = dry;
     }
 }

@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 #include "keyboard_policy.hpp"
-#include "../virtual_pad.hpp"
+#include "virtual_pad.hpp"
 #include "../input_response_qpc.hpp"
 #include "audio_state.hpp"
 
@@ -41,7 +41,7 @@ void suspend_gameplay() {
 at1_host_input::PortGate g_port_gate[2];
 // A new physical controller releases independently of the shared keyboard port.
 at1_host_input::PortGate g_connection_gate[2];
-at1_host_input::ControllerButtons g_pad_buttons[2];
+host_input::ControllerButtons g_pad_buttons[2];
 std::uint16_t g_pad_triggers[2]{};
 at1_host_input::Cursor g_cursor;
 
@@ -204,7 +204,7 @@ int SDLCALL virtual_rumble(void *user, Uint16 low, Uint16 high) {
 Sint16 raw_axis(int control, int value) {
     // the game controller layer maps a trigger's whole joystick range onto 0..32767, so a trigger at rest is the joystick minimum
     if (control == SDL_CONTROLLER_AXIS_TRIGGERLEFT || control == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)
-        return at1_host_input::virtual_trigger_axis(value);
+        return host_input::virtual_trigger_axis(value);
     return static_cast<Sint16>(std::clamp(value, -32768, 32767));
 }
 
@@ -256,12 +256,12 @@ void plug_virtual(int n, bool on) {
     VirtualPad &v = g_virtual[n];
     if (on == (v.joystick != nullptr)) return;
     if (!on) {
-        at1_host_input::detach_virtual_pad(v.joystick);
+        host_input::detach_virtual_pad(v.joystick);
         return;
     }
     static constexpr const char *names[] = {"ps2run virtual controller 0", "ps2run virtual controller 1",
                                              "ps2run virtual controller 2", "ps2run virtual controller 3"};
-    v.joystick = at1_host_input::attach_virtual_pad(names[n], reinterpret_cast<void *>(static_cast<std::intptr_t>(n)), virtual_rumble);
+    v.joystick = host_input::attach_virtual_pad(names[n], reinterpret_cast<void *>(static_cast<std::intptr_t>(n)), virtual_rumble);
     if (!v.joystick)
         std::fprintf(stderr, "[pad] cannot attach virtual controller %d: %s\n", n, SDL_GetError());
 }

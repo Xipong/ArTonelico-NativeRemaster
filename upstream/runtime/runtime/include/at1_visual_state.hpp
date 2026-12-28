@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ps2/visual_timeline.hpp"
 #include "at1_scene_camera.hpp"
 #include "at1_effect_sample.hpp"
 #include "at1_effect_projection.hpp"
@@ -26,7 +27,6 @@ using scene_source::Basis;
 using scene_source::Camera;
 using scene_source::Matrix;
 using scene_source::Vector;
-using scene_source::VisualTime;
 using scene_source::WorldDraw;
 using scene_source::WorldPose;
 using scene_source::WorldMotion;
@@ -38,14 +38,6 @@ inline constexpr std::int64_t tick_ns=scene_source::nominal_tick_ns;
 // acquires it once for a sample; it never observes mutable guest storage.
 template<class Value> using CoefficientChannel=PublishedLease<Value>;
 
-inline bool ordered(VisualTime a,VisualTime b) noexcept {
-    return a.epoch && a.epoch==b.epoch && a.time_ns>=0 && b.time_ns>a.time_ns;
-}
-inline float phase(VisualTime a,VisualTime b,std::int64_t time_ns) noexcept {
-    if(!ordered(a,b) || time_ns>=b.time_ns)return 1.f;
-    if(time_ns<=a.time_ns)return 0.f;
-    return float(double(time_ns-a.time_ns)/double(b.time_ns-a.time_ns));
-}
 inline Vector mix(const Vector &a,const Vector &b,float t) noexcept {
     if(t==0 || a==b)return a;
     if(t==1)return b;
@@ -151,67 +143,6 @@ struct TransformMotion {
         return {value[0],value[1],value[2]};
     }
 };
-
-template<class Segment>
-bool covers_time(std::span<const std::shared_ptr<const Segment>> leaves,std::int64_t time_ns) noexcept {
-    const auto &first=*leaves.front();
-    // Future samples hold the most recently authored value. Earlier samples
-    // need a retained segment; a compacted live channel cannot supply them.
-    return time_ns>=(ordered(first.begin,first.end) ? first.begin.time_ns : first.end.time_ns);
-}
-// Leaves contain coefficients only. A published view references a bounded
-// time window of leaves, never another published view or a completed scene.
-// This also covers a source paced ahead of its natural host deadline.
-template<class Segment> class CoefficientHistory {
-public:
-    using Leaf=std::shared_ptr<const Segment>;
-    using View=std::span<const Leaf>;
-    CoefficientHistory(Leaf leaf,const CoefficientHistory *previous,
-                       std::int64_t history_ns=scene_source::visual_history_ns) {
-        View prior=previous ? previous->view() : View{};
-        const auto time=leaf->end;
-        if(!prior.empty()) {
-            const auto last=prior.back()->end;
-            if(time.epoch!=last.epoch || time.time_ns<last.time_ns)prior={};
-            else if(time.time_ns==last.time_ns)prior=prior.first(prior.size()-1);
-        }
-        // Preserve the interval crossing the oldest supported sample.
-        const auto oldest=time.time_ns-history_ns;
-        while(prior.size()>1 && prior[1]->end.time_ns<=oldest)prior=prior.subspan(1);
-        size_=prior.size()+1;
-        if(size_>inline_.size())overflow_=std::make_unique<Leaf[]>(size_);
-        auto *out=overflow_ ? overflow_.get() : inline_.data();
-        std::copy(prior.begin(),prior.end(),out);
-        out[prior.size()]=std::move(leaf);
-    }
-    View view() const noexcept {return {overflow_ ? overflow_.get() : inline_.data(),size_};}
-    const Leaf &last_segment() const noexcept {return view().back();}
-    std::size_t segment_index(std::int64_t time_ns) const noexcept {
-        const auto leaves=view();
-        const auto at=std::lower_bound(leaves.begin(),leaves.end(),time_ns,[](const auto &leaf,std::int64_t time) {
-            return leaf->end.time_ns<time;
-        });
-        return at==leaves.end() ? leaves.size()-1 : std::size_t(at-leaves.begin());
-    }
-    const Segment &segment_at(std::int64_t time_ns) const noexcept {
-        return *view()[segment_index(time_ns)];
-    }
-    bool held() const noexcept {
-        return size_==1 && !ordered(last_segment()->begin,last_segment()->end);
-    }
-    bool covers(std::int64_t time_ns) const noexcept {return covers_time<Segment>(view(),time_ns);}
-private:
-    // Two ticks of history and the preceding endpoint fit inline at 60 Hz.
-    std::array<Leaf,3> inline_{};
-    std::unique_ptr<Leaf[]> overflow_;
-    std::size_t size_{};
-};
-inline float continuous_phase(VisualTime begin,VisualTime end,std::int64_t time_ns,bool continuous) noexcept {
-    if(continuous)return phase(begin,end,time_ns);
-    // A cut takes effect at its author event; before it the old exact value
-    // remains visible. An epoch reset has no earlier state in this timeline.
-    return ordered(begin,end) && time_ns<end.time_ns ? 0.f : 1.f;
-}
 
 class CameraSegment {
     Camera from_,to_;
@@ -402,7 +333,7 @@ struct FogSegment final : ObjectSegment {
     FogSegment(VisualTime first,float a,VisualTime last,float b,bool cut)
         :ObjectSegment(first,last,cut,fog),from(a),to(b) {}
     void sample(WorldPose &draw,std::int64_t time) const noexcept override {
-        draw.fog=std::lerp(from,to,continuous_phase(begin,end,time,continuous));
+        draw.fog=std::lerp(from,to,phase(begin,end,time,continuous));
     }
 };
 struct ModelSegment final : ObjectSegment {
@@ -413,7 +344,7 @@ struct ModelSegment final : ObjectSegment {
         if(a!=b)motion.emplace();
     }
     void sample(WorldPose &draw,std::int64_t time) const noexcept override {
-        draw.model=motion ? motion->at(from,to,continuous_phase(begin,end,time,continuous)) : from;
+        draw.model=motion ? motion->at(from,to,phase(begin,end,time,continuous)) : from;
     }
 };
 struct ObjectChannels final : ObjectSegment {
@@ -435,7 +366,7 @@ struct ObjectChannels final : ObjectSegment {
             attachment_motion.emplace();
     }
     void sample(WorldPose &draw,std::int64_t time_ns) const noexcept override {
-        const auto t=continuous_phase(begin,end,time_ns,continuous);
+        const auto t=phase(begin,end,time_ns,continuous);
         if(fields&model)draw.model=model_motion ? model_motion->at(from.model,to.model,t) : from.model;
         if(fields&placement) {
             draw.anchor=mix(from.anchor,to.anchor,t);
@@ -462,7 +393,7 @@ struct ObjectChannels final : ObjectSegment {
         }
         if(fields&appearance) {
             draw.tint=mix_tint(from.tint,to.tint,t);
-            const auto uv_phase=same_uv_mapping ? t : continuous_phase(begin,end,time_ns,false);
+            const auto uv_phase=same_uv_mapping ? t : phase(begin,end,time_ns,false);
             draw.uv_transform=mix(from.uv_transform,to.uv_transform,uv_phase);
         }
         if(fields&fog)draw.fog=std::lerp(from.fog,to.fog,t);
@@ -470,7 +401,7 @@ struct ObjectChannels final : ObjectSegment {
             // A clipping topology change is an owner event. Only coefficients
             // of the same plane roster describe a continuous authored motion.
             const bool same=from.floor_plane_count==to.floor_plane_count;
-            const auto &selected=!same && continuous_phase(begin,end,time_ns,false)==0 ? from : to;
+            const auto &selected=!same && phase(begin,end,time_ns,false)==0 ? from : to;
             draw.floor_plane_count=selected.floor_plane_count;
             draw.floor_planes=selected.floor_planes;
             if(same)
@@ -610,7 +541,7 @@ struct ActorSegment {
     };
 
     Sample at(std::int64_t time_ns) const noexcept {
-        const auto t=continuous_phase(begin,end,time_ns,continuous);
+        const auto t=phase(begin,end,time_ns,continuous);
         if(t==0)return {fields,from};
         if(t==1) {
             Sample value{fields,to};

@@ -32,7 +32,7 @@ void set_pad_axis(int axis, std::uint8_t value, int port) {axes[port][axis]=valu
 void set_pad_buttons(std::uint16_t buttons, int port) { delivered[port] = buttons; }
 namespace at1_input_prompts { Device selected=Device::keyboard_mouse;void accepted_input(Device device){selected=device;} }
 }
-at1_host_input::ControllerButtons g_pad_buttons[2];
+host_input::ControllerButtons g_pad_buttons[2];
 std::uint16_t g_pad_triggers[2]{};
 at1_host_input::InputDispatcher g_input_dispatcher;
 at1_host_input::PortGate g_port_gate[2],g_connection_gate[2];

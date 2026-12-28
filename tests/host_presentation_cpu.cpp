@@ -54,7 +54,7 @@ void rates_and_clock_independence() {
         if (rate == 30) assert(actual.presents == 30);
     }
 
-    int parsed = -1;
+    int parsed = settings::Video{}.fps;
     assert(hp::parse_limit(nullptr, parsed) && parsed == 60);
     for (const char *bad : {"", "-1", "+200", "200.0", " 200", "200 ", "2147483648"})
         assert(!hp::parse_limit(bad, parsed));

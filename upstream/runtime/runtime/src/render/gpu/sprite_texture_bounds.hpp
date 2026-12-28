@@ -1,7 +1,7 @@
 #pragma once
-#include "native_raster_state.hpp"
+#include "ps2/native_raster_state.hpp"
 #include "native_raster_shape.hpp"
-#include "source_material_program.hpp"
+#include "ps2/source_material_program.hpp"
 
 #include <algorithm>
 #include <array>

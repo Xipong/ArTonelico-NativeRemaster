@@ -3,7 +3,7 @@
 #include "at1_widescreen.hpp"
 #include "at1_world_map_timing.hpp"
 #include "../at1_fmv_subtitle_source.hpp"
-#include "../../../../host/presentation.hpp"
+#include "presentation.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/at1_hitch_history.hpp"
 #include "ps2/at1_draw_trace.hpp"
@@ -118,18 +118,8 @@ void post_present() {
     BattleReceipt battle;
     const auto queued_aspect = submit_source_aspect(frame,battle);
     const auto content = at1_widescreen::session().take_source_content();
-    const auto &stamp=host_presentation::source_stamp;
-    // Cross-clock observation can reject a preempted SDL sample. Bind the
-    // scene to its actual publication in that case, never to the GPU drain
-    // or to a zero edge that VisualClock would ignore.
-    using Clock=host_presentation::Clock;
-    const bool paced=stamp.token==frame && stamp.period>Clock::duration::zero();
-    const auto host=paced && stamp.deadline!=Clock::time_point{} ? stamp.deadline : Clock::now();
-    const auto period=paced ? stamp.period : std::chrono::nanoseconds(1'000'000'000/(g_options.pal ? 50 : 60));
-    const scene_source::Frame source{static_cast<std::uint32_t>(frame),g_source_aspect.generation,
-        scene_source::source_time_ns(ps2::now(),kEeClock),
-        std::chrono::duration_cast<std::chrono::nanoseconds>(host.time_since_epoch()).count(),
-        std::chrono::duration_cast<std::chrono::nanoseconds>(period).count()};
+    const auto source=host_presentation::source_frame<std::uint32_t>(frame,g_source_aspect.generation,
+        scene_source::source_time_ns(ps2::now(),kEeClock),g_options.pal);
     QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect(),field_camera::seal_visual_cameras(source.time_ns,source.period_ns),
                           at1::hud_source::seal_roster(frame),session_timing::session.ready(source.token, source.epoch),std::move(battle)};
     picture.cameras.field_camera=picture.hud.field_camera;

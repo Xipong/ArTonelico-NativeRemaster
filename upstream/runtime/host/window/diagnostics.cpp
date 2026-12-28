@@ -15,7 +15,7 @@
 #include <string>
 #include <thread>
 #include "audio_state.hpp"
-#include "../presentation.hpp"
+#include "presentation.hpp"
 #include "ps2/crash.hpp"
 #include "ps2/at1_hitch_history.hpp"
 #ifdef _WIN32

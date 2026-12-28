@@ -17,10 +17,10 @@
 #include <memory>
 #include <string>
 #include <thread>
-#include "pacing.hpp"
+#include "window/pacing.hpp"
 #include "../window.hpp"
 #include "big_stack_thread.hpp"
-#include "../presentation.hpp"
+#include "presentation.hpp"
 #include "../native_snapshot.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/at1_hitch_history.hpp"
@@ -229,7 +229,7 @@ int run_window(const std::function<int()> &emulate,
         const bool logging = hitch || g_frame_log.file || g_waits.on;
         const auto pace_begin = logging ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
         WaitLog::Clock::time_point t0{}, t1{};
-        const TimedSourcePost post{source,tracing || logging,t0,t1};
+        const TimedSourcePost post{source,ps2::g_options.pal,ps2::post_present,tracing || logging,t0,t1};
         pace(post);
         const double post_ms = std::chrono::duration<double,std::milli>(t1-t0).count();
         const double sound_ms = logging ? std::max(0.0,WaitLog::ms(pace_begin) - post_ms) : 0.0;

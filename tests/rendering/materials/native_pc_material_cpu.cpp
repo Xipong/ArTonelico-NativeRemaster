@@ -1,5 +1,5 @@
 #include "native_pc_material.hpp"
-#include "native_raster_state.hpp"
+#include "ps2/native_raster_state.hpp"
 #include "scene_snapshot_batch.hpp"
 #include <cmath>
 #include <cstdio>

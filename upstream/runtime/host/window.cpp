@@ -24,7 +24,7 @@ void host_window::sync_present_mode(int mode) {
 }
 
 bool open_window(bool fullscreen) {
-    int cursor_scale=0, present_fps=60;
+    int cursor_scale=0, present_fps=at1_player_settings::Video{}.fps;
     if (!at1_host_input::Cursor::parse_scale(std::getenv("PS2_CURSOR_SCALE"),cursor_scale)) {
         std::fprintf(stderr,"[cursor] PS2_CURSOR_SCALE must be auto, 100, 150 or 200\n");
         return false;

@@ -244,7 +244,8 @@ void ensure_capacity() {
 const material_program::Program &compiled_material(const MaterialState &state,std::uint64_t attr,
                                                     const Context *context) {
     static material_program::Compiler compiler;
-    return compiler.acquire(state,attr,context ? *context : state.ctx[(attr>>9)&1u]);
+    const auto &selected=context ? *context : state.ctx[(attr>>9)&1u];
+    return compiler.acquire(state,attr,selected,selected.native_width);
 }
 
 } // namespace ps2::renderer::gpu::detail

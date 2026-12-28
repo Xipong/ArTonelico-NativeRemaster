@@ -6,7 +6,7 @@
 
 | Граница | Повторная работа | Канонический владелец |
 |---|---|---|
-| Материал Screen/World/HUD | Полная упаковка raster/mip operands при каждом draw | [`material_program::Compiler`](../../../upstream/runtime/runtime/src/render/gpu/source_material_program.hpp) |
+| Материал Screen/World/HUD | Полная упаковка raster/mip operands при каждом draw | [`material_program::Compiler`](../../../upstream/runtime/core/runtime/include/ps2/source_material_program.hpp) |
 | Выбор image/palette/mips | Повторное разрешение всех источников после любой публикации в реестре | [`Registry::observe`, `SourceReceipt` и `TextureViews`](../../../upstream/runtime/runtime/src/render/gpu/native_image_views.hpp) |
 | Текстурные данные | Разворачивание RGBA и пространственный анализ до первого реального потребителя; повторный анализ индексов при перекраске | [`texture_program::Pixels`](../../../upstream/runtime/runtime/src/render/gpu/native_texture_program.hpp), [`AtlasOpacity`](../../../upstream/runtime/runtime/src/render/gpu/native_texture_opacity.hpp), `TextureDecoder` |
 | HD и локализованное artwork | Получение нового shared owner неизменённого каталога на каждом материале; lookup заведомо неподходящей формы | [`PublishedLease::Observer`](../../../upstream/runtime/runtime/include/at1_published_lease.hpp), `at1::hd::Consumer` |
@@ -232,7 +232,7 @@ AT1_UI_SANITIZE=1 AT1_HD_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 
 
 ```sh
 g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread \
-  -Iupstream/runtime/runtime/include -Iupstream/runtime/runtime/src \
+  -Iupstream/runtime/runtime/include -Iupstream/runtime/runtime/src -Iupstream/runtime/core/runtime/include \
   -Iupstream/runtime/runtime/src/render/gpu -Inative \
   tests/rendering/materials/source_material_program_cpu.cpp \
   -o "$AGENT_OUT_DIR/material-program"

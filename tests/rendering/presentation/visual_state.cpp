@@ -390,11 +390,6 @@ int main() {
     membership_during_retirement();
     coalesced_discontinuities();
     retained_uv_decisions();
-    assert(source_time_ns(294912000,294912000)==1'000'000'000);
-    assert(source_time_ns(294912000/60,294912000)==16'666'666);
-    assert(source_time_ns(UINT64_MAX,294912000)==-1);
-    assert(source_time_ns(1,0)==-1);
-
     // A native camera update reaches a retained resource without another
     // raster publication. The sampled lease is immutable and epoch scoped.
     visual_state::CameraOwner moving_camera;
@@ -836,6 +831,14 @@ int main() {
         const visual_state::TransformMotion cut;
         assert(cut.at(from,to,.5f)==from && cut.kind==MotionKind::cut);
         assert(cut.at(from,to,1.f)==to);
+        // The exact endpoint releases a held transform. An interior
+        // float fraction rounded up to 1 used to release it early.
+        const visual_state::ModelSegment segment({1,0},from,{1,40'000'000},to,false);
+        WorldPose pose;
+        segment.sample(pose,39'999'999);
+        assert(pose.model==from);
+        segment.sample(pose,40'000'000);
+        assert(pose.model==to);
     }
     const auto rotated=visual_state::TransformMotion{}.at(turn(170),turn(-170),.5f);
     close(rotated[0][0],-1);close(rotated[0][1],0);

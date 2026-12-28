@@ -20,7 +20,6 @@
 #include <string_view>
 #include <vector>
 #include "at1_player_settings.hpp"
-#include "../upstream/runtime/host/presentation.hpp"
 #include "at1_battle_text.hpp"
 #include "at1_font_profiles.hpp"
 #include "at1_dds_file.hpp"
