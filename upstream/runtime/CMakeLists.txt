@@ -357,7 +357,7 @@ if(PS2_GENERATED)
         target_sources(ps2run PRIVATE "${PS2_RUNTIME_ROOT}/host/profile.cpp")
         target_compile_definitions(ps2run PRIVATE PS2_PROFILE)
     elseif(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-        target_sources(ps2run PRIVATE host/profile_win.cpp)
+        target_sources(ps2run PRIVATE "${PS2_RUNTIME_ROOT}/host/profile_win.cpp" host/at1_profile_win.cpp)
         target_compile_definitions(ps2run PRIVATE PS2_PROFILE)
         target_link_libraries(ps2run PRIVATE winmm)
     endif()
@@ -371,7 +371,7 @@ if(PS2_GENERATED)
         host/window.cpp
         host/window/audio.cpp
         host/window/bindings.cpp
-        host/window/diagnostics.cpp
+        "${PS2_RUNTIME_ROOT}/host/window/diagnostics.cpp"
         host/window/input.cpp
         "${PS2_RUNTIME_ROOT}/host/window/pacing.cpp"
         host/window/presentation.cpp

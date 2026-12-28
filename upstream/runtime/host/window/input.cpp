@@ -1,6 +1,6 @@
 #include "session.hpp"
 #include "audio.hpp"
-#include "diagnostics.hpp"
+#include "window/diagnostics.hpp"
 #include "controls_internal.hpp"
 #include "ps2/system.hpp"
 #include "ps2/os.hpp"
@@ -477,7 +477,7 @@ struct EventTimer {
 };
 
 void poll() {
-    show_speed();
+    show_speed(g_pipe);
     window_stage("window thread: starting a pass of poll()");
     const bool focused=g_window && SDL_GetKeyboardFocus()==g_window;
     const bool lost_focus = g_desktop.focused() && !focused;

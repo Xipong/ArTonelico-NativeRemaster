@@ -35,6 +35,7 @@ namespace ps2::renderer::at1_fmv {void prepare_subtitle_source() noexcept;}
 #include "../runtime/src/render/gpu/gpu.hpp"
 #ifdef PS2_PROFILE
 #include "profile.hpp"
+#include "at1_profile.hpp"
 #endif
 
 #include <algorithm>

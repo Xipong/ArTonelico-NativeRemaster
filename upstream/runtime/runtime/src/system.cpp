@@ -47,10 +47,10 @@
 #include "replay_digest.hpp"
 #include "replay_journal.hpp"
 #include "async_replay_record.hpp"
+#include "ps2/frame_dump.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
-#include "ps2/rgb.hpp"
 #include "ps2/state.hpp"
 #include "ps2/quick_file_worker.hpp"
 #include "ps2/system.hpp"
@@ -205,14 +205,8 @@ void dump_frame(const renderer::DisplayPicture &picture, std::uint32_t source_fr
     const tail_trace::Scope capture("render-seal-copy",source_frame);
     std::vector<std::uint32_t> rgba;
     std::uint32_t w = 0, h = 0;
-    if (!renderer::display(picture, rgba, w, h) || !w || !h || rgba.size() != std::uint64_t(w) * h) return;
-    char name[32];
-    std::snprintf(name, sizeof name, "/frame_%05u.ppm", source_frame);
-    std::FILE *f = os::open(g_options.frames_dir + name, "wb");
-    if (!f) return;
-    const bool ok = std::fprintf(f, "P6\n%u %u\n255\n", w, h) > 0 &&
-                    std::fwrite(compact_rgb(rgba), 3, rgba.size(), f) == rgba.size();
-    if (std::fclose(f) != 0 || !ok) std::fprintf(stderr, "[capture] cannot write %s\n", name);
+    if (renderer::display(picture, rgba, w, h))
+        write_frame_dump(g_options.frames_dir, source_frame, rgba, w, h);
 }
 
 std::mutex g_pad_lock;

@@ -14,7 +14,7 @@ RUNTIME = ROOT / 'upstream/runtime'
 
 def window_sources():
     host = RUNTIME / 'host'
-    return [host / 'window.cpp', runtime_core() / 'host/window/pacing.cpp', *sorted((host / 'window').glob('*.cpp'))]
+    return [host / 'window.cpp', *sorted((runtime_core() / 'host/window').glob('*.cpp')), *sorted((host / 'window').glob('*.cpp'))]
 
 
 def source_function(source, signature):
