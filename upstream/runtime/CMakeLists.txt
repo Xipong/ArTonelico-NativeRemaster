@@ -234,7 +234,7 @@ target_sources(ps2runtime PRIVATE
 
 # the four-lane VU0 macro helpers the recompiler calls against the one-lane ones, and the flag liveness that goes with
 # them (headers and the decoder only, no game needed): ninja ps2vu0inlinetest && ./ps2vu0inlinetest [rounds]
-add_executable(ps2vu0inlinetest EXCLUDE_FROM_ALL tests/vu0_inline.cpp "${PS2_RUNTIME_ROOT}/recomp/r5900.cpp")
+add_executable(ps2vu0inlinetest EXCLUDE_FROM_ALL "${PS2_RUNTIME_ROOT}/tests/vu0_inline.cpp" "${PS2_RUNTIME_ROOT}/recomp/r5900.cpp")
 target_include_directories(ps2vu0inlinetest PRIVATE runtime/include "${PS2_RUNTIME_ROOT}/recomp")
 # VU control-flow, E-bit return, and ILW/branch-register timing regression fixture: ninja ps2vuregtest
 at1_runtime_test(ps2vuregtest tests/test_vu_regression.cpp)
@@ -255,7 +255,7 @@ at1_runtime_test(ps2discinputtest tests/disc_input.cpp)
 # bad guest pointers and sizes at the IOP's libraries and the SIF cut or refused, no game needed: ninja ps2iopboundstest
 at1_runtime_test(ps2iopboundstest tests/iop_bounds.cpp)
 # the IOP interpreter's decode table against the interpreter before it, and code that changes under it (no game needed): ninja ps2iopdecodetest
-at1_runtime_test(ps2iopdecodetest tests/iop_decode.cpp)
+at1_runtime_test(ps2iopdecodetest "${PS2_RUNTIME_ROOT}/tests/iop_decode.cpp")
 # an EE sceSifSetDma whose transfer list or packet is in the scratchpad (issues 96 and 101, no game needed): ninja ps2sifsprtest
 at1_runtime_test(ps2sifsprtest tests/sif_spr_dma.cpp)
 # Installed module restart and EE handshake.
@@ -264,7 +264,7 @@ at1_runtime_test(ps2iopbootflagstest tests/iop_boot_flags.cpp)
 # a SIF command from the EE that no IOP module handles (command 0x80000004), no game needed: ninja ps2sifunhandledtest
 at1_runtime_test(ps2sifunhandledtest tests/sif_unhandled_cmd.cpp)
 # Rewritten EE instructions after FlushCache/iFlushCache (no game data).
-add_executable(ps2icachetest EXCLUDE_FROM_ALL tests/ee_icache.cpp)
+add_executable(ps2icachetest EXCLUDE_FROM_ALL "${PS2_RUNTIME_ROOT}/tests/ee_icache.cpp")
 target_link_libraries(ps2icachetest PRIVATE ps2runtime)
 # Pending interrupts are observed at EI/MTC0 Status and syscall return.
 at1_runtime_test(ps2eipendingtest tests/ei_pending.cpp)
@@ -279,7 +279,7 @@ at1_runtime_test(ps2fileiolayoutstest tests/fileio_layouts.cpp)
 # the stream command sceCdStStat answers the sectors in the stream buffer (issue 44, no game needed): ninja ps2cdvdstreamstattest
 at1_runtime_test(ps2cdvdstreamstattest tests/cdvd_stream_stat.cpp)
 # ioman AddDrv and DelDrv call the driver's init and deinit and keep a table of its devices (no game needed): ninja ps2iomandrvtest
-at1_runtime_test(ps2iomandrvtest tests/ioman_drivers.cpp)
+at1_runtime_test(ps2iomandrvtest "${PS2_RUNTIME_ROOT}/tests/ioman_drivers.cpp")
 # an UNPACK with CL 0 (or before any STCYCL) takes its data and the stream stays in step, no game needed: ninja ps2viftest
 at1_runtime_test(ps2viftest tests/vif_cycle.cpp)
 # every UNPACK form under every STMOD, mask and write cycle equals the lane-by-lane rules, no game needed: ninja ps2vifunpacktest

@@ -21,6 +21,7 @@
 #include "at1_native_music.hpp"
 #include "ps2/native_lossless_game.hpp"
 #include "ps2/audio_clock.hpp"
+#include "host_options.hpp"
 #include <iostream>
 #include "music_capture_file.hpp"
 #include "input/desktop/coordinator.hpp"
@@ -32,7 +33,6 @@ namespace ps2::renderer::at1_fmv {void prepare_subtitle_source() noexcept;}
 
 #include "big_stack_thread.hpp"
 #include "window.hpp"
-#include "audio_output_device.hpp"
 #include "../runtime/src/render/gpu/gpu.hpp"
 #ifdef PS2_PROFILE
 #include "profile.hpp"
@@ -90,12 +90,7 @@ void register_generated_code();
 
 namespace {
 
-template <class Number>
-bool read_decimal(std::string_view text, Number &value) {
-    const auto end = text.data() + text.size();
-    const auto [next, error] = std::from_chars(text.data(), end, value);
-    return error == std::errc{} && next == end;
-}
+using host_options::read_decimal;
 
 int usage() {
     std::fprintf(stderr,
@@ -107,6 +102,7 @@ int usage() {
                  "              [--press frame:button[+button][:frames]]... [--window] [--fullscreen]\n"
                  "              [--save-state frame:file] [--load-state file|newest] [--widescreen] [--skip-title-opening]\n"
                  "              [--record file] [--no-record] [--replay file [--replay-continue]] [--rtc seconds] [--user-data dir]\n");
+    std::fputs(host_options::usage, stderr);
     return 2;
 }
 
@@ -605,6 +601,7 @@ static int run_game(int argc, char **argv) {
     std::atexit([] { ps2::flush_memory_card(); });
 #endif
     std::vector<std::string> args{ps2::host::game_program};
+    host_options::Options options;
     [[maybe_unused]] bool window = false, fullscreen = false;
     std::string load_path, user_dir = ".";
     bool no_record = false, skip_title_opening = false;
@@ -615,9 +612,6 @@ static int run_game(int argc, char **argv) {
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--arg" && i + 1 < argc) args.push_back(argv[++i]);
-        else if (a == "--frames" && i + 1 < argc) {
-            if (!read_decimal(argv[++i], ps2::g_options.max_frames)) return usage();
-        }
         else if (a == "--ntsc" || a == "--pal") {
             ps2::g_options.pal = a == "--pal";
             ps2::g_options.rate_forced = true;
@@ -668,7 +662,7 @@ static int run_game(int argc, char **argv) {
         else if (a == "--rtc" && i + 1 < argc) {
             if (!read_decimal(argv[++i], ps2::g_options.rtc_epoch)) return usage();
         }
-        else return usage();
+        else if (!options.read(i, argc, argv, ps2::g_options.max_frames)) return usage();
     }
     std::sort(ps2::g_options.frame_capture_frames.begin(), ps2::g_options.frame_capture_frames.end());
     ps2::g_options.frame_capture_frames.erase(
@@ -681,6 +675,10 @@ static int run_game(int argc, char **argv) {
         std::fprintf(stderr, "[user-data] not a directory: %s\n", user_dir.c_str());
         return 1;
     }
+    if (!options.apply_timing(data_dir, window, ps2::g_options.max_frames,
+            !ps2::g_options.frames_dir.empty() || !ps2::os::env("PS2_NATIVE_SNAPSHOT").empty() ||
+            !ps2::os::env("PS2_PRESENT_CAPTURE_FRAMES").empty() || !ps2::os::env("PS2_GPU_SCENE_AUDIT").empty()))
+        return usage();
     ps2::g_options.user_data_dir = ps2::os::utf8(data_dir);
     ps2::g_options.game_data_dir = ps2::os::utf8(install_dir);
     if ((window || ps2::os::env("PS2_LOG_COPY") == "1") && ps2::os::env("PS2_NO_LOG_COPY").empty()

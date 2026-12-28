@@ -53,6 +53,7 @@
 #include "ps2/os.hpp"
 #include "ps2/state.hpp"
 #include "ps2/quick_file_worker.hpp"
+#include "quick_report.hpp"
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
 #include "at1_text_overlay.hpp"
@@ -135,7 +136,6 @@ bool vblank_tick();
 void service();
 bool finish();
 void on_present(const renderer::DisplayPicture &picture);
-template<class Buffer> bool read_whole(const std::filesystem::path &file, Buffer &out, std::size_t extra = 0);
 std::string card_note(const std::filesystem::path &state_file);
 }
 

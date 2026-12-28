@@ -16,13 +16,11 @@ namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 
 constexpr std::size_t kKeepQuick = 20;           // quick saves kept in the states folder
-constexpr std::size_t kReportLines = 300;        // lines of the log in a report
 constexpr unsigned kSave = 1, kLoad = 2, kReport = 4;
-constexpr std::int64_t kGiveUpMs = 4000;         // a request the emulation has not answered in this time is dropped (the game hangs)
 
 std::atomic<unsigned> g_requests{0};
 std::atomic<std::int64_t> g_asked_at{0};         // when the oldest unanswered request was made
-const Clock::time_point g_started = Clock::now();
+ReportFrames g_report_frames;
 
 
 std::int64_t now_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count(); }
@@ -42,32 +40,6 @@ void notice(QuickKey key, int kind, const std::string &text, std::string_view ru
     std::fprintf(stderr, "[keys] %s\n", text.c_str());
 }
 
-// ---- frame times, for the speed line of a report ----
-
-constexpr std::size_t kRing = 1024;
-std::atomic<std::int64_t> g_frame_ns[kRing];
-std::atomic<std::uint64_t> g_frame_n{0};
-
-void note_frame() {
-    const std::uint64_t n = g_frame_n.load(std::memory_order_relaxed);
-    g_frame_ns[n % kRing].store(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count(), std::memory_order_relaxed);
-    g_frame_n.store(n + 1, std::memory_order_release);
-}
-
-// frames a second over the last `seconds` seconds up to now (less when the game has run for a shorter time); also how long ago the
-// last frame was, which is long when the game hangs
-double recent_fps(double seconds, double &last_frame_ago) {
-    const std::int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
-    const std::uint64_t n = g_frame_n.load(std::memory_order_acquire);
-    last_frame_ago = 0.0;
-    if (!n) return 0.0;
-    last_frame_ago = static_cast<double>(now - g_frame_ns[(n - 1) % kRing].load(std::memory_order_relaxed)) / 1e9;
-    std::uint64_t count = 0;
-    while (count < n && count < kRing && static_cast<double>(now - g_frame_ns[(n - 1 - count) % kRing].load(std::memory_order_relaxed)) < seconds * 1e9) ++count;
-    const double span = std::min(seconds, std::chrono::duration<double>(Clock::now() - g_started).count());
-    return span > 0.0 ? static_cast<double>(count) / span : 0.0;
-}
-
 // ---- where things go ----
 
 fs::path base_dir() { return os::path(g_options.user_data_dir); }
@@ -84,43 +56,6 @@ fs::path states_dir(const WideQuickProfile *profile=nullptr) {
     return root / ("wide-ru-" + ::at1::identity::hex(key.finish()).substr(0,24));
 }
 fs::path reports_dir() { return base_dir() / "reports"; }
-
-std::string frame_text(std::uint64_t frame) {
-    char text[32];
-    std::snprintf(text, sizeof text, "f%06llu", static_cast<unsigned long long>(frame));
-    return text;
-}
-
-fs::path with_suffix(fs::path p, const char *suffix) {
-    p += suffix;
-    return p;
-}
-
-// ---- files ----
-
-// The finished file appears in one step (os::replace_file in ps2/os.hpp): the bytes go to "<file>.tmp", are forced to the disk, and
-// the finished file then replaces the target, with a few retries when a virus scanner holds it for a moment. A reader (F8, another
-// program) never sees half a file, and a crash in the middle leaves no broken state behind.
-bool write_whole(const fs::path &target, const void *data, std::size_t size, std::string &why) {
-    return os::replace_file(os::utf8(target), data, size, &why);
-}
-
-template<class Buffer> bool read_whole(const fs::path &file, Buffer &out, std::size_t extra) {
-    std::ifstream in(file, std::ios::binary | std::ios::ate);
-    const std::streamoff size = in.tellg();
-    if (size < 0 || static_cast<std::uintmax_t>(size) > out.max_size() - extra ||
-        size > std::numeric_limits<std::streamsize>::max() || !in.seekg(0)) return false;
-    if (extra) out.reserve(static_cast<std::size_t>(size) + extra);
-    out.resize(static_cast<std::size_t>(size));
-    if (size && !in.read(reinterpret_cast<char *>(out.data()), size)) return false;
-    return in.peek() == std::char_traits<char>::eof() && !in.bad();
-}
-
-std::string megabytes(std::size_t bytes) {
-    char text[32];
-    std::snprintf(text, sizeof text, "%.1f MB", static_cast<double>(bytes) / 1048576.0);
-    return text;
-}
 
 // One bounded file writer; only the process owner may terminate on timeout.
 std::atomic<bool> g_file_shutdown_failed{false};
@@ -251,7 +186,10 @@ bool rec_flush(bool final,std::string_view trailer={}) {
     // Explicit header/report/finalization boundary only. The periodic
     // recording flush is carried by the frame's async packet instead.
     try {
-        if(!g_rec.sink->flush(final,std::string(trailer)))return recording_active();
+        if(!g_rec.sink->flush(std::string(trailer),final ? ReplayDrain::required : ReplayDrain::available)) {
+            (void)recording_active();
+            return false;
+        }
     } catch(const std::system_error &error) {
         recording_error("flush checkpoints for",error.code());
         return false;
@@ -412,7 +350,7 @@ void frame_check() {
                 g_rep.digests.drain(true, checked);
                 ++g_rep.checked;
                 const auto chain = g_rep.digests.chain();
-                if (static_cast<std::uint32_t>(chain ^ (chain >> 32)) != it->second) {
+                if (replay_checkpoint(chain) != it->second) {
                     std::fprintf(stderr, "[replay] DIFFERENT: the game went another way between frame %llu and frame %llu (the checkpoint at %llu differs)\n",
                                  static_cast<unsigned long long>(g_rep.last_good), static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(g_frames));
                     if (!g_options.replay_continue) {
@@ -546,13 +484,6 @@ void prune(const fs::path &dir) {
         if (name.starts_with("quick_") && name.ends_with(".tmp") && it->is_regular_file(remove_error))
             fs::remove(it->path(), remove_error);
     }
-}
-
-std::string unique_name(const fs::path &dir, const std::string &name) {
-    std::error_code error;
-    std::string candidate = name;
-    for (int n = 2; fs::exists(dir / (candidate + ".state"), error) && n < 100; ++n) candidate = name + "_" + std::to_string(n);
-    return candidate;
 }
 
 // A state does not hold the memory card, so a quick save has a copy of the card beside it (<state>.ps2). Loading a state never
@@ -812,74 +743,6 @@ std::vector<std::uint8_t> make_png(const std::uint32_t *rgba, std::uint32_t w, s
 
 // ---- the problem report (F9) ----
 
-std::string minutes_text(double seconds) {
-    char text[48];
-    const long total = static_cast<long>(seconds);
-    if (total >= 3600) std::snprintf(text, sizeof text, "%ld h %ld min %ld s", total / 3600, (total / 60) % 60, total % 60);
-    else std::snprintf(text, sizeof text, "%ld min %ld s", total / 60, total % 60);
-    return text;
-}
-
-// lines of `text` that start with one of the prefixes, one per line
-std::string pick_lines(const std::string &text, std::initializer_list<const char *> prefixes) {
-    std::string out;
-    std::size_t at = 0;
-    while (at < text.size()) {
-        const std::size_t end = std::min(text.find('\n', at), text.size());
-        const std::string line = text.substr(at, end - at);
-        for (const char *p : prefixes)
-            if (line.rfind(p, 0) == 0) {
-                out += "    " + line + "\n";
-                break;
-            }
-        at = end + 1;
-    }
-    return out;
-}
-
-std::string report_info(std::uint64_t frame, bool emergency, const fs::path &dir, bool has_card, bool has_picture,
-                        std::size_t state_bytes, bool wide, const std::string &state_error) {
-    std::string t;
-    const auto add = [&](const std::string &label, const std::string &value) {
-        t += label;
-        t.append(label.size() < 18 ? 18 - label.size() : 1, ' ');
-        t += value + "\n";
-    };
-    t += "Problem report of ps2run (pressed F9 in the game window)\n\n";
-    add("written:", os::local_file_stamp() + " (local time)");
-    const double fps_target = g_options.pal ? 50.0 : 60.0;
-    add("frame:", std::to_string(frame) + " (about " + minutes_text(static_cast<double>(frame) / fps_target) + " of game time)");
-    add("time since start:", minutes_text(std::chrono::duration<double>(Clock::now() - g_started).count()));
-    char speed[200];
-    double ago = 0.0;
-    const double fps = recent_fps(5.0, ago);
-    std::snprintf(speed, sizeof speed, "%.1f frames a second over the last 5 seconds (the game runs at %.0f); the last frame was %.1f s ago", fps, fps_target, ago);
-    add("speed:", speed);
-    add("runner built:", std::string(__DATE__) + " " + __TIME__);
-    add("game-data:", g_options.game_data_dir);
-    add("command line:", g_options.command_line);
-    add("memory card:", g_options.memcard_path.empty() ? "none" : g_options.memcard_path);
-    add("report folder:", os::utf8(dir));
-    t += "\nfiles:\n";
-    if (!state_bytes) {
-        t += "    (no save state)\n";
-        if (!state_error.empty()) t += "    reason: " + state_error + "\n";
-    } else if (wide) {
-        t += "    report.state       AT1WQR01 (live F8 only, matching widescreen RU profile required)\n";
-    } else {
-        t += "    report.state       the machine at that moment (ps2run <program> --load-state report.state)\n";
-    }
-    t += has_card ? "    report.state.ps2   the memory card at that moment\n" : "    (no memory card copy)\n";
-    t += has_picture ? "    picture.png        the picture on the screen\n" : "    (no picture)\n";
-    t += "    log.txt            the last lines of the runner's log\n";
-    if (state_bytes) t += "\nsave state size: " + megabytes(state_bytes) + "\n";
-    if (emergency) t += "\nThe emulation did not answer F9 within " + std::to_string(kGiveUpMs / 1000) + " seconds, so this report was written by the window.\nThe game is probably hanging inside the runner.\n";
-    const std::string first = g_options.first_log ? g_options.first_log(80) : std::string();
-    const std::string startup = pick_lines(first, {"[gpu]", "[window]", "[audio] sound device", "[pad]"});
-    t += "\nfrom the start of the log:\n" + (startup.empty() ? std::string("    (not captured)\n") : startup);
-    return t;
-}
-
 void report(const std::shared_ptr<ReportShot> &shot, bool emergency,
             const WideQuickProfile *profile = nullptr, const char *blocked = nullptr) {
     if (!worker().available()) {
@@ -943,8 +806,11 @@ void report(const std::shared_ptr<ReportShot> &shot, bool emergency,
         inputs_error = g_rec.error;
     }
     std::string log = g_options.recent_log ? g_options.recent_log(kReportLines) : std::string("(the log was not captured in this run)\n");
-    std::string info = report_info(report_frame, emergency, dir, has_card, has_picture,
-                                   state.size(), profile != nullptr, state_error);
+    const auto description = profile ? "AT1WQR01 (live F8 only, matching widescreen RU profile required)"
+                                     : "the machine at that moment (ps2run <program> --load-state report.state)";
+    std::string info = report_info(g_report_frames, g_options, "game-data:", g_options.game_data_dir,
+                                   report_frame, emergency, dir, has_card, has_picture,
+                                   {state.size(), description, state_error});
     if (!inputs_error.empty()) info += "\nInput recording: " + inputs_error + "\n";
     if (!worker().post([dir, state = std::move(state), card = std::move(card), pixels = std::move(pixels), w, h,
                         log = std::move(log), info = std::move(info), has_state, has_card, has_picture,
@@ -984,7 +850,7 @@ void report(const std::shared_ptr<ReportShot> &shot, bool emergency,
 
 // every frame, on the emulation thread: true when a key is waiting to be served
 bool vblank_tick() {
-    note_frame();
+    g_report_frames.note();
     return g_requests.load(std::memory_order_relaxed) != 0;
 }
 

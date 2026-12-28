@@ -148,7 +148,7 @@ int main() {
         auto *file=std::tmpfile();
         assert(file);
         quick::AsyncReplayRecord sink(file,seekable);
-        assert(sink.flush(false,header));
+        assert(sink.flush(header,quick::ReplayDrain::available));
         for(unsigned i=0;i<frames;++i) {
             const auto frame=set_frame(i);
             assert(sink.post(quick::capture_frame_digest(frame),pad(frame),(i+1)%60==0));
@@ -157,13 +157,16 @@ int main() {
         assert(sink.pending_bytes()>0);
         receipt->resume.release();
         // Drain the inbox but leave unavailable checkpoint slices outstanding.
-        assert(sink.flush(false));
+        assert(sink.flush({},quick::ReplayDrain::available));
         receipt->available.store(true,std::memory_order_release);
-        assert(sink.flush(true,trailer));
+        assert(sink.flush(trailer,quick::ReplayDrain::required));
         // Test-only borrow after the explicit flush receipt: the worker is
         // quiescent and its next operation is close, never another write.
         assert(read_file(file)==expected);
         sink.close();
+        // A closed inbox has no worker left to acknowledge a flush.
+        assert(!sink.flush());
+        assert(!sink.post(quick::capture_frame_digest(first),{},false));
         assert(!sink.failed() && !sink.pending_bytes());
         ram_observe_all();
     }
