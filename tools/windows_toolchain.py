@@ -11,15 +11,23 @@ from pathlib import Path
 import struct
 import subprocess
 
+
+PROJECT = Path(__file__).resolve().parents[1]
+# Workspace layout: <root>/projects/<checkout> and <root>/toolchains.
+WORKSPACE = PROJECT.parent.parent if PROJECT.parent.name == 'projects' else PROJECT
 SDK_ROOT = Path(os.environ.get('AT1_SDK_ROOT') or
-                (Path(os.environ.get('AT1_WORKSPACE', Path(__file__).resolve().parents[1])) / 'toolchains')).expanduser().resolve()
+                (Path(os.environ.get('AT1_WORKSPACE') or WORKSPACE) / 'toolchains')).expanduser().resolve()
+CXX = 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
+CMAKE = 'cmake-windows/cmake-3.31.8-windows-x86_64/bin/cmake.exe'
+NINJA = 'ninja-windows/ninja.exe'
+DEPS = 'ps2-native-deps/windows-x64'
 
 
 def find_compiler() -> Path:
     configured = os.environ.get('AT1_WINDOWS_CXX')
     if configured:
         return Path(configured).expanduser().resolve()
-    return SDK_ROOT / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
+    return SDK_ROOT / CXX
 
 
 DEFAULT_CXX = find_compiler()

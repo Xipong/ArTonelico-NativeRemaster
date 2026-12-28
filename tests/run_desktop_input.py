@@ -15,13 +15,13 @@ import sys
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from windows_toolchain import windows_env, winpath
+from windows_toolchain import CXX, DEPS, SDK_ROOT, windows_env, winpath
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--runtime', type=Path, required=True)
-    parser.add_argument('--sdk-root', type=Path, default=os.environ.get('AT1_SDK_ROOT'),
+    parser.add_argument('--sdk-root', type=Path, default=SDK_ROOT,
                         help='Windows toolchain SDK root (or AT1_SDK_ROOT)')
     args = parser.parse_args()
     if args.sdk_root is None or not args.sdk_root.is_dir():
@@ -32,8 +32,8 @@ def main() -> int:
     out = Path(os.environ['AGENT_OUT_DIR'])
     runtime = args.runtime.resolve(strict=True)
     sdk = args.sdk_root.resolve(strict=True)
-    compiler = sdk / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
-    sdl = sdk / 'ps2-native-deps/windows-x64/sdl2'
+    compiler = sdk / CXX
+    sdl = sdk / DEPS / 'sdl2'
     for path in (compiler, sdl / 'include/SDL2/SDL.h', sdl / 'bin/SDL2.dll'):
         if not path.is_file():
             parser.error('missing Windows input fixture dependency: ' + str(path))

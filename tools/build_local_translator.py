@@ -1,14 +1,8 @@
 #!/usr/bin/env python3
-"""Build just the Linux/WSL eerecomp target and print its absolute path.
+"""Build the host eerecomp target and print its immutable executable path.
 
-From the persistent project checkout, use the result as
-    translator=$(python3 tools/build_local_translator.py --ninja /path/to/linux/ninja)
-and pass ``--translator "$translator"`` to the Windows build driver. The input
-may be a temporary Git checkout (``--runtime /path/to/checkout/upstream/runtime``).
-The separate Linux cache defaults to ``build/local-translator`` next to this
-script's project. If invoking a temporary copy of this script, pass a persistent
-``--cache-dir`` outside the temporary run. Remove that cache only when neither
-builders nor consumers are using it.
+Pass the result to build_windows.py --translator. Keep the persistent cache
+outside the temporary run; --runtime may select a separate Git checkout.
 """
 from __future__ import annotations
 
@@ -71,7 +65,7 @@ def publish_translator(binary: Path, root: Path) -> Path:
     if not binary.is_file() or not os.access(binary, os.X_OK):
         raise ValueError(f'build did not produce an executable: {binary}')
     digest = sha256(binary)
-    published = root / digest / 'eerecomp'
+    published = root / digest / binary.name
     if os.path.lexists(published):
         if (not published.is_symlink() and published.is_file() and os.access(published, os.X_OK)
                 and sha256(published) == digest):
@@ -98,12 +92,18 @@ def build(args: argparse.Namespace) -> Path:
     if run_dir and cache.is_relative_to(Path(run_dir).resolve()):
         raise ValueError('the translator cache must be outside AGENT_RUN_DIR; set --cache-dir')
 
-    cxx = executable(args.cxx, '--cxx')
-    cmake = executable(args.cmake, '--cmake')
-    ninja = executable(args.ninja, '--ninja')
+    if os.name == 'nt':
+        import windows_toolchain as tools
+        sdk = (args.sdk_root or tools.SDK_ROOT).resolve()
+        defaults = (sdk / tools.CXX, sdk / tools.CMAKE, sdk / tools.NINJA)
+    else:
+        defaults = ('clang++', 'cmake', 'ninja')
+    cxx = executable(args.cxx or str(defaults[0]), '--cxx')
+    cmake = executable(args.cmake or str(defaults[1]), '--cmake')
+    ninja = executable(args.ninja or str(defaults[2]), '--ninja')
     jobs = default_jobs(args.jobs)
     identity = {
-        'driver': 'linux-eerecomp-v2', 'configuration': 'Ninja;Release;eerecomp',
+        'driver': sys.platform + '-eerecomp-v2', 'configuration': 'Ninja;Release;eerecomp',
         'compiler': compiler_identity(cxx), 'cmake': tool_identity(cmake), 'ninja': tool_identity(ninja),
         'environment': {name: os.environ.get(name) for name in (
             'CXXFLAGS', 'LDFLAGS', 'CPATH', 'CPLUS_INCLUDE_PATH', 'LIBRARY_PATH',
@@ -120,22 +120,24 @@ def build(args: argparse.Namespace) -> Path:
                             f'-DCMAKE_MAKE_PROGRAM={ninja}'], check=True, stdout=sys.stderr)
         subprocess.run([cmake, '--build', ws.build, '--target', 'eerecomp', '--parallel', str(jobs)],
                        check=True, stdout=sys.stderr)
-        return publish_translator(ws.build / 'eerecomp', ws.root / 'executables')
+        binary = ws.build / ('eerecomp.exe' if os.name == 'nt' else 'eerecomp')
+        return publish_translator(binary, ws.root / 'executables')
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description='Build the cached Linux/WSL eerecomp target and print its path.')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--sdk-root', type=Path, help='Windows toolchain SDK root (or AT1_SDK_ROOT)')
     parser.add_argument('--runtime', type=Path, default=PROJECT / 'upstream/runtime',
                         help='runtime directory in a Git checkout (default: upstream/runtime)')
     parser.add_argument('--cache-dir', type=Path, default=PROJECT / 'build/local-translator',
-                        help='persistent Linux cache (default: project build/local-translator)')
-    parser.add_argument('--cxx', default='clang++', help='existing clang++ command or path')
-    parser.add_argument('--cmake', default='cmake', help='existing Linux CMake command or path')
-    parser.add_argument('--ninja', default='ninja', help='existing Linux Ninja command or path')
+                        help='persistent host cache (default: project build/local-translator)')
+    parser.add_argument('--cxx', help='existing clang++ command or path')
+    parser.add_argument('--cmake', help='existing CMake command or path')
+    parser.add_argument('--ninja', help='existing Ninja command or path')
     parser.add_argument('--jobs', type=int, help='parallel jobs (default: automatic)')
     args = parser.parse_args()
-    if sys.platform != 'linux':
-        parser.error('run this helper with Linux Python (including WSL)')
+    if sys.platform not in ('linux', 'win32'):
+        parser.error('run this helper with Windows or Linux Python')
     try:
         path = build(args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

@@ -235,7 +235,8 @@ def main():
     parser.add_argument('--source-archive', type=Path, required=True, help='current SOURCE ZIP to verify and rebuild without Git')
     parser.add_argument('--project', type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument('--elf', type=Path, required=True)
-    parser.add_argument('--sdk-root', type=Path, default=os.environ.get('AT1_SDK_ROOT'),
+    tools = module(Path(__file__).with_name('windows_toolchain.py'), '_at1_source_toolchain')
+    parser.add_argument('--sdk-root', type=Path, default=tools.SDK_ROOT,
                         help='Windows toolchain SDK root (or AT1_SDK_ROOT)')
     parser.add_argument('--cmd', default=os.environ.get('AT1_WINDOWS_CMD') or shutil.which('cmd.exe'),
                         help='Windows command interpreter (or AT1_WINDOWS_CMD)')
@@ -322,16 +323,15 @@ def main():
         build = module(source / 'tools/build_windows.py', '_at1_source_check_build')
         report['validated_native_sources'] = build.validate_native_sources(runtime)
         sdk = args.sdk_root.resolve(strict=True)
-        import fcntl
         native_lock = (sdk / '.at1-windows-build.lock').open('a+b')
-        fcntl.flock(native_lock, fcntl.LOCK_EX)
-        clang = sdk / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
-        cmake = sdk / 'cmake-windows/cmake-3.31.8-windows-x86_64/bin/cmake.exe'
-        ninja = sdk / 'ninja-windows/ninja.exe'
-        deps = sdk / 'ps2-native-deps/windows-x64'
+        helpers.acquire_lock(native_lock)
+        clang = sdk / tools.CXX
+        cmake = sdk / tools.CMAKE
+        ninja = sdk / tools.NINJA
+        deps = sdk / tools.DEPS
         vulkan = module(source / 'tools/build_vulkan.py', '_at1_source_vulkan')
         vulkan_library = vulkan.build(project=source, target=vulkan.WINDOWS_TARGET,
-                                target_dir=obj / 'vulkan-target', linker=clang, jobs=args.jobs)
+                                target_dir=obj / 'vulkan-target', linker=clang, jobs=args.jobs, sdk_root=sdk)
         report['toolchain'] = {str(p): bound(p) for p in (clang, cmake, ninja, vulkan_library, deps / 'sdl2/bin/SDL2.dll')}
         report['compiler_target'] = subprocess.check_output([str(clang), '-dumpmachine'], text=True).strip()
         if report['compiler_target'] != 'x86_64-w64-windows-gnu':

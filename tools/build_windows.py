@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the game-specific native Windows/SDL2/vulkan executable with shared SDKs.
 
-The Linux translator emits C++, but every shipped object is compiled by Windows
+The host translator emits C++, but every shipped object is compiled by Windows
 llvm-mingw. A persistent Ninja workspace reuses game and runtime objects between
 isolated runs; each invocation still publishes its own source-bound output.
 """
@@ -253,6 +253,8 @@ def retail_aot_args(elf_sha256: str) -> tuple[str, ...]:
 
 
 def winpath(path: Path) -> str:
+    if os.name == 'nt':
+        return path.resolve().as_posix()
     return subprocess.check_output(['wslpath', '-w', str(path.resolve())], text=True).strip().replace('\\', '/')
 
 
@@ -494,8 +496,10 @@ def read_native_compilation(generated, native, project=None):
 
 def publish_player_directory(stage: Path, destination: Path) -> None:
     # Even an empty destination claimed after preflight belongs to its creator.
-    # This driver runs under Linux/WSL; use the same no-replace operation as the
-    # asset publisher instead of POSIX rename, which can replace an empty dir.
+    if os.name == 'nt':
+        # Unlike POSIX rename, Windows rename never replaces an existing path.
+        stage.rename(destination)
+        return
     fs = load_tool(Path(__file__).with_name('asset_filesystem.py'))
     parent = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -536,7 +540,8 @@ def main() -> int:
     parser.add_argument('--elf', type=Path, required=True)
     parser.add_argument('--generated', type=Path, required=True)
     parser.add_argument('--destination', type=Path, required=True)
-    parser.add_argument('--sdk-root', type=Path, default=os.environ.get('AT1_SDK_ROOT'),
+    tools = load_tool(Path(__file__).with_name('windows_toolchain.py'))
+    parser.add_argument('--sdk-root', type=Path, default=tools.SDK_ROOT,
                         help='Windows toolchain SDK root (or AT1_SDK_ROOT)')
     parser.add_argument('--cmd', default=os.environ.get('AT1_WINDOWS_CMD') or shutil.which('cmd.exe'),
                         help='Windows command interpreter (or AT1_WINDOWS_CMD / cmd.exe on PATH)')
@@ -575,13 +580,13 @@ def main() -> int:
     except (ValueError, OSError) as error:
         parser.error(str(error))
     sdk = args.sdk_root.resolve(strict=True)
-    compiler_dir = sdk / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin'
-    compiler = compiler_dir / 'clang++.exe'
+    compiler = sdk / tools.CXX
+    compiler_dir = compiler.parent
     ar = compiler_dir / 'llvm-ar.exe'
     ranlib = compiler_dir / 'llvm-ranlib.exe'
-    cmake = sdk / 'cmake-windows/cmake-3.31.8-windows-x86_64/bin/cmake.exe'
-    ninja = sdk / 'ninja-windows/ninja.exe'
-    deps = sdk / 'ps2-native-deps/windows-x64'
+    cmake = sdk / tools.CMAKE
+    ninja = sdk / tools.NINJA
+    deps = sdk / tools.DEPS
     # package_port requires the whole Windows runtime payload to produce a PLAYER.
     runtime_dlls = [deps / 'sdl2/bin/SDL2.dll']
     runtime_dlls.extend(compiler_dir / name for name in ('libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll'))
@@ -661,19 +666,19 @@ def main() -> int:
         command = mapped_windows_command(workdir if workdir is not None else build, list(commands), args.cmd)
         # Process-local recovery for WSL's binfmt launch handoff. Keep the
         # same mapped CMD sequence and do not touch the host's registrations.
-        if os.environ.get('AT1_WSL_BUILD_EXPLICIT_INIT') == '1':
+        if os.name != 'nt' and os.environ.get('AT1_WSL_BUILD_EXPLICIT_INIT') == '1':
             command.insert(0, '/init')
         run(command)
 
     try:
-        import fcntl  # WSL execution only; keep bootstrap/source imports portable.
         environment = os.environ.copy()
         environment['TEMP'] = environment['TMP'] = winpath(Path(environment['AGENT_RUN_DIR']))
-        inherited = [item for item in environment.get('WSLENV', '').split(':')
-                     if item and item.split('/')[0] not in {'TEMP', 'TMP'}]
-        environment['WSLENV'] = ':'.join([*inherited, 'TEMP', 'TMP'])
+        if os.name != 'nt':
+            inherited = [item for item in environment.get('WSLENV', '').split(':')
+                         if item and item.split('/')[0] not in {'TEMP', 'TMP'}]
+            environment['WSLENV'] = ':'.join([*inherited, 'TEMP', 'TMP'])
         lock_started = time.monotonic()
-        fcntl.flock(native_lock, fcntl.LOCK_EX)
+        workspace_tools.acquire_lock(native_lock)
         receipt['timings']['sdk_lock_wait_seconds'] = round(time.monotonic() - lock_started, 3)
         if destination.exists() or (generated.exists() and any(generated.iterdir())):
             raise FileExistsError('refusing to overwrite a prior revision after acquiring the SDK lock')
@@ -693,7 +698,7 @@ def main() -> int:
                     **optimization.cache_identity(),
                 }))
         finish_renderer = workspace_stack.enter_context(vulkan.prepare_player(
-            project=project, target_dir=vulkan_cache, linker=compiler, jobs=args.jobs))
+            project=project, target_dir=vulkan_cache, linker=compiler, jobs=args.jobs, sdk_root=sdk))
         generation_started = time.monotonic()
         receipt['translation_cache'] = workspace_tools.translate_raw(
             translator, elf, entries, retail_aot_args(source_hash), raw, run,
