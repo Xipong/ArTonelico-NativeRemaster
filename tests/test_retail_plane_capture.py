@@ -29,7 +29,7 @@ class RetailRendererArchive(unittest.TestCase):
             lock = crate / 'Cargo.lock'
             lock.write_bytes(b'lock')
             cache = tree / 'cache'
-            archive = cache / 'release/libat1_vulkan.a'
+            archive = cache / 'cargo/release/libat1_vulkan.a'
             archive.parent.mkdir(parents=True)
             archive.write_bytes(b'production')
             with patch.object(subprocess, 'run') as cargo:

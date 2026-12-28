@@ -130,7 +130,10 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool, sd
     spec = spec_from_file_location('_at1_vulkan_workspace', Path(__file__).with_name('build_workspace.py'))
     workspace = module_from_spec(spec)
     spec.loader.exec_module(workspace)
+    # Keep staged inputs outside Cargo's output tree. The mixed cache reused
+    # an older build script and linked an incomplete shader registry.
     staged = target_dir / 'crate-source'
+    cargo_target = target_dir / 'cargo'
     workspace.sync_tree(project / 'upstream/runtime/core/engine/vulkan', staged / 'upstream/runtime/core/engine/vulkan',
                         names=(name.removeprefix('upstream/runtime/core/engine/vulkan/') for name in inputs))
     if source_binding(staged) != inputs or source_binding(project) != inputs:
@@ -183,7 +186,7 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool, sd
         env['BINDGEN_EXTRA_CLANG_ARGS'] = shlex.join(clang_args)
     operation = ['build'] if sdk is not None else ['rustc', '--lib', '--crate-type', 'staticlib']
     command = [cargo, *operation, '--manifest-path', str(manifest), '--locked',
-               '--release', '--target-dir', str(target_dir)]
+               '--release', '--target-dir', str(cargo_target)]
     if sdk is not None:
         command.extend(['--features', 'shader-fixtures'])
     if target:
@@ -193,7 +196,7 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool, sd
     subprocess.run(command, env=env, check=True, stdout=sys.stderr)
     if source_binding(project) != inputs or source_binding(staged) != inputs:
         raise RuntimeError('Vulkan sources changed during compilation; rebuild the current source')
-    directory = target_dir / target / 'release' if target else target_dir / 'release'
+    directory = cargo_target / target / 'release' if target else cargo_target / 'release'
     library = directory / ('at1_vulkan.lib' if target and 'msvc' in target
                            else 'libat1_vulkan.a')
     if not library.is_file():

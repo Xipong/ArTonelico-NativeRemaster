@@ -100,6 +100,10 @@ class VulkanArchiveTests(unittest.TestCase):
                 with self.assertRaises(InterruptedError):
                     build_vulkan.build(project=root, target=target, target_dir=root / 'cache',
                                        linker=include.parent / 'bin/clang++.exe')
+            command = run.call_args.args[0]
+            manifest = Path(command[command.index('--manifest-path') + 1])
+            target_dir = Path(command[command.index('--target-dir') + 1])
+            self.assertFalse(manifest.is_relative_to(target_dir))
             args = shlex.split(run.call_args.kwargs['env']['BINDGEN_EXTRA_CLANG_ARGS'])
             self.assertIn('--target=' + target, args)
             self.assertEqual(args[args.index('-isystem') + 1], include.as_posix())
@@ -115,7 +119,7 @@ class VulkanArchiveTests(unittest.TestCase):
             (crate / 'include/vulkan.h').write_bytes(b'header')
             (crate / 'Cargo.lock').write_bytes(b'lock')
             cache, sdk = root / 'cache', root / 'sdk'
-            release = cache / 'release'
+            release = cache / 'cargo/release'
             release.mkdir(parents=True)
             archive = release / 'libat1_vulkan.a'
             shared = release / 'libat1_vulkan.so'
