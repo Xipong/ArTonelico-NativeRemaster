@@ -1097,6 +1097,11 @@ struct VisualSkeletonPose {
     }
 
 private:
+    static float angle_delta(float from,float to) noexcept {
+        constexpr float pi=std::numbers::pi_v<float>;
+        const auto delta=to-from;
+        return std::abs(delta)>pi ? std::remainder(delta,2.f*pi) : delta;
+    }
     LocalJoint local_at(SkeletonSample &cache,unsigned joint,std::optional<Matrix> &sampled_rotation) const {
         auto local=(*source)[joint];
         const auto &from=(*previous)[joint],&to=(*source)[joint];
@@ -1124,9 +1129,7 @@ private:
                 else {
                     unsigned changed_axes=0;
                     for(unsigned axis=0;axis<3;++axis) {
-                        constexpr float pi=std::numbers::pi_v<float>;
-                        auto delta=to.euler[axis]-from.euler[axis];
-                        if(std::abs(delta)>pi)delta=std::remainder(delta,2.f*pi);
+                        const auto delta=angle_delta(from.euler[axis],to.euler[axis]);
                         changed_axes+=unsigned(delta!=0.f);
                         local.euler[axis]=from.euler[axis]+cache.phase*delta;
                     }
@@ -1177,11 +1180,24 @@ private:
             // With a procedural rotation alone, held translation and scale
             // both select their first key. Keep composing with the current
             // parent and pivot, even when the local basis is reusable.
-            if(!clock.clip && !cache.rotations.empty() && cache.phase>0.f && cache.phase<1.f) {
+            if(!clock.clip && cache.phase>0.f && cache.phase<1.f) {
                 const auto &from=(*previous)[node.ordinal],&to=(*source)[node.ordinal];
                 if(from.translation==to.translation && from.scale==to.scale) {
                     if(const auto *basis=cache.rotations.find(node.ordinal,from.euler,to.euler,rotation_order,cache.phase))
                         return compose_joint(from,node.pivot,parent.world,parent.normal,rotation_order,basis);
+                    // A held joint or a single Euler channel never needs a
+                    // quaternion arc. Retain the authored rotation order and
+                    // the original float arithmetic, including turns across pi.
+                    const auto changed=unsigned(from.euler[0]!=to.euler[0]) |
+                                      (unsigned(from.euler[1]!=to.euler[1])<<1) |
+                                      (unsigned(from.euler[2]!=to.euler[2])<<2);
+                    if(!changed)return compose_joint(from,node.pivot,parent.world,parent.normal,rotation_order);
+                    if(std::has_single_bit(changed) && scene_camera::detail::finite(from.euler)) {
+                        const auto axis=unsigned(std::countr_zero(changed));
+                        auto local=from;
+                        local.euler[axis]+=cache.phase*angle_delta(from.euler[axis],to.euler[axis]);
+                        return compose_joint(local,node.pivot,parent.world,parent.normal,rotation_order);
+                    }
                 }
             }
             std::optional<Matrix> sampled_rotation;
