@@ -6,7 +6,7 @@ from native_fixture_build import NativeProgram, WARNINGS, run_native
 native_images = NativeProgram(
     ('tests/rendering/textures/native_image_resources_cpu.cpp',),
     includes=('upstream/runtime/runtime/src/render/gpu', 'upstream/runtime/runtime/include',
-              'native', 'upstream/runtime/engine/vulkan/include'),
+              'native', 'upstream/runtime/core/engine/vulkan/include'),
     flags=('-O2', *WARNINGS), sanitize_env='AT1_UI_SANITIZE', timeout=60,
 ).fixture()
 

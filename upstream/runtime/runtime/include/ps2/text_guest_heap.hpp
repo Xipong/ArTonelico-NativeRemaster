@@ -1,5 +1,5 @@
 #pragma once
-#include "cpu.hpp"
+#include "ps2/cpu.hpp"
 #include <cstdint>
 #include <span>
 #include <string>

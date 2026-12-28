@@ -92,6 +92,22 @@ def checkout_source(repository: Path, revision: str, checkout: Path) -> None:
     subprocess.run(['git', '-C', checkout, 'sparse-checkout', 'set', '--no-cone', '--stdin'],
                    input=SOURCE_CHECKOUT, check=True)
     git('checkout', '--quiet', '--detach', revision, cwd=checkout)
+    checkout_core(repository, revision, checkout)
+
+
+def checkout_core(repository: Path, revision: str, checkout: Path) -> None:
+    """Populate a fresh worktree's core from the local gitlink revision, offline."""
+    relative = 'upstream/runtime/core'
+    pin = git('ls-tree', revision, '--', relative, cwd=checkout).decode().split()
+    if pin and pin[0] == '160000':
+        core = repository / relative
+        if not (core / '.git').exists():
+            raise ValueError('initialize PS2NativeRuntime in the source checkout')
+        destination = checkout / relative
+        git('init', '--quiet', destination, cwd=checkout)
+        git('config', '--local', 'core.autocrlf', 'false', cwd=destination)
+        git('fetch', '--quiet', '--no-tags', '--depth=1', '--', core, pin[2], cwd=destination)
+        git('checkout', '--quiet', '--detach', pin[2], cwd=destination)
 
 
 def make_source(revision: str, destination: Path) -> dict:

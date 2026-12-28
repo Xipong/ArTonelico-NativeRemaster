@@ -13,10 +13,12 @@ import subprocess
 import numpy as np
 from PIL import Image
 
+from native_fixture_build import runtime_core
 from vulkan_test_support import COMPILER, VULKAN, require_windows_fixture, sha, windows_env, winpath
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNTIME = ROOT / 'upstream/runtime/runtime'
+CORE = runtime_core()
 
 
 def main():
@@ -29,9 +31,9 @@ def main():
     private_launch = ROOT / 'tools/windows_private_launch.ps1'
     files = [renderer / 'present_capture.hpp', *sorted((renderer / 'display').glob('*.cpp')),
              *sorted((renderer / 'display').glob('*.hpp'))]
-    files += sorted((ROOT / 'upstream/runtime/engine/vulkan/shaders').glob('blit*'))
-    files += [RUNTIME / 'include/ps2/native_video.hpp', RUNTIME / 'include/ps2/presentation_blit.hpp',
-              RUNTIME / 'include/ps2/os.hpp',
+    files += sorted((CORE / 'engine/vulkan/shaders').glob('blit*'))
+    files += [RUNTIME / 'include/ps2/native_video.hpp', CORE / 'runtime/include/ps2/presentation_blit.hpp',
+              CORE / 'runtime/include/ps2/os.hpp',
               ROOT / 'native/at1_camera_projection.hpp', VULKAN / 'include/at1/vulkan.h',
               VULKAN / 'lib/at1_vulkan.dll', VULKAN / 'lib/libat1_vulkan.dll.a',
               fixture, Path(__file__), private_launch]
@@ -39,7 +41,8 @@ def main():
     env = windows_env(obj)
     subprocess.run([str(COMPILER), '-std=c++20', '-O2', '-static-libgcc', '-static-libstdc++',
                     '-Wall', '-Wextra', '-Werror', '-I' + winpath(RUNTIME / 'src'), '-I' + winpath(RUNTIME / 'include'),
-                    '-I' + winpath(ROOT / 'native'), '-I' + winpath(VULKAN / 'include'),
+                    '-I' + winpath(CORE / 'runtime/include'), '-I' + winpath(ROOT / 'native'),
+                    '-I' + winpath(VULKAN / 'include'),
                     winpath(fixture), winpath(VULKAN / 'lib/libat1_vulkan.dll.a'),
                     '-luser32', '-o', winpath(binary)], check=True, env=env, timeout=120)
     def win(path):

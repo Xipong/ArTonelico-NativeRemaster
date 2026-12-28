@@ -31,7 +31,7 @@ def glyph_cache(tmp_path_factory):
         oracle += author_pair(glyph.body, name, units[u], native[u], lo, hi)
     oracle += author(glyph.body, 'retail_setup', units['008F'], 0x33e018, 0x33e200)
     (out/'glyph_oracle.inc').write_text(oracle)
-    cop=(RUNTIME / 'src/cop.cpp').read_text()
+    cop=(RUNTIME.parent / 'core/runtime/src/cop.cpp').read_text()
     (out/'glyph_cop.inc').write_text('namespace ps2 { unsigned g_vi24{};\n'+
         cop[cop.index('std::uint32_t cfc2('):cop.index('bool vu0_busy(')]+'\n}\n')
     binary = build_texture_probe(out / 'glyph-cache', 'glyph_cache', no_pie=True,

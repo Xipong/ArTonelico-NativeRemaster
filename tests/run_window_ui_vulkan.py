@@ -20,7 +20,7 @@ import sys
 
 from vulkan_fixture import HEADERS, ROOT, library_path
 
-SHADER_ROOT=ROOT/'upstream/runtime/engine/vulkan'
+SHADER_ROOT=ROOT/'upstream/runtime/core/engine/vulkan'
 SHADER_SOURCES=[SHADER_ROOT/'shaders'/name for name in
                 ('window_ui.vert','window_ui.frag','window_ui_common.glsl')] + [SHADER_ROOT/'build.rs']
 PROBE_SOURCES = [ROOT/'tests/window_ui_vulkan.cpp', ROOT/'tests/vulkan_offscreen.hpp',

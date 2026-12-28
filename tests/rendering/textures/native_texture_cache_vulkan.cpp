@@ -12,9 +12,15 @@ static std::uint64_t release_calls{};
 static bool fail_allocation{},fail_upload{};
 static bool fail_texture_upload{},fail_mip_upload{},fail_buffer_promotion{};
 // The decoder must produce the same integer pixels on devices without BC.
-static bool disable_bc{};
+static bool disable_bc{},disable_af{},disable_mips{};
+extern "C" At1VkSampler __real_at1VkDeviceCreateSampler(At1VkDevice,const At1VkSamplerDescriptor *);
+extern "C" At1VkSampler __wrap_at1VkDeviceCreateSampler(At1VkDevice device,const At1VkSamplerDescriptor *desc) {
+    if(disable_mips && desc && desc->mipmapFilter==At1VkMipmapFilterMode_Linear)return nullptr;
+    return __real_at1VkDeviceCreateSampler(device,desc);
+}
 extern "C" At1VkBool __real_at1VkDeviceHasFeature(At1VkDevice,At1VkFeatureName);
 extern "C" At1VkBool __wrap_at1VkDeviceHasFeature(At1VkDevice device,At1VkFeatureName feature) {
+    if(disable_af && feature==At1VkFeatureName_SamplerAnisotropy)return false;
     if(disable_bc && feature==At1VkFeatureName_TextureCompressionBC)return false;
     return __real_at1VkDeviceHasFeature(device,feature);
 }
@@ -91,7 +97,12 @@ struct Fixture {
     vulkan_test::Gpu gpu{"vulkan-cpu"};
     source::Registry images;
     hw::TextureDecoder decoder;
-    Fixture() {require(decoder.init(gpu.device.get()),"initialize decoder");}
+    enum class Filtering { automatic,level_zero };
+    explicit Fixture(Filtering profile=Filtering::automatic) {
+        disable_mips=profile==Filtering::level_zero;
+        require(decoder.init(gpu.device.get()),"initialize decoder");
+        disable_mips=false;
+    }
     // End each ordinary test consumer explicitly. Cancellation cases own
     // their recording directly so they can abandon it before submission.
     template<class Record> auto submit(Record record) {
@@ -159,6 +170,45 @@ struct Fixture {
             draws[i]=sample_replacement(replacement(2048,2048,0x80010000u+i),false);
     }
 };
+
+void generated_mips() {
+    Fixture f;
+    // The last texel belongs to a 3x3 box, the first to a 2x3 box.
+    std::vector<std::uint32_t> input(15);
+    input.front()=0x6030180cu;
+    input.back()=0x905a2d09u;
+    source::Texture view;
+    view.width=5;view.height=3;
+    view.images[0]=f.images.upload({1},{5,3,0},{reinterpret_cast<const std::uint8_t *>(input.data()),60});
+    auto recipe=f.decoder.prepare(view);
+    require(!recipe->texture && uploaded_bytes==0,"mip generation waits for a sampled image");
+    const auto texture=f.upload(recipe);
+    require(at1VkTextureGetMipLevelCount(texture)==3 && uploaded_bytes==72 && recipe->bytes==72,
+            "all odd-sized RGBA levels must be resident and charged");
+    require(pixels(f.gpu,texture)==input &&
+            pixels(f.gpu,texture,1)==std::vector<std::uint32_t>{0x10080402u,0x100a0501u} &&
+            pixels(f.gpu,texture,2)==std::vector<std::uint32_t>{0x10090502u},
+            "odd borders and rounded RGBA bytes survive every mip");
+    auto replacement=f.replacement(5,3,0);
+    replacement->blocks=input;
+    auto buffer=f.sample_rgb(5,3,replacement->blocks);
+    const auto before=uploaded_bytes;
+    auto sampled=f.sample_replacement(replacement,false);
+    require(sampled==buffer && !sampled->rgb_words && sampled->texture &&
+            sampled->bytes==72 && uploaded_bytes==before+12 &&
+            pixels(f.gpu,sampled->texture)==input &&
+            pixels(f.gpu,sampled->texture,2)==pixels(f.gpu,texture,2),
+            "RGB promotion reuses the base, stages only lower mips and charges the full image");
+    require(f.sample_rgb(5,3,replacement->blocks)==sampled && uploaded_bytes==before+12,
+            "the promoted texture also serves later RGB consumers");
+    auto authored=f.native(2,8,8,0x80553311);
+    authored.levels=2;
+    authored.images[1]=f.native(3,4,4,0x80446688).images[0];
+    const auto saved=f.sample(authored);
+    require(at1VkTextureGetMipLevelCount(saved->texture)==2 &&
+            pixels(f.gpu,saved->texture,1)==std::vector<std::uint32_t>(16,0x80446688),
+            "an authored lower mip remains byte exact without a generated suffix");
+}
 
 void retained_preparations() {
     Fixture f;
@@ -290,7 +340,7 @@ void preparation_cancellation() {
     require(f.decoder.prepare(input)==draw && f.decoder.preparation_work().retained_recipe_bytes==0,
         "a source lookup after failed upload reinstated CPU retention");
     require(pixels(f.gpu,f.upload(draw))==reference &&
-            f.decoder.preparation_work().expanded_texels==expanded && uploaded_bytes==uploaded+256,
+            f.decoder.preparation_work().expanded_texels==expanded && uploaded_bytes==uploaded+340,
         "upload retry repeated expansion or changed retained source pixels");
     std::weak_ptr<hw::DecodedTexture> promoted=draw;
     draw.reset();input={};f.images.release({1});
@@ -315,7 +365,7 @@ std::vector<std::uint32_t> sampled_pixels(Fixture &f,const std::shared_ptr<hw::D
 // image must remain usable by the ordinary source recorder after all authors
 // and that private recording stream have gone away.
 void cancelled_admission(unsigned kind) {
-    Fixture f;
+    Fixture f(kind==4 ? Fixture::Filtering::level_zero : Fixture::Filtering::automatic);
     constexpr std::uint32_t color=0x80446688u,lower=0x80a1b2c3u;
     std::shared_ptr<hw::DecodedTexture> value;
     unsigned levels=1;
@@ -337,7 +387,7 @@ void cancelled_admission(unsigned kind) {
     } else {
         auto source=f.replacement(8,8,color);
         value=f.decoder.prepare_replacement(source,false);
-        if(kind==4) {
+        if(kind>=4) {
             require(f.sample_rgb(8,8,source->blocks)==value && value->rgb_words,
                 "RGB publication shares the pending sampled recipe");
         }
@@ -364,9 +414,11 @@ void cancelled_admission(unsigned kind) {
     }
     require(allocation_calls==allocations+(kind==1 ? 0 : 1),
         "cancellation preserves a single fresh or recycled sampled allocation");
-    if(kind<3)require(uploaded_bytes==bytes+256+(levels==2 ? 64 : 0),
+    if(kind<3)require(uploaded_bytes==bytes+(levels==2 ? 320 : 340),
         "native initialization uploads each authored mip exactly once");
-    if(kind==3)require(uploaded_bytes==bytes+256,"HD initialization uploads once");
+    if(kind==3)require(uploaded_bytes==bytes+340,"HD initialization uploads its full chain once");
+    if(kind==5)require(uploaded_bytes==bytes+84 && value->bytes==340,
+        "cancelled RGB promotion retains a full chain with one staged suffix");
     bool rejected=false;
     try {f.decoder.image(value,nullptr);} catch(const std::logic_error &) {rejected=true;}
     require(rejected,"a missing recorder cannot consume a pending initialization");
@@ -377,6 +429,8 @@ void cancelled_admission(unsigned kind) {
     const auto uploaded=uploaded_bytes,allocated=allocation_calls;
     require(sampled_pixels(f,value)==std::vector<std::uint32_t>(64,color),
         "ordinary source consumer executes the cancelled visual image initialization");
+    if(kind==5)require(sampled_pixels(f,value,3)==std::vector<std::uint32_t>(1,color),
+        "cancelled RGB promotion keeps its generated suffix after the source expires");
     if(levels==2)require(sampled_pixels(f,value,1)==std::vector<std::uint32_t>(16,lower),
         "cancelled visual image preserves every authored mip");
     require(sampled_pixels(f,value)==std::vector<std::uint32_t>(64,color) &&
@@ -385,7 +439,7 @@ void cancelled_admission(unsigned kind) {
 }
 
 void admission_retry(unsigned kind) {
-    Fixture f;
+    Fixture f(kind==3 ? Fixture::Filtering::automatic : Fixture::Filtering::level_zero);
     constexpr std::uint32_t color=0x80553311u;
     std::shared_ptr<hw::DecodedTexture> value;
     if(kind==0) {
@@ -394,9 +448,10 @@ void admission_retry(unsigned kind) {
     } else {
         auto replacement=f.replacement(8,8,color);
         value=f.decoder.prepare_replacement(replacement,false);
-        if(kind==2) {
+        if(kind>=2) {
             require(f.sample_rgb(8,8,replacement->blocks)==value,"share RGB retry recipe");
-            fail_buffer_promotion=true;
+            if(kind==2)fail_buffer_promotion=true;
+            else fail_texture_upload=true;
         } else fail_texture_upload=true;
     }
     auto rgb=value->rgb_words;
@@ -409,14 +464,19 @@ void admission_retry(unsigned kind) {
         try {f.decoder.image(value,cancelled.get());} catch(const std::runtime_error &) {failed=true;}
         require(failed && !value->texture && value->upload && value->rgb_words==rgb,
             "failed image admission retains its complete CPU or RGB recipe for retry");
+        if(kind==3)require(f.decoder.cache_usage().bytes==256,
+            "a failed mip upload keeps only the original RGB charge");
         f.decoder.image(value,cancelled.get());
     }
+    if(kind==3)require(f.decoder.cache_usage().bytes==340 &&
+            sampled_pixels(f,value,3)==std::vector<std::uint32_t>(1,color),
+            "retry replaces the RGB charge and initializes every mip");
     require(sampled_pixels(f,value)==std::vector<std::uint32_t>(64,color),
         "retry publishes the original immutable pixels across cancelled recording ownership");
 }
 
 void deferred_sampling() {
-    Fixture f;
+    Fixture f(Fixture::Filtering::level_zero);
     constexpr auto color=0x80446688u;
     const auto uploads=uploaded_bytes,allocations=allocation_calls;
     auto view=f.native(1,8,8,color);
@@ -458,7 +518,7 @@ void deferred_sampling() {
 }
 
 void retained_texture_program() {
-    Fixture f;
+    Fixture f(Fixture::Filtering::level_zero);
     constexpr unsigned width=257,height=129;
     std::vector<std::uint8_t> indices(std::size_t(width)*height);
     for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
@@ -807,7 +867,7 @@ void alpha_bounds() {
             exact->upload && exact->upload->levels[0].words.data() == bc3->blocks.data(),
             "a culled BC3 material must classify odd edges without allocating expanded pixels");
     bc3.reset();
-    fail_texture_upload=true;
+    fail_mip_upload=true;
     {
         Encoder commands(at1VkBeginEncoding(f.gpu.device.get()));
         bool failed=false;
@@ -819,7 +879,7 @@ void alpha_bounds() {
 }
 
 void bc_admission() {
-    Fixture f;
+    Fixture f(Fixture::Filtering::level_zero);
     const bool native_bc=at1VkDeviceHasFeature(f.gpu.device.get(),At1VkFeatureName_TextureCompressionBC);
     const std::array formats{At1VkTextureFormat_BC1RGBAUnorm,At1VkTextureFormat_BC2RGBAUnorm,
                              At1VkTextureFormat_BC3RGBAUnorm};
@@ -1033,13 +1093,16 @@ static void decoder_eviction() {
 int main(int argc,char **argv) {
     if(argc!=2)return 2;
     const std::string_view test=argv[1];
-    if(test=="native-leases")native_leases();
+    if(test=="generated-mips" || test=="mips-without-af") {
+        disable_af=test=="mips-without-af";
+        generated_mips();
+    } else if(test=="native-leases")native_leases();
     else if(test=="cancelled-native")cancelled_admission(0);
     else if(test=="cancelled-recycled")cancelled_admission(1);
     else if(test=="cancelled-mips")cancelled_admission(2);
     else if(test=="cancelled-hd")cancelled_admission(3);
-    else if(test=="cancelled-rgb")cancelled_admission(4);
-    else if(test=="admission-retry"){admission_retry(0);admission_retry(1);admission_retry(2);}
+    else if(test=="cancelled-rgb"){cancelled_admission(4);cancelled_admission(5);}
+    else if(test=="admission-retry"){admission_retry(0);admission_retry(1);admission_retry(2);admission_retry(3);}
     else if(test=="deferred-sampling")deferred_sampling();
     else if(test=="texture-program")retained_texture_program();
     else if(test=="prepared-frames")retained_preparations();

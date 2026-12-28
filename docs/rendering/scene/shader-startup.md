@@ -4,7 +4,7 @@
 shader/layout declarations, descriptor admission и состояние command buffer
 с их временем жизни, счётчиками и воспроизводимыми проверками.
 
-[display/device.cpp](../../../upstream/runtime/runtime/src/render/gpu/display/device.cpp) выбирает устройство и поверхность. Требования Vulkan и расширения описаны в [сборке](../../../SOURCE-BUILD.md#сборка-vulkan-renderer), точный допуск находится в [device.rs](../../../upstream/runtime/engine/vulkan/src/device.rs). PS2_GPU_LOW_POWER запрашивает энергоэффективный адаптер. AT1_TEST_SOFTWARE_ADAPTER разрешает CPU-адаптер в headless fixtures.
+[display/device.cpp](../../../upstream/runtime/runtime/src/render/gpu/display/device.cpp) выбирает устройство и поверхность. Требования Vulkan и расширения описаны в [сборке](../../../SOURCE-BUILD.md#сборка-vulkan-renderer), точный допуск находится в [device.rs](../../../upstream/runtime/core/engine/vulkan/src/device.rs). PS2_GPU_LOW_POWER запрашивает энергоэффективный адаптер. AT1_TEST_SOFTWARE_ADAPTER разрешает CPU-адаптер в headless fixtures.
 
 ## Загрузка до первого кадра
 
@@ -24,8 +24,8 @@ python tools/compare_visual_timing.py --boot --before before.log --after after.l
 |---|---|
 | Установка и RPK | [Layout::open](../../../native/at1_game_data_layout.cpp) проверяет закреплённые пути и каждый файл. Windows переиспользует до 32 открытых каталогов. Независимые проверки RPK используют четыре lane для локального диска и восемь для UNC. Публикация ждёт все результаты и сохраняет порядок ошибок. Журнал [game-data] RPK admission включает весь допуск |
 | ELF и строки | [Host](../../../upstream/runtime/host/main.cpp) проверяет ELF и перевод до boot. Публикация текста не предшествует load_elf. Повторный EVD использует хеш только после побайтовой сверки, диапазоны реплик проверяются отдельно |
-| Текстуры локализации | До выбора адаптера начинается чтение. Рендерер ждёт готовность перед допуском потребителей. [DDS-ридер](../../../upstream/runtime/runtime/src/render/gpu/at1_dds_file.hpp) читает базовый уровень прямо в его буфер. PLAYER использует locale.at1dds (AT1DDS01) с одним открытым файлом. Экспорт сверяет справочник и SHA-256 членов. Отдельные DDS остаются входом авторинга |
-| Шейдеры | Cargo компилирует GLSL, оптимизирует SPIR-V, запускает spirv-val и сверяет descriptor metadata. Готовые программы встраиваются в библиотеку. Maintenance5 допускает inline SPIR-V, остальные устройства используют переиспользуемые VkShaderModule. [Создание pipeline](../../../upstream/runtime/engine/vulkan/src/pipeline.rs) |
+| Текстуры локализации | До выбора адаптера начинается чтение. Рендерер ждёт готовность перед допуском потребителей. [DDS-ридер](../../../upstream/runtime/core/runtime/src/render/gpu/at1_dds_file.hpp) читает базовый уровень прямо в его буфер. PLAYER использует locale.at1dds (AT1DDS01) с одним открытым файлом. Экспорт сверяет справочник и SHA-256 членов. Отдельные DDS остаются входом авторинга |
+| Шейдеры | Cargo компилирует GLSL, оптимизирует SPIR-V, запускает spirv-val и сверяет descriptor metadata. Готовые программы встраиваются в библиотеку. Maintenance5 допускает inline SPIR-V, остальные устройства используют переиспользуемые VkShaderModule. [Создание pipeline](../../../upstream/runtime/core/engine/vulkan/src/pipeline.rs) |
 
 ### Программы Vulkan и значения материалов
 
@@ -50,7 +50,7 @@ AT1_VK_PIPELINE_CACHE выбирает работу с native-vulkan-pipeline-ca
 | persist (по умолчанию) | Загружает совместимый кэш | Записывает новый кэш |
 | off | Кэш отключён | Кэш отключён |
 
-[Файл PLAYER](../../../upstream/runtime/runtime/src/render/gpu/vulkan_pipeline_cache.hpp) проверяет версию, длину и SHA-256, [драйверный blob](../../../upstream/runtime/engine/vulkan/src/pipeline_cache.rs) связан с устройством и версией драйвера. При повреждении или несовместимости запуск использует пустой кэш. AT1_VK_GPU_PROFILE=1 отключает этот кэш.
+[Файл PLAYER](../../../upstream/runtime/core/runtime/src/render/gpu/vulkan_pipeline_cache.hpp) проверяет версию, длину и SHA-256, [драйверный blob](../../../upstream/runtime/core/engine/vulkan/src/pipeline_cache.rs) связан с устройством и версией драйвера. При повреждении или несовместимости запуск использует пустой кэш. AT1_VK_GPU_PROFILE=1 отключает этот кэш.
 
 Для A/B используйте один EXE и одинаковые настройки. Сейте кэш через record, копируйте его только в профили replay. Снимите read_ms, verified_bytes, initial_blob_bytes, create_ms, [native-programs] и первое успешное изображение. Эти поля показывают загрузку и передачу blob. Попадания отдельных pipeline измеряет драйвер. Состояние внутреннего кэша драйвера учитывайте отдельно.
 

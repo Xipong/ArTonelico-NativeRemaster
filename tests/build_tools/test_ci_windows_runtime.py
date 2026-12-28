@@ -135,7 +135,7 @@ class CIWorkspaceIntegration(unittest.TestCase):
             write(src/'native/port_launcher.cpp','int launcher;\n')
             header = 'native/stb_truetype.h'
             (src/header).write_bytes((ROOT/header).read_bytes())
-            write(src/'upstream/runtime/engine/vulkan/Cargo.lock','Vulkan lock fixture')
+            write(src/'upstream/runtime/core/engine/vulkan/Cargo.lock','Vulkan lock fixture')
             write(root/'vulkan.a','Vulkan archive fixture')
             write(src/'licenses/project.txt','project license')
             subprocess.run(['git','init','-q',src],check=True)

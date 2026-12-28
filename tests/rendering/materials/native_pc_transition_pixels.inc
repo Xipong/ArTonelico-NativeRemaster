@@ -79,7 +79,7 @@ void unpainted_images() {
         const auto visible=read(encode(),SC.target().gen->color,SC.target().gen->depth);
         measure_sampled_images=false;
         oracle(visible,std::span(&leaf,1),format,"late visibility promotes the selected image");
-        const auto expected_bytes=std::uint64_t(hd ? 16u : 4u)*sizeof(unsigned);
+        const auto expected_bytes=hd ? rgba_4x4_bytes : rgba_2x2_bytes;
         need(sampled_image_allocations<=1 && sampled_image_upload_bytes==expected_bytes && prepared->texture,
             "first visible consumer uploads exactly one selected image");
         std::printf("World sampled image admission: format=%u hd=%u hidden_allocations=0 hidden_bytes=0 visible_allocations=%llu visible_bytes=%llu\n",
@@ -140,10 +140,10 @@ void constant_images() {
         measure_sampled_images=false;
         oracle(general,std::span(&leaf,1),format,"general consumer promotes the same constant image");
         need(general==constant && prepared->texture && sampled_image_allocations<=1 &&
-            sampled_image_upload_bytes==sizeof leaf.texels,
+            sampled_image_upload_bytes==rgba_2x2_bytes,
             "real sampler uploads the selected pixels once after a texture-free consumer");
         std::printf("World constant image admission: format=%u constant_image_bytes=%u sampler_bytes=%llu\n",
-            format,constant_route ? 0u : unsigned(sizeof leaf.texels),
+            format,constant_route ? 0u : unsigned(rgba_2x2_bytes),
             static_cast<unsigned long long>(sampled_image_upload_bytes));
     }
 }
@@ -196,7 +196,7 @@ void retired_selection() {
         record(newer,changed);
         record(older,original);
         measure_sampled_images=false;
-        need(sampled_image_allocations<=2 && sampled_image_upload_bytes==2*16*sizeof(unsigned),
+        need(sampled_image_allocations<=2 && sampled_image_upload_bytes==2*rgba_4x4_bytes,
             "each retained selection uploads exactly its own image on its first consumer");
     }
 }

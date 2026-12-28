@@ -16,6 +16,7 @@
 #include <type_traits>
 #include <vector>
 #include "at1/visual_scene.hpp"
+#include "at1/vulkan_effect.hpp"
 #include "visual_publication.hpp"
 #include "at1_hud_source.hpp"
 #include "at1_native_capture.hpp"

@@ -8,6 +8,7 @@ At1VkTexture scheduled_drawable{};
 std::atomic<bool> hold_scheduled_acquire{};
 std::atomic<At1VkSurfaceGetCurrentTextureStatus> scheduled_acquire_status{At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal};
 unsigned scheduled_surfaces{};
+unsigned synthetic_display{}; // Stable identity for the headless X11 target.
 At1VkTexture retained_drawable{};
 std::uint64_t retained_tag{},pending_tag{};
 std::vector<unsigned> retained_pass_pixels;
@@ -146,7 +147,7 @@ static void source_raster_upload_retry() {
 
 void scheduled_picture_pixels() {
     using namespace ::at1::display_resources;
-    WindowTarget target{WindowTarget::X11,nullptr,1,nullptr,80,60};
+    WindowTarget target{WindowTarget::X11,&synthetic_display,1,nullptr,80,60};
     ::ps2::os::set_env("PS2_PRESENT_MODE","mailbox");
     need(prepare_surface(target) && attach_surface(target),"attach synthetic WSI to the Vulkan renderer");
     need(::ps2::window_present_mode()==0,"FIFO-only startup must expose Auto");

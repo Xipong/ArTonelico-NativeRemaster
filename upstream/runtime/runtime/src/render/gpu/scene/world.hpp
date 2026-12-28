@@ -530,6 +530,9 @@ struct WorldMaterial {
     // publication and exact material proofs keep only the CPU words above.
     SceneBuffer buffer;
     std::uint32_t setup_words{};
+    // A fade can change coverage while an older draw still reads its setup.
+    SceneBuffer mip_buffer;
+    std::uint32_t mip_words{};
     // Source-pixel constants are only bound for this exact decoded lease.
     SceneBuffer uniform_texel_buffer;
     std::uint32_t uniform_texel_words{};
@@ -542,6 +545,7 @@ struct WorldMaterial {
     struct Routes {
         bool resolved{};
         bool stock_level_zero{};
+        bool whole_image{};
         bool repeat_texture{};  // stock decoded view addressed by repeating ST/Q
         bool repeat_modulate{}; // stock owner half of repeat_modulate_material
         bool repeat_over{};     // signed source-over over repeat_texture

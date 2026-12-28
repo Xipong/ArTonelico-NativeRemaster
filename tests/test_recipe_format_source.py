@@ -239,7 +239,7 @@ def main():
     exe = out / 'recipe-format'
     core_sources = ('at1_font_raster.cpp','at1_name_text.cpp','at1_story_controls.cpp')
     subprocess.run([cxx, '-std=c++20', '-O0', '-ferror-limit=4', '-I'+str(GENERATED), '-I'+str(out),
-                    '-I'+str(PROJECT/'upstream/runtime/runtime/include'), '-I'+str(PROJECT/'native'), str(fixture), str(stubs),
+                    '-I'+str(PROJECT/'upstream/runtime/runtime/include'), '-I'+str(PROJECT/'upstream/runtime/core/runtime/include'), '-I'+str(PROJECT/'native'), str(fixture), str(stubs),
                     *(str(PROJECT/'native'/s) for s in core_sources), *ui_text_sources(PROJECT),
                     *(str(GENERATED/f'unit_{u}.cpp') for u in formatter_units), '-o', str(exe)], check=True)
     subprocess.run([str(exe), str(ELF), str(package_path)], check=True)

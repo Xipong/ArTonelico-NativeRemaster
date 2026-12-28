@@ -17,12 +17,11 @@ import shutil
 import subprocess
 import sys
 import time
-import tarfile
-import io
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = Path('tests/rendering/presentation/run_native_motion_prefix_vulkan.py')
 sys.path.insert(0, str(ROOT / 'tools'))
+from native_benchmark_snapshot import extract_sources, renderer_manifest, runtime_root
 from build_vulkan import fixture_library_digest
 from battle_benchmark_report import (frame_rows, batch_rows, timing_values, summarize,
                                      summarize_report, summary_markdown, matched_timing_signals)
@@ -213,22 +212,20 @@ def main():
     for revision in revisions:
         source = out / revision[:12]
         source.mkdir()
-        archive = git('archive', '--format=tar', revision, 'native', 'upstream/runtime', 'tools/windows_toolchain.py')
-        report['sources'][revision] = digest(archive)
-        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-            tar.extractall(source, filter='data')
+        report['sources'][revision] = extract_sources(
+            ROOT, revision, source, 'native', 'upstream/runtime', 'tools/windows_toolchain.py')
         shutil.copytree(harness, source / 'tests')
         obj = source / 'obj'
         obj.mkdir(mode=0o700)
         sdk = sdks[revision]
         library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
         receipt = json.loads((sdk / 'build-receipt.json').read_text())
-        manifest = {p.relative_to(source).as_posix(): digest(p.read_bytes())
-                    for p in (source / 'upstream/runtime/engine/vulkan').rglob('*') if p.is_file()}
+        manifest = renderer_manifest(source)
         report['vulkan_sha256'][revision] = fixture_library_digest(sdk, library.name, receipt)
         if manifest != receipt['sources']:
             raise ValueError(f'Vulkan SDK {sdk} does not match source revision {revision}')
-        build_env = env | {'AGENT_OBJ_DIR': str(obj), 'AT1_LINUX_VULKAN_ROOT': str(sdk)}
+        build_env = env | {'AGENT_OBJ_DIR': str(obj), 'AT1_LINUX_VULKAN_ROOT': str(sdk),
+                           'PS2_RUNTIME_ROOT': str(runtime_root(source))}
         stage('build', revision, None,
               ['python3', str(source / RUNNER), '--optimize', '--pc-material-only', '--build-only'],
               cwd=source, env=build_env, log=source / 'build.log', timeout=600)

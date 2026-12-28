@@ -17,7 +17,7 @@ publications = NativeProgram(
     ('tests/rendering/resources/world_retirement_publications_cpu.cpp',
      'upstream/runtime/runtime/src/render/gpu/scene/world_source.cpp'),
     includes=('upstream/runtime/runtime/src', 'upstream/runtime/runtime/include', 'native',
-              'upstream/runtime/engine/include', 'upstream/runtime/engine/vulkan/include'),
+              'upstream/runtime/engine/include', 'upstream/runtime/core/engine/vulkan/include'),
     flags=('-O0', *WARNINGS, '-Wno-missing-field-initializers', '-ffunction-sections', '-fdata-sections', '-pthread'),
     link=('-Wl,--gc-sections',), sanitize_env='AT1_UI_SANITIZE', timeout=120,
 ).fixture()
@@ -31,7 +31,7 @@ visual_owners = NativeProgram(
     ('tests/rendering/resources/visual_owner_retirement_cpu.cpp',
      'upstream/runtime/runtime/src/render/queue.cpp'),
     includes=('upstream/runtime/runtime/src', 'upstream/runtime/runtime/include', 'native',
-              'upstream/runtime/engine/include', 'upstream/runtime/engine/vulkan/include'),
+              'upstream/runtime/engine/include', 'upstream/runtime/core/engine/vulkan/include'),
     flags=('-O0', *WARNINGS, '-Wno-missing-field-initializers', '-ffunction-sections', '-fdata-sections', '-pthread'),
     link=('-Wl,--gc-sections',), sanitize_env='AT1_UI_SANITIZE', timeout=120,
 ).fixture()

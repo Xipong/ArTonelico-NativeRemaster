@@ -23,7 +23,7 @@
 #include "../upstream/runtime/host/presentation.hpp"
 #include "at1_battle_text.hpp"
 #include "at1_font_profiles.hpp"
-#include "../upstream/runtime/runtime/src/render/gpu/at1_dds_file.hpp"
+#include "at1_dds_file.hpp"
 #include "at1_resource_selection.hpp"
 #include "../upstream/runtime/runtime/include/ps2/scripted_input.hpp"
 

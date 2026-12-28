@@ -60,6 +60,10 @@ def source_files(runtime: Path) -> list[str]:
     raw = subprocess.check_output(['git', '-C', str(runtime), 'ls-files', '-z',
                                    '--cached', '--others', '--exclude-standard', '--', '.'])
     names = [os.fsdecode(name) for name in raw.split(b'\0') if name]
+    if 'core' in names and (runtime / 'core').is_dir():
+        # Include the resolved gitlink and verify its pinned source inventory.
+        from source_tree_binding import capture
+        return list(capture(runtime)['files'])
     return [name for name in names if os.path.lexists(runtime / name)]
 
 

@@ -1,5 +1,6 @@
 // World coverage, material proofs and sampled draw parameters.
 #include "world_material.hpp"
+#include "source.hpp"
 #include "../texture_coverage.hpp"
 
 namespace ps2::renderer::gpu::hw {
@@ -250,8 +251,8 @@ bool can_use_stock_level_zero(const WorldMaterial &material) {
     if (!(words[0]&2u)) return true; // untextured color never enters the sampler
     if (!material.native_image || material.replacement || words[raster_word::mip_policy] ||
         (words[raster_word::source_flags]&surface_sampling_charts)) return false;
-    // The native anisotropic footprint is only enabled for direct color.
-    // Indexed atlases retain their authored bilinear taps at every scale.
+    // Unmarked decoded views can use the stock address program. The
+    // draw may still admit a full-image footprint after its opacity proof.
     const auto format=words[14];
     const bool direct=format==PSMCT32 || format==PSMCT24 || format==PSMCT16 || format==PSMCT16S;
     return !direct || words[raster_word::source_flags]!=1048576u || !(words[0]&16384u);
@@ -445,6 +446,11 @@ void resolve_world_texture(const WorldInstance &node) {
         // Material and reuse proofs consume immutable opacity, not a GPU
         // image. Only an admitted raster reader promotes the prepared view.
         material.texture=native_texture_decoder.prepare(*material.native_image);
+        material.routes.whole_image=native_texture_decoder.mip_filtering() &&
+            !material.atlas_taps && !material.qmap_chart &&
+            whole_image_filter(material.setup.data(),*material.native_image) &&
+            (!(material.setup[0]&texture_coverage::filter_padding) ||
+             !texture_coverage::may_have_fringe(material.texture->alpha));
         // The single-pass repeat program uses a hardware linear sample.
         // A mixed silhouette needs the exact four taps. Keep the ordered
         // repeat programs, which already read them for the alpha test.

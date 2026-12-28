@@ -140,6 +140,18 @@ bool scene_replacement_payload(const SceneReplacement &replacement);
 
 inline constexpr unsigned kSurfaceOnlySource=2097152u;
 
+// Pixel ownership is independent of the historical direct-color marker.
+// The decoder resolves both CLUT and TEXA before generating RGBA mips.
+inline bool whole_image_filter(const std::uint32_t *s,const native_image::Texture &image) {
+    constexpr unsigned linear=2u|16384u,actor_filter=1u<<17;
+    if((s[0]&(linear|actor_filter))!=linear || (s[0]&(8u|1024u))==(8u|1024u) ||
+       s[raster_word::source_flags] || s[raster_word::mip_policy] || (s[7]&0x0a000000u))return false;
+    if(!(s[14]<=2 || s[14]==PSMCT16S || scene_indexed_psm(s[14])))return false;
+    const auto tw=s[15]&255u,th=s[15]>>8;
+    return image.levels==1 && tw<=11 && th<=11 && (tw || th) &&
+        image.width==(1u<<tw) && image.height==(1u<<th);
+}
+
 bool scene_material_af(const std::uint32_t *s, const ScenePrimitive &r,
                        std::span<const std::uint32_t> replacement);
 

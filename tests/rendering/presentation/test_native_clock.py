@@ -3,12 +3,13 @@ from pathlib import Path
 
 import pytest
 
-from native_fixture_build import NativeProgram, ROOT, SANITIZERS, SECTIONS, run_native
+from native_fixture_build import NativeProgram, ROOT, SANITIZERS, SECTIONS, run_native, runtime_core
 
 RUNTIME = Path('upstream/runtime')
 clock_fixture = NativeProgram(
     (Path(__file__).with_name('native_clock.cpp'), 'tests/ee_hotload_stubs.cpp', 'native/at1_native_controller.cpp',
-     *(RUNTIME / f'runtime/src/{name}.cpp' for name in ('hw', 'system', 'dispatch', 'os', 'graphics_sync'))),
+     *(RUNTIME / f'runtime/src/{name}.cpp' for name in ('hw', 'system', 'graphics_sync')),
+     *(runtime_core() / f'runtime/src/{name}.cpp' for name in ('dispatch', 'os', 'ee_interrupts'))),
     includes=(RUNTIME / 'host', RUNTIME / 'runtime/include', 'native', RUNTIME / 'runtime/src', RUNTIME / 'engine/include'),
     flags=('-O0', *SECTIONS, *SANITIZERS, '-include', ROOT / 'tests/ee_pending_gcc.hpp'),
     compiler='clang++', link=('-Wl,--gc-sections',), timeout=180,

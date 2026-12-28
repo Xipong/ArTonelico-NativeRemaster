@@ -90,7 +90,7 @@ class LegacyFontTests(unittest.TestCase):
         slices(generated)
         exe = out/'legacy-font'
         command(['clang++', '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
-                 '-I', PROJECT/'native', '-I', RUNTIME, '-I', GENERATED, PROJECT/'tests/ui/native_legacy_font_cpu.cpp',
+                 '-I', PROJECT/'native', '-I', RUNTIME, '-I', RUNTIME.parents[1] / 'core/runtime/include', '-I', GENERATED, PROJECT/'tests/ui/native_legacy_font_cpu.cpp',
                  PROJECT/'native/at1_story_controls.cpp', generated, '-Wl,--gc-sections', '-o', exe])
         result = command([exe, ELF, fixture])
         print(result.stdout)

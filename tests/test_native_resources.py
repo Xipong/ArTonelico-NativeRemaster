@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import unittest
+from native_fixture_build import runtime_core, core_includes
 from retail_test_inputs import private_path
 from aot_slices import dispatch_source, external_stubs, unit_source
 
@@ -90,7 +91,7 @@ def test_logical_resource_ownership_at_retail_entry(tmp_path):
                'at1_native_lzr.cpp', 'at1_native_strings.cpp', 'at1_archive_io.cpp']
     run([os.getenv('CXX', 'c++'), '-std=c++20', '-O1', '-Wno-attributes', '-mavx2',
          '-I'+str(P/'native'), '-I'+str(R/'include'), '-I'+str(R/'src'), '-I'+str(R.parent/'engine/include'),
-         '-I'+str(generated), '-I'+str(tmp_path), P/'tests/native_resources_fixture.cpp',
+         *('-I'+str(path) for path in core_includes()),'-I'+str(generated), '-I'+str(tmp_path), P/'tests/native_resources_fixture.cpp',
          *(P/'native'/name for name in sources), '-o', binary])
     placeholder = tmp_path / 'empty.fp'
     placeholder.write_bytes(bytes(producer.ROOT_SIZE))
@@ -131,7 +132,9 @@ class NativeResourcesTests(unittest.TestCase):
             sources={**product.sources, **{str(p.relative_to(P)):sha(p) for p in
                 (Path(__file__),P/'tests/native_resources_fixture.cpp')}},
             original_aot_slices=bindings,
-            runtime_headers={str(p.relative_to(R)):sha(p) for p in (R/'include/ps2').glob('*.hpp') if p.name in ('cpu.hpp','generated.hpp','memory.hpp','mmi.hpp','fpu.hpp','vu.hpp')},
+            runtime_headers={'include/ps2/memory.hpp':sha(R/'include/ps2/memory.hpp'),
+                             **{'core/runtime/include/ps2/'+name:sha(runtime_core()/'runtime/include/ps2'/name)
+                                for name in ('cpu.hpp','generated.hpp','mmi.hpp','fpu.hpp','vu.hpp')}},
             platforms={})
         shutil.copyfile(cls.obj/'native_resources_slices.hpp',cls.out/'native_resources_slices.hpp')
         cls.binaries=[]
@@ -143,14 +146,14 @@ class NativeResourcesTests(unittest.TestCase):
             raise RuntimeError('existing Clang C++20 compiler required')
         exe=cls.obj/'native-resources'
         args=[compiler,'-std=c++20','-O1','-g0','-Wno-unused-label','-Wno-unused-variable',
-            '-I'+str(P/'native'),'-I'+str(R/'include'), '-I'+str(R/'src'),'-I'+str(R.parent/'engine/include'),'-I'+str(cls.generated),'-I'+str(cls.obj),
+            '-I'+str(P/'native'),'-I'+str(R/'include'), '-I'+str(R/'src'),'-I'+str(R.parent/'engine/include'),*('-I'+str(path) for path in core_includes()),'-I'+str(cls.generated),'-I'+str(cls.obj),
             *sources,'-o',exe]
         run(args);cls.binaries.append(('linux',exe,False))
         cls.receipt['platforms']['linux']={'compiler':run([compiler,'--version']).splitlines()[0],'binary_sha256':sha(exe),'cases':{}}
         if os.environ.get('WINDOWS_CXX'):
             exe=cls.obj/'native-resources.exe';compiler=Path(os.environ['WINDOWS_CXX'])
             args=[compiler,'-std=c++20','-O1','-g0','-static','-Wno-unused-label','-Wno-unused-variable',
-                '-I'+winpath(P/'native'),'-I'+winpath(R/'include'), '-I'+winpath(R/'src'),'-I'+winpath(R.parent/'engine/include'),'-I'+winpath(cls.generated),'-I'+winpath(cls.obj),
+                '-I'+winpath(P/'native'),'-I'+winpath(R/'include'), '-I'+winpath(R/'src'),'-I'+winpath(R.parent/'engine/include'),*('-I'+winpath(path) for path in core_includes()),'-I'+winpath(cls.generated),'-I'+winpath(cls.obj),
                 *map(winpath,sources),'-o',winpath(exe)]
             run(args);cls.binaries.append(('windows',exe,True))
             cls.receipt['platforms']['windows']={'compiler':run([compiler,'--version']).splitlines()[0],'binary_sha256':sha(exe),'cases':{}}

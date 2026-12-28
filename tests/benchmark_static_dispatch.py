@@ -13,7 +13,8 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'upstream/runtime/runtime'
-DISPATCH = RUNTIME / 'src/dispatch.cpp'
+CORE = RUNTIME.parent / 'core'
+DISPATCH = CORE / 'runtime/src/dispatch.cpp'
 
 
 def main():
@@ -27,13 +28,19 @@ def main():
     baseline = work / 'baseline_dispatch.cpp'
     ref = subprocess.check_output(['git', 'rev-parse', '--verify', '--end-of-options',
                                    f'{args.baseline}^{{commit}}'], cwd=ROOT, text=True).strip()
-    baseline.write_bytes(subprocess.check_output(
-        ['git', 'show', f'{ref}:{DISPATCH.relative_to(ROOT).as_posix()}'], cwd=ROOT))
+    pin = subprocess.check_output(['git', 'ls-tree', ref, 'upstream/runtime/core'], cwd=ROOT, text=True)
+    if pin.startswith('160000 commit '):
+        baseline.write_bytes(subprocess.check_output(
+            ['git', 'show', f'{pin.split()[2]}:runtime/src/dispatch.cpp'], cwd=CORE))
+    else:
+        baseline.write_bytes(subprocess.check_output(
+            ['git', 'show', f'{ref}:upstream/runtime/runtime/src/dispatch.cpp'], cwd=ROOT))
     executables = {}
     for name, source in [('baseline', baseline), ('candidate', DISPATCH)]:
         exe = work / f'dispatch-{name}'
         subprocess.run([*compiler, '-std=c++20', '-O3', '-Wall', '-Wextra', '-Werror',
                         '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src'),
+                        '-I' + str(CORE / 'runtime/include'),
                         str(ROOT / 'tests/static_dispatch_cpu.cpp'), str(source), '-o', str(exe)],
                        check=True, timeout=90)
         executables[name] = exe

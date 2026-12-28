@@ -1,6 +1,6 @@
 #include "vulkan_offscreen.hpp"
 #include "native_pipeline_layout.hpp"
-#include "../upstream/runtime/runtime/include/ps2/presentation_blit.hpp"
+#include "ps2/presentation_blit.hpp"
 
 #include <array>
 #include <cstdint>

@@ -75,6 +75,9 @@ def _tracked(raw, *, index):
             raise ValueError('ambiguous Git source inventory')
         mode = parts[0]
         kind, oid = (parts[2], parts[1]) if index else (parts[1], parts[2])
+        if mode == '160000' and path == 'core' and kind == ('0' if index else 'commit') and GIT_OBJECT.fullmatch(oid):
+            result[path] = oid
+            continue
         if mode not in ('100644', '100755'):
             raise ValueError('source symlink/submodule/nonregular entry: ' + path)
         if kind != ('0' if index else 'blob') or not GIT_OBJECT.fullmatch(oid):
@@ -83,7 +86,7 @@ def _tracked(raw, *, index):
     return result
 
 
-def _check_filesystem(root, names):
+def _check_filesystem(root, names, *, gitlinks=()):
     """Git omits FIFOs/sockets from --others; they must not become source silently."""
     known = set(names)
     parents = {parent.as_posix() for name in names for parent in Path(name).parents
@@ -111,7 +114,7 @@ def _check_filesystem(root, names):
                    if name != '.git' and relative(name) not in inventoried]
         excluded = ignored(unknown)
         directories[:] = [name for name in directories
-                          if name != '.git' and relative(name) not in excluded]
+                          if name != '.git' and relative(name) not in excluded and relative(name) not in gitlinks]
         for name in unknown:
             if name in excluded:
                 continue
@@ -162,7 +165,30 @@ def _state(root):
     names = sorted(set(index) | set(untracked))
     if not names or len(names) > 100000:
         raise ValueError('empty or excessive source inventory')
-    _check_filesystem(root, names)
+    core_pin = index.get('core')
+    core_stamp = None
+    if core_pin and GIT_OBJECT.fullmatch(core_pin):
+        # Only the runtime's direct core gitlink is admitted. No nested links,
+        # checked-out branch substitutions, hidden files or dirty dependencies.
+        core = _path(root / 'core')
+        if prefix != 'upstream/runtime' or head.get('core') != core_pin or not (core / '.git').exists():
+            raise ValueError('initialize the committed PS2NativeRuntime gitlink')
+        if _git(core, 'rev-parse', 'HEAD').decode().strip() != core_pin:
+            raise ValueError('PS2NativeRuntime checkout differs from the gitlink')
+        if _git(core, 'status', '--porcelain', '--untracked-files=all'):
+            raise ValueError('PS2NativeRuntime checkout must be clean')
+        tree = _git(core, 'ls-tree', '-r', '-z', 'HEAD')
+        members = _tracked(tree, index=False)
+        if not members or any(len(mode) != 6 for mode in members.values()):
+            raise ValueError('invalid nested runtime source')
+        if any(not entry.startswith('H ') for entry in _records(_git(core, 'ls-files', '-v', '-z'))):
+            raise ValueError('hidden runtime sources')
+        _check_filesystem(root, names, gitlinks={'core'})
+        _check_filesystem(core, members)
+        names = sorted((set(names) - {'core'}) | {'core/' + name for name in members})
+        core_stamp = (core_pin, tree)
+    else:
+        _check_filesystem(root, names)
     diff_args = ('diff', '--relative', '--binary', '--full-index', '--no-ext-diff',
                  '--no-textconv', '--no-renames', '--no-color', '--src-prefix=a/',
                  '--dst-prefix=b/', '--diff-algorithm=myers', '--no-indent-heuristic',
@@ -177,7 +203,7 @@ def _state(root):
         raise ValueError('changed source is absent from the scoped inventory')
     # Index entries are retained too: a staged rename/conflict or concurrent add
     # must not disappear merely because the working bytes happen to match HEAD.
-    stamp = (revision, prefix, head_raw, index_raw, flags_raw, untracked_raw, diff, frozenset(changed))
+    stamp = (revision, prefix, core_stamp, head_raw, index_raw, flags_raw, untracked_raw, diff, frozenset(changed))
     return revision, prefix, names, changed, diff, stamp
 
 

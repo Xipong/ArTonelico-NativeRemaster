@@ -28,3 +28,14 @@ EE AOT и VU0 исполняют игру. Vulkan-рендерер исполь�
 
 [Направление проекта](PROJECT_DIRECTION.md) · [Условия выпуска](docs/RELEASE_SCOPE.md) ·
 [Лицензии](NOTICES.md)
+
+## Сборка с TwinPulse
+
+Для [сборки из исходников](SOURCE-BUILD.md) нужен открытый движок [TwinPulse](https://github.com/Xipong/TwinPulse). Из корня проекта выполните:
+
+```sh
+git submodule sync -- upstream/runtime/core
+git submodule update --init -- upstream/runtime/core
+```
+
+Git и CI используют одну и ту же закреплённую версию движка. Личный токен не нужен. Для запуска готового PLAYER этот шаг можно пропустить.

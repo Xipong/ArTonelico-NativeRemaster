@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../runtime/include/ps2/source_frame_range.hpp"
+#include "ps2/source_frame_range.hpp"
 #include <cstdint>
 
 namespace at1::ee_cpu_trace {

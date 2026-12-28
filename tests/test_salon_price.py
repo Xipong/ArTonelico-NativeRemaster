@@ -24,7 +24,8 @@ class SalonPrice(unittest.TestCase):
             sources=("tests/salon_price_cpu.cpp","native/ui/text/composed.cpp","native/ui/text/dialogue.cpp")
             subprocess.run([*shlex.split(os.environ.get("CXX","g++")),"-std=c++20","-O0",
                 "-Wall","-Wextra","-Werror","-ffunction-sections","-fdata-sections","-Wl,--gc-sections",
-                *("-I"+str(ROOT/d) for d in ("native","tests","upstream/runtime/runtime/include")),
+                *("-I"+str(ROOT/d) for d in ("native","tests","upstream/runtime/runtime/include",
+                                             "upstream/runtime/core/runtime/include")),
                 *(str(ROOT/s) for s in sources),"-o",str(exe)],check=True,timeout=90)
             subprocess.run([str(exe),str(ELF)],check=True,timeout=20)
 

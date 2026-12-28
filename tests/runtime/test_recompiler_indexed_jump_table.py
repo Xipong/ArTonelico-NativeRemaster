@@ -8,6 +8,7 @@ import struct
 import subprocess
 
 import pytest
+from native_fixture_build import runtime_core
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / 'upstream/runtime'
@@ -156,8 +157,8 @@ def toolchain(tmp_path_factory):
     if not compiler:
         pytest.skip('clang++ required for generated tail calls')
     out = tmp_path_factory.mktemp('ee-jump-table') / 'eerecomp'
-    src = RUNTIME / 'recomp'
-    subprocess.run([*compiler, '-std=c++20', '-O1', '-I', RUNTIME/'runtime/include',
+    src = runtime_core() / 'recomp'
+    subprocess.run([*compiler, '-std=c++20', '-O1', '-I', RUNTIME/'runtime/include', '-I', runtime_core()/'runtime/include',
                     *(src/f'{name}.cpp' for name in ('main', 'r5900', 'elf', 'analysis', 'codegen')),
                     '-o', out], check=True, timeout=120)
     return compiler, out
@@ -324,7 +325,7 @@ int main() {
 }
 ''')
     exe = tmp_path / 'consumer'
-    subprocess.run([*compiler, '-std=c++20', '-O1', '-I', RUNTIME/'runtime/include',
+    subprocess.run([*compiler, '-std=c++20', '-O1', '-I', RUNTIME/'runtime/include', '-I', runtime_core()/'runtime/include',
                     '-I', target, source, '-o', exe], check=True, timeout=60)
     subprocess.run([exe], check=True, timeout=10)
 
@@ -356,8 +357,8 @@ def test_native_instruction_plan_preserves_load_abi_delay_slots_and_budget(toolc
                     '--native-plan', plan, '--out', generated], check=True, timeout=30)
     exe = tmp_path / 'native-consumer'
     subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                    '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
-                    ROOT/'tests/runtime/native_plan_codegen.cpp', RUNTIME/'runtime/src/dispatch.cpp',
+                    '-I', RUNTIME/'runtime/include', '-I', runtime_core()/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
+                    ROOT/'tests/runtime/native_plan_codegen.cpp', runtime_core()/'runtime/src/dispatch.cpp',
                     *sorted(generated.glob('*.cpp')), '-o', exe], check=True, timeout=90)
     subprocess.run([exe], check=True, timeout=10)
 
@@ -428,8 +429,8 @@ def test_native_ranges_preserve_live_entry_ids_and_reject_retired_continuations(
         assert entry_slots(generated / 'unit_0000.cpp') == expected
         exe = tmp_path / (policy + '-consumer')
         subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                        '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
-                        ROOT/'tests/runtime/native_plan_ranges.cpp', RUNTIME/'runtime/src/dispatch.cpp',
+                        '-I', RUNTIME/'runtime/include', '-I', runtime_core()/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
+                        ROOT/'tests/runtime/native_plan_ranges.cpp', runtime_core()/'runtime/src/dispatch.cpp',
                         *sorted(generated.glob('*.cpp')), '-o', exe], check=True, timeout=90)
         subprocess.run([exe, policy], check=True, timeout=10)
 
@@ -465,8 +466,8 @@ def test_native_control_preserves_retry_unwind_and_local_label_identity(toolchai
                    check=True, timeout=30)
     executable = tmp_path / 'native-control'
     subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                    '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
-                    ROOT/'tests/runtime/native_plan_control.cpp', RUNTIME/'runtime/src/dispatch.cpp',
+                    '-I', RUNTIME/'runtime/include', '-I', runtime_core()/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
+                    ROOT/'tests/runtime/native_plan_control.cpp', runtime_core()/'runtime/src/dispatch.cpp',
                     *sorted(generated.glob('*.cpp')), '-o', executable], check=True, timeout=90)
     subprocess.run([executable], check=True, timeout=10)
 
@@ -490,8 +491,8 @@ def test_native_branch_predicate_keeps_delay_slot_budget_and_depth(toolchain, tm
     generated, executable = tmp_path / 'generated', tmp_path / 'native-branch'
     subprocess.run([translator, elf, '--entries', entries, '--native-plan', plan, '--out', generated], check=True, timeout=30)
     subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                    '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
-                    ROOT/'tests/runtime/native_plan_branches.cpp', RUNTIME/'runtime/src/dispatch.cpp',
+                    '-I', RUNTIME/'runtime/include', '-I', runtime_core()/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
+                    ROOT/'tests/runtime/native_plan_branches.cpp', runtime_core()/'runtime/src/dispatch.cpp',
                     *sorted(generated.glob('*.cpp')), '-o', executable], check=True, timeout=90)
     subprocess.run([executable, variant], check=True, timeout=10)
 
@@ -523,8 +524,8 @@ def test_native_range_owner_preserves_original_entries_across_units(toolchain, t
             original[0xa4//4:0xbc//4] = [0] * ((0xbc-0xa4)//4)
         assert original == entry_slots(generated / unit)
     subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                    '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
-                    ROOT/'tests/runtime/native_plan_owners.cpp', RUNTIME/'runtime/src/dispatch.cpp',
+                    '-I', RUNTIME/'runtime/include', '-I', runtime_core()/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
+                    ROOT/'tests/runtime/native_plan_owners.cpp', runtime_core()/'runtime/src/dispatch.cpp',
                     *sorted(generated.glob('*.cpp')), '-o', executable], check=True, timeout=90)
     subprocess.run([executable], check=True, timeout=10)
 
@@ -563,9 +564,9 @@ def test_emitted_switch_consumer(toolchain, tmp_path, variant):
             assert f'indexed-table {site:08X} {FIRST:08X} {LAST:08X}' in result.stdout
         exe = tmp_path / f'consumer-{name}'
         subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                        '-I', RUNTIME/'runtime/include', '-I', ROOT/'native',
+                        '-I', RUNTIME/'runtime/include', '-I', runtime_core()/'runtime/include', '-I', ROOT/'native',
                         ROOT/'tests/runtime/recompiler_indexed_jump_table.cpp',
-                        RUNTIME/'runtime/src/dispatch.cpp', *sorted(generated.glob('*.cpp')), '-o', exe], check=True, timeout=90)
+                        runtime_core()/'runtime/src/dispatch.cpp', *sorted(generated.glob('*.cpp')), '-o', exe], check=True, timeout=90)
         subprocess.run([exe, variant + '-' + name], check=True, timeout=10)
 
 

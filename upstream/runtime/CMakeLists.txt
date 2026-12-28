@@ -15,7 +15,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(PS2_GENERATED "" CACHE PATH "Folder with the C++ generated for a game")
 
-include(cmake/optimization.cmake)
+set(PS2_RUNTIME_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/core" CACHE PATH "PS2NativeRuntime checkout")
+include("${PS2_RUNTIME_ROOT}/cmake/PS2NativeRuntime.cmake")
 
 if(WIN32)
     add_link_options(-static-libgcc -static-libstdc++)
@@ -25,15 +26,7 @@ if(EMSCRIPTEN)
     message(FATAL_ERROR "Ar tonelico uses the native desktop player; the browser runtime is retired")
 endif()
 
-# Queue the longest translation unit first, including on two-job builds.
-add_executable(eerecomp
-    recomp/codegen.cpp
-    recomp/main.cpp
-    recomp/r5900.cpp
-    recomp/elf.cpp
-    recomp/analysis.cpp)
-target_include_directories(eerecomp PRIVATE runtime/include)
-target_compile_options(eerecomp PRIVATE -Wall -Wextra)
+ps2_add_translator(eerecomp)
 
 if(PS2_TRANSLATOR_ONLY)
     return()
@@ -41,13 +34,13 @@ endif()
 
 set(AT1_NATIVE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../native" CACHE PATH "Native project source directory")
 # ps2runtime embeds the objects directly. Only standalone consumers need the archive.
+include_directories(${PS2_RUNTIME_INTERNALS} "${PS2_RUNTIME_ROOT}/runtime/include"
+    "${PS2_RUNTIME_ROOT}/engine/include")
 add_subdirectory(engine EXCLUDE_FROM_ALL)
 
 add_library(ps2runtime STATIC
     $<TARGET_OBJECTS:at1_engine_objects>
     runtime/src/memory.cpp
-    runtime/src/os.cpp
-    runtime/src/dispatch.cpp
     runtime/src/system.cpp
     runtime/src/kernel.cpp
     "${AT1_NATIVE_SOURCE_DIR}/at1_text_overlay.cpp"
@@ -108,19 +101,15 @@ add_library(ps2runtime STATIC
     "${AT1_NATIVE_SOURCE_DIR}/at1_battle_pointer.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.cpp"
     runtime/src/hw.cpp
-    runtime/src/cop.cpp
     runtime/src/disc.cpp
     runtime/src/dmac.cpp
     runtime/src/vif.cpp
     runtime/src/vu_micro.cpp
-    runtime/src/ipu/idct.cpp
-    runtime/src/ipu/ipu.cpp
     runtime/src/render/renderer.cpp
     runtime/src/render/authored_effect_ingress.cpp
     runtime/src/render/battle_particle_ingress.cpp
     runtime/src/graphics_sync.cpp
     runtime/src/render/queue.cpp
-    runtime/src/iop/cpu.cpp
     runtime/src/iop/kernel.cpp
     runtime/src/iop/libs.cpp
     runtime/src/iop/hw.cpp
@@ -181,12 +170,17 @@ add_executable(ps2bigstacktest EXCLUDE_FROM_ALL tests/big_stack.cpp)
 target_link_libraries(ps2bigstacktest PRIVATE pthread)
 # the memory card file and save state writes, no game needed: ninja ps2savetest
 # Test-local os.cpp satisfies these symbols before the production static library is searched.
-at1_runtime_test(ps2savetest tests/save_files.cpp runtime/src/os.cpp)
+at1_runtime_test(ps2savetest tests/save_files.cpp "${PS2_RUNTIME_ROOT}/runtime/src/os.cpp")
 target_compile_definitions(ps2savetest PRIVATE PS2_SAVE_FILES_TEST=1)
 
 include(engine/vulkan.cmake)
+include("${PS2_RUNTIME_ROOT}/engine/vulkan.cmake")
+ps2_add_native_scene(at1_scene_core OBJECT)
 
 # Native hardware drawing and target caches used by the desktop renderer.
+ps2_attach_runtime(ps2runtime)
+set_property(SOURCE "${PS2_RUNTIME_ROOT}/runtime/src/ipu/ipu.cpp" APPEND PROPERTY
+    COMPILE_DEFINITIONS PS2_IPU_OBSERVER_HEADER="at1_io_tail.hpp")
 at1_runtime_compile(ps2runtime)
 # Keep project headers out of the general PCH. Editing a renderer or game
 # header must not cause unrelated audio, filesystem and UI rebuilds.
@@ -233,28 +227,28 @@ set_source_files_properties(runtime/src/render/gpu/scene/raster.cpp
     runtime/src/render/gpu/scene/diagnostics.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 at1_render_objects(at1_scene_objects runtime/src/render/gpu/scene/source.hpp ${PS2_SCENE_SOURCES})
 target_sources(ps2runtime PRIVATE
-    engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp
-    engine/scene_renderer.cpp engine/vulkan_effect.cpp engine/visual_scene.cpp
+    $<TARGET_OBJECTS:at1_scene_core>
+    engine/scene_renderer.cpp engine/vulkan_effect.cpp
     runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp
     runtime/src/render/gpu/hwdraw.cpp)
 
 # the four-lane VU0 macro helpers the recompiler calls against the one-lane ones, and the flag liveness that goes with
 # them (headers and the decoder only, no game needed): ninja ps2vu0inlinetest && ./ps2vu0inlinetest [rounds]
-add_executable(ps2vu0inlinetest EXCLUDE_FROM_ALL tests/vu0_inline.cpp recomp/r5900.cpp)
-target_include_directories(ps2vu0inlinetest PRIVATE runtime/include recomp)
+add_executable(ps2vu0inlinetest EXCLUDE_FROM_ALL tests/vu0_inline.cpp "${PS2_RUNTIME_ROOT}/recomp/r5900.cpp")
+target_include_directories(ps2vu0inlinetest PRIVATE runtime/include "${PS2_RUNTIME_ROOT}/recomp")
 # VU control-flow, E-bit return, and ILW/branch-register timing regression fixture: ninja ps2vuregtest
 at1_runtime_test(ps2vuregtest tests/test_vu_regression.cpp)
 # the native message ring between two threads (wrap, full ring, held batches, sleeps and wake-ups), no game needed: ninja ps2queuestresstest
 at1_runtime_test(ps2queuestresstest tests/render_queue_stress.cpp)
 # Windows crash reporting can re-enter while the original exception is being described: ninja ps2windowscrashreporttest
 if(WIN32)
-    add_executable(ps2windowscrashreporttest EXCLUDE_FROM_ALL tests/windows_crash_report.cpp host/crash.cpp)
+    add_executable(ps2windowscrashreporttest EXCLUDE_FROM_ALL tests/windows_crash_report.cpp "${PS2_RUNTIME_ROOT}/host/crash.cpp")
     target_include_directories(ps2windowscrashreporttest PRIVATE host runtime/include)
 endif()
 # the triangle set-up of the drawing thread (vectors, runtime/src/render/gpu/setup.hpp) against the scalar arithmetic, bit for bit,
 # no game needed: ninja ps2drawsetuptest
 add_executable(ps2drawsetuptest EXCLUDE_FROM_ALL tests/draw_setup.cpp)
-target_include_directories(ps2drawsetuptest PRIVATE runtime/include runtime/src)
+target_include_directories(ps2drawsetuptest PRIVATE runtime/include runtime/src "${AT1_NATIVE_SOURCE_DIR}")
 
 # invalid native data mounts, IOP modules and boot ELFs refused cleanly, no game needed: ninja ps2discinputtest
 at1_runtime_test(ps2discinputtest tests/disc_input.cpp)
@@ -342,13 +336,14 @@ if(PS2_GENERATED)
         endif()
     endforeach()
 
-    add_executable(ps2run host/main.cpp host/crash.cpp)  # crash.cpp: the lines a crash writes to the log
+    add_executable(ps2run host/main.cpp "${PS2_RUNTIME_ROOT}/host/crash.cpp")  # crash.cpp: the lines a crash writes to the log
     if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_options(ps2run PRIVATE -Wl,--build-id)
     endif()
     target_precompile_headers(ps2run PRIVATE ${AT1_STANDARD_HEADERS})
     at1_apply_player_optimization(ps2run)
     target_link_libraries(ps2run PRIVATE ps2game ps2runtime)
+    target_include_directories(ps2run PRIVATE host)
     if(NOT WIN32)
         # Native crash/profiler symbol lookup uses dladdr.
         target_link_libraries(ps2run PRIVATE ${CMAKE_DL_LIBS})
@@ -359,7 +354,7 @@ if(PS2_GENERATED)
         target_link_libraries(ps2run PRIVATE shell32 user32)
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-        target_sources(ps2run PRIVATE host/profile.cpp)
+        target_sources(ps2run PRIVATE "${PS2_RUNTIME_ROOT}/host/profile.cpp")
         target_compile_definitions(ps2run PRIVATE PS2_PROFILE)
     elseif(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
         target_sources(ps2run PRIVATE host/profile_win.cpp)
@@ -382,7 +377,7 @@ if(PS2_GENERATED)
         host/window/presentation.cpp
         host/window/quick_menu.cpp
         host/window/settings.cpp)
-    target_sources(ps2run PRIVATE ${AT1_WINDOW_SOURCES} host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
+    target_sources(ps2run PRIVATE ${AT1_WINDOW_SOURCES} host/keymap.cpp host/quickmenu.cpp "${PS2_RUNTIME_ROOT}/host/stretch.cpp")
     target_link_libraries(ps2run PRIVATE SDL2::SDL2)
     set(AT1_PLAYER_ASSETS "${AT1_NATIVE_SOURCE_DIR}/../assets" CACHE PATH "Player window resources")
     include(cmake/window-assets.cmake)
@@ -409,15 +404,12 @@ if(PS2_GENERATED)
         set_target_properties(ps2run PROPERTIES WIN32_EXECUTABLE ON)
     endif()
     # the game controller path tested with SDL's virtual controllers, no game needed: ninja -C build/native-<game> ps2padtest
-    add_executable(ps2padtest EXCLUDE_FROM_ALL host/pad_test.cpp ${AT1_WINDOW_SOURCES} host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
+    add_executable(ps2padtest EXCLUDE_FROM_ALL host/pad_test.cpp ${AT1_WINDOW_SOURCES} host/keymap.cpp host/quickmenu.cpp "${PS2_RUNTIME_ROOT}/host/stretch.cpp")
     add_dependencies(ps2padtest at1_cursor_art)
-    target_include_directories(ps2padtest PRIVATE runtime/src "${CMAKE_CURRENT_BINARY_DIR}/generated-cursor")
+    target_include_directories(ps2padtest PRIVATE runtime/src host "${CMAKE_CURRENT_BINARY_DIR}/generated-cursor")
     target_link_libraries(ps2padtest PRIVATE ps2runtime SDL2::SDL2)
     if(WIN32)
         target_link_libraries(ps2run PRIVATE psapi)
         target_link_libraries(ps2padtest PRIVATE psapi)
     endif()
 endif()
-
-# Preserve the exact rounding/order contract of the imported IPU transform.
-set_source_files_properties(runtime/src/ipu/idct.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")

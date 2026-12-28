@@ -1,7 +1,7 @@
 """Compile Linux Vulkan fixtures against the production scene and material implementations."""
-from native_fixture_build import NativeProgram
+from native_fixture_build import NativeProgram, core_includes, runtime_core
 from native_display_build import display_sources
-from native_renderer_sources import ENGINE_SOURCES, painter_boundary, painter_support_sources, scene_sources
+from native_renderer_sources import engine_sources, painter_boundary, painter_support_sources, scene_sources
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
@@ -38,12 +38,13 @@ def build_native_renderer(source_root, work, fixture, sdk, link_flags=(), *, wit
                runtime / 'src/render/renderer.cpp', *sorted((runtime / 'src/render/source').glob('*.cpp')),
                runtime / 'src/graphics_sync.cpp',
                *scene_sources(source_root), gpu / 'at1_hd_textures.cpp', gpu / 'authored_painter.cpp',
-               *(engine / name for name in ENGINE_SOURCES), engine / 'visual_scene.cpp']
+               *engine_sources(source_root), runtime_core(source_root) / 'engine/visual_scene.cpp']
     flags = ['-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-O0']
     if with_queue:
         sources.append(runtime / 'src/render/queue.cpp')
         flags.append('-DAT1_NATIVE_VULKAN_WITH_QUEUE')
-    for directory in (runtime / 'src', runtime / 'include', engine / 'include', source_root / 'native', sdk / 'include'):
+    for directory in (runtime / 'src', runtime / 'include', engine / 'include', source_root / 'native', sdk / 'include',
+                      *core_includes(source_root)):
         flags.extend(['-I', directory])
     return link_fixture(work / Path(fixture).stem, sources, (sdk / 'lib/libat1_vulkan.so').resolve(strict=True),
                         flags, link_flags, jobs=4, compile_timeout=180, link_timeout=90)

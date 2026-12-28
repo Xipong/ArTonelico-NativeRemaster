@@ -456,7 +456,7 @@ struct VisualWorldUploads {
     ~VisualWorldUploads() { if (last_vertex_group) at1VkDescriptorSetRelease(last_vertex_group); }
 
     PreparedWorldInput prepare_vertices(const WorldInstance &node,const scene_source::Matrix &chart,
-            const WorldModelUniform &model,std::uint32_t setup_words,const std::uint32_t *setup,bool uniform_texel) {
+            const WorldModelUniform &model,std::uint32_t setup_words,const std::uint32_t *setup,bool uniform_texel,bool filtered=false) {
         const auto &geometry=*node.mesh->source;
         const auto emitted=std::uint64_t(node.mesh->rigid_triangles)*3u;
         if (!can_project || !emitted || !vertices.fits_page(emitted*sizeof(PairedWorldVertex)) ||
@@ -475,7 +475,7 @@ struct VisualWorldUploads {
         if (program==9 || program==10) key.color=model.color;
         key.revision=geometry.revision;key.variant=geometry.variant;
         key.program=program;key.size=size;key.texel=texel;key.smooth=setup[0]&1u;
-        key.si=0x20000000u|setup_words|((setup[raster_word::source_flags]&1048576u) ? 0x80000000u : 0u);
+        key.si=0x20000000u|setup_words|((filtered || (setup[raster_word::source_flags]&1048576u)) ? 0x80000000u : 0u);
         key.flags=unsigned(program==6 || program==9)*4u |
             unsigned((setup[0]&(64u|1u))==(64u|1u) && (setup[7]&7u)>1u)*16u |
             unsigned(program==7 || program==10)*256u |

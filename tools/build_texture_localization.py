@@ -391,7 +391,11 @@ def build_format_variants(source_dir, inventory_path, witness_path, base_deliver
     project = Path(__file__).resolve().parents[1]
     helper = project/'tools/texture_localization_variants_cpu.cpp'
     gpu = runtime_dir/'runtime/src/render/gpu'
-    includes = (gpu, project/'native', project/'tests')
+    core = runtime_dir/'core'
+    shared_gpu = core/'runtime/src/render/gpu'
+    includes = (gpu, shared_gpu, runtime_dir/'runtime/include', core/'runtime/include',
+                runtime_dir/'engine/include', core/'engine/include', core/'engine/vulkan/include',
+                project/'native', project/'tests')
     binary = obj/'texture-format-keys'
     cmd = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1',
            '-ffp-contract=off', '-pthread', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
@@ -476,7 +480,7 @@ def build_format_variants(source_dir, inventory_path, witness_path, base_deliver
                   limitations='no unsupported CPSM16 conversion, CLAMP regions or mip guesses; only help-header draw is separately runtime-observed',
                   pipeline_sha256={str(p):sha(p.read_bytes()) for p in (
                       Path(__file__), helper, project/'tests/native_hd_fixture.hpp',
-                      gpu/'native_image_binding.hpp', gpu/'native_image_resources.hpp', gpu/'at1_hd_textures.cpp', gpu/'replacement_stream.hpp')},
+                      gpu/'native_image_binding.hpp', gpu/'native_image_resources.hpp', gpu/'at1_hd_textures.cpp', shared_gpu/'replacement_stream.hpp')},
                   assets=assets, rows=records)
     output.mkdir()
     shutil.copytree(delivery, output/'delivery')

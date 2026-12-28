@@ -1,5 +1,6 @@
 """Check production C++ units with the pinned PLAYER compiler, without retail data."""
 import argparse
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -9,7 +10,13 @@ from ci_windows_runtime import DEPS, digest, sdk_paths, unpack
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'upstream/runtime'
+CORE = Path(os.environ.get('PS2_RUNTIME_ROOT', RUNTIME / 'core')).resolve()
 SOURCES = (
+    CORE / 'runtime/src/iop/cpu.cpp',
+    CORE / 'runtime/src/ipu/ipu.cpp',
+    RUNTIME / 'runtime/src/iop/kernel.cpp',
+    RUNTIME / 'runtime/src/iop/cdvd.cpp',
+    RUNTIME / 'runtime/src/iop/cdvdfsv.cpp',
     RUNTIME / 'runtime/src/render/gpu/hwdraw.cpp',
     *sorted((RUNTIME / 'runtime/src/render/gpu/scene').glob('*.cpp')),
     *sorted((RUNTIME / 'runtime/src/render/gpu/display').glob('*.cpp')),
@@ -42,11 +49,15 @@ def pinned_compiler(sdk):
 def check(compiler):
     subprocess.run([compiler, '--version'], check=True)
     includes = (RUNTIME / 'runtime/include', RUNTIME / 'runtime/src', RUNTIME / 'host',
-                RUNTIME / 'engine/include', RUNTIME / 'engine/vulkan/include', ROOT / 'native')
+                RUNTIME / 'engine/include', ROOT / 'native',
+                CORE / 'engine/include', CORE / 'engine/vulkan/include', CORE / 'host',
+                CORE / 'runtime/include', CORE / 'runtime/src', CORE / 'runtime/src/iop',
+                CORE / 'runtime/src/ipu', CORE / 'runtime/src/render', CORE / 'runtime/src/render/gpu')
     flags = ['-std=c++20', '-ffp-contract=off', '-fsyntax-only',
              *(f'-I{path}' for path in includes)]
     for source in SOURCES:
-        print(f'Checking {source.relative_to(ROOT).as_posix()}', flush=True)
+        name = source.relative_to(ROOT) if source.is_relative_to(ROOT) else source
+        print(f'Checking {name.as_posix()}', flush=True)
         subprocess.run([compiler, *flags, source], check=True)
 
 

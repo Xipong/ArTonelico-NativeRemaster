@@ -201,11 +201,30 @@ bool scene_material_af(const std::uint32_t *s, const ScenePrimitive &r,
                        std::span<const std::uint32_t> replacement) {
     // This bit belongs to a shape's vertices, not to its shared setup. UI,
     // feedback and alpha-gated effects keep their authored sampler.
+    constexpr unsigned region=(2u<<24)|(2u<<26),actor_filter=1u<<17;
+    if(r.effect || s[raster_word::mip_policy] || s[raster_word::source_flags] ||
+       (s[7]&region) || (s[0]&(actor_filter|texture_coverage::filter_padding)))return false;
     if ((r.kind()!=ScenePrimitive::Kind::triangle || (r.provenance&0x700u)) || (s[0]&(2u|8u|64u|512u|16384u))!=(2u|512u|16384u) ||
         !((s[7]>>8)&2u)) return false;
     if (!replacement.empty()) return !(replacement[6]&256u); // bounded immutable, not painted2d
     if (!(r.provenance&hw::kSceneStaticTexture) || !(s[14]<=2 || s[14]==0x0au)) return false;
 
+    return true;
+}
+
+// Screen has no World pose proof. Keep conditional coverage and all
+// authored cells exact. A rectangle must address the entire image.
+static bool whole_screen_image(const std::uint32_t *s,const ScenePrimitive &r,const native_image::Texture &image) {
+    if(r.effect || (r.provenance&(0x700u|kSceneRenderedTexture)) ||
+       !whole_image_filter(s,image) || (s[0]&texture_coverage::filter_padding) ||
+       ((s[0]&64u) && (s[7]&7u)>1u))return false;
+    if(r.kind()==ScenePrimitive::Kind::triangle)return true;
+    if(r.kind()!=ScenePrimitive::Kind::rectangle)return false;
+    for(unsigned axis=0;axis<2;++axis) {
+        const float a=r.stq[0][axis],b=r.stq[1][axis];
+        const float end=(s[0]&16u) ? 16.f*float(axis ? image.height : image.width) : r.stq[1][2];
+        if(!(end>0.f) || !((a==0.f && b==end) || (b==0.f && a==end)))return false;
+    }
     return true;
 }
 
@@ -734,7 +753,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // still needs its ordered destination read. Both export exact Z.
         l.ct24_depth_sprite=ct24_over_sprite && l.zwrite &&
             (w[raster_word::attachment]==3u || (!texture_flags && !w[raster_word::attachment]));
-        const bool material_af=!feedback && scene_material_af(s,r,rgba8);
+        const bool material_af=!feedback && !band && !bank_copy && native_texture_decoder.mip_filtering() &&
+            (replacement ? scene_material_af(w,r,rgba8) : owned_image && whole_screen_image(w,r,*owned_image));
         l.captured_band=g_native_color_state && bool(band) && source_flags==4194304u && !material.mip_policy;
         l.stock_level_zero=screen_uses_decoded_level_zero(w,l.scene_rgba8,material_af);
         // These charts already select a native framebuffer sample, including

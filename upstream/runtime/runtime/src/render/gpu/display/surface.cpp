@@ -1,3 +1,4 @@
+#include "native_surface.hpp"
 #include "surface.hpp"
 #include "scene_raster.hpp"
 #include "at1_player_settings.hpp"
@@ -265,14 +266,9 @@ bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int per
 // classic reader on the other bank; keep its normal clear/admission rules.
 
 bool prepare_surface(const WindowTarget &target) {
-    At1VkNativeSurfaceKind kind{};
-    switch (target.kind) {
-    case WindowTarget::Win32: kind = At1VkNativeSurfaceKind_Win32; break;
-    case WindowTarget::X11: kind = At1VkNativeSurfaceKind_Xlib; break;
-    case WindowTarget::Wayland: kind = At1VkNativeSurfaceKind_Wayland; break;
-    default: return false;
-    }
-    const At1VkSurfaceDescriptor sd{kind, target.display, target.surface, target.window};
+    const auto descriptor = surface_descriptor(target);
+    if (!descriptor) return false;
+    const auto &sd = *descriptor;
     if (g_surface) {
         // Drawable dimensions may change during startup. The native window cannot.
         const auto &old=g_native_surface_descriptor;

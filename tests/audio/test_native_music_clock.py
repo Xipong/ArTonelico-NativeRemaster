@@ -14,7 +14,7 @@ class MusicClock(unittest.TestCase):
         from sdl_host_build import build, RUNTIME
         with tempfile.TemporaryDirectory() as folder:
             exe = Path(folder)/'clock'
-            build(exe, Path(__file__).with_name('native_music_clock_pipe.cpp'), RUNTIME/'host/stretch.cpp', sanitize=True)
+            build(exe, Path(__file__).with_name('native_music_clock_pipe.cpp'), RUNTIME/'core/host/stretch.cpp', sanitize=True)
             subprocess.run([exe], check=True, timeout=30)
 
 

@@ -99,8 +99,8 @@ int main(int argc, char **argv) {
             cpp.write_text(source, encoding="utf-8")
             exe=Path(tmp)/"content-packs"
             subprocess.run([compiler,"-std=c++20","-Wall","-Wextra","-Werror",
-                            "-I"+str(ROOT/"native"),"-I"+str(ROOT/"upstream/runtime/host"),
-                            "-I"+str(ROOT/"upstream/runtime/runtime/include"),
+                            "-I"+str(ROOT/"native"),"-I"+str(ROOT/"upstream/runtime/host"), "-I"+str(ROOT/"upstream/runtime/core/host"),
+                            "-I"+str(ROOT/"upstream/runtime/runtime/include"), "-I"+str(ROOT/"upstream/runtime/core/runtime/include"),
                             str(cpp),"-o",str(exe)],check=True,timeout=60)
             subprocess.run([str(exe),tmp],check=True,timeout=30)
 

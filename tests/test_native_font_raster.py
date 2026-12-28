@@ -265,7 +265,7 @@ class FontRasterTests(unittest.TestCase):
             cls.addClassCleanup(tmp.cleanup)
             cls.out = Path(tmp.name)
         cls.font = PROJECT / 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf'
-        cls.includes = ['-I'+str(RUNTIME/'runtime/include'), '-I'+str(PROJECT/'native')]
+        cls.includes = ['-I'+str(RUNTIME/'runtime/include'), '-I'+str(RUNTIME/'core/runtime/include'), '-I'+str(PROJECT/'native')]
 
     def test_linux_fail_closed(self):
         cpp, exe = self.out/'linux.cpp', self.out/'linux'
@@ -280,7 +280,7 @@ class FontRasterTests(unittest.TestCase):
         cpp.write_text(WINDOWS_PROBE.replace('@LEGACY@', LEGACY_RASTER))
         env = windows_env(self.out)
         command([WCXX, '-std=c++20', '-O2', '-g0', '-static', '-Wall', '-Wextra',
-                 '-I'+winpath(RUNTIME/'runtime/include'), '-I'+winpath(PROJECT/'native'),
+                 '-I'+winpath(RUNTIME/'runtime/include'), '-I'+winpath(RUNTIME/'core/runtime/include'), '-I'+winpath(PROJECT/'native'),
                  winpath(cpp), winpath(PROJECT/'native/at1_font_raster.cpp'), '-lgdi32', '-o', winpath(exe)], env=env)
         exe.chmod(0o700)
         records=[]

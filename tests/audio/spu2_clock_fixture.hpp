@@ -1,7 +1,7 @@
 #pragma once
 
 // Guest scheduler and PCM sink shared by standalone SPU2 mixer witnesses.
-#include "iop/hw.hpp"
+#include "iop/iop_hw.hpp"
 #include "iop/kernel.hpp"
 #include "iop/spu2.hpp"
 

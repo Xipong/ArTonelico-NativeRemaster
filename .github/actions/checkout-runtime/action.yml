@@ -1,0 +1,21 @@
+name: Checkout TwinPulse for AT
+description: Use one pinned TwinPulse action across the build and validation workflows.
+inputs:
+  checkout-root:
+    description: Path to the parent repository checkout
+    default: .
+  gitlink:
+    description: Submodule path in the parent checkout
+    required: true
+  adapter-root:
+    description: Enable the full source audit in repository hygiene
+    default: ''
+runs:
+  using: composite
+  steps:
+    - uses: Xipong/TwinPulse/.github/actions/checkout-runtime@bdb97af462dbc8fff151d1f0f996ee4ed73aced3
+      with:
+        checkout-root: ${{ inputs.checkout-root }}
+        gitlink: ${{ inputs.gitlink }}
+        adapter-root: ${{ inputs.adapter-root }}
+        historical: ${{ inputs.checkout-root == 'comparison-baseline' && 'true' || 'false' }}

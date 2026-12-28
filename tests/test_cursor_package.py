@@ -127,7 +127,7 @@ def test_sdl_selects_embedded_sizes_without_loose_files(tmp_path):
     generate_cursor_header(ROOT / 'assets/cursors', generated / 'at1_cursor_art.hpp')
     exe = tmp_path / 'cursor'
     subprocess.run([*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', *cflags,
-                    '-I' + str(ROOT / 'upstream/runtime/host'), '-I' + str(generated),
+                    '-I' + str(ROOT / 'upstream/runtime/host'), '-I' + str(ROOT / 'upstream/runtime/core/host'), '-I' + str(generated),
                     ROOT / 'tests/input/native_window_cursors.cpp', *libs, '-o', exe], check=True)
     # No assets or generated header beside the executable or in its cwd.
     shutil.rmtree(generated)

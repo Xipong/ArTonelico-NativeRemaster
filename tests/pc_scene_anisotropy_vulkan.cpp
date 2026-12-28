@@ -1,5 +1,6 @@
 // Windowless production native shader offscreen readback with synthetic bindings.
 #include <at1/vulkan.h>
+#include <at1/texture_sampling.hpp>
 #include <array>
 #include <atomic>
 #include <fstream>
@@ -93,16 +94,17 @@ int main(int argc, char **argv) try {
     const auto program=at1VkDeviceCreateRenderPipeline(d,&pd);
     at1VkShaderModuleRelease(fragment_module);at1VkShaderModuleRelease(vertex_module);
     check(program,"native raster program creation failed");
-    At1VkRenderPipeline pipes[2];
-    for(unsigned i=0;i<2;++i) {
+    At1VkRenderPipeline pipes[2][2]{};
+    for(unsigned mips:{0u,1u})for(unsigned i:{0u,1u}) {
         At1VkRasterMaterialState material{};
+        material.parameters[0]=mips;
         material.parameters[2]=i;material.parameters[15]=4;
         material.depthCompare=At1VkCompareFunction_Always;
         material.colorCount=std::size(colors);material.colors=colors;
-        pipes[i]=at1VkCreateRasterMaterial(program,&material);
+        pipes[mips][i]=at1VkCreateRasterMaterial(program,&material);
+        check(pipes[mips][i] && !errors, "production pipeline creation failed");
     }
     at1VkRenderPipelineRelease(program);
-    check(pipes[0] && pipes[1] && !errors, "production pipeline creation failed");
     const At1VkExtent3D extent{side,side,1};
     At1VkTextureDescriptor td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     td.format = colors[0].format; td.size = extent;
@@ -139,6 +141,7 @@ int main(int argc, char **argv) try {
         unsigned hd; read(&hd, 4); check(hd<=1, "fixture source kind");
         unsigned source_side;
         read(&source_side, 4);
+        unsigned af; read(&af,4); check(af==0 || af==1 || af==8,"mip profile");
         bindings[5].textureView=bindings[6].textureView;
         At1VkTexture source{};
         At1VkTexture source_view{};
@@ -173,21 +176,23 @@ int main(int argc, char **argv) try {
         const At1VkExtent3D image_extent{8,8,1};
         auto image_desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         image_desc.size=image_extent;
+        image_desc.mipLevelCount=af ? 4u : 1u;
         image_desc.format=At1VkTextureFormat_RGBA8Unorm;
         image_desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
         const auto image=at1VkDeviceCreateTexture(d,&image_desc);
         bindings[3].textureView=at1VkTextureAddRef(image);
         std::array<std::uint32_t,64> image_texels;
         read(image_texels.data(),sizeof image_texels);
-        auto copy=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-        copy.texture=image;
-        const auto image_layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-        at1VkUploadTexture(d,&copy,image_texels.data(),sizeof image_texels,&image_layout,&image_extent);
-        auto sampler=AT1_VK_SAMPLER_DESCRIPTOR_INIT;
-        sampler.minFilter=sampler.magFilter=At1VkFilterMode_Linear;
-        sampler.addressModeU=At1VkAddressMode_Repeat;
-        sampler.addressModeV=setups[setup_words + 7]&(1u<<26) ? At1VkAddressMode_ClampToEdge : At1VkAddressMode_Repeat;
-        bindings[4].sampler=at1VkDeviceCreateSampler(d,&sampler);
+        // Distinct lower levels make the selected LOD observable in the actual fragment output.
+        std::array<std::uint32_t,16> green;green.fill(0x8000ff00u);
+        std::array<std::uint32_t,4> blue;blue.fill(0x80ff0000u);
+        const std::array<std::uint32_t,1> yellow{0x8000ffffu};
+        at1::texture_sampling::RgbaMips chain(8,8,image_desc.mipLevelCount);
+        check(chain.bind(0,image_texels) && (!af || (chain.bind(1,green) && chain.bind(2,blue) &&
+              chain.bind(3,yellow))) && chain.upload(d,image),"upload sample levels");
+        const unsigned repeat_axes=(setups[setup_words+7]&(1u<<26)) ? 1u : 3u;
+        bindings[4].sampler=at1::texture_sampling::create_sampler(d,repeat_axes,true,af);
+        check(bindings[4].sampler,"fixture sampler");
         const auto case_group=at1VkDeviceCreateDescriptorSet(d,&gd);
         check(case_group,"case source bind group");
         auto encoder = at1VkBeginEncoding(d);
@@ -201,7 +206,7 @@ int main(int argc, char **argv) try {
         At1VkRenderPassDescriptor rp = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         rp.colorAttachmentCount = std::size(attachments); rp.colorAttachments = attachments;
         auto pass = at1VkEncoderBeginRenderPass(encoder, &rp);
-        at1VkRenderPassSetPipeline(pass, pipes[hd]); at1VkRenderPassSetDescriptorSet(pass, 0, case_group, 0, nullptr);
+        at1VkRenderPassSetPipeline(pass, pipes[af!=0][hd]); at1VkRenderPassSetDescriptorSet(pass, 0, case_group, 0, nullptr);
         at1VkRenderPassSetVertexBuffer(pass, 0, vertices, 0, 6*48);
         at1VkRenderPassDraw(pass, 6, 1, 0, 0); at1VkRenderPassEnd(pass);
         at1VkEncoderCopyTextureToBuffer(encoder, &src, &dst, &extent);

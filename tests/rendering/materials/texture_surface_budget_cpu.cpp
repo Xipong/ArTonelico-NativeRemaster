@@ -53,7 +53,7 @@ extern "C" void at1VkDescriptorSetRelease(At1VkDescriptorSet d) {
 namespace at1::vulkan_scene {
 bool MaterialPipeline::init(At1VkDevice, NearDepth, bool) { materials_=&layout; return true; }
 MaterialPipeline::~MaterialPipeline() = default;
-At1VkDescriptorSet MaterialPipeline::create_material(At1VkDevice,At1VkTexture t,bool) const {
+At1VkDescriptorSet MaterialPipeline::create_material(At1VkDevice,At1VkTexture t,bool,unsigned) const {
     return new At1VkDescriptorSetImpl{at1VkTextureAddRef(t)};
 }
 }

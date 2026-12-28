@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from ui_source_oracle import wide_features
 from aot_stage import sha
 from native_compilation_fixture import compilation
+from native_fixture_build import runtime_core
 
 PINS = {
     '000F': '15586b873c1b12d4d7515cb0ae7996483cf4994493f41cc221d6788e951607a8',
@@ -42,7 +43,7 @@ def test_retail_dialogue_advance_packets(tmp_path):
 
     include = ROOT / 'upstream/runtime/runtime/include'
     # The selected paths need no VU intrinsics; preserve the generated helpers.
-    header = (include / 'ps2/generated.hpp').read_text()
+    header = (runtime_core() / 'runtime/include/ps2/generated.hpp').read_text()
     helpers = [next(line for line in header.splitlines() if line.startswith(prefix))
                for prefix in ('inline constexpr std::uint32_t kMaxDepth', 'inline void set32(')]
     code = (ROOT / 'tests/ui/dialogue_advance_widescreen.cpp').read_text()
@@ -73,7 +74,7 @@ def test_retail_dialogue_advance_packets(tmp_path):
     cxx = shlex.split(os.environ.get('CXX', 'g++'))
     subprocess.run([*cxx, '-std=c++20', '-iquote', ROOT / 'tests/ui', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                    '-Wno-attributes', '-no-pie', '-I' + str(ROOT / 'native'), '-I' + str(include),
-                    '-I' + str(ROOT/'upstream/runtime/engine/include'),
+                    '-Wno-attributes', '-no-pie', '-I' + str(ROOT / 'native'), '-I' + str(include), '-I' + str(runtime_core() / 'runtime/include'),
+                    '-I' + str(ROOT/'upstream/runtime/engine/include'), '-I' + str(runtime_core() / 'engine/include'),
                     str(source), str(ROOT / 'native/at1_widescreen.cpp'), '-o', str(binary)], check=True, timeout=120)
     subprocess.run([str(binary), str(elf)], check=True, timeout=30)

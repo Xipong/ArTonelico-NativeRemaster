@@ -10,7 +10,7 @@ def test_room_appearance_uses_retail_order(tmp_path):
     load_stage('instrument_authored_effect_units').authenticate_elf(elf.read_bytes())
     source = (raw / 'unit_002C.cpp').read_text()
     leaf = load_stage('aot_stage').source_block(source, 0x1B0590, 0x1B0768)
-    cop = (ROOT / 'upstream/runtime/runtime/src/cop.cpp').read_text()
+    cop = (ROOT / 'upstream/runtime/core/runtime/src/cop.cpp').read_text()
     # Use the hardware register source the translated VU instructions read.
     funcs = cop[cop.index('std::uint32_t cfc2('):cop.index('bool vu0_busy(')]
     (tmp_path / 'room_appearance_retail.inc').write_text(

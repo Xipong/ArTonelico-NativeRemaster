@@ -9,7 +9,7 @@ test_timeline = NativeProgram(("tests/input/native_input_events.cpp",), ("native
 def test_live_and_recorded_controller_ticks(tmp_path):
     binary = NativeProgram(
         ("tests/input/runtime_input_events.cpp", "tests/ee_hotload_stubs.cpp",
-         "native/at1_native_controller.cpp", RUNTIME/"runtime/src/os.cpp"),
+         "native/at1_native_controller.cpp", RUNTIME / "core/runtime/src/os.cpp"),
         (RUNTIME/"runtime/include", RUNTIME/"runtime/src", RUNTIME/"engine/include", RUNTIME/"host", "native"),
         ("-O0", *SECTIONS, "-pthread", "-include", ROOT/"tests/ee_pending_gcc.hpp", "-Wl,--gc-sections"),
         timeout=240).build(tmp_path/"game-input")

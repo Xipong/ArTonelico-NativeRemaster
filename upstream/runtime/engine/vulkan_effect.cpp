@@ -9,6 +9,62 @@
 
 namespace at1::vulkan_scene {
 namespace {
+constexpr unsigned triangles[]{0,1,2,1,3,2};
+
+bool valid_tint_depth(const PlaneTransform &plane, std::array<float,4> tint) noexcept {
+    return plane.depth>=0 && plane.depth<=1 && tint[3]<=1 &&
+        std::ranges::all_of(tint,[](float v){ return v>=0 && v<=4; });
+}
+
+Vertex project(const PlaneTransform &plane, std::array<float,4> tint,
+               float x, float y, float u, float v) noexcept {
+    return {plane.x+x*plane.xx+y*plane.yx,plane.y+x*plane.xy+y*plane.yy,
+        plane.depth,u,v,tint[0],tint[1],tint[2],tint[3]};
+}
+
+bool finite_atlas(const Vertex &v) noexcept {
+    return std::isfinite(v.x) && std::isfinite(v.y) && v.u>=0 && v.u<=1 && v.v>=0 && v.v<=1;
+}
+
+} // namespace
+
+bool project_wave(std::span<const effect_wave::Strip> source, const PlaneTransform &plane,
+                  std::array<float,4> tint, std::span<Vertex> output) noexcept {
+    if (source.empty() || source.size() > 4096 || output.size() != source.size()*6 ||
+        !valid_tint_depth(plane,tint)) return false;
+    const auto corners = [&](const effect_wave::Strip &r) {
+        return std::array{project(plane,tint,r.x0,r.y0,r.u0,r.v0),project(plane,tint,r.x1,r.y0,r.u1,r.v0),
+                          project(plane,tint,r.x0,r.y1,r.u0,r.v1),project(plane,tint,r.x1,r.y1,r.u1,r.v1)};
+    };
+    for (const auto &band:source) {
+        if (!(band.x0 < band.x1 && band.y0 < band.y1) ||
+            !std::ranges::all_of(corners(band),finite_atlas)) return false;
+    }
+    std::size_t offset=0;
+    for (const auto &band:source) {
+        const auto v=corners(band);
+        for (unsigned vertex:triangles) output[offset++]=v[vertex];
+    }
+    return true;
+}
+
+bool project_hse_quad(const hse_geometry::Quad &quad, const PlaneTransform &plane,
+                      std::array<float,4> tint, std::span<Vertex,6> output) noexcept {
+    if (!valid_tint_depth(plane,tint)) return false;
+    constexpr auto units=16.f;
+    constexpr auto u_scale=1.f/(units*hse_source::IndexedImage::width);
+    constexpr auto v_scale=1.f/(units*hse_source::IndexedImage::height);
+    auto corners=std::array<Vertex,4>{};
+    for (unsigned i=0;i<corners.size();++i) {
+        const auto &v=quad.vertices[i];
+        corners[i]=project(plane,tint,v.x16/units,v.y16/units,v.u16*u_scale,v.v16*v_scale);
+        if (!finite_atlas(corners[i])) return false;
+    }
+    for (unsigned i=0;i<output.size();++i) output[i]=corners[triangles[i]];
+    return true;
+}
+
+namespace {
 using namespace effect_author;
 using Rect = std::array<std::uint32_t,4>;
 

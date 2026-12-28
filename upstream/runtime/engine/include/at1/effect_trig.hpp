@@ -1,7 +1,7 @@
 #pragma once
 
 #include "hse_geometry.hpp"
-#include "../../../runtime/include/ps2/fpu.hpp"
+#include "ps2/fpu.hpp"
 
 #include <bit>
 

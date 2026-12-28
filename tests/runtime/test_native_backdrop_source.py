@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import pytest
+from native_fixture_build import runtime_core
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
@@ -54,7 +55,7 @@ def test_retail_backdrop_source(raw_aot,tmp_path):
         binary=tmp_path/('native' if native else 'original')
         r=subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-fsanitize=address,undefined',
             '-fno-sanitize-recover=all','-fno-omit-frame-pointer','-no-pie',f'-DPATCHED={int(native)}',
-            '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(tmp_path),
+            '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime_core()/'runtime/include'),'-I'+str(tmp_path),
             str(ROOT/'tests/native_backdrop_source_cpu.cpp'),'-o',str(binary)],capture_output=True,text=True,timeout=90)
         assert r.returncode==0,r.stderr
         bins.append(binary)
@@ -120,7 +121,7 @@ def test_retail_backdrop_owner_and_rgb_pack(raw_aot,tmp_path):
     binary=tmp_path/'backdrop-owner'
     result=subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-ffp-contract=off',
         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer','-no-pie',
-        '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(tmp_path),
+        '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime_core()/'runtime/include'),'-I'+str(tmp_path),
         str(ROOT/'tests/native_backdrop_owner_cpu.cpp'),'-o',str(binary)],capture_output=True,text=True,timeout=90)
     assert result.returncode==0,result.stdout+result.stderr
     result=subprocess.run([str(binary),str(elf)],capture_output=True,text=True,timeout=45,

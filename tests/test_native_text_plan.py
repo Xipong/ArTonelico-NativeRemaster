@@ -67,7 +67,7 @@ def test_planned_text_owners_compile_as_emitted(rows, tmp_path):
     source.write_text(''.join(f'#include "{header}"\n' for header in headers) +
                       'void text_plan_events(ps2::Cpu &c) {\n' + '\n'.join(body) + '\n}\n')
     result = subprocess.run([compiler, '-std=c++20', '-fsyntax-only', '-w', '-I', ROOT / 'native',
-                             '-I', ROOT / 'upstream/runtime/runtime/include', source],
+                             '-I', ROOT / 'upstream/runtime/runtime/include', '-I', ROOT / 'upstream/runtime/core/runtime/include', source],
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
 

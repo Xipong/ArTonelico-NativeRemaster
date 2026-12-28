@@ -57,7 +57,9 @@ def include_flags(project: Path) -> list[str]:
         project / "native", project / "src", runtime / "runtime/include",
         runtime / "runtime/src", runtime / "runtime/src/render/gpu",
         runtime / "host", runtime / "engine", runtime / "engine/include",
-        runtime / "recomp/include",
+        runtime / "core/runtime/include", runtime / "core/engine/include",
+        runtime / "core/runtime/src", runtime / "core/runtime/src/render/gpu",
+        runtime / "core/host", runtime / "core/engine/vulkan/include",
     )]
 
 

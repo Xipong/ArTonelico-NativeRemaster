@@ -7,11 +7,15 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 from overlay import HEADER, OWNERS, install
 from source_audio_overlay import SOURCE_AUDIO, SOURCE_AUDIO_HEADER, install as install_source_audio
 
 TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS.parent))
+from cloud_source import checkout_core
+
 REPO = TOOLS.parents[1]
 PLANE_PATCH = TOOLS / 'physical_planes.patch'
 PLANE_OWNERS = [Path(name) for name in (
@@ -50,7 +54,7 @@ def renderer_archive(tree, sdk, target_dir, jobs):
         if vulkan.source_binding(tree) != sources:
             raise ValueError('Vulkan sources changed during the workload build')
         receipt = {'implementation': 'at1-vulkan', 'target': None, 'sources': sources,
-                   'cargo_lock_sha256': sources['upstream/runtime/engine/vulkan/Cargo.lock'],
+                   'cargo_lock_sha256': sources['upstream/runtime/core/engine/vulkan/Cargo.lock'],
                    'library_sha256': sha256(static)}
     else:
         sdk = sdk.resolve()
@@ -85,6 +89,7 @@ def main():
                                         '--end-of-options', args.revision + '^{commit}'], text=True).strip()
     tree_sha = subprocess.check_output(['git','-C',repo,'rev-parse',revision + '^{tree}'], text=True).strip()
     subprocess.run(['git', '-C', repo, 'worktree', 'add', '--detach', tree, revision], check=True)
+    checkout_core(repo, revision, tree)
     owners = [*OWNERS, SOURCE_AUDIO]
     if args.physical_planes:
         owners.extend(PLANE_OWNERS)

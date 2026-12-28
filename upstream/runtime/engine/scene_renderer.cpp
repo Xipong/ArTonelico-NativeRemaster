@@ -2,7 +2,7 @@
 #include "at1/material_pipeline.hpp"
 #include "at1/hse_source.hpp"
 #include "at1/texture_resource_manager.hpp"
-#include "../runtime/include/ps2/fpu.hpp"
+#include "ps2/fpu.hpp"
 
 #include <algorithm>
 #include <cmath>

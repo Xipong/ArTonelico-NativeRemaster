@@ -1,6 +1,6 @@
 #pragma once
 // Opt-in source writer/ordered queue census, independent of live replay validity.
-#include "source_frame_range.hpp"
+#include "ps2/source_frame_range.hpp"
 #include <array>
 #include <cstdint>
 #include <cstdio>

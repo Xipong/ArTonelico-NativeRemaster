@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import pytest
+from native_fixture_build import runtime_core
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location('compare_visual_timing', ROOT / 'tools/compare_visual_timing.py')
@@ -37,7 +38,7 @@ int main(int argc,char **) {
 ''')
     binary = tmp_path / 'journal'
     subprocess.run([*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-Wall', '-Wextra', '-Werror',
-                    '-I', str(ROOT / 'upstream/runtime/host'), str(source), '-o', str(binary)],
+                    '-I', str(runtime_core() / 'host'), str(source), '-o', str(binary)],
                    check=True, timeout=30)
     log = tmp_path / 'native.log'
     log.write_text(subprocess.check_output([binary], text=True))

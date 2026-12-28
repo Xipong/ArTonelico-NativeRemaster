@@ -7,13 +7,13 @@ class OutputRecovery(unittest.TestCase):
  def test_lifecycle_and_actual_pipe(self):
   with tempfile.TemporaryDirectory() as folder:
    exe=Path(folder)/'recovery';host=ROOT/'upstream/runtime/host'
-   subprocess.run(['g++','-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(host),str(ROOT/'tests/audio/audio_output_recovery_cpu.cpp'),str(host/'stretch.cpp'),'-o',str(exe)],check=True,timeout=60)
+   subprocess.run(['g++','-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),'-I'+str(host),'-I'+str(host.parent/'core/host'),str(ROOT/'tests/audio/audio_output_recovery_cpu.cpp'),str(host.parent / 'core/host/stretch.cpp'),'-o',str(exe)],check=True,timeout=60)
    subprocess.run([str(exe)],check=True,timeout=15)
  def test_real_sdl_dummy_callbacks_and_production_adapter(self):
   from sdl_host_build import build, RUNTIME
   with tempfile.TemporaryDirectory() as folder:
    exe=Path(folder)/'recovery'
-   build(exe, Path(__file__).with_name('audio_output_sdl_cpu.cpp'), RUNTIME/'host/stretch.cpp', sanitize=True)
+   build(exe, Path(__file__).with_name('audio_output_sdl_cpu.cpp'), RUNTIME/'core/host/stretch.cpp', sanitize=True)
    subprocess.run([str(exe)],check=True,timeout=15)
    self.check_owner_trace(exe)
  def check_owner_trace(self,exe):

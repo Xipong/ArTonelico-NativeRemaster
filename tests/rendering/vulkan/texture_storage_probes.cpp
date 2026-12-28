@@ -81,7 +81,7 @@ int main(int argc, char **argv) try {
             AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].binding=0;entries[0].buffer=setups.get();
         entries[1].binding=4;entries[1].textureView=texture->texture;
-        entries[2].binding=5;entries[2].sampler=decoded.sampler(setup.data());
+        entries[2].binding=5;entries[2].sampler=decoded.sampler(setup.data(),false);
         const auto inputs = group(gpu, input_layout, entries,std::size(entries));
         std::vector<std::uint32_t> result(pixels);
         const auto bytes = result.size() * sizeof(result[0]);

@@ -63,8 +63,8 @@ def native_json(exe, *args, env=None, cwd=None):
 
 SOURCE_BINDINGS = ('native/port_launcher.cpp', 'native/at1_sha256.hpp', 'native/at1_player_settings.hpp',
                    'upstream/runtime/host/presentation.hpp',
-                   'upstream/runtime/runtime/src/render/at1_asset_input.hpp',
-                   'upstream/runtime/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/runtime/src/render/gpu/at1_dds_file.hpp',
+                   'upstream/runtime/core/runtime/src/render/at1_asset_input.hpp',
+                   'upstream/runtime/core/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/core/runtime/src/render/gpu/at1_dds_file.hpp',
                    'native/at1_font_profiles.hpp', 'assets/fonts/profiles.json',
                    'native/at1_battle_text.hpp', 'native/at1_named_text.hpp',
                    'native/at1_utf8.hpp', 'config/launcher-defaults.ini')
@@ -182,6 +182,8 @@ class LauncherFixture(unittest.TestCase):
         def compile_fixture(target, synthetic):
             flags = ['-DARTONELICO_TEST_SOURCE_SHA256="' + SYNTHETIC_HASH + '"'] if synthetic else []
             result = run([str(OPTIONS.cxx), *builder.FLAGS, *flags,
+                          *('-I' + builder.winpath(PROJECT / 'upstream/runtime/core' / name)
+                            for name in ('runtime/include', 'runtime/src/render/gpu', 'host')),
                           builder.winpath(source), *LIBRARIES, '-o', builder.winpath(target)], env=cls.winenv)
             if result.returncode:
                 raise AssertionError(result.stdout + result.stderr)
@@ -342,6 +344,8 @@ class LauncherTests(LauncherFixture):
         user = self.root / 'refresh settings'
         session = self.root / 'edit-refresh-settings'
         subprocess.run([compiler, '-std=c++20', '-I' + str(PROJECT / 'upstream/runtime/host'),
+                        '-I' + str(PROJECT / 'upstream/runtime/core/host'),
+                        '-I' + str(PROJECT / 'upstream/runtime/core/runtime/include'),
                         '-I' + str(PROJECT / 'native'), PROJECT / 'tests/refresh_settings_cpu.cpp',
                         '-o', session], check=True)
         settings = user / 'player-settings.ini'

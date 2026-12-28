@@ -107,8 +107,8 @@ EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonel
 EMBEDDED_ENTRY_SOURCES = (
     'native/port_launcher.cpp', 'native/at1_battle_text.hpp', 'native/at1_player_settings.hpp',
     'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
-    'upstream/runtime/runtime/src/render/at1_asset_input.hpp',
-    'upstream/runtime/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/runtime/src/render/gpu/at1_dds_file.hpp',
+    'upstream/runtime/core/runtime/src/render/at1_asset_input.hpp',
+    'upstream/runtime/core/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/core/runtime/src/render/gpu/at1_dds_file.hpp',
 )
 
 
@@ -351,7 +351,7 @@ def game_inputs(generated: Path, runtime: Path, *, native_root: Path | None = No
     generated_binding = {}
     native_root = (native_root or Path(__file__).resolve().parents[1] / 'native').resolve()
     contents = {}
-    runtime_includes = ('runtime/include/', 'engine/include/')
+    runtime_includes = ('core/runtime/include/', 'core/engine/include/', 'runtime/include/', 'engine/include/')
     project_includes = ('native/', *('upstream/runtime/' + name for name in runtime_includes))
 
     def read_header(kind, name):
@@ -395,8 +395,8 @@ def game_inputs(generated: Path, runtime: Path, *, native_root: Path | None = No
             if '\\' in quoted or quoted.startswith('/') or ':' in quoted:
                 raise ValueError('unsupported quoted include in ' + name + ': ' + quoted)
             candidates = [(kind, posixpath.join(posixpath.dirname(name), quoted)),
-                          ('generated', quoted), ('runtime', 'runtime/include/' + quoted),
-                          ('runtime', 'engine/include/' + quoted), ('project', 'native/' + quoted)]
+                          ('generated', quoted), *(('runtime', path + quoted) for path in runtime_includes),
+                          ('project', 'native/' + quoted)]
             for location, candidate in candidates:
                 candidate = posixpath.normpath(candidate)
                 if location == 'generated':
@@ -446,6 +446,7 @@ def game_compile_commands(build: Path, generated_windows: str, include_windows: 
                 continue
             item = item.replace(generated_windows, '$GENERATED').replace(include_windows, '$RUNTIME_INCLUDE')
             item = item.replace(engine_include, '$ENGINE_INCLUDE')
+            item = item.replace(posixpath.dirname(posixpath.dirname(include_windows)) + '/core/', '$PS2_CORE/')
             if native_windows:
                 item = item.replace(native_windows.replace('\\', '/'), '$NATIVE_INCLUDE')
             if profile_windows:
@@ -738,7 +739,7 @@ def main() -> int:
         receipt['timings']['vulkan_wait_seconds'] = round(time.monotonic() - wait_started, 3)
         receipt['graphics'] = {'implementation': 'at1-vulkan',
                                'library': {'path': str(vulkan_library), **file_binding(vulkan_library)},
-                               'cargo_lock_sha256': digest(project / 'upstream/runtime/engine/vulkan/Cargo.lock'),
+                               'cargo_lock_sha256': digest(project / 'upstream/runtime/core/engine/vulkan/Cargo.lock'),
                                'sources': vulkan.source_binding(project)}
         profile_snapshot = optimization.stage_profile(build.parent / 'pgo-inputs')
         profile_windows = winpath(profile_snapshot) if profile_snapshot else None

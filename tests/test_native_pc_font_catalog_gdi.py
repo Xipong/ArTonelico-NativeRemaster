@@ -38,7 +38,7 @@ class PCFontCatalogGdi(unittest.TestCase):
                          encoding='utf-8')
         sources = [probe, ROOT / 'native/at1_font_raster.cpp']
         subprocess.run([compiler, '-std=c++20', '-O1', '-static', '-ffunction-sections', '-fdata-sections',
-                        '-I' + winpath(ROOT / 'native'), '-I' + winpath(include),
+                        '-I' + winpath(ROOT / 'native'), '-I' + winpath(include), '-I' + winpath(include.parents[1] / 'core/runtime/include'),
                         *(winpath(source) for source in sources), '-Wl,--gc-sections', '-lgdi32', '-o', winpath(exe)],
                        env=env, check=True, timeout=120)
         if os.name != 'nt':

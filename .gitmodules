@@ -1,0 +1,3 @@
+[submodule "PS2NativeRuntime"]
+	path = upstream/runtime/core
+	url = https://github.com/Xipong/TwinPulse.git

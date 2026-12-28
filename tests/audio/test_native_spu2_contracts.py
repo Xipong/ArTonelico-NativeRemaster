@@ -7,6 +7,7 @@ import shutil
 import subprocess
 
 import pytest
+from native_fixture_build import core_includes
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -26,6 +27,7 @@ def spu2_fixture(tmp_path_factory):
         subprocess.run(
             [*compiler, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", *sanitize,
              "-I" + str(runtime / "runtime/src"), "-I" + str(runtime / "runtime/include"),
+             *("-I" + str(path) for path in core_includes()),
              ROOT / f"tests/audio/native_spu2_{source}_cpu.cpp", "-o", executable],
             env=env, check=True, timeout=120)
         return executable

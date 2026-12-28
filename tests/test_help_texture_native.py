@@ -57,7 +57,7 @@ class HelpTextureNative(unittest.TestCase):
         if os.environ.get('AT1_HD_SANITIZE') == '1':
             cls.flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
         cls.includes = ['-I' + str(path) for path in (cls.out, cls.gpu, runtime/'runtime/src',
-                        runtime/'runtime/include', runtime/'engine/include', cls.generated, P/'native', P/'tests')]
+                        runtime/'runtime/include', runtime/'core/runtime/include', runtime/'engine/include', runtime/'core/engine/include', cls.generated, P/'native', P/'tests')]
         cls.binary = cls.compile(P/'tests/help_texture_native_cpu.cpp', 'help-native')
         cls.binding = dict(elf_sha256=ELF_SHA, tim_sha256=TIM_SHA, generated=str(cls.generated),
                            generated_unit_sha256=sha(cls.generated/'unit_0002.cpp'), original_spans=binding,

@@ -1,6 +1,6 @@
 #include "at1/effect_projection.hpp"
 
-#include "../runtime/include/ps2/vu.hpp" // source-precision arithmetic on local values
+#include "ps2/vu.hpp" // source-precision arithmetic on local values
 
 #include <algorithm>
 #include <bit>

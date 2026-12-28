@@ -2,7 +2,7 @@
 #include "audio.hpp"
 #include "audio_state.hpp"
 #include "../presentation.hpp"
-#include "../simulation_wait.hpp"
+#include "simulation_wait.hpp"
 #include "ps2/system.hpp"
 #include "ps2/os.hpp"
 #include "ps2/at1_hitch_history.hpp"

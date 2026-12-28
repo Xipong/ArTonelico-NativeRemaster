@@ -195,7 +195,7 @@ class NativeControlTests(unittest.TestCase):
             exe = out / 'story-native'
             command([*shlex.split(os.environ.get('CXX') or 'c++'), '-std=c++20', '-O1', '-w',
                      '-ffunction-sections', '-fdata-sections', '-I', PROJECT / 'native',
-                     '-I', RUNTIME, '-I', GENERATED, PROJECT / 'tests/fixtures/native_story_controls_test.cpp',
+                     '-I', RUNTIME, '-I', RUNTIME.parents[1] / 'core/runtime/include', '-I', GENERATED, PROJECT / 'tests/fixtures/native_story_controls_test.cpp',
                      *(PROJECT / 'native' / name for name in ('at1_story_controls.cpp', 'at1_font_raster.cpp',
                                                               'at1_name_text.cpp')),
                      *ui_text_sources(PROJECT), slices, '-Wl,--gc-sections', '-o', exe])

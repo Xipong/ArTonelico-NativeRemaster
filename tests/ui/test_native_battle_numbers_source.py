@@ -26,7 +26,7 @@ def test_battle_number_font_revisions(tmp_path):
     subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-iquote', ROOT / 'tests/ui', '-O1',
                     '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all', '-no-pie',
-                    '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                    '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'), '-I' + str(ROOT / 'upstream/runtime/core/runtime/include'),
                     str(ROOT / 'tests/ui/native_battle_numbers_font.cpp'), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True,
                    env={**os.environ, 'ASAN_OPTIONS': os.environ.get('ASAN_OPTIONS', 'detect_leaks=0')})
@@ -125,10 +125,10 @@ def test_native_battle_number_source(raw_aot, tmp_path):
     cpp.write_text(source)
     flags = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1' else []
     subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-iquote', ROOT / 'tests/ui', '-mavx2', '-O1', '-g',
-                    *flags, '-I' + str(ROOT / 'upstream/runtime/runtime/src/render/gpu'),
+                    *flags, '-I' + str(ROOT / 'upstream/runtime/runtime/src/render/gpu'), '-I' + str(ROOT / 'upstream/runtime/core/runtime/src/render/gpu'),
                     '-I' + str(ROOT / 'tests'), '-I' + str(tmp_path),
-                    '-I' + str(ROOT / 'upstream/runtime/runtime/src'),
-                    '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
-                    '-I' + str(ROOT / 'upstream/runtime/engine/include'),
+                    '-I' + str(ROOT / 'upstream/runtime/runtime/src'), '-I' + str(ROOT / 'upstream/runtime/core/runtime/src'),
+                    '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'), '-I' + str(ROOT / 'upstream/runtime/core/runtime/include'),
+                    '-I' + str(ROOT / 'upstream/runtime/engine/include'), '-I' + str(ROOT / 'upstream/runtime/core/engine/include'),
                     str(cpp), str(ROOT / 'native/at1_widescreen.cpp'), '-o', str(binary)], check=True)
     subprocess.run([str(binary), os.environ['AT1_ELF']], check=True)

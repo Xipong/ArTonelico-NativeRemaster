@@ -87,6 +87,10 @@ bool measure_sampled_images{};
 // copy without changing the strict sampling-only snapshot image contract.
 bool readable_feedback_attachment{};
 std::uint64_t sampled_image_allocations{},sampled_image_upload_bytes{};
+// Independent byte totals for one complete RGBA8 upload at each fixture size.
+constexpr std::size_t rgba_2x2_bytes=(2*2+1)*sizeof(std::uint32_t);
+constexpr std::size_t rgba_4x2_bytes=(4*2+2+1)*sizeof(std::uint32_t);
+constexpr std::size_t rgba_4x4_bytes=(4*4+2*2+1)*sizeof(std::uint32_t);
 
 // Measure actual Vulkan admission, including host-visible parameter suffixes.
 // Labels identify production owners without adding counters to their hot paths.
@@ -1559,7 +1563,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         // erased as well as its new footprint painted. All lower layers
         // blend, so drawing them twice over a restored image changes RGB.
         {
-            constexpr unsigned image=0xeed200;
+            constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0xeed200ull;
             constexpr std::array<unsigned,4> texels{0x80808080u,0x80607080u,0x80408080u,0x80808060u};
             gpu::publish_image({{image,0,0},2,2,PSMCT32,
                 {reinterpret_cast<const std::uint8_t *>(texels.data()),sizeof texels}});
@@ -1569,6 +1573,8 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             ctx.alpha=0x44;ctx.test=0x30000;ctx.zbuf=0x80|(10ull<<24);
             ctx.tex0=(320u*32u)|(1ull<<14)|(1ull<<26)|(1ull<<30)|(1ull<<34);
             ctx.tex1=0x60;
+            scene_source::ImageSource field_image{image,0,0};
+            scene_source::PaletteSource field_palette{};
             const auto fan=[&](unsigned layer,unsigned frame,Quad box,unsigned tint) {
                 auto mesh=std::make_shared<scene_source::WorldGeometry>();
                 mesh->revision=frame;mesh->count=4;mesh->topology=scene_source::WorldTopology::fan;
@@ -1583,7 +1589,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
                 object.instance=object.resource=500+layer;object.frame=frame;
                 object.geometry=mesh;object.prim=field.prim;object.tint=tint;
                 object.source.kind=scene_source::qmap_quad;
-                object.image_source={image,0,0};
+                object.image_source=field_image;object.palette_source=field_palette;
                 gpu::draw_world_geometry(field,object);
                 return OwnedScene::World{LV.ops.back().world};
             };
@@ -1617,6 +1623,33 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             need(physical_prefix.captures==1 && physical_prefix.restores==1,
                  "a moving second fan still permits one partial background restore");
             reset_physical_prefix();
+            // A full indexed page shrunk 8:1. Level zero sees only the red
+            // centers. Every footprint from level two on has 1/4 red, 3/4 blue.
+            std::array<std::uint8_t,64*64> indices{};
+            for(unsigned y=0;y<64;++y)for(unsigned x=0;x<64;++x)
+                indices[y*64+x]=x%8>=2 && x%8<6 && y%8>=2 && y%8<6;
+            const std::array<unsigned,256> palette{0x80ff0000u,0x800000ffu};
+            field_image={image+1,0,0};
+            field_palette={{image+2,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
+            gpu::publish_image({{image+1,0,0},64,64,PSMT8,indices});
+            gpu::publish_image({{image+2,0,0},256,1,PSMCT32,
+                {reinterpret_cast<const std::uint8_t *>(palette.data()),sizeof palette}});
+            ctx.tex0=(1ull<<14)|(std::uint64_t(PSMT8)<<20)|(6ull<<26)|(6ull<<30)|(1ull<<34);
+            ctx.clamp=0;
+            for(unsigned linear:{0u,1u}) {
+                ctx.tex1=linear ? 0x60u : 0u;
+                auto sample=make_scene();
+                sample->actions.front()=fan(0,4+linear,{0,0,8,8},0x80808080u);
+                submitted();
+                const auto pixels=cold(sample);
+                for(unsigned y=1;y<7;++y)for(unsigned x=1;x<7;++x) {
+                    const auto i=y*width+x;
+                    need((pixels[i]&0xffffffu)==(linear ? 0xbf0040u : 0xffu) && pixels[plane+i]==30,
+                         "indexed STQ fan preserves point samples and uses generated mips for linear minification");
+                }
+            }
+            reset_physical_prefix();
+            gpu::retire_images(image+1);gpu::retire_images(image+2);
             gpu::retire_images(image);
         }
 

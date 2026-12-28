@@ -37,8 +37,11 @@ def transform(tree):
             raise ValueError(f"Unsupported observer anchor: {path}: {old!r}, expected {count}, got {text.count(old)}")
         changed[path] = text.replace(old, new)
 
-    load(TRACE)
-    edit(TRACE, '#include "source_frame_range.hpp"', '#include "source_frame_range.hpp"\n#include "at1_source_demand_probe.hpp"')
+    trace = load(TRACE)
+    frame_range = '#include "ps2/source_frame_range.hpp"'
+    if frame_range not in trace:
+        frame_range = '#include "source_frame_range.hpp"'
+    edit(TRACE, frame_range, frame_range + '\n#include "at1_source_demand_probe.hpp"')
     edit(TRACE, 'inline void start(PendingSource source) {', 'inline void start(PendingSource source) {\n    source_demand_probe::start();')
     edit(TRACE, 'inline void finish(std::FILE *out) noexcept {', 'inline void finish(std::FILE *out) noexcept {\n    source_demand_probe::finish(out);')
     edit(TRACE, 'class Scope {\n    Key key_;', 'class Scope {\n    source_demand_probe::SourceScope probe_scope_;\n    Key key_;')
@@ -91,8 +94,16 @@ def transform(tree):
          record_tail.replace('    return true;',
              '    '+PREFIX+'record(*this,bool(physical),bool(source_raster),output.generation(),game_time_ns'+private_record+');\n    return true;'))
     private_restore = ',0,(!surface.color_resource && '+PREFIX+'demand=='+PREFIX+'Demand::depth ? 4u : 0u)' if variant == 'pending-recipe' else ''
-    edit(path, '    surface.source_paint.raster_current=geometry->raster_only;\n    return true;',
-         '    surface.source_paint.raster_current=geometry->raster_only;\n    '+PREFIX+'bank_event('+PREFIX+'Kind::restore,surface'+private_restore+');\n    return true;')
+    if 'static bool restore_source(' in source:
+        # A combined restore returns to the caller for both hits and misses.
+        # Observe the hit where the owning surface and plane are still known.
+        tail = '        published_depth=owns_depth;\n    }'
+        edit(path, tail, tail+' else {\n        '+PREFIX+'bank_event('+PREFIX+'Kind::restore,surface'+private_restore+');\n    }')
+        depth_hit = '    if (restore_source(encoder,*scene,&depth,nullptr,nullptr,execution)) {'
+        edit(path, depth_hit, depth_hit+'\n        '+PREFIX+'depth_restore(depth,*scene);')
+    else:
+        edit(path, '    surface.source_paint.raster_current=geometry->raster_only;\n    return true;',
+             '    surface.source_paint.raster_current=geometry->raster_only;\n    '+PREFIX+'bank_event('+PREFIX+'Kind::restore,surface'+private_restore+');\n    return true;')
 
     path = SCENE / "source_record.cpp"
     load(path)
@@ -147,7 +158,9 @@ def transform(tree):
     edit(path, 'void scene_export_depth(At1VkEncoder encoder,std::uint64_t resource) {',
          'void scene_export_depth(At1VkEncoder encoder,std::uint64_t resource) {\n    const '+PREFIX+'Cause probe_cause(101);')
 
-    path = BASE / 'src/render/gpu/surface_worker.hpp'
+    path = BASE.parent / 'core/runtime/src/render/gpu/surface_worker.hpp'
+    if not (tree / path).is_file():
+        path = BASE / 'src/render/gpu/surface_worker.hpp'
     load(path)
     edit(path, '#include "ps2/at1_hitch_history.hpp"',
          '#include "ps2/at1_hitch_history.hpp"\n#include "ps2/at1_source_demand_probe.hpp"')

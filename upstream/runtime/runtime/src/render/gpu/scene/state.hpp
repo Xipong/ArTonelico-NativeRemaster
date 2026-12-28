@@ -732,7 +732,6 @@ struct SceneAuthoredDepth {
 
 extern SurfaceResampler surface_resampler;
 void release_retired_texture_bindings(const std::shared_ptr<DecodedTexture> &);
-extern TextureDecoder native_texture_decoder;
 
 struct SceneOutput {
     std::uint32_t width{},height{},logical_w{},logical_h{};

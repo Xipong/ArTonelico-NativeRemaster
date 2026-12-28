@@ -44,7 +44,7 @@ def test_hymmnos_packet_writer(tmp_path, raw_aot):
     cxx = shlex.split(os.environ.get('AT1_HYMMNOS_CXX', 'clang++'))
     subprocess.run([*cxx,'-std=c++20','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-label',
                     '-fsanitize=undefined','-fsanitize-trap=undefined',
-                    '-I',str(ROOT/'native'),'-I',str(ROOT/'upstream/runtime/runtime/include'),
-                    '-I',str(ROOT/'upstream/runtime/engine/include'),'-I',str(tmp_path),
+                    '-I',str(ROOT/'native'),'-I',str(ROOT/'upstream/runtime/runtime/include'), '-I', str(ROOT/'upstream/runtime/core/runtime/include'),
+                    '-I',str(ROOT/'upstream/runtime/engine/include'), '-I', str(ROOT/'upstream/runtime/core/engine/include'),'-I',str(tmp_path),
                     str(ROOT/'tests/ui/native_hymmnos_packets_cpu.cpp'),'-o',str(exe)],check=True,timeout=120)
     subprocess.run([str(exe), str(elf)],check=True,cwd=tmp_path,timeout=30)

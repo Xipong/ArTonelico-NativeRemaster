@@ -33,8 +33,8 @@ def test_playback_matches_retail(tmp_path, monkeypatch):
     executable = tmp_path / 'hse_timeline'
     subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')),
                     '-std=c++20', '-O2', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-                    '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
-                    '-I' + str(ROOT / 'upstream/runtime/engine/include'),
+                    '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'), '-I' + str(ROOT / 'upstream/runtime/core/runtime/include'),
+                    '-I' + str(ROOT / 'upstream/runtime/engine/include'), '-I' + str(ROOT / 'upstream/runtime/core/engine/include'),
                     '-I' + str(tmp_path), str(Path(__file__).with_name('hse_timeline_cpu.cpp')),
                     '-o', str(executable)], check=True, timeout=120)
     result = subprocess.run([executable], capture_output=True, text=True, timeout=60)

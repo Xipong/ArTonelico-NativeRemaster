@@ -13,7 +13,7 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
-#include "../keyboard_policy.hpp"
+#include "keyboard_policy.hpp"
 #include "../virtual_pad.hpp"
 #include "../input_response_qpc.hpp"
 #include "audio_state.hpp"

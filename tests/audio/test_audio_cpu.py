@@ -49,13 +49,13 @@ def test_audio_cpu(platform, consumer):
     obj.mkdir(exist_ok=True)
     out = Path(os.environ['AGENT_OUT_DIR']) / (platform + '-' + consumer + '.json')
     source = P / 'tests' / ('audio_spu2_cpu.cpp' if consumer == 'spu2' else 'audio_stereo_cpu.cpp')
-    production = R / ('runtime/src/iop/spu2.cpp' if consumer == 'spu2' else 'host/stretch.cpp')
+    production = R / ('runtime/src/iop/spu2.cpp' if consumer == 'spu2' else 'core/host/stretch.cpp')
     bound = [source, production, Path(__file__).resolve()]
     if consumer != 'spu2':
-        bound += [R / 'host/stretch.hpp', R / 'tests/stretch_test.cpp', P / 'native/at1_audio_codec.hpp']
+        bound += [R / 'core/host/stretch.hpp', R / 'tests/stretch_test.cpp', P / 'native/at1_audio_codec.hpp']
     else:
         bound += [R / 'runtime/src/iop/spu2.hpp', R / 'runtime/include/ps2/state.hpp',
-                  R / 'runtime/src/iop/native_adpcm.hpp', R / 'runtime/src/iop/native_pcm.hpp']
+                  R / 'core/runtime/src/iop/native_adpcm.hpp', R / 'core/runtime/src/iop/native_pcm.hpp']
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in bound}
     receipt = {'scope': 'CPU-only actual audio consumer; no game, SDL, audio device or GPU',
                'platform': platform, 'consumer': consumer, 'sources': hashes, 'commands': [], 'status': 'started'}
@@ -69,7 +69,8 @@ def test_audio_cpu(platform, consumer):
         return p
 
     try:
-        includes = [P / 'native', R / 'runtime/src', R / 'runtime/include', R / 'host', R / 'tests']
+        includes = [P / 'native', R / 'runtime/src', R / 'runtime/include', R / 'host', R / 'tests',
+                    R / 'core/host', R / 'core/runtime/include', R / 'core/runtime/src', R / 'core/runtime/src/iop']
         if platform == 'windows':
             windows_python = os.environ.get('WINDOWS_PYTHON') or shutil.which('python.exe')
             assert windows_python, 'WINDOWS_PYTHON or python.exe on PATH is required for Windows interop'

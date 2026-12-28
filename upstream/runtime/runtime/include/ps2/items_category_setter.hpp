@@ -1,5 +1,5 @@
 #pragma once
-#include "cpu.hpp"
+#include "ps2/cpu.hpp"
 #include <cstdint>
 namespace ps2::kernel {
 // PRE2c4ad0 only: use original selector move11efbc, restore full ABI except

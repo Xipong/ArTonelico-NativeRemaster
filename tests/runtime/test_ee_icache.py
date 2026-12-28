@@ -1,17 +1,18 @@
 """Real EE interrupt delivery and fixed dispatch after FlushCache and iFlushCache."""
 import os
 from pathlib import Path
-from native_fixture_build import NativeProgram, ROOT, SECTIONS, run_native
+from native_fixture_build import runtime_core, NativeProgram, ROOT, SECTIONS, run_native
 
 
 def ee_program(source, stubs, *extra):
     runtime = Path(os.environ.get('AT1_RUNTIME', ROOT / 'upstream/runtime')).resolve()
     src = runtime / 'runtime/src'
+    core = runtime_core() / 'runtime'
     flags = ('-fsanitize=undefined', '-fno-sanitize-recover=all') if os.environ.get('AT1_EE_SANITIZE') else ()
     return NativeProgram(
         sources=(runtime / 'tests' / source, Path(__file__).with_name(stubs),
-                 src / 'hw.cpp', src / 'kernel.cpp', src / 'system.cpp',
-                 *(src / name for name in extra), src / 'graphics_sync.cpp'),
+                 src / 'hw.cpp', core / 'src/ee_interrupts.cpp', src / 'kernel.cpp', src / 'system.cpp',
+                 *(core / 'src' / name for name in extra), src / 'graphics_sync.cpp'),
         includes=(runtime / 'runtime/include', 'native', runtime / 'engine/include', runtime / 'host', src),
         flags=('-O0', *SECTIONS, *flags, '-include', ROOT / 'tests/ee_pending_gcc.hpp'),
         link=('-Wl,--gc-sections',), timeout=180,

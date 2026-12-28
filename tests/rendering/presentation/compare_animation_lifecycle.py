@@ -27,6 +27,7 @@ def main():
             subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-mavx2', '-O2',
                             '-ffp-contract=off', '-ffunction-sections', '-fdata-sections', '-pthread',
                             '-Inative', '-Iupstream/runtime/runtime/include', '-Iupstream/runtime/engine/include',
+                            '-Iupstream/runtime/core/runtime/include', '-Iupstream/runtime/core/engine/include',
                             '-Itests/rendering/geometry', fixture, '-Wl,--gc-sections', '-o', binary], cwd=getattr(args, side), check=True)
             binaries.append(binary)
         results = {}

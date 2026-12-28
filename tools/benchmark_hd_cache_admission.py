@@ -12,13 +12,18 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = 'upstream/runtime/runtime/src/render/gpu/'
-FILES = tuple(SOURCE + name for name in (
-    'at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_hd_xxhash.h', 'at1_dds.hpp', 'at1_dds_file.hpp',
-    'replacement_stream.hpp', 'pcsx2_replacement_key.hpp', 'native_image_binding.hpp', 'native_image_resources.hpp'))
+RUNTIME = 'upstream/runtime/'
+CORE = RUNTIME + 'core'
+GPU = 'runtime/src/render/gpu/'
+FILES = tuple(RUNTIME + GPU + name for name in (
+    'at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'native_image_binding.hpp', 'native_image_resources.hpp'))
 FILES += tuple('native/' + name for name in (
-    'at1_resource_identity.hpp', 'at1_resource_selection.hpp',
+    'at1_resource_identity.hpp', 'at1_resource_selection.hpp', 'at1_image_data.hpp',
     'at1_sha256.hpp', 'at1_utf8.hpp'))
+FILES += (RUNTIME + 'runtime/include/at1_published_lease.hpp', RUNTIME + 'runtime/include/at1_image_source.hpp')
+SHARED = tuple(GPU + name for name in (
+    'at1_hd_xxhash.h', 'at1_dds.hpp', 'at1_dds_file.hpp', 'replacement_stream.hpp', 'pcsx2_replacement_key.hpp'))
+SHARED += ('runtime/include/ps2/ram_address.hpp', 'runtime/src/render/at1_asset_input.hpp')
 FIXTURE = 'tests/native_hd_cache_admission_bench.cpp'
 FLAGS = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread']
 
@@ -80,19 +85,31 @@ def main():
         'versions': {}, 'builds': [], 'runs': [], 'summary': []}
     try:
         for label, commit in refs.items():
-            dest = output / 'sources' / label / 'gpu'; dest.mkdir(parents=True)
+            dest = Path('sources') / label
             hashes = {}
+            # Read each revision's gitlink directly. An older baseline may
+            # still have these files in the adapter repository itself.
+            link = git('ls-tree', commit, CORE).decode().split()
+            pin = link[2] if link and link[0] == '160000' else None
+            def stage(name, data):
+                path = output / dest / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                hashes[name] = digest(data)
             for name in FILES:
-                data = git('show', commit + ':' + name)
-                (dest / Path(name).name).write_bytes(data); hashes[name] = digest(data)
-            input_header = 'upstream/runtime/runtime/src/render/at1_asset_input.hpp'
-            if git('ls-tree', '--name-only', commit, input_header).strip():
-                data = git('show', commit + ':' + input_header)
-                (dest.parent / Path(input_header).name).write_bytes(data)
-                hashes[input_header] = digest(data)
-            report['versions'][label] = {'commit': commit, 'requested_ref': getattr(args, label), 'source_sha256': hashes}
-            command = [compiler, *FLAGS, '-Isources/' + label + '/gpu', 'fixture.cpp',
-                       'sources/' + label + '/gpu/at1_hd_textures.cpp', '-o', 'build/' + label]
+                if git('ls-tree', '--name-only', commit, name).strip():
+                    stage(name, git('show', commit + ':' + name))
+            for name in SHARED:
+                if pin:
+                    stage(CORE + '/' + name, git('-C', CORE, 'show', pin + ':' + name))
+                elif git('ls-tree', '--name-only', commit, RUNTIME + name).strip():
+                    stage(RUNTIME + name, git('show', commit + ':' + RUNTIME + name))
+            report['versions'][label] = {'commit': commit, 'core_commit': pin,
+                                         'requested_ref': getattr(args, label), 'source_sha256': hashes}
+            includes = ('native', RUNTIME + GPU, RUNTIME + 'runtime/include',
+                        CORE + '/' + GPU, CORE + '/runtime/include')
+            command = [compiler, *FLAGS, *('-I' + str(dest / name) for name in includes), 'fixture.cpp',
+                       str(dest / (RUNTIME + GPU + 'at1_hd_textures.cpp')), '-o', 'build/' + label]
             build = execute(command, output, 'build/' + label, env); build['version'] = label
             report['builds'].append(build)
             if build['returncode']:

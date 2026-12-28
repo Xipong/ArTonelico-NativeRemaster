@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import os
 import subprocess
 import pytest
+from native_fixture_build import core_includes
 from test_native_animation_timing import ROOT, source_unit
 
 
@@ -44,5 +45,5 @@ int main(){using namespace ps2;
 }
 '''
     path=tmp_path/'wait.cpp';path.write_text(source);binary=tmp_path/'wait'
-    subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),str(path),'-o',str(binary)],check=True)
+    subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),*('-I'+str(path) for path in core_includes()),str(path),'-o',str(binary)],check=True)
     subprocess.run([str(binary)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})

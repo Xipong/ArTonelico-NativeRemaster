@@ -90,6 +90,6 @@ def run_fixture(tmp_path, cpp, elf):
     source_file = tmp_path / 'story.cpp'
     source_file.write_text(cpp)
     subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-Wno-attributes', '-I' + str(ROOT / 'tests'),
-                    '-mavx2', '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                    '-mavx2', '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'), '-I' + str(ROOT / 'upstream/runtime/core/runtime/include'),
                     str(source_file), '-o', str(program)], check=True, timeout=90)
     subprocess.run([str(program), str(elf)], check=True, timeout=15)

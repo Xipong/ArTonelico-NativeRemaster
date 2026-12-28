@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from native_fixture_build import core_includes, runtime_core
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/retail_workload'))
@@ -19,7 +20,9 @@ def copy_owners(tree):
     for path in (*OWNERS, 'native/at1_sha256.hpp'):
         dest = tree / path
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / path, dest)
+        core = Path('upstream/runtime/core')
+        source = runtime_core() / path.relative_to(core) if Path(path).is_relative_to(core) else ROOT / path
+        shutil.copyfile(source, dest)
 
 
 class OverlayTest(unittest.TestCase):
@@ -56,8 +59,8 @@ class OverlayTest(unittest.TestCase):
                 self.assertIn(self.sample.replace('const auto sample=', 'auto sample='), source)
                 self.assertLess(source.index('sample.time_ns = recorded.game_ns;'),
                                 source.index('output.sample_time(sample.time_ns)'))
-                guard = '' if software else '!target && '
-                self.assertIn(f'software_probe = {guard}std::getenv', (tree / DEVICE).read_text())
+                surface = 'nullptr' if software else 'descriptor.surface'
+                self.assertIn(f'device_preference({surface})', (tree / DEVICE).read_text())
 
     def test_incompatible_owner_fails_before_writing(self):
         for mode in ('moved', 'duplicate', 'old clock'):
@@ -135,7 +138,7 @@ int main(int argc, char **) {
             install(tree, False)
             example = tree / 'worker.cpp'
             example.write_text(r'''
-#include "upstream/runtime/runtime/src/render/gpu/surface_worker.hpp"
+#include "upstream/runtime/core/runtime/src/render/gpu/surface_worker.hpp"
 #include <cassert>
 static auto image=reinterpret_cast<At1VkTexture>(17);
 static unsigned releases{};
@@ -171,7 +174,8 @@ int main() {
             runtime = ROOT / 'upstream/runtime'
             subprocess.run(['c++', '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
                             '-I' + str(runtime / 'runtime/include'),
-                            '-I' + str(runtime / 'engine/vulkan/include'),
+                            '-I' + str(tree / 'upstream/runtime/host'),
+                            *('-I' + str(path) for path in core_includes()),
                             str(example), '-o', str(exe)], check=True, timeout=120)
             log = subprocess.run([exe], capture_output=True, text=True, check=True, timeout=10).stderr
             observed = wsi_accounting(log, [{}])

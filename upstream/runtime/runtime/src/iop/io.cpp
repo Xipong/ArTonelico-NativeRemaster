@@ -1,6 +1,6 @@
 #include "io.hpp"
 #include "kernel.hpp"
-#include "read_publication.hpp"
+#include "iop/read_publication.hpp"
 
 #include "ps2/disc.hpp"
 

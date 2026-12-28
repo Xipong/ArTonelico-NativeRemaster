@@ -1,8 +1,13 @@
 """Production source inventory shared by native painter fixture builders."""
 from native_display_build import display_sources
+from native_fixture_build import ROOT, runtime_core
 
-ENGINE_SOURCES = ('vulkan_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp',
-                  'vulkan_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp')
+
+def engine_sources(source_root=ROOT, *, core=None):
+    scene = (core or runtime_core(source_root)) / 'engine'
+    adapter = source_root / 'upstream/runtime/engine'
+    return (scene / 'vulkan_scene.cpp', scene / 'material_pipeline.cpp', scene / 'texture_resource_manager.cpp',
+            adapter / 'vulkan_effect.cpp', adapter / 'scene_renderer.cpp', adapter / 'hse_geometry.cpp')
 
 
 def scene_sources(source_root):
@@ -18,10 +23,10 @@ def painter_boundary(fixture_root, directory):
     return boundary
 
 
-def painter_support_sources(source_root, fixture, boundary):
+def painter_support_sources(source_root, fixture, boundary, *, core=None):
+    core = core or runtime_core(source_root)
     runtime = source_root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
-    engine = runtime.parent / 'engine'
     return [boundary, *scene_sources(source_root),
             gpu / 'at1_hd_textures.cpp', *display_sources(fixture, gpu), gpu / 'authored_painter.cpp',
-            *(engine / name for name in (*ENGINE_SOURCES, 'visual_scene.cpp'))]
+            *engine_sources(source_root, core=core), core / 'engine/visual_scene.cpp']

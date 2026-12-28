@@ -16,6 +16,7 @@ import tempfile
 
 import pytest
 from retail_test_inputs import private_path
+from native_fixture_build import core_includes, runtime_core
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -194,6 +195,7 @@ int main(){
             '-I' + str(root), '-I' + str(ROOT / 'native'),
             '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
             '-I' + str(ROOT / 'upstream/runtime/engine/include'),
+            *('-I' + str(path) for path in core_includes()),
             *map(str, sorted(root.glob('*.cpp'))), '-o', str(binary)],
             capture_output=True, text=True, timeout=120)
         assert compiled.returncode == 0, compiled.stdout + compiled.stderr
@@ -242,13 +244,13 @@ def test_composed_event_readiness_reaches_guest_continuations(composed, tmp_path
     upstream = ROOT/'upstream/runtime'
     runtime = upstream/'runtime'
     binary = tmp_path/'event-readiness'
-    sources = [ROOT/'tests/composed_event_readiness.cpp', runtime/'src/dispatch.cpp',
+    sources = [ROOT/'tests/composed_event_readiness.cpp', runtime_core()/'runtime/src/dispatch.cpp',
                ROOT/'native/at1_event_script.cpp', upstream/'engine/event.cpp']
     sanitize = ('-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie') \
         if os.environ.get('AT1_EVENT_SANITIZE') == '1' else ()
     subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')), '-mavx2', '-std=c++20', '-O1',
                     *sanitize,
-                    *('-I'+str(path) for path in (tmp_path, runtime/'include', ROOT/'native', upstream/'engine/include')),
+                    *('-I'+str(path) for path in (tmp_path, runtime/'include', ROOT/'native', upstream/'engine/include', *core_includes())),
                     *map(str, sources), '-o', str(binary)], check=True, timeout=120)
     result = subprocess.run([str(binary), report['elf']], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -270,7 +272,8 @@ def test_complete_final_screen_units_compile_against_native_runtime(composed, ch
                '-ffp-contract=off', '-Wno-attributes', '-fsyntax-only',
                '-I'+str(ROOT/'native'), '-I'+str(ROOT/'upstream/runtime/runtime/include'),
                '-I'+str(ROOT/'upstream/runtime/host'),
-               '-I'+str(ROOT/'upstream/runtime/engine/include'), '-I'+str(final)]
+               '-I'+str(ROOT/'upstream/runtime/engine/include'), '-I'+str(final),
+               *('-I'+str(path) for path in core_includes())]
 
     def compile_unit(path):
         result = subprocess.run([*command, str(path)], capture_output=True, text=True, timeout=120)

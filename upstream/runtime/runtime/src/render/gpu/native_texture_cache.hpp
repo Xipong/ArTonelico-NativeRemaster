@@ -2,6 +2,8 @@
 // Immutable source images own their decoded texture storage. No source address,
 // packed memory, page revision or GPU palette slot enters this cache.
 #include <at1/vulkan.h>
+#include <at1/texture_sampling.hpp>
+#include <at1/immutable_image.hpp>
 #include <at1/vulkan_upload_stream.hpp>
 #include <algorithm>
 #include <array>
@@ -44,18 +46,7 @@ struct SampledStorageLayout {
     auto operator<=>(const SampledStorageLayout &) const = default;
 };
 
-struct TextureReplacementKey {
-    std::weak_ptr<const void> payload;
-    // An immutable owner can supply several nonoverlapping views.
-    const void *origin{};
-    std::array<unsigned,4> layout;
-    bool operator<(const TextureReplacementKey &other) const {
-        if(payload.owner_before(other.payload))return true;
-        if(other.payload.owner_before(payload))return false;
-        if(origin!=other.origin)return std::less<const void *>{}(origin,other.origin);
-        return layout<other.layout;
-    }
-};
+using TextureReplacementKey=::at1::texture_sampling::ImmutableImageKey<>;
 
 struct SampledUpload {
     struct Level {
@@ -67,7 +58,9 @@ struct SampledUpload {
     using Key=std::variant<native_image::Texture::Key,TextureReplacementKey>;
     SampledStorageLayout layout;
     Key key;
-    std::array<Level,7> levels;
+    std::array<Level,7> levels; // authored GS levels
+    std::vector<std::vector<std::uint32_t>> generated;
+    bool generate_mips{};
     texture_program::Mapping mapping;
     std::uint64_t revision{};
     unsigned pending_bc_format{};
@@ -147,7 +140,13 @@ class TextureDecoder {
     // One graphics-owned staging stream serves all immutable image recipes.
     // Its reusable pages are independent of any cancellable output recording.
     std::unique_ptr<::at1::vulkan::UploadStream> initialization_;
-    std::array<At1VkSampler,4> linear_samplers_{};
+    std::array<At1VkSampler,4> linear_samplers_{},mip_samplers_{};
+    static void release_samplers(std::array<At1VkSampler,4> &samplers) {
+        for(auto &sampler:samplers)if(sampler)at1VkSamplerRelease(std::exchange(sampler,nullptr));
+    }
+    unsigned sampled_levels(unsigned width,unsigned height) const {
+        return mip_filtering() ? std::min(14u,::at1::texture_sampling::full_levels(width,height)) : 1u;
+    }
     bool supports_bc_{};
     texture_program::Cache programs_;
     texture_program::PaletteCache palettes_;
@@ -398,30 +397,33 @@ public:
         retained_bytes_=0;device_=nullptr;supports_bc_=false;
         programs_.clear();palettes_.clear();opacity_cache_.reset();expanded_texels_=0;
         recipe_builds_=recipe_hits_=recipe_evictions_=recipe_retirements_=0;
-        for(auto &sampler:linear_samplers_) {
-            if(sampler)at1VkSamplerRelease(sampler);
-            sampler=nullptr;
-        }
+        release_samplers(linear_samplers_);
+        release_samplers(mip_samplers_);
     }
     bool init(At1VkDevice device,bool discrete_adapter=false) {
         if(device_!=device) {
             reset();device_=device;
             supports_bc_=at1VkDeviceHasFeature(device_,At1VkFeatureName_TextureCompressionBC);
+            using ::at1::texture_sampling::create_sampler;
             for(unsigned address=0;address<linear_samplers_.size();++address) {
-                auto desc=AT1_VK_SAMPLER_DESCRIPTOR_INIT;
-                desc.addressModeU=(address&1u) ? At1VkAddressMode_ClampToEdge : At1VkAddressMode_Repeat;
-                desc.addressModeV=(address&2u) ? At1VkAddressMode_ClampToEdge : At1VkAddressMode_Repeat;
-                desc.minFilter=desc.magFilter=At1VkFilterMode_Linear;
-                linear_samplers_[address]=at1VkDeviceCreateSampler(device_,&desc);
+                linear_samplers_[address]=create_sampler(device_,3u^address,true);
                 if(!linear_samplers_[address]) {reset();return false;}
+            }
+            for(unsigned address=0;address<mip_samplers_.size();++address) {
+                mip_samplers_[address]=create_sampler(device_,3u^address,true,8);
+                if(!mip_samplers_[address]) {
+                    release_samplers(mip_samplers_);
+                    break;
+                }
             }
         }
         budget_=(discrete_adapter ? 256ull : 96ull)<<20;
         return device_;
     }
-    At1VkSampler sampler(const std::uint32_t *setup) const {
+    bool mip_filtering() const {return mip_samplers_[0]!=nullptr;}
+    At1VkSampler sampler(const std::uint32_t *setup,bool material_af) const {
         const auto address=setup ? ((setup[7]>>24)&1u)|((setup[7]>>25)&2u) : 0u;
-        return linear_samplers_[address];
+        return setup && material_af && mip_filtering() ? mip_samplers_[address] : linear_samplers_[address];
     }
     // Admit the immutable sampling program and its color/coverage proof. The
     // program owns source facts independently of palette and TEXA revisions;
@@ -455,7 +457,6 @@ public:
             source.texa,source.aem,&reused_palette);
         pc_material::AlphaRange alpha;
         const bool atlas=source.levels==1 && source.palette;
-        std::uint64_t bytes=0;
         for(unsigned i=0;i<source.levels;++i) {
             const auto w=std::max(1u,(source.width+(1u<<i)-1)>>i);
             const auto h=std::max(1u,(source.height+(1u<<i)-1)>>i);
@@ -477,9 +478,13 @@ public:
             // Everything else remains a program until its first real sample.
             level.words=level.program->borrow(physical_w,physical_h);
             if(!level.words.empty())level.borrowed=level.program->storage();
-            bytes+=std::uint64_t(physical_w)*physical_h*sizeof(std::uint32_t);
         }
-        value->bytes=bytes;
+        // Never overwrite or extend authored guest mip chains.
+        if(source.levels==1) {
+            upload.layout.levels=sampled_levels(width,height);
+            upload.generate_mips=upload.layout.levels>1;
+        }
+        value->bytes=::at1::texture_sampling::RgbaMips(width,height,upload.layout.levels).bytes();
         value->alpha=alpha;
         if(source.palette)value->palette_contents=source.palette->contents.lock();
         // A one-shot source stream keeps only weak recipes. Existing source
@@ -525,7 +530,10 @@ public:
         if(!at1VkBufferFlush(buffer.get(),0,bytes))
             throw std::runtime_error("Cannot publish immutable RGB pixels");
         value->rgb_words=buffer.release();
-        if(value->upload)value->upload->levels[0]={};
+        if(value->upload) {
+            value->upload->levels[0]={};
+            value->upload->generated.clear();
+        }
         value->bytes=bytes;
         remember(replacements_,key,value,key.payload,{At1VkTextureFormat_RGBA8Unorm,width,height,1});
         return value;
@@ -562,7 +570,8 @@ public:
         if(entry.prepared_charge)release_prepared(entry);
         const auto [format,width,height,levels]=upload.layout;
         if(!replacement) {
-            for(unsigned i=0;i<levels;++i) {
+            const auto authored=upload.generate_mips ? 1u : levels;
+            for(unsigned i=0;i<authored;++i) {
                 auto &level=upload.levels[i];
                 if(!level.words.empty())continue;
                 const auto w=std::max(1u,width>>i),h=std::max(1u,height>>i);
@@ -595,22 +604,25 @@ public:
         // Fresh initial layouts and every uploaded level belong to one
         // receipt. Recycled allocations keep the same pixel dependency.
         if(!texture)texture.reset(allocate_sampled_texture(device_,format,width,height,levels));
+        auto bytes=value->bytes;
         if(value->rgb_words) {
-            auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-            to.texture=texture.get();
-            const auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-            const At1VkExtent3D extent{width,height,1};
-            if(!at1VkUploadTextureFromBuffer(device_,&to,value->rgb_words,&layout,&extent))
+            const ::at1::texture_sampling::RgbaMips mips(width,height,levels);
+            bytes=mips.bytes();
+            if(!mips.upload_from_buffer(device_,texture.get(),value->rgb_words))
                 throw std::runtime_error("Cannot promote immutable RGB pixels to a sampled texture");
-        } else if(!replacement) {
-            std::array<At1VkRgba8MipData,7> mips{};
-            for(unsigned i=0;i<levels;++i) {
-                const auto words=upload.levels[i].words;
-                mips[i]={words.data(),words.size()};
+        } else if(!replacement || upload.generate_mips) {
+            ::at1::texture_sampling::RgbaMips mips(width,height,levels);
+            if(upload.generate_mips) {
+                if(!mips.generate(upload.levels[0].words,upload.generated))
+                    throw std::runtime_error("Invalid source for native mip chain");
+            } else {
+                for(unsigned i=0;i<levels;++i)
+                    if(!mips.bind(i,upload.levels[i].words))
+                        throw std::runtime_error("Invalid authored native mip level");
             }
             const hitch_history::Scope copy("texture-mip-upload","graphics",tail_trace::source_frame,
                 upload.revision,value->bytes);
-            if(!at1VkUploadRgba8MipChain(device_,texture.get(),levels,mips.data()))
+            if(!mips.upload(device_,texture.get()))
                 throw std::runtime_error("Cannot upload native sampled texture");
         } else upload_sampled_texture(device_,texture.get(),0,width,height,upload.levels[0].words);
         // Publish the image and its dependency together. On failure the
@@ -618,6 +630,11 @@ public:
         value->initialization=capture.seal();
         value->texture=texture.release();
         if(value->rgb_words) {
+            // Retire the old charge and storage index only after all levels
+            // have an initialization receipt. Failed attempts keep the buffer.
+            if(entry.retained)unretain(entry);
+            entry.layout=upload.layout;
+            value->bytes=bytes;
             value->rgb_binding.reset();
             at1VkBufferRelease(std::exchange(value->rgb_words,nullptr));
         }
@@ -633,13 +650,16 @@ private:
         const bool compressed=source_format<=3;
         // BC3 hardware interpolation can move an integer alpha across a
         // coverage/PABE boundary. The first sampler needs integer RGBA.
-        const bool transcode=compressed && (!supports_bc_ || (source_format==3 && exact_alpha));
+        // Mip generation is fixed for a decoder lifetime. An immutable
+        // RGBA source keeps its identity across RGB and sampled consumers.
+        const auto levels=source_format<=4 ? sampled_levels(width,height) : 1u;
+        const bool transcode=compressed && (levels>1 || !supports_bc_ || (source_format==3 && exact_alpha));
         const ReplacementKey key{pixels.storage_identity(),pixels.data(),
             {width,height,source_format,transcode}};
         if(auto value=reuse(replacements_,key,key.payload,sample)) {
             if(value->rgb_words && !value->upload) {
                 value->upload=std::make_unique<SampledUpload>();
-                value->upload->layout={At1VkTextureFormat_RGBA8Unorm,width,height,1};
+                value->upload->layout={At1VkTextureFormat_RGBA8Unorm,width,height,levels};
                 value->upload->key=key;
             }
             return value;
@@ -671,7 +691,11 @@ private:
             width=(width+3u)&~3u;
             height=(height+3u)&~3u;
         } else value->alpha={};
-        upload.layout={format,width,height,1};
+        if(levels>1) {
+            upload.generate_mips=true;
+            value->bytes=::at1::texture_sampling::RgbaMips(width,height,levels).bytes();
+        }
+        upload.layout={format,width,height,levels};
         upload.key=key;
         remember(replacements_,key,value,key.payload,upload.layout,!sample);
         return value;

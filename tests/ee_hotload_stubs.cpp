@@ -11,11 +11,6 @@
 #include "iop/sif.hpp"
 #include <cstdlib>
 #include "fixtures/ee_device_boundaries.hpp"
-namespace ps2 {
-// This ELF fixture uses physical RAM only.
-std::uint32_t physical(std::uint32_t a) { if (a >= kRamSize) std::abort(); return a; }
-
-}
 
 // Unrelated optional native subsystems/device state are disabled in this
 // synthetic machine; real EE RAM/CPU, kernel and hardware sections are kept.

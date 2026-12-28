@@ -38,7 +38,7 @@ def probe(tmp_path_factory):
     tmp = tmp_path_factory.mktemp('text-source-binding')
     command = [
         *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
-        '-ffunction-sections', '-fdata-sections', '-I' + str(NATIVE), '-I' + str(RUNTIME / 'include'),
+        '-ffunction-sections', '-fdata-sections', '-I' + str(NATIVE), '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME.parent / 'core/runtime/include'),
         ROOT / 'tests/ui/text_source_binding_cpu.cpp', NATIVE / 'at1_story_controls.cpp',
         '-Wl,--gc-sections', '-o', tmp / 'probe',
     ]

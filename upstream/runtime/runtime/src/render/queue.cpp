@@ -13,19 +13,9 @@
 #include <chrono>
 #include <ctime>
 
-#if defined(__linux__)
-#include <ctime>
-#include <linux/futex.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-#elif defined(_WIN32)
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include "../../../host/simulation_wait.hpp"
-#else
-#include <chrono>
-#include <thread>
+#include "render/queue_wait.hpp"
+#ifdef _WIN32
+#include "simulation_wait.hpp"
 #endif
 
 namespace ps2::renderer::queue {
@@ -54,27 +44,6 @@ struct QStats {
 QStats g_qs;
 bool qs_on() { static const bool on = std::getenv("PS2_QUEUE_STATS") != nullptr; return on; }
 std::uint64_t now_us() { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-
-#if defined(__linux__)
-void futex_wait(std::atomic<std::uint32_t> &word, std::uint32_t seen, int timeout_ms) {
-    timespec limit{timeout_ms / 1000, static_cast<long>(timeout_ms % 1000) * 1000000L};
-    syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAIT_PRIVATE, seen, timeout_ms < 0 ? nullptr : &limit, nullptr, 0);
-}
-
-void notify_ring_waiter(std::atomic<std::uint32_t> &word) {
-    syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
-}
-#elif defined(_WIN32)
-void futex_wait(std::atomic<std::uint32_t> &word, std::uint32_t seen, int timeout_ms) {
-    WaitOnAddress(&word, &seen, sizeof seen, timeout_ms < 0 ? INFINITE : static_cast<DWORD>(timeout_ms));
-}
-
-void notify_ring_waiter(std::atomic<std::uint32_t> &word) {
-    WakeByAddressSingle(&word);
-}
-#else
-void notify_ring_waiter(std::atomic<std::uint32_t> &word) { word.notify_one(); }
-#endif
 
 }
 
@@ -235,7 +204,7 @@ void Ring::wait_for_space(std::uint64_t until_tail) {
         tail_seen_ = tail_.load(std::memory_order_seq_cst);
         if (tail_seen_ >= until_tail) break;
 #if defined(__linux__) || defined(_WIN32)
-        futex_wait(freed_, seen, 1);
+        queue_wait::wait(freed_, seen, 1);
 #else
         (void)seen;
         std::this_thread::sleep_for(std::chrono::microseconds(100));
@@ -259,7 +228,7 @@ void Ring::wait_for_space(std::uint64_t until_tail) {
 void Ring::wake_producer() {
     if (producer_waiting_.exchange(0)) {
         freed_.fetch_add(1);
-        notify_ring_waiter(freed_);
+        queue_wait::notify_one(freed_);
     }
 }
 
@@ -344,7 +313,7 @@ void Ring::notify_consumer([[maybe_unused]] std::uint32_t waiting) {
         return;
     }
 #endif
-    notify_ring_waiter(posted_);
+    queue_wait::notify_one(posted_);
 }
 
 bool Ring::wait_for_deadline(std::chrono::steady_clock::time_point deadline,
@@ -432,7 +401,7 @@ void Ring::wait_for_work(int timeout_ms, std::uint32_t seen) {
     if (this == &g_render && qs_on()) {
         QStats &q = g_qs;
         const std::uint64_t t0 = now_us();
-        futex_wait(posted_, seen, timeout_ms);
+        queue_wait::wait(posted_, seen, timeout_ms);
         const std::uint64_t t1 = now_us();
         q.sleeps.fetch_add(1);
         q.sleep_us.fetch_add(t1 - t0);
@@ -442,7 +411,7 @@ void Ring::wait_for_work(int timeout_ms, std::uint32_t seen) {
             q.last_print = t1;
         }
     } else {
-        futex_wait(posted_, seen, timeout_ms);
+        queue_wait::wait(posted_, seen, timeout_ms);
     }
 #else
     (void)seen;
@@ -452,24 +421,3 @@ void Ring::wait_for_work(int timeout_ms, std::uint32_t seen) {
 }
 
 }
-
-#include "ps2/hitch.hpp"
-
-namespace ps2::hitch {
-
-double thread_cpu_ms() {
-#ifdef _WIN32
-    FILETIME created, exited, kernel, user;
-    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return 0.0;
-    const auto ticks = [](const FILETIME &t) { return static_cast<double>((static_cast<unsigned long long>(t.dwHighDateTime) << 32) | t.dwLowDateTime); };
-    return (ticks(kernel) + ticks(user)) / 1e4;
-#elif defined(CLOCK_THREAD_CPUTIME_ID)
-    timespec time{};
-    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time) != 0) return 0.0;
-    return static_cast<double>(time.tv_sec) * 1000.0 + static_cast<double>(time.tv_nsec) / 1e6;
-#else
-    return 0.0;
-#endif
-}
-
-}  // namespace ps2::hitch

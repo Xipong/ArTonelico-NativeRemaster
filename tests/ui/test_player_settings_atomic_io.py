@@ -105,6 +105,6 @@ int main(int argc,char**argv){
 '''
     cpp=tmp_path/'late.cpp';cpp.write_text(source);exe=tmp_path/'late'
     subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
-                    '-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/host'),'-Wl,--wrap=fsync',str(cpp),'-o',str(exe)],check=True)
+                    '-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/host'), '-I'+str(ROOT/'upstream/runtime/core/host'),'-Wl,--wrap=fsync',str(cpp),'-o',str(exe)],check=True)
     data=tmp_path/'data';data.mkdir()
     subprocess.run([str(exe),str(data/'player.ini')],check=True,timeout=10)

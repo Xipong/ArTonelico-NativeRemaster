@@ -6,7 +6,8 @@ Windows tools for the WSL interop case; no game, GPU, input or timing score.
 import hashlib,json,os,shlex,shutil,subprocess,sys
 from pathlib import Path
 import pytest
-P=Path(__file__).resolve().parents[2];R=P/'upstream/runtime/runtime'
+from native_fixture_build import runtime_core
+P=Path(__file__).resolve().parents[2];R=runtime_core()/'runtime'
 sys.path.insert(0,str(P/'tools'))
 from windows_toolchain import windows_env, winpath as win
 def run(command,**kwargs):

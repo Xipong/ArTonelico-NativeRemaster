@@ -266,7 +266,7 @@ class TargetTests(unittest.TestCase):
         if not cxx:self.skipTest('existing Clang unavailable')
         source=out/'target-private.cpp';source.write_text(build_source());binary=out/'target-private'
         for cmd in [[cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-Wno-misleading-indentation','-Wno-attributes',
-                     '-I'+str(P/'native'),'-I'+str(P/'tests'),'-I'+str(RUNTIME/'runtime/include'),'-I'+str(RUNTIME/'engine/include'),P/'native/at1_battle_pointer.cpp',source,'-o',binary],
+                     '-I'+str(P/'native'),'-I'+str(P/'tests'),'-I'+str(RUNTIME/'runtime/include'), '-I'+str(RUNTIME/'core/runtime/include'),'-I'+str(RUNTIME/'engine/include'), '-I'+str(RUNTIME/'core/engine/include'),P/'native/at1_battle_pointer.cpp',source,'-o',binary],
                     [binary,ELF]]:
             result=subprocess.run(list(map(str,cmd)),capture_output=True,text=True,timeout=120)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)

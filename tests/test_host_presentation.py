@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from native_fixture_build import core_includes
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,6 +24,7 @@ class HostPresentation(unittest.TestCase):
         subprocess.run(compiler + ['-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
                                   '-I' + str(ROOT / 'native'),
                                   '-I' + str(ROOT / 'upstream/runtime/host'),
+                                  *('-I' + str(path) for path in core_includes()),
                                   str(ROOT / 'tests/host_presentation_cpu.cpp'),
                                   '-o', str(cls.binary)], check=True, timeout=120)
 
@@ -33,7 +35,7 @@ class HostPresentation(unittest.TestCase):
         subprocess.run(compiler + ['-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
                                   '-I' + str(runtime / 'runtime/src/render/gpu'),
                                   '-I' + str(runtime / 'runtime/include'),
-                                  '-I' + str(runtime / 'engine/vulkan/include'),
+                                  *('-I' + str(path) for path in core_includes()),
                                   str(ROOT / 'tests/rendering/presentation/surface_worker_cpu.cpp'),
                                   '-o', str(binary)], check=True, timeout=120)
         subprocess.run([binary], check=True, timeout=10)
@@ -42,7 +44,7 @@ class HostPresentation(unittest.TestCase):
         from sdl_host_build import build
         binary = self.out / 'blocked-window'
         host = ROOT / 'upstream/runtime/host'
-        build(binary, ROOT / 'tests/rendering/presentation/blocked_window_sdl.cpp', host / 'stretch.cpp')
+        build(binary, ROOT / 'tests/rendering/presentation/blocked_window_sdl.cpp', host.parent / 'core/host/stretch.cpp')
         subprocess.run([binary], check=True, timeout=15,
                        env={**os.environ, 'SDL_AUDIODRIVER':'dummy'})
 
@@ -107,6 +109,7 @@ int main() {
         compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
         subprocess.run(compiler + ['-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
                                    '-I' + str(ROOT/'upstream/runtime/runtime/include'),
+                                   *('-I' + str(path) for path in core_includes()),
                                    str(unit), '-o', str(binary)], check=True, timeout=30)
         result = subprocess.run([str(binary)], capture_output=True, text=True, check=True,
                                 timeout=10, env={**os.environ, 'AT1_RENDER_TAIL_TRACE': '11:12'})

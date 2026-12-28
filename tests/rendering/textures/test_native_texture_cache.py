@@ -19,15 +19,15 @@ def texture_cache(tmp_path_factory):
         tmp_path_factory.mktemp('texture-cache') / 'texture-cache', sdk,
         ('tests/rendering/textures/native_texture_cache_vulkan.cpp', GPU / 'at1_hd_textures.cpp'),
         includes=('upstream/runtime/runtime/include', GPU, 'native', 'upstream/runtime/engine/include',
-                  'upstream/runtime/engine/vulkan/include'),
+                  'upstream/runtime/core/engine/vulkan/include'),
         flags=('-O1', *WARNINGS, *SECTIONS, '-Wl,--gc-sections', *sanitizers),
-        wraps=('at1VkDeviceCreateTexture', 'at1VkUploadTexture', 'at1VkUploadRgba8MipChain',
+        wraps=('at1VkDeviceCreateSampler', 'at1VkDeviceCreateTexture', 'at1VkUploadTexture', 'at1VkUploadRgba8MipChain',
                'at1VkDeviceHasFeature', 'at1VkTextureRelease', 'at1VkUploadTextureFromBuffer'),
         cxx=os.environ.get('CXX', 'g++'), timeout=180,
     )
 
 
-@pytest.mark.parametrize("case", ["native-leases", "deferred-sampling", "texture-program", "replacement-leases", "retired-storage",
+@pytest.mark.parametrize("case", ["generated-mips", "mips-without-af", "native-leases", "deferred-sampling", "texture-program", "replacement-leases", "retired-storage",
                                  "prepared-frames", "prepared-budget", "prepared-cancellation",
                                  "oversized-native", "oversized-replacement", "alpha-bounds",
                                  "direct-upload", "shared-palette", "decoder-reuse", "decoder-eviction",

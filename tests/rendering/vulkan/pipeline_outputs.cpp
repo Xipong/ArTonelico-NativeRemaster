@@ -902,7 +902,7 @@ void unused_attachment_binding() {
 }
 }
 int main(int argc, char **argv){
-    const bool cache_probe = argc == 2 && std::strcmp(argv[1], "vulkan-cache") == 0;
+    const bool cache_probe = (argc == 2 || argc == 3) && std::strcmp(argv[1], "vulkan-cache") == 0;
     assert(argc == 1 || cache_probe);
     auto instance=at1VkCreateInstance(nullptr);assert(instance);
     auto desc=AT1_VK_DEVICE_DESCRIPTOR_INIT;
@@ -919,7 +919,8 @@ int main(int argc, char **argv){
                 int(info.description.length), info.description.data);
     const bool dual=at1VkDeviceHasFeature(device,At1VkFeatureName_DualSourceBlending);
     namespace cache = ps2::renderer::gpu::vulkan_pipeline_cache;
-    const bool save_cache = cache_probe && cache::enable(device);
+    const std::string target = argc == 3 ? argv[2] : cache::filename;
+    const bool save_cache = cache_probe && cache::enable(device, target);
     if (cache_probe) {
         const auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_FixtureNoop);
         assert(module);
@@ -945,7 +946,7 @@ int main(int argc, char **argv){
     integer_clear_output(At1VkTextureFormat_RG32Uint,2);integer_clear_output(At1VkTextureFormat_RGBA32Uint,4);
     discard_output(false);discard_output(true);aliased_attachments();dynamic_binding_lifetime();unused_attachment_binding();whole_mip_chain();
     at1VkDevicePoll(device,true,nullptr);assert(!errors);
-    if (save_cache) cache::save(device);
+    if (save_cache) cache::save(device, target);
     tint_layout.reset();
     at1VkDeviceRelease(device);at1VkInstanceRelease(instance);
 }

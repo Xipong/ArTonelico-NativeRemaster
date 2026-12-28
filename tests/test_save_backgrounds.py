@@ -39,7 +39,7 @@ def test_exact_retail_predecessor_and_one_site(tmp_path, raw_aot):
     compiler = shlex.split(os.environ.get('CXX', 'clang++'))
     assert compiler and shutil.which(compiler[0]), 'real AOT compile requires Clang C++20 (CXX)'
     runtime = ROOT / 'upstream/runtime/runtime/include'
-    subprocess.run([*compiler, '-std=c++20', '-I'+str(runtime), '-I'+str(ROOT/'native'),
+    subprocess.run([*compiler, '-std=c++20', '-I'+str(runtime), '-I'+str(runtime.parents[1] / 'core/runtime/include'), '-I'+str(ROOT/'native'),
                     '-I'+str(new), '-c', str(new/unit), '-o', str(tmp_path/'save-owner.o')],
                    check=True, timeout=60)
 
@@ -50,7 +50,7 @@ def test_pack_hook_observes_only_its_source_ram(tmp_path):
     runtime = ROOT / 'upstream/runtime/runtime/include'
     subprocess.run([*compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                    '-I'+str(runtime), '-I'+str(ROOT/'native'),
+                    '-I'+str(runtime), '-I'+str(runtime.parents[1] / 'core/runtime/include'), '-I'+str(ROOT/'native'),
                     str(ROOT/'tests/save_background_ram_cpu.cpp'), '-o', str(binary)],
                    check=True, timeout=60)
     arguments=[binary, tmp_path/'locale.at1savb']

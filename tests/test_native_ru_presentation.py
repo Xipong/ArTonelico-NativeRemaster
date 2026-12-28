@@ -81,7 +81,7 @@ class RuPresentationTests(unittest.TestCase):
         path=winpath if windows else str
         include=ROOT/'upstream/runtime/runtime/include'
         args=[cxx,'-std=c++20','-O1','-g0','-ffunction-sections','-fdata-sections','-Wno-unused-label','-Wno-unused-variable','-Wno-deprecated-declarations',
-              '-I'+path(ROOT/'native'),'-I'+path(include),'-I'+path(self.baseline),'-I'+path(self.out),'-I'+path(ROOT/'tests'),
+              '-I'+path(ROOT/'native'),'-I'+path(include), '-I'+path(include.parents[1] / 'core/runtime/include'),'-I'+path(self.baseline),'-I'+path(self.out),'-I'+path(ROOT/'tests'),
               path(ROOT/'tests'/fixture),path(ROOT/'native/at1_font_raster.cpp'),
               *(path(source) for source in ui_text_sources(ROOT)),path(ROOT/'native/at1_name_text.cpp'),path(ROOT/'native/at1_story_controls.cpp'),
               '-Wl,--gc-sections']

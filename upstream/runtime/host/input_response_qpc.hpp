@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include "ps2/source_frame_range.hpp"
+#include "ps2/os.hpp"
 #include <cstdint>
 #include <cstdio>
 
@@ -18,7 +19,7 @@ inline const auto &range() {
 }
 inline bool enabled() { return bool(range()); }
 inline bool includes(std::uint64_t frame) { return range().includes(frame); }
-std::uint64_t qpc() noexcept;
+using ps2::os::qpc;
 
 // x/z values are f32 bits; host input coordinates are packed integer values.
 enum Tag { mouse, dispatch, goal, sweep, world };

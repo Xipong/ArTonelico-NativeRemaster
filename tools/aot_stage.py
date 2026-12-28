@@ -200,7 +200,8 @@ def source_inventory(project):
     project = plain_path(project).resolve()
     files = aot_tool_inventory(project)
     for root in ('native', 'upstream/runtime/runtime/include', 'upstream/runtime/runtime/src',
-                 'upstream/runtime/engine', 'upstream/runtime/recomp'):
+                 'upstream/runtime/engine', 'upstream/runtime/core/recomp',
+                 'upstream/runtime/core/runtime', 'upstream/runtime/core/engine'):
         # Check the directory chain once for its siblings on each traversal.
         # Every file still needs a fresh type check and content hash.
         for directory, _, names in os.walk(project / root):

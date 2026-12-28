@@ -71,7 +71,7 @@ def provenance_program(out, bindings, *, direct=False):
         sources=('tests/resources/resource_provenance_cpu.cpp', gpu / 'at1_hd_textures.cpp',
                  'native/at1_native_resources.cpp', 'native/at1_resource_package.cpp', 'native/at1_resource_file.cpp'),
         includes=(out, gpu, runtime / 'src', runtime / 'include', 'upstream/runtime/engine/include',
-                  'native', 'src', 'tests', 'upstream/runtime/engine/vulkan/include'),
+                  'native', 'src', 'tests', 'upstream/runtime/core/engine/vulkan/include'),
         flags=('-O1', *debug, '-ffp-contract=off', '-pthread', *SECTIONS, *WARNINGS,
                '-Wno-unused-function', '-Wno-missing-field-initializers'),
         compiler='g++', link=('-Wl,--gc-sections',), timeout=180,

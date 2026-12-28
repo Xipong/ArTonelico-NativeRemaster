@@ -9,15 +9,6 @@ namespace at1::vulkan_scene {
 // All views/materials remain owned by the session or the scene generation.
 // The main scene (index 0) is already populated; effect surfaces must be
 // explicitly cleared by their author before the first draw or sample.
-struct EffectTarget {
-    At1VkTexture color{}, depth{};
-    At1VkDescriptorSet sampled{};
-    std::uint32_t width{}, height{};
-    std::uint32_t depth_max{};
-    // Horizontal camera aperture. A wider view keeps the original pixel
-    // aspect and vertical framing; the original design interval is centered.
-    float x_scale{1};
-};
 struct EffectImage {
     std::uint16_t ordinal{};
     At1VkDescriptorSet sampled{};

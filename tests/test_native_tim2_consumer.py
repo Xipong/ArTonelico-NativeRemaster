@@ -21,7 +21,7 @@ def test_actual_tim2_consumer(tmp_path):
         assert digest(raw/name)==expected,name
     project=tmp_path/'project'
     for name in ('tools','native','config'):shutil.copytree(ROOT/name,project/name,ignore=shutil.ignore_patterns('__pycache__'))
-    for name in ('runtime/include','runtime/src','engine','recomp'):
+    for name in ('runtime/include','runtime/src','engine','core/runtime','core/engine','core/recomp'):
         shutil.copytree(ROOT/'upstream/runtime'/name, project/'upstream/runtime'/name)
     script=tmp_path/'prepare.py'
     script.write_text('''import sys,json,struct,hashlib,os
@@ -62,6 +62,7 @@ def compile_consumer(tmp_path,native,generated):
     slices(generated,tmp_path/'tim2_consumer_slices.hpp')
     exe=tmp_path/'consumer'
     command=[os.environ.get('CXX','g++'),'-std=c++20','-mavx2','-O1','-g','-Wno-unused-label','-Wno-unused-variable','-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie',
+       '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),'-I'+str(ROOT/'upstream/runtime/core/engine/include'),
        '-I'+str(tmp_path),'-I'+str(native),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/runtime/src'),'-I'+str(generated),'-I'+str(ROOT/'upstream/runtime/engine/include'),
        str(ROOT/'tests/native_tim2_consumer_fixture.cpp'),str(native/'at1_native_resources.cpp'),str(native/'at1_resource_package.cpp'),str(native/'at1_resource_file.cpp'),
        str(native/'at1_native_lzr.cpp'),str(native/'at1_native_strings.cpp'),str(native/'at1_native_memory.cpp'),

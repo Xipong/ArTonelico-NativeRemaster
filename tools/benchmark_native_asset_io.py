@@ -124,8 +124,12 @@ def build(checkout, output, *, retail=False):
     native = checkout / 'native'
     rt = checkout / 'upstream/runtime/runtime'
     iop = rt / 'src/iop'
+    core = rt.parent / 'core/runtime'
+    if not (core / 'src/os.cpp').is_file():
+        core = rt
     common = [*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-pthread', '-O3', '-DNDEBUG',
               '-I' + str(native), '-I' + str(iop), '-I' + str(rt / 'include'),
+              '-I' + str(core / 'include'), '-I' + str(core / 'src'), '-I' + str(core / 'src/iop'),
               native / 'at1_game_data_layout.cpp', iop / 'native_adx.cpp']
     subprocess.run([*common, PROJECT / 'tests/resources/asset_io_bench.cpp', '-o', output / 'files'], check=True)
     # Its disc adapter follows the opened-file API of the measured checkout.
@@ -135,7 +139,7 @@ def build(checkout, output, *, retail=False):
     if retail:
         subprocess.run([*common, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                         '-I'+str(rt/'src'), '-I'+str(rt.parent/'host'),
-                        PROJECT/'tests/resources/asset_bank_bench.cpp', rt/'src/disc.cpp', rt/'src/os.cpp',
+                        PROJECT/'tests/resources/asset_bank_bench.cpp', rt/'src/disc.cpp', core/'src/os.cpp',
                         iop/'at1_ezmidi_bank.cpp', '-o', output/'banks'],check=True)
 
 

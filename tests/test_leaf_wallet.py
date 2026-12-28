@@ -96,6 +96,6 @@ int main() {
     path, exe = tmp_path / 'wallet.cpp', tmp_path / 'wallet'
     path.write_text(cpp)
     subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-mavx2',
-                    '-Wno-attributes', '-I' + str(ROOT / 'tests'), '-I' + str(ROOT/'native'), '-I' + str(ROOT/'upstream/runtime/runtime/include'),
+                    '-Wno-attributes', '-I' + str(ROOT / 'tests'), '-I' + str(ROOT/'native'), '-I' + str(ROOT/'upstream/runtime/runtime/include'), '-I' + str(ROOT/'upstream/runtime/core/runtime/include'),
                     str(path), '-o', str(exe)], check=True, timeout=60)
     subprocess.run([str(exe)], check=True, timeout=10)

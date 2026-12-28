@@ -52,6 +52,6 @@ def test_real_b01_animation_timing(tmp_path):
     header = 'namespace gen {\n' + source_unit(generated/'unit_000A.cpp', '000A', 0x12ae30, 0x12b000, '4c847e7768b38b29089aa74549a924cdaec4223f135d013343cc9eab58122be2') + source_unit(generated/'unit_0009.cpp', '0009', 0x125e80, 0x126328, '9318303a88ce662b07cd705add7d8f218262502cfb47c7620ae69af5c841bda0') + '}\n'
     (tmp_path/'animation_consumers.hpp').write_text(header)
     binary = tmp_path/'animation_timing'
-    subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-O1', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie', '-I'+str(tmp_path), '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/host'), str(ROOT/'tests/native_animation_timing.cpp'), '-o', str(binary)], check=True)
+    subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-O1', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie', '-I'+str(tmp_path), '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/core/runtime/include'), '-I'+str(ROOT/'upstream/runtime/host'), '-I'+str(ROOT/'upstream/runtime/core/host'), str(ROOT/'tests/native_animation_timing.cpp'), '-o', str(binary)], check=True)
     for path in assets:
         subprocess.run([str(binary), str(path)], check=True, env={**os.environ, 'ASAN_OPTIONS':'detect_leaks=0'})

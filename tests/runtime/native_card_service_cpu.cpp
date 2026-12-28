@@ -2,7 +2,7 @@
 #include "at1_card_service.hpp"
 #include "at1_native_controller.hpp"
 #include "iop/sio2.hpp"
-#include "iop/hw.hpp"
+#include "iop/iop_hw.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"

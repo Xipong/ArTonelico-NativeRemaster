@@ -1,6 +1,6 @@
 #pragma once
 
-#include "cpu.hpp"
+#include "ps2/cpu.hpp"
 #include "ram_snapshot.hpp"
 #include "scene_registry_revision.hpp"
 

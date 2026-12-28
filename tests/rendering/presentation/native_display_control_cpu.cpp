@@ -26,7 +26,7 @@
 #include "render/queue.hpp"
 #include "render/source/internal.hpp"
 #include "../../../upstream/runtime/host/presentation.hpp"
-#include "../../../upstream/runtime/host/visual_clock.hpp"
+#include "visual_clock.hpp"
 #include "render/authored_scene.hpp"
 #include "ps2/state.hpp"
 #include "ps2/at1_session_timing.hpp"

@@ -7,14 +7,14 @@ from tempfile import TemporaryDirectory
 
 from items_list_sources import original_list_bodies, part, wrap
 
-from native_fixture_build import build_fixture, compile_objects, SANITIZERS
+from native_fixture_build import build_fixture, compile_objects, core_includes, SANITIZERS
 from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
 
 _ROOT = Path(__file__).resolve().parents[1]
 _NATIVE = _ROOT / "native"
 ITEMS_KERNEL_INCLUDES = tuple(
     f"-I{path}" for path in (_NATIVE, _ROOT / "tests", _ROOT / "upstream/runtime/runtime/include",
-                             _ROOT / "upstream/runtime/engine/include", _ROOT / "upstream/runtime/host")
+                             _ROOT / "upstream/runtime/engine/include", _ROOT / "upstream/runtime/host", *core_includes())
 )
 ITEMS_KERNEL_SOURCES = tuple(_NATIVE / f'{name}.cpp' for name in PC_DESKTOP_LINK_MODULES)
 

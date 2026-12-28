@@ -40,7 +40,7 @@ class RecipeTests(unittest.TestCase):
         harness.write_text(RUNTIME + RECIPE_STATE + STANDALONE_CASES + '\n' + bodies)
         binary=self.out/'recipe-pointer-private'
         self.run_checked([self.cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter',
-                          '-I'+str(PROJECT/'tests'),'-I'+str(PROJECT/'native'),'-I'+str(PROJECT/'upstream/runtime/runtime/include'),
+                          '-I'+str(PROJECT/'tests'),'-I'+str(PROJECT/'native'),'-I'+str(PROJECT/'upstream/runtime/runtime/include'), '-I'+str(PROJECT/'upstream/runtime/core/runtime/include'),
                           PROJECT/'native/at1_recipe_pointer.cpp',harness,'-o',binary])
         print(self.run_checked([binary,self.elf]),end='')
 

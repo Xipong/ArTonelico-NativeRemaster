@@ -82,7 +82,7 @@ EE исполняет игровые обновления и публикует 
 
 ## Исполнение Vulkan
 
-[Vulkan](../../upstream/runtime/engine/vulkan/) владеет устройством, памятью,
+[Vulkan](../../upstream/runtime/core/engine/vulkan/) владеет устройством, памятью,
 очередью, pipelines и swapchain. C++-владельцы задают доступ к ресурсам
 и порядок. Dynamic rendering использует SPIR-V, собранный и проверенный
 при сборке. Layout задаётся явно и проверяется reflection. Descriptor set

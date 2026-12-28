@@ -20,18 +20,33 @@ from native_fixture_build import compile_objects
 from native_renderer_sources import painter_boundary, painter_support_sources
 
 
+def runtime_tree(root):
+    # The baseline may predate extraction. Resolve each checked-out revision
+    # independently so a candidate SDK or override cannot mask a mismatch.
+    runtime = root / 'upstream/runtime'
+    if (runtime / 'core/engine/vulkan/Cargo.lock').is_file():
+        return runtime / 'core'
+    if (runtime / 'engine/vulkan/Cargo.lock').is_file():
+        return runtime
+    raise FileNotFoundError(f'No Vulkan sources checked out under {runtime}')
+
+
 def build(root, sdk, work, cxx):
     # Production owners come from the selected tree; the harness owns observers.
     R = root / 'upstream/runtime/runtime'
     G = R / 'src/render/gpu'
-    engine = R.parent / "engine"
-    sources = [HARNESS, *painter_support_sources(root, HARNESS, painter_boundary(root, work))]
+    core = runtime_tree(root)
+    sources = [HARNESS, *painter_support_sources(root, HARNESS, painter_boundary(root, work), core=core)]
     flags = ["-std=c++20", "-O1", "-g0", "-ffp-contract=off", "-ffunction-sections",
              "-fdata-sections", "-pthread", "-UNDEBUG"]
     if "g++" in Path(cxx).stem.split("-"):
         flags.extend(["--param=ggc-min-expand=10", "--param=ggc-min-heapsize=32768"])
     includes = [work, G, R / "src", R / "include", root / "native", root / "tests",
-                engine / "include", sdk / "include"]
+                R.parent / "engine/include", sdk / "include"]
+    if core != R.parent:
+        includes.extend(core / name for name in ("engine/include", "runtime/include", "runtime/src",
+                                                "runtime/src/iop", "runtime/src/ipu",
+                                                "runtime/src/render", "runtime/src/render/gpu"))
     flags.extend("-I" + str(path) for path in includes)
     objects = compile_objects(sources, [cxx], flags, work, jobs=1)
     observers = re.findall(r"\b__real_(at1Vk\w+)", subprocess.check_output(
@@ -43,7 +58,7 @@ def build(root, sdk, work, cxx):
 
 
 def check_sdk(root, sdk):
-    relative = Path("upstream/runtime/engine/vulkan")
+    relative = runtime_tree(root).relative_to(root) / "engine/vulkan"
     receipt = json.loads((sdk / "build-receipt.json").read_text())
     files = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in (root / relative).rglob("*") if p.is_file() and "target" not in p.relative_to(root).parts}

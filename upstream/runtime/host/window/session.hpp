@@ -1,6 +1,6 @@
 #pragma once
-#include "platform.hpp"
-#include "../graphics_thread.hpp"
+#include "window/platform.hpp"
+#include "graphics_thread.hpp"
 namespace ps2::tail_trace { class WindowPresentTrace; }
 namespace quickmenu { struct Picture; }
 namespace host_window {

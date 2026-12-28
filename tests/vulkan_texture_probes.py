@@ -5,7 +5,8 @@ import shlex
 import struct
 import subprocess
 
-from vulkan_fixture import HEADERS, ROOT, library_path
+from native_fixture_build import core_includes
+from vulkan_fixture import ROOT, library_path
 
 
 GPU_SOURCE = ROOT / 'upstream/runtime/runtime/src/render/gpu'
@@ -44,9 +45,10 @@ def dispatch(work_dir: Path, backend, entry, inputs):
         link = [str(library), '-Wl,-rpath,' + str(library.parent)]
     gpu_source = GPU_SOURCE
     subprocess.run([*compiler, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread',
-                    '-I' + str(HEADERS), '-I' + str(gpu_source), '-I' + str(ROOT / 'native'),
+                    '-I' + str(gpu_source), '-I' + str(ROOT / 'native'),
                     '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                     '-I' + str(ROOT / 'upstream/runtime/engine/include'),
+                    *('-I' + str(path) for path in core_includes()),
                     str(ROOT / 'tests/rendering/vulkan/texture_storage_probes.cpp'),
                     str(gpu_source / 'at1_hd_textures.cpp'), *link, '-o', str(binary)], check=True, timeout=120)
     env = os.environ.copy()

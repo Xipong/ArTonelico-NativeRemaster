@@ -11,6 +11,7 @@ import sys
 import pytest
 from copy import deepcopy
 from native_compilation_fixture import compilation
+from native_fixture_build import core_includes
 
 ROOT = Path(__file__).resolve().parents[1]
 from aot_stage import sha
@@ -124,7 +125,8 @@ def test_transformed_projection_preserves_guest_registers_and_coordinates(tmp_pa
     command = [*cxx, '-std=c++20', '-iquote', ROOT / 'tests', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-parameter',
                '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                '-I' + str(ROOT / 'native'), '-I' + str(include),
-               '-I' + str(ROOT / 'upstream/runtime/engine/include'), str(ROOT / 'native/at1_widescreen.cpp'),
+               '-I' + str(ROOT / 'upstream/runtime/engine/include'), *('-I' + str(path) for path in core_includes()),
+               str(ROOT / 'native/at1_widescreen.cpp'),
                str(slices), str(main), '-o', str(binary)]
     compile_result = subprocess.run(command, capture_output=True, text=True, timeout=120)
     assert compile_result.returncode == 0, compile_result.stderr

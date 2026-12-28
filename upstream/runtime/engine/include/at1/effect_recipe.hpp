@@ -3,7 +3,7 @@
 #include "effect_author.hpp"
 #include "effect_projection.hpp"
 #include "effect_modes.hpp"
-#include "../../../runtime/include/ps2/fpu.hpp" // pure EE arithmetic; no guest state
+#include "ps2/fpu.hpp" // pure EE arithmetic; no guest state
 
 #include <algorithm>
 #include <bit>

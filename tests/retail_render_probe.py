@@ -31,7 +31,7 @@ def retail_inputs():
 
 def build_probe(binary, elf, source, *, timeout=120, compiler='g++', includes=()):
     flags = ['-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-attributes']
-    for directory in (binary.parent, ROOT / 'native', ROOT / 'upstream/runtime/runtime/include', *includes):
+    for directory in (binary.parent, ROOT / 'native', ROOT / 'upstream/runtime/runtime/include', ROOT / 'upstream/runtime/core/runtime/include', *includes):
         flags.extend(['-I', directory])
     if os.environ.get('AT1_UI_SANITIZE') == '1':
         flags.extend(['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie'])

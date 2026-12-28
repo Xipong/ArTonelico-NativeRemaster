@@ -24,6 +24,8 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
+from native_benchmark_snapshot import extract_sources, renderer_manifest, runtime_root
+from native_renderer_sources import engine_sources
 from build_vulkan import fixture_library_digest
 from windows_toolchain import SDK_ROOT, powershell_command, require_compiler
 RUNTIME = Path('upstream/runtime')
@@ -46,10 +48,6 @@ def win(path):
     return read_cmd('wslpath', '-m', str(path)).decode().strip()
 
 
-def archive(ref):
-    return read_cmd('git', 'archive', '--format=tar', ref, *SOURCE_DIRS)
-
-
 def clean_env():
     return {k: v for k, v in os.environ.items() if not k.upper().startswith(('PS2_', 'AT1_', 'VK_'))}
 
@@ -58,13 +56,9 @@ def ps_quote(value):
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def build(ref, data, args, sdk, work, bench, boundary):
-    work.mkdir()
+def build(args, sdk, work, bench, boundary):
     bound = work / 'bound'
-    bound.mkdir()
-    print(f'SOURCE {ref} archive-sha256={sha(data)}', flush=True)
-
-    subprocess.run(['tar', '-xf', '-', '-C', bound], input=data, check=True, timeout=60)
+    core = runtime_root(bound)
     source = work / PROGRAM.name
     source.write_bytes(bench)
     # Current fixtures use private declarations and ordinary production TUs.
@@ -80,15 +74,16 @@ def build(ref, data, args, sdk, work, bench, boundary):
     sources = [source, bounds,
                *(bound / GPU / f'{name}.cpp' for name in ('hwdraw', 'at1_hd_textures', 'authored_painter')),
                *sorted((bound / GPU / 'scene').glob('*.cpp')), *sorted(display.glob('*.cpp')),
-               *(engine / f'{name}.cpp' for name in ('vulkan_scene', 'material_pipeline', 'texture_resource_manager',
-                                                     'vulkan_effect', 'scene_renderer', 'hse_geometry', 'visual_scene'))]
+               *engine_sources(bound, core=core), core / 'engine/visual_scene.cpp']
     windows = args.platform == 'windows'
     path = win if windows else str
     compiler = shlex.split(args.cxx)
     lib = sdk / ('lib/libat1_vulkan.dll.a' if windows else 'lib/libat1_vulkan.so')
     flags = ['-std=c++20', '-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-O2', '-DNDEBUG', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
              *['-I' + path(p) for p in (runtime / 'src', runtime / 'include', engine / 'include',
-                                       bound / 'native', sdk / 'include')]]
+                                       bound / 'native', sdk / 'include', bound / GPU,
+                                       core / 'engine/include', core / 'runtime/include', core / 'runtime/src',
+                                       core / 'runtime/src/render', core / 'runtime/src/render/gpu', core / 'host')]]
     env = clean_env()
     if windows:
         temp = path(Path(os.environ['TMPDIR']))
@@ -224,25 +219,28 @@ def main():
     if args.compare_sdk:
         sdks[revisions[1]] = args.compare_sdk.resolve(strict=True)
     libraries = {}
+    archive_hashes = {}
     for ref, sdk in sdks.items():
         receipt = json.loads((sdk / 'build-receipt.json').read_text())
         sources = receipt['sources']
         libraries[ref] = fixture_library_digest(sdk, 'at1_vulkan.dll' if windows else 'libat1_vulkan.so', receipt)
-        actual = read_cmd('git', 'ls-tree', '-r', '--name-only', ref, 'upstream/runtime/engine/vulkan').decode().splitlines()
-        if set(actual) != set(sources) or any(sha(read_cmd('git', 'show', f'{ref}:{name}')) != sources[name] for name in actual):
+        bound = Path(os.environ['AGENT_OBJ_DIR']) / ref[:12] / 'bound'
+        bound.mkdir(parents=True)
+        archive_hashes[ref] = extract_sources(ROOT, ref, bound, *SOURCE_DIRS)
+        print(f'SOURCE {ref} archive-sha256={archive_hashes[ref]}', flush=True)
+        if renderer_manifest(bound) != sources:
             p.error(f'SDK at {sdk} does not match Vulkan sources at {ref}')
-    archives = {ref: archive(ref) for ref in revisions}
 
     bench = PROGRAM.read_bytes()
     boundary = (ROOT / 'tests/native_vulkan_boundaries.cpp').read_bytes()
     report: dict[str, Any] = dict(revisions=revisions, platform=args.platform, backend='vulkan', settings=SETTINGS,
                   software_requested=args.software_vulkan, warmup_batches=args.warmup, timed_batches=args.samples,
                   benchmark_sha256=sha(bench), runner_sha256=sha(Path(__file__).read_bytes()),
-                  boundary_sha256=sha(boundary), source_archives_sha256={ref: sha(data) for ref, data in archives.items()},
+                  boundary_sha256=sha(boundary), source_archives_sha256=archive_hashes,
                   compiler=read_cmd(*shlex.split(args.cxx), '--version').decode(),
                   vulkan_sha256=libraries,
                   measurements=[])
-    binaries = {ref: build(ref, archives[ref], args, sdks[ref], Path(os.environ['AGENT_OBJ_DIR']) / ref[:12], bench, boundary)
+    binaries = {ref: build(args, sdks[ref], Path(os.environ['AGENT_OBJ_DIR']) / ref[:12], bench, boundary)
                 for ref in revisions}
     # Compare physical adapter/driver identity and output hashes, not the
     # compiler route: a shader migration intentionally changes that route.

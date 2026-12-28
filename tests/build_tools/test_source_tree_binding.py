@@ -39,6 +39,38 @@ class SourceTreeBindingTests(unittest.TestCase):
         return subprocess.run(['git', '-C', str(self.repo), *args], check=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
 
+    def test_embedded_runtime_is_bound_and_rejects_edits_and_wrong_checkouts(self):
+        sys.path.insert(0, str(PROJECT / 'tools'))
+        try:
+            from source_tree_binding import capture, validate
+        finally:
+            sys.path.pop(0)
+        core = self.root / 'core'
+        self.git('init', '-q', str(core))
+
+        def dependency(*args):
+            return self.git('-C', str(core), '-c', 'user.name=Core',
+                            '-c', 'user.email=core@example.invalid', '-c', 'commit.gpgsign=false', *args)
+
+        owner = core / 'cpu.hpp'
+        owner.write_text('int instruction();\n')
+        dependency('add', 'cpu.hpp')
+        dependency('commit', '-qm', 'core')
+        pin = dependency('rev-parse', 'HEAD').decode().strip()
+        self.git('update-index', '--add', '--cacheinfo', '160000,' + pin + ',upstream/runtime/core')
+        self.git('commit', '-qm', 'pin core')
+        snapshot = capture(self.root)
+        self.assertIn('core/cpu.hpp', snapshot['files'])
+        validate(self.root, snapshot)
+        owner.write_text('int other();\n')
+        with self.assertRaises(ValueError):
+            capture(self.root)
+        dependency('commit', '-qam', 'different core')
+        with self.assertRaises(ValueError):
+            capture(self.root)
+        dependency('checkout', '-q', '--detach', pin)
+        validate(self.root, snapshot)
+
     def test_clean_build_identity_matches_a_reviewed_tree_and_rejects_staged_edits(self):
         sys.path.insert(0, str(PROJECT / 'tools'))
         try:

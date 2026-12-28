@@ -181,7 +181,7 @@ def original_model_fixture(tmp_path_factory):
     for name,start,end in (('native_blend', 0x33cbc0, 0x33cc88),
                            ('native_dynamic_blend', 0x33c9d0, 0x33cbc0)):
         parts[name] = block(generated_clip, start, end)
-    cop = (ROOT / 'upstream/runtime/runtime/src/cop.cpp').read_text()
+    cop = (ROOT / 'upstream/runtime/core/runtime/src/cop.cpp').read_text()
     output = 'namespace ps2 {\n' + cop[cop.index('std::uint32_t cfc2('):cop.index('bool vu0_busy(')] + '}\n'
     for name, body in parts.items():
         invoke = 'attachment_call' if name in (

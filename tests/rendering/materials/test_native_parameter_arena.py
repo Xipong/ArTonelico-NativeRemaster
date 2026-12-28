@@ -14,7 +14,7 @@ def test_immutable_parameter_pages(tmp_path):
         pytest.skip('requires the native Vulkan fixture SDK')
     binary = NativeProgram(
         (Path(__file__).with_name('native_parameter_arena_vulkan.cpp'),),
-        includes=('upstream/runtime/runtime/src/render/gpu', 'upstream/runtime/engine/vulkan/include'),
+        includes=('upstream/runtime/runtime/src/render/gpu', 'upstream/runtime/core/engine/vulkan/include'),
         flags=('-O2', *WARNINGS), link=(lib, f'-Wl,-rpath,{lib.parent}'), compiler='g++', timeout=None,
     ).build(tmp_path / 'native-parameter-arena')
     run_native(binary, timeout=None)

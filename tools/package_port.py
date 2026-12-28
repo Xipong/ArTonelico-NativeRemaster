@@ -45,11 +45,11 @@ def build_helper():
 _NATIVE_SOURCES = build_helper()._NATIVE_SOURCES
 
 RUNTIME_FILES = ('ArTonelico.exe', 'SDL2.dll', 'libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll')
-RENDERER_HEADER = 'upstream/runtime/engine/vulkan/include/at1/vulkan.h'
+RENDERER_HEADER = 'upstream/runtime/core/engine/vulkan/include/at1/vulkan.h'
 RENDERER_DECLARATION_LICENSES = ('licenses/renderer/LICENSE.MIT', 'licenses/renderer/LICENSE.BSD-3-Clause')
 EMBEDDED_PLAYER_ENTRY = build_helper().EMBEDDED_PLAYER_ENTRY
 EMBEDDED_ENTRY_SOURCES = frozenset(build_helper().EMBEDDED_ENTRY_SOURCES)
-ASSET_INPUT = 'runtime/src/render/at1_asset_input.hpp'
+ASSET_INPUT = 'core/runtime/src/render/at1_asset_input.hpp'
 CURSOR_FILES = build_helper().CURSOR_FILES
 COMPONENT_LAYOUT = 'disc.at1layout'
 COMPONENT_FORMAT = 'at1-native-component-data-v1'
@@ -527,7 +527,7 @@ def validate_native_sources(args, bound: dict) -> dict:
             contained(args.project, name)
     # The Rust Vulkan crate owns shader sources; its complete inventory is
     # already bound by the runtime source manifest. Verify the actual consumer.
-    shader_registry = contained(args.runtime_source, 'engine/vulkan/build.rs').read_text()
+    shader_registry = contained(args.runtime_source, 'core/engine/vulkan/build.rs').read_text()
     if 'raster_color.frag' not in shader_registry:
         fail('native raster shader absent from Vulkan build registry')
     return result
@@ -701,8 +701,8 @@ def add_project_sources(payload: Payload, project: Path, *, exclude=()):
 def add_notices(payload: Payload, args):
     payload.file(args.runtime_source, 'LICENSE', 'licenses/runtime/LICENSE')
     payload.file(args.runtime_source, 'runtime/src/ipu/NOTICE', 'licenses/runtime/ipu-NOTICE')
-    if (args.runtime_source / 'runtime/src/render/gpu/at1_hd_xxhash.h').is_file():
-        header = contained(args.runtime_source, 'runtime/src/render/gpu/at1_hd_xxhash.h').read_bytes()
+    if (args.runtime_source / 'core/runtime/src/render/gpu/at1_hd_xxhash.h').is_file():
+        header = contained(args.runtime_source, 'core/runtime/src/render/gpu/at1_hd_xxhash.h').read_bytes()
         end = header.find(b'*/')
         if not header.startswith(b'/*') or end < 0 or b'BSD 2-Clause License' not in header[:end]:
             fail('missing xxHash BSD notice')
@@ -1537,7 +1537,7 @@ class _ArchiveVerifier:
                     or not isinstance(self.startup_sources, dict) or not EMBEDDED_ENTRY_SOURCES <= set(self.startup_sources)
                     or any(not isinstance(sha, str) or not SHA.fullmatch(sha) for sha in self.startup_sources.values())
                     or any(self.startup_sources.get('upstream/runtime/' + name) != self.bound.get(name)
-                           for name in (ASSET_INPUT, 'runtime/src/render/gpu/at1_dds.hpp', 'runtime/src/render/gpu/at1_dds_file.hpp'))
+                           for name in (ASSET_INPUT, 'core/runtime/src/render/gpu/at1_dds.hpp', 'core/runtime/src/render/gpu/at1_dds_file.hpp'))
                     or {name for name in self.names if Path(name).suffix.casefold() == '.exe'} != {'ArTonelico.exe'}):
                 fail('embedded Windows startup archive inventory mismatch')
 
@@ -1868,11 +1868,11 @@ class _ArchiveVerifier:
         self.required.add(notice)
         content = self.archive.read(notice) if notice in self.names else None
         if self.kind == 'source':
-            registry = 'upstream/runtime/engine/vulkan/build.rs'
+            registry = 'upstream/runtime/core/engine/vulkan/build.rs'
             self.required.add(registry)
             if registry in self.names and b'raster_color.frag' not in self.archive.read(registry):
                 fail('archive native raster shader registry missing')
-            header = 'upstream/runtime/runtime/src/render/gpu/at1_hd_xxhash.h'
+            header = 'upstream/runtime/core/runtime/src/render/gpu/at1_hd_xxhash.h'
             if content is not None and header in self.names:
                 data = self.archive.read(header)
                 end = data.find(b'*/')

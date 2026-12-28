@@ -30,7 +30,14 @@ def test_opening_read_survives_successive_machine_restores(tmp_path):
     if os.environ.get("AT1_TEST_SOFTWARE_ADAPTER") == "1":
         env["AT1_TEST_SOFTWARE_ADAPTER"] = "1"
 
+    # SHA-256 of the installed retail component at LSN 1804251, bytes
+    # [0, 365 * 2048). The reference comes directly from the installed file.
+    extent = (1804251, 365, 0x0143AE80)
+    payload_digest = "2aaea495d224af29d670138d695b2b7a76e1e721b2d88da9e6d8405d8c10ed22"
+    completed = False
+
     def play(name, previous, save_frame):
+        nonlocal completed
         folder = tmp_path / name
         folder.mkdir()
         checkpoint = folder / "pending.state"
@@ -50,20 +57,30 @@ def test_opening_read_survives_successive_machine_restores(tmp_path):
             with checkpoint.open("rb") as stream:
                 layout = read_layout(stream)
                 assert layout.version == CURRENT_STATE_VERSION and layout.frame == save_frame
-                # Real retail CRI owns the active descriptor and the decoder
-                # ring at each save, including a state loaded twice already.
+                # Host readiness can let CRI release this request before
+                # any checkpoint. A released descriptor must stay released
+                # and the full decoder buffer must match the installed file.
                 stream.seek(layout.ram_offset + 0x8E8418)
                 descriptor = stream.read(20)
-                assert descriptor[2] == 2
-                assert struct.unpack_from("<III", descriptor, 8) == (1804251, 365, 0x0143AE80)
+                request = struct.unpack_from("<III", descriptor, 8)
+                if descriptor[2] == 2:
+                    assert not completed, "completed CRI read became pending again"
+                    assert request == extent
+                else:
+                    assert descriptor[2] == 0
+                    assert request == (0, 0, 0)
+                    stream.seek(layout.ram_offset + extent[2])
+                    payload = stream.read(extent[1] * 2048)
+                    assert hashlib.sha256(payload).hexdigest() == payload_digest
+                    completed = True
         stop = re.search(r"\[ee\] stopped after 150 frames, (\d+) cycles: frame limit reached", result.stderr)
         assert stop, result.stderr[-5000:]
         pictures = [hashlib.sha256((folder / f"frame_{f:05}.ppm").read_bytes()).digest() for f in (107, 150)]
         assert pictures[0] != pictures[1]
         return checkpoint, (stop.group(1), pictures)
 
-    # The retail opening requests 365 sectors. It spans these three state
-    # boundaries before CRI can publish the compressed bytes to the IPU.
+    # Compare each restart to the same uninterrupted run. The separate
+    # iop_read_publication fixture holds a cold read across scheduled polls.
     first, continuous = play("continuous", None, 103)
     second, restored = play("restore103", first, 104)
     assert restored == continuous

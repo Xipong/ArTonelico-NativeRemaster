@@ -1,7 +1,7 @@
 #pragma once
 // Private SDL-owner state shared by input, bindings, hotkeys and settings.
 #include "controls.hpp"
-#include "platform.hpp"
+#include "window/platform.hpp"
 #include "../at1_host_input.hpp"
 #include "../controller_button_state.hpp"
 #include "../input_dispatcher.hpp"
