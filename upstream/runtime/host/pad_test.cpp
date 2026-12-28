@@ -175,6 +175,13 @@ constexpr Expect kButtons[] = {
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     SDL_SetMainReady();
+#ifdef _WIN32
+    // The test owns both ports and issues rumble commands. Keep physical
+    // devices out of this SDL instance even when the dummy window has focus.
+    for(const auto *hint:{SDL_HINT_XINPUT_ENABLED, SDL_HINT_DIRECTINPUT_ENABLED,
+                          SDL_HINT_JOYSTICK_HIDAPI, SDL_HINT_JOYSTICK_RAWINPUT, SDL_HINT_JOYSTICK_WGI})
+        SDL_SetHintWithPriority(hint,"0",SDL_HINT_OVERRIDE);
+#endif
     SDL_setenv("SDL_VIDEODRIVER", "dummy", 0);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
         std::printf("SDL: %s\n", SDL_GetError());
