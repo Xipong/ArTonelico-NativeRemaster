@@ -3,6 +3,7 @@
 // See docs/rendering/presentation/presentation-timing.md for the CPU A/B.
 #include "at1_visual_state.hpp"
 #include <bit>
+#include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <string>
@@ -19,10 +20,16 @@ using namespace ps2;
 using namespace ps2::scene_source;
 using namespace ps2::visual_state;
 namespace {
-double cpu_us() {
+double now_us() {
+#ifdef _WIN32
+    // Windows thread accounting can round a whole sample to zero.
+    using namespace std::chrono;
+    return duration<double,std::micro>(steady_clock::now().time_since_epoch()).count();
+#else
     timespec time{};
     if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&time))throw std::runtime_error("CPU clock");
     return double(time.tv_sec)*1.e6+double(time.tv_nsec)*.001;
+#endif
 }
 constexpr unsigned count=384,warmup=10,outputs=120;
 struct Owner {
@@ -70,17 +77,17 @@ int main(int argc,char **argv) {
             } else draw.model[3][0]=float(i+tick);
         }
         // Exclude input generation and the full-word hash from both timings.
-        const auto start=cpu_us();
+        const auto start=now_us();
         for(auto &owner:owners)
             owner.path=owner.motion.publish(owner.draw,time,false,tick+1,
                 particle ? ObjectCurve::all&~ObjectCurve::fog : unsigned(ObjectCurve::model));
-        const auto split=cpu_us();
+        const auto split=now_us();
         // Offset by half a display period so all phases need interpolation.
         for(unsigned frame=0;frame<n;++frame) {
             const auto when=time.time_ns-nominal_tick_ns+(2*frame+1)*nominal_tick_ns/(2*std::int64_t(n));
             for(unsigned i=0;i<count;++i)owners[i].path->sample(observed[count*frame+i],when);
         }
-        const auto end=cpu_us();
+        const auto end=now_us();
         if(tick>=warmup)std::printf("sample %.3f %.3f %.3f\n",split-start,end-split,end-start);
         for(const auto &row:observed)hash_pose(row);
     }

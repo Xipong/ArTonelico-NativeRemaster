@@ -5,6 +5,7 @@
 #include <cmath>
 #include <iostream>
 #include <latch>
+#include <limits>
 #include <thread>
 #include <numbers>
 
@@ -381,7 +382,108 @@ static void held_orientations() {
     }
 }
 
+static void fractional_pose_equivalence() {
+    using namespace ps2::visual_state;
+    constexpr auto big=std::numeric_limits<float>::max();
+    constexpr auto nan=std::numeric_limits<float>::quiet_NaN();
+    constexpr auto small=std::numeric_limits<float>::denorm_min();
+    const Vector right{big,2,-0.f,-small};
+    for(auto left:{Vector{-big,-1,0,small},Vector{big,nan,-0.f,small},
+                   Vector{1,2,-0.f,-2*small},Vector{big,2,0.f,-small}}) {
+        for(float t:{0.f,.001f,.25f,.5f,.99f,1.f}) {
+            auto expected=left;
+            if(t!=0 && left!=right) {
+                for(unsigned i=0;i<4;++i)
+                    expected[i]=t==1 ? right[i] : std::lerp(left[i],right[i],t);
+            }
+            const auto actual=mix(left,right,t);
+            assert(!std::memcmp(&actual,&expected,sizeof actual));
+        }
+    }
+
+    constexpr VisualTime start{1,10},end{1,110};
+    auto a=object(0),b=a;
+    a.model[3]={-7,-0.f,1,1};b.model[3]={4,0.f,-3,1};
+    for(bool cut:{false,true}) {
+        const ModelSegment general(start,a.model,end,b.model,cut);
+        const auto compact=model_segment(start,a.model,end,b.model,cut);
+        for(int time:{0,10,11,45,109,110,111}) {
+            WorldPose expected,actual;
+            general.sample(expected,time);compact->sample(actual,time);
+            assert(!std::memcmp(&actual,&expected,sizeof actual));
+        }
+    }
+
+    b.model=a.model;
+    b.model[1][0]=-0.f;
+    b.anchor={-7,1,5,1};
+    b.particle.translation={2,1,-1,1};
+    b.particle.extent_rotation={6,4,0,1};
+    b.floor_planes[3][2]=-17;
+    b.uv_transform[3]=-0.f;
+    constexpr auto fields=ObjectCurve::all&~ObjectCurve::fog;
+    for(bool cut:{false,true}) {
+        const ObjectChannels general(start,a,end,b,cut,fields,false);
+        ObjectOwner emitter;
+        emitter.publish(a,start,false,1,fields);
+        const auto compact=emitter.publish(b,end,cut,2,fields);
+        for(int time:{11,51,109,110,111}) {
+            WorldPose expected,actual;
+            actual.fog=expected.fog=37.f;
+            general.sample(expected,time);compact->sample(actual,time);
+            assert(!std::memcmp(&actual,&expected,sizeof actual));
+        }
+    }
+}
+
+static void mesh_observations() {
+    using namespace ps2::visual_state;
+    struct Animation final : WorldAnimation {
+        struct Source final : Reader {
+            unsigned &reads;
+            explicit Source(unsigned &count):reads(count) {}
+            bool sample(std::int64_t time,unsigned joint,Matrix &m,Matrix &n) override {
+                ++reads;m=n=identity;m[3][0]=float(time);n[0][0]=float(joint);
+                return true;
+            }
+        };
+        mutable unsigned reads{};
+        std::unique_ptr<Reader> make_reader() const override {return std::make_unique<Source>(reads);}
+        bool sample(std::int64_t,unsigned,Matrix &,Matrix &) const override {return false;}
+    };
+    auto draw=object(0);
+    auto animation=std::make_shared<Animation>();
+    draw.animation=animation;
+    ObjectOwner owner;
+    draw.fog=5;owner.publish(draw,{1,0},false,1,ObjectCurve::fog);
+    draw.fog=15;owner.publish(draw,{1,10},false,2,ObjectCurve::fog);
+    draw.fog=100;draw.model[3][0]=90;
+    const auto curve=owner.publish(draw,{1,20},false,3,ObjectCurve::model);
+    draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{{1,20},curve,{},{}});
+    SceneSampler sampler;
+    for(unsigned frame=0;frame<2;++frame) {
+        SceneSampleScope scope(&sampler);
+        draw.animation_joint=7;
+        for(int mesh=0;mesh<3;++mesh) {
+            const auto value=evaluate(draw,5);
+            assert(value.model[3][0]==5 && value.normal->at(0)[0]==7 && value.fog==10);
+        }
+        assert(animation->reads==frame*4+1);
+        assert(evaluate(draw,10).fog==15); // exact boundary belongs to the fog leaf
+        assert(evaluate(draw,15).model[3][0]==15);
+        draw.animation_joint=8;
+        assert(evaluate(draw,15).normal->at(0)[0]==8);
+        auto other=draw;
+        const auto replacement=std::make_shared<Animation>();
+        other.animation=replacement;
+        assert(evaluate(other,15).model[3][0]==15 && replacement->reads==1);
+        assert(animation->reads==frame*4+4);
+    }
+}
+
 int main() {
+    fractional_pose_equivalence();
+    mesh_observations();
     held_orientations();
     shared_world_observation();
     sampled_pose_ownership();
