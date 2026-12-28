@@ -2,6 +2,8 @@
 
 Справочник для поиска нужной подсистемы и её контрактов; используйте релевантные строки, а не весь документ как обязательный порядок работы.
 
+Пути внутри `upstream/runtime/core/` указывают на закреплённый TwinPulse. Перед правкой проверьте [границу AT MoE и движка](../AGENTS.md#граница-at-moe-и-twinpulse). В соседнем `upstream/runtime/engine/` остаются игровые эффекты AT.
+
 | Симптом / задача | Канонический владелец и ближайшая проверка |
 |---|---|
 | Запуск, настройки, перезапуск игры | [Windows entry](../native/port_launcher.cpp), [Host](../upstream/runtime/host/main.cpp), [Session](../upstream/runtime/host/settings.hpp), [Модель PC Settings](../native/at1_pc_settings_model.hpp), [контракт](ui/settings/native-pc-settings-model.md). [План запуска ≠ PLAYER](testing/portable-validation.md#выбор-сценария) |
