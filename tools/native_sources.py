@@ -170,7 +170,7 @@ AUDIO_RUNTIME_ADAPTERS = ('runtime/include/ps2/disc.hpp', 'runtime/include/ps2/n
                           'runtime/src/iop/kernel.cpp', 'runtime/src/iop/kernel.hpp',
                           'runtime/src/iop/sif.cpp', 'runtime/src/iop/sif.hpp',
                           'runtime/src/iop/spu2.cpp', 'runtime/src/iop/spu2.hpp', 'runtime/src/disc.cpp')
-ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp',
+ADX_SOURCES = ('core/runtime/include/ps2/audio_clock.hpp',
                *AUDIO_RUNTIME_ADAPTERS,
                'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
                'core/runtime/src/iop/native_pcm.hpp',

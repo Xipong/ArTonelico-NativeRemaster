@@ -10,7 +10,7 @@ from native_fixture_build import core_includes, runtime_core
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/retail_workload'))
-from overlay import AUDIO, HEADER, OWNERS, PRESENTATION as WINDOW_PRESENTATION, install
+from overlay import AUDIO_SOURCE, CMAKE, HEADER, OWNERS, PRESENTATION as WINDOW_PRESENTATION, install
 from gpu_overlay import DEVICE, PRESENTATION
 from run import checked_build, wsi_accounting
 from build import sha256, tree_files, write_json
@@ -51,14 +51,14 @@ class OverlayTest(unittest.TestCase):
                 tree = Path(tmp)
                 copy_owners(tree)
                 install(tree, software)
-                audio = (tree / AUDIO).read_text()
-                self.assertEqual(audio.count("audio().event('F',0,started,"), 1)
+                cmake = (tree / CMAKE).read_text()
+                self.assertFalse(cmake.startswith('#include'))
+                self.assertEqual(cmake.count('PS2_AUDIO_OBSERVER_HEADER'), 1)
+                self.assertIn(f'set_property(SOURCE {AUDIO_SOURCE} APPEND PROPERTY COMPILE_DEFINITIONS\n'
+                              '        [[PS2_AUDIO_OBSERVER_HEADER="retail_workload_clock.hpp"]])', cmake)
                 window = (tree / WINDOW_PRESENTATION).read_text()
                 self.assertEqual(window.count('LimiterWait measured_wait;'), 1)
                 self.assertEqual(window.count('host_window::wait_until(target, frequency);'), 1)
-                self.assertEqual(audio.count("audio().event('W', 0, finished - started,"), 1)
-                self.assertEqual(audio.count('g_pipe->note_wait('), 1)
-                self.assertIn('g_pipe->note_wait(duration);', audio)
                 source = (tree / PRESENTATION).read_text()
                 self.assertIn(self.sample.replace('const auto sample=', 'auto sample='), source)
                 self.assertLess(source.index('sample.time_ns = recorded.game_ns;'),
@@ -67,7 +67,7 @@ class OverlayTest(unittest.TestCase):
                 self.assertIn(f'device_preference({surface})', (tree / DEVICE).read_text())
 
     def test_incompatible_owner_fails_before_writing(self):
-        for mode in ('moved', 'duplicate', 'old clock'):
+        for mode in ('moved', 'duplicate', 'missing audio', 'old clock'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 tree = Path(tmp)
                 copy_owners(tree)
@@ -77,9 +77,10 @@ class OverlayTest(unittest.TestCase):
                     owner.write_text(source.replace(self.sample, ''))
                     device = tree / DEVICE
                     device.write_text(device.read_text() + self.sample)
-                elif mode == 'duplicate':
-                    audio = tree / AUDIO
-                    audio.write_text(audio.read_text() + 'g_pipe->frame(started);')
+                elif mode in ('duplicate', 'missing audio'):
+                    cmake = tree / CMAKE
+                    replacement = f'{AUDIO_SOURCE} {AUDIO_SOURCE}' if mode == 'duplicate' else ''
+                    cmake.write_text(cmake.read_text().replace(AUDIO_SOURCE, replacement))
                 else:
                     owner.write_text(source.replace(self.sample, 'const auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);'))
                 before = {path: (tree / path).read_bytes() for path in OWNERS}
@@ -186,6 +187,58 @@ int main() {
             self.assertEqual([event['reason'] for event in observed['wsi_returns']], ['configure', 'cancelled', 'shutdown'])
             self.assertEqual([event['acquisition'] for event in observed['wsi_returns']], [2, 3, 4])
 
+    def test_audio_owner_delivers_frames_waits_and_pcm_to_the_observer(self):
+        from native_fixture_build import NativeProgram
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            copy_owners(tree)
+            install(tree, False)
+            source = tree / 'owner.cpp'
+            source.write_text(r"""
+#include "sdl_audio_host.hpp"
+#include <cassert>
+int main() {
+    ps2sound::PipeConfig config;
+    config.stretch = false;
+    ps2sound::SoundPipe pipe(config);
+    g_pipe = &pipe;
+    std::int16_t input[]{0x0605, 0x0807, 0x0a09, 0x0c0b}, output[2]{};
+    queue_audio(input, 2);
+    begin_audio_frame(4.0);
+    finish_audio_frame(4.0, 4.125);
+    audio_callback(nullptr, reinterpret_cast<Uint8 *>(output), sizeof(output));
+    assert(output[0] == input[0] && output[1] == input[1]);
+    finish_audio();
+    if (std::getenv("AT1_TEST_AUDIO_REPLAY")) {
+        assert(pipe.stats().first == 9.5);
+        assert(audio_clock().closing);
+    }
+}
+""")
+            core = runtime_core()
+            runtime = ROOT / 'upstream/runtime'
+            exe = NativeProgram(
+                (source, core / 'host/stretch.cpp', core / 'runtime/src/os.cpp'),
+                includes=(tree / HEADER.parent, 'tests/audio', runtime / 'host', runtime / 'runtime/include', 'native'),
+                flags=('-O1', '-pthread', '-ffunction-sections', '-fdata-sections',
+                       '-DPS2_AUDIO_OBSERVER_HEADER="retail_workload_clock.hpp"'),
+                link=('-Wl,--gc-sections',), sdl=True,
+            ).build(tree / 'owner')
+            env = {k:v for k,v in os.environ.items() if not k.startswith('AT1_TEST_AUDIO_')}
+            tape = tree / 'clock.tsv'
+            subprocess.run([exe], env=env | {'AT1_TEST_AUDIO_RECORD':str(tape)}, check=True, timeout=10)
+            rows = [line.split() for line in tape.read_text().splitlines()]
+            self.assertEqual([row[:2] for row in rows], [['P','2'], ['F','0'], ['W','0'], ['C','4']])
+            self.assertEqual([float.fromhex(row[2]) for row in rows[1:3]], [4.0, 0.125])
+            # Replay must supply the recorded timestamp to the real render callback.
+            rows[-1][2] = (9.5).hex()
+            tape.write_text(''.join(' '.join(row) + '\n' for row in rows))
+            replay = subprocess.run([exe], capture_output=True, text=True, timeout=10,
+                                    env=env | {'AT1_TEST_AUDIO_REPLAY':str(tape), 'AT1_TEST_AUDIO_VALIDATE':'1'})
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertIn('spu_pcm_sha256=' + hashlib.sha256(bytes(range(5,13))).hexdigest(), replay.stderr)
+            self.assertIn('pcm_sha256=' + hashlib.sha256(bytes(range(5,9))).hexdigest(), replay.stderr)
+
     def test_record_and_replay_observes_real_callback_content(self):
         with tempfile.TemporaryDirectory() as tmp:
             tree = Path(tmp)
@@ -193,9 +246,9 @@ int main() {
             install(tree, False)
             example = tree / 'example.cpp'
             example.write_text(r"""
-#include "upstream/runtime/host/retail_workload_clock.hpp"
+#include PS2_AUDIO_OBSERVER_HEADER
 int main() {
-    auto &audio = at1::workload_clock::audio();
+    auto &audio = host_window::audio_clock();
     unsigned char output[4] = {};
     const unsigned char producer[4] = {5,6,7,8};
     audio.event('P', 1, 4.0, nullptr, [](double) {}, producer);
@@ -209,7 +262,9 @@ int main() {
 }
 """)
             exe = tree / 'example'
-            subprocess.run(['c++','-std=c++20', '-pthread', str(example), '-o', str(exe)], check=True)
+            subprocess.run(['c++', '-std=c++20', '-pthread', '-I' + str(tree / HEADER.parent),
+                            '-DPS2_AUDIO_OBSERVER_HEADER="retail_workload_clock.hpp"',
+                            str(example), '-o', str(exe)], check=True)
             tape = str(tree / 'audio.tsv')
             env = {k:v for k,v in os.environ.items() if not k.startswith('AT1_TEST_AUDIO_')}
             digest = hashlib.sha256(bytes([9,10,11,12])).hexdigest()

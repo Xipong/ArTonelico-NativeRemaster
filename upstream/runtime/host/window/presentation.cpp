@@ -1,5 +1,5 @@
 #include "session.hpp"
-#include "audio.hpp"
+#include "window/audio.hpp"
 #include "window/diagnostics.hpp"
 #include "controls.hpp"
 #include "../quickmenu.hpp"

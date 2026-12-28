@@ -369,7 +369,8 @@ if(PS2_GENERATED)
     find_package(SDL2 REQUIRED)
     set(AT1_WINDOW_SOURCES
         host/window.cpp
-        host/window/audio.cpp
+        "${PS2_RUNTIME_ROOT}/host/window/audio.cpp"
+        host/window/audio_menu.cpp
         host/window/bindings.cpp
         "${PS2_RUNTIME_ROOT}/host/window/diagnostics.cpp"
         host/window/input.cpp

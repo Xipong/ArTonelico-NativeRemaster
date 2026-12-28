@@ -5,7 +5,7 @@
 #endif
 
 #include "session.hpp"
-#include "audio.hpp"
+#include "audio_menu.hpp"
 #include "controls_internal.hpp"
 #include "at1_pc_settings_model.hpp"
 #include "ps2/system.hpp"
@@ -19,7 +19,7 @@
 #include <string>
 #include <utility>
 #include <vector>
-#include "audio_state.hpp"
+#include "window/audio_state.hpp"
 #include "presentation.hpp"
 #include <fstream>
 #if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)

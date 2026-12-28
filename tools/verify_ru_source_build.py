@@ -141,7 +141,7 @@ def compile_contract(native, runtime, generated):
     project_units = {win(p).replace('\\', '/').casefold() for p in game_sources.rglob('*.cpp')}
     entry = win(game_sources / 'port_launcher.cpp').replace('\\', '/').casefold()
     window_sources = {runwin + 'host/window.cpp', runwin + 'core/host/window/pacing.cpp',
-                      runwin + 'core/host/window/diagnostics.cpp'} | {
+                      runwin + 'core/host/window/diagnostics.cpp', runwin + 'core/host/window/audio.cpp'} | {
         runwin + path.relative_to(runtime).as_posix().casefold()
         for path in (runtime / 'host/window').glob('*.cpp')}
     units, entry_compiled, window_compiled = set(), False, set()

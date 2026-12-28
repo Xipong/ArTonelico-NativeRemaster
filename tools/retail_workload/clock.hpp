@@ -197,3 +197,7 @@ struct Audio {
 };
 inline Audio &audio() { static Audio clock; return clock; }
 }
+
+namespace host_window {
+inline auto &audio_clock() { return ::at1::workload_clock::audio(); }
+}

@@ -54,9 +54,7 @@ bool open_window(bool fullscreen) {
     g_settings.current.audio_device=ps2::os::env("PS2_AUDIO_DEVICE");
     try{at1_player_settings::valid_audio_device(g_settings.current.audio_device);g_settings.current.audio_device_known=true;}catch(...){g_settings.current.audio_device_known=false;}
     g_settings.current.audio_background=ps2::os::env("PS2_AUDIO_BACKGROUND")=="mute"?1:0;
-    g_settings.current.audio_buffer=1024;
-    for(const int frames:at1_player_settings::audio_buffers)
-        if(ps2::os::env("PS2_AUDIO_BUFFER")==std::to_string(frames))g_settings.current.audio_buffer=frames;
+    g_settings.current.audio_buffer=configured_audio_buffer();
     g_settings.current.frame_latency=at1_player_settings::frame_latency(ps2::os::env("PS2_FRAME_LATENCY")).value_or(0);
     try {
         const auto handoff=ps2::os::env("PS2_PLAYER_SETTINGS");

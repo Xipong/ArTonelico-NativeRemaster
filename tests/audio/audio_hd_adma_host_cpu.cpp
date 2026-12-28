@@ -88,6 +88,12 @@ int main(int argc,char**argv){
    assert(frames%32==0);
    for(unsigned n=0;n<frames/32;++n)fixture::advance();
    assert(fixture::completed == std::vector<unsigned>{core ? 7u : 4u});
+   const auto clock=ps2::audio_clock::snapshot();
+   assert(clock.valid && clock.iop_cycles==fixture::clock);
+   assert(clock.output_frames==frames && clock.sink_frames==frames);
+   assert(clock.accepted[core]==2304 && clock.padding[core]==pad);
+   assert(clock.consumed[core]==frames && !clock.queued[core] && !clock.discarded[core]);
+   assert(!clock.accepted[1-core] && !clock.padding[1-core] && !clock.consumed[1-core]);
    // Independently reconstruct signed input/master fixed-point gains.
    auto scale=[](int value,int gain){const std::int64_t product=std::int64_t(value)*gain;return int(product>=0?product/32768:-((-product+32767)/32768));};
    for(unsigned i=0;i<2304;++i){interleaved[2*i]=std::int16_t(scale(scale(interleaved[2*i],32767),32767));interleaved[2*i+1]=std::int16_t(scale(scale(interleaved[2*i+1],-32768),32767));}

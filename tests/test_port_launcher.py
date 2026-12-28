@@ -767,6 +767,15 @@ class LauncherTests(LauncherFixture):
                 self.rejected(*base, *args, error='unknown argument', check_launch=True)
                 self.assertFalse(list(data.iterdir()))
 
+    def test_explicit_audio_diagnostics(self):
+        env = dict(self.winenv, PS2_AUDIO_CLOCK='1', PS2_AUDIO_OWNER_TRACE='1')
+        options = self.accepted('--dry-run', env=env)['environment']
+        self.assertNotIn('PS2_AUDIO_CLOCK', options)
+        self.assertNotIn('PS2_AUDIO_OWNER_TRACE', options)
+        options = self.accepted('--dry-run', '--audio-clock', '--audio-owner-trace')['environment']
+        self.assertEqual(options['PS2_AUDIO_CLOCK'], '1')
+        self.assertEqual(options['PS2_AUDIO_OWNER_TRACE'], '1')
+
     def test_audio_options_reach_the_launch_environment(self):
         config = self.root / 'audio-plan.ini'
         config.write_text('[launcher]\naudio_mode=adaptive\nbackground_audio=play\n', encoding='utf-8')

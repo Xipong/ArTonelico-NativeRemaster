@@ -1,5 +1,5 @@
 #include "session.hpp"
-#include "audio.hpp"
+#include "window/audio.hpp"
 #include "controls_internal.hpp"
 #include "ps2/system.hpp"
 #include "ps2/hitch.hpp"

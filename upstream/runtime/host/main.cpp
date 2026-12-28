@@ -32,6 +32,7 @@ namespace ps2::renderer::at1_fmv {void prepare_subtitle_source() noexcept;}
 
 #include "big_stack_thread.hpp"
 #include "window.hpp"
+#include "audio_output_device.hpp"
 #include "../runtime/src/render/gpu/gpu.hpp"
 #ifdef PS2_PROFILE
 #include "profile.hpp"
@@ -586,7 +587,7 @@ static int run_game(int argc, char **argv) {
 #endif
     if (argc >= 2 && std::string_view(argv[1]) == "--list-audio-devices") {
         if(argc!=2){std::fputs("usage: ArTonelico.exe --list-audio-devices\n",stderr);return 2;}
-        return list_audio_outputs(std::cout);
+        return host_window::list_audio_outputs(std::cout);
     }
     // Pack diagnostics need no disc, translated game, SDL or audio device.
     if (argc >= 2 && (std::string_view(argv[1]) == "--check-music-pack" || std::string_view(argv[1]) == "--check-music-pack-deep")) {
@@ -936,7 +937,9 @@ static int run_game(int argc, char **argv) {
                 }
             }
         } music_trace;
-        if (original_cue_exit.active || ps2::os::env("AT1_NATIVE_MUSIC_TRACE") == "1") {
+        const bool report_audio_clock = ps2::os::env("PS2_AUDIO_CLOCK") == "1";
+        const bool trace_music = original_cue_exit.active || ps2::os::env("AT1_NATIVE_MUSIC_TRACE") == "1";
+        if (trace_music) {
             const auto dir = data_dir / "diagnostics";
             const auto path = dir / "native-music-trace.json";
             if (std::filesystem::is_symlink(dir) || std::filesystem::exists(path) || std::filesystem::is_symlink(path)) {
@@ -958,9 +961,9 @@ static int run_game(int argc, char **argv) {
                 clock.video_frame = ps2::frame_count();
                 return clock;
             })) return 2;
-            ps2::audio_clock::configure(true);
             music_trace.path = path;
         }
+        ps2::audio_clock::configure(trace_music || report_audio_clock);
         ps2::at1_battle_pointer::set_hooks({
             [](ps2::Cpu &c, ps2::at1_battle_pointer::Seam seam) {
                 if (seam==ps2::at1_battle_pointer::Seam::actor_reset)
@@ -1098,6 +1101,7 @@ static int run_game(int argc, char **argv) {
 #else
         const int result = run_session();
 #endif
+        if (report_audio_clock) ps2::audio_clock::report();
         if (!window && !ps2::flush_memory_card()) return 2;
         if (ps2::quick_file_shutdown_failed()) return 2;
         if (strict_native_adx&&result!=0) return result;

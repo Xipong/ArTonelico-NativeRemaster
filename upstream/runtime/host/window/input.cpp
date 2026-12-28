@@ -1,5 +1,5 @@
 #include "session.hpp"
-#include "audio.hpp"
+#include "window/audio.hpp"
 #include "window/diagnostics.hpp"
 #include "controls_internal.hpp"
 #include "ps2/system.hpp"
@@ -16,7 +16,7 @@
 #include "keyboard_policy.hpp"
 #include "virtual_pad.hpp"
 #include "../input_response_qpc.hpp"
-#include "audio_state.hpp"
+#include "window/audio_state.hpp"
 
 namespace host_window {
 
