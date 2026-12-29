@@ -106,7 +106,7 @@ Windows системные DLL и API sets являются требования
 
 ## Лицензии
 
-В SOURCE заголовок `engine/vulkan/include/at1/vulkan.h` и его лицензии `licenses/renderer/` входят в закреплённое ядро `upstream/runtime/core/`. В заголовке описан интерфейс C++ и Rust. Игру отрисовывает Vulkan через ash и gpu-allocator.
+В SOURCE интерфейс Vulkan между C++ и Rust находится в `upstream/runtime/core/engine/vulkan/include/at1/vulkan.h`. Список зависимостей рендерера для уведомлений берётся из `Cargo.lock` того же ядра.
 
 В PLAYER входят лицензии рантайма, IPU, SDL2, LLVM/MinGW и шрифтов. В `--vulkan-notices` передайте проверенные `LICENSE.MIT`, `LICENSE.APACHE` и `NOTICE` с текстами лицензий заголовка и зависимостей из `upstream/runtime/core/engine/vulkan/Cargo.lock`. Экспортёр проверяет наличие и непустое содержимое этих трёх файлов.
 

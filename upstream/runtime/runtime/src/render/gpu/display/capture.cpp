@@ -5,7 +5,7 @@ namespace ps2::renderer::gpu::detail {
 ::at1::display_resources::Lease g_display_resources;
 
 bool read_native_surface_pixels(At1VkTexture texture,unsigned width,unsigned height,
-                                At1VkTextureAspect aspect,std::vector<std::uint32_t> &output) {
+                                At1VkImageAspect aspect,std::vector<std::uint32_t> &output) {
     SurfacePlaneReadback plane{texture,width,height,aspect};
     if(!read_surface_planes({&plane,1},[](At1VkEncoder){}))return false;
     output.assign(plane.pixels.begin(),plane.pixels.end());
@@ -100,7 +100,7 @@ void surface_state(ps2::state::Stream &state) {
         // Retire source work and its expired publishers before enumerating the
         // live checkpoint owners. Resolves appended below share a second tape.
         if(!g_commands.empty() || hw::scene_pending())submit();
-        const auto plane_index=[&](At1VkTexture texture,unsigned width,unsigned height,At1VkTextureAspect aspect) {
+        const auto plane_index=[&](At1VkTexture texture,unsigned width,unsigned height,At1VkImageAspect aspect) {
             // A shared native Z allocation has one pair of physical textures even
             // when several serialized color owners reference its data.
             for(std::size_t i=0;i<planes.size();++i) {
@@ -153,7 +153,7 @@ void surface_state(ps2::state::Stream &state) {
             for(unsigned slot=0;slot<3;++slot) {
                 if(source.data.planes[slot] || (slot==1 && source.data.raster_depth))continue;
                 source.plane_indices[slot]=plane_index(textures[slot],image.width,image.height,
-                    slot==2 ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_All);
+                    slot==2 ? At1VkImageAspect_Depth : At1VkImageAspect_Auto);
             }
         }
         // Complete ordered reads first. Export/copy only missing planes.
@@ -311,7 +311,7 @@ bool read_surface_color(std::uint64_t color,std::vector<std::uint32_t> &rgba,std
     // replacement has retired its resource. Report no image to that caller.
     if(picture) {
         width=picture.width;height=picture.height;
-        if(read_native_surface_pixels(picture.color,width,height,At1VkTextureAspect_All,rgba))return true;
+        if(read_native_surface_pixels(picture.color,width,height,At1VkImageAspect_Auto,rgba))return true;
     }
     rgba.clear();width=height=0;return false;
 }

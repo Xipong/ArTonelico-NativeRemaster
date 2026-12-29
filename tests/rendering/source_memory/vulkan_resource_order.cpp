@@ -19,7 +19,7 @@
 static void require(bool value, const char *message) {
     if (!value) { std::fprintf(stderr, "FAIL: %s\n", message); std::exit(1); }
 }
-static At1VkStringView text(const char *s) { return {s, std::strlen(s)}; }
+static At1VkText text(const char *s) { return {s, std::strlen(s)}; }
 struct Context {
     At1VkInstance instance{};
 
@@ -29,15 +29,15 @@ struct Context {
     explicit Context(const char *backend) {
         const bool software = std::strcmp(backend, "vulkan-cpu") == 0 || std::strcmp(backend, "--software") == 0;
 
-        auto id = AT1_VK_INSTANCE_DESCRIPTOR_INIT;
+        auto id = At1VkInstanceDescriptor{};
 
         instance = at1VkCreateInstance(&id);
         require(instance, "Vulkan instance");
 
-        auto dd = AT1_VK_DEVICE_DESCRIPTOR_INIT;
+        auto dd = At1VkDeviceDescriptor{};
         dd.preference = software ? At1VkDevicePreference_Software : At1VkDevicePreference_HighPerformance;
-        dd.uncapturedErrorCallbackInfo.userdata1 = this;
-        dd.uncapturedErrorCallbackInfo.callback = [](At1VkDevice , At1VkErrorType type, At1VkStringView message, void *userdata) {
+        dd.uncapturedErrorCallbackInfo.context = this;
+        dd.uncapturedErrorCallbackInfo.callback = [](At1VkDevice , At1VkErrorType type, At1VkText message, void *userdata) {
             auto &context = *static_cast<Context *>(userdata);
             if (context.expect_validation && type == At1VkErrorType_Validation) {
                 ++context.validations;
@@ -47,7 +47,7 @@ struct Context {
         };
         device = at1VkCreateDevice(instance, &dd);
         require(device, "Vulkan device");
-        auto info = AT1_VK_DEVICE_INFO_INIT;
+        auto info = At1VkDeviceInfo{};
         require(at1VkDeviceGetInfo(device, &info)==At1VkStatus_Success,
                 "requested Vulkan backend is active");
         std::printf("Vulkan backend %s: %.*s (vendor %04x, device %04x)\n", backend,
@@ -60,7 +60,7 @@ struct Context {
          at1VkInstanceRelease(instance);
     }
     At1VkBuffer buffer(std::uint64_t size, At1VkBufferUsage usage, At1VkMemory memory = At1VkMemory_Device) {
-        auto d = AT1_VK_BUFFER_DESCRIPTOR_INIT; d.size = size; d.usage = usage; d.memory = memory;
+        auto d = At1VkBufferDescriptor{}; d.size = size; d.usage = usage; d.memory = memory;
         auto b = at1VkDeviceCreateBuffer(device, &d); require(b, "create buffer"); return b;
     }
     At1VkEncoder encoder() { return at1VkBeginEncoding(device); }
@@ -85,9 +85,9 @@ struct Context {
 
 static void buffers(Context &c) {
     constexpr std::size_t bytes = 64;
-    auto target = c.buffer(bytes, At1VkBufferUsage_CopySrc | At1VkBufferUsage_CopyDst);
-    auto readback = c.buffer(bytes * 5, At1VkBufferUsage_CopyDst, At1VkMemory_Readback);
-    auto initial = c.buffer(bytes, At1VkBufferUsage_CopySrc, At1VkMemory_Upload);
+    auto target = c.buffer(bytes, At1VkBufferUsage_TransferSrc | At1VkBufferUsage_TransferDst);
+    auto readback = c.buffer(bytes * 5, At1VkBufferUsage_TransferDst, At1VkMemory_Readback);
+    auto initial = c.buffer(bytes, At1VkBufferUsage_TransferSrc, At1VkMemory_Upload);
     auto *mapped = static_cast<std::uint32_t *>(at1VkBufferHostPointer(initial));
     require(mapped, "native upload allocation has a persistent CPU address");
     for (unsigned i = 0; i < bytes / 4; ++i) mapped[i] = 100 + i;
@@ -109,13 +109,13 @@ static void buffers(Context &c) {
     auto after_write = c.encoder(); at1VkEncoderCopyBufferToBuffer(after_write, target, 0, readback, bytes, bytes);
     c.submit(c.finish(after_write));
 
-    auto zero = c.buffer(bytes, At1VkBufferUsage_CopyDst | At1VkBufferUsage_CopySrc);
+    auto zero = c.buffer(bytes, At1VkBufferUsage_TransferDst | At1VkBufferUsage_TransferSrc);
     auto z = c.encoder();
     at1VkEncoderClearBuffer(z, zero, 0, bytes);
     at1VkEncoderCopyBufferToBuffer(z, zero, 0, readback, bytes * 2, bytes);
     c.submit(c.finish(z)); at1VkBufferRelease(zero);
 
-    auto partial = c.buffer(bytes, At1VkBufferUsage_CopyDst | At1VkBufferUsage_CopySrc);
+    auto partial = c.buffer(bytes, At1VkBufferUsage_TransferDst | At1VkBufferUsage_TransferSrc);
     std::array<std::uint32_t, bytes / 4> initialized{};
     at1VkUploadBuffer(c.device, partial, 0, initialized.data(), bytes);
     at1VkUploadBuffer(c.device, partial, 8, &v, sizeof(v));
@@ -137,8 +137,8 @@ static void buffers(Context &c) {
 
 static void host_ranges(Context &c) {
     constexpr std::size_t bytes = 64;
-    auto source = c.buffer(bytes, At1VkBufferUsage_CopySrc, At1VkMemory_Upload);
-    auto readback = c.buffer(bytes, At1VkBufferUsage_CopyDst, At1VkMemory_Readback);
+    auto source = c.buffer(bytes, At1VkBufferUsage_TransferSrc, At1VkMemory_Upload);
+    auto readback = c.buffer(bytes, At1VkBufferUsage_TransferDst, At1VkMemory_Readback);
     auto *host = static_cast<std::uint8_t *>(at1VkBufferHostPointer(source));
     require(host, "persistent upload pointer");
     std::memset(host, 0, bytes);
@@ -164,12 +164,12 @@ static void host_ranges(Context &c) {
 }
 
 static At1VkTexture texture(Context &c, At1VkTextureFormat format, At1VkTextureUsage usage, unsigned layers = 1, unsigned mips = 1, bool track = false) {
-    auto d = AT1_VK_TEXTURE_DESCRIPTOR_INIT; d.size = {4, 4, layers}; d.format = format; d.usage = usage; d.mipLevelCount = mips;
+    auto d = At1VkTextureDescriptor{}; d.size = {4, 4, layers}; d.format = format; d.usage = usage; d.mipLevelCount = mips;
     d.trackDisplayPaint=track;
     auto t = at1VkDeviceCreateTexture(c.device, &d); require(t, "texture creation"); return t;
 }
-static At1VkTexelCopyTextureInfo image(At1VkTexture texture, unsigned mip = 0, unsigned layer = 0) {
-    auto info = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; info.texture = texture; info.mipLevel = mip; info.origin.z = layer; return info;
+static At1VkImageSlice image(At1VkTexture texture, unsigned mip = 0, unsigned layer = 0) {
+    auto info = At1VkImageSlice{}; info.texture = texture; info.mipLevel = mip; info.baseArrayLayer = layer; return info;
 }
 static void upload_pages(Context &c) {
     constexpr unsigned rounds = 4, layers = 3, width = 3, height = 3;
@@ -177,12 +177,12 @@ static void upload_pages(Context &c) {
     constexpr unsigned pitch = 256, layer_bytes = 1024, receipt_bytes = 4096;
     constexpr unsigned source_pitch = 5, source_rows = 4;
     constexpr unsigned source_start = 2;
-    auto source = c.buffer(bytes, At1VkBufferUsage_CopySrc | At1VkBufferUsage_CopyDst);
-    auto readback = c.buffer(rounds * receipt_bytes, At1VkBufferUsage_CopyDst, At1VkMemory_Readback);
-    auto desc = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto source = c.buffer(bytes, At1VkBufferUsage_TransferSrc | At1VkBufferUsage_TransferDst);
+    auto readback = c.buffer(rounds * receipt_bytes, At1VkBufferUsage_TransferDst, At1VkMemory_Readback);
+    auto desc = At1VkTextureDescriptor{};
     desc.size = {width, height, layers};
     desc.format = At1VkTextureFormat_RGBA8Unorm;
-    desc.usage = At1VkTextureUsage_CopyDst | At1VkTextureUsage_CopySrc;
+    desc.usage = At1VkTextureUsage_TransferDst | At1VkTextureUsage_TransferSrc;
     auto target = at1VkDeviceCreateTexture(c.device, &desc);
     require(target, "array texture for upload");
     std::vector<std::uint32_t> staging(bytes / 4);
@@ -201,8 +201,8 @@ static void upload_pages(Context &c) {
                 for (unsigned x = 0; x < width; ++x)
                     pixels[source_start + (layer * source_rows + y) * source_pitch + x] = pixel(round, layer, y, x);
         const auto dest = image(target);
-        const At1VkTexelCopyBufferLayout layout{4 * source_start, 4 * source_pitch, source_rows};
-        const At1VkExtent3D image_extent{width, height, layers};
+        const At1VkBufferPitch layout{4 * source_start, source_pitch, source_rows};
+        const At1VkImageSize image_extent{width, height, layers};
         at1VkUploadTexture(c.device, &dest, pixels.data(), sizeof(pixels), &layout, &image_extent);
         pixels.fill(0);
         const std::uint32_t tail = 0x98760000u + round;
@@ -211,12 +211,12 @@ static void upload_pages(Context &c) {
         const auto base = round * receipt_bytes;
         at1VkEncoderCopyBufferToBuffer(e, source, 0, readback, base, 4);
         at1VkEncoderCopyBufferToBuffer(e, source, bytes - 4, readback, base + 4, 4);
-        const At1VkExtent3D area{width, height, 1};
+        const At1VkImageSize area{width, height, 1};
         for (unsigned layer = 0; layer < layers; ++layer) {
             auto from = image(target, 0, layer);
-            auto to = AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
+            auto to = At1VkBufferSlice{};
             to.buffer = readback;
-            to.layout = {base + (layer + 1) * layer_bytes, pitch, height};
+            to.layout = {base + (layer + 1) * layer_bytes, pitch/4, height};
             at1VkEncoderCopyTextureToBuffer(e, &from, &to, &area);
         }
         const auto command = c.finish(e);
@@ -249,22 +249,22 @@ static void upload_pages(Context &c) {
     std::puts("PASS staged uploads: oversized buffers, strided array layers, caller reuse and indexed retirement");
 }
 static void copy_read(Context &, At1VkEncoder e, At1VkTexture t, At1VkBuffer b, unsigned offset, unsigned mip = 0, unsigned layer = 0) {
-    auto src = image(t, mip, layer); auto dst = AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
-    dst.buffer = b; dst.layout = {offset, 256, 4u >> mip};
-    const At1VkExtent3D extent{4u >> mip, 4u >> mip, 1}; at1VkEncoderCopyTextureToBuffer(e, &src, &dst, &extent);
+    auto src = image(t, mip, layer); auto dst = At1VkBufferSlice{};
+    dst.buffer = b; dst.layout = {offset, 64, 4u >> mip};
+    const At1VkImageSize extent{4u >> mip, 4u >> mip, 1}; at1VkEncoderCopyTextureToBuffer(e, &src, &dst, &extent);
 }
 static void textures(Context &c) {
-    auto t = texture(c, At1VkTextureFormat_RGBA8Unorm, At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst, 2, 2);
+    auto t = texture(c, At1VkTextureFormat_RGBA8Unorm, At1VkTextureUsage_TransferSrc | At1VkTextureUsage_TransferDst, 2, 2);
     const std::array<std::uint32_t, 16> red{0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff,0xff0000ff};
-    auto dest = image(t); const At1VkTexelCopyBufferLayout layout{0, 16, 4}; const At1VkExtent3D full{4,4,1};
+    auto dest = image(t); const At1VkBufferPitch layout{0, 4, 4}; const At1VkImageSize full{4,4,1};
     at1VkUploadTexture(c.device, &dest, red.data(), sizeof(red), &layout, &full);
     const std::array<std::uint32_t, 4> green{0xff00ff00,0xff00ff00,0xff00ff00,0xff00ff00};
-    dest = image(t, 1); const At1VkTexelCopyBufferLayout small_layout{0, 8, 2}; const At1VkExtent3D small{2,2,1};
+    dest = image(t, 1); const At1VkBufferPitch small_layout{0, 2, 2}; const At1VkImageSize small{2,2,1};
     at1VkUploadTexture(c.device, &dest, green.data(), sizeof(green), &small_layout, &small);
     const std::array<std::uint32_t, 4> blue{0xffff0000,0xffff0000,0xffff0000,0xffff0000};
     dest = image(t, 1, 1);
     at1VkUploadTexture(c.device, &dest, blue.data(), sizeof(blue), &small_layout, &small);
-    auto b = c.buffer(4096, At1VkBufferUsage_CopyDst, At1VkMemory_Readback);
+    auto b = c.buffer(4096, At1VkBufferUsage_TransferDst, At1VkMemory_Readback);
     auto e = c.encoder();
     copy_read(c,e,t,b,0,0,0); copy_read(c,e,t,b,1024,1,0); copy_read(c,e,t,b,2048,1,1);
     auto src = image(t,1,0); dest = image(t,1,1);
@@ -281,14 +281,14 @@ static void textures(Context &c) {
 }
 
 static void attachments(Context &c) {
-    auto color=texture(c,At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
-    auto depth=texture(c,At1VkTextureFormat_Depth32Float,At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc);
+    auto color=texture(c,At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc);
+    auto depth=texture(c,At1VkTextureFormat_D32Float,At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TransferSrc);
     auto cv=at1VkTextureAddRef(color),dv=at1VkTextureAddRef(depth);
-    auto b=c.buffer(3072,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
+    auto b=c.buffer(3072,At1VkBufferUsage_TransferDst,At1VkMemory_Readback);
     auto e=c.encoder();
-    auto ca=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;ca.view=cv;ca.loadOp=At1VkLoadOp_Clear;ca.storeOp=At1VkStoreOp_Store;ca.clearValue={0.25,0.5,1.0,1.0};
-    auto da=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;da.view=dv;da.depthLoadOp=At1VkLoadOp_Clear;da.depthStoreOp=At1VkStoreOp_Store;da.depthClearValue=0.75f;
-    auto pd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;pd.colorAttachmentCount=1;pd.colorAttachments=&ca;pd.depthStencilAttachment=&da;
+    auto ca=At1VkRenderPassColorAttachment{};ca.view=cv;ca.loadOp=At1VkLoadOp_Clear;ca.storeOp=At1VkStoreOp_Store;ca.clearValue={0.25,0.5,1.0,1.0};
+    auto da=At1VkRenderPassDepthStencilAttachment{};da.view=dv;da.depthLoadOp=At1VkLoadOp_Clear;da.depthStoreOp=At1VkStoreOp_Store;da.depthClearValue=0.75f;
+    auto pd=At1VkRenderPassDescriptor{};pd.colorAttachmentCount=1;pd.colorAttachments=&ca;pd.depthStencilAttachment=&da;
     da.depthClearValue=0.25f;
     auto pass=at1VkEncoderBeginRenderPass(e,&pd);at1VkRenderPassEnd(pass);
     copy_read(c,e,depth,b,0);
@@ -306,29 +306,29 @@ static void attachments(Context &c) {
 }
 
 static void rectangular_clears(Context &c) {
-    const auto usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
+    const auto usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc;
     const auto color=texture(c,At1VkTextureFormat_RGBA8Unorm,usage,1,1,true);
     const auto raw=texture(c,At1VkTextureFormat_R32Uint,usage);
-    const auto depth=texture(c,At1VkTextureFormat_Depth32Float,At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc);
-    const auto output=c.buffer(3072,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
-    At1VkRenderPassColorAttachment colors[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+    const auto depth=texture(c,At1VkTextureFormat_D32Float,At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TransferSrc);
+    const auto output=c.buffer(3072,At1VkBufferUsage_TransferDst,At1VkMemory_Readback);
+    At1VkRenderPassColorAttachment colors[]{At1VkRenderPassColorAttachment{},At1VkRenderPassColorAttachment{}};
     colors[0].view=color;colors[1].view=raw;
     for (auto &a:colors) a.storeOp=At1VkStoreOp_Store;
-    auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    auto z=At1VkRenderPassDepthStencilAttachment{};
     z.view=depth;z.depthStoreOp=At1VkStoreOp_Store;
-    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto desc=At1VkRenderPassDescriptor{};
     desc.colorAttachmentCount=2;desc.colorAttachments=colors;desc.depthStencilAttachment=&z;
     for (const bool deferred:{false,true}) {
         const auto initialize=c.encoder();
         colors[0].loadOp=colors[1].loadOp=z.depthLoadOp=At1VkLoadOp_Clear;
-        colors[0].clearValue={1,0,0,1};colors[1].clearValue.r=0x12345678;z.depthClearValue=0.25f;
+        colors[0].clearValue={1,0,0,1};colors[1].clearValue.uint32[0]=0x12345678;z.depthClearValue=0.25f;
         const auto pass=at1VkEncoderBeginRenderPass(initialize,&desc);
         require(pass,"initialize all three planes");at1VkRenderPassEnd(pass);
         c.submit(c.finish(initialize));
         const auto initial_version=at1VkTextureDisplayPaint(color);
         const auto encoder=deferred ? at1VkBeginDeferredEncoding(c.device) : c.encoder();
         colors[0].loadOp=colors[1].loadOp=z.depthLoadOp=At1VkLoadOp_Load;
-        colors[0].clearValue={0,1,0,1};colors[1].clearValue.r=0xfedcba98;z.depthClearValue=0.75f;
+        colors[0].clearValue={0,1,0,1};colors[1].clearValue.uint32[0]=0xfedcba98;z.depthClearValue=0.75f;
         require(at1VkEncoderClearRenderRectangles(encoder,&desc,0,nullptr),"empty clear preserves the published paint");
         require(at1VkTextureDisplayPaint(color)==initial_version,"empty clear leaves color version intact");
         At1VkRect2D rects[]{{1,1,2,1},{2,3,1,1}};
@@ -362,24 +362,24 @@ static void rectangular_clears(Context &c) {
 }
 
 static void discard_rectangles_and_restore_seed(Context &c) {
-    const std::array formats{At1VkTextureFormat_RGBA8Unorm,At1VkTextureFormat_R32Uint,At1VkTextureFormat_Depth32Float};
+    const std::array formats{At1VkTextureFormat_RGBA8Unorm,At1VkTextureFormat_R32Uint,At1VkTextureFormat_D32Float};
     std::array<At1VkTexture,3> targets{},seed{};
     for(unsigned i=0;i<3;++i) {
         const auto usage=i==2 ? At1VkTextureUsage_DepthStencilAttachment : At1VkTextureUsage_ColorAttachment;
-        targets[i]=texture(c,formats[i],usage|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst,1,1,i==0);
-        seed[i]=texture(c,formats[i],usage|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst);
+        targets[i]=texture(c,formats[i],usage|At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst,1,1,i==0);
+        seed[i]=texture(c,formats[i],usage|At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst);
     }
-    const auto output=c.buffer(3072,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
-    At1VkRenderPassColorAttachment colors[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
-    auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    const auto output=c.buffer(3072,At1VkBufferUsage_TransferDst,At1VkMemory_Readback);
+    At1VkRenderPassColorAttachment colors[]{At1VkRenderPassColorAttachment{},At1VkRenderPassColorAttachment{}};
+    auto depth=At1VkRenderPassDepthStencilAttachment{};
     for(auto &color:colors)color.storeOp=At1VkStoreOp_Store;
     depth.depthStoreOp=At1VkStoreOp_Store;
-    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto desc=At1VkRenderPassDescriptor{};
     desc.colorAttachments=colors;desc.colorAttachmentCount=2;desc.depthStencilAttachment=&depth;
-    const auto paint=[&](At1VkEncoder e,const auto &views,At1VkColor color,unsigned raw,float z) {
+    const auto paint=[&](At1VkEncoder e,const auto &views,At1VkClearColor color,unsigned raw,float z) {
         colors[0].view=views[0];colors[1].view=views[1];depth.view=views[2];
         colors[0].loadOp=colors[1].loadOp=depth.depthLoadOp=At1VkLoadOp_Clear;
-        colors[0].clearValue=color;colors[1].clearValue.r=raw;depth.depthClearValue=z;
+        colors[0].clearValue=color;colors[1].clearValue.uint32[0]=raw;depth.depthClearValue=z;
         const auto pass=at1VkEncoderBeginRenderPass(e,&desc);
         require(pass,"initialize sparse seed planes");at1VkRenderPassEnd(pass);
     };
@@ -390,18 +390,18 @@ static void discard_rectangles_and_restore_seed(Context &c) {
     for(bool deferred:{false,true}) for(unsigned discard=0;discard<8;++discard) {
         const auto e=deferred ? at1VkBeginDeferredEncoding(c.device) : c.encoder();
         paint(e,targets,{1,0,0,1},0x12345678u,0.25f);
-        const auto load=[&](unsigned plane){return (discard & (1u<<plane)) ? At1VkLoadOp_Undefined : At1VkLoadOp_Load;};
+        const auto load=[&](unsigned plane){return (discard & (1u<<plane)) ? At1VkLoadOp_DontCare : At1VkLoadOp_Load;};
         colors[0].loadOp=load(0);colors[1].loadOp=load(1);depth.depthLoadOp=load(2);
-        colors[0].clearValue={0,1,0,1};colors[1].clearValue.r=0xabcdef01u;depth.depthClearValue=0.5f;
+        colors[0].clearValue={0,1,0,1};colors[1].clearValue.uint32[0]=0xabcdef01u;depth.depthClearValue=0.5f;
         require(at1VkEncoderClearRenderRectangles(e,&desc,0,nullptr),"empty discard preserves initialized pixels");
         require(at1VkEncoderClearRenderRectangles(e,&desc,std::size(ring),ring),"clear ring with independent attachment load policies");
         // Only discarded holes receive replacement pixels. A LOAD hole must
         // preserve its original bits without any seed write.
         for(unsigned plane=0;plane<3;++plane) if(discard & (1u<<plane)) {
             auto from=image(seed[plane]),to=image(targets[plane]);
-            to.origin={2,2,0};
-            if(plane==2)from.aspect=to.aspect=At1VkTextureAspect_DepthOnly;
-            const At1VkExtent3D extent{1,1,1};
+            to.origin={2,2};
+            if(plane==2)from.aspect=to.aspect=At1VkImageAspect_Depth;
+            const At1VkImageSize extent{1,1,1};
             at1VkEncoderCopyTextureToTexture(e,&from,&to,&extent);
         }
         for(unsigned plane=0;plane<3;++plane)copy_read(c,e,targets[plane],output,plane*1024);
@@ -420,8 +420,8 @@ static void discard_rectangles_and_restore_seed(Context &c) {
         }
     }
     auto fork=targets;
-    fork[1]=texture(c,formats[1],At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst);
-    const At1VkExtent3D extent{4,4,1};
+    fork[1]=texture(c,formats[1],At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst);
+    const At1VkImageSize extent{4,4,1};
     const std::array live{image(targets[0]),image(targets[1]),image(targets[2])};
     const std::array saved{image(seed[0]),image(seed[1]),image(seed[2])};
     for(bool deferred:{false,true}) for(unsigned writer=0;writer<4;++writer) {
@@ -473,17 +473,17 @@ static void reused_scene_targets(Context &c) {
     // passes, read by transfer, then reused in another submission. Record the
     // consumer first to ensure the recorder never relies on CPU record order.
     auto color=texture(c,At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment
-        |At1VkTextureUsage_StorageBinding|At1VkTextureUsage_CopySrc,1,1,true);
+        |At1VkTextureUsage_Storage|At1VkTextureUsage_TransferSrc,1,1,true);
     const auto first_version=at1VkTextureDisplayPaint(color);
     require(!first_version,"unwritten allocation has no submitted paint");
-    auto depth=texture(c,At1VkTextureFormat_Depth32Float,At1VkTextureUsage_DepthStencilAttachment
-        |At1VkTextureUsage_CopySrc);
-    auto receipt=c.buffer(4096,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
-    auto ca=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    auto depth=texture(c,At1VkTextureFormat_D32Float,At1VkTextureUsage_DepthStencilAttachment
+        |At1VkTextureUsage_TransferSrc);
+    auto receipt=c.buffer(4096,At1VkBufferUsage_TransferDst,At1VkMemory_Readback);
+    auto ca=At1VkRenderPassColorAttachment{};
     ca.view=color; ca.storeOp=At1VkStoreOp_Store;
-    auto da=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    auto da=At1VkRenderPassDepthStencilAttachment{};
     da.view=depth; da.depthStoreOp=At1VkStoreOp_Store;
-    auto pd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto pd=At1VkRenderPassDescriptor{};
     pd.colorAttachmentCount=1; pd.colorAttachments=&ca; pd.depthStencilAttachment=&da;
     auto paint=[&](At1VkEncoder e, bool clear) {
         ca.loadOp=clear?At1VkLoadOp_Clear:At1VkLoadOp_Load;
@@ -542,15 +542,15 @@ static void reused_scene_targets(Context &c) {
 
 static void released_device_recordings(Context &c) {
     for (bool finish : {false, true}) {
-        auto dd = AT1_VK_DEVICE_DESCRIPTOR_INIT;
-        dd.uncapturedErrorCallbackInfo.callback = [](At1VkDevice , At1VkErrorType, At1VkStringView, void *) {
+        auto dd = At1VkDeviceDescriptor{};
+        dd.uncapturedErrorCallbackInfo.callback = [](At1VkDevice , At1VkErrorType, At1VkText, void *) {
             require(false, "recording cleanup after public device release must remain valid");
         };
         const auto device = at1VkCreateDevice(c.instance, &dd);
         require(device, "early release device");
-        auto bd = AT1_VK_BUFFER_DESCRIPTOR_INIT;
+        auto bd = At1VkBufferDescriptor{};
         bd.size = 64;
-        bd.usage = At1VkBufferUsage_CopyDst;
+        bd.usage = At1VkBufferUsage_TransferDst;
         const auto buffer = at1VkDeviceCreateBuffer(device, &bd);
         require(buffer, "early release buffer");
         const auto encoder = at1VkBeginEncoding(device);
@@ -574,19 +574,19 @@ static void released_device_recordings(Context &c) {
 
 static void error_callback_reentry(Context &c) {
     unsigned errors{};
-    auto descriptor = AT1_VK_DEVICE_DESCRIPTOR_INIT;
-    descriptor.uncapturedErrorCallbackInfo.userdata1 = &errors;
+    auto descriptor = At1VkDeviceDescriptor{};
+    descriptor.uncapturedErrorCallbackInfo.context = &errors;
     descriptor.uncapturedErrorCallbackInfo.callback = [](At1VkDevice device, At1VkErrorType type,
-                                                        At1VkStringView, void *owner) {
+                                                        At1VkText, void *owner) {
         require(type == At1VkErrorType_Validation, "invalid upload reports validation failure");
         (void)at1VkDeviceGetCompletedSubmissionIndex(device);
         ++*static_cast<unsigned *>(owner);
     };
     const auto device = at1VkCreateDevice(c.instance, &descriptor);
     require(device, "callback reentry device");
-    auto desc = AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    auto desc = At1VkBufferDescriptor{};
     desc.size = 4;
-    desc.usage = At1VkBufferUsage_CopyDst;
+    desc.usage = At1VkBufferUsage_TransferDst;
     const auto buffer = at1VkDeviceCreateBuffer(device, &desc);
     const std::uint32_t pixel = 0xffabcdef;
     at1VkUploadBuffer(device, buffer, 4, &pixel, 4);
@@ -599,11 +599,11 @@ static void error_callback_reentry(Context &c) {
 
 static void concurrent_submissions(Context &c) {
     constexpr unsigned lanes = 4, words = 8;
-    const auto readback = c.buffer(lanes * words * 4, At1VkBufferUsage_CopyDst, At1VkMemory_Readback);
+    const auto readback = c.buffer(lanes * words * 4, At1VkBufferUsage_TransferDst, At1VkMemory_Readback);
     for (unsigned round = 0; round < 3; ++round) {
         std::array<At1VkBuffer, lanes> sources{};
         for (unsigned lane = 0; lane < lanes; ++lane) {
-            sources[lane] = c.buffer(words * 4, At1VkBufferUsage_CopySrc, At1VkMemory_Upload);
+            sources[lane] = c.buffer(words * 4, At1VkBufferUsage_TransferSrc, At1VkMemory_Upload);
             auto *data = static_cast<std::uint32_t *>(at1VkBufferHostPointer(sources[lane]));
             require(data, "parallel upload mapping");
             for (unsigned i = 0; i < words; ++i) data[i] = round * 1000 + lane * 100 + i + 1;
@@ -636,10 +636,10 @@ static void concurrent_completion(Context &c) {
     constexpr unsigned lanes = 4, rounds = 8, words = 8;
     constexpr std::size_t row = words * sizeof(std::uint32_t);
     const auto readback = c.buffer(rounds * lanes * row,
-                                  At1VkBufferUsage_CopyDst, At1VkMemory_Readback);
+                                  At1VkBufferUsage_TransferDst, At1VkMemory_Readback);
     std::array<At1VkBuffer, lanes> sources{};
     for (auto &source : sources)
-        source = c.buffer(row, At1VkBufferUsage_CopySrc, At1VkMemory_Upload);
+        source = c.buffer(row, At1VkBufferUsage_TransferSrc, At1VkMemory_Upload);
     auto completed = at1VkDeviceGetCompletedSubmissionIndex(c.device);
     for (unsigned round = 0; round < rounds; ++round) {
         struct Receipt {
@@ -684,9 +684,9 @@ static void concurrent_completion(Context &c) {
                 receipt.context = &c;
                 receipt.index = c.submit(command);
                 require(receipt.index > completed, "concurrent submit follows the previously completed prefix");
-                auto callback = AT1_VK_SUBMISSION_CALLBACK_INFO_INIT;
-                callback.userdata1 = &receipt;
-                callback.callback = [](At1VkSubmissionStatus status, At1VkStringView, void *out) {
+                auto callback = At1VkSubmissionCallbackInfo{};
+                callback.context = &receipt;
+                callback.callback = [](At1VkSubmissionStatus status, At1VkText, void *out) {
                     auto &receipt = *static_cast<Receipt *>(out);
                     require(status == At1VkSubmissionStatus_Success, "concurrent completion callback status");
                     require(at1VkDeviceGetCompletedSubmissionIndex(receipt.context->device) >= receipt.index,
@@ -728,8 +728,8 @@ static void concurrent_completion(Context &c) {
 }
 
 static void completion(Context &c) {
-    auto source=c.buffer(16,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
-    auto readback=c.buffer(8,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
+    auto source=c.buffer(16,At1VkBufferUsage_TransferSrc|At1VkBufferUsage_TransferDst);
+    auto readback=c.buffer(8,At1VkBufferUsage_TransferDst,At1VkMemory_Readback);
     std::array<unsigned,2> receipts{};
     const auto completed_before = at1VkDeviceGetCompletedSubmissionIndex(c.device);
     At1VkSubmissionIndex submitted = 0;
@@ -739,8 +739,8 @@ static void completion(Context &c) {
         auto e=c.encoder();at1VkEncoderCopyBufferToBuffer(e,source,0,readback,i*4,4);submitted=c.submit(c.finish(e));
         require(at1VkDeviceGetCompletedSubmissionIndex(c.device) == observed_before_submit,
                 "completion getter only returns the observed fence without polling or waiting");
-        auto callback=AT1_VK_SUBMISSION_CALLBACK_INFO_INIT;callback.userdata1=&receipts[i];
-        callback.callback=[](At1VkSubmissionStatus status,At1VkStringView,void*p){require(status==At1VkSubmissionStatus_Success,"queue callback status");++*static_cast<unsigned*>(p);};
+        auto callback=At1VkSubmissionCallbackInfo{};callback.context=&receipts[i];
+        callback.callback=[](At1VkSubmissionStatus status,At1VkText,void*p){require(status==At1VkSubmissionStatus_Success,"queue callback status");++*static_cast<unsigned*>(p);};
         at1VkOnSubmissionComplete(c.device,submitted,callback);
     }
     require(submitted > completed_before, "new submission follows the observed completed prefix");
@@ -804,29 +804,29 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
     const At1VkSurfaceDescriptor desc{At1VkNativeSurfaceKind_Xlib, x11.display, nullptr, x11.window};
     const auto surface = at1VkCreateSurface(c.instance, &desc);
     require(surface, "X11 surface");
-    auto caps = AT1_VK_SURFACE_CAPABILITIES_INIT;
+    auto caps = At1VkSurfaceCapabilities{};
     require(at1VkSurfaceGetCapabilities(surface,c.device,At1VkTextureFormat_Undefined,&caps)==At1VkStatus_Success &&
             caps.format && caps.supportedAlpha, "surface capabilities");
-    auto config = AT1_VK_SURFACE_CONFIGURATION_INIT;
+    auto config = At1VkSurfaceConfiguration{};
     config.device=c.device; config.width=64; config.height=64;
     config.format=caps.format;
     config.alphaMode=static_cast<At1VkCompositeAlphaMode>(caps.supportedAlpha & -caps.supportedAlpha);
     config.presentMode=At1VkPresentMode_Fifo;
     const bool byte_format=config.format==At1VkTextureFormat_RGBA8Unorm ||
         config.format==At1VkTextureFormat_BGRA8Unorm;
-    const bool copy_src=byte_format && (caps.usages&At1VkTextureUsage_CopySrc)!=0;
+    const bool copy_src=byte_format && (caps.usages&At1VkTextureUsage_TransferSrc)!=0;
     config.usage=At1VkTextureUsage_ColorAttachment |
-        (copy_src ? At1VkTextureUsage_CopySrc : 0);
+        (copy_src ? At1VkTextureUsage_TransferSrc : 0);
     at1VkSurfaceConfigure(surface,&config);
     const auto next = [&] {
-        auto result = AT1_VK_SURFACE_TEXTURE_INIT;
+        auto result = At1VkAcquiredImage{};
         at1VkSurfaceGetCurrentTexture(surface,true,&result);
         return result;
     };
     const auto acquire = [&](const char *reason = "surface acquisition") {
         auto result = next();
-        require(result.texture && (result.status==At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal ||
-                result.status==At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal), reason);
+        require(result.texture && (result.status==At1VkAcquireResult_Ready ||
+                result.status==At1VkAcquireResult_Suboptimal), reason);
         return result.texture;
     };
     at1VkTextureRelease(acquire());
@@ -835,19 +835,19 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
     at1VkTextureRelease(shown);
     auto view = at1VkTextureAddRef(shown);
     require(view, "remaining public reference keeps current frame usable");
-    auto color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    auto color = At1VkRenderPassColorAttachment{};
     color.view=view; color.loadOp=At1VkLoadOp_Clear; color.storeOp=At1VkStoreOp_Store;
     color.clearValue={0.25,0.5,1.0,1.0};
-    auto pass_desc = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto pass_desc = At1VkRenderPassDescriptor{};
     pass_desc.colorAttachmentCount=1; pass_desc.colorAttachments=&color;
-    const At1VkExtent3D extent{at1VkTextureGetWidth(shown),at1VkTextureGetHeight(shown),1};
+    const At1VkImageSize extent{at1VkTextureGetWidth(shown),at1VkTextureGetHeight(shown),1};
     const auto bytes=std::size_t(extent.width)*extent.height*4;
-    auto output=copy_src ? c.buffer(bytes,At1VkBufferUsage_CopyDst,At1VkMemory_Readback) : nullptr;
+    auto output=copy_src ? c.buffer(bytes,At1VkBufferUsage_TransferDst,At1VkMemory_Readback) : nullptr;
     const auto copy_pixels = [&](At1VkEncoder encoder,At1VkTexture texture) {
         if (!output) return;
         const auto src=image(texture);
-        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
-        dst.buffer=output;dst.layout.bytesPerRow=extent.width*4;dst.layout.rowsPerImage=extent.height;
+        auto dst=At1VkBufferSlice{};
+        dst.buffer=output;dst.layout.rowLength=extent.width;dst.layout.imageHeight=extent.height;
         at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
     };
     const auto check_pixels = [&](At1VkSubmissionIndex fence) {
@@ -927,7 +927,7 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
         color.view=acquire();
         at1VkTextureSetPresentationContent(color.view,frame.tag);
         color.loadOp=At1VkLoadOp_Clear;
-        color.clearValue=frame.white ? At1VkColor{1,1,1,1} : At1VkColor{0,0,0,1};
+        color.clearValue=frame.white ? At1VkClearColor{1,1,1,1} : At1VkClearColor{0,0,0,1};
         pass_desc.renderArea[2]=pass_desc.renderArea[3]=0;
         const auto encoder=at1VkBeginDeferredEncoding(c.device);
         require(encoder,"record the scheduled drawable");
@@ -958,8 +958,8 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
 
 static void upload_reservation(Context &c) {
     constexpr std::size_t row = 16;
-    auto target = c.buffer(row, At1VkBufferUsage_CopySrc, At1VkMemory_Upload);
-    auto output = c.buffer(row * 3, At1VkBufferUsage_CopyDst, At1VkMemory_Readback);
+    auto target = c.buffer(row, At1VkBufferUsage_TransferSrc, At1VkMemory_Upload);
+    auto output = c.buffer(row * 3, At1VkBufferUsage_TransferDst, At1VkMemory_Readback);
     auto reserve = [&](At1VkEncoder encoder) {
         return static_cast<std::uint32_t *>(at1VkEncoderReserveUpload(encoder, target, row));
     };
@@ -1024,17 +1024,17 @@ static void reader_publication(Context &c) {
         At1VkComputePipeline pipeline{};
         Program(At1VkDevice owner, At1VkShaderProgram program,
                 std::initializer_list<At1VkDescriptorSetLayoutEntry> entries) : device(owner) {
-            auto gd = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+            auto gd = At1VkDescriptorSetLayoutDescriptor{};
             gd.entryCount = entries.size(); gd.entries = entries.begin();
             group_layout = at1VkDeviceCreateDescriptorSetLayout(device, &gd);
             require(group_layout, "publication regression descriptor layout");
-            auto ld = AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+            auto ld = At1VkPipelineLayoutDescriptor{};
             ld.descriptorSetLayoutCount = 1; ld.descriptorSetLayouts = &group_layout;
             const auto layout = at1VkDeviceCreatePipelineLayout(device, &ld);
             require(layout, "publication regression pipeline layout");
             const auto shader = at1VkLoadShaderProgram(device, program);
             require(shader, "publication regression shader");
-            auto pd = AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+            auto pd = At1VkComputePipelineDescriptor{};
             pd.layout = layout; pd.compute.module = shader; pd.compute.entryPoint = text("run");
             pipeline = at1VkDeviceCreateComputePipeline(device, &pd);
             at1VkShaderModuleRelease(shader); at1VkPipelineLayoutRelease(layout);
@@ -1045,7 +1045,7 @@ static void reader_publication(Context &c) {
         }
         void dispatch(At1VkEncoder encoder, std::initializer_list<At1VkDescriptorSetEntry> entries,
                       std::initializer_list<At1VkComputeUse> uses) {
-            auto gd = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+            auto gd = At1VkDescriptorSetDescriptor{};
             gd.layout = group_layout; gd.entryCount = entries.size(); gd.entries = entries.begin();
             const auto group = at1VkDeviceCreateDescriptorSet(device, &gd);
             require(group, "publication regression descriptors");
@@ -1060,18 +1060,18 @@ static void reader_publication(Context &c) {
         }
     };
     const auto buffer_layout = [](unsigned binding, At1VkDescriptorType type) {
-        auto entry = AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+        auto entry = At1VkDescriptorSetLayoutEntry{};
         entry.binding = binding; entry.visibility = At1VkShaderStage_Compute; entry.type = type;
         return entry;
     };
     const auto buffer_entry = [](unsigned binding, At1VkBuffer buffer) {
-        auto entry = AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+        auto entry = At1VkDescriptorSetEntry{};
         entry.binding = binding; entry.buffer = buffer; entry.size = 4;
         return entry;
     };
-    const auto source = c.buffer(4, At1VkBufferUsage_Storage | At1VkBufferUsage_CopySrc | At1VkBufferUsage_CopyDst);
-    const auto result = c.buffer(4, At1VkBufferUsage_Storage | At1VkBufferUsage_CopySrc);
-    const auto receipt = c.buffer(16, At1VkBufferUsage_CopyDst, At1VkMemory_Readback);
+    const auto source = c.buffer(4, At1VkBufferUsage_Storage | At1VkBufferUsage_TransferSrc | At1VkBufferUsage_TransferDst);
+    const auto result = c.buffer(4, At1VkBufferUsage_Storage | At1VkBufferUsage_TransferSrc);
+    const auto receipt = c.buffer(16, At1VkBufferUsage_TransferDst, At1VkMemory_Readback);
     Program buffer_writer(c.device,
         At1VkShaderProgram_FixtureBufferWrite,
         {buffer_layout(0, At1VkDescriptor_StorageBuffer)});
@@ -1098,18 +1098,18 @@ static void reader_publication(Context &c) {
     require(std::memcmp(buffer_bytes.data(), expected_buffer, sizeof expected_buffer) == 0,
             "a transfer read must not consume visibility needed by a later shader reader");
 
-    auto td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto td = At1VkTextureDescriptor{};
     td.size = {1,1,1}; td.format = At1VkTextureFormat_R32Uint; td.trackDisplayPaint = true;
-    td.usage = At1VkTextureUsage_StorageBinding | At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopySrc;
+    td.usage = At1VkTextureUsage_Storage | At1VkTextureUsage_Sampled | At1VkTextureUsage_TransferSrc;
     const auto image = at1VkDeviceCreateTexture(c.device, &td);
     const auto view = at1VkTextureAddRef(image);
-    auto storage = AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+    auto storage = At1VkDescriptorSetLayoutEntry{};
     storage.binding = 0; storage.visibility = At1VkShaderStage_Compute;
     storage.type = At1VkDescriptor_StorageImage;
-    auto sampled = AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+    auto sampled = At1VkDescriptorSetLayoutEntry{};
     sampled.binding = 0; sampled.visibility = At1VkShaderStage_Compute;
     sampled.type = At1VkDescriptor_SampledImage;
-    auto texture_entry = AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+    auto texture_entry = At1VkDescriptorSetEntry{};
     texture_entry.binding = 0; texture_entry.textureView = view;
     Program image_writer(c.device,
         At1VkShaderProgram_FixtureImageWrite, {storage});
@@ -1117,9 +1117,9 @@ static void reader_publication(Context &c) {
         At1VkShaderProgram_FixtureImageRead,
         {sampled, buffer_layout(1, At1VkDescriptor_StorageBuffer)});
     first = c.encoder(); image_writer.dispatch(first, {texture_entry}, {{.image=image,.writable=true}});
-    auto from = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture = image;
-    auto to = AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer = receipt; to.layout = {8,256,1};
-    const At1VkExtent3D extent{1,1,1}; at1VkEncoderCopyTextureToBuffer(first, &from, &to, &extent);
+    auto from = At1VkImageSlice{}; from.texture = image;
+    auto to = At1VkBufferSlice{}; to.buffer = receipt; to.layout = {8,64,1};
+    const At1VkImageSize extent{1,1,1}; at1VkEncoderCopyTextureToBuffer(first, &from, &to, &extent);
     const auto image_producer = c.finish(first);
     second = c.encoder(); image_reader.dispatch(second, {texture_entry, buffer_entry(1, result)}, {{.image=image},{.buffer=result,.writable=true}});
     at1VkEncoderCopyBufferToBuffer(second, result, 0, receipt, 12, 4);
@@ -1151,12 +1151,12 @@ static void reader_publication(Context &c) {
     // A transfer can leave an image in a non-sampleable layout across an
     // unrelated buffer-only dispatch, clear and copy. The first actual sampled reader must
     // see its new pixels even when only its *buffer* write is declared.
-    const auto upload=c.buffer(4,At1VkBufferUsage_CopySrc,At1VkMemory_Upload);
-    td.usage=At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_ColorAttachment;
+    const auto upload=c.buffer(4,At1VkBufferUsage_TransferSrc,At1VkMemory_Upload);
+    td.usage=At1VkTextureUsage_TransferDst|At1VkTextureUsage_Sampled|At1VkTextureUsage_ColorAttachment;
     const auto copied=at1VkDeviceCreateTexture(c.device,&td);
     texture_entry.textureView=copied;
-    auto input=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;input.buffer=upload;
-    auto dst=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=copied;
+    auto input=At1VkBufferSlice{};input.buffer=upload;
+    auto dst=At1VkImageSlice{};dst.texture=copied;
     unsigned stamp=0xbadc0000;
     for (bool deferred:{false,true}) for (bool split:{false,true}) {
         ++stamp; std::memcpy(at1VkBufferHostPointer(upload),&stamp,4);
@@ -1177,10 +1177,10 @@ static void reader_publication(Context &c) {
     }
     // Reverse the dependency: an independent image copy or attachment clear
     // must not hide a buffer write from its next implicit reader or overwrite.
-    auto copy_from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;copy_from.texture=image;
-    auto clear=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;clear.view=copied;
+    auto copy_from=At1VkImageSlice{};copy_from.texture=image;
+    auto clear=At1VkRenderPassColorAttachment{};clear.view=copied;
     clear.loadOp=At1VkLoadOp_Clear;clear.storeOp=At1VkStoreOp_Store;
-    auto clear_pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto clear_pass=At1VkRenderPassDescriptor{};
     clear_pass.colorAttachmentCount=1;clear_pass.colorAttachments=&clear;
     for (bool deferred:{false,true}) for (bool split:{false,true})
     for (bool overwrite:{false,true}) for (bool attachment:{false,true}) {
@@ -1190,7 +1190,7 @@ static void reader_publication(Context &c) {
         auto e=make();
         at1VkEncoderCopyBufferToBuffer(e,upload,0,source,0,4);
         if (attachment) {
-            clear.clearValue.r=stamp;
+            clear.clearValue.uint32[0]=stamp;
             auto p=at1VkEncoderBeginRenderPass(e,&clear_pass);require(p,"begin independent clear");
             at1VkRenderPassEnd(p);
         } else { at1VkEncoderCopyTextureToTexture(e,&copy_from,&dst,&extent); }
@@ -1210,19 +1210,19 @@ static void reader_publication(Context &c) {
     // Ordered attachment -> sampled read -> unrelated work -> another
     // attachment write. The first sampled read must observe the old texel,
     // and a later implicit sampler and transfer must both see the new one.
-    td.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc;
+    td.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferSrc;
     const auto target=at1VkDeviceCreateTexture(c.device,&td);
     texture_entry.textureView=target;
-    auto attachment=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    auto attachment=At1VkRenderPassColorAttachment{};
     attachment.view=target;attachment.loadOp=At1VkLoadOp_Clear;attachment.storeOp=At1VkStoreOp_Store;
-    auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto pass=At1VkRenderPassDescriptor{};
     pass.colorAttachmentCount=1;pass.colorAttachments=&attachment;
     from.texture=target;
     for (bool deferred:{false,true}) for (bool split:{false,true}) {
         auto make=[&](){return deferred?at1VkBeginDeferredEncoding(c.device):c.encoder();};
         auto e=make();
         const auto paint=[&](unsigned pixel){
-            attachment.clearValue.r=pixel;
+            attachment.clearValue.uint32[0]=pixel;
             const auto render=at1VkEncoderBeginRenderPass(e,&pass);
             require(render,"begin integer attachment write");at1VkRenderPassEnd(render);
         };

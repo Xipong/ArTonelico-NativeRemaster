@@ -14,7 +14,7 @@ struct WorldAttachments {
         colors[1].view=exact;
         for (auto &a:colors) { a.loadOp=At1VkLoadOp_Load; a.storeOp=At1VkStoreOp_Store; }
         z.view=depth; z.depthLoadOp=At1VkLoadOp_Load; z.depthStoreOp=At1VkStoreOp_Store;
-        auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        auto desc=At1VkRenderPassDescriptor{};
         desc.label=sv("native resident world");
         desc.colorAttachmentCount=exact ? colors.size() : 1; desc.colorAttachments=colors.data();
         desc.depthStencilAttachment=depth ? &z : nullptr;
@@ -328,7 +328,7 @@ class ReplayParameterSlab {
     }
     void query_limits() {
         if (capacity_) return;
-        auto limits=AT1_VK_LIMITS_INIT;
+        auto limits=At1VkLimits{};
         if (at1VkDeviceGetLimits(device_,&limits)!=At1VkStatus_Success)
             throw std::runtime_error("Cannot query Vulkan replay upload limits");
         const auto uniform=(usage_&At1VkBufferUsage_Uniform) ? limits.minUniformBufferOffsetAlignment : 1u;
@@ -360,7 +360,7 @@ class ReplayParameterSlab {
         for (std::size_t i=0;i<cache_.size();++i)
             if (cache_[i] && reserve(cache_[i].get(),i)) return;
 
-        auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+        auto desc=At1VkBufferDescriptor{};
         desc.label=sv(label_);desc.size=capacity_;desc.usage=usage_;desc.memory=At1VkMemory_Upload;
         SceneBuffer page(at1VkDeviceCreateBuffer(device_,&desc),at1VkBufferRelease);
         const auto empty=std::ranges::find(cache_,nullptr);

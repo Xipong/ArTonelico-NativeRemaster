@@ -194,7 +194,7 @@ struct SceneDepth : DepthContents {
     bool field_reads_raster(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating,
                            scene_snapshot_batch::Rect bounds,bool gather_now) {
         if (gather_now && authority==DepthAuthority::raster &&
-            (at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding))return true;
+            (at1VkTextureGetUsage(floating)&At1VkTextureUsage_Sampled))return true;
         ensure_integer(encoder,width,height,floating,bounds);
         return false;
     }
@@ -322,7 +322,7 @@ public:
         published_=used_;
     }
     static std::uint64_t word_limit(At1VkDevice device) {
-        auto limits=AT1_VK_LIMITS_INIT;
+        auto limits=At1VkLimits{};
         if(at1VkDeviceGetLimits(device,&limits)!=At1VkStatus_Success)
             throw std::runtime_error("Cannot query resident world geometry limits");
         return std::min(limits.maxBufferSize,limits.maxStorageBufferBindingSize)/sizeof(std::uint32_t);
@@ -336,9 +336,9 @@ public:
             const auto maximum=word_limit(device);
             if(count>maximum)throw std::runtime_error("Resident world geometry exceeds storage binding limit");
             const auto capacity=std::max<std::uint64_t>(count,std::min<std::uint64_t>(maximum,preferred));
-            auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+            auto desc=At1VkBufferDescriptor{};
             desc.label=sv("world geometry page");desc.size=capacity*sizeof(std::uint32_t);
-            desc.usage=At1VkBufferUsage_Storage|At1VkBufferUsage_CopyDst;
+            desc.usage=At1VkBufferUsage_Storage|At1VkBufferUsage_TransferDst;
             SceneBuffer page(at1VkDeviceCreateBuffer(device,&desc),at1VkBufferRelease);
             if(!page)throw std::runtime_error("Cannot allocate resident world geometry page");
             if(cpu_capacity_<capacity) {
@@ -730,13 +730,13 @@ extern SceneBuffer world_identity_roster;
 // Only the operation words are immutable CPU data. UV values can be
 // produced by compute and must not be overwritten by a deferred upload.
 extern NativeParameterArena<4, At1VkBufferUsage_Uniform> world_uv_operations;
-extern NativeParameterArena<4, At1VkBufferUsage_Storage | At1VkBufferUsage_CopySrc> world_uv_constants;
+extern NativeParameterArena<4, At1VkBufferUsage_Storage | At1VkBufferUsage_TransferSrc> world_uv_constants;
 inline void flush_world_parameters() {
     world_materials.flush();
     world_parameters.flush();world_models.flush();world_cameras.flush();world_floor_polygons.flush();
     world_uv_operations.flush();world_uv_constants.flush();
 }
-extern std::array<NativeParameterArena<4, At1VkBufferUsage_Storage | At1VkBufferUsage_CopySrc, At1VkMemory_Device>, 2> world_uv_values;
+extern std::array<NativeParameterArena<4, At1VkBufferUsage_Storage | At1VkBufferUsage_TransferSrc, At1VkMemory_Device>, 2> world_uv_values;
 struct WorldParameters {
     NativeBufferSlice slice;
     SceneBuffer owner;

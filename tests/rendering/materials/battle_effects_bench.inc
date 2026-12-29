@@ -141,8 +141,8 @@ void battle_effects_bench(std::string_view workload,const char *image_file,unsig
         fence();
         At1VkTexture scratch{};
         if (copy_control) {
-            auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
-            d.size={w,h,1};d.format=At1VkTextureFormat_RGBA8Unorm;d.usage=At1VkTextureUsage_CopyDst|At1VkTextureUsage_CopySrc;
+            auto d=At1VkTextureDescriptor{};
+            d.size={w,h,1};d.format=At1VkTextureFormat_RGBA8Unorm;d.usage=At1VkTextureUsage_TransferDst|At1VkTextureUsage_TransferSrc;
             scratch=at1VkDeviceCreateTexture(g_device,&d);
             need(scratch,"allocate positive-control copy destination");
         }
@@ -154,9 +154,9 @@ void battle_effects_bench(std::string_view workload,const char *image_file,unsig
             battle_gpu_work=&frame_work;
             const auto encoder=record_frame();
             if (scratch) {
-                auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=SC.target().gen->color;
-                auto dst=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=scratch;
-                const At1VkExtent3D extent{w,h,1};
+                auto src=At1VkImageSlice{};src.texture=SC.target().gen->color;
+                auto dst=At1VkImageSlice{};dst.texture=scratch;
+                const At1VkImageSize extent{w,h,1};
                 at1VkEncoderCopyTextureToTexture(encoder,&src,&dst,&extent);
             }
             capture_indirect_calls=nullptr;

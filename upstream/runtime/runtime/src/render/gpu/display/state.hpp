@@ -374,7 +374,7 @@ extern BlitUniformCache g_blit_cache;
 
 } // namespace post
 
-At1VkStringView view(const char *s);
+At1VkText view(const char *s);
 
 bool pass_timing_enabled();
 
@@ -495,7 +495,7 @@ At1VkBuffer make_buffer(std::uint64_t size, At1VkBufferUsage usage);
 
 void ensure_capacity();
 
-inline At1VkDescriptorSetEntry buffer_binding(std::uint32_t slot,At1VkBuffer buffer,std::uint64_t size=AT1_VK_WHOLE_SIZE) {
+inline At1VkDescriptorSetEntry buffer_binding(std::uint32_t slot,At1VkBuffer buffer,std::uint64_t size=UINT64_MAX) {
     return {slot,buffer,0,size,nullptr,nullptr};
 }
 

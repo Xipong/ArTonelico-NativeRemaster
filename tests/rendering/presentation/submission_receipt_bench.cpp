@@ -40,9 +40,9 @@ int main() {
     auto instance = at1VkCreateInstance(nullptr);
     auto device = at1VkCreateDevice(instance, nullptr);
     if (!device) throw std::runtime_error("Vulkan device unavailable");
-    auto desc = AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    auto desc = At1VkBufferDescriptor{};
     desc.size = upload.size();
-    desc.usage = At1VkBufferUsage_CopyDst;
+    desc.usage = At1VkBufferUsage_TransferDst;
     auto buffer = at1VkDeviceCreateBuffer(device, &desc);
     if (!buffer) throw std::runtime_error("upload destination unavailable");
 

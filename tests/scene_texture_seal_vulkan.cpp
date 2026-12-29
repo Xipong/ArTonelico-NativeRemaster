@@ -12,12 +12,12 @@ std::uint64_t seal_buffer_bytes{}, seal_texture_copy_bytes{};
 std::array<unsigned,2> seal_copy_planes{}; // RGBA8, exact R32Uint Z
 std::array<std::uint64_t,2> seal_copy_plane_bytes{};
 }
-extern "C" void __real_at1VkEncoderCopyTextureToBuffer(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyBufferInfo *,const At1VkExtent3D *);
-extern "C" void __wrap_at1VkEncoderCopyTextureToBuffer(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyBufferInfo *b,const At1VkExtent3D *n) {
+extern "C" void __real_at1VkEncoderCopyTextureToBuffer(At1VkEncoder,const At1VkImageSlice *,const At1VkBufferSlice *,const At1VkImageSize *);
+extern "C" void __wrap_at1VkEncoderCopyTextureToBuffer(At1VkEncoder e,const At1VkImageSlice *a,const At1VkBufferSlice *b,const At1VkImageSize *n) {
     if (count_seal_work) { ++seal_buffer_copies; seal_buffer_bytes+=std::uint64_t(n->width)*n->height*4; }
     __real_at1VkEncoderCopyTextureToBuffer(e,a,b,n);
 }
-static void count_seal_copy(const At1VkTexelCopyTextureInfo *a,const At1VkExtent3D *n) {
+static void count_seal_copy(const At1VkImageSlice *a,const At1VkImageSize *n) {
     if (count_seal_work) {
         ++seal_texture_copies;
         const auto bytes=std::uint64_t(n->width)*n->height*4;
@@ -30,19 +30,19 @@ static void count_seal_copy(const At1VkTexelCopyTextureInfo *a,const At1VkExtent
         }
     }
 }
-extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
-extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkImageSlice *,const At1VkImageSlice *,const At1VkImageSize *);
+extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkImageSlice *a,const At1VkImageSlice *b,const At1VkImageSize *n) {
     count_seal_copy(a,n);
     __real_at1VkEncoderCopyTextureToTexture(e,a,b,n);
 }
-extern "C" void __real_at1VkEncoderCopyTexturePair(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
-extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+extern "C" void __real_at1VkEncoderCopyTexturePair(At1VkEncoder,const At1VkImageSlice *,const At1VkImageSlice *,const At1VkImageSize *);
+extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkImageSlice *a,const At1VkImageSlice *b,const At1VkImageSize *n) {
     count_seal_copy(&a[0],n);
     count_seal_copy(&a[1],n);
     __real_at1VkEncoderCopyTexturePair(e,a,b,n);
 }
-extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
-extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkImageSlice *,const At1VkImageSlice *,const At1VkImageSize *);
+extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder e,const At1VkImageSlice *a,const At1VkImageSlice *b,const At1VkImageSize *n) {
     for(unsigned i=0;i<3;++i)count_seal_copy(&a[i],n);
     __real_at1VkEncoderCopyTextureTriple(e,a,b,n);
 }
@@ -51,7 +51,7 @@ extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice d,const At1V
     const bool rgba=desc->format==At1VkTextureFormat_RGBA8Unorm;
     const bool color=rgba && (desc->usage&At1VkTextureUsage_ColorAttachment);
 
-    if (count_seal_work && (desc->format==At1VkTextureFormat_Depth32Float || desc->format==At1VkTextureFormat_R32Uint))
+    if (count_seal_work && (desc->format==At1VkTextureFormat_D32Float || desc->format==At1VkTextureFormat_R32Uint))
         ++seal_depth_allocations;
     if (count_seal_work && color) {
         ++seal_color_allocations;
@@ -90,9 +90,9 @@ std::vector<unsigned> seal_depth_read(std::uint64_t resource=fixture_color,bool 
     const auto encoder=at1VkBeginEncoding(g_device);
     if (!floating) hw::scene_export_depth(encoder,resource);
     const auto texture=floating ? source.depth : hw::scene_read_surface(resource).integer;
-    const At1VkExtent3D size{source.color.width,source.color.height,1};
-    copy_to_buffer(encoder,texture,output.get(),size,{0,row,source.color.height},
-        floating ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined);
+    const At1VkImageSize size{source.color.width,source.color.height,1};
+    copy_to_buffer(encoder,texture,output.get(),size,{0,row/4,source.color.height},
+        floating ? At1VkImageAspect_Depth : At1VkImageAspect_Auto);
     const auto producing=submit_replay(encoder,"copy native exact depth");
     std::vector<unsigned> padded(bytes/4),result(std::size_t(size.width)*size.height);
     need(output.read(bytes,padded.data(),producing),"read native exact depth");
@@ -142,7 +142,7 @@ std::vector<unsigned> seal_read(const hw::SceneTexture &image) {
     const auto bytes=std::uint64_t(row)*image.height;
     const vulkan_test::Readback output(g_device,bytes);
     auto encoder=at1VkBeginEncoding(g_device);
-    copy_to_buffer(encoder,image.color,output.get(),{image.width,image.height,1},{0,row,image.height});
+    copy_to_buffer(encoder,image.color,output.get(),{image.width,image.height,1},{0,row/4,image.height});
     const auto producing=submit_replay(encoder);
     std::vector<unsigned> result(std::size_t(row/4)*image.height);
     need(output.read(bytes,result.data(),producing),"pinned image readback");

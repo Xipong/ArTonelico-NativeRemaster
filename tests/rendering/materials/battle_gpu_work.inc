@@ -20,14 +20,14 @@ static void battle_direct_draw(At1VkRenderPass pass,unsigned vertices,unsigned i
     ++battle_gpu_work->direct_draws;
     battle_gpu_work->direct_vertices+=std::uint64_t(vertices)*instances;
 }
-static void battle_copy_image(const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+static void battle_copy_image(const At1VkImageSlice *b,const At1VkImageSize *n) {
     if (!battle_gpu_work) return;
-    const auto texels=std::uint64_t(n->width)*n->height*n->depthOrArrayLayers;
+    const auto texels=std::uint64_t(n->width)*n->height*n->layers;
     ++battle_gpu_work->image_copies;
     battle_gpu_work->copied_texels+=texels;
     const auto format=at1VkTextureGetFormat(b->texture);
     if (format==At1VkTextureFormat_RGBA8Unorm || format==At1VkTextureFormat_R32Uint ||
-        format==At1VkTextureFormat_Depth32Float)
+        format==At1VkTextureFormat_D32Float)
         battle_gpu_work->attachment_copy_bytes+=texels*4;
 }
 extern "C" void __real_at1VkRenderPassDraw(At1VkRenderPass,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);

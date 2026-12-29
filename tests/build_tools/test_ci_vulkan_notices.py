@@ -21,8 +21,6 @@ class Notices(unittest.TestCase):
             script = project / 'tools/ci_vulkan_notices.py'
             script.parent.mkdir(parents=True)
             shutil.copyfile(ROOT / 'tools/ci_vulkan_notices.py', script)
-            headers = Path('upstream/runtime/core/licenses/renderer')
-            shutil.copytree(ROOT / headers, project / headers)
             cache = project / 'cargo'
             crate = cache / 'registry/cache/local/ash-1.0.0.crate'
             crate.parent.mkdir(parents=True)
@@ -54,22 +52,20 @@ class Notices(unittest.TestCase):
             self.assertEqual((out / 'LICENSE.APACHE.txt').read_text(), texts['LICENSE-APACHE'])
             notice = (out / 'NOTICE.txt').read_text(encoding='utf-8')
             self.assertIn('Test author', notice)
-            for name in ('LICENSE.MIT', 'LICENSE.BSD-3-Clause'):
-                self.assertEqual(notice.count((ROOT / headers / name).read_text(encoding='utf-8')), 1)
+            self.assertNotIn('C ABI declarations', notice)
+            self.assertNotIn('WebGPU', notice)
             receipt = json.loads((out / 'source-inventory.txt').read_text())
             self.assertEqual(receipt['packages'][0]['sha256'], checksum)
             self.assertEqual(receipt['cargo_lock_sha256'], hashlib.sha256(lock.read_bytes()).hexdigest())
 
-            license_path = project / headers / 'LICENSE.BSD-3-Clause'
-            for label, content in [('missing', None), ('empty', '  ')]:
-                if content is None:
-                    license_path.unlink()
-                else:
-                    license_path.write_text(content)
-                refused = project / label
-                self.assertNotEqual(publish(refused).returncode, 0)
-                self.assertFalse(refused.exists())
-            shutil.copyfile(ROOT / headers / license_path.name, license_path)
+            original = lock.read_text()
+            lock.write_text(original.replace('name="ash"', 'name="wgpu"'))
+            retired = project / 'retired'
+            result = publish(retired)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('retired', result.stderr)
+            self.assertFalse(retired.exists())
+            lock.write_text(original)
 
             lock.write_text(lock.read_text().replace('at1-vulkan', 'unbound-project'))
             refused = project / 'refused'

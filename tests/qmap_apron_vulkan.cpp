@@ -28,7 +28,7 @@ extern "C" At1VkBuffer __real_at1VkDeviceCreateBuffer(At1VkDevice,const At1VkBuf
 extern "C" At1VkBool __real_at1VkUploadBuffer(At1VkDevice,At1VkBuffer,std::uint64_t,const void *,std::size_t);
 extern "C" At1VkBuffer __wrap_at1VkDeviceCreateBuffer(At1VkDevice dev,const At1VkBufferDescriptor *d) {
     const std::string_view label=d->label.data ? std::string_view(d->label.data,
-        d->label.length==AT1_VK_STRLEN ? std::strlen(d->label.data) : d->label.length) : std::string_view{};
+        d->label.length) : std::string_view{};
     const bool replay=label=="replay world uniform";
     const auto buffer=__real_at1VkDeviceCreateBuffer(dev,d);
     if(label.starts_with("world mesh")) {++world_mesh_allocations;world_mesh_bytes+=d->size;}
@@ -70,7 +70,7 @@ extern "C" At1VkComputePipeline __real_at1VkDeviceCreateComputePipeline(At1VkDev
 extern "C" At1VkComputePipeline __wrap_at1VkDeviceCreateComputePipeline(At1VkDevice device,const At1VkComputePipelineDescriptor *desc) {
     const auto pipeline=__real_at1VkDeviceCreateComputePipeline(device,desc);
     const auto entry=desc->compute.entryPoint;
-    if(entry.data && std::string_view(entry.data,entry.length==AT1_VK_STRLEN ? std::strlen(entry.data) : entry.length)=="resolve_world_uv")
+    if(entry.data && std::string_view(entry.data,entry.length)=="resolve_world_uv")
         observed_world_uv_pipeline=pipeline;
     return pipeline;
 }
@@ -84,7 +84,7 @@ extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder encoder,const At1VkComp
 extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
 extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice dev,const At1VkTextureDescriptor *d) {
     if (refuse_held_canvas && d->label.data &&
-        std::string_view(d->label.data,d->label.length==AT1_VK_STRLEN ? std::strlen(d->label.data) : d->label.length)
+        std::string_view(d->label.data,d->label.length)
             =="held canvas ink") {
         refuse_held_canvas=false;
         return nullptr;
@@ -155,7 +155,7 @@ auto seal_scene_pixels(At1VkBuffer output,unsigned row_pitch) {
     submit();
     post::drain(); // Submit the producing work before queuing the readback copy.
     const auto encoder=at1VkBeginEncoding(g_device);
-    copy_to_buffer(encoder,source.color,output,{source.width,source.height,1},{0,row_pitch,source.height});
+    copy_to_buffer(encoder,source.color,output,{source.width,source.height,1},{0,row_pitch/4,source.height});
     return std::pair{source,submit_replay(encoder)};
 }
 std::vector<unsigned> read_scene_pixels(unsigned width, unsigned height, const char *label) {
@@ -192,7 +192,7 @@ struct ApronDepthProbe {
         vulkan_test::binding(0,At1VkDescriptor_SampledImage),
         vulkan_test::binding(1,At1VkDescriptor_StorageBuffer)}}) {
         const auto module=at1VkLoadShaderProgram(g_device,At1VkShaderProgram_FixtureDepthRead);
-        auto desc=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+        auto desc=At1VkComputePipelineDescriptor{};
         desc.compute.module=module;desc.compute.entryPoint={"main",4};
         desc.layout=layout.value;
         pipeline=at1VkDeviceCreateComputePipeline(g_device,&desc);
@@ -202,11 +202,11 @@ struct ApronDepthProbe {
     ~ApronDepthProbe() { at1VkComputePipelineRelease(pipeline); }
     std::vector<unsigned> read(At1VkTexture depth,unsigned w,unsigned h) const {
         const auto bytes=std::uint64_t(w)*h*4;
-        const auto output=make_buffer(bytes,At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc);
-        At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+        const auto output=make_buffer(bytes,At1VkBufferUsage_Storage|At1VkBufferUsage_TransferSrc);
+        At1VkDescriptorSetEntry entries[]{At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{}};
         entries[0].binding=0;entries[0].textureView=depth;
         entries[1].binding=1;entries[1].buffer=output;entries[1].size=bytes;
-        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=layout.groups[0];desc.entries=entries;desc.entryCount=2;
+        auto desc=At1VkDescriptorSetDescriptor{};desc.layout=layout.groups[0];desc.entries=entries;desc.entryCount=2;
         const auto group=at1VkDeviceCreateDescriptorSet(g_device,&desc);
         const auto encoder=at1VkBeginEncoding(g_device);
         At1VkComputeDispatch dispatch{};
@@ -975,7 +975,7 @@ void complete_motion_regression() {
     const auto read_color=[&](At1VkTexture tex) {
         const vulkan_test::Readback buffer(g_device,w*h*4);
         const auto encoder=at1VkBeginEncoding(g_device);
-        copy_to_buffer(encoder,tex,buffer.get(),{w,h,1},{0,w*4,AT1_VK_COPY_STRIDE_UNDEFINED});
+        copy_to_buffer(encoder,tex,buffer.get(),{w,h,1},{0,w,0});
         const auto producing=submit_replay(encoder);
         std::array<unsigned,w*h> out{};
         need(buffer.read(sizeof out,out.data(),producing),"motion color readback");
@@ -989,11 +989,11 @@ void complete_motion_regression() {
     need(read_color(left->target->color())==frozen,"future canonical color overwrote the retained source");
     ApronDepthProbe probe;
 
-    auto td=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto td=At1VkTextureDescriptor{};
     td.size={w,h,1}; td.format=s::Painter::color_format;
-    td.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;
+    td.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst|At1VkTextureUsage_Storage;
     const auto out=at1VkDeviceCreateTexture(g_device,&td);
-    td.format=s::Painter::depth_format; td.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+    td.format=s::Painter::depth_format; td.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferDst;
     const auto depth=at1VkDeviceCreateTexture(g_device,&td);
     const auto target=s::VisualTarget::retain(left->target->layout(),UINT64_MAX,out,depth,depth_max);
     need(bool(target),"independent intermediate target");
@@ -1554,7 +1554,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto read_color=[&](At1VkTexture t) {
         const vulkan_test::Readback buf(g_device,w*h*4);
         const auto encoder=at1VkBeginEncoding(g_device);
-        copy_to_buffer(encoder,t,buf.get(),{w,h,1},{0,w*4,AT1_VK_COPY_STRIDE_UNDEFINED});
+        copy_to_buffer(encoder,t,buf.get(),{w,h,1},{0,w,0});
         const auto producing=submit_replay(encoder);
         std::vector<unsigned> words(w*h);
         need(buf.read(words.size()*sizeof(unsigned),words.data(),producing),"Qmap color readback");
@@ -1587,13 +1587,13 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto rgba_a=read_color(left.color),rgba_b=read_color(right.color);
     need(rgba_a!=rgba_b && left_z!=right_z,"Qmap source images were stationary");
     const auto make=[&](At1VkTextureFormat fmt,At1VkTextureUsage usage) {
-        auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;d.size={w,h,1};
+        auto d=At1VkTextureDescriptor{};d.size={w,h,1};
         d.format=fmt;d.usage=usage;return at1VkDeviceCreateTexture(g_device,&d);
     };
-    const auto out=make(scene::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding|
-        At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding);
-    const auto z=make(scene::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|
-        At1VkTextureUsage_CopyDst);
+    const auto out=make(scene::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_Sampled|
+        At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst|At1VkTextureUsage_Storage);
+    const auto z=make(scene::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_Sampled|
+        At1VkTextureUsage_TransferDst);
     const auto target=scene::VisualTarget::retain(left_pose->target->layout(),UINT64_MAX-2,out,z,0xffffff,x_scale);
     need(bool(target),"world Qmap motion output");
     ApronDepthProbe probe;
@@ -1813,7 +1813,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     const auto read_color=[&](At1VkTexture texture) {
         const vulkan_test::Readback buf(g_device,w*h*4);
         const auto enc=at1VkBeginEncoding(g_device);
-        copy_to_buffer(enc,texture,buf.get(),{w,h,1},{0,w*4,AT1_VK_COPY_STRIDE_UNDEFINED});
+        copy_to_buffer(enc,texture,buf.get(),{w,h,1},{0,w,0});
         const auto producing=submit_replay(enc);
         std::vector<unsigned> pixels(w*h);
         need(buf.read(pixels.size()*4,pixels.data(),producing),"actor cel color readback");
@@ -1964,14 +1964,14 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         need(pixel(right_rgb,27,14)!=(bg&0xffffffu) && pixel(right_rgb,27,14)!=(right_ink&0xffffffu) &&
              pixel(left_rgb,27,14)==(bg&0xffffffu),
              "right source did not publish a distinct reveal");
-        auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+        auto desc=At1VkTextureDescriptor{};
         desc.size={w,h,1};desc.mipLevelCount=1;
         desc.format=s::Painter::color_format;
-        desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding|
-            At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;
+        desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_Sampled|
+            At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst|At1VkTextureUsage_Storage;
         const auto color=at1VkDeviceCreateTexture(g_device,&desc);
         desc.format=s::Painter::depth_format;
-        desc.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+        desc.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferDst;
         const auto depth=at1VkDeviceCreateTexture(g_device,&desc);
         const auto target=s::VisualTarget::retain(left->target->layout(),UINT64_MAX,color,depth,0xffffff,
                                                      left->target->views().x_scale);
@@ -2037,12 +2037,12 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
          pixel(reference,23,13)!=(left_ink&0xffffffu) && (ordinary || pixel(reference,23,13)==(bg&0xffffffu)),
          "actor control lacks an alpha stripe"); // bilinear taps can partially fill the stripe under FB_ONLY
     need(pixel(reference,21,14)==(front&0xffffffu),"actor control lacks a nearer occluder");
-    auto td=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto td=At1VkTextureDescriptor{};
     td.size={w,h,1};td.format=s::Painter::color_format;
-    td.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;
+    td.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst|At1VkTextureUsage_Storage;
     const auto out=at1VkDeviceCreateTexture(g_device,&td);
     td.format=s::Painter::depth_format;
-    td.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+    td.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferDst;
     const auto depth=at1VkDeviceCreateTexture(g_device,&td);
     const auto target=s::VisualTarget::retain(left->target->layout(),UINT64_MAX,out,depth,0xffffff,left->target->views().x_scale);
     need(bool(target),"actor midpoint target");

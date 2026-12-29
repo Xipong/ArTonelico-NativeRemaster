@@ -15,7 +15,7 @@ struct Scope {
 };
 inline void created(At1VkTexture texture,const At1VkTextureDescriptor *desc) {
     if(texture && desc && active &&
-       desc->usage==(At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding))
+       desc->usage==(At1VkTextureUsage_TransferDst|At1VkTextureUsage_Sampled))
         ++active->images;
 }
 inline void uploaded(std::size_t bytes) {

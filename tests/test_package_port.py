@@ -565,8 +565,6 @@ class ExportTests(unittest.TestCase):
         crate = 'upstream/runtime/core/engine/vulkan/'
         names = [crate + path for path in ('Cargo.toml', 'Cargo.lock', 'build.rs', 'include/at1/vulkan.h', 'src/lib.rs')]
         names += ['upstream/runtime/core/runtime/src/render/gpu/visual_publication.hpp']
-        names += ['upstream/runtime/core/licenses/renderer/' + name
-                  for name in ('LICENSE.MIT', 'LICENSE.BSD-3-Clause')]
         expected = {name: (PROJECT / name).read_bytes() for name in names}
         for name, data in expected.items():
             put(self.runtime, name.removeprefix('upstream/runtime/'), data)
@@ -579,7 +577,7 @@ class ExportTests(unittest.TestCase):
             for name, data in expected.items():
                 self.assertEqual(archive.read(name), data)
             self.assertNotIn(excluded, archive.namelist())
-            self.assertFalse(any(name.startswith('licenses/renderer/') for name in archive.namelist()))
+            self.assertFalse(any(name.startswith(('licenses/renderer/', 'upstream/runtime/core/licenses/renderer/')) for name in archive.namelist()))
             settings = 'native/at1_settings_types.hpp'
             self.assertEqual(archive.read(settings), (PROJECT / settings).read_bytes())
             manifest = json.loads(archive.read('package-manifest.json'))

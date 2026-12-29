@@ -150,8 +150,8 @@ int main(int argc, char **) {
 #include <cassert>
 static auto image=reinterpret_cast<At1VkTexture>(17);
 static unsigned releases{};
-extern "C" void at1VkSurfaceGetCurrentTexture(At1VkSurface,At1VkBool,At1VkSurfaceTexture *out) {
-    out->texture=image; out->status=At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal;
+extern "C" void at1VkSurfaceGetCurrentTexture(At1VkSurface,At1VkBool,At1VkAcquiredImage *out) {
+    out->texture=image; out->status=At1VkAcquireResult_Ready;
 }
 extern "C" At1VkStatus at1VkSurfacePresent(At1VkSurface) { return At1VkStatus_Success; }
 extern "C" void at1VkTextureRelease(At1VkTexture texture) { assert(texture==image); ++releases; }
@@ -168,7 +168,7 @@ int main() {
         worker.begin_submission(surface,image); worker.accepted(SurfaceWorker::Clock::now());
         worker.wait(); assert(worker.take_completion()->status==At1VkStatus_Success);
         worker.acquire(surface); worker.wait();
-        auto config=AT1_VK_SURFACE_CONFIGURATION_INIT;
+        auto config=At1VkSurfaceConfiguration{};
         worker.configure(surface,config); worker.wait();
         worker.acquire(surface); worker.wait(); worker.discard_acquisition(); worker.wait();
         worker.acquire(surface); worker.wait(); // Destructor returns this unused preacquisition.

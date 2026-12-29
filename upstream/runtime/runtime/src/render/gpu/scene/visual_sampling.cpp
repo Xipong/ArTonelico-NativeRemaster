@@ -494,7 +494,7 @@ PhysicalPaintBase physical_paint_base(const OwnedScene &scene) {
 
 std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice device,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &target,SceneDepth &depth) {
-    const At1VkExtent3D extent{target.layout().width,target.layout().height,1};
+    const At1VkImageSize extent{target.layout().width,target.layout().height,1};
     auto value=std::make_shared<OwnedScene::Seed>();
     const bool derive=depth.raster_supplies_integer();
     if (!value->prepare(device,extent,{{},derive}))return {};

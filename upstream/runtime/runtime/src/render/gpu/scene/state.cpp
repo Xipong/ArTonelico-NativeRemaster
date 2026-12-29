@@ -59,9 +59,9 @@ SceneBuffer world_identity_roster;
 
 NativeParameterArena<4,At1VkBufferUsage_Uniform> world_uv_operations;
 
-NativeParameterArena<4,At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc> world_uv_constants;
+NativeParameterArena<4,At1VkBufferUsage_Storage|At1VkBufferUsage_TransferSrc> world_uv_constants;
 
-std::array<NativeParameterArena<4,At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc,At1VkMemory_Device>,2> world_uv_values;
+std::array<NativeParameterArena<4,At1VkBufferUsage_Storage|At1VkBufferUsage_TransferSrc,At1VkMemory_Device>,2> world_uv_values;
 
 GraphicsReleaseQueue world_uv_releases;
 

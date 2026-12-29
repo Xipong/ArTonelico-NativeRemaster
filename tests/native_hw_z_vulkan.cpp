@@ -72,17 +72,17 @@ std::shared_ptr<ScopedDepthWrite> authored_write(At1VkTexture depth) {
     auto work=std::make_shared<ScopedDepthWrite>();
     work->depth=depth;
     const auto module=at1VkLoadShaderProgram(g_device,At1VkShaderProgram_FixtureDepthWrite);
-    auto pipeline=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    auto pipeline=At1VkRenderPipelineDescriptor{};
     pipeline.vertex.module=module;
     pipeline.vertex.entryPoint={"vs",2};
-    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+    auto fragment=At1VkFragmentState{};
     fragment.module=module;
     fragment.entryPoint={"fs",2};
     pipeline.fragment=&fragment;
-    auto z=AT1_VK_DEPTH_STENCIL_STATE_INIT;
-    z.format=At1VkTextureFormat_Depth32Float;
+    auto z=At1VkDepthStencilState{};
+    z.format=At1VkTextureFormat_D32Float;
     z.depthCompare=At1VkCompareFunction_Always;
-    z.depthWriteEnabled=AT1_VK_TRUE;
+    z.depthWriteEnabled=1u;
     pipeline.depthStencil=&z;
     const vulkan_test::NativePipelineLayout layout(g_device,{});pipeline.layout=layout.value;
     work->pipeline=at1VkDeviceCreateRenderPipeline(g_device,&pipeline);
@@ -284,10 +284,10 @@ void run_z(const char *output,std::string_view layout) {
             const auto owner=authored_write(attachment.depth);
             need(hw::scene_append(attachment.generation,owner,+[](At1VkEncoder enc,std::span<const void *const> work) noexcept {
                 const auto &author=*static_cast<const ScopedDepthWrite *>(work.front());
-                auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+                auto depth=At1VkRenderPassDepthStencilAttachment{};
                 depth.view=author.depth;
                 depth.depthLoadOp=At1VkLoadOp_Load; depth.depthStoreOp=At1VkStoreOp_Store;
-                auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT; desc.depthStencilAttachment=&depth;
+                auto desc=At1VkRenderPassDescriptor{}; desc.depthStencilAttachment=&depth;
                 const auto pass=at1VkEncoderBeginRenderPass(enc,&desc);
                 at1VkRenderPassSetScissorRect(pass,0,0,w,24); // preserve saturated raw Z below the cut
                 at1VkRenderPassSetPipeline(pass,author.pipeline);

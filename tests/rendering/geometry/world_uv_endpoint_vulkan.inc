@@ -128,7 +128,7 @@ void world_uv_endpoint_parity(At1VkDevice device) {
     // Give each authored value independent GPU storage. This oracle exercises
     // the actual shader without relying on the renderer's sampled-scene cache.
     const auto buffer=[&](At1VkBufferUsage usage,std::size_t bytes,const void *initial=nullptr) {
-        auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+        auto desc=At1VkBufferDescriptor{};
         desc.size=bytes;desc.usage=usage;desc.memory=initial ? At1VkMemory_Upload : At1VkMemory_Device;
         SceneBuffer result(at1VkDeviceCreateBuffer(device,&desc),at1VkBufferRelease);
         if(!result)throw std::runtime_error("Cannot allocate Vulkan UV input");
@@ -144,11 +144,11 @@ void world_uv_endpoint_parity(At1VkDevice device) {
                          std::initializer_list<std::pair<unsigned,At1VkBuffer>> bindings) {
         std::vector<At1VkDescriptorSetEntry> entries;
         for(const auto &[id,handle]:bindings) {
-            auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+            auto entry=At1VkDescriptorSetEntry{};
             entry.binding=id;entry.buffer=handle;entry.size=at1VkBufferGetSize(handle);
             entries.push_back(entry);
         }
-        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        auto desc=At1VkDescriptorSetDescriptor{};
         desc.layout=layout;desc.entryCount=entries.size();desc.entries=entries.data();
         using Set=std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>;
         Set set(at1VkDeviceCreateDescriptorSet(device,&desc),at1VkDescriptorSetRelease);
@@ -170,8 +170,8 @@ void world_uv_endpoint_parity(At1VkDevice device) {
     const std::array<unsigned,4> zero{};
     const auto empty=buffer(At1VkBufferUsage_Storage,sizeof(zero),zero.data());
     constexpr unsigned count=12*4*2+2;
-    auto descriptor=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-    descriptor.size=count*sizeof(Words);descriptor.usage=At1VkBufferUsage_CopyDst;descriptor.memory=At1VkMemory_Readback;
+    auto descriptor=At1VkBufferDescriptor{};
+    descriptor.size=count*sizeof(Words);descriptor.usage=At1VkBufferUsage_TransferDst;descriptor.memory=At1VkMemory_Readback;
     const SceneBuffer readback(at1VkDeviceCreateBuffer(device,&descriptor),at1VkBufferRelease);
     using Encoder=std::unique_ptr<std::remove_pointer_t<At1VkEncoder>,decltype(&at1VkEncoderRelease)>;
     Encoder encoder(at1VkBeginEncoding(device),at1VkEncoderRelease);
@@ -200,7 +200,7 @@ void world_uv_endpoint_parity(At1VkDevice device) {
             {10,input.get()},{11,normal_prefix.get()}});
         const std::array<unsigned,4> operation{vertex,unsigned(kind),0,0};
         const auto selector=buffer(At1VkBufferUsage_Uniform,sizeof(operation),operation.data());
-        const auto shader=buffer(At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc,16);
+        const auto shader=buffer(At1VkBufferUsage_Storage|At1VkBufferUsage_TransferSrc,16);
         const auto outputs=group(g_gpu.world_uv_outputs,{{0,shader.get()},{1,selector.get()}});
         const unsigned offsets[2]{};
         At1VkComputeDispatch dispatch{};

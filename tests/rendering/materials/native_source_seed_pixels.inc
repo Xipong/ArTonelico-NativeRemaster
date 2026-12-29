@@ -89,8 +89,8 @@ void source_seed_receipt() {
             scene_prepare();
             need(scene_encode(encoder,~0u),"execute another bank's physical shared-depth clear");
             intervening_depth=std::make_unique<vulkan_test::Readback>(g_device,width*height*4);
-            copy_to_buffer(encoder,bank.depth,intervening_depth->get(),{width,height,1},{0,width*4,height},
-                At1VkTextureAspect_DepthOnly);
+            copy_to_buffer(encoder,bank.depth,intervening_depth->get(),{width,height,1},{0,width,height},
+                At1VkImageAspect_Depth);
             // Select the still-retained recipe again. Its source seed no
             // longer occupies the physical attachment tuple.
             bank.defer_visual(scene);

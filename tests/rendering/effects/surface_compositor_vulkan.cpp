@@ -26,7 +26,7 @@ extern "C" At1VkTextureUsage __real_at1VkTextureGetUsage(At1VkTexture);
 extern "C" At1VkTextureUsage __wrap_at1VkTextureGetUsage(At1VkTexture texture) {
     const auto usage=__real_at1VkTextureGetUsage(texture);
     // Keep readback available while exercising the sampled-only import contract.
-    return sample_only && texture==tested_target ? usage & ~At1VkTextureUsage_CopySrc : usage;
+    return sample_only && texture==tested_target ? usage & ~At1VkTextureUsage_TransferSrc : usage;
 }
 extern "C" At1VkRenderPass __real_at1VkEncoderBeginRenderPass(At1VkEncoder,const At1VkRenderPassDescriptor *);
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder e,const At1VkRenderPassDescriptor *d) {
@@ -38,10 +38,10 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputPass(At1VkEncoder e
     ++local_passes;
     return __real_at1VkEncoderBeginColorInputPass(e,d);
 }
-extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,
-    const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
-extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkTexelCopyTextureInfo *from,
-    const At1VkTexelCopyTextureInfo *to,const At1VkExtent3D *size) {
+extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkImageSlice *,
+    const At1VkImageSlice *,const At1VkImageSize *);
+extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkImageSlice *from,
+    const At1VkImageSlice *to,const At1VkImageSize *size) {
     ++copies;copied_texels+=size->width*size->height;
     __real_at1VkEncoderCopyTextureToTexture(e,from,to,size);
 }
@@ -61,13 +61,13 @@ struct Target {
     At1VkTexture cv{},dv{};
     unsigned w{}, h{};
     Target(At1VkDevice device,unsigned w=width,unsigned h=height,bool local_color=false) : w(w), h(h) {
-        auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+        auto d=At1VkTextureDescriptor{};
         d.size={w,h,1}; d.format=gpu::Painter::color_format;
-        d.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding;
+        d.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc|At1VkTextureUsage_Sampled;
         if (local_color) d.usage|=At1VkTextureUsage_InputAttachment;
         color=at1VkDeviceCreateTexture(device,&d); assert(color);
         d.format=gpu::Painter::depth_format;
-        d.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc;
+        d.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TransferSrc;
         depth=at1VkDeviceCreateTexture(device,&d); assert(depth);
         cv=at1VkTextureAddRef(color); dv=at1VkTextureAddRef(depth); assert(cv && dv);
     }
@@ -376,7 +376,7 @@ void exercise_private_snapshot_storage(Context &c) {
     assert(textures.surface(0)->depth && textures.snapshot(0)->depth);
     const auto *snapshot=textures.snapshot(1);
     assert(snapshot && !snapshot->depth && snapshot->sampled);
-    assert(at1VkTextureGetUsage(snapshot->color)==(At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding));
+    assert(at1VkTextureGetUsage(snapshot->color)==(At1VkTextureUsage_TransferDst|At1VkTextureUsage_Sampled));
 }
 void exercise_late_surface_input(Context &c) {
     gpu::EffectRenderer renderer;

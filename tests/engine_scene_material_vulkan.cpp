@@ -28,7 +28,7 @@ struct Target {
     At1VkTexture texture;
     At1VkTexture view;
     Target(At1VkDevice device, At1VkTextureFormat format, At1VkTextureUsage usage) {
-        auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+        auto desc=At1VkTextureDescriptor{};
         desc.size={width,height,1}; desc.format=format; desc.usage=usage;
         texture=at1VkDeviceCreateTexture(device,&desc); assert(texture);
         view=at1VkTextureAddRef(texture); assert(view);
@@ -38,7 +38,7 @@ struct Target {
 };
 
 At1VkBuffer buffer(At1VkDevice device, std::uint64_t bytes, At1VkBufferUsage usage,At1VkMemory memory=At1VkMemory_Device) {
-    auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT; desc.size=bytes; desc.usage=usage;desc.memory=memory;
+    auto desc=At1VkBufferDescriptor{}; desc.size=bytes; desc.usage=usage;desc.memory=memory;
     const auto result=at1VkDeviceCreateBuffer(device,&desc); assert(result);
     return result;
 }
@@ -60,7 +60,7 @@ void exercise(At1VkDevice device, NearDepth near, bool perspective) {
     };
     upload(back,blue); upload(front,yellow); upload(probe,green);
     assert(subject.upload(painter.materials(),device,texels.size(),1,std::as_bytes(std::span(texels)),false));
-    const Target target(device,scene::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Target target(device,scene::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc);
     const Target depth(device,scene::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const auto z=[near](float near_small) { return near==NearDepth::small ? near_small : 1.f-near_small; };
     std::vector<scene::Vertex> vertices;
@@ -73,8 +73,8 @@ void exercise(At1VkDevice device, NearDepth near, bool perspective) {
         v.x *= v.w; v.y *= v.w; v.z *= v.w;
     }
     quad(vertices,4,height,z(.5f));
-    const auto vb=buffer(device,vertices.size()*sizeof(scene::Vertex),At1VkBufferUsage_Vertex|At1VkBufferUsage_CopyDst);
-    const auto rb=buffer(device,pitch*height,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
+    const auto vb=buffer(device,vertices.size()*sizeof(scene::Vertex),At1VkBufferUsage_Vertex|At1VkBufferUsage_TransferDst);
+    const auto rb=buffer(device,pitch*height,At1VkBufferUsage_TransferDst,At1VkMemory_Readback);
     at1VkUploadBuffer(device,vb,0,vertices.data(),vertices.size()*sizeof(scene::Vertex));
     const std::vector<scene::Draw> seed{{back.group(),0,6},{front.group(),6,6}};
     const scene::Draw after{probe.group(),18,6};
@@ -107,11 +107,11 @@ void exercise(At1VkDevice device, NearDepth near, bool perspective) {
             assert(!painter.encode_ordered(encoder,vb,vertices.size(),late));
 
             invalid=draw;
-            const auto copy_only=buffer(device,vertices.size()*sizeof(scene::Vertex),At1VkBufferUsage_CopyDst);
+            const auto copy_only=buffer(device,vertices.size()*sizeof(scene::Vertex),At1VkBufferUsage_TransferDst);
             assert(!painter.encode_ordered(encoder,copy_only,vertices.size(),late));
             at1VkBufferRelease(copy_only);
         }
-        vulkan_test::copy_to_buffer(encoder,target.texture,rb,{width,height,1},{0,pitch,height});
+        vulkan_test::copy_to_buffer(encoder,target.texture,rb,{width,height,1},{0,pitch/4,height});
         const auto submission=vulkan_test::submit_commands(device,encoder);
         const auto *pixels=reinterpret_cast<const Color *>(vulkan_test::readback_data(device,rb,pitch*height,submission));
         for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
@@ -212,17 +212,17 @@ void exercise_shared_profiles(At1VkDevice device) {
     scene::ImageMaterial invalid;
     assert(!invalid.upload(extended.materials(),device,4,4,std::as_bytes(std::span(chain).first(20)),true,
                           scene::ImageMaterial::Encoding::already_premultiplied,3,3));
-    const Target target(device,scene::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Target target(device,scene::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc);
     const Target depth(device,scene::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     std::vector<scene::Vertex> v;quad(v,0,height,.5f);
     for(auto &vertex:v) {vertex.u*=128;vertex.v*=128;}
-    auto vb=buffer(device,v.size()*sizeof(scene::Vertex),At1VkBufferUsage_Vertex|At1VkBufferUsage_CopyDst);
+    auto vb=buffer(device,v.size()*sizeof(scene::Vertex),At1VkBufferUsage_Vertex|At1VkBufferUsage_TransferDst);
     assert(at1VkUploadBuffer(device,vb,0,v.data(),v.size()*sizeof(scene::Vertex)));
-    auto rb=buffer(device,pitch*height,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
+    auto rb=buffer(device,pitch*height,At1VkBufferUsage_TransferDst,At1VkMemory_Readback);
     const auto run=[&](scene::Painter &p,const scene::ImageMaterial &material,Color expected){
         auto encoder=at1VkBeginEncoding(device);assert(encoder);
         assert(p.encode(encoder,{target.view,depth.view},vb,v.size(),{{material.group(),0,6}}));
-        vulkan_test::copy_to_buffer(encoder,target.texture,rb,{width,height,1},{0,pitch,height});
+        vulkan_test::copy_to_buffer(encoder,target.texture,rb,{width,height,1},{0,pitch/4,height});
         auto submission=vulkan_test::submit_commands(device,encoder);
         const auto *pixels=reinterpret_cast<const Color *>(vulkan_test::readback_data(device,rb,pitch*height,submission));
         for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)assert(pixels[y*pitch/4+x]==expected);
@@ -236,7 +236,7 @@ void exercise_shared_profiles(At1VkDevice device) {
         for(unsigned i=0;i<4;++i)t->matrix[i][i]=1.f;
         t->viewport={1,1,0,0};t->depth={1,0,1,0};
     }
-    auto pb=buffer(device,sizeof(pose),At1VkBufferUsage_Uniform|At1VkBufferUsage_CopyDst);
+    auto pb=buffer(device,sizeof(pose),At1VkBufferUsage_Uniform|At1VkBufferUsage_TransferDst);
     assert(at1VkUploadBuffer(device,pb,0,&pose,sizeof(pose)));
     auto group=extended.materials().create_parameters(pb,sizeof(pose));assert(group);
     scene::Draw model{mips.group(),0,6};
@@ -246,7 +246,7 @@ void exercise_shared_profiles(At1VkDevice device) {
     auto encoder=at1VkBeginEncoding(device);assert(encoder);
     assert(!stock.encode(encoder,{target.view,depth.view},nullptr,0,{model}));
     assert(extended.encode(encoder,{target.view,depth.view},nullptr,0,{model}));
-    vulkan_test::copy_to_buffer(encoder,target.texture,rb,{width,height,1},{0,pitch,height});
+    vulkan_test::copy_to_buffer(encoder,target.texture,rb,{width,height,1},{0,pitch/4,height});
     auto submission=vulkan_test::submit_commands(device,encoder);
     const auto *pixels=reinterpret_cast<const Color *>(vulkan_test::readback_data(device,rb,pitch*height,submission));
     for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)assert(pixels[y*pitch/4+x]==green);
@@ -260,7 +260,7 @@ void exercise_shared_profiles(At1VkDevice device) {
 int main() {
     const vulkan_test::DiagnosticDevice context;
     const auto device=context.device.get();
-    auto info=AT1_VK_DEVICE_INFO_INIT;
+    auto info=At1VkDeviceInfo{};
     assert(at1VkDeviceGetInfo(device,&info)==At1VkStatus_Success);
     std::cout<<"Vulkan: "<<std::string_view(info.device.data,info.device.length)<<std::endl;
     for (const auto near:{NearDepth::small,NearDepth::large})

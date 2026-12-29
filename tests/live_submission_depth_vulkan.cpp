@@ -22,25 +22,25 @@ std::uint32_t pattern(unsigned frame, unsigned word) {
 }
 
 int main() {
-    auto descriptor = AT1_VK_INSTANCE_DESCRIPTOR_INIT;
+    auto descriptor = At1VkInstanceDescriptor{};
     descriptor.flags = At1VkInstanceFlag_Validation;
     auto instance = at1VkCreateInstance(&descriptor);
     require(instance, "create Vulkan instance");
 
-    auto options = AT1_VK_DEVICE_DESCRIPTOR_INIT;
-    options.uncapturedErrorCallbackInfo.callback = [](At1VkDevice, At1VkErrorType, At1VkStringView, void *) {
+    auto options = At1VkDeviceDescriptor{};
+    options.uncapturedErrorCallbackInfo.callback = [](At1VkDevice, At1VkErrorType, At1VkText, void *) {
         ++errors;
     };
     auto device = at1VkCreateDevice(instance, &options);
     require(device, "create Vulkan device");
 
     constexpr unsigned frames = 48, bytes = 128 * 1024;
-    auto buffer = AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    auto buffer = At1VkBufferDescriptor{};
     buffer.size = bytes;
-    buffer.usage = At1VkBufferUsage_CopySrc | At1VkBufferUsage_CopyDst;
+    buffer.usage = At1VkBufferUsage_TransferSrc | At1VkBufferUsage_TransferDst;
     auto src = at1VkDeviceCreateBuffer(device, &buffer);
     buffer.size = frames * bytes;
-    buffer.usage = At1VkBufferUsage_CopyDst;
+    buffer.usage = At1VkBufferUsage_TransferDst;
     buffer.memory = At1VkMemory_Readback;
     auto dst = at1VkDeviceCreateBuffer(device, &buffer);
     require(src && dst, "allocate source and readback buffers");

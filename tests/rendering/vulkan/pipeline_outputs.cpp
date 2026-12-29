@@ -16,21 +16,21 @@
 namespace {
 constexpr unsigned width=8,height=4,pitch=256;
 using Pixel=std::array<std::uint8_t,4>;
-At1VkStringView text(const char *value){return {value,std::strlen(value)};}
+At1VkText text(const char *value){return {value,std::strlen(value)};}
 At1VkDevice device{};
 At1VkSubmissionIndex last_submission{};
 unsigned errors{};
 std::unique_ptr<vulkan_test::NativePipelineLayout> tint_layout;
 
 At1VkBuffer buffer(std::uint64_t size,At1VkBufferUsage usage,const void *data=nullptr,At1VkMemory memory=At1VkMemory_Device){
-    auto d=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    auto d=At1VkBufferDescriptor{};
     d.size=size;d.usage=usage;d.memory=data ? At1VkMemory_Upload : memory;
     auto result=at1VkDeviceCreateBuffer(device,&d);assert(result);
     if(data){auto out=at1VkBufferHostPointer(result);assert(out);std::memcpy(out,data,size);assert(at1VkBufferFlush(result,0,size));}
     return result;
 }
 At1VkTexture texture(At1VkTextureFormat format,At1VkTextureUsage usage){
-    auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;d.size={width,height,1};d.format=format;d.usage=usage;
+    auto d=At1VkTextureDescriptor{};d.size={width,height,1};d.format=format;d.usage=usage;
     auto result=at1VkDeviceCreateTexture(device,&d);assert(result);return result;
 }
 At1VkShaderModule shader(bool dual){
@@ -38,21 +38,22 @@ At1VkShaderModule shader(bool dual){
     assert(result);return result;
 }
 At1VkRenderPipeline pipeline(At1VkShaderModule module,bool dual,int stencil_mode=0,bool constant_blend=false,unsigned vertex_slot=0){
-    auto attribute=AT1_VK_VERTEX_ATTRIBUTE_INIT;attribute.format=At1VkTextureFormat_RG32Float;
-    std::array<At1VkVertexBufferLayout,2> vertices{AT1_VK_VERTEX_BUFFER_LAYOUT_INIT,AT1_VK_VERTEX_BUFFER_LAYOUT_INIT};
+    auto attribute=At1VkVertexAttribute{};attribute.format=At1VkTextureFormat_RG32Float;
+    std::array<At1VkVertexBufferLayout,2> vertices{At1VkVertexBufferLayout{},At1VkVertexBufferLayout{}};
     assert(vertex_slot<vertices.size());
     vertices[vertex_slot].arrayStride=2*sizeof(float);vertices[vertex_slot].attributeCount=1;vertices[vertex_slot].attributes=&attribute;
-    auto target=AT1_VK_COLOR_TARGET_STATE_INIT;target.format=At1VkTextureFormat_RGBA8Unorm;
-    auto blend=AT1_VK_BLEND_STATE_INIT;
-    if(dual){blend.color.srcFactor=At1VkBlendFactor_Src1;blend.color.dstFactor=At1VkBlendFactor_OneMinusSrc1;target.blend=&blend;}
-    if(constant_blend){blend.color.srcFactor=At1VkBlendFactor_Constant;blend.color.dstFactor=At1VkBlendFactor_OneMinusConstant;target.blend=&blend;}
-    if(stencil_mode==1)target.writeMask=At1VkColorWriteMask_None;
-    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;fragment.module=module;fragment.entryPoint=text("fs");fragment.targetCount=1;fragment.targets=&target;
-    auto depth=AT1_VK_DEPTH_STENCIL_STATE_INIT;depth.format=At1VkTextureFormat_Depth24PlusStencil8;depth.depthWriteEnabled=AT1_VK_FALSE;depth.depthCompare=At1VkCompareFunction_Always;
-    depth.stencilFront.compare=stencil_mode==1?At1VkCompareFunction_Always:At1VkCompareFunction_Equal;
-    depth.stencilFront.passOp=stencil_mode==1?At1VkStencilOperation_Replace:At1VkStencilOperation_Keep;depth.stencilBack=depth.stencilFront;
-    depth.stencilReadMask=depth.stencilWriteMask=0xff;
-    auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    auto target=At1VkColorTargetState{};target.format=At1VkTextureFormat_RGBA8Unorm;
+    auto &blend=target.blend;
+    if(dual){blend.srcColorBlendFactor=At1VkBlendFactor_Src1;blend.dstColorBlendFactor=At1VkBlendFactor_OneMinusSrc1;blend.blendEnable=true;}
+    if(constant_blend){blend.srcColorBlendFactor=At1VkBlendFactor_Constant;blend.dstColorBlendFactor=At1VkBlendFactor_OneMinusConstant;blend.blendEnable=true;}
+    if(stencil_mode==1)target.blend.colorWriteMask=At1VkColorWriteMask_None;
+    auto fragment=At1VkFragmentState{};fragment.module=module;fragment.entryPoint=text("fs");fragment.targetCount=1;fragment.targets=&target;
+    auto depth=At1VkDepthStencilState{};depth.format=At1VkTextureFormat_D32FloatS8Uint;depth.depthWriteEnabled=0u;depth.depthCompare=At1VkCompareFunction_Always;
+    depth.front.compareOp=stencil_mode==1?At1VkCompareFunction_Always:At1VkCompareFunction_Equal;
+    depth.front.passOp=stencil_mode==1?At1VkStencilOperation_Replace:At1VkStencilOperation_Keep;
+    depth.front.compareMask=depth.front.writeMask=0xff;
+    depth.back=depth.front;
+    auto desc=At1VkRenderPipelineDescriptor{};
     desc.vertex.module=module;desc.vertex.entryPoint=text("vs");desc.vertex.bufferCount=vertex_slot+1;desc.vertex.buffers=vertices.data();desc.fragment=&fragment;
     if(stencil_mode)desc.depthStencil=&depth;
     desc.layout=tint_layout->value;
@@ -61,8 +62,8 @@ At1VkRenderPipeline pipeline(At1VkShaderModule module,bool dual,int stencil_mode
 At1VkDescriptorSet binding(const std::array<float,4>&color){
     auto data=buffer(sizeof(color),At1VkBufferUsage_Uniform,color.data());
     const auto layout=tint_layout->groups[0];
-    auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.binding=3;entry.buffer=data;entry.size=sizeof(color);
-    auto d=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;d.layout=layout;d.entryCount=1;d.entries=&entry;
+    auto entry=At1VkDescriptorSetEntry{};entry.binding=3;entry.buffer=data;entry.size=sizeof(color);
+    auto d=At1VkDescriptorSetDescriptor{};d.layout=layout;d.entryCount=1;d.entries=&entry;
     auto result=at1VkDeviceCreateDescriptorSet(device,&d);assert(result);
     at1VkBufferRelease(data);return result;
 }
@@ -74,10 +75,10 @@ const std::uint8_t *read_host(At1VkBuffer buffer,std::uint64_t bytes) {
     assert(data);return data;
 }
 std::array<Pixel,width*height> readback(At1VkEncoder encoder,At1VkTexture target){
-    auto read=buffer(pitch*height,At1VkBufferUsage_CopyDst,nullptr,At1VkMemory_Readback);
-    auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=target;
-    auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=read;dst.layout.bytesPerRow=pitch;dst.layout.rowsPerImage=height;
-    const At1VkExtent3D extent{width,height,1};at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
+    auto read=buffer(pitch*height,At1VkBufferUsage_TransferDst,nullptr,At1VkMemory_Readback);
+    auto src=At1VkImageSlice{};src.texture=target;
+    auto dst=At1VkBufferSlice{};dst.buffer=read;dst.layout.rowLength=pitch/4;dst.layout.imageHeight=height;
+    const At1VkImageSize extent{width,height,1};at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
     auto commands=at1VkEncoderFinish(encoder);assert(commands);
     at1VkEncoderRelease(encoder);at1VkTextureRelease(target);
     last_submission=at1VkSubmit(device,1,&commands);at1VkCommandBufferRelease(commands);
@@ -93,11 +94,11 @@ void ordered_color_attachment(bool integer) {
     const auto fs=at1VkLoadShaderProgram(device,program);
     assert(vs && fs);
     const vulkan_test::NativePipelineLayout layout(device,{{vulkan_test::binding(0,At1VkDescriptor_InputAttachment,At1VkShaderStage_Fragment)}});
-    auto color=AT1_VK_COLOR_TARGET_STATE_INIT;
+    auto color=At1VkColorTargetState{};
     color.format=integer ? At1VkTextureFormat_R32Uint : At1VkTextureFormat_RGBA8Unorm;
-    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+    auto fragment=At1VkFragmentState{};
     fragment.module=fs;fragment.entryPoint=text("blend");fragment.targetCount=1;fragment.targets=&color;
-    auto pd=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    auto pd=At1VkRenderPipelineDescriptor{};
     pd.layout=layout.value;pd.vertex.module=vs;pd.vertex.entryPoint=text("vertex");pd.fragment=&fragment;
     const auto matching=color.format;
     color.format=integer ? At1VkTextureFormat_RGBA8Unorm : At1VkTextureFormat_R32Uint;
@@ -107,13 +108,13 @@ void ordered_color_attachment(bool integer) {
     color.format=matching;
     const auto pipeline=at1VkDeviceCreateRenderPipeline(device,&pd);assert(pipeline);
     const auto target=texture(color.format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_InputAttachment|
-        At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc);
-    auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.binding=0;entry.textureView=target;
-    auto gd=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;gd.layout=layout.groups[0];gd.entryCount=1;gd.entries=&entry;
+        At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferSrc);
+    auto entry=At1VkDescriptorSetEntry{};entry.binding=0;entry.textureView=target;
+    auto gd=At1VkDescriptorSetDescriptor{};gd.layout=layout.groups[0];gd.entryCount=1;gd.entries=&entry;
     const auto group=at1VkDeviceCreateDescriptorSet(device,&gd);assert(group);
-    auto attachment=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;attachment.view=target;
+    auto attachment=At1VkRenderPassColorAttachment{};attachment.view=target;
     attachment.loadOp=At1VkLoadOp_Clear;attachment.storeOp=At1VkStoreOp_Store;
-    auto pass_desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;pass_desc.colorAttachmentCount=1;pass_desc.colorAttachments=&attachment;
+    auto pass_desc=At1VkRenderPassDescriptor{};pass_desc.colorAttachmentCount=1;pass_desc.colorAttachments=&attachment;
     const auto encoder=at1VkBeginEncoding(device);
     const auto pass=at1VkEncoderBeginColorInputPass(encoder,&pass_desc);assert(pass);
     at1VkRenderPassSetPipeline(pass,pipeline);at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
@@ -134,11 +135,11 @@ void ordered_color_attachment(bool integer) {
 }
 
 void whole_mip_chain(){
-    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto desc=At1VkTextureDescriptor{};
     desc.size={9,5,1};
     desc.mipLevelCount=3;
     desc.format=At1VkTextureFormat_RGBA8Unorm;
-    desc.usage=At1VkTextureUsage_CopyDst|At1VkTextureUsage_CopySrc;
+    desc.usage=At1VkTextureUsage_TransferDst|At1VkTextureUsage_TransferSrc;
     const auto target=at1VkDeviceCreateTexture(device,&desc);assert(target);
 
     std::array<std::uint32_t,45> base{};
@@ -152,21 +153,21 @@ void whole_mip_chain(){
         mips[level]={words.data(),words.size()};
     }
     // A prior queued write ensures the chain also works at a nonzero arena offset.
-    auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=target;
-    const auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-    const At1VkExtent3D first{9,5,1};
+    auto src=At1VkImageSlice{};src.texture=target;
+    const auto layout=At1VkBufferPitch{};
+    const At1VkImageSize first{9,5,1};
     std::array<std::uint32_t,45> wrong{};
     at1VkUploadTexture(device,&src,wrong.data(),sizeof(wrong),&layout,&first);
     assert(at1VkUploadRgba8MipChain(device,target,static_cast<std::uint32_t>(mips.size()),mips.data()));
 
     const auto encoder=at1VkBeginEncoding(device);assert(encoder);
     constexpr std::size_t stride=2048, bytes=stride*3;
-    const auto read=buffer(bytes,At1VkBufferUsage_CopyDst,nullptr,At1VkMemory_Readback);
-    auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=read;
+    const auto read=buffer(bytes,At1VkBufferUsage_TransferDst,nullptr,At1VkMemory_Readback);
+    auto dst=At1VkBufferSlice{};dst.buffer=read;
     for(unsigned level=0;level<mips.size();++level) {
-        const At1VkExtent3D size{9u>>level,5u>>level,1};
+        const At1VkImageSize size{9u>>level,5u>>level,1};
         src.mipLevel=level;
-        dst.layout={stride*level,pitch,size.height};
+        dst.layout={stride*level,pitch/4,size.height};
         at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&size);
     }
     const auto commands=at1VkEncoderFinish(encoder);assert(commands);
@@ -193,16 +194,16 @@ At1VkBuffer vertices(){
 void color_output(bool dual,unsigned vertex_slot=0){
     auto module=shader(dual);auto render=pipeline(module,dual,0,false,vertex_slot);at1VkShaderModuleRelease(module);
     auto group=binding({1,0,0,1});auto vertex=vertices();
-    auto target=texture(At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    auto target=texture(At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc);
     auto view=at1VkTextureAddRef(target);assert(view);
     auto encoder=at1VkBeginEncoding(device);
-    auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;color.clearValue={0,0,1,1};
-    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;
+    auto color=At1VkRenderPassColorAttachment{};color.view=view;color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;color.clearValue={0,0,1,1};
+    auto desc=At1VkRenderPassDescriptor{};desc.colorAttachmentCount=1;desc.colorAttachments=&color;
     auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);assert(pass);
     at1VkRenderPassSetPipeline(pass,render);at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
     // Slot 1 leaves slot 0 entirely unbound: an unused layout must not collapse
     // the authored slot numbers or require a dummy GPU buffer.
-    at1VkRenderPassSetVertexBuffer(pass,vertex_slot,vertex,0,AT1_VK_WHOLE_SIZE);at1VkRenderPassDraw(pass,3,1,3,5);
+    at1VkRenderPassSetVertexBuffer(pass,vertex_slot,vertex,0,UINT64_MAX);at1VkRenderPassDraw(pass,3,1,3,5);
     at1VkRenderPassEnd(pass);
     // Commands retain every referenced object after public handles disappear.
     at1VkRenderPipelineRelease(render);at1VkDescriptorSetRelease(group);at1VkBufferRelease(vertex);at1VkTextureRelease(view);
@@ -214,16 +215,16 @@ void color_output(bool dual,unsigned vertex_slot=0){
 void blend_default(){
     auto module=shader(false);auto render=pipeline(module,false,0,true);at1VkShaderModuleRelease(module);
     auto group=binding({1,0,0,1});auto vertex=vertices();
-    auto target=texture(At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    auto target=texture(At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc);
     auto view=at1VkTextureAddRef(target);assert(view);
     auto encoder=at1VkBeginEncoding(device);
-    auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;color.clearValue={0,0,1,1};
-    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;
+    auto color=At1VkRenderPassColorAttachment{};color.view=view;color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;color.clearValue={0,0,1,1};
+    auto desc=At1VkRenderPassDescriptor{};desc.colorAttachmentCount=1;desc.colorAttachments=&color;
     for(unsigned index=0;index<2;++index){
         auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);assert(pass);
         at1VkRenderPassSetPipeline(pass,render);at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
-        if(index==0){const At1VkColor constant{1,1,1,1};at1VkRenderPassSetBlendConstant(pass,&constant);}
-        at1VkRenderPassSetVertexBuffer(pass,0,vertex,0,AT1_VK_WHOLE_SIZE);at1VkRenderPassDraw(pass,3,1,3,5);
+        if(index==0){const At1VkClearColor constant{1,1,1,1};at1VkRenderPassSetBlendConstant(pass,&constant);}
+        at1VkRenderPassSetVertexBuffer(pass,0,vertex,0,UINT64_MAX);at1VkRenderPassDraw(pass,3,1,3,5);
         at1VkRenderPassEnd(pass);
     }
     at1VkRenderPipelineRelease(render);at1VkDescriptorSetRelease(group);at1VkBufferRelease(vertex);at1VkTextureRelease(view);
@@ -233,13 +234,13 @@ void blend_default(){
 void prepared_pair_output(){
     auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_FixturePreparedPair);assert(module);
     auto render=pipeline(module,false);at1VkShaderModuleRelease(module);auto vertex=vertices();
-    auto target=texture(At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    auto target=texture(At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc);
     auto view=at1VkTextureAddRef(target);assert(view);
     auto encoder=at1VkBeginEncoding(device);
-    auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;color.clearValue={0,0,1,1};
-    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;
+    auto color=At1VkRenderPassColorAttachment{};color.view=view;color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;color.clearValue={0,0,1,1};
+    auto desc=At1VkRenderPassDescriptor{};desc.colorAttachmentCount=1;desc.colorAttachments=&color;
     auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);assert(pass);
-    at1VkRenderPassSetPipeline(pass,render);at1VkRenderPassSetVertexBuffer(pass,0,vertex,0,AT1_VK_WHOLE_SIZE);at1VkRenderPassDraw(pass,3,1,3,5);
+    at1VkRenderPassSetPipeline(pass,render);at1VkRenderPassSetVertexBuffer(pass,0,vertex,0,UINT64_MAX);at1VkRenderPassDraw(pass,3,1,3,5);
     at1VkRenderPassEnd(pass);
     at1VkRenderPipelineRelease(render);at1VkBufferRelease(vertex);at1VkTextureRelease(view);
     const Pixel red{255,0,0,255};for(auto pixel:readback(encoder,target))assert(pixel==red);
@@ -248,9 +249,9 @@ void prepared_pair_output(){
 void stage_reuse_output(bool native_raster) {
     const auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_FixtureStageReuse);assert(module);
     // The same code can be used with an extra, unused descriptor set.
-    auto group_desc = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+    auto group_desc = At1VkDescriptorSetLayoutDescriptor{};
     const auto group = at1VkDeviceCreateDescriptorSetLayout(device, &group_desc);assert(group);
-    auto layout_desc = AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    auto layout_desc = At1VkPipelineLayoutDescriptor{};
     layout_desc.descriptorSetLayoutCount = 1;layout_desc.descriptorSetLayouts = &group;
     if (native_raster) layout_desc.pushConstantBytes = AT1_VK_RASTER_PARAMETER_WORDS * sizeof(std::uint32_t);
     const auto layout = at1VkDeviceCreatePipelineLayout(device, &layout_desc);assert(layout);
@@ -275,11 +276,11 @@ void stage_reuse_output(bool native_raster) {
     std::array<At1VkRenderPipeline, variants.size()> pipelines{};
     for (unsigned i = 0; i < variants.size(); ++i) {
         const auto &variant = variants[i];
-        auto target = AT1_VK_COLOR_TARGET_STATE_INIT;target.format = At1VkTextureFormat_RGBA8Unorm;
-        auto fragment = AT1_VK_FRAGMENT_STATE_INIT;
+        auto target = At1VkColorTargetState{};target.format = At1VkTextureFormat_RGBA8Unorm;
+        auto fragment = At1VkFragmentState{};
         fragment.module=module;fragment.entryPoint=text(std::strcmp(variant.entry,"blue")==0?"blue":variant.fragment!=0?"fs_1":"fs_0");
         fragment.targetCount = 1;fragment.targets = &target;
-        auto desc = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        auto desc = At1VkRenderPipelineDescriptor{};
         desc.vertex.module=module;desc.vertex.entryPoint=text(variant.vertex!=0?"vs_1":"vs_0");desc.fragment=&fragment;
         desc.layout = layout;
         desc.nativeRaster = native_raster;
@@ -290,12 +291,12 @@ void stage_reuse_output(bool native_raster) {
     at1VkShaderModuleRelease(module);
     at1VkPipelineLayoutRelease(layout);at1VkDescriptorSetLayoutRelease(group);
     for (unsigned i = 0; i < pipelines.size(); ++i) {
-        const auto target = texture(At1VkTextureFormat_RGBA8Unorm, At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc);
+        const auto target = texture(At1VkTextureFormat_RGBA8Unorm, At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TransferSrc);
         const auto view = at1VkTextureAddRef(target);assert(view);
         const auto encoder = at1VkBeginEncoding(device);assert(encoder);
-        auto color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        auto color = At1VkRenderPassColorAttachment{};
         color.view = view;color.loadOp = At1VkLoadOp_Clear;color.storeOp = At1VkStoreOp_Store;color.clearValue = {1,1,1,1};
-        auto pass_desc = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        auto pass_desc = At1VkRenderPassDescriptor{};
         pass_desc.colorAttachmentCount = 1;pass_desc.colorAttachments = &color;
         const auto pass = at1VkEncoderBeginRenderPass(encoder, &pass_desc);assert(pass);
         at1VkRenderPassSetPipeline(pass, pipelines[i]);at1VkRenderPassDraw(pass, 3, 1, 0, 0);
@@ -309,21 +310,21 @@ void stage_reuse_output(bool native_raster) {
 void stencil_output(bool default_reference=false){
     auto module=shader(false);auto write=pipeline(module,false,1), test=pipeline(module,false,2);at1VkShaderModuleRelease(module);
     auto group=binding({0,1,0,1}), checked=binding({0,1,0,1});auto vertex=vertices();
-    auto target=texture(At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
-    auto depth=texture(At1VkTextureFormat_Depth24PlusStencil8,At1VkTextureUsage_DepthStencilAttachment);
+    auto target=texture(At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc);
+    auto depth=texture(At1VkTextureFormat_D32FloatS8Uint,At1VkTextureUsage_DepthStencilAttachment);
     auto view=at1VkTextureAddRef(target), depth_view=at1VkTextureAddRef(depth);assert(view&&depth_view);
     auto encoder=at1VkBeginEncoding(device);
-    auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;color.clearValue={0,0,1,1};
-    auto ds=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;ds.view=depth_view;ds.depthLoadOp=At1VkLoadOp_Clear;ds.depthStoreOp=At1VkStoreOp_Store;ds.depthClearValue=1;ds.stencilLoadOp=At1VkLoadOp_Clear;ds.stencilStoreOp=At1VkStoreOp_Store;
-    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;desc.depthStencilAttachment=&ds;
+    auto color=At1VkRenderPassColorAttachment{};color.view=view;color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;color.clearValue={0,0,1,1};
+    auto ds=At1VkRenderPassDepthStencilAttachment{};ds.view=depth_view;ds.depthLoadOp=At1VkLoadOp_Clear;ds.depthStoreOp=At1VkStoreOp_Store;ds.depthClearValue=1;ds.stencilLoadOp=At1VkLoadOp_Clear;ds.stencilStoreOp=At1VkStoreOp_Store;
+    auto desc=At1VkRenderPassDescriptor{};desc.colorAttachmentCount=1;desc.colorAttachments=&color;desc.depthStencilAttachment=&ds;
     auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);assert(pass);
     at1VkRenderPassSetPipeline(pass,write);at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);at1VkRenderPassSetStencilReference(pass,3);
-    at1VkRenderPassSetScissorRect(pass,0,0,width/2,height);at1VkRenderPassSetVertexBuffer(pass,0,vertex,0,AT1_VK_WHOLE_SIZE);at1VkRenderPassDraw(pass,3,1,3,5);
+    at1VkRenderPassSetScissorRect(pass,0,0,width/2,height);at1VkRenderPassSetVertexBuffer(pass,0,vertex,0,UINT64_MAX);at1VkRenderPassDraw(pass,3,1,3,5);
     if(default_reference){
         at1VkRenderPassEnd(pass);
         color.loadOp=At1VkLoadOp_Load;ds.depthLoadOp=At1VkLoadOp_Load;ds.stencilLoadOp=At1VkLoadOp_Load;
         pass=at1VkEncoderBeginRenderPass(encoder,&desc);assert(pass);
-        at1VkRenderPassSetVertexBuffer(pass,0,vertex,0,AT1_VK_WHOLE_SIZE);
+        at1VkRenderPassSetVertexBuffer(pass,0,vertex,0,UINT64_MAX);
     }
     at1VkRenderPassSetPipeline(pass,test);at1VkRenderPassSetDescriptorSet(pass,0,checked,0,nullptr);at1VkRenderPassSetScissorRect(pass,0,0,width,height);at1VkRenderPassDraw(pass,3,1,3,5);
     at1VkRenderPassEnd(pass);
@@ -338,43 +339,43 @@ void stencil_output(bool default_reference=false){
 // attachments; the masked integer output deliberately differs from its seed.
 void integer_mask_after_depth(bool authored) {
     auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_FixtureMrtDepth);assert(module);
-    At1VkColorTargetState targets[]{AT1_VK_COLOR_TARGET_STATE_INIT,AT1_VK_COLOR_TARGET_STATE_INIT};
+    At1VkColorTargetState targets[]{At1VkColorTargetState{},At1VkColorTargetState{}};
     targets[0].format=At1VkTextureFormat_RGBA8Unorm;
-    targets[1].format=At1VkTextureFormat_R32Uint;targets[1].writeMask=At1VkColorWriteMask_None;
-    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;fragment.module=module;fragment.entryPoint=text("color");
+    targets[1].format=At1VkTextureFormat_R32Uint;targets[1].blend.colorWriteMask=At1VkColorWriteMask_None;
+    auto fragment=At1VkFragmentState{};fragment.module=module;fragment.entryPoint=text("color");
     fragment.targetCount=2;fragment.targets=targets;
-    auto z=AT1_VK_DEPTH_STENCIL_STATE_INIT;z.format=At1VkTextureFormat_Depth32Float;
-    z.depthCompare=At1VkCompareFunction_Always;z.depthWriteEnabled=AT1_VK_FALSE;
-    auto pipeline_desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    auto z=At1VkDepthStencilState{};z.format=At1VkTextureFormat_D32Float;
+    z.depthCompare=At1VkCompareFunction_Always;z.depthWriteEnabled=0u;
+    auto pipeline_desc=At1VkRenderPipelineDescriptor{};
     pipeline_desc.vertex.module=module;pipeline_desc.vertex.entryPoint=text("vertex");
     pipeline_desc.fragment=&fragment;pipeline_desc.depthStencil=&z;
     const vulkan_test::NativePipelineLayout layout(device,{});pipeline_desc.layout=layout.value;
     auto color_pipeline=at1VkDeviceCreateRenderPipeline(device,&pipeline_desc);assert(color_pipeline);
     fragment.entryPoint=text("depth");fragment.targetCount=0;fragment.targets=nullptr;
-    z.depthWriteEnabled=AT1_VK_TRUE;
+    z.depthWriteEnabled=1u;
     auto depth_pipeline=at1VkDeviceCreateRenderPipeline(device,&pipeline_desc);assert(depth_pipeline);
     at1VkShaderModuleRelease(module);
 
-    constexpr auto usage=At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst;
+    constexpr auto usage=At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst;
     auto color=texture(At1VkTextureFormat_RGBA8Unorm,usage|At1VkTextureUsage_ColorAttachment);
     auto integer=texture(At1VkTextureFormat_R32Uint,usage|At1VkTextureUsage_ColorAttachment);
-    auto depth=texture(At1VkTextureFormat_Depth32Float,usage|At1VkTextureUsage_DepthStencilAttachment);
+    auto depth=texture(At1VkTextureFormat_D32Float,usage|At1VkTextureUsage_DepthStencilAttachment);
     auto color_view=at1VkTextureAddRef(color),integer_view=at1VkTextureAddRef(integer);
     auto depth_view=at1VkTextureAddRef(depth);assert(color_view&&integer_view&&depth_view);
     std::array<unsigned,width*height> raw;raw.fill(0x200000u);
-    auto destination=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;destination.texture=integer;
-    auto rows=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;rows.bytesPerRow=width*4;rows.rowsPerImage=height;
-    const At1VkExtent3D extent{width,height,1};
+    auto destination=At1VkImageSlice{};destination.texture=integer;
+    auto rows=At1VkBufferPitch{};rows.rowLength=width;rows.imageHeight=height;
+    const At1VkImageSize extent{width,height,1};
     at1VkUploadTexture(device,&destination,raw.data(),sizeof(raw),&rows,&extent);
 
     auto encoder=at1VkBeginEncoding(device);
-    At1VkRenderPassColorAttachment colors[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+    At1VkRenderPassColorAttachment colors[]{At1VkRenderPassColorAttachment{},At1VkRenderPassColorAttachment{}};
     colors[0].view=color_view;colors[1].view=integer_view;
     for(auto &attachment:colors){attachment.loadOp=At1VkLoadOp_Load;attachment.storeOp=At1VkStoreOp_Store;}
-    auto depth_attachment=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;depth_attachment.view=depth_view;
+    auto depth_attachment=At1VkRenderPassDepthStencilAttachment{};depth_attachment.view=depth_view;
     depth_attachment.depthLoadOp=At1VkLoadOp_Clear;depth_attachment.depthStoreOp=At1VkStoreOp_Store;
     depth_attachment.depthClearValue=.125f;
-    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=2;desc.colorAttachments=colors;
+    auto desc=At1VkRenderPassDescriptor{};desc.colorAttachmentCount=2;desc.colorAttachments=colors;
     desc.depthStencilAttachment=&depth_attachment;
     auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);assert(pass);
     at1VkRenderPassSetScissorRect(pass,0,0,width/2,height);
@@ -413,13 +414,13 @@ void submit(At1VkEncoder encoder) {
 }
 
 void color_pass(At1VkEncoder encoder, At1VkTexture target, At1VkLoadOp load,
-                At1VkStoreOp store, At1VkColor value = {}) {
-    auto color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+                At1VkStoreOp store, At1VkClearColor value = {}) {
+    auto color = At1VkRenderPassColorAttachment{};
     color.view = target;
     color.loadOp = load;
     color.storeOp = store;
     color.clearValue = value;
-    auto desc = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto desc = At1VkRenderPassDescriptor{};
     desc.colorAttachmentCount = 1;
     desc.colorAttachments = &color;
     auto pass = at1VkEncoderBeginRenderPass(encoder, &desc);
@@ -428,21 +429,23 @@ void color_pass(At1VkEncoder encoder, At1VkTexture target, At1VkLoadOp load,
 }
 
 void integer_clear_output(At1VkTextureFormat format, unsigned channels) {
-    auto target = texture(format, At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc);
+    auto target = texture(format, At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TransferSrc);
     auto view = at1VkTextureAddRef(target);
     assert(view);
     auto encoder = at1VkBeginEncoding(device);
     constexpr std::array<std::uint32_t, 4> expected{17, 29, 43, 61};
-    color_pass(encoder, view, At1VkLoadOp_Clear, At1VkStoreOp_Store, {17, 29, 43, 61});
+    At1VkClearColor clear{};
+    for (unsigned i = 0; i < expected.size(); ++i) clear.uint32[i] = expected[i];
+    color_pass(encoder, view, At1VkLoadOp_Clear, At1VkStoreOp_Store, clear);
     at1VkTextureRelease(view);
-    auto read = buffer(pitch * height, At1VkBufferUsage_CopyDst,nullptr,At1VkMemory_Readback);
-    auto src = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+    auto read = buffer(pitch * height, At1VkBufferUsage_TransferDst,nullptr,At1VkMemory_Readback);
+    auto src = At1VkImageSlice{};
     src.texture = target;
-    auto dst = AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
+    auto dst = At1VkBufferSlice{};
     dst.buffer = read;
-    dst.layout.bytesPerRow = pitch;
-    dst.layout.rowsPerImage = height;
-    const At1VkExtent3D extent{width, height, 1};
+    dst.layout.rowLength = pitch / (channels * sizeof(std::uint32_t));
+    dst.layout.imageHeight = height;
+    const At1VkImageSize extent{width, height, 1};
     at1VkEncoderCopyTextureToBuffer(encoder, &src, &dst, &extent);
     submit(encoder);
     at1VkTextureRelease(target);
@@ -466,16 +469,16 @@ void integer_clear_output(At1VkTextureFormat format, unsigned channels) {
 }
 
 void partial_depth_clear(bool separate_encoders) {
-    auto depth = texture(At1VkTextureFormat_Depth32Float,
-                         At1VkTextureUsage_DepthStencilAttachment | At1VkTextureUsage_CopySrc);
+    auto depth = texture(At1VkTextureFormat_D32Float,
+                         At1VkTextureUsage_DepthStencilAttachment | At1VkTextureUsage_TransferSrc);
     auto depth_view = at1VkTextureAddRef(depth);
     assert(depth_view);
-    auto ds = AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    auto ds = At1VkRenderPassDepthStencilAttachment{};
     ds.view = depth_view;
     ds.depthLoadOp = At1VkLoadOp_Clear;
     ds.depthStoreOp = At1VkStoreOp_Store;
     ds.depthClearValue = .75f;
-    auto desc = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto desc = At1VkRenderPassDescriptor{};
     desc.depthStencilAttachment = &ds;
     auto encoder = at1VkBeginEncoding(device);
     auto pass = at1VkEncoderBeginRenderPass(encoder, &desc);
@@ -488,7 +491,7 @@ void partial_depth_clear(bool separate_encoders) {
 
     // The smaller color attachment restricts the render area. A depth clear
     // now overwrites only this rectangle; stored texels outside it remain unchanged.
-    auto small_desc = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto small_desc = At1VkTextureDescriptor{};
     small_desc.size = {width / 2, height / 2, 1};
     small_desc.format = At1VkTextureFormat_RGBA8Unorm;
     small_desc.usage = At1VkTextureUsage_ColorAttachment;
@@ -496,7 +499,7 @@ void partial_depth_clear(bool separate_encoders) {
     assert(small);
     auto small_view = at1VkTextureAddRef(small);
     assert(small_view);
-    auto color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    auto color = At1VkRenderPassColorAttachment{};
     color.view = small_view;
     color.loadOp = At1VkLoadOp_Clear;
     color.storeOp = At1VkStoreOp_Store;
@@ -531,27 +534,27 @@ void sampled_readonly_depth(bool separate_encoders) {
     const auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_FixtureUnusedBinding);assert(module);
     const vulkan_test::NativePipelineLayout layout(device,{{
         vulkan_test::binding(0,At1VkDescriptor_SampledImage,At1VkShaderStage_Fragment)}});
-    auto color_target=AT1_VK_COLOR_TARGET_STATE_INIT;color_target.format=At1VkTextureFormat_RGBA8Unorm;
-    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;fragment.module=module;fragment.entryPoint=text("depth_fs");
+    auto color_target=At1VkColorTargetState{};color_target.format=At1VkTextureFormat_RGBA8Unorm;
+    auto fragment=At1VkFragmentState{};fragment.module=module;fragment.entryPoint=text("depth_fs");
     fragment.targetCount=1;fragment.targets=&color_target;
-    auto depth_state=AT1_VK_DEPTH_STENCIL_STATE_INIT;depth_state.format=At1VkTextureFormat_Depth32Float;
-    depth_state.depthWriteEnabled=AT1_VK_FALSE;depth_state.depthCompare=At1VkCompareFunction_GreaterEqual;
-    auto pipeline_desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;pipeline_desc.layout=layout.value;
+    auto depth_state=At1VkDepthStencilState{};depth_state.format=At1VkTextureFormat_D32Float;
+    depth_state.depthWriteEnabled=0u;depth_state.depthCompare=At1VkCompareFunction_GreaterEqual;
+    auto pipeline_desc=At1VkRenderPipelineDescriptor{};pipeline_desc.layout=layout.value;
     pipeline_desc.vertex.module=module;pipeline_desc.vertex.entryPoint=text("depth_vs");
     pipeline_desc.fragment=&fragment;pipeline_desc.depthStencil=&depth_state;
     const auto render=at1VkDeviceCreateRenderPipeline(device,&pipeline_desc);assert(render);
-    const auto depth=texture(At1VkTextureFormat_Depth32Float,
-        At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc);
+    const auto depth=texture(At1VkTextureFormat_D32Float,
+        At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferSrc);
     const auto target=texture(At1VkTextureFormat_RGBA8Unorm,
-        At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
-    auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.textureView=depth;
-    auto group_desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;group_desc.layout=layout.groups[0];
+        At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc);
+    auto entry=At1VkDescriptorSetEntry{};entry.textureView=depth;
+    auto group_desc=At1VkDescriptorSetDescriptor{};group_desc.layout=layout.groups[0];
     group_desc.entryCount=1;group_desc.entries=&entry;
     const auto group=at1VkDeviceCreateDescriptorSet(device,&group_desc);assert(group);
     auto encoder=at1VkBeginEncoding(device);
-    auto ds=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;ds.view=depth;
+    auto ds=At1VkRenderPassDepthStencilAttachment{};ds.view=depth;
     ds.depthLoadOp=At1VkLoadOp_Clear;ds.depthStoreOp=At1VkStoreOp_Store;ds.depthClearValue=.75f;
-    auto pass_desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;pass_desc.depthStencilAttachment=&ds;
+    auto pass_desc=At1VkRenderPassDescriptor{};pass_desc.depthStencilAttachment=&ds;
     auto pass=at1VkEncoderBeginRenderPass(encoder,&pass_desc);assert(pass);at1VkRenderPassEnd(pass);
     ds.depthClearValue=.25f;pass_desc.renderArea[2]=3;pass_desc.renderArea[3]=height;
     pass=at1VkEncoderBeginRenderPass(encoder,&pass_desc);assert(pass);at1VkRenderPassEnd(pass);
@@ -559,11 +562,11 @@ void sampled_readonly_depth(bool separate_encoders) {
     pass=at1VkEncoderBeginRenderPass(encoder,&pass_desc);assert(pass);at1VkRenderPassEnd(pass);
     if(separate_encoders) {submit(encoder);encoder=at1VkBeginEncoding(device);}
 
-    auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=target;
+    auto color=At1VkRenderPassColorAttachment{};color.view=target;
     color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;color.clearValue={0,0,1,1};
     pass_desc.colorAttachmentCount=1;pass_desc.colorAttachments=&color;
     pass_desc.renderArea[0]=0;pass_desc.renderArea[2]=width;
-    ds.depthLoadOp=At1VkLoadOp_Load;ds.depthReadOnly=AT1_VK_TRUE;
+    ds.depthLoadOp=At1VkLoadOp_Load;ds.depthReadOnly=1u;
     pass=at1VkEncoderBeginRenderPass(encoder,&pass_desc);assert(pass);
     at1VkRenderPassSetPipeline(pass,render);at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
     at1VkRenderPassDraw(pass,3,1,0,0);at1VkRenderPassEnd(pass);
@@ -583,21 +586,21 @@ void attachmentless_ordered_color(bool separate_encoders) {
     const auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_FixtureUnusedBinding);assert(module);
     const vulkan_test::NativePipelineLayout layout(device,{{
         vulkan_test::binding(0,At1VkDescriptor_StorageImage,At1VkShaderStage_Fragment)}});
-    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;fragment.module=module;fragment.entryPoint=text("storage_fs");
-    auto pd=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;pd.layout=layout.value;
+    auto fragment=At1VkFragmentState{};fragment.module=module;fragment.entryPoint=text("storage_fs");
+    auto pd=At1VkRenderPipelineDescriptor{};pd.layout=layout.value;
     pd.vertex.module=module;pd.vertex.entryPoint=text("vs");pd.fragment=&fragment;
     const auto render=at1VkDeviceCreateRenderPipeline(device,&pd);assert(render);
     const auto target=texture(At1VkTextureFormat_RGBA8Unorm,
-        At1VkTextureUsage_StorageBinding|At1VkTextureUsage_CopyDst|At1VkTextureUsage_CopySrc);
+        At1VkTextureUsage_Storage|At1VkTextureUsage_TransferDst|At1VkTextureUsage_TransferSrc);
     std::array<std::uint32_t,width*height> initial;
     initial.fill(0x4d1e140au);
     const At1VkRgba8MipData mip{initial.data(),initial.size()};
     assert(at1VkUploadRgba8MipChain(device,target,1,&mip));
-    auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.textureView=target;
-    auto gd=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;gd.layout=layout.groups[0];gd.entryCount=1;gd.entries=&entry;
+    auto entry=At1VkDescriptorSetEntry{};entry.textureView=target;
+    auto gd=At1VkDescriptorSetDescriptor{};gd.layout=layout.groups[0];gd.entryCount=1;gd.entries=&entry;
     const auto group=at1VkDeviceCreateDescriptorSet(device,&gd);assert(group);
     auto encoder=separate_encoders ? at1VkBeginDeferredEncoding(device) : at1VkBeginEncoding(device);
-    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.orderedColor=target;
+    auto desc=At1VkRenderPassDescriptor{};desc.orderedColor=target;
     desc.renderArea[0]=2;desc.renderArea[1]=1;desc.renderArea[2]=4;desc.renderArea[3]=2;
     const auto draw=[&](const At1VkRenderDrawState *state=nullptr) {
         const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);assert(pass);
@@ -635,10 +638,10 @@ void attachmentless_ordered_color(bool separate_encoders) {
 
 void discard_output(bool separate_encoders) {
     auto target = texture(At1VkTextureFormat_RGBA8Unorm,
-                          At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc);
+                          At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TransferSrc);
     auto view = at1VkTextureAddRef(target);
     auto encoder = at1VkBeginEncoding(device);
-    color_pass(encoder, view, At1VkLoadOp_Clear, At1VkStoreOp_Discard, {1, 0, 0, 1});
+    color_pass(encoder, view, At1VkLoadOp_Clear, At1VkStoreOp_DontCare, {1, 0, 0, 1});
     if (separate_encoders) {
         submit(encoder);
         encoder = at1VkBeginEncoding(device);
@@ -653,7 +656,7 @@ void discard_output(bool separate_encoders) {
 
 void aliased_attachments() {
     auto target = texture(At1VkTextureFormat_RGBA8Unorm,
-                          At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc);
+                          At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TransferSrc);
     auto first = at1VkTextureAddRef(target);
     auto second = at1VkTextureAddRef(target);
     assert(first && second);
@@ -662,7 +665,7 @@ void aliased_attachments() {
     submit(encoder);
 
     std::array<At1VkRenderPassColorAttachment, 2> colors{
-        AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT, AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+        At1VkRenderPassColorAttachment{}, At1VkRenderPassColorAttachment{}};
     colors[0].view = first;
     colors[1].view = second;
     for (auto &color : colors) {
@@ -670,7 +673,7 @@ void aliased_attachments() {
         color.storeOp = At1VkStoreOp_Store;
         color.clearValue = {0, 1, 0, 1};
     }
-    auto desc = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto desc = At1VkRenderPassDescriptor{};
     desc.colorAttachmentCount = colors.size();
     desc.colorAttachments = colors.data();
     encoder = at1VkBeginEncoding(device);
@@ -689,25 +692,25 @@ void aliased_attachments() {
 void dynamic_binding_lifetime() {
     auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_FixtureDynamicTint);
     assert(module);
-    auto binding = AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+    auto binding = At1VkDescriptorSetLayoutEntry{};
     binding.visibility = At1VkShaderStage_Fragment;
     binding.type = At1VkDescriptor_DynamicUniformBuffer;
-    auto bindings_desc = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+    auto bindings_desc = At1VkDescriptorSetLayoutDescriptor{};
     bindings_desc.entryCount = 1;
     bindings_desc.entries = &binding;
     auto bindings = at1VkDeviceCreateDescriptorSetLayout(device, &bindings_desc);
     assert(bindings);
-    auto layout_desc = AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    auto layout_desc = At1VkPipelineLayoutDescriptor{};
     layout_desc.descriptorSetLayoutCount = 1;
     layout_desc.descriptorSetLayouts = &bindings;
-    auto color_target = AT1_VK_COLOR_TARGET_STATE_INIT;
+    auto color_target = At1VkColorTargetState{};
     color_target.format = At1VkTextureFormat_RGBA8Unorm;
-    auto fragment = AT1_VK_FRAGMENT_STATE_INIT;
+    auto fragment = At1VkFragmentState{};
     fragment.module = module;
     fragment.entryPoint = text("fs");
     fragment.targetCount = 1;
     fragment.targets = &color_target;
-    auto pipeline_desc = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    auto pipeline_desc = At1VkRenderPipelineDescriptor{};
     pipeline_desc.vertex.module = module;
     pipeline_desc.vertex.entryPoint = text("vs");
     pipeline_desc.fragment = &fragment;
@@ -723,7 +726,7 @@ void dynamic_binding_lifetime() {
     }
     at1VkShaderModuleRelease(module);
 
-    auto limits = AT1_VK_LIMITS_INIT;
+    auto limits = At1VkLimits{};
     assert(at1VkDeviceGetLimits(device, &limits) == At1VkStatus_Success);
     const std::uint32_t stride = limits.minUniformBufferOffsetAlignment;
     assert(stride >= 4 * sizeof(float));
@@ -737,11 +740,11 @@ void dynamic_binding_lifetime() {
     auto uniform = buffer(bytes.size(), At1VkBufferUsage_Uniform, bytes.data());
     std::array<At1VkDescriptorSet, 2> groups{};
     for (unsigned i = 0; i < groups.size(); ++i) {
-        auto entry = AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+        auto entry = At1VkDescriptorSetEntry{};
         entry.buffer = uniform;
         entry.offset = i * 4 * stride;
         entry.size = sizeof(palette[0]);
-        auto desc = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        auto desc = At1VkDescriptorSetDescriptor{};
         desc.layout = bindings;
         desc.entryCount = 1;
         desc.entries = &entry;
@@ -751,15 +754,15 @@ void dynamic_binding_lifetime() {
     at1VkBufferRelease(uniform);
     at1VkDescriptorSetLayoutRelease(bindings);
     auto target = texture(At1VkTextureFormat_RGBA8Unorm,
-                         At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc);
+                         At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TransferSrc);
     auto view = at1VkTextureAddRef(target);
     assert(view);
     auto encoder = at1VkBeginEncoding(device);
-    auto color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    auto color = At1VkRenderPassColorAttachment{};
     color.view = view;
     color.loadOp = At1VkLoadOp_Clear;
     color.storeOp = At1VkStoreOp_Store;
-    auto pass_desc = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto pass_desc = At1VkRenderPassDescriptor{};
     pass_desc.colorAttachmentCount = 1;
     pass_desc.colorAttachments = &color;
     auto pass = at1VkEncoderBeginRenderPass(encoder, &pass_desc);
@@ -800,31 +803,31 @@ void unused_attachment_binding() {
     assert(module);
 
     std::array<At1VkDescriptorSetLayoutEntry, 2> slots{
-        AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
+        At1VkDescriptorSetLayoutEntry{}, At1VkDescriptorSetLayoutEntry{}};
     for (unsigned i = 0; i < slots.size(); ++i) {
         slots[i].binding = i;
         slots[i].visibility = At1VkShaderStage_Fragment;
         slots[i].type = At1VkDescriptor_SampledImage;
     }
-    auto bindings_desc = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+    auto bindings_desc = At1VkDescriptorSetLayoutDescriptor{};
     bindings_desc.entryCount = slots.size();
     bindings_desc.entries = slots.data();
     auto bindings = at1VkDeviceCreateDescriptorSetLayout(device, &bindings_desc);
     assert(bindings);
-    auto layout_desc = AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    auto layout_desc = At1VkPipelineLayoutDescriptor{};
     layout_desc.descriptorSetLayoutCount = 1;
     layout_desc.descriptorSetLayouts = &bindings;
     auto layout = at1VkDeviceCreatePipelineLayout(device, &layout_desc);
     assert(layout);
 
-    auto color_target = AT1_VK_COLOR_TARGET_STATE_INIT;
+    auto color_target = At1VkColorTargetState{};
     color_target.format = At1VkTextureFormat_RGBA8Unorm;
-    auto fragment = AT1_VK_FRAGMENT_STATE_INIT;
+    auto fragment = At1VkFragmentState{};
     fragment.module = module;
     fragment.entryPoint = text("used");
     fragment.targetCount = 1;
     fragment.targets = &color_target;
-    auto pipeline_desc = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    auto pipeline_desc = At1VkRenderPipelineDescriptor{};
     pipeline_desc.layout = layout;
     pipeline_desc.vertex.module = module;
     pipeline_desc.vertex.entryPoint = text("vs");
@@ -832,20 +835,20 @@ void unused_attachment_binding() {
     auto render = at1VkDeviceCreateRenderPipeline(device, &pipeline_desc);
     assert(render);
 
-    constexpr auto usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TextureBinding;
+    constexpr auto usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_Sampled;
     auto input = texture(At1VkTextureFormat_RGBA8Unorm, usage);
     auto second_input = texture(At1VkTextureFormat_RGBA8Unorm, usage);
-    auto target = texture(At1VkTextureFormat_RGBA8Unorm, usage | At1VkTextureUsage_CopySrc);
+    auto target = texture(At1VkTextureFormat_RGBA8Unorm, usage | At1VkTextureUsage_TransferSrc);
     auto input_view = at1VkTextureAddRef(input);
     auto second_view = at1VkTextureAddRef(second_input);
     auto target_view = at1VkTextureAddRef(target);
     assert(input_view && second_view && target_view);
-    std::array<At1VkDescriptorSetEntry, 2> entries{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+    std::array<At1VkDescriptorSetEntry, 2> entries{At1VkDescriptorSetEntry{}, At1VkDescriptorSetEntry{}};
     entries[0].binding = 0;
     entries[0].textureView = input_view;
     entries[1].binding = 1;
     entries[1].textureView = target_view;
-    auto group_desc = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+    auto group_desc = At1VkDescriptorSetDescriptor{};
     group_desc.layout = bindings;
     group_desc.entryCount = entries.size();
     group_desc.entries = entries.data();
@@ -860,12 +863,12 @@ void unused_attachment_binding() {
     auto encoder = at1VkBeginEncoding(device);
     color_pass(encoder, input_view, At1VkLoadOp_Clear, At1VkStoreOp_Store, {0, 1, 0, 1});
     color_pass(encoder, second_view, At1VkLoadOp_Clear, At1VkStoreOp_Store, {0, 0, 1, 1});
-    auto color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    auto color = At1VkRenderPassColorAttachment{};
     color.view = target_view;
     color.loadOp = At1VkLoadOp_Clear;
     color.storeOp = At1VkStoreOp_Store;
     color.clearValue = {1, 0, 0, 1};
-    auto pass_desc = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto pass_desc = At1VkRenderPassDescriptor{};
     pass_desc.colorAttachmentCount = 1;
     pass_desc.colorAttachments = &color;
     auto pass = at1VkEncoderBeginRenderPass(encoder, &pass_desc);
@@ -905,13 +908,13 @@ int main(int argc, char **argv){
     const bool cache_probe = (argc == 2 || argc == 3) && std::strcmp(argv[1], "vulkan-cache") == 0;
     assert(argc == 1 || cache_probe);
     auto instance=at1VkCreateInstance(nullptr);assert(instance);
-    auto desc=AT1_VK_DEVICE_DESCRIPTOR_INIT;
+    auto desc=At1VkDeviceDescriptor{};
     desc.preference = cache_probe ? At1VkDevicePreference_Software : At1VkDevicePreference_HighPerformance;
-    desc.uncapturedErrorCallbackInfo.callback=[](At1VkDevice ,At1VkErrorType,At1VkStringView message,void*){++errors;std::fprintf(stderr,"Vulkan error: %.*s\n",int(message.length),message.data);};
+    desc.uncapturedErrorCallbackInfo.callback=[](At1VkDevice ,At1VkErrorType,At1VkText message,void*){++errors;std::fprintf(stderr,"Vulkan error: %.*s\n",int(message.length),message.data);};
     device = at1VkCreateDevice(instance,&desc);assert(device);
     tint_layout.reset(new vulkan_test::NativePipelineLayout(device,{{
         vulkan_test::binding(3,At1VkDescriptor_UniformBuffer,At1VkShaderStage_Fragment)}}));
-    auto info = AT1_VK_DEVICE_INFO_INIT;
+    auto info = At1VkDeviceInfo{};
     assert(at1VkDeviceGetInfo(device, &info) == At1VkStatus_Success);
     ordered_color_attachment(false);ordered_color_attachment(true);
     if (cache_probe) assert(info.deviceType == At1VkDeviceType_CPU);
@@ -924,7 +927,7 @@ int main(int argc, char **argv){
     if (cache_probe) {
         const auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_FixtureNoop);
         assert(module);
-        auto pipeline = AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+        auto pipeline = At1VkComputePipelineDescriptor{};
         pipeline.compute.module = module;
         pipeline.compute.entryPoint = {"run", 3};
         const vulkan_test::NativePipelineLayout layout(device,{});pipeline.layout=layout.value;

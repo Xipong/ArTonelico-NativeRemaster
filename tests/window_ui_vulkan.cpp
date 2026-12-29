@@ -17,20 +17,20 @@ struct WindowProbe {
     explicit WindowProbe(const char *backend) : gpu(backend) {
         std::array<At1VkDescriptorSetLayoutEntry, 3> entries;
         for (std::uint32_t i = 0; i < entries.size(); ++i) {
-            entries[i] = AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+            entries[i] = At1VkDescriptorSetLayoutEntry{};
             entries[i].binding = i;
             entries[i].visibility = i == 2 ? At1VkShaderStage_Fragment
                 : At1VkShaderStage_Vertex | At1VkShaderStage_Fragment;
             entries[i].type = i ? At1VkDescriptor_StorageBuffer
                 : At1VkDescriptor_UniformBuffer;
         }
-        auto binds = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+        auto binds = At1VkDescriptorSetLayoutDescriptor{};
         binds.entryCount = entries.size();
         binds.entries = entries.data();
         layout.reset(at1VkDeviceCreateDescriptorSetLayout(gpu.device.get(), &binds));
         require(bool(layout), "window UI bind group layout");
         const auto bind_group = layout.get();
-        auto desc = AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+        auto desc = At1VkPipelineLayoutDescriptor{};
         desc.descriptorSetLayoutCount = 1;
         desc.descriptorSetLayouts = &bind_group;
         pipeline_layout.reset(at1VkDeviceCreatePipelineLayout(gpu.device.get(), &desc));
@@ -43,20 +43,17 @@ struct WindowProbe {
             Owned<At1VkShaderModule, at1VkShaderModuleRelease> module(
                 at1VkLoadShaderProgram(gpu.device.get(), At1VkShaderProgram_WindowUi));
             require(bool(module), "load shipping window UI program");
-            auto blend = AT1_VK_BLEND_STATE_INIT;
-            blend.color = {At1VkBlendOperation_Add, At1VkBlendFactor_SrcAlpha,
-                           At1VkBlendFactor_OneMinusSrcAlpha};
-            blend.alpha = {At1VkBlendOperation_Add, At1VkBlendFactor_One,
-                           At1VkBlendFactor_OneMinusSrcAlpha};
-            auto color = AT1_VK_COLOR_TARGET_STATE_INIT;
+            At1VkColorTargetState color{};
             color.format = format;
-            color.blend = &blend;
-            auto fragment = AT1_VK_FRAGMENT_STATE_INIT;
+            color.blend.blendEnable = true;
+            color.blend.srcColorBlendFactor = At1VkBlendFactor_SrcAlpha;
+            color.blend.dstColorBlendFactor = color.blend.dstAlphaBlendFactor = At1VkBlendFactor_OneMinusSrcAlpha;
+            auto fragment = At1VkFragmentState{};
             fragment.module = module.get();
             fragment.entryPoint = text("fs");
             fragment.targetCount = 1;
             fragment.targets = &color;
-            auto desc = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+            auto desc = At1VkRenderPipelineDescriptor{};
             desc.layout = pipeline_layout.get();
             desc.vertex.module = module.get();
             desc.vertex.entryPoint = text("vs");
@@ -82,11 +79,11 @@ struct WindowProbe {
         };
         std::array<At1VkDescriptorSetEntry, 3> entries;
         for (std::uint32_t i = 0; i < entries.size(); ++i) {
-            entries[i] = AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+            entries[i] = At1VkDescriptorSetEntry{};
             entries[i].binding = i;
             entries[i].buffer = buffers[i].get();
         }
-        auto binds = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        auto binds = At1VkDescriptorSetDescriptor{};
         binds.layout = layout.get();
         binds.entryCount = entries.size();
         binds.entries = entries.data();
@@ -94,16 +91,16 @@ struct WindowProbe {
             at1VkDeviceCreateDescriptorSet(gpu.device.get(), &binds));
         require(bool(group), "window UI bind group");
         auto target = gpu.texture({width, height, 1}, format,
-            At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc);
+            At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TransferSrc);
         const Owned<At1VkTexture, at1VkTextureRelease> view(
             at1VkTextureAddRef(target.get()));
         const Owned<At1VkEncoder, at1VkEncoderRelease> encoder(at1VkBeginEncoding(gpu.device.get()));
         require(view && encoder, "window UI target view and encoder");
-        auto color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        auto color = At1VkRenderPassColorAttachment{};
         color.view = view.get();
         color.loadOp = At1VkLoadOp_Clear;
         color.storeOp = At1VkStoreOp_Store;
-        auto pass_desc = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        auto pass_desc = At1VkRenderPassDescriptor{};
         pass_desc.colorAttachmentCount = 1;
         pass_desc.colorAttachments = &color;
         {

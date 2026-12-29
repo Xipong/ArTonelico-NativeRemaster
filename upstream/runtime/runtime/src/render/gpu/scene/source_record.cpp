@@ -21,7 +21,7 @@ void ensure_source_raster_upload() {
     };
     const auto setup_words=LV.setups.size();
     const std::uint64_t vb=LV.vertices.size()*sizeof(Vtx);
-    grow(LV.vbuf,LV.vcap,vb,At1VkBufferUsage_Vertex | At1VkBufferUsage_CopyDst);
+    grow(LV.vbuf,LV.vcap,vb,At1VkBufferUsage_Vertex | At1VkBufferUsage_TransferDst);
     LV.raster_setup_bytes=setup_words*sizeof(std::uint32_t);
     // Setup rows and the exact immutable viewport share one upload. A bank
     // made for clears/copies without raster runs owns no viewport buffer.
@@ -48,7 +48,7 @@ void ensure_source_raster_upload() {
         gen.raster_view_offset=offset;
     }
     const std::uint64_t sb=LV.setups.size()*sizeof(std::uint32_t);
-    const bool changed=grow(LV.sbuf,LV.scap,sb,At1VkBufferUsage_Storage | At1VkBufferUsage_Uniform | At1VkBufferUsage_CopyDst);
+    const bool changed=grow(LV.sbuf,LV.scap,sb,At1VkBufferUsage_Storage | At1VkBufferUsage_Uniform | At1VkBufferUsage_TransferDst);
     if (changed) ++LV.render_gen;
     const auto upload=[&](At1VkBuffer buffer,const void *data,std::uint64_t bytes) {
         if (!bytes) return;
@@ -129,10 +129,10 @@ static std::shared_ptr<DecodedTexture> guest_band_texture(At1VkEncoder encoder,
     if(entry.width==width && entry.padding==band.padding && entry.texa==texa && entry.image &&
        (entry.receipt==live::LV.capture_receipt || entry.receipt->load(std::memory_order_acquire)))return entry.image;
     auto texture=std::make_shared<DecodedTexture>();
-    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto desc=At1VkTextureDescriptor{};
     desc.label=sv("logical RGB24 capture band");
     desc.format=At1VkTextureFormat_RGBA8Unorm;desc.size={width,height,1};
-    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding;
+    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_Sampled;
     texture->texture=at1VkDeviceCreateTexture(live::LV.ctx.device,&desc);
     if(!texture->texture)throw std::runtime_error("Cannot allocate logical capture band");
     texture->bytes=std::uint64_t(width)*height*4;
@@ -858,11 +858,11 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 break;
             }
             op.g->backdrop_pixels={};
-            auto from = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-            auto to = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+            auto from = At1VkImageSlice{};
+            auto to = At1VkImageSlice{};
             from.texture = op.src->color;
             to.texture = op.g->color;
-            const At1VkExtent3D size = {static_cast<std::uint32_t>(op.g->w),static_cast<std::uint32_t>(op.g->h),1};
+            const At1VkImageSize size = {static_cast<std::uint32_t>(op.g->w),static_cast<std::uint32_t>(op.g->h),1};
             LV.encoded_work=true;
             at1VkEncoderCopyTextureToTexture(enc,&from,&to,&size);
             op.g->discard_deferred();
@@ -932,8 +932,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     // A discrete scanout can retain that bank after the tape is replaced.
                     const auto &rgba=*op.motion_clear;
                     std::array<At1VkRenderPassColorAttachment,2> colors{
-                        AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
-                    auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+                        At1VkRenderPassColorAttachment{},At1VkRenderPassColorAttachment{}};
+                    auto z=At1VkRenderPassDepthStencilAttachment{};
                     const WorldAttachments target{g.color,g.depth_owner->integer,g.depth};
                     auto desc=target.pass(colors,z);
                     desc.label=sv("masked source clear");
@@ -1040,8 +1040,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             LV.applied_raster={};
             if (draws.empty() && (op.clear_color || op.clear_depth || op.initialize_replaced_color)) {
                 std::array<At1VkRenderPassColorAttachment,2> colors{
-                    AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
-                auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+                    At1VkRenderPassColorAttachment{},At1VkRenderPassColorAttachment{}};
+                auto depth=At1VkRenderPassDepthStencilAttachment{};
                 const WorldAttachments target{g.color,g.depth_owner->integer,g.depth};
                 auto pass=target.pass(colors,depth);
                 colors[0].loadOp=op.clear_color || op.initialize_replaced_color ? At1VkLoadOp_Clear : At1VkLoadOp_Load;

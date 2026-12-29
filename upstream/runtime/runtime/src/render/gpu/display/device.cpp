@@ -31,13 +31,13 @@ int g_render_percent = 0;
 
 bool g_discrete_adapter = false;
 
-At1VkLimits g_video_limits = AT1_VK_LIMITS_INIT;
+At1VkLimits g_video_limits = At1VkLimits{};
 
 std::uint64_t g_params_size = 0;
 
 std::uint64_t g_data_size = 0;
 
-At1VkStringView view(const char *s) { return At1VkStringView{s, AT1_VK_STRLEN}; }
+At1VkText view(const char *s) { return at1VkText(s); }
 
 bool pass_timing_enabled() {
     static const bool enabled=[] {
@@ -46,7 +46,7 @@ bool pass_timing_enabled() {
     return enabled;
 }
 
-void on_error(At1VkDevice , At1VkErrorType type, At1VkStringView message, void *) {
+void on_error(At1VkDevice , At1VkErrorType type, At1VkText message, void *) {
     ::ps2::terminal_log::report("[gpu] fatal error %d: %.*s\n",int(type),display_device::printable(message),message.data ? message.data : "");
     // The native callback can run during a queue call while the game/submit
     // threads still own their data. Neither re-enter the renderer nor run
@@ -63,7 +63,7 @@ At1VkBuffer make_buffer(std::uint64_t size, At1VkBufferUsage usage) {
                      static_cast<unsigned long long>(g_video_limits.maxBufferSize));
         initialization_failure("GPU buffer exceeds device limits; reduce the output resolution");
     }
-    At1VkBufferDescriptor d = AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    At1VkBufferDescriptor d = At1VkBufferDescriptor{};
     d.size = size;
     d.usage = usage;
     At1VkBuffer buffer = at1VkDeviceCreateBuffer(g_device, &d);
@@ -103,11 +103,11 @@ bool open_vulkan(const WindowTarget *target = nullptr) {
         return false;
     };
     if (target && !prepare_surface(*target)) return give_up();
-    auto descriptor = AT1_VK_DEVICE_DESCRIPTOR_INIT;
+    auto descriptor = At1VkDeviceDescriptor{};
     descriptor.surface = g_surface;
     descriptor.preference = device_preference(descriptor.surface);
     descriptor.uncapturedErrorCallbackInfo.callback = on_error;
-    auto info = AT1_VK_DEVICE_INFO_INIT;
+    auto info = At1VkDeviceInfo{};
     g_device = display_device::open(g_instance,descriptor,g_device_lost,info,g_video_limits);
     if (!g_device) {
         std::fprintf(stderr, "[gpu] Vulkan device creation failed\n");
@@ -206,7 +206,7 @@ bool init(const WindowTarget *target) {
     const auto hd_loading = target ? at1::hd::Consumer::UserHdLoading::background :
                                                            at1::hd::Consumer::UserHdLoading::immediate;
     if (!early_locale) configure_hd(hd_loading);
-    g_cache=make_buffer(OutlineAtlas::bytes,At1VkBufferUsage_Storage|At1VkBufferUsage_CopyDst);
+    g_cache=make_buffer(OutlineAtlas::bytes,At1VkBufferUsage_Storage|At1VkBufferUsage_TransferDst);
 
     g_layout=descriptors::layout(g_device,{
         {2,At1VkShaderStage_Compute,At1VkDescriptor_DynamicUniformBuffer},

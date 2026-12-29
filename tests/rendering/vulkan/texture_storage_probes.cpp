@@ -21,7 +21,7 @@ Owned<At1VkDescriptorSet, at1VkDescriptorSetRelease> group(const Gpu &gpu,
                                                         At1VkDescriptorSetLayout layout,
                                                         const At1VkDescriptorSetEntry *entries,
                                                         std::size_t count) {
-    auto desc = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+    auto desc = At1VkDescriptorSetDescriptor{};
     desc.layout = layout;
     desc.entryCount = count;
     desc.entries = entries;
@@ -32,7 +32,7 @@ Owned<At1VkDescriptorSet, at1VkDescriptorSetRelease> group(const Gpu &gpu,
 
 int main(int argc, char **argv) try {
     require(argc == 5, "usage: texture-storage-probes BACKEND ENTRY INPUT OUTPUT");
-    auto device_desc=AT1_VK_DEVICE_DESCRIPTOR_INIT;
+    auto device_desc=At1VkDeviceDescriptor{};
 
     const Gpu gpu(argv[1],&device_desc);
     TextureDecoder decoded;
@@ -42,7 +42,7 @@ int main(int argc, char **argv) try {
     const Owned<At1VkShaderModule, at1VkShaderModuleRelease> module(
         at1VkLoadShaderProgram(gpu.device.get(),At1VkShaderProgram_FixtureTextureSampler));
     require(bool(module), "load prepared production sampler fixture");
-    auto pipeline_desc = AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+    auto pipeline_desc = At1VkComputePipelineDescriptor{};
     pipeline_desc.compute.module = module.get();
     pipeline_desc.compute.entryPoint = text(argv[2]);
     const NativePipelineLayout native_layout(gpu.device.get(),{
@@ -78,17 +78,17 @@ int main(int argc, char **argv) try {
         require(bool(encoder), "begin texture fixture encoder");
         const auto texture=decoded.acquire_replacement(hd,replacement_requires_exact_alpha(setup.data()),encoder.get());
         require(texture && texture->texture,"create sampled replacement texture view");
-        At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,
-            AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+        At1VkDescriptorSetEntry entries[]{At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{},
+            At1VkDescriptorSetEntry{}};
         entries[0].binding=0;entries[0].buffer=setups.get();
         entries[1].binding=4;entries[1].textureView=texture->texture;
         entries[2].binding=5;entries[2].sampler=decoded.sampler(setup.data(),false);
         const auto inputs = group(gpu, input_layout, entries,std::size(entries));
         std::vector<std::uint32_t> result(pixels);
         const auto bytes = result.size() * sizeof(result[0]);
-        const auto storage = gpu.buffer(bytes, At1VkBufferUsage_Storage | At1VkBufferUsage_CopySrc);
-        const auto readback = gpu.buffer(bytes, At1VkBufferUsage_CopyDst, nullptr, At1VkMemory_Readback);
-        auto result_entry = AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+        const auto storage = gpu.buffer(bytes, At1VkBufferUsage_Storage | At1VkBufferUsage_TransferSrc);
+        const auto readback = gpu.buffer(bytes, At1VkBufferUsage_TransferDst, nullptr, At1VkMemory_Readback);
+        auto result_entry = At1VkDescriptorSetEntry{};
         result_entry.binding = 3;
         result_entry.buffer = storage.get();
         const auto results = group(gpu, output_layout, &result_entry, 1);

@@ -37,16 +37,16 @@ void projected_dialogue_ink() {
     const auto read_pixels=[&](const OwnedScene::Canvas &held) {
         const auto target=make_gen(w,h,w,h);
         auto enc=at1VkBeginEncoding(g_device);
-        auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        auto color=At1VkRenderPassColorAttachment{};
         color.view=target->color;color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;
         color.clearValue={0.,0.,0.,1.};
-        auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        auto desc=At1VkRenderPassDescriptor{};
         desc.colorAttachments=&color;desc.colorAttachmentCount=1;
         at1VkRenderPassEnd(at1VkEncoderBeginRenderPass(enc,&desc));
         need(replay_held_canvas(enc,target->color,*held.ink,held.bounds,std::span(&held.bounds,1)),"replay projected ink");
         canvas_replay_params.flush();
         const vulkan_test::Readback out(g_device,w*h*4);
-        copy_to_buffer(enc,target->color,out.get(),{w,h,1},{0,w*4,h});
+        copy_to_buffer(enc,target->color,out.get(),{w,h,1},{0,w,h});
         const auto producing=submit_replay(enc,"submit projected ink readback");
         std::vector<unsigned> pixels(w*h);
         need(out.read(w*h*4,pixels.data(),producing),"read projected ink");

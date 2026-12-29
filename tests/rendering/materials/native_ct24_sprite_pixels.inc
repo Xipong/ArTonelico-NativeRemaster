@@ -76,15 +76,15 @@ void ct24_sprite_interlock_pixels() {
     const auto target=visual::VisualTarget::retain({1,w,h},bank->id,bank->color,bank->depth,0xffffffu);
     const auto initialize_planes=[&](At1VkEncoder encoder) {
         std::array<At1VkRenderPassColorAttachment,2> colors{
-            AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+            At1VkRenderPassColorAttachment{},At1VkRenderPassColorAttachment{}};
         colors[0].view=bank->color;
         colors[0].clearValue={double(rgba&255u)/255.,double((rgba>>8)&255u)/255.,
             double((rgba>>16)&255u)/255.,double(rgba>>24)/255.};
-        colors[1].view=bank->depth_owner->integer;colors[1].clearValue.r=double(raw_z);
+        colors[1].view=bank->depth_owner->integer;colors[1].clearValue.uint32[0]=raw_z;
         for(auto &color:colors){color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;}
-        auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        auto z=At1VkRenderPassDepthStencilAttachment{};
         z.view=bank->depth;z.depthLoadOp=At1VkLoadOp_Clear;z.depthStoreOp=At1VkStoreOp_Store;z.depthClearValue=float_z;
-        auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        auto desc=At1VkRenderPassDescriptor{};
         desc.colorAttachmentCount=colors.size();desc.colorAttachments=colors.data();desc.depthStencilAttachment=&z;
         const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
         need(pass,"clear independent CT24 color, raw Z and fractional D32");at1VkRenderPassEnd(pass);

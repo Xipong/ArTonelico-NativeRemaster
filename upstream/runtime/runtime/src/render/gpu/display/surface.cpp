@@ -122,7 +122,7 @@ void configure_surface() {
                      g_surface_width, g_surface_height, g_video_limits.maxTextureDimension2D);
         std::exit(EXIT_FAILURE);
     }
-    auto config = AT1_VK_SURFACE_CONFIGURATION_INIT;
+    auto config = At1VkSurfaceConfiguration{};
     config.device = g_device;
     config.format = g_surface_format;
     config.usage = At1VkTextureUsage_ColorAttachment | g_present_capture.extra_usage();
@@ -283,7 +283,7 @@ bool prepare_surface_resources() {
     if(!g_overlay.initialize(g_device))return false;
     if(!g_window_layout)g_window_layout=create_window_layout();
     if(!g_blit_params) {
-        g_blit_params=make_buffer(sizeof(native_video::BlitUniform),At1VkBufferUsage_Uniform|At1VkBufferUsage_CopyDst);
+        g_blit_params=make_buffer(sizeof(native_video::BlitUniform),At1VkBufferUsage_Uniform|At1VkBufferUsage_TransferDst);
         post::g_blit_cache.reset();
     }
     return g_blit_sampler && g_blit_layout && g_overlay.layout && g_window_layout && g_blit_params && g_overlay.rect;

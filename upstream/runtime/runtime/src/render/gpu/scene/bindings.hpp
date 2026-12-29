@@ -15,7 +15,7 @@ struct SceneBindingKey {
     std::uint64_t world{};
     At1VkBuffer program{};
     At1VkBuffer uv_left{},uv_right{};
-    std::uint64_t setup_offset{},setup_size{AT1_VK_WHOLE_SIZE};
+    std::uint64_t setup_offset{},setup_size{UINT64_MAX};
     std::uint64_t view_offset{};
     bool operator==(const SceneBindingKey &) const = default;
 };

@@ -101,7 +101,7 @@ void cancelled_feedback_pool() {
         vulkan_test::binding(1,At1VkDescriptor_SampledImage),
         vulkan_test::binding(2,At1VkDescriptor_SampledImage),
         vulkan_test::binding(3,At1VkDescriptor_StorageBuffer)}});
-    auto pipeline_descriptor=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+    auto pipeline_descriptor=At1VkComputePipelineDescriptor{};
     pipeline_descriptor.layout=layout.value;
     pipeline_descriptor.compute.module=module.get();
     pipeline_descriptor.compute.entryPoint={"recycle_check",13};
@@ -109,19 +109,19 @@ void cancelled_feedback_pool() {
         at1VkDeviceCreateComputePipeline(g_device,&pipeline_descriptor));
     need(module && pipeline,"build the sampler for actual feedback snapshot pixels");
     const SceneBuffer sampled(gpu::make_buffer(3*sizeof(unsigned),
-        At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc),at1VkBufferRelease);
+        At1VkBufferUsage_Storage|At1VkBufferUsage_TransferSrc),at1VkBufferRelease);
     const auto write=[&](At1VkEncoder encoder,const auto &textures,const Gen &source,unsigned value) {
-        const At1VkExtent3D extent{width,height,1};
+        const At1VkImageSize extent{width,height,1};
         for(unsigned i=0;i<3;++i) {
-            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+            auto from=At1VkImageSlice{},to=At1VkImageSlice{};
             from.texture=i==1 ? source.depth_owner->integer : source.color;
             to.texture=textures[i];
             at1VkEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
         }
-        auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        auto color=At1VkRenderPassColorAttachment{};
         color.view=textures[3];color.loadOp=At1VkLoadOp_Load;color.storeOp=At1VkStoreOp_Store;
-        color.clearValue.r=value;
-        auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        color.clearValue.uint32[0]=value;
+        auto pass=At1VkRenderPassDescriptor{};
         pass.colorAttachments=&color;pass.colorAttachmentCount=1;
         const At1VkRect2D bounds{0,0,width,height};
         need(at1VkEncoderClearRenderRectangles(encoder,&pass,1,&bounds),
@@ -150,10 +150,10 @@ void cancelled_feedback_pool() {
         need(textures==selected,"default feedback consumer reuses cancelled allocations");
         if(populate)write(encoder,textures,*seed,raw);
         std::array<At1VkDescriptorSetEntry,4> entries;
-        for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entries[i].binding=i;}
+        for(unsigned i=0;i<entries.size();++i) {entries[i]=At1VkDescriptorSetEntry{};entries[i].binding=i;}
         entries[0].textureView=textures[0];entries[1].textureView=textures[2];entries[2].textureView=textures[1];
         entries[3].buffer=sampled.get();entries[3].size=3*sizeof(unsigned);
-        auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        auto descriptor=At1VkDescriptorSetDescriptor{};
         descriptor.layout=layout.groups[0];descriptor.entries=entries.data();descriptor.entryCount=entries.size();
         const vulkan_test::Owned<At1VkDescriptorSet,at1VkDescriptorSetRelease> group(
             at1VkDeviceCreateDescriptorSet(g_device,&descriptor));

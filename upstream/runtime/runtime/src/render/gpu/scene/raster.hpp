@@ -43,7 +43,7 @@ inline float f(std::uint32_t u) {
     return v;
 }
 
-inline At1VkStringView sv(const char *s) { return At1VkStringView{s, AT1_VK_STRLEN}; }
+inline At1VkText sv(const char *s) { return at1VkText(s); }
 
 struct Vtx {
     float x, y, z, r, g, b, a, s, t, q, fog;
@@ -410,7 +410,6 @@ struct RasterProgramSource {
     At1VkFragmentState fragment;
     At1VkDepthStencilState depth{};
     std::array<At1VkColorTargetState,2> colors{};
-    std::array<At1VkBlendState,2> blends{};
     std::array<At1VkVertexBufferLayout,2> streams{};
     static constexpr auto attribute_capacity=std::max({screen_stream.attributeCount,world_stream.attributeCount,
         effect_morph_stream.attributeCount,effect_perspective_stream.attributeCount,effect_camera_stream.attributeCount});
@@ -421,7 +420,6 @@ struct RasterProgramSource {
         descriptor.fragment=&fragment;fragment.targets=colors.data();
         for(unsigned i=0;i<fragment.targetCount;++i) {
             colors[i]=source.fragment->targets[i];
-            if(colors[i].blend) {blends[i]=*colors[i].blend;colors[i].blend=&blends[i];}
         }
         if(source.depthStencil) {depth=*source.depthStencil;descriptor.depthStencil=&depth;}
         descriptor.vertex.buffers=streams.data();
@@ -475,7 +473,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
 At1VkDescriptorSetLayout make_layout(Context &c, std::initializer_list<At1VkDescriptorSetLayoutEntry> entries);
 
 At1VkDescriptorSet make_group(At1VkDevice device,At1VkDescriptorSetLayout layout,
-        std::span<const At1VkDescriptorSetEntry> entries,At1VkStringView label=AT1_VK_STRING_VIEW_INIT);
+        std::span<const At1VkDescriptorSetEntry> entries,At1VkText label=At1VkText{});
 
 At1VkPipelineLayout make_raster_layout(Context &c, std::initializer_list<At1VkDescriptorSetLayout> groups);
 
@@ -526,7 +524,7 @@ public:
             at1VkDescriptorSetAddRef(page_group_);
             return {page_group_,static_cast<std::uint32_t>(meta.offset)};
         }
-        At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+        At1VkDescriptorSetEntry entries[]{At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{}};
         meta.bind(entries[0]);
         if (use_page) entries[0].offset=0; // actual slice selected at bind time
         entries[1].binding=1; entries[1].buffer=g_gpu.field_samples; entries[1].size=field_sample_bytes;

@@ -55,8 +55,8 @@ void native_surface_liveness_pixels() {
         const auto source_draws=world_raster_draws-draws;
         const vulkan_test::Readback output(g_device,6*plane*4);
         const auto copy=[&](unsigned slot,At1VkTexture texture,bool depth=false) {
-            copy_to_buffer(encoder,texture,output.get(),{width,height,1},{slot*plane*4ull,width*4,height},
-                depth ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined);
+            copy_to_buffer(encoder,texture,output.get(),{width,height,1},{slot*plane*4ull,width,height},
+                depth ? At1VkImageAspect_Depth : At1VkImageAspect_Auto);
         };
         copy(0,current.color.color);copy(1,scene_read_surface(fixture_color).integer);copy(2,current.depth,true);
         auto independent=make_gen(width,height,width,height);

@@ -39,7 +39,7 @@ static LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std:
     if (!target) return nullptr;
     auto &g = *target;
     auto &ctx = LV.ctx;
-    auto color=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+    auto color=At1VkDescriptorSetEntry{};
     color.textureView=g.color;
     const auto group=make_group(ctx.device,g_gpu.scene_canvas_layout,{&color,1});
     if (!group) return nullptr;
@@ -93,16 +93,16 @@ static std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,
     // resources are leased; completed storage is reused on the same queue.
     auto next=std::make_shared<HeldCanvasInk>();
     next->width=w;next->height=h;
-    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto desc=At1VkTextureDescriptor{};
     desc.label=sv("held canvas ink");
     desc.size={w,h,1};
     desc.mipLevelCount=1;
     desc.format=At1VkTextureFormat_RGBA8Unorm;
-    desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_StorageBinding;
+    desc.usage=At1VkTextureUsage_Sampled|At1VkTextureUsage_Storage;
     auto &ctx=LV.ctx;
     next->texture=at1VkDeviceCreateTexture(ctx.device,&desc);
     if (next->texture) {
-        At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+        At1VkDescriptorSetEntry entries[]{At1VkDescriptorSetEntry{}};
         entries[0].textureView=next->texture;
         next->capture=make_group(ctx.device,g_gpu.scene_canvas_layout,entries);
     }

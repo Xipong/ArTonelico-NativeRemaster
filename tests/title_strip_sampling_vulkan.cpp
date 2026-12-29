@@ -56,26 +56,26 @@ struct Probe {
         };
         std::array<At1VkVertexAttribute, formats.size()> attributes;
         for (unsigned i = 0; i < attributes.size(); ++i) {
-            attributes[i] = AT1_VK_VERTEX_ATTRIBUTE_INIT;
+            attributes[i] = At1VkVertexAttribute{};
             attributes[i].format = formats[i];
             attributes[i].offset = offsets[i];
             attributes[i].shaderLocation = i;
         }
-        auto vertices = AT1_VK_VERTEX_BUFFER_LAYOUT_INIT;
+        auto vertices = At1VkVertexBufferLayout{};
         vertices.stepMode = At1VkVertexStepMode_Vertex;
         vertices.arrayStride = sizeof(Vertex);
         vertices.attributeCount = attributes.size();
         vertices.attributes = attributes.data();
-        std::array colors{AT1_VK_COLOR_TARGET_STATE_INIT, AT1_VK_COLOR_TARGET_STATE_INIT};
+        std::array colors{At1VkColorTargetState{}, At1VkColorTargetState{}};
         colors[0].format = At1VkTextureFormat_RGBA8Unorm;
         colors[1].format = At1VkTextureFormat_R32Uint;
-        colors[1].writeMask = At1VkColorWriteMask_None;
-        auto fragment = AT1_VK_FRAGMENT_STATE_INIT;
+        colors[1].blend.colorWriteMask = At1VkColorWriteMask_None;
+        auto fragment = At1VkFragmentState{};
         fragment.module = fragment_module.get();
         fragment.entryPoint = text("fs");
         fragment.targetCount = colors.size();
         fragment.targets = colors.data();
-        auto desc = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        auto desc = At1VkRenderPipelineDescriptor{};
         desc.vertex.module = vertex_module.get();
         desc.vertex.entryPoint = text("vs");
         desc.vertex.bufferCount = 1;
@@ -85,7 +85,7 @@ struct Probe {
         constexpr std::array<unsigned,7> numbers{0,2,4,5,6,7,8};
         std::array<At1VkDescriptorSetLayoutEntry,numbers.size()> bindings;
         for(unsigned i=0;i<bindings.size();++i) {
-            bindings[i]=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+            bindings[i]=At1VkDescriptorSetLayoutEntry{};
             bindings[i].binding=numbers[i];bindings[i].visibility=At1VkShaderStage_Fragment;
         }
         bindings[0].visibility=At1VkShaderStage_Vertex|At1VkShaderStage_Fragment;
@@ -96,12 +96,12 @@ struct Probe {
             bindings[i].type=At1VkDescriptor_SampledImage;
         }
         bindings[3].type=At1VkDescriptor_Sampler;
-        auto group_descriptor=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+        auto group_descriptor=At1VkDescriptorSetLayoutDescriptor{};
         group_descriptor.entryCount=bindings.size();group_descriptor.entries=bindings.data();
         layout.reset(at1VkDeviceCreateDescriptorSetLayout(gpu.device.get(),&group_descriptor));
         require(bool(layout), "scene bind group layout");
         const auto group_layout=layout.get();
-        auto layout_descriptor=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+        auto layout_descriptor=At1VkPipelineLayoutDescriptor{};
         layout_descriptor.descriptorSetLayoutCount=1;layout_descriptor.descriptorSetLayouts=&group_layout;
         layout_descriptor.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
         const Owned<At1VkPipelineLayout,at1VkPipelineLayoutRelease> pipeline_layout(
@@ -111,7 +111,7 @@ struct Probe {
         pipeline.reset(at1VkDeviceCreateRenderPipeline(gpu.device.get(), &desc));
         require(bool(pipeline), "create shipping scene pipeline");
         for(unsigned clamp=0;clamp<samplers.size();++clamp) {
-            auto sampler_descriptor=AT1_VK_SAMPLER_DESCRIPTOR_INIT;
+            auto sampler_descriptor=At1VkSamplerDescriptor{};
             sampler_descriptor.magFilter=sampler_descriptor.minFilter=At1VkFilterMode_Linear;
             sampler_descriptor.addressModeU=sampler_descriptor.addressModeV=
                 clamp ? At1VkAddressMode_ClampToEdge : At1VkAddressMode_Repeat;
@@ -119,8 +119,8 @@ struct Probe {
             require(bool(samplers[clamp]), "native decoded strip sampler");
         }
 
-        const auto color = gpu.texture({1,1,1}, At1VkTextureFormat_RGBA8Unorm, At1VkTextureUsage_TextureBinding);
-        const auto depth = gpu.texture({1,1,1}, At1VkTextureFormat_R32Uint, At1VkTextureUsage_TextureBinding);
+        const auto color = gpu.texture({1,1,1}, At1VkTextureFormat_RGBA8Unorm, At1VkTextureUsage_Sampled);
+        const auto depth = gpu.texture({1,1,1}, At1VkTextureFormat_R32Uint, At1VkTextureUsage_Sampled);
         dummy_color.reset(at1VkTextureAddRef(color.get()));
         dummy_depth.reset(at1VkTextureAddRef(depth.get()));
         require(dummy_color && dummy_depth, "scene unused attachments");
@@ -134,11 +134,11 @@ struct Probe {
                         words[y * pitch + x] = !padded && x >= strip_width ? 0x8000ff00u
                             : picture(std::min(x, strip_width - 1),
                                       strip * strip_height + (y == 63 ? 0 : std::min(y, strip_height - 1)));
-                const At1VkExtent3D extent{pitch,rows,1};
+                const At1VkImageSize extent{pitch,rows,1};
                 const auto texture=gpu.texture(extent,At1VkTextureFormat_RGBA8Unorm,
-                    At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst);
-                auto destination=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;destination.texture=texture.get();
-                const At1VkTexelCopyBufferLayout image_layout{0,pitch*4,rows};
+                    At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferDst);
+                auto destination=At1VkImageSlice{};destination.texture=texture.get();
+                const At1VkBufferPitch image_layout{0,pitch,rows};
                 at1VkUploadTexture(gpu.device.get(),&destination,words.data(),words.size()*sizeof(U32),
                     &image_layout,&extent);
                 source[padded][strip].reset(at1VkTextureAddRef(texture.get()));
@@ -178,7 +178,7 @@ struct Probe {
             constexpr std::array<unsigned,7> bindings{0,2,4,5,6,7,8};
             std::array<At1VkDescriptorSetEntry,bindings.size()> entries;
             for (unsigned i = 0; i < entries.size(); ++i) {
-                entries[i] = AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+                entries[i] = At1VkDescriptorSetEntry{};
                 entries[i].binding = bindings[i];
             }
             entries[0].buffer = setup_buffer.get();
@@ -188,7 +188,7 @@ struct Probe {
             entries[4].textureView = dummy_color.get();
             entries[5].textureView = dummy_color.get();
             entries[6].textureView = dummy_depth.get();
-            auto desc = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+            auto desc = At1VkDescriptorSetDescriptor{};
             desc.layout = layout.get();
             desc.entryCount = entries.size();
             desc.entries = entries.data();
@@ -197,21 +197,21 @@ struct Probe {
         }
         const auto vertex = gpu.buffer(vertices.size() * sizeof(Vertex), At1VkBufferUsage_Vertex, vertices.data());
         const auto color = gpu.texture({width,height,1}, At1VkTextureFormat_RGBA8Unorm,
-            At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc);
+            At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TransferSrc);
         const auto depth = gpu.texture({width,height,1}, At1VkTextureFormat_R32Uint, At1VkTextureUsage_ColorAttachment);
         const View color_view(at1VkTextureAddRef(color.get()));
         const View depth_view(at1VkTextureAddRef(depth.get()));
         const Owned<At1VkEncoder, at1VkEncoderRelease> encoder(at1VkBeginEncoding(gpu.device.get()));
         require(color_view && depth_view && encoder, "scene output views and encoder");
-        std::array attachments{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT, AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+        std::array attachments{At1VkRenderPassColorAttachment{}, At1VkRenderPassColorAttachment{}};
         attachments[0].view = color_view.get();
         attachments[0].loadOp = At1VkLoadOp_Clear;
         attachments[0].storeOp = At1VkStoreOp_Store;
         attachments[0].clearValue = {0,0,0,1};
         attachments[1].view = depth_view.get();
         attachments[1].loadOp = At1VkLoadOp_Clear;
-        attachments[1].storeOp = At1VkStoreOp_Discard;
-        auto desc = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        attachments[1].storeOp = At1VkStoreOp_DontCare;
+        auto desc = At1VkRenderPassDescriptor{};
         desc.colorAttachmentCount = attachments.size();
         desc.colorAttachments = attachments.data();
         {
@@ -219,7 +219,7 @@ struct Probe {
             require(bool(pass), "begin scene render pass");
             at1VkRenderPassSetPipeline(pass, pipeline.get());
             if (clipped) at1VkRenderPassSetScissorRect(pass, 17*2, 5*2, (612-17)*2, (443-5)*2);
-            at1VkRenderPassSetVertexBuffer(pass, 0, vertex.get(), 0, AT1_VK_WHOLE_SIZE);
+            at1VkRenderPassSetVertexBuffer(pass, 0, vertex.get(), 0, UINT64_MAX);
             for (unsigned strip = 0; strip < strips; ++strip) {
                 at1VkRenderPassSetDescriptorSet(pass, 0, groups[strip].get(), 0, nullptr);
                 at1VkRenderPassDraw(pass, 6, 1, strip * 6, 0);

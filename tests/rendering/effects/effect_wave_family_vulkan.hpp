@@ -131,7 +131,7 @@ public:
         for (const bool wide:{false,true}) {
             const auto old_visible=visible,old_geometry=wave_controls,old_order=order_controls,old_blend=blend_controls;
             const Attachment target(device,wide ? 1280u : 640u,wide ? 720u : 448u,
-                                    At1VkTextureUsage_TextureBinding);
+                                    At1VkTextureUsage_Sampled);
             const float aperture = wide ? .75f : 1.f;
             const auto background = render(nullptr,clip,target,aperture);
             const auto expected = render(&original,clip,target,aperture);

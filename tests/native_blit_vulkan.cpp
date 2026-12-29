@@ -26,14 +26,14 @@ struct BlitProbe : Gpu {
         Owned<At1VkShaderModule, at1VkShaderModuleRelease> module(
             at1VkLoadShaderProgram(device.get(), At1VkShaderProgram_Blit));
         require(bool(module), "load shipping blit program");
-        auto color = AT1_VK_COLOR_TARGET_STATE_INIT;
+        auto color = At1VkColorTargetState{};
         color.format = output_format;
-        auto fragment = AT1_VK_FRAGMENT_STATE_INIT;
+        auto fragment = At1VkFragmentState{};
         fragment.module = module.get();
         fragment.entryPoint = text("fs");
         fragment.targetCount = 1;
         fragment.targets = &color;
-        auto pipeline_desc = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        auto pipeline_desc = At1VkRenderPipelineDescriptor{};
         pipeline_desc.vertex.module = module.get();
         pipeline_desc.vertex.entryPoint = text("vs");
         pipeline_desc.fragment = &fragment;
@@ -51,7 +51,7 @@ struct BlitProbe : Gpu {
         pipeline_desc.vertex.entryPoint = text("vs_area");
         fragment.entryPoint = text("fs_area");
         area.reset(at1VkDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
-        auto sampler = AT1_VK_SAMPLER_DESCRIPTOR_INIT;
+        auto sampler = At1VkSamplerDescriptor{};
         sampler.minFilter = sampler.magFilter = At1VkFilterMode_Nearest;
         sampler.addressModeU = sampler.addressModeV = At1VkAddressMode_ClampToEdge;
         point_sampler.reset(at1VkDeviceCreateSampler(device.get(), &sampler));
@@ -63,24 +63,24 @@ struct BlitProbe : Gpu {
         const auto sw = params.source_width, sh = params.source_height;
         const auto w=params.target_width,h=params.target_height;
         const std::size_t field_bytes = std::size_t(sw) * sh * 4;
-        const At1VkExtent3D size{drawable ? drawable[0] : w, drawable ? drawable[1] : h, 1};
+        const At1VkImageSize size{drawable ? drawable[0] : w, drawable ? drawable[1] : h, 1};
         require(size.width >= w && size.height >= h,"viewport outside test drawable");
         const auto uniform=blit_uniform(params);
         auto params_gpu = buffer(sizeof uniform, At1VkBufferUsage_Uniform, &uniform);
-        const At1VkExtent3D source_size{sw,sh,1};
-        auto uploaded=texture(source_size, At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding);
-        auto destination=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+        const At1VkImageSize source_size{sw,sh,1};
+        auto uploaded=texture(source_size, At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_TransferDst|At1VkTextureUsage_Sampled);
+        auto destination=At1VkImageSlice{};
         destination.texture=uploaded.get();
-        const At1VkTexelCopyBufferLayout rows{0,sw*4,sh};
+        const At1VkBufferPitch rows{0,sw,sh};
         at1VkUploadTexture(device.get(),&destination,fields,field_bytes,&rows,&source_size);
         Owned<At1VkTexture,at1VkTextureRelease> source_view(at1VkTextureAddRef(uploaded.get()));
         require(bool(source_view),"blit input view");
-        std::array<At1VkDescriptorSetEntry,3> entries{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,
-                                                       AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+        std::array<At1VkDescriptorSetEntry,3> entries{At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{},
+                                                       At1VkDescriptorSetEntry{}};
         entries[0].binding=1;entries[0].buffer=params_gpu.get();
         entries[1].binding=2;entries[1].textureView=source_view.get();
         entries[2].binding=0;entries[2].sampler=point_sampler.get();
-        auto group_desc = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        auto group_desc = At1VkDescriptorSetDescriptor{};
         group_desc.layout = layout->groups[0];
         group_desc.entryCount = entries.size();
         group_desc.entries = entries.data();
@@ -88,16 +88,16 @@ struct BlitProbe : Gpu {
             at1VkDeviceCreateDescriptorSet(device.get(), &group_desc));
         require(bool(group), "blit bind group creation");
 
-        auto target = texture(size, output_format, At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc);
+        auto target = texture(size, output_format, At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TransferSrc);
         Owned<At1VkTexture, at1VkTextureRelease> target_view(
             at1VkTextureAddRef(target.get()));
         Owned<At1VkEncoder, at1VkEncoderRelease> encoder(at1VkBeginEncoding(device.get()));
         require(target_view && encoder, "offscreen blit view and encoder");
-        auto color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        auto color = At1VkRenderPassColorAttachment{};
         color.view = target_view.get();
         color.loadOp = At1VkLoadOp_Clear;
         color.storeOp = At1VkStoreOp_Store;
-        auto desc = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        auto desc = At1VkRenderPassDescriptor{};
         desc.colorAttachments = &color;
         desc.colorAttachmentCount = 1;
         {

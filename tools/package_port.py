@@ -45,9 +45,6 @@ def build_helper():
 _NATIVE_SOURCES = build_helper()._NATIVE_SOURCES
 
 RUNTIME_FILES = ('ArTonelico.exe', 'SDL2.dll', 'libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll')
-RENDERER_HEADER = 'upstream/runtime/core/engine/vulkan/include/at1/vulkan.h'
-RENDERER_DECLARATION_LICENSES = ('upstream/runtime/core/licenses/renderer/LICENSE.MIT',
-                                 'upstream/runtime/core/licenses/renderer/LICENSE.BSD-3-Clause')
 EMBEDDED_PLAYER_ENTRY = build_helper().EMBEDDED_PLAYER_ENTRY
 EMBEDDED_ENTRY_SOURCES = frozenset(build_helper().EMBEDDED_ENTRY_SOURCES)
 ASSET_INPUT = 'core/runtime/src/render/at1_asset_input.hpp'
@@ -1488,8 +1485,6 @@ class _ArchiveVerifier:
         self.bound = verified_source_files(self.provenance['runtime_source'])
         self.startup_sources = self.provenance.get('project_build_inputs', {}).get('launcher_sources', {})
         self.required = {*READER_FILES, *SETTINGS_DOCS, 'NOTICES.md', 'licenses/runtime/LICENSE'}
-        if RENDERER_HEADER in self.names:
-            self.required.update(RENDERER_DECLARATION_LICENSES)
 
     def verify(self):
         self.verify_runtime()

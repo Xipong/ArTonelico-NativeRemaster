@@ -29,7 +29,7 @@ namespace ps2::renderer::gpu {
 bool has_surface() { return available; }
 namespace detail {
 At1VkDevice g_device=&device;
-At1VkLimits g_video_limits=AT1_VK_LIMITS_INIT;
+At1VkLimits g_video_limits=At1VkLimits{};
 Overlay g_overlay;
 static SurfacePrograms programs(At1VkTextureFormat_RGBA8Unorm);
 const SurfacePrograms *g_programs=&programs;

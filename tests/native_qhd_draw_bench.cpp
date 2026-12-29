@@ -149,19 +149,19 @@ hw::SceneTexture frame(U phase, bool stream, std::uint64_t id) {
 }
 
 std::uint64_t verify(const hw::SceneTexture &seal, U phase) {
-    auto bd = AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    auto bd = At1VkBufferDescriptor{};
     bd.size = std::uint64_t(qhd_w) * qhd_h * 4;
-    bd.usage = At1VkBufferUsage_CopyDst;
+    bd.usage = At1VkBufferUsage_TransferDst;
     bd.memory = At1VkMemory_Readback;
     auto buf = at1VkDeviceCreateBuffer(g_device, &bd);
     auto enc = at1VkBeginEncoding(g_device);
-    auto src = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+    auto src = At1VkImageSlice{};
     src.texture = seal.color;
-    auto dst = AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
+    auto dst = At1VkBufferSlice{};
     dst.buffer = buf;
-    dst.layout.bytesPerRow = qhd_w * 4;
-    dst.layout.rowsPerImage = qhd_h;
-    const At1VkExtent3D size{qhd_w, qhd_h, 1};
+    dst.layout.rowLength = qhd_w;
+    dst.layout.imageHeight = qhd_h;
+    const At1VkImageSize size{qhd_w, qhd_h, 1};
     at1VkEncoderCopyTextureToBuffer(enc, &src, &dst, &size);
     auto cmd = at1VkEncoderFinish(enc);
     const auto producing = at1VkSubmit(g_device, 1, &cmd);
@@ -198,9 +198,9 @@ U count(const char *arg) {
 }
 
 void prove_adapter() {
-    auto info = AT1_VK_DEVICE_INFO_INIT;
+    auto info = At1VkDeviceInfo{};
     need(at1VkDeviceGetInfo(g_device, &info) == At1VkStatus_Success, "adapter query failed");
-    const auto sv = [](At1VkStringView s) { return s.data ? std::string_view(s.data, s.length) : std::string_view(""); };
+    const auto sv = [](At1VkText s) { return s.data ? std::string_view(s.data, s.length) : std::string_view(""); };
     std::printf("ADAPTER vendor=%04x device=%04x type=%d vulkan_api=%u name=%.*s driver=%.*s\n",
                 info.vendorID, info.deviceID, info.deviceType, info.apiVersion,
                 int(sv(info.device).size()), sv(info.device).data(), int(sv(info.description).size()), sv(info.description).data());

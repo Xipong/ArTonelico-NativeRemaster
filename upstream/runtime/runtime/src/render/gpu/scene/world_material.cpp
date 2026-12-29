@@ -262,7 +262,7 @@ bool can_use_stock_level_zero(const WorldMaterial &material) {
 
 At1VkDescriptorSet covered_depth_input(At1VkTexture texture,At1VkDescriptorSet &input) {
     if (!input && texture) {
-        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+        auto entry=At1VkDescriptorSetEntry{};
         entry.binding=6;entry.textureView=texture;
         input=make_group(LV.ctx.device,g_gpu.local_color_layout,{&entry,1});
     }
@@ -305,7 +305,7 @@ bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,
         // The instance roster supplies this draw's real pose and setup offsets.
         // Its material descriptor covers their full immutable setup page.
         auto &key=paint.indirect_key;
-        key.setup_offset=0;key.setup_size=AT1_VK_WHOLE_SIZE;
+        key.setup_offset=0;key.setup_size=UINT64_MAX;
         bool hit=false;
         paint.material=bindings.get(key,[&]{return create_scene_material_group(key);},hit);
         if(!paint.material)return false;

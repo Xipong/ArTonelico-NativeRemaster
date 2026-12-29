@@ -32,7 +32,7 @@ extern "C" At1VkStatus at1VkDeviceGetLimits(At1VkDevice, At1VkLimits *limits) {
 }
 extern "C" At1VkTexture at1VkDeviceCreateTexture(At1VkDevice, const At1VkTextureDescriptor *d) {
     assert(d->format==scene::MaterialPipeline::color_format || d->format==scene::MaterialPipeline::depth_format);
-    assert(d->size.depthOrArrayLayers==1);
+    assert(d->size.layers==1);
     const std::uint64_t bytes=4ull*d->size.width*d->size.height;
     attempted=std::max(attempted,live+bytes);
     if (live+bytes>limit || (fail_on && allocations+1==fail_on)) { ++refusals; return nullptr; }

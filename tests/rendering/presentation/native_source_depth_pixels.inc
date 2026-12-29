@@ -232,7 +232,7 @@ void latest_color() {
     }
     at1VkGetResourceCounts(g_device,&after_late);
     const vulkan_test::Readback held(g_device,pixels*4);
-    copy_to_buffer(encoder,old_color,held.get(),{w,h,1},{0,w*4,h});
+    copy_to_buffer(encoder,old_color,held.get(),{w,h,1},{0,w,h});
     const auto changed=read_exact_planes(encoder,*next,w,h);
     std::array<unsigned,pixels> old_pixels{};
     need(held.read(sizeof old_pixels,old_pixels.data(),last_submission),"read the sealed original color after retired-owner depth replay");
@@ -400,8 +400,8 @@ void demand() {
     }
     const vulkan_test::Readback buffer(g_device,(count+2)*pixels*4);
     const auto observe=[&](unsigned slot,At1VkTexture texture,bool depth=false) {
-        copy_to_buffer(encoder,texture,buffer.get(),{w,h,1},{slot*pixels*4,w*4,h},
-            depth ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined);
+        copy_to_buffer(encoder,texture,buffer.get(),{w,h,1},{slot*pixels*4,w,h},
+            depth ? At1VkImageAspect_Depth : At1VkImageAspect_Auto);
     };
     std::array<std::array<unsigned,pixels>,count+2> result{};
     // Only the first consumer exports the integer attachment. On replay
@@ -473,7 +473,7 @@ void demand() {
             "complete source depth replacement rasterized an unconsumed predecessor");
         materialize_visual_surface(encoder,*banks.front(),true);
         const auto color=banks.back()->color;
-        copy_to_buffer(encoder,color,buffer.get(),{w,h,1},{0,w*4,h});
+        copy_to_buffer(encoder,color,buffer.get(),{w,h,1},{0,w,h});
         const auto replaced=read_exact_planes(encoder,*banks.front(),w,h);
         need(buffer.read(pixels*4,result[0].data(),last_submission),"read replacement's own independent color");
         for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {

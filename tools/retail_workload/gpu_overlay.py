@@ -56,7 +56,7 @@ present_capture::Capture g_replay_output_capture;
 const char *g_replay_output_directory=std::getenv("AT1_TEST_OUTPUT_CAPTURE_DIR");''')
     usage = 'config.usage = At1VkTextureUsage_ColorAttachment | g_present_capture.extra_usage();'
     edit(SURFACE, usage, usage + '''
-    if (g_replay_output_directory) config.usage |= At1VkTextureUsage_CopySrc;''')
+    if (g_replay_output_directory) config.usage |= At1VkTextureUsage_TransferSrc;''')
     # Only the disposable workload tree may opt a window into the offscreen
     # device policy. This keeps the production surface and its WSI path intact.
     restricted = 'descriptor.preference = device_preference(descriptor.surface);'

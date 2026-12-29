@@ -116,11 +116,6 @@ def prepare(out):
         raise ValueError('unexpected unbound local Vulkan package')
     if any(p['name'] in ('wgpu-core','wgpu-native','wgpu','wgpu-hal','wgpu-types','naga','naga-types','spirv') for p in packages):
         raise ValueError('native Vulkan must not depend on retired runtime shader compiler crates')
-    declarations=[]
-    for name in ('LICENSE.MIT','LICENSE.BSD-3-Clause'):
-        text=(core/'licenses/renderer'/name).read_text(encoding='utf-8')
-        if not text.strip():raise ValueError('empty C ABI notice: '+name)
-        declarations.append('\n--- C ABI declarations: '+name+' ---\n'+text+'\n')
     with ThreadPoolExecutor(max_workers=4) as pool:
         records=list(pool.map(collect_package,[p for p in packages if 'source' in p]))
     vulkan=next(r for r in records if r['name']=='ash')
@@ -131,7 +126,6 @@ def prepare(out):
     for r in records:
         chunks.append('\n'+'='*72+'\n'+json.dumps({k:v for k,v in r.items() if k!='texts'},ensure_ascii=False,indent=2)+'\n')
         for name,text in r['texts']:chunks.append('\n--- '+name+' ---\n'+text+'\n')
-    chunks.extend(declarations)
     out.mkdir(parents=True)
     for name in ('MIT','APACHE'):
         text=next(text for path,text in vulkan['texts'] if PurePosixPath(path).name=='LICENSE-'+name)

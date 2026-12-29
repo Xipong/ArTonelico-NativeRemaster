@@ -31,7 +31,7 @@ struct Texture {
     At1VkTexture view;
     Texture(At1VkDevice device, At1VkTextureFormat format, At1VkTextureUsage usage,
             std::uint32_t w=width, std::uint32_t h=height) {
-        auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+        auto d=At1VkTextureDescriptor{};
         d.size={w,h,1}; d.format=format; d.usage=usage;
         image=at1VkDeviceCreateTexture(device,&d); assert(image);
         view=at1VkTextureAddRef(image); assert(view);
@@ -51,7 +51,7 @@ void quad(std::vector<gpu::Vertex> &v, int left, int top, int right, int bottom,
 }
 
 At1VkBuffer buffer(At1VkDevice d, std::size_t bytes, At1VkBufferUsage usage,At1VkMemory memory=At1VkMemory_Device) {
-    auto bd=AT1_VK_BUFFER_DESCRIPTOR_INIT; bd.size=bytes; bd.usage=usage; bd.memory=memory;
+    auto bd=At1VkBufferDescriptor{}; bd.size=bytes; bd.usage=usage; bd.memory=memory;
     auto b=at1VkDeviceCreateBuffer(d,&bd); assert(b); return b;
 }
 
@@ -67,7 +67,7 @@ std::vector<Color> render_scene(At1VkDevice device,  const gpu::Painter &p,
                                 const Texture &target, std::span<const gpu::Vertex> vertices,
                                 std::span<const gpu::ScenePass> passes, const gpu::EffectPlan *effect=nullptr,
                                 const std::function<void(At1VkEncoder)> &further = {}) {
-    const auto vb=buffer(device,vertices.size_bytes(),At1VkBufferUsage_Vertex|At1VkBufferUsage_CopyDst);
+    const auto vb=buffer(device,vertices.size_bytes(),At1VkBufferUsage_Vertex|At1VkBufferUsage_TransferDst);
     at1VkUploadBuffer(device,vb,0,vertices.data(),vertices.size_bytes());
     const auto image=readback(device,target.image,[&](At1VkEncoder enc) {
         // A late invalid draw has not cleared the surface or begun a partial pass.
@@ -100,10 +100,10 @@ void target_leases(At1VkDevice device) {
     gpu::VisualTarget::Lease owned,alias,independent;
     {
         const Texture color(device,gpu::Painter::color_format,
-            At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding);
+            At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc|At1VkTextureUsage_Sampled);
         const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
         const Texture other_color(device,gpu::Painter::color_format,
-            At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding);
+            At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc|At1VkTextureUsage_Sampled);
         const Texture other_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
         owned=gpu::VisualTarget::retain(layout,1,color.image,depth.image,0xffffff);
         alias=gpu::VisualTarget::retain(layout,2,color.image,other_depth.image,0xffffff);
@@ -126,7 +126,7 @@ void target_leases(At1VkDevice device) {
     std::vector<gpu::Vertex> vertices;
     quad(vertices,16,18,36,48,.4f);
     const auto vb=buffer(device,vertices.size()*sizeof(gpu::Vertex),
-        At1VkBufferUsage_Vertex|At1VkBufferUsage_CopyDst);
+        At1VkBufferUsage_Vertex|At1VkBufferUsage_TransferDst);
     at1VkUploadBuffer(device,vb,0,vertices.data(),vertices.size()*sizeof(gpu::Vertex));
     const std::vector<gpu::Draw> draws{{material.group(),0,6,gpu::Paint::solid}};
     const auto record=[&](const gpu::VisualTarget &target) {
@@ -166,12 +166,12 @@ void repeated_visual_output(At1VkDevice device) {
             return record_at(time,encoder,output);
         }
         bool record_at(std::int64_t time, At1VkEncoder encoder, const gpu::VisualTarget &output) const override {
-            auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            auto color=At1VkRenderPassColorAttachment{};
             color.view=output.views().color;
             color.loadOp=At1VkLoadOp_Clear;
             color.storeOp=At1VkStoreOp_Store;
             color.clearValue={time==1 ? 1. : 0.,time==2 ? 1. : 0.,time==3 ? 1. : 0.,1.};
-            auto pass_info=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+            auto pass_info=At1VkRenderPassDescriptor{};
             pass_info.colorAttachmentCount=1;
             pass_info.colorAttachments=&color;
             auto pass=at1VkEncoderBeginRenderPass(encoder,&pass_info);
@@ -183,12 +183,12 @@ void repeated_visual_output(At1VkDevice device) {
     using Output=ps2::renderer::gpu::VisualSceneOutput;
     Output output(device,2);
     Texture source(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|
-        At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc);
+        At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferSrc);
     auto source_target=gpu::VisualTarget::retain_source({1,width,height},1,source.image,0xffffff);
-    auto binding=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+    auto binding=At1VkDescriptorSetLayoutEntry{};
     binding.visibility=At1VkShaderStage_Fragment;
     binding.type=At1VkDescriptor_SampledImage;
-    auto layout_info=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+    auto layout_info=At1VkDescriptorSetLayoutDescriptor{};
     layout_info.entryCount=1;
     layout_info.entries=&binding;
     auto layout=at1VkDeviceCreateDescriptorSetLayout(device,&layout_info);
@@ -196,9 +196,9 @@ void repeated_visual_output(At1VkDevice device) {
     unsigned created=0;
     const auto group=[&](At1VkTexture view) {
         ++created;
-        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+        auto entry=At1VkDescriptorSetEntry{};
         entry.textureView=view;
-        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        auto desc=At1VkDescriptorSetDescriptor{};
         desc.layout=layout;
         desc.entryCount=1;
         desc.entries=&entry;
@@ -303,7 +303,7 @@ void repeated_visual_output(At1VkDevice device) {
     // bank seals without reserving any output. Their leases are still
     // delivered and retired in order, but no sampling descriptor is made.
     Texture alternate(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|
-        At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc);
+        At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferSrc);
     const auto before_unsampled=created;
     std::weak_ptr<unsigned> previous;
     for(unsigned n=0;n<512;++n) {
@@ -366,8 +366,8 @@ void retail_effect(At1VkDevice device,char **paths) {
         assert(material[i].upload(p.materials(),device,256,256,std::as_bytes(std::span(rgba)),false));
     }
     const Texture field(device,gpu::Painter::color_format,
-                        At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc);
-    const Texture screen(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+                        At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferSrc);
+    const Texture screen(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc);
     const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const Texture field_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const auto retained=p.create_material(device,field.view,false); assert(retained);
@@ -509,13 +509,13 @@ void retail_effect(At1VkDevice device,char **paths) {
 
 int main(int argc,char **argv) {
     assert(argc==1 || argc==7);
-    auto instance_desc=AT1_VK_INSTANCE_DESCRIPTOR_INIT;
+    auto instance_desc=At1VkInstanceDescriptor{};
     instance_desc.flags=At1VkInstanceFlag_Validation;
     const auto instance=at1VkCreateInstance(&instance_desc);assert(instance);
     std::atomic_uint errors{};
-    auto descriptor=AT1_VK_DEVICE_DESCRIPTOR_INIT;
-    descriptor.uncapturedErrorCallbackInfo.userdata1=&errors;
-    descriptor.uncapturedErrorCallbackInfo.callback=[](At1VkDevice,At1VkErrorType,At1VkStringView text,void *p) {
+    auto descriptor=At1VkDeviceDescriptor{};
+    descriptor.uncapturedErrorCallbackInfo.context=&errors;
+    descriptor.uncapturedErrorCallbackInfo.callback=[](At1VkDevice,At1VkErrorType,At1VkText text,void *p) {
         ++*static_cast<std::atomic_uint*>(p);std::cerr.write(text.data,text.length)<<'\n';
     };
     const auto device=at1VkCreateDevice(instance,&descriptor);assert(device);

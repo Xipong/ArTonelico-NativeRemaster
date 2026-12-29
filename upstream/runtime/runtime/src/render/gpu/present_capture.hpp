@@ -56,7 +56,7 @@ public:
             std::fprintf(stderr, "[present-capture] disabled: need an existing PS2_PRESENT_CAPTURE_DIR and 1..64 comma-separated positive PS2_PRESENT_CAPTURE_FRAMES\n");
             return;
         }
-        if (!(usages & At1VkTextureUsage_CopySrc) || !rgba8(format)) {
+        if (!(usages & At1VkTextureUsage_TransferSrc) || !rgba8(format)) {
             std::fprintf(stderr, "[present-capture] disabled: this native surface lacks CopySrc or an 8-bit RGBA/BGRA format; no raw substitute\n");
             return;
         }
@@ -72,7 +72,7 @@ public:
         copy_src_=true;
     }
 
-    At1VkTextureUsage extra_usage() const { return copy_src_ ? At1VkTextureUsage_CopySrc : At1VkTextureUsage_None; }
+    At1VkTextureUsage extra_usage() const { return copy_src_ ? At1VkTextureUsage_TransferSrc : At1VkTextureUsage_None; }
     bool armed() const { return copy_src_ && !request_.frames.empty(); }
     bool pending() const { return buffer_ != nullptr; }
     bool requested(std::uint64_t frame) const {
@@ -108,9 +108,9 @@ public:
         if (!texture || !requested(source_frame) || pending()) return;
         const auto width = at1VkTextureGetWidth(texture), height = at1VkTextureGetHeight(texture);
         constexpr std::uint64_t max_bytes = 128ull << 20;
-        const auto stride = (std::uint64_t{width} * 4 + 255) & ~std::uint64_t{255};
+        const auto stride = std::uint64_t{width} * 4;
         const auto format = at1VkTextureGetFormat(texture);
-        if (!width || !height || !rgba8(format) || !(at1VkTextureGetUsage(texture) & At1VkTextureUsage_CopySrc) ||
+        if (!width || !height || !rgba8(format) || !(at1VkTextureGetUsage(texture) & At1VkTextureUsage_TransferSrc) ||
             blit.target_width > width || blit.target_height > height || stride > std::min(max_bytes, max_buffer_size) / height) {
             if (!scene_name_) std::fprintf(stderr, "[present-capture] frame %llu: unsupported acquired drawable extent, usage, format or buffer limit\n",
                          static_cast<unsigned long long>(source_frame));
@@ -120,12 +120,11 @@ public:
         frame_ = source_frame;
         width_ = width;
         height_ = height;
-        stride_ = static_cast<std::uint32_t>(stride);
         format_ = format;
         blit_ = blit;
-        auto bd = AT1_VK_BUFFER_DESCRIPTOR_INIT;
+        auto bd = At1VkBufferDescriptor{};
         bd.size = size();
-        bd.usage = At1VkBufferUsage_CopyDst;
+        bd.usage = At1VkBufferUsage_TransferDst;
         bd.memory = At1VkMemory_Readback;
         buffer_ = at1VkDeviceCreateBuffer(device, &bd);
         if (!buffer_) {
@@ -133,13 +132,11 @@ public:
             retire(frame_);
             return;
         }
-        auto from = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto from = At1VkImageSlice{};
         from.texture = texture;
-        auto to = AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
+        auto to = At1VkBufferSlice{};
         to.buffer = buffer_;
-        to.layout.bytesPerRow = stride_;
-        to.layout.rowsPerImage = height_;
-        const At1VkExtent3D extent{width_, height_, 1};
+        const At1VkImageSize extent{width_, height_, 1};
         at1VkEncoderCopyTextureToBuffer(encoder, &from, &to, &extent);
     }
 
@@ -172,7 +169,7 @@ private:
     static bool rgba8(At1VkTextureFormat format) {
         return bgra8(format) || format == At1VkTextureFormat_RGBA8Unorm || format == At1VkTextureFormat_RGBA8UnormSrgb;
     }
-    std::size_t size() const { return static_cast<std::size_t>(stride_) * height_; }
+    std::size_t size() const { return static_cast<std::size_t>(width_) * height_ * 4; }
     void retire(std::uint64_t frame) {
         const auto it = std::lower_bound(request_.frames.begin(), request_.frames.end(), frame);
         if (it != request_.frames.end() && *it == frame) request_.frames.erase(it);
@@ -191,7 +188,7 @@ private:
                                static_cast<unsigned long long>(frame_), blit_.source_width, blit_.source_height, (width_ - blit_.target_width) / 2,
                                (height_ - blit_.target_height) / 2, blit_.target_width, blit_.target_height, blit_.options, width_, height_) > 0;
         for (std::size_t y = 0; ok && y < height_; ++y) {
-            pack_rgb(row.data(), pixels + y * stride_, width_, bgra8(format_));
+            pack_rgb(row.data(), pixels + y * width_ * 4, width_, bgra8(format_));
             ok = std::fwrite(row.data(), 1, row.size(), file) == row.size();
         }
         return std::fclose(file) == 0 && ok;
@@ -203,7 +200,7 @@ private:
     At1VkBuffer buffer_ = nullptr;
     std::uint64_t frame_ = 0;
     std::uint64_t last_source_ = 0;
-    std::uint32_t width_ = 0, height_ = 0, stride_ = 0;
+    std::uint32_t width_ = 0, height_ = 0;
     At1VkTextureFormat format_ = At1VkTextureFormat_Undefined;
     native_video::BlitParams blit_{};
 };

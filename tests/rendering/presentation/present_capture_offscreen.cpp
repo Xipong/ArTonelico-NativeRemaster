@@ -15,19 +15,19 @@ int main(int argc,char **argv) {
     pc::Capture capture;
     capture.configure(At1VkTextureUsage_None,At1VkTextureFormat_BGRA8Unorm);
     assert(!capture.armed()&&!capture.requested(42));
-    capture.configure(At1VkTextureUsage_CopySrc,At1VkTextureFormat_BGRA8Unorm);
+    capture.configure(At1VkTextureUsage_TransferSrc,At1VkTextureFormat_BGRA8Unorm);
     assert(capture.armed()&&capture.requested(42)&&!capture.requested(44));
     capture.discard_before(42);
     assert(!capture.requested(41)&&capture.requested(42)&&capture.requested(43));
     const ps2::native_video::BlitParams blit{640,448,2,1,0};
     vulkan_test::Gpu gpu("vulkan-cpu");
     const auto device = gpu.device.get();
-    const At1VkExtent3D extent{2,1,1};
+    const At1VkImageSize extent{2,1,1};
     const auto image = gpu.texture(extent,At1VkTextureFormat_BGRA8Unorm,
-                                   At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst);
+                                   At1VkTextureUsage_TransferSrc | At1VkTextureUsage_TransferDst);
     const std::array<std::uint8_t,8> pixels{30,20,10,255,60,50,40,255};
-    const At1VkTexelCopyBufferLayout layout{0,8,1};
-    auto destination = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+    const At1VkBufferPitch layout{0,2,1};
+    auto destination = At1VkImageSlice{};
     destination.texture = image.get();
     at1VkUploadTexture(device,&destination,pixels.data(),pixels.size(),&layout,&extent);
     vulkan_test::Owned<At1VkEncoder,at1VkEncoderRelease> encoder(at1VkBeginEncoding(device));
@@ -55,7 +55,7 @@ int main(int argc,char **argv) {
     capture.discard(45,"window hidden");
     capture.discard(45,"duplicate retirement");
     assert(!capture.armed());
-    capture.configure(At1VkTextureUsage_CopySrc,At1VkTextureFormat_BGRA8Unorm);
+    capture.configure(At1VkTextureUsage_TransferSrc,At1VkTextureFormat_BGRA8Unorm);
     capture.encode(device,encoder.get(),image.get(),42,blit,1024);
     capture.complete(device,gpu.submit(encoder.get()),true);
     encoder.reset(at1VkBeginEncoding(device));
@@ -66,7 +66,7 @@ int main(int argc,char **argv) {
     assert(!capture.pending()&&!capture.requested(43));
     capture.discard_all("source reset");
     assert(!capture.armed());
-    capture.configure(At1VkTextureUsage_CopySrc,At1VkTextureFormat_BGRA8Unorm);
+    capture.configure(At1VkTextureUsage_TransferSrc,At1VkTextureFormat_BGRA8Unorm);
     capture.observe_source(41);
     capture.discard(41,"GS reset");
     capture.observe_source(42);

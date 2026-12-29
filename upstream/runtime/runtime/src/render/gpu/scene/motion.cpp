@@ -139,12 +139,12 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->clear=rgba;
 }
 
-static void copy_planes(At1VkEncoder encoder,At1VkExtent3D extent,
-        std::array<SeedCopyPlane,3> planes,At1VkOrigin3D source,At1VkOrigin3D destination) {
-    At1VkTexelCopyTextureInfo from[3]{AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,
-        AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT};
-    At1VkTexelCopyTextureInfo to[3]{AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,
-        AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT};
+static void copy_planes(At1VkEncoder encoder,At1VkImageSize extent,
+        std::array<SeedCopyPlane,3> planes,At1VkImageOffset source,At1VkImageOffset destination) {
+    At1VkImageSlice from[3]{At1VkImageSlice{},
+        At1VkImageSlice{},At1VkImageSlice{}};
+    At1VkImageSlice to[3]{At1VkImageSlice{},
+        At1VkImageSlice{},At1VkImageSlice{}};
     unsigned count=0;
     for (unsigned plane=0;plane<planes.size();++plane) {
         const auto [src,dst]=planes[plane];
@@ -152,7 +152,7 @@ static void copy_planes(At1VkEncoder encoder,At1VkExtent3D extent,
         if (!src || !dst)throw std::logic_error("Incomplete scene attachment copy");
         from[count].texture=src;to[count].texture=dst;
         from[count].origin=source;to[count].origin=destination;
-        from[count].aspect=to[count].aspect=plane==2 ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_All;
+        from[count].aspect=to[count].aspect=plane==2 ? At1VkImageAspect_Depth : At1VkImageAspect_Auto;
         ++count;
     }
     if (!count)throw std::logic_error("Empty scene attachment copy");
@@ -161,8 +161,8 @@ static void copy_planes(At1VkEncoder encoder,At1VkExtent3D extent,
     else at1VkEncoderCopyTextureToTexture(encoder,from,to,&extent);
 }
 
-void copy_seed_attachments(At1VkEncoder encoder,At1VkExtent3D extent,
-        std::array<SeedCopyPlane,3> planes,At1VkOrigin3D source,At1VkOrigin3D destination) {
+void copy_seed_attachments(At1VkEncoder encoder,At1VkImageSize extent,
+        std::array<SeedCopyPlane,3> planes,At1VkImageOffset source,At1VkImageOffset destination) {
     LV.encoded_work=true;
     copy_planes(encoder,extent,planes,source,destination);
 }
@@ -170,7 +170,7 @@ void copy_seed_attachments(At1VkEncoder encoder,At1VkExtent3D extent,
 void copy_snapshot_box(At1VkEncoder encoder,scene_snapshot_batch::Rect box,
                        At1VkTexture first,At1VkTexture first_snapshot,
                        At1VkTexture second,At1VkTexture second_snapshot) {
-    const At1VkOrigin3D origin{box.x,box.y,0};
+    const At1VkImageOffset origin{box.x,box.y};
     copy_planes(encoder,{box.w,box.h,1},{{{first,first_snapshot},{second,second_snapshot}}},origin,origin);
 }
 
@@ -196,7 +196,7 @@ bool motion_snapshot_seed(At1VkEncoder enc,Gen &g,SeedRole role) {
     if(!slot && retirable) {slot=retirable;*slot={};}
     if(!slot)slot=&pool.slots.emplace_back();
     auto seed=slot->storage ? slot->storage : std::make_shared<OwnedScene::Seed>();
-    const At1VkExtent3D extent{replay.width,replay.height,1};
+    const At1VkImageSize extent{replay.width,replay.height,1};
     if(!seed->prepare(replay.device,extent,plan))throw std::runtime_error("Cannot own native feedback resource planes");
     *slot={seed,false,replay.width,replay.height};
     // A native <=24-bit scene needs only its canonical D32 seed. Keep raw

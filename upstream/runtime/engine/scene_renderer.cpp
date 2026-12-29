@@ -140,7 +140,7 @@ bool append_mesh(EffectPlan &plan,const MeshDraw &draw,const EffectTarget &targe
 } // namespace
 
 SceneRenderer::SceneRenderer(At1VkDevice device) noexcept : device_(device) {
-    auto limits=AT1_VK_LIMITS_INIT;
+    auto limits=At1VkLimits{};
     at1VkDeviceGetLimits(device,&limits);
     upload_alignment_=std::max<std::uint64_t>(4,limits.nonCoherentAtomSize);
     const auto alignment=std::max<std::uint64_t>(upload_alignment_,limits.minUniformBufferOffsetAlignment);
@@ -204,7 +204,7 @@ SpriteParameters SceneRenderer::SpriteBatch::prepare(const EffectPlan::Sprite &s
     // Each state occupies one immutable aligned range. Old recordings retain
     // the exact lease; advancing animation never overwrites an in-flight pose.
     if(!owner_.sprite_page_ || owner_.sprite_tail_>sprite_page_bytes-owner_.sprite_stride_) {
-        auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+        auto desc=At1VkBufferDescriptor{};
         desc.size=sprite_page_bytes;
         desc.usage=At1VkBufferUsage_Uniform;
         desc.memory=At1VkMemory_Upload;
@@ -302,7 +302,7 @@ At1VkBuffer SceneRenderer::upload(std::vector<Vertex> &vertices,std::uint64_t ma
 
     const auto size=vertices.size()*sizeof(Vertex);
     const auto allocate=[&](std::uint64_t capacity) {
-        auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+        auto desc=At1VkBufferDescriptor{};
         desc.size=capacity;
         desc.usage=At1VkBufferUsage_Vertex;
         desc.memory=At1VkMemory_Upload;
@@ -430,7 +430,7 @@ std::optional<EffectPlan> SceneRenderer::compile(const effect_author::Group &sou
         const auto &target=targets[index];
         return rect[2] ? rect : Rect{0,0,target.width,target.height};
     };
-    const auto push=[&](unsigned index, Rect rect, At1VkLoadOp load, At1VkColor clear) -> ScenePass & {
+    const auto push=[&](unsigned index, Rect rect, At1VkLoadOp load, At1VkClearColor clear) -> ScenePass & {
         previous=index;
         previous_scissor=rect;
         const auto &dest=targets[index];

@@ -34,7 +34,7 @@ extern "C" At1VkComputePipeline __wrap_at1VkDeviceCreateComputePipeline(At1VkDev
     auto pipeline=__real_at1VkDeviceCreateComputePipeline(dev,desc);
     if(pipeline && desc && desc->label.data) {
         const auto label=desc->label;
-        const std::string_view name(label.data,label.length==AT1_VK_STRLEN ? std::strlen(label.data) : label.length);
+        const std::string_view name(label.data,label.length);
         if(name=="native depth export" || name=="native authored depth")export_pipelines.insert(pipeline);
     }
     return pipeline;
@@ -65,26 +65,26 @@ extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder enc,const At1VkComputeD
 }
 
 namespace {
-void observe_copy(At1VkTexture target,const At1VkExtent3D &extent) {
-    if(frame_work)frame_work->copied_texels+=std::uint64_t(extent.width)*extent.height*extent.depthOrArrayLayers;
+void observe_copy(At1VkTexture target,const At1VkImageSize &extent) {
+    if(frame_work)frame_work->copied_texels+=std::uint64_t(extent.width)*extent.height*extent.layers;
     if(counting && at1VkTextureGetFormat(target)==At1VkTextureFormat_RGBA8Unorm &&
-       at1VkTextureGetUsage(target)==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst))
+       at1VkTextureGetUsage(target)==(At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferDst))
         ++counting->world_color_copies;
 }
 }
 
-extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
-extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder enc,const At1VkTexelCopyTextureInfo *src,const At1VkTexelCopyTextureInfo *dst,const At1VkExtent3D *size) {
+extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkImageSlice *,const At1VkImageSlice *,const At1VkImageSize *);
+extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder enc,const At1VkImageSlice *src,const At1VkImageSlice *dst,const At1VkImageSize *size) {
     observe_copy(dst->texture,*size);
     __real_at1VkEncoderCopyTextureToTexture(enc,src,dst,size);
 }
-extern "C" void __real_at1VkEncoderCopyTexturePair(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
-extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder enc,const At1VkTexelCopyTextureInfo *src,const At1VkTexelCopyTextureInfo *dst,const At1VkExtent3D *size) {
+extern "C" void __real_at1VkEncoderCopyTexturePair(At1VkEncoder,const At1VkImageSlice *,const At1VkImageSlice *,const At1VkImageSize *);
+extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder enc,const At1VkImageSlice *src,const At1VkImageSlice *dst,const At1VkImageSize *size) {
     observe_copy(dst[0].texture,*size);observe_copy(dst[1].texture,*size);
     __real_at1VkEncoderCopyTexturePair(enc,src,dst,size);
 }
-extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
-extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder enc,const At1VkTexelCopyTextureInfo *src,const At1VkTexelCopyTextureInfo *dst,const At1VkExtent3D *size) {
+extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkImageSlice *,const At1VkImageSlice *,const At1VkImageSize *);
+extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder enc,const At1VkImageSlice *src,const At1VkImageSlice *dst,const At1VkImageSize *size) {
     for(unsigned i=0;i<3;++i)observe_copy(dst[i].texture,*size);
     __real_at1VkEncoderCopyTextureTriple(enc,src,dst,size);
 }
@@ -238,16 +238,16 @@ void queue_actors() {
 struct SamplerGroup {
     At1VkDescriptorSetLayout layout{};
     SamplerGroup() {
-        auto entry=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+        auto entry=At1VkDescriptorSetLayoutEntry{};
         entry.visibility=At1VkShaderStage_Fragment;entry.type=At1VkDescriptor_SampledImage;
-        auto desc=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+        auto desc=At1VkDescriptorSetLayoutDescriptor{};
         desc.entries=&entry;desc.entryCount=1;
         layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&desc);
         need(layout,"create visual sampling layout");
     }
     At1VkDescriptorSet operator()(At1VkTexture image) const {
-        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.textureView=image;
-        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=layout;desc.entries=&entry;desc.entryCount=1;
+        auto entry=At1VkDescriptorSetEntry{};entry.textureView=image;
+        auto desc=At1VkDescriptorSetDescriptor{};desc.layout=layout;desc.entries=&entry;desc.entryCount=1;
         return at1VkDeviceCreateDescriptorSet(g_device,&desc);
     }
     ~SamplerGroup(){at1VkDescriptorSetLayoutRelease(layout);}
@@ -329,7 +329,7 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
     copy_planes(enc,buffer.get(),std::array{copy->color,copy->depth_owner->integer,copy->depth},w,h,2);
     if (drawable) {
         copy_to_buffer(enc,drawable,buffer.get(),
-            {g_surface_width,g_surface_height,1},{bytes*3,g_surface_width*4,g_surface_height});
+            {g_surface_width,g_surface_height,1},{bytes*3,g_surface_width,g_surface_height});
     }
     const auto producing=finish(enc);
     std::vector<char> pixels(bytes*3+display_bytes);
@@ -381,10 +381,10 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         g_surface_height=drawable_h;
         g_surface_format=At1VkTextureFormat_BGRA8Unorm;
         need(select_surface_programs(),"prepare display compositor");
-        auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+        auto desc=At1VkTextureDescriptor{};
         desc.size={drawable_w,drawable_h,1};
         desc.format=g_surface_format;
-        desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
+        desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc;
         drawable.reset(at1VkDeviceCreateTexture(g_device,&desc));
         need(bool(drawable),"create offscreen presentation target");
         const auto fit=native_video::fit(int(drawable_w),int(drawable_h),at1::camera::AspectRatio{int(w),int(h)});

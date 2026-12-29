@@ -784,7 +784,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         // inputs must remain in range through the extra source modulation.
         const bool foldable=g_gpu.world_feedback_gather && map_feedback_material && !node.sampled_surface &&
             (setup[7]&0xf00fffffu)==0x00044215u && !setup[4] && (setup[0]&2048u) && !(setup[0]&4096u) &&
-            (at1VkTextureGetUsage(color)&At1VkTextureUsage_StorageBinding) &&
+            (at1VkTextureGetUsage(color)&At1VkTextureUsage_Storage) &&
             state.parameters[0]>=0.f && state.parameters[0]<=1.f &&
             std::ranges::all_of(state.tint,[](float tint){return tint>=0.f && tint<=1.f;});
         paint.instance=0;
@@ -876,8 +876,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                         record_world_feedback_gather(encoder,target.w,target.h,binding,gather,first*3,size*3,
                             node.material->routes.stock_level_zero);
                         std::array<At1VkRenderPassColorAttachment,2> colors{
-                            AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
-                        auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+                            At1VkRenderPassColorAttachment{},At1VkRenderPassColorAttachment{}};
+                        auto z=At1VkRenderPassDepthStencilAttachment{};
                         auto desc=attachments.pass(colors,z);
                         desc.renderArea[0]=tile.x;desc.renderArea[1]=tile.y;desc.renderArea[2]=tile.w;desc.renderArea[3]=tile.h;
                         record_field_resolve(encoder,desc,binding.group,binding.offset,fold_inputs.get(),false,

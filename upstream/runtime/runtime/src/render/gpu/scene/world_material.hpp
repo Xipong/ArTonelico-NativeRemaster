@@ -87,7 +87,7 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
     if (!interlock && (!g_gpu.covered_field_module ||
         !(depth.integer ? (at1VkTextureGetUsage(depth.integer)&At1VkTextureUsage_InputAttachment) :
             bool(g_gpu.covered_field_pl))))return {};
-    if (!depth.exact_float_view && !(at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding))return {};
+    if (!depth.exact_float_view && !(at1VkTextureGetUsage(floating)&At1VkTextureUsage_Sampled))return {};
     if(initialize)(*initialize)(true);
     if(!depth.integer) {
         if(!pass.close(world_split_depth))return false;

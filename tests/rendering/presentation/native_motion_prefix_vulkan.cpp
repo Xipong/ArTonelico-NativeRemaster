@@ -158,7 +158,7 @@ extern "C" At1VkBuffer __wrap_at1VkDeviceCreateBuffer(At1VkDevice device,const A
     const auto buffer=__real_at1VkDeviceCreateBuffer(device,desc);
     if(buffer && desc) {
         const auto label=desc->label.data ? std::string(desc->label.data,
-            desc->label.length==AT1_VK_STRLEN ? std::strlen(desc->label.data) : desc->label.length) : std::string{};
+            desc->label.length) : std::string{};
         const std::lock_guard lock(admission_mutex);
         admission_buffer_labels[buffer]=label;
         if(admission_work) {
@@ -222,7 +222,7 @@ extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device,const
     }
     auto readable=*desc;
     if(readable_feedback_attachment && (desc->usage&At1VkTextureUsage_InputAttachment))
-        readable.usage|=At1VkTextureUsage_CopySrc;
+        readable.usage|=At1VkTextureUsage_TransferSrc;
     const auto texture=__real_at1VkDeviceCreateTexture(device,&readable);
     world_resource_probe::created(texture,desc);
     if(texture && integer) {
@@ -230,14 +230,14 @@ extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device,const
         fixture_integer_bytes+=std::uint64_t(desc->size.width)*desc->size.height*4;
     }
     if(measure_sampled_images && texture &&
-        desc->usage==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst))
+        desc->usage==(At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferDst))
         ++sampled_image_allocations;
     return texture;
 }
-extern "C" At1VkBool __real_at1VkUploadTexture(At1VkDevice,const At1VkTexelCopyTextureInfo *,
-    const void *,std::size_t,const At1VkTexelCopyBufferLayout *,const At1VkExtent3D *);
-extern "C" At1VkBool __wrap_at1VkUploadTexture(At1VkDevice device,const At1VkTexelCopyTextureInfo *to,
-    const void *data,std::size_t size,const At1VkTexelCopyBufferLayout *layout,const At1VkExtent3D *extent) {
+extern "C" At1VkBool __real_at1VkUploadTexture(At1VkDevice,const At1VkImageSlice *,
+    const void *,std::size_t,const At1VkBufferPitch *,const At1VkImageSize *);
+extern "C" At1VkBool __wrap_at1VkUploadTexture(At1VkDevice device,const At1VkImageSlice *to,
+    const void *data,std::size_t size,const At1VkBufferPitch *layout,const At1VkImageSize *extent) {
     if(std::exchange(world_resource_probe::refuse_upload,false))return false;
     const auto result=__real_at1VkUploadTexture(device,to,data,size,layout,extent);
     if(result) {
@@ -342,9 +342,9 @@ static void staged_source_during_visual_submit() {
         auto bank=make_gen(rw,rh,rw,rh);
         auto ink=std::make_shared<HeldCanvasInk>();
         ink->preserve_alpha=true;
-        auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+        auto desc=At1VkTextureDescriptor{};
         desc.size={1,1,1};desc.format=At1VkTextureFormat_RGBA8Unorm;
-        desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+        desc.usage=At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferDst;
         ink->texture=at1VkDeviceCreateTexture(g_device,&desc);
         need(ink->texture,"allocate failing source Canvas ink");
         auto scene=std::make_shared<OwnedScene>();
@@ -407,14 +407,14 @@ static void staged_source_during_visual_submit() {
              "physical successor completes on its original ordered frontier");
     }
     g_live_submissions.admit();
-    At1VkBufferDescriptor desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-    desc.size=4;desc.usage=At1VkBufferUsage_CopyDst;desc.memory=At1VkMemory_Readback;
+    At1VkBufferDescriptor desc=At1VkBufferDescriptor{};
+    desc.size=4;desc.usage=At1VkBufferUsage_TransferDst;desc.memory=At1VkMemory_Readback;
     using Buffer=std::unique_ptr<std::remove_pointer_t<At1VkBuffer>,decltype(&at1VkBufferRelease)>;
     Buffer buffer(at1VkDeviceCreateBuffer(g_device,&desc),at1VkBufferRelease);
     need(bool(buffer),"create cross-owner upload readback");
-    auto input_desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    auto input_desc=At1VkBufferDescriptor{};
     input_desc.size=4;
-    input_desc.usage=At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst;
+    input_desc.usage=At1VkBufferUsage_TransferSrc|At1VkBufferUsage_TransferDst;
     Buffer input(at1VkDeviceCreateBuffer(g_device,&input_desc),at1VkBufferRelease);
     need(bool(input),"create visual copy source");
     At1VkSurfaceImpl target{1,1};
@@ -569,43 +569,43 @@ extern "C" At1VkBool __wrap_at1VkDeviceHasFeature(At1VkDevice device,At1VkFeatur
 static At1VkTexture measured_sprite_target{};
 static unsigned sprite_color_copies{};
 #include "../materials/battle_gpu_work.inc"
-static void count_world_copy(const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+static void count_world_copy(const At1VkImageSlice *b,const At1VkImageSize *n) {
     battle_copy_image(b,n);
     if (!measure_world)return;
     const auto format=at1VkTextureGetFormat(b->texture);
-    const auto bytes=std::uint64_t(n->width)*n->height*n->depthOrArrayLayers*4;
+    const auto bytes=std::uint64_t(n->width)*n->height*n->layers*4;
     if (format==At1VkTextureFormat_RGBA8Unorm || format==At1VkTextureFormat_R32Uint ||
-        format==At1VkTextureFormat_Depth32Float)rgba_z_copy_bytes+=bytes;
+        format==At1VkTextureFormat_D32Float)rgba_z_copy_bytes+=bytes;
     if(format==At1VkTextureFormat_RGBA8Unorm)measured_seed_plane_bytes[0]+=bytes;
     if(format==At1VkTextureFormat_R32Uint)measured_seed_plane_bytes[1]+=bytes;
-    if(format==At1VkTextureFormat_Depth32Float)measured_seed_plane_bytes[2]+=bytes;
-    if (at1VkTextureGetUsage(b->texture)==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst)) {
+    if(format==At1VkTextureFormat_D32Float)measured_seed_plane_bytes[2]+=bytes;
+    if (at1VkTextureGetUsage(b->texture)==(At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferDst)) {
         if (format==At1VkTextureFormat_RGBA8Unorm) { ++world_color_copies; world_color_copy_bytes+=bytes; }
         if (format==At1VkTextureFormat_R32Uint) { ++world_depth_copies; world_depth_copy_bytes+=bytes; }
     }
 }
-extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,
-    const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
-extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,
-    const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkImageSlice *,
+    const At1VkImageSlice *,const At1VkImageSize *);
+extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkImageSlice *a,
+    const At1VkImageSlice *b,const At1VkImageSize *n) {
     if (measured_sprite_target && a->texture==measured_sprite_target) ++sprite_color_copies;
     count_world_copy(b,n);
     __real_at1VkEncoderCopyTextureToTexture(e,a,b,n);
 }
-extern "C" void __real_at1VkEncoderCopyTexturePair(At1VkEncoder,const At1VkTexelCopyTextureInfo *,
-    const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
-extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,
-    const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+extern "C" void __real_at1VkEncoderCopyTexturePair(At1VkEncoder,const At1VkImageSlice *,
+    const At1VkImageSlice *,const At1VkImageSize *);
+extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkImageSlice *a,
+    const At1VkImageSlice *b,const At1VkImageSize *n) {
     for(unsigned i=0;i<2;++i) {
         if (measured_sprite_target && a[i].texture==measured_sprite_target) ++sprite_color_copies;
         count_world_copy(&b[i],n);
     }
     __real_at1VkEncoderCopyTexturePair(e,a,b,n);
 }
-extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkTexelCopyTextureInfo *,
-    const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
-extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,
-    const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkImageSlice *,
+    const At1VkImageSlice *,const At1VkImageSize *);
+extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder e,const At1VkImageSlice *a,
+    const At1VkImageSlice *b,const At1VkImageSize *n) {
     for(unsigned i=0;i<3;++i) {
         if (measured_sprite_target && a[i].texture==measured_sprite_target) ++sprite_color_copies;
         count_world_copy(&b[i],n);
@@ -734,7 +734,7 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encod
     covered_field_pass=nullptr;
     if (measure_world && desc && desc->label.data) {
         const auto &label=desc->label;
-        const auto name=label.length==AT1_VK_STRLEN ? std::string_view(label.data) : std::string_view(label.data,label.length);
+        const auto name=std::string_view(label.data,label.length);
         world_passes+=name=="native resident world" || name=="native HiP ordered feedback" ||
             name=="native World ordered feedback" || name=="native World ordered coverage" ||
             name=="native interlock depth publication";
@@ -793,9 +793,8 @@ extern "C" At1VkRenderPipeline __wrap_at1VkDeviceCreateRenderPipeline(At1VkDevic
     std::optional<bool> unlit;
     At1VkRenderPipelineDescriptor comparison{};
     At1VkFragmentState comparison_fragment{};
-    const auto entry_name=[](At1VkStringView entry) {
-        return entry.data ? std::string_view(entry.data,entry.length==AT1_VK_STRLEN ?
-            std::strlen(entry.data) : entry.length) : std::string_view{};
+    const auto entry_name=[](At1VkText entry) {
+        return entry.data ? std::string_view(entry.data,entry.length) : std::string_view{};
     };
     if (check_unlit_triangles && desc && desc->vertex.entryPoint.data) {
         const auto name=entry_name(desc->vertex.entryPoint);
@@ -803,12 +802,12 @@ extern "C" At1VkRenderPipeline __wrap_at1VkDeviceCreateRenderPipeline(At1VkDevic
         if (name=="vs_world_indirect_unlit_model" || name=="vs_paired_world") unlit=true;
         if (unlit && reference_unlit_triangles && name!="vs_paired_world") {
             comparison=*desc;
-            comparison.vertex.entryPoint={*unlit ? "vs_world_indirect_model" : "vs_world_model",AT1_VK_STRLEN};
+            comparison.vertex.entryPoint=at1VkText(*unlit ? "vs_world_indirect_model" : "vs_world_model");
             if (desc->fragment && entry_name(desc->fragment->entryPoint)=="fs_pc_repeat_modulate") {
                 // The general vertex shader supplies the original setup index.
                 // Read the reference material through that same interface.
                 comparison_fragment=*desc->fragment;
-                comparison_fragment.entryPoint={"fs_pc_dual_stock",AT1_VK_STRLEN};
+                comparison_fragment.entryPoint=at1VkText("fs_pc_dual_stock");
                 comparison.fragment=&comparison_fragment;
             }
             desc=&comparison;
@@ -867,9 +866,9 @@ extern "C" At1VkRenderPipeline __wrap_at1VkCreateRasterMaterial(At1VkRenderPipel
     if (material && state && paired_repeat_programs.contains(program)) paired_repeat_modes[material]=state->parameters[1];
     else paired_repeat_modes.erase(material);
     if (material && state && repeat_attachment_programs.contains(program) && state->colorCount==2 &&
-        !state->colors[0].blend) {
+        !state->colors[0].blend.blendEnable) {
         const auto writes=unsigned(state->depthWriteEnabled!=0) |
-            (unsigned(state->colors[1].writeMask!=0)<<1);
+            (unsigned(state->colors[1].blend.colorWriteMask!=0)<<1);
         opaque_repeat_attachment_masks[material]=writes;
     } else opaque_repeat_attachment_masks.erase(material);
     if (material && prepared_vertex_programs.contains(program)) prepared_vertex_materials.insert(material);
@@ -933,10 +932,10 @@ void native_depth_owner_fixture() {
         return submit_replay(encoder,"submit canonical depth fixture");
     };
     const auto depth_clear=[](At1VkEncoder encoder,At1VkTexture view,float value) {
-        auto attachment=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        auto attachment=At1VkRenderPassDepthStencilAttachment{};
         attachment.view=view;attachment.depthLoadOp=At1VkLoadOp_Clear;
         attachment.depthStoreOp=At1VkStoreOp_Store;attachment.depthClearValue=value;
-        auto descriptor=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        auto descriptor=At1VkRenderPassDescriptor{};
         descriptor.depthStencilAttachment=&attachment;
         const auto pass=at1VkEncoderBeginRenderPass(encoder,&descriptor);
         need(pass,"clear canonical D32 without integer attachment");
@@ -945,7 +944,7 @@ void native_depth_owner_fixture() {
     const auto read=[&](At1VkEncoder encoder,SceneDepth &owner,At1VkTexture floating) {
         owner.ensure_integer(encoder,width,height,floating);
         const vulkan_test::Readback buffer(g_device,pixels*4);
-        copy_to_buffer(encoder,owner.integer,buffer.get(),{width,height,1},{0,width*4,height});
+        copy_to_buffer(encoder,owner.integer,buffer.get(),{width,height,1},{0,width,height});
         const auto producing=submit(encoder);
         std::array<unsigned,pixels> actual{};
         need(buffer.read(sizeof actual,actual.data(),producing),"read demanded integer depth export");
@@ -1064,8 +1063,8 @@ void native_depth_owner_fixture() {
     constexpr unsigned observations=16;
     const vulkan_test::Readback out(g_device,observations*pixels*4);
     const auto observe=[&](unsigned slot,At1VkTexture image,bool depth=false) {
-        copy_to_buffer(encoder,image,out.get(),{width,height,1},{slot*pixels*4,width*4,height},
-            depth ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined);
+        copy_to_buffer(encoder,image,out.get(),{width,height,1},{slot*pixels*4,width,height},
+            depth ? At1VkImageAspect_Depth : At1VkImageAspect_Auto);
     };
     queue_visual_read(*target);
     scene_encode(encoder,~0u);
@@ -1251,13 +1250,13 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         auto target=make_gen(width,height,width,height);
         const auto paint=[&](bool bounded) {
             const auto encoder=at1VkBeginEncoding(g_device);
-            At1VkRenderPassColorAttachment colors[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+            At1VkRenderPassColorAttachment colors[]{At1VkRenderPassColorAttachment{},At1VkRenderPassColorAttachment{}};
             colors[0].view=target->color;colors[1].view=target->depth_owner->integer;
             for(auto &color:colors) {color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;}
-            auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+            auto depth=At1VkRenderPassDepthStencilAttachment{};
             depth.view=target->depth;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
             depth.depthClearValue=0.f;
-            auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+            auto pass=At1VkRenderPassDescriptor{};
             pass.colorAttachmentCount=2;pass.colorAttachments=colors;pass.depthStencilAttachment=&depth;
             const auto clear=at1VkEncoderBeginRenderPass(encoder,&pass);
             at1VkRenderPassEnd(clear);
@@ -1498,11 +1497,11 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         reset_physical_prefix();
         const auto full_planes=physical_paint(true);
         physical_paint(false);
-        const auto abandoned=physical_prefix.published.load();
+        const auto abandoned=std::atomic_load(&physical_prefix.published);
         need(physical_prefix.captures==1 && abandoned && !abandoned->submitted->load(),
              "abandoned capture cannot supply physical attachments");
         need(physical_paint(true)==full_planes && physical_prefix.captures==2 &&
-             physical_prefix.published.load()!=abandoned && !abandoned->submitted->load(),
+             std::atomic_load(&physical_prefix.published)!=abandoned && !abandoned->submitted->load(),
              "fresh recording of an abandoned prefix must reproduce all three planes");
         need(physical_paint(true)==full_planes && physical_prefix.restores==1,
              "replayed static World must reproduce RGBA and both depth planes on a different target");
@@ -1761,13 +1760,13 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             expect_pixels(room_paint(*first),first_pixels,"cold visual mixed prefix and live suffix");
             const auto discarded=at1VkBeginEncoding(g_device);
             need(first->record_at(100,discarded,*room_window),"record unsubmitted visual mixed prefix");
-            const auto abandoned=visual_model_prefix.published.load();
+            const auto abandoned=std::atomic_load(&visual_model_prefix.published);
             need(abandoned && visual_model_prefix.captures==1 && !abandoned->submitted->load(),
                  "unsubmitted visual mixed capture has no publication receipt");
             at1VkEncoderRelease(discarded);hw::scene_submitted();
             expect_pixels(room_paint(*first),first_pixels,"replace abandoned visual mixed capture");
             need(visual_model_prefix.captures==2 && !visual_model_prefix.restores &&
-                 visual_model_prefix.published.load()!=abandoned && !abandoned->submitted->load(),
+                 std::atomic_load(&visual_model_prefix.published)!=abandoned && !abandoned->submitted->load(),
                  "abandoned visual mixed prefix cannot supply attachment pixels");
             expect_pixels(room_paint(*first),first_pixels,"restore visual mixed prefix and live suffix");
             need(visual_model_prefix.restores==1,"visual mixed prefix reaches its submitted restore path");
@@ -2141,17 +2140,17 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             inspect(other,key,false); // the selected shot itself disagrees
         }
 
-        auto binding=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+        auto binding=At1VkDescriptorSetLayoutEntry{};
         binding.visibility=At1VkShaderStage_Fragment;
         binding.type=At1VkDescriptor_SampledImage;
-        auto descriptor=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+        auto descriptor=At1VkDescriptorSetLayoutDescriptor{};
         descriptor.entryCount=1;descriptor.entries=&binding;
         const auto layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&descriptor);
         need(layout,"create cached scene descriptor layout");
         const auto group=[&](At1VkTexture texture) {
-            auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+            auto entry=At1VkDescriptorSetEntry{};
             entry.textureView=texture;
-            auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+            auto desc=At1VkDescriptorSetDescriptor{};
             desc.layout=layout;desc.entryCount=1;desc.entries=&entry;
             return at1VkDeviceCreateDescriptorSet(g_device,&desc);
         };
@@ -2167,7 +2166,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
                 time,true,encoder,++paint_serial);
             need(image.reused==reused && image.recording.slot==&slot,"sample chooses the exact expected paint and target");
             if (reused && time==150)need(image.sample.camera.has_value(),"cached World pixels supply their sampled camera");
-            copy_to_buffer(encoder,slot.target->color(),buffer.get(),{width,height,1},{0,width*4,height});
+            copy_to_buffer(encoder,slot.target->color(),buffer.get(),{width,height,1},{0,width,height});
             const auto &recording=image.recording;
             if (replace) output.publish({},VisualPublication{.target=installed,.scene=make_scene()});
             const auto command=at1VkEncoderFinish(encoder);
@@ -2272,7 +2271,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             source.tint=sample%2 ? 0x80008000u : 0x80800000u;
             publish(150,true);
             need(output.scene()->record_at(150,unrelated,*offscreen),"record the complete batch of offscreen poses");
-            copy_to_buffer(unrelated,offscreen->color(),pixels.get(),{width,height,1},{sample*plane*4,width*4,height});
+            copy_to_buffer(unrelated,offscreen->color(),pixels.get(),{width,height,1},{sample*plane*4,width,height});
         }
         const auto offscreen_command=at1VkEncoderFinish(unrelated);
         const auto producing=offscreen_command ? at1VkSubmit(g_device,1,&offscreen_command) : 0;
@@ -2617,7 +2616,7 @@ void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,uns
     motion_begin_native(*SC.target().gen,start);
 
     const auto out=resident_output ? resident_output :
-        gpu::make_buffer(6ull*plane_bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        gpu::make_buffer(6ull*plane_bytes,At1VkBufferUsage_TransferDst|At1VkBufferUsage_TransferSrc);
     const auto first_draw=world_raster_draws,first_depth_copy=world_depth_copies;
     measure_world=true;
     const auto encode_start=std::chrono::steady_clock::now();
@@ -2682,7 +2681,7 @@ void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,uns
 
 void repeated_feedback_qhd(bool capture_each_frame,bool equal_depth=false) {
     constexpr unsigned width=2560,height=1440;
-    const auto out=gpu::make_buffer(6ull*width*height*sizeof(unsigned),At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    const auto out=gpu::make_buffer(6ull*width*height*sizeof(unsigned),At1VkBufferUsage_TransferDst|At1VkBufferUsage_TransferSrc);
     need(bool(out),"allocate the reusable QHD checkpoint buffer");
     for(unsigned frame=0;frame<6;++frame) {
         // The initial and final frame check all six planes against the CPU
@@ -2704,7 +2703,7 @@ void partial_replay_snapshot_pixels() {
     need(bool(source),"allocate the replay fixture");
 
     const auto module=at1VkLoadShaderProgram(g_device,At1VkShaderProgram_FixtureReplayRead);
-    auto desc=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+    auto desc=At1VkComputePipelineDescriptor{};
     desc.compute.module=module;desc.compute.entryPoint={"sample",6};
     const vulkan_test::NativePipelineLayout owner(g_device,{{
         vulkan_test::binding(0,At1VkDescriptor_SampledImage),
@@ -2716,8 +2715,8 @@ void partial_replay_snapshot_pixels() {
     const auto layout=owner.groups[0];
     using Pixel=std::array<unsigned,2>;
     using Readback=std::array<Pixel,4>;
-    const auto result=gpu::make_buffer(sizeof(Readback),At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc);
-    At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+    const auto result=gpu::make_buffer(sizeof(Readback),At1VkBufferUsage_Storage|At1VkBufferUsage_TransferSrc);
+    At1VkDescriptorSetEntry entries[]{At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{}};
     for(unsigned i=0;i<std::size(entries);i++) entries[i].binding=i;
     const auto initialize=at1VkBeginEncoding(g_device);
     auto &feedback=replay_feedback(false,width,height);
@@ -2726,21 +2725,21 @@ void partial_replay_snapshot_pixels() {
     entries[0].textureView=snapshots[0];
     entries[1].textureView=snapshots[1];
     entries[2].buffer=result;entries[2].size=sizeof(Readback);
-    auto binds=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+    auto binds=At1VkDescriptorSetDescriptor{};
     binds.layout=layout;binds.entryCount=std::size(entries);binds.entries=entries;
     const auto group=at1VkDeviceCreateDescriptorSet(g_device,&binds);
     need(group,"bind the real private replay snapshots");
     submit_replay(initialize,"initialize private replay fixture allocations");
 
     const Pixel copied{rgba,raw_z},untouched{0xa1b2c3d4u,0x13579bdfu};
-    auto layout_bytes=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-    layout_bytes.bytesPerRow=sizeof(std::uint32_t);layout_bytes.rowsPerImage=1;
-    const At1VkExtent3D pixel{1,1,1};
+    auto layout_bytes=At1VkBufferPitch{};
+    layout_bytes.rowLength=1;layout_bytes.imageHeight=1;
+    const At1VkImageSize pixel{1,1,1};
     const std::array observed{std::array{17u,11u},std::array{23u,37u},
                               std::array{18u,11u},std::array{3199u,1799u}};
     for(const auto point:observed)for(unsigned plane=0;plane<snapshots.size();++plane) {
-        auto destination=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-        destination.texture=snapshots[plane];destination.origin={point[0],point[1],0};
+        auto destination=At1VkImageSlice{};
+        destination.texture=snapshots[plane];destination.origin={point[0],point[1]};
         at1VkUploadTexture(g_device,&destination,&untouched[plane],sizeof(untouched[plane]),
                                &layout_bytes,&pixel);
     }
@@ -2749,17 +2748,17 @@ void partial_replay_snapshot_pixels() {
         const auto encoder=at1VkBeginEncoding(g_device);
         if(new_source) {
             At1VkRenderPassColorAttachment planes[]{
-                AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+                At1VkRenderPassColorAttachment{},At1VkRenderPassColorAttachment{}};
             planes[0].view=source->color;
             const auto code=(*new_source)[0];
             const auto byte=[code](unsigned shift) { return double((code>>shift)&255u)/255.; };
             planes[0].clearValue={byte(0),byte(8),byte(16),byte(24)};
             planes[1].view=source->depth_owner->integer;
-            planes[1].clearValue={double((*new_source)[1]),0,0,0};
+            planes[1].clearValue.uint32[0]=(*new_source)[1];
             for(auto &plane:planes) {
                 plane.loadOp=At1VkLoadOp_Clear;plane.storeOp=At1VkStoreOp_Store;
             }
-            auto pass_desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+            auto pass_desc=At1VkRenderPassDescriptor{};
             pass_desc.colorAttachmentCount=2;pass_desc.colorAttachments=planes;pass_desc.snapshotFeedback=true;
             const auto pass=at1VkEncoderBeginRenderPass(encoder,&pass_desc);
             need(pass,"write the reference color and exact Z planes");
@@ -2861,19 +2860,19 @@ void recycled_color_scratch_fixture(unsigned width,unsigned height,bool two_snap
     if(two_snapshots) make_source_snapshot(*gen);
     need(!two_snapshots || gen->source_snapshot,"frozen source allocation");
     const auto seed=[](Gen &target,std::array<unsigned,2> colors,unsigned depth) {
-        auto write=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-        auto row=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-        const At1VkExtent3D row_size{2,1,1},pixel_size{1,1,1};
+        auto write=At1VkImageSlice{};
+        auto row=At1VkBufferPitch{};
+        const At1VkImageSize row_size{2,1,1},pixel_size{1,1,1};
         write.texture=target.color;
-        row.bytesPerRow=sizeof colors;row.rowsPerImage=1;
+        row.rowLength=2;row.imageHeight=1;
         at1VkUploadTexture(g_device,&write,colors.data(),sizeof colors,&row,&row_size);
         write.texture=target.depth_owner->integer;
-        row.bytesPerRow=sizeof depth;
+        row.rowLength=1;
         at1VkUploadTexture(g_device,&write,&depth,sizeof depth,&row,&pixel_size);
     };
 
     const auto module=at1VkLoadShaderProgram(g_device,At1VkShaderProgram_FixtureRecycleRead);
-    auto pipeline_desc=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+    auto pipeline_desc=At1VkComputePipelineDescriptor{};
     pipeline_desc.compute.module=module;pipeline_desc.compute.entryPoint={"recycle_check",13};
     const vulkan_test::NativePipelineLayout owner(g_device,{{
         vulkan_test::binding(0,At1VkDescriptor_SampledImage),
@@ -2889,14 +2888,14 @@ void recycled_color_scratch_fixture(unsigned width,unsigned height,bool two_snap
         scene_encode(encoder,~0u);
         const auto *shadow=scene_shadow(target,false);
         need(shadow,"destination copied by scene recording");
-        const auto read=gpu::make_buffer(3*sizeof(unsigned),At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc);
+        const auto read=gpu::make_buffer(3*sizeof(unsigned),At1VkBufferUsage_Storage|At1VkBufferUsage_TransferSrc);
         At1VkDescriptorSetEntry entries[4];
-        for(unsigned i=0;i<4;++i) {entries[i]=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entries[i].binding=i;}
+        for(unsigned i=0;i<4;++i) {entries[i]=At1VkDescriptorSetEntry{};entries[i].binding=i;}
         entries[0].textureView=shadow->texture;
         entries[1].textureView=frozen ? frozen : shadow->texture;
         entries[2].textureView=target.depth_owner->integer;
-        entries[3].buffer=read;entries[3].size=AT1_VK_WHOLE_SIZE;
-        auto group_desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        entries[3].buffer=read;entries[3].size=UINT64_MAX;
+        auto group_desc=At1VkDescriptorSetDescriptor{};
         group_desc.layout=layout;group_desc.entryCount=4;group_desc.entries=entries;
         const auto group=at1VkDeviceCreateDescriptorSet(g_device,&group_desc);
         At1VkComputeDispatch dispatch{};
@@ -2966,21 +2965,21 @@ void split_z16s_seed_fixture() {
     constexpr unsigned w=64,h=8,layout=411;
     constexpr unsigned pixels=w*h,color_bytes=pixels*4;
     using Target=::at1::vulkan_scene::VisualTarget;
-    const At1VkExtent3D extent{w,h,1};
+    const At1VkImageSize extent{w,h,1};
     hw::scene_reset(true);
     hw::scene_extent(w,h,w,h);
 
     auto source=make_gen(w,h,w,h);
     auto &z=*source->depth_owner;
     const auto texture=[&](At1VkTextureFormat format,At1VkTextureUsage usage) {
-        auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+        auto desc=At1VkTextureDescriptor{};
         desc.size=extent;desc.format=format;desc.usage=usage;
         return std::shared_ptr<std::remove_pointer_t<At1VkTexture>>(at1VkDeviceCreateTexture(g_device,&desc),at1VkTextureRelease);
     };
     const auto output_color=texture(At1VkTextureFormat_RGBA8Unorm,
-        At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding);
-    const auto output_depth=texture(At1VkTextureFormat_Depth32Float,
-        At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst);
+        At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst|At1VkTextureUsage_Sampled);
+    const auto output_depth=texture(At1VkTextureFormat_D32Float,
+        At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst);
     const auto output=Target::retain({layout,w,h},991,output_color.get(),output_depth.get(),0xffffff,source->x_scale);
     const auto scratch=&ensure_visual_target_planes(*output);
     need(bool(output) && scratch,"exclusive replay target");
@@ -3009,16 +3008,16 @@ void split_z16s_seed_fixture() {
             c.depth[i]=std::bit_cast<unsigned>(float_z);
         }
         const auto write=[&](At1VkTexture dst,const Image &data) {
-            auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;to.texture=dst;
-            auto rows=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;rows.bytesPerRow=w*4;rows.rowsPerImage=h;
+            auto to=At1VkImageSlice{};to.texture=dst;
+            auto rows=At1VkBufferPitch{};rows.rowLength=w;rows.imageHeight=h;
             at1VkUploadTexture(g_device,&to,data.data(),sizeof data,&rows,&extent);
         };
         write(source->color,c.rgba);write(z.integer,c.raw);
         const auto enc=at1VkBeginEncoding(g_device);
-        auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        auto depth=At1VkRenderPassDepthStencilAttachment{};
         depth.view=z.texture;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
         depth.depthClearValue=float_z;
-        auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.depthStencilAttachment=&depth;
+        auto desc=At1VkRenderPassDescriptor{};desc.depthStencilAttachment=&depth;
         const auto pass=at1VkEncoderBeginRenderPass(enc,&desc);
         at1VkRenderPassEnd(pass);
 
@@ -3085,12 +3084,12 @@ void seed_pool_fixture() {
         return producing;
     };
     const auto begin_prefix=[&](At1VkEncoder encoder,live::Gen &g,unsigned token,std::uint64_t layout,bool admitted=true) {
-        auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-        At1VkRenderPassColorAttachment cs[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+        auto desc=At1VkRenderPassDescriptor{};
+        At1VkRenderPassColorAttachment cs[]{At1VkRenderPassColorAttachment{},At1VkRenderPassColorAttachment{}};
         cs[0].view=g.color; cs[0].clearValue={double(token&255)/255,0,0,1};
-        cs[1].view=g.depth_owner->integer; cs[1].clearValue={double(token),0,0,0};
+        cs[1].view=g.depth_owner->integer; cs[1].clearValue.uint32[0]=token;
         for (auto &c:cs) { c.loadOp=At1VkLoadOp_Clear; c.storeOp=At1VkStoreOp_Store; }
-        auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        auto z=At1VkRenderPassDepthStencilAttachment{};
         z.view=g.depth; z.depthLoadOp=At1VkLoadOp_Clear; z.depthStoreOp=At1VkStoreOp_Store;
         z.depthClearValue=float(token&15)/16.f;
         desc.colorAttachments=cs; desc.colorAttachmentCount=2; desc.depthStencilAttachment=&z;
@@ -3131,13 +3130,13 @@ void seed_pool_fixture() {
         constexpr unsigned plane_bytes=words*sizeof(unsigned);
         const vulkan_test::Readback read(g_device,6ull*plane_bytes);
         unsigned plane=0;
-        const auto read_plane=[&](At1VkTexture texture,At1VkTextureAspect aspect=At1VkTextureAspect_All) {
-            copy_to_buffer(encoder,texture,read.get(),{w,h,1},{std::uint64_t(plane_bytes)*plane++,w*4,h},aspect);
+        const auto read_plane=[&](At1VkTexture texture,At1VkImageAspect aspect=At1VkImageAspect_Auto) {
+            copy_to_buffer(encoder,texture,read.get(),{w,h,1},{std::uint64_t(plane_bytes)*plane++,w,h},aspect);
         };
         const auto read_seed=[&](const OwnedScene::Seed &value) {
             read_plane(value.color);
             read_plane(value.exact);
-            read_plane(value.depth,At1VkTextureAspect_DepthOnly);
+            read_plane(value.depth,At1VkImageAspect_Depth);
         };
         read_seed(*history.seed);
         LV.retired.push_back(std::move(abandoned));
@@ -3237,8 +3236,8 @@ void scene_fork_liveness_fixture() {
     };
     const auto copy_plane=[](At1VkEncoder encoder,At1VkBuffer output,At1VkTexture texture,
                              unsigned slot,bool depth=false) {
-        copy_to_buffer(encoder,texture,output,{width,height,1},{slot*plane*4ull,width*4,height},
-            depth ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined);
+        copy_to_buffer(encoder,texture,output,{width,height,1},{slot*plane*4ull,width,height},
+            depth ? At1VkImageAspect_Depth : At1VkImageAspect_Auto);
     };
     for(constexpr bool capture=true;const auto mode:{Case::opaque,Case::rebound,Case::prefix,Case::rgb24,Case::depth}) {
         scene_reset(true);
@@ -3494,9 +3493,9 @@ void scene_fork_liveness_fixture() {
         need(bank!=old && bank->depth_owner==old->depth_owner,"start a new display generation sharing source depth");
         // Give both physical colors known values before the pending rectangle is published.
         const auto poison=[&](Gen &g,unsigned red) {
-            auto a=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            auto a=At1VkRenderPassColorAttachment{};
             a.view=g.color;a.clearValue={red/255.,0,0,1};a.loadOp=At1VkLoadOp_Clear;a.storeOp=At1VkStoreOp_Store;
-            auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachments=&a;desc.colorAttachmentCount=1;
+            auto desc=At1VkRenderPassDescriptor{};desc.colorAttachments=&a;desc.colorAttachmentCount=1;
             at1VkRenderPassEnd(at1VkEncoderBeginRenderPass(encoder,&desc));
         };
         poison(*old,1);poison(*bank,2);
@@ -3652,10 +3651,10 @@ void scene_fork_recycled_color_fixture() {
     SC.target().gen->color_resource=fixture_color;
     SC.target().valid=true;
     const auto write=[](At1VkTexture texture,unsigned color) {
-        auto dst=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto dst=At1VkImageSlice{};
         dst.texture=texture;
-        const At1VkTexelCopyBufferLayout layout{0,4,1};
-        const At1VkExtent3D pixel{1,1,1};
+        const At1VkBufferPitch layout{0,1,1};
+        const At1VkImageSize pixel{1,1,1};
         at1VkUploadTexture(g_device,&dst,&color,sizeof color,&layout,&pixel);
     };
     const auto submit=[](At1VkEncoder encoder) {
@@ -3702,10 +3701,10 @@ void scene_fork_recycled_color_fixture() {
 
     const vulkan_test::Readback output(g_device,3*sizeof(unsigned));
     const auto encoder=at1VkBeginEncoding(g_device);
-    const At1VkExtent3D pixel{1,1,1};
+    const At1VkImageSize pixel{1,1,1};
     const std::array images{present.color,delayed.color,fourth};
     for (unsigned i=0;i<images.size();++i) {
-        copy_to_buffer(encoder,images[i],output.get(),pixel,{i*sizeof(unsigned),256,1});
+        copy_to_buffer(encoder,images[i],output.get(),pixel,{i*sizeof(unsigned),64,1});
     }
     const auto producing=submit(encoder);
     std::array<unsigned,3> result{};
@@ -3954,7 +3953,7 @@ int main(int argc,char **argv) try {
     }
     need(init(nullptr),"headless renderer initialization");
     if (mode=="native-interlock-capabilities") {
-        auto info=AT1_VK_DEVICE_INFO_INIT;
+        auto info=At1VkDeviceInfo{};
         need(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"query benchmark device identity");
         std::printf("INTERLOCK_CAPS device_type=%u vendor_id=%u device_id=%u api_version=%u interlock=%u local_read=%u map_pipeline=%u field_pipeline=%u screen_pipeline=%u\n",
             unsigned(info.deviceType),info.vendorID,info.deviceID,info.apiVersion,

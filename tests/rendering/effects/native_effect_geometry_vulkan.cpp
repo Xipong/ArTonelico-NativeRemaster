@@ -428,8 +428,8 @@ void gpu_camera_uploads_only_visible_pages() {
     const auto read_retained=[](const Rendered &image) {
         const auto encoder=at1VkBeginEncoding(g_device);
         const vulkan_test::Readback output(g_device,w*h*8);
-        vulkan_test::copy_to_buffer(encoder,image.bank->color,output.get(),{w,h,1},{0,w*4,h});
-        vulkan_test::copy_to_buffer(encoder,image.bank->depth,output.get(),{w,h,1},{w*h*4,w*4,h},At1VkTextureAspect_DepthOnly);
+        vulkan_test::copy_to_buffer(encoder,image.bank->color,output.get(),{w,h,1},{0,w,h});
+        vulkan_test::copy_to_buffer(encoder,image.bank->depth,output.get(),{w,h,1},{w*h*4,w,h},At1VkImageAspect_Depth);
         const auto submission=vulkan_test::submit_commands(g_device,encoder);
         at1VkEncoderRelease(encoder);hw::scene_submitted();
         std::vector<std::uint32_t> pixels(w*h*2);
@@ -674,7 +674,7 @@ void sampled_effect_ordered_field() {
     g_gpu.field_ordered=nullptr;g_gpu.field_gather=nullptr;
     const auto expected=render(admit_many(first,false,false,false,5),0);
     need(actual.pixels==expected.pixels,"sampled Field material matches ordered Screen RGBA/D32");
-    if(restore.ordered && (at1VkTextureGetUsage(actual.bank->color)&At1VkTextureUsage_StorageBinding))
+    if(restore.ordered && (at1VkTextureGetUsage(actual.bank->color)&At1VkTextureUsage_Storage))
         need(actual_stats.effect_ordered_shapes==first.size(),"native effect triangles use the active ordered Field route");
     else std::cout<<"SKIP native effect Interlock route: no active ordered pipeline/storage target\n";
 }
@@ -797,8 +797,8 @@ void record_into(Rendered &result,const std::shared_ptr<OwnedScene> &scene,std::
     need(observation ? observation->record_at(encoder,*result.target) :
         scene->record(time,encoder,*result.target,nullptr,{},prior,nullptr,stats),"record native effect sample");
     const vulkan_test::Readback output(g_device,w*h*8);
-    vulkan_test::copy_to_buffer(encoder,result.bank->color,output.get(),{w,h,1},{0,w*4,h});
-    vulkan_test::copy_to_buffer(encoder,result.bank->depth,output.get(),{w,h,1},{w*h*4,w*4,h},At1VkTextureAspect_DepthOnly);
+    vulkan_test::copy_to_buffer(encoder,result.bank->color,output.get(),{w,h,1},{0,w,h});
+    vulkan_test::copy_to_buffer(encoder,result.bank->depth,output.get(),{w,h,1},{w*h*4,w,h},At1VkImageAspect_Depth);
     const auto submission=vulkan_test::submit_commands(g_device,encoder);
     at1VkEncoderRelease(encoder);hw::scene_submitted();scene->recording_submitted(*result.target);
     result.pixels.resize(w*h*2);

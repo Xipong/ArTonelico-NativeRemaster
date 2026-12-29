@@ -402,7 +402,7 @@ struct VisualWorldUploads {
         resources.uv_left=key.uv_left;
         if (!last_vertex_group || !(last_vertex_uniforms==uniforms) || !(resources==last_vertex_resources)) {
             auto full=key;
-            full.setup_offset=0;full.setup_size=AT1_VK_WHOLE_SIZE;
+            full.setup_offset=0;full.setup_size=UINT64_MAX;
             // Vertex addresses and fragment setup offsets select immutable
             // rows in their resident pages; neither depends on this pose's
             // source mesh offset.
@@ -676,7 +676,7 @@ class SceneRenderPass {
     template<class Write>
     NativeBufferSlice upload_indirect(At1VkEncoder encoder,std::size_t bytes,Write write) {
         if (indirect_encoder_!=encoder && !seal_indirect_input()) return {};
-        if (!indirect_upload_) indirect_upload_.emplace(LV.ctx.device,encoder,At1VkBufferUsage_Storage|At1VkBufferUsage_Indirect|At1VkBufferUsage_CopySrc,
+        if (!indirect_upload_) indirect_upload_.emplace(LV.ctx.device,encoder,At1VkBufferUsage_Storage|At1VkBufferUsage_Indirect|At1VkBufferUsage_TransferSrc,
             LV.world_indirect_input_pages,"world candidate roster");
         indirect_encoder_=encoder;
         return indirect_upload_->append(bytes,sizeof(WorldIndirectBlock),write);
@@ -744,8 +744,8 @@ class SceneRenderPass {
             end_pass(world_split_order | (views_[1]!=views[1] || views_[2]!=views[2] ? world_split_depth : 0u));
         if (!pass_) {
             std::array<At1VkRenderPassColorAttachment,2> colors{
-                AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
-            auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+                At1VkRenderPassColorAttachment{},At1VkRenderPassColorAttachment{}};
+            auto z=At1VkRenderPassDepthStencilAttachment{};
             auto desc=target.pass(colors,z);
             desc.snapshotFeedback=area.area()!=0;
             desc.renderArea[0]=area.x;desc.renderArea[1]=area.y;
@@ -827,10 +827,10 @@ class SceneRenderPass {
         bool hit=false;
         const auto create=[&] {
             std::array<At1VkDescriptorSetEntry,3> entries{
-                AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+                At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{}};
             entries[0].binding=3;entries[0].buffer=key.arena;entries[0].size=sizeof(WorldIndirectBlock);
-            entries[1].binding=4;entries[1].buffer=key.view;entries[1].size=AT1_VK_WHOLE_SIZE;
-            entries[2].binding=5;entries[2].buffer=key.program;entries[2].size=AT1_VK_WHOLE_SIZE;
+            entries[1].binding=4;entries[1].buffer=key.view;entries[1].size=UINT64_MAX;
+            entries[2].binding=5;entries[2].buffer=key.program;entries[2].size=UINT64_MAX;
             return make_group(LV.ctx.device,g_gpu.world_indirect_input,entries);
         };
         // A spill page belongs only to this recording. Keep persistent entries
@@ -1129,13 +1129,13 @@ public:
             views_==std::array{target.exact,target.color,target.depth};
     }
     bool begin_covered_field(At1VkEncoder encoder,const WorldAttachments &target,At1VkDescriptorSet input,
-                             const At1VkColor *clear=nullptr) {
+                             const At1VkClearColor *clear=nullptr) {
         const std::array views{target.exact,target.color,target.depth};
         if (!clear && continues_covered_field(encoder,target,input))return true;
         if (!close(world_split_order | world_split_depth))return false;
         std::array<At1VkRenderPassColorAttachment,2> colors{
-            AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
-        auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+            At1VkRenderPassColorAttachment{},At1VkRenderPassColorAttachment{}};
+        auto z=At1VkRenderPassDepthStencilAttachment{};
         auto desc=target.pass(colors,z);
         if (clear) {
             colors[0].clearValue=*clear;
@@ -1187,13 +1187,13 @@ public:
                 interlock_depth_views_==std::array{exact,depth_view};
             end_pass(world_split_order | world_split_depth,!resumes_depth);
             color_snapshot_.invalidate();exact_snapshot_.invalidate();
-            auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+            auto depth=At1VkRenderPassDepthStencilAttachment{};
             depth.view=depth_view;
             depth.depthLoadOp=At1VkLoadOp_Load;
             depth.depthStoreOp=At1VkStoreOp_Store;
-            depth.depthReadOnly=AT1_VK_TRUE;
-            auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-            auto rgb=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            depth.depthReadOnly=1u;
+            auto desc=At1VkRenderPassDescriptor{};
+            auto rgb=At1VkRenderPassColorAttachment{};
             if (rgb_attachment) {
                 desc.label=sv("native World ordered coverage");
                 rgb.view=color;rgb.loadOp=At1VkLoadOp_Load;rgb.storeOp=At1VkStoreOp_Store;
