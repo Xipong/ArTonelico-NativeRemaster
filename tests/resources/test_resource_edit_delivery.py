@@ -49,8 +49,7 @@ def edited_delivery(tmp_path_factory):
         runtime_sources = ROOT/'upstream/runtime'
         shutil.copytree(runtime_sources, case.project/'upstream/runtime', dirs_exist_ok=True)
         shutil.copytree(runtime_sources, case.runtime, dirs_exist_ok=True)
-        for folder in ('assets/cursors', 'licenses/renderer'):
-            shutil.copytree(ROOT / folder, case.project / folder, dirs_exist_ok=True)
+        shutil.copytree(ROOT / 'assets/cursors', case.project / 'assets/cursors', dirs_exist_ok=True)
         case.native_receipt['cursor_assets'] = {name: port.binding(case.project / name)
                                                 for name in port.CURSOR_FILES}
         blob, baseline, *_ = fixture.package_fixture(work/'baseline', 2)

@@ -46,7 +46,8 @@ _NATIVE_SOURCES = build_helper()._NATIVE_SOURCES
 
 RUNTIME_FILES = ('ArTonelico.exe', 'SDL2.dll', 'libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll')
 RENDERER_HEADER = 'upstream/runtime/core/engine/vulkan/include/at1/vulkan.h'
-RENDERER_DECLARATION_LICENSES = ('licenses/renderer/LICENSE.MIT', 'licenses/renderer/LICENSE.BSD-3-Clause')
+RENDERER_DECLARATION_LICENSES = ('upstream/runtime/core/licenses/renderer/LICENSE.MIT',
+                                 'upstream/runtime/core/licenses/renderer/LICENSE.BSD-3-Clause')
 EMBEDDED_PLAYER_ENTRY = build_helper().EMBEDDED_PLAYER_ENTRY
 EMBEDDED_ENTRY_SOURCES = frozenset(build_helper().EMBEDDED_ENTRY_SOURCES)
 ASSET_INPUT = 'core/runtime/src/render/at1_asset_input.hpp'
@@ -717,9 +718,6 @@ def add_notices(payload: Payload, args):
             if contained(args.vulkan_notices, name).stat().st_size == 0:
                 fail('empty Vulkan notice: ' + name)
         payload.tree(args.vulkan_notices, 'licenses/vulkan')
-    elif (args.runtime_source / RENDERER_HEADER.removeprefix('upstream/runtime/')).is_file():
-        for name in RENDERER_DECLARATION_LICENSES:
-            payload.file(args.project, name)
 
 
 def inventory_dependencies(payload: Payload) -> dict:
@@ -1205,7 +1203,7 @@ def add_distribution_notice(payload, player, provenance):
            if 'ru_player_packages' in provenance else 'No Russian runtime packages are included in this archive.\n')
         + 'SOURCE excludes .at1ru/.at1ui packages, original source catalogs and generated game C++; RU authoring needs your own disc and a separate translation kit.\n'
         'Runtime: exoteric33/ps2-native-recomp; IPU attribution in licenses/runtime.\n'
-        + 'Rendering uses the native PC renderer.\n'
+        + 'TwinPulse renders with Vulkan through ash and gpu-allocator.\n'
         + 'Bundled dialogue fonts: SIL OFL 1.1, original license/notices at assets/fonts.\n'
         + ('Days One caption font: SIL OFL 1.1, attribution at licenses/Days-One-OFL.txt.\n'
            if 'native_labels_package' in provenance else '')

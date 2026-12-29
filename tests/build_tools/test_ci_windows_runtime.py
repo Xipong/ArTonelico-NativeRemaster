@@ -91,6 +91,13 @@ class SDKCache(unittest.TestCase):
         self.assertEqual(len(calls),1)
         self.assertFalse((self.root/'out2/ready.json').exists())
 
+    def test_notice_cache_tracks_header_licenses(self):
+        for name in ('LICENSE.MIT', 'LICENSE.BSD-3-Clause'):
+            with self.subTest(name=name), mock.patch.object(ci, 'digest', return_value='same') as digest:
+                key=ci.notice_key()
+                digest.side_effect=lambda path: 'changed' if path.name==name else 'same'
+                self.assertNotEqual(ci.notice_key(),key)
+
     def test_notice_cache_never_delivers_modified_or_legacy_receipts(self):
         cache_root=self.root/'notices'
         calls=[]

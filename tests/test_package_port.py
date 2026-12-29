@@ -99,7 +99,7 @@ class ExportTests(unittest.TestCase):
         seed.setUp()
         template = seed.root.with_name(seed.root.name + ' template')
         seed.root.rename(template)
-        cls.addClassCleanup(shutil.rmtree, template)
+        # The seed TemporaryDirectory owns the renamed tree, including read-only Git objects.
         cls._template = template
         cls.addClassCleanup(delattr, cls, '_template')
 
@@ -565,12 +565,11 @@ class ExportTests(unittest.TestCase):
         crate = 'upstream/runtime/core/engine/vulkan/'
         names = [crate + path for path in ('Cargo.toml', 'Cargo.lock', 'build.rs', 'include/at1/vulkan.h', 'src/lib.rs')]
         names += ['upstream/runtime/core/runtime/src/render/gpu/visual_publication.hpp']
-        expected = {name: (PROJECT / name).read_bytes() for name in (*names, *port.RENDERER_DECLARATION_LICENSES)}
+        names += ['upstream/runtime/core/licenses/renderer/' + name
+                  for name in ('LICENSE.MIT', 'LICENSE.BSD-3-Clause')]
+        expected = {name: (PROJECT / name).read_bytes() for name in names}
         for name, data in expected.items():
-            if name.startswith('upstream/runtime/'):
-                put(self.runtime, name.removeprefix('upstream/runtime/'), data)
-            else:
-                put(self.project, name, data)
+            put(self.runtime, name.removeprefix('upstream/runtime/'), data)
         excluded = 'upstream/runtime/core/engine/vulkan/target/debug/build/generated.rs'
         put(self.runtime, 'core/engine/vulkan/.gitignore', '/target/\n')
         put(self.runtime, excluded.removeprefix('upstream/runtime/'), b'compiler output')
@@ -580,6 +579,7 @@ class ExportTests(unittest.TestCase):
             for name, data in expected.items():
                 self.assertEqual(archive.read(name), data)
             self.assertNotIn(excluded, archive.namelist())
+            self.assertFalse(any(name.startswith('licenses/renderer/') for name in archive.namelist()))
             settings = 'native/at1_settings_types.hpp'
             self.assertEqual(archive.read(settings), (PROJECT / settings).read_bytes())
             manifest = json.loads(archive.read('package-manifest.json'))
