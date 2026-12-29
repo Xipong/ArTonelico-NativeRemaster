@@ -56,7 +56,8 @@ def test_audio_cpu(platform, consumer):
                   R / 'core/host/window/audio_state.hpp', R / 'core/host/audio_output_device.hpp', P / 'native/at1_audio_codec.hpp']
     else:
         bound += [R / 'core/runtime/src/iop/spu2.hpp', R / 'core/runtime/src/iop/spu2_state.hpp',
-                  R / 'runtime/src/iop/spu2_adapter.hpp', R / 'runtime/src/iop/at1_spu_mixer.hpp', R / 'runtime/include/ps2/state.hpp',
+                  P / 'tests/audio/spu2_clock_fixture.hpp', R / 'core/runtime/src/iop/iop_hw.hpp',
+                  R / 'core/runtime/include/ps2/state_stream.hpp', R / 'runtime/include/ps2/state.hpp',
                   R / 'core/runtime/src/iop/native_adpcm.hpp', R / 'core/runtime/src/iop/native_pcm.hpp']
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in bound}
     receipt = {'scope': 'CPU-only actual audio consumer; no game, SDL, audio device or GPU',

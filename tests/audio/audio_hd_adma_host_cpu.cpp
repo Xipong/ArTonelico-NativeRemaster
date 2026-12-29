@@ -5,6 +5,7 @@
 #include "iop/kernel.hpp"
 #include "ps2/audio_clock.hpp"
 #include <cstring>
+#include <utility>
 #include <stdexcept>
 #include "sdl_audio_host.hpp"
 
@@ -12,6 +13,7 @@ namespace fixture {
 std::uint64_t clock{}, next{};
 ps2::iop::kernel::JobHandler handler{};
 std::vector<unsigned> completed;
+std::vector<std::pair<unsigned, std::uint32_t>> progress;
 void advance() {
     clock = next;
     handler(ps2::iop::kernel::Job{ps2::iop::kernel::kJobSpuTick});
@@ -25,6 +27,7 @@ void bad_span(const char *what, std::uint32_t address, std::uint64_t size, const
 }
 }
 namespace ps2::iop::hw {
+void dma_progress(unsigned channel, std::uint32_t madr) { fixture::progress.emplace_back(channel, madr); }
 void raise_interrupt(unsigned) {}
 }
 namespace ps2::iop::kernel {
@@ -45,6 +48,7 @@ void schedule(std::uint64_t at, const Job &job) {
 #include <atomic>
 #include <cassert>
 #include <cstring>
+#include <utility>
 #include <iostream>
 #include <fstream>
 #include <vector>
@@ -74,7 +78,7 @@ int main(int argc,char**argv){
   unsigned frames=2304;
   if(adma){
    namespace spu=ps2::iop::spu2;
-   fixture::clock=fixture::next=0;fixture::completed.clear();
+   fixture::clock=fixture::next=0;fixture::completed.clear();fixture::progress.clear();
    ps2::audio_clock::configure(true);spu::reset();
    spu::set_sink(queue_audio);
    spu::write(core*0x400+0x1b0,1u<<core,2);spu::write(0x760+core*0x28,0x8000,2);spu::write(0x762+core*0x28,0x8000,2);
@@ -88,6 +92,9 @@ int main(int argc,char**argv){
    assert(frames%32==0);
    for(unsigned n=0;n<frames/32;++n)fixture::advance();
    assert(fixture::completed == std::vector<unsigned>{core ? 7u : 4u});
+   assert(fixture::progress.size()==9);
+   for (unsigned piece=0;piece<9;++piece)
+       assert((fixture::progress[piece]==std::pair{core ? 7u : 4u, address+(piece+1)*1024}));
    const auto clock=ps2::audio_clock::snapshot();
    assert(clock.valid && clock.iop_cycles==fixture::clock);
    assert(clock.output_frames==frames && clock.sink_frames==frames);

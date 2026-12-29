@@ -218,8 +218,7 @@ AUDIO_RUNTIME_ADAPTERS = (*INSTALLED_DISC_SOURCES, 'runtime/include/ps2/disc.hpp
                           'runtime/src/kernel_adapter.inc', *IOP_KERNEL_SOURCES,
                           'core/runtime/src/iop/sif_protocol.hpp', 'core/runtime/src/iop/sif_transport.inl',
                           'core/runtime/src/iop/sif_rpc.inl', 'core/runtime/src/iop/sif_services.inl',
-                          'core/runtime/src/iop/spu2_state.hpp', 'runtime/src/iop/spu2_adapter.hpp',
-                          'runtime/src/iop/at1_spu_mixer.hpp',
+                          'core/runtime/src/iop/spu2_state.hpp', 'runtime/src/iop/at1_spu_mixer.hpp',
                           'runtime/src/iop/sif.cpp', 'core/runtime/src/iop/sif.hpp',
                           'core/runtime/src/iop/spu2.cpp', 'core/runtime/src/iop/spu2.hpp', 'runtime/src/disc.cpp')
 ADX_SOURCES = ('core/runtime/include/ps2/audio_clock.hpp',

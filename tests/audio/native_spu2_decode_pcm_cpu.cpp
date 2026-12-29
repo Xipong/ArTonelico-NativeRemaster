@@ -16,7 +16,9 @@ std::uint8_t g_ram[kRamSize + 16]{};
 void bad_span(const char *, std::uint32_t, std::uint64_t, const char *) {}
 }
 namespace ps2::iop::hw {
-void raise_interrupt(unsigned) {} }
+void dma_progress(unsigned, std::uint32_t) {}
+void raise_interrupt(unsigned) {}
+}
 namespace ps2::iop::kernel {
 std::uint64_t now() { return 0; }
 void register_job(std::uint32_t, JobHandler) {}
@@ -97,66 +99,94 @@ int decode() {
     return fixture::failed ? 1 : 0;
 }
 
-void host_spans() {
-    std::uint8_t left[550], right[550];
-    for (unsigned i = 0; i < 550; ++i) { left[i] = std::uint8_t(i * 27 + 193); right[i] = std::uint8_t(i * 19 + 67); }
-    for (unsigned offset = 0; offset < 16; ++offset) {
-        for (unsigned frames : {0u, 1u, 7u, 8u, 9u, 31u, 255u, 256u, 257u}) {
-            std::int16_t output[260][2];
-            for (auto &sample : output) sample[0] = sample[1] = 1234;
-            ps2::audio::native_pcm::interleave(left + offset, right + 15 - offset, frames, output);
-            bool equal = true;
-            for (unsigned n = 0; n < 260; ++n) {
-                std::int16_t expected[2] = {1234, 1234};
-                if (n < frames) {
-                    std::memcpy(&expected[0], left + offset + n * 2, 2);
-                    std::memcpy(&expected[1], right + 15 - offset + n * 2, 2);
-                }
-                equal &= output[n][0] == expected[0] && output[n][1] == expected[1];
-            }
-            fixture::check(equal, "native planar conversion preserves all bits, unaligned sources and untouched tail");
-        }
-    }
-}
-void refill(unsigned id) {
-    spu::reset();
-    constexpr unsigned reads[] = {0, 1, 255, 257, 509};
-    constexpr unsigned counts[] = {0, 1, 63, 256};
-    constexpr unsigned lengths[] = {1, 7, 8, 31, 255, 256};
-    const unsigned core = id & 1;
+// The guest can rewrite a transferred word before the mixer consumes it.
+// Compare signed Q15 output against a scalar oracle for aligned and unaligned
+// groups, short tails and reads that cross the end of the physical planes.
+using Ring = std::array<std::array<std::uint16_t, 2>, 512>;
+void render(unsigned core, unsigned count, unsigned read, Ring &expected) {
     auto &k = spu::g_cores[core];
-    k.input_read = reads[(id / 2) % 5]; k.input_count = counts[(id / 10) % 4];
-    const auto old_count = k.input_count;
-    const auto frames = lengths[(id / 7) % 6];
-    const unsigned address = id & 4 ? ps2::iop::kRamSize - 1 - id % 11 : 0x10001 + id % 16;
-    for (unsigned n = 0; n < spu::kInputFrames; ++n) {
-        k.input[n][0] = std::int16_t(n * 97); k.input[n][1] = std::int16_t(n * 193);
+    auto *const left = spu::ram() + spu::kInputBase[core];
+    if (count) {
+        expected[read][0] = left[read] = 0x8000;
+        expected[read][1] = left[spu::kInputFrames + read] = 0x7fff;
     }
-    const auto before = k;
-    std::array<std::array<std::int16_t, 2>, 512> expected{};
-    for (unsigned i = 0; i < 512; ++i) expected[i] = {k.input[i][0], k.input[i][1]};
-    for (unsigned n = 0; n < frames; ++n) {
-        const unsigned slot = (k.input_read + k.input_count + n) % 512;
-        for (unsigned channel = 0; channel < 2; ++channel) {
-            std::uint8_t bytes[2];
-            for (unsigned byte = 0; byte < 2; ++byte)
-                bytes[byte] = *ps2::iop::ram_ptr(address + channel * frames * 2 + n * 2 + byte);
-            std::memcpy(&expected[slot][channel], bytes, 2);
+    constexpr int gain[] = {-32768, 23457};
+    k.bvol[0] = std::uint16_t(gain[0]);
+    k.bvol[1] = std::uint16_t(gain[1]);
+    spu::Routing route{};
+    route.input_wet[core] = true;
+    bool exact = true;
+    do {
+        std::int32_t dry[spu::kBatch][2], wet[spu::kBatch][2];
+        for (auto &frame : dry) frame[0] = frame[1] = 1234;
+        for (auto &frame : wet) frame[0] = frame[1] = -321;
+        spu::render_inputs(core, route, dry, wet);
+        const unsigned frames = std::min(count, spu::kBatch);
+        for (unsigned i = 0; i < spu::kBatch; ++i) {
+            for (unsigned channel = 0; channel < 2; ++channel) {
+                const int bits = expected[(read + i) % expected.size()][channel];
+                const int sample = bits < 32768 ? bits : bits - 65536;
+                const int value = i < frames ? (sample * gain[channel]) >> 15 : 0;
+                exact &= dry[i][channel] == 1234 + value;
+                exact &= wet[i][channel] == -321 + (channel == core ? value : 0);
+            }
+        }
+        count -= frames;
+        read = (read + frames) % expected.size();
+        exact &= k.input_count == count && k.input_read == read;
+    } while (count);
+    fixture::check(exact, "physical ADMA planes drive signed dry and wet samples without touching the tail");
+}
+
+void refill(unsigned core, unsigned read, unsigned queued, unsigned frames, unsigned address) {
+    static_assert(spu::kInputFrames == 512 && spu::kInputBase[0] == 0x2000 && spu::kInputBase[1] == 0x2400);
+    spu::reset();
+    auto &k = spu::g_cores[core];
+    k.input_read = read;
+    k.input_count = queued;
+    auto *const left = spu::ram() + spu::kInputBase[core];
+    auto *const right = left + spu::kInputFrames;
+    Ring expected{};
+    for (unsigned n = 0; n < expected.size(); ++n) {
+        expected[n][0] = left[n] = std::uint16_t(n * 97);
+        expected[n][1] = right[n] = std::uint16_t(n * 193);
+    }
+    // A transfer can end in a partial half. Each piece has its own L/R split.
+    for (unsigned first = 0; first < frames; first += 256) {
+        const auto length = std::min(256u, frames - first);
+        for (unsigned n = 0; n < length; ++n) {
+            auto &slot = expected[(read + queued + first + n) % expected.size()];
+            for (unsigned channel = 0; channel < 2; ++channel) {
+                const unsigned at = address + first * 4 + (channel * length + n) * 2;
+                const auto lo = ps2::iop::g_ram[at % ps2::iop::kRamSize];
+                const auto hi = ps2::iop::g_ram[(at + 1) % ps2::iop::kRamSize];
+                slot[channel] = std::uint16_t(lo | (hi << 8));
+            }
         }
     }
     k.transfers.push_back({0x80000000u | address, frames * 4, -1});
     spu::feed_input(core);
     bool equal = true;
-    for (unsigned n = 0; n < 512; ++n) equal &= k.input[n][0] == expected[n][0] && k.input[n][1] == expected[n][1];
-    fixture::check(equal, "actual ADMA refill publishes exact stereo PCM across ring boundaries");
-    fixture::check(k.input_read == before.input_read && k.input_count == old_count + frames && k.transfers.empty(),
+    for (unsigned n = 0; n < expected.size(); ++n)
+        equal &= left[n] == expected[n][0] && right[n] == expected[n][1];
+    fixture::check(equal, "ADMA refill preserves all bits and untouched slots in both physical planes");
+    fixture::check(k.input_read == read && k.input_count == queued + frames && k.transfers.empty(),
                    "refill preserves cursor and atomically publishes count/completion ownership");
+    render(core, queued + frames, read, expected);
 }
 
 int pcm() {
     for (unsigned i = 0; i < ps2::iop::kRamSize; ++i) ps2::iop::g_ram[i] = std::uint8_t(i * 53 + (i >> 7));
-    host_spans();
-    for (unsigned id = 0; id < 120; ++id) refill(id);
+    for (unsigned offset = 0; offset < 16; ++offset)
+        for (unsigned frames : {0u, 1u, 7u, 8u, 9u, 31u, 255u, 256u, 257u})
+            refill(offset & 1, offset, 0, frames, 0x10000 + offset);
+    constexpr unsigned reads[] = {0, 1, 255, 257, 509};
+    constexpr unsigned counts[] = {0, 1, 63, 256};
+    constexpr unsigned lengths[] = {1, 7, 8, 31, 255, 256};
+    for (unsigned id = 0; id < 120; ++id) {
+        const unsigned address = id & 4 ? ps2::iop::kRamSize - 1 - id % 11 : 0x10001 + id % 16;
+        refill(id & 1, reads[(id / 2) % 5], counts[(id / 10) % 4], lengths[(id / 7) % 6], address);
+    }
     std::printf("native PCM refill contract: %u/%u passed\n", fixture::checks - fixture::failed, fixture::checks);
     return fixture::failed ? 1 : 0;
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "iop/spu2.hpp"
+#include "ps2/state_stream.hpp"
 #include <stdexcept>
 
 namespace ps2::iop::spu2 {
@@ -11,6 +12,13 @@ struct CinematicReverb {
     ReverbSettings settings{};
 };
 inline CinematicReverb g_cinematic_reverb;
+
+inline void reset_cinematic_audio() { g_cinematic_reverb = {}; }
+
+inline void cinematic_audio_state(ps2::state::Stream &s) {
+    auto &[saved, settings] = g_cinematic_reverb;
+    s.fields(saved, settings.studio_large, settings.depth);
+}
 
 inline void configure_game_mixer(bool clear_work) {
     configure_mixer(0, 8, 0x3fff, clear_work);

@@ -1,4 +1,5 @@
 #include "iop/at1_sequence_player.hpp"
+#include "iop/at1_spu_mixer.hpp"
 #include "iop/spu2.cpp"
 #include "ps2/disc.hpp"
 #include "ps2/state.hpp"
@@ -85,6 +86,7 @@ void compare(const char *name, const Pcm &expected, const Pcm &actual);
 Pcm baseline(const seq::BankAsset &asset, std::span<const SynthWrite> registers, unsigned key_mask = 192) {
     clock_now = next_tick = 0;
     spu2::reset();
+    spu2::reset_cinematic_audio();
     spu2::set_native_sequence_input(nullptr);
     const auto pack = resource(asset.archive);
     for (unsigned off = 0; off < asset.body.bytes; off += 2) {
@@ -254,6 +256,7 @@ void qv_lifecycle() {
 
 void qv_reverb() {
     spu2::reset();
+    spu2::reset_cinematic_audio();
     spu2::set_sequence_reverb_depth(0, 7680);
     require(!spu2::sequence_studio_reverb(0), "cold mixer claims Studio Large");
     spu2::set_sequence_studio_reverb(0);
@@ -277,6 +280,7 @@ void cinematic_mixer_lifecycle() {
     const auto reg = [=](unsigned offset) { return spu2::read(base + offset, 2); };
     const auto write = [=](unsigned offset, unsigned value) { spu2::write(base + offset, value, 2); };
     spu2::reset();
+    spu2::reset_cinematic_audio();
     write(0x7c0, 0xc13a);
     write(0x7c6, 0x9902);
     write(0x7c8, 0);
@@ -313,9 +317,12 @@ void cinematic_mixer_lifecycle() {
 
     ps2::state::Writer checkpoint;
     spu2::state(checkpoint);
+    spu2::cinematic_audio_state(checkpoint);
     spu2::reset();
+    spu2::reset_cinematic_audio();
     ps2::state::Reader restore(checkpoint.out.data(), checkpoint.out.size());
     spu2::state(restore);
+    spu2::cinematic_audio_state(restore);
     spu2::end_cinematic_audio(true);
     require(spu2::sequence_studio_reverb(0) && !spu2::sequence_studio_reverb(1),
             "only core 0 recovers the original cinematic snapshot");
@@ -458,6 +465,7 @@ void bad_span(const char *, std::uint32_t, std::uint64_t, const char *) { std::a
 }
 
 namespace ps2::iop::hw {
+void dma_progress(unsigned, std::uint32_t) {}
 void raise_interrupt(unsigned) {}
 }
 

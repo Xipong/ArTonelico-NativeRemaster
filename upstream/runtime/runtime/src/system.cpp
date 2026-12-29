@@ -21,6 +21,7 @@
 #include "at1_encounter_gauge.hpp"
 #include "at1_event_vm.hpp"
 #include "at1_mono_audio.hpp"
+#include "iop/at1_spu_mixer.hpp"
 #include "at1_sequence_source.hpp"
 #include "at1_card_service.hpp"
 #include "at1_native_controller.hpp"
@@ -363,6 +364,7 @@ void retire_native_timeline(bool replacing_elf) {
     at1_model_collection::reset();
     at1_scene_lists::stage_environment::reset_source();
     at1_event_vm::reset();
+    iop::spu2::reset_cinematic_audio();
     at1_mono_audio::reset();
     at1_sequence_source::reset();
     if (replacing_elf) at1_card_service::reset();
@@ -432,6 +434,7 @@ struct MachineCheckpoint {
         graphics_sync::state(s);
     }
     static void after_iop(state::Stream &s) {
+        iop::spu2::cinematic_audio_state(s);
         at1_mono_audio::source_state(s);
         at1_sequence_source::source_state(s);
     }
