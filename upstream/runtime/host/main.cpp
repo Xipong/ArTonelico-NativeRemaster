@@ -394,19 +394,21 @@ static int run_game(int argc, char **argv) {
             }
         });
         std::fprintf(stderr, "[at1-pointer] source-bound desktop coordinator enabled; Attack and single living enemy target click supported; other targets use keyboard/controller\n");
-        const bool opening_cold = load_path.empty() && ps2::g_options.replay_path.empty();
-        if (skip_title_opening && !opening_cold) {
+        const bool replaying = !ps2::g_options.replay_path.empty();
+        if (skip_title_opening && (!load_path.empty() || replaying)) {
             std::fprintf(stderr, "[at1-fastboot] startup refused: cold process without replay/state required\n");
             return 2;
         }
-        if (opening_cold) {
+        // A replay starts with the same authenticated Circle alias. Only
+        // its validated power-on header may request the automatic Start.
+        if (load_path.empty()) {
             if (!ps2::at1_fastboot::session().bind_cold_boot(*retail_elf, ps2::guest_source_ram(),
                                                          text_error, skip_title_opening)) {
                 std::fprintf(stderr, "[at1-fastboot] startup binding refused: %s\n", text_error.c_str());
                 return 2;
             }
             std::fprintf(stderr, "[at1-fastboot] source-bound title opening %s; normal speed and story movies unchanged\n",
-                         skip_title_opening ? "automatic skip armed" : "confirm-to-Start alias enabled (no automatic skip)");
+                         skip_title_opening ? "automatic skip armed" : "confirm-to-Start alias enabled");
         }
         if (ps2::g_options.widescreen) {
             // Authenticate the original source producers before enabling the
@@ -441,7 +443,10 @@ static int run_game(int argc, char **argv) {
         boot_mark("ee-boot");
         host_runner::Session session;
         session.trace_audio = trace_music;
-        session.before_replay = [] { ps2::at1_fastboot::session().cancel(); };
+        if (skip_title_opening) session.boot_mode = ps2::at1_fastboot::kAutomaticOpening;
+        session.restore_boot_mode = [](std::string_view mode) {
+            return ps2::at1_fastboot::session().restore_boot_mode(mode);
+        };
         session.prepare_labels = []([[maybe_unused]] bool windowed) {
             ps2::at1_ui_text::prepare_label_font();
 #ifdef _WIN32
@@ -453,7 +458,7 @@ static int run_game(int argc, char **argv) {
                                               ps2::at1_native_music::original_cue_witness.rejected))
                 throw std::runtime_error("the chosen archive cue did not qualify as native ADX playback");
             if (ps2::at1_text::requested()) ps2::at1_text::report();
-            if (skip_title_opening) {
+            if (ps2::at1_fastboot::session().state_requires_cold_boot()) {
                 std::fprintf(stderr, "[at1-fastboot] skip_requests=%u cleanups_seen=%u\n",
                     ps2::at1_fastboot::session().skip_requests(), ps2::at1_fastboot::session().cleanups_seen());
             }

@@ -105,6 +105,7 @@ void replay_input(const char *path) {
     std::thread host([] {
         for (int i = 0; i < 1000; ++i) {
             tap(Action::square, Source::desktop);
+            tap(Action::skip_movie, Source::desktop);
             set_pad_buttons(1u << 15, 0);
             publish_pad(0, {.axes = {17, 128, 128, 128}, .l2 = 12, .connected = false});
             publish_pad(1, {.axes = {45, 99, 110, 125}, .r2 = 12, .cross = 35, .connected = true});
@@ -116,6 +117,7 @@ void replay_input(const char *path) {
     latch_pads_now();
     frame = native_input_frame();
     assert(!frame.count && frame.down[0] == bit(Action::confirm) && frame.down[1] == bit(Action::cancel));
+    assert(!take_native_movie_skip());
     assert(sample(0).connected && sample(0).buttons == (1u << 13) && sample(0).axes[0] == 211);
     ++g_frames;
     latch_pads_now();
@@ -140,6 +142,25 @@ void replay_input(const char *path) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && std::string_view(argv[1]) == "boot-mode") {
+        g_options.record_path = argv[2];
+        record_begin_run(at1_fastboot::kAutomaticOpening);
+        latch_pads_now();
+        quick::record_stop();
+        g_options.replay_path = argv[2];
+        g_options.rtc_epoch = 0;
+        static unsigned calls;
+        const auto restore = [](std::string_view mode) {
+            ++calls;
+            return mode == at1_fastboot::kAutomaticOpening;
+        };
+        assert(!replay_begin() && !replay_active());
+        g_options.load_state_path = "state-at-frame-zero.state";
+        assert(!replay_begin(restore) && !replay_active() && !calls && !g_options.rtc_epoch);
+        g_options.load_state_path.clear();
+        assert(replay_begin(restore) && calls == 1 && g_options.rtc_epoch);
+        return 0;
+    }
     if (argc == 3 && std::string_view(argv[1]) == "read-polls") {
         std::promise<void> pending, done;
         auto cold = pending.get_future(), warm = done.get_future();

@@ -99,6 +99,12 @@ bool SkipOpening::bind_cold_boot(const RetailElf &elf, ::at1::source_ui::SourceR
     return true;
 }
 
+bool SkipOpening::restore_boot_mode(std::string_view mode) noexcept {
+    if (mode != kAutomaticOpening || phase_ != Phase::waiting_title || automatic_) return false;
+    automatic_ = automatic_pending_ = true;
+    return true;
+}
+
 void SkipOpening::cancel() noexcept {
     phase_ = Phase::cancelled;
     context_ = 0;

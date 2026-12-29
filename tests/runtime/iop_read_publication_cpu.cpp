@@ -203,6 +203,7 @@ std::vector<Job> scheduled_movie_reads() {
     return result;
 }
 void schedule(std::uint64_t at, const Job &job) { fixture::scheduled.push_back({at, job}); }
+bool in_interrupt() { return false; }
 Thread *current() { return fixture::have_thread ? &fixture::waiter : nullptr; }
 Thread *thread(int id) { return id == fixture::waiter.id ? &fixture::waiter : nullptr; }
 void block(Cpu &, WaitKind, int) { ++fixture::blocks; }

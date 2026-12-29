@@ -183,5 +183,5 @@ def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, raw_a
     checked([*flags, *(ROOT / 'native' / (name + '.cpp') for name in
                       ('at1_fastboot', 'at1_text_overlay', 'at1_font_raster', 'at1_ui_text', 'at1_story_controls')),
              ROOT / 'tests/resources/native_fastboot_test.cpp', private_slices, '-Wl,--gc-sections', '-o', binary])
-    for mode in ('automatic', 'passive'):
+    for mode in ('automatic', 'passive', 'replay'):
         checked([binary, elf, mode], timeout=30)

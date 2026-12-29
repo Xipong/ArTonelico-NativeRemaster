@@ -20,7 +20,11 @@ def test_live_and_recorded_controller_ticks(tmp_path):
                       "p2 3 4000 128 128 128 128 255 255 0 255 255\n"
                       "p1 4 0000 211 128 128 128 255 255 1 255 255\ne 4\n")
     run_native(binary, replay)
+    opening = tmp_path / "opening.inputs"
+    run_native(binary, "boot-mode", opening)
+    assert "start power-on frame 0\nboot-mode at1-skip-title-opening\n" in opening.read_text()
     recorded = tmp_path / "cold.inputs"
     run_native(binary, "read-polls", recorded)
+    assert "boot-mode" not in recorded.read_text()
     assert [line for line in recorded.read_text().splitlines() if line.startswith("io-wait")] == [
         "io-wait 1 2", "io-wait 4 4"]
