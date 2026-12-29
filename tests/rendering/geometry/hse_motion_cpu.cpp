@@ -33,6 +33,14 @@ int main() try {
     check(!scene::match_part(*a,next,0),"crossed atlas slots");
     next=*b;next.push_back(b->front());
     check(!scene::match_part(*a,next,0),"ambiguous pair matched");
+    auto old_stack=*a,new_stack=*b;
+    auto anchor=a->front();anchor.v=96;anchor.x=175;
+    old_stack.push_back(anchor);new_stack.push_back(anchor);
+    check(scene::match_part(old_stack,new_stack,0)==&new_stack[0],"anchored cloth lost its next image");
+    new_stack.back().v+=48;
+    check(!scene::match_part(old_stack,new_stack,0),"crossed a full redrawing of the layer stack");
+    new_stack.push_back(anchor);
+    check(!scene::match_part(old_stack,new_stack,0),"exchanged ink while the stack split");
     scene_source::WorldDraw draw;
     draw.geometry=scene::mesh(true);
     const auto model=draw.model;

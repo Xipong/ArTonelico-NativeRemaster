@@ -346,7 +346,21 @@ inline const at1_actor_projection::SourcePart *match_part(
     };
     const auto &a=from[ordinal];
     const auto *b=closest(a,to);
-    return b && closest(*b,from)==&a ? b : nullptr;
+    if(!b || closest(*b,from)!=&a)return nullptr;
+    if(a.u==b->u && a.v==b->v && a.width==b->width && a.height==b->height)return b;
+    if(from.size()==1 && to.size()==1)return b;
+    // A cut to a completely redrawn strike can place unrelated pieces
+    // in the same footprint. Only replace ink on a composed character
+    // when the surrounding stack still identifies that particular layer.
+    if(from.size()!=to.size() || b!=&to[ordinal] || a.rotation!=b->rotation ||
+       a.width!=b->width || a.height!=b->height)return nullptr;
+    unsigned anchors=0;
+    for(unsigned i=0;i<from.size();++i) {
+        const auto &p=from[i],&q=to[i];
+        if(p.u==q.u && p.v==q.v && p.width==q.width && p.height==q.height &&
+           !((p.flags^q.flags)&(3u|(31u<<14))))++anchors;
+    }
+    return 2*anchors>=from.size() ? b : nullptr;
 }
 
 // The ordinary field controller reselects its directional animation
