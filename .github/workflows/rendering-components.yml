@@ -766,7 +766,7 @@ jobs:
         include:
           - name: model
             suites: >-
-              tests/rendering/geometry/test_native_model_visibility.py
+              tests/rendering/geometry/test_native_model_visibility.py::test_original_model_cull_and_callers
           - name: qmap-atlas
             suites: >-
               tests/rendering/geometry/test_qmap_atlas_transport.py

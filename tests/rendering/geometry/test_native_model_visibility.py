@@ -8,6 +8,7 @@ import hashlib
 from itertools import groupby
 import os
 import re
+from time import perf_counter
 from rendering.geometry.geometry_probe import (
     ASAN, INCLUDES, RUNTIME, retarget_boundary, visibility_inputs, visibility_probe,
 )
@@ -73,9 +74,14 @@ MODEL_CALLS = (
 )
 
 
+def model_timing(label, seconds):
+    print(f'AT1_FIXTURE_TIMING {label} {seconds:.3f}s', flush=True)
+
+
 @pytest.fixture(scope='module')
 def original_model_fixture(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp('model-visibility')
+    started = perf_counter()
     generated, elf, _ = visibility_inputs()
     from ui_source_oracle import wide_features
     digests = {
@@ -95,7 +101,11 @@ def original_model_fixture(tmp_path_factory):
         filename = f'unit_{unit}.cpp'
         raw[filename] = (generated / filename).read_text()
         assert hashlib.sha256(raw[filename].encode()).hexdigest() == digest
+    model_timing('authenticate-input', perf_counter() - started)
+    started = perf_counter()
     _, transformed = wide_features(raw=generated, elf=elf)
+    model_timing('wide-features', perf_counter() - started)
+    started = perf_counter()
 
     def span(start, end):
         return block(raw[unit_file(start)], start, end)
@@ -233,13 +243,21 @@ def original_model_fixture(tmp_path_factory):
         assert not re.search(r'\bdepth\b', body)
         output += 'namespace ' + name + ' { using namespace ps2; void run(Cpu &c) {\n'+body+'} }\n'
     (tmp_path / 'model_visibility_aot.inc').write_text(output)
+    model_timing('model-extract', perf_counter() - started)
     from native_model_shape_extract import write_shape_aot
+    started = perf_counter()
     write_shape_aot(generated, tmp_path / 'shape_packet_aot.inc')
-    return visibility_probe(tmp_path, 'model', 'g++'), elf
+    model_timing('shape-extract', perf_counter() - started)
+    started = perf_counter()
+    binary = visibility_probe(tmp_path, 'model', 'g++', timing=model_timing)
+    model_timing('build-total', perf_counter() - started)
+    return binary, elf
 
 
 def _run_model(fixture, marker, *args):
+    started = perf_counter()
     run_native(*fixture, *args, environment=ASAN, timeout=None, expect=(f'{marker} checks PASS (ASan/UBSan)',))
+    model_timing('execute-oracle', perf_counter() - started)
 
 
 def test_original_model_cull_and_callers(original_model_fixture):

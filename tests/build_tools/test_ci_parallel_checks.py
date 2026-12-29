@@ -55,9 +55,9 @@ class OrdinaryCiSelection(unittest.TestCase):
     def test_aot_smoke_partitions_the_original_suite_and_jump_cases(self):
         import re
         aot = self.job("native-aot-smoke-shards")
-        selected = re.findall(r"^              (tests/[^\n]+\.py)$", aot, re.MULTILINE)
+        selected = re.findall(r"^              (tests/[^\n]+\.py(?:::[a-zA-Z0-9_]+)?)$", aot, re.MULTILINE)
         expected = [
-          "tests/rendering/geometry/test_native_model_visibility.py",
+          "tests/rendering/geometry/test_native_model_visibility.py::test_original_model_cull_and_callers",
           "tests/rendering/geometry/test_qmap_atlas_transport.py",
           "tests/build_tools/test_game_source_bindings.py",
           "tests/build_tools/test_retail_native_pipeline.py",

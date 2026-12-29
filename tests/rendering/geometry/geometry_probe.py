@@ -37,13 +37,13 @@ def retarget_boundary(body, callee):
         rf'{callee}(c, \1);', body)
 
 
-def visibility_probe(folder, subject, compiler):
+def visibility_probe(folder, subject, compiler, *, timing=None):
     return NativeProgram(
         (WIDESCREEN, HERE / f'native_{subject}_visibility_cpu.cpp'), (*INCLUDES, folder),
         ('-mavx2', '-O1', '-g', *WARNINGS, '-Wno-unused-label', '-Wno-deprecated-declarations',
          '-Wno-misleading-indentation', *SANITIZERS),
         compiler=compiler, compiler_env='AT1_VISIBILITY_CXX', timeout=None,
-    ).build(folder / f'{subject}-visibility', jobs=1)
+    ).build(folder / f'{subject}-visibility', jobs=1, **({'timing': timing} if timing else {}))
 
 
 def retail_cases(name, cases, oracle, *, timeout=120, case_timeout=30, include=None, source=None):
