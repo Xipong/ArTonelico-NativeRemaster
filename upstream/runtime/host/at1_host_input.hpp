@@ -1,5 +1,6 @@
 #pragma once
 // Ar tonelico semantic actions and prompts use keymap's single PC profile.
+#include "input/pad_layout.hpp"
 #include "controller_motion.hpp"
 #include "desktop_input.hpp"
 #include "input_dispatcher.hpp"
@@ -177,24 +178,8 @@ inline void publish(const keymap::Config &c) {
 }
 // One canonical SDL logical mapping, shared by polling and prompt consequence
 // tests: JP game's Circle is confirm; a modern SDL A/Cross must produce Circle.
-inline std::uint16_t pad_mask(SDL_GameControllerButton b) {
-    switch(b){
-    case SDL_CONTROLLER_BUTTON_A:return 1u<<13;
-    case SDL_CONTROLLER_BUTTON_B:return 1u<<14;
-    case SDL_CONTROLLER_BUTTON_X:return 1u<<15;
-    case SDL_CONTROLLER_BUTTON_Y:return 1u<<12;
-    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:return 1u<<10;
-    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:return 1u<<11;
-    case SDL_CONTROLLER_BUTTON_LEFTSTICK:return 1u<<1;
-    case SDL_CONTROLLER_BUTTON_RIGHTSTICK:return 1u<<2;
-    case SDL_CONTROLLER_BUTTON_BACK:return 1u<<0;
-    case SDL_CONTROLLER_BUTTON_START:return 1u<<3;
-    case SDL_CONTROLLER_BUTTON_DPAD_UP:return 1u<<4;
-    case SDL_CONTROLLER_BUTTON_DPAD_DOWN:return 1u<<6;
-    case SDL_CONTROLLER_BUTTON_DPAD_LEFT:return 1u<<7;
-    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:return 1u<<5;
-    default:return 0;
-    }
+constexpr std::uint16_t pad_mask(SDL_GameControllerButton b) {
+    return host_input::pad_mask(b, host_input::Confirm::Circle);
 }
 inline prompts::Device family(SDL_GameControllerType t,bool labels=true) {
     switch(t){

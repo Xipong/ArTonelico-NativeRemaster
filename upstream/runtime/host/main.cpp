@@ -394,8 +394,8 @@ static int run_game(int argc, char **argv) {
             }
         });
         std::fprintf(stderr, "[at1-pointer] source-bound desktop coordinator enabled; Attack and single living enemy target click supported; other targets use keyboard/controller\n");
-        const bool replaying = !ps2::g_options.replay_path.empty();
-        if (skip_title_opening && (!load_path.empty() || replaying)) {
+        const bool opening_cold = load_path.empty() && ps2::g_options.replay_path.empty();
+        if (skip_title_opening && !opening_cold) {
             std::fprintf(stderr, "[at1-fastboot] startup refused: cold process without replay/state required\n");
             return 2;
         }
