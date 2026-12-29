@@ -19,5 +19,5 @@ struct DisplayReceipt {
 extern DisplayReceipt display_receipt;
 extern std::atomic<std::uint64_t> g_inflight_present_source;
 extern std::atomic<bool> g_present_inflight;
-void acknowledge_present(const DisplayReceipt &,bool,const SurfaceWorker::Completion &);
+void acknowledge_present(const DisplayReceipt &,const SurfaceWorker::Completion &);
 }

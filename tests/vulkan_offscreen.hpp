@@ -27,18 +27,18 @@ inline void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-inline At1VkStringView text(std::string_view value) { return {value.data(), value.size()}; }
+inline At1VkText text(std::string_view value) { return {value.data(), value.size()}; }
 
 inline void copy_to_buffer(At1VkEncoder encoder, At1VkTexture texture, At1VkBuffer buffer,
-                           At1VkExtent3D extent, At1VkTexelCopyBufferLayout layout,
-                           At1VkTextureAspect aspect = At1VkTextureAspect_Undefined,
-                           At1VkOrigin3D origin = {}, unsigned mip = 0) {
-    auto from = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+                           At1VkImageSize extent, At1VkBufferPitch layout,
+                           At1VkImageAspect aspect = At1VkImageAspect_Auto,
+                           At1VkImageOffset origin = {}, unsigned mip = 0) {
+    auto from = At1VkImageSlice{};
     from.texture = texture;
     from.aspect = aspect;
     from.origin = origin;
     from.mipLevel = mip;
-    auto to = AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
+    auto to = At1VkBufferSlice{};
     to.buffer = buffer;
     to.layout = layout;
     at1VkEncoderCopyTextureToBuffer(encoder, &from, &to, &extent);
@@ -56,7 +56,7 @@ inline At1VkSubmissionIndex submit_commands(At1VkDevice device, At1VkEncoder enc
 
 inline auto make_buffer(At1VkDevice device, std::size_t size, At1VkBufferUsage usage,
                         const void *data = nullptr, At1VkMemory memory = At1VkMemory_Device) {
-    auto desc = AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    auto desc = At1VkBufferDescriptor{};
     desc.size = size;
     desc.usage = usage;
     desc.memory = data ? At1VkMemory_Upload : memory;
@@ -89,7 +89,7 @@ class Readback {
 public:
     Readback(At1VkDevice device,std::size_t bytes)
         : device_(device),buffer_(make_buffer(device,bytes,
-            At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc,nullptr,At1VkMemory_Readback)) {}
+            At1VkBufferUsage_TransferDst|At1VkBufferUsage_TransferSrc,nullptr,At1VkMemory_Readback)) {}
     At1VkBuffer get() const noexcept { return buffer_.get(); }
     const std::uint8_t *data(std::size_t bytes,At1VkSubmissionIndex producing) const {
         require(bytes && bytes<=at1VkBufferGetSize(get()),"readback byte range");
@@ -111,12 +111,6 @@ inline bool capture_buffer(At1VkDevice device,At1VkBuffer source,std::size_t byt
     return capture.read(bytes,output,submit_commands(device,encoder.get()));
 }
 
-inline void copy_rows(void *output, const std::uint8_t *source, unsigned row, unsigned pitch, unsigned height) {
-    auto *bytes = static_cast<std::uint8_t *>(output);
-    for (unsigned y = 0; y < height; ++y)
-        std::memcpy(bytes + std::size_t(row) * y, source + std::size_t(pitch) * y, row);
-}
-
 template<class Pixel>
 struct AttachmentPixels {
     std::vector<Pixel> color;
@@ -128,22 +122,21 @@ template<class Pixel>
 AttachmentPixels<Pixel> read_attachments(At1VkDevice device, At1VkEncoder encoder, unsigned width,
                                          unsigned height, At1VkTexture color, At1VkTexture depth = nullptr) {
     static_assert(sizeof(Pixel) == 4 && sizeof(float) == 4);
-    const auto row = width * sizeof(Pixel);
-    const auto pitch = (width * 4 + 255) & ~255u;
-    const auto plane = std::size_t(pitch) * height;
+    const auto count = std::size_t(width) * height;
+    const auto plane = count * sizeof(Pixel);
     const auto bytes = depth ? 2 * plane : plane;
     const Readback buffer(device, bytes);
-    const At1VkExtent3D extent{width, height, 1};
-    copy_to_buffer(encoder, color, buffer.get(), extent, {0, pitch, height});
+    const At1VkImageSize extent{width, height, 1};
+    copy_to_buffer(encoder, color, buffer.get(), extent, {});
     if (depth)
-        copy_to_buffer(encoder, depth, buffer.get(), extent, {plane, pitch, height}, At1VkTextureAspect_DepthOnly);
+        copy_to_buffer(encoder, depth, buffer.get(), extent, {plane}, At1VkImageAspect_Depth);
     const auto *data = buffer.data(bytes, submit_commands(device, encoder));
     AttachmentPixels<Pixel> pixels;
-    pixels.color.resize(std::size_t(width) * height);
-    copy_rows(pixels.color.data(), data, row, pitch, height);
+    pixels.color.resize(count);
+    std::memcpy(pixels.color.data(), data, plane);
     if (depth) {
-        pixels.depth.resize(pixels.color.size());
-        copy_rows(pixels.depth.data(), data + plane, row, pitch, height);
+        pixels.depth.resize(count);
+        std::memcpy(pixels.depth.data(), data + plane, plane);
     }
     return pixels;
 }
@@ -156,9 +149,9 @@ struct DiagnosticDevice {
     DiagnosticDevice() {
         instance.reset(at1VkCreateInstance(nullptr));
         require(bool(instance), "initialize Vulkan instance");
-        auto desc = AT1_VK_DEVICE_DESCRIPTOR_INIT;
-        desc.uncapturedErrorCallbackInfo.userdata1 = &errors;
-        desc.uncapturedErrorCallbackInfo.callback = [](At1VkDevice, At1VkErrorType, At1VkStringView message, void *data) {
+        auto desc = At1VkDeviceDescriptor{};
+        desc.uncapturedErrorCallbackInfo.context = &errors;
+        desc.uncapturedErrorCallbackInfo.callback = [](At1VkDevice, At1VkErrorType, At1VkText message, void *data) {
             ++*static_cast<std::atomic_uint *>(data);
             std::cerr.write(message.data, message.length) << '\n';
         };
@@ -177,11 +170,11 @@ struct Gpu {
             throw std::runtime_error("unsupported Vulkan device selection");
         context.reset(at1VkCreateInstance(nullptr));
         require(bool(context), "initialize Vulkan instance");
-        auto descriptor = desc ? *desc : AT1_VK_DEVICE_DESCRIPTOR_INIT;
+        auto descriptor = desc ? *desc : At1VkDeviceDescriptor{};
         descriptor.preference = backend == "vulkan-cpu" ? At1VkDevicePreference_Software : At1VkDevicePreference_LowPower;
         device.reset(at1VkCreateDevice(context.get(), &descriptor));
         require(bool(device), "create Vulkan device");
-        auto info = AT1_VK_DEVICE_INFO_INIT;
+        auto info = At1VkDeviceInfo{};
         require(at1VkDeviceGetInfo(device.get(), &info) == At1VkStatus_Success, "Vulkan device identity");
         require(backend != "vulkan-cpu" || info.deviceType == At1VkDeviceType_CPU, "requested software Vulkan device");
         name.assign(info.device.data, info.device.length);
@@ -192,9 +185,9 @@ struct Gpu {
         return make_buffer(device.get(), size, usage, data, memory);
     }
 
-    Owned<At1VkTexture, at1VkTextureRelease> texture(At1VkExtent3D size, At1VkTextureFormat format,
+    Owned<At1VkTexture, at1VkTextureRelease> texture(At1VkImageSize size, At1VkTextureFormat format,
                                                          At1VkTextureUsage usage) const {
-        auto desc = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+        auto desc = At1VkTextureDescriptor{};
         desc.size = size;
         desc.format = format;
         desc.usage = usage;
@@ -214,14 +207,10 @@ struct Gpu {
 
     void read_texture(At1VkEncoder encoder, At1VkTexture source, unsigned width, unsigned height,
                       std::uint8_t *out) const {
-        const std::uint32_t row = width * 4;
-        const std::uint32_t pitch = (row + 255) & ~255u;
-        const std::size_t bytes = std::size_t(pitch) * height;
+        const std::size_t bytes = std::size_t(width) * height * 4;
         const Readback readback(device.get(), bytes);
-        copy_to_buffer(encoder, source, readback.get(), {width, height, 1}, {0, pitch, height});
-        const auto producing = submit(encoder);
-        const auto *data = readback.data(bytes, producing);
-        copy_rows(out, data, row, pitch, height);
+        copy_to_buffer(encoder, source, readback.get(), {width, height, 1}, {});
+        require(readback.read(bytes, out, submit(encoder)), "read packed texture");
     }
 };
 }

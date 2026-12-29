@@ -7,7 +7,7 @@
 
 ## Изображения и палитры
 
-[`native_image_resources.hpp`](../../../upstream/runtime/runtime/src/render/gpu/native_image_resources.hpp)
+[`native_image_resources.hpp`](../../../upstream/runtime/core/runtime/src/render/gpu/native_image_resources.hpp)
 владеет неизменяемыми image revisions. Ключ задаётся исходным объектом,
 частью и банком. Публикация содержит формат, логические размеры и точный
 набор линейных пикселей. Заимствованный CPU-буфер копируется до возврата

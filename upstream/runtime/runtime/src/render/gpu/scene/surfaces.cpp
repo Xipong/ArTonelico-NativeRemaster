@@ -25,10 +25,10 @@ std::optional<SeedDepthValue> full_z16s_seed(std::span<const Vtx> vertices,
 }
 
 static At1VkTexture allocate_feedback(At1VkDevice device,unsigned width,unsigned height,At1VkTextureFormat format,bool snapshot) {
-    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto desc=At1VkTextureDescriptor{};
     desc.size={width,height,1};
     desc.format=format;
-    desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+    desc.usage=At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferDst;
     desc.sceneSnapshot=snapshot;
     return at1VkDeviceCreateTexture(device,&desc);
 }
@@ -156,15 +156,15 @@ SceneForkBarrier scene_fork_barrier(const LOp *op,std::uint32_t upto,const Gen &
 }
 
 bool clear_depth_planes(At1VkEncoder encoder,At1VkTexture raw,At1VkTexture floating,std::uint32_t value,
-                        scene_snapshot_batch::Rect area,At1VkStringView label) {
+                        scene_snapshot_batch::Rect area,At1VkText label) {
     if (!raw && !floating)return true;
-    auto exact=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    auto exact=At1VkRenderPassColorAttachment{};
     exact.view=raw;exact.loadOp=At1VkLoadOp_Clear;exact.storeOp=At1VkStoreOp_Store;
-    exact.clearValue.r=double(value);
-    auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    exact.clearValue.uint32[0]=value;
+    auto depth=At1VkRenderPassDepthStencilAttachment{};
     depth.view=floating;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
     depth.depthClearValue=float(value)/16777216.f;
-    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto desc=At1VkRenderPassDescriptor{};
     desc.label=label;
     desc.colorAttachmentCount=raw ? 1 : 0;
     desc.colorAttachments=raw ? &exact : nullptr;
@@ -183,10 +183,10 @@ bool SceneDepth::allocate_integer(unsigned width,unsigned height,std::uint64_t t
         return true;
     }
     if(!width || !height)return false;
-    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto desc=At1VkTextureDescriptor{};
     desc.size={width,height,1};desc.format=At1VkTextureFormat_R32Uint;
-    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding|
-        At1VkTextureUsage_StorageBinding|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst;
+    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_Sampled|
+        At1VkTextureUsage_Storage|At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst;
     if(g_gpu.covered_field_pl)desc.usage|=At1VkTextureUsage_InputAttachment;
     const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-integer-depth" : nullptr,
         "graphics",trace_source,width,height,std::chrono::microseconds(250));
@@ -342,13 +342,13 @@ void publish_depth_write(bool depth) {
 static void make_depth(Gen &g,std::uint64_t trace_source=0) {
     if (g.depth_owner) return;
     auto owner = std::make_shared<SceneDepth>();
-    At1VkTextureDescriptor td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    At1VkTextureDescriptor td = At1VkTextureDescriptor{};
     td.size = {static_cast<unsigned>(g.w),static_cast<unsigned>(g.h),1};
     td.mipLevelCount = 1;
-    td.format = At1VkTextureFormat_Depth32Float;
+    td.format = At1VkTextureFormat_D32Float;
     // Retained native seeds can restore this canonical D32 plane directly.
-    td.usage = At1VkTextureUsage_DepthStencilAttachment | At1VkTextureUsage_TextureBinding |
-        At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst;
+    td.usage = At1VkTextureUsage_DepthStencilAttachment | At1VkTextureUsage_Sampled |
+        At1VkTextureUsage_TransferSrc | At1VkTextureUsage_TransferDst;
     {
         const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-float-depth" : nullptr,
                                            "graphics",trace_source,g.w,g.h,std::chrono::microseconds(250));
@@ -400,14 +400,14 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w , std::uint3
         const unsigned recycled=unsigned(bool(g->color)) | (unsigned(bool(g->depth_owner))<<1);
         hitch_history::mark("display-bank-recycle-mask","graphics",trace_source,g->id,recycled);
     }
-    At1VkTextureDescriptor td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    At1VkTextureDescriptor td = At1VkTextureDescriptor{};
     td.size = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), 1};
     td.mipLevelCount = 1;
     td.format = At1VkTextureFormat_RGBA8Unorm;
     td.trackDisplayPaint=logical_w!=0;
-    td.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_StorageBinding | At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopySrc;
+    td.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_Storage | At1VkTextureUsage_Sampled | At1VkTextureUsage_TransferSrc;
     if (g_gpu.local_color_pl) td.usage |= At1VkTextureUsage_InputAttachment;
-    if (logical_w) td.usage |= At1VkTextureUsage_CopyDst;
+    if (logical_w) td.usage |= At1VkTextureUsage_TransferDst;
     if (!g->color) {
         const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-color" : nullptr,
                                            "graphics",trace_source,w,h,std::chrono::microseconds(250));

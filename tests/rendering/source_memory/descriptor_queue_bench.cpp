@@ -11,7 +11,7 @@
 
 namespace {
 unsigned errors;
-void error(At1VkDevice, At1VkErrorType, At1VkStringView message, void*) {
+void error(At1VkDevice, At1VkErrorType, At1VkText message, void*) {
     ++errors;
     std::fprintf(stderr, "%.*s\n", int(message.length), message.data);
 }
@@ -29,20 +29,20 @@ int main(int argc, char **argv) {
     const unsigned advances = argc > 2 ? unsigned(std::atoi(argv[2])) : 256;
     if (!retained || retained > 4096 || !advances || advances > 4096) return 1;
     const auto instance = at1VkCreateInstance(nullptr);
-    auto dd = AT1_VK_DEVICE_DESCRIPTOR_INIT;
+    auto dd = At1VkDeviceDescriptor{};
     dd.preference = At1VkDevicePreference_Software;
     dd.uncapturedErrorCallbackInfo.callback = error;
     const auto device = at1VkCreateDevice(instance, &dd);
     if (!device) return 2;
     std::array<At1VkDescriptorSetLayoutEntry, 2> declarations{
-        AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
+        At1VkDescriptorSetLayoutEntry{}, At1VkDescriptorSetLayoutEntry{}};
     declarations[0].binding = 0;
     declarations[0].visibility = At1VkShaderStage_Vertex;
     declarations[0].type = At1VkDescriptor_UniformBuffer;
     declarations[1].binding = 1;
     declarations[1].visibility = At1VkShaderStage_Vertex;
     declarations[1].type = At1VkDescriptor_StorageBuffer;
-    auto ld = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+    auto ld = At1VkDescriptorSetLayoutDescriptor{};
     ld.entryCount = declarations.size();
     ld.entries = declarations.data();
     const auto layout = at1VkDeviceCreateDescriptorSetLayout(device, &ld);
@@ -52,7 +52,7 @@ int main(int argc, char **argv) {
     std::vector<At1VkBuffer> pages(retained);
     std::vector<Generation> queue(retained);
     for (auto &page : pages) {
-        auto bd = AT1_VK_BUFFER_DESCRIPTOR_INIT;
+        auto bd = At1VkBufferDescriptor{};
         bd.size = draws * 256;
         bd.usage = At1VkBufferUsage_Uniform | At1VkBufferUsage_Storage;
         bd.memory = At1VkMemory_Upload;
@@ -63,14 +63,14 @@ int main(int argc, char **argv) {
         for (auto set : queue[slot]) at1VkDescriptorSetRelease(set);
         for (unsigned draw = 0; draw < draws; ++draw) {
             std::array<At1VkDescriptorSetEntry, 2> entries{
-                AT1_VK_DESCRIPTOR_SET_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+                At1VkDescriptorSetEntry{}, At1VkDescriptorSetEntry{}};
             for (unsigned index = 0; index < entries.size(); ++index) {
                 entries[index].binding = index;
                 entries[index].buffer = pages[slot];
                 entries[index].offset = draw * 256;
                 entries[index].size = 128;
             }
-            auto sd = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+            auto sd = At1VkDescriptorSetDescriptor{};
             sd.layout = layout;
             sd.entryCount = entries.size();
             sd.entries = entries.data();

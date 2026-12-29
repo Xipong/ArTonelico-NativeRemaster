@@ -30,9 +30,9 @@ At1VkSubmissionIndex submit_replay(At1VkEncoder encoder,const char *label="submi
 void copy_planes(At1VkEncoder encoder,At1VkBuffer output,std::span<const At1VkTexture> textures,
                  unsigned width,unsigned height,unsigned depth_plane,std::uint64_t offset=0) {
     for(unsigned i=0;i<textures.size();++i) {
-        const auto aspect=i==depth_plane ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined;
+        const auto aspect=i==depth_plane ? At1VkImageAspect_Depth : At1VkImageAspect_Auto;
         copy_to_buffer(encoder,textures[i],output,{width,height,1},
-            {offset+std::uint64_t(width)*height*sizeof(unsigned)*i,width*4,height},aspect);
+            {offset+std::uint64_t(width)*height*sizeof(unsigned)*i,width,height},aspect);
     }
 }
 
@@ -88,7 +88,7 @@ void copy_scene_color(At1VkEncoder encoder,At1VkBuffer output,unsigned row_pitch
     // Requesting the surface enqueues a visual resolve. Record it before
     // the Vulkan copies the attachment; a seal alone isn't a raster pass.
     hw::scene_encode(encoder,~0u);
-    copy_to_buffer(encoder,source.color,output,{source.width,source.height,1},{0,row_pitch,source.height});
+    copy_to_buffer(encoder,source.color,output,{source.width,source.height,1},{0,row_pitch/4,source.height});
 }
 int cold_states() {
     hw::scene_extent(pw,ph,width,height);

@@ -5,17 +5,9 @@
 
 namespace ps2::renderer::gpu::detail {
 
-std::atomic<SurfaceRecovery> g_surface_recovery{SurfaceRecovery::none};
+SurfaceControl g_surface_control;
 
-bool surface_recovery_pending() {
-    return g_surface_recovery.load(std::memory_order_acquire)!=SurfaceRecovery::none;
-}
-
-void request_surface_recovery(SurfaceRecovery request) {
-    auto observed=g_surface_recovery.load(std::memory_order_relaxed);
-    while (observed<request && !g_surface_recovery.compare_exchange_weak(
-        observed,request,std::memory_order_release,std::memory_order_relaxed)) {}
-}
+bool surface_recovery_pending() { return g_surface_control.pending(); }
 
 void revoke_display_input() {
     desktop_input::pointer_bridge().forget_scene();
@@ -25,12 +17,10 @@ void revoke_display_input() {
 bool require_presented(At1VkStatus status, const char *route, std::uint64_t frame) {
     require_live_device();
     if (status == At1VkStatus_Success) return true;
-    if (status==At1VkStatus_Outdated || status==At1VkStatus_SurfaceLost) {
+    if (g_surface_control.recover(status)) {
         // Present consumed this image. Retire this attempt negatively and let
         // the render owner recover after the submit worker releases its job.
         if (status==At1VkStatus_SurfaceLost) revoke_display_input();
-        request_surface_recovery(status==At1VkStatus_SurfaceLost ?
-            SurfaceRecovery::surface : SurfaceRecovery::swapchain);
         std::fprintf(stderr,"[gpu] surface recovery requested: route=%s frame=%llu status=%u\n",
             route,static_cast<unsigned long long>(frame),static_cast<unsigned>(status));
         return false;
@@ -63,11 +53,7 @@ SceneRasterLimits scene_raster_limits() {
 }
 
 At1VkDescriptorSet make_blit_group(At1VkTexture texture) {
-    if (!texture) return nullptr;
-    return bind_group(g_blit_layout,{
-        {0,nullptr,0,AT1_VK_WHOLE_SIZE,g_blit_sampler,nullptr},
-        buffer_binding(1,g_blit_params,sizeof(native_video::BlitUniform)),
-        {2,nullptr,0,AT1_VK_WHOLE_SIZE,nullptr,texture}});
+    return blit_group(g_device,g_blit_layout,g_blit_sampler,g_blit_params,texture);
 }
 
 // Only the graphics owner switches formats. The WSI worker receives an
@@ -75,58 +61,7 @@ At1VkDescriptorSet make_blit_group(At1VkTexture texture) {
 const SurfacePrograms *g_programs{};
 static std::vector<std::unique_ptr<SurfacePrograms>> programs;
 
-SurfacePrograms::~SurfacePrograms() {
-    for(auto handle:{blit,native_size,area,double_area,window,overlay,field_marker})
-        if(handle)at1VkRenderPipelineRelease(handle);
-}
-
-struct SurfaceShader {
-    At1VkShaderModule module{};
-    At1VkPipelineLayout layout{};
-};
-
 static SurfaceShader g_blit_shader,g_window_shader,g_overlay_shader;
-
-struct SurfaceFragment {
-    const char *entry;
-    At1VkRenderPipeline SurfacePrograms::*slot;
-    const char *vertex="vs";
-    bool unorm_only{};
-};
-
-bool create_surface_programs(SurfaceShader &shader,At1VkShaderProgram program_id,At1VkDescriptorSetLayout bindings,
-        SurfacePrograms &program,std::initializer_list<SurfaceFragment> fragments,bool blending) {
-    if(!shader.module) {
-        shader.module=at1VkLoadShaderProgram(g_device,program_id);
-        if(!shader.module)return false;
-    }
-    if(!shader.layout) {
-        auto descriptor=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-        descriptor.descriptorSetLayoutCount=1;descriptor.descriptorSetLayouts=&bindings;
-        shader.layout=at1VkDeviceCreatePipelineLayout(g_device,&descriptor);
-        if(!shader.layout)return false;
-    }
-    auto blend=AT1_VK_BLEND_STATE_INIT;
-    blend.color.operation=blend.alpha.operation=At1VkBlendOperation_Add;
-    blend.color.srcFactor=At1VkBlendFactor_SrcAlpha;blend.color.dstFactor=At1VkBlendFactor_OneMinusSrcAlpha;
-    blend.alpha.srcFactor=At1VkBlendFactor_One;blend.alpha.dstFactor=At1VkBlendFactor_OneMinusSrcAlpha;
-    auto color=AT1_VK_COLOR_TARGET_STATE_INIT;color.blend=blending ? &blend : nullptr;
-    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
-    fragment.module=shader.module;fragment.targetCount=1;fragment.targets=&color;
-    auto descriptor=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    descriptor.layout=shader.layout;descriptor.vertex.module=shader.module;
-    descriptor.fragment=&fragment;
-    color.format=program.format;
-    for(const auto &[entry,slot,vertex,unorm_only]:fragments) {
-        if(unorm_only && program.format!=At1VkTextureFormat_BGRA8Unorm &&
-           program.format!=At1VkTextureFormat_RGBA8Unorm)continue;
-        descriptor.vertex.entryPoint=view(vertex);
-        fragment.entryPoint=view(entry);
-        program.*slot=at1VkDeviceCreateRenderPipeline(g_device,&descriptor);
-        if(!(program.*slot))return false;
-    }
-    return true;
-}
 
 } // namespace ps2::renderer::gpu::detail
 
@@ -134,40 +69,11 @@ namespace ps2::renderer::gpu {
 
 using namespace detail;
 
-// Matches the public player-settings ordinal. Only Auto negotiates a mode.
-
-inline constexpr std::array kWindowPresentModes{At1VkPresentMode_Undefined, At1VkPresentMode_Fifo,
-    At1VkPresentMode_Mailbox, At1VkPresentMode_Immediate, At1VkPresentMode_FifoRelaxed};
-
-std::span<const At1VkPresentMode> surface_modes() {
-    return {g_surface_caps.presentModes,g_surface_caps.presentModeCount};
-}
-
-At1VkPresentMode choose_surface_mode(int request) {
-    const auto modes=surface_modes();
-    const auto offered = [&](At1VkPresentMode mode) {
-        return std::ranges::find(modes, mode) != modes.end();
-    };
-    if (request<0 || request>=int(kWindowPresentModes.size())) return At1VkPresentMode_Undefined;
-    if (request) return offered(kWindowPresentModes[request]) ? kWindowPresentModes[request] : At1VkPresentMode_Undefined;
-    // Default never opts into tearing. Immediate and relaxed FIFO remain
-    // explicit requests, not a fallback or evidence of physical VRR.
-    for (const auto mode:{At1VkPresentMode_Mailbox,At1VkPresentMode_Fifo})
-        if (offered(mode)) return mode;
-    return At1VkPresentMode_Undefined;
-}
-
 // Initial attach and replacement negotiate against the new capabilities.
 // Live Apply is intentionally stricter: an unavailable explicit mode fails.
 bool adopt_surface(const At1VkSurfaceCapabilities &caps,int request,const char *startup_mode=nullptr) {
     g_surface_caps=caps;
-    g_present_mode=choose_surface_mode(request);
-    if (request && g_present_mode==At1VkPresentMode_Undefined) {
-        if (startup_mode) std::fprintf(stderr,"[gpu] PS2_PRESENT_MODE=%s unavailable; using Auto policy\n",startup_mode);
-        else std::fprintf(stderr,"[gpu] requested presentation mode unavailable on replacement surface; using Auto\n");
-        request=0;
-        g_present_mode=choose_surface_mode(request);
-    }
+    g_present_mode=negotiate_surface_mode(caps,request,startup_mode);
     if (g_present_mode==At1VkPresentMode_Undefined) {
         std::fprintf(stderr,"[gpu] surface attach refused: no supported presentation mode for the request\n");
         return false;
@@ -185,7 +91,7 @@ bool adopt_surface(const At1VkSurfaceCapabilities &caps,int request,const char *
 void request_drawable_configuration() {
     const auto aspect = ::at1::camera::drawable_aspect(int(g_surface_width), int(g_surface_height), g_options.widescreen);
     ::at1::camera::request_aspect(aspect);
-    request_surface_recovery(SurfaceRecovery::swapchain);
+    g_surface_control.request(SurfaceRecovery::swapchain);
 }
 
 void collect_surface_replacement() {
@@ -206,25 +112,17 @@ void collect_surface_replacement() {
         ::ps2::terminal_log::report("%s","[gpu] recreated surface has no usable presentation program or mode\n");
         exit_failed_presentation();
     }
-    request_surface_recovery(SurfaceRecovery::swapchain);
+    g_surface_control.request(SurfaceRecovery::swapchain);
 }
 
 void configure_surface() {
     require_live_device();
-    // Keep recovery pending until every returned Present or failed
-    // acquisition has been consumed by the render owner.
-    if (surface_worker && !surface_worker->can_update()) return;
-    const auto recovery = g_surface_recovery.exchange(SurfaceRecovery::none, std::memory_order_acq_rel);
-    if (recovery == SurfaceRecovery::surface) {
-        surface_worker->replace(std::exchange(g_surface, nullptr), g_instance, g_native_surface_descriptor,tail_trace::source_frame);
-        return;
-    }
     if (g_surface_width > g_video_limits.maxTextureDimension2D || g_surface_height > g_video_limits.maxTextureDimension2D) {
         std::fprintf(stderr,"[video] drawable %ux%u exceeds granted maxTextureDimension2D=%u\n",
                      g_surface_width, g_surface_height, g_video_limits.maxTextureDimension2D);
         std::exit(EXIT_FAILURE);
     }
-    auto config = AT1_VK_SURFACE_CONFIGURATION_INIT;
+    auto config = At1VkSurfaceConfiguration{};
     config.device = g_device;
     config.format = g_surface_format;
     config.usage = At1VkTextureUsage_ColorAttachment | g_present_capture.extra_usage();
@@ -232,17 +130,12 @@ void configure_surface() {
     config.height = std::max(g_surface_height, 1u);
     config.presentMode = g_present_mode;
     if (g_frame_latency) config.maximumFrameLatency = g_frame_latency;
-    if (surface_worker) surface_worker->configure(g_surface, config,tail_trace::source_frame);
-    else at1VkSurfaceConfigurePreservingContents(g_surface, &config); // initial attach, before the EE starts
-}
-
-const char *present_mode_name(At1VkPresentMode mode) {
-    switch (mode) {
-    case At1VkPresentMode_Fifo: return "Fifo";
-    case At1VkPresentMode_FifoRelaxed: return "FifoRelaxed";
-    case At1VkPresentMode_Immediate: return "Immediate";
-    case At1VkPresentMode_Mailbox: return "Mailbox";
-    default: return "?";
+    if (surface_worker) {
+        g_surface_control.update(*surface_worker,g_surface,g_instance,g_native_surface_descriptor,config,
+            [] { return std::exchange(g_surface,nullptr); },tail_trace::source_frame);
+    } else {
+        g_surface_control.take();
+        at1VkSurfaceConfigurePreservingContents(g_surface,&config);
     }
 }
 
@@ -306,20 +199,10 @@ bool attach_surface(const WindowTarget &target) {
     const auto caps=query_surface();
     if (!caps) return false;
     auto want=os::env("PS2_PRESENT_MODE");
-    for (char &c : want) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    const auto &modes=at1_player_settings::presentation_modes;
-    const int request=want.empty() ? 0 : int(std::ranges::find(modes,want)-modes.begin());
+    const int request=requested_surface_mode(want);
     if (!adopt_surface(*caps,request,want.c_str())) return false;
     g_frame_latency=at1_player_settings::frame_latency(os::env("PS2_FRAME_LATENCY")).value_or(0);
-    {
-        std::string offers;
-        for (const auto mode:surface_modes()) {
-            if (!offers.empty()) offers+=", ";
-            offers+=present_mode_name(mode);
-        }
-        std::fprintf(stderr, "[gpu] presenting with %s (the surface offers %s), frame latency %s\n", present_mode_name(g_present_mode), offers.c_str(),
-                     g_frame_latency ? std::to_string(g_frame_latency).c_str() : "default");
-    }
+    report_surface_mode(g_surface_caps,g_present_mode,g_frame_latency);
     if(!prepare_overlay_resources(1u<<20))return false;
     g_surface_width = target.width;
     g_surface_height = target.height;
@@ -361,7 +244,7 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
     if (!native_video::render_percent(std::to_string(render_percent).c_str(),checked) || frame_latency<0 || frame_latency>8)
         return "Invalid live presentation setting";
     if (!window_scene_extents_fit(width, height, checked)) return "Render scale exceeds GPU limits";
-    const auto mode=choose_surface_mode(present_mode);
+    const auto mode=choose_surface_mode(g_surface_caps,present_mode);
     if (mode==At1VkPresentMode_Undefined) return "Presentation mode not supported by this surface";
 
     g_window_present_request.store(present_mode,std::memory_order_release);
@@ -390,74 +273,28 @@ bool has_surface() {
     return g_surface || (surface_worker && surface_worker->replacing());
 }
 
-const char *acquire_status_name(unsigned status) {
-    switch (status) {
-    case At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal: return "SuccessOptimal";
-    case At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal: return "SuccessSuboptimal";
-    case At1VkSurfaceGetCurrentTextureStatus_Timeout: return "Timeout";
-    case At1VkSurfaceGetCurrentTextureStatus_Outdated: return "Outdated";
-    case At1VkSurfaceGetCurrentTextureStatus_Lost: return "Lost";
-    case At1VkSurfaceGetCurrentTextureStatus_Error: return "Error";
-    case At1VkSurfaceGetCurrentTextureStatus_Occluded: return "Occluded";
-    default: return "unknown";
-    }
-}
-
-// Timeout only means the image or frame slot was still busy. The next
-// acquisition can reuse the same swapchain, even after repeated timeouts.
-
 void note_acquire(unsigned status, double ms) {
-    // Timeout retains the visible image. Occlusion and surface loss leave
-    // no visible camera or HUD, but do not consume the next source ACK.
-    if (status==At1VkSurfaceGetCurrentTextureStatus_Occluded || status==At1VkSurfaceGetCurrentTextureStatus_Lost)
-        revoke_display_input();
-    if (status==At1VkSurfaceGetCurrentTextureStatus_Lost)
-        request_surface_recovery(SurfaceRecovery::surface);
-    else if (status==At1VkSurfaceGetCurrentTextureStatus_Outdated ||
-             status==At1VkSurfaceGetCurrentTextureStatus_Error ||
-             status==At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal)
-        request_surface_recovery(SurfaceRecovery::swapchain);
-    const bool success = status == At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal ||
-                         status == At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal;
-    if (success && ms <= 500.0) return;
-    static unsigned problems = 0;
-    if (problems < 20 || problems % 100 == 0)
-        std::fprintf(stderr, "[present] getting the next screen picture: status %s after %.0f ms (problem %u)\n",
-                     acquire_status_name(status), ms, problems + 1);
-    ++problems;
+    if (g_surface_control.acquired(status,ms)) revoke_display_input();
 }
 
 bool prepare_surface_resources() {
-    auto sampler=AT1_VK_SAMPLER_DESCRIPTOR_INIT;
-    sampler.minFilter=sampler.magFilter=At1VkFilterMode_Nearest;
-    sampler.addressModeU=sampler.addressModeV=At1VkAddressMode_ClampToEdge;
-    if(!g_blit_sampler)g_blit_sampler=at1VkDeviceCreateSampler(g_device,&sampler);
-    if(!g_blit_layout)g_blit_layout=descriptors::layout(g_device,{
-        {0,At1VkShaderStage_Fragment,At1VkDescriptor_Sampler},
-        {1,At1VkShaderStage_Vertex|At1VkShaderStage_Fragment,At1VkDescriptor_UniformBuffer},
-        {2,At1VkShaderStage_Fragment,At1VkDescriptor_SampledImage},
-    });
-    if(!g_overlay.layout)g_overlay.layout=descriptors::layout(g_device,{
-        {0,At1VkShaderStage_Fragment,At1VkDescriptor_StorageBuffer},
-        {1,At1VkShaderStage_Fragment,At1VkDescriptor_UniformBuffer},
-    });
+    if(!g_blit_sampler)g_blit_sampler=create_blit_sampler(g_device);
+    if(!g_blit_layout)g_blit_layout=create_blit_layout(g_device);
+    if(!g_overlay.initialize(g_device))return false;
     if(!g_window_layout)g_window_layout=create_window_layout();
     if(!g_blit_params) {
-        g_blit_params=make_buffer(sizeof(native_video::BlitUniform),At1VkBufferUsage_Uniform|At1VkBufferUsage_CopyDst);
-        post::g_blit_valid=false;
+        g_blit_params=make_buffer(sizeof(native_video::BlitUniform),At1VkBufferUsage_Uniform|At1VkBufferUsage_TransferDst);
+        post::g_blit_cache.reset();
     }
-    if(!g_overlay.rect)g_overlay.rect=make_ui_buffer(16,At1VkBufferUsage_Uniform);
     return g_blit_sampler && g_blit_layout && g_overlay.layout && g_window_layout && g_blit_params && g_overlay.rect;
 }
 
 void reset_surface_programs() {
     g_programs=nullptr;
     programs.clear();
-    for(auto *shader:{&g_blit_shader,&g_window_shader,&g_overlay_shader}) {
-        if(shader->layout)at1VkPipelineLayoutRelease(shader->layout);
-        if(shader->module)at1VkShaderModuleRelease(shader->module);
-        *shader={};
-    }
+    g_blit_shader={};
+    g_window_shader={};
+    g_overlay_shader={};
 }
 
 bool select_surface_programs() {
@@ -468,15 +305,12 @@ bool select_surface_programs() {
         auto candidate=std::make_unique<SurfacePrograms>(g_surface_format);
         auto &pending=*candidate;
         auto blit=std::async(std::launch::async,[&pending] {
-            return create_surface_programs(g_blit_shader,At1VkShaderProgram_Blit,g_blit_layout,pending,
-                {{"fs",&SurfacePrograms::blit},{"fs_native_size",&SurfacePrograms::native_size},
-                 {"fs_area",&SurfacePrograms::area,"vs_area",true},
-                 {"fs_double_area",&SurfacePrograms::double_area,"vs",true}},false);
+            return g_blit_shader.prepare_blit(g_device,g_blit_layout,pending);
         });
         auto window=std::async(std::launch::async,[&pending] {
-            return create_surface_programs(g_window_shader,At1VkShaderProgram_WindowUi,g_window_layout,pending,{{"fs",&SurfacePrograms::window}},true);
+            return g_window_shader.prepare(g_device,At1VkShaderProgram_WindowUi,g_window_layout,pending,{{"fs",&SurfacePrograms::window}},true);
         });
-        const bool overlay=create_surface_programs(g_overlay_shader,At1VkShaderProgram_Overlay,g_overlay.layout,pending,
+        const bool overlay=g_overlay_shader.prepare(g_device,At1VkShaderProgram_Overlay,g_overlay.layout,pending,
             {{"fs",&SurfacePrograms::overlay},{"fs_marker",&SurfacePrograms::field_marker,"vs_marker"}},true);
         const bool blit_ready=blit.get(),window_ready=window.get();
         if(!blit_ready || !window_ready || !overlay)return false;
@@ -490,13 +324,7 @@ bool select_surface_programs() {
 }
 
 std::optional<At1VkSurfaceCapabilities> query_surface(At1VkTextureFormat preferred) {
-    At1VkSurfaceCapabilities caps{};
-    const auto status=at1VkSurfaceGetCapabilities(g_surface,g_device,preferred,&caps);
-    if (status==At1VkStatus_Success && caps.format && caps.presentModeCount &&
-        (caps.usages&At1VkTextureUsage_ColorAttachment)) return caps;
-    std::fprintf(stderr,"[gpu] surface incompatible: capabilities status=%d format=%d presentModes=%zu usages=%u\n",
-        int(status),int(caps.format),caps.presentModeCount,caps.usages);
-    return {};
+    return surface_capabilities(g_surface,g_device,preferred);
 }
 
 } // namespace ps2::renderer::gpu

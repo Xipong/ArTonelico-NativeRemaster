@@ -14,21 +14,12 @@
 #include <ctime>
 
 #include "render/queue_wait.hpp"
+#include "render/queue_stats.hpp"
 #ifdef _WIN32
 #include "simulation_wait.hpp"
 #endif
 
 namespace ps2::renderer::queue {
-
-#ifdef _WIN32
-struct Ring::DeadlineWait {
-    host_simulation::DeadlineTimer timer;
-    HANDLE wake = CreateEventW(nullptr,FALSE,FALSE,nullptr);
-    ~DeadlineWait() { if (wake) CloseHandle(wake); }
-};
-Ring::Ring() = default;
-Ring::~Ring() = default;
-#endif
 
 namespace {
 
@@ -36,16 +27,10 @@ namespace {
 Ring g_render;
 thread_local Role g_role = Role::Emulation;
 
-// PS2_QUEUE_STATS=1 prints, every 2 s how the native handoff behaves.
-struct QStats {
-    std::atomic<std::uint64_t> posts{0}, publishes{0}, bytes{0}, sleeps{0}, sleep_us{0}, notifies{0}, full_waits{0}, full_us{0};
-    std::uint64_t last_print = 0;
-};
-QStats g_qs;
-bool qs_on() { static const bool on = std::getenv("PS2_QUEUE_STATS") != nullptr; return on; }
-std::uint64_t now_us() { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-
 }
+
+#include "render/ring_wait.inl"
+#include "render/ring_deadline.inl"
 
 Ring &render() { return g_render; }
 Role &role() { return g_role; }
@@ -90,10 +75,7 @@ bool Ring::put(Header message) {
     default: break;
     }
     ++producer_position_;
-    if (this == &g_render && qs_on()) {
-        g_qs.posts.fetch_add(1, std::memory_order_relaxed);
-        g_qs.bytes.fetch_add(sizeof(Slot), std::memory_order_relaxed);
-    }
+    if (this == &g_render && qs_on()) count_post(sizeof(Slot));
     if constexpr (!Defer) {
         if (!holding_ || write_ - published_ >= kBatchMessages) publish();
     }
@@ -173,19 +155,6 @@ void Ring::seal(std::unique_ptr<Picture> picture) {
     wake();
 }
 
-void Ring::publish() {
-    if (this == &g_render && qs_on()) g_qs.publishes.fetch_add(1, std::memory_order_relaxed);
-    published_ = write_;
-    head_.store(write_, std::memory_order_seq_cst);
-    if (consumer_waiting_.load(std::memory_order_seq_cst)) [[unlikely]] {
-        if (const auto waiting = consumer_waiting_.exchange(0)) {
-            posted_.fetch_add(1);
-            if (this == &g_render && qs_on()) g_qs.notifies.fetch_add(1, std::memory_order_relaxed);
-            notify_consumer(waiting);
-        }
-    }
-}
-
 // The ring is full: publish what is written (the consumer must see it to make room) and sleep until the tail reaches `until_tail`.
 // The consumer checks producer_waiting_ after each pop with a plain load (no fence there), and with a seq_cst one whenever it finds the
 // ring empty or goes to sleep; a wake missed between the two costs at most the 1 ms the sleep is bounded by, and needs the whole ring
@@ -197,20 +166,7 @@ void Ring::wait_for_space(std::uint64_t until_tail) {
     const bool stats = this == &g_render && qs_on();
     const bool trace = tail_trace::defer_slow_steps();
     const auto begin = stats || trace ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
-    if (write_ != published_) publish();
-    for (;;) {
-        const std::uint32_t seen = freed_.load(std::memory_order_acquire);
-        producer_waiting_.store(1, std::memory_order_seq_cst);
-        tail_seen_ = tail_.load(std::memory_order_seq_cst);
-        if (tail_seen_ >= until_tail) break;
-#if defined(__linux__) || defined(_WIN32)
-        queue_wait::wait(freed_, seen, 1);
-#else
-        (void)seen;
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
-#endif
-    }
-    producer_waiting_.store(0, std::memory_order_relaxed);
+    await_tail(until_tail);
     if (!stats && !trace) return;
     const auto end = tail_trace::Clock::now();
     if (stats) {
@@ -222,13 +178,6 @@ void Ring::wait_for_space(std::uint64_t until_tail) {
         // Producer pressure is not a source frame or GPU execution interval.
         // Correlate its monotonic interval with frame ACKs after capture.
         tail_trace::slow_journal().add("producer-backpressure",route,0,0,0,begin,end);
-    }
-}
-
-void Ring::wake_producer() {
-    if (producer_waiting_.exchange(0)) {
-        freed_.fetch_add(1);
-        queue_wait::notify_one(freed_);
     }
 }
 
@@ -299,125 +248,5 @@ void Ring::pop() {
     if (producer_waiting_.load(std::memory_order_relaxed)) [[unlikely]] wake_producer();
 }
 
-void Ring::wake() {
-    posted_.fetch_add(1);
-    if (const auto waiting = consumer_waiting_.exchange(0)) notify_consumer(waiting);
-}
-
-void Ring::notify_consumer([[maybe_unused]] std::uint32_t waiting) {
-#ifdef _WIN32
-    if (waiting == 2) {
-        // The consumer initialized this persistent handle before publishing
-        // the precise-wait flag. Its acquire exchange owns this notification.
-        SetEvent(deadline_wait_->wake);
-        return;
-    }
-#endif
-    queue_wait::notify_one(posted_);
-}
-
-bool Ring::wait_for_deadline(std::chrono::steady_clock::time_point deadline,
-                             std::uint32_t seen, bool held_marker) {
-    using Clock = std::chrono::steady_clock;
-    if (wake_ticket() != seen || Clock::now() >= deadline) return true;
-#ifdef _WIN32
-    // Allocate once on the consumer, never on the producer or per message.
-    if (!deadline_wait_) deadline_wait_ = std::make_unique<DeadlineWait>();
-    if (!deadline_wait_->wake || !deadline_wait_->timer.available()) return false;
-    // Reset before arming and checking the ticket. A signal between the
-    // caller's observation and arming is caught below; one after it sets the
-    // event. An old timer signal is replaced by SetWaitableTimer.
-    ResetEvent(deadline_wait_->wake);
-#elif !defined(__linux__)
-    (void)held_marker;
-    return false;
-#endif
-    consumer_waiting_.store(2,std::memory_order_seq_cst);
-    if (producer_waiting_.load(std::memory_order_seq_cst)) wake_producer();
-    head_seen_ = head_.load(std::memory_order_seq_cst);
-    const auto interrupted = [&] {
-        return wake_ticket()!=seen || (!held_marker && (head_seen_!=read_ || boundary_pending()));
-    };
-    bool supported = true;
-    if (!interrupted()) {
-        const bool stats = this == &g_render && qs_on();
-        const auto begin = stats ? now_us() : 0;
-#ifdef _WIN32
-        using TimerTick = std::chrono::duration<std::int64_t,std::ratio<1,10'000'000>>;
-        const auto remaining=std::chrono::ceil<TimerTick>(deadline-Clock::now()).count();
-        if (remaining>0) supported=deadline_wait_->timer.block(remaining,deadline_wait_->wake);
-#elif defined(__linux__)
-        const auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline-Clock::now()).count();
-        if (remaining>0) {
-            const timespec timeout{static_cast<time_t>(remaining/1'000'000'000),static_cast<long>(remaining%1'000'000'000)};
-            syscall(SYS_futex,reinterpret_cast<std::uint32_t *>(&posted_),FUTEX_WAIT_PRIVATE,seen,&timeout,nullptr,0);
-        }
-#endif
-        if (stats) {
-            auto &q = g_qs;
-            q.sleeps.fetch_add(1,std::memory_order_relaxed);
-            q.sleep_us.fetch_add(now_us()-begin,std::memory_order_relaxed);
-        }
-    }
-    consumer_waiting_.store(0,std::memory_order_relaxed);
-    return supported;
-}
-
-// Looking for new work for a few microseconds before going to sleep: a sleep and the wake-up of the other thread are two system calls
-// PS2_SPIN_US=<n> sets how long to spin. The default is 0 (off).
-static int spin_us() {
-    static const int us = [] {
-        const char *text = std::getenv("PS2_SPIN_US");
-        return text ? std::atoi(text) : 0;
-    }();
-    return us;
-}
-
-void Ring::wait_for_work(int timeout_ms, std::uint32_t seen) {
-    if (wake_ticket() != seen) return;
-#if (defined(__linux__) || defined(_WIN32))
-    if (const int us = spin_us(); us > 0) {
-        const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(us);
-        do {
-            if (head_.load(std::memory_order_acquire) != read_ || boundary_pending()) return;
-            for (int i = 0; i < 16; ++i) {
-#if defined(__x86_64__) || defined(_M_X64)
-                __builtin_ia32_pause();
-#endif
-            }
-        } while (std::chrono::steady_clock::now() < until);
-    }
-#endif
-    // The other half of the pair in publish(): the flag store and the head load are seq_cst, so either the producer sees the flag
-    // and wakes this thread, or this sees its new head and does not sleep.
-    consumer_waiting_.store(1, std::memory_order_seq_cst);
-    if (producer_waiting_.load(std::memory_order_seq_cst)) wake_producer();
-    head_seen_ = head_.load(std::memory_order_seq_cst);
-    if (head_seen_ != read_ || boundary_pending() || wake_ticket() != seen) {
-        consumer_waiting_.store(0, std::memory_order_relaxed);
-        return;
-    }
-#if defined(__linux__) || defined(_WIN32)
-    if (this == &g_render && qs_on()) {
-        QStats &q = g_qs;
-        const std::uint64_t t0 = now_us();
-        queue_wait::wait(posted_, seen, timeout_ms);
-        const std::uint64_t t1 = now_us();
-        q.sleeps.fetch_add(1);
-        q.sleep_us.fetch_add(t1 - t0);
-        if (t1 - q.last_print > 2000000) {
-            if (q.last_print) std::fprintf(stderr, "[queue render] per second: posts %llu (published %llu times), MB %.1f, consumer sleeps %llu (%.0f ms asleep), wakes sent %llu, producer stalls %llu (%.0f ms)\n",
-                (unsigned long long)(q.posts.exchange(0) / 2), (unsigned long long)(q.publishes.exchange(0) / 2), q.bytes.exchange(0) / 2.0 / 1048576.0, (unsigned long long)(q.sleeps.exchange(0) / 2), q.sleep_us.exchange(0) / 2000.0, (unsigned long long)(q.notifies.exchange(0) / 2), (unsigned long long)(q.full_waits.exchange(0) / 2), q.full_us.exchange(0) / 2000.0);
-            q.last_print = t1;
-        }
-    } else {
-        queue_wait::wait(posted_, seen, timeout_ms);
-    }
-#else
-    (void)seen;
-    std::this_thread::sleep_for(std::chrono::milliseconds(std::min(timeout_ms, 1)));
-#endif
-    consumer_waiting_.store(0, std::memory_order_relaxed);   // awake (woken, timed out or never asleep): no wake needed until the next sleep
-}
 
 }

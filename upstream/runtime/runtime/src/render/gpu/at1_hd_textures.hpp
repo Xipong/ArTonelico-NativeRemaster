@@ -18,6 +18,8 @@
 namespace ps2::renderer::gpu::hw::native_image { struct ImagePixels; struct Palette; struct Texture; }
 
 namespace at1::asset_input { class File; }
+namespace ps2::renderer::gpu::replacement { template<class Source, class Intake> class Worker; }
+
 namespace at1::hd {
 struct Request {
     std::uint64_t tex0 = 0, texa = 0, clamp = 0;
@@ -225,7 +227,7 @@ private:
         }
     };
     struct Intake;
-    class Worker;
+    using Worker = ps2::renderer::gpu::replacement::Worker<OverrideSource, Intake>;
     using NativeKey = std::array<std::uint64_t,7>;
     using NativeSourceKey = std::array<std::uint64_t,4>;
     struct NativeHash {

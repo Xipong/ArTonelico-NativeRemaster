@@ -71,7 +71,8 @@ def dependency_key():
 def notice_key():
     names = ('ci_vulkan_notices.py', 'ci_vulkan_legal_pins.json')
     files={name:digest(Path(__file__).with_name(name)) for name in names}
-    files['Cargo.lock']=digest(Path(__file__).resolve().parents[1]/'upstream/runtime/core/engine/vulkan/Cargo.lock')
+    core=Path(__file__).resolve().parents[1]/'upstream/runtime/core'
+    files['engine/vulkan/Cargo.lock']=digest(core/'engine/vulkan/Cargo.lock')
     return hashlib.sha256(json.dumps(files,sort_keys=True).encode()).hexdigest()[:20]
 
 

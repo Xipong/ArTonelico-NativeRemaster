@@ -36,6 +36,7 @@ MODULES=(
  'upstream/runtime/runtime/include/at1_resource_lifecycle_source.hpp',
  'upstream/runtime/runtime/include/at1_texture_manager.hpp',
  'upstream/runtime/runtime/include/at1_image_source.hpp',
+ 'upstream/runtime/core/runtime/include/ps2/image_source.hpp',
  'upstream/runtime/runtime/include/at1_tim2_transfer.hpp',
  'upstream/runtime/runtime/include/at1_frame_finish_source.hpp',
  'upstream/runtime/runtime/include/at1_game_cadence.hpp',
@@ -79,7 +80,7 @@ MODULES=(
  'upstream/runtime/runtime/include/at1_battle_hud.hpp','native/at1_widescreen.hpp','native/at1_widescreen.cpp',
  'native/at1_text_overlay.hpp','native/at1_text_overlay.cpp','native/at1_dialogue_anchor_intent.hpp',
  'native/at1_system_menu.hpp','native/at1_system_menu.cpp','native/at1_texture_labels.hpp','native/at1_texture_labels.cpp',
- 'native/at1_caption_outline.hpp','native/stb_truetype.h','native/at1_sha256.hpp',
+ 'native/at1_caption_outline.hpp','native/stb_truetype.h','upstream/runtime/core/runtime/include/at1_sha256.hpp',
  'native/at1_item_sheet.hpp','native/at1_map_captions.hpp','native/at1_caption_image.hpp','native/at1_result_captions.hpp','native/at1_enemy_name_captions.hpp',
 )
 

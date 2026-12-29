@@ -1,6 +1,7 @@
 // Sampled image admission, eviction and immutable revisions on native Vulkan.
 #include "../../vulkan_offscreen.hpp"
 #include "native_texture_cache.hpp"
+#include "at1_hd_textures.hpp"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -24,10 +25,10 @@ extern "C" At1VkBool __wrap_at1VkDeviceHasFeature(At1VkDevice device,At1VkFeatur
     if(disable_bc && feature==At1VkFeatureName_TextureCompressionBC)return false;
     return __real_at1VkDeviceHasFeature(device,feature);
 }
-extern "C" At1VkBool __real_at1VkUploadTexture(At1VkDevice, const At1VkTexelCopyTextureInfo*,
-    const void*, size_t, const At1VkTexelCopyBufferLayout*, const At1VkExtent3D*);
-extern "C" At1VkBool __wrap_at1VkUploadTexture(At1VkDevice device, const At1VkTexelCopyTextureInfo *dst,
-    const void *data, size_t size, const At1VkTexelCopyBufferLayout *layout, const At1VkExtent3D *extent) {
+extern "C" At1VkBool __real_at1VkUploadTexture(At1VkDevice, const At1VkImageSlice*,
+    const void*, size_t, const At1VkBufferPitch*, const At1VkImageSize*);
+extern "C" At1VkBool __wrap_at1VkUploadTexture(At1VkDevice device, const At1VkImageSlice *dst,
+    const void *data, size_t size, const At1VkBufferPitch *layout, const At1VkImageSize *extent) {
     if(std::exchange(fail_texture_upload,false))return false;
     const auto ok=__real_at1VkUploadTexture(device,dst,data,size,layout,extent);
     if(ok) uploaded_bytes += size;
@@ -42,10 +43,10 @@ extern "C" At1VkBool __wrap_at1VkUploadRgba8MipChain(At1VkDevice device, At1VkTe
     if(ok) for(uint32_t i=0;i<count;++i) uploaded_bytes += mips[i].wordCount*sizeof(uint32_t);
     return ok;
 }
-extern "C" At1VkBool __real_at1VkUploadTextureFromBuffer(At1VkDevice,const At1VkTexelCopyTextureInfo*,
-    At1VkBuffer,const At1VkTexelCopyBufferLayout*,const At1VkExtent3D*);
-extern "C" At1VkBool __wrap_at1VkUploadTextureFromBuffer(At1VkDevice device,const At1VkTexelCopyTextureInfo *dst,
-    At1VkBuffer source,const At1VkTexelCopyBufferLayout *layout,const At1VkExtent3D *extent) {
+extern "C" At1VkBool __real_at1VkUploadTextureFromBuffer(At1VkDevice,const At1VkImageSlice*,
+    At1VkBuffer,const At1VkBufferPitch*,const At1VkImageSize*);
+extern "C" At1VkBool __wrap_at1VkUploadTextureFromBuffer(At1VkDevice device,const At1VkImageSlice *dst,
+    At1VkBuffer source,const At1VkBufferPitch *layout,const At1VkImageSize *extent) {
     if(std::exchange(fail_buffer_promotion,false))return false;
     return __real_at1VkUploadTextureFromBuffer(device,dst,source,layout,extent);
 }
@@ -54,7 +55,7 @@ extern "C" At1VkBool __wrap_at1VkUploadTextureFromBuffer(At1VkDevice device,cons
 extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor*);
 extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device,const At1VkTextureDescriptor *input) {
     auto desc=*input;
-    desc.usage |= At1VkTextureUsage_CopySrc;
+    desc.usage |= At1VkTextureUsage_TransferSrc;
     ++allocation_calls;
     if(std::exchange(fail_allocation,false))return nullptr;
     return __real_at1VkDeviceCreateTexture(device,&desc);
@@ -77,13 +78,13 @@ std::vector<std::uint32_t> pixels(const vulkan_test::Gpu &gpu,At1VkTexture textu
     const auto height=std::max(1u,at1VkTextureGetHeight(texture)>>mip);
     std::vector<std::uint32_t> result(std::size_t(width)*height);
     const auto size=result.size()*sizeof(result[0]);
-    const auto receipt=gpu.buffer(size,At1VkBufferUsage_CopyDst,nullptr,At1VkMemory_Readback);
+    const auto receipt=gpu.buffer(size,At1VkBufferUsage_TransferDst,nullptr,At1VkMemory_Readback);
     Encoder commands(at1VkBeginEncoding(gpu.device.get()));
-    auto source=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+    auto source=At1VkImageSlice{};
     source.texture=texture;source.mipLevel=mip;
-    auto dest=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
-    dest.buffer=receipt.get();dest.layout={0,width*4,height};
-    const At1VkExtent3D extent{width,height,1};
+    auto dest=At1VkBufferSlice{};
+    dest.buffer=receipt.get();dest.layout={0,width,height};
+    const At1VkImageSize extent{width,height,1};
     at1VkEncoderCopyTextureToBuffer(commands.get(),&source,&dest,&extent);
     gpu.read_buffer(receipt.get(),size,result.data(),gpu.submit(commands.get()));
     return result;
@@ -354,9 +355,9 @@ std::vector<std::uint32_t> sampled_pixels(Fixture &f,const std::shared_ptr<hw::D
     const auto width=std::max(1u,at1VkTextureGetWidth(image)>>mip);
     const auto height=std::max(1u,at1VkTextureGetHeight(image)>>mip);
     std::vector<std::uint32_t> result(std::size_t(width)*height);
-    const auto output=f.gpu.buffer(result.size()*4,At1VkBufferUsage_CopyDst,nullptr,At1VkMemory_Readback);
-    vulkan_test::copy_to_buffer(commands.get(),image,output.get(),{width,height,1},{0,width*4,height},
-        At1VkTextureAspect_Undefined,{},mip);
+    const auto output=f.gpu.buffer(result.size()*4,At1VkBufferUsage_TransferDst,nullptr,At1VkMemory_Readback);
+    vulkan_test::copy_to_buffer(commands.get(),image,output.get(),{width,height,1},{0,width,height},
+        At1VkImageAspect_Auto,{},mip);
     f.gpu.read_buffer(output.get(),result.size()*4,result.data(),f.gpu.submit(commands.get()));
     return result;
 }
@@ -402,8 +403,8 @@ void cancelled_admission(unsigned kind) {
         f.decoder.image(value,cancelled.get());
         require(value->texture && !value->upload && !value->rgb_words,
             "complete image admission owns its initialization after CPU recipe retirement");
-        const auto unseen=f.gpu.buffer(256,At1VkBufferUsage_CopyDst,nullptr,At1VkMemory_Readback);
-        vulkan_test::copy_to_buffer(cancelled.get(),value->texture,unseen.get(),{8,8,1},{0,32,8});
+        const auto unseen=f.gpu.buffer(256,At1VkBufferUsage_TransferDst,nullptr,At1VkMemory_Readback);
+        vulkan_test::copy_to_buffer(cancelled.get(),value->texture,unseen.get(),{8,8,1},{0,8,8});
         if(kind==2 || kind==4) {
             recording.seal();
             const vulkan_test::Owned<At1VkCommandBuffer,at1VkCommandBufferRelease>
@@ -639,14 +640,14 @@ void retired_sampled_storage() {
     const auto handle=pixels_owner->texture;
     expect(f.gpu,handle,0x80446688u);
     // The encoded read owns this exact revision until submission completes.
-    const auto readback=f.gpu.buffer(256,At1VkBufferUsage_CopyDst,nullptr,At1VkMemory_Readback);
+    const auto readback=f.gpu.buffer(256,At1VkBufferUsage_TransferDst,nullptr,At1VkMemory_Readback);
     Encoder commands(at1VkBeginEncoding(f.gpu.device.get()));
-    auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+    auto src=At1VkImageSlice{};
     src.texture=handle;
-    auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
+    auto dst=At1VkBufferSlice{};
     dst.buffer=readback.get();
-    dst.layout={0,32,8};
-    const At1VkExtent3D extent{8,8,1};
+    dst.layout={0,8,8};
+    const At1VkImageSize extent{8,8,1};
     at1VkEncoderCopyTextureToBuffer(commands.get(),&src,&dst,&extent);
     original={};
     pixels_owner.reset();

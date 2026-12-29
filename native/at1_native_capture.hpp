@@ -16,7 +16,7 @@ using RasterLease=std::shared_ptr<const ps2::renderer::gpu::hw::CapturedSceneCol
 
 // A band draw samples a rectangle of the immutable captured color while
 // retaining the original band geometry and material state.
-struct CapturePixels;
+using ps2::capture_tiles::CapturePixels;
 class BackdropSnapshot;
 struct RasterBand {
     RasterLease raster;
@@ -44,13 +44,6 @@ struct BandImage {
     }
 };
 
-// A GPU receipt can travel with its mapped pixels. Consumers that only
-// retain the raster never need to join that receipt.
-struct CapturePixels {
-    virtual ~CapturePixels()=default;
-    virtual bool readable() const {return true;}
-    virtual std::span<const std::uint8_t> read() const=0;
-};
 struct CapturedTiles {
     std::shared_ptr<const CapturePixels> storage;
     RasterLease raster;

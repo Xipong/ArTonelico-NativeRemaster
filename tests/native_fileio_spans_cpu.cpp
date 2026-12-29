@@ -90,7 +90,7 @@ void run(const std::string &mode, const char *path, const char *original) {
     set(expected, reply + 16, static_cast<std::uint32_t>(result));
     for (unsigned i = 1; i < 4; ++i) set(expected, reply + 16 + 4 * i, 0);
     if (mode == "truncated") disc_fixture::truncate_payload(ps2::os::path(path), 0);
-    const auto invoke = [&] { check(ps2::sif::fileio_call(2, args, sizeof modern, ret, 4), "production dispatcher handled read"); };
+    const auto invoke = [&] { check(ps2::sif::fileio_call(2, args, sizeof modern, ret, 4, 1), "production dispatcher handled read"); };
     bool threw = false; fixture::measuring = true;
     try { invoke(); } catch (const std::runtime_error &) { threw = true; }
     fixture::measuring = false;

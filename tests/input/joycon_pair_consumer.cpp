@@ -1,6 +1,7 @@
+#include "input_response_qpc.hpp"
 #include "../fixtures/ee_ram_only.hpp"
 #include "at1_host_input.hpp"
-#include "controller_button_state.hpp"
+#include "window/controller_ports.hpp"
 #include "input_dispatcher.hpp"
 #include "../../native/at1_input_prompts.cpp"
 #include "../native_prompt_draw_capture.hpp"
@@ -15,7 +16,7 @@ void submit_native_input(at1::input::Event event){input.submit(event);}
 void revoke_native_input(at1::input::Source source,int port){input.revoke(source,unsigned(port));}
 }
 at1_host_input::InputDispatcher g_input_dispatcher;
-at1_host_input::ControllerButtons g_pad_buttons[2];
+host_input::ControllerButtons g_pad_buttons[2];
 at1_host_input::PortGate g_port_gate[2],g_connection_gate[2];
 std::uint16_t g_pad_triggers[2]{};
 SDL_GameController *g_pads[2]{};

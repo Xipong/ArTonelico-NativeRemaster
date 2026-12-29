@@ -93,8 +93,8 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
 } // namespace local
 
 OwnedScene::Buffer upload_scene_range(At1VkDevice device,std::span<const std::byte> data,At1VkBufferUsage usage) {
-    auto d=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-    d.usage=usage|At1VkBufferUsage_CopyDst;
+    auto d=At1VkBufferDescriptor{};
+    d.usage=usage|At1VkBufferUsage_TransferDst;
     d.size=data.size_bytes();
     const auto buffer=OwnedScene::Buffer(at1VkDeviceCreateBuffer(device,&d),at1VkBufferRelease);
     // Published geometry can be drawn by a different encoder even if its

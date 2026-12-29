@@ -13,7 +13,7 @@ using namespace std::chrono;
 const hp::Clock::time_point zero{};
 
 void rates_and_clock_independence() {
-    const auto &rates = settings::presentation_rates;
+    const auto &rates = host_presentation::presentation_rates;
     for (int requested : {60, 120, 165, 200, 240, 360})
         assert(std::count(rates.begin(), rates.end(), requested) == 1);
     assert(host_settings::cycle(165, 1, rates) == 200);
@@ -54,7 +54,7 @@ void rates_and_clock_independence() {
         if (rate == 30) assert(actual.presents == 30);
     }
 
-    int parsed = -1;
+    int parsed = settings::Video{}.fps;
     assert(hp::parse_limit(nullptr, parsed) && parsed == 60);
     for (const char *bad : {"", "-1", "+200", "200.0", " 200", "200 ", "2147483648"})
         assert(!hp::parse_limit(bad, parsed));
@@ -232,7 +232,7 @@ void persisted_live_rate_changes(const std::filesystem::path &directory) {
         boundary.configure(video.fps);
         return true;
     };
-    for (int rate : settings::presentation_rates) {
+    for (int rate : host_presentation::presentation_rates) {
         session.edit();
         session.draft.fps = rate;
         assert(session.apply(0, setter) && session.preview && applied == rate);

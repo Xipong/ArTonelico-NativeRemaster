@@ -14,7 +14,7 @@ int main(int argc,char**argv){
         applied=v.fps;pacing.configure(v.fps);return true;
     };
     s.edit();
-    const auto choices=host_presentation::rates_for_display(player::presentation_rates,170,s.draft.fps);
+    const auto choices=host_presentation::rates_for_display(host_presentation::presentation_rates,170,s.draft.fps);
     while(s.draft.fps!=170)s.draft.fps=host_settings::cycle(s.draft.fps,1,choices);
     assert(s.apply(100,setter)&&s.preview&&applied==170);
     assert(player::read_player(s.path).at("fps_limit")=="60"); // preview is not saved
@@ -22,7 +22,7 @@ int main(int argc,char**argv){
     assert(player::read_player(s.path).at("fps_limit")=="170");
     assert(player::read_player(s.path).at("no_limit")=="0"); // simulation setting untouched
     s.edit();
-    const auto moved=host_presentation::rates_for_display(player::presentation_rates,75,s.draft.fps);
+    const auto moved=host_presentation::rates_for_display(host_presentation::presentation_rates,75,s.draft.fps);
     assert(std::find(moved.begin(),moved.end(),170)!=moved.end());
     assert(std::find(moved.begin(),moved.end(),75)!=moved.end());
     assert(s.current.fps==170&&applied==170); // detection alone never applies
@@ -42,18 +42,18 @@ int main(int argc,char**argv){
     assert(!pacing.begin(now+std::chrono::milliseconds(1)));
     assert(s.cancel(setter)&&!pacing.begin(now+std::chrono::milliseconds(2)));
     assert(player::read_player(s.path).at("fps_limit")=="170");
-    const auto ultrawide=host_settings::sizes_for_display({3440,1440},{1920,1080});
+    const auto ultrawide=host_presentation::sizes_for_display({3440,1440},{1920,1080});
     assert(std::count(ultrawide.begin(),ultrawide.end(),std::pair{3440,1440})==1);
-    const auto same=host_settings::sizes_for_display({1920,1080},{1920,1080});
+    const auto same=host_presentation::sizes_for_display({1920,1080},{1920,1080});
     assert(std::count(same.begin(),same.end(),std::pair{1920,1080})==1);
-    const auto reported = host_settings::sizes_for_display({1920,1080}, {1920,1080},
+    const auto reported = host_presentation::sizes_for_display({1920,1080}, {1920,1080},
         {{1366,768}, {1366,768}, {2560,1080}, {-1,768}, {999999,1440}});
     for (auto size : same) assert(std::find(reported.begin(),reported.end(),size)!=reported.end());
     assert(std::count(reported.begin(),reported.end(),std::pair{1366,768}) == 1);
     assert(std::count(reported.begin(),reported.end(),std::pair{2560,1080}) == 1);
-    assert(host_settings::sizes_for_display({0,0},{1920,1080})==same);
-    assert(host_settings::sizes_for_display({999999,1440},{1920,1080})==same);
-    const auto moved_size=host_settings::sizes_for_display({1920,1200},{3440,1440});
+    assert(host_presentation::sizes_for_display({0,0},{1920,1080})==same);
+    assert(host_presentation::sizes_for_display({999999,1440},{1920,1080})==same);
+    const auto moved_size=host_presentation::sizes_for_display({1920,1200},{3440,1440});
     assert(std::find(moved_size.begin(),moved_size.end(),std::pair{3440,1440})!=moved_size.end());
     assert(std::find(moved_size.begin(),moved_size.end(),std::pair{1920,1200})!=moved_size.end());
     s.edit();s.draft.width=3440;s.draft.height=1440;

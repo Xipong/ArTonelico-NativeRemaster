@@ -12,10 +12,10 @@ unsigned transfer_images{};
 bool separate_screen{};
 unsigned paired_inputs{};
 std::uint64_t restored_seed_bytes{};
-void observe_seed_read(const At1VkTexelCopyTextureInfo *sources,unsigned count,const At1VkExtent3D *extent) {
+void observe_seed_read(const At1VkImageSlice *sources,unsigned count,const At1VkImageSize *extent) {
     for(unsigned i=0;i<count;++i)
-        if(at1VkTextureGetUsage(sources[i].texture)==(At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst))
-            restored_seed_bytes+=std::uint64_t(extent->width)*extent->height*extent->depthOrArrayLayers*4;
+        if(at1VkTextureGetUsage(sources[i].texture)==(At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst))
+            restored_seed_bytes+=std::uint64_t(extent->width)*extent->height*extent->layers*4;
 }
 }
 extern "C" At1VkBool __real_at1VkDeviceHasFeature(At1VkDevice,At1VkFeatureName);
@@ -45,21 +45,21 @@ extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const A
     }
     __real_at1VkRenderPassDrawWithState(pass,state,vertices,instances,first,base);
 }
-extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
-extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkImageSlice *,const At1VkImageSlice *,const At1VkImageSize *);
+extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkImageSlice *a,const At1VkImageSlice *b,const At1VkImageSize *n) {
     observe_seed_read(a,1,n);__real_at1VkEncoderCopyTextureToTexture(e,a,b,n);
 }
-extern "C" void __real_at1VkEncoderCopyTexturePair(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
-extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+extern "C" void __real_at1VkEncoderCopyTexturePair(At1VkEncoder,const At1VkImageSlice *,const At1VkImageSlice *,const At1VkImageSize *);
+extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkImageSlice *a,const At1VkImageSlice *b,const At1VkImageSize *n) {
     observe_seed_read(a,2,n);__real_at1VkEncoderCopyTexturePair(e,a,b,n);
 }
-extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
-extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkImageSlice *,const At1VkImageSlice *,const At1VkImageSize *);
+extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder e,const At1VkImageSlice *a,const At1VkImageSlice *b,const At1VkImageSize *n) {
     observe_seed_read(a,3,n);__real_at1VkEncoderCopyTextureTriple(e,a,b,n);
 }
 extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
 extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device,const At1VkTextureDescriptor *desc) {
-    if(desc->usage==(At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst))++transfer_images;
+    if(desc->usage==(At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst))++transfer_images;
     return __real_at1VkDeviceCreateTexture(device,desc);
 }
 
@@ -207,26 +207,26 @@ void run_regional_depth_export() {
     need(init(nullptr) && g_scale==1,"headless depth export initialization");
     ps2::tail_trace::source_frame=1;
     live::SceneDepth owner;
-    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto desc=At1VkTextureDescriptor{};
     desc.size={w,h,1};
-    desc.format=At1VkTextureFormat_Depth32Float;
-    desc.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding;
+    desc.format=At1VkTextureFormat_D32Float;
+    desc.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_Sampled;
     owner.texture=at1VkDeviceCreateTexture(g_device,&desc);
     desc.format=At1VkTextureFormat_R32Uint;
-    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_StorageBinding|At1VkTextureUsage_CopySrc;
+    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_Storage|At1VkTextureUsage_TransferSrc;
     owner.integer=at1VkDeviceCreateTexture(g_device,&desc);
     const auto encoder=at1VkBeginEncoding(g_device);
     need(owner.texture && owner.integer && encoder,"allocate depth export witness");
     const vulkan_test::Readback raw(g_device,3*w*h*sizeof(unsigned));
     constexpr Rect full{0,0,w,h},center{16,8,16,16},neighbor{24,8,16,16},change{20,12,4,4};
     const auto paint=[&](Rect area,unsigned z,bool both) {
-        auto exact=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        auto exact=At1VkRenderPassColorAttachment{};
         exact.view=owner.integer;exact.loadOp=At1VkLoadOp_Clear;exact.storeOp=At1VkStoreOp_Store;
-        exact.clearValue.r=initial_raw_z;
-        auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        exact.clearValue.uint32[0]=initial_raw_z;
+        auto depth=At1VkRenderPassDepthStencilAttachment{};
         depth.view=owner.texture;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
         depth.depthClearValue=float(z)/16777216.f;
-        auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        auto pass=At1VkRenderPassDescriptor{};
         pass.colorAttachmentCount=both;pass.colorAttachments=both ? &exact : nullptr;
         pass.depthStencilAttachment=&depth;
         pass.renderArea[0]=area.x;pass.renderArea[1]=area.y;pass.renderArea[2]=area.w;pass.renderArea[3]=area.h;
@@ -235,7 +235,7 @@ void run_regional_depth_export() {
         at1VkRenderPassEnd(opened);
     };
     const auto capture=[&](unsigned index) {
-        copy_to_buffer(encoder,owner.integer,raw.get(),{w,h,1},{std::uint64_t(index)*w*h*sizeof(unsigned),w*sizeof(unsigned),h});
+        copy_to_buffer(encoder,owner.integer,raw.get(),{w,h,1},{std::uint64_t(index)*w*h*sizeof(unsigned),w,h});
     };
     paint(full,initial_raw_z,true);
     owner.native_clear();
@@ -300,11 +300,11 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     hw::scene_position(1);
     auto owner=std::make_shared<At1VkTexture>(target.depth);
     need(hw::scene_append(target.generation,owner,+[](At1VkEncoder enc,std::span<const void *const> work) noexcept {
-        auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        auto depth=At1VkRenderPassDepthStencilAttachment{};
         depth.view=*static_cast<const At1VkTexture *>(work.front());
         depth.depthLoadOp=At1VkLoadOp_Clear; depth.depthStoreOp=At1VkStoreOp_Store;
         depth.depthClearValue=authored_z;
-        auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT; desc.depthStencilAttachment=&depth;
+        auto desc=At1VkRenderPassDescriptor{}; desc.depthStencilAttachment=&depth;
         auto pass=at1VkEncoderBeginRenderPass(enc,&desc);
         at1VkRenderPassEnd(pass);
     },hw::SceneDepthAccess::may_write),"off-grid authored depth invalidation");
@@ -602,11 +602,11 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             auto pooled=std::make_shared<live::OwnedScene::Seed>();
             const auto replace_pooled_color=[&](unsigned color) {
                 need(pooled.use_count()==1,"feedback seed can be overwritten only after its readers release it");
-                const At1VkExtent3D size{w,h,1};
+                const At1VkImageSize size{w,h,1};
                 need(pooled->prepare(g_device,size,{live::SeedDepthValue{0,true},false}),"prepare pooled feedback image");
                 pooled->exact_float_view=pooled->z16_range=pooled->z24_range=true;
-                auto dst=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=pooled->color;
-                At1VkTexelCopyBufferLayout rows{};rows.bytesPerRow=w*4;rows.rowsPerImage=h;
+                auto dst=At1VkImageSlice{};dst.texture=pooled->color;
+                At1VkBufferPitch rows{};rows.rowLength=w;rows.imageHeight=h;
                 std::array<unsigned,w*h> rgba{};rgba.fill(color);
                 at1VkUploadTexture(g_device,&dst,rgba.data(),sizeof rgba,&rows,&size);
             };

@@ -21,13 +21,13 @@ struct NativePipelineLayout {
         owners.reserve(sets.size());
         groups.reserve(sets.size());
         for(const auto entries:sets) {
-            auto set=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+            auto set=At1VkDescriptorSetLayoutDescriptor{};
             set.entryCount=entries.size();set.entries=entries.begin();
             owners.emplace_back(at1VkDeviceCreateDescriptorSetLayout(device,&set));
             require(bool(owners.back()), "test descriptor layout creation failed");
             groups.push_back(owners.back().get());
         }
-        auto layout=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+        auto layout=At1VkPipelineLayoutDescriptor{};
         layout.descriptorSetLayoutCount=groups.size();layout.descriptorSetLayouts=groups.data();
         layout.pushConstantBytes=push_bytes;
         value=at1VkDeviceCreatePipelineLayout(device,&layout);

@@ -78,14 +78,30 @@ int main() {
         std::memcpy(ps2::iop::g_ram + 0x10000 + i * 2, &l, 2);
         std::memcpy(ps2::iop::g_ram + 0x10200 + i * 2, &r, 2);
     }
+    // Fill both banks first so that stale lead-in samples, an over-wide
+    // clear or a write into the neighbouring core cannot look like silence.
+    auto *const ram = spu::ram();
+    constexpr std::uint16_t sentinel = 0x5aa5;
+    std::fill_n(ram + 0x2000, 0x800, sentinel);
     reg(0x1b0, 1); spu::dma(0, 0x10000, 256, true, -1);
+    bool planes = std::all_of(ram + 0x2400, ram + 0x2800, [](auto word) { return word == sentinel; });
+    for (unsigned slot = 0; slot < 512; ++slot) for (unsigned ch = 0; ch < 2; ++ch) {
+        const int input = ((int(slot) - 256) * 97 - 12000) * (ch ? -1 : 1);
+        const auto expected = slot < 32 ? sentinel : slot < 256 ? 0 : std::uint16_t(input);
+        planes &= ram[0x2000 + ch * 512 + slot] == expected;
+    }
+    check(planes, "ADMA pads only the current half and exposes the next stereo half before playback");
     for (int i = 0; i < 15; ++i) fixture::advance();
     bool exact = fixture::pcm.size() == 960 && std::all_of(fixture::pcm.begin(), fixture::pcm.begin() + 448, [](auto s) { return s == 0; });
+    bool rings = true;
     for (unsigned i = 0; i < 256; ++i) for (unsigned ch = 0; ch < 2; ++ch) {
         const int input = (int(i) * 97 - 12000) * (ch ? -1 : 1);
         const int expected = ((input * 32767) >> 15) * 32766 >> 15;
         exact = exact && fixture::pcm[(224 + i) * 2 + ch] == expected;
+        const unsigned slot = 256 + i + ch * 512;
+        rings &= ram[slot] == std::uint16_t(input) && ram[0x800 + slot] == std::uint16_t(expected);
     }
+    check(rings, "diagnostic rings expose raw ADMA and the first core's post-master output");
     check(exact, "ADMA channels, frame count and safe-range fixed-point rounding remain exact");
     ps2::state::Writer state; spu::state(state);
     const auto next_tick = fixture::next;
@@ -93,7 +109,7 @@ int main() {
     ps2::state::Reader restore(state.out.data(), state.out.size()); spu::state(restore);
     fixture::next = next_tick;
     fixture::pcm.resize(960); fixture::advance();
-    check(fixture::pcm == after, "existing SPU2 state layout round-trips on the dry path");
+    check(fixture::pcm == after, "SPU2 state round-trips on the dry path");
 
     // Test a gain write into the already-running ADMA buffer, not a restart.
     reset();
@@ -123,4 +139,3 @@ int main() {
     std::printf("spu2: %d/%d passed\n", fixture::checks - fixture::failed, fixture::checks);
     return fixture::failed ? 1 : 0;
 }
-

@@ -52,6 +52,7 @@ RUNTIME = CORE + (
     "tests/test_native_file_io.py::test_iopheap_method_body_reads_and_publishes_mirrored_memory",
     "tests/test_native_file_io.py::test_iopheap_short_read_publishes_only_completed_chunks_and_closes_fd",
     "tests/runtime/test_graphics_sync.py",
+    "tests/runtime/test_ee_hotload.py",
     "tests/runtime/test_deferred_ram_access.py",
     "tests/runtime/test_replay_journal.py::test_checkpoints_keep_their_original_positions",
     "tests/runtime/test_native_state_layout.py::test_state_restore_and_rollback_timeline_without_retail_package",
@@ -78,6 +79,7 @@ RUNTIME = CORE + (
     "tests/input/test_native_input_events.py::test_live_and_recorded_controller_ticks",
     "tests/input/test_input_contracts.py::test_pointer_presentation_retirement",
     "tests/input/test_keymap_atomic_file.py",
+    "tests/input/test_public_control_defaults.py",
     "tests/input/test_keycap_rebind.py",
     "tests/audio/test_audio_codec_boundary.py",
     "tests/audio/test_player_music_pack.py::test_authored_pack_probes_and_decodes_selected_window[checker-16]",
@@ -89,7 +91,10 @@ VULKAN = (
     "tests/rendering/textures/test_native_texture_cache.py",
 )
 if sys.platform.startswith("linux"):
-    RUNTIME += ("tests/ui/test_portable_guest_font.py",)
+    RUNTIME += ("tests/ui/test_portable_guest_font.py",
+                "tests/test_retail_workload_clock.py::OverlayTest",
+                "tests/runtime/test_ee_icache.py::test_ee_pending",
+                "tests/runtime/test_vu0_runtime.py")
 
 GROUPS = {"core": CORE, "runtime": RUNTIME, "vulkan": VULKAN}
 

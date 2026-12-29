@@ -6,7 +6,7 @@
 #include "at1_qmap_atlas.hpp"
 #include "at1_repeat_surface.hpp"
 #include "render/gpu/additive_ribbon.hpp"
-#include "hw.hpp"
+#include "ee/hw.hpp"
 #include "ipu/ipu.hpp"
 #include "vu_micro.hpp"
 #include <bit>
@@ -26,13 +26,18 @@ void dispatch(Cpu &,unsigned,unsigned) {std::abort();}
 namespace vu {void code_changed() {std::abort();}}
 namespace ipu {
 std::uint32_t read32(std::uint32_t) {std::abort();}
+std::uint64_t read64(std::uint32_t) {std::abort();}
 void write32(std::uint32_t,std::uint32_t) {std::abort();}
 }
 namespace hw {
 std::uint64_t g_slow_seq{};
 std::uint32_t read_intc_stat() {std::abort();}
 std::uint32_t read32(std::uint32_t) {std::abort();}
+std::uint64_t read64(std::uint32_t) {std::abort();}
 void write32(std::uint32_t,std::uint32_t) {std::abort();}
+void write64(std::uint32_t,std::uint64_t) {std::abort();}
+void read128(std::uint32_t,Reg128 &) {std::abort();}
+void write128(std::uint32_t,const Reg128 &) {std::abort();}
 }
 }
 using namespace ps2;

@@ -224,7 +224,7 @@ void ensure_capacity() {
     const auto grow=[](At1VkBuffer &buffer,std::uint64_t &size,std::uint64_t bytes,At1VkBufferUsage usage) {
         if (bytes<=size) return false;
         const auto capacity=std::max(size*2,bytes);
-        const auto next=make_buffer(capacity,usage|At1VkBufferUsage_CopyDst);
+        const auto next=make_buffer(capacity,usage|At1VkBufferUsage_TransferDst);
         if (const auto previous=std::exchange(buffer,next)) at1VkBufferRelease(previous);
         size=capacity;
         return true;
@@ -244,7 +244,8 @@ void ensure_capacity() {
 const material_program::Program &compiled_material(const MaterialState &state,std::uint64_t attr,
                                                     const Context *context) {
     static material_program::Compiler compiler;
-    return compiler.acquire(state,attr,context ? *context : state.ctx[(attr>>9)&1u]);
+    const auto &selected=context ? *context : state.ctx[(attr>>9)&1u];
+    return compiler.acquire(state,attr,selected,selected.native_width);
 }
 
 } // namespace ps2::renderer::gpu::detail

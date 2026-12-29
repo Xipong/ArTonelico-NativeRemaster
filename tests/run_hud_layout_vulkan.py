@@ -17,7 +17,7 @@ import shlex
 import struct
 import subprocess
 
-from run_window_ui_vulkan import BACKENDS, PROBE_SOURCES, SHADER_SOURCES, reference, WindowReadback
+from run_window_ui_vulkan import BACKENDS, CORE_INCLUDE, PROBE_SOURCES, SHADER_SOURCES, UI_HEADERS, reference, WindowReadback
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -43,15 +43,14 @@ def main():
     parser.add_argument('--work-dir',type=Path,required=True)
     parser.add_argument('--backend', choices=BACKENDS, default='vulkan')
     args=parser.parse_args();work=args.work_dir.resolve();work.mkdir(parents=True,exist_ok=True)
-    paths=[*SHADER_SOURCES,ROOT/'native/at1_window_ui.hpp',ROOT/'native/at1_hud_layout.hpp',
-           ROOT/'native/at1_ui_layout_data.hpp',ROOT/'native/at1_ui_coordinates.hpp',
+    paths=[*SHADER_SOURCES,*UI_HEADERS,ROOT/'native/at1_hud_layout.hpp',
            ROOT/'tests/hud_layout_gpu_fixture.cpp',ROOT/'tests/run_window_ui_vulkan.py',
            *PROBE_SOURCES,Path(__file__)]
     def hashes():return {str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
     sources=hashes()
     fixture=work/('hud-layout-fixture.exe' if os.name == 'nt' else 'hud-layout-fixture')
     subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O2','-Wall','-Wextra','-Werror',
-                    '-I'+str(ROOT/'native'),str(ROOT/'tests/hud_layout_gpu_fixture.cpp'),'-o',str(fixture)],check=True)
+                    '-I'+str(ROOT/'native'),'-I'+str(CORE_INCLUDE),str(ROOT/'tests/hud_layout_gpu_fixture.cpp'),'-o',str(fixture)],check=True)
     render = WindowReadback(work, args.backend)
     try:
         report = check_pixels(render, fixture, work, sources)

@@ -137,6 +137,7 @@ def main():
         binary=Path(tmp)/'model'
         subprocess.run([*cxx,'-pipe','-std=c++20','-O2','-pthread',f'-I{native}',
                         f"-I{ROOT/'tests'}",f"-I{ROOT/'upstream/runtime/runtime/include'}",
+                        '-I',Path(os.environ.get('PS2_RUNTIME_ROOT', ROOT/'upstream/runtime/core'))/'runtime/include',
                         f'-DAT1_DIALOGUE_MODEL_FONT_SHA256="{profile["sha256"]}"',*sources,'-o',binary],
                        check=True)
         cmd=[binary,args.story,args.installed_game_data,font,str(profile['em_height_px']),

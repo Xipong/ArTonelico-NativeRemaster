@@ -37,7 +37,7 @@ int main(){
     assert(desktop_input::project_source_pad(desktop_input::resolve_actions(config,retired))==0);
     std::vector<int> changed;std::string message;
     assert(keymap::assign_input(config,keymap::Square,SDL_SCANCODE_N,changed,message));
-    const auto saved=at1_host_input::edited_file_text(file,config,changed);
+    const auto saved=keymap::edited_file_text(file,config,changed);
     auto reloaded=expected;problems.clear();keymap::parse(saved,reloaded,problems);
     assert(problems.size()==2);
     for(int a=0;a<keymap::ActionCount;++a)assert(reloaded.inputs[a]==config.inputs[a]);
@@ -50,6 +50,6 @@ int main(){
 ''')
     exe=tmp_path/'defaults'
     subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',
-                    '-fno-sanitize-recover=all','-I'+str(HOST),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),*flags,
+                    '-fno-sanitize-recover=all','-I'+str(HOST),'-I'+str(ROOT/'upstream/runtime/core/host'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/core/runtime/include'),*flags,
                     str(source),str(HOST/'keymap.cpp'),*libs,'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)

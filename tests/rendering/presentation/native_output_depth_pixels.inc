@@ -22,17 +22,17 @@ struct Measure {
 };
 
 Target::Lease target(unsigned w,unsigned h,std::uint64_t layout=1) {
-    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto desc=At1VkTextureDescriptor{};
     desc.size={w,h,1};desc.format=At1VkTextureFormat_RGBA8Unorm;
-    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding|
-        At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;
+    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_Sampled|
+        At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst|At1VkTextureUsage_Storage;
     if(at1VkDeviceHasFeature(g_device,At1VkFeatureName_OrderedColorAttachmentRead))
         desc.usage|=At1VkTextureUsage_InputAttachment;
     using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
     Texture color(at1VkDeviceCreateTexture(g_device,&desc),at1VkTextureRelease);
-    desc.format=At1VkTextureFormat_Depth32Float;
-    desc.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|
-        At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst;
+    desc.format=At1VkTextureFormat_D32Float;
+    desc.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_Sampled|
+        At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst;
     Texture depth(at1VkDeviceCreateTexture(g_device,&desc),at1VkTextureRelease);
     need(color && depth,"allocate exclusive output color and D32");
     static std::uint64_t next=0x7d0000;
@@ -42,14 +42,14 @@ Target::Lease target(unsigned w,unsigned h,std::uint64_t layout=1) {
 std::shared_ptr<HeldCanvasInk> ink(unsigned w,unsigned h,unsigned color) {
     auto value=std::make_shared<HeldCanvasInk>();
     value->preserve_alpha=true;value->content_key=color;
-    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto desc=At1VkTextureDescriptor{};
     desc.size={w,h,1};desc.format=At1VkTextureFormat_RGBA8Unorm;
-    desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+    desc.usage=At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferDst;
     value->texture=at1VkDeviceCreateTexture(g_device,&desc);
     need(value->texture,"allocate output ownership ink");
     std::vector<unsigned> pixels(std::size_t(w)*h,color);
-    auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;to.texture=value->texture;
-    auto rows=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;rows.bytesPerRow=w*4;rows.rowsPerImage=h;
+    auto to=At1VkImageSlice{};to.texture=value->texture;
+    auto rows=At1VkBufferPitch{};rows.rowLength=w;rows.imageHeight=h;
     at1VkUploadTexture(g_device,&to,pixels.data(),pixels.size()*4,&rows,&desc.size);
     return value;
 }

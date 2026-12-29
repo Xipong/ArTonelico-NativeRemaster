@@ -17,7 +17,7 @@ def host(tmp_path_factory):
     exe = tmp_path_factory.mktemp("audio-host") / "host"
     iop = RUNTIME / "runtime/src/iop"
     build(exe, Path(__file__).with_name("audio_hd_adma_host_cpu.cpp"), RUNTIME / "core/host/stretch.cpp",
-          iop / "spu2.cpp", iop / "native_lossless_music.cpp", sanitize=True)
+          RUNTIME / "core/runtime/src/iop/spu2.cpp", iop / "native_lossless_music.cpp", sanitize=True)
     return exe
 
 

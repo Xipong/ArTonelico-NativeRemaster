@@ -69,7 +69,9 @@ For Russian text on Linux, use the bundled default Rounded Mplus 1c Medium profi
 
 ### Guest checkpoints in input recordings
 
-The recorder writes `ps2-inputs 1` and `check-every 15 slices 64`. Each frame hashes registers, scratchpad, guest clock and one of 64 rotating RAM slices. Replays with checkpoints require that exact schedule. Input-only scripts may omit the schedule. Playback rejects other versions and the retired `pace` directive.
+Recordings and input scripts start with `ps2-inputs 2` and `check-every 15 slices 64`. Every pad row ends with the connection flag and the pressure values for Cross and Square. Each frame hashes registers, scratchpad, guest clock and one of 64 rotating RAM slices. Playback rejects other versions, incomplete pad samples, a different schedule and the retired `pace` directive.
+
+A power-on recording made with `--skip-title-opening` includes `boot-mode at1-skip-title-opening`. Use `--replay` alone to restore this policy after retail ELF validation. The native movie poll still decides when Start is legal. Ordinary power-on replays use the recorded Circle edge. State recordings cannot carry a boot mode. Record older automatic-skip routes again because the controller samples alone cannot identify that startup choice.
 
 The recorder also saves inclusive, one-based ranges of unsuccessful asynchronous archive, DVCI and named SFD polls as `io-wait first last`. The emulation thread counts all eligible polls in order from the start of each recording. An archive still awaiting its CRI grant and explicit synchronous waits do not advance this counter. Replay defers already available data for the recorded misses and waits for real bytes at the recorded completion. Older files without ranges retain first-eligible-poll completion. Independent live runs can complete on different ticks.
 

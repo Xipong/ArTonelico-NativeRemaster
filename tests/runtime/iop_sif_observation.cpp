@@ -8,6 +8,7 @@
 #include "../fixtures/ee_ram_only.hpp"
 
 namespace ps2::iop {
+std::vector<kernel::Job> kernel::scheduled_cdvd_calls() { return {}; }
 std::uint8_t g_ram[kRamSize]{};
 std::uint32_t read32(std::uint32_t p) { return ram32(p); }
 void write32(std::uint32_t p, std::uint32_t v) { set_ram32(p,v); }
@@ -55,7 +56,7 @@ int main() {
     state::Reader restored(saved.out.data(),saved.out.size());
     sif::state(restored);
     restored.require_end();
-    assert(active_host(17) && active_host(17)->invoke(0,0,0,0,0));
+    assert(active_host(17) && active_host(17)->invoke(0,0,0,0,0,1));
     const auto *endpoint=first_guest_server(19);
     assert(endpoint && endpoint->sd==123 && endpoint->buf==77);
     register_endpoint({123,20,0,99});

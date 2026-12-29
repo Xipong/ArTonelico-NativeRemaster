@@ -21,9 +21,9 @@ using ps2::renderer::gpu::present_capture::Capture;
 using U = std::uint32_t;
 std::atomic<unsigned> errors{0};
 void require(bool ok, const char *what) { if (!ok) throw std::runtime_error(what); }
-At1VkStringView text(const char *s) { return {s, std::strlen(s)}; }
-void message(At1VkStringView m) {
-    if (m.data) std::cerr.write(m.data, m.length == AT1_VK_STRLEN ? std::strlen(m.data) : m.length);
+At1VkText text(const char *s) { return {s, std::strlen(s)}; }
+void message(At1VkText m) {
+    if (m.data) std::cerr.write(m.data, m.length);
     std::cerr << '\n';
 }
 }
@@ -45,7 +45,7 @@ int main(int argc, char **argv) {
         RECT client{};
         require(GetClientRect(hwnd, &client) && U(client.right) == width && U(client.bottom) == height, "client size");
 
-        auto id = AT1_VK_INSTANCE_DESCRIPTOR_INIT;
+        auto id = At1VkInstanceDescriptor{};
 
         id.flags = At1VkInstanceFlag_Validation;
         auto instance = at1VkCreateInstance(&id);
@@ -53,17 +53,17 @@ int main(int argc, char **argv) {
         auto surface = at1VkCreateSurface(instance, &sd);
         require(surface, "at1VkCreateSurface");
 
-        auto dd = AT1_VK_DEVICE_DESCRIPTOR_INIT;
+        auto dd = At1VkDeviceDescriptor{};
         dd.surface = surface;
-        dd.uncapturedErrorCallbackInfo.callback = [](At1VkDevice , At1VkErrorType, At1VkStringView m, void *) { ++errors; message(m); };
+        dd.uncapturedErrorCallbackInfo.callback = [](At1VkDevice , At1VkErrorType, At1VkText m, void *) { ++errors; message(m); };
         auto device = at1VkCreateDevice(instance, &dd);
         require(device, "device");
         auto queue = device;
-        auto info = AT1_VK_DEVICE_INFO_INIT;
+        auto info = At1VkDeviceInfo{};
         require(at1VkDeviceGetInfo(device, &info) == At1VkStatus_Success, "adapter type");
         std::cout << "adapter=" << std::string_view(info.device.data, info.device.length) << " backend=vulkan" << std::endl;
 
-        auto caps = AT1_VK_SURFACE_CAPABILITIES_INIT;
+        auto caps = At1VkSurfaceCapabilities{};
         require(at1VkSurfaceGetCapabilities(surface, device, At1VkTextureFormat_Undefined, &caps) == At1VkStatus_Success,
                 "surface capabilities");
         const auto format = caps.format;
@@ -73,20 +73,20 @@ int main(int argc, char **argv) {
         require(!unsupported.armed() && !unsupported.extra_usage(), "no-usage guard");
         capture.configure(caps.usages, format);
         std::cout << "surface_usage=" << caps.usages << " format=" << format << std::endl;
-        require(capture.extra_usage() == At1VkTextureUsage_CopySrc, "surface capture unsupported");
+        require(capture.extra_usage() == At1VkTextureUsage_TransferSrc, "surface capture unsupported");
 
-        auto limits = AT1_VK_LIMITS_INIT;
+        auto limits = At1VkLimits{};
         require(at1VkDeviceGetLimits(device, &limits) == At1VkStatus_Success, "device limits");
-        auto config = AT1_VK_SURFACE_CONFIGURATION_INIT;
+        auto config = At1VkSurfaceConfiguration{};
         config.device = device; config.format = format; config.width = width; config.height = height;
         config.usage = At1VkTextureUsage_ColorAttachment | capture.extra_usage(); config.presentMode = At1VkPresentMode_Fifo;
         at1VkSurfaceConfigure(surface, &config);
 
         auto module = at1VkLoadShaderProgram(device, At1VkShaderProgram_Blit);
         require(module, "shipping blit program");
-        auto target = AT1_VK_COLOR_TARGET_STATE_INIT; target.format = format;
-        auto fs = AT1_VK_FRAGMENT_STATE_INIT; fs.module = module; fs.entryPoint = text("fs"); fs.targets = &target; fs.targetCount = 1;
-        auto pd = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT; pd.vertex.module = module; pd.vertex.entryPoint = text("vs"); pd.fragment = &fs;
+        auto target = At1VkColorTargetState{}; target.format = format;
+        auto fs = At1VkFragmentState{}; fs.module = module; fs.entryPoint = text("fs"); fs.targets = &target; fs.targetCount = 1;
+        auto pd = At1VkRenderPipelineDescriptor{}; pd.vertex.module = module; pd.vertex.entryPoint = text("vs"); pd.fragment = &fs;
         const vulkan_test::NativePipelineLayout native_layout(device,{{
             vulkan_test::binding(1,At1VkDescriptor_UniformBuffer),
             vulkan_test::binding(2,At1VkDescriptor_SampledImage)}});
@@ -101,27 +101,27 @@ int main(int argc, char **argv) {
         const std::vector<U> scene_pixels(std::size_t(sw) * sh, 0xff28a614);
         const U marker_pixel = 0xff2d17e8;
         auto make_group = [&](const ps2::native_video::BlitParams &params, const U *pixels, std::size_t bytes) {
-            auto td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+            auto td = At1VkTextureDescriptor{};
             td.size = {params.source_width, params.source_height, 1};
             td.format = At1VkTextureFormat_RGBA8Unorm;
-            td.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst;
+            td.usage = At1VkTextureUsage_Sampled | At1VkTextureUsage_TransferDst;
             auto source = at1VkDeviceCreateTexture(device, &td);
             require(source, "blit source texture");
-            auto destination = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; destination.texture = source;
-            const At1VkTexelCopyBufferLayout rows{0, 4 * td.size.width, td.size.height};
+            auto destination = At1VkImageSlice{}; destination.texture = source;
+            const At1VkBufferPitch rows{0, td.size.width, td.size.height};
             at1VkUploadTexture(queue, &destination, pixels, bytes, &rows, &td.size);
             auto view = at1VkTextureAddRef(source);
             require(view, "blit source view");
-            auto bd = AT1_VK_BUFFER_DESCRIPTOR_INIT;
+            auto bd = At1VkBufferDescriptor{};
             const auto words=ps2::native_video::blit_uniform(params);
-            bd.size = sizeof words; bd.usage = At1VkBufferUsage_Uniform | At1VkBufferUsage_CopyDst;
+            bd.size = sizeof words; bd.usage = At1VkBufferUsage_Uniform | At1VkBufferUsage_TransferDst;
             auto uniform = at1VkDeviceCreateBuffer(device, &bd);
             require(uniform, "blit uniform");
             at1VkUploadBuffer(queue, uniform, 0, &words, sizeof words);
-            At1VkDescriptorSetEntry be[] = {AT1_VK_DESCRIPTOR_SET_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+            At1VkDescriptorSetEntry be[] = {At1VkDescriptorSetEntry{}, At1VkDescriptorSetEntry{}};
             be[0].binding = 1; be[0].buffer = uniform; be[0].size = sizeof words;
             be[1].binding = 2; be[1].textureView = view;
-            auto gd = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT; gd.layout = layout; gd.entryCount = std::size(be); gd.entries = be;
+            auto gd = At1VkDescriptorSetDescriptor{}; gd.layout = layout; gd.entryCount = std::size(be); gd.entries = be;
             auto group = at1VkDeviceCreateDescriptorSet(device, &gd);
             at1VkBufferRelease(uniform); at1VkTextureRelease(view); at1VkTextureRelease(source);
             require(group, "blit bind group");
@@ -132,17 +132,17 @@ int main(int argc, char **argv) {
         for (const U frame : {41u, 43u, 42u, 42u, 45u}) {
             MSG msg;
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
-            auto image = AT1_VK_SURFACE_TEXTURE_INIT;
+            auto image = At1VkAcquiredImage{};
             at1VkSurfaceGetCurrentTexture(surface, true, &image);
             if (frame == 41) {
                 std::cout << "first_acquire=" << image.status << std::endl;
             }
-            require(image.texture && (image.status == At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal ||
-                                      image.status == At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal), "acquire");
+            require(image.texture && (image.status == At1VkAcquireResult_Ready ||
+                                      image.status == At1VkAcquireResult_Suboptimal), "acquire");
             auto view = at1VkTextureAddRef(image.texture);
-            auto ca = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT; ca.view = view; ca.loadOp = At1VkLoadOp_Clear; ca.storeOp = At1VkStoreOp_Store;
+            auto ca = At1VkRenderPassColorAttachment{}; ca.view = view; ca.loadOp = At1VkLoadOp_Clear; ca.storeOp = At1VkStoreOp_Store;
             ca.clearValue = {0, 0, 0, 1};
-            auto rd = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT; rd.colorAttachmentCount = 1; rd.colorAttachments = &ca;
+            auto rd = At1VkRenderPassDescriptor{}; rd.colorAttachmentCount = 1; rd.colorAttachments = &ca;
             auto encoder = at1VkBeginEncoding(device);
             auto render = at1VkEncoderBeginRenderPass(encoder, &rd);
             at1VkRenderPassSetPipeline(render, pipeline);

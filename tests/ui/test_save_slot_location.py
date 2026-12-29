@@ -17,6 +17,7 @@ import compile_campaign_targets as campaign
 from probe_portable import read_qa_card
 from stage_nemo_qa_checkpoint import CARD_SHA256
 import test_native_ui_text as shared
+from native_fixture_build import runtime_core
 
 
 def part(unit, start, end):
@@ -112,7 +113,7 @@ def save_consumer(tmp_path_factory):
     exe = tmp_path/'save-location-cpu'
     shared.command([*shlex.split(os.environ.get('CXX','g++')), '-std=c++20', '-O1', '-w',
                     '-ffunction-sections', '-fdata-sections',
-                     '-I', PROJECT/'native', '-I', shared.RUNTIME,
+                     '-I', PROJECT/'native', '-I', shared.RUNTIME, '-I', runtime_core()/'runtime/include',
                     PROJECT/'tests/ui/native_save_location_cpu.cpp', slices,
                     *shared.ui_text_sources(PROJECT),
                     PROJECT/'native/at1_font_raster.cpp', PROJECT/'native/at1_name_text.cpp',

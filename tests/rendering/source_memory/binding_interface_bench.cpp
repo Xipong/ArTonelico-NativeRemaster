@@ -8,7 +8,7 @@
 #include <vector>
 
 static unsigned errors;
-static void error(At1VkDevice, At1VkErrorType, At1VkStringView message, void*) {
+static void error(At1VkDevice, At1VkErrorType, At1VkText message, void*) {
     ++errors;
     std::fprintf(stderr, "%.*s\n", int(message.length), message.data);
 }
@@ -20,7 +20,7 @@ static double thread_us() {
 
 int main() {
     auto instance = at1VkCreateInstance(nullptr);
-    auto dd = AT1_VK_DEVICE_DESCRIPTOR_INIT;
+    auto dd = At1VkDeviceDescriptor{};
     dd.preference = At1VkDevicePreference_Software;
     dd.uncapturedErrorCallbackInfo.callback = error;
     auto device = at1VkCreateDevice(instance, &dd);
@@ -33,8 +33,8 @@ int main() {
     for (unsigned round=0; round<17; ++round) {
         const auto start = thread_us();
         for (unsigned i=0; i<requests; ++i) {
-            At1VkDescriptorSetLayoutEntry entries[]{AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,
-                                                   AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
+            At1VkDescriptorSetLayoutEntry entries[]{At1VkDescriptorSetLayoutEntry{},
+                                                   At1VkDescriptorSetLayoutEntry{}};
             entries[0].binding = 0;
             entries[0].visibility = At1VkShaderStage_Fragment;
             entries[0].type = At1VkDescriptor_SampledImage;
@@ -42,12 +42,12 @@ int main() {
             entries[1].visibility = At1VkShaderStage_Fragment;
             entries[1].type = At1VkDescriptor_Sampler;
             if (i%2) std::swap(entries[0], entries[1]);
-            auto gd = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+            auto gd = At1VkDescriptorSetLayoutDescriptor{};
             gd.entries = entries;
             gd.entryCount = 2;
             groups[i] = at1VkDeviceCreateDescriptorSetLayout(device, &gd);
             if (!groups[i]) return 3;
-            auto pd = AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+            auto pd = At1VkPipelineLayoutDescriptor{};
             pd.descriptorSetLayoutCount = 1;
             pd.descriptorSetLayouts = &groups[i];
             pd.pushConstantBytes = 64;

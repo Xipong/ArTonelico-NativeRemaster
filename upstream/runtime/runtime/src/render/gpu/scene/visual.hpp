@@ -420,11 +420,11 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         unsigned pixel_bytes() const { return 4*(bool(color)+bool(exact)+bool(depth)); }
         // A feedback consumer owns a fresh or uniquely reusable slot. Allocate
         // all required planes before replacing the previous resource backing.
-        bool prepare(At1VkDevice device,At1VkExtent3D extent,PlanePlan plan) {
+        bool prepare(At1VkDevice device,At1VkImageSize extent,PlanePlan plan) {
             using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
-            auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+            auto desc=At1VkTextureDescriptor{};
             desc.size=extent;
-            desc.usage=At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst;
+            desc.usage=At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst;
             const auto allocate=[&](bool missing,At1VkTextureFormat format) {
                 desc.format=format;
                 return Texture{missing ? at1VkDeviceCreateTexture(device,&desc) : nullptr,at1VkTextureRelease};
@@ -433,7 +433,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             Texture next_color(nullptr,at1VkTextureRelease),next_exact(nullptr,at1VkTextureRelease),next_depth(nullptr,at1VkTextureRelease);
             next_color=allocate(!color,At1VkTextureFormat_RGBA8Unorm);
             next_exact=allocate(copy_exact && !exact,At1VkTextureFormat_R32Uint);
-            next_depth=allocate(copy_depth && !depth,At1VkTextureFormat_Depth32Float);
+            next_depth=allocate(copy_depth && !depth,At1VkTextureFormat_D32Float);
             if(!(color || next_color) || (copy_exact && !(exact || next_exact)) ||
                (copy_depth && !(depth || next_depth)))
                 return false;

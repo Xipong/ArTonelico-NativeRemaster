@@ -3,38 +3,21 @@
 #include "at1_dds_file.hpp"
 #include "at1_resource_selection.hpp"
 #include "at1_sha256.hpp"
-#include "replacement_stream.hpp"
-#include "pcsx2_replacement_key.hpp"
+#include "replacement_digest.hpp"
+#include "replacement_name.hpp"
+#include "replacement_worker.hpp"
 #include "native_image_binding.hpp"
-#include "at1_hd_xxhash.h"
 #include <algorithm>
-#include <charconv>
 #include <chrono>
 #include <bit>
 static_assert(std::endian::native == std::endian::little, "native GS/BC payload stream requires little endian");
 #include <cstdio>
-#include <condition_variable>
 #include <cstring>
-#include <deque>
 #include <exception>
-#include <mutex>
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
-#include <thread>
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#elif defined(__linux__)
-#include <sys/resource.h>
-#endif
-
 namespace at1::hd {
 namespace {
 using ps2::renderer::gpu::replacement::Region;
@@ -61,12 +44,6 @@ SnapshotAxis snapshot_axis(std::uint32_t first,std::uint32_t count,std::uint32_t
     const auto pixel=std::uint32_t(std::uint64_t(lo)*pixels/extent);
     const auto end=std::uint32_t(std::uint64_t(hi)*pixels/extent);
     return {origin+lo,hi-lo,pixel,end-pixel};
-}
-std::uint64_t number(std::string_view s, int base) {
-    std::uint64_t n = 0;
-    const auto r = std::from_chars(s.data(), s.data()+s.size(), n, base);
-    require(!s.empty() && r.ec == std::errc{} && r.ptr == s.data()+s.size(), "invalid filename number");
-    return n;
 }
 ArtProfile read_art_profile(const OverrideSource &source,const Image &image) {
     // The verified PLAYER bank contains only original DDS extents. Styles
@@ -99,49 +76,14 @@ ArtProfile read_art_profile(const OverrideSource &source,const Image &image) {
     throw std::runtime_error("unknown texture art profile");
 }
 
-struct NormalizedName {
-    std::string key;
-    std::uint32_t compatible_bits = 0;
-};
+using stream::NormalizedName;
 NormalizedName normalize_dds_name(const std::string &name) {
-    try {
-        std::string n = name;
-        for (char &c:n) if (c>='A' && c<='Z') c=char(c-'A'+'a');
-        if (n.size()<5 || n.substr(n.size()-4)!=".dds") return {};
-        n.resize(n.size()-4);
-        if (n.starts_with("asset-")) {
-            require(n.size()==70 && std::all_of(n.begin()+6,n.end(),[](char c){
-                return (c>='0' && c<='9') || (c>='a' && c<='f');}),"invalid AssetId filename");
-            return {std::move(n)};
-        }
-        std::vector<std::string> parts;
-        std::size_t start=0;
-        for (;;) { auto p=n.find('-',start); parts.push_back(n.substr(start,p-start)); if(p==n.npos)break; start=p+1; }
-        require(parts.size()>=2 && parts.size()<=4 && parts.back().size()==8,"invalid name fields");
-        artonelico::hd::ReplacementKey k;
-        k.tex0_hash=number(parts[0],16); require(parts[0].size()<=16,"long hash");
-        k.bits=std::uint32_t(number(parts.back(),16)) & ~(1u<<14);
-        std::size_t i=1;
-        if (artonelico::hd::ReplacementKey::has_palette(k.bits&63u)) {
-            require(i<parts.size()-1 && parts[i].size()<=16,"missing palette");
-            k.clut_hash=number(parts[i++],16);
-        } else require((k.bits&63u)==0 || (k.bits&63u)==1 || (k.bits&63u)==2 || (k.bits&63u)==10 || ((k.bits&63u)>=48 && (k.bits&63u)<=58),"unsupported PSM");
-        if (i<parts.size()-1) {
-            auto r=parts[i++]; require(r.size()>1 && r[0]=='r',"invalid region"); r.erase(0,1);
-            auto x=r.find('x');
-            if (x!=r.npos) {
-                const auto w=number(std::string_view(r).substr(0,x),10), h=number(std::string_view(r).substr(x+1),10);
-                require(w<=65535 && h<=65535,"large region"); k.region_width=std::uint32_t(w); k.region_height=std::uint32_t(h);
-            } else {
-                require(r.size()<=16,"long region"); const auto v=number(r,16);
-                const auto a=std::int16_t(v), b=std::int16_t(v>>16), c=std::int16_t(v>>32), d=std::int16_t(v>>48);
-                require(b>=a && d>=c,"negative region"); k.region_width=unsigned(b-a); k.region_height=unsigned(d-c);
-            }
-            require(k.region_width || k.region_height,"empty region");
-        }
-        require(i==parts.size()-1,"extra fields");
-        return {k.lookup_name(),k.bits};
-    } catch (const std::exception &) { return {}; }
+    auto stem = stream::dds_stem(name);
+    if (!stem.starts_with("asset-")) return stream::replacement_name(stem);
+    if (stem.size() != 70 || !std::all_of(stem.begin() + 6, stem.end(), [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    })) return {};
+    return {std::move(stem)};
 }
 // The package directory describes original, contiguous DDS files. The same
 // DDS reader validates a loose file and a named slice of this owned handle.
@@ -401,100 +343,6 @@ void Consumer::attach_payload(Cached &entry, std::shared_ptr<Payload> payload, s
     entry.payload=std::move(payload);
     entry.image=std::move(image);
 }
-
-// The worker receives resolved file identities only. The render owner alone
-// touches immutable source evidence, the replacement cache, and frame batch data.
-class Consumer::Worker {
-public:
-    struct Job {
-        const OverrideSource *source;
-        Intake intake{};
-        bool ready = false;
-    };
-
-    explicit Worker(std::size_t cache_budget)
-        : cache_budget_(cache_budget), thread_([this] { run(); }) {}
-    ~Worker() {
-        {
-            std::lock_guard lock(mutex_);
-            stop_ = true;
-        }
-        changed_.notify_one();
-        thread_.join();
-    }
-
-    bool enqueue(const OverrideSource &source) {
-        {
-            std::lock_guard lock(mutex_);
-            if (jobs_.size() == job_limit) return false;
-            jobs_.push_back(Job{&source});
-        }
-        changed_.notify_one();
-        return true;
-    }
-
-    std::optional<Job> take(std::size_t remaining, bool first) {
-        std::optional<Job> job;
-        {
-            std::lock_guard lock(mutex_);
-            if (jobs_.empty() || !jobs_.front().ready) return {};
-            const auto &intake = jobs_.front().intake;
-            const auto payload = intake.image ? intake.bytes : 0;
-            if (!first && payload > remaining) return {};
-            job = std::move(jobs_.front());
-            jobs_.pop_front();
-            --started_;
-            staged_ -= payload;
-        }
-        changed_.notify_one();
-        return job;
-    }
-
-private:
-    static constexpr std::size_t job_limit = 16;
-    static constexpr std::size_t staging_budget = 16u << 20;
-    const std::size_t cache_budget_;
-    std::mutex mutex_;
-    std::condition_variable changed_;
-    std::deque<Job> jobs_;
-    std::size_t started_ = 0, staged_ = 0;
-    bool stop_ = false;
-    std::thread thread_;
-
-    void run() {
-#if defined(_WIN32)
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#elif defined(__linux__)
-        setpriority(PRIO_PROCESS, 0, 5);
-#endif
-        for (;;) {
-            Job *job;
-            {
-                std::unique_lock lock(mutex_);
-                changed_.wait(lock, [this] { return stop_ || started_ < jobs_.size(); });
-                if (stop_) return;
-                job = &jobs_[started_++]; // deque end operations preserve active job addresses
-            }
-            std::size_t reserved = 0;
-            auto intake = Intake::read(*job->source, [&](std::size_t bytes) {
-                if (bytes > cache_budget_) return false;
-                std::unique_lock lock(mutex_);
-                changed_.wait(lock, [&] {
-                    return stop_ || staged_ == 0 ||
-                           (bytes <= staging_budget && staged_ <= staging_budget - bytes);
-                });
-                if (stop_) return false;
-                staged_ += bytes;
-                reserved = bytes;
-                return true;
-            });
-            std::lock_guard lock(mutex_);
-            if (!intake.image) staged_ -= reserved;
-            job->intake = std::move(intake);
-            job->ready = true;
-        }
-    }
-};
 
 Consumer::Consumer() : Consumer(default_budget, 96u << 20) {}
 Consumer::Consumer(std::size_t budget, std::size_t locale_cap)
@@ -805,34 +653,18 @@ std::string Consumer::native_hash(const Request &r,const owned_image::Texture &t
     const auto source_key=native_source_key(r,texture);
     auto *found=native_sources_.find(source_key);
     if (!found || !same_native_owner(found->pixels,image.pixels)) {
-        XXH3_state_t state; XXH3_64bits_reset(&state);
         const auto width=region.width ? region.width : 1u<<tw;
         const auto height=region.height ? region.height : 1u<<th;
         if (region.x+width>1024 || region.y+height>1024) { ++stats_.unsupported; return {}; }
-        const auto update=[&](const void *bytes,std::size_t length) { XXH3_64bits_update(&state,bytes,length); };
-        if (!stream::stream_level(image,width,height,region,update)) { ++stats_.incoherent; return {}; }
+        const auto digest=stream::level_digest(image,width,height,region);
+        if (!digest) { ++stats_.incoherent; return {}; }
         ++stats_.pixel_digest_scans;
         if (!found) found=&native_sources_.get(source_key);
-        *found={image.pixels,XXH3_64bits_digest(&state)};
+        *found={image.pixels,*digest};
     }
-    std::uint64_t palette_hash=0;
-    const auto texa=native_texa(texture);
-    if (count) {
-        if (!texture.palette || !texture.palette->covers(count)) { ++stats_.incoherent; return {}; }
-        const auto *values=texture.palette->entries.data();
-        if (cpsm==2 || cpsm==10) {
-            const auto ta0=texture.texa&255u,ta1=(texture.texa>>8)&255u;
-            std::array<std::uint32_t,256> expanded;
-            for (unsigned i=0;i<count;++i) {
-                const auto value=values[i];
-                const auto alpha=(value&0x8000u) ? ta1 : texture.aem && !(value&0x7fffu) ? 0u : ta0;
-                expanded[i]=((value&31u)<<3)|(((value>>5)&31u)<<11)|(((value>>10)&31u)<<19)|(alpha<<24);
-            }
-            palette_hash=XXH3_64bits(expanded.data(),count*sizeof(std::uint32_t));
-        } else palette_hash=XXH3_64bits(values,count*sizeof(std::uint32_t));
-    }
-    return artonelico::hd::ReplacementKey::from_compatible_hashes(found->digest,palette_hash,
-        r.tex0,texa,region.width,region.height).lookup_name();
+    if (count && (!texture.palette || !texture.palette->covers(count))) { ++stats_.incoherent; return {}; }
+    return stream::lookup_name(found->digest,r.tex0,native_texa(texture),region,cpsm,
+        {count ? texture.palette->entries.data() : nullptr,count});
 }
 namespace {
 bool same_source_pixels(const owned_image::Texture &texture,unsigned width,unsigned height,unsigned bits,

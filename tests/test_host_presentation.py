@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from native_fixture_build import core_includes
+from native_fixture_build import core_includes, runtime_core
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,7 +36,7 @@ class HostPresentation(unittest.TestCase):
                                   '-I' + str(runtime / 'runtime/src/render/gpu'),
                                   '-I' + str(runtime / 'runtime/include'),
                                   *('-I' + str(path) for path in core_includes()),
-                                  str(ROOT / 'tests/rendering/presentation/surface_worker_cpu.cpp'),
+                                  str(runtime_core() / 'tests/surface_worker_cpu.cpp'),
                                   '-o', str(binary)], check=True, timeout=120)
         subprocess.run([binary], check=True, timeout=10)
 

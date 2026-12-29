@@ -15,8 +15,8 @@ void native_surface_capture_pixels() {
     const auto read_sample=[&](At1VkTexture texture,unsigned x,unsigned y,bool depth=false) {
         const vulkan_test::Readback output(g_device,256);
         const auto encoder=at1VkBeginEncoding(g_device);
-        copy_to_buffer(encoder,texture,output.get(),{1,1,1},{0,256,1},
-            depth ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined,{x,y,0});
+        copy_to_buffer(encoder,texture,output.get(),{1,1,1},{0,64,1},
+            depth ? At1VkImageAspect_Depth : At1VkImageAspect_Auto,{x,y});
         const auto producing=submit_replay(encoder,"submit held capture color read");
         unsigned word{};need(output.read(sizeof word,&word,producing),"read held capture color");
         return word;
@@ -41,9 +41,9 @@ void native_surface_capture_pixels() {
             // the surface dirty. Give its physical samples distinct values.
             std::vector<unsigned> pixels(std::size_t(width)*height);
             for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)pixels[y*width+x]=sample(x,y,bank);
-            auto destination=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;destination.texture=SC.target().gen->color;
-            auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;layout.bytesPerRow=width*4;layout.rowsPerImage=height;
-            const At1VkExtent3D extent{width,height,1};
+            auto destination=At1VkImageSlice{};destination.texture=SC.target().gen->color;
+            auto layout=At1VkBufferPitch{};layout.rowLength=width;layout.imageHeight=height;
+            const At1VkImageSize extent{width,height,1};
             at1VkUploadTexture(g_device,&destination,pixels.data(),pixels.size()*4,&layout,&extent);
         }
         unsigned captures=0;
@@ -333,15 +333,15 @@ void native_surface_capture_pixels() {
         // Independent native depth inputs: preserve float depth itself rather
         // than reconstructing it from the exact integer plane on resize/load.
         std::vector<unsigned> raw_depth(std::size_t(width)*height,0xfa009abcu);
-        auto raw_destination=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;raw_destination.texture=SC.target().gen->depth_owner->integer;
-        auto raw_layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;raw_layout.bytesPerRow=width*4;raw_layout.rowsPerImage=height;
-        const At1VkExtent3D raw_extent{width,height,1};
+        auto raw_destination=At1VkImageSlice{};raw_destination.texture=SC.target().gen->depth_owner->integer;
+        auto raw_layout=At1VkBufferPitch{};raw_layout.rowLength=width;raw_layout.imageHeight=height;
+        const At1VkImageSize raw_extent{width,height,1};
         at1VkUploadTexture(g_device,&raw_destination,raw_depth.data(),raw_depth.size()*4,&raw_layout,&raw_extent);
         const auto depth_encoder=at1VkBeginEncoding(g_device);
-        auto depth_attachment=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        auto depth_attachment=At1VkRenderPassDepthStencilAttachment{};
         depth_attachment.view=SC.target().gen->depth;depth_attachment.depthLoadOp=At1VkLoadOp_Clear;
         depth_attachment.depthStoreOp=At1VkStoreOp_Store;depth_attachment.depthClearValue=.375f;
-        auto depth_descriptor=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;depth_descriptor.depthStencilAttachment=&depth_attachment;
+        auto depth_descriptor=At1VkRenderPassDescriptor{};depth_descriptor.depthStencilAttachment=&depth_attachment;
         const auto depth_pass=at1VkEncoderBeginRenderPass(depth_encoder,&depth_descriptor);
         at1VkRenderPassEnd(depth_pass);
         submit_replay(depth_encoder,"seed independent native float depth");
@@ -491,17 +491,17 @@ void native_surface_capture_pixels() {
             const auto paired=hw::scene_read_surface(resource);
             gpu::wait_idle();
             auto encoder=at1VkBeginEncoding(g_device);
-            auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+            auto z=At1VkRenderPassDepthStencilAttachment{};
             z.view=paired.depth;z.depthLoadOp=At1VkLoadOp_Clear;z.depthStoreOp=At1VkStoreOp_Store;
             // Earlier wide-chart clears cover only their authored viewport.
             // Seed the entire allocation so this test starts from a proven
             // paired value, including the exterior texels at higher density.
             constexpr unsigned sentinel=7;
-            auto raw=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            auto raw=At1VkRenderPassColorAttachment{};
             raw.view=paired.integer;raw.loadOp=At1VkLoadOp_Clear;raw.storeOp=At1VkStoreOp_Store;
-            raw.clearValue.r=sentinel;
+            raw.clearValue.uint32[0]=sentinel;
             z.depthClearValue=float(sentinel)/16777216.f;
-            auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.depthStencilAttachment=&z;
+            auto desc=At1VkRenderPassDescriptor{};desc.depthStencilAttachment=&z;
             desc.colorAttachments=&raw;desc.colorAttachmentCount=1;
             auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
             need(pass,"seed the complete checkpoint depth allocation");at1VkRenderPassEnd(pass);

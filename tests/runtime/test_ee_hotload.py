@@ -20,15 +20,15 @@ def build_state_fixture(exe, fixture_sources, *, with_spu2=False, sanitize=False
     sources = [*fixture_sources, project / 'tests/ee_hotload_stubs.cpp', project / 'native/at1_native_controller.cpp']
     core = runtime_core()
     sources += [runtime / 'runtime/src' / (n + '.cpp') for n in (
-        'hw', 'kernel', 'system', 'graphics_sync', 'disc')]
-    sources += [core / 'runtime/src' / (n + '.cpp') for n in ('dispatch', 'os', 'ee_interrupts')]
+        'system', 'graphics_sync', 'disc')]
+    sources += [core / 'runtime/src' / (n + '.cpp') for n in ('ee/hw', 'ee/kernel', 'dispatch', 'os', 'ee_interrupts')]
     sources += [project / 'native/at1_game_data_layout.cpp', runtime / 'runtime/src/render/queue.cpp']
     seam = project / 'tests/ee_pending_gcc.hpp'
     flags = ['-fsanitize=undefined', '-fno-sanitize-recover=all'] if sanitize or os.environ.get('AT1_EE_SANITIZE') else []
     flags.append('-DAT1_STATE_FIXTURE_WITH_DISC')
     if with_spu2:
         flags.append('-DAT1_STATE_FIXTURE_WITH_SPU2')
-        sources.append(runtime / 'runtime/src/iop/spu2.cpp')
+        sources.append(core / 'runtime/src/iop/spu2.cpp')
     command = [*compiler, '-std=c++20', '-O0', '-ffunction-sections', '-fdata-sections', *flags,
                '-include', str(seam), '-I' + str(runtime / 'host'),
                '-I' + str(runtime / 'engine/include'),

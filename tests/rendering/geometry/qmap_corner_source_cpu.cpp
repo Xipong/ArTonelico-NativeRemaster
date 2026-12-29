@@ -484,6 +484,9 @@ static void exercise_registered_room_qmap() {
         });
     };
     queue_capture();
+    // Field registration precedes completion of the texture table. The
+    // first draw and a later reconstruction must keep the same geometry.
+    st16(cold+82,0);
     rooms.publish(owner);
     check(completed==0,"room registration waited for unrelated deferred pixels");
     check(ld8(unrelated)==0x5a && completed==1,"the pending capture was preserved");
@@ -513,10 +516,24 @@ static void exercise_registered_room_qmap() {
               c.r[16].w[0]==roster+48*(index+count_seen-1),"native room range resumes at its visited endpoint");
         return c;
     };
+    const auto expect_special=[&](unsigned i) {
+        Cpu c{};
+        c.budget=10000;
+        set32(c.r[16],roster+48*i);
+        check(!at1_qmap_atlas::submit_room_segment(c,0) && c.r[16].w[0]==roster+48*i &&
+              c.budget==10000,"the special author still owns its position in the room order");
+    };
+    expect_special(5);
+    const auto flag0=meshes+at1_qmap_atlas::world_records[0].flags;
+    const auto flag1=meshes+128+at1_qmap_atlas::world_records[1].flags;
+    st8(flag0,0x33);st8(flag1,0x57);
+    st16(cold+82,1);
     run(0,0);check(count_seen==1 && first_seen==0 && !at1_texture_manager::image_ready(cold),
           "the source budget permits one member and does not upload a later texture");
+    check(ld8(flag0)==0x32 && ld8(flag1)==0x57,"only a visited tile clears its source light flag");
     run(0);check(count_seen==5 && first_seen==0 && !at1_texture_manager::image_ready(cold),
           "the first unbound resource splits its source order");
+    check(ld8(flag1)==0x56,"a batched quad clears just the source light bit");
     queue_capture();
     // One slot can own both a fog boundary and a deferred upload. Clearing
     // either reason must not admit that slot past the other.
@@ -531,13 +548,31 @@ static void exercise_registered_room_qmap() {
     fade_cold(255);
     run(0);check(count_seen==5,"fog reset cannot hide a cold texture");
     fade_cold(174);
-    run(5);check(count_seen==1 && room_view.fog==174,"admission preserves the cold tile's fog");
+    const auto cold_budget=run(5).budget;
+    check(count_seen==1 && room_view.fog==174,"admission preserves the cold tile's fog");
+    check(run(5).budget-cold_budget==42,"only the first visit pays for the source image upload");
     run(0);check(count_seen==5,"an upload cannot clear an active fog boundary");
     fade_cold(255);
     run(5);check(count_seen==5 && first_seen==5 && at1_texture_manager::image_ready(cold),
           "the resource is prepared when its placement is actually visited");
     check(completed==1,"cold Qmap texture upload waited for unrelated deferred pixels");
     check(ld8(unrelated)==0x5a && completed==2,"cold upload preserved the pending capture");
+    // A changed palette can require its own writer even for an already
+    // published image. An opacity change must preserve that boundary.
+    st16(cold+16,2);
+    at1_tim2_transfer::changed_descriptor(cold);
+    run(0);check(count_seen==5,"a special palette stops the room batch");
+    fade_cold(174);fade_cold(255);
+    run(0);check(count_seen==5,"a fog reset preserves the palette boundary");
+    expect_special(5);
+    st16(cold+16,1);st16(cold+10,0);st32(cold+100,pixels+1024);
+    st16(cold+304,0);st16(cold+306,0);
+    at1_tim2_transfer::changed_descriptor(cold);
+    const auto palette_budget=run(5).budget;
+    check(run(5).budget-palette_budget==47,"only the first visit pays for the source palette upload");
+    st16(cold+16,0);
+    at1_tim2_transfer::changed_descriptor(cold);
+    run(5);
     const auto stable=held;
     for(unsigned i=0;i<10;++i) {
         const auto &member=(*stable)[i];
@@ -557,13 +592,10 @@ static void exercise_registered_room_qmap() {
           room_view.billboard[0][0]==2.f && (room_view.rgba&255u)==111 &&
           room_view.authored_alpha && (((*held)[4].tint>>24)==91),
           "camera, tint and billboard use a new view of the same room and preserve compact alpha");
-    for(unsigned i=10;i<14;++i) {
-        Cpu c{};
-        set32(c.r[16],roster+48*i);
-        check(!at1_qmap_atlas::submit_room_segment(c,0) && c.r[16].w[0]==roster+48*i,
-              "the special author still owns its position in the room order");
-    }
-    run(14);check(first_seen==0 && count_seen==1,"one placement after the material boundary is native");
+    for(unsigned i=10;i<14;++i)expect_special(i);
+    run(14);
+    check(count_seen==1 && (*held)[first_seen].instance==(scene_source::field_qmap_resource|(roster+48*14)),
+          "the exact placement after the material boundary is native");
 
     Cpu effect{};
     set32(effect.r[4],roster+48+16);
@@ -585,8 +617,10 @@ static void exercise_registered_room_qmap() {
     st8(at1_qmap_atlas::field_light::slots+19,1);
     run(0);check(count_seen==1 && room_view.fog==137 && held==stable,
           "an active field light preserves the retail shared-anchor attenuation");
+    check(ld8(flag0)==0x33 && ld8(flag0+8)==137,"the source observes the selected light and its alpha");
     st8(at1_qmap_atlas::field_light::slots+19,0);
     st32(at1_qmap_atlas::field_light::anchor_slot,0);
+    run(0);check(ld8(flag0)==0x32 && ld8(flag0+8)==137,"the next unlit draw deselects the alternate color");
 
     publish(multi,false);
     at1_tim2_transfer::invalidate(multi);

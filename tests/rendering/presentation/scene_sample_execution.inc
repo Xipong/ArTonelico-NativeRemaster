@@ -53,15 +53,15 @@ void execution_pixels() {
 
         std::shared_ptr<Gen> source=make_gen(width,height,width,height);
         auto target=visual::VisualTarget::retain({317,width,height},source->id,source->color,source->depth,0xffffffu);
-        auto binding=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+        auto binding=At1VkDescriptorSetLayoutEntry{};
         binding.visibility=At1VkShaderStage_Fragment;binding.type=At1VkDescriptor_SampledImage;
-        auto descriptor=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+        auto descriptor=At1VkDescriptorSetLayoutDescriptor{};
         descriptor.entryCount=1;descriptor.entries=&binding;
         const auto layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&descriptor);
         need(layout,"create sampled execution descriptor layout");
         const auto group=[&](At1VkTexture texture) {
-            auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.textureView=texture;
-            auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+            auto entry=At1VkDescriptorSetEntry{};entry.textureView=texture;
+            auto desc=At1VkDescriptorSetDescriptor{};
             desc.layout=layout;desc.entryCount=1;desc.entries=&entry;
             return at1VkDeviceCreateDescriptorSet(g_device,&desc);
         };

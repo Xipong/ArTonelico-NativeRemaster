@@ -140,8 +140,8 @@ def transform(tree):
 
     path = BASE / "src/render/gpu/display/presentation.cpp"
     load(path)
-    edit(path, '    const auto receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,params,image,content);',
-         '    const auto receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,params,image,content);\n'
+    edit(path, '    const auto receipts=encode_picture(image_encoder.get(),drawable.texture(),g_picture,params,image,content);',
+         '    const auto receipts=encode_picture(image_encoder.get(),drawable.texture(),g_picture,params,image,content);\n'
          '    if(image.source_pixels) '+PREFIX+'display(image.generation,output.scene().get());')
 
     path = SCENE / "motion.cpp"

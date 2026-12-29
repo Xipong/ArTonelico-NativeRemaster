@@ -87,7 +87,7 @@ void record_field_gather(At1VkEncoder enc,unsigned width,unsigned height,At1VkDe
                          std::uint32_t metadata_offset,At1VkDescriptorSet inputs,bool raster_depth,
                          At1VkBuffer vertices,unsigned count,At at) {
     const auto *offset=g_gpu.field_dynamic_meta ? &metadata_offset : nullptr;
-    auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto rd=At1VkRenderPassDescriptor{};
     rd.label=sv("native field gather");
     rd.fieldSamples=g_gpu.field_samples;
     rd.renderArea[2]=width;
@@ -110,7 +110,7 @@ void record_field_gather(At1VkEncoder enc,unsigned width,unsigned height,At1VkDe
 void record_world_feedback_gather(At1VkEncoder enc,unsigned width,unsigned height,
         const FieldMetadataBinding &metadata,const auto &paint,unsigned first,unsigned vertices,bool stock=false) {
     const auto *offset=g_gpu.field_dynamic_meta ? &metadata.offset : nullptr;
-    auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto rd=At1VkRenderPassDescriptor{};
     rd.label=sv("native World feedback gather");
     rd.fieldSamples=g_gpu.field_samples;
     rd.renderArea[2]=width;rd.renderArea[3]=height;
@@ -131,7 +131,7 @@ void record_field_ordered(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDes
                           At1VkTexture color,At1VkTexture raw,At1VkBuffer vertices,unsigned count,At at,
                           std::span<const scene_snapshot_batch::Rect> regions,NativeDepthSync::CachedGroup &depth_input) {
     auto depth=*rd.depthStencilAttachment;
-    depth.depthReadOnly=AT1_VK_TRUE;
+    depth.depthReadOnly=1u;
     rd.depthStencilAttachment=&depth;
     rd.label=sv("native ordered field");
     rd.colorAttachmentCount=0;

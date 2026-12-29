@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "surface_frame.hpp"
 
 namespace ps2::renderer::gpu::detail::wt {
 
@@ -130,9 +131,7 @@ State * g_state = nullptr;
 
 void (*render_wake)(){};
 
-native_video::BlitParams g_blit_written{};
-
-bool g_blit_valid = false;
+BlitUniformCache g_blit_cache;
 
 } // namespace ps2::renderer::gpu::detail::post
 
@@ -173,11 +172,9 @@ namespace ps2::renderer::gpu::detail::post {
 // Reuse the exact queued uniform; compute-only submissions never consume it.
 
 void write_picture_uniform(const native_video::BlitParams &params) {
-    if (g_blit_valid && g_blit_written == params) return;
-    const auto uniform = native_video::blit_uniform(params);
-    wt::write(g_device, g_blit_params, 0, &uniform, sizeof uniform);
-    g_blit_written = params;
-    g_blit_valid = true;
+    g_blit_cache.write(params,[](const native_video::BlitUniform &uniform) {
+        wt::write(g_device,g_blit_params,0,&uniform,sizeof uniform);
+    });
 }
 
 void run(Job &j) {
@@ -186,14 +183,13 @@ void run(Job &j) {
     const auto from = wt::g_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 
     const auto frontier_begin = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
-    const bool measure_recording=j.visual && host_presentation::visual_journal();
-    const auto cpu_begin=measure_recording ? hitch::thread_cpu_ms() : -1.;
+    const VisualCpuTimer recording(bool(j.visual));
     At1VkCommandBuffer cmd;
     {
         const LiveStep step{LiveStep::finish, j.trace_route, j.trace_frame, j.trace_commands, g_live_submissions.size};
         cmd=draw_trace::finish(j.enc);
     }
-    const auto cpu_end=measure_recording ? hitch::thread_cpu_ms() : -1.;
+    const auto recorded_cpu_ns=recording.elapsed_ns();
     require_live_device();
     const auto frontier_queue = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     g_live_submissions.collect();
@@ -202,8 +198,7 @@ void run(Job &j) {
     if(j.capture)g_live_submissions.capture_submitted(index,std::exchange(j.capture,{}));
     if (const auto visual=std::exchange(j.visual,std::nullopt)) {
         const auto submitted=SurfaceWorker::Clock::now();
-        visual->surface->accepted(submitted,cpu_begin>0. && cpu_end>=cpu_begin
-            ? static_cast<std::int64_t>((cpu_end-cpu_begin)*1e6) : -1);
+        visual->surface->accepted(submitted,recorded_cpu_ns);
         session_timing::session.rendered(visual->output,visual->epoch,visual->begin,submitted);
         session_timing::session.phase({"visual-record-submit","graphics",j.trace_frame,visual->epoch,
             std::uint64_t(std::max<std::int64_t>(0,visual->game_ns)),visual->begin,submitted});
@@ -480,8 +475,8 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
         tail_trace::event("host-encode",trace_frame,g_commands.size(),card_work,tail_encode_from,end);
     }
     // Publishing owner channels and the ordered composition can be CPU-only.
-    // QueueWriteBuffer stages immutable copies for the next real submission;
-    // no empty command buffer, GPU credit or fence is needed for an EE tick.
+    // at1VkUploadBuffer retains staged data until the next submission.
+    // An EE tick alone needs no empty command buffer, GPU credit or fence.
     std::shared_ptr<CaptureReadback::Result> pixels;
     if(finished && capture && enc) {
         const auto &image=capture->image;

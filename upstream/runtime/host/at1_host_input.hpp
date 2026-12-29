@@ -1,11 +1,12 @@
 #pragma once
 // Ar tonelico semantic actions and prompts use keymap's single PC profile.
+#include "input/pad_layout.hpp"
 #include "controller_motion.hpp"
 #include "desktop_input.hpp"
 #include "input_dispatcher.hpp"
 #include "ps2/system.hpp"
 #include "at1_input_prompts.hpp"
-#include "at1_input_lifecycle.hpp"
+#include "controller_button_state.hpp"
 #include <algorithm>
 #include <cctype>
 
@@ -32,14 +33,6 @@ inline void connect_desktop(desktop_input::State &desktop, const keymap::Config 
             if(!dispatcher.desktop(keys,input,true,ticks) || !dispatcher.desktop(keys,input,false,ticks))return false;
         return true;
     }, [&dispatcher] { dispatcher.revoke(Source::pointer, 0); });
-}
-// Change only the requested bindings. Preserve all unrelated lines, including
-// bindings edited externally while the game is running.
-inline std::string edited_file_text(const std::string &text,const keymap::Config &effective,
-                                    const std::vector<int> &changed) {
-    auto out=text;
-    for(int a:changed)out=keymap::with_inputs(out,a,effective.inputs[a]);
-    return out;
 }
 inline prompts::Label key_label(const keymap::Config &c,int action) {
     // Display the actual first bound input, not a hardcoded action synonym.
@@ -185,24 +178,8 @@ inline void publish(const keymap::Config &c) {
 }
 // One canonical SDL logical mapping, shared by polling and prompt consequence
 // tests: JP game's Circle is confirm; a modern SDL A/Cross must produce Circle.
-inline std::uint16_t pad_mask(SDL_GameControllerButton b) {
-    switch(b){
-    case SDL_CONTROLLER_BUTTON_A:return 1u<<13;
-    case SDL_CONTROLLER_BUTTON_B:return 1u<<14;
-    case SDL_CONTROLLER_BUTTON_X:return 1u<<15;
-    case SDL_CONTROLLER_BUTTON_Y:return 1u<<12;
-    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:return 1u<<10;
-    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:return 1u<<11;
-    case SDL_CONTROLLER_BUTTON_LEFTSTICK:return 1u<<1;
-    case SDL_CONTROLLER_BUTTON_RIGHTSTICK:return 1u<<2;
-    case SDL_CONTROLLER_BUTTON_BACK:return 1u<<0;
-    case SDL_CONTROLLER_BUTTON_START:return 1u<<3;
-    case SDL_CONTROLLER_BUTTON_DPAD_UP:return 1u<<4;
-    case SDL_CONTROLLER_BUTTON_DPAD_DOWN:return 1u<<6;
-    case SDL_CONTROLLER_BUTTON_DPAD_LEFT:return 1u<<7;
-    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:return 1u<<5;
-    default:return 0;
-    }
+constexpr std::uint16_t pad_mask(SDL_GameControllerButton b) {
+    return host_input::pad_mask(b, host_input::Confirm::Circle);
 }
 inline prompts::Device family(SDL_GameControllerType t,bool labels=true) {
     switch(t){
@@ -217,19 +194,13 @@ inline prompts::Device family(SDL_GameControllerType t,bool labels=true) {
     default:return prompts::Device::unknown_pad;
     }
 }
-using PortGate = ::at1::input::PortGate;
+using host_input::PortGate;
+using host_input::neutral;
 // Only called under the authenticated, render-acknowledged menu lease. Keep
 // held inputs and original game repeat timing; do not inject OS repeat pulses.
 inline std::uint16_t menu_keyboard_buttons(desktop_input::ActionSnapshot actions) {
     actions.down=(actions.down.to_ulong()&~desktop_input::ActionSnapshot::dpad)|actions.menu_directions();
     return desktop_input::project_source_pad(actions);
-}
-inline bool neutral(std::uint16_t pressed, std::uint8_t lx, std::uint8_t ly,
-                    std::uint8_t rx, std::uint8_t ry) {
-    // Same ~8000 raw-axis neutral band as prompt hysteresis, not exact
-    // center: real sticks jitter and rarely rest at precisely 32768/256.
-    const auto centered=[](std::uint8_t v) { return v >= 97 && v <= 159; };
-    return !pressed && centered(lx) && centered(ly) && centered(rx) && centered(ry);
 }
 class Activity {
 public:

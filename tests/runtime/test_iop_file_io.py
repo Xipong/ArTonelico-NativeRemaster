@@ -10,7 +10,7 @@ from native_fixture_build import NativeProgram, WARNINGS, SECTIONS, run_native
 ])
 def test_iop_file_io(tmp_path, case):
     binary = NativeProgram(
-        (f'tests/runtime/iop_{case}_cpu.cpp', 'upstream/runtime/runtime/src/iop/io.cpp'),
+        (f'tests/runtime/iop_{case}_cpu.cpp', 'upstream/runtime/core/runtime/src/iop/io.cpp'),
         includes=('upstream/runtime/runtime/include', 'upstream/runtime/runtime/src'),
         flags=('-O2', *WARNINGS, *SECTIONS, *(
             ('-fno-omit-frame-pointer',) if os.environ.get('AT1_FILE_IO_SANITIZE') == '1' else ())),

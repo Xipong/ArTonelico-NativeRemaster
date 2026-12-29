@@ -22,7 +22,7 @@ void breakpoint(Cpu&,unsigned){std::abort();}
 void dispatch(Cpu&,unsigned,unsigned){std::abort();}
 void call(Cpu&,unsigned,unsigned){std::abort();}
 }
-#include "glyph_cop.inc"
+#include "../../fixtures/ee_cop2.hpp"
 using namespace ps2;
 namespace cache=ps2::at1_glyph_cache;
 namespace resources=ps2::renderer::gpu::hw::native_image;

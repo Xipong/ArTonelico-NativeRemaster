@@ -99,7 +99,7 @@ std::vector<U> pixels(unsigned bank=1) {
     const auto read=hw::scene_read_color(surfaces->colors[bank].value);
     need(bool(read),"owned target unavailable");
     std::vector<U> result;
-    need(read_native_surface_pixels(read.color,read.width,read.height,At1VkTextureAspect_All,result),"native color read failed");
+    need(read_native_surface_pixels(read.color,read.width,read.height,At1VkImageAspect_Auto,result),"native color read failed");
     std::vector<U> logical(width*height);
     for(U y=0;y<height;++y)for(U x=0;x<width;++x)
         logical[y*width+x]=result[std::size_t(y*g_scale)*read.width+x*g_scale];
@@ -125,7 +125,7 @@ std::vector<U> effect_target_rgba() {
     flush_until(PresentationClock::time_point::max());wait_idle();
     const auto read=hw::scene_read_color(surfaces->colors[1].value);
     std::vector<U> rgba;
-    need(read && read_native_surface_pixels(read.color,read.width,read.height,At1VkTextureAspect_All,rgba),
+    need(read && read_native_surface_pixels(read.color,read.width,read.height,At1VkImageAspect_Auto,rgba),
          "effect target read failed");
     return rgba;
 }
@@ -247,8 +247,8 @@ void sorted_effect_pixels() {
         reads[0].texture=surface.color.color;
         reads[1].texture=surface.integer;
         reads[2].texture=surface.depth;
-        for(auto &read:reads){read.width=w;read.height=h;read.aspect=At1VkTextureAspect_All;}
-        reads[2].aspect=At1VkTextureAspect_DepthOnly;
+        for(auto &read:reads){read.width=w;read.height=h;read.aspect=At1VkImageAspect_Auto;}
+        reads[2].aspect=At1VkImageAspect_Depth;
         need(read_surface_planes(reads,[&](At1VkEncoder encoder){surface.export_depth(encoder);}),
              "sorted effect plane read failed");
         std::array<std::vector<U>,3> result;
@@ -323,7 +323,7 @@ void offscreen_surface(bool full_rgb=false) {
     auto read=hw::scene_read_color(lease->color.value);
     need(read && read.logical_w==32 && read.logical_h==16 && read.x_scale==1.f,"offscreen extent or camera chart changed");
     std::vector<U> before;
-    need(read_native_surface_pixels(read.color,read.width,read.height,At1VkTextureAspect_All,before),"offscreen pixel read");
+    need(read_native_surface_pixels(read.color,read.width,read.height,At1VkImageAspect_Auto,before),"offscreen pixel read");
     for(auto pixel:before)equal(pixel,color,"offscreen RGB5551 source raster");
     // The following shape samples the explicit offscreen ID into the display.
     ps2::renderer::g_state=material;
@@ -448,7 +448,7 @@ void offscreen_surface(bool full_rgb=false) {
         const auto surface=hw::scene_read_surface(surfaces->colors[1].value);
         std::vector<U> depth;
         need(surface && read_native_surface_pixels(surface.depth,surface.color.width,surface.color.height,
-             At1VkTextureAspect_DepthOnly,depth),"capture triangle depth unavailable");
+             At1VkImageAspect_Depth,depth),"capture triangle depth unavailable");
         return depth;
     };
     crossed(416,false);
@@ -483,7 +483,7 @@ void offscreen_surface(bool full_rgb=false) {
     flush_until(PresentationClock::time_point::max());wait_idle();
     read=hw::scene_read_color(lease->color.value);
     std::vector<U> restored;
-    need(read && read_native_surface_pixels(read.color,read.width,read.height,At1VkTextureAspect_All,restored),"restored offscreen pixels unavailable");
+    need(read && read_native_surface_pixels(read.color,read.width,read.height,At1VkImageAspect_Auto,restored),"restored offscreen pixels unavailable");
     need(restored==before,"offscreen state changed color samples");
     // A strip latched this exact surface at 156C94. An interrupt can
     // repaint its bank and retire the guest object before the last vertex.
@@ -568,7 +568,7 @@ void offscreen_full_rgb_gradient() {
             const auto view=hw::scene_read_color(id);
             std::vector<U> rgba;
             need(view && view.width==w && view.height==h &&
-                 read_native_surface_pixels(view.color,w,h,At1VkTextureAspect_All,rgba),
+                 read_native_surface_pixels(view.color,w,h,At1VkImageAspect_Auto,rgba),
                  "fractional native RGB surface unavailable");
             return rgba;
         };

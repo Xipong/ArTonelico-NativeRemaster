@@ -31,10 +31,10 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
             pixels[bank].resize(std::size_t(width)*height);
             for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
                 pixels[bank][y*width+x]=pattern(x,y,bank);
-            auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;to.texture=SC.target().gen->color;
-            auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-            layout.bytesPerRow=width*4;layout.rowsPerImage=height;
-            const At1VkExtent3D extent{width,height,1};
+            auto to=At1VkImageSlice{};to.texture=SC.target().gen->color;
+            auto layout=At1VkBufferPitch{};
+            layout.rowLength=width;layout.imageHeight=height;
+            const At1VkImageSize extent{width,height,1};
             at1VkUploadTexture(g_device,&to,pixels[bank].data(),pixels[bank].size()*4,&layout,&extent);
             SceneDisplay request{resources->colors[bank].value,logical_w,logical_h,bank+1u};
             need(hw::scene_picture(request,true,true).width==width,"select physical feedback source");
@@ -48,8 +48,8 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
             hw::scene_encode(encoder,~0u);
             if(plane==1)SC.target().gen->depth_owner->ensure_integer(encoder,width,height);
             const auto texture=plane==1 ? SC.target().gen->depth_owner->integer : plane==2 ? SC.target().gen->depth : SC.target().gen->color;
-            copy_to_buffer(encoder,texture,buffer.get(),{width,height,1},{0,width*4,height},
-                plane==2 ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined);
+            copy_to_buffer(encoder,texture,buffer.get(),{width,height,1},{0,width,height},
+                plane==2 ? At1VkImageAspect_Depth : At1VkImageAspect_Auto);
             const auto producing=submit_replay(encoder,"submit native feedback pixels");hw::scene_submitted();
             need(buffer.read(result.size()*4,result.data(),producing),"read native feedback pixels");
             return result;
@@ -261,13 +261,13 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
 
         constexpr unsigned expected_z=0xfa009abcu;
         constexpr float expected_raster_z=.375f;
-        auto exact=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        auto exact=At1VkRenderPassColorAttachment{};
         exact.view=SC.target().gen->depth_owner->integer;exact.loadOp=At1VkLoadOp_Clear;
-        exact.storeOp=At1VkStoreOp_Store;exact.clearValue.r=double(expected_z);
-        auto raster=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        exact.storeOp=At1VkStoreOp_Store;exact.clearValue.uint32[0]=expected_z;
+        auto raster=At1VkRenderPassDepthStencilAttachment{};
         raster.view=SC.target().gen->depth;raster.depthLoadOp=At1VkLoadOp_Clear;
         raster.depthStoreOp=At1VkStoreOp_Store;raster.depthClearValue=expected_raster_z;
-        auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        auto pass=At1VkRenderPassDescriptor{};
         pass.colorAttachmentCount=1;pass.colorAttachments=&exact;pass.depthStencilAttachment=&raster;
         const auto encoder=at1VkBeginEncoding(g_device);
         const auto seeded=at1VkEncoderBeginRenderPass(encoder,&pass);

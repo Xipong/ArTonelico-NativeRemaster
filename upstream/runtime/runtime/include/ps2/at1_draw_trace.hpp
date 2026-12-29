@@ -144,7 +144,7 @@ class Pending {
     std::unordered_map<At1VkEncoder,EncoderWork> encoders_;
     std::unordered_map<At1VkCommandBuffer,EncoderWork> commands_;
 
-    static void readback_complete(At1VkSubmissionStatus status, At1VkStringView, void *data) {
+    static void readback_complete(At1VkSubmissionStatus status, At1VkText, void *data) {
         std::unique_ptr<Readback> item(static_cast<Readback *>(data));
         auto &frame=*item->frame;
         if (status!=At1VkSubmissionStatus_Success || !at1VkBufferInvalidate(item->buffer,0,item->bytes)) {
@@ -206,9 +206,9 @@ public:
         item->detail=bucket_details();
         item->ranges.assign(ranges.begin(),ranges.end());
         for (const auto range:ranges) item->bytes+=16ull*range.count+(item->detail ? 4ull*range.candidates : 0);
-        auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+        auto desc=At1VkBufferDescriptor{};
         desc.size=item->bytes;
-        desc.usage=At1VkBufferUsage_CopyDst;desc.memory=At1VkMemory_Readback;
+        desc.usage=At1VkBufferUsage_TransferDst;desc.memory=At1VkMemory_Readback;
         item->buffer=at1VkDeviceCreateBuffer(device,&desc);
         if (!item->buffer) {
             current->incomplete=true;
@@ -254,9 +254,9 @@ public:
             for (const auto &frame:item.frames) ++frame->submissions;
             for (auto &readback:item.readbacks) {
                 auto *data=readback.release();
-                auto cb=AT1_VK_SUBMISSION_CALLBACK_INFO_INIT;
+                auto cb=At1VkSubmissionCallbackInfo{};
                 cb.callback=readback_complete;
-                cb.userdata1=data;
+                cb.context=data;
                 at1VkOnSubmissionComplete(device,submission,cb);
             }
         }

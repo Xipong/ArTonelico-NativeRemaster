@@ -1,6 +1,6 @@
 #include "at1_sequence_source.hpp"
 #include "at1_sequence_player.hpp"
-#include "iop.hpp"
+#include "iop/iop.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/state.hpp"
 

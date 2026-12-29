@@ -125,7 +125,7 @@ struct EffectRenderer::Storage {
         if(sampled_material)at1VkDescriptorSetRelease(sampled_material);
         if(sampled_scene)at1VkTextureRelease(sampled_scene);
     }
-    At1VkLimits limits=AT1_VK_LIMITS_INIT;
+    At1VkLimits limits=At1VkLimits{};
 
     bool own_images(std::span<const Image> images, hse_source::Opacity opacity,
                     std::span<EffectImage> bindings, std::span<std::shared_ptr<ImageMaterial>> owned) {
@@ -522,7 +522,7 @@ bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,s
         paint=fallback.get();
     }
     At1VkDescriptorSet scene_material{};
-    if(paint->scene_sample_ && output.color!=paint->scene_.color && !(output_usage&At1VkTextureUsage_CopySrc)) {
+    if(paint->scene_sample_ && output.color!=paint->scene_.color && !(output_usage&At1VkTextureUsage_TransferSrc)) {
         if(owner->sampled_scene!=output.color) {
             const auto material=owner->painter.create_material(owner->device,output.color,false);
             if(!material)return reject("Cannot bind the sampled effect backdrop to its output color");

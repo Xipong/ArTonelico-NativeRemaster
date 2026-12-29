@@ -63,11 +63,11 @@ void native_depth_replacement_pixels() {
         need(scene_append(attachment.generation,std::make_shared<At1VkTexture>(attachment.depth),
             +[](At1VkEncoder encoder,std::span<const void *const> values) noexcept {
                 for(auto value:values) {
-                    auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+                    auto depth=At1VkRenderPassDepthStencilAttachment{};
                     depth.view=*static_cast<const At1VkTexture *>(value);
                     depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
                     depth.depthClearValue=19.f/16777216.f;
-                    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.depthStencilAttachment=&depth;
+                    auto desc=At1VkRenderPassDescriptor{};desc.depthStencilAttachment=&depth;
                     desc.renderArea[2]=width-1;desc.renderArea[3]=height;
                     const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
                     if(pass)at1VkRenderPassEnd(pass);

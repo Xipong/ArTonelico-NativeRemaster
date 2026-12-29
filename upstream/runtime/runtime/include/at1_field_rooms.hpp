@@ -398,12 +398,13 @@ private:
     bool indexed_{};
 };
 
-inline Rooms rooms;
-inline const bool qmap_texture_events=[] {
+// Keep registration attached to the live registry. An unreferenced
+// initializer can be discarded separately by the Windows linker.
+inline Rooms rooms=[] {
     at1_tim2_transfer::descriptor_changed.store(+[](std::uint64_t texture) {
         rooms.qmap_texture_changed(unsigned(texture));
     },std::memory_order_release);
-    return true;
+    return Rooms{};
 }();
 inline void source_state(state::Stream &stream) { rooms.state(stream); }
 

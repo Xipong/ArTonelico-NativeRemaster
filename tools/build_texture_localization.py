@@ -480,7 +480,9 @@ def build_format_variants(source_dir, inventory_path, witness_path, base_deliver
                   limitations='no unsupported CPSM16 conversion, CLAMP regions or mip guesses; only help-header draw is separately runtime-observed',
                   pipeline_sha256={str(p):sha(p.read_bytes()) for p in (
                       Path(__file__), helper, project/'tests/native_hd_fixture.hpp',
-                      gpu/'native_image_binding.hpp', gpu/'native_image_resources.hpp', gpu/'at1_hd_textures.cpp', shared_gpu/'replacement_stream.hpp')},
+                      shared_gpu/'native_image_binding.hpp', shared_gpu/'native_image_resources.hpp', gpu/'at1_hd_textures.cpp',
+                      shared_gpu/'replacement_stream.hpp', shared_gpu/'replacement_digest.hpp',
+                      shared_gpu/'replacement_name.hpp', shared_gpu/'replacement_worker.hpp')},
                   assets=assets, rows=records)
     output.mkdir()
     shutil.copytree(delivery, output/'delivery')

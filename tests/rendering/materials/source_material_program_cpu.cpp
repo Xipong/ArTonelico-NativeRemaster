@@ -1,5 +1,5 @@
 #include "render/renderer.hpp"
-#include "source_material_program.hpp"
+#include "ps2/source_material_program.hpp"
 #include "source_material_program_oracle.hpp"
 #include <ctime>
 #include <cstdio>
@@ -48,8 +48,8 @@ static void operands() {
         const auto state=random_state(random);
         const auto attr=random();
         const auto &context=state.ctx[(attr>>9)&1u];
-        same(cache.acquire(state,attr,context),original(state,attr));
-        same(cache.acquire(state,attr,state.ctx[0]),original(state,attr,&state.ctx[0]));
+        same(cache.acquire(state,attr,context,context.native_width),original(state,attr));
+        same(cache.acquire(state,attr,state.ctx[0],state.ctx[0].native_width),original(state,attr,&state.ctx[0]));
     }
     auto state=random_state(random);
     // Every raw register bit is observed independently against the independent
@@ -60,11 +60,11 @@ static void operands() {
         &MaterialState::dimx,&MaterialState::dthe,&MaterialState::colclamp,&MaterialState::pabe};
     for(auto field:context_fields)for(unsigned bit=0;bit<64;++bit) {
         auto changed=state;changed.ctx[0].*field^=std::uint64_t(1)<<bit;
-        same(cache.acquire(changed,0x178,changed.ctx[0]),original(changed,0x178));
+        same(cache.acquire(changed,0x178,changed.ctx[0],changed.ctx[0].native_width),original(changed,0x178));
     }
     for(auto field:global_fields)for(unsigned bit=0;bit<64;++bit) {
         auto changed=state;changed.*field^=std::uint64_t(1)<<bit;
-        same(cache.acquire(changed,0x178,changed.ctx[0]),original(changed,0x178));
+        same(cache.acquire(changed,0x178,changed.ctx[0],changed.ctx[0].native_width),original(changed,0x178));
     }
 }
 
@@ -77,12 +77,12 @@ static void mip_edges() {
             for(unsigned scale=0;scale<4;++scale)for(int bias:biases) {
                 state.ctx[0].tex1=fixed|(maximum<<2)|(mag<<5)|(mode<<6)|(scale<<19)|
                     (std::uint64_t(unsigned(bias)&4095u)<<32);
-                const auto &program=cache.acquire(state,16,state.ctx[0]);
+                const auto &program=cache.acquire(state,16,state.ctx[0],state.ctx[0].native_width);
                 same(program,original(state,16));
                 const bool different_filter=mag!=unsigned(mode==1 || mode>=4);
                 const bool selects=(maximum && mode>=2) || different_filter;
                 require(program.selects_mip()==(selects && (!fixed || bias>0)), "incorrect LOD admission");
-                same(cache.acquire(state,0,state.ctx[0]),original(state,0));
+                same(cache.acquire(state,0,state.ctx[0],state.ctx[0].native_width),original(state,0));
             }
 }
 
@@ -90,7 +90,7 @@ static void identity() {
     std::mt19937_64 random(42);
     auto state=random_state(random);state.dthe=0;
     compiler::Compiler cache;
-    const auto first=cache.acquire(state,0x176,state.ctx[0]);
+    const auto first=cache.acquire(state,0x176,state.ctx[0],state.ctx[0].native_width);
     constexpr std::uint64_t placement=0xfffffu|(0x3fffull<<37)|(7ull<<61);
     for(unsigned i=0;i<1000;++i) {
         state.ctx[1]=random_state(random).ctx[1];
@@ -103,12 +103,12 @@ static void identity() {
         c.frame=(c.frame&~0xffffffULL)|(random()&0xffffffULL);
         c.zbuf=(c.zbuf&~0xffffffULL)|(random()&0xffffffULL);
         state.fogcol=(state.fogcol&0xffffffULL)|(random()&~0xffffffULL);
-        const auto &again=cache.acquire(state,0x176u^(i%8),c);
+        const auto &again=cache.acquire(state,0x176u^(i%8),c,c.native_width);
         same(again,original(state,0x176u^(i%8)));
         same(again,first);
     }
     state.texa^=1u;
-    const auto changed=cache.acquire(state,0x176,state.ctx[0]);
+    const auto changed=cache.acquire(state,0x176,state.ctx[0],state.ctx[0].native_width);
     require(changed.setup!=first.setup,"new TEXA did not change the sampled material");
     same(changed,original(state,0x176));
 }
@@ -120,7 +120,7 @@ static void identity() {
 #endif
 static NOINLINE compiler::Program reference_call(const MaterialState &state) {return original(state,0x176);}
 static NOINLINE compiler::Program compiled_call(compiler::Compiler &cache,const MaterialState &state) {
-    return cache.acquire(state,0x176,state.ctx[0]);
+    return cache.acquire(state,0x176,state.ctx[0],state.ctx[0].native_width);
 }
 static std::uint64_t consume(const compiler::Program &p) {
     return std::uint64_t(p.setup[0])+p.setup[8]+p.setup[9]+p.setup[10]+p.setup[20]+p.mip_policy+p.mip_top;

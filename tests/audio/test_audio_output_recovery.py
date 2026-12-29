@@ -19,12 +19,12 @@ class OutputRecovery(unittest.TestCase):
  def check_owner_trace(self,exe):
   def trace(flag,mode='trace'):
    run=subprocess.run([str(exe),mode],check=True,timeout=8,text=True,stderr=subprocess.PIPE,
-     env={**os.environ,'AT1_AUDIO_OWNER_TRACE':flag})
+     env={**os.environ,'PS2_AUDIO_OWNER_TRACE':flag})
    return [dict(token.split('=',1) for token in line.split()[1:]) for line in run.stderr.splitlines()
      if line.startswith('[audio-owner] ')]
   self.assertEqual(trace('0'),[])
   summary,*raw_rows=trace('1')
-  self.assertEqual(summary,{'route':'default','wasapi_internal_rebind':'unobserved',
+  self.assertEqual(summary,{'route':'default','requested_frames':'1024','wasapi_internal_rebind':'unobserved',
                             'recorded':str(len(raw_rows)),'dropped':'0'})
   rows=[(row['kind'],{key:int(value) for key,value in row.items() if key!='kind'}) for row in raw_rows]
   for _,row in rows:

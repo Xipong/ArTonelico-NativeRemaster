@@ -341,11 +341,16 @@ inline RoomLight room_light() {
 }
 
 inline unsigned room_fog(Cpu &c,const at1_room_qmap::Tile &tile,const RoomLight &light) {
-    if(tile.kind>=2 || !light.sample)return tile.fog();
+    if(tile.kind>=2)return tile.fog();
+    if(!light.sample) {
+        tile.clear_light();
+        return tile.fog();
+    }
     const auto base=tile.base_fog>>24;
     c.fcr31|=light.sample->factor_flags;
     const auto delta=fp::ee::mul(c.fcr31,fp::cvt_s_w(light.peak-base),light.sample->factor);
     const auto opacity=std::uint8_t(fp::cvt_w_s(fp::ee::add(c.fcr31,fp::cvt_s_w(base),delta)));
+    tile.select_light(opacity);
     return (tile.alternate_fog&0xffffffu)|(unsigned(opacity)<<24);
 }
 
@@ -377,6 +382,8 @@ inline bool submit_room_segment(Cpu &c,unsigned depth) {
     const auto entry=room->qmap.order[(slot-room->roster)/48];
     if(!entry.segment)return false;  // A distinct ordered source author.
     const auto &segment=room->qmap.segments[entry.segment-1];
+    // Leave loader and palette callbacks at their original EE entry point.
+    if(!segment.accepts(entry.member))return false;
     const auto context=c.r[22].w[0];
     const auto *camera=field_camera::resolve_room_lease(context);
     const auto submit=at1_geometry::world_room_submit.load(std::memory_order_acquire);
@@ -425,6 +432,8 @@ inline bool submit_room_segment(Cpu &c,unsigned depth) {
         const auto end=std::upper_bound(segment.costs.begin()+start+1,segment.costs.begin()+limit,available);
         count=unsigned(end-(segment.costs.begin()+start));
         charge=segment.costs[start+count]-segment.costs[start];
+        if(segment.lighting)
+            for(unsigned i=start;i<start+count;++i)segment.tiles[i].clear_light();
     }
     if(!submit(c,roster,*camera,start,count,view))
         throw std::runtime_error("room Qmap submission failed");

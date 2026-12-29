@@ -1,6 +1,6 @@
 #pragma once
 #include "state.hpp"
-#include "../source_material_program.hpp"
+#include "ps2/source_material_program.hpp"
 
 namespace ps2::renderer::gpu::detail {
 

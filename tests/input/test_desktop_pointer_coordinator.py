@@ -16,7 +16,7 @@ import pytest
 
 from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
 from native_compilation_fixture import compilation, compile_until
-from native_fixture_build import NativeProgram, WARNINGS
+from native_fixture_build import NativeProgram, WARNINGS, core_includes
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -74,7 +74,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(tmp_path,desktop_text_
         compile_native_sources(out, ELF, ROOT / 'upstream/runtime')
     runtime=ROOT/'upstream/runtime'
     inc=['-I'+str(ROOT/'native'),'-I'+str(ROOT/'tests'),'-I'+str(runtime/'runtime/include'),'-I'+str(runtime/'host'),
-         '-I'+str(runtime/'engine/include')]
+         '-I'+str(runtime/'engine/include'), *('-I'+str(path) for path in core_includes())]
     checked_units = [out/n for n in dict.fromkeys([*(unit_file(pc) for pc in (*POINTER_SITES,*POINTER_MENU_SITES,*FIELD_SITES,0x11e870)),*DIALOGUE_UNITS,*KEYBOARD_SITES])]
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(lambda unit: checked([cxx,'-std=c++20','-fsyntax-only',*inc,'-I'+str(out),unit]),

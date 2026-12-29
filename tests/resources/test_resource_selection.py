@@ -3,10 +3,13 @@ from pathlib import Path
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tests'))
+from native_fixture_build import core_includes
 
 class ResourceSelection(unittest.TestCase):
     def test_complete_source_choices_and_bounded_pack(self):
@@ -50,7 +53,7 @@ class ResourceSelection(unittest.TestCase):
             binary=work/'consumers'
             subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-Wall','-Wextra','-Werror',
                 '-fsanitize=undefined','-fno-sanitize-recover=all',
-                *['-I'+str(path) for path in (ROOT/'native',ROOT/'src',runtime/'include',runtime/'src/iop',runtime/'src/render/gpu')],
+                *['-I'+str(path) for path in (ROOT/'native',ROOT/'src',runtime/'include',runtime/'src/iop',runtime/'src/render/gpu',*core_includes())],
                 str(ROOT/'tests/resources/resource_pack_consumers_cpu.cpp'),str(ROOT/'upstream/runtime/runtime/src/render/gpu/at1_hd_textures.cpp'),
                 str(ROOT/'native/at1_text_bootstrap.cpp'),str(runtime/'src/iop/native_lossless_music.cpp'),
                 '-o',str(binary)],check=True,timeout=180)

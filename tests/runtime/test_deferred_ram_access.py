@@ -12,16 +12,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_guest_ram_backing_only_at_owner():
     owner = {
-        "upstream/runtime/runtime/include/ps2/memory.hpp",
-        "upstream/runtime/runtime/include/ps2/ram_publication.inl",
-        "upstream/runtime/runtime/src/memory.cpp",
+        "upstream/runtime/core/runtime/include/ps2/ram_layout.hpp",
+        "upstream/runtime/core/runtime/include/ps2/ee_memory.hpp",
+        "upstream/runtime/core/runtime/include/ps2/deferred_ram.hpp",
+        "upstream/runtime/core/runtime/include/ps2/deferred_transfers.inl",
+        "upstream/runtime/core/runtime/include/ps2/watched_ram.hpp",
+        "upstream/runtime/core/runtime/src/ee/memory.cpp",
     }
-    iop = {
-        "iop.hpp", "hw.cpp", "kernel.cpp", "libs.cpp",
-        "spu2.cpp",
-    }
+    iop = {"cpu_memory.hpp", "cpu.cpp", "hw.cpp", "kernel.cpp", "libs.cpp", "spu2.cpp"}
     unexpected = []
-    for root in ("native", "upstream/runtime/runtime", "upstream/runtime/host"):
+    for root in ("native", "upstream/runtime/runtime", "upstream/runtime/host", "upstream/runtime/core/runtime"):
         for path in (ROOT / root).rglob("*"):
             if path.suffix not in (".cpp", ".hpp", ".h", ".inc", ".inl"):
                 continue
@@ -29,7 +29,7 @@ def test_guest_ram_backing_only_at_owner():
             if relative in owner:
                 continue
             source = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", "", path.read_text(encoding="utf-8"))
-            if relative.startswith("upstream/runtime/runtime/src/iop/") and path.name in iop:
+            if relative.startswith("upstream/runtime/core/runtime/src/iop/") and path.name in iop:
                 # The IOP and SPU2 have independent RAM arrays.
                 if re.search(r"\bps2\s*::\s*g_ram\b", source):
                     unexpected.append(relative)
@@ -59,7 +59,7 @@ def test_linked_ram_rebuild_boundary(tmp_path):
     objects = compile_objects([consumer, owner], compiler, flags, tmp_path, dependencies=True)
     reader, writer = [path.with_suffix(".d").read_text() for path in objects]
     assert "projected_ram.hpp" in writer
-    for private in ("projected_ram.hpp", "ram_publication.inl", "at1_scene_source.hpp", "source_witnesses.inc"):
+    for private in ("projected_ram.hpp", "ram_publication.inl", "deferred_transfers.inl", "at1_scene_source.hpp", "source_witnesses.inc"):
         assert private not in reader
     binary = tmp_path / "linked-ram"
     subprocess.run([*compiler, *objects, "-pthread", "-o", binary], check=True)

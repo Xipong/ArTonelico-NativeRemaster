@@ -167,7 +167,7 @@ void prepare_native_scene_pipelines() {
 
 bool init_scene(Context &ctx) {
     using namespace live;
-    auto limits=AT1_VK_LIMITS_INIT;
+    auto limits=At1VkLimits{};
     if (at1VkDeviceGetLimits(ctx.device,&limits)!=At1VkStatus_Success ||
         !limits.minUniformBufferOffsetAlignment)
         return false;
@@ -195,14 +195,14 @@ bool init_scene(Context &ctx) {
     if (!native_depth_sync.initialize(ctx.device)) return false;
     if (!native_texture_decoder.init(ctx.device,ctx.discrete_adapter)) return false;
     LV.dummy_buf = make_buffer(ctx, 256, At1VkBufferUsage_Storage);
-    At1VkTextureDescriptor td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    At1VkTextureDescriptor td = At1VkTextureDescriptor{};
     td.size = {1, 1, 1};
     td.mipLevelCount = 1;
     td.format = At1VkTextureFormat_RGBA8Unorm;
-    td.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_StorageBinding;
+    td.usage = At1VkTextureUsage_Sampled | At1VkTextureUsage_Storage;
     LV.dummy_tex = at1VkDeviceCreateTexture(ctx.device, &td);
     td.format = At1VkTextureFormat_R32Uint;
-    td.usage = At1VkTextureUsage_TextureBinding;
+    td.usage = At1VkTextureUsage_Sampled;
     LV.dummy_depth = at1VkDeviceCreateTexture(ctx.device, &td);
     return LV.dummy_buf && LV.dummy_tex && LV.dummy_depth;
 }
@@ -213,9 +213,9 @@ bool internal::prepare_scene_utilities(Context &ctx) {
             g_gpu.raster_utility_module,sv("generate_world_indirect"),sv("native world GPU visibility"));
         g_gpu.world_indirect_commands=make_buffer(ctx,world_indirect_storage_bytes,
             At1VkBufferUsage_Storage|At1VkBufferUsage_Indirect|At1VkBufferUsage_Vertex|
-            At1VkBufferUsage_CopySrc);
+            At1VkBufferUsage_TransferSrc);
         if (!g_gpu.world_indirect_compute || !g_gpu.world_indirect_commands) return false;
-        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+        auto entry=At1VkDescriptorSetEntry{};
         entry.binding=12;entry.buffer=g_gpu.world_indirect_commands;entry.size=world_indirect_storage_bytes;
         g_gpu.world_indirect_output_group=make_group(ctx.device,g_gpu.world_indirect_output,{&entry,1});
         if (!g_gpu.world_indirect_output_group) return false;
@@ -277,7 +277,7 @@ void prepare_sprite_inputs(Context &ctx,FixedRasterInputs &inputs) {
 
 void sprite_materials(const FixedRasterInputs &inputs, PipelineUse use) {
     if (!inputs.sprite_layout) return;
-    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+    auto fragment=At1VkFragmentState{};
     fragment.module=inputs.ordered;fragment.entryPoint=sv("fs_ct24_ordered");
     auto desc=raster_descriptor(inputs.sprite_layout,"vs_ct24_sprite",{&screen_stream,1},fragment,nullptr);
     desc.label=sv("native CT24 ordered sprite span");
@@ -289,20 +289,20 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
     const bool local=g_gpu.map_ordered_local;
     const auto label=sv("native World ordered feedback");
     const auto entry=sv(local ? "fs_map_local" : "fs_map_ordered");
-    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+    auto fragment=At1VkFragmentState{};
     fragment.module=inputs.map_shader;
     fragment.entryPoint=entry;
-    std::array colors{AT1_VK_COLOR_TARGET_STATE_INIT,AT1_VK_COLOR_TARGET_STATE_INIT};
+    std::array colors{At1VkColorTargetState{},At1VkColorTargetState{}};
     if (local) {
         colors[0].format=At1VkTextureFormat_RGBA8Unorm;
-        colors[0].writeMask=15;
+        colors[0].blend.colorWriteMask=15;
         colors[1].format=At1VkTextureFormat_R32Uint;
-        colors[1].writeMask=1;
+        colors[1].blend.colorWriteMask=1;
         fragment.targetCount=colors.size();fragment.targets=colors.data();
     }
-    auto z=AT1_VK_DEPTH_STENCIL_STATE_INIT;
-    z.format=At1VkTextureFormat_Depth32Float;
-    z.depthWriteEnabled=local ? AT1_VK_TRUE : AT1_VK_FALSE;
+    auto z=At1VkDepthStencilState{};
+    z.format=At1VkTextureFormat_D32Float;
+    z.depthWriteEnabled=local;
     z.depthCompare=local ? At1VkCompareFunction_Always : At1VkCompareFunction_GreaterEqual;
     auto desc=raster_descriptor(inputs.map_layout,"vs_world",{&world_stream,1},fragment,&z);
     desc.label=label;
@@ -333,11 +333,11 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
     if (!local) {
         // Keep the ordinary source-over attachment blend, including its
         // UNORM rounding. The shader serializes only the live Z16 tests.
-        auto blend=AT1_VK_BLEND_STATE_INIT;
-        blend.color.srcFactor=At1VkBlendFactor_One;
-        blend.color.dstFactor=At1VkBlendFactor_OneMinusSrcAlpha;
-        auto rgb=AT1_VK_COLOR_TARGET_STATE_INIT;
-        rgb.format=At1VkTextureFormat_RGBA8Unorm;rgb.writeMask=7;rgb.blend=&blend;
+        At1VkColorTargetState rgb{};
+        rgb.format=At1VkTextureFormat_RGBA8Unorm;
+        rgb.blend.colorWriteMask=7;
+        rgb.blend.blendEnable=true;
+        rgb.blend.dstColorBlendFactor=At1VkBlendFactor_OneMinusSrcAlpha;
         auto coverage=fragment;
         coverage.entryPoint=sv("fs_map_coverage");
         coverage.targetCount=1;coverage.targets=&rgb;
@@ -353,10 +353,10 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
     }
     if (inputs.signed_color) {
         // The color input belongs to set 2; Field keeps its resident camera in set 1.
-        colors[0].format=At1VkTextureFormat_RGBA8Unorm;colors[0].writeMask=7;
+        colors[0].format=At1VkTextureFormat_RGBA8Unorm;colors[0].blend.colorWriteMask=7;
         fragment.targetCount=1;fragment.targets=colors.data();
         fragment.module=inputs.signed_color;fragment.entryPoint=sv("fs_field_signed_color");
-        z.depthWriteEnabled=AT1_VK_FALSE;z.depthCompare=At1VkCompareFunction_GreaterEqual;
+        z.depthWriteEnabled=0u;z.depthCompare=At1VkCompareFunction_GreaterEqual;
         parameters[9]=1;
         parameters[15]=unsigned(WorldPath::field);
         desc.layout=g_gpu.covered_field_pl;desc.vertex.entryPoint=sv("vs_world");

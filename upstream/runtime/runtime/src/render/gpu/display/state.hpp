@@ -16,16 +16,17 @@
 #include "../hwdraw.hpp"
 #include "visual_scene_output.hpp"
 #include "surface_worker.hpp"
+#include "surface_compositor.hpp"
 #include "submission_turns.hpp"
 #include "at1/visual_content.hpp"
 #include "visual_clock.hpp"
 #include "visual_timing.hpp"
-#include "../native_image_binding.hpp"
+#include "native_image_binding.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "at1_display_resources.hpp"
 #include "at1_native_capture.hpp"
 #include "at1_projected_strip.hpp"
-#include "../native_capture_readback.hpp"
+#include "native_capture_readback.hpp"
 #include "../capture_completion.hpp"
 #include "ps2/state.hpp"
 #include "ps2/source_frame_range.hpp"
@@ -47,7 +48,7 @@
 #include "ps2/native_video.hpp"
 #include "ps2/native_pointer.hpp"
 #include "../../../../../host/desktop_pointer.hpp"
-#include "../../../../../host/presentation.hpp"
+#include <presentation.hpp>
 
 #include <at1/vulkan.h>
 #include <at1/vulkan_upload_stream.hpp>
@@ -172,14 +173,6 @@ extern present_capture::Capture g_present_capture;
 extern std::uint32_t g_surface_width;
 extern std::uint32_t g_surface_height;
 
-struct SurfacePrograms {
-    explicit SurfacePrograms(At1VkTextureFormat value) : format(value) {}
-    SurfacePrograms(const SurfacePrograms &)=delete;
-    ~SurfacePrograms();
-    const At1VkTextureFormat format;
-    At1VkRenderPipeline blit{},native_size{},area{},double_area{},window{},overlay{},field_marker{};
-};
-
 extern const SurfacePrograms *g_programs;
 extern At1VkSampler g_blit_sampler;
 extern At1VkBuffer g_blit_params;
@@ -201,21 +194,8 @@ extern std::optional<PreparedSource> prepared_source;
 // The overlay (overlay.hpp): the quick menu's panel, drawn over the game's picture in the present pass with alpha blending. Its pixels
 // sit in a storage buffer like everything else here (no texture: the same code on every native backend).
 
-struct Overlay {
-    At1VkDescriptorSetLayout layout = nullptr;
-    At1VkDescriptorSet group = nullptr;
-    At1VkBuffer pixels = nullptr, rect = nullptr;
-    std::uint64_t capacity = 0;  // bytes of `pixels`
-    std::uint32_t x = 0, y = 0, width = 0, height = 0;
+struct Overlay : SurfaceOverlay {
     std::uint64_t content_key{};
-    bool on = false;
-
-    // A window can shrink after upload. Preserve the panel's origin and
-    // source row stride, even when the new drawable cuts off the whole panel.
-    native_video::PixelRect visible_rect(native_video::SceneExtent drawable) const {
-        if (!on || !group || x>=drawable.width || y>=drawable.height) return {};
-        return {x,y,std::min(width,drawable.width-x),std::min(height,drawable.height-y)};
-    }
 };
 
 extern Overlay g_overlay;
@@ -390,11 +370,11 @@ bool try_idle();
 
 void drain();
 
-extern bool g_blit_valid;
+extern BlitUniformCache g_blit_cache;
 
 } // namespace post
 
-At1VkStringView view(const char *s);
+At1VkText view(const char *s);
 
 bool pass_timing_enabled();
 
@@ -515,16 +495,12 @@ At1VkBuffer make_buffer(std::uint64_t size, At1VkBufferUsage usage);
 
 void ensure_capacity();
 
-inline At1VkDescriptorSetEntry buffer_binding(std::uint32_t slot,At1VkBuffer buffer,std::uint64_t size=AT1_VK_WHOLE_SIZE) {
+inline At1VkDescriptorSetEntry buffer_binding(std::uint32_t slot,At1VkBuffer buffer,std::uint64_t size=UINT64_MAX) {
     return {slot,buffer,0,size,nullptr,nullptr};
 }
 
 inline At1VkDescriptorSet bind_group(At1VkDescriptorSetLayout layout,std::initializer_list<At1VkDescriptorSetEntry> entries) {
-    auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-    desc.layout=layout;
-    desc.entries=entries.begin();
-    desc.entryCount=entries.size();
-    return at1VkDeviceCreateDescriptorSet(g_device,&desc);
+    return surface_group(g_device,layout,entries);
 }
 
 At1VkDescriptorSet make_blit_group(At1VkTexture texture);
@@ -574,7 +550,7 @@ void collect_display();
 At1VkBuffer make_ui_buffer(std::uint64_t size,At1VkBufferUsage usage);
 extern std::unique_ptr<::at1::vulkan::UploadStream> visual_uploads;
 #ifdef _WIN32
-extern bool g_save_vulkan_pipeline_cache;
+extern std::string g_vulkan_cache_path;
 #endif
 
 } // namespace ps2::renderer::gpu::detail

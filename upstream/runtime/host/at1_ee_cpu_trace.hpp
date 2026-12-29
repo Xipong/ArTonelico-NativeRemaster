@@ -10,7 +10,7 @@ using Range = ps2::diagnostics::SourceFrameRange<8, 2>;
 } // namespace at1::ee_cpu_trace
 
 #ifdef _WIN32
-// Included by profile_win.cpp after the Windows SDK headers. Resolve symbols
+// Included by at1_profile_win.cpp after the Windows SDK headers. Resolve symbols
 // only after joining the worker; no renderer hooks or probes in AOT hot paths.
 #include <array>
 #include <atomic>

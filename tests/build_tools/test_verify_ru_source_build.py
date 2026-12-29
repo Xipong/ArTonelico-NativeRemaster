@@ -81,6 +81,8 @@ with pathlib.Path('observed.jsonl').open('a') as out:
                      build / 'libps2runtime.a', group / 'cmake_pch.hxx.cxx', game / 'cmake_pch.hxx.cxx'):
             path.touch()
         files = [self.root / 'native/port_launcher.cpp', runtime / 'host/window.cpp',
+                 runtime / 'core/host/window/pacing.cpp', runtime / 'core/host/window/diagnostics.cpp',
+                 runtime / 'core/host/window/audio.cpp',
                  generated / 'unit.cpp', game / 'cmake_pch.hxx.cxx', group / 'cmake_pch.hxx.cxx']
         plan = build / 'compile_commands.json'
 

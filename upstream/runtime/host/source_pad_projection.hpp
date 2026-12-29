@@ -6,9 +6,9 @@
 namespace desktop_input {
 // Existing source/backend encoding. This is not the native action ABI.
 inline std::uint16_t project_source_pad(const ActionSnapshot &actions) {
-    auto held = static_cast<std::uint32_t>(actions.down.to_ulong());
-    if (actions.pointer_confirm) held |= at1::input::bit(at1::input::Action::confirm);
-    if (actions.pointer_cancel) held |= at1::input::bit(at1::input::Action::cancel);
-    return at1::input::source_buttons(held);
+    auto down = actions.down;
+    if (actions.pointer_confirm) down.set(keymap::Circle);
+    if (actions.pointer_cancel) down.set(keymap::Cross);
+    return keymap::pad_buttons(down);
 }
 } // namespace desktop_input

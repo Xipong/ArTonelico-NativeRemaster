@@ -139,16 +139,16 @@ static void direct_crop_proofs() {
              0,0x7fff,0});
 }
 
-static hw::qmap_alpha_support::Chart chart(unsigned width,unsigned height,unsigned mode) {
-    hw::qmap_alpha_support::Chart result;
+static hw::alpha_support::Chart chart(unsigned width,unsigned height,unsigned mode) {
+    hw::alpha_support::Chart result;
     result.extrema={-3.f,-2.f,float(width+2),float(height+1)};
-    result.axes={hw::qmap_alpha_support::AddressAxis{std::bit_ceil(width),mode,2,width-2},
-                 hw::qmap_alpha_support::AddressAxis{std::bit_ceil(height),mode,1,height-2}};
+    result.axes={hw::alpha_support::AddressAxis{std::bit_ceil(width),mode,2,width-2},
+                 hw::alpha_support::AddressAxis{std::bit_ceil(height),mode,1,height-2}};
     return result;
 }
 
-static bool same(const std::optional<hw::qmap_alpha_support::AtlasFootprint> &a,
-                 const std::optional<hw::qmap_alpha_support::AtlasFootprint> &b) {
+static bool same(const std::optional<hw::alpha_support::AtlasFootprint> &a,
+                 const std::optional<hw::alpha_support::AtlasFootprint> &b) {
     if(a.has_value()!=b.has_value())return false;
     if(!a)return true;
     if(a->count!=b->count)return false;

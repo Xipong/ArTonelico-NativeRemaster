@@ -51,11 +51,12 @@ std::array<unsigned, 8> draw_order{};
 bool native_projector=false;
 void bad_entry(Cpu&, unsigned) { throw std::runtime_error("bad native model entry"); }
 void dispatch(Cpu& c,unsigned,unsigned);
-unsigned g_vi24{}, scroll_group_stub{}, scroll_shape_stub{};
+unsigned scroll_group_stub{}, scroll_shape_stub{};
 bool yield_attachment_lookups=false;
 bool yield_model_camera_setup=false;
 
 }
+#include "../../fixtures/ee_cop2.hpp"
 #include "model_visibility_aot.inc"
 namespace ps2 {
 void model_call(Cpu &c, unsigned address) {

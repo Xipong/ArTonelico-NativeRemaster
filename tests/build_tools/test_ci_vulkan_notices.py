@@ -21,7 +21,6 @@ class Notices(unittest.TestCase):
             script = project / 'tools/ci_vulkan_notices.py'
             script.parent.mkdir(parents=True)
             shutil.copyfile(ROOT / 'tools/ci_vulkan_notices.py', script)
-            shutil.copytree(ROOT / 'licenses/renderer', project / 'licenses/renderer')
             cache = project / 'cargo'
             crate = cache / 'registry/cache/local/ash-1.0.0.crate'
             crate.parent.mkdir(parents=True)
@@ -51,10 +50,22 @@ class Notices(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((out / 'LICENSE.MIT.txt').read_text(), texts['LICENSE-MIT'])
             self.assertEqual((out / 'LICENSE.APACHE.txt').read_text(), texts['LICENSE-APACHE'])
-            self.assertIn('Test author', (out / 'NOTICE.txt').read_text())
+            notice = (out / 'NOTICE.txt').read_text(encoding='utf-8')
+            self.assertIn('Test author', notice)
+            self.assertNotIn('C ABI declarations', notice)
+            self.assertNotIn('WebGPU', notice)
             receipt = json.loads((out / 'source-inventory.txt').read_text())
             self.assertEqual(receipt['packages'][0]['sha256'], checksum)
             self.assertEqual(receipt['cargo_lock_sha256'], hashlib.sha256(lock.read_bytes()).hexdigest())
+
+            original = lock.read_text()
+            lock.write_text(original.replace('name="ash"', 'name="wgpu"'))
+            retired = project / 'retired'
+            result = publish(retired)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('retired', result.stderr)
+            self.assertFalse(retired.exists())
+            lock.write_text(original)
 
             lock.write_text(lock.read_text().replace('at1-vulkan', 'unbound-project'))
             refused = project / 'refused'

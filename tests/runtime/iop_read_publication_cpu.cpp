@@ -3,6 +3,7 @@
 #include "../fixtures/ram_probe.hpp"
 #include "iop/io.hpp"
 #include "iop/kernel.hpp"
+#include "iop/cdvd_media.hpp"
 #include "iop/read_publication.hpp"
 #include "iop/sif.hpp"
 #include "ps2/disc.hpp"
@@ -36,6 +37,7 @@ struct Scheduled { std::uint64_t at; k::Job job; };
 std::map<std::pair<std::string, std::uint32_t>, iop::HleFunction> hles;
 std::map<std::uint32_t, k::JobHandler> jobs;
 std::map<std::uint32_t, ps2::sif::HleServer> servers;
+constexpr std::uint32_t read_call = 0x1234;
 std::vector<Scheduled> scheduled;
 std::vector<Store> routed;
 std::vector<std::uint8_t> before_read, expected;
@@ -72,6 +74,7 @@ void clear() {
     before_read.assign(iop::g_ram, iop::g_ram + iop::kRamSize);
     expected = before_read; routed.clear(); stores = 0; reads = 0;
     callbacks = completions = wakes = switches = blocks = 0;
+    waiter = {};
     scheduled.clear(); iop::g_watch_hi = 0; fail = short_read = have_thread = false;
 }
 void want(std::uint32_t dst, std::uint64_t offset, std::size_t n) {
@@ -190,6 +193,7 @@ std::uint32_t kernel::def(const std::string &lib, std::uint32_t index, const cha
 }
 namespace kernel {
 bool g_trace_hle = false;
+void register_hle_library(const std::string &, std::uint32_t) {}
 std::uint64_t now() { return fixture::clock; }
 std::uint64_t usec_to_cycles(std::uint64_t us) { return us; }
 void register_job(std::uint32_t kind, JobHandler handler) { fixture::jobs[kind] = handler; }
@@ -200,10 +204,25 @@ std::vector<Job> scheduled_movie_reads() {
     return result;
 }
 void schedule(std::uint64_t at, const Job &job) { fixture::scheduled.push_back({at, job}); }
+bool in_interrupt() { return false; }
 Thread *current() { return fixture::have_thread ? &fixture::waiter : nullptr; }
 Thread *thread(int id) { return id == fixture::waiter.id ? &fixture::waiter : nullptr; }
-void block(Cpu &, WaitKind, int) { ++fixture::blocks; }
-void wake(Thread &, std::uint32_t result) { fixture::check(result == 0, "original waiter result"); fixture::completed(); ++fixture::wakes; }
+void block(Cpu &, WaitKind kind, int id) {
+    auto *t = current();
+    fixture::check(t && !t->waiting() && kind == kWaitHle && id == kJobCdRead, "CDVD sync owns this wait");
+    t->status = kWait;
+    t->wait = kind;
+    t->wait_id = id;
+    ++fixture::blocks;
+}
+void wake(Thread &t, std::uint32_t result) {
+    fixture::check(t.waiting(kWaitHle, kJobCdRead) && !result, "original waiter result");
+    t.status = kReady;
+    t.wait = kWaitNone;
+    fixture::completed();
+    ++fixture::wakes;
+    reschedule();
+}
 void reschedule() { ++fixture::switches; }
 std::uint32_t call_guest(std::uint32_t address, std::uint32_t a0, std::uint32_t, std::uint32_t, std::uint32_t) {
     fixture::check(address == 0x12340 && a0 == 1, "original CD callback and argument");
@@ -215,7 +234,7 @@ bool cd_busy();
 namespace ps2::sif {
 void register_hle_server(std::uint32_t id, HleServer server) { fixture::servers[id] = std::move(server); }
 void complete_call(std::uint32_t id) {
-    fixture::check(id == 0x80000595u, "original RPC completion ID"); fixture::completed(); ++fixture::completions;
+    fixture::check(id == fixture::read_call, "owning RPC call ID"); fixture::completed(); ++fixture::completions;
 }
 }
 namespace fixture {
@@ -231,7 +250,7 @@ void disc_clock_reply() {
           "IOP clock encodes the JST calendar rollover and BCD fields");
     for (auto size:{std::size_t(7),expected.size()}) {
         for (unsigned i=0;i<expected.size()+1;++i) ps2::g_ram[(ret+i)&mask]=0xA5;
-        check(servers.at(0x80000593u)(1,0,0,ret,size),"EE clock replies synchronously");
+        check(servers.at(0x80000593u)(1,0,0,ret,size,read_call),"EE clock replies synchronously");
         for (unsigned i=0;i<expected.size()+1;++i)
             check(ps2::g_ram[(ret+i)&mask]==(i<size?expected[i]:0xA5),
                   "EE clock reply wraps through physical RAM and honors its buffer extent");
@@ -244,10 +263,10 @@ void stream_checkpoint() {
     const auto command=[](unsigned op,unsigned sectors=0,unsigned banks=0) {
         const unsigned args[]{sectors,banks,0,op};
         std::memcpy(ps2::g_ram+0x100,args,sizeof args);
-        check(servers.at(0x80000595u)(9,0x100,sizeof args,0x200,4),"stream command");
+        check(servers.at(0x80000595u)(9,0x100,sizeof args,0x200,4,read_call),"stream command");
         return ps2::load<std::uint32_t>(ps2::g_ram+0x200);
     };
-    check(servers.at(0x80000595u)(8,0x100,16,0x200,4) && scheduled.empty() && !reads && !stores,
+    check(servers.at(0x80000595u)(8,0x100,16,0x200,4,read_call) && scheduled.empty() && !reads && !stores,
           "seek on an installed file completes without a read or a timer");
     command(5,128,4);command(1,42);
     const auto bytes=saved(true);
@@ -267,7 +286,7 @@ void file_search_observation() {
     for(unsigned i=0;i<sizeof path;++i)ps2::g_ram[(start+i)&mask]=path[i];
     bool joined=false;
     ps2::publish_ram_probe(tail,1,[&](std::uint8_t *dst){*dst=123;joined=true;});
-    check(servers.at(0x80000597u)(0,args,0x12cu,result,4),"wrapped path RPC resolves");
+    check(servers.at(0x80000597u)(0,args,0x12cu,result,4,read_call),"wrapped path RPC resolves");
     const auto word=[](unsigned at) {
         unsigned value;
         std::memcpy(&value,ps2::ram_access_range(at,4),4);
@@ -279,7 +298,7 @@ void file_search_observation() {
 
     // A mirrored word may straddle the end of physical RAM, but the
     // service must not read or write beyond the backing allocation.
-    check(servers.at(0x8000059au)(0,0,0,mask-1,4),"ready RPC publishes a wrapped word");
+    check(servers.at(0x8000059au)(0,0,0,mask-1,4,read_call),"ready RPC publishes a wrapped word");
     check(ps2::g_ram[mask-1]==2 && !ps2::g_ram[mask] && !ps2::g_ram[0] && !ps2::g_ram[1],
           "ready status wraps across the physical boundary");
 }
@@ -320,7 +339,7 @@ void ee_cache_publication() {
     };
     const std::uint32_t args[4]={31,1,0x30012000u,0};
     std::memcpy(ps2::g_ram+0x100,args,sizeof args);
-    check(!servers.at(0x80000595u)(1,0x100,sizeof args,0x200,4),"EE RPC remains pending until its due job");
+    check(!servers.at(0x80000595u)(1,0x100,sizeof args,0x200,4,read_call),"EE RPC remains pending until its due job");
     check(scheduled.size()==1&&source_reads==2&&!completions,"submission preserves cached source leases");
     const auto job=scheduled.front().job;
     fail=true;bool threw=false;
@@ -363,7 +382,7 @@ void start(bool fsv, std::uint32_t dst, std::uint32_t count) {
     if (!fsv) check(call("cdvdman", 6, {31, count, dst, 0}).r[2] == 1, "sceCdRead accepted");
     else {
         const std::uint32_t args[4] = {31, count, dst, 0}; std::memcpy(ps2::g_ram + 0x100, args, sizeof args);
-        check(!servers.at(0x80000595u)(0x0d, 0x100, sizeof args, 0x200, 4), "IOP RPC stays pending");
+        check(!servers.at(0x80000595u)(0x0d, 0x100, sizeof args, 0x200, 4,read_call), "IOP RPC stays pending");
         check(ps2::load<std::uint32_t>(ps2::g_ram + 0x200) == 0, "original RPC return word");
     }
 }
@@ -376,7 +395,8 @@ void asynchronous(bool fsv) {
     check(scheduled.size() == 1 && reads == 0 && stores == 0, "submission schedules one job without reading or publishing");
     const auto first = scheduled.front();
     check(first.at == clock, "both readers are eligible at the first dispatch");
-    check(first.job.kind == (fsv ? k::kJobFsvIopRead : k::kJobCdRead) && first.job.a == 31 && first.job.b == sectors && first.job.c == dst, "original serialized job payload");
+    check(first.job.kind == (fsv ? k::kJobFsvIopRead : k::kJobCdRead) && first.job.a == 31 && first.job.b == sectors && first.job.c == dst &&
+          first.job.rpc == (fsv ? read_call : 0), "original serialized job payload");
     if (!fsv) { call("cdvdman", 11); check(blocks == 1 && k::cd_busy(), "sync waiter blocks while busy"); }
     const auto state = saved(fsv);
     clock = first.at;
@@ -481,7 +501,7 @@ void host_overlap(bool remount, std::string_view route) {
             auto issue=[&](unsigned method,unsigned command) {
                 const std::uint32_t args[4]={31,1,ee,command};
                 std::memcpy(ps2::g_ram+0x100,args,sizeof args);
-                return servers.at(read_rpc)(method,0x100,sizeof args,0x200,4);
+                return servers.at(read_rpc)(method,0x100,sizeof args,0x200,4,read_call);
             };
             if (route=="stream") check(issue(9,1) && !issue(9,2),"original EE stream start/read contract");
             else check(!issue(1,0),"EE RPC stays pending");
@@ -500,9 +520,11 @@ void host_overlap(bool remount, std::string_view route) {
               "even a clipped EE publication waits for the original job");
         if (mode==0) {
             auto unrelated=edge.job;++unrelated.c;
-            check(!k::await_disc_read(unrelated),"a different destination cannot steal the worker result");
+            check(!k::cdvd::Media::ahead.take(unrelated),"a different destination cannot steal the worker result");
+            unrelated=edge.job;++unrelated.rpc;
+            check(!k::cdvd::Media::ahead.take(unrelated),"a different RPC cannot steal the worker result");
             unrelated=edge.job;unrelated.kind=unrelated.kind==k::kJobCdRead?k::kJobFsvRead:k::kJobCdRead;
-            check(!k::await_disc_read(unrelated),"a different job kind cannot steal the worker result");
+            check(!k::cdvd::Media::ahead.take(unrelated),"a different job kind cannot steal the worker result");
         }
         if (mode==2 && remount) ++a.mount;
         if (mode==2 && !remount) {
@@ -565,7 +587,7 @@ void named_movie_io() {
         movie::select_request(sender);
         const std::uint32_t args[]={lsn,count,to,0};
         std::memcpy(ps2::g_ram+0x100,args,sizeof args);
-        check(!servers.at(0x80000595u)(1,0x100,sizeof args,0x200,4),"source uses original asynchronous N01");
+        check(!servers.at(0x80000595u)(1,0x100,sizeof args,0x200,4,read_call),"source uses original asynchronous N01");
         check(scheduled.back().at==clock,"movie read is eligible at the first dispatch");
         return scheduled.back().job.d;
     };
@@ -691,7 +713,7 @@ void named_movie_io() {
     bind(1);issue(101,1,dst,request);
     ps2::g_ram[dst]=0x44;
     deliver();
-    check(servers.at(0x80000593u)(4,0,0,0x200,4) && ps2::load<std::uint32_t>(ps2::g_ram+0x200)==0x30 &&
+    check(servers.at(0x80000593u)(4,0,0,0x200,4,read_call) && ps2::load<std::uint32_t>(ps2::g_ram+0x200)==0x30 &&
           ps2::g_ram[dst]==0x44 && !movie::busy() && reads==1,"failed named source reports original drive error without partial guest bytes");
     *broken=false;
     bind(1);issue(101,1,dst,request);++async_read.mount;deliver();

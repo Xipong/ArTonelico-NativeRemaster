@@ -1,6 +1,7 @@
 #include "display/window_ui.hpp"
 
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -28,15 +29,17 @@ namespace ps2::renderer::gpu {
 bool has_surface() { return available; }
 namespace detail {
 At1VkDevice g_device=&device;
-At1VkLimits g_video_limits=AT1_VK_LIMITS_INIT;
+At1VkLimits g_video_limits=At1VkLimits{};
 Overlay g_overlay;
-SurfacePrograms::~SurfacePrograms() = default;
 static SurfacePrograms programs(At1VkTextureFormat_RGBA8Unorm);
 const SurfacePrograms *g_programs=&programs;
 void require_live_device() { if (lost) throw DeviceLost{}; }
 }
 }
 
+// This allocator-only fixture never creates or owns a render pipeline.
+extern "C" void at1VkRenderPipelineRelease(At1VkRenderPipeline) { std::abort(); }
+extern "C" void at1VkDescriptorSetLayoutRelease(At1VkDescriptorSetLayout handle) { assert(handle==&layout); }
 extern "C" At1VkBuffer at1VkDeviceCreateBuffer(At1VkDevice, const At1VkBufferDescriptor *d) {
     if (fail_allocate) return nullptr;
     ++buffers;
@@ -145,10 +148,7 @@ int main() {
     assert(caught && !o.on);
     unexpected=false;
     show();
-    at1VkDescriptorSetRelease(o.group);
-    at1VkBufferRelease(o.pixels);
-    at1VkBufferRelease(o.rect);
-    o={};
+    o.reset();
     assert(!buffers && !groups);
     std::cout<<"Optional notice upload, allocation, extent, device-loss distinction and recovery verified\n";
 }

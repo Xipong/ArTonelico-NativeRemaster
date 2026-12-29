@@ -5,7 +5,7 @@ from native_fixture_build import NativeProgram, WARNINGS, SECTIONS, run_native
 
 iop_reads = NativeProgram(
     ('tests/runtime/iop_read_publication_cpu.cpp', 'native/at1_movie_file.cpp',
-     *(f'upstream/runtime/runtime/src/iop/{name}.cpp' for name in ('io', 'cdvd', 'cdvdfsv'))),
+     *(f'upstream/runtime/core/runtime/src/iop/{name}.cpp' for name in ('io', 'cdvd', 'cdvdfsv'))),
     includes=('native', 'upstream/runtime/runtime/include', 'upstream/runtime/runtime/src'),
     flags=('-O2', *WARNINGS, *SECTIONS, '-pthread'),
     link=('-Wl,--gc-sections',), compiler='g++', timeout=180,

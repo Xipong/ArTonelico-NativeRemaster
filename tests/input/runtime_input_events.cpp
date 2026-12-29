@@ -47,13 +47,26 @@ void live_input() {
     assert(!sample(0).buttons);
 
     submit_native_input({Action::confirm, Edge::press, Source::controller, 1});
-    set_pad_connected(1, true);
-    set_pad_axis(0, 200, 1);
+    const PadSample held{.buttons = 0xffff, .axes = {200, 91, 67, 144},
+                         .l2 = 15, .r2 = 37, .cross = 73, .square = 91, .connected = true};
+    publish_pad(1, held);
     latch_pads_now();
-    assert(sample(1).connected && sample(1).buttons == (1u << 13) && sample(1).axes[0] == 200);
-    set_pad_connected(1, false);
+    auto expected = held;
+    expected.buttons = 1u << 13; // the ordered edge wins over the aggregate mask
+    assert(sample(1) == expected);
+    publish_pad(1, {});
     latch_pads_now();
     assert(!sample(1).connected && !sample(1).buttons);
+    publish_pad(0, held);
+    latch_pads_now();
+    expected.buttons = 0;
+    assert(sample(0) == expected);
+    reset_native_input();
+    latch_pads_now();
+    assert(sample(0) == PadSample{.connected = true} && sample(1) == PadSample{});
+    publish_pad(0, held);
+    latch_pads_now();
+    assert(sample(0) == expected && sample(1) == PadSample{});
 
     submit_native_input({Action::confirm, Edge::press, Source::desktop});
     latch_pads_now();
@@ -69,8 +82,31 @@ void live_input() {
     assert(!bridge.take(20, 77, old_click));
     assert(!desktop_input::keyboard_navigation().active(20, bridge.environment()));
     assert(!native_input_frame().count && !native_input_frame().down[0]);
+    assert(sample(0).buttons == (1u << 13) && sample(0).axes == held.axes);
     latch_pads_now();
     assert(sample(1).axes[0] == 128 && !sample(0).buttons);
+}
+
+void resample_after_reset() {
+    reset_native_input();
+    publish_pad(1, {.connected = true});
+    resample_native_buttons(bit(Action::confirm) | bit(Action::skip_movie), bit(Action::left),
+                            {bit(Action::confirm), bit(Action::square)});
+    latch_pads_now();
+    assert(sample(0).buttons == ((1u << 13) | (1u << 7)) && sample(1).buttons == (1u << 15));
+    assert(!take_native_movie_skip());
+    // Later polls leave ownership and ordered releases with the dispatcher.
+    resample_native_buttons(0, 0, {});
+    revoke_native_input(Source::controller, 0);
+    revoke_native_input(Source::navigation, 0);
+    latch_pads_now();
+    assert(sample(0).buttons == (1u << 13) && sample(1).buttons == (1u << 15));
+    reset_native_input();
+    tap(Action::skip_movie, Source::desktop);
+    resample_native_buttons(0, 0, {});
+    latch_pads_now();
+    assert(!sample(0).buttons && !sample(1).buttons && take_native_movie_skip());
+    publish_pad(1, {});
 }
 
 void replay_input(const char *path) {
@@ -85,23 +121,27 @@ void replay_input(const char *path) {
     assert(frame.down[0] == bit(Action::confirm) && frame.down[1] == bit(Action::cancel));
     assert(sample(0).buttons == (1u << 13) && sample(0).axes[0] == 211);
 
+    assert(sample(1).pressure(6) == 73 && sample(1).square == 91 && !sample(1).pressure(7));
+
     // The physical controller disconnects during a recorded hold. Live presses,
     // axes and triggers must not override the recording on subsequent ticks.
     std::thread host([] {
         for (int i = 0; i < 1000; ++i) {
             tap(Action::square, Source::desktop);
+            tap(Action::skip_movie, Source::desktop);
             set_pad_buttons(1u << 15, 0);
-            set_pad_axis(0, 17, 0);
-            set_pad_pressure(8, 12, 0);
-            set_pad_connected(0, false);
+            publish_pad(0, {.axes = {17, 128, 128, 128}, .l2 = 12, .connected = false});
+            publish_pad(1, {.axes = {45, 99, 110, 125}, .r2 = 12, .cross = 35, .connected = true});
             revoke_native_input(Source::automation, 0);
         }
     });
     host.join();
+    resample_native_buttons(bit(Action::square), 0, {bit(Action::cancel), 0});
     ++g_frames;
     latch_pads_now();
     frame = native_input_frame();
     assert(!frame.count && frame.down[0] == bit(Action::confirm) && frame.down[1] == bit(Action::cancel));
+    assert(!take_native_movie_skip());
     assert(sample(0).connected && sample(0).buttons == (1u << 13) && sample(0).axes[0] == 211);
     ++g_frames;
     latch_pads_now();
@@ -116,14 +156,35 @@ void replay_input(const char *path) {
     ++g_frames;
     latch_pads_now();
     assert(!native_input_replaying() && !native_input_frame().pressed[0]);
-    assert(!sample(0).connected && !sample(0).buttons && sample(0).axes[0] == 128);
-    set_pad_connected(0, true);
+    // Live presence changes in both directions survive the sparse replay.
+    // No recorded pressure, live axis or button may leak through the handoff.
+    assert(sample(0) == PadSample{} && sample(1) == PadSample{.connected = true});
+    publish_pad(0, {.connected = true});
     submit_native_input({Action::square, Edge::press, Source::desktop});
     latch_pads_now();
     assert(native_input_frame().pressed[0] == bit(Action::square));
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && std::string_view(argv[1]) == "boot-mode") {
+        g_options.record_path = argv[2];
+        record_begin_run(at1_fastboot::kAutomaticOpening);
+        latch_pads_now();
+        quick::record_stop();
+        g_options.replay_path = argv[2];
+        g_options.rtc_epoch = 0;
+        static unsigned calls;
+        const auto restore = [](std::string_view mode) {
+            ++calls;
+            return mode == at1_fastboot::kAutomaticOpening;
+        };
+        assert(!replay_begin() && !replay_active());
+        g_options.load_state_path = "state-at-frame-zero.state";
+        assert(!replay_begin(restore) && !replay_active() && !calls && !g_options.rtc_epoch);
+        g_options.load_state_path.clear();
+        assert(replay_begin(restore) && calls == 1 && g_options.rtc_epoch);
+        return 0;
+    }
     if (argc == 3 && std::string_view(argv[1]) == "read-polls") {
         std::promise<void> pending, done;
         auto cold = pending.get_future(), warm = done.get_future();
@@ -145,6 +206,7 @@ int main(int argc, char **argv) {
     }
     assert(argc == 2);
     live_input();
+    resample_after_reset();
     reset_native_input();
     replay_input(argv[1]);
 }

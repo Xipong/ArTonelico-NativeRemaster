@@ -1,4 +1,4 @@
-#include "audio_output_device.hpp"
+#include "audio_output_label.hpp"
 #include "stretch.hpp"
 #include "at1_player_settings.hpp"
 #include <SDL.h>
@@ -89,7 +89,23 @@ void check_settings_choices() {
     assert(select_audio_output(video,1,note) && video.audio_device.empty());
     assert(note=="Names unavailable: default only");
 }
+// The standalone launcher owns INI validation. Its exact device identities
+// must agree with the shared SDL host, including multibyte length boundaries.
+void check_output_requests() {
+    const auto exact=std::string(1020,'x')+"🎧";
+    const std::vector<std::string> requests{
+        "",unicode_name,"音🎧",exact,exact+"x"," USB","USB ","A\tB",std::string("a\0b",3),
+        "\x7f","\xff","\xe0\x80\x80","\xed\xa0\x80","\xf4\x8f\xbf\xbf","\xf4\x90\x80\x80","\xf0\x9f"
+    };
+    for(const auto& name:requests) {
+        bool accepted=true;
+        try {at1_player_settings::valid_audio_device(name);}
+        catch(const std::runtime_error&) {accepted=false;}
+        assert(ps2sound::valid_output_request(name)==accepted);
+    }
+}
 int main(){
+ check_output_requests();
  SDL_setenv("SDL_AUDIODRIVER","dummy",1);assert(SDL_Init(SDL_INIT_AUDIO)==0);
  check_settings_choices();
  assert(SDL_GetNumAudioDevices(0)>0);real_name=SDL_GetAudioDeviceName(0,0);
@@ -98,7 +114,7 @@ int main(){
   reset(policy);g_audio_ops.requested_name=real_name;assert(!start_audio_output());assert(open_calls==0&&!g_audio.id());stop_audio_output();
  }
  for(const auto& name:{std::string("bad\nname"),std::string("bad\0name",8),std::string("\xff",1),std::string(" ")+real_name}){
-  reset(Listing::Real);g_audio_ops.requested_name=name;assert(!start_audio_output());assert(!open_calls);stop_audio_output();
+  reset(Listing::Real);g_audio_ops.requested_name=name;assert(!start_audio_output());assert(!open_calls && !enumeration_calls && !g_audio.retry_due(UINT64_MAX));stop_audio_output();
  }
  // A backend without enumeration still supports the explicit default request.
  reset(Listing::Unavailable);g_audio_ops.requested_name.clear();assert(start_audio_output());

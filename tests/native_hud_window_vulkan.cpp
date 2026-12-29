@@ -46,7 +46,7 @@ void verify_suspended_present() {
     g_present_inflight=true;
     // Suspension already consumed the source token while WSI was blocked.
     g_inflight_present_source=0;
-    acknowledge_present(receipt,true,{
+    acknowledge_present(receipt,{
         .status=At1VkStatus_Success,
         .returned=SurfaceWorker::Clock::now(),
         .retired=true,
@@ -227,21 +227,21 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     pictures.seal(frame);
     const auto display=at1::window_ui::display();
     const WindowPicture window{display,pictures.shown(display),{},marker};
-    auto td=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto td=At1VkTextureDescriptor{};
     td.format=g_surface_format;
     td.size={width,height,1};
-    td.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
+    td.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc;
     auto target=own<at1VkTextureRelease>(at1VkDeviceCreateTexture(g_device,&td));
     fixture::check(bool(target),"offscreen target");
     auto view=own<at1VkTextureRelease>(at1VkTextureAddRef(target.get()));
     auto encoder=own<at1VkEncoderRelease>(at1VkBeginEncoding(g_device));
     fixture::check(view && encoder,"offscreen view or encoder");
-    auto attachment=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    auto attachment=At1VkRenderPassColorAttachment{};
     attachment.view=view.get();
     attachment.loadOp=At1VkLoadOp_Clear;
     attachment.storeOp=At1VkStoreOp_Store;
     attachment.clearValue={0,0,0,0};
-    auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto rd=At1VkRenderPassDescriptor{};
     rd.colorAttachmentCount=1;
     rd.colorAttachments=&attachment;
     {
@@ -287,17 +287,17 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
                                   hud.layer==at1::window_ui::Layer::hud,"encoded layer ticket lost source owner");
         frame=hud.frame;
     }
-    auto bd=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    auto bd=At1VkBufferDescriptor{};
     bd.size=pitch*height;
-    bd.usage=At1VkBufferUsage_CopyDst;bd.memory=At1VkMemory_Readback;
+    bd.usage=At1VkBufferUsage_TransferDst;bd.memory=At1VkMemory_Readback;
     auto readback=own<at1VkBufferRelease>(at1VkDeviceCreateBuffer(g_device,&bd));
     fixture::check(bool(readback),"offscreen readback buffer");
-    auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+    auto src=At1VkImageSlice{};
     src.texture=target.get();
-    auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
+    auto dst=At1VkBufferSlice{};
     dst.buffer=readback.get();
-    dst.layout.bytesPerRow=pitch;
-    dst.layout.rowsPerImage=height;
+    dst.layout.rowLength=pitch/4;
+    dst.layout.imageHeight=height;
     at1VkEncoderCopyTextureToBuffer(encoder.get(),&src,&dst,&td.size);
     auto commands=own<at1VkCommandBufferRelease>(at1VkEncoderFinish(encoder.get()));
     fixture::check(bool(commands),"finish HUD frame");
@@ -551,7 +551,7 @@ int main(int argc,char **argv) {
         if (mode=="--loss-on-idle" || mode=="--loss-on-resize") {
             fixture::check(lost_callback.callback,"renderer omitted its device loss callback");
             std::thread driver([] {
-                lost_callback.callback(g_device,{"fixture driver loss",AT1_VK_STRLEN},lost_callback.userdata1);
+                lost_callback.callback(g_device,at1VkText("fixture driver loss"),lost_callback.context);
             });
             driver.join();
             if (mode=="--loss-on-idle") wait_idle();
@@ -560,13 +560,13 @@ int main(int argc,char **argv) {
         }
 
         verify_suspended_present();
-        for (int i=0; i<6; ++i) note_acquire(At1VkSurfaceGetCurrentTextureStatus_Timeout,1000.0);
+        for (int i=0; i<6; ++i) note_acquire(At1VkAcquireResult_Timeout,1000.0);
         fixture::check(!surface_recovery_pending(),"a busy drawable must retain its swapchain");
-        note_acquire(At1VkSurfaceGetCurrentTextureStatus_Outdated,0.0);
-        fixture::check(g_surface_recovery.exchange(SurfaceRecovery::none)==SurfaceRecovery::swapchain,
+        note_acquire(At1VkAcquireResult_Outdated,0.0);
+        fixture::check(g_surface_control.take()==SurfaceRecovery::swapchain,
                        "an outdated drawable must request a new swapchain");
-        note_acquire(At1VkSurfaceGetCurrentTextureStatus_Lost,0.0);
-        fixture::check(g_surface_recovery.exchange(SurfaceRecovery::none)==SurfaceRecovery::surface,
+        note_acquire(At1VkAcquireResult_Lost,0.0);
+        fixture::check(g_surface_control.take()==SurfaceRecovery::surface,
                        "a lost native surface must request replacement");
 
         g_surface_width=width;g_surface_height=height;
@@ -574,7 +574,7 @@ int main(int argc,char **argv) {
         fixture::check(select_surface_programs(),"prepare window compositor");
         auto first_window=g_programs->window;
         auto window_layout=g_window_layout;
-        auto info=AT1_VK_DEVICE_INFO_INIT;
+        auto info=At1VkDeviceInfo{};
         fixture::check(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"read GPU adapter");
         const std::filesystem::path directory=argv[1];
         std::ofstream(directory/"adapter.txt").write(info.device.data,info.device.length);

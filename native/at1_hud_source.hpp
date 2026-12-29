@@ -127,7 +127,7 @@ inline FrameRoster seal_roster(std::uint64_t frame) {
 }
 inline bool valid(const TextureSource &source) noexcept {
     if(!source || (source.surface && (source.image || source.palette)) ||
-       !source.image.valid() || !source.palette.image.valid() || source.image.part)return false;
+       !valid_image_source(source.image) || !valid_image_source(source.palette.image) || source.image.part)return false;
     if(source.palette && (source.palette.image.part!=1 || source.palette.first>=512 ||
        (source.palette.count!=16 && source.palette.count!=256) ||
        source.palette.row>1023 || source.palette.column>1008 ||

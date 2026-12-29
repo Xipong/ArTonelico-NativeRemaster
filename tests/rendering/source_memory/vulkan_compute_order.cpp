@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 
-At1VkStringView text(const char *s) { return {s, std::strlen(s)}; }
+At1VkText text(const char *s) { return {s, std::strlen(s)}; }
 
 int main(int argc, char **argv) {
     if (argc != 2 && argc != 3) return 2;
@@ -16,34 +16,34 @@ int main(int argc, char **argv) {
     const bool debug = grouped && std::strcmp(argv[2], "debug") == 0;
     if (argc == 3 && !grouped) return 2;
 
-    auto instance_desc = AT1_VK_INSTANCE_DESCRIPTOR_INIT;
+    auto instance_desc = At1VkInstanceDescriptor{};
 
     auto instance = at1VkCreateInstance(&instance_desc);
 
     At1VkDevice device{};
-    auto device_desc = AT1_VK_DEVICE_DESCRIPTOR_INIT;
+    auto device_desc = At1VkDeviceDescriptor{};
     device_desc.preference = software ? At1VkDevicePreference_Software : At1VkDevicePreference_HighPerformance;
     device_desc.uncapturedErrorCallbackInfo.callback =
-        [](At1VkDevice , At1VkErrorType, At1VkStringView message, void *) {
+        [](At1VkDevice , At1VkErrorType, At1VkText message, void *) {
             std::fprintf(stderr, "%.*s\n", int(message.length), message.data);
             std::abort();
         };
     device = at1VkCreateDevice(instance, &device_desc);
     if (!device) return 5;
-    auto info = AT1_VK_DEVICE_INFO_INIT;
+    auto info = At1VkDeviceInfo{};
     if (at1VkDeviceGetInfo(device, &info) != At1VkStatus_Success ||
         (!software && info.deviceType == At1VkDeviceType_CPU)) return 4;
     std::fprintf(stderr, "%.*s\n", int(info.device.length), info.device.data);
 
     auto shader = at1VkLoadShaderProgram(device, grouped ? At1VkShaderProgram_FixtureComputeGrouped : At1VkShaderProgram_FixtureComputeStep);
-    auto pipeline_desc = AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+    auto pipeline_desc = At1VkComputePipelineDescriptor{};
     pipeline_desc.compute.module = shader;
     pipeline_desc.compute.entryPoint = text("step");
     At1VkDescriptorSetLayout layout{};
     At1VkPipelineLayout pipeline_layout{};
     {
-        std::array entries{AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,
-                           AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
+        std::array entries{At1VkDescriptorSetLayoutEntry{}, At1VkDescriptorSetLayoutEntry{},
+                           At1VkDescriptorSetLayoutEntry{}};
         const At1VkDescriptorType types[] = {At1VkDescriptor_StorageBuffer,
             At1VkDescriptor_StorageBuffer, At1VkDescriptor_UniformBuffer};
         for (unsigned i = 0; i < entries.size(); ++i) {
@@ -52,11 +52,11 @@ int main(int argc, char **argv) {
             entries[i].type = types[i];
         }
         if (grouped) entries[2].type = At1VkDescriptor_DynamicUniformBuffer;
-        auto desc = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+        auto desc = At1VkDescriptorSetLayoutDescriptor{};
         desc.entryCount = grouped ? entries.size() : 2;
         desc.entries = entries.data();
         layout = at1VkDeviceCreateDescriptorSetLayout(device, &desc);
-        auto pld = AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+        auto pld = At1VkPipelineLayoutDescriptor{};
         pld.descriptorSetLayoutCount = 1;
         pld.descriptorSetLayouts = &layout;
         pipeline_layout = at1VkDeviceCreatePipelineLayout(device, &pld);
@@ -71,18 +71,18 @@ int main(int argc, char **argv) {
     constexpr unsigned words = 4096, steps = 82, checkpoint = 40;
     constexpr std::uint64_t data_bytes = words * 4;
     constexpr std::uint32_t stride = 256;
-    auto buffer_desc = AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    auto buffer_desc = At1VkBufferDescriptor{};
     buffer_desc.size = words * 4;
-    buffer_desc.usage = At1VkBufferUsage_Storage | At1VkBufferUsage_CopyDst | At1VkBufferUsage_CopySrc;
+    buffer_desc.usage = At1VkBufferUsage_Storage | At1VkBufferUsage_TransferDst | At1VkBufferUsage_TransferSrc;
     std::array buffers{at1VkDeviceCreateBuffer(device, &buffer_desc), at1VkDeviceCreateBuffer(device, &buffer_desc)};
-    buffer_desc.usage = At1VkBufferUsage_CopyDst;
+    buffer_desc.usage = At1VkBufferUsage_TransferDst;
     buffer_desc.memory = At1VkMemory_Readback;
     buffer_desc.size = grouped ? 2 * data_bytes : data_bytes;
     auto readback = at1VkDeviceCreateBuffer(device, &buffer_desc);
     const auto readback_bytes = buffer_desc.size;
     At1VkBuffer params{};
     if (grouped) {
-        buffer_desc.usage = At1VkBufferUsage_Uniform | At1VkBufferUsage_CopyDst;
+        buffer_desc.usage = At1VkBufferUsage_Uniform | At1VkBufferUsage_TransferDst;
         buffer_desc.memory = At1VkMemory_Device;
         buffer_desc.size = 2 * stride;
         params = at1VkDeviceCreateBuffer(device, &buffer_desc);
@@ -92,8 +92,8 @@ int main(int argc, char **argv) {
     }
     std::array<At1VkDescriptorSet, 2> groups{};
     for (unsigned i = 0; i < 2; ++i) {
-        std::array entries{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,
-                           AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+        std::array entries{At1VkDescriptorSetEntry{}, At1VkDescriptorSetEntry{},
+                           At1VkDescriptorSetEntry{}};
         for (unsigned j = 0; j < 2; ++j) {
             entries[j].binding = j;
             entries[j].buffer = buffers[i ^ j];
@@ -104,7 +104,7 @@ int main(int argc, char **argv) {
             entries[2].buffer = params;
             entries[2].size = 4;
         }
-        auto desc = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        auto desc = At1VkDescriptorSetDescriptor{};
         desc.layout = layout;
         desc.entryCount = grouped ? 3 : 2;
         desc.entries = entries.data();

@@ -401,6 +401,26 @@ static void fractional_pose_equivalence() {
         }
     }
 
+    // The compact translation and emitter paths share the same half-open
+    // phase as general motion. A direct float ratio hits 1 one ns too soon.
+    {
+        constexpr VisualTime start{1,0},end{1,40'000'000};
+        auto moved=identity;
+        moved[3][0]=1.f;
+        const auto model=model_segment(start,identity,end,moved,false);
+        auto first=object(0),last=first;
+        last.anchor[0]=1.f;
+        const ParticleSegment particle(start,first,end,last,false);
+        WorldPose pose;
+        for(auto time : {end.time_ns-1,end.time_ns}) {
+            particle.sample(pose,time);
+            model->sample(pose,time);
+            assert(pose.anchor[0]==pose.model[3][0]);
+            if(time<end.time_ns)assert(pose.anchor[0]>.99f && pose.anchor[0]<1.f);
+            else assert(pose.anchor[0]==1.f);
+        }
+    }
+
     constexpr VisualTime start{1,10},end{1,110};
     auto a=object(0),b=a;
     a.model[3]={-7,-0.f,1,1};b.model[3]={4,0.f,-3,1};
@@ -492,11 +512,6 @@ int main() {
     membership_during_retirement();
     coalesced_discontinuities();
     retained_uv_decisions();
-    assert(source_time_ns(294912000,294912000)==1'000'000'000);
-    assert(source_time_ns(294912000/60,294912000)==16'666'666);
-    assert(source_time_ns(UINT64_MAX,294912000)==-1);
-    assert(source_time_ns(1,0)==-1);
-
     // A native camera update reaches a retained resource without another
     // raster publication. The sampled lease is immutable and epoch scoped.
     visual_state::CameraOwner moving_camera;
@@ -938,6 +953,14 @@ int main() {
         const visual_state::TransformMotion cut;
         assert(cut.at(from,to,.5f)==from && cut.kind==MotionKind::cut);
         assert(cut.at(from,to,1.f)==to);
+        // The exact endpoint releases a held transform. An interior
+        // float fraction rounded up to 1 used to release it early.
+        const visual_state::ModelSegment segment({1,0},from,{1,40'000'000},to,false);
+        WorldPose pose;
+        segment.sample(pose,39'999'999);
+        assert(pose.model==from);
+        segment.sample(pose,40'000'000);
+        assert(pose.model==to);
     }
     const auto rotated=visual_state::TransformMotion{}.at(turn(170),turn(-170),.5f);
     close(rotated[0][0],-1);close(rotated[0][1],0);

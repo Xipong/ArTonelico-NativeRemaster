@@ -13,7 +13,7 @@ from urllib.parse import unquote
 ROOT = Path(__file__).resolve().parents[1]
 EXTERNAL = re.compile(r'[a-zA-Z][\w+.-]*:|//')
 LINK = re.compile(r'\]\(([^\s)]+)(?:\s+["\'][^)]*)?\)')
-SCRIPT = re.compile(r'\b(?:tools|tests)/[A-Za-z0-9_./-]+\.py\b')
+SCRIPT = re.compile(r'\b(?:upstream/runtime/core/)?(?:tools|tests)/[A-Za-z0-9_./-]+\.py\b')
 VENDORED = frozenset(('third_party', 'third-party', 'vendor', 'external'))
 
 
@@ -73,12 +73,14 @@ def heading_anchors(text: str) -> set[str]:
 def check(root: Path) -> tuple[list[str], int, int]:
     root = root.resolve()
     files = repository_files(root)
+    core = root / 'upstream/runtime/core'
     anchors = {}
     errors, links, commands = [], 0, 0
     for path in sorted(files):
         rel = path.relative_to(root).as_posix()
         if path.suffix != '.md' or VENDORED.intersection(path.relative_to(root).parts) or not path.is_file():
             continue
+        command_root = core if path.is_relative_to(core) else root
         for number, line, fence in markdown_lines(path.read_text(encoding='utf-8')):
             if fence is None:
                 for match in LINK.finditer(line):
@@ -109,7 +111,7 @@ def check(root: Path) -> tuple[list[str], int, int]:
                     if '...' in script:
                         continue
                     commands += 1
-                    if not (root / script).is_file():
+                    if not (command_root / script).is_file():
                         errors.append(f'{rel}:{number}: missing command script: {script}')
     return errors, links, commands
 

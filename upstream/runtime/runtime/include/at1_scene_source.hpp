@@ -19,19 +19,11 @@
 #include "at1_independent_uv.hpp"
 
 namespace ps2::scene_source {
+using Frame = SourceFrame<std::uint32_t>;
+
 // Written and read only by the EE owner. Immutable publications carry a copy
 // to the renderer; restoring the guest starts a new presentation epoch.
 inline std::uint64_t visual_epoch{1};
-
-// Published by the EE after the source's ordered world work. Presentation may
-// choose, repeat, or retire images of this source without changing its time.
-struct Frame {
-    std::uint32_t token{};
-    std::uint32_t epoch{};
-    std::int64_t time_ns{-1};
-    std::int64_t host_time_ns{};
-    std::int64_t period_ns{16'666'667};
-};
 
 // Authored clips and hierarchies own evaluation. A render sample cannot read
 // mutable guest RAM or advance the gameplay animation cursor.

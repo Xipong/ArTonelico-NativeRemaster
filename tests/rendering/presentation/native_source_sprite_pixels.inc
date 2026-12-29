@@ -567,7 +567,7 @@ static void retained_sprite_damage_pixels() {
         const auto painted=publication();
         need(painted && painted->source_pixels_current,"an observed Screen presents its immutable source pixels");
         const vulkan_test::Readback buffer(g_device,width*height*4);
-        copy_to_buffer(enc,painted->target->color(),buffer.get(),{width,height,1},{0,width*4,height});
+        copy_to_buffer(enc,painted->target->color(),buffer.get(),{width,height,1},{0,width,height});
         const auto producing=submit_replay(enc,"submit observed Screen source");hw::scene_submitted();
         std::array<unsigned,width*height> physical;
         need(buffer.read(sizeof physical,physical.data(),producing) &&
@@ -731,13 +731,13 @@ static void retained_sprite_damage_pixels() {
         captured.events=std::make_shared<OwnedScene::CanvasEvents>(OwnedScene::CanvasEvents{{0,captured.ink,captured.bounds}});
         return captured;
     };
-    const auto near=capture_ink(19,12,1),moved=capture_ink(25,12,1),far=capture_ink(52,20,2);
+    const auto near_ink=capture_ink(19,12,1),moved=capture_ink(25,12,1),far_ink=capture_ink(52,20,2);
     {
         // A 4:3 crop can reject the entire opening Qmap. Canvas is then
         // the first real writer, with a later Screen draw still needing R32.
         const auto stack=[&] {
             auto scene=make_scene(15,{},{},true);
-            scene->actions.front()=far;
+            scene->actions.front()=far_ink;
             return scene;
         };
         auto plain=stack(),cropped=stack();
@@ -768,11 +768,11 @@ static void retained_sprite_damage_pixels() {
     const auto with_canvas=[&](int x,const OwnedScene::Canvas &caption) {
         auto scene=feedback(x);
         scene->actions.insert(scene->actions.begin()+2,caption); // between the moving sprite and the fractional foreground
-        scene->actions.emplace_back(far);
+        scene->actions.emplace_back(far_ink);
         return scene;
     };
     {
-        auto source=with_canvas(15,near);
+        auto source=with_canvas(15,near_ink);
         source->continuity=LV.motion_epoch;
         const auto full=paint(*source,nullptr,false,1);
         for (auto &action:source->actions)
@@ -795,7 +795,7 @@ static void retained_sprite_damage_pixels() {
              "later selection cannot retime a previously authored tape");
     }
     {
-        auto source=with_canvas(15,near);
+        auto source=with_canvas(15,near_ink);
         source->continuity=LV.motion_epoch;
         // The physical tape has an authored canvas, before the live roster
         // installs its visibility event. Hold the first publication across promotion.
@@ -869,7 +869,7 @@ static void retained_sprite_damage_pixels() {
         need(paint(replacement,nullptr,false,*physical->fixed_sample_ns)==clean,
              "a fixed bank with no authored Canvas never imports live roster ink");
     }
-    auto a=with_canvas(8,near), b=with_canvas(15,near), c=with_canvas(15,moved);
+    auto a=with_canvas(8,near_ink), b=with_canvas(15,near_ink), c=with_canvas(15,moved);
     auto toggle=moved;
     toggle.events=std::make_shared<OwnedScene::CanvasEvents>(OwnedScene::CanvasEvents{
         {0,moved.ink,moved.bounds},{2,{},{}},{3,moved.ink,moved.bounds}});
@@ -932,7 +932,7 @@ static void retained_sprite_damage_pixels() {
     check_change(*c,*timed,1,2,{25,12,8,8});
     check_change(*timed,*timed,2,3,{25,12,8,8});
     const auto edge=capture_ink(26,18,3);
-    auto chain_a=with_canvas(8,near),chain_b=with_canvas(15,near);
+    auto chain_a=with_canvas(8,near_ink),chain_b=with_canvas(15,near_ink);
     for (const auto &scene:{chain_a,chain_b})scene->actions.insert(scene->actions.begin()+1,edge);
     // The later label overlaps this patch. The earlier label lies beyond it.
     check_change(*chain_a,*chain_b,1,1,{7,7,17,10});
@@ -1222,8 +1222,8 @@ void native_source_sprite_pixels() {
                 const vulkan_test::Readback buffer(g_device,512);
                 hw::scene_export_depth(encoder,bank);
                 for(unsigned plane=0;plane<2;++plane) {
-                    copy_to_buffer(encoder,plane ? surface.depth : surface.integer,buffer.get(),{1,1,1},{plane*256u,256,1},
-                        plane ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined,{8,8,0});
+                    copy_to_buffer(encoder,plane ? surface.depth : surface.integer,buffer.get(),{1,1,1},{plane*256u,64,1},
+                        plane ? At1VkImageAspect_Depth : At1VkImageAspect_Auto,{8,8});
                 }
                 const auto producing=submit_replay(encoder,"submit flat sprite depth read");
                 std::array<unsigned,65> words{};

@@ -14,6 +14,7 @@ import sys
 import unittest
 
 import test_native_ui_text as shared
+from native_fixture_build import runtime_core
 import compile_campaign_targets as campaign
 from game_source_bindings import ElfImage
 
@@ -125,7 +126,7 @@ class PromptTests(unittest.TestCase):
         hashes={p:hashlib.sha256((project/p).read_bytes()).hexdigest() for p in modules}
         exe=out/'prompt-cpu'
         args=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections','-DAT1_PROMPT_SOURCE_WITNESS',
-              '-I',project/'native','-I',shared.RUNTIME,'-I',staged,project/'tests/native_input_prompts_test.cpp',
+              '-I',project/'native','-I',shared.RUNTIME,'-I',staged, '-I', runtime_core()/'runtime/include',project/'tests/native_input_prompts_test.cpp',
               *shared.ui_text_sources(project),
               project/'native/at1_font_raster.cpp',project/'native/at1_name_text.cpp',project/'native/at1_story_controls.cpp',
               project/'native/at1_input_prompts.cpp',slices,'-Wl,--gc-sections','-o',exe]

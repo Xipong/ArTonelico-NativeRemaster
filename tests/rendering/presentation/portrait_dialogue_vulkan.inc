@@ -142,7 +142,7 @@ void battle_party_pixels() {
                 need(target && publication->scene->record_at(time,encoder,*target),"render the published party scene");
                 source=target->color();
             }
-            copy_to_buffer(encoder,source,buffer.get(),{width,height,1},{0,pitch,height});
+            copy_to_buffer(encoder,source,buffer.get(),{width,height,1},{0,pitch/4,height});
             const auto producing=submit_replay(encoder,"copy battle party color");
             if (publication) publication->scene->recording_submitted(*target);
             std::vector<unsigned> pixels(pitch/4*height);
@@ -499,7 +499,7 @@ void retained_pointer_geometry_pixels() {
         const auto y=136u*height/448;
         const vulkan_test::Readback read(g_device,256);
         const auto encoder=at1VkBeginEncoding(g_device);
-        copy_to_buffer(encoder,sealed.color,read.get(),{1,1,1},{0,256,1},At1VkTextureAspect_Undefined,{x,y,0});
+        copy_to_buffer(encoder,sealed.color,read.get(),{1,1,1},{0,64,1},At1VkImageAspect_Auto,{x,y});
         const auto commands=at1VkEncoderFinish(encoder);
         at1VkEncoderRelease(encoder);
         const auto producing=at1VkSubmit(g_device,1,&commands);at1VkCommandBufferRelease(commands);
@@ -718,7 +718,7 @@ void scheduled_pointer_geometry_pixels(bool wide=false) {
     const auto check_pixels=[&] {
         std::vector<unsigned> rgba;
         need(scheduled_drawable && read_native_surface_pixels(scheduled_drawable,unsigned(width),unsigned(height),
-            At1VkTextureAspect_All,rgba),"read completed drawable");
+            At1VkImageAspect_Auto,rgba),"read completed drawable");
         need((rgba[click_y*width+click_x]&0xffffffu)==fill &&
             (rgba[40*width+width/2]&0xffffffu)==background,"actual drawable does not contain authored pointer sprite");
     };
@@ -766,19 +766,19 @@ void scheduled_pointer_geometry_pixels(bool wide=false) {
     // precede SDL's visibility event or never produce a resize.
     const auto visible=acks.back().geometry;
     const auto ack_count=acks.size();
-    for (const auto status:{At1VkSurfaceGetCurrentTextureStatus_Timeout,
-                            At1VkSurfaceGetCurrentTextureStatus_Occluded}) {
+    for (const auto status:{At1VkAcquireResult_Timeout,
+                            At1VkAcquireResult_Occluded}) {
         scheduled_acquire_status.store(status);
         need(present_scheduled_picture(false)==PictureAdmission::pending,"start asynchronous acquisition");
         surface_worker->wait();
         need(present_scheduled_picture(false)==PictureAdmission::rejected && acks.size()==ack_count,
              "acquisition failure must not invent a source ACK");
-        const bool still_visible=status==At1VkSurfaceGetCurrentTextureStatus_Timeout;
+        const bool still_visible=status==At1VkAcquireResult_Timeout;
         need(input.image_current(visible)==still_visible && input.displayed_source()==(still_visible ? first+4 : 0),
              "host input must track actual visibility across WSI stalls");
         click(first+4,78,still_visible,first+4);
     }
-    scheduled_acquire_status.store(At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal);
+    scheduled_acquire_status.store(At1VkAcquireResult_Ready);
     draw(first+5,true);publish(first+5);present();accept(first+5,first+5,79);
     stop_presentation();
     input.clear();input.reset_scene_timeline(0);

@@ -151,6 +151,7 @@ void vblank(bool){std::abort();}
 namespace sio2 {
 bool card_differs(std::span<const std::uint8_t>) {return false;}
 void flush_cards(){std::abort();}
+bool flush_cards_now(bool){return true;}
 }
 }
 }

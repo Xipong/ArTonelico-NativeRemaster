@@ -1,5 +1,7 @@
 #include "native_surface_resample.hpp"
+#include "at1_backdrop_layout.hpp"
 #include "native_texture_cache.hpp"
+#include "at1_hd_textures.hpp"
 #include <at1/vulkan.h>
 #include <array>
 #include <atomic>
@@ -22,9 +24,9 @@ struct Context {
     Context() {
         assert(instance);
 
-        auto descriptor=AT1_VK_DEVICE_DESCRIPTOR_INIT;
-        descriptor.uncapturedErrorCallbackInfo.userdata1=&errors;
-        descriptor.uncapturedErrorCallbackInfo.callback=[](At1VkDevice ,At1VkErrorType,At1VkStringView text,void *owner) {
+        auto descriptor=At1VkDeviceDescriptor{};
+        descriptor.uncapturedErrorCallbackInfo.context=&errors;
+        descriptor.uncapturedErrorCallbackInfo.callback=[](At1VkDevice ,At1VkErrorType,At1VkText text,void *owner) {
             ++*static_cast<std::atomic_uint *>(owner);std::cerr.write(text.data,text.length)<<'\n';
         };
         device=at1VkCreateDevice(instance,&descriptor);assert(device);
@@ -39,11 +41,11 @@ struct Target {
     std::array<At1VkTexture,3> textures{};
     std::array<At1VkTexture,3> views{};
     explicit Target(At1VkDevice device,unsigned w=width,unsigned h=height) {
-        constexpr std::array formats{At1VkTextureFormat_RGBA8Unorm,At1VkTextureFormat_R32Uint,At1VkTextureFormat_Depth32Float};
-        auto descriptor=AT1_VK_TEXTURE_DESCRIPTOR_INIT;descriptor.size={w,h,1};
+        constexpr std::array formats{At1VkTextureFormat_RGBA8Unorm,At1VkTextureFormat_R32Uint,At1VkTextureFormat_D32Float};
+        auto descriptor=At1VkTextureDescriptor{};descriptor.size={w,h,1};
         for(unsigned i=0;i<3;++i) {
             descriptor.usage=(i==2 ? At1VkTextureUsage_DepthStencilAttachment : At1VkTextureUsage_ColorAttachment) |
-                At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding;
+                At1VkTextureUsage_TransferSrc|At1VkTextureUsage_TransferDst|At1VkTextureUsage_Sampled;
             descriptor.format=formats[i];textures[i]=at1VkDeviceCreateTexture(device,&descriptor);assert(textures[i]);
             views[i]=at1VkTextureAddRef(textures[i]);assert(views[i]);
         }
@@ -62,15 +64,15 @@ struct SurfaceReadback {
     static constexpr unsigned pitch=(w*4+255)&~255u,plane=pitch*h;
     At1VkBuffer buffer{};
     explicit SurfaceReadback(Context &context,const Target &target,At1VkEncoder encoder) {
-        auto descriptor=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-        descriptor.size=3*plane;descriptor.usage=At1VkBufferUsage_CopyDst;descriptor.memory=At1VkMemory_Readback;
+        auto descriptor=At1VkBufferDescriptor{};
+        descriptor.size=3*plane;descriptor.usage=At1VkBufferUsage_TransferDst;descriptor.memory=At1VkMemory_Readback;
         buffer=at1VkDeviceCreateBuffer(context.device,&descriptor);assert(buffer);
-        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
-        to.buffer=buffer;to.layout.bytesPerRow=pitch;to.layout.rowsPerImage=h;
-        constexpr At1VkExtent3D size{w,h,1};
+        auto from=At1VkImageSlice{};
+        auto to=At1VkBufferSlice{};
+        to.buffer=buffer;to.layout.rowLength=pitch/4;to.layout.imageHeight=h;
+        constexpr At1VkImageSize size{w,h,1};
         for(unsigned i=0;i<3;++i) {
-            from.texture=target.textures[i];from.aspect=i==2?At1VkTextureAspect_DepthOnly:At1VkTextureAspect_All;
+            from.texture=target.textures[i];from.aspect=i==2?At1VkImageAspect_Depth:At1VkImageAspect_Auto;
             to.layout.offset=i*plane;at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
         }
     }
@@ -192,7 +194,7 @@ int main() {
     Context context;
     Target centered(context.device),full(context.device),surround(context.device);
     Target scene(context.device),fading(context.device);
-    hw::SurfaceResampler surfaces;
+    hw::SurfaceResampler surfaces{::at1::backdrop::surround_fade,::at1::backdrop::surround_color};
     surfaces.prepare(context.device);
     Pixels before;
     for(unsigned i=0;i<width*height;++i) {

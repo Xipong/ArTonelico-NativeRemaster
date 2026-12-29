@@ -5,40 +5,30 @@ from gpu_overlay import GPU_OWNERS, observe_gpu
 
 HOST = Path('upstream/runtime/host')
 HEADER = HOST / 'retail_workload_clock.hpp'
-PACING = HOST / 'window/pacing.cpp'
-AUDIO = HOST / 'window/audio.cpp'
+CMAKE = HOST.parent / 'CMakeLists.txt'
+DESKTOP = HOST.parent / 'core/cmake/desktop.cmake'
+AUDIO_SOURCE = '"${PS2_RUNTIME_ROOT}/host/window/audio.cpp"'
 PRESENTATION = HOST / 'window/presentation.cpp'
-WINDOW_OWNERS = (PACING, AUDIO, PRESENTATION)
-OWNERS = (*GPU_OWNERS, *WINDOW_OWNERS)
+OWNERS = (*GPU_OWNERS, CMAKE, PRESENTATION)
 
 
 def observe_window(edit):
-    wait = 'void wait_until(std::uint64_t target, std::uint64_t frequency) {'
-    edit(PACING, wait, wait + '\n    ::at1::workload_clock::LimiterWait measured_wait;')
-    edit(PACING, 'g_pipe->frame(started);',
-         "::at1::workload_clock::audio().event('F',0,started,nullptr,"
-         "[](double stamp){g_pipe->frame(stamp);});")
-    edit(PACING, 'g_pipe->note_wait(finished - started);',
-         "::at1::workload_clock::audio().event('W', 0, finished - started, nullptr, "
-         "[](double duration){g_pipe->note_wait(duration);});")
-
-    edit(AUDIO, 'g_pipe->push(samples, frames, now);',
-         "::at1::workload_clock::audio().event('P',unsigned(frames),now,nullptr,"
-         "[&](double stamp){g_pipe->push(samples, frames, stamp);},samples);")
-    callback = 'g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, audio_seconds(), mix_beep);'
-    edit(AUDIO, callback, """::at1::workload_clock::audio().event('C',unsigned(length),audio_seconds(),stream,[&](double stamp){
-        g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, stamp, mix_beep);
-    });""")
-    edit(AUDIO, 'void finish_audio() {\n    stop_audio_output();', '''void finish_audio() {
-    ::at1::workload_clock::audio().before_close();
-    stop_audio_output();
-    ::at1::workload_clock::audio().finish();''')
+    # Observe the real limiter around the call, leaving its deadline intact.
+    edit(PRESENTATION, 'frame.post(ps2::post_present, tracing);', """frame.post(ps2::post_present, tracing, [](std::uint64_t target, std::uint64_t frequency) {
+            ::at1::workload_clock::LimiterWait measured_wait;
+            host_window::wait_until(target, frequency);
+        });""")
+    # Instrument the actual audio owner without modifying the pinned runtime.
+    window = '    ps2_add_desktop('
+    edit(CMAKE, window,
+         f'    set_property(SOURCE {AUDIO_SOURCE} APPEND PROPERTY COMPILE_DEFINITIONS\n'
+         '        [[PS2_AUDIO_OBSERVER_HEADER="retail_workload_clock.hpp"]])\n' + window)
 
     # The render owner can still replay paced images after the EE exits.
-    close = '    if (!write_closing_native_snapshot() && result == 0) result = 1;'
-    edit(PRESENTATION, close, '    std::fprintf(stderr, "[workload-cost] limiter_cpu_ns=%llu\\n",\n'
-         '                 ::at1::workload_clock::limiter_cpu_ns.load());\n' + close)
-    drain = 'const bool drain_diagnostic_sources = want_native_snapshot || want_present_capture ||'
+    close = '    static void stop_output() {\n'
+    edit(PRESENTATION, close, close + '        std::fprintf(stderr, "[workload-cost] limiter_cpu_ns=%llu\\n",\n'
+         '                     ::at1::workload_clock::limiter_cpu_ns.load());\n')
+    drain = 'drain_diagnostic_sources = want_native_snapshot || want_present_capture ||'
     edit(PRESENTATION, drain, drain.replace('= ', '= ::at1::workload_clock::images().active || '))
 
 
@@ -51,10 +41,17 @@ def install(tree, software):
             raise ValueError(f'Unsupported owner {path}: expected one occurrence of {before!r}')
         sources[path] = source.replace(before, after)
 
+    desktop = (tree / DESKTOP).read_text()
+    window = desktop.partition('set(window_sources')[2].partition(')')[0]
+    if window.count(AUDIO_SOURCE) != 1:
+        raise ValueError(f'Unsupported owner {DESKTOP}: expected a single TwinPulse audio source')
+
     observe_gpu(edit, software)
     observe_window(edit)
-    for path in WINDOW_OWNERS:
-        sources[path] = '#include "../retail_workload_clock.hpp"\n' + sources[path]
+    # SDL must declare the platform intrinsics before the CPU feature macros
+    # from the observer's digest implementation.
+    host = '#include "window/presentation.inl"'
+    edit(PRESENTATION, host, host + '\n#include "../retail_workload_clock.hpp"')
     with (tree / HEADER).open('xb') as target:
         target.write(Path(__file__).with_name('clock.hpp').read_bytes())
     for path, content in sources.items():

@@ -1,6 +1,5 @@
 #include "../fixtures/ram_probe.hpp"
 #include "at1_card_service.hpp"
-#include "at1_native_controller.hpp"
 #include "iop/sio2.hpp"
 #include "iop/iop_hw.hpp"
 #include "ps2/memory.hpp"
@@ -78,12 +77,10 @@ void serial_mode_query() {
         state::Reader saved(partial.out.data(), partial.out.size());
         device::state(saved);
         saved.require_end();
-        at1_native_controller::publish(0, {.connected = true});
         device::write(data, selector);
         for (auto byte : {0xffu, 0x41u, 0x5au, 0u, 0u, 0u, selector ? 7u : 4u, 0u, 0u})
             assert(device::read(reply) == byte);
     }
-    at1_native_controller::neutralize_ports();
     device::reset();
 }
 

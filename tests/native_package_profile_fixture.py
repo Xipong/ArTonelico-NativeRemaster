@@ -74,7 +74,6 @@ def install(test, port, project, put, json_put):
                  'host/main.cpp', 'host/music_capture_file.hpp'):
         if name != 'CMakeLists.txt':
             put(test.runtime, name, (runtime / name).read_bytes())
-    put(test.runtime, 'runtime/src/kernel.cpp', '// invented setter boundary; not executed\n')
     put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory boundary\n')
     put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n' +
         '\n'.join(sorted({n for n in (*inventory.RUNTIME_MODULES, *build.ADX_SOURCES)

@@ -132,8 +132,8 @@ int main(int argc, char **argv) {
                                "MODULES/FIXTURE.IRX;1/junk", "system/MODULES/FIXTURE.IRX", "_disc/gap-0.bin", "boot.elf"})
         assert(!disc::find(invalid));
 
-    ps2::sif::read_reboot_image("cdrom0:\\modules/IOPRP300.IMG;1");
-    assert(std::string_view(ps2::sif::g_loadfile_version, 4) == (retail ? "3000" : "3123"));
+    const auto modules = ps2::sif::read_reboot_image("cdrom0:\\modules/IOPRP300.IMG;1");
+    assert(modules && std::string_view(modules->loadfile.data(), 4) == (retail ? "3000" : "3123"));
 
     const auto stream = [&](const char *guest, const char *host) {
         const auto part = root / host;

@@ -13,10 +13,25 @@ namespace ps2::at1_room_qmap {
 // Type 29 owns both the order and the actual placements. The original slot
 // address is only the cursor shared with the remaining ordered source authors.
 struct Tile {
-    unsigned kind{},base_fog{},alternate_fog{};
+    unsigned kind{},base_fog{},alternate_fog{},light_flags{};
     bool alternate{};
 
     [[nodiscard]] unsigned fog() const noexcept {return alternate ? alternate_fog : base_fog;}
+
+    // The full-size writers leave their light selection in the source
+    // mesh. Compact writers only consume their authored selection.
+    void clear_light() const {
+        if(!light_flags)return;
+        const auto flags=ld8(light_flags);
+        if(flags&1u)st8(light_flags,flags&~1u);
+    }
+
+    void select_light(std::uint8_t opacity) const {
+        const auto flags=ld8(light_flags);
+        if(!(flags&1u))st8(light_flags,flags|1u);
+        const auto alpha=light_flags+8;
+        if(ld8(alpha)!=opacity)st8(alpha,opacity);
+    }
 };
 
 struct PlacedTile : Tile {
@@ -144,8 +159,21 @@ struct Segment {
         boundaries.set(member,textures[binding].unavailable || tile.fog()>>24!=255);
     }
 
+    // Rooms can be registered before their texture table is filled.
+    // Rebuilding a room after a checkpoint must produce the same mesh.
+    static bool ordinary_texture(unsigned texture) {
+        return ld16(texture+82)==1 && ld16(texture+16)<=1 && !(ld64(texture+32)&(1ull<<55));
+    }
+
+    bool accepts(unsigned member) const {
+        const auto texture=textures[visibility->placement(member).binding].texture;
+        // The image loader at 10CBD4 skips reserved handles below seven.
+        return ordinary_texture(texture) && (texture>=at1_texture_manager::indexed_descriptor(7) ||
+            at1_texture_manager::image_ready(texture));
+    }
+
     static bool ready(unsigned texture) {
-        return at1_texture_manager::image_ready(texture) &&
+        return ordinary_texture(texture) && at1_texture_manager::image_ready(texture) &&
             (!ld16(texture+16) || (ld16(texture+304)==ld16(texture+306) &&
                                    at1_texture_manager::palette_ready(texture)));
     }
@@ -200,13 +228,16 @@ struct Segment {
         const auto binding=current.room->placement(first).binding;
         if(!current.bindings[binding]) {
             const auto texture=textures[binding].texture;
-            if(!at1_texture_manager::image_ready(texture))
+            if(!at1_texture_manager::image_ready(texture)) {
                 at1_texture_manager::ensure(c,texture,false,0,display);
+                c.budget-=19+16+7; // 10CBD4, image upload, 10CD64
+            }
             if(ld16(texture+16) &&
                (!at1_texture_manager::palette_ready(texture) || ld16(texture+304)!=ld16(texture+306))) {
                 const auto bank=ld16(texture+304);
                 at1_texture_manager::ensure(c,texture,true,bank,display);
                 st16(texture+306,bank);
+                c.budget-=14+27+6; // 10CD80, palette upload, 10CF28
             }
             refresh(edit,binding,true);
         }
@@ -299,7 +330,6 @@ inline std::optional<PlacedTile> ordinary(unsigned slot,unsigned kind,unsigned m
     const auto context=ld8(mesh+layout.handle+3);
     if(handle<5 || handle>=at1_texture_manager::count || context>1)return {};
     const auto texture=at1_texture_manager::indexed_descriptor(handle);
-    if(ld16(texture+82)!=1 || ld16(texture+16)>1 || (ld64(texture+32)&(1ull<<55)))return {};
 
     auto geometry=std::make_shared<scene_source::WorldGeometry>();
     decode(*geometry,kind,ram_access_range(mesh,layout.bytes));
@@ -314,7 +344,8 @@ inline std::optional<PlacedTile> ordinary(unsigned slot,unsigned kind,unsigned m
     tile.alternate_fog=ld32(mesh+layout.fog+4);
     // The full-size forms get a fresh light choice; the compact forms have
     // an authored selection bit and do not enter the light callback.
-    tile.alternate=kind>=2 && (ld8(mesh+layout.flags)&1u);
+    if(kind<2)tile.light_flags=mesh+layout.flags;
+    else tile.alternate=ld8(mesh+layout.flags)&1u;
     spatial.mesh={scene_source::field_qmap_resource|(std::uint64_t(kind)<<48)|mesh,lifetime,std::move(geometry)};
     spatial.instance=scene_source::field_qmap_resource|slot;
     std::memcpy(spatial.anchor.data(),ram_access_range(slot+16,sizeof spatial.anchor),sizeof spatial.anchor);

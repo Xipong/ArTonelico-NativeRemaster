@@ -23,16 +23,20 @@ def inspect(path):
             record = struct.Struct('<' + fmt)
             return record.unpack(read(record.size))
 
-        def plane(pixels):
+        def plane(pixels, *, allow_uniform=False):
             count, = fields('I')
-            if count != pixels:
+            if count != pixels and not (allow_uniform and count == 1):
                 raise ValueError(f'expected {pixels} physical texels, found {count}')
+            # Hash the original physical words, including signed zeros and
+            # NaN payloads, with at most one MiB of repeated D32 in memory.
+            chunk = min(pixels, 1 << 18)
+            repeated = memoryview(read(4) * chunk) if count != pixels else None
             digest = hashlib.sha256()
-            remaining = count * 4
+            remaining = pixels * 4
             while remaining:
-                part = read(min(remaining, 1024 * 1024))
-                digest.update(part)
-                remaining -= len(part)
+                size = min(remaining, chunk * 4)
+                digest.update(repeated[:size] if repeated is not None else read(size))
+                remaining -= size
             return digest.hexdigest()
 
         magic, version, frame, section, count = fields('8sIQ8sI')
@@ -52,7 +56,7 @@ def inspect(path):
                                  exact=exact, wide=wide, color_format=cf, depth_format=zf, depth_owner=depth,
                                  rgba8=plane(w * h))
             if depth not in depths:
-                depths[depth] = dict(width=w, height=h, r32=plane(w * h), d32=plane(w * h))
+                depths[depth] = dict(width=w, height=h, r32=plane(w * h), d32=plane(w * h, allow_uniform=True))
             if (w, h) != (depths[depth]['width'], depths[depth]['height']):
                 raise ValueError('shared depth dimensions disagree')
         if read(8) != b'end\0\0\0\0\0' or source.read(1):

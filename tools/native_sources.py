@@ -56,7 +56,7 @@ RU_NATIVE_SOURCES = native(
 RU_NATIVE_SOURCES += UI_TEXT_NATIVE_SOURCES
 
 SYSTEM_NATIVE_SOURCES = native(
-    'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_image_data.hpp', 'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp',
+    'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp',
     'at1_window_ui.hpp', 'at1_encounter_hud_carry.hpp', 'at1_pc_settings_model.hpp', 'at1_settings_types.hpp',
     'at1_source_menu_registry.hpp', 'at1_ui_owner.hpp', 'at1_field_offer.hpp',
     'at1_battle_numbers_source.hpp', 'at1_dialogue_scene.hpp', 'at1_dialogue_anchor_intent.hpp',
@@ -68,12 +68,12 @@ UI_INSTRUMENTATION_SOURCES = tuple(dict.fromkeys((
 )))
 NAME_NATIVE_SOURCES = native('at1_name_text.hpp', 'at1_name_text.cpp')
 
-TEXTURE_LABEL_NATIVE_SOURCES = native(
+_TEXTURE_LABEL_LOCAL = native(
     'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
     'at1_ui_layout_data.hpp',
     'at1_battle_names.hpp', 'at1_pc_caption_font.hpp', 'at1_battle_commands.hpp', 'at1_map_captions.hpp',
     'at1_caption_image.hpp', 'at1_result_captions.hpp', 'at1_enemy_name_captions.hpp', 'at1_item_sheet.hpp',
-    'at1_caption_outline.hpp', 'stb_truetype.h', 'at1_sha256.hpp',
+    'at1_caption_outline.hpp', 'stb_truetype.h',
     'at1_hud_source.hpp', 'at1_presented_geometry.hpp', 'at1_utf8.hpp',
 )
 
@@ -86,13 +86,54 @@ HD_RUNTIME = (
         'display/state.hpp')),
     *('core/runtime/src/render/gpu/' + name for name in (
         'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp',
-        'pcsx2_replacement_key.hpp', 'replacement_stream.hpp')),
+        'pcsx2_replacement_key.hpp', 'replacement_stream.hpp',
+        'replacement_name.hpp', 'replacement_worker.hpp', 'replacement_digest.hpp',
+        'native_image_binding.hpp', 'native_image_resources.hpp')),
     'core/runtime/src/render/at1_asset_input.hpp',
     *('core/engine/vulkan/shaders/' + name for name in (
         'raster_sampling.glsl', 'decoded_texture.glsl', 'indexed_sprite_cell.glsl', 'texture_address.glsl')),
 )
 HD_NATIVE_SOURCES = tuple(RUNTIME_PREFIX + name for name in HD_RUNTIME)
-RUNTIME_MODULES = (*HD_RUNTIME, 'runtime/include/ps2/crc32.hpp',
+_TEXTURE_LABEL_RUNTIME = (
+    'core/runtime/include/at1_image_data.hpp', 'core/runtime/include/ps2/image_source.hpp',
+    'core/runtime/include/at1_sha256.hpp', 'core/runtime/include/ps2/camera_projection.hpp',
+    'core/runtime/include/ps2/ui_coordinates.hpp', 'core/runtime/include/ps2/hud_layout.hpp',
+)
+TEXTURE_LABEL_NATIVE_SOURCES = _TEXTURE_LABEL_LOCAL + tuple(RUNTIME_PREFIX + name for name in _TEXTURE_LABEL_RUNTIME)
+RUNTIME_MODULES = (*_TEXTURE_LABEL_RUNTIME, *HD_RUNTIME, 'core/runtime/include/ps2/crc32.hpp',
+                    'core/runtime/include/ps2/video_geometry.hpp', 'core/runtime/include/ps2/window_target.hpp',
+                    'core/runtime/include/ps2/scripted_input.hpp', 'core/runtime/include/ps2/capture_tiles.hpp',
+                    'core/cmake/desktop.cmake', 'core/host/window/display_mode.hpp',
+                    'core/runtime/src/vif.hpp', 'core/runtime/src/ee/vif_port.inl',
+                    'core/runtime/include/ps2/cop2.hpp', 'core/runtime/src/ee/vu0_micro.cpp',
+                    'core/runtime/src/ee/checkpoint.inl', 'core/runtime/src/replay_input.hpp',
+                    'core/runtime/src/quick_playback.inl', 'core/runtime/src/quick_replay.inl',
+                    'core/runtime/include/ps2/gs_types.hpp', 'core/runtime/include/ps2/machine.hpp',
+                    'core/host/runner/session.hpp', 'core/host/input/key_layout.hpp', 'core/host/input/pad_layout.hpp',
+                    'core/host/input/client_viewport.hpp', 'core/host/input/shortcuts.hpp',
+                    'core/host/window/control_state.hpp', 'core/host/window/controls.hpp',
+                    'core/host/window/input_cycle.inl', 'core/host/window/key_card.inl',
+                    'core/runtime/src/ee/vu1.hpp', 'core/runtime/src/ee/vu_memory.hpp',
+                    'core/runtime/src/ee/graphics_registers.hpp',
+                    'core/runtime/src/ee/lifecycle.inl', 'core/runtime/src/ee/presentation.inl',
+                    'core/runtime/src/async_replay_record.hpp', 'core/runtime/src/replay_digest.hpp',
+                    'core/runtime/src/replay_journal.hpp', 'core/runtime/src/payload_spool.hpp',
+                    'core/runtime/include/ps2/at1_tail_trace.hpp',
+                    'core/host/window/scheduled.inl', 'core/runtime/include/ps2/scene_presentation.hpp',
+                    'core/runtime/src/render/ring_deadline.inl',
+                    'core/runtime/src/render/queue_stats.hpp',
+                    'core/runtime/src/render/ring_wait.inl', 'core/runtime/src/render/queue_wait.hpp',
+                    *('core/runtime/src/render/gpu/' + name for name in (
+                        'display_device.hpp', 'surface_compositor.hpp', 'surface_control.hpp',
+                        'surface_frame.hpp', 'surface_programs.hpp', 'surface_resize.hpp',
+                        'surface_worker.hpp', 'visual_scene_output.hpp',
+                        'native_alpha_support.hpp', 'native_depth_sync.hpp', 'native_image_views.hpp',
+                        'native_capture_readback.hpp', 'native_readback.hpp', 'checkpoint_planes.hpp',
+                        'native_pc_material.hpp', 'native_raster_shape.hpp', 'native_surface_resample.hpp',
+                        'native_rgb_binding.hpp', 'native_texture_cache.hpp', 'native_texture_opacity.hpp',
+                        'native_texture_program.hpp', 'scene_snapshot_batch.hpp',
+                    )),
+                    'core/host/window/presentation.inl', 'core/host/window/run.inl', 'core/host/window/final_frame.hpp',
                     'runtime/include/at1_authored_hud.hpp', 'runtime/include/at1_battle_hud.hpp',
                     'runtime/include/at1_caption_geometry.hpp', 'runtime/include/at1_encounter_gauge.hpp',
                     'runtime/include/at1_encounter_hud.hpp', 'runtime/include/at1_encounter_hud_assets.hpp')
@@ -143,16 +184,31 @@ SLICE_NATIVE_SOURCES = native(
 DISC_READ_NATIVE_SOURCES = ('native/at1_movie_file.cpp', 'native/at1_movie_file.hpp',
                             'native/at1_movie_read_source.hpp',
                             'native/at1_archive_io.cpp', 'native/at1_archive_io.hpp')
+IOP_KERNEL_SOURCES = (
+    'core/runtime/src/iop/kernel.cpp', 'core/runtime/src/iop/kernel.hpp',
+    'core/runtime/src/iop/iop.hpp', 'core/runtime/src/iop/kernel_events.hpp',
+    'core/runtime/src/iop/cpu_probes.hpp', 'core/runtime/src/iop/cpu.cpp',
+    'core/runtime/src/iop/libs.cpp', 'core/runtime/include/ps2/sio2_ports.hpp',
+)
+INSTALLED_DISC_SOURCES = (
+    'core/runtime/include/ps2/disc_access.hpp', 'core/runtime/include/ps2/installed_disc.hpp',
+    'core/runtime/src/disc/boot_config.hpp',
+    'core/runtime/src/disc/installed.inl', 'core/runtime/src/disc/transfer.hpp',
+)
 DISC_READ_RUNTIME_ADAPTERS = (
+    *INSTALLED_DISC_SOURCES,
     'runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp', 'runtime/src/disc.cpp',
-    'runtime/src/iop/cdvd.cpp', 'runtime/src/iop/cdvdfsv.cpp', 'runtime/src/iop/io.hpp',
-    'runtime/src/iop/kernel.hpp', 'runtime/src/iop/kernel.cpp', 'runtime/include/ps2/state.hpp',
-    'core/runtime/src/iop/cdvd.hpp', 'core/runtime/src/iop/cdvdfsv.hpp',
+    'core/runtime/src/iop/cdvd.cpp', 'core/runtime/src/iop/cdvdfsv.cpp', 'core/runtime/src/iop/io.hpp',
+    *IOP_KERNEL_SOURCES, 'runtime/include/ps2/state.hpp',
+    'core/runtime/src/iop/cdvd.hpp', 'core/runtime/src/iop/cdvd_installed.hpp',
+    'runtime/src/iop/cdvd_media.hpp', 'runtime/src/iop/io_media.hpp',
+    'core/runtime/src/iop/cdvd_read_ahead.hpp', 'core/runtime/src/iop/file_cursor.hpp',
+    'core/runtime/src/iop/io.cpp',
     'core/runtime/src/iop/read_publication.hpp', 'core/runtime/src/iop/cpu_memory.hpp',
     'core/runtime/include/ps2/iop_event_queue.hpp', 'core/runtime/include/ps2/state_stream.hpp',
 )
 
-AUDIO_RUNTIME_ADAPTERS = ('runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp', 'runtime/include/ps2/native_lossless_game.hpp',
+AUDIO_RUNTIME_ADAPTERS = (*INSTALLED_DISC_SOURCES, 'runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp', 'runtime/include/ps2/native_lossless_game.hpp',
                           'runtime/src/iop/at1_mono_audio.cpp', 'runtime/src/iop/native_adx.cpp',
                           'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_lossless_game.cpp',
                           'runtime/include/at1_sequence_source.hpp', 'core/runtime/src/iop/voice_dsp.hpp',
@@ -166,11 +222,15 @@ AUDIO_RUNTIME_ADAPTERS = ('runtime/include/ps2/disc.hpp', 'runtime/include/ps2/n
                           'runtime/src/iop/at1_sequence_time.hpp', 'runtime/src/iop/at1_sequence_voice.hpp',
                           'runtime/src/iop/at1_sequence_voices.hpp',
                           'runtime/include/at1_sound_control.hpp', 'runtime/src/iop/at1_sound_control.cpp',
-                          'runtime/src/kernel.cpp', 'runtime/src/kernel.hpp',
-                          'runtime/src/iop/kernel.cpp', 'runtime/src/iop/kernel.hpp',
-                          'runtime/src/iop/sif.cpp', 'runtime/src/iop/sif.hpp',
-                          'runtime/src/iop/spu2.cpp', 'runtime/src/iop/spu2.hpp', 'runtime/src/disc.cpp')
-ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp',
+                          'core/runtime/src/ee/kernel.cpp', 'core/runtime/src/ee/kernel.hpp',
+                          'core/runtime/src/ee/kernel_events.hpp', 'runtime/src/kernel_adapter.hpp',
+                          'runtime/src/kernel_adapter.inc', *IOP_KERNEL_SOURCES,
+                          'core/runtime/src/iop/sif_protocol.hpp',
+                          'core/runtime/src/iop/sif_rpc.inl', 'core/runtime/src/iop/sif_services.inl',
+                          'core/runtime/src/iop/spu2_state.hpp', 'runtime/src/iop/at1_spu_mixer.hpp',
+                          'core/runtime/src/iop/sif.cpp', 'core/runtime/src/iop/sif.hpp',
+                          'core/runtime/src/iop/spu2.cpp', 'core/runtime/src/iop/spu2.hpp', 'runtime/src/disc.cpp')
+ADX_SOURCES = ('core/runtime/include/ps2/audio_clock.hpp',
                *AUDIO_RUNTIME_ADAPTERS,
                'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
                'core/runtime/src/iop/native_pcm.hpp',
@@ -183,7 +243,6 @@ GAME_DATA_NATIVE_SOURCES = native(
 )
 
 HOST_SUPPORT_HEADERS = (
-    'at1_sha256.hpp',
     'at1_camera_projection.hpp',
     'at1_ui_layout_data.hpp',
     'at1_hud_layout.hpp',
@@ -199,7 +258,6 @@ HOST_SUPPORT_HEADERS = (
     'at1_resource_selection.hpp',
     'at1_font_profiles.hpp',
     'at1_input_events.hpp',
-    'at1_input_lifecycle.hpp',
     'at1_utf8.hpp',
     'at1_battle_text.hpp',
     'at1_battle_numbers.hpp',
@@ -214,7 +272,7 @@ HOST_SUPPORT_HEADERS = (
 # Each owner declares dependencies once. Overlap between owners is intentional.
 PROJECT_MODULES = tuple(dict.fromkeys((
     *TEXT_NATIVE_SOURCES, *RU_NATIVE_SOURCES, *SYSTEM_NATIVE_SOURCES, *NAME_NATIVE_SOURCES,
-    *TEXTURE_LABEL_NATIVE_SOURCES, *BATTLE_NATIVE_SOURCES, *GAME_DATA_NATIVE_SOURCES,
+    *_TEXTURE_LABEL_LOCAL, *BATTLE_NATIVE_SOURCES, *GAME_DATA_NATIVE_SOURCES,
     *SLICE_NATIVE_SOURCES, *DESKTOP_SOURCES, *native(*HOST_SUPPORT_HEADERS),
     *native('at1_widescreen.hpp', 'at1_fastboot.hpp', 'at1_save_phase_art.hpp', 'at1_fmv_subtitles.hpp',
             'at1_geometry.hpp', 'at1_scene_lists.hpp', 'at1_player_settings.hpp',

@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/capture_tiles.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -6,9 +7,11 @@
 #include <vector>
 
 namespace at1::backdrop {
-inline constexpr unsigned width=640,height=448,tile=16,band_height=32;
-inline constexpr unsigned pixel_bytes=3,tile_bytes=tile*tile*pixel_bytes,rgb_bytes=width*height*pixel_bytes;
-inline constexpr unsigned columns=width/tile,rows=height/tile,tile_count=columns*rows;
+using ps2::capture_tiles::width, ps2::capture_tiles::height, ps2::capture_tiles::tile;
+using ps2::capture_tiles::pixel_bytes, ps2::capture_tiles::tile_bytes, ps2::capture_tiles::rgb_bytes;
+using ps2::capture_tiles::columns, ps2::capture_tiles::rows, ps2::capture_tiles::tile_count;
+using ps2::capture_tiles::CaptureChart;
+using ps2::capture_tiles::band_height;
 inline constexpr unsigned band_view_width=1024;
 // Reserve the last texel for the right endpoint's half-texel phase.
 inline constexpr unsigned band_padding=(band_view_width-width)/2-1;
@@ -19,22 +22,6 @@ inline unsigned texture_width(std::uint64_t tex0) noexcept {
 }
 inline constexpr unsigned band_tiles=columns*band_height/tile;
 inline constexpr unsigned descriptor=0xadec20,display=0xade9c0;
-// The capture and every visual reader of its guest grid use these exact
-// integer texel coordinates, including sample zero at supersampled densities.
-struct CaptureChart {
-    unsigned physical_width{},physical_height{},scale{};
-    float x_scale{};
-    bool operator==(const CaptureChart &) const = default;
-    unsigned sample_x(unsigned x) const {
-        const float px=(float(x*scale)+.5f)/float(scale);
-        const float projected=x_scale*px+.5f*(1.f-x_scale)*float(width);
-        return std::min(unsigned(projected*float(physical_width)/float(width)),physical_width-1);
-    }
-    unsigned sample_y(unsigned y) const {
-        const float py=(float(y*scale)+.5f)/float(scale);
-        return std::min(unsigned(py*float(physical_height)/float(height)),physical_height-1);
-    }
-};
 inline constexpr unsigned current_offset=0x6b640,old_offset=0x183640;
 
 // Keep the first texel continuous, then use a smooth vertical light field

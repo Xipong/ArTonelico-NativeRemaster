@@ -59,10 +59,11 @@ def install(root):
     instrumented = render(source.read_text())
     # Threaded shutdown uses _Exit. Flush once the final audio block is drained.
     text = window.read_text()
-    boundary = '    finish_audio();\n'
-    if text.count(boundary) != 1 or '    std::_Exit(result);' not in text.partition(boundary)[2]:
+    # TwinPulse invokes this callback immediately after draining SDL audio.
+    boundary = '        settings.after_audio = []([[maybe_unused]] int status) {\n'
+    if text.count(boundary) != 1 or '#include "window/run.inl"' not in text.partition(boundary)[2]:
         raise ValueError('Native PLAYER shutdown anchor changed')
-    text = text.replace(boundary, boundary + '    ::at1::workload_clock::finish_native_adx_clock();\n')
+    text = text.replace(boundary, boundary + '            ::at1::workload_clock::finish_native_adx_clock();\n')
     clock = Path(__file__).with_name('source_audio_clock.hpp').read_bytes()
     with (root / SOURCE_AUDIO_HEADER).open('xb') as target:
         target.write(clock)

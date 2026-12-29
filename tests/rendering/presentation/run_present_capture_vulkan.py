@@ -33,8 +33,12 @@ def main():
              *sorted((renderer / 'display').glob('*.hpp'))]
     files += sorted((CORE / 'engine/vulkan/shaders').glob('blit*'))
     files += [RUNTIME / 'include/ps2/native_video.hpp', CORE / 'runtime/include/ps2/presentation_blit.hpp',
+              CORE / 'runtime/include/ps2/video_geometry.hpp',
+              *sorted((CORE / 'runtime/src/render/gpu').glob('surface_*.hpp')),
+              CORE / 'runtime/src/render/gpu/display_device.hpp',
+              CORE / 'runtime/src/render/gpu/visual_scene_output.hpp',
               CORE / 'runtime/include/ps2/os.hpp',
-              ROOT / 'native/at1_camera_projection.hpp', VULKAN / 'include/at1/vulkan.h',
+              CORE / 'runtime/include/ps2/camera_projection.hpp', ROOT / 'native/at1_camera_projection.hpp', VULKAN / 'include/at1/vulkan.h',
               VULKAN / 'lib/at1_vulkan.dll', VULKAN / 'lib/libat1_vulkan.dll.a',
               fixture, Path(__file__), private_launch]
     binding = {str(p.relative_to(ROOT) if p.is_relative_to(ROOT) else p): sha(p) for p in files}
@@ -74,7 +78,7 @@ def main():
         assert status['desktop'].startswith('WinSta0\\ArTonelico_') and status['child_exit_code'] == 0
         assert f'PASS vulkan drawable={width}x{height} api_errors=0' in native
         assert native.count('frame 42: saved') == 1 and 'frame 43: native present rejected' in native
-        assert 'this native surface lacks CopySrc' in native and 'frame 45: readback/write failed' in native
+        assert 'surface lacks VK_IMAGE_USAGE_TRANSFER_SRC_BIT' in native and 'frame 45: readback/write failed' in native
         assert sorted(p.name for p in run.glob('*.ppm')) == ['present_00042.ppm', 'present_00045.ppm']
         assert (run / 'present_00045.ppm').read_bytes() == sentinel
         path = run / 'present_00042.ppm'

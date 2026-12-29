@@ -199,6 +199,8 @@ def run(layout: Path):
     callback.write_text(CALLBACK)
     exe = game / "ArTonelico.exe"
     compiler = [str(cxx), *(v for v in builder.FLAGS if v != "-municode"),
+                *("-I" + builder.winpath(PROJECT / "upstream/runtime/core" / name)
+                  for name in ("runtime/include", "runtime/src/render/gpu", "host")),
                 "-DAT1_EMBEDDED_PLAYER", builder.winpath(PROJECT / "native/port_launcher.cpp"),
                 builder.winpath(callback), "-lshell32", "-luser32",
                 "-o", builder.winpath(exe)]

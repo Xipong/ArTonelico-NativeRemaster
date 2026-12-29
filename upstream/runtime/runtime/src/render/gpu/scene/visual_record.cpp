@@ -9,8 +9,8 @@ namespace live {
 bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,const HeldCanvasInk &ink,
                                scene_snapshot_batch::Rect bounds,std::span<const scene_snapshot_batch::Rect> regions) {
     if (!g_gpu.canvas_replay) return false;
-    At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,
-                                     AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+    At1VkDescriptorSetEntry entries[]{At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{},
+                                     At1VkDescriptorSetEntry{}};
     entries[0].binding=7;entries[0].textureView=color;
     entries[1].binding=8;entries[1].textureView=ink.texture;
     entries[2].binding=10;
@@ -54,8 +54,8 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
         area=*previous_suffix;
         if(patch.area())area=scene_snapshot_batch::intersection(area,patch);
     } else if(!area.area())area={0,0,output.layout().width,output.layout().height};
-    const At1VkExtent3D extent{area.w,area.h,1};
-    const At1VkOrigin3D destination{area.x,area.y,0};
+    const At1VkImageSize extent{area.w,area.h,1};
+    const At1VkImageOffset destination{area.x,area.y};
     // The completed exclusive visual target already owns all of this seed's
     // depth. Its previous suffix consumed and wrote color only. Preserve
     // that exact owner, including a deferred integer clear or export state.
@@ -77,9 +77,9 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     if (area.area()) {
         // Screen patch seeds store their rectangle at the origin. A World
         // background instead owns full-size planes in target coordinates.
-        const auto source=previous_suffix ? At1VkOrigin3D{
+        const auto source=previous_suffix ? At1VkImageOffset{
             destination.x-(patch.area() ? patch.x : 0u),
-            destination.y-(patch.area() ? patch.y : 0u),0} : At1VkOrigin3D{};
+            destination.y-(patch.area() ? patch.y : 0u)} : At1VkImageOffset{};
         const bool copy_exact=seed.exact && (!previous_suffix || retain_exact);
         copy_seed_attachments(encoder,extent,{{{seed.color,output.color()},
             {copy_exact ? seed.exact : nullptr,copy_exact ? scratch.integer : nullptr},
@@ -630,7 +630,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     bool use_sampled_fields=false;
     if(selected_effects && g_gpu.field_ordered && !damage.area() &&
        geometry->field_admission.size()==sampled.size() &&
-       (at1VkTextureGetUsage(output.color())&At1VkTextureUsage_StorageBinding)) {
+       (at1VkTextureGetUsage(output.color())&At1VkTextureUsage_Storage)) {
         std::vector<std::uint8_t> admission;
         for(const auto &input:pending_effects) {
             if(!input.field_triangle)continue;
@@ -675,8 +675,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     // Source banks share their ordered depth owner. Display recordings
     // publish a reusable prefix only after queue submission.
     const bool cache_prefix=!physical && !applied && !trace_visual && !damage.area() && geometry->field_prefix &&
-        (at1VkTextureGetUsage(output.depth())&At1VkTextureUsage_CopySrc) &&
-        (at1VkTextureGetUsage(output.color())&At1VkTextureUsage_CopySrc);
+        (at1VkTextureGetUsage(output.depth())&At1VkTextureUsage_TransferSrc) &&
+        (at1VkTextureGetUsage(output.color())&At1VkTextureUsage_TransferSrc);
     auto &prefixes=LV.replay_scratch.prefixes;
     const auto *cached_prefix=cache_prefix ? prefixes.find(*this) : nullptr;
     const bool use_prefix=cached_prefix && cached_prefix->planes;
@@ -695,8 +695,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         return room_member(source,sample)==RoomMember::outside;
     };
     const auto world_prefix=!source_raster && !preserve_source_depth && !cache_prefix && !applied && !trace && !trace_visual && !damage.area() && waves.empty() &&
-        (at1VkTextureGetUsage(output.color()) & At1VkTextureUsage_CopySrc) &&
-        (at1VkTextureGetUsage(output.depth()) & At1VkTextureUsage_CopySrc) ?
+        (at1VkTextureGetUsage(output.color()) & At1VkTextureUsage_TransferSrc) &&
+        (at1VkTextureGetUsage(output.depth()) & At1VkTextureUsage_TransferSrc) ?
         world_cache.select(*this,target,*execution,room_outside,!physical,physical ? visual_model_prefix : physical_prefix) : PhysicalPrefixCache::Selection{};
     const auto repair=world_prefix.repair;
     if (world_prefix.restore) {
@@ -754,7 +754,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     // Initialize the demanded planes from the exact ordered prefix or the
     // authored clear; never use a finished endpoint as the background.
     const auto actual=output.views();
-    At1VkRenderPassColorAttachment colors[2]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+    At1VkRenderPassColorAttachment colors[2]{At1VkRenderPassColorAttachment{},At1VkRenderPassColorAttachment{}};
     colors[0].view=actual.color;colors[1].view=target.depth_owner->integer;
     const std::array clear_rgb{clear[0],clear[1],clear[2]};
     std::size_t folded_draws=0;
@@ -765,7 +765,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto rgb=folded_draws ? geometry->opening_rgb.value_or(clear_rgb) : clear_rgb;
     colors[0].clearValue={rgb[0]/255.,rgb[1]/255.,rgb[2]/255.,clear[3]/255.};
     for(auto &color:colors)color.storeOp=At1VkStoreOp_Store;
-    auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    auto z=At1VkRenderPassDepthStencilAttachment{};
     z.view=actual.depth;z.depthStoreOp=At1VkStoreOp_Store;z.depthClearValue=0;
     bool live_scope=false,paired_scope=false;
     const auto pass_descriptor=[&](bool clear_pass,bool snapshot_feedback=false,Box area={}) {
@@ -773,7 +773,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         colors[0].loadOp=clear_pass && (!source_raster || source_raster->clear_color) ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
         colors[1].loadOp=z.depthLoadOp=clear_pass && (source_raster ? source_raster->clear_depth : !preserve_source_depth)
             ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
-        auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        auto desc=At1VkRenderPassDescriptor{};
         colors[1].view=target.depth_owner->integer;
         desc.colorAttachmentCount=live_scope || !colors[1].view ? 1 : 2;
         desc.colorAttachments=colors;desc.depthStencilAttachment=&z;
@@ -858,7 +858,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if(range.index>=bindings.field_ranges.size())bindings.field_ranges.resize(std::size_t(range.index)+1);
         auto &group=bindings.field_ranges[range.index];
         if(!group) {
-            At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+            At1VkDescriptorSetEntry entries[]{At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{}};
             entries[0].buffer=metadata;entries[0].offset=range.offset;entries[0].size=range.size;
             entries[1].binding=1;entries[1].buffer=g_gpu.field_samples;entries[1].size=field_sample_bytes;
             ++binding_creates;
@@ -872,12 +872,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto finish_pass=[&] { raster.finish();local_scope=false;ordered_scope=false;live_scope=paired_scope=false; };
     const bool color_readable=g_gpu.local_color_pl && (at1VkTextureGetUsage(actual.color)&At1VkTextureUsage_InputAttachment);
     const bool color_ordered=!color_readable && g_gpu.sprite_ordered_pipeline &&
-        (at1VkTextureGetUsage(actual.color)&At1VkTextureUsage_StorageBinding);
+        (at1VkTextureGetUsage(actual.color)&At1VkTextureUsage_Storage);
     std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>
         color_binding(nullptr,&at1VkDescriptorSetRelease);
     const auto bind_color=[&]{
         if (!color_binding) {
-            auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+            auto entry=At1VkDescriptorSetEntry{};
             entry.binding=6;entry.textureView=actual.color;
             color_binding.reset(make_group(device,color_ordered ? g_gpu.sprite_ordered_layout : g_gpu.local_color_layout,{&entry,1}));
         }
@@ -972,9 +972,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 const auto desc=pass_descriptor(false,false,dirty);
                 // Every pixel in this area is either cleared or supplied by
                 // the following seed transfer. Preserve any unowned plane.
-                colors[0].loadOp=At1VkLoadOp_Undefined;
-                if (initial->exact) colors[1].loadOp=At1VkLoadOp_Undefined;
-                if (initial->depth) z.depthLoadOp=At1VkLoadOp_Undefined;
+                colors[0].loadOp=At1VkLoadOp_DontCare;
+                if (initial->exact) colors[1].loadOp=At1VkLoadOp_DontCare;
+                if (initial->depth) z.depthLoadOp=At1VkLoadOp_DontCare;
                 if(!at1VkEncoderClearRenderRectangles(encoder,&desc,count,rectangles.data()))
                     throw std::runtime_error("Cannot clear uncovered Field background");
             }
@@ -1020,7 +1020,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 upper_bound,complete);
         }
     };
-    const bool field_storage=waves.empty() || (at1VkTextureGetUsage(actual.color)&At1VkTextureUsage_StorageBinding);
+    const bool field_storage=waves.empty() || (at1VkTextureGetUsage(actual.color)&At1VkTextureUsage_Storage);
     std::size_t n=use_prefix ? geometry->prefix_draws : first, copied_until=first, batch_index=0;
     std::size_t wave_index=use_prefix ? geometry->prefix_waves : 0;
     if(!field_storage) wave_index=waves.size();
@@ -1220,8 +1220,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 capture->planes=std::make_shared<Seed>();
                 auto &planes=*capture->planes;
                 const Box area=patch.area() ? patch : Box{0,0,width,height};
-                const At1VkExtent3D extent{area.w,area.h,1};
-                const At1VkOrigin3D origin{area.x,area.y,0};
+                const At1VkImageSize extent{area.w,area.h,1};
+                const At1VkImageOffset origin{area.x,area.y};
                 if(cached_prefix)prefixes.reserve(area.area(),frame_pixels);
                 const bool derive=!replay_depth.integer && replay_depth.raster_supplies_integer();
                 if(planes.prepare(device,extent,{{},derive})) {
@@ -1814,7 +1814,7 @@ static bool restore_source(At1VkEncoder encoder,const OwnedScene &scene,SceneDep
         ::at1::vulkan_scene::VisualLayout{scene.layout_generation,scene.width,scene.height};
     const auto projection=output ? output->views().x_scale : scene.projection;
     const auto transferable=[](At1VkTexture from,At1VkTexture to) {
-        return to && from!=to && (at1VkTextureGetUsage(from)&At1VkTextureUsage_CopySrc);
+        return to && from!=to && (at1VkTextureGetUsage(from)&At1VkTextureUsage_TransferSrc);
     };
     const auto floating=output ? output->depth() : depth->texture;
     if (!submitted || tail_trace::includes(scene.picture) || layout!=submitted->layout() ||

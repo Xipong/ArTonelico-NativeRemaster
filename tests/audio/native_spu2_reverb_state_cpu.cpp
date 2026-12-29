@@ -1,4 +1,5 @@
 // Real wet mixer -> PCM sink -> cold save/load, with isolated backing memory.
+#include "iop/at1_spu_mixer.hpp"
 #include "iop/spu2.cpp"
 #include "spu2_clock_fixture.hpp"
 #include <array>
@@ -18,6 +19,7 @@ using fixture::reg;
 void reg32(unsigned off, unsigned value) { reg(off, value >> 16); reg(off + 2, value & 0xffff); }
 void configure() {
     fixture::reset();
+    spu::reset_cinematic_audio();
     for (unsigned core = 0; core < 2; ++core) {
         const auto base = core * 0x400;
         const auto master = 0x760 + core * 0x28;
@@ -174,4 +176,3 @@ int main(int argc, char **argv) {
     std::printf("native wet-state contract: %u/%u passed\n", fixture::checks - fixture::failed, fixture::checks);
     return fixture::failed ? 1 : 0;
 }
-

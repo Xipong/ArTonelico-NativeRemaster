@@ -14,7 +14,7 @@
 #include "at1_widescreen.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "ui_storage.hpp"
-#include "../gpu/native_image_resources.hpp"
+#include "native_image_resources.hpp"
 #include "ps2/at1_hitch_history.hpp"
 #include "ps2/at1_draw_trace.hpp"
 #include "ps2/system.hpp"

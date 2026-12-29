@@ -1,5 +1,5 @@
 #include "state.hpp"
-#include "../native_image_views.hpp"
+#include "native_image_views.hpp"
 #include "qmap_sheet.hpp"
 
 namespace ps2::renderer::gpu::detail {
@@ -161,7 +161,7 @@ void image_state(ps2::state::Stream &state,at1_tim2_transfer::Publications *rece
         state.pod(image.source);state.pod(image.layout);state.vec(image.pixels);
         const auto &key=image.source;
         const auto bits=owned_image::bits_per_sample(image.layout.format);
-        if(!key || !key.valid() || !bits || !image.layout.width || !image.layout.height ||
+        if(!key || !valid_image_source(key) || !bits || !image.layout.width || !image.layout.height ||
            image.layout.width>2048 || image.layout.height>2048 ||
            (std::uint64_t(image.layout.width)*image.layout.height*bits+7)/8!=image.pixels.size())
             throw std::runtime_error("invalid native image snapshot");

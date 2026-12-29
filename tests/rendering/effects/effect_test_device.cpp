@@ -62,12 +62,12 @@ bool check_pixels(std::string_view family, unsigned index, bool wide, const Read
 
 Attachment::Attachment(At1VkDevice device, unsigned w, unsigned h, At1VkTextureUsage extra_color_usage)
     : width(w), height(h) {
-    auto desc = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto desc = At1VkTextureDescriptor{};
     desc.size = {w, h, 1};
-    desc.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc | extra_color_usage;
+    desc.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TransferSrc | extra_color_usage;
     desc.format = gpu::Painter::color_format;
     color = at1VkDeviceCreateTexture(device, &desc);
-    desc.usage = At1VkTextureUsage_DepthStencilAttachment | At1VkTextureUsage_CopySrc;
+    desc.usage = At1VkTextureUsage_DepthStencilAttachment | At1VkTextureUsage_TransferSrc;
     desc.format = gpu::Painter::depth_format;
     depth = at1VkDeviceCreateTexture(device, &desc);
     assert(color && depth);
@@ -79,7 +79,7 @@ Attachment::~Attachment() {
 }
 
 EffectDevice::EffectDevice(std::string_view label) {
-    auto info = AT1_VK_DEVICE_INFO_INIT;
+    auto info = At1VkDeviceInfo{};
     assert(at1VkDeviceGetInfo(device,&info)==At1VkStatus_Success);
     std::cout << label << " Vulkan: " << std::string_view(info.description.data,info.description.length) << '\n';
     assert(renderer.init(device,gpu::NearDepth::large));

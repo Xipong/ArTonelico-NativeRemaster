@@ -126,25 +126,6 @@ inline bool step_language(Video &draft,bool russian_available) {
     else return false;
     return true;
 }
-// Window-size choices, not internal GS scale or a promise of wider scene coverage.
-inline std::vector<std::pair<int,int>> sizes_for_display(std::pair<int,int> desktop, std::pair<int,int> selected,
-                                                        const std::vector<std::pair<int,int>> &display_modes = {}) {
-    std::vector<std::pair<int,int>> sizes{{960,720},{1280,720},{1280,800},{1600,900},{1920,1080},{2560,1440},{3840,2160}};
-    const auto add_mode = [&](std::pair<int,int> size) {
-        if (size.first >= 320 && size.second >= 240 && size.first <= 16384 && size.second <= 16384)
-            sizes.push_back(size);
-    };
-    add_mode(desktop);
-    for (const auto &mode : display_modes) add_mode(mode);
-    if(selected.first>0&&selected.second>0)sizes.push_back(selected);
-    std::sort(sizes.begin(),sizes.end(),[](auto a,auto b){
-        const auto aa=std::uint64_t(a.first)*a.second,bb=std::uint64_t(b.first)*b.second;
-        return aa!=bb?aa<bb:a<b;
-    });
-    sizes.erase(std::unique(sizes.begin(),sizes.end()),sizes.end());
-    return sizes;
-}
-
 // Remember only observed windowed dimensions. Desktop-fullscreen size must
 // never replace the window size that F11 is supposed to restore.
 inline Video windowed_restore(Video saved,bool fullscreen,int width,int height) {

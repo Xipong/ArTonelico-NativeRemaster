@@ -6,7 +6,7 @@
 #include "at1_event_script.hpp"
 #include "at1_event_vm.hpp"
 #include "at1_screen_material_source.hpp"
-#include "kernel.hpp"
+#include "ee/kernel.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/state.hpp"

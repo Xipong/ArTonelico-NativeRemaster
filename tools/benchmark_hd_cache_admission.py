@@ -19,11 +19,13 @@ FILES = tuple(RUNTIME + GPU + name for name in (
     'at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'native_image_binding.hpp', 'native_image_resources.hpp'))
 FILES += tuple('native/' + name for name in (
     'at1_resource_identity.hpp', 'at1_resource_selection.hpp', 'at1_image_data.hpp',
-    'at1_sha256.hpp', 'at1_utf8.hpp'))
+    'at1_utf8.hpp'))
 FILES += (RUNTIME + 'runtime/include/at1_published_lease.hpp', RUNTIME + 'runtime/include/at1_image_source.hpp')
 SHARED = tuple(GPU + name for name in (
-    'at1_hd_xxhash.h', 'at1_dds.hpp', 'at1_dds_file.hpp', 'replacement_stream.hpp', 'pcsx2_replacement_key.hpp'))
-SHARED += ('runtime/include/ps2/ram_address.hpp', 'runtime/src/render/at1_asset_input.hpp')
+    'at1_hd_xxhash.h', 'at1_dds.hpp', 'at1_dds_file.hpp', 'replacement_stream.hpp', 'pcsx2_replacement_key.hpp',
+    'replacement_name.hpp', 'replacement_worker.hpp', 'replacement_digest.hpp', 'native_image_binding.hpp', 'native_image_resources.hpp'))
+SHARED += ('runtime/include/at1_image_data.hpp', 'runtime/include/ps2/image_source.hpp',
+           'runtime/include/at1_sha256.hpp', 'runtime/include/ps2/ram_address.hpp', 'runtime/src/render/at1_asset_input.hpp')
 FIXTURE = 'tests/native_hd_cache_admission_bench.cpp'
 FLAGS = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread']
 
@@ -100,10 +102,13 @@ def main():
                 if git('ls-tree', '--name-only', commit, name).strip():
                     stage(name, git('show', commit + ':' + name))
             for name in SHARED:
-                if pin:
+                if pin and git('-C', CORE, 'ls-tree', '--name-only', pin, name).strip():
                     stage(CORE + '/' + name, git('-C', CORE, 'show', pin + ':' + name))
-                elif git('ls-tree', '--name-only', commit, RUNTIME + name).strip():
-                    stage(RUNTIME + name, git('show', commit + ':' + RUNTIME + name))
+                else:
+                    # Historical A/B inputs used the native include directory for this header.
+                    previous = 'native/' + Path(name).name if name == 'runtime/include/at1_sha256.hpp' else RUNTIME + name
+                    if git('ls-tree', '--name-only', commit, previous).strip():
+                        stage(previous, git('show', commit + ':' + previous))
             report['versions'][label] = {'commit': commit, 'core_commit': pin,
                                          'requested_ref': getattr(args, label), 'source_sha256': hashes}
             includes = ('native', RUNTIME + GPU, RUNTIME + 'runtime/include',

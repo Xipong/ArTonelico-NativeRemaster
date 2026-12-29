@@ -5,7 +5,8 @@ import subprocess
 import sys
 
 PROJECT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(PROJECT / 'tools'))
+sys.path[:0] = [str(PROJECT / 'tools'), str(PROJECT / 'tests')]
+from native_fixture_build import runtime_core
 import install_rpk_assets as rpk
 
 
@@ -33,7 +34,7 @@ def check_boot_catalog(tmp_path, compiler):
         encoding='ascii', newline='\n')
     exe = tmp_path / ('mount.exe' if sys.platform == 'win32' else 'mount')
     subprocess.run([compiler, *(['-static'] if sys.platform == 'win32' else []), '-std=c++20', '-O2', '-I', PROJECT/'native',
-                    PROJECT/'tests/resources/installed_rpk_mount.cpp',
+                    '-I', runtime_core()/'runtime/include', PROJECT/'tests/resources/installed_rpk_mount.cpp',
                     PROJECT/'native/at1_game_data_layout.cpp', '-o', exe], check=True)
     subprocess.run([exe, layout], check=True)
 
@@ -63,7 +64,7 @@ def test_inflight_read_and_reopen_own_separate_layouts(tmp_path):
         indices.append(index)
     exe = tmp_path / 'reader'
     subprocess.run(['g++', '-std=c++20', '-O2', '-pthread', '-I', PROJECT/'native',
-                    PROJECT/'tests/resources/layout_reader_lifetime.cpp',
+                    '-I', runtime_core()/'runtime/include', PROJECT/'tests/resources/layout_reader_lifetime.cpp',
                     PROJECT/'native/at1_game_data_layout.cpp', '-Wl,--wrap=pread', '-o', exe], check=True)
     subprocess.run([exe, *indices], check=True, timeout=15)
 

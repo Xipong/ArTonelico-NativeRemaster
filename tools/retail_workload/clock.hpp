@@ -1,5 +1,5 @@
 #pragma once
-#include "../../../native/at1_sha256.hpp"
+#include "at1_sha256.hpp"
 #include <atomic>
 #include <chrono>
 #include <time.h>
@@ -196,4 +196,8 @@ struct Audio {
     }
 };
 inline Audio &audio() { static Audio clock; return clock; }
+}
+
+namespace host_window {
+inline auto &audio_clock() { return ::at1::workload_clock::audio(); }
 }

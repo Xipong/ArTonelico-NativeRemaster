@@ -70,8 +70,8 @@ At1VkDescriptorSet create_scene_material_group(const SceneBindingKey &key) {
     At1VkDescriptorSetEntry entries[11]{};
     constexpr unsigned bindings[]{0,1,2,4,5,6,7,8,9,10,11};
     for (unsigned i=0;i<std::size(entries);++i) {
-        entries[i]=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
-        entries[i].binding=bindings[i];entries[i].size=AT1_VK_WHOLE_SIZE;
+        entries[i]=At1VkDescriptorSetEntry{};
+        entries[i].binding=bindings[i];entries[i].size=UINT64_MAX;
     }
     entries[0].buffer=key.setup; entries[1].buffer=key.arena; entries[2].buffer=key.view;
     entries[0].offset=key.setup_offset;entries[0].size=key.setup_size;
@@ -87,11 +87,11 @@ At1VkDescriptorSet create_scene_material_group(const SceneBindingKey &key) {
 }
 
 At1VkDescriptorSet create_fork_alpha_group(std::uint64_t view_offset,At1VkTexture retained) {
-    auto setup=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+    auto setup=At1VkDescriptorSetEntry{};
     setup.binding=0;setup.buffer=LV.sbuf;setup.size=LV.raster_setup_bytes;
-    auto viewport=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+    auto viewport=At1VkDescriptorSetEntry{};
     viewport.binding=2;viewport.buffer=LV.sbuf;viewport.offset=view_offset;viewport.size=4*sizeof(float);
-    auto alpha=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+    auto alpha=At1VkDescriptorSetEntry{};
     alpha.binding=7;alpha.textureView=retained;
     const At1VkDescriptorSetEntry entries[]{setup,viewport,alpha};
     return make_group(g_gpu.ctx->device,g_gpu.fork_alpha_layout,entries);
@@ -173,7 +173,7 @@ static std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encode
     const auto inputs=mesh.uv_bindings->get(input,[&] {
         std::array<At1VkDescriptorSetEntry,5> entries{};
         constexpr std::array ids{1u,2u,9u,10u,11u};
-        for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entries[i].binding=ids[i];entries[i].size=AT1_VK_WHOLE_SIZE;}
+        for(unsigned i=0;i<entries.size();++i) {entries[i]=At1VkDescriptorSetEntry{};entries[i].binding=ids[i];entries[i].size=UINT64_MAX;}
         entries[0].buffer=input.arena;entries[1].buffer=input.view;entries[1].size=sizeof(WorldUniform);
         entries[2].buffer=input.program;entries[2].size=sizeof(WorldModelUniform);
         entries[3].buffer=input.uv_left;entries[4].buffer=input.uv_right;
@@ -182,8 +182,8 @@ static std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encode
     if(!world_uv_output_bindings)world_uv_output_bindings=std::make_unique<SceneBindings>();
     SceneBindingKey output{};output.arena=result->value.slice.buffer;output.view=operation.buffer;
     const auto outputs=world_uv_output_bindings->get(output,[&] {
-        At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
-        entries[0].binding=0;entries[0].buffer=output.arena;entries[0].size=AT1_VK_WHOLE_SIZE;
+        At1VkDescriptorSetEntry entries[]{At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{}};
+        entries[0].binding=0;entries[0].buffer=output.arena;entries[0].size=UINT64_MAX;
         entries[1].binding=1;entries[1].buffer=output.view;entries[1].size=16;
         return make_group(LV.ctx.device,g_gpu.world_uv_outputs,entries);
     },hit);

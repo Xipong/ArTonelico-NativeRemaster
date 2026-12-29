@@ -270,7 +270,6 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     At1VkRenderPass rp=nullptr;
     std::optional<WindowRect> window_clip;
     if(!preserved) {
-        auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         // A complete previous paint can also serve as a base for a changed
         // Screen rectangle. Both the unclipped image and the sampling chart
         // must match; source bounds alone say nothing about an acquired image.
@@ -284,53 +283,10 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         const auto damage=visual::changed_window_layers(previous,tag,rect,old ? old->identity.paint : 0,scene_damage);
         auto crop=black_bounds ? native_video::project_affected_region(params,native_video::PixelRect::from_array(*black_bounds),viewport) :
             native_video::RepaintRegion{};
-        if (damage) {
-            if (crop.bounded()) {
-                const auto &[x,y,w,h]=crop.rect;
-                const auto clip=intersect_window({int(x),int(y),int(w),int(h)},
-                    {int(damage->x),int(damage->y),int(damage->width),int(damage->height)});
-                crop=native_video::RepaintRegion::clipped({unsigned(clip.x),unsigned(clip.y),unsigned(clip.width),unsigned(clip.height)});
-            } else crop=native_video::RepaintRegion::clipped(*damage);
-        }
-        const bool full_aperture=rect.width==int(drawable.width) && rect.height==int(drawable.height);
-        const bool keep_bars=!damage && !crop.bounded() && !full_aperture && visual::retained_black_bars(tag,previous);
-        color.view=present_texture;
-        // The opaque full-screen triangle defines every color and alpha lane.
-        const bool opaque_overwrite=damage ? crop.rect==*damage : !crop.bounded() && (full_aperture || keep_bars);
-        color.loadOp=opaque_overwrite ? At1VkLoadOp_Undefined : At1VkLoadOp_Clear;
-        color.storeOp=At1VkStoreOp_Store;
-        color.clearValue={0.0,0.0,0.0,1.0};
-        auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-        rd.colorAttachmentCount=1;rd.colorAttachments=&color;
-        if (damage) {
-            std::ranges::copy(damage->array(),rd.renderArea);
-            window_clip=WindowRect{int(damage->x),int(damage->y),int(damage->width),int(damage->height)};
-        } else if (keep_bars) {
-            const visual::PaintRect aperture{unsigned(rect.x),unsigned(rect.y),unsigned(rect.width),unsigned(rect.height)};
-            std::ranges::copy(aperture.array(),rd.renderArea);
-        }
-        rp=at1VkEncoderBeginRenderPass(enc,&rd);
-        at1VkRenderPassSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
-                                        static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
-        auto pipeline=g_programs->blit;
-        const bool unorm8=g_programs->format==At1VkTextureFormat_BGRA8Unorm ||
-                          g_programs->format==At1VkTextureFormat_RGBA8Unorm;
-        switch (params.pipeline(unorm8,drawable.width,drawable.height)) {
-        case native_video::BlitPipeline::point_sample: pipeline=g_programs->native_size; break;
-        case native_video::BlitPipeline::fractional_area: if (g_programs->area) pipeline=g_programs->area; break;
-        case native_video::BlitPipeline::double_area: if (g_programs->double_area) pipeline=g_programs->double_area; break;
-        case native_video::BlitPipeline::general: break;
-        }
-        at1VkRenderPassSetPipeline(rp,pipeline);
-        at1VkRenderPassSetDescriptorSet(rp, 0, image.group, 0, nullptr);
-        // Redraw pixels which became black as well as newly visible ones.
-        if (!crop.bounded()) {
-            at1VkRenderPassDraw(rp,3,1,0,0);
-        } else if (crop.draws()) {
-            at1VkRenderPassSetScissorRect(rp,crop.rect.x,crop.rect.y,crop.rect.width,crop.rect.height);
-            at1VkRenderPassDraw(rp,3,1,0,0);
-            at1VkRenderPassSetScissorRect(rp,0,0,drawable.width,drawable.height);
-        }
+        if (damage) window_clip=WindowRect{int(damage->x),int(damage->y),int(damage->width),int(damage->height)};
+        const auto paint=plan_surface_paint(drawable,viewport,crop,damage,
+            !damage && !crop.bounded() && visual::retained_black_bars(tag,previous));
+        rp=begin_surface_paint(enc,present_texture,drawable,viewport,params,*g_programs,image.group,paint);
     }
     if(!preserved)window.record(enc,rp,rect,window_clip);
     const auto window_content=window.content;
@@ -342,12 +298,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     content.add(overlay_drawn);
     if (overlay_drawn) {
         content.add(g_overlay.content_key);
-        const auto [ox,oy,ow,oh]=window.overlay;
-        at1VkRenderPassSetScissorRect(rp, 0, 0, drawable.width, drawable.height); // independent of the HUD aperture
-        at1VkRenderPassSetViewport(rp, static_cast<float>(ox), static_cast<float>(oy), static_cast<float>(ow), static_cast<float>(oh), 0.0f, 1.0f);
-        at1VkRenderPassSetPipeline(rp, g_programs->overlay);
-        at1VkRenderPassSetDescriptorSet(rp, 0, g_overlay.group, 0, nullptr);
-        at1VkRenderPassDraw(rp, 3, 1, 0, 0);
+        g_overlay.draw(rp,*g_programs,drawable,window.overlay);
     }
     if(rp)at1VkRenderPassEnd(rp);
     if(scene_trace::observing()) {
@@ -538,41 +489,12 @@ bool stage_window_packet(at1::window_ui::Packet packet) {
     } catch(const std::bad_alloc &) {return false;}
 }
 
-// A panel resize publishes its new buffer and descriptor together.
-
-struct OverlayAllocation {
-    At1VkDescriptorSet group{};
-    At1VkBuffer pixels{};
-    ~OverlayAllocation() {
-        if(group)at1VkDescriptorSetRelease(group);
-        if(pixels)at1VkBufferRelease(pixels);
-    }
-};
-
 At1VkBuffer make_ui_buffer(std::uint64_t size,At1VkBufferUsage usage) {
-    auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-    desc.size=size;
-    desc.usage=usage|At1VkBufferUsage_CopyDst;
-    return at1VkDeviceCreateBuffer(g_device,&desc);
+    return surface_buffer(g_device,size,usage);
 }
 
 bool prepare_overlay_resources(std::uint64_t bytes) {
-    if (!g_device || !has_surface() || !g_programs || !bytes) return false;
-    const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
-    if (bytes>limit) return false;
-    if (bytes>g_overlay.capacity || !g_overlay.group) {
-        // Commit the replacement only when every native resource exists.
-        OverlayAllocation pending;
-        const auto capacity=std::min(limit,std::max<std::uint64_t>(bytes,1u<<20));
-        pending.pixels=make_ui_buffer(capacity,At1VkBufferUsage_Storage);
-        if (!pending.pixels) return false;
-        pending.group=bind_group(g_overlay.layout,{buffer_binding(0,pending.pixels),buffer_binding(1,g_overlay.rect,16)});
-        if (!pending.group) return false;
-        std::swap(g_overlay.group,pending.group);
-        std::swap(g_overlay.pixels,pending.pixels);
-        g_overlay.capacity=capacity;
-    }
-    return true;
+    return has_surface() && g_programs && g_overlay.prepare(g_device,g_video_limits,bytes);
 }
 
 } // namespace ps2::renderer::gpu::detail
@@ -595,20 +517,12 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
         require_live_device();
         std::fprintf(stderr,"[gpu] optional overlay not shown: %s\n",why);
     };
-    const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
-    const auto texels=std::uint64_t(width)*height;
-    if (texels>limit/4) return refuse("overlay exceeds native buffer limits");
-    const std::uint64_t bytes=texels*4;
-    if (!prepare_overlay_resources(bytes)) return refuse("cannot allocate overlay resources");
-    const std::uint32_t rect[4]={x,y,width,height};
-    if (!at1VkUploadBuffer(g_device,g_overlay.pixels,0,rgba,bytes) ||
-        !at1VkUploadBuffer(g_device,g_overlay.rect,0,rect,sizeof rect))
-        return refuse("native overlay upload failed");
+    if (!g_programs) return refuse("cannot allocate overlay resources");
+    const At1VkRect2D rect{x,y,width,height};
+    if (const auto *error=g_overlay.upload(g_device,g_video_limits,rect,rgba)) return refuse(error);
     at1::VisualContent content;
-    content.add(rect);content.bytes(std::as_bytes(std::span(rgba,std::size_t(texels))));
+    content.add(rect);content.bytes(std::as_bytes(std::span(rgba,std::size_t(width)*height)));
     g_overlay.content_key=content.key();
-    g_overlay.x=x;g_overlay.y=y;g_overlay.width=width;g_overlay.height=height;
-    g_overlay.on=true;
 }
 
 } // namespace ps2::renderer::gpu

@@ -106,7 +106,9 @@ Windows системные DLL и API sets являются требования
 
 ## Лицензии
 
-PLAYER включает runtime LICENSE и IPU notice, лицензию SDL2 из SDK, notices LLVM/MinGW и комплектные font notices. Каталог `--vulkan-notices` должен содержать проверенные MIT/Apache/NOTICE, notices зависимостей из `upstream/runtime/core/engine/vulkan/Cargo.lock` и лицензии деклараций из `licenses/renderer`. Полный состав проверяет exporter.
+В SOURCE интерфейс Vulkan между C++ и Rust находится в `upstream/runtime/core/engine/vulkan/include/at1/vulkan.h`. Список зависимостей рендерера для уведомлений берётся из `Cargo.lock` того же ядра.
+
+В PLAYER входят лицензии рантайма, IPU, SDL2, LLVM/MinGW и шрифтов. В `--vulkan-notices` передайте проверенные `LICENSE.MIT`, `LICENSE.APACHE` и `NOTICE` с текстами лицензий заголовка и зависимостей из `upstream/runtime/core/engine/vulkan/Cargo.lock`. Экспортёр проверяет наличие и непустое содержимое этих трёх файлов.
 
 ## Сборка из архива
 

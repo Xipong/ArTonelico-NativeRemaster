@@ -4,7 +4,7 @@
 #include "authored_scene.hpp"
 #include "ps2/system.hpp"
 #include "at1_scene_source.hpp"
-#include "../kernel.hpp"
+#include "ee/kernel.hpp"
 
 namespace ps2::at1_authored_effect_ingress {
 

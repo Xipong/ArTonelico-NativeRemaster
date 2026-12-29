@@ -30,7 +30,7 @@ std::vector<U> color_pixels(unsigned row_pitch) {
     const auto source=hw::scene_read_color(color_owner);
     need(bool(source),"native color owner");
     std::vector<U> linear;
-    need(read_native_surface_pixels(source.color,source.width,source.height,At1VkTextureAspect_All,linear),"native color readback");
+    need(read_native_surface_pixels(source.color,source.width,source.height,At1VkImageAspect_Auto,linear),"native color readback");
     std::vector<U> output(std::size_t(row_pitch/4)*source.height);
     for(unsigned row=0;row<source.height;++row)
         std::copy_n(linear.data()+std::size_t(row)*source.width,source.width,output.data()+std::size_t(row)*(row_pitch/4));
@@ -66,7 +66,7 @@ std::vector<U> exact_depth() {
     need(bool(surface),"native depth owner");
     std::vector<U> pixels;
     need(read_native_surface_pixels(surface.integer,surface.color.width,surface.color.height,
-        At1VkTextureAspect_All,pixels),"native exact depth readback");
+        At1VkImageAspect_Auto,pixels),"native exact depth readback");
     return pixels;
 }
 void stock_clear(const State &s,unsigned width,unsigned height) {
@@ -510,7 +510,7 @@ void world_attachment_materials() {
 }
 int run(const char *folder) {
     g_options.widescreen=true;need(init(nullptr),"headless Vulkan init");
-    auto info=AT1_VK_DEVICE_INFO_INIT;need(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"adapter identity");
+    auto info=At1VkDeviceInfo{};need(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"adapter identity");
     std::cout<<"adapter="<<std::string(info.device.data,info.device.length)<<" Vulkan"<<'\n';
     const ::at1::camera::AspectRatio aspects[]={{4,3},{16,10},{16,9},{21,9},{4,3}};
     unsigned index=0;

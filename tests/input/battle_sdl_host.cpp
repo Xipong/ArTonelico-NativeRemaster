@@ -1,6 +1,7 @@
 // Included by test_battle_desktop_pointer.py after the original AOT battle slice.
 // Only SDL's input queue, game routing and battle consumer are under test here;
 // this window cannot receive physical input and nothing is rendered to it.
+#include "input_response_qpc.hpp"
 #include "controller_button_state.hpp"
 #include "at1_settings_types.hpp"
 namespace ps2 {
@@ -13,7 +14,7 @@ namespace {
 desktop_input::State g_desktop;
 at1_host_input::InputDispatcher g_input_dispatcher;
 at1_host_input::PortGate g_port_gate[2];
-at1_host_input::ControllerButtons g_pad_buttons[2];
+host_input::ControllerButtons g_pad_buttons[2];
 SDL_GameController *g_pads[2]{};
 keymap::Config g_keys=keymap::defaults();
 int g_controls_capture=-1;
@@ -27,6 +28,13 @@ void log_window_audio_event(const SDL_WindowEvent &) {}
 bool system_controls_event(const SDL_Event &) { return false; }
 /* REVOKE */
 /* DRAIN */
+/* TRACE */
+bool route_battle_input(const SDL_Event &e, bool wide) {
+/* WINDOW */
+/* ROUTE */
+    drain_native_actions();
+    return true;
+}
 void bind_sdl_battle(SDL_Window *window) {
     g_desktop.bind(window);
     g_keys.inputs[keymap::Square].push_back(keymap::kMouseLeft); // try to catch leakage even with a configured LMB binding
@@ -35,9 +43,9 @@ void bind_sdl_battle(SDL_Window *window) {
 void poll_sdl_battle() {
     SDL_Event e{};
     while (SDL_PollEvent(&e)) {
-/* WINDOW */
-/* ROUTE */
-        drain_native_actions();
+/* DEQUEUE */
+/* ADMIT */
+        route_battle_input(e, ps2::g_options.widescreen);
     }
 }
 void queue_sdl_window(SDL_Window *window, Uint8 kind) {

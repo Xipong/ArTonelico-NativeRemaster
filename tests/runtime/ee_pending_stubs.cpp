@@ -1,10 +1,24 @@
-// Fixture boundaries only. EE kernel, INTC/DMAC registers, context save/restore,
-// interrupt-enable entrypoints, and syscall dispatcher are production sources.
-// The upstream handlers use kHandlerReturn; no guest instruction is fabricated.
+// Production dispatch now runs the registered callback that wakes the worker.
 #include "../fixtures/ee_device_boundaries.hpp"
+#include "dmac.hpp"
+#include "ipu/ipu.hpp"
+#include "vif.hpp"
 
-namespace ps2 {
-void dispatch(Cpu&, std::uint32_t, std::uint32_t) { std::abort(); }
-bool has_code(std::uint32_t) { return false; }
-namespace vu { void code_changed() {} }
+// hw::read32 and hw::write32 handle D_STAT and INTC_STAT before routing peripheral I/O.
+// Reaching a peripheral is a test failure, even for an ownership query.
+namespace ps2::dmac {
+bool owns(std::uint32_t) { std::abort(); }
+std::uint32_t read(std::uint32_t) { std::abort(); }
+void write(std::uint32_t, std::uint32_t) { std::abort(); }
+void enable_write(std::uint32_t) { std::abort(); }
 }
+namespace ps2::vif {
+std::uint32_t read(int, std::uint32_t) { std::abort(); }
+void write(int, std::uint32_t, std::uint32_t) { std::abort(); }
+}
+namespace ps2::ipu {
+std::uint32_t read32(std::uint32_t) { std::abort(); }
+void write32(std::uint32_t, std::uint32_t) { std::abort(); }
+}
+
+namespace ps2::vu { void code_changed() {} }

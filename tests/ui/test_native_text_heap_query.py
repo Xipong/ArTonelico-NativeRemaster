@@ -110,7 +110,8 @@ class NativeTextHeapQueryTests(unittest.TestCase):
             seed.append(f'ps2::st32(0x{pc:x},0x{source_word(data, pc):x});\n')
         seed.append('}\n')
         (cls.out / 'heap_query_source_words.hpp').write_text(''.join(seed))
-        cls.kernel = RUNTIME / 'src/kernel.cpp'
+        cls.adapter = RUNTIME / 'src/kernel_adapter.inc'
+        cls.kernel = RUNTIME.parent / 'core/runtime/src/ee/kernel.cpp'
         cls.cxx = shlex.split(os.environ.get('CXX') or shutil.which('clang++') or '')
         if not cls.cxx:
             raise RuntimeError('requires existing clang++ or CXX')
@@ -119,6 +120,7 @@ class NativeTextHeapQueryTests(unittest.TestCase):
         cls.receipt = {
             'scope': 'canonical PLAYER kernel + unchanged retail AOT slices; controlled clock/dispatch, NOT game boot',
             'kernel_sha256': hashlib.sha256(cls.kernel.read_bytes()).hexdigest(),
+            'adapter_sha256': hashlib.sha256(cls.adapter.read_bytes()).hexdigest(),
             'elf_sha256': hashlib.sha256(data).hexdigest(), 'slices_sha256': receipt,
             'fixture_sha256': {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
                                for path in (Path(__file__).with_name('native_text_heap_query_test.cpp'),
@@ -127,12 +129,14 @@ class NativeTextHeapQueryTests(unittest.TestCase):
         }
 
     @classmethod
-    def build(cls, kernel, exe):
+    def build(cls, kernel, exe, override=None):
         run([*cls.cxx, '-std=c++20', '-O1', '-g0', '-ffunction-sections', '-fdata-sections',
              '-Wno-unused-label', '-Wno-unused-variable',
              '-I' + str(PROJECT / 'native'), '-I' + str(PROJECT / 'tests'),
              '-I' + str(RUNTIME.parent / 'engine/include'), '-I' + str(RUNTIME.parent / 'core/engine/include'),
-             '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME.parent / 'core/runtime/include'), '-I' + str(RUNTIME / 'src'),
+             '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME.parent / 'core/runtime/include'),
+             *(['-I' + str(override)] if override else []),
+             '-I' + str(RUNTIME / 'src'), '-I' + str(RUNTIME.parent / 'core/runtime/src'),
              '-I' + str(cls.generated), '-I' + str(cls.out),
              '-DAT1_KERNEL_CPP="' + str(kernel) + '"',
              PROJECT / 'tests/ui/native_text_heap_query_test.cpp',
@@ -158,13 +162,13 @@ class NativeTextHeapQueryTests(unittest.TestCase):
 
     def test_regression_control_without_query_admission(self):
         # Private, disposable old-behavior control; never edit the production kernel.
-        text = self.kernel.read_text()
+        text = self.adapter.read_text()
         needle = 'if(pc==0x3430c4 && c.pc==0x3430c8'
         self.assertEqual(text.count(needle), 1)
-        old = self.out / 'kernel-without-query.cpp'
+        old = self.out / 'kernel_adapter.inc'
         old.write_text(text.replace(needle, 'if(false && pc==0x3430c4 && c.pc==0x3430c8'))
         exe = self.out / 'without-query'
-        self.build(old, exe)
+        self.build(self.kernel, exe, override=old.parent)
         result = run([exe, 'query'], check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('AT1 heap syscall/partial state', result.stderr)

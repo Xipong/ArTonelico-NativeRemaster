@@ -17,8 +17,7 @@ payload = base.payload
 @pytest.fixture(scope='module')
 def executable(tmp_path_factory):
     return base.compile_fixture(tmp_path_factory, 'native-disc-transfer', 'native_disc_transfer_cpu.cpp',
-                                [base.RUNTIME / 'src/iop' / name for name in
-                                 ('io.cpp', 'cdvd.cpp', 'cdvdfsv.cpp')])
+                                [base.CORE_IOP / name for name in ('io.cpp', 'cdvd.cpp', 'cdvdfsv.cpp')])
 
 
 def run(executable, payload, consumer, mode):

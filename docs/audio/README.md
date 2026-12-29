@@ -2,13 +2,15 @@
 
 Для замены музыки используйте [инструкцию автора WAV/FLAC-пака](authoring/music-pack-source-authoring.md). Оригинальные ADX уже входят в [импорт игровых компонентов](../content/resources/component-data-format.md): отдельно конвертировать их для PLAYER не нужно.
 
+Параметр `--list-audio-devices` показывает выходы SDL. Для `--audio-device` используйте точное уникальное имя. Если устройство временно пропало, TwinPulse ждёт его возвращения. Параметр `--audio-owner-trace` записывает время операций SDL в наносекундах, а `--audio-clock` показывает, сколько кадров обработала SPU2 и сколько передано на выход. Эти счётчики не измеряют задержку до динамиков.
+
 ## Кто владеет воспроизведением
 
 | Участок | Владелец и граница | Что проверить |
 |---|---|---|
 | Игровая музыка | [Владелец AFS](../../upstream/runtime/runtime/src/iop/at1_mono_audio.cpp) читает ADX по номеру дорожки. Два слота stereo сопоставлены исходной таблицей `0x5910D0`. Запросы игры передаёт [привязка ELF/AOT](../../tools/native_audio_plan.py). | [Розничные дорожки, петля, пауза и перекрытие](../../tests/audio/test_native_mono_archive.py) |
 | WAV/FLAC → игровой микшер | [Каталог](../../upstream/runtime/runtime/src/iop/native_lossless_game.cpp) выбирает настроенную дорожку со совпадающими длиной и петлёй. Два канала публикуются одновременно. При ошибке чтения владелец продолжает исходный ADX с той же позиции. | [Проверка каталога](../../tests/audio/test_player_music_pack.py), [реальный путь AFS](../../tests/audio/test_native_mono_archive.py) |
-| Очереди → устройство | Игра сохраняет планирование, громкость, паузу, stop и ход петли. [SPU2](../../upstream/runtime/runtime/src/iop/spu2.cpp) смешивает ADMA, голоса и эффекты; [SoundPipe](../../upstream/runtime/core/host/stretch.cpp) и [SDL-аудиоустройство](../../upstream/runtime/host/window/audio.cpp) подают общий PCM16 stereo 48 kHz. Опубликованные, потреблённые и физически услышанные кадры — не одно и то же. | [WAV/FLAC через Direct и ADMA до SDL](../../tests/audio/test_audio_hd_adma_host.py), [восстановление устройства](../../tests/audio/test_audio_output_recovery.py) |
+| Очереди → устройство | Игра сохраняет планирование, громкость, паузу, stop и ход петли. [SPU2](../../upstream/runtime/core/runtime/src/iop/spu2.cpp) смешивает ADMA, голоса и эффекты; [SoundPipe](../../upstream/runtime/core/host/stretch.cpp) и [SDL-аудиоустройство](../../upstream/runtime/core/host/window/audio.cpp) подают общий PCM16 stereo 48 kHz. Опубликованные, потреблённые и физически услышанные кадры — не одно и то же. | [WAV/FLAC через Direct и ADMA до SDL](../../tests/audio/test_audio_hd_adma_host.py), [восстановление устройства](../../tests/audio/test_audio_output_recovery.py) |
 | SSE и реплики из AFS | [Два нативных слота](../../upstream/runtime/runtime/src/iop/at1_mono_audio.cpp) обслуживают `SSE/SSE.AFS` и `voice/V0000…V9000.AFS` по исходным номерам банка и записи. Установленный файл остаётся открытым, пока очередь читает точный диапазон. Микшер принимает декодированное моно в общей частоте 48 кГц. | [Проверка загрузки, перекрытия и завершения](../../tests/audio/test_native_mono_archive.py) |
 | Сэмплированные эффекты и музыка окружения | [Игровые команды](../../upstream/runtime/runtime/src/iop/at1_sequence_source.cpp) выбирают установленный банк SQ/HD/BD. [Нативный секвенсор](../../upstream/runtime/runtime/src/iop/at1_sequence_player.cpp) применяет команды дорожки и подаёт активные голоса прямо в шины микшера. | [Розничный каталог и сравнение PCM](../../tests/audio/test_ezmidi_sequence_assets.py) |
 
@@ -51,7 +53,7 @@
 - `ArTonelico.exe --list-audio-devices` перечисляет имена; `--audio-device "точное имя"` выбирает уникальное устройство на следующий запуск. Пустое имя означает системное по умолчанию. Пустые и недопустимые имена из списка SDL пропускаются, не мешая другим устройствам. При исчезновении **именованного** выхода остаётся тишина до его восстановления, без переключения на колонки. Для длинных или не-ASCII имён используйте CLI. В игре сохраняйте отложенные изменения через **Save for restart**.
 
 **Проверка короткой задержки производителя.**
-`upstream/runtime/tests/stretch_test.cpp` воспроизводит паузы host
+`upstream/runtime/core/tests/stretch_test.cpp` воспроизводит паузы host
 callback виртуальными часами, включая три задержки 129,63 мс при
 48 kHz, callback 1024 и запасе 77,33 мс. Нормальный adaptive режим
 берёжно расходует запас на первом опоздании, а при исчерпании

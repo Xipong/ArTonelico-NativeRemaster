@@ -198,7 +198,7 @@ struct Gen {
     At1VkDescriptorSet bind_field_color(At1VkTexture output) {
         if (field_color_input && output==field_input_view) return field_color_input;
         if (!(at1VkTextureGetUsage(output)&At1VkTextureUsage_InputAttachment)) return nullptr;
-        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.binding=6;entry.textureView=output;
+        auto entry=At1VkDescriptorSetEntry{};entry.binding=6;entry.textureView=output;
         auto next=make_group(g_gpu.ctx->device,g_gpu.local_color_layout,{&entry,1});
         if (!next) return nullptr;
         if (field_color_input) at1VkDescriptorSetRelease(field_color_input);
@@ -207,13 +207,13 @@ struct Gen {
     }
     bool supports_ordered_feedback(At1VkTexture output,At1VkTexture floating) const {
         const auto &z=*depth_owner;
-        const auto usage=g_gpu.map_ordered_local ? At1VkTextureUsage_InputAttachment : At1VkTextureUsage_StorageBinding;
+        const auto usage=g_gpu.map_ordered_local ? At1VkTextureUsage_InputAttachment : At1VkTextureUsage_Storage;
         const auto raw_usage=z.integer ? at1VkTextureGetUsage(z.integer) :
-            At1VkTextureUsage_StorageBinding|(g_gpu.covered_field_pl ? At1VkTextureUsage_InputAttachment : 0u);
+            At1VkTextureUsage_Storage|(g_gpu.covered_field_pl ? At1VkTextureUsage_InputAttachment : 0u);
         return at1VkTextureGetFormat(output)==At1VkTextureFormat_RGBA8Unorm &&
             (at1VkTextureGetUsage(output)&usage) && (raw_usage&usage) &&
-            (g_gpu.map_ordered_local || (at1VkTextureGetFormat(floating)==At1VkTextureFormat_Depth32Float &&
-                (at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding)));
+            (g_gpu.map_ordered_local || (at1VkTextureGetFormat(floating)==At1VkTextureFormat_D32Float &&
+                (at1VkTextureGetUsage(floating)&At1VkTextureUsage_Sampled)));
     }
     At1VkDescriptorSet bind_ordered_feedback(At1VkTexture output,At1VkTexture floating) {
         const auto &z=*depth_owner;
@@ -222,14 +222,14 @@ struct Gen {
         const std::array views{output,z.integer,g_gpu.map_ordered_local ? nullptr : floating};
         if (ordered_feedback && ordered_feedback_views==views) return ordered_feedback;
         if (ordered_feedback) at1VkDescriptorSetRelease(std::exchange(ordered_feedback,nullptr));
-        const auto usage=g_gpu.map_ordered_local ? At1VkTextureUsage_InputAttachment : At1VkTextureUsage_StorageBinding;
+        const auto usage=g_gpu.map_ordered_local ? At1VkTextureUsage_InputAttachment : At1VkTextureUsage_Storage;
         if (at1VkTextureGetFormat(output)!=At1VkTextureFormat_RGBA8Unorm ||
             at1VkTextureGetFormat(z.integer)!=At1VkTextureFormat_R32Uint ||
             !(at1VkTextureGetUsage(output)&usage) || !(at1VkTextureGetUsage(z.integer)&usage)) return nullptr;
         if (!g_gpu.map_ordered_local &&
-            (at1VkTextureGetFormat(floating)!=At1VkTextureFormat_Depth32Float ||
-             !(at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding))) return nullptr;
-        At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+            (at1VkTextureGetFormat(floating)!=At1VkTextureFormat_D32Float ||
+             !(at1VkTextureGetUsage(floating)&At1VkTextureUsage_Sampled))) return nullptr;
+        At1VkDescriptorSetEntry entries[]{At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{}};
         entries[0].textureView=views[0];
         entries[1].binding=1; entries[1].textureView=views[1];
         entries[2].binding=2; entries[2].textureView=views[2];
@@ -533,9 +533,9 @@ struct SceneWork {
         }
         At1VkTexture raster_input(At1VkEncoder encoder) {
             return admit(encoder,qmap_raster,[&] {
-                auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+                auto d=At1VkTextureDescriptor{};
                 d.size={width,height,1};d.format=At1VkTextureFormat_R32Uint;
-                d.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_InputAttachment|At1VkTextureUsage_StorageBinding;
+                d.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_InputAttachment|At1VkTextureUsage_Storage;
                 return at1VkDeviceCreateTexture(g_gpu.ctx->device,&d);
             });
         }

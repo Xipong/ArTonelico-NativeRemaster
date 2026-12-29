@@ -135,7 +135,14 @@ def test_generated_clock_consumers_do_not_depend_on_host_input(tmp_path, adapter
     clock = 'core/runtime/include/ps2/ee_clock.hpp'
     assert headers[clock] == module.file_binding(runtime / clock)
     assert 'runtime/include/ps2/system.hpp' not in headers
-    assert 'runtime/include/ps2/scripted_input.hpp' not in headers
+    assert 'core/runtime/include/ps2/machine.hpp' not in headers
+    assert 'core/runtime/include/ps2/scripted_input.hpp' not in headers
+
+
+def test_embedded_entry_uses_shared_scripted_input():
+    parser = 'core/runtime/include/ps2/scripted_input.hpp'
+    assert parser in module._NATIVE_SOURCES.RUNTIME_MODULES
+    assert 'upstream/runtime/' + parser in module.EMBEDDED_ENTRY_SOURCES
 
 
 def test_native_relative_include_binds_the_project_copy(build_inputs, tmp_path):
@@ -171,9 +178,10 @@ def write_compile_database(build, generated, include, compiler, flags=None):
 def stage_complete_native_runtime(runtime):
     original = ROOT / 'upstream/runtime'
     for name in (*module._NATIVE_SOURCES.RUNTIME_MODULES, *module.ADX_SOURCES, *module._NATIVE_SOURCES.SCENE_CAMERA_HEADERS, 'CMakeLists.txt', 'host/game_data_boot.hpp',
-                 *module._NATIVE_SOURCES.DISC_READ_RUNTIME_ADAPTERS, 'runtime/src/kernel.cpp',
-                 'runtime/src/iop/sio2.cpp', 'runtime/src/iop/sio2.hpp',
-                 'runtime/src/iop/card_filesystem.cpp', 'runtime/src/iop/card_filesystem.hpp',
+                 *module._NATIVE_SOURCES.DISC_READ_RUNTIME_ADAPTERS, 'core/runtime/src/ee/kernel.cpp',
+                 'core/runtime/src/iop/sio2.cpp', 'core/runtime/src/iop/sio2.hpp',
+                 'core/runtime/src/iop/sio2_device.hpp',
+                 'core/runtime/src/iop/card_filesystem.cpp', 'core/runtime/src/iop/card_filesystem.hpp',
                  'runtime/include/ps2/recipe_pointer_setter.hpp', 'runtime/include/ps2/items_target_setter.hpp',
                  'runtime/include/ps2/battle_pointer_setter.hpp', 'runtime/include/ps2/native_video.hpp',
                  'runtime/src/at1_encounter_gauge.cpp', 'runtime/include/at1_inventory_quantity.hpp',

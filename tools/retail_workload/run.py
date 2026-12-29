@@ -124,12 +124,18 @@ def guest_witness(folder, frames, advanced):
     # scratchpad, GPR/FPU, guest cycle clock and frame. It records the complete
     # effective pad state at the boundary the game actually consumes.
     lines = (folder / 'guest.inputs').read_text().splitlines()
-    if lines[:2] != ['ps2-inputs 1', 'check-every 15 slices 64'] or lines[-1] != f'e {frames}':
+    if lines[:2] != ['ps2-inputs 2', 'check-every 15 slices 64'] or lines[-1] != f'e {frames}':
         raise ValueError('Incomplete native pad/state recording')
     checks = [line for line in lines if line.startswith('h ')]
     pads = [line for line in lines if line.startswith(('p1 ', 'p2 '))]
-    if not pads or not all(re.fullmatch(r'p[12] [0-9]+ [0-9A-F]{4}( [0-9]+){7}', line) for line in pads):
-        raise ValueError('Invalid native controller observations')
+    if not pads or any(line.startswith('pace') for line in lines):
+        raise ValueError('Invalid native recording')
+    for line in pads:
+        if not re.fullmatch(r'p[12] [0-9]+ [0-9A-F]{4}( [0-9]{1,3}){6} [01]( [0-9]{1,3}){2}', line):
+            raise ValueError('Invalid native controller observations')
+        fields = line.split()
+        if int(fields[1]) > frames or any(int(value) > 255 for value in fields[3:]):
+            raise ValueError('Native controller observation out of range')
     observed = [re.fullmatch(r'h ([0-9]+) [0-9a-f]{8}', line) for line in checks]
     first = (frames - advanced) // 15 * 15 + 15
     if not all(observed) or [int(row[1]) for row in observed] != list(range(first,frames+1,15)):

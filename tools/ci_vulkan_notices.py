@@ -93,20 +93,14 @@ def collect_package(p):
         # on shared Actions runner IPs; unknown upstreams fail closed.
         pins=json.loads(Path(__file__).with_name('ci_vulkan_legal_pins.json').read_text())
         entries=pins.get(f'{base}@{commit}')
-        cc0_exception=name=='hexf-parse' and version=='0.2.1' and metadata.get('license')=='CC0-1.0'
-        if entries is None and not cc0_exception:raise ValueError('unreviewed upstream legal recovery: '+name)
+        if entries is None:raise ValueError('unreviewed upstream legal recovery: '+name)
         parents=set(PurePosixPath(vcs.get('path_in_vcs','')).parents)|{PurePosixPath('.'),PurePosixPath(vcs.get('path_in_vcs',''))}
-        for filename,sha in (entries or {}).items():
+        for filename,sha in entries.items():
             path=PurePosixPath(filename)
             if path.is_absolute() or '..' in path.parts or path.parent not in parents:raise ValueError('invalid pinned legal path')
             raw=get(f'https://raw.githubusercontent.com/{base}/{commit}/{filename}',sha)
             if not raw.strip() or len(raw)>4*1024*1024:raise ValueError('empty/oversized upstream legal blob')
             legal.append((f'{repo}/blob/{commit}/{filename}',raw.decode('utf-8')))
-    if not legal and name=='hexf-parse' and version=='0.2.1' and metadata.get('license')=='CC0-1.0':
-        # This exact crate/upstream declares CC0 in Cargo.toml but ships no
-        # legalcode file. Preserve its bound author attribution and full CC0.
-        url_cc0='https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/CC0-1.0.txt'
-        legal.append((url_cc0,get(url_cc0,'a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499').decode('utf-8')))
     if not legal:raise ValueError(f'no legal texts after upstream recovery: {name}-{version}')
     return {'name':name,'version':version,'url':url,'sha256':p['checksum'],'license':metadata.get('license',''),'authors':metadata.get('authors',[]),'texts':sorted(legal)}
 
@@ -114,7 +108,8 @@ def prepare(out):
     out=Path(out)
     if out.exists():raise ValueError('notice output must be fresh')
     root=Path(__file__).resolve().parents[1]
-    lock=(root/'upstream/runtime/core/engine/vulkan/Cargo.lock').read_bytes()
+    core=root/'upstream/runtime/core'
+    lock=(core/'engine/vulkan/Cargo.lock').read_bytes()
     packages=tomllib.loads(lock.decode('utf-8'))['package']
     local=[p for p in packages if 'source' not in p]
     if len(local)!=1 or local[0]['name']!='at1-vulkan':
@@ -131,9 +126,6 @@ def prepare(out):
     for r in records:
         chunks.append('\n'+'='*72+'\n'+json.dumps({k:v for k,v in r.items() if k!='texts'},ensure_ascii=False,indent=2)+'\n')
         for name,text in r['texts']:chunks.append('\n--- '+name+' ---\n'+text+'\n')
-    header_root=root/'licenses/renderer'
-    for name in ('LICENSE.MIT','LICENSE.BSD-3-Clause'):
-        chunks.append('\n--- C ABI declarations: '+name+' ---\n'+(header_root/name).read_text()+'\n')
     out.mkdir(parents=True)
     for name in ('MIT','APACHE'):
         text=next(text for path,text in vulkan['texts'] if PurePosixPath(path).name=='LICENSE-'+name)

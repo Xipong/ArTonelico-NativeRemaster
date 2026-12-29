@@ -166,7 +166,7 @@ void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t col
 }
 
 At1VkBuffer make_buffer(Context &c, std::uint64_t size, At1VkBufferUsage usage) {
-    At1VkBufferDescriptor d = AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    At1VkBufferDescriptor d = At1VkBufferDescriptor{};
     d.size = std::max<std::uint64_t>(size, 16);
     d.usage = usage;
     return at1VkDeviceCreateBuffer(c.device, &d);
@@ -223,7 +223,7 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
         .colors=std::uint32_t(desc.fragment->targetCount),.streams=std::uint32_t(desc.vertex.bufferCount)};
     for(unsigned i=0;i<key.colors;++i) {
         key.formats[i]=desc.fragment->targets[i].format;
-        key.masks[i]=g_native_color_state ? 0u : desc.fragment->targets[i].writeMask;
+        key.masks[i]=g_native_color_state ? 0u : desc.fragment->targets[i].blend.colorWriteMask;
     }
     auto found=std::ranges::find(raster_programs,key,&RasterProgram::key);
     if(found==raster_programs.end()) {
@@ -352,7 +352,7 @@ bool compile_scene_programs() {
 At1VkRenderPipelineDescriptor raster_descriptor(At1VkPipelineLayout layout,const char *vertex,
         std::span<const At1VkVertexBufferLayout> streams,const At1VkFragmentState &fragment,
         const At1VkDepthStencilState *depth) {
-    auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    auto desc=At1VkRenderPipelineDescriptor{};
     desc.layout=layout;
     desc.vertex.module=g_gpu.raster_utility_module;
     desc.vertex.entryPoint=sv(vertex);
@@ -369,14 +369,14 @@ At1VkRenderPipelineDescriptor raster_descriptor(At1VkPipelineLayout layout,const
 At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use,
                                   WorldPath path,bool local_color) {
     const bool world=path!=WorldPath::none;
-    At1VkBlendState bs = AT1_VK_BLEND_STATE_INIT;
-    bs.color.operation = l.op == 0 ? At1VkBlendOperation_Add : l.op == 1 ? At1VkBlendOperation_Subtract : At1VkBlendOperation_ReverseSubtract;
-    bs.color.srcFactor = factor_of(l.src);
-    bs.color.dstFactor = factor_of(l.dst);
-    bs.alpha.operation = At1VkBlendOperation_Add;
-    bs.alpha.srcFactor = At1VkBlendFactor_One;
-    bs.alpha.dstFactor = At1VkBlendFactor_Zero;
-    At1VkColorTargetState ct = AT1_VK_COLOR_TARGET_STATE_INIT;
+    At1VkColorTargetState ct{};
+    auto &bs = ct.blend;
+    bs.colorBlendOp = l.op == 0 ? At1VkBlendOperation_Add : l.op == 1 ? At1VkBlendOperation_Subtract : At1VkBlendOperation_ReverseSubtract;
+    bs.srcColorBlendFactor = factor_of(l.src);
+    bs.dstColorBlendFactor = factor_of(l.dst);
+    bs.alphaBlendOp = At1VkBlendOperation_Add;
+    bs.srcAlphaBlendFactor = At1VkBlendFactor_One;
+    bs.dstAlphaBlendFactor = At1VkBlendFactor_Zero;
     ct.format = At1VkTextureFormat_RGBA8Unorm;
     // Native integer-Z shaders can emit an exact source contribution and
     // use the ordinary attachment blend. Software composition retains its
@@ -385,16 +385,16 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
     // additive contributions. Keep one replace state; do not add Cd twice.
     const bool attachment_blend=!(local_color && l.ct24_depth_sprite) &&
         (!l.native_compose || l.src!=kOne || l.dst!=kZero || l.op!=0);
-    ct.blend = (l.blend && attachment_blend && !depth_only) ? &bs : nullptr;
-    ct.writeMask = depth_only ? 0 : l.mask;
-    At1VkColorTargetState integer_depth = AT1_VK_COLOR_TARGET_STATE_INIT;
+    bs.blendEnable = l.blend && attachment_blend && !depth_only;
+    ct.blend.colorWriteMask = depth_only ? 0 : l.mask;
+    At1VkColorTargetState integer_depth = At1VkColorTargetState{};
     integer_depth.format = At1VkTextureFormat_R32Uint;
     const bool write_depth=writes_depth(l,depth_only);
-    integer_depth.writeMask=write_depth ? At1VkColorWriteMask_Red : At1VkColorWriteMask_None;
+    integer_depth.blend.colorWriteMask=write_depth ? At1VkColorWriteMask_Red : At1VkColorWriteMask_None;
     const At1VkColorTargetState targets[]{ct,integer_depth};
-    At1VkDepthStencilState ds = AT1_VK_DEPTH_STENCIL_STATE_INIT;
-    ds.format = At1VkTextureFormat_Depth32Float;
-    ds.depthWriteEnabled = write_depth ? AT1_VK_TRUE : AT1_VK_FALSE;
+    At1VkDepthStencilState ds = At1VkDepthStencilState{};
+    ds.format = At1VkTextureFormat_D32Float;
+    ds.depthWriteEnabled = write_depth;
     ds.depthCompare = (l.native_compose && !l.hardware_z) || l.ztest == 0 ? At1VkCompareFunction_Always : l.ztest == 1 ? At1VkCompareFunction_GreaterEqual : At1VkCompareFunction_Greater;
     RasterParameters parameters{};
     parameters[2]=l.scene_rgba8;
@@ -402,7 +402,7 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
     parameters[7]=depth_only;
     parameters[8]=l.fused_afail;parameters[9]=l.hardware_z;
     parameters[15]=shader_world_path(path);
-    At1VkFragmentState fs = AT1_VK_FRAGMENT_STATE_INIT;
+    At1VkFragmentState fs = At1VkFragmentState{};
     fs.module = g_gpu.render_module;
     // Color-only passes must not export an integer-depth value. In particular,
     // the color half of split alpha testing preserves authored exact Z even
@@ -476,13 +476,13 @@ static At1VkRenderPipeline build_field_pipeline(FieldPipeline field,PipelineUse 
     const bool world=stock || field==FieldPipeline::gather_world;
     const bool gather=world || field==FieldPipeline::gather || field==FieldPipeline::gather_d32;
     const bool ordered=field==FieldPipeline::ordered;
-    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+    auto fragment=At1VkFragmentState{};
     fragment.entryPoint=sv(stock ? "fs_world_feedback_capture_stock" : world ? "fs_world_feedback_capture" : ordered ? "fs_field_ordered" :
                            gather ? "fs_field_capture" : "fs_field_fold");
     fragment.module=ordered ? shader : g_gpu.raster_utility_module;
-    auto depth=AT1_VK_DEPTH_STENCIL_STATE_INIT;
-    depth.format=At1VkTextureFormat_Depth32Float;
-    depth.depthWriteEnabled=ordered ? AT1_VK_FALSE : AT1_VK_TRUE;
+    auto depth=At1VkDepthStencilState{};
+    depth.format=At1VkTextureFormat_D32Float;
+    depth.depthWriteEnabled=ordered ? 0u : 1u;
     depth.depthCompare=ordered ? At1VkCompareFunction_GreaterEqual : At1VkCompareFunction_Always;
     const auto vertex=world ? "vs_world_feedback_capture" : ordered ? "vs_field_interlock" :
         gather ? "vs_field" : "vs_field_write";
@@ -556,28 +556,28 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     // Keep a single fragment interface per device; the actual blend factors
     // and choice of stored/factor alpha still belong to each material.
     if(!g_gpu.render_module)throw std::logic_error("native material shader interface was not initialized");
-    auto blend=AT1_VK_BLEND_STATE_INIT;
+    At1VkColorTargetState color{};
+    auto &blend=color.blend;
     using Op=pc_material::Operation;
-    blend.color.operation=material.operation==Op::subtract ? At1VkBlendOperation_Subtract :
+    blend.colorBlendOp=material.operation==Op::subtract ? At1VkBlendOperation_Subtract :
         material.operation==Op::reverse_subtract ? At1VkBlendOperation_ReverseSubtract : At1VkBlendOperation_Add;
-    blend.color.srcFactor=pc_factor(material.source,pass.dual_source);
-    blend.color.dstFactor=pc_factor(material.destination,pass.dual_source);
-    blend.alpha.srcFactor=At1VkBlendFactor_One;
-    blend.alpha.dstFactor=At1VkBlendFactor_Zero;
-    auto color=AT1_VK_COLOR_TARGET_STATE_INIT;
+    blend.srcColorBlendFactor=pc_factor(material.source,pass.dual_source);
+    blend.dstColorBlendFactor=pc_factor(material.destination,pass.dual_source);
+    blend.srcAlphaBlendFactor=At1VkBlendFactor_One;
+    blend.dstAlphaBlendFactor=At1VkBlendFactor_Zero;
     color.format=At1VkTextureFormat_RGBA8Unorm;
-    color.writeMask=pass.color_mask;
+    color.blend.colorWriteMask=pass.color_mask;
     // Opaque replacements and signed composition already supply the final
     // RGB value. Only source-over asks the attachment to mix the old color.
     const bool ordered_paired=paired_depth && paired!=PairedMaterial::ordinary;
-    color.blend=paired!=PairedMaterial::signed_over && material.blended() &&
-        !pass.alpha_only && (pass.color_mask&7u) ? &blend : nullptr;
+    blend.blendEnable=paired!=PairedMaterial::signed_over && material.blended() &&
+        !pass.alpha_only && (pass.color_mask&7u);
     // Depth independence is a material-pass property, not a geometric
     // specialization. Keep the same batch key for every compatible object.
     const bool color_only=!paired_depth && !pass.depth_write && material.depth==pc_material::DepthCompare::always;
-    auto depth=AT1_VK_DEPTH_STENCIL_STATE_INIT;
-    depth.format=At1VkTextureFormat_Depth32Float;
-    depth.depthWriteEnabled=pass.depth_write ? AT1_VK_TRUE : AT1_VK_FALSE;
+    auto depth=At1VkDepthStencilState{};
+    depth.format=At1VkTextureFormat_D32Float;
+    depth.depthWriteEnabled=pass.depth_write;
     depth.depthCompare=color_only ? At1VkCompareFunction_Undefined :
         material.depth==pc_material::DepthCompare::greater ? At1VkCompareFunction_Greater :
         material.depth==pc_material::DepthCompare::greater_equal ? At1VkCompareFunction_GreaterEqual : At1VkCompareFunction_Always;
@@ -592,34 +592,34 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         parameters[1]=static_cast<unsigned>(paired)-1; // coverage or signed source-over
         // Both attachments hold the same exact Z16. Read-only fragments emit
         // min(source, previous), allowing D32 to reject a source behind it.
-        depth.depthWriteEnabled=AT1_VK_TRUE;
+        depth.depthWriteEnabled=1u;
         depth.depthCompare=At1VkCompareFunction_GreaterEqual;
     }
     parameters[15]=shader_world_path(path);
-    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+    auto fragment=At1VkFragmentState{};
     fragment.module=g_gpu.render_module;
     fragment.entryPoint=sv(color_only ? g_gpu.pc_color_entry : g_gpu.pc_depth_entry);
     fragment.targetCount=1;fragment.targets=&color;
-    std::array<At1VkColorTargetState,2> covered_targets{AT1_VK_COLOR_TARGET_STATE_INIT,color};
+    std::array<At1VkColorTargetState,2> covered_targets{At1VkColorTargetState{},color};
     if (paired_depth) {
         covered_targets[0]=color;
-        covered_targets[1]=AT1_VK_COLOR_TARGET_STATE_INIT;
+        covered_targets[1]=At1VkColorTargetState{};
         covered_targets[1].format=At1VkTextureFormat_R32Uint;
         // The ordinary shader compares against D32 without sampling R32.
         // Only a writer may replace either depth plane.
-        covered_targets[1].writeMask=ordered_paired || pass.depth_write ? 1u : 0u;
+        covered_targets[1].blend.colorWriteMask=ordered_paired || pass.depth_write ? 1u : 0u;
         fragment.targets=covered_targets.data();fragment.targetCount=2;
     }
     if (covered_field) {
         covered_targets[0].format=At1VkTextureFormat_R32Uint;
-        covered_targets[0].writeMask=1;
+        covered_targets[0].blend.colorWriteMask=1;
         fragment.module=g_gpu.covered_field_module;
         fragment.entryPoint=sv("fs_covered_field");
         fragment.targets=covered_targets.data();fragment.targetCount=covered_targets.size();
         // A failed alpha test re-emits the current Z. It passes equality
         // here, while the shader still applies the material's exact Z test.
         depth.depthCompare=At1VkCompareFunction_GreaterEqual;
-        depth.depthWriteEnabled=AT1_VK_TRUE;
+        depth.depthWriteEnabled=1u;
     }
 
     if (stock_level_zero) {
@@ -653,7 +653,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     const auto vertex=covered_field && path==WorldPath::field ? "vs_covered_field" :
         (indirect ? indirect_paths : direct_paths)[static_cast<unsigned>(path)];
     std::array<At1VkVertexAttribute,4> literal_attributes;
-    auto literal_stream=AT1_VK_VERTEX_BUFFER_LAYOUT_INIT;
+    auto literal_stream=At1VkVertexBufferLayout{};
     if (literal) {
         for (unsigned i=0;i<literal_attributes.size();++i)
             literal_attributes[i]={At1VkTextureFormat_RGBA32Uint,16u*i,i};
@@ -674,15 +674,15 @@ At1VkDescriptorSetLayout make_layout(Context &c, std::initializer_list<At1VkDesc
 }
 
 At1VkDescriptorSet make_group(At1VkDevice device,At1VkDescriptorSetLayout layout,
-        std::span<const At1VkDescriptorSetEntry> entries,At1VkStringView label) {
-    auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        std::span<const At1VkDescriptorSetEntry> entries,At1VkText label) {
+    auto desc=At1VkDescriptorSetDescriptor{};
     desc.label=label;desc.layout=layout;
     desc.entryCount=entries.size();desc.entries=entries.data();
     return at1VkDeviceCreateDescriptorSet(device,&desc);
 }
 
 At1VkPipelineLayout make_raster_layout(Context &c, std::initializer_list<At1VkDescriptorSetLayout> groups) {
-    auto desc=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    auto desc=At1VkPipelineLayoutDescriptor{};
     desc.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
     desc.descriptorSetLayoutCount=groups.size();desc.descriptorSetLayouts=groups.begin();
     return at1VkDeviceCreatePipelineLayout(c.device,&desc);
@@ -691,7 +691,7 @@ At1VkPipelineLayout make_raster_layout(Context &c, std::initializer_list<At1VkDe
 bool prepare_field_inputs(FixedRasterInputs &inputs,bool interlock) {
     auto &g=g_gpu;
     auto &c=*g.ctx;
-    auto l=AT1_VK_LIMITS_INIT;
+    auto l=At1VkLimits{};
     if (at1VkDeviceGetLimits(c.device,&l)!=At1VkStatus_Success ||
         l.maxStorageBufferBindingSize<field_sample_bytes || l.maxBufferSize<field_sample_bytes ||
         l.maxStorageBuffersPerShaderStage<3) return false;
@@ -717,7 +717,7 @@ bool prepare_field_inputs(FixedRasterInputs &inputs,bool interlock) {
     g.field_fold_pl=make_raster_layout(c,{g.field_inputs_layout,g.field_layout});
     g.world_feedback_pl=make_raster_layout(c,{g.world_layout,g.world_camera_layout,g.field_layout});
     if (!g.field_fold_pl || !g.world_feedback_pl)return false;
-    g.field_samples=make_buffer(c,field_sample_bytes,At1VkBufferUsage_Storage|At1VkBufferUsage_CopyDst);
+    g.field_samples=make_buffer(c,field_sample_bytes,At1VkBufferUsage_Storage|At1VkBufferUsage_TransferDst);
     return g.field_samples!=nullptr;
 }
 
@@ -736,7 +736,7 @@ void field_materials(const FixedRasterInputs &inputs,PipelineUse use) {
 }
 
 At1VkDescriptorSet create_field_inputs(At1VkTexture color,At1VkTexture raw,At1VkTexture raster) {
-    At1VkDescriptorSetEntry e[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+    At1VkDescriptorSetEntry e[]{At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{},At1VkDescriptorSetEntry{}};
     e[0].binding=9;e[0].textureView=color;
     e[1].binding=10;e[1].textureView=raw;
     e[2].binding=11;e[2].textureView=raster;

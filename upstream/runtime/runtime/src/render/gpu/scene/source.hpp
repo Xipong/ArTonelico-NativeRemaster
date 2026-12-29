@@ -24,13 +24,13 @@ void motion_begin_native(Gen &g,const LOp &draw);
 
 // A scalar depth seed may initialize either representation independently.
 bool clear_depth_planes(At1VkEncoder,At1VkTexture raw,At1VkTexture floating,std::uint32_t value,
-                        scene_snapshot_batch::Rect area={},At1VkStringView label=AT1_VK_STRING_VIEW_INIT);
+                        scene_snapshot_batch::Rect area={},At1VkText label=At1VkText{});
 
 // A snapshot is one dependency on the attachment tuple. Optional planes
 // are selected by the seed's storage contract, never by the driver.
 struct SeedCopyPlane { At1VkTexture from{},to{}; };
-void copy_seed_attachments(At1VkEncoder encoder,At1VkExtent3D extent,
-        std::array<SeedCopyPlane,3> planes,At1VkOrigin3D source={},At1VkOrigin3D destination={});
+void copy_seed_attachments(At1VkEncoder encoder,At1VkImageSize extent,
+        std::array<SeedCopyPlane,3> planes,At1VkImageOffset source={},At1VkImageOffset destination={});
 
 // The scene owner has proved this rectangular read at the current draw.
 // Both independent planes can acquire transfer access at the same boundary.
@@ -261,7 +261,7 @@ namespace internal {
 // retained frame's geometry, even when the same resource ID is revised later.
 template<class T>
 live::SceneBuffer resident_buffer(std::span<const T> bytes,At1VkBufferUsage usage,const char *label="world material") {
-    auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    auto desc=At1VkBufferDescriptor{};
     desc.label=sv(label);
     desc.size=std::max<std::size_t>(16,bytes.size_bytes());
     desc.usage=usage; desc.memory=At1VkMemory_Upload;

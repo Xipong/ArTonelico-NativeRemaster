@@ -14,8 +14,7 @@ bool refuse_creation(const At1VkRenderPipelineDescriptor *desc) {
     if(active_probe->refuse==Refusal::surface) {
         if(desc->nativeRaster || !desc->fragment)return false;
         const auto entry=desc->fragment->entryPoint;
-        if(!entry.data || std::string_view(entry.data,entry.length==AT1_VK_STRLEN ?
-            std::strlen(entry.data) : entry.length)!="color_only")return false;
+        if(!entry.data || std::string_view(entry.data,entry.length)!="color_only")return false;
     } else if(!desc->nativeRaster)return false;
     if(live::SC.on)active_probe->published_early=true;
     ++active_probe->refusals;return true;
@@ -51,8 +50,8 @@ void verify_frame_masks() {
     }
     constexpr SceneDisplay display{fixture_color,width,height,0};
     need(scene_picture(display,true,true).width==pw,"masked native source selection");
-    auto readback=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-    readback.size=pitch*ph;readback.usage=At1VkBufferUsage_CopyDst;readback.memory=At1VkMemory_Readback;
+    auto readback=At1VkBufferDescriptor{};
+    readback.size=pitch*ph;readback.usage=At1VkBufferUsage_TransferDst;readback.memory=At1VkMemory_Readback;
     const auto output=at1VkDeviceCreateBuffer(g_device,&readback);
     need(output,"allocate masked native source readback");
     need(bool(scene_seal_texture()),"seal masked native source");scene_prepare();
@@ -92,8 +91,8 @@ int exercise(bool fixed_color) {
         need(refused,"invalid diagnostic compiler lane count");
     }
     {
-        auto descriptor=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-        auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+        auto descriptor=At1VkRenderPipelineDescriptor{};
+        auto fragment=At1VkFragmentState{};
         descriptor.fragment=&fragment;
         std::array<RasterProgram,6> programs{};
         constexpr std::array<std::string_view,6> shader{"a","a","b","a","c","b"};

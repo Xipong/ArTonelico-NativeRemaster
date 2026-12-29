@@ -693,7 +693,8 @@ class NativeOverlayTests(unittest.TestCase):
         command([self.cxx,'-std=c++20','-O1','-g0','-ffunction-sections','-fdata-sections',
                  '-Wno-unused-label','-Wno-unused-variable',*self.includes,
                  '-I'+str(generated),'-I'+str(self.out),
-                 '-DAT1_KERNEL_CPP="'+str(RUNTIME/'src/kernel.cpp')+'"',
+                 '-I'+str(RUNTIME/'src'), '-I'+str(RUNTIME.parent/'core/runtime/src'),
+                 '-DAT1_KERNEL_CPP="'+str(RUNTIME.parent/'core/runtime/src/ee/kernel.cpp')+'"',
                  probe,PROJECT/'native/at1_font_raster.cpp',*ui_text_sources(PROJECT),PROJECT/'native/at1_name_text.cpp',PROJECT/'native/at1_story_controls.cpp','-Wl,--gc-sections','-o',native])
         result = command([native])
         self.assertIn('actual original AOT virtual95 classifier/measure/fast-forward/completion PASS',result.stdout)
@@ -713,13 +714,14 @@ class NativeOverlayTests(unittest.TestCase):
         command([self.cxx,'-std=c++20','-O1','-g0','-ffunction-sections','-fdata-sections',
                  '-Wno-unused-label','-Wno-unused-variable',*self.includes,
                  '-I'+str(generated),'-I'+str(self.out),
-                 '-DAT1_KERNEL_CPP="'+str(RUNTIME/'src/kernel.cpp')+'"',
+                 '-I'+str(RUNTIME/'src'), '-I'+str(RUNTIME.parent/'core/runtime/src'),
+                 '-DAT1_KERNEL_CPP="'+str(RUNTIME.parent/'core/runtime/src/ee/kernel.cpp')+'"',
                  PROJECT/'tests/native_text_guest_heap_test.cpp',PROJECT/'native/at1_font_raster.cpp',*ui_text_sources(PROJECT),PROJECT/'native/at1_name_text.cpp',PROJECT/'native/at1_story_controls.cpp','-Wl,--gc-sections','-o',exe])
         result = command([exe])
         self.assertIn('original generated allocator exact-bin + lock/interrupt success PASS',result.stdout)
         (self.out/'kernel-receipt.json').write_text(json.dumps({'scope':'production kernel + actual AOT bodies with controlled dispatch/clock, not booted game heap',
             'result':result.stdout,'slices_sha256':receipt,
-            'kernel_sha256':hashlib.sha256((RUNTIME/'src/kernel.cpp').read_bytes()).hexdigest()},indent=2)+'\n')
+            'kernel_sha256':hashlib.sha256((RUNTIME.parent/'core/runtime/src/ee/kernel.cpp').read_bytes()).hexdigest()},indent=2)+'\n')
 
     def test_proportional_publication_and_slot_reuse(self):
         self.assertIn('five derived buffers/reuse PASS',command([self.lexe,'contracts-prop',self.source.executable,self.evdpath]).stdout)

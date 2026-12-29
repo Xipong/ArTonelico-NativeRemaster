@@ -56,7 +56,7 @@ present_capture::Capture g_replay_output_capture;
 const char *g_replay_output_directory=std::getenv("AT1_TEST_OUTPUT_CAPTURE_DIR");''')
     usage = 'config.usage = At1VkTextureUsage_ColorAttachment | g_present_capture.extra_usage();'
     edit(SURFACE, usage, usage + '''
-    if (g_replay_output_directory) config.usage |= At1VkTextureUsage_CopySrc;''')
+    if (g_replay_output_directory) config.usage |= At1VkTextureUsage_TransferSrc;''')
     # Only the disposable workload tree may opt a window into the offscreen
     # device policy. This keeps the production surface and its WSI path intact.
     restricted = 'descriptor.preference = device_preference(descriptor.surface);'
@@ -113,7 +113,7 @@ def observe_presentation(edit):
         if (!at1VkDevicePoll(g_device,true,nullptr)) ::at1::workload_clock::fail("visual queue retirement failed");
         workload_visual_completed=at1VkDeviceGetCompletedSubmissionIndex(g_device);
     }''')
-    params = '    const auto params=retained_blit_params(g_picture,drawable.texture);'
+    params = '    const auto params=retained_blit_params(g_picture,drawable.texture());'
     edit(PRESENTATION, params, params)
     pending = '    const auto pending=g_pending_present_source.exchange(0);'
     edit(PRESENTATION, pending, '''    if (g_replay_output_directory) {
@@ -136,7 +136,7 @@ def observe_presentation(edit):
             if (!test_clock.active) ::at1::workload_clock::fail("display ordinal requires a verified sample plan");
             const auto directory=std::string(g_replay_output_directory)+"/"+std::to_string(ordinal);
             g_replay_output_capture.select_scene_texture(directory,g_picture.frame,nullptr);
-            g_replay_output_capture.encode(g_device,image_encoder.get(),drawable.texture,g_picture.frame,params,g_video_limits.maxBufferSize);
+            g_replay_output_capture.encode(g_device,image_encoder.get(),drawable.texture(),g_picture.frame,params,g_video_limits.maxBufferSize);
         }
     }
 ''' + pending)

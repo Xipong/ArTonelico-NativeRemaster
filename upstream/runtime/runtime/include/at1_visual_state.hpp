@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2/visual_timeline.hpp"
+#include "ps2/visual_interpolation.hpp"
 #include "at1_scene_camera.hpp"
 #include "at1_effect_sample.hpp"
 #include "at1_effect_projection.hpp"
@@ -21,14 +23,8 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
-#include "ps2/visual_interpolation.hpp"
 
 namespace ps2::visual_state {
-using scene_source::Basis;
-using scene_source::Camera;
-using scene_source::Matrix;
-using scene_source::Vector;
-using scene_source::VisualTime;
 using scene_source::WorldDraw;
 using scene_source::WorldPose;
 using scene_source::WorldMotion;
@@ -161,14 +157,6 @@ struct ObjectSegment {
     unsigned fields{};
     ObjectSegment(VisualTime first,VisualTime last,bool cut,unsigned selected)
         :begin(first),end(last),continuous(!cut && ordered(first,last)),fields(selected) {}
-    float sample_phase(std::int64_t time) const noexcept {
-        // The constructor already checked the epoch and order for a
-        // continuous interval. A cut still follows its exact author event.
-        if(time>=end.time_ns)return 1.f;
-        if(!continuous)return ordered(begin,end) ? 0.f : 1.f;
-        if(time<=begin.time_ns)return 0.f;
-        return float(double(time-begin.time_ns)/double(end.time_ns-begin.time_ns));
-    }
     virtual ~ObjectSegment()=default;
     virtual void sample(WorldPose &,std::int64_t) const noexcept=0;
 };
@@ -178,7 +166,7 @@ struct FogSegment final : ObjectSegment {
     FogSegment(VisualTime first,float a,VisualTime last,float b,bool cut)
         :ObjectSegment(first,last,cut,fog),from(a),to(b) {}
     void sample(WorldPose &draw,std::int64_t time) const noexcept override {
-        draw.fog=std::lerp(from,to,sample_phase(time));
+        draw.fog=std::lerp(from,to,phase(begin,end,time,continuous));
     }
 };
 struct ModelSegment final : ObjectSegment {
@@ -189,7 +177,7 @@ struct ModelSegment final : ObjectSegment {
         if(a!=b)motion.emplace();
     }
     void sample(WorldPose &draw,std::int64_t time) const noexcept override {
-        draw.model=motion ? motion->at(from,to,sample_phase(time)) : from;
+        draw.model=motion ? motion->at(from,to,phase(begin,end,time,continuous)) : from;
     }
 };
 // Pure translations need neither a second basis nor a lazily published
@@ -202,7 +190,7 @@ struct TranslationSegment final : ObjectSegment {
         :ObjectSegment(first,last,cut,model),from(a),to(b) {}
     void sample(WorldPose &draw,std::int64_t time) const noexcept override {
         draw.model[0]=axes[0];draw.model[1]=axes[1];draw.model[2]=axes[2];
-        draw.model[3]=mix(from,to,sample_phase(time));
+        draw.model[3]=mix(from,to,phase(begin,end,time,continuous));
     }
     static bool accepts(const Matrix &m) noexcept {
         return !std::memcmp(m.data(),axes.data(),sizeof axes) &&
@@ -234,7 +222,7 @@ struct ParticleSegment final : ObjectSegment {
         base.floor_planes=b.floor_planes;
     }
     void sample(WorldPose &draw,std::int64_t time) const noexcept override {
-        const auto t=sample_phase(time);
+        const auto t=phase(begin,end,time,continuous);
         const auto projected=draw.fog;
         draw=base;
         draw.fog=projected;
@@ -258,7 +246,7 @@ struct ObjectChannels final : ObjectSegment {
             attachment_motion.emplace();
     }
     void sample(WorldPose &draw,std::int64_t time_ns) const noexcept override {
-        const auto t=sample_phase(time_ns);
+        const auto t=phase(begin,end,time_ns,continuous);
         if(fields&model)draw.model=model_motion ? model_motion->at(from.model,to.model,t) : from.model;
         if(fields&placement) {
             draw.anchor=mix(from.anchor,to.anchor,t);
@@ -272,7 +260,7 @@ struct ObjectChannels final : ObjectSegment {
         }
         if(fields&appearance) {
             draw.tint=mix_tint(from.tint,to.tint,t);
-            const auto uv_phase=same_uv_mapping ? t : continuous_phase(begin,end,time_ns,false);
+            const auto uv_phase=same_uv_mapping ? t : phase(begin,end,time_ns,false);
             draw.uv_transform=mix(from.uv_transform,to.uv_transform,uv_phase);
         }
         if(fields&fog)draw.fog=std::lerp(from.fog,to.fog,t);
@@ -280,7 +268,7 @@ struct ObjectChannels final : ObjectSegment {
             // A clipping topology change is an owner event. Only coefficients
             // of the same plane roster describe a continuous authored motion.
             const bool same=from.floor_plane_count==to.floor_plane_count;
-            const auto &selected=!same && continuous_phase(begin,end,time_ns,false)==0 ? from : to;
+            const auto &selected=!same && phase(begin,end,time_ns,false)==0 ? from : to;
             draw.floor_plane_count=selected.floor_plane_count;
             draw.floor_planes=selected.floor_planes;
             if(same)
@@ -396,7 +384,7 @@ struct ActorSegment {
     };
 
     Sample at(std::int64_t time_ns) const noexcept {
-        const auto t=continuous_phase(begin,end,time_ns,continuous);
+        const auto t=phase(begin,end,time_ns,continuous);
         if(t==0)return {fields,from};
         if(t==1) {
             Sample value{fields,to};

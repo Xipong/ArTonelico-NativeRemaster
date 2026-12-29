@@ -12,6 +12,7 @@ import tempfile
 import unittest
 
 import test_native_ui_text as ui
+from native_fixture_build import runtime_core
 from aot_slices import external_stubs, unit_source
 from compile_campaign_targets import ui_catalog
 from native_compilation_fixture import compile_until, assert_raw_mutations_rejected
@@ -174,7 +175,7 @@ class HelpGeometryTest(unittest.TestCase):
             compile_fixture(elf, package)
             compile_fixture(elf, descriptions, descriptions=True)
             ui.command([*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
-                         '-I', ui.PROJECT/'native', '-I', ui.RUNTIME, '-I', generated,
+                         '-I', ui.PROJECT/'native', '-I', ui.RUNTIME, '-I', generated, '-I', runtime_core()/'runtime/include',
                         ui.PROJECT/'tests/ui/native_help_layout_cpu.cpp',
                         *ui.ui_text_sources(ui.PROJECT),
                         ui.PROJECT/'native/at1_name_text.cpp', ui.PROJECT/'native/at1_story_controls.cpp',

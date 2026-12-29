@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/scene_presentation.hpp"
 #include "at1_dialogue_scene.hpp"
 #include "at1_authored_effect_ingress.hpp"
 #include "at1_hud_source.hpp"
@@ -133,7 +134,6 @@ void stop_presentation();
 void set_visual_running(bool running);
 bool scheduled_picture_available();
 bool waiting_for_surface();
-enum class PictureAdmission { no_work, deferred, pending, admitted, rejected };
 using PresentationClock = std::chrono::steady_clock;
 // Even when optional recording is deferred, service completions/recovery.
 // successor_queued is an explicit recovery-only permission to retire an

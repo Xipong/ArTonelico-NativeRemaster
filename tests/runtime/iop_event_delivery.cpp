@@ -1,6 +1,6 @@
 #include "iop/kernel.hpp"
 #include "iop/iop_hw.hpp"
-#include "kernel.hpp"
+#include "ee/kernel.hpp"
 #include "ps2/state.hpp"
 
 #include <algorithm>
@@ -22,7 +22,7 @@ void hw::acknowledge_interrupt(unsigned) {}
 void hw::set_interrupt_mask(unsigned, bool) {}
 }
 namespace ps2::kernel {
-void wake_game_audio(GameAudioEvent) {}
+void wake_voice_transfer() {}
 }
 
 namespace {

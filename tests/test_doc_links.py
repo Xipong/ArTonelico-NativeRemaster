@@ -27,3 +27,19 @@ def test_check_and_repair_documentation_links(tmp_path):
     result = check()
     assert result.returncode == 0, result.stdout
     assert '0 unresolved' in result.stdout
+
+
+def test_engine_commands_use_their_own_repository(tmp_path):
+    core = tmp_path / 'upstream/runtime/core'
+    (core / 'tests').mkdir(parents=True)
+    (tmp_path / 'tests').mkdir()
+    (tmp_path / 'tests/probe.py').touch()
+    (core / 'README.md').write_text('`python -B tests/probe.py`\n', encoding='utf-8')
+    (tmp_path / 'README.md').write_text('`python upstream/runtime/core/tests/probe.py`\n', encoding='utf-8')
+    command = [sys.executable, ROOT / 'tools/check_docs.py', '--root', tmp_path]
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert result.stdout.count('missing command script:') == 2
+    (core / 'tests/probe.py').touch()
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout

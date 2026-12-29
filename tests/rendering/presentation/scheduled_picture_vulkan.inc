@@ -6,7 +6,7 @@ struct At1VkSurfaceImpl {
 namespace {
 At1VkTexture scheduled_drawable{};
 std::atomic<bool> hold_scheduled_acquire{};
-std::atomic<At1VkSurfaceGetCurrentTextureStatus> scheduled_acquire_status{At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal};
+std::atomic<At1VkAcquireResult> scheduled_acquire_status{At1VkAcquireResult_Ready};
 unsigned scheduled_surfaces{};
 unsigned synthetic_display{}; // Stable identity for the headless X11 target.
 At1VkTexture retained_drawable{};
@@ -21,30 +21,30 @@ extern "C" At1VkSurface at1VkCreateSurface(At1VkInstance,const At1VkSurfaceDescr
 extern "C" void at1VkSurfaceRelease(At1VkSurface surface) { delete surface; }
 extern "C" void at1VkSurfaceUnconfigure(At1VkSurface) {}
 extern "C" At1VkStatus at1VkSurfaceGetCapabilities(At1VkSurface,At1VkDevice,At1VkTextureFormat,At1VkSurfaceCapabilities *out) {
-    *out={At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc,scheduled_format,1,
-          {At1VkPresentMode_Fifo},At1VkCompositeAlphaMode_Opaque};
+    *out={At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc,scheduled_format,
+          At1VkCompositeAlphaMode_Opaque,1,{At1VkPresentMode_Fifo}};
     return At1VkStatus_Success;
 }
 extern "C" void at1VkSurfaceConfigurePreservingContents(At1VkSurface surface,const At1VkSurfaceConfiguration *config) {
     surface->width=config->width;
     surface->height=config->height;
 }
-extern "C" void at1VkSurfaceGetCurrentTexture(At1VkSurface surface,At1VkBool,At1VkSurfaceTexture *out) {
+extern "C" void at1VkSurfaceGetCurrentTexture(At1VkSurface surface,At1VkBool,At1VkAcquiredImage *out) {
     hold_scheduled_acquire.wait(true);
     const auto status=scheduled_acquire_status.load();
-    if (status!=At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal) {
+    if (status!=At1VkAcquireResult_Ready) {
         *out={nullptr,status};
         return;
     }
-    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto desc=At1VkTextureDescriptor{};
     desc.size={surface->width,surface->height,1};
-    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
+    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc;
     desc.format=scheduled_format;
     auto texture=at1VkDeviceCreateTexture(ps2::renderer::gpu::g_device,&desc);
     if (scheduled_drawable) at1VkTextureRelease(scheduled_drawable);
     scheduled_drawable=at1VkTextureAddRef(texture);
     out->texture=texture;
-    out->status=At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal;
+    out->status=At1VkAcquireResult_Ready;
 }
 // Offscreen images have no WSI content history. Expose the prior paint of the
 // one explicitly retained image; normal scheduled acquisitions remain unknown.
@@ -58,13 +58,13 @@ extern "C" At1VkStatus at1VkSurfacePresent(At1VkSurface) { return At1VkStatus_Su
 namespace ps2::renderer::gpu {
 void sparse_visual_presentation() {
     constexpr unsigned w=80,h=60;
-    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto desc=At1VkTextureDescriptor{};
     desc.size={w,h,1};
     desc.format=scheduled_format;
-    desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+    desc.usage=At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferDst;
     const auto source=at1VkDeviceCreateTexture(g_device,&desc);
     const auto group=make_blit_group(source);
-    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
+    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TransferSrc;
     retained_drawable=at1VkDeviceCreateTexture(g_device,&desc);
     need(source && group && retained_drawable,"allocate retained compositor inputs");
     const native_video::BlitParams params{w,h,w,h,native_video::kOutputDriven};
@@ -77,9 +77,9 @@ void sparse_visual_presentation() {
         const std::array box{x,11u,8u,6u};
         std::vector<unsigned> expected(w*h,bg);
         for (unsigned y=11;y<17;++y) std::fill_n(expected.begin()+y*w+x,8,0xffcca520u+unsigned(slot.paint_serial%16));
-        auto dest=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto dest=At1VkImageSlice{};
         dest.texture=source;
-        const At1VkTexelCopyBufferLayout rows{0,w*4,h};
+        const At1VkBufferPitch rows{0,w,h};
         need(at1VkUploadTexture(g_device,&dest,expected.data(),expected.size()*4,&rows,&desc.size),"upload sparse image");
         auto encoder=at1VkBeginEncoding(g_device);
         std::uint64_t content=1;
@@ -91,7 +91,7 @@ void sparse_visual_presentation() {
         at1VkCommandBufferRelease(command);
         at1VkEncoderRelease(encoder);
         std::vector<unsigned> actual;
-        need(read_native_surface_pixels(retained_drawable,w,h,At1VkTextureAspect_All,actual) && actual==expected,
+        need(read_native_surface_pixels(retained_drawable,w,h,At1VkImageAspect_Auto,actual) && actual==expected,
             "retained image must match every RGB and alpha lane after independent scene movement");
     };
     paint(7,0xff000000u,true);
@@ -199,7 +199,7 @@ void scheduled_picture_pixels() {
         collect_display();
         std::vector<unsigned> rgba;
         need(at1VkTextureGetWidth(scheduled_drawable)==w && at1VkTextureGetHeight(scheduled_drawable)==h &&
-             read_native_surface_pixels(scheduled_drawable,w,h,At1VkTextureAspect_All,rgba),"read the actual drawable");
+             read_native_surface_pixels(scheduled_drawable,w,h,At1VkImageAspect_Auto,rgba),"read the actual drawable");
         for (std::size_t i=0;i<rgba.size();++i) if ((rgba[i]&0xffffffu)!=color) {
             std::fprintf(stderr,"%ux%u pixel %zu,%zu expected %06x, got %08x (center %08x)\n",
                 w,h,i%w,i/w,color,rgba[i],rgba[rgba.size()/2+w/2]);
@@ -223,12 +223,12 @@ void scheduled_picture_pixels() {
     // receipt immediately, without touching selection or submission work.
     surface_worker->discard_acquisition();
     surface_worker->wait();
-    struct AcquireCase { At1VkSurfaceGetCurrentTextureStatus status; bool resize; };
+    struct AcquireCase { At1VkAcquireResult status; bool resize; };
     for (const auto [status,resize]:{
-             AcquireCase{At1VkSurfaceGetCurrentTextureStatus_Timeout,false},
-             AcquireCase{At1VkSurfaceGetCurrentTextureStatus_Occluded,false},
-             AcquireCase{At1VkSurfaceGetCurrentTextureStatus_Outdated,false},
-             AcquireCase{At1VkSurfaceGetCurrentTextureStatus_Outdated,true}}) {
+             AcquireCase{At1VkAcquireResult_Timeout,false},
+             AcquireCase{At1VkAcquireResult_Occluded,false},
+             AcquireCase{At1VkAcquireResult_Outdated,false},
+             AcquireCase{At1VkAcquireResult_Outdated,true}}) {
         scheduled_acquire_status.store(status);
         need(present_scheduled_picture(false)==PictureAdmission::pending,"start a failed WSI acquisition on an optional turn");
         surface_worker->wait();
@@ -252,7 +252,7 @@ void scheduled_picture_pixels() {
              visual::output->source_generation()==generation && !g_present_inflight.load() &&
              surface_worker->can_update() && !surface_worker->drawable_ready(),
              "failure spent no cap, credit, scene or drawable ownership");
-        const bool outdated=status==At1VkSurfaceGetCurrentTextureStatus_Outdated;
+        const bool outdated=status==At1VkAcquireResult_Outdated;
         need(surface_recovery_pending()==outdated,"only an outdated generation requires recreation in this sample");
         if (outdated) {
             need(present_scheduled_picture(false)==PictureAdmission::pending,"service recovery before admission");
@@ -261,7 +261,7 @@ void scheduled_picture_pixels() {
                  "scheduled recovery consumed while cap is closed");
         }
     }
-    scheduled_acquire_status.store(At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal);
+    scheduled_acquire_status.store(At1VkAcquireResult_Ready);
     host_presentation::boundary.configure(0);
     rejected_upload=g_blit_params;
     bool refused=false;
@@ -271,7 +271,7 @@ void scheduled_picture_pixels() {
     }
     rejected_upload=nullptr;
     surface_worker->wait();
-    need(refused && !post::g_blit_valid && !g_present_inflight.load() && surface_worker->can_update(),
+    need(refused && !post::g_blit_cache.valid() && !g_present_inflight.load() && surface_worker->can_update(),
          "failed uniform upload published a receipt or cached unwritten data");
     present();check(80,60,0xff);
     // The overlay begins exactly one pixel beyond the last valid column.
@@ -319,7 +319,7 @@ void scheduled_picture_pixels() {
     present();check(96,72,0xff00);
     reset_presentation();
     picture(0x80ff0000,50'000'001);present();check(96,72,0xff0000);
-    request_surface_recovery(SurfaceRecovery::surface);
+    g_surface_control.request(SurfaceRecovery::surface);
     present();check(96,72,0xff0000);
     need(scheduled_surfaces==2,"replace the retired native surface");
     // Suppressing optional visual recording must not suppress completion

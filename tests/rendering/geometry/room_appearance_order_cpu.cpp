@@ -7,6 +7,7 @@ bool preempt(Cpu &) {std::abort();}
 }
 
 using namespace ps2;
+#include "../../fixtures/ee_cop2.hpp"
 #include "room_appearance_retail.inc"
 
 namespace {

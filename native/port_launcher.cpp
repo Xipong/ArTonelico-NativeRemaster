@@ -20,12 +20,11 @@
 #include <string_view>
 #include <vector>
 #include "at1_player_settings.hpp"
-#include "../upstream/runtime/host/presentation.hpp"
 #include "at1_battle_text.hpp"
 #include "at1_font_profiles.hpp"
 #include "at1_dds_file.hpp"
 #include "at1_resource_selection.hpp"
-#include "../upstream/runtime/runtime/include/ps2/scripted_input.hpp"
+#include "ps2/scripted_input.hpp"
 
 namespace port {
 using W = std::wstring;
@@ -223,6 +222,7 @@ struct Diagnostics {
     W qa_original_music_cue;
     uint64_t scene_audit_last = 0;
     int hitch_ms = 0;
+    bool audio_clock = false, audio_owner_trace = false;
     std::vector<W> presses;
     std::set<uint64_t> present_frames;
     bool silent = false;
@@ -640,6 +640,8 @@ Plan plan(const W &root, const W &executable, Settings settings, const Diagnosti
         p.snapshot = join(root, diagnostics.snapshot); capture_file_target(p.snapshot, p.data, L".ppm", false, "--snapshot");
         p.environment[L"PS2_NATIVE_SNAPSHOT"] = p.snapshot;
     }
+    if (diagnostics.audio_clock) p.environment[L"PS2_AUDIO_CLOCK"] = L"1";
+    if (diagnostics.audio_owner_trace) p.environment[L"PS2_AUDIO_OWNER_TRACE"] = L"1";
     if (!diagnostics.frame_timing.empty()) {
         p.frame_timing = join(root, diagnostics.frame_timing);
         capture_file_target(p.frame_timing, p.data, L".txt", true, "--frame-timing");
@@ -874,6 +876,7 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "No arguments: normal game; PC settings via original System menu.\n"
     "--game-data DIR : boot.elf + disc.at1layout (default: game-data beside the launcher)\n"
     "--textures PATH --user-data PATH --config PATH\n"
+    "--audio-clock and --audio-owner-trace enable SPU2 counters and SDL device timing respectively\n"
     "--audio-device NAME : exact unique name from ArTonelico.exe --list-audio-devices; empty = system default\n"
     "--background-audio play|mute : default play; mute only final output while unfocused\n"
     "--audio-buffer 256|512|1024|2048 : requested output frames on next launch; default 1024\n"
@@ -932,6 +935,8 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         else if (arg == L"--help") show_help = true;
         else if (arg == L"--no-hd") no_hd = true;
         else if (arg == L"--silent") diagnostics.silent = true;
+        else if (arg == L"--audio-clock") diagnostics.audio_clock = true;
+        else if (arg == L"--audio-owner-trace") diagnostics.audio_owner_trace = true;
         else if (arg == L"--no-limit") diagnostics.no_limit = true;
         else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-audit" ||
                  arg == L"--present-frame" || arg == L"--present-dir" || arg == L"--frame-timing" || arg == L"--hitch-ms" ||

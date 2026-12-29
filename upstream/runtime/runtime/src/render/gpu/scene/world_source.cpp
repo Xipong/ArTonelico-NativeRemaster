@@ -451,7 +451,7 @@ const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera
     });
     auto group=page==world_camera_leases.end() ? nullptr : page->group;
     if(!group) {
-        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+        auto entry=At1VkDescriptorSetEntry{};
         entry.binding=2;entry.buffer=slice.buffer;entry.size=sizeof(raster);
         const auto binding=make_group(g_gpu.ctx->device,g_gpu.world_camera_layout,{&entry,1});
         if(!binding)return nullptr;

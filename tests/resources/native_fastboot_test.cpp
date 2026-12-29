@@ -242,9 +242,12 @@ int main(int argc, char **argv) { try {
     check(!rejected.bind_cold_boot(elf, ram(), error), "RAM source gate");
     g_ram[0x14cf00] ^= 1;
     check(!rejected.state_requires_cold_boot(), "failed RAM bind marked ever-bound");
+    check(!rejected.restore_boot_mode(kAutomaticOpening) && !cancelled.restore_boot_mode(kAutomaticOpening),
+          "recording armed an unauthenticated or cancelled opening");
     if (passive) {
         check(!rejected.bind_cold_boot(wrong, ram(), error, false), "passive full ELF hash gate");
         check(s.bind_cold_boot(elf, ram(), error, false), "passive actual loaded ELF bind");
+        check(!s.restore_boot_mode("unknown"), "unknown replay mode");
         check(!s.state_requires_cold_boot(), "passive alias added a global warm-state prohibition");
         st32(0xadea30, 0x2000);
         for (auto caller : {0x1929c0u, 0x192a04u, 0x2d6ff4u}) {
@@ -259,6 +262,7 @@ int main(int argc, char **argv) { try {
         auto l = loop(); native_loop_entry(l, 0);
         st32(0xadea30, 0); compare_original();
         check(s.phase() == Phase::playing && s.skip_requests() == 0, "passive no-input auto-skip");
+        check(!s.restore_boot_mode(kAutomaticOpening), "recording armed a running movie");
         st32(0xadea30, 0x4000); compare_original(); // Cross / Esc stays cancel, not Start
         st32(0xadea30, 0x2000); st32(CTX + 200, 30); compare_original();
         st32(CTX + 200, 31); g_ram[0xa77a6c] = 1; compare_original();
@@ -307,7 +311,11 @@ int main(int argc, char **argv) { try {
         std::cout << "PASS passive exact original Start CPU/slot/budget, original nonzero/cleanup body, no-input/cancel/story/battle guards, repeated certified title, lifecycle cancel without cold gate; codec/free leaves stubbed\n";
         return 0;
     }
-    check(s.bind_cold_boot(elf, ram(), error) && error.empty(), "real ELF bind");
+    if (std::string_view(argv[2]) == "replay") {
+        check(s.bind_cold_boot(elf, ram(), error, false), "replay authenticated cold bind");
+        check(s.restore_boot_mode(kAutomaticOpening) && !s.restore_boot_mode(kAutomaticOpening),
+              "recorded mode must arm exactly once before the title");
+    } else check(s.bind_cold_boot(elf, ram(), error) && error.empty(), "real ELF bind");
     check(s.state_requires_cold_boot() && &s == &session(), "bound singleton lifetime");
     auto event = title(0x1929c0); native_title(event, 0);
     check(s.phase() == Phase::waiting_title, "non-title caller armed");

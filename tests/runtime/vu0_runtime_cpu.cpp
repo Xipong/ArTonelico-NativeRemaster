@@ -1,6 +1,6 @@
 // Real VIF upload/start and VU0 execution. Expected values are arithmetic,
 // authored control flow and output bytes; no cache or decoder fields are read.
-#include "hw.hpp"
+#include "ee/hw.hpp"
 #include "vif.hpp"
 #include "vu_micro.hpp"
 #include "graphics_sync.hpp"

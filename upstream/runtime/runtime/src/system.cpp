@@ -21,6 +21,7 @@
 #include "at1_encounter_gauge.hpp"
 #include "at1_event_vm.hpp"
 #include "at1_mono_audio.hpp"
+#include "iop/at1_spu_mixer.hpp"
 #include "at1_sequence_source.hpp"
 #include "at1_card_service.hpp"
 #include "at1_native_controller.hpp"
@@ -32,28 +33,33 @@
 #include "vu_micro.hpp"
 #include "render/renderer.hpp"
 #include "render/queue.hpp"
-#include "hw.hpp"
+#include "ee/hw.hpp"
 #include "iop/iop.hpp"
 #include "iop/sif.hpp"
 #include "iop/sio2.hpp"
 #include "iop/spu2.hpp"
 #include "ipu/ipu.hpp"
 #include "ps2/crash.hpp"
-#include "ps2/crc32.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/disc.hpp"
-#include "kernel.hpp"
+#include "ee/kernel.hpp"
+#include "kernel_adapter.hpp"
 #include "load_stats.hpp"
-#include "replay_digest.hpp"
-#include "replay_journal.hpp"
 #include "async_replay_record.hpp"
+#include "replay_input.hpp"
+#include "ps2/frame_dump.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
-#include "ps2/rgb.hpp"
 #include "ps2/state.hpp"
 #include "ps2/quick_file_worker.hpp"
+#include "quick_report.hpp"
+#include "ps2/rgb.hpp"
+#include "ps2/crc32.hpp"
 #include "ps2/system.hpp"
+#include "ee/events.hpp"
+#include "ee/boot_image.hpp"
+#include "quick_files.hpp"
 #include "ps2/video.hpp"
 #include "at1_text_overlay.hpp"
 #include "at1_retail_elf.hpp"
@@ -98,9 +104,6 @@
 
 namespace ps2 {
 
-Cpu g_cpu;
-Options g_options;
-
 BattleReceipt native_pointer_submitted(std::uint64_t frame,bool viewport_matches,unsigned playout_ticks) {
     auto &pointer = at1_desktop_pointer::session();
     const auto ram=guest_source_ram();
@@ -114,41 +117,25 @@ void native_pointer_presented(std::uint64_t source, bool success, bool source_vi
         success, source_viewport_matches, native_pointer_source_timeline(source), std::move(geometry),std::move(battle));
 }
 
-static bool frame_capture_requested(std::uint64_t frame) {
-    if (g_options.frame_every && frame % g_options.frame_every == 0) return true;
-    return std::binary_search(g_options.frame_capture_frames.begin(), g_options.frame_capture_frames.end(), frame);
-}
-
-// What the game's controller port gets: the pad state of one port as the host tells it. The host (window thread) writes g_pad_in at any
-// time; the emulation takes it over once per frame (latch_pads), so a run is the same however the host's timing falls. The recording
-// (quick_keys.inc) notes what was taken over.
-using PadSample = at1_native_controller::Sample;
-
-// the quick keys F5, F8 and F9 (quick_keys.inc, further down in this file)
-namespace quick {
-// Called by vblank with the pad state the host asked for; a recording notes it, a replay replaces it by the recorded one. `apply` is the
-// set of ports (bit 0 = port 1) that must be given to the game: the ones the host changed, and all of them at the first frame.
-void pads_hook(PadSample (&pads)[2], unsigned &apply);
-// every frame: the checkpoints of a recording or a replay
-void frame_check();
-bool vblank_tick();
-void service();
-bool finish();
-void on_present(const renderer::DisplayPicture &picture);
-template<class Buffer> bool read_whole(const std::filesystem::path &file, Buffer &out, std::size_t extra = 0);
-std::string card_note(const std::filesystem::path &state_file);
-}
+namespace graphics = renderer;
 
 namespace {
+enum class Who { Emulation, Render };
 
-constexpr std::int64_t kMaxSlice = 20000;
+constexpr const char *kCoreNames[] = {"emulation", "window"};
+} // namespace
+
+#include "ee/threads.inl"
+
+#include "ee/execution.inl"
+
+namespace {
 
 bool boot_started = false;
 struct InstalledRestart {
     std::vector<std::uint8_t> image;
     std::string program;
     std::optional<disc::Entry> entry;
-    bool pending = false;
 };
 InstalledRestart installed_restart;
 bool native_labels_cold_boot() {
@@ -157,110 +144,19 @@ bool native_labels_cold_boot() {
     return at1_texture_labels::state_requires_cold_boot() || !os::env("PS2_AT1_NATIVE_LABELS").empty();
 }
 
-struct Event {
-    int id;
-    std::uint64_t at;
-    std::function<void()> action;
-};
-
-std::uint64_t g_base = 0;
-std::int64_t g_given = 0;
-std::vector<Event> g_events;
-std::atomic<bool> g_halted{false};  // set by the window thread when it is closed, read by the emulation thread (and the vector unit loops)
-std::string g_halt_reason;
-std::uint64_t g_frames = 0; // EE owner and save-state stream
-std::atomic<std::uint64_t> g_observed_frame{0}; // diagnostic and input observers on host threads
-std::uint64_t g_iop_synced = 0;
-bool g_state_request = false;
-bool g_file_state_request = false;  // the request is for --save-state, not (only) for a key
-bool g_resumed = false;
-std::atomic<std::uint32_t> g_video_options{0};
-
-std::uint64_t next_event_time() {
-    return g_events.empty() ? UINT64_MAX : g_events.front().at;
-}
-
-std::uint64_t run_due_events() {
-    const cost::EeScope events_time(cost::kEeEvents);
-    sync_iop();
-    while (!g_events.empty() && g_events.front().at <= now()) {
-        auto action = std::move(g_events.front().action);
-        g_events.erase(g_events.begin());
-        action();
-    }
-    return next_event_time();
-}
-
-void refill(Cpu &c, std::uint64_t next) {
-    const std::uint64_t t = now();
-    std::int64_t slice = kMaxSlice;
-    if (next != UINT64_MAX) slice = std::clamp<std::int64_t>(static_cast<std::int64_t>(next - std::min(next, t)), 1, kMaxSlice);
-    set_budget(c, slice);
-}
-
-std::uint64_t frame_cycles() { return kEeClock / (g_options.pal ? 50u : 60u); }
-
-void dump_frame(const renderer::DisplayPicture &picture, std::uint32_t source_frame) {
-    if (g_options.frames_dir.empty() || !frame_capture_requested(source_frame)) return;
-    const tail_trace::Scope capture("render-seal-copy",source_frame);
-    std::vector<std::uint32_t> rgba;
-    std::uint32_t w = 0, h = 0;
-    if (!renderer::display(picture, rgba, w, h) || !w || !h || rgba.size() != std::uint64_t(w) * h) return;
-    char name[32];
-    std::snprintf(name, sizeof name, "/frame_%05u.ppm", source_frame);
-    std::FILE *f = os::open(g_options.frames_dir + name, "wb");
-    if (!f) return;
-    const bool ok = std::fprintf(f, "P6\n%u %u\n255\n", w, h) > 0 &&
-                    std::fwrite(compact_rgb(rgba), 3, rgba.size(), f) == rgba.size();
-    if (std::fclose(f) != 0 || !ok) std::fprintf(stderr, "[capture] cannot write %s\n", name);
-}
-
-std::mutex g_pad_lock;
-PadSample g_pad_in[2]{PadSample{.connected = true}, PadSample{}};
 at1::input::Timeline<> g_input_events;
 // Only the EE owner reads quick::Replay. Host producers consult this flag
 // under g_pad_lock, never the replay object's unsynchronized mutable fields.
 bool g_input_replaying = false;
+std::atomic<bool> g_resample_buttons{};
 std::uint16_t g_replay_buttons[2]{};
-unsigned g_pad_dirty = 0;  // ports whose state the host changed since the last frame
-
-void set_axis_locked(int port, int axis, std::uint8_t value) {
-    auto &previous = g_pad_in[port].axes[axis];
-    if (previous != value) g_pad_dirty |= 1u << port;
-    previous = value;
-}
-
-void apply_presses() {
-    // Buttons and left-stick directions release on the last hold's end frame.
-    bool buttons_active = false;
-    std::uint16_t buttons = 0;
-    std::uint8_t stick = 0;
-    for (const Press &p : g_options.presses) {
-        const auto end = p.frame + p.frames;
-        if (g_frames > end) continue;
-        buttons_active = true;
-        if (g_frames >= p.frame && g_frames < end) {
-            buttons |= p.buttons;
-            stick |= p.stick;
-        }
-    }
-    const bool axes_active = !g_options.axis_presses.empty();
-    if (!buttons_active && !axes_active) return;
-    const auto tilt = [stick](unsigned low, unsigned high) -> std::uint8_t {
-        return stick & low ? 0x00 : stick & high ? 0xFF : 0x80;
-    };
-    std::uint8_t axes[4] = {0x80, 0x80, tilt(4, 8), tilt(1, 2)};
-    if (axes_active) {
-        // Explicit axes own all four stick positions and center outside a hold.
-        std::fill_n(axes, 4, std::uint8_t{0x80});
-        for (const AxisPress &p : g_options.axis_presses)
-            if (g_frames >= p.frame && g_frames < p.frame + p.frames) axes[p.axis] = p.value;
-    }
+void apply_controls(bool buttons_active, std::uint16_t buttons, int first_axis,
+                    const std::uint8_t (&axes)[4]) {
     std::lock_guard hold(g_pad_lock);
     if (g_input_replaying) return;
     if (buttons_active)
         g_input_events.replace(at1::input::Source::automation, 0, at1::input::native_actions(buttons));
-    for (int axis = axes_active ? 0 : 2; axis < 4; ++axis) set_axis_locked(0, axis, axes[axis]);
+    for (int axis = first_axis; axis < 4; ++axis) set_axis_locked(0, axis, axes[axis]);
 }
 
 void clear_native_input_locked() {
@@ -269,21 +165,14 @@ void clear_native_input_locked() {
     desktop_input::keyboard_navigation().revoke_context();
     desktop_input::pointer_bridge().clear();
     g_input_events.reset_session();
+    g_resample_buttons.store(true, std::memory_order_relaxed);
     for (auto &buttons : g_replay_buttons) buttons = 0;
-    for (auto &pad : g_pad_in) {
-        pad.buttons = 0;
-        for (auto &axis : pad.axes) axis = 0x80;
-        pad.l2 = pad.r2 = 0xff;
-    }
-    g_pad_dirty = 3;
+    neutralize_input_locked();
 }
 
-void latch_pads() {
+struct ControllerPorts {
     const bool replay = replay_active(); // EE owner only
-    PadSample pads[2];
-    unsigned apply;
-    {
-        std::lock_guard<std::mutex> hold(g_pad_lock);
+    void before_snapshot() const {
         if (replay != g_input_replaying) {
             clear_native_input_locked();
             g_input_replaying = replay;
@@ -296,13 +185,9 @@ void latch_pads() {
                 g_pad_in[port].buttons=buttons;
             }
         }
-        pads[0] = g_pad_in[0];
-        pads[1] = g_pad_in[1];
-        apply = g_pad_dirty;
-        g_pad_dirty = 0;
     }
-    quick::pads_hook(pads, apply);
-    if (replay) {
+    void recorded(const PadSample (&pads)[2], unsigned apply) const {
+        if (!replay) return;
         std::lock_guard<std::mutex> hold(g_pad_lock);
         // Recordings contain sparse changes to the state actually presented to
         // the original controller, not live host events. Keep each last recorded
@@ -315,173 +200,25 @@ void latch_pads() {
         }
         g_input_events.latch();
     }
-    for (int p = 0; p < 2; ++p) {
-        if (!(apply & (1u << p))) continue;
-        at1_native_controller::publish(p, pads[p]);
+    static void publish(int port, const PadSample &sample) {
+        at1_native_controller::publish(port, sample);
     }
+};
+
+void timing_boundary(std::uint64_t from, std::uint64_t frame) {
+    renderer::profile_frame_boundary(from, frame);
 }
 
-void time_frames() {
-    static const char *spec = std::getenv("PS2_TIME");
-    if (!spec) return;
-    static const std::uint64_t from = std::strtoull(spec, nullptr, 10);
-    static const std::uint64_t count = std::strchr(spec, ',') ? std::strtoull(std::strchr(spec, ',') + 1, nullptr, 10) : 500;
-    if(count && (g_frames==from || (g_frames>from && g_frames-from==count)))
-        renderer::profile_frame_boundary(from,g_frames);
-}
-
-// PS2_TRACK=address,length (hex, bytes of main memory): at every frame print the words of that range that changed since the
-// last frame ("[track] frame N addr value"), the first frame prints them all. For finding what a game keeps in a state variable.
-void track_words() {
-    static const char *spec = std::getenv("PS2_TRACK");
-    static const bool small_only = std::getenv("PS2_TRACK_SMALL") != nullptr;  // only changes between two values below 256 (state numbers, flags)
-    static std::uint32_t base = 0, len = 0;
-    static std::vector<std::uint32_t> last;
-    static bool first = true;
-    if (!spec) return;
-    if (first) {
-        first = false;
-        if (std::sscanf(spec, "%x,%x", &base, &len) != 2) len = 0;
-        len &= ~3u;
-        last.assign(len / 4, 0);
+struct VideoHooks {
+    static void frame_output() {
+        if (g_options.trace_iop_modules && g_frames % 25 == 0)
+            std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames),
+                         static_cast<unsigned long long>(primitives_drawn()));
     }
-    for (std::uint32_t i = 0; i < len / 4; ++i) {
-        const std::uint32_t v = ld32(base + i * 4);
-        if (v != last[i] || g_frames == 0) {
-            if (small_only && (v >= 256 || last[i] >= 256)) { last[i] = v; continue; }
-            std::fprintf(stderr, "[track] frame %llu %08X %08X\n", static_cast<unsigned long long>(g_frames), base + i * 4, v);
-            last[i] = v;
-        }
-    }
-}
+    static void publish_cadence() { at1_game_cadence::publish(hw::graphics_status()); }
+};
 
-// PS2_IOP_LOAD=1: every 100 frames, the real time per frame the emulation thread spent on the IOP side (see load_stats.hpp)
-void report_load() {
-    if (!cost::g_on || g_frames % 100 != 0) return;
-    static std::uint64_t last_ns[cost::kParts] = {}, last_count[cost::kParts] = {}, last_cycles = 0, last_bytes = 0, last_frame = 0;
-    static cost::EeSample last_ee{};
-    const auto ee = cost::ee_snapshot();
-    if (g_frames < last_frame) {
-        for (int p = 0; p < cost::kParts; ++p) { last_ns[p] = cost::g_ns[p]; last_count[p] = cost::g_count[p]; }
-        last_cycles = cost::g_exec_cycles; last_bytes = cost::g_disc_bytes;
-        last_frame = g_frames; last_ee = ee; return;
-    }
-    const double frames = static_cast<double>(g_frames - last_frame);
-    if (frames <= 0) return;
-    auto ms = [&](int p) { return static_cast<double>(cost::g_ns[p] - last_ns[p]) / 1e6 / frames; };
-    auto calls = [&](int p) { return static_cast<double>(cost::g_count[p] - last_count[p]) / frames; };
-    std::fprintf(stderr,
-                 "[load] frames %llu-%llu, ms per frame: sync_iop %.2f (%.0f calls) = iop run %.2f [interpreter %.2f for %.0f k cycles, jobs %.2f of which sound chip %.2f (%.0f ticks)] + sif pump %.2f; disc %.3f (%.2f reads, %.1f KB)\n",
-                 static_cast<unsigned long long>(last_frame), static_cast<unsigned long long>(g_frames), ms(cost::kSync), calls(cost::kSync), ms(cost::kIopRun), ms(cost::kIopExec),
-                 static_cast<double>(cost::g_exec_cycles - last_cycles) / 1000.0 / frames, ms(cost::kIopJobs), ms(cost::kSpuTick), calls(cost::kSpuTick), ms(cost::kSifPump), ms(cost::kDisc),
-                 calls(cost::kDisc), static_cast<double>(cost::g_disc_bytes - last_bytes) / 1024.0 / frames);
-    const auto ee_ms = [&](int p) { return static_cast<double>(ee.ns[p] - last_ee.ns[p]) / 1e6 / frames; };
-    std::fprintf(stderr,
-                 "[load-ee] frames %llu-%llu, exclusive ms per frame: dispatch %.3f, syscall %.3f, events %.3f, outside %.3f; syscall includes native guest callbacks, events includes nested IOP/window/audio\n",
-                 static_cast<unsigned long long>(last_frame), static_cast<unsigned long long>(g_frames),
-                 ee_ms(cost::kEeDispatch), ee_ms(cost::kEeSyscall), ee_ms(cost::kEeEvents), ee_ms(cost::kEeOutside));
-    for (int p = 0; p < cost::kParts; ++p) {
-        last_ns[p] = cost::g_ns[p];
-        last_count[p] = cost::g_count[p];
-    }
-    last_cycles = cost::g_exec_cycles;
-    last_bytes = cost::g_disc_bytes;
-    last_frame = g_frames;
-    last_ee = ee;
-}
-
-void vblank() {
-    g_observed_frame.store(++g_frames, std::memory_order_relaxed);
-    report_load();
-    time_frames();
-    apply_presses();
-    latch_pads();
-    quick::frame_check();
-    track_words();
-    if (g_options.on_vblank) g_options.on_vblank();
-    iop::sio2::flush_cards();
-    if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(primitives_drawn()));
-    hw::vblank_start();
-    iop::vblank(true);
-    schedule(hw::kEventVblankEnd + 100, now() + hblank_cycles() * 22u, [] { iop::vblank(false); });
-    kernel::on_vblank_start();
-    at1_game_cadence::publish(hw::graphics_status());
-    if (g_options.max_frames && g_frames >= g_options.max_frames) halt("frame limit reached");
-    if (g_options.save_state_frame && g_frames == g_options.save_state_frame) g_state_request = g_file_state_request = true;
-    if (quick::vblank_tick()) g_state_request = true;  // F5, F8 or F9 was pressed: served at the same safe point
-    schedule(hw::kEventVblank, now() + frame_cycles(), vblank);
-}
-
-void idle(Cpu &c) {
-    std::uint64_t next = next_event_time();
-    if (next == UINT64_MAX && iop::idle()) {
-        halt("deadlock: every thread waits and no event is pending");
-        return;
-    }
-    next = std::min(next, now() + kEeClock / 2000);
-    g_base = std::max(now(), next);
-    g_given = 0;
-    c.budget = 0;
-    run_due_events();
-}
-
-}
-
-void save_context(const Cpu &c, ThreadContext &t) {
-    std::memcpy(t.r, c.r, sizeof t.r);
-    t.hi = c.hi;
-    t.lo = c.lo;
-    t.sa = c.sa;
-    t.pc = c.pc & ~kUnwind;
-    std::memcpy(t.f, c.f, sizeof t.f);
-    t.facc = c.facc;
-    t.fcr31 = c.fcr31;
-}
-
-void load_context(Cpu &c, const ThreadContext &t) {
-    std::memcpy(c.r, t.r, sizeof t.r);
-    c.hi = t.hi;
-    c.lo = t.lo;
-    c.sa = t.sa;
-    c.pc = t.pc;
-    std::memcpy(c.f, t.f, sizeof t.f);
-    c.facc = t.facc;
-    c.fcr31 = t.fcr31;
-}
-
-std::uint64_t now() { return g_base + static_cast<std::uint64_t>(g_given - g_cpu.budget); }
-
-std::uint64_t rtc_seconds() {
-    if (g_options.rtc_epoch) return g_options.rtc_epoch + now() / kEeClock;
-    return static_cast<std::uint64_t>(std::time(nullptr));
-}
-
-std::uint64_t hblank_cycles() { return frame_cycles() * 2u / (g_options.pal ? 625u : 525u); }
-
-void set_budget(Cpu &c, std::int64_t cycles) {
-    g_base = now();
-    g_given = cycles;
-    c.budget = static_cast<std::int32_t>(cycles);
-}
-
-void schedule(int event, std::uint64_t at, std::function<void()> action) {
-    std::erase_if(g_events, [event](const Event &e) { return e.id == event; });
-    // A replacement joins the end of its tick, including inside a callback.
-    const auto pos = std::ranges::upper_bound(g_events, at, {}, &Event::at);
-    g_events.insert(pos, Event{event, at, std::move(action)});
-}
-
-std::uint64_t scheduled_at(int event) {
-    for (const Event &e : g_events)
-        if (e.id == event) return e.at;
-    return UINT64_MAX;
-}
-
-bool preempt(Cpu &c) {
-    if (installed_restart.pending) return true;
-    refill(c, run_due_events());
-    return g_halted || g_state_request || kernel::must_unwind();
-}
+} // namespace
 
 bool advance_cadence_wait(Cpu &c) {
     if(!at1_game_cadence::parked(c,kernel::current_thread()))return false;
@@ -489,32 +226,18 @@ bool advance_cadence_wait(Cpu &c) {
     // the same device/slice horizon that its former active loop observed.
     const auto at=now();
     const auto slice=c.budget>0 ? std::min<std::int64_t>(c.budget,kMaxSlice) : kMaxSlice;
-    g_base=std::max(at,std::min(next_event_time(),at+std::uint64_t(slice)));
+    g_base=std::max(at,std::min(g_events.next(),at+std::uint64_t(slice)));
     g_given=0;
     c.budget=0;
     return true;
 }
 
-void halt(const std::string &reason) {
-    if (!g_halted) std::fprintf(stderr, "[ee] halted: %s\n", reason.c_str());
-    g_halted = true;
-    g_halt_reason = reason;
-}
-
-bool halted() { return g_halted; }
-const std::string &halt_reason() { return g_halt_reason; }
-
-void set_video_options(std::uint32_t options) { g_video_options.store(options, std::memory_order_relaxed); }
-std::uint32_t video_options() { return g_video_options.load(std::memory_order_relaxed); }
-
 namespace {
 
-constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
 
 // This format belongs to a live, already admitted widescreen RU session.
 // It is deliberately *not* a boot/replay PS2STATE file, even at the same
 // machine version: a raw image alone cannot recover native text ownership.
-constexpr char kWideQuickMagic[8] = {'A', 'T', '1', 'W', 'Q', 'R', '0', '1'};
 struct WideQuickProfile {
     std::array<std::uint8_t,32> text{}, labels{};
     bool operator==(const WideQuickProfile &) const = default;
@@ -590,59 +313,6 @@ const char *timeline_admission_error(TimelineOperation operation) {
     return nullptr;
 }
 
-const char *state_header_error(const char *magic, std::uint32_t version, const WideQuickProfile *profile) {
-    if (std::memcmp(magic, profile ? kWideQuickMagic : kStateMagic, sizeof kStateMagic) != 0)
-        return profile ? "not a widescreen RU quick save" : "not a state file";
-    if (version != state::current_version) return "checkpoint version is unsupported by this player";
-    return nullptr;
-}
-
-const char *state_envelope_error(const std::uint8_t *data, std::size_t size, const WideQuickProfile *profile) {
-    constexpr std::size_t header_size = sizeof kStateMagic + sizeof state::current_version;
-    constexpr char end_tag[8] = "end";
-    if (!data || size < header_size) return "state file is truncated";
-    std::uint32_t version;
-    std::memcpy(&version, data + sizeof kStateMagic, sizeof version);
-    if (const auto *error = state_header_error(reinterpret_cast<const char *>(data), version, profile)) return error;
-    if (size < header_size + 8 + kRamSize + sizeof end_tag) return "state file is truncated";
-    if (std::memcmp(data + size - sizeof end_tag, end_tag, sizeof end_tag) != 0)
-        return "state file is missing its end tag";
-    return nullptr;
-}
-
-std::function<void()> event_action(int id, std::uint64_t at) {
-    if (id == hw::kEventVblank) return vblank;
-    if (id == hw::kEventVblankEnd + 100) return [] { iop::vblank(false); };
-    if (id >= hw::kEventCount) return kernel::alarm_action(id - hw::kEventCount);
-    return hw::event_action(id, at);
-}
-
-void machine_state_prefix(state::Stream &s, bool restore, const WideQuickProfile *profile) {
-    char magic[8];
-    std::memcpy(magic, profile ? kWideQuickMagic : kStateMagic, sizeof magic);
-    s.bytes(magic, sizeof magic);
-    auto version = state::current_version;
-    s.pod(version);
-    if (const auto *error = state_header_error(magic, version, profile)) throw std::runtime_error(error);
-    if (profile) {
-        auto saved=*profile;
-        s.fields(saved.text,saved.labels);
-        if (saved!=*profile) throw std::runtime_error("quick save uses a different translation, font or label catalog");
-    } else if (const auto *error = timeline_admission_error(TimelineOperation::state)) {
-        throw std::runtime_error(error);
-    }
-    // Authenticate the optional package / pending allocator continuations BEFORE
-    // restoring CPU, RAM and kernel threads. All quick/replay/file paths use this.
-    at1_native_resources::session().state(s, restore);
-    s.tag("ee");
-}
-
-void preflight_state_load(const std::uint8_t *data, std::size_t size, const WideQuickProfile *profile=nullptr) {
-    if (const auto *error = state_envelope_error(data, size, profile)) throw std::runtime_error(error);
-    state::Reader prefix(data, size);
-    machine_state_prefix(prefix, false, profile);
-}
-
 // Only admitted transitions reach this boundary. A later partial restore and
 // its rollback each retire a host generation; guest time never identifies it.
 void retire_native_timeline(bool replacing_elf) {
@@ -664,6 +334,7 @@ void retire_native_timeline(bool replacing_elf) {
     at1_model_collection::reset();
     at1_scene_lists::stage_environment::reset_source();
     at1_event_vm::reset();
+    iop::spu2::reset_cinematic_audio();
     at1_mono_audio::reset();
     at1_sequence_source::reset();
     if (replacing_elf) at1_card_service::reset();
@@ -681,310 +352,155 @@ void retire_native_timeline(bool replacing_elf) {
     iop::spu2::output_discontinuity();
 }
 
-void machine_state(state::Stream &s, const WideQuickProfile *profile) {
-    machine_state_prefix(s, true, profile);
-    at1_scene_capture::retire_for_guest_reset(s.loading());
-    if (s.loading()) {
-        reset_native_input();
-        // The native route admits only post-opening play. Never rearm a
-        // consumed automatic skip or inherit a mid-movie request.
-        if (!profile) at1_fastboot::session().cancel();
+struct MachineCheckpoint {
+    const WideQuickProfile *profile;
+    MachineCheckpoint(const WideQuickProfile *wide=nullptr) : profile(wide) {}
+    const char *magic() const { return profile ? "AT1WQR01" : "PS2STATE"; }
+    void resources(state::Stream &s, bool restore) const {
+        if (profile) {
+            auto saved = *profile;
+            s.fields(saved.text, saved.labels);
+            if (saved != *profile) throw std::runtime_error("quick save uses a different translation, font or label catalog");
+        } else if (const auto *error = timeline_admission_error(TimelineOperation::state)) {
+            throw std::runtime_error(error);
+        }
+        // Validate package identity before replacing the running timeline.
+        if (restore && s.loading()) retire_native_timeline(false);
+        at1_native_resources::session().state(s, restore);
     }
-    s.pod(g_cpu);
-    if(s.loading())replace_ram_image([&](auto *ram,auto bytes){s.bytes(ram,bytes);});
-    else s.bytes(ram_access_all(), kRamSize);
-    s.bytes(g_spr, kScratchpadSize);
-    s.pod(g_base);
-    s.pod(g_given);
-    s.pod(g_frames);
-    if (s.loading()) {
+    void before_memory(bool loading) const {
+        at1_scene_capture::retire_for_guest_reset(loading);
+        if (loading) {
+            reset_native_input();
+            // The native route admits only post-opening play. Never rearm a
+            // consumed automatic skip or inherit a mid-movie request.
+            if (!profile) at1_fastboot::session().cancel();
+        }
+    }
+    static void restored_clock() {
         // Use restored time only to open the next wide frame. Each restore
         // (including rollback) issues a fresh generation for pointer ACKs.
         at1_desktop_pointer::session().reset_timeline(renderer::reset_source_timeline(g_frames + 1));
-        g_observed_frame.store(g_frames, std::memory_order_relaxed);
     }
-    s.pod(g_iop_synced);
-    const bool forced_rate = g_options.rate_forced, forced_pal = g_options.pal;
-    s.pod(g_options.pal);
-    if (forced_rate) g_options.pal = forced_pal;  // --pal / --ntsc win over the state (a 50 Hz disc can be run at 60 Hz to see what a 60 Hz one asks)
-    s.vec(g_events, [&s](Event &e) {
-        s.pod(e.id);
-        s.pod(e.at);
-        if (s.loading()) e.action = event_action(e.id, e.at);
-    });
-    if (s.loading()) std::ranges::stable_sort(g_events, {}, &Event::at);
-    kernel::state(s);
-    hw::state(s);
-    dmac::state(s);
-    // Publish EE work before serializing source state. The ordered render
-    // state command below separately waits for the render owner and GPU.
-    publish_render_work();
-    vif::state(s);
-    vu::state(s);
-    hip_scene::source_state(s);
-    at1_model_collection::source_state(s);
-    at1_game_cadence::source_state(s);
-    at1_event_vm::state(s);
-    at1_actor_projection::source_state(s);
-    at1_display_source::state(s);
-    hip_textures::source_state(s);
-    ipu::state(s);
-    projected_strip::state(s);
-    dynamic_blend::state(s);
-    kernel::validate_projected_strips();
-    kernel::validate_dynamic_blends();
-    renderer::state(s,&at1_tim2_transfer::publications());
-    graphics_sync::state(s);
-    iop::state(s); // Restore the IOP job queue before validating movie grants.
-    at1_mono_audio::source_state(s);
-    at1_sequence_source::source_state(s);
-    sif::state(s);
-    at1_archive_io::source_state(s);
-    at1_card_service::state(s);
-    at1_movie_file::source_state(s);
-    at1_movie_read_source::state(s);
-    at1_room_objects_source::state(s);
-    at1_scene_registry::actors.state(s);
-    at1_field_rooms::source_state(s);
-    at1_scene_lists::stage_environment::source_state(s);
-    at1_battle_targets::encounter.state(s, ld32(at1_battle_targets::battle_pointer));
-    at1_battle_initiative::encounter.state(s, ld32(at1_battle_initiative::battle_pointer));
-    if (profile) {
-        if (!wide_play_picture()) {
-            // Existing field and map files keep their exact layout. Only a
-            // menu carries this proof, independently checked against RAM.
-            at1_desktop_pointer::Coordinator::MenuCheckpoint menu;
-            if (s.saving() && !wide_menu_picture(menu,false))
-                throw std::runtime_error("invalid widescreen quick-save scene");
-            s.tag("ru-menu");
-            s.fields(menu.root,menu.items);
-            if (s.loading() && !wide_menu_picture(menu,true))
-                throw std::runtime_error("invalid widescreen quick-save menu");
+    static void before_vif() {
+        // Publish EE work before serializing source state. The ordered render
+        // state command below separately waits for the render owner and GPU.
+        publish_render_work();
+    }
+    static void before_ipu(state::Stream &s) {
+        hip_scene::source_state(s);
+        at1_model_collection::source_state(s);
+        at1_game_cadence::source_state(s);
+        at1_event_vm::state(s);
+        at1_actor_projection::source_state(s);
+        at1_display_source::state(s);
+        hip_textures::source_state(s);
+    }
+    static void graphics(state::Stream &s) {
+        projected_strip::state(s);
+        dynamic_blend::state(s);
+        kernel::validate_projected_strips();
+        kernel::validate_dynamic_blends();
+        renderer::state(s,&at1_tim2_transfer::publications());
+        graphics_sync::state(s);
+    }
+    static void after_iop(state::Stream &s) {
+        iop::spu2::cinematic_audio_state(s);
+        at1_mono_audio::source_state(s);
+        at1_sequence_source::source_state(s);
+    }
+    void trailing(state::Stream &s) const {
+        at1_archive_io::source_state(s);
+        at1_card_service::state(s);
+        at1_movie_file::source_state(s);
+        at1_movie_read_source::state(s);
+        at1_room_objects_source::state(s);
+        at1_scene_registry::actors.state(s);
+        at1_field_rooms::source_state(s);
+        at1_scene_lists::stage_environment::source_state(s);
+        at1_battle_targets::encounter.state(s, ld32(at1_battle_targets::battle_pointer));
+        at1_battle_initiative::encounter.state(s, ld32(at1_battle_initiative::battle_pointer));
+        if (profile) {
+            if (!wide_play_picture()) {
+                // Existing field and map files keep their exact layout. Only a
+                // menu carries this proof, independently checked against RAM.
+                at1_desktop_pointer::Coordinator::MenuCheckpoint menu;
+                if (s.saving() && !wide_menu_picture(menu,false))
+                    throw std::runtime_error("invalid widescreen quick-save scene");
+                s.tag("ru-menu");
+                s.fields(menu.root,menu.items);
+                if (s.loading() && !wide_menu_picture(menu,true))
+                    throw std::runtime_error("invalid widescreen quick-save menu");
+            }
+            at1_text::checkpoint_state(s);
         }
-        at1_text::checkpoint_state(s);
     }
-    s.tag("end");
-}
+};
+} // namespace
 
-// All saves run on the EE owner. Reserve once even for --save-state.
-void capture_checkpoint(state::Writer &w, const WideQuickProfile *profile=nullptr) {
-    static std::size_t hint = 48u << 20;
-    w.out.reserve(hint);
-    machine_state(w, profile);
-    hint = w.out.size() + (1u << 20);
-}
+#include "ee/checkpoint.inl"
 
-}
+#include "quick_controls.inl"
 
-bool save_state(const std::string &path) {
-    try {
-        state::Writer w;
-        capture_checkpoint(w);
-        // temp file + rename: a crash, a kill or a full disk during the write keeps the state that was there before
-        std::string why;
-        if (!os::replace_file(path, w.out.data(), w.out.size(), &why)) throw std::runtime_error(why);
-        std::fprintf(stderr, "[state] saved frame %llu to %s (%zu KB)\n", static_cast<unsigned long long>(g_frames), path.c_str(), w.out.size() >> 10);
-        return true;
-    } catch (const std::exception &e) {
-        std::fprintf(stderr, "[state] cannot save: %s\n", e.what());
-        return false;
-    }
-}
+namespace {
+struct Boot {
+    bool replacing{};
 
-static bool restore_checkpoint(const std::uint8_t *data, std::size_t size, const WideQuickProfile *profile=nullptr) {
-    retire_native_timeline(false);
-    try {
-        state::Reader r(data, size);
-        machine_state(r, profile);
-        r.require_end();
-        g_resumed = true;
-        std::fprintf(stderr, "[state] loaded frame %llu\n", static_cast<unsigned long long>(g_frames));
-        return true;
-    } catch (const std::exception &e) {
-        std::fprintf(stderr, "[state] cannot load: %s\n", e.what());
-        return false;
-    }
-}
-
-bool load_state(const std::uint8_t *data, std::size_t size) {
-    try {
-        preflight_state_load(data, size);
-    } catch (const std::exception &e) {
-        std::fprintf(stderr, "[state] cannot load: %s\n", e.what());
-        return false;
-    }
-    return restore_checkpoint(data, size);
-}
-
-bool load_state(const std::string &path) {
-    std::vector<std::uint8_t> data;
-    if (!quick::read_whole(os::path(path), data)) {
-        std::fprintf(stderr, "[state] cannot read %s\n", path.c_str());
-        return false;
-    }
-    if (!load_state(data.data(), data.size())) return false;
-    quick::card_note(os::path(path));  // a state made by a quick key has a copy of its memory card beside it; says so if the card differs
-    return true;
-}
-
-#include "quick_keys.inc"
-
-std::uint64_t frame_count() { return g_frames; }
-
-static bool install_elf_image(std::span<const std::uint8_t> data, std::uint32_t &entry, bool replace_all);
-
-bool load_elf(const std::string &path, std::uint32_t &entry) {
-    std::ifstream file(os::path(path), std::ios::binary);
-    if (!file) return false;
-    const std::vector<std::uint8_t> data{std::istreambuf_iterator<char>(file), {}};
-    return load_elf(data, entry);
-}
-
-bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
-    if (const auto *error = timeline_admission_error(TimelineOperation::elf)) {
-        std::fprintf(stderr, "[elf] cannot reload: %s\n", error);
-        return false;
-    }
-    return install_elf_image(data, entry, false);
-}
-
-static bool install_elf_image(std::span<const std::uint8_t> data, std::uint32_t &entry, bool replace_all) {
-    if (data.size() < 52 || std::memcmp(data.data(), "\x7f" "ELF", 4) != 0) return false;
-    const auto u32 = [&](std::size_t o) { std::uint32_t v; std::memcpy(&v, data.data() + o, 4); return v; };
-    const auto u16 = [&](std::size_t o) { std::uint16_t v; std::memcpy(&v, data.data() + o, 2); return v; };
-    const std::uint32_t phoff = u32(28);
-    struct Segment { std::uint32_t at, offset, filesz, memsz; bool scratch; };
-    std::vector<Segment> segments;
-    // Admit the complete image before retiring live owners or changing entry.
-    // A bad later header must not leave an earlier segment partly installed.
-    for (std::uint32_t i = 0; i < u16(44); ++i) {
-        const std::uint64_t ph = phoff + std::uint64_t{i} * u16(42);
-        if (ph > data.size() || data.size() - ph < 24) {
-            std::fprintf(stderr, "[elf] damaged ELF: program header %u lies past the end of the file\n", i);
+    bool admit_image() const {
+        if (replacing) return true;
+        if (const auto *error = timeline_admission_error(TimelineOperation::elf)) {
+            std::fprintf(stderr, "[elf] cannot reload: %s\n", error);
             return false;
         }
-        if (u32(ph) != 1) continue;
-        const std::uint32_t address = u32(ph + 8), offset = u32(ph + 4);
-        const std::uint32_t filesz = u32(ph + 16), memsz = u32(ph + 20);
-        const bool scratch = (address >> 14) == (kScratchpadBase >> 14);
-        const std::uint32_t at = scratch ? address & (kScratchpadSize - 1) : physical(address);
-        const std::uint32_t limit = scratch ? kScratchpadSize : kRamSize;
-        // Some boot ELFs end with an empty segment wholly outside main RAM.
-        // Preserve that admission rule; a segment with contents stays refused.
-        if (!scratch && filesz == 0 && at >= kRamSize) {
-            std::fprintf(stderr, "[elf] segment %u (empty, %u bytes at 0x%08X) lies outside main memory: ignored\n", i, memsz, at);
-            continue;
-        }
-        if (std::uint64_t{at} + std::max(memsz, filesz) > limit || std::uint64_t{offset} + filesz > data.size()) {
-            std::fprintf(stderr, "[elf] damaged ELF: segment %u does not fit in the file or in %s\n", i, scratch ? "the scratchpad" : "memory");
-            return false;
-        }
-        segments.push_back({at, offset, filesz, memsz, scratch});
+        return true;
     }
-    reset_native_input();
-    at1_scene_capture::retire_for_guest_reset();
-    at1_desktop_pointer::session().cancel();
-    if (at1_fastboot::session().phase() != at1_fastboot::Phase::disabled)
-        at1_fastboot::session().cancel();
-    // The validated overlay owns these bytes. Only the surviving ranges
-    // can require a capture from the retiring graphics timeline.
-    if (replace_all) ram_overwrite(0, kRamSize);
-    else for (const auto &segment : segments)
-        if (!segment.scratch) ram_overwrite(segment.at, std::max(segment.filesz, segment.memsz));
-    retire_native_timeline(true);
-    if (replace_all) {
-        fill_ram(0, 0, kRamSize);
-        std::memset(g_spr, 0, kScratchpadSize);
-    }
-    entry = u32(24);
-    // Zero all segments before loading any file contents. A later overlapping BSS segment must not erase the loader.
-    for (const bool copy : {false, true}) {
-        for (const auto &segment : segments) {
-            const auto [at, offset, filesz, memsz, scratch] = segment;
-            if (scratch) {
-                if (copy) {
-                    std::memcpy(g_spr + at, data.data() + offset, filesz);
-                } else if (memsz > filesz) {
-                    std::memset(g_spr + at + filesz, 0, memsz - filesz);
-                }
-                continue;
-            }
-            if (copy) {
-                copy_to_ram(at, data.data() + offset, filesz);
-            } else if (memsz > filesz) {
-                fill_ram(at + filesz, 0, memsz - filesz);
-            }
-        }
-    }
-    return true;
-}
-
-void sync_iop() {
-    const cost::Timer whole(cost::kSync);
-    const std::uint64_t t = now();
-    if (t > g_iop_synced) {
-        iop::run(t - g_iop_synced);
-        g_iop_synced = t;
-    }
-    const cost::Timer pump_time(cost::kSifPump);
-    sif::pump();
-}
-
-void request_iop_sync() {
-    if (g_cpu.budget > 64) set_budget(g_cpu, 64);
-}
-
-static void boot_machine(std::uint32_t entry, const std::vector<std::string> &args, bool replace_guest) {
-    // The native host already mounted and checked its layout before loading
-    // the ELF. Keep those exact component handles through guest boot.
-    if (!g_options.game_data_dir.empty() && !disc::is_open())
-        throw std::runtime_error("native component data was not mounted before boot");
-    if (!replace_guest) {
-        if (const auto *error = timeline_admission_error(TimelineOperation::boot))
-            throw std::runtime_error(error);
-    }
-    if (boot_started) {
+    void prepare_image(std::span<const ee::Segment> segments) const {
+        reset_native_input();
+        at1_scene_capture::retire_for_guest_reset();
         at1_desktop_pointer::session().cancel();
-        at1_fastboot::session().cancel();
+        if (at1_fastboot::session().phase() != at1_fastboot::Phase::disabled)
+            at1_fastboot::session().cancel();
+        // The validated overlay owns these bytes. Only the surviving ranges
+        // can require a capture from the retiring graphics timeline.
+        if (replacing) ram_overwrite(0, kRamSize);
+        else for (const auto &segment : segments)
+            if (!segment.scratch) ram_overwrite(segment.at, std::max(segment.filesz, segment.memsz));
+        retire_native_timeline(true);
+        if (replacing) {
+            fill_ram(0, 0, kRamSize);
+            std::memset(g_spr, 0, kScratchpadSize);
+        }
     }
-    reset_native_input();
-    if (!replace_guest) retire_native_timeline(true);
-    at1_encounter_gauge::field_resources.store(at1_archive_io::warm_battle_resources,std::memory_order_release);
-    boot_started = true;
-    at1_native_resources::session().reset();
-    hw::reset();
-    if (replace_guest) kernel::retire_replaced_heap();
-    kernel::reset();
-
-    iop::set_trace(g_options.trace_iop_modules, g_options.trace_iop_hle);
-    iop::reset();
-    std::vector<std::string> guest_args = args;
-    std::size_t device = guest_args.empty() ? 0 : guest_args[0].find(':');
-#ifdef _WIN32
-    if (device == 1) device = std::string::npos;
-#endif
-    if (!guest_args.empty() && device == std::string::npos) {
-        std::string name = guest_args[0].substr(guest_args[0].find_last_of("/\\") + 1);
-        for (char &ch : name) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-        guest_args[0] = "cdrom0:\\" + name + ";1";
+    static void retire_heap() { at1_text::retire_replaced_heap(); }
+    void prepare() const {
+        // The native host already mounted and checked its layout before loading
+        // the ELF. Keep those exact component handles through guest boot.
+        if (!g_options.game_data_dir.empty() && !disc::is_open())
+            throw std::runtime_error("native component data was not mounted before boot");
+        if (!replacing) {
+            if (const auto *error = timeline_admission_error(TimelineOperation::boot))
+                throw std::runtime_error(error);
+        }
+        if (boot_started) {
+            at1_desktop_pointer::session().cancel();
+            at1_fastboot::session().cancel();
+        }
+        reset_native_input();
+        if (!replacing) retire_native_timeline(true);
+        at1_encounter_gauge::field_resources.store(at1_archive_io::warm_battle_resources,std::memory_order_release);
+        boot_started = true;
+        at1_native_resources::session().reset();
     }
-    std::uint32_t argv = 0x00000800u, payload = argv + 4u * static_cast<std::uint32_t>(guest_args.size() + 1);
-    for (std::size_t i = 0; i < guest_args.size(); ++i) {
-        store_ram<std::uint32_t>(argv + 4 * i, payload);
-        copy_to_ram(payload, guest_args[i].c_str(), guest_args[i].size() + 1);
-        payload += static_cast<std::uint32_t>(guest_args[i].size() + 1);
+    void before_kernel() const {
+        if (replacing) kernel::retire_replaced_heap();
     }
-    store_ram<std::uint32_t>(argv + 4 * guest_args.size(), 0);
-    kernel::start_main_thread(entry, 0, static_cast<std::uint32_t>(guest_args.size()), argv);
-    // Cold boot must publish the same nonzero timeline to the visual clock,
-    // widescreen frame owner and pointer receipts before the first VBlank.
-    at1_desktop_pointer::session().reset_timeline(renderer::reset_source_timeline(g_frames + 1));
-    schedule(hw::kEventVblank, frame_cycles(), vblank);
-}
-
-void boot(std::uint32_t entry, const std::vector<std::string> &args) {
-    boot_machine(entry, args, false);
-}
+    static void started() {
+        // Publish the same nonzero timeline to the visual clock, wide
+        // frame owner and pointer receipts before the first VBlank.
+        at1_desktop_pointer::session().reset_timeline(renderer::reset_source_timeline(g_frames + 1));
+    }
+};
+} // namespace
 
 bool arm_installed_restart(std::vector<std::uint8_t> image, const std::string &program) {
     // The host can arm once, after authenticating the ELF it actually loaded,
@@ -992,12 +508,12 @@ bool arm_installed_restart(std::vector<std::uint8_t> image, const std::string &p
     if (boot_started || installed_restart.entry || RetailElf(image).bytes().empty()) return false;
     const auto entry = disc::find(program);
     if (!entry || entry->directory || !entry->component || entry->size != image.size()) return false;
-    installed_restart = {std::move(image), program, entry, false};
+    installed_restart = {std::move(image), program, entry};
     return true;
 }
 
 bool request_installed_restart(std::uint32_t path, std::uint32_t argc) {
-    if (argc || !installed_restart.entry || installed_restart.pending ||
+    if (argc || !installed_restart.entry || g_restart_pending ||
         installed_restart.entry->mount != disc::mount_revision())
         return false;
     const auto base = physical(path);
@@ -1010,7 +526,7 @@ bool request_installed_restart(std::uint32_t path, std::uint32_t argc) {
             const auto target = disc::find(name);
             if (!target || target->directory || target->mount != installed_restart.entry->mount ||
                 target->component != installed_restart.entry->component) return false;
-            installed_restart.pending = true;
+            g_restart_pending = true;
             return true;
         }
         name.push_back(static_cast<char>(ch));
@@ -1019,259 +535,61 @@ bool request_installed_restart(std::uint32_t path, std::uint32_t argc) {
 }
 
 static void restart_installed_machine() {
-    installed_restart.pending = false;
+    g_restart_pending = false;
     if (installed_restart.entry->mount != disc::mount_revision() ||
         RetailElf(installed_restart.image).bytes().empty())
         throw std::runtime_error("installed restart lost its authenticated source");
-    if (!flush_memory_card())
-        throw std::runtime_error("installed restart could not persist the memory card");
-    // All guest time and work are replaced; the outer host frame stream stays
-    // monotonic (input script, recorder, window and launcher remain attached).
-    std::uint32_t entry = 0;
-    if (!install_elf_image(installed_restart.image, entry, true))
-        throw std::runtime_error("installed restart rejected its boot ELF");
-    at1_text::retire_replaced_heap();
-    g_events.clear();
-    g_base = g_iop_synced = 0;
-    g_given = g_cpu.budget = 0;
-    g_resumed = g_state_request = g_file_state_request = false;
-    std::memset(g_vu0_code, 0, sizeof g_vu0_code);
-    std::memset(g_vu0_mem, 0, sizeof g_vu0_mem);
-    std::memset(iop::ram_ptr(0), 0, iop::kRamSize);
-    boot_machine(entry, {installed_restart.program}, true);
-    set_budget(g_cpu, kMaxSlice);
-    std::fprintf(stderr, "[ee] restarted installed program at host frame %llu\n",
-                 static_cast<unsigned long long>(g_frames));
+    replace_process(installed_restart.image, {installed_restart.program}, Boot{true});
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Where the two threads run (Windows). The laptop has 2 fast cores (4 logical processors, 0 to 3) and 8 small ones; the
-// switches below are for trying placements without a new build, and PS2_CORES=1 shows where each thread really ran.
-//   PS2_QOS=1          the runner opts out of Windows' power throttling (EcoQoS) for the process and for each of its two threads
-//   PS2_IDEAL=a,b      ideal logical processor of the emulation and window threads ('-' leaves one alone)
-//   PS2_AFFINITY=a,b  hex masks of the logical processors each of the two threads may use ('-' leaves one alone)
-//   PS2_PRIO=a,b      thread priority (-2 to 2) of the two threads
-//   PS2_CORES=1        every 3 s: on which logical processors each thread was, from samples taken once per frame or window loop
-#ifdef _WIN32
-extern "C" {
-void *__stdcall GetCurrentThread(void);
-void *__stdcall GetCurrentProcess(void);
-unsigned long __stdcall SetThreadIdealProcessor(void *, unsigned long);
-unsigned long long __stdcall SetThreadAffinityMask(void *, unsigned long long);
-int __stdcall SetThreadPriority(void *, int);
-int __stdcall SetThreadInformation(void *, int, void *, unsigned long);
-int __stdcall SetProcessInformation(void *, int, void *, unsigned long);
-unsigned long __stdcall GetCurrentProcessorNumber(void);
-}
-#endif
 
 namespace {
-
-enum class Who { Emulation, Render };
-
-struct CoreLog {
-    std::atomic<std::uint32_t> seen[2][64];
-    std::uint64_t last_print = 0;
+struct MachineHooks {
+    static bool restart() {
+        if (!g_restart_pending) return false;
+        restart_installed_machine();
+        return true;
+    }
+    static bool parked(Cpu &c) {
+        return c.pc == at1_game_cadence::wait_resume && (g_state_request || advance_cadence_wait(c));
+    }
+    static void before_dispatch(Cpu &c) {
+        if (at1_effect_graph_cut::pending())
+            at1_effect_graph_cut::before_dispatch(c, kernel::current_thread(), kernel::in_handler());
+    }
+    static void after_dispatch(Cpu &c) {
+        if (at1_effect_graph_cut::pending())
+            at1_effect_graph_cut::after_dispatch(c, kernel::current_thread(), kernel::in_handler());
+    }
+    static void report_render() { if (!renderer::queue::active()) report_render_statistics(); }
+    static void cancel() {
+        at1_effect_graph_cut::cancel();
+        if (native_labels_cold_boot()) {
+            const auto captions = at1_texture_labels::counters();
+            std::fprintf(stderr, "[at1-labels] summary loaded=%llu matched=%llu submitted=%llu refused=%llu layout_refused=%llu\n",
+                static_cast<unsigned long long>(captions.loaded), static_cast<unsigned long long>(captions.matched),
+                static_cast<unsigned long long>(captions.submitted), static_cast<unsigned long long>(captions.refused),
+                static_cast<unsigned long long>(captions.layout_refused));
+        }
+    }
 };
-CoreLog g_core_log;
+} // namespace
 
-#ifdef _WIN32
-std::string tune_item(const char *name, int index) {
-    std::string text = os::env(name);
-    for (int i = 0; i < index && !text.empty(); ++i) {
-        const auto comma = text.find(',');
-        text = comma == std::string::npos ? std::string() : text.substr(comma + 1);
-    }
-    const auto comma = text.find(',');
-    return comma == std::string::npos ? text : text.substr(0, comma);
-}
-#endif
-
-void thread_tune(Who who) {
-#ifdef _WIN32
-    struct Throttling {
-        unsigned long version, control, state;
-    };
-    if (!os::env("PS2_QOS").empty()) {
-        Throttling t{1, 1, 0};  // control EXECUTION_SPEED, state 0: never throttle
-        static const bool process = SetProcessInformation(GetCurrentProcess(), 4, &t, sizeof t) != 0;  // ProcessPowerThrottling
-        (void)process;
-        SetThreadInformation(GetCurrentThread(), 4, &t, sizeof t);  // ThreadPowerThrottling
-    }
-    const std::string ideal = tune_item("PS2_IDEAL", static_cast<int>(who));
-    if (!ideal.empty() && ideal != "-") SetThreadIdealProcessor(GetCurrentThread(), static_cast<unsigned long>(std::atoi(ideal.c_str())));
-    const std::string mask = tune_item("PS2_AFFINITY", static_cast<int>(who));
-    if (!mask.empty() && mask != "-") SetThreadAffinityMask(GetCurrentThread(), std::strtoull(mask.c_str(), nullptr, 16));
-    const std::string prio = tune_item("PS2_PRIO", static_cast<int>(who));
-    if (!prio.empty() && prio != "-") SetThreadPriority(GetCurrentThread(), std::atoi(prio.c_str()));
-#else
-    (void)who;
-#endif
-}
-
-// Called once per emulated frame or render loop.
-void core_sample(Who who) {
-#ifdef _WIN32
-    static const bool on = !os::env("PS2_CORES").empty();
-    if (!on) return;
-    const unsigned long cpu = GetCurrentProcessorNumber();
-    g_core_log.seen[static_cast<int>(who)][cpu & 63u].fetch_add(1, std::memory_order_relaxed);
-    if (who != Who::Emulation) return;
-    const std::uint64_t t = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-    if (t - g_core_log.last_print < 3000) return;
-    if (g_core_log.last_print) {
-        static const char *const kNames[] = {"emulation", "window"};
-        for (int w = 0; w < 2; ++w) {
-            std::uint32_t total = 0, n[64];
-            for (int i = 0; i < 64; ++i) total += n[i] = g_core_log.seen[w][i].exchange(0);
-            if (!total) continue;
-            std::string line;
-            for (int i = 0; i < 64; ++i)
-                if (n[i] * 50 >= total) line += " #" + std::to_string(i) + ":" + std::to_string(n[i] * 100 / total) + "%";
-            std::fprintf(stderr, "[cores] %-12s%s\n", kNames[w], line.c_str());
-        }
-    }
-    g_core_log.last_print = t;
-#else
-    (void)who;
-#endif
-}
-
-}
-
-int run() {return run(SessionEnd::retain_ram);}
-
-int run(SessionEnd end) {
-    crash::enter_thread(crash::Thread::Game);
-    thread_tune(Who::Emulation);
-    // boot/load already retired the old timeline. A loaded checkpoint can
-    // own a suspended effect whose first resumed leaf still needs its receipt.
-    Cpu &c = g_cpu;
-    std::uint64_t started_at = now();  // for the share of waiting loops skipped (hw.cpp)
-    if (!g_resumed) set_budget(c, kMaxSlice);
-    time_frames();
-    while (!g_halted) {
-        if (installed_restart.pending) {
-            restart_installed_machine();
-            started_at = now();
-            continue;
-        }
-        core_sample(Who::Emulation);
-        if (g_state_request) {
-            g_state_request = false;
-            if (g_file_state_request) {
-                g_file_state_request = false;
-                save_state(g_options.save_state_path);
-            }
-            quick::service();
-        }
-        c.pc &= ~kUnwind;
-        run_due_events();
-        kernel::service(c);
-        if (g_halted) break;
-        if (c.pc==at1_game_cadence::wait_resume &&
-            (g_state_request || advance_cadence_wait(c)))continue;
-        if (c.pc == kIdle) {
-            idle(c);
-            continue;
-        }
-        if (c.budget <= 0) refill(c, next_event_time());
-        {
-            const cost::EeScope dispatch_time(cost::kEeDispatch);
-            if (at1_effect_graph_cut::pending())
-                at1_effect_graph_cut::before_dispatch(c,kernel::current_thread(),kernel::in_handler());
-            dispatch(c, 0, 0);
-            if (at1_effect_graph_cut::pending())
-                at1_effect_graph_cut::after_dispatch(c,kernel::current_thread(),kernel::in_handler());
-        }
-    }
-    at1_effect_graph_cut::cancel();
-    if (native_labels_cold_boot()) {
-        const auto captions = at1_texture_labels::counters();
-        std::fprintf(stderr, "[at1-labels] summary loaded=%llu matched=%llu submitted=%llu refused=%llu layout_refused=%llu\n",
-            static_cast<unsigned long long>(captions.loaded), static_cast<unsigned long long>(captions.matched),
-            static_cast<unsigned long long>(captions.submitted), static_cast<unsigned long long>(captions.refused),
-            static_cast<unsigned long long>(captions.layout_refused));
-    }
-    const bool quick_files_ok = quick::finish();
-    kernel::dump();
-    iop::dump();
-    sif::dump();
-    if (const char *peek = std::getenv("PS2_PEEK")) {
-        std::uint32_t at = 0, len = 0;
-        if (std::sscanf(peek, "%x,%x", &at, &len) == 2)
-            for (std::uint32_t i = 0; i < len; i += 16) {
-                std::fprintf(stderr, "[peek] %08X:", at + i);
-                for (std::uint32_t j = 0; j < 16 && i + j < len; j += 4) std::fprintf(stderr, " %08X", ld32(at + i + j));
-                std::fprintf(stderr, "\n");
-            }
-    }
-    if (const std::string path = os::env("PS2_DUMP"); !path.empty()) {
-        if (std::FILE *f = os::open(path, "wb")) {
-            std::fwrite(ram_access_all(), 1, kRamSize, f);
-            std::fwrite(iop::ram_ptr(0), 1, iop::kRamSize, f);
-            std::fwrite(iop::spu2::ram(), 2, 1u << 20, f);
-            std::fclose(f);
-        }
-    }
-    if (!renderer::queue::active()) report_render_statistics();
-    kernel::pace_report();
-    ipu::stats();
-    iop::spu2::finish_audio_capture();
-    if (std::getenv("PS2_TRACE_SPU2")) iop::spu2::dump_voices();
-    dmac::stats();
-    if (const std::uint64_t skipped = hw::spin_skipped_cycles())
-        std::fprintf(stderr, "[spin] %llu cycles of waiting loops skipped (%.1f %% of the time since this run started)\n", static_cast<unsigned long long>(skipped),
-                     100.0 * static_cast<double>(skipped) / static_cast<double>(std::max<std::uint64_t>(now() - started_at, 1)));
-    std::fprintf(stderr, "[ee] stopped after %llu frames, %llu cycles: %s\n",
-                 static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(now()), g_halt_reason.c_str());
-    // Peeks, explicit dumps and the recorder have observed their own bytes.
-    // A terminal host releases the image. Embedders that retain RAM may
-    // continue to use it after the render pump stops.
-    if(end==SessionEnd::release_ram)ram_overwrite(0,kRamSize);
-    else ram_observe_all();
-    return quick_files_ok ? 0 : 2;
-}
+#include "ee/lifecycle.inl"
+#include "ee/presentation.inl"
 
 void publish_render_work() { renderer::queue::render().flush(); }
 
-void enter_render_thread() {
-    renderer::queue::role()=renderer::queue::Role::Render;
-    static thread_local bool tuned = false;
-    if (!tuned) {
-        tuned = true;
-        crash::enter_thread(crash::Thread::Gpu);
-        thread_tune(Who::Render);
-    }
-}
-
-Rendered render_pending(bool surface, const std::function<void()> &before_present, double budget_ms,
-                        SceneRequest request) {
+Rendered render_pending(bool surface, double budget_ms, SceneRequest request) {
     enter_render_thread();
     core_sample(Who::Render);
-    return renderer::render_pending(surface,[&](const renderer::DisplayPicture &picture) {
-        const auto source=tail_trace::source_frame;
-        {
-            const tail_trace::Scope capture("render-seal-capture",source);
-            quick::on_present(picture); // F9 reads the picture on the GPU owner.
-        }
-        if (before_present) {
-            const tail_trace::Scope prepare("render-seal-before-present",source);
-            before_present();
-        }
-        dump_frame(picture, picture_frame());
-    }, budget_ms, request);
+    return renderer::render_pending(surface, capture_picture, budget_ms, request);
 }
 
-std::uint32_t render_wake_ticket() { return renderer::queue::render().wake_ticket(); }
-void wait_render_work(int timeout_ms, std::uint32_t observed_wake) { renderer::queue::render().wait_for_work(timeout_ms, observed_wake); }
 bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
                           std::uint32_t observed_wake, bool held_marker) {
     return renderer::queue::render().wait_for_deadline(deadline,observed_wake,held_marker);
 }
-void wake_render_thread() { renderer::queue::render().wake(); }
 
-std::uint64_t frames_run() { return g_observed_frame.load(std::memory_order_relaxed); }
 // All button producers use the same ordered timeline. Analog/connection values
 // remain frame-latched alongside it; native consumers can inspect both edges.
 void submit_native_input(at1::input::Event event) {
@@ -1287,6 +605,26 @@ void revoke_native_input(at1::input::Source source, int port) {
     g_input_events.revoke(source,unsigned(port));
     if(source==at1::input::Source::desktop && port==0)
         g_input_events.take_press(at1::input::Action::skip_movie, 0);
+}
+void resample_native_buttons(std::uint32_t desktop, std::uint32_t navigation,
+                             const std::array<std::uint32_t, 2> &controllers) {
+    // The flag skips the lock on ordinary polls. The timeline and the
+    // decision to accept a sample are protected by the same mailbox lock.
+    if (!g_resample_buttons.load(std::memory_order_relaxed)) return;
+    std::lock_guard hold(g_pad_lock);
+    g_resample_buttons.store(false, std::memory_order_relaxed);
+    if (g_input_replaying) return;
+    using at1::input::Source;
+    const auto sync = [](Source source, unsigned port, std::uint32_t levels) {
+        // Only pad levels survive. Never synthesize pointer clicks or movie skips.
+        constexpr auto mask = at1::input::native_actions(UINT16_MAX);
+        const auto other = g_input_events.held(source, port) & ~mask;
+        g_input_events.replace(source, port, other | (levels & mask));
+    };
+    sync(Source::desktop, 0, desktop);
+    sync(Source::navigation, 0, navigation);
+    for (unsigned port = 0; port < controllers.size(); ++port)
+        sync(Source::controller, port, controllers[port]);
 }
 void reset_native_input() {
     std::lock_guard<std::mutex> hold(g_pad_lock);
@@ -1312,122 +650,19 @@ void set_pad_buttons(std::uint16_t pressed, int pad) {
     if (g_input_replaying) return;
     g_input_events.replace(at1::input::Source::automation,unsigned(pad),at1::input::native_actions(pressed));
 }
-void set_pad_axis(int axis, std::uint8_t value, int pad) {
-    if (pad < 0 || pad > 1 || axis < 0 || axis > 3) return;
-    std::lock_guard<std::mutex> hold(g_pad_lock);
-    if (g_input_replaying) return;
-    set_axis_locked(pad, axis, value);
-}
-void set_pad_pressure(int button, std::uint8_t value, int pad) {
-    if (pad < 0 || pad > 1 || (button != 8 && button != 9)) return;
-    std::lock_guard<std::mutex> hold(g_pad_lock);
-    if (g_input_replaying) return;
-    std::uint8_t &slot = button == 8 ? g_pad_in[pad].l2 : g_pad_in[pad].r2;
-    if (slot != value) g_pad_dirty |= 1u << pad;
-    slot = value;
-}
-void set_pad_connected(int pad, bool connected) {
-    if (pad < 0 || pad > 1) return;
-    std::lock_guard<std::mutex> hold(g_pad_lock);
-    // Keep physical presence current while replay owns the effective ports.
-    // The host only sends connection changes, so dropping one would resurrect
-    // an unplugged controller when normal input resumes after replay.
-    if (g_pad_in[pad].connected != connected) g_pad_dirty |= 1u << pad;
-    g_pad_in[pad].connected = connected;
-    if(!connected && !g_input_replaying) g_input_events.revoke(at1::input::Source::controller,unsigned(pad));
+void publish_pad(int port, const PadSample &sample) {
+    if (port < 0 || port > 1) return;
+    std::lock_guard hold(g_pad_lock);
+    const auto &current = g_pad_in[port];
+    // Replay owns the values, but physical disconnects must survive its end.
+    auto next = g_input_replaying ? current : sample;
+    next.connected = sample.connected;
+    next.buttons = current.buttons; // only the ordered timeline writes these at latch
+    if (!g_input_replaying && current.connected && !next.connected)
+        g_input_events.revoke(at1::input::Source::controller, unsigned(port));
+    publish_pad_locked(port, next);
 }
 // For tests without a running emulation (host/pad_test.cpp): take over the host's pad state now, as the next frame boundary would.
-void latch_pads_now() { latch_pads(); }
 std::uint16_t pad_rumble(int pad) { return at1_native_controller::rumble(pad); }
-void set_audio_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { iop::spu2::set_sink(std::move(sink)); }
-void set_audio_discontinuity_sink(std::function<void()> sink) { iop::spu2::set_output_discontinuity_sink(std::move(sink)); }
 
-
-// ---------------------------------------------------------------------------------------------------------------- crash information
-
-#ifdef _WIN32
-extern "C" {
-void *__stdcall GetModuleHandleW(const wchar_t *);
-void *__stdcall GetProcAddress(void *, const char *);
-void *__stdcall GetCurrentThread();
-unsigned long __stdcall TlsAlloc();
-void *__stdcall TlsGetValue(unsigned long);
-int __stdcall TlsSetValue(unsigned long, void *);
-}
-#endif
-namespace crash {
-
-namespace {
-
-// the name for the crash report and the shorter one the system shows (Linux keeps 15 characters)
-struct ThreadInfo {
-    const char *report;
-    const char *system;
-};
-constexpr ThreadInfo kThreads[] = {
-    {"main (window)", "ps2 main"},
-    {"emulation (EE)", "ps2 emulation"},
-    {"scene and visual rendering (GPU)", "ps2 gpu"},
-    {"sound", "ps2 sound"},
-    {"log copy", "ps2 log"},
-    {"watchdog", "ps2 watchdog"},
-};
-static_assert(sizeof kThreads / sizeof kThreads[0] == static_cast<std::size_t>(Thread::Count));
-
-#ifdef _WIN32
-// A fault can arrive before Windows has installed the thread's static PE TLS.
-// A Win32 TLS slot also supports that thread and returns null until we name it.
-constexpr unsigned long kNoThreadNameSlot = 0xffffffffUL;
-const unsigned long kThreadNameSlot = TlsAlloc();
-#else
-thread_local const char *t_name = nullptr;
-#endif
-void (*g_hook)() = nullptr;
-
-}  // namespace
-
-std::atomic<std::uint64_t> g_last_syscall{0};
-
-void set_thread_hook(void (*hook)()) { g_hook = hook; }
-
-const char *thread_name() {
-#ifdef _WIN32
-    return kThreadNameSlot == kNoThreadNameSlot ? nullptr : static_cast<const char *>(TlsGetValue(kThreadNameSlot));
-#else
-    return t_name;
-#endif
-}
-
-void enter_thread(Thread thread) {
-    const ThreadInfo &info = kThreads[static_cast<std::size_t>(thread)];
-#ifdef _WIN32
-    if (kThreadNameSlot != kNoThreadNameSlot) TlsSetValue(kThreadNameSlot, const_cast<char *>(info.report));
-    // SetThreadDescription (Windows 10 1607 on) names the thread for debuggers and profilers; looked up so older systems still start
-    using SetDescription = long(__stdcall *)(void *, const wchar_t *);
-    if (void *kernel = GetModuleHandleW(L"kernel32.dll"))
-        if (const auto set = reinterpret_cast<SetDescription>(GetProcAddress(kernel, "SetThreadDescription"))) {
-            wchar_t wide[32];
-            std::size_t i = 0;
-            for (; info.system[i] && i < 31; ++i) wide[i] = static_cast<unsigned char>(info.system[i]);
-            wide[i] = 0;
-            set(GetCurrentThread(), wide);
-        }
-#else
-    t_name = info.report;
-#if defined(__linux__)
-    pthread_setname_np(pthread_self(), info.system);
-#elif defined(__APPLE__)
-    pthread_setname_np(info.system);  // macOS names only the calling thread
-#endif
-#endif
-    if (g_hook) g_hook();
-}
-
-Where where() {
-    const std::uint64_t call = g_last_syscall.load(std::memory_order_relaxed);
-    return Where{g_frames, g_cpu.pc, g_cpu.r[31].w[0], g_cpu.r[29].w[0], kernel::current_thread(), static_cast<std::uint32_t>(call >> 32),
-                 static_cast<std::uint32_t>(call), call != 0};
-}
-
-} // namespace crash
 } // namespace ps2

@@ -48,7 +48,7 @@ void fence() {
 }
 void clear(At1VkEncoder encoder,live::Gen &target,unsigned color=background,unsigned z16=0) {
     std::array<At1VkRenderPassColorAttachment,2> colors{
-        AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+        At1VkRenderPassColorAttachment{},At1VkRenderPassColorAttachment{}};
     colors[0].view=target.color;
     colors[0].clearValue={double(color&255u)/255.,double((color>>8)&255u)/255.,
         double((color>>16)&255u)/255.,double(color>>24)/255.};
@@ -56,15 +56,15 @@ void clear(At1VkEncoder encoder,live::Gen &target,unsigned color=background,unsi
     // Clear the existing integer attachment alongside the scene's native depth.
     if(target.depth_owner->integer) {
         colors[count].view=target.depth_owner->integer;
-        colors[count++].clearValue.r=z16;
+        colors[count++].clearValue.uint32[0]=z16;
     }
     for(auto &attachment:std::span(colors).first(count)) {
         attachment.loadOp=At1VkLoadOp_Clear;attachment.storeOp=At1VkStoreOp_Store;
     }
-    auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    auto depth=At1VkRenderPassDepthStencilAttachment{};
     depth.view=target.depth;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
     depth.depthClearValue=double(z16)/16777216.0;
-    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto desc=At1VkRenderPassDescriptor{};
     desc.colorAttachments=colors.data();desc.colorAttachmentCount=count;desc.depthStencilAttachment=&depth;
     auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
     need(pass,"clear PC material target");
@@ -2400,7 +2400,7 @@ void map_ordered_feedback(bool benchmark_feedback=false) {
     need(local==local_supported,"World prefers ordered local reads independently of Field interlock");
     need(!supported || ordered_pipeline,"a device advertising ordered support must compile the map pipeline");
     if (benchmark_feedback) {
-        auto info=AT1_VK_DEVICE_INFO_INIT;
+        auto info=At1VkDeviceInfo{};
         need(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"query map benchmark device identity");
         std::printf("MAP_FEEDBACK_DEVICE device_type=%u vendor_id=%u device_id=%u interlock=%u local_read=%u\n",
             unsigned(info.deviceType),info.vendorID,info.deviceID,
@@ -4164,15 +4164,15 @@ void screen_disjoint_fb_only() {
     auto clear_encoder=at1VkBeginEncoding(g_device);
     need(background_gen->depth_owner->allocate_integer(width,height,0,clear_encoder),
          "allocate independent Screen seed depth");
-    At1VkRenderPassColorAttachment colors[2]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+    At1VkRenderPassColorAttachment colors[2]{At1VkRenderPassColorAttachment{},At1VkRenderPassColorAttachment{}};
     colors[0].view=background_gen->color;
     colors[0].clearValue={36./255.,48./255.,64./255.,149./255.};
-    colors[1].view=background_gen->depth_owner->integer;colors[1].clearValue.r=183;
+    colors[1].view=background_gen->depth_owner->integer;colors[1].clearValue.uint32[0]=183;
     for(auto &color:colors){color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;}
-    auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    auto depth=At1VkRenderPassDepthStencilAttachment{};
     depth.view=background_gen->depth;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
     depth.depthClearValue=183.5*depth_unit;
-    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto desc=At1VkRenderPassDescriptor{};
     desc.colorAttachments=colors;desc.colorAttachmentCount=2;desc.depthStencilAttachment=&depth;
     const auto pass=at1VkEncoderBeginRenderPass(clear_encoder,&desc);
     need(pass,"clear independent fractional Screen seed");at1VkRenderPassEnd(pass);submit(clear_encoder);
@@ -4662,14 +4662,14 @@ void canvas_damage_pixels(DamageFixture fixture) {
         auto tile=std::make_shared<HeldCanvasInk>();
         tile->preserve_alpha=preserve;
         tile->content_key=color;
-        auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+        auto d=At1VkTextureDescriptor{};
         d.size={bounds.w,bounds.h,1};d.format=At1VkTextureFormat_RGBA8Unorm;
-        d.mipLevelCount=1;d.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+        d.mipLevelCount=1;d.usage=At1VkTextureUsage_Sampled|At1VkTextureUsage_TransferDst;
         tile->texture=at1VkDeviceCreateTexture(g_device,&d);
         std::vector<unsigned> pixels(bounds.area());
         for (unsigned i=0;i<pixels.size();++i)pixels[i]=color+(i&63u);
-        auto dst=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=tile->texture;
-        auto row=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;row.bytesPerRow=bounds.w*4;row.rowsPerImage=bounds.h;
+        auto dst=At1VkImageSlice{};dst.texture=tile->texture;
+        auto row=At1VkBufferPitch{};row.rowLength=bounds.w;row.imageHeight=bounds.h;
         at1VkUploadTexture(g_device,&dst,pixels.data(),pixels.size()*4,&row,&d.size);
         return tile;
     };
@@ -5589,17 +5589,17 @@ void interlock_depth_publication_pixels() {
         }
     };
     check(published,false);
-    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    auto desc=At1VkTextureDescriptor{};
     desc.size={width,height,1};desc.format=At1VkTextureFormat_R32Uint;
-    desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_ColorAttachment;
+    desc.usage=At1VkTextureUsage_Sampled|At1VkTextureUsage_ColorAttachment;
     using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
     Texture replacement(at1VkDeviceCreateTexture(g_device,&desc),at1VkTextureRelease);
     need(bool(replacement),"allocate replacement publication source");
     encoder=at1VkBeginEncoding(g_device);
-    auto attachment=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    attachment.view=replacement.get();attachment.clearValue.r=65535;
+    auto attachment=At1VkRenderPassColorAttachment{};
+    attachment.view=replacement.get();attachment.clearValue.uint32[0]=65535;
     attachment.loadOp=At1VkLoadOp_Clear;attachment.storeOp=At1VkStoreOp_Store;
-    auto pass_desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    auto pass_desc=At1VkRenderPassDescriptor{};
     pass_desc.colorAttachmentCount=1;pass_desc.colorAttachments=&attachment;
     const auto pass=at1VkEncoderBeginRenderPass(encoder,&pass_desc);
     need(pass,"clear replacement raw depth");at1VkRenderPassEnd(pass);
@@ -5783,8 +5783,8 @@ void rectangle_feedback_pixels() {
         }
         if (transform==2) {item.source.model[0][0]=-1;item.source.model[3][0]=60;}
         if (transform==3) { // Fold the far vertex onto the opposite triangle.
-            const unsigned far=topology==Topology::triangles ? 4 : 3;
-            mesh->vertices[far].local=mesh->vertices[topology==Topology::fan ? 1 : 0].local;
+            const unsigned far_vertex=topology==Topology::triangles ? 4 : 3;
+            mesh->vertices[far_vertex].local=mesh->vertices[topology==Topology::fan ? 1 : 0].local;
         }
         if (transform==4) item.source.model[1][0]=.125f;
         if (transform==5) {

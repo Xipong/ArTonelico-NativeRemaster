@@ -419,7 +419,7 @@ static void publication_receipts() {
 }
 
 static void ordered_retire_batch() {
-    constexpr auto mask=ps2::at1_tim2_transfer::kNativeSourceBit;
+    constexpr auto mask=ImageSource::native_bit;
     const auto payload=words(std::array{0x80112233u});
     constexpr ImageSource guest{16},guest_bank{16,1,7},guest_other{32};
     constexpr ImageSource keep{mask|1},keep_bank{mask|1,1,7};

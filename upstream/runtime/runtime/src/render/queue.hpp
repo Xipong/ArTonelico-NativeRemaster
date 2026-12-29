@@ -293,6 +293,7 @@ private:
         return (!(revision&1) && revision!=clock_seen_) ||
                pictures_.load(std::memory_order_acquire)!=consumed_pictures_;
     }
+    void await_tail(std::uint64_t until_tail);
     void wait_for_space(std::uint64_t until_tail);
     void wake_producer();
     void notify_consumer(std::uint32_t waiting);
