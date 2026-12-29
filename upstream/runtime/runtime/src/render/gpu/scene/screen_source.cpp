@@ -1,5 +1,6 @@
 // Screen primitive admission, projection and ordered source batches.
 #include "source.hpp"
+#include "screen_bounds.hpp"
 #include "../texture_coverage.hpp"
 
 namespace ps2::renderer::gpu::hw {
@@ -150,59 +151,6 @@ static bool scene_surface_only_source(const std::uint32_t *s,const ScenePrimitiv
     return true;
 }
 
-// Bound a sprite's snapshot to its rasterized geometry and scissor. Keep
-// one logical-cell envelope and one physical pixel of slack for GS cell
-// coverage (feedback only) and hardware subpixel rounding.
-static bool scene_sprite_destination(const ScenePrimitive &r, bool full_surface,
-                              const std::uint32_t (&sc)[4], std::uint32_t (&dst)[4]) {
-    for (unsigned axis = 0; axis < 2; ++axis) {
-        const double first=r.rectangle().origin[axis],last=first+double(r.rectangle().extent[axis]);
-        if(!std::isfinite(first)||!std::isfinite(last)) return false;
-        double lo = std::floor(std::min(first,last));
-        double hi = std::ceil(std::max(first,last));
-        if (!axis && !full_surface) {
-            lo = ::at1::camera::project_x(lo,SC.chart().logical_w,SC.chart().x_scale);
-            hi = ::at1::camera::project_x(hi,SC.chart().logical_w,SC.chart().x_scale);
-        }
-        const auto logical = axis ? SC.chart().logical_h : SC.chart().logical_w;
-        const auto physical = axis ? SC.chart().height : SC.chart().width;
-        const auto span=at1::ui_coordinates::source::projected_span(lo,hi,logical,physical,
-            sc[axis],sc[axis]+sc[axis+2],1);
-        if(!span)return false; // fully clipped: no snapshot or feedback draw
-        dst[axis]=span->left;
-        dst[axis+2]=span->width;
-    }
-    return true;
-}
-
-static bool scene_primitive_destination(const ScenePrimitive &r,bool full_surface,
-                                 const std::uint32_t (&sc)[4],std::uint32_t (&dst)[4]) {
-    const auto kind=unsigned(r.kind());
-    if (kind==1) return scene_sprite_destination(r,full_surface,sc,dst);
-    for(unsigned axis=0;axis<2;++axis) {
-        double lo=0,hi=0;
-        if(kind==0) {
-            lo=std::min({double(r.triangle().points[0][axis]),double(r.triangle().points[1][axis]),double(r.triangle().points[2][axis])});
-            hi=std::max({double(r.triangle().points[0][axis]),double(r.triangle().points[1][axis]),double(r.triangle().points[2][axis])});
-        } else if(kind==2) {
-            lo=std::floor(std::min(double(r.line().first[axis]),double(r.line().last[axis]))-0.5);
-            hi=std::ceil(std::max(double(r.line().first[axis]),double(r.line().last[axis]))+1.5);
-        } else { lo=r.point().position[axis];hi=lo+1; }
-        if(!std::isfinite(lo)||!std::isfinite(hi)) return false;
-        if(!axis && !full_surface) {
-            lo=::at1::camera::project_x(lo,SC.chart().logical_w,SC.chart().x_scale);
-            hi=::at1::camera::project_x(hi,SC.chart().logical_w,SC.chart().x_scale);
-        }
-        const auto logical=axis?SC.chart().logical_h:SC.chart().logical_w;
-        const auto physical=axis?SC.chart().height:SC.chart().width;
-        lo=std::max(double(sc[axis]),std::floor(lo*physical/logical)-1);
-        hi=std::min(double(sc[axis])+sc[axis+2],std::ceil(hi*physical/logical)+1);
-        if(hi<=lo) return false;
-        dst[axis]=static_cast<std::uint32_t>(lo);dst[axis+2]=static_cast<std::uint32_t>(hi-lo);
-    }
-    return true;
-}
-
 bool scene_material_af(const std::uint32_t *s, const ScenePrimitive &r,
                        std::span<const std::uint32_t> replacement) {
     // This bit belongs to a shape's vertices, not to its shared setup. UI,
@@ -232,24 +180,6 @@ static bool whole_screen_image(const std::uint32_t *s,const ScenePrimitive &r,co
         if(!(end>0.f) || !((a==0.f && b==end) || (b==0.f && a==end)))return false;
     }
     return true;
-}
-
-void stock_triangle_address(std::array<std::uint32_t,kHwSetup> &words) {
-    unsigned eligible=1,regions=0,bits=0;
-    for (unsigned axis=0;axis<2;++axis) {
-        const auto mode=(words[7]>>(24+2*axis))&3u;
-        const auto size=1u<<((words[15]>>(8*axis))&15u); // GS TEX0.TW / TH
-        const auto limits=words[18+axis],lo=limits&65535u,hi=limits>>16;
-        const auto mask=mode==0 ? size-1 : mode==3 ? lo : 0xffffffffu;
-        const auto bounds=mode==1 ? (size-1)<<16 : mode==2 ? limits : 0xffff0000u;
-        words[raster_word::chart+axis]=mask;
-        words[raster_word::chart+2+axis]=bounds;
-        if (mode==3) bits|=hi<<(16*axis);
-        if (mode==2) regions|=2u<<axis;
-        if (mode==3 || (mode==2 && (lo>hi || hi>=size))) eligible=0;
-    }
-    words[raster_word::chart+4]=bits;
-    words[raster_word::chart+5]=eligible|regions;
 }
 
 bool scene_feedback_target_edges(std::size_t begin,const ScenePrimitive &r,bool viewport_space) {
@@ -289,79 +219,29 @@ void scene_audit_wide_refusal(WideRefusal stage, const char *reason, std::uint64
         unsigned(SC.target().valid),unsigned(SC.chart().widescreen),unsigned(SC.target().depth),u64(SC.target().gen ? SC.target().gen->id : 0),u64(SC.source_frame));
 }
 
-bool scene_unclipped_visible(const std::uint32_t *s, const ScenePrimitive &r, int portrait_dx,
-                             const char **refusal) {
+const char *scene_unclipped_rejection(const std::uint32_t *s,const ScenePrimitive &r) {
     using namespace live;
-    const auto reject = [&](const char *reason) {
-        if (refusal) *refusal = reason;
-        return false;
-    };
-    // Ingress sees source geometry, not an attachment lease. The current
-    // working target may be a narrow offscreen pass while this draw belongs
-    // to the wide display chart. Resolve attachment ownership in scene_batch.
-    const auto &output = scene_output;
-    if (!SC.on || !output.widescreen || output.x_scale >= ::at1::camera::classic_x_scale ||
-        !output.width || !output.height ||
-        !output.logical_w || !output.logical_h) return reject("no wide extent");
-    if (s[2] != output.logical_w || s[3] > 1) return reject("target layout");
-    if (!scene_full_x_scissor(s[10],output.logical_w)) return reject("non-full horizontal scissor");
-    const auto kind = unsigned(r.kind());
-    float left, right, top, bottom;
-    if (kind == 0) {
-        left = std::min({r.triangle().points[0][0],r.triangle().points[1][0],r.triangle().points[2][0]}); right = std::max({r.triangle().points[0][0],r.triangle().points[1][0],r.triangle().points[2][0]});
-        top = std::min({r.triangle().points[0][1],r.triangle().points[1][1],r.triangle().points[2][1]}); bottom = std::max({r.triangle().points[0][1],r.triangle().points[1][1],r.triangle().points[2][1]});
-    } else if (kind == 1) {
-        left = std::min(r.rectangle().origin[0],r.rectangle().origin[0]+r.rectangle().extent[0]); right = std::max(r.rectangle().origin[0],r.rectangle().origin[0]+r.rectangle().extent[0]);
-        top = std::min(r.rectangle().origin[1],r.rectangle().origin[1]+r.rectangle().extent[1]); bottom = std::max(r.rectangle().origin[1],r.rectangle().origin[1]+r.rectangle().extent[1]);
-    } else return reject("unsupported primitive"); // discrete cells need no world-frustum extension
-    const float clip_top = float(s[11] & 65535u), clip_bottom = float((s[11] >> 16) + 1u);
-    if (!std::isfinite(left) || !std::isfinite(right) || !std::isfinite(top) || !std::isfinite(bottom) ||
-        !(left < right && top < bottom)) return reject("invalid projected bounds");
-    const auto project = [&](float x) {
-        return scene_project_x(x,output.logical_w,output.x_scale)+portrait_dx;
-    };
-    if (!(project(right) > 0 && project(left) < output.logical_w &&
-          bottom > std::max(0.0f,clip_top) && top < std::min(float(output.logical_h),clip_bottom)))
-        return reject("outside native aperture");
-    return true;
-}
-
-SceneWrites scene_attachment_writes(const std::uint32_t *s) noexcept {
-    const auto flags=s[0], modes=s[7];
-    const bool depth_test=(flags&512u) && ((modes>>8)&3u)>1u;
-    if (s[3] > 1) {
-        const bool depth_write=(flags&(512u|32u))==512u;
-        return {true,depth_write,depth_write||depth_test}; // unproved color format
-    }
-    if ((flags & 128u) && s[3] == 1) return {}; // CT24 DATE
-    if ((flags & 512u) && !(modes & (3u << 8))) return {}; // ZTST NEVER
-    bool color=true;
-    bool depth=(flags & (512u | 32u)) == 512u;
-    std::uint32_t mask=s[3] ? 0xffffffu : ~0u;
-    if ((flags & 64u) && !(modes & 7u)) { // ATST NEVER
-        switch ((modes >> 4) & 3u) {
-        case 0: return {}; // KEEP
-        case 1: depth=false; break; // FB_ONLY
-        case 2: color=false; break; // ZB_ONLY
-        case 3: depth=false; mask=0xffffffu; break; // RGB_ONLY, alpha preserved
-        }
-    }
-    const bool color_write=color&&(s[4]&mask)!=mask;
-    return {color_write,depth,depth || (color_write && depth_test)};
+    // Ingress tests the output chart even if an offscreen writer is active.
+    const auto &output=scene_output;
+    if(!SC.on || !output.widescreen || output.x_scale>=::at1::camera::classic_x_scale ||
+       !output.width || !output.height || !output.logical_w || !output.logical_h)return "no wide extent";
+    if(s[SceneRasterState::target_width]!=output.logical_w || s[SceneRasterState::color_psm]>1)return "target layout";
+    if(!scene_full_x_scissor(s[SceneRasterState::scissor_x],output.logical_w))return "non-full horizontal scissor";
+    return raster::screen_rejection(output,r,s[SceneRasterState::scissor_y]);
 }
 
 // Classify the actual source roster, not the broad physical address range
 // of a target that might be masked. Special typed owners use their separate
 // proof and are not elided by this ordinary-raster rule.
-static SceneWrites scene_batch_writes(const SceneBatch &b) noexcept {
+static SceneWrites scene_batch_writes(const SceneBatch &b) {
     SceneWrites result;
-    if (b.primitives.empty() || b.materials.empty()) return {true,true,true,false};
     std::uint32_t last=~0u;
     for (std::uint32_t i=0;i<b.primitives.size();++i) {
         const auto &r=b.primitives[i];
         // Never allow an invalid setup index through to material intake,
         // even after both attachment writes have already been established.
-        if (r.material>=b.materials.size()) return {true,true,true,false};
+        if (r.material>=b.materials.size())
+            throw std::runtime_error("Native draw has an invalid primitive setup");
         if ((result.color && result.depth) || r.material==last) continue;
         last=r.material;
         const auto access=scene_attachment_writes(b.materials[r.material].raster.data());
@@ -416,7 +296,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         b.color_format!=0x30u && b.color_format!=0x31u && b.color_format!=0x32u && b.color_format!=0x3au))
         throw std::runtime_error("Native draw has an invalid target or unavailable renderer");
     const auto source_access=scene_batch_writes(b);
-    if(!source_access.valid) throw std::runtime_error("Native draw has an invalid primitive setup");
     const bool ordinary=b.portraits.empty() && b.party.empty();
     const bool capture_snapshot_gate=snapshot_census_enabled();
     const auto effects=ordinary ? source_access : SceneWrites{true,b.zwrite,source_access.needs_depth};
@@ -643,7 +522,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         std::uint32_t feedback_bounds[4]{};
         if (feedback) {
             if (!r.effect && !l.native_compose &&
-                !scene_primitive_destination(r,viewport_space,sc,feedback_bounds)) continue;
+                !raster::primitive_destination(SC.chart(),r,viewport_space,sc,feedback_bounds)) continue;
             auto &source_copy=push_op(LOp::SourceCopy,SC.target().gen.get());
             source_copy.rect[2]=SC.chart().width;
             source_copy.rect[3]=SC.chart().height;
@@ -1063,7 +942,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             !sc[0] && !sc[1] && sc[2]==SC.chart().width && sc[3]==SC.chart().height;
         extendible_bank_end=external_triangles ? LV.ops.size() : 0;
         if (feedback && (w[raster_word::source_flags]&kSurfaceOnlySource) && !copy_destination && primitive_kind==1) {
-            if (r.effect || l.native_compose) scene_sprite_destination(r,viewport_space,sc,draw.rect);
+            if (r.effect || l.native_compose) raster::primitive_destination(SC.chart(),r,viewport_space,sc,draw.rect);
             else std::copy_n(feedback_bounds,4,draw.rect);
         }
         // Admission emits at most one frozen source and one destination copy

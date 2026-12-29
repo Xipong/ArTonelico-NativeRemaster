@@ -729,12 +729,6 @@ struct SceneAuthoredDepth {
 extern SurfaceResampler surface_resampler;
 void release_retired_texture_bindings(const std::shared_ptr<DecodedTexture> &);
 
-struct SceneOutput {
-    std::uint32_t width{},height{},logical_w{},logical_h{};
-    bool widescreen{};
-    float x_scale = ::at1::camera::classic_x_scale;
-    bool operator==(const SceneOutput &) const = default;
-};
 extern SceneOutput scene_output;
 
 // A surface has one owner irrespective of whether it is the active writer or

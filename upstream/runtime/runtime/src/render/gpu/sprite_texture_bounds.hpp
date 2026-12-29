@@ -41,8 +41,8 @@ struct Footprint {
     }
 };
 inline std::uint32_t point_span(float origin,float size,float uv0,float uv1) noexcept {
-    const float begin=std::ceil(std::min(origin,origin+size));
-    const float end=std::ceil(std::max(origin,origin+size))-1.0f;
+    const auto [begin,exclusive]=ps2::renderer::gpu::hw::ScenePrimitive::Rectangle::cells(origin,origin+size);
+    const auto end=exclusive-1.f;
     // Dividing the position first can round a texel boundary down (e.g.
     // 41 * (1 / 41)). Keep the products of fixed-point XY and UV exact
     // until the final division, including when the corners are reversed.

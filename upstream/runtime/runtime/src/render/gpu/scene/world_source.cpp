@@ -932,7 +932,7 @@ void scene_world_draw(SceneWorldDraw &&draw) {
                 std::span<const std::uint32_t>{};
             if(scene_material_af(words.data(),primitive,image))words[raster_word::source_flags]|=1048576u;
             if (draw.native_image && !surface && !draw.replacement && !words[raster_word::mip_policy] && (words[0]&2u))
-                stock_triangle_address(words);
+                compile_triangle_address(words);
         }
         std::optional<std::array<unsigned,4>> atlas_taps;
         if (draw.native_image && draw.native_image->palette && !draw.replacement &&
