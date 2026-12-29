@@ -1,0 +1,315 @@
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <span>
+#include <utility>
+#include <vector>
+
+// The HSE artist can put an entire pose in a single atlas cell. Estimate
+// motion in local texel coordinates before the camera and billboard apply.
+// Only opaque ink participates in matching. Never filter two poses together.
+namespace ps2::hse_motion {
+struct Offset {
+    float x{},y{};
+    Offset operator+(Offset b) const {return {x+b.x,y+b.y};}
+    Offset operator-(Offset b) const {return {x-b.x,y-b.y};}
+    Offset operator*(float s) const {return {x*s,y*s};}
+};
+struct Plane {
+    int w{},h{};
+    std::vector<std::uint32_t> ink;
+    std::uint32_t get(int x,int y) const {
+        return x<0 || y<0 || x>=w || y>=h ? 0 : ink[y*w+x];
+    }
+    template<class Cell>
+    static Plane sample(std::span<const std::uint32_t> pixels,unsigned stride,Cell cell,int w,int h) {
+        Plane result{w,h,{}};
+        result.ink.reserve(w*h);
+        for(int y=0;y<h;++y)for(int x=0;x<w;++x) {
+            const auto v=cell.y+(2*y+1)*cell.h/(2*h),u=cell.x+(2*x+1)*cell.w/(2*w);
+            const auto color=pixels[v*stride+u];
+            result.ink.push_back(color>>24 ? color : 0);
+        }
+        return result;
+    }
+};
+struct Grid {
+    static constexpr int pitch=4;
+    int cols{},rows{};
+    std::vector<Offset> vectors;
+    Offset at(int x,int y) const {
+        return vectors[std::clamp(y,0,rows-1)*cols+std::clamp(x,0,cols-1)];
+    }
+    Offset sample(float x,float y) const {
+        x=std::clamp(x/pitch,0.f,float(cols-1));y=std::clamp(y/pitch,0.f,float(rows-1));
+        const int i=int(x),j=int(y);
+        const float u=x-i,v=y-j;
+        return (at(i,j)*(1-u)+at(i+1,j)*u)*(1-v)+(at(i,j+1)*(1-u)+at(i+1,j+1)*u)*v;
+    }
+    static int difference(std::uint32_t a,std::uint32_t b) {
+        if(a==b)return 0;
+        if(!a || !b)return 192;
+        const auto channel=[&](unsigned shift) {return std::abs(int(a>>shift&255)-int(b>>shift&255));};
+        return std::min(164,(channel(0)+channel(8)+channel(16))/2+channel(24));
+    }
+    // A wide search seeds a smaller overlapping patch. The neighbour term
+    // disambiguates repeating armour highlights and untextured cloth.
+    Grid(const Plane &a,const Plane &b):cols((a.w+pitch-1)/pitch+1),rows((a.h+pitch-1)/pitch+1),
+            vectors(cols*rows) {
+        std::vector<Offset> next(vectors.size());
+        for(int scale:{4,2,1}) {
+            for(int j=0;j<rows;++j)for(int i=0;i<cols;++i) {
+                const int x=i*pitch,y=j*pitch;
+                const auto centre=at(i,j);
+                const auto mean=(at(i-1,j)+at(i+1,j)+at(i,j-1)+at(i,j+1))*.25f;
+                const int stride=scale==4 ? 3 : scale;
+                const int radius=scale==4 ? 4 : 2;
+                int best=10000000;
+                Offset vector{};
+                const auto check=[&](int dx,int dy) {
+                    const float mx=dx-mean.x,my=dy-mean.y;
+                    int error=int((mx*mx+my*my)*(scale==4 ? 2 : 8));
+                    for(int v=-2;v<=2 && error<best;++v)for(int u=-2;u<=2;++u) {
+                        const int px=x+u*stride,py=y+v*stride;
+                        error+=difference(a.get(px,py),b.get(px+dx,py+dy));
+                    }
+                    if(error<best) {best=error;vector={float(dx),float(dy)};}
+                };
+                for(int v=-radius;v<=radius;++v)for(int u=-radius;u<=radius;++u)
+                    check(int(centre.x)+u*scale,int(centre.y)+v*scale);
+                check(int(std::round(mean.x)),int(std::round(mean.y)));
+                next[j*cols+i]=vector;
+            }
+            next.swap(vectors);
+        }
+        for(int j=0;j<rows;++j)for(int i=0;i<cols;++i)
+            next[j*cols+i]=at(i,j)*.5f+(at(i+1,j)+at(i-1,j)+at(i,j+1)+at(i,j-1))*.125f;
+        vectors.swap(next);
+    }
+};
+// In a side-on stride the two boots may coincide in one cel and
+// separate in the next. An image flow alone would give the shared pixels
+// only one destination. Fit two articulated layers at the silhouette fork.
+struct Stride {
+    int w{},h{},fork{},split{},start{};
+    float radius{},centre{};
+    struct Foot {Offset pivot,tip;};
+    Foot leg[2]{};
+    bool open{};
+    Stride(const Plane &p,bool single):w(p.w),h(p.h) {
+        if(!single || w<28 || h<40 || h<w || h>3*w)return;
+        // A fork must have support on both sides, persist over several
+        // rows and end in the bottom fifth of the drawing.
+        int best=0;
+        for(int x=w/4;x<3*w/4;++x) {
+            int run=0,base=0;
+            for(int y=h*3/5;y<h;++y) {
+                if(p.get(x,y)) {run=0;continue;}
+                int l=x-1,r=x+1;
+                while(l>=0 && !p.get(l,y))--l;
+                while(r<w && !p.get(r,y))++r;
+                if(l<1 || r>=w-1) {run=0;continue;}
+                if(!run)base=y;
+                ++run;
+                if(run<h/15 || y<h*4/5 || r-l<w/7 || base>h*5/6)continue;
+                int score=run*4+(r-l)-std::abs(2*x-l-r);
+                if(score>best) {best=score;fork=base;split=x;}
+            }
+        }
+        open=best>0;
+        if(!open) {fork=h*2/3;split=w/2;}
+        float xsum=0,n=0;
+        for(int y=fork-2;y<=fork;++y)for(int x=std::max(0,split-w/5);x<=std::min(w-1,split+w/5);++x)
+            if(p.get(x,y)) {xsum+=x;++n;}
+        if(!n) {open=false;return;}
+        centre=open ? float(split) : xsum/n;
+        start=fork-std::max(2,h/24);
+        for(int i=0;i<2;++i) {
+            int s=i ? 1 : -1;
+            auto &foot=leg[i];
+            foot.pivot={centre+s*w*.078f,float(start)};
+            Offset mass{};
+            float total=0;
+            for(int y=fork;y<h;++y)for(int x=0;x<w;++x) {
+                if(open && ((x>=split)!=bool(i)))continue;
+                if(!p.get(x,y) || (!open && std::abs(x-centre)>w*.22f))continue;
+                const float weight=float((y-start)*(y-start));
+                mass=mass+Offset{float(x),float(y)}*weight;total+=weight;
+            }
+            if(total<1) {centre=0;open=false;return;}
+            foot.tip=mass*(1/total);
+            if(!open)foot.tip.x+=s*w*.038f;
+        }
+        radius=leg[1].tip.x-leg[0].tip.x;
+    }
+    bool legs(int x,int y) const {
+        if(y<start)return false;
+        if(open && y>=fork)return true;
+        // A hanging cape or hand alongside the pelvis is a separate layer.
+        const float reach=(open ? .29f : .24f)*w+std::max(0,y-start)*.25f;
+        return std::abs(x-centre)<=reach;
+    }
+};
+struct Swing {
+    const Stride *chart{};
+    float cosine{},sine{},stretch{};
+    Offset origin{},centre{};
+    int index{};
+    void bind(const Stride &source,const Stride &destination,int side,float t) {
+        chart=&source;index=side;
+        const auto &a=source.leg[side],&b=destination.leg[side];
+        const auto u=a.tip-a.pivot,v=b.tip-b.pivot;
+        const float angle=t*std::atan2(u.x*v.y-u.y*v.x,u.x*v.x+u.y*v.y);
+        stretch=1+t*(std::clamp(std::hypot(v.x,v.y)/std::max(1.f,std::hypot(u.x,u.y)),.85f,1.65f)-1);
+        cosine=std::cos(angle);sine=std::sin(angle);
+        origin=a.pivot;centre=origin+(b.pivot-origin)*t;
+    }
+    std::uint32_t get(const Plane &image,Offset p) const {
+        auto d=(p-centre)*(1/stretch);
+        const int x=int(std::floor(origin.x+cosine*d.x+sine*d.y+.5f));
+        const int y=int(std::floor(origin.y-sine*d.x+cosine*d.y+.5f));
+        if((x>=chart->split)!=bool(index) || !chart->legs(x,y))return 0;
+        return image.get(x,y);
+    }
+};
+// A trailing fabric edge and an extended glove have few interior
+// features. Pair consecutive columns of the outline and move their
+// centrelines, retaining the cel's painted contour and holes.
+struct Outline {
+    struct Band {float centre{},weight{};};
+    std::vector<Band> bands;
+    float head{};
+    float crown{};
+    Offset sleeve{};
+    Outline(const Plane &p,bool single):bands(p.w) {
+        if(!single)return;
+        int count=0;
+        for(int x=0;x<p.w;++x)for(int y=0;y<p.h/3;++y)if(p.get(x,y)) {
+            head+=x;crown+=y;++count;
+        }
+        if(!count || p.h<40 || p.w<28 || p.w>p.h || p.h>3*p.w) {head=crown=0;return;}
+        head/=count;crown/=count;
+        const bool right=head<p.w*.44f,left=head>p.w*.56f;
+        if(!right && !left)return;
+        // The near arm can cross the far glove. Follow its concentration
+        // of highlights independently of the trailing outline.
+        float mass=0;
+        for(int y=p.h/2;y<p.h*73/100;++y)for(int x=0;x<p.w;++x) {
+            if((right ? x : p.w-1-x)>p.w*.57f)continue;
+            auto c=p.get(x,y);
+            if(!c)continue;
+            const float light=((c&255)+((c>>8)&255)+((c>>16)&255))/765.f;
+            const float weight=light*light*light*light;
+            sleeve=sleeve+Offset{float(x),float(y)}*weight;
+            mass+=weight;
+        }
+        sleeve=mass>p.w*p.h*.002f ? sleeve*(1/mass) : Offset{};
+        for(int x=0;x<p.w;++x) {
+            const bool cloth=right ? x>p.w*.59f : x<p.w*.41f;
+            const bool glove=right ? x<p.w*.28f : x>p.w*.72f;
+            if(!cloth && !glove)continue;
+            int lo=p.h,hi=0;
+            const int start=glove ? p.h*2/5 : p.h/4;
+            const int stop=glove ? p.h*2/3 : p.h*4/5;
+            for(int y=start;y<stop;++y) {
+                if(p.get(x,y)) {lo=std::min(lo,y);hi=y;}
+                else if(y>hi+2 && lo<=hi)break;
+            }
+            if(hi-lo<1)continue;
+            const float edge=right ? float(x)/p.w : 1-float(x)/p.w;
+            const float weight=std::clamp((cloth ? edge-.60f : .28f-edge)*5,0.f,1.f);
+            bands[x]={(hi+lo)*.5f,weight};
+        }
+        // Fill short transparent gaps near a pointed cloth tip without
+        // tearing a single column off the silhouette.
+        for(int i=p.w*3/4;i<p.w-1;++i)if(!bands[i+1].weight)bands[i+1]=bands[i];
+        for(int i=p.w/4;i>=1;--i)if(!bands[i-1].weight)bands[i-1]=bands[i];
+    }
+};
+struct Pair {
+    Plane a,b;
+    Grid forward,back;
+    Stride first_stride,last_stride;
+    Outline first_edge,last_edge;
+    Pair(Plane first,Plane second,bool single=true):a(std::move(first)),b(std::move(second)),
+        forward(a,b),back(b,a),first_stride(a,single),last_stride(b,single),first_edge(a,single),last_edge(b,single) {}
+    static std::uint32_t warp(const Plane &p,const Grid &grid,Offset at,float t,const Stride *leg,const Stride &next,
+                              Offset contour,Offset head,Offset sleeve,Offset centre) {
+        Offset source=at;
+        for(int i=0;i<3;++i)source=at-grid.sample(source.x,source.y)*t;
+        if(leg) {
+            const Offset pivot{leg->centre,float(leg->start)};
+            const Offset to{next.centre,float(next.start)};
+            const auto root=pivot+(to-pivot)*t;
+            const auto lock=std::clamp(1.6f-std::abs(at.x-root.x)/(.19f*p.w),0.f,1.f)*
+                            std::clamp(1.4f-std::abs(at.y-root.y)/(.115f*p.h),0.f,1.f);
+            source=source+(at-(to-pivot)*t-source)*lock;
+        }
+        if(sleeve.x || sleeve.y) {
+            const float amount=std::clamp(1.7f-std::abs(at.x-centre.x)/(.16f*p.w),0.f,1.f)*
+                               std::clamp(1.9f-std::abs(at.y-centre.y)/(.085f*p.h),0.f,1.f);
+            source=source+(at-sleeve*t-source)*amount;
+        }
+        if(contour.x>0)source=source+(Offset{at.x,at.y-contour.y*t}-source)*contour.x;
+        if(head.x || head.y) {
+            const float amount=std::clamp((.46f-at.y/p.h)*9,0.f,1.f);
+            source=source+(at-head*t-source)*amount;
+        }
+        const int x=int(std::floor(source.x+.5f)),y=int(std::floor(source.y+.5f));
+        if(leg && y>leg->fork && leg->legs(x,y))return 0;
+        return p.get(x,y);
+    }
+    void render(std::span<std::uint32_t> pixels,unsigned stride,unsigned left,unsigned top,float phase) const {
+        const auto &s=first_stride,&e=last_stride;
+        const bool wider=s.open && (!e.open || phase<.5f);
+        const auto &wide=wider ? s : e,&narrow=wider ? e : s;
+        const float t=wider ? phase : 1-phase;
+        const bool swing=wide.open && narrow.centre && wide.radius>.26f*a.w &&
+            t<(narrow.open ? .55f : .9f) && phase>0 && phase<1;
+        const auto &h0=first_edge,&h1=last_edge;
+        const Offset head=h0.head && h1.head ? Offset{h1.head-h0.head,h1.crown-h0.crown} : Offset{};
+        const auto sleeve=h0.sleeve.x && h1.sleeve.x ? h1.sleeve-h0.sleeve : Offset{};
+        const auto centre=h0.sleeve+sleeve*phase;
+        Swing legs[2];
+        if(swing)for(int i=0;i<2;++i)legs[i].bind(wide,narrow,i,t);
+        for(int y=0;y<a.h;++y)for(int x=0;x<a.w;++x) {
+            const Offset point{float(x),float(y)};
+            const auto &l=first_edge.bands[x],&r=last_edge.bands[x];
+            const float reach=std::abs(y-(l.centre+(r.centre-l.centre)*phase))/a.h;
+            const float strength=std::min(l.weight,r.weight)*std::clamp((.36f-reach)*8,0.f,1.f);
+            auto ink=phase<.5f ? warp(a,forward,point,phase,swing ? &s : nullptr,e,{strength,r.centre-l.centre},head,sleeve,centre) :
+                                  warp(b,back,point,1-phase,swing ? &e : nullptr,s,{strength,l.centre-r.centre},head*(-1),sleeve*(-1),centre);
+            if(swing && y>=std::min(s.start,e.start)-4) {
+                const auto &image=wider ? a : b;
+                auto leg=legs[0].get(image,point);
+                if(!leg)leg=legs[1].get(image,point);
+                if(!ink)ink=leg;
+            }
+            pixels[(top+y)*stride+left+x]=ink;
+        }
+        // Backward mapping can sample a narrow cloth tip twice. Reject
+        // detached one- or two-texel islands only on estimated silhouettes.
+        if(!head.x && !head.y)return;
+        if(phase<=0 || phase>=1)return;
+        const auto read=[&](int x,int y) {
+            return x>=0 && y>=0 && x<a.w && y<a.h && pixels[(top+y)*stride+left+x];
+        };
+        const auto neighbours=[&](int x,int y,int &other_x,int &other_y) {
+            int count=0;
+            for(int j=y-1;j<=y+1;++j)for(int i=x-1;i<=x+1;++i) {
+                if((x==i && y==j) || !read(i,j))continue;
+                if(++count==2)return count;
+                other_x=i;other_y=j;
+            }
+            return count;
+        };
+        for(int y=a.h/3;y<a.h;++y)for(int x=0;x<a.w;++x)if(read(x,y)) {
+            int u{},v{},du{},dv{};
+            const int count=neighbours(x,y,u,v);
+            if(!count || (count==1 && neighbours(u,v,du,dv)==1))
+                pixels[(top+y)*stride+left+x]=0;
+        }
+    }
+};
+} // namespace ps2::hse_motion

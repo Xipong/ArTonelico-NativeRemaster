@@ -1,4 +1,5 @@
 #include "skeleton_fixture.hpp"
+#include "at1_cel_motion.hpp"
 #include <barrier>
 #include <cmath>
 #include <latch>
@@ -16,6 +17,54 @@ void near(float actual,double expected,const char *label) {
         std::cerr<<label<<": "<<actual<<" != "<<expected<<'\n';
         throw std::runtime_error(label);
     }
+}
+void cel_motion() {
+    using namespace ps2::hse_motion;
+    ps2::scene_source::CelMotion curve{};
+    curve.start=10;curve.duration=120;
+    near(curve.step(9),0,"cel anticipation");
+    near(curve.step(70),12,"wrong visual midpoint");
+    near(curve.step(155),24,"cel extrapolation");
+    // Two differently coloured limbs move toward each other on a static
+    // sheet. A camera pan, a hold or alpha blending cannot satisfy this.
+    constexpr int w=48,h=48;
+    constexpr unsigned top=0x800000ff,bottom=0x80ff0000;
+    Plane a{w,h,std::vector<std::uint32_t>(w*h)},b=a;
+    for(int y=0;y<12;++y)for(int x=0;x<12;++x) {
+        a.ink[(y+4)*w+8+x]=b.ink[(y+4)*w+16+x]=top;
+        a.ink[(y+30)*w+24+x]=b.ink[(y+30)*w+16+x]=bottom;
+    }
+    Pair field(a,b);
+    auto image=a.ink;
+    field.render(image,w,0,0,0);
+    near(image==a.ink,1,"first cel changed");
+    field.render(image,w,0,0,1);
+    near(image==b.ink,1,"last cel changed");
+    field.render(image,w,0,0,.5f);
+    for(auto color:{top,bottom}) {
+        int sum=0,count=0;
+        for(int i=0;i<w*h;++i)if(image[i]==color){sum+=i%w;++count;}
+        const auto expected=color==top ? 17.5f : 25.5f;
+        near(count>100 && count<180 && std::abs(float(sum)/count-expected)<1.5f,1,"limb failed to traverse midpoint");
+    }
+    // Both boots occupy one silhouette at rest. The opening step must
+    // expose two independent boots before reaching the wide drawing.
+    a.ink.assign(w*h,0);b.ink=a.ink;
+    for(int y=15;y<45;++y)for(int x=19;x<29;++x) {
+        a.ink[y*w+x]=top;
+        const int distance=std::max(0,y-30)*3/4;
+        b.ink[y*w+x+(x<24 ? -distance : distance)]=x<24 ? top : bottom;
+    }
+    Pair walk(a,b);
+    near(walk.last_stride.open && !walk.first_stride.open,1,"missing silhouette fork");
+    walk.render(image,w,0,0,.4f);
+    for(auto color:{top,bottom}) {
+        int count=0;
+        for(int i=38*w;i<w*h;++i)if(image[i]==color)++count;
+        near(count>6,1,"boot lost during stride");
+    }
+    Pair layers(a,b,false);
+    near(layers.last_stride.open,0,"fitted legs to one battle layer");
 }
 LocalJoint initial() {return {{13,17,19,1},{0,0,0,0},{1,1,1,0}};}
 Track translation(Interpolation mode) {
@@ -1054,6 +1103,7 @@ void same_time_publications() {
 }
 }
 int main() {
+    cel_motion();
     std::cout<<"animation transitions "<<(ps2::visual_state::animation_transitions_enabled() ? "on" : "off")<<'\n';
     independent_coefficient_publication();concurrent_coefficient_readers();curves();cubic_publication_without_reader_join();sparse_visual_channel_ownership();
     arbitrary_rates();source_order();hierarchy();compound_procedural_rotation();procedural_reader_edits();procedural_axis_and_held_child();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();accent_policy();accent_clip_transitions();irregular_clip_timing();early_publication();coalesced_skin_anchor();same_time_publications();

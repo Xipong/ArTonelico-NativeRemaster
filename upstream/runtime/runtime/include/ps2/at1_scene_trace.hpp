@@ -14,7 +14,8 @@ using Range = diagnostics::SourceFrameRange<>;
 
 enum class Stage {
     authored, sealed, sealed_camera, source_received, source_scene, published, clock, segment,
-    sampled, record, raster, world, reuse, output, blit, present, camera_focus_probe
+    sampled, record, raster, world, reuse, output, blit, present, camera_focus_probe,
+    cel_source, cel_sample
 };
 
 struct Columns {
@@ -39,6 +40,8 @@ inline constexpr Columns columns[]{
     {"blit", {"swapchain","image","tag","previous_tag","preserved","redraw","window_ui","overlay"}},
     {"present", {"submission","submitted_ns","returned_ns","status","succeeded","retired"}},
     {"camera-focus-probe", {}},
+    {"cel-source", {"resource","animation","cel","age","flags","speed_bits","start_ns","duration_ns","ink","part"}},
+    {"cel-sample", {"resource","scene_ns","step","ink","authored","enabled","native","texture","replacement","surface"}},
 };
 
 using Fields=std::array<std::uint64_t,10>;

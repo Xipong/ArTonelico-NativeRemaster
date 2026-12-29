@@ -355,6 +355,7 @@ enum class SceneForkBarrier : unsigned { encode_end, encode_boundary, color_read
 SceneForkBarrier scene_fork_barrier(const LOp *op,std::uint32_t upto,const Gen &destination);
 
 struct SceneWork {
+    std::shared_ptr<struct CelCache> cel_cache;
     Context ctx{};
     using ShadowExtent = std::pair<std::uint32_t,std::uint32_t>;
     std::map<ShadowExtent,SceneShadow> shadows;

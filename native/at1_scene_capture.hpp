@@ -1,6 +1,7 @@
 #pragma once
 #include "at1_actor_projection.hpp"
 #include "at1_scene_registry.hpp"
+#include "ps2/at1_scene_trace.hpp"
 #include "ps2/memory.hpp"
 #include "at1_battle_pointer.hpp"
 #include "at1_camera_projection.hpp"
@@ -97,7 +98,16 @@ struct Part {
     visual_state::ActorPartOwner visual;
     std::uint64_t observation{};
 };
+struct MotionCursor {
+    unsigned table{},command{},rate{},flags{};
+    bool operator==(const MotionCursor &) const=default;
+};
+inline MotionCursor motion_cursor(unsigned sprite) {
+    if(!visual_state::animation_transitions_enabled())return {};
+    return {ld32(sprite+8),ld32(sprite+124),ld32(sprite+48),ld32(sprite+148)};
+}
 struct WarmPose {
+    MotionCursor cursor{};
     unsigned cycles{};
     Parameters local{};
     std::array<std::int16_t,32> image_slots{};
@@ -307,6 +317,111 @@ inline bool parameters(const Parameters &in,scene_source::WorldDraw &draw) noexc
     return true;
 }
 
+// The same hand may move to another slot when the sword crosses the body.
+// Match both ways, rejecting ties, layer births and unmatched artwork.
+inline const at1_actor_projection::SourcePart *match_part(
+        const at1_hse_timeline::Group &from,const at1_hse_timeline::Group &to,unsigned ordinal) {
+    using Piece=at1_actor_projection::SourcePart;
+    if(ordinal>=from.size())return nullptr;
+    const auto closest=[](const Piece &a,const auto &group) {
+        const Piece *match=nullptr;
+        float score=1e9f;
+        for(const auto &b:group) {
+            // Only mirror, alpha and the image selector address this draw.
+            if(((a.flags^b.flags)&(3u|0x3f8u|(31u<<14))) ||
+               a.x_scale!=b.x_scale || a.y_scale!=b.y_scale || !a.width || !a.height ||
+               !b.width || !b.height)continue;
+            const bool exact=a.u==b.u && a.v==b.v && a.width==b.width && a.height==b.height;
+            const float dx=(2.f*(a.x-b.x)+a.width-b.width)/(a.width+b.width);
+            const float dy=(2.f*(a.y-b.y)+a.height-b.height)/(a.height+b.height);
+            const float dw=float(int(a.width)-b.width)/(a.width+b.width);
+            const float dh=float(int(a.height)-b.height)/(a.height+b.height);
+            const float distance=dx*dx+dy*dy;
+            if(!exact && (distance>.4f || std::abs(dw)>.28f || std::abs(dh)>.28f))continue;
+            const float cost=(exact ? 0.f : 4.f)+distance+4*(dw*dw+dh*dh);
+            if(cost==score)match=nullptr;
+            if(cost<score) {match=&b;score=cost;}
+        }
+        return match;
+    };
+    const auto &a=from[ordinal];
+    const auto *b=closest(a,to);
+    return b && closest(*b,from)==&a ? b : nullptr;
+}
+
+// Read the next drawing from this actor's timeline without advancing EE.
+// The draw and its image lease remain an indivisible authored event.
+inline void describe_motion(scene_source::WorldDraw &draw,unsigned sprite,unsigned ordinal,
+        const at1_actor_projection::SourcePart &part,bool battle,scene_source::VisualTime now) {
+    using namespace at1_hse_timeline;
+    draw.cel_motion.reset();
+    const unsigned flags=ld32(sprite+148);
+    if(!visual_state::animation_transitions_enabled() || (flags&(paused|reverse)) ||
+       ((flags&finished) && !(flags&repeat)))return;
+    const auto &clip=resolve(ld32(sprite+8),ld16(sprite+124));
+    const auto index=int(ld16(sprite+126));
+    if(index>=clip.size())return;
+    const auto &cel=clip[index];
+    int next=cel.next;
+    if(next>=clip.size() && (flags&repeat))next=clip[0].duration ? 0 : clip[0].next;
+    if(next>=clip.size() || next==index || !cel.duration)return;
+    const auto before=clip.group(cel),after=clip.group(clip[next]);
+    if(!before || !after || ordinal>=before->size() ||
+       (*before)[ordinal]!=part)return;
+    const auto *match=match_part(*before,*after,ordinal);
+    if(!match)return;
+    const auto &other=*match;
+    if(part.u+part.width>256 || part.v+part.height>256 ||
+       other.u+other.width>256 || other.v+other.height>256)return;
+    const float rate=std::bit_cast<float>(ld32(sprite+48));
+    const float length=std::ceil(cel.duration*rate);
+    const auto age=int(std::int16_t(ld16(sprite+128)));
+    if(!(length>=2 && length<=120) || age<0 || age>=length)return;
+    Parameters param{};
+    static_cast<SpriteTransform &>(param)=read_sprite_transform(sprite);
+    const auto rotated=[&](const auto &p) {
+        const auto angle=(p.rotation+param.rotation)&4095;
+        return angle!=0 && angle!=4095;
+    };
+    if((param.flags&6u) && rotated(part)!=rotated(other))return;
+    param.sprites=draw.geometry->count==2;
+    param.part=other;param.pose_x=clip[next].x;param.pose_y=clip[next].y;
+    scene_source::WorldDraw target;
+    if(!parameters(param,target))return;
+    if(battle) {
+        // Battle vertices already include the local chart. Map them to
+        // the next chart in actor space, preserving the parent billboard.
+        param.part=part;param.pose_x=cel.x;param.pose_y=cel.y;
+        scene_source::WorldDraw origin;
+        if(!parameters(param,origin))return;
+        const auto &m=origin.model;
+        const float det=m[0][0]*m[1][1]-m[1][0]*m[0][1];
+        if(std::abs(det)<1e-6f)return;
+        for(unsigned axis=0;axis<2;++axis) {
+            auto &u=target.model[0][axis],&v=target.model[1][axis];
+            const float a=(u*m[1][1]-v*m[0][1])/det,b=(v*m[0][0]-u*m[1][0])/det;
+            u=a;v=b;
+            target.model[3][axis]-=a*m[3][0]+b*m[3][1];
+        }
+        if(!scene_source::finite(target.model))return;
+    }
+    using Motion=scene_source::CelMotion;
+    const Motion::Cell a{part.u,part.v,part.width,part.height};
+    const Motion::Cell b{other.u,other.v,other.width,other.height};
+    if(a==b && draw.model==target.model)return;
+    const auto tick=visual_state::tick_ns;
+    draw.cel_motion=std::make_shared<const Motion>(Motion{a,b,target.model,
+        now.time_ns-age*tick,std::int64_t(length)*tick,before->size()==1 && after->size()==1});
+}
+
+inline void trace_motion(const scene_source::WorldDraw &draw,unsigned sprite,unsigned ordinal) {
+    if(!scene_trace::journal)return;
+    const auto &m=draw.cel_motion;
+    scene_trace::ee(scene_source::visual_epoch,scene_trace::authored_source(),scene_trace::Stage::cel_source,
+        {draw.resource,ld16(sprite+124),ld16(sprite+126),ld16(sprite+128),ld32(sprite+148),ld32(sprite+48),
+         m ? scene_trace::ns(m->start) : 0,m ? scene_trace::ns(m->duration) : 0,m && m->from!=m->to,ordinal});
+}
+
 inline bool source_valid() noexcept {
     constexpr auto proof=source_memory_revision::Proof::actor;
     return source_check.matches(source_memory_revision::revision(ram_identity(),proof),source_matches);
@@ -455,7 +570,7 @@ inline void bind_texture(scene_source::WorldDraw &draw,const Texture &texture) n
 inline bool retain_part(Part &part,const Texture &texture,const scene_source::Camera &camera) {
     const auto &source=part.draw;
     const auto &held=part.held;
-    if(held && held->lifetime==source.lifetime && held->tex0==texture.tex0 &&
+    if(held && held->cel_motion==source.cel_motion && held->lifetime==source.lifetime && held->tex0==texture.tex0 &&
        held->image_source==texture.image && held->palette_source==texture.palette)
         return true;
     auto draw=source;
@@ -505,7 +620,8 @@ inline bool publish_warm_pose(Cpu &c) {
     std::array<std::int16_t,32> image_slots;
     std::memcpy(image_slots.data(),ram_access_range(sprite+52,sizeof image_slots),sizeof image_slots);
     auto &saved=actor->warm;
-    const bool unchanged=saved.roster && saved.epoch==epoch &&
+    const auto cursor=motion_cursor(sprite);
+    const bool unchanged=saved.roster && saved.epoch==epoch && saved.cursor==cursor &&
         saved.chart_serial==actor->next_local_revision && saved.group==cel->group &&
         saved.local==pose.local && saved.image_slots==image_slots &&
         std::ranges::all_of(saved.textures,[](const Texture &texture) {
@@ -541,7 +657,10 @@ inline bool publish_warm_pose(Cpu &c) {
                 }
             }
             auto *node=prepare_part(*actor,ordinal,part,pose.local,epoch);
-            if(!node || !retain_part(*node,*texture,*camera))return false;
+            if(!node)return false;
+            describe_motion(node->draw,sprite,ordinal,part,false,actor->edit.time);
+            trace_motion(node->draw,sprite,ordinal);
+            if(!retain_part(*node,*texture,*camera))return false;
             // The ready image/palette arms and loop latch still consume EE
             // time. The palette arm adds six instructions over direct color.
             candidate.cycles+=texture->has_palette ? 40 : 34;
@@ -549,6 +668,7 @@ inline bool publish_warm_pose(Cpu &c) {
         }
         if(roster->empty())return false;
         candidate.group=cel->group;
+        candidate.cursor=cursor;
         candidate.local=pose.local;
         candidate.image_slots=image_slots;
         candidate.epoch=epoch;candidate.chart_serial=actor->next_local_revision;
@@ -596,6 +716,8 @@ inline bool prepare(Cpu &c,bool publish_registers=true) {
     auto *node=prepare_part(*actor,ordinal,*part,pose.local,epoch);
     if(!node)return false;
     auto &draw=node->draw;
+    describe_motion(draw,sprite,ordinal,*part,false,actor->edit.time);
+    trace_motion(draw,sprite,ordinal);
     scene_source::apply_actor_pose(draw,pose.placement);
     draw.actor_rgba=pose.placement.rgba;
     draw.frame=frame_number();
@@ -681,6 +803,7 @@ struct PartGeometry {
 };
 struct Part {
     PartGeometry geometry;
+    actor_scene::MotionCursor cursor;
     std::shared_ptr<const scene_source::WorldDraw> placement;
 };
 struct Actor {
@@ -808,7 +931,8 @@ inline bool draw(Cpu &cpu,Shape shape) {
     const auto palette=at1_texture_manager::palette_source(static_cast<unsigned>(descriptor),tex0);
     const auto &prior=record.placement;
     const bool unchanged=prior && record.geometry==geometry;
-    if(!unchanged || std::memcmp(prior->billboard.data(),billboard.data(),sizeof billboard) ||
+    const auto cursor=actor_scene::motion_cursor(sprite);
+    if(!unchanged || record.cursor!=cursor || std::memcmp(prior->billboard.data(),billboard.data(),sizeof billboard) ||
        std::memcmp(prior->anchor.data(),anchor.data(),sizeof anchor) || prior->tint!=tint ||
        prior->tex0!=tex0 || prior->image_source!=image_source || prior->palette_source!=palette) {
         scene_source::WorldDraw placement;
@@ -826,8 +950,11 @@ inline bool draw(Cpu &cpu,Shape shape) {
         placement.billboard=billboard;placement.anchor=anchor;
         placement.tint=tint;placement.prim=rectangle ? 0x156u : 0x154u;
         placement.tex0=tex0;placement.image_source=image_source;placement.palette_source=palette;
+        actor_scene::describe_motion(placement,sprite,ordinal,*source,true,
+            {scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)});
         if(!scene_source::valid(placement,camera->get()))return false;
-        record={geometry,std::make_shared<const scene_source::WorldDraw>(std::move(placement))};
+        actor_scene::trace_motion(placement,sprite,ordinal);
+        record={geometry,cursor,std::make_shared<const scene_source::WorldDraw>(std::move(placement))};
     }
     if(!emit(cpu,actor,record.placement,*camera,frame_number()))return false;
     pending_stack=sp;

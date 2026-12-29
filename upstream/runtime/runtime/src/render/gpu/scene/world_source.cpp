@@ -728,7 +728,7 @@ static unsigned world_publication_changes(const live::WorldInstance &node,const 
     // local chart depends only on program presence and skin animation.
     const bool motion=p.program==q.program || (p.program && q.program && p.program->skin==q.program->skin);
     const bool pose=same(static_cast<const scene_source::WorldPose &>(p),static_cast<const scene_source::WorldPose &>(q)) &&
-        motion && p.actor_opacity==q.actor_opacity && p.actor_local_revision==q.actor_local_revision &&
+        motion && p.cel_motion==q.cel_motion && p.actor_opacity==q.actor_opacity && p.actor_local_revision==q.actor_local_revision &&
         p.visual==q.visual && p.placement_visual==q.placement_visual && p.animation==q.animation &&
         p.animation_joint==q.animation_joint && p.visual_updates==q.visual_updates && p.placement_updates==q.placement_updates &&
         // The canonical mesh below already certifies all ordered vertex and

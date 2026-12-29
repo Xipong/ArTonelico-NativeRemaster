@@ -1,6 +1,7 @@
 // Visual pose sampling, reuse and physical-prefix identity.
 #include "sampling.hpp"
 #include "at1_motion_accent.hpp"
+#include "ps2/at1_scene_trace.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
@@ -56,7 +57,7 @@ SampledWorld sample_world_into(const OwnedScene::World &world,OwnedScene::Execut
     const auto &node=*selected.node;
     const auto &source=node.source.object;
     // Animated parts cannot hold a local pose. A rejected one needs no draw storage.
-    auto *preparation=selected.author==&node && !source.animation ? &node.preparation(physical) : nullptr;
+    auto *preparation=selected.author==&node && !source.animation && !source.cel_motion ? &node.preparation(physical) : nullptr;
     if (preparation && !preparation->held_local.has_value() && source.program &&
         !source.visual && !source.placement_visual && !source.visual_updates &&
         !source.placement_updates && source.space!=scene_source::WorldSpace::particle &&
@@ -80,8 +81,36 @@ SampledWorld sample_world_into(const OwnedScene::World &world,OwnedScene::Execut
     const auto *parent=discrete_part ? &current : nullptr;
     auto &pose=selected.value.emplace<scene_source::WorldSample>(author,discrete_part ? current.source.camera : author.source.camera);
     visual_state::evaluate_into(pose,author,{0,time},parent);
-    if(discrete_part && !authored && visual_state::smooth_animation_transitions())
-        sample_hse_bridge(pose,world,node,time);
+    if(!authored && visual_state::smooth_animation_transitions()) {
+        if(const auto &motion=author.cel_motion;motion) {
+            const auto &a=motion->from,&b=motion->to;
+            const auto &image=node.material->native_image;
+            if(a==b || (image && !node.sampled_surface && !node.material->replacement && !node.texture &&
+               a.x+a.w<=image->width && a.y+a.h<=image->height && b.x+b.w<=image->width &&
+               b.y+b.h<=image->height && image->width<=256 && image->height<=256 && a.w*a.h<=16384)) {
+                const auto step=motion->step(time);
+                const auto phase=float(step)/scene_source::CelMotion::steps;
+                if(step) {
+                    if(pose.model[0][1] || pose.model[1][0] || motion->target[0][1] || motion->target[1][0]) {
+                        const visual_state::TransformMotion transform;
+                        pose.model=transform.at(pose.model,motion->target,phase);
+                    } else for(unsigned i:{0u,1u,3u})
+                        pose.model[i]=visual_state::mix(pose.model[i],motion->target[i],phase);
+                }
+                if(step && a!=b) {
+                    pose.cel_step=step;
+                    pose.cel_target=b.x|(b.y<<8)|((b.w-1)<<16)|((b.h-1)<<24);
+                }
+            }
+        } else if(discrete_part)sample_hse_bridge(pose,world,node,time);
+    }
+    if(scene_trace::observing() && author.actor_local_revision) {
+        const auto &m=author.cel_motion;
+        scene_trace::graphics(scene_trace::Stage::cel_sample,
+            {author.resource,scene_trace::ns(time),m ? m->step(time) : 0,pose.cel_step,authored,
+             visual_state::smooth_animation_transitions(),bool(node.material->native_image),bool(node.texture),
+             bool(node.material->replacement),bool(node.sampled_surface)},nullptr,&pose.model);
+    }
     SampledWorld result(author,pose,pose.camera,&pose,parent);
     if(bool(result.program)!=bool(source.program) ||
        (result.program && result.program->program!=source.program->program))
