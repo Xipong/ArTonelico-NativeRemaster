@@ -10,7 +10,6 @@
 #include "native_parameter_arena.hpp"
 #include "world_mesh_cache.hpp"
 #include "../world_mesh_packing.hpp"
-#include "../rigid-projection.hpp"
 #include "at1_world_uv_endpoint.hpp"
 #include "graphics_release_queue.hpp"
 #include "native_texture_cache.hpp"

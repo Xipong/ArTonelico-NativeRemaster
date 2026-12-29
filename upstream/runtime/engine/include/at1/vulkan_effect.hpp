@@ -21,7 +21,6 @@ public:
         ~Recording();
         std::shared_ptr<const effect_author::Group> authored_group() const noexcept;
         bool writes_scene_depth() const noexcept { return writes_scene_depth_; }
-        bool supports_paired_depth() const noexcept { return supports_paired_depth_; }
         bool shares_scene_pass() const noexcept { return supports_paired_depth_ && main_scene_load_only_; }
         std::uint64_t source_owner() const noexcept { return source_owner_; }
         std::uint64_t source_lifetime() const noexcept { return source_lifetime_; }

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cfenv>
 #include <fstream>
 #include <string_view>
 #include <random>
@@ -25,7 +26,6 @@ extern std::function<void(std::uint64_t,bool,bool,desktop_input::GeometryReceipt
 #endif
 #undef __wrap_at1VkEncoderBeginRenderPass
 #include "render/gpu/scene/internal.hpp"
-#include "render/gpu/rigid-projection.hpp"
 #include "render/gpu/visual_scene_output.hpp"
 #include "../materials/world_pso_warmup_vulkan.inc"
 #include "../textures/world_resource_probe.hpp"
@@ -104,16 +104,6 @@ struct AdmissionWork {
     Buffers buffer(std::string_view label) const {
         const auto found=buffers.find(std::string(label));
         return found==buffers.end() ? Buffers{} : found->second;
-    }
-    std::uint64_t buffer_allocations() const {
-        std::uint64_t result{};
-        for(const auto &[label,work]:buffers)result+=work.allocations;
-        return result;
-    }
-    std::uint64_t buffer_flush_bytes() const {
-        std::uint64_t result{};
-        for(const auto &[label,work]:buffers)result+=work.flush_bytes;
-        return result;
     }
     std::uint64_t buffer_upload_bytes() const {
         std::uint64_t result{};

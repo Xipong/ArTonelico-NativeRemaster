@@ -19,7 +19,6 @@ void check(bool ok,const char *message){if(!ok)throw std::runtime_error(message)
 constexpr unsigned source=0x9a2550, translated=0x1500000, plate=0x1600000;
 constexpr unsigned sp=0x1700000, object=sp+656, ctx=0x1800000;
 constexpr unsigned template_addr=0x4a3b28, width=214, cell=320;
-constexpr unsigned plate_x=(1728+320-width/2)*16;
 
 void target(std::u32string_view text) {
     auto &t=ui::state.targets.front(); t.target.clear();t.ordinary.clear();ui::state.metrics.clear();

@@ -64,6 +64,7 @@ int main() try {
     model->program=6;model->camera=model->normal=identity;model->clip={0,0,0,1000000};model->color={1,1,1,1};
     item.source.program=model;
     const auto node=queue(item);
+    static_assert(sizeof(PairedWorldVertex)==32);
     constexpr auto row_bytes=6u*sizeof(PairedWorldVertex);
     const auto program=[&](unsigned phase,bool reference=false) {
         auto value=node->program_state();
@@ -123,18 +124,32 @@ int main() try {
     need(prepared_world_vertices().usage().cpu_bytes>=row_bytes,
          "immutable CPU rows remain available to a new ordered composition");
 
+    // Camera motion no longer makes a new row recipe. Give each independent
+    // reservation its own resident mesh, with visible differences on reuse.
+    const auto distinct_mesh=[&](unsigned id) {
+        auto member=item;
+        member.source.instance=member.source.resource=0x505200u+id;
+        auto geometry=std::make_shared<scene_source::WorldGeometry>(*mesh);
+        for(auto &v:geometry->vertices)v.local[0]+=float(id%7);
+        member.source.geometry=geometry;
+        auto instance=queue(member);
+        paint(*instance,0,true); // publish its material and resident geometry
+        return instance;
+    };
+    const auto a=distinct_mesh(1),b=distinct_mesh(2),duplicate=distinct_mesh(3);
+
     // A cold B reservation overwrites the writable page from cold A. A's
     // CPU cache hit must not read B through a stale same-address receipt.
-    need(verify(*node,1,"cycle-a-first").second==0,"a new chart stays on the resident GPU route");
-    need(verify(*node,1,"cycle-a-recurring").second==row_bytes,"recurring chart has new prepared rows");
-    need(verify(*node,2,"cycle-b-first").second==0,"another new chart stays on the resident GPU route");
-    need(verify(*node,2,"cycle-b-recurring").second==row_bytes,"another recurring chart fills the writable page");
-    need(verify(*node,1,"cycle-a-return").second==row_bytes,"a replaced reservation is rebuilt and promoted");
-    need(verify(*node,1,"cycle-a-held").second==0,"the repeated chart now owns its GPU representation");
+    need(verify(*a,1,"cycle-a-first").second==0,"a new mesh stays on the resident GPU route");
+    need(verify(*a,1,"cycle-a-recurring").second==row_bytes,"recurring mesh has new prepared rows");
+    need(verify(*b,2,"cycle-b-first").second==0,"another new mesh stays on the resident GPU route");
+    need(verify(*b,2,"cycle-b-recurring").second==row_bytes,"another recurring mesh fills the writable page");
+    need(verify(*a,1,"cycle-a-return").second==row_bytes,"a replaced reservation is rebuilt and promoted");
+    need(verify(*a,1,"cycle-a-held").second==0,"the repeated mesh now owns its GPU representation");
     const auto before_duplicate=prepared_world_vertices().usage().promotions;
-    need(verify(*node,3,"same-encoder-duplicate",2).second==0,
+    need(verify(*duplicate,3,"same-encoder-duplicate",2).second==0,
          "same-encoder duplicates do not admit speculative CPU preparation");
-    need(verify(*node,3,"recurring-duplicate",2).second==2*row_bytes,
+    need(verify(*duplicate,3,"recurring-duplicate",2).second==2*row_bytes,
          "a duplicate object remains twice in one contiguous ordered run");
     need(prepared_world_vertices().usage().promotions==before_duplicate,
          "duplicate rows in a new run do not prove cross-recording recurrence");
@@ -143,35 +158,33 @@ int main() try {
     // production recorder. The ownership oracle must prepare the exact same
     // descriptor and AF bit: otherwise its cancelled recording and the
     // subsequent production draw exercise different CPU row keys.
-    const auto prepare_rows=[&](VisualWorldUploads &uploads,const WorldInstance &value,const WorldModelUniform &view) {
+    const auto prepare_rows=[&](VisualWorldUploads &uploads,const WorldInstance &value) {
         const auto &material=*value.material;
         const bool filtered=native_texture_decoder.mip_filtering();
         need(filtered ? bool(material.mip_buffer) : bool(material.buffer),
              "production has published the fixture's selected material variant");
-        return uploads.prepare_vertices(value,view.camera,view,
+        return uploads.prepare_vertices(value,
             filtered ? material.mip_words : material.setup_words,material.setup.data(),false,filtered);
     };
-    const auto observe=[&](const WorldInstance &value,unsigned phase) {
+    const auto observe=[&](const WorldInstance &value) {
         const auto encoder=at1VkBeginEncoding(g_device);
         {
             VisualWorldUploads uploads(g_device,encoder,0);
-            const auto view=program(phase);
-            (void)prepare_rows(uploads,value,view);
+            (void)prepare_rows(uploads,value);
         }
         at1VkEncoderRelease(encoder);
     };
-    const auto prepare=[&](unsigned phase,bool seal,bool repeated,bool fail=false,bool admit=true) {
-        if(admit)observe(*node,phase);
+    const auto prepare=[&](const WorldInstance &value,bool seal,bool repeated,bool fail=false,bool admit=true) {
+        if(admit)observe(value);
         const auto encoder=at1VkBeginEncoding(g_device);
         {
             VisualWorldUploads uploads(g_device,encoder,0);
-            const auto view=program(phase);
             const auto before=vertex_work;
-            const auto rows=prepare_rows(uploads,*node,view);
+            const auto rows=prepare_rows(uploads,value);
             need(vertex_work.allocations==before.allocations && vertex_work.seals==before.seals &&
                  uploads.vertices.copy_bytes()==0,"a CPU row lease does not allocate, copy or publish a GPU page");
             if(!admit) {
-                need(!rows && !prepare_rows(uploads,*node,view),
+                need(!rows && !prepare_rows(uploads,value),
                      "one-use observations and their same-encoder repeats keep the GPU geometry path");
                 need(uploads.finish(),"finish an observation without speculative uploads");
                 at1VkEncoderRelease(encoder);
@@ -194,29 +207,44 @@ int main() try {
         }
         at1VkEncoderRelease(encoder); // deliberately never submitted
     };
-    prepare(4,false,false);
-    need(verify(*node,4,"cancelled-unsealed").second==row_bytes,"cancelled unsealed bytes cannot supply a different encoder");
-    prepare(5,true,true);
-    need(verify(*node,5,"cancelled-sealed").second==0,"sealed host-written inputs survive encoder cancellation");
-    prepare(6,true,true,true);
-    need(verify(*node,6,"seal-failure-retry").second==row_bytes,"a refused flush leaves no published cross-encoder receipt");
+    const auto unsealed=distinct_mesh(4);
+    prepare(*unsealed,false,false);
+    need(verify(*unsealed,4,"cancelled-unsealed").second==row_bytes,"cancelled unsealed bytes cannot supply a different encoder");
+    const auto sealed=distinct_mesh(5);
+    prepare(*sealed,true,true);
+    need(verify(*sealed,5,"cancelled-sealed").second==0,"sealed host-written inputs survive encoder cancellation");
+    const auto failed=distinct_mesh(6);
+    prepare(*failed,true,true,true);
+    need(verify(*failed,6,"seal-failure-retry").second==row_bytes,"a refused flush leaves no published cross-encoder receipt");
 
-    const auto before_moving=prepared_world_vertices().usage();
-    const auto moving_allocations=vertex_work.allocations;
-    for(unsigned i=0;i<12;++i)prepare(200+i,true,true,false,false);
-    const auto after_moving=prepared_world_vertices().usage();
-    need(after_moving.promotions==before_moving.promotions &&
-         after_moving.resident_pages==before_moving.resident_pages,
-         "same-encoder-only recurrence at moving camera times does not retain pages");
-    need(vertex_work.allocations==moving_allocations && after_moving.cpu_bytes==before_moving.cpu_bytes,
-         "moving duplicate runs allocate neither expanded CPU rows nor upload pages");
+    // These recipes are never drawn. Vary real immutable mesh revisions
+    // without publishing thousands of draws or allocating GPU geometry.
+    const auto pressure_mesh=[&](unsigned revision) {
+        auto geometry=std::make_shared<scene_source::WorldGeometry>(*mesh);
+        geometry->revision=revision;
+        geometry->vertices[0].local[2]+=float(revision);
+        auto value=std::make_unique<WorldInstance>();
+        value->material=node->material;
+        value->mesh=hw::internal::resident_mesh(geometry);
+        return value;
+    };
+    const auto before_one_use=prepared_world_vertices().usage();
+    const auto one_use_allocations=vertex_work.allocations;
+    for(unsigned i=0;i<12;++i)prepare(*pressure_mesh(200+i),true,true,false,false);
+    const auto after_one_use=prepared_world_vertices().usage();
+    need(after_one_use.promotions==before_one_use.promotions &&
+         after_one_use.resident_pages==before_one_use.resident_pages,
+         "same-encoder-only recurrence of new meshes does not retain pages");
+    need(vertex_work.allocations==one_use_allocations && after_one_use.cpu_bytes==before_one_use.cpu_bytes,
+         "one-use duplicate runs allocate neither expanded CPU rows nor upload pages");
 
     // Different source banks may each own a World recorder while sharing
     // one native encoder. They are one observation for retention admission.
     const auto before_banks=prepared_world_vertices().usage();
     const auto bank_allocations=vertex_work.allocations;
     std::vector<std::uint64_t> encoder_ids;
-    for(unsigned phase=300;phase<312;++phase) {
+    for(unsigned revision=300;revision<312;++revision) {
+        const auto member=pressure_mesh(revision);
         const auto encoder=at1VkBeginEncoding(g_device);
         const auto identity=at1VkEncoderGetRecordingId(encoder);
         need(identity && std::ranges::find(encoder_ids,identity)==encoder_ids.end(),
@@ -225,17 +253,16 @@ int main() try {
         for(unsigned bank=0;bank<2;++bank) {
             VisualWorldUploads uploads(g_device,encoder,0);
             need(uploads.vertices.recording()==identity,"both bank owners use the native encoder identity");
-            const auto view=program(phase);
-            const auto rows=prepare_rows(uploads,*node,view);
+            const auto rows=prepare_rows(uploads,*member);
             need(!rows && uploads.finish() && uploads.vertices.copy_bytes()==0,
-                 "same-encoder bank repetition does not prepare a one-use chart");
+                 "same-encoder bank repetition does not prepare a one-use mesh");
         }
         at1VkEncoderRelease(encoder);
     }
     const auto after_banks=prepared_world_vertices().usage();
     need(after_banks.promotions==before_banks.promotions && after_banks.resident_pages==before_banks.resident_pages &&
          vertex_work.allocations==bank_allocations && after_banks.cpu_bytes==before_banks.cpu_bytes,
-         "same-encoder bank recurrence does not retain one-use moving pages");
+         "same-encoder bank recurrence does not retain one-use pages");
     std::printf("PREPARED_BANKS encoders=%zu banks_per_encoder=2 promotions=%llu allocations=%llu\n",encoder_ids.size(),
         static_cast<unsigned long long>(after_banks.promotions-before_banks.promotions),
         static_cast<unsigned long long>(vertex_work.allocations-bank_allocations));
@@ -245,26 +272,27 @@ int main() try {
     // that exact buffer independently through their later fence/readback.
     const auto pressure=[&](unsigned start) {
         for(unsigned i=0;i<18;++i) {
-            prepare(start+i,true,false);
-            prepare(start+i,true,false); // a different recording proves recurrence
+            const auto member=pressure_mesh(start+i);
+            prepare(*member,true,false);
+            prepare(*member,true,false); // a different recording proves recurrence
         }
         const auto usage=prepared_world_vertices().usage();
         need(usage.cpu_bytes+usage.resident_bytes+usage.run_bytes<=32ull<<20,"page pressure remains within the actual allocation budget");
     };
     for(unsigned stage=0;stage<2;++stage) {
         const unsigned phase=80+stage;
-        observe(*node,phase);
-        verify(*node,phase,"reader-first");
-        need(verify(*node,phase,"reader-held").second==0,"reader has a resident immutable page");
+        const auto reader=distinct_mesh(phase);
+        observe(*reader);
+        verify(*reader,phase,"reader-first");
+        need(verify(*reader,phase,"reader-held").second==0,"reader has a resident immutable page");
         const auto &pages=LV.world_vertex_pages.resident;
         const auto newest=std::ranges::max_element(pages,{},&WorldVertexPages::Resident::used);
         const auto observed=newest->generation;
         const auto encoder=at1VkBeginEncoding(g_device);
         clear(encoder,*target);
         SceneRenderPass pass;SceneBindings bindings;VisualWorldUploads uploads(g_device,encoder,0);
-        const auto view=program(phase);
-        const auto lease=prepare_rows(uploads,*node,view);
-        record(*node,phase,false,encoder,*target,pass,bindings,uploads);
+        const auto lease=prepare_rows(uploads,*reader);
+        record(*reader,phase,false,encoder,*target,pass,bindings,uploads);
         if(stage)need(pass.finish() && uploads.finish(),"publish native commands before cache retirement");
         const auto live_owners=stage ? 1l : 2l; // this observer and, before flush, pending_
         need(lease.rows.use_count()==live_owners+1,"CPU cache and live readers own the exact row lease");
@@ -272,9 +300,9 @@ int main() try {
         {
             VisualWorldUploads cpu_pressure(g_device,encoder,0);
             while(lease.rows.use_count()>live_owners && probes<16384) {
-                const auto next=program(1000+probes++);
-                observe(*node,1000+probes-1);
-                need(bool(prepare_rows(cpu_pressure,*node,next)),
+                const auto next=pressure_mesh(1000+stage*16384+probes++);
+                observe(*next);
+                need(bool(prepare_rows(cpu_pressure,*next)),
                      "build pressure rows through the production recipe cache");
             }
         }
@@ -286,7 +314,7 @@ int main() try {
         need(uploads.vertices.copy_bytes()==(stage ? 0u : row_bytes),
              "cache retirement rebuilds a pending CPU run but never changes an encoded GPU range");
         const auto actual=read_exact_planes(encoder,*target);
-        need(same(actual,paint(*node,phase,true).first),"retired prepared page survives queued/native commands and fence");
+        need(same(actual,paint(*reader,phase,true).first),"retired prepared page survives queued/native commands and fence");
         const auto usage=prepared_world_vertices().usage();
         std::printf("PREPARED_PRESSURE encoded=%u cpu_eviction_probes=%u copied_bytes=%llu cpu_bytes=%llu resident_bytes=%llu run_bytes=%llu\n",
             stage,probes,static_cast<unsigned long long>(uploads.vertices.copy_bytes()),
@@ -326,7 +354,7 @@ int main() try {
         return RosterResult{read_exact_planes(encoder,output),uploads.vertices.copy_bytes(),prepared_vertex_draws[0]-before};
     };
     constexpr std::array<std::array<unsigned,2>,8> orders{{{0,1},{1,0},{0,1},{1,0},{0,0},{0,0},{0,1},{1,0}}};
-    for(const auto *object:objects)observe(*object,20);
+    for(const auto *object:objects)observe(*object);
     unsigned cold_calls=0;
     Pixels forward,reverse;
     for(unsigned i=0;i<orders.size();++i) {
@@ -343,7 +371,7 @@ int main() try {
     // Renderer ownership returns to SDL after its worker has joined. Keep
     // row identity, GPU residency and the same bounded cache through that
     // serial handoff; no two threads touch the renderer concurrently.
-    observe(*node,400);
+    observe(*node);
     const auto before_handoff=verify(*node,400,"handoff-first").first;
     const auto worker=[&](unsigned phase,const char *label,std::uint64_t expected) {
         std::exception_ptr failure;
@@ -411,44 +439,41 @@ int main() try {
             work.seals-before.seals,work.sealed_bytes-before.sealed_bytes,prepared_vertex_draws[0]-draws};
     };
     std::array<Pixels,cohort_phases> expected_cohort;
-    std::array<unsigned,cohort_phases> cohort_calls{};
     for(unsigned phase=0;phase<cohort_phases;++phase)expected_cohort[phase]=cycle(phase,true).pixels;
-    // Observe complete source frames before the camera returns. Adjacent
-    // per-mesh duplicates hide probation collisions between other meshes and
-    // phases, even when the complete recurring working set fits the cache.
-    for(unsigned observation=0;observation<2;++observation)
-        for(unsigned phase=0;phase<cohort_phases;++phase) {
-            const auto encoder=at1VkBeginEncoding(g_device);
-            {
-                VisualWorldUploads uploads(g_device,encoder,0);
-                const auto view=program(phase*16);
-                for(const auto &member:cohort) {
-                    const auto rows=prepare_rows(uploads,*member,view);
-                    need(bool(rows)==bool(observation),
-                         "every mesh in a recurring source frame is admitted on its second camera observation");
-                }
-                need(uploads.finish() && uploads.vertices.copy_bytes()==0,
-                     "probation retains CPU recipes without publishing speculative GPU rows");
-            }
-            at1VkEncoderRelease(encoder);
+    // The first complete source frame should only enter probation. The
+    // next recording materializes it once for all subsequent camera poses.
+    {
+        const auto encoder=at1VkBeginEncoding(g_device);
+        {
+            VisualWorldUploads uploads(g_device,encoder,0);
+            for(const auto &member:cohort)
+                need(!prepare_rows(uploads,*member),"a new mesh is observed before preparing its rows");
+            need(uploads.finish() && uploads.vertices.copy_bytes()==0,
+                 "probation retains CPU recipes without publishing speculative GPU rows");
         }
+        at1VkEncoderRelease(encoder);
+    }
+    unsigned cohort_calls=0;
     need(expected_cohort[0].color!=expected_cohort[1].color && expected_cohort[1].color!=expected_cohort[2].color,
          "the recurring camera charts actually change visible pixels");
     for(unsigned frame=0;frame<4*cohort_phases;++frame) {
         const auto phase=frame%cohort_phases;
+        const auto before=prepared_world_vertices().usage();
         const auto actual=cycle(phase,false);
         need(same(actual.pixels,expected_cohort[phase]),"recurring cohort preserves general Model RGBA8/R32/D32");
         need(std::ranges::count(actual.pixels.color,background)<std::ptrdiff_t(width*height-16),
              "each recurring cohort phase shades visible pixels");
-        if(frame<cohort_phases) {
-            cohort_calls[phase]=actual.calls;
-            need(actual.copied==cohort_size*row_bytes,"cold cohort copies each prepared row once");
-        }
-        need(actual.calls==cohort_calls[phase],"cross-phase residency preserves each cold run's draw count");
-        if(frame>=2*cohort_phases)
-            need(!actual.copied && !actual.seals && !actual.sealed_bytes,
-                 "the warm recurring working set needs no prepared row copy or host flush");
         const auto usage=prepared_world_vertices().usage();
+        if(!frame) {
+            cohort_calls=actual.calls;
+            need(actual.copied==cohort_size*row_bytes,"cold cohort copies each prepared row once");
+        } else {
+            need(!actual.copied && !actual.seals && !actual.sealed_bytes,
+                 "changing camera pose never copies or flushes prepared rows");
+            need(usage.reused_bytes-before.reused_bytes==cohort_size*row_bytes && usage.cpu_bytes==before.cpu_bytes,
+                 "a new pose reuses every resident row without a second CPU recipe");
+        }
+        need(cohort_calls && actual.calls==cohort_calls,"each camera pose preserves the cold run's draw count");
         need(usage.cpu_bytes+usage.resident_bytes+usage.run_bytes<=32ull<<20,
              "recurring CPU rows and complete GPU runs keep the existing memory budget");
         std::printf("PREPARED_CYCLE frame=%u phase=%u meshes=%u copied_bytes=%llu seals=%llu sealed_bytes=%llu draws=%u cpu_bytes=%llu resident_bytes=%llu run_bytes=%llu\n",
@@ -460,14 +485,14 @@ int main() try {
     // A repeated source walk longer than the old probation FIFO evicted
     // every observation just before reuse, even with ample row storage.
     std::array<std::uint64_t,1100> ids{};
+    std::vector<std::unique_ptr<WorldInstance>> walk;
+    for(unsigned i=0;i<ids.size();++i)walk.push_back(pressure_mesh(40000+i));
     for(unsigned frame=0;frame<3;++frame) {
         const auto encoder=at1VkBeginEncoding(g_device);
         {
             VisualWorldUploads uploads(g_device,encoder,0);
             for(unsigned i=0;i<ids.size();++i) {
-                auto view=program(0);
-                view.camera[3][0]=float(2*i+1)/2048.f;
-                const auto input=prepare_rows(uploads,*node,view);
+                const auto input=prepare_rows(uploads,*walk[i]);
                 need(bool(input)==bool(frame),"a complete repeated source admits every prepared instance");
                 if(frame==1)ids[i]=input.rows->identity;
                 if(frame==2)need(input.rows->identity==ids[i],"a warm source preserves every prepared row identity");
@@ -480,7 +505,7 @@ int main() try {
     hw::scene_reset(true);
     need(LV.world_vertex_pages.resident.empty() && LV.world_vertex_pages.resident_bytes==0,
          "scene reset releases all immutable prepared page owners");
-    std::puts("PASS prepared vertex residency: exact pixels, ordered duplicate rows, reservation replacement, cancellation, flush retry, moving controls, bounded pressure, retained revisions and recurring camera cohorts.");
+    std::puts("PASS prepared vertex residency: exact pixels, ordered duplicate rows, reservation replacement, cancellation, flush retry, one-use controls, bounded pressure, retained revisions and recurring camera cohorts.");
     return 0;
 } catch(const std::exception &error) {
     std::fprintf(stderr,"PREPARED_VERTEX_FAILURE %s\n",error.what());return 1;

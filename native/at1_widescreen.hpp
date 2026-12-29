@@ -20,8 +20,6 @@
 namespace ps2 { class RetailElf; }
 namespace ps2::at1_widescreen {
 inline constexpr char kElfSha256[] = "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15";
-inline constexpr std::uint32_t kProjection3dObservationPc = 0x003424c0;
-inline constexpr std::uint32_t kProjection2dObservationPc = 0x001a2520;
 
 // The extra apron belongs to early scene culling, not to the visible target
 // or the UI transform. Coordinates below are the GS 1/16-pixel projection

@@ -326,9 +326,6 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
 
 std::uint64_t render_source_frame() noexcept { return g_render_frame; }
 std::uint64_t input_source_frame() noexcept { return render_source_frame()+1; }
-#ifdef AT1_SCENE_GEOMETRY_DIAG
-std::uint64_t geometry_source() noexcept { return g_render_frame; }
-#endif
 
 } // namespace ps2::renderer
 
