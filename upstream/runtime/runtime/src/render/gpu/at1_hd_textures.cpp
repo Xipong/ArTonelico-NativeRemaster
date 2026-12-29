@@ -1004,10 +1004,6 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot_native_region(const Re
         required->width>source_width-required->x || required->height>source_height-required->y))
         return fail(SnapshotStatus::invalid_region);
     const auto ta0=texture.texa&255u,ta1=(texture.texa>>8)&255u;
-    const auto expand16=[&](std::uint32_t value) {
-        const auto alpha=(value&0x8000u) ? ta1 : texture.aem && !(value&0x7fffu) ? 0u : ta0;
-        return ((value&31u)<<3)|(((value>>5)&31u)<<11)|(((value>>10)&31u)<<19)|(alpha<<24);
-    };
     try {
         bool refused=false;
         const auto replacement=lookup_native_selected(r,texture,nullptr,&refused);
@@ -1065,11 +1061,10 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot_native_region(const Re
                     const auto index=value&(count-1);
                     if (!texture.palette->valid[index]) return fail(SnapshotStatus::unknown_palette);
                     value=texture.palette->entries[index];
-                    if (cpsm==2 || cpsm==10) value=expand16(value);
+                    if (cpsm==2 || cpsm==10) value=owned_image::expand16(value,ta0,ta1,texture.aem);
                 } else if (psm==1) {
-                    const auto alpha=texture.aem && !(value&0xffffffu) ? 0u : ta0;
-                    value=(value&0xffffffu)|(alpha<<24);
-                } else if (psm==2 || psm==10) value=expand16(value);
+                    value=owned_image::expand24(value,ta0,texture.aem);
+                } else if (psm==2 || psm==10) value=owned_image::expand16(value,ta0,ta1,texture.aem);
                 result->pixels.push_back(value);
             }
         }

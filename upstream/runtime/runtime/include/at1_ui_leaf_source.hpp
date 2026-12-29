@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/vertex_channels.hpp"
 
 #include "at1_screen_texture_source.hpp"
 #include "at1_sprite_palette_source.hpp"
@@ -47,7 +48,7 @@ inline void fog_quad(Cpu &c,bool stretched) {
     const auto width=c.r[stretched?22:19].w[0],height=stretched?ld32(frame+96):c.r[20].w[0];
     const auto z=c.r[stretched?23:30].w[0]&0xffffffu;
     const auto fog=stretched?c.r[30].w[0]:ld32(frame+16);
-    unsigned rgba=0;for(unsigned i=0;i<4;++i)rgba|=(ld32(0xc265d0+4*i)&255u)<<(8*i);
+    const auto rgba=mesh::read_rgba8(0xc265d0,ld32);
     for(unsigned i=0;i<4;++i){auto &out=draw.vertices[i];
         out.x=(x+((i&1)?width:0))&65535u;out.y=(y+((i&2)?height:0))&65535u;out.z=z;
         out.u=(half(source+((i&1)?6:2))<<4)&16383u;

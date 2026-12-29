@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/vertex_channels.hpp"
 #include "at1_source_witness.hpp"
 
 #include "at1_projected_source.hpp"
@@ -50,7 +51,7 @@ inline screen_source::Vertex read(const Cpu &c,unsigned index) {
 inline void attributes(Cpu &c) {
     const auto object=address(c.r[17].w[0],2084);
     const auto source=address(ld32(object),44);
-    const auto rgba=projected_source::color(source+16);
+    const auto rgba=mesh::read_rgba8(source+16,ld32);
     // Keep the source FPU operations and order, including both independent S
     // calculations and their final FPU status. No host floating-point shortcut.
     for(unsigned i=0;i<2;++i) {

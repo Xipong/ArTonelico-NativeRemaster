@@ -2,6 +2,7 @@
 
 #include "at1_world_vertex_view.hpp"
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cstddef>
 #include <cstring>
@@ -32,7 +33,11 @@ private:
         Weight uniform{};
         Weight weight(std::size_t i) const {return view ? view->weight(i) : uniform;}
     };
-    using Rows=DeferredResult<WorldNormalPrefix[]>;
+    struct Rows {
+        DeferredResult<WorldNormalPrefix[]> data;
+        static constexpr auto unknown=std::size_t(-1);
+        std::atomic<std::size_t> first_nonidentity{unknown};
+    };
     std::vector<Group> groups_;
     std::unique_ptr<Rows[]> rows_;
     bool sealed_{};
@@ -82,12 +87,12 @@ public:
     }
     template<class BeforeBuild> std::span<const WorldNormalPrefix> resolve(std::size_t group,BeforeBuild before_build) const {
         if(!sealed_ || group>=groups_.size())throw std::logic_error("Invalid HiP normal prefix reader");
-        if(const auto *cached=rows_[group].ready())return {cached,groups_[group].count};
+        if(const auto *cached=rows_[group].data.ready())return {cached,groups_[group].count};
         auto first=group;
         const WorldNormalPrefix *previous=nullptr;
-        while(first && !(previous=rows_[first-1].ready()))--first;
+        while(first && !(previous=rows_[first-1].data.ready()))--first;
         for(auto g=first;g<=group;++g) {
-            previous=rows_[g].acquire([&] {
+            previous=rows_[g].data.acquire([&] {
                 before_build(g);
                 const auto &source=groups_[g];
                 auto rows=std::make_unique_for_overwrite<WorldNormalPrefix[]>(source.count+1);
@@ -105,13 +110,28 @@ public:
     std::span<const WorldNormalPrefix> resolve(std::size_t group) const {
         return resolve(group,[](std::size_t){});
     }
+    // A clipped raster can stop before the first active row of the complete
+    // stream. CPU UV reads and GPU packing must agree on that exact window.
+    std::span<const WorldNormalPrefix> active_rows(std::size_t group,std::size_t count) const {
+        const auto all=resolve(group);
+        if(count>all.size())throw std::logic_error("Normal prefix exceeds its source group");
+        auto &cached=rows_[group].first_nonidentity;
+        auto first=cached.load(std::memory_order_relaxed);
+        if(first==Rows::unknown) {
+            // resolve() already acquired the immutable data. Concurrent
+            // readers compute the same index and never wait for each other.
+            first=std::size_t(std::ranges::find_if_not(all,&WorldNormalPrefix::identity)-all.begin());
+            cached.store(first,std::memory_order_relaxed);
+        }
+        return all.first(first<count ? count : 0);
+    }
     static std::shared_ptr<const WorldNormalPrefixPlan> explicit_rows(const std::vector<WorldNormalPrefix> &rows) {
         if(rows.empty())throw std::logic_error("Empty explicit normal prefix group");
         auto plan=std::make_shared<WorldNormalPrefixPlan>();
         plan->groups_.push_back({rows.size(),{}});
         plan->explicit_=true;
         plan->seal();
-        plan->rows_[0].acquire([&] {
+        plan->rows_[0].data.acquire([&] {
             auto values=std::make_unique<WorldNormalPrefix[]>(rows.size());
             std::ranges::copy(rows,values.get());
             return values;

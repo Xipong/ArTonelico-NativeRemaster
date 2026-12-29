@@ -161,6 +161,9 @@ struct WorldGeometry {
     std::span<const WorldNormalPrefix> normal_rows() const {
         return normal_plan ? normal_plan->resolve(normal_group).first(count) : std::span<const WorldNormalPrefix>{};
     }
+    std::span<const WorldNormalPrefix> active_normal_rows() const {
+        return normal_plan ? normal_plan->active_rows(normal_group,count) : std::span<const WorldNormalPrefix>{};
+    }
     // Optional raster-only chart for unlit repeating relief. Model state,
     // clamps and ordered UV transfers still see the original geometry.
     std::shared_ptr<const WorldGeometry> repeat_surface;

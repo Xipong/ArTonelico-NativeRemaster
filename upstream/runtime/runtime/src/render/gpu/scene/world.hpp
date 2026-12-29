@@ -313,7 +313,7 @@ struct WorldSkinPrefix {
     mutable NativeResidentGeometry::Ticket initialization;
     mutable std::uint32_t first_vec4{};
     const WorldSkinPrefixPack &pack() const {
-        if(!packing)packing.emplace(plan->resolve(group).first(count),source_count);
+        if(!packing)packing.emplace(plan->active_rows(group,count),source_count);
         return *packing;
     }
     bool present() const { return pack().size()!=0; }

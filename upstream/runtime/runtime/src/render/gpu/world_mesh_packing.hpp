@@ -190,11 +190,9 @@ class WorldSkinPrefixPack {
     unsigned source_count_,residual_words_;
 public:
     WorldSkinPrefixPack(const scene_source::WorldGeometry &source,unsigned source_count)
-        :WorldSkinPrefixPack(source.normal_rows(),source_count) {}
+        :WorldSkinPrefixPack(source.active_normal_rows(),source_count) {}
     WorldSkinPrefixPack(std::span<const scene_source::WorldNormalPrefix> rows,unsigned source_count)
-        :rows_(rows),source_count_(source_count),residual_words_((source_count+3u)&~3u) {
-        if(std::ranges::all_of(rows_,[](const auto &row){return row.identity();}))rows_={};
-    }
+        :rows_(rows),source_count_(source_count),residual_words_((source_count+3u)&~3u) {}
     std::size_t size() const noexcept {return rows_.empty() ? 0u : residual_words_+4u*source_count_;}
 
     void pack(std::span<std::uint32_t> words) const noexcept {

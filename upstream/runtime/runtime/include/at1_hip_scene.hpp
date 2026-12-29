@@ -15,6 +15,7 @@
 #include "ps2/visual_order.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/fpu.hpp"
+#include "ps2/gif_tag.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include <cstdio>
@@ -161,17 +162,16 @@ inline void decode_material(scene_source::WorldMaterial &material,std::span<cons
             throw std::runtime_error("HiP material extent is invalid");
         T value;std::memcpy(&value,input.data()+offset,sizeof(T));return value;
     };
-    const auto lo=word.template operator()<std::uint64_t>(0),regs=word.template operator()<std::uint64_t>(8);
-    const auto loops=unsigned(lo&0x7fff),mode=unsigned((lo>>58)&3),nreg=unsigned((lo>>60)&15u);
-    const auto stride=nreg ? nreg : 16u;
-    if((lo>>46)&1u)material_field(material,0,(lo>>47)&0x7ffu);
-    if(mode>1)throw std::runtime_error("HiP material contains an image transfer");
-    for(unsigned i=0;i<loops*stride;++i) {
-        const auto reg=unsigned((regs>>(4*(i%stride)))&15u);
+    const gif::Tag tag{word.template operator()<std::uint64_t>(0)};
+    const auto regs=word.template operator()<std::uint64_t>(8);
+    if(tag.pre())material_field(material,0,tag.prim());
+    if(tag.mode()>1)throw std::runtime_error("HiP material contains an image transfer");
+    for(unsigned i=0;i<tag.values();++i) {
+        const auto reg=gif::descriptor(regs,i%tag.nreg());
         if(reg==15)continue;
-        const auto at=16u+std::size_t(i)*(mode==0 ? 16u : 8u);
+        const auto at=16u+std::size_t(i)*(tag.mode()==0 ? 16u : 8u);
         const auto value=word.template operator()<std::uint64_t>(at);
-        if(mode==1) {
+        if(tag.mode()==1) {
             if(reg==14)throw std::runtime_error("Invalid HiP material register-list descriptor");
             material_field(material,reg,value);
         } else if(reg==14) {
@@ -228,14 +228,12 @@ struct MaterialInputs {
 inline scene_source::WorldMaterialLease material(unsigned address,
         scene_source::WorldMaterialLease parent={},MaterialInputs *inputs=nullptr) {
     address=physical(address);
-    const auto tag=read<std::uint64_t>(address);
-    const auto loops=unsigned(tag&0x7fff),nreg=unsigned((tag>>60)&15u),mode=unsigned((tag>>58)&3u);
-    const auto values=std::uint64_t(loops)*(nreg ? nreg : 16u);
-    if(mode>1 || values>32768)
+    const gif::Tag tag{read<std::uint64_t>(address)};
+    if(tag.mode()>1 || tag.values()>32768)
         throw std::runtime_error("HiP material record is invalid");
-    const auto bytes=16u+unsigned(mode==0 ? values*16 : ((values+1)/2)*16);
+    const auto bytes=16u*(1+tag.body_qwords());
     if (inputs) inputs->watch(address,bytes);
-    if(!loops && !((tag>>46)&1))return parent;
+    if(!tag.loops() && !tag.pre())return parent;
     source_address(address,bytes);
     const auto *binding=inputs ? inputs->texture(address) : hip_textures::material(address);
     const auto frozen=binding ? std::optional(*binding) : std::nullopt;

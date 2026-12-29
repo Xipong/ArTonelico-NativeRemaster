@@ -1,3 +1,4 @@
+#include "ps2/vertex_channels.hpp"
 #include "../../fixtures/retail_ee_image.hpp"
 #include "../../fixtures/ee_ram_only.hpp"
 #include "../../fixtures/unrelated_vu0.hpp"
@@ -82,7 +83,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
             draw.texture.tex0=ld64(cap_output+32)&scene_source::material_texture_fields;
             for(unsigned i=0;i<4;++i) {
                 auto &v=draw.vertices[i];const auto at=cap_output+64+32*i;
-                v.rgba=projected_source::color(cap_output+16);v.u=ld32(at-16)&16383u;v.v=ld32(at-12)&16383u;
+                v.rgba=mesh::read_rgba8(cap_output+16,ld32);v.u=ld32(at-16)&16383u;v.v=ld32(at-12)&16383u;
                 v.x=ld32(at)&65535u;v.y=ld32(at+4)&65535u;v.z=ld32(at+8);
             }
             caps.push_back(draw);st32(display,cursor);st32(display+48,count);
@@ -159,7 +160,7 @@ std::vector<screen_source::Draw> emitted() {
             for(unsigned i=0;i<4;++i) {
                 const auto p=at+48+(2*(pair-1)+i)*48;auto &v=draw.vertices[i];
                 v.s=std::bit_cast<float>(ld32(p));v.t=std::bit_cast<float>(ld32(p+4));v.q=std::bit_cast<float>(ld32(p+8));
-                v.rgba=projected_source::color(p+16);v.x=ld32(p+32)&65535;v.y=ld32(p+36)&65535;
+                v.rgba=mesh::read_rgba8(p+16,ld32);v.x=ld32(p+32)&65535;v.y=ld32(p+36)&65535;
                 v.z=ld32(p+40)&0xffffff;v.fog=(ld32(p+44)>>4)&255;
             }
             result.push_back(draw);

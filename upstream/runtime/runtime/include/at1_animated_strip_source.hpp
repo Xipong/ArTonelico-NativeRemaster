@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/vertex_channels.hpp"
 #include "at1_source_witness.hpp"
 
 #include "at1_projected_source.hpp"
@@ -159,13 +160,9 @@ inline void capture_projection(Cpu &c,unsigned left,unsigned right) {
 inline void color(Cpu &c,unsigned source) {
     const auto value=strip_math::vector(source);
     vu_math::Vec converted;
-    unsigned rgba{};
-    for(unsigned i=0;i<4;++i) {
-        converted[i]=fp::to_fixed(value[i],0);
-        rgba|=(converted[i]&255u)<<(8*i);
-    }
+    for(unsigned i=0;i<4;++i)converted[i]=fp::to_fixed(value[i],0);
     if(retained(c))strip_math::store(c.r[22].w[0]+16,converted);
-    else st32(slot(c,2)+12,rgba);
+    else st32(slot(c,2)+12,mesh::pack_rgba8(converted));
 }
 inline unsigned projected(Cpu &c,unsigned source) {
     const auto point=strip_math::vector(source);
@@ -202,7 +199,7 @@ inline unsigned depth_key(const Cpu &c) {
 inline screen_source::Vertex source_vertex(unsigned at) {
     at=address(at,48);screen_source::Vertex out;
     out.s=std::bit_cast<float>(ld32(at));out.t=std::bit_cast<float>(ld32(at+4));out.q=std::bit_cast<float>(ld32(at+8));
-    out.rgba=projected_source::color(at+16);out.x=ld32(at+32)&65535u;out.y=ld32(at+36)&65535u;
+    out.rgba=mesh::read_rgba8(at+16,ld32);out.x=ld32(at+32)&65535u;out.y=ld32(at+36)&65535u;
     out.z=(ld32(at+40)>>4)&0xffffffu;out.fog=std::uint8_t(ld32(at+44)>>4);return out;
 }
 inline void clipped(Cpu &c,bool value) {

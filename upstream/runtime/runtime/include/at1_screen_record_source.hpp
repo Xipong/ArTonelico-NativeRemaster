@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/vertex_channels.hpp"
 #include "at1_source_witness.hpp"
 
 #include "at1_screen_source.hpp"
@@ -16,9 +17,6 @@ inline unsigned address(unsigned at,unsigned bytes) {
     at=ram_address::offset(at);
     if(!at || at>kRamSize-bytes)throw std::runtime_error("Invalid source screen record");
     return at;
-}
-inline unsigned color(unsigned source) {
-    unsigned rgba{};for(unsigned i=0;i<4;++i)rgba|=(ld32(source+4*i)&255u)<<(8*i);return rgba;
 }
 inline screen_source::Draw make(scene_source::WorldTopology topology,unsigned count) {
     screen_source::Draw draw;draw.topology=topology;draw.count=count;draw.blend=true;
@@ -53,7 +51,7 @@ inline void textured_strip(Cpu &c) {
     const auto source=address(c.r[17].w[0],152),index=ld32(source+144);
     auto draw=make(scene_source::WorldTopology::strip,4);draw.textured=true;
     screen_source::bind_texture(draw,index);
-    const auto rgba=color(source);
+    const auto rgba=mesh::read_rgba8(source,ld32);
     for(unsigned i=0;i<4;++i) {
         auto &out=draw.vertices[i];const auto vertex=source+16+32*i;
         out.rgba=rgba;out.u=ld32(vertex)&16383u;out.v=ld32(vertex+4)&16383u;
@@ -72,7 +70,7 @@ inline void begin_points(Cpu &c) {
 inline void panel(Cpu &c) {
     const auto source=address(c.r[17].w[0],7480);
     auto draw=make(scene_source::WorldTopology::rectangle,2);draw.smooth=true;
-    const auto rgba=color(source),x=ld32(source+16),y=ld32(source+20);
+    const auto rgba=mesh::read_rgba8(source,ld32),x=ld32(source+16),y=ld32(source+20);
     draw.vertices[0].x=x&65535u;draw.vertices[0].y=y&65535u;draw.vertices[0].rgba=rgba;
     draw.vertices[1].x=(x+ld32(source+24))&65535u;
     draw.vertices[1].y=(y+ld32(source+28))&65535u;draw.vertices[1].rgba=rgba;

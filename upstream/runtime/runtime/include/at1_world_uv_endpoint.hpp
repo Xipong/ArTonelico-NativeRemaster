@@ -1,6 +1,7 @@
 #pragma once
 #include "at1_scene_source.hpp"
 #include "ps2/fpu.hpp"
+#include "ps2/clip_transform.hpp"
 #include <algorithm>
 #include <bit>
 #include <limits>
@@ -25,12 +26,12 @@ inline float mul(float a,float b) {
     volatile float rounded=a*b;
     return rounded;
 }
-template<unsigned N,class Columns>
-inline Vector transform(const Columns &columns,const Vector &v) {
+template<class Columns>
+inline Vector transform3(const Columns &columns,const Vector &v) {
     Vector result{};
-    for(unsigned row=0;row<N;++row) {
+    for(unsigned row=0;row<3;++row) {
         float sum=mul(columns[0][row],v[0]);
-        for(unsigned col=1;col<N;++col)sum+=mul(columns[col][row],v[col]);
+        for(unsigned col=1;col<3;++col)sum+=mul(columns[col][row],v[col]);
         result[row]=sum;
     }
     return result;
@@ -50,31 +51,30 @@ inline float remaining(const WorldVertex &v) {
 }
 inline Vector clip(const WorldVertex &v,const WorldModelState &p,const Matrix &model) {
     Vector position{v.local[0],v.local[1],v.local[2],1.f};
+    const ClipTransform camera(p.camera);
     if(p.program==5) {
-        const auto original=transform<4>(model,position);
-        const auto weighted=transform<4>(skin_matrix(v,p),position);
+        const auto original=ClipTransform(model).multiply_first(position);
+        const auto weighted=ClipTransform(skin_matrix(v,p)).multiply_first(position);
         const auto residual=remaining(v);
         for(unsigned i=0;i<3;++i)position[i]=weighted[i]+mul(original[i],residual);
-        return transform<4>(p.camera,position);
+        return camera.multiply_first(position);
     }
     Matrix combined;
-    for(unsigned i=0;i<4;++i)combined[i]=transform<4>(p.camera,model[i]);
-    return transform<4>(combined,position);
+    for(unsigned i=0;i<4;++i)combined[i]=camera.multiply_first(model[i]);
+    return ClipTransform(combined).multiply_first(position);
 }
 inline Basis light_basis(const Matrix &normal,const Basis &lights) {
-    return {transform<3>(lights,normal[0]),transform<3>(lights,normal[1]),transform<3>(lights,normal[2])};
+    return {transform3(lights,normal[0]),transform3(lights,normal[1]),transform3(lights,normal[2])};
 }
-inline Matrix skin_normal(const WorldGeometry &geometry,unsigned index,const WorldModelState &p) {
-    const auto &v=geometry.vertex(index);
+inline Matrix skin_normal(const WorldGeometry &geometry,unsigned index,const WorldVertex &v,const WorldModelState &p) {
     auto normal=p.normal_matrix();
     // The packed mesh advertises a prefix if any of its vertices carries one.
-    const auto prefixes=geometry.normal_rows();
-    const auto prefixed=std::ranges::any_of(prefixes,[](const auto &row){return !row.identity();});
+    const auto prefixes=geometry.active_normal_rows();
     const auto blend=skin_matrix(v,p);
     const auto residual=remaining(v);
     for(unsigned col=0;col<3;++col)for(unsigned row=0;row<3;++row) {
         auto prior=normal[col][row];
-        if(prefixed) {
+        if(!prefixes.empty()) {
             prior=mul(prior,prefixes[index].residual);
             for(unsigned joint=0;joint<4;++joint)prior+=mul(p.blend()[joint][col][row],prefixes[index].blend[joint]);
         }
@@ -85,11 +85,11 @@ inline Matrix skin_normal(const WorldGeometry &geometry,unsigned index,const Wor
 inline Vector gloss(const WorldVertex &v,const Matrix &model,const WorldModelState &p,const Vector &eye) {
     const auto &normal=p.normal_matrix();
     const auto basis=light_basis(normal,p.lights);
-    const auto raw=transform<3>(basis,v.normal);
+    const auto raw=transform3(basis,v.normal);
     Vector diffuse{},toward{},square{},specular{};
     Basis normals{};
     for(unsigned col=0;col<3;++col)for(unsigned row=0;row<3;++row)normals[col][row]=normal[row][col];
-    const auto local_eye=transform<3>(normals,eye),origin=transform<3>(normals,model[3]);
+    const auto local_eye=transform3(normals,eye),origin=transform3(normals,model[3]);
     for(unsigned i=0;i<3;++i) {
         diffuse[i]=std::max(raw[i],0.f);
         const float stretch=(mul(model[0][i],normals[i][0])+mul(model[1][i],normals[i][1]))
@@ -111,8 +111,8 @@ inline Vector gloss(const WorldVertex &v,const Matrix &model,const WorldModelSta
         const auto denominator=(mul(reflected,power)-power)-reflected;
         specular[light]=std::max(-mul(reflected,reciprocal(denominator)),0.f);
     }
-    const auto highlights=transform<3>(p.light_color,specular);
-    const auto lighting=transform<3>(p.light_color,diffuse);
+    const auto highlights=transform3(p.light_color,specular);
+    const auto lighting=transform3(p.light_color,diffuse);
     Vector color{};
     for(unsigned i=0;i<2;++i) {
         float sum=mul(highlights[i],p.coefficients[1][i])+mul(p.light_color[3][i],p.coefficients[3][i]);
@@ -127,10 +127,10 @@ inline Words color(const WorldGeometry &geometry,unsigned index,const Matrix &mo
     auto rgb=v.extra;
     switch(p.program) {
     case 0: case 1: case 5: case 11: {
-        const auto normal=p.program==5 ? skin_normal(geometry,index,p) : p.normal_matrix();
-        auto light=transform<3>(light_basis(normal,p.lights),v.normal);
+        const auto normal=p.program==5 ? skin_normal(geometry,index,v,p) : p.normal_matrix();
+        auto light=transform3(light_basis(normal,p.lights),v.normal);
         for(unsigned i=0;i<3;++i)light[i]=std::max(light[i],0.f);
-        const auto lit=transform<3>(p.light_color,light);
+        const auto lit=transform3(p.light_color,light);
         for(unsigned i=0;i<2;++i)rgb[i]=mul(std::min(lit[i]+p.light_color[3][i],1.f),rgb[i]);
         break;
     }
@@ -151,11 +151,11 @@ inline std::array<std::uint32_t,2> world_uv_endpoint(const WorldUvExpression &ex
     if(!expression.geometry || !expression.program || expression.vertex>=expression.geometry->count ||
        expression.geometry->count>expression.geometry->vertex_extent())
         throw std::runtime_error("Native UV value has an invalid authored vertex");
-    const auto &v=expression.geometry->vertex(expression.vertex);
     const auto &p=*expression.program;
     auto eye=p.eye;
     if(dependency)for(unsigned i=0;i<2;++i)eye[i]=number((*dependency)[i]);
     if(expression.kind==Kind::color)return color(*expression.geometry,expression.vertex,expression.model_matrix(),p,eye);
+    const auto v=expression.geometry->vertex(expression.vertex);
     const auto projected=clip(v,p,expression.model_matrix());
     const auto inv=reciprocal(projected[3]);
     Words words{};

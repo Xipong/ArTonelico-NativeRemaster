@@ -782,10 +782,7 @@ auto observe_channel(const std::shared_ptr<const Channel> &channel) {
 
 inline bool evaluate_camera(Camera &out,const scene_source::VisualWorldState &state,std::int64_t time) {
     if(active_scene_sampler)return active_scene_sampler->cameras.sample(out,state,time);
-    if(state.camera_updates)return CameraSampler{}.sample(out,state,time);
-    if(!state.camera)return false;
-    out=state.camera->sample(time);
-    return true;
+    return CameraSampler{}.sample(out,state,time);
 }
 inline void evaluate_into(WorldSample &draw,const WorldMotion &motion,VisualTime time,
                           const WorldMotion *placement=nullptr) {

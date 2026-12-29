@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/vertex_channels.hpp"
 #include "at1_actor_projection.hpp"
 #include "at1_effect_graph_cut.hpp"
 
@@ -18,10 +19,6 @@ using at1_font_source::detail::span;
 using at1_font_source::detail::texture;
 using at1_font_source::detail::vertex;
 using Values=scene_source::WorldMaterialValues;
-inline unsigned color(unsigned address) {
-    return (ld32(address)&255u)|((ld32(address+4)&255u)<<8)|
-        ((ld32(address+8)&255u)<<16)|((ld32(address+12)&255u)<<24);
-}
 inline screen_source::Vertex small_position(int x,int y,int z,unsigned rgba) {
     const auto value=(std::uint64_t(std::int64_t(x)+1728)<<4)|
         (std::uint64_t(std::int64_t(y)+1824)<<20)|(std::uint64_t(std::int64_t(z))<<32);
@@ -111,7 +108,7 @@ inline void stq(Cpu &c) {
     const auto record=c.r[17].w[0];require(span(record,152),"Native STQ source exceeds RAM");
     screen_source::Draw draw;draw.topology=scene_source::WorldTopology::strip;
     draw.fixed_uv=false;draw.textured=true;draw.blend=true;draw.count=4;
-    draw.texture=texture(ld32(record+144));const auto rgba=color(record);
+    draw.texture=texture(ld32(record+144));const auto rgba=mesh::read_rgba8(record,ld32);
     std::array<bool,4> emit{};
     for(unsigned i=0;i<4;++i) {
         const auto position=record+80+16*i;
@@ -138,7 +135,7 @@ inline void fog_strip(Cpu &c) {
     screen_source::Draw draw;draw.topology=scene_source::WorldTopology::strip;
     draw.smooth=true;draw.fixed_uv=false;draw.textured=true;draw.fog=true;draw.blend=true;draw.count=4;
     const auto image=ld32(record+208);
-    draw.texture=texture(image);const auto rgba=color(record+64);
+    draw.texture=texture(image);const auto rgba=mesh::read_rgba8(record+64,ld32);
     std::array<bool,4> emit{};
     for(unsigned i=0;i<4;++i) {
         c.f[0]=ld32(stack+4*i);set32(c.r[8],c.f[0]);c.vu0.vf[5]=c.r[8];
