@@ -111,7 +111,7 @@ class QmapSheets {
            ((s[7]>>24)&15u)!=5 || !d.image_source || !d.palette_source ||
            !hw::native_image::atlas_cell(t,*d.atlas_cell))return {};
         if(d.source.kind==scene_source::qmap_quad) {
-            if(t->images[0]->format==0x13)align_cutout(draw);
+            if(t->images[0]->format==gs::PSMT8)align_cutout(draw);
             return {};
         }
         if(d.source.kind!=scene_source::qmap_rectangle ||
