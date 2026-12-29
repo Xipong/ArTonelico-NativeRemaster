@@ -29,7 +29,7 @@ class ModelFunction:
         return f"namespace {self.name} {{ using namespace ps2; void run({self.signature}) {{\n{self.body}}} }}\n"
 
 
-def write_model_units(folder, functions, expected_names, *, partitions=3):
+def write_model_units(folder, functions, expected_names, *, partitions=3, stem='model_visibility'):
     """Emit every exact body once; move default arguments to its declaration only.
 
     The body order inside each namespace is untouched. Independent namespaces
@@ -38,6 +38,8 @@ def write_model_units(folder, functions, expected_names, *, partitions=3):
     fixture's private temporary directory and are never cached across runs.
     """
     folder = Path(folder)
+    if stem not in ('model_visibility', 'shape_packet'):
+        raise ValueError('unknown private model fixture family')
     functions = tuple(functions)
     names = [function.name for function in functions]
     if not functions or len(set(names)) != len(names) or set(names) != set(expected_names):
@@ -51,13 +53,13 @@ def write_model_units(folder, functions, expected_names, *, partitions=3):
         target = min(range(partitions), key=lambda n: (weights[n], n))
         groups[target].append((index, function))
         weights[target] += len(function.body)
-    (folder / "model_visibility_aot.inc").write_text("".join(f.declaration() for f in functions))
+    (folder / f"{stem}_aot.inc").write_text("".join(f.declaration() for f in functions))
     sources = []
     for index, group in enumerate(groups):
-        source = folder / f"model_visibility_part_{index}.cpp"
+        source = folder / f"{stem}_part_{index}.cpp"
         source.write_text(
             '#include "native_model_visibility_environment.hpp"\n'
-            '#include "model_visibility_aot.inc"\n' +
+            f'#include "{stem}_aot.inc"\n' +
             "".join(function.definition() for _, function in sorted(group, key=lambda row: row[0]))
         )
         sources.append(source)

@@ -247,13 +247,17 @@ def original_model_fixture(tmp_path_factory):
     model_sources = write_model_units(tmp_path, functions,
                                       set(parts) | {'original_rebuild', 'original_triangle_order'})
     model_timing('model-extract', perf_counter() - started)
-    from native_model_shape_extract import write_shape_aot
+    from native_model_shape_extract import SPANS, shape_function_bodies
     started = perf_counter()
-    write_shape_aot(generated, tmp_path / 'shape_packet_aot.inc')
+    shape_functions = [ModelFunction(name, 'Cpu &c', body)
+                       for name, body in shape_function_bodies(generated)]
+    shape_sources = write_model_units(tmp_path, shape_functions,
+                                      {name for name, *_ in SPANS} | {'resident_callback'},
+                                      partitions=1, stem='shape_packet')
     model_timing('shape-extract', perf_counter() - started)
     started = perf_counter()
     binary = visibility_probe(tmp_path, 'model', 'g++', timing=model_timing,
-                              extra_sources=model_sources, jobs=4)
+                              extra_sources=(*model_sources, *shape_sources), jobs=4)
     model_timing('build-total', perf_counter() - started)
     return binary, elf
 

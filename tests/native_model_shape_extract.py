@@ -15,7 +15,7 @@ SPANS += [
     ('source_batches','008D',0x337710,0x3379b8),
 ]
 
-def write_shape_aot(generated, destination):
+def shape_function_bodies(generated):
     texts = {u: (Path(generated) / f'unit_{u}.cpp').read_text() for u in UNIT_SHA256}
     for u, digest in UNIT_SHA256.items():
         assert hashlib.sha256(texts[u].encode()).hexdigest() == digest
@@ -33,11 +33,20 @@ def write_shape_aot(generated, destination):
             for jumps in targets:
                 switch='    switch(c.r[4].w[0]) {'+''.join(f'case 0x{pc:x}: goto L_{pc:08X};' for pc in jumps)+'default: throw std::runtime_error("source batch dispatch drift");}'
                 body=body.replace(indirect,switch,1)
-        result.append('namespace ' + name + ' { using namespace ps2; void run(Cpu &c) {\n' + body + '} }\n')
+        result.append((name, body))
     from instrument_authored_effect_units import graph_unit
     changed=graph_unit('unit_008E.cpp',texts['008E'])
     body=changed[changed.index('L_00338378:\n'):changed.index('L_00338620:\n')]
     body=re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',r'resident_call(c, \1);',body)
     body=body.replace('if(depth<kMaxDepth) unit_008D(c,274u,depth+1u); else {c.pc=0x337da0;return;}','resident_call(c,0x337da0);')
-    result.append('namespace resident_callback {using namespace ps2; void run(Cpu &c) {\n'+body+'} }\n')
+    result.append(('resident_callback', body))
+    return result
+
+
+def write_shape_aot(generated, destination):
+    # Other private fixtures keep their original, single-include definition form.
+    result = []
+    for name, body in shape_function_bodies(generated):
+        space = '' if name == 'resident_callback' else ' '
+        result.append('namespace ' + name + ' {' + space + 'using namespace ps2; void run(Cpu &c) {\n' + body + '} }\n')
     Path(destination).write_text(''.join(result))

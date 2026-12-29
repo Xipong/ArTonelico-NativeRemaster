@@ -167,6 +167,13 @@ class ExactModelPartition(unittest.TestCase):
                 self.assertEqual(joined.count(function.definition()), 1)
             self.assertIn("void run(Cpu &c,unsigned entry=0x20);", declarations)
             self.assertNotIn("entry=0x20", joined)
+            shape = write_model_units(folder, functions, names, partitions=1, stem="shape_packet")
+            self.assertEqual(len(shape), 1)
+            self.assertEqual((folder / "shape_packet_aot.inc").read_text(), declarations)
+            self.assertEqual((folder / "model_visibility_aot.inc").read_text(), declarations)
+            self.assertIn('#include "shape_packet_aot.inc"', shape[0].read_text())
+            for function in functions:
+                self.assertEqual(shape[0].read_text().count(function.definition()), 1)
             with self.assertRaises(ValueError):
                 write_model_units(folder, functions[:-1], names)
             with self.assertRaises(ValueError):

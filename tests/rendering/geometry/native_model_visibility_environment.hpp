@@ -21,4 +21,7 @@ namespace ps2 {
 void model_call(Cpu&, unsigned);
 void attachment_call(Cpu&, unsigned);
 void rebuild_call(Cpu&, unsigned);
+void shape_call(Cpu&, unsigned);
+void resident_call(Cpu&, unsigned);
+void breakpoint(Cpu&, unsigned);
 }
