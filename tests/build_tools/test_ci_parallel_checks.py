@@ -141,6 +141,38 @@ class WindowsSyntaxChecks(unittest.TestCase):
                 runner["check"]("compiler", jobs=4)
 
 
+class ExactModelPartition(unittest.TestCase):
+    def test_definitions_and_dispatch_are_preserved_exactly(self):
+        from tempfile import TemporaryDirectory
+        from rendering.geometry.model_fixture_partition import ModelFunction, write_model_units
+        functions = [
+            ModelFunction("first", "Cpu &c", "L_00000010:\n    c.pc=16; return;\n"),
+            ModelFunction("second", "Cpu &c,unsigned entry",
+                          "switch(entry) {case 0x20: goto L_00000020; default: throw 1;}\n"
+                          "L_00000020:\n    model_call(c, 0x40); return;\n", 0x20),
+            ModelFunction("third", "Cpu &c", "    c.pc=48; return;\n"),
+            ModelFunction("fourth", "Cpu &c", "    c.pc=64; return;\n"),
+        ]
+        names = {function.name for function in functions}
+        with TemporaryDirectory() as work:
+            folder = Path(work)
+            sources = write_model_units(folder, functions, names)
+            first = [source.read_text() for source in sources]
+            second = [source.read_text() for source in write_model_units(folder, functions, names)]
+            self.assertEqual(first, second)
+            declarations = (folder / "model_visibility_aot.inc").read_text()
+            self.assertEqual(declarations, "".join(function.declaration() for function in functions))
+            joined = "".join(first)
+            for function in functions:
+                self.assertEqual(joined.count(function.definition()), 1)
+            self.assertIn("void run(Cpu &c,unsigned entry=0x20);", declarations)
+            self.assertNotIn("entry=0x20", joined)
+            with self.assertRaises(ValueError):
+                write_model_units(folder, functions[:-1], names)
+            with self.assertRaises(ValueError):
+                write_model_units(folder, functions + [functions[0]], names)
+
+
 class SyntheticFixtureCache(unittest.TestCase):
     def test_compiler_launcher_only_applies_to_plain_objects(self):
         from native_fixture_build import compile_objects

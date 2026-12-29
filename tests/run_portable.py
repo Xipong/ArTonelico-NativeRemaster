@@ -473,7 +473,8 @@ def run_suite(path: Path, output: Path, compiler: str, aot: dict, elf: Path, *,
         entry.update(returncode=code, log=log.relative_to(output).as_posix())
         if model_timing:
             timings = re.findall(r'AT1_FIXTURE_TIMING ([a-zA-Z0-9_.-]+) ([0-9]+\.[0-9]+)s', log.read_text())
-            entry['fixture_timings_seconds'] = {name: float(value) for name, value in timings}
+            entry['fixture_timings_seconds'] = [{'phase': label, 'seconds': float(value)}
+                                                for label, value in timings]
             for label, value in timings:
                 print(f'AT1_FIXTURE_TIMING {label} {value}s', flush=True)
     except OSError as error:

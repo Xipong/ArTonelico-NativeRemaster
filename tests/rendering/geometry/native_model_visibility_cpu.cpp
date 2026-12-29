@@ -1,21 +1,7 @@
 // Exact retail model projection, viewport rejection and caller control flow.
 // Resource/material/DMA execution is an explicit controlled boundary here;
 // compilation verifies the retail source before replacing its projection and sort owners.
-#include "../../fixtures/ram_probe.hpp"
-#include "state_checkpoint.hpp"
-#include "at1_scene_lists.hpp"
-#include "at1_hip_scene.hpp"
-#include "at1_hip_game_pose.hpp"
-#include "at1_dynamic_blend.hpp"
-#include "ps2/generated.hpp"
-#include <array>
-#include <chrono>
-#include <bit>
-#include <cstring>
-#include <fstream>
-#include <iostream>
-#include <stdexcept>
-#include <vector>
+#include "native_model_visibility_environment.hpp"
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};

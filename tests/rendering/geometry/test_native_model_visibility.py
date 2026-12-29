@@ -13,6 +13,7 @@ from rendering.geometry.geometry_probe import (
     ASAN, INCLUDES, RUNTIME, retarget_boundary, visibility_inputs, visibility_probe,
 )
 from native_fixture_build import NativeProgram, SANITIZERS, WARNINGS, run_native
+from rendering.geometry.model_fixture_partition import ModelFunction, write_model_units
 
 import pytest
 from aot_slices import block, unit_file
@@ -190,7 +191,7 @@ def original_model_fixture(tmp_path_factory):
     for name,start,end in (('native_blend', 0x33cbc0, 0x33cc88),
                            ('native_dynamic_blend', 0x33c9d0, 0x33cbc0)):
         parts[name] = block(generated_clip, start, end)
-    output = ''
+    functions = []
     for name, body in parts.items():
         invoke = 'attachment_call' if name in (
             'native_attachment', 'native_joint_face', 'native_joint_advance','native_model_bounds',
@@ -213,14 +214,15 @@ def original_model_fixture(tmp_path_factory):
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         assert set(re.findall(r'goto (L_[0-9A-F]+)', body)) <= labels
         signature = 'Cpu &c'
+        default_entry = None
         if entries := dispatch.get(name):
             signature += ',unsigned entry'
             if name.endswith('_dynamic_blend') or name == 'original_animation':
-                signature += f'={entries[0]:#x}'
+                default_entry = entries[0]
             cases = ''.join(f'case {pc:#x}: goto L_{pc:08X}; ' for pc in entries)
             invalid = f'default: throw std::runtime_error("unknown {name} entry");'
             body = f'switch(entry) {{ {cases}{invalid} }}\n' + body
-        output += f'namespace {name} {{ using namespace ps2; void run({signature}) {{\n{body}}} }}\n'
+        functions.append(ModelFunction(name, signature, body, default_entry))
 
     generated_order = graph_unit(HIP_REBUILT_SHAPE_UNIT, raw['unit_0014.cpp'])
     assert 'ps2::hip_pose::query_attachment(c)' in generated_attachment
@@ -241,15 +243,17 @@ def original_model_fixture(tmp_path_factory):
         body = span(start, end)
         body = retarget_boundary(body, 'rebuild_call')
         assert not re.search(r'\bdepth\b', body)
-        output += 'namespace ' + name + ' { using namespace ps2; void run(Cpu &c) {\n'+body+'} }\n'
-    (tmp_path / 'model_visibility_aot.inc').write_text(output)
+        functions.append(ModelFunction(name, 'Cpu &c', body))
+    model_sources = write_model_units(tmp_path, functions,
+                                      set(parts) | {'original_rebuild', 'original_triangle_order'})
     model_timing('model-extract', perf_counter() - started)
     from native_model_shape_extract import write_shape_aot
     started = perf_counter()
     write_shape_aot(generated, tmp_path / 'shape_packet_aot.inc')
     model_timing('shape-extract', perf_counter() - started)
     started = perf_counter()
-    binary = visibility_probe(tmp_path, 'model', 'g++', timing=model_timing)
+    binary = visibility_probe(tmp_path, 'model', 'g++', timing=model_timing,
+                              extra_sources=model_sources, jobs=4)
     model_timing('build-total', perf_counter() - started)
     return binary, elf
 
