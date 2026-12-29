@@ -657,7 +657,4 @@ inline void source_state(state::Stream &s) {
         serial=restored_serial;
     }
 }
-[[noreturn]] inline void retired_continuation() {
-    unsupported("retired HiP texture graphics continuation has no native owner");
-}
 } // namespace ps2::hip_textures

@@ -21,9 +21,8 @@ constexpr unsigned SP = 0x1d00000;
 void fixture() { build(ram, ps2::st16, ps2::st32, SP); }
 }
 
-void equipment_hook_002D5658(ps2::Cpu&);void equipment_hook_002D56AC(ps2::Cpu&);
+void equipment_hook_002D56AC(ps2::Cpu&);
 void reyv_stage4_initialize(ps2::Cpu&,std::uint32_t,std::uint32_t);void reyv_stage4_update(ps2::Cpu&,std::uint32_t,std::uint32_t);void reyv_child_resume(ps2::Cpu&,std::uint32_t,std::uint32_t);extern bool reyv_hold_stage4;
-void equipment_hook_002D5044(ps2::Cpu&);
 extern bool reyv_assert_child_suspended;
 void reyv_child_initialize(ps2::Cpu&,std::uint32_t,std::uint32_t);void reyv_child_update(ps2::Cpu&,std::uint32_t,std::uint32_t);
 extern unsigned reyv_next_stage,reyv_details,reyv_song_calls,reyv_song_actor;
@@ -31,8 +30,6 @@ void reyv_popup_draw(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void equipment_hook_002D5984(ps2::Cpu&);
 void equipment_hook_002D5A60(ps2::Cpu&);
 void equipment_hook_002D5A74(ps2::Cpu&);
-void equipment_hook_002D4928(ps2::Cpu&);
-void equipment_hook_002D4B60(ps2::Cpu&);
 extern bool reyv_capture;extern unsigned reyv_available,reyv_child_calls;
 void reyv_initialize(ps2::Cpu&,std::uint32_t,std::uint32_t);void reyv_update(ps2::Cpu&,std::uint32_t,std::uint32_t);void reyv_draw(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void popup_size(ps2::Cpu&,unsigned,unsigned);
@@ -40,7 +37,6 @@ void equipment_hook_002D685C(ps2::Cpu&);
 void equipment_hook_002D68C0(ps2::Cpu&);
 void equipment_hook_002D68D4(ps2::Cpu&);
 void equipment_hook_002D663C(ps2::Cpu&);
-void equipment_hook_002D66A0(ps2::Cpu&);
 extern bool grath_capture;extern unsigned grath_draw_calls;
 void grath_category_activate(ps2::Cpu&,unsigned,unsigned);void grath_update(ps2::Cpu&,unsigned,unsigned);void grath_draw(ps2::Cpu&,unsigned,unsigned);
 extern bool gallery_capture,gallery_skip_image;extern unsigned gallery_image_packets;extern std::vector<int> gallery_resources;
@@ -52,10 +48,7 @@ void equipment_hook_002D7658(ps2::Cpu&);
 void equipment_hook_002D7674(ps2::Cpu&);
 void equipment_hook_002D7414(ps2::Cpu&);
 void equipment_hook_002D7340(ps2::Cpu&);
-void equipment_hook_002D73CC(ps2::Cpu&);
 void equipment_hook_002D73D0(ps2::Cpu&);
-void equipment_hook_001345E8(ps2::Cpu&);
-void equipment_hook_001348A4(ps2::Cpu&);
 void movie_owned_update(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void equipment_hook_002D7034(ps2::Cpu&);
 void equipment_hook_002D7098(ps2::Cpu&);
@@ -194,7 +187,7 @@ std::uint64_t frames_run(){return test_run;}
 bool native_input_replaying(){return false;}
 }
 void hook_002BF4EC(ps2::Cpu&);void hook_002BF064(ps2::Cpu&);void hook_002BF544(ps2::Cpu&);
-void hook_002BF5B0(ps2::Cpu&);void hook_002BF5DC(ps2::Cpu&);void hook_002BF6AC(ps2::Cpu&);void hook_002BF6CC(ps2::Cpu&);
+void hook_002BF5DC(ps2::Cpu&);void hook_002BF6AC(ps2::Cpu&);void hook_002BF6CC(ps2::Cpu&);
 void hook_0018BDD0(ps2::Cpu&);void hook_00195D74(ps2::Cpu&);void common_draw(ps2::Cpu&);
 void native_confirm(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void native_main_cancel(ps2::Cpu&,std::uint32_t,std::uint32_t);extern int main_cleanup_count;

@@ -105,16 +105,6 @@ struct AdmissionWork {
         const auto found=buffers.find(std::string(label));
         return found==buffers.end() ? Buffers{} : found->second;
     }
-    std::uint64_t buffer_allocations() const {
-        std::uint64_t result{};
-        for(const auto &[label,work]:buffers)result+=work.allocations;
-        return result;
-    }
-    std::uint64_t buffer_flush_bytes() const {
-        std::uint64_t result{};
-        for(const auto &[label,work]:buffers)result+=work.flush_bytes;
-        return result;
-    }
     std::uint64_t buffer_upload_bytes() const {
         std::uint64_t result{};
         for(const auto &[label,work]:buffers)result+=work.upload_bytes;

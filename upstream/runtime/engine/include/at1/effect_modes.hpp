@@ -60,13 +60,6 @@ inline constexpr auto wave_dispatch = [] {
     return wave_route(mode,subtype)==WaveRoute::horizontal;
 }
 
-// These table entries use the same author and return boundary, but pass
-// a1=0 at 0x17f1b0. The generations and side effects are shared; only the
-// inner band author changes from 0x17bf44 to 0x17bb2c.
-[[nodiscard]] constexpr bool vertical_wave_mode(std::uint32_t mode) noexcept {
-    return wave_route(mode,0)==WaveRoute::vertical;
-}
-
 [[nodiscard]] constexpr bool wave_mode(std::uint32_t mode, std::uint32_t subtype) noexcept {
     return wave_route(mode,subtype)!=WaveRoute::none;
 }

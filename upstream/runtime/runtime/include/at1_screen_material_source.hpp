@@ -197,7 +197,4 @@ inline void line(Cpu &c,const Binding &binding) {
     if(!submit || !submit(c,draw))throw std::runtime_error("Native source line was not accepted");
     returned(c,75);
 }
-[[noreturn]] inline void retired_continuation() {
-    throw std::runtime_error("Retired screen source transport continuation");
-}
 } // namespace ps2::screen_material_source

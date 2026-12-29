@@ -132,7 +132,4 @@ inline void capture_native_span(Cpu &c,const CaptureBinding &binding) {
     c.r[2].d[0]=0;c.r[31].d[0]=0x134538;c.pc=0x134538;
     c.budget-=cost;
 }
-[[noreturn]] inline void retired_capture_continuation() {
-    throw std::runtime_error("retired capture SDK continuation has no native request");
-}
 }
