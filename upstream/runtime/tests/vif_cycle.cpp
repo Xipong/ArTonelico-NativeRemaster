@@ -7,7 +7,7 @@
 int main() {
     using namespace ps2;
     using namespace ps2::test::vif_cycle;
-    Port{0, g_vu0_mem, g_vu0_code, 2, vu::code_changed}.run();
+    Port{0, g_vu0_mem, g_vu0_code, vu::code_changed}.run();
     vif::reset();
     launch_vu0();
     reenter_vu0();
