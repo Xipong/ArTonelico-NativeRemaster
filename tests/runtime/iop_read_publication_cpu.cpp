@@ -74,6 +74,7 @@ void clear() {
     before_read.assign(iop::g_ram, iop::g_ram + iop::kRamSize);
     expected = before_read; routed.clear(); stores = 0; reads = 0;
     callbacks = completions = wakes = switches = blocks = 0;
+    waiter = {};
     scheduled.clear(); iop::g_watch_hi = 0; fail = short_read = have_thread = false;
 }
 void want(std::uint32_t dst, std::uint64_t offset, std::size_t n) {
@@ -206,8 +207,22 @@ void schedule(std::uint64_t at, const Job &job) { fixture::scheduled.push_back({
 bool in_interrupt() { return false; }
 Thread *current() { return fixture::have_thread ? &fixture::waiter : nullptr; }
 Thread *thread(int id) { return id == fixture::waiter.id ? &fixture::waiter : nullptr; }
-void block(Cpu &, WaitKind, int) { ++fixture::blocks; }
-void wake(Thread &, std::uint32_t result) { fixture::check(result == 0, "original waiter result"); fixture::completed(); ++fixture::wakes; }
+void block(Cpu &, WaitKind kind, int id) {
+    auto *t = current();
+    fixture::check(t && !t->waiting() && kind == kWaitHle && id == kJobCdRead, "CDVD sync owns this wait");
+    t->status = kWait;
+    t->wait = kind;
+    t->wait_id = id;
+    ++fixture::blocks;
+}
+void wake(Thread &t, std::uint32_t result) {
+    fixture::check(t.waiting(kWaitHle, kJobCdRead) && !result, "original waiter result");
+    t.status = kReady;
+    t.wait = kWaitNone;
+    fixture::completed();
+    ++fixture::wakes;
+    reschedule();
+}
 void reschedule() { ++fixture::switches; }
 std::uint32_t call_guest(std::uint32_t address, std::uint32_t a0, std::uint32_t, std::uint32_t, std::uint32_t) {
     fixture::check(address == 0x12340 && a0 == 1, "original CD callback and argument");

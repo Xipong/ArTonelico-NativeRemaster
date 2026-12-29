@@ -84,6 +84,7 @@ void schedule(std::uint64_t at, const Job &job) {
     fixture::check(at == now(), "installed read is eligible at the first IOP dispatch");
     fixture::scheduled.push_back(job);
 }
+bool in_interrupt() { return false; }
 Thread *current() { return nullptr; }
 Thread *thread(int) { return nullptr; }
 void block(Cpu &, WaitKind, int) {}
