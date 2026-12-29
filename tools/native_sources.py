@@ -137,6 +137,8 @@ RUNTIME_MODULES = (*_TEXTURE_LABEL_RUNTIME, *HD_RUNTIME, 'core/runtime/include/p
                         'surface_frame.hpp', 'surface_programs.hpp', 'surface_resize.hpp',
                         'surface_worker.hpp', 'visual_scene_output.hpp',
                         'native_alpha_support.hpp', 'native_depth_sync.hpp', 'native_image_views.hpp',
+                        'native_atlas_apron.hpp', 'native_atlas_cache.hpp', 'native_atlas_pixels.hpp',
+                        'native_atlas_registration.hpp',
                         'native_capture_readback.hpp', 'native_readback.hpp', 'checkpoint_planes.hpp',
                         'native_pc_material.hpp', 'native_raster_shape.hpp', 'native_surface_resample.hpp',
                         'native_rgb_binding.hpp', 'native_texture_cache.hpp', 'native_texture_opacity.hpp',
