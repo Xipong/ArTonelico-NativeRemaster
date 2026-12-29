@@ -35,27 +35,13 @@ struct WorldMeshTraits {
     bool operator==(const WorldMeshTraits &) const = default;
 };
 
-// CPU-prepared vertices follow the same topology as the Vulkan vertex entry.
-enum class WorldIndexPattern : unsigned { triangles, strip, fan, quad };
-
-constexpr WorldIndexPattern world_index_pattern(scene_source::WorldTopology topology) {
+// Snapshot bounds and paired draws follow the same source triangle.
+// Callers resolve any compacted ordinal before looking up its corners.
+constexpr std::array<unsigned,3> world_triangle_indices(scene_source::WorldTopology topology,unsigned ordinal) {
     using Topology=scene_source::WorldTopology;
-    switch (topology) {
-    case Topology::triangles: return WorldIndexPattern::triangles;
-    case Topology::strip: return WorldIndexPattern::strip;
-    case Topology::fan: return WorldIndexPattern::fan;
-    default: return WorldIndexPattern::quad;
-    }
-}
-
-constexpr std::uint32_t world_source_index(WorldIndexPattern pattern,unsigned vertex) {
-    constexpr std::array quad{0u,1u,2u,1u,3u,2u};
-    switch (pattern) {
-    case WorldIndexPattern::triangles: return vertex;
-    case WorldIndexPattern::strip: return vertex/3+vertex%3;
-    case WorldIndexPattern::fan: return vertex%3 ? vertex/3+vertex%3 : 0;
-    default: return quad[vertex%6];
-    }
+    assert(topology==Topology::triangles || topology==Topology::strip || topology==Topology::fan);
+    const auto base=topology==Topology::triangles ? ordinal*3 : ordinal;
+    return {topology==Topology::fan ? 0u : base,base+1,base+2};
 }
 
 // The first raster or UV reader packs the immutable geometry straight into

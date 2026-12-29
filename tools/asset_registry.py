@@ -8,7 +8,6 @@ No renderer association is inferred from an equal name or texture hash.
 from __future__ import annotations
 from dataclasses import dataclass
 import json
-from pathlib import Path
 import struct
 import artonelico_resources as ar
 import resource_profile as rp

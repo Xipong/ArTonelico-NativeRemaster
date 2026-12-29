@@ -1,7 +1,8 @@
 #include "keymap.hpp"
 
-#include <cstdio>
+#include <algorithm>
 #include <iterator>
+#include <utility>
 
 namespace keymap {
 namespace {
@@ -103,57 +104,28 @@ std::string card_text(const Config &c) {
         "F5 quick save   F8 quick load   F9 save problem report   F11 full screen\n");
 }
 
-const char *action_label(int action) {
-    static const char *const labels[kChangeableCount] = {
-        "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right", "Left stick Up", "Left stick Down", "Left stick Left", "Left stick Right",
-        "Right stick Up", "Right stick Down", "Right stick Left", "Right stick Right", "Jump / Back", "Talk / Confirm", "Square", "Game menu",
-        "L1", "R1", "L2", "Area map", "L3", "R3", "Start", "Select"};
-    return action >= 0 && action < kChangeableCount ? labels[action] : action_name(action);
-}
-
-bool assign_input(Config &config, int action, int input, std::vector<int> &changed, std::string &message) {
+bool assign_input(Config &config, int action, int input, std::vector<int> &changed) {
     changed.clear();
-    if (action < 0 || action >= kChangeableCount) return false;
-    // The native pointer owns these buttons before mapped gameplay. Accepting
-    // either here would remove the last usable binding on an active surface.
-    // Hand-written profiles remain readable, as do the other mouse buttons.
-    if (action==Triangle && pointer_button(input)) {
-        message = input_name(input) + " is used by the native pointer. Press another key.";
-        return false;
-    }
-    if (is_reserved(input)) {
-        message = input_name(input) + " belongs to the program. Press another key.";
-        return false;
-    }
-    const std::vector<int> old = config.inputs[action];
-    if (old.size() == 1 && old[0] == input) {
-        message = std::string(action_label(action)) + " already has " + input_name(input) + ".";
-        return true;
-    }
-    // what moves to the other button: the keys this line had (without the one it takes)
-    std::vector<int> moved;
-    for (int k : old)
-        if (k != input) moved.push_back(k);
-    config.inputs[action] = {input};
+    if (action < 0 || action >= kChangeableCount || is_reserved(input)) return false;
+    // The native pointer owns these buttons before mapped gameplay.
+    if (action == Triangle && pointer_button(input)) return false;
+    const auto &current = config.inputs[action];
+    if (current.size() == 1 && current.front() == input) return true;
+
+    auto moved = std::exchange(config.inputs[action], std::vector{input});
+    std::erase(moved, input);
     changed.push_back(action);
-    std::string swapped;
     for (int other = 0; other < ActionCount; ++other) {
         if (other == action) continue;
-        std::vector<int> &keys = config.inputs[other];
-        if (std::find(keys.begin(), keys.end(), input) == keys.end()) continue;
-        keys.erase(std::remove(keys.begin(), keys.end(), input), keys.end());
-        if (other < kChangeableCount)  // (Help only loses the key)
+        auto &keys = config.inputs[other];
+        if (!std::erase(keys, input)) continue;
+        if (other < kChangeableCount)  // Help only loses the key.
             for (int k : moved)
                 if (std::find(keys.begin(), keys.end(), k) == keys.end()) keys.push_back(k);
         changed.push_back(other);
-        std::string what;
-        for (int k : moved)
-            if (std::find(keys.begin(), keys.end(), k) != keys.end()) what += (what.empty() ? "" : ", ") + input_name(k);
-        swapped += std::string(" ") + action_label(other) + (what.empty() ? " lost it." : " got " + what + ".");
     }
-    if(recover_menu_binding(config) && std::find(changed.begin(),changed.end(),Triangle)==changed.end())
+    if (recover_menu_binding(config) && std::find(changed.begin(), changed.end(), Triangle) == changed.end())
         changed.push_back(Triangle);
-    message = std::string(action_label(action)) + " now has " + input_name(input) + "." + swapped;
     return true;
 }
 

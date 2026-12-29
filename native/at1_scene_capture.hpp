@@ -1,7 +1,6 @@
 #pragma once
 #include "at1_actor_projection.hpp"
 #include "at1_scene_registry.hpp"
-#include "ps2/at1_motion_ingress.hpp"
 #include "ps2/memory.hpp"
 #include "at1_battle_pointer.hpp"
 #include "at1_camera_projection.hpp"
@@ -13,6 +12,8 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <span>
 #include <stdexcept>

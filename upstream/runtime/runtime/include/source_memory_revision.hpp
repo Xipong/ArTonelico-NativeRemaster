@@ -16,7 +16,7 @@ enum class Proof : unsigned {
     resource_lifecycle,
     frame_finish,
     geometry_record, animated_strip,
-    actor, portrait, encounter_tint, encounter_layout, encounter_packet,
+    actor, portrait, encounter_tint, encounter_layout,
     shop_list, shop_preview, shop_footer, battle_stats_font, battle_burst_font,
     display_source, hip_textures, native_capture, ui_texture,
     ui_mirrored_texture, ui_stretched_texture, ui_tiled_texture, ui_burst_texture, texture_upload, display_texture,

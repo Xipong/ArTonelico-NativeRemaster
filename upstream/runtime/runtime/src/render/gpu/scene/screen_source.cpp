@@ -20,6 +20,12 @@ void scene_refuse() {
     SC.target().wide_clear = false;
 }
 
+static bool scene_indexed_point_sprite(const std::uint32_t *s, const ScenePrimitive &r) {
+    constexpr unsigned texture = 2, fixed_uv = 16, bilinear = 16384;
+    return !r.effect && r.kind()==ScenePrimitive::Kind::rectangle &&
+        (s[0]&(texture|fixed_uv|bilinear))==(texture|fixed_uv) && scene_indexed_psm(s[14]);
+}
+
 static unsigned scene_static_sprite_scale(const std::uint32_t *s,const ScenePrimitive &r,bool replacement,
                                    std::array<std::uint32_t,2> &bounds) {
     if(r.effect || replacement || !(r.provenance&hw::kSceneStaticSprite))return 0;
@@ -642,7 +648,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             source_copy.rect[2]=SC.chart().width;
             source_copy.rect[3]=SC.chart().height;
         }
-        const bool indexed_sprite = !r.effect && scene_indexed_point_sprite(s, r, false);
+        const bool indexed_sprite = scene_indexed_point_sprite(s, r);
         const bool atlas_bounds = indexed_sprite && !l.scene_rgba8;
         const bool replacement_page=native_sprite_sampling::replacement_page(s,rgba8);
         const bool bounded_level=((owned_image && !replacement) || replacement_page) &&
@@ -798,7 +804,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             const auto comparison = s[7] & 7u;
             const bool varying_test_alpha = triangle && (s[0] & 64u) && comparison > 1 &&
                 (r.effect || (((r.rgba[0] ^ r.rgba[1]) | (r.rgba[0] ^ r.rgba[2])) & 0xff000000u));
-            constexpr auto kTruncateTestAlpha = 0x40000000u; // hwdraw.wgsl vertex flag
+            constexpr auto kTruncateTestAlpha = 0x40000000u; // TRUNCATE_TEST_ALPHA in raster_sampling.glsl
             constexpr auto kMaterialAf = 0x80000000u;
             scene_shape_vertices(r, si | (varying_test_alpha ? kTruncateTestAlpha : 0u) |
                 (material_af ? kMaterialAf : 0u),l.sloped_depth);

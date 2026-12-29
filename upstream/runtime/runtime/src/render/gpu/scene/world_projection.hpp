@@ -383,17 +383,15 @@ public:
     Primitive primitive(scene_snapshot_batch::Rect full,const WorldUniform &state,
             const scene_source::WorldGeometry &mesh,unsigned triangle) {
         using Topology=scene_source::WorldTopology;
-        const auto local=mesh.topology==Topology::triangles ? triangle*3 : triangle;
-        const unsigned first=mesh.topology==Topology::fan ? 0 : local;
-        Primitive result{{full,{},false},{first,local+1,local+2}};
+        Primitive result{{full,{},false},world_triangle_indices(mesh.topology,triangle)};
         if (triangle && triangle==next_triangle_ && mesh.topology!=Topology::triangles) {
             if (mesh.topology==Topology::strip) corners_[0]=corners_[1];
             corners_[1]=corners_[2];
         } else {
-            corners_[0]=project(mesh.vertex(first).local);
-            corners_[1]=project(mesh.vertex(local+1).local);
+            corners_[0]=project(mesh.vertex(result.indices[0]).local);
+            corners_[1]=project(mesh.vertex(result.indices[1]).local);
         }
-        corners_[2]=project(mesh.vertex(local+2).local);
+        corners_[2]=project(mesh.vertex(result.indices[2]).local);
         next_triangle_=triangle+1;
         const auto &[a,b,c]=corners_;
         if (!a || !b || !c) return result;

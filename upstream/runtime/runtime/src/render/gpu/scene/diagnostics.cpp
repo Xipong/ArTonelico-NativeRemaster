@@ -4,41 +4,39 @@
 namespace ps2::renderer::gpu::hw {
 namespace memlog {
 
-#ifdef _WIN32
-struct WinCounters {  // PROCESS_MEMORY_COUNTERS of psapi.h, through kernel32's K32GetProcessMemoryInfo so that nothing else has to be linked
-    unsigned long cb, faults;
-    std::size_t peak, working, qpp, qp, qnpp, qnp, pagefile, pagefile_peak;
+struct ProcessMemory {
+    double resident{}, anon{}, file{}, shmem{}, commit{};
+    long threads{};
 };
-bool win_counters(WinCounters &c) {
+
+static ProcessMemory memory_mb() {
+    ProcessMemory r{};
+#if defined(_WIN32)
+    // Sample working set and private bytes from the same PROCESS_MEMORY_COUNTERS.
+    struct WinCounters {
+        unsigned long cb, faults;
+        std::size_t peak, working, qpp, qp, qnpp, qnp, pagefile, pagefile_peak;
+    } c{};
     using Fn = int(__stdcall *)(void *, void *, unsigned long);
     static const Fn fn = reinterpret_cast<Fn>(reinterpret_cast<void *>(GetProcAddress(GetModuleHandleA("kernel32.dll"), "K32GetProcessMemoryInfo")));
-    c = WinCounters{};
     c.cb = sizeof c;
-    return fn && fn(GetCurrentProcess(), &c, sizeof c);
-}
-#endif
-
-double resident_mb() {
-#if defined(_WIN32)
-    WinCounters c;
-    return win_counters(c) ? static_cast<double>(c.working) / (1024.0 * 1024.0) : 0.0;
+    if (fn && fn(GetCurrentProcess(), &c, sizeof c)) {
+        r.resident = static_cast<double>(c.working) / (1024.0 * 1024.0);
+        r.commit = static_cast<double>(c.pagefile) / (1024.0 * 1024.0);
+    }
 #elif defined(__APPLE__)
     mach_task_basic_info_data_t info{};
     mach_msg_type_number_t n = MACH_TASK_BASIC_INFO_COUNT;
-    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &n) != KERN_SUCCESS) return 0.0;
-    return static_cast<double>(info.resident_size) / (1024.0 * 1024.0);
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &n) == KERN_SUCCESS)
+        r.resident = static_cast<double>(info.resident_size) / (1024.0 * 1024.0);
 #else
     long pages = 0, resident = 0;
     if (std::FILE *f = std::fopen("/proc/self/statm", "r")) {
         if (std::fscanf(f, "%ld %ld", &pages, &resident) != 2) resident = 0;
         std::fclose(f);
     }
-    return static_cast<double>(resident) * static_cast<double>(sysconf(_SC_PAGESIZE)) / (1024.0 * 1024.0);
+    r.resident = static_cast<double>(resident) * static_cast<double>(sysconf(_SC_PAGESIZE)) / (1024.0 * 1024.0);
 #endif
-}
-
-Split split_mb() {
-    Split r;
 #if defined(__linux__)
     if (std::FILE *f = std::fopen("/proc/self/status", "r")) {
         char line[256];
@@ -52,8 +50,6 @@ Split split_mb() {
         }
         std::fclose(f);
     }
-#elif defined(_WIN32)
-    if (WinCounters c; win_counters(c)) r.commit = static_cast<double>(c.pagefile) / (1024.0 * 1024.0);
 #endif
     return r;
 }
@@ -77,13 +73,13 @@ void memlog_report(At1VkDevice device, At1VkSubmissionIndex submitted, std::uint
     const auto mb = [](std::uint64_t v) { return static_cast<double>(v) / 1048576.0; };
     std::uint64_t buffer_bytes{}, image_bytes{};
     at1VkGetAllocationBytes(device, &buffer_bytes, &image_bytes);
-    const memlog::Split sp = memlog::split_mb();
+    const auto sp = memlog::memory_mb();
     At1VkResourceCounts counts{};
     at1VkGetResourceCounts(device, &counts);
     std::fprintf(stderr,
                  "[memlog] frame=%llu t=%.1f rss=%.1f vk_buf_mb=%.1f vk_image_mb=%.1f"
                  " rss_anon=%.1f rss_file=%.1f rss_shmem=%.1f commit=%.1f upload_mb=%.1f threads=%ld submits=%llu inflight=%llu max_inflight=%llu w_buf=%llu w_tex=%llu w_view=%llu w_bg=%llu w_rpipe=%llu w_cpipe=%llu w_enc=%llu w_shader=%llu w_layout=%llu w_playout=%llu",
-                 ull(frame), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), memlog::resident_mb(),
+                 ull(frame), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), sp.resident,
                  mb(buffer_bytes), mb(image_bytes), sp.anon, sp.file, sp.shmem, sp.commit, mb(memlog::interval.upload_bytes), sp.threads, ull(submitted), ull(inflight), ull(memlog::interval.max_inflight), ull(counts.buffers), ull(counts.textures),
                  ull(counts.textureViews), ull(counts.descriptorSets), ull(counts.renderPipelines), ull(counts.computePipelines),
                  ull(counts.encoders), ull(counts.shaderModules), ull(counts.descriptorSetLayouts), ull(counts.pipelineLayouts));

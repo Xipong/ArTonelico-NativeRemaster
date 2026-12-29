@@ -55,7 +55,9 @@ void scene_portrait_record(const ScenePortrait &ticket, const PortraitPiece *pie
     }
 }
 
-bool scene_portrait_commit(const PortraitGroup &g,const at1::ui_coordinates::DisplayMetrics &display) {
+// Geometry edits belong exclusively to the renderer. Validate against the
+// display observed at this admission, then edit only the matching target.
+static bool scene_portrait_commit(const PortraitGroup &g,const at1::ui_coordinates::DisplayMetrics &display) {
     using namespace at1;
     const auto &source = g.source;
     if (!g.count || g.count != source.reserved / 2 || g.recording != scene_portraits.recording ||
@@ -128,7 +130,10 @@ void scene_portrait_close(bool prepare) {
     scene_portrait_discard(PortraitDiscard::All);
 }
 
-bool scene_portrait_for_dialogue(at1::dialogue_scene::PortraitLink link,std::size_t before) {
+// Both authenticated story loops emit the portrait before its dialogue.
+// Commit the earlier exact group, or accept its commit on this same color
+// generation if an unrelated upload already prepared it.
+static bool scene_portrait_for_dialogue(at1::dialogue_scene::PortraitLink link,std::size_t before) {
     using namespace at1;
     if (!link || !SC.target().gen)return false;
     const auto display=window_ui::display();

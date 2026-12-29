@@ -3,7 +3,7 @@ from pathlib import Path
 import struct
 
 from aot_stage import retail_elf_binding, retail_instruction as instruction, sha
-from compile_native_text_overlay import BINDING, exact_keys
+from compile_native_text_overlay import BINDING
 from game_source_bindings import UI_PROFILE_PATH, inspect_system_menu, load_profile
 from native_sources import DESKTOP_SOURCES, TEXTURE_LABEL_NATIVE_SOURCES, UI_INSTRUMENTATION_SOURCES
 

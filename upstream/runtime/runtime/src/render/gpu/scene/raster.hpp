@@ -22,16 +22,6 @@ inline At1VkRenderPass begin_render(At1VkEncoder encoder, const At1VkRenderPassD
     return at1VkEncoderBeginRenderPass(encoder, desc);
 }
 
-// The process's resident memory in MB (the title bar's number, host/window.cpp resident_mb) and the memory it has committed (Windows: the private bytes, Linux: VmData).
-double resident_mb();
-
-// Linux only (zeros elsewhere): where the resident memory sits. anon = memory the process and the driver allocated, file = mapped files (the program, libraries), shmem = shared mappings.
-struct Split {
-    double anon = 0, file = 0, shmem = 0, commit = 0;
-    long threads = 0;
-};
-Split split_mb();
-
 }  // namespace memlog
 
 namespace internal {

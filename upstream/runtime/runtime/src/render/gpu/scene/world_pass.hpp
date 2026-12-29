@@ -45,8 +45,9 @@ public:
         Key key{};
         std::shared_ptr<PreparedWorldRows> rows;
         std::size_t retained{};
-        std::uint64_t used{},hash{};
+        std::uint64_t hash{};
         Index hash_previous=none,hash_next=none,previous=none,next=none;
+        bool ready{};
     };
 private:
     static constexpr std::size_t retained_limit=32ull<<20;
@@ -202,10 +203,7 @@ public:
             auto &entry=entries_[index];
             if(entry.hash==hash && entry.key==key && !entry.mesh.owner_before(mesh) && !mesh.owner_before(entry.mesh)) {
                 touch(index);
-                if(entry.used) {
-                    entry.used=++serial_;
-                    return {&entry,true};
-                }
+                if(entry.ready)return {&entry,true};
                 break; // a previous failed build must retry, not cache failure
             }
         }
@@ -228,7 +226,7 @@ public:
         // Keep the slot indexed while filling it, but publish readiness only
         // in retain(). Allocation/build exceptions therefore leave a retryable
         // key and never put one slot in both the free and active lists.
-        entry.used=0;
+        entry.ready=false;
         if(!entry.rows || entry.rows.use_count()!=1)entry.rows=std::make_shared<PreparedWorldRows>();
         if(!(entry.rows->identity=++row_identity_))throw std::runtime_error("Prepared row identity exhausted");
         return {&entry,false};
@@ -299,7 +297,7 @@ public:
     void retain(Entry &entry) {
         const auto bytes=entry.rows->vertices.capacity()*sizeof(PairedWorldVertex);
         retained_=retained_-entry.retained+bytes;entry.retained=bytes;
-        entry.used=++serial_;
+        entry.ready=true;
         trim();
     }
 };
@@ -420,15 +418,15 @@ struct VisualWorldUploads {
             // Runs may join several meshes in the same page. Carry absolute
             // vec4 addresses and the individual stride, including guard rows.
             rows->vertices.resize(emitted);
-            const auto topology=world_index_pattern(geometry.topology);
             PairedWorldVertex vertex{};
             vertex.sources[3]=node.mesh->source_count;
             vertex.data={key.si,0u,size,texel};
             for(unsigned triangle=0;triangle<node.mesh->rigid_triangles;++triangle) {
                 const auto ordinal=node.mesh->rigid_ordinal(triangle);
+                const auto indices=world_triangle_indices(geometry.topology,ordinal);
                 for(unsigned i=0;i<3;++i)
-                    vertex.sources[i]=node.mesh->local_words/4u+world_source_index(topology,ordinal*3u+i);
-                const auto odd=topology==WorldIndexPattern::strip && (ordinal&1u);
+                    vertex.sources[i]=node.mesh->local_words/4u+indices[i];
+                const auto odd=geometry.topology==scene_source::WorldTopology::strip && (ordinal&1u);
                 for(unsigned i=0;i<3;++i) {
                     vertex.data[1]=key.flags|unsigned(odd)*8u|i;
                     rows->vertices[triangle*3u+i]=vertex;

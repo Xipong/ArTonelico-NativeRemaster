@@ -127,14 +127,9 @@ constexpr bool scene_alpha_image_psm(std::uint32_t psm) noexcept {
     return psm==PSMCT32 || psm==PSMCT16 || psm==PSMCT16S || scene_indexed_psm(psm);
 }
 
-inline bool scene_indexed_point_sprite(const std::uint32_t *s, const ScenePrimitive &r, bool rgba8) {
-    constexpr unsigned texture = 2, fixed_uv = 16, bilinear = 16384;
-    return !rgba8 && r.kind()==ScenePrimitive::Kind::rectangle && (s[0]&(texture|fixed_uv|bilinear))==(texture|fixed_uv) && scene_indexed_psm(s[14]);
-}
+void scene_discrete_shape_vertices(const ScenePrimitive &r, std::uint32_t si, bool raw_depth);
 
-void scene_discrete_shape_vertices(const ScenePrimitive &r, std::uint32_t si, bool raw_depth=false);
-
-void scene_shape_vertices(const ScenePrimitive &r, std::uint32_t si, bool raw_depth=false);
+void scene_shape_vertices(const ScenePrimitive &r, std::uint32_t si, bool raw_depth);
 
 bool scene_replacement_payload(const SceneReplacement &replacement);
 
@@ -340,8 +335,6 @@ live::WorldParameters upload_world_model(const live::WorldModelUniform &state);
 // Return a resident immutable source slice only for its exact final value.
 // A sampled or UV-bound value remains owned by the consuming encoder.
 NativeBufferSlice world_source_program(const live::WorldInstance &node,const live::WorldModelUniform &state);
-
-std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDraw &draw);
 
 std::shared_ptr<const live::WorldMesh> resident_mesh(
         const std::shared_ptr<const scene_source::WorldGeometry> &geometry);

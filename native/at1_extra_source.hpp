@@ -33,9 +33,9 @@ inline std::optional<ExtraSourceObservation> observe_extra_source(SourceRamView 
     for(unsigned i=0;i<4;++i)if(ram.u32(o+12+i*4)!=cb[i])return std::nullopt;
     if(ram.u32(o+32)!=0x2d41c8||ram.u32(o+432)!=0x2d429c)return std::nullopt;
     constexpr std::uint32_t labels[]={0xa398d0,0xa398e8,0xa39900,0xa39918,0xa39928,0xa39938,0xa79690};
-    const auto popup=at1_source_ui::observe_popup(ram,p,{0x895e30,o+2532,{7,1},std::nullopt,labels});
+    const auto popup=at1_source_ui::observe_popup(ram,p,{0x895e30,o+2532,labels});
     if(!popup)return std::nullopt;
-    const auto row=popup->selection.row;
+    const auto row=*popup;
     if((cards_child&&row!=0)||(music_child&&row!=6)||(movie_child&&row!=5)||(gallery_child&&row!=4)||(grathnode_child&&row!=3)||(reyvateil_child&&row!=1))return std::nullopt;
     // Parent availability belongs to the immutable presentation identity.
     return ExtraSourceObservation{o,f.scope,ram.u32(context.title.object+2408)};

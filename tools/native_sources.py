@@ -181,9 +181,6 @@ SLICE_NATIVE_SOURCES = native(
     'at1_battle_admission.hpp', 'at1_battle_admission_source.hpp',
 )
 
-DISC_READ_NATIVE_SOURCES = ('native/at1_movie_file.cpp', 'native/at1_movie_file.hpp',
-                            'native/at1_movie_read_source.hpp',
-                            'native/at1_archive_io.cpp', 'native/at1_archive_io.hpp')
 IOP_KERNEL_SOURCES = (
     'core/runtime/src/iop/kernel.cpp', 'core/runtime/src/iop/kernel.hpp',
     'core/runtime/src/iop/iop.hpp', 'core/runtime/src/iop/kernel_events.hpp',

@@ -12,8 +12,8 @@ int main() {
     std::map<std::vector<std::uint32_t>,std::string> seen;
     const auto test=[&](int input) {
         auto keys=keymap::defaults();
-        std::vector<int> changed;std::string message;
-        assert(keymap::assign_input(keys,keymap::Triangle,input,changed,message));
+        std::vector<int> changed;
+        assert(keymap::assign_input(keys,keymap::Triangle,input,changed));
         const auto saved=keymap::edited_file_text(keymap::default_file_text(),keys,changed);
         auto loaded=keymap::defaults();std::vector<std::string> problems;
         keymap::parse(saved,loaded,problems);
@@ -40,7 +40,7 @@ int main() {
         }
         // Confirm also drives the Russian title caption. It must not
         // silently advertise Start because a bound glyph was rejected.
-        assert(keymap::assign_input(loaded,keymap::Circle,input,changed,message));
+        assert(keymap::assign_input(loaded,keymap::Circle,input,changed));
         at1_host_input::publish(loaded);
         const auto confirm=key_label(loaded,keymap::Circle);
         if(!ip::title_key(confirm.text)||ip::title_keyboard.load()!=ip::title_key(confirm.text)) {

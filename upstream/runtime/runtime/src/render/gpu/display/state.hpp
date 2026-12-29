@@ -567,8 +567,6 @@ void configure_surface();
 
 const char *scene_extent_error(native_video::SceneExtent extent);
 
-bool scene_extent_fits(native_video::SceneExtent extent);
-
 bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int percent);
 
 bool prepare_surface(const WindowTarget &target);

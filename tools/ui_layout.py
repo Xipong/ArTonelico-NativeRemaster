@@ -14,7 +14,6 @@ import json
 import math
 import os
 from pathlib import Path
-import sys
 import tempfile
 import textwrap
 

@@ -13,7 +13,6 @@
 #include <functional>
 #include <memory>
 #include <span>
-#include <type_traits>
 #include <vector>
 #include "at1/visual_scene.hpp"
 #include "at1/vulkan_effect.hpp"
@@ -39,7 +38,6 @@ struct Context {
     At1VkDevice device;
     At1VkDescriptorSetLayout layout;
     std::uint32_t scale;
-    void (*drain_pending_submit)() = nullptr; // synchronous callers have no worker to drain
     bool discrete_adapter = false;
 };
 
@@ -82,7 +80,6 @@ struct SceneSurfaceBinding {
 // The immutable image owns the texels. The draw owns the source rectangle
 // and sampling policy, and the renderer binds the resident sampled image.
 struct SceneReplacement {
-    using Buffer = std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
     std::shared_ptr<const ::at1::image::Data> image;
     // Width, height, source origin and extent, and format/sampling.
     std::array<std::uint32_t,7> descriptor{};
