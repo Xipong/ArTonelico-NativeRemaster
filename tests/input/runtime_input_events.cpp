@@ -82,6 +82,7 @@ void live_input() {
     assert(!bridge.take(20, 77, old_click));
     assert(!desktop_input::keyboard_navigation().active(20, bridge.environment()));
     assert(!native_input_frame().count && !native_input_frame().down[0]);
+    assert(sample(0).buttons == (1u << 13) && sample(0).axes == held.axes);
     latch_pads_now();
     assert(sample(1).axes[0] == 128 && !sample(0).buttons);
 }

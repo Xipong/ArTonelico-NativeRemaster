@@ -11,7 +11,6 @@ namespace ps2::at1_native_controller {
 using iop::sio2::Sample;
 using iop::sio2::publish;
 using iop::sio2::sample;
-using iop::sio2::neutralize_ports;
 using iop::sio2::drive_motors;
 using iop::sio2::rumble;
 
