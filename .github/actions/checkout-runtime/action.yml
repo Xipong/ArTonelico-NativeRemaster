@@ -1,5 +1,5 @@
-name: Checkout TwinPulse for AT
-description: Use one pinned TwinPulse action across the build and validation workflows.
+name: Checkout TurboKurwaTwinEngine for AT
+description: Use one pinned TurboKurwaTwinEngine action across the build and validation workflows.
 inputs:
   checkout-root:
     description: Path to the parent repository checkout
@@ -13,7 +13,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: Xipong/TwinPulse/.github/actions/checkout-runtime@bdb97af462dbc8fff151d1f0f996ee4ed73aced3
+    - uses: Xipong/TurboKurwaTwinEngine/.github/actions/checkout-runtime@3e488e324a0147444ab2b01a1a38d754e20b8f9a
       with:
         checkout-root: ${{ inputs.checkout-root }}
         gitlink: ${{ inputs.gitlink }}

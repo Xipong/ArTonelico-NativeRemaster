@@ -1,11 +1,11 @@
 # Ar tonelico native runtime
 
 This directory integrates **Ar tonelico Native Remaster** with the pinned
-[TwinPulse](https://github.com/Xipong/TwinPulse) checkout in `core/`. The local
+[TurboKurwaTwinEngine](https://github.com/Xipong/TurboKurwaTwinEngine) checkout in `core/`. The local
 host, device bindings, scene authors and effects belong to AT. The EE translator,
-shared execution, NativeScene and Vulkan belong to TwinPulse. Fix shared behavior
+shared execution, NativeScene and Vulkan belong to TurboKurwaTwinEngine. Fix shared behavior
 in the engine repository and update the gitlink here. See the
-[adapter boundary](../../AGENTS.md#граница-at-moe-и-twinpulse).
+[adapter boundary](../../AGENTS.md#граница-at-moe-и-turbokurwatwinengine).
 
 - [Build the current native player](../../SOURCE-BUILD.md)
 - [Native pipeline and remaining engine boundaries](../../docs/build/native-only-pipeline.md)

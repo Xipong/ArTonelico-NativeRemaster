@@ -59,7 +59,7 @@ def install(root):
     instrumented = render(source.read_text())
     # Threaded shutdown uses _Exit. Flush once the final audio block is drained.
     text = window.read_text()
-    # TwinPulse invokes this callback immediately after draining SDL audio.
+    # TurboKurwaTwinEngine invokes this callback immediately after draining SDL audio.
     boundary = '        settings.after_audio = []([[maybe_unused]] int status) {\n'
     if text.count(boundary) != 1 or '#include "window/run.inl"' not in text.partition(boundary)[2]:
         raise ValueError('Native PLAYER shutdown anchor changed')

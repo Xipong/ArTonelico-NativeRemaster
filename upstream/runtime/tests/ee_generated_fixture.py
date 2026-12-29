@@ -1,4 +1,4 @@
-"""Run TwinPulse translator checks with this adapter's runtime headers."""
+"""Run TurboKurwaTwinEngine translator checks with this adapter's runtime headers."""
 import os
 from pathlib import Path
 import sys

@@ -44,7 +44,7 @@ def install(tree, software):
     desktop = (tree / DESKTOP).read_text()
     window = desktop.partition('set(window_sources')[2].partition(')')[0]
     if window.count(AUDIO_SOURCE) != 1:
-        raise ValueError(f'Unsupported owner {DESKTOP}: expected a single TwinPulse audio source')
+        raise ValueError(f'Unsupported owner {DESKTOP}: expected a single TurboKurwaTwinEngine audio source')
 
     observe_gpu(edit, software)
     observe_window(edit)
