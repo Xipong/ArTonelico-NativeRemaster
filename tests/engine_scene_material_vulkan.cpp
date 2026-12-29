@@ -239,9 +239,20 @@ void exercise_shared_profiles(At1VkDevice device) {
     auto pb=buffer(device,sizeof(pose),At1VkBufferUsage_Uniform|At1VkBufferUsage_TransferDst);
     assert(at1VkUploadBuffer(device,pb,0,&pose,sizeof(pose)));
     auto group=extended.materials().create_parameters(pb,sizeof(pose));assert(group);
-    scene::Draw model{mips.group(),0,6};
-    at1VkBufferAddRef(vb);
-    model.model={std::shared_ptr<At1VkBufferImpl>(vb,at1VkBufferRelease),0,
+    struct {
+        std::array<scene::ModelVertex,6> vertices;
+        std::array<std::uint32_t,6> indices;
+    } local{};
+    assert(v.size()==local.vertices.size());
+    for(unsigned i=0;i<v.size();++i) {
+        const auto &point=v[i];
+        local.vertices[i]={point.x,point.y,point.z,point.u,point.v,255,255,255,255};
+        local.indices[i]=i;
+    }
+    auto mesh=buffer(device,sizeof local,At1VkBufferUsage_Vertex|At1VkBufferUsage_Index|At1VkBufferUsage_TransferDst);
+    assert(at1VkUploadBuffer(device,mesh,0,&local,sizeof local));
+    scene::Draw model{mips.group(),offsetof(decltype(local),indices)/sizeof(std::uint32_t),6};
+    model.model={std::shared_ptr<At1VkBufferImpl>(mesh,at1VkBufferRelease),
                  {std::shared_ptr<At1VkDescriptorSetImpl>(group,at1VkDescriptorSetRelease),0}};
     auto encoder=at1VkBeginEncoding(device);assert(encoder);
     assert(!stock.encode(encoder,{target.view,depth.view},nullptr,0,{model}));
