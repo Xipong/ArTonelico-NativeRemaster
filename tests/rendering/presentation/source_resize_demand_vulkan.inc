@@ -58,7 +58,7 @@ void demand() {
             source=measure.work;
         }
         const vulkan_test::Readback old_pixels(g_device,pixels*4);
-        copy_to_buffer(encoder,old->color,old_pixels.get(),{w,h,1},{0,w*4,h});
+        copy_to_buffer(encoder,old->color,old_pixels.get(),{w,h,1},{0,w,h});
         next->depth_owner->ensure_integer(encoder,2*w,2*h,next->depth);
         const vulkan_test::Readback new_pixels(g_device,12*pixels*4);
         copy_planes(encoder,new_pixels.get(),std::array{next->color,next->depth_owner->integer,next->depth},2*w,2*h,2);
