@@ -103,13 +103,12 @@ inline scene_source::PaletteSource palette_source(unsigned address,std::uint64_t
     const auto format=unsigned(tex0>>20)&63u;
     const bool eight=gs::is_eight(format);
     if(!gs::is_indexed(format) || !ld16(address+16))return {};
-    const auto csa=unsigned(tex0>>56)&31u;
     const bool linear=(tex0>>55)&1u;
     scene_source::PaletteSource source;
     // CF14 commits the uploaded bank to +306. +304 is only the requested
     // bank and may already name a later source update.
     source.image={address,1,ld16(address+306)};
-    source.first=gs::clut_first(eight,linear,csa);
+    source.first=gs::clut_range(tex0).first;
     source.count=gs::palette_entries(format);
     source.order=linear ? scene_source::PaletteSource::Order::linear :
         eight ? scene_source::PaletteSource::Order::index8 : scene_source::PaletteSource::Order::index4;

@@ -128,7 +128,7 @@ inline void apply(const Material &binding,scene_source::WorldMaterial &out) {
             context.texture_mask|=mask;tex0=true;
             if (out.palette_source) {
                 if ((value>>55)&1u) unsupported("HiP material changed to an unowned palette layout");
-                out.palette_source.first=gs::is_four(unsigned((value>>20)&63u)) ? gs::clut_first(false,false,unsigned(value>>56)) : 0u;
+                out.palette_source.first=gs::clut_range(value).first;
             }
         }
         if (context.fields&Context::filter) {
@@ -194,7 +194,7 @@ inline scene_source::PaletteSource palette_selection(const Samples &palette,std:
     const auto cpsm=unsigned((tex0>>51)&15u),format=unsigned((tex0>>20)&63u);
     if (cpsm!=palette.format || ((tex0>>55)&1u))
         unsupported("HiP palette material has an unowned storage interpretation");
-    const auto first=gs::clut_first(gs::is_eight(format),false,unsigned(tex0>>56));
+    const auto first=gs::clut_range(tex0).first;
     const auto count=unsigned(palette.entries.size());
     if (!gs::is_indexed(format) || !count || first+count>512)
         unsupported("HiP palette selection exceeds its owned colors");
