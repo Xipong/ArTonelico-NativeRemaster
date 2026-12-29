@@ -220,10 +220,7 @@ void surface_state(ps2::state::Stream &state) {
                     state.count(0);
                     continue;
                 }
-                const auto data=plane_pixels(index,slot);
-                if(data.size()!=pixels)throw std::runtime_error("incomplete checkpoint plane");
-                state.count(data.size());
-                state.bytes(const_cast<std::uint32_t *>(data.data()),data.size_bytes());
+                write_checkpoint_plane(state,plane_pixels(index,slot),pixels);
             }
             if(!first) {
                 for(unsigned slot=1;slot<3;++slot) {
@@ -234,16 +231,12 @@ void surface_state(ps2::state::Stream &state) {
                 }
             }
         } else {
-            const auto read=[&](auto &plane) {
-                state.bounded_vec(plane,static_cast<std::uint32_t>(pixels));
-                if(plane.size()!=pixels)throw std::runtime_error("incomplete checkpoint plane");
-            };
-            read(value.color);
+            read_checkpoint_plane(state,value.color,pixels);
             if(first) {
                 state.bounded_vec(value.integer,static_cast<std::uint32_t>(pixels));
                 if(value.integer.size()!=pixels && !value.integer.empty())
                     throw std::runtime_error("incomplete checkpoint raw depth");
-                read(value.depth);
+                read_checkpoint_plane(state,value.depth,pixels);
             }
         }
         ++index;
