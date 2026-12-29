@@ -59,7 +59,7 @@ struct GridLine {
     const std::array<float, 16>& clip_columns, int viewport_x, int viewport_y,
     float x_scale, std::array<float, 3> start) {
     using namespace floor_picker_detail;
-    namespace scene = ps2::at1_scene_visibility;
+    constexpr auto &scene = ps2::at1_scene_aperture;
     constexpr double epsilon = 0.005;
     constexpr int viewport_units = 65536;
     if (viewport_x < 0 || viewport_x >= viewport_units || viewport_y < 0 || viewport_y >= viewport_units ||
@@ -74,11 +74,11 @@ struct GridLine {
         return {};
 
     const auto& m = clip_columns;
-    const double x = double(viewport_x) * scene::logical_width / viewport_units;
-    const double y = double(viewport_y) * scene::logical_height / viewport_units;
+    const double x = double(viewport_x) * scene.logical_width / viewport_units;
+    const double y = double(viewport_y) * scene.logical_height / viewport_units;
     const std::array screen{
-        scene::source_origin_x16 / 16.0 + camera::unproject_x(x, scene::logical_width, x_scale),
-        scene::source_origin_y16 / 16.0 + y,
+        scene.source_origin_x16 / 16.0 + camera::unproject_x(x, scene.logical_width, x_scale),
+        scene.source_origin_y16 / 16.0 + y,
     };
     std::array<std::array<double, 4>, 2> equations{};
     for (unsigned r = 0; r < screen.size(); ++r) {

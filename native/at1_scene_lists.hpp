@@ -138,12 +138,14 @@ inline FloorPlanes floor_planes(unsigned count,unsigned origins,unsigned normals
         unit(directions[0]) && unit(directions[1]) &&
         dot(directions[0],directions[1])>-.84 && dot(directions[0],directions[1])<-.80) {
         const auto left=xyz(directions[0]),right=xyz(directions[1]);
-        const auto a=at1_widescreen::scene_cull::widened_normal(left,right,scale);
-        const auto b=at1_widescreen::scene_cull::widened_normal(right,left,scale);
+        const auto a=at1_scene_aperture.widened_side(left,right,scale);
+        const auto b=at1_scene_aperture.widened_side(right,left,scale);
         for (unsigned j=0;j<3;++j) {directions[0][j]=float(a[j]);directions[1][j]=float(b[j]);}
+        // The authored bottom plane is the transformed unit normal of (0,1024,-224).
+        const auto length=std::hypot(1024.,224.);
         if (points[0]==points[3] && unit(directions[2]) && unit(directions[3]) &&
-            std::abs(dot(directions[3],directions[2])-224./std::hypot(1024.,224.))<.005) {
-            const auto bottom=at1_widescreen::scene_cull::widened_bottom_normal(xyz(directions[3]),xyz(directions[2]));
+            std::abs(dot(directions[3],directions[2])-224./length)<.005) {
+            const auto bottom=at1_scene_aperture.widened_bottom(xyz(directions[3]),xyz(directions[2]),length);
             for (unsigned j=0;j<3;++j) directions[3][j]=float(bottom[j]);
         }
     }
@@ -1444,7 +1446,7 @@ inline scene_source::PanoramaEdge town_edge(unsigned record) {
     using Edge=scene_source::PanoramaEdge;
     // Descriptor stride, list capacity and sheet table of the town author (0x2d0d64).
     constexpr unsigned stride=48,capacity=30,sheet_count=5;
-    constexpr auto aperture=at1_scene_visibility::logical_width;
+    constexpr auto aperture=at1_scene_aperture.logical_width;
     if(!field_camera::span(record,record_bytes) || ld16(record+4)!=1 || ld8(record+352)!=4)return Edge::none;
     const Placement item{record,ld32(record)};
     const auto panel=item.descriptor;
@@ -1455,7 +1457,7 @@ inline scene_source::PanoramaEdge town_edge(unsigned record) {
         const auto offset=(panel-sheet)/stride*record_bytes;
         if(record<offset || ld32(record-offset)!=sheet || !ld32(sheet) || ld32(sheet+4) || ld16(sheet+12)!=5)continue;
         const auto width=std::int32_t(ld32(sheet+16)),height=std::int32_t(ld32(sheet+20));
-        if(width<aperture || height<at1_scene_visibility::logical_height)return Edge::none;
+        if(width<aperture || height<at1_scene_aperture.logical_height)return Edge::none;
         const auto kind=ld16(panel+12);
         const auto row=item.material_row();
         if(!row || (kind!=0 && kind!=5 && kind!=54))return Edge::none;

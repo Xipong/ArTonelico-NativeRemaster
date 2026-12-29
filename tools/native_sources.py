@@ -112,8 +112,8 @@ RUNTIME_MODULES = (*_TEXTURE_LABEL_RUNTIME, *HD_RUNTIME, 'core/runtime/include/p
                     'core/engine/include/at1/model_vertex.hpp', 'core/engine/include/at1/vulkan_attachment_copy.hpp',
                     *('core/runtime/include/ps2/' + name for name in (
                         'clip_transform.hpp', 'effect_projection.hpp', 'gif_tag.hpp', 'primitive_topology.hpp',
-                        'vertex_channels.hpp',
-                        'published_lease.hpp', 'visual_camera.hpp', 'visual_order.hpp', 'vu_matrix.hpp',
+                        'published_lease.hpp', 'scene_aperture.hpp', 'vertex_channels.hpp', 'visual_camera.hpp',
+                        'visual_order.hpp', 'vu_matrix.hpp', 'vu_visibility.hpp',
                     )),
                     'core/runtime/include/ps2/machine.hpp',
                     'core/host/runner/session.hpp', 'core/host/input/key_layout.hpp', 'core/host/input/pad_layout.hpp',

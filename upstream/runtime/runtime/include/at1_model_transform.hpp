@@ -2,14 +2,13 @@
 
 #include "at1_model_collection.hpp"
 #include "ps2/vu_matrix.hpp"
+#include "ps2/vu_visibility.hpp"
 #include "at1_scene_visibility.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
-#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstring>
-#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -145,10 +144,6 @@ struct Projection {
     std::uint32_t first_depth{};
 };
 
-inline bool crosses_axis(std::int32_t lo,std::int32_t hi,std::int32_t first,std::int32_t last) {
-    return lo<first ? first<hi : (last<hi ? lo<last : true);
-}
-
 inline Projection admit(unsigned object,const at1_model_collection::Bounds &authored,float x_scale,bool apron,
                         bool need_depth,unsigned &status,int &credit) {
     constexpr unsigned context=0xc26870;
@@ -171,28 +166,19 @@ inline Projection admit(unsigned object,const at1_model_collection::Bounds &auth
     for(unsigned column=0;column<world.size();++column)result.depth_row[column]=projection[column][3];
     const auto custom=ld32(object+304);
     const auto far_limit=ld32(custom ? custom+36 : context+456);
-    at1_scene_visibility::Bounds bounds{
-        std::numeric_limits<std::int32_t>::max(),std::numeric_limits<std::int32_t>::min(),
-        std::numeric_limits<std::int32_t>::max(),std::numeric_limits<std::int32_t>::min()};
+    camera_projection::Bounds16 bounds;
     unsigned far_count=0,behind_count=0;
     for(unsigned index=0;index<8;++index) {
-        const auto point=vu_math::transform(projection,authored.corner(index));
-        if(!index)result.first_depth=point[3];
-        const auto inverse_w=fp::div(one,point[3]).value;
-        const auto x=fp::mul(point[0],inverse_w),y=fp::mul(point[1],inverse_w);
-        const auto sx=fp::to_fixed(x,4),sy=fp::to_fixed(y,4),w=fp::to_fixed(point[3],0);
+        const auto point=vu_math::project(projection,authored.corner(index));
+        if(!index)result.first_depth=point.clip[3];
+        const auto sx=point.integer[0],sy=point.integer[1],w=point.integer[3];
         const auto px=std::bit_cast<std::int32_t>(sx),py=std::bit_cast<std::int32_t>(sy);
         const auto depth=fp::key(fp::cvt_s_w(w));
-        const bool front=!apron || fp::key(point[3])>0;
+        const bool front=!apron || fp::key(point.clip[3])>0;
         const bool within_far=depth<=fp::key(far_limit);
-        const bool within_apron=apron && at1_scene_visibility::overlaps_apron(px,px,py,py,x_scale);
-        // The classic early accept observes positive projected X/Y/Z and
-        // strictly positive subtraction on both sides, including the W lane.
-        // Evaluate it only when its answer can change the admission decision.
+        const bool within_apron=apron && at1_scene_aperture.overlaps_apron({px,px,py,py},x_scale);
         const auto classic_inside=[&] {
-            return fp::key(fp::sub(x,0x44d80000u))>0 && fp::key(fp::sub(y,0x44e40000u))>0 &&
-                   fp::key(fp::sub(0x45140000u,x))>0 && fp::key(fp::sub(0x450e0000u,y))>0 &&
-                   fp::key(fp::mul(point[2],inverse_w))>0 && fp::key(fp::sub(point[3],resolved.root_w))>0;
+            return vu_math::inside_projected(point,at1_scene_aperture,resolved.root_w);
         };
         credit+=32;
         const bool admit_corner=apron ? within_apron && (within_far || (!custom && classic_inside())) :
@@ -207,19 +193,14 @@ inline Projection admit(unsigned object,const at1_model_collection::Bounds &auth
         behind_count+=unsigned(behind);
         const auto bx=behind ? std::bit_cast<std::int32_t>(65536u-sx) : px;
         const auto by=behind ? std::bit_cast<std::int32_t>(65536u-sy) : py;
-        bounds.xmin=std::min(bounds.xmin,bx);
-        bounds.xmax=std::max(bounds.xmax,bx);
-        bounds.ymin=std::min(bounds.ymin,by);
-        bounds.ymax=std::max(bounds.ymax,by);
+        bounds.include(bx,by);
         credit+=17+unsigned(custom)+7*unsigned(behind);
     }
 
     credit+=6;
     if(far_count==8 || behind_count==8)return result;
     credit+=144;
-    if(apron)result.visible=at1_scene_visibility::overlaps_apron(bounds.xmin,bounds.xmax,bounds.ymin,bounds.ymax,x_scale);
-    else result.visible=crosses_axis(bounds.xmin,bounds.xmax,27648,37888) &&
-                         crosses_axis(bounds.ymin,bounds.ymax,29184,36352);
+    result.visible=apron ? at1_scene_aperture.overlaps_apron(bounds,x_scale) : at1_scene_aperture.overlaps(bounds);
     return result;
 }
 

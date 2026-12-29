@@ -12,6 +12,7 @@
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
+#include "ps2/vu_visibility.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -1671,29 +1672,6 @@ struct Visibility {
         return changed_matrix || changed_params;
     }
 
-    static bool outside(const Bounds &box, const Matrix &matrix, const Vector &min,
-                        const Vector &max) {
-        const auto inside=[](Word p,Word low,Word high) {
-            return static_cast<std::int32_t>(fp::sub(p,low))>0 &&
-                   static_cast<std::int32_t>(fp::sub(high,p))>0;
-        };
-        unsigned duplicate=0;
-        for(unsigned axis=0;axis<3;++axis)
-            if(bits(box.high[axis])==bits(box.low[axis]))duplicate|=1u<<axis;
-        for (unsigned i=0;i<8;++i) {
-            if(i&duplicate)continue;
-            const Vector point{i&1 ? box.high[0] : box.low[0], i&2 ? box.high[1] : box.low[1],
-                               i&4 ? box.high[2] : box.low[2], 1.f};
-            const auto clip=vu_math::transform(matrix,point);
-            const auto w=bits(clip[3]);
-            if(!inside(w,bits(min[3]),bits(max[3])))continue;
-            const auto visible=[&](unsigned lane) {
-                return inside(bits(clip[lane]),fp::mul(bits(min[lane]),w),fp::mul(bits(max[lane]),w));
-            };
-            if(visible(0) && visible(1))return false;
-        }
-        return true;
-    }
     void evaluate(unsigned state, Word &fcr) const {
         const auto count=ld32(state);
         if (!count) return;
@@ -1727,7 +1705,7 @@ struct Visibility {
             if(recalculate) {
                 const auto &world=transforms->at(i).world;
                 const auto model_view=vu_math::multiply(camera_matrix,world);
-                result.flag=Word(outside(result.bounds,model_view,lower,upper));
+                result.flag=Word(vu_math::outside_xyw(result.bounds.low,result.bounds.high,model_view,lower,upper));
                 result.revision=revision;
             }
             const auto destination=rows+clip_stride*i+8;

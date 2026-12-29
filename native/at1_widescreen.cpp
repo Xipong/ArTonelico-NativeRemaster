@@ -1,5 +1,6 @@
 #include "at1_retail_elf.hpp"
 #include "at1_widescreen.hpp"
+#include "at1_scene_visibility.hpp"
 #include "at1_inventory_quantity.hpp"
 #include "at1_item_sheet.hpp"
 #include "at1_guest_source_ram.hpp"
@@ -281,7 +282,7 @@ std::optional<Vector> body_anchor(unsigned actor) {
 
 void Patch::fit_battle_camera(const Cpu &c) {
     namespace body=at1_scene_capture::battle_body;
-    namespace chart=at1_scene_visibility;
+    constexpr auto &chart=at1_scene_aperture;
     const auto x_scale=::at1::camera::active_x_scale();
     if (!enabled_ || !active_frame_ || frame_movies_ || x_scale>=::at1::camera::classic_x_scale) return;
     constexpr unsigned context=0xd01850,view_address=context+80;
@@ -304,8 +305,8 @@ void Patch::fit_battle_camera(const Cpu &c) {
     }
     double minimum=-INFINITY,maximum=INFINITY;
     bool player=false,enemy_clipped=false;
-    constexpr auto x_origin=chart::source_origin_x16/16,y_origin=chart::source_origin_y16/16;
-    constexpr auto width=chart::logical_width;
+    constexpr auto x_origin=chart.source_origin_x16/16,y_origin=chart.source_origin_y16/16;
+    constexpr auto width=chart.logical_width;
     constexpr double inset=1.0; // one logical pixel for fixed-point raster rounding
     for (unsigned slot=0;slot<body::slots;++slot) {
         const auto actor=battle+body::first+slot*body::stride;
@@ -330,7 +331,7 @@ void Patch::fit_battle_camera(const Cpu &c) {
         if (!std::isnormal(sx) || !std::isnormal(sy)) return;
         const auto y0=(clip[1]+projection[1][1]*sy*(*bounds)[1])/clip[3]-y_origin;
         const auto y1=(clip[1]+projection[1][1]*sy*(*bounds)[3])/clip[3]-y_origin;
-        if (std::min(y0,y1)>=chart::logical_height || std::max(y0,y1)<=0.f) continue;
+        if (std::min(y0,y1)>=chart.logical_height || std::max(y0,y1)<=0.f) continue;
         const auto response=double(x_scale)*projection[0][0]/clip[3];
         const auto center=::at1::camera::project_x(double(clip[0])/clip[3]-x_origin,width,x_scale);
         const auto x0=center+response*sx*(*bounds)[0],x1=center+response*sx*(*bounds)[2];
@@ -379,7 +380,7 @@ bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noex
                 return source_visible;
     if (!actor_code_matches()) return source_visible;
     if(!projected->inside_vertical_view()) return source_visible;
-    const bool visible=at1_scene_visibility::horizontal(projected->min_x,projected->max_x,true,x_scale);
+    const bool visible=at1_scene_aperture.horizontal(projected->min_x,projected->max_x,true,x_scale);
     if(visible && !source_visible)++frame_scene_;
     return visible;
 }

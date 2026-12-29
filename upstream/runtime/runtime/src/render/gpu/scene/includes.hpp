@@ -35,7 +35,7 @@
 #include "at1_scene_camera.hpp"
 #include "at1_visual_state.hpp"
 #include "at1/visual_content.hpp"
-#include "at1_scene_visibility.hpp"
+#include "at1_camera_projection.hpp"
 #include "at1_room_visibility.hpp"
 #include <presentation.hpp>
 #include "../../../../../host/input_response_qpc.hpp"

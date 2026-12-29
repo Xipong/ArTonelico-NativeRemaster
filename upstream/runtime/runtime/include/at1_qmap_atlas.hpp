@@ -7,7 +7,6 @@
 #include "at1_field_camera.hpp"
 #include "at1_qmap_material.hpp"
 #include "at1_scene_epoch.hpp"
-#include "at1_scene_visibility.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/vertex_channels.hpp"

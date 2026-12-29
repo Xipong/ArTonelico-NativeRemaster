@@ -110,8 +110,8 @@ void wide_fringe(int actor_x,unsigned letter_index) {
           suffix.draw.vertices.front().x==bounds[2],"fringe name and suffix share source position");
     for (const auto &side: {std::pair{bounds[0],bounds[2]},
                           std::pair{suffix.draw.vertices[0].x,suffix.draw.vertices[1].x}}) {
-        check(!at1_scene_visibility::horizontal(side.first,side.second,false,at1::camera::classic_x_scale) &&
-              at1_scene_visibility::horizontal(side.first,side.second),"label lies in the added raster width");
+        check(!at1_scene_aperture.horizontal(side.first,side.second,false,at1::camera::classic_x_scale) &&
+              at1_scene_aperture.horizontal(side.first,side.second),"label lies in the added raster width");
     }
     check(images[name_index].uploads==1,"caption image reused across placements");
 }
@@ -183,9 +183,9 @@ void harmonics() {
                 check(parts.size()==2,"frame sprite splits exactly at the decorative cap");
                 const auto &cap=descriptor==last?parts.back():parts.front();
                 check(cap.vertices[1].x-cap.vertices[0].x==96*16,"ornament keeps its authored width");
-                if(descriptor==last) check(at1_scene_visibility::x64(cap.vertices[1].x,scale)>=640*64,
+                if(descriptor==last) check(at1_scene_aperture.x64(cap.vertices[1].x,scale)>=640*64,
                                           "ornament reaches the right raster edge");
-                else check(at1_scene_visibility::x64(cap.vertices[0].x,scale)<=0,
+                else check(at1_scene_aperture.x64(cap.vertices[0].x,scale)<=0,
                            "ornament reaches the left raster edge");
                 ++caps;
             }
