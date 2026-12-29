@@ -67,6 +67,7 @@ RUNTIME = CORE + (
     "tests/rendering/geometry/test_room_visibility.py",
     "tests/runtime/test_native_movie_stream.py::test_unbound_layout_cannot_enable_movie_route",
     "tests/rendering/presentation/test_native_display_control.py::test_source_draws",
+    "tests/rendering/presentation/test_native_display_control.py::test_scene_demand",
     "tests/rendering/presentation/test_native_clock.py",
     "tests/ui/test_native_dialogue_ink.py",
     "tests/ui/test_native_text_flow.py",

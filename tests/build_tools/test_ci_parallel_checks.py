@@ -30,6 +30,37 @@ class SourceOnlyShards(unittest.TestCase):
                 shard(selected, spec)
 
 
+class OrdinaryCiSelection(unittest.TestCase):
+    def job(self, name):
+        lines = (ROOT / ".github/workflows/rendering-components.yml").read_text()
+        job = lines.split("\n  " + name + ":\n", 1)[1]
+        import re
+        return re.split(r"\n  [a-z][a-z-]+:", job, maxsplit=1)[0]
+
+    def test_synthetic_cases_are_owned_by_source_only_gate(self):
+        selected = runpy.run_path(str(ROOT / "tests/run_no_game.py"))["GROUPS"]["runtime"]
+        for case in ("tests/rendering/presentation/test_visual_clock.py",
+                     "tests/resources/test_asset_workspace_cli.py",
+                     "tests/rendering/presentation/test_native_display_control.py::test_source_draws",
+                     "tests/rendering/presentation/test_native_display_control.py::test_scene_demand"):
+            self.assertEqual(selected.count(case), 1)
+        self.assertNotIn("test_asset_workspace_cli.py", self.job("editor-acceptance"))
+        bounds = self.job("native-boundaries-smoke")
+        self.assertNotIn("test_visual_clock.py", bounds)
+        self.assertIn("test_native_display_control.py::test_native_display_control_and_material_state", bounds)
+        self.assertNotIn("test_native_display_control.py \\", bounds)
+
+    def test_each_gpu_group_selects_its_own_oracle(self):
+        gpu = self.job("native-gpu-smoke-shards")
+        expected = {"ordering": "ci_renderer_smoke.sh", "motion": "run_native_motion_prefix_vulkan.py",
+                    "effects": "test_native_rgb_surface_vulkan.py", "prepared": "*prepared-world-run",
+                    "field": "run_native_hw_z_vulkan.py --field", "qmap": "run_qmap_apron_vulkan.py"}
+        self.assertIn("group: [" + ", ".join(expected) + "]", gpu)
+        for group, command in expected.items():
+            body = gpu.split("if: matrix.group == '" + group + "'", 1)[1].split("\n      - name:", 1)[0]
+            self.assertIn(command, body)
+
+
 class WindowsSyntaxChecks(unittest.TestCase):
     def runner(self):
         with patch.object(sys, "path", [str(ROOT / "tools"), *sys.path]):

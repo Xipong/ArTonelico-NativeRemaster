@@ -200,7 +200,7 @@ jobs:
           AT1_TEXTURE_EDITOR_BROWSER: '1'
         run: |
           python -m pytest -q tests/ui/test_texture_label_editor.py \
-            tests/resources/test_asset_workspace_cli.py tests/test_artonelico_resources.py \
+            tests/test_artonelico_resources.py \
             tests/test_author_hd_art_profiles.py tests/test_texture_authoring.py \
             tests/build_tools/test_compile_campaign_targets.py tests/audio/test_player_music_pack.py \
             tests/test_native_ui_text.py::EnlargedStaticUICapacityTests
@@ -713,9 +713,8 @@ jobs:
         if: needs.validation-scope.outputs.full == 'false'
         run: |
           python -B tests/run_portable.py --compiler clang++-18 --jobs 4 \
-            --suite tests/rendering/presentation/test_visual_clock.py \
             --suite tests/rendering/presentation/test_simulation_clock.py \
-            --suite tests/rendering/presentation/test_native_display_control.py \
+            --suite tests/rendering/presentation/test_native_display_control.py::test_native_display_control_and_material_state \
             --output "$RUNNER_TEMP/at1-native-boundaries-smoke"
       - name: Preserve smoke results
         if: always() && needs.validation-scope.outputs.full == 'false'
@@ -825,7 +824,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [ordering, motion, effects-and-prepared, field-and-qmap]
+        group: [ordering, motion, effects, prepared, field, qmap]
     env:
       CXX: clang++-22
       LP_NUM_THREADS: 2
@@ -847,7 +846,7 @@ jobs:
         if: matrix.group == 'ordering'
         run: bash .github/scripts/ci_renderer_smoke.sh
       - name: Verify native RGB surfaces and effects
-        if: matrix.group == 'effects-and-prepared'
+        if: matrix.group == 'effects'
         env: &motion-smoke-env
           AT1_TEST_CASE_JOBS: 2
           VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
@@ -863,18 +862,20 @@ jobs:
             native-world-program-admission native-world-coverage-admission native-world-geometry-admission \
             visual-scene-reuse world-persistent-source world-native-images $MOTION_PROGRAM_CASES \
             retained-pointer-geometry scheduled-pointer-geometry scheduled-pointer-wide
-      - name: Verify native field and Qmap pixels
-        if: matrix.group == 'field-and-qmap'
+      - name: Verify native field pixels
+        if: matrix.group == 'field'
         env: *motion-smoke-env
         run: |
-          status=0
           mkdir -p "$RUNNER_TEMP/at1-field"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-field" AGENT_OUT_DIR="$RUNNER_TEMP/at1-field" python -B tests/run_native_hw_z_vulkan.py --field || status=1
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-field" AGENT_OUT_DIR="$RUNNER_TEMP/at1-field" python -B tests/run_native_hw_z_vulkan.py --field
+      - name: Verify native Qmap pixels
+        if: matrix.group == 'qmap'
+        env: *motion-smoke-env
+        run: |
           mkdir -p "$RUNNER_TEMP/at1-qmap"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_vulkan.py || status=1
-          exit "$status"
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_vulkan.py
       - name: Verify retained prepared World runs and failure recovery
-        if: matrix.group == 'effects-and-prepared'
+        if: matrix.group == 'prepared'
         env: *prepared-world-env
         run: *prepared-world-run
       - name: Preserve smoke results
