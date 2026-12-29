@@ -70,7 +70,9 @@ class RetailPlaneCapture(unittest.TestCase):
             self.assertEqual((tree / PLANE_OWNERS[0]).read_bytes(), (ROOT / PLANE_OWNERS[0]).read_bytes())
             encoder.write_text(original)
             install_qa_patch(tree, PLANE_PATCH)
-            self.assertIn('if(read_physical_planes) sources[index].omit_raw=false;', encoder.read_text())
+            patched = encoder.read_text()
+            self.assertLess(patched.index('if(read_physical_planes)source.omit_raw=false;'),
+                            patched.index('if(source.omit_raw)state.count(0);'))
             self.assertIn('gpu::surface_state(s,true);', (tree / PLANE_OWNERS[1]).read_text())
 
     def test_physical_depth_must_be_present_once_per_shared_allocation(self):
