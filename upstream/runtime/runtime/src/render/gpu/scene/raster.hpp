@@ -201,16 +201,13 @@ void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t col
 // GPU command buckets are bounded so their storage and dispatch sizes never
 // depend on an untrusted source count. Matches the native WorldIndirectBlock layout.
 inline constexpr unsigned world_indirect_limit=128;
-// Original corner addresses refer to the immutable resident geometry page.
-// Ambiguous quantization still executes the same device arithmetic without
-// uploading all three object-space positions again at each emitted vertex.
+// A joined run selects immutable mesh and material data. Projection, color
+// and STQ use the same shader operation as individual World draws.
 struct PairedWorldVertex {
-    std::array<std::uint32_t,4> sources; // three local addresses, conservative Z16 ceiling
-    std::array<std::uint32_t,4> color;
-    std::array<float,4> stq;
-    std::array<std::uint32_t,4> data;
+    std::array<std::uint32_t,4> sources; // three absolute vec4 indices and plane stride
+    std::array<std::uint32_t,4> data; // setup, corner/flags, texture size, uniform texel
 };
-static_assert(sizeof(PairedWorldVertex)==64);
+static_assert(sizeof(PairedWorldVertex)==32);
 struct WorldVisibilityInput {
     std::array<float,4> low{},high{};
     std::array<std::uint32_t,4> scissor{},geometry{};

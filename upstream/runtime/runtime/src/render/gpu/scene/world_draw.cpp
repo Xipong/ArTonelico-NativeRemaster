@@ -183,8 +183,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         uploads.field_chart.sample(state,sample_camera) : nullptr;
     // The model block already carries the camera. When the shader's full
     // camera × local product is bit-identical (including signed zero), keep
-    // the local pose resident across camera changes. Visibility and prepared
-    // rows still consume the sampled product, not the held pose.
+    // the local pose resident across camera changes. Visibility and the shader
+    // use the sampled product. Prepared rows are independent of the camera.
     const auto *packed_chart=triangle_chart &&
         std::memcmp(triangle_chart,&sampled_program.camera,sizeof(*triangle_chart)) ? triangle_chart : field_chart;
     const auto instances=1u+unsigned(state.parameters[2]!=0.f && (!panel || panel->parameters[2]!=-3.f));
@@ -434,7 +434,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     };
     const auto prepare_vertices=[&] {
         if (!g_gpu.paired_vertex_layout) return;
-        paint.literal=uploads.prepare_vertices(node,*triangle_chart,program,setup_words,setup,uniform_texel,filtered);
+        paint.literal=uploads.prepare_vertices(node,setup_words,setup,uniform_texel,filtered);
         if (!paint.literal) return;
         uploads.bind_vertices(paint,key,state,*triangle_chart,program,resident ? &sampled_texture : nullptr);
     };

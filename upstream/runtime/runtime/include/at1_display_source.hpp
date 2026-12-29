@@ -157,8 +157,4 @@ inline void publish(Cpu &c,const Binding &binding) {
     c.budget-=std::int32_t(87u+bank-(ld16(0x8be8b6)==1 ? 3u : 0u));
     c.pc=std::uint32_t(caller);
 }
-
-[[noreturn]] inline void retired_continuation() {
-    unsupported("retired display SDK continuation has no native publication");
-}
 }

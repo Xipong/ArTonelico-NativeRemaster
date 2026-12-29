@@ -21,13 +21,10 @@ inline Word clip(unsigned fs, unsigned ft) { return special(0x1F, 14, ft, fs); }
 inline Word fcget(unsigned it) { return (0x1Cu << 25) | (it << 16); }
 inline Word fmflag(unsigned op, unsigned it, unsigned is) { return (op << 25) | (it << 16) | (is << 11); }
 inline Word fsflag(unsigned op, unsigned it, unsigned imm12) { return (op << 25) | (it << 16) | ((imm12 & 0x800u) << 10) | (imm12 & 0x7FFu); }
-inline Word fcflag(unsigned op, unsigned imm24) { return (op << 25) | (imm24 & 0xFFFFFFu); }
-inline Word iaddiu(unsigned it, unsigned is, unsigned imm) { return (8u << 25) | (it << 16) | (is << 11) | ((imm & 0x7800u) << 10) | (imm & 0x7FFu); }
 inline Word ilw(unsigned dest, unsigned it, unsigned is, unsigned imm) { return (4u << 25) | (dest << 21) | (it << 16) | (is << 11) | (imm & 0x7FFu); }
 inline Word lq(unsigned dest, unsigned ft, unsigned is, unsigned imm) { return (dest << 21) | (ft << 16) | (is << 11) | (imm & 0x7FFu); }
 inline Word sq(unsigned dest, unsigned fs, unsigned it, unsigned imm) { return (1u << 25) | (dest << 21) | (it << 16) | (fs << 11) | (imm & 0x7FFu); }
 inline Word ialu(unsigned funct, unsigned id, unsigned is, unsigned it) { return (0x40u << 25) | (it << 16) | (is << 11) | (id << 6) | funct; }
-inline Word iaddi(unsigned it, unsigned is, int imm5) { return (0x40u << 25) | (it << 16) | (is << 11) | ((static_cast<unsigned>(imm5) & 31u) << 6) | 0x32u; }
 inline Word branch(unsigned op, unsigned is, unsigned it, unsigned from, unsigned to) { return (op << 25) | (is << 11) | (it << 16) | (((to - from - 8u) / 8u) & 0x7FFu); }
 inline Word divide(unsigned fsf, unsigned fs, unsigned ftf, unsigned ft) { return (0x40u << 25) | (ftf << 23) | (fsf << 21) | (ft << 16) | (fs << 11) | (0xEu << 6) | 0x3C; }
 inline Word root(unsigned ftf, unsigned ft) { return (0x40u << 25) | (ftf << 23) | (ft << 16) | (0xEu << 6) | 0x3D; }

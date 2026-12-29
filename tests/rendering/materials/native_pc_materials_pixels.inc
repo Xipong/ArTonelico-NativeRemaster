@@ -1057,7 +1057,7 @@ auto fixture_model(unsigned program,float limit=1000000.f) {
     return model;
 }
 
-// A first observation may use device projection. Replay the same source in a
+// The first recording can use resident geometry. Replay the same source in a
 // different recording to certify its prepared route, and compare both images
 // before the caller checks them against the independent general program.
 template<class Record>
@@ -1387,14 +1387,11 @@ void repeat_modulate_pixels(unsigned depth_format) {
         }
         item.source.geometry=mesh;
         if(depth_format==PSMZ16) {
-            auto local=mesh->vertex(0).local;local[3]=1.f;
-            rigid_math::ProjectedCorner projected;
-            std::array<std::uint32_t,3> codes;
-            need(rigid_math::projected_corner(identity,local,projected) &&
-                 !rigid_math::packed_position(projected,codes),
+            const auto local=mesh->vertex(0).local;
+            need(local[2]==65540.f && local[3]!=1.f,
                  "integer Z boundary exercises device projection with nonunit source W");
         }
-        enum class Projection { ordinary, device_only, ambiguous_gain };
+        enum class Projection { ordinary, oversized, ambiguous_gain };
         const auto draw=[&](unsigned id,Projection projection=Projection::ordinary) {
             auto m=fixture_model(id);
             if (id==7 || id==9 || id==10) {
@@ -1444,7 +1441,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                              "ordinary repeat replaces RGB directly and only writes the configured depth planes");
                     }
                 }
-                const bool prepared=rigid && projection==Projection::ordinary && id!=8 && depth_format==PSMZ16;
+                const bool prepared=rigid && projection!=Projection::oversized && id!=8 && depth_format==PSMZ16;
                 if (g_gpu.paired_vertex_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local &&
                     (repeated || !prepared))
                     need((prepared_vertex_draws[0]!=prepared_before)==prepared,
@@ -1480,7 +1477,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 } restore;
                 return draw(id,projection);
             };
-            const auto check_device_projection=[&](unsigned id,const char *label,Projection projection=Projection::device_only) {
+            const auto check_device_projection=[&](unsigned id,const char *label,Projection projection=Projection::ordinary) {
                 const auto reference=resident_draw(id,projection);
                 need(reference==draw(id,projection),label);
             };
@@ -1592,7 +1589,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 const auto culled=draw(6);
                 captured_prepared_sizes=nullptr;
                 if (g_gpu.map_ordered_local)
-                    need(sizes==std::vector<unsigned>{6},"local-read rows omit the rejected winding");
+                    need(sizes==std::vector<unsigned>{9},"device winding rejection receives all source triangles");
                 else need(sizes.empty(),"the ordinary route uses resident vertices");
                 need(all==culled,
                      "winding preserves all three attachment planes on the selected route");
@@ -1617,11 +1614,12 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 std::fesetround(original_rounding);
             }
 
-            // Sparse and oversized meshes stress distinct per-corner storage limits.
+            // Only emitted triangle indices consume the prepared vertex page.
             struct SizeCase { unsigned vertices,resource_step; bool sparse; const char *label; };
+            constexpr unsigned page_vertices=(2u<<20)/sizeof(PairedWorldVertex);
             constexpr SizeCase cases[]{
-                {60003,50,true,"sparse geometry bounds per-corner storage and keeps the original three attachment planes"},
-                {40002,100,false,"large meshes retain the original raster path and do not allocate a partial vertex stream"}
+                {60003,50,true,"sparse geometry prepares its surviving triangles and preserves all three attachment planes"},
+                {(page_vertices/3+1)*3,100,false,"large meshes retain the original raster path and do not allocate a partial vertex stream"}
             };
             for (const auto &test:cases) {
                 auto geometry=std::make_shared<scene_source::WorldGeometry>(*mesh);
@@ -1633,7 +1631,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 }
                 item.source.geometry=geometry;
                 item.source.resource+=test.resource_step;
-                check_device_projection(7,test.label);
+                check_device_projection(7,test.label,test.sparse ? Projection::ordinary : Projection::oversized);
             }
         }
     }
@@ -1782,6 +1780,7 @@ void prepared_depth_bound_pixels() {
                 if(program==6 && g_gpu.paired_vertex_layout && g_gpu.map_ordered_local && g_gpu.world_indirect && g_gpu.pc_dual_source &&
                    (repeated || (format!=PSMZ16 && format!=PSMZ16S))) {
                     unsigned vertices=0;for(auto size:sizes)vertices+=size;
+                    // Whole-mesh rejection runs before row preparation.
                     const unsigned expected=(format==PSMZ16 || format==PSMZ16S) ? 24u+6u*unsigned(!c.clipped) : 0u;
                     if(vertices!=expected)std::fprintf(stderr,"prepared bound route format=%x writes=%u left=%g right=%g clipped=%u program=%u vertices=%u expected=%u\n",
                         format,unsigned(writes),c.left,c.right,unsigned(c.clipped),program,vertices,expected);
