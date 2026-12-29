@@ -255,7 +255,7 @@ SourceProgress publish_source_until(const DisplaySource &src,scene_source::Frame
     if (g_picture.capture_frame) g_present_capture.observe_source(g_picture.capture_frame);
     if (g_present_capture.requested(g_picture.capture_frame))
         g_picture.capture_deadline=host_presentation::Clock::now()+std::chrono::seconds(2);
-    visual::clock.publish(publication.epoch,publication.time_ns,publication.host_time_ns,publication.period_ns);
+    visual::clock.publish(publication);
     if(scene_trace::observing()) {
         const auto &output=*visual::output;
         scene_trace::graphics(scene_trace::Stage::published,

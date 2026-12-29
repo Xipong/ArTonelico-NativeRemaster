@@ -1,6 +1,6 @@
 """Machine-state layout preflight and isolated QA copies, NOT native load validation.
 
-Source contract: runtime/src/system.cpp::machine_state, ps2/state.hpp and
+Source contract: core/runtime/src/ee/checkpoint.inl::machine_state, ps2/state.hpp and
 ps2/cpu.hpp; native resource prefix: native/at1_native_resources.cpp::Session::state.
 The pinned nine-font metadata below comes from kResourcePackage.blob_sha256.
 No tag search, unknown-version fallback, package IO, or source-state mutation.
@@ -13,7 +13,7 @@ from pathlib import Path
 import struct
 from typing import BinaryIO, NamedTuple
 
-CURRENT_STATE_VERSION = 68
+CURRENT_STATE_VERSION = 69
 RAM_SIZE = 32 * 1024 * 1024
 SCRATCHPAD_SIZE = 16384
 CPU_SIZE = 1456

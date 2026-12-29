@@ -33,14 +33,6 @@ inline void connect_desktop(desktop_input::State &desktop, const keymap::Config 
         return true;
     }, [&dispatcher] { dispatcher.revoke(Source::pointer, 0); });
 }
-// Change only the requested bindings. Preserve all unrelated lines, including
-// bindings edited externally while the game is running.
-inline std::string edited_file_text(const std::string &text,const keymap::Config &effective,
-                                    const std::vector<int> &changed) {
-    auto out=text;
-    for(int a:changed)out=keymap::with_inputs(out,a,effective.inputs[a]);
-    return out;
-}
 inline prompts::Label key_label(const keymap::Config &c,int action) {
     // Display the actual first bound input, not a hardcoded action synonym.
     if(c.inputs[action].empty())return {};

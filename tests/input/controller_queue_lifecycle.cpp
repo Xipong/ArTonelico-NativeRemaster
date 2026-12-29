@@ -2,8 +2,6 @@
 // poll_port below. SDL's actual virtual device queues both edges before the
 // host drains them, so its GetButton snapshot is already neutral at dispatch.
 #include "input_response_qpc.hpp"
-#include "at1_native_controller.hpp"
-#include <optional>
 #include "at1_host_input.hpp"
 #include "at1_settings_types.hpp"
 #include "window/controller_ports.hpp"
@@ -20,7 +18,12 @@ at1::input::Timeline<> input;
 std::uint64_t latched=0;
 void submit_native_input(at1::input::Event e){input.submit(e);}
 void revoke_native_input(at1::input::Source s,int p){input.revoke(s,unsigned(p));}
-void reset_native_input(){input.reset_all();latched=0;}
+PadSample analog[2]{};
+void reset_native_input() {
+    input.reset_all();
+    latched = 0;
+    for (auto &pad : analog) pad = PadSample{.connected = pad.connected};
+}
 bool native_input_replaying(){return false;}
 void latch(){
  if(latched==frame)return;
@@ -29,11 +32,7 @@ void latch(){
 }
 std::uint64_t frames_run() { return frame; }
 std::uint16_t pad_rumble(int) { return 0; }
-void set_pad_connected(int, bool) {}
-void set_pad_pressure(int, std::uint8_t, int) {}
-std::uint8_t axes[2][4]{{128,128,128,128},{128,128,128,128}};
-void set_pad_axis(int axis, std::uint8_t value, int port) {axes[port][axis]=value;}
-void set_pad_buttons(std::uint16_t buttons, int port) { delivered[port] = buttons; }
+void publish_pad(int port, const PadSample &state) { analog[port] = state; }
 namespace at1_input_prompts { Device selected=Device::keyboard_mouse;void accepted_input(Device device){selected=device;} }
 }
 host_input::ControllerButtons g_pad_buttons[2];
@@ -171,6 +170,18 @@ int main() {
     }
     verify_waiting_controller();
     neutral();
+    // Reset the guest while the same host input remains held. A logging
+    // cache cannot be used to decide whether to publish a sample.
+    keyboard_lx = 255;
+    poll_port(0);
+    assert(ps2::analog[0].axes[2] == 255);
+    ps2::reset_native_input();
+    assert(ps2::analog[0].connected && ps2::analog[0].axes[2] == 128);
+    ++ps2::frame;
+    poll_port(0);
+    assert(ps2::analog[0].axes[2] == 255 && ps2::analog[0].axes[3] == 128);
+    keyboard_lx = 128;
+    neutral();
     auto &pointer=desktop_input::pointer_bridge();
     pointer.publish_environment({true,true,false,21,640,480,640,480});
     desktop_input::Surface rows{desktop_input::SurfaceKind::menu,8,ps2::frame};
@@ -284,7 +295,7 @@ int main() {
         keyboard_lx=255;g_input_dispatcher.desktop(desktop_keys,4,true);drain_native_actions();
         advance();
         assert(ps2::delivered[0]==kSquare && ps2::delivered[1]==0);
-        assert(ps2::axes[port][0]==128 && ps2::axes[0][2]==255);
+        assert(ps2::analog[port].axes[0]==128 && ps2::analog[0].axes[2]==255);
         assert(!g_port_gate[0].blocked());
         edge(port,SDL_CONTROLLER_BUTTON_GUIDE,true);edge(port,SDL_CONTROLLER_BUTTON_GUIDE,false);drain();
         SDL_Event capture{};capture.type=SDL_CONTROLLERBUTTONDOWN;capture.cbutton.button=SDL_CONTROLLER_BUTTON_A;

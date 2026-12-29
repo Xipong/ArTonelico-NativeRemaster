@@ -47,13 +47,26 @@ void live_input() {
     assert(!sample(0).buttons);
 
     submit_native_input({Action::confirm, Edge::press, Source::controller, 1});
-    set_pad_connected(1, true);
-    set_pad_axis(0, 200, 1);
+    const PadSample held{.buttons = 0xffff, .axes = {200, 91, 67, 144},
+                         .l2 = 15, .r2 = 37, .cross = 73, .square = 91, .connected = true};
+    publish_pad(1, held);
     latch_pads_now();
-    assert(sample(1).connected && sample(1).buttons == (1u << 13) && sample(1).axes[0] == 200);
-    set_pad_connected(1, false);
+    auto expected = held;
+    expected.buttons = 1u << 13; // the ordered edge wins over the aggregate mask
+    assert(sample(1) == expected);
+    publish_pad(1, {});
     latch_pads_now();
     assert(!sample(1).connected && !sample(1).buttons);
+    publish_pad(0, held);
+    latch_pads_now();
+    expected.buttons = 0;
+    assert(sample(0) == expected);
+    reset_native_input();
+    latch_pads_now();
+    assert(sample(0) == PadSample{.connected = true} && sample(1) == PadSample{});
+    publish_pad(0, held);
+    latch_pads_now();
+    assert(sample(0) == expected && sample(1) == PadSample{});
 
     submit_native_input({Action::confirm, Edge::press, Source::desktop});
     latch_pads_now();
@@ -85,15 +98,16 @@ void replay_input(const char *path) {
     assert(frame.down[0] == bit(Action::confirm) && frame.down[1] == bit(Action::cancel));
     assert(sample(0).buttons == (1u << 13) && sample(0).axes[0] == 211);
 
+    assert(sample(1).pressure(6) == 73 && sample(1).square == 91 && !sample(1).pressure(7));
+
     // The physical controller disconnects during a recorded hold. Live presses,
     // axes and triggers must not override the recording on subsequent ticks.
     std::thread host([] {
         for (int i = 0; i < 1000; ++i) {
             tap(Action::square, Source::desktop);
             set_pad_buttons(1u << 15, 0);
-            set_pad_axis(0, 17, 0);
-            set_pad_pressure(8, 12, 0);
-            set_pad_connected(0, false);
+            publish_pad(0, {.axes = {17, 128, 128, 128}, .l2 = 12, .connected = false});
+            publish_pad(1, {.axes = {45, 99, 110, 125}, .r2 = 12, .cross = 35, .connected = true});
             revoke_native_input(Source::automation, 0);
         }
     });
@@ -116,8 +130,10 @@ void replay_input(const char *path) {
     ++g_frames;
     latch_pads_now();
     assert(!native_input_replaying() && !native_input_frame().pressed[0]);
-    assert(!sample(0).connected && !sample(0).buttons && sample(0).axes[0] == 128);
-    set_pad_connected(0, true);
+    // Live presence changes in both directions survive the sparse replay.
+    // No recorded pressure, live axis or button may leak through the handoff.
+    assert(sample(0) == PadSample{} && sample(1) == PadSample{.connected = true});
+    publish_pad(0, {.connected = true});
     submit_native_input({Action::square, Edge::press, Source::desktop});
     latch_pads_now();
     assert(native_input_frame().pressed[0] == bit(Action::square));

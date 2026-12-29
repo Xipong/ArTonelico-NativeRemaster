@@ -1,5 +1,6 @@
 #include "graphics_sync.hpp"
 #include "vif_cycle.hpp"
+#include "ps2/generated.hpp"
 
 #include <stdexcept>
 
@@ -11,8 +12,14 @@ int main() {
     launch_vu0();
     reenter_vu0();
 
+    Cpu controls{};
+    ctc2(controls, 31, 0xdead0000u | entry);
+    check(cfc2(controls, 31) == entry, "CMSAR1 reads back the microinstruction address", 1);
+    check(vu::regs().vi[1] == 0x43 && vu::regs().tpc == 8,
+          "CMSAR1 leaves VU0 untouched without a VU1 worker", 0);
+
     graphics_sync::reset();
-    control_ports([] { return graphics_sync::read(0x10003020u); }, 2);
+    control_ports([] { return graphics_sync::read(0x10003020u); });
     // This adapter owns geometry directly. Neither a raw DIRECT payload
     // nor VU1 microcode may enter its native scene path.
     for (const auto command : {0x50000000u, 0x50000001u, 0x5100ffffu, 0x4a010000u, 0x6c010000u, 0x14000000u}) {

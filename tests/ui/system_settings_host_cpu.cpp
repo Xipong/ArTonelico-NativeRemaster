@@ -82,6 +82,7 @@ bool card_ok=true;
 unsigned flushes=0,halts=0;
 bool flush_memory_card(bool){++flushes;return card_ok;}
 bool memory_card_write_failed() noexcept{return false;}
+bool halted() { return halts != 0; }
 void halt(const std::string&){++halts;}
 const char *configure_window_video(std::uint32_t,std::uint32_t,int render_percent,int,int frame_latency) {
     ++configure_calls;
@@ -567,6 +568,19 @@ void quit_scenario() {
     assert(send(C::quit_to_desktop) && ps2::flushes==3 && ps2::halts==1);
     service_system_settings();
     assert(ps2::halts==1 && card_errors==1);
+
+    // SDL_QUIT uses the same dirty-card guard as the in-game exit. Retrying
+    // must publish the card again; an already halted guest must not block.
+    ps2::halts = ps2::flushes = card_errors = 0;
+    ps2::card_ok = false;
+    close_window();
+    assert(ps2::flushes == 1 && !ps2::halts && card_errors == 1);
+    ps2::card_ok = true;
+    close_window();
+    assert(ps2::flushes == 2 && ps2::halts == 1 && card_errors == 1);
+    ps2::card_ok = false;
+    close_window();
+    assert(ps2::flushes == 2 && ps2::halts == 1 && card_errors == 1);
 }
 
 namespace {

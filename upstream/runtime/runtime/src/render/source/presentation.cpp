@@ -121,7 +121,7 @@ void post_present() {
     const auto source=host_presentation::source_frame<std::uint32_t>(frame,g_source_aspect.generation,
         scene_source::source_time_ns(ps2::now(),kEeClock),g_options.pal);
     QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect(),field_camera::seal_visual_cameras(source.time_ns,source.period_ns),
-                          at1::hud_source::seal_roster(frame),session_timing::session.ready(source.token, source.epoch),std::move(battle)};
+                          at1::hud_source::seal_roster(frame),host_presentation::ready_receipt(source),std::move(battle)};
     picture.cameras.field_camera=picture.hud.field_camera;
     if(scene_trace::journal && scene_trace::journal->includes(source.token)) {
         scene_trace::ee(source.epoch,source.token,scene_trace::Stage::sealed,
@@ -140,8 +140,7 @@ void post_present() {
         ring.seal(std::make_unique<SealedPicture>(std::move(picture), flags));
         observed_work_end=ring.producer_work_end();
     }
-    session_timing::session.published(source.token, source.epoch);
-    hitch_history::observe(hitch_history::Counter::source_publish, source.token);
+    host_presentation::source_published(source.token, source.epoch);
 }
 
 } // namespace ps2

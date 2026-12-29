@@ -97,7 +97,7 @@ int main() {
         }
     };
     constexpr unsigned frames=128,check_every=15;
-    const std::string header="ps2-inputs 1\ncheck-every 15 slices 64\nstart power-on frame 800\n";
+    const std::string header="ps2-inputs 2\ncheck-every 15 slices 64\nstart state test.state frame 800\n";
     const std::string trailer="e "+std::to_string(first+frames-1)+"\n";
     const auto set_frame=[](unsigned i) {
         const auto frame=first+i;
@@ -108,7 +108,7 @@ int main() {
         return frame;
     };
     const auto pad=[](unsigned frame) {
-        return "p1 "+std::to_string(frame)+" ffff 127 127 127 127 0 0 1\n";
+        return "p1 "+std::to_string(frame)+" ffff 127 127 127 127 0 0 1 255 255\n";
     };
     const auto read_file=[](std::FILE *file) {
         assert(!std::fflush(file) && !std::fseek(file,0,SEEK_SET));

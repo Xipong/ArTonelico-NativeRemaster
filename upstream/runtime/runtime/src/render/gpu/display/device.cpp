@@ -116,7 +116,7 @@ bool open_vulkan(const WindowTarget *target = nullptr) {
     g_discrete_adapter = info.deviceType == At1VkDeviceType_DiscreteGPU;
     if (g_surface && !query_surface()) return give_up();
 #ifdef _WIN32
-    g_save_vulkan_pipeline_cache = target && vulkan_pipeline_cache::enable(g_device, vulkan_pipeline_cache::filename);
+    g_vulkan_cache_path = target ? vulkan_pipeline_cache::bind_profile(g_device, g_options.user_data_dir) : std::string{};
 #endif
     return true;
 }
@@ -297,11 +297,11 @@ void shutdown() noexcept { shutdown_native(false); }
 } // namespace ps2::renderer::gpu
 
 #ifdef _WIN32
-namespace ps2::renderer::gpu::detail { bool g_save_vulkan_pipeline_cache = false; }
+namespace ps2::renderer::gpu::detail { std::string g_vulkan_cache_path; }
 namespace ps2::renderer::gpu {
 void save_vulkan_pipeline_cache() {
-    if (g_save_vulkan_pipeline_cache && g_device && !g_device_lost.load(std::memory_order_acquire))
-        vulkan_pipeline_cache::save(g_device, vulkan_pipeline_cache::filename);
+    if (!g_vulkan_cache_path.empty() && g_device && !g_device_lost.load(std::memory_order_acquire))
+        vulkan_pipeline_cache::save(g_device, g_vulkan_cache_path);
 }
 
 }

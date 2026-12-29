@@ -1,8 +1,3 @@
-// Included by system.cpp inside ps2. Game-specific checkpoint policy,
-// profile identity, UI localization and frame observations live here.
-namespace quick {
-namespace fs = std::filesystem;
-
 using ReportPicture = renderer::DisplayPicture;
 bool valid_picture(const ReportPicture &picture) { return bool(picture); }
 bool queue_picture(auto read) {
@@ -14,10 +9,8 @@ bool current_picture(auto &pixels, auto &w, auto &h) {
     return renderer::display(renderer::display_picture(), pixels, w, h);
 }
 
-fs::path base_dir() { return os::path(g_options.user_data_dir); }
-
-fs::path states_dir(const WideQuickProfile *profile=nullptr) {
-    auto root=base_dir() / "states";
+fs::path states_dir(const WideQuickProfile *profile) {
+    auto root = states_dir();
     if(!profile)return root;
     // Keep rolling slots independent of bootable states and other catalogs.
     // The short directory key only selects a bucket. The full identities are
@@ -69,15 +62,8 @@ constexpr QuickMessages messages{
     .timed_out = "Игра не отвечает. Сохранение и загрузка отменены"
 };
 
-// The v1 journal can reserve unresolved checkpoints in a seekable file.
-constexpr unsigned kRecordingVersion = 1;
-
 void append_recording_source(std::string &header) {
-    header += "game-data " + g_options.game_data_dir + "\n";
+    if (!g_options.game_data_dir.empty()) header += "game-data " + g_options.game_data_dir + "\n";
 }
 
 void observe_recording_reads(bool (*observer)(bool)) { disc::observe_read_poll = observer; }
-
-} // namespace quick
-
-#include "quick_controls.inl"

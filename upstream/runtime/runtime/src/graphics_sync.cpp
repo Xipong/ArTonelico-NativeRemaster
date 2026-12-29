@@ -1,5 +1,5 @@
 #include "graphics_sync.hpp"
-#include "ee/hw.hpp"
+#include "ee/graphics_registers.hpp"
 #include "ps2/state.hpp"
 
 #include <cstdio>
@@ -7,52 +7,21 @@
 
 namespace ps2::graphics_sync {
 namespace {
-bool intermittent{}, path3_masked{},odd_field{};
-std::uint64_t status=0x551B4000ull,interrupt_mask=0x7F00ull;
+gs::GifControl gif;
+gs::Registers registers;
 }
 
 void reset() {
-    intermittent=path3_masked=odd_field=false;
-    status=0x551B4000ull;interrupt_mask=0x7F00ull;
+    gif = {};
+    registers = {};
 }
-std::uint64_t read_privileged(std::uint32_t address) {
-    switch(address&0x1fffu) {
-    case 0x1000:return status|(odd_field ? 0x2000u : 0u);
-    case 0x1010:return interrupt_mask;
-    default:return 0;
-    }
-}
-bool write_privileged(std::uint32_t address,std::uint64_t value) {
-    switch(address&0x1ff0u) {
-    case 0x1000:
-        status&=~(value&0x1fu);
-        if(value&0x200u) {status=0x551B4000ull;return true;}
-        break;
-    case 0x1010:
-        interrupt_mask=value;
-        if(status&~(interrupt_mask>>8)&0x1fu)hw::intc_raise(0);
-        break;
-    default:break;
-    }
-    return false;
-}
-void vblank() {
-    odd_field=!odd_field;status|=8u;
-    if(!(interrupt_mask&(8u<<8)))hw::intc_raise(0);
-}
+std::uint64_t read_privileged(std::uint32_t address) { return registers.read(address); }
+bool write_privileged(std::uint32_t address, std::uint64_t value) { return registers.write(address, value); }
+void vblank() { registers.vblank(); }
 
-std::uint32_t read(std::uint32_t address) {
-    // The guest can observe its control settings. There is no graphics FIFO,
-    // held packet, active path or synthetic FIFO occupancy to report.
-    return (address&0xf0u)==0x20u ? unsigned(intermittent)|(unsigned(path3_masked)<<1) : 0u;
-}
-
-void write(std::uint32_t address, std::uint32_t value) {
-    if ((address&0xf0u)==0x00u && (value&1u)) reset();
-    if ((address&0xf0u)==0x10u) intermittent=(value&1u)!=0;
-}
-
-void set_path3_masked(bool masked) { path3_masked=masked; }
+std::uint32_t read(std::uint32_t address) { return gif.read(address); }
+void write(std::uint32_t address, std::uint32_t value) { gif.write(address, value); }
+void set_path3_masked(bool masked) { gif.path3_masked = masked; }
 
 void retired_transfer(Port port, std::uint32_t qwc) {
     if (!qwc) return;
@@ -70,10 +39,11 @@ void retired_transfer(Port port, std::uint32_t qwc) {
 
 void state(state::Stream &stream) {
     stream.tag("gfxsync");
-    stream.pod(intermittent);
-    stream.pod(path3_masked);
-    stream.pod(status);stream.pod(interrupt_mask);
-    stream.pod(odd_field);
+    stream.pod(gif.intermittent);
+    stream.pod(gif.path3_masked);
+    stream.pod(registers.status);
+    stream.pod(registers.interrupt_mask);
+    stream.pod(registers.odd_field);
 }
 
 }

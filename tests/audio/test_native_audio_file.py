@@ -9,13 +9,12 @@ spec = importlib.util.spec_from_file_location('audio_file_fixtures', P / 'tests/
 assert spec is not None and spec.loader is not None
 shared = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shared)
-R = shared.RUNTIME
 
 
 @pytest.fixture(scope='module')
 def executable(tmp_path_factory):
     return shared.compile_fixture(tmp_path_factory, 'native-audio-file', 'native_audio_file_cpu.cpp',
-                                  [R / 'src/iop/io.cpp', R / 'src/iop/libs.cpp'])
+                                  [shared.CORE_IOP / 'io.cpp', shared.CORE_IOP / 'libs.cpp'])
 
 
 @pytest.fixture

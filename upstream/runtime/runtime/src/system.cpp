@@ -43,8 +43,10 @@
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/disc.hpp"
 #include "ee/kernel.hpp"
+#include "kernel_adapter.hpp"
 #include "load_stats.hpp"
 #include "async_replay_record.hpp"
+#include "replay_input.hpp"
 #include "ps2/frame_dump.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
@@ -115,7 +117,6 @@ void native_pointer_presented(std::uint64_t source, bool success, bool source_vi
         success, source_viewport_matches, native_pointer_source_timeline(source), std::move(geometry),std::move(battle));
 }
 
-using PadSample = at1_native_controller::Sample;
 namespace graphics = renderer;
 
 namespace {
@@ -164,12 +165,7 @@ void clear_native_input_locked() {
     desktop_input::pointer_bridge().clear();
     g_input_events.reset_session();
     for (auto &buttons : g_replay_buttons) buttons = 0;
-    for (auto &pad : g_pad_in) {
-        pad.buttons = 0;
-        for (auto &axis : pad.axes) axis = 0x80;
-        pad.l2 = pad.r2 = 0xff;
-    }
-    g_pad_dirty = 3;
+    neutralize_input_locked();
 }
 
 struct ControllerPorts {
@@ -240,7 +236,6 @@ namespace {
 // This format belongs to a live, already admitted widescreen RU session.
 // It is deliberately *not* a boot/replay PS2STATE file, even at the same
 // machine version: a raw image alone cannot recover native text ownership.
-constexpr char kWideQuickMagic[8] = {'A', 'T', '1', 'W', 'Q', 'R', '0', '1'};
 struct WideQuickProfile {
     std::array<std::uint8_t,32> text{}, labels{};
     bool operator==(const WideQuickProfile &) const = default;
@@ -316,33 +311,6 @@ const char *timeline_admission_error(TimelineOperation operation) {
     return nullptr;
 }
 
-const char *state_header_error(const char *magic, std::uint32_t version, const WideQuickProfile *profile) {
-    if (std::memcmp(magic, profile ? kWideQuickMagic : kStateMagic, sizeof kStateMagic) != 0)
-        return profile ? "not a widescreen RU quick save" : "not a state file";
-    if (version != state::current_version) return "checkpoint version is unsupported by this player";
-    return nullptr;
-}
-
-void machine_state_prefix(state::Stream &s, bool restore, const WideQuickProfile *profile) {
-    char magic[8];
-    std::memcpy(magic, profile ? kWideQuickMagic : kStateMagic, sizeof magic);
-    s.bytes(magic, sizeof magic);
-    auto version = state::current_version;
-    s.pod(version);
-    if (const auto *error = state_header_error(magic, version, profile)) throw std::runtime_error(error);
-    if (profile) {
-        auto saved=*profile;
-        s.fields(saved.text,saved.labels);
-        if (saved!=*profile) throw std::runtime_error("quick save uses a different translation, font or label catalog");
-    } else if (const auto *error = timeline_admission_error(TimelineOperation::state)) {
-        throw std::runtime_error(error);
-    }
-    // Authenticate the optional package / pending allocator continuations BEFORE
-    // restoring CPU, RAM and kernel threads. All quick/replay/file paths use this.
-    at1_native_resources::session().state(s, restore);
-    s.tag("ee");
-}
-
 // Only admitted transitions reach this boundary. A later partial restore and
 // its rollback each retire a host generation; guest time never identifies it.
 void retire_native_timeline(bool replacing_elf) {
@@ -385,31 +353,32 @@ void retire_native_timeline(bool replacing_elf) {
 struct MachineCheckpoint {
     const WideQuickProfile *profile;
     MachineCheckpoint(const WideQuickProfile *wide=nullptr) : profile(wide) {}
-    static constexpr std::size_t minimum_bytes() {
-        return sizeof kStateMagic + sizeof state::current_version + 8 + kRamSize + 8;
-    }
-    static void prepare_file_load() {}
-    void prefix(state::Stream &s, bool restore) const {
+    const char *magic() const { return profile ? "AT1WQR01" : "PS2STATE"; }
+    void resources(state::Stream &s, bool restore) const {
+        if (profile) {
+            auto saved = *profile;
+            s.fields(saved.text, saved.labels);
+            if (saved != *profile) throw std::runtime_error("quick save uses a different translation, font or label catalog");
+        } else if (const auto *error = timeline_admission_error(TimelineOperation::state)) {
+            throw std::runtime_error(error);
+        }
+        // Validate package identity before replacing the running timeline.
         if (restore && s.loading()) retire_native_timeline(false);
-        machine_state_prefix(s, restore, profile);
+        at1_native_resources::session().state(s, restore);
     }
-    void memory(state::Stream &s) const {
-        at1_scene_capture::retire_for_guest_reset(s.loading());
-        if (s.loading()) {
+    void before_memory(bool loading) const {
+        at1_scene_capture::retire_for_guest_reset(loading);
+        if (loading) {
             reset_native_input();
             // The native route admits only post-opening play. Never rearm a
             // consumed automatic skip or inherit a mid-movie request.
             if (!profile) at1_fastboot::session().cancel();
         }
-        s.pod(g_cpu);
-        if(s.loading())replace_ram_image([&](auto *ram,auto bytes){s.bytes(ram,bytes);});
-        else s.bytes(ram_access_all(), kRamSize);
     }
     static void restored_clock() {
         // Use restored time only to open the next wide frame. Each restore
         // (including rollback) issues a fresh generation for pointer ACKs.
         at1_desktop_pointer::session().reset_timeline(renderer::reset_source_timeline(g_frames + 1));
-        g_observed_frame.store(g_frames, std::memory_order_relaxed);
     }
     static void before_vif() {
         // Publish EE work before serializing source state. The ordered render
@@ -469,7 +438,7 @@ struct MachineCheckpoint {
 
 #include "ee/checkpoint.inl"
 
-#include "quick_keys.inc"
+#include "quick_controls.inl"
 
 namespace {
 struct Boot {
@@ -659,29 +628,17 @@ void set_pad_buttons(std::uint16_t pressed, int pad) {
     if (g_input_replaying) return;
     g_input_events.replace(at1::input::Source::automation,unsigned(pad),at1::input::native_actions(pressed));
 }
-void set_pad_axis(int axis, std::uint8_t value, int pad) {
-    if (pad < 0 || pad > 1 || axis < 0 || axis > 3) return;
-    std::lock_guard<std::mutex> hold(g_pad_lock);
-    if (g_input_replaying) return;
-    set_axis_locked(pad, axis, value);
-}
-void set_pad_pressure(int button, std::uint8_t value, int pad) {
-    if (pad < 0 || pad > 1 || (button != 8 && button != 9)) return;
-    std::lock_guard<std::mutex> hold(g_pad_lock);
-    if (g_input_replaying) return;
-    std::uint8_t &slot = button == 8 ? g_pad_in[pad].l2 : g_pad_in[pad].r2;
-    if (slot != value) g_pad_dirty |= 1u << pad;
-    slot = value;
-}
-void set_pad_connected(int pad, bool connected) {
-    if (pad < 0 || pad > 1) return;
-    std::lock_guard<std::mutex> hold(g_pad_lock);
-    // Keep physical presence current while replay owns the effective ports.
-    // The host only sends connection changes, so dropping one would resurrect
-    // an unplugged controller when normal input resumes after replay.
-    if (g_pad_in[pad].connected != connected) g_pad_dirty |= 1u << pad;
-    g_pad_in[pad].connected = connected;
-    if(!connected && !g_input_replaying) g_input_events.revoke(at1::input::Source::controller,unsigned(pad));
+void publish_pad(int port, const PadSample &sample) {
+    if (port < 0 || port > 1) return;
+    std::lock_guard hold(g_pad_lock);
+    const auto &current = g_pad_in[port];
+    // Replay owns the values, but physical disconnects must survive its end.
+    auto next = g_input_replaying ? current : sample;
+    next.connected = sample.connected;
+    next.buttons = current.buttons; // only the ordered timeline writes these at latch
+    if (!g_input_replaying && current.connected && !next.connected)
+        g_input_events.revoke(at1::input::Source::controller, unsigned(port));
+    publish_pad_locked(port, next);
 }
 // For tests without a running emulation (host/pad_test.cpp): take over the host's pad state now, as the next frame boundary would.
 std::uint16_t pad_rumble(int pad) { return at1_native_controller::rumble(pad); }

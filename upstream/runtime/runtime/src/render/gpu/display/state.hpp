@@ -550,7 +550,7 @@ void collect_display();
 At1VkBuffer make_ui_buffer(std::uint64_t size,At1VkBufferUsage usage);
 extern std::unique_ptr<::at1::vulkan::UploadStream> visual_uploads;
 #ifdef _WIN32
-extern bool g_save_vulkan_pipeline_cache;
+extern std::string g_vulkan_cache_path;
 #endif
 
 } // namespace ps2::renderer::gpu::detail

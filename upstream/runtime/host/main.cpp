@@ -94,7 +94,6 @@ static int run_game(int argc, char **argv) {
     const auto &data_dir = launch.data_dir;
     const auto &load_path = launch.load_path;
     const bool window = launch.window;
-    ps2::g_options.user_data_dir = ps2::os::utf8(data_dir);
     ps2::g_options.game_data_dir = ps2::os::utf8(install_dir);
     // stderr can be redirected twice during startup (GUI and log copy).
     // Keep the entry timestamp, but emit it into the same log as Present.

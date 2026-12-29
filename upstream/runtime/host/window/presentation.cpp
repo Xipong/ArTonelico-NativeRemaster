@@ -108,7 +108,6 @@ struct WindowDisplay : ScheduledDisplay {
         ps2::wake_render_thread();
         if (tracing)
             ps2::tail_trace::event("ee-vblank", frame.source, 0, 0, frame.timing.begin, frame.timing.end);
-        ps2::hitch_history::observe(ps2::hitch_history::Counter::ee, frame.source);
     }
 
     void start(bool want_native_snapshot) {
@@ -151,7 +150,6 @@ struct WindowDisplay : ScheduledDisplay {
 
     void report() {
         if (ps2::tail_trace::defer_slow_steps()) ps2::tail_trace::slow_journal().finish(stderr);
-        ps2::hitch_history::write(stderr);
         host_presentation::finish_source_ack_route();
 #ifdef _WIN32
         LARGE_INTEGER input_frequency{};

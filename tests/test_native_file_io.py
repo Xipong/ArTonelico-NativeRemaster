@@ -10,6 +10,7 @@ import pytest
 from native_fixture_build import NativeProgram, ROOT, SECTIONS, WARNINGS, run_native
 
 RUNTIME = ROOT / 'upstream/runtime/runtime'
+CORE_IOP = RUNTIME.parent / 'core/runtime/src/iop'
 sys.path.insert(0, str(ROOT / 'tools'))
 import at1_iso_root as game_data
 from aot_stage import verify_retail_callers, verify_retired_range
@@ -31,7 +32,7 @@ def test_retail_has_no_callers_for_loading_another_ee_program():
 @pytest.fixture(scope='module')
 def executable(tmp_path_factory):
     return compile_fixture(tmp_path_factory, 'native-file-io', 'native_file_io_cpu.cpp',
-                           [RUNTIME / 'src/iop/io.cpp', RUNTIME / 'src/iop/cdvd.cpp'])
+                           [CORE_IOP / 'io.cpp', CORE_IOP / 'cdvd.cpp'])
 
 @pytest.fixture(scope='module')
 def iopheap_executable(tmp_path_factory):
@@ -39,7 +40,7 @@ def iopheap_executable(tmp_path_factory):
     # executes its method-3 body. libs.cpp supplies the real put_ram owner;
     # linker GC removes uncalled scheduler/HLE functions, not a mocked copy.
     return compile_fixture(tmp_path_factory, 'native-iopheap', 'native_iopheap_cpu.cpp',
-                           [RUNTIME / 'src/iop/io.cpp', RUNTIME / 'src/iop/libs.cpp'])
+                           [CORE_IOP / 'io.cpp', CORE_IOP / 'libs.cpp'])
 
 
 def compile_fixture(tmp_path_factory, name, source, extra_sources, extra_flags=()):

@@ -2,7 +2,7 @@
 #include "iop_bounds.hpp"
 
 int main() {
-    return run_bounds(iop_fixture::Exports::installed, [] {
+    return run_bounds([] {
         std::vector<std::uint8_t> tail(sector + 3, 0x5E);
         std::memcpy(tail.data() + sector - 1, "abcd", 4);
         installed_disc_fixture::open(tail);

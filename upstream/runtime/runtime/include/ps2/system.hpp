@@ -1,5 +1,6 @@
 #pragma once
 #include "ps2/machine.hpp"
+#include "ps2/sio2_ports.hpp"
 #include "ps2/scene_presentation.hpp"
 #include "at1_input_events.hpp"
 
@@ -7,7 +8,6 @@ namespace ps2 {
 
 struct Options : MachineOptions {
     std::string game_data_dir;
-    std::string user_data_dir = ".";
 };
 
 bool advance_cadence_wait(Cpu &c);
@@ -35,14 +35,12 @@ bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
 // frame. The original controller adapter projects it once per simulation tick.
 void submit_native_input(::at1::input::Event event);
 void revoke_native_input(::at1::input::Source source, int port);
-void reset_native_input();
 ::at1::input::Frame native_input_frame();
 // Take the keyboard-only movie intent from the current simulation tick.
 bool take_native_movie_skip();
 bool native_input_replaying();
 void set_pad_buttons(std::uint16_t pressed, int pad = 0);
-void set_pad_axis(int axis, std::uint8_t value, int pad = 0);
-void set_pad_pressure(int button, std::uint8_t value, int pad = 0);
-void set_pad_connected(int pad, bool connected);
+// Analog sample and physical connection only. Buttons belong to the ordered timeline.
+void publish_pad(int port, const PadSample &sample);
 
 } // namespace ps2

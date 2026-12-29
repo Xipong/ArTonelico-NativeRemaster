@@ -14,7 +14,7 @@ int main() {
         auto keys=keymap::defaults();
         std::vector<int> changed;std::string message;
         assert(keymap::assign_input(keys,keymap::Triangle,input,changed,message));
-        const auto saved=at1_host_input::edited_file_text(keymap::default_file_text(),keys,changed);
+        const auto saved=keymap::edited_file_text(keymap::default_file_text(),keys,changed);
         auto loaded=keymap::defaults();std::vector<std::string> problems;
         keymap::parse(saved,loaded,problems);
         assert(problems.empty()&&loaded.inputs[keymap::Triangle]==std::vector<int>{input});

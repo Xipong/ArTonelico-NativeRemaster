@@ -46,7 +46,7 @@ void verify_suspended_present() {
     g_present_inflight=true;
     // Suspension already consumed the source token while WSI was blocked.
     g_inflight_present_source=0;
-    acknowledge_present(receipt,true,{
+    acknowledge_present(receipt,{
         .status=At1VkStatus_Success,
         .returned=SurfaceWorker::Clock::now(),
         .retired=true,

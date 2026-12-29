@@ -31,7 +31,7 @@ std::uint64_t now() {return clock_cycles;}
 bool preempt(Cpu&) {if(yield_all){++yield_count;return true;}return false;}
 void breakpoint(Cpu&,unsigned pc) {std::fprintf(stderr,"breakpoint %x\n",pc);throw std::runtime_error("strip source breakpoint");}
 }
-#include "animated_strip_cop.inc"
+#include "../../fixtures/ee_cop2.hpp"
 namespace {
 #include "animated_strip_oracle.inc"
 void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {

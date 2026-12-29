@@ -33,38 +33,23 @@ const char *action_comment(int action) {
 
 namespace keymap {
 bool is_reserved(int input) {
-    return input == SDL_SCANCODE_ESCAPE || input == SDL_SCANCODE_F2 || input == SDL_SCANCODE_F5 || input == SDL_SCANCODE_F8 || input == SDL_SCANCODE_F9 || input == SDL_SCANCODE_F11;
+    return shortcut(input) != Shortcut::none || input == SDL_SCANCODE_ESCAPE;
 }
 
 Config defaults() {
     Config c;
-    c.inputs[DpadUp] = {SDL_SCANCODE_UP};
-    c.inputs[DpadDown] = {SDL_SCANCODE_DOWN};
-    c.inputs[DpadLeft] = {SDL_SCANCODE_LEFT};
-    c.inputs[DpadRight] = {SDL_SCANCODE_RIGHT};
+    bind_common_inputs(c);
     c.inputs[LeftUp] = {SDL_SCANCODE_W};
     c.inputs[LeftDown] = {SDL_SCANCODE_S};
-    c.inputs[LeftLeft] = {SDL_SCANCODE_A};
-    c.inputs[LeftRight] = {SDL_SCANCODE_D};
-    c.inputs[RightUp] = {SDL_SCANCODE_I};
-    c.inputs[RightDown] = {SDL_SCANCODE_K};
-    c.inputs[RightLeft] = {SDL_SCANCODE_J};
-    c.inputs[RightRight] = {SDL_SCANCODE_L};
     c.inputs[Cross] = {SDL_SCANCODE_LCTRL, SDL_SCANCODE_RCTRL, SDL_SCANCODE_BACKSPACE};
     c.inputs[Circle] = {SDL_SCANCODE_RETURN, SDL_SCANCODE_KP_ENTER, SDL_SCANCODE_SPACE, SDL_SCANCODE_E, kMouseMiddle};
     // Pointer activation belongs to the native UI. An unsupported widget must
     // not send an unrelated Square/Triangle action under the cursor.
     c.inputs[Square] = {SDL_SCANCODE_Z};
     c.inputs[Triangle] = {SDL_SCANCODE_TAB, SDL_SCANCODE_T};
-    c.inputs[L1] = {SDL_SCANCODE_LSHIFT, kMouseX2};
-    c.inputs[R1] = {SDL_SCANCODE_F};
-    c.inputs[L2] = {SDL_SCANCODE_Q};
     c.inputs[R2] = {SDL_SCANCODE_M};
-    c.inputs[L3] = {SDL_SCANCODE_X};
     c.inputs[R3] = {SDL_SCANCODE_C};
-    c.inputs[Start] = {SDL_SCANCODE_P};
     c.inputs[Select] = {SDL_SCANCODE_F3};
-    c.inputs[Help] = {};
     return c;
 }
 

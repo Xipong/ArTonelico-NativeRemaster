@@ -16,7 +16,7 @@ payload = base.payload
 @pytest.fixture(scope='module')
 def executable(tmp_path_factory):
     return base.compile_fixture(tmp_path_factory, 'native-fileio-spans', 'native_fileio_spans_cpu.cpp',
-                                [base.RUNTIME / 'src/iop/io.cpp'])
+                                [base.CORE_IOP / 'io.cpp'])
 
 
 @pytest.mark.parametrize('mode', ['native', 'truncated', 'clipped',

@@ -100,23 +100,17 @@ add_library(ps2runtime STATIC
     "${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.cpp"
     runtime/src/disc.cpp
     runtime/src/vif.cpp
-    runtime/src/vu_micro.cpp
     runtime/src/render/renderer.cpp
     runtime/src/render/authored_effect_ingress.cpp
     runtime/src/render/battle_particle_ingress.cpp
     runtime/src/graphics_sync.cpp
     runtime/src/render/queue.cpp
-    runtime/src/iop/libs.cpp
     runtime/src/iop/native_adx.cpp
     runtime/src/iop/at1_mono_audio.cpp
     runtime/src/iop/at1_ezmidi_bank.cpp
     runtime/src/iop/at1_sequence_player.cpp
     runtime/src/iop/at1_sequence_source.cpp
-    runtime/src/iop/at1_sound_control.cpp
-    runtime/src/iop/io.cpp
-    runtime/src/iop/cdvd.cpp
-    runtime/src/iop/sif.cpp
-    runtime/src/iop/cdvdfsv.cpp)
+    runtime/src/iop/at1_sound_control.cpp)
 # Common compile contract for the runtime and its renderer object groups.
 function(at1_runtime_compile target)
     target_compile_definitions(${target} PUBLIC AT1_LINKED_RAM)

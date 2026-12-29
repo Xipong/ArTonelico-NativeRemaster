@@ -21,6 +21,7 @@ class HostInputLifecycle(unittest.TestCase):
             self.skipTest("C++20 compiler unavailable")
         flags, libs = sdl_flags()
         window = (ROOT / "upstream/runtime/host/window/input.cpp").read_text()
+        cycle = (ROOT / "upstream/runtime/core/host/window/input_cycle.inl").read_text()
         owners = ROOT / "upstream/runtime/host/window"
         settings = (owners / "settings.cpp").read_text()
         bindings = (owners / "bindings.cpp").read_text()
@@ -39,12 +40,12 @@ class HostInputLifecycle(unittest.TestCase):
             "POLL_PORT": source_function(window, "void poll_port(").replace("void poll_port(", "void poll_port_production("),
             "ACTION_DRAIN": source_function(window, "void drain_native_actions() {"),
         }
-        start = window.index("        g_cursor.event(e,")
-        parts["EVENT_ROUTING"] = window[window.index("\n", start)+1:window.index("        if (menu_owned)", start)]
-        start = window.index("        if (e.type == SDL_CONTROLLERAXISMOTION)", start)
-        parts["MOTION_ROUTING"] = window[start:window.index("        drain_native_actions();", start)]
-        start = window.index("        host_input::device_event(e,")
-        parts["HOTPLUG_ROUTING"] = window[start:window.index(";", start)+1]
+        start = window.index("    g_cursor.event(e,")
+        parts["EVENT_ROUTING"] = window[window.index("\n", start)+1:window.index("    if (menu_owned)", start)]
+        start = window.index("    if (e.type == SDL_CONTROLLERAXISMOTION)", start)
+        parts["MOTION_ROUTING"] = window[start:window.index("    drain_native_actions();", start)]
+        start = cycle.index("        host_input::device_event(e,")
+        parts["HOTPLUG_ROUTING"] = cycle[start:cycle.index(";", start)+1]
         for name, source in parts.items():
             fixture = fixture.replace("/*" + name + "*/", source)
         with tempfile.TemporaryDirectory() as directory:

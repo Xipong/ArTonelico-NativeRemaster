@@ -1,13 +1,20 @@
-#include "iop/cdvd_media.inl"
-#include "iop/cdvd_read_ahead.hpp"
+#pragma once
+
+#include "iop/cdvd_installed.hpp"
+#include "at1_movie_read_source.hpp"
 #include "../at1_io_tail.hpp"
 #include "load_stats.hpp"
 #include "ps2/at1_hitch_history.hpp"
 
-namespace ps2::iop::kernel {
-namespace {
+namespace ps2::iop::kernel::cdvd {
 
-struct InstalledMedia {
+struct DiscHooks {
+    static constexpr auto claim = at1_movie_read_source::claim;
+    static constexpr auto owner = at1_movie_read_source::owner;
+    static constexpr auto source = at1_movie_read_source::source;
+    static constexpr auto canceled = at1_movie_read_source::canceled;
+    static constexpr auto finish = at1_movie_read_source::finish;
+
     using Source = disc::NativeRead;
     static constexpr auto sector_bytes = disc::kSector;
     static Source prepare(std::uint32_t lsn, std::uint32_t count) { return disc::prepare_sector_read(lsn, count); }
@@ -28,7 +35,6 @@ struct InstalledMedia {
     }
 };
 
-}
-}
+using Media = Installed<DiscHooks>;
 
-#include "iop/cdvd_installed.inl"
+} // namespace ps2::iop::kernel::cdvd

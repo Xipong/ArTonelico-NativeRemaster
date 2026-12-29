@@ -1,6 +1,6 @@
 # Память и строки: границы EE и IOP
 
-Сначала определите исполнителя. `native/at1_native_memory.cpp` и [`at1_native_strings.cpp`](../../native/at1_native_strings.cpp) обслуживают **проверенные циклы JP EE AOT**. [IOP `libs.cpp`](../../upstream/runtime/runtime/src/iop/libs.cpp) напротив вызывает [`native_memory.hpp`](../../upstream/runtime/core/runtime/src/iop/native_memory.hpp) из зарегистрированных сервисов `sysclib`. Перенос алгоритма на host не меняет вызывающую конвенцию, очереди/устройства, бюджет инструкций или формат state.
+Сначала определите исполнителя. `native/at1_native_memory.cpp` и [`at1_native_strings.cpp`](../../native/at1_native_strings.cpp) обслуживают **проверенные циклы JP EE AOT**. [IOP `libs.cpp`](../../upstream/runtime/core/runtime/src/iop/libs.cpp) напротив вызывает [`native_memory.hpp`](../../upstream/runtime/core/runtime/src/iop/native_memory.hpp) из зарегистрированных сервисов `sysclib`. Перенос алгоритма на host не меняет вызывающую конвенцию, очереди/устройства, бюджет инструкций или формат state.
 
 ## EE: сохранять исходную границу возврата
 

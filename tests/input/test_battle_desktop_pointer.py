@@ -976,17 +976,21 @@ def test_sdl_battle_desktop(battle_desktop):
 
 def sdl_host_fixture():
     window = (RUNTIME/'host/window/input.cpp').read_text()
-    def section(start, stop, after=0):
-        lo = window.index(start, after)
-        return window[lo:window.index(stop, lo)]
-    poll = window.index('void poll() {')
+    cycle = (RUNTIME/'core/host/window/input_cycle.inl').read_text()
+    def section(source, start, stop, after=0):
+        lo = source.index(start, after)
+        return source[lo:source.index(stop, lo)]
+    poll = cycle.index('void poll() {')
+    route = window.index('static bool route_input(')
     fixture = (ROOT/'tests/input/battle_sdl_host.cpp').read_text()
     routes = {
-        'REVOKE': section('void revoke_gameplay_actions() {', 'at1_host_input::PortGate g_port_gate'),
+        'REVOKE': section(window, 'void revoke_gameplay_actions() {', 'at1_host_input::PortGate g_port_gate'),
         'DRAIN': source_function(window, 'void drain_native_actions() {'),
-        'DEQUEUE': section('#ifdef _WIN32', '        window_stage("handling a window event")', poll),
-        'WINDOW': section('        if ((desktop_input::desktop_event(e)', '        if (e.type == SDL_QUIT)', poll),
-        'ROUTE': section('        const bool menu_owned = system_controls_event(e)', '        if (e.type == SDL_CONTROLLERAXISMOTION)', poll),
+        'TRACE': section(window, '#ifdef _WIN32\nstatic void trace_input(', 'static bool route_input('),
+        'DEQUEUE': section(cycle, '#ifdef _WIN32', '        window_stage("handling a window event")', poll),
+        'ADMIT': section(cycle, '        if ((desktop_input::desktop_event(e)', '        if (e.type == SDL_QUIT)', poll),
+        'WINDOW': section(window, '#ifdef _WIN32', '    const auto cursor_pad =', route),
+        'ROUTE': section(window, '    const bool menu_owned = system_controls_event(e)', '    if (e.type == SDL_CONTROLLERAXISMOTION)', route),
     }
     for marker, code in routes.items():
         token = '/* '+marker+' */'

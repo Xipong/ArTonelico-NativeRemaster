@@ -28,6 +28,13 @@ void log_window_audio_event(const SDL_WindowEvent &) {}
 bool system_controls_event(const SDL_Event &) { return false; }
 /* REVOKE */
 /* DRAIN */
+/* TRACE */
+bool route_battle_input(const SDL_Event &e, bool wide) {
+/* WINDOW */
+/* ROUTE */
+    drain_native_actions();
+    return true;
+}
 void bind_sdl_battle(SDL_Window *window) {
     g_desktop.bind(window);
     g_keys.inputs[keymap::Square].push_back(keymap::kMouseLeft); // try to catch leakage even with a configured LMB binding
@@ -37,9 +44,8 @@ void poll_sdl_battle() {
     SDL_Event e{};
     while (SDL_PollEvent(&e)) {
 /* DEQUEUE */
-/* WINDOW */
-/* ROUTE */
-        drain_native_actions();
+/* ADMIT */
+        route_battle_input(e, ps2::g_options.widescreen);
     }
 }
 void queue_sdl_window(SDL_Window *window, Uint8 kind) {

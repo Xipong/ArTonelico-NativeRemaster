@@ -19,7 +19,7 @@ def test_guest_ram_backing_only_at_owner():
         "upstream/runtime/core/runtime/include/ps2/watched_ram.hpp",
         "upstream/runtime/core/runtime/src/ee/memory.cpp",
     }
-    iop = {"cpu_memory.hpp", "cpu.cpp", "hw.cpp", "kernel.cpp", "library_services.inl", "spu2.cpp"}
+    iop = {"cpu_memory.hpp", "cpu.cpp", "hw.cpp", "kernel.cpp", "libs.cpp", "spu2.cpp"}
     unexpected = []
     for root in ("native", "upstream/runtime/runtime", "upstream/runtime/host", "upstream/runtime/core/runtime"):
         for path in (ROOT / root).rglob("*"):

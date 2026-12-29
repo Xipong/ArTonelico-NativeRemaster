@@ -55,11 +55,12 @@ bool omit_sound_module(Cpu &c) {
 }
 
 void initialize_sound(Cpu &c) {
-    if (!sif::guest_server_ready(0x90000200u)) {
+    constexpr std::uint32_t sound_service = 0x90000200u;
+    if (!sif::guest_server_ready(sound_service)) {
         // CRI registers its guest endpoint after ColdInit and its SPU setup.
         // The module-load reply alone does not establish that order.
         c.pc = 0x143800;
-        kernel::wait_for_game_audio(c, kernel::GameAudioEvent::cinematic_device_ready);
+        kernel::wait_for_sif_server(c, sound_service);
         return;
     }
     iop::spu2::configure_game_mixer(reverb_work_available());
@@ -76,7 +77,7 @@ void clear_reverb_work(Cpu &c) {
 void await_voice_transfers(Cpu &c) {
     if (!voice_transfer_ready(0) || !voice_transfer_ready(1)) {
         c.pc = 0x143a1c;
-        kernel::wait_for_game_audio(c, kernel::GameAudioEvent::voice_transfer_complete);
+        kernel::wait_for_voice_transfer(c);
         return;
     }
     c.pc = c.r[31].w[0];

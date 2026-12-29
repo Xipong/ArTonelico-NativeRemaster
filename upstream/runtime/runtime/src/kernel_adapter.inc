@@ -495,9 +495,6 @@ void validate_dynamic_blends() {
     }
 }
 
-void wait_for_game_audio(Cpu &c, GameAudioEvent event) { wait_for_device(c, static_cast<unsigned>(event)); }
-void wake_game_audio(GameAudioEvent event) { wake_device(static_cast<unsigned>(event)); }
-
 namespace adapter {
 inline void before_reset() {
     if (g_battle_call) throw std::runtime_error("AT1 battle setter incomplete; cold restart required");
@@ -562,11 +559,5 @@ inline bool intercept_syscall(Cpu &c, std::uint32_t pc) {
 // SLPS-25604 reads the Japanese console profile. PLAYER chooses translated
 // resources separately, without changing the boot program's OSD language.
 inline unsigned language() { return 0; }
-inline void checkpoint(state::Stream &s, VSyncFlag &vsync, auto &osd, auto &argc, auto &argv) {
-    // The checkpoint format has no pending SetVSyncFlag slot.
-    if (s.saving() && vsync.flag) throw CheckpointBusy("the EE has a pending VSync flag");
-    if (s.loading()) vsync = {};
-    s.fields(osd, argc, argv);
-}
 }
 } // namespace ps2::kernel

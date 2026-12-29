@@ -3,16 +3,12 @@
 #include "ps2/generated.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <array>
 #include <cstdint>
 #include <span>
 
 namespace ps2::at1_native_controller {
 namespace {
-
-std::array<Sample, 2> ports{Sample{.connected = true}, Sample{}};
-std::array<std::atomic<std::uint16_t>, 2> motors{};
 
 // This is the game's controller record, read by the authored input math and
 // the alternate movie input loop. The former device handle is a registration
@@ -43,30 +39,6 @@ void reset_report() {
     drive_motors(0, false, 0);
 }
 
-}
-
-void publish(unsigned port, const Sample &value) {
-    ports[port] = value;
-    if (!value.connected) motors[port].store(0, std::memory_order_relaxed);
-}
-
-const Sample &sample(unsigned port) { return ports[port]; }
-
-void neutralize_ports() {
-    for (unsigned port = 0; port < ports.size(); ++port) {
-        ports[port] = Sample{.connected = ports[port].connected};
-        motors[port].store(0, std::memory_order_relaxed);
-    }
-}
-
-bool drive_motors(unsigned port, bool small, std::uint8_t large) {
-    if (port >= ports.size() || !ports[port].connected) return false;
-    motors[port].store(static_cast<std::uint16_t>(small | (large << 8)), std::memory_order_relaxed);
-    return true;
-}
-
-std::uint16_t rumble(unsigned port) {
-    return port < motors.size() ? motors[port].load(std::memory_order_relaxed) : 0;
 }
 
 void open(Cpu &cpu) {

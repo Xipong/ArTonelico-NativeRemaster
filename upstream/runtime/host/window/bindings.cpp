@@ -20,8 +20,6 @@ void publish_key_bindings() {
     if (showing_bindings) g_notice_text = kStartNotice;
 }
 
-static void refresh_binding_cursor() { refresh_cursor(); }
-
 }  // namespace host_window
 
 #include "window/binding_store.inl"
@@ -43,7 +41,7 @@ bool write_key_lines(const std::vector<int> &actions) {
     publish_key_bindings();
     const bool saved = rewrite_keys_file(
         [&](const std::string &text) {
-            return at1_host_input::edited_file_text(text, g_keys, g_pending_key_lines);
+            return keymap::edited_file_text(text, g_keys, g_pending_key_lines);
         },
         "new keys");
     if (saved) g_pending_key_lines.clear();

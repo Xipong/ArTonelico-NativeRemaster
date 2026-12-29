@@ -3,6 +3,7 @@
 #include "../fixtures/ram_probe.hpp"
 #include "iop/io.hpp"
 #include "iop/kernel.hpp"
+#include "iop/cdvd_media.hpp"
 #include "iop/read_publication.hpp"
 #include "iop/sif.hpp"
 #include "ps2/disc.hpp"
@@ -190,6 +191,7 @@ std::uint32_t kernel::def(const std::string &lib, std::uint32_t index, const cha
 }
 namespace kernel {
 bool g_trace_hle = false;
+void register_hle_library(const std::string &, std::uint32_t) {}
 std::uint64_t now() { return fixture::clock; }
 std::uint64_t usec_to_cycles(std::uint64_t us) { return us; }
 void register_job(std::uint32_t kind, JobHandler handler) { fixture::jobs[kind] = handler; }
@@ -500,9 +502,9 @@ void host_overlap(bool remount, std::string_view route) {
               "even a clipped EE publication waits for the original job");
         if (mode==0) {
             auto unrelated=edge.job;++unrelated.c;
-            check(!k::await_disc_read(unrelated),"a different destination cannot steal the worker result");
+            check(!k::cdvd::Media::ahead.take(unrelated),"a different destination cannot steal the worker result");
             unrelated=edge.job;unrelated.kind=unrelated.kind==k::kJobCdRead?k::kJobFsvRead:k::kJobCdRead;
-            check(!k::await_disc_read(unrelated),"a different job kind cannot steal the worker result");
+            check(!k::cdvd::Media::ahead.take(unrelated),"a different job kind cannot steal the worker result");
         }
         if (mode==2 && remount) ++a.mount;
         if (mode==2 && !remount) {

@@ -162,29 +162,45 @@ void video_interrupts() {
     graphics_sync::vblank();
     const auto raised=hw::read64(0x12001000);
     assert((raised&8u) && ((initial^raised)&0x2000u) && (hw::read32(0x1000f000)&1u));
+    hw::write32(0x10003010, 1);
+    graphics_sync::set_path3_masked(true);
+    assert(hw::read32(0x10003020) == 3);
+    hw::write32(0x10003000, 1);
+    assert(hw::read32(0x10003020) == 0);
+    assert(hw::read64(0x12001000) == raised && hw::read64(0x12001010) == 0);
+    assert(renderer::surface_resets == 0);
     state::Writer checkpoint;graphics_sync::state(checkpoint);
     hw::write64(0x12001000,8);assert(!(hw::read64(0x12001000)&8u));
     graphics_sync::vblank();
     state::Reader restore(checkpoint.out.data(),checkpoint.out.size());graphics_sync::state(restore);
     assert(hw::read64(0x12001000)==raised);
     hw::write64(0x12001000,0x200);assert(renderer::surface_resets==1);
-    assert((hw::read64(0x12001000)&~0x2000ull)==0x551b4000ull);
+    assert(hw::read64(0x12001000) == (0x551b4000ull | (raised & 0x2000u)));
+    assert(hw::read64(0x12001010) == 0);
 }
 
 void interrupt_timeline() {
     hw::reset();
     constexpr unsigned stat = 0x1000f000;
+    constexpr unsigned both = (1u << 4) | (1u << 6);
+    hw::write32(hw::kIntcMask, both);
     hw::intc_raise(4);
+    hw::intc_raise(6);
+    hw::intc_ack(6);
+    assert(hw::intc_pending() == (1u << 4) && hw::read32(stat) == both);
     state::Writer checkpoint;
     hw::state(checkpoint);
-    hw::write32(stat, 1u << 4);
+    hw::write32(stat, both);
     hw::intc_raise(5);
     hw::intc_ack(5);
     assert(hw::read32(stat) == (1u << 5));
     state::Reader restore(checkpoint.out.data(), checkpoint.out.size());
     hw::state(restore);
     restore.require_end();
+    assert(hw::intc_pending() == (1u << 4) && hw::read32(stat) == both);
     hw::intc_ack(4);
+    assert(hw::intc_pending() == 0 && hw::read32(stat) == both);
+    hw::write32(stat, 1u << 6);
     assert(hw::read32(stat) == (1u << 4));
     hw::write32(stat, 1u << 4);
     assert(hw::read32(stat) == 0);

@@ -24,7 +24,9 @@ inline void read_image(std::uint8_t *, std::uint32_t) { reject_image_read(); }
 inline void write_fifo(const std::uint8_t *) {
     graphics_sync::retired_transfer(graphics_sync::Port::fifo, 1);
 }
-inline std::function<void()> graphics_event(int) { return {}; }
+inline std::function<void()> graphics_event() {
+    throw std::runtime_error("Checkpoint requires a graphics FINISH event without a packet device");
+}
 
 inline void read_dma_image(auto) { reject_image_read(); }
 inline void send_gif(std::uint32_t qwc, auto) {
