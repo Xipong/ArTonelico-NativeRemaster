@@ -925,7 +925,14 @@ jobs:
       - name: Verify retained prepared World runs and failure recovery
         if: matrix.group == 'prepared'
         env: *prepared-world-env
-        run: *prepared-world-run
+        run: |
+          # This independently scheduled public runner has four CPUs; build
+          # all exact source-bound objects in parallel, not from a cache.
+          python -B tests/rendering/presentation/build_native_recording_bench.py \
+            --objects "$RUNNER_TEMP/at1-prepared-vertices/objects" \
+            --output "$RUNNER_TEMP/at1-prepared-vertices" \
+            --build-jobs 4 --workload prepared-vertices --build-timings
+          "$RUNNER_TEMP/at1-prepared-vertices/recording-bench"
       - name: Report fixture compilation cache
         if: always() && env.NATIVE_CI_CCACHE != ''
         run: |

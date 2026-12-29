@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import mkdtemp
+from time import perf_counter
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tests'))
@@ -42,7 +43,8 @@ def stage_fixture(root, fixture_root, directory):
     return staged
 
 
-def build_benchmark(root, fixture_root, objects, output, compiler, headers, library, jobs, workload='field'):
+def build_benchmark(root, fixture_root, objects, output, compiler, headers, library, jobs, workload='field', *, timing=None):
+    started = perf_counter()
     objects.mkdir(parents=True, exist_ok=True)
     output.mkdir(parents=True, exist_ok=True)
     directory = Path(mkdtemp(prefix='recording-bench-', dir=objects))
@@ -70,16 +72,29 @@ def build_benchmark(root, fixture_root, objects, output, compiler, headers, libr
                                      root / 'native', fixture_root / 'tests', engine / 'include', headers, *core_includes(root))]]
     if workload == 'dense':
         flags.append('-DAT1_NATIVE_PC_ONLY')
+    if timing:
+        timing('stage-and-inventory', perf_counter() - started)
+    started = perf_counter()
     compiled = compile_objects(sources, compiler, flags, directory, jobs=jobs,
-                               compile_timeout=300, dependencies=True)
+                               compile_timeout=300, dependencies=True,
+                               **({'timing': timing} if timing else {}))
+    if timing:
+        timing('compile-total', perf_counter() - started)
+    started = perf_counter()
     # The fixture owns its call observers. Derive link wrapping from its actual
     # object so its observer set stays exact for the selected source revision.
     undefined = subprocess.check_output(['nm', '-u', compiled[0]], text=True)
     observers = sorted(set(re.findall(r'\b__real_(at1Vk\w+)\b', undefined)))
+    if timing:
+        timing('resolve-observers', perf_counter() - started)
     binary = output / 'recording-bench'
+    started = perf_counter()
     subprocess.run([*compiler, *compiled, '-Wl,--gc-sections',
                     *['-Wl,--wrap=' + name for name in observers], '-pthread', library,
                     '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
+    if timing:
+        timing('link', perf_counter() - started)
+    started = perf_counter()
     rows = []
     for source, obj in zip(sources, compiled):
         depfile = obj.with_suffix('.d').read_text().replace('\\\n', '')
@@ -87,6 +102,8 @@ def build_benchmark(root, fixture_root, objects, output, compiler, headers, libr
                                for name in shlex.split(depfile.partition(':')[2])})
         rows.append(dict(source=str(source), source_sha256=sha(source), object=str(obj), object_sha256=sha(obj),
                          dependencies={str(path): sha(path) for path in dependencies}))
+    if timing:
+        timing('dependency-receipt', perf_counter() - started)
     return binary, flags, observers, rows
 
 
@@ -98,9 +115,15 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--compiler', default=os.environ.get('CXX', 'clang++'))
     parser.add_argument('--build-jobs', type=int, choices=range(1, 5), default=2)
+    parser.add_argument('--build-timings', action='store_true', help='report build phase and per-TU elapsed times')
     parser.add_argument('--workload', choices=('field', 'rigid', 'dense', 'prepared-vertices', 'publication-backlog'), default='field',
                         help='retained Field, rigid or dense World timing, or prepared vertex ownership oracle')
     args = parser.parse_args()
+    def report_timing(phase, elapsed):
+        print(f'RECORDING_BUILD_TIMING {phase} {elapsed:.3f}s', flush=True)
+
+    timing = report_timing if args.build_timings else None
+    started = perf_counter()
     root = args.source_root.resolve(strict=True)
     fixture_root = args.fixture_root.resolve(strict=True)
     sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT']).resolve(strict=True)
@@ -113,10 +136,14 @@ def main():
                      and 'target' not in p.relative_to(root).parts}
     if receipt['sources'] != crate_sources or receipt['fixture_libraries'].get(library.name) != sha(library):
         raise ValueError(f'{library} does not match the selected shader checkout {root}')
+    if timing:
+        timing('verify-sdk-receipt', perf_counter() - started)
     compiler = shlex.split(args.compiler)
     output = args.output.resolve()
     binary, flags, observers, compiled = build_benchmark(
-        root, fixture_root, args.objects.resolve(), output, compiler, sdk / 'include', library, args.build_jobs, args.workload)
+        root, fixture_root, args.objects.resolve(), output, compiler, sdk / 'include', library, args.build_jobs, args.workload,
+        timing=timing)
+    started = perf_counter()
     revision = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, text=True, capture_output=True)
     manifest = dict(head=revision.stdout.strip() if revision.returncode == 0 else None,
                     source_root=str(root), fixture_root=str(fixture_root),
@@ -125,6 +152,8 @@ def main():
                     compiler=subprocess.check_output([*compiler, '--version'], text=True),
                     compiled=compiled, shader_sources=crate_sources, native_observers=observers, flags=flags)
     (output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+    if timing:
+        timing('manifest', perf_counter() - started)
     print(binary, flush=True)
 
 

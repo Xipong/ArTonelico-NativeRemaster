@@ -94,9 +94,10 @@ class OrdinaryCiSelection(unittest.TestCase):
     def test_each_gpu_group_selects_its_own_oracle(self):
         gpu = self.job("native-gpu-smoke-shards")
         expected = {"ordering": "ci_renderer_smoke.sh", "motion": "run_native_motion_prefix_vulkan.py",
-                    "effects": "test_native_rgb_surface_vulkan.py", "prepared": "*prepared-world-run",
+                    "effects": "test_native_rgb_surface_vulkan.py", "prepared": "--build-jobs 4 --workload prepared-vertices",
                     "field": "run_native_hw_z_vulkan.py --field", "qmap": "run_qmap_apron_vulkan.py"}
         self.assertIn("group: [" + ", ".join(expected) + "]", gpu)
+        self.assertIn("--build-jobs 2 --workload prepared-vertices", self.job("native-gpu-shards"))
         for group, command in expected.items():
             body = gpu.split("if: matrix.group == '" + group + "'", 1)[1].split("\n      - name:", 1)[0]
             self.assertIn(command, body)
