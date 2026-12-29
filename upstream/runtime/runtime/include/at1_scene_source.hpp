@@ -4,6 +4,7 @@
 // Every matrix is column-major in the game's world/camera/GS units. These
 // fields never contain pointers or positions reconstructed from screen XY.
 #include "ps2/visual_time.hpp"
+#include "ps2/primitive_topology.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -94,7 +95,7 @@ inline bool valid(const Qmap &q,const Camera *sample=nullptr) noexcept {
 // source frames. Draws share this immutable allocation; only an actual source
 // mutation produces a new revision. The render owner keeps the corresponding
 // GPU buffer for the same lifetime, including interpolated presentations.
-enum class WorldTopology : std::uint32_t { points=0, lines=1, line_strip=2, triangles=3, strip=4, fan=5, rectangle=6 };
+using WorldTopology=ps2::mesh::Topology;
 enum class WorldSpace : std::uint32_t { billboard, world, particle };
 enum class PanoramaEdge : std::uint8_t { none, left, right };
 inline constexpr unsigned world_vertex_capacity=16;
@@ -502,15 +503,7 @@ inline bool valid_lease(const WorldGeometry &geometry) noexcept {
     if(!geometry.revision || !geometry.count || geometry.count>geometry.vertex_extent() ||
        geometry.count>(1u<<20) || geometry.guard_count>2 ||
        (geometry.normal_plan && geometry.normal_plan->group_size(geometry.normal_group)<geometry.count))return false;
-    switch(geometry.topology) {
-    case WorldTopology::points: return true;
-    case WorldTopology::lines: return geometry.count>=2 && geometry.count%2==0;
-    case WorldTopology::line_strip: return geometry.count>=2;
-    case WorldTopology::triangles: return geometry.count>=3 && geometry.count%3==0;
-    case WorldTopology::strip: case WorldTopology::fan: return geometry.count>=3;
-    case WorldTopology::rectangle: return geometry.count>=2 && geometry.count%2==0;
-    default:return false;
-    }
+    return ps2::mesh::primitive_count(geometry.topology,geometry.count)!=0;
 }
 // Full vertex validation belongs to creation and dirty replacement only.
 // Ordered frame publication validates the immutable lease without reading it.

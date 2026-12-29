@@ -98,14 +98,14 @@ inline void texture_s(Cpu &c) {
 // The source rotation helper approximates sine with its authored polynomial
 // and obtains the other component by sqrt(1-s*s). Keep that evaluation and
 // EE angle arithmetic; host sin/cos would change clipped/sorted endpoints.
-inline effect_math::Mat rotation(Cpu &c,unsigned axis) {
+inline vu_math::Mat rotation(Cpu &c,unsigned axis) {
     c.f[0]=0;fpu_compare(c,fp::key(c.f[12])<fp::key(c.f[0]));
     const bool negative=c.fcr31&kFpuCondition;
     c.f[0]=0x3fc90fdbu;
     c.f[12]=negative ? fp::ee::add(c.fcr31,c.f[0],c.f[12]) : fp::ee::sub(c.fcr31,c.f[0],c.f[12]);
     const auto angle=c.f[12],square=fp::mul(angle,angle);
-    auto terms=effect_math::scale(strip_math::vector(0x8c8940u),angle);
-    terms=effect_math::scale(terms,square);
+    auto terms=vu_math::scale(strip_math::vector(0x8c8940u),angle);
+    terms=vu_math::scale(terms,square);
     for(unsigned i=0;i<3;++i)terms[i]=fp::mul(terms[i],square);
     auto cosine=fp::add(fp::add(0,angle),terms[3]);
     for(unsigned i=0;i<2;++i)terms[i]=fp::mul(terms[i],square);
@@ -115,7 +115,7 @@ inline effect_math::Mat rotation(Cpu &c,unsigned axis) {
     cosine=fp::add(0,cosine);
     auto sine=fp::add(0,fp::sqrt(fp::sub(fp::kOne,fp::mul(cosine,cosine))));
     sine=negative ? fp::sub(0,sine) : fp::add(0,sine);
-    effect_math::Mat result{};
+    vu_math::Mat result{};
     for(unsigned i=0;i<4;++i)result[i][i]=fp::kOne;
     const auto a=(axis+1)%3,b=(axis+2)%3;
     result[a][a]=cosine;result[a][b]=sine;
@@ -124,7 +124,7 @@ inline effect_math::Mat rotation(Cpu &c,unsigned axis) {
 }
 inline void rotate(Cpu &c,unsigned axis) {
     const auto destination=c.r[4].w[0],source=c.r[5].w[0];
-    strip_math::store(destination,effect_math::multiply(rotation(c,axis),strip_math::matrix(source)));
+    strip_math::store(destination,vu_math::multiply(rotation(c,axis),strip_math::matrix(source)));
     set32(c.r[4],destination+64);set32(c.r[5],source+64);set32(c.r[7],0);
     c.budget-=axis==2?96:97;
 }
@@ -147,18 +147,18 @@ inline void bind_camera(Cpu &c) {
     const auto view=strip_math::matrix(0xc268b0u),projection=strip_math::matrix(0xc26870u);
     strip_math::store(frame(c,parent_at,64),parent);
     strip_math::store(frame(c,view_at,64),view);strip_math::store(frame(c,projection_at,64),projection);
-    strip_math::store(0xc26930u,effect_math::multiply(projection,effect_math::multiply(view,parent)));
+    strip_math::store(0xc26930u,vu_math::multiply(projection,vu_math::multiply(view,parent)));
     c.budget-=64;
 }
 inline void capture_projection(Cpu &c,unsigned left,unsigned right) {
-    strip_math::store(frame(c,projector_at,64),effect_math::multiply(strip_math::matrix(left),strip_math::matrix(right)));
+    strip_math::store(frame(c,projector_at,64),vu_math::multiply(strip_math::matrix(left),strip_math::matrix(right)));
     auto model=strip_math::matrix(frame(c,parent_at,64));
-    if(!ld32(c.r[30].w[0]+428))model=effect_math::multiply(model,strip_math::matrix(c.r[17].w[0]+256));
-    strip_math::store(frame(c,model_at,64),effect_math::multiply(model,strip_math::matrix(right)));
+    if(!ld32(c.r[30].w[0]+428))model=vu_math::multiply(model,strip_math::matrix(c.r[17].w[0]+256));
+    strip_math::store(frame(c,model_at,64),vu_math::multiply(model,strip_math::matrix(right)));
 }
 inline void color(Cpu &c,unsigned source) {
     const auto value=strip_math::vector(source);
-    effect_math::Vec converted;
+    vu_math::Vec converted;
     unsigned rgba{};
     for(unsigned i=0;i<4;++i) {
         converted[i]=fp::to_fixed(value[i],0);
@@ -169,13 +169,13 @@ inline void color(Cpu &c,unsigned source) {
 }
 inline unsigned projected(Cpu &c,unsigned source) {
     const auto point=strip_math::vector(source);
-    const auto value=effect_math::project(strip_math::matrix(frame(c,projector_at,64)),point);
+    const auto value=vu_math::project(strip_math::matrix(frame(c,projector_at,64)),point);
     auto converted=value.integer;
     converted[2]=fp::to_fixed(value.divided[2],4);
     // The global view/projection pair is common to the authored strip. Keep
     // the model transform in the world point so both local motion and object
     // placement can be sampled between ticks without interpolating matrices.
-    strip_math::store(frame(c,positions_at+32,16),effect_math::transform(strip_math::matrix(frame(c,model_at,64)),point));
+    strip_math::store(frame(c,positions_at+32,16),vu_math::transform(strip_math::matrix(frame(c,model_at,64)),point));
     if(retained(c))strip_math::store(c.r[22].w[0]+32,converted);
     else {
         const auto at=slot(c,2);
@@ -209,7 +209,7 @@ inline void clipped(Cpu &c,bool value) {
     if(retained(c)) {
         st32(address(c.r[22].w[0]+44,4),value?32768u:0u);
         auto &point=publication_cache().points[c.r[22].w[0]];
-        point.position=effect_math::to_float(strip_math::vector(frame(c,positions_at+32,16)));
+        point.position=vu_math::to_float(strip_math::vector(frame(c,positions_at+32,16)));
         point.view=std::bit_cast<scene_source::Matrix>(strip_math::matrix(frame(c,view_at,64)));
         point.projection=std::bit_cast<scene_source::Matrix>(strip_math::matrix(frame(c,projection_at,64)));
         point.endpoint=source_vertex(c.r[22].w[0]);point.object=c.r[17].w[0];point.side=c.r[18].w[0]&1u;
@@ -224,12 +224,12 @@ inline void clipped(Cpu &c,bool value) {
 // register transport and the unclamped color store/reload.
 inline void update(Cpu &c) {
     authenticate();const auto object=address(c.r[4].w[0],368),settings=address(ld32(object+356),80);
-    auto color=effect_math::add(strip_math::vector(object+192),strip_math::vector(settings+16));
+    auto color=vu_math::add(strip_math::vector(object+192),strip_math::vector(settings+16));
     c.f[1]=0;c.f[0]=ld32(0xa77fe8u);
     for(auto &lane:color)lane=fp::vu_min(fp::vu_max(lane,0),c.f[0]);
     strip_math::store(object+192,color);
-    strip_math::store(object+160,effect_math::add(strip_math::vector(object+160),strip_math::vector(object+176)));
-    strip_math::store(object+176,effect_math::add(strip_math::vector(object+176),strip_math::vector(settings+48)));
+    strip_math::store(object+160,vu_math::add(strip_math::vector(object+160),strip_math::vector(object+176)));
+    strip_math::store(object+176,vu_math::add(strip_math::vector(object+176),strip_math::vector(settings+48)));
     auto angle=std::uint16_t(ld16(object+332)+ld16(settings+4));
     c.budget-=41;
     if(std::int16_t(angle)<0){angle=std::uint16_t(angle+3600);c.budget-=2;}
@@ -274,8 +274,8 @@ inline void geometry(screen_source::Draw &draw,screen_source::EffectGeometry val
     static Product product;
     if(!product.ready || std::memcmp(product.view.data(),view.data(),sizeof view) ||
        std::memcmp(product.projection.data(),projection.data(),sizeof projection)) {
-        product={view,projection,std::bit_cast<scene_source::Matrix>(effect_math::multiply(
-            std::bit_cast<effect_math::Mat>(projection),std::bit_cast<effect_math::Mat>(view))),true};
+        product={view,projection,std::bit_cast<scene_source::Matrix>(vu_math::multiply(
+            std::bit_cast<vu_math::Mat>(projection),std::bit_cast<vu_math::Mat>(view))),true};
     }
     value.projector=product.combined;
     // Borrow only the explicitly owned global camera ABI used by 12CB38.
@@ -301,7 +301,7 @@ inline void complete(Cpu &c) {
         screen_source::EffectGeometry value;std::array<std::uint64_t,6> points{};
         for(unsigned i=0;i<3;++i) {
             draw.vertices[i]=read(c,indices[i]);
-            value.positions[i]=effect_math::to_float(strip_math::vector(frame(c,positions_at+16*indices[i],16)));
+            value.positions[i]=vu_math::to_float(strip_math::vector(frame(c,positions_at+16*indices[i],16)));
             const auto &id=ids[indices[i]];
             points[2*i]=id.lifetime;points[2*i+1]=(std::uint64_t(id.object)<<1)|id.side;
         }

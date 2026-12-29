@@ -163,31 +163,25 @@ void OverrideResolver::configure(const std::string &root, const std::string &loc
         const auto selected=at1::resource_selection::select_utf8(value);
         if (!selected.replaced()) return std::size_t(0);
         at1::resource_selection::verify(selected,at1::resource_selection::Shape::directory);
-        auto p=selected.path;
-        if (layer==OverrideLayer::user_hd && std::filesystem::is_directory(p/"replacements")) p/="replacements";
-        require(!std::filesystem::is_symlink(p),"replacement root must not be a symlink");
+        const auto p=layer==OverrideLayer::user_hd ? stream::user_root(selected.path) : selected.path;
         std::vector<OverrideSource> lane;
         std::filesystem::path bank;
         bool styles=false;
         const auto register_key=[&](const NormalizedName &name) {
             if (name.key.starts_with("asset-")) source_keys=true;
-            else compatible_keys[name.compatible_bits & (signature_count-1)]=true;
+            else compatible_keys.add(name);
         };
-        std::size_t files=0;
-        for (const auto &e:std::filesystem::recursive_directory_iterator(p)) {
-            require(++files<=100000 && !e.is_symlink(),"replacement root too large or contains symlinks");
-            if (!e.is_regular_file()) continue;
-            if (layer==OverrideLayer::localization && e.path()==p/"locale.at1dds") {
-                bank=e.path();
-                continue;
+        stream::visit_files(p,[&](const std::filesystem::path &path,const std::string &filename) {
+            if (layer==OverrideLayer::localization && path==p/"locale.at1dds") {
+                bank=path;
+                return;
             }
-            if (layer==OverrideLayer::localization && e.path().extension()==".at1style") styles=true;
-            const auto n=e.path().filename().u8string();
-            auto parsed=normalize_dds_name(std::string(n.begin(),n.end()));
-            if (parsed.key.empty()) continue;
+            if (layer==OverrideLayer::localization && path.extension()==".at1style") styles=true;
+            auto parsed=normalize_dds_name(filename);
+            if (parsed.key.empty()) return;
             register_key(parsed);
-            lane.push_back({e.path(),layer,std::move(parsed.key)});
-        }
+            lane.push_back({path,layer,std::move(parsed.key)});
+        });
         if (!bank.empty()) {
             require(lane.empty() && !styles,"installed texture bank conflicts with loose DDS or styles");
             lane=open_locale_bank(bank);
@@ -489,12 +483,10 @@ void Consumer::reset() {
 }
 namespace {
 unsigned tim2_psm_class(unsigned psm) {
-    switch (psm) {
-    case 0x13: case 0x1b: return 0x13;
-    case 0x14: case 0x24: case 0x2c: return 0x14;
-    case 2: case 10: return 2;
-    default: return psm;
-    }
+    if(ps2::gs::is_eight(psm))return ps2::gs::PSMT8;
+    if(ps2::gs::is_four(psm))return ps2::gs::PSMT4;
+    if(psm==ps2::gs::PSMCT16S)return ps2::gs::PSMCT16;
+    return psm;
 }
 unsigned tim2_shape(unsigned psm,unsigned tw,unsigned th) {
     return (psm<<8)|(th<<4)|tw;
@@ -537,7 +529,7 @@ std::optional<SourcePixels> source_pixels(const at1::resources::SourceAsset &ass
         ((psm==0x13 || psm==0x14) && original!=psm) || tw>10 || th>10) return {};
     const unsigned width=1u<<tw,height=1u<<th;
     const unsigned bits=psm==0x14?4u:psm==0x13?8u:psm==2?16u:psm==1?24u:32u;
-    const unsigned count=psm==0x14?16u:psm==0x13?256u:0u;
+    const unsigned count=ps2::gs::palette_entries(psm);
     if (b[at+16]!=0 || b[at+17]!=1 || b[at+19]!=(psm==0x14?4u:psm==0x13?5u:psm==2?1u:psm==1?2u:3u) ||
         short_at(at+20)!=width || short_at(at+22)!=height ||
         !image || image!=std::uint64_t(width)*height*bits/8 ||
@@ -644,7 +636,7 @@ Consumer::NativeSourceKey Consumer::native_source_key(const Request &r,const own
 }
 std::string Consumer::native_hash(const Request &r,const owned_image::Texture &texture) {
     const auto psm=std::uint32_t((r.tex0>>20)&63),tw=std::uint32_t((r.tex0>>26)&15),th=std::uint32_t((r.tex0>>30)&15);
-    const auto count=stream::palette_entries(psm),cpsm=texture.palette_format;
+    const auto count=ps2::gs::palette_entries(psm),cpsm=texture.palette_format;
     if ((!count && psm!=0) || tw>10 || th>10 || r.mipmapped || texture.levels!=1 ||
         (count && cpsm!=0 && cpsm!=1 && cpsm!=2 && cpsm!=10)) { ++stats_.unsupported; return {}; }
     const auto &image=*texture.images[0];
@@ -670,7 +662,7 @@ bool same_source_pixels(const owned_image::Texture &texture,unsigned width,unsig
                         std::span<const std::uint8_t> pixels,std::span<const std::uint8_t> clut) {
     const auto count=bits==4 ? 16u : bits==8 ? 256u : 0u;
     for(unsigned k=0;k<count;++k) {
-        const auto stored=count==256 ? owned_image::index8_position(k) : k;
+        const auto stored=count==256 ? ps2::gs::index8_position(k) : k;
         if(!texture.palette->valid[k] || texture.palette->entries[k]!=u32(clut,stored*4))return false;
     }
     const auto &image=*texture.images[0];
@@ -697,7 +689,7 @@ bool source_matches_native(const Request &r,const owned_image::Texture &texture,
     const auto source=source_pixels(expected);
     if(!source || tim2_shape(source->psm,source->tw,source->th)!=
         tim2_shape(tim2_psm_class(unsigned(r.tex0>>20)&63u),unsigned(r.tex0>>26)&15u,unsigned(r.tex0>>30)&15u))return false;
-    const auto count=stream::palette_entries(unsigned(r.tex0>>20)&63u);
+    const auto count=ps2::gs::palette_entries(unsigned(r.tex0>>20)&63u);
     if(count && (!texture.palette || texture.palette_format!=0))return false;
     // The source author already names the complete asset. Only the complete
     // original image and latched CLUT can certify the selected artwork.
@@ -706,7 +698,7 @@ bool source_matches_native(const Request &r,const owned_image::Texture &texture,
 SourceMatch Consumer::native_source_match(const Request &r,const owned_image::Texture &texture) const {
     if (!source_catalog_ || r.mipmapped || texture.levels!=1) return {};
     const auto psm=std::uint32_t((r.tex0>>20)&63),tw=std::uint32_t((r.tex0>>26)&15),th=std::uint32_t((r.tex0>>30)&15);
-    const auto count=stream::palette_entries(psm);
+    const auto count=ps2::gs::palette_entries(psm);
     const bool color16=psm==2 || psm==10;
     if ((!count && !color16 && psm!=0 && psm!=1) || tw>10 || th>10 ||
         (count && (!texture.palette || texture.palette_format!=0))) return {};
@@ -998,7 +990,7 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot_native_region(const Re
     };
     if (r.mipmapped || texture.levels!=1) return fail(SnapshotStatus::unsupported_mipmap);
     const auto psm=std::uint32_t((r.tex0>>20)&63),cpsm=texture.palette_format;
-    const auto count=stream::palette_entries(psm);
+    const auto count=ps2::gs::palette_entries(psm);
     if ((!count && psm!=0 && psm!=1 && psm!=2 && psm!=10) ||
         (count && cpsm!=0 && cpsm!=1 && cpsm!=2 && cpsm!=10))
         return fail(SnapshotStatus::unsupported_format);

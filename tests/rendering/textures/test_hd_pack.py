@@ -1,6 +1,7 @@
 """Synthetic DDS/name/intake contracts plus compile/run of the project C++ adapter."""
 import copy
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -10,6 +11,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
+CORE = Path(os.environ.get("PS2_RUNTIME_ROOT", ROOT/"upstream/runtime/core"))
 TOOL = ROOT / "tools/index_hd_pack.py"
 BASIC = "100dbaf6fe5b6618-8c4e4357aef7cb3-0000621b.dds"
 REGION = "3c700cb3e68cdcb8-752df612a47e3473-r80005000000000-00005de4.dds"
@@ -182,7 +184,7 @@ int main(int argc, char **argv) {
             source, exe, fixture = path/"raw.cpp", path/"raw", path/"raw.dds"
             source.write_text(cpp)
             built = subprocess.run([shutil.which("c++"), "-std=c++20", "-Wall", "-Wextra", "-Werror",
-                                    "-I", ROOT/"upstream/runtime/runtime/src/render/gpu", source, "-o", exe],
+                                    "-I", CORE/"runtime/src/render/gpu", "-I", CORE/"runtime/include", source, "-o", exe],
                                    capture_output=True, text=True, timeout=60)
             self.assertEqual(built.returncode, 0, built.stderr)
             for bgra in (False, True):
@@ -336,7 +338,8 @@ int main() {
             src, exe = Path(temp)/"test.cpp", Path(temp)/"key-test"
             src.write_text(source)
             compile = subprocess.run([shutil.which("c++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                                      "-I", str(ROOT/"upstream/runtime/runtime/src/render/gpu"), str(src), "-o", str(exe)], capture_output=True, text=True)
+                                      "-I", CORE/"runtime/src/render/gpu", "-I", CORE/"runtime/include",
+                                      src, "-o", exe], capture_output=True, text=True)
             self.assertEqual(compile.returncode, 0, compile.stderr)
             run = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)

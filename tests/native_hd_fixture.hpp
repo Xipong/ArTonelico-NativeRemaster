@@ -108,7 +108,7 @@ inline Source source(unsigned format,unsigned tw,unsigned th,std::uint64_t clamp
     source.bytes=bytes(((std::size_t(1)<<(tw+th))*owned::bits_per_sample(format)+7)/8,format+tw*10+th);
     owned::Registry registry;
     source.texture=image(registry,source.request,source.bytes,object);
-    const auto count=ps2::renderer::gpu::replacement::palette_entries(format);
+    const auto count=ps2::gs::palette_entries(format);
     if (count) {
         const unsigned width=csm?count:16,height=csm?1:16;
         auto payload=bytes(width*height*owned::bits_per_sample(cpsm)/8,17+cpsm);

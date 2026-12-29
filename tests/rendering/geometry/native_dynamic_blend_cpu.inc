@@ -96,16 +96,16 @@ void check_dynamic_blend() {
           "unchanged palette dependencies retain the original output");
     auto bind=identity;bind[3][0]=7;store(inverse,bind);
     update_blend_matrix(destination,clips,0,inverse);
-    check(read<Matrix>(destination)==clip_product(clip_transforms(clips)->at(0).world,bind),
+    check(read<Matrix>(destination)==ps2::vu_math::multiply(clip_transforms(clips)->at(0).world,bind),
           "inverse bind changes invalidate the palette product");
     store(destination,Matrix{});
     update_blend_matrix(destination,clips,0,inverse);
-    check(read<Matrix>(destination)==clip_product(clip_transforms(clips)->at(0).world,bind),
+    check(read<Matrix>(destination)==ps2::vu_math::multiply(clip_transforms(clips)->at(0).world,bind),
           "another output author invalidates the palette product");
     // Aliased bind/output must consume the new matrix on every invocation.
     store(destination,identity);
     for(unsigned i=0;i<2;++i) {
-        const auto expected=clip_product(clip_transforms(clips)->at(0).world,read<Matrix>(destination));
+        const auto expected=ps2::vu_math::multiply(clip_transforms(clips)->at(0).world,read<Matrix>(destination));
         update_blend_matrix(destination,clips,0,destination);
         check(read<Matrix>(destination)==expected,"aliased bind/output does not reuse an old product");
     }

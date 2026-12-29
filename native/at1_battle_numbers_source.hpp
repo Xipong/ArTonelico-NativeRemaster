@@ -274,7 +274,7 @@ inline std::optional<Plan> prepare(const Cpu &c) {
         ld16(texture+16)!=1 || ld16(texture+304)!=ld16(texture+306)) return {};
     const auto tex0=ld64(texture+32)&scene_source::material_texture_fields;
     const auto psm=unsigned(tex0>>20)&63u;
-    if ((psm!=0x13 && psm!=0x1b) || ((tex0>>26)&15)!=8 || ((tex0>>30)&15)!=7 ||
+    if (!gs::is_eight(psm) || ((tex0>>26)&15)!=8 || ((tex0>>30)&15)!=7 ||
         ((tex0>>34)&7)!=1 || ((tex0>>51)&1023)) return {};
     const auto image=at1_texture_manager::image_source(texture);
     const auto palette=at1_texture_manager::palette_source(texture,tex0);

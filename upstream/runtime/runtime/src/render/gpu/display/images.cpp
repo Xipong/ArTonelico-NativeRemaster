@@ -97,8 +97,7 @@ owned_image::TextureLease bind_native_image(const std::uint32_t *s,unsigned mip_
     };
     const auto [width,height]=owned_image::source_texture_extent(s);
     const auto psm=s[14];
-    const bool four=psm==PSMT4 || psm==PSMT4HL || psm==PSMT4HH;
-    const bool indexed=four || psm==PSMT8 || psm==PSMT8H;
+    const bool indexed=ps2::gs::is_indexed(psm);
     owned_image::TextureSelection selection{source,
         indexed ? palette_source : scene_source::PaletteSource{}, {},
         width,height,psm,indexed ? s[16] : 0u,1+mip_top,s[20],bool(s[0]&32768u)};

@@ -6,37 +6,6 @@
 namespace ps2::renderer::gpu::hw {
 namespace live {
 
-scene_snapshot_batch::Rect clamp_world_sample_bounds(scene_snapshot_batch::Rect box,const WorldUniform &state,
-        const std::array<float,2> &lo,const std::array<float,2> &hi) {
-    auto values=std::array{box.x,box.y,box.w,box.h};
-    for (unsigned axis=0;axis<2;++axis) {
-        const auto density=axis ? double(state.rect[2])/state.rect[1] : double(state.parameters[1])/state.rect[0];
-        const auto first=std::max(double(values[axis]),std::floor(double(lo[axis])*density)-3);
-        const auto last=std::min(double(values[axis])+values[axis+2],std::ceil(double(hi[axis])*density)+3);
-        if (last<=first) return {};
-        values[axis]=static_cast<std::uint32_t>(first);
-        values[axis+2]=static_cast<std::uint32_t>(last-first);
-    }
-    return {values[0],values[1],values[2],values[3]};
-}
-
-scene_snapshot_batch::Rect particle_sample_bounds(scene_snapshot_batch::Rect box,const WorldUniform &packed) {
-    std::array<float,2> lo{INFINITY,INFINITY},hi{-INFINITY,-INFINITY};
-    for(const auto &corner:packed.billboard) {
-        if(!scene_source::finite(corner)) return box;
-        for(unsigned axis=0;axis<2;++axis) {
-            const auto fixed=fp::to_fixed(std::bit_cast<std::uint32_t>(corner[axis]),4)&65535u;
-            float value=(float(fixed)-packed.xy_kind[axis])/16.f;
-            if(axis==0 && packed.rect[3]!=1.f) {
-                const float center=packed.rect[0]*0.5f;
-                value=std::fma(value-center,packed.rect[3],center);
-            }
-            lo[axis]=std::min(lo[axis],value);hi[axis]=std::max(hi[axis],value);
-        }
-    }
-    return clamp_world_sample_bounds(box,packed,lo,hi);
-}
-
 void WorldDrawPreparation::republish(unsigned changes) {
     if(!changes)return;
     if((changes&pose_inputs) || ((changes&material_inputs) && state.parameters[2])) {
@@ -187,7 +156,7 @@ bool world_coverage(WorldPaint &paint,qmap_alpha_support::RasterCoverage &region
     // Recheck the camera on every sampled pose, including a prepared mesh.
     if (paint.paired_coverage && node.mesh->rectangle_pair && !draw.program &&
         source.space!=scene_source::WorldSpace::particle && !state.parameters[2] &&
-        !state.floor_info[0] && !state.floor_info[1] && field_rectangle_chart(state,camera))
+        !state.floor_info[0] && !state.floor_info[1] && world_field_transform(state,camera).axis_aligned())
         paint.paired_coverage=false;
     const auto &owner=*node.material;
     if(!owner.qmap_support || node.source.native_image!=owner.native_image || node.source.replacement ||
@@ -213,39 +182,15 @@ bool world_coverage(WorldPaint &paint,qmap_alpha_support::RasterCoverage &region
 bool record_model_coverage(At1VkEncoder encoder,SceneRenderPass &pass,const WorldAttachments &target,
         WorldPaint paint,const WorldUniform &state,const WorldModelUniform &model,
         const scene_source::WorldGeometry &mesh) {
-    constexpr unsigned batch_limit=8;
-    constexpr unsigned triangle=3;
-    const auto vertices=paint.count;
-    const auto &sc=paint.scissor;
-    const scene_snapshot_batch::Rect full{sc[0],sc[1],sc[2],sc[3]};
-    WorldSnapshotProjection projection(state,model);
-    std::array<WorldSnapshotProjection::Primitive,batch_limit> primitives;
-    unsigned first=0, size=0, ordered=0;
-    const auto record=[&](unsigned begin,unsigned end,bool paired) {
-        paint.paired_coverage=paired;
-        paint.first=begin*triangle;paint.count=(end-begin)*triangle;
-        return pass.record(encoder,target,paint);
-    };
-    const auto flush=[&] {
-        // Two whole-gate draws beat alternating gates only when a span of
-        // several triangles is independent. Coalesce uncertain spans into
-        // the original paired range rather than introducing a new split.
-        if (size<3)return true;
-        if (ordered<first && !record(ordered,first,true))return false;
-        ordered=first+size;
-        return record(first,ordered,false);
-    };
-    for (unsigned at=0;at<vertices/triangle;++at) {
-        auto primitive=projection.primitive(full,state,mesh,at);
-        if (size && (size==batch_limit || !std::ranges::all_of(std::span(primitives).first(size),
-                [&](const auto &prior) { return WorldSnapshotProjection::disjoint(prior,primitive,mesh); }))) {
-            if (!flush())return false;
-            size=0;
-        }
-        if (!size)first=at;
-        primitives[size++]=std::move(primitive);
-    }
-    return flush() && (ordered==vertices/triangle || record(ordered,vertices/triangle,true));
+    const auto &s=paint.scissor;
+    const scene_snapshot_batch::Rect full{s[0],s[1],s[2],s[3]};
+    raster::Projection projection(world_model_transform(state,model));
+    return projection.coverage_runs(full,world_viewport(state),mesh.topology,paint.count/3,
+        world_positions(mesh),[&](unsigned begin,unsigned end,bool paired) {
+            paint.paired_coverage=paired;
+            paint.first=begin*3;paint.count=(end-begin)*3;
+            return pass.record(encoder,target,paint);
+        });
 }
 
 bool can_use_stock_level_zero(const WorldMaterial &material) {
@@ -362,52 +307,28 @@ bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
     return true;
 }
 
-bool field_rectangle_chart(const WorldDrawParameters &state,const scene_source::Camera &camera) {
-    // These bounds keep every shader product/sum and its 12.4 scaling finite.
-    const auto bounded=[](const scene_source::Matrix &m) {
-        for (const auto &col:m) for (float value:col)
-            if (!(value>=-65536.f && value<=65536.f)) return false;
-        return true;
-    };
-    const auto affine=[&](const scene_source::Matrix &m) {
-        return bounded(m) && m[0][1]==0 && m[0][2]==0 && m[0][3]==0 &&
-               m[1][0]==0 && m[1][2]==0 && m[1][3]==0 && m[2][3]==0 && m[3][3]==1;
-    };
-    if (!affine(state.model) || !affine(camera.projection)) return false;
-    if ((unsigned(state.xy_kind[2])&1u)!=0) return affine(camera.view);
-    // Billboard X and Y come from the independent authored axes. The view
-    // transforms only the constant anchor in this shader path.
-    return affine(state.billboard) && bounded(camera.view) && camera.view[0][3]==0 && camera.view[1][3]==0 &&
-           camera.view[2][3]==0 && camera.view[3][3]==1;
-}
-
 std::optional<scene_snapshot_batch::Rect> projected_triangle_writes(const WorldInstance &node,
         const scene_source::Camera &camera,const WorldDrawParameters &state,
         const WorldModelUniform &model) {
     using Box=scene_snapshot_batch::Rect;
-    using Topology=scene_source::WorldTopology;
     const auto &mesh=*node.mesh->source;
     if(node.source.object.space==scene_source::WorldSpace::particle || (node.mesh->count>24 && !model.info[1]) ||
-       !WorldSnapshotProjection::supports(state) ||
-       (mesh.topology!=Topology::triangles && mesh.topology!=Topology::strip && mesh.topology!=Topology::fan))return {};
-    std::optional<WorldSnapshotProjection> projection;
+       !supports_world_projection(state) || !ps2::mesh::is_triangle(mesh.topology))return {};
+    std::optional<raster::Projection> projection;
     if (model.info[1]) {
-        if (!WorldSnapshotProjection::supports(state,model))return {};
-        projection.emplace(state,model);
+        if (!supports_model_projection(state,model))return {};
+        projection.emplace(world_model_transform(state,model));
     } else {
-        if (node.source.object.space!=scene_source::WorldSpace::world || !node.mesh->unit_w ||
-            !WorldSnapshotProjection::supports_field(state,camera))return {};
-        projection.emplace(state,camera);
+        const auto field=world_field_transform(state,camera);
+        if (node.source.object.space!=scene_source::WorldSpace::world || !node.mesh->unit_w || !field.valid())return {};
+        projection.emplace(field);
     }
     const auto &s=node.scissor;
     const Box scissor{s[0],s[1],s[2],s[3]};
-    if (node.mesh->count>24)return projection->rigid_bounds(scissor,state,*node.mesh);
-    Box area{};
-    for(unsigned i=0;i<node.mesh->count/3;++i) {
-        const auto part=projection->primitive<true>(scissor,state,mesh,i).footprint.bounds;
-        if(part.area()) area=scene_snapshot_batch::unite(area,part);
-    }
-    return area;
+    const auto vp=world_viewport(state);
+    if (node.mesh->count>24)return node.mesh->finite_depth_positions ?
+        projection->rigid_bounds(scissor,vp,node.mesh->bounds) : scissor;
+    return projection->triangle_bounds(scissor,vp,mesh.topology,node.mesh->count/3,world_positions(mesh));
 }
 
 // Some painted panels include transparent packing columns. Place the

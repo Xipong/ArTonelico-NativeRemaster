@@ -174,7 +174,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         scene_trace::graphics(scene_trace::Stage::record,{scene_trace::ns(game_time_ns),picture,layout_generation,
             continuity,output.generation(),bool(physical),first,seed ? seed->content_key : 0});
     if (!encoder) throw std::logic_error("Missing recording encoder");
-    WorldGeometryReads geometry_reads(encoder);
+    auto geometry_reads=world_geometry_pages.read(encoder);
     if (game_time_ns<0) throw std::logic_error("Negative visual sample time");
     if (device!=LV.ctx.device) throw std::logic_error("Scene belongs to a different Vulkan device");
     if (layout_generation && output.layout().generation!=layout_generation)
@@ -377,7 +377,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     Buffer large_camera_buffer;
     if(!camera_projectors.empty()) {
         const auto bytes=std::as_bytes(std::span(camera_projectors));
-        ReplayParameterSlab cameras(device,encoder,At1VkBufferUsage_Storage,LV.effect_camera_pages,"effect camera table");
+        NativeUploadSlab cameras(device,encoder,At1VkBufferUsage_Storage,LV.effect_camera_pages,"effect camera table");
         if(cameras.fits_page(bytes.size())) {
             const auto slice=cameras.append(bytes.size(),bytes.size(),[&](auto out) {
                 std::memcpy(out,bytes.data(),bytes.size());

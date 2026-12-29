@@ -1,7 +1,8 @@
 #pragma once
 #include "at1_screen_source.hpp"
 #include <algorithm>
-#include <numeric>
+#include "ps2/visual_order.hpp"
+#include <mutex>
 #include <stdexcept>
 
 namespace ps2::screen_source {
@@ -28,10 +29,11 @@ public:
     const auto &topology() const noexcept {return topology_;}
     const auto &draw_order() const {
         std::call_once(sorted_,[&] {
-            std::iota(order_.begin(),order_.end(),0u);
-            std::sort(order_.begin(),order_.end(),[&](auto a,auto b) {
-                return topology_[a].bucket==topology_[b].bucket ? a>b : topology_[a].bucket<topology_[b].bucket;
-            });
+            static_assert(faces<=256);
+            std::array<std::uint32_t,faces> links;
+            unsigned next=0;
+            visual_state::prepend_order<buckets>(links,[&](auto i){return topology_[i].bucket;},
+                [&](auto i){order_[next++]=static_cast<std::uint8_t>(i);});
         });
         return order_;
     }

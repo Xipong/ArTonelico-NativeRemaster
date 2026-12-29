@@ -3,6 +3,7 @@
 #include "at1_caption_image.hpp"
 #include "at1_native_ui.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/gs_types.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -216,7 +217,7 @@ inline bool same_texture(const ps2::Cpu &cpu,const ps2::screen_source::Draw &dra
     const auto psm=unsigned(texture.tex0>>20)&63u;
     const ps2::scene_source::ImageSource image{0xadeae0u+row.texture*320u,0,0};
     return cpu.r[18].w[0]==row.texture && texture.image==image &&
-        (psm==0x14 || psm==0x24 || psm==0x2c) && ((texture.tex0>>26)&255u)==0x88u &&
+        ps2::gs::is_four(psm) && ((texture.tex0>>26)&255u)==0x88u &&
         draw.vertices[0].u==row.x*16+8 && draw.vertices[0].v==row.y*16+8 &&
         draw.vertices[1].u==(row.x+row.width)*16+8 && draw.vertices[1].v==(row.y+row.height)*16+8;
 }

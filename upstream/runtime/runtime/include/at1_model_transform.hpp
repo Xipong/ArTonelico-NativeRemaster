@@ -1,11 +1,10 @@
 #pragma once
 
 #include "at1_model_collection.hpp"
-#include "at1_model_matrix.hpp"
+#include "ps2/vu_matrix.hpp"
 #include "at1_scene_visibility.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
-#include "ps2/vu.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -15,6 +14,9 @@
 #include <utility>
 
 namespace ps2::at1_model_transform {
+
+using Vector = vu_math::Vec;
+using Matrix = vu_math::Mat;
 
 constexpr std::uint32_t one=0x3f800000u;
 constexpr Matrix identity{{{one,0,0,0},{0,one,0,0},{0,0,one,0},{0,0,0,one}}};
@@ -102,7 +104,7 @@ inline Matrix local_matrix(unsigned address,unsigned &status,int &credit) {
         rotation[first][first]=rotation[second][second]=cosine;
         rotation[first][second]=sine;
         rotation[second][first]=fp::sub(0,sine);
-        local=compose(rotation,local);
+        local=vu_math::multiply(rotation,local);
         credit+=78;
     }
     for(unsigned lane=0;lane<3;++lane)local[3][lane]=fp::add(local[3][lane],translations[lane]);
@@ -127,7 +129,7 @@ inline WorldTransform resolve(unsigned address,unsigned &status,int &credit,unsi
     const auto parent=ld32(address+176);
     if(parent) {
         const auto attached=resolve(parent,status,credit,depth+1);
-        const auto world=compose(attached.matrix,local);
+        const auto world=vu_math::multiply(attached.matrix,local);
         write_changed(address,world);
         credit+=48;
         return {world,attached.root_w};
@@ -147,12 +149,6 @@ inline bool crosses_axis(std::int32_t lo,std::int32_t hi,std::int32_t first,std:
     return lo<first ? first<hi : (last<hi ? lo<last : true);
 }
 
-inline std::uint32_t dot(const Vector &row,const Vector &point) {
-    auto value=fp::mul(row[0],point[0]);
-    for(unsigned lane=1;lane<row.size();++lane)value=fp::add(value,fp::mul(row[lane],point[lane]));
-    return value;
-}
-
 inline Projection admit(unsigned object,const at1_model_collection::Bounds &authored,float x_scale,bool apron,
                         bool need_depth,unsigned &status,int &credit) {
     constexpr unsigned context=0xc26870;
@@ -165,13 +161,13 @@ inline Projection admit(unsigned object,const at1_model_collection::Bounds &auth
         result.visible=true;
         if(need_depth) {
             const Vector camera_depth{camera[0][3],camera[1][3],camera[2][3],camera[3][3]};
-            for(unsigned column=0;column<world.size();++column)result.depth_row[column]=dot(camera_depth,world[column]);
-            result.first_depth=dot(result.depth_row,authored.lower);
+            for(unsigned column=0;column<world.size();++column)result.depth_row[column]=vu_math::dot(camera_depth,world[column]);
+            result.first_depth=vu_math::dot(result.depth_row,authored.lower);
         }
         return result;
     }
 
-    const auto projection=compose(camera,world);
+    const auto projection=vu_math::multiply(camera,world);
     for(unsigned column=0;column<world.size();++column)result.depth_row[column]=projection[column][3];
     const auto custom=ld32(object+304);
     const auto far_limit=ld32(custom ? custom+36 : context+456);
@@ -180,7 +176,7 @@ inline Projection admit(unsigned object,const at1_model_collection::Bounds &auth
         std::numeric_limits<std::int32_t>::max(),std::numeric_limits<std::int32_t>::min()};
     unsigned far_count=0,behind_count=0;
     for(unsigned index=0;index<8;++index) {
-        const auto point=transform(projection,authored.corner(index));
+        const auto point=vu_math::transform(projection,authored.corner(index));
         if(!index)result.first_depth=point[3];
         const auto inverse_w=fp::div(one,point[3]).value;
         const auto x=fp::mul(point[0],inverse_w),y=fp::mul(point[1],inverse_w);

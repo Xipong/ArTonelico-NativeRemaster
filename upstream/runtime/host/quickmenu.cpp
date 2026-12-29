@@ -30,11 +30,6 @@ int ui_width(std::string_view text, int divisor=1) {
     });
     return width;
 }
-constexpr std::uint32_t rgba(int r, int g, int b, int a) {
-    return static_cast<std::uint32_t>(r) | static_cast<std::uint32_t>(g) << 8 | static_cast<std::uint32_t>(b) << 16 | static_cast<std::uint32_t>(a) << 24;
-}
-constexpr std::uint32_t kPanel = rgba(12, 14, 20, 215), kFrame = rgba(96, 104, 124, 255), kTitle = rgba(240, 200, 110, 255);
-
 struct Canvas {
     Picture &p;
     void ui_text(int x,int y,int s,std::string_view line,std::uint32_t color,int divisor=1) {
@@ -66,12 +61,6 @@ struct Canvas {
             }
             x+=((g.advance+divisor-1)/divisor)*s;
         });
-    }
-
-    void fill(int x, int y, int w, int h, std::uint32_t color) {
-        const int x0 = std::max(0, x), y0 = std::max(0, y), x1 = std::min(p.width, x + w), y1 = std::min(p.height, y + h);
-        if (x0 >= x1) return;
-        for (int j = y0; j < y1; ++j) std::fill(p.rgba.begin() + j * p.width + x0, p.rgba.begin() + j * p.width + x1, color);
     }
 };
 
@@ -107,17 +96,8 @@ void draw_note(int window_width, int window_height, std::string_view text, Pictu
     if (!units_w) {out={};return;}
     const int s = std::max(1,std::min(window_height/240,
         fit_panel(int(std::int64_t(window_width)*9/10),window_height-y,units_w,units_h,6)));
-    out.width = units_w * s;
-    out.height = units_h * s;
-    out.x = std::max(0, (window_width - out.width) / 2);
-    out.y = y;
-    out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, kPanel);
+    out.panel(window_width,window_height,units_w,units_h,s);
     Canvas c{out};
-    const int frame = std::max(1, s / 2);
-    c.fill(0, 0, out.width, frame, kFrame);
-    c.fill(0, out.height - frame, out.width, frame, kFrame);
-    c.fill(0, 0, frame, out.height, kFrame);
-    c.fill(out.width - frame, 0, frame, out.height, kFrame);
     c.ui_text(pad*s,pad*s,s,text,kTitle,divisor);
 }
 

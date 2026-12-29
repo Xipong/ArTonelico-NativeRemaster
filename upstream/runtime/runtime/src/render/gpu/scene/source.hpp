@@ -114,17 +114,10 @@ inline bool pipelines_ok(const Look &l) {
 
 void scene_refuse();
 
-constexpr bool scene_indexed_psm(std::uint32_t psm) noexcept {
-    switch (psm) {
-    case 0x13: case 0x14: case 0x1B: case 0x24: case 0x2C: return true;
-    default: return false;
-    }
-}
-
 // Formats with per-texel alpha after ordinary palette or TEXA expansion.
 // Rendered surfaces, replacement art and effects have separate owners.
 constexpr bool scene_alpha_image_psm(std::uint32_t psm) noexcept {
-    return psm==PSMCT32 || psm==PSMCT16 || psm==PSMCT16S || scene_indexed_psm(psm);
+    return psm==PSMCT32 || psm==PSMCT16 || psm==PSMCT16S || ps2::gs::is_indexed(psm);
 }
 
 void scene_discrete_shape_vertices(const ScenePrimitive &r, std::uint32_t si, bool raw_depth);
@@ -141,7 +134,7 @@ inline bool whole_image_filter(const std::uint32_t *s,const native_image::Textur
     constexpr unsigned linear=2u|16384u,actor_filter=1u<<17;
     if((s[0]&(linear|actor_filter))!=linear || (s[0]&(8u|1024u))==(8u|1024u) ||
        s[raster_word::source_flags] || s[raster_word::mip_policy] || (s[7]&0x0a000000u))return false;
-    if(!(s[14]<=2 || s[14]==PSMCT16S || scene_indexed_psm(s[14])))return false;
+    if(!(s[14]<=2 || s[14]==PSMCT16S || ps2::gs::is_indexed(s[14])))return false;
     const auto tw=s[15]&255u,th=s[15]>>8;
     return image.levels==1 && tw<=11 && th<=11 && (tw || th) &&
         image.width==(1u<<tw) && image.height==(1u<<th);
@@ -271,12 +264,6 @@ live::SceneBuffer resident_buffer(std::span<const T> bytes,At1VkBufferUsage usag
 }
 
 std::pair<live::SceneBuffer,std::uint32_t> resident_world_material(const live::WorldMaterialWords &words);
-
-scene_source::Vector world_matrix_vector(const scene_source::Matrix &matrix,const scene_source::Vector &v);
-
-inline scene_source::Matrix world_matrix_product(const scene_source::Matrix &a,const scene_source::Matrix &b) {
-    return {world_matrix_vector(a,b[0]),world_matrix_vector(a,b[1]),world_matrix_vector(a,b[2]),world_matrix_vector(a,b[3])};
-}
 
 // Position inputs shared by the HiP visibility proof and the complete
 // raster pose. No material, tint, UV, floor or billboard data is read here.

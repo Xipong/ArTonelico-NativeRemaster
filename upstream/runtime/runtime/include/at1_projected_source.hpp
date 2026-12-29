@@ -51,8 +51,8 @@ inline void fixed_uv(screen_source::Vertex &out,unsigned source) {
 inline unsigned projector_author(const Cpu &c) noexcept {
     return projected_strip::projector_author(c.r[31].w[0]);
 }
-inline effect_math::Vec load_vector(unsigned source) {
-    effect_math::Vec out;
+inline vu_math::Vec load_vector(unsigned source) {
+    vu_math::Vec out;
     std::memcpy(out.data(),ram_access_range(source&~15u,16),16);return out;
 }
 // 1C2210 owns this projection for the authored projective strip. Keep the two
@@ -63,8 +63,8 @@ inline void prepare_camera(Cpu &c,unsigned context) {
     const auto model=effect_camera::load_matrix(context+16);
     const auto view=effect_camera::load_matrix(context+80);
     const auto projection=effect_camera::load_matrix(context+144);
-    const auto world=effect_math::multiply(projection,view);
-    const auto combined=effect_math::multiply(world,model);
+    const auto world=vu_math::multiply(projection,view);
+    const auto combined=vu_math::multiply(world,model);
     for(unsigned i=0;i<4;++i) {
         Reg128 value;
         std::memcpy(&value,world[i].data(),16);st128((context+960+16*i)&~15u,value);
@@ -76,7 +76,7 @@ inline void prepare_camera(Cpu &c,unsigned context) {
 }
 inline void convert_integer(Cpu &,unsigned output,unsigned source) {
     Reg128 value;
-    const auto converted=effect_math::from_integer(load_vector(source));
+    const auto converted=vu_math::from_integer(load_vector(source));
     std::memcpy(&value,converted.data(),16);st128(output&~15u,value);
 }
 inline void begin(Cpu &c,unsigned author) {
@@ -124,8 +124,8 @@ inline bool native_projector(Cpu &c,bool resume=false) {
     };
     for(unsigned i=c.r[12].w[0];i<c.r[6].w[0];++i) {
         const auto input=load_vector(c.r[5].w[0]+16*i);
-        effect_math::Mat matrix;std::memcpy(matrix.data(),c.vu0.vf+20,64);
-        const auto p=effect_math::project(matrix,input);
+        vu_math::Mat matrix;std::memcpy(matrix.data(),c.vu0.vf+20,64);
+        const auto p=vu_math::project(matrix,input);
         const auto slot=base+i;
         source.coherent=source.coherent && source.matrix==matrix;
         source.positions[slot]=input;source.integer[slot]=p.integer;source.mask|=1u<<slot;

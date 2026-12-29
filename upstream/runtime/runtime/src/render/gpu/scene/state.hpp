@@ -1,6 +1,7 @@
 #pragma once
 
 #include "visual.hpp"
+#include "native_recording_upload.hpp"
 #include "../../world_retirement_pages.hpp"
 
 namespace ps2::renderer::gpu::hw {
@@ -27,13 +28,8 @@ using SceneColorStorage=std::shared_ptr<std::remove_pointer_t<At1VkTexture>>;
 // its owner out of writable makes later upload reservations unable to replace
 // those bytes. Receipts name a reservation, not a recycled buffer address.
 struct WorldVertexPages {
-    struct Receipt {
-        std::uint64_t generation{},offset{},size{};
-    };
-    struct Publication {
-        std::uint64_t generation{},capacity{},bytes{};
-        bool reused{};
-    };
+    using Receipt=NativeUploadSlab::Receipt;
+    using Publication=NativeUploadSlab::Publication;
     struct Resident {
         SceneBuffer storage;
         std::uint64_t generation{},capacity{},used{};

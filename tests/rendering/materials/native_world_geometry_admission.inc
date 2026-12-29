@@ -246,7 +246,7 @@ void uv_without_raster() {
     {
         // The scene recorder keeps one geometry reader scope across all of
         // its UV and raster consumers. Nested UV evaluation must preserve it.
-        WorldGeometryReads geometry_reads(encoder);
+        auto geometry_reads=world_geometry_pages.read(encoder);
         for(unsigned i=0;i<values.size();++i) {
             const auto sampled=sample_world_uv_value(encoder,values[i],1,samples,{});
             need(sampled && sampled!=retained_world_uv_value(values[i]),"changed UV animation executes the real compute consumer");

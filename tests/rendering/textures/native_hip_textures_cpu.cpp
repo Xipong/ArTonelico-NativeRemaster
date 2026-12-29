@@ -199,10 +199,17 @@ unsigned material_record(unsigned at,std::uint64_t texture) {
 void pattern(unsigned at,unsigned bytes,unsigned seed) {
     for (unsigned i=0;i<bytes;++i) st8(at+i,std::uint8_t(seed+i*37+(i/3)*7));
 }
+// Decode the fixture's GS tags independently of the shared classifier.
+constexpr bool fixture_four(unsigned format) {
+    return format==0x14 || format==0x24 || format==0x2c;
+}
+constexpr bool fixture_indexed(unsigned format) {
+    return fixture_four(format) || format==0x13 || format==0x1b;
+}
 unsigned embedded(unsigned at,unsigned format,unsigned cpsm,unsigned seed,unsigned selector=0) {
     const unsigned width=32,height=16;
     const auto bytes=hip_textures::sample_bytes(width,height,format);
-    const bool indexed=hip_textures::indexed(format),four=hip_textures::four_bit(format);
+    const bool indexed=fixture_indexed(format),four=fixture_four(format);
     const auto pal_width=four ? 8u : 16u,pal_height=four ? 2u : 16u;
     const auto pal_bytes=indexed ? hip_textures::sample_bytes(pal_width,pal_height,cpsm) : 0;
     st64(at,tex0(format,width,height,cpsm));st64(at+8,std::uint64_t(selector)<<32);
@@ -252,7 +259,7 @@ void compare_palette(const std::vector<proof::Blit> &blits,std::size_t first,con
     check(native.height==1 && stride,"native palette was not normalized to logical colors");
     for (unsigned k=0;k<native.width;++k) {
         const auto j=(k&~0x18u)|((k&8u)<<1)|((k&16u)>>1);
-        const bool four=hip_textures::four_bit(format);
+        const bool four=fixture_four(format);
         const auto x=four ? k&7u : j&15u,y=four ? k>>3 : j>>4;
         const proof::Blit *writer=nullptr;
         for (std::size_t i=first;i<blits.size();++i) {
@@ -290,7 +297,7 @@ void compare_one(bool tim2,unsigned levels) {
     check(sampler.filter_value==expected_tex1,"native source mip filtering changed");
     if (proof::published.size()>levels) {
         check(material->palette_source.image==proof::published[levels].id,"HiP material lost its independent palette owner");
-        const auto first=hip_textures::four_bit(proof::published[0].format) ? unsigned((expected_tex0>>56)&15u)*16u : 0u;
+        const auto first=fixture_four(proof::published[0].format) ? unsigned((expected_tex0>>56)&15u)*16u : 0u;
         check(material->palette_source.first==first,"HiP palette selection changed the original CSA bank semantics");
         compare_palette(original,levels,proof::published[levels],proof::published[0].format);
     }
@@ -400,7 +407,7 @@ void section_material_case() {
 void embedded_case() {
     for (const auto format:{0u,1u,2u,10u,19u,20u,27u,36u,44u}) {
         for (const auto palette:{0u,1u,2u,10u}) {
-            if (!hip_textures::indexed(format) && palette) continue;
+            if (!fixture_indexed(format) && palette) continue;
             setup_embedded(format,palette);compare_one(false,1);
         }
     }

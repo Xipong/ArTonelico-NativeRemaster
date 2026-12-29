@@ -361,7 +361,7 @@ std::optional<BattleNumberAtlas> battle_number_atlas(const at1::hud_source::Text
     const auto image=find_native_image(source.image);
     const auto clut=find_native_image(source.palette.image);
     if (!image || !clut || image->width!=256 || image->height!=128 ||
-        (image->format!=PSMT8 && image->format!=PSMT8H) || clut->format!=PSMCT32) return {};
+        !ps2::gs::is_eight(image->format) || clut->format!=PSMCT32) return {};
     const auto palette=native_palette_view(clut,source.palette);
     if (!palette) return {};
     return BattleNumberAtlas{image,palette};

@@ -35,19 +35,9 @@ struct WorldMeshTraits {
     bool operator==(const WorldMeshTraits &) const = default;
 };
 
-// Snapshot bounds and paired draws follow the same source triangle.
-// Callers resolve any compacted ordinal before looking up its corners.
-constexpr std::array<unsigned,3> world_triangle_indices(scene_source::WorldTopology topology,unsigned ordinal) {
-    using Topology=scene_source::WorldTopology;
-    assert(topology==Topology::triangles || topology==Topology::strip || topology==Topology::fan);
-    const auto base=topology==Topology::triangles ? ordinal*3 : ordinal;
-    return {topology==Topology::fan ? 0u : base,base+1,base+2};
-}
-
 // The first raster or UV reader packs the immutable geometry straight into
 // its resident page reservation. Later consumers share that mesh.
 class WorldMeshPack {
-    using Topology=scene_source::WorldTopology;
     unsigned metadata_words_,primitive_count_;
     std::vector<std::uint32_t> compact_ordinals_;
 
@@ -59,15 +49,8 @@ public:
         :geometry(source) {
         assert(scene_source::valid_lease(geometry));
         const auto topology=geometry.topology;
-        switch(topology) {
-        case Topology::points: primitive_count_=geometry.count;break;
-        case Topology::rectangle: case Topology::lines: primitive_count_=geometry.count/2;break;
-        case Topology::line_strip: primitive_count_=geometry.count-1;break;
-        case Topology::triangles: primitive_count_=geometry.count/3;break;
-        default: primitive_count_=geometry.count-2;break;
-        }
-        if(topology==Topology::points || topology==Topology::rectangle ||
-           topology==Topology::lines || topology==Topology::line_strip) traits.arity=6;
+        primitive_count_=ps2::mesh::primitive_count(topology,geometry.count);
+        if(!ps2::mesh::is_triangle(topology))traits.arity=6;
         traits.source_count=std::max(3u,source.count+source.guard_count);
         metadata_words_=traits.source_count*18u;
         // Classify every authored vertex while certifying rigid primitives.
@@ -111,30 +94,18 @@ public:
                 }
                 ++traits.rigid_triangles;
             };
-            if(topology==Topology::triangles) {
-                for(unsigned ordinal=0;ordinal<primitive_count_;++ordinal) {
-                    const auto at=ordinal*3;
-                    const auto a=geometry.vertex(at),b=geometry.vertex(at+1),c=geometry.vertex(at+2);
-                    // Degenerate vertices still contribute material ranges
-                    // and bounds. Preserve authored order, including zero ties.
-                    classify(a);classify(b);classify(c);
-                    triangle(ordinal,a.local,b.local,c.local);
-                }
-            } else {
-                const auto second=geometry.vertex(1);
-                classify(first);classify(second);
-                auto a=first.local,b=second.local;
-                for(unsigned ordinal=0;ordinal<primitive_count_;++ordinal) {
-                    const auto c=geometry.vertex(ordinal+2);
-                    classify(c);
-                    triangle(ordinal,a,b,c.local);
-                    if(topology==Topology::strip)a=b;
-                    b=c.local;
-                }
-            }
+            // Degenerate vertices still contribute material ranges and
+            // bounds. Preserve authored order, including signed-zero ties.
+            ps2::mesh::for_each_triangle(topology,geometry.count,[&](unsigned i) {
+                if(!i){classify(first);return first.local;}
+                const auto vertex=geometry.vertex(i);
+                classify(vertex);
+                return vertex.local;
+            },triangle);
             traits.remapped_triangles=!compact_ordinals_.empty();
         } else {
-            for(unsigned i=0;i<geometry.count;++i)classify(geometry.vertex(i));
+            classify(first);
+            for(unsigned i=1;i<geometry.count;++i)classify(geometry.vertex(i));
         }
         traits.rectangle_pair=rectangle_pair();
     }

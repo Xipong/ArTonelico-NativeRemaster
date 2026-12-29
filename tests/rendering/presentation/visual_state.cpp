@@ -502,6 +502,16 @@ static void mesh_observations() {
 }
 
 int main() {
+    {
+        visual_state::CameraFrame frame;
+        frame.count=frame.capacity;
+        assert(frame.view().size()==frame.capacity);
+        ++frame.count;
+        try {
+            (void)frame.view();
+            assert(false);
+        } catch(const std::length_error &) {}
+    }
     fractional_pose_equivalence();
     mesh_observations();
     held_orientations();

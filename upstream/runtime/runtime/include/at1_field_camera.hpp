@@ -3,7 +3,7 @@
 // Their temporary camera-world matrix is the source of pose; context +144
 // is a separate projection and is never decomposed to invent a camera.
 #include "at1_world_map_timing.hpp"
-#include "at1_model_matrix.hpp"
+#include "ps2/vu_matrix.hpp"
 #include "at1_scene_source.hpp"
 #include "at1_visual_state.hpp"
 #include "ps2/ee_clock.hpp"
@@ -252,7 +252,7 @@ inline void publish_map_model_camera(const Cpu &c) noexcept {
     }
     // Never exchange a matrix-only endpoint for a typed view unless
     // the render sampler can reproduce the exact clip product.
-    const auto product=at1_model_transform::compose_clip(value.projection,value.view);
+    const auto product=vu_math::multiply(value.projection,value.view);
     if(std::memcmp(product.data(),ram_access_range(context+192,64),64) ||
        !publish_camera(context,owner,value,CameraWrite::endpoint)) {
         cut_map_model_camera();

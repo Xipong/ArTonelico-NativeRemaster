@@ -23,7 +23,7 @@ void scene_refuse() {
 static bool scene_indexed_point_sprite(const std::uint32_t *s, const ScenePrimitive &r) {
     constexpr unsigned texture = 2, fixed_uv = 16, bilinear = 16384;
     return !r.effect && r.kind()==ScenePrimitive::Kind::rectangle &&
-        (s[0]&(texture|fixed_uv|bilinear))==(texture|fixed_uv) && scene_indexed_psm(s[14]);
+        (s[0]&(texture|fixed_uv|bilinear))==(texture|fixed_uv) && ps2::gs::is_indexed(s[14]);
 }
 
 static unsigned scene_static_sprite_scale(const std::uint32_t *s,const ScenePrimitive &r,bool replacement,
@@ -881,27 +881,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             // The boxes can overlap even when a triangle misses a scissor
             // corner. Test SAT's triangle-edge axes only for clipped
             // triangles: the rectangle axes were checked above.
-            if (clipped && !empty && LV.vertices.size()-vertex_begin == 3) {
-                const auto *v = LV.vertices.data()+vertex_begin;
-                const auto cross = [](const Vtx &a, const Vtx &b, double x, double y) {
-                    return (double(b.x)-a.x)*(y-a.y) - (double(b.y)-a.y)*(x-a.x);
-                };
-                const auto winding = cross(v[0],v[1],v[2].x,v[2].y);
-                if (winding != 0) {
-                    // Expand the scissor rather than shrink the triangle;
-                    // preserve the same physical raster rounding allowance.
-                    constexpr auto pad=scene_snapshot_batch::raster_pad;
-                    const double left=(double(sc[0])-pad)/scale[0],right=(double(sc[0])+sc[2]+pad)/scale[0];
-                    const double top=(double(sc[1])-pad)/scale[1],bottom=(double(sc[1])+sc[3]+pad)/scale[1];
-                    for (unsigned i = 0; i < 3; ++i) {
-                        const auto &a = v[i], &z = v[(i+1)%3];
-                        const double x = ((z.y > a.y) == (winding > 0)) ? left : right;
-                        const double y = ((z.x > a.x) == (winding > 0)) ? bottom : top;
-                        const auto farthest = cross(a,z,x,y);
-                        if (winding > 0 ? farthest < 0 : farthest > 0) { empty = true; break; }
-                    }
-                }
-            }
+            if (clipped && !empty && LV.vertices.size()-vertex_begin==3)
+                empty=raster::outside_triangle_edges(std::span(LV.vertices).subspan(vertex_begin).first<3>(),
+                                                     scissor,scale);
             if (empty && !dx) {
                 discard_primitive();
                 continue;

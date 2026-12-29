@@ -95,6 +95,7 @@ HD_RUNTIME = (
 )
 HD_NATIVE_SOURCES = tuple(RUNTIME_PREFIX + name for name in HD_RUNTIME)
 _TEXTURE_LABEL_RUNTIME = (
+    'core/runtime/include/ps2/gs_types.hpp',
     'core/runtime/include/at1_image_data.hpp', 'core/runtime/include/ps2/image_source.hpp',
     'core/runtime/include/at1_sha256.hpp', 'core/runtime/include/ps2/camera_projection.hpp',
     'core/runtime/include/ps2/ui_coordinates.hpp', 'core/runtime/include/ps2/hud_layout.hpp',
@@ -108,11 +109,17 @@ RUNTIME_MODULES = (*_TEXTURE_LABEL_RUNTIME, *HD_RUNTIME, 'core/runtime/include/p
                     'core/runtime/include/ps2/cop2.hpp', 'core/runtime/src/ee/vu0_micro.cpp',
                     'core/runtime/src/ee/checkpoint.inl', 'core/runtime/src/replay_input.hpp',
                     'core/runtime/src/quick_playback.inl', 'core/runtime/src/quick_replay.inl',
-                    'core/runtime/include/ps2/gs_types.hpp', 'core/runtime/include/ps2/machine.hpp',
+                    'core/engine/include/at1/model_vertex.hpp',
+                    *('core/runtime/include/ps2/' + name for name in (
+                        'clip_transform.hpp', 'effect_projection.hpp', 'primitive_topology.hpp',
+                        'published_lease.hpp', 'visual_camera.hpp', 'visual_order.hpp', 'vu_matrix.hpp',
+                    )),
+                    'core/runtime/include/ps2/machine.hpp',
                     'core/host/runner/session.hpp', 'core/host/input/key_layout.hpp', 'core/host/input/pad_layout.hpp',
                     'core/host/input/client_viewport.hpp', 'core/host/input/shortcuts.hpp',
                     'core/host/window/control_state.hpp', 'core/host/window/controls.hpp',
                     'core/host/window/input_cycle.inl', 'core/host/window/key_card.inl',
+                    'core/host/window/notification_panel.hpp',
                     'core/runtime/src/ee/vu1.hpp', 'core/runtime/src/ee/vu_memory.hpp',
                     'core/runtime/src/ee/graphics_registers.hpp',
                     'core/runtime/src/ee/lifecycle.inl', 'core/runtime/src/ee/presentation.inl',
@@ -132,6 +139,8 @@ RUNTIME_MODULES = (*_TEXTURE_LABEL_RUNTIME, *HD_RUNTIME, 'core/runtime/include/p
                         'native_pc_material.hpp', 'native_raster_shape.hpp', 'native_surface_resample.hpp',
                         'native_rgb_binding.hpp', 'native_texture_cache.hpp', 'native_texture_opacity.hpp',
                         'native_texture_program.hpp', 'scene_snapshot_batch.hpp',
+                        'native_parameter_cache.hpp', 'native_recording_upload.hpp',
+                        'native_resident_geometry.hpp', 'raster_projection.hpp', 'screen_bounds.hpp',
                     )),
                     'core/host/window/presentation.inl', 'core/host/window/run.inl', 'core/host/window/final_frame.hpp',
                     'runtime/include/at1_authored_hud.hpp', 'runtime/include/at1_battle_hud.hpp',
@@ -141,14 +150,14 @@ RUNTIME_MODULES = (*_TEXTURE_LABEL_RUNTIME, *HD_RUNTIME, 'core/runtime/include/p
 SCENE_CAMERA_HEADERS = tuple(f'runtime/include/at1_{name}.hpp' for name in (
     'qmap_atlas', 'qmap_material', 'qmap_records', 'room_qmap', 'room_visibility',
     'display_source', 'native_capture_source', 'backdrop_source', 'ui_texture_source', 'glyph_cache',
-    'field_camera', 'world_memory', 'scene_source', 'screen_source', 'effect_geometry', 'effect_math', 'effect_camera',
+    'field_camera', 'world_memory', 'scene_source', 'screen_source', 'effect_geometry', 'effect_camera',
     'strip_math', 'ui_screen', 'ui_leaf_source', 'projected_source', 'projected_strip',
     'texture_construction_source', 'screen_record_source', 'ribbon_source', 'callback_screen_source',
     'geometry_record_source', 'animated_strip_source', 'mesh_source', 'surface_source',
     'surface_geometry_source', 'effect_surface_source', 'capture_source', 'effect_graph_cut',
     'graphics_boot_source', 'graphics_sdk_source', 'frame_finish_source', 'game_cadence',
     'resource_lifecycle_source', 'font_source', 'primitive_source', 'screen_material_source',
-    'scene_camera', 'model_collection', 'model_transform', 'hip_scene', 'depth_buckets',
+    'scene_camera', 'model_collection', 'model_transform', 'hip_scene',
     'hip_game_pose', 'dynamic_blend', 'hip_textures',
 ))
 AUDIO_PROJECT_ADAPTERS = (

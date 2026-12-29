@@ -14,6 +14,7 @@
 #include <vector>
 #include "at1_resource_identity.hpp"
 #include "at1_image_data.hpp"
+#include "replacement_name.hpp"
 
 namespace ps2::renderer::gpu::hw::native_image { struct ImagePixels; struct Texture; }
 
@@ -38,7 +39,6 @@ struct OverrideSource {
     std::uint32_t offset{}, bytes{}, bank_bytes{}; // exact original DDS extent in the installed bank
 };
 class OverrideResolver {
-    static constexpr std::size_t signature_count = 1u << 14;
 public:
     struct Counts { std::size_t user_hd = 0, native_fix = 0, localization = 0; };
     // Exact-key precedence: localization > native correction > user HD.
@@ -50,7 +50,7 @@ public:
     const OverrideSource *resolve(const std::string &key, const std::string &source_key = {}) const;
     // The compatible filename stores TEX0.PSM/TW/TH (bits 20..33) in its low 14 bits.
     bool may_have_compatible_key(std::uint64_t tex0) const {
-        return compatible_keys_[(tex0 >> 20) & (signature_count-1)];
+        return compatible_keys_.contains(tex0);
     }
     bool source_keys() const { return source_keys_; }
     std::size_t indexed() const { return paths_.size(); }
@@ -59,7 +59,7 @@ public:
 private:
     std::unordered_map<std::string,OverrideSource> paths_;
     Counts counts_;
-    std::bitset<signature_count> compatible_keys_;
+    ps2::renderer::gpu::replacement::SignatureIndex compatible_keys_;
     bool source_keys_ = false;
 };
 using image::ArtProfile;

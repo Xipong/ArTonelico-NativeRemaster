@@ -1,6 +1,6 @@
 #pragma once
 
-#include "at1_effect_math.hpp"
+#include "ps2/vu_matrix.hpp"
 #include "at1_field_camera.hpp"
 
 namespace ps2::kernel { int current_thread(); bool in_handler(); }
@@ -13,15 +13,15 @@ struct Binding {
 };
 // The caller supplies an authenticated context operand. Equality here checks
 // that known camera's arithmetic; it does not search for or infer a camera.
-inline std::optional<Binding> capture(unsigned context,const effect_math::Mat &projector,
-                                      const effect_math::Mat &model,bool view_first=false) {
+inline std::optional<Binding> capture(unsigned context,const vu_math::Mat &projector,
+                                      const vu_math::Mat &model,bool view_first=false) {
     if((context&15u) || !field_camera::span(context,208))return {};
     const auto *camera=field_camera::resolve(context);
     if(!camera)return {};
-    const auto view=std::bit_cast<effect_math::Mat>(camera->view);
-    const auto projection=std::bit_cast<effect_math::Mat>(camera->projection);
-    const auto expected=view_first ? effect_math::multiply(projection,effect_math::multiply(view,model))
-                                  : effect_math::multiply(effect_math::multiply(projection,view),model);
+    const auto view=std::bit_cast<vu_math::Mat>(camera->view);
+    const auto projection=std::bit_cast<vu_math::Mat>(camera->projection);
+    const auto expected=view_first ? vu_math::multiply(projection,vu_math::multiply(view,model))
+                                  : vu_math::multiply(vu_math::multiply(projection,view),model);
     if(expected!=projector)return {};
     return Binding{*camera,field_camera::visual_snapshot(*camera),std::bit_cast<scene_source::Matrix>(model)};
 }
@@ -33,7 +33,7 @@ inline std::optional<Binding> capture(unsigned context,const effect_math::Mat &p
 constexpr unsigned handler_context=256;
 struct Provenance {
     unsigned context{};
-    effect_math::Mat projector{},model{},view{},projection{};
+    vu_math::Mat projector{},model{},view{},projection{};
     std::optional<Binding> binding;
     bool world{},attempted{};
 };
@@ -61,8 +61,8 @@ inline void discard_thread(int id) {
     if(id>=0 && unsigned(id)<handler_context)retire(provenance[unsigned(id)]);
 }
 inline void invalidate(Cpu &) {retire(current());}
-inline effect_math::Mat load_matrix(unsigned address) {
-    effect_math::Mat value;
+inline vu_math::Mat load_matrix(unsigned address) {
+    vu_math::Mat value;
     std::memcpy(value.data(),ram_access_range(address,64),64);return value;
 }
 inline void loaded(Cpu &c,unsigned context,bool world=false) {
@@ -70,11 +70,11 @@ inline void loaded(Cpu &c,unsigned context,bool world=false) {
     if((context&15u) || !field_camera::span(context,world?1024:272))return;
     value.context=context;value.world=world;
     std::memcpy(value.projector.data(),c.vu0.vf+20,64);
-    value.model=world?effect_math::Mat{{{0x3f800000u,0,0,0},{0,0x3f800000u,0,0},
+    value.model=world?vu_math::Mat{{{0x3f800000u,0,0,0},{0,0x3f800000u,0,0},
                                       {0,0,0x3f800000u,0},{0,0,0,0x3f800000u}}}:load_matrix(context+16);
     value.view=load_matrix(context+80);value.projection=load_matrix(context+144);
 }
-inline std::optional<Binding> bound(Cpu &,unsigned context,const effect_math::Mat &projector) {
+inline std::optional<Binding> bound(Cpu &,unsigned context,const vu_math::Mat &projector) {
     auto &value=current();
     if(!value.context || value.context!=context || value.projector!=projector)return {};
     // A changed source context retires the captured binding. The native draw

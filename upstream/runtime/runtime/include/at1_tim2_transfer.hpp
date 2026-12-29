@@ -2,6 +2,7 @@
 
 #include "at1_image_source.hpp"
 #include "ps2/cpu.hpp"
+#include "ps2/gs_types.hpp"
 #include "ps2/memory.hpp"
 #include "source_memory_revision.hpp"
 #include <array>
@@ -22,9 +23,7 @@ inline unsigned transfer_bits(unsigned format) {
     case 0x00: return 32; // CT32
     case 0x01: return 24; // CT24
     case 0x02: case 0x0a: return 16; // CT16 / CT16S
-    case 0x13: case 0x1b: return 8; // T8 / T8H
-    case 0x14: case 0x24: case 0x2c: return 4; // T4 / T4HL / T4HH
-    default: return 0;
+    default: return gs::is_eight(format) ? 8u : gs::is_four(format) ? 4u : 0u;
     }
 }
 
@@ -97,7 +96,7 @@ struct BattleAtlasProof {
             const auto pixels=source->resolve();
             for(unsigned index=0;index<256;++index) {
                 // Texture manager uploads a 16x16 physical CSM1 CLUT bank.
-                const auto phys=(index&~0x18u)|((index&8u)<<1u)|((index&16u)>>1u);
+                const auto phys=gs::index8_position(index);
                 const auto *sample=pixels.data()+4*phys;
                 if(sample[3]>128)return false;
                 covered.set(index,sample[3]!=0);
@@ -119,7 +118,7 @@ struct BattleAtlasProof {
             result.bytes.resize(1024);
             retain(result,0,0,1024);
         } else {
-            if(value.width!=256 || value.height!=128 || (value.format!=0x13 && value.format!=0x1b))return {};
+            if(value.width!=256 || value.height!=128 || !gs::is_eight(value.format))return {};
             result.bytes.resize(13*11);
             for(unsigned y=0;y<13;++y) {
                 retain(result,y*11,(battle_stats_slash_v+y)*256+battle_stats_slash_u+8,1);

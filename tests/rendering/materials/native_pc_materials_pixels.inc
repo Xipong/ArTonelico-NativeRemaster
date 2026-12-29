@@ -1966,9 +1966,8 @@ void retained_line_clip_evidence() {
         state.parameters[1]=width;
         WorldModelUniform model{};
         model.info[0]=6;model.camera=identity;model.clip={0,0,1,8};
-        const std::array<unsigned,4> scissor{0,0,width,height};
         const auto rejected=[&] {
-            return WorldSnapshotProjection::outside_bounded_model_clip(mesh,state,model,scissor);
+            return outside_bounded_model_clip(mesh,state,model,{0,0,width,height});
         };
         need(rejected()==!visible,"retained line projection must not read released authoring vertices");
         mesh.line_clip.endpoints.pop_back();
@@ -5420,7 +5419,7 @@ void field_bounds_bench() {
             const bool outside=i%5==0;
             pose.billboard[3][0]=outside ? -150.f : float((i*17+frame)%590);
             pose.billboard[3][1]=float((i*41+frame)%400);
-            visible+=world_sample_bounds<WorldBoundsUse::visibility_test>(node,pose,camera).area()!=0;
+            visible+=world_sample_bounds(node,pose,camera,raster::BoundsUse::visibility_test).area()!=0;
             expected+=!outside;
         }
         const auto elapsed_cpu=std::clock()-cpu;

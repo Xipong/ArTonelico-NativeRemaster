@@ -12,7 +12,7 @@
 #include "at1_hip_textures.hpp"
 #include "at1_graphics_boot_source.hpp"
 #include "at1_model_collection.hpp"
-#include "at1_depth_buckets.hpp"
+#include "ps2/visual_order.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
@@ -107,7 +107,7 @@ inline std::shared_ptr<const scene_source::WorldGeometry> geometry(
     result->source_vertices_valid=true;
     const auto flags=append_vertices(result->vertices,result->source_vertices_valid,descriptor,shape,part,section);
     result->count=unsigned(result->vertices.size());
-    result->topology=scene_source::WorldTopology(flags&7u);
+    result->topology=ps2::mesh::topology(flags);
     return result;
 }
 
@@ -469,9 +469,9 @@ struct OrderBounds {
     bool operator==(const OrderBounds &) const = default;
 
     auto projected() const {
-        auto low=at1_model_transform::dot(row,bounds.lower),high=low;
+        auto low=vu_math::dot(row,bounds.lower),high=low;
         for(unsigned i=1;i<9;++i) {
-            const auto depth=at1_model_transform::dot(row,i==8 ? bounds.center : bounds.corner(i));
+            const auto depth=vu_math::dot(row,i==8 ? bounds.center : bounds.corner(i));
             low=fp::vu_min(low,depth);high=fp::vu_max(high,depth);
         }
         return std::pair{low,high};
@@ -640,7 +640,7 @@ struct OrderedDepthRow {
             const auto scalar=fp::ee::mul(status,delta,scale);
             return std::uint16_t(std::clamp(std::bit_cast<std::int32_t>(fp::cvt_w_s(scalar)),0,4095));
         };
-        depth_buckets::prepend_order(links,[&](auto i) {
+        visual_state::prepend_order<4096>(links,[&](auto i) {
             const auto &triangle=keys[i];
             if(buckets.empty())return quantize(std::min({values[triangle[0]],values[triangle[1]],values[triangle[2]]},
                 [](auto a,auto b){return fp::key(a)<fp::key(b);}));
@@ -1060,8 +1060,7 @@ inline void model_color(unsigned model,unsigned source,std::uint32_t scale) {
     auto *entry=at1_model_collection::registry.find(model);
     if(!entry)throw std::runtime_error("HiP coloration has no model owner");
     const auto color=read<at1_model_collection::MaterialVector>(source);
-    for(unsigned lane=0;lane<color.size();++lane)
-        entry->appearance.tint[lane]=fp::mul(color[lane],scale);
+    entry->appearance.tint=vu_math::scale(color,scale);
 }
 
 inline void model_fade_rgb(unsigned model,std::uint32_t amount) {
@@ -1183,7 +1182,7 @@ inline OrderedShape &admit_ordered_shape(unsigned object) {
                 const auto flags=append_vertices(out.vertices,validated,descriptor,shape,part,section);
                 if(m==0)out.flags=(flags&~7u)|unsigned(scene_source::WorldTopology::triangles);
                 const auto count=out.vertices.size()-first;
-                if(scene_source::WorldTopology(flags&7u)==scene_source::WorldTopology::triangles) {
+                if(ps2::mesh::topology(flags)==scene_source::WorldTopology::triangles) {
                     for(unsigned i=0;i<count;++i)out.authored_order.push_back(first+i);
                     for(unsigned i=2;i<count;i+=3)out.triangles.push_back({first+i-2,first+i-1,first+i});
                 } else {

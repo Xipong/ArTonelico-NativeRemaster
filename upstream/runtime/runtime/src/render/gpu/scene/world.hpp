@@ -1,7 +1,8 @@
 #pragma once
 
 #include "raster.hpp"
-#include <at1/vulkan_upload_stream.hpp>
+#include "raster_projection.hpp"
+#include "native_resident_geometry.hpp"
 
 namespace ps2::renderer::gpu::hw {
 
@@ -276,140 +277,8 @@ template<unsigned Ways,unsigned Sets> class DescriptorBindings;
 using SceneBindings=DescriptorBindings<8,1>;
 struct WorldFloorClip;
 
-using SceneBuffer=std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
-
-// Reservations in the same unpublished page suffix share one initialization.
-// The ticket becomes immutable when that suffix is uploaded at record finish.
-struct WorldGeometryUpload {
-    at1::vulkan::UploadReceipt receipt;
-    std::uint64_t admitted_recording{};
-    bool ready{};
-};
-using WorldGeometryTicket=std::shared_ptr<WorldGeometryUpload>;
-
-// Published ranges are immutable. A page may acquire a new suffix while old
-// recordings retain its prefix; rollover releases only the writer's owner.
-// Local words and vertex indices share the same page so a material binding
-// can consume many distinct meshes without rebinding either geometry stream.
-class WorldGeometryPages {
-    At1VkDevice device_{};
-    SceneBuffer page_;
-    std::unique_ptr<std::uint32_t[]> words_;
-    std::unique_ptr<at1::vulkan::UploadStream> uploads_;
-    WorldGeometryTicket pending_;
-    std::size_t used_{},published_{},capacity_{},cpu_capacity_{};
-public:
-    struct Reservation {
-        SceneBuffer storage;
-        WorldGeometryTicket initialization;
-        std::uint32_t first_word{};
-        std::span<std::uint32_t> words;
-    };
-    void reset() {
-        page_.reset();words_.reset();used_=published_=capacity_=cpu_capacity_=0;
-        pending_.reset();uploads_.reset();
-        device_=nullptr;
-    }
-    void flush() {
-        if(published_==used_)return;
-        auto capture=uploads_->capture();
-        if(!at1VkUploadBuffer(device_,page_.get(),published_*sizeof(std::uint32_t),
-            words_.get()+published_,(used_-published_)*sizeof(std::uint32_t)))
-            throw std::runtime_error("Cannot initialize resident world geometry page");
-        pending_->receipt=capture.seal();
-        pending_->ready=true;
-        pending_.reset();
-        published_=used_;
-    }
-    static std::uint64_t word_limit(At1VkDevice device) {
-        auto limits=At1VkLimits{};
-        if(at1VkDeviceGetLimits(device,&limits)!=At1VkStatus_Success)
-            throw std::runtime_error("Cannot query resident world geometry limits");
-        return std::min(limits.maxBufferSize,limits.maxStorageBufferBindingSize)/sizeof(std::uint32_t);
-    }
-    void make_room(At1VkDevice device,std::size_t count) {
-        constexpr auto preferred=1u<<18;
-        if(device_!=device) {reset();device_=device;}
-        if(!uploads_)uploads_=std::make_unique<at1::vulkan::UploadStream>(device);
-        if(!page_ || count>capacity_-used_) {
-            flush();
-            const auto maximum=word_limit(device);
-            if(count>maximum)throw std::runtime_error("Resident world geometry exceeds storage binding limit");
-            const auto capacity=std::max<std::uint64_t>(count,std::min<std::uint64_t>(maximum,preferred));
-            auto desc=At1VkBufferDescriptor{};
-            desc.label=sv("world geometry page");desc.size=capacity*sizeof(std::uint32_t);
-            desc.usage=At1VkBufferUsage_Storage|At1VkBufferUsage_TransferDst;
-            SceneBuffer page(at1VkDeviceCreateBuffer(device,&desc),at1VkBufferRelease);
-            if(!page)throw std::runtime_error("Cannot allocate resident world geometry page");
-            if(cpu_capacity_<capacity) {
-                words_=std::make_unique_for_overwrite<std::uint32_t[]>(capacity);
-                cpu_capacity_=static_cast<std::size_t>(capacity);
-            }
-            page_=std::move(page);capacity_=static_cast<std::size_t>(capacity);
-            used_=published_=0;
-        }
-    }
-    // The render owner packs this reservation completely before another
-    // reservation, rollover or upload can observe it.
-    Reservation reserve(std::size_t count) {
-        assert(count<=capacity_-used_);
-        if(!pending_)pending_=std::make_shared<WorldGeometryUpload>();
-        const auto first=used_;
-        used_+=count;
-        return {page_,pending_,static_cast<std::uint32_t>(first),{words_.get()+first,count}};
-    }
-};
-extern WorldGeometryPages world_geometry_pages;
-
-// Preserve batched page uploads while recording only the dependencies this
-// encoder actually reads. A canceled recording leaves the immutable ticket
-// with its meshes, ready for a later source or visual consumer.
-class WorldGeometryReads {
-    At1VkEncoder encoder_;
-    WorldGeometryReads *parent_,*owner_;
-    std::uint64_t recording_;
-    std::vector<WorldGeometryTicket> pending_;
-    inline static thread_local WorldGeometryReads *current_{};
-    static void admit(const WorldGeometryTicket &ticket,At1VkEncoder encoder,std::uint64_t recording) {
-        // All meshes in an immutable page suffix share this dependency.
-        // Publishing it once to the encoder is sufficient for every later
-        // draw and UV reader; none needs another native receipt traversal.
-        if(recording && ticket->admitted_recording==recording)return;
-        ticket->receipt.use(encoder);
-        ticket->admitted_recording=recording;
-    }
-public:
-    explicit WorldGeometryReads(At1VkEncoder encoder) : encoder_(encoder),parent_(current_),
-        owner_(parent_ && parent_->encoder_==encoder ? parent_->owner_ : this),
-        recording_(owner_==this ? at1VkEncoderGetRecordingId(encoder) : owner_->recording_) { current_=this; }
-    WorldGeometryReads(const WorldGeometryReads &)=delete;
-    WorldGeometryReads &operator=(const WorldGeometryReads &)=delete;
-    ~WorldGeometryReads() { current_=parent_; }
-    static void use(const WorldGeometryTicket &ticket,At1VkEncoder encoder) {
-        if(!ticket)return;
-        auto *owner=current_ && current_->encoder_==encoder ? current_->owner_ : nullptr;
-        const auto recording=owner ? owner->recording_ : at1VkEncoderGetRecordingId(encoder);
-        if(ticket->ready) { admit(ticket,encoder,recording);return; }
-        if(owner) {
-            auto &pending=owner->pending_;
-            // Only the current page suffix can be unpublished. Rollover
-            // seals the previous ticket before another one can be reserved.
-            if(pending.empty() || pending.back()!=ticket)pending.push_back(ticket);
-        } else {
-            world_geometry_pages.flush();
-            admit(ticket,encoder,recording);
-        }
-    }
-    void finish() {
-        if(owner_!=this || pending_.empty())return;
-        world_geometry_pages.flush();
-        for(const auto &ticket:pending_) {
-            if(!ticket->ready)throw std::logic_error("Unpublished World geometry reader");
-            admit(ticket,encoder_,recording_);
-        }
-        pending_.clear();
-    }
-};
+using SceneBuffer=NativeResidentGeometry::Buffer;
+extern NativeResidentGeometry world_geometry_pages;
 
 // CPU line rejection owns the exact local positions admitted with the GPU
 // mesh. It does not borrow a vertex array at a later sampled presentation.
@@ -441,7 +310,7 @@ struct WorldSkinPrefix {
     unsigned count{},source_count{};
     mutable std::optional<WorldSkinPrefixPack> packing;
     mutable SceneBuffer storage;
-    mutable WorldGeometryTicket initialization;
+    mutable NativeResidentGeometry::Ticket initialization;
     mutable std::uint32_t first_vec4{};
     const WorldSkinPrefixPack &pack() const {
         if(!packing)packing.emplace(plan->resolve(group).first(count),source_count);
@@ -451,14 +320,13 @@ struct WorldSkinPrefix {
     void admit(At1VkDevice device,At1VkEncoder encoder) const {
         if(!present())return;
         if(!storage) {
-            world_geometry_pages.make_room(device,pack().size());
-            auto reservation=world_geometry_pages.reserve(pack().size());
+            auto reservation=world_geometry_pages.reserve(device,pack().size());
             pack().pack(reservation.words);
             first_vec4=reservation.first_word/4u;
             initialization=std::move(reservation.initialization);
             storage=std::move(reservation.storage);
         }
-        WorldGeometryReads::use(initialization,encoder);
+        world_geometry_pages.use(initialization,encoder);
     }
 };
 struct WorldMesh : WorldMeshTraits {
@@ -466,7 +334,7 @@ struct WorldMesh : WorldMeshTraits {
     WorldLineClip line_clip;
     std::unique_ptr<WorldMeshPack> packing;
     mutable SceneBuffer storage;
-    mutable WorldGeometryTicket initialization;
+    mutable NativeResidentGeometry::Ticket initialization;
     std::uint32_t count{};
     mutable std::uint32_t local_words{};
     mutable std::unique_ptr<WorldFloorClip> floor_clip;
@@ -582,7 +450,7 @@ extern At1VkDevice world_material_device;
 inline constexpr unsigned world_packed_chart_bit=512u,world_constant_model_alpha_bit=8192u;
 inline constexpr unsigned world_model_axes_bit=1024u,world_model_identity_bit=2048u,world_billboard_axes_bit=4096u;
 inline constexpr unsigned camera_world_chart_bit=1u,camera_billboard_chart_bit=2u,camera_alternate_axes_bit=4u;
-inline constexpr scene_source::Matrix world_chart_identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+inline constexpr auto &world_chart_identity=raster::identity_matrix;
 struct WorldUniform {
     std::array<float,4> rect{};
     scene_source::Matrix model{},billboard{};
@@ -597,50 +465,7 @@ struct WorldUniform {
 };
 static_assert(sizeof(WorldUniform)==kWorldUniformBytes);
 extern NativeParameterArena<sizeof(WorldUniform) / sizeof(std::uint32_t), At1VkBufferUsage_Uniform | At1VkBufferUsage_Storage> world_parameters;
-class RigidTriangleChart {
-    using Matrix=scene_source::Matrix;
-    Matrix camera_{},local_{},chart_{};
-    bool initialized_{},admitted_{},anchor_only_{};
-    static bool ordinary(const Matrix &matrix,bool identity_product=false) {
-        for(const auto &column:matrix)for(const auto value:column) {
-            const auto magnitude=std::bit_cast<std::uint32_t>(value)&0x7fffffffu;
-            if(!magnitude)continue;
-            if(identity_product) {
-                if(magnitude<0x00800000u || magnitude>=0x7f800000u)return false;
-            } else if(magnitude<0x30800000u || magnitude>0x4e800000u)return false;
-        }
-        return true;
-    }
-public:
-    const Matrix *sample(const Matrix &camera,const Matrix &local,bool anchor_only=false) {
-        if(!initialized_ || anchor_only_!=anchor_only || std::memcmp(&camera,&camera_,sizeof(camera)) ||
-           std::memcmp(&local,&local_,sizeof(local))) {
-            initialized_=true;camera_=camera;local_=local;anchor_only_=anchor_only;
-            // With nonzero operands between 2^-30 and 2^30, every product
-            // and intermediate sum is normal or zero. The smallest quantum
-            // of the rounded products is 2^-83. Device denorm modes agree.
-            // The retail map mostly uses identity locals. Its products retain
-            // all normal camera exponents, including very small rotations.
-            const bool identity_product=local==world_chart_identity;
-            admitted_=std::fegetround()==FE_TONEAREST && ordinary(camera,identity_product) &&
-                (identity_product || ordinary(local));
-            // Billboard axes are already in view space. Transform only the
-            // anchor, not the three authored axes.
-            if(anchor_only)chart_=local;
-            if(admitted_)for(unsigned col=anchor_only ? 3u : 0u;col<4;++col)for(unsigned row=0;row<4;++row) {
-                volatile float first=camera[0][row]*local[col][0];
-                float sum=first;
-                for(unsigned axis=1;axis<4;++axis) {
-                    // GLSL model_product marks every multiply and add precise.
-                    volatile float term=camera[axis][row]*local[col][axis];
-                    sum=sum+term;
-                }
-                chart_[col][row]=sum;
-            }
-        }
-        return admitted_ ? &chart_ : nullptr;
-    }
-};
+using raster::RigidTriangleChart;
 
 struct WorldCameraUniform {
     scene_source::Matrix view{},projection{};

@@ -1140,7 +1140,7 @@ void check_model_camera_author() {
     constexpr Matrix view{{{0,1,0,0},{1,0,0,0},{0,0,-1,0},{-10,15,-20,1}}};
     constexpr Vector clip{.5f,.5f,100.f,640.f};
     hip_pose::store(0xc26870,projection);hip_pose::store(0xc268b0,view);
-    hip_pose::store(0xc26930,hip_pose::clip_product(projection,view));
+    hip_pose::store(0xc26930,ps2::vu_math::multiply(projection,view));
     st32(original+20,original_common);st32(native+20,native_common);
     const auto run_camera=[&](auto routine,unsigned object,bool yield) {
         auto cpu=call_pose(object);
@@ -1213,7 +1213,7 @@ void check_model_camera_pressure() {
     Matrix view{{{0,1,0,0},{1,0,0,0},{0,0,-1,0},{-10,15,-20,1}}};
     const auto apply=[&] {
         hip_pose::store(0xc26870,projection);hip_pose::store(0xc268b0,view);
-        hip_pose::store(0xc26930,hip_pose::clip_product(projection,view));
+        hip_pose::store(0xc26930,ps2::vu_math::multiply(projection,view));
     };
     apply();
     for(unsigned i=0;i<count;++i) {

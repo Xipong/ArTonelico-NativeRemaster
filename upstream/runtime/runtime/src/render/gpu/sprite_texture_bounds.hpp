@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/gs_types.hpp"
 #include "ps2/native_raster_state.hpp"
 #include "native_raster_shape.hpp"
 #include "ps2/source_material_program.hpp"
@@ -145,8 +146,7 @@ inline bool atlas_opacity_taps(const std::uint32_t *s,
 
 namespace detail {
 inline bool sprite_format(unsigned psm) noexcept {
-    return psm==0 || psm==1 || psm==2 || psm==0xau || psm==0x13u ||
-           psm==0x14u || psm==0x1bu || psm==0x24u || psm==0x2cu;
+    return psm==0 || psm==1 || psm==2 || psm==0xau || ps2::gs::is_indexed(psm);
 }
 
 // Authored one-texel-per-cell sprites use half-texel UV centers.

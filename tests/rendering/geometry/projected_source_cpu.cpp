@@ -315,7 +315,7 @@ void stq_continuation() {
 void native_values() {
     std::mt19937 rng(0x15873c);
     for(unsigned iteration=0;iteration<40000;++iteration) {
-        effect_math::Mat matrix;effect_math::Vec point;
+        vu_math::Mat matrix;vu_math::Vec point;
         for(auto &column:matrix)for(auto &value:column)
             value=iteration&1?std::bit_cast<unsigned>(float(int(rng()%65536)-32768)/256.f):rng();
         for(auto &value:point)value=iteration&1?std::bit_cast<unsigned>(float(int(rng()%65536)-32768)/256.f):rng();
@@ -325,7 +325,7 @@ void native_values() {
         vu::maddabc4<0>(reference,15,21,reference.vf[4].w[1]);
         vu::maddabc4<0>(reference,15,22,reference.vf[4].w[2]);
         vu::maddbc4<0>(reference,15,5,23,reference.vf[4].w[3]);
-        const auto actual=effect_math::project(matrix,point);
+        const auto actual=vu_math::project(matrix,point);
         check(!std::memcmp(actual.clip.data(),&reference.vf[5],16),"native projection changed finite/exceptional arithmetic");
         vu::div(reference,0x3f800000,reference.vf[5].w[3]);
         vu::mulbc4<1>(reference,14,5,5,reference.q);
@@ -351,7 +351,7 @@ void camera_sampling() {
         std::memcpy(g_ram+record+80+16*i,local.data(),16);
     }
     auto c=registers();c.r[4].d[0]=context;c.r[31].d[0]=0x1c2410;
-    const auto combined=effect_math::multiply(std::bit_cast<effect_math::Mat>(projection),std::bit_cast<effect_math::Mat>(model));
+    const auto combined=vu_math::multiply(std::bit_cast<vu_math::Mat>(projection),std::bit_cast<vu_math::Mat>(model));
     std::memcpy(c.vu0.vf+20,combined.data(),64);
     clock_cycles=0;scene_source::world_epoch.store(11);
     field_camera::publish(c,context,camera_source,camera_world);

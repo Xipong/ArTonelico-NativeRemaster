@@ -1,7 +1,7 @@
 // Resident world resources and ordered source geometry intake.
 #include "source.hpp"
 #include "../texture_coverage.hpp"
-#include "at1_model_matrix.hpp"
+#include "ps2/vu_matrix.hpp"
 #include <cmath>
 
 namespace ps2::renderer::gpu::hw {
@@ -12,7 +12,7 @@ namespace live {
 // identical held poses. Match the author's VU grouping at every phase.
 scene_source::Matrix model_camera_product(const scene_source::Camera &camera) noexcept {
     if(!scene_camera::map_model(camera))return scene_camera::multiply(camera.projection,camera.view);
-    return at1_model_transform::compose_clip(camera.projection,camera.view);
+    return vu_math::multiply(camera.projection,camera.view);
 }
 
 struct SceneWork::WorldInstancePool : std::enable_shared_from_this<WorldInstancePool> {
@@ -107,17 +107,6 @@ std::pair<live::SceneBuffer,std::uint32_t> resident_world_material(const live::W
     return {std::move(buffer),offset};
 }
 
-scene_source::Vector world_matrix_vector(const scene_source::Matrix &matrix,const scene_source::Vector &v) {
-    scene_source::Vector result;
-    for(unsigned row=0;row<4;++row) {
-        auto value=fp::mul(std::bit_cast<unsigned>(matrix[0][row]),std::bit_cast<unsigned>(v[0]));
-        for(unsigned axis=1;axis<4;++axis)
-            value=fp::add(value,fp::mul(std::bit_cast<unsigned>(matrix[axis][row]),std::bit_cast<unsigned>(v[axis])));
-        result[row]=std::bit_cast<float>(value);
-    }
-    return result;
-}
-
 // Wider side planes alone can expose the end of a stage floor. Continue
 // repeating STQ bands before rejecting clip planes, so both fully visible
 // and clipped fans use the same positions and texture phase.
@@ -184,7 +173,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
         state.billboard[0]=pose.particle.extent_rotation;
         state.billboard[1]=pose.particle.translation;
         state.particle_camera={pose.particle.camera_transform==live::world_chart_identity ? camera.view :
-            world_matrix_product(camera.view,pose.particle.camera_transform),camera.projection};
+            vu_math::multiply(camera.view,pose.particle.camera_transform),camera.projection};
     }
     state.xy_kind[2]=float((mesh.remapped_triangles ? 256u : 0u) |
         (object.program && mesh.uniform_model_alpha ? live::world_constant_model_alpha_bit : 0u) |
@@ -336,14 +325,14 @@ std::optional<live::WorldUniform> project_panorama(const live::WorldDrawParamete
     if(!state.parameters[2] || state.floor_info[0] || !mesh.uniform_rgba || draw.program ||
        draw.space!=scene_source::WorldSpace::billboard)return {};
     auto basis=state.billboard;
-    basis[3]=world_matrix_vector(camera.view,basis[3]);
-    const auto chart=world_matrix_product(camera.projection,basis);
+    basis[3]=vu_math::transform(camera.view,basis[3]);
+    const auto chart=vu_math::multiply(camera.projection,basis);
     live::WorldUniform packed=state;
     const bool transformed=state.model!=live::world_chart_identity;
     for(unsigned i=0;i<4;++i) {
         auto local=draw.geometry->vertex(i).local;
-        if(transformed)local=world_matrix_vector(state.model,local);
-        const auto clip=std::bit_cast<std::array<unsigned,4>>(world_matrix_vector(chart,local));
+        if(transformed)local=vu_math::transform(state.model,local);
+        const auto clip=std::bit_cast<std::array<unsigned,4>>(vu_math::transform(chart,local));
         const auto w=std::bit_cast<float>(clip[3]);
         if(!(w>=1.f && w<2147483648.f))return {};
         const auto inverse=fp::div(fp::kOne,clip[3]).value;
@@ -374,11 +363,11 @@ live::WorldUniform pack_world_particle_parameters(const live::WorldDrawParameter
     live::WorldUniform packed=state;
     const auto &camera=state.particle_camera;
     const scene_source::Matrix translation{{{1,0,0,0},{0,1,0,0},{0,0,1,0},state.billboard[1]}};
-    packed.model=world_matrix_product(world_matrix_product(world_matrix_product(camera.projection,camera.view),
+    packed.model=vu_math::multiply(vu_math::multiply(vu_math::multiply(camera.projection,camera.view),
                                        translation),state.model);
     // A particle has one projected anchor and four signed corners for the
     // entire draw. Pack them into its existing billboard uniform once per pose.
-    const auto clip=std::bit_cast<std::array<unsigned,4>>(world_matrix_vector(packed.model,state.billboard[3]));
+    const auto clip=std::bit_cast<std::array<unsigned,4>>(vu_math::transform(packed.model,state.billboard[3]));
     const auto ex=fp::exponent(clip[3]);
     // Retain the particle divider's exact power-of-two and zero encodings.
     const auto inverse=ex && fp::mantissa(clip[3])==0x800000u ?
@@ -640,14 +629,13 @@ live::WorldUniform bind_world_geometry(live::WorldUniform state,const live::Worl
 
 void live::WorldMesh::admit(At1VkDevice device,At1VkEncoder encoder) const {
     if(!storage) {
-        world_geometry_pages.make_room(device,packing->size());
-        auto reservation=world_geometry_pages.reserve(packing->size());
+        auto reservation=world_geometry_pages.reserve(device,packing->size());
         packing->pack(reservation.words);
         local_words=reservation.first_word;
         initialization=std::move(reservation.initialization);
         storage=std::move(reservation.storage);
     }
-    WorldGeometryReads::use(initialization,encoder);
+    world_geometry_pages.use(initialization,encoder);
 }
 
 void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue> value) {

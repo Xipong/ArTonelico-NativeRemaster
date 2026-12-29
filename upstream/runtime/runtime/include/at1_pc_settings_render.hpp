@@ -2,6 +2,7 @@
 #include "at1_system_menu.hpp"
 #include "at1_ui_screen.hpp"
 #include "at1_texture_labels.hpp"
+#include "ps2/gs_types.hpp"
 
 namespace ps2::at1_system_menu {
 inline unsigned cold_chrome_descriptor(unsigned texture) {
@@ -23,7 +24,7 @@ inline void submit_chrome(Cpu &c,std::span<const ::at1::pc_settings::ChromeSprit
         const auto descriptor=at1_texture_manager::indexed_descriptor(unsigned(s.texture));
         if(ld16(descriptor+16)>=2) {
             const auto format=ld16(descriptor+8),bank=std::uint16_t(s.flags&255);
-            if(format==0x13 || format==0x14 || format==0x1b || format==0x24 || format==0x2c) {
+            if(gs::is_indexed(format)) {
                 if(ld16(descriptor+10)==2)st32(0xc26534,bank);
                 else at1_texture_manager::select_palette(descriptor,bank);
             }

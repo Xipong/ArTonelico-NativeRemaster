@@ -140,9 +140,8 @@ struct BillboardDraw {
     Matrix view{},projection{};
 
     Matrix clip() const {
-        using namespace at1_model_transform;
-        const Matrix placement{axes[0],axes[1],axes[2],transform(view,anchor)};
-        return compose(projection,placement);
+        const Matrix placement{axes[0],axes[1],axes[2],vu_math::transform(view,anchor)};
+        return vu_math::multiply(projection,placement);
     }
 };
 inline constexpr unsigned field_origin_address=0xa0ff98;
@@ -257,24 +256,15 @@ inline Evaluation project(const Matrix &matrix,std::span<const Reg128> local) {
     Evaluation result;
     Part part;
     for(const auto &p:local) {
-        std::array<std::uint32_t,4> clip{};
-        for(unsigned lane=0;lane<clip.size();++lane) {
-            auto coordinate=fp::mul(matrix[0][lane],p.w[0]);
-            for(unsigned axis=1;axis<matrix.size();++axis)
-                coordinate=fp::add(coordinate,fp::mul(matrix[axis][lane],p.w[axis]));
-            clip[lane]=coordinate;
-        }
-        const auto w=fp::to_fixed(clip[3],0);
-        const auto reciprocal=fp::div(fp::kOne,clip[3]).value;
-        const auto x=fp::to_fixed(fp::mul(clip[0],reciprocal),4);
-        const auto y=fp::to_fixed(fp::mul(clip[1],reciprocal),4);
+        const auto coordinates=vu_math::project(matrix,std::bit_cast<Vector>(p.w)).integer;
+        const auto x=coordinates[0],y=coordinates[1],w=coordinates[3];
         if(w&fp::kSign) { result.clocks+=21; return result; }
         if(x&fp::kSign) { result.clocks+=24; return result; }
         if(x>65535) { result.clocks+=27; return result; }
         if(y&fp::kSign) { result.clocks+=30; return result; }
         if(y>65535) { result.clocks+=32; return result; }
         part.add({std::uint16_t(x),std::uint16_t(y),
-                  fp::to_fixed(fp::mul(clip[2],reciprocal),0),bool(w&0x8000)});
+                  coordinates[2],bool(w&0x8000)});
         result.clocks+=48;
     }
     const bool crosses_left=part.max_x>=1728*16, crosses_right=part.min_x<(1728+640)*16;
@@ -399,12 +389,12 @@ inline Matrix scaled(const Matrix &matrix,unsigned x,unsigned y) {
     auto scale=at1_model_transform::identity;
     scale[0][0]=x;
     scale[1][1]=y;
-    return at1_model_transform::compose(matrix,scale);
+    return vu_math::multiply(matrix,scale);
 }
 
 inline Matrix source_basis(unsigned projection,unsigned model) {
     using at1_model_transform::read_aligned;
-    return at1_model_transform::compose(read_aligned<Matrix>(projection),read_aligned<Matrix>(model));
+    return vu_math::multiply(read_aligned<Matrix>(projection),read_aligned<Matrix>(model));
 }
 
 inline void publish_basis(Cpu &c,unsigned destination,const Matrix &prior,const Matrix &matrix) {

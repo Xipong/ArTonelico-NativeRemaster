@@ -325,7 +325,7 @@ void camera_cache_case() {
     copy_to_ram(other_frame,ram_access_range(frame,ribbon_source::frame_bytes),ribbon_source::frame_bytes);
     copy_to_ram(other_context,ram_access_range(context,1160),1160);
     st32(other_frame+544,other_context);putf(other_context+144+48,2700.f);
-    strip_math::store(other_frame+ribbon_source::projector_at,effect_math::multiply(effect_math::multiply(
+    strip_math::store(other_frame+ribbon_source::projector_at,vu_math::multiply(vu_math::multiply(
         strip_math::matrix(other_context+144),strip_math::matrix(other_context+80)),strip_math::matrix(other_context+16)));
     const auto &other=ribbon_source::camera_binding(other_frame);
     check(other.binding && other.binding->source.identity==(std::uint64_t(other_context)<<32),
