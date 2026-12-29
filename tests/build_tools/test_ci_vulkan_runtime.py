@@ -367,7 +367,7 @@ class QmapWorkflowTests(unittest.TestCase):
 
     def workflow_script(self):
         lines = (ROOT / '.github/workflows/rendering-components.yml').read_text().splitlines()
-        begin = lines.index('  native-gpu:') + 1
+        begin = lines.index('  native-gpu-smoke-shards:') + 1
         job = []
         for line in lines[begin:]:
             if line and not line.startswith('    '):
@@ -386,7 +386,7 @@ class QmapWorkflowTests(unittest.TestCase):
             script = textwrap.dedent('\n'.join(body))
             if 'tests/run_qmap_apron_vulkan.py' in script:
                 scripts.append(script)
-        self.assertEqual(len(scripts), 1, 'ordinary native-gpu must run the Qmap driver once')
+        self.assertEqual(len(scripts), 1, 'ordinary GPU smoke must run the Qmap driver once')
         return scripts[0]
 
     def run_workflow(self, failure=''):

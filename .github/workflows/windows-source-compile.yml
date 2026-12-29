@@ -37,6 +37,6 @@ jobs:
           path: ${{ runner.temp }}/at1-source-compiler
           key: ${{ runner.os }}-at1-source-compiler-v1-${{ steps.compiler.outputs.key }}
       - name: Compile production render and menu units
-        run: python -B tools/check_windows_source.py --sdk "$env:RUNNER_TEMP/at1-source-compiler"
+        run: python -B tools/check_windows_source.py --sdk "$env:RUNNER_TEMP/at1-source-compiler" --jobs 4
       - name: Exercise Windows RPK parent and leaf lifetimes
         run: python -B tests/resources/test_installed_rpk_mount.py "$env:RUNNER_TEMP/at1-source-compiler"

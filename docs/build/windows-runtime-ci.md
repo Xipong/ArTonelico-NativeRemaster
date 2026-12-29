@@ -37,10 +37,10 @@ Notices получают из закреплённых SDK, Cargo и exact upstr
 
 ## Проверка правок CI
 
-Публичный [Windows source compile](../../.github/workflows/windows-source-compile.yml) собирает production-модули рендера и меню без retail-данных и исполняет тест времени жизни RPK-дескрипторов. Для локального повторения на Windows укажите один каталог SDK.
+Публичный [Windows source compile](../../.github/workflows/windows-source-compile.yml) собирает production-модули рендера и меню без retail-данных и исполняет тест времени жизни RPK-дескрипторов. CI запускает четыре независимых syntax-only compiler process; локально по умолчанию используется один процесс. Для локального повторения на Windows укажите один каталог SDK.
 
 ```powershell
-python -B tools/check_windows_source.py --sdk "$env:TEMP/at1-source-compiler"
+python -B tools/check_windows_source.py --sdk "$env:TEMP/at1-source-compiler" --jobs 4
 python -B tests/resources/test_installed_rpk_mount.py "$env:TEMP/at1-source-compiler"
 ```
 
@@ -55,7 +55,7 @@ python -m unittest discover -s tests/build_tools -p test_ci_vulkan_runtime.py
 | Событие | Что запускается |
 |---|---|
 | PR только с Markdown | [Repository hygiene](../../.github/workflows/repository-hygiene.yml): ссылки, anchors и правила offline shader architecture; runtime jobs пропускаются |
-| PR с кодом | `components`, `editor-acceptance` и source-only acceptance: выбранные компоненты, инструменты и проверки без игры |
+| PR с кодом | `components`, `editor-acceptance`, три source-only shards, native AOT/boundaries smoke и четыре GPU smoke shards с общей source-bound подготовкой SDK: все проверки обязательны через прежние gates |
 | Ручной Run workflow | Полный runtime gate, включая расширенные CPU/AOT shards, подготовку renderer SDK, save, GPU и проверки Qmap/motion/effects |
 | Push в main по путям подготовки renderer | Подготовка кэшей зависимостей; полный PR gate не повторяется |
 

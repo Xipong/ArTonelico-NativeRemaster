@@ -1,0 +1,112 @@
+"""Coverage and failure propagation for the parallel CI entry points."""
+from collections import Counter
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import textwrap
+import threading
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class SourceOnlyShards(unittest.TestCase):
+    def test_partition_covers_every_selected_node_without_splitting_modules(self):
+        runner = runpy.run_path(str(ROOT / "tests/run_no_game.py"))
+        selected = runner["GROUPS"]["runtime"]
+        shard = runner["shard_selection"]
+        parts = [shard(selected, (index, 3)) for index in range(3)]
+        self.assertEqual(Counter(node for part in parts for node in part), Counter(selected))
+        self.assertEqual(shard(selected, (0, 1)), selected)
+        modules = [{node.split("::", 1)[0] for node in part} for part in parts]
+        self.assertTrue(all(parts))
+        self.assertFalse(any(modules[i] & modules[j] for i in range(3) for j in range(i)))
+        for spec in ((0, 0), (3, 3), (0, len(selected) + 1)):
+            with self.assertRaises(ValueError):
+                shard(selected, spec)
+
+
+class WindowsSyntaxChecks(unittest.TestCase):
+    def runner(self):
+        with patch.object(sys, "path", [str(ROOT / "tools"), *sys.path]):
+            return runpy.run_path(str(ROOT / "tools/check_windows_source.py"))
+
+    def test_every_unit_is_checked_and_compiler_processes_overlap(self):
+        runner = self.runner()
+        sources = tuple(ROOT / f"source-{i}.cpp" for i in range(8))
+        barrier = threading.Barrier(4)
+        called = []
+        lock = threading.Lock()
+
+        def run(command, *, check):
+            self.assertTrue(check)
+            if command[-1] == "--version":
+                return
+            self.assertIn("-fsyntax-only", command)
+            with lock:
+                called.append(command[-1])
+            barrier.wait(timeout=5)
+
+        with patch.dict(runner["check"].__globals__, SOURCES=sources), patch("subprocess.run", side_effect=run):
+            runner["check"]("compiler", jobs=4)
+        self.assertCountEqual(called, sources)
+
+    def test_a_single_failing_translation_unit_fails_parallel_command(self):
+        runner = self.runner()
+        sources = tuple(ROOT / f"source-{i}.cpp" for i in range(4))
+
+        def run(command, *, check):
+            self.assertTrue(check)
+            if command[-1] == sources[2]:
+                raise subprocess.CalledProcessError(1, command)
+
+        with patch.dict(runner["check"].__globals__, SOURCES=sources), patch("subprocess.run", side_effect=run):
+            with self.assertRaises(subprocess.CalledProcessError):
+                runner["check"]("compiler", jobs=4)
+
+
+class RequiredCiGates(unittest.TestCase):
+    def gate_script(self, job):
+        lines = (ROOT / ".github/workflows/rendering-components.yml").read_text().splitlines()
+        start = lines.index("  " + job + ":") + 1
+        for line in lines[start:]:
+            if line and not line.startswith("    "):
+                self.fail("missing gate script for " + job)
+            if line.strip() == "run: |":
+                offset = lines.index(line, start) + 1
+                body = []
+                for command in lines[offset:]:
+                    if command.strip() and len(command) - len(command.lstrip()) <= len(line) - len(line.lstrip()):
+                        break
+                    body.append(command)
+                return textwrap.dedent("\n".join(body))
+        self.fail("missing gate script for " + job)
+
+    def invoke_gate(self, job, **status):
+        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", self.gate_script(job)],
+                              env=dict(os.environ, **status), capture_output=True).returncode
+
+    def test_gpu_requires_success_of_selected_matrix_only(self):
+        defaults = dict(SCOPE_RESULT="success", FULL="false", RENDERER="success",
+                        AOT="skipped", FULL_GPU="skipped", SMOKE_GPU="success")
+        self.assertEqual(self.invoke_gate("native-gpu", **defaults), 0)
+        for key in ("SCOPE_RESULT", "RENDERER", "SMOKE_GPU"):
+            for status in ("failure", "cancelled", "skipped"):
+                self.assertNotEqual(self.invoke_gate("native-gpu", **(defaults | {key: status})), 0)
+        full = defaults | dict(FULL="true", AOT="success", FULL_GPU="success", SMOKE_GPU="skipped")
+        self.assertEqual(self.invoke_gate("native-gpu", **full), 0)
+        self.assertNotEqual(self.invoke_gate("native-gpu", **(full | {"FULL_GPU": "failure"})), 0)
+        self.assertNotEqual(self.invoke_gate("native-gpu", **(full | {"AOT": "skipped"})), 0)
+
+    def test_source_only_gate_requires_every_shard(self):
+        self.assertEqual(self.invoke_gate("no-game", SCOPE_RESULT="success", RESULT="success"), 0)
+        for status in ("skipped", "failure", "cancelled"):
+            self.assertNotEqual(self.invoke_gate("no-game", SCOPE_RESULT="success", RESULT=status), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,5 +1,6 @@
 """Check production C++ units with the pinned PLAYER compiler, without retail data."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
@@ -58,7 +59,7 @@ def pinned_compiler(sdk):
     return compiler
 
 
-def check(compiler):
+def check(compiler, jobs=1):
     subprocess.run([compiler, '--version'], check=True)
     includes = (RUNTIME / 'runtime/include', RUNTIME / 'runtime/src', RUNTIME / 'host',
                 RUNTIME / 'engine/include', ROOT / 'native',
@@ -67,10 +68,16 @@ def check(compiler):
                 CORE / 'runtime/src/ipu', CORE / 'runtime/src/render', CORE / 'runtime/src/render/gpu')
     flags = ['-std=c++20', '-ffp-contract=off', '-fsyntax-only',
              *(f'-I{path}' for path in includes)]
-    for source in SOURCES:
+    # Syntax-only translation units share read-only headers and compiler inputs.
+    # They generate no object files and can safely run in independent processes.
+    def check_source(source):
         name = source.relative_to(ROOT) if source.is_relative_to(ROOT) else source
         print(f'Checking {name.as_posix()}', flush=True)
         subprocess.run([compiler, *flags, source], check=True)
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        # Consume results so a failed unit always fails the command.
+        list(pool.map(check_source, SOURCES))
 
 
 def main():
@@ -79,11 +86,14 @@ def main():
     source.add_argument('--sdk', type=Path, help='Scratch or CI cache for the pinned Windows SDK')
     source.add_argument('--compiler', help='Use an already installed compiler for a manual check')
     source.add_argument('--sdk-key', action='store_true', help='Print the pinned compiler archive key')
+    parser.add_argument('--jobs', type=int, default=1, help='Parallel syntax checks (default: 1)')
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error('--jobs must be positive')
     if args.sdk_key:
         print(DEPS['llvm'][1])
     else:
-        check(pinned_compiler(args.sdk.resolve()) if args.sdk else args.compiler)
+        check(pinned_compiler(args.sdk.resolve()) if args.sdk else args.compiler, args.jobs)
 
 
 if __name__ == '__main__':

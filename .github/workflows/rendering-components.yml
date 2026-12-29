@@ -126,6 +126,7 @@ jobs:
         run: |
           suites=(
             tests/build_tools/test_ci_vulkan_runtime.py
+            tests/build_tools/test_ci_parallel_checks.py
             tests/build_tools/test_aot_stage.py
             tests/build_tools/test_native_plan_navigation.py
             tests/ui/test_native_dialogue_ink.py
@@ -204,12 +205,16 @@ jobs:
             tests/build_tools/test_compile_campaign_targets.py tests/audio/test_player_music_pack.py \
             tests/test_native_ui_text.py::EnlargedStaticUICapacityTests
 
-  no-game:
-    name: Source-only acceptance (no game)
+  no-game-shards:
+    name: Source-only acceptance / ${{ matrix.shard }}
     needs: validation-scope
     if: github.event_name != 'push' && needs.validation-scope.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
     steps:
       - *checkout
       - *runtime-checkout
@@ -224,15 +229,30 @@ jobs:
       - name: Run real native and CLI consumers without game assets
         run: |
           rm -f game-data/boot.elf game-data/fonts.at1res
-          python -B tests/run_no_game.py --compiler clang++-18 --junitxml "$RUNNER_TEMP/no-game.xml"
+          python -B tests/run_no_game.py --compiler clang++-18 --shard "${{ matrix.shard }}/3" --junitxml "$RUNNER_TEMP/no-game.xml"
       - name: Preserve source-only results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: no-game-${{ github.sha }}
+          name: no-game-${{ matrix.shard }}-${{ github.sha }}
           path: ${{ runner.temp }}/no-game.xml
           if-no-files-found: warn
           retention-days: 7
+
+  no-game:
+    name: Source-only acceptance (no game)
+    needs: [validation-scope, no-game-shards]
+    if: always() && !cancelled() && github.event_name != 'push' && (needs.validation-scope.result != 'success' || needs.validation-scope.outputs.code == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Require all source-only shards to pass
+        env:
+          SCOPE_RESULT: ${{ needs.validation-scope.result }}
+          RESULT: ${{ needs.no-game-shards.result }}
+        run: |
+          test "$SCOPE_RESULT" = success
+          test "$RESULT" = success
 
   native-boundaries-shards:
     name: native-boundaries / ${{ matrix.name }}
@@ -482,7 +502,7 @@ jobs:
 
   native-prepare-renderer:
     needs: validation-scope
-    if: always() && (github.event_name == 'push' || (needs.validation-scope.result == 'success' && needs.validation-scope.outputs.full == 'true'))
+    if: always() && (github.event_name == 'push' || (needs.validation-scope.result == 'success' && (needs.validation-scope.outputs.full == 'true' || needs.validation-scope.outputs.code == 'true')))
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     outputs:
@@ -775,60 +795,97 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  native-gpu:
-    needs: [validation-scope, native-prepare-renderer, native-prepare-aot, native-gpu-shards]
-    if: always() && !cancelled() && github.event_name != 'push' && (needs.validation-scope.result != 'success' || needs.validation-scope.outputs.code == 'true')
+  # Ordinary PRs exercise the same independent pixel and lifetime oracles
+  # concurrently. All workers use the exact SDK prepared once for this run.
+  native-gpu-smoke-shards:
+    name: native-gpu-smoke / ${{ matrix.group }}
+    needs: [validation-scope, native-prepare-renderer]
+    if: github.event_name != 'push' && needs.validation-scope.outputs.code == 'true' && needs.validation-scope.outputs.full == 'false'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [ordering, motion, effects-and-prepared, field-and-qmap]
+    env:
+      CXX: clang++-22
+      LP_NUM_THREADS: 2
     steps:
-      - *full-suite-gate
-      - *smoke-checkout
-      - *runtime-smoke-checkout
-      - *smoke-python
-      - uses: ./.github/actions/renderer-fixture
-        if: needs.validation-scope.outputs.full == 'false'
+      - *checkout
+      - *runtime-checkout
+      - *python
+      - *restore-vulkan-sdk
+      - *validate-vulkan-sdk
+      - name: Restore unpacked Vulkan dependencies
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ${{ runner.temp }}/at1-vulkan-root
+          key: ${{ needs.native-prepare-renderer.outputs.apt-key }}
       - uses: ./.github/actions/native-vulkan
-        if: needs.validation-scope.outputs.full == 'false'
       - name: Install HUD oracle dependency
-        if: needs.validation-scope.outputs.full == 'false'
         run: python -m pip install 'numpy==2.2.6' 'pytest==8.4.2'
       - name: Check Vulkan ordering, pipelines and HUD pixels
-        if: needs.validation-scope.outputs.full == 'false'
-        env:
-          CXX: clang++-22
-          LP_NUM_THREADS: 2
+        if: matrix.group == 'ordering'
         run: bash .github/scripts/ci_renderer_smoke.sh
-      - name: Verify GPU-generated World draw lists and motion pixels
-        if: needs.validation-scope.outputs.full == 'false'
-        env:
-          CXX: clang++-22
-          LP_NUM_THREADS: 2
+      - name: Verify native RGB surfaces and effects
+        if: matrix.group == 'effects-and-prepared'
+        env: &motion-smoke-env
           AT1_TEST_CASE_JOBS: 2
           VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
           VK_VALIDATION_VALIDATE_SYNC: 1
+        run: python -B -m pytest -q tests/rendering/presentation/test_native_rgb_surface_vulkan.py tests/rendering/effects/test_surface_compositor_vulkan.py tests/rendering/effects/test_native_effect_geometry_vulkan.py
+      - name: Verify GPU-generated World draw lists and motion pixels
+        if: matrix.group == 'motion'
+        env: *motion-smoke-env
         run: |
-          status=0
-          python -B -m pytest -q tests/rendering/presentation/test_native_rgb_surface_vulkan.py tests/rendering/effects/test_surface_compositor_vulkan.py tests/rendering/effects/test_native_effect_geometry_vulkan.py || status=1
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-world-indirect" python -B tests/rendering/presentation/run_native_motion_prefix_vulkan.py \
             $MOTION_INDIRECT_CASES $MOTION_SURFACE_CASES native-pc-translation $MOTION_MATERIAL_CASES \
             native-depth-owner partial-replay-snapshots native-pc-transitions scene-fork-liveness \
             native-world-program-admission native-world-coverage-admission native-world-geometry-admission \
             visual-scene-reuse world-persistent-source world-native-images $MOTION_PROGRAM_CASES \
-            retained-pointer-geometry scheduled-pointer-geometry scheduled-pointer-wide || status=1
+            retained-pointer-geometry scheduled-pointer-geometry scheduled-pointer-wide
+      - name: Verify native field and Qmap pixels
+        if: matrix.group == 'field-and-qmap'
+        env: *motion-smoke-env
+        run: |
+          status=0
           mkdir -p "$RUNNER_TEMP/at1-field"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-field" AGENT_OUT_DIR="$RUNNER_TEMP/at1-field" python -B tests/run_native_hw_z_vulkan.py --field || status=1
           mkdir -p "$RUNNER_TEMP/at1-qmap"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_vulkan.py || status=1
           exit "$status"
       - name: Verify retained prepared World runs and failure recovery
-        if: needs.validation-scope.outputs.full == 'false'
+        if: matrix.group == 'effects-and-prepared'
         env: *prepared-world-env
         run: *prepared-world-run
       - name: Preserve smoke results
-        if: always() && needs.validation-scope.outputs.full == 'false'
+        if: always() && matrix.group == 'ordering'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: native-gpu-smoke-${{ github.sha }}
           path: ${{ runner.temp }}/vulkan-hud/report.json
           if-no-files-found: warn
           retention-days: 7
+
+  native-gpu:
+    needs: [validation-scope, native-prepare-renderer, native-prepare-aot, native-gpu-shards, native-gpu-smoke-shards]
+    if: always() && !cancelled() && github.event_name != 'push' && (needs.validation-scope.result != 'success' || needs.validation-scope.outputs.code == 'true')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Require every selected GPU check to pass
+        env:
+          SCOPE_RESULT: ${{ needs.validation-scope.result }}
+          FULL: ${{ needs.validation-scope.outputs.full }}
+          RENDERER: ${{ needs.native-prepare-renderer.result }}
+          AOT: ${{ needs.native-prepare-aot.result }}
+          FULL_GPU: ${{ needs.native-gpu-shards.result }}
+          SMOKE_GPU: ${{ needs.native-gpu-smoke-shards.result }}
+        run: |
+          test "$SCOPE_RESULT" = success
+          test "$RENDERER" = success
+          case "$FULL" in
+            true) test "$AOT" = success && test "$FULL_GPU" = success ;;
+            false) test "$SMOKE_GPU" = success ;;
+            *) exit 1 ;;
+          esac
