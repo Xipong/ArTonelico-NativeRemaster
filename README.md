@@ -29,9 +29,9 @@ EE AOT и VU0 исполняют игру. Vulkan-рендерер исполь�
 [Направление проекта](PROJECT_DIRECTION.md) · [Условия выпуска](docs/RELEASE_SCOPE.md) ·
 [Лицензии](NOTICES.md)
 
-## Сборка с TurboKurwaTwinEngine
+## Сборка с TKTE
 
-Для [сборки из исходников](SOURCE-BUILD.md) нужен открытый движок [TurboKurwaTwinEngine](https://github.com/Xipong/TurboKurwaTwinEngine). Из корня проекта выполните:
+Для [сборки из исходников](SOURCE-BUILD.md) нужен открытый движок [TurboKurwaTwinEngine](https://github.com/Xipong/TurboKurwaTwinEngine) (TKTE). Из корня проекта выполните:
 
 ```sh
 git submodule sync -- upstream/runtime/core
