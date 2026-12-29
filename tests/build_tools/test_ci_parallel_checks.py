@@ -102,6 +102,19 @@ class RequiredCiGates(unittest.TestCase):
         self.assertNotEqual(self.invoke_gate("native-gpu", **(full | {"FULL_GPU": "failure"})), 0)
         self.assertNotEqual(self.invoke_gate("native-gpu", **(full | {"AOT": "skipped"})), 0)
 
+    def test_boundary_gate_keeps_source_only_and_selected_boundary_checks_required(self):
+        defaults = dict(SCOPE_RESULT="success", FULL="false", SOURCE_ONLY="success",
+                        SAVE="skipped", FULL_BOUNDARIES="skipped", SMOKE_BOUNDARIES="success")
+        self.assertEqual(self.invoke_gate("native-boundaries", **defaults), 0)
+        for key in ("SCOPE_RESULT", "SOURCE_ONLY", "SMOKE_BOUNDARIES"):
+            for status in ("failure", "cancelled", "skipped"):
+                self.assertNotEqual(self.invoke_gate("native-boundaries", **(defaults | {key: status})), 0)
+        full = defaults | dict(FULL="true", SAVE="success", FULL_BOUNDARIES="success",
+                               SMOKE_BOUNDARIES="skipped")
+        self.assertEqual(self.invoke_gate("native-boundaries", **full), 0)
+        for key in ("SOURCE_ONLY", "SAVE", "FULL_BOUNDARIES"):
+            self.assertNotEqual(self.invoke_gate("native-boundaries", **(full | {key: "failure"})), 0)
+
     def test_source_only_gate_requires_every_shard(self):
         self.assertEqual(self.invoke_gate("no-game", SCOPE_RESULT="success", RESULT="success"), 0)
         for status in ("skipped", "failure", "cancelled"):

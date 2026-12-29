@@ -682,31 +682,14 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  native-boundaries:
-    needs: [validation-scope, native-boundaries-shards, native-save, no-game]
-    if: always() && !cancelled() && github.event_name != 'push' && (needs.validation-scope.result != 'success' || needs.validation-scope.outputs.code == 'true')
+  # These portable smoke suites use their own checkout and scratch directory.
+  # The source-only acceptance result is required by the gate, not by the test.
+  native-boundaries-smoke:
+    needs: validation-scope
+    if: github.event_name != 'push' && needs.validation-scope.outputs.code == 'true' && needs.validation-scope.outputs.full == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Require the source-only acceptance suite to pass
-        env:
-          RESULT: ${{ needs.no-game.result }}
-        run: test "$RESULT" = success
-      - &full-suite-gate
-        name: Require all full-suite checks to pass
-        if: needs.validation-scope.result != 'success' || needs.validation-scope.outputs.full == 'true'
-        env:
-          SCOPE_RESULT: ${{ needs.validation-scope.result }}
-          RESULTS: ${{ toJSON(needs) }}
-        run: |
-          python - <<'PY_GATE'
-          import json, os
-          assert os.environ['SCOPE_RESULT'] == 'success', 'scope check failed'
-          for name, job in json.loads(os.environ['RESULTS']).items():
-              if name == 'validation-scope':
-                  continue
-              assert job['result'] == 'success', (name, job['result'])
-          PY_GATE
       - &smoke-checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         if: needs.validation-scope.outputs.full == 'false'
@@ -743,13 +726,49 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  native-boundaries:
+    needs: [validation-scope, native-boundaries-shards, native-save, no-game, native-boundaries-smoke]
+    if: always() && !cancelled() && github.event_name != 'push' && (needs.validation-scope.result != 'success' || needs.validation-scope.outputs.code == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require all selected boundary and source-only checks to pass
+        env:
+          SCOPE_RESULT: ${{ needs.validation-scope.result }}
+          FULL: ${{ needs.validation-scope.outputs.full }}
+          SOURCE_ONLY: ${{ needs.no-game.result }}
+          SAVE: ${{ needs.native-save.result }}
+          FULL_BOUNDARIES: ${{ needs.native-boundaries-shards.result }}
+          SMOKE_BOUNDARIES: ${{ needs.native-boundaries-smoke.result }}
+        run: |
+          test "$SCOPE_RESULT" = success
+          test "$SOURCE_ONLY" = success
+          case "$FULL" in
+            true) test "$SAVE" = success && test "$FULL_BOUNDARIES" = success ;;
+            false) test "$SMOKE_BOUNDARIES" = success ;;
+            *) exit 1 ;;
+          esac
+
   native-aot:
     needs: [validation-scope, native-prepare-aot, native-aot-shards]
     if: always() && !cancelled() && github.event_name != 'push' && (needs.validation-scope.result != 'success' || needs.validation-scope.outputs.code == 'true')
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
-      - *full-suite-gate
+      - name: Require all full-suite checks to pass
+        if: needs.validation-scope.result != 'success' || needs.validation-scope.outputs.full == 'true'
+        env:
+          SCOPE_RESULT: ${{ needs.validation-scope.result }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY_GATE'
+          import json, os
+          assert os.environ['SCOPE_RESULT'] == 'success', 'scope check failed'
+          for name, job in json.loads(os.environ['RESULTS']).items():
+              if name == 'validation-scope':
+                  continue
+              assert job['result'] == 'success', (name, job['result'])
+          PY_GATE
       - *smoke-checkout
       - *runtime-smoke-checkout
       - *smoke-python
