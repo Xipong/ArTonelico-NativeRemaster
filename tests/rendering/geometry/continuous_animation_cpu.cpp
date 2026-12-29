@@ -411,6 +411,77 @@ void compound_procedural_rotation() {
     }
 }
 
+// Reuse a single reader across aliases, rewinds and replacements of either
+// Euler key. The reference forms a new arc for every numerical observation.
+void procedural_reader_edits() {
+    constexpr ps2::scene_source::VisualTime begin{3,0},end{3,100};
+    const auto topology=std::make_shared<const SkeletonTopology>(std::initializer_list<HierarchyJoint>{
+        {0,~0u,{}},{128,~0u,{}}});
+    SkeletonSample cache;
+    std::vector<LocalJoint> from(129,initial()),to=from;
+    from[0].euler={-.4f,.5f,-.2f,0};to[0].euler={.3f,.6f,.2f,0};
+    from[128].euler={.1f,-.8f,.3f,0};to[128].euler={.2f,.4f,-.4f,0};
+    for(unsigned edit=0;edit<5;++edit) {
+        const auto order=edit ? 128u : 64u;
+        if(edit==2)from[0].euler[1]=.9f;
+        if(edit==3)to[0].euler[0]=-.7f;
+        if(edit==4) {to[0].translation[1]+=5.f;to[0].scale[0]=2.f;}
+        const auto pose=fixture_pose(topology,to,std::vector<JointTransform>(129),identity,
+                                     order,{},end,nullptr,std::nullopt,from,begin);
+        for(unsigned j:{0u,128u,0u})for(int time:{25,75,25}) {
+            const auto t=ps2::visual_state::phase(begin,end,time);
+            const auto a=ps2::scene_camera::detail::normalize(joint_orientation(from[j].euler,order));
+            const auto b=ps2::scene_camera::detail::normalize(joint_orientation(to[j].euler,order));
+            const auto q=ps2::visual_state::RotationArc(a,b).at(t);
+            const auto basis=ps2::visual_state::basis_matrix(ps2::scene_camera::detail::basis(q));
+            auto local=from[j];
+            local.translation=ps2::visual_state::mix(from[j].translation,to[j].translation,t);
+            local.scale=ps2::visual_state::mix(from[j].scale,to[j].scale,t);
+            const auto expected=compose_joint(local,{},identity,identity,order,&basis);
+            Matrix world,normal;
+            if(!pose->sample_cached(cache,time,j,world,normal) ||
+               std::memcmp(&world,&expected.world,sizeof world) || std::memcmp(&normal,&expected.normal,sizeof normal))
+                throw std::runtime_error("procedural Euler cache changed a sampled joint");
+            ++checks;
+        }
+    }
+}
+
+void procedural_axis_and_held_child() {
+    constexpr float pi=std::numbers::pi_v<float>;
+    constexpr ps2::scene_source::VisualTime begin{3,0},end{3,100};
+    const auto topology=std::make_shared<const SkeletonTopology>(std::initializer_list<HierarchyJoint>{
+        {0,~0u,{1,2,-1,1}},{1,0,{.5f,-2,1,1}}});
+    SkeletonSample cache;
+    for(unsigned order:{64u,128u,256u,512u,1024u,2048u})for(unsigned axis=0;axis<3;++axis) {
+        std::vector<LocalJoint> from(2,initial());
+        from[0].translation[1]=-0.f;
+        from[0].scale={.75f,1.5f,2.f,0};
+        from[0].euler={.3f,-.2f,.4f,0};
+        from[0].euler[axis]=axis==0 ? 3.f : 0.f;
+        from[1].euler={-.1f,.4f,-.2f,0};
+        auto to=from;
+        to[0].translation[1]=0.f;
+        to[0].euler[axis]=axis==0 ? -3.f : axis==1 ? pi : -.7f;
+        const auto pose=fixture_pose(topology,to,std::vector<JointTransform>(2),identity,
+                                     order,{},end,nullptr,std::nullopt,from,begin);
+        for(int time:{25,75,25}) {
+            const auto t=ps2::visual_state::phase(begin,end,time);
+            auto local=from[0];
+            // Wrap the first arc, keep the exact half-turn positive.
+            const auto delta=axis==0 ? 2.f*pi-6.f : to[0].euler[axis];
+            local.euler[axis]+=t*delta;
+            const auto parent=compose_joint(local,topology->order[0].pivot,identity,identity,order);
+            const auto child=compose_joint(from[1],topology->order[1].pivot,parent.world,parent.normal,order);
+            Matrix world,normal;
+            if(!pose->sample_cached(cache,time,1,world,normal) ||
+               std::memcmp(&world,&child.world,sizeof world) || std::memcmp(&normal,&child.normal,sizeof normal))
+                throw std::runtime_error("single-axis motion changed the held child's transform");
+            ++checks;
+        }
+    }
+}
+
 void parent_coefficients() {
     constexpr ps2::scene_source::VisualTime first{9,0},last{9,100};
     auto turn=identity;
@@ -985,6 +1056,6 @@ void same_time_publications() {
 int main() {
     std::cout<<"animation transitions "<<(ps2::visual_state::animation_transitions_enabled() ? "on" : "off")<<'\n';
     independent_coefficient_publication();concurrent_coefficient_readers();curves();cubic_publication_without_reader_join();sparse_visual_channel_ownership();
-    arbitrary_rates();source_order();hierarchy();compound_procedural_rotation();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();accent_policy();accent_clip_transitions();irregular_clip_timing();early_publication();coalesced_skin_anchor();same_time_publications();
+    arbitrary_rates();source_order();hierarchy();compound_procedural_rotation();procedural_reader_edits();procedural_axis_and_held_child();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();accent_policy();accent_clip_transitions();irregular_clip_timing();early_publication();coalesced_skin_anchor();same_time_publications();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }

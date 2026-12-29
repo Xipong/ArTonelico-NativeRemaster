@@ -919,7 +919,15 @@ struct PoseTransition {
     }
 };
 
+struct JointOrientation {
+    auto operator()(const Vector &key,unsigned order) const {
+        return normalized_orientation(joint_orientation(key,order));
+    }
+};
+using ProceduralRotations=visual_state::ProceduralRotations<JointOrientation>;
+
 struct SkeletonSample : JointPathCache {
+    ProceduralRotations rotations;
     JointPathCache exact_paths;
     std::vector<double> clocks;
     AnimationClip::IntervalCache interval;
@@ -1089,6 +1097,11 @@ struct VisualSkeletonPose {
     }
 
 private:
+    static float angle_delta(float from,float to) noexcept {
+        constexpr float pi=std::numbers::pi_v<float>;
+        const auto delta=to-from;
+        return std::abs(delta)>pi ? std::remainder(delta,2.f*pi) : delta;
+    }
     LocalJoint local_at(SkeletonSample &cache,unsigned joint,std::optional<Matrix> &sampled_rotation) const {
         auto local=(*source)[joint];
         const auto &from=(*previous)[joint],&to=(*source)[joint];
@@ -1101,37 +1114,38 @@ private:
             }
             clock.clip->sample_joint(joint,cache.clocks,local,cache.interval);
         }
-        if(fields[0])local.translation=visual_state::mix(from.translation,to.translation,cache.phase);
+        // Moving joints often keep translation and scale fixed. Retain the
+        // first exact value when the two channels compare equal, including
+        // the sign of a zero which differs between the two authors.
+        const auto channel=[&](const Vector &a,const Vector &b) {
+            return a==b ? a : visual_state::mix(a,b,cache.phase);
+        };
+        if(fields[0])local.translation=channel(from.translation,to.translation);
         if(fields[1]) {
             local.euler=cache.phase==0.f ? from.euler : to.euler;
             if(cache.phase>0.f && cache.phase<1.f && from.euler!=to.euler) {
-                unsigned changed_axes=0;
-                for(unsigned axis=0;axis<3;++axis) {
-                    constexpr float pi=std::numbers::pi_v<float>;
-                    auto delta=to.euler[axis]-from.euler[axis];
-                    if(std::abs(delta)>pi)delta=std::remainder(delta,2.f*pi);
-                    changed_axes+=unsigned(delta!=0.f);
-                    local.euler[axis]=from.euler[axis]+cache.phase*delta;
-                }
-                // Independent Euler arcs do not describe the shortest
-                // physical rotation when several axes change (including
-                // alternate Euler representations of the very same pose).
-                // Only procedural/source-owned channels take this path;
-                // the clip's authored Euler curves are sampled above as-is.
-                if(changed_axes>1 && scene_camera::detail::finite(from.euler) &&
-                   scene_camera::detail::finite(to.euler)) {
-                    const auto a=joint_orientation(from.euler,rotation_order);
-                    const auto b=joint_orientation(to.euler,rotation_order);
-                    if(scene_camera::detail::finite(a) && scene_camera::detail::finite(b) &&
-                       scene_camera::detail::dot(a,a,4)>0 && scene_camera::detail::dot(b,b,4)>0) {
-                        const auto q=visual_state::rotation(scene_camera::detail::normalize(a),
-                            scene_camera::detail::normalize(b),cache.phase);
-                        sampled_rotation=visual_state::basis_matrix(scene_camera::detail::basis(q));
+                if(const auto *basis=cache.rotations.find(joint,from.euler,to.euler,rotation_order,cache.phase))
+                    sampled_rotation=*basis;
+                else {
+                    unsigned changed_axes=0;
+                    for(unsigned axis=0;axis<3;++axis) {
+                        const auto delta=angle_delta(from.euler[axis],to.euler[axis]);
+                        changed_axes+=unsigned(delta!=0.f);
+                        local.euler[axis]=from.euler[axis]+cache.phase*delta;
                     }
+                    // Independent Euler arcs do not describe the shortest
+                    // physical rotation when several axes change (including
+                    // alternate Euler representations of the very same pose).
+                    // Only procedural/source-owned channels take this path;
+                    // the clip's authored Euler curves are sampled above as-is.
+                    if(changed_axes>1 && scene_camera::detail::finite(from.euler) &&
+                       scene_camera::detail::finite(to.euler))
+                        cache.rotations.prepare(sampled_rotation,joint,source->size(),from.euler,to.euler,
+                                                rotation_order,cache.phase);
                 }
             }
         }
-        if(fields[2])local.scale=visual_state::mix(from.scale,to.scale,cache.phase);
+        if(fields[2])local.scale=channel(from.scale,to.scale);
         // Corrections are local to the authored clip channels. A script that
         // takes ownership after activation immediately regains its exact channel.
         if(cache.transition && cache.transition->active_at(cache.time) && joint<cache.transition->joints.size()) {
@@ -1163,6 +1177,29 @@ private:
     }
     const JointTransform &joint_at(SkeletonSample &cache,unsigned joint) const {
         return cache.at(joint,[&](unsigned){return cache.revision;},*topology,cache.root,[&](const HierarchyJoint &node,const JointTransform &parent) {
+            // With a procedural rotation alone, held translation and scale
+            // both select their first key. Keep composing with the current
+            // parent and pivot, even when the local basis is reusable.
+            if(!clock.clip && cache.phase>0.f && cache.phase<1.f) {
+                const auto &from=(*previous)[node.ordinal],&to=(*source)[node.ordinal];
+                if(from.translation==to.translation && from.scale==to.scale) {
+                    if(const auto *basis=cache.rotations.find(node.ordinal,from.euler,to.euler,rotation_order,cache.phase))
+                        return compose_joint(from,node.pivot,parent.world,parent.normal,rotation_order,basis);
+                    // A held joint or a single Euler channel never needs a
+                    // quaternion arc. Retain the authored rotation order and
+                    // the original float arithmetic, including turns across pi.
+                    const auto changed=unsigned(from.euler[0]!=to.euler[0]) |
+                                      (unsigned(from.euler[1]!=to.euler[1])<<1) |
+                                      (unsigned(from.euler[2]!=to.euler[2])<<2);
+                    if(!changed)return compose_joint(from,node.pivot,parent.world,parent.normal,rotation_order);
+                    if(std::has_single_bit(changed) && scene_camera::detail::finite(from.euler)) {
+                        const auto axis=unsigned(std::countr_zero(changed));
+                        auto local=from;
+                        local.euler[axis]+=cache.phase*angle_delta(from.euler[axis],to.euler[axis]);
+                        return compose_joint(local,node.pivot,parent.world,parent.normal,rotation_order);
+                    }
+                }
+            }
             std::optional<Matrix> sampled_rotation;
             const auto local=local_at(cache,node.ordinal,sampled_rotation);
             return compose_joint(local,node.pivot,parent.world,parent.normal,rotation_order,

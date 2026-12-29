@@ -185,17 +185,47 @@ python3 tools/diagnose_present_stall.py native.log --from-source 1875 --to-sourc
 
 ### Стоимость интерполяции между соседними тиками
 
-[visual_interval_bench.cpp](../../../tests/rendering/presentation/visual_interval_bench.cpp) измеряет CPU одного потока для 384 объектов, обновляемых каждый тик. После 10 тиков прогрева идут 120 измерений. Три столбца в мкс показывают публикацию, все промежуточные выборки тика и суммарное время. Режимы охватывают перенос, поворот модели, поворот частицы, оба поворота и перемещение частицы с постоянным углом. Точки смещены на половину периода вывода. Проверяйте совпадение хеша всех слов WorldPose, включая знаки нулей. Для A/B соберите один и тот же тест с заголовками обеих ревизий.
+[visual_interval_bench.cpp](../../../tests/rendering/presentation/visual_interval_bench.cpp) измеряет работу одного потока для 384 объектов, обновляемых каждый тик. В Linux используется процессорное время потока, в Windows — `steady_clock`, поскольку счётчик времени потока может округлить всю выборку до нуля. После 10 тиков прогрева идут 120 измерений. Три столбца в мкс показывают публикацию, все промежуточные выборки тика и суммарное время. Режимы охватывают перенос, поворот модели, поворот частицы, оба поворота и перемещение частицы с постоянным углом. Точки смещены на половину периода вывода. Проверяйте совпадение хеша всех слов WorldPose, включая знаки нулей. Для A/B соберите один и тот же тест с заголовками обеих ревизий.
 
 ```sh
-clang++ -std=c++20 -O2 -ffp-contract=off -pthread -I"$TREE/upstream/runtime/runtime/include" \
-    tests/rendering/presentation/visual_interval_bench.cpp -o "$RESULT"
+build_bench() {
+    rt="$TREE/upstream/runtime"
+    clang++ -std=c++20 -O2 -ffp-contract=off -pthread \
+        -I"$TREE/native" -I"$rt/runtime/include" -I"$rt/host" -I"$rt/engine/include" \
+        -I"$rt/core/runtime/include" -I"$rt/core/engine/include" -I"$rt/core/host" \
+        "$@" -o "$RESULT"
+}
+build_bench tests/rendering/presentation/visual_interval_bench.cpp
 for motion in move turn spin both static; do
     for phases in 1 2 4; do "$RESULT" "$phases" "$motion"; done
 done
 ```
 
 В Linux `test_visual_state.py` отдельно считает вызовы acos и atan2f на четырёх фазах одного отрезка. Измерение численного владельца не включает запись сцены, GPU или Present.
+
+### Модели и скелеты
+
+[visual_model_bench.cpp](../../../tests/rendering/presentation/visual_model_bench.cpp) обновляет позу и камеру каждый тик. Измеряется выборка 384 мешей вместе с открытием наблюдения и первым обращением к каждой позе. Второй аргумент задаёт число мешей на сустав, третий — число промежуточных моментов за тик. Время публикации и проверка результата исключены. Для x86 с AVX2 используйте одинаковые флаги в обеих сборках.
+
+```sh
+build_bench -mavx2 tests/rendering/presentation/visual_model_bench.cpp
+for kind in rigid animated; do
+    for parts in 1 8; do
+        for phases in 1 4; do "$RESULT" "$kind" "$parts" "$phases"; done
+    done
+done
+build_bench -mavx2 tests/rendering/geometry/visual_skeleton_bench.cpp
+for mode in readers distinct unique; do
+    "$RESULT" 64 96 32 192 5 xyz "$mode"
+    "$RESULT" 16 96 16 96 96 xyz "$mode"
+done
+```
+
+[visual_skeleton_bench.cpp](../../../tests/rendering/geometry/visual_skeleton_bench.cpp) многократно выбирает разные фазы **одного** интервала. В трёх указанных режимах у каждого скелета свой читатель. В режиме `readers` движения скелетов совпадают. В `distinct` движения различаются между скелетами, но повторяются каждые семь суставов внутри скелета. В `unique` у каждого движущегося сустава своя пара ключей. Флаг `xyz` включает процедурное вращение по трём осям. Сверяйте `checksum` и сравнивайте `wall_us` отдельно для каждой частоты движения суставов. При `moving_every=1` двигаются все суставы.
+
+Повторная выборка сохраняет дугу вращения по двум локальным ключам и порядку осей. На одном потоке одинаковые ключи при одинаковой фазе позволяют повторно использовать и локальный базис. Положение родителя и точка вращения применяются заново. Готовые мировые матрицы соседних мешей можно разделять только в пределах одного наблюдения при совпадении привязки, сустава и времени.
+
+Для проверки затрат всего обхода используйте [visual_observation_bench.cpp](../../../tests/rendering/presentation/visual_observation_bench.cpp). Он включает создание `OwnedScene::Execution` и чтение результатов. Выигрыш отдельной математической операции нельзя переносить на весь обход или FPS игры.
 
 ## Диагностика пространственных скачков
 
