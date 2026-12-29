@@ -40,6 +40,32 @@ runs:
         key: at1-native-ccache-v1-${{ steps.identity.outputs.identity }}-${{ inputs.scope }}-${{ github.run_id }}
         restore-keys: |
           at1-native-ccache-v1-${{ steps.identity.outputs.identity }}-${{ inputs.scope }}-
+    - name: Verify header and flag cache invalidation
+      if: steps.identity.outputs.enabled == 'true'
+      shell: bash
+      run: |
+        # Isolate this tiny correctness witness from the reusable CI cache.
+        probe=$(mktemp -d "$RUNNER_TEMP/at1-ccache-probe.XXXXXX")
+        trap 'rm -rf "$probe"' EXIT
+        export CCACHE_DIR="$probe/cache"
+        compiler="${CXX:-c++}"
+        printf '#define VALUE 1\n' > "$probe/value.hpp"
+        cat > "$probe/probe.cpp" <<'CPP'
+        #include "value.hpp"
+        #include <cstdio>
+        int main() { std::printf("%d\n", VALUE + FLAG); }
+        CPP
+        compile_probe() {
+          "$NATIVE_CI_CCACHE" "$compiler" -D"FLAG=$1" -c "$probe/probe.cpp" -o "$probe/probe.o" || return
+          "$compiler" "$probe/probe.o" -o "$probe/probe" || return
+          "$probe/probe"
+        }
+        test "$(compile_probe 2)" = 3
+        test "$(compile_probe 2)" = 3
+        printf '#define VALUE 7\n' > "$probe/value.hpp"
+        test "$(compile_probe 2)" = 9
+        test "$(compile_probe 3)" = 10
+        echo 'Synthetic cache witness: repeated TU and changed header/flag correct.'
     - name: Start this job's cache accounting
       if: steps.identity.outputs.enabled == 'true'
       shell: bash

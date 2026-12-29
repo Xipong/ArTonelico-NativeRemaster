@@ -55,7 +55,7 @@ python -m unittest discover -s tests/build_tools -p test_ci_vulkan_runtime.py
 | Событие | Что запускается |
 |---|---|
 | PR только с Markdown | [Repository hygiene](../../.github/workflows/repository-hygiene.yml): ссылки, anchors и правила offline shader architecture; runtime jobs пропускаются |
-| PR с кодом | `components`, `editor-acceptance`, пять source-only shards, пять native AOT smoke shards с общей source-bound translation, boundaries smoke и шесть GPU smoke shards с общей source-bound подготовкой SDK: все проверки обязательны через прежние gates |
+| PR с кодом | `components`, `editor-acceptance`, пять source-only shards, шесть native AOT smoke shards с общей source-bound translation, boundaries smoke и шесть GPU smoke shards с общей source-bound подготовкой SDK: все проверки обязательны через прежние gates |
 | Ручной Run workflow | Полный runtime gate, включая расширенные CPU/AOT shards, подготовку renderer SDK, save, GPU и проверки Qmap/motion/effects |
 | Push в main по путям подготовки renderer | Подготовка кэшей зависимостей; полный PR gate не повторяется |
 
