@@ -7,6 +7,6 @@ int main() {
     installed_disc_fixture::open(bytes);
     const auto entry = ps2::disc::find("cdrom0:\\MODULES\\FIXTURE.IRX;1");
     if (!entry || entry->size != bytes.size()) return 1;
-    iop_media::installed_read(entry->sector, bytes);
+    iop_media::read_pair(entry->sector, bytes, 0);
     return iop_media::result();
 }

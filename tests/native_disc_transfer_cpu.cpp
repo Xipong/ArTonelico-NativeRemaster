@@ -29,6 +29,7 @@ std::atomic<std::size_t> largest{0};
 std::map<std::pair<std::string, std::uint32_t>, iop::HleFunction> hles;
 std::map<std::uint32_t, k::JobHandler> jobs;
 std::map<std::uint32_t, ps2::sif::HleServer> servers;
+constexpr std::uint32_t read_call = 0x1234;
 std::vector<k::Job> scheduled;
 std::vector<std::uint8_t> expected, before;
 std::uint32_t destination = 0, requested = 0;
@@ -96,7 +97,7 @@ std::uint32_t call_guest(std::uint32_t, std::uint32_t, std::uint32_t, std::uint3
 namespace ps2::sif {
 void register_hle_server(std::uint32_t id, HleServer server) { fixture::servers[id] = std::move(server); }
 void complete_call(std::uint32_t id) {
-    fixture::check(id == 0x80000595u, "original completion ID"); fixture::completed(); ++fixture::completions;
+    fixture::check(id == fixture::read_call, "owning RPC call ID"); fixture::completed(); ++fixture::completions;
 }
 }
 namespace fixture {
@@ -125,12 +126,12 @@ void prepare(const std::string &consumer, const std::vector<std::uint8_t> &sourc
         if (streaming) {
             args[3] = 1;
             std::memcpy(ps2::g_ram + 0x100, args, sizeof args);
-            check(rpc(method, 0x100, sizeof args, 0x200, 4) && ps2::ld32(0x200) == 1,
+            check(rpc(method, 0x100, sizeof args, 0x200, 4, read_call) && ps2::ld32(0x200) == 1,
                   "EE stream starts at the requested sector");
             args[3] = 2;
         }
         std::memcpy(ps2::g_ram + 0x100, args, sizeof args);
-        check(!rpc(method, 0x100, sizeof args, 0x200, 4), "RPC remains pending");
+        check(!rpc(method, 0x100, sizeof args, 0x200, 4, read_call), "RPC remains pending");
         if (streaming)
             check(ps2::ld32(0x200) == args[1], "the EE stream reports the scheduled sector count");
     }

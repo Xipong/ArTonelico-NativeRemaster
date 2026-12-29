@@ -55,7 +55,7 @@ int main() {
     state::Reader restored(saved.out.data(),saved.out.size());
     sif::state(restored);
     restored.require_end();
-    assert(active_host(17) && active_host(17)->invoke(0,0,0,0,0));
+    assert(active_host(17) && active_host(17)->invoke(0,0,0,0,0,1));
     const auto *endpoint=first_guest_server(19);
     assert(endpoint && endpoint->sd==123 && endpoint->buf==77);
     register_endpoint({123,20,0,99});
