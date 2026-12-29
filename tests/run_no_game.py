@@ -67,6 +67,7 @@ RUNTIME = CORE + (
     "tests/rendering/geometry/test_room_visibility.py",
     "tests/runtime/test_native_movie_stream.py::test_unbound_layout_cannot_enable_movie_route",
     "tests/rendering/presentation/test_native_display_control.py::test_source_draws",
+    "tests/rendering/presentation/test_native_display_control.py::test_scene_demand",
     "tests/rendering/presentation/test_native_clock.py",
     "tests/ui/test_native_dialogue_ink.py",
     "tests/ui/test_native_text_flow.py",
@@ -94,9 +95,31 @@ if sys.platform.startswith("linux"):
     RUNTIME += ("tests/ui/test_portable_guest_font.py",
                 "tests/test_retail_workload_clock.py::OverlayTest",
                 "tests/runtime/test_ee_icache.py::test_ee_pending",
-                "tests/runtime/test_vu0_runtime.py")
+                "tests/runtime/test_vu0_runtime.py",
+                # Needs SDL2 development files, supplied by the source-only job.
+                "tests/rendering/presentation/test_simulation_clock.py")
 
 GROUPS = {"core": CORE, "runtime": RUNTIME, "vulkan": VULKAN}
+
+
+def shard_selection(selected, shard):
+    """Keep a module and every selected node together on one isolated runner."""
+    index, count = shard
+    modules = tuple(dict.fromkeys(node.split("::", 1)[0] for node in selected))
+    if not 0 <= index < count <= len(modules):
+        raise ValueError(f"invalid shard {index}/{count} for {len(modules)} modules")
+    assigned = set(modules[index::count])
+    return tuple(node for node in selected if node.split("::", 1)[0] in assigned)
+
+
+def shard_spec(value):
+    try:
+        index, count = map(int, value.split("/"))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected INDEX/COUNT") from exc
+    if not 0 <= index < count:
+        raise argparse.ArgumentTypeError("require 0 <= INDEX < COUNT")
+    return index, count
 
 
 class RequireExecuted:
@@ -130,9 +153,14 @@ def main():
     parser.add_argument("--vulkan-sdk", type=Path,
                         default=Path(os.environ.get("AT1_LINUX_VULKAN_ROOT", ROOT / "build/vulkan-sdk")))
     parser.add_argument("--junitxml", type=Path)
+    parser.add_argument("--shard", type=shard_spec, default=(0, 1),
+                        help="Zero-based module shard INDEX/COUNT (default: all tests)")
     parser.add_argument("--list", action="store_true")
     args = parser.parse_args()
-    selected = GROUPS[args.group]
+    try:
+        selected = shard_selection(GROUPS[args.group], args.shard)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.list:
         print("\n".join(selected))
         return 0

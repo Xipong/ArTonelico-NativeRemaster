@@ -448,6 +448,9 @@ def run_suite(path: Path, output: Path, compiler: str, aot: dict, elf: Path, *,
                 '-c', os.devnull, '--rootdir=.', '--confcutdir=.',
                 '-o', 'junit_logging=out-err', '-o', 'junit_log_passing_tests=false',
                 name, '--junitxml=' + str(xml)]
+    model_timing = relative == 'tests/rendering/geometry/test_native_model_visibility.py'
+    if model_timing:
+        command.append('--capture=tee-sys')
     entry = {'suite': name, 'driver': 'pytest', 'command': [Path(sys.executable).name,
              *(redact(arg, output, elf) for arg in command[1:])],
              'status': 'failed', 'returncode': None}
@@ -468,6 +471,12 @@ def run_suite(path: Path, output: Path, compiler: str, aot: dict, elf: Path, *,
                        AT1_SYSTEM_MENU_GENERATED=str(aot_dir / 'generated-raw'))
         code, excerpt = run_command(command, env, SUITE_TIMEOUT, log, output, elf, cwd=ROOT)
         entry.update(returncode=code, log=log.relative_to(output).as_posix())
+        if model_timing:
+            timings = re.findall(r'AT1_FIXTURE_TIMING ([a-zA-Z0-9_.-]+) ([0-9]+\.[0-9]+)s', log.read_text())
+            entry['fixture_timings_seconds'] = [{'phase': label, 'seconds': float(value)}
+                                                for label, value in timings]
+            for label, value in timings:
+                print(f'AT1_FIXTURE_TIMING {label} {value}s', flush=True)
     except OSError as error:
         entry.update(failure_reason='runner_io', error=bounded(redact(str(error), output, elf), EXCERPT_LIMIT))
         return entry
