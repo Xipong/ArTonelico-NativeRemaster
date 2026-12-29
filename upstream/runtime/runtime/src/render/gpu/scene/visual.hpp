@@ -683,7 +683,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             entries.clear();cameras.clear();locals.clear();programs.clear();
         }
         void append(const WorldInstance &,const SampledWorld &,
-                    const WorldModelUniform &,bool source_program);
+                    const WorldModelUniform &,bool source_program,bool shared_pose=false);
         bool matches(const Entry &,const SampledWorld &) const;
     };
     struct RoomPaint {

@@ -304,7 +304,7 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
     z.format=At1VkTextureFormat_D32Float;
     z.depthWriteEnabled=local;
     z.depthCompare=local ? At1VkCompareFunction_Always : At1VkCompareFunction_GreaterEqual;
-    auto desc=raster_descriptor(inputs.map_layout,"vs_world",{&world_stream,1},fragment,&z);
+    auto desc=raster_descriptor(inputs.map_layout,"vs_world",{},fragment,&z);
     desc.label=label;
     RasterParameters parameters{};parameters[3]=5;
     for (const auto path:{WorldPath::model,WorldPath::unlit_model,WorldPath::field}) {
@@ -341,7 +341,7 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
         auto coverage=fragment;
         coverage.entryPoint=sv("fs_map_coverage");
         coverage.targetCount=1;coverage.targets=&rgb;
-        auto pipeline=raster_descriptor(inputs.map_layout,"vs_world_unlit_interlock",{&world_stream,1},coverage,&z);
+        auto pipeline=raster_descriptor(inputs.map_layout,"vs_world_unlit_interlock",{},coverage,&z);
         pipeline.label=sv("native World ordered coverage");
         RasterParameters pc{};
         pc[10]=2;pc[11]=unsigned(pc_material::Gate::passed); // exact alpha-tested filtering

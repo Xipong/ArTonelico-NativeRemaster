@@ -114,7 +114,10 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
         bind_direct();
         paint.pipelines={repeat && g_gpu.unlit_coverage_repeat ?
             g_gpu.unlit_coverage_repeat : g_gpu.unlit_coverage_interlock};
-        pass.audit_object(node,depth,material,&paint,vertices,instances,"interlock_coverage");
+        // A single ordered draw consumes the compact rigid triangle list.
+        // Multi-pass snapshot ranges below still need the authored ordinals.
+        paint.count=3u*node.mesh->rigid_triangles;
+        pass.audit_object(node,depth,material,&paint,paint.count,instances,"interlock_coverage");
         if (!pass.record_map_ordered(encoder,floating,color,depth.integer,targets,paint))return false;
         depth.native_write(true,0xffffu);
         return true;

@@ -242,7 +242,7 @@ void pixels() {
         const auto &material=*hidden->material;
         need(material.qmap_support && material.qmap_support->count && material.texture &&
             !material.texture->texture && !material.buffer && !material.uniform_texel_buffer &&
-            !hidden->mesh->storage && !hidden->mesh->indices,
+            !hidden->mesh->storage,
             "nonempty asset support is resolved without admitting its out-of-scissor image, setup or geometry");
         need(!sampled_image_allocations && !sampled_image_upload_bytes &&
             !hidden_work.world_descriptors && !hidden_work.camera_descriptors &&

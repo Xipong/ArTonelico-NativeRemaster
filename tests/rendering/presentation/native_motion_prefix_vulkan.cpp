@@ -50,6 +50,7 @@ std::unordered_map<At1VkRenderPipeline,bool> unlit_triangle_programs;
 std::array<unsigned,2> unlit_triangle_draws{};
 unsigned pc_material_draws{};
 std::unordered_set<At1VkRenderPipeline> pc_material_pipelines,stock_unlit_pipelines;
+unsigned interlock_coverage_vertices{};
 unsigned interlock_coverage_draws{},interlock_repeat_draws{},stock_unlit_draws{},repeat_modulate_draws{},covered_repeat_draws{};
 std::unordered_set<At1VkRenderPipeline> covered_repeat_pipelines;
 std::unordered_set<At1VkRenderPipeline> repeat_modulate_pipelines,paired_repeat_programs;
@@ -315,7 +316,9 @@ extern "C" At1VkSubmissionIndex __real_at1VkSubmitWithAdmission(At1VkDevice,std:
     const At1VkCommandBuffer *,At1VkSubmissionAdmissionCallback,void *);
 extern "C" At1VkSubmissionIndex __wrap_at1VkSubmitWithAdmission(At1VkDevice device,std::size_t count,
     const At1VkCommandBuffer *commands,At1VkSubmissionAdmissionCallback admitted,void *userdata) {
-    if (auto *held=held_visual) {
+    // A statically linked at1VkSubmit may call through here with no
+    // admission callback. Only pause the surface worker's actual admission.
+    if (auto *held=held_visual;held && admitted) {
         held->admitted=admitted;
         held->userdata=userdata;
         return __real_at1VkSubmitWithAdmission(device,count,commands,HeldVisualSubmit::hold,held);
@@ -755,6 +758,10 @@ extern "C" void __real_at1VkRenderPassDrawWithState(At1VkRenderPass,const At1VkR
 extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const At1VkRenderDrawState *state,
         std::uint32_t vertices,std::uint32_t instances,std::uint32_t first,std::uint32_t base_instance) {
     battle_direct_draw(pass,vertices,instances);
+    const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
+    if(measure_world && state && state->pipeline &&
+       (state->pipeline==gpu.unlit_coverage_interlock || state->pipeline==gpu.unlit_coverage_repeat))
+        interlock_coverage_vertices+=vertices*instances;
     covered_field_draws+=pass && pass==covered_field_pass;
     world_raster_draws+=measure_world;
     witness_map_feedback_draw(state);

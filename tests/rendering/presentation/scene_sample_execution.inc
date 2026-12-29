@@ -17,7 +17,80 @@ struct CountedAnimation final : scene_source::WorldAnimation {
     }
 };
 
+// One animated pose can feed distinct resident meshes in a single draw
+// bucket. An older resource or a different animation must still select its own
+// sample. The material oracle covers both sides of the resource boundary.
+void rigid_part_pixels() {
+    using Topology=scene_source::WorldTopology;
+    const bool supported=g_gpu.world_indirect;
+    for(bool indirect:{false,true}) {
+        if(indirect && !supported)continue;
+        initialize(PSMCT32,width,height,0x30u);
+        g_gpu.world_indirect=indirect;
+        auto evaluations=std::make_shared<unsigned>();
+        const auto moving=std::make_shared<CountedAnimation>(evaluations,true);
+        const auto still=std::make_shared<CountedAnimation>(evaluations,false);
+        const auto program=fixture_model(6);
+        OwnedScene scene;
+        scene.device=g_device;scene.continuity=319;
+        scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;scene.projection=1.f;
+        scene.clear={std::uint8_t(background),std::uint8_t(background>>8),
+            std::uint8_t(background>>16),std::uint8_t(background>>24)};
+        std::array<Layer,6> layers;
+        std::shared_ptr<const WorldInstance> old;
+        for(unsigned i=0;i<layers.size();++i) {
+            auto &layer=layers[i];
+            layer.x=std::array{34.f,1.f,80.f,17.f,36.f,51.f}[i];
+            layer.w=9;layer.h=21;layer.z=32+i;layer.color=0x80302010u+i*0x00070a12u;
+            auto item=recipe(layer,PSMCT32,0xc340+i,0x30u);
+            auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+            if(i==1 || i==3) {
+                mesh->topology=i==1 ? Topology::strip : Topology::fan;
+                const auto lower=mesh->vertices[2],right=mesh->vertices[4];
+                mesh->vertices[2]=i==1 ? lower : right;
+                mesh->vertices[3]=i==1 ? right : lower;
+                mesh->count=4;
+                item.source.prim=item.state.prim=8u|unsigned(mesh->topology);
+            }
+            const auto c=layer.color;
+            for(auto &v:mesh->vertices)v.extra={float(c&255),float(c>>8&255),float(c>>16&255),float(c>>24)};
+            item.source.geometry=mesh;item.source.program=program;item.source.animation=i==5 ? still : moving;
+            const auto node=queue(item);
+            if(!i){old=node;continue;}
+            auto &entry=std::get<OwnedScene::World>(scene.actions.emplace_back(OwnedScene::World{node}));
+            if(i==4)entry.resources=std::make_shared<OwnedScene::PastResources>(OwnedScene::PastResources{{old,1}});
+        }
+        submit(encode(true,background,false));fence();
+        const auto display=make_gen(width,height,width,height);
+        const auto target=::at1::vulkan_scene::VisualTarget::retain({319,width,height},display->id,
+            display->color,display->depth,0xffffffu);
+        for(unsigned time:{0u,1u}) {
+            OwnedScene::Execution execution(scene,time);
+            const auto encoder=at1VkBeginEncoding(g_device);
+            need(execution.record_at(encoder,*target),"record sampled rigid parts");
+            const auto *paint=scene.paint_for(*target);
+            need(paint && paint->planes && paint->planes->depth_owner,"retain rigid sample depth");
+            auto &depth=*paint->planes->depth_owner;
+            depth.ensure_integer(encoder,width,height,target->depth());
+            const auto actual=read(encoder,target->color(),target->depth(),width,height,depth.integer);
+            scene.recording_submitted(*target);
+            auto expected=std::array{layers[1],layers[3],layers[time ? 4 : 0],layers[5]};
+            if(time)for(unsigned i=0;i<3;++i)expected[i].x+=4;
+            oracle(actual,expected,PSMCT32,"mixed strip, clipped mesh, fan and animated resource",0);
+            for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
+                need(actual.exact.at(y*width+x)==unsigned(reference_pixel(expected,PSMCT32,x+.5f,y+.5f).z),
+                     "each rigid part retains its own raw depth");
+            need(paint->worlds.entries.size()==5 && paint->worlds.locals.size()<=1,
+                 "sample receipts share one moved pose and retain all five owners");
+            need(execution.work().world_evaluations==(time ? 2u : 3u),
+                 "only matching adjacent animated parts share a sampled transform");
+        }
+    }
+    g_gpu.world_indirect=supported;
+}
+
 void execution_pixels() {
+    rigid_part_pixels();
     namespace visual=at1::vulkan_scene;
     constexpr unsigned count=16;
     struct Case { const char *name;bool prefix,first,stable,fixed; };

@@ -659,7 +659,6 @@ class SceneRenderPass {
         for (const auto &item:pending_) {
             const auto &run=item.paint;
             at1VkDescriptorSetRelease(run.material);
-            if(run.vertices)at1VkBufferRelease(run.vertices);
             if (run.camera) at1VkDescriptorSetRelease(run.camera);
             if (run.pose_page) at1VkBufferRelease(run.pose_page);
             if (run.camera_page) at1VkBufferRelease(run.camera_page);
@@ -912,10 +911,7 @@ class SceneRenderPass {
                 commands_.scissor(run.scissor.data());
                 commands_.draw(static_cast<unsigned>(slice.size/sizeof(PairedWorldVertex)),0);
                 ++native_draws;
-                if (draw_audit_) {
-                    auto bound=run;bound.vertices=slice.buffer;
-                    draw_audit_->direct(bound,ordinal,1,draw_flush);
-                }
+                if (draw_audit_) draw_audit_->direct(run,ordinal,1,draw_flush);
                 continue;
             }
             if (!run.indirect) {
@@ -1053,7 +1049,6 @@ class SceneRenderPass {
         // Bindings and arena pages can be evicted during subsequent source
         // admission. Keep exact resource identities until the encoder owns them.
         at1VkDescriptorSetAddRef(run.material);
-        if(run.vertices)at1VkBufferAddRef(run.vertices);
         if (run.camera) at1VkDescriptorSetAddRef(run.camera);
         if (run.pose_page) at1VkBufferAddRef(run.pose_page);
         if (run.camera_page) at1VkBufferAddRef(run.camera_page);
@@ -1164,7 +1159,7 @@ public:
                             const WorldPaint &run,bool writes_depth=true) {
         if (run.literal) {
             auto prepared=run;
-            prepared.indirect=false;prepared.native=true;prepared.vertices=nullptr;
+            prepared.indirect=false;prepared.native=true;
             prepared.count=static_cast<unsigned>(run.literal.rows->vertices.size());
             return record(encoder,{color,exact,depth_view,nullptr,nullptr,targets},prepared);
         }

@@ -14,7 +14,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         scene_snapshot_batch::Rect *suffix,bool physical,std::uint64_t field_samples_in_use,
         const WorldTargetInitialization *initialize,scene_snapshot_batch::Rect repair) {
     const auto &sample_camera=sample.camera;
-    auto &preparation=node.preparation(physical);
     if (draw_trace::current) [[unlikely]] {
         ++draw_trace::current->source_objects;
         world_pass.begin_object();
@@ -38,11 +37,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     if (rigid_unlit && !particle) {
         // Test the current sample, never the previously uploaded pose. A
         // rejected mesh leaves the source dirty until a real reader arrives.
-        // Floors and panoramas need the full parameter evaluation to know
-        // whether they deform the mesh. Keep already-held poses by reference.
+        // A rigid strip needs only the current transform and viewport. Keep
+        // the retained pose, material and physical reader cold until it passes.
+        // Floors and panoramas can deform the mesh during parameter evaluation.
         const bool position_only=node.mesh->arity==3 && !node.skin_prefix &&
-            !sample.pose.floor_plane_count && sample.author.panorama_edge==scene_source::PanoramaEdge::none &&
-            (preparation.pending_source_pose || &sample.pose!=&source || &sample.author!=&source);
+            !sample.pose.floor_plane_count && sample.author.panorama_edge==scene_source::PanoramaEdge::none;
         WorldUniform position;
         if(position_only)internal::world_position_uniform(position,node.source,sample.pose,target);
         const WorldUniform &state=position_only ? position : static_cast<const WorldUniform &>(parameters());
@@ -78,6 +77,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
     }
     const auto &state=parameters();
+    auto &preparation=node.preparation(physical);
     const bool held=&state==&preparation.state;
     const bool unlit_model=triangle_chart!=nullptr;
     resolve_world_texture(node);
@@ -309,11 +309,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             floor->raster_state=packed;
         }
         uniform=floor->raster_uniform.slice;
-        if(!world_floor_indices) {
-            // The common world vertex entry consumes only vertex_index here.
-            constexpr std::array<std::uint32_t,(floor_polygon_capacity-2)*3> vertices{};
-            world_floor_indices=resident_buffer(std::span<const std::uint32_t>(vertices),At1VkBufferUsage_Vertex,"world floor fan");
-        }
     } else if(held) {
         // A moving HiP camera changes the packed chart of every rigid part.
         // Stream those slices in the encoder's shared page until a chart
@@ -410,7 +405,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     }
     const auto &z=depth;
     WorldAttachments attachments{color,native || look.live_exact_depth ? nullptr : z.integer,depth_view};
-    paint.vertices=clipped ? world_floor_indices.get() : node.mesh->indices.get();
     paint.material_offsets={static_cast<std::uint32_t>(uniform.offset),static_cast<std::uint32_t>(program_uniform.offset)};
     paint.camera=camera->group.get();
     paint.camera_offset=camera_offset;
@@ -629,7 +623,9 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             world_pass.binding_audit.record(hit);
             if (!paint.material) throw std::runtime_error("Cannot bind World material");
         };
-        paint.count=draw_count;
+        // The interlock shader restores strip parity and the provoking
+        // corner from the same resident ordinals as indirect rigid draws.
+        paint.count=unlit_model && !g_gpu.map_ordered_local ? 3u*node.mesh->rigid_triangles : draw_count;
         if (field_input) {
             bind_ordered();
             paint.pipelines[0]=g_gpu.field_ordered_read_only;

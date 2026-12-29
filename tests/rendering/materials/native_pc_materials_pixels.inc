@@ -2144,6 +2144,42 @@ void rigid_connector_ordinals() {
 
 void rigid_connector_planes() {
     using Topology=scene_source::WorldTopology;
+    if(g_gpu.unlit_coverage_interlock) {
+        // The connector makes the first real triangle odd. Program 8 reads
+        // the original range and provides a separate color and depth oracle.
+        initialize(PSMCT24,width,height,PSMZ16);
+        Layer layer;
+        layer.image=at1_tim2_transfer::kNativeSourceBit|0x434f4e4eull;
+        layer.texels={0x10392711u,0x40713531u,0x79205241u,0x80542763u};
+        layer.blend=Blend::over;layer.linear=true;layer.alpha_test=true;
+        layer.reference=65;layer.alpha_fail=1;
+        auto item=recipe(layer,PSMCT24,0x434f4e4e,PSMZ16);
+        auto strip=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        constexpr std::array corners{0u,0u,2u,1u,4u};
+        strip->count=corners.size();strip->topology=Topology::strip;
+        for(unsigned i=0;i<corners.size();++i) {
+            strip->vertices[i]=item.source.geometry->vertices[corners[i]];
+            strip->vertices[i].extra={128,128,128,128};
+        }
+        item.source.geometry=strip;
+        item.source.prim=(item.source.prim&~7u)|unsigned(Topology::strip);
+        item.state.prim=item.source.prim;
+        const auto draw=[&](unsigned program) {
+            item.source.program=fixture_model(program);
+            item.source.instance=0x434f4e00+program;
+            return cold_and_repeated_world([&](bool) {
+                ++item.source.frame;
+                return measure_clip_planes(item);
+            });
+        };
+        const auto prior=draw(8);
+        const auto begin=interlock_coverage_vertices;
+        const auto compact=draw(6);
+        need(interlock_coverage_vertices-begin==2u*6u,"interlock skips coincident strip connectors");
+        need(same_planes(prior,compact) &&
+             std::ranges::any_of(compact.color,[](auto color){return color!=background;}),
+             "interlock preserves winding, coverage, RGBA8, R32 and D32 after compaction");
+    }
     if (!g_gpu.world_indirect) return;
     for (auto topology:{Topology::triangles,Topology::strip,Topology::fan}) {
         const auto draw=[&](bool indirect,bool empty=false) {
@@ -3270,9 +3306,12 @@ void field_cutout_edges() {
         const auto texel=shade(gradient,float(x)+.5f,float(y)+.5f);
         const auto expected=compose(background,texel,Blend::over,PSMCT24);
         const auto actual=result.color[y*width+x];
-        for(unsigned shift:{0u,8u,16u})
-            need(std::abs(int((actual>>shift)&255u)-int((expected>>shift)&255u))<=1,
-                 "visible gradient or signed color reweighted");
+        for(unsigned shift:{0u,8u,16u}) {
+            if(std::abs(int((actual>>shift)&255u)-int((expected>>shift)&255u))<=1)continue;
+            std::fprintf(stderr,"field gradient at (%u,%u): texel=%08x expected=%08x got=%08x\n",
+                         x,y,texel,expected,actual);
+            need(false,"visible gradient or signed color reweighted");
+        }
     };
     check(visible,31,9);check(visible,32,14);
     constexpr auto bright=0xc0684828u;

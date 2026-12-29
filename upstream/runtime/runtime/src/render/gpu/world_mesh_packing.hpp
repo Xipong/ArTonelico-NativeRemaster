@@ -25,6 +25,7 @@ struct WorldMeshTraits {
     bool remapped_triangles{};
     bool rectangle_pair{};
     bool uniform_rgba=true;
+    bool uniform_model_alpha=true;
     bool finite_depth_positions=true;
     bool byte_fog=true;
     unsigned alpha_min=255,alpha_max=0;
@@ -34,8 +35,7 @@ struct WorldMeshTraits {
     bool operator==(const WorldMeshTraits &) const = default;
 };
 
-// Emitted source indices depend only on topology. A longer stream extends
-// exactly the same prefix, independent of normals, poses or vertex data.
+// CPU-prepared vertices follow the same topology as the Vulkan vertex entry.
 enum class WorldIndexPattern : unsigned { triangles, strip, fan, quad };
 
 constexpr WorldIndexPattern world_index_pattern(scene_source::WorldTopology topology) {
@@ -101,6 +101,8 @@ public:
                 traits.bounds[1][axis]=std::max(traits.bounds[1][axis],vertex.local[axis]);
             }
             traits.uniform_rgba &= vertex.rgba==first.rgba;
+            traits.uniform_model_alpha &= std::bit_cast<std::uint32_t>(vertex.extra[3])==
+                std::bit_cast<std::uint32_t>(first.extra[3]);
             const auto alpha=vertex.rgba>>24;
             traits.alpha_min=std::min(traits.alpha_min,alpha);
             traits.alpha_max=std::max(traits.alpha_max,alpha);

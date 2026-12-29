@@ -187,6 +187,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
             world_matrix_product(camera.view,pose.particle.camera_transform),camera.projection};
     }
     state.xy_kind[2]=float((mesh.remapped_triangles ? 256u : 0u) |
+        (object.program && mesh.uniform_model_alpha ? live::world_constant_model_alpha_bit : 0u) |
         (unsigned(object.geometry->topology)<<5) | (uses_prefix ? 2u : 0u) |
         (object.space==scene_source::WorldSpace::particle ? 4u :
          object.space==scene_source::WorldSpace::world ? 1u : 0u));
@@ -637,7 +638,7 @@ live::WorldUniform bind_world_geometry(live::WorldUniform state,const live::Worl
 }
 } // namespace internal
 
-void live::WorldMesh::admit(At1VkDevice device,At1VkEncoder encoder,bool raster) const {
+void live::WorldMesh::admit(At1VkDevice device,At1VkEncoder encoder) const {
     if(!storage) {
         world_geometry_pages.make_room(device,packing->size());
         auto reservation=world_geometry_pages.reserve(packing->size());
@@ -647,20 +648,6 @@ void live::WorldMesh::admit(At1VkDevice device,At1VkEncoder encoder,bool raster)
         storage=std::move(reservation.storage);
     }
     WorldGeometryReads::use(initialization,encoder);
-    if(raster && !indices) {
-        const auto pattern=world_index_pattern(source->topology);
-        auto &stream=world_index_streams[static_cast<unsigned>(pattern)];
-        if(count>stream.capacity) {
-            const auto capacity=std::bit_ceil(count);
-            std::vector<std::uint32_t> values(capacity);
-            for(unsigned i=0;i<capacity;++i)values[i]=world_source_index(pattern,i);
-            auto buffer=internal::resident_buffer(std::span<const std::uint32_t>(values),
-                At1VkBufferUsage_Vertex,"world topology indices");
-            stream.buffer=std::move(buffer);
-            stream.capacity=capacity;
-        }
-        indices=stream.buffer;
-    }
 }
 
 void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue> value) {

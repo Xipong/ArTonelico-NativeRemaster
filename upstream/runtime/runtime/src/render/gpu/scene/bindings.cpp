@@ -142,7 +142,7 @@ static std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encode
     // This value can be observed without any raster draw. Admit its exact
     // selected normal history, independently of the cached base vertices.
     WorldGeometryReads geometry_reads(encoder);
-    mesh.admit(LV.ctx.device,encoder,false);
+    mesh.admit(LV.ctx.device,encoder);
     if(prefix)prefix->admit(LV.ctx.device,encoder);
     const bool uses_prefix=prefix && prefix->present();
     WorldUniform state{};state.model=model;state.source_count=mesh.source_count;

@@ -54,14 +54,15 @@ thread_local std::array<std::unique_ptr<visual_state::SceneSampler>,2> sample_sa
 SampledWorld sample_world_into(const OwnedScene::World &world,OwnedScene::Execution::WorldValue &selected,
                               std::int64_t time,bool physical,bool authored) {
     const auto &node=*selected.node;
-    auto &preparation=node.preparation(physical);
     const auto &source=node.source.object;
-    if (selected.author==&node && !preparation.held_local.has_value() && source.program &&
-        !source.animation && !source.visual && !source.placement_visual && !source.visual_updates &&
+    // Animated parts cannot hold a local pose. A rejected one needs no draw storage.
+    auto *preparation=selected.author==&node && !source.animation ? &node.preparation(physical) : nullptr;
+    if (preparation && !preparation->held_local.has_value() && source.program &&
+        !source.visual && !source.placement_visual && !source.visual_updates &&
         !source.placement_updates && source.space!=scene_source::WorldSpace::particle &&
         (!source.program->skin || !source.program->skin->animated()))
-        preparation.held_local=true;
-    if(selected.author==&node && preparation.held_local.value_or(false)) {
+        preparation->held_local=true;
+    if(preparation && preparation->held_local.value_or(false)) {
         const scene_source::Camera *view=&source.source.camera;
         for(const auto *state:{source.visual.get(),source.placement_visual.get()})if(state) {
             auto &camera=selected.value.emplace<scene_source::Camera>();
@@ -85,11 +86,11 @@ SampledWorld sample_world_into(const OwnedScene::World &world,OwnedScene::Execut
     if(bool(result.program)!=bool(source.program) ||
        (result.program && result.program->program!=source.program->program))
         result.program=source.program.get();
-    if(selected.author==&node && !preparation.held_local.has_value()) {
+    if(preparation && !preparation->held_local.has_value()) {
         const auto held=[](const auto &state) {
             return !state || ((!state->object || state->object->held()) && (!state->actor || state->actor->held()));
         };
-        preparation.held_local=!source.animation && source.space!=scene_source::WorldSpace::particle &&
+        preparation->held_local=source.space!=scene_source::WorldSpace::particle &&
             (!source.program || !source.program->skin || !source.program->skin->animated()) &&
             !source.visual_updates && !source.placement_updates && held(source.visual) && held(source.placement_visual) &&
             equal_raster_bytes(static_cast<const scene_source::WorldPose &>(source),result.pose);
@@ -186,7 +187,7 @@ const WorldModelUniform &OwnedScene::Execution::model(const WorldValue &value) c
         // A sampled camera does not change model constants shared by
         // parts of the same rigid model. Compare the resolved normal rather
         // than restricting reuse to exact authored-time pictures.
-        const bool compare_normal=!physical && (scene.authored_frame_ns || inputs.camera);
+        const bool compare_normal=scene.authored_frame_ns || inputs.camera;
         const bool shared=!program->uv && !program->skin && !inputs.skin &&
             (compare_normal || (!program->joint && !inputs.normal));
         const bool transient=&value==&work.transient;
@@ -246,10 +247,19 @@ bool OwnedScene::Execution::record_over(const ::at1::vulkan_scene::VisualScene &
 }
 
 void OwnedScene::WorldSamples::append(const WorldInstance &node,const SampledWorld &sample,
-        const WorldModelUniform &program,bool source_program) {
-    if(cameras.empty() || !cameras.back().matches(sample.camera))cameras.emplace_back(sample.camera);
-    Entry entry{&node,sample.author.resource,sample.author.lifetime,sample.author.instance,cameras.size()-1};
+        const WorldModelUniform &program,bool source_program,bool shared_pose) {
+    Entry entry{&node,sample.author.resource,sample.author.lifetime,sample.author.instance};
     entry.programmed=bool(sample.program);
+    if(shared_pose) {
+        // The adjacent part has the same sampled and authored pose. Reuse
+        // numerical indices, never its resource identity or mesh owner.
+        const auto &prior=entries.back();
+        entry.camera=prior.camera;entry.local=prior.local;entry.program=prior.program;
+        entries.push_back(entry);
+        return;
+    }
+    if(cameras.empty() || !cameras.back().matches(sample.camera))cameras.emplace_back(sample.camera);
+    entry.camera=cameras.size()-1;
     const auto &authored=static_cast<const scene_source::WorldPose &>(node.source.object);
     if(&sample.pose!=&authored && !equal_raster_bytes(sample.pose,authored)) {
         entry.local=locals.size();locals.push_back(sample.pose);
