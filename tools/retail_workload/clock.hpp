@@ -1,5 +1,5 @@
 #pragma once
-#include "../../../native/at1_sha256.hpp"
+#include "at1_sha256.hpp"
 #include <atomic>
 #include <chrono>
 #include <time.h>

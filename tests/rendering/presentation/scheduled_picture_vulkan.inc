@@ -271,7 +271,7 @@ void scheduled_picture_pixels() {
     }
     rejected_upload=nullptr;
     surface_worker->wait();
-    need(refused && !post::g_blit_valid && !g_present_inflight.load() && surface_worker->can_update(),
+    need(refused && !post::g_blit_cache.valid() && !g_present_inflight.load() && surface_worker->can_update(),
          "failed uniform upload published a receipt or cached unwritten data");
     present();check(80,60,0xff);
     // The overlay begins exactly one pixel beyond the last valid column.
@@ -319,7 +319,7 @@ void scheduled_picture_pixels() {
     present();check(96,72,0xff00);
     reset_presentation();
     picture(0x80ff0000,50'000'001);present();check(96,72,0xff0000);
-    request_surface_recovery(SurfaceRecovery::surface);
+    g_surface_control.request(SurfaceRecovery::surface);
     present();check(96,72,0xff0000);
     need(scheduled_surfaces==2,"replace the retired native surface");
     // Suppressing optional visual recording must not suppress completion

@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import pytest
+from native_fixture_build import runtime_core
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -76,7 +77,8 @@ int main(int argc,char **argv) {
  assert(!l.open_stream_member(121).read);
 }'''.replace('MEMBER_ORDINALS', ','.join(map(str, members))))
     exe = tmp_path/'check'
-    subprocess.run(['g++','-std=c++20','-O2','-I'+str(ROOT/'native'), unit, ROOT/'native/at1_game_data_layout.cpp','-o',exe], check=True)
+    subprocess.run(['g++','-std=c++20','-O2','-I'+str(ROOT/'native'), '-I', runtime_core()/'runtime/include',
+                    unit, ROOT/'native/at1_game_data_layout.cpp','-o',exe], check=True)
     args = [exe, split/'disc.at1layout', source]
     subprocess.run([*args,'split'],check=True)
     raw_args = [exe, raw/'disc.at1layout', source]
@@ -124,7 +126,8 @@ int main(int argc, char **argv) {
     assert(last == 37);
 }''')
     exe = tmp_path / 'check'
-    subprocess.run(['g++', '-std=c++20', '-I', ROOT/'native', unit, ROOT/'native/at1_game_data_layout.cpp',
+    subprocess.run(['g++', '-std=c++20', '-I', ROOT/'native', '-I', runtime_core()/'runtime/include',
+                    unit, ROOT/'native/at1_game_data_layout.cpp',
                     '-o', exe], check=True)
     subprocess.run([exe, layout], check=True)
     (bank / 'track037.adx').write_bytes(b'bad length')

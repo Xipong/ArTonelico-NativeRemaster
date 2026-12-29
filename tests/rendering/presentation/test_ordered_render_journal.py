@@ -11,7 +11,7 @@ FLAGS = ('-O1', '-g1', *WARNINGS, '-pthread', *SANITIZERS)
 
 test_ordered_render_journal = NativeProgram(
     (QUEUE, RUNTIME.parent / 'tests/render_queue_stress.cpp'),
-    includes=(RUNTIME / 'include', RUNTIME / 'src'), flags=FLAGS, compiler='g++',
+    includes=(RUNTIME / 'include', RUNTIME / 'src', RUNTIME.parent / 'core/tests'), flags=FLAGS, compiler='g++',
 ).test(environment={'ASAN_OPTIONS': 'detect_leaks=1:halt_on_error=1'}, expect=('PASS',), timeout=90)
 
 test_compact_screen_payload = NativeProgram(

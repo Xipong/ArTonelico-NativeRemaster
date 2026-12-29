@@ -39,6 +39,7 @@ void require_live_device() { if (lost) throw DeviceLost{}; }
 
 // This allocator-only fixture never creates or owns a render pipeline.
 extern "C" void at1VkRenderPipelineRelease(At1VkRenderPipeline) { std::abort(); }
+extern "C" void at1VkDescriptorSetLayoutRelease(At1VkDescriptorSetLayout handle) { assert(handle==&layout); }
 extern "C" At1VkBuffer at1VkDeviceCreateBuffer(At1VkDevice, const At1VkBufferDescriptor *d) {
     if (fail_allocate) return nullptr;
     ++buffers;
@@ -147,10 +148,7 @@ int main() {
     assert(caught && !o.on);
     unexpected=false;
     show();
-    at1VkDescriptorSetRelease(o.group);
-    at1VkBufferRelease(o.pixels);
-    at1VkBufferRelease(o.rect);
-    o={};
+    o.reset();
     assert(!buffers && !groups);
     std::cout<<"Optional notice upload, allocation, extent, device-loss distinction and recovery verified\n";
 }

@@ -24,10 +24,10 @@ def observe_window(edit):
          '        [[PS2_AUDIO_OBSERVER_HEADER="retail_workload_clock.hpp"]])\n' + window)
 
     # The render owner can still replay paced images after the EE exits.
-    close = '    if (!write_closing_native_snapshot() && result == 0) result = 1;'
-    edit(PRESENTATION, close, '    std::fprintf(stderr, "[workload-cost] limiter_cpu_ns=%llu\\n",\n'
-         '                 ::at1::workload_clock::limiter_cpu_ns.load());\n' + close)
-    drain = 'const bool drain_diagnostic_sources = want_native_snapshot || want_present_capture ||'
+    close = '    static void stop_output() {\n'
+    edit(PRESENTATION, close, close + '        std::fprintf(stderr, "[workload-cost] limiter_cpu_ns=%llu\\n",\n'
+         '                     ::at1::workload_clock::limiter_cpu_ns.load());\n')
+    drain = 'drain_diagnostic_sources = want_native_snapshot || want_present_capture ||'
     edit(PRESENTATION, drain, drain.replace('= ', '= ::at1::workload_clock::images().active || '))
 
 

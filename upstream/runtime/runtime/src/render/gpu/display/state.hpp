@@ -16,7 +16,7 @@
 #include "../hwdraw.hpp"
 #include "visual_scene_output.hpp"
 #include "surface_worker.hpp"
-#include "surface_programs.hpp"
+#include "surface_compositor.hpp"
 #include "submission_turns.hpp"
 #include "at1/visual_content.hpp"
 #include "visual_clock.hpp"
@@ -194,21 +194,8 @@ extern std::optional<PreparedSource> prepared_source;
 // The overlay (overlay.hpp): the quick menu's panel, drawn over the game's picture in the present pass with alpha blending. Its pixels
 // sit in a storage buffer like everything else here (no texture: the same code on every native backend).
 
-struct Overlay {
-    At1VkDescriptorSetLayout layout = nullptr;
-    At1VkDescriptorSet group = nullptr;
-    At1VkBuffer pixels = nullptr, rect = nullptr;
-    std::uint64_t capacity = 0;  // bytes of `pixels`
-    std::uint32_t x = 0, y = 0, width = 0, height = 0;
+struct Overlay : SurfaceOverlay {
     std::uint64_t content_key{};
-    bool on = false;
-
-    // A window can shrink after upload. Preserve the panel's origin and
-    // source row stride, even when the new drawable cuts off the whole panel.
-    native_video::PixelRect visible_rect(native_video::SceneExtent drawable) const {
-        if (!on || !group || x>=drawable.width || y>=drawable.height) return {};
-        return {x,y,std::min(width,drawable.width-x),std::min(height,drawable.height-y)};
-    }
 };
 
 extern Overlay g_overlay;
@@ -383,7 +370,7 @@ bool try_idle();
 
 void drain();
 
-extern bool g_blit_valid;
+extern BlitUniformCache g_blit_cache;
 
 } // namespace post
 
@@ -513,11 +500,7 @@ inline At1VkDescriptorSetEntry buffer_binding(std::uint32_t slot,At1VkBuffer buf
 }
 
 inline At1VkDescriptorSet bind_group(At1VkDescriptorSetLayout layout,std::initializer_list<At1VkDescriptorSetEntry> entries) {
-    auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-    desc.layout=layout;
-    desc.entries=entries.begin();
-    desc.entryCount=entries.size();
-    return at1VkDeviceCreateDescriptorSet(g_device,&desc);
+    return surface_group(g_device,layout,entries);
 }
 
 At1VkDescriptorSet make_blit_group(At1VkTexture texture);

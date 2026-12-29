@@ -8,6 +8,7 @@ import tempfile
 import shlex
 import struct
 import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -15,6 +16,8 @@ from PIL import Image
 import numpy as np
 
 P = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(P / 'tests'))
+from native_fixture_build import core_includes
 GPU = P / 'upstream/runtime/runtime/src/render/gpu'
 
 
@@ -39,7 +42,7 @@ class HDQuality(unittest.TestCase):
         if os.environ.get('AT1_HD_SANITIZE') == '1':
             flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
         command = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
-                   *['-I'+str(p) for p in (cls.out, GPU, P/'native')],
+                   *['-I'+str(p) for p in (cls.out, GPU, P/'native', P/'upstream/runtime/runtime/include', *core_includes())],
                    str(P/'tests/rendering/textures/hd_quality_native.cpp'), str(GPU/'at1_hd_textures.cpp'),
                    '-o', str(cls.binary)]
         result = subprocess.run(command, capture_output=True, text=True, timeout=180)

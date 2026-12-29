@@ -78,7 +78,7 @@ template<std::size_t N>
 int hit_enabled(const std::array<Rect,N> &rows,const std::array<std::uint8_t,N> &flags,
                 Viewport view,double x,double y,std::uint64_t revision) {
     if (revision!=view.revision || !valid(view) || !std::isfinite(x) || !std::isfinite(y)) return -1;
-    const auto point=to_logical(view,{x,y});
+    const auto point=::at1::ui_coordinates::source::to_logical(view,{x,y});
     int hit=-1;
     for (unsigned i=0;i<N;++i) if (contains(rows[i],point)) {
         if (hit!=-1) return -1;

@@ -5,7 +5,6 @@
 
 namespace host_window {
 
-namespace binding_profile = keymap;
 std::vector<int> g_pending_key_lines;
 
 void refresh_cursor() {
@@ -21,7 +20,6 @@ void publish_key_bindings() {
     if (showing_bindings) g_notice_text = kStartNotice;
 }
 
-static void prepare_bindings(keymap::Config &, bool) { g_pending_key_lines.clear(); }
 static void refresh_binding_cursor() { refresh_cursor(); }
 
 }  // namespace host_window
@@ -30,7 +28,10 @@ static void refresh_binding_cursor() { refresh_cursor(); }
 
 namespace host_window {
 
-void load_keys(bool create_if_missing) { load_bindings(create_if_missing); }
+void load_keys(bool create_if_missing) {
+    // A failed read leaves pending in-session swaps available for retry.
+    if (load_bindings(create_if_missing)) g_pending_key_lines.clear();
+}
 
 // the lines of keys.ini for these buttons, written with the keys now in force (comments and every other line stay as they are)
 bool write_key_lines(const std::vector<int> &actions) {

@@ -17,7 +17,7 @@ from build import sha256, tree_files, write_json
 
 
 def copy_owners(tree):
-    for path in (*OWNERS, 'native/at1_sha256.hpp'):
+    for path in OWNERS:
         dest = tree / path
         dest.parent.mkdir(parents=True, exist_ok=True)
         core = Path('upstream/runtime/core')
@@ -59,6 +59,9 @@ class OverlayTest(unittest.TestCase):
                 window = (tree / WINDOW_PRESENTATION).read_text()
                 self.assertEqual(window.count('LimiterWait measured_wait;'), 1)
                 self.assertEqual(window.count('host_window::wait_until(target, frequency);'), 1)
+                self.assertEqual(window.count('limiter_cpu_ns.load()'), 1)
+                self.assertIn('drain_diagnostic_sources = ::at1::workload_clock::images().active ||', window)
+                self.assertLess(window.index('limiter_cpu_ns.load()'), window.index('ps2::renderer::gpu::stop_presentation();'))
                 source = (tree / PRESENTATION).read_text()
                 self.assertIn(self.sample.replace('const auto sample=', 'auto sample='), source)
                 self.assertLess(source.index('sample.time_ns = recorded.game_ns;'),
@@ -106,7 +109,7 @@ int main(int argc, char **) {
 }
 ''')
             exe=tree/'replay'
-            subprocess.run(['c++','-std=c++20','-pthread',str(source),'-o',str(exe)],check=True)
+            subprocess.run(['c++','-std=c++20','-pthread','-I',runtime_core()/'runtime/include',str(source),'-o',str(exe)],check=True)
             env={k:v for k,v in os.environ.items() if not k.startswith(('AT1_TEST_AUDIO_', 'AT1_TEST_VISUAL_'))}
             journal=tree/'journal'
             for mode,var,row,partial in (
@@ -263,6 +266,7 @@ int main() {
 """)
             exe = tree / 'example'
             subprocess.run(['c++', '-std=c++20', '-pthread', '-I' + str(tree / HEADER.parent),
+                            '-I', runtime_core() / 'runtime/include',
                             '-DPS2_AUDIO_OBSERVER_HEADER="retail_workload_clock.hpp"',
                             str(example), '-o', str(exe)], check=True)
             tape = str(tree / 'audio.tsv')

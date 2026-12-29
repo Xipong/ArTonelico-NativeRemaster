@@ -33,9 +33,12 @@ def main():
              *sorted((renderer / 'display').glob('*.hpp'))]
     files += sorted((CORE / 'engine/vulkan/shaders').glob('blit*'))
     files += [RUNTIME / 'include/ps2/native_video.hpp', CORE / 'runtime/include/ps2/presentation_blit.hpp',
-              CORE / 'runtime/include/ps2/video_geometry.hpp', CORE / 'runtime/src/render/gpu/surface_programs.hpp',
+              CORE / 'runtime/include/ps2/video_geometry.hpp',
+              *sorted((CORE / 'runtime/src/render/gpu').glob('surface_*.hpp')),
+              CORE / 'runtime/src/render/gpu/display_device.hpp',
+              CORE / 'runtime/src/render/gpu/visual_scene_output.hpp',
               CORE / 'runtime/include/ps2/os.hpp',
-              ROOT / 'native/at1_camera_projection.hpp', VULKAN / 'include/at1/vulkan.h',
+              CORE / 'runtime/include/ps2/camera_projection.hpp', ROOT / 'native/at1_camera_projection.hpp', VULKAN / 'include/at1/vulkan.h',
               VULKAN / 'lib/at1_vulkan.dll', VULKAN / 'lib/libat1_vulkan.dll.a',
               fixture, Path(__file__), private_launch]
     binding = {str(p.relative_to(ROOT) if p.is_relative_to(ROOT) else p): sha(p) for p in files}

@@ -148,25 +148,6 @@ if(WIN32)
     target_link_libraries(ps2runtime PUBLIC gdi32 bcrypt)
 endif()
 
-# Runtime fixtures share the player's static-library dependencies, including
-# synchronization through at1_vulkan on Windows.
-function(at1_runtime_test target)
-    add_executable(${target} EXCLUDE_FROM_ALL ${ARGN})
-    target_include_directories(${target} PRIVATE runtime/src)
-    target_link_libraries(${target} PRIVATE ps2runtime)
-endfunction()
-
-# the IOP thread manager tested through a synthetic module, no game needed: ninja ps2thbasetest
-at1_runtime_test(ps2thbasetest tests/iop_thbase.cpp)
-# the emulation thread's big stack (host/big_stack_thread.hpp), no game and no runtime needed: ninja ps2bigstacktest
-add_executable(ps2bigstacktest EXCLUDE_FROM_ALL "${PS2_RUNTIME_ROOT}/tests/big_stack.cpp")
-target_link_libraries(ps2bigstacktest PRIVATE pthread)
-# the memory card file and save state writes, no game needed: ninja ps2savetest
-# Test-local os.cpp satisfies these symbols before the production static library is searched.
-at1_runtime_test(ps2savetest tests/save_files.cpp "${PS2_RUNTIME_ROOT}/runtime/src/os.cpp")
-target_compile_definitions(ps2savetest PRIVATE PS2_SAVE_FILES_TEST=1)
-target_include_directories(ps2savetest PRIVATE "${PS2_RUNTIME_ROOT}/tests")
-
 include(engine/vulkan.cmake)
 include("${PS2_RUNTIME_ROOT}/engine/vulkan.cmake")
 ps2_add_native_scene(at1_scene_core OBJECT)
@@ -226,15 +207,11 @@ target_sources(ps2runtime PRIVATE
     runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp
     runtime/src/render/gpu/hwdraw.cpp)
 
-# the four-lane VU0 macro helpers the recompiler calls against the one-lane ones, and the flag liveness that goes with
-# them (headers and the decoder only, no game needed): ninja ps2vu0inlinetest && ./ps2vu0inlinetest [rounds]
-add_executable(ps2vu0inlinetest EXCLUDE_FROM_ALL "${PS2_RUNTIME_ROOT}/tests/vu0_inline.cpp" "${PS2_RUNTIME_ROOT}/recomp/r5900.cpp")
-target_include_directories(ps2vu0inlinetest PRIVATE runtime/include "${PS2_RUNTIME_ROOT}/recomp")
-# VU control-flow, E-bit return, and ILW/branch-register timing regression fixture: ninja ps2vuregtest
-at1_runtime_test(ps2vuregtest tests/test_vu_regression.cpp)
-target_include_directories(ps2vuregtest PRIVATE "${PS2_RUNTIME_ROOT}/tests")
+include("${PS2_RUNTIME_ROOT}/cmake/runtime_tests.cmake")
+ps2_add_runtime_tests()
+ps2_runtime_test(ps2admaprogresstest tests/adma_progress.cpp)
 # the native message ring between two threads (wrap, full ring, held batches, sleeps and wake-ups), no game needed: ninja ps2queuestresstest
-at1_runtime_test(ps2queuestresstest tests/render_queue_stress.cpp)
+ps2_runtime_test(ps2queuestresstest tests/render_queue_stress.cpp)
 # Windows crash reporting can re-enter while the original exception is being described: ninja ps2windowscrashreporttest
 if(WIN32)
     add_executable(ps2windowscrashreporttest EXCLUDE_FROM_ALL tests/windows_crash_report.cpp "${PS2_RUNTIME_ROOT}/host/crash.cpp")
@@ -245,41 +222,6 @@ endif()
 add_executable(ps2drawsetuptest EXCLUDE_FROM_ALL tests/draw_setup.cpp)
 target_include_directories(ps2drawsetuptest PRIVATE runtime/include runtime/src "${AT1_NATIVE_SOURCE_DIR}")
 
-# invalid native data mounts, IOP modules and boot ELFs refused cleanly, no game needed: ninja ps2discinputtest
-at1_runtime_test(ps2discinputtest tests/disc_input.cpp)
-# bad guest pointers and sizes at the IOP's libraries and the SIF cut or refused, no game needed: ninja ps2iopboundstest
-at1_runtime_test(ps2iopboundstest tests/iop_bounds.cpp)
-# the IOP interpreter's decode table against the interpreter before it, and code that changes under it (no game needed): ninja ps2iopdecodetest
-at1_runtime_test(ps2iopdecodetest "${PS2_RUNTIME_ROOT}/tests/iop_decode.cpp")
-# an EE sceSifSetDma whose transfer list or packet is in the scratchpad (issues 96 and 101, no game needed): ninja ps2sifsprtest
-at1_runtime_test(ps2sifsprtest tests/sif_spr_dma.cpp)
-# Installed module restart and EE handshake.
-at1_runtime_test(ps2iopresettest tests/iop_reboot.cpp)
-at1_runtime_test(ps2iopbootflagstest tests/iop_boot_flags.cpp)
-# a SIF command from the EE that no IOP module handles (command 0x80000004), no game needed: ninja ps2sifunhandledtest
-at1_runtime_test(ps2sifunhandledtest tests/sif_unhandled_cmd.cpp)
-# Rewritten EE instructions after FlushCache/iFlushCache (no game data).
-add_executable(ps2icachetest EXCLUDE_FROM_ALL "${PS2_RUNTIME_ROOT}/tests/ee_icache.cpp")
-target_link_libraries(ps2icachetest PRIVATE ps2runtime)
-# Pending interrupts are observed at EI/MTC0 Status and syscall return.
-at1_runtime_test(ps2eipendingtest tests/ei_pending.cpp)
-target_include_directories(ps2eipendingtest PRIVATE "${PS2_RUNTIME_ROOT}/tests")
-# Upstream 82b8f2f8: consumed ADMA progress and SPU2 noise (no game data).
-at1_runtime_test(ps2admaprogresstest tests/adma_progress.cpp)
-# an IOP sceSifSetDma with SIF_DMA_INT_O raises the EE's SIF0 interrupt, channel 5 (public report 71, no game needed): ninja ps2sifdmatest
-at1_runtime_test(ps2sifdmatest tests/sif_dma_intr.cpp)
-# Retail cdvdman clock and status imports, no game needed: ninja ps2cdvdsctest
-at1_runtime_test(ps2cdvdsctest tests/cdvd_sc_rc.cpp)
-# Retail FILEIO RPC payload and reply delivery, no game needed: ninja ps2fileiolayoutstest
-at1_runtime_test(ps2fileiolayoutstest tests/fileio_layouts.cpp)
-# the stream command sceCdStStat answers the sectors in the stream buffer (issue 44, no game needed): ninja ps2cdvdstreamstattest
-at1_runtime_test(ps2cdvdstreamstattest tests/cdvd_stream_stat.cpp)
-# ioman AddDrv and DelDrv call the driver's init and deinit and keep a table of its devices (no game needed): ninja ps2iomandrvtest
-at1_runtime_test(ps2iomandrvtest "${PS2_RUNTIME_ROOT}/tests/ioman_drivers.cpp")
-# an UNPACK with CL 0 (or before any STCYCL) takes its data and the stream stays in step, no game needed: ninja ps2viftest
-at1_runtime_test(ps2viftest tests/vif_cycle.cpp)
-# every UNPACK form under every STMOD, mask and write cycle equals the lane-by-lane rules, no game needed: ninja ps2vifunpacktest
-at1_runtime_test(ps2vifunpacktest "${PS2_RUNTIME_ROOT}/tests/vif_unpack_modes.cpp")
 if(PS2_GENERATED)
     file(GLOB PS2_UNITS CONFIGURE_DEPENDS "${PS2_GENERATED}/*.cpp")
     # Reuse only an exact leading sequence of includes. Pulling an adapter

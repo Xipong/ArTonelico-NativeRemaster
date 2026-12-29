@@ -70,7 +70,8 @@ int main(){
         executable=source.with_suffix('')
         compiler=shlex.split(os.environ.get('CXX','g++'))
         result=subprocess.run([*compiler,'-std=c++20','-O1','-I'+str(self.root/'native'),
-                               '-I'+str(ROOT/'native'),str(source),'-o',str(executable)],capture_output=True,text=True)
+                               '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/core/runtime/include'),
+                               str(source),'-o',str(executable)],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         result=subprocess.run([str(executable)],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)

@@ -55,5 +55,5 @@ int main(){
     exe=tmp_path/'layout'
     subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'upstream/runtime/host'), '-I'+str(ROOT/'upstream/runtime/core/host'),
-                    '-I'+str(ROOT/'native'),str(source),'-o',str(exe)],check=True)
+                    '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/core/runtime/include'),str(source),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)

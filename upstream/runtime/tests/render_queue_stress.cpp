@@ -1,10 +1,4 @@
-// The native graphics message ring (runtime/src/render/queue.cpp) under two threads, no game needed: ninja ps2queuestresstest
-//
-// A producer posts numbered messages of random sizes into a small ring (so it wraps and fills all the time), sometimes in held
-// batches, sometimes pausing so the consumer goes to sleep; a consumer checks every message (number, type, size, every payload
-// byte), sometimes slowly so the producer waits for space. A third thread calls wake() now and then. Fails on any wrong message and
-// on a lost wake-up: the producer never pauses for more than 2 ms, so a consumer sleep (2 s limit) of over 100 ms means the producer
-// published without waking it (the third thread's wake() every 250 ms only shortens such a sleep).
+#include "queue_stress.hpp"
 #include "render/queue.hpp"
 #include "ps2/at1_tail_trace.hpp"
 
@@ -36,79 +30,47 @@ void operator delete[](void *p,std::size_t) noexcept {::operator delete(p);}
 
 namespace {
 
-std::uint8_t pattern(std::uint32_t n, std::uint32_t i) { return static_cast<std::uint8_t>(n * 131u + i * 7u + (i >> 8)); }
+using queue_stress::pattern;
+using queue_stress::Read;
 
 int run(std::size_t capacity, std::uint32_t messages, std::uint32_t seed) {
-    Ring ring;
-    ring.start(capacity);
-    std::atomic<bool> done{false};
-    std::atomic<std::uint32_t> errors{0};
-    std::atomic<std::uint64_t> lost{0}, sleeps{0};
-
-    std::thread consumer([&] {
-        std::mt19937 rng(seed * 7 + 1);
-        std::uint32_t expect = 0;
-        bool expect_seal = true, expect_clock = true;
-        while (expect < messages) {
-            Header h;
-            const auto wake = ring.wake_ticket();
-            if (!ring.peek(h)) {
-                const auto t0 = std::chrono::steady_clock::now();
-                ring.wait_for_work(2000,wake);
-                sleeps.fetch_add(1);
-                if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(100) && lost.fetch_add(1) == 3) {
-                    std::printf("FAIL: the consumer slept over 100 ms with work posted 4 times (lost wake-ups), at message %u\n", expect);
-                    std::fflush(stdout);
-                    std::_Exit(1);
-                }
-                continue;
-            }
-            // Each clock and picture belongs to the exact preceding work
-            // prefix, including when either thread has lapped the storage.
-            if (expect % 137 == 0 && expect_seal) {
-                if (h.type != kPresent || h.arg0 != expect || !ring.front_picture()) std::abort();
-                ring.pop();
-                expect_seal = false;
-                continue;
-            }
-            if (expect % 137 == 0 && expect_clock) {
-                if (h.type != kVblank || h.arg0 != expect) std::abort();
-                ring.pop();
-                expect_clock = false;
-                continue;
-            }
-            expect_clock = expect_seal = true;
-            const auto n=h.arg0;
-            const auto *small=ring.front_operand_if<std::array<std::uint8_t,16>>();
-            const auto *large=ring.front_operand_if<std::array<std::uint8_t,96>>();
-            bool ok = n==expect && h.type==kWorldScene+n%3 && h.arg1==(n^0x5A5A5A5Au) &&
-                      bool(small)==(n%3==1) && bool(large)==(n%3==2);
-            if (small) for (unsigned i=0;i<small->size();++i) ok &= (*small)[i]==pattern(n,i);
-            if (large) for (unsigned i=0;i<large->size();++i) ok &= (*large)[i]==pattern(n,i);
-            if (!ok && errors.fetch_add(1)<5) std::fprintf(stderr,"wrong message: expected %u, got %u (type %u)\n",expect,n,h.type);
-            ring.pop();
-            ++expect;
-            if (rng() % 4096 == 0) std::this_thread::sleep_for(std::chrono::microseconds(rng() % 3000));   // let the ring fill up
-        }
-        done.store(true);
-    });
-
-    std::thread waker([&] {
-        while (!done.load()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(250));
-            ring.wake();
-        }
-    });
-
-    std::mt19937 rng(seed);
+    bool expect_seal = true, expect_clock = true;
     std::array<std::uint8_t, 16> ticket;
     std::array<std::uint8_t, 96> picture;
-    for (std::uint32_t n = 0; n < messages; ++n) {
+    auto consume = [&](Ring &ring, std::uint32_t expect) {
+        Header h;
+        if (!ring.peek(h)) return Read::empty;
+        // Each clock and picture belongs to the exact preceding work
+        // prefix, including when either thread has lapped the storage.
+        if (expect % 137 == 0 && expect_seal) {
+            if (h.type != kPresent || h.arg0 != expect || !ring.front_picture()) std::abort();
+            ring.pop();
+            expect_seal = false;
+            return Read::marker;
+        }
+        if (expect % 137 == 0 && expect_clock) {
+            if (h.type != kVblank || h.arg0 != expect) std::abort();
+            ring.pop();
+            expect_clock = false;
+            return Read::marker;
+        }
+        expect_clock = expect_seal = true;
+        const auto n=h.arg0;
+        const auto *small=ring.front_operand_if<std::array<std::uint8_t,16>>();
+        const auto *large=ring.front_operand_if<std::array<std::uint8_t,96>>();
+        bool ok = n==expect && h.type==kWorldScene+n%3 && h.arg1==(n^0x5A5A5A5Au) &&
+                  bool(small)==(n%3==1) && bool(large)==(n%3==2);
+        if (small) for (unsigned i=0;i<small->size();++i) ok &= (*small)[i]==pattern(n,i);
+        if (large) for (unsigned i=0;i<large->size();++i) ok &= (*large)[i]==pattern(n,i);
+        ring.pop();
+        return ok ? Read::valid : Read::invalid;
+    };
+    auto emit = [&](Ring &ring, std::uint32_t n, bool hold, std::mt19937 &) {
         if (n % 137 == 0) {
             ring.seal(std::make_unique<Ring::Picture>(n, 0));
             ring.publish_vblank(n);
         }
-        if (rng() % 64 == 0) ring.hold();
+        if (hold) ring.hold();
         const auto type = static_cast<Type>(kWorldScene + n % 3);
         const auto stamp = n ^ 0x5A5A5A5Au;
         auto send = [&](auto &payload) {
@@ -121,18 +83,9 @@ int run(std::size_t capacity, std::uint32_t messages, std::uint32_t seed) {
         case 1: send(ticket); break;
         case 2: send(picture); break;
         }
-        if (rng() % 16 == 0) ring.flush();
-        if (rng() % 1024 == 0) {
-            ring.flush();
-            std::this_thread::sleep_for(std::chrono::microseconds(rng() % 200));   // let the consumer go to sleep
-        }
-    }
-    ring.flush();
-    consumer.join();
-    waker.join();
-    std::printf("ring %zu slots, %u messages: %u wrong, %llu consumer sleeps, %llu lost wake-ups\n", capacity, messages, errors.load(),
-                static_cast<unsigned long long>(sleeps.load()), static_cast<unsigned long long>(lost.load()));
-    return errors.load() || lost.load() ? 1 : 0;
+    };
+    const int failed = queue_stress::run<Ring>(capacity, messages, seed, emit, consume);
+    return failed;
 }
 
 // Source publication must finish while the graphics owner is completely
@@ -648,6 +601,7 @@ int main() {
     check_mixed_operand_types();
     check_retyped_operands();
     int failed = check_pressure_journal();
+    failed |= queue_stress::check_wake<Ring>(64);
     failed |= run(64, 2000000, 1);
     failed |= run(256, 2000000, 2);
     failed |= run(4096, 1000000, 3);

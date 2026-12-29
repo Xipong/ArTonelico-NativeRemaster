@@ -68,12 +68,12 @@ UI_INSTRUMENTATION_SOURCES = tuple(dict.fromkeys((
 )))
 NAME_NATIVE_SOURCES = native('at1_name_text.hpp', 'at1_name_text.cpp')
 
-TEXTURE_LABEL_NATIVE_SOURCES = native(
+_TEXTURE_LABEL_LOCAL = native(
     'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
     'at1_ui_layout_data.hpp',
     'at1_battle_names.hpp', 'at1_pc_caption_font.hpp', 'at1_battle_commands.hpp', 'at1_map_captions.hpp',
     'at1_caption_image.hpp', 'at1_result_captions.hpp', 'at1_enemy_name_captions.hpp', 'at1_item_sheet.hpp',
-    'at1_caption_outline.hpp', 'stb_truetype.h', 'at1_sha256.hpp',
+    'at1_caption_outline.hpp', 'stb_truetype.h',
     'at1_hud_source.hpp', 'at1_presented_geometry.hpp', 'at1_utf8.hpp',
 )
 
@@ -93,10 +93,25 @@ HD_RUNTIME = (
         'raster_sampling.glsl', 'decoded_texture.glsl', 'indexed_sprite_cell.glsl', 'texture_address.glsl')),
 )
 HD_NATIVE_SOURCES = tuple(RUNTIME_PREFIX + name for name in HD_RUNTIME)
-RUNTIME_MODULES = (*HD_RUNTIME, 'core/runtime/include/ps2/crc32.hpp',
-                    'core/runtime/include/ps2/video_geometry.hpp',
-                    'core/runtime/src/render/gpu/surface_resize.hpp',
-                    'core/runtime/src/render/gpu/surface_programs.hpp', 'core/runtime/include/ps2/scripted_input.hpp',
+_TEXTURE_LABEL_RUNTIME = (
+    'core/runtime/include/at1_sha256.hpp', 'core/runtime/include/ps2/camera_projection.hpp',
+    'core/runtime/include/ps2/ui_coordinates.hpp', 'core/runtime/include/ps2/hud_layout.hpp',
+)
+TEXTURE_LABEL_NATIVE_SOURCES = _TEXTURE_LABEL_LOCAL + tuple(RUNTIME_PREFIX + name for name in _TEXTURE_LABEL_RUNTIME)
+RUNTIME_MODULES = (*_TEXTURE_LABEL_RUNTIME, *HD_RUNTIME, 'core/runtime/include/ps2/crc32.hpp',
+                    'core/runtime/include/ps2/video_geometry.hpp', 'core/runtime/include/ps2/window_target.hpp',
+                    'core/runtime/include/ps2/scripted_input.hpp',
+                    'core/runtime/include/ps2/at1_tail_trace.hpp',
+                    'core/host/window/scheduled.inl', 'core/runtime/include/ps2/scene_presentation.hpp',
+                    'core/runtime/src/render/ring_deadline.inl',
+                    'core/runtime/src/render/queue_stats.hpp',
+                    'core/runtime/src/render/ring_wait.inl', 'core/runtime/src/render/queue_wait.hpp',
+                    *('core/runtime/src/render/gpu/' + name for name in (
+                        'display_device.hpp', 'surface_compositor.hpp', 'surface_control.hpp',
+                        'surface_frame.hpp', 'surface_programs.hpp', 'surface_resize.hpp',
+                        'surface_worker.hpp', 'visual_scene_output.hpp',
+                    )),
+                    'core/host/window/presentation.inl', 'core/host/window/run.inl', 'core/host/window/final_frame.hpp',
                     'runtime/include/at1_authored_hud.hpp', 'runtime/include/at1_battle_hud.hpp',
                     'runtime/include/at1_caption_geometry.hpp', 'runtime/include/at1_encounter_gauge.hpp',
                     'runtime/include/at1_encounter_hud.hpp', 'runtime/include/at1_encounter_hud_assets.hpp')
@@ -205,7 +220,6 @@ GAME_DATA_NATIVE_SOURCES = native(
 )
 
 HOST_SUPPORT_HEADERS = (
-    'at1_sha256.hpp',
     'at1_camera_projection.hpp',
     'at1_ui_layout_data.hpp',
     'at1_hud_layout.hpp',
@@ -235,7 +249,7 @@ HOST_SUPPORT_HEADERS = (
 # Each owner declares dependencies once. Overlap between owners is intentional.
 PROJECT_MODULES = tuple(dict.fromkeys((
     *TEXT_NATIVE_SOURCES, *RU_NATIVE_SOURCES, *SYSTEM_NATIVE_SOURCES, *NAME_NATIVE_SOURCES,
-    *TEXTURE_LABEL_NATIVE_SOURCES, *BATTLE_NATIVE_SOURCES, *GAME_DATA_NATIVE_SOURCES,
+    *_TEXTURE_LABEL_LOCAL, *BATTLE_NATIVE_SOURCES, *GAME_DATA_NATIVE_SOURCES,
     *SLICE_NATIVE_SOURCES, *DESKTOP_SOURCES, *native(*HOST_SUPPORT_HEADERS),
     *native('at1_widescreen.hpp', 'at1_fastboot.hpp', 'at1_save_phase_art.hpp', 'at1_fmv_subtitles.hpp',
             'at1_geometry.hpp', 'at1_scene_lists.hpp', 'at1_player_settings.hpp',

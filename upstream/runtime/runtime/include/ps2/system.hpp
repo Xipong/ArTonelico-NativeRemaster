@@ -1,5 +1,6 @@
 #pragma once
 #include "ps2/machine.hpp"
+#include "ps2/scene_presentation.hpp"
 #include "at1_input_events.hpp"
 
 namespace ps2 {
@@ -17,14 +18,6 @@ bool request_installed_restart(std::uint32_t path, std::uint32_t argc);
 enum class SessionEnd { retain_ram, release_ram };
 int run(SessionEnd end);
 
-struct WindowTarget {
-    enum Kind { X11, Wayland, Win32 } kind = X11;
-    void *display = nullptr;
-    std::uint64_t window = 0;
-    void *surface = nullptr;
-    std::uint32_t width = 0, height = 0;
-};
-
 // The window owner observes the accepted policy after attach or surface replacement.
 int window_present_mode();
 // Window/render owner only. Drawable dimensions are in physical pixels. Returns
@@ -37,13 +30,6 @@ std::uint64_t pin_latest_scene();
 void publish_render_work();
 // Called by the render owner after the EE producer has stopped.
 void report_render_statistics();
-struct SourceQueueProgress { std::uint64_t pending, consumed; bool observation; };
-SourceQueueProgress source_queue_progress() noexcept; // render owner only
-struct SceneRequest {
-    // Zero selects each exact observation for capture, audit or headless work.
-    std::uint64_t through{};
-    bool maintenance{};
-};
 // Install the FIFO consumer role and graphics crash attribution on its owner.
 void enter_render_thread();
 Rendered render_pending(bool surface, const std::function<void()> &before_present, double budget_ms,

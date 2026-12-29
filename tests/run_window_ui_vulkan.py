@@ -20,6 +20,11 @@ import sys
 
 from vulkan_fixture import HEADERS, ROOT, library_path
 
+CORE_INCLUDE = ROOT / 'upstream/runtime/core/runtime/include'
+UI_HEADERS = [CORE_INCLUDE / 'ps2' / name for name in
+              ('camera_projection.hpp', 'ui_coordinates.hpp', 'hud_layout.hpp')]
+UI_HEADERS += [ROOT / 'native' / name for name in
+               ('at1_camera_projection.hpp', 'at1_ui_coordinates.hpp', 'at1_ui_layout_data.hpp', 'at1_window_ui.hpp')]
 SHADER_ROOT=ROOT/'upstream/runtime/core/engine/vulkan'
 SHADER_SOURCES=[SHADER_ROOT/'shaders'/name for name in
                 ('window_ui.vert','window_ui.frag','window_ui_common.glsl')] + [SHADER_ROOT/'build.rs']
@@ -47,7 +52,7 @@ class WindowReadback:
         subprocess.run([
             *shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O2',
             '-Wall', '-Wextra', '-Werror', *flags, '-I' + str(HEADERS),
-            '-I' + str(ROOT/'native'), str(PROBE_SOURCES[0]), *link, '-o', str(probe),
+            '-I' + str(ROOT/'native'), '-I' + str(CORE_INCLUDE), str(PROBE_SOURCES[0]), *link, '-o', str(probe),
         ], check=True, timeout=90)
         if os.name == 'nt':
             with os.add_dll_directory(str(vulkan.parent)):
@@ -163,11 +168,12 @@ def main():
     parser.add_argument('--work-dir',type=Path,required=True)
     parser.add_argument('--backend', choices=BACKENDS, default='vulkan')
     args=parser.parse_args();work=args.work_dir.resolve();work.mkdir(parents=True,exist_ok=True)
-    paths=[*SHADER_SOURCES,ROOT/'native/at1_window_ui.hpp',ROOT/'native/at1_ui_coordinates.hpp',
+    paths=[*SHADER_SOURCES,*UI_HEADERS,
            ROOT/'tests/window_ui_gpu_fixture.cpp',*PROBE_SOURCES,Path(__file__)]
     hashes={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
     fixture=work/('window-ui-fixture.exe' if os.name == 'nt' else 'window-ui-fixture')
-    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O2','-I'+str(ROOT/'native'),str(ROOT/'tests/window_ui_gpu_fixture.cpp'),'-o',str(fixture)],check=True)
+    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O2','-I'+str(ROOT/'native'),
+                    '-I'+str(CORE_INCLUDE),str(ROOT/'tests/window_ui_gpu_fixture.cpp'),'-o',str(fixture)],check=True)
     render = WindowReadback(work, args.backend)
     try:
         report = check_pixels(render, fixture, work, hashes)

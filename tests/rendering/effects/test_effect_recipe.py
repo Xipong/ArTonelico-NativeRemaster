@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from native_fixture_build import WARNINGS, compile_objects
+from native_fixture_build import WARNINGS, compile_objects, core_includes
 from rendering.effects.effect_cpu_fixture import ENGINE, HERE, ROOT, RUNTIME, author_program, effect_inputs, run_native
 
 
@@ -15,7 +15,7 @@ def recipe_compile_flags():
             '-std=c++20', '-iquote', HERE, '-O1', '-UNDEBUG', '-ffp-contract=off',
             '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
             '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'native',
-            '-I', HERE]
+            '-I', HERE, *('-I' + str(path) for path in core_includes())]
 
 
 @pytest.fixture(scope='module')

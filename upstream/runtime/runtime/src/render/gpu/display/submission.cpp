@@ -130,9 +130,7 @@ State * g_state = nullptr;
 
 void (*render_wake)(){};
 
-native_video::BlitParams g_blit_written{};
-
-bool g_blit_valid = false;
+BlitUniformCache g_blit_cache;
 
 } // namespace ps2::renderer::gpu::detail::post
 
@@ -173,11 +171,9 @@ namespace ps2::renderer::gpu::detail::post {
 // Reuse the exact queued uniform; compute-only submissions never consume it.
 
 void write_picture_uniform(const native_video::BlitParams &params) {
-    if (g_blit_valid && g_blit_written == params) return;
-    const auto uniform = native_video::blit_uniform(params);
-    wt::write(g_device, g_blit_params, 0, &uniform, sizeof uniform);
-    g_blit_written = params;
-    g_blit_valid = true;
+    g_blit_cache.write(params,[](const native_video::BlitUniform &uniform) {
+        wt::write(g_device,g_blit_params,0,&uniform,sizeof uniform);
+    });
 }
 
 void run(Job &j) {

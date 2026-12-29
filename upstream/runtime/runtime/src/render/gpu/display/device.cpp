@@ -1,5 +1,5 @@
 #include "state.hpp"
-#include "native_surface.hpp"
+#include "display_device.hpp"
 
 namespace ps2::renderer::gpu::detail {
 
@@ -8,12 +8,6 @@ thread_local bool g_initializing = false;
 [[noreturn]] void initialization_failure(const char *message) {
     if (g_initializing) throw std::runtime_error(message);
     std::exit(EXIT_FAILURE);
-}
-
-void on_device_lost(At1VkDevice , At1VkStringView message, void *) {
-    g_device_lost.store(true, std::memory_order_release);
-    const auto length = message.data ? (message.length == AT1_VK_STRLEN ? std::strlen(message.data) : message.length) : 0;
-    std::fprintf(stderr, "[gpu] device lost: %.*s\n", int(std::min<std::size_t>(length, 2048)), message.data ? message.data : "");
 }
 
 [[noreturn]] void exit_failed_presentation() {
@@ -53,8 +47,7 @@ bool pass_timing_enabled() {
 }
 
 void on_error(At1VkDevice , At1VkErrorType type, At1VkStringView message, void *) {
-    const auto bytes = message.data ? (message.length == AT1_VK_STRLEN ? std::strlen(message.data) : message.length) : 0;
-    ::ps2::terminal_log::report("[gpu] fatal error %d: %.*s\n", static_cast<int>(type), static_cast<int>(std::min<std::size_t>(bytes, 2048)), message.data ? message.data : "");
+    ::ps2::terminal_log::report("[gpu] fatal error %d: %.*s\n",int(type),display_device::printable(message),message.data ? message.data : "");
     // The native callback can run during a queue call while the game/submit
     // threads still own their data. Neither re-enter the renderer nor run
     // process-wide atexit/destructors on those live owners.
@@ -95,16 +88,7 @@ void shutdown_native(bool process_exit) noexcept;
 // resources. Headless probes may explicitly request a CPU Vulkan adapter.
 
 bool open_vulkan(const WindowTarget *target = nullptr) {
-    if (os::env("PS2_GPU_VULKAN_LOG")=="1") {
-        at1VkSetLogCallback(+[](At1VkLogLevel level,At1VkStringView message,void *) {
-            if (!message.data) return;
-            const auto length=message.length==AT1_VK_STRLEN ? std::strlen(message.data) : message.length;
-            std::fprintf(stderr,"[vulkan] level=%u %.*s\n",unsigned(level),
-                int(std::min<std::size_t>(length,4096)),message.data);
-        },nullptr);
-        at1VkSetLogLevel(At1VkLogLevel_Warn);
-    }
-    g_instance = at1VkCreateInstance(nullptr);
+    g_instance = display_device::create_instance(os::env("PS2_GPU_VULKAN_LOG")=="1");
     if (!g_instance) {
         std::fprintf(stderr, "[gpu] Vulkan instance creation failed\n");
         return false;
@@ -123,25 +107,14 @@ bool open_vulkan(const WindowTarget *target = nullptr) {
     descriptor.surface = g_surface;
     descriptor.preference = device_preference(descriptor.surface);
     descriptor.uncapturedErrorCallbackInfo.callback = on_error;
-    descriptor.deviceLostCallbackInfo.callback = on_device_lost;
-    g_device = at1VkCreateDevice(g_instance, &descriptor);
+    auto info = AT1_VK_DEVICE_INFO_INIT;
+    g_device = display_device::open(g_instance,descriptor,g_device_lost,info,g_video_limits);
     if (!g_device) {
         std::fprintf(stderr, "[gpu] Vulkan device creation failed\n");
         return give_up();
     }
-    auto info = AT1_VK_DEVICE_INFO_INIT;
-    if (at1VkDeviceGetInfo(g_device, &info) != At1VkStatus_Success) return give_up();
     g_discrete_adapter = info.deviceType == At1VkDeviceType_DiscreteGPU;
-    const bool software = info.deviceType == At1VkDeviceType_CPU;
-    if (software && descriptor.preference != At1VkDevicePreference_Software) {
-        std::fprintf(stderr, "[gpu] Vulkan CPU device refused (%.*s): native graphics requires a hardware GPU\n",
-                     int(info.device.length), info.device.data);
-        return give_up();
-    }
-    std::fprintf(stderr, "[gpu] Vulkan: %.*s (%.*s)%s\n", int(info.device.length), info.device.data,
-                 int(info.description.length), info.description.data, software ? " (software device)" : "");
     if (g_surface && !query_surface()) return give_up();
-    if (at1VkDeviceGetLimits(g_device, &g_video_limits) != At1VkStatus_Success) return give_up();
 #ifdef _WIN32
     g_save_vulkan_pipeline_cache = target && vulkan_pipeline_cache::enable(g_device, vulkan_pipeline_cache::filename);
 #endif
@@ -296,11 +269,8 @@ void shutdown_native(bool process_exit) noexcept {
         if (handle) destroy(std::exchange(handle,nullptr));
     };
     reset_surface_programs();
-    release(g_overlay.group,at1VkDescriptorSetRelease);
-    release(g_overlay.layout,at1VkDescriptorSetLayoutRelease);
-    release(g_overlay.pixels,at1VkBufferRelease);
-    release(g_overlay.rect,at1VkBufferRelease);
-    g_overlay={};
+    g_overlay.reset();
+    g_overlay.content_key=0;
     release(g_window_layout,at1VkDescriptorSetLayoutRelease);
     release(g_blit_layout,at1VkDescriptorSetLayoutRelease);
     release(g_blit_sampler,at1VkSamplerRelease);

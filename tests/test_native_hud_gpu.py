@@ -12,6 +12,8 @@ import shlex
 import subprocess
 import sys
 
+from native_fixture_build import core_includes
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -19,7 +21,7 @@ def build_cpu_hud(source_root, binary, headers=None):
     runtime = source_root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
     includes = [source_root / 'native', gpu, runtime / 'src', runtime / 'include',
-                runtime.parent / 'engine/include', source_root / 'upstream/runtime/core/engine/vulkan/include']
+                runtime.parent / 'engine/include', *core_includes(source_root)]
     if headers:
         includes.insert(0, headers)
     renderer = runtime / 'src/render'
