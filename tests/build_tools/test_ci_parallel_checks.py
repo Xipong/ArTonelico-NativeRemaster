@@ -19,13 +19,13 @@ class SourceOnlyShards(unittest.TestCase):
         runner = runpy.run_path(str(ROOT / "tests/run_no_game.py"))
         selected = runner["GROUPS"]["runtime"]
         shard = runner["shard_selection"]
-        parts = [shard(selected, (index, 3)) for index in range(3)]
+        parts = [shard(selected, (index, 5)) for index in range(5)]
         self.assertEqual(Counter(node for part in parts for node in part), Counter(selected))
         self.assertEqual(shard(selected, (0, 1)), selected)
         modules = [{node.split("::", 1)[0] for node in part} for part in parts]
         self.assertTrue(all(parts))
-        self.assertFalse(any(modules[i] & modules[j] for i in range(3) for j in range(i)))
-        for spec in ((0, 0), (3, 3), (0, len(selected) + 1)):
+        self.assertFalse(any(modules[i] & modules[j] for i in range(5) for j in range(i)))
+        for spec in ((0, 0), (5, 5), (0, len(selected) + 1)):
             with self.assertRaises(ValueError):
                 shard(selected, spec)
 
@@ -51,6 +51,45 @@ class OrdinaryCiSelection(unittest.TestCase):
         self.assertNotIn("test_simulation_clock.py", bounds)
         self.assertIn("test_native_display_control.py::test_native_display_control_and_material_state", bounds)
         self.assertNotIn("test_native_display_control.py \\", bounds)
+
+    def test_aot_smoke_partitions_the_original_suite_and_jump_cases(self):
+        import re
+        aot = self.job("native-aot-smoke-shards")
+        selected = re.findall(r"^              (tests/[^\n]+\.py)$", aot, re.MULTILINE)
+        expected = [
+          "tests/rendering/geometry/test_native_model_visibility.py",
+          "tests/rendering/geometry/test_qmap_atlas_transport.py",
+          "tests/build_tools/test_game_source_bindings.py",
+          "tests/build_tools/test_retail_native_pipeline.py",
+          "tests/test_battle_reinforcement.py",
+          "tests/test_battle_result_roster.py",
+          "tests/test_hotaru_story_party.py",
+          "tests/test_leaf_wallet.py",
+          "tests/test_rest_talk_history.py",
+          "tests/test_shurelia_school.py",
+          "tests/test_soleil_stone.py",
+          "tests/test_install_events.py",
+          "tests/test_ocarina_event.py",
+          "tests/resources/test_resource_archive_hook_count.py",
+          "tests/resources/test_archive_service.py",
+          "tests/rendering/geometry/test_room_appearance_order.py",
+          "tests/rendering/geometry/test_world_resource_lifetimes.py",
+          "tests/test_new_game_native_capture.py",
+          "tests/rendering/presentation/test_native_capture_source.py",
+          "tests/rendering/presentation/test_native_frame_finish.py",
+          "tests/rendering/resources/test_vram_retirement.py",
+          "tests/rendering/textures/test_native_texture_manager.py",
+          "tests/runtime/test_ipu_output.py",
+          "tests/ui/test_native_system_menu.py",
+          "tests/ui/test_encounter_publication.py",
+          "tests/runtime/test_deferred_ram_access.py",
+          "tests/runtime/test_recompiler_indexed_jump_table.py"
+        ]
+        jump = "tests/runtime/test_recompiler_indexed_jump_table.py"
+        self.assertCountEqual(selected, expected + [jump])
+        self.assertIn("case-shard: 1/2", aot)
+        self.assertIn("case-shard: 2/2", aot)
+        self.assertIn("--prepared-aot", aot)
 
     def test_each_gpu_group_selects_its_own_oracle(self):
         gpu = self.job("native-gpu-smoke-shards")
@@ -102,6 +141,21 @@ class WindowsSyntaxChecks(unittest.TestCase):
                 runner["check"]("compiler", jobs=4)
 
 
+class SyntheticFixtureCache(unittest.TestCase):
+    def test_compiler_launcher_only_applies_to_plain_objects(self):
+        from native_fixture_build import compile_objects
+        src = ROOT / "one.cpp"
+        obj = ROOT / "scratch"
+        with patch.dict(os.environ, NATIVE_CI_CCACHE="/usr/bin/ccache"), patch("subprocess.run") as run:
+            compile_objects([src], ["clang++"], ["-O1"], obj, jobs=1)
+            self.assertEqual(run.call_args.args[0][:3], ["/usr/bin/ccache", "clang++", "-O1"])
+            compile_objects([src], ["clang++"], ["-O0"], obj, jobs=1, dependencies=True)
+            self.assertEqual(run.call_args.args[0][:2], ["clang++", "-O0"])
+        with patch.dict(os.environ, NATIVE_CI_CCACHE=""), patch("subprocess.run") as run:
+            compile_objects([src], ["clang++"], ["-O1"], obj, jobs=1)
+            self.assertEqual(run.call_args.args[0][:2], ["clang++", "-O1"])
+
+
 class RequiredCiGates(unittest.TestCase):
     def gate_script(self, job):
         lines = (ROOT / ".github/workflows/rendering-components.yml").read_text().splitlines()
@@ -147,6 +201,17 @@ class RequiredCiGates(unittest.TestCase):
         self.assertEqual(self.invoke_gate("native-boundaries", **full), 0)
         for key in ("SOURCE_ONLY", "SAVE", "FULL_BOUNDARIES"):
             self.assertNotEqual(self.invoke_gate("native-boundaries", **(full | {key: "failure"})), 0)
+
+    def test_aot_gate_requires_preparation_and_selected_workers(self):
+        ordinary = dict(SCOPE_RESULT="success", FULL="false", PREPARED="success",
+                        FULL_AOT="skipped", SMOKE_AOT="success")
+        self.assertEqual(self.invoke_gate("native-aot", **ordinary), 0)
+        for key in ("SCOPE_RESULT", "PREPARED", "SMOKE_AOT"):
+            for status in ("failure", "cancelled", "skipped"):
+                self.assertNotEqual(self.invoke_gate("native-aot", **(ordinary | {key: status})), 0)
+        full = ordinary | dict(FULL="true", FULL_AOT="success", SMOKE_AOT="skipped")
+        self.assertEqual(self.invoke_gate("native-aot", **full), 0)
+        self.assertNotEqual(self.invoke_gate("native-aot", **(full | {"FULL_AOT": "failure"})), 0)
 
     def test_source_only_gate_requires_every_shard(self):
         self.assertEqual(self.invoke_gate("no-game", SCOPE_RESULT="success", RESULT="success"), 0)

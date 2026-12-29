@@ -127,11 +127,16 @@ def native_case(*args, cases=None, **options):
 
 def compile_objects(sources, compiler, flags, objects_dir, *, jobs=2, compile_timeout=240, dependencies=False):
     """Use indexed paths so owners such as scene/state and display/state coexist."""
+    # Only the source-only and ordinary GPU CI jobs opt in. Preserve original
+    # dependency receipts (and all linker/retail-generated work) uncached.
+    launcher = os.environ.get('NATIVE_CI_CCACHE') if not dependencies else None
+    command = [launcher, *compiler] if launcher else list(compiler)
+
     def compile_one(item):
         index, source = item
         target = objects_dir / f'{index}-{source.stem}.o'
         dep_flags = ['-MMD', '-MF', target.with_suffix('.d')] if dependencies else []
-        subprocess.run([*compiler, *flags, *dep_flags, '-c', source, '-o', target],
+        subprocess.run([*command, *flags, *dep_flags, '-c', source, '-o', target],
                        check=True, timeout=compile_timeout)
         return target
 

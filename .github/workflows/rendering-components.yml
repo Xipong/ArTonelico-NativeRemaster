@@ -214,7 +214,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3, 4]
     steps:
       - *checkout
       - *runtime-checkout
@@ -226,10 +226,17 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends ffmpeg libsdl2-dev
           fi
+      - uses: ./.github/actions/native-fixture-cache
+        with:
+          scope: no-game-${{ matrix.shard }}
       - name: Run real native and CLI consumers without game assets
         run: |
           rm -f game-data/boot.elf game-data/fonts.at1res
-          python -B tests/run_no_game.py --compiler clang++-18 --shard "${{ matrix.shard }}/3" --junitxml "$RUNNER_TEMP/no-game.xml"
+          python -B tests/run_no_game.py --compiler clang++-18 --shard "${{ matrix.shard }}/5" --junitxml "$RUNNER_TEMP/no-game.xml"
+      - name: Report fixture compilation cache
+        if: always() && env.NATIVE_CI_CCACHE != ''
+        run: |
+          "$NATIVE_CI_CCACHE" --show-stats
       - name: Preserve source-only results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -324,7 +331,7 @@ jobs:
 
   native-prepare-aot:
     needs: validation-scope
-    if: github.event_name != 'push' && needs.validation-scope.outputs.full == 'true'
+    if: github.event_name != 'push' && (needs.validation-scope.outputs.full == 'true' || needs.validation-scope.outputs.code == 'true')
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
@@ -747,70 +754,106 @@ jobs:
             *) exit 1 ;;
           esac
 
+  native-aot-smoke-shards:
+    name: native-aot-smoke / ${{ matrix.name }}
+    needs: [validation-scope, native-prepare-aot]
+    if: github.event_name != 'push' && needs.validation-scope.outputs.code == 'true' && needs.validation-scope.outputs.full == 'false'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: model
+            suites: >-
+              tests/rendering/geometry/test_native_model_visibility.py
+              tests/rendering/geometry/test_qmap_atlas_transport.py
+          - name: owners
+            suites: >-
+              tests/build_tools/test_game_source_bindings.py
+              tests/build_tools/test_retail_native_pipeline.py
+              tests/test_battle_reinforcement.py
+              tests/test_battle_result_roster.py
+              tests/test_hotaru_story_party.py
+              tests/test_leaf_wallet.py
+              tests/test_rest_talk_history.py
+              tests/test_shurelia_school.py
+              tests/test_soleil_stone.py
+              tests/test_install_events.py
+              tests/test_ocarina_event.py
+              tests/resources/test_resource_archive_hook_count.py
+              tests/resources/test_archive_service.py
+              tests/rendering/geometry/test_room_appearance_order.py
+              tests/rendering/geometry/test_world_resource_lifetimes.py
+              tests/test_new_game_native_capture.py
+              tests/rendering/presentation/test_native_capture_source.py
+              tests/rendering/presentation/test_native_frame_finish.py
+              tests/rendering/resources/test_vram_retirement.py
+              tests/rendering/textures/test_native_texture_manager.py
+              tests/runtime/test_ipu_output.py
+          - name: ui-runtime
+            suites: >-
+              tests/ui/test_native_system_menu.py
+              tests/ui/test_encounter_publication.py
+              tests/runtime/test_deferred_ram_access.py
+          - name: jump-1
+            suites: >-
+              tests/runtime/test_recompiler_indexed_jump_table.py
+            case-shard: 1/2
+          - name: jump-2
+            suites: >-
+              tests/runtime/test_recompiler_indexed_jump_table.py
+            case-shard: 2/2
+    steps:
+      - *checkout
+      - *runtime-checkout
+      - *python
+      - name: Restore this workflow's raw translation
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
+        with: *aot-cache-required
+      - name: Install test runner
+        run: python -m pip install 'pytest==8.4.2'
+      - name: Run source-bound native AOT smoke tests
+        env:
+          SUITES: ${{ matrix.suites }}
+          CASE_SHARD: ${{ matrix.case-shard }}
+        run: |
+          args=()
+          for suite in $SUITES; do args+=(--suite "$suite"); done
+          if [[ -n "$CASE_SHARD" ]]; then args+=(--case-shard "$CASE_SHARD"); fi
+          python -B tests/run_portable.py --compiler clang++-22 --jobs 4 \
+            --prepared-aot "$RUNNER_TEMP/at1-prepared/aot" "${args[@]}" \
+            --output "$RUNNER_TEMP/at1-native-aot-smoke"
+      - name: Preserve source-bound smoke results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-aot-smoke-${{ matrix.name }}-${{ github.sha }}
+          path: ${{ runner.temp }}/at1-native-aot-smoke/summary.json
+          if-no-files-found: warn
+          retention-days: 7
+
   native-aot:
-    needs: [validation-scope, native-prepare-aot, native-aot-shards]
+    needs: [validation-scope, native-prepare-aot, native-aot-shards, native-aot-smoke-shards]
     if: always() && !cancelled() && github.event_name != 'push' && (needs.validation-scope.result != 'success' || needs.validation-scope.outputs.code == 'true')
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
-      - name: Require all full-suite checks to pass
-        if: needs.validation-scope.result != 'success' || needs.validation-scope.outputs.full == 'true'
+      - name: Require every selected AOT check to pass
         env:
           SCOPE_RESULT: ${{ needs.validation-scope.result }}
-          RESULTS: ${{ toJSON(needs) }}
+          FULL: ${{ needs.validation-scope.outputs.full }}
+          PREPARED: ${{ needs.native-prepare-aot.result }}
+          FULL_AOT: ${{ needs.native-aot-shards.result }}
+          SMOKE_AOT: ${{ needs.native-aot-smoke-shards.result }}
         run: |
-          python - <<'PY_GATE'
-          import json, os
-          assert os.environ['SCOPE_RESULT'] == 'success', 'scope check failed'
-          for name, job in json.loads(os.environ['RESULTS']).items():
-              if name == 'validation-scope':
-                  continue
-              assert job['result'] == 'success', (name, job['result'])
-          PY_GATE
-      - *smoke-checkout
-      - *runtime-smoke-checkout
-      - *smoke-python
-      - *install-smoke-pytest
-      - name: Run native-aot smoke tests
-        if: needs.validation-scope.outputs.full == 'false'
-        run: |
-          python -B tests/run_portable.py --compiler clang++-22 --jobs 4 --aot \
-            --suite tests/build_tools/test_game_source_bindings.py \
-            --suite tests/build_tools/test_retail_native_pipeline.py \
-            --suite tests/test_battle_reinforcement.py \
-            --suite tests/test_battle_result_roster.py \
-            --suite tests/test_hotaru_story_party.py \
-            --suite tests/test_leaf_wallet.py \
-            --suite tests/test_rest_talk_history.py \
-            --suite tests/test_shurelia_school.py \
-            --suite tests/test_soleil_stone.py \
-            --suite tests/test_install_events.py \
-            --suite tests/test_ocarina_event.py \
-            --suite tests/resources/test_resource_archive_hook_count.py \
-            --suite tests/resources/test_archive_service.py \
-            --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
-            --suite tests/rendering/geometry/test_room_appearance_order.py \
-            --suite tests/rendering/geometry/test_world_resource_lifetimes.py \
-            --suite tests/test_new_game_native_capture.py \
-            --suite tests/rendering/presentation/test_native_capture_source.py \
-            --suite tests/rendering/geometry/test_native_model_visibility.py \
-            --suite tests/rendering/presentation/test_native_frame_finish.py \
-            --suite tests/rendering/resources/test_vram_retirement.py \
-            --suite tests/rendering/textures/test_native_texture_manager.py \
-            --suite tests/runtime/test_ipu_output.py \
-            --suite tests/runtime/test_deferred_ram_access.py \
-            --suite tests/runtime/test_recompiler_indexed_jump_table.py \
-            --suite tests/ui/test_native_system_menu.py \
-            --suite tests/ui/test_encounter_publication.py \
-            --output "$RUNNER_TEMP/at1-native-aot-smoke"
-      - name: Preserve smoke results
-        if: always() && needs.validation-scope.outputs.full == 'false'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: native-aot-smoke-${{ github.sha }}
-          path: ${{ runner.temp }}/at1-native-aot-smoke/summary.json
-          if-no-files-found: warn
-          retention-days: 7
+          test "$SCOPE_RESULT" = success
+          test "$PREPARED" = success
+          case "$FULL" in
+            true) test "$FULL_AOT" = success ;;
+            false) test "$SMOKE_AOT" = success ;;
+            *) exit 1 ;;
+          esac
 
   # Ordinary PRs exercise the same independent pixel and lifetime oracles
   # concurrently. All workers use the exact SDK prepared once for this run.
@@ -841,6 +884,9 @@ jobs:
       - uses: ./.github/actions/native-vulkan
       - name: Install HUD oracle dependency
         run: python -m pip install 'numpy==2.2.6' 'pytest==8.4.2'
+      - uses: ./.github/actions/native-fixture-cache
+        with:
+          scope: gpu-smoke-${{ matrix.group }}
       - name: Check Vulkan ordering, pipelines and HUD pixels
         if: matrix.group == 'ordering'
         run: bash .github/scripts/ci_renderer_smoke.sh
@@ -877,6 +923,10 @@ jobs:
         if: matrix.group == 'prepared'
         env: *prepared-world-env
         run: *prepared-world-run
+      - name: Report fixture compilation cache
+        if: always() && env.NATIVE_CI_CCACHE != ''
+        run: |
+          "$NATIVE_CI_CCACHE" --show-stats
       - name: Preserve smoke results
         if: always() && matrix.group == 'ordering'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
