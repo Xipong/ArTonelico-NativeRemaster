@@ -111,12 +111,6 @@ inline bool capture_buffer(At1VkDevice device,At1VkBuffer source,std::size_t byt
     return capture.read(bytes,output,submit_commands(device,encoder.get()));
 }
 
-inline void copy_rows(void *output, const std::uint8_t *source, unsigned row, unsigned pitch, unsigned height) {
-    auto *bytes = static_cast<std::uint8_t *>(output);
-    for (unsigned y = 0; y < height; ++y)
-        std::memcpy(bytes + std::size_t(row) * y, source + std::size_t(pitch) * y, row);
-}
-
 template<class Pixel>
 struct AttachmentPixels {
     std::vector<Pixel> color;
@@ -128,22 +122,21 @@ template<class Pixel>
 AttachmentPixels<Pixel> read_attachments(At1VkDevice device, At1VkEncoder encoder, unsigned width,
                                          unsigned height, At1VkTexture color, At1VkTexture depth = nullptr) {
     static_assert(sizeof(Pixel) == 4 && sizeof(float) == 4);
-    const auto row = width * sizeof(Pixel);
-    const auto pitch = (width * 4 + 255) & ~255u;
-    const auto plane = std::size_t(pitch) * height;
+    const auto count = std::size_t(width) * height;
+    const auto plane = count * sizeof(Pixel);
     const auto bytes = depth ? 2 * plane : plane;
     const Readback buffer(device, bytes);
     const At1VkImageSize extent{width, height, 1};
-    copy_to_buffer(encoder, color, buffer.get(), extent, {0, pitch/4, height});
+    copy_to_buffer(encoder, color, buffer.get(), extent, {});
     if (depth)
-        copy_to_buffer(encoder, depth, buffer.get(), extent, {plane, pitch/4, height}, At1VkImageAspect_Depth);
+        copy_to_buffer(encoder, depth, buffer.get(), extent, {plane}, At1VkImageAspect_Depth);
     const auto *data = buffer.data(bytes, submit_commands(device, encoder));
     AttachmentPixels<Pixel> pixels;
-    pixels.color.resize(std::size_t(width) * height);
-    copy_rows(pixels.color.data(), data, row, pitch, height);
+    pixels.color.resize(count);
+    std::memcpy(pixels.color.data(), data, plane);
     if (depth) {
-        pixels.depth.resize(pixels.color.size());
-        copy_rows(pixels.depth.data(), data + plane, row, pitch, height);
+        pixels.depth.resize(count);
+        std::memcpy(pixels.depth.data(), data + plane, plane);
     }
     return pixels;
 }
@@ -214,14 +207,10 @@ struct Gpu {
 
     void read_texture(At1VkEncoder encoder, At1VkTexture source, unsigned width, unsigned height,
                       std::uint8_t *out) const {
-        const std::uint32_t row = width * 4;
-        const std::uint32_t pitch = (row + 255) & ~255u;
-        const std::size_t bytes = std::size_t(pitch) * height;
+        const std::size_t bytes = std::size_t(width) * height * 4;
         const Readback readback(device.get(), bytes);
-        copy_to_buffer(encoder, source, readback.get(), {width, height, 1}, {0, pitch/4, height});
-        const auto producing = submit(encoder);
-        const auto *data = readback.data(bytes, producing);
-        copy_rows(out, data, row, pitch, height);
+        copy_to_buffer(encoder, source, readback.get(), {width, height, 1}, {});
+        require(readback.read(bytes, out, submit(encoder)), "read packed texture");
     }
 };
 }

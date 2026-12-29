@@ -14,8 +14,9 @@ struct SceneRasterLimits {
         if (!extent.width || !extent.height) return "empty native scene extent";
         if (extent.width>image_dimension || extent.height>image_dimension)
             return "native scene extent exceeds the Vulkan image limit";
-        const auto row_pitch=(std::uint64_t(extent.width)*4+255)&~255ull;
-        if (row_pitch>copy_bytes/extent.height) return "native scene copy exceeds the Vulkan buffer limit";
+        // Each readback plane is tightly packed, with one 32-bit word per texel.
+        const auto row_bytes=std::uint64_t(extent.width)*sizeof(std::uint32_t);
+        if (row_bytes>copy_bytes/extent.height) return "native scene copy exceeds the Vulkan buffer limit";
         return nullptr;
     }
 
@@ -32,7 +33,7 @@ struct SceneRasterLimits {
             };
             return {scale(requested.width),scale(requested.height)};
         };
-        // Aligned row pitch and height are both monotone in the major edge.
+        // Both dimensions grow monotonically with the major edge.
         std::uint32_t good=1, bad=major;
         while (bad-good>1) {
             const auto mid=good+(bad-good)/2;

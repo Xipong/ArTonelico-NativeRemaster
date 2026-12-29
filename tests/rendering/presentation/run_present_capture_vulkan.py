@@ -78,7 +78,7 @@ def main():
         assert status['desktop'].startswith('WinSta0\\ArTonelico_') and status['child_exit_code'] == 0
         assert f'PASS vulkan drawable={width}x{height} api_errors=0' in native
         assert native.count('frame 42: saved') == 1 and 'frame 43: native present rejected' in native
-        assert 'this native surface lacks CopySrc' in native and 'frame 45: readback/write failed' in native
+        assert 'surface lacks VK_IMAGE_USAGE_TRANSFER_SRC_BIT' in native and 'frame 45: readback/write failed' in native
         assert sorted(p.name for p in run.glob('*.ppm')) == ['present_00042.ppm', 'present_00045.ppm']
         assert (run / 'present_00045.ppm').read_bytes() == sentinel
         path = run / 'present_00042.ppm'

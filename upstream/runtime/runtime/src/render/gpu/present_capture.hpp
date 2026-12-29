@@ -44,7 +44,7 @@ class Capture {
 public:
     // Surface setup, after the prior presentation worker has drained.
     void configure(At1VkTextureUsage usages, At1VkTextureFormat format) {
-        copy_src_ = false;
+        transfer_src_ = false;
         scene_name_ = nullptr;
         request_ = {};
         last_source_ = 0;
@@ -56,11 +56,16 @@ public:
             std::fprintf(stderr, "[present-capture] disabled: need an existing PS2_PRESENT_CAPTURE_DIR and 1..64 comma-separated positive PS2_PRESENT_CAPTURE_FRAMES\n");
             return;
         }
-        if (!(usages & At1VkTextureUsage_TransferSrc) || !rgba8(format)) {
-            std::fprintf(stderr, "[present-capture] disabled: this native surface lacks CopySrc or an 8-bit RGBA/BGRA format; no raw substitute\n");
+        if (!(usages & At1VkTextureUsage_TransferSrc)) {
+            std::fprintf(stderr, "[present-capture] disabled: surface lacks VK_IMAGE_USAGE_TRANSFER_SRC_BIT\n");
             return;
         }
-        copy_src_ = true;
+        if (!rgba8(format)) {
+            std::fprintf(stderr, "[present-capture] disabled: expected an 8-bit RGBA/BGRA surface, got VkFormat %u\n",
+                         static_cast<unsigned>(format));
+            return;
+        }
+        transfer_src_ = true;
         std::fprintf(stderr, "[present-capture] armed for %zu exact source frame(s)\n", request_.frames.size());
     }
 
@@ -69,14 +74,14 @@ public:
         request_.directory=directory;
         request_.frames.assign(1,token);
         scene_name_=fixed_name;
-        copy_src_=true;
+        transfer_src_=true;
     }
 
-    At1VkTextureUsage extra_usage() const { return copy_src_ ? At1VkTextureUsage_TransferSrc : At1VkTextureUsage_None; }
-    bool armed() const { return copy_src_ && !request_.frames.empty(); }
+    At1VkTextureUsage extra_usage() const { return transfer_src_ ? At1VkTextureUsage_TransferSrc : At1VkTextureUsage_None; }
+    bool armed() const { return transfer_src_ && !request_.frames.empty(); }
     bool pending() const { return buffer_ != nullptr; }
     bool requested(std::uint64_t frame) const {
-        return copy_src_ && std::binary_search(request_.frames.begin(), request_.frames.end(), frame);
+        return transfer_src_ && std::binary_search(request_.frames.begin(), request_.frames.end(), frame);
     }
     // Stop waiting for this source. A submitted readback still owns its
     // pixels and reports its outcome when the real WSI receipt arrives.
@@ -175,8 +180,7 @@ private:
         if (it != request_.frames.end() && *it == frame) request_.frames.erase(it);
     }
     bool write(const std::uint8_t *pixels) const {
-        // Drop alpha and remove only copy-row padding. No resize, crop, rotation
-        // or color arithmetic. The file's dimensions are the texture's own.
+        // Convert the packed RGBA/BGRA rows to RGB at the drawable's native size.
         char name[54];
         std::snprintf(name, sizeof name, "present_%05llu.ppm", static_cast<unsigned long long>(frame_));
         const auto path = os::utf8(os::path(request_.directory) / (scene_name_ ? scene_name_ : name));
@@ -187,8 +191,9 @@ private:
             std::fprintf(file, "P6\n# native-vulkan-drawable source_frame=%llu source=%ux%u viewport=%u,%u,%u,%u blit_flags=0x%x\n%u %u\n255\n",
                                static_cast<unsigned long long>(frame_), blit_.source_width, blit_.source_height, (width_ - blit_.target_width) / 2,
                                (height_ - blit_.target_height) / 2, blit_.target_width, blit_.target_height, blit_.options, width_, height_) > 0;
+        const bool bgra = bgra8(format_);
         for (std::size_t y = 0; ok && y < height_; ++y) {
-            pack_rgb(row.data(), pixels + y * width_ * 4, width_, bgra8(format_));
+            pack_rgb(row.data(), pixels + y * width_ * 4, width_, bgra);
             ok = std::fwrite(row.data(), 1, row.size(), file) == row.size();
         }
         return std::fclose(file) == 0 && ok;
@@ -196,7 +201,7 @@ private:
 
     Request request_;
     const char *scene_name_{}; // fixed lifetime name for an exact retained texture
-    bool copy_src_ = false;
+    bool transfer_src_ = false;
     At1VkBuffer buffer_ = nullptr;
     std::uint64_t frame_ = 0;
     std::uint64_t last_source_ = 0;

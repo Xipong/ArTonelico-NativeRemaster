@@ -475,8 +475,8 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
         tail_trace::event("host-encode",trace_frame,g_commands.size(),card_work,tail_encode_from,end);
     }
     // Publishing owner channels and the ordered composition can be CPU-only.
-    // QueueWriteBuffer stages immutable copies for the next real submission;
-    // no empty command buffer, GPU credit or fence is needed for an EE tick.
+    // at1VkUploadBuffer retains staged data until the next submission.
+    // An EE tick alone needs no empty command buffer, GPU credit or fence.
     std::shared_ptr<CaptureReadback::Result> pixels;
     if(finished && capture && enc) {
         const auto &image=capture->image;
