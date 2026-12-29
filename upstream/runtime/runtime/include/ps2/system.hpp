@@ -15,9 +15,6 @@ bool advance_cadence_wait(Cpu &c);
 bool arm_installed_restart(std::vector<std::uint8_t> image, const std::string &program);
 // EE syscall, serviced only after the current generated call stack unwinds.
 bool request_installed_restart(std::uint32_t path, std::uint32_t argc);
-enum class SessionEnd { retain_ram, release_ram };
-int run(SessionEnd end);
-
 // The window owner observes the accepted policy after attach or surface replacement.
 int window_present_mode();
 // Window/render owner only. Drawable dimensions are in physical pixels. Returns
@@ -30,10 +27,7 @@ std::uint64_t pin_latest_scene();
 void publish_render_work();
 // Called by the render owner after the EE producer has stopped.
 void report_render_statistics();
-// Install the FIFO consumer role and graphics crash attribution on its owner.
-void enter_render_thread();
-Rendered render_pending(bool surface, const std::function<void()> &before_present, double budget_ms,
-                        SceneRequest request={});
+Rendered render_pending(bool surface, double budget_ms, SceneRequest request={});
 bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
                           std::uint32_t observed_wake, bool held_marker);
 

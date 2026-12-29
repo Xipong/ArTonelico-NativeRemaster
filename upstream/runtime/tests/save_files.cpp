@@ -14,59 +14,6 @@ void check_damaged(const fs::path &card, const Bytes &damage) {
           "damaged, no backup: original unchanged and no substitute file");
 }
 
-// Guest-side filesystem observer using the actual SIO2 card packets, not card_image() or a raw image patch. It walks the
-// superblock, indirect FAT, FAT and directory, appends a file to the initially empty root, and follows the links on readback.
-bool card_fs(bool save) {
-    const auto word = [](const Bytes &p, unsigned at) {
-        std::uint32_t w = 0;
-        for (unsigned i = 0; i < 4; ++i) w |= static_cast<std::uint32_t>(p.at(at + i)) << (8 * i);
-        return w;
-    };
-    const auto put = [](Bytes &p, unsigned at, std::uint32_t w) {
-        for (unsigned i = 0; i < 4; ++i) p.at(at + i) = static_cast<std::uint8_t>(w >> (8 * i));
-    };
-    const Bytes super = card_page(0);
-    if (std::memcmp(super.data(), "Sony PS2 Memory Card Format ", 28) || word(super, 40) != 0x00020200) return false;
-    const unsigned alloc = word(super, 52), root = word(super, 60), end = word(super, 56);
-    if (alloc >= 8192 || end < 3 || end > 8192 - alloc || root >= 128) return false;
-    const unsigned indirect = word(super, 80);
-    if (!indirect || indirect >= alloc) return false;
-    const unsigned fat_cluster = word(card_page(2 * indirect), 0);
-    if (!fat_cluster || fat_cluster >= alloc) return false;
-    const unsigned fat = 2 * fat_cluster;
-    Bytes entries = card_page(fat), dot = card_page(2 * (alloc + root));
-    const Bytes payload = pattern(512, 77);
-    constexpr char name[] = "PC-SAVE-TEST";
-    if (save) {
-        if (word(dot, 4) != 2 || word(entries, 4 * root) != 0xFFFFFFFF) return false;
-        unsigned free[2] = {}, count = 0;
-        for (unsigned i = 0; i < std::min(end, 128u) && count < 2; ++i)
-            if (word(entries, i * 4) == 0x7FFFFFFF) free[count++] = i;
-        if (count != 2) return false;
-        Bytes file(512, 0);
-        put(file, 0, 0x8497);  // exists, regular file, read/write/execute
-        put(file, 4, static_cast<std::uint32_t>(payload.size()));
-        put(file, 16, free[1]);
-        std::memcpy(file.data() + 64, name, sizeof name);
-        put(dot, 4, 3);
-        put(entries, 4 * root, 0x80000000 | free[0]);
-        for (unsigned n : free) put(entries, 4 * n, 0xFFFFFFFF);
-        card_page(fat, entries);
-        card_page(2 * (alloc + root), dot);
-        card_page(2 * (alloc + free[0]), file);
-        card_page(2 * (alloc + free[1]), payload);
-        ps2::flush_memory_card(false);
-        return true;
-    }
-    const std::uint32_t next = word(entries, 4 * root);
-    if (word(dot, 4) != 3 || !(next & 0x80000000) || (next & 0x7FFFFFFF) >= std::min(end, 128u)) return false;
-    const Bytes file = card_page(2 * (alloc + (next & 0x7FFFFFFF)));
-    const unsigned cluster = word(file, 16);
-    return (word(file, 0) & 0x8010) == 0x8010 && word(file, 4) == payload.size() &&
-           !std::memcmp(file.data() + 64, name, sizeof name) && cluster < std::min(end, 128u) &&
-           word(entries, 4 * cluster) == 0xFFFFFFFF && card_page(2 * (alloc + cluster)) == payload;
-}
-
 int run_pc_child(const std::string &mode, const std::string &card) {
     ps2::g_options.memcard_path = card;
     ps2::os::cut_before_publish = mode == "pc-card-cut";
@@ -77,10 +24,8 @@ int run_pc_child(const std::string &mode, const std::string &card) {
     if (mode == "pc-card-none") return present ? 1 : 0;
     if (!present) return 1;
     if (mode == "pc-card-blank") return image == Bytes(kCardBytes, 0xFF) ? 0 : 1;
-    if (mode == "pc-card-save" || mode == "pc-card-read") {
-        try { return card_fs(mode == "pc-card-save") ? 0 : 1; }
-        catch (const std::exception &e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }
-    }
+    if (mode == "pc-card-save" || mode == "pc-card-read")
+        return guest_card_child(mode == "pc-card-save");
     return whole(image) && image[0] == 'S' ? 0 : 1;
 }
 
@@ -193,5 +138,11 @@ void game_folders() {
 
 int main(int argc, char **argv) {
     if (argc == 3 && std::string(argv[1]).starts_with("pc-card-")) return run_pc_child(argv[1], argv[2]);
-    return run_save_tests(argc, argv, pc_card_cases);
+    return run_save_tests(argc, argv, [] {
+        pc_card_cases();
+        // Interleaved CTRL pairs, two 12-byte pads and DMA lengths in bytes.
+        serial_checkpoint({0x100, 0x104, 0x101, 0x105, 0x102, 0x106, 0x103, 0x107},
+                          {0x41, 0, 0, 255, 255, 3, 255, 255, 255, 255, 255, 255,
+                           0x41, 0, 0, 255, 255, 3, 255, 255, 255, 255, 255, 255}, 48);
+    });
 }

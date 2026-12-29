@@ -20,7 +20,7 @@
 #include <utility>
 #include <vector>
 #include "window/audio_state.hpp"
-#include "presentation.hpp"
+#include "window/display_mode.hpp"
 #include <fstream>
 #if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
 #include <windows.h>
@@ -51,20 +51,8 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
         return false;
     }
     const auto set_window=[&](const host_settings::Video &v,std::string &why) {
-        const bool full=(SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN)!=0;
-        int observed_w=0,observed_h=0;
-        if(!full)SDL_GetWindowSize(g_window,&observed_w,&observed_h);
-        const bool resize=full?(client_change||window_state_uncertain):(observed_w!=v.width||observed_h!=v.height);
-        if(full && (resize||!v.fullscreen))if(SDL_SetWindowFullscreen(g_window,0)!=0){why=SDL_GetError();return false;}
-        if(resize || (full&&!v.fullscreen)) {
-            SDL_SetWindowSize(g_window,v.width,v.height);
-            int actual_w=0,actual_h=0;SDL_GetWindowSize(g_window,&actual_w,&actual_h);
-            if(actual_w!=v.width||actual_h!=v.height){why="OS rejected requested window size";return false;}
-        }
-        if(v.fullscreen && !(SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN))
-            if(SDL_SetWindowFullscreen(g_window,SDL_WINDOW_FULLSCREEN_DESKTOP)!=0){why=SDL_GetError();return false;}
-        if(bool(SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN)!=v.fullscreen){why="OS rejected fullscreen mode";return false;}
-        return true;
+        return set_window_mode(g_window, {v.width, v.height, v.fullscreen},
+                               client_change || window_state_uncertain, why);
     };
     const auto set_drawable=[&]() -> const char * {
         if(!g_gpu_present)return nullptr;
@@ -140,20 +128,11 @@ bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
         }
         if (!ps2::at1_system_menu::setting_enabled(command, g_settings.draft.fullscreen)) return false;
         if (command == Command::resolution) {
-            SDL_DisplayMode mode{};
-            const int display=g_window?SDL_GetWindowDisplayIndex(g_window):-1;
-            const bool detected=display>=0&&SDL_GetDesktopDisplayMode(display,&mode)==0;
-            // Keep both the original window and the draft across monitor changes;
-            // stepping back must still reach a manually resized window.
-            std::vector<std::pair<int,int>> display_modes{{g_settings.draft.width,g_settings.draft.height}};
-            const int count = display >= 0 ? SDL_GetNumDisplayModes(display) : 0;
-            for (int index = 0; index < count; ++index) {
-                SDL_DisplayMode supported{};
-                if (SDL_GetDisplayMode(display, index, &supported) == 0)
-                    display_modes.emplace_back(supported.w, supported.h);
-            }
-            const auto sizes=host_settings::sizes_for_display(detected?std::pair{mode.w,mode.h}:std::pair{0,0},
-                                                            {g_settings.current.width,g_settings.current.height}, display_modes);
+            auto modes = display_modes(g_window);
+            // Keep the draft and the original size across monitor changes.
+            modes.sizes.emplace_back(g_settings.draft.width,g_settings.draft.height);
+            const auto sizes=host_presentation::sizes_for_display({modes.desktop.w,modes.desktop.h},
+                {g_settings.current.width,g_settings.current.height}, modes.sizes);
             const auto it = std::find(sizes.begin(), sizes.end(), std::pair{g_settings.draft.width,g_settings.draft.height});
             const int n = int(sizes.size()), index = it == sizes.end() ? (step < 0 ? 0 : n-1) : int(it-sizes.begin());
             const auto next = sizes[(index + (step < 0 ? -1 : 1) + n) % n];
@@ -163,7 +142,7 @@ bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
             SDL_DisplayMode mode{};
             const int display=g_window?SDL_GetWindowDisplayIndex(g_window):-1;
             const int hz=display>=0&&SDL_GetCurrentDisplayMode(display,&mode)==0?mode.refresh_rate:0;
-            auto choices=at1_player_settings::presentation_rates;
+            auto choices=display_modes(g_window).rates;
             choices.push_back(g_settings.current.fps); // retain a custom cap after the first step
             const auto rates=host_presentation::rates_for_display(std::move(choices),hz,g_settings.draft.fps);
             g_settings.draft.fps=host_settings::cycle(g_settings.draft.fps,step,rates);

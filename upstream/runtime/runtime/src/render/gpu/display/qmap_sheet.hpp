@@ -1,6 +1,6 @@
 #pragma once
 #include "../hwdraw.hpp"
-#include "../native_image_binding.hpp"
+#include "native_image_binding.hpp"
 #include "at1_room_visibility.hpp"
 #include "at1_scene_camera.hpp"
 #include <bitset>

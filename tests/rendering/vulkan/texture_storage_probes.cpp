@@ -1,6 +1,7 @@
 #include "../../vulkan_offscreen.hpp"
 #include "../../native_pipeline_layout.hpp"
 #include "native_texture_cache.hpp"
+#include "at1_hd_textures.hpp"
 
 #include <array>
 #include <fstream>

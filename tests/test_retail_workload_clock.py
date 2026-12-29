@@ -10,14 +10,14 @@ from native_fixture_build import core_includes, runtime_core
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/retail_workload'))
-from overlay import AUDIO_SOURCE, CMAKE, HEADER, OWNERS, PRESENTATION as WINDOW_PRESENTATION, install
+from overlay import AUDIO_SOURCE, CMAKE, DESKTOP, HEADER, OWNERS, PRESENTATION as WINDOW_PRESENTATION, install
 from gpu_overlay import DEVICE, PRESENTATION
 from run import checked_build, wsi_accounting
 from build import sha256, tree_files, write_json
 
 
 def copy_owners(tree):
-    for path in OWNERS:
+    for path in (*OWNERS, DESKTOP):
         dest = tree / path
         dest.parent.mkdir(parents=True, exist_ok=True)
         core = Path('upstream/runtime/core')
@@ -81,7 +81,7 @@ class OverlayTest(unittest.TestCase):
                     device = tree / DEVICE
                     device.write_text(device.read_text() + self.sample)
                 elif mode in ('duplicate', 'missing audio'):
-                    cmake = tree / CMAKE
+                    cmake = tree / DESKTOP
                     replacement = f'{AUDIO_SOURCE} {AUDIO_SOURCE}' if mode == 'duplicate' else ''
                     cmake.write_text(cmake.read_text().replace(AUDIO_SOURCE, replacement))
                 else:

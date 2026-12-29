@@ -81,7 +81,7 @@ static int run_game(int argc, char **argv) {
     host_runner::Launch launch(ps2::g_options, ps2::host::game_program);
     std::string user_dir = ".";
     bool skip_title_opening = false;
-    if (!launch.parse(argc, argv, 2, true, [&](std::string_view flag, int &i) {
+    if (!launch.parse(argc, argv, 2, [&](std::string_view flag, int &i) {
             if (flag == "--skip-title-opening") skip_title_opening = true;
             else if (flag == "--user-data" && i + 1 < argc) user_dir = argv[++i];
             else return false;
@@ -442,7 +442,6 @@ static int run_game(int argc, char **argv) {
         boot_mark("ee-boot");
         host_runner::Session session;
         session.trace_audio = trace_music;
-        session.execute = [] { return ps2::run(ps2::SessionEnd::release_ram); };
         session.before_replay = [] { ps2::at1_fastboot::session().cancel(); };
         session.prepare_labels = []([[maybe_unused]] bool windowed) {
             ps2::at1_ui_text::prepare_label_font();
@@ -494,12 +493,11 @@ static int run_game(int argc, char **argv) {
         const auto deadline = std::chrono::steady_clock::now() + interval;
         if (!ps2::wait_render_deadline(deadline, ticket, true)) std::this_thread::sleep_until(deadline);
     };
-    render.shutdown = [](int status) {
+    render.shutdown = [] {
         ps2::disc::report_archive_stats();
         ps2::report_render_statistics();
         ps2::renderer::gpu::shutdown();
         ps2::tail_trace::finish_events(stderr);
-        return status;
     };
     return host_runner::run_headless(emulate, render);
 }

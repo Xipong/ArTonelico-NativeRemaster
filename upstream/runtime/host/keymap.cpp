@@ -6,34 +6,25 @@
 namespace keymap {
 namespace {
 
-// One row for every Action, in the order of the enum.
-constexpr ActionInfo kInfo[ActionCount] = {
-    {"dpad_up", "D-pad: navigate menus"},
-    {"dpad_down", ""},
-    {"dpad_left", ""},
-    {"dpad_right", ""},
-    {"left_up", "Left stick: move in the field. Hold two directions to move diagonally."},
-    {"left_down", ""},
-    {"left_left", ""},
-    {"left_right", ""},
-    {"right_up", "Right stick directions"},
-    {"right_down", ""},
-    {"right_left", ""},
-    {"right_right", ""},
-    {"cross", "Jump in the field / Back in game menus (Cross)"},
-    {"circle", "Talk / Confirm (Circle)"},
-    {"square", "Show or hide the Gallery overlay (Square)"},
-    {"triangle", "Open the game menu (Triangle)"},
-    {"l1", "the four shoulder buttons"},
-    {"r1", ""},
-    {"l2", ""},
-    {"r2", "Show or hide the current area map (R2)"},
-    {"l3", "the sticks pressed in"},
-    {"r3", ""},
-    {"start", "Start and Select"},
-    {"select", ""},
-    {"help", "optional key to show a summary of the current bindings"},
-};
+constexpr auto kActionNames = action_names();
+
+const char *action_comment(int action) {
+    switch (action) {
+    case DpadUp: return "D-pad: navigate menus";
+    case LeftUp: return "Left stick: move in the field. Hold two directions to move diagonally.";
+    case RightUp: return "Right stick directions";
+    case Cross: return "Jump in the field / Back in game menus (Cross)";
+    case Circle: return "Talk / Confirm (Circle)";
+    case Square: return "Show or hide the Gallery overlay (Square)";
+    case Triangle: return "Open the game menu (Triangle)";
+    case L1: return "the four shoulder buttons";
+    case R2: return "Show or hide the current area map (R2)";
+    case L3: return "the sticks pressed in";
+    case Start: return "Start and Select";
+    case Help: return "optional key to show a summary of the current bindings";
+    default: return nullptr;
+    }
+}
 
 }  // namespace
 }  // namespace keymap
@@ -41,35 +32,39 @@ constexpr ActionInfo kInfo[ActionCount] = {
 #include "input/key_bindings.inl"
 
 namespace keymap {
-namespace {
-int action_number(const std::string &name) { return canonical_action(name); }
-}  // namespace
-
 bool is_reserved(int input) {
     return input == SDL_SCANCODE_ESCAPE || input == SDL_SCANCODE_F2 || input == SDL_SCANCODE_F5 || input == SDL_SCANCODE_F8 || input == SDL_SCANCODE_F9 || input == SDL_SCANCODE_F11;
 }
 
 Config defaults() {
     Config c;
-    const auto set = [&](Action a, std::vector<int> inputs) { c.inputs[a] = std::move(inputs); };
-    set(DpadUp, {SDL_SCANCODE_UP}), set(DpadDown, {SDL_SCANCODE_DOWN}), set(DpadLeft, {SDL_SCANCODE_LEFT}), set(DpadRight, {SDL_SCANCODE_RIGHT});
-    set(LeftUp, {SDL_SCANCODE_W}), set(LeftDown, {SDL_SCANCODE_S}), set(LeftLeft, {SDL_SCANCODE_A}), set(LeftRight, {SDL_SCANCODE_D});
-    set(RightUp, {SDL_SCANCODE_I}), set(RightDown, {SDL_SCANCODE_K}), set(RightLeft, {SDL_SCANCODE_J}), set(RightRight, {SDL_SCANCODE_L});
-    set(Cross, {SDL_SCANCODE_LCTRL, SDL_SCANCODE_RCTRL, SDL_SCANCODE_BACKSPACE});
-    set(Circle, {SDL_SCANCODE_RETURN, SDL_SCANCODE_KP_ENTER, SDL_SCANCODE_SPACE, SDL_SCANCODE_E, kMouseMiddle});
+    c.inputs[DpadUp] = {SDL_SCANCODE_UP};
+    c.inputs[DpadDown] = {SDL_SCANCODE_DOWN};
+    c.inputs[DpadLeft] = {SDL_SCANCODE_LEFT};
+    c.inputs[DpadRight] = {SDL_SCANCODE_RIGHT};
+    c.inputs[LeftUp] = {SDL_SCANCODE_W};
+    c.inputs[LeftDown] = {SDL_SCANCODE_S};
+    c.inputs[LeftLeft] = {SDL_SCANCODE_A};
+    c.inputs[LeftRight] = {SDL_SCANCODE_D};
+    c.inputs[RightUp] = {SDL_SCANCODE_I};
+    c.inputs[RightDown] = {SDL_SCANCODE_K};
+    c.inputs[RightLeft] = {SDL_SCANCODE_J};
+    c.inputs[RightRight] = {SDL_SCANCODE_L};
+    c.inputs[Cross] = {SDL_SCANCODE_LCTRL, SDL_SCANCODE_RCTRL, SDL_SCANCODE_BACKSPACE};
+    c.inputs[Circle] = {SDL_SCANCODE_RETURN, SDL_SCANCODE_KP_ENTER, SDL_SCANCODE_SPACE, SDL_SCANCODE_E, kMouseMiddle};
     // Pointer activation belongs to the native UI. An unsupported widget must
     // not send an unrelated Square/Triangle action under the cursor.
-    set(Square, {SDL_SCANCODE_Z});
-    set(Triangle, {SDL_SCANCODE_TAB, SDL_SCANCODE_T});
-    set(L1, {SDL_SCANCODE_LSHIFT, kMouseX2});
-    set(R1, {SDL_SCANCODE_F});
-    set(L2, {SDL_SCANCODE_Q});
-    set(R2, {SDL_SCANCODE_M});
-    set(L3, {SDL_SCANCODE_X});
-    set(R3, {SDL_SCANCODE_C});
-    set(Start, {SDL_SCANCODE_P});
-    set(Select, {SDL_SCANCODE_F3});
-    set(Help, {});
+    c.inputs[Square] = {SDL_SCANCODE_Z};
+    c.inputs[Triangle] = {SDL_SCANCODE_TAB, SDL_SCANCODE_T};
+    c.inputs[L1] = {SDL_SCANCODE_LSHIFT, kMouseX2};
+    c.inputs[R1] = {SDL_SCANCODE_F};
+    c.inputs[L2] = {SDL_SCANCODE_Q};
+    c.inputs[R2] = {SDL_SCANCODE_M};
+    c.inputs[L3] = {SDL_SCANCODE_X};
+    c.inputs[R3] = {SDL_SCANCODE_C};
+    c.inputs[Start] = {SDL_SCANCODE_P};
+    c.inputs[Select] = {SDL_SCANCODE_F3};
+    c.inputs[Help] = {};
     return c;
 }
 
@@ -102,17 +97,7 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
 }
 
 std::string default_file_text() {
-    const Config c = defaults();
-    std::string t =
-        "# Ar tonelico keyboard and mouse controls.\n"
-        "# Edit a binding, save, then return focus to the game. Delete this file to restore defaults on restart.\n"
-        "# Use comma-separated SDL key names or 'none'. Names refer to physical key positions.\n"
-        "# Mouse inputs include Left Mouse, Right Mouse, Middle Mouse, Mouse X1, Mouse X2, Wheel Up and Wheel Down.\n"
-        "# Esc, F2, F5, F8, F9 and F11 are reserved. Invalid entries are logged.\n\n";
-    t += default_lines(c);
-    t += "\n# F2 cycles crisp, soft and sharp, with or without smooth edges.\n"
-         "look = " + std::string(look_word(kDefaultLook)) + "\n";
-    return t;
+    return default_layout(defaults(), "Ar tonelico", "Esc, F2, F5, F8, F9 and F11");
 }
 
 std::string card_text(const Config &c) {
@@ -128,16 +113,9 @@ std::string card_text(const Config &c) {
     line("L1", list(c, L1));
     line("R1", list(c, R1));
     line("L2", list(c, L2));
-    line("Start (pause, press start)", list(c, Start));
-    line("Select", list(c, Select));
-    line("D-pad (menus)", list(c, DpadUp) + ", " + list(c, DpadDown) + ", " + list(c, DpadLeft) + ", " + list(c, DpadRight));
-    line("L3, R3 (sticks pressed in)", list(c, L3) + ", " + list(c, R3));
-    t += "\nUse the in-game System menu for PC settings and controls.\n";
-    t += "F5 quick save   F8 quick load   F9 save problem report   F11 full screen\n";
-    t += "F2 picture look, now: " + std::string(look_name(c.look < 0 ? kDefaultLook : c.look)) + " (sharp + smooth edges, sharp, crisp, crisp + smooth edges, soft, soft + smooth edges)\n";
-    t += "On some laptops the F keys need the Fn key held down.\n";
-    if (!c.inputs[Help].empty()) t += "This card at once: " + list(c, Help) + "\n";
-    return t;
+    return t + common_card_lines(c,
+        "\nUse the in-game System menu for PC settings and controls.\n"
+        "F5 quick save   F8 quick load   F9 save problem report   F11 full screen\n");
 }
 
 const char *action_label(int action) {

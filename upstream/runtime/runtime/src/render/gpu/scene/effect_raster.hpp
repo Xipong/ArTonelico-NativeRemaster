@@ -1,7 +1,7 @@
 #pragma once
 
 #include "raster.hpp"
-#include "../scene_snapshot_batch.hpp"
+#include "scene_snapshot_batch.hpp"
 #include "at1_effect_geometry.hpp"
 
 namespace ps2::renderer::gpu::hw::internal {

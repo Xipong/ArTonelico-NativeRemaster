@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 import pytest
+from native_fixture_build import runtime_core
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -15,7 +16,7 @@ def test_checkpoints_keep_their_original_positions(tmp_path):
     faults = (["-DAT1_TEST_PIPE_ERRORS", *("-Wl,--wrap=" + name for name in ("tmpfile", "fwrite", "fread", "fflush"))]
               if sys.platform.startswith("linux") else [])
     subprocess.run([*shlex.split(os.environ.get("CXX", "g++")), *faults, "-std=c++20", "-Wall", "-Wextra",
-                    "-Werror", "-I" + str(ROOT / "upstream/runtime/runtime/src"),
+                    "-Werror", "-I" + str(runtime_core() / "runtime/src"),
                     str(Path(__file__).with_name("replay_journal.cpp")), "-o", binary], check=True)
     subprocess.run([binary, tmp_path / "recording.inputs"], check=True, timeout=10)
 

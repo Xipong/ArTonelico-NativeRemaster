@@ -61,7 +61,7 @@
 +        }
 +    }
      static bool restart() {
-         if (!installed_restart.pending) return false;
+         if (!g_restart_pending) return false;
 --- a/upstream/runtime/runtime/src/render/source/checkpoint.cpp
 +++ b/upstream/runtime/runtime/src/render/source/checkpoint.cpp
 @@ -104,4 +104,5 @@

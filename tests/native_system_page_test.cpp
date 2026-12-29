@@ -9,6 +9,7 @@
 #include "at1_pc_settings_model.hpp"
 #include "at1_battle_numbers_source.hpp"
 #include "settings.hpp"
+#include "presentation.hpp"
 #include "keymap.hpp"
 #include "desktop_pointer.hpp"
 #include <bit>
@@ -333,7 +334,7 @@ void service() {
             ++exit_requests;break;
         case menu::Command::fps:
             settings.draft.fps = host_settings::cycle(settings.draft.fps, request.step,
-                                                      at1_player_settings::presentation_rates);
+                                                      host_presentation::presentation_rates);
             if(japanese) {
                 check(japanese_pages==1 && request.step==-1,"unexpected Japanese output-limit command");
                 check(settings.draft.fps==200,"Japanese selector did not decrease the output limit");

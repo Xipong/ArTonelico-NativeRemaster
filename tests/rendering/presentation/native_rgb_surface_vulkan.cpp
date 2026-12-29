@@ -1,5 +1,7 @@
 #include "native_surface_resample.hpp"
+#include "at1_backdrop_layout.hpp"
 #include "native_texture_cache.hpp"
+#include "at1_hd_textures.hpp"
 #include <at1/vulkan.h>
 #include <array>
 #include <atomic>
@@ -192,7 +194,7 @@ int main() {
     Context context;
     Target centered(context.device),full(context.device),surround(context.device);
     Target scene(context.device),fading(context.device);
-    hw::SurfaceResampler surfaces;
+    hw::SurfaceResampler surfaces{::at1::backdrop::surround_fade,::at1::backdrop::surround_color};
     surfaces.prepare(context.device);
     Pixels before;
     for(unsigned i=0;i<width*height;++i) {

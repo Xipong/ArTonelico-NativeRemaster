@@ -75,7 +75,7 @@ SceneWork LV;
 
 NativeDepthSync native_depth_sync;
 
-SurfaceResampler surface_resampler;
+SurfaceResampler surface_resampler{::at1::backdrop::surround_fade,::at1::backdrop::surround_color};
 
 TextureDecoder native_texture_decoder{release_retired_texture_bindings};
 

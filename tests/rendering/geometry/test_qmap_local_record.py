@@ -1,9 +1,9 @@
 """Authored local Qmap records publish exact bytes and refresh their mesh."""
-from native_fixture_build import NativeProgram, SECTIONS
+from native_fixture_build import runtime_core, NativeProgram, SECTIONS
 
 
 test_qmap_local_record_publication = NativeProgram(
-    ('tests/rendering/geometry/qmap_local_record_cpu.cpp', 'upstream/runtime/runtime/src/memory.cpp'),
+    ('tests/rendering/geometry/qmap_local_record_cpu.cpp', runtime_core() / 'runtime/src/ee/memory.cpp'),
     includes=('upstream/runtime/runtime/include', 'native', 'upstream/runtime/engine/include',
               'upstream/runtime/runtime/src'),
     flags=('-O2', '-ffp-contract=off', '-Wall', '-Wextra', '-Werror',

@@ -30,23 +30,7 @@ bool prepare_reboot(const std::string &command) {
     return true;
 }
 
-iop::kernel::Job retry_job(std::uint32_t client, std::uint32_t server) {
-    return {iop::kernel::kJobSifBindRetry, client, server};
-}
-
-void install_reply_jobs() {
-    iop::kernel::register_job(iop::kernel::kJobSifBindRetry, [](const iop::kernel::Job &j) { retry_bind(j.a, j.b); });
-}
-
-}
-
-void state(ps2::state::Stream &s) {
-    s.tag("sif");
-    s.fields(g_mainaddr, g_msflag, g_smflag);
-    s.pod(g_loadfile_version);
-    s.map(g_iop_binds, [&s](IopBind &bind) { s.fields(bind.server, bind.deadline, bind.reported); });
-    s.fields(g_ee_recv, g_data_addr, g_processed);
-    s.deque(g_outgoing, [&s](std::vector<std::uint8_t> &packet) { s.vec(packet); });
+void state_servers(ps2::state::Stream &s) {
     if (s.count(g_hle_servers.size()) != g_hle_servers.size())
         throw std::runtime_error("HLE RPC server count mismatch");
     for (auto &[id, host] : g_hle_servers) {
@@ -61,18 +45,17 @@ void state(ps2::state::Stream &s) {
         for (const auto &server : g_guest_servers)
             if (!endpoints.insert(server.sd).second) throw std::runtime_error("duplicate SIF endpoint");
     }
-    s.map(g_binds);
-    s.map(g_held_calls);
-    s.map(g_requests, [&s](std::deque<Request> &queue) {
-        s.deque(queue, [&s](Request &r) {
-            s.pod(r.call);
-            s.vec(r.data);
-        });
-    });
-    s.map(g_queue_threads);
-    s.pod(g_sreg);
-    s.map(g_iop_clients);
-    s.fields(g_packets.id, g_packets.base, g_packets.next, g_packets.busy, g_packets.reply);
+}
+
+}
+
+void state(ps2::state::Stream &s) {
+    s.tag("sif");
+    s.fields(g_mainaddr, g_msflag, g_smflag);
+    s.pod(g_loadfile_version);
+    s.map(g_iop_binds, [&s](IopBind &bind) { s.fields(bind.server, bind.deadline, bind.reported); });
+    const auto request = [&s](Request &r) { state_request(s, r, false); };
+    state_transport(s, state_servers, request, [](auto &) {});
     // RPC return stubs are installed by the current IOP boot.
     s.fields(g_iop_dma_id, g_ee_dma_id);
     s.pod(g_fileio_result);

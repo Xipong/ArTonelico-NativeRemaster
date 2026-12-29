@@ -7,8 +7,8 @@
 | Граница | Повторная работа | Канонический владелец |
 |---|---|---|
 | Материал Screen/World/HUD | Полная упаковка raster/mip operands при каждом draw | [`material_program::Compiler`](../../../upstream/runtime/core/runtime/include/ps2/source_material_program.hpp) |
-| Выбор image/palette/mips | Повторное разрешение всех источников после любой публикации в реестре | [`Registry::observe`, `SourceReceipt` и `TextureViews`](../../../upstream/runtime/runtime/src/render/gpu/native_image_views.hpp) |
-| Текстурные данные | Разворачивание RGBA и пространственный анализ до первого реального потребителя; повторный анализ индексов при перекраске | [`texture_program::Pixels`](../../../upstream/runtime/runtime/src/render/gpu/native_texture_program.hpp), [`AtlasOpacity`](../../../upstream/runtime/runtime/src/render/gpu/native_texture_opacity.hpp), `TextureDecoder` |
+| Выбор image/palette/mips | Повторное разрешение всех источников после любой публикации в реестре | [`Registry::observe`, `SourceReceipt` и `TextureViews`](../../../upstream/runtime/core/runtime/src/render/gpu/native_image_views.hpp) |
+| Текстурные данные | Разворачивание RGBA и пространственный анализ до первого реального потребителя; повторный анализ индексов при перекраске | [`texture_program::Pixels`](../../../upstream/runtime/core/runtime/src/render/gpu/native_texture_program.hpp), [`AtlasOpacity`](../../../upstream/runtime/core/runtime/src/render/gpu/native_texture_opacity.hpp), `TextureDecoder` |
 | HD и локализованное artwork | Получение нового shared owner неизменённого каталога на каждом материале; lookup заведомо неподходящей формы | [`PublishedLease::Observer`](../../../upstream/runtime/runtime/include/at1_published_lease.hpp), `at1::hd::Consumer` |
 | Боевые подписи | Получение publication lease и линейный поиск атласа при каждом обращении | [`battle_materials::SourceBindings`](../../../native/at1_battle_materials.hpp) с тремя выбранными атласами |
 | Видимость комнаты | Построение маски при неизменных численных границах камеры | [`RoomVisibility::sample`](../../../upstream/runtime/runtime/include/at1_room_visibility.hpp) конкретного неизменяемого room roster |

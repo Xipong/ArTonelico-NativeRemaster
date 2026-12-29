@@ -58,36 +58,26 @@ bool allocate_text_blob(Cpu &c, std::uint32_t continuation, std::uint32_t bytes,
         return refuse("text heap not initialized or allocator critical section held");
     if (ld32(0x100388) != 0x27bdfff0 || !has_code(0x100388) || !has_code(0x3d5350))
         return refuse("text allocator code binding/coverage");
-    // Save the ENTIRE EE ABI, not ThreadContext's partial thread-switch subset.
-    // Only budget/time is intentionally not rolled back. No allocation on a Cpu copy.
-    const Cpu saved = c;
-    const int identity = g_current, wait_id = t->wait_id;
+    const CheckedCall call(c, t);
+    const auto &saved = call.saved;
     const auto started = now();
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
-    g_text_attempted = g_text_call = g_in_handler = true;
-    g_guest_calls.push_back(0x100388);
+    g_text_attempted = g_text_call = true;
     c.r[4].sd[0] = 16; c.r[5].sd[0] = bytes; c.r[6].sd[0] = c.r[7].sd[0] = 0;
-    c.r[29].sd[0] = kKernelStackTop; c.r[31].sd[0] = kHandlerReturn;
-    c.pc = 0x100388;
-    set_budget(c, 20000); // advances the real global clock from the caller's budget
+    call.enter_handler(0x100388);
     auto fatal = [&](const char *s) -> void {
         // Guest heap metadata MAY be partially changed: never restore & fall through.
         halt(s); throw std::runtime_error(s);
     };
     try {
         unsigned dispatches = 0;
-        for (;;) {
-            c.pc &= ~kUnwind;
-            if (c.pc == kHandlerReturn) break;
-            if (halted() || now()-started > 2000000 || std::chrono::steady_clock::now() >= deadline || ++dispatches > 512)
+        dispatch_handler(c, [&] {
+            if (now()-started > 2000000 || std::chrono::steady_clock::now() >= deadline || ++dispatches > 512)
                 fatal("AT1 text allocator incomplete/timeout; heap consistency unknown");
-            if (g_current != identity || current() != t || t->status != kRun || t->wait != kWaitNone || t->wait_id != wait_id)
-                fatal("AT1 text allocator changed thread/wait identity");
-            if (c.budget <= 0) set_budget(c, 20000);
-            dispatch(c, 0, 0);
-        }
-        if (halted() || now()-started > 2000000 || std::chrono::steady_clock::now() >= deadline ||
-            g_current != identity || current() != t || t->status != kRun || t->wait != kWaitNone || t->wait_id != wait_id ||
+            if (!call.running()) fatal("AT1 text allocator changed thread/wait identity");
+            return true;
+        });
+        if (halted() || now()-started > 2000000 || std::chrono::steady_clock::now() >= deadline || !call.running() ||
             ld32(0x8fbc58) != 0 || ld32(0x8fbc5c) != 0 || c.cop0[12] != saved.cop0[12] || ld32(0x8fb7f8) != heap)
             fatal("AT1 text allocator return/interrupt/heap invariant failed");
         const auto result = c.r[2].w[0];
@@ -102,9 +92,8 @@ bool allocate_text_blob(Cpu &c, std::uint32_t continuation, std::uint32_t bytes,
             if (overlaps(result, bytes, saved.r[29].w[0], kRamSize-saved.r[29].w[0])) fatal("AT1 text heap overlaps live caller stack");
             for (auto s : protected_spans) if (overlaps(result, bytes, s.address, s.size)) fatal("AT1 text heap aliases source identity");
         }
-        const auto charged_budget = c.budget;
-        c = saved; c.pc = continuation; c.budget = charged_budget;
-        g_guest_calls.pop_back(); g_text_call = g_in_handler = false;
+        call.leave_handler(continuation);
+        g_text_call = false;
         if (!result) return refuse("AT1 guest heap exhausted (completed NULL allocation)");
         base = result; g_text_owned = true; return true;
     } catch (...) {
@@ -123,16 +112,11 @@ static bool menu_owner(std::uint32_t address, std::uint32_t bytes) {
     return !(address & 15u) && menu_ram(address, bytes);
 }
 
-static bool thread_stack_contains(const Thread &thread, std::uint32_t first, std::uint32_t end) {
-    return !thread.stack_size ||
-           (first >= thread.stack && end <= std::uint64_t(thread.stack) + thread.stack_size);
-}
-
 static bool menu_call_stack(const Thread &thread, std::uint32_t sp, std::uint32_t below, std::uint32_t above,
                             std::uint32_t owner, std::uint32_t bytes) {
     if ((sp & 15u) || sp < 0xd27c90 || !menu_ram(sp - below, below + above)) return false;
     const auto first = sp - below, end = sp + above;
-    return (first >= owner + bytes || owner >= end) && thread_stack_contains(thread, first, end);
+    return (first >= owner + bytes || owner >= end) && thread.contains_stack(first, end);
 }
 
 static Thread *menu_thread(Cpu &c) {
@@ -157,22 +141,11 @@ static std::uint64_t code_fingerprint(unsigned address, unsigned bytes) {
 template<class Args, class Result>
 static void run_menu_setter(Cpu &c, Thread *t, unsigned setter, unsigned continuation,
                             int reserve, bool &in_call, Args set_args, Result result_valid) {
-    const Cpu saved = c;
-    const int thread_id = g_current, wait_id = t->wait_id;
+    const CheckedCall call(c, t);
     in_call = true;
     try {
-        set_args();
-        c.r[31].sd[0] = continuation;
-        c.pc = setter;
-        dispatch(c, 0, 0);
-        if (halted() || c.pc != continuation || c.budget < 0 || c.budget >= saved.budget ||
-            saved.budget - c.budget > reserve || g_current != thread_id || current() != t ||
-            t->status != kRun || t->wait != kWaitNone || t->wait_id != wait_id ||
-            c.r[29].w[0] != saved.r[29].w[0] || c.cop0[12] != saved.cop0[12] || !result_valid())
+        if (!call.invoke(setter, continuation, reserve, set_args, result_valid))
             throw std::runtime_error("AT1 checked menu setter invariant failed");
-        const auto budget = c.budget;
-        c = saved;
-        c.budget = budget;
         in_call = false;
     } catch (...) {
         // Once the setter has written guest RAM it is too late to roll back.
@@ -282,7 +255,7 @@ bool select_items_category(Cpu &c,std::uint32_t owner,int category) {
        c.r[17].w[0]!=owner||c.r[16].w[0]!=object||c.r[4].w[0]!=object||c.r[28].w[0]!=0xa7ea70||
        c.r[31].w[0]!=0x2c4ad0||std::uint64_t(sp)+96!=owner||(sp&15)||!menu_ram(sp,96)||
        ld32(sp+32)!=0x13cd18||ld32(sp+80)!=0x2c54b0||
-       !thread_stack_contains(*t,sp,sp+48)||
+       !t->contains_stack(sp,sp+48)||
        ld32(0x2c4ad0)!=0x8e2f72f8||!has_code(0x11efbc))return false;
     if(ld16(owner)||ld16(owner+2)||ld32(owner+1032)!=1||ld32(owner+8)!=owner||
        ld32(owner+20)!=0x2c48ec||ld32(owner+24)!=0x2c492c||ld32(owner+432)!=0x2c4aa4||ld32(object)!=0)return false;
@@ -312,7 +285,7 @@ bool select_items_confirmation(Cpu &c,std::uint32_t owner,int choice) {
        c.r[16].w[0]!=owner||c.r[4].w[0]!=object||c.r[28].w[0]!=0xa7ea70||
        c.r[31].w[0]!=0x2c5224||std::uint64_t(sp)+176!=owner||(sp&15)||!menu_ram(sp,176)||
        ld32(sp+16)!=0x13cd18||(ld32(sp+64)!=0x2c4f90&&ld32(sp+64)!=0x2c5010)||ld32(sp+112)!=0x13cd18||ld32(sp+160)!=0x2c54b0||
-       !thread_stack_contains(*t,sp,sp+48)||
+       !t->contains_stack(sp,sp+48)||
        ld32(0x2bec40)!=0x27bdfff0||!has_code(0x11efbc))return false;
     if(ld16(owner)!=1||ld16(owner+2)!=1||ld32(owner+1032)!=2||ld16(owner+834)!=0||ld32(owner+8)!=owner||
        ld32(owner+20)!=0x2c48ec||ld32(owner+24)!=0x2c492c||ld32(owner+36)!=0x2c514c||ld32(owner+436)!=0x2c5204)return false;
@@ -329,7 +302,7 @@ bool select_shop_confirmation(Cpu &c,std::uint32_t owner,std::uint32_t framework
        c.r[16].w[0]!=owner||c.r[4].w[0]!=object||c.r[28].w[0]!=0xa7ea70||
        c.r[31].w[0]!=continuation||std::uint64_t(sp)+64!=framework_stack||(sp&15)||sp<0xd27c90||!menu_ram(sp,64)||
        ld32(sp+8)!=0x13cd18||
-       !thread_stack_contains(*t,sp,sp+64)||
+       !t->contains_stack(sp,sp+64)||
        ld32(0x2bec40)!=0x27bdfff0||!has_code(0x11efbc))return false;
     if(ld16(owner+2)!=phase||(ld32(owner+4)&1)||ld32(owner+8)!=owner||
        ld32(owner+20)!=0x2dbba0||ld32(owner+24)!=0x2dbba8||ld32(owner+28)!=17||
@@ -345,7 +318,7 @@ bool select_items_target(Cpu &c,std::uint32_t owner,std::uint32_t parent,int cho
        c.r[17].w[0]!=owner||c.r[16].w[0]!=object||c.r[4].w[0]!=object||c.r[28].w[0]!=0xa7ea70||
        c.r[31].w[0]!=0x328070||std::uint64_t(sp)+80!=owner||(sp&15)||!menu_ram(sp,80)||
        ld32(sp+16)!=0x13cd18||ld32(sp+64)!=0x328620||ld32(owner+54960)!=0x2c4f80||
-       !thread_stack_contains(*t,sp,sp+80)||
+       !t->contains_stack(sp,sp+80)||
        ld32(0x2c20cc)!=0x27bdffe0||!has_code(0x11efbc))return false;
     if(ld16(owner)!=0||ld16(owner+2)!=0||ld32(owner+1032)!=1||ld32(owner+8)!=owner||
        ld32(owner+20)!=0x327cdc||ld32(owner+24)!=0x327cfc||ld32(owner+32)!=0x327f84||ld32(owner+432)!=0x328050||
@@ -500,7 +473,7 @@ void validate_projected_strips() {
         const auto &t=thread->second;
         const auto pc=int(key.first)==g_current ? g_cpu.pc : t.context.pc;
         const auto *regs=int(key.first)==g_current ? g_cpu.r : t.context.r;
-        if(!thread_stack_contains(t,p.stack,p.stack+projected_strip::stack_bytes(p.author)) ||
+        if(!t.contains_stack(p.stack,p.stack+projected_strip::stack_bytes(p.author)) ||
            !projected_strip::valid_continuation(p,pc,regs))
             throw std::runtime_error("Saved effect projection does not match its EE source frame");
     }

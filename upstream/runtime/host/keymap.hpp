@@ -7,22 +7,8 @@
 
 namespace keymap {
 
-// What a key can do. The first 16 are the pad's buttons in the order of the controller layout in window.cpp.
-enum Action {
-    DpadUp, DpadDown, DpadLeft, DpadRight,
-    LeftUp, LeftDown, LeftLeft, LeftRight,      // left stick, pushed all the way
-    RightUp, RightDown, RightLeft, RightRight,  // right stick, pushed all the way
-    Cross, Circle, Square, Triangle,
-    L1, R1, L2, R2, L3, R3,
-    Start, Select,
-    Help,  // a key for the key card (none by default)
-    ActionCount
-};
-
-struct Config {
-    std::vector<int> inputs[ActionCount];
-    int look = -1;             // the picture look (F2) written in keys.ini, -1 when the file has no 'look' line
-};
+constexpr int ActionCount = Help + 1;
+struct Config : Bindings<ActionCount> {};
 
 // PC Settings > Controls edits only physical actions; Help is file-only.
 constexpr int kChangeableCount = Select + 1;

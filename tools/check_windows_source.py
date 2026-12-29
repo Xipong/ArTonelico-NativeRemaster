@@ -16,6 +16,8 @@ SOURCES = (
     CORE / 'runtime/src/ipu/ipu.cpp',
     CORE / 'runtime/src/ee/kernel.cpp',
     CORE / 'runtime/src/ee/hw.cpp',
+    CORE / 'runtime/src/ee/memory.cpp',
+    CORE / 'runtime/src/dmac.cpp',
     CORE / 'runtime/src/iop/kernel.cpp',
     CORE / 'runtime/src/iop/hw.cpp',
     CORE / 'runtime/src/iop/spu2.cpp',

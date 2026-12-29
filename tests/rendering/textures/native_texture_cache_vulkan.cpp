@@ -1,6 +1,7 @@
 // Sampled image admission, eviction and immutable revisions on native Vulkan.
 #include "../../vulkan_offscreen.hpp"
 #include "native_texture_cache.hpp"
+#include "at1_hd_textures.hpp"
 #include <cassert>
 #include <cstdio>
 #include <cstring>

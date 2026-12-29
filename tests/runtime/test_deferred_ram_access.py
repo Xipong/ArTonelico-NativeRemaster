@@ -17,7 +17,7 @@ def test_guest_ram_backing_only_at_owner():
         "upstream/runtime/core/runtime/include/ps2/deferred_ram.hpp",
         "upstream/runtime/core/runtime/include/ps2/deferred_transfers.inl",
         "upstream/runtime/core/runtime/include/ps2/watched_ram.hpp",
-        "upstream/runtime/runtime/src/memory.cpp",
+        "upstream/runtime/core/runtime/src/ee/memory.cpp",
     }
     iop = {"cpu_memory.hpp", "cpu.cpp", "hw.cpp", "kernel.cpp", "library_services.inl", "spu2.cpp"}
     unexpected = []

@@ -37,7 +37,7 @@ struct Upload {
     bool valid(std::size_t extent) const {
         const auto bits=transfer_bits(format);
         const auto bytes=(std::uint64_t(width)*height*bits+7u)/8u;
-        return source && source.valid() && width && height && width<=4095 && height<=4095 &&
+        return source && valid_image_source(source) && width && height && width<=4095 && height<=4095 &&
             bits &&
             bytes==extent && (!source.part || format==0 || format==1 || format==2 || format==0x0a);
     }

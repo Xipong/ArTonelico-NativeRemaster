@@ -5,9 +5,6 @@ namespace fs = std::filesystem;
 
 using ReportPicture = renderer::DisplayPicture;
 bool valid_picture(const ReportPicture &picture) { return bool(picture); }
-bool read_report_picture(const ReportPicture &picture, auto &pixels, auto &w, auto &h) {
-    return renderer::display(picture, pixels, w, h);
-}
 bool queue_picture(auto read) {
     if (!renderer::queue::active()) return false;
     renderer::request_report_picture(std::move(read));
@@ -75,27 +72,11 @@ constexpr QuickMessages messages{
 // The v1 journal can reserve unresolved checkpoints in a seekable file.
 constexpr unsigned kRecordingVersion = 1;
 
-auto open_recorder(std::FILE *file) {
-    std::fpos_t start{};
-    return std::make_unique<AsyncReplayRecord>(file, std::fgetpos(file, &start) == 0);
-}
-
 void append_recording_source(std::string &header) {
     header += "game-data " + g_options.game_data_dir + "\n";
 }
 
 void observe_recording_reads(bool (*observer)(bool)) { disc::observe_read_poll = observer; }
-
-struct ReplaySource {
-    DigestSequence digests;
-
-    std::uint64_t sample(std::uint64_t frame, bool compare) {
-        constexpr auto checked = [](std::uint64_t, std::uint64_t) {};
-        digests.sample(frame, checked);
-        if (compare) digests.drain(true, checked);
-        return digests.chain();
-    }
-};
 
 } // namespace quick
 

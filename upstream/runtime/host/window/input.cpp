@@ -109,18 +109,11 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
     if(g_controls_capture>=0)return;
     const auto frame = ps2::frames_run();
     const auto actions = desktop_input::resolve_actions(g_keys, g_desktop.sample(frame));
-    const auto any = [&](int action) { return actions.down.test(action); };
     auto &keyboard = desktop_input::keyboard_navigation();
     const bool native_menu = keyboard.fresh(frame) && keyboard.active(frame, desktop_input::pointer_bridge().environment());
     g_input_dispatcher.set_menu_navigation(g_keys,native_menu,SDL_GetTicks());
     pressed |= native_menu ? at1_host_input::menu_keyboard_buttons(actions) : desktop_input::project_source_pad(actions);
-    // two opposite keys together cancel each other
-    const int ldx = (any(keymap::LeftRight) ? 1 : 0) - (any(keymap::LeftLeft) ? 1 : 0);
-    const int ldy = (any(keymap::LeftDown) ? 1 : 0) - (any(keymap::LeftUp) ? 1 : 0);
-    const int rdx = (any(keymap::RightRight) ? 1 : 0) - (any(keymap::RightLeft) ? 1 : 0);
-    const int rdy = (any(keymap::RightDown) ? 1 : 0) - (any(keymap::RightUp) ? 1 : 0);
-    if(!native_menu)push_stick(ldx, ldy, lx, ly);
-    push_stick(rdx, rdy, rx, ry);
+    keyboard_sticks(actions.down, !native_menu, lx, ly, rx, ry);
 }
 
 void poll_port(int port) {

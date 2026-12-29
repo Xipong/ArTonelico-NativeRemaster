@@ -6,6 +6,7 @@ from gpu_overlay import GPU_OWNERS, observe_gpu
 HOST = Path('upstream/runtime/host')
 HEADER = HOST / 'retail_workload_clock.hpp'
 CMAKE = HOST.parent / 'CMakeLists.txt'
+DESKTOP = HOST.parent / 'core/cmake/desktop.cmake'
 AUDIO_SOURCE = '"${PS2_RUNTIME_ROOT}/host/window/audio.cpp"'
 PRESENTATION = HOST / 'window/presentation.cpp'
 OWNERS = (*GPU_OWNERS, CMAKE, PRESENTATION)
@@ -18,7 +19,7 @@ def observe_window(edit):
             host_window::wait_until(target, frequency);
         });""")
     # Instrument the actual audio owner without modifying the pinned runtime.
-    window = '    set(AT1_WINDOW_SOURCES\n'
+    window = '    ps2_add_desktop('
     edit(CMAKE, window,
          f'    set_property(SOURCE {AUDIO_SOURCE} APPEND PROPERTY COMPILE_DEFINITIONS\n'
          '        [[PS2_AUDIO_OBSERVER_HEADER="retail_workload_clock.hpp"]])\n' + window)
@@ -40,9 +41,10 @@ def install(tree, software):
             raise ValueError(f'Unsupported owner {path}: expected one occurrence of {before!r}')
         sources[path] = source.replace(before, after)
 
-    window = sources[CMAKE].partition('set(AT1_WINDOW_SOURCES')[2].partition(')')[0]
+    desktop = (tree / DESKTOP).read_text()
+    window = desktop.partition('set(window_sources')[2].partition(')')[0]
     if window.count(AUDIO_SOURCE) != 1:
-        raise ValueError(f'Unsupported owner {CMAKE}: expected a single TwinPulse audio source')
+        raise ValueError(f'Unsupported owner {DESKTOP}: expected a single TwinPulse audio source')
 
     observe_gpu(edit, software)
     observe_window(edit)

@@ -5,7 +5,7 @@
 #include <ctime>
 
 namespace hw = ps2::renderer::gpu::hw;
-namespace qmap = hw::qmap_alpha_support;
+namespace qmap = hw::alpha_support;
 
 void measure(unsigned side, bool uniform, unsigned chart_count) {
     std::uint64_t digest = 0;

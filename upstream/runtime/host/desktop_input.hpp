@@ -35,26 +35,6 @@ public:
     void bind(SDL_Window *window) {
         set_focus(bind_window(window));
     }
-    bool mouse_held(Uint8 button) const { return slots_[mouse_input(button)].held(); }
-    int wheel_steps(const SDL_MouseWheelEvent &e, std::uint64_t owner = 0) {
-        // SDL reports both the precise delta and a rounded/accumulated y.
-        // Count one stream only, scoped to the current mouse and UI owner.
-        if (!e.preciseY) {
-            if (!e.y) return 0;
-            wheel_remainder_ = 0;
-            return std::clamp(wheel_vertical(e), -16, 16);
-        }
-        if (!std::isfinite(e.preciseY)) return 0;
-        const double delta = e.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.preciseY : e.preciseY;
-        if (owner != wheel_owner_ || e.which != wheel_mouse_ || wheel_remainder_ * delta < 0)
-            wheel_remainder_ = 0;
-        wheel_mouse_ = e.which;
-        wheel_owner_ = owner;
-        const auto total = std::clamp(wheel_remainder_ + delta, -16.0, 16.0);
-        const int steps = int(total + std::copysign(1e-6, total));
-        wheel_remainder_ = std::abs(total - steps) < 1e-6 ? 0 : total - steps;
-        return steps;
-    }
     void publish_environment(bool widescreen, bool game_allowed) {
         int w = 0, h = 0, pw = 0, ph = 0;
         if (window_) {
@@ -66,7 +46,7 @@ public:
         if (viewport_revision_ && geometry == geometry_ && widescreen == viewport_wide_ && game_allowed == game_allowed_)
             return;
         ++viewport_revision_;
-        wheel_remainder_ = 0;
+        wheel_.reset();
         geometry_ = geometry;
         viewport_wide_ = widescreen;
         const auto aspect = at1::camera::drawable_aspect(pw,ph,widescreen);
@@ -95,12 +75,11 @@ public:
         if (e.type == SDL_WINDOWEVENT) {
             focus_event(e.window.event, [this](bool gained) { set_focus(gained); });
             if (e.window.event == SDL_WINDOWEVENT_LEAVE) {
-                wheel_remainder_ = 0;
                 pointer_bridge().cancel_hover();
             }
             return;
         }
-        if (e.type == SDL_KEYUP) { release(e.key.keysym.scancode); return; }
+        if (handle_key(e, game_allowed)) return;
         if (e.type == SDL_MOUSEBUTTONUP) {
             if(e.button.button==SDL_BUTTON_LEFT) {
                 if(game_allowed && focused_ && mouse_held(e.button.button))
@@ -110,17 +89,8 @@ public:
             release(mouse_input(e.button.button));return;
         }
         if (!focused_) return;
-        if (e.type == SDL_MOUSEMOTION) {
-            // Recover a release lost outside the client. A stale held bit
-            // would otherwise discard the next real DOWN on re-entry.
-            for (Uint8 button = SDL_BUTTON_LEFT; button <= SDL_BUTTON_X2; ++button)
-                if (!(e.motion.state & SDL_BUTTON(button)) && mouse_held(button))
-                    release(mouse_input(button));
-        }
-        if (e.type == SDL_KEYDOWN) {
-            if (!e.key.repeat && (e.key.keysym.scancode==SDL_SCANCODE_ESCAPE || !keymap::is_reserved(e.key.keysym.scancode)))
-                press(e.key.keysym.scancode, game_allowed);
-        } else if (e.type == SDL_MOUSEBUTTONDOWN) {
+        if (e.type == SDL_MOUSEMOTION) recover_mouse_releases(e.motion.state);
+        if (e.type == SDL_MOUSEBUTTONDOWN) {
             const int input = mouse_input(e.button.button);
             if (!input) return;
             if (!game_allowed) { press(input, false); return; }
@@ -153,16 +123,12 @@ public:
         } else if (e.type == SDL_MOUSEWHEEL && game_allowed) {
             int direction = 0;
             const auto resolve = [&](std::uint64_t owner) {
-                direction = wheel_steps(e.wheel, owner);
+                direction = wheel_.steps(e.wheel, owner);
                 return direction;
             };
             if (pointer_bridge().wheel_window(frame,e.wheel.mouseX,e.wheel.mouseY,scene_,viewport_revision_,resolve).owned)
                 return;
-            // Keep each detent as a distinct press/release in the ordered
-            // action stream. Bound pathological synthetic events to the same
-            // per-event budget as the pointer mailbox.
-            const auto input = direction > 0 ? keymap::kWheelUp : keymap::kWheelDown;
-            tap(input,0,unsigned(std::abs(direction)));
+            wheel_taps(direction);
         }
     }
     void validate_pointer_pulses(std::uint64_t frame) {
@@ -182,7 +148,6 @@ private:
     void retire_inputs(bool forget_held) {
         keyboard_navigation().revoke_context();
         retire_buttons(forget_held);
-        wheel_remainder_ = 0;
         pointer_bridge().clear();
         revoke_presentation();
     }
@@ -200,9 +165,6 @@ private:
         publish_current_environment();
     }
     ClientViewport scene_{};
-    double wheel_remainder_{};
-    std::uint64_t wheel_owner_{};
-    Uint32 wheel_mouse_{};
     ResizeSink resize_sink_;
     std::function<void()> cancel_pointer_;
     bool game_allowed_{};

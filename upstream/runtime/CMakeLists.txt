@@ -40,7 +40,6 @@ add_subdirectory(engine EXCLUDE_FROM_ALL)
 
 add_library(ps2runtime STATIC
     $<TARGET_OBJECTS:at1_engine_objects>
-    runtime/src/memory.cpp
     runtime/src/system.cpp
     "${AT1_NATIVE_SOURCE_DIR}/at1_text_overlay.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_font_raster.cpp"
@@ -100,7 +99,6 @@ add_library(ps2runtime STATIC
     "${AT1_NATIVE_SOURCE_DIR}/at1_battle_pointer.cpp"
     "${AT1_NATIVE_SOURCE_DIR}/at1_game_data_layout.cpp"
     runtime/src/disc.cpp
-    runtime/src/dmac.cpp
     runtime/src/vif.cpp
     runtime/src/vu_micro.cpp
     runtime/src/render/renderer.cpp
@@ -209,14 +207,8 @@ target_sources(ps2runtime PRIVATE
 
 include("${PS2_RUNTIME_ROOT}/cmake/runtime_tests.cmake")
 ps2_add_runtime_tests()
-ps2_runtime_test(ps2admaprogresstest tests/adma_progress.cpp)
 # the native message ring between two threads (wrap, full ring, held batches, sleeps and wake-ups), no game needed: ninja ps2queuestresstest
 ps2_runtime_test(ps2queuestresstest tests/render_queue_stress.cpp)
-# Windows crash reporting can re-enter while the original exception is being described: ninja ps2windowscrashreporttest
-if(WIN32)
-    add_executable(ps2windowscrashreporttest EXCLUDE_FROM_ALL tests/windows_crash_report.cpp "${PS2_RUNTIME_ROOT}/host/crash.cpp")
-    target_include_directories(ps2windowscrashreporttest PRIVATE host runtime/include)
-endif()
 # the triangle set-up of the drawing thread (vectors, runtime/src/render/gpu/setup.hpp) against the scalar arithmetic, bit for bit,
 # no game needed: ninja ps2drawsetuptest
 add_executable(ps2drawsetuptest EXCLUDE_FROM_ALL tests/draw_setup.cpp)
@@ -274,50 +266,16 @@ if(PS2_GENERATED)
         endif()
     endforeach()
 
-    add_executable(ps2run host/main.cpp "${PS2_RUNTIME_ROOT}/host/crash.cpp")  # crash.cpp: the lines a crash writes to the log
-    if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        target_link_options(ps2run PRIVATE -Wl,--build-id)
-    endif()
+    ps2_add_desktop(host/window/audio_menu.cpp host/window/quick_menu.cpp)
     target_precompile_headers(ps2run PRIVATE ${AT1_STANDARD_HEADERS})
-    at1_apply_player_optimization(ps2run)
-    target_link_libraries(ps2run PRIVATE ps2game ps2runtime)
-    target_include_directories(ps2run PRIVATE host)
-    if(NOT WIN32)
-        # Native crash/profiler symbol lookup uses dladdr.
-        target_link_libraries(ps2run PRIVATE ${CMAKE_DL_LIBS})
-    endif()
     if(WIN32)
         target_sources(ps2run PRIVATE "${AT1_NATIVE_SOURCE_DIR}/port_launcher.cpp")
         target_compile_definitions(ps2run PRIVATE AT1_EMBEDDED_PLAYER)
         target_link_libraries(ps2run PRIVATE shell32 user32)
+        if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+            target_sources(ps2run PRIVATE host/at1_profile_win.cpp)
+        endif()
     endif()
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-        target_sources(ps2run PRIVATE "${PS2_RUNTIME_ROOT}/host/profile.cpp")
-        target_compile_definitions(ps2run PRIVATE PS2_PROFILE)
-    elseif(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-        target_sources(ps2run PRIVATE "${PS2_RUNTIME_ROOT}/host/profile_win.cpp" host/at1_profile_win.cpp)
-        target_compile_definitions(ps2run PRIVATE PS2_PROFILE)
-        target_link_libraries(ps2run PRIVATE winmm)
-    endif()
-    if(WIN32)
-        target_link_options(ps2run PRIVATE -Wl,--stack,16777216)
-        list(APPEND CMAKE_PREFIX_PATH "${CMAKE_SOURCE_DIR}/third_party/sdl2")
-        set(SDL2_NO_MWINDOWS ON)
-    endif()
-    find_package(SDL2 REQUIRED)
-    set(AT1_WINDOW_SOURCES
-        host/window.cpp
-        "${PS2_RUNTIME_ROOT}/host/window/audio.cpp"
-        host/window/audio_menu.cpp
-        host/window/bindings.cpp
-        "${PS2_RUNTIME_ROOT}/host/window/diagnostics.cpp"
-        host/window/input.cpp
-        "${PS2_RUNTIME_ROOT}/host/window/pacing.cpp"
-        host/window/presentation.cpp
-        host/window/quick_menu.cpp
-        host/window/settings.cpp)
-    target_sources(ps2run PRIVATE ${AT1_WINDOW_SOURCES} host/keymap.cpp host/quickmenu.cpp "${PS2_RUNTIME_ROOT}/host/stretch.cpp")
-    target_link_libraries(ps2run PRIVATE SDL2::SDL2)
     set(AT1_PLAYER_ASSETS "${AT1_NATIVE_SOURCE_DIR}/../assets" CACHE PATH "Player window resources")
     include(cmake/window-assets.cmake)
     set(AT1_CURSOR_ASSETS "${AT1_PLAYER_ASSETS}/cursors")
@@ -333,22 +291,8 @@ if(PS2_GENERATED)
         DEPENDS "${AT1_CURSOR_GENERATOR}" ${AT1_CURSOR_INPUTS}
         VERBATIM)
     add_custom_target(at1_cursor_art DEPENDS "${AT1_CURSOR_HEADER}")
-    add_dependencies(ps2run at1_cursor_art)
-    target_include_directories(ps2run PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated-cursor")
-    if(WIN32)
-        add_custom_command(TARGET ps2run POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL2::SDL2> $<TARGET_FILE_DIR:ps2run>)
-        # A window (GUI) program, so a double-click or a shortcut opens no console window (-mwindows; SDL2_NO_MWINDOWS above
-        # keeps SDL's own package from adding it). The entry point still reaches main() in host/main.cpp, which gives stdout
-        # and stderr back: a pipe or file of the parent as it is, else the console of the parent, else NUL.
-        set_target_properties(ps2run PROPERTIES WIN32_EXECUTABLE ON)
-    endif()
-    # the game controller path tested with SDL's virtual controllers, no game needed: ninja -C build/native-<game> ps2padtest
-    add_executable(ps2padtest EXCLUDE_FROM_ALL host/pad_test.cpp ${AT1_WINDOW_SOURCES} host/keymap.cpp host/quickmenu.cpp "${PS2_RUNTIME_ROOT}/host/stretch.cpp")
-    add_dependencies(ps2padtest at1_cursor_art)
-    target_include_directories(ps2padtest PRIVATE runtime/src host "${CMAKE_CURRENT_BINARY_DIR}/generated-cursor")
-    target_link_libraries(ps2padtest PRIVATE ps2runtime SDL2::SDL2)
-    if(WIN32)
-        target_link_libraries(ps2run PRIVATE psapi)
-        target_link_libraries(ps2padtest PRIVATE psapi)
-    endif()
+    foreach(target IN ITEMS ps2run ps2padtest)
+        add_dependencies(${target} at1_cursor_art)
+        target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated-cursor")
+    endforeach()
 endif()

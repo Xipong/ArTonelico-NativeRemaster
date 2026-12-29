@@ -23,8 +23,9 @@ FILES += tuple('native/' + name for name in (
 FILES += (RUNTIME + 'runtime/include/at1_published_lease.hpp', RUNTIME + 'runtime/include/at1_image_source.hpp')
 SHARED = tuple(GPU + name for name in (
     'at1_hd_xxhash.h', 'at1_dds.hpp', 'at1_dds_file.hpp', 'replacement_stream.hpp', 'pcsx2_replacement_key.hpp',
-    'replacement_name.hpp', 'replacement_worker.hpp'))
-SHARED += ('runtime/include/at1_sha256.hpp', 'runtime/include/ps2/ram_address.hpp', 'runtime/src/render/at1_asset_input.hpp')
+    'replacement_name.hpp', 'replacement_worker.hpp', 'replacement_digest.hpp', 'native_image_binding.hpp', 'native_image_resources.hpp'))
+SHARED += ('runtime/include/at1_image_data.hpp', 'runtime/include/ps2/image_source.hpp',
+           'runtime/include/at1_sha256.hpp', 'runtime/include/ps2/ram_address.hpp', 'runtime/src/render/at1_asset_input.hpp')
 FIXTURE = 'tests/native_hd_cache_admission_bench.cpp'
 FLAGS = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread']
 

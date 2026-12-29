@@ -3,11 +3,10 @@
 #include "at1_dds_file.hpp"
 #include "at1_resource_selection.hpp"
 #include "at1_sha256.hpp"
-#include "replacement_stream.hpp"
+#include "replacement_digest.hpp"
 #include "replacement_name.hpp"
 #include "replacement_worker.hpp"
 #include "native_image_binding.hpp"
-#include "at1_hd_xxhash.h"
 #include <algorithm>
 #include <chrono>
 #include <bit>
@@ -654,34 +653,18 @@ std::string Consumer::native_hash(const Request &r,const owned_image::Texture &t
     const auto source_key=native_source_key(r,texture);
     auto *found=native_sources_.find(source_key);
     if (!found || !same_native_owner(found->pixels,image.pixels)) {
-        XXH3_state_t state; XXH3_64bits_reset(&state);
         const auto width=region.width ? region.width : 1u<<tw;
         const auto height=region.height ? region.height : 1u<<th;
         if (region.x+width>1024 || region.y+height>1024) { ++stats_.unsupported; return {}; }
-        const auto update=[&](const void *bytes,std::size_t length) { XXH3_64bits_update(&state,bytes,length); };
-        if (!stream::stream_level(image,width,height,region,update)) { ++stats_.incoherent; return {}; }
+        const auto digest=stream::level_digest(image,width,height,region);
+        if (!digest) { ++stats_.incoherent; return {}; }
         ++stats_.pixel_digest_scans;
         if (!found) found=&native_sources_.get(source_key);
-        *found={image.pixels,XXH3_64bits_digest(&state)};
+        *found={image.pixels,*digest};
     }
-    std::uint64_t palette_hash=0;
-    const auto texa=native_texa(texture);
-    if (count) {
-        if (!texture.palette || !texture.palette->covers(count)) { ++stats_.incoherent; return {}; }
-        const auto *values=texture.palette->entries.data();
-        if (cpsm==2 || cpsm==10) {
-            const auto ta0=texture.texa&255u,ta1=(texture.texa>>8)&255u;
-            std::array<std::uint32_t,256> expanded;
-            for (unsigned i=0;i<count;++i) {
-                const auto value=values[i];
-                const auto alpha=(value&0x8000u) ? ta1 : texture.aem && !(value&0x7fffu) ? 0u : ta0;
-                expanded[i]=((value&31u)<<3)|(((value>>5)&31u)<<11)|(((value>>10)&31u)<<19)|(alpha<<24);
-            }
-            palette_hash=XXH3_64bits(expanded.data(),count*sizeof(std::uint32_t));
-        } else palette_hash=XXH3_64bits(values,count*sizeof(std::uint32_t));
-    }
-    return artonelico::hd::ReplacementKey::from_compatible_hashes(found->digest,palette_hash,
-        r.tex0,texa,region.width,region.height).lookup_name();
+    if (count && (!texture.palette || !texture.palette->covers(count))) { ++stats_.incoherent; return {}; }
+    return stream::lookup_name(found->digest,r.tex0,native_texa(texture),region,cpsm,
+        {count ? texture.palette->entries.data() : nullptr,count});
 }
 namespace {
 bool same_source_pixels(const owned_image::Texture &texture,unsigned width,unsigned height,unsigned bits,
