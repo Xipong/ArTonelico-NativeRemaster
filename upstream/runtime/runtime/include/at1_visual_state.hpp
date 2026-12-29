@@ -414,37 +414,6 @@ private:
     std::atomic<std::int64_t> retired_;
 };
 
-// Camera projection and model products are pure functions of their matrix
-// bits. Many native effects (and the vertices of a strip) share these values.
-// A small bounded cache avoids multiplying the same matrices per primitive.
-class EffectProjectors {
-    using Bits=std::array<std::uint32_t,16>;
-    static Bits bits(const Matrix &m) noexcept {return std::bit_cast<Bits>(m);}
-    struct Model {Bits key;Matrix product;};
-    std::optional<Bits> view_,projection_;
-    Matrix camera_{};
-    std::array<Model,4> models_{};
-    unsigned count_{},next_{};
-public:
-    void reset() noexcept {view_.reset();projection_.reset();count_=next_=0;}
-    void select(const Camera &camera) {
-        const auto v=bits(camera.view),p=bits(camera.projection);
-        if(view_==v && projection_==p)return;
-        view_=v;projection_=p;
-        camera_=scene_camera::multiply(camera.projection,camera.view);
-        count_=next_=0;
-    }
-    const Matrix &project(const Matrix &model) {
-        const auto key=bits(model);
-        for(unsigned i=0;i<count_;++i)if(models_[i].key==key)return models_[i].product;
-        const auto at=next_;
-        models_[at]={key,scene_camera::multiply(camera_,model)};
-        if(count_<models_.size())++count_;
-        next_=(next_+1)%models_.size();
-        return models_[at].product;
-    }
-};
-
 // Parts of one actor and separate resource bindings can reference the same
 // live owner. Pin its publication at first use for the entire output, across
 // reuse probes, visibility, geometry recording and the camera receipt.
@@ -570,7 +539,7 @@ private:
 public:
     CameraSampler cameras;
     scene_source::CameraKey field_camera{};
-    EffectProjectors effect_projectors;
+    CameraProjectors effect_projectors;
     screen_source::EffectPointCache effect_points;
     std::uint64_t effect_prepared_points{},effect_coefficient_points{};
 

@@ -248,32 +248,6 @@ inline bool effect_gpu_key(const EffectKey &key,bool moving) noexcept {
     return true;
 }
 
-// The original std::lerp contract used by the supported host libraries,
-// spelled out to give the RTE shader the identical noncontracted sequence.
-// Keep the original endpoint shortcuts in the vector/attribute owners.
-inline float effect_lerp(float a,float b,float t) noexcept {
-    if(!std::isfinite(a) || !std::isfinite(b))return std::lerp(a,b,t);
-    if((a<=0.f && b>=0.f) || (a>=0.f && b<=0.f))return t*b+(1.f-t)*a;
-    if(t==1.f)return b;
-    const auto x=a+t*(b-a);
-    return (t>1.f)==(b>a) ? std::max(b,x) : std::min(b,x);
-}
-inline scene_source::Vector effect_mix(const scene_source::Vector &a,const scene_source::Vector &b,float t) noexcept {
-    if(t==0.f || a==b)return a;
-    if(t==1.f)return b;
-    scene_source::Vector value;
-    for(unsigned i=0;i<4;++i)value[i]=effect_lerp(a[i],b[i],t);
-    return value;
-}
-inline std::uint32_t effect_tint(std::uint32_t a,std::uint32_t b,float t) noexcept {
-    if(a==b || t==0.f)return a;
-    if(t==1.f)return b;
-    std::uint32_t value{};
-    for(unsigned shift=0;shift<32;shift+=8)
-        value|=std::uint32_t(std::clamp(std::lround(effect_lerp(float((a>>shift)&255u),float((b>>shift)&255u),t)),0l,255l))<<shift;
-    return value;
-}
-
 inline EffectInterval effect_interval(const EffectGeometry &geometry,std::int64_t time) {
     const auto latest=geometry.updates ? visual_state::observe_channel(geometry.updates) : nullptr;
     const auto &curve=latest && latest->covers({geometry.time.epoch,time}) ? latest : geometry.curve;
@@ -346,8 +320,8 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
         return EffectSample{endpoint.endpoint,endpoint.count};
     };
     auto projector=endpoint.projector;
-    std::optional<visual_state::EffectProjectors> local_projectors;
-    visual_state::EffectProjectors *projectors=nullptr;
+    std::optional<visual_state::CameraProjectors> local_projectors;
+    visual_state::CameraProjectors *projectors=nullptr;
     if(endpoint.camera) {
         auto camera=endpoint.source_camera;
         if(!visual_state::evaluate_camera(camera,*endpoint.camera,time) ||
@@ -403,7 +377,7 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
                 // for this certified phase of the immutable source interval.
                 projected=*coefficient;++sampler->effect_coefficient_points;
             } else {
-                const auto point=interior ? effect_mix(a->positions[i],b->positions[i],phase) : endpoint.positions[i];
+                const auto point=interior ? visual_state::mix(a->positions[i],b->positions[i],phase) : endpoint.positions[i];
                 if(program && program->prepared(i)) {
                     projected=program->project(i,point,fixed4);++sampler->effect_prepared_points;
                 } else if(sampler) {
@@ -423,11 +397,16 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
         }
         if(interior) {
             const auto &before=a->endpoint[i],&after=b->endpoint[i];
-            out.rgba=effect_tint(before.rgba,after.rgba,phase);
-            out.fog=std::uint8_t(std::lround(effect_lerp(float(before.fog),float(after.fog),phase)));
-            out.u=std::uint32_t(std::lround(effect_lerp(float(before.u),float(after.u),phase)));
-            out.v=std::uint32_t(std::lround(effect_lerp(float(before.v),float(after.v),phase)));
-            out.s=effect_lerp(before.s,after.s,phase);out.t=effect_lerp(before.t,after.t,phase);out.q=effect_lerp(before.q,after.q,phase);
+            out.rgba=visual_state::mix_tint(before.rgba,after.rgba,phase);
+            const auto attributes=visual_state::mix_components(
+                {before.s,before.t,before.q,float(before.fog)},
+                {after.s,after.t,after.q,float(after.fog)},phase);
+            out.s=attributes[0];out.t=attributes[1];out.q=attributes[2];
+            out.fog=std::uint8_t(std::lround(attributes[3]));
+            const auto uv=visual_state::mix_components(
+                {float(before.u),float(before.v),0,0},{float(after.u),float(after.v),0,0},phase);
+            out.u=std::uint32_t(std::lround(uv[0]));
+            out.v=std::uint32_t(std::lround(uv[1]));
         }
         if(reproject && endpoint.texture==EffectKey::Texture::integer_w) {
             const auto w=std::trunc(double(projected.w));

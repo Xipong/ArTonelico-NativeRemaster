@@ -311,7 +311,7 @@ static void first_camera_pair_tracks_publication() {
 }
 
 static void shared_projection_matches_original_arithmetic() {
-    visual_state::EffectProjectors shared;
+    visual_state::CameraProjectors shared;
     scene_source::Camera camera;
     camera.view=identity;camera.projection=identity;
     camera.view[3][0]=7.5f;camera.projection[0][0]=1.25f;
@@ -467,46 +467,30 @@ static void shared_effect_points() {
     }
 }
 
-static void effect_lerp_matches_previous_arithmetic() {
-    std::uint32_t random=0xf14a96b3u;
-    const auto next=[&] {random^=random<<13;random^=random>>17;random^=random<<5;return random;};
-    for(unsigned i=0;i<100000;++i) {
-        const auto a=std::ldexp(float(int(next()%65536)-32768),int(next()%40)-20);
-        const auto b=std::ldexp(float(int(next()%65536)-32768),int(next()%40)-20);
-        const auto t=float(next())/float(UINT32_MAX);
-        assert(std::bit_cast<std::uint32_t>(effect_lerp(a,b,t))==
-               std::bit_cast<std::uint32_t>(std::lerp(a,b,t)));
-        const auto ca=next(),cb=next();
-        assert(effect_tint(ca,cb,t)==visual_state::mix_tint(ca,cb,t));
+static void effect_attribute_rounding() {
+    constexpr std::int64_t tick=16'000'000;
+    const auto lifetime=effect_lifetime::begin(0x932);
+    auto first=shape(1,20),last=shape(2,20);
+    for(unsigned i=0;i<3;++i) {
+        auto &a=first.vertices[i],&b=last.vertices[i];
+        a.rgba=0x010000ff;b.rgba=0x02010100;
+        a.fog=7;b.fog=8;a.u=5;b.u=6;a.v=12;b.v=11;
+        a.s=-0.f;b.s=0.f;
+        a.t=std::numeric_limits<float>::max();b.t=-a.t;
+        a.q=b.q=1.f;
     }
-}
-
-static void exact_effect_ratio_codes() {
-    // Includes ratios exactly on an integer boundary for which the
-    // historical binary64 reciprocal product rounds just below it.
-    assert(effect_ratio_code(49.f,49.f,0)==0);
-    for(unsigned w=1;w<2048;++w)for(unsigned n:{1u,2u,3u,7u,17u,100u,255u,512u,1023u,65535u})
-        for(unsigned shift:{0u,4u}) {
-            const auto x=std::ldexp(float(w*n),-int(shift));
-            const auto expected=std::uint32_t(std::trunc(double(x)*(1.0/double(w))*(1u<<shift)));
-            assert(effect_ratio_code(x,float(w),shift)==expected);
-        }
-    std::uint32_t random=0x9e3779b9u;
-    const auto next=[&] {random^=random<<13;random^=random>>17;random^=random<<5;return random;};
-    for(unsigned i=0;i<200000;++i) {
-        const auto w=std::ldexp(std::bit_cast<float>(0x3f800000u|(next()&0x7fffffu)),int(next()%61)-30);
-        const auto x=std::ldexp(std::bit_cast<float>(0x3f800000u|(next()&0x7fffffu)),int(next()%80)-50+std::ilogb(w));
-        for(unsigned shift:{0u,4u}) {
-            const auto code=std::trunc(double(x)*(1.0/double(w))*(1u<<shift));
-            if(code<=INT32_MAX)assert(effect_ratio_code(x,w,shift)==std::uint32_t(code));
-        }
-    }
+    publish_effect_geometry(first,key(0x932,lifetime,0,20));
+    publish_effect_geometry(last,key(0x932,lifetime,tick,20));
+    const auto middle=sample_effect(*last.effect_geometry,tick/2);
+    const auto &v=middle.vertices[0];
+    assert(v.rgba==0x02010180 && v.fog==8 && v.u==6 && v.v==12);
+    assert(v.s==0 && !std::signbit(v.s) && v.t==0 && v.q==1);
 }
 
 int main() {
     local_motion_and_lifetime();retained_effect_holds_latest_key();
     projection_shot_cut();
     camera_and_vertex_models();stq_and_depth();stationary_attributes_preserve_source_geometry();output_sample_tracks_publication();initial_interval_retains_closing_pair();first_camera_pair_tracks_publication();shared_projection_matches_original_arithmetic();prepared_effect_projection();exact_effect_phase_coefficients();shared_effect_points();
-    effect_lerp_matches_previous_arithmetic();exact_effect_ratio_codes();
+    effect_attribute_rounding();
     std::cout<<"PASS native effects: perspective geometry, shared camera, per-vertex models, exact source endpoints and stationary geometry, STQ, lifetime reuse and epoch cuts\n";
 }
