@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <span>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 // The HSE artist can put an entire pose in a single atlas cell. Estimate
@@ -58,6 +59,29 @@ struct Grid {
     Grid(const Plane &a,const Plane &b):cols((a.w+pitch-1)/pitch+1),rows((a.h+pitch-1)/pitch+1),
             vectors(cols*rows) {
         std::vector<Offset> next(vectors.size());
+        // Pad by the maximum search displacement (16+4+2), patch
+        // radius (6) and grid rounding (4). In the inner loop a sample
+        // becomes one table lookup, even on a transparent boundary.
+        constexpr int border=32;
+        const int pitch_px=b.w+2*border;
+        std::vector<std::uint8_t> padded(pitch_px*(b.h+2*border));
+        std::unordered_map<std::uint32_t,unsigned> colors{{0,0}};
+        std::vector<std::uint32_t> palette{0};
+        std::vector<std::uint8_t> source(a.ink.size());
+        const auto encode=[&](std::uint32_t ink) {
+            const auto [it,added]=colors.try_emplace(ink,unsigned(palette.size()));
+            if(added)palette.push_back(ink);
+            return std::uint8_t(it->second);
+        };
+        for(int y=0;y<a.h;++y)for(int x=0;x<a.w;++x) {
+            source[y*a.w+x]=encode(a.get(x,y));
+            padded[(y+border)*pitch_px+x+border]=encode(b.get(x,y));
+        }
+        const bool indexed=palette.size()<=256;
+        const int count=indexed ? int(palette.size()) : 0;
+        std::vector<std::uint8_t> scores(count*count);
+        for(int i=0;i<count;++i)for(int j=0;j<count;++j)
+            scores[i*count+j]=difference(palette[i],palette[j]);
         for(int scale:{4,2,1}) {
             for(int j=0;j<rows;++j)for(int i=0;i<cols;++i) {
                 const int x=i*pitch,y=j*pitch;
@@ -66,17 +90,28 @@ struct Grid {
                 const int stride=scale==4 ? 3 : scale;
                 const int radius=scale==4 ? 4 : 2;
                 int best=10000000;
+                int row[25]{};
+                if(indexed)for(int v=-2;v<=2;++v)for(int u=-2;u<=2;++u) {
+                    const int px=x+u*stride,py=y+v*stride;
+                    if(px>=0 && px<a.w && py>=0 && py<a.h)
+                        row[(v+2)*5+u+2]=count*source[py*a.w+px];
+                }
                 Offset vector{};
                 const auto check=[&](int dx,int dy) {
                     const float mx=dx-mean.x,my=dy-mean.y;
                     int error=int((mx*mx+my*my)*(scale==4 ? 2 : 8));
-                    for(int v=-2;v<=2 && error<best;++v)for(int u=-2;u<=2;++u) {
+                    if(indexed) {
+                        auto offset=(y+dy+border-2*stride)*pitch_px+x+dx+border-2*stride;
+                        for(int k=0;k<25 && error<best;k+=5,offset+=stride*pitch_px)
+                            for(int l=0;l<5;++l)error+=scores[row[k+l]+padded[offset+l*stride]];
+                    } else for(int v=-2;v<=2 && error<best;++v)for(int u=-2;u<=2;++u) {
                         const int px=x+u*stride,py=y+v*stride;
                         error+=difference(a.get(px,py),b.get(px+dx,py+dy));
                     }
                     if(error<best) {best=error;vector={float(dx),float(dy)};}
                 };
-                for(int v=-radius;v<=radius;++v)for(int u=-radius;u<=radius;++u)
+                check(int(centre.x),int(centre.y));
+                for(int v=-radius;best && v<=radius;++v)for(int u=-radius;best && u<=radius;++u)
                     check(int(centre.x)+u*scale,int(centre.y)+v*scale);
                 check(int(std::round(mean.x)),int(std::round(mean.y)));
                 next[j*cols+i]=vector;
@@ -145,7 +180,7 @@ struct Stride {
     }
     bool legs(int x,int y) const {
         if(y<start)return false;
-        if(open && y>=fork)return true;
+        if(open && y>=fork && y>=h*3/4)return true;
         // A hanging cape or hand alongside the pelvis is a separate layer.
         const float reach=(open ? .29f : .24f)*w+std::max(0,y-start)*.25f;
         return std::abs(x-centre)<=reach;
