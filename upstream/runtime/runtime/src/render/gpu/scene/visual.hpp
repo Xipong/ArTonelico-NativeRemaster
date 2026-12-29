@@ -325,6 +325,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::shared_ptr<const WorldInstance> object;
         std::shared_ptr<const PastResources> resources;
         std::int64_t chart_since{};
+        std::int64_t placement_seal{-1};
         // Membership is an independently published owner channel. Every
         // composition holding this instance observes its exact death event.
         std::shared_ptr<WorldLifetime> lifetime;

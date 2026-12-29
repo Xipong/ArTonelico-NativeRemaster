@@ -83,6 +83,22 @@ SampledWorld sample_world_into(const OwnedScene::World &world,OwnedScene::Execut
     visual_state::evaluate_into(pose,author,{0,time},parent);
     unsigned cel_phase=0;
     if(!authored && visual_state::smooth_animation_transitions()) {
+        // The battle model is authored in view space before the display
+        // bank is sealed. Sample its existing trajectory at the same age
+        // as the displayed chart. The camera and local animation retain
+        // their own clocks. Never borrow motion across a membership gap.
+        const auto &placement=current.placement_visual;
+        if(selected.author==world.object.get() && current.actor_local_revision &&
+           placement && placement->actor && world.placement_seal>=0) {
+            const auto &curve=*placement->actor;
+            const auto &last=*curve.last_segment();
+            using Curve=visual_state::ActorCurve;
+            const auto lead=world.placement_seal-last.end.time_ns;
+            if(last.fields==(Curve::placement|Curve::orientation) && last.continuous &&
+               lead>0 && lead<=scene_source::visual_history_ns+visual_state::tick_ns &&
+               time<world.placement_seal && curve.covers(time-lead))
+                curve.sample(pose,time-lead);
+        }
         if(const auto &motion=author.cel_motion;motion) {
             const auto &a=motion->from,&b=motion->to;
             const auto &image=node.material->native_image;
