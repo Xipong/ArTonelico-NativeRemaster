@@ -65,5 +65,3 @@ constexpr QuickMessages messages{
 void append_recording_source(std::string &header) {
     if (!g_options.game_data_dir.empty()) header += "game-data " + g_options.game_data_dir + "\n";
 }
-
-void observe_recording_reads(bool (*observer)(bool)) { disc::observe_read_poll = observer; }
