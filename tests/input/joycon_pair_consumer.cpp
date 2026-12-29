@@ -1,6 +1,7 @@
+#include "input_response_qpc.hpp"
 #include "../fixtures/ee_ram_only.hpp"
 #include "at1_host_input.hpp"
-#include "controller_button_state.hpp"
+#include "window/controller_ports.hpp"
 #include "input_dispatcher.hpp"
 #include "../../native/at1_input_prompts.cpp"
 #include "../native_prompt_draw_capture.hpp"

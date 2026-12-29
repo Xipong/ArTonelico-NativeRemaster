@@ -24,7 +24,7 @@
 #include "at1_font_profiles.hpp"
 #include "at1_dds_file.hpp"
 #include "at1_resource_selection.hpp"
-#include "../upstream/runtime/runtime/include/ps2/scripted_input.hpp"
+#include "ps2/scripted_input.hpp"
 
 namespace port {
 using W = std::wstring;

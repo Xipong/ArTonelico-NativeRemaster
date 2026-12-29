@@ -1,6 +1,6 @@
 --- a/upstream/runtime/runtime/src/system.cpp
 +++ b/upstream/runtime/runtime/src/system.cpp
-@@ -87,5 +87,28 @@
+@@ -102,5 +102,28 @@
  #include <vector>
 
 +#include <charconv>
@@ -28,34 +28,40 @@
 +    return std::find(selected.begin(), selected.end(), frame) != selected.end();
 +}
 
- Cpu g_cpu;
-@@ -488,4 +511,5 @@
-     if (g_options.max_frames && g_frames >= g_options.max_frames) halt("frame limit reached");
-     if (g_options.save_state_frame && g_frames == g_options.save_state_frame) g_state_request = g_file_state_request = true;
-+    if (qa_capture_at(g_frames)) qa_capture_due=g_state_request=true;
-     if (quick::vblank_tick()) g_state_request = true;  // F5, F8 or F9 was pressed: served at the same safe point
-     schedule(hw::kEventVblank, now() + frame_cycles(), vblank);
-@@ -1068,4 +1092,20 @@
-         if (g_state_request) {
-             g_state_request = false;
-+            if (qa_capture_due) {
-+                qa_capture_due=false;
-+                const auto path=(std::filesystem::path(os::env("AT1_QA_PLANE_DIR"))/
-+                    ("planes-" + std::to_string(g_frames) + ".bin")).string();
-+                state::Writer writer;
-+                writer.tag("QAPLANES");
-+                auto version = state::current_version;
-+                writer.pod(version);
-+                writer.pod(g_frames);
-+                publish_render_work();
-+                renderer::qa_surface_capture(writer);
-+                writer.tag("end");
-+                std::string why;
-+                if(!os::replace_file(path,writer.out.data(),writer.out.size(),&why))throw std::runtime_error(why);
-+                std::fprintf(stderr,"[qa-planes] ee=%llu bytes=%zu\n",static_cast<unsigned long long>(g_frames),writer.out.size());
-+            }
-             if (g_file_state_request) {
-                 g_file_state_request = false;
+ BattleReceipt native_pointer_submitted(std::uint64_t frame,bool viewport_matches,unsigned playout_ticks) {
+@@ -231,5 +254,8 @@
+                          static_cast<unsigned long long>(primitives_drawn()));
+     }
+-    static void publish_cadence() { at1_game_cadence::publish(hw::graphics_status()); }
++    static void publish_cadence() {
++        at1_game_cadence::publish(hw::graphics_status());
++        if (qa_capture_at(g_frames)) qa_capture_due=g_state_request=true;
++    }
+ };
+
+@@ -621,4 +647,22 @@
+ namespace {
+ struct MachineHooks {
++    static void state_operation() {
++        if (qa_capture_due) {
++            qa_capture_due=false;
++            const auto path=(std::filesystem::path(os::env("AT1_QA_PLANE_DIR"))/
++                ("planes-" + std::to_string(g_frames) + ".bin")).string();
++            state::Writer writer;
++            writer.tag("QAPLANES");
++            auto version = state::current_version;
++            writer.pod(version);
++            writer.pod(g_frames);
++            publish_render_work();
++            renderer::qa_surface_capture(writer);
++            writer.tag("end");
++            std::string why;
++            if(!os::replace_file(path,writer.out.data(),writer.out.size(),&why))throw std::runtime_error(why);
++            std::fprintf(stderr,"[qa-planes] ee=%llu bytes=%zu\n",static_cast<unsigned long long>(g_frames),writer.out.size());
++        }
++    }
+     static bool restart() {
+         if (!installed_restart.pending) return false;
 --- a/upstream/runtime/runtime/src/render/source/checkpoint.cpp
 +++ b/upstream/runtime/runtime/src/render/source/checkpoint.cpp
 @@ -104,4 +104,5 @@

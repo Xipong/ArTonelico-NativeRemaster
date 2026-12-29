@@ -16,6 +16,7 @@
 #include "../hwdraw.hpp"
 #include "visual_scene_output.hpp"
 #include "surface_worker.hpp"
+#include "surface_programs.hpp"
 #include "submission_turns.hpp"
 #include "at1/visual_content.hpp"
 #include "visual_clock.hpp"
@@ -171,14 +172,6 @@ extern At1VkSurface g_surface;
 extern present_capture::Capture g_present_capture;
 extern std::uint32_t g_surface_width;
 extern std::uint32_t g_surface_height;
-
-struct SurfacePrograms {
-    explicit SurfacePrograms(At1VkTextureFormat value) : format(value) {}
-    SurfacePrograms(const SurfacePrograms &)=delete;
-    ~SurfacePrograms();
-    const At1VkTextureFormat format;
-    At1VkRenderPipeline blit{},native_size{},area{},double_area{},window{},overlay{},field_marker{};
-};
 
 extern const SurfacePrograms *g_programs;
 extern At1VkSampler g_blit_sampler;

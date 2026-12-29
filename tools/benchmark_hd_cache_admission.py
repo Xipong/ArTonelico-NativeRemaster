@@ -22,7 +22,8 @@ FILES += tuple('native/' + name for name in (
     'at1_sha256.hpp', 'at1_utf8.hpp'))
 FILES += (RUNTIME + 'runtime/include/at1_published_lease.hpp', RUNTIME + 'runtime/include/at1_image_source.hpp')
 SHARED = tuple(GPU + name for name in (
-    'at1_hd_xxhash.h', 'at1_dds.hpp', 'at1_dds_file.hpp', 'replacement_stream.hpp', 'pcsx2_replacement_key.hpp'))
+    'at1_hd_xxhash.h', 'at1_dds.hpp', 'at1_dds_file.hpp', 'replacement_stream.hpp', 'pcsx2_replacement_key.hpp',
+    'replacement_name.hpp', 'replacement_worker.hpp'))
 SHARED += ('runtime/include/ps2/ram_address.hpp', 'runtime/src/render/at1_asset_input.hpp')
 FIXTURE = 'tests/native_hd_cache_admission_bench.cpp'
 FLAGS = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread']
@@ -100,7 +101,7 @@ def main():
                 if git('ls-tree', '--name-only', commit, name).strip():
                     stage(name, git('show', commit + ':' + name))
             for name in SHARED:
-                if pin:
+                if pin and git('-C', CORE, 'ls-tree', '--name-only', pin, name).strip():
                     stage(CORE + '/' + name, git('-C', CORE, 'show', pin + ':' + name))
                 elif git('ls-tree', '--name-only', commit, RUNTIME + name).strip():
                     stage(RUNTIME + name, git('show', commit + ':' + RUNTIME + name))

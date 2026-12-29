@@ -33,6 +33,7 @@ def main():
              *sorted((renderer / 'display').glob('*.hpp'))]
     files += sorted((CORE / 'engine/vulkan/shaders').glob('blit*'))
     files += [RUNTIME / 'include/ps2/native_video.hpp', CORE / 'runtime/include/ps2/presentation_blit.hpp',
+              CORE / 'runtime/include/ps2/video_geometry.hpp', CORE / 'runtime/src/render/gpu/surface_programs.hpp',
               CORE / 'runtime/include/ps2/os.hpp',
               ROOT / 'native/at1_camera_projection.hpp', VULKAN / 'include/at1/vulkan.h',
               VULKAN / 'lib/at1_vulkan.dll', VULKAN / 'lib/libat1_vulkan.dll.a',

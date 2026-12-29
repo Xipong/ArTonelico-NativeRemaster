@@ -45,7 +45,7 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, Unit &u) {
         std::uint8_t *code = g_vu0_code;
         constexpr std::uint32_t size = 4096;
         const auto pages = vu::upload_program(code, size, cmd, data);
-        if (pages) vu::code_changed(pages);
+        if (pages) vu::code_changed_pages(pages);
         break;
     }
     default:

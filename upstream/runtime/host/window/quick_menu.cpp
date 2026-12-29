@@ -172,7 +172,7 @@ void show_notice() {
     card_error_reported=card_error;
     ps2::QuickNotice n;
     if (ps2::quick_notice(n)) {
-        g_notice_text = quickmenu::player_text(n.text, n.russian_text);
+        g_notice_text = quickmenu::player_text(n.text, n.localized_text);
         g_notice_until = SDL_GetTicks() + (n.kind == 0 ? 5000u : 6000u);
         // Fullscreen has no title bar, so also show a short nonmodal notice.
         if (n.show_on_picture()) {

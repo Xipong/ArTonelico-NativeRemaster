@@ -5,7 +5,7 @@
 #include "input_dispatcher.hpp"
 #include "ps2/system.hpp"
 #include "at1_input_prompts.hpp"
-#include "at1_input_lifecycle.hpp"
+#include "controller_button_state.hpp"
 #include <algorithm>
 #include <cctype>
 
@@ -217,19 +217,13 @@ inline prompts::Device family(SDL_GameControllerType t,bool labels=true) {
     default:return prompts::Device::unknown_pad;
     }
 }
-using PortGate = ::at1::input::PortGate;
+using host_input::PortGate;
+using host_input::neutral;
 // Only called under the authenticated, render-acknowledged menu lease. Keep
 // held inputs and original game repeat timing; do not inject OS repeat pulses.
 inline std::uint16_t menu_keyboard_buttons(desktop_input::ActionSnapshot actions) {
     actions.down=(actions.down.to_ulong()&~desktop_input::ActionSnapshot::dpad)|actions.menu_directions();
     return desktop_input::project_source_pad(actions);
-}
-inline bool neutral(std::uint16_t pressed, std::uint8_t lx, std::uint8_t ly,
-                    std::uint8_t rx, std::uint8_t ry) {
-    // Same ~8000 raw-axis neutral band as prompt hysteresis, not exact
-    // center: real sticks jitter and rarely rest at precisely 32768/256.
-    const auto centered=[](std::uint8_t v) { return v >= 97 && v <= 159; };
-    return !pressed && centered(lx) && centered(ly) && centered(rx) && centered(ry);
 }
 class Activity {
 public:

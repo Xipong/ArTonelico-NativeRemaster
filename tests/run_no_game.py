@@ -91,7 +91,10 @@ VULKAN = (
     "tests/rendering/textures/test_native_texture_cache.py",
 )
 if sys.platform.startswith("linux"):
-    RUNTIME += ("tests/ui/test_portable_guest_font.py",)
+    RUNTIME += ("tests/ui/test_portable_guest_font.py",
+                "tests/test_retail_workload_clock.py::OverlayTest",
+                "tests/runtime/test_ee_icache.py::test_ee_pending",
+                "tests/runtime/test_vu0_runtime.py")
 
 GROUPS = {"core": CORE, "runtime": RUNTIME, "vulkan": VULKAN}
 

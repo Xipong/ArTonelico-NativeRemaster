@@ -984,6 +984,7 @@ def sdl_host_fixture():
     routes = {
         'REVOKE': section('void revoke_gameplay_actions() {', 'at1_host_input::PortGate g_port_gate'),
         'DRAIN': source_function(window, 'void drain_native_actions() {'),
+        'DEQUEUE': section('#ifdef _WIN32', '        window_stage("handling a window event")', poll),
         'WINDOW': section('        if ((desktop_input::desktop_event(e)', '        if (e.type == SDL_QUIT)', poll),
         'ROUTE': section('        const bool menu_owned = system_controls_event(e)', '        if (e.type == SDL_CONTROLLERAXISMOTION)', poll),
     }

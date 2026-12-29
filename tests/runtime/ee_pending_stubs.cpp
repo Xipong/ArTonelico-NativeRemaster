@@ -1,10 +1,4 @@
-// Fixture boundaries only. EE kernel, INTC/DMAC registers, context save/restore,
-// interrupt-enable entrypoints, and syscall dispatcher are production sources.
-// The upstream handlers use kHandlerReturn; no guest instruction is fabricated.
+// Production dispatch now runs the registered callback that wakes the worker.
 #include "../fixtures/ee_device_boundaries.hpp"
 
-namespace ps2 {
-void dispatch(Cpu&, std::uint32_t, std::uint32_t) { std::abort(); }
-bool has_code(std::uint32_t) { return false; }
-namespace vu { void code_changed() {} }
-}
+namespace ps2::vu { void code_changed() {} }

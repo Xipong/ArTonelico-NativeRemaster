@@ -17,14 +17,14 @@ def ee_program(source, stubs, *extra):
         sources=(source, Path(__file__).with_name(stubs),
                  core / 'src/ee/hw.cpp', core / 'src/ee_interrupts.cpp', core / 'src/ee/kernel.cpp', src / 'system.cpp',
                  *(core / 'src' / name for name in extra), src / 'graphics_sync.cpp'),
-        includes=(runtime / 'runtime/include', 'native', runtime / 'engine/include', runtime / 'host', src),
+        includes=(runtime_core() / 'tests', runtime / 'runtime/include', 'native', runtime / 'engine/include', runtime / 'host', src),
         flags=('-O0', *SECTIONS, *flags, '-include', ROOT / 'tests/ee_pending_gcc.hpp'),
         link=('-Wl,--gc-sections',), timeout=180,
     )
 
 
 def test_ee_pending(tmp_path):
-    exe = ee_program(runtime_path() / 'tests/ei_pending.cpp', 'ee_pending_stubs.cpp').build(tmp_path / 'ee-pending')
+    exe = ee_program(runtime_path() / 'tests/ei_pending.cpp', 'ee_pending_stubs.cpp', 'dispatch.cpp').build(tmp_path / 'ee-pending')
     run_native(exe, timeout=60, drop_prefixes=('PS2_',), expect=('ei pending: 0 failed',))
 
 

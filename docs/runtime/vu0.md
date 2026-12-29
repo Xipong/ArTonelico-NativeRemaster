@@ -5,7 +5,7 @@ VU0 macro instructions in EE AOT already become native C++/SIMD helpers from
 replacing a whole algorithm is separate from changing its arithmetic backend.
 
 VU0 micro mode executes the current 4 KiB instruction memory directly.
-VIF0 uploads and VCALLMS share the [same execution path](../../upstream/runtime/runtime/src/vu_micro.cpp).
+VIF0 uploads and VCALLMS share the [same execution path](../../upstream/runtime/core/runtime/src/ee/vu0_micro.inl).
 The unit owns a separate 4 KiB data memory, flag and quotient timing, and
 branch delay state. An MPG upload marks changed 512-byte pages for hazard
 scanning. State restore invalidates the entire scan. Both operations also

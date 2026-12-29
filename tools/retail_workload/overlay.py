@@ -13,7 +13,7 @@ OWNERS = (*GPU_OWNERS, CMAKE, PRESENTATION)
 
 def observe_window(edit):
     # Observe the real limiter around the call, leaving its deadline intact.
-    edit(PRESENTATION, 'pace(post);', """pace(post, [](std::uint64_t target, std::uint64_t frequency) {
+    edit(PRESENTATION, 'frame.post(ps2::post_present, tracing);', """frame.post(ps2::post_present, tracing, [](std::uint64_t target, std::uint64_t frequency) {
             ::at1::workload_clock::LimiterWait measured_wait;
             host_window::wait_until(target, frequency);
         });""")
@@ -46,7 +46,10 @@ def install(tree, software):
 
     observe_gpu(edit, software)
     observe_window(edit)
-    sources[PRESENTATION] = '#include "../retail_workload_clock.hpp"\n' + sources[PRESENTATION]
+    # SDL must declare the platform intrinsics before the CPU feature macros
+    # from the observer's digest implementation.
+    host = '#include "window/presentation.inl"'
+    edit(PRESENTATION, host, host + '\n#include "../retail_workload_clock.hpp"')
     with (tree / HEADER).open('xb') as target:
         target.write(Path(__file__).with_name('clock.hpp').read_bytes())
     for path, content in sources.items():

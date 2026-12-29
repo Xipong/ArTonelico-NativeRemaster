@@ -1,8 +1,5 @@
 #include "session.hpp"
-#include "window/audio.hpp"
-#include "window/diagnostics.hpp"
-#include "window/save_shutdown.hpp"
-#include "controls.hpp"
+#include "window/presentation.inl"
 #include "../quickmenu.hpp"
 #include "ps2/system.hpp"
 #include "ps2/disc.hpp"
@@ -18,11 +15,7 @@
 #include <memory>
 #include <string>
 #include <thread>
-#include "window/pacing.hpp"
 #include "../window.hpp"
-#include "big_stack_thread.hpp"
-#include "presentation.hpp"
-#include "native_snapshot.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/at1_hitch_history.hpp"
 #include "ps2/crash.hpp"
@@ -30,7 +23,6 @@
 #include "../input_response_qpc.hpp"
 #include "../../runtime/src/render/gpu/gpu.hpp"
 #include "../../runtime/src/render/gpu/overlay.hpp"
-#include <SDL_syswm.h>
 #ifdef _WIN32
 #include <windows.h>
 #include "../wsl_code_prewarm.hpp"
@@ -45,58 +37,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 namespace host_window {
 
 bool g_gpu_present = false;
-host_presentation::GraphicsThread g_graphics;
 static std::atomic<bool> g_render_window_visible{false};
-bool attach_gpu() {
-
-    SDL_SysWMinfo info;
-    SDL_VERSION(&info.version);
-    if (!SDL_GetWindowWMInfo(g_window, &info)) {
-        std::fprintf(stderr, "[window] Vulkan attach refused: SDL WMInfo: %s\n", SDL_GetError());
-        return false;
-    }
-    ps2::WindowTarget target;
-    int w = 0, h = 0;
-    SDL_GetWindowSizeInPixels(g_window, &w, &h);
-    target.width = static_cast<std::uint32_t>(w);
-    target.height = static_cast<std::uint32_t>(h);
-    switch (info.subsystem) {
-#if defined(SDL_VIDEO_DRIVER_X11)
-    case SDL_SYSWM_X11:
-        target.kind = ps2::WindowTarget::X11;
-        target.display = info.info.x11.display;
-        target.window = static_cast<std::uint64_t>(info.info.x11.window);
-        break;
-#endif
-#if defined(SDL_VIDEO_DRIVER_WAYLAND)
-    case SDL_SYSWM_WAYLAND:
-        target.kind = ps2::WindowTarget::Wayland;
-        target.display = info.info.wl.display;
-        target.surface = info.info.wl.surface;
-        break;
-#endif
-#if defined(SDL_VIDEO_DRIVER_WINDOWS)
-    case SDL_SYSWM_WINDOWS:
-        target.kind = ps2::WindowTarget::Win32;
-        target.display = info.info.win.hinstance;
-        target.surface = info.info.win.window;
-        break;
-#endif
-    default:
-        std::fprintf(stderr, "[window] Vulkan attach refused: unsupported SDL subsystem=%d\n", int(info.subsystem));
-        return false;
-    }
-    // attach_window selects the native Vulkan adapter against this surface.
-    const bool attached = ps2::attach_window(target);
-    if (!attached) std::fprintf(stderr, "[window] Vulkan attach refused downstream: kind=%d drawable=%dx%d\n", int(target.kind), w, h);
-    return attached;
-}
-
-void window_pixels(int &w, int &h) {
-    w = h = 0;
-    SDL_GetWindowSizeInPixels(g_window, &w, &h);
-}
-
 // Only actual drawable visibility can suspend scheduling. Quick-save notices
 // are nonmodal paint, not a change to the running visual clock or scene demand.
 void publish_window_mode() {
@@ -162,22 +103,11 @@ void publish_overlay(const quickmenu::Picture *picture) {
         } else ps2::renderer::gpu::set_overlay(nullptr,0,0,0,0);
     });
 }
-// Diagnostic only: native CPU/GPU readback on the SDL/render owner. A failed
-// adapter/path is visible and never replaced with stale/zero-filled pixels.
-bool write_closing_native_snapshot() {
-    const std::string target = ps2::os::env("PS2_NATIVE_SNAPSHOT");
-    if (target.empty()) return true;
-    std::uint32_t width = 0, height = 0;
-    std::string error;
-    bool ok = false;
-    try {
-        ok = native_snapshot::capture(target, [](auto &pixels, auto &w, auto &h) {
-            return ps2::renderer::display(ps2::renderer::display_picture(), pixels, w, h);
-        }, error, width, height);
-    } catch (const std::exception &e) { error = e.what(); }
-    if (ok) std::fprintf(stderr, "[native-snapshot] wrote P6 %ux%u from the native selected picture: %s\n", width, height, target.c_str());
-    else std::fprintf(stderr, "[native-snapshot] ERROR: %s; target=%s\n", error.c_str(), target.c_str());
-    return ok;
+
+static bool write_closing_native_snapshot() {
+    return write_native_snapshot([](auto &pixels, auto &w, auto &h) {
+        return ps2::renderer::display(ps2::renderer::display_picture(), pixels, w, h);
+    }, "the native selected picture");
 }
 
 } // namespace host_window
@@ -219,22 +149,15 @@ int run_window(const std::function<int()> &emulate,
     constexpr void (*dispatch_sent_messages)()=nullptr;
 #endif
     ps2::renderer::gpu::start_presentation(ps2::wake_render_thread,dispatch_sent_messages);
-    // The host may receive a scene before its paced EE edge. Only its time
-    // mapping crosses threads; simulation waits are unchanged and render
-    // frequency never decides which EE tick may execute next.
     ps2::g_options.on_vblank = [] {
-        host_presentation::boundary.ee_vblank();
-        const auto source = ps2::frames_run();
-        const bool tracing = ps2::tail_trace::includes(source);
-        FrameTiming timing;
-        const TimedSourcePost post{source,ps2::g_options.pal,ps2::post_present,tracing || timing.logging,timing.begin,timing.end};
-        pace(post);
-        if (timing.logging) timing.paced();
+        WindowFrame frame;
+        const bool tracing = ps2::tail_trace::includes(frame.source);
+        frame.post(ps2::post_present, tracing);
         ps2::wake_render_thread();
         if (tracing)
-            ps2::tail_trace::event("ee-vblank",source,0,0,timing.begin,timing.end);
-        ps2::hitch_history::observe(ps2::hitch_history::Counter::ee,source);
-        if (timing.logging) timing.report(source);
+            ps2::tail_trace::event("ee-vblank", frame.source, 0, 0, frame.timing.begin, frame.timing.end);
+        ps2::hitch_history::observe(ps2::hitch_history::Counter::ee, frame.source);
+        frame.report();
     };
     report_presentation_settings(g_window, configured_present_fps(), 1);
     const bool trace_slow = ps2::os::env("AT1_HOST_PRESENT_TAIL") == "1";
@@ -243,20 +166,16 @@ int run_window(const std::function<int()> &emulate,
     std::unique_ptr<ps2::tail_trace::WindowPresentTrace> present_trace;
     if (trace_window) present_trace = std::make_unique<ps2::tail_trace::WindowPresentTrace>();
     ps2::start_render_thread(!drain_diagnostic_sources);
-    start_window_watchdog();
-    std::atomic<bool> done{false};
-    int result = 0;
     publish_window_mode();
     std::atomic<std::uint32_t> observed_picture{};
     host_presentation::SceneDemand demand;
     std::uint64_t peak_pending{},superseded{};
-    g_graphics.start(ps2::wake_render_thread,[] {
-        ps2::host::reserve_crash_stack();
+    start_graphics_owner([] {
         ps2::enter_render_thread();
 #if defined(_WIN32) && defined(PS2_PROFILE)
         register_at1_render_trace_target();
 #endif
-    },ps2::render_wake_ticket,[&](std::uint32_t observed_wake) {
+    }, [&](std::uint32_t observed_wake) {
         const auto prior_marker=trace_window || hitch_history ? ps2::picture_frame() : 0;
         const bool trace_prior=trace_window && ps2::tail_trace::includes(prior_marker);
         const auto t0=g_waits.mark();
@@ -318,54 +237,25 @@ int run_window(const std::function<int()> &emulate,
         if (g_waits.on) g_waits.graphics_pass(t0, t1, idle);
         if (trace_window || hitch_history) observed_picture.store(marker,std::memory_order_relaxed);
     });
-    ps2::host::BigStackThread emulation([&] {
-        result = emulate();
-        if (want_native_snapshot) ps2::post_present();
-        ps2::publish_render_work();
-        done.store(true);
-        ps2::wake_render_thread();
-    });
     std::unique_ptr<ps2::tail_trace::WindowPresentTrace> input_trace;
     if (trace_window)input_trace=std::make_unique<ps2::tail_trace::WindowPresentTrace>();
-    while (!done.load(std::memory_order_acquire)) try {
+    int result = run_sdl_loop(emulate, want_native_snapshot, ps2::publish_render_work, [&] {
         const auto prior_marker=observed_picture.load(std::memory_order_relaxed);
         const bool trace_prior=trace_window && ps2::tail_trace::includes(prior_marker);
         const auto observed_wake=trace_window || hitch_history ? ps2::render_wake_ticket() : 0;
         const auto poll_begin = trace_slow || trace_prior ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
-        {
-            const ps2::hitch_history::Scope activity("window-poll", "window", prior_marker, observed_wake, 0,
-                                                     std::chrono::milliseconds(1));
-            sync_present_mode(ps2::window_present_mode());
-            if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: the window's own event handling
-                const auto p0 = WaitLog::Clock::now();
-                poll();
-                const double p_ms = WaitLog::ms(p0);
-                if (p_ms > ps2::hitch::threshold_ms() / 3) std::fprintf(stderr, "[hitch] window event polling took %.1f ms (around frame %llu)\n", p_ms, static_cast<unsigned long long>(ps2::frames_run()));
-            } else {
-                poll();
-            }
-        }
+        const PollSample sample{prior_marker, observed_wake};
+        sync_present_mode(ps2::window_present_mode());
+        poll_window(sample);
         const auto end=trace_slow || trace_prior ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
         if (poll_begin!=WaitLog::Clock::time_point{} && end-poll_begin>=std::chrono::milliseconds(trace_prior ? 1 : 3))
             input_trace->record("window-poll",prior_marker,observed_wake,ps2::render_wake_ticket(),poll_begin,end);
-        // Keep the same 4ms input-service cadence. An arriving SDL event wakes
-        // the owner immediately and remains in the queue for the regular poll.
-        if (!done.load(std::memory_order_acquire)) {
-            window_stage("waiting for SDL events");
-            // SDL may pump native messages inside the wait. Record prolonged
-            // waits separately from time spent delivering dequeued events.
-            const ps2::hitch_history::Scope wait("sdl-event-wait","window",prior_marker,4,0,
-                                                 std::chrono::milliseconds(8));
-            SDL_WaitEventTimeout(nullptr,4);
-        }
-    } catch (...) {
-        std::terminate();
-    }
+        return sample;
+    });
     g_graphics.stop();
     std::fprintf(stderr,"[scene-demand] peak_pending=%llu unshown_sources=%llu\n",
         static_cast<unsigned long long>(peak_pending),static_cast<unsigned long long>(superseded));
     ps2::enter_render_thread(); // Quiescent graphics ownership returns to SDL for final readback and teardown.
-    emulation.join();
     // The EE may finish before the render owner consumes its last source.
     // Drain queued sources for the audit/captures without fabricating a
     // source or waiting for a frame that the game did not produce.
@@ -398,15 +288,14 @@ int run_window(const std::function<int()> &emulate,
             "File writer did not finish. Pending quick saves/reports may be incomplete.",
             "Запись файлов не завершилась. Последние быстрые сохранения или отчёты могут быть неполными.").data(),
     };
-    if (!finish_save_files(g_window, save_text)) result = 2;
-    finish_audio();
+    finish_window(result, save_text, []([[maybe_unused]] int status) {
 #if defined(_WIN32)
-    if (result == 0) ps2::renderer::gpu::save_vulkan_pipeline_cache();
+        if (status == 0) ps2::renderer::gpu::save_vulkan_pipeline_cache();
 #endif
-    report_presentation_statistics();
-    ps2::renderer::gpu::shutdown();
-    release_window_cursor();
-    if (!key_card_open()) SDL_Quit();  // a key card still open is on a thread inside SDL: the program ends without taking SDL down under it
+    }, [] {
+        ps2::renderer::gpu::shutdown();
+        release_window_cursor();
+    });
     ps2::tail_trace::finish_events(stderr);
     if (present_trace) present_trace->finish(stderr);
     if (input_trace) input_trace->finish(stderr);
@@ -418,9 +307,7 @@ int run_window(const std::function<int()> &emulate,
     if (at1_input_response::enabled() && QueryPerformanceFrequency(&input_frequency))
         at1_input_response::journal().dump(GetCurrentProcessId(),input_frequency.QuadPart);
 #endif
-    if (ps2::g_options.on_exit) ps2::g_options.on_exit();  // the host's log copy hands over the last lines before the process ends
-    g_frame_log.finish();  // _Exit bypasses the guard in threaded player builds.
-    std::fflush(nullptr);
+    finish_window_logs();
 #if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
     port::complete_embedded_window(result);
 #endif

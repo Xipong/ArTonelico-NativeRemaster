@@ -1,4 +1,4 @@
-#include "session.hpp"
+#include "window/session.hpp"
 #include "window/audio.hpp"
 #include "window/input_diagnostics.hpp"
 #include "controls_internal.hpp"
@@ -9,7 +9,9 @@
 #include <cstdlib>
 #include <string>
 #include "keyboard_policy.hpp"
-#include "window/game_controller.hpp"
+#include "at1_native_controller.hpp"
+#include <optional>
+#include "window/controller_ports.hpp"
 #include "window/pad_script.hpp"
 #include "../input_response_qpc.hpp"
 #include "window/audio_state.hpp"
@@ -47,55 +49,32 @@ SDL_GameController *g_pads[2] = {};
 bool g_pad_log = false;
 std::uint8_t axis(SDL_GameController *pad, SDL_GameControllerAxis a) {
     const int v = SDL_GameControllerGetAxis(pad, a);
-    return static_cast<std::uint8_t>(std::clamp((v + 32768) >> 8, 0, 255));
+    return host_input::raw_axis(v);
 }
 
 void rumble(int port) {
     update_rumble(g_pads[port], port, true, g_pad_log);
 }
 
-// a new controller takes the first free port, the second one plugs in player 2
 void open_pad(int device) {
-    const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(device);
-    for (SDL_GameController *pad : g_pads)
-        if (pad && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) == id) return;
-    for (int port = 0; port < 2; ++port)
-        if (!g_pads[port]) {
-            g_pads[port] = SDL_GameControllerOpen(device);
-            g_connection_gate[port].suspend();
-            g_pad_buttons[port].reset();
-            g_pad_triggers[port]=0;
-            if (g_pads[port]) std::fprintf(stderr, "[pad] %s (%s) in port %d\n", or_unknown(SDL_GameControllerName(g_pads[port])), pad_kind(g_pads[port]), port + 1);
-            else std::fprintf(stderr, "[pad] cannot open controller %d: %s\n", device, SDL_GetError());
-            return;
-        }
-    std::fprintf(stderr, "[pad] %s is waiting: both ports have a controller\n", or_unknown(SDL_GameControllerNameForIndex(device)));
-}
-
-// A controller that arrived with both ports occupied won't emit a second
-// ADDED event when a slot frees up. Recheck attached devices, without moving
-// a controller that already owns a port.
-void open_available_pads() {
-    for (int device=0; device<SDL_NumJoysticks() && (!g_pads[0] || !g_pads[1]); ++device)
-        if (SDL_IsGameController(device)) open_pad(device);
-}
-
-bool close_pad(SDL_JoystickID id) {
-    for (int port = 0; port < 2; ++port) {
-        SDL_GameController *&pad = g_pads[port];
-        if (!pad || SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) != id) continue;
-        std::fprintf(stderr, "[pad] %s unplugged from port %d\n", or_unknown(SDL_GameControllerName(pad)), port + 1);
-        SDL_GameControllerClose(pad);
-        pad = nullptr;
+    host_input::open_controller(g_pads, device, [](int port) {
         g_connection_gate[port].suspend();
         g_pad_buttons[port].reset();
-        g_pad_triggers[port]=0;
-        g_input_dispatcher.revoke(at1::input::Source::controller,unsigned(port));
-        ps2::revoke_native_input(at1::input::Source::controller,port);
+        g_pad_triggers[port] = 0;
+    });
+}
+
+void open_available_pads() { host_input::open_available(g_pads, open_pad); }
+
+bool close_pad(SDL_JoystickID id) {
+    return host_input::close_controller(g_pads, id, g_pad_log, [](int port) {
+        g_connection_gate[port].suspend();
+        g_pad_buttons[port].reset();
+        g_pad_triggers[port] = 0;
+        g_input_dispatcher.revoke(at1::input::Source::controller, unsigned(port));
+        ps2::revoke_native_input(at1::input::Source::controller, port);
         if (port == 0) g_input_activity.disconnected();
-        return true;
-    }
-    return false;
+    });
 }
 
 void controller_button_event(const SDL_Event &event, bool allowed) {
@@ -104,21 +83,19 @@ void controller_button_event(const SDL_Event &event, bool allowed) {
         (event.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERLEFT || event.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
     if(!button && !trigger)return;
     const auto id=button?event.cbutton.which:event.caxis.which;
-    for (int port = 0; port < 2; ++port) {
-        if (!g_pads[port] || SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[port])) != id) continue;
-        allowed=allowed && !g_connection_gate[port].blocked();
-        if(button) {
-            const auto mask=at1_host_input::pad_mask(SDL_GameControllerButton(event.cbutton.button));
-            g_pad_buttons[port].event(mask,event.type==SDL_CONTROLLERBUTTONDOWN,allowed && !g_port_gate[port].blocked());
-        } else {
-            const auto mask=event.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERLEFT?kL2:kR2;
-            if(event.caxis.value>2000)g_pad_triggers[port]|=mask;else g_pad_triggers[port]&=~mask;
-        }
-        const auto held=g_pad_buttons[port].held();
-        if(allowed && !g_port_gate[port].blocked())
-            g_input_dispatcher.controller(unsigned(port), std::uint16_t(held | g_pad_triggers[port]), event.common.timestamp);
-        return;
+    const int port = host_input::find_port(g_pads, id);
+    if (port < 0) return;
+    allowed=allowed && !g_connection_gate[port].blocked();
+    if(button) {
+        const auto mask=at1_host_input::pad_mask(SDL_GameControllerButton(event.cbutton.button));
+        g_pad_buttons[port].event(mask,event.type==SDL_CONTROLLERBUTTONDOWN,allowed && !g_port_gate[port].blocked());
+    } else {
+        const auto mask=event.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERLEFT?kL2:kR2;
+        if(event.caxis.value>host_input::trigger_threshold)g_pad_triggers[port]|=mask;else g_pad_triggers[port]&=~mask;
     }
+    const auto held=g_pad_buttons[port].held();
+    if(allowed && !g_port_gate[port].blocked())
+        g_input_dispatcher.controller(unsigned(port), std::uint16_t(held | g_pad_triggers[port]), event.common.timestamp);
 }
 
 static host_input::PadScript g_script;
@@ -154,87 +131,41 @@ void poll_port(int port) {
         ps2::set_pad_connected(port, plugged[port]);
     }
     const bool game_allowed = g_controls_capture<0 && (g_desktop.focused() || scripted_pads());
-    std::uint16_t pressed = 0, controller_buttons = 0;
-    std::uint8_t l2 = 0xFF, r2 = 0xFF;
-    std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
+    ps2::at1_native_controller::Sample sample;
+    auto &[rx, ry, lx, ly] = sample.axes;
+    auto &pressed = sample.buttons;
     if (port == 0) read_keyboard(pressed, lx, ly, rx, ry);
-    const bool pad_ready = [&] {
-        if(!pad)return false;
-        if(!g_connection_gate[port].blocked())return true;
-        bool released=true;
-        for(int b=SDL_CONTROLLER_BUTTON_A;b<=SDL_CONTROLLER_BUTTON_DPAD_RIGHT;++b)
-            released=released && !SDL_GameControllerGetButton(pad,SDL_GameControllerButton(b));
-        released=released && SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_TRIGGERLEFT)<=2000 &&
-            SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)<=2000 &&
-            at1_host_input::neutral(0,axis(pad,SDL_CONTROLLER_AXIS_LEFTX),axis(pad,SDL_CONTROLLER_AXIS_LEFTY),
-                axis(pad,SDL_CONTROLLER_AXIS_RIGHTX),axis(pad,SDL_CONTROLLER_AXIS_RIGHTY));
-        // Reconcile even missing release events before accepting the new owner.
-        g_pad_buttons[port].reset();g_pad_triggers[port]=0;
-        return g_connection_gate[port].deliver(true,released);
-    }();
-    if (pad_ready) {
-        std::uint16_t physical_buttons = 0;
-        for (int b = SDL_CONTROLLER_BUTTON_A; b <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT; ++b)
-            if (SDL_GameControllerGetButton(pad, SDL_GameControllerButton(b)))
-                physical_buttons |= at1_host_input::pad_mask(SDL_GameControllerButton(b));
-        // Keep raw held buttons in the release-gate check as well: a blocked
-        // button must not appear neutral just because its pulse was suppressed.
-        pressed |= physical_buttons | g_pad_buttons[port].sample(physical_buttons, ps2::frames_run(),
-            game_allowed && !g_port_gate[port].blocked());
-        controller_buttons = physical_buttons;
-        const auto trigger = [&](SDL_GameControllerAxis a, std::uint16_t bit, std::uint8_t &pressure) {
-            const int v = SDL_GameControllerGetAxis(pad, a);
-            if (v <= 2000) return;
-            controller_buttons |= bit;
-            if (pressed & bit) return;
-            pressed |= bit;
-            pressure = static_cast<std::uint8_t>(std::max(1, v * 255 / 32767));
-        };
-        trigger(SDL_CONTROLLER_AXIS_TRIGGERLEFT, kL2, l2);
-        trigger(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, kR2, r2);
-        if (lx == 0x80) lx = axis(pad, SDL_CONTROLLER_AXIS_LEFTX);
-        if (ly == 0x80) ly = axis(pad, SDL_CONTROLLER_AXIS_LEFTY);
-        if (rx == 0x80) rx = axis(pad, SDL_CONTROLLER_AXIS_RIGHTX);
-        if (ry == 0x80) ry = axis(pad, SDL_CONTROLLER_AXIS_RIGHTY);
-    }
+    const auto controller = host_input::sample_controller(
+        pad, g_connection_gate[port], g_pad_buttons[port], game_allowed && !g_port_gate[port].blocked(),
+        ps2::frames_run(), at1_host_input::pad_mask, axis,
+        [](int value, std::uint16_t) { return host_input::linear_pressure(value); },
+        sample, {kL2, sample.l2}, {kR2, sample.r2});
+    if (!controller.ready) g_pad_triggers[port] = 0;
     // Real devices do not control the game behind another application. The
     // explicit scripted-controller test retains its documented background mode.
     if (!g_port_gate[port].deliver(game_allowed, at1_host_input::neutral(pressed, lx, ly, rx, ry))) {
         // The neutral event can be lost while unfocused or owned by Controls.
         // Re-arm stick hints only once a physical poll has released the gate.
         if (port == 0 && !g_port_gate[0].blocked()) g_input_activity.rearm_motion();
-        pressed = 0;
-        lx = ly = rx = ry = 0x80;
-        l2 = r2 = 0xFF;
+        sample = {};
     } else {
         rumble(port);  // while the game waits its rumble is not sent again, so it stops after 200 ms
     }
-    static std::uint64_t last[2] = {~0ull, ~0ull};
-    const std::uint64_t state = pressed | (static_cast<std::uint64_t>(rx) << 16) | (static_cast<std::uint64_t>(ry) << 24) | (static_cast<std::uint64_t>(lx) << 32) |
-                                (static_cast<std::uint64_t>(ly) << 40) | (static_cast<std::uint64_t>(l2) << 48) | (static_cast<std::uint64_t>(r2) << 56);
     // Reconcile missed device events through the same
     // action producer. Keyboard and pointer own separate contributions.
     const bool admitted=game_allowed && !g_port_gate[port].blocked();
-    if(pad_ready && admitted) {
-        g_pad_triggers[port]=controller_buttons&(kL2|kR2);
-        g_input_dispatcher.controller(unsigned(port),controller_buttons,SDL_GetTicks());
+    if(controller.ready && admitted) {
+        g_pad_triggers[port]=controller.buttons&(kL2|kR2);
+        g_input_dispatcher.controller(unsigned(port),controller.buttons,SDL_GetTicks());
     } else {
         g_input_dispatcher.revoke(at1::input::Source::controller,unsigned(port),SDL_GetTicks());
     }
-    if (state == last[port]) return;
-    last[port] = state;
-    if (g_pad_log) {
-        static const char *const kNames[16] = {"select", "l3", "r3", "start", "up", "right", "down", "left",
-                                               "l2", "r2", "l1", "r1", "triangle", "circle", "cross", "square"};
-        std::string names;
-        for (int i = 0; i < 16; ++i)
-            if (pressed & (1u << i)) names += std::string(" ") + kNames[i];
-        std::fprintf(stderr, "[pad] frame %llu port %d buttons %04X%s, left stick %u %u, right stick %u %u, l2 %u r2 %u\n",
-                     static_cast<unsigned long long>(ps2::frames_run()), port + 1, pressed, names.empty() ? " none" : names.c_str(), lx, ly, rx, ry,
-                     pressed & kL2 ? l2 : 0, pressed & kR2 ? r2 : 0);
-    }
-    ps2::set_pad_pressure(8, l2, port);
-    ps2::set_pad_pressure(9, r2, port);
+    static std::optional<ps2::at1_native_controller::Sample> last[2];
+    if (sample == last[port]) return;
+    last[port] = sample;
+    if (g_pad_log) host_input::log_pad(port, sample);
+    ps2::set_pad_pressure(8, sample.l2, port);
+    ps2::set_pad_pressure(9, sample.r2, port);
     // Button edges are delivered by drain_native_actions(), never overwritten
     // by this later aggregate snapshot.
     ps2::set_pad_axis(0, rx, port);
@@ -243,19 +174,15 @@ void poll_port(int port) {
     ps2::set_pad_axis(3, ly, port);
 }
 
-#ifdef _WIN32
-// One SDL event is handled through the last synchronous dispatch in this loop.
-std::uint64_t input_qa_event{};
-#endif
 void drain_native_actions() {
     static const at1_host_input::InputDispatcher::Sinks sinks{
         [](const desktop_input::PointerDispatch &command) {
             const bool accepted=!ps2::native_input_replaying() &&
                 desktop_input::pointer_bridge().submit(command,ps2::frames_run());
 #ifdef _WIN32
-            if (input_qa_event && command.command.action==desktop_input::PointerAction::activate) {
+            if (at1_input_response::event_tick && command.command.action==desktop_input::PointerAction::activate) {
                 const auto &c=command.command;
-                at1_input_response::add(at1_input_response::dispatch,{input_qa_event,c.frame,c.presented_frame,
+                at1_input_response::add(at1_input_response::dispatch,{at1_input_response::event_tick,c.frame,c.presented_frame,
                     c.generation,std::uint32_t(c.x),std::uint32_t(c.y),unsigned(accepted),c.visual_camera.source_sample});
             }
 #endif
@@ -308,9 +235,9 @@ void poll() {
             log_window_audio_event(e.window);
         }
 #ifdef _WIN32
-        struct ResetInputQaEvent { ~ResetInputQaEvent() {input_qa_event=0;} } reset_input_qa_event;
+        struct ResetInputQaEvent { ~ResetInputQaEvent() {at1_input_response::event_tick=0;} } reset_scope;
         if (input_dequeue && at1_input_response::includes(input_frame)) {
-            input_qa_event=input_dequeue;
+            at1_input_response::event_tick=input_dequeue;
             at1_input_response::add(at1_input_response::mouse,{input_dequeue,input_frame,e.button.timestamp,
                 std::uint32_t(e.button.x),std::uint32_t(e.button.y),unsigned(g_desktop.focused()),
                 e.button.windowID,e.button.which});
@@ -367,11 +294,7 @@ void poll() {
         }
 
         if (e.type == SDL_AUDIODEVICEADDED || e.type == SDL_AUDIODEVICEREMOVED) audio_device_event(e.adevice);
-        if (e.type == SDL_CONTROLLERDEVICEADDED) open_pad(e.cdevice.which);
-        if (e.type == SDL_CONTROLLERDEVICEREMOVED && close_pad(e.cdevice.which)) open_available_pads();
-        if (e.type == SDL_JOYDEVICEADDED && !SDL_IsGameController(e.jdevice.which))
-            std::fprintf(stderr, "[pad] %s is not used: SDL knows no button layout for it (docs/sound-pad.md: gamecontrollerdb.txt)\n",
-                         or_unknown(SDL_JoystickNameForIndex(e.jdevice.which)));
+        host_input::device_event(e, open_pad, close_pad, open_available_pads);
     }
     if(g_controls_capture>=0&&g_controls_wait_release) {
         int count=0;const auto *keys=SDL_GetKeyboardState(&count);

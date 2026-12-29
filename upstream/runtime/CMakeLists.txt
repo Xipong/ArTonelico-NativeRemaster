@@ -159,12 +159,13 @@ endfunction()
 # the IOP thread manager tested through a synthetic module, no game needed: ninja ps2thbasetest
 at1_runtime_test(ps2thbasetest tests/iop_thbase.cpp)
 # the emulation thread's big stack (host/big_stack_thread.hpp), no game and no runtime needed: ninja ps2bigstacktest
-add_executable(ps2bigstacktest EXCLUDE_FROM_ALL tests/big_stack.cpp)
+add_executable(ps2bigstacktest EXCLUDE_FROM_ALL "${PS2_RUNTIME_ROOT}/tests/big_stack.cpp")
 target_link_libraries(ps2bigstacktest PRIVATE pthread)
 # the memory card file and save state writes, no game needed: ninja ps2savetest
 # Test-local os.cpp satisfies these symbols before the production static library is searched.
 at1_runtime_test(ps2savetest tests/save_files.cpp "${PS2_RUNTIME_ROOT}/runtime/src/os.cpp")
 target_compile_definitions(ps2savetest PRIVATE PS2_SAVE_FILES_TEST=1)
+target_include_directories(ps2savetest PRIVATE "${PS2_RUNTIME_ROOT}/tests")
 
 include(engine/vulkan.cmake)
 include("${PS2_RUNTIME_ROOT}/engine/vulkan.cmake")
@@ -231,6 +232,7 @@ add_executable(ps2vu0inlinetest EXCLUDE_FROM_ALL "${PS2_RUNTIME_ROOT}/tests/vu0_
 target_include_directories(ps2vu0inlinetest PRIVATE runtime/include "${PS2_RUNTIME_ROOT}/recomp")
 # VU control-flow, E-bit return, and ILW/branch-register timing regression fixture: ninja ps2vuregtest
 at1_runtime_test(ps2vuregtest tests/test_vu_regression.cpp)
+target_include_directories(ps2vuregtest PRIVATE "${PS2_RUNTIME_ROOT}/tests")
 # the native message ring between two threads (wrap, full ring, held batches, sleeps and wake-ups), no game needed: ninja ps2queuestresstest
 at1_runtime_test(ps2queuestresstest tests/render_queue_stress.cpp)
 # Windows crash reporting can re-enter while the original exception is being described: ninja ps2windowscrashreporttest
@@ -261,6 +263,7 @@ add_executable(ps2icachetest EXCLUDE_FROM_ALL "${PS2_RUNTIME_ROOT}/tests/ee_icac
 target_link_libraries(ps2icachetest PRIVATE ps2runtime)
 # Pending interrupts are observed at EI/MTC0 Status and syscall return.
 at1_runtime_test(ps2eipendingtest tests/ei_pending.cpp)
+target_include_directories(ps2eipendingtest PRIVATE "${PS2_RUNTIME_ROOT}/tests")
 # Upstream 82b8f2f8: consumed ADMA progress and SPU2 noise (no game data).
 at1_runtime_test(ps2admaprogresstest tests/adma_progress.cpp)
 # an IOP sceSifSetDma with SIF_DMA_INT_O raises the EE's SIF0 interrupt, channel 5 (public report 71, no game needed): ninja ps2sifdmatest
@@ -276,7 +279,7 @@ at1_runtime_test(ps2iomandrvtest "${PS2_RUNTIME_ROOT}/tests/ioman_drivers.cpp")
 # an UNPACK with CL 0 (or before any STCYCL) takes its data and the stream stays in step, no game needed: ninja ps2viftest
 at1_runtime_test(ps2viftest tests/vif_cycle.cpp)
 # every UNPACK form under every STMOD, mask and write cycle equals the lane-by-lane rules, no game needed: ninja ps2vifunpacktest
-at1_runtime_test(ps2vifunpacktest tests/vif_unpack_modes.cpp)
+at1_runtime_test(ps2vifunpacktest "${PS2_RUNTIME_ROOT}/tests/vif_unpack_modes.cpp")
 if(PS2_GENERATED)
     file(GLOB PS2_UNITS CONFIGURE_DEPENDS "${PS2_GENERATED}/*.cpp")
     # Reuse only an exact leading sequence of includes. Pulling an adapter

@@ -22,12 +22,6 @@ std::uint8_t *vu1_memory(std::uint32_t) {
     throw std::runtime_error("Native scene received a retired VU1 memory access");
 }
 void invalidate_vu_code(unsigned) { vu::code_changed(); }
-
-template <class T>
-void mirror_store(std::uint32_t at, const T &value) {
-    note_ram_write(at, sizeof value);
-    std::memcpy(g_ram + at, &value, sizeof value);
-}
 } // namespace
 } // namespace ps2
 

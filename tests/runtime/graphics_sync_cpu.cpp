@@ -44,7 +44,7 @@ void wake_idle() {}
 }
 namespace vu {
 void code_changed() {}
-void code_changed(unsigned) { unexpected(); }
+void code_changed_pages(unsigned) { unexpected(); }
 unsigned tpc() { unexpected(); }
 void run(unsigned) { unexpected(); }
 }

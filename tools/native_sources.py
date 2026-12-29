@@ -86,13 +86,17 @@ HD_RUNTIME = (
         'display/state.hpp')),
     *('core/runtime/src/render/gpu/' + name for name in (
         'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp',
-        'pcsx2_replacement_key.hpp', 'replacement_stream.hpp')),
+        'pcsx2_replacement_key.hpp', 'replacement_stream.hpp',
+        'replacement_name.hpp', 'replacement_worker.hpp')),
     'core/runtime/src/render/at1_asset_input.hpp',
     *('core/engine/vulkan/shaders/' + name for name in (
         'raster_sampling.glsl', 'decoded_texture.glsl', 'indexed_sprite_cell.glsl', 'texture_address.glsl')),
 )
 HD_NATIVE_SOURCES = tuple(RUNTIME_PREFIX + name for name in HD_RUNTIME)
 RUNTIME_MODULES = (*HD_RUNTIME, 'core/runtime/include/ps2/crc32.hpp',
+                    'core/runtime/include/ps2/video_geometry.hpp',
+                    'core/runtime/src/render/gpu/surface_resize.hpp',
+                    'core/runtime/src/render/gpu/surface_programs.hpp', 'core/runtime/include/ps2/scripted_input.hpp',
                     'runtime/include/at1_authored_hud.hpp', 'runtime/include/at1_battle_hud.hpp',
                     'runtime/include/at1_caption_geometry.hpp', 'runtime/include/at1_encounter_gauge.hpp',
                     'runtime/include/at1_encounter_hud.hpp', 'runtime/include/at1_encounter_hud_assets.hpp')
@@ -148,7 +152,12 @@ IOP_KERNEL_SOURCES = (
     'core/runtime/src/iop/iop.hpp', 'core/runtime/src/iop/kernel_events.hpp',
     'runtime/src/iop/kernel_profile.hpp',
 )
+INSTALLED_DISC_SOURCES = (
+    'core/runtime/include/ps2/disc_access.hpp', 'core/runtime/include/ps2/installed_disc.hpp',
+    'core/runtime/src/disc/installed.inl', 'core/runtime/src/disc/transfer.hpp',
+)
 DISC_READ_RUNTIME_ADAPTERS = (
+    *INSTALLED_DISC_SOURCES,
     'runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp', 'runtime/src/disc.cpp',
     'runtime/src/iop/cdvd.cpp', 'runtime/src/iop/cdvdfsv.cpp', 'runtime/src/iop/io.hpp',
     *IOP_KERNEL_SOURCES, 'runtime/include/ps2/state.hpp',
@@ -160,7 +169,7 @@ DISC_READ_RUNTIME_ADAPTERS = (
     'core/runtime/include/ps2/iop_event_queue.hpp', 'core/runtime/include/ps2/state_stream.hpp',
 )
 
-AUDIO_RUNTIME_ADAPTERS = ('runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp', 'runtime/include/ps2/native_lossless_game.hpp',
+AUDIO_RUNTIME_ADAPTERS = (*INSTALLED_DISC_SOURCES, 'runtime/include/ps2/disc.hpp', 'runtime/include/ps2/native_file.hpp', 'runtime/include/ps2/native_lossless_game.hpp',
                           'runtime/src/iop/at1_mono_audio.cpp', 'runtime/src/iop/native_adx.cpp',
                           'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_lossless_game.cpp',
                           'runtime/include/at1_sequence_source.hpp', 'core/runtime/src/iop/voice_dsp.hpp',
@@ -212,7 +221,6 @@ HOST_SUPPORT_HEADERS = (
     'at1_resource_selection.hpp',
     'at1_font_profiles.hpp',
     'at1_input_events.hpp',
-    'at1_input_lifecycle.hpp',
     'at1_utf8.hpp',
     'at1_battle_text.hpp',
     'at1_battle_numbers.hpp',

@@ -1,6 +1,7 @@
 // Included by test_battle_desktop_pointer.py after the original AOT battle slice.
 // Only SDL's input queue, game routing and battle consumer are under test here;
 // this window cannot receive physical input and nothing is rendered to it.
+#include "input_response_qpc.hpp"
 #include "controller_button_state.hpp"
 #include "at1_settings_types.hpp"
 namespace ps2 {
@@ -35,6 +36,7 @@ void bind_sdl_battle(SDL_Window *window) {
 void poll_sdl_battle() {
     SDL_Event e{};
     while (SDL_PollEvent(&e)) {
+/* DEQUEUE */
 /* WINDOW */
 /* ROUTE */
         drain_native_actions();

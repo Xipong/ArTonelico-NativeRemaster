@@ -75,58 +75,7 @@ At1VkDescriptorSet make_blit_group(At1VkTexture texture) {
 const SurfacePrograms *g_programs{};
 static std::vector<std::unique_ptr<SurfacePrograms>> programs;
 
-SurfacePrograms::~SurfacePrograms() {
-    for(auto handle:{blit,native_size,area,double_area,window,overlay,field_marker})
-        if(handle)at1VkRenderPipelineRelease(handle);
-}
-
-struct SurfaceShader {
-    At1VkShaderModule module{};
-    At1VkPipelineLayout layout{};
-};
-
 static SurfaceShader g_blit_shader,g_window_shader,g_overlay_shader;
-
-struct SurfaceFragment {
-    const char *entry;
-    At1VkRenderPipeline SurfacePrograms::*slot;
-    const char *vertex="vs";
-    bool unorm_only{};
-};
-
-bool create_surface_programs(SurfaceShader &shader,At1VkShaderProgram program_id,At1VkDescriptorSetLayout bindings,
-        SurfacePrograms &program,std::initializer_list<SurfaceFragment> fragments,bool blending) {
-    if(!shader.module) {
-        shader.module=at1VkLoadShaderProgram(g_device,program_id);
-        if(!shader.module)return false;
-    }
-    if(!shader.layout) {
-        auto descriptor=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-        descriptor.descriptorSetLayoutCount=1;descriptor.descriptorSetLayouts=&bindings;
-        shader.layout=at1VkDeviceCreatePipelineLayout(g_device,&descriptor);
-        if(!shader.layout)return false;
-    }
-    auto blend=AT1_VK_BLEND_STATE_INIT;
-    blend.color.operation=blend.alpha.operation=At1VkBlendOperation_Add;
-    blend.color.srcFactor=At1VkBlendFactor_SrcAlpha;blend.color.dstFactor=At1VkBlendFactor_OneMinusSrcAlpha;
-    blend.alpha.srcFactor=At1VkBlendFactor_One;blend.alpha.dstFactor=At1VkBlendFactor_OneMinusSrcAlpha;
-    auto color=AT1_VK_COLOR_TARGET_STATE_INIT;color.blend=blending ? &blend : nullptr;
-    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
-    fragment.module=shader.module;fragment.targetCount=1;fragment.targets=&color;
-    auto descriptor=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    descriptor.layout=shader.layout;descriptor.vertex.module=shader.module;
-    descriptor.fragment=&fragment;
-    color.format=program.format;
-    for(const auto &[entry,slot,vertex,unorm_only]:fragments) {
-        if(unorm_only && program.format!=At1VkTextureFormat_BGRA8Unorm &&
-           program.format!=At1VkTextureFormat_RGBA8Unorm)continue;
-        descriptor.vertex.entryPoint=view(vertex);
-        fragment.entryPoint=view(entry);
-        program.*slot=at1VkDeviceCreateRenderPipeline(g_device,&descriptor);
-        if(!(program.*slot))return false;
-    }
-    return true;
-}
 
 } // namespace ps2::renderer::gpu::detail
 
@@ -134,39 +83,16 @@ namespace ps2::renderer::gpu {
 
 using namespace detail;
 
-// Matches the public player-settings ordinal. Only Auto negotiates a mode.
-
-inline constexpr std::array kWindowPresentModes{At1VkPresentMode_Undefined, At1VkPresentMode_Fifo,
-    At1VkPresentMode_Mailbox, At1VkPresentMode_Immediate, At1VkPresentMode_FifoRelaxed};
-
-std::span<const At1VkPresentMode> surface_modes() {
-    return {g_surface_caps.presentModes,g_surface_caps.presentModeCount};
-}
-
-At1VkPresentMode choose_surface_mode(int request) {
-    const auto modes=surface_modes();
-    const auto offered = [&](At1VkPresentMode mode) {
-        return std::ranges::find(modes, mode) != modes.end();
-    };
-    if (request<0 || request>=int(kWindowPresentModes.size())) return At1VkPresentMode_Undefined;
-    if (request) return offered(kWindowPresentModes[request]) ? kWindowPresentModes[request] : At1VkPresentMode_Undefined;
-    // Default never opts into tearing. Immediate and relaxed FIFO remain
-    // explicit requests, not a fallback or evidence of physical VRR.
-    for (const auto mode:{At1VkPresentMode_Mailbox,At1VkPresentMode_Fifo})
-        if (offered(mode)) return mode;
-    return At1VkPresentMode_Undefined;
-}
-
 // Initial attach and replacement negotiate against the new capabilities.
 // Live Apply is intentionally stricter: an unavailable explicit mode fails.
 bool adopt_surface(const At1VkSurfaceCapabilities &caps,int request,const char *startup_mode=nullptr) {
     g_surface_caps=caps;
-    g_present_mode=choose_surface_mode(request);
+    g_present_mode=choose_surface_mode(caps,request);
     if (request && g_present_mode==At1VkPresentMode_Undefined) {
         if (startup_mode) std::fprintf(stderr,"[gpu] PS2_PRESENT_MODE=%s unavailable; using Auto policy\n",startup_mode);
         else std::fprintf(stderr,"[gpu] requested presentation mode unavailable on replacement surface; using Auto\n");
         request=0;
-        g_present_mode=choose_surface_mode(request);
+        g_present_mode=choose_surface_mode(caps,request);
     }
     if (g_present_mode==At1VkPresentMode_Undefined) {
         std::fprintf(stderr,"[gpu] surface attach refused: no supported presentation mode for the request\n");
@@ -307,13 +233,12 @@ bool attach_surface(const WindowTarget &target) {
     if (!caps) return false;
     auto want=os::env("PS2_PRESENT_MODE");
     for (char &c : want) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    const auto &modes=at1_player_settings::presentation_modes;
-    const int request=want.empty() ? 0 : int(std::ranges::find(modes,want)-modes.begin());
+    const int request=surface_mode_index(want);
     if (!adopt_surface(*caps,request,want.c_str())) return false;
     g_frame_latency=at1_player_settings::frame_latency(os::env("PS2_FRAME_LATENCY")).value_or(0);
     {
         std::string offers;
-        for (const auto mode:surface_modes()) {
+        for (const auto mode:offered_modes(g_surface_caps)) {
             if (!offers.empty()) offers+=", ";
             offers+=present_mode_name(mode);
         }
@@ -361,7 +286,7 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
     if (!native_video::render_percent(std::to_string(render_percent).c_str(),checked) || frame_latency<0 || frame_latency>8)
         return "Invalid live presentation setting";
     if (!window_scene_extents_fit(width, height, checked)) return "Render scale exceeds GPU limits";
-    const auto mode=choose_surface_mode(present_mode);
+    const auto mode=choose_surface_mode(g_surface_caps,present_mode);
     if (mode==At1VkPresentMode_Undefined) return "Presentation mode not supported by this surface";
 
     g_window_present_request.store(present_mode,std::memory_order_release);
@@ -390,19 +315,6 @@ bool has_surface() {
     return g_surface || (surface_worker && surface_worker->replacing());
 }
 
-const char *acquire_status_name(unsigned status) {
-    switch (status) {
-    case At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal: return "SuccessOptimal";
-    case At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal: return "SuccessSuboptimal";
-    case At1VkSurfaceGetCurrentTextureStatus_Timeout: return "Timeout";
-    case At1VkSurfaceGetCurrentTextureStatus_Outdated: return "Outdated";
-    case At1VkSurfaceGetCurrentTextureStatus_Lost: return "Lost";
-    case At1VkSurfaceGetCurrentTextureStatus_Error: return "Error";
-    case At1VkSurfaceGetCurrentTextureStatus_Occluded: return "Occluded";
-    default: return "unknown";
-    }
-}
-
 // Timeout only means the image or frame slot was still busy. The next
 // acquisition can reuse the same swapchain, even after repeated timeouts.
 
@@ -428,19 +340,9 @@ void note_acquire(unsigned status, double ms) {
 }
 
 bool prepare_surface_resources() {
-    auto sampler=AT1_VK_SAMPLER_DESCRIPTOR_INIT;
-    sampler.minFilter=sampler.magFilter=At1VkFilterMode_Nearest;
-    sampler.addressModeU=sampler.addressModeV=At1VkAddressMode_ClampToEdge;
-    if(!g_blit_sampler)g_blit_sampler=at1VkDeviceCreateSampler(g_device,&sampler);
-    if(!g_blit_layout)g_blit_layout=descriptors::layout(g_device,{
-        {0,At1VkShaderStage_Fragment,At1VkDescriptor_Sampler},
-        {1,At1VkShaderStage_Vertex|At1VkShaderStage_Fragment,At1VkDescriptor_UniformBuffer},
-        {2,At1VkShaderStage_Fragment,At1VkDescriptor_SampledImage},
-    });
-    if(!g_overlay.layout)g_overlay.layout=descriptors::layout(g_device,{
-        {0,At1VkShaderStage_Fragment,At1VkDescriptor_StorageBuffer},
-        {1,At1VkShaderStage_Fragment,At1VkDescriptor_UniformBuffer},
-    });
+    if(!g_blit_sampler)g_blit_sampler=create_blit_sampler(g_device);
+    if(!g_blit_layout)g_blit_layout=create_blit_layout(g_device);
+    if(!g_overlay.layout)g_overlay.layout=create_overlay_layout(g_device);
     if(!g_window_layout)g_window_layout=create_window_layout();
     if(!g_blit_params) {
         g_blit_params=make_buffer(sizeof(native_video::BlitUniform),At1VkBufferUsage_Uniform|At1VkBufferUsage_CopyDst);
@@ -453,11 +355,9 @@ bool prepare_surface_resources() {
 void reset_surface_programs() {
     g_programs=nullptr;
     programs.clear();
-    for(auto *shader:{&g_blit_shader,&g_window_shader,&g_overlay_shader}) {
-        if(shader->layout)at1VkPipelineLayoutRelease(shader->layout);
-        if(shader->module)at1VkShaderModuleRelease(shader->module);
-        *shader={};
-    }
+    g_blit_shader={};
+    g_window_shader={};
+    g_overlay_shader={};
 }
 
 bool select_surface_programs() {
@@ -468,15 +368,12 @@ bool select_surface_programs() {
         auto candidate=std::make_unique<SurfacePrograms>(g_surface_format);
         auto &pending=*candidate;
         auto blit=std::async(std::launch::async,[&pending] {
-            return create_surface_programs(g_blit_shader,At1VkShaderProgram_Blit,g_blit_layout,pending,
-                {{"fs",&SurfacePrograms::blit},{"fs_native_size",&SurfacePrograms::native_size},
-                 {"fs_area",&SurfacePrograms::area,"vs_area",true},
-                 {"fs_double_area",&SurfacePrograms::double_area,"vs",true}},false);
+            return g_blit_shader.prepare_blit(g_device,g_blit_layout,pending);
         });
         auto window=std::async(std::launch::async,[&pending] {
-            return create_surface_programs(g_window_shader,At1VkShaderProgram_WindowUi,g_window_layout,pending,{{"fs",&SurfacePrograms::window}},true);
+            return g_window_shader.prepare(g_device,At1VkShaderProgram_WindowUi,g_window_layout,pending,{{"fs",&SurfacePrograms::window}},true);
         });
-        const bool overlay=create_surface_programs(g_overlay_shader,At1VkShaderProgram_Overlay,g_overlay.layout,pending,
+        const bool overlay=g_overlay_shader.prepare(g_device,At1VkShaderProgram_Overlay,g_overlay.layout,pending,
             {{"fs",&SurfacePrograms::overlay},{"fs_marker",&SurfacePrograms::field_marker,"vs_marker"}},true);
         const bool blit_ready=blit.get(),window_ready=window.get();
         if(!blit_ready || !window_ready || !overlay)return false;

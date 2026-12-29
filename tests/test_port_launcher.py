@@ -61,7 +61,8 @@ def native_json(exe, *args, env=None, cwd=None):
     return result, payload
 
 
-SOURCE_BINDINGS = ('native/port_launcher.cpp', 'native/at1_sha256.hpp', 'native/at1_player_settings.hpp',
+SOURCE_BINDINGS = ('upstream/runtime/core/runtime/include/ps2/scripted_input.hpp',
+                   'native/port_launcher.cpp', 'native/at1_sha256.hpp', 'native/at1_player_settings.hpp',
                    'upstream/runtime/core/runtime/src/render/at1_asset_input.hpp',
                    'upstream/runtime/core/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/core/runtime/src/render/gpu/at1_dds_file.hpp',
                    'native/at1_font_profiles.hpp', 'assets/fonts/profiles.json',

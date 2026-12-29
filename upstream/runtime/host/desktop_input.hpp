@@ -6,7 +6,7 @@
 #include "sdl_input_events.hpp"
 #include "desktop_pointer.hpp"
 #include "native_input_coordinates.hpp"
-#include "native_button_state.hpp"
+#include "window/desktop_buttons.hpp"
 #include "native_action_state.hpp"
 #include "source_pad_projection.hpp"
 #include "at1_window_ui.hpp"
@@ -23,23 +23,18 @@ namespace desktop_input {
 
 // SDL/window-owner thread only. The game receives the snapshot through the
 // existing atomic pad setters; it never calls SDL or polls global Windows keys.
-class State {
+class State : public WindowButtons<kInputCount> {
 public:
     // A physical event has one navigation lease, including a multi-detent
     // wheel event. A false result means the dispatcher neutralized its queue.
-    enum class Change { press, release, tap };
-    using EventSink=std::function<bool(int,Change,unsigned)>;
     using ResizeSink=std::function<void(int,int)>;
     void set_event_sink(EventSink sink,std::function<void()> cancel_pointer={}) {
         event_sink_=std::move(sink);cancel_pointer_=std::move(cancel_pointer);
     }
     void set_resize_sink(ResizeSink sink) {resize_sink_=std::move(sink);}
     void bind(SDL_Window *window) {
-        window_ = window;
-        id_ = window ? SDL_GetWindowID(window) : 0;
-        set_focus(window && SDL_GetKeyboardFocus() == window);
+        set_focus(bind_window(window));
     }
-    bool focused() const { return focused_; }
     bool mouse_held(Uint8 button) const { return slots_[mouse_input(button)].held(); }
     int wheel_steps(const SDL_MouseWheelEvent &e, std::uint64_t owner = 0) {
         // SDL reports both the precise delta and a rounded/accumulated y.
@@ -85,9 +80,7 @@ public:
     }
     bool owns(const SDL_Event &e) const { return id_ && event_window(e) == id_; }
     void set_focus(bool focused) {
-        if (focused_ == focused) return;
-        focused_ = focused;
-        retire_inputs(true);
+        if (focus_changed(focused)) retire_inputs(true);
     }
     void suppress() {
         game_allowed_ = false;
@@ -100,10 +93,8 @@ public:
         if (e.type != SDL_MOUSEMOTION || !viewport_revision_ || widescreen != viewport_wide_ || game_allowed != game_allowed_)
             publish_environment(widescreen, game_allowed);
         if (e.type == SDL_WINDOWEVENT) {
-            if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST || e.window.event == SDL_WINDOWEVENT_MINIMIZED || e.window.event == SDL_WINDOWEVENT_CLOSE)
-                set_focus(false);
-            else if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) set_focus(true);
-            else if (e.window.event == SDL_WINDOWEVENT_LEAVE) {
+            focus_event(e.window.event, [this](bool gained) { set_focus(gained); });
+            if (e.window.event == SDL_WINDOWEVENT_LEAVE) {
                 wheel_remainder_ = 0;
                 pointer_bridge().cancel_hover();
             }
@@ -184,33 +175,16 @@ public:
         }
     }
     Snapshot sample(std::uint64_t frame) {
-        Snapshot out;
-        if (!focused_) return out;
-        validate_pointer_pulses(frame);
-        std::erase_if(active_inputs_, [&](int input) {
-            auto &button = slots_[input];
-            if (button.sample(frame)) out.set(input);
-            return !button.held() && !button.pulse();
-        });
-        return out;
+        if (focused_) validate_pointer_pulses(frame);
+        return sample_buttons(frame);
     }
 private:
     void retire_inputs(bool forget_held) {
         keyboard_navigation().revoke_context();
-        for (int input : active_inputs_) {
-            auto &button = slots_[input];
-            if (button.active() && event_sink_) event_sink_(input, Change::release,1);
-            if (forget_held) button.reset();
-            else button.suppress();
-        }
-        if (forget_held) active_inputs_.clear();
+        retire_buttons(forget_held);
         wheel_remainder_ = 0;
         pointer_bridge().clear();
         revoke_presentation();
-    }
-    void track(int input) {
-        if (std::find(active_inputs_.begin(), active_inputs_.end(), input) == active_inputs_.end())
-            active_inputs_.push_back(input);
     }
     void publish_current_environment() {
         const auto [w,h,pw,ph]=geometry_;
@@ -225,51 +199,17 @@ private:
         ++viewport_revision_;
         publish_current_environment();
     }
-    void deliver(int input,Change change,unsigned count=1) {
-        if(event_sink_ && !event_sink_(input,change,count)) {
-            // The aggregate stick sample must observe the same reset as the
-            // action stream. Held keys stay blocked until physical release.
-            for(int active:active_inputs_)slots_[active].suppress();
-        }
-    }
-    void press(int input, bool allowed) {
-        if (input <= 0 || input >= kInputCount) return;
-        const bool fresh=!slots_[input].held();
-        if (fresh) track(input);
-        slots_[input].press(allowed);
-        if(fresh && allowed) deliver(input,Change::press);
-    }
-    void release(int input) {
-        if (input <= 0 || input >= kInputCount) return;
-        const bool active = slots_[input].active();
-        slots_[input].release();
-        if (active) deliver(input,Change::release);
-    }
-    void tap(int input, std::uint64_t generation = 0,unsigned count=1) {
-        track(input);
-        slots_[input].tap(generation);
-        deliver(input,Change::tap,count);
-    }
     ClientViewport scene_{};
     double wheel_remainder_{};
     std::uint64_t wheel_owner_{};
     Uint32 wheel_mouse_{};
-    EventSink event_sink_;
     ResizeSink resize_sink_;
     std::function<void()> cancel_pointer_;
-    SDL_Window *window_{};
-    Uint32 id_{};
-    bool focused_{},game_allowed_{};
+    bool game_allowed_{};
     std::array<int, 4> geometry_{};
     std::uint64_t viewport_revision_{};
     bool viewport_wide_{};
-    std::array<ButtonState, kInputCount> slots_{};
-    std::vector<int> active_inputs_;
 };
 
 
 } // namespace desktop_input
-
-
-
-

@@ -1,22 +1,26 @@
 #include "window.hpp"
 #include "window/session.hpp"
-#include "window/controls_internal.hpp"
-#include "window/audio.hpp"
+#include "window/desktop.inl"
 #include "presentation.hpp"
 #include "ps2/native_video.hpp"
-#include "ps2/os.hpp"
-#include <SDL_syswm.h>
-#include <algorithm>
-#include <cstdio>
 #include <cstdlib>
-#include <memory>
-#include <string>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
-namespace host_window { SDL_Window *g_window = nullptr; }
 using namespace host_window;
+
+static bool prepare_settings_font(const char *base_path) {
+    if (!base_path) {
+        std::fprintf(stderr, "[settings] Cannot resolve the executable directory: %s\n", SDL_GetError());
+        return false;
+    }
+    try {
+        ps2::at1_system_menu::prepare_pc_font(ps2::os::path(base_path));
+        quickmenu::use_font(ps2::at1_system_menu::bundled_pc_glyph, russian_text_active());
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "[settings] Cannot prepare the bundled settings font: %s\n", error.what());
+        return false;
+    }
+    return true;
+}
 
 void host_window::sync_present_mode(int mode) {
     if (g_settings.sync_present_mode(g_live_video,mode))
@@ -71,65 +75,19 @@ bool open_window(bool fullscreen) {
     }catch(const std::exception &e){std::fprintf(stderr,"[settings] %s\n",e.what());return false;}
     if (!g_settings.path.empty()) load_pc_settings_text(g_settings.path);
 
-    const std::string script = ps2::os::env("PS2_PAD_SCRIPT"), pad_log = ps2::os::env("PS2_PAD_LOG");
-    configure_audio_notices();
-    g_pad_log = !pad_log.empty() && pad_log != "0";
-    if (!script.empty()) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
-        std::fprintf(stderr, "SDL: %s\n", SDL_GetError());
-        return false;
-    }
-    const std::unique_ptr<char, decltype(&SDL_free)> base_path(SDL_GetBasePath(), SDL_free);
-    if (!base_path) {
-        std::fprintf(stderr, "[settings] Cannot resolve the executable directory: %s\n", SDL_GetError());
-        SDL_Quit();
-        return false;
-    }
-    try {
-        ps2::at1_system_menu::prepare_pc_font(ps2::os::path(base_path.get()));
-        quickmenu::use_font(ps2::at1_system_menu::bundled_pc_glyph, russian_text_active());
-    } catch (const std::exception &error) {
-        std::fprintf(stderr, "[settings] Cannot prepare the bundled settings font: %s\n", error.what());
-        SDL_Quit();
-        return false;
-    }
-    // button layouts for pads SDL does not know by itself: a gamecontrollerdb.txt next to ps2run (SDL_GAMECONTROLLERCONFIG_FILE
-    // and SDL_GAMECONTROLLERCONFIG work too)
-    {
-        const std::string db = std::string(base_path.get()) + "gamecontrollerdb.txt";
-        if (SDL_RWops *file = SDL_RWFromFile(db.c_str(), "rb")) std::fprintf(stderr, "[pad] %d button layouts from %s\n", SDL_GameControllerAddMappingsFromRW(file, 1), db.c_str());
-    }
-    if (!script.empty()) load_pad_script(script);
-    g_keys_path = ps2::os::env("PS2_KEYS");
-    if (g_keys_path.empty()) g_keys_path = ps2::quick_folder("keys.ini");
-    if (const std::string word = ps2::os::env("PS2_LOOK"); !word.empty()) {
-        for (int i = 0; i < keymap::kLookCount; ++i)
-            if (word == keymap::look_word(i) || word == std::to_string(i)) g_look = i, g_look_forced = true;
-        if (!g_look_forced) std::fprintf(stderr, "[video] PS2_LOOK=%s is not crisp, crisp_edges, soft, soft_edges, sharp, sharp_edges or 0 to 5, ignored\n", word.c_str());
-    }
-    initialize_input();
-    load_keys();
+    if (!initialize_desktop(prepare_settings_font, initialize_input)) return false;
     // Resolution is expressed in physical output pixels for every launch.
     if (ps2::os::env("PS2_RENDER_PERCENT").empty()) ps2::os::set_env("PS2_RENDER_PERCENT", "100");
     if (!ps2::native_video::render_percent(std::getenv("PS2_RENDER_PERCENT"),g_settings.current.render_percent) ||
         !g_settings.current.render_percent) {
-        std::fprintf(stderr,"[video] PS2_RENDER_PERCENT must be 50, 75, 100, 125, 150 or 200\n");return false;
-    }
-    g_settings.draft=g_settings.current;g_live_video=g_settings.current;
-    Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0u);
-#ifdef __APPLE__
-    flags |= SDL_WINDOW_METAL;
-#endif
-    g_game_title = ps2::os::env("PS2_WINDOW_TITLE");
-    const std::string initial_title = g_game_title.empty() ? g_speed_title : g_game_title + "   |   " + g_speed_title;
-    g_window = SDL_CreateWindow(initial_title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, video.width, video.height, flags);
-    if (!g_window) {
-        std::fprintf(stderr, "SDL: %s\n", SDL_GetError());
+        std::fprintf(stderr,"[video] PS2_RENDER_PERCENT must be 50, 75, 100, 125, 150 or 200\n");
+        SDL_Quit();
         return false;
     }
-    int actual_w = 0, actual_h = 0, pixels_w = 0, pixels_h = 0;
-    SDL_GetWindowSize(g_window, &actual_w, &actual_h);
-    SDL_GetWindowSizeInPixels(g_window, &pixels_w, &pixels_h);
+    g_settings.draft=g_settings.current;g_live_video=g_settings.current;
+    WindowSize size;
+    if (!create_window(video.width, video.height, fullscreen, size)) return false;
+    const auto [actual_w, actual_h, pixels_w, pixels_h] = size;
     const auto raster=std::to_string(g_settings.current.render_percent)+"% of fitted output";
     std::fprintf(stderr, "[video] requested SDL client %dx%d; actual client %dx%d, drawable %dx%d; %s; raster request %s\n",
                  video.width, video.height, actual_w, actual_h, pixels_w, pixels_h,
@@ -140,25 +98,11 @@ bool open_window(bool fullscreen) {
         g_settings.draft=g_settings.current;g_live_video=g_settings.current;
     }
     g_settings.boot=g_settings.current;
-    SDL_ShowWindow(g_window);
-    SDL_RaiseWindow(g_window);
-    g_desktop.bind(g_window);
-#ifdef _WIN32
-    SDL_SysWMinfo wm_info;
-    SDL_VERSION(&wm_info.version);
-    if (SDL_GetWindowWMInfo(g_window, &wm_info) && wm_info.subsystem == SDL_SYSWM_WINDOWS) {
-        ShowWindow(static_cast<HWND>(wm_info.info.win.window), SW_SHOWNORMAL);
-        SetForegroundWindow(static_cast<HWND>(wm_info.info.win.window));
-    }
-#endif
-    initialize_audio(g_settings.current.audio_buffer, g_live_video.audio_background==1&&!g_desktop.focused());
-    open_available_pads();
+    show_window(g_settings.current.audio_buffer, g_live_video.audio_background == 1);
     if (!g_cursor.initialize())
         std::fprintf(stderr, "[cursor] Color cursor unavailable for some sizes; using the system pointer for those sizes\n");
     g_cursor.update(g_window); // keyboard-only startup creates no mouse intent
-    g_notice_text = kStartNotice;
-    g_notice_until = SDL_GetTicks() + 30000;
-    refresh_title();
+    show_start_notice();
     refresh_cursor();
     reset_system_settings();
     ps2::at1_system_menu::host_publish(system_settings_view());

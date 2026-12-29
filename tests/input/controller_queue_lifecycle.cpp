@@ -1,9 +1,12 @@
 // The runner inserts the production window event routing, binding capture and
 // poll_port below. SDL's actual virtual device queues both edges before the
 // host drains them, so its GetButton snapshot is already neutral at dispatch.
+#include "input_response_qpc.hpp"
+#include "at1_native_controller.hpp"
+#include <optional>
 #include "at1_host_input.hpp"
 #include "at1_settings_types.hpp"
-#include "controller_button_state.hpp"
+#include "window/controller_ports.hpp"
 #include "input_dispatcher.hpp"
 #include <cassert>
 #include <cstdio>
@@ -25,6 +28,7 @@ void latch(){
  for(unsigned p=0;p<2;++p)delivered[p]=value.buttons(p);
 }
 std::uint64_t frames_run() { return frame; }
+std::uint16_t pad_rumble(int) { return 0; }
 void set_pad_connected(int, bool) {}
 void set_pad_pressure(int, std::uint8_t, int) {}
 std::uint8_t axes[2][4]{{128,128,128,128},{128,128,128,128}};
@@ -62,10 +66,8 @@ void window_pixels(int &w, int &h) { w=960; h=720; }
 std::uint8_t keyboard_lx=128;
 void read_keyboard(std::uint16_t &, std::uint8_t &lx, std::uint8_t &, std::uint8_t &, std::uint8_t &) {lx=keyboard_lx;}
 void rumble(int) {}
-const char *pad_kind(SDL_GameController *) { return "virtual"; }
-const char *or_unknown(const char *name) { return name ? name : "a controller"; }
 std::uint8_t axis(SDL_GameController *pad, SDL_GameControllerAxis a) {
-    return std::uint8_t((int(SDL_GameControllerGetAxis(pad,a)) + 32768) >> 8);
+    return host_input::raw_axis(SDL_GameControllerGetAxis(pad,a));
 }
 
 /*ACTION_DRAIN*/

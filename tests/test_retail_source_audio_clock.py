@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from native_fixture_build import runtime_core
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,7 +26,10 @@ class RetailSourceAudioClock(unittest.TestCase):
             shutdown = (tree / WINDOW).read_text()
             self.assertEqual((tree / SOURCE_AUDIO_HEADER).read_bytes(),
                              (ROOT / 'tools/retail_workload/source_audio_clock.hpp').read_bytes())
-            self.assertIn('finish_audio();\n    ::at1::workload_clock::finish_native_adx_clock();', shutdown)
+            owner = (runtime_core() / 'host/window/presentation.inl').read_text()
+            self.assertIn('finish_audio();\n    after_audio(result);', owner)
+            self.assertIn('finish_window(result, save_text, []([[maybe_unused]] int status) {\n'
+                          '        ::at1::workload_clock::finish_native_adx_clock();', shutdown)
             self.assertIn('native_adx_clock.begin(game_tick, static_cast<unsigned>(frames));', mixer)
             self.assertIn('ready.wait(false, std::memory_order_acquire);', mixer)
             self.assertIn('const bool actual = slot.clip || (slot.request', mixer)

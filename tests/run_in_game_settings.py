@@ -23,7 +23,7 @@ def main():
     out=Path(os.environ['AGENT_OUT_DIR']); obj=Path(os.environ['AGENT_OBJ_DIR'])
     r=args.runtime.resolve(strict=True)
     window_sources = [r/'host/window.cpp', *sorted((r/'core/host/window').glob('*.cpp')), *sorted((r/'host/window').glob('*.cpp'))]
-    files=[P/'native/at1_player_settings.hpp',P/'native/at1_font_raster.cpp',r/'host/settings.hpp',r/'host/quickmenu.cpp',r/'host/quickmenu.hpp',*window_sources,*sorted((r/'core/host/window').glob('*.hpp')),r/'core/host/presentation.hpp',*sorted((r/'host/window').glob('*.hpp')),P/'native/port_launcher.cpp',P/'tests/in_game_settings_cpu.cpp',Path(__file__)]
+    files=[r/'core/runtime/include/ps2/scripted_input.hpp',P/'native/at1_player_settings.hpp',P/'native/at1_font_raster.cpp',r/'host/settings.hpp',r/'host/quickmenu.cpp',r/'host/quickmenu.hpp',*window_sources,*sorted((r/'core/host/window').glob('*.hpp')),r/'core/host/presentation.hpp',*sorted((r/'host/window').glob('*.hpp')),P/'native/port_launcher.cpp',P/'tests/in_game_settings_cpu.cpp',Path(__file__)]
     hashes={str(p):builder.digest(p) for p in files}
     assert not (r/'host/at1_player_settings.hpp').exists(), 'retired settings copy shadows canonical owner'
     receipt={'scope':'CPU-only; no game, GUI, GPU or OS input','sources':hashes,'commands':[],'status':'started'}

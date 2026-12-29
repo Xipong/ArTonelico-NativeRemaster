@@ -184,10 +184,10 @@ int main(int argc,char** argv) {
         check(ps2::quick_notice(notice) && notice.kind == kind && notice.key == key, message);
         check(notice.show_on_picture() == (kind != 0 && key != ps2::QuickKey::report),
               "only final F5/F8 answers belong over the game picture");
-        check(notice.russian_text.empty() == (key == ps2::QuickKey::report),
+        check(notice.localized_text.empty() == (key == ps2::QuickKey::report),
               "every quick save or load result has Russian player text");
         if (!russian.empty())
-            check(notice.russian_text == russian, "the notice describes the actual outcome in Russian");
+            check(notice.localized_text == russian, "the notice describes the actual outcome in Russian");
     };
     // A cold-only session cannot act on either shortcut, even when no
     // checkpoint directory exists. A combined request retains F8 priority.

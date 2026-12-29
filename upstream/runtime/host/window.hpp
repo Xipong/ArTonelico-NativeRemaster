@@ -1,14 +1,8 @@
 #pragma once
 
-#include <functional>
-#include <iosfwd>
-
-bool open_window(bool fullscreen);
-int run_window(const std::function<int()> &emulate,
-               const std::function<int()> &finish_startup = {});
+#include "window/player.hpp"
 // Set up callbacks for the SDL window and virtual controller sessions.
 void initialize_input();
-
 
 namespace ps2::at1_native_music { struct ClockSnapshot; }
 // EE-owner diagnostic only; not a device clock and never called by default.

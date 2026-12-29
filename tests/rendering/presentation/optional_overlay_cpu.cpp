@@ -1,6 +1,7 @@
 #include "display/window_ui.hpp"
 
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -30,13 +31,14 @@ namespace detail {
 At1VkDevice g_device=&device;
 At1VkLimits g_video_limits=AT1_VK_LIMITS_INIT;
 Overlay g_overlay;
-SurfacePrograms::~SurfacePrograms() = default;
 static SurfacePrograms programs(At1VkTextureFormat_RGBA8Unorm);
 const SurfacePrograms *g_programs=&programs;
 void require_live_device() { if (lost) throw DeviceLost{}; }
 }
 }
 
+// This allocator-only fixture never creates or owns a render pipeline.
+extern "C" void at1VkRenderPipelineRelease(At1VkRenderPipeline) { std::abort(); }
 extern "C" At1VkBuffer at1VkDeviceCreateBuffer(At1VkDevice, const At1VkBufferDescriptor *d) {
     if (fail_allocate) return nullptr;
     ++buffers;
