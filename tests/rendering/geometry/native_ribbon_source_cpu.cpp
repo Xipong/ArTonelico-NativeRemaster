@@ -306,10 +306,10 @@ void caps_case() {
 void camera_cache_case() {
     auto c=seed(13,true);native(c,0x2f2944);
     const auto frame=stack-ribbon_source::frame_bytes;
-    // A checkpoint from another process can carry the next value of this
-    // process's unsaved serial. Populate that restored binding, then execute
-    // a new real author invocation at the same frame with a changed camera.
-    st64(frame+ribbon_source::camera_token_at,ld64(frame+ribbon_source::camera_token_at)+1);
+    check(ld64(frame+664)==0x6a6a6a6a6a6a6a6aull,"host camera identity escaped into the guest stack");
+    // Populate a restored binding, then execute a new invocation at the same
+    // stack address with a different camera.
+    source_memory_revision::replace_ram(PS2_RAM);
     check(ribbon_source::camera_binding(frame).binding.has_value(),"restored ribbon camera was not bound");
     const auto before=ribbon_source::camera_binding(frame).binding->source.projection;
     putf(context+144+48,std::bit_cast<float>(ld32(context+144+48))+256.f);
@@ -317,10 +317,9 @@ void camera_cache_case() {
     set32(c.r[4],context);set32(c.r[5],object);set32(c.r[29],stack);set32(c.r[31],returned);native(c,0x2f2944);
     const auto expected=std::bit_cast<scene_source::Matrix>(strip_math::matrix(context+144));
     check(!draws.empty() && draws[0].effect_geometry && draws[0].effect_geometry->source_camera.projection==expected && before!=expected,
-          "new ribbon invocation reused a colliding checkpoint camera token");
+          "new ribbon invocation reused the previous camera");
 
-    // Two live/restored frames can also carry equal tokens. Their canonical
-    // stack address must distinguish the explicit source contexts.
+    // Interleaved frames have distinct source contexts.
     constexpr unsigned other_context=context+4096;
     const auto other_frame=frame-4096;
     copy_to_ram(other_frame,ram_access_range(frame,ribbon_source::frame_bytes),ribbon_source::frame_bytes);
@@ -330,10 +329,15 @@ void camera_cache_case() {
         strip_math::matrix(other_context+144),strip_math::matrix(other_context+80)),strip_math::matrix(other_context+16)));
     const auto &other=ribbon_source::camera_binding(other_frame);
     check(other.binding && other.binding->source.identity==(std::uint64_t(other_context)<<32),
-          "distinct ribbon frames shared a colliding camera token");
+          "distinct ribbon frames shared a camera binding");
     const auto &original=ribbon_source::camera_binding(frame);
     check(original.binding && original.binding->source.identity==(std::uint64_t(context)<<32),
           "interleaved ribbon frame lost its camera binding");
+    copy_to_ram(frame,ram_access_range(other_frame,ribbon_source::frame_bytes),ribbon_source::frame_bytes);
+    source_memory_revision::replace_ram(PS2_RAM);
+    const auto &restored=ribbon_source::camera_binding(frame);
+    check(restored.binding && restored.binding->source.identity==(std::uint64_t(other_context)<<32),
+          "restored ribbon frame reused a camera from the replaced RAM image");
 }
 void resources_case(){
     for(unsigned i=0;i<16;++i)compare(13,i);

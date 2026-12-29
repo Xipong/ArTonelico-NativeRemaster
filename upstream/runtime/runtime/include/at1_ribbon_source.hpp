@@ -13,7 +13,7 @@ namespace ps2::ribbon_source {
 // checkpoints own every value across resource callbacks and loop preemption.
 // These are native Vertex fields, with no tag, register list or output cursor.
 inline constexpr unsigned source_frame=672,vertex_words=10,frame_bytes=1152;
-inline constexpr unsigned projector_at=832,positions_at=896,model_at=960,caps_at=1024,camera_token_at=664;
+inline constexpr unsigned projector_at=832,positions_at=896,model_at=960,caps_at=1024;
 
 inline void authenticate() {
     if (!source_witness::matches(source_witness::Proof::ribbon_source))
@@ -68,17 +68,17 @@ inline void attributes(Cpu &c) {
 struct CameraBinding {
     std::optional<effect_camera::Binding> binding;
     scene_source::Matrix projector{};
-    std::uint64_t token{},ram{},epoch{},world{};
+    std::uint64_t ram{},epoch{},world{};
     unsigned stack{};
     bool identity{};
 };
 inline const CameraBinding &camera_binding(unsigned stack,bool fresh=false) {
     static CameraBinding cached;
     stack=ram_address::offset(stack);
-    const auto token=ld64(stack+camera_token_at),world=scene_source::world_epoch.load(std::memory_order_relaxed);
-    if(fresh || cached.stack!=stack || cached.token!=token || cached.ram!=source_memory_revision::ram_generation ||
+    const auto world=scene_source::world_epoch.load(std::memory_order_relaxed);
+    if(fresh || cached.stack!=stack || cached.ram!=source_memory_revision::ram_generation ||
        cached.epoch!=scene_source::visual_epoch || cached.world!=world) {
-        cached={};cached.stack=stack;cached.token=token;cached.ram=source_memory_revision::ram_generation;
+        cached={};cached.stack=stack;cached.ram=source_memory_revision::ram_generation;
         cached.epoch=scene_source::visual_epoch;cached.world=world;
         const auto projector=strip_math::matrix(stack+projector_at),model=strip_math::matrix(stack+model_at);
         cached.binding=effect_camera::capture(ld32(stack+544),projector,model);
@@ -96,14 +96,9 @@ inline void capture_projection(Cpu &c,unsigned source) {
     strip_math::store(c.r[29].w[0]+projector_at,strip_math::matrix(source));
     const auto context=ld32(c.r[29].w[0]+544);
     strip_math::store(c.r[29].w[0]+model_at,strip_math::matrix(context+16));
-    // Verify the known camera once for this author invocation. A source token
-    // lives in the original frame's unused alignment padding; the optional
-    // binding is rebuilt after RAM replacement and never owns game state.
-    // A restored frame may carry the next process-local serial, so every new
-    // invocation refreshes even when its canonical stack and token collide.
-    static std::uint64_t serial{};
-    if(serial==UINT64_MAX)throw std::runtime_error("Ribbon camera source token exhausted");
-    st64(c.r[29].w[0]+camera_token_at,++serial);(void)camera_binding(c.r[29].w[0],true);
+    // Every invocation refreshes the host binding, even on a reused stack.
+    // A resumed frame reconstructs it from the saved matrices on a cache miss.
+    (void)camera_binding(c.r[29].w[0],true);
 }
 inline effect_math::Projected project(const Cpu &c,unsigned source) {
     return effect_math::project(strip_math::matrix(c.r[29].w[0]+projector_at),strip_math::vector(source));

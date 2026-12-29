@@ -14,7 +14,7 @@ namespace ps2::animated_strip_source {
 inline constexpr unsigned frame_bytes=928,vertices_at=352,vertex_words=10;
 inline constexpr unsigned depth_at=472,emit_at=476,count_at=480;
 inline constexpr unsigned projector_at=512,positions_at=576;
-inline constexpr unsigned model_at=624,parent_at=688,view_at=752,projection_at=816,identities_at=880;
+inline constexpr unsigned model_at=624,parent_at=688,view_at=752,projection_at=816;
 inline void authenticate();
 
 inline std::uint64_t point_owner(unsigned object) {return (std::uint64_t(0x16a658u)<<32)|object;}
@@ -28,6 +28,10 @@ struct RetainedPoint {
 };
 struct PublicationCache {
     struct Identity {std::array<std::uint64_t,6> points{};std::uint64_t lifetime{};};
+    // The guest owns the exact vertex history. Host generations are only
+    // evidence for interpolation and must never enter a RAM checkpoint.
+    struct Point {unsigned stack{},object{},side{};std::uint64_t lifetime{};};
+    std::array<Point,2> previous{};
     std::map<unsigned,RetainedPoint> points;
     std::map<std::uint64_t,Identity> triangles;
     std::uint64_t epoch{},world{},ram{};
@@ -44,6 +48,7 @@ inline void retire(unsigned object) {
     authenticate();
     screen_source::effect_lifetime::retire(point_owner(object));
     auto &cache=publication_cache();cache.points.erase(object+32);cache.points.erase(object+80);
+    for(auto &point:cache.previous)if(point.object==object)point={};
 }
 inline void born(unsigned object) {
     retire(object);screen_source::effect_lifetime::begin(point_owner(object));
@@ -78,7 +83,9 @@ inline unsigned frame(const Cpu &c,unsigned offset,unsigned bytes=4) {
 inline unsigned slot(const Cpu &c,unsigned index) {
     return frame(c,vertices_at+index*vertex_words*4,vertex_words*4);
 }
-inline void begin(Cpu &c) {st32(frame(c,count_at),0);}
+inline void begin(Cpu &c) {
+    st32(frame(c,count_at),0);publication_cache().previous={};
+}
 inline void texture_coordinates(Cpu &c) {
     if(retained(c)) {st128(c.r[22].w[0]&~15u,c.r[8]);return;}
     const auto at=slot(c,2);
@@ -169,9 +176,6 @@ inline unsigned projected(Cpu &c,unsigned source) {
     // the model transform in the world point so both local motion and object
     // placement can be sampled between ticks without interpolating matrices.
     strip_math::store(frame(c,positions_at+32,16),effect_math::transform(strip_math::matrix(frame(c,model_at,64)),point));
-    const auto identity=frame(c,identities_at+32,16);
-    st32(identity,c.r[17].w[0]);st32(identity+4,c.r[18].w[0]&1u);
-    st64(identity+8,screen_source::effect_lifetime::current(point_owner(c.r[17].w[0])));
     if(retained(c))strip_math::store(c.r[22].w[0]+32,converted);
     else {
         const auto at=slot(c,2);
@@ -209,7 +213,8 @@ inline void clipped(Cpu &c,bool value) {
         point.view=std::bit_cast<scene_source::Matrix>(strip_math::matrix(frame(c,view_at,64)));
         point.projection=std::bit_cast<scene_source::Matrix>(strip_math::matrix(frame(c,projection_at,64)));
         point.endpoint=source_vertex(c.r[22].w[0]);point.object=c.r[17].w[0];point.side=c.r[18].w[0]&1u;
-        point.lifetime=ld64(frame(c,identities_at+40,8));point.frame=::at1::hud_source::source_frame();
+        point.lifetime=screen_source::effect_lifetime::current(point_owner(point.object));
+        point.frame=::at1::hud_source::source_frame();
         point.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
     }
     else st32(frame(c,emit_at),!value);
@@ -285,6 +290,11 @@ inline void geometry(screen_source::Draw &draw,screen_source::EffectGeometry val
 }
 inline void complete(Cpu &c) {
     const auto count=ld32(frame(c,count_at));
+    auto &previous=publication_cache().previous;
+    const PublicationCache::Point current{c.r[29].w[0],c.r[17].w[0],c.r[18].w[0]&1u,
+        screen_source::effect_lifetime::current(point_owner(c.r[17].w[0]))};
+    const std::array ids{previous[0],previous[1],current};
+    previous={previous[1],current};
     if(count>=2 && ld32(frame(c,emit_at))) {
         auto draw=make(ld32(frame(c,252)));
         const std::array indices{count&1u,(count&1u)^1u,2u};
@@ -292,24 +302,25 @@ inline void complete(Cpu &c) {
         for(unsigned i=0;i<3;++i) {
             draw.vertices[i]=read(c,indices[i]);
             value.positions[i]=effect_math::to_float(strip_math::vector(frame(c,positions_at+16*indices[i],16)));
-            const auto id=frame(c,identities_at+16*indices[i],16);
-            points[2*i]=ld64(id+8);points[2*i+1]=(std::uint64_t(ld32(id))<<1)|ld32(id+4);
+            const auto &id=ids[indices[i]];
+            points[2*i]=id.lifetime;points[2*i+1]=(std::uint64_t(id.object)<<1)|id.side;
         }
         value.owner=(std::uint64_t(0x169470u+(c.r[18].w[0]&1u))<<32)|c.r[17].w[0];
         value.part=c.r[18].w[0]&1u;
         value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
-        geometry(draw,std::move(value),std::bit_cast<scene_source::Matrix>(strip_math::matrix(frame(c,view_at,64))),
-            std::bit_cast<scene_source::Matrix>(strip_math::matrix(frame(c,projection_at,64))),points);
+        // After a restore, stack switch or particle retirement, publish exact
+        // triangles until both preceding points belong to this strip again.
+        if(ids[0].stack==current.stack && ids[1].stack==current.stack)
+            geometry(draw,std::move(value),std::bit_cast<scene_source::Matrix>(strip_math::matrix(frame(c,view_at,64))),
+                std::bit_cast<scene_source::Matrix>(strip_math::matrix(frame(c,projection_at,64))),points);
         publish(c,draw);
     }
     constexpr auto bytes=vertex_words*4;
     const auto history=frame(c,vertices_at,3*bytes);
     if(count)move_ram(history,history+bytes,2*bytes);
     else move_ram(history+bytes,history+2*bytes,bytes);
-    for(unsigned base:{positions_at,identities_at}) {
-        const auto start=frame(c,base,48);
-        if(count)move_ram(start,start+16,32);else move_ram(start+16,start+32,16);
-    }
+    const auto start=frame(c,positions_at,48);
+    if(count)move_ram(start,start+16,32);else move_ram(start+16,start+32,16);
     st32(frame(c,count_at),count+1);
 }
 // The deferred source keeps two completed vertices per object for its real

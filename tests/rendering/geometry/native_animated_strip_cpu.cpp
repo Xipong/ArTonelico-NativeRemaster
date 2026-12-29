@@ -175,6 +175,8 @@ void compare(unsigned count,unsigned variation,unsigned kind,unsigned resource=0
     for(const bool alternate:{false,true}) {
         auto next=seed(count,variation,kind,true,resource,alternate);finish(next,0x169470);
         check(next.pc==returned && next.r[29].w[0]==stack,"animated strip source ABI changed");
+        for(unsigned offset=1;offset<=48;++offset)
+            check(ld8(stack-offset)==0x6a,"host strip identities escaped into the guest stack");
         check(calls==expected_calls,"animated strip resource/material order changed");
         check(draws.size()==expected.size(),"animated strip draw count changed");
         for(unsigned i=0;i<draws.size();++i)same(expected[i],draws[i]);
@@ -548,6 +550,13 @@ void suspend_case() {
         std::memcpy(PS2_RAM,ram.data(),ram.size());source_memory_revision::replace_ram(PS2_RAM);c=saved_cpu;draws=prefix;
         finish(c,c.pc);check(draws.size()==baseline.size() && draws.size()==complete.size(),"animated checkpoint lost/duplicated vertices");
         for(unsigned i=0;i<draws.size();++i){same(baseline[i],draws[i]);same(complete[i],draws[i]);}
+        if(prefix_size==3) {
+            const auto next=prefix.size();
+            check(next+2<draws.size() && complete[next].effect_geometry && complete[next+1].effect_geometry,
+                  "uninterrupted strip lost its point history at a yield");
+            check(!draws[next].effect_geometry && !draws[next+1].effect_geometry && draws[next+2].effect_geometry,
+                  "restored strip reused stale generations or failed to resume interpolation");
+        }
     }
 }
 template<class F> void rejects(F call) {bool failed{};try{call();}catch(const std::runtime_error&){failed=true;}check(failed,"animated source accepted invalid boundary");}
