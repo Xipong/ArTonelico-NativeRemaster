@@ -7,7 +7,7 @@ int main() try {
     using namespace ps2;
     namespace scene=at1_scene_capture::actor_scene;
     using ee_fixture::check;
-    constexpr unsigned clip=0x10000,commands=clip+32,counts=clip+64,parts=clip+68,
+    constexpr unsigned clip=0x110000,commands=clip+32,counts=clip+64,parts=clip+68,
                        first=clip+80,second=first+28,sprite=clip+160;
     st8(clip,2);st32(clip+4,commands);st8(clip+8,2);st32(clip+12,counts);st32(clip+16,parts);
     for(unsigned i=0;i<2;++i) {
@@ -43,6 +43,8 @@ int main() try {
     const auto field=evaluate(false);
     check(field && field->step(12*visual_state::tick_ns)==12 && field->to.x==32,"bad field phase or UV");
     check(field->target[3][0]==-2 && field->target[3][1]==-23,"field chart lost mirror");
+    st32(sprite+140,std::bit_cast<unsigned>(1.1f));
+    st32(sprite+144,std::bit_cast<unsigned>(.75f));
     const auto body=evaluate(true);
     check(body && body->target[3][0]==-4 && body->target[3][1]==-6,"battle local transform applied twice");
     check(draw.model==model && ld16(sprite+128)==4 && !ld16(sprite+126),"changed source pose or playback");
@@ -51,6 +53,12 @@ int main() try {
     st16(sprite+126,1);st32(sprite+148,at1_hse_timeline::repeat);
     scene::describe_motion(draw,sprite,0,b->front(),true,{1,15*visual_state::tick_ns});
     check(draw.cel_motion && draw.cel_motion->to.x==0,"loop lost the first pose");
+    st32(sprite+148,0);
+    scene::describe_motion(draw,sprite,0,b->front(),false,{1,15*visual_state::tick_ns});
+    check(draw.cel_motion && draw.cel_motion->to.x==0,"controller-driven field loop stalled");
+    st8(sprite-64+225,1);
+    scene::describe_motion(draw,sprite,0,b->front(),false,{1,15*visual_state::tick_ns});
+    check(!draw.cel_motion,"scripted final pose must not loop");
     std::cout<<"PASS HSE field and battle motion\n";
     return 0;
 } catch(const std::exception &error) {

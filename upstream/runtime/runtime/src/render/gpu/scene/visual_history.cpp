@@ -284,6 +284,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
                 }
             }
         }
+        world->chart_since=since;
         if(known)prior->second={*world,i,revision,since};
         else prior=&*LV.visual_roster.emplace(key,SceneWork::VisualRosterEntry{*world,i,revision,since}).first;
         next_order.push_back(prior);

@@ -349,6 +349,16 @@ inline const at1_actor_projection::SourcePart *match_part(
     return b && closest(*b,from)==&a ? b : nullptr;
 }
 
+// The ordinary field controller reselects its directional animation
+// once it finishes (1B49EC -> 1B4FA0 -> 1B4CE4). The HSE repeat bit
+// need not be set. Scripted poses and explicit frame selections opt out.
+inline bool field_cycle(unsigned sprite) {
+    if(sprite<64 || !range(sprite-64,kActorBytes))return false;
+    const auto actor=sprite-64;
+    return !(ld32(actor+416)&(1u<<17)) && ld8(actor+225)!=1 && ld8(actor+236)!=4 &&
+           !(ld32(actor+272)&256u);
+}
+
 // Read the next drawing from this actor's timeline without advancing EE.
 // The draw and its image lease remain an indivisible authored event.
 inline void describe_motion(scene_source::WorldDraw &draw,unsigned sprite,unsigned ordinal,
@@ -356,14 +366,15 @@ inline void describe_motion(scene_source::WorldDraw &draw,unsigned sprite,unsign
     using namespace at1_hse_timeline;
     draw.cel_motion.reset();
     const unsigned flags=ld32(sprite+148);
-    if(!visual_state::animation_transitions_enabled() || (flags&(paused|reverse)) ||
-       ((flags&finished) && !(flags&repeat)))return;
+    if(!visual_state::animation_transitions_enabled() || (flags&(paused|reverse)))return;
+    const bool looping=(flags&repeat) || (!battle && field_cycle(sprite));
+    if((flags&finished) && !looping)return;
     const auto &clip=resolve(ld32(sprite+8),ld16(sprite+124));
     const auto index=int(ld16(sprite+126));
     if(index>=clip.size())return;
     const auto &cel=clip[index];
     int next=cel.next;
-    if(next>=clip.size() && (flags&repeat))next=clip[0].duration ? 0 : clip[0].next;
+    if(next>=clip.size() && looping)next=clip[0].duration ? 0 : clip[0].next;
     if(next>=clip.size() || next==index || !cel.duration)return;
     const auto before=clip.group(cel),after=clip.group(clip[next]);
     if(!before || !after || ordinal>=before->size() ||
@@ -379,6 +390,9 @@ inline void describe_motion(scene_source::WorldDraw &draw,unsigned sprite,unsign
     if(!(length>=2 && length<=120) || age<0 || age>=length)return;
     Parameters param{};
     static_cast<SpriteTransform &>(param)=read_sprite_transform(sprite);
+    // The battle parent contains the actor scale. Both local charts
+    // therefore use unscaled sprite space, including their translations.
+    if(battle)param.sx=param.sy=fp::kOne;
     const auto rotated=[&](const auto &p) {
         const auto angle=(p.rotation+param.rotation)&4095;
         return angle!=0 && angle!=4095;
@@ -868,8 +882,7 @@ inline bool draw(Cpu &cpu,Shape shape) {
     const auto ordinal=at1_actor_projection::ordinal(cpu);
     if(!source || !range(context,kContextBytes) ||
        !field_camera::span(cpu.r[16].w[0],52) || cpu.r[16].w[0]!=ld32(context) ||
-       ordinal>=actor_scene::max_parts || ld32(sp+192) ||
-       ld32(sprite+140)!=fp::kOne || ld32(sprite+144)!=fp::kOne)return false;
+       ordinal>=actor_scene::max_parts || ld32(sp+192))return false;
     const bool rectangle=shape==Shape::rectangle,rotated=shape==Shape::rotated_strip;
     const unsigned vertices_count=rectangle ? 2u : 4u;
     const auto *invocation=at1_actor_projection::active(cpu);
@@ -921,7 +934,18 @@ inline bool draw(Cpu &cpu,Shape shape) {
     const auto flags=source->flags,actor_flags=ld32(sprite+148);
     geometry.u=texture_interval(source->u,source->width,bool(flags&1u)!=(!rotated && bool(actor_flags&2u)));
     geometry.v=texture_interval(source->v,source->height,bool(flags&2u)!=(!rotated && bool(actor_flags&4u)));
-    const scene_source::Basis billboard{model[0],model[1],model[2]};
+    // The projected writer postmultiplies the clip chart by the HSE
+    // scale. Carry it on the two billboard axes, leaving the anchor
+    // and the unscaled mesh used by the projection owner intact.
+    scene_source::Basis billboard{model[0],model[1],model[2]};
+    for(unsigned axis=0;axis<2;++axis) {
+        const auto scale=ld32(sprite+140+4*axis);
+        if(scale==fp::kOne)continue;
+        const auto factor=std::bit_cast<float>(scale);
+        if(!std::isnormal(factor) || factor<0)return false;
+        for(auto &value:billboard[axis])value*=factor;
+        if(!scene_source::finite(billboard[axis]))return false;
+    }
     const auto &anchor=model[3];
     const auto color=ld32(cpu.r[20].w[0]+116);
     const auto alpha=::at1::hse_source::part_alpha(color>>24,flags);

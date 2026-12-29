@@ -81,6 +81,7 @@ SampledWorld sample_world_into(const OwnedScene::World &world,OwnedScene::Execut
     const auto *parent=discrete_part ? &current : nullptr;
     auto &pose=selected.value.emplace<scene_source::WorldSample>(author,discrete_part ? current.source.camera : author.source.camera);
     visual_state::evaluate_into(pose,author,{0,time},parent);
+    unsigned cel_phase=0;
     if(!authored && visual_state::smooth_animation_transitions()) {
         if(const auto &motion=author.cel_motion;motion) {
             const auto &a=motion->from,&b=motion->to;
@@ -88,7 +89,12 @@ SampledWorld sample_world_into(const OwnedScene::World &world,OwnedScene::Execut
             if(a==b || (image && !node.sampled_surface && !node.material->replacement && !node.texture &&
                a.x+a.w<=image->width && a.y+a.h<=image->height && b.x+b.w<=image->width &&
                b.y+b.h<=image->height && image->width<=256 && image->height<=256 && a.w*a.h<=16384)) {
-                const auto step=motion->step(time);
+                // A sealed local chart may reach the visual clock after
+                // its EE author. Start at its first visible sample, so
+                // buffering cannot silently skip the first part of a step.
+                const auto delay=world.chart_since-motion->start;
+                const auto step=cel_phase=motion->step(time-(&node==world.object.get() && delay>0 &&
+                    delay<motion->duration ? delay : 0));
                 const auto phase=float(step)/scene_source::CelMotion::steps;
                 if(step) {
                     if(pose.model[0][1] || pose.model[1][0] || motion->target[0][1] || motion->target[1][0]) {
@@ -105,9 +111,8 @@ SampledWorld sample_world_into(const OwnedScene::World &world,OwnedScene::Execut
         } else if(discrete_part)sample_hse_bridge(pose,world,node,time);
     }
     if(scene_trace::observing() && author.actor_local_revision) {
-        const auto &m=author.cel_motion;
         scene_trace::graphics(scene_trace::Stage::cel_sample,
-            {author.resource,scene_trace::ns(time),m ? m->step(time) : 0,pose.cel_step,authored,
+            {author.resource,scene_trace::ns(time),cel_phase,pose.cel_step,authored,
              visual_state::smooth_animation_transitions(),bool(node.material->native_image),bool(node.texture),
              bool(node.material->replacement),bool(node.sampled_surface)},nullptr,&pose.model);
     }
