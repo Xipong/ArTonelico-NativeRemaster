@@ -10,6 +10,7 @@
 #include "at1_scene_visibility.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/vertex_channels.hpp"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -396,7 +397,7 @@ inline bool submit_room_segment(Cpu &c,unsigned depth) {
     }
     scene_source::WorldRoomView view;
     std::memcpy(view.billboard.data(),ram_access_range(context+336,sizeof view.billboard),sizeof view.billboard);
-    for(unsigned i=0;i<4;++i)view.rgba|=(ld32(0xc265d0+4*i)&255u)<<(8*i);
+    view.rgba=mesh::read_rgba8(0xc265d0,ld32);
     view.authored_alpha=ld32(0xc265dc)==128;
     const auto ambient=ld32(0x58eba8);
     const bool active_lights=segment.lighting && !field_light::inactive();
@@ -539,8 +540,7 @@ submit: {
         scene_source::Basis billboard;
         std::memcpy(anchor.data(),ram_access_range((slot ? slot+16 : context+64),sizeof anchor),sizeof anchor);
         std::memcpy(billboard.data(),ram_access_range(context+336,sizeof billboard),sizeof billboard);
-        unsigned color=0;
-        for(unsigned i=0;i<4;++i)color|=(ld32(sp+tint+4*i)&255u)<<(8*i);
+        const unsigned color=mesh::read_rgba8(sp+tint,ld32);
         const auto fog=float(ld8(sp+fog_color+3));
 
         const auto cell=source_cell(slot,data,Kind);
@@ -1236,8 +1236,7 @@ struct LocalQmapRoom {
     const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
     const auto device=at1_tim2_transfer::publication_epoch.load(std::memory_order_acquire);
     const auto textures=at1_tim2_transfer::descriptor_revision;
-    unsigned tint=0;
-    for(unsigned i=0;i<4;++i)tint|=(ld32(LocalQmapDrawRun::tint_address+4*i)&255u)<<(8*i);
+    const unsigned tint=mesh::read_rgba8(LocalQmapDrawRun::tint_address,ld32);
     const bool alpha_from_record=ld32(LocalQmapDrawRun::tint_address+12)==128;
     const bool inactive_lights=field_light::inactive() && field_light::verified_source(false);
     auto &section=owner.draw_run;

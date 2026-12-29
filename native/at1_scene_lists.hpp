@@ -14,6 +14,7 @@
 #include "at1_camera_projection.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/generated.hpp"
+#include "ps2/vertex_channels.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -113,11 +114,6 @@ inline void bind_field_mesh(scene_source::WorldDraw &draw,unsigned record,unsign
     draw.source.version=scene_source::qmap_version;
     draw.source.kind=scene_source::qmap_quad;
 }
-inline unsigned field_tint(unsigned record) {
-    unsigned tint=0;
-    for(unsigned i=0;i<4;++i)tint|=(ld32(record+4*i)&255u)<<(8*i);
-    return tint;
-}
 using FloorPlanes=std::array<scene_source::Vector,scene_source::floor_clip_capacity>;
 inline FloorPlanes floor_planes(unsigned count,unsigned origins,unsigned normals,bool authored) {
     if (count>scene_source::floor_clip_capacity ||
@@ -191,7 +187,7 @@ inline scene_source::WorldDraw floor_draw(const Cpu &c,unsigned record) {
     std::memcpy(&draw.source.camera,ram_access_range(c.r[29].w[0]+64,sizeof draw.source.camera),sizeof draw.source.camera);
     std::memcpy(draw.model.data(),ram_access_range(c.r[29].w[0],sizeof draw.model),sizeof draw.model);
     draw.frame=draw.source.camera.sample;draw.anchor={0,0,0,1};
-    draw.space=scene_source::WorldSpace::world;draw.tint=field_tint(record);
+    draw.space=scene_source::WorldSpace::world;draw.tint=mesh::read_rgba8(record,ld32);
     draw.floor_plane_count=ld32(c.r[29].w[0]+304);
     if (draw.floor_plane_count>draw.floor_planes.size()) throw std::runtime_error("Invalid saved floor clipping planes");
     std::memcpy(draw.floor_planes.data(),ram_access_range(c.r[29].w[0]+320,draw.floor_plane_count*16),draw.floor_plane_count*16);
@@ -1026,7 +1022,7 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
     if(record_dirty) {
         geometry=direct_geometry(record,fixed);
         if(!geometry)throw std::runtime_error("Invalid authored environment mesh");
-        tint=field_tint(record);
+        tint=mesh::read_rgba8(record,ld32);
         const auto handle_at=fixed ? 144u : 340u;
         slot=std::int16_t(ld16(record+handle_at));
         ctx=ld8(record+(fixed ? 147u : 338u));

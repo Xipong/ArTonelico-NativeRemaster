@@ -6,6 +6,7 @@
 #include "at1_backdrop_source.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/mmi.hpp"
+#include "ps2/vertex_channels.hpp"
 #include <bit>
 #include <stdexcept>
 
@@ -142,8 +143,7 @@ inline screen_source::Draw record(const Cpu &c) {
     if(source>kRamSize-84 || (source&15))throw std::runtime_error("Invalid source screen record");
     const auto index=ld32(source+80);
     auto draw=make(Writer::record_sprite,index,at1_backdrop_source::take_band(c,index,source));
-    std::uint64_t color=std::uint64_t(0x3f800000u)<<32;
-    for(unsigned i=0;i<4;++i)color|=std::uint64_t(ld32(source+4*i)&255)<<(8*i);
+    const std::uint64_t color=(std::uint64_t(fp::kOne)<<32)|mesh::read_rgba8(source,ld32);
     for(unsigned i=0;i<2;++i) {
         const auto a=source+16+32*i,b=a+16;
         vertex(draw.vertices[i],xy(ld32(b)&65535,ld32(b+4)&65535,ld32(b+8)),
@@ -184,8 +184,7 @@ inline screen_source::Draw quad(Cpu &c) {
     const auto x=c.r[21].w[0],y=c.r[22].w[0];
     const auto w=signed_half(source+10),h=signed_half(source+12);
     const auto right=x+(rotated?scaled(c,w,0x56e288):w),bottom=y+(rotated?scaled(c,h,0x56e28c):h);
-    std::uint64_t color=std::uint64_t(0x3f800000u)<<32;
-    for(unsigned i=0;i<4;++i)color|=std::uint64_t(ld32(0xc265d0+4*i)&255)<<(8*i);
+    const std::uint64_t color=(std::uint64_t(fp::kOne)<<32)|mesh::read_rgba8(0xc265d0,ld32);
     for(unsigned i=0;i<4;++i) {
         const auto sx=(i&1)?right:x,sy=(i&2)?bottom:y;
         const auto px=rotated?rotate(c,sx,sy,true):(sx+1728)<<4;

@@ -6,6 +6,7 @@
 #include "at1_scene_camera.hpp"
 #include "at1_visual_state.hpp"
 #include "at1_motion_accent.hpp"
+#include "ps2/clip_transform.hpp"
 #include "ps2/ee_clock.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/generated.hpp"
@@ -97,13 +98,6 @@ template<class T> const T &owner(unsigned at, unsigned bytes) {
 }
 
 // Ordinary poses use host floats. Clip boundaries use vu_math for exact truncation.
-inline Vector transform(const Matrix &m, const Vector &p) {
-    Vector result{};
-    for (unsigned axis=0;axis<4;++axis)
-        result[axis]=m[0][axis]*p[0]+m[1][axis]*p[1]+m[2][axis]*p[2]+m[3][axis]*p[3];
-    return result;
-}
-
 inline Vector compose(const Vector &a, const Vector &b) {
     return {a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],
             a[3]*b[1]+a[1]*b[3]+a[2]*b[0]-a[0]*b[2],
@@ -641,14 +635,15 @@ inline JointTransform compose_joint(const LocalJoint &channels,const Vector &piv
     auto basis=sampled_rotation ? *sampled_rotation : rotation(channels.euler,rotation_order);
     Matrix local=basis;
     auto translation=channels.translation;
-    const auto rotated_pivot=transform(basis,pivot);
+    const auto rotated_pivot=scene_source::ClipTransform(basis).multiply_first(pivot);
     for(unsigned axis=0;axis<3;++axis) {
         translation[axis]+=pivot[axis]-rotated_pivot[axis];
         for(unsigned lane=0;lane<3;++lane)local[axis][lane]*=channels.scale[axis];
     }
     translation[3]=1.f;local[3]=translation;
     const auto position=scene_camera::multiply(parent_world,local);
-    for(unsigned axis=0;axis<3;++axis)basis[axis]=transform(parent_normal,basis[axis]);
+    const scene_source::ClipTransform normal(parent_normal);
+    for(unsigned axis=0;axis<3;++axis)basis[axis]=normal.multiply_first(basis[axis]);
     basis[3]=origin;
     return {position,basis};
 }

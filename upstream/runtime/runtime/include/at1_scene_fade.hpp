@@ -2,6 +2,7 @@
 #include "at1_screen_source.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/vertex_channels.hpp"
 #include <stdexcept>
 
 namespace ps2::screen_fade {
@@ -12,8 +13,7 @@ inline screen_source::Draw values(const Cpu &cpu) {
     if(!sp || sp>kRamSize-80)throw std::logic_error("invalid source fade stack");
     screen_source::Draw draw;
     draw.count=2;draw.blend=true;draw.fixed_uv=false;
-    std::uint32_t color=0;
-    for(unsigned i=0;i<4;++i)color|=(ld32(sp+32+4*i)&255u)<<(8*i);
+    const std::uint32_t color=mesh::read_rgba8(sp+32,ld32);
     for(unsigned i=0;i<2;++i)draw.vertices[i]={ld32(sp+16*i)&65535u,
         ld32(sp+16*i+4)&65535u,ld32(sp+16*i+8),color};
     draw.material.second_context=draw.context!=0;

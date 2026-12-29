@@ -3,6 +3,7 @@
 #include "raster.hpp"
 #include "screen_bounds.hpp"
 #include "at1_effect_geometry.hpp"
+#include "ps2/effect_projection.hpp"
 
 namespace ps2::renderer::gpu::hw::internal {
 
@@ -161,20 +162,6 @@ struct EffectRaster {
         std::shared_ptr<const screen_source::EffectPerspectiveKeys> perspective;
     };
 
-    static std::uint32_t morph_component(std::uint32_t a,std::uint32_t b,std::uint32_t phase,
-                                         std::uint32_t rounding=0) noexcept {
-        // a,b are <=65535. Their weighted sum fits uint32, with rounding
-        // used only for byte colors. This is the exact shader integer path.
-        return (a*(65536u-phase)+b*phase+rounding)>>16;
-    }
-
-    static std::uint32_t morph_rgba(std::uint32_t a,std::uint32_t b,std::uint32_t phase) noexcept {
-        std::uint32_t result{};
-        for(unsigned shift=0;shift<32;shift+=8)
-            result|=morph_component((a>>shift)&255u,(b>>shift)&255u,phase,32768u)<<shift;
-        return result;
-    }
-
     static bool same_morph_attributes(const Vtx &a,const Vtx &b) noexcept {
         return std::bit_cast<std::uint32_t>(a.z)==std::bit_cast<std::uint32_t>(b.z) &&
             std::bit_cast<std::uint32_t>(a.s)==std::bit_cast<std::uint32_t>(b.s) &&
@@ -229,13 +216,14 @@ struct EffectRaster {
             for(unsigned i=0;i<3 && exact;++i) {
                 const auto idx=indices[i],color_idx=smooth ? idx : indices[2];
                 const auto &a=from.vertices[idx],&b=to.vertices[idx],&c=sample.vertices[idx];
-                auto x=morph_component(a.x,b.x,phase),y=morph_component(a.y,b.y,phase);
+                auto x=screen_source::morph_component(a.x,b.x,phase);
+                auto y=screen_source::morph_component(a.y,b.y,phase);
                 if(perspective) {
                     const auto &key=perspective->points[idx];
                     x=screen_source::effect_rational_component(key.numerator[0],key.numerator[2],key.weights,phase);
                     y=screen_source::effect_rational_component(key.numerator[1],key.numerator[3],key.weights,phase);
                 }
-                const auto rgba=morph_rgba(from.vertices[color_idx].rgba,to.vertices[color_idx].rgba,phase);
+                const auto rgba=screen_source::morph_rgba(from.vertices[color_idx].rgba,to.vertices[color_idx].rgba,phase);
                 const int ix=(int(x)-origin[0])*(x_scale==1.f ? 4 : 3)+(x_scale==1.f ? 0 : int(logical_w)*8);
                 const int iy=(int(y)-origin[1])*4;
                 exact=x==c.x && y==c.y && rgba==sample.vertices[color_idx].rgba &&
