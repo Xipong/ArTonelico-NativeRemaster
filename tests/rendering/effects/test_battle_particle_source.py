@@ -3,16 +3,15 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tests'))
+from native_fixture_build import run_native
+from rendering.effects.effect_cpu_fixture import ENGINE, RUNTIME, author_program
 from test_native_battle_pointer import HARNESS
-ENGINE=ROOT/'upstream/runtime/engine'
-RUNTIME=ROOT/'upstream/runtime/runtime/include'
 sys.path.insert(0,str(ROOT/'tools'))
 
 
@@ -67,10 +66,10 @@ def source_fixture(tmp_path):
 
 
 def test_source_vs_original_writer(tmp_path):
-    source,elf=source_fixture(tmp_path)
-    exe=tmp_path/'particle'
-    subprocess.run([os.getenv('AT1_EFFECT_TRACE_CXX','clang++'),'-std=c++20','-O1','-UNDEBUG','-ffp-contract=off',
-        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I',RUNTIME, '-I', RUNTIME.parents[1] / 'core/runtime/include','-I',ENGINE/'include',
-        '-I',ROOT/'native','-I',ROOT/'tests','-I',RUNTIME.parent/'src', '-I', RUNTIME.parents[1] / 'core/runtime/include'.parent/'src',source,RUNTIME.parent/'src/render/battle_particle_ingress.cpp',
-        '-o',exe],check=True,timeout=120)
-    subprocess.run([exe,elf],check=True,timeout=30)
+    source, elf = source_fixture(tmp_path)
+    binary = author_program(
+        source, RUNTIME.parent / 'src/render/battle_particle_ingress.cpp',
+        includes=(RUNTIME, ENGINE / 'include', 'native', 'tests', RUNTIME.parent / 'src'),
+        flags=('-UNDEBUG', '-ffp-contract=off'), timeout=120,
+    ).build(tmp_path / 'particle', jobs=1)
+    run_native(binary, elf, timeout=30)
