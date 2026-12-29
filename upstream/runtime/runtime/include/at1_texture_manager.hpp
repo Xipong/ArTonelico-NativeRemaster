@@ -100,22 +100,15 @@ inline void select_palette(unsigned address,std::uint16_t bank) {
 inline scene_source::PaletteSource palette_source(unsigned address,std::uint64_t tex0) {
     if(!span(address,stride))throw std::runtime_error("Invalid source palette descriptor");
     if(address==at1_glyph_cache::descriptor)return at1_glyph_cache::palette_source(tex0);
-    const auto format=unsigned(tex0>>20)&63u;
-    const bool eight=gs::is_eight(format);
-    if(!gs::is_indexed(format) || !ld16(address+16))return {};
-    const bool linear=(tex0>>55)&1u;
-    scene_source::PaletteSource source;
+    auto source=scene_source::PaletteSource::for_texture({address,1},tex0);
+    if(!source || !ld16(address+16))return {};
     // CF14 commits the uploaded bank to +306. +304 is only the requested
     // bank and may already name a later source update.
-    source.image={address,1,ld16(address+306)};
-    source.first=gs::clut_range(tex0).first;
-    source.count=gs::palette_entries(format);
-    source.order=linear ? scene_source::PaletteSource::Order::linear :
-        eight ? scene_source::PaletteSource::Order::index8 : scene_source::PaletteSource::Order::index4;
+    source.image.bank=ld16(address+306);
     // Pinned 10E194 authors CBW=1 and COU=0, then records its selected COV
     // in the source CPU latch. Read that completed write, not mutable actor
     // parameters which may change while a resource callback is suspended.
-    source.row=linear ? ld32(0xc26534)&1023u : 0u;
+    if(source.order==scene_source::PaletteSource::Order::linear)source.row=ld32(0xc26534)&1023u;
     return source;
 }
 

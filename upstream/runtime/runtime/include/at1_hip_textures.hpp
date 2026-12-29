@@ -191,14 +191,16 @@ inline void palette_entries(Samples &out,unsigned required,SourceIndex index) {
 }
 inline scene_source::PaletteSource palette_selection(const Samples &palette,std::uint64_t tex0) {
     if (!palette.id) return {};
-    const auto cpsm=unsigned((tex0>>51)&15u),format=unsigned((tex0>>20)&63u);
+    const auto cpsm=unsigned((tex0>>51)&15u);
     if (cpsm!=palette.format || ((tex0>>55)&1u))
         unsupported("HiP palette material has an unowned storage interpretation");
-    const auto first=gs::clut_range(tex0).first;
-    const auto count=unsigned(palette.entries.size());
-    if (!gs::is_indexed(format) || !count || first+count>512)
+    auto selection=scene_source::PaletteSource::for_texture(palette.id,tex0);
+    if (palette.entries.empty() || palette.entries.size()>selection.count)
         unsupported("HiP palette selection exceeds its owned colors");
-    return {palette.id,first,count,0,0,scene_source::PaletteSource::Order::linear};
+    // The transfer author already gathered the available colors in logical order.
+    selection.order=scene_source::PaletteSource::Order::linear;
+    selection.count=unsigned(palette.entries.size());
+    return selection;
 }
 inline Material base_material(const Record &record,std::uint64_t tex0) {
     Material out{};out.revision=identity();out.image=record.levels.front().id;
@@ -550,14 +552,14 @@ inline void source_state(state::Stream &s) {
         s.pod(m.plain_record);
         if (m.revision) restored_id(m.revision);
         if ((m.tex0_value&~m.tex0_mask) || (m.tex1_value&~m.tex1_mask) ||
-            (m.palette && (m.palette.image.part!=1 || !m.palette.count || m.palette.first+m.palette.count>512 ||
+            (m.palette && (m.palette.image.part!=1 || !m.palette.valid_extent() || m.palette.count>256 ||
                 m.palette.row || m.palette.column || m.palette.order!=scene_source::PaletteSource::Order::linear)))
             unsupported("invalid HiP native material state");
     };
     const auto samples_state=[&](Samples &v) {
         source_id(v.id);s.pod(v.source);s.pod(v.width);s.pod(v.height);s.pod(v.format);s.pod(v.bytes);
         const auto count=s.count(v.entries.size());
-        if (count>512) unsupported("invalid HiP palette source count in state");
+        if (count>256) unsupported("invalid HiP palette source count in state");
         if (s.loading()) v.entries.resize(count);
         for (auto &entry:v.entries) s.pod(entry);
         if (v.id) {
