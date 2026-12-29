@@ -14,7 +14,7 @@ import math
 from pathlib import Path
 import re
 import statistics
-from typing import IO, NamedTuple
+from typing import IO
 import zipfile
 
 COLUMNS = ('frame', 'wall_ms', 'cpu_ms', 'wait_window_ms', 'wait_sound_ms',

@@ -8,7 +8,6 @@
 #include "at1_qmap_material.hpp"
 #include "at1_scene_epoch.hpp"
 #include "at1_scene_visibility.hpp"
-#include "ps2/at1_motion_ingress.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
@@ -23,7 +22,6 @@ namespace ps2::at1_qmap_atlas {
 // The original type-50/51 descriptor owns the flattened quad's resource and
 // UV record. Resolve it once for both emitted cells and culled native quads;
 // a map address, a texture handle or one captured record is never an owner.
-using at1_qmap_records::word;
 using at1_qmap_records::Cell;
 using at1_qmap_records::atlas_bounds;
 // Only a matching type-50 placement certifies a cell. Use the same exact

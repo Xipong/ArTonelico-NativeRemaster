@@ -22,7 +22,7 @@ from build import sha256, tree_files, write_json
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from compare_visual_timing import load as load_visual
 from native_state_layout import prepare_qa_resume
-from probe_portable import native_failure_lines, present_capture_info, presentation_settings, presentation_statistics
+from probe_portable import native_failure_lines, presentation_settings, presentation_statistics
 
 
 from drawable_proof import consume

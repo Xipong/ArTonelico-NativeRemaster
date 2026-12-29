@@ -37,12 +37,12 @@ inline std::optional<TitleRows> title_rows(SourceRamView ram,unsigned object) {
     if (!ram.range(0xa7720c,1) || !ram.range(0xc3f917,1)) return {};
     const bool load=static_cast<std::int8_t>(ram[0xa7720c])>0, extra=(ram[0xc3f917]&1)!=0;
     const unsigned count=2+unsigned(load)+unsigned(extra);
-    const auto selection=ps2::at1_source_ui::observe_selector(ram,object+1348,{count,1,0x700,0x300,true,true});
+    const auto selection=ps2::at1_source_ui::observe_selector(ram,object+1348,count,0x300,true);
     if (ram.u32(object+2408)!=count || !selection) return {};
     const auto rows=object+2392;
     if (ram.u32(rows)!=0 || (load && ram.u32(rows+4)!=1) ||
         (extra && ram.u32(rows+4*(1+unsigned(load)))!=2) || ram.u32(rows+4*(count-1))!=3) return {};
-    return TitleRows{load,extra,selection->row};
+    return TitleRows{load,extra,*selection};
 }
 
 inline std::optional<TitleSourceObservation> observe_title_source(SourceRamView ram,const TitleSourceContext &context) {

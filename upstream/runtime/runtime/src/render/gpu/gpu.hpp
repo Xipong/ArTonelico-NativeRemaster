@@ -20,7 +20,6 @@
 #include "at1_native_ui.hpp"
 #include "at1_window_ui.hpp"
 
-namespace at1::hd { struct Image; }
 namespace ps2::screen_source { struct CaptionPaint; struct EffectGeometry; enum class Projection : std::uint8_t; }
 namespace ps2::at1_tim2_transfer { struct Publications; struct Upload; }
 namespace at1::surface_resources { struct Turn; }

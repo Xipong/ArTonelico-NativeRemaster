@@ -20,7 +20,6 @@ static_assert(std::endian::native == std::endian::little, "native GS/BC payload 
 #include <system_error>
 namespace at1::hd {
 namespace {
-using ps2::renderer::gpu::replacement::Region;
 namespace stream = ps2::renderer::gpu::replacement;
 void require(bool yes, const char *what) { if (!yes) throw std::runtime_error(what); }
 // The source-resource adapter also reads bounded TIM2 words. Keep that reader

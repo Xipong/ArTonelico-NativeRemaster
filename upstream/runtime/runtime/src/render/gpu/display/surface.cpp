@@ -143,13 +143,11 @@ const char *scene_extent_error(native_video::SceneExtent extent) {
     return scene_raster_limits().rejection(extent);
 }
 
-bool scene_extent_fits(native_video::SceneExtent extent) { return !scene_extent_error(extent); }
-
 bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int percent) {
     // Admit both the original 4:3 movie source and the configured scene aspect.
     for (const auto aspect : {::at1::camera::classic_aspect, ::at1::camera::drawable_aspect(int(width),int(height),g_options.widescreen)}) {
         const auto view = native_video::fit(int(width), int(height), aspect);
-        if (!scene_extent_fits(native_video::scene_extent(view.width, view.height, percent))) return false;
+        if (scene_extent_error(native_video::scene_extent(view.width, view.height, percent))) return false;
     }
     return true;
 }

@@ -149,7 +149,6 @@ RU_PACKAGES = (
 RU_OPENING_EDITS = 'localization/ru-opening/opening.at1text'
 RU_OPENING_EDITS_LIMIT = 4 << 20
 RU_OPENING_EDITS_DOC = 'localization/EDITABLE_DIALOGUE.md'
-PC_SETTINGS_TEXT_HEADER = 'native/at1_pc_settings_text.hpp'
 PC_SETTINGS_TEXT_SAMPLE = 'localization/pc-settings.lang'
 CAMPAIGN_TARGETS = ('localization/ru-campaign/story.targets.json', 'localization/ru-campaign/ui.targets.json')
 CAMPAIGN_COMPILER = 'tools/compile_campaign_targets.py'

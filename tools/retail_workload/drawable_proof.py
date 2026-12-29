@@ -1,7 +1,6 @@
 """Read and verify every native drawable as the proof process presents it."""
 import hashlib
 import json
-from pathlib import Path
 
 from probe_portable import present_capture_info
 

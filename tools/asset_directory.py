@@ -10,7 +10,6 @@ import json
 import os
 from pathlib import Path
 import secrets
-import sys
 from types import MappingProxyType
 from artonelico_resources import decompress_lzr
 from asset_filesystem import directory_fd, parent_fd, regular_at, rename_new, write_new

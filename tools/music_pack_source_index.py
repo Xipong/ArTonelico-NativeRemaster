@@ -3,7 +3,7 @@
 from __future__ import annotations
 import argparse,hashlib,json,struct,sys
 from pathlib import Path,PurePosixPath
-from at1_iso_root import IsoReader,root_files,SECTOR,ISO_BYTES,ISO_SHA256,ELF_SHA256
+from at1_iso_root import IsoReader,root_files,SECTOR,ISO_BYTES,ELF_SHA256
 import install_stream_audio as stream_audio
 
 def directory(reader,extent):

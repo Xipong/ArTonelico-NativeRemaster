@@ -579,7 +579,7 @@ std::shared_ptr<const live::WorldProgram> source_world_program(const scene_sourc
     return value;
 }
 
-std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDraw &draw) {
+static std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDraw &draw) {
     using namespace live;
     const auto &source=draw.replacement;
     if(!source)return {};

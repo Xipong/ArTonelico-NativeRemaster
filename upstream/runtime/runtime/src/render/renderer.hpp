@@ -12,7 +12,7 @@
 namespace ps2::state {
 class Stream;
 }
-namespace ps2::at1_tim2_transfer { struct Publications; struct Upload; }
+namespace ps2::at1_tim2_transfer { struct Publications; }
 namespace ps2::at1_geometry { struct Draw; }
 namespace ps2::screen_source { struct Draw; struct TriangleRun; }
 namespace at1::surface_resources { struct Turn; }

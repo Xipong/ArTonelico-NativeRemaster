@@ -99,7 +99,6 @@ TEXTURE_LABEL_DEPENDENCIES = (
 
 
 SLICE_FORMATS = {'resource': 'at1-resource-aot-output-v2', 'audio': 'at1-native-plan-v1'}
-SLICE_STEMS = {'resource': 'at1_native_resources', 'audio': 'at1_native_music'}
 CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for size in (32, 48, 64))
 
 

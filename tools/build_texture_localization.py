@@ -8,7 +8,6 @@ proof of a game's current CLAMP/CLUT/caller UV or a 90-minute route.
 from __future__ import annotations
 import argparse
 from collections import Counter
-import hashlib
 import io
 import json
 import math

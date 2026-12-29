@@ -54,7 +54,7 @@ def transfer_boundary(word):
             (op in (4, 0x14) and rs == rt))
 
 
-def address_references(words, start, targets):
+def address_references(words, targets):
     """Bounded linear candidates; branch paths and indirect calls need review."""
     high = {v >> 16 for v in targets} | {((v + 0x8000) >> 16) & 0xffff for v in targets}
     for i, ins in enumerate(words):
@@ -135,7 +135,7 @@ def inspect(data, file_offset, authored):
     refs = []
     for start, off, size in sections:
         words = tuple(w for w, in struct.iter_unpack('<I', memoryview(data)[off:off+size]))
-        for i,j,target in address_references(words,start,targets):
+        for i,j,target in address_references(words,targets):
             # Keep a bounded disassembly window with raw instruction words,
             # all direct calls and the exact delay slots, not retail assets.
             lo,hi=max(0,i-5),min(len(words),j+21)
@@ -166,15 +166,15 @@ def self_test():
     addiu=(9<<26)|(5<<21)|(6<<16)|0xd7a8
     jump=2<<26
     jal=3<<26
-    assert list(address_references([lui,jal,addiu],0,{target}))==[(0,2,target)]
-    assert list(address_references([lui,jump,addiu],0,{target}))==[(0,2,target)]
-    assert not list(address_references([jump,lui,addiu],0,{target}))
-    assert not list(address_references([jal,lui,addiu],0,{target}))
-    assert not list(address_references([lui,jump,0,addiu],0,{target}))
-    assert not list(address_references([4<<26,lui,addiu],0,{target}))
-    assert not list(address_references([lui, (9<<26)|(5<<16)|1,addiu],0,{target}))
+    assert list(address_references([lui,jal,addiu],{target}))==[(0,2,target)]
+    assert list(address_references([lui,jump,addiu],{target}))==[(0,2,target)]
+    assert not list(address_references([jump,lui,addiu],{target}))
+    assert not list(address_references([jal,lui,addiu],{target}))
+    assert not list(address_references([lui,jump,0,addiu],{target}))
+    assert not list(address_references([4<<26,lui,addiu],{target}))
+    assert not list(address_references([lui, (9<<26)|(5<<16)|1,addiu],{target}))
     ori=(13<<26)|(5<<21)|(6<<16)|0xd7a8
-    assert list(address_references([(15<<26)|(5<<16)|0x94,ori],0,{target}))==[(0,1,target)]
+    assert list(address_references([(15<<26)|(5<<16)|0x94,ori],{target}))==[(0,1,target)]
 
 
 def main():

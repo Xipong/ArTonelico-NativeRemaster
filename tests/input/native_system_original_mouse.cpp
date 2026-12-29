@@ -397,9 +397,9 @@ int main(int argc,char **argv){try{
     desktop_input::State desktop;desktop.bind(window);desktop.set_focus(true);
     host.widescreen=false;page::host_publish(host);desktop.publish_environment(false, true);
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
-    auto keys=keymap::defaults();std::vector<int> changed;std::string message;
-    check(keymap::assign_input(keys,keymap::LeftLeft,SDL_SCANCODE_H,changed,message));
-    check(keymap::assign_input(keys,keymap::LeftRight,SDL_SCANCODE_L,changed,message));
+    auto keys=keymap::defaults();std::vector<int> changed;
+    check(keymap::assign_input(keys,keymap::LeftLeft,SDL_SCANCODE_H,changed));
+    check(keymap::assign_input(keys,keymap::LeftRight,SDL_SCANCODE_L,changed));
     unsigned keyboard_actions=0;
     for(unsigned row=0;row<6;++row)for(int step:{-1,1}) {
         const unsigned initial=row<3?0:row<5?50:1;

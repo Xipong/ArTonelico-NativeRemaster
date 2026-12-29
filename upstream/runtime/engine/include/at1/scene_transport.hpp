@@ -13,6 +13,6 @@ struct Stamp {
     bool operator==(const Stamp &) const = default;
 };
 
-enum class Delivery { delivered, stale, unknown_ticket, partial, waiting };
+enum class Delivery { delivered, stale, partial, waiting };
 
 } // namespace at1::scene_transport

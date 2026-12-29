@@ -13,7 +13,6 @@
 #include "at1_qmap_records.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_widescreen.hpp"
-#include "ps2/at1_motion_ingress.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
 #include <array>

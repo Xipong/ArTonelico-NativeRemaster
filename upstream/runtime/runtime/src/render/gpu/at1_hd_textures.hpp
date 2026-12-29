@@ -15,7 +15,7 @@
 #include "at1_resource_identity.hpp"
 #include "at1_image_data.hpp"
 
-namespace ps2::renderer::gpu::hw::native_image { struct ImagePixels; struct Palette; struct Texture; }
+namespace ps2::renderer::gpu::hw::native_image { struct ImagePixels; struct Texture; }
 
 namespace at1::asset_input { class File; }
 namespace ps2::renderer::gpu::replacement { template<class Source, class Intake> class Worker; }

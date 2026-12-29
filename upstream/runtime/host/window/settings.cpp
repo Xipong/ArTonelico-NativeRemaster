@@ -532,8 +532,8 @@ bool system_controls_event(const SDL_Event &e) {
     } else {
         const int key = binding_input(e);
         if (!key) return true;
-        std::vector<int> changed;std::string detail;
-        if(!keymap::assign_input(g_keys,g_controls_capture,key,changed,detail)) {
+        std::vector<int> changed;
+        if(!keymap::assign_input(g_keys,g_controls_capture,key,changed)) {
             g_controls_note=StatusCode::binding_reserved;return true;
         }
         g_controls_capture=-1;

@@ -11,6 +11,14 @@
 | Ribbon и animated strips | [Ribbon](../../upstream/runtime/runtime/include/at1_ribbon_source.hpp) и [animated strips](../../upstream/runtime/runtime/include/at1_animated_strip_source.hpp) сохраняют исходные точки, поколения и порядок публикаций. |
 | Dynamic Blend | [Dynamic Blend](../../upstream/runtime/runtime/include/at1_dynamic_blend.hpp) напрямую вычисляет обратную базу и строки геометрии, а не исполняет исходную цепочку VU0-регистров. |
 
+## Где вычисляется положение вершин World
+
+[HiP](../../upstream/runtime/runtime/include/at1_hip_scene.hpp) передаёт локальные координаты и параметры модели. В сборке AT [включён только VU0](../../upstream/runtime/runtime/src/vu_micro.hpp). [Адаптер VIF](../../upstream/runtime/runtime/src/vif.cpp) отклоняет попытку загрузить или запустить старую микропрограмму VU1.
+
+Для моделей без освещения прямой вызов и объединённая отрисовка используют одну функцию `unlit_corner` в `engine/vulkan/shaders/world_model.glsl` модуля TKTE. В прямом вызове шейдер получает номер вершины через `gl_VertexIndex`. При объединении нескольких сеток [подготовка на CPU](../../upstream/runtime/runtime/src/render/gpu/scene/world_pass.hpp) записывает адреса трёх вершин и параметры материала. Оба пути вычисляют экранные координаты на GPU.
+
+[Границы снимка](../../upstream/runtime/runtime/src/render/gpu/scene/world_projection.hpp) используют те же индексы треугольника, чтобы ограничить копирование уже отрисованной области. Для сохранения игры [исходные значения UV](../../upstream/runtime/runtime/include/at1_world_uv_endpoint.hpp) должны быть доступны и после освобождения геометрии. При изменении позы между кадрами [рендер](../../upstream/runtime/runtime/src/render/gpu/scene/bindings.cpp) пересчитывает зависимые значения на GPU.
+
 Подробнее: [геометрия эффектов](../rendering/native-effect-geometry.md), [ресурсы моделей](../rendering/scene/model-resource-lifetime.md), [пайплайн PLAYER](../build/native-only-pipeline.md).
 
 Следующие изменения оцениваются по исчезнувшим вычислениям, передачам и ожиданиям, точности и сквозной стоимости. Сохранять или переписывать весь векторный блок ради самого блока не требуется. Наличие интерпретатора не доказывает, что его можно удалить без проверки реально достижимых входов.

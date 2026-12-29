@@ -27,7 +27,6 @@
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/at1_hitch_history.hpp"
 #include "ps2/at1_draw_trace.hpp"
-#include "ps2/at1_motion_ingress.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
 #include "ps2/fpu.hpp"
@@ -46,17 +45,10 @@
 #include <atomic>
 #include <cassert>
 #include <chrono>
-#include <condition_variable>
 #include <cfenv>
-#include <deque>
-#include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <thread>
-#if defined(__AVX2__)
-#include <immintrin.h>
-#endif
-#include <set>
 #include <vector>
 
 #include <algorithm>

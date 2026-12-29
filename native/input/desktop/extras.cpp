@@ -102,9 +102,9 @@ Coordinator::ReyvateilBinding Coordinator::reyvateil_binding(SourceRam ram) cons
     for(unsigned i=0;i<6;++i)if(ram.u32(o+32+4*i)!=stages[i]||ram.u32(o+432+4*i)!=updates[i])return {};
     constexpr std::uint32_t actors[]={1,2,7},labels[]={0x9b1cb0,0x9b1cb8,0x9b1d00};
     const auto p=o+1452,level=ram.u32(o+7136);
-    const auto root_popup=at1_source_ui::observe_popup(ram,p,{0x417c30,o+3612,{3,1,0x700,0x700,true,true},0,labels});
+    const auto root_popup=at1_source_ui::observe_popup(ram,p,{0x417c30,o+3612,labels,0,true});
     if(!root_popup)return {};
-    const std::uint32_t selected=root_popup->selection.row;
+    const std::uint32_t selected=*root_popup;
     if(ram[p+1070]!=(child?0:128)||ram[p+1071]!=128||ram[p+1072]!=0||ram.u32(p+1076)!=0x3f800000)return {};
     // The original updater maps ordinals to fixed actor IDs, unlike its compacting initializer.
     // Admit only the full, source-proven three-row layout; never reinterpret sparse rows.
@@ -114,9 +114,9 @@ Coordinator::ReyvateilBinding Coordinator::reyvateil_binding(SourceRam ram) cons
     if(child) {
         constexpr std::uint32_t options[]={0xa3ad20,0xa3ad30,0xa3ad40};
         const auto q=o+2532;
-        const auto popup=at1_source_ui::observe_popup(ram,q,{0x417c30,o+3636,{3,1,0x700,0x700,true,true},0,options});
+        const auto popup=at1_source_ui::observe_popup(ram,q,{0x417c30,o+3636,options,0,true});
         if(!popup)return {};
-        option=popup->selection.row;
+        option=*popup;
         if(ram[q+1070]!=(detail?0:128)||ram[q+1071]!=128||ram[q+1072]!=0||ram[q+1073]!=128||ram[q+1074]!=0||ram.u32(q+1076)!=0x3f800000)return {};
         for(unsigned i=0;i<3;++i)if(ram.u32(0xa3ad50+4*i)!=options[i])return {};
     }

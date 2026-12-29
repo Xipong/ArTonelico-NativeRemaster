@@ -217,7 +217,7 @@ bool init(const WindowTarget *target) {
 
     ensure_capacity();
 
-    hw::Context hc{g_device, g_layout, g_scale, post::drain, g_discrete_adapter};
+    hw::Context hc{g_device, g_layout, g_scale, g_discrete_adapter};
     if (!hw::scene_init(hc)) throw std::runtime_error("native PC scene initialization failed");
     hw::scene_visual_reset();
     const auto authored_ready=hw::authored_scene_init(g_device);

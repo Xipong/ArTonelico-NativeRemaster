@@ -35,8 +35,8 @@ int main(){
     desktop_input::Snapshot retired;retired.set(350);retired.set(351);
     assert(desktop_input::resolve_actions(config,retired).down.none());
     assert(desktop_input::project_source_pad(desktop_input::resolve_actions(config,retired))==0);
-    std::vector<int> changed;std::string message;
-    assert(keymap::assign_input(config,keymap::Square,SDL_SCANCODE_N,changed,message));
+    std::vector<int> changed;
+    assert(keymap::assign_input(config,keymap::Square,SDL_SCANCODE_N,changed));
     const auto saved=keymap::edited_file_text(file,config,changed);
     auto reloaded=expected;problems.clear();keymap::parse(saved,reloaded,problems);
     assert(problems.size()==2);

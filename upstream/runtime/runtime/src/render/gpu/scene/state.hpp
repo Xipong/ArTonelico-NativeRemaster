@@ -947,16 +947,7 @@ struct PortraitIntake {
     }
 };
 
-// Geometry edits belong exclusively to the renderer. Validate against the
-// display observed at this admission, then edit only the matching target.
-bool scene_portrait_commit(const PortraitGroup &g,const at1::ui_coordinates::DisplayMetrics &display);
-
 void scene_portrait_close(bool prepare);
-
-// Both authenticated story loops emit the portrait before its dialogue.
-// Commit the earlier exact group, or accept its commit on this same color
-// generation if an unrelated upload already prepared it.
-bool scene_portrait_for_dialogue(at1::dialogue_scene::PortraitLink link,std::size_t before);
 
 } // namespace live
 } // namespace ps2::renderer::gpu::hw
