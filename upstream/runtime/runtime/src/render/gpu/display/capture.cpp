@@ -215,14 +215,13 @@ void surface_state(ps2::state::Stream &state) {
             source.omit_raw=source.data.raster_depth ||
                 (!first && same_plane(1) && same_plane(2) ? sources[owner->second].omit_raw :
                     std::ranges::equal(raw,floating,{},std::identity{},checkpoint_raw_depth));
-            for(unsigned slot=0;slot<(first ? 3u : 1u);++slot) {
-                if(slot==1 && source.omit_raw) {
-                    state.count(0);
-                    continue;
-                }
-                write_checkpoint_plane(state,plane_pixels(index,slot),pixels);
-            }
-            if(!first) {
+            const auto color=plane_pixels(index,0);
+            write_checkpoint_plane(state,color,pixels);
+            if(first) {
+                if(source.omit_raw)state.count(0);
+                else write_checkpoint_plane(state,raw,pixels);
+                write_checkpoint_depth(state,floating,color);
+            } else {
                 for(unsigned slot=1;slot<3;++slot) {
                     if(slot==1 && sources[index].omit_raw && sources[owner->second].omit_raw)continue;
                     const auto a=plane_pixels(owner->second,slot),b=plane_pixels(index,slot);
@@ -236,7 +235,7 @@ void surface_state(ps2::state::Stream &state) {
                 state.bounded_vec(value.integer,static_cast<std::uint32_t>(pixels));
                 if(value.integer.size()!=pixels && !value.integer.empty())
                     throw std::runtime_error("incomplete checkpoint raw depth");
-                read_checkpoint_plane(state,value.depth,pixels);
+                read_checkpoint_depth(state,value.depth,value.color);
             }
         }
         ++index;

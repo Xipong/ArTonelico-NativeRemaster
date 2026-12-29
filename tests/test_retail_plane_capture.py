@@ -102,3 +102,33 @@ class RetailPlaneCapture(unittest.TestCase):
             capture.write_bytes(make(struct.pack('<I', 0)))
             with self.assertRaisesRegex(ValueError, 'expected 2 physical texels, found 0'):
                 inspect(capture)
+
+    def test_only_d32_can_repeat_one_word(self):
+        # Cross a hash chunk boundary and leave a partial chunk. Keep the
+        # sign bit of negative zero even though its numerical value is zero.
+        w, h = 513, 512
+        n = w * h
+        header = (struct.pack('<8sIQ8sI', b'QAPLANES', CURRENT_STATE_VERSION, 1440, b'surfaces', 1)
+                  + struct.pack('<QQIIIIBI', 1, 3, 1, 58, w, h, 1, 1)
+                  + struct.pack('<QQIIIIIfII', 1, 3, w, h, w, h, 1, 1., 1, 1))
+        end = b'end' + bytes(5)
+        raw = struct.pack('<I', n) + bytes(n * 4)
+        word = struct.pack('<I', 0x80000000)
+        single = struct.pack('<I', 1) + word
+        full = struct.pack('<I', n) + word * n
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'planes.bin'
+            path.write_bytes(header + raw + raw + full + end)
+            expected = inspect(path)
+            self.assertEqual(expected['depths'][3]['d32'], hashlib.sha256(memoryview(full)[4:]).hexdigest())
+            path.write_bytes(header + raw + raw + single + end)
+            self.assertEqual(inspect(path), expected)
+            for planes in (single + raw + full, raw + single + full,
+                           raw + raw + struct.pack('<I', 0), raw + raw + struct.pack('<III', 2, 0, 0),
+                           raw + raw + struct.pack('<I', n + 1)):
+                path.write_bytes(header + planes + end)
+                with self.assertRaisesRegex(ValueError, 'physical texels'):
+                    inspect(path)
+            path.write_bytes(header + raw + raw + single[:-1])
+            with self.assertRaisesRegex(ValueError, 'truncated physical plane capture'):
+                inspect(path)

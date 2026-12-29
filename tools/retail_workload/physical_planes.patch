@@ -147,13 +147,12 @@
 +            std::fprintf(stderr,"[qa-direct-planes] live_owners=%zu staged_gpu_planes=%zu\n",sources.size(),planes.size());
          for(auto &source:sources)for(unsigned slot=0;slot<3;++slot) {
              if(source.data.planes[slot] || (slot==1 && source.data.raster_depth))continue;
-@@ -217,4 +225,5 @@
-             for(unsigned slot=0;slot<(first ? 3u : 1u);++slot) {
--                if(slot==1 && source.omit_raw) {
-+                if(read_physical_planes) sources[index].omit_raw=false;
-+                if(slot==1 && source.omit_raw) {
-                     state.count(0);
-                     continue;
+@@ -215,4 +223,5 @@
+                     std::ranges::equal(raw,floating,{},std::identity{},checkpoint_raw_depth));
++            if(read_physical_planes)source.omit_raw=false;
+             const auto color=plane_pixels(index,0);
+             write_checkpoint_plane(state,color,pixels);
+             if(first) {
 @@ -301,5 +309,5 @@
          // Publish only after validating the complete checkpoint and shared Z.
          for(const auto &source:sources)
