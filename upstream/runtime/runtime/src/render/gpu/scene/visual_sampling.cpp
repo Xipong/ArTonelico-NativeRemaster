@@ -92,9 +92,15 @@ SampledWorld sample_world_into(const OwnedScene::World &world,OwnedScene::Execut
                 // A sealed local chart may reach the visual clock after
                 // its EE author. Start at its first visible sample, so
                 // buffering cannot silently skip the first part of a step.
-                const auto delay=world.chart_since-motion->start;
-                const auto step=cel_phase=motion->step(time-(&node==world.object.get() && delay>0 &&
-                    delay<motion->duration ? delay : 0));
+                auto since=&node==world.object.get() ? world.chart_since : motion->start;
+                if(&node!=world.object.get() && world.resources) {
+                    const auto &past=*world.resources;
+                    const auto it=std::ranges::upper_bound(past,time,{},&OwnedScene::PastResource::until_ns);
+                    if(it!=past.end() && it->value.get()==&node)since=it->since_ns;
+                }
+                const auto delay=since-motion->start;
+                const auto sample_time=time-(delay>0 && delay<motion->duration ? delay : 0);
+                const auto step=cel_phase=motion->step(sample_time);
                 const auto phase=float(step)/scene_source::CelMotion::steps;
                 if(step) {
                     if(pose.model[0][1] || pose.model[1][0] || motion->target[0][1] || motion->target[1][0]) {
@@ -103,6 +109,8 @@ SampledWorld sample_world_into(const OwnedScene::World &world,OwnedScene::Execut
                     } else for(unsigned i:{0u,1u,3u})
                         pose.model[i]=visual_state::mix(pose.model[i],motion->target[i],phase);
                 }
+                const auto shift=motion->offset(sample_time-motion->start,visual_state::tick_ns);
+                pose.model[3][0]+=shift[0];pose.model[3][1]+=shift[1];
                 if(step && a!=b) {
                     pose.cel_step=step;
                     pose.cel_target=b.x|(b.y<<8)|((b.w-1)<<16)|((b.h-1)<<24);

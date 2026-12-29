@@ -279,7 +279,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
                     auto history=std::make_shared<PastResources>();
                     history->reserve(kept.size()+append);
                     history->assign(kept.begin(),kept.end());
-                    if(append)history->push_back({previous.object,game_ns});
+                    if(append)history->push_back({previous.object,game_ns,prior->second.resource_since});
                     world->resources=std::move(history);
                 }
             }

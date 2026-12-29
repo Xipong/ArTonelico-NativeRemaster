@@ -20,12 +20,32 @@ struct Offset {
 struct Plane {
     int w{},h{};
     std::vector<std::uint32_t> ink;
+    // Keep the original target when chart sizes differ. The normalized
+    // plane is for correspondence only, not a second quantization of art.
+    int original_width{},original_height{};
+    std::vector<std::uint32_t> original{};
     std::uint32_t get(int x,int y) const {
         return x<0 || y<0 || x>=w || y>=h ? 0 : ink[y*w+x];
+    }
+    std::uint32_t paint(Offset pos,int x,int y) const {
+        if(original.empty())return get(x,y);
+        if(x<0 || y<0 || x>=w || y>=h)return 0;
+        const auto u=std::clamp(int((pos.x+.5f)*original_width/w),0,original_width-1);
+        const auto v=std::clamp(int((pos.y+.5f)*original_height/h),0,original_height-1);
+        const auto color=original[v*original_width+u];
+        return color>>24 ? color : 0;
     }
     template<class Cell>
     static Plane sample(std::span<const std::uint32_t> pixels,unsigned stride,Cell cell,int w,int h) {
         Plane result{w,h,{}};
+        if(int(cell.w)!=w || int(cell.h)!=h) {
+            result.original_width=int(cell.w);result.original_height=int(cell.h);
+            result.original.reserve(cell.w*cell.h);
+            for(unsigned y=0;y<cell.h;++y) {
+                const auto row=pixels.subspan((cell.y+y)*stride+cell.x,cell.w);
+                result.original.insert(result.original.end(),row.begin(),row.end());
+            }
+        }
         result.ink.reserve(w*h);
         for(int y=0;y<h;++y)for(int x=0;x<w;++x) {
             const auto v=cell.y+(2*y+1)*cell.h/(2*h),u=cell.x+(2*x+1)*cell.w/(2*w);
@@ -218,10 +238,10 @@ struct Swing {
     }
     std::uint32_t get(const Plane &image,Offset p) const {
         const auto d=p-centre;
-        const int x=int(std::floor(origin.x+cosine*d.x+sine*d.y+.5f));
-        const int y=int(std::floor(origin.y-sine*d.x+cosine*d.y+.5f));
+        const Offset source{origin.x+cosine*d.x+sine*d.y,origin.y-sine*d.x+cosine*d.y};
+        const int x=int(std::floor(source.x+.5f)),y=int(std::floor(source.y+.5f));
         if((x>=chart->split)!=bool(index) || !chart->legs(x,y))return 0;
-        return image.get(x,y);
+        return image.paint(source,x,y);
     }
 };
 // A trailing fabric edge and an extended glove have few interior
@@ -347,7 +367,7 @@ struct Pair {
         for(int i=0;i<4;++i)source=at-grid.sample(source.x,source.y)*t;
         const int x=int(std::floor(source.x+.5f)),y=int(std::floor(source.y+.5f));
         if(leg && y>leg->fork && leg->legs(x,y))return 0;
-        return p.get(x,y);
+        return p.paint(source,x,y);
     }
     void render(std::span<std::uint32_t> pixels,unsigned stride,unsigned left,unsigned top,float phase) const {
         const auto &s=first_stride,&e=last_stride;

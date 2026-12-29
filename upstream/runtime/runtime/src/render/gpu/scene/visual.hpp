@@ -317,6 +317,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     struct PastResource {
         std::shared_ptr<const WorldInstance> value;
         std::int64_t until_ns{};
+        std::int64_t since_ns{};
     };
     using PastResources=std::vector<PastResource>;
     using WorldLifetime=visual_state::WorldLifetime;

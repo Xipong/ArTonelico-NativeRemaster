@@ -438,6 +438,20 @@ struct CelMotion {
     Matrix target{};
     std::int64_t start{},duration{};
     bool single_part{};
+    // The local pivot of an entirely redrawn stack can move even if its
+    // parent is stationary. All layers share these two visual offsets.
+    using Shift=std::array<float,2>;
+    Shift incoming{},outgoing{};
+    Shift offset(std::int64_t elapsed,std::int64_t tick) const noexcept {
+        if(duration<=0 || tick<=0)return {};
+        const auto ramp=[](float x) {
+            x=std::clamp(x,0.f,1.f);
+            return x*x*(3.f-2.f*x);
+        };
+        const float u=1-ramp(float(elapsed)/std::min(duration,2*tick));
+        const float v=1-ramp(float(duration-elapsed)/std::min(duration,3*tick));
+        return {u*incoming[0]+v*outgoing[0],u*incoming[1]+v*outgoing[1]};
+    }
     static constexpr unsigned steps=24;
     unsigned step(std::int64_t now) const noexcept {
         if(now<=start || duration<=0)return 0;

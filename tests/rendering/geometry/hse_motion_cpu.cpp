@@ -41,6 +41,28 @@ int main() try {
     check(!scene::match_part(old_stack,new_stack,0),"crossed a full redrawing of the layer stack");
     new_stack.push_back(anchor);
     check(!scene::match_part(old_stack,new_stack,0),"exchanged ink while the stack split");
+    // A redrawn strike changes all charts at once and adds a translucent
+    // slash. The latter must not drag the registration of the body.
+    auto windup=*a,hit=*b;
+    windup.resize(5,a->front());hit.resize(5,b->front());
+    for(unsigned i=0;i<5;++i) {
+        windup[i].x=short(i*10);hit[i].x=short(i*10-24);
+        windup[i].y=short(i*5);hit[i].y=short(i*5+16);
+    }
+    auto arc=hit.front();arc.flags|=0x128u;arc.x=-130;
+    hit.push_back(arc);
+    const auto delta=scene::stack_shift(windup,hit,timeline[0],timeline[1],2);
+    check(delta[0]==24 && delta[1]==16,"mirrored strike drifted with the effect");
+    using Motion=scene_source::CelMotion;
+    Motion left{},right{};
+    left.duration=5*visual_state::tick_ns;right.duration=2*visual_state::tick_ns;
+    left.outgoing={15,10};right.incoming={-9,-6};
+    check(left.offset(0,visual_state::tick_ns)==Motion::Shift{} &&
+        right.offset(right.duration,visual_state::tick_ns)==Motion::Shift{},"redraw changed the endpoints");
+    const auto lead=left.offset(left.duration,visual_state::tick_ns);
+    const auto tail=right.offset(0,visual_state::tick_ns);
+    check(lead[0]-tail[0]==delta[0] && lead[1]-tail[1]==delta[1],"redraw lost its common pivot");
+    check(scene::stack_shift(windup,windup,timeline[0],timeline[1],0)==Motion::Shift{},"stable pose drifted");
     scene_source::WorldDraw draw;
     draw.geometry=scene::mesh(true);
     const auto model=draw.model;

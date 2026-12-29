@@ -363,6 +363,42 @@ inline const at1_actor_projection::SourcePart *match_part(
     return 2*anchors>=from.size() ? b : nullptr;
 }
 
+// A redrawn pose can change the number, order and atlas of all its parts
+// at once. Register the whole figure in actor space. Do not invent a
+// correspondence between an outgoing weapon and an incoming arm.
+inline scene_source::CelMotion::Shift stack_shift(
+        const at1_hse_timeline::Group &from,const at1_hse_timeline::Group &to,
+        const at1_hse_timeline::Cel &a,const at1_hse_timeline::Cel &b,unsigned flags) {
+    if(from.size()<4 || to.size()<4)return {};
+    const auto centre=[](const auto &group) {
+        std::array<float,3> sum{};
+        for(const auto &p:group) {
+            if((p.flags&0x3f8u) || !p.width || !p.height)continue;
+            sum[0]+=p.x+.5f*p.width;sum[1]+=p.y+.5f*p.height;
+            ++sum[2];
+        }
+        return sum;
+    };
+    const auto f=centre(from),t=centre(to);
+    if(f[2]<4 || t[2]<4)return {};
+    const float x=(t[0]/t[2]-f[0]/f[2]+b.x-a.x)*(flags&2u ? -1.f : 1.f);
+    const float y=(t[1]/t[2]-f[1]/f[2]+b.y-a.y)*(flags&4u ? -1.f : 1.f);
+    // Keep small, anchored edits and deliberate teleports on their own
+    // timeline. Transparent arc effects must not pull the body with them.
+    const float distance=x*x+y*y;
+    if(distance<16 || distance>64*64)return {};
+    unsigned anchors=0;
+    for(const auto &p:from) {
+        if(p.flags&0x3f8u)continue;
+        if(std::ranges::any_of(to,[&](const auto &q){
+            return p.u==q.u && p.v==q.v && p.width==q.width && p.height==q.height &&
+                !((p.flags^q.flags)&(3u|0x3f8u|(31u<<14)));
+        }))++anchors;
+    }
+    if(4*anchors>=std::min(f[2],t[2]))return {};
+    return {x,y};
+}
+
 // The ordinary field controller reselects its directional animation
 // once it finishes (1B49EC -> 1B4FA0 -> 1B4CE4). The HSE repeat bit
 // need not be set. Scripted poses and explicit frame selections opt out.
@@ -389,19 +425,43 @@ inline void describe_motion(scene_source::WorldDraw &draw,unsigned sprite,unsign
     const auto &cel=clip[index];
     int next=cel.next;
     if(next>=clip.size() && looping)next=clip[0].duration ? 0 : clip[0].next;
-    if(next>=clip.size() || next==index || !cel.duration)return;
-    const auto before=clip.group(cel),after=clip.group(clip[next]);
-    if(!before || !after || ordinal>=before->size() ||
+    if(!cel.duration)return;
+    const auto before=clip.group(cel);
+    const auto after=next<clip.size() && next!=index ? clip.group(clip[next]) : nullptr;
+    if(!before || ordinal>=before->size() ||
        (*before)[ordinal]!=part)return;
+    const float rate=std::bit_cast<float>(ld32(sprite+48));
+    const float length=std::ceil(cel.duration*rate);
+    const auto age=int(std::int16_t(ld16(sprite+128)));
+    if(!(length>=2 && length<=120) || age<0 || age>=length)return;
+    using Motion=scene_source::CelMotion;
+    const Motion::Cell a{part.u,part.v,part.width,part.height};
+    const auto tick=visual_state::tick_ns;
+    Motion motion{a,a,draw.model,now.time_ns-age*tick,std::int64_t(length)*tick,
+                  before->size()==1 && after && after->size()==1};
+    if(battle && before->size()>=4 && !ld16(sprite+132)) {
+        if(after && std::ceil(clip[next].duration*rate)>=2) {
+            motion.outgoing=stack_shift(*before,*after,cel,clip[next],flags);
+            for(auto &x:motion.outgoing)x*=.625f;
+        }
+        const int prev=cel.previous;
+        if(prev>=0 && std::ceil(clip[prev].duration*rate)>=2) {
+            if(const auto prior=clip.group(clip[prev])) {
+                motion.incoming=stack_shift(*prior,*before,clip[prev],cel,flags);
+                for(auto &x:motion.incoming)x*=-.375f;
+            }
+        }
+        if(motion.incoming!=Motion::Shift{} || motion.outgoing!=Motion::Shift{}) {
+            draw.cel_motion=std::make_shared<const Motion>(motion);
+            if(motion.outgoing!=Motion::Shift{})return;
+        }
+    }
+    if(!after)return;
     const auto *match=match_part(*before,*after,ordinal);
     if(!match)return;
     const auto &other=*match;
     if(part.u+part.width>256 || part.v+part.height>256 ||
        other.u+other.width>256 || other.v+other.height>256)return;
-    const float rate=std::bit_cast<float>(ld32(sprite+48));
-    const float length=std::ceil(cel.duration*rate);
-    const auto age=int(std::int16_t(ld16(sprite+128)));
-    if(!(length>=2 && length<=120) || age<0 || age>=length)return;
     Parameters param{};
     static_cast<SpriteTransform &>(param)=read_sprite_transform(sprite);
     // The battle parent contains the actor scale. Both local charts
@@ -433,13 +493,10 @@ inline void describe_motion(scene_source::WorldDraw &draw,unsigned sprite,unsign
         }
         if(!scene_source::finite(target.model))return;
     }
-    using Motion=scene_source::CelMotion;
-    const Motion::Cell a{part.u,part.v,part.width,part.height};
     const Motion::Cell b{other.u,other.v,other.width,other.height};
     if(a==b && draw.model==target.model)return;
-    const auto tick=visual_state::tick_ns;
-    draw.cel_motion=std::make_shared<const Motion>(Motion{a,b,target.model,
-        now.time_ns-age*tick,std::int64_t(length)*tick,before->size()==1 && after->size()==1});
+    motion.to=b;motion.target=target.model;
+    draw.cel_motion=std::make_shared<const Motion>(motion);
 }
 
 inline void trace_motion(const scene_source::WorldDraw &draw,unsigned sprite,unsigned ordinal) {

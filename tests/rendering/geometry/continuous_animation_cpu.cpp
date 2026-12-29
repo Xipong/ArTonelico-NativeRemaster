@@ -29,6 +29,9 @@ void cel_motion() {
     // sheet. A camera pan, a hold or alpha blending cannot satisfy this.
     constexpr int w=48,h=48;
     constexpr unsigned top=0x800000ff,bottom=0x80ff0000;
+    const std::uint32_t fine[]={top,bottom,top};
+    auto scaled=Plane::sample(fine,3,ps2::scene_source::CelMotion::Cell{0,0,3,1},2,1);
+    near(scaled.get(0,0)==top && scaled.paint({.45f,0},0,0)==bottom,1,"lost fine ink by double rounding");
     Plane a{w,h,std::vector<std::uint32_t>(w*h)},b=a;
     for(int y=0;y<12;++y)for(int x=0;x<12;++x) {
         a.ink[(y+4)*w+8+x]=b.ink[(y+4)*w+16+x]=top;
