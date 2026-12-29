@@ -3,6 +3,7 @@
 #include "ps2/sio2_ports.hpp"
 #include "ps2/scene_presentation.hpp"
 #include "at1_input_events.hpp"
+#include <array>
 
 namespace ps2 {
 
@@ -35,6 +36,10 @@ bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
 // frame. The original controller adapter projects it once per simulation tick.
 void submit_native_input(::at1::input::Event event);
 void revoke_native_input(::at1::input::Source source, int port);
+// After a timeline change the dispatcher may still own held keys without
+// a new SDL edge. Supply each physical source separately after polling.
+void resample_native_buttons(std::uint32_t desktop, std::uint32_t navigation,
+                             const std::array<std::uint32_t, 2> &controllers);
 ::at1::input::Frame native_input_frame();
 // Take the keyboard-only movie intent from the current simulation tick.
 bool take_native_movie_skip();

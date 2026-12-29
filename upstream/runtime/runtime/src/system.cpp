@@ -148,6 +148,7 @@ at1::input::Timeline<> g_input_events;
 // Only the EE owner reads quick::Replay. Host producers consult this flag
 // under g_pad_lock, never the replay object's unsynchronized mutable fields.
 bool g_input_replaying = false;
+std::atomic<bool> g_resample_buttons{};
 std::uint16_t g_replay_buttons[2]{};
 void apply_controls(bool buttons_active, std::uint16_t buttons, int first_axis,
                     const std::uint8_t (&axes)[4]) {
@@ -164,6 +165,7 @@ void clear_native_input_locked() {
     desktop_input::keyboard_navigation().revoke_context();
     desktop_input::pointer_bridge().clear();
     g_input_events.reset_session();
+    g_resample_buttons.store(true, std::memory_order_relaxed);
     for (auto &buttons : g_replay_buttons) buttons = 0;
     neutralize_input_locked();
 }
@@ -603,6 +605,26 @@ void revoke_native_input(at1::input::Source source, int port) {
     g_input_events.revoke(source,unsigned(port));
     if(source==at1::input::Source::desktop && port==0)
         g_input_events.take_press(at1::input::Action::skip_movie, 0);
+}
+void resample_native_buttons(std::uint32_t desktop, std::uint32_t navigation,
+                             const std::array<std::uint32_t, 2> &controllers) {
+    // The flag skips the lock on ordinary polls. The timeline and the
+    // decision to accept a sample are protected by the same mailbox lock.
+    if (!g_resample_buttons.load(std::memory_order_relaxed)) return;
+    std::lock_guard hold(g_pad_lock);
+    g_resample_buttons.store(false, std::memory_order_relaxed);
+    if (g_input_replaying) return;
+    using at1::input::Source;
+    const auto sync = [](Source source, unsigned port, std::uint32_t levels) {
+        // Only pad levels survive. Never synthesize pointer clicks or movie skips.
+        constexpr auto mask = at1::input::native_actions(UINT16_MAX);
+        const auto other = g_input_events.held(source, port) & ~mask;
+        g_input_events.replace(source, port, other | (levels & mask));
+    };
+    sync(Source::desktop, 0, desktop);
+    sync(Source::navigation, 0, navigation);
+    for (unsigned port = 0; port < controllers.size(); ++port)
+        sync(Source::controller, port, controllers[port]);
 }
 void reset_native_input() {
     std::lock_guard<std::mutex> hold(g_pad_lock);

@@ -41,8 +41,19 @@ int main() {
             check(buttons(poll_state(0))==(1<<12),"Tab still reaches the game as Triangle");
             key(SDL_SCANCODE_TAB,false);
         }
+        connect_first_pad();
+        key(SDL_SCANCODE_T,true);
+        button(0, SDL_CONTROLLER_BUTTON_Y, true);
+        ps2::reset_native_input();
+        ps2::latch_pads_now();
+        check(!buttons(poll_state(0)), "a reset waits for fresh host input");
+        pump();
+        check(buttons(poll_state(0)) == (1u << 12), "held keyboard and controller share Triangle after reset");
+        button(0, SDL_CONTROLLER_BUTTON_Y, false);
+        check(buttons(poll_state(0)) == (1u << 12), "keyboard retains Triangle after controller release");
+        key(SDL_SCANCODE_T,false);
+        check(!buttons(poll_state(0)), "releasing the last source releases Triangle");
     }
-    connect_first_pad();
     check_controllers({SDL_CONTROLLER_BUTTON_A, "A -> circle (confirm)", 13, 5},
                       {SDL_CONTROLLER_BUTTON_B, "B -> cross (cancel)", 14, 6}, host_window::window_overlay_visible);
     host_window::g_desktop.bind(nullptr);

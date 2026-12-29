@@ -87,6 +87,28 @@ void live_input() {
     assert(sample(1).axes[0] == 128 && !sample(0).buttons);
 }
 
+void resample_after_reset() {
+    reset_native_input();
+    publish_pad(1, {.connected = true});
+    resample_native_buttons(bit(Action::confirm) | bit(Action::skip_movie), bit(Action::left),
+                            {bit(Action::confirm), bit(Action::square)});
+    latch_pads_now();
+    assert(sample(0).buttons == ((1u << 13) | (1u << 7)) && sample(1).buttons == (1u << 15));
+    assert(!take_native_movie_skip());
+    // Later polls leave ownership and ordered releases with the dispatcher.
+    resample_native_buttons(0, 0, {});
+    revoke_native_input(Source::controller, 0);
+    revoke_native_input(Source::navigation, 0);
+    latch_pads_now();
+    assert(sample(0).buttons == (1u << 13) && sample(1).buttons == (1u << 15));
+    reset_native_input();
+    tap(Action::skip_movie, Source::desktop);
+    resample_native_buttons(0, 0, {});
+    latch_pads_now();
+    assert(!sample(0).buttons && !sample(1).buttons && take_native_movie_skip());
+    publish_pad(1, {});
+}
+
 void replay_input(const char *path) {
     submit_native_input({Action::square, Edge::press, Source::desktop});
     submit_native_input({Action::skip_movie, Edge::press, Source::desktop});
@@ -114,6 +136,7 @@ void replay_input(const char *path) {
         }
     });
     host.join();
+    resample_native_buttons(bit(Action::square), 0, {bit(Action::cancel), 0});
     ++g_frames;
     latch_pads_now();
     frame = native_input_frame();
@@ -183,6 +206,7 @@ int main(int argc, char **argv) {
     }
     assert(argc == 2);
     live_input();
+    resample_after_reset();
     reset_native_input();
     replay_input(argv[1]);
 }

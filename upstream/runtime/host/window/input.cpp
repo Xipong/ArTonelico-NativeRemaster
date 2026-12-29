@@ -235,6 +235,11 @@ static void poll_controllers() {
     poll_port(0);
     poll_port(1);
     drain_native_actions();
+    using at1::input::Source;
+    ps2::resample_native_buttons(g_input_dispatcher.held(Source::desktop, 0),
+                                 g_input_dispatcher.held(Source::navigation, 0),
+                                 {g_input_dispatcher.held(Source::controller, 0),
+                                  g_input_dispatcher.held(Source::controller, 1)});
     g_cursor.update(g_window);
 }
 
