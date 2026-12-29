@@ -24,50 +24,6 @@ inline bool chart_enabled(const char *variable) {
     const auto *value=std::getenv(variable);
     return !value || std::string_view(value)!="0";
 }
-// Different meshes can refer to the same local position in the same chart.
-// Cache only quantities determined by these two inputs. A collision replaces
-// its entry and leaves coordinate, material and submission order unchanged.
-struct PackedCorner {
-    rigid_math::ProjectedCorner bounds{};
-    std::array<std::uint32_t,3> codes{};
-    bool valid{},certified{};
-};
-class ProjectionCache {
-    struct Slot {
-        std::array<std::uint32_t,3> xyz{};
-        std::uint32_t generation{};
-        PackedCorner projection;
-    };
-    static constexpr unsigned slot_count=2048;
-    std::vector<Slot> slots_;
-    scene_source::Matrix chart_{};
-    std::uint32_t generation_{};
-public:
-    void begin(const scene_source::Matrix &chart) {
-        if (!generation_ || std::memcmp(&chart,&chart_,sizeof(chart))) {
-            chart_=chart;
-            if (++generation_==0) {
-                slots_.clear();
-                ++generation_;
-            }
-            if (slots_.empty()) slots_.resize(slot_count);
-        }
-    }
-    const PackedCorner &project(const scene_source::Vector &v) {
-        std::array<std::uint32_t,3> xyz;
-        std::memcpy(xyz.data(),v.data(),sizeof(xyz));
-        auto &slot=slots_[XXH32_position(xyz)%slot_count];
-        if (slot.generation!=generation_ || slot.xyz!=xyz) {
-            slot.xyz=xyz;
-            slot.generation=generation_;
-            auto &p=slot.projection;
-            p.valid=rigid_math::projected_corner(chart_,v,p.bounds);
-            p.certified=p.valid && rigid_math::packed_position(p.bounds,p.codes);
-        }
-        return slot.projection;
-    }
-};
-
 // CPU rows are immutable recipes, independently retained by pending draws.
 // GPU residency belongs to an ordered compatible run, not an individual mesh:
 // a changed roster therefore still paints one contiguous range per bucket.
@@ -79,13 +35,11 @@ class PreparedVertexCache {
     static constexpr Index capacity=2048,bucket_count=1024,none=capacity;
 public:
     struct Key {
-        scene_source::Matrix chart;
-        scene_source::Vector clip,color; // color only for programs 9 and 10
         std::uint64_t revision,variant;
-        std::uint32_t program,si,flags,size,texel,smooth;
-        bool operator==(const Key &other) const {return !std::memcmp(this,&other,sizeof(*this));}
+        std::uint32_t si,flags,size,texel;
+        bool operator==(const Key &) const =default;
     };
-    static_assert(sizeof(Key)==sizeof(scene_source::Matrix)+2*sizeof(scene_source::Vector)+16+24);
+    static_assert(sizeof(Key)==32);
     struct Entry {
         std::weak_ptr<const WorldMesh> mesh;
         Key key{};
@@ -93,13 +47,11 @@ public:
         std::size_t retained{};
         std::uint64_t used{},hash{};
         Index hash_previous=none,hash_next=none,previous=none,next=none;
-        bool valid{};
     };
 private:
     static constexpr std::size_t retained_limit=32ull<<20;
-    // A changed camera normally produces a one-use key. Do not expand and
-    // certify all its triangles on the CPU merely to discover that the rows
-    // never recur. This bounded probation table owns no geometry or pages;
+    // Key only immutable mesh and material data. Camera, pose and lighting
+    // are sampled by the shader. This bounded probation table owns no geometry;
     // cold keys keep the ordinary GPU vertex route and cannot evict useful
     // prepared rows. All slots share one FIFO: a crowded hash bucket must
     // not reject a recurring mesh forever while other buckets are empty.
@@ -276,7 +228,7 @@ public:
         // Keep the slot indexed while filling it, but publish readiness only
         // in retain(). Allocation/build exceptions therefore leave a retryable
         // key and never put one slot in both the free and active lists.
-        entry.used=0;entry.valid=false;
+        entry.used=0;
         if(!entry.rows || entry.rows.use_count()!=1)entry.rows=std::make_shared<PreparedWorldRows>();
         if(!(entry.rows->identity=++row_identity_))throw std::runtime_error("Prepared row identity exhausted");
         return {&entry,false};
@@ -359,21 +311,7 @@ inline PreparedVertexCache &prepared_world_vertices() {
 }
 
 struct VisualWorldUploads {
-    const bool can_project=rigid_math::projection_environment();
-    ProjectionCache projections;
     ReplayParameterSlab poses,vertices;
-    struct SourceCorner : PackedCorner {
-        std::array<float,3> stq;
-        scene_source::Vector color;
-        std::uint32_t rgba{};
-        bool colored{};
-    };
-    std::vector<SourceCorner> projected;
-    struct SourceTriangle {
-        std::array<unsigned,3> corners;
-        unsigned control;
-    };
-    std::vector<SourceTriangle> visible_triangles;
     // Only these sampled values and image bindings reach the paired stages.
     // Keep their floating-point bit patterns, including signed zeros and NaNs.
     struct PreparedUniforms {
@@ -455,13 +393,11 @@ struct VisualWorldUploads {
     VisualWorldUploads(const VisualWorldUploads &)=delete;
     ~VisualWorldUploads() { if (last_vertex_group) at1VkDescriptorSetRelease(last_vertex_group); }
 
-    PreparedWorldInput prepare_vertices(const WorldInstance &node,const scene_source::Matrix &chart,
-            const WorldModelUniform &model,std::uint32_t setup_words,const std::uint32_t *setup,bool uniform_texel,bool filtered=false) {
+    PreparedWorldInput prepare_vertices(const WorldInstance &node,std::uint32_t setup_words,
+            const std::uint32_t *setup,bool uniform_texel,bool filtered=false) {
         const auto &geometry=*node.mesh->source;
         const auto emitted=std::uint64_t(node.mesh->rigid_triangles)*3u;
-        if (!can_project || !emitted || !vertices.fits_page(emitted*sizeof(PairedWorldVertex)) ||
-            !vertices.fits_page(std::uint64_t(geometry.count)*sizeof(SourceCorner))) return {};
-        const auto program=model.info[0];
+        if (!emitted || !vertices.fits_page(emitted*sizeof(PairedWorldVertex))) return {};
         std::uint32_t size=setup[15]&65535u,texel=setup[raster_word::uniform_texel];
         bool solid=setup[raster_word::uniform_mode]==3u;
         if (uniform_texel) {
@@ -471,126 +407,36 @@ struct VisualWorldUploads {
         }
         if (solid) size|=65536u;
         PreparedVertexCache::Key key{};
-        key.chart=chart;key.clip=model.clip;
-        if (program==9 || program==10) key.color=model.color;
         key.revision=geometry.revision;key.variant=geometry.variant;
-        key.program=program;key.size=size;key.texel=texel;key.smooth=setup[0]&1u;
+        key.size=size;key.texel=texel;
         key.si=0x20000000u|setup_words|((filtered || (setup[raster_word::source_flags]&1048576u)) ? 0x80000000u : 0u);
-        key.flags=unsigned(program==6 || program==9)*4u |
+        key.flags=unsigned(setup[0]&1u)*4u |
             unsigned((setup[0]&(64u|1u))==(64u|1u) && (setup[7]&7u)>1u)*16u |
-            unsigned(program==7 || program==10)*256u |
-            unsigned((setup[0]&2u)!=0)*512u;
+            unsigned((setup[0]&2u)!=0)*32u;
         auto [entry,hit]=prepared.lookup(node.mesh,key,vertices.recording());
         if(!entry)return {};
+        const auto rows=entry->rows;
         if(!hit) {
-            entry->valid=build_vertices(node,key,entry->rows->vertices);
-            if(!entry->valid)entry->rows->vertices.clear();
-        }
-        const auto rows=entry->valid ? entry->rows : nullptr;
-        if(!hit)prepared.retain(*entry);
-        return rows ? PreparedWorldInput{rows,&vertices,vertices.plan(rows->bytes())} : PreparedWorldInput{};
-    }
-
-    // Every input besides the resident mesh is read from key.
-    bool build_vertices(const WorldInstance &node,const PreparedVertexCache::Key &key,
-            std::vector<PairedWorldVertex> &rows) {
-        const auto &geometry=*node.mesh->source;
-        const auto program=key.program;
-        const bool smooth=key.smooth;
-        const auto si=key.si,flags=key.flags,size=key.size,texel=key.texel;
-        projections.begin(key.chart);
-        projected.resize(geometry.count);
-        for (unsigned i=0;i<geometry.count;++i) {
-            auto &entry=projected[i];const auto source=geometry.vertex(i);
-            auto local=source.local;local[3]=1.f;
-            entry.stq={source.uv[0],source.uv[1],source.q};entry.color=source.extra;
-            entry.colored=false;
-            static_cast<PackedCorner &>(entry)=projections.project(local);
-        }
-        const auto topology=world_index_pattern(geometry.topology);
-        const auto color_vertex=[&](unsigned index) {
-            auto &entry=projected[index];
-            if(entry.colored) return true;
-            const auto &source=entry.color;
-            std::uint32_t rgba=0;
-            for (unsigned channel=0;channel<4;++channel) {
-                const float value=source[channel];
-                auto code=rigid_math::model_fixed<0>(value);
-                if ((program==9 || program==10) && key.color[channel]!=1.f) {
-                    const auto product=rigid_math::mul(rigid_math::point(value),rigid_math::point(key.color[channel]));
-                    if (!rigid_math::finite(product)) return false;
-                    code=rigid_math::model_fixed<0>(product.low);
-                    if (code!=rigid_math::model_fixed<0>(product.high)) return false;
-                } else if ((program==9 || program==10) && !std::isfinite(value)) return false;
-                rgba|=(code&255u)<<(8u*channel);
-            }
-            entry.rgba=rgba;entry.colored=true;
-            return true;
-        };
-        visible_triangles.clear();
-        // The resident mesh already discarded coincident XYZ. Its surviving
-        // source ordinals retain strip winding and original vertex attributes.
-        for (unsigned triangle=0;triangle<node.mesh->rigid_triangles;++triangle) {
-            const auto ordinal=node.mesh->rigid_ordinal(triangle);
-            const auto first=ordinal*3u;
-            std::array<unsigned,3> idx;
-            for (unsigned i=0;i<3;++i) idx[i]=world_source_index(topology,first+i);
-            const bool odd=topology==WorldIndexPattern::strip && (ordinal&1u);
-            auto control=flags|unsigned(odd)*8u;
-            const auto &pa=projected[idx[0]],&pb=projected[idx[1]],&pc=projected[idx[2]];
-            if (!pa.valid || !pb.valid || !pc.valid) return false;
-            {
-                const auto visibility=rigid_math::triangle_visibility(unsigned(geometry.topology)|unsigned(odd)*256u,
-                    program,key.clip,{pa.bounds,pb.bounds,pc.bounds});
-                if(visibility==rigid_math::Visibility::outside) continue;
-                if(visibility==rigid_math::Visibility::inside && pa.certified && pb.certified && pc.certified) {
-                    control|=32u;
-                } else {
-                    // The device performs the authored conversions itself on this triangle.
-                    // All admissible inputs to signed float-to-int must fit the conversion.
-                    for (const auto *point : {&pa,&pb,&pc})
-                        for (const auto &range : point->bounds.gs)
-                            if (range.low<=-0x1p27f || range.high>=0x1p27f) return false;
-                }
-            }
-            if (!color_vertex(idx[0]) || !color_vertex(idx[1]) || !color_vertex(idx[2]))
-                return false;
-            visible_triangles.push_back({idx,control});
-        }
-        // A run may still own depth or an attachment transition. Preserve
-        // its empty raster semantics with a single rejected triangle.
-        if (visible_triangles.empty()) visible_triangles.push_back({{0,0,0},64u});
-        rows.resize(visible_triangles.size()*3u);
-        {
-            auto *next=rows.data();
-            for (const auto &[idx,control]:visible_triangles) {
-                const auto &pa=projected[idx[0]];
-                PairedWorldVertex v{};
-                for(unsigned i=0;i<3;++i)v.sources[i]=node.mesh->local_words/4u+idx[i];
-                // A constant quantized Z has no interpolated delta. Match the
-                // ordinary model shader's tighter ceiling only in this case;
-                // sloped and wrapped triangles retain the full Z16 bound.
-                v.sources[3]=65535u;
-                if((control&32u) && pa.codes[2]==projected[idx[1]].codes[2] && pa.codes[2]==projected[idx[2]].codes[2])
-                    v.sources[3]=std::min(pa.codes[2],65535u);
-                v.color={0u,(projected[idx[0]].rgba>>24u)|((projected[idx[1]].rgba>>24u)<<8u)|
-                    ((projected[idx[2]].rgba>>24u)<<16u),size,texel};
+            // Runs may join several meshes in the same page. Carry absolute
+            // vec4 addresses and the individual stride, including guard rows.
+            rows->vertices.resize(emitted);
+            const auto topology=world_index_pattern(geometry.topology);
+            PairedWorldVertex vertex{};
+            vertex.sources[3]=node.mesh->source_count;
+            vertex.data={key.si,0u,size,texel};
+            for(unsigned triangle=0;triangle<node.mesh->rigid_triangles;++triangle) {
+                const auto ordinal=node.mesh->rigid_ordinal(triangle);
+                for(unsigned i=0;i<3;++i)
+                    vertex.sources[i]=node.mesh->local_words/4u+world_source_index(topology,ordinal*3u+i);
+                const auto odd=topology==WorldIndexPattern::strip && (ordinal&1u);
                 for(unsigned i=0;i<3;++i) {
-                    const auto &stq=projected[idx[i]].stq;
-                    v.color[0]=projected[idx[smooth ? i : 2u]].rgba;
-                    v.stq={stq[0],stq[1],stq[2],0.f};
-                    v.data={si,control|i,0u,0u};
-                    if(control&32u) {
-                        const auto &code=projected[idx[i]].codes;
-                        v.data[2]=code[0]|(code[1]<<16u);v.data[3]=code[2];
-                        v.stq[3]=float(pa.codes[2]);
-                    }
-                    *next++=v;
+                    vertex.data[1]=key.flags|unsigned(odd)*8u|i;
+                    rows->vertices[triangle*3u+i]=vertex;
                 }
             }
-            assert(next==rows.data()+rows.size());
+            prepared.retain(*entry);
         }
-        return true;
+        return {rows,&vertices,vertices.plan(rows->bytes())};
     }
     bool finish() {
         if(!poses.finish() || !vertices.finish())return false;

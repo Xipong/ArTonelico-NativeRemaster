@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cfenv>
 #include <fstream>
 #include <string_view>
 #include <random>
@@ -25,7 +26,6 @@ extern std::function<void(std::uint64_t,bool,bool,desktop_input::GeometryReceipt
 #endif
 #undef __wrap_at1VkEncoderBeginRenderPass
 #include "render/gpu/scene/internal.hpp"
-#include "render/gpu/rigid-projection.hpp"
 #include "render/gpu/visual_scene_output.hpp"
 #include "../materials/world_pso_warmup_vulkan.inc"
 #include "../textures/world_resource_probe.hpp"
