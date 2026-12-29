@@ -225,10 +225,15 @@ public:
     static bool outside_bounded_model_clip(const WorldMesh &mesh,const WorldUniform &state,
             const WorldModelUniform &model,const std::array<unsigned,4> &scissor) {
         if (!mesh.finite_depth_positions || !bounded(mesh.bounds[0]) || !bounded(mesh.bounds[1])) return false;
+        // Most rigid strips share the camera chart directly. Identity
+        // columns contribute exactly one term to both interval sums.
+        const bool identity=state.model==world_chart_identity;
         double low=0,high=0,magnitude=0;
         for (unsigned col=0;col<4;++col) {
             double coefficient=0,absolute=0;
-            for (unsigned i=0;i<4;++i) {
+            if(identity) {
+                coefficient=model.camera[col][3];absolute=std::abs(coefficient);
+            } else for (unsigned i=0;i<4;++i) {
                 const auto term=double(model.camera[i][3])*state.model[col][i];
                 coefficient+=term;absolute+=std::abs(term);
             }

@@ -411,12 +411,6 @@ public:
     }
 };
 
-struct WorldIndexStream {
-    SceneBuffer buffer;
-    unsigned capacity{};
-};
-extern std::array<WorldIndexStream, 4> world_index_streams;
-
 // CPU line rejection owns the exact local positions admitted with the GPU
 // mesh. It does not borrow a vertex array at a later sampled presentation.
 struct WorldLineClip {
@@ -471,7 +465,7 @@ struct WorldMesh : WorldMeshTraits {
     std::shared_ptr<const scene_source::WorldGeometry> source;
     WorldLineClip line_clip;
     std::unique_ptr<WorldMeshPack> packing;
-    mutable SceneBuffer storage,indices;
+    mutable SceneBuffer storage;
     mutable WorldGeometryTicket initialization;
     std::uint32_t count{};
     mutable std::uint32_t local_words{};
@@ -484,7 +478,7 @@ struct WorldMesh : WorldMeshTraits {
         return remapped_triangles ? packing->rigid_ordinal(index) : index;
     }
 
-    void admit(At1VkDevice device,At1VkEncoder encoder,bool raster=true) const;
+    void admit(At1VkDevice device,At1VkEncoder encoder) const;
 
     std::shared_ptr<const WorldSkinPrefix> skin_at(const scene_source::WorldGeometry &geometry) const {
         if(!geometry.normal_plan)return {};
@@ -585,7 +579,7 @@ extern NativeParameterArena<kHwSetup, At1VkBufferUsage_Storage, At1VkMemory_Uplo
 extern WorldMaterialWords world_material_cursor;
 extern At1VkDevice world_material_device;
 // Field and unlit model draws store object-specific charts in the billboard slot.
-inline constexpr unsigned world_packed_chart_bit=512u;
+inline constexpr unsigned world_packed_chart_bit=512u,world_constant_model_alpha_bit=8192u;
 inline constexpr unsigned world_model_axes_bit=1024u,world_model_identity_bit=2048u,world_billboard_axes_bit=4096u;
 inline constexpr unsigned camera_world_chart_bit=1u,camera_billboard_chart_bit=2u,camera_alternate_axes_bit=4u;
 inline constexpr scene_source::Matrix world_chart_identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
@@ -725,7 +719,6 @@ static_assert(sizeof(FloorCorner)==32);
 inline constexpr auto floor_polygon_words=sizeof(FloorPolygon)/sizeof(std::uint32_t);
 using FloorPolygonWords=std::array<std::uint32_t,floor_polygon_words>;
 extern NativeParameterArena<floor_polygon_words, At1VkBufferUsage_Storage> world_floor_polygons;
-extern SceneBuffer world_floor_indices;
 extern SceneBuffer world_identity_roster;
 // Only the operation words are immutable CPU data. UV values can be
 // produced by compute and must not be overwritten by a deferred upload.

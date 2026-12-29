@@ -350,8 +350,7 @@ inline constexpr At1VkVertexAttribute screen_attributes[]{
     {At1VkTextureFormat_R32Float,    offsetof(Vtx,fog), 4},
     {At1VkTextureFormat_R32Uint,     offsetof(Vtx,si),  5},
 };
-inline constexpr At1VkVertexAttribute world_index{At1VkTextureFormat_R32Uint,0,0};
-inline constexpr At1VkVertexAttribute world_candidate{At1VkTextureFormat_R32Uint,0,1};
+inline constexpr At1VkVertexAttribute world_candidate{At1VkTextureFormat_R32Uint,0,0};
 inline constexpr At1VkVertexBufferLayout screen_stream{
     At1VkVertexStepMode_Vertex,sizeof(Vtx),std::size(screen_attributes),screen_attributes};
 inline constexpr At1VkVertexAttribute effect_morph_attributes[]{
@@ -389,8 +388,6 @@ inline constexpr At1VkVertexAttribute effect_camera_attributes[]{
 };
 inline constexpr At1VkVertexBufferLayout effect_camera_stream{
     At1VkVertexStepMode_Vertex,sizeof(EffectCameraVertex),std::size(effect_camera_attributes),effect_camera_attributes};
-inline constexpr At1VkVertexBufferLayout world_stream{
-    At1VkVertexStepMode_Vertex,sizeof(std::uint32_t),1,&world_index};
 
 struct RasterProgramKey {
     At1VkPipelineLayout layout{};
@@ -411,7 +408,7 @@ struct RasterProgramSource {
     At1VkDepthStencilState depth{};
     std::array<At1VkColorTargetState,2> colors{};
     std::array<At1VkVertexBufferLayout,2> streams{};
-    static constexpr auto attribute_capacity=std::max({screen_stream.attributeCount,world_stream.attributeCount,
+    static constexpr auto attribute_capacity=std::max({screen_stream.attributeCount,
         effect_morph_stream.attributeCount,effect_perspective_stream.attributeCount,effect_camera_stream.attributeCount});
     std::array<std::array<At1VkVertexAttribute,attribute_capacity>,2> attributes{};
     explicit RasterProgramSource(const At1VkRenderPipelineDescriptor &source)

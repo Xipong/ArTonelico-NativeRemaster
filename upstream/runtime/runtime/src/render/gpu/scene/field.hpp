@@ -120,7 +120,6 @@ void record_world_feedback_gather(At1VkEncoder enc,unsigned width,unsigned heigh
     commands.pipeline(stock && g_gpu.world_feedback_gather_stock ? g_gpu.world_feedback_gather_stock : g_gpu.world_feedback_gather);
     paint.bind_direct(commands);
     at1VkRenderPassSetDescriptorSet(pass,2,metadata.group,offset ? 1u : 0u,offset);
-    commands.vertices(0,paint.vertices);
     commands.scissor(paint.scissor.data());
     commands.draw(vertices,first);
     at1VkRenderPassEnd(pass);

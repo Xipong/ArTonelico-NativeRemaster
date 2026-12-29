@@ -62,7 +62,7 @@ void invisible_and_first_visible() {
         item.source.tint=0x20808080u;
         AdmissionWork work;AdmissionMeasure measure(work);
         const auto hidden=queue(item);
-        need(!hidden->mesh->storage && !hidden->mesh->indices,
+        need(!hidden->mesh->storage,
              "publication retains numerical mesh metadata without GPU geometry");
         no_geometry_work(work,"source publication performs no geometry or topology work");
         auto recording=encode();
@@ -86,21 +86,37 @@ void invisible_and_first_visible() {
         oracle(read(recording,SC.target().gen->color,SC.target().gen->depth),std::span(&leaf,1),format,
                "first visible pose reads the original immutable geometry");
         const auto bytes=packed_bytes(*item.source.geometry);
-        need(visible->mesh==hidden->mesh && visible->mesh->storage && visible->mesh->indices &&
+        need(visible->mesh==hidden->mesh && visible->mesh->storage &&
              work.buffer("world geometry page").upload_bytes==bytes &&
              work.buffer("world geometry page").uploads==1,
              "first raster consumer uploads exactly one packed mesh");
-        const auto topology=work.buffer("world topology indices");
-        need(topology.allocations==1 && topology.flush_bytes==4*std::bit_ceil(visible->mesh->count),
-             "first raster consumer admits one topology stream");
+        const auto rigid=work.buffer("world topology indices");
+        need(!rigid.allocations && !rigid.flush_bytes,
+             "rigid triangles address resident points without a topology stream");
         item.source.model[3][0]=5.f;++item.source.frame;++item.source.source.camera.sample;
         queue(item);recording=encode();
         auto moved=leaf;moved.x+=5.f;
         oracle(read(recording,SC.target().gen->color,SC.target().gen->depth),std::span(&moved,1),format,
                "shared geometry follows the later pose");
         need(work.buffer("world geometry page").upload_bytes==bytes &&
-             work.buffer("world topology indices").flush_bytes==topology.flush_bytes,
-             "later visible source performs no duplicate mesh or topology upload");
+             !work.buffer("world topology indices").flush_bytes,
+             "moving a rigid pose neither reuploads nor expands the mesh");
+
+        // Switching between the rigid and general vertex entries must not
+        // change the mesh, its upload count or its rasterized pixels.
+        const auto rigid_program=item.source.program;
+        for(unsigned pass=0;pass<2;++pass) {
+            item.source.program=pass ? rigid_program : fixture_model(8);
+            ++item.source.frame;++item.source.source.camera.sample;
+            const auto next=queue(item);recording=encode();
+            oracle(read(recording,SC.target().gen->color,SC.target().gen->depth),std::span(&moved,1),format,
+                   "changing model program preserves pixels on the same mesh");
+            const auto topology=work.buffer("world topology indices");
+            need(next->mesh==visible->mesh && !topology.allocations &&
+                 !topology.flush_bytes && !topology.upload_bytes &&
+                 work.buffer("world geometry page").upload_bytes==bytes,
+                 "both programs reuse the resident geometry without topology uploads");
+        }
         std::printf("World geometry admission: format=%u publication_bytes=0 rejected_bytes=0 first_mesh_bytes=%zu repeat_bytes=0\n",format,bytes);
     }
 }
@@ -386,6 +402,12 @@ void normal_history_events() {
 }
 
 void pixels() {
+    auto item=recipe(Layer{},PSMCT32,0xc330);
+    auto mesh=*item.source.geometry;
+    for(auto &v:mesh.vertices)v.extra[3]=128.f;
+    need(WorldMeshPack(mesh).traits.uniform_model_alpha,"uniform model opacity");
+    mesh.vertices[1].extra[3]=std::numeric_limits<float>::quiet_NaN();
+    need(!WorldMeshPack(mesh).traits.uniform_model_alpha,"alpha extrema cannot prove uniform opacity");
     invisible_and_first_visible();
     retained_and_cancelled();
     uv_without_raster();

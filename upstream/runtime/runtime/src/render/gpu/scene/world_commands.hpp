@@ -52,7 +52,6 @@ struct PreparedWorldInput {
 
 struct WorldPaint {
     PreparedWorldInput literal{};
-    At1VkBuffer vertices{};
     At1VkDescriptorSet material{},camera{};
     std::array<std::uint32_t,2> material_offsets{};
     std::uint32_t camera_offset{};
@@ -82,7 +81,7 @@ struct WorldPaint {
         const bool material=pipeline || a.world!=b.world || blend!=other.blend ||
             (blend && blend_constant!=other.blend_constant);
         if (!Diagnose && material) return world_split_material;
-        const bool resources=vertices!=other.vertices || a.setup!=b.setup || a.arena!=b.arena ||
+        const bool resources=a.setup!=b.setup || a.arena!=b.arena ||
             a.view!=b.view || a.program!=b.program || a.uv_left!=b.uv_left || a.uv_right!=b.uv_right ||
             a.setup_offset!=b.setup_offset || a.setup_size!=b.setup_size ||
             material_offsets[1]!=other.material_offsets[1];
@@ -110,8 +109,8 @@ struct WorldPaint {
                         unsigned first_candidate,unsigned candidates,unsigned draw_capacity,unsigned bucket,
                         std::uint64_t command_base,At1VkBuffer identity,NativeBufferSlice authored,
                         unsigned first_command) const {
-        commands.vertices(0,vertices);
-        commands.vertices(1,identity ? identity : g_gpu.world_indirect_commands,identity ? 0 : command_base+world_indirect_roster_offset,
+        commands.vertices(0,identity ? identity : g_gpu.world_indirect_commands,
+                          identity ? 0 : command_base+world_indirect_roster_offset,
                           world_indirect_roster_bytes);
         commands.binding(0,material,material_offsets.data(),material_offsets.size());
         commands.binding(1,input,&offset);
@@ -135,7 +134,6 @@ struct WorldPaint {
     }
     void bind_raster(NativePassCommands &commands) const {
         bind_direct(commands);
-        commands.vertices(0,vertices);
         const auto box=raster_bounds();
         commands.scissor(box.x,box.y,box.w,box.h);
         if (blend) commands.blend(blend_constant);

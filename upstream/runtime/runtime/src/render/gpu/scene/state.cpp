@@ -28,7 +28,6 @@ std::uint64_t g_scene_shadow_bytes = 0;
 
 WorldGeometryPages world_geometry_pages;
 
-std::array<WorldIndexStream,4> world_index_streams;
 
 std::map<WorldMaterialWords,WorldMaterialSlot> world_material_buffers;
 
@@ -53,7 +52,6 @@ NativeParameterArena<sizeof(WorldModelUniform)/sizeof(std::uint32_t),At1VkBuffer
 
 NativeParameterArena<floor_polygon_words,At1VkBufferUsage_Storage> world_floor_polygons{"world clipped floor corners"};
 
-SceneBuffer world_floor_indices;
 
 SceneBuffer world_identity_roster;
 

@@ -68,14 +68,12 @@ void scene_reset_work() {
 static void reset_world_storage() {
     using namespace live;
     world_geometry_pages.reset();
-    world_index_streams={};
     world_material_buffers.clear();
     world_material_cursor={};
     world_material_device=nullptr;
     world_materials.reset();
     world_parameters.reset();
     world_floor_polygons.reset();
-    world_floor_indices.reset();
     world_identity_roster.reset();
     world_camera_leases={};
     next_world_camera=last_world_camera=0;

@@ -116,12 +116,16 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
                               previous_suffix && retain_exact ? area : scene_snapshot_batch::Rect{});
 }
 
-// Only adjacent authored rigid meshes with exactly the same numerical
-// evaluation can share a sample. The evaluation owns no mesh/material;
-// the clip predicate and the receipt below always use the current node.
-static bool clipped_rigid_sibling(OwnedScene::Execution::WorldValue &value,
-        const OwnedScene::Execution::WorldValue &anchor,const OwnedScene::World &entry,const Gen &target) {
-    if(!entry.authored || !entry.object || !anchor.node || !anchor.model)return false;
+// Adjacent parts with the same motion and immutable pose may borrow the
+// evaluated transform. Each part still owns its mesh, clip, material and receipt.
+static bool sample_rigid_sibling(OwnedScene::Execution::WorldValue &value,
+        const OwnedScene::Execution::WorldValue &anchor,const OwnedScene::World &entry,
+        const OwnedScene::Execution &execution,std::size_t action) {
+    if(!entry.authored || !entry.object || !anchor.node || anchor.node!=anchor.author || !anchor.model)return false;
+    const auto &work=*execution.storage;
+    if(action<work.world_indices.size() && work.world_indices[action].observation==work.observation)return false;
+    const auto selection=entry.select(execution.time_ns,execution.authored_samples);
+    if(selection.node!=entry.object.get() || selection.author!=selection.node)return false;
     const auto &node=*entry;
     const auto &source=node.source.object;
     const auto &prior=anchor.sample();
@@ -141,11 +145,6 @@ static bool clipped_rigid_sibling(OwnedScene::Execution::WorldValue &value,
        !equal_raster_bytes(static_cast<const scene_source::WorldPose &>(source),
                            static_cast<const scene_source::WorldPose &>(other)) ||
        !equal_raster_bytes(source.source.camera,other.source.camera))return false;
-    WorldUniform position;
-    internal::world_position_uniform(position,node.source,prior.pose,target);
-    if(position.xy_kind[3]!=0.f || !WorldSnapshotProjection::supports(position,program) ||
-       !WorldSnapshotProjection::outside_bounded_model_clip(*node.mesh,position,program,node.scissor))
-        return false;
     value.node=value.author=&node;
     value.sampled.emplace(source,prior.pose,prior.camera);
     value.sampled->normal=prior.normal;
@@ -1185,12 +1184,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             room_background=captured->planes;
         }
     };
-    // Physical readers and diagnostics retain the ordinary evaluator.
-    // The anchor borrows Execution's transient sample only until the very
-    // next world() call; no observation survives this recording or its time.
-    const bool clip_siblings=!physical && !source_raster && authored_frame_ns==game_time_ns &&
-        can_reuse && !draw_trace::current && !scene_trace::observing() && !worlds->pass.audits_draws();
-    Execution::WorldValue hidden_world;
+    // The next world() call can replace the transient sample. Borrow only
+    // within this recording and never from an already restored prefix.
+    Execution::WorldValue sibling;
     const Execution::WorldValue *anchor=nullptr;
     first+=folded_draws;n+=folded_draws;
     for (std::size_t i=first;i<actions.size();++i) try {
@@ -1301,19 +1297,19 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             continue;
         }
         if (std::holds_alternative<World>(action)) {
-            const bool hidden=anchor && clipped_rigid_sibling(hidden_world,*anchor,std::get<World>(action),target);
-            const auto &observed=hidden ? hidden_world : execution->world(i,true,false);
-            if(!hidden && clip_siblings)anchor=world_prefix.key && i<world_prefix.key->end() ? nullptr : &observed;
+            const bool shared=anchor && sample_rigid_sibling(sibling,*anchor,std::get<World>(action),*execution,i);
+            const auto &observed=shared ? sibling : execution->world(i,true,false);
+            if(!shared)anchor=world_prefix.key && i<world_prefix.key->end() ? nullptr : &observed;
             if(!observed.node) {
                 if(paint && can_reuse)paint->worlds.entries.emplace_back();
                 continue;
             }
             const auto &node=*observed.node;
             const auto &sample=observed.sample();
-            const auto &program=hidden ? *observed.model : execution->model(observed);
+            const auto &program=shared ? *observed.model : execution->model(observed);
             if(program.reads_uv_buffer())can_reuse=false;
             if(paint && can_reuse) {
-                paint->worlds.append(node,sample,program,observed.source_program);
+                paint->worlds.append(node,sample,program,observed.source_program,shared);
             }
             if(content_known) {
                 content.add(action.index());
@@ -1335,7 +1331,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 physical ? scene_trace::WorldRoute::physical : scene_trace::WorldRoute::output);
             if(membership==RoomMember::outside)continue;
             finish_pass(); cached_depth={};
-            if(hidden)continue;
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
             const auto field_samples_in_use=batch_index ? waves[wave_index].pixels : 0;

@@ -451,7 +451,9 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
         fragment_depth ? "vs_depth" : "vs";
     const auto layout=paired ? g_gpu.screen_pair_layout : local_color ? g_gpu.local_color_pl : world ? g_gpu.world_pl :
         l.reads_fork_alpha ? g_gpu.fork_alpha_pl : g_gpu.render_pl;
-    auto d=raster_descriptor(layout,vertex,{world ? &world_stream : l.camera_effect ? &effect_camera_stream : l.perspective_effect ? &effect_perspective_stream : l.morphed_effect ? &effect_morph_stream : &screen_stream,1},fs,&ds);
+    const auto *stream=l.camera_effect ? &effect_camera_stream : l.perspective_effect ? &effect_perspective_stream :
+        l.morphed_effect ? &effect_morph_stream : &screen_stream;
+    auto d=raster_descriptor(layout,vertex,{stream,world ? 0u : 1u},fs,&ds);
     if(l.camera_effect)d.vertex.module=g_gpu.effect_projection_module;
     const bool stock=l.stock_level_zero && (fragment==raw_fragment ||
         (local_color && !l.ct24_sprite && !l.ct24_depth_sprite));
@@ -487,7 +489,7 @@ static At1VkRenderPipeline build_field_pipeline(FieldPipeline field,PipelineUse 
     const auto vertex=world ? "vs_world_feedback_capture" : ordered ? "vs_field_interlock" :
         gather ? "vs_field" : "vs_field_write";
     const auto layout=world ? g_gpu.world_feedback_pl : gather || ordered ? g_gpu.field_pl : g_gpu.field_fold_pl;
-    const auto streams=gather || ordered ? std::span{world ? &world_stream : &screen_stream,1} :
+    const auto streams=!world && (gather || ordered) ? std::span{&screen_stream,1} :
         std::span<const At1VkVertexBufferLayout>{};
     auto desc=raster_descriptor(layout,vertex,streams,fragment,gather ? nullptr : &depth);
     RasterParameters parameters{};
@@ -640,9 +642,10 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     const bool local_roster=ordered_paired || (paired_depth && g_gpu.map_ordered_local);
     const auto layout=literal ? g_gpu.paired_vertex_layout : local_roster ? g_gpu.paired_roster_layout :
         covered_field ? g_gpu.covered_field_pl : indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
-    constexpr At1VkVertexBufferLayout vertices[]{world_stream,
-        {At1VkVertexStepMode_Instance,sizeof(std::uint32_t),1,&world_candidate}};
-    auto streams=std::span{vertices}.first(indirect ? 2 : 1);
+    // World vertices pull their own points from resident geometry. Only
+    // indirect draws consume a per-instance candidate from a vertex binding.
+    constexpr At1VkVertexBufferLayout candidate{At1VkVertexStepMode_Instance,sizeof(std::uint32_t),1,&world_candidate};
+    std::span<const At1VkVertexBufferLayout> streams{&candidate,indirect ? 1u : 0u};
     // The material owns the geometry path. Select a finite prepared vertex
     // profile instead of processing shader overrides at runtime.
     constexpr std::array direct_paths{"vs_world_field","vs_world_model","vs_world_particle","vs_world",
