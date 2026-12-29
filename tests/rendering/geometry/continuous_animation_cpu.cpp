@@ -57,6 +57,12 @@ void cel_motion() {
     }
     Pair walk(a,b);
     near(walk.last_stride.open && !walk.first_stride.open,1,"missing silhouette fork");
+    auto glove=b;
+    const auto &pose=walk.last_stride;
+    const int wrist=pose.split-12;
+    for(int x=wrist-1;x<=wrist+1;++x)glove.ink[(pose.fork-1)*w+x]=top;
+    Stride overlap(glove,true);
+    near(overlap.open && !overlap.legs(wrist,pose.fork-1),1,"glove rotates with the thigh");
     walk.render(image,w,0,0,.4f);
     for(auto color:{top,bottom}) {
         int count=0;
@@ -65,6 +71,28 @@ void cel_motion() {
     }
     Pair layers(a,b,false);
     near(layers.last_stride.open,0,"fitted legs to one battle layer");
+    // At a half step, adjacent points must keep their order even where
+    // a boot passes behind the cloth or a new hand covers the old one.
+    const auto bounded=[](const Grid &g,float longitudinal,float shear) {
+        for(int y=0;y<g.rows;++y)for(int x=0;x<g.cols;++x) {
+            const auto v=g.at(x,y);
+            const auto dx=g.at(x+1,y)-v,dy=g.at(x,y+1)-v;
+            if(std::max(std::abs(dx.x),std::abs(dy.y))>longitudinal*Grid::pitch ||
+               std::max(std::abs(dx.y),std::abs(dy.x))>shear*Grid::pitch)return false;
+        }
+        return true;
+    };
+    for(auto *g:{&walk.forward,&walk.back,&field.forward,&field.back})
+        near(bounded(*g,.321f,.781f),1,"sprite motion folds at a silhouette edge");
+    for(auto *g:{&layers.forward,&layers.back})
+        near(bounded(*g,.161f,.281f),1,"battle layer changes shape too far");
+    for(int step=1;step<24;++step) {
+        walk.render(image,w,0,0,float(step)/24);
+        for(auto c:image)if(c && c!=top && c!=bottom)near(0,1,"blended sprite ink");
+        int count=0;
+        for(int i=38*w;i<w*h;++i)count+=image[i]!=0;
+        near(count>24,1,"both legs collapsed on a fast transition");
+    }
 }
 LocalJoint initial() {return {{13,17,19,1},{0,0,0,0},{1,1,1,0}};}
 Track translation(Interpolation mode) {

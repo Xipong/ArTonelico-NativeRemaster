@@ -131,6 +131,7 @@ struct Stride {
     float radius{},centre{};
     struct Foot {Offset pivot,tip;};
     Foot leg[2]{};
+    std::vector<std::uint8_t> support;
     bool open{};
     Stride(const Plane &p,bool single):w(p.w),h(p.h) {
         if(!single || w<28 || h<40 || h<w || h>3*w)return;
@@ -177,9 +178,25 @@ struct Stride {
             if(!open)foot.tip.x+=s*w*.038f;
         }
         radius=leg[1].tip.x-leg[0].tip.x;
+        // Only rotate ink which continues down into the leg. A glove
+        // beside the hip can occupy the same rows as the upper thigh.
+        if(open) {
+            support.resize((fork-start)*w);
+            for(int y=fork-1;y>=start;--y)for(int x=0;x<w;++x) {
+                if(!p.get(x,y))continue;
+                for(int u=std::max(0,x-1);u<=std::min(w-1,x+1);++u) {
+                    if((u>=split)!=(x>=split))continue;
+                    if(y+1==fork ? p.get(u,fork)!=0 : support[(y+1-start)*w+u]!=0) {
+                        support[(y-start)*w+x]=1;
+                        break;
+                    }
+                }
+            }
+        }
     }
     bool legs(int x,int y) const {
-        if(y<start)return false;
+        if(y<start || x<0 || x>=w || y>=h)return false;
+        if(open && y<fork && !support[(y-start)*w+x])return false;
         if(open && y>=fork && y>=h*3/4)return true;
         // A hanging cape or hand alongside the pelvis is a separate layer.
         const float reach=(open ? .29f : .24f)*w+std::max(0,y-start)*.25f;
@@ -188,7 +205,7 @@ struct Stride {
 };
 struct Swing {
     const Stride *chart{};
-    float cosine{},sine{},stretch{};
+    float cosine{},sine{};
     Offset origin{},centre{};
     int index{};
     void bind(const Stride &source,const Stride &destination,int side,float t) {
@@ -196,12 +213,11 @@ struct Swing {
         const auto &a=source.leg[side],&b=destination.leg[side];
         const auto u=a.tip-a.pivot,v=b.tip-b.pivot;
         const float angle=t*std::atan2(u.x*v.y-u.y*v.x,u.x*v.x+u.y*v.y);
-        stretch=1+t*(std::clamp(std::hypot(v.x,v.y)/std::max(1.f,std::hypot(u.x,u.y)),.85f,1.65f)-1);
         cosine=std::cos(angle);sine=std::sin(angle);
         origin=a.pivot;centre=origin+(b.pivot-origin)*t;
     }
     std::uint32_t get(const Plane &image,Offset p) const {
-        auto d=(p-centre)*(1/stretch);
+        const auto d=p-centre;
         const int x=int(std::floor(origin.x+cosine*d.x+sine*d.y+.5f));
         const int y=int(std::floor(origin.y-sine*d.x+cosine*d.y+.5f));
         if((x>=chart->split)!=bool(index) || !chart->legs(x,y))return 0;
@@ -268,29 +284,67 @@ struct Pair {
     Stride first_stride,last_stride;
     Outline first_edge,last_edge;
     Pair(Plane first,Plane second,bool single=true):a(std::move(first)),b(std::move(second)),
-        forward(a,b),back(b,a),first_stride(a,single),last_stride(b,single),first_edge(a,single),last_edge(b,single) {}
-    static std::uint32_t warp(const Plane &p,const Grid &grid,Offset at,float t,const Stride *leg,const Stride &next,
-                              Offset contour,Offset head,Offset sleeve,Offset centre) {
+        forward(a,b),back(b,a),first_stride(a,single),last_stride(b,single),first_edge(a,single),last_edge(b,single) {
+        constrain(forward,a,first_edge,last_edge,first_stride,last_stride,single);
+        constrain(back,b,last_edge,first_edge,last_stride,first_stride,single);
+    }
+    // Mix landmarks into the *source* grid before sampling. Moving the
+    // output of the inverse warp a second time can fold one texel over
+    // its neighbour, especially at the elbow or a thin cloth edge.
+    static void constrain(Grid &g,const Plane &p,const Outline &a,const Outline &b,
+                          const Stride &from,const Stride &to,bool single) {
+        const auto blend=[](Offset &v,Offset goal,float weight) {
+            v=v+(goal-v)*std::clamp(weight,0.f,1.f);
+        };
+        for(int j=0;j<g.rows;++j)for(int i=0;i<g.cols;++i) {
+            const int x=std::min(p.w-1,i*Grid::pitch),y=j*Grid::pitch;
+            auto &v=g.vectors[j*g.cols+i];
+            if(from.centre && to.centre && (from.open || to.open)) {
+                const float weight=std::min(1.7f-std::abs(x-from.centre)/(.21f*p.w),
+                                              1.6f-std::abs(y-from.start)/(.12f*p.h));
+                blend(v,{to.centre-from.centre,float(to.start-from.start)},weight);
+            }
+            if(a.sleeve.x && b.sleeve.x) {
+                const float weight=std::min(1.9f-std::abs(x-a.sleeve.x)/(.17f*p.w),
+                                              1.9f-std::abs(y-a.sleeve.y)/(.10f*p.h));
+                blend(v,b.sleeve-a.sleeve,weight);
+            }
+            const auto &l=a.bands[x],&r=b.bands[x];
+            const float edge=std::min(l.weight,r.weight);
+            blend(v,{0,r.centre-l.centre},edge*std::clamp((.36f-std::abs(y-l.centre)/p.h)*8,0.f,1.f));
+            if(a.head && b.head)blend(v,{b.head-a.head,b.crown-a.crown},(.48f-float(y)/p.h)*10);
+        }
+        // Project each component onto bounded slopes. Use the midpoint
+        // of the upper and lower envelopes so neither side wins. Min/max
+        // preserve the first axis bound when processing the second axis.
+        // Allow cloth to shear more than it can stretch. At half phase
+        // even the worst row sum of the displacement Jacobian stays < 1.
+        const float normal=(single ? .32f : .16f)*Grid::pitch;
+        const float tangent=(single ? .78f : .28f)*Grid::pitch;
+        auto upper=g.vectors;
+        const auto line=[&](int start,int step,int length,float dx,float dy) {
+            for(int j=1;j<length;++j) {
+                const int k=start+j*step;
+                const auto hi=upper[k-step],lo=g.vectors[k-step];
+                upper[k].x=std::max(upper[k].x,hi.x-dx);
+                upper[k].y=std::max(upper[k].y,hi.y-dy);
+                g.vectors[k].x=std::min(g.vectors[k].x,lo.x+dx);
+                g.vectors[k].y=std::min(g.vectors[k].y,lo.y+dy);
+            }
+        };
+        for(int j=0;j<g.rows;++j) {
+            line(j*g.cols,1,g.cols,normal,tangent);
+            line((j+1)*g.cols-1,-1,g.cols,normal,tangent);
+        }
+        for(int i=0;i<g.cols;++i) {
+            line(i,g.cols,g.rows,tangent,normal);
+            line(i+(g.rows-1)*g.cols,-g.cols,g.rows,tangent,normal);
+        }
+        for(std::size_t k=0;k<upper.size();++k)g.vectors[k]=(g.vectors[k]+upper[k])*.5f;
+    }
+    static std::uint32_t warp(const Plane &p,const Grid &grid,Offset at,float t,const Stride *leg) {
         Offset source=at;
-        for(int i=0;i<3;++i)source=at-grid.sample(source.x,source.y)*t;
-        if(leg) {
-            const Offset pivot{leg->centre,float(leg->start)};
-            const Offset to{next.centre,float(next.start)};
-            const auto root=pivot+(to-pivot)*t;
-            const auto lock=std::clamp(1.6f-std::abs(at.x-root.x)/(.19f*p.w),0.f,1.f)*
-                            std::clamp(1.4f-std::abs(at.y-root.y)/(.115f*p.h),0.f,1.f);
-            source=source+(at-(to-pivot)*t-source)*lock;
-        }
-        if(sleeve.x || sleeve.y) {
-            const float amount=std::clamp(1.7f-std::abs(at.x-centre.x)/(.16f*p.w),0.f,1.f)*
-                               std::clamp(1.9f-std::abs(at.y-centre.y)/(.085f*p.h),0.f,1.f);
-            source=source+(at-sleeve*t-source)*amount;
-        }
-        if(contour.x>0)source=source+(Offset{at.x,at.y-contour.y*t}-source)*contour.x;
-        if(head.x || head.y) {
-            const float amount=std::clamp((.46f-at.y/p.h)*9,0.f,1.f);
-            source=source+(at-head*t-source)*amount;
-        }
+        for(int i=0;i<4;++i)source=at-grid.sample(source.x,source.y)*t;
         const int x=int(std::floor(source.x+.5f)),y=int(std::floor(source.y+.5f));
         if(leg && y>leg->fork && leg->legs(x,y))return 0;
         return p.get(x,y);
@@ -301,20 +355,15 @@ struct Pair {
         const auto &wide=wider ? s : e,&narrow=wider ? e : s;
         const float t=wider ? phase : 1-phase;
         const bool swing=wide.open && narrow.centre && wide.radius>.26f*a.w &&
-            t<(narrow.open ? .55f : .9f) && phase>0 && phase<1;
+            t<(narrow.open ? .55f : .83f) && phase>0 && phase<1;
         const auto &h0=first_edge,&h1=last_edge;
         const Offset head=h0.head && h1.head ? Offset{h1.head-h0.head,h1.crown-h0.crown} : Offset{};
-        const auto sleeve=h0.sleeve.x && h1.sleeve.x ? h1.sleeve-h0.sleeve : Offset{};
-        const auto centre=h0.sleeve+sleeve*phase;
         Swing legs[2];
         if(swing)for(int i=0;i<2;++i)legs[i].bind(wide,narrow,i,t);
         for(int y=0;y<a.h;++y)for(int x=0;x<a.w;++x) {
             const Offset point{float(x),float(y)};
-            const auto &l=first_edge.bands[x],&r=last_edge.bands[x];
-            const float reach=std::abs(y-(l.centre+(r.centre-l.centre)*phase))/a.h;
-            const float strength=std::min(l.weight,r.weight)*std::clamp((.36f-reach)*8,0.f,1.f);
-            auto ink=phase<.5f ? warp(a,forward,point,phase,swing ? &s : nullptr,e,{strength,r.centre-l.centre},head,sleeve,centre) :
-                                  warp(b,back,point,1-phase,swing ? &e : nullptr,s,{strength,l.centre-r.centre},head*(-1),sleeve*(-1),centre);
+            auto ink=phase<.5f ? warp(a,forward,point,phase,swing ? &s : nullptr) :
+                                  warp(b,back,point,1-phase,swing ? &e : nullptr);
             if(swing && y>=std::min(s.start,e.start)-4) {
                 const auto &image=wider ? a : b;
                 auto leg=legs[0].get(image,point);
