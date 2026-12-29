@@ -95,7 +95,9 @@ if sys.platform.startswith("linux"):
     RUNTIME += ("tests/ui/test_portable_guest_font.py",
                 "tests/test_retail_workload_clock.py::OverlayTest",
                 "tests/runtime/test_ee_icache.py::test_ee_pending",
-                "tests/runtime/test_vu0_runtime.py")
+                "tests/runtime/test_vu0_runtime.py",
+                # Needs SDL2 development files, supplied by the source-only job.
+                "tests/rendering/presentation/test_simulation_clock.py")
 
 GROUPS = {"core": CORE, "runtime": RUNTIME, "vulkan": VULKAN}
 

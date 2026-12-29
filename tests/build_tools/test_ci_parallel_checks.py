@@ -40,6 +40,7 @@ class OrdinaryCiSelection(unittest.TestCase):
     def test_synthetic_cases_are_owned_by_source_only_gate(self):
         selected = runpy.run_path(str(ROOT / "tests/run_no_game.py"))["GROUPS"]["runtime"]
         for case in ("tests/rendering/presentation/test_visual_clock.py",
+                     "tests/rendering/presentation/test_simulation_clock.py",
                      "tests/resources/test_asset_workspace_cli.py",
                      "tests/rendering/presentation/test_native_display_control.py::test_source_draws",
                      "tests/rendering/presentation/test_native_display_control.py::test_scene_demand"):
@@ -47,6 +48,7 @@ class OrdinaryCiSelection(unittest.TestCase):
         self.assertNotIn("test_asset_workspace_cli.py", self.job("editor-acceptance"))
         bounds = self.job("native-boundaries-smoke")
         self.assertNotIn("test_visual_clock.py", bounds)
+        self.assertNotIn("test_simulation_clock.py", bounds)
         self.assertIn("test_native_display_control.py::test_native_display_control_and_material_state", bounds)
         self.assertNotIn("test_native_display_control.py \\", bounds)
 
