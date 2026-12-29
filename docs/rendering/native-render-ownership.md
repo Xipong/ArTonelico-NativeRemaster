@@ -7,6 +7,25 @@ EE исполняет игровые обновления и публикует 
 
 [Карта кода](../PROJECT_MAP.md) · [Тайминг показа](presentation/presentation-timing.md) · [Запуск шейдеров](scene/shader-startup.md)
 
+## Что делает TKTE
+
+Адаптер читает пакеты HiP, связывает ресурсы с объектами и разбирает поля
+конкретной программы. В `scene/world_projection.hpp` он описывает камеру,
+область вывода и преобразование модели. Например, у программы 5 положение
+меняет деформация, поэтому одних границ жёсткой модели для отсечения мало.
+
+| Операция | Общий код в `upstream/runtime/core/` |
+|---|---|
+| GIFtag, каналы вершин, индексы и полосы треугольников | `runtime/include/ps2/gif_tag.hpp`, `vertex_channels.hpp`, `primitive_topology.hpp` |
+| Преобразования VU, проекции и глубина эффекта | `runtime/include/ps2/vu_matrix.hpp`, `clip_transform.hpp`, `effect_projection.hpp` |
+| Границы, видимость и отсечение | `runtime/src/render/gpu/raster_projection.hpp` |
+| Выбор камеры, интерполяция и порядок | `runtime/include/ps2/visual_camera.hpp`, `visual_interpolation.hpp`, `visual_order.hpp` |
+| Запись вершин, повторное использование геометрии и привязок | `runtime/src/render/gpu/native_recording_upload.hpp`, `native_resident_geometry.hpp`, `native_parameter_cache.hpp` |
+
+CPU определяет, какую геометрию нужно отправить. Шейдеры TKTE применяют
+преобразования при отрисовке. Если игра читает результат предыдущей команды
+для следующих UV, адаптер запрашивает его на момент этой команды.
+
 ## Владельцы и порядок
 
 Оконный и безоконный хосты запускают одну очередь команд. В обоих случаях
