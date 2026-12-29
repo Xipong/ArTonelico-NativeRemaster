@@ -487,6 +487,8 @@ void extend_field_placements(PendingFieldPlacements &pending,const FieldPlacemen
     }
     if (!pending.writable) {
         auto edited=std::make_shared<FieldPlacementRun::Schedule>();
+        // The copied prefix is immediately followed by one new placement.
+        edited->reserve(2*run.count);
         if (run.schedule) edited->assign(run.schedule->begin(),run.schedule->begin()+run.count);
         else edited->push_back(run.first);
         run.schedule=edited;
