@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/vertex_channels.hpp"
 #include "at1_source_witness.hpp"
 #include "at1_screen_texture_source.hpp"
 #include "at1_screen_source.hpp"
@@ -52,7 +53,7 @@ inline void line(Cpu &c,bool antialias) {
     draw.count=2;draw.smooth=true;draw.blend=true;draw.antialias=antialias;draw.fixed_uv=false;
     for(unsigned i=0;i<2;++i) {
         const auto at=record+32*i;auto &out=draw.vertices[i];
-        for(unsigned j=0;j<4;++j)out.rgba|=(ld32(at+4*j)&255)<<(8*j);
+        out.rgba=mesh::read_rgba8(at,ld32);
         out.x=ld32(at+16)&65535;out.y=ld32(at+20)&65535;out.z=ld32(at+24);
     }
     draw.material_only=(ld32(record+60)&32768)!=0;

@@ -1,5 +1,6 @@
 #include "at1_texture_labels.hpp"
 #include "ps2/crc32.hpp"
+#include "ps2/gs_types.hpp"
 #include "at1_battle_numbers_source.hpp"
 #include "at1_battle_commands.hpp"
 #include "at1_battle_glyphs.hpp"
@@ -1223,7 +1224,7 @@ std::span<const std::uint8_t> localize_battle_turn_image(const at1_tim2_transfer
     if (layout.source!=scene_source::ImageSource{descriptor,0,0} ||
         !state.ready || state.faces.empty() ||
         layout.width!=size || layout.height!=size || payload.bytes!=size*size ||
-        (layout.format!=0x13 && layout.format!=0x1b)) return {};
+        !ps2::gs::is_eight(layout.format)) return {};
     const auto source=payload.observe();
     if (at1::identity::sha256(source.pixels)!=original) return {};
 
@@ -1755,8 +1756,8 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
             const auto &sheet=material::sheets[unsigned(rect.atlas)];
             const auto tex0=draw.texture.tex0;
             const unsigned psm=(tex0>>20)&63u;
-            const bool format=psm==sheet.psm || (sheet.psm==0x13 && psm==0x1b) ||
-                (sheet.psm==0x14 && (psm==0x24 || psm==0x2c));
+            const bool format=psm==sheet.psm || (sheet.psm==0x13 && ps2::gs::is_eight(psm)) ||
+                (sheet.psm==0x14 && ps2::gs::is_four(psm));
             if(!format || ((tex0>>26)&15u)!=sheet.width_bits || ((tex0>>30)&15u)!=sheet.height_bits ||
                !caption_texels(sprite,draw,read<std::uint16_t>(sprite),rect.x,rect.y,rect.width,rect.height))return false;
             draw.caption=screen_source::CaptionPaint{row->prepared.caption,original,

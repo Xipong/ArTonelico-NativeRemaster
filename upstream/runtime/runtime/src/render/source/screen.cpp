@@ -19,15 +19,8 @@ bool valid_screen(const screen_source::Draw &draw) {
     if(draw.material_only && !draw.count) {
         if(draw.canvas || draw.caption || draw.paint || draw.linear_cell || draw.raster_band)return false;
     } else {
-        switch(draw.topology) {
-        case T::points: if(draw.count<1)return false;break;
-        case T::lines: if(draw.count!=2 && draw.count!=4)return false;break;
-        case T::line_strip: if(draw.count<2)return false;break;
-        case T::triangles: if(draw.count!=3)return false;break;
-        case T::strip: case T::fan: if(draw.count<3)return false;break;
-        case T::rectangle: if(draw.count!=2)return false;break;
-        default:return false;
-        }
+        const auto primitives=ps2::mesh::primitive_count(draw.topology,draw.count);
+        if(!primitives || (draw.topology==T::rectangle && primitives!=1))return false;
     }
     if(draw.raster_band) {
         const auto width=::at1::backdrop::texture_width(draw.texture.tex0);
@@ -192,21 +185,22 @@ Delivery consume_screen_run(const screen_source::TriangleRun &run,std::size_t &n
             ++g_primitives;
         });
     }
-    const bool strip=run.topology==screen_source::TriangleRun::Topology::strip;
+    using T=scene_source::WorldTopology;
+    const auto topology=run.topology==screen_source::TriangleRun::Topology::strip ? T::strip : T::fan;
     const auto assemble=[&](std::size_t count,const auto &vertex) {
         if(count==2)return Delivery::delivered;
-        auto first=vertex(strip ? next : 0);
-        auto second=vertex(next+1);
+        const auto seed=ps2::mesh::triangle_indices(topology,unsigned(next));
+        auto first=vertex(seed[0]);
+        auto second=vertex(seed[1]);
         return draw_members(count-2,next,deadline,[&](auto i) {
             const auto last=vertex(i+2);
             if(!run.suppresses(i)) {
-                const bool swap=strip && (i&1u);
+                const bool swap=ps2::mesh::reverse_winding(topology,unsigned(i));
                 const std::array vertices{swap ? second : first,swap ? first : second,last};
                 gpu::draw(state,vertices.data(),3,run.draw.texture);
                 ++g_primitives;
             }
-            if(strip)first=second;
-            second=last;
+            ps2::mesh::advance_triangle(topology,first,second,last);
         });
     };
     if(!run.grid.empty())return assemble(run.grid.size(),[&](auto i) {
@@ -320,16 +314,19 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
     case T::line_strip:
         for(unsigned i=1;i<draw.count;++i)emit(vertices.data()+i-1,2,{std::uint8_t(i-1),std::uint8_t(i),0});
         break;
-    case T::strip:
-        for(unsigned i=2;i<draw.count;++i)emit(vertices.data()+i-2,3,{std::uint8_t(i-2),std::uint8_t(i-1),std::uint8_t(i)});
-        break;
-    case T::fan:
-        for(unsigned i=2;i<draw.count;++i) {
-            const std::array<Vertex,3> triangle{vertices[0],vertices[i-1],vertices[i]};
-            emit(triangle.data(),3,{0,std::uint8_t(i-1),std::uint8_t(i)});
+    case T::strip: case T::fan:
+        for(unsigned i=0;i+2<draw.count;++i) {
+            const auto [a,b,c]=ps2::mesh::triangle_indices(draw.topology,i);
+            const std::array indices{std::uint8_t(a),std::uint8_t(b),std::uint8_t(c)};
+            if(a+1==b)emit(vertices.data()+a,3,indices);
+            else {
+                const std::array<Vertex,3> triangle{vertices[a],vertices[b],vertices[c]};
+                emit(triangle.data(),3,indices);
+            }
         }
         break;
     case T::triangles: case T::rectangle:emit(vertices.data(),draw.count);break;
+    case T::reserved:throw std::runtime_error("Invalid screen topology");
     }
 }
 

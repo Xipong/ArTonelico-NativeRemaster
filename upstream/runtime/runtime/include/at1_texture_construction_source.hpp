@@ -74,10 +74,8 @@ inline void palette(Cpu &c,unsigned address,unsigned colors,unsigned banks) {
 inline void converted_palette(Cpu &c,unsigned address,unsigned source_colors) {
     address=descriptor(address);
     const auto indexed=ld16(address+8);
-    const bool eight=indexed==0x13 || indexed==0x1b;
-    const bool four=indexed==0x14 || indexed==0x24 || indexed==0x2c;
-    const auto colors=eight?256u:16u,banks=unsigned(ld16(address+16));
-    if((!eight && !four) || ld16(address+10)!=0 ||
+    const auto colors=gs::palette_entries(indexed),banks=unsigned(ld16(address+16));
+    if(!colors || ld16(address+10)!=0 ||
        std::uint64_t(colors)*banks>source_colors)
         throw std::runtime_error("Invalid converted source palette ownership");
     palette(c,address,colors,banks);

@@ -2,6 +2,7 @@
 
 #include "at1_battle_materials.hpp"
 #include "at1_native_ui.hpp"
+#include "ps2/gs_types.hpp"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -15,7 +16,7 @@ struct Atlas {
     std::span<const std::uint8_t> palette;
     std::uint32_t pixel(unsigned x, unsigned y) const {
         const unsigned i = indices[y*256+x];
-        const unsigned csm1 = (i & ~24u) | ((i & 8u) << 1) | ((i & 16u) >> 1);
+        const unsigned csm1 = ps2::gs::index8_position(i);
         return word(palette, csm1*4);
     }
     static std::uint32_t word(std::span<const std::uint8_t> data, std::size_t at) {

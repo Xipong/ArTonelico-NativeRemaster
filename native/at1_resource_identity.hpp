@@ -2,7 +2,7 @@
 // Authenticated package candidates, not a claim that a GIF pointer came from EE RAM.
 // The render thread receives immutable source bytes; neither texture IDs nor VRAM
 // addresses establish identity. Publication is at cold-boot package configuration.
-#include "../upstream/runtime/runtime/include/at1_published_lease.hpp"
+#include "ps2/published_lease.hpp"
 #include <cstdint>
 #include <memory>
 #include <span>

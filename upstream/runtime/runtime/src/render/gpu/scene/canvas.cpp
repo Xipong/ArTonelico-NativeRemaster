@@ -231,11 +231,11 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
         if (scale == ::at1::camera::classic_x_scale) return axis(x,x+source_width,target.left,target.right,logical_w,physical_w);
         const auto left = std::max(x,target.left), right = std::min(x+source_width,target.right+1);
         if (left>=right) return std::pair{0u,0u};
-        const auto project = [&](std::uint32_t at) { return scene_project_x(float(at),logical_w,scale); };
-        const auto edge = [&](std::uint32_t at) { return projected_sample_start(project(at),physical_w,logical_w); };
-        const auto floor_sample = std::uint32_t(std::max(0.0,std::floor(double(project(x))*physical_w/logical_w)));
-        const auto ceil_sample = std::uint32_t(std::min(double(physical_w),std::ceil(double(project(x+source_width))*physical_w/logical_w)));
-        return std::pair{std::max(floor_sample,edge(target.left)),std::min(ceil_sample,edge(target.right+1))};
+        const auto project=[&](std::uint32_t at){return camera_projection::project_vertex_x(float(at),logical_w,scale);};
+        const auto edge=[&](std::uint32_t at){return projected_sample_start(project(at),physical_w,logical_w);};
+        const auto span=source_geometry::projected_span(project(x),project(x+source_width),logical_w,physical_w,
+                                                        edge(target.left),edge(target.right+1));
+        return span ? std::pair{span->left,span->left+span->width} : std::pair{0u,0u};
     }();
     const auto [x0,x1] = xbounds;
     const auto [y0,y1] = axis(y,y+canvas.height,target.top,target.bottom,logical_h,physical_h);

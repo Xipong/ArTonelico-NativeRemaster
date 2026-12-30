@@ -379,7 +379,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     if (scene_before(upto)) scene_portrait_close(false); // direct encode cannot admit an unprepared edit
     if (scene_before(upto)) scene_commit_party(false);
     if (!scene_plan_until(upto,scene_data.rows,deadline))return false;
-    WorldGeometryReads geometry_reads(enc);
+    auto geometry_reads=world_geometry_pages.read(enc);
     if (enc) draw_trace::watch(enc);
     const auto trace_frame = tail_trace::source_frame;
     const bool trace_copies = tail_trace::includes(trace_frame);

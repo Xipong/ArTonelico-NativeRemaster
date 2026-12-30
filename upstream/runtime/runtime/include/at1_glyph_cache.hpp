@@ -28,8 +28,7 @@ inline scene_source::PaletteSource palette_source(std::uint64_t tex0) {
     require_source();
     if(((tex0>>20)&63u)!=20 || ((tex0>>51)&15u) || ((tex0>>55)&1u))
         throw std::runtime_error("Native glyph palette selection changed");
-    return {{object,1,0},unsigned(tex0>>56&15u)*16,16,0,0,
-        scene_source::PaletteSource::Order::index4};
+    return scene_source::PaletteSource::for_texture({object,1,0},tex0);
 }
 inline at1_tim2_transfer::Upload image(bool palette,unsigned address=0) {
     require_source();

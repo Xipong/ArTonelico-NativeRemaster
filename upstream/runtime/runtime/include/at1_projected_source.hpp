@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/vertex_channels.hpp"
 #include "at1_source_witness.hpp"
 
 #include "at1_screen_source.hpp"
@@ -35,11 +36,6 @@ inline unsigned context(unsigned value) {
     if(value>1)throw std::runtime_error("Invalid projected material context");
     return value;
 }
-inline unsigned color(unsigned source) {
-    unsigned rgba{};
-    for(unsigned i=0;i<4;++i)rgba|=(ld32(source+4*i)&255u)<<(8*i);
-    return rgba;
-}
 inline screen_source::Vertex position(unsigned source,unsigned rgba) {
     screen_source::Vertex out;
     out.x=ld32(source)&65535u;out.y=ld32(source+4)&65535u;out.z=ld32(source+8);out.rgba=rgba;
@@ -51,8 +47,8 @@ inline void fixed_uv(screen_source::Vertex &out,unsigned source) {
 inline unsigned projector_author(const Cpu &c) noexcept {
     return projected_strip::projector_author(c.r[31].w[0]);
 }
-inline effect_math::Vec load_vector(unsigned source) {
-    effect_math::Vec out;
+inline vu_math::Vec load_vector(unsigned source) {
+    vu_math::Vec out;
     std::memcpy(out.data(),ram_access_range(source&~15u,16),16);return out;
 }
 // 1C2210 owns this projection for the authored projective strip. Keep the two
@@ -63,8 +59,8 @@ inline void prepare_camera(Cpu &c,unsigned context) {
     const auto model=effect_camera::load_matrix(context+16);
     const auto view=effect_camera::load_matrix(context+80);
     const auto projection=effect_camera::load_matrix(context+144);
-    const auto world=effect_math::multiply(projection,view);
-    const auto combined=effect_math::multiply(world,model);
+    const auto world=vu_math::multiply(projection,view);
+    const auto combined=vu_math::multiply(world,model);
     for(unsigned i=0;i<4;++i) {
         Reg128 value;
         std::memcpy(&value,world[i].data(),16);st128((context+960+16*i)&~15u,value);
@@ -76,7 +72,7 @@ inline void prepare_camera(Cpu &c,unsigned context) {
 }
 inline void convert_integer(Cpu &,unsigned output,unsigned source) {
     Reg128 value;
-    const auto converted=effect_math::from_integer(load_vector(source));
+    const auto converted=vu_math::from_integer(load_vector(source));
     std::memcpy(&value,converted.data(),16);st128(output&~15u,value);
 }
 inline void begin(Cpu &c,unsigned author) {
@@ -124,8 +120,8 @@ inline bool native_projector(Cpu &c,bool resume=false) {
     };
     for(unsigned i=c.r[12].w[0];i<c.r[6].w[0];++i) {
         const auto input=load_vector(c.r[5].w[0]+16*i);
-        effect_math::Mat matrix;std::memcpy(matrix.data(),c.vu0.vf+20,64);
-        const auto p=effect_math::project(matrix,input);
+        vu_math::Mat matrix;std::memcpy(matrix.data(),c.vu0.vf+20,64);
+        const auto p=vu_math::project(matrix,input);
         const auto slot=base+i;
         source.coherent=source.coherent && source.matrix==matrix;
         source.positions[slot]=input;source.integer[slot]=p.integer;source.mask|=1u<<slot;
@@ -194,14 +190,14 @@ inline void line(Cpu &c) {
     const auto record=address(c.r[17].w[0],68),vertices=address(c.r[29].w[0]+32,32);
     auto draw=make(scene_source::WorldTopology::lines,2);
     draw.context=context(ld32(record+64));draw.blend=true;
-    for(unsigned i=0;i<2;++i)draw.vertices[i]=position(vertices+16*i,color(record+16*i));
+    for(unsigned i=0;i<2;++i)draw.vertices[i]=position(vertices+16*i,mesh::read_rgba8(record+16*i,ld32));
     publish(c,draw);
 }
 inline void rectangle(Cpu &c) {
     const auto record=address(c.r[17].w[0],52),vertices=address(c.r[29].w[0]+32,32);
     auto draw=make(scene_source::WorldTopology::rectangle,2);
     draw.context=context(ld32(record+48));draw.fixed_uv=false;
-    for(unsigned i=0;i<2;++i)draw.vertices[i]=position(vertices+16*i,color(record));
+    for(unsigned i=0;i<2;++i)draw.vertices[i]=position(vertices+16*i,mesh::read_rgba8(record,ld32));
     publish(c,draw);
 }
 inline void color_strip(Cpu &c) {
@@ -236,7 +232,7 @@ inline bool projective_strip(Cpu &c) {
             it->second.coherent=it->second.coherent && it->second.integer[i][3]==integer_w;
         }
         auto &v=progress.vertices[progress.count++];
-        v.rgba=color(record);
+        v.rgba=mesh::read_rgba8(record,ld32);
         set32(c.r[14],sp+16*i);
         ld128((c.r[14].w[0]+16u)&~15u,c.r[15]);
         v.x=c.r[15].w[0]&65535u;v.y=c.r[15].w[1]&65535u;v.z=c.r[15].w[2];
@@ -267,7 +263,7 @@ inline void textured_rectangle(Cpu &c) {
     auto draw=make(scene_source::WorldTopology::rectangle,2);
     draw.context=context(ld8(record+82));draw.textured=true;draw.blend=true;
     screen_source::bind_texture(draw,unsigned(std::int32_t(std::int16_t(ld16(record+80)))));
-    const auto rgba=color(record);
+    const auto rgba=mesh::read_rgba8(record,ld32);
     for(unsigned i=0;i<2;++i) {
         draw.vertices[i]=position(vertices+16*i,rgba);
         fixed_uv(draw.vertices[i],record+16+16*i);
@@ -278,7 +274,7 @@ inline void surface_rectangle(Cpu &c) {
     const auto record=address(c.r[17].w[0],80),vertices=address(c.r[29].w[0]+16,32);
     auto draw=make(scene_source::WorldTopology::rectangle,2);
     draw.textured=true;draw.blend=true;at1_surface_source::texture(draw,c.r[18].d[0]);
-    const auto rgba=color(record);
+    const auto rgba=mesh::read_rgba8(record,ld32);
     for(unsigned i=0;i<2;++i) {
         draw.vertices[i]=position(vertices+16*i,rgba);
         fixed_uv(draw.vertices[i],record+16+32*i);
@@ -289,7 +285,7 @@ inline void surface_strip(Cpu &c) {
     const auto record=address(c.r[19].w[0],144),vertices=address(c.r[29].w[0]+16,64);
     auto draw=make(scene_source::WorldTopology::strip,4);
     draw.textured=true;draw.blend=true;at1_surface_source::texture(draw,c.r[21].d[0]);
-    const auto rgba=color(record);
+    const auto rgba=mesh::read_rgba8(record,ld32);
     for(unsigned i=0;i<4;++i) {
         draw.vertices[i]=position(vertices+16*i,rgba);
         fixed_uv(draw.vertices[i],record+16+16*i);

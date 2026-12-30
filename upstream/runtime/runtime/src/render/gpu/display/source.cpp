@@ -361,7 +361,7 @@ std::optional<BattleNumberAtlas> battle_number_atlas(const at1::hud_source::Text
     const auto image=find_native_image(source.image);
     const auto clut=find_native_image(source.palette.image);
     if (!image || !clut || image->width!=256 || image->height!=128 ||
-        (image->format!=PSMT8 && image->format!=PSMT8H) || clut->format!=PSMCT32) return {};
+        !ps2::gs::is_eight(image->format) || clut->format!=PSMCT32) return {};
     const auto palette=native_palette_view(clut,source.palette);
     if (!palette) return {};
     return BattleNumberAtlas{image,palette};
@@ -541,10 +541,10 @@ void draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
     }
     case 6: {
         const float x0 = sx(v[0]), y0 = sy(v[0]), x1 = sx(v[1]), y1 = sy(v[1]);
-        minx = std::max(scax0, static_cast<int>(std::ceil(std::min(x0, x1))));
-        maxx = std::min(scax1, static_cast<int>(std::ceil(std::max(x0, x1))) - 1);
-        miny = std::max(scay0, static_cast<int>(std::ceil(std::min(y0, y1))));
-        maxy = std::min(scay1, static_cast<int>(std::ceil(std::max(y0, y1))) - 1);
+        const auto [left,right]=hw::ScenePrimitive::Rectangle::cells(x0,x1);
+        const auto [top,bottom]=hw::ScenePrimitive::Rectangle::cells(y0,y1);
+        minx=std::max(scax0,int(left));maxx=std::min(scax1,int(right)-1);
+        miny=std::max(scay0,int(top));maxy=std::min(scay1,int(bottom)-1);
         rec.geometry=hw::ScenePrimitive::Rectangle{{x0,y0},{x1-x0,y1-y0}};
         prim_setup::corner_attrs(rec, 0, v[0], fst, nullptr);
         prim_setup::corner_attrs(rec, 1, v[1], fst, nullptr);
@@ -597,8 +597,7 @@ void draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
     if (wide_only) {
         // Preserve source geometry visible only outside the guest scissor.
         // Its conservative bounds cover the target, but sampling uses raw XY.
-        const char *refusal=nullptr;
-        if (!hw::scene_unclipped_visible(setup,rec,0,&refusal)) {
+        if (const auto *refusal=hw::scene_unclipped_rejection(setup,rec)) {
             const auto frame=render_source_frame();
             if (scene_audit_includes(frame))
                 hw::scene_audit_wide_refusal(hw::WideRefusal::visibility,refusal,frame,g_commands.size(),

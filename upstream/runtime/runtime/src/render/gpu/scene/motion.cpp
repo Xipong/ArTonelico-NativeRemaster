@@ -1,5 +1,6 @@
 // Ordered motion prefixes and immutable visual publication.
 #include "source.hpp"
+#include <at1/vulkan_attachment_copy.hpp>
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
@@ -139,39 +140,18 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->clear=rgba;
 }
 
-static void copy_planes(At1VkEncoder encoder,At1VkImageSize extent,
-        std::array<SeedCopyPlane,3> planes,At1VkImageOffset source,At1VkImageOffset destination) {
-    At1VkImageSlice from[3]{At1VkImageSlice{},
-        At1VkImageSlice{},At1VkImageSlice{}};
-    At1VkImageSlice to[3]{At1VkImageSlice{},
-        At1VkImageSlice{},At1VkImageSlice{}};
-    unsigned count=0;
-    for (unsigned plane=0;plane<planes.size();++plane) {
-        const auto [src,dst]=planes[plane];
-        if (!src && !dst) continue;
-        if (!src || !dst)throw std::logic_error("Incomplete scene attachment copy");
-        from[count].texture=src;to[count].texture=dst;
-        from[count].origin=source;to[count].origin=destination;
-        from[count].aspect=to[count].aspect=plane==2 ? At1VkImageAspect_Depth : At1VkImageAspect_Auto;
-        ++count;
-    }
-    if (!count)throw std::logic_error("Empty scene attachment copy");
-    if (count==3)at1VkEncoderCopyTextureTriple(encoder,from,to,&extent);
-    else if (count==2)at1VkEncoderCopyTexturePair(encoder,from,to,&extent);
-    else at1VkEncoderCopyTextureToTexture(encoder,from,to,&extent);
-}
-
 void copy_seed_attachments(At1VkEncoder encoder,At1VkImageSize extent,
         std::array<SeedCopyPlane,3> planes,At1VkImageOffset source,At1VkImageOffset destination) {
     LV.encoded_work=true;
-    copy_planes(encoder,extent,planes,source,destination);
+    ::at1::vulkan_scene::copy_attachments(encoder,extent,planes,source,destination);
 }
 
 void copy_snapshot_box(At1VkEncoder encoder,scene_snapshot_batch::Rect box,
                        At1VkTexture first,At1VkTexture first_snapshot,
                        At1VkTexture second,At1VkTexture second_snapshot) {
     const At1VkImageOffset origin{box.x,box.y};
-    copy_planes(encoder,{box.w,box.h,1},{{{first,first_snapshot},{second,second_snapshot}}},origin,origin);
+    const std::array<SeedCopyPlane,2> planes{{{first,first_snapshot},{second,second_snapshot}}};
+    ::at1::vulkan_scene::copy_attachments(encoder,{box.w,box.h,1},planes,origin,origin);
 }
 
 bool motion_snapshot_seed(At1VkEncoder enc,Gen &g,SeedRole role) {

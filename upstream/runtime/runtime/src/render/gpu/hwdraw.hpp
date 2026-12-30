@@ -150,15 +150,9 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
                   bool widescreen = false);
 void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h,
                   bool widescreen, float x_scale);
-// Shader parameter ABI: 0 and 1 retain the classic and 16:9 integer paths;
-// other values carry the exact positive IEEE-754 projection scale.
-constexpr std::uint32_t scene_x_projection(float x_scale) noexcept {
-    return x_scale == 1.0f ? 0u : x_scale == 0.75f ? 1u : std::bit_cast<std::uint32_t>(x_scale);
-}
 // Raw projected geometry may be visible in the native view even when the
 // canonical GS scissor rejects it. No GS command or guest state is modified.
-bool scene_unclipped_visible(const std::uint32_t *setup, const ScenePrimitive &primitive, int portrait_dx = 0,
-                             const char **refusal = nullptr);
+const char *scene_unclipped_rejection(const std::uint32_t *setup,const ScenePrimitive &primitive);
 enum class WideRefusal { visibility, owner, scene };
 void scene_audit_wide_refusal(WideRefusal stage, const char *reason, std::uint64_t ingress_frame,
                               std::uint32_t command, const SceneSurfaceBinding &requested);

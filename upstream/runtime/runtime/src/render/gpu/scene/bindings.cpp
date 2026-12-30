@@ -141,7 +141,7 @@ static std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encode
     const auto prefix=program.info[0]==5 ? mesh.skin_at(*object.geometry) : nullptr;
     // This value can be observed without any raster draw. Admit its exact
     // selected normal history, independently of the cached base vertices.
-    WorldGeometryReads geometry_reads(encoder);
+    auto geometry_reads=world_geometry_pages.read(encoder);
     mesh.admit(LV.ctx.device,encoder);
     if(prefix)prefix->admit(LV.ctx.device,encoder);
     const bool uses_prefix=prefix && prefix->present();

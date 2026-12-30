@@ -37,7 +37,7 @@ static MarkerViewport project_marker(const at1::hud_source::FieldMarker &goal,
                                      const at1::vulkan_scene::VisualCamera &camera,WindowRect fitted) {
     if (!goal.camera || goal.camera!=camera.identity || !goal.generation || goal.generation!=camera.generation ||
         !camera.source_sample || !(camera.x_scale>0.f && camera.x_scale<=1.f)) return {};
-    namespace scene=at1_scene_visibility;
+    constexpr auto &scene=at1_scene_aperture;
     const auto &m=camera.world_to_screen;
     const auto &[x,y,z]=goal.position;
     const auto clip=[&](unsigned row) {
@@ -45,9 +45,9 @@ static MarkerViewport project_marker(const at1::hud_source::FieldMarker &goal,
     };
     const auto w=clip(3);
     if (!(w>0) || !std::isfinite(w)) return {};
-    const auto source_x=clip(0)/w-scene::source_origin_x16/16.;
-    const auto u=at1::camera::project_x(source_x,scene::logical_width,camera.x_scale)/scene::logical_width;
-    const auto v=(clip(1)/w-scene::source_origin_y16/16.)/scene::logical_height;
+    const auto source_x=clip(0)/w-scene.source_origin_x16/16.;
+    const auto u=at1::camera::project_x(source_x,scene.logical_width,camera.x_scale)/scene.logical_width;
+    const auto v=(clip(1)/w-scene.source_origin_y16/16.)/scene.logical_height;
     if (!(u>=0 && u<1 && v>=0 && v<1)) return {};
     const auto side=std::max(16.f,fitted.height/18.f);
     return {float(fitted.x+u*fitted.width)-side/2,float(fitted.y+v*fitted.height)-side/2,side};

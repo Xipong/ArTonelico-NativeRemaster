@@ -1,85 +1,17 @@
 #pragma once
 
 #include "raster.hpp"
-#include "scene_snapshot_batch.hpp"
+#include "screen_bounds.hpp"
 #include "at1_effect_geometry.hpp"
+#include "ps2/effect_projection.hpp"
 
 namespace ps2::renderer::gpu::hw::internal {
 
-// Source copies, damage repair and sampled effects all rasterize the
-// projected unit-W vertices. Scale their extrema once, retaining a physical
-// pixel for transform and raster rounding on each side.
-struct ScreenExtent {
-    std::array<float,2> lo,hi;
-    bool finite=true;
-
-    explicit ScreenExtent(std::span<const Vtx> vertices) noexcept
-        :lo{vertices.front().x,vertices.front().y},hi(lo) {
-        for(const auto &v:vertices) {
-            if(!std::isfinite(v.x) || !std::isfinite(v.y)) {
-                finite=false;
-                break;
-            }
-            lo[0]=std::min(lo[0],v.x);
-            lo[1]=std::min(lo[1],v.y);
-            hi[0]=std::max(hi[0],v.x);
-            hi[1]=std::max(hi[1],v.y);
-        }
-    }
-
-    bool inside(unsigned width,unsigned height) const noexcept {
-        return finite && lo[0]>=0 && lo[1]>=0 && double(hi[0])<=width && double(hi[1])<=height;
-    }
-
-    scene_snapshot_batch::Rect clip(scene_snapshot_batch::Rect scissor,std::array<double,2> scale,
-                                    bool *clipped=nullptr,float dx=0) const noexcept {
-        if(!finite)return scissor;
-        std::array box{scissor.x,scissor.y,scissor.w,scissor.h};
-        for(unsigned axis=0;axis<2;++axis) {
-            const float shift=axis ? 0.f : dx;
-            const auto left=std::floor((lo[axis]+shift)*scale[axis])-scene_snapshot_batch::raster_pad;
-            const auto right=std::ceil((hi[axis]+shift)*scale[axis])+scene_snapshot_batch::raster_pad;
-            const auto first=std::max(double(box[axis]),left);
-            const auto end=std::min(double(box[axis])+box[axis+2],right);
-            if(end<=first)return {};
-            if(clipped && (first!=left || end!=right))*clipped=true;
-            box[axis]=static_cast<std::uint32_t>(first);
-            box[axis+2]=static_cast<std::uint32_t>(end-first);
-        }
-        return {box[0],box[1],box[2],box[3]};
-    }
-};
-
-inline scene_snapshot_batch::Rect sampled_screen_bounds(std::span<const Vtx> vertices,
-        scene_snapshot_batch::Rect scissor,unsigned width,unsigned height,unsigned logical_w,unsigned logical_h) noexcept {
-    if(vertices.empty() || !scissor.area())return {};
-    if(!logical_w || !logical_h)return scissor;
-    return ScreenExtent(vertices).clip(scissor,{double(width)/logical_w,double(height)/logical_h});
-}
-
-// Projected cells can have fractional edges even when their source XY
-// are integers. Snap the four edges once per quad, after projection.
-inline unsigned projected_sample_start(float edge,unsigned pixels,unsigned logical) {
-    return unsigned(std::clamp(std::ceil(double(edge)*pixels/logical-.5),0.,double(pixels)));
-}
-
-inline bool snap_screen_cell(std::span<Vtx,6> quad,unsigned width,unsigned height,unsigned logical_w,unsigned logical_h) {
-    const auto edge=[](float at,unsigned pixels,unsigned logical) {
-        return float(double(projected_sample_start(at,pixels,logical))*logical/pixels);
-    };
-    const float x0=edge(quad[0].x,width,logical_w),x1=edge(quad[4].x,width,logical_w);
-    const float y0=edge(quad[0].y,height,logical_h),y1=edge(quad[4].y,height,logical_h);
-    quad[0].x=quad[2].x=quad[5].x=x0;
-    quad[1].x=quad[3].x=quad[4].x=x1;
-    quad[0].y=quad[1].y=quad[3].y=y0;
-    quad[2].y=quad[4].y=quad[5].y=y1;
-    return x0!=x1 && y0!=y1;
-}
-
-inline void snap_screen_cells(std::span<Vtx> cells,unsigned width,unsigned height,unsigned logical_w,unsigned logical_h) {
-    for(;!cells.empty();cells=cells.subspan(6))
-        snap_screen_cell(cells.first<6>(),width,height,logical_w,logical_h);
-}
+using raster::ScreenExtent;
+using raster::sampled_screen_bounds;
+using raster::projected_sample_start;
+using raster::snap_screen_cell;
+using raster::snap_screen_cells;
 
 // Both authored and sampled lines interpolate attributes once per source
 // cell. A moving effect still references the original setup's Z origin.
@@ -230,20 +162,6 @@ struct EffectRaster {
         std::shared_ptr<const screen_source::EffectPerspectiveKeys> perspective;
     };
 
-    static std::uint32_t morph_component(std::uint32_t a,std::uint32_t b,std::uint32_t phase,
-                                         std::uint32_t rounding=0) noexcept {
-        // a,b are <=65535. Their weighted sum fits uint32, with rounding
-        // used only for byte colors. This is the exact shader integer path.
-        return (a*(65536u-phase)+b*phase+rounding)>>16;
-    }
-
-    static std::uint32_t morph_rgba(std::uint32_t a,std::uint32_t b,std::uint32_t phase) noexcept {
-        std::uint32_t result{};
-        for(unsigned shift=0;shift<32;shift+=8)
-            result|=morph_component((a>>shift)&255u,(b>>shift)&255u,phase,32768u)<<shift;
-        return result;
-    }
-
     static bool same_morph_attributes(const Vtx &a,const Vtx &b) noexcept {
         return std::bit_cast<std::uint32_t>(a.z)==std::bit_cast<std::uint32_t>(b.z) &&
             std::bit_cast<std::uint32_t>(a.s)==std::bit_cast<std::uint32_t>(b.s) &&
@@ -298,13 +216,14 @@ struct EffectRaster {
             for(unsigned i=0;i<3 && exact;++i) {
                 const auto idx=indices[i],color_idx=smooth ? idx : indices[2];
                 const auto &a=from.vertices[idx],&b=to.vertices[idx],&c=sample.vertices[idx];
-                auto x=morph_component(a.x,b.x,phase),y=morph_component(a.y,b.y,phase);
+                auto x=screen_source::morph_component(a.x,b.x,phase);
+                auto y=screen_source::morph_component(a.y,b.y,phase);
                 if(perspective) {
                     const auto &key=perspective->points[idx];
                     x=screen_source::effect_rational_component(key.numerator[0],key.numerator[2],key.weights,phase);
                     y=screen_source::effect_rational_component(key.numerator[1],key.numerator[3],key.weights,phase);
                 }
-                const auto rgba=morph_rgba(from.vertices[color_idx].rgba,to.vertices[color_idx].rgba,phase);
+                const auto rgba=screen_source::morph_rgba(from.vertices[color_idx].rgba,to.vertices[color_idx].rgba,phase);
                 const int ix=(int(x)-origin[0])*(x_scale==1.f ? 4 : 3)+(x_scale==1.f ? 0 : int(logical_w)*8);
                 const int iy=(int(y)-origin[1])*4;
                 exact=x==c.x && y==c.y && rgba==sample.vertices[color_idx].rgba &&

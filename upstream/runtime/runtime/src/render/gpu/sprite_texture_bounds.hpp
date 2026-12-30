@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/gs_types.hpp"
 #include "ps2/native_raster_state.hpp"
 #include "native_raster_shape.hpp"
 #include "ps2/source_material_program.hpp"
@@ -40,8 +41,8 @@ struct Footprint {
     }
 };
 inline std::uint32_t point_span(float origin,float size,float uv0,float uv1) noexcept {
-    const float begin=std::ceil(std::min(origin,origin+size));
-    const float end=std::ceil(std::max(origin,origin+size))-1.0f;
+    const auto [begin,exclusive]=ps2::renderer::gpu::hw::ScenePrimitive::Rectangle::cells(origin,origin+size);
+    const auto end=exclusive-1.f;
     // Dividing the position first can round a texel boundary down (e.g.
     // 41 * (1 / 41)). Keep the products of fixed-point XY and UV exact
     // until the final division, including when the corners are reversed.
@@ -145,8 +146,7 @@ inline bool atlas_opacity_taps(const std::uint32_t *s,
 
 namespace detail {
 inline bool sprite_format(unsigned psm) noexcept {
-    return psm==0 || psm==1 || psm==2 || psm==0xau || psm==0x13u ||
-           psm==0x14u || psm==0x1bu || psm==0x24u || psm==0x2cu;
+    return psm==0 || psm==1 || psm==2 || psm==0xau || ps2::gs::is_indexed(psm);
 }
 
 // Authored one-texel-per-cell sprites use half-texel UV centers.

@@ -52,18 +52,21 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             // A GPU may flush subnormal positions to zero. With an unbounded
             // matrix that can move a corner across the scissor, even when an
             // identity local pose permits the same chart on the vertex shader.
-            const bool bounded_model=WorldSnapshotProjection::supports(state,sampled_program);
+            const bool bounded_model=supports_model_projection(state,sampled_program);
             if (node.mesh->arity==3 && !node.mesh->rigid_triangles && state.xy_kind[3]==0.f) {
                 reason="degenerate_rigid_mesh";
-            } else if (bounded_model && WorldSnapshotProjection::outside_bounded_model_clip(*node.mesh,state,sampled_program,clip)) {
+            } else if (bounded_model && outside_bounded_model_clip(*node.mesh,state,sampled_program,full)) {
                 reason="outside_model_clip";
             } else if (node.mesh->arity==3 && state.xy_kind[3]==0.f) {
                 triangle_chart=uploads.triangle_chart.sample(sampled_program.camera,state.model);
-                if (bounded_model && triangle_chart && WorldSnapshotProjection::supports(state)) {
-                    rigid_footprint=WorldSnapshotProjection(*triangle_chart).rigid_bounds(full,state,*node.mesh);
-                    const auto &bounds=*rigid_footprint;
-                    if (!bounds.area() || WorldSnapshotProjection::outside_clipped_scissor(
-                            *triangle_chart,sampled_program.clip,full,state,*node.mesh)) reason="outside_triangle_scissor";
+                if (bounded_model && triangle_chart && supports_world_projection(state)) {
+                    const auto vp=world_viewport(state);
+                    if (node.mesh->finite_depth_positions) {
+                        const auto &bounds=node.mesh->bounds;
+                        rigid_footprint=raster::Projection(*triangle_chart).rigid_bounds(full,vp,bounds);
+                        if (!rigid_footprint->area() || raster::Projection::outside_clipped_scissor(
+                                *triangle_chart,sampled_program.clip,full,vp,bounds)) reason="outside_triangle_scissor";
+                    } else rigid_footprint=full;
                 }
             }
             if (reason) {
@@ -113,7 +116,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             if (sampled_program.info[1]) {
                 write_footprint=projected_triangle_writes(node,sample_camera,state,sampled_program).value_or(full);
             } else if (!state.floor_info[0] && !state.parameters[2] && state.xy_kind[3]<2.f && particle) {
-                write_footprint=particle_sample_bounds(full,pose());
+                const auto &packed=pose();
+                write_footprint=raster::snapped_bounds(full,world_viewport(packed),packed.billboard);
             } else if (!state.floor_info[0] && !state.parameters[2] && state.xy_kind[3]<2.f && node.mesh->unit_w) {
                 write_footprint=world_sample_bounds(node,state,sample_camera);
             } else write_footprint=full;
@@ -268,7 +272,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // projection cannot reach the scissor in either coverage pass.
     if (native && pc.pass_count>1 && path==WorldPath::field && !clipped &&
         node.mesh->unit_w && !state.parameters[2] && state.xy_kind[3]<2.f &&
-        !world_sample_bounds<WorldBoundsUse::visibility_test>(node,state,sample_camera).area()) {
+        !world_sample_bounds(node,state,sample_camera,raster::BoundsUse::visibility_test).area()) {
         world_pass.audit_object(node,depth,pc,nullptr,0,0,"outside_scissor");
         return true;
     }
@@ -581,9 +585,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if(initialize)(*initialize)(paired_depth);
         const auto &mesh=*node.mesh->source;
         if (path==WorldPath::model && paint.paired_coverage && draw_count>=9 && instances==1 &&
-            (mesh.topology==scene_source::WorldTopology::triangles || mesh.topology==scene_source::WorldTopology::strip ||
-             mesh.topology==scene_source::WorldTopology::fan) &&
-            WorldSnapshotProjection::supports(state) && WorldSnapshotProjection::supports(state,program)) {
+            ps2::mesh::is_triangle(mesh.topology) && supports_world_projection(state) && supports_model_projection(state,program)) {
             if (!record_model_coverage(encoder,world_pass,attachments,paint,state,program,mesh))
                 throw std::runtime_error("Cannot record model coverage");
         } else if (!world_pass.record_ranges(encoder,attachments,paint,draw_count,instances))
@@ -677,7 +679,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // General strips/fans retain original triangle order for composition.
     const bool split=snapshot_color || snapshot_depth || look.two_pass;
     const bool disjoint=split && path==WorldPath::field && !clipped && !state.floor_info[1] &&
-        !state.parameters[2] && node.mesh->rectangle_pair && field_rectangle_chart(state,sample_camera);
+        !state.parameters[2] && node.mesh->rectangle_pair && world_field_transform(state,sample_camera).axis_aligned();
     const auto step=split && !disjoint ? node.mesh->arity : draw_count;
     paint.count=step;
     // A destination effect can preserve its incoming Z on FB_ONLY failure
@@ -728,24 +730,25 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     };
     const auto &geometry=*node.mesh->source;
     const auto topology=geometry.topology;
-    using Topology=scene_source::WorldTopology;
-    std::optional<WorldSnapshotProjection> projected;
+    std::optional<raster::Projection> projected;
     if ((snapshot_color || snapshot_depth) && paint.count==3 && instances==1 &&
-        (topology==Topology::triangles || topology==Topology::strip || topology==Topology::fan) &&
-        WorldSnapshotProjection::supports(state)) {
-        if (path==WorldPath::model && WorldSnapshotProjection::supports(state,program))
-            projected.emplace(state,program);
-        else if (path==WorldPath::field && node.mesh->unit_w && draw_count>3 &&
-                 WorldSnapshotProjection::supports_field(state,sample_camera))
-            projected.emplace(state,sample_camera);
+        ps2::mesh::is_triangle(topology) && supports_world_projection(state)) {
+        if (path==WorldPath::model && supports_model_projection(state,program))
+            projected.emplace(world_model_transform(state,program));
+        else if (path==WorldPath::field && node.mesh->unit_w && draw_count>3) {
+            const auto field=world_field_transform(state,sample_camera);
+            if(field.valid())projected.emplace(field);
+        }
     }
     if (projected) {
+        const auto vp=world_viewport(state);
+        const auto position=world_positions(geometry);
         // One immutable frontier suffices for adjacent pixel-disjoint
         // primitives. The expanded triangle list can then be issued as a
         // contiguous draw per pipeline, including split FB_ONLY passes.
         // Bound both admission work and copy area; never bridge overlaps
         // or increase logical copy traffic to save a render pass.
-        std::array<WorldSnapshotProjection::Primitive,8> batch;
+        std::array<raster::Projection::Primitive,8> batch;
         unsigned count=0,start=0;
         scene_snapshot_batch::Rect combined{};
         std::uint64_t pixels=0;
@@ -759,13 +762,13 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             recorded=true;
             return world_pass.record(encoder,attachments,paint);
         };
-        const auto append=[&](unsigned at,WorldSnapshotProjection::Primitive primitive) {
+        const auto append=[&](unsigned at,raster::Projection::Primitive primitive) {
             const auto box=primitive.footprint.bounds;
             if (!box.area()) return flush();
             if (count && (count==batch.size() ||
                 scene_snapshot_batch::unite(combined,box).area()>pixels+box.area() ||
                 !std::ranges::all_of(std::span(batch).first(count),[&](const auto &prior) {
-                    return WorldSnapshotProjection::disjoint(prior,primitive,geometry);
+                    return raster::Projection::disjoint(prior,primitive,position);
                 }))) {
                 if (!flush()) return false;
             }
@@ -790,15 +793,15 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             // beginning of the shared scratch allocation.
             const auto available=field_sample_bytes/8-field_samples_in_use;
             for (unsigned first=0;first<draw_count/3;) {
-                std::array<WorldSnapshotProjection::Primitive,field_batch_max> shapes;
+                std::array<raster::Projection::Primitive,field_batch_max> shapes;
                 const auto size=std::min<unsigned>(shapes.size(),draw_count/3-first);
                 scene_snapshot_batch::Rect area{};
                 std::uint64_t total=0;
                 unsigned frontiers=0;
                 for (unsigned i=0;i<size;++i) {
-                    auto &shape=shapes[i]=projected->primitive(bounds,state,geometry,first+i);
+                    auto &shape=shapes[i]=projected->primitive(bounds,vp,topology,first+i,position);
                     const auto box=shape.footprint.bounds;
-                    if (i && box.area() && !WorldSnapshotProjection::disjoint(shapes[i-1],shape,geometry)) ++frontiers;
+                    if (i && box.area() && !raster::Projection::disjoint(shapes[i-1],shape,position)) ++frontiers;
                     total+=box.area();area=scene_snapshot_batch::unite(area,box);
                 }
                 // At high raster scales even a single projected bound can
@@ -908,7 +911,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                 first+=size;
             }
         } else for (unsigned at=0;at<draw_count;at+=3) {
-            if (!append(at,projected->primitive(bounds,state,geometry,at/3)))
+            if (!append(at,projected->primitive(bounds,vp,topology,at/3,position)))
                 throw std::runtime_error("Cannot close World snapshot batch");
         }
         if (!flush()) throw std::runtime_error("Cannot close World snapshot batch");

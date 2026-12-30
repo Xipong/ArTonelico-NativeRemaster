@@ -100,24 +100,15 @@ inline void select_palette(unsigned address,std::uint16_t bank) {
 inline scene_source::PaletteSource palette_source(unsigned address,std::uint64_t tex0) {
     if(!span(address,stride))throw std::runtime_error("Invalid source palette descriptor");
     if(address==at1_glyph_cache::descriptor)return at1_glyph_cache::palette_source(tex0);
-    const auto format=unsigned(tex0>>20)&63u;
-    const bool eight=format==0x13 || format==0x1b;
-    const bool four=format==0x14 || format==0x24 || format==0x2c;
-    if((!eight && !four) || !ld16(address+16))return {};
-    const auto csa=unsigned(tex0>>56)&31u;
-    const bool linear=(tex0>>55)&1u;
-    scene_source::PaletteSource source;
+    auto source=scene_source::PaletteSource::for_texture({address,1},tex0);
+    if(!source || !ld16(address+16))return {};
     // CF14 commits the uploaded bank to +306. +304 is only the requested
     // bank and may already name a later source update.
-    source.image={address,1,ld16(address+306)};
-    source.first=linear ? (csa*16)&511u : eight ? 0u : (csa&15u)*16;
-    source.count=eight ? 256u : 16u;
-    source.order=linear ? scene_source::PaletteSource::Order::linear :
-        eight ? scene_source::PaletteSource::Order::index8 : scene_source::PaletteSource::Order::index4;
+    source.image.bank=ld16(address+306);
     // Pinned 10E194 authors CBW=1 and COU=0, then records its selected COV
     // in the source CPU latch. Read that completed write, not mutable actor
     // parameters which may change while a resource callback is suspended.
-    source.row=linear ? ld32(0xc26534)&1023u : 0u;
+    if(source.order==scene_source::PaletteSource::Order::linear)source.row=ld32(0xc26534)&1023u;
     return source;
 }
 
@@ -138,9 +129,8 @@ inline at1_tim2_transfer::RamUpload image_payload(unsigned address,bool palette,
     auto pixels=std::uint64_t(base);
     if(palette) {
         const auto indexed=ld16(address+8);
-        const bool eight=indexed==0x13 || indexed==0x1b;
-        const bool four=indexed==0x14 || indexed==0x24 || indexed==0x2c;
-        if(!eight && !four)throw std::runtime_error("Invalid source palette image format");
+        const bool eight=gs::is_eight(indexed);
+        if(!gs::is_indexed(indexed))throw std::runtime_error("Invalid source palette image format");
         upload.width=eight ? 16 : 8;
         upload.height=eight ? 16 : 2;
         // 10CAA8 normalizes a multi-palette CT16 descriptor through 10A720:
@@ -148,7 +138,7 @@ inline at1_tim2_transfer::RamUpload image_payload(unsigned address,bool palette,
         if(upload.format==2 && ld16(address+16)>=2 && (ld64(address+32)&(1ull<<55))) {
             upload.width=16;upload.height=ld16(address+16);
         }
-        const auto bank_bytes=(upload.format==2 ? 2u : 4u)*(eight ? 256u : 16u);
+        const auto bank_bytes=(upload.format==2 ? 2u : 4u)*gs::palette_entries(indexed);
         pixels+=std::uint64_t(upload.source.bank)*bank_bytes;
     } else {
         upload.width=ld16(address+22);upload.height=ld16(address+24);

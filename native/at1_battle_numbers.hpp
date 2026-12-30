@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_hud_source.hpp"
+#include "ps2/gs_types.hpp"
 
 #include "at1_named_text.hpp"
 #include "at1_ui_coordinates.hpp"
@@ -207,7 +208,7 @@ inline bool valid(const Draw &draw) {
     const auto tex0=atlas.tex0;
     const auto psm=unsigned(tex0>>20)&63u;
     const auto alpha=draw.tint>>24;
-    return (psm==0x13 || psm==0x1b) && ((tex0>>26)&15u)==8 && ((tex0>>30)&15u)==7 &&
+    return ps2::gs::is_eight(psm) && ((tex0>>26)&15u)==8 && ((tex0>>30)&15u)==7 &&
         ((tex0>>34)&7u)==1 && !((tex0>>51)&1023u) && (tex0>>61)<=1 && alpha && alpha<=128;
 }
 

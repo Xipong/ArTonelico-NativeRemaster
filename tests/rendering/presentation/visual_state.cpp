@@ -166,6 +166,26 @@ static void retained_uv_decisions() {
     switch_mesh->sample(draw,10);close(draw.uv_transform[2],30);
 }
 
+// A captured camera without a live channel must obey the same epoch check
+// for standalone effect projection and for a retained scene observation.
+static void detached_camera_epochs() {
+    const auto first=camera(0,1),last=camera(16'000'000,2);
+    const auto curve=std::make_shared<const visual_state::CameraCurve>(first,last,false);
+    const VisualWorldState valid{last.time,{},{},curve};
+    const VisualWorldState stale{{2,last.time.time_ns},{},{},curve};
+    const auto verify=[&] {
+        Camera value=first;
+        assert(!visual_state::evaluate_camera(value,stale,8'000'000) && value==first);
+        assert(visual_state::evaluate_camera(value,valid,8'000'000));
+        const auto expected=curve->sample(8'000'000);
+        assert(value==expected);
+        assert(!visual_state::evaluate_camera(value,stale,8'000'000) && value==expected);
+    };
+    verify();
+    visual_state::SceneSampleScope scope;
+    verify();
+}
+
 // A paused source reader may hold the sampled camera while a visual output
 // samples the very same publications at a different time.
 static void independent_scene_readers() {
@@ -502,12 +522,23 @@ static void mesh_observations() {
 }
 
 int main() {
+    {
+        visual_state::CameraFrame frame;
+        frame.count=frame.capacity;
+        assert(frame.view().size()==frame.capacity);
+        ++frame.count;
+        try {
+            (void)frame.view();
+            assert(false);
+        } catch(const std::length_error &) {}
+    }
     fractional_pose_equivalence();
     mesh_observations();
     held_orientations();
     shared_world_observation();
     sampled_pose_ownership();
     authored_camera_reads();
+    detached_camera_epochs();
     independent_scene_readers();
     membership_during_retirement();
     coalesced_discontinuities();

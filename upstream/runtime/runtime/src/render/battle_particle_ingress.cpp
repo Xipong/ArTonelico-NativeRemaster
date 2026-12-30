@@ -5,6 +5,7 @@
 #include "at1_texture_manager.hpp"
 #include "at1/effect_trig.hpp"
 #include "ps2/system.hpp"
+#include "ps2/vertex_channels.hpp"
 #include <algorithm>
 #include <bit>
 #include <cstring>
@@ -150,7 +151,7 @@ void source_parameters(Lifetime &life,const binding::PoolSlot &slot) {
     const auto u1=std::bit_cast<std::int32_t>(ld32(record+104)),v1=std::bit_cast<std::int32_t>(ld32(record+108));
     draw.uv_transform={float(u1-u0)/16.f,float(v1-v0)/16.f,float(u0)/16.f,float(v0)/16.f};
     draw.image_source={std::uint64_t{0xadeae0}+std::uint64_t(ld16(record+8))*320,0,0};
-    draw.tint=0;for(unsigned i=0;i<4;++i)draw.tint|=(ld32(record+64+4*i)&255u)<<(8*i);
+    draw.tint=mesh::read_rgba8(record+64,ld32);
 }
 void publish_motion(Lifetime &life) {
     auto &draw=life.draw;

@@ -199,10 +199,17 @@ unsigned material_record(unsigned at,std::uint64_t texture) {
 void pattern(unsigned at,unsigned bytes,unsigned seed) {
     for (unsigned i=0;i<bytes;++i) st8(at+i,std::uint8_t(seed+i*37+(i/3)*7));
 }
+// Decode the fixture's GS tags independently of the shared classifier.
+constexpr bool fixture_four(unsigned format) {
+    return format==0x14 || format==0x24 || format==0x2c;
+}
+constexpr bool fixture_indexed(unsigned format) {
+    return fixture_four(format) || format==0x13 || format==0x1b;
+}
 unsigned embedded(unsigned at,unsigned format,unsigned cpsm,unsigned seed,unsigned selector=0) {
     const unsigned width=32,height=16;
     const auto bytes=hip_textures::sample_bytes(width,height,format);
-    const bool indexed=hip_textures::indexed(format),four=hip_textures::four_bit(format);
+    const bool indexed=fixture_indexed(format),four=fixture_four(format);
     const auto pal_width=four ? 8u : 16u,pal_height=four ? 2u : 16u;
     const auto pal_bytes=indexed ? hip_textures::sample_bytes(pal_width,pal_height,cpsm) : 0;
     st64(at,tex0(format,width,height,cpsm));st64(at+8,std::uint64_t(selector)<<32);
@@ -252,7 +259,7 @@ void compare_palette(const std::vector<proof::Blit> &blits,std::size_t first,con
     check(native.height==1 && stride,"native palette was not normalized to logical colors");
     for (unsigned k=0;k<native.width;++k) {
         const auto j=(k&~0x18u)|((k&8u)<<1)|((k&16u)>>1);
-        const bool four=hip_textures::four_bit(format);
+        const bool four=fixture_four(format);
         const auto x=four ? k&7u : j&15u,y=four ? k>>3 : j>>4;
         const proof::Blit *writer=nullptr;
         for (std::size_t i=first;i<blits.size();++i) {
@@ -290,8 +297,15 @@ void compare_one(bool tim2,unsigned levels) {
     check(sampler.filter_value==expected_tex1,"native source mip filtering changed");
     if (proof::published.size()>levels) {
         check(material->palette_source.image==proof::published[levels].id,"HiP material lost its independent palette owner");
-        const auto first=hip_textures::four_bit(proof::published[0].format) ? unsigned((expected_tex0>>56)&15u)*16u : 0u;
+        // The guest CLUT holds 32 banks of 16-bit colors or 16 banks of
+        // 32-bit colors. The owned source still starts at logical index zero.
+        const auto storage=unsigned(expected_tex0>>51)&15u;
+        const auto banks=storage==2 || storage==10 ? 32u : 16u;
+        const auto first=unsigned(expected_tex0>>56)%banks*16u;
         check(material->palette_source.first==first,"HiP palette selection changed the original CSA bank semantics");
+        check(material->palette_source.count==proof::published[levels].width,"HiP palette extent differs from its upload");
+        if (!tim2) check(proof::published[levels].width==(fixture_four(proof::published[0].format) ? 16u : 256u),
+                         "embedded HiP lost source colors at a destination bank boundary");
         compare_palette(original,levels,proof::published[levels],proof::published[0].format);
     }
     constexpr auto child=packets+512;
@@ -400,7 +414,7 @@ void section_material_case() {
 void embedded_case() {
     for (const auto format:{0u,1u,2u,10u,19u,20u,27u,36u,44u}) {
         for (const auto palette:{0u,1u,2u,10u}) {
-            if (!hip_textures::indexed(format) && palette) continue;
+            if (!fixture_indexed(format) && palette) continue;
             setup_embedded(format,palette);compare_one(false,1);
         }
     }
@@ -412,8 +426,8 @@ void embedded_case() {
     check(proof::published[1].pixels==original[1].pixels,"embedded continuation changed its source image");
     const auto direct=hip_scene::texture_material(records+16);
     check(direct->image_source==proof::published[0].id,"plain source record requires a rewritten A+D descriptor");
-    for (const auto format:{19u,20u}) {
-        setup_embedded(format,2);
+    for (const auto format:{19u,20u}) for (const auto storage:{0u,2u,10u}) {
+        setup_embedded(format,storage);
         st64(records+16,ld64(records+16)|(19ull<<56));st64(packets+32,ld64(packets+32)|(19ull<<56));
         pristine.assign(PS2_RAM,PS2_RAM+kRamSize);compare_one(false,1);
     }
@@ -560,6 +574,21 @@ void lifetime_case() {
           "retire-before-flush read a reused source allocation or lost its saved pending value");
 }
 void restore_case() {
+    // At destination 304 the 256-color source crosses slot 511. Preserve
+    // the whole immutable upload and the destination separately in state.
+    setup_embedded(19,2);
+    st64(records+16,ld64(records+16)|(19ull<<56));st64(packets+32,ld64(packets+32)|(19ull<<56));
+    callback(true,false,1);callback(true,false,3);
+    {
+        state::Writer saved;hip_textures::source_state(saved);
+        hip_textures::reset();
+        state::Reader restored(saved.out.data(),saved.out.size());hip_textures::source_state(restored);
+        const auto material=hip_scene::material(packets+16);
+        check(material && material->palette_source.first==304 && material->palette_source.count==256,
+              "restore truncated the owned HiP palette at the guest CLUT boundary");
+        native_flush();
+        check(proof::published.size()==2 && proof::published[1].width==256,"restore lost pending palette colors");
+    }
     setup_tim2(5,3,3);callback(true,true,1);callback(true,true,3);
     const auto old=hip_scene::material(packets+16);
     state::Writer writer;hip_textures::source_state(writer);

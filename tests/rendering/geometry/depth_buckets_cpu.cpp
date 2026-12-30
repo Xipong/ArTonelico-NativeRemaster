@@ -1,4 +1,4 @@
-#include "at1_depth_buckets.hpp"
+#include "ps2/visual_order.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -13,12 +13,12 @@ void check(const std::vector<Word> &depth) {
     std::sort(expected.begin(),expected.end(),[&](auto a,auto b) {
         return depth[a]==depth[b] ? a>b : depth[a]<depth[b];
     });
-    ps2::depth_buckets::prepend_order(links,[&](auto i){return depth[i];},
+    ps2::visual_state::prepend_order<4096>(links,[&](auto i){return depth[i];},
         [&](auto i){actual.push_back(i);});
     assert(expected==actual);
     // Scratch contents from the previous call cannot affect bucket heads.
     actual.clear();
-    ps2::depth_buckets::prepend_order(links,[&](auto i){return 4095u-depth[i];},
+    ps2::visual_state::prepend_order<4096>(links,[&](auto i){return 4095u-depth[i];},
         [&](auto i){actual.push_back(i);});
     std::sort(expected.begin(),expected.end(),[&](auto a,auto b) {
         return depth[a]==depth[b] ? a>b : depth[a]>depth[b];

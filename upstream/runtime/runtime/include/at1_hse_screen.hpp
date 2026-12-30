@@ -2,6 +2,7 @@
 #include "at1_screen_source.hpp"
 #include "at1_effect_graph_cut.hpp"
 #include "at1_texture_manager.hpp"
+#include "ps2/vertex_channels.hpp"
 #include <array>
 #include <stdexcept>
 #include <utility>
@@ -45,8 +46,7 @@ inline void finish(Cpu &cpu) {
     if(!active.cpu)return; // a resident world object owns the other source branch
     auto source=std::move(current(cpu));active={};
     auto &draw=source.draw;
-    std::uint32_t rgba=0;
-    for(unsigned i=0;i<4;++i)rgba|=(source.color[i]&255u)<<(8*i);
+    const std::uint32_t rgba=mesh::pack_rgba8(source.color);
     for(unsigned i=0;i<draw.count;++i) {
         auto &v=draw.vertices[i];v.x&=65535u;v.y&=65535u;v.u&=16383u;v.v&=16383u;v.rgba=rgba;
     }

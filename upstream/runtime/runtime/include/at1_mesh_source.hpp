@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/vertex_channels.hpp"
 #include "at1_source_witness.hpp"
 #include "at1_screen_texture_source.hpp"
 #include "at1_effect_depth.hpp"
@@ -22,11 +23,6 @@ inline unsigned address(unsigned at,unsigned bytes) {
     if(!at || bytes>kRamSize || at>kRamSize-bytes)
         throw std::runtime_error("Invalid effect mesh source range");
     return at;
-}
-inline unsigned rgba(const Reg128 &color) {
-    unsigned result{};
-    for(unsigned i=0;i<4;++i)result|=(color.w[i]&255)<<(8*i);
-    return result;
 }
 inline screen_source::Vertex projective(const Reg128 &stq,unsigned tint,const Reg128 &position) {
     screen_source::Vertex out;out.x=position.w[0]&65535;out.y=position.w[1]&65535;
@@ -62,7 +58,7 @@ inline screen_source::Vertex load_vertex(unsigned at) {
 }
 inline void polygon_vertex(Cpu &c) {
     if(c.r[11].w[0]>=4)throw std::runtime_error("Effect polygon exceeds source extent");
-    store_vertex(c.r[29].w[0]+176+40*c.r[11].w[0],projective(c.vu0.vf[4],rgba(c.vu0.vf[6]),c.vu0.vf[7]));
+    store_vertex(c.r[29].w[0]+176+40*c.r[11].w[0],projective(c.vu0.vf[4],mesh::pack_rgba8(c.vu0.vf[6].w),c.vu0.vf[7]));
 }
 inline void polygon(Cpu &c) {
     const auto count=c.r[17].w[0];
@@ -90,7 +86,7 @@ inline void grid_section(Cpu &c,bool columns) {
     if(first_cell<end) {
         const auto base=address(ld32(address(c.r[30].w[0]+152,4)),32);
         Reg128 color;ld128(address(c.r[30].w[0]+48,16),color);
-        const auto tint=rgba(color);
+        const auto tint=mesh::pack_rgba8(color.w);
         screen_source::TriangleRun run;
         run.topology=screen_source::TriangleRun::Topology::strip;
         run.grid.reserve(2*(end-first_cell+1));
@@ -135,7 +131,7 @@ inline screen_source::TriangleRun::Indices sorted_indices(const Cpu &c) {
 inline screen_source::Vertex sorted_vertex(const Cpu &c,unsigned index) {
     const auto xy=address(c.r[19].w[0]+16*index,16);
     Reg128 color;ld128(address(c.r[20].w[0]+16*index,16),color);
-    return {ld32(xy)&65535u,ld32(xy+4)&65535u,ld32(xy+8),rgba(color)};
+    return {ld32(xy)&65535u,ld32(xy+4)&65535u,ld32(xy+8),mesh::pack_rgba8(color.w)};
 }
 
 // The original frame is observable after the call through both checkpoint

@@ -3,14 +3,12 @@
 #include "ps2/cpu.hpp"
 #include "source_memory_revision.hpp"
 #include "at1_ui_coordinates.hpp"
-#include "at1_scene_visibility.hpp"
 #include "at1_encounter_gauge.hpp"
 #include "at1_window_ui.hpp"
 #include "at1_hud_source.hpp"
 #include "at1_screen_source.hpp"
 #include <cstdint>
 #include <array>
-#include <cmath>
 #include <span>
 #include <string>
 
@@ -20,57 +18,6 @@
 namespace ps2 { class RetailElf; }
 namespace ps2::at1_widescreen {
 inline constexpr char kElfSha256[] = "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15";
-
-// The extra apron belongs to early scene culling, not to the visible target
-// or the UI transform. Coordinates below are the GS 1/16-pixel projection
-// domain; x64 is the native logical position expressed in 1/64 pixels.
-namespace scene_cull {
-using at1_scene_visibility::logical_width;
-using at1_scene_visibility::logical_height;
-using at1_scene_visibility::subpixels;
-using at1_scene_visibility::source_origin_x16;
-using at1_scene_visibility::source_origin_y16;
-using at1_scene_visibility::x64;
-using at1_scene_visibility::side_apron;
-using at1_scene_visibility::vertical_apron_numerator;
-using at1_scene_visibility::vertical_apron_denominator;
-inline constexpr bool overlaps(std::int32_t left_x16, std::int32_t right_x16) noexcept {
-    return at1_scene_visibility::horizontal_apron(left_x16,right_x16);
-}
-inline constexpr bool overlaps(std::int32_t left_x16, std::int32_t right_x16,
-                               std::int32_t top_y16, std::int32_t bottom_y16) noexcept {
-    return at1_scene_visibility::overlaps_apron(left_x16,right_x16,top_y16,bottom_y16);
-}
-// Mix two symmetric unit side normals. Their difference is the camera's
-// horizontal component; only it shrinks. Normalize afterwards for epsilon
-// tests in the original clipper. In source pixels the half-aperture is
-// (logical_width/2 + side_apron) / x_scale, matching the early bounds test.
-inline std::array<double, 3> widened_normal(const std::array<double, 3> &side,
-                                            const std::array<double, 3> &opposite,
-                                            float x_scale = ::at1::camera::wide_x_scale) noexcept {
-    const double side_mix = (1.0 - double(x_scale) * logical_width / (logical_width + 2 * side_apron)) / 2;
-    std::array<double, 3> result{};
-    for (unsigned i = 0; i < result.size(); ++i)
-        result[i] = (1 - side_mix) * side[i] + side_mix * opposite[i];
-    const double length = std::hypot(result[0], result[1], result[2]);
-    if (length > 0)
-        for (double &value : result) value /= length;
-    return result;
-}
-// The original bottom normal is (0,+1024,-224), normalized and
-// transformed to the same basis as the depth normal (0,0,-1).
-inline std::array<double, 3> widened_bottom_normal(const std::array<double, 3> &bottom,
-                                                   const std::array<double, 3> &depth) noexcept {
-    const double shift = double(vertical_apron_numerator) /
-                         (vertical_apron_denominator * std::hypot(1024., 224.));
-    std::array<double, 3> result{};
-    for (unsigned i = 0; i < result.size(); ++i) result[i] = bottom[i] + shift * depth[i];
-    const double length = std::hypot(result[0], result[1], result[2]);
-    if (length > 0)
-        for (double &value : result) value /= length;
-    return result;
-}
-} // namespace scene_cull
 
 enum class DisplayAspect : std::uint8_t { unchanged, hor_plus_16_9, native_4_3, unsupported_mixed };
 struct FramePresentation {

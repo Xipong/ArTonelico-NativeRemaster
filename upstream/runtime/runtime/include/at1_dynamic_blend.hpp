@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_hip_game_pose.hpp"
+#include "ps2/vu_matrix.hpp"
 #include <map>
 
 namespace ps2::kernel { int current_thread(); bool in_handler(); }
@@ -40,49 +41,6 @@ inline void finish(Cpu &c) {
     for(unsigned i=0;i<4;++i)c.vu0.vf[17+i]=std::bit_cast<Reg128>(node.mapped().basis[i]);
 }
 
-inline Vector project_xyz(const Matrix &m,Vector p,unsigned terms=4) {
-    Vector out{0,0,0,terms==4 ? 1.f : 0.f};
-    for(unsigned axis=0;axis<3;++axis) {
-        auto x=fp::mul(bits(m[0][axis]),bits(p[0]));
-        for(unsigned col=1;col<terms;++col)
-            x=fp::add(x,fp::mul(bits(m[col][axis]),bits(p[col])));
-        out[axis]=value(x);
-    }
-    return out;
-}
-inline Vector cross(const Vector &a,const Vector &b) {
-    Vector out{};
-    for(unsigned i=0;i<3;++i) {
-        const auto j=(i+1)%3,k=(i+2)%3;
-        out[i]=value(fp::sub(fp::mul(bits(a[j]),bits(b[k])),fp::mul(bits(a[k]),bits(b[j]))));
-    }
-    return out;
-}
-inline Matrix inverse(const Matrix &world,bool scaled) {
-    Matrix rows=world;
-    Word reciprocal=fp::kOne;
-    if(scaled) {
-        rows[0]=cross(world[1],world[2]);
-        rows[1]=cross(world[2],world[0]);
-        rows[2]=cross(world[0],world[1]);
-        auto determinant=fp::add(fp::mul(bits(world[2][0]),bits(rows[2][0])),
-                                 fp::mul(bits(world[2][1]),bits(rows[2][1])));
-        determinant=fp::add(determinant,fp::mul(bits(world[2][2]),bits(rows[2][2])));
-        reciprocal=fp::div(fp::kOne,determinant).value;
-    }
-    Matrix out=identity;
-    for(unsigned col=0;col<3;++col)for(unsigned axis=0;axis<3;++axis) {
-        auto x=bits(rows[axis][col]);
-        if(col!=axis)x=fp::add(0,x);
-        if(scaled)x=fp::mul(x,reciprocal);
-        out[col][axis]=value(x);
-    }
-    Vector negative{};
-    for(unsigned axis=0;axis<3;++axis)negative[axis]=value(fp::sub(0,bits(world[3][axis])));
-    out[3]=project_xyz(out,negative,3);out[3][3]=1;
-    return out;
-}
-
 struct Basis {Matrix matrix;unsigned lookup_cycles{};bool found{};};
 inline Basis resolve_basis(unsigned clip,unsigned reference,unsigned mode) {
     if(mode==2)return {identity,0,false};
@@ -90,7 +48,7 @@ inline Basis resolve_basis(unsigned clip,unsigned reference,unsigned mode) {
     if(!count)return {identity,6,false};
     for(unsigned i=0;i<count;++i)if(ld32(clip+28+144*i)==reference) {
         const auto pose=clip_transforms(clip);
-        return {inverse(pose->at(i).world,mode!=0),11+6*i,true};
+        return {vu_math::inverse_affine(pose->at(i).world,mode!=0),11+6*i,true};
     }
     return {identity,8+6*count,false};
 }
@@ -128,14 +86,9 @@ inline void row(Cpu &c) {
     for(unsigned i=0;i<count;++i)transforms[i]=read<Matrix>(palette+64*ld32(at+48+4*i));
     Vector local=position;local[3]=1;
     std::array<Vector,4> points{};
-    for(unsigned i=0;i<count;++i)points[i]=project_xyz(transforms[i],local);
-    Vector blended=points[0];
-    if(!single)for(unsigned axis=0;axis<3;++axis) {
-        auto x=fp::mul(bits(points[0][axis]),bits(weights[0]));
-        for(unsigned i=1;i<4;++i)x=fp::add(x,fp::mul(bits(points[i][axis]),bits(weights[i])));
-        blended[axis]=value(x);
-    }
-    store(address(ld32(at+12))&~15u,project_xyz(state.basis,blended));
+    for(unsigned i=0;i<count;++i)points[i]=vu_math::transform_xyz(transforms[i],local);
+    const auto blended=single ? points[0] : vu_math::transform_xyz(points,weights);
+    store(address(ld32(at+12))&~15u,vu_math::transform_xyz(state.basis,blended));
     cycles+=(single ? 48u : 101u)+control;
     cycles+=2;
     if(ld32(c.r[29].w[0])) {
@@ -148,24 +101,18 @@ inline void row(Cpu &c) {
             // The authored normal path intentionally uses matrix 0 twice,
             // then matrices 1 and 2. Preserve this, including its rounding.
             std::array<Vector,4> normals;
-            normals[0]=project_xyz(transforms[0],normal,3);
+            normals[0]=vu_math::transform_xyz<3>(transforms[0],normal);
             normals[1]=normals[0];
-            normals[2]=project_xyz(transforms[1],normal,3);
-            normals[3]=project_xyz(transforms[2],normal,3);
-            Vector sum{};
-            for(unsigned axis=0;axis<3;++axis) {
-                auto x=fp::mul(bits(normals[0][axis]),bits(weights[0]));
-                for(unsigned i=1;i<4;++i)x=fp::add(x,fp::mul(bits(normals[i][axis]),bits(weights[i])));
-                sum[axis]=value(x);
-            }
-            auto length=fp::add(fp::mul(bits(sum[0]),bits(sum[0])),fp::mul(bits(sum[1]),bits(sum[1])));
-            length=fp::add(length,fp::mul(bits(sum[2]),bits(sum[2])));
-            const auto scale=fp::rsqrt(fp::kOne,length).value;
-            transformed=project_xyz(state.basis,sum,3);
+            normals[2]=vu_math::transform_xyz<3>(transforms[1],normal);
+            normals[3]=vu_math::transform_xyz<3>(transforms[2],normal);
+            const auto sum=vu_math::transform(normals,weights);
+            const auto words=vu_math::from_float(sum);
+            const auto scale=fp::rsqrt(fp::kOne,vu_math::dot3(words,words)).value;
+            transformed=vu_math::transform_xyz<3>(state.basis,sum);
             for(unsigned axis=0;axis<3;++axis)transformed[axis]=value(fp::mul(bits(transformed[axis]),scale));
             cycles+=46+control;
         } else {
-            transformed=project_xyz(state.basis,project_xyz(transforms[0],normal,3),3);
+            transformed=vu_math::transform_xyz<3>(state.basis,vu_math::transform_xyz<3>(transforms[0],normal));
             cycles+=28+control;
         }
         store(address(ld32(at+28))&~15u,transformed);

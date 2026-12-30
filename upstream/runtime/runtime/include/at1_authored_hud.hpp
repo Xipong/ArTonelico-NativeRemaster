@@ -5,6 +5,7 @@
 // immutable atlas cell for each record; the window painter sees only quads.
 #include "at1_window_ui.hpp"
 #include "at1_hud_layout.hpp"
+#include "ps2/gs_types.hpp"
 #include <algorithm>
 #include <bit>
 #include <cstdint>
@@ -50,7 +51,7 @@ inline Image decode_tim2(unsigned bank, Bytes b) {
     const unsigned first=16+header, count=w*h;
     std::array<std::uint32_t,256> palette{};
     for (unsigned i=0;i<palette.size();++i) {
-        const unsigned slot=(i&~24u)|((i&8u)<<1)|((i&16u)>>1);
+        const unsigned slot=ps2::gs::index8_position(i);
         palette[i]=le32(b,first+count+slot*4);
         if ((palette[i]>>24)>128) return {};
     }

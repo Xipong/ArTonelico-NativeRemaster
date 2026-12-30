@@ -1,6 +1,7 @@
 #pragma once
 
 #include "visual.hpp"
+#include "native_recording_upload.hpp"
 #include "../../world_retirement_pages.hpp"
 
 namespace ps2::renderer::gpu::hw {
@@ -27,13 +28,8 @@ using SceneColorStorage=std::shared_ptr<std::remove_pointer_t<At1VkTexture>>;
 // its owner out of writable makes later upload reservations unable to replace
 // those bytes. Receipts name a reservation, not a recycled buffer address.
 struct WorldVertexPages {
-    struct Receipt {
-        std::uint64_t generation{},offset{},size{};
-    };
-    struct Publication {
-        std::uint64_t generation{},capacity{},bytes{};
-        bool reused{};
-    };
+    using Receipt=NativeUploadSlab::Receipt;
+    using Publication=NativeUploadSlab::Publication;
     struct Resident {
         SceneBuffer storage;
         std::uint64_t generation{},capacity{},used{};
@@ -733,12 +729,6 @@ struct SceneAuthoredDepth {
 extern SurfaceResampler surface_resampler;
 void release_retired_texture_bindings(const std::shared_ptr<DecodedTexture> &);
 
-struct SceneOutput {
-    std::uint32_t width{},height{},logical_w{},logical_h{};
-    bool widescreen{};
-    float x_scale = ::at1::camera::classic_x_scale;
-    bool operator==(const SceneOutput &) const = default;
-};
 extern SceneOutput scene_output;
 
 // A surface has one owner irrespective of whether it is the active writer or

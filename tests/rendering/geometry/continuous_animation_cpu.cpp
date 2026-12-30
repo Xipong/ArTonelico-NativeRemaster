@@ -966,7 +966,7 @@ void coalesced_skin_anchor() {
     auto inverse=identity;inverse[3][0]=.1f;
     skin->joints[2]={binding,0,inverse,time};
     auto first_world=identity;first_world[3]=initial().translation;first_world[3][0]=1.f;
-    skin->matrices[2]=clip_product(first_world,inverse);
+    skin->matrices[2]=ps2::vu_math::multiply(first_world,inverse);
     skin->matrices[3]=identity;
     std::shared_ptr<const SkinPalette> held;
     {
@@ -982,7 +982,7 @@ void coalesced_skin_anchor() {
     const auto after=ps2::visual_state::evaluate(draw,time);
     near(after.model[3][0],5.25,"retained draw missed the coalesced model");
     auto expected=skin->matrices;
-    expected[2]=clip_product(after.model,inverse);
+    expected[2]=ps2::vu_math::multiply(after.model,inverse);
     if(!after.skin || *after.skin!=expected || *held!=skin->matrices)
         throw std::runtime_error("coalesced model and anchored skin used different joint publications");
 }

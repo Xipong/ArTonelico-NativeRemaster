@@ -26,7 +26,7 @@ namespace live {
 
 std::uint64_t g_scene_shadow_bytes = 0;
 
-WorldGeometryPages world_geometry_pages;
+NativeResidentGeometry world_geometry_pages{"world geometry page"};
 
 
 std::map<WorldMaterialWords,WorldMaterialSlot> world_material_buffers;

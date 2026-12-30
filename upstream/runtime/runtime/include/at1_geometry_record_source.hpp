@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/vertex_channels.hpp"
 #include "at1_source_witness.hpp"
 
 #include "at1_screen_texture_source.hpp"
@@ -35,7 +36,7 @@ inline void geometry(Cpu &c,unsigned source,bool textured,bool fan) {
     for(unsigned i=0;i<count;++i) {
         const auto first=source+16+i*stride,color=first+(textured?16u:0u),position=color+16;
         auto &out=draw.vertices[i];
-        for(unsigned j=0;j<4;++j)out.rgba|=(ld32(color+4*j)&255u)<<(8*j);
+        out.rgba=mesh::read_rgba8(color,ld32);
         out.x=ld32(position)&65535u;out.y=ld32(position+4)&65535u;
         out.z=(ld32(position+8)>>4)&0xffffffu;out.fog=std::uint8_t(ld32(position+12)>>4);
         if(textured) {

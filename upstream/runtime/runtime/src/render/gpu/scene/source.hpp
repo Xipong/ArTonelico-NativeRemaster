@@ -114,17 +114,10 @@ inline bool pipelines_ok(const Look &l) {
 
 void scene_refuse();
 
-constexpr bool scene_indexed_psm(std::uint32_t psm) noexcept {
-    switch (psm) {
-    case 0x13: case 0x14: case 0x1B: case 0x24: case 0x2C: return true;
-    default: return false;
-    }
-}
-
 // Formats with per-texel alpha after ordinary palette or TEXA expansion.
 // Rendered surfaces, replacement art and effects have separate owners.
 constexpr bool scene_alpha_image_psm(std::uint32_t psm) noexcept {
-    return psm==PSMCT32 || psm==PSMCT16 || psm==PSMCT16S || scene_indexed_psm(psm);
+    return psm==PSMCT32 || psm==PSMCT16 || psm==PSMCT16S || ps2::gs::is_indexed(psm);
 }
 
 void scene_discrete_shape_vertices(const ScenePrimitive &r, std::uint32_t si, bool raw_depth);
@@ -141,7 +134,7 @@ inline bool whole_image_filter(const std::uint32_t *s,const native_image::Textur
     constexpr unsigned linear=2u|16384u,actor_filter=1u<<17;
     if((s[0]&(linear|actor_filter))!=linear || (s[0]&(8u|1024u))==(8u|1024u) ||
        s[raster_word::source_flags] || s[raster_word::mip_policy] || (s[7]&0x0a000000u))return false;
-    if(!(s[14]<=2 || s[14]==PSMCT16S || scene_indexed_psm(s[14])))return false;
+    if(!(s[14]<=2 || s[14]==PSMCT16S || ps2::gs::is_indexed(s[14])))return false;
     const auto tw=s[15]&255u,th=s[15]>>8;
     return image.levels==1 && tw<=11 && th<=11 && (tw || th) &&
         image.width==(1u<<tw) && image.height==(1u<<th);
@@ -149,11 +142,6 @@ inline bool whole_image_filter(const std::uint32_t *s,const native_image::Textur
 
 bool scene_material_af(const std::uint32_t *s, const ScenePrimitive &r,
                        std::span<const std::uint32_t> replacement);
-
-// The source selects how to interpret the six texture chart words.
-// Native level-zero triangles have neither a framebuffer nor a sprite chart.
-// Compile WMS/WMT once alongside the resident setup shared by all its poses.
-void stock_triangle_address(std::array<std::uint32_t,kHwSetup> &words);
 
 inline constexpr unsigned surface_sampling_charts=4194304u|4096u|8u|16u;
 inline bool screen_uses_decoded_level_zero(const std::uint32_t *words,bool replacement,bool anisotropic) {
@@ -165,11 +153,7 @@ inline bool screen_uses_decoded_level_zero(const std::uint32_t *words,bool repla
 
 // Native projection is applied only to owned PC vertices. Original GS
 // coordinates, packet bytes, raster scissors and framebuffer pitch stay intact.
-inline float scene_project_x(float x, std::uint32_t logical_w = SC.chart().logical_w, float x_scale = SC.chart().x_scale) {
-    if (x_scale == ::at1::camera::classic_x_scale) return x;
-    if (x_scale == ::at1::camera::wide_x_scale) return at1_scene_visibility::project_x(x,float(logical_w));
-    return float(::at1::camera::project_x(x,logical_w,x_scale));
-}
+inline float scene_project_x(float x) { return SC.chart().project_x(x); }
 inline std::uint32_t scene_x_edge(float edge) {
     return projected_sample_start(scene_project_x(edge), SC.chart().width, SC.chart().logical_w);
 }
@@ -227,18 +211,6 @@ inline bool compatible_scale(const Gen &g) {
 
 const HeldCanvasInk *retain_scene_canvas(const LOp &op,const SceneCanvasData &data,bool &reuse);
 
-} // namespace live
-
-// Tests that reject every fragment, or mask both attachments, do not
-// require a texture; their original place in source order is unchanged.
-struct SceneWrites {
-    bool color{},depth{},needs_depth{},valid=true;
-    bool any() const noexcept { return color||depth; }
-};
-SceneWrites scene_attachment_writes(const std::uint32_t *s) noexcept;
-
-namespace live {
-
 inline static bool matches_chart(const Gen &g,const SceneOutput &chart) {
     return g.w==int(chart.width) && g.h==int(chart.height) && g.scale==LV.ctx.scale &&
         g.x_scale==chart.x_scale && g.widescreen==chart.widescreen;
@@ -271,12 +243,6 @@ live::SceneBuffer resident_buffer(std::span<const T> bytes,At1VkBufferUsage usag
 }
 
 std::pair<live::SceneBuffer,std::uint32_t> resident_world_material(const live::WorldMaterialWords &words);
-
-scene_source::Vector world_matrix_vector(const scene_source::Matrix &matrix,const scene_source::Vector &v);
-
-inline scene_source::Matrix world_matrix_product(const scene_source::Matrix &a,const scene_source::Matrix &b) {
-    return {world_matrix_vector(a,b[0]),world_matrix_vector(a,b[1]),world_matrix_vector(a,b[2]),world_matrix_vector(a,b[3])};
-}
 
 // Position inputs shared by the HiP visibility proof and the complete
 // raster pose. No material, tint, UV, floor or billboard data is read here.

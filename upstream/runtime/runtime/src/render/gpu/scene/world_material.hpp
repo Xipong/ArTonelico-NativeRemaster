@@ -272,11 +272,6 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
 bool repeat_modulate_material(const WorldMaterial &owner,const pc_material::Material &material);
 bool uses_repeat_modulate_program(const WorldMaterial &owner,const pc_material::Material &material,WorldPath path);
 
-// A separable affine chart maps the four local corners to two raster X
-// and two raster Y values, even after native subpixel quantization. Hardware
-// rasterization owns the common diagonal once, including at viewport edges.
-bool field_rectangle_chart(const WorldDrawParameters &state,const scene_source::Camera &camera);
-
 // Bound rigid HiP meshes without walking all of their triangles. Small batches
 // use per-triangle bounds; deformed or expanded positions need their scissor.
 // Every admitted primitive uses the same mesh source and evaluated uniforms

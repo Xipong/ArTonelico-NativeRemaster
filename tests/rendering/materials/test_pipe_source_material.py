@@ -84,9 +84,11 @@ int main(int argc, char **argv) {
 }
 ''')
     exe = tmp_path / 'material'
+    core = Path(os.environ.get('PS2_RUNTIME_ROOT', ROOT / 'upstream/runtime/core'))
     subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-                    '-I', ROOT / 'upstream/runtime/engine/include', '-I', ROOT / 'upstream/runtime/core/engine/include', fixture, '-o', exe], check=True, timeout=60)
+                    '-I', ROOT / 'upstream/runtime/engine/include', '-I', core / 'engine/include',
+                    '-I', core / 'runtime/include', fixture, '-o', exe], check=True, timeout=60)
     decoded = []
     with pack_path.open('rb') as stream:
         for member, name, digest in (

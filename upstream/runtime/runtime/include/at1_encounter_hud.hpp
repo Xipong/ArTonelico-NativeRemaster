@@ -3,7 +3,7 @@
 #include "at1_encounter_gauge.hpp"
 #include "at1_encounter_hud_assets.hpp"
 #include "ps2/memory.hpp"
-#include "at1_published_lease.hpp"
+#include "ps2/published_lease.hpp"
 #include <memory>
 
 namespace ps2::at1_encounter_hud {

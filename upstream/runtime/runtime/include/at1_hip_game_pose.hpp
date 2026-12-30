@@ -6,11 +6,13 @@
 #include "at1_scene_camera.hpp"
 #include "at1_visual_state.hpp"
 #include "at1_motion_accent.hpp"
+#include "ps2/clip_transform.hpp"
 #include "ps2/ee_clock.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
+#include "ps2/vu_visibility.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -96,30 +98,7 @@ template<class T> const T &owner(unsigned at, unsigned bytes) {
     return *resources.get_attachment<T>(at,0).first;
 }
 
-// VU's truncation matters on Clip guard planes, where zero is outside.
-// The regular model matrix products can use PC arithmetic.
-inline Word project_lane(const Matrix &m, const Vector &p, unsigned lane, unsigned terms=4) {
-    auto word=fp::mul(bits(m[0][lane]),bits(p[0]));
-    for (unsigned column=1;column<terms;++column)
-        word=fp::add(word,fp::mul(bits(m[column][lane]),bits(p[column])));
-    return word;
-}
-inline Vector project(const Matrix &m, const Vector &p, unsigned terms=4) {
-    Vector out{};
-    for (unsigned lane=0;lane<4;++lane)
-        out[lane]=value(project_lane(m,p,lane,terms));
-    return out;
-}
-inline Matrix clip_product(const Matrix &a, const Matrix &b) {
-    return {project(a,b[0]),project(a,b[1]),project(a,b[2]),project(a,b[3])};
-}
-inline Vector transform(const Matrix &m, const Vector &p) {
-    Vector result{};
-    for (unsigned axis=0;axis<4;++axis)
-        result[axis]=m[0][axis]*p[0]+m[1][axis]*p[1]+m[2][axis]*p[2]+m[3][axis]*p[3];
-    return result;
-}
-
+// Ordinary poses use host floats. Clip boundaries use vu_math for exact truncation.
 inline Vector compose(const Vector &a, const Vector &b) {
     return {a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],
             a[3]*b[1]+a[1]*b[3]+a[2]*b[0]-a[0]*b[2],
@@ -235,7 +214,7 @@ public:
             const auto &basis=interpolation_==Interpolation::hermite ? hermite : bezier;
             const auto *controls=controls_.data()+index*stride_;
             auto values=std::make_unique<Vector[]>(stride_);
-            for(unsigned i=0;i<stride_;++i)values[i]=project(basis,controls[i]);
+            for(unsigned i=0;i<stride_;++i)values[i]=vu_math::transform(basis,controls[i]);
             return values;
         });
     }
@@ -632,7 +611,7 @@ public:
         Matrix world,normal;
         if(!selected.sample(time,joint,world,normal))
             throw std::runtime_error("Invalid replacement skin joint");
-        result=clip_product(world,inverse);
+        result=vu_math::multiply(world,inverse);
         return true;
     }
 };
@@ -657,14 +636,15 @@ inline JointTransform compose_joint(const LocalJoint &channels,const Vector &piv
     auto basis=sampled_rotation ? *sampled_rotation : rotation(channels.euler,rotation_order);
     Matrix local=basis;
     auto translation=channels.translation;
-    const auto rotated_pivot=transform(basis,pivot);
+    const auto rotated_pivot=scene_source::ClipTransform(basis).multiply_first(pivot);
     for(unsigned axis=0;axis<3;++axis) {
         translation[axis]+=pivot[axis]-rotated_pivot[axis];
         for(unsigned lane=0;lane<3;++lane)local[axis][lane]*=channels.scale[axis];
     }
     translation[3]=1.f;local[3]=translation;
     const auto position=scene_camera::multiply(parent_world,local);
-    for(unsigned axis=0;axis<3;++axis)basis[axis]=transform(parent_normal,basis[axis]);
+    const scene_source::ClipTransform normal(parent_normal);
+    for(unsigned axis=0;axis<3;++axis)basis[axis]=normal.multiply_first(basis[axis]);
     basis[3]=origin;
     return {position,basis};
 }
@@ -1436,14 +1416,14 @@ inline Vector camera_euler(const Vector &translation,const Vector &eye,Vector eu
     auto yaw=identity;
     yaw[0]={value(cy),0,value(fp::sub(0,sy)),0};
     yaw[2]={value(sy),0,value(cy),0};
-    const auto forward=project(yaw,direction);
+    const auto forward=vu_math::transform(yaw,direction);
     euler[0]=std::atan2(-direction[1],forward[2]);
     const auto [sx,cx]=at1_model_transform::sin_cos(bits(euler[0])^fp::kSign,status);
     auto pitch=identity;
     pitch[1]={0,value(cx),value(sx),0};
     pitch[2]={0,value(fp::sub(0,sx)),value(cx),0};
     constexpr Vector world_up{0.f,1.f,0.f,1.f}; // Authored basis at 0x592DC0.
-    const auto up=project(clip_product(pitch,yaw),world_up);
+    const auto up=vu_math::transform(vu_math::multiply(pitch,yaw),world_up);
     euler[2]=std::atan2(-up[0],up[1]);
     return euler;
 }
@@ -1468,7 +1448,7 @@ inline bool begin_model_camera(Cpu &c) {
     }
     if(model.facing==CameraFacing::translation) {
         const Matrix view{{{1,0,0,0},{0,1,0,0},{0,0,1,0},read<Vector>(0xc268e0)}};
-        model.camera={clip_product(read<Matrix>(0xc26870),view),view};
+        model.camera={vu_math::multiply(read<Matrix>(0xc26870),view),view};
         c.budget-=70;
         return false;
     }
@@ -1537,7 +1517,7 @@ inline void update_blend_matrix(unsigned destination,unsigned clips,unsigned joi
     }
     const auto inverse=read<Matrix>(inverse_bind);
     entry.inverse_input.sample();
-    store(destination,clip_product(pose->at(joint).world,inverse));
+    store(destination,vu_math::multiply(pose->at(joint).world,inverse));
     entry.output.bind<BlendTransform>(destination,sizeof(Matrix));
     entry.binding={pose->animation,joint,inverse,pose->animation_time};
     entry.clips=clips;entry.joint=joint;entry.joint_revision=revision;
@@ -1692,28 +1672,6 @@ struct Visibility {
         return changed_matrix || changed_params;
     }
 
-    static bool outside(const Bounds &box, const Matrix &matrix, const Vector &min,
-                        const Vector &max) {
-        const auto inside=[](Word p,Word low,Word high) {
-            return static_cast<std::int32_t>(fp::sub(p,low))>0 &&
-                   static_cast<std::int32_t>(fp::sub(high,p))>0;
-        };
-        unsigned duplicate=0;
-        for(unsigned axis=0;axis<3;++axis)
-            if(bits(box.high[axis])==bits(box.low[axis]))duplicate|=1u<<axis;
-        for (unsigned i=0;i<8;++i) {
-            if(i&duplicate)continue;
-            const Vector point{i&1 ? box.high[0] : box.low[0], i&2 ? box.high[1] : box.low[1],
-                               i&4 ? box.high[2] : box.low[2], 1.f};
-            const auto w=project_lane(matrix,point,3);
-            if(!inside(w,bits(min[3]),bits(max[3])))continue;
-            const auto visible=[&](unsigned lane) {
-                return inside(project_lane(matrix,point,lane),fp::mul(bits(min[lane]),w),fp::mul(bits(max[lane]),w));
-            };
-            if(visible(0) && visible(1))return false;
-        }
-        return true;
-    }
     void evaluate(unsigned state, Word &fcr) const {
         const auto count=ld32(state);
         if (!count) return;
@@ -1746,11 +1704,8 @@ struct Visibility {
             }
             if(recalculate) {
                 const auto &world=transforms->at(i).world;
-                Matrix model_view{};
-                for(unsigned column=0;column<4;++column)
-                    for(unsigned lane:{0u,1u,3u})
-                        model_view[column][lane]=value(project_lane(camera_matrix,world[column],lane));
-                result.flag=Word(outside(result.bounds,model_view,lower,upper));
+                const auto model_view=vu_math::multiply(camera_matrix,world);
+                result.flag=Word(vu_math::outside_xyw(result.bounds.low,result.bounds.high,model_view,lower,upper));
                 result.revision=revision;
             }
             const auto destination=rows+clip_stride*i+8;
@@ -1785,15 +1740,15 @@ struct Attachment {
                unsigned scale) const {
         const auto selected=ld32(descriptor+8);
         const auto pose=clip_transforms(clips);
-        const auto world=clip_product(read<Matrix>(object+320),pose->at(selected).world);
-        store(position,project(world,read<Vector>(descriptor+16)));
+        const auto world=vu_math::multiply(read<Matrix>(object+320),pose->at(selected).world);
+        store(position,vu_math::transform(world,read<Vector>(descriptor+16)));
 
         auto basis=world;
         basis[3]=origin;
         // The attachment author applies local Euler rotations Z, X, Y
         // before extracting forward and up from the combined basis.
         constexpr unsigned yxz=256;
-        const auto orientation=clip_product(basis,rotation(read<Vector>(descriptor+32),yxz));
+        const auto orientation=vu_math::multiply(basis,rotation(read<Vector>(descriptor+32),yxz));
         const auto &forward=orientation[2];
         const auto &up=orientation[1];
         const auto y=std::atan2(-forward[0],-forward[2]);

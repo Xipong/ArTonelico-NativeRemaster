@@ -1,7 +1,7 @@
 #pragma once
 
 #include "at1_screen_source.hpp"
-#include "at1_effect_math.hpp"
+#include "ps2/vu_matrix.hpp"
 #include "at1_effect_camera.hpp"
 #include "ps2/state.hpp"
 #include "ps2/memory.hpp"
@@ -57,8 +57,8 @@ inline std::map<unsigned,Progress> parked;
 struct Projection {
     unsigned stack{},record{},author{},count{},mask{};
     std::uint64_t return_address{};
-    effect_math::Mat matrix{};
-    std::array<effect_math::Vec,4> positions{},integer{},texture{};
+    vu_math::Mat matrix{};
+    std::array<vu_math::Vec,4> positions{},integer{},texture{};
     scene_source::VisualTime time{};
     scene_source::Camera source_camera{};
     scene_source::Matrix model{};

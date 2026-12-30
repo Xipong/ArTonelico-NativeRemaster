@@ -12,9 +12,10 @@
 #include "at1_hip_textures.hpp"
 #include "at1_graphics_boot_source.hpp"
 #include "at1_model_collection.hpp"
-#include "at1_depth_buckets.hpp"
+#include "ps2/visual_order.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/fpu.hpp"
+#include "ps2/gif_tag.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include <cstdio>
@@ -107,7 +108,7 @@ inline std::shared_ptr<const scene_source::WorldGeometry> geometry(
     result->source_vertices_valid=true;
     const auto flags=append_vertices(result->vertices,result->source_vertices_valid,descriptor,shape,part,section);
     result->count=unsigned(result->vertices.size());
-    result->topology=scene_source::WorldTopology(flags&7u);
+    result->topology=ps2::mesh::topology(flags);
     return result;
 }
 
@@ -161,17 +162,16 @@ inline void decode_material(scene_source::WorldMaterial &material,std::span<cons
             throw std::runtime_error("HiP material extent is invalid");
         T value;std::memcpy(&value,input.data()+offset,sizeof(T));return value;
     };
-    const auto lo=word.template operator()<std::uint64_t>(0),regs=word.template operator()<std::uint64_t>(8);
-    const auto loops=unsigned(lo&0x7fff),mode=unsigned((lo>>58)&3),nreg=unsigned((lo>>60)&15u);
-    const auto stride=nreg ? nreg : 16u;
-    if((lo>>46)&1u)material_field(material,0,(lo>>47)&0x7ffu);
-    if(mode>1)throw std::runtime_error("HiP material contains an image transfer");
-    for(unsigned i=0;i<loops*stride;++i) {
-        const auto reg=unsigned((regs>>(4*(i%stride)))&15u);
+    const gif::Tag tag{word.template operator()<std::uint64_t>(0)};
+    const auto regs=word.template operator()<std::uint64_t>(8);
+    if(tag.pre())material_field(material,0,tag.prim());
+    if(tag.mode()>1)throw std::runtime_error("HiP material contains an image transfer");
+    for(unsigned i=0;i<tag.values();++i) {
+        const auto reg=gif::descriptor(regs,i%tag.nreg());
         if(reg==15)continue;
-        const auto at=16u+std::size_t(i)*(mode==0 ? 16u : 8u);
+        const auto at=16u+std::size_t(i)*(tag.mode()==0 ? 16u : 8u);
         const auto value=word.template operator()<std::uint64_t>(at);
-        if(mode==1) {
+        if(tag.mode()==1) {
             if(reg==14)throw std::runtime_error("Invalid HiP material register-list descriptor");
             material_field(material,reg,value);
         } else if(reg==14) {
@@ -228,14 +228,12 @@ struct MaterialInputs {
 inline scene_source::WorldMaterialLease material(unsigned address,
         scene_source::WorldMaterialLease parent={},MaterialInputs *inputs=nullptr) {
     address=physical(address);
-    const auto tag=read<std::uint64_t>(address);
-    const auto loops=unsigned(tag&0x7fff),nreg=unsigned((tag>>60)&15u),mode=unsigned((tag>>58)&3u);
-    const auto values=std::uint64_t(loops)*(nreg ? nreg : 16u);
-    if(mode>1 || values>32768)
+    const gif::Tag tag{read<std::uint64_t>(address)};
+    if(tag.mode()>1 || tag.values()>32768)
         throw std::runtime_error("HiP material record is invalid");
-    const auto bytes=16u+unsigned(mode==0 ? values*16 : ((values+1)/2)*16);
+    const auto bytes=16u*(1+tag.body_qwords());
     if (inputs) inputs->watch(address,bytes);
-    if(!loops && !((tag>>46)&1))return parent;
+    if(!tag.loops() && !tag.pre())return parent;
     source_address(address,bytes);
     const auto *binding=inputs ? inputs->texture(address) : hip_textures::material(address);
     const auto frozen=binding ? std::optional(*binding) : std::nullopt;
@@ -469,9 +467,9 @@ struct OrderBounds {
     bool operator==(const OrderBounds &) const = default;
 
     auto projected() const {
-        auto low=at1_model_transform::dot(row,bounds.lower),high=low;
+        auto low=vu_math::dot(row,bounds.lower),high=low;
         for(unsigned i=1;i<9;++i) {
-            const auto depth=at1_model_transform::dot(row,i==8 ? bounds.center : bounds.corner(i));
+            const auto depth=vu_math::dot(row,i==8 ? bounds.center : bounds.corner(i));
             low=fp::vu_min(low,depth);high=fp::vu_max(high,depth);
         }
         return std::pair{low,high};
@@ -640,7 +638,7 @@ struct OrderedDepthRow {
             const auto scalar=fp::ee::mul(status,delta,scale);
             return std::uint16_t(std::clamp(std::bit_cast<std::int32_t>(fp::cvt_w_s(scalar)),0,4095));
         };
-        depth_buckets::prepend_order(links,[&](auto i) {
+        visual_state::prepend_order<4096>(links,[&](auto i) {
             const auto &triangle=keys[i];
             if(buckets.empty())return quantize(std::min({values[triangle[0]],values[triangle[1]],values[triangle[2]]},
                 [](auto a,auto b){return fp::key(a)<fp::key(b);}));
@@ -1060,8 +1058,7 @@ inline void model_color(unsigned model,unsigned source,std::uint32_t scale) {
     auto *entry=at1_model_collection::registry.find(model);
     if(!entry)throw std::runtime_error("HiP coloration has no model owner");
     const auto color=read<at1_model_collection::MaterialVector>(source);
-    for(unsigned lane=0;lane<color.size();++lane)
-        entry->appearance.tint[lane]=fp::mul(color[lane],scale);
+    entry->appearance.tint=vu_math::scale(color,scale);
 }
 
 inline void model_fade_rgb(unsigned model,std::uint32_t amount) {
@@ -1183,7 +1180,7 @@ inline OrderedShape &admit_ordered_shape(unsigned object) {
                 const auto flags=append_vertices(out.vertices,validated,descriptor,shape,part,section);
                 if(m==0)out.flags=(flags&~7u)|unsigned(scene_source::WorldTopology::triangles);
                 const auto count=out.vertices.size()-first;
-                if(scene_source::WorldTopology(flags&7u)==scene_source::WorldTopology::triangles) {
+                if(ps2::mesh::topology(flags)==scene_source::WorldTopology::triangles) {
                     for(unsigned i=0;i<count;++i)out.authored_order.push_back(first+i);
                     for(unsigned i=2;i<count;i+=3)out.triangles.push_back({first+i-2,first+i-1,first+i});
                 } else {

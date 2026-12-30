@@ -1,6 +1,7 @@
 #pragma once
 
 #include "world_commands.hpp"
+#include "native_parameter_cache.hpp"
 #include <cstdlib>
 #include <string_view>
 
@@ -160,7 +161,7 @@ private:
         pages.writable[slot].reset();publication={};
         return true;
     }
-    NativeBufferSlice reuse(const WorldVertexPages::Receipt &receipt,ReplayParameterSlab &recording,
+    NativeBufferSlice reuse(const WorldVertexPages::Receipt &receipt,NativeUploadSlab &recording,
                             bool recurring) {
         if(!receipt.generation)return {};
         auto &pages=LV.world_vertex_pages;
@@ -309,7 +310,7 @@ inline PreparedVertexCache &prepared_world_vertices() {
 }
 
 struct VisualWorldUploads {
-    ReplayParameterSlab poses,vertices;
+    NativeUploadSlab poses,vertices;
     // Only these sampled values and image bindings reach the paired stages.
     // Keep their floating-point bit patterns, including signed zeros and NaNs.
     struct PreparedUniforms {
@@ -365,23 +366,18 @@ struct VisualWorldUploads {
 
     PreparedVertexCache &prepared=prepared_world_vertices();
 
-    // Equal sampled programs share the same dynamic offset in consecutive draw buckets.
-    // The upload page stays reserved until this encoder retires.
-    WorldModelUniform last_program{};
-    NativeBufferSlice last_program_slice;
+    // Consecutive and alternating programs share offsets within this recording.
+    // All upload pages stay reserved until this encoder retires.
+    NativeParameterCache<WorldModelUniform,NativeBufferSlice,2> programs;
 
     NativeBufferSlice sampled_program(const WorldModelUniform &program) {
-        if (!last_program_slice.buffer || program!=last_program) {
-            last_program_slice=poses.append(program);
-            std::memcpy(&last_program,&program,sizeof(program));
-        }
-        return last_program_slice;
+        return programs.acquire(program,[&]{return poses.append(program);});
     }
 
     VisualWorldUploads(At1VkDevice device,At1VkEncoder encoder,
                        std::int64_t game_time_ns)
         : poses(device,encoder,At1VkBufferUsage_Uniform|At1VkBufferUsage_Storage,LV.world_sample_pose_pages,"replay world uniform"),
-          vertices(device,encoder,At1VkBufferUsage_Vertex,LV.world_vertex_pages.writable,"prepared World vertices",&LV.world_vertex_pages),
+          vertices(device,encoder,At1VkBufferUsage_Vertex,LV.world_vertex_pages.writable,"prepared World vertices",LV.world_vertex_pages.publications),
           time_ns(game_time_ns) {
         static const bool field=chart_enabled("AT1_VK_FIELD_CHART");
         static const bool camera=chart_enabled("AT1_VK_CAMERA_CHART");
@@ -423,10 +419,10 @@ struct VisualWorldUploads {
             vertex.data={key.si,0u,size,texel};
             for(unsigned triangle=0;triangle<node.mesh->rigid_triangles;++triangle) {
                 const auto ordinal=node.mesh->rigid_ordinal(triangle);
-                const auto indices=world_triangle_indices(geometry.topology,ordinal);
+                const auto indices=ps2::mesh::triangle_indices(geometry.topology,ordinal);
                 for(unsigned i=0;i<3;++i)
                     vertex.sources[i]=node.mesh->local_words/4u+indices[i];
-                const auto odd=geometry.topology==scene_source::WorldTopology::strip && (ordinal&1u);
+                const auto odd=ps2::mesh::reverse_winding(geometry.topology,ordinal);
                 for(unsigned i=0;i<3;++i) {
                     vertex.data[1]=key.flags|unsigned(odd)*8u|i;
                     rows->vertices[triangle*3u+i]=vertex;
@@ -495,7 +491,7 @@ class SceneRenderPass {
     WorldAttachments pending_target_{};
     At1VkEncoder pending_encoder_{};
     unsigned pending_block_count_{},pending_count_{};
-    std::optional<ReplayParameterSlab> indirect_upload_;
+    std::optional<NativeUploadSlab> indirect_upload_;
     At1VkEncoder indirect_encoder_{};
     std::optional<WorldDrawBucketAudit> draw_audit_;
 

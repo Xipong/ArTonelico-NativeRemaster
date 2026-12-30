@@ -240,7 +240,7 @@ void exercise_shared_profiles(At1VkDevice device) {
     assert(at1VkUploadBuffer(device,pb,0,&pose,sizeof(pose)));
     auto group=extended.materials().create_parameters(pb,sizeof(pose));assert(group);
     struct {
-        std::array<scene::ModelVertex,6> vertices;
+        std::array<ps2::mesh::ModelVertex,6> vertices;
         std::array<std::uint32_t,6> indices;
     } local{};
     assert(v.size()==local.vertices.size());

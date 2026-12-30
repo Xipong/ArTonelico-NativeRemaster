@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/vertex_channels.hpp"
 
 #include "at1_primitive_source.hpp"
 #include "at1_surface_source.hpp"
@@ -11,7 +12,6 @@ namespace ps2::at1_surface_geometry_source {
 namespace detail {
 using at1_primitive_source::detail::require;
 using at1_primitive_source::detail::span;
-using at1_primitive_source::detail::color;
 using at1_primitive_source::detail::vertex;
 
 // 183670 copies the previous display, then blends a rotating capture over it.
@@ -86,7 +86,7 @@ inline void draw(Cpu &c,bool strip) {
     result.topology=strip?scene_source::WorldTopology::strip:scene_source::WorldTopology::rectangle;
     result.textured=true;result.blend=true;result.fixed_uv=true;
     at1_surface_source::texture(result,c.r[6].d[0]);
-    const auto rgba=color(record);std::array<bool,4> emit{};
+    const auto rgba=mesh::read_rgba8(record,ld32);std::array<bool,4> emit{};
     for(unsigned i=0;i<result.count;++i) {
         const auto uv=record+16+(strip?16:32)*i;
         const auto position=strip?record+80+16*i:uv+16;

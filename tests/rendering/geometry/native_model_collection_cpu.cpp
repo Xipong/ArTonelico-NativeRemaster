@@ -781,6 +781,13 @@ int main() try {
         const scene_source::WorldNormalPrefix *winner=nullptr;
         const auto final=plan.resolve(1,[&](std::size_t group){if(!group)winner=plan.resolve(1).data();});
         require(winner==final.data(),"normal prefix cold readers did not share the publication");
+        require(plan.active_rows(0,1).empty() && plan.active_rows(0,3).size()==3 &&
+                plan.active_rows(0,1).empty() && plan.active_rows(1,1).data()==winner,
+                "normal prefix presence did not respect group and raster lengths");
+        const auto explicit_plan=scene_source::WorldNormalPrefixPlan::explicit_rows(
+            {{},{},{.5f,{.5f,0,0,0}}});
+        require(explicit_plan->active_rows(0,3).size()==3 && explicit_plan->active_rows(0,2).empty(),
+                "explicit prefix leaked across a shorter raster window");
         std::array<float,5> prefix{1,0,0,0,0};
         for(unsigned i=0;i<weights.size();++i) {
             const auto &row=i<3 ? plan.resolve(0)[i] : final[0];

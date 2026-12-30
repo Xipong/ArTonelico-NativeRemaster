@@ -48,8 +48,6 @@ inline unsigned sample_bytes(unsigned width,unsigned height,unsigned format) {
         unsupported("unsupported HiP texture extent or sample format");
     return unsigned(bytes);
 }
-inline bool indexed(unsigned format) { return format==0x13 || format==0x14 || format==0x1b || format==0x24 || format==0x2c; }
-inline bool four_bit(unsigned format) { return format==0x14 || format==0x24 || format==0x2c; }
 
 inline bool source_matches() {
     return source_witness::matches(source_witness::Proof::hip_textures);
@@ -130,7 +128,7 @@ inline void apply(const Material &binding,scene_source::WorldMaterial &out) {
             context.texture_mask|=mask;tex0=true;
             if (out.palette_source) {
                 if ((value>>55)&1u) unsupported("HiP material changed to an unowned palette layout");
-                out.palette_source.first=four_bit(unsigned((value>>20)&63u)) ? unsigned((value>>56)&15u)*16u : 0u;
+                out.palette_source.first=gs::clut_range(value).first;
             }
         }
         if (context.fields&Context::filter) {
@@ -193,20 +191,22 @@ inline void palette_entries(Samples &out,unsigned required,SourceIndex index) {
 }
 inline scene_source::PaletteSource palette_selection(const Samples &palette,std::uint64_t tex0) {
     if (!palette.id) return {};
-    const auto cpsm=unsigned((tex0>>51)&15u),format=unsigned((tex0>>20)&63u);
+    const auto cpsm=unsigned((tex0>>51)&15u);
     if (cpsm!=palette.format || ((tex0>>55)&1u))
         unsupported("HiP palette material has an unowned storage interpretation");
-    const auto first=four_bit(format) ? unsigned((tex0>>56)&15u)*16u : 0u;
-    const auto count=unsigned(palette.entries.size());
-    if (!indexed(format) || !count || first+count>512)
+    auto selection=scene_source::PaletteSource::for_texture(palette.id,tex0);
+    if (palette.entries.empty() || palette.entries.size()>selection.count)
         unsupported("HiP palette selection exceeds its owned colors");
-    return {palette.id,first,count,0,0,scene_source::PaletteSource::Order::linear};
+    // The transfer author already gathered the available colors in logical order.
+    selection.order=scene_source::PaletteSource::Order::linear;
+    selection.count=unsigned(palette.entries.size());
+    return selection;
 }
 inline Material base_material(const Record &record,std::uint64_t tex0) {
     Material out{};out.revision=identity();out.image=record.levels.front().id;
     for (std::size_t i=1;i<record.levels.size();++i) out.mips[i-1]=record.levels[i].id;
     out.palette=palette_selection(record.palette,tex0);
-    if (indexed(unsigned((tex0>>20)&63u)) && !out.palette)
+    if (gs::is_indexed(unsigned((tex0>>20)&63u)) && !out.palette)
         unsupported("HiP indexed material has no owned palette");
     return out;
 }
@@ -246,10 +246,9 @@ inline void prepare_embedded(Cpu &c) {
             pal.id.part=1;
             if (pal.format!=0 && pal.format!=1 && pal.format!=2 && pal.format!=10)
                 unsupported("HiP embedded palette has an invalid color format");
-            const auto four=four_bit(record.levels[0].format);
+            const auto four=gs::is_four(record.levels[0].format);
             palette_entries(pal,four ? 16u : 256u,[&](unsigned k)->int {
-                const auto j=(k&~0x18u)|((k&8u)<<1)|((k&16u)>>1);
-                const auto x=four ? k&7u : j&15u,y=four ? k>>3 : j>>4;
+                const auto [x,y]=gs::csm1_position(k,!four);
                 return x<pal.width && y<pal.height ? int(y*pal.width+x) : -1;
             });
         }
@@ -321,7 +320,7 @@ inline Record tim2_record(unsigned source,unsigned material,unsigned pic) {
     const auto clut=read<std::uint8_t>(pic+18);
     std::uint64_t palette_mask{},palette_value{};
     if (clut) {
-        if (!indexed(format) || !colors || colors>512 || (colors&15u))
+        if (!gs::is_indexed(format) || !colors || colors>512 || (colors&15u))
             unsupported("HiP TIM2 palette extent is invalid");
         const auto color_type=clut&63u,palette_format=color_type==1 ? 2u : color_type==2 ? 1u : 0u;
         const auto key=(unsigned(clut)<<8)|type;
@@ -332,8 +331,7 @@ inline Record tim2_record(unsigned source,unsigned material,unsigned pic) {
         auto &pal=record.palette;
         pal=image(advance(base,image_size),colors,1,palette_format,palette_size,base_id);pal.id.part=1;
         palette_entries(pal,type==4 ? 16u : 256u,[&](unsigned k)->int {
-            const auto j=(k&~0x18u)|((k&8u)<<1)|((k&16u)>>1);
-            const auto x=type==4 ? k&7u : j&15u,y=type==4 ? k>>3 : j>>4;
+            const auto [x,y]=gs::csm1_position(k,type!=4);
             const auto sample=whole ? y*16+x : ((y/2)*2+x/8)*16+(y&1u)*8+(x&7u);
             return sample<colors ? int(sample) : -1;
         });
@@ -453,7 +451,7 @@ inline Captured capture(const Samples &source) {
     if (source.entries.empty()) {
         const auto *pixels=ram_access_range(start,source.bytes);
         result.pixels.assign(pixels,pixels+source.bytes);
-        if(four_bit(source.format) && (std::uint64_t(source.width)*source.height&1u))
+        if(gs::is_four(source.format) && (std::uint64_t(source.width)*source.height&1u))
             result.pixels.back()&=15u;
     }
     else {
@@ -554,14 +552,14 @@ inline void source_state(state::Stream &s) {
         s.pod(m.plain_record);
         if (m.revision) restored_id(m.revision);
         if ((m.tex0_value&~m.tex0_mask) || (m.tex1_value&~m.tex1_mask) ||
-            (m.palette && (m.palette.image.part!=1 || !m.palette.count || m.palette.first+m.palette.count>512 ||
+            (m.palette && (m.palette.image.part!=1 || !m.palette.valid_extent() || m.palette.count>256 ||
                 m.palette.row || m.palette.column || m.palette.order!=scene_source::PaletteSource::Order::linear)))
             unsupported("invalid HiP native material state");
     };
     const auto samples_state=[&](Samples &v) {
         source_id(v.id);s.pod(v.source);s.pod(v.width);s.pod(v.height);s.pod(v.format);s.pod(v.bytes);
         const auto count=s.count(v.entries.size());
-        if (count>512) unsupported("invalid HiP palette source count in state");
+        if (count>256) unsupported("invalid HiP palette source count in state");
         if (s.loading()) v.entries.resize(count);
         for (auto &entry:v.entries) s.pod(entry);
         if (v.id) {

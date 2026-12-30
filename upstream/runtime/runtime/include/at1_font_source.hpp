@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/vertex_channels.hpp"
 
 #include "at1_battle_hud.hpp"
 #include "at1_battle_numbers_source.hpp"
@@ -191,8 +192,7 @@ inline void rectangle(Cpu &c) {
     require(source_witness::matches(source_witness::Proof::font_rectangle),"Native font source changed");
     const auto colors=c.r[29].w[0],first=c.r[18].w[0],last=c.r[19].w[0];
     require(span(colors,64) && span(first,16) && span(last,16),"Native font rectangle exceeds RAM");
-    const auto rgba=(ld32(colors)&255u)|((ld32(colors+4)&255u)<<8)|
-        ((ld32(colors+8)&255u)<<16)|((ld32(colors+12)&255u)<<24);
+    const auto rgba=mesh::read_rgba8(colors,ld32);
     screen_source::Draw draw;
     draw.fixed_uv=false;draw.count=2;
     draw.vertices[0]=vertex(ld32(first),ld32(first+4),ld32(first+8),rgba);

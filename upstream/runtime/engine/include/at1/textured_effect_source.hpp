@@ -1,6 +1,7 @@
 #pragma once
 
 #include "effect_author.hpp"
+#include "ps2/gs_types.hpp"
 
 #include <algorithm>
 #include <span>
@@ -31,7 +32,7 @@ inline std::optional<effect_author::Image> decode_tim2_bilinear_material(
     std::array<hse_source::Pixel,256> palette;
     for (unsigned i=0;i<palette.size();++i) {
         // CSM1's 16x16 stored palette exchanges bits 3 and 4, unlike TIM8.
-        const auto stored=(i&~0x18u)|((i&8)<<1)|((i&16)>>1);
+        const auto stored=ps2::gs::index8_position(i);
         std::copy_n(in.data()+start+count+4*stored,4,palette[i].begin());
     }
     auto image = std::make_shared<effect_author::RgbaImage>(effect_author::RgbaImage{width, height, {}});

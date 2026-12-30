@@ -1,6 +1,6 @@
 #pragma once
 
-#include "at1_depth_buckets.hpp"
+#include "ps2/visual_order.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include <algorithm>
@@ -303,7 +303,7 @@ struct Pass {
         links.resize(entries.size());
         sorted.clear();
         sorted.reserve(entries.size());
-        depth_buckets::prepend_order(links,[&](auto i){return entries[i].depth;},
+        visual_state::prepend_order<4096>(links,[&](auto i){return entries[i].depth;},
             [&](auto i){sorted.push_back(entries[i]);});
         entries.swap(sorted);
     }

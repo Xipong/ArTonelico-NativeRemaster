@@ -1,6 +1,7 @@
 #pragma once
 
 #include "world_projection.hpp"
+#include "native_recording_upload.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
@@ -37,7 +38,6 @@ enum WorldBucketSplit : unsigned {
     world_split_order=1u<<6, world_split_block=1u<<7
 };
 
-class ReplayParameterSlab;
 struct PreparedWorldRows {
     std::vector<PairedWorldVertex> vertices;
     std::uint64_t identity{};
@@ -45,7 +45,7 @@ struct PreparedWorldRows {
 };
 struct PreparedWorldInput {
     std::shared_ptr<const PreparedWorldRows> rows;
-    ReplayParameterSlab *recording{};
+    NativeUploadSlab *recording{};
     std::uint64_t window{};
     explicit operator bool() const { return bool(rows); }
 };
@@ -294,150 +294,6 @@ public:
             unsigned(paint && paint->copy_color),unsigned(paint && paint->copy_depth),vertices,instances,
             paint ? paint->count : 0,scissor[0],scissor[1],scissor[2],scissor[3]);
     }
-};
-
-// Buffer reservations belong to the Vulkan encoder through cancellation or
-// queue retirement. The retained pages limit idle memory, never the number of
-// live source readers or the maximum size of a composition.
-class ReplayParameterSlab {
-    At1VkDevice device_;
-    At1VkEncoder encoder_;
-    At1VkBufferUsage usage_;
-    std::span<SceneBuffer> cache_;
-    const char *label_;
-    WorldVertexPages *vertex_pages_{};
-    std::size_t cache_slot_{};
-    std::uint64_t generation_{};
-    std::uint64_t recording_{},planned_offset_{},planned_window_{};
-    At1VkBuffer destination_{};
-    std::byte *mapped_{};
-    std::uint64_t alignment_{},capacity_{},next_{},used_{},payload_{},published_{};
-    bool cached_{};
-    unsigned slices_{};
-
-    static std::uint64_t identity() {
-        static std::uint64_t serial{};
-        if(!++serial)throw std::runtime_error("Prepared vertex recording identity exhausted");
-        return serial;
-    }
-
-    std::uint64_t align(std::uint64_t bytes) const {
-        return (bytes+alignment_-1)/alignment_*alignment_;
-    }
-    void query_limits() {
-        if (capacity_) return;
-        auto limits=At1VkLimits{};
-        if (at1VkDeviceGetLimits(device_,&limits)!=At1VkStatus_Success)
-            throw std::runtime_error("Cannot query Vulkan replay upload limits");
-        const auto uniform=(usage_&At1VkBufferUsage_Uniform) ? limits.minUniformBufferOffsetAlignment : 1u;
-        const auto storage=(usage_&At1VkBufferUsage_Storage) ? limits.minStorageBufferOffsetAlignment : 1u;
-        // A vertex-only page is flushed as one upload. Contiguous mesh
-        // records need no per-slice descriptor or flush alignment.
-        alignment_=usage_==At1VkBufferUsage_Vertex ? 4u :
-            std::max<std::uint64_t>({4,uniform,storage,limits.nonCoherentAtomSize});
-        // The indirect reader can expose the whole parameter page as
-        // storage even when the draw binds an individual uniform slice.
-        capacity_=std::min<std::uint64_t>({limits.maxBufferSize,limits.maxStorageBufferBindingSize,2ull<<20});
-    }
-    void acquire(std::size_t binding_range) {
-        query_limits();
-        if (binding_range>capacity_)
-            throw std::runtime_error("Replay parameter binding exceeds the upload page capacity");
-        const auto reserve=[&](At1VkBuffer buffer,std::size_t slot) {
-            mapped_=static_cast<std::byte *>(at1VkEncoderReserveUpload(encoder_,buffer,capacity_));
-            if (mapped_) {
-                destination_=buffer;cache_slot_=slot;
-                if(vertex_pages_) {
-                    generation_=identity();
-                    if(slot<cache_.size())vertex_pages_->publications[slot]={generation_,capacity_};
-                }
-            }
-            return mapped_!=nullptr;
-        };
-        cached_=true;
-        for (std::size_t i=0;i<cache_.size();++i)
-            if (cache_[i] && reserve(cache_[i].get(),i)) return;
-
-        auto desc=At1VkBufferDescriptor{};
-        desc.label=sv(label_);desc.size=capacity_;desc.usage=usage_;desc.memory=At1VkMemory_Upload;
-        SceneBuffer page(at1VkDeviceCreateBuffer(device_,&desc),at1VkBufferRelease);
-        const auto empty=std::ranges::find(cache_,nullptr);
-        const auto slot=std::size_t(empty-cache_.begin());
-        if (!page || !reserve(page.get(),slot))
-            throw std::runtime_error("Cannot reserve a new Vulkan replay upload page");
-        // The native reservation already owns this buffer. Retain only the
-        // ordinary working set on the CPU after its last queued consumer.
-        cached_=empty!=cache_.end();
-        if (cached_) *empty=std::move(page);
-    }
-public:
-    ReplayParameterSlab(At1VkDevice device,At1VkEncoder encoder,At1VkBufferUsage usage,
-                        std::span<SceneBuffer> cache,const char *label,WorldVertexPages *vertex_pages=nullptr)
-        :device_(device),encoder_(encoder),usage_(usage),cache_(cache),label_(label),vertex_pages_(vertex_pages),
-         recording_(vertex_pages ? at1VkEncoderGetRecordingId(encoder) : 0) {}
-    ReplayParameterSlab(const ReplayParameterSlab &)=delete;
-
-    bool fits_page(std::uint64_t bytes) {
-        query_limits();
-        return bytes<=capacity_;
-    }
-    // Keep the original source-stream page boundaries even when an earlier
-    // run reuses resident vertices and consumes no physical upload space.
-    std::uint64_t plan(std::uint64_t bytes) {
-        query_limits();
-        assert(bytes && bytes<=capacity_);
-        if(bytes>capacity_-planned_offset_) {planned_offset_=0;++planned_window_;}
-        planned_offset_+=align(bytes);
-        return planned_window_;
-    }
-    std::uint64_t recording() const { return recording_; }
-
-    template<class Write>
-    NativeBufferSlice append(std::size_t bytes,std::size_t binding_range,Write write) {
-        // Dynamic offsets must expose the full descriptor range, including
-        // the unused tail of an indirect block.
-        if (!bytes || bytes>binding_range)
-            throw std::logic_error("Replay parameter payload exceeds its binding range or is empty");
-        if (destination_ && binding_range>capacity_-next_ && !finish())
-            throw std::runtime_error("Cannot seal a filled Vulkan replay upload page");
-        if (!destination_) acquire(binding_range);
-        const auto offset=next_;
-        next_=std::min(capacity_,next_+align(bytes));
-        std::memset(mapped_+used_,0,offset-used_);
-        write(mapped_+offset);
-        used_=offset+bytes;payload_+=bytes;++slices_;
-        return {destination_,offset,bytes};
-    }
-    template<class T>
-    NativeBufferSlice append(const T &value) {
-        static_assert(sizeof(T)%4==0);
-        return append(sizeof(T),sizeof(T),[&](auto out){std::memcpy(out,&value,sizeof(T));});
-    }
-    WorldVertexPages::Receipt receipt(const NativeBufferSlice &slice) const {
-        assert(vertex_pages_ && slice.buffer==destination_);
-        return {generation_,slice.offset,slice.size};
-    }
-    NativeBufferSlice reuse(const WorldVertexPages::Receipt &receipt) {
-        if(!receipt.generation || receipt.generation!=generation_ || receipt.offset>used_ ||
-           receipt.size>used_-receipt.offset)return {};
-        return {destination_,receipt.offset,receipt.size};
-    }
-    void mark_reused() {
-        if(vertex_pages_ && cache_slot_<cache_.size())vertex_pages_->publications[cache_slot_].reused=true;
-    }
-    bool finish() {
-        if (destination_ && !at1VkEncoderSealUpload(encoder_,destination_,used_)) return false;
-        if(destination_ && vertex_pages_ && cache_slot_<cache_.size()) {
-            auto &publication=vertex_pages_->publications[cache_slot_];
-            if(publication.generation==generation_)publication.bytes=used_;
-        }
-        published_+=used_;destination_=nullptr;mapped_=nullptr;next_=used_=generation_=0;
-        return true;
-    }
-    bool cached() const { return cached_; }
-    unsigned slices() const { return slices_; }
-    std::uint64_t payload_bytes() const { return payload_; }
-    std::uint64_t copy_bytes() const { return published_+used_; }
 };
 
 } // namespace live

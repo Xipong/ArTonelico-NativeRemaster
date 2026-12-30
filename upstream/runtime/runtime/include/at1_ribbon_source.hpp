@@ -1,4 +1,5 @@
 #pragma once
+#include "ps2/vertex_channels.hpp"
 #include "at1_source_witness.hpp"
 
 #include "at1_projected_source.hpp"
@@ -50,7 +51,7 @@ inline screen_source::Vertex read(const Cpu &c,unsigned index) {
 inline void attributes(Cpu &c) {
     const auto object=address(c.r[17].w[0],2084);
     const auto source=address(ld32(object),44);
-    const auto rgba=projected_source::color(source+16);
+    const auto rgba=mesh::read_rgba8(source+16,ld32);
     // Keep the source FPU operations and order, including both independent S
     // calculations and their final FPU status. No host floating-point shortcut.
     for(unsigned i=0;i<2;++i) {
@@ -83,10 +84,10 @@ inline const CameraBinding &camera_binding(unsigned stack,bool fresh=false) {
         const auto projector=strip_math::matrix(stack+projector_at),model=strip_math::matrix(stack+model_at);
         cached.binding=effect_camera::capture(ld32(stack+544),projector,model);
         if(cached.binding) {
-            cached.projector=std::bit_cast<scene_source::Matrix>(effect_math::multiply(
-                std::bit_cast<effect_math::Mat>(cached.binding->source.projection),
-                std::bit_cast<effect_math::Mat>(cached.binding->source.view)));
-            effect_math::Mat identity{};for(unsigned i=0;i<4;++i)identity[i][i]=fp::kOne;
+            cached.projector=std::bit_cast<scene_source::Matrix>(vu_math::multiply(
+                std::bit_cast<vu_math::Mat>(cached.binding->source.projection),
+                std::bit_cast<vu_math::Mat>(cached.binding->source.view)));
+            vu_math::Mat identity{};for(unsigned i=0;i<4;++i)identity[i][i]=fp::kOne;
             cached.identity=model==identity;
         }
     }
@@ -100,8 +101,8 @@ inline void capture_projection(Cpu &c,unsigned source) {
     // A resumed frame reconstructs it from the saved matrices on a cache miss.
     (void)camera_binding(c.r[29].w[0],true);
 }
-inline effect_math::Projected project(const Cpu &c,unsigned source) {
-    return effect_math::project(strip_math::matrix(c.r[29].w[0]+projector_at),strip_math::vector(source));
+inline vu_math::Projected project(const Cpu &c,unsigned source) {
+    return vu_math::project(strip_math::matrix(c.r[29].w[0]+projector_at),strip_math::vector(source));
 }
 inline void project_to(const Cpu &c,unsigned destination,unsigned source) {
     strip_math::store(destination,project(c,source).integer);
@@ -115,7 +116,7 @@ inline void project_to(const Cpu &c,unsigned destination,unsigned source) {
 inline void projected(Cpu &c,unsigned side,unsigned source) {
     const auto at=slot(c,2+side);
     const auto point=strip_math::vector(source);
-    const auto value=effect_math::project(strip_math::matrix(c.r[29].w[0]+projector_at),point);
+    const auto value=vu_math::project(strip_math::matrix(c.r[29].w[0]+projector_at),point);
     st32(at,value.integer[0]&65535u);
     st32(at+4,value.integer[1]&65535u);
     st32(at+8,value.integer[2]&0xffffffu);
@@ -126,12 +127,12 @@ inline screen_source::EffectGeometry geometry(unsigned stack,unsigned object,uns
     screen_source::EffectGeometry value;
     const auto projector=strip_math::matrix(stack+projector_at),model=strip_math::matrix(stack+model_at);
     value.projector=std::bit_cast<scene_source::Matrix>(projector);
-    for(unsigned i=0;i<4;++i)value.positions[i]=effect_math::to_float(strip_math::vector(positions+16*i));
+    for(unsigned i=0;i<4;++i)value.positions[i]=vu_math::to_float(strip_math::vector(positions+16*i));
     const auto &camera=camera_binding(stack);
     if(camera.binding) {
         value.source_camera=camera.binding->source;value.camera=camera.binding->visual;value.projector=camera.projector;
         if(!camera.identity)for(unsigned i=0;i<4;++i)
-            value.positions[i]=effect_math::to_float(effect_math::transform(model,effect_math::from_float(value.positions[i])));
+            value.positions[i]=vu_math::to_float(vu_math::transform(model,vu_math::from_float(value.positions[i])));
     }
     value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
     value.owner=owner(object);value.lifetime=screen_source::effect_lifetime::current(value.owner);
