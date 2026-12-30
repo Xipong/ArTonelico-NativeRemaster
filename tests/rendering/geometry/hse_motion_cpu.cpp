@@ -48,6 +48,40 @@ int main() try {
     auto single=*a;single.resize(1);
     check(scene::stack_shift(single,hit,timeline[0],timeline[1],0)==Motion::Shift{},"single sprite drifted");
     const auto tick=visual_state::tick_ns;
+    // Four stable drawings and one turn. Reorder the layers and
+    // verify the rotation independently at the pivot and both ends.
+    auto rest=*a;
+    for(unsigned i=0;i<rest.size();++i)rest[i].u=std::uint16_t(i*32);
+    auto turn=rest;
+    turn[2].rotation=1024;
+    turn[2].x-=8;turn[2].y+=8;
+    std::swap(turn[2],turn[0]);
+    Motion motion{};
+    motion.midpoint=scene::midpoint(rest,turn,timeline[0],timeline[1],0);
+    check(motion.midpoint.size()==5,"lost an unambiguous rotating part");
+    motion.start=2*tick;motion.duration=16*tick;motion.lead=4*tick;
+    scene_source::WorldPose sample;
+    const auto identity=sample.model;
+    motion.apply_midpoint(sample.model,2,14*tick-1);
+    check(sample.model==identity,"middle pose shortened the hold");
+    motion.apply_midpoint(sample.model,2,14*tick);
+    const auto half=sample.model;
+    const auto apply=[&](float x,float y) {
+        return Motion::Shift{half[0][0]*x+half[1][0]*y+half[3][0],half[0][1]*x+half[1][1]*y+half[3][1]};
+    };
+    const float x=rest[2].x+rest[2].width*.5f-128,y=rest[2].y+rest[2].height*.5f-128;
+    const auto once=apply(x,y),twice=apply(once[0],once[1]);
+    check(std::abs(twice[0]-(x-8))<.001f && std::abs(twice[1]-(y+8))<.001f,"turn missed its destination");
+    check(std::abs(half[0][0]-.70710678f)<.001f && std::abs(half[0][1]-.70710678f)<.001f,
+          "turn stretched the layer");
+    motion.apply_midpoint(sample.model,2,18*tick-1);
+    check(sample.model==half,"inserted more than one middle pose");
+    const auto mirrored=scene::midpoint(rest,turn,timeline[0],timeline[1],2);
+    check(!mirrored.empty() && mirrored[2].s==-half[0][1] && mirrored[2].x==-half[3][0],"wrong mirrored turn");
+    turn.push_back(rest[1]);
+    check(scene::midpoint(rest,turn,timeline[0],timeline[1],0).empty(),"split a grip across a layer birth");
+    turn.pop_back();turn[1]=turn[0];
+    check(scene::midpoint(rest,turn,timeline[0],timeline[1],0).empty(),"selected an ambiguous pivot");
     scene::PoseMotion pose;
     pose.update(sprite,0,a->front(),12*tick);
     const auto start=pose.shift;

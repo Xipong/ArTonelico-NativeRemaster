@@ -109,6 +109,7 @@ SampledWorld sample_world_into(const OwnedScene::World &world,OwnedScene::Execut
             }
             const auto delay=since-motion->start;
             const auto sample_time=time-(delay>0 && delay<motion->duration ? delay : 0);
+            motion->apply_midpoint(pose.model,author.battle_layer,sample_time);
             const auto shift=motion->offset(sample_time-motion->start,visual_state::tick_ns);
             pose.model[3][0]+=shift[0];pose.model[3][1]+=shift[1];
         } else if(discrete_part)sample_hse_bridge(pose,world,node,time);

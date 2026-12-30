@@ -427,13 +427,28 @@ inline bool valid(const WorldActorPose &pose) noexcept {
 }
 inline constexpr unsigned floor_clip_capacity=8;
 inline constexpr unsigned floor_corner_capacity=10;
-// A battle pose moves as one unit. No per-part image or transform changes.
+// One shared command clock. A compatible stack can take a single rigid
+// half step before the next drawing. Its artwork and draw order stay sealed.
 struct BattleShift {
     std::int64_t start{},duration{};
     // The local pivot of an entirely redrawn stack can move even if its
     // parent is stationary. All layers share these two visual offsets.
     using Shift=std::array<float,2>;
     Shift incoming{},outgoing{};
+    struct Rigid {
+        float c{1},s{},x{},y{};
+    };
+    std::vector<Rigid> midpoint;
+    std::int64_t lead{};
+    void apply_midpoint(Matrix &model,unsigned layer,std::int64_t time) const noexcept {
+        if(layer>=midpoint.size() || time<start+duration-lead)return;
+        const auto &m=midpoint[layer];
+        // Battle vertices include the original local chart. Only the
+        // sampled pose changes, never the projected source or hit test.
+        model[0][0]=model[1][1]=m.c;
+        model[0][1]=m.s;model[1][0]=-m.s;
+        model[3][0]=m.x;model[3][1]=m.y;
+    }
     Shift offset(std::int64_t elapsed,std::int64_t tick) const noexcept {
         if(duration<=0 || tick<=0)return {};
         const auto ramp=[](float x) {
@@ -492,6 +507,7 @@ struct WorldDraw : WorldPose, WorldMotion {
     std::shared_ptr<const WorldGeometry> geometry;
     WorldMaterialLease material;
     bool material_only{};
+    std::uint8_t battle_layer{};
     std::uint32_t actor_rgba{0x80808080u}; // unmodulated parent color for serialized HSE submissions
     Qmap source{}; // immutable local chart and the authored camera observation
     // Explicit source write before sampling. Models with a material record

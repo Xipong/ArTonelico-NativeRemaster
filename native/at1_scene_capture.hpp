@@ -706,6 +706,51 @@ inline scene_source::BattleShift::Shift stack_shift(
     return {x,y};
 }
 
+// The square root of the rigid displacement, expressed in actor space.
+// Applying this transform twice must land on the authored destination.
+// This keeps a rotating detail on its arc instead of shortening its reach.
+inline scene_source::BattleShift::Rigid half_turn(float x,float y,float dx,float dy,int turn) {
+    const float radians=float(turn)*(3.14159265358979323846f/4096.f);
+    const float c=std::cos(radians),s=std::sin(radians),k=s/(1+c);
+    return {c,s,(1-c)*x+s*y+.5f*(dx+k*dy),(1-c)*y-s*x+.5f*(dy-k*dx)};
+}
+
+inline std::vector<scene_source::BattleShift::Rigid> midpoint(
+        const at1_hse_timeline::Group &from,const at1_hse_timeline::Group &to,
+        const at1_hse_timeline::Cel &a,const at1_hse_timeline::Cel &b,unsigned flags) {
+    // Layer births or removals can replace a hand while keeping its prop.
+    // Never advance one side of such a redraw on its own.
+    if(from.size()!=to.size() || from.size()>actor_scene::max_parts)return {};
+    const auto same=[](const auto &p,const auto &q) {
+        return p.u==q.u && p.v==q.v && p.width==q.width && p.height==q.height &&
+               p.x_scale==q.x_scale && p.y_scale==q.y_scale &&
+               !((p.flags^q.flags)&(3u|0x3f8u|(31u<<14)));
+    };
+    const int sx=flags&2u ? -1 : 1,sy=flags&4u ? -1 : 1;
+    std::vector<scene_source::BattleShift::Rigid> steps;
+    unsigned aligned=0;
+    for(unsigned i=0;i<from.size();++i) {
+        const auto &p=from[i];
+        if(!p.width || !p.height || (p.flags&0x3f8u))return {};
+        const auto paired=[&](const auto &q){return same(p,q);};
+        const auto it=std::ranges::find_if(to,paired);
+        if(it==to.end())continue;
+        if(std::find_if(std::next(it),to.end(),paired)!=to.end() ||
+           std::ranges::count_if(from,paired)!=1)return {};
+        ++aligned;
+        const auto &q=*it;
+        const int angle=((int(q.rotation)-p.rotation+2048)&4095)-2048;
+        if(!angle)continue;
+        const int dx=sx*(q.x+b.x-p.x-a.x),dy=sy*(q.y+b.y-p.y-a.y);
+        if(std::abs(angle)>1024 || std::abs(dx)>p.width || std::abs(dy)>p.height)return {};
+        if(steps.empty())steps.resize(from.size());
+        steps[i]=half_turn(sx*(p.x+a.x+.5f*p.width-128),sy*(p.y+a.y+.5f*p.height-128),
+                           float(dx),float(dy),angle*sx*sy);
+    }
+    if(4*aligned<3*from.size())return {};
+    return steps;
+}
+
 // All layers share a single offset and clock, including newly visible
 // parts. The command reader never changes the playback cursor.
 struct PoseMotion {
@@ -743,19 +788,26 @@ struct PoseMotion {
             if(i<0 || i>=clip.size() || std::ceil(clip[i].duration*rate)<2)return {};
             return clip.group(clip[i]);
         };
+        const auto tick=visual_state::tick_ns;
         if(const auto next=adjacent(cel.next)) {
             motion.outgoing=stack_shift(*group,*next,cel,clip[cel.next],current.flags);
             for(auto &x:motion.outgoing)x*=.625f;
+            if(motion.outgoing==Motion::Shift{}) {
+                motion.midpoint=midpoint(*group,*next,cel,clip[cel.next],current.flags);
+                // Preserve long holds. A preparation may borrow at most
+                // half of the shorter of the two neighboring exposures.
+                const float span=std::min(length,std::ceil(clip[cel.next].duration*rate));
+                motion.lead=std::int64_t(span)*tick/2;
+            }
         }
         if(const auto prev=adjacent(cel.previous)) {
             motion.incoming=stack_shift(*prev,*group,clip[cel.previous],cel,current.flags);
             for(auto &x:motion.incoming)x*=-.375f;
         }
-        if(motion.incoming==Motion::Shift{} && motion.outgoing==Motion::Shift{})return;
-        const auto tick=visual_state::tick_ns;
+        if(motion.midpoint.empty() && motion.incoming==Motion::Shift{} && motion.outgoing==Motion::Shift{})return;
         motion.start=now-age*tick;
         motion.duration=std::int64_t(length)*tick;
-        shift=std::make_shared<const Motion>(motion);
+        shift=std::make_shared<const Motion>(std::move(motion));
     }
 };
 enum class Shape : unsigned { strip, rectangle, rotated_strip };
@@ -927,6 +979,7 @@ inline bool draw(Cpu &cpu,Shape shape) {
         placement.tint=tint;placement.prim=rectangle ? 0x156u : 0x154u;
         placement.tex0=tex0;placement.image_source=image_source;placement.palette_source=palette;
         placement.battle_shift=slot.motion.shift;
+        placement.battle_layer=std::uint8_t(ordinal);
         if(!scene_source::valid(placement,camera->get()))return false;
         record={geometry,std::make_shared<const scene_source::WorldDraw>(std::move(placement))};
     }
