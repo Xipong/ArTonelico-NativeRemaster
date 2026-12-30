@@ -38,11 +38,11 @@ namespace Elemia
             var white = Halo(Color.FromRgb(205,251,255));
             Pulse(790, 138, 116, 94, gold, 2.4, .45);
             Pulse(790, 138, 260, 6, white, 2.4, .45);
-            Pulse(769, 465, 62, 42, gold, 3.2, 1.6);
+            Pulse(759, 456, 62, 42, gold, 3.2, 1.6);
             var cross = Geometry.Parse("M0,11 L9,10 11,0 13,10 22,11 13,12 11,22 9,12Z");
             cross.Freeze();
-            foreach (var point in new[] {new Point(837,306), new Point(812,348), new Point(714,267),
-                new Point(858,246), new Point(790,138), new Point(945,430), new Point(803,96)})
+            foreach (var point in new[] {new Point(839,297), new Point(802,300), new Point(715,259),
+                new Point(871,239), new Point(790,138), new Point(962,407), new Point(803,96)})
             {
                 var star = new Path { Data = cross, Fill = Brushes.White, Width = 22, Height = 22, RenderTransformOrigin = new Point(.5,.5) };
                 var scale = new ScaleTransform();
