@@ -2,63 +2,9 @@
 #include "sampling.hpp"
 #include "raster_record.hpp"
 #include "world_projection.hpp"
-#include "at1_cel_motion.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
-
-// Bound both the CPU correspondence maps and decoded intermediate textures.
-// Lifetime follows the visual device. Keys use sealed pixel + palette identity.
-struct CelCache {
-    using Motion=scene_source::CelMotion;
-    struct Pair {
-        native_image::Texture::Key key;
-        Motion::Cell from,to;
-        bool single_part;
-        std::shared_ptr<const hse_motion::Pair> field;
-    };
-    struct View {
-        std::shared_ptr<const hse_motion::Pair> field;
-        unsigned step;
-        std::shared_ptr<DecodedTexture> texture;
-    };
-    std::vector<Pair> pairs;
-    std::vector<View> views;
-    std::size_t next_pair{},next_view{};
-    std::shared_ptr<DecodedTexture> frame(const native_image::Texture &image,const Motion &motion,unsigned step) {
-        const auto key=image.key(native_image::Texture::Identity::pixels);
-        const auto a=motion.from,b=motion.to;
-        auto pair=std::ranges::find_if(pairs,[&](const auto &p){
-            return p.key==key && p.from==a && p.to==b && p.single_part==motion.single_part;
-        });
-        std::shared_ptr<const hse_motion::Pair> field;
-        if(pair!=pairs.end())field=pair->field;
-        else {
-            auto pixels=native_image::decode(*image.images[0],image.palette.get(),
-                (image.texa&255u)|(std::uint64_t((image.texa>>8)&255u)<<32),image.aem,
-                image.width,image.height,image.palette_format);
-            if(!pixels)return {};
-            using hse_motion::Plane;
-            field=std::make_shared<hse_motion::Pair>(
-                Plane::sample(*pixels,image.width,a,a.w,a.h),Plane::sample(*pixels,image.width,b,a.w,a.h),
-                motion.single_part);
-            Pair entry{key,a,b,motion.single_part,field};
-            if(pairs.size()<20)pairs.push_back(std::move(entry));
-            else pairs[next_pair++%pairs.size()]=std::move(entry);
-        }
-        for(auto &view:views)if(view.field==field && view.step==step)return view.texture;
-        auto data=std::make_shared<::at1::image::Data>();
-        data->width=image.width;data->height=image.height;data->format=4;
-        std::vector<std::uint32_t> pixels(image.width*image.height);
-        field->render(pixels,image.width,a.x,a.y,float(step)/Motion::steps);
-        data->blocks=std::move(pixels);
-        auto texture=native_texture_decoder.prepare_replacement(data,true,true);
-        View entry{field,step,texture};
-        if(views.size()<96)views.push_back(std::move(entry));
-        else views[next_view++%views.size()]=std::move(entry);
-        return texture;
-    }
-};
 
 bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,const HeldCanvasInk &ink,
                                scene_snapshot_batch::Rect bounds,std::span<const scene_snapshot_batch::Rect> regions) {
@@ -1388,25 +1334,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
             const auto field_samples_in_use=batch_index ? waves[wave_index].pixels : 0;
-            // Only this visual draw sees the intermediate ink. Immutable
-            // source pictures, hit testing and the physical pass keep the cel.
-            std::unique_ptr<WorldInstance> intermediate;
-            if(sample.pose.cel_step && sample.author.cel_motion && !physical) {
-                if(!LV.cel_cache)LV.cel_cache=std::make_shared<CelCache>();
-                auto ink=LV.cel_cache->frame(*node.material->native_image,*sample.author.cel_motion,sample.pose.cel_step);
-                if(ink) {
-                    intermediate=std::make_unique<WorldInstance>();
-                    intermediate->source=node.source;
-                    intermediate->mesh=node.mesh;
-                    intermediate->material=node.material;
-                    intermediate->scissor=node.scissor;
-                    intermediate->texture=std::move(ink);
-#ifdef _WIN32
-                    intermediate->player_qa_source=node.player_qa_source;
-#endif
-                }
-            }
-            if (!record_world_instance(encoder,worlds->pass,*bindings.materials,intermediate ? *intermediate : node,sample,target,
+            if (!record_world_instance(encoder,worlds->pass,*bindings.materials,node,sample,target,
                     output.color(),actual.depth,attachment_compare,program,worlds->uploads,&content_bounds,
                     membership==RoomMember::visible,suffix && i>=suffix_begin ? &*suffix : nullptr,physical!=nullptr,
                     field_samples_in_use,clear_pending ? &initialize_world : nullptr,restoring ? repair : Box{})) throw std::runtime_error("Cannot record World instance");

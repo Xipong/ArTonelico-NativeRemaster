@@ -159,7 +159,7 @@ bool world_coverage(WorldPaint &paint,qmap_alpha_support::RasterCoverage &region
         !state.floor_info[0] && !state.floor_info[1] && world_field_transform(state,camera).axis_aligned())
         paint.paired_coverage=false;
     const auto &owner=*node.material;
-    if(!owner.qmap_support || sample.cel_step || node.source.native_image!=owner.native_image || node.source.replacement ||
+    if(!owner.qmap_support || node.source.native_image!=owner.native_image || node.source.replacement ||
        material.intent!=pc_material::Intent::source_over || material.pass_count!=2 ||
        node.mesh->source!=owner.qmap_geometry || sample.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
        source.space!=scene_source::WorldSpace::billboard || sample.model!=identity ||

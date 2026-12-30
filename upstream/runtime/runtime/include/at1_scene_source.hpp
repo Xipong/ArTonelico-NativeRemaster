@@ -427,17 +427,9 @@ inline bool valid(const WorldActorPose &pose) noexcept {
 }
 inline constexpr unsigned floor_clip_capacity=8;
 inline constexpr unsigned floor_corner_capacity=10;
-// A pair of local sprite charts from one HSE timeline. Rendering may read
-// the same sealed image twice, never the live guest cursor or the framebuffer.
-struct CelMotion {
-    struct Cell {
-        unsigned x{},y{},w{},h{};
-        bool operator==(const Cell &) const=default;
-    };
-    Cell from,to;
-    Matrix target{};
+// A battle pose moves as one unit. No per-part image or transform changes.
+struct BattleShift {
     std::int64_t start{},duration{};
-    bool single_part{};
     // The local pivot of an entirely redrawn stack can move even if its
     // parent is stationary. All layers share these two visual offsets.
     using Shift=std::array<float,2>;
@@ -452,15 +444,10 @@ struct CelMotion {
         const float v=1-ramp(float(duration-elapsed)/std::min(duration,3*tick));
         return {u*incoming[0]+v*outgoing[0],u*incoming[1]+v*outgoing[1]};
     }
-    static constexpr unsigned steps=24;
-    unsigned step(std::int64_t now) const noexcept {
-        if(now<=start || duration<=0)return 0;
-        const double t=std::min(1.,double(now-start)/double(duration));
-        return unsigned(t*steps+0.5);
-    }
 };
 // The numerical local state is shared by source publication, interpolation,
-// material coverage and GPU recording. Each sampled cel has its own identity.
+// material coverage and GPU recording. Resource/animation leases never become
+// a sampled pose, and the camera keeps its independent publication identity.
 struct WorldPose {
     Matrix model{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     Vector anchor{}; // original placement in world units
@@ -472,10 +459,9 @@ struct WorldPose {
     std::uint32_t tint{0x80808080u};
     float fog{255.f};
     unsigned floor_plane_count{};
-    unsigned cel_step{},cel_target{};
     bool operator==(const WorldPose &) const = default;
 };
-static_assert(sizeof(WorldPose)==64+16+48+96+16+floor_clip_capacity*16+20);
+static_assert(sizeof(WorldPose)==64+16+48+96+16+floor_clip_capacity*16+12);
 static_assert(std::is_trivially_copyable_v<WorldPose>);
 
 // An evaluation owns only its numerical result and the sampled skin palette.
@@ -501,7 +487,7 @@ struct WorldModelSample {
     }
 };
 struct WorldDraw : WorldPose, WorldMotion {
-    std::shared_ptr<const CelMotion> cel_motion;
+    std::shared_ptr<const BattleShift> battle_shift;
     std::uint64_t resource{}, instance{}, lifetime{}, frame{};
     std::shared_ptr<const WorldGeometry> geometry;
     WorldMaterialLease material;
