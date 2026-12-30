@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+from time import perf_counter
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
@@ -44,7 +45,7 @@ class NativeProgram:
     sdl: bool = False
     timeout: int = 120
 
-    def build(self, binary, *, jobs=2, link_timeout=None):
+    def build(self, binary, *, jobs=2, link_timeout=None, timing=None):
         compiler = shlex.split(os.environ.get(self.compiler_env, self.compiler)
                                if self.compiler_env else self.compiler)
         if not compiler:
@@ -69,7 +70,8 @@ class NativeProgram:
         binary.parent.mkdir(parents=True, exist_ok=True)
         return build_fixture(binary, [ROOT / source for source in self.sources], compiler,
                              flags, libraries, jobs=jobs, compile_timeout=self.timeout,
-                             link_timeout=self.timeout if link_timeout is None else link_timeout)
+                             link_timeout=self.timeout if link_timeout is None else link_timeout,
+                             **({'timing': timing} if timing else {}))
 
     def test(self, *, args=(), environment=(), expect=(), timeout=30):
         """Create a normal pytest function while leaving its C++ oracle untouched."""
@@ -125,23 +127,37 @@ def native_case(*args, cases=None, **options):
     return execute
 
 
-def compile_objects(sources, compiler, flags, objects_dir, *, jobs=2, compile_timeout=240, dependencies=False):
+def compile_objects(sources, compiler, flags, objects_dir, *, jobs=2, compile_timeout=240, dependencies=False,
+                    timing=None):
     """Use indexed paths so owners such as scene/state and display/state coexist."""
+    # Only the source-only and ordinary GPU CI jobs opt in. Preserve original
+    # dependency receipts (and all linker/retail-generated work) uncached.
+    launcher = os.environ.get('NATIVE_CI_CCACHE') if not dependencies else None
+    command = [launcher, *compiler] if launcher else list(compiler)
+
     def compile_one(item):
         index, source = item
         target = objects_dir / f'{index}-{source.stem}.o'
         dep_flags = ['-MMD', '-MF', target.with_suffix('.d')] if dependencies else []
-        subprocess.run([*compiler, *flags, *dep_flags, '-c', source, '-o', target],
+        started = perf_counter()
+        subprocess.run([*command, *flags, *dep_flags, '-c', source, '-o', target],
                        check=True, timeout=compile_timeout)
+        if timing:
+            timing('compile-' + source.name, perf_counter() - started)
         return target
 
     with ThreadPoolExecutor(jobs) as pool:
         return list(pool.map(compile_one, enumerate(sources)))
 
 
-def build_fixture(binary, sources, compiler, flags, link_flags, *, jobs=2, compile_timeout=240, link_timeout=90):
+def build_fixture(binary, sources, compiler, flags, link_flags, *, jobs=2, compile_timeout=240, link_timeout=90,
+                  timing=None):
     with TemporaryDirectory(prefix=f'{binary.name}-objects-', dir=binary.parent) as directory:
         objects = compile_objects(sources, compiler, flags, Path(directory),
-                                  jobs=jobs, compile_timeout=compile_timeout)
+                                  jobs=jobs, compile_timeout=compile_timeout,
+                                  **({'timing': timing} if timing else {}))
+        started = perf_counter()
         subprocess.run([*compiler, *objects, *link_flags, '-o', binary], check=True, timeout=link_timeout)
+        if timing:
+            timing('link', perf_counter() - started)
     return binary

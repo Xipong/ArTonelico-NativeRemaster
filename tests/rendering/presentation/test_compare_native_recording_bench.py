@@ -88,3 +88,83 @@ def test_alternating_pairs_with_output_contract(monkeypatch, tmp_path, mode):
     assert paired['median'] == pytest.approx(1.1 if mode == 'slower' else .9)
     assert paired['candidate_faster'] == (0 if mode == 'slower' else 2)
     assert summary['statistics']['candidate']['completed']['n'] == 6
+
+
+@pytest.mark.parametrize('jobs', [2, 4])
+def test_prepared_builder_keeps_objects_dependencies_and_wrappers(monkeypatch, tmp_path, jobs):
+    import build_native_recording_bench as builder
+
+    root = tmp_path / 'source'
+    source = root / 'tests/rendering/materials/native_prepared_vertex_residency.cpp'
+    source.parent.mkdir(parents=True)
+    source.write_text('oracle source')
+    support = root / 'support.cpp'
+    support.write_text('support source')
+    header = root / 'header.hpp'
+    header.write_text('header')
+    boundary = root / 'boundaries.cpp'
+    boundary.write_text('controlled boundary')
+    library = tmp_path / 'libfixture.so'
+    library.write_bytes(b'fixture library')
+    monkeypatch.setattr(builder, 'painter_boundary', lambda *args: boundary)
+    monkeypatch.setattr(builder, 'painter_support_sources', lambda *args: [boundary, support])
+    timings = []
+
+    def compile_units(sources, compiler, flags, directory, **kwargs):
+        assert sources == [source, boundary, support]
+        assert compiler == ['clang++-22']
+        assert kwargs['jobs'] == jobs and kwargs['dependencies'] is True
+        assert '-O2' in flags and '-UNDEBUG' in flags
+        result = []
+        for index, src in enumerate(sources):
+            obj = directory / f'{index}.o'
+            obj.write_bytes(src.read_bytes())
+            obj.with_suffix('.d').write_text(f'{obj}: {src} {header}\n')
+            result.append(obj)
+        return result
+
+    monkeypatch.setattr(builder, 'compile_objects', compile_units)
+    monkeypatch.setattr(builder.subprocess, 'check_output',
+                        lambda command, **kwargs: ' U __real_at1VkZ\n U __real_at1VkA\n U __real_at1VkZ\n')
+    commands = []
+
+    def link(command, **kwargs):
+        assert kwargs['check'] is True
+        commands.append(command)
+        Path(command[-1]).write_bytes(b'linked fixture')
+
+    monkeypatch.setattr(builder.subprocess, 'run', link)
+    binary, flags, observers, rows = builder.build_benchmark(
+        root, root, tmp_path / 'objects', tmp_path / 'output', ['clang++-22'],
+        root / 'headers', library, jobs, 'prepared-vertices',
+        timing=lambda phase, elapsed: timings.append((phase, elapsed)))
+    assert binary.read_bytes() == b'linked fixture'
+    assert observers == ['at1VkA', 'at1VkZ']
+    assert [row['source'] for row in rows] == [str(source), str(boundary), str(support)]
+    for row in rows:
+        assert row['source_sha256'] == builder.sha(Path(row['source']))
+        assert row['object_sha256'] == builder.sha(Path(row['object']))
+        assert row['dependencies'][str(header)] == builder.sha(header)
+        assert row['dependencies'][row['source']] == row['source_sha256']
+    assert '-Wl,--wrap=at1VkA' in commands[0] and '-Wl,--wrap=at1VkZ' in commands[0]
+    assert [phase for phase, _ in timings] == [
+        'stage-and-inventory', 'compile-total', 'resolve-observers', 'link', 'dependency-receipt']
+
+
+def test_prepared_builder_compile_failure_never_links(monkeypatch, tmp_path):
+    import build_native_recording_bench as builder
+
+    monkeypatch.setattr(builder, 'painter_boundary', lambda *args: tmp_path / 'boundary.cpp')
+    monkeypatch.setattr(builder, 'painter_support_sources', lambda *args: [])
+
+    def fail(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, ['clang++-22'])
+
+    monkeypatch.setattr(builder, 'compile_objects', fail)
+    monkeypatch.setattr(builder.subprocess, 'check_output',
+                        lambda *args, **kwargs: pytest.fail('must not inspect incomplete objects'))
+    monkeypatch.setattr(builder.subprocess, 'run',
+                        lambda *args, **kwargs: pytest.fail('must not link incomplete objects'))
+    with pytest.raises(subprocess.CalledProcessError):
+        builder.build_benchmark(tmp_path, tmp_path, tmp_path / 'objects', tmp_path / 'output',
+                                ['clang++-22'], tmp_path, tmp_path / 'library.so', 4, 'prepared-vertices')

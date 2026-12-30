@@ -8,10 +8,12 @@ import hashlib
 from itertools import groupby
 import os
 import re
+from time import perf_counter
 from rendering.geometry.geometry_probe import (
     ASAN, INCLUDES, RUNTIME, retarget_boundary, visibility_inputs, visibility_probe,
 )
 from native_fixture_build import NativeProgram, SANITIZERS, WARNINGS, run_native
+from rendering.geometry.model_fixture_partition import ModelFunction, write_model_units
 
 import pytest
 from aot_slices import block, unit_file
@@ -73,9 +75,14 @@ MODEL_CALLS = (
 )
 
 
+def model_timing(label, seconds):
+    print(f'AT1_FIXTURE_TIMING {label} {seconds:.3f}s', flush=True)
+
+
 @pytest.fixture(scope='module')
 def original_model_fixture(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp('model-visibility')
+    started = perf_counter()
     generated, elf, _ = visibility_inputs()
     from ui_source_oracle import wide_features
     digests = {
@@ -95,7 +102,11 @@ def original_model_fixture(tmp_path_factory):
         filename = f'unit_{unit}.cpp'
         raw[filename] = (generated / filename).read_text()
         assert hashlib.sha256(raw[filename].encode()).hexdigest() == digest
+    model_timing('authenticate-input', perf_counter() - started)
+    started = perf_counter()
     _, transformed = wide_features(raw=generated, elf=elf)
+    model_timing('wide-features', perf_counter() - started)
+    started = perf_counter()
 
     def span(start, end):
         return block(raw[unit_file(start)], start, end)
@@ -180,7 +191,7 @@ def original_model_fixture(tmp_path_factory):
     for name,start,end in (('native_blend', 0x33cbc0, 0x33cc88),
                            ('native_dynamic_blend', 0x33c9d0, 0x33cbc0)):
         parts[name] = block(generated_clip, start, end)
-    output = ''
+    functions = []
     for name, body in parts.items():
         invoke = 'attachment_call' if name in (
             'native_attachment', 'native_joint_face', 'native_joint_advance','native_model_bounds',
@@ -203,14 +214,15 @@ def original_model_fixture(tmp_path_factory):
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         assert set(re.findall(r'goto (L_[0-9A-F]+)', body)) <= labels
         signature = 'Cpu &c'
+        default_entry = None
         if entries := dispatch.get(name):
             signature += ',unsigned entry'
             if name.endswith('_dynamic_blend') or name == 'original_animation':
-                signature += f'={entries[0]:#x}'
+                default_entry = entries[0]
             cases = ''.join(f'case {pc:#x}: goto L_{pc:08X}; ' for pc in entries)
             invalid = f'default: throw std::runtime_error("unknown {name} entry");'
             body = f'switch(entry) {{ {cases}{invalid} }}\n' + body
-        output += f'namespace {name} {{ using namespace ps2; void run({signature}) {{\n{body}}} }}\n'
+        functions.append(ModelFunction(name, signature, body, default_entry))
 
     generated_order = graph_unit(HIP_REBUILT_SHAPE_UNIT, raw['unit_0014.cpp'])
     assert 'ps2::hip_pose::query_attachment(c)' in generated_attachment
@@ -231,15 +243,29 @@ def original_model_fixture(tmp_path_factory):
         body = span(start, end)
         body = retarget_boundary(body, 'rebuild_call')
         assert not re.search(r'\bdepth\b', body)
-        output += 'namespace ' + name + ' { using namespace ps2; void run(Cpu &c) {\n'+body+'} }\n'
-    (tmp_path / 'model_visibility_aot.inc').write_text(output)
-    from native_model_shape_extract import write_shape_aot
-    write_shape_aot(generated, tmp_path / 'shape_packet_aot.inc')
-    return visibility_probe(tmp_path, 'model', 'g++'), elf
+        functions.append(ModelFunction(name, 'Cpu &c', body))
+    model_sources = write_model_units(tmp_path, functions,
+                                      set(parts) | {'original_rebuild', 'original_triangle_order'})
+    model_timing('model-extract', perf_counter() - started)
+    from native_model_shape_extract import SPANS, shape_function_bodies
+    started = perf_counter()
+    shape_functions = [ModelFunction(name, 'Cpu &c', body)
+                       for name, body in shape_function_bodies(generated)]
+    shape_sources = write_model_units(tmp_path, shape_functions,
+                                      {name for name, *_ in SPANS} | {'resident_callback'},
+                                      partitions=1, stem='shape_packet')
+    model_timing('shape-extract', perf_counter() - started)
+    started = perf_counter()
+    binary = visibility_probe(tmp_path, 'model', 'g++', timing=model_timing,
+                              extra_sources=(*model_sources, *shape_sources), jobs=4)
+    model_timing('build-total', perf_counter() - started)
+    return binary, elf
 
 
 def _run_model(fixture, marker, *args):
+    started = perf_counter()
     run_native(*fixture, *args, environment=ASAN, timeout=None, expect=(f'{marker} checks PASS (ASan/UBSan)',))
+    model_timing('execute-oracle', perf_counter() - started)
 
 
 def test_original_model_cull_and_callers(original_model_fixture):
