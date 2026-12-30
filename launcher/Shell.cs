@@ -12,11 +12,12 @@ using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Media.Animation;
 using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Ar tonelico · Native Remaster")]
 [assembly: AssemblyProduct("Elemia")]
-[assembly: AssemblyVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.1.1.0")]
 
 namespace Elemia
 {
@@ -65,10 +66,10 @@ namespace Elemia
             double scale = Math.Min(1, Math.Min(area.Width / 1120, area.Height / 660));
             window.Width = 1120 * scale;
             window.Height = 660 * scale;
-            using (var stream = Resource("Sea.jpg"))
+            using (var stream = Resource("Listener.jpg"))
                 UI<Image>("Sky").Source = BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
             Text("Brand").Text = Spaced("NATIVE REMASTER");
-            Text("Subtitle").Text = Spaced("MELODY  OF  ELEMIA");
+            Text("Subtitle").Text = Spaced("MELODY OF ELEMIA");
             source = UI<TextBox>("Source");
             panel = UI<Grid>("Panel");
             picker = UI<Grid>("Picker");
@@ -113,6 +114,11 @@ namespace Elemia
             };
             foreach (var channel in channels) channel.Reset();
             source.Text = Preference("source", Feed);
+            source.KeyDown += (_, e) => {
+                if (e.Key != Key.Enter) return;
+                e.Handled = true;
+                Button("Change").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            };
             Button("Change").Click += (_, __) => {
                 var editor = UI<StackPanel>("Editor");
                 if (editor.IsVisible)
@@ -125,6 +131,7 @@ namespace Elemia
                     note.Text = Save("source", address);
                     editor.Visibility = Visibility.Collapsed;
                     Button("Change").Content = "Изменить";
+                    Button("Change").Focus();
                 }
                 else
                 {
@@ -173,7 +180,8 @@ namespace Elemia
 
         void AddEdition(string label, string args)
         {
-            var choice = new Button { Content = label, HorizontalContentAlignment = HorizontalAlignment.Left };
+            var choice = new Button { HorizontalContentAlignment = HorizontalAlignment.Left };
+            System.Windows.Automation.AutomationProperties.SetName(choice, label);
             var edition = new Edition { Label = label, Args = args, Choice = choice };
             choice.Click += (_, __) => {
                 Select(edition);
@@ -204,20 +212,43 @@ namespace Elemia
         {
             current = edition;
             Text("ModeLabel").Text = current.Label;
-            foreach (var item in editions) item.Choice.Foreground = item == current ? (Brush)window.FindResource("Gold") : Brushes.White;
+            System.Windows.Automation.AutomationProperties.SetName(Button("Mode"), "Язык игры: " + current.Label);
+            foreach (var item in editions)
+            {
+                item.Choice.Background = item == current ? new SolidColorBrush(Color.FromRgb(224, 240, 236)) : Brushes.Transparent;
+                item.Choice.Content = new DockPanel {
+                    Children = {
+                        new TextBlock { Text = item.Label, Width = 186 },
+                        new TextBlock { Text = item == current ? "✓" : "", Foreground = (Brush)window.FindResource("Accent") }
+                    }
+                };
+            }
         }
 
         void TogglePicker(bool show)
         {
             picker.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             UI<Canvas>("Home").IsEnabled = !show;
+            Button("Play").IsDefault = !show;
             (show ? current.Choice : Button("Mode")).Focus();
         }
 
         void TogglePanel(bool show)
         {
             if (active != null) return;
+            var zoom = (ScaleTransform)UI<Image>("Sky").RenderTransform;
+            double target = show ? 660d / 558 : 1;
+            zoom.ScaleX = zoom.ScaleY = target;
             panel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            if (show && SystemParameters.ClientAreaAnimation)
+            {
+                var content = UI<Border>("Sheet");
+                var position = new TranslateTransform();
+                content.RenderTransform = position;
+                position.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(-12, 0, TimeSpan.FromMilliseconds(170)) {
+                    EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
+                });
+            }
             UI<Canvas>("Home").Visibility = show ? Visibility.Hidden : Visibility.Visible;
             Button("Play").IsDefault = !show;
             (show ? Button("Back") : Button("Manage")).Focus();
@@ -225,7 +256,6 @@ namespace Elemia
 
         void Refresh()
         {
-            Text("Versions").Text = "Движок  " + Updates.Installed(false) + "      /      Лаунчер  " + Updates.Installed(true);
             Button("Play").IsEnabled = Button("Mode").IsEnabled = Button("Manage").IsEnabled = !playing;
             Text("PlayLabel").Text = playing ? "В игре" : "Играть";
         }
@@ -272,15 +302,21 @@ namespace Elemia
             {
                 owner = shell;
                 launcher = self;
-                var row = new DockPanel { Height = 96 };
-                var title = new TextBlock { Text = self ? "Лаунчер" : "Движок", FontSize = 21, FontWeight = FontWeights.SemiBold };
+                var row = new DockPanel { Height = 104 };
+                var title = new TextBlock { Text = self ? "Лаунчер" : "Движок", FontSize = 20, FontWeight = FontWeights.SemiBold };
                 detail = new TextBlock { Foreground = (Brush)shell.window.FindResource("Dim"), FontSize = 15, Margin = new Thickness(0,4,0,0) };
                 Action = new Button { Style = (Style)shell.window.FindResource("Action"), Width = 205 };
                 System.Windows.Automation.AutomationProperties.SetAutomationId(Action, self ? "LauncherUpdate" : "EngineUpdate");
                 DockPanel.SetDock(Action, Dock.Right);
                 row.Children.Add(Action);
+                row.Children.Add(new System.Windows.Shapes.Path {
+                    VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0,0,20,0),
+                    Stroke = (Brush)shell.window.FindResource("Accent"), StrokeThickness = 1.65,
+                    StrokeLineJoin = PenLineJoin.Round,
+                    Data = (Geometry)shell.window.FindResource(self ? "LauncherMark" : "EngineMark")
+                });
                 row.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { title, detail } });
-                shell.UI<StackPanel>("Rows").Children.Add(new Border { BorderThickness = new Thickness(0,1,0,0), BorderBrush = new SolidColorBrush(Color.FromRgb(54,73,102)), Child = row });
+                shell.UI<StackPanel>("Rows").Children.Add(new Border { BorderThickness = new Thickness(0,1,0,0), BorderBrush = new SolidColorBrush(Color.FromRgb(217,217,207)), Child = row });
                 Action.Click += async (_, __) => await shell.Run(this);
             }
 
@@ -290,7 +326,7 @@ namespace Elemia
             {
                 offer = null;
                 detail.Text = Updates.Installed(launcher);
-                Action.Content = "Проверить";
+                SetBusy(null);
             }
 
             internal async Task Execute(string location, IProgress<string> progress, CancellationToken token)
@@ -313,6 +349,16 @@ namespace Elemia
             internal void SetBusy(Channel selected)
             {
                 Action.IsEnabled = selected == null || selected == this;
+                if (offer != null && selected != this)
+                {
+                    Action.Background = (Brush)owner.window.FindResource("Accent");
+                    Action.Foreground = Brushes.White;
+                }
+                else
+                {
+                    Action.ClearValue(Control.BackgroundProperty);
+                    Action.ClearValue(Control.ForegroundProperty);
+                }
                 Action.Content = selected == this ? "Отменить" : offer == null ? "Проверить" : "Обновить · " + (offer.Bytes / 1048576d).ToString("0.#") + " МБ";
             }
         }

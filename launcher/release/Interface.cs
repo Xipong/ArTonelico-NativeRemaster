@@ -77,8 +77,13 @@ namespace Elemia
                 }
             }
             Click(Get<Button>("Manage"));
+            // Capture the settled destination, not an intermediate animation frame.
+            Get<Border>("Sheet").RenderTransform = Transform.Identity;
+            if (Get<Image>("Sky").RenderSize.Height * ((ScaleTransform)Get<Image>("Sky").RenderTransform).ScaleY < 659.9)
+                throw new Exception("Artwork does not cover the update pane");
             Capture("Updates");
             Click(Get<Button>("Change"));
+            Capture("Source");
             Get<TextBox>("Source").Text = Environment.CurrentDirectory;
             Click(Get<Button>("Change"));
             if (Get<StackPanel>("Editor").IsVisible || File.ReadAllText("user-data/elemia-source.txt") != Environment.CurrentDirectory)
