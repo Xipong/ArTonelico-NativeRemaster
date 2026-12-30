@@ -20,9 +20,9 @@ def main():
     target = out / 'Elemia.exe'
     if target.exists() or (args.test and any(out.iterdir())):
         parser.error('Use a clean output directory')
-    compile_exe(target, 'Shell', HERE / 'Shell.cs', *WPF, '/platform:x64', '/deterministic+',
+    compile_exe(target, 'Shell', HERE / 'Shell.cs', HERE / 'Atmosphere.cs', *WPF, '/platform:x64', '/deterministic+',
                 f'/win32icon:{HERE / "Mark.ico"}', f'/win32manifest:{HERE / "app.manifest"}',
-                f'/resource:{args.key},release.pub', *(f'/resource:{HERE / name},{name}' for name in ('Shell.xaml', 'Listener.jpg')))
+                f'/resource:{args.key},release.pub', *(f'/resource:{HERE / name},{name}' for name in ('Shell.xaml', 'SolCiel.jpg', 'Mist.png')))
     if args.test:
         test = out / 'Interface.exe'
         compile_exe(test, 'Interface', HERE / 'release/Interface.cs', *WPF)

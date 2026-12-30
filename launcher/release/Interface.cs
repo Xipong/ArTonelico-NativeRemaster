@@ -33,6 +33,43 @@ namespace Elemia
             using (var file = File.Create(name + ".png")) png.Save(file);
         }
 
+        static void CheckWind()
+        {
+            var sky = Get<Canvas>("Air");
+            if (!SystemParameters.ClientAreaAnimation || SystemParameters.HighContrast)
+            {
+                if (sky.Children.Count != 0) throw new Exception("Expected a still illustration");
+                return;
+            }
+            var bank = sky.Children.OfType<Image>().First();
+            double Position() => bank.RenderTransform.Value.OffsetX;
+            void Settle()
+            {
+                var frame = new DispatcherFrame();
+                var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(240) };
+                timer.Tick += (_, __) => { timer.Stop(); frame.Continue = false; };
+                timer.Start();
+                Dispatcher.PushFrame(frame);
+            }
+            var star = sky.Children.OfType<System.Windows.Shapes.Path>().First();
+            var mote = sky.Children.OfType<System.Windows.Shapes.Ellipse>().Last();
+            double initial = Position(), size = star.RenderTransform.Value.M11;
+            double drift = mote.RenderTransform.Value.OffsetY;
+            Settle();
+            if (initial == Position()) throw new Exception("Cloud bank did not move");
+            if (size == star.RenderTransform.Value.M11 || drift == mote.RenderTransform.Value.OffsetY)
+                throw new Exception("Glints or motes did not animate");
+            window.WindowState = WindowState.Minimized;
+            Settle();
+            double paused = Position();
+            Settle();
+            if (paused != Position()) throw new Exception("Animation did not pause");
+            window.WindowState = WindowState.Normal;
+            Settle();
+            if (paused == Position()) throw new Exception("Animation did not resume");
+            Console.WriteLine("PASS cloud drift, minimize, resume");
+        }
+
         [STAThread]
         static void Main(string[] args)
         {
@@ -53,6 +90,7 @@ namespace Elemia
 
         static void Test(Type type, string root, object shell, BindingFlags members)
         {
+            CheckWind();
             Capture("Home");
             Click(Get<Button>("Play"));
             if (!Get<TextBlock>("Message").Text.Contains("ArTonelico.exe")) throw new Exception("Missing engine");
@@ -79,7 +117,7 @@ namespace Elemia
             Click(Get<Button>("Manage"));
             // Capture the settled destination, not an intermediate animation frame.
             Get<Border>("Sheet").RenderTransform = Transform.Identity;
-            if (Get<Image>("Sky").RenderSize.Height * ((ScaleTransform)Get<Image>("Sky").RenderTransform).ScaleY < 659.9)
+            if (Get<Grid>("Landscape").RenderSize.Height * ((ScaleTransform)Get<Grid>("Landscape").RenderTransform).ScaleY < 659.9)
                 throw new Exception("Artwork does not cover the update pane");
             Capture("Updates");
             Click(Get<Button>("Change"));

@@ -17,7 +17,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Ar tonelico · Native Remaster")]
 [assembly: AssemblyProduct("Elemia")]
-[assembly: AssemblyVersion("0.1.1.0")]
+[assembly: AssemblyVersion("0.1.2.0")]
 
 namespace Elemia
 {
@@ -66,8 +66,9 @@ namespace Elemia
             double scale = Math.Min(1, Math.Min(area.Width / 1120, area.Height / 660));
             window.Width = 1120 * scale;
             window.Height = 660 * scale;
-            using (var stream = Resource("Listener.jpg"))
+            using (var stream = Resource("SolCiel.jpg"))
                 UI<Image>("Sky").Source = BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+            using (var stream = Resource("Mist.png")) new Atmosphere(window, UI<Canvas>("Air"), stream);
             Text("Brand").Text = Spaced("NATIVE REMASTER");
             Text("Subtitle").Text = Spaced("MELODY OF ELEMIA");
             source = UI<TextBox>("Source");
@@ -236,7 +237,7 @@ namespace Elemia
         void TogglePanel(bool show)
         {
             if (active != null) return;
-            var zoom = (ScaleTransform)UI<Image>("Sky").RenderTransform;
+            var zoom = (ScaleTransform)UI<Grid>("Landscape").RenderTransform;
             double target = show ? 660d / 558 : 1;
             zoom.ScaleX = zoom.ScaleY = target;
             panel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;

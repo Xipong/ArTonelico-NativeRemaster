@@ -1,287 +1,498 @@
-"""Illustrate the song listener and the sky in SVG. Rasterize off-screen with Chrome.
+"""Dawn at Sol Ciel. Paint the Windows launcher cover at 3x into AGENT_OUT_DIR.
 
-Use a disposable output directory. Artwork is a build input, not a build step.
+This is a cropped, illustrative side view: the upper mast continues off the page.
+All geometry is drawn here, not loaded from a game resource or an external image.
+Art direction references: https://exapico.wiki.gg/wiki/First_Tower_of_Ar_tonelico
+and https://exapico.wiki.gg/wiki/Wings_of_Horus (Third Era).
 """
 from pathlib import Path
-import math as m
+from math import cos, sin, pi, sqrt, radians
 import os
 import random
-import subprocess
 
-from PIL import Image, ImageDraw
 import numpy as np
+from PIL import Image, ImageDraw
 
 out = Path(os.environ['AGENT_OUT_DIR'])
-rng = random.Random(72)
-R = rng.uniform
-art = ['<svg xmlns="http://www.w3.org/2000/svg" width="3360" height="1674" viewBox="0 0 1120 558" stroke-linejoin="round" stroke-linecap="round">']
-add = art.append
+S = 3
+W, H = 1120*S, 558*S
+X = 790
+rng = np.random.default_rng(349)
+random.seed(209)
+R, pick = random.uniform, random.choice
+y, x = np.ogrid[:H, :W]
+x, y = x.astype('f')/S, y.astype('f')/S
 
 
-def grad(name, colors, direction='x2="0%" y2="100%"'):
-    add(f'<linearGradient id="{name}" {direction}>')
-    for i, col in enumerate(colors.split()):
-        add(f'<stop offset="{i/(len(colors.split())-1):.3f}" stop-color="#{col}"/>')
-    add('</linearGradient>')
+def rgb(code):
+    return np.array(list(bytes.fromhex(code)), dtype='f')
 
 
-def paint(color):
-    if color == '-':
-        return 'none'
-    return 'url(#' + color[1:] + ')' if color.startswith('$') else '#' + color
+def mix(a, b, t):
+    return a + (b-a)*t.clip(0,1)[...,None]
 
 
-def p(path, fill, stroke='-', width=1, opacity=1):
-    add(f'<path d="{path}" fill="{paint(fill)}" stroke="{paint(stroke)}" stroke-width="{width}" opacity="{opacity}"/>')
+def texture(w, h=0):
+    low = rng.standard_normal((int(558/(h or w))+2, int(1120/w)+2), dtype='f')
+    return np.array(Image.fromarray(low).resize((W,H), Image.Resampling.BICUBIC))
 
 
-def line(path, stroke, width=1, opacity=1):
-    p(path, '-', stroke, width, opacity)
+def fbm(w, h, levels=6):
+    return sum(texture(w/2**k, h/2**k)*.55**k for k in range(levels))
 
 
-def circle(x, y, r, fill, stroke='-', width=1, opacity=1):
-    add(f'<circle cx="{x}" cy="{y}" r="{r}" fill="{paint(fill)}" stroke="{paint(stroke)}" stroke-width="{width}" opacity="{opacity}"/>')
+def canvas(z):
+    global im, d
+    im = Image.fromarray(z.clip(0,255).astype('uint8'))
+    d = ImageDraw.Draw(im, 'RGBA')
 
 
-def group(transform='', opacity=1):
-    add(f'<g transform="{transform}" opacity="{opacity}">')
+def pts(points):
+    return [(round(a*S),round(b*S)) for a,b in points]
 
 
-def end():
-    add('</g>')
+def line(points, color, width=.42):
+    d.line(pts(points), '#'+color, max(1, round(width*S)), joint='curve')
 
 
-def star(x, y, r, color):
-    group(f'translate({x} {y}) scale({r})')
-    p('M0 -1Q.08 -.07 .6 0Q.08 .07 0 1Q-.08 .07 -.6 0Q-.08 -.07 0 -1', color)
-    end()
+def poly(points, color, edge=None, width=.45):
+    d.polygon(pts(points), '#'+color)
+    if edge:
+        line(points+[points[0]], edge, width)
 
 
-ink = '292538'
-navy = '112E42'
-sea = '008C9A'
-gold = 'BD7936'
-pearl = 'FFFDF3'
-red = '762237'
-grad('paper', 'F9F7EE FFFEF8 F8F6EB')
-grad('aqua', '007487 16B4C0 72D8D1 E3EFD9')
-grad('brass', 'FFF6AA D79745 B36739 FCC46B FFEFC0 B16A2B', 'x2="28%" y2="100%"')
-grad('lock', 'FFAD75 F46148 DA2A33 AF1936 521938')
-grad('carmine', 'F85441 E12B30 B51234 561936 291A37', 'x2="73%" y2="85%"')
-grad('flare', 'FFD392 FF8C54 F74535 C91935 751E3A', 'x2="33%" y2="89%"')
-grad('skin', 'F8A078 FFE1BC FFFFF2 FFF1DA FFC597', 'x2="85%" y2="40%"')
-grad('silk', 'FFFDF0 FFFFF9 BBD4D4 769EAE', 'x2="100%" y2="45%"')
-grad('blue', '28445B 0E324A 09162C')
-grad('gem', '022F49 007585 04C4B9 BAFFEF')
-# A rising sun, interrupted orbits, and fragments of the paper's edge.
-p('M0 0H1120V558H0Z', '$paper')
-circle(952, 282, 388, '$aqua')
-for r, color, w in [(393,'FFFFFF',1),(398,'AE763C',.7),(404,'CEAD6A',.6),(434,'C49A5C',.55),(355,'F7EDBC',1),(351,'FFFEF0',.5)]:
-    circle(952,282,r,'-',color,w,.76)
-for i in range(-72,85):
-    group(f'translate(952 282) rotate({i*.94})')
-    line('M-399 0h'+str(10 if i%10==0 else 4),'BF975E',.65)
-    if not i%20:
-        circle(-434,0,4,'FFFDF2','B98845',.9)
-    end()
-# Hand cut wind and clouds.
-p('M500 394Q555 362 620 361L596 356Q625 334 650 337C659 278 701 254 739 273Q785 210 827 245V590H480Z','FAF9EF')
-p('M587 560L550 466Q605 451 678 411L620 426Q741 368 787 312Q854 328 912 276V558Z','90DADD')
-p('M566 179Q617 177 698 137L630 149Q719 122 793 65Q704 153 540 179','FFFBDB','-',0,.61)
-p('M829 0Q774 47 668 84Q742 56 785 7L772 39Q795 23 800 0','FFFBDB','-',0,.56)
-p('M1120 22L1120 106Q1079 91 1030 125Q1053 92 1084 94L1054 88Q1080 89 1120 22','FFFCE6')
-for i in range(330):
-    angle=R(1.7,4.7)
-    r=R(278,387)
-    a,b=952+m.cos(angle)*r,282+m.sin(angle)*r
-    circle(a,b,R(.2,1.8),'FFF7D6','-',0,R(.42,1))
-for a,b,r in [(612,189,9),(591,247,4),(672,55,9),(630,121,5),(1003,31,9),(584,286,3),(566,131,12),(483,462,5),(390,101,6)]:
-    star(a,b,r,'FFFFE4' if a>580 else 'C8974C')
-for a,b,r in [(477,104,4),(513,421,6),(555,325,8),(531,347,5),(431,82,2),(520,123,7)]:
-    group(f'translate({a} {b}) scale({r})')
-    p('M-1 -.5Q-.45 -.68 0 -.16Q.38 -.86 1.15 -1Q.25 -.5 0 .11Q-.49 -.42 -1 -.5', '184C58')
-    end()
-# The figure faces the light. Long hair behind her shoulders.
-group('rotate(11 805 228)')
-p('M795 136C954 79 1050 199 1204 1Q1185 89 1088 137C1147 116 1184 62 1225 63L1251 535L701 667C615 571 721 473 753 389Q799 312 795 136', '$carmine',ink,2)
-p('M731 307C779 416 595 481 665 604Q583 535 665 449C579 554 509 456 452 546C487 453 615 535 697 367Z', '$lock',red,1.3)
-p('M720 299Q765 357 667 471Q756 395 720 299','FFAE70')
-p('M705 326C719 425 569 448 601 572Q539 494 652 424Q706 389 705 326', '$flare',red,1.25)
-p('M708 323C730 415 480 475 579 540C491 495 609 439 638 420C693 385 700 350 708 323','ED4939')
-p('M864 92C1036 138 1076 22 1196 64C1051 37 1020 219 856 188Z','$flare',red,1.5)
-p('M913 133C1063 181 1109 -43 1270 31C1112 -18 1097 167 964 171C1110 182 1140 18 1239 46Q1158 64 1101 163C1172 138 1190 104 1233 103C1168 130 1163 204 997 221Z','$lock',red,1.3)
-p('M899 162C1142 222 1082 49 1270 82Q1200 80 1144 182C1201 152 1251 157 1280 183L1158 310Q1000 315 899 162','$carmine',red,2)
-p('M934 169C1057 208 1124 114 1152 96Q1053 231 934 169','FFBC78')
-p('M951 196C1076 273 1209 133 1297 220C1185 155 1087 310 963 234C1032 284 1121 262 1232 285Q1091 339 954 290Z','$flare',red,1.8)
-p('M933 211C1005 314 1130 243 1251 313C1135 282 1068 376 944 286C1042 398 1166 277 1294 370Q1156 327 1079 388C1194 352 1220 421 1266 416L1255 518Q1097 474 934 429Z','$carmine',ink,2)
-p('M947 257Q1011 349 1142 352Q1015 367 947 257M977 278Q1073 342 1182 298Q1062 358 977 278','ED3D3C')
-p('M1015 336Q1078 430 1265 459Q1126 431 1015 336','F7824D')
-p('M963 93C1093 80 1083 2 1206 5C1074 -4 1081 71 963 93','FF523E')
-line('M954 115C1084 103 1078 -31 1277 26M942 248C1086 357 1179 203 1280 279M953 208C1078 261 1179 144 1283 224','FFD79E',1.25)
-# Neck and shoulders
-p('M748 287Q785 360 739 417L700 461L937 457L914 355Q873 341 875 237Z','$skin',ink,2.1)
-p('M757 312Q780 354 740 412L810 362L864 290L848 220Z','C3655B')
-p('M745 401Q798 377 836 306Q810 402 873 450L739 419Z','F3A072')
-p('M779 384Q785 412 833 434Q771 423 779 384','FFDCAD')
-# Face
-p('M654 165Q659 100 769 90C929 67 917 240 836 279Q806 313 708 350C681 360 682 334 672 321C667 315 652 313 656 299L654 294Q646 291 649 279L651 271L627 262Q618 257 627 251Q651 222 654 208Q650 185 654 165Z','$skin','542637',1.8)
-p('M654 175L672 218Q685 194 722 188L672 226Q686 213 704 214L740 180Q746 215 732 243L811 169L785 266L842 220L817 104L735 89Z','F4AB83')
-p('M755 318Q784 286 801 255L817 290L779 322L708 349Z','F29E74')
-p('M665 266Q673 263 675 269Q670 265 665 268','BE6255')
-p('M627 258L651 268L664 265Q658 273 650 272Z','FFB38D')
-p('M650 290L670 293L681 289L666 300L655 299Z','E87365')
-p('M657 303L673 301Q669 312 657 303','F7997C')
-p('M651 293Q663 296 678 290Q665 298 654 296','7D3540')
-line('M661 301L668 301','FFFAE3',2)
-line('M662 312Q669 312 674 317','DB7355',1.2)
-p('M670 193Q687 171 735 192Q697 182 670 193','9A3432')
-p('M669 220Q694 226 726 202Q701 229 669 222','D18169')
-p('M671 221Q690 235 733 210L726 217L743 208Q739 217 721 223L732 222Q727 227 712 227L721 230Q713 231 706 229Q680 233 671 221','391D2C')
-p('M695 228L707 236L701 228M706 227Q716 234 719 233L714 227M722 222Q735 222 744 213L735 222Z',ink)
-line('M681 236Q694 239 699 236','C07456',1)
-add('<radialGradient id="rose"><stop stop-color="#FF9981" stop-opacity=".48"/><stop offset="1" stop-color="#FF9981" stop-opacity="0"/></radialGradient>')
-circle(708,250,39,'$rose')
-for i in range(10):
-    line(f'M{689+i*3} {249+R(-2,3)}l-3 5','EC9879',.85)
-p('M687 336Q708 348 749 329Q704 351 687 336','FFFEEE')
-line('M677 221Q690 226 699 224','FFF0C4',1.8)
-circle(714,239,2,'FFFFF0')
-circle(719,237,1,'FFFFE6')
-# Crown and bangs
-p('M926 280C968 221 1009 235 1023 173C989 212 1005 75 884 53Q824 4 720 49C649 69 623 126 643 184Q648 165 660 161Q637 209 605 224C650 225 733 136 739 104Q726 179 677 206Q732 191 767 127Q761 166 731 194Q778 178 788 143Q805 161 792 206L817 232Z','$flare',red,1.9)
-p('M641 194Q565 110 716 55Q599 110 641 194M636 189C574 124 713 63 748 95C708 70 601 121 636 189','EF533D')
-p('M662 148Q680 67 787 48Q680 82 662 148M664 193Q693 179 728 97Q720 147 664 193M788 75Q775 143 761 151Q806 122 788 75','FFD080')
-p('M741 57Q787 10 909 61Q803 26 741 57M738 123Q729 180 682 206Q746 167 738 123','FFE4AC')
-p('M837 66C1044 3 1089 146 1206 -6C1112 162 979 30 971 134Q951 171 915 160Z','$lock',red,1.6)
-p('M833 60Q892 17 976 52C1068 90 1075 4 1149 23Q1064 25 1055 81Q1011 42 941 51Q878 28 833 60','$flare',red,.7)
-p('M850 65Q904 40 982 71C954 60 895 86 948 145L987 206L896 234L831 158Z','$flare')
-p('M721 56C732 90 660 112 639 224Q696 188 739 132Q721 187 675 204C754 186 774 94 733 60Q731 61 721 56','$lock')
-p('M721 57C733 93 665 102 640 224Q688 190 719 138Q696 186 674 201Q757 155 727 61','$flare')
-p('M711 82C657 121 664 181 574 217Q646 207 691 118Q716 85 711 82','$flare',red,1.1)
-p('M695 100C657 147 643 197 583 214Q646 195 695 100','FFD298')
-p('M715 87C683 135 697 203 615 243C663 215 669 196 682 159Q673 207 615 243Q694 220 699 137Z','$carmine')
-p('M717 64Q738 118 669 187Q724 128 717 64','FFB875')
-p('M784 67C774 173 722 259 742 317Q759 356 690 398C766 375 787 302 785 263Q803 302 753 372C818 327 846 223 812 155Z','$lock',red,1.8)
-p('M781 130Q739 231 756 293Q774 356 690 398Q798 363 771 264Q755 221 781 130','$flare')
-p('M797 113C822 203 700 276 772 389Q747 333 789 245Q829 158 797 113','$flare',red,1.2)
-p('M792 173Q718 323 771 387Q737 319 792 173','FFAB67')
-p('M791 175C789 235 673 331 728 379Q659 334 791 175','F06444')
-p('M780 123Q740 220 701 200Q727 216 780 123','E45030')
-p('M779 68Q875 65 911 198Q839 175 794 110Q815 177 809 193Q768 125 779 68','$flare')
-p('M782 79Q827 153 869 158Q812 155 782 79M792 72Q822 107 855 116Q804 110 792 72','FFCB7D')
-for path in ['M653 203Q707 160 722 99','M697 97Q671 140 654 180','M702 177Q749 143 733 71','M747 183Q781 143 779 97','M760 299Q745 236 778 161','M743 248Q750 209 766 193','M901 67Q971 113 1056 61']:
-    line(path,'FFEDAB',1.15)
-# Pleated concert mantle, collar and brass binding.
-p('M863 299Q916 314 959 377L1129 471L1247 584L513 680Q582 542 656 483Q698 429 748 400Q843 365 863 299', '$blue',ink,2.4)
-p('M872 288Q929 381 989 362L910 402L799 361Z','$silk',ink,2)
-p('M859 306Q903 415 1068 373Q1007 432 866 405L954 457L739 438L835 358Z','$aqua',ink,2)
-p('M779 360Q876 280 884 310Q824 383 893 421L787 435L739 412Q746 377 779 360Z','$blue',ink,1.8)
-p('M752 395Q772 356 878 306L876 324Q801 345 752 395','$brass',ink,1)
-p('M845 342Q833 370 855 399Q816 355 845 342',sea)
-p('M732 405Q759 427 787 455L880 389Q842 467 772 479Q728 446 732 405','$brass',ink,1.6)
-p('M719 386Q738 423 795 442L849 428Q810 458 764 464Q688 435 719 386','$silk',ink,1.7)
-p('M751 426Q823 446 904 393Q991 465 1117 402Q1072 447 971 467L1052 500L1221 520L1200 619L744 639Q666 601 599 607Q612 497 751 426Z','$silk',ink,1.7)
-p('M879 405Q989 489 1107 408Q976 465 904 397Z',navy)
-p('M875 410Q951 500 1113 405Q1021 471 934 474L1004 509Q917 502 875 410','7299A4')
-p('M748 445Q674 493 664 588Q666 525 747 477L776 486L802 441Z','85B0B9')
-p('M592 584Q647 483 756 437L789 451Q687 521 663 590L630 616Z','$blue',ink,2.2)
-p('M618 567Q650 496 761 441L777 450Q707 466 618 567','$brass',ink,1)
-p('M656 572Q714 468 824 433L863 423L853 435Q728 473 669 582Z','$brass',ink,1.1)
-p('M676 590Q809 380 934 425Q872 445 876 549L768 580L722 630Z','$blue',ink,2)
-p('M692 575Q794 447 909 429Q834 468 857 569L823 597L795 549L763 581L733 559L702 599Z','$aqua',ink,1)
-p('M695 566Q762 451 928 422L904 438Q787 454 695 566','$brass')
-p('M833 492Q901 426 953 461Q1051 489 1224 441L1200 577L959 622L817 619Q865 560 833 492Z','$silk',ink,2)
-p('M922 488Q1006 540 1177 495L1053 540L1178 545L994 566Z','B2D3D7')
-p('M803 579Q788 450 955 447L961 461Q815 474 803 579','$brass',ink,1.7)
-line('M657 525Q696 468 762 456M722 564Q799 472 886 451M728 576Q808 481 886 459','FFE4AC',1.25)
-# Diadem and an ear trumpet inspired by the fittings of a string instrument.
-p('M783 53C927 24 963 77 1032 50C989 96 911 79 883 180L861 171Q881 70 783 53','$blue',ink,2)
-p('M788 54Q873 24 950 53Q853 45 846 80Z','$brass',ink,1.25)
-p('M823 55Q943 63 1005 24Q947 119 887 133L869 162Q857 92 823 55','$silk',ink,2)
-p('M840 61Q967 67 1005 24Q913 141 893 115Z',navy)
-p('M856 66Q931 68 993 36Q948 77 916 84L924 71L881 84Z','$brass')
-p('M779 49Q885 48 922 179L896 232L863 208Q904 128 779 49','$brass',ink,1.6)
-p('M829 65Q885 89 911 178L899 184Q890 109 829 65',ink)
-for i in range(7):
-    group(f'translate(785 180) rotate({-46+i*7})')
-    line('M108 0h8',pearl,1.8)
-    end()
-# Three articulated porcelain fins
-for a, length in [(-34,185),(-14,223),(4,160)]:
-    group(f'translate(880 214) rotate({a}) scale({length/200} 1)')
-    p('M0 10Q11 -34 59 -38Q142 -30 200 -52Q158 3 82 10L47 33Z','$silk',ink,2)
-    p('M8 3Q137 -3 197 -50Q147 7 47 17Z',navy)
-    p('M22 -3L47 -26L82 -27L55 -13L144 -29L75 -4Z','$brass',ink,1)
-    p('M75 -16L96 -19L76 -11L61 -9Z',sea)
-    line('M35 10Q109 8 179 -36','FFCA77',1.4)
-    end()
-# Pendulum and engraved chain.
-for a,b,c,d in [(798,252,711,463),(819,281,740,473),(864,251,758,463)]:
-    line(f'M{a} {b}Q{c+99} {d-19} {c} {d}',ink,3.8)
-    line(f'M{a} {b}Q{c+99} {d-19} {c} {d}','$brass',2)
-for i in range(16):
-    t=i/16
-    circle(819+60*t-139*t*t,281+346*t-154*t*t,3.5,'$brass',ink,1)
-group('translate(850 222) rotate(-23)')
-for x0,y0,r,col,edge,w in [(0,0,81,'$blue',ink,3),(0,0,76,'$brass',ink,2),(0,0,68,'0F2639',ink,1),(0,0,57,'$silk',ink,2),(0,0,51,'$brass',ink,1),(0,0,46,'$blue',ink,2),(0,0,40,'$gem','ABCBD1',1),(0,0,30,'-','72FBEC',.9)]:
-    circle(x0,y0,r,col,edge,w)
-for i in range(54):
-    group(f'rotate({i*360/54})')
-    if i%9==0:
-        circle(63,0,5,'$brass',ink,1)
-        line('M61 0h4',ink,1)
-    else:
-        line('M60 0h5','FECC7D',1.25)
-    end()
-for a in (-1,1):
-    group(f'scale({a} 1)')
-    p('M2 -34L23 -9L32 -3L16 -3L15 -11L9 -16L10 -3L6 -3ZM2 34L22 7L31 2L15 2L15 10L9 16L10 2L6 2Z','FAF9CD')
-    end()
-p('M0 -44L4 0L0 44L-4 0Z',pearl)
-line('M-65 -43Q-33 -91 24 -71','FFFAC8',2.2)
-end()
-group('translate(795 288) rotate(5)')
-for a in (0,12,24):circle(0,a,5,'$brass',ink,1)
-p('M0 30L15 68L0 105L-15 68Z','$brass',ink,1.5)
-p('M0 42L9 68L0 92L-9 68Z','$gem',ink,1)
-p('M0 45L0 85L-6 68Z','A3FFFF')
-end()
-# Fine braiding on the collar and strands lifting off the crown.
-for j in range(16):
-    t = j/16
-    circle(692+204*t+13*t*t,575-256*t+110*t*t,1.9,'FFF5BD',navy,.6)
-line('M649 606C755 405 920 438 1023 398M680 606C748 473 856 463 927 439','FFE9AA',1.5)
-line('M605 202C610 62 735 24 847 55M647 226C712 183 771 89 727 63M642 229C716 188 764 97 725 64','F5794C',1.1)
-line('M648 151Q670 56 767 44M798 39Q966 11 1090 101','FFCE83',1.35)
-line('M747 392Q694 465 560 460Q456 456 439 500M735 395Q687 437 601 440C564 441 485 463 476 510','C73741',1.3)
-line('M727 399C700 501 532 420 450 531','FC8B4F',1)
-# A thin windswept foreground ribbon.
-p('M946 221C1058 382 1111 125 1307 264C1097 159 1035 421 946 221','$flare',red,1.3)
-p('M929 236C1016 384 1197 233 1294 370C1174 271 1000 432 929 236','$lock',red,1.5)
-p('M914 263C965 440 1123 291 1218 413C1141 346 984 472 914 263','$flare',red,1.35)
-p('M936 307Q971 380 1088 365Q984 393 936 307','FFDC79')
-line('M927 260C1017 442 1223 256 1283 476M953 231C1067 385 1111 110 1335 292','FFE5A5',1.5)
-end()
-# A few petals carried on the same updraft.
-for a,b,u,v in [(562,394,29,.68),(473,478,-27,.57),(514,439,-12,.27),(632,75,47,.42),(389,134,-27,.32),(552,199,-62,.24),(597,487,-40,.75),(1064,492,41,1.15),(720,36,-42,.36)]:
-    group(f'translate({a} {b}) rotate({u}) scale({v})')
-    p('M-19 6Q-10 -12 5 -10L5 -5L18 -12Q13 7 -19 6','$lock')
-    p('M-19 6L5 -5L17 -10Q0 3 -19 6','FFBE70')
-    end()
-add('</svg>')
-svg = out/'sheet.svg'
-svg.write_text('\n'.join(art), encoding='utf-8')
-chrome = Path(os.environ['ProgramFiles']) / 'Google/Chrome/Application/chrome.exe'
-subprocess.run([chrome, '--headless', '--disable-gpu', '--no-first-run', '--disable-background-networking',
-                '--no-default-browser-check', f'--user-data-dir={out / "profile"}', '--window-size=3360,1674',
-                '--force-device-scale-factor=1', f'--screenshot={out / "sheet.png"}', svg.as_uri()], check=True, timeout=30)
-im = Image.open(out / 'sheet.png').convert('RGB')
-z = np.array(im).astype('float32')
-rand = np.random.default_rng(42)
-z += rand.normal(0, 3.2, (*z.shape[:2], 1))
-z = z * .976 + 3
-im = Image.fromarray(z.clip(0,255).astype('uint8')).resize((2240,1116),Image.Resampling.LANCZOS)
-im.save(out/'Listener.jpg', quality=96, subsampling=0)
+def disk(a,b,w,h,c):
+    d.ellipse(pts([(a-w,b-h),(a+w,b+h)]),'#'+c)
+
+
+def rect(a,b,w,h,c):
+    d.rectangle(pts([(a,b),(a+w,b+h)]),'#'+c)
+
+
+def arc(a,b,w,h,u=0,v=360,angle=0):
+    rot = radians(angle)
+    return [(a+w*cos(t)*cos(rot)-h*sin(t)*sin(rot), b+w*cos(t)*sin(rot)+h*sin(t)*cos(rot))
+            for t in (radians(u+(v-u)*i/116) for i in range(117))]
+
+
+def curve(points,n=90):
+    a,b,c,d = np.asarray(points,dtype='f')
+    t = np.linspace(0,1,n)[:,None]
+    return a*(1-t)**3 + b*3*t*(1-t)**2 + c*3*t*t*(1-t) + d*t**3
+
+
+# Daybreak. Thin cirrus streaks and a long shaft of light behind the horn.
+wind = fbm(84,13)
+light = np.hypot((x-936)*.60, (y-351)*.87)
+z = mix(rgb('071431'),rgb('144D94'),(y+78)/365+x/1700)
+z = mix(z,rgb('2B9FD6'),(495-light+wind*3)/320)
+z = mix(z,rgb('8BE3F3'),(316-light+wind*2)/242)
+z = mix(z,rgb('FFF6CF'),(175-light)/140)
+z += np.clip(wind-1.08,0,2)[...,None]*10
+z += (np.sin(x/69 + y/38)*1.8)[...,None]
+canvas(z)
+del z
+for _ in range(880):
+    a,b=R(0,1120),R(0,284)
+    if b<150 or a>470:
+        disk(a,b,R(.2,.8),R(.25,.68),pick(['F1FCFF80','FFDE9B6A','FFFFFF97','A7EEFF4A']))
+for a,b in [(67,144),(446,90),(612,34),(695,141),(1068,161),(532,189),(350,54)]:
+    disk(a,b,1.1,1.1,'FFF9DF')
+    line([(a-3,b),(a+3,b)],'FBFFE4A8')
+    line([(a,b-5),(a,b+5)],'FFE4AEAC')
+for i in range(41):
+    a,b=R(470,1160),R(10,259)
+    w=R(18,158)
+    line([(a-w,b+w*.31),(a,b)],pick(['FFFFFF25','A4F5FF36','FFFCDE33']),R(.24,.86))
+
+
+def clouds(banks,scale,opacity=1,near=False):
+    # Irregular lobes, eroded by several scales of noise. Shade the caps from upper right.
+    dist = np.full((H,W),-180,dtype='f')
+    for a,b,w,h in banks:
+        for j in range(21):
+            size = R(.08,.51) if j else 1
+            u = R(-.98,.98) if j else 0
+            v = R(-1.06,-.49)*sqrt(1-u*u) if j else 0
+            k, t = a+u*w, b+v*h
+            r, q = w*size,h*size*R(.7,1.14) if j else h
+            ix,ex = max(0,int((k-r-54)*S)),min(W,int((k+r+54)*S))
+            iy,ey = max(0,int((t-q-54)*S)),min(H,int((t+q+54)*S))
+            if ix>=ex or iy>=ey:
+                continue
+            layer = dist[iy:ey,ix:ex]
+            np.maximum(layer, (1-np.hypot((x[:,ix:ex]-k)/r,(y[iy:ey]-t)/q))*q, out=layer)
+    fuzz = fbm(24*scale,16*scale,7)
+    dist += fuzz*4.3*scale
+    height = dist/scale
+    depth = height[(np.arange(H)-9*S).clip(0,H-1),:][:,(np.arange(W)+7*S).clip(0,W-1)]
+    shade = (height*.56 + depth*.44 + 2.4*fuzz)
+    side = (1-abs(x-913)/570).clip(0,1)
+    c = mix(rgb('FFFEDA'),rgb('FFEDD2'),shade/8)
+    c = mix(c,rgb('BBD9E6' if not near else 'A4C1D3'),(shade-7)/14)
+    c = mix(c,rgb('6CA0CC' if not near else '496A97'),(shade-18)/20)
+    c = mix(c,rgb('4B78AB' if not near else '2F416D'),(shade-40)/30)
+    c += (5*fuzz)[...,None]
+    c += (side*15)[...,None]
+    canvas(mix(np.asarray(im,dtype='f'), c, ((height+1.4)*.33).clip(0,1)*opacity))
+
+
+clouds([(1129,266,141,100),(943,352,157,63),(768,379,250,42),(556,410,159,38),
+        (350,465,126,37),(50,480,214,78)],.78,.93)
+clouds([(1165,388,137,142),(1024,432,192,64),(765,494,195,75),(514,512,136,70),
+        (400,487,140,41),(123,487,190,49),(-65,410,133,77)],1)
+# Crepuscular rays. Converge above and to the right of the frame.
+z = np.array(im,dtype='f')
+w = (x-1250)/(y+136)
+z += (np.maximum(0,np.sin(27*w)+.80*np.sin(61*w)+.64*np.sin(77*w)-.58)*13*((x-345)/460).clip(0,1))[...,None]
+z += (np.exp(-np.hypot((x-952),y-286)/110)*71)[...,None]
+canvas(z)
+del z, w
+
+# Mineral palette, with thin warm edges on the lit side of the architecture.
+ink, steel, cold, shadow = '18223E','526079','A3B1BE','2B3650'
+brass, glow, sun, bronze = 'DA9237','FFE28E','FFFBDC','88472B'
+cream, stone, aqua = 'FAE3AE','B99667','6BF5F0'
+metal = [ink,'575166','95704F','AC8765','DAB67A','FADEA6','FFEDBE','D39554','7C5143']
+silver = [ink,'273752','455872','738A9A','ACB4BA','EDF5E4','FFFBE3','A4ABAC','58657A']
+
+
+def shaft(a,b,w,h,colors=metal):
+    # Facets, seams and interrupted filigree. w is a radius.
+    for i,c in enumerate(colors):
+        rect(a-w+2*w*i/len(colors),b,2*w/len(colors),h,c)
+    for i in range(int(w*h/6)):
+        v = R(0,h)
+        rect(a+R(-w,w),b+v,R(.2,1.2),R(0,min(h-v,h*.32)),pick([ink,steel,cream,sun,shadow])+'44')
+    for i in range(int(w*.52)):
+        p=a+R(-.99,.99)*w
+        line([(p,b),(p,b+h)],pick([sun,ink,steel])+'99',.4)
+    line([(a-w,b),(a-w,b+h)],ink,.85)
+    line([(a+w,b),(a+w,b+h)],sun,.57)
+
+
+def ring(a,b,w,h=4,f=metal):
+    disk(a,b+h,w,w*.126,ink)
+    shaft(a,b,w,h,f)
+    for j in range(3):
+        line(arc(a,b+h-j*.75,w,w*.123,0,180),[ink,f[2],f[5]][j],.85)
+    disk(a,b,w,w*.12,f[4])
+    line(arc(a,b,w,w*.12,0,180),ink,1.05)
+    line(arc(a,b+.64,w,w*.12,0,180),f[6],.7)
+    for k in range(13):
+        t=k*pi/12
+        q=a+w*cos(t)
+        r=b+sin(t)*w*.12
+        line([(q,r+.75),(q,r+h-.35)],ink,.6)
+        if k%2:
+            disk(q,r+h*.5,1,1,brass)
+            disk(q+.2,r+h*.5,.34,.45,sun)
+
+
+def pillar(a,b,w,h):
+    shaft(a,b,w,h)
+    for off in [-.63,.02,.68]:
+        cx=a+off*w
+        dx=w*(.28 if off==.02 else .185)
+        for r,col in [(1,ink),(.87,cream),(.75,bronze),(.64,shadow),(.46,'7E7267')]:
+            poly([(cx,b+h*(.5-.46*r)),(cx+dx*r,b+h*.3),(cx+dx*r,b+h*.8),
+                  (cx,b+h*(.5+.45*r)),(cx-dx*r,b+h*.8),(cx-dx*r,b+h*.3)],col)
+        disk(cx,b+h*.51,dx*.32,h*.052,glow)
+        disk(cx,b+h*.51,dx*.21,h*.035,ink)
+    ring(a,b,w*1.12,3)
+
+
+def shard(a,b,dx,h):
+    q = a+dx
+    pts = [(a,b),(a+dx*.38-5,b+h*.64),(q-4,b+h*.84),(q,b+h),(q+6,b+h*.81),(a+dx*.48+4,b+h*.55)]
+    poly(pts,'D0E1FF','465592',.75)
+    poly([pts[0],pts[1],pts[2],pts[3],(q+1,b+h*.73)],'8075C4')
+    poly([pts[3],(q+1,b+h*.73),pts[0],pts[5]],'F0FFFF')
+    poly([pts[0],pts[1],(a+dx*.51,b+h*.72)],'A5F8FF')
+    line([pts[0],pts[5],pts[4]],'FFFCEA',1)
+
+
+def spire(a,b,w,h):
+    shaft(a,b-h*.72,w,h*.72,silver)
+    poly([(a-w,b-h*.64),(a,b-h),(a+w,b-h*.64)],steel)
+    line([(a,b-h),(a+w,b-h*.64)],sun,.65)
+    ring(a,b-h*.39,w*1.42,2,silver)
+
+
+# Frozen upper section: cut across the mast instead of shrinking the upper world into a spire.
+shaft(X,-3,6,104,silver)
+for v in [9,20,68,88]:
+    ring(X,v,8.5,2,silver)
+for side in [-1,1]:
+    line([(X+6*side,13),(X+24*side,46),(X+19*side,58),(X+6*side,60)],ink,3)
+    line([(X+6*side,13),(X+24*side,46),(X+19*side,58),(X+6*side,60)],glow,1.3)
+    spire(X+17*side,57,1.55,21)
+for _ in range(11):
+    spire(X+R(-14,14),57,R(.45,2),R(12,33))
+ring(X,57,21,5)
+for i in range(18):
+    a = X+R(-13,13)
+    h=R(18,44)
+    poly([(a-4,115),(a,115-h),(a+4,115)],pick(['757FAA','F5FCFF','91D0EC','D3FFFF']),steel,.5)
+    line([(a,115-h),(a+3,115)],sun,.65)
+ring(X,112,23,6,silver)
+# The Ardel crystal sits in open air. No shaft connects the two halves.
+path=arc(X,139,27,9,180,360,-24)
+line(path,bronze,4)
+line(path,glow,2)
+for off in [-1,1]:
+    shard(X+29*off,164,22*off,-68)
+shard(X-16,164,-3,-69)
+poly([(X,119),(X+13,137),(X,157),(X-13,137)],'FFB538',cream,.9)
+poly([(X,119),(X+13,137),(X-13,137)],'FFFAD5')
+poly([(X,119),(X+3,137),(X,157),(X-7,137)],'FFFFFF')
+line(arc(X,139,27,9,0,180,-24),bronze,4)
+line(arc(X,139,27,9,0,180,-24),glow,2.4)
+line(arc(X,139,27,9,0,180,-24),sun,.6)
+line([(X,119),(X+13,137),(X,157),(X-13,137),(X,119)],"F5994C",.85)
+# Inferia: opened shell, rubble and a scar spiralling around the exposed core.
+shaft(X,164,10,78,silver)
+ring(X,161,19,6,silver)
+ring(X,174,13,3,silver)
+shaft(X,181,15.5,45,silver)
+ring(X,181,16,5,silver)
+poly([(X-16,186),(X+4,194),(X+11,205),(X-8,226),(X-19,219),(X-13,206),(X-19,194)],'141629')
+for i in range(115):
+    a,b=R(-18,6),R(193,221)
+    a+=X-(R(0,29) if i%4==0 else 0)
+    w=R(.35,2.7)
+    poly([(a,b),(a+w,b-2),(a+w*1.4,b+1),(a-w,b+w)],pick([ink,'42394D','152039','252340',steel]))
+    if i%3==0:
+        line([(a+w,b-2),(a+w*1.4,b+1)],stone)
+ring(X,225,22,6,silver)
+for offset in [-14,0,14]:
+    shaft(X+offset,232,3.8,46,silver)
+    ring(X+offset,245,5,3,silver)
+    ring(X+offset,268,5,3,silver)
+for off,v,w in [(-81,243,29),(-48,240,16),(-18,237,17),(25,235,18),(61,232,24),(96,228,20),
+                (89,247,33),(40,251,31),(0,255,28),(-34,262,24),(-67,266,24),(-102,270,24)]:
+    a = X+off
+    ring(a,v,w,3.7,silver)
+    disk(a,v-.5,w*.98,w*.103,cream)
+    disk(a,v-.5,w*.89,w*.083,'D1D1BA')
+    line(arc(a,v-.5,w*.77,w*.068),stone,.5)
+    disk(a,v-.9,w*.51,w*.048,sun)
+ring(X,277,22,7,silver)
+# Silver Horn. Bend a stack of enamel and gold bands into curved pipes.
+def tube(points,r,colors=None):
+    p = np.asarray(points, dtype='f')
+    tang = np.gradient(p,axis=0)
+    n = np.stack([-tang[:,1],tang[:,0]],1)
+    n /= np.maximum(.001,np.linalg.norm(n,axis=1)[:,None])
+    if n[len(n)//2,1]<0:
+        n=-n
+    stops = colors or [(-1,ink),(-.94,'A35536'),(-.83,'F1B449'),(-.62,'FFE989'),(-.5,'FFFCDC'),
+                        (-.36,'FFE891'),(-.17,'FBC549'),(.15,'D77D28'),(.49,'8A3921'),
+                        (.79,'512439'),(.9,'E6A350'),(.94,ink)]
+    for i,(t,col) in enumerate(stops):
+        u=stops[i+1][0] if i+1<len(stops) else 1
+        poly(list(p+n*t*r)+list((p+n*u*r)[::-1]),col)
+
+
+def bell(center,angle,r,length):
+    # Flared mouth with shaded interior, foreshortened rim and inlaid lip.
+    a,b=center
+    t=radians(angle)
+    ax,ay=cos(t),sin(t)
+    def flare(k,side):
+        v = (1-k)*length
+        u = side*r*(.23+.77*k**2.5)
+        return (a-v*ax-u*ay,b-v*ay+u*ax)
+    for i,c in enumerate([ink,'FDF0A9','CE752F','F5AA3D','FFD964','FFFFCF','FFEEA2','FFCB4E','C16B27','7C3023','482035',ink]):
+        s0 = (i-6)/6
+        poly([flare(k/30,s0) for k in range(31)]+[flare(k/30,s0+.18) for k in range(30,-1,-1)],c)
+    for k in [.04,.18,.84,.91]:
+        line([flare(k,t/15) for t in range(-15,16)],bronze,1)
+    for f,c in [(1.04,ink),(1,glow),(.96,'FEAB3A'),(.91,bronze),(.86,'542037'),(.74,'311D35'),(.56,'161731')]:
+        poly(arc(a,b,r*f,r*f*.41,angle=angle+90),c)
+    line(arc(a,b,r*.98,r*.41,152,282,angle+90),sun,1.3)
+    line(arc(a,b,r*.8,r*.31,4,135,angle+90),brass,1)
+
+
+tube(arc(X,344,62,23,150,367,-26),11)
+tube(curve([(790,367),(834,328),(847,358),(855,364)]),12)
+bell((864,366),40,43,58)
+bell((737,389),139,18,30)
+pillar(X,282,17,64)
+pillar(X,349,19,49)
+ring(X,391,21,6,silver)
+pillar(X,397,19,40)
+ring(X,428,24,7)
+ring(X,432,26,6,silver)
+ring(X,436,30,7)
+tube(arc(X-2,324,49,20,199,390,-18),7)
+for i in [-1,1]:
+    line(curve([(733+i*5,339),(719,284+i*10),(835,284+i*12),(839+i*5,326)]),steel,2.4)
+    line(curve([(733+i*5,339),(719,284+i*10),(835,284+i*12),(839+i*5,326)]),sun,.8)
+# Pan pipes and raised braces.
+for j in range(8):
+    a=727+j*4.25
+    b=294+j*3.6
+    tube([(a,b),(a+2,337),(a+7,374-5*j)],2.65)
+    disk(a,b,2.75,1,bronze)
+    line([(a-2,b+1),(a+2,b+1)],sun,1)
+line([(726,323),(741,337),(759,341)],ink,3)
+line([(726,322),(741,336),(759,340)],glow,2)
+tube(arc(X-2,343,60,21,-4,179,-26),12)
+for r,col in [(3.7,ink),(2.9,brass),(1.6,sun)]:
+    for a,b in arc(X-2,343,60,21,17,156,-26)[::17]:
+        disk(a,b,r,r,col)
+line(arc(X-2,339,60,19,18,163,-26),sun,1.35)
+for i in range(3):
+    line(curve([(754,317+i*2),(790,296+i*4),(836,333+i*3),(842,318+i*3)]),pick([cream,'FAFBD8',cold]),.85)
+
+# Lower terraces disappear into cloud; only the surviving wing has a continuous horizon.
+shaft(X,441,23,123)
+ring(X,447,32,8)
+ring(X,458,26,4)
+ring(X,482,26,4)
+ring(X,514,31,9)
+for j in range(5):
+    a=X+10*j-20
+    disk(a,500,6,14,ink)
+    disk(a+1,500,4,13,'355484')
+    disk(a+2,496,1.8,5,'BBDCE5')
+line(arc(X-13,468,29,9,0,350,28),bronze,4)
+line(arc(X-13,468,29,9,0,350,28),glow,1.6)
+disk(X-21,465,9,10,'FFCF67')
+disk(X-21,465,6,8,'FFF6A4')
+
+
+def island(a,b,w,h,near=False):
+    # Taper the underside into rock spurs with translucent crystal seams.
+    cliff=['24314B','1D3450','314357','3F4A55','65747A','829187']
+    def horizon(k):
+        return h*(1-k*k)**.76*(.55+.18*sin(9*k)+.21*cos(16*k))
+    poly([(a-w,b),(a+w,b),(a+w*.63,b+h*.3),(a-w*.59,b+h*.41)],cliff[1])
+    for k in range(int(w*1.6)):
+        f=R(-.998,.998)
+        u=a+w*f
+        t=b+horizon(f)*R(.63,1.19)+R(1,6)
+        size=R(.3,min(w*.2,13))
+        v=u+R(-6,4)
+        col=pick(cliff)
+        poly([(u-size,b-1),(u+size,b-1),(v+size*.7,t-7),(v,t),(v-size*.7,t-5)],col)
+        poly([(u+size,b),(v+size*.7,t-7),(v,t),(u+size*.39,b)],pick(cliff[2:])+'9A')
+        if not near:
+            for i in range(16):
+                q=R(-size*.7,size*.7)
+                j=R(b,max(b,t-4))
+                line([(u+q,j),(u+q+R(-2,1.5),min(t,j+R(1,10)))],pick(cliff+['ADAC86','5A7D48'])+'BF',R(.3,2))
+        if k%13==0:
+            line([(u+size,b),(v,t)],'A1BAA4',.7)
+        if k%22==0:
+            poly([(u,t-19),(u+4,t-8),(u-1,t+12),(u-3,t-10)],'74B7CC',cold,.36)
+            line([(u,t-10),(u-1,t+12)],'E2F8FF')
+        for j in range(3):
+            disk(u,b+R(-2,4),R(.25,3),R(1,6),pick(['193E47','335742','407052','5E8450','96AB51']))
+    disk(a,b-2,w,min(9,w*.075),'678144')
+    for i in range(int(w*6)):
+        f=R(-1,1)
+        u=a+f*w
+        v=b-2+R(-1,1)*min(9,w*.075)*sqrt(1-f*f)
+        disk(u,v,R(.6,6),R(.3,1.5),pick(['3F6748','718D44','94AB48','B4BC52','D1CF64','F9E67E']))
+    if near:
+        return
+    # Mountain folds at the distant rim of the continent.
+    for i in range(3):
+        ridge=[]
+        for k in range(188):
+            u=a-w+2*w*k/187
+            t=(u-a)/w
+            peak=65*max(0,1-abs(t-.19+i*.08)*3.3)+28*max(0,1-abs(t+.42)*4)+31*max(0,1-abs(t-.67)*6)
+            v=b-9-(1-.36*i)*(peak+7*sin(t*16)+6*cos(t*33)+R(-5,5))*(1-abs(t)**3)
+            ridge.append((u,v))
+        poly(ridge+[(a+w,b-5),(a-w,b-5)],['5995A1','4E8786','487564'][i])
+        for k,(u,v) in enumerate(ridge[1:-2]):
+            poly([(u,v),ridge[k+2],(u+R(-2,17),b-7)],pick(['516A7B','6B97A5','B6BD83','CCE4BC','8DAB8A'])+'8D')
+            if v<b-39:
+                poly([(u,v),ridge[k+2],(u+R(-2,14),v+R(3,14))],pick([sun,'CFE7D3','FCF2D2','BBDADE']))
+    for i in range(1250):
+        u=a+R(-.99,.99)*w
+        v=b+R(-7,1)-11*abs(cos(u*.05))**3
+        r=R(.3,3.8)
+        disk(u,v,r,r,pick(['194452','38716A','42775D','628E54']))
+        disk(u+1,v-r*.6,r*.78,r*.7,pick(['81AC51','A7C665','C3D769']))
+    # The port catches the evening light.
+    for u,v in [(a-w*.67,b-3),(a-w*.28,b-1),(a+w*.43,b-3)]:
+        for j in range(54):
+            q=u+R(-27,27)
+            size=R(.75,3.5)
+            h=R(2,16)*(1-abs(q-u)/42)
+            rect(q,v-h,size+1,h,'654345')
+            rect(q+1,v-h,size*.68,h,cream)
+            poly([(q-1,v-h),(q+size*.51,v-h*1.6),(q+size+2,v-h)],pick(['895038','AD6647','45616A']))
+            line([(q,v-h),(q+size,v-h)],sun,.5)
+            rect(q+1,v-h+1,.75,1,bronze)
+        spire(u+4,v,2,27)
+        spire(u+12,v,1.3,18)
+    for k in range(1500):
+        u=a+R(-.995,.995)*w
+        v=b+R(1,7)
+        disk(u,v,R(.3,2.4),R(.25,1.2),pick(['90AB46','88A948','374D43','56734B','D4C956','F9E67E']))
+    for u in [a-76,a-79,a+24,a+27,a+31]:
+        for i in range(22):
+            q=u+R(-1,2)
+            line([(q,b+2),(q-1,b+15),(q+R(-4,1),b+R(53,114))],pick(['D1FCFF80','89DDF28E','E5FBFF86']),R(.1,.77))
+
+
+island(1006,442,194,88)
+for args in [(699,446,42,38),(614,461,18,18),(651,449,7,9),(711,483,12,17),
+             (841,507,18,24),(869,497,12,21),(745,523,24,22),(780,528,45,68)]:
+    island(*args,near=True)
+for i in range(3):
+    path=curve([(724,442+i),(758,453+i),(783,452+i),(807,442+i)])
+    line(path,ink,.5)
+# Vegetation on the suspended islets and a band of exposed buttresses.
+for a,b,w in [(697,446,34),(745,523,20),(840,509,16),(610,461,15)]:
+    for i in range(54):
+        u=a+R(-w,w)
+        h=R(1,13)*sqrt(1-((u-a)/w)**2)
+        line([(u,b),(u+1,b-h)],shadow)
+        disk(u,b-h,h*.44,h*.33,pick(['234452','326458','657F40']))
+        disk(u+1,b-h-2,h*.33,h*.24,pick(['9EAB37','799632','D5DA4B']))
+for i in [-1,1]:
+    line([(X+12*i,398),(X+21*i,422),(X+24*i,426)],bronze,3)
+    line([(X+12*i,398),(X+21*i,422),(X+24*i,426)],glow,1)
+clouds([(1096,582,210,88),(942,607,216,49),(626,595,169,68),(464,567,140,77),
+        (281,589,196,74),(49,574,205,97)],.97,.94,True)
+# Distant birds establish scale against the sky.
+for a,b,w in [(578,256,7),(601,241,4),(622,234,3),(543,258,5),(957,215,5),(978,211,4),(991,186,7),(962,200,2)]:
+    poly([(a-w,b-w*.6),(a-w*.36,b-w*.45),(a,b),(a+w*.36,b-w*.75),(a+w,b-w*.8),(a+w*.45,b-w*.49),(a,b+w*.28)],shadow)
+# Haze, bounced light and soft halation on the gilt edges.
+for a,b in [(837,306),(813,348),(861,244),(714,267),(929,430),(679,445),(790,136),(803,96)]:
+    for r in range(18,1,-1):
+        disk(a,b,r,r,'FFDA690B')
+    disk(a,b,1.5,1.5,'FFFFFE')
+    line([(a-7,b),(a+7,b)],'FFFCE6')
+    line([(a,b-9),(a,b+9)],'FFFCE6')
+z = np.asarray(im,dtype='f')
+z += np.exp(-np.hypot(x-790,y-139)[...,None]/12)*rgb('FFC46E')
+z += np.exp(-np.hypot(x-770,y-465)[...,None]/6)*rgb('EEAD36')
+z += np.exp(-np.hypot(x-908,y-345)[...,None]/60)*rgb('6F4524')
+z += np.exp(-np.hypot(x-781,y-86)[...,None]/52)*rgb('162D45')
+z = mix(z,rgb('071D43'),.47*((650-x)/295).clip(0,1)*np.exp(-((y-235)/245)**2))
+z = mix(z,rgb('08172E'),.24*(1-y/171))
+# Unify hard lines and background brushwork. Give the painted surfaces a slight tooth.
+z += np.clip(1-np.hypot((x-790)/288,(y-345)/383),0,1)[...,None]*fbm(3,6,3)[...,None]*4
+z += rng.standard_normal((H,W,1),dtype='f')*3.9
+canvas(z)
+im = im.resize((2240,1116),Image.Resampling.LANCZOS)
+im.save(out/'SolCiel.jpg',quality=96,subsampling=0)
+
+# Translucent low cloud bank, wider than the viewport so its ends never enter the picture.
+noise = fbm(69,18,7)
+height = 486 + 27*np.cos(x/80) + 10*np.sin(x/143) + noise*10 - y
+weight = np.clip(np.exp(-np.abs(height)/23)*(.64+.2*noise),0,1)
+weight *= ((y-387)/60).clip(0,1) * ((558-y)/32).clip(0,1)
+color = mix(rgb('89ABCB'),rgb('FFFFF0'),(height+39)/42+noise*.11)
+cloud = Image.fromarray(np.dstack((color,weight*238)).astype('uint8'))
+cloud.crop((0,384*S,W,H)).resize((1752,218),Image.Resampling.LANCZOS).save(out/'Mist.png')
 
 
 # Crystal emblem for the taskbar and Explorer

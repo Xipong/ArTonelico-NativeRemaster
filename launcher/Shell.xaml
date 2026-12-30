@@ -93,32 +93,34 @@
   </Window.Resources>
   <Viewbox Stretch="Uniform">
     <Grid Width="1120" Height="660" ClipToBounds="True" Background="#FCFBF4">
-      <Image Name="Sky" HorizontalAlignment="Left" VerticalAlignment="Top" Width="1120" Height="558" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality">
-        <Image.RenderTransform><ScaleTransform CenterX="382" CenterY="0"/></Image.RenderTransform>
-      </Image>
+      <Grid Name="Landscape" Width="1120" Height="558" VerticalAlignment="Top" ClipToBounds="True" IsHitTestVisible="False">
+        <Grid.RenderTransform><ScaleTransform CenterX="496" CenterY="0"/></Grid.RenderTransform>
+        <Image Name="Sky" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality"/>
+        <Canvas Name="Air"/>
+      </Grid>
       <Canvas Name="Home" Background="Transparent">
         <StackPanel Canvas.Left="43" Canvas.Top="30" Orientation="Horizontal">
-          <TextBlock Name="Brand" Foreground="#183849" FontSize="13" FontWeight="SemiBold"/>
+          <TextBlock Name="Brand" Foreground="#FDF9ED" FontSize="13" FontWeight="SemiBold"/>
           <Rectangle Width="1" Height="14" Fill="#A9A496" Margin="14,0"/>
-          <TextBlock Text="Альфа" FontSize="14" Foreground="#8C4B22" FontWeight="SemiBold"/>
+          <TextBlock Text="Альфа" FontSize="14" Foreground="#FFE5A8" FontWeight="SemiBold"/>
         </StackPanel>
-        <!-- The central spine repeats the tuning fork engraved on the earpiece. -->
-        <Canvas Canvas.Left="66" Canvas.Top="151" Width="408" Height="210">
+        <!-- The tuning fork frames the Ardel crystal. -->
+        <Canvas Canvas.Left="82" Canvas.Top="123" Width="408" Height="210">
           <Canvas Canvas.Left="204" Canvas.Top="45">
             <Ellipse Canvas.Left="-28" Canvas.Top="-28" Width="56" Height="56" Stroke="#C8A56E" StrokeThickness="0.85"/>
-            <Ellipse Canvas.Left="-21" Canvas.Top="-21" Width="42" Height="42" Stroke="#B58140" StrokeThickness="1.7"/>
-            <Path Fill="{StaticResource Metal}" Data="M0,-45 L5,-15 16,-4 81,-4 42,0 13,0 9,-4 4,-6 0,-4 -4,-6 -9,-4 -13,0 -42,0 -81,-4 -16,-4 -5,-15Z M0,36 L-5,16 -15,4 -52,4 -34,7 -16,7 -7,19Z M0,36 L5,16 15,4 52,4 34,7 16,7 7,19Z"/>
-            <Path Fill="#007F88" Stroke="#FCFBF4" StrokeThickness="1.8" Data="M0,-29 L7,0 0,29 -7,0Z"/>
-            <Path Fill="#6EBEB0" Data="M0,-18 L4,0 0,20Z"/>
-            <Path Stroke="#B18346" Data="M-36,-9 V10 M36,-9 V10 M-48,-8 V3 M48,-8 V3 M-52,-13 V0 M52,-13 V0 M-56,-8 V-1 M56,-8 V-1 M-93,-3 H-75 M75,-3 H93"/>
+            <Ellipse Canvas.Left="-21" Canvas.Top="-21" Width="42" Height="42" Stroke="#FFE198" StrokeThickness="1.7"/>
+            <Path Fill="#FFE29C" Data="M0,-45 L5,-15 16,-4 81,-4 42,0 13,0 9,-4 4,-6 0,-4 -4,-6 -9,-4 -13,0 -42,0 -81,-4 -16,-4 -5,-15Z M0,36 L-5,16 -15,4 -52,4 -34,7 -16,7 -7,19Z M0,36 L5,16 15,4 52,4 34,7 16,7 7,19Z"/>
+            <Path Fill="#3EC5F0" Stroke="#FCFBF4" StrokeThickness="1.8" Data="M0,-29 L7,0 0,29 -7,0Z"/>
+            <Path Fill="#D5FFFE" Data="M0,-18 L4,0 0,20Z"/>
+            <Path Stroke="#F9CF82" Data="M-36,-9 V10 M36,-9 V10 M-48,-8 V3 M48,-8 V3 M-52,-13 V0 M52,-13 V0 M-56,-8 V-1 M56,-8 V-1 M-93,-3 H-75 M75,-3 H93"/>
           </Canvas>
           <Viewbox Canvas.Left="-12" Canvas.Top="77" Width="432" Height="117" Stretch="Uniform">
-            <TextBlock Text="Ar tonelico" FontFamily="Palatino Linotype" FontSize="100" Foreground="#112E40" Typography.Kerning="True"/>
+            <TextBlock Text="Ar tonelico" FontFamily="Palatino Linotype" FontSize="100" Foreground="#FFFFF7" Typography.Kerning="True"/>
           </Viewbox>
           <Grid Canvas.Top="193" Width="408" Height="28">
-            <Path VerticalAlignment="Center" Stroke="#C19A5C" StrokeThickness="1" Data="M16,1H71 M337,1H392"/>
-            <Path VerticalAlignment="Center" Fill="#AF7739" Data="M66,3L71,0 76,3 71,6Z M332,3L337,0 342,3 337,6Z"/>
-            <TextBlock Name="Subtitle" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="#88511D" FontFamily="Georgia" FontSize="16"/>
+            <Path VerticalAlignment="Center" Stroke="#F5CD8D" StrokeThickness="1" Data="M16,1H71 M337,1H392"/>
+            <Path VerticalAlignment="Center" Fill="#FFE0A4" Data="M66,3L71,0 76,3 71,6Z M332,3L337,0 342,3 337,6Z"/>
+            <TextBlock Name="Subtitle" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="#FFEDBD" FontFamily="Georgia" FontSize="16"/>
           </Grid>
         </Canvas>
         <Grid Canvas.Top="558" Width="1120" Height="102">
