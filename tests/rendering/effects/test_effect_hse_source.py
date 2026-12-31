@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'tools'))
 import artonelico_resources as ar
 from install_rpk_assets import ARCHIVE_BYTES
+import program_image
 from asset_registry import fp_tables
 from native_state_layout import RAM_SIZE
 from resource_profile import load_profile, validate_elf
@@ -78,7 +79,7 @@ def extract_hse_effect_sources(tmp_path):
     assert set(actor_route.findall(green))=={('001db8e8','015f52d0','01649240','17')}
     assert set(actor_route.findall(blue))=={('001db8e8','015f52d0','01649240','5')}
 
-    elf = (data/'boot.elf').read_bytes()
+    elf = program_image.read_directory(data)
     profile = load_profile()
     image = validate_elf(elf,profile)
     pack_path = data / 'assets/rpk/fpack/M21B.fp'

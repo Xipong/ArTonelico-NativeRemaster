@@ -340,7 +340,7 @@ def compile_package(source, catalog, overlay, *, events=None):
             # Dialogue and generation-bound UI choices share the private glyph
             # domain; original EVD/FontList pairs are never rewritten.
             if pairs is None:
-                pairs = font_pairs(source.executable.read_bytes())
+                pairs = font_pairs(source.elf)
             target_raw = lower(row['segments'], target['segments'], pairs,
                                choice_source=choice_source)
         except (ValueError, UnicodeError) as exc:
@@ -374,7 +374,7 @@ def main():
     sources = p.add_mutually_exclusive_group(required=True)
     sources.add_argument('--source', type=Path, help='Read-only extracted disc root')
     sources.add_argument('--installed-game-data', type=Path,
-                         help='Native PLAYER game-data with boot.elf and assets/rpk (Linux/WSL)')
+                         help='Native PLAYER game-data with split program data and assets/rpk (Linux/WSL)')
     p.add_argument('--catalog', type=Path, required=True)
     p.add_argument('--overlay', type=Path, required=True)
     p.add_argument('--event', type=int, action='append', help='Compile selected event number(s) from a larger overlay')

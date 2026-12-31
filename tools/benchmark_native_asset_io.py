@@ -11,13 +11,13 @@ import os
 import resource
 from pathlib import Path
 import shlex
-import shutil
 import statistics
 import struct
 import subprocess
 import tempfile
 
 import install_rpk_assets as rpk
+import program_image
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -52,9 +52,13 @@ def make_lzr(size, name):
 
 
 def make_rpk(data, boot_source):
-    boot = data / 'boot.elf'
-    shutil.copyfile(boot_source, boot)
-    for _, size, name in rpk._elf_rows(boot.read_bytes()):
+    elf = boot_source.read_bytes()
+    rows = rpk._elf_rows(elf)
+    for relative, payload in program_image.split(elf).items():
+        path = data / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+    for _, size, name in rows:
         file = data / rpk.PHYSICAL_PATH / name
         file.parent.mkdir(parents=True, exist_ok=True)
         with file.open('wb') as output:
@@ -63,7 +67,7 @@ def make_rpk(data, boot_source):
                 output.write(make_lzr(size, name))
             elif name.startswith('Event/'):
                 output.write(hashlib.sha256(name.encode('ascii')).digest()[:size])
-    start = boot.stat().st_size
+    start = len(elf)
     (data / '_disc').mkdir()
     with (data / '_disc/prefix.bin').open('wb') as output:
         output.truncate(rpk.COMPONENT_OFFSET - start)
@@ -184,7 +188,7 @@ def main():
             make_sse(audio / 'SSE', 131072)
             track = data / 'stereo.adx'
             track.write_bytes(make_adx(131087, 2))
-        names = [name for _, _, name in rpk._elf_rows((layout.parent / 'boot.elf').read_bytes())
+        names = [name for _, _, name in rpk._elf_rows(program_image.read_directory(layout.parent))
                  if name.lower().endswith('.lzr')]
         roster = data / 'lzr-roster.txt'
         roster.write_text(''.join(name + '\n' for name in names), encoding='ascii')

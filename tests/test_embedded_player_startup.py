@@ -12,6 +12,7 @@ import sys
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "tools"))
+import program_image
 import windows_toolchain as builder
 
 CALLBACK = r"""
@@ -192,7 +193,11 @@ def run(layout: Path):
     config = game / "config"
     assets.mkdir(parents=True)
     config.mkdir()
-    shutil.copy2(PROJECT / "game-data/boot.elf", assets)
+    source = PROJECT / "game-data/boot.elf"
+    for relative, content in program_image.split(source.read_bytes()).items():
+        part = assets / relative
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part.write_bytes(content)
     shutil.copy2(layout, assets / "disc.at1layout")
     shutil.copy2(PROJECT / "config/launcher-defaults.ini", config)
     callback = work / "game.cpp"
@@ -230,6 +235,10 @@ def run(layout: Path):
                 assert status["child_exit_code"] == 2 and "unknown argument" in payload["error"]
             else:
                 assert status["child_exit_code"] == 0 and payload["ok"] and not payload["launched"]
+                assert payload["program_image"] == builder.winpath(assets / program_image.MEMORY)
+                assert payload["elf_bytes"] == source.stat().st_size
+                assert payload["bytes_read"] == sum((assets / path).stat().st_size for path in program_image.PATHS)
+                assert "boot_elf" not in payload and not (assets / "boot.elf").exists()
                 assert not (game / "user-data").exists()
                 if name == "dry-run":
                     assert "PS2_PRESENT_CAPTURE_DIR" not in payload["environment"]

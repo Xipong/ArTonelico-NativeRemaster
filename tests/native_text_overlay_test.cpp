@@ -30,7 +30,8 @@ bool allocate_text_blob(Cpu &,std::uint32_t pc,std::uint32_t size,std::span<cons
     last_allocation_size=size;base=0xe00000;return true;
 }
 }
-constexpr std::uint32_t desc=0x180000,raw=0x200000,array=0x190000;
+// Writable EVD data must not alias the loaded ELF or the 4 MiB text heap above.
+constexpr std::uint32_t raw=0x1200000,desc=0x1300000,array=0x1310000;
 void bind_guest(){st32(0x195d74,0x27bdfed0);st32(0x196014,0x24020001);st32(0x13f444,0x27bdffe0);st32(0x13f2e8,0xae300040);st32(0x131440,0x27bdffe0);st32(0x58de80,0x644ef0);st32(0x58dea8,0x6460c0);
     for(unsigned i=0;i<15;++i){auto p=0xa77000+i*8;st32(0x58ddb0+i*4,p);st8(p,kKinsoku[i]>>8);st8(p+1,kKinsoku[i]);}st32(0x58ddb0+60,0);
     std::copy(config.font.begin(),config.font.end(),g_ram+0x644ef0);}

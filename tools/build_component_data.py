@@ -22,6 +22,7 @@ from asset_filesystem import (directory_fd, new_file_at, parent_fd, regular_at,
 from at1_iso_root import BOOT_PROGRAM, ELF_SHA256, ISO_BYTES, ISO_SHA256, SOURCE_INDEX_SHA256, SECTOR, read_exact
 import install_rpk_assets as rpk
 import install_stream_audio as streams
+import program_image
 
 LAYOUT = 'disc.at1layout'
 MANIFEST = 'manifest.json'
@@ -363,6 +364,22 @@ def _validate(root):
     return result
 
 
+def _validated_program(metadata, boot):
+    parts = {}
+
+    def read(path, limit):
+        parts[path] = metadata(path, limit)
+        return parts[path]
+
+    elf = program_image.restore(read)
+    if len(elf) != boot['size'] or _hash(elf) != boot['sha256'] or boot['sha256'] != ELF_SHA256:
+        raise ValueError('reconstructed boot ELF differs from the pinned retail file catalog')
+    # A reversible but different partition is not an installed native image.
+    if parts != program_image.split(elf):
+        raise ValueError('noncanonical native program image components')
+    return elf, [_inventory_row(path, len(data), _hash(data)) for path, data in parts.items()]
+
+
 def validate_component_payload(file, verify_roster):
     """Authenticate the retail index, physical files and reconstructed banks."""
     def metadata(path, limit):
@@ -377,8 +394,10 @@ def validate_component_payload(file, verify_roster):
     if _hash(raw_layout) != SOURCE_INDEX_SHA256:
         raise ValueError('installed source index differs from the pinned retail file catalog')
     portable_tree([*(row.path for row in layout), MANIFEST, LAYOUT, 'fonts.at1res'], MAX_DEPTH + 2)
-    if not any(row.path == 'boot.elf' and row.size <= MAX_ELF for row in layout):
+    boot = next((rec for rec in inventory if rec['path'] == 'boot.elf'), None)
+    if boot is None or boot['size'] > MAX_ELF:
         raise ValueError('missing or oversized boot ELF in layout')
+    elf, program_files = _validated_program(metadata, boot)
     # The source index authenticates every named file. A gap can contribute
     # the exact tail of a file's final CDVD sector. Aligned gaps have no reader.
     gaps = {row.path for row in layout if row.path.startswith('_disc/') and not row.offset % SECTOR}
@@ -396,13 +415,14 @@ def validate_component_payload(file, verify_roster):
     banks = {}
     if rpk_extent is not None:
         retired.add(f'{rpk.PHYSICAL_PATH}/rpk.layout.bin')  # obsolete import sidecar
-        banks[rpk_extent] = rpk.PHYSICAL_PATH, rpk.InstalledRpk(metadata('boot.elf', rpk.ELF_BYTES))
+        banks[rpk_extent] = rpk.PHYSICAL_PATH, rpk.InstalledRpk(elf)
     if stream_extent is not None:
         sidecar = f'{streams.COMPONENT_PATH}/{streams.COMPAT_FILE}'
         bank = streams.InstalledStream(metadata(sidecar, streams.COMPAT_BYTES))
         banks[stream_extent] = streams.COMPONENT_PATH, bank
-    virtual_paths = {row.path for row in banks}
+    virtual_paths = {row.path for row in banks} | {'boot.elf'}
     paths = [r['path'] for r in inventory if r['path'] not in virtual_paths and r['path'] not in gaps]
+    paths.extend(r['path'] for r in program_files)
     for row, (prefix, bank) in banks.items():
         if any(other.path.casefold() == prefix.casefold() or other.path.casefold().startswith(prefix.casefold() + '/')
                for other in layout if other != row):
@@ -436,6 +456,9 @@ def validate_component_payload(file, verify_roster):
     for row, record in zip(layout, inventory):
         if row.path in gaps:
             continue
+        if row.path == 'boot.elf':
+            physical.extend(program_files)
+            continue
         if row in banks:
             prefix, bank = banks[row]
             receipt = bank.verify(lambda name, n: open_child(prefix, name, n))
@@ -450,12 +473,10 @@ def validate_component_payload(file, verify_roster):
         actual = digest.hexdigest()
         if actual != record['sha256']:
             raise ValueError(f'component SHA-256 differs from index: {row.path}')
-        if row.path == 'boot.elf' and actual != ELF_SHA256:
-            raise ValueError('unsupported/prototype actual boot ELF')
     verify_roster(paths, tree, retired)
     physical.extend(inventory[len(layout):])
     physical.append(_inventory_row(MANIFEST, len(raw_manifest), _hash(raw_manifest)))
-    return {'schema': 2, 'logical_bytes': ISO_BYTES, 'files': physical}
+    return {'schema': 2, 'logical_bytes': ISO_BYTES, 'elf_sha256': boot['sha256'], 'files': physical}
 
 
 def validate_component_data_dir(root: Path) -> dict:
@@ -479,10 +500,20 @@ def _write_components(stage, extents, read):
     lines = [FORMAT, f'{ISO_BYTES}\t{ISO_SHA256}']
     inventory = []
     logical_hash = hashlib.sha256()
+    # The RPK directory also comes from this program, independent of disc order.
+    boot = next(extent for extent in extents if extent.path == 'boot.elf')
+    elf = b''.join(read(boot.offset + at, min(CHUNK, boot.size - at)) for at in range(0, boot.size, CHUNK))
+    if _hash(elf) != ELF_SHA256:
+        raise ValueError('unsupported/prototype actual boot ELF')
     for row in extents:
         def read_member(offset, count):
             return read(row.offset + offset, count)
-        if row.path.startswith('_disc/') and not row.offset % SECTOR:
+        if row == boot:
+            logical_hash.update(elf)
+            sha = ELF_SHA256
+            for name, data in program_image.split(elf).items():
+                write_new(stage, name, data)
+        elif row.path.startswith('_disc/') and not row.offset % SECTOR:
             digest = hashlib.sha256()
             for cursor in range(0, row.size, CHUNK):
                 data = read_member(cursor, min(CHUNK, row.size - cursor))
@@ -490,10 +521,8 @@ def _write_components(stage, extents, read):
                 logical_hash.update(data)
             sha = digest.hexdigest()
         elif (row.path, row.offset, row.size) == (rpk.COMPONENT_PATH, rpk.COMPONENT_OFFSET, rpk.ARCHIVE_BYTES):
-            boot = next(extent for extent in extents if extent.path == 'boot.elf')
             if boot.size != rpk.ELF_BYTES:
                 raise ValueError('unsupported RPK boot ELF size')
-            elf = b''.join(read(boot.offset + at, min(CHUNK, boot.size - at)) for at in range(0, boot.size, CHUNK))
             def emit(name):
                 return synced_output(stage, f'{rpk.PHYSICAL_PATH}/{name}')
             rpk.plan_original(read_member, elf, emit, logical_hash)
@@ -510,8 +539,6 @@ def _write_components(stage, extents, read):
                     logical_hash.update(data)
                     stream.write(data)
             sha = digest.hexdigest()
-        if row.path == 'boot.elf' and sha != ELF_SHA256:
-            raise ValueError('unsupported/prototype actual boot ELF')
         inventory.append(_inventory_row(row.path, row.size, sha))
         lines.append(f'{row.offset}\t{row.size}\t{sha}\t{row.path}')
     if logical_hash.hexdigest() != ISO_SHA256:

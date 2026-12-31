@@ -156,7 +156,7 @@ void failures(const char *image, const std::vector<std::uint8_t> &expected) {
 
 }
 
-int main(int argc, char **argv) {
+int file_io_main(int argc, char **argv) {
     try {
         check(argc == 4, "case image expected required");
         const std::string mode = argv[1];

@@ -72,7 +72,7 @@ python -B tools/compile_native_ui_text.py `
   --report (Join-Path $out 'basic-ui.compile-report.json')
 if ($LASTEXITCODE) { throw 'Settings guide layout failed' }
 if ((Get-FileHash -Algorithm SHA256 (Join-Path $out 'basic-ui.at1ui')).Hash.ToLowerInvariant() -ne `
-    '0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c') {
+    '06bff585a53811804ddf48f031dafc9a9d25f8195d5a5631a9e15de93c2590a6') {
   throw 'Canonical UI SHA-256 mismatch'
 }
 ```

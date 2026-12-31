@@ -15,6 +15,14 @@
 
 Установите собранные пакеты в слоты `text` и `ui_text` выбранного [манифеста ресурсов](../player/native-resource-selection.md). Для проверки используйте отдельную установку или явно выбранный пакет. Непереведённые записи остаются оригинальными.
 
+### Где искать сюжетный контекст
+
+В локальной рабочей папке материалы лежат в `builds/ArTonelicoNative/private/localization/` относительно `agent-work-main`, вне Git и PLAYER. Для сборки они не требуются.
+
+- `ru-campaign/context/campaign-graph.json` — карта кампании. Найдите ID реплики в `evidence`, затем проверьте узел сцены, развилку (`variants`), знания (`knowledge`) и отношения (`relations`). Граф выборочный. Подробности и перекрёстные ссылки для Event/61–975 — в соседних `event-*.md`.
+- `ru-opening/context/` — пролог, Event/0–60. Начните с `event-register.md`. Порядок событий и альтернативные редакции описаны в `temporal-graph.md`, действующие лица и связи — в `entity-graph.md` и `relationship-graph.md`. Рядом лежат одноимённые JSON, `character-voices.md` и `scope-and-epistemic-state.md`.
+- Сверяйте ссылки с японским `retail-catalog.json` по ID и хешу. Например, шутка о цвете мороженого в `Event/872.evd:dialogue/26` возвращается в `Event/877.evd:dialogue/26` уже в устах Лайнера. Ещё одна отсылка находится в UI по `SLPS_256.04:ui/cstr/008d50f0`. Это перекличка, а не доказательство порядка запуска сцен.
+
 ## Идентичность перевода
 
 - **EVD scenario workbook:** `tools/translation_workbook.py`. Only B (Russian) and C (notes) on «Перевод» are editable. IDs include a record plus `#text/<segment-index>`; indices include opaque segments. Import requires the exact `retail-catalog.json`, checks fixed cells/sheets and invokes `compile_overlay`. Do not add UI/graph sheets or edit the fixed instruction sheet. Continue the populated workbook rather than exporting blank over accepted translations.
@@ -33,6 +41,10 @@ The inspected Japanese corpus contains incompatible prologues in Event/1 versus 
 When story graphs are requested, distinguish calendar events from later dreams/memories, variants from repeated events, character hypotheses from facts and wiki knowledge from stage-local character knowledge. Attach source IDs/hashes/quotes and time-bound relationships. The Nemo endpoint is the A.B.R. attack, battle/tutorials and immediate aftermath, not a boss inferred from an earlier numeric resource ID.
 
 Maintain the project glossary/voices. Preserve source recipe/material/code disagreements unless the real recipe/VM consumer resolves them; consistency is not permission to repair the script silently. Durable wiki-derived graphs need full revisions with URL, revision and body hash, not truncated extraction.
+
+## Рейватейль
+
+`レーヴァテイル` (Reyvateil) — **рейватейль**, одушевлённое существительное женского рода. Во всех падежах и обоих числах форма одна: «молодая рейватейль», «с одной рейватейль», «все рейватейль». Если число важно для смысла и неясно из контекста, уточняйте его в самой фразе: «защитница всех рейватейль». Название мира Рейватерия и названия предметов вроде Рейвакольца — отдельные термины.
 
 ## Тире в русских репликах
 

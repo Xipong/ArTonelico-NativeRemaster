@@ -105,15 +105,21 @@ class ProjectionTest(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'linux', 'installed catalog requires POSIX source handles')
     def test_installed_translation_source_uses_the_verified_archive(self):
         import artonelico_resources as ar
+        import program_image
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / 'boot.elf').write_bytes(self.elf)
+            for name, payload in program_image.split(self.elf).items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(payload)
             for offset, size, name in self.rows:
                 path = root / rpk.PHYSICAL_PATH / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(self.archive[offset:offset + size])
             source = ar.InstalledSource(root)
+            self.assertEqual(source.elf, self.elf)
+            self.assertEqual(source.binding["elf_sha256"], sha(self.elf))
             self.assertEqual(source.binding["rpk_sha256"], sha(self.archive))
             self.assertEqual(source.entries, ar.read_retail_index(self.elf, len(self.archive)))
             for i, entry in enumerate(source.entries):
@@ -123,6 +129,18 @@ class ProjectionTest(unittest.TestCase):
                 self.assertEqual(source.read(entry), self.archive[offset:offset + size])
             with self.assertRaisesRegex(ar.FormatError, 'exceeds its archive'):
                 ar.read_retail_index(self.elf, self.rows[-1][0] + self.rows[-1][1] - 1)
+            memory = root / program_image.MEMORY
+            data = memory.read_bytes()
+            memory.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+            with self.assertRaisesRegex(ar.FormatError, 'Japanese retail source'):
+                ar.InstalledSource(root)
+            memory.write_bytes(data)
+            moved = memory.rename(root / 'other.at1data')
+            memory.symlink_to(moved)
+            with self.assertRaisesRegex(ValueError, 'symlink'):
+                ar.InstalledSource(root)
+            memory.unlink()
+            moved.rename(memory)
             last = source.entries[-1]
             (root / rpk.PHYSICAL_PATH / last.name).write_bytes(bytes(last.size))
             with self.assertRaisesRegex(ar.FormatError, 'changed'):
@@ -176,6 +194,8 @@ class RetailNativeDifferential(NativeTestCase):
     )
 
     def test_retail_split_and_exact_native_reads(self):
+        from program_image import split
+
         archive, elf = (Path(os.environ[n]) for n in ('AT1_RPK_SOURCE', 'AT1_RPK_ELF'))
         before = {p: rpk._stamp(p.stat()) for p in (archive, elf)}
         with tempfile.TemporaryDirectory(prefix='at1-rpk-retail ') as dirname:
@@ -194,5 +214,8 @@ class RetailNativeDifferential(NativeTestCase):
             ranges = tmp / 'ranges.tsv'
             ranges.write_text(''.join(f"{row['offset']}\t{row['size']}\t{row['path']}\n"
                                       for row in receipt['files'] if 'offset' in row), encoding='ascii')
-            run_native(self.executable, archive, dest, ranges, elf, timeout=120)
+            index = tmp / 'system/resources.at1index'
+            index.parent.mkdir()
+            index.write_bytes(split(elf.read_bytes())['system/resources.at1index'])
+            run_native(self.executable, archive, dest, ranges, index, timeout=120)
         self.assertEqual(before, {p: rpk._stamp(p.stat()) for p in (archive, elf)})

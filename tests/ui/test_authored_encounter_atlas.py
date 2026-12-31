@@ -7,6 +7,7 @@ ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 sys.path.insert(0,str(ROOT/'tests'))
 from install_rpk_assets import ARCHIVE_BYTES
+import program_image
 from retail_test_inputs import private_path
 from aot_stage import require_retail_elf
 from artonelico_resources import read_elf_index, read_fp_index, decompress_lzr
@@ -14,13 +15,13 @@ from compare_battle_typography import decode_linear_indexed
 
 
 def test_retail_encounter_atlas_binding():
-    elf=private_path('game-data/retail-2f0a3fe2-components/boot.elf', 'AT1_ELF')
-    if elf is None:
-        pytest.skip('requires AT1_ELF or AT1_PRIVATE_ROOT')
-    pack_path = elf.parent / 'assets/rpk/fpack/map.fp'
-    if not elf.is_file() or not pack_path.is_file():
-        pytest.skip('requires authenticated retail AT1_ELF and adjacent installed map FP')
-    retail=require_retail_elf(elf.read_bytes())
+    data = private_path('game-data/retail-2f0a3fe2-components', 'AT1_INSTALLED_TEST_DATA', 'AT1_INSTALLED_GAME_DATA')
+    if data is None:
+        pytest.skip('requires installed game data or AT1_PRIVATE_ROOT')
+    pack_path = data / 'assets/rpk/fpack/map.fp'
+    if not pack_path.is_file():
+        pytest.skip('requires the installed retail map FP')
+    retail = require_retail_elf(program_image.read_directory(data))
     # Independent source lookup through original indexes, not our C++ loader
     # offset, a texture handle, or matching the dimensions of another atlas.
     roots = read_elf_index(retail, ARCHIVE_BYTES)

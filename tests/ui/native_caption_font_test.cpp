@@ -32,6 +32,17 @@ struct CaptionImage {
     std::vector<std::uint32_t> pixels;
 };
 std::unordered_map<std::uint64_t,CaptionImage> caption_images;
+void check_ink_bounds(const CaptionImage &image,unsigned width,unsigned height) {
+    // Measure the uploaded dense pixels, not just the preflight font size.
+    unsigned left=width*4,top=height*4,right=0,bottom=0;
+    for(unsigned y=0;y<image.height;++y)for(unsigned x=0;x<image.width;++x) {
+        if(!(image.pixels[y*image.width+x]>>24))continue;
+        left=std::min(left,x);top=std::min(top,y);
+        right=std::max(right,x+1);bottom=std::max(bottom,y+1);
+    }
+    check(left>0 && top>0 && right<width*4 && bottom<height*4 && right>left && bottom>top+24,
+          "empty, undersized or clipped caption ink");
+}
 bool upload_caption(Cpu &,unsigned context,const at1_tim2_transfer::Upload &value) {
     check(context==0 && value.valid() && value.source.native() && value.format==0,"caption image upload");
     CaptionImage image{value.width,value.height,{}};
@@ -109,10 +120,13 @@ void run(unsigned selected,const std::string &variant={}) {
     const auto x=(1728+130-(type0?0:width/2))*16u,y=(1824+19)*16u;
     draw.vertices[0]={x,y,1,tint,unsigned(ld16(sprite+2))*16u+8u,unsigned(ld16(sprite+4))*16u+8u};
     draw.vertices[1]={x+width*16u,y+height*16u,1,tint,unsigned(ld16(sprite+6)+1)*16u+8u,unsigned(ld16(sprite+8)+1)*16u+8u};
-    if(selected==20) {
-        constexpr unsigned root=owner-1316,name=root+65536+20640;
-        c.r[18].d[0]=121;
-        st64(source_stack+2448,root);st64(source_stack+2464,variant=="foreign"?0x2c2828:0x2c2824);
+    if(selected==20 || selected==11) {
+        const bool equip=selected==11;
+        constexpr unsigned root=owner-1316;
+        const unsigned name=root+(equip?0xf950:0x150a0);
+        c.r[18].d[0]=equip?62:121;
+        st64(source_stack+(equip?2456:2448),variant=="wrong-root"?root+4:root);
+        st64(source_stack+2464,variant=="foreign"?0x2c2828:equip?0x30db58:0x2c2824);
         st32(name,variant.empty() || variant=="unowned" ? 0u : 0x419820);
         st32(name+200,variant.empty()?~0u:0u);
         st8(name+17,variant=="back"?0:128);st8(name+44,variant=="faded"?0:128);
@@ -130,11 +144,14 @@ void run(unsigned selected,const std::string &variant={}) {
                    draw.canvas->x+draw.canvas->width<209),"status title collision or missing picker ink");
             if(draw.canvas)sink(*draw.canvas);
             else ++submitted;
+        } else if(selected==11 && variant=="detail") {
+            check(draw.material_only && !draw.canvas && !draw.paint,"Equip title protrudes from the actor name");
+            ++submitted;
         } else if (ordinary) {
             check(draw.canvas.has_value(),"caption lost prepared native canvas");
             sink(*draw.canvas);
         } else {
-            check(draw.paint && !draw.canvas,"title did not retain authored sprite state");
+            check(draw.paint && !draw.canvas && !draw.material_only,"title did not retain authored sprite state");
             check(draw.paint->bounds==std::array<unsigned,4>{(1728+53)*16,(1824+19)*16,
                   (1728+207)*16,(1824+51)*16},"title rectangle overlaps the secondary label");
             check(draw.paint->uv==std::array<unsigned,4>{0,0,154*64,32*64},"title ink mapping");
@@ -198,8 +215,8 @@ void config_save_captions(bool enabled) {
         }
         ++translated;
         constexpr unsigned lane=74;
-        check(at1_texture_labels::system_caption_width &&
-              at1_texture_labels::system_caption_width(sprite)==lane,"System label hit/paint width drift");
+        check(at1_texture_labels::system_caption &&
+              at1_texture_labels::system_caption(sprite).width==lane,"System label hit/paint width drift");
         const auto bounds=std::array<unsigned,4>{fx,fy,fx+lane*16,fy+height*16};
         const auto uv=std::array<unsigned,4>{0,0,lane*64,height*64};
         check(caption.paint && !caption.canvas && caption.paint->bounds==bounds && caption.paint->uv==uv,
@@ -236,6 +253,57 @@ void config_save_captions(bool enabled) {
     }
     check(translated==(enabled ? 6u : 0u) && at1_texture_labels::counters().submitted==2*translated,
           "config/save caption count");
+    constexpr unsigned stereo=0x415a58, x=(1728+152)*16+3, y=(1824+200)*16+7;
+    check(ld32(0x42d3b0)==stereo && ld16(stereo)==109 && ld16(stereo+10)==127 && ld16(stereo+12)==62,
+          "combined System mode sprite drift");
+    if(enabled) {
+        const auto band=at1_texture_labels::system_caption(stereo);
+        check(band.width==127 && band.preserve_top==36,"System mode logo would be cropped");
+    }
+    Cpu cpu{};
+    // The field menu can use the original widget path instead of the
+    // native System page. It must submit the logo and keep only the band
+    // in the translated draw, with the original tint and 12.4 positions.
+    static std::vector<screen_source::Draw> artwork;
+    const auto previous=screen_source::submit.exchange(+[](Cpu &,const screen_source::Draw &draw){
+        artwork.push_back(draw);return true;
+    });
+    st64(sp+40,0x42d3b0);st64(0xa7a778,0x3f80000040808080ull);
+    cpu.r[16].d[0]=context;cpu.r[17].d[0]=stereo;cpu.r[18].d[0]=109;cpu.r[23].d[0]=context;
+    cpu.r[22].d[0]=1728*16+3;cpu.r[30].d[0]=1824*16+7;
+    cpu.r[28].d[0]=at1_texture_label_binding.global_pointer;cpu.r[29].d[0]=sp;
+    for(unsigned top:{0u,35u,36u,37u}) {
+        screen_source::Draw draw;
+        draw.count=2;draw.textured=draw.blend=true;draw.texture.image={0xadeae0u+109u*320u,0,0};
+        draw.vertices[0]={x,y+top*16,1,0x40808080u,8,top*16+8};
+        draw.vertices[1]={x+127*16,y+62*16,1,0x40808080u,127*16+8,62*16+8};
+        auto retail=draw;
+        const bool split=enabled && top==0;
+        check(at1_texture_labels::draw_source(cpu,at1_texture_label_binding,retail)==split &&
+              bool(retail.paint)==split && artwork.size()==unsigned(split),"field System mode caption missing");
+        if(split) {
+            const auto &logo=artwork.front();
+            check(!logo.paint && logo.texture==draw.texture && logo.vertices[0]==draw.vertices[0] &&
+                  logo.vertices[1].y==y+36*16 && logo.vertices[1].v==36*16+8 &&
+                  logo.vertices[1].rgba==0x40808080u,"field System logo changed");
+            check(retail.vertices[0].y==logo.vertices[1].y && retail.vertices[0].v==logo.vertices[1].v &&
+                  retail.vertices[1]==draw.vertices[1] && retail.paint->bounds==std::array<unsigned,4>{x,y+36*16,x+127*16,y+62*16},
+                  "field System mode label geometry drift");
+            artwork.clear();
+        }
+        const bool ok=enabled && top==36;
+        check(at1_texture_labels::draw_system_source(cpu,stereo,draw)==ok && bool(draw.paint)==ok,
+              "System mode caption must only own the lower band");
+        if(ok) {
+            check(draw.paint->bounds==std::array<unsigned,4>{x,y+36*16,x+127*16,y+62*16} &&
+                  draw.paint->uv==std::array<unsigned,4>{0,0,127*64,26*64},"System mode caption covered logo");
+            const auto &image=caption_images.at(draw.paint->texture.image.object);
+            check_ink_bounds(image,127,26);
+            const auto &pixels=image.pixels;
+            check(std::find(pixels.begin(),pixels.end(),0x80ffffffu)!=pixels.end(),"missing System mode text");
+        }
+    }
+    screen_source::submit=previous;
     submitted=translated;
     original=std::size(widgets)-translated;
 }
@@ -359,6 +427,8 @@ void status_captions(bool enabled) {
     check(at1_texture_labels::counters().submitted==(enabled ? 13u : 0u),"status caption count");
     run(20);run(20,"detail");run(20,"back");run(20,"faded");run(20,"foreign");run(20,"unowned");
     check(submitted==(enabled?4u:0u) && original==(enabled?2u:6u),"status parent or actor guard");
+    for(auto variant:{"detail","back","faded","","foreign","wrong-root","unowned"})run(11,variant);
+    check(submitted==(enabled?11u:0u) && original==(enabled?2u:13u),"Equip title lost its picker or parent");
     page_key(enabled);
 }
 
@@ -470,6 +540,11 @@ void extra_captions(bool enabled,bool short_page=false) {
         {0x4246b0,1,39}, {0x424aa0,1,39}, {0x4257f0,1,39}, {0x425c40,1,39},
         {0x4264e0,1,39}, {0x426990,1,39},
         {0x421320,1,30}, {0x421410,1,30}, {0x421500,1,30}, {0x4215f0,1,30}, {0x421860,1,30},
+        {0x419a60,1,66}, {0x419940,1,67}, {0x4199a0,1,67}, {0x41bfe0,1,57},
+        // The three palettes each have two lists sharing the same page, level and total art.
+        {0x42f480,1,33}, {0x42fb40,1,33}, {0x430170,1,33}, {0x4319d0,1,33}, {0x432090,1,33}, {0x432300,1,33},
+        {0x42e6d0,1,33}, {0x42ed90,1,33}, {0x42f3c0,1,33}, {0x430fe0,1,33}, {0x4316a0,1,33}, {0x431910,1,33},
+        {0x430230,1,33}, {0x4308f0,1,33}, {0x430f20,1,33}, {0x4323c0,1,33}, {0x432a80,1,33}, {0x432cf0,1,33},
     };
     constexpr unsigned sp=stack-2320;
     constexpr unsigned rgba=0x80808080u;
@@ -519,7 +594,10 @@ void extra_captions(bool enabled,bool short_page=false) {
                       "full page caption used the wrong ink width");
             } else {
                 check(!native.paint->bounds,"ordinary caption moved its paint");
-                ink=caption_image(native,width,height).pixels;
+                const auto &image=caption_image(native,width,height);
+                if(texture==33 || texture==57 || texture==67 || widget==0x419a60)
+                    check_ink_bounds(image,width,height);
+                ink=image.pixels;
             }
         } else {
             check(native.canvas && at1::native_ui::valid(*native.canvas) && native.canvas->x==x && native.canvas->y==y &&
@@ -530,7 +608,19 @@ void extra_captions(bool enabled,bool short_page=false) {
         if (texture==39)
             check(sprite==0x41386c && native.paint && width==44 && height==15 &&
                   ld16(widget+4)+width==ld16(widget+48+4),"page legend reached the adjoining number");
-        const unsigned color=texture==66 ? 0xf3dcd4 : texture==71 ? 0x987d7c : texture==39 ? 0x775451 : 0xffffff;
+        unsigned color=texture==66 ? 0xf3dcd4 : texture==71 ? 0x987d7c : texture==39 ? 0x775451 :
+                       texture==57 ? 0x400c0b : 0xffffff;
+        if(texture==33) {
+            constexpr unsigned page[]{0x906a64,0x7b6b84,0x847b6b},body[]{0x774c4d,0x5a526b,0x6b5a52};
+            const auto bank=ld16(sprite+14);
+            check(bank<3 && native.paint && !native.paint->bounds,"song card palette or extent changed");
+            color=v==22 ? page[bank] : body[bank];
+            st16(sprite+14,(bank+1)%3);
+            auto foreign=draw;
+            check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,foreign) && !foreign.paint,
+                  "foreign song palette admitted");
+            st16(sprite+14,bank);
+        }
         check(std::any_of(ink.begin(),ink.end(),[color](unsigned value){
             return (value&0xffffff)==color && (value>>24)==128;
         }),"extra caption source palette");
@@ -552,7 +642,7 @@ void extra_captions(bool enabled,bool short_page=false) {
         check(!at1_texture_labels::draw_source(c,at1_texture_label_binding,draw) && !draw.canvas && !draw.paint,
               "foreign extra UV");
     }
-    check(matched==(enabled ? 31u : 0u),"missing extra caption fixtures");
+    check(matched==(enabled ? 53u : 0u),"missing extra caption fixtures");
 }
 }
 int main(int argc,char **argv) {

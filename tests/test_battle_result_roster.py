@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from artonelico_resources import parse_evd
 from game_source_bindings import ElfImage
+import program_image
 from native_compilation_fixture import compilation
 
 
@@ -27,7 +28,7 @@ def test_silver_horn_stages_the_scripted_party():
     if not installed:
         pytest.skip('set AT1_INSTALLED_GAME_DATA to exercise the Silver Horn script')
     event = parse_evd((Path(installed) / 'assets/rpk/Event/557.evd').read_bytes())
-    image = ElfImage((Path(installed) / 'boot.elf').read_bytes())
+    image = ElfImage(program_image.read_directory(Path(installed)))
     program = [value[0] for value in struct.iter_unpack('<I', event.command_blocks[0])]
     actors = []
     cursor = 0

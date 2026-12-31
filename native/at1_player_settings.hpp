@@ -324,18 +324,17 @@ inline Settings video_patch(const Video &v) {
 inline Settings save_video(const fs::path &path,const Settings &expected,const Video &v,const Video *previous=nullptr) {
     auto next=read_player(path);if(next!=expected)throw Conflict{};
     auto patch=video_patch(v);
-    // Preserve unrelated overrides and the named profile. Explicit client-size
-    // edits are the exception: the launcher requires both axes and custom.
+    // A resize replaces the profile with custom. Persist the complete window
+    // mode: unlike auto or steam-deck, custom doesn't imply fullscreen.
     if(previous) {
         const auto before=video_patch(*previous);
         const bool size_changed=v.width!=previous->width||v.height!=previous->height;
-        for(auto it=patch.begin();it!=patch.end();) {
-            const auto &[key,value]=*it;
-            const bool size_key=key=="profile"||key=="width"||key=="height";
+        std::erase_if(patch,[&](const auto &entry) {
+            const auto &[key,value]=entry;
+            if(size_changed && (key=="profile"||key=="width"||key=="height"||key=="fullscreen"))return false;
             const auto old=before.find(key);
-            if(size_key?!size_changed:old!=before.end()&&old->second==value)it=patch.erase(it);
-            else ++it;
-        }
+            return old!=before.end() && old->second==value;
+        });
     }
     for(const auto &[k,value]:patch)next[k]=value;
     atomic_ini(path,next,&expected);return next;

@@ -87,7 +87,7 @@ TEXTURE_LABEL_TOOLS = ('tools/build_native_labels.py',
                        'localization/ru-opening/typeface/DaysOne-Regular.ttf',
                        'localization/ru-opening/typeface/OFL.txt')
 TEXTURE_LABEL_DEPENDENCIES = (
-    'tools/aot_stage.py', 'tools/native_compilation.py', 'tools/install_rpk_assets.py',
+    'tools/aot_stage.py', 'tools/native_compilation.py', 'tools/install_rpk_assets.py', 'tools/program_image.py',
     'tools/asset_filesystem.py', 'tools/asset_registry.py', 'tools/at1_tim2.py',
     'tools/resource_profile.py', 'tools/native_sources.py', 'config/native-resource-profile.json',
     'tools/at1_lzr.py', 'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py',
@@ -103,8 +103,9 @@ CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for siz
 
 
 EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
+EMBEDDED_GAME_DATA = {'magic': 'AT1LAY01', 'requires': ['system/memory.at1data', 'disc.at1layout']}
 EMBEDDED_ENTRY_SOURCES = (
-    'native/port_launcher.cpp', 'native/at1_battle_text.hpp', 'native/at1_player_settings.hpp',
+    'native/port_launcher.cpp', 'native/at1_program_image.hpp', 'native/at1_battle_text.hpp', 'native/at1_player_settings.hpp',
     'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
     'upstream/runtime/core/runtime/include/ps2/scripted_input.hpp',
     'upstream/runtime/core/runtime/src/render/at1_asset_input.hpp',
@@ -621,7 +622,7 @@ def main() -> int:
     receipt['entrypoint'] = EMBEDDED_PLAYER_ENTRY
     receipt['entrypoint_source_files'] = {name: digest(project / name) for name in entrypoint_files}
     receipt['font_assets'] = font_tools.admit(project)
-    receipt['entrypoint_game_data'] = {'magic': 'AT1LAY01', 'requires': ['boot.elf', 'disc.at1layout']}
+    receipt['entrypoint_game_data'] = EMBEDDED_GAME_DATA
     if 'host/at1_cursor.hpp' in source['source_files']:
         if 'cmake/embed-cursors.cmake' not in source['source_files']:
             raise ValueError('native cursor source requires the embedded cursor producer')

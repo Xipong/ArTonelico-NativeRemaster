@@ -58,13 +58,17 @@ STREAM_READER = 'native/' + STREAM_NATIVE
 RPK_TOOL = 'tools/install_rpk_assets.py'
 RPK_NATIVE = 'at1_installed_rpk.hpp'
 RPK_READER = 'native/' + RPK_NATIVE
+PROGRAM_TOOL = 'tools/program_image.py'
+PROGRAM_READER = 'native/at1_program_image.hpp'
+PROGRAM_SUFFIXES = {Path(path).suffix for path in build_helper().load_tool(PROJECT / PROGRAM_TOOL).PATHS}
+COMPONENT_READERS = (STREAM_READER, RPK_READER, PROGRAM_READER)
 # Offline importer closure, not a list of runtime data formats.
-COMPONENT_TOOLS = (COMPONENT_BUILDER, 'tools/asset_filesystem.py', 'tools/at1_iso_root.py', STREAM_TOOL, RPK_TOOL)
+COMPONENT_TOOLS = (COMPONENT_BUILDER, 'tools/asset_filesystem.py', 'tools/at1_iso_root.py', PROGRAM_TOOL, STREAM_TOOL, RPK_TOOL)
 COMPONENT_MAX_LOGICAL = 16 << 30
-COMPONENT_LAUNCHER_MAGIC = 'AT1LAY01'
-COMPONENT_BOOT_FILES = ['boot.elf', COMPONENT_LAYOUT]
+COMPONENT_BOOT_FILES = build_helper().EMBEDDED_GAME_DATA['requires']
 RETIRED_DISC_SUFFIXES = {'.iso', '.at1pak', '.pak'}
 
+JAPANESE_PACK = ('Japanese.at1pack', 'localization/ja/crystal-help.lang')
 READER_FILES = ('docs/player/README.md', 'docs/player/steam-deck.md', 'docs/build/portable-package.md', 'config/launcher-defaults.ini',
                 'docs/player/native-resource-selection.md', 'config/resource-pack.example.at1pack')
 TEXTURE_LABEL_PRODUCER = 'tools/build_native_labels.py'
@@ -85,7 +89,7 @@ SLICE_TOOLS = ('tools/native_graphics_plan.py', 'tools/native_scene_plan.py', 't
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
                'config/native-resource-profile.json', 'tools/at1_tim2.py', 'tools/at1_lzr.py',
                'tools/native_input_plan.py', 'tools/native_battle_plan.py',
-               'tools/at1_iso_root.py', RPK_TOOL)
+               'tools/at1_iso_root.py', RPK_TOOL, PROGRAM_TOOL)
 def edited_resource_tools(receipt):
     return ('tools/edit_native_resources.py', 'tools/asset_filesystem.py') if isinstance(receipt, dict) and receipt.get('format') == 'at1-native-resources-edited-v1' else ()
 
@@ -174,7 +178,7 @@ NAMED_TEXT_PART = re.compile(r'\{\{|\}\}|\{([a-z]+)\}|[^{}]+')
 SOURCE_SUFFIXES = {'.py', '.cpp', '.hpp', '.h', '.cc', '.c', '.cxx', '.hxx', '.inc', '.inl', '.md', '.txt',
                    '.json', '.toml', '.lock', '.rs', '.ini', '.patch', '.ps1', '.sh', '.cmake', '.glsl', '.vert', '.frag', '.comp', '.ttf', '.svg', '.rgba', '.html'}
 SOURCE_AGENT_DOCS = ('.github/AGENTS.md', 'game-data/AGENTS.md')
-FORBIDDEN_SUFFIXES = {*RETIRED_DISC_SUFFIXES, '.elf', '.rpk', '.evd', '.a', '.o', '.obj', '.exe', '.dll', '.pdb', '.map',
+FORBIDDEN_SUFFIXES = {*RETIRED_DISC_SUFFIXES, *PROGRAM_SUFFIXES, '.elf', '.rpk', '.evd', '.a', '.o', '.obj', '.exe', '.dll', '.pdb', '.map',
                       '.pyc', '.csv', '.tsv', '.xlsx', '.at1ovl', '.at1ru', '.at1text', '.at1ui', '.at1labels', '.at1layout', '.at1res', '.dds', '.zip', '.bin', '.idx', '.ps2'}
 SHA = re.compile(r'[0-9a-f]{64}\Z')
 
@@ -781,11 +785,6 @@ def valid_positive_binding(value):
             and isinstance(value['sha256'], str) and SHA.fullmatch(value['sha256']) is not None)
 
 
-def component_launcher_record(record):
-    return (isinstance(record, dict) and record.get('magic') == COMPONENT_LAUNCHER_MAGIC
-            and record.get('requires') == COMPONENT_BOOT_FILES)
-
-
 LOOSE_PREFIX = 'game-data/assets/loose-resources/'
 # Ordered path, size and content identity of the two retail roots plus indexes
 # and exporter receipt. Independent of ZIP order, compression and host paths.
@@ -808,7 +807,8 @@ def add_component_data(payload: Payload, provenance: dict, root: Path, project: 
     if (type(record.get('schema')) is not int or record['schema'] != 2
             or type(logical) is not int or logical <= 0 or logical % 2048
             or not isinstance(rows, list)
-            or not (3 <= len(rows) <= verifier.MAX_ROWS + 2 + verifier.streams.COUNT + verifier.rpk.COUNT)):
+            or not (3 <= len(rows) <= verifier.MAX_ROWS + 2 + verifier.streams.COUNT + verifier.rpk.COUNT
+                    + len(verifier.program_image.PATHS))):
         fail('invalid game-data producer inventory')
     sources = {}
     for row in rows:
@@ -819,7 +819,7 @@ def add_component_data(payload: Payload, provenance: dict, root: Path, project: 
             fail('invalid game-data payload record')
         sources[row['path']] = {'size': row['size'], 'sha256': row['sha256']}
     if (not {*COMPONENT_BOOT_FILES, 'manifest.json'} <= sources.keys()
-            or sources['boot.elf']['sha256'] != elf_sha256):
+            or 'boot.elf' in sources or record.get('elf_sha256') != elf_sha256):
         fail('game-data boot ELF/runtime source mismatch')
     with contained(root, COMPONENT_LAYOUT).open('rb') as stream:
         if stream.read(9) != b'AT1LAY01\n':
@@ -832,7 +832,7 @@ def add_component_data(payload: Payload, provenance: dict, root: Path, project: 
     provenance['game_data'] = {'format': COMPONENT_FORMAT, 'logical_bytes': logical,
         'files': {'game-data/' + name: row for name, row in sources.items()},
         'producer_sources': {name: binding(contained(project, name))
-                             for name in (*COMPONENT_TOOLS, STREAM_READER, RPK_READER)}}
+                             for name in (*COMPONENT_TOOLS, *COMPONENT_READERS)}}
 
 
 def texture_locale_manifest(data: bytes) -> dict:
@@ -1046,7 +1046,7 @@ def add_shared_files(payload, args, provenance, bound):
             provenance['personalized_ini_keys'] = ['textures']
         else:
             payload.file(args.project, name)
-    for name in SETTINGS_DOCS:
+    for name in (*SETTINGS_DOCS, *JAPANESE_PACK):
         payload.file(args.project, name)
     add_notices(payload, args)
 
@@ -1220,7 +1220,7 @@ def prepare(args, archive=None):
     if args.player and native.get('build_profile') != 'at1-native-pc-v1':
         fail('PLAYER requires the complete native PC build profile')
     if args.player and (native.get('entrypoint') != EMBEDDED_PLAYER_ENTRY
-                     or not component_launcher_record(native.get('entrypoint_game_data'))):
+                     or native.get('entrypoint_game_data') != build_helper().EMBEDDED_GAME_DATA):
         fail('PLAYER requires an embedded Windows startup receipt with component data support')
     bound = verified_source_files(runtime)
     provenance = package_provenance(args, runtime, native, bound)
@@ -1388,12 +1388,11 @@ def verify_texture_labels(archive, manifest, names, required, cmake):
 
 def verify_component_game_data(archive, manifest, record, data_names):
     producers = record.get('producer_sources')
-    readers = (STREAM_READER, RPK_READER)
-    if (not isinstance(producers, dict) or set(producers) != {*COMPONENT_TOOLS, *readers}
+    if (not isinstance(producers, dict) or set(producers) != {*COMPONENT_TOOLS, *COMPONENT_READERS}
             or not all(valid_positive_binding(value) for value in producers.values())):
         fail('component game-data archive producer binding mismatch')
     canonical = manifest['provenance'].get('canonical_native_sources', {})
-    for reader in readers:
+    for reader in COMPONENT_READERS:
         if producers[reader]['sha256'] != canonical.get(reader):
             fail('archive canonical native source binding mismatch: ' + reader)
 
@@ -1415,6 +1414,8 @@ def verify_component_game_data(archive, manifest, record, data_names):
             fail('component game-data archive inventory mismatch: ' + ', '.join(different))
 
     verified = component_verifier().validate_component_payload(file, roster)
+    if verified['elf_sha256'] != manifest['provenance'].get('accepted_elf_sha256'):
+        fail('game-data archive boot ELF/runtime mismatch')
     if verified['logical_bytes'] != record['logical_bytes']:
         fail('component game-data layout identity/geometry mismatch')
     for row in verified['files']:
@@ -1446,6 +1447,12 @@ def read_package_manifest(archive):
         fail('RU battle text is PLAYER-only')
     if kind == 'player' and any(PurePosixPath(name).suffix.casefold() in RETIRED_DISC_SUFFIXES for name in names):
         fail('retired PAK/ISO archive member; import with build_component_data.py')
+    # The component verifier owns every path inside game-data, including
+    # source-named RPK members. Program data cannot travel outside that tree.
+    if kind == 'player' and any(not name.startswith('game-data/') and
+                                (name.endswith('.elf') or PurePosixPath(name).suffix in PROGRAM_SUFFIXES)
+                                for name in folded):
+        fail('unexpected program archive member outside game-data')
     cfg = configparser.ConfigParser(interpolation=None, strict=True)
     try:
         cfg.read_string(archive.read('config/launcher-defaults.ini').decode('utf-8-sig'))
@@ -1483,7 +1490,7 @@ class _ArchiveVerifier:
         self.provenance = self.manifest['provenance']
         self.bound = verified_source_files(self.provenance['runtime_source'])
         self.startup_sources = self.provenance.get('project_build_inputs', {}).get('launcher_sources', {})
-        self.required = {*READER_FILES, *SETTINGS_DOCS, 'NOTICES.md', 'licenses/runtime/LICENSE'}
+        self.required = {*READER_FILES, *SETTINGS_DOCS, *JAPANESE_PACK, 'NOTICES.md', 'licenses/runtime/LICENSE'}
 
     def verify(self):
         self.verify_runtime()
@@ -1527,6 +1534,7 @@ class _ArchiveVerifier:
                     or not valid_positive_binding(self.provenance['producer_receipts']['runtime'])
                     or self.provenance.get('accepted_elf_sha256') != RESOURCE_ELF_SHA
                     or not isinstance(self.startup_sources, dict) or not EMBEDDED_ENTRY_SOURCES <= set(self.startup_sources)
+                    or self.startup_sources[PROGRAM_READER] != self.provenance.get('canonical_native_sources', {}).get(PROGRAM_READER)
                     or any(not isinstance(sha, str) or not SHA.fullmatch(sha) for sha in self.startup_sources.values())
                     or any(self.startup_sources.get('upstream/runtime/' + name) != self.bound.get(name)
                            for name in (ASSET_INPUT, 'core/runtime/src/render/gpu/at1_dds.hpp', 'core/runtime/src/render/gpu/at1_dds_file.hpp'))
@@ -1557,15 +1565,13 @@ class _ArchiveVerifier:
                     or set(game_record) != {'format', 'logical_bytes', 'files', 'producer_sources'}
                     or type(game_record.get('logical_bytes')) is not int
                     or not 0 < game_record['logical_bytes'] <= COMPONENT_MAX_LOGICAL or game_record['logical_bytes'] % 2048
-                    or 'game-data/boot.elf' not in data_names
+                    or not all('game-data/' + path in data_names for path in COMPONENT_BOOT_FILES)
                     or not isinstance(game_record.get('files'), dict) or set(game_record['files']) != data_names):
                 fail('game-data archive inventory mismatch')
             for name in data_names:
                 if (not valid_positive_binding(game_record['files'][name])
                         or game_record['files'][name] != self.files[name]):
                     fail('game-data archive source binding mismatch: ' + name)
-            if game_record['files']['game-data/boot.elf']['sha256'] != self.provenance.get('accepted_elf_sha256'):
-                fail('game-data archive boot ELF/runtime mismatch')
             verify_component_game_data(self.archive, self.manifest, game_record, data_names)
         return data_names
 
@@ -1713,7 +1719,7 @@ class _ArchiveVerifier:
     def verify_source(self):
         self.required |= {'SOURCE-BUILD.md', 'tools/package_port.py', 'upstream/runtime/CMakeLists.txt', *SOURCE_AGENT_DOCS}
         self.required.update(('tools/native_sources.py', 'tools/windows_toolchain.py'))
-        authored_catalogs = {PC_SETTINGS_TEXT_SAMPLE, *CAMPAIGN_TARGETS}
+        authored_catalogs = {PC_SETTINGS_TEXT_SAMPLE, *CAMPAIGN_TARGETS, *JAPANESE_PACK}
         authored_catalogs.update(n for n in build_helper().texture_label_tools() if n.startswith('localization/'))
         campaign = campaign_source_files(self.names.__contains__, self.archive.read)
         self.required.update(campaign)

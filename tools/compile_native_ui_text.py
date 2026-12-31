@@ -37,7 +37,9 @@ WIRE_SPACE = VIRTUAL_ASCII[' '].decode('cp932')
 # glyph ends the run; ## is the original zero-width explicit terminator.
 PROTECTED = re.compile(r'#[01][\x20-\x22\x24-\x7e]*|##|CR|IM[0-9A-Fa-f]{2}|SP[0-9A-Fa-f]{2}|%[sd]')
 VIOLA_WORKBOOK_BASE_SHA256 = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
-RECIPE_TEMPLATES = {0x960a50: 1, 0x960a78: 1, 0x960af8: 3, 0x960b38: 4,
+RECIPE_TEMPLATES = {0x9604e0: 1, 0x9605e8: 1, 0x960700: 1, 0x960810: 1,
+                    0x9605b0: 2, 0x9606c8: 2, 0x9607d0: 2, 0x960900: 2,
+                    0x960a50: 1, 0x960a78: 1, 0x960af8: 3, 0x960b38: 4,
                     0x960b88: 4, 0x960bd8: 1, 0x960ee8: 1, 0x960ef8: 1, 0x960f18: 1}
 PICKUP_TEMPLATES = {0x90c260: 1, 0x90c278: 1, 0x90c2b0: 2, 0x90c2d0: 1,
                      0x9115d8: 2, 0x93d700: 1}
@@ -202,7 +204,7 @@ def add_viola_caption(elf: bytes, base: bytes):
         'records': [{'id': f'SLPS_256.04:ui/cstr/{offset:08x}',
                      'offset_hex': f'0x{offset:08x}',
                      'source_hex': (ja.encode('cp932') + b'\0').hex(),
-                     'ja': ja, 'ru': 'Рейватель'}],
+                     'ja': ja, 'ru': 'Рейватейль'}],
     })
     count, = struct.unpack_from('<I', base, 40)
     out = base[:40] + struct.pack('<I', count + 1) + base[44:] + added[44:]

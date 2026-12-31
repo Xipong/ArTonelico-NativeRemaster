@@ -444,7 +444,7 @@ def main(argv=None) -> int:
         if name == "import":
             command.add_argument("--workbook", type=Path, required=True)
     command = sub.add_parser("export-installed", help="Export the full event workbook from a native PLAYER install (Linux/WSL)")
-    command.add_argument("--game-data", type=Path, required=True, help="Native game-data with boot.elf and assets/rpk")
+    command.add_argument("--game-data", type=Path, required=True, help="Native game-data with split program data and assets/rpk")
     command.add_argument("--catalog-out", type=Path, required=True, help="New source catalog JSON required for later import")
     command.add_argument("--out", type=Path, required=True, help="New translation workbook XLSX")
     args = parser.parse_args(argv)

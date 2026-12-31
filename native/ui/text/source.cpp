@@ -3,12 +3,15 @@
 #include "../../at1_retail_elf.hpp"
 #include "../../at1_story_controls.hpp"
 #include "../../at1_text_heap.hpp"
+#include "../../at1_utf8.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <bit>
+#include <charconv>
 #include <cstdlib>
 #include <cstdio>
 #include <fstream>
+#include <sstream>
 #include <stdexcept>
 
 namespace ps2::at1_ui_text::detail {
@@ -101,7 +104,8 @@ bool ensure_published(Cpu &c,std::uint32_t pc) {
 }
 
 // Save/Load share one two-field row in each of the retail carousel lists.
-// This is card-local geometry, before the original perspective/fog transform.
+// Measure in card-local coordinates: the selected slot is drawn flat by
+// 119060 while its neighbours go through the perspective/fog transform.
 namespace {
 constexpr unsigned save_call=0x12d638, save_glyph_call=0x12c320;
 constexpr unsigned descriptor_size=48, time_source=0x94d2d8, area_table=0x844418, area_count=770;
@@ -204,6 +208,10 @@ const SaveFit &fit_save_field(unsigned source,unsigned glyphs,unsigned cell,unsi
     return fit;
 }
 }
+unsigned selected_save_width(unsigned widget) {
+    return save_field(widget).width;
+}
+
 void save_slot_text(Cpu &c) {
     if(c.r[28].w[0]!=0xa7ea70 || (state.configured&&state.mode!=at1_text::Mode::present))return;
     const auto widget=c.r[18].w[0],source=c.r[5].w[0];
@@ -269,6 +277,83 @@ void save_slot_glyph(Cpu &c) {
 
 namespace ps2::at1_ui_text {
 using namespace detail;
+
+std::vector<CrystalHelp> load_crystal_help(const std::filesystem::path &path,const RetailElf &retail) {
+    if(path.empty())return {};
+    const auto elf=retail.bytes();
+    require(!elf.empty(),"crystal help requires the retail ELF");
+    const auto bytes=read(path,64*1024);
+    std::istringstream input(std::string(bytes.begin(),bytes.end()));
+    std::string line;
+    const auto next=[&] {
+        if(!std::getline(input,line))return false;
+        if(!line.empty() && line.back()=='\r')line.pop_back();
+        return true;
+    };
+    require(next() && line=="AT1-CRYSTAL-HELP 1","crystal help header");
+    std::vector<CrystalHelp> result;
+    const auto database=db::retail::from_image(elf);
+    std::bitset<db::crystals.count> seen;
+    while(next()) {
+        unsigned index{};
+        const auto end_text=line.data()+line.size();
+        const auto [separator,ec]=std::from_chars(line.data(),end_text,index);
+        require(ec==std::errc{} && separator!=end_text && *separator==' ' &&
+                index<db::crystals.count && !seen.test(index),"crystal help row or duplicate ID");
+        const std::string_view text(separator+1,end_text);
+        seen.set(index);
+        std::u32string decoded;
+        require(at1::utf8::decode(text,23,decoded)==at1::utf8::Error::none,"crystal help UTF-8/length");
+        Bytes target;
+        unsigned lines=1,cells=0;
+        for(auto scalar:decoded) {
+            if(scalar==U'|') {
+                require(cells!=0,"empty crystal help line");
+                target.insert(target.end(),{'C','R'});++lines;cells=0;continue;
+            }
+            // Reverse the same retail FontList map the native painter uses.
+            const auto glyph=std::ranges::find(system_labels.pairs,scalar,&MenuCodepoint::scalar);
+            require(glyph!=system_labels.pairs.end(),"crystal help glyph absent from FontList");
+            target.push_back(std::uint8_t(glyph->pair>>8));target.push_back(std::uint8_t(glyph->pair));
+            if(cells==7){++lines;cells=0;}
+            ++cells;
+        }
+        require(cells && lines<=3,"crystal help card overflow");
+        target.push_back(0);
+        const auto source=db::crystals.row(database,index).value().description();
+        // Some unrelated crystals share one description. A per-ID edit must
+        // not silently change the other card through that pointer.
+        for(unsigned i=0;i<db::crystals.count;++i)
+            require(i==index || db::crystals.row(database,i).value().description()!=source,
+                    "shared crystal help slot");
+        const auto slot=database.text(source);
+        require(target.size()<=slot.size(),"crystal help exceeds original slot");
+        // Retain the full tail so both directions compare the entire slot.
+        target.insert(target.end(),slot.begin()+target.size(),slot.end());
+        result.push_back({index,std::move(target)});
+    }
+    require(!result.empty(),"empty crystal help catalog");
+    return result;
+}
+
+void present_crystal_help(std::span<const CrystalHelp> help,std::span<const std::uint8_t> elf,bool present) {
+    if(elf.size()!=RetailElf::file_size || (state.configured && state.mode!=at1_text::Mode::present))return;
+    const auto database=db::retail::from_image(elf);
+    for(const auto &[index,replacement]:help) {
+        const auto row=db::crystals.row(database,index);
+        const auto live=db::crystals.row(live_database(),index);
+        if(!row || !live || !live->fields.unchanged(row->fields))continue;
+        const auto description=row->description();
+        const auto original=database.text(description);
+        if(original.empty() || original.size()!=replacement.size())continue;
+        const auto source=db::retail::source(description);
+        if(indexed_row(state.static_sources,source)!=state.targets.size())continue;
+        const std::span<const std::uint8_t> localized=replacement;
+        if(!equal(source,present?original:localized))continue;
+        const auto text=present?localized:original;
+        copy_to_ram(source,text.data(),text.size());
+    }
+}
 
 // Disjoint half-open spans including the terminator. Only the predecessor
 // and successor can overlap, even when the new span contains a whole row.

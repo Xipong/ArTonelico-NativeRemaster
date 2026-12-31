@@ -24,7 +24,7 @@ CANONICAL_UI = PROJECT / 'localization/ru-opening/basic-ui.at1ui'
 CANONICAL_STORY = PROJECT / 'localization/ru-opening/opening.at1ru'
 EXPECTED_STORY = '7a79bf62c92ad0671e7d0be70da471f2635e815420635f55d8c00a49b0c32c0a'
 EXPECTED_WORKBOOK_UI = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
-EXPECTED_UI = '0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c'
+EXPECTED_UI = '06bff585a53811804ddf48f031dafc9a9d25f8195d5a5631a9e15de93c2590a6'
 SYSTEM_UI_EDITS = PROJECT/'config/ru-system-ui-edits.json'
 FONT = PROJECT / 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf'
 sys.path.insert(0, str(PROJECT / 'tools'))
@@ -107,12 +107,21 @@ class NativeOpeningPayloadTests(unittest.TestCase):
         exe.chmod(0o700)
         native = subprocess.run(list(map(str, [exe, 'campaign-pool', winpath(story_path), winpath(ui_path),
                                 winpath(source/'SLPS_256.04'), winpath(source/'RPK.BIN'), winpath(FONT),
-                                counts[False], counts[True], rows, templates])),
+                                counts[False], counts[True], rows, templates, winpath(PROJECT/'Japanese.at1pack')])), cwd=out,
                                 capture_output=True, text=True, encoding='utf-8', errors='replace',
                                 timeout=600, env=env)
         (out/'native-result.txt').write_text(native.stdout + native.stderr, encoding='utf-8')
         self.assertEqual(native.returncode, 0, native.stdout + native.stderr)
         cases = [json.loads(line) for line in native.stdout.splitlines() if line.startswith('{')]
+        stock = {case['index']: bytes.fromhex(case['hex']).decode('cp932')
+                 for case in cases if case['case'] == 'japanese_crystal'}
+        self.assertEqual(stock, {319: '【赤魔法用】CR赤魔法のＧＤを３０下げる。',
+                                 339: '【青魔法用】CR青魔法の効果を２００％増加。'})
+        pairs = ui.font_pairs(elf)
+        for text in stock.values():
+            # The stock detail card has seven full-width cells per row, three rows.
+            self.assertLessEqual(sum((len(line)+6)//7 for line in text.split('CR')), 3)
+            self.assertTrue(all(c.encode('cp932') in pairs for c in text.replace('CR', '')))
         pools = [case for case in cases if case['case'] == 'campaign_shared_pool']
         self.assertEqual(len(pools), 1)
         pool = pools[0]
@@ -212,7 +221,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
             self.assertEqual((ui_report['count'], ui_report['direct_candidates'], ui_report['deferred_templates']), (264, 263, 1))
             ui_bytes, edits_report = ui.edit_package(elf, ui_bytes, story.load_json(SYSTEM_UI_EDITS))
             self.assertEqual(edits_report['changed_ids'], ['SLPS_256.04:ui/cstr/00937970'])
-            self.assertEqual(CANONICAL_UI.stat().st_size, 18428)
+            self.assertEqual(CANONICAL_UI.stat().st_size, 18430)
             self.assertEqual(digest(CANONICAL_UI), EXPECTED_UI)
             self.assertEqual(ui_bytes, CANONICAL_UI.read_bytes())
             receipt['story'] = {'size': len(payload), 'sha256': EXPECTED_STORY, 'version': 4,

@@ -157,6 +157,7 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
             select_scanout(h,request.through);
         unsigned delivered=1;
         bool presented = false;
+        bool profile_end = false;
         auto delivery=Delivery::delivered;
         auto source_progress=gpu::SourceProgress::complete;
         hitch::Clock::time_point step_start{};
@@ -235,7 +236,7 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
         case queue::kProfileBoundary: {
             const auto &marker=queue::render().front_operand<ProfileBoundary>();
             measure_boundary(marker);
-            if(marker.frame!=marker.first)profile_completed.fetch_add(1,std::memory_order_release);
+            profile_end=marker.frame!=marker.first;
             break;
         }
         case queue::kNativeDialogue:
@@ -313,6 +314,12 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
         if (delivery==Delivery::waiting) return Rendered::waiting_gpu;
         if (delivery==Delivery::partial) return Rendered::busy;
         for(unsigned i=0;i<delivered;++i)queue::render().pop();
+        if (profile_end) {
+            // Let the owner stop exactly here, without expiring the recording
+            // budget for preceding work. Live and capture turns can resume now.
+            profile_completed.fetch_add(1,std::memory_order_release);
+            return Rendered::busy;
+        }
     }
     return Rendered::idle;
 }

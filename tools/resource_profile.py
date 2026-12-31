@@ -35,7 +35,7 @@ BUILD_INPUTS = (
     'tools/native_input_plan.py', 'tools/native_plan.py', 'tools/native_resource_plan.py',
     PROFILE_FILE,
 )
-DISC_INPUTS = ('tools/at1_iso_root.py', 'tools/install_rpk_assets.py', 'tools/asset_filesystem.py')
+DISC_INPUTS = ('tools/at1_iso_root.py', 'tools/program_image.py', 'tools/install_rpk_assets.py', 'tools/asset_filesystem.py')
 
 
 EDIT_INPUTS = ('tools/edit_native_resources.py',)

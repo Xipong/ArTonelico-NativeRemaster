@@ -193,9 +193,14 @@ constexpr unsigned system_control_pages = system_control_actions.size() / system
 static_assert(system_control_pages * system_control_rows == system_control_actions.size());
 
 bool russian_text_active() {
-    // A resource manifest can choose its text package independently of the
-    // saved language preference and of edits waiting for the next launch.
-    static const bool selected = !ps2::os::env("PS2_AT1_TEXT_PACKAGE").empty();
+    // The launcher selects the PC locale independently of game text. Only
+    // direct runtime launches without a language handoff infer it from text.
+    static const bool selected = [] {
+        const auto language = at1_player_settings::language(ps2::os::env("PS2_PLAYER_LANGUAGE"));
+        if (language == at1_player_settings::Language::unspecified)
+            return !ps2::os::env("PS2_AT1_TEXT_PACKAGE").empty();
+        return language == at1_player_settings::Language::russian_opening;
+    }();
     return selected;
 }
 

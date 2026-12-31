@@ -38,6 +38,10 @@ CAPTION_ROLES = {
     'formation': (8, 12, True),
     'shop-category': (6, 8, True),
     'shop-page': (5, 4, True),
+    'song-page': (5, 4, True),
+    'song-level': (4, 6, True),
+    'song-total': (4, 6, True),
+    'battle-total': (4, 6, True),
 }
 # These source sheets contain captions now produced by native owners. Match
 # the source member so all storage-format variants disappear from delivery.
@@ -109,6 +113,13 @@ def profile(path=PROFILE):
         raise ValueError('native caption resident ink must be a boolean')
     for row in p['labels']:
         sibling_anchor(row)
+        top = row.get('preserve_top', 0)
+        if 'preserve_top' in row:
+            width, height = row['size']
+            integer(top, 1, height-1, 'preserved rows')
+            u, v = row['uv'][:2]
+            if not row.get('resident_ink') or row['rect'] != [u, v+top, width, height-top]:
+                raise ValueError('native System caption band drift')
     return p, sha(raw)
 
 def sibling_anchor(source):
@@ -161,10 +172,11 @@ def binding_header(elf, p, digest):
         paint = s.get('paint', 'menu').replace('-', '_')
         resident_ink = 'true' if s.get('resident_ink', False) else 'false'
         anchor = sibling_anchor(s)
-        native_anchor = '' if not anchor else (
+        native_anchor = ',{}' if not anchor else (
             f',{{ps2::at1_texture_labels::SiblingOwner::{anchor[0]},{anchor[1]},{anchor[2]}}}')
         lines.append('{' + f"0x{s['sprite']}u," + initializer(bytes.fromhex(s['sprite_bytes'])) +
-                     f',ps2::at1_texture_labels::CaptionStyle::{paint},{resident_ink}' + native_anchor + '},')
+                     f',ps2::at1_texture_labels::CaptionStyle::{paint},{resident_ink}' + native_anchor +
+                     f",{s.get('preserve_top', 0)}" + '},')
     lines += ['};', 'inline constexpr ps2::at1_texture_labels::Binding at1_texture_label_binding{' + f"0x{p['global_pointer']}u," + initializer(bytes.fromhex(p['elf_sha256'])) + ',' + initializer(bytes.fromhex(digest)) + ',at1_label_sources,at1_label_guards,' + ('true' if p.get('shared_title_layout',{}).get('id') == 1 else 'false') + '};', '}', 'using ps2::label_binding::at1_texture_label_binding;']
     return '\n'.join(lines) + '\n'
 
@@ -238,6 +250,9 @@ def caption_fields(region, source, asset):
     if adjacent and (not anchor or align != 'right'):
         raise ValueError('before-sibling requires a bound sibling and right alignment')
     width, height = (154, 32) if shared else ((anchor[1], source['size'][1]) if adjacent else source['size'])
+    if 'preserve_top' in source:
+        if layout != 'original': raise ValueError('System caption band requires original layout')
+        height -= source['preserve_top']
     if source.get('paint') == 'system-option' and not shared:
         # Six staggered System rows have the same space before the selector,
         # regardless of the Japanese text's width on the source atlas.
@@ -333,7 +348,8 @@ def compile_labels(recipes_path, source_dir, elf_path, rpk_path, output, binding
             raise ValueError(f'{row["sprite"]} {text!r} exceeds its caption box at the authored minimum')
         row.update(native_preset=PRESET, native_layout=('original', 'shared-title-left', 'before-sibling')[layout],
             admitted_extent=[width, height], fit=chosen, minimum_attempt=attempts[-1],
-            layout_policy=('System caption column' if row['paint'] == 'system-option' else 'original sprite bounds',
+            layout_policy=('System caption column' if row['paint'] == 'system-option' else
+                           'System caption band below original artwork' if height != row['admitted_extent'][1] else 'original sprite bounds',
                            'exact parent/caller guarded shared title only',
                            'authored width before the authenticated sibling')[layout],
             runtime_outcome='eligible (draw guards still required)')

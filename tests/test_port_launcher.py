@@ -3,14 +3,13 @@
 agent-storage run --task at-launcher-tests --keep out/launcher-tests.json -- \
   agent-python -B tests/test_port_launcher.py [--player <private EXE>] [--real-game-data <own component directory>]
 The test-only build pins a generated ELF hash at compile time. Production has no
-runtime source-check override and must reject the same synthetic boot.elf.
+runtime source-check override and must reject the same synthetic program image.
 Run the full suite from WSL Python (Windows child processes, POSIX fixture links).
 Use --case for an exact case without disabling any assertions in it.
 """
 from __future__ import annotations
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -23,9 +22,10 @@ from types import SimpleNamespace
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('windows_toolchain', PROJECT / 'tools/windows_toolchain.py')
-builder = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(builder)
+sys.path.insert(0, str(PROJECT / 'tools'))
+import program_image
+import windows_toolchain as builder
+
 ELF = bytearray(b'\0' * 512)
 ELF[:7] = b'\x7fELF\x01\x01\x01'
 struct.pack_into('<HH', ELF, 16, 2, 8)
@@ -38,9 +38,11 @@ RESULTS = []
 LAYOUT = b'AT1LAY01\nsynthetic index; not admitted by the game runtime\n'
 
 
-def make_bundle(path):
+def make_bundle(path, elf=ELF):
     path.mkdir()
-    (path / 'boot.elf').write_bytes(ELF)
+    for name, blob in program_image.split(bytes(elf)).items():
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_bytes(blob)
     (path / 'disc.at1layout').write_bytes(LAYOUT)
     return path
 
@@ -62,6 +64,7 @@ def native_json(exe, *args, env=None, cwd=None):
 
 
 SOURCE_BINDINGS = ('upstream/runtime/core/runtime/include/ps2/scripted_input.hpp',
+                   'native/at1_program_image.hpp', 'tools/program_image.py',
                    'native/port_launcher.cpp', 'upstream/runtime/core/runtime/include/at1_sha256.hpp', 'native/at1_player_settings.hpp',
                    'upstream/runtime/core/runtime/src/render/at1_asset_input.hpp',
                    'upstream/runtime/core/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/core/runtime/src/render/gpu/at1_dds_file.hpp',
@@ -412,6 +415,9 @@ class LauncherTests(LauncherFixture):
     def test_explicit_component_directory_reaches_child(self):
         bundle = make_bundle(self.fixture / 'explicit 日本 данные')
         payload = self.accepted('--dry-run', '--game-data', bundle.name)
+        self.assertEqual(payload['program_image'], builder.winpath(bundle / program_image.MEMORY))
+        self.assertEqual(payload['elf_sha256'], SYNTHETIC_HASH)
+        self.assertNotIn('boot_elf', payload)
         self.assertEqual(payload['argv'][1], builder.winpath(bundle))
         data = self.root / 'component-user'
         self.assertFalse(data.exists())
@@ -421,19 +427,22 @@ class LauncherTests(LauncherFixture):
 
     def test_incomplete_or_malformed_explicit_component_directory_never_falls_back(self):
         bundle = make_bundle(self.root / 'invalid components')
-        elf, layout = bundle / 'boot.elf', bundle / 'disc.at1layout'
-        # A PAK next to an absent or bad layout is never tried, even with a
-        # valid packaged bundle available at the default path.
+        image, layout = bundle / program_image.MEMORY, bundle / 'disc.at1layout'
+        # Neither the old files nor the valid default bundle may rescue a bad selection.
+        (bundle / 'boot.elf').write_bytes(ELF)
         pak = bundle / 'disc.at1pak'
         pak.write_bytes(b'AT1PAK01retired fixture')
         data = self.root / 'must-not-create-bad-components'
+        def wrapped(raw):
+            return struct.pack('<8sII', b'AT1MEM01', len(raw), 0) + raw
         for member, contents, fragment in [(layout, None, 'disc.at1layout required'),
                                             (layout, pak.read_bytes(), 'AT1LAY01'),
                                             (layout, b'AT1LAY01x\n', 'AT1LAY01'),
-                                            (elf, None, 'boot.elf and disc.at1layout'),
-                                            (elf, b'not an ELF', 'size outside'),
-                                            (elf, b'x' * len(ELF), 'ELF32'),
-                                            (elf, ELF[:-1] + b'x', 'source-mismatch')]:
+                                            (image, None, 'system/memory.at1data and disc.at1layout'),
+                                            (image, ELF, 'invalid native program image'),
+                                            (image, wrapped(b'not an ELF'), 'size outside'),
+                                            (image, wrapped(b'x' * len(ELF)), 'ELF32'),
+                                            (image, wrapped(ELF[:-1] + b'x'), 'source-mismatch')]:
             with self.subTest(member=member.name, fragment=fragment):
                 before = member.read_bytes()
                 try:
@@ -478,6 +487,7 @@ class LauncherTests(LauncherFixture):
         payload = self.accepted('--dry-run', '--config', builder.winpath(config))
         self.assertEqual(payload['user_data'], builder.winpath(selected))
         e = payload['environment']
+        self.assertEqual(e['PS2_FULLSCREEN'], '1')
         self.assertEqual([e[k] for k in ('PS2_WINDOW_WIDTH','PS2_WINDOW_HEIGHT','PS2_RENDER_PERCENT','PS2_PRESENT_FPS','PS2_CURSOR_SCALE','PS2_NO_LIMIT')], ['1600','1000','150','165','200','1'])
         payload = self.accepted('--dry-run', '--config', builder.winpath(config), '--profile', 'desktop-fhd', '--fps-limit', '30', '--cursor-scale', 'auto')
         self.assertEqual((payload['environment']['PS2_WINDOW_WIDTH'], payload['environment']['PS2_PRESENT_FPS']), ('1920', '30'))
@@ -506,16 +516,18 @@ class LauncherTests(LauncherFixture):
         self.assertFalse((bundle / 'new-player').exists())
 
     def test_readonly_packaged_component_validation_no_writes(self):
-        elf, layout = self.bundle / 'boot.elf', self.bundle / 'disc.at1layout'
-        before = {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in (elf, layout)}
+        image, layout = self.bundle / program_image.MEMORY, self.bundle / 'disc.at1layout'
+        before = {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in (image, layout)}
         payload = self.accepted('--validate')
         self.assertEqual(payload['source_kind'], 'game-data')
         self.assertEqual(payload['elf_sha256'], SYNTHETIC_HASH)
         self.assertEqual(payload['boot2'], 'SLPS_256.04')
-        self.assertEqual(payload['boot_elf'], builder.winpath(elf))
+        self.assertEqual(payload['program_image'], builder.winpath(image))
+        self.assertNotIn('boot_elf', payload)
         self.assertEqual(payload['disc_layout'], builder.winpath(layout))
         self.assertEqual(payload['elf_bytes'], len(ELF))
-        self.assertEqual(payload['bytes_read'], len(ELF))
+        self.assertEqual(payload['bytes_read'], image.stat().st_size)
+        self.assertFalse((self.bundle / 'boot.elf').exists())
         self.assertNotIn('iso', payload)
         self.assertNotIn('iso_bytes', payload)
         self.assertFalse(payload['launched'])
@@ -523,19 +535,37 @@ class LauncherTests(LauncherFixture):
         self.assertEqual({p: (p.stat().st_mtime_ns, p.read_bytes()) for p in before}, before)
 
     def test_component_source_refuses_reparse_paths(self):
-        for name in ('boot.elf', 'disc.at1layout', 'directory'):
+        for name in (program_image.MEMORY, 'disc.at1layout', 'directory'):
             with self.subTest(name=name):
-                outside = make_bundle(self.root / ('real-' + name))
+                outside = make_bundle(self.root / ('real-' + Path(name).name))
                 if name == 'directory':
                     data = self.root / 'linked-source'
                     os.symlink(outside, data, target_is_directory=True)
                 else:
-                    data = make_bundle(self.root / ('linked-' + name))
+                    data = make_bundle(self.root / ('linked-' + Path(name).name))
                     (data / name).unlink()
                     os.symlink(outside / name, data / name)
                 path = builder.winpath(data.parent) + '\\' + data.name
                 for mode in ('--validate', '--dry-run'):
                     self.rejected(mode, '--game-data', path, error='symlinks/junctions', check_launch=True)
+                self.assertFalse((self.fixture / 'user-data').exists())
+
+    def test_program_rejects_redirected_memory_and_bank_directories(self):
+        # A retail-sized synthetic image exercises reads beyond the primary file.
+        # Even an otherwise well-formed bank must not traverse an indirect path.
+        for name in ('system', 'database'):
+            with self.subTest(name=name):
+                bundle = make_bundle(self.root / ('redirected-' + name), bytes(9_974_324))
+                link = bundle / name
+                target = link.rename(self.root / ('external-' + name))
+                if os.name == 'nt':
+                    import _winapi
+                    _winapi.CreateJunction(str(target), str(link))
+                else:
+                    os.symlink(target, link, target_is_directory=True)
+                for mode in ('--validate', '--dry-run'):
+                    self.rejected(mode, '--game-data', builder.winpath(bundle),
+                                  error='symlinks/junctions', check_launch=True)
                 self.assertFalse((self.fixture / 'user-data').exists())
 
     def test_native_default_routes_source_bound_options_without_gs(self):
@@ -653,6 +683,8 @@ class LauncherTests(LauncherFixture):
         result = run([self.production, '--help'], env=self.winenv)
         self.assertEqual(result.returncode, 0)
         self.assertIn('--no-hd', result.stdout)
+        self.assertIn(program_image.MEMORY, result.stdout)
+        self.assertNotIn('boot.elf', result.stdout)
         self.assertNotIn('HD replacement packs require pcsx2', result.stdout)
 
     def test_no_limit_is_explicit_per_run_and_reaches_native_child(self):
@@ -822,6 +854,28 @@ class LauncherTests(LauncherFixture):
         manifest.write_text(header + 'music "music.txt"\n', encoding='utf-8')
         self.rejected('--dry-run', '--resource-pack', builder.winpath(manifest),
                       '--user-data', builder.winpath(pack), error='overlap')
+
+    def test_manifest_keeps_pc_language_independent_of_game_text(self):
+        manifest = self.fixture / 'menu-language.at1pack'
+        data = self.root / 'menu-language-user'
+        data.mkdir()
+        prefs = data / 'player-settings.ini'
+        prefs.write_text('[launcher]\nlanguage=ru-opening\n', encoding='utf-8')
+        args = ('--dry-run', '--resource-pack', builder.winpath(manifest), '--user-data', builder.winpath(data))
+        backup = self.ru_ui.with_suffix('.saved')
+        self.ru_ui.rename(backup)
+        try:
+            # No bundled translation is needed when language only controls the PC menu.
+            for choice, package in [('original', ''), (f'"{self.text_package.name}"', builder.winpath(self.text_package))]:
+                manifest.write_text(f'AT1_RESOURCE_SOURCES_V1\ntext {choice}\n', encoding='utf-8')
+                for override, language in [((), 'ru-opening'), (('--language', 'japanese'), 'japanese')]:
+                    with self.subTest(choice=choice, language=language):
+                        env = self.accepted(*args, *override)['environment']
+                        self.assert_environment(env, PS2_PLAYER_LANGUAGE=language, PS2_PLAYER_RU_AVAILABLE='1',
+                                                PS2_AT1_TEXT_PACKAGE=package, PS2_AT1_UI_PACKAGE='')
+            self.assertEqual(prefs.read_text(encoding='utf-8'), '[launcher]\nlanguage=ru-opening\n')
+        finally:
+            backup.rename(self.ru_ui)
 
     def test_explicit_music_pack_resolves_from_player_and_rejects_missing_files(self):
         directory = self.fixture / 'музыка CLI'
@@ -1065,7 +1119,7 @@ class LauncherTests(LauncherFixture):
         config = self.root / 'external RU настройки.ini'
         config.write_text('[launcher]\nlanguage=ru-opening\n', encoding='utf-8')
         data = self.root / 'ru-pure-not-created'
-        before = {p: p.read_bytes() for p in [self.bundle / 'boot.elf', self.bundle / 'disc.at1layout', self.ru_story, self.ru_ui]}
+        before = {p: p.read_bytes() for p in [self.bundle / program_image.MEMORY, self.bundle / 'disc.at1layout', self.ru_story, self.ru_ui]}
         for args in [('--language', 'ru-opening'), ('--config', builder.winpath(config)),
                      ('--language', 'ru-opening', '--text-package', builder.winpath(self.ru_story),
                       '--ui-text-package', self.ru_ui.relative_to(self.fixture).as_posix(),
@@ -1493,32 +1547,39 @@ class LauncherTests(LauncherFixture):
         if real_game_data is None:
             self.skipTest('--real-game-data not supplied')
         source = real_game_data.resolve(strict=True)
-        paths = [source / 'boot.elf', source / 'disc.at1layout']
+        components = [source / name for name in program_image.PATHS]
+        paths = [*components, source / 'disc.at1layout']
         def stat():
             return [(s.st_size, s.st_mtime_ns, s.st_mode) for s in (p.stat() for p in paths)]
         before = stat()
         payload = self.accepted('--validate', '--game-data', builder.winpath(source), production=True)
         self.assertEqual(stat(), before)
         self.assertEqual(payload['elf_sha256'], EXPECTED_ELF)
-        self.assertEqual(payload['bytes_read'], paths[0].stat().st_size)
+        self.assertEqual(payload['elf_bytes'], 9_974_324)
+        self.assertEqual(payload['program_image'], builder.winpath(source / program_image.MEMORY))
+        self.assertEqual(payload['bytes_read'], sum(path.stat().st_size for path in components))
         self.assertFalse(payload['launched'])
         RESULTS.append({'real_component_data_readonly': {'result': payload, 'size_mtime_mode_unchanged': True}})
 
-        # Same accepted header and size, changed final byte (>9 MiB from the
-        # prefix). The production launcher must hash through the last chunk.
+        # Keep the header and sizes unchanged. Hash the entire reconstruction,
+        # including the final byte of memory and the true SLPS tail in disc metadata.
         tampered = self.root / 'boot-tail-changed'
-        tampered.mkdir()
-        shutil.copyfile(paths[0], tampered / 'boot.elf')
-        shutil.copyfile(paths[1], tampered / 'disc.at1layout')
-        with (tampered / 'boot.elf').open('r+b') as boot:
-            boot.seek(-1, os.SEEK_END)
-            last = boot.read(1)
-            boot.seek(-1, os.SEEK_END)
-            boot.write(bytes([last[0] ^ 1]))
+        for path in paths:
+            target = tampered / path.relative_to(source)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
         out = self.root / 'boot-tail-no-writes'
-        self.rejected('--dry-run', '--game-data', builder.winpath(tampered),
-                      '--user-data', builder.winpath(out), production=True, error='source-mismatch')
-        self.assertFalse(out.exists())
+        for name in (program_image.MEMORY, 'system/disc.at1meta'):
+            with self.subTest(name=name):
+                with (tampered / name).open('r+b') as part:
+                    part.seek(-1, os.SEEK_END)
+                    last = part.read(1)
+                    part.seek(-1, os.SEEK_END)
+                    part.write(bytes([last[0] ^ 1]))
+                self.rejected('--dry-run', '--game-data', builder.winpath(tampered),
+                              '--user-data', builder.winpath(out), production=True, error='source-mismatch')
+                self.assertFalse(out.exists())
+                shutil.copyfile(source / name, tampered / name)
 
 
 if __name__ == '__main__':

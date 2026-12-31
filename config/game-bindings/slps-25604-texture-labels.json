@@ -308,6 +308,32 @@
       "decoded_sha256": "e5a36ee84115084bc5813497d64881627bb11b91db50d29f513e2091589f5ba3",
       "registry": "0040f338",
       "registry_bytes": "2700000001636300a8b99400"
+    },
+    {
+      "id": "r2406-m2",
+      "root_ordinal": 2406,
+      "member_ordinal": 2,
+      "root_name": "fpack/config.fp",
+      "member_name": "res/TIM/config/AT_DOLBY.tm2.lzr",
+      "offset": 1266841600,
+      "size": 5065,
+      "extent_sha256": "3866862a37a156be3b80340db4d75926f2795a3b057979bffa0b114786ea5a2d",
+      "decoded_sha256": "93841c392ae1263494a3c1c84d90b150592535c026f9ca9a4573da2f6520eee2",
+      "registry": "0040f680",
+      "registry_bytes": "6d00000001636300b0c29400"
+    },
+    {
+      "id": "r2553-m6",
+      "root_ordinal": 2553,
+      "member_ordinal": 6,
+      "root_name": "fpack/shop.fp",
+      "member_name": "res/TIM/shop/CARD_MAGIC.tm2.lzr",
+      "offset": 1310662656,
+      "size": 6725,
+      "extent_sha256": "08c038fb5fcae2402990468b74a7d60acebaf2a6f34985d1dd7253cd0f9a9cd4",
+      "decoded_sha256": "759f2dcdffae7ee7dc2a275a05f5e3c20e77192d416d9b9b6ce9f39506a34f66",
+      "registry": "0040f2f0",
+      "registry_bytes": "2100000001636300e8b89400"
     }
   ],
   "labels": [
@@ -1739,6 +1765,371 @@
       "paint": "shop-page",
       "sibling_anchor": {"owner": "item_sheet_counter", "width": 80, "gap": 3},
       "resident_ink": true
+    },
+    {
+      "asset_id": "r2269-m0",
+      "ja": "EXP",
+      "rect": [
+        23,
+        0,
+        35,
+        14
+      ],
+      "table": "00411de4",
+      "index": 0,
+      "sprite": "00411de4",
+      "sprite_bytes": "43001700000039000d0023000e00000000000000",
+      "size": [
+        35,
+        14
+      ],
+      "uv": [
+        23,
+        0,
+        57,
+        13
+      ],
+      "paint": "tint-mask",
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2269-m0",
+      "ja": "NEXT",
+      "rect": [
+        59,
+        0,
+        48,
+        14
+      ],
+      "table": "00411df8",
+      "index": 0,
+      "sprite": "00411df8",
+      "sprite_bytes": "43003b0000006a000d0030000e00000000000000",
+      "size": [
+        48,
+        14
+      ],
+      "uv": [
+        59,
+        0,
+        106,
+        13
+      ],
+      "paint": "tint-mask",
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2269-m11",
+      "ja": "Page",
+      "rect": [
+        169,
+        21,
+        45,
+        17
+      ],
+      "table": "00411fc4",
+      "index": 0,
+      "sprite": "00411fc4",
+      "sprite_bytes": "4200a9001500d50025002d001100000000000000",
+      "size": [
+        45,
+        17
+      ],
+      "uv": [
+        169,
+        21,
+        213,
+        37
+      ],
+      "paint": "status-gradient",
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2269-m16",
+      "ja": "TOTAL",
+      "rect": [
+        84,
+        14,
+        44,
+        13
+      ],
+      "table": "00411a48",
+      "index": 0,
+      "sprite": "00411a48",
+      "sprite_bytes": "390054000e007f001a002c000d00000000000000",
+      "size": [
+        44,
+        13
+      ],
+      "uv": [
+        84,
+        14,
+        127,
+        26
+      ],
+      "paint": "battle-total",
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2553-m6",
+      "ja": "Page",
+      "rect": [
+        0,
+        22,
+        44,
+        15
+      ],
+      "table": "00413988",
+      "index": 0,
+      "sprite": "00413988",
+      "sprite_bytes": "2100000016002b0024002c000f00000000000000",
+      "size": [
+        44,
+        15
+      ],
+      "uv": [
+        0,
+        22,
+        43,
+        36
+      ],
+      "paint": "song-page",
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2553-m6",
+      "ja": "LV CHANGE",
+      "rect": [
+        23,
+        37,
+        63,
+        15
+      ],
+      "table": "00413a00",
+      "index": 0,
+      "sprite": "00413a00",
+      "sprite_bytes": "210017002500550033003f000f00000000000000",
+      "size": [
+        63,
+        15
+      ],
+      "uv": [
+        23,
+        37,
+        85,
+        51
+      ],
+      "paint": "song-level",
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2553-m6",
+      "ja": "TOTAL",
+      "rect": [
+        23,
+        51,
+        44,
+        13
+      ],
+      "table": "00413a14",
+      "index": 0,
+      "sprite": "00413a14",
+      "sprite_bytes": "21001700330042003f002c000d00000000000000",
+      "size": [
+        44,
+        13
+      ],
+      "uv": [
+        23,
+        51,
+        66,
+        63
+      ],
+      "paint": "song-total",
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2553-m6",
+      "ja": "Page",
+      "rect": [
+        0,
+        22,
+        44,
+        15
+      ],
+      "table": "00413b80",
+      "index": 0,
+      "sprite": "00413b80",
+      "sprite_bytes": "2100000016002b0024002c000f00010000000000",
+      "size": [
+        44,
+        15
+      ],
+      "uv": [
+        0,
+        22,
+        43,
+        36
+      ],
+      "paint": "song-page",
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2553-m6",
+      "ja": "LV CHANGE",
+      "rect": [
+        23,
+        37,
+        63,
+        15
+      ],
+      "table": "00413bf8",
+      "index": 0,
+      "sprite": "00413bf8",
+      "sprite_bytes": "210017002500550033003f000f00010000000000",
+      "size": [
+        63,
+        15
+      ],
+      "uv": [
+        23,
+        37,
+        85,
+        51
+      ],
+      "paint": "song-level",
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2553-m6",
+      "ja": "TOTAL",
+      "rect": [
+        23,
+        51,
+        44,
+        13
+      ],
+      "table": "00413c0c",
+      "index": 0,
+      "sprite": "00413c0c",
+      "sprite_bytes": "21001700330042003f002c000d00010000000000",
+      "size": [
+        44,
+        13
+      ],
+      "uv": [
+        23,
+        51,
+        66,
+        63
+      ],
+      "paint": "song-total",
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2553-m6",
+      "ja": "Page",
+      "rect": [
+        0,
+        22,
+        44,
+        15
+      ],
+      "table": "00413c88",
+      "index": 0,
+      "sprite": "00413c88",
+      "sprite_bytes": "2100000016002b0024002c000f00020000000000",
+      "size": [
+        44,
+        15
+      ],
+      "uv": [
+        0,
+        22,
+        43,
+        36
+      ],
+      "paint": "song-page",
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2553-m6",
+      "ja": "LV CHANGE",
+      "rect": [
+        23,
+        37,
+        63,
+        15
+      ],
+      "table": "00413d00",
+      "index": 0,
+      "sprite": "00413d00",
+      "sprite_bytes": "210017002500550033003f000f00020000000000",
+      "size": [
+        63,
+        15
+      ],
+      "uv": [
+        23,
+        37,
+        85,
+        51
+      ],
+      "paint": "song-level",
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2553-m6",
+      "ja": "TOTAL",
+      "rect": [
+        23,
+        51,
+        44,
+        13
+      ],
+      "table": "00413d14",
+      "index": 0,
+      "sprite": "00413d14",
+      "sprite_bytes": "21001700330042003f002c000d00020000000000",
+      "size": [
+        44,
+        13
+      ],
+      "uv": [
+        23,
+        51,
+        66,
+        63
+      ],
+      "paint": "song-total",
+      "resident_ink": true
+    },
+    {
+      "asset_id": "r2406-m2",
+      "ja": "Stereo mode",
+      "rect": [
+        0,
+        36,
+        127,
+        26
+      ],
+      "table": "00415a58",
+      "index": 0,
+      "sprite": "00415a58",
+      "sprite_bytes": "6d00000000007e003d007f003e00000000000000",
+      "size": [
+        127,
+        62
+      ],
+      "uv": [
+        0,
+        0,
+        126,
+        61
+      ],
+      "paint": "status-neutral",
+      "resident_ink": true,
+      "preserve_top": 36
     }
   ],
   "scope": "Localized captions bound to complete retail sprite records and source-specific paint roles.",

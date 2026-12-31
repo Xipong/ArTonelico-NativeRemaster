@@ -18,9 +18,9 @@
 
 namespace ps2::at1::data {
 
-// Owns the admitted installed catalogue and its open files. The historical
-// sector coordinates identify the file backing a CDVD request. Import and
-// export authenticate its content; lookup never resolves a guest name on disk.
+// Owns the admitted catalogue, its open files and the authenticated in-memory
+// program. CDVD requests use historic sector coordinates; lookup never resolves
+// a guest name on disk.
 class Layout {
 public:
     Layout();
@@ -42,6 +42,9 @@ public:
     // Mounted immutable payload owner. Revalidates backing identity on reuse;
     // guest allocations and async publication retain their own read-only lease.
     using ArchiveLease = std::shared_ptr<const std::vector<std::uint8_t>>;
+    // Same bytes as the guest's SLPS file. A restart can retain the image
+    // independently of the mount and its open files.
+    ArchiveLease program_image() const;
     ArchiveLease named_resource(std::string_view name, std::size_t limit) const;
     ArchiveLease archive_resource(ArchiveMember member) const;
     // Optional host-only preparation. The task pins exactly this mounted state.

@@ -85,7 +85,8 @@ inline void verify(const Source &source, Shape shape) {
             shape==Shape::file ? "selected source must be a regular file" : "selected source must be a directory");
 }
 enum class Slot : std::size_t { text, ui_text, text_edits, textures, texture_locale,
-                              texture_fixes, music, labels, battle_text, movie_subtitles, save_backgrounds, count };
+                              texture_fixes, music, labels, battle_text, movie_subtitles, save_backgrounds,
+                              crystal_help, count };
 struct SlotInfo {
     const char *name, *setting, *environment;
     Shape shape;
@@ -102,6 +103,7 @@ inline constexpr std::array<SlotInfo,static_cast<std::size_t>(Slot::count)> slot
     {"battle_text", "battle_text", "PS2_AT1_BATTLE_TEXT", Shape::file},
     {"movie_subtitles", "", "PS2_AT1_MOVIE_SUBTITLES", Shape::file},
     {"save_backgrounds", "", "PS2_AT1_SAVE_BG_LOCALE", Shape::file},
+    {"crystal_help", "", "PS2_AT1_CRYSTAL_HELP", Shape::file},
 }};
 // A single selected pack is a complete source choice. Missing rows and the
 // literal 'original' both select original data, never a previously chosen pack.

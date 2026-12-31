@@ -753,18 +753,46 @@ int main(int argc,char **argv)try {
     st32(0x322ef0,owner_call);
     auto restored_call=prepare_result(ResultPath::names,0);caption_aot::native(restored_call);
     check(draws.size()==1 && draws[0].paint && result_uploads==9);
-    for(const auto &row:at1::result_captions::summary) {
+    using at1::result_captions::Panel;
+    for(const auto &row:at1::result_captions::captions) {
+      const auto variants=row.panel==Panel::grades?4u:row.owner.widget==0x4a4368?2u:1u;
+      for(unsigned variant=0;variant<variants;++variant) {
+        ++cases;
+        const auto widget=row.owner.widget+(row.panel==Panel::grades?variant*288:0);
+        const bool wrapped=row.panel==Panel::magic || row.panel==Panel::items;
+        unsigned call=0,position=0;
+        switch(row.panel) {
+        case Panel::title:call=0x322de8;position=4;break;
+        case Panel::money:call=0x322e20;position=68;break;
+        case Panel::party:call=0x322ef0;position=0xd4;break;
+        case Panel::stats:call=0x323090;position=0x3c04;break;
+        case Panel::grades:call=0x323e84;position=52+96*2;break;
+        case Panel::items:call=0x323c98;break;
+        case Panel::magic:call=0x3248bc;break;
+        }
         const auto make=[&](unsigned caller,bool shifted=false) {
-            auto c=prepare(row.owner.widget,0,95);
+            if(widget==0x4a4368)st16(widget+4,variant?256:150);
+            auto c=prepare(widget,row.index,95);
             constexpr unsigned result_owner=0x1600100;
             const auto texture=0xadeae0+row.owner.texture*320;
             st64(texture+32,0x2000050000000000ull|(std::uint64_t(row.owner.tw)<<26)|(std::uint64_t(row.owner.th)<<30));
-            st64(outer+2240,result_owner);st64(outer+2256,caller);
-            st32(result_owner+row.position,std::uint32_t(c.r[22].d[0])+unsigned(shifted));
-            st32(result_owner+row.position+4,std::uint32_t(c.r[30].d[0]));
+            const bool item=row.panel==Panel::items || row.panel==Panel::grades;
+            st64(outer+2240,item?0:result_owner);st64(outer+2248,item?result_owner:1);
+            st64(outer+(wrapped?2272:2256),caller);
+            if(wrapped) {
+                st8(result_owner+40,95);st16(result_owner+4,100+unsigned(shifted));st16(result_owner+6,100);
+                st16(result_owner+0x9e7e,row.index);st16(0x4a5238+8,row.index);
+            } else {
+                st32(result_owner+position,std::uint32_t(c.r[22].d[0])+unsigned(shifted));
+                st32(result_owner+position+4,std::uint32_t(c.r[30].d[0]));
+            }
+            if(row.panel==Panel::party) {
+                st16(result_owner+0x3ee0,2);st16(result_owner+0x108,7);st16(0x4a3d08+8,7);
+            }
+            if(row.panel==Panel::grades) {st16(result_owner+432,3);st64(outer+2192,2);}
             return c;
         };
-        auto c=make(row.call+8);
+        auto c=make(call+8);
         std::memcpy(before.data(),g_ram,kRamSize);auto original=c;caption_aot::retail(original);
         std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
         std::memcpy(g_ram,before.data(),kRamSize);std::memset(g_spr,0xa5,kScratchpadSize);
@@ -773,23 +801,30 @@ int main(int argc,char **argv)try {
         const auto &draw=draws[0];
         // The caption image inherits its pane's aperture. The separate
         // title ribbon keeps its original animation on the full chart.
-        check(draw.projection==(row.owner.widget==0x4a3e28 ?
+        check(draw.projection==(row.panel!=Panel::title ?
             screen_source::Projection::source_right_edge : screen_source::Projection::scene));
         check(at1_ui_screen::xyz(draw.vertices[0])==words[6] && at1_ui_screen::xyz(draw.vertices[1])==words[8]);
         check(at1_ui_screen::uv(draw.vertices[0])==words[5] && at1_ui_screen::uv(draw.vertices[1])==words[7]);
         check(draw.vertices[0].rgba==std::uint32_t(words[4]) && c.budget==original.budget && c.pc==original.pc);
         check((draw.paint->uv==std::array<unsigned,4>{32,32,row.slot.width*64+32,row.slot.height*64+32}));
-        auto bad=make(row.call+4);caption_aot::native(bad);
+        auto bad=make(call+4);caption_aot::native(bad);
         check(draws.size()==1 && !draws[0].paint);
-        auto off=make(row.call+8,true);caption_aot::native(off);
+        auto off=make(call+8,true);caption_aot::native(off);
         check(draws.size()==1 && !draws[0].paint);
-        const auto call=ld32(row.call);
-        st32(row.call,call^1u);
-        auto modified=make(row.call+8);caption_aot::native(modified);
+        if(row.panel==Panel::grades || row.panel==Panel::magic) {
+            auto stale=make(call+8);
+            if(row.panel==Panel::grades)st64(outer+2192,3);
+            else st16(0x1600100+0x9e7e,(row.index+1)%3);
+            caption_aot::native(stale);check(draws.size()==1 && !draws[0].paint);
+        }
+        const auto opcode=ld32(call);
+        st32(call,opcode^1u);
+        auto modified=make(call+8);caption_aot::native(modified);
         check(draws.size()==1 && !draws[0].paint);
-        st32(row.call,call);
+        st32(call,opcode);
+      }
     }
-    check(result_uploads==11);
+    check(result_uploads==26); // Four grades and both total placements reuse the same images.
     // Item text and dividers enter the source FIFO without the sprite hook.
     for(const auto &[leaf,frame]:std::array{std::pair{0x1324e0u,4464u},std::pair{0x116940u,2336u}}) {
         constexpr unsigned sp=outer-8192;

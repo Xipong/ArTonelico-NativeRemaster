@@ -21,6 +21,7 @@ sys.path.insert(0, str(PROJECT / 'tools'))
 from aot_stage import retail_image
 import compile_campaign_targets as campaign
 import compile_native_ui_text as ui
+import program_image
 
 GUIDE = 'Какую карточку открыть?' + '\u3000' * 18 + 'Назад'
 # Each copy is a separate consumer identity, even when the original spelling
@@ -83,12 +84,15 @@ def retail():
 
 @pytest.fixture(scope='module')
 def skill_offsets():
-    runtime = (PROJECT / 'native/ui/text/catalog.cpp').read_text(encoding='utf-8')
-    roster = runtime.split('skill_description_offsets[]={', 1)[1].split('};', 1)[0]
-    offsets = [int(value, 16) for value in re.findall(r'0x[0-9a-f]+', roster)]
-    assert len(offsets) == 35 and offsets == sorted(set(offsets))
-    assert 0x8a3600 in offsets and 0x8a35f0 not in offsets
-    return offsets
+    # Independent baseline, also usable for editorial tests without game data.
+    # The runtime derives this roster from the skill records instead.
+    return [
+        0x8a3568, 0x8a35b0, 0x8a3600, 0x8a3650, 0x8a36b0, 0x8a3700, 0x8a3758,
+        0x8a37b8, 0x8a3808, 0x8a3850, 0x8a38a8, 0x8a3900, 0x8a3958, 0x8a3998,
+        0x8a39d8, 0x8a3a30, 0x8a3a88, 0x8a3ad8, 0x8a3b30, 0x8a3b98, 0x8a3bf8,
+        0x8a3c50, 0x8a3ca8, 0x8a3cf8, 0x8a3d50, 0x8a3da8, 0x8a3e00, 0x8a3e50,
+        0x8a3e98, 0x8a3ed0, 0x8a3f18, 0x8a3f58, 0x8a3fb0, 0x8a4008, 0x8a4058,
+    ]
 
 
 def compiled_rows(authored, data, offsets):
@@ -142,7 +146,7 @@ def test_crafting_static_prompt_families_use_the_campaign_package(authored, reta
     # Four nine-entry retail prompt groups: the default speaker and three
     # character voices. Formatted messages use a different producer path.
     active = set()
-    for pos in range(0x7bcfb0, 0x7bd038, 4):
+    for pos in range(0x7bcfa8, 0x7bd038, 4):
         pointer, = struct.unpack_from('<I', data, pos)
         offset, = [
             file_start + pointer - va
@@ -153,7 +157,7 @@ def test_crafting_static_prompt_families_use_the_campaign_package(authored, reta
         original = data[offset:end].decode('cp932')
         if '%s' not in ui.tokens(original):
             active.add(offset)
-    assert len(active) == 27
+    assert len(active) == 28 and 0x960508 in active
     active.update((0x9609e8, 0x960a88, 0x960aa8, 0x960ac8, 0x960ae0))
     # The actual decision selector expands the stock action plates and
     # installs the three options through this shared source constructor.
@@ -183,9 +187,25 @@ def test_later_crafting_prompt_sources_and_crystal_table(authored, retail):
             assert read(hi, '<I')[0] == 0x3c0500a6
             assert read(lo, '<I')[0] == 0x24a50000 | (source & 65535)
             assert read(hi+4, '<I')[0] == 0x0c000000 | (0x2c5554 // 4)
-    names = {read(0x7056c8+i*68,'<I')[0]-0xff000 for i in range(340)}
-    descriptions = {read(0x7056c8+i*68+64,'<I')[0]-0xff000 for i in range(340)}
+    crystals = program_image.split(data)['database/crystals.at1db']
+    assert crystals == image.read(0x7056c8, 340 * 68)
+    records = list(struct.iter_unpack('<I4xHHH42xh6xI', crystals))
+    names = {row[0]-0xff000 for row in records}
+    descriptions = {row[-1]-0xff000 for row in records}
     assert len(names) == 340 and len(descriptions) == 335
+    # The retail prose mislabels two song crystals as equipment (#483).
+    # Read the installation slot from each crystal, not from its help text.
+    categories = ('[Для красной магии]', '[Для синей магии]', '[Для зелёной магии]', '[Для экипировки]')
+    for i, (_, effect, magnitude, slot, modifier, description) in enumerate(records):
+        off = description - 0xff000
+        parts = authored['targets'][key(off)]['parts']
+        assert parts[0] == categories[slot], key(off)
+        if i == 319:  # Cosmic Diamond
+            assert modifier == -30
+            assert parts[1] == 'Снижает GD красной песни на 30.'
+        if i == 339:  # Seraph Sphere
+            assert (effect, magnitude) == (28, 200)
+            assert parts[1] == 'Усиливает эффект синей магии на 200%.'
     for off in names | descriptions:
         # Fullwidth numbers, units and symbols occupy one complete Japanese
         # cell apiece next to the stock quantity and crystal model.
@@ -198,17 +218,24 @@ def test_later_crafting_prompt_sources_and_crystal_table(authored, retail):
 
 def test_song_and_item_prompts_keep_their_retail_controls(authored, retail):
     data, _, read = retail
+    def selection(title, direction):
+        return title.ljust(23, '\u3000') + f'Выбор{direction}　ПодтвердитьIM00　НазадIM01'
+
+    # The song list and the Extra character selector use the same footer setter,
+    # but neither uses the three-button selection template.
     prompts = {
-        0x92e5e0: ('Выберите песню', 'IM06', (0x2c8928,)),
-        0x92e770: ('Применить ко всем', 'IM06', (0x2cc2b4, 0x2cc428)),
-        0x92e7b8: ('Выберите множитель', 'IM05', (0x2cc4a0,)),
+        0x92e5e0: (selection('Выберите песню', 'IM06'), (0x2c8928,)),
+        0x92e648: ('ПесняIM06　СтраницаIM03　УровеньIM02　ВыбратьIM00　НазадIM01', (0x2caa08,)),
+        0x92e770: (selection('Применить ко всем', 'IM06'), (0x2cc2b4, 0x2cc428)),
+        0x92e7b8: (selection('Выберите множитель', 'IM05'), (0x2cc4a0,)),
+        0x93bcf8: ('Выберите рейватейль', (0x2d4da4, 0x2d4ef4)),
     }
     rows, _ = compiled_rows(authored, data, prompts.keys())
-    for off, (title, direction, calls) in prompts.items():
-        original, _ = rows[off]
-        assert ui.tokens(original[:-1].decode('cp932')) == [direction, 'IM00', 'IM01']
-        assert authored['targets'][key(off)]['parts'] == [
-            title.ljust(23, '\u3000') + 'Выбор', '\u3000Подтвердить', '\u3000Назад', '']
+    pairs = ui.font_pairs(data)
+    for off, (expected, calls) in prompts.items():
+        original, translated = rows[off]
+        assert ui.tokens(original[:-1].decode('cp932')) == ui.tokens(expected)
+        assert translated == ui.lower(expected, pairs)
         for pc in calls:
             assert_source_pointer(retail, off, len(original), pc - 4, pc + 4, same_destination=True)
             assert read(pc, '<I') == (0x0c000000 | (0x2c5554 >> 2),)
@@ -460,6 +487,15 @@ def test_battle_skill_description_and_hp_label_source_rows(authored, retail, ski
     # initializer sets 9 columns and a 6 px gap, independently of the text.
     assert read(0x1cf51c, '<I') == (0x0c0ca804,)
     assert read(0x32a090, '<I') == (0x0c060f8f,) and read(0x183e40, '<I') == (0x8c820014,)
+    # The five sets of nine slots share an empty placeholder. Only the 35
+    # populated +20 pointers belong to the description profile; never +0/+4.
+    descriptions = []
+    for index in range(264, 309):
+        title, alternate, body = read(0x6e64a0 + index * 24, '<II12xI')
+        if data[body - 0xff000]:
+            assert body not in (title, alternate)
+            descriptions.append(body - 0xff000)
+    assert descriptions == skill_offsets
     assert read(0x32a098, '<I') == (0xae020198,)
     assert read(0x329fc0, '<3I') == (0x3c0e0043, 0x240f0609, 0xadcf6120)
     assert read(0x436110 + 4, '<2h') == (13, 83)

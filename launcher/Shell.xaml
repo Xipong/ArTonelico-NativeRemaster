@@ -1,0 +1,222 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Ar tonelico  ·  Native Remaster" Width="1120" Height="660" WindowStyle="None"
+        ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen" Background="#FAF9F1"
+        Foreground="#152E40" FontFamily="Segoe UI" FontSize="16" TextOptions.TextFormattingMode="Ideal">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Accent" Color="#006E79"/>
+    <Geometry x:Key="EngineMark">M5,5 H25 V25 H5 Z M10,10 H20 V20 H10 Z M9,1 V5 M15,1 V5 M21,1 V5 M9,25 V29 M15,25 V29 M21,25 V29 M1,9 H5 M1,15 H5 M1,21 H5 M25,9 H29 M25,15 H29 M25,21 H29</Geometry>
+    <Geometry x:Key="LauncherMark">M15,0 L22,15 15,30 8,15 Z M15,9 V21 M8,15 H0 M22,15 H30 M9,6 A11,11 0 0 0 9,24 M21,6 A11,11 0 0 1 21,24</Geometry>
+    <SolidColorBrush x:Key="Dim" Color="#50616B"/>
+    <Style TargetType="Button">
+      <Setter Property="FocusVisualStyle">
+        <Setter.Value>
+          <Style><Setter Property="Control.Template"><Setter.Value><ControlTemplate>
+            <Border BorderBrush="#B6752B" BorderThickness="2" CornerRadius="4" Margin="1"/>
+          </ControlTemplate></Setter.Value></Setter></Style>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="Height" Value="46"/>
+      <Setter Property="Padding" Value="14,0"/>
+      <Setter Property="FontSize" Value="16"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="#142F40"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid>
+              <Border Background="{TemplateBinding Background}" CornerRadius="6" BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}"/>
+              <Border Name="Glow" CornerRadius="6" BorderThickness="2"/>
+              <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" Margin="{TemplateBinding Padding}"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Glow" Property="Background" Value="#150A6267"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Glow" Property="Background" Value="#2B00474D"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.57"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Action" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#FFFEF8"/><Setter Property="BorderBrush" Value="#91AFAD"/>
+      <Setter Property="Width" Value="166"/>
+    </Style>
+    <Style x:Key="Line" TargetType="Path">
+      <Setter Property="Stroke" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+      <Setter Property="StrokeLineJoin" Value="Round"/><Setter Property="StrokeThickness" Value="1.6"/>
+      <Setter Property="StrokeStartLineCap" Value="Round"/><Setter Property="StrokeEndLineCap" Value="Round"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style x:Key="WindowButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Width" Value="46"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#70123244"/></Trigger>
+      </Style.Triggers>
+    </Style>
+    <LinearGradientBrush x:Key="Metal" StartPoint="0,0" EndPoint="0.95,0.2">
+      <GradientStop Color="#936027" Offset="0"/>
+      <GradientStop Color="#D2A253" Offset="0.42"/>
+      <GradientStop Color="#956026" Offset="0.7"/>
+      <GradientStop Color="#E2B978" Offset="1"/>
+    </LinearGradientBrush>
+    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Foreground" Value="#FFFDF5"/>
+      <Setter Property="Width" Value="321"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Height" Value="102"/>
+      <Setter Property="FontSize" Value="25"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid>
+              <Path Fill="{StaticResource Metal}" Data="M49,0 H53 L7,102 H3 Z"/>
+              <Path Name="Surface" Fill="#103849" Data="M58,0 H321 V102 H12 Z"/>
+              <Path Name="Highlight" Fill="#0000A89F" Data="M58,0 H321 V102 H12 Z"/>
+              <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" Margin="38,0,0,3"/>
+              <Path Name="FocusMark" Stroke="#FFF1B8" StrokeThickness="2" Visibility="Hidden" Data="M63,7 H314 V95 H24 Z"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FocusMark" Property="Visibility" Value="Visible"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Highlight" Property="Fill" Value="#99008086"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Highlight" Property="Fill" Value="#60001928"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Fill" Value="#4C6873"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Viewbox Stretch="Uniform">
+    <Grid Width="1120" Height="660" ClipToBounds="True" Background="#FCFBF4">
+      <Grid Name="Landscape" Width="1120" Height="558" VerticalAlignment="Top" ClipToBounds="True" IsHitTestVisible="False">
+        <Grid.RenderTransform><ScaleTransform CenterX="496" CenterY="0"/></Grid.RenderTransform>
+        <Image Name="Sky" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality"/>
+        <Canvas Name="Air"/>
+      </Grid>
+      <Canvas Name="Home" Background="Transparent">
+        <StackPanel Canvas.Left="43" Canvas.Top="30" Orientation="Horizontal">
+          <TextBlock Name="Brand" Foreground="#FDF9ED" FontSize="13" FontWeight="SemiBold"/>
+          <Rectangle Width="1" Height="14" Fill="#A9A496" Margin="14,0"/>
+          <TextBlock Text="Альфа" FontSize="14" Foreground="#FFE5A8" FontWeight="SemiBold"/>
+        </StackPanel>
+        <!-- The tuning fork frames the Ardel crystal. -->
+        <Canvas Canvas.Left="82" Canvas.Top="123" Width="408" Height="210">
+          <Canvas Canvas.Left="204" Canvas.Top="45">
+            <Ellipse Canvas.Left="-28" Canvas.Top="-28" Width="56" Height="56" Stroke="#C8A56E" StrokeThickness="0.85"/>
+            <Ellipse Canvas.Left="-21" Canvas.Top="-21" Width="42" Height="42" Stroke="#FFE198" StrokeThickness="1.7"/>
+            <Path Fill="#FFE29C" Data="M0,-45 L5,-15 16,-4 81,-4 42,0 13,0 9,-4 4,-6 0,-4 -4,-6 -9,-4 -13,0 -42,0 -81,-4 -16,-4 -5,-15Z M0,36 L-5,16 -15,4 -52,4 -34,7 -16,7 -7,19Z M0,36 L5,16 15,4 52,4 34,7 16,7 7,19Z"/>
+            <Path Fill="#3EC5F0" Stroke="#FCFBF4" StrokeThickness="1.8" Data="M0,-29 L7,0 0,29 -7,0Z"/>
+            <Path Fill="#D5FFFE" Data="M0,-18 L4,0 0,20Z"/>
+            <Path Stroke="#F9CF82" Data="M-36,-9 V10 M36,-9 V10 M-48,-8 V3 M48,-8 V3 M-52,-13 V0 M52,-13 V0 M-56,-8 V-1 M56,-8 V-1 M-93,-3 H-75 M75,-3 H93"/>
+          </Canvas>
+          <Viewbox Canvas.Left="-12" Canvas.Top="77" Width="432" Height="117" Stretch="Uniform">
+            <TextBlock Text="Ar tonelico" FontFamily="Palatino Linotype" FontSize="100" Foreground="#FFFFF7" Typography.Kerning="True"/>
+          </Viewbox>
+          <Grid Canvas.Top="193" Width="408" Height="28">
+            <Path VerticalAlignment="Center" Stroke="#F5CD8D" StrokeThickness="1" Data="M16,1H71 M337,1H392"/>
+            <Path VerticalAlignment="Center" Fill="#FFE0A4" Data="M66,3L71,0 76,3 71,6Z M332,3L337,0 342,3 337,6Z"/>
+            <TextBlock Name="Subtitle" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="#FFEDBD" FontFamily="Georgia" FontSize="16"/>
+          </Grid>
+        </Canvas>
+        <Grid Canvas.Top="558" Width="1120" Height="102">
+          <Border Background="#FFFEF8" BorderThickness="0,1,0,0" BorderBrush="#DDDBCA"/>
+          <Button Name="Play" Style="{StaticResource Primary}" HorizontalAlignment="Right" IsDefault="True" AutomationProperties.Name="Играть">
+            <StackPanel Orientation="Horizontal">
+              <Path VerticalAlignment="Center" Fill="#F8D594" Data="M1,1 Q1,-1 3,0 L18,9 Q20,10 18,11 L3,20 Q1,21 1,19 Z"/>
+              <TextBlock Margin="18,-2,0,0" Name="PlayLabel" Text="Играть"/>
+            </StackPanel>
+          </Button>
+          <StackPanel Orientation="Horizontal" Margin="26,0,0,0" HorizontalAlignment="Left">
+            <Button Name="Mode" Width="253" Height="66" Padding="16,0" HorizontalContentAlignment="Left" ToolTip="Выбрать язык и пакет ресурсов" AutomationProperties.Name="Язык и пакет ресурсов">
+              <StackPanel Orientation="Horizontal">
+                <Path Style="{StaticResource Line}" Data="M1,12 A11,11 0 1 1 23,12 A11,11 0 1 1 1,12 M1,12 H23 M12,1 C5,6 5,18 12,23 C19,18 19,6 12,1Z"/>
+                <StackPanel Margin="14,0,0,0" Width="181" VerticalAlignment="Center">
+                  <TextBlock FontWeight="Normal" Foreground="{StaticResource Dim}" FontSize="13" Text="Язык игры"/>
+                  <DockPanel>
+                    <Path DockPanel.Dock="Right" Style="{StaticResource Line}" Margin="8,3,0,0" Data="M1,6 L6,1 11,6"/>
+                    <TextBlock Name="ModeLabel" FontSize="17"/>
+                  </DockPanel>
+                </StackPanel>
+              </StackPanel>
+            </Button>
+            <Rectangle Width="1" Height="30" Fill="#D6D8D2" Margin="17,0,24,0"/>
+            <Button Name="Manage" Height="56" AutomationProperties.Name="Обновления">
+              <StackPanel Orientation="Horizontal">
+                <Path Style="{StaticResource Line}" Data="M20,9 A9,9 0 0 0 3,7 M20,3 V9 H14 M2,13 A9,9 0 0 0 19,15 M2,19 V13 H8"/>
+                <TextBlock Margin="12,0,0,0" Text="Обновления"/>
+              </StackPanel>
+            </Button>
+            <Button Name="Folder" Height="56" Margin="18,0,0,0" AutomationProperties.Name="Папка игры">
+              <StackPanel Orientation="Horizontal">
+                <Path Style="{StaticResource Line}" Data="M1,17 V3 Q1,1 3,1 H9 L12,4 H20 Q22,4 22,6 V17 Q22,19 20,19 H3 Q1,19 1,17Z M1,8 H22"/>
+                <TextBlock Margin="12,0,0,0" Text="Папка игры"/>
+              </StackPanel>
+            </Button>
+          </StackPanel>
+        </Grid>
+        <Border Canvas.Left="43" Canvas.Bottom="128" Background="#FFFDF7" BorderBrush="#B54934" BorderThickness="3,0,0,0" Padding="14,10">
+          <Border.Style>
+            <Style TargetType="Border">
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding Text,ElementName=Message}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </Border.Style>
+          <TextBlock Name="Message" MaxWidth="390" TextWrapping="Wrap" Foreground="#8C2E20" FontSize="16"/>
+        </Border>
+      </Canvas>
+      <Grid Name="Picker" Visibility="Collapsed" Background="Transparent" KeyboardNavigation.TabNavigation="Cycle">
+        <Border Background="#FFFEF9" BorderBrush="#DEDCD2" BorderThickness="1" CornerRadius="8" Padding="7" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="28,0,0,100">
+          <Border.Effect><DropShadowEffect BlurRadius="22" ShadowDepth="4" Color="#071526" Opacity="0.15"/></Border.Effect>
+          <StackPanel Name="Choices" Width="243" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+        </Border>
+      </Grid>
+      <Grid Name="Panel" Visibility="Collapsed" Background="Transparent" KeyboardNavigation.TabNavigation="Cycle">
+        <Border Name="Sheet" Width="598" HorizontalAlignment="Left" Background="#FBFAF3" BorderBrush="#C7A66C" BorderThickness="0,0,1,0" Padding="44,22,44,20">
+          <StackPanel>
+            <Button Name="Back" HorizontalAlignment="Left" Margin="-12,0,0,0" AutomationProperties.Name="Назад">
+              <StackPanel Orientation="Horizontal"><Path Style="{StaticResource Line}" Data="M1,9 H20 M9,1 L1,9 9,17"/><TextBlock Margin="12,0,0,0" Text="Назад"/></StackPanel>
+            </Button>
+            <TextBlock FontSize="35" FontWeight="SemiBold" Margin="0,22,0,22" Text="Обновления"/>
+            <StackPanel Name="Rows"/>
+            <Border BorderBrush="#D9D9CF" BorderThickness="0,1,0,0" Padding="0,25,0,0">
+              <DockPanel>
+                <Button Name="Change" Content="Изменить" DockPanel.Dock="Right" Width="125" Margin="0,0,-12,0" Foreground="{StaticResource Accent}"/>
+                <StackPanel><TextBlock FontWeight="SemiBold" Text="Источник обновлений" FontSize="17"/>
+                  <TextBlock Name="Location" TextTrimming="CharacterEllipsis" FontSize="15" Margin="0,4,0,0" Foreground="{StaticResource Dim}"/>
+                </StackPanel>
+              </DockPanel>
+            </Border>
+            <StackPanel Name="Editor" Visibility="Collapsed" Margin="0,12,0,0">
+              <DockPanel>
+                <Button Name="Browse" DockPanel.Dock="Right" Width="108" Content="Обзор…" Margin="10,0,0,0" Style="{StaticResource Action}"/>
+                <TextBox Name="Source" TextWrapping="Wrap" FontSize="14" Height="60" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Источник обновлений" VerticalContentAlignment="Center" Padding="9,3" Foreground="#133043" Background="#FFFFFF" BorderBrush="#B1B6B6" CaretBrush="#172E43"/>
+              </DockPanel>
+              <StackPanel Orientation="Horizontal">
+                <Button Name="DefaultFeed" FontSize="14" Margin="-14,0,0,0" Foreground="{StaticResource Accent}" Content="Вернуть адрес альфы"/>
+                <TextBlock VerticalAlignment="Center" Text="Папка или адрес HTTPS" FontSize="14" Foreground="{StaticResource Dim}"/>
+              </StackPanel>
+            </StackPanel>
+            <TextBlock Name="Note" Margin="0,14,0,0" Foreground="#60451F" FontSize="15" TextWrapping="Wrap" MaxHeight="60"/>
+          </StackPanel>
+        </Border>
+      </Grid>
+      <Rectangle HorizontalAlignment="Right" VerticalAlignment="Top" Width="216" Height="114" IsHitTestVisible="False">
+        <Rectangle.Fill><RadialGradientBrush Center="1,0" GradientOrigin="1,0" RadiusX="1" RadiusY="1">
+          <GradientStop Color="#DA08283A" Offset="0"/><GradientStop Color="#95092D41" Offset="0.57"/><GradientStop Color="#0007293C" Offset="1"/>
+        </RadialGradientBrush></Rectangle.Fill>
+      </Rectangle>
+      <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,10,12,0">
+        <StackPanel Orientation="Horizontal">
+          <Button Name="Minimize" Style="{StaticResource WindowButton}" ToolTip="Свернуть" AutomationProperties.Name="Свернуть"><Path Style="{StaticResource Line}" Data="M1,9 H15"/></Button>
+          <Button Name="Exit" Style="{StaticResource WindowButton}" ToolTip="Закрыть" AutomationProperties.Name="Закрыть"><Path Style="{StaticResource Line}" Data="M1,1 L15,15 M15,1 L1,15"/></Button>
+        </StackPanel>
+      </Border>
+    </Grid>
+  </Viewbox>
+</Window>

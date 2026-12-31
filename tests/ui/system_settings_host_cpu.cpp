@@ -7,6 +7,7 @@
 #include "window/session.hpp"
 #include "window/audio_state.hpp"
 #include "presentation.hpp"
+#include "ps2/os.hpp"
 #include "../runtime/src/render/gpu/gpu.hpp"
 #include "../runtime/src/render/gpu/overlay.hpp"
 #include <fstream>
@@ -346,6 +347,23 @@ void settings_scenario(int argc,char **argv){
     assert(send(page::Command::apply) && page::snapshot.preview && !fullscreen());
     assert(send(page::Command::cancel) && fullscreen());
     assert(at1_player_settings::read_player(g_settings.path)==kept_full);
+    // Auto starts fullscreen without a fullscreen key. Editing the restore
+    // size and turning fullscreen back on replaces auto with a custom profile.
+    g_settings.path=std::filesystem::path(argv[1])/"auto-player.ini";
+    const at1_player_settings::Settings automatic{{"profile","auto"},{"language","japanese"}};
+    at1_player_settings::atomic_ini(g_settings.path,automatic);
+    assert(send(page::Command::begin) && send(page::Command::display) && page::snapshot.fullscreen);
+    assert(send(page::Command::fullscreen) && send(page::Command::resolution,-1));
+    const auto restore=dimensions();
+    assert(restore!=windowed && send(page::Command::fullscreen));
+    assert(send(page::Command::apply) && page::snapshot.preview && fullscreen());
+    assert(at1_player_settings::read_player(g_settings.path)==automatic);
+    assert(send(page::Command::apply) && !page::snapshot.preview && fullscreen());
+    auto custom=automatic;
+    custom["profile"]="custom";custom["fullscreen"]="1";
+    custom["width"]=std::to_string(restore.first);custom["height"]=std::to_string(restore.second);
+    assert(at1_player_settings::read_player(g_settings.path)==custom);
+    assert(send(page::Command::cancel));
     g_settings.path.clear();assert(send(page::Command::begin));assert(send(page::Command::fps));
     assert(!send(page::Command::apply) && !page::snapshot.preview && observed_fps()==fps_before_close);
     assert(send(page::Command::display));assert(!send(page::Command::render_percent));assert(send(page::Command::cancel));
@@ -376,6 +394,54 @@ void settings_scenario(int argc,char **argv){
     assert(observed_fps()==target && at1_player_settings::read_player(g_settings.path)==external);
     assert(send(page::Command::cancel));
     std::cout<<"PASS actual host bridge, preview/keep/cancel/focus/load and persistence\n";
+}
+
+void wide_quick_scenario(const std::filesystem::path &directory) {
+    using C=page::Command;
+    ps2::g_options.widescreen=true;
+    g_gpu_present=true;
+    g_settings.path=directory/"player-settings.ini";
+    g_settings.current.widescreen=true;
+    g_settings.boot=g_live_video=g_settings.current;
+    const auto initial=at1_player_settings::video_patch(g_live_video);
+    at1_player_settings::atomic_ini(g_settings.path,initial);
+    assert(send(C::begin) && send(C::advanced) && send(C::aspect));
+    assert(page::snapshot.widescreen && !page::snapshot.next_widescreen);
+    assert(send(C::display) && send(C::render_percent));
+    for(bool preview:{false,true}) {
+        if(preview)assert(send(C::apply) && applied_render_percent==125);
+        const auto calls=configure_calls;
+        assert(handle_hotkey(SDL_SCANCODE_F8));
+        service_system_settings();
+        assert(g_system_settings && page::snapshot.section==Section::display);
+        assert(page::snapshot.preview==preview && page::snapshot.render_percent==125);
+        assert(page::snapshot.aspect_pending && !page::snapshot.next_widescreen);
+        assert(!ps2::loads && configure_calls==calls && overlay_visible);
+        assert(at1_player_settings::read_player(g_settings.path)==initial);
+    }
+    assert(send(C::apply) && !page::snapshot.preview && send(C::cancel));
+    auto saved=initial;saved["render_percent"]="125";saved["widescreen"]="0";
+    assert(at1_player_settings::read_player(g_settings.path)==saved);
+    assert(handle_hotkey(SDL_SCANCODE_F8) && ps2::loads==1);
+}
+
+void language_scenario(const std::filesystem::path &directory,bool japanese) {
+    using C=page::Command;
+    g_settings.path=directory/"player-settings.ini";
+    g_settings.current.language=at1_player_settings::language(ps2::os::env("PS2_PLAYER_LANGUAGE"));
+    g_settings.boot=g_live_video=g_settings.current;
+    g_settings.russian_available=true;
+    assert(send(C::begin) && send(C::advanced));
+    assert(page::snapshot.japanese==japanese && page::snapshot.next_russian==!japanese);
+    const auto caption=[] {return at1::pc_settings::build(page::snapshot,0).rows[0];};
+    const auto before=caption();
+    assert(before.starts_with(japanese?U"> 画面比率: ":U"> Формат: "));
+    assert(send(C::language) && page::snapshot.language_pending && page::snapshot.next_russian==japanese);
+    assert(page::snapshot.japanese==japanese && caption()==before);
+    assert(send(C::apply) && page::snapshot.language_pending && !page::snapshot.preview);
+    assert(at1_player_settings::read_player(g_settings.path).at("language")== (japanese?"ru-opening":"japanese"));
+    assert(send(C::cancel) && send(C::begin) && send(C::advanced));
+    assert(page::snapshot.japanese==japanese && caption()==before && page::snapshot.language_pending);
 }
 
 void start_edges(const keymap::Config &keys,SDL_Scancode start) {
@@ -769,6 +835,9 @@ int main(int argc,char **argv) {
     else if(std::string_view(argv[2])=="catalog")text_scenario(argv[1]);
     else if(std::string_view(argv[2])=="recovery")recovery_scenario(argv[1]);
     else if(std::string_view(argv[2])=="monitor")monitor_scenario(argv[1]);
+    else if(std::string_view(argv[2])=="wide-quick")wide_quick_scenario(argv[1]);
+    else if(std::string_view(argv[2])=="selected-jp")language_scenario(argv[1],true);
+    else if(std::string_view(argv[2])=="selected-ru")language_scenario(argv[1],false);
     else settings_scenario(argc,argv);
     SDL_DestroyWindow(g_window);g_window=nullptr;
     SDL_Quit();

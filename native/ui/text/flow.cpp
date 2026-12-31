@@ -160,8 +160,26 @@ bool items_card_draw(const Cpu &c,unsigned object) {
         ld32(descriptor+24)==ld32(object) && ld32(object+8)==c.r[22].w[0]+24*16 &&
         ld32(object+12)==c.r[30].w[0]+151*16 && stock_description_style(object,18,4,13);
 }
-// Item widgets own independent siblings. Use the next count, first star or
-// divider to bound translated Type-15 text before laying out any glyphs.
+// The menu and battle song cards have different level strides but the same
+// name / right-aligned GD count / unit arrangement. The description widgets
+// in these same lists do not own a level's number rail.
+bool song_level_row(unsigned sp,unsigned w) {
+    if(ld64(sp+2216)!=0x1163f4)return false;
+    const auto row=[&](unsigned first,unsigned stride) {
+        return w>=first && (w-first)%stride==0 && (w-first)/stride<4;
+    };
+    if(ld64(sp+2256)==0x31d164)return row(0x41be30+16*48,8*48);
+    if(!span(sp,2344) || ld64(sp+2256)!=0x11907c || ld64(sp+2272)!=0x11e4e8 ||
+       ld64(sp+2304)!=0x11e430 || ld64(sp+2336)!=0x2cbb08)return false;
+    for(unsigned i=0;i<3;++i)
+        if(row(ld32(0x891058+4*i)+46*48,7*48))return true;
+    return false;
+}
+
+unsigned caption_width(const Target &t,unsigned cell,bool require_metrics);
+
+// Type-15 defaults to 100 columns for a single line, regardless of the
+// actual plate. Bound it by the neighbouring number, star or divider.
 std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o) {
     const auto sp=c.r[29].w[0],w=c.r[21].w[0];
     if(!state.proportional || !state.flow_offset || t.external || t.format || t.help_source ||
@@ -171,19 +189,53 @@ std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o
        ld32(o+12)!=c.r[30].w[0]+ld16(w+6)*16u)return {};
     const unsigned left=ld16(w+4),peer=w+48;
     if(t.controls.empty() && !ld32(w+16) && !ld32(w+20) && stock_description_style(o,18,0,100)) {
+        if(ld64(sp+2216)==0x1163f4 && ld64(sp+2256)==0x11907c) {
+            // 324374 stores the song's ELF name directly in the first of
+            // eight widgets per result row. The next Type 15 is the live
+            // remaining-use count, not another 100-column text area.
+            constexpr unsigned first_song=0x4a5268, song_stride=8*48;
+            if(ld64(sp+2272)==0x3248c4 && ld32(0x3248bc)==0x0c046418 &&
+               w>=first_song && (w-first_song)%song_stride==0 && (w-first_song)/song_stride<23 &&
+               ld32(peer)==0xc265b0 && ld32(peer+12)==15 && ld16(peer+6)==ld16(w+6) &&
+               ld16(peer+4)>left+4) {
+                const auto width=(ld16(peer+4)-left-4)*16;
+                // Long titles (up to 31 characters) can exceed this field
+                // even at the compact square size. Fit the full final quad
+                // and keep at least 12px of vertical ink space on one line.
+                const auto units=caption_width(t,24,true);
+                if(!units)return {};
+                const auto cell=std::min(18u*16,width*24/units);
+                return flow::Box{width,18*16,cell,std::max(12u*16,cell),0};
+            }
+            // 30d5e0 bypasses the projected glyph loop for the selected slot.
+            if(ld64(sp+2272)==0x30d5e8) {
+                const auto width=selected_save_width(w);
+                if(!width)return {};
+                return flow::Box{width*16,18*16,18*16,18*16,0};
+            }
+            // Equipment reuses a single ruled strip for every slot. The
+            // portrait and sockets have their own fields above/to the left.
+            constexpr unsigned strip=0x436e90;
+            if(ld64(sp+2272)==0x319f04 && w==strip+2*48 && ld32(strip)==0x41207c &&
+               ld32(strip+12)==5 && ld32(strip+16)==314 && ld32(strip+5*48)==ld32(strip) &&
+               ld32(strip+5*48+16)==ld32(strip+16) && left+4<ld32(strip+16))
+                return flow::Box{(ld32(strip+16)-left-4)*16,18*16,18*16,18*16,0};
+        }
         unsigned inset=0;
-        if(ld32(sp+2216)==0x116480 && (ld32(sp+2280)==0x142658 || ld32(sp+2280)==0x1426b8) &&
-           span(sp,2392) && ld32(sp+2352)==0x14278c && ld32(sp+2384)==0x31ae04 &&
-           ld32(peer)==0x40ce90 && ld32(peer+12)==20 && ld16(peer+6)==ld16(w+6)+1) {
-            // Mode 2 has six rows. Type 20 right-aligns the current quantity
-            // at a 12px pitch. Leave a further 4px gap before its first digit.
-            constexpr unsigned table=0x41e110,first=table+6*48;
-            const auto list=ld32(sp+2232);
-            if(!span(list,24) || ld32(list)!=table || ld32(list+12)!=6 || ld32(list+16)!=6 ||
-               ld32(list+20)!=4 || w<first || (w-first)%(4*48) || (w-first)/(4*48)>=6 ||
-               ld32(peer+16)>127)return {};
-            const auto count=ld32(peer+16);
-            inset=4+12*(count<10?1:count<100?2:3);
+        if(ld32(peer)==0x40ce90 && ld32(peer+12)==20) {
+            const auto amount=static_cast<std::int32_t>(ld32(peer+16));
+            if(amount < -128 || amount > 127)return {};
+            if(ld32(sp+2216)==0x116480 && (ld32(sp+2280)==0x142658 || ld32(sp+2280)==0x1426b8) &&
+               span(sp,2392) && ld32(sp+2352)==0x14278c && ld32(sp+2384)==0x31ae04 &&
+               ld16(peer+6)==ld16(w+6)+1) {
+                constexpr unsigned table=0x41e110,first=table+6*48;
+                const auto list=ld32(sp+2232);
+                if(amount<0 || !span(list,24) || ld32(list)!=table || ld32(list+12)!=6 || ld32(list+16)!=6 ||
+                   ld32(list+20)!=4 || w<first || (w-first)%(4*48) || (w-first)/(4*48)>=6)return {};
+            } else if(ld16(peer+6)!=ld16(w+6) || !song_level_row(sp,w))return {};
+            // A song discount occupies a sign slot as well as the digits.
+            const auto count=amount<0?-amount:amount;
+            inset=4+12*((amount<0)+(count<10?1:count<100?2:3));
         } else if(ld32(sp+2216)==0x1163f4 && ld32(peer)==0x4138e4 && !ld32(peer+12) &&
                   ld16(peer+6)+1==ld16(w+6)) {
             // Only the compact plates share a baseline with their stars.

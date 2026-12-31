@@ -3,12 +3,14 @@
 #define NOMINMAX
 #include <windows.h>
 #include <shellapi.h>
+#include "at1_program_image.hpp"
 #include "at1_sha256.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
+#include <deque>
 #include <fcntl.h>
 #include <io.h>
 #include <filesystem>
@@ -168,26 +170,6 @@ struct Reader {
         bytes_read += done;
     }
 };
-std::string hash_boot_elf(Reader &reader) {
-    require(reader.size >= 52 && reader.size <= 64u * 1024 * 1024, "boot.elf size outside supported bounds (52 bytes..64 MiB)");
-    // The first chunk proves the ELF format and also feeds the digest. All
-    // reads use this one locked handle in order, with no rewind or size-only
-    // shortcut. A larger reusable buffer bounds round trips on UNC sources.
-    constexpr uint32_t chunk_bytes = 1u << 20;
-    uint32_t count = uint32_t(std::min<uint64_t>(chunk_bytes, reader.size));
-    Bytes data(count);
-    reader.read_next(data.data(), count);
-    require(std::memcmp(data.data(), "\x7f" "ELF\x01\x01\x01", 7) == 0 && data[18] == 8 && data[19] == 0,
-            "boot.elf is not a little-endian MIPS ELF32");
-    at1::identity::Sha256 digest;
-    digest.update(data);
-    while (reader.bytes_read < reader.size) {
-        count = uint32_t(std::min<uint64_t>(chunk_bytes, reader.size - reader.bytes_read));
-        reader.read_next(data.data(), count);
-        digest.update(std::span(data).first(count));
-    }
-    return at1::identity::hex(digest.finish());
-}
 // Microsoft C/C++ argv quoting, including embedded quotes and terminal backslashes.
 W quote(const W &s) {
     W out = L"\""; size_t slashes = 0;
@@ -247,7 +229,10 @@ void validate_press(const W &s) {
     require(ps2::parse_press(utf8(s), press), "invalid --press: expected frame:button[+button][:frames]");
 }
 struct Plan {
-    W disc_layout, boot_elf, data, textures, temp, card, logs, profile, command, snapshot;
+    W game_data, disc_layout, data, textures, temp, card, logs, profile, command, snapshot;
+    W program_path(std::string_view relative = at1::program_image::memory_path) const {
+        return join(game_data, W(relative.begin(), relative.end()));
+    }
     W present_dir, frame_timing;
     std::set<uint64_t> present_frames;
     std::vector<W> args;
@@ -402,13 +387,13 @@ Plan plan(const W &root, const W &executable, Settings settings, const Diagnosti
         ? at1_player_settings::parse_render_percent(std::wstring_view(settings[L"render_percent"])) : at1_player_settings::default_render_percent;
     require(p.render_percent!=0,"render_percent must be 50, 75, 100, 125, 150 or 200");
     if (settings.count(L"fullscreen")) p.fullscreen = number(settings[L"fullscreen"], 0, 1, "fullscreen");
-    const W game_data = join(root, settings.count(L"game_data") ? settings.at(L"game_data") : L"game-data");
-    no_reparse(game_data);
-    require(directory(game_data), "game-data must be an existing directory (boot.elf + disc.at1layout)");
-    p.boot_elf = join(game_data, L"boot.elf");
-    p.disc_layout = join(game_data, L"disc.at1layout");
-    no_reparse(p.boot_elf); no_reparse(p.disc_layout);
-    require(file(p.boot_elf) && file(p.disc_layout), "incomplete game-data: boot.elf and disc.at1layout required");
+    p.game_data = join(root, settings.count(L"game_data") ? settings.at(L"game_data") : L"game-data");
+    no_reparse(p.game_data);
+    require(directory(p.game_data), "game-data must be an existing directory with installed components");
+    p.disc_layout = join(p.game_data, L"disc.at1layout");
+    const W image = p.program_path();
+    no_reparse(image); no_reparse(p.disc_layout);
+    require(file(image) && file(p.disc_layout), "incomplete game-data: system/memory.at1data and disc.at1layout required");
     if (settings.count(L"fps_limit")) p.fps_limit = number(settings[L"fps_limit"], 0, INT32_MAX, "fps_limit");
     if (settings.count(L"cursor_scale")) p.cursor_scale = settings[L"cursor_scale"];
     require(p.cursor_scale == L"auto" || p.cursor_scale == L"100" || p.cursor_scale == L"150" || p.cursor_scale == L"200", "cursor_scale must be auto, 100, 150 or 200");
@@ -417,7 +402,7 @@ Plan plan(const W &root, const W &executable, Settings settings, const Diagnosti
     p.data = join(root, settings.count(L"user_data") ? settings[L"user_data"] : L"user-data");
     p.card = join(p.data, L"card.ps2"); p.logs = join(p.data, L"logs"); p.temp = join(p.data, L"tmp");
     no_reparse(p.data); no_reparse(p.card); no_reparse(p.temp); no_reparse(p.logs);
-    require(!within(game_data, p.data) && !within(p.data, game_data), "game-data and user-data must not overlap");
+    require(!within(p.game_data, p.data) && !within(p.data, p.game_data), "game-data and user-data must not overlap");
     if (settings.count(L"textures") && !settings[L"textures"].empty()) {
         p.textures = join(root, settings[L"textures"]);
         require(directory(p.textures) && p.textures.find_first_of(L";\r\n") == W::npos, "textures must be an existing directory without option delimiters; do not rename its region");
@@ -461,8 +446,12 @@ Plan plan(const W &root, const W &executable, Settings settings, const Diagnosti
         require(font != nullptr, "unknown text_font_profile (see assets/fonts/profiles.json)");
         return *font;
     };
-    if (bundled_ru_file(L"localization/ru-opening/opening.at1ru") &&
-        bundled_ru_file(L"localization/ru-opening/basic-ui.at1ui")) {
+    if (sources) {
+        // The manifest owns game text. Switching the built-in PC menu locale
+        // on this route does not need the bundled story or UI packages.
+        p.environment[L"PS2_PLAYER_RU_AVAILABLE"] = L"1";
+    } else if (bundled_ru_file(L"localization/ru-opening/opening.at1ru") &&
+               bundled_ru_file(L"localization/ru-opening/basic-ui.at1ui")) {
         // Availability is advisory; only an explicit native text request fails
         // on a bad/missing font catalog. Japanese uses the original glyphs.
         try {
@@ -630,7 +619,7 @@ Plan plan(const W &root, const W &executable, Settings settings, const Diagnosti
     // An explicit manifest owns both original and replacement choices. A
     // standalone pack picker cannot change either one on the next launch.
     p.environment[L"PS2_PLAYER_MANIFEST_OWNS_PACKS"] = sources ? L"1" : L"0";
-    p.args = {executable, game_data, L"--window", L"--memcard", p.card, L"--user-data", p.data, L"--no-record"};
+    p.args = {executable, p.game_data, L"--window", L"--memcard", p.card, L"--user-data", p.data, L"--no-record"};
     if (p.widescreen) p.args.push_back(L"--widescreen");
     if (p.skip_opening) p.args.push_back(L"--skip-title-opening");
     if (!diagnostics.frames.empty()) { p.args.push_back(L"--frames"); p.args.push_back(diagnostics.frames); }
@@ -676,10 +665,32 @@ Plan plan(const W &root, const W &executable, Settings settings, const Diagnosti
     return p;
 }
 struct CheckedSource {
-    Reader boot, layout;
+    Reader layout;
+    // Keep every input locked against replacement through the embedded launch,
+    // but release the reconstructed bytes as soon as authentication finishes.
+    std::deque<Reader> components;
+    uint64_t elf_bytes = 0, bytes_read = 0;
     std::string hash;
-    explicit CheckedSource(const Plan &p) : boot(p.boot_elf), layout(p.disc_layout), hash(hash_boot_elf(boot)) {
-        require(hash == source_hash, "source-mismatch: boot.elf ELF_SHA256=" + hash + "; required " + source_hash);
+    explicit CheckedSource(const Plan &p) : layout(p.disc_layout) {
+        const auto elf = at1::program_image::restore([&](std::string_view relative, std::size_t max_bytes) {
+            const W path = p.program_path(relative);
+            no_reparse(path);
+            auto &reader = components.emplace_back(path);
+            require(reader.size <= max_bytes, "program component size outside supported bounds: " + utf8(path));
+            Bytes data(reader.size);
+            while (reader.bytes_read < reader.size) {
+                const auto count = std::min<uint64_t>(1u << 20, reader.size - reader.bytes_read);
+                reader.read_next(data.data() + reader.bytes_read, uint32_t(count));
+            }
+            bytes_read += reader.bytes_read;
+            return data;
+        });
+        elf_bytes = elf.size();
+        require(elf_bytes >= 52 && elf_bytes <= 64u * 1024 * 1024, "SLPS_256.04 size outside supported bounds (52 bytes..64 MiB)");
+        require(std::memcmp(elf.data(), "\x7f" "ELF\x01\x01\x01", 7) == 0 && elf[18] == 8 && elf[19] == 0,
+                "SLPS_256.04 is not a little-endian MIPS ELF32");
+        hash = at1::identity::hex(at1::identity::sha256(elf));
+        require(hash == source_hash, "source-mismatch: SLPS_256.04 ELF_SHA256=" + hash + "; required " + source_hash);
         constexpr char expected[] = "AT1LAY01\n";
         char prefix[sizeof(expected) - 1];
         constexpr char invalid_magic[] = "disc.at1layout must begin with an AT1LAY01 line";
@@ -690,8 +701,8 @@ struct CheckedSource {
     }
 };
 std::string source_json(const Plan &p, const CheckedSource &s) {
-    return "\"source_kind\":\"game-data\",\"boot2\":\"SLPS_256.04\",\"boot_elf\":" + json(p.boot_elf) + ",\"disc_layout\":" + json(p.disc_layout) +
-        ",\"elf_sha256\":" + json(s.hash) + ",\"elf_bytes\":" + std::to_string(s.boot.size) + ",\"bytes_read\":" + std::to_string(s.boot.bytes_read);
+    return "\"source_kind\":\"game-data\",\"boot2\":\"SLPS_256.04\",\"program_image\":" + json(p.program_path()) + ",\"disc_layout\":" + json(p.disc_layout) +
+        ",\"elf_sha256\":" + json(s.hash) + ",\"elf_bytes\":" + std::to_string(s.elf_bytes) + ",\"bytes_read\":" + std::to_string(s.bytes_read);
 }
 std::string plan_json(const Plan &p, const CheckedSource &s) {
     std::string out = "{\"ok\":true,\"launched\":false," + source_json(p, s) + ",\"profile\":" + json(p.profile) +
@@ -874,7 +885,7 @@ Settings player_settings(const W &root, const W &config, const Settings &cli) {
 
 const char *help = "ArTonelico (Windows x64 native player)\n"
     "No arguments: normal game; PC settings via original System menu.\n"
-    "--game-data DIR : boot.elf + disc.at1layout (default: game-data beside the launcher)\n"
+    "--game-data DIR : installed components including system/memory.at1data and disc.at1layout (default: game-data beside the launcher)\n"
     "--textures PATH --user-data PATH --config PATH\n"
     "--audio-clock and --audio-owner-trace enable SPU2 counters and SDL device timing respectively\n"
     "--audio-device NAME : exact unique name from ArTonelico.exe --list-audio-devices; empty = system default\n"
@@ -909,7 +920,7 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--present-frame FRAME --present-dir DIR : capture actual native presented frames; repeat up to 64 distinct frames within --frames\n"
     "                          Existing user-data directory; output present_00001.ppm etc. when the requested frame is presented\n"
     "--silent : dummy audio, requires --frames; pacing stays enabled\n"
-    "--validate : check boot.elf SHA256 and disc.at1layout magic; no windows, writes or game\n"
+    "--validate : check reconstructed SLPS_256.04 SHA256 and disc.at1layout magic; no windows, writes or game\n"
     "--dry-run  : validate source and print JSON plan; no windows, writes or game\n"
     "Relative paths are based on this EXE, never the caller cwd. INI: UTF-8 [launcher].\n"
     "Japanese retail by default; ru-opening is a partial translation, not a full Russian game. Deck/Proton not hardware-tested.\n";

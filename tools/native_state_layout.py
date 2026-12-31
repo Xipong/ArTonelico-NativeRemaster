@@ -107,7 +107,9 @@ def read_layout(stream: BinaryIO) -> Layout:
         raise ValueError('not production PS2STATE')
     version = struct.unpack_from('<I', header, 8)[0]
     if version != CURRENT_STATE_VERSION:
-        raise ValueError(f'unsupported native state version {version}')
+        raise ValueError(f'PS2STATE v{version} is incompatible; expected v{CURRENT_STATE_VERSION}. '
+                         'Load an in-game save from the memory card. If needed, open this snapshot '
+                         'in its original build and save in-game first.')
     active, pending = _resource_prefix(stream)
     if _exact(stream, 8) != b'ee\0\0\0\0\0\0':
         raise ValueError('production state section mismatch at ee')

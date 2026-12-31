@@ -10,6 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from install_rpk_assets import ARCHIVE_BYTES
+import program_image
 import artonelico_resources as ar
 import asset_registry
 import resource_profile
@@ -31,7 +32,7 @@ def test_real_b01_animation_timing(tmp_path):
     if not directory or not aot:
         pytest.skip('requires AT1_INSTALLED_GAME_DATA and AT1_SYSTEM_MENU_GENERATED')
     game_data, generated = Path(directory), Path(aot)
-    elf = (game_data / 'boot.elf').read_bytes()
+    elf = program_image.read_directory(game_data)
     profile = resource_profile.load_profile()
     resource_profile.validate_elf(elf, profile)
     roots = ar.read_elf_index(elf, ARCHIVE_BYTES)

@@ -14,6 +14,7 @@ from resource_elf_fixture import fake_elf
 from test_native_resource_manifest import package_fixture
 from test_native_tim2_consumer import compile_consumer, run_consumer, ROOT
 import export_loose_resources as loose
+import program_image
 from native_compilation_fixture import compile_until
 
 
@@ -29,12 +30,19 @@ def test_export_selection_and_source_binding(tmp_path, monkeypatch):
     assert receipt['assets'] == binding['assets']
     assert index[128:] == blob[128:128 + 2 * 224]
     monkeypatch.setattr(loose, 'ROOTS', {root.name: (loose.sha(pack), receipt['blob_sha256'])})
-    image = loose.ar.ElfImage(fake_elf([root]))
-    monkeypatch.setattr(loose, 'bound_elf', lambda p: image)
+    elf = fake_elf([root])
+    def validate_elf(data, profile):
+        assert data == elf and profile is loose.PROFILE
+        return loose.ar.ElfImage(data)
+    monkeypatch.setattr(loose.rp, 'validate_elf', validate_elf)
     monkeypatch.setattr(loose.ar, 'read_retail_index', lambda *args: [root])
     table = [(17, root, 0, 0x200, [*members, unknown])]
     monkeypatch.setattr(loose.registry, 'fp_tables', lambda *args: table)
     installed = tmp_path/'game-data'
+    for name, payload in program_image.split(elf).items():
+        path = installed / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
     fp = installed/loose.PHYSICAL_PATH/root.name
     fp.parent.mkdir(parents=True)
     fp.write_bytes(pack)
@@ -85,7 +93,7 @@ def test_private_loose_resources_actual_aot(tmp_path):
         pytest.skip('private retail component data and raw AOT required')
         return
     source, raw = Path(source), Path(raw)
-    elf = source/'boot.elf'
+    elf = Path(os.environ.get('AT1_ELF', ROOT/'game-data/boot.elf'))
     stage = tmp_path/'PC install stage with spaces'
     assets = stage/'assets'
     assets.mkdir(parents=True)

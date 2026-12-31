@@ -4,8 +4,8 @@
 
 namespace ps2 {
 
-// Borrow the exact immutable bytes supplied to the loader. An unsupported
-// image yields an empty view, so a digest cannot be reused with another ELF.
+// Borrow the authenticated source for disc reads and content bindings. Only
+// initialized() goes to the prelinked program loader, never the container.
 class RetailElf {
 public:
     // SLPS-256.04 has one PT_LOAD. These extents apply only to bytes that
@@ -13,6 +13,7 @@ public:
     static constexpr std::uint32_t file_size = 9974324;
     static constexpr std::uint32_t file_offset = 0x1000;
     static constexpr std::uint32_t guest_base = 0x100000;
+    static constexpr std::uint32_t entry_point = 0x10001c;
     static constexpr std::uint32_t initialized_size = 0x97a6b8;
     static constexpr std::uint32_t memory_size = 0xc27c6a;
     static constexpr ::at1::identity::Hash digest{
@@ -29,6 +30,9 @@ public:
     }
 
     std::span<const std::uint8_t> bytes() const { return bytes_; }
+    std::span<const std::uint8_t> initialized() const {
+        return bytes_.empty() ? bytes_ : bytes_.subspan(file_offset, initialized_size);
+    }
 private:
     std::span<const std::uint8_t> bytes_;
 };

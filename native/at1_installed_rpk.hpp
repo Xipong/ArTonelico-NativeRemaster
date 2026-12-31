@@ -66,19 +66,19 @@ public:
 
     // More than one lane requires a concurrently callable opener. Each
     // admission handle remains local to its worker and closes before return.
-    Bank(const Handle &boot, OpenFile open, InspectFile inspect, ReadFile read_file,
+    Bank(const Handle &index, OpenFile open, InspectFile inspect, ReadFile read_file,
          std::size_t admission_lanes = 1, PrepareFile prepare = {}) {
-        // The shipped EE reads this same catalog. Authenticate only its two
-        // slices instead of reopening 10 MiB of ELF or storing a second index.
+        // The installed index is the exact EE records followed by their names.
+        // Authenticate the whole file before following any pointer or path.
         constexpr std::size_t records_size = member_count * 12, names_size = 67894;
+        if (inspect(index).size != records_size + names_size) fail("wrong resource catalog size");
         auto storage = std::make_shared<std::vector<std::uint8_t>>(records_size + names_size);
         auto &catalog = *storage;
-        read_file(boot, 0x2e7d88, reinterpret_cast<char *>(catalog.data()), records_size);
-        read_file(boot, 0x7fd408, reinterpret_cast<char *>(catalog.data() + records_size), names_size);
+        read_file(index, 0, reinterpret_cast<char *>(catalog.data()), catalog.size());
         constexpr ::at1::identity::Hash sha{
             0x75,0x69,0x1f,0x7e,0xe1,0x4a,0x3f,0xe1,0xab,0x30,0x86,0x48,0xc0,0x6c,0x85,0xc4,
             0x11,0xec,0xb7,0x17,0x7f,0xa7,0x95,0xd5,0xd4,0x22,0x6e,0x67,0x9e,0x51,0x51,0xb8};
-        if (::at1::identity::sha256(catalog) != sha) fail("wrong boot resource catalog");
+        if (::at1::identity::sha256(catalog) != sha) fail("wrong resource catalog SHA-256");
         const auto word = [](const std::uint8_t *p) {
             return std::uint32_t(p[0]) | std::uint32_t(p[1]) << 8 |
                    std::uint32_t(p[2]) << 16 | std::uint32_t(p[3]) << 24;

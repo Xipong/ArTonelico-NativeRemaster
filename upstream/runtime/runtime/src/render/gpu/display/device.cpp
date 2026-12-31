@@ -280,6 +280,7 @@ void shutdown_native(bool process_exit) noexcept {
     for (auto *buffer:{&g_params,&g_data,&g_cache}) release(*buffer,at1VkBufferRelease);
     g_params_size=g_data_size=0;
     g_outline_atlas.reset();
+    g_caption_arena={};
     g_param_records.clear();
     g_arena.clear();
     g_commands={};

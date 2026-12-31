@@ -1,0 +1,84 @@
+"""Installed image boundaries and upgrade safety, independent of ISO tooling."""
+import hashlib
+from pathlib import Path
+import struct
+import sys
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+import at1_iso_root as source
+import program_image as image
+
+
+def test_exact_retail_banks_and_recovery():
+    path = ROOT / 'game-data/boot.elf'
+    if not path.is_file():
+        pytest.skip('original retail compiler input not supplied')
+    elf = path.read_bytes()
+    parts = image.split(elf)
+    assert set(parts) == set(image.PATHS) and 'boot.elf' not in parts
+    assert parts[image.MEMORY].startswith(b'AT1MEM01')
+    assert parts['database/crystals.at1db'] == elf[0x6066c8:0x60c118]
+    assert parts['database/recipes.at1db'] == elf[0x613fa0:0x6149d8]
+    assert parts['database/recipes.at1db'][-24:-22] == b'\xff\xff'
+    assert len(parts['database/enemies.at1db']) == 171 * 64
+    assert len(parts['database/skills.at1db']) == 309 * 24
+    assert len(parts['database/songs.at1db']) == 105 * 144
+    assert len(parts['fonts/retail.at1font']) == 2279 * (2+288)
+    assert hashlib.sha256(parts['system/resources.at1index']).hexdigest() == (
+        '75691f7ee14a3fe1ab308648c06c85c411ecb7177fa795d5d4226e679e5151b8')
+    assert image.restore(lambda name, limit: parts[name]) == elf
+    # Compare every source pointer in the authored UI to its actual bank,
+    # including shared starts and names outside the largest string pool.
+    import json
+    targets = json.loads((ROOT / 'localization/ru-campaign/ui.targets.json').read_bytes())['targets']
+    labels = parts['localization/ja/ui.at1strings']
+    for key in targets:
+        start = int(key.rsplit('/', 1)[1], 16)
+        assert elf[start:elf.index(0, start)+1] in labels, key
+
+
+def test_reject_alternate_partition_and_bad_lengths():
+    parts = image.split(bytes(9_974_324))
+    def restore():
+        return image.restore(lambda name, limit: parts[name])
+    memory = parts[image.MEMORY]
+    for bad in (b'', memory[:-1], memory+b'!', memory[:12]+struct.pack('<I', 0xffffffff)+memory[16:],
+                memory[:16]+bytes(12)+memory[28:], struct.pack('<8sII', b'AT1MEM01', 9_974_324, 0)+bytes(9_974_324)):
+        parts[image.MEMORY] = bad
+        with pytest.raises(ValueError):
+            restore()
+    parts[image.MEMORY] = memory
+    parts['database/items.at1db'] += b'!'
+    with pytest.raises(ValueError):
+        restore()
+
+
+def test_migrate_authenticated_only_preserve_conflict_and_resume(tmp_path, monkeypatch):
+    boot = tmp_path / 'boot.elf'
+    elf = b'fixture' + bytes(9_974_324 - 7)
+    monkeypatch.setattr(source, 'ELF_SHA256', hashlib.sha256(elf).hexdigest())
+    monkeypatch.setattr(source, 'SOURCE_INDEX_SHA256', hashlib.sha256(b'index').hexdigest())
+    (tmp_path / 'disc.at1layout').write_bytes(b'index')
+    boot.write_bytes(b'wrong')
+    with pytest.raises(ValueError):
+        image.migrate(tmp_path)
+    assert boot.read_bytes() == b'wrong'
+    boot.write_bytes(elf)
+    item = tmp_path/'database/items.at1db'
+    item.parent.mkdir()
+    item.write_bytes(b'custom')
+    with pytest.raises(ValueError):
+        image.migrate(tmp_path)
+    assert boot.read_bytes() == elf and item.read_bytes() == b'custom'
+    assert not (tmp_path/image.MEMORY).exists()
+    item.write_bytes(image.split(elf)['database/items.at1db'])
+    image.migrate(tmp_path)
+    image.migrate(tmp_path)
+    assert not boot.exists() and image.read_directory(tmp_path) == elf
+    boot.write_bytes(elf)  # a leftover original cannot mask a broken bank
+    item.write_bytes(b'!' + item.read_bytes()[1:])
+    with pytest.raises(ValueError):
+        image.read_directory(tmp_path)

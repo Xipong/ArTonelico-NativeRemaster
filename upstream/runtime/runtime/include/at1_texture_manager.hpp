@@ -18,6 +18,7 @@ inline constexpr unsigned descriptors=0xadeae0,stride=320,count=4181;
 // unrelated image consumers. Their exact index contents are checked by paint.
 inline constexpr unsigned battle_ring_descriptor=descriptors+789u*stride;
 inline constexpr unsigned battle_turn_descriptor=descriptors+810u*stride;
+inline constexpr unsigned battle_effect_descriptor=descriptors+814u*stride;
 using BattleAnnotationPaint=std::span<const std::uint8_t> (*)(const at1_tim2_transfer::RamUpload &);
 inline std::atomic<BattleAnnotationPaint> battle_annotation_paint{};
 
@@ -167,7 +168,8 @@ inline void ensure(Cpu &c,unsigned address,bool palette,unsigned bank,unsigned d
     const scene_source::ImageSource identity{owner.object,unsigned(palette),palette?bank:0u};
     if(!at1_tim2_transfer::published(identity)) {
         auto payload=image_payload(address,palette,bank,source_pc,c.r[31].w[0]);
-        const auto paint=!palette && (address==battle_turn_descriptor || address==battle_ring_descriptor) ?
+        const auto paint=!palette && (address==battle_turn_descriptor || address==battle_ring_descriptor ||
+                                      address==battle_effect_descriptor) ?
             battle_annotation_paint.load(std::memory_order_acquire) : nullptr;
         if(paint) {
             if(const auto replacement=paint(payload);!replacement.empty()) {

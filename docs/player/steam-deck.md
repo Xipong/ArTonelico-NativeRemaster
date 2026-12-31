@@ -8,7 +8,7 @@
 
 Перейдите в Desktop Mode. Откройте `PLAYER.zip` в Ark (из Dolphin) и распакуйте весь архив в новую папку, например `/home/deck/Games/ArTonelico`. В этой папке должны находиться `ArTonelico.exe`, поставляемые DLL, `assets/`, `config/` и `game-data/`. Можно скопировать уже распакованную папку с Windows. Для игрового ярлыка Steam укажите `ArTonelico.exe` в выбранной папке. У пользователя должны быть права записи в `user-data/`.
 
-Если готового `game-data` нет, [импортируйте](../content/resources/component-data-format.md) собственный retail ISO в папку `game-data` с `boot.elf`, `disc.at1layout` и папками компонентов. Для каталога рядом с EXE указывать путь в UTF-8 INI необязательно:
+Если готового `game-data` нет, [импортируйте](../content/resources/component-data-format.md) собственный retail ISO в папку `game-data` с `system/memory.at1data`, `disc.at1layout` и папками компонентов. Для каталога рядом с EXE указывать путь в UTF-8 INI необязательно:
 
 ```ini
 [launcher]
@@ -22,7 +22,7 @@ user_data=user-data
 
 Только `SLPS_256.04` с ELF SHA256
 `2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15`
-проходит проверку. Prototype с тем же serial, американский образ, зашифрованный PS2 Classic container и другие/изменённые ELF не поддерживаются. ELF извлекается при импорте; вручную подменять его не нужно.
+проходит проверку. Prototype с тем же serial, американский образ, зашифрованный PS2 Classic container и другие/изменённые ELF не поддерживаются. При импорте программа разделяется на компоненты. Отдельный файл ELF при запуске не нужен.
 
 ### HD-текстуры
 

@@ -23,12 +23,17 @@ def host_binary(tmp_path_factory):
     return binary
 
 
-@pytest.mark.parametrize('scenario', ['jp', 'ru', 'keymap', 'quit', 'catalog', 'recovery', 'monitor'])
+@pytest.mark.parametrize('scenario', ['jp', 'ru', 'keymap', 'quit', 'catalog', 'recovery', 'monitor',
+                                      'wide-quick', 'selected-jp', 'selected-ru'])
 def test_window_host(host_binary, tmp_path, scenario):
     env = {**os.environ, 'SDL_VIDEODRIVER': 'dummy', 'SDL_AUDIODRIVER': 'dummy'}
     env.pop('PS2_AT1_TEXT_PACKAGE', None)
-    if scenario == 'ru':
+    env.pop('PS2_PLAYER_LANGUAGE', None)
+    if scenario in ('ru', 'selected-jp'):
         env['PS2_AT1_TEXT_PACKAGE'] = 'selected-by-resource-manifest.at1ru'
+    if scenario in ('selected-jp', 'selected-ru'):
+        env['PS2_PLAYER_LANGUAGE'] = 'japanese' if scenario == 'selected-jp' else 'ru-opening'
+        env['PS2_PLAYER_MANIFEST_OWNS_PACKS'] = '1'
     subprocess.run([host_binary, tmp_path, scenario], env=env, check=True, timeout=30)
 
 

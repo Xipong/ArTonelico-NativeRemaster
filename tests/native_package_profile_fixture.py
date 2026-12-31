@@ -62,7 +62,7 @@ def install(test, port, project, put, json_put):
         'Invented authored-target rows for exporter fixtures; not retail-derived text.\n')
     for name in ('config/native-resource-profile.json', 'config/ui-layout.json', build.UI_PROFILE_SOURCE,
                  build.TEXTURE_LABEL_PROFILE, port.PC_SETTINGS_TEXT_SAMPLE,
-                 port.PC_SETTINGS_TEXT_GUIDE, 'localization/README.md'):
+                 port.PC_SETTINGS_TEXT_GUIDE, 'localization/README.md', *port.JAPANESE_PACK):
         put(test.project, name, (project / name).read_bytes())
     resource_tools = build.resource_profile(test.project)
     resource_adapters = (name.removeprefix('upstream/runtime/') for name in resource_tools.RESOURCE_RUNTIME_ADAPTERS)

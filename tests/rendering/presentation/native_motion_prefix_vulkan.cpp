@@ -100,6 +100,7 @@ struct AdmissionWork {
         std::uint64_t allocations{},allocation_bytes{},flushes{},flush_bytes{},uploads{},upload_bytes{};
     };
     std::map<std::string,Buffers> buffers;
+    std::uint64_t canvas_data_bytes{};
     std::uint64_t descriptors{},descriptor_entries{},world_descriptors{},camera_descriptors{},pipelines{},raster_materials{};
     Buffers buffer(std::string_view label) const {
         const auto found=buffers.find(std::string(label));
@@ -184,6 +185,7 @@ extern "C" At1VkBool __wrap_at1VkUploadBuffer(At1VkDevice device,At1VkBuffer buf
             const auto found=admission_buffer_labels.find(buffer);
             auto &work=admission_work->buffers[found==admission_buffer_labels.end() ? std::string{} : found->second];
             ++work.uploads;work.upload_bytes+=size;
+            if(buffer==ps2::renderer::gpu::detail::g_data)admission_work->canvas_data_bytes+=size;
         }
     }
     return result;

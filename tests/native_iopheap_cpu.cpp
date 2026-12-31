@@ -1,7 +1,7 @@
 #include "disc_fixture.hpp"
 // Execute the production IOPHEAP method body and RAM publication owner. The
 // unchanged RPC scheduler is outside this CPU fixture; unused functions are
-// discarded by the linker, not replaced with a second transfer implementation.
+// discarded at build time, not replaced with a second transfer implementation.
 #include "iop/sif.cpp"
 #include "ps2/os.hpp"
 
@@ -125,7 +125,7 @@ void failure(const char *image, const std::vector<std::uint8_t> &expected) {
 
 }
 
-int main(int argc, char **argv) {
+int file_io_main(int argc, char **argv) {
     try {
         check(argc == 4, "case image expected required");
         const std::string mode = argv[1];

@@ -101,7 +101,7 @@ def test_authored_sibling_and_mask_reach_the_native_draw(tmp_path):
     env=os.environ|{'PS2_AT1_NATIVE_LABELS':str(catalog),'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'}
     # Native packet fixtures use authenticated stock widgets and texture
     # descriptors. Only catalog assembly is synthetic (no private RPK).
-    for mode in ('status','extra'):
+    for mode in ('status','extra','config-save'):
         subprocess.run([binary,elf,mode],env=env,check=True,timeout=30)
 
 
@@ -139,7 +139,7 @@ class CaptionFontTests(unittest.TestCase):
         r=dict(ja=source['ja'],rect=source['rect'],ru='Справка',native_preset=labels.PRESET)
         text,values,layout=labels.caption_fields(r,source,{})
         self.assertEqual((text,values,layout),('Справка',(24,24,0,0,*source['size']),0))
-        page=next(row for row in labels.profile()[0]['labels'] if row['ja']=='Page')
+        page=next(row for row in labels.profile()[0]['labels'] if row['ja']=='Page' and 'sibling_anchor' in row)
         full=dict(ja='Page',rect=page['rect'],ru='Страница',native_preset=labels.PRESET,
                   native_layout='before-sibling',align='right',font_size=14,minimum_font_size=14)
         self.assertEqual(labels.caption_fields(full,page,{}),('Страница',(14,14,2,0,80,15),2))
@@ -163,10 +163,20 @@ class CaptionFontTests(unittest.TestCase):
             with self.subTest(patch=patch), self.assertRaises(ValueError):
                 labels.caption_fields(dict(r,**patch),source,{})
 
+    def test_system_mode_preserves_logo_without_an_editable_crop(self):
+        source=next(row for row in labels.profile()[0]['labels'] if row['sprite']=='00415a58')
+        region=dict(ja=source['ja'],rect=source['rect'],ru='Стерео',native_preset=labels.PRESET)
+        self.assertEqual(source['size'],[127,62])
+        self.assertEqual(source['rect'],[0,36,127,26])
+        self.assertEqual(labels.caption_fields(region,source,{})[1][-2:],(127,26))
+        for edit in (dict(native_layout='shared-title-left'),dict(preserve_top=0)):
+            with self.assertRaises(ValueError):
+                labels.caption_fields(dict(region,**edit),source,{})
+
     def test_authored_tint_masks_do_not_change_outlined_captions(self):
         rows = {r['sprite']:r for r in labels.profile()[0]['labels']}
         self.assertEqual({addr for addr,r in rows.items() if r.get('paint') == 'tint-mask'},
-                         {'00411e0c','00411e84'})
+                         {'00411e0c','00411e84','00411de4','00411df8'})
         self.assertEqual(rows['004119e4']['paint'],'status-neutral')
         self.assertEqual(labels.CAPTION_ROLES['tint-mask'],labels.CAPTION_ROLES['status-neutral'])
 
@@ -206,13 +216,20 @@ class CaptionFontTests(unittest.TestCase):
             run=subprocess.run(cmd,text=True,capture_output=True,timeout=60)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
             report=json.loads(report_path.read_text())
-            self.assertEqual(report['count'],58)
+            self.assertEqual(report['count'],72)
             system={row['ja']:row['fit']['em'] for row in report['labels'] if row['paint']=='system-option'}
             self.assertEqual(system,dict.fromkeys(('文字表示','振動','音声','BGM','効果音','サウンド'),14))
-            self.assertEqual({row['ja']: (row['render'], row['admitted_extent'])
-                              for row in report['labels'] if row['ja'] in {'Talk', 'Money', 'NEXT', 'Page'}},
-                             {'Talk': ('Беседы', [48, 18]), 'Money': ('Деньги', [71, 21]),
-                              'NEXT': ('До ур.', [47, 14]), 'Page': ('Страница', [80, 15])})
+            # The same source wording can have distinct boxes on different sheets.
+            self.assertEqual({(row['asset_id'],row['ja']): (row['render'], row['admitted_extent'])
+                              for row in report['labels'] if row['ja'] in {
+                                  'Talk','Money','NEXT','EXP','Page','TOTAL','LV CHANGE','Stereo mode'}},
+                             {('r2269-m6','Talk'): ('Беседы', [48, 18]), ('r2269-m6','Money'): ('Деньги', [71, 21]),
+                              ('r2269-m16','NEXT'): ('До ур.', [47, 14]), ('r2553-m9','Page'): ('Страница', [80, 15]),
+                              ('r2269-m11','Page'): ('Стр.', [45, 17]), ('r2269-m0','EXP'): ('Опыт', [35, 14]),
+                              ('r2269-m0','NEXT'): ('До ур.', [48, 14]), ('r2269-m16','TOTAL'): ('Итого', [44, 13]),
+                              ('r2553-m6','Page'): ('Стр.', [44, 15]), ('r2553-m6','TOTAL'): ('Итого', [44, 13]),
+                              ('r2553-m6','LV CHANGE'): ('Смена ур.', [63, 15]),
+                              ('r2406-m2','Stereo mode'): ('Режим стерео', [127, 26])})
             self.assertEqual(report['font']['sha256'],labels.FONT_SHA)
             raw = payload.read_bytes()
             font = labels.FONT_FILE.read_bytes()

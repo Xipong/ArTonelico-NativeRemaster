@@ -28,9 +28,7 @@ from retail_test_inputs import private_path
 from audio.retail_tracks import retail_tracks
 G = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED')
 GAME_DATA = private_path('game-data', 'AT1_INSTALLED_TEST_DATA')
-ELF = private_path('game-data/boot.elf', 'AT1_ELF')
-if GAME_DATA and not os.environ.get('AT1_ELF'):
-    ELF = GAME_DATA / 'boot.elf'
+ELF = Path(os.environ.get('AT1_ELF', P / 'game-data/boot.elf')).expanduser()
 sys.path.insert(0, str(P/'tools'))
 from native_compilation_fixture import compile_until
 from aot_stage import read_inputs, file_hashes

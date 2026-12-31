@@ -3,6 +3,7 @@
 #include "at1_game_data_layout.hpp"
 #include "iop/sif.cpp"
 #include "ps2/disc.hpp"
+#include "ps2/os.hpp"
 #include "ps2/state.hpp"
 
 #include <array>
@@ -33,6 +34,11 @@ template<class Fn> void rejects(Fn operation) {
     assert(threw);
 }
 
+std::vector<std::uint8_t> fixture_program(const fs::path &root, std::size_t length, std::uint64_t offset = 0) {
+    // Tiny synthetic programs have an empty extent table after the 16-byte header.
+    return reference(root / "system/memory.at1data", length, 16 + offset);
+}
+
 void remount_catalog(const fs::path &first, const fs::path &second) {
     ps2::at1::data::Layout catalog;
     std::string why;
@@ -48,7 +54,9 @@ void remount_catalog(const fs::path &first, const fs::path &second) {
     assert(fd >= 3 && io::seek(fd, 7, 0) == 7);
     ps2::state::Writer saved;
     io::state(saved);
-    const auto old_bytes = reference(first / "boot.elf", 32, 7);
+    const auto old_bytes = fixture_program(first, 32, 7);
+    const auto old_image = disc::program_image();
+    assert(old_image && *old_image == fixture_program(first, old_info->size));
     assert(disc::find("MODULES/FIXTURE.IRX"));
 
     // Startup preparation may finish on another thread while the session's
@@ -56,16 +64,18 @@ void remount_catalog(const fs::path &first, const fs::path &second) {
     auto preparing=std::async(std::launch::async,[&] {
         auto candidate=disc::prepare_installation(ps2::os::utf8(second));
         const auto program=candidate.program();
-        assert(program.read && !program.mount);
-        assert(ps2::host::read_boot(program)==reference(second/"boot.elf",program.size));
+        assert(program && *program == fixture_program(second, old_info->size));
         return candidate;
     });
     auto next=preparing.get();
+    const auto next_image = next.program();
+    assert(disc::program_image() == old_image && next_image != old_image);
     assert(next && disc::mount_revision()==old_info->mount && disc::find("MODULES/FIXTURE.IRX"));
     auto refused=disc::prepare_installation(ps2::os::utf8(second / "missing"));
     assert(!refused && disc::mount_revision()==old_info->mount && disc::find("MODULES/FIXTURE.IRX"));
     assert(catalog.open(second / "disc.at1layout", why) && disc::publish_installation(std::move(next)));
-    assert(!next && !next.program().read && !next.named_resource("Event/1.evd",1u<<20));
+    assert(!next && !next.program() && !next.named_resource("Event/1.evd",1u<<20));
+    assert(disc::program_image() == next_image);
     const auto current = disc::find("SLPS_256.04");
     const auto direct = catalog.find("cdrom0:\\SLPS_256.04;1");
     assert(current && direct && current->sector == direct->sector && current->size == direct->size &&
@@ -86,7 +96,7 @@ void remount_catalog(const fs::path &first, const fs::path &second) {
     assert(std::ranges::equal(bytes, old_bytes));
     direct_held.read(7, bytes.data(), bytes.size());
     assert(std::ranges::equal(bytes, old_bytes));
-    const auto new_bytes = reference(second / "boot.elf", bytes.size(), 7);
+    const auto new_bytes = fixture_program(second, bytes.size(), 7);
     assert(new_bytes != old_bytes);
     const auto new_source = disc::open_native_file("SLPS_256.04");
     disc::read_native_file(new_source, 7, bytes.data(), bytes.size());
@@ -100,6 +110,7 @@ void remount_catalog(const fs::path &first, const fs::path &second) {
     assert(std::ranges::equal(bytes, new_bytes) && io::close(fd) == 0);
 
     assert(!ps2::host::open_game_data(second / "missing"));
+    assert(!disc::program_image() && *old_image == fixture_program(first, old_info->size));
     assert(!disc::is_open() && !disc::find("SLPS_256.04") && !disc::find("MODULES/SECOND.IRX"));
     rejects([&] { disc::read_native_file(new_source, 7, bytes.data(), bytes.size()); });
     new_source.read(7, bytes.data(), bytes.size());
@@ -108,37 +119,43 @@ void remount_catalog(const fs::path &first, const fs::path &second) {
     assert(!catalog.component_count() && !catalog.find("SLPS_256.04"));
 }
 
-int main(int argc, char **argv) {
+int file_io_main(int argc, char **argv) {
     assert(argc == 3 || argc == 4);
-    const auto root = fs::path(argv[1]);
+    const auto root = ps2::os::path(argv[1]);
     if (argc == 4) {
         assert(std::string_view(argv[2]) == "remount");
-        remount_catalog(root, argv[3]);
+        remount_catalog(root, ps2::os::path(argv[3]));
         return 0;
     }
     const bool retail = std::string_view(argv[2]) == "retail";
+    disc::AssetBytes boot;
     if (retail) {
         auto prepared=disc::prepare_installation(ps2::os::utf8(root));
-        const auto boot=ps2::host::read_boot(prepared.program());
+        boot = prepared.program();
+        assert(boot && boot->size() >= 8 && !disc::program_image());
         const auto event=prepared.named_resource("Event/1.evd",1u<<20);
         assert(!disc::is_open() && !disc::named_resource("Event/1.evd",1u<<20));
         assert(event && !event->empty() && *event==reference(root/"assets/rpk/Event/1.evd",event->size()));
         assert(disc::publish_installation(std::move(prepared)));
-        assert(ps2::host::read_boot(disc::open_native_file(ps2::host::game_program))==boot);
+        assert(disc::program_image() == boot);
+        const auto program = disc::open_native_file(ps2::host::game_program);
+        assert(program.read && program.size == boot->size());
+        std::vector<std::uint8_t> bytes(program.size);
+        program.read(0, bytes.data(), bytes.size());
+        assert(bytes == *boot);
         const auto live=disc::named_resource("Event/1.evd",1u<<20);
         assert(live && *event==*live);
     } else assert(ps2::host::open_game_data(root));
     for (const auto invalid : {"host0:MODULES/FIXTURE.IRX", "cdrom0:/../MODULES/FIXTURE.IRX", "cdrom0:MODULES/FIXTURE.IRX;2",
-                               "MODULES/FIXTURE.IRX;1/junk", "system/MODULES/FIXTURE.IRX", "_disc/gap-0.bin", "boot.elf"})
+                               "MODULES/FIXTURE.IRX;1/junk", "system/MODULES/FIXTURE.IRX", "_disc/gap-0.bin", "boot.elf",
+                               "system/memory.at1data", "database/items.at1db"})
         assert(!disc::find(invalid));
 
     const auto modules = ps2::sif::read_reboot_image("cdrom0:\\modules/IOPRP300.IMG;1");
     assert(modules && std::string_view(modules->loadfile.data(), 4) == (retail ? "3000" : "3123"));
 
-    const auto stream = [&](const char *guest, const char *host) {
-        const auto part = root / host;
+    const auto stream = [&](const char *guest, std::uint64_t size, auto expected) {
         const auto file = disc::find(guest);
-        const auto size = fs::file_size(part);
         assert(file && file->component && !file->directory && file->size == size);
         const int fd = io::open(guest, 1);
         std::uint32_t mode = 0, length = 0;
@@ -147,13 +164,13 @@ int main(int argc, char **argv) {
         std::array<std::uint8_t, 64> out{};
         assert(io::seek(fd, offset, 0) == static_cast<std::int64_t>(offset));
         assert(io::read(fd, out.data(), out.size()) == static_cast<int>(out.size()));
-        assert(std::ranges::equal(out, reference(part, out.size(), offset)));
+        assert(std::ranges::equal(out, expected(out.size(), offset)));
         assert(io::seek(fd, std::numeric_limits<std::int64_t>::max(), 1) == static_cast<std::int64_t>(size));
         assert(io::read(fd, out.data(), out.size()) == 0);
         assert(io::seek(fd, -7, 2) == static_cast<std::int64_t>(size - 7));
         int published = 0;
         assert(io::read_to(fd, std::numeric_limits<std::uint32_t>::max(), [&](auto at, auto *data, auto n) {
-            assert(at == 0 && n == 7 && std::ranges::equal(std::span(data, n), reference(part, n, size - 7)));
+            assert(at == 0 && n == 7 && std::ranges::equal(std::span(data, n), expected(n, size - 7)));
             ++published;
         }) == 7);
         assert(published == 1);
@@ -164,13 +181,17 @@ int main(int argc, char **argv) {
         ps2::state::Reader reader(saved.out.data(), saved.out.size());
         io::state(reader);
         assert(io::read(fd, out.data(), out.size()) == 7);
-        assert(std::ranges::equal(std::span(out).first(7), reference(part, 7, size - 7)));
+        assert(std::ranges::equal(std::span(out).first(7), expected(7, size - 7)));
         rejects([&] { disc::read_native_file(disc::open_native_file(guest), size - 1, out.data(), 2); });
         assert(io::close(fd) == 0);
     };
-    if (!retail) stream("Cdrom0:\\modules/fixture.irx;1", "system/MODULES/FIXTURE.IRX");
-    if (!retail) stream("cdrom0:/sound/stream/fixture.afs", "audio/STREAM/FIXTURE.AFS");
-    stream("cdrom0:\\vpack\\V0000.AFS;1", "audio/voice/V0000.AFS");
+    const auto stream_file = [&](const char *guest, const char *host) {
+        const auto part = root / host;
+        stream(guest, fs::file_size(part), [&](auto n, auto offset) { return reference(part, n, offset); });
+    };
+    if (!retail) stream_file("Cdrom0:\\modules/fixture.irx;1", "system/MODULES/FIXTURE.IRX");
+    if (!retail) stream_file("cdrom0:/sound/stream/fixture.afs", "audio/STREAM/FIXTURE.AFS");
+    stream_file("cdrom0:\\vpack\\V0000.AFS;1", "audio/voice/V0000.AFS");
 
     const auto module = disc::open_native_file("SLPS_256.04");
     if (retail) {
@@ -180,7 +201,9 @@ int main(int argc, char **argv) {
         const auto expected = reference(root / "assets/rpk/fpack/map.fp", 7501, 21 * disc::kSector);
         const auto contents = std::span(*member).subspan(21 * disc::kSector, expected.size());
         assert(std::ranges::equal(contents, expected));
-        stream("cdrom0:/SLPS_256.04", "boot.elf");
+        stream("cdrom0:/SLPS_256.04", boot->size(), [&](auto n, auto offset) {
+            return std::span(*boot).subspan(offset, n);
+        });
         const auto directory = disc::find("SOUND/STREAM");
         assert(directory && directory->directory && directory->sector == 267 && directory->size == 156);
         // The production CDVD lookup and IOMAN getstat must need no ISO sectors.
@@ -215,7 +238,7 @@ int main(int argc, char **argv) {
     }
     const int held_fd = io::open("cdrom0:SLPS_256.04", 1);
     assert(held_fd >= 3);
-    const auto first = reference(root / "boot.elf", 8);
+    const auto first = retail ? std::vector<std::uint8_t>(boot->begin(), boot->begin() + 8) : fixture_program(root, 8);
     disc::close();
     rejects([&] { disc::read_native_file(module, 0, nullptr, 0); });
     rejects([&] { io::read_to(held_fd, 8, [](auto, auto *, auto) { assert(false); }); });
@@ -229,4 +252,5 @@ int main(int argc, char **argv) {
     rejects([&] { io::read(held_fd, kept.data(), kept.size()); });
     assert(io::seek(held_fd, 0, 1) == 0 && io::close(held_fd) == 0);
     disc::close();
+    return 0;
 }

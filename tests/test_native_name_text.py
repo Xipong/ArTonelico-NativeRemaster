@@ -45,7 +45,7 @@ class NameAtlasTests(unittest.TestCase):
         # Captions read directly from the retained original atlas crop montage.
         # These hash pins check the SAME pixels, not OCR or a same-index guess.
         bindings=[(1, 'ライナー', 'Лайнер', 10165408, '21f513d394d517e47d46386d619efefb7581b291e0e478a348442ba35738106e'), (2, 'オリカ', 'Орика', 10165424, 'fd8cf0cd0e99b5460d02c122e0eef2c5d3981876d834d7da6013cc29261fb210'), (3, 'ミシャ', 'Миша', 10165432, '286cde8d2d17f38da341f2cf86665044ab0b4f451484f300c67b6415b3238ba3'), (4, 'ジャック', 'Джек', 10165440, '0fb89603de785dda7d42ac47393b83396220bc1723fe48be8f1711e6d2c615cd'), (5, 'クルシェ', 'Круше', 10165456, '304ac14908fd411ba09fc6e0de08d7c54fffa52c9c0f591b2beb28ed2641c49e'), (6, 'ラードルフ', 'Радольф', 10165472, '2282cf107d939bbb9627ba593082f8beb43b81b2d824c53f43dcf98439d05d27'), (7, 'アヤタネ', 'Аятанэ', 10165488, '911ba985d68c49af11fb03b5c88f82a30c07a21f7200bb56e9b4d71b7c43bbcb'), (8, 'クレア', 'Клэр', 10165536, 'a217f76849aac60d619478642842309963b57d03d26479814e75fbe7ee6c3c52'), (9, 'シュレリア', 'Шурелия', 10165504, 'c0c9c54e028419859e937232d93e63a3077ddaa32578c3ba8c321931ac14b0cf'), (10, 'レアード', 'Леард', 10165544, 'f03d9c54e51a3fa17aeea8902bdfd588b308367e883c6f12040b5cf5a5adaf85')]
-        bindings.append((49, 'レーヴァテイル', 'Рейватель', 0x9b2230,
+        bindings.append((49, 'レーヴァテイル', 'Рейватейль', 0x9b2230,
                          '5b411e88565e880cf070bcbbc0516e75072501ef9eb703d8286beb2693e5fad9'))
         event=next(x for x in entries if x.name=='Event/8.evd')
         with rpk.open('rb') as f:f.seek(event.offset);evd=f.read(event.size)

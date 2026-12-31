@@ -252,6 +252,15 @@ static SceneWrites scene_batch_writes(const SceneBatch &b) {
     return result;
 }
 
+// Reversing the authored corners changes UV orientation, not coverage. Use
+// the same f32 endpoint arithmetic as the raster without reordering vertices.
+static bool covers_surface(const ScenePrimitive &r, float width, float height, bool bounded=false) {
+    const auto [left,right]=raster::primitive_interval<float>(r,0);
+    const auto [top,bottom]=raster::primitive_interval<float>(r,1);
+    return left<=0 && top<=0 && right>=width && bottom>=height &&
+        (!bounded || (left>=-width && right<=2*width && top>=-height && bottom<=2*height));
+}
+
 static bool scene_full_opaque_rect(const live::Gen &g, const ScenePrimitive &r,
                                    const std::uint32_t *s, unsigned color_format) {
     using namespace live;
@@ -265,11 +274,7 @@ static bool scene_full_opaque_rect(const live::Gen &g, const ScenePrimitive &r,
     // Same f32 endpoints as scene_shape_vertices. This exact full-surface
     // case bypasses Hor+ X projection; viewport clipping leaves one covered
     // sample centre per pixel, including the wide aperture and diagonal.
-    const auto spans=[](float from, float distance, float logical) {
-        const float end=from+distance;
-        return from>=-logical && from<=0.f && end>=logical && end<=2.f*logical;
-    };
-    if (!spans(r.rectangle().origin[0],r.rectangle().extent[0],float(SC.chart().logical_w)) || !spans(r.rectangle().origin[1],r.rectangle().extent[1],float(SC.chart().logical_h))) return false;
+    if(!covers_surface(r,SC.chart().logical_w,SC.chart().logical_h,true))return false;
     // Gen owns only the one-layer, one-mip, single-sample 2D attachments
     // created by make_gen/make_depth. Recycling matches physical/logical
     // dimensions and scale; shared Z is moved from a matching generation.
@@ -498,7 +503,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
 
         const bool full_surface = !(r.provenance&kSceneSourceRightEdge) && !r.effect && unsigned(r.kind())==1 && scene_full_x_scissor(s[10]) &&
             !(s[11]&65535u) && (s[11]>>16)>=SC.chart().logical_h-1 &&
-            r.rectangle().origin[0]<=0 && r.rectangle().origin[1]<=0 && r.rectangle().origin[0]+r.rectangle().extent[0]>=SC.chart().logical_w && r.rectangle().origin[1]+r.rectangle().extent[1]>=SC.chart().logical_h &&
+            covers_surface(r,SC.chart().logical_w,SC.chart().logical_h) &&
             (feedback || bank_copy || !(s[0]&(2u|4u)));
         const bool authored_viewport = (r.provenance & kSceneViewportSpace) &&
             SC.chart().logical_w==640 && SC.chart().logical_h==448 && scene_full_x_scissor(s[10]);

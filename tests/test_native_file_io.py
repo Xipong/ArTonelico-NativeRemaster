@@ -8,6 +8,7 @@ import sys
 
 import pytest
 from native_fixture_build import NativeProgram, ROOT, SECTIONS, WARNINGS, run_native
+from test_component_disc_reader import FIXTURE_ELF, write_component
 
 RUNTIME = ROOT / 'upstream/runtime/runtime'
 CORE_IOP = RUNTIME.parent / 'core/runtime/src/iop'
@@ -31,26 +32,34 @@ def test_retail_has_no_callers_for_loading_another_ee_program():
 
 @pytest.fixture(scope='module')
 def executable(tmp_path_factory):
-    return compile_fixture(tmp_path_factory, 'native-file-io', 'native_file_io_cpu.cpp',
-                           [CORE_IOP / 'io.cpp', CORE_IOP / 'cdvd.cpp'])
+    return compile_iop_fixture(tmp_path_factory, 'native-file-io', 'native_file_io_cpu.cpp',
+                               [CORE_IOP / 'io.cpp', CORE_IOP / 'cdvd.cpp'])
 
 @pytest.fixture(scope='module')
 def iopheap_executable(tmp_path_factory):
     # The fixture includes the complete production sif.cpp translation unit and
     # executes its method-3 body. libs.cpp supplies the real put_ram owner;
-    # linker GC removes uncalled scheduler/HLE functions, not a mocked copy.
-    return compile_fixture(tmp_path_factory, 'native-iopheap', 'native_iopheap_cpu.cpp',
-                           [CORE_IOP / 'io.cpp', CORE_IOP / 'libs.cpp'])
+    # Clang or the linker discards uncalled scheduler/HLE functions.
+    return compile_iop_fixture(tmp_path_factory, 'native-iopheap', 'native_iopheap_cpu.cpp',
+                               [CORE_IOP / 'io.cpp', CORE_IOP / 'libs.cpp'])
 
 
-def compile_fixture(tmp_path_factory, name, source, extra_sources, extra_flags=()):
+def compile_iop_fixture(tmp_path_factory, name, source, extra_sources, extra_flags=()):
+    entry = ROOT / 'tests/file_io_main.cpp'
+    if os.name == 'nt':
+        return compile_fixture(tmp_path_factory, name, source, extra_sources, extra_flags, llvm_entry=entry)
+    return compile_fixture(tmp_path_factory, name, source, [*extra_sources, entry], extra_flags)
+
+
+def compile_fixture(tmp_path_factory, name, source, extra_sources, extra_flags=(), *, llvm_entry=None):
     flags = ('-O2', *WARNINGS, '-pthread', *SECTIONS, '-Wl,--gc-sections', *extra_flags)
     if os.environ.get('AT1_FILE_IO_SANITIZE') == '1':
         flags += ('-fno-omit-frame-pointer',)
     program = NativeProgram(
         (ROOT / 'tests' / source, *extra_sources, RUNTIME / 'src/disc.cpp', 'native/at1_game_data_layout.cpp'),
         ('native', RUNTIME / 'include', RUNTIME / 'src'), flags, compiler='g++',
-        sanitize_env='AT1_FILE_IO_SANITIZE', timeout=180)
+        sanitize_env='AT1_FILE_IO_SANITIZE', timeout=180, llvm_entry=llvm_entry,
+        link=('-municode',) if llvm_entry else ())
     return program.build(tmp_path_factory.mktemp(name) / name)
 
 
@@ -74,7 +83,7 @@ def write_layout(root, data, end):
     """Mount the same named components as PLAYER, without an ISO filesystem."""
     sector = game_data.SECTOR
     cnf = b'BOOT2 = cdrom0:\\SLPS_256.04;1\r\n'
-    elf = b'\x7fELF\x01\x01\x01'.ljust(61, b'\x7c')
+    elf = FIXTURE_ELF
     data[20 * sector:20 * sector + len(cnf)] = cnf
     data[21 * sector:21 * sector + len(elf)] = elf
     spans = [(0, 20 * sector, '_disc/gap-0.bin'),
@@ -88,9 +97,7 @@ def write_layout(root, data, end):
     for start, stop, name in spans:
         content = data[start:stop]
         if content:
-            part = root / name
-            part.parent.mkdir(parents=True, exist_ok=True)
-            part.write_bytes(content)
+            write_component(root, name, content)
             rows.append(f'{start}\t{len(content)}\t{hashlib.sha256(content).hexdigest()}\t{name}\n')
     layout = root / 'disc.at1layout'
     layout.write_bytes(''.join(rows).encode('ascii'))

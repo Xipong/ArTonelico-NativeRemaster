@@ -277,7 +277,7 @@ def main():
                   resources.InstalledSource(a.installed_game_data.absolute()))
         catalog = source.catalog()
         overlay = story_overlay(catalog, story_doc)
-        elf = source.executable.read_bytes()
+        elf = source.elf
         observed_report = []
         ui_input = ui_catalog(elf, ui_doc, observed_report=observed_report)
         story_payload = story.compile_package(source, catalog, overlay)

@@ -26,8 +26,21 @@ static const char *card_write_message() {
 }
 
 void request_quick(ps2::QuickKey key) {
-    // A load may restore guest page bytes but cannot replay an old host request.
-    if (key == ps2::QuickKey::load && !reset_system_settings()) return;
+    if (key == ps2::QuickKey::load) {
+        // Wide checkpoints cannot capture the System page for rollback. Refuse
+        // here, before cancelling the draft or queuing a load that might reach
+        // the EE after the player leaves this page.
+        if (g_system_settings && ps2::g_options.widescreen) {
+            g_note_text = quickmenu::player_text("F8 unavailable in PC settings.",
+                                                 "F8 недоступна в настройках ПК.");
+            g_note_until = SDL_GetTicks() + 2500;
+            paint_notice();
+            request_audio_notice(4);
+            return;
+        }
+        // A load may restore guest page bytes but cannot replay an old host request.
+        if (!reset_system_settings()) return;
+    }
     ps2::quick_request(key);
 }
 

@@ -501,7 +501,11 @@ int draw_choice_label(Cpu &c,unsigned sp,unsigned w,unsigned ctx,std::span<const
                 return prepare_label(value,ui::LabelRole::centered_choice,
                     cx*16,cy*16,clip,color,opacity,canvas);
             }
-            const coordinates::Rect clip{left+10,top,left+int(width)-10,top+int(height)};
+            // Type 25 stretches the middle only. Its 64px right cap has
+            // a diagonal across the last 40px of the lettering band, on
+            // both the normal and highlighted plates, regardless of width.
+            constexpr int bevel=40;
+            const coordinates::Rect clip{left+10,top,left+int(width)-bevel,top+int(height)};
             return prepare_label(value,ui::LabelRole::inventory_translation,
                 clip.left*16,(top+2)*16,clip,color,opacity,canvas);
         };
@@ -698,7 +702,8 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
             return 0;
         }
         const unsigned actor=ld16(card+112),source=ld32(w+24);
-        if(actor>=items_names.size() || ld32(0x6f2028+actor*4)!=source || items_names[actor].source!=source ||
+        const auto name=db::actor_names.find(live_database(),actor);
+        if(actor>=items_names.size() || !name || name->text()!=source || items_names[actor].source!=source ||
            ld32(object)!=source || !context_ok || static_cast<std::int32_t>(ld32(ctx+100))<0) return 0;
         const auto x=ld32(card+52), y=ld32(card+56);
         if(x<1728*16 || x>(1728+640-192)*16 || y<1824*16 || y>(1824+448-94)*16 ||

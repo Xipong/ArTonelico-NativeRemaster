@@ -2,6 +2,7 @@
 #include "ps2/generated.hpp"
 #include "at1_native_resources.hpp"
 #include "ps2/system.hpp"
+#include "ps2/state.hpp"
 #include "render/renderer.hpp"
 #include "render/queue.hpp"
 #include "ee/hw.hpp"
@@ -216,6 +217,34 @@ int main(int argc,char** argv) {
     ps2::quick::service();
     expect_quick(4, "F8 without a save shows visible trouble", ps2::QuickKey::load,
                  "Нет быстрого сохранения. Нажмите F5");
+    auto expect_old_state = [](std::uint32_t version, std::string_view format) {
+        const auto snapshots = fixture::snapshots;
+        ps2::quick::load();
+        ps2::QuickNotice notice;
+        const auto saved = "v" + std::to_string(version);
+        const auto required = "v" + std::to_string(ps2::state::current_version);
+        check(ps2::quick_notice(notice) && notice.kind == 4 && notice.key == ps2::QuickKey::load &&
+              notice.text.find(std::string(format) + " " + saved) != std::string::npos &&
+              notice.text.find(required) != std::string::npos && notice.text.find("memory card") != std::string::npos &&
+              notice.localized_text.find(saved) != std::string_view::npos &&
+              notice.localized_text.find(required) != std::string_view::npos &&
+              notice.localized_text.find("с карты памяти") != std::string_view::npos,
+              "F8 explains both versions and normal card recovery in both languages");
+        check(fixture::snapshots == snapshots && ps2::native_input_frame().down[0],
+              "unsupported state leaves rollback and pending input untouched");
+    };
+    invalid[0] ^= 1; // restore the magic; test the version gate, not a migrated payload
+    invalid.at(8) = 66;
+    write_quick(invalid);
+    queue_input();
+    check(!ps2::load_state(quick_file.string()), "startup load rejects v66");
+    expect_old_state(66, "PS2STATE");
+    invalid[0] ^= 1;
+    write_quick(invalid);
+    ps2::quick::load();
+    expect_quick(4, "wrong magic does not inherit a version diagnosis", ps2::QuickKey::load,
+                 "Не удалось прочитать быстрое сохранение (F8)");
+    ps2::reset_native_input();
     // Public F8 admission precedes even the rollback snapshot. Neither a
     // cold-only feature nor a bad package prefix may disturb the live image.
     for(bool guarded:{false,true}) {
@@ -391,9 +420,14 @@ int main(int argc,char** argv) {
     ps2::quick::load();
     expect_quick(4,"different catalogs have independent slots");
     fixture::label_id=4;
+    const auto saved_version = wide.at(8);
+    wide.at(8)=70;put_wide();
+    expect_old_state(70, "AT1WQR01");
+    wide.at(8)=saved_version;
     wide.at(12)^=1;put_wide();
     ps2::quick::load();
-    expect_quick(4,"a misplaced file still fails the full profile check");
+    expect_quick(4,"a misplaced file still fails the full profile check",ps2::QuickKey::load,
+                 "Не удалось прочитать быстрое сохранение (F8)");
     check(fixture::snapshots==saved_count && ps2::native_input_frame().down[0],
           "no rollback capture or input retirement on profile mismatch");
     wide.at(12)^=1;

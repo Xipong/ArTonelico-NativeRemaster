@@ -376,6 +376,21 @@ int main() {try {
               (*wide.wide_origin)[1]==wide.y,"localized action diverged from plate/pointer dock");
         check(classic.x==wide.x && classic.y==wide.y && classic.rgba==wide.rgba &&
               classic.rgba==other.rgba,"placement changed ink or source origin");
+        // A long non-field action still fits the plate's rectangular face,
+        // not merely its outer border. Keep every glyph and the 10px anchor.
+        st8(o+30,100);
+        auto &caption=labels::state.targets.front();
+        caption.target.clear();caption.ordinary.clear();
+        for(unsigned i=0;i<18;++i) {
+            caption.ordinary.push_back(2*i);
+            caption.target.insert(caption.target.end(),{0x82,0x60});
+        }
+        caption.target.push_back(0);
+        for(float scale:{1.f,.75f}) {
+            const auto ink=action(scale,0x2bf68c,true,U"AAAAAAAAAAAAAAAAAA");
+            check(ink.x>=44 && ink.x+int(ink.width)<=34+190-40,"action overlaps selector bevel");
+        }
+        caption=target;st8(o+30,8);
         // A newly available field command moves this item to the next
         // ordinal. The same template must retain its authored action ID.
         st32(list+12,2);st64(sp+2232,1);
