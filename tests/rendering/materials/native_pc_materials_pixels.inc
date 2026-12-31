@@ -2056,7 +2056,28 @@ void unlit_triangle_clip_w_planes() {
     }
 }
 
+void rigid_triangle_footprint_samples() {
+    constexpr raster::Viewport vp{{640,448},{640,448},{1728*16,1824*16},1};
+    constexpr scene_snapshot_batch::Rect full{0,0,640,448};
+    constexpr raster::Bounds bounds{{{-20,-20,0,1},{20,20,0,1}}};
+    constexpr scene_source::Vector clip{1,1,2048.5f,2047.5f};
+    auto chart=raster::identity_matrix;
+    chart[3]={2048,2048,0,1};
+    const auto visible=rigid_triangle_footprint(chart,clip,full,vp,bounds);
+    need(visible.area() && visible!=full && visible==raster::Projection(chart).rigid_bounds(full,vp,bounds),
+         "visible rigid sample retains the projected write footprint");
+    chart[3][0]+=4096;
+    need(!rigid_triangle_footprint(chart,clip,full,vp,bounds).area(),"HiP rejects wrapped X before raster projection");
+    need(rigid_triangle_footprint(chart,{0,0,2048.5f,2047.5f},full,vp,bounds)==full &&
+         rigid_triangle_footprint(chart,{1,1,1,1},full,vp,bounds)==full,
+         "disabled clip axes or uncertain W retain conservative wrap coverage");
+    chart[3][0]=2700;
+    need(!rigid_triangle_footprint(chart,{0,0,1,1},full,vp,bounds).area(),
+         "ordinary raster bounds still reject an unwrapped box with disabled clip axes");
+}
+
 void unlit_triangle_scissor_planes() {
+    rigid_triangle_footprint_samples();
     struct Case {unsigned axis;float shear;bool wrap;bool submitted;};
     constexpr Case cases[]{
         {0,100,false,false}, {1,100,false,false}, // positive-W triangle lies beyond the viewport

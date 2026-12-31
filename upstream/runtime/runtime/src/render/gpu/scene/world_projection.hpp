@@ -41,6 +41,16 @@ inline bool outside_bounded_model_clip(const WorldMesh &mesh,const WorldUniform 
         full,world_viewport(state),endpoints,mesh.line_clip.strip);
 }
 
+inline scene_snapshot_batch::Rect rigid_triangle_footprint(const scene_source::Matrix &chart,
+        const scene_source::Vector &clip,scene_snapshot_batch::Rect full,const raster::Viewport &vp,
+        const raster::Bounds &bounds) {
+    // Test the local scissor planes before projecting the box to raster XY.
+    // They require positive accepted W and at least one enabled HiP clip axis.
+    if (clip[2]>std::abs(clip[3]) && (clip[0]!=0.f || clip[1]!=0.f) &&
+        raster::Projection::outside_clipped_scissor(chart,clip,full,vp,bounds)) return {};
+    return raster::Projection(chart).rigid_bounds(full,vp,bounds);
+}
+
 inline scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const WorldUniform &state,
         const scene_source::Camera &camera,raster::BoundsUse use=raster::BoundsUse::raster) {
     const auto &s=node.scissor;
