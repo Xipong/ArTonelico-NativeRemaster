@@ -100,7 +100,9 @@ Each literal value fits one line, up to 21 characters and the live widget's actu
 
 ## Field Items names
 
-0x2c4974 → 0x31adf4 → 0x142730 → 0x142338 identifies the mode-3 type-15 item row. 0x31b044 publishes command 3 with the live resolver pointer. Require the exact callers, visible row, command, object and bounded plain glyphs from the pinned retail FontList. The owned name uses the original 18px step and stops at the quantity's aperture (right anchor minus 12px per digit). Quantity +16 is decimal, +20 is tint. Empty tabs, mode 4, controls and dirty fonts retain their source producer.
+0x2c4974 → 0x31adf4 → 0x142730 → 0x142338 identifies the mode-3 type-15 item row. 0x31b044 publishes command 3 with the live resolver pointer. Require the exact callers, visible row, command, object and bounded plain glyphs from the pinned retail FontList. Quantity +16 is decimal, +20 is tint. Empty tabs, mode 4, controls and dirty fonts retain their source producer.
+
+Stock names reserve 12px per quantity digit. Russian names reserve a fixed 40px (three digits and a 4px gap), so changing the count never reflows the name. The 24px row fits one 16px line or two lines of at most 12px each. Breaks respect the translation's nonbreaking spaces.
 
 For the purple Upgrade crystal beyond the first Viola save, join native Items name drawn: source=009b71b8 row=0 commands=5 with the actual frame. Compare the level icon and quantity separately. In the stock Items card, translated 0092e138 (equipment category) and 0084e440 (quality) use separate apertures. The quality caption starts at X=10 and the first star at X=48.
 
