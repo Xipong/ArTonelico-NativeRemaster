@@ -17,7 +17,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Ar tonelico · Native Remaster")]
 [assembly: AssemblyProduct("Elemia")]
-[assembly: AssemblyVersion("0.1.3.0")]
+[assembly: AssemblyVersion("0.1.4.0")]
 
 namespace Elemia
 {
@@ -196,9 +196,10 @@ namespace Elemia
         void LoadEditions()
         {
             // Mirror the shipped shortcuts, not pack parsing or renderer preferences.
-            string jp = "--language japanese";
-            if (File.Exists(Local("Japanese.at1pack"))) jp += " --resource-pack Japanese.at1pack";
-            AddEdition("Японский", jp);
+            // Explicitly clear any configured translation when playing stock Japanese.
+            string jp = "--language japanese --resource-pack " + (File.Exists(Local("Japanese.at1pack")) ? "Japanese.at1pack" : "\"\"");
+            AddEdition("日本語", jp);
+            if (File.Exists(Local("English.at1pack"))) AddEdition("English", "--resource-pack English.at1pack");
             const string ru = "--language ru-opening";
             if (File.Exists(Local("Russian.at1pack"))) AddEdition("Русский", ru + " --resource-pack Russian.at1pack");
             else if (File.Exists(Local("localization/ru-opening/opening.at1ru")) && File.Exists(Local("localization/ru-opening/basic-ui.at1ui")))

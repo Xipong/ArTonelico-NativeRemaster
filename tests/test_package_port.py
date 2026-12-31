@@ -268,6 +268,8 @@ class ExportTests(unittest.TestCase):
         with zipfile.ZipFile(self.destination) as archive:
             names = set(archive.namelist())
             self.assertTrue({*port.RUNTIME_FILES, *self.native_receipt['font_assets'], 'NOTICES.md'} <= names)
+            for name in ('Japanese.at1pack', 'localization/ja/crystal-help.lang'):
+                self.assertEqual(archive.read(name), (PROJECT / name).read_bytes())
             self.assertNotIn('gs/pcsx2gs.pdb', names)
             self.assertFalse(any(Path(n).suffix.lower() in {'.at1ru', '.at1ui'} for n in names))
             manifest = json.loads(archive.read('package-manifest.json'))
@@ -466,7 +468,7 @@ class ExportTests(unittest.TestCase):
             self.assertFalse(any('/shadercache/' in n or n.startswith('private/') for n in names))
             self.assertEqual({n for n in names if n.startswith('localization/')},
                              {'localization/RU_OPENING.md', 'localization/README.md', port.PC_SETTINGS_TEXT_SAMPLE,
-                              *port.CAMPAIGN_TARGETS, 'localization/ru-campaign/README.md',
+                              *port.CAMPAIGN_TARGETS, 'localization/ru-campaign/README.md', 'localization/ja/crystal-help.lang',
                               'localization/ru-opening/menu-labels.json',
                               'localization/ru-opening/typeface/DaysOne-Regular.ttf',
                               'localization/ru-opening/typeface/OFL.txt'})

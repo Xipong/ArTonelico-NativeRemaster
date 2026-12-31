@@ -107,7 +107,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
         exe.chmod(0o700)
         native = subprocess.run(list(map(str, [exe, 'campaign-pool', winpath(story_path), winpath(ui_path),
                                 winpath(source/'SLPS_256.04'), winpath(source/'RPK.BIN'), winpath(FONT),
-                                counts[False], counts[True], rows, templates])),
+                                counts[False], counts[True], rows, templates, winpath(PROJECT/'Japanese.at1pack')])), cwd=out,
                                 capture_output=True, text=True, encoding='utf-8', errors='replace',
                                 timeout=600, env=env)
         (out/'native-result.txt').write_text(native.stdout + native.stderr, encoding='utf-8')

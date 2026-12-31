@@ -5,6 +5,7 @@
 #include "native_text_overlay_test.cpp"
 #undef main
 #include "at1_name_text.hpp"
+#include "at1_resource_selection.hpp"
 #include <map>
 #include <chrono>
 
@@ -24,23 +25,59 @@ std::vector<LoadSegment> load_elf(const Bytes &elf) {
     }
     check(!segments.empty(),"ELF PT_LOAD absent");return segments;
 }
-void japanese_crystal_case(const Bytes &elf) {
+auto japanese_crystal_case(const Bytes &elf,const std::filesystem::path &manifest) {
+    namespace selection=at1::resource_selection;
+    const auto pack=selection::Pack::load(manifest);
+    const auto source=pack.source(selection::Slot::crystal_help).path;
+    check(!source.empty() && !pack.source(selection::Slot::text).replaced(),"standalone Japanese help");
+    // The test executable has no AOT registration. Use the actual FontList and
+    // an independent CP932 decoder for its pair-to-scalar table.
+    std::vector<at1_ui_text::MenuCodepoint> pairs;
+    for(unsigned at=0x545ef0;at<0x545ef0+4558;at+=2) {
+        wchar_t ch{};
+        if(MultiByteToWideChar(932,MB_ERR_INVALID_CHARS,reinterpret_cast<const char*>(elf.data()+at),2,&ch,1)==1)
+            pairs.push_back({std::uint16_t(elf[at]*256+elf[at+1]),char32_t(ch)});
+    }
+    at1_ui_text::system_labels.pairs=pairs;
+    const RetailElf retail(elf);
+    const auto help=at1_ui_text::load_crystal_help(source,retail);
+    check(help.size()==2,"Japanese pack coverage");
+    const auto sample=std::filesystem::path("sample.lang");
+    const auto edit=[&](const std::string &rows) {
+        std::ofstream(sample)<<"AT1-CRYSTAL-HELP 1\n"<<rows;
+        return at1_ui_text::load_crystal_help(sample,retail);
+    };
+    const auto alternate=edit("319 青\n");
+    check(alternate.size()==1 && alternate[0].replacement!=help[0].replacement,"pack owns the wording");
+    for(const auto bad:{"340 青\n","319 青\n319 赤\n","319 青|青|青|青\n","319 #\n","319青\n","70 青\n"}) {
+        bool refused=false;
+        try { edit(bad); } catch(const std::runtime_error &) { refused=true; }
+        check(refused,"invalid crystal help accepted");
+    }
+    at1_ui_text::system_labels.pairs={};
     constexpr unsigned base=0x7056c8;
     auto description=[](unsigned index){return ld32(base+68*index+64);};
     const auto diamond=description(319),sphere=description(339);
+    const auto stock=[&]{return std::equal(elf.begin()+0x1000,elf.begin()+0x1000+RetailElf::initialized_size,g_ram+0x100000);};
+    at1_ui_text::present_crystal_help(at1_ui_text::load_crystal_help({},retail),elf,true);
+    check(stock(),"original without pack");
     // Do not redirect a changed descriptor or overwrite a non-stock string.
     st16(base+68*319+12,3);
     st8(sphere,0);
-    at1_ui_text::apply_japanese_crystal_help(elf);
+    at1_ui_text::present_crystal_help(help,elf,true);
     check(!ld8(sphere)&&ld8(diamond+2)==elf[diamond+2-0xff000],"crystal source drift");
     load_elf(elf);
-    at1_ui_text::apply_japanese_crystal_help(elf);
+    at1_ui_text::present_crystal_help(help,elf,true);
+    at1_ui_text::present_crystal_help(help,elf,false);
+    check(stock(),"checkpoint keeps original crystal help");
+    at1_ui_text::present_crystal_help(help,elf,true);
     for(auto i:{319u,339u}) {
         const auto p=description(i);
         std::printf("{\"case\":\"japanese_crystal\",\"index\":%u,\"hex\":\"",i);
         for(unsigned j=0;j<64 && ld8(p+j);++j)std::printf("%02x",unsigned(ld8(p+j)));
         std::puts("\"}");
     }
+    return help;
 }
 std::uint32_t va_for(const std::vector<LoadSegment> &segments,std::uint32_t off,std::uint32_t size){
     unsigned hits=0;std::uint32_t va=0;
@@ -280,13 +317,13 @@ void choice_cases(Cpu &c,unsigned expected_choices){
 }
 }
 int main(int argc,char **argv){try{
-    check(argc==7||argc==10||argc==11,"MODE PACKAGE UI ELF RPK TTF [DIALOGUES CHOICES UI_ROWS [UI_TEMPLATES]]");std::string mode=argv[1],why;
+    check(argc>=7,"MODE PACKAGE UI ELF RPK TTF [DIALOGUES CHOICES UI_ROWS [UI_TEMPLATES [JP_PACK]]]");std::string mode=argv[1],why;
     const bool campaign=mode=="campaign"||mode=="campaign-pool";
-    check(campaign?(argc==10||argc==11):argc==7,"campaign mode requires the expected row counts");
+    check(mode=="campaign-pool"?argc==12:campaign?(argc==10||argc==11):argc==7,"campaign mode requires the expected row counts");
     const unsigned dialogues=campaign?std::stoul(argv[7]):1256;
     const unsigned choices=campaign?std::stoul(argv[8]):148;
     const unsigned ui_rows=campaign?std::stoul(argv[9]):264;
-    const unsigned ui_templates=argc==11?std::stoul(argv[10]):1;
+    const unsigned ui_templates=argc>=11?std::stoul(argv[10]):1;
     NativeFontConfig font{std::filesystem::u8path(argv[6]),"Rounded Mplus 1c Medium",500,20,19};font.proportional=true;
     const auto configure_start=std::chrono::steady_clock::now();
     const bool admitted=retail_story_fixture::configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[4]),
@@ -298,7 +335,8 @@ int main(int argc,char **argv){try{
     }
     check(mode=="full"||campaign, "unknown mode");check(admitted,why.c_str());
     auto elf=read_file(std::filesystem::u8path(argv[4]),16u<<20);
-    if(mode=="campaign-pool") {load_elf(elf);japanese_crystal_case(elf);}
+    std::vector<at1_ui_text::CrystalHelp> help;
+    if(mode=="campaign-pool") {load_elf(elf);help=japanese_crystal_case(elf,std::filesystem::u8path(argv[11]));}
     auto segments=load_elf(elf);Cpu c{};baseline(c);
     check(guest_binding(c)&&equal_guest(0x644ef0,config.font),"actual ELF guest binding");
     check(config.targets.size()==std::size_t(dialogues)+choices&&config.proportional&&config.virtual_ascii,"full story target/provider admission");
@@ -321,7 +359,7 @@ int main(int argc,char **argv){try{
     check(at1_ui_text::counters().deferred_templates==ui_templates&&state_requires_cold_boot(),"UI deferred template/cold gate");
     if(mode=="campaign-pool"){
         // All admitted rows must still match their original Japanese sources.
-        at1_ui_text::apply_japanese_crystal_help(elf);
+        at1_ui_text::present_crystal_help(help,elf,true);
         campaign_pool_case(c,ui,segments,ui_rows,story_bytes,config.blob.size()-before_names);
         return 0;
     }

@@ -74,7 +74,7 @@ namespace Elemia
         static void Main(string[] args)
         {
             string root = args.Single();
-            foreach (var name in new[] { "Japanese.at1pack", "Russian.at1pack", "Russian-NoHD.at1pack", "build-receipt.json" })
+            foreach (var name in new[] { "Japanese.at1pack", "English.at1pack", "Russian.at1pack", "Russian-NoHD.at1pack", "build-receipt.json" })
                 if (File.Exists(Path.Combine(root, name))) File.Copy(Path.Combine(root, name), name);
             var app = new Application();
             var type = Assembly.LoadFrom("Elemia.exe").GetType("Elemia.Shell", true);
@@ -94,11 +94,17 @@ namespace Elemia
             Capture("Home");
             Click(Get<Button>("Play"));
             if (!Get<TextBlock>("Message").Text.Contains("ArTonelico.exe")) throw new Exception("Missing engine");
+            var labels = Get<StackPanel>("Choices").Children.OfType<Button>().Select(b => System.Windows.Automation.AutomationProperties.GetName(b)).ToArray();
+            if (labels[0] != "日本語" || labels.Contains("English") != File.Exists("English.at1pack") ||
+                labels.Contains("Русский") != File.Exists("Russian.at1pack")) throw new Exception("Language names or installed editions");
             foreach (Button button in Get<StackPanel>("Choices").Children)
             {
                 Click(Get<Button>("Mode"));
                 Click(button);
                 var info = (ProcessStartInfo)type.GetMethod("GameStart", members).Invoke(shell, null);
+                var name = System.Windows.Automation.AutomationProperties.GetName(button);
+                if (Get<TextBlock>("ModeLabel").Text != name || (name == "English" && info.Arguments != "--resource-pack English.at1pack"))
+                    throw new Exception("Wrong language selection: " + name);
                 if (info.WorkingDirectory != AppDomain.CurrentDomain.BaseDirectory || info.FileName != Path.GetFullPath("ArTonelico.exe"))
                     throw new Exception("Wrong game path");
                 info.FileName = Path.Combine(root, "ArTonelico.exe");

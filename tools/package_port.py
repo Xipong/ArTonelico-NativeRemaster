@@ -65,6 +65,7 @@ COMPONENT_LAUNCHER_MAGIC = 'AT1LAY01'
 COMPONENT_BOOT_FILES = ['boot.elf', COMPONENT_LAYOUT]
 RETIRED_DISC_SUFFIXES = {'.iso', '.at1pak', '.pak'}
 
+JAPANESE_PACK = ('Japanese.at1pack', 'localization/ja/crystal-help.lang')
 READER_FILES = ('docs/player/README.md', 'docs/player/steam-deck.md', 'docs/build/portable-package.md', 'config/launcher-defaults.ini',
                 'docs/player/native-resource-selection.md', 'config/resource-pack.example.at1pack')
 TEXTURE_LABEL_PRODUCER = 'tools/build_native_labels.py'
@@ -1046,7 +1047,7 @@ def add_shared_files(payload, args, provenance, bound):
             provenance['personalized_ini_keys'] = ['textures']
         else:
             payload.file(args.project, name)
-    for name in SETTINGS_DOCS:
+    for name in (*SETTINGS_DOCS, *JAPANESE_PACK):
         payload.file(args.project, name)
     add_notices(payload, args)
 
@@ -1483,7 +1484,7 @@ class _ArchiveVerifier:
         self.provenance = self.manifest['provenance']
         self.bound = verified_source_files(self.provenance['runtime_source'])
         self.startup_sources = self.provenance.get('project_build_inputs', {}).get('launcher_sources', {})
-        self.required = {*READER_FILES, *SETTINGS_DOCS, 'NOTICES.md', 'licenses/runtime/LICENSE'}
+        self.required = {*READER_FILES, *SETTINGS_DOCS, *JAPANESE_PACK, 'NOTICES.md', 'licenses/runtime/LICENSE'}
 
     def verify(self):
         self.verify_runtime()
@@ -1713,7 +1714,7 @@ class _ArchiveVerifier:
     def verify_source(self):
         self.required |= {'SOURCE-BUILD.md', 'tools/package_port.py', 'upstream/runtime/CMakeLists.txt', *SOURCE_AGENT_DOCS}
         self.required.update(('tools/native_sources.py', 'tools/windows_toolchain.py'))
-        authored_catalogs = {PC_SETTINGS_TEXT_SAMPLE, *CAMPAIGN_TARGETS}
+        authored_catalogs = {PC_SETTINGS_TEXT_SAMPLE, *CAMPAIGN_TARGETS, *JAPANESE_PACK}
         authored_catalogs.update(n for n in build_helper().texture_label_tools() if n.startswith('localization/'))
         campaign = campaign_source_files(self.names.__contains__, self.archive.read)
         self.required.update(campaign)

@@ -137,6 +137,10 @@ struct InstalledRestart {
     std::vector<std::uint8_t> image;
     std::string program;
     std::optional<disc::Entry> entry;
+    std::vector<at1_ui_text::CrystalHelp> help;
+    void show_help(bool present) const {
+        if(!help.empty())at1_ui_text::present_crystal_help(help,image,present);
+    }
 };
 InstalledRestart installed_restart;
 bool native_labels_cold_boot() {
@@ -371,8 +375,16 @@ struct MachineCheckpoint {
         if (restore && s.loading()) retire_native_timeline(false);
         at1_native_resources::session().state(s, restore);
     }
-    void before_memory(bool loading) const {
+    // Machine checkpoints carry original strings, not the current pack. The
+    // EE owner is paused here; restore even if the state writer throws.
+    bool resume_help=false;
+    ~MachineCheckpoint() { if(resume_help)installed_restart.show_help(true); }
+    void before_memory(bool loading) {
         at1_scene_capture::retire_for_guest_reset(loading);
+        if(!loading && !installed_restart.help.empty()) {
+            resume_help=true;
+            installed_restart.show_help(false);
+        }
         if (loading) {
             reset_native_input();
             // The native route admits only post-opening play. Never rearm a
@@ -380,7 +392,7 @@ struct MachineCheckpoint {
             if (!profile) at1_fastboot::session().cancel();
         }
     }
-    static void restored() { at1_ui_text::apply_japanese_crystal_help(installed_restart.image); }
+    static void restored() { installed_restart.show_help(true); }
     static void restored_clock() {
         // Use restored time only to open the next wide frame. Each restore
         // (including rollback) issues a fresh generation for pointer ACKs.
@@ -540,7 +552,7 @@ struct Boot {
         if (replacing) kernel::retire_replaced_heap();
     }
     static void started() {
-        at1_ui_text::apply_japanese_crystal_help(installed_restart.image);
+        installed_restart.show_help(true);
         // Publish the same nonzero timeline to the visual clock, wide
         // frame owner and pointer receipts before the first VBlank.
         at1_desktop_pointer::session().reset_timeline(renderer::reset_source_timeline(g_frames + 1));
@@ -551,10 +563,21 @@ struct Boot {
 bool arm_installed_restart(std::vector<std::uint8_t> image, const std::string &program) {
     // The host can arm once, after authenticating the ELF it actually loaded,
     // before guest execution. Normal load_elf/load_state keep their admission.
-    if (boot_started || installed_restart.entry || RetailElf(image).bytes().empty()) return false;
+    if (boot_started || installed_restart.entry) return false;
+    const RetailElf retail(image);
+    if (retail.bytes().empty()) return false;
     const auto entry = disc::find(program);
     if (!entry || entry->directory || !entry->component || entry->size != image.size()) return false;
-    installed_restart = {std::move(image), program, entry};
+    std::vector<at1_ui_text::CrystalHelp> help;
+    if(os::env("PS2_PLAYER_MANIFEST_OWNS_PACKS")=="1") {
+        try {
+            help=at1_ui_text::load_crystal_help(os::path(os::env("PS2_AT1_CRYSTAL_HELP")),retail);
+        } catch(const std::exception &error) {
+            std::fprintf(stderr,"[at1-text] crystal_help: %s\n",error.what());
+            return false;
+        }
+    }
+    installed_restart = {std::move(image), program, entry, std::move(help)};
     return true;
 }
 

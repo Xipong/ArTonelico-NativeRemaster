@@ -3,6 +3,7 @@ AT1_RESOURCE_SOURCES_V1
 # Missing rows mean original. A complete selected pack never inherits sources.
 text original
 ui_text original
+crystal_help original
 text_edits original
 textures original
 texture_locale original
@@ -14,6 +15,7 @@ save_backgrounds original
 # Example replacements (replace the corresponding original row; no duplicates):
 # text "text/opening.at1ru"
 # ui_text "text/basic-ui.at1ui"
+# crystal_help "localization/ja/crystal-help.lang"
 # text_edits "text/opening.at1text"
 # textures "art/replacements"
 # music "music/manifest.txt"

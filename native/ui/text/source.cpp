@@ -3,12 +3,15 @@
 #include "../../at1_retail_elf.hpp"
 #include "../../at1_story_controls.hpp"
 #include "../../at1_text_heap.hpp"
+#include "../../at1_utf8.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <bit>
+#include <charconv>
 #include <cstdlib>
 #include <cstdio>
 #include <fstream>
+#include <sstream>
 #include <stdexcept>
 
 namespace ps2::at1_ui_text::detail {
@@ -275,32 +278,79 @@ void save_slot_glyph(Cpu &c) {
 namespace ps2::at1_ui_text {
 using namespace detail;
 
-void apply_japanese_crystal_help(std::span<const std::uint8_t> elf) {
-    if(elf.size()!=RetailElf::file_size || (state.configured && state.mode!=at1_text::Mode::present))return;
-    // Retail labels both as equipment. Keep the table, pointer and authenticated
-    // source untouched; the shorter CP932 strings fit their original slots.
-    const auto correct=[&](unsigned crystal,const auto &text) {
-        constexpr auto bias=RetailElf::guest_base-RetailElf::file_offset;
-        const auto row=crystal_row(crystal);
-        const auto source=word(elf,row-bias+64);
-        if(!RetailElf::contains_initialized(source,sizeof text) ||
-           !equal(row,elf.subspan(row-bias,68)) ||
-           indexed_row(state.static_sources,source)!=state.targets.size())return;
-        const auto bytes=elf.subspan(source-bias,RetailElf::initialized_size-(source-RetailElf::guest_base));
-        const auto end=std::find(bytes.begin(),bytes.end(),0);
-        if(end==bytes.end())return;
-        const auto original=bytes.first(std::size_t(end-bytes.begin())+1);
-        if(original.size()<sizeof text || !equal(source,original))return;
-        copy_to_ram(source,text,sizeof text);
+static constexpr auto elf_bias=RetailElf::guest_base-RetailElf::file_offset;
+
+std::vector<CrystalHelp> load_crystal_help(const std::filesystem::path &path,const RetailElf &retail) {
+    if(path.empty())return {};
+    const auto elf=retail.bytes();
+    require(!elf.empty(),"crystal help requires the retail ELF");
+    const auto bytes=read(path,64*1024);
+    std::istringstream input(std::string(bytes.begin(),bytes.end()));
+    std::string line;
+    const auto next=[&] {
+        if(!std::getline(input,line))return false;
+        if(!line.empty() && line.back()=='\r')line.pop_back();
+        return true;
     };
-    // 【赤魔法用】 赤魔法のＧＤを３０下げる。
-    correct(319,"\x81\x79\x90\xd4\x96\x82\x96\x40\x97\x70\x81\x7a" "CR"
-                "\x90\xd4\x96\x82\x96\x40\x82\xcc\x82\x66\x82\x63\x82\xf0"
-                "\x82\x52\x82\x4f\x89\xba\x82\xb0\x82\xe9\x81\x42");
-    // 【青魔法用】 青魔法の効果を２００％増加。
-    correct(339,"\x81\x79\x90\xc2\x96\x82\x96\x40\x97\x70\x81\x7a" "CR"
-                "\x90\xc2\x96\x82\x96\x40\x82\xcc\x8c\xf8\x89\xca\x82\xf0"
-                "\x82\x51\x82\x4f\x82\x4f\x81\x93\x91\x9d\x89\xc1\x81\x42");
+    require(next() && line=="AT1-CRYSTAL-HELP 1","crystal help header");
+    std::vector<CrystalHelp> result;
+    std::bitset<crystal_count> seen;
+    while(next()) {
+        unsigned index{};
+        const auto end_text=line.data()+line.size();
+        const auto [separator,ec]=std::from_chars(line.data(),end_text,index);
+        require(ec==std::errc{} && separator!=end_text && *separator==' ' &&
+                index<crystal_count && !seen.test(index),"crystal help row or duplicate ID");
+        const std::string_view text(separator+1,end_text);
+        seen.set(index);
+        std::u32string decoded;
+        require(at1::utf8::decode(text,23,decoded)==at1::utf8::Error::none,"crystal help UTF-8/length");
+        Bytes target;
+        unsigned lines=1,cells=0;
+        for(auto scalar:decoded) {
+            if(scalar==U'|') {
+                require(cells!=0,"empty crystal help line");
+                target.insert(target.end(),{'C','R'});++lines;cells=0;continue;
+            }
+            // Reverse the same retail FontList map the native painter uses.
+            const auto glyph=std::ranges::find(system_labels.pairs,scalar,&MenuCodepoint::scalar);
+            require(glyph!=system_labels.pairs.end(),"crystal help glyph absent from FontList");
+            target.push_back(std::uint8_t(glyph->pair>>8));target.push_back(std::uint8_t(glyph->pair));
+            if(cells==7){++lines;cells=0;}
+            ++cells;
+        }
+        require(cells && lines<=3,"crystal help card overflow");
+        target.push_back(0);
+        const auto source=word(elf,crystal_row(index)-elf_bias+64);
+        // Some unrelated crystals share one description. A per-ID edit must
+        // not silently change the other card through that pointer.
+        for(unsigned i=0;i<crystal_count;++i)
+            require(i==index || word(elf,crystal_row(i)-elf_bias+64)!=source,"shared crystal help slot");
+        require(RetailElf::contains_initialized(source,target.size()),"crystal help address");
+        const auto slot=elf.subspan(source-elf_bias,RetailElf::initialized_size-(source-RetailElf::guest_base));
+        const auto end=std::ranges::find(slot,0);
+        require(end!=slot.end() && target.size()<=std::size_t(end-slot.begin())+1,"crystal help exceeds original slot");
+        // Retain the full tail so both directions compare the entire slot.
+        target.insert(target.end(),slot.begin()+target.size(),end+1);
+        result.push_back({index,std::move(target)});
+    }
+    require(!result.empty(),"empty crystal help catalog");
+    return result;
+}
+
+void present_crystal_help(std::span<const CrystalHelp> help,std::span<const std::uint8_t> elf,bool present) {
+    if(elf.size()!=RetailElf::file_size || (state.configured && state.mode!=at1_text::Mode::present))return;
+    for(const auto &[index,replacement]:help) {
+        const auto row=crystal_row(index);
+        const auto source=word(elf,row-elf_bias+64);
+        if(!equal(row,elf.subspan(row-elf_bias,68)) ||
+           indexed_row(state.static_sources,source)!=state.targets.size())continue;
+        const auto original=elf.subspan(source-elf_bias,replacement.size());
+        const std::span<const std::uint8_t> localized=replacement;
+        if(!equal(source,present?original:localized))continue;
+        const auto text=present?localized:original;
+        copy_to_ram(source,text.data(),text.size());
+    }
 }
 
 // Disjoint half-open spans including the terminator. Only the predecessor

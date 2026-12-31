@@ -552,7 +552,7 @@ bool capture_badge(const Cpu &c,unsigned pc,PickupMessage &p) {
     if(crystal) {
         constexpr std::string_view hex="0123456789ABCDEF";
         const auto id=c.r[6].w[0];
-        if(item<226 || item>=566 || fmt!=0xa3c1b0 || ld32(pc+4)!=0x0200302d ||
+        if(item<226 || item>=226+crystal_count || fmt!=0xa3c1b0 || ld32(pc+4)!=0x0200302d ||
            !equal(fmt,Bytes{'I','M','%','0','2','X','%','s',0}))return false;
         const auto row=crystal_row(item-226);
         const auto group=ld16(row+12),rank=ld16(row+6);
