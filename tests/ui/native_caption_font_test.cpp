@@ -68,7 +68,8 @@ bool sink(at1::native_ui::Canvas canvas) {
         canvas.caption.reset();
         canvas.tint=at1::native_ui::neutral_tint;
     }
-    const unsigned width=ordinary ? 92 : 154, height=ordinary ? 24 : 32;
+    constexpr std::array<unsigned,3> secondary_widths{92,91,128};
+    const unsigned width=ordinary ? secondary_widths.at(index-2) : 154, height=ordinary ? 24 : 32;
     check(canvas.raster_scale==4 && canvas.rgba.size()==width*height*16,"not real dense glyph output");
     check(canvas.x==(ordinary ? 130 : 53) && canvas.y==19 &&
           canvas.width==width && canvas.height==height,"caption source geometry");
@@ -589,6 +590,7 @@ void extra_captions(bool enabled,bool short_page=false) {
     st64(0xa7a778,0x3f80000080808080ull);
     st64(sp+48,0x114a70);st64(sp+80,0x118b90);
     unsigned matched=0,collection_pages=0;
+    std::unordered_map<unsigned,std::vector<std::pair<int,int>>> capitals;
     for (const auto [widget,rows,texture]:groups) for (unsigned i=0;i<rows;++i) {
         const auto sprite=ld32(widget)+i*20;
         const unsigned width=ld16(sprite+10), height=ld16(sprite+12), u=ld16(sprite+2), v=ld16(sprite+4);
@@ -664,6 +666,23 @@ void extra_captions(bool enabled,bool short_page=false) {
         check(std::any_of(ink.begin(),ink.end(),[color](unsigned value){
             return (value&0xffffff)==color && (value>>24)==128;
         }),"extra caption source palette");
+        // Inspect the body of the first capital, excluding the rim and the
+        // descenders in the rest of the word. All upgrades start with У.
+        if (widget==0x41e920 || widget==0x419850 || texture==30) {
+            const auto pitch=native.paint ? caption_images.at(native.paint->texture.image.object).width : width*4;
+            int top=int(height*4),bottom=-1;
+            for(unsigned col=0;col<width*4;++col) {
+                bool body=false;
+                for(int row=0;row<int(height*4);++row) {
+                    const auto pixel=ink[row*pitch+col];
+                    if((pixel>>24)<120 || (texture==30 ? (pixel&255)<240 : (pixel&255)>120))continue;
+                    top=std::min(top,row);bottom=std::max(bottom,row);body=true;
+                }
+                if(!body && bottom>=0)break;
+            }
+            check(top>0 && bottom-top>=24 && bottom<int(height*4)-1,"missing or clipped menu capital");
+            capitals[texture==30 ? texture : widget].emplace_back(top,bottom);
+        }
         if (full_page) {
             const auto reject=[&] {
                 auto candidate=draw;
@@ -705,6 +724,17 @@ void extra_captions(bool enabled,bool short_page=false) {
               "foreign extra UV");
     }
     check(matched==(enabled ? 60u : 0u),"missing extra caption fixtures");
+    if(enabled) {
+        for(const auto &[role,count]:std::array<std::pair<unsigned,unsigned>,3>{{{0x41e920,3},{0x419850,8},{30,5}}}) {
+            const auto &bands=capitals.at(role);
+            check(bands.size()==count,"incomplete typography group");
+            const auto [low,high]=std::minmax_element(bands.begin(),bands.end());
+            // Round letters overshoot the cap line slightly. Д has feet
+            // below the baseline, so compare its cap, not its bottom.
+            check(high->first-low->first<=(role==0x41e920 ? 0 : 2),"menu cap height or baseline changed within a role");
+            if(role==0x41e920)check(*low==*high,"upgrade captions differ in size or baseline");
+        }
+    }
     check(collection_pages==(enabled && !short_page ? 7u : 0u),"missing collection page fixtures");
 }
 }
@@ -754,6 +784,28 @@ int main(int argc,char **argv) {
             std::cout<<'{';
         } else if (mode=="status" || mode=="status-disabled") {
             status_captions(mode=="status");
+            std::cout<<'{';
+        } else if (mode=="secondary") {
+            // These three names share a leading dash. Its body must land
+            // on the same pixels even when only one name has no descender.
+            ordinary=true;
+            std::vector<std::pair<unsigned,unsigned>> reference;
+            for(unsigned id:{2u,3u,4u}) {
+                run(id);
+                std::vector<std::pair<unsigned,unsigned>> dash;
+                const auto pitch=last.width*last.raster_scale;
+                for(unsigned x=0;x<pitch;++x) {
+                    const auto before=dash.size();
+                    for(unsigned y=0;y<last.height*last.raster_scale;++y) {
+                        const auto pixel=last.rgba[y*pitch+x];
+                        if((pixel>>24)>=120 && (pixel&255)<120)dash.emplace_back(x,y);
+                    }
+                    if(!dash.empty() && dash.size()==before)break;
+                }
+                check(!dash.empty() && (reference.empty() || reference==dash),"secondary name size or baseline drift");
+                reference=std::move(dash);
+            }
+            check(submitted==3 && !original,"missing secondary name");
             std::cout<<'{';
         } else if (mode=="ordinary") {
             ordinary=true;

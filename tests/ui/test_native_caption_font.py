@@ -102,7 +102,7 @@ def test_authored_sibling_and_mask_reach_the_native_draw(tmp_path):
     env=os.environ|{'PS2_AT1_NATIVE_LABELS':str(catalog),'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'}
     # Native packet fixtures use authenticated stock widgets and texture
     # descriptors. Only catalog assembly is synthetic (no private RPK).
-    for mode in ('status','extra','config-save'):
+    for mode in ('status','extra','config-save','secondary'):
         subprocess.run([binary,elf,mode],env=env,check=True,timeout=30)
 
 
@@ -267,6 +267,7 @@ class CaptionFontTests(unittest.TestCase):
 
             execute('enabled',payload)
             execute('ordinary',payload)
+            execute('secondary',payload)
             execute('status',payload,True)
             execute('status-disabled')
             # The chart labels share an indexed plane with live gauge art;

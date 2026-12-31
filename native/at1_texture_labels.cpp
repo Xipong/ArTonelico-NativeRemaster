@@ -32,8 +32,10 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <optional>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 namespace ps2::at1_texture_labels {
@@ -200,8 +202,104 @@ constexpr bool is_map_style(CaptionStyle style) {
 constexpr bool is_result_style(CaptionStyle style) {
     return style == CaptionStyle::result_name || style == CaptionStyle::result_recovery;
 }
+struct PlacedGlyph { const DenseGlyph *g; int x; };
+struct CaptionRun {
+    int left=100000, right=-1, top=100000, bottom=-1;
+    int inset{}, width{};
+};
+// Measure exactly the contours that will be painted. No raster surfaces are
+// allocated while looking for a size that fits a whole row family.
+bool measure_caption(const Label &l,const Face &face,CaptionStyle style,CaptionRun &run,
+                     std::vector<PlacedGlyph> *placed=nullptr) {
+    const auto [inset, tracking, fit_width]=l.layout==1 ? CaptionMetrics{16,4,true} : caption_metrics(style);
+    run.inset=inset;
+    int pen25=400; // exact /25 dense-pixel units: space=.28em
+    for (auto c:l.text) {
+        const auto g=glyph(face,c); if (!g || c==U'\n') return false;
+        if (c==U' ') { pen25 += int(face.em)*28; continue; }
+        const int x=(pen25+100+12)/25;
+        if(placed)placed->push_back({g,x});
+        run.left=std::min(run.left,x); run.right=std::max(run.right,x+int(g->width));
+        run.top=std::min(run.top,g->y); run.bottom=std::max(run.bottom,g->y+int(g->height));
+        pen25 += (int(g->width)+tracking)*25;
+        if (pen25>8192*25) return false;
+    }
+    if (run.right<=run.left) return false;
+    const int source_width=run.right-run.left, margin=2*inset+8*l.padding;
+    run.width=source_width;
+    if (style==CaptionStyle::command) {
+        run.width=(source_width*int(at1::battle_commands::ink_width_percent)+99)/100;
+    } else if (fit_width) {
+        // The two longest complete titles need 64-67% width; the longest
+        // enemy name needs 69.58% after rounding to the 4x lattice.
+        const int minimum_ink_width = l.layout==1 ? 620 : style == CaptionStyle::shop_category ? 550 :
+            style == CaptionStyle::enemy_name ? 695 :
+            style == CaptionStyle::system_option ? 650 : menu_min_ink_width_per_mille;
+        run.width=std::min(source_width,l.width*4-margin);
+        if (1000*run.width<minimum_ink_width*source_width) return false;
+    }
+    return run.width+margin<=l.width*4 && run.bottom-run.top+margin<=l.height*4;
+}
+
+int caption_baseline(const Face &face,int height) {
+    const auto *cap=glyph(face,U'Н'), *tail=glyph(face,U'р');
+    require(cap && tail,"caption face missing baseline glyphs");
+    return (height*4-cap->y-tail->y-int(tail->height))/2;
+}
+
+struct CaptionLine { int em{}, baseline{}; };
+std::vector<CaptionLine> catalog_lines(std::span<const Label> labels,
+        std::span<const Source *const> sources,std::span<const Face> faces) {
+    // The catalog carries an authored type scale, not a final pixel size.
+    // Width varies with the Japanese word. The paint, alignment and line
+    // box identify peers; generic menu ink also spans distinct size ranges
+    // (e.g. a reward caption and a destination in equally tall cells).
+    using Role=std::tuple<CaptionStyle,int,int,int,int>;
+    std::map<Role,std::vector<std::size_t>> groups;
+    for(std::size_t i=0;i<labels.size();++i) {
+        const auto &l=labels[i];
+        const auto paint=sources[i]->paint;
+        if(l.layout || paint==CaptionStyle::system_option)continue; // existing fixed rails
+        groups[{paint,l.align,l.height,l.preferred,paint==CaptionStyle::menu ? l.minimum : 0}].push_back(i);
+    }
+    std::vector<CaptionLine> lines(labels.size());
+    for(const auto &[role,indices]:groups) {
+        if(indices.size()<2)continue;
+        const auto &first=labels[indices.front()];
+        CaptionLine chosen;
+        for(auto face=faces.rbegin();face!=faces.rend();++face) {
+            const int em=int(face->em);
+            if(em>first.preferred || em<first.minimum)continue;
+            int low=0,high=first.height*4;
+            const bool fits=std::all_of(indices.begin(),indices.end(),[&](auto i){
+                const auto &l=labels[i];
+                CaptionRun run;
+                if(em<l.minimum || !measure_caption(l,*face,sources[i]->paint,run))return false;
+                const int edge=run.inset+4*l.padding;
+                low=std::max(low,edge-run.top);
+                high=std::min(high,l.height*4-edge-run.bottom);
+                return true;
+            });
+            if(!fits)continue;
+            const int baseline=caption_baseline(*face,first.height);
+            // A custom edit can exhaust the vertical margin even at its
+            // minimum. Prefer a shared line, then a shared em with the
+            // smallest necessary per-row adjustment, never clipped ink.
+            if(!chosen.em)chosen={em,baseline};
+            if(low>high)continue;
+            chosen={em,std::clamp(baseline,low,high)};
+            break;
+        }
+        // Incompatible custom edits keep their individual authored bounds;
+        // never shrink below a minimum or lose an otherwise valid catalog.
+        for(auto i:indices)lines[i]=chosen;
+    }
+    return lines;
+}
+
 bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
-               int *baseline=nullptr, CaptionStyle style=CaptionStyle::menu, unsigned palette=0) {
+               int *baseline=nullptr, CaptionStyle style=CaptionStyle::menu, unsigned palette=0,
+               CaptionLine line={}) {
     if(baseline) *baseline=-1;
     // CARD_MAGIC has three 256-entry banks. Entries 144 and 166 are flat
     // Page and caption ink; 97 and 70 are the level and total rims.
@@ -217,15 +315,6 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
                           style==CaptionStyle::song_total;
     if(song_ink && palette>=std::size(songs))return false;
     const auto &song=songs[song_ink ? palette : 0];
-    // A heading occupies the shared menu rail, not the Japanese glyph cell.
-    // Use the entire line at the chosen cap height, with denser spacing only
-    // in this role. The two longest complete translations need 64-67% width.
-    const auto [inset, tracking, fit_width]=l.layout==1 ? CaptionMetrics{16,4,true} : caption_metrics(style);
-    // The longest enemy name needs 69.58% after rounding to the 4x lattice.
-    // Keep its authored minimum em and the same spacing as the other names.
-    const int minimum_ink_width = l.layout==1 ? 620 : style == CaptionStyle::shop_category ? 550 :
-        style == CaptionStyle::enemy_name ? 695 :
-        style == CaptionStyle::system_option ? 650 : menu_min_ink_width_per_mille;
     const bool status_gradient=style==CaptionStyle::status_gradient;
     const bool blue_gradient=style==CaptionStyle::menu || status_gradient;
     const bool multiplier=style==CaptionStyle::charge_multiplier;
@@ -241,35 +330,17 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
     const auto blue_bottom=status_gradient ? std::array{29,43,88} : std::array{48,62,102};
     const auto blue_rim=status_gradient ? std::array{212,220,243} : std::array{212,219,242};
     for (int em=l.preferred; em>=l.minimum; --em) {
+        if(line.em && em!=line.em)continue;
         const auto face=std::find_if(faces.begin(),faces.end(),[&](const auto &f){return f.em==unsigned(em);});
         if (face==faces.end()) return false;
-        struct Placed { const DenseGlyph *g; int x; };
-        std::vector<Placed> placed;
-        int left=100000,right=-1,top=100000,bottom=-1;
-        int pen25=400; // exact /25 dense-pixel units: space=.28em
-        for (auto c:l.text) {
-            const auto g=glyph(*face,c); if (!g || c==U'\n') return false;
-            if (c==U' ') { pen25 += em*28; continue; }
-            const int x=(pen25+100+12)/25;
-            placed.push_back({g,x});
-            left=std::min(left,x); right=std::max(right,x+int(g->width));
-            top=std::min(top,g->y); bottom=std::max(bottom,g->y+int(g->height));
-            pen25 += (int(g->width)+tracking)*25;
-            if (pen25>8192*25) return false;
-        }
-        if (placed.empty()) return false;
+        CaptionRun run;
+        std::vector<PlacedGlyph> placed;
+        if(!measure_caption(l,*face,style,run,&placed))continue;
+        const auto &[left,right,top,bottom,inset,bw]=run;
         const int source_width=right-left,bh=bottom-top;
         const int cw=l.width*4,ch=l.height*4;
         constexpr auto command_percent=at1::battle_commands::ink_width_percent;
-        int bw=source_width;
-        if (style==CaptionStyle::command) {
-            bw=(source_width*int(command_percent)+99)/100;
-        } else if (fit_width) {
-            bw=std::min(source_width,cw-2*inset-8*l.padding);
-            if (1000*bw<minimum_ink_width*source_width) continue;
-        }
         const int w=bw+2*inset,h=bh+2*inset;
-        if (w+8*l.padding>cw || h+8*l.padding>ch) continue;
         Mask body(std::size_t(source_width)*bh),ink(std::size_t(w)*h);
         for (const auto &p:placed) for (unsigned y=0;y<p.g->height;++y) for (unsigned x=0;x<p.g->width;++x) {
             auto &a=body[std::size_t(p.g->y-top+int(y))*source_width+p.x-left+x];
@@ -311,13 +382,11 @@ bool outline_a(const Label &l, std::span<const Face> faces, ui::Canvas &canvas,
         const int free=cw-w-8*l.padding;
         const int ox=4*l.padding+(l.align==1 ? free/2 : l.align==2 ? free : 0);
         int oy=(ch-h)/2;
-        if(l.layout==1 || style==CaptionStyle::system_option) {
+        if(line.em || l.layout==1 || style==CaptionStyle::system_option) {
             // Center one cap-to-descender band, not each word's lit pixels.
             // Keep unusually tall custom captions inside the reserved rim.
-            const auto *cap=glyph(*face,U'Н'), *tail=glyph(*face,U'р');
-            if(!cap || !tail)return false;
-            const int line=(ch-cap->y-tail->y-int(tail->height))/2;
-            oy=std::clamp(line+top-inset,4*l.padding,ch-h-4*l.padding);
+            const int target=line.em ? line.baseline : caption_baseline(*face,l.height);
+            oy=std::clamp(target+top-inset,4*l.padding,ch-h-4*l.padding);
         }
         canvas.width=unsigned(l.width); canvas.height=unsigned(l.height); canvas.raster_scale=4;
         canvas.rgba.assign(std::size_t(cw)*ch,0);
@@ -1685,10 +1754,11 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         // its role. Only the picker occupies the full menu heading rail.
         ui::Canvas status_title;
         const auto title=std::find_if(labels.begin(),labels.end(),[](const auto &v){return v.layout==1;});
+        const auto lines=catalog_lines(labels,sources,faces);
         for (std::size_t i = 0; i < labels.size(); ++i) {
             auto &label = labels[i];
             const auto &source = *sources[i];
-            if (!outline_a(label, faces, label.prepared, nullptr, source.paint,source.bytes[14]))
+            if (!outline_a(label, faces, label.prepared, nullptr, source.paint,source.bytes[14],lines[i]))
                 throw std::runtime_error("caption text exceeds authored bounds for sprite " + std::to_string(label.sprite));
             // Item and Shop category tabs share the authored sprite atlas.
             // Replace its ink within the draw so TEST, depth and tint still

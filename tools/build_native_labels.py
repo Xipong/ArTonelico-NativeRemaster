@@ -222,7 +222,7 @@ def font_asset(path, sizes):
         report.append(dict(em=em, ascent=ascent, descent=descent, glyphs=len(glyphs)))
     return raw, faces, dict(sha256=sha(raw), format='TrueType', bytes=len(raw), faces=report,
         pillow_version=pillow_version, freetype_version=ImageFont.core.freetype2_version,
-        preflight='Pillow/FreeType; runtime coverage generated from contours by stb_truetype')
+        preflight='Pillow/FreeType per-row fit; PLAYER selects the common size and baseline for peer captions from stb_truetype contours')
 
 
 
