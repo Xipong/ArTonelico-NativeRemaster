@@ -9,6 +9,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,7 @@ from native_compilation_fixture import compile_until, assert_raw_mutations_rejec
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 RAW = Path(os.environ['AT1_RAW_GENERATED']).expanduser() if os.environ.get('AT1_RAW_GENERATED') else None
 GENERATED = Path(os.environ['AT1_GENERATED']).expanduser() if os.environ.get('AT1_GENERATED') else None
+CXX = shlex.split(os.environ.get('CXX', 'clang++'))
 RETAIL_RAW = private_path('generated/retail-2f0a3fe2-text-ascii')
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 
@@ -106,8 +108,8 @@ class AttackCaption(unittest.TestCase):
             assert_raw_mutations_rejected(Path(directory),
                 [('unit_006E.cpp',drift.encode()) for drift in mutations],raw=raw,elf=ELF)
 
-    @unittest.skipUnless(shutil.which('clang++') and ELF is not None and ELF.is_file() and caption_inputs(),
-                         'requires clang++, retail ELF and raw AOT')
+    @unittest.skipUnless(CXX and shutil.which(CXX[0]) and ELF is not None and ELF.is_file() and caption_inputs(),
+                         'requires C++20, retail ELF and raw AOT')
     def test_retail_caption_producer_and_consumer(self):
         raw = caption_inputs()
         self.assertEqual(hashlib.sha256(ELF.read_bytes()).hexdigest(), ELF_SHA256)
@@ -119,11 +121,12 @@ class AttackCaption(unittest.TestCase):
             code = out / 'caption_aot.cpp'
             code.write_text(slices(composed, raw))
             exe = out / 'caption'
-            subprocess.run(['clang++', '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
+            win_libs = ('-lgdi32',) if os.name == 'nt' else ()
+            subprocess.run([*CXX, '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
                             '-DCAPTION_AOT', '-I', PROJECT/'native', '-I', PROJECT/'upstream/runtime/runtime/include', '-I', PROJECT/'upstream/runtime/core/runtime/include',
                             '-I', raw, '-I', composed, PROJECT/'tests/ui/native_attack_caption_cpu.cpp', *ui_text_sources(PROJECT), code,
                             PROJECT/'native/at1_story_controls.cpp', PROJECT/'native/at1_font_raster.cpp',
-                            '-Wl,--gc-sections', '-o', exe], check=True, timeout=90)
+                            PROJECT/'native/at1_name_text.cpp', *win_libs, '-Wl,--gc-sections', '-o', exe], check=True, timeout=90)
             subprocess.run([exe, ELF], check=True, timeout=20)
             campaign = importlib.import_module('compile_campaign_targets')
             authored = campaign.story.load_json(PROJECT/'localization/ru-campaign/ui.targets.json')

@@ -41,7 +41,7 @@ namespace flow=::at1::text_flow;
 constexpr unsigned flow_slots=8,flow_stride=4096;
 struct FlowScope {
     std::shared_ptr<const flow::Fit> fit;
-    unsigned slot{},d{},h{},gap{},columns{},y{};
+    unsigned slot{},d{},h{},gap{},columns{},y{},top{};
     mutable ram_revision::Proof layout_proof{};
 };
 struct Scope {
@@ -211,6 +211,7 @@ bool begin_reward_heading(const Cpu &c,std::uint32_t o);
 bool begin_song_description(const Cpu &c,std::uint32_t o);
 // Text rows use guest sixteenths. Keep the cap line independent of width.
 inline constexpr unsigned caption_height=16*16;
+unsigned caption_width(const Target &t,unsigned cell,bool require_metrics);
 void center_caption_height(Scope &s,unsigned height);
 AttackCaptionLayout attack_caption_layout(const Target &t);
 bool attack_caption_pass(const Cpu &c,std::uint32_t o);

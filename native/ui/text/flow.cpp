@@ -188,12 +188,10 @@ bool song_level_row(unsigned sp,unsigned w) {
     return false;
 }
 
-unsigned caption_width(const Target &t,unsigned cell,bool require_metrics);
-
 // Leave the row pitch and centre line to the original widget. The choice
 // of face belongs to the column, not to the current numeric value.
-constexpr flow::Box list_row(unsigned width) {
-    return {width,18*16,caption_height,caption_height,18*16-caption_height};
+constexpr flow::Box list_row(unsigned width,unsigned pitch=24,unsigned face=caption_height) {
+    return {width,pitch*16,face,face,pitch*16-face};
 }
 
 // Type-15 defaults to 100 columns for a single line, regardless of the
@@ -217,7 +215,7 @@ std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o
         if(w==credit) {
             if(ld32(peer)!=0x413dd0 || ld16(peer+6)+20!=ld16(w+6))return {};
         } else if(ld32(peer)!=0x40cf80 || ld16(peer+6)!=ld16(w+6)+1)return {};
-        if(recipe)return list_row((ld16(peer+4)-left-4)*16);
+        if(recipe)return list_row((ld16(peer+4)-left-4)*16,22);
         return flow::Box{(ld16(peer+4)-left-2)*16,cell*16,cell*16,cell*16,0};
     }
     if(t.controls.empty() && !ld32(w+16) && !ld32(w+20) && stock_description_style(o,18,0,100)) {
@@ -230,14 +228,7 @@ std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o
                w>=first_song && (w-first_song)%song_stride==0 && (w-first_song)/song_stride<23 &&
                ld32(peer)==0xc265b0 && ld32(peer+12)==15 && ld16(peer+6)==ld16(w+6) &&
                ld16(peer+4)>left+4) {
-                const auto width=(ld16(peer+4)-left-4)*16;
-                // Long titles (up to 31 characters) can exceed this field
-                // even at the compact square size. Fit the full final quad
-                // and keep at least 12px of vertical ink space on one line.
-                const auto units=caption_width(t,24,true);
-                if(!units)return {};
-                const auto cell=std::min(18u*16,width*24/units);
-                return flow::Box{width,18*16,cell,std::max(12u*16,cell),0};
+                return list_row((ld16(peer+4)-left-4)*16,26);
             }
             // 30d5e0 bypasses the projected glyph loop for the selected slot.
             if(ld64(sp+2272)==0x30d5e8) {
@@ -251,7 +242,7 @@ std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o
             if(ld64(sp+2272)==0x319f04 && w==strip+2*48 && ld32(strip)==0x41207c &&
                ld32(strip+12)==5 && ld32(strip+16)==314 && ld32(strip+5*48)==ld32(strip) &&
                ld32(strip+5*48+16)==ld32(strip+16) && left+4<ld32(strip+16))
-                return list_row((ld32(strip+16)-left-4)*16);
+                return list_row((ld32(strip+16)-left-4)*16,20);
         }
         const bool scrolling=ld32(sp+2216)==0x116480 && span(sp,2392) &&
             (ld32(sp+2280)==0x142658 || ld32(sp+2280)==0x1426b8) && ld32(sp+2352)==0x14278c;
@@ -286,9 +277,11 @@ std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o
                 return list_row((ld16(peer+4)-left-reserve)*16);
             }
             if(ld16(peer+6)!=ld16(w+6) || !song_level_row(sp,w))return {};
-            // A song discount occupies a sign slot as well as the digits.
-            const auto count=amount<0?-amount:amount;
-            inset=4+12*((amount<0)+(count<10?1:count<100?2:3));
+            // Four slots include the sign of a discount. Every level has
+            // 32px of vertical room, even on the battle panel.
+            constexpr unsigned reserve=4+4*12;
+            if(ld16(peer+4)<=left+reserve)return {};
+            return list_row((ld16(peer+4)-left-reserve)*16,32);
         } else if(ld32(sp+2216)==0x1163f4 && ld32(peer)==0x4138e4 && !ld32(peer+12) &&
                   ld16(peer+6)+1==ld16(w+6)) {
             // Only the compact plates share a baseline with their stars.
@@ -433,6 +426,7 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
     const auto o=scope.object;
     const bool skill=skill_panel(t,o);
     const bool static_plain=!skill && ld8(o+31)==255;
+    const bool list=detail_card && box.height>=20*16 && box.height==box.cell_y+box.gap;
     const unsigned role=detail_card?5u:skill?(fixed_rows?2u:1u):(fixed_rows?4u:static_plain?3u:0u);
     const std::array<unsigned,7> key{unsigned(scope.target),box.width,box.height,box.cell_x,box.cell_y,box.gap,role};
     auto it=state.flow_cache.find(key);
@@ -453,21 +447,18 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
         if(skill)complete=flow::try_role_cells(box.cell_x,profile.cell_x,[&](unsigned cell) {
             return fit_skill_description(t,flow::scale_role_cell(box,cell),fit);
         });
-        else if(detail_card && rows==1 && box.height==18*16 && box.cell_x==caption_height && box.cell_y==caption_height) {
-            // Only condense the run if needed. Measure the actual final
-            // ink, keep the full height and stop at the old 9px width floor.
-            // The chosen metrics are cached with the layout, not per draw.
-            complete=flow::fit_box(box,measured,fit);
-            if(!complete) {
-                auto narrow=box;
-                unsigned lo=9*16,hi=box.cell_x-1;
-                while(lo<=hi) {
-                    narrow.cell_x=(lo+hi)/2;
-                    if(flow::fit_box(narrow,measured,fit)) {
-                        complete=true;
-                        lo=narrow.cell_x+1;
-                    } else hi=narrow.cell_x-1;
-                }
+        else if(list) {
+            // The guest lays out a single 18px run. Use the actual slot
+            // between adjacent rows, keeping the gutter and all glyphs.
+            // Try a word break at the same size before a smaller style.
+            complete=false;
+            for(unsigned cell:{caption_height,14u*16,12u*16,11u*16,10u*16}) {
+                if(cell>box.cell_y)continue;
+                const unsigned lines=std::min(2u,box.height/cell);
+                const flow::Box slot{box.width,box.height,cell,cell,0};
+                if(flow::fit_box(slot,[&](unsigned size,flow::Layout &layout) {
+                    return readable_plan(t,size,slot.width,layout,true,lines);
+                },fit)) {complete=true;break;}
             }
         }
         else if(detail_card && rows==4)complete=flow::fit_box(box,measured,fit);
@@ -508,10 +499,12 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
     const auto y=ld32(o+12);
     const auto stock_h=ld16(o+24);
     if(it->second->cell_y>stock_h)return false;
-    const auto inset=(stock_h-it->second->cell_y)/2;
-    if(scope.frame==2160 && y>UINT32_MAX-inset)return false;
+    const auto &fit=*it->second;
+    const auto block=list?fit.layout.lines*fit.cell_y:fit.cell_y;
+    const auto top=std::int64_t(y)+(int(stock_h)-int(block))/2;
+    if(scope.frame==2160 && (top<0 || top>UINT32_MAX))return false;
     scope.pointer=pointer;
-    scope.flow=FlowScope{it->second,slot,ld16(o+22),ld16(o+24),ld16(o+28),ld8(o+30),y};
+    scope.flow=FlowScope{it->second,slot,ld16(o+22),ld16(o+24),ld16(o+28),ld8(o+30),y,unsigned(top)};
     if(scope.frame==2160)
         std::copy_n(ram_access_range(o+48,scope.help_layout.size()),scope.help_layout.size(),scope.help_layout.begin());
     return true;
@@ -521,10 +514,7 @@ void begin_flow_scope(const Scope &scope) {
     const auto o=scope.object;
     copy_to_ram(scope.pointer,fit.layout.bytes.data(),fit.layout.bytes.size());
     st16(o+22,fit.cell_x);st16(o+24,fit.cell_y);st16(o+28,fit.gap);
-    // The four horizontal rules still own their original row spacing.
-    // Center the uniformly scaled glyph cell within each authored row.
-    if(scope.frame==2160 && fit.cell_y!=scope.flow->h)
-        st32(o+12,scope.flow->y+(scope.flow->h-fit.cell_y)/2);
+    if(scope.frame==2160)st32(o+12,scope.flow->top);
     st8(o+30,255); // the measured plan, never the guest column count, owns CR
     // Left-aligned direct draw: never use stale arrays from another source,
     // scale or plan. The scoped draw restores every original layout byte.
@@ -559,7 +549,10 @@ constexpr unsigned attack_cell=20*16, attack_inset=27, attack_shadow_x=2, attack
 // shadow offset symmetrically so the foreground keeps its original center.
 AttackCaptionLayout attack_caption_layout(const Target &t) {
     const auto count=t.ordinary.size();
-    if(t.external || t.format || !count || count>=100 || !t.controls.empty() || t.target.size()!=2*count+1)return {};
+    if(t.external || t.format || !count || count>=100 || t.target.size()!=2*(count+t.controls.size())+1)return {};
+    // Empty alternate-font runs (e.g. #0 before a title) have no advance.
+    // The catalog already authenticated them; 1326a0 skips their ASCII bytes.
+    for(const auto &tag:t.controls)if(tag.size()!=2 || tag.front()!='#')return {};
     const auto ink=caption_width(t,attack_cell,false);
     if(!ink)return {};
     const auto plate_width=[](unsigned ink) {
@@ -598,12 +591,11 @@ bool fit_attack_caption(const Cpu &c,const Target &t,Scope &s) {
        ld32(attack_template+16)!=plate_width || ld16(attack_template+attack_widget_stride+4)!=plate_width/2 ||
        ld16(attack_template+2*attack_widget_stride+4)!=plate_width/2+attack_shadow_x ||
        c.r[22].d[0]!=origin || x!=origin+ld16(w+4)*16u || ld16(o+22)!=attack_cell || ld16(o+24)!=attack_cell ||
-       (ld8(o+4)&0xf)!=1 || ld16(o+26) || ld16(o+174)!=100 || t.ordinary.size()>=ld8(o+30))
+       (ld8(o+4)&0xf)!=1 || ld16(o+26) || ld16(o+174)!=100 || ld16(o+176)!=100 || t.ordinary.size()>=ld8(o+30))
         return false;
     s.caption_anchor=x;s.caption_cell=attack_cell;
     // Keep stock centering/renderer; compensate its fixed-width estimate.
     st32(o+8,x+unsigned(t.ordinary.size())*plan.cell/2-plan.ink_width/2);
-    st16(o+22,std::uint16_t(plan.cell));
     return true;
 }
 
@@ -653,10 +645,12 @@ bool fit_collection_field(const Cpu &c,const Target &t,Scope &s) {
            ld64(sp+2304)!=0x11e430 || ld64(sp+2336)!=0x2c65ac || ld32(panel)!=0x411020 ||
            ld32(panel+16)!=258 || ld32(label+4)!=0xa0072 || ld32(author+4)!=0xa00a4 ||
            ld32(label+24)!=0x94d7b8)return false;
-        if(w==author)left=186;
-        right=w==label?182:ld32(panel+16)-8;
+        if(w==author)left=178;
+        right=w==label?174:ld32(panel+16)-8;
     }
     if(right<=left || t.ordinary.empty())return false;
+    if(row && state.flow_offset && t.controls.empty() && prepare_flow_scope(t,list_row((right-left)*16),s,0,true))
+        return true;
     // Alternate-font runs (e.g. numbered secret cards) have their own
     // pixel advances independent of D. Never squeeze the number sprites.
     unsigned available=(right-left)*16;
@@ -670,10 +664,10 @@ bool fit_collection_field(const Cpu &c,const Target &t,Scope &s) {
     }
     const auto units=caption_width(t,24,true);
     if(!units)return false;
-    const unsigned cell=std::min<unsigned>(row?caption_height:ld16(o+22),available*24/units);
+    const unsigned cell=std::min(caption_height,available*24/units);
     if(!cell || (left==ld16(w+4) && cell==ld16(o+22)))return false;
     s.caption_anchor=ld32(o+8);s.caption_cell=ld16(o+22);
-    if(row)center_caption_height(s,caption_height);
+    center_caption_height(s,cell);
     st32(o+8,c.r[22].w[0]+left*16);st16(o+22,cell);
     return true;
 }
@@ -705,6 +699,32 @@ bool fit_centered_widget(const Cpu &c,const Target &t,std::span<const std::uint8
     auto width=caption_width(t,cell,true);
     if(!width)return false;
     unsigned fitted=cell;
+    // The picture card repeats the catalogue title on a 165x22 ribbon.
+    // 1326A0 counts double-byte glyphs across the whole string (not CR),
+    // then 13232C resets each row to that same left edge. Centre the
+    // widest visible line instead of letting the title cross the artwork.
+    if(type==16 && w==0x436530 && ld32(w)==0xc265b0 && ld32(w+4)==0x009e0053 &&
+       ld32(w-5*48)==0x4166d0 && ld16(0x4166d0+6)==165 && cell==14*16 &&
+       ld16(o+24)==cell && !ld16(o+28) && ld32(o+12)==c.r[30].w[0]+158*16 &&
+       span(sp,2344) && ld32(sp+2216)==0x1163f4 && ld32(sp+2336)==0x2f10ac &&
+       state.flow_offset && anchor>=78*16 && anchor<=UINT32_MAX-count*cell/2 &&
+       prepare_flow_scope(t,list_row(156*16,22,cell),s,0,true)) {
+        const auto &fit=*s.flow->fit;
+        const auto &layout=fit.layout;
+        unsigned pen=0,extent=0;
+        for(unsigned i=0;i<layout.offsets.size();++i) {
+            if(i && layout.offsets[i]!=layout.offsets[i-1]+2)pen=0;
+            const auto at=layout.offsets[i];
+            const auto pair=std::uint16_t(layout.bytes[at]*256u+layout.bytes[at+1]);
+            if(pair!=0x8140 && at1_text::translated_glyph_scalar(pair)!=U' ')
+                extent=std::max(extent,pen+fit.cell_x);
+            pen+=layout.advances[i];
+        }
+        const auto stock=count*fit.cell_x;
+        s.caption_anchor=anchor;
+        st32(o+8,unsigned(anchor+stock/2-extent/2));
+        return true;
+    }
     // Items and Song Magic center the name over a Type-25 strip. Reserve four
     // pixels on each side, including the final glyph quad, not just its ink.
     const unsigned plate=w-48;
@@ -713,9 +733,11 @@ bool fit_centered_widget(const Cpu &c,const Target &t,std::span<const std::uint8
         span(sp,2280) && ld32(sp+2216)==0x1163f4 && ld32(sp+2256)==0x11907c &&
         ld32(sp+2272)==0x11e4e8 && span(ld32(sp+2224),4) && ld32(ld32(sp+2224))==w-8*48 &&
         (ld32(plate)==0x4135b0 || ld32(plate)==0x413600 || ld32(plate)==0x413650);
-    if((item || song) && type==16 && ld32(w)==0xc265b0 &&
+    const bool collection=w==0x436b30 && span(sp,2344) && ld32(sp+2216)==0x1163f4 &&
+        ld32(sp+2336)==0x2c65ac && ld32(plate)==0x4114d0;
+    if((item || song || collection) && type==16 && ld32(w)==0xc265b0 &&
        ld32(plate+12)==25 && ld32(plate+16)==258 && ld32(plate+20)==22 &&
-       ld16(w+4)==ld16(plate+4)+ld32(plate+16)/2 && ld16(w+6)==ld16(plate+6)+2 &&
+       ld16(w+4)==ld16(plate+4)+ld32(plate+16)/2 && ld16(w+6)==ld16(plate+6)+(collection?1:2) &&
        ld32(o+12)==c.r[30].w[0]+ld16(w+6)*16u && ld16(o+24)==cell && cell==18*16) {
         const unsigned available=(ld32(plate+16)-8)*16;
         const auto units=caption_width(t,24,true);
@@ -729,7 +751,7 @@ bool fit_centered_widget(const Cpu &c,const Target &t,std::span<const std::uint8
     s.caption_anchor=anchor;
     if(!s.caption_cell)s.caption_cell=cell;
     if(fitted!=cell) {
-        center_caption_height(s,caption_height);
+        center_caption_height(s,fitted);
         st16(o+22,fitted);
     }
     st32(o+8,unsigned(anchor+stock/2-width/2));
@@ -823,7 +845,7 @@ void end(Cpu &c,std::uint32_t pc) {
             st32(s.object,s.original);st16(s.object+22,run.d);st16(s.object+24,run.h);
             st16(s.object+28,run.gap);st8(s.object+30,run.columns);
             if(s.caption_anchor)st32(s.object+8,s.caption_anchor);
-            if(frame==2160 && fit.cell_y!=run.h)st32(s.object+12,run.y);
+            if(frame==2160)st32(s.object+12,run.y);
             if(frame==2160)
                 copy_to_ram(s.object+48,s.help_layout.data(),s.help_layout.size());
             fill_ram(s.pointer,0,fit.layout.bytes.size());

@@ -146,8 +146,8 @@ void commit_recipe_heading(const Cpu &c,std::uint32_t pc) {
     if(!state.heading_ready)state.heading={};
 }
 bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
-                           std::size_t row,Bytes bytes,unsigned max_width=0,
-                           std::span<const std::uint8_t> original={},unsigned shared_cell=0,bool allow_empty=false);
+                           std::size_t row,Bytes bytes,unsigned max_width,
+                           std::span<const std::uint8_t> original={},unsigned shared_cell=0);
 
 bool draw_recipe_heading(const Cpu &c,std::uint32_t o,const RecipeMessage &h) {
     // All four type-16 headings immediately follow their type-25 plate.
@@ -712,13 +712,20 @@ std::size_t take_pickup_copy(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru) {
        (witness.speaker && find_source(witness.speaker)==none) || !equal(source,witness.jp))return none;
     jp=std::move(witness.jp);ru=std::move(witness.ru);return fmt;
 }
+// Prefer the same square caption face across the panel. Keep long, indivisible
+// runs intact below the compact styles, with an exact half-cell for centering.
+static unsigned composed_cell(unsigned limit) {
+    for(unsigned cell:{caption_height,14u*16,12u*16})if(cell<=limit)return cell;
+    return limit&~1u;
+}
+
 bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
                            std::size_t row,Bytes bytes,unsigned max_width,
-                           std::span<const std::uint8_t> original,unsigned shared_cell,bool allow_empty) {
+                           std::span<const std::uint8_t> original,unsigned shared_cell) {
     const auto sp=c.r[29].w[0];
     if(!binding() || c.r[28].w[0]!=0xa7ea70 || !state.composed_saved.empty() ||
        state.scopes.size()>=64 || bytes.size()>511 ||
-       (!recipe_plain_name(bytes) && !(allow_empty && bytes==Bytes{0})))return false;
+       (!recipe_plain_name(bytes) && !(shared_cell && bytes==Bytes{0})))return false;
     Target draw;draw.source=source;draw.target=std::move(bytes);
     for(std::uint32_t i=0;i+1<draw.target.size();i+=2)draw.ordinary.push_back(i);
     if(!admission(draw,o))return false;
@@ -726,32 +733,18 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
     // SP+1232 object through the original draw epilogue, including AOT resume.
     draw.pointer=sp+1232;
     Scope scope{sp,o,source,draw.pointer,2160,row,0,true};
-    auto cell=unsigned(ld16(o+22));
+    const unsigned stock=ld16(o+22);
+    if(ld16(o+24)!=stock)return false;
+    unsigned cell=shared_cell;
     if(max_width) {
-        unsigned units=24; // the final glyph still occupies one full cell
-        for(std::size_t i=0;i+1<draw.ordinary.size();++i) {
-            const auto code=std::uint16_t(draw.target[2*i]*256u+draw.target[2*i+1]);
-            const auto metric=glyph_metric(code);
-            units+=metric==state.metrics.end()?24u:unsigned(metric->second.advance);
-        }
-        const auto fitted=std::min(cell,max_width*24/units);
-        if(!fitted)return false;
-        if(fitted!=cell) {
-            scope.caption_cell=cell;
-            scope.caption_anchor=ld32(o+8);
-            cell=fitted;
-        }
+        const auto units=caption_width(draw,24,false);
+        if(!units)return false;
+        cell=composed_cell(std::min(stock,max_width*24/units));
     }
-    if(shared_cell) {
-        // The two left-aligned song rows share one width. The descriptors
-        // own the 24px pitch; the text keeps the common caption height.
-        if(shared_cell>cell || ld16(o+24)!=cell || max_width || !original.empty())return false;
-        if(shared_cell!=cell) {
-            if(cell<caption_height || ld32(o+12)>UINT32_MAX-(cell-caption_height)/2)return false;
-            scope.caption_cell=cell;
-            scope.caption_anchor=ld32(o+8);
-            cell=shared_cell;
-        }
+    if(!cell || cell>stock || ld32(o+12)>UINT32_MAX-(stock-cell)/2)return false;
+    if(cell!=stock) {
+        scope.caption_cell=stock;
+        scope.caption_anchor=ld32(o+8);
     }
     if(!span(draw.pointer,draw.target.size()))return false;
     const auto *scratch=ram_access_range(draw.pointer,draw.target.size());
@@ -759,8 +752,10 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
     state.scopes.push_back(scope);
     // Center Type 16 captions with the fitted cell. Retain the original
     // cell in the scope so the stock epilogue restores both cell and anchor.
-    if(scope.caption_cell)st16(o+22,cell);
-    if(shared_cell && scope.caption_cell)center_caption_height(state.scopes.back(),caption_height);
+    if(scope.caption_cell) {
+        st16(o+22,cell);
+        center_caption_height(state.scopes.back(),cell);
+    }
     if(!original.empty())(void)fit_centered_widget(c,draw,original,state.scopes.back());
     copy_to_ram(draw.pointer,draw.target.data(),draw.target.size());
     st32(o,draw.pointer);
@@ -781,32 +776,44 @@ SongDescriptionRows song_description_rows(const Target &target,unsigned cell,uns
     // reserve its last full quad, even when it is a separating blank.
     auto tokens=plain_tokens(target,24,true);
     if(!tokens || tokens->size()!=n)return {};
-    flow::mark_russian_links(*tokens,[&](unsigned at){
+    const auto decode=[&](unsigned at){
         return at1_text::translated_glyph_scalar(std::uint16_t(target.target[at]*256u+target.target[at+1]));
-    },true);
+    };
+    flow::mark_dialogue_prose(*tokens,decode);
     std::array<unsigned,256> advances{};
     for(std::size_t i=0;i<n;++i)advances[i+1]=advances[i]+(*tokens)[i].advance;
     const auto units=[&](std::size_t lo,std::size_t hi) {return lo==hi?0u:24+advances[hi-1]-advances[lo];};
-    const auto normal=std::min(cell,caption_height);
-    if(units(0,n)*normal<=upper*24)return {{target.target,Bytes{0}},normal};
-    // Rank whole phrases by the tighter of the two rails. Compare uncapped
-    // sizes to balance the rows even when several breaks fit the same tier.
-    std::size_t split=0;unsigned best=0;
+    // Both rows are available even if a short description would just fit
+    // above the rule. Within a style prefer a clause boundary, then balance
+    // visible line lengths rather than filling the two unequal rails equally.
+    std::size_t split=0;
+    unsigned best=0,imbalance=0;
+    bool clause=false;
     for(std::size_t i=2;i<n;++i) {
         const auto &blank=(*tokens)[i-1],&left=(*tokens)[i-2],&right=(*tokens)[i];
         if(!blank.space || blank.join_space || left.space || right.space || left.link ||
            blank.prose_break==flow::ProseBreak::discouraged || left.glue_right || right.glue_left ||
            (left.decimal && right.decimal))continue;
-        const auto fit=std::min(upper*24/units(0,i),lower*24/units(i,n));
-        if(fit>best){split=i;best=fit;}
+        const auto a=units(0,i),b=units(i,n);
+        const auto fit=composed_cell(std::min({cell,upper*24/a,lower*24/b}));
+        const bool boundary=blank.prose_break==flow::ProseBreak::sentence ||
+            blank.prose_break==flow::ProseBreak::clause || decode(left.offset)==U',';
+        const auto difference=std::max(a,b)-std::min(a,b);
+        if(fit>best || (fit==best && (boundary!=clause?boundary:difference<imbalance))) {
+            split=i;best=fit;clause=boundary;imbalance=difference;
+        }
     }
     // An indivisible phrase can still use the wider second row. Never split
     // a word or truncate an unusually wide translation just to keep the size.
-    if(!split)best=lower*24/units(0,n);
+    if(!split) {
+        const auto normal=composed_cell(cell);
+        if(units(0,n)*normal<=upper*24)return {{target.target,Bytes{0}},normal};
+        best=composed_cell(std::min(cell,lower*24/units(0,n)));
+    }
     if(!best)return {};
     Bytes left(target.target.begin(),target.target.begin()+2*split);left.push_back(0);
     Bytes right(target.target.begin()+2*split,target.target.end());
-    return {{std::move(left),std::move(right)},std::min(normal,best)};
+    return {{std::move(left),std::move(right)},best};
 }
 
 bool begin_song_description(const Cpu &c,std::uint32_t o) {
@@ -846,7 +853,7 @@ bool begin_song_description(const Cpu &c,std::uint32_t o) {
     const unsigned upper=ld16(price+4)-ld16(first+4)-4,lower=ld32(list+16)-2*ld16(second+4);
     auto plan=song_description_rows(target,ld16(o+22),upper*16,lower*16);
     if(!plan.cell)return false;
-    return draw_composed_heading(c,o,ld32(o),row,std::move(plan.rows[widget==second]),0,{},plan.cell,true);
+    return draw_composed_heading(c,o,ld32(o),row,std::move(plan.rows[widget==second]),0,{},plan.cell);
 }
 
 bool begin_reward_heading(const Cpu &c,std::uint32_t o) {
@@ -889,7 +896,7 @@ bool begin_reward_heading(const Cpu &c,std::uint32_t o) {
        !equal(source+name.original.size()-1,{suffix_bytes,suffix_size+1}))return false;
 
     // The adjacent Type 25 header plate is 206 pixels wide. Leave the same
-    // inset on both sides while preserving the original vertical cell.
+    // inset on both sides while preserving the original row centre.
     constexpr unsigned plate=widget-48;
     const auto inset=int(ld16(widget+4))-int(ld16(plate+4));
     if(ld16(plate+12)!=25 || ld32(plate+16)!=206 || inset!=2 ||

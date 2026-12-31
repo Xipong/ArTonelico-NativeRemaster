@@ -65,6 +65,7 @@ def save_slices(elf, output):
         '#include "ps2/cpu.hpp"\n#include "ps2/fpu.hpp"\n#include "ps2/memory.hpp"\n'
         '#include "ps2/mmi.hpp"\n#include "ps2/generated.hpp"\n#include "at1_ui_text.hpp"\n'
         '#include <stdexcept>\nvoid record_save_glyph(ps2::Cpu &);\nvoid record_save_number(ps2::Cpu &);\nvoid format_save_number(ps2::Cpu &);\n'
+        'namespace ps2 { void dispatch(Cpu &,unsigned,unsigned) { throw std::runtime_error("unexpected save dispatch"); } }\n'
         'namespace gen {\nusing namespace ps2;\nbool save_localized;\n'
         'void unit_000C(Cpu &,unsigned,unsigned);\n'
         'void unit_00B5(Cpu &c,unsigned entry,unsigned depth) {\n'
@@ -111,13 +112,16 @@ def save_consumer(tmp_path_factory):
     slices = tmp_path/'save-location-slices.cpp'
     save_slices(elf,slices)
     exe = tmp_path/'save-location-cpu'
+    # COFF resolves the shared UI fixture's input hooks and the Win32 font
+    # imports before dropping unused sections, even for this headless slice.
+    win = (PROJECT/'native/at1_input_prompts.cpp', '-lgdi32') if os.name == 'nt' else ()
     shared.command([*shlex.split(os.environ.get('CXX','g++')), '-std=c++20', '-O1', '-w',
                     '-ffunction-sections', '-fdata-sections',
                      '-I', PROJECT/'native', '-I', shared.RUNTIME, '-I', runtime_core()/'runtime/include',
                     PROJECT/'tests/ui/native_save_location_cpu.cpp', slices,
                     *shared.ui_text_sources(PROJECT),
                     PROJECT/'native/at1_font_raster.cpp', PROJECT/'native/at1_name_text.cpp',
-                    PROJECT/'native/at1_story_controls.cpp', '-Wl,--gc-sections', '-o', exe])
+                    PROJECT/'native/at1_story_controls.cpp', *win, '-Wl,--gc-sections', '-o', exe])
     return [exe,shared.ELF,package]
 
 
