@@ -31,6 +31,22 @@ int main() {
     assert(preferred(U"Я немного… устала.")==0);
     assert(preferred(U"П. Сидоров, маршрут 3. Москва")==0);
     assert(preferred(U"Правда?! Потом проверим.")==1);
+    // An ellipsis introducing the next word must not veto the only legal
+    // wrap. A standalone pause still belongs to the preceding text.
+    {
+        constexpr std::u32string_view text=U"Что?! …Мне?!";
+        Bytes source(text.size()*2,'X');source.push_back(0);
+        std::vector<flow::Token> glyphs;
+        for(unsigned i=0;i<text.size();++i)
+            glyphs.push_back(flow::glyph(i*2,0,text[i],1,text[i]==U' '?0:1));
+        flow::mark_dialogue_prose(glyphs,[&](unsigned byte){return text[byte/2];});
+        flow::Layout planned;
+        assert(flow::plan(source,glyphs,6,planned,flow::Wrap::dialogue_prose,2)==flow::Error::none);
+        assert(planned.lines==2 && planned.offsets.size()==text.size() && planned.offsets[6]==14);
+        assert(glyphs[5].prose_break==flow::ProseBreak::sentence);
+        assert(glyphs[6].glue_right && !glyphs[6].sentence_end);
+    }
+    assert(preferred(U"Что?! … Мне?!")==1);
     // A weak boundary preference can settle a tie between two legal
     // wraps, but must never veto the only break. No dialogue text is golden.
     const auto soft_break=[](std::u32string_view text,unsigned width,unsigned at) {

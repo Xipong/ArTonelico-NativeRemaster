@@ -180,13 +180,25 @@ template<class Decode>
 void mark_dialogue_prose(std::span<Token> tokens,Decode decode) {
     mark_russian_links(tokens,decode,true);
     unsigned quotes=0;
-    for(auto &t:tokens) {
+    bool word_start=true;
+    for(std::size_t i=0;i<tokens.size();++i) {
+        auto &t=tokens[i];
         if(t.metric) {
             const auto ch=decode(t.offset);
             if(ch==U'«')++quotes;
             if(ch==U'»' && quotes)--quotes;
-            if(ch==U'…')t.glue_left=t.sentence_end=true;
+            if(ch==U'…') {
+                // In "Что?! …Мне?!" the pause introduces the next word.
+                // Skip neutral controls, but never a blank or authored CR.
+                auto next=i+1;
+                while(next<tokens.size() && !tokens[next].newline && !visible(tokens[next]))++next;
+                const auto letter=next<tokens.size() && tokens[next].metric ? decode(tokens[next].offset) : char32_t{};
+                if(word_start && ((letter>=U'А' && letter<=U'я') || letter==U'Ё' || letter==U'ё'))
+                    t.glue_right=true;
+                else t.glue_left=t.sentence_end=true;
+            }
         }
+        if(t.newline || visible(t))word_start=t.newline || t.space;
         // A short quoted term is usually one semantic unit. Long quotations
         // may still wrap, and authored CRs remain authoritative.
         if(t.newline)quotes=0;
