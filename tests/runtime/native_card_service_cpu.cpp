@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cstdlib>
 #include <cstring>
@@ -40,6 +41,11 @@ bool preempt(Cpu &) { std::abort(); } // The original invalid submit retries unt
 #include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
 Options g_options;
+namespace os {
+// Keep a real writer in flight until the first nonblocking poll returns.
+std::atomic<bool> hold_publication{};
+void cut_before_publish_for_test() { hold_publication.wait(true); }
+}
 std::uint64_t frames_run() { return 0; }
 namespace iop {
 std::uint8_t read8(std::uint32_t) { std::abort(); }
@@ -291,6 +297,43 @@ int main(int argc, char **argv) {
     assert(test.poll(1)==1);
     assert(!ps2::memory_card_write_failed() && ps2::flush_memory_card(false));
     assert(device::card_image(before,true) && disk_image(argv[1])==before);
+
+    // Unlike the callback-only cancellation above, the first poll here has
+    // already changed the mounted image. Closing must not lose the receipt.
+    unsigned saved = 0;
+    g_options.on_memcard_saved = [&] { ++saved; };
+    st8(payload_at, original[0]);
+    const auto begin_write = [&] {
+        os::hold_publication = true;
+        test.submit(Operation::write, name_at, payload_at, 0, 1);
+        test.poll(0);
+        os::hold_publication = false;
+        os::hold_publication.notify_all();
+    };
+#ifdef _WIN32
+    // An ordinary reader without FILE_SHARE_DELETE prevents atomic replacement.
+    std::ifstream reader(argv[1], std::ios::binary);
+    assert(reader);
+    begin_write();
+    game::close(test.cpu);
+    test.expect(status(0x05));
+    test.poll(-1);
+    assert(!saved && ps2::memory_card_write_failed() && disk_image(argv[1]) == before);
+    reader.close();
+    game::open(test.cpu);
+    test.expect(0);
+#endif
+    begin_write();
+    game::stop(test.cpu);
+    test.expect(0);
+    test.poll(-1);
+    assert(saved == 1 && !ps2::memory_card_write_failed());
+    g_options.on_memcard_saved = {};
+    assert(device::card_image(after, true) && after != before && disk_image(argv[1]) == after);
+    before.swap(after);
+    game::start(test.cpu);
+    game::open(test.cpu);
+    test.expect(0);
     test.submit(Operation::write, name_at, payload_at, 0, 8192 * 1024);
     assert(test.poll(1) == status(0x1c));
     assert(device::card_image(after, true) && before == after);
