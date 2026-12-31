@@ -11,9 +11,9 @@ inline void written(std::uint32_t at, unsigned bytes) {
 
 namespace ps2::ram_policy {
 inline bool group_ram_writes(std::uint32_t at, std::uint32_t bytes) {
-    // Preserve each observation and revision, including deferred device
-    // ranges whose overwrite can split a pending projection.
-    if (!bytes || deferred_ram::pending.load(std::memory_order_relaxed)) return false;
+    // Both EE saves and SPR transfers have already checked the RAM bounds.
+    // Keep disjoint writes grouped even while other device data is pending.
+    if (!bytes || available_prefix(at, bytes) != bytes) return false;
     constexpr auto shift = ram_write_pages::shift;
     const auto last = (at + bytes - 1) >> shift;
     for (auto page = at >> shift; page <= last; ++page)
