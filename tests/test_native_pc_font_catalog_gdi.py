@@ -28,7 +28,8 @@ class PCFontCatalogGdi(unittest.TestCase):
         # guest VM symbols in the rest of the System translation unit.
         source = (ROOT / 'native/at1_system_menu.cpp').read_text(encoding='utf-8')
         begin = source.index('namespace {\nusing PcAtlas =')
-        end = source.index('namespace {\nstd::uint32_t root_index(', begin)
+        glyph = source.index('\nbool rasterize_pc_glyph(', begin)
+        end = source.index('\n}', glyph) + 2
         probe = root / 'probe.cpp'
         probe.write_text('#include "at1_caption_outline.hpp"\n#include "at1_font_raster.hpp"\n#include "at1_font_profiles.hpp"\n'
                          '#include "at1_native_ui.hpp"\n#define WIN32_LEAN_AND_MEAN\n#define NOMINMAX\n'

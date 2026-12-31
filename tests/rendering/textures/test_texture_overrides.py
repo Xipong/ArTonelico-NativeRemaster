@@ -16,11 +16,14 @@ GPU = ROOT / 'upstream/runtime/runtime/src/render/gpu'
 
 def override_program(source, *optimization):
     flags = (*optimization, *WARNINGS, '-pthread')
+    # Only the intake probe prefixes allocations with a measurement header.
+    # Keep allocation and deallocation in the same MinGW runtime for it.
+    link = ('-static',) if os.name == 'nt' and source == 'native_hd_dds_intake_bench.cpp' else ()
     if os.environ.get('AT1_HD_SANITIZE') == '1':
         flags += ('-fno-omit-frame-pointer',)
     return NativeProgram(
         (ROOT / 'tests/rendering/textures' / source, GPU / 'at1_hd_textures.cpp'),
-        includes=(GPU, 'native', 'src'), flags=flags,
+        includes=(GPU, 'native', 'src'), flags=flags, link=link,
         compiler='g++', sanitize_env='AT1_HD_SANITIZE', timeout=180,
     )
 
