@@ -680,6 +680,10 @@ void extra_captions(bool enabled,bool short_page=false) {
                 if(ld32(0x890f20+16*category+4*page)!=list)continue;
                 st32(owner+0x64,category);st32(owner+0x6c,page);
                 const auto digit=widget+48;
+                const auto button=widget+4*48;
+                // A single-page collection entry hides its Triangle but
+                // leaves the Page 1/1 label and both digits on the sheet.
+                if(ld32(0x890f50+category*4)==1)st16(button+8,0xffff);
                 if(page==3)st16(digit+8,1);
                 auto collection=draw;
                 check(at1_texture_labels::draw_source(c,at1_texture_label_binding,collection) && collection.paint &&
@@ -688,6 +692,7 @@ void extra_captions(bool enabled,bool short_page=false) {
                 st32(owner+0x6c,4);reject();
                 st32(owner+0x6c,page);st32(owner+0x70,list+48);reject();st32(owner+0x70,list);
                 st16(digit+8,page==3 ? 0 : 1);reject();st16(digit+8,0);
+                st16(button+8,2);reject();st16(button+8,0);
             }
             st64(sp+2432,0x2c6368);
         }

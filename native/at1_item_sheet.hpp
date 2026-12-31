@@ -34,17 +34,23 @@ inline PageHint page_sheet(std::uint64_t sp,bool include_collection=false) {
     // Collection selects the same sheet by category/page (2c8024) and
     // keeps its active list at +70. Other inventory callers stay excluded.
     std::optional<unsigned> collection_page;
+    bool single_page=false;
     if(collection) {
         if(owner>kRamSize-0x74 || ld32(unsigned(owner)+0x70)!=list)return {};
         const auto category=ld32(unsigned(owner)+0x64),page=ld32(unsigned(owner)+0x6c);
-        if(category>=3 || page>=4 || page>=ld32(0x890f50+category*4) ||
-           ld32(0x890f20+category*16+page*4)!=list)return {};
+        if(category>=3 || page>=4)return {};
+        const auto pages=ld32(0x890f50+category*4);
+        if(page>=pages || ld32(0x890f20+category*16+page*4)!=list)return {};
+        single_page=pages==1;
         collection_page=page;
     }
     const auto widget=list+8*48;
     const unsigned row=list>=0x423b70 && list<=0x4249e0 ? 153:10;
+    // The collection suppresses the navigation button, not the counter,
+    // when the current sheet has no other page to switch to.
+    const auto button=ld32(widget+8);
     if(ld32(widget)!=page_sprite || ld16(widget+4)!=247 ||
-       ld16(widget+6)!=row || ld32(widget+8)!=0 || ld32(widget+12)!=0)return {};
+       ld16(widget+6)!=row || (button && !(single_page && button==0xffff)) || ld32(widget+12)!=0)return {};
     return {widget,unsigned(owner),row,collection_page};
 }
 inline PageHint page_hint(std::uint64_t sp) {
