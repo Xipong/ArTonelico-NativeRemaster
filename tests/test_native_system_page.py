@@ -100,6 +100,9 @@ std::span<const std::uint8_t> direct_layout_target(std::uint32_t) {
 bool has_illustrated_help_plan(std::uint32_t) {
     throw std::runtime_error("unexpected illustrated Help plan in System fixture");
 }
+bool help_measure_admitted(std::uint32_t) {
+    throw std::runtime_error("unexpected illustrated Help measure in System fixture");
+}
 }\n'''
             header += '\nnamespace gen {\nusing namespace ps2;\nconstexpr unsigned kMaxDepth = 192;\n'
             unit_ids = set()
@@ -134,6 +137,8 @@ bool has_illustrated_help_plan(std::uint32_t) {
                        str(ROOT / 'tests/native_system_page_test.cpp'), str(ROOT / 'native/at1_system_menu.cpp'),
                        str(ROOT / 'native/at1_widescreen.cpp'),
                        '-o', str(binary)]
+            if os.name == 'nt':
+                command += [str(ROOT / 'native/at1_font_raster.cpp'), '-lgdi32', '-Wl,--stack,16777216']
             if os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1':
                 command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                             '-fno-omit-frame-pointer', '-no-pie']

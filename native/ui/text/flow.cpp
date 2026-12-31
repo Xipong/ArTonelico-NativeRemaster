@@ -200,6 +200,19 @@ std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o
        ld32(w+24)!=t.source || ld32(o)!=t.source || ld32(o+8)!=c.r[22].w[0]+ld16(w+4)*16u ||
        ld32(o+12)!=c.r[30].w[0]+ld16(w+6)*16u)return {};
     const unsigned left=ld16(w+4),peer=w+48;
+    // On the shared Items sheet the naming credit ends at the portrait,
+    // and each ingredient ends before its multiplication sign and count.
+    constexpr unsigned credit=0x421bf0,ingredient=0x422010,step=4*48;
+    const bool recipe=w>=ingredient && (w-ingredient)%step==0 && (w-ingredient)/step<4;
+    if((w==credit || recipe) && t.controls.empty() && item_detail_owner(c)) {
+        const unsigned cell=w==credit?16:18;
+        if(ld32(w+16) || ld32(w+20)!=(w==credit?16u:0u) || !stock_description_style(o,cell,0,100) ||
+           ld32(peer+12) || ld16(peer+4)<=left+4)return {};
+        if(w==credit) {
+            if(ld32(peer)!=0x413dd0 || ld16(peer+6)+20!=ld16(w+6))return {};
+        } else if(ld32(peer)!=0x40cf80 || ld16(peer+6)!=ld16(w+6)+1)return {};
+        return flow::Box{(ld16(peer+4)-left-(w==credit?2:4))*16,cell*16,cell*16,cell*16,0};
+    }
     if(t.controls.empty() && !ld32(w+16) && !ld32(w+20) && stock_description_style(o,18,0,100)) {
         if(ld64(sp+2216)==0x1163f4 && ld64(sp+2256)==0x11907c) {
             // 324374 stores the song's ELF name directly in the first of
@@ -240,10 +253,15 @@ std::optional<flow::Box> detail_card_box(const Cpu &c,const Target &t,unsigned o
             if(ld32(sp+2216)==0x116480 && (ld32(sp+2280)==0x142658 || ld32(sp+2280)==0x1426b8) &&
                span(sp,2392) && ld32(sp+2352)==0x14278c && ld32(sp+2384)==0x31ae04 &&
                ld16(peer+6)==ld16(w+6)+1) {
-                constexpr unsigned table=0x41e110,first=table+6*48;
                 const auto list=ld32(sp+2232);
-                if(amount<0 || !span(list,24) || ld32(list)!=table || ld32(list+12)!=6 || ld32(list+16)!=6 ||
-                   ld32(list+20)!=4 || w<first || (w-first)%(4*48) || (w-first)/(4*48)>=6)return {};
+                if(amount<0 || !span(list,24) || ld32(list+16)!=6)return {};
+                // 31AE04 paints both the six crystal rows and the ten
+                // synthesis rows. Only the latter include a fifth widget.
+                const auto table=ld32(list),first=table+6*48;
+                const bool synthesis=table==0x41f070;
+                const unsigned rows=synthesis?10:6,stride=synthesis?5:4;
+                if((!synthesis && table!=0x41e110) || ld32(list+12)!=rows || ld32(list+20)!=stride ||
+                   w<first || (w-first)%(stride*48) || (w-first)/(stride*48)>=rows)return {};
             } else if(ld16(peer+6)!=ld16(w+6) || !song_level_row(sp,w))return {};
             // A song discount occupies a sign slot as well as the digits.
             const auto count=amount<0?-amount:amount;
@@ -799,6 +817,10 @@ void size_attack_caption(Cpu &c) {
     if(c.r[16].d[0]!=2*attack_inset+20*((t.original.size()-1)/2))return;
     if(const auto layout=attack_caption_layout(t); layout.plate_width)
         c.r[16].d[0]=layout.plate_width;
+}
+bool help_measure_admitted(std::uint32_t object) {
+    const auto index=find_source(ld32(object));
+    return index<state.targets.size() && admission(state.targets[index],object);
 }
 bool has_illustrated_help_plan(std::uint32_t source) {
     if(!state.proportional || !state.configured || state.mode!=at1_text::Mode::present || !binding())return false;

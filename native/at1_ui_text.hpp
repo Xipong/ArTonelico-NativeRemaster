@@ -109,6 +109,7 @@ std::span<const std::uint8_t> direct_layout_target(std::uint32_t source);
 // The authenticated illustrated Help constructor skips stock metric retries
 // when the draw can take a cold measured plan. It never installs its style.
 bool has_illustrated_help_plan(std::uint32_t source);
+bool help_measure_admitted(std::uint32_t object);
 // Invoke at pinned AOT labels; false ALWAYS falls through. UI never handles a
 // glyph leaf itself, so this implementation always returns false. Fatal drift of
 // published/scoped buffers throws and must terminate the session.

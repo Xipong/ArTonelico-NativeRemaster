@@ -3,6 +3,7 @@
 #include "../native_ui_text_test.cpp"
 #undef main
 #include "at1_help_layout.hpp"
+#include "at1_font_raster.hpp"
 #include <functional>
 
 // Controlled raster boundary only: production configure still prewarms every
@@ -16,6 +17,14 @@ bool rasterize(char32_t scalar,const NativeFontConfig &,Tile &out,
     if(metrics)*metrics={scalar==U' '?5:int(controlled_advance),scalar==U' '?0:int(controlled_advance)};
     return true;
 }
+#ifdef _WIN32
+bool prepare_label(const NativeFontConfig &,std::string &,LabelFont) {
+    throw std::runtime_error("unexpected label font preparation in Help layout");
+}
+bool rasterize_label(char32_t,LabelTile &,std::string &,NativeGlyphMetrics &,LabelFont) {
+    throw std::runtime_error("unexpected label raster in Help layout");
+}
+#endif
 }
 
 namespace {
@@ -74,7 +83,7 @@ int main(int argc,char **argv) {try {
     check(ui::configure(argv[2],elf,at1_text::Mode::present,font,why),why.c_str());
     if(details) {
         std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
-        check(ui::publish(0xe00000,why) && ui::state.targets.size()==807,"detail card package");
+        check(ui::publish(0xe00000,why) && ui::state.targets.size()==810,"detail card package");
         constexpr unsigned detail=0x1900000;
         st8(detail+40,1);
         st32(0xc265dc,128);
@@ -96,7 +105,8 @@ int main(int argc,char **argv) {try {
                 st64(sp+2216,caller);st64(sp+2232,detail);
                 const bool direct=painter==0x31dce0 || painter==0x31d164;
                 st64(sp+2256,list?0:direct?painter:0x11907c);
-                st64(sp+2272,painter==0x2cbb08 || painter==0x2c65ac?0x11e4e8:painter);
+                st64(sp+2272,painter==0x2cbb08 || painter==0x2c65ac || painter==0x2c6368?0x11e4e8:painter);
+                if(painter==0x2c6368){st64(sp+2224,detail);st64(sp+2440,0x2c4988);}
                 st64(sp+2288,detail);
                 st64(sp+2304,0x11e430);st64(sp+2336,painter);
                 st64(sp+2280,list?(front?0x1426b8:0x142658):0);
@@ -166,6 +176,22 @@ int main(int argc,char **argv) {try {
                 st32(w+24,0x9b5a38);st32(w+48+16,static_cast<unsigned>(costs[row]));
                 label(w,ld16(w+48+4)-widths[row]-4,false,false,battle?0x31d164:0x2cbb08);
             }
+        }
+        // Mode 4 synthesis has five widgets per row and a right-aligned
+        // quantity. The unknown title has extra punctuation on both sides.
+        st32(detail,0x41f070);st32(detail+12,10);st32(detail+16,6);st32(detail+20,5);
+        for(unsigned row=0;row<10;++row) {
+            const auto w=0x41f190+row*240;
+            for(unsigned count:{0u,42u,127u}) {
+                st32(w+24,count?0x9c3a50:0x9c3a60);st32(w+48+16,count);
+                label(w,250-12*(count<10?1:count<100?2:3)-4,true,row==0);
+            }
+        }
+        st32(detail,0x421920);st32(detail+112,0x421920);st32(detail+96,1);
+        label(0x421bf0,230,false,false,0x2c6368);
+        for(unsigned w=0x422010;w<=0x422250;w+=192) {
+            st32(w+24,0x9c3a50);
+            label(w,220,false,false,0x2c6368);
         }
         constexpr unsigned table=0x41e110;
         st32(detail,table);st32(detail+12,6);st32(detail+16,6);st32(detail+20,4);
@@ -490,14 +516,16 @@ int main(int argc,char **argv) {try {
         } else call_native(c,pc);
         check(c.r[29].w[0]==sp+2224,"actual widget return/stack");
     };
-    const auto draw=[&](Cpu &c,const ui::Target &t,bool russian,unsigned w,bool help=false,bool fallback=false) {
+    const auto draw=[&](Cpu &c,const ui::Target &t,bool russian,unsigned w,bool help=false,bool fallback=false,bool raw=false) {
         ui::Target cache=t;
         if(!russian) {cache.target=t.original;cache.ordinary.clear();ui::parse(cache,true);}
         prepare_cache(cache);text_packets.clear();icon_packets.clear();
-        ui::state.mode=russian||fallback?at1_text::Mode::present:at1_text::Mode::observe_only;
+        ui::state.mode=(russian&&!raw)||fallback?at1_text::Mode::present:at1_text::Mode::observe_only;
         const auto before=ui::stats.draws, measured=ui::stats.measurements;
+        if(raw)st32(w+24,t.pointer);
         render(c,w,0x117164,help);
-        check(ui::stats.draws==before+unsigned(russian),"Help draw unexpectedly fell back to Japanese");
+        if(raw){check(ld32(w+24)==t.pointer,"raw Help pointer changed");st32(w+24,t.source);}
+        check(ui::stats.draws==before+unsigned(russian&&!raw),"Help draw unexpectedly fell back to Japanese");
         const bool derived=ui::state.proportional && t.help_page<ui::state.help_pages.size();
         check((ui::stats.measurements!=measured)==(help && russian && w==illustrated+480 && !derived),"scoped Help measure called for wrong owner or language");
         check(ui::state.scopes.empty() && ld32(w+24)==t.source,"Help draw scope/source restoration");
@@ -562,7 +590,7 @@ int main(int argc,char **argv) {try {
     check(plain_layouts==90,"ordinary+CR plain Help cold-plan census");
     check(illustrated_layouts>0,"ordinary+CR illustrated Help cold-plan census");
     ui::state.proportional=false; // retain the existing fixed-advance illustrated census
-    Cpu c{};unsigned tested=0,oversize=0,compacted=0,inline_icons=0;
+    Cpu c{};unsigned tested=0,oversize=0,compacted=0,inline_icons=0,stock_refusals=0;
     for(auto [table,topics] : {std::pair{0x891280u,16u},std::pair{0x891780u,73u}})
         for(unsigned topic=0;topic<topics;++topic)for(unsigned page=0;page<9;++page) {
             const auto record=table+80*topic+8+8*page,src=ld32(record);
@@ -587,7 +615,16 @@ int main(int argc,char **argv) {try {
             const auto &t=ui::state.targets[found];
             const auto jp=draw(c,t,false,w);
             check(jp==draw(c,t,false,w,true),"Japanese Help geometry changed");
-            const auto [ru,rows]=draw(c,t,true,w);
+            // A long translation can exceed the generic 16-bit width guard.
+            // Verify its real unscoped JP fallback, then measure stock overlap
+            // by giving the original painter the raw translated string directly.
+            const auto object=help_entry.r[5].w[0];
+            const bool raw=!ui::admission(t,object);
+            if(raw) {
+                ++stock_refusals;
+                check(jp==draw(c,t,false,w,false,true),"unscoped long page changed JP fallback");
+            }
+            const auto [ru,rows]=draw(c,t,true,w,false,false,raw);
             oversize+=ru.y1>art_rect.y0;
             const auto [fit,fit_rows]=draw(c,t,true,w,true);
             compacted+=fit!=ru || fit_rows!=rows;
@@ -613,7 +650,9 @@ int main(int argc,char **argv) {try {
     std::cout<<"stock_overlap="<<oversize<<'/'<<tested<<" fitted_overlap=0/"<<tested<<" rearranged="<<compacted
              <<" authored_inline_icons="<<inline_icons<<" (CPU packet rectangles, fixed advance)\n";
     // Current RU package on the unmodified stock path, before Help fitting.
-    check(tested==108 && oversize==96 && compacted>=oversize && inline_icons==5,"Help geometry census");
+    // At 13 columns only six stock lines fit above the art. 99 current
+    // translations cross that boundary; one also exceeds 65535 width units.
+    check(tested==108 && oversize==99 && stock_refusals==1 && compacted>=oversize && inline_icons==5,"Help geometry census");
     ui::state.proportional=true;
     // Every ordinary+CR illustrated page now takes the same measured word
     // path. Verify actual packet boundaries and full glyph order, not just

@@ -26,7 +26,7 @@ struct Style { unsigned cell, gap, columns; };
 inline constexpr std::array styles{
     Style{18,4,13}, // stock geometry on both papers
     Style{18,2,24}, Style{16,2,28}, Style{14,2,31}, Style{12,1,34}, // proportional
-    Style{14,0,16}, Style{12,0,20}, Style{11,1,21}, // fixed-width controls / fonts
+    Style{14,0,16}, Style{12,0,20}, Style{11,0,21}, // fixed-width controls / fonts
 };
 
 inline constexpr auto stock=styles.front();
@@ -118,7 +118,21 @@ inline bool prepare(Cpu &c) {
     // Leave this object stock so even a later refusal draws stock geometry.
     const bool stock_size=c.r[16].w[0]==stock.cell && c.r[17].w[0]==stock.cell && c.r[18].w[0]==stock.cell;
     if (stock_size && stock_style(o) && at1_ui_text::has_illustrated_help_plan(ld32(o))) return false;
-    if (!ld16(o+48)) return stock_size && stock_cells(o);
+    // A refused measure would measure Japanese, then incorrectly accept
+    // that small result for a much longer localized page. Check each style
+    // before entering the retail parser, including the first stock attempt.
+    const auto retry=[&](unsigned first) {
+        for (unsigned i=first;i<styles.size();++i) {
+            install(styles[i]);
+            if (at1_ui_text::help_measure_admitted(o)) return true;
+        }
+        install(stock);st16(o+48,0);
+        return false;
+    };
+    if (!ld16(o+48)) {
+        if (!stock_size || !stock_cells(o)) return false;
+        return at1_ui_text::help_measure_admitted(o) || retry(1);
+    }
     unsigned attempt=0;
     while (attempt<styles.size() && (styles[attempt].cell!=c.r[18].w[0] ||
            styles[attempt].gap*16!=ld16(o+28) || styles[attempt].columns!=ld8(o+30))) ++attempt;
@@ -130,11 +144,6 @@ inline bool prepare(Cpu &c) {
         if (attempt==0) st16(o+48,0);
         return false;
     }
-    if (++attempt==styles.size()) {
-        // Unrecognized future content keeps the original consumer, never a
-        // truncated result. The authored illustrated corpus is a fit gate.
-        install(stock);st16(o+48,0);return false;
-    }
-    install(styles[attempt]);return true;
+    return retry(attempt+1);
 }
 }
