@@ -449,10 +449,49 @@ void check_music_tail() {
     mono::reset();
 }
 
+void check_damaged_handoff() {
+    std::ifstream track(audio_root / "music.adx", std::ios::binary);
+    fixture_music.assign(std::istreambuf_iterator<char>(track), {});
+    const MusicReference original(61);
+    check(iop::native_music::configure_game_lossless(at1_native_music::retail_sha256,
+          audio_root / "damaged.txt"), "lossless header was not accepted");
+    mono::initialize();
+    start(0, 61);
+    constexpr unsigned saved = 8192 + music_tick;
+    const auto verify = [&](unsigned first, unsigned end) {
+        for (auto frame = first; frame < end; frame += music_tick) {
+            const auto tick = next_music();
+            if (frame < 12288) {
+                for (const auto &sample : tick)
+                    check(sample[0] == 101 && sample[1] == -202, "early fallback before damaged page");
+            } else compare_music(tick, original, frame);
+        }
+    };
+    verify(0, saved);
+    control(1, 0, 61);
+    state::Writer snapshot;
+    mono::source_state(snapshot);
+    control(2, 0, 61);
+    verify(saved, 16384);
+    state::Reader restore(snapshot.out.data(), snapshot.out.size());
+    mono::source_state(restore);
+    MusicFrames paused{};
+    check(!try_music(paused) && paused == MusicFrames{}, "restored HD cue ignored pause");
+    control(2, 0, 61);
+    verify(saved, 16384);
+    mono::reset();
+    iop::native_music::disable_game_lossless();
+}
+
 void check_first_block(std::string_view phase) {
     std::ifstream track(audio_root / "music.adx", std::ios::binary);
     fixture_music.assign(std::istreambuf_iterator<char>(track), {});
     const MusicReference reference(61);
+    if (phase == "pack-prefetch" || phase == "pack-ready") {
+        check(iop::native_music::configure_game_lossless(at1_native_music::retail_sha256,
+              audio_root / "partial.txt"), "partial music pack did not load");
+        phase.remove_prefix(5);
+    }
     first_block.mode = phase;
     const bool resident = phase == "prefetch" || phase == "ready";
     mono::initialize();
@@ -823,6 +862,11 @@ int main(int argc, char **argv) {
         if (argc == 4 && std::string_view(argv[1]) == "--synchronous-prefix") {
             audio_root = argv[2];
             synchronous_prefix(argv[3]);
+            return 0;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--damaged-handoff") {
+            audio_root = argv[2];
+            check_damaged_handoff();
             return 0;
         }
         if (argc == 3 && std::string_view(argv[1]) == "--music-tail") {

@@ -50,9 +50,12 @@ def test_audio_cpu(platform, consumer):
     out = Path(os.environ['AGENT_OUT_DIR']) / (platform + '-' + consumer + '.json')
     source = P / 'tests' / ('audio_spu2_cpu.cpp' if consumer == 'spu2' else 'audio_stereo_cpu.cpp')
     production = R / ('core/runtime/src/iop/spu2.cpp' if consumer == 'spu2' else 'core/host/stretch.cpp')
-    bound = [source, production, Path(__file__).resolve()]
+    sources = [source, production]
     if consumer != 'spu2':
-        bound += [R / 'core/host/stretch.hpp', R / 'core/tests/stretch_test.cpp',
+        sources.append(R / 'core/tests/stretch_fixture.cpp')
+    bound = [*sources, Path(__file__).resolve()]
+    if consumer != 'spu2':
+        bound += [R / 'core/host/stretch.hpp', R / 'core/tests/stretch_test.cpp', R / 'core/tests/stretch_fixture.hpp',
                   R / 'core/host/window/audio_state.hpp', R / 'core/host/audio_output_device.hpp', P / 'native/at1_audio_codec.hpp']
     else:
         bound += [R / 'core/runtime/src/iop/spu2.hpp', R / 'core/runtime/src/iop/spu2_state.hpp',
@@ -81,7 +84,7 @@ def test_audio_cpu(platform, consumer):
             env = windows_env(obj, env)
             run([windows_compiler,
                  '-std=c++20', '-O2', '-static', '-Wall', '-Wextra', '-Werror',
-                 *['-I' + win(p) for p in includes], win(source), win(production), '-o', win(exe)])
+                 *['-I' + win(p) for p in includes], *map(win, sources), '-o', win(exe)])
             exe.chmod(0o700)
             code = ('import os,subprocess,sys; e={k:v for k,v in os.environ.items() if not k.startswith("PS2_")}; '
                     'p=subprocess.run(sys.argv[1:],env=e,capture_output=True,text=True,creationflags=0x08000000); '
@@ -93,7 +96,7 @@ def test_audio_cpu(platform, consumer):
             compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
             assert compiler, 'a host C++20 compiler is required'
             run([*compiler, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread', *flags,
-                 *['-I' + str(p) for p in includes], source, production, '-o', exe])
+                 *['-I' + str(p) for p in includes], *sources, '-o', exe])
             cmd = [exe]
         if consumer == 'upstream':
             cmd += ['--upstream']

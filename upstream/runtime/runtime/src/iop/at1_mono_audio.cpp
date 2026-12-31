@@ -317,8 +317,8 @@ using iop::native_music::LosslessMusicCatalog;
 enum class MusicSource : std::uint8_t { selecting, original, lossless };
 
 // Published lossless catalogs have mutable file cursors and an LRU of open
-// readers. Only worker-side catalog operations need serialization; original
-// ADX I/O and decoding must not own that lock.
+// readers. Only worker-side PCM reads need serialization; the published
+// track index and descriptions are immutable and need no I/O or reader lock.
 std::mutex music_catalog_mutex;
 
 // Archive 0 can issue play without any earlier cue-specific command. Keep
@@ -336,12 +336,15 @@ struct MusicStarts {
     std::array<Entry, at1::installed_stream::member_count> entries;
     std::uint64_t mount{};
     disc::StreamBank bank;
+    std::shared_ptr<const LosslessMusicCatalog> replacements;
     std::atomic<bool> canceled{};
 
     void read() noexcept {
         auto open = std::exchange(bank, {}); // release the installation after the scan
+        const auto pack = std::move(replacements);
         for (unsigned index = 0; index < entries.size() && !canceled.load(); ++index) {
             try {
+                if (pack && pack->describe({0, index})) continue;
                 auto source = open(index);
                 if (!source.read || source.mount != mount || !source.size) continue;
                 auto &entry = entries[index];
@@ -372,13 +375,13 @@ void prepare_music_starts(std::uint64_t mount) {
         music_starts->canceled.store(true);
         music_starts.reset();
     }
-    if (iop::native_music::game_lossless_source()) return;
     auto bank = disc::prepare_stream_bank();
     if (!bank) return;
     starts_loader.start();
     music_starts = std::make_shared<MusicStarts>();
     music_starts->mount = mount;
     music_starts->bank = std::move(bank);
+    music_starts->replacements = iop::native_music::game_lossless_source();
     starts_loader.set(0, music_starts);
 }
 
@@ -393,8 +396,16 @@ struct MusicStream {
 
     MusicStream(std::shared_ptr<WarmMember> cue, MusicSource source, std::uint64_t frame, bool restore)
         : member(std::move(cue)), restoring(restore), produced(frame) {
-        if (source != MusicSource::original)
-            replacement = iop::native_music::game_lossless_source();
+        if (source != MusicSource::original) {
+            // An unrelated HD entry must not defer an already resident ADX.
+            auto pack = iop::native_music::game_lossless_source();
+            if (pack) {
+                if (const auto track = pack->describe({0, member->member})) {
+                    description = *track;
+                    replacement = std::move(pack);
+                }
+            }
+        }
         if (!restore) prime();
     }
 
@@ -426,8 +437,12 @@ struct MusicStream {
             try {
                 if (!opened_) open();
                 if (canceled_.load(std::memory_order_acquire)) break;
-                chunk.frames = render(chunk.pcm);
-                terminal_ = chunk.frames < stream_frames ||
+                // A failed HD read rejects its entire block. After a mid-block
+                // restore, finish the original block before probing the next
+                // one, or a later fault would advance the handoff to ADX.
+                const auto requested = replacement ? stream_frames - produced % stream_frames : stream_frames;
+                chunk.frames = render(std::span(chunk.pcm).first(requested * 2));
+                terminal_ = chunk.frames < requested ||
                             (!decoder_.header().has_loop && produced + chunk.frames == decoder_.header().samples);
                 produced += chunk.frames;
             } catch (const std::exception &) {
@@ -460,7 +475,7 @@ struct MusicStream {
 
 private:
     // The play command may fill the existing first chunk from resident ADX
-    // only. No file read, catalog operation or prefix wait is allowed here.
+    // only. No file read, reader lock or prefix wait is allowed here.
     void prime() {
         if (replacement) return;
         if (member->primed) {
@@ -496,18 +511,12 @@ private:
         if (!h.has_loop && produced > h.samples) throw std::runtime_error("invalid music cue position");
         decoder_.set_looping(h.has_loop);
         if (replacement) {
-            std::optional<iop::native_music::TrackDescription> description;
-            {
-                std::lock_guard lock(music_catalog_mutex);
-                if (canceled_.load(std::memory_order_acquire)) return;
-                description = replacement->describe({0, member->member});
-            }
-            const bool compatible = description && description->frame_count == h.samples &&
-                ((!h.has_loop && !description->loop) ||
-                 (h.has_loop && description->loop && description->loop->begin == h.loop_start &&
-                  description->loop->end == h.loop_end));
+            const bool compatible = description.frame_count == h.samples &&
+                ((!h.has_loop && !description.loop) ||
+                 (h.has_loop && description.loop && description.loop->begin == h.loop_start &&
+                  description.loop->end == h.loop_end));
             if (!compatible) {
-                replacement_rejected_ = description.has_value();
+                replacement_rejected_ = true;
                 replacement.reset();
             }
         }
@@ -537,7 +546,8 @@ private:
     std::size_t render(std::span<std::int16_t> out) {
         if (replacement) {
             const auto &h = decoder_.header();
-            const auto count = h.has_loop ? stream_frames : std::min<std::uint64_t>(stream_frames, h.samples - produced);
+            const auto capacity = out.size() / 2;
+            const auto count = h.has_loop ? capacity : std::min<std::uint64_t>(capacity, h.samples - produced);
             if (!count) return 0;
             bool read = false;
             try {
@@ -560,6 +570,7 @@ private:
 
     std::shared_ptr<WarmMember> member;
     std::shared_ptr<const LosslessMusicCatalog> replacement;
+    iop::native_music::TrackDescription description{};
     std::array<Chunk, 2> chunks{};
     std::atomic<bool> restoring;
     std::uint64_t produced;
