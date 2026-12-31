@@ -81,6 +81,19 @@ int main() {
     preserved_prompt.erase(cut,cut+2);
     assert(preserved_prompt==prompt);
     assert(std::search(inline_prompt.bytes.begin(),inline_prompt.bytes.end(),prompt.begin()+3,prompt.begin()+8)!=inline_prompt.bytes.end());
+    // Alternate-font runs on static cards occupy columns without a glyph
+    // operation. Preserve the bytes and keep the following quote on the row.
+    const Bytes card{'A','B',' ','#','1','E','x','t','r','a','.', ' ','D','E',0};
+    auto card_tokens=prompt_tokens;
+    card_tokens[3].size=7;
+    card_tokens[3].columns=3;
+    for(unsigned i=4;i<card_tokens.size();++i)card_tokens[i].offset+=3;
+    flow::Layout card_layout;
+    assert(flow::plan(card,card_tokens,32,card_layout,flow::Wrap::readable,2)==flow::Error::none);
+    assert(card_layout.lines==2 && card_layout.offsets.size()==7);
+    assert(std::search(card_layout.bytes.begin(),card_layout.bytes.end(),card.begin()+3,card.begin()+11)!=card_layout.bytes.end());
+    card_tokens[3].operations=1;
+    assert(flow::plan(card,card_tokens,32,card_layout,flow::Wrap::readable,2)==flow::Error::input);
     prompt_tokens[3].operations=1;
     assert(flow::plan(prompt,prompt_tokens,32,inline_prompt,flow::Wrap::dialogue_prose,2)==flow::Error::input);
 
@@ -146,6 +159,11 @@ int main() {
     assert(flow::stock_plain_rows(Bytes{0x82,0xa0,'C','R',0x82,0xa2,0},2)==2);
     assert(!flow::stock_plain_rows(Bytes{0x82,0xa0,'I','M','0','1',0},2));
     assert(!flow::stock_plain_rows(Bytes{0x82,0},2));
+    const Bytes mixed_font{0x82,0xa0,'C','R','#','1','E','x','t','r','a',0x82,0xa2,0};
+    assert(!flow::stock_plain_rows(mixed_font,3));
+    const auto measure_font=[](std::size_t at){assert(at==4);return std::pair{7u,3u};};
+    assert(flow::stock_rows(mixed_font,3,measure_font)==3);
+    assert(flow::stock_rows(mixed_font,4,measure_font)==2);
     assert(flow::glyph(0,0x8142,0,16,16).glue_left);
     assert(flow::glyph(0,0xf040,U'«',16,16).glue_right);
     assert(flow::glyph(0,0xf041,U'»',16,16).glue_left);

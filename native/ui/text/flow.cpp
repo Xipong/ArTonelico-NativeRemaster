@@ -15,7 +15,7 @@ decltype(state.metrics)::iterator glyph_metric(std::uint16_t pair) {
 }
 // Same ordinary-glyph adapter for all plain measured UI runs. Preserve
 // authored CR and every pair, reserve the last complete glyph quad, and
-// leave inline images, alternate fonts and other controls to their owners.
+// measure admitted font runs without replacing their native painter.
 std::optional<std::vector<flow::Token>> plain_tokens(const Target &t,unsigned cell,
                                                     bool reserve_cell,flow::Wrap wrap) {
     std::vector<flow::Token> tokens;
@@ -23,6 +23,17 @@ std::optional<std::vector<flow::Token>> plain_tokens(const Target &t,unsigned ce
     for(std::size_t at=0;at+1<t.target.size();) {
         if(t.target[at]=='C' && t.target[at+1]=='R') {
             tokens.push_back({unsigned(at),2,0,0,0,0,false,false,true});at+=2;continue;
+        }
+        if(t.target[at]=='#' && flow::readable_wrap(wrap)) {
+            const auto run=at1_story_controls::parse_alternate_font(t.target,at);
+            const auto m=at1_story_controls::measure_alternate_font(run,100,cell);
+            if(!m || !m->advance_fixed)return {};
+            const auto size=unsigned(run.raw.size());
+            flow::Token token{unsigned(at),size,m->advance_fixed,m->advance_fixed,m->columns};
+            token.inline_object=true;
+            // A CR inserted before the terminator would become font data.
+            token.glue_right=t.target[at+size]>=128;
+            tokens.push_back(token);at+=size;continue;
         }
         if(t.target[at]<128 || at+2>=t.target.size())return {};
         const auto pair=std::uint16_t(t.target[at]*256u+t.target[at+1]);
@@ -300,11 +311,22 @@ ProfileCell profile_cell(const Cpu &c,const Target &t,unsigned o) {
 // centered text and unverified style contracts stay with their own adapters.
 std::optional<flow::Box> direct_flow_box(const Target &t,unsigned o,unsigned fixed_rows) {
     if(!state.proportional || !state.flow_offset || t.external || t.format || t.help_source ||
-       (ld8(o+4)&15) || ld16(o+26) || ld16(o+174)!=100 || ld16(o+176)!=100 ||
-       !plain_controls(t))
+       (ld8(o+4)&15) || ld16(o+26) || ld16(o+174)!=100 || ld16(o+176)!=100)
         return {};
     const unsigned d=ld16(o+22),h=ld16(o+24),gap=ld16(o+28),n=ld8(o+30);
-    const auto stock_rows=flow::stock_plain_rows(t.original,n);
+    unsigned stock_rows;
+    if(plain_controls(t))stock_rows=flow::stock_plain_rows(t.original,n);
+    else {
+        // Only full-reveal static paragraphs with an authored line break.
+        // A one-line list with a numbered suffix keeps its own title fit.
+        if(fixed_rows || skill_panel(t,o) || ld8(o+31)!=255 ||
+           std::find(t.controls.begin(),t.controls.end(),"CR")==t.controls.end())return {};
+        stock_rows=flow::stock_rows(t.original,n,[&](std::size_t at) {
+            const auto run=at1_story_controls::parse_alternate_font(t.original,at);
+            const auto m=at1_story_controls::measure_alternate_font(run,100,d);
+            return m && m->advance_fixed ? std::pair{unsigned(run.raw.size()),m->columns} : std::pair{0u,0u};
+        });
+    }
     const auto rows=fixed_rows?fixed_rows:stock_rows;
     if(d<16 || h<16 || n<2 || stock_rows<((fixed_rows || skill_panel(t,o))?1u:2u) || std::uint64_t(d)*n>640*16 ||
        std::uint64_t(h+gap)*rows>448*16)return {};

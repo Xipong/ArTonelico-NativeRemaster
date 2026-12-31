@@ -82,6 +82,20 @@ def retail():
     return data, image, read
 
 
+def test_secret_cards_bind_both_panels(authored, retail):
+    data, image, read = retail
+    # The translated list at +12 does not supply the right-hand panel.
+    for index in range(99):
+        title, _, detail, listed = read(0x6ec328 + 16 * index, '<4I')
+        for address in (title, detail, listed):
+            offset = image.offset(address, 1)
+            raw = data[offset:data.index(b'\0', offset) + 1]
+            row = authored['targets'][key(offset)]
+            assert row['source_sha256'] == hashlib.sha256(raw).hexdigest()
+            assert len(row['parts']) == len(ui.tokens(raw[:-1].decode('cp932'))) + 1
+            assert re.search('[А-Яа-яЁё]', ''.join(row['parts']))
+
+
 @pytest.fixture(scope='module')
 def skill_offsets():
     # Independent baseline, also usable for editorial tests without game data.
