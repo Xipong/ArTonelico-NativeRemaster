@@ -79,6 +79,20 @@ def model_timing(label, seconds):
     print(f'AT1_FIXTURE_TIMING {label} {seconds:.3f}s', flush=True)
 
 
+def test_attachment_uses_decoded_restore_boundary():
+    product = compilation('authored_effect')
+    plan = product.stages['authored_effect']['native_plan']
+    # A local edge into the original LD run must not add a dispatch slot or
+    # revive the retired joint-row continuation at 1546C0.
+    assert plan['ranges']['001546B4'] == {'end': '001546CC', 'retired': 'trap'}
+    assert plan['hooks']['001546B4']['result'] == 'jump:001546CC'
+    assert plan['hooks']['001546E8']['callee'] == 'ps2::hip_pose::charge_attachment_export'
+    unit = 'unit_0015.cpp'
+    entries = rb'case (\d+)u: goto L_(00154[3456][0-9A-F]{2});'
+    original = re.findall(entries, product.original[unit])
+    assert original and re.findall(entries, product.files[unit]) == original
+
+
 @pytest.fixture(scope='module')
 def original_model_fixture(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp('model-visibility')
@@ -162,7 +176,8 @@ def original_model_fixture(tmp_path_factory):
     # The source fit routine jumps to its first contributing model outside
     # the reduction's contiguous range. Both paths end at the same camera math.
     parts['original_field_camera_bounds'] += span(0x153e34, 0x153e64)
-    generated_attachment = graph_unit('unit_0015.cpp', raw['unit_0015.cpp'])
+    authored = compilation('authored_effect', raw=generated, elf=elf)
+    generated_attachment = authored.files['unit_0015.cpp'].decode('ascii')
     start = generated_attachment.index('L_001543A8:\n')
     end = generated_attachment.index('L_001546F0:\n', start)
     parts['native_attachment'] = generated_attachment[start:end]
@@ -172,7 +187,7 @@ def original_model_fixture(tmp_path_factory):
         'original_dynamic_blend': blend,
         'native_dynamic_blend': blend,
         'original_animation': (0x3394d8, 0x339810, 0x339880, 0x3398d8, 0x339a50, 0x339bc8, 0x339be8, 0x339db0),
-        'native_attachment': (0x1543a8, 0x154468, 0x1546b4),
+        'native_attachment': (0x1543a8, 0x154468, 0x154474, 0x154480, 0x15454c, 0x1546b4, 0x1546c0),
         'native_joint_face': (0x14f924, 0x14f99c),
         'native_joint_advance': (0x14fbf8, 0x14fc78),
         'original_model_camera': camera,

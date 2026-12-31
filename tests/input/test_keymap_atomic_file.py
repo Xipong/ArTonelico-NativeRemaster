@@ -10,6 +10,7 @@ def test_atomic_key_file_failures_and_conflicts(tmp_path):
 #include "keymap_file.hpp"
 #include <cassert>
 #include <csignal>
+#include <fstream>
 #include <sys/resource.h>
 int main(int argc,char **argv){
     assert(argc==2);const auto root=std::filesystem::path(argv[1]);

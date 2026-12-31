@@ -88,7 +88,7 @@ TEXTURE_LABEL_TOOLS = ('tools/build_native_labels.py',
                        'localization/ru-opening/typeface/OFL.txt')
 TEXTURE_LABEL_DEPENDENCIES = (
     'tools/aot_stage.py', 'tools/native_compilation.py', 'tools/install_rpk_assets.py', 'tools/program_image.py',
-    _NATIVE_SOURCES.PROGRAM_BANK_TOOL,
+    _NATIVE_SOURCES.PROGRAM_BANK_TOOL, _NATIVE_SOURCES.MEDIA_TOOL, _NATIVE_SOURCES.DISPATCH_TOOL,
     'tools/asset_filesystem.py', 'tools/asset_registry.py', 'tools/at1_tim2.py',
     'tools/resource_profile.py', 'tools/native_sources.py', 'config/native-resource-profile.json',
     'tools/at1_lzr.py', 'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py',
@@ -106,6 +106,7 @@ CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for siz
 EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
 EMBEDDED_GAME_DATA = {'magic': 'AT1LAY01', 'requires': ['system/memory.at1data', 'disc.at1layout']}
 EMBEDDED_ENTRY_SOURCES = (
+    'upstream/runtime/core/runtime/include/ps2/atomic_file.hpp',
     'native/port_launcher.cpp', 'native/at1_program_image.hpp', 'native/at1_battle_text.hpp', 'native/at1_player_settings.hpp',
     'native/at1_resource_selection.hpp', 'upstream/runtime/core/runtime/include/ps2/utf8.hpp', 'upstream/runtime/core/runtime/include/ps2/named_text.hpp',
     'upstream/runtime/core/runtime/include/ps2/scripted_input.hpp', _NATIVE_SOURCES.PROGRAM_BANK_READER,

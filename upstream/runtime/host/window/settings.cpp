@@ -50,40 +50,30 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
         error="Native renderer unavailable";
         return false;
     }
-    const auto set_window=[&](const host_settings::Video &v,std::string &why) {
-        return set_window_mode(g_window, {v.width, v.height, v.fullscreen},
-                               client_change || window_state_uncertain, why);
+    const auto client=[](const host_settings::Video &v) {
+        return WindowMode{v.width,v.height,v.fullscreen};
     };
-    const auto set_drawable=[&]() -> const char * {
-        if(!g_gpu_present)return nullptr;
+    const auto set_drawable=[&](std::string &why) {
+        if(!g_gpu_present)return true;
         int width=0,height=0;
         SDL_GetWindowSizeInPixels(g_window,&width,&height);
-        if(width<=0||height<=0)return "No drawable; restore window";
+        if(width<=0||height<=0){why="No drawable; restore window";return false;}
         const char *result{};
         g_graphics.invoke([&] {
             result=ps2::configure_window_video(static_cast<std::uint32_t>(width),static_cast<std::uint32_t>(height),
                 target.render_percent,std::max(0,target.present_mode),std::max(0,target.frame_latency));
         });
-        return result;
+        if(result)why=result;
+        return result==nullptr;
     };
-    const auto restore_window=[&] {
-        std::string restore_error;
-        window_state_uncertain=!set_window(before,restore_error);
-        if(window_state_uncertain)
-            std::fprintf(stderr,"[settings] WARNING: window rollback failed: %s\n",restore_error.c_str());
-    };
-    if(!set_window(target,error)) {
-        restore_window();
-        return false;
-    }
-    if(const char *why=set_drawable()) {
-        // GPU refusal is non-mutating, but SDL may already have resized. The
-        // Session also verifies the previous target and latches failed recovery.
-        error=why;
-        restore_window();
-        return false;
-    }
-    window_state_uncertain=false;
+    // GPU refusal is non-mutating. Session also verifies the original video
+    // settings and keeps recovery pending if the window could not be restored.
+    const auto result=change_window_mode(g_window,client(before),
+        {client(target),client_change || window_state_uncertain},set_drawable,error);
+    window_state_uncertain=result==DisplayResult::restore_failed;
+    if(window_state_uncertain)
+        std::fprintf(stderr,"[settings] WARNING: window rollback failed: %s\n",error.c_str());
+    if(result!=DisplayResult::committed)return false;
     host_presentation::boundary.configure(target.fps);
     g_cursor.set_scale(target.cursor);g_cursor.update(g_window);
     // Only request callback-owned changes after fallible window/GPU operations.

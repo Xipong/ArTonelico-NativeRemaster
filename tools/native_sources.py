@@ -7,8 +7,10 @@ Former duplicate paths are rejected rather than populated.
 from __future__ import annotations
 
 import argparse
+from functools import cache
 from pathlib import Path
 import sys
+from types import ModuleType
 
 
 def native(*names):
@@ -81,6 +83,8 @@ _TEXTURE_LABEL_LOCAL = native(
 # checkout must match the corresponding project paths byte for byte.
 RUNTIME_PREFIX = 'upstream/runtime/'
 PROGRAM_BANK_TOOL = RUNTIME_PREFIX + 'core/tools/tkte_banks.py'
+MEDIA_TOOL = RUNTIME_PREFIX + 'core/tools/tkte_media.py'
+DISPATCH_TOOL = RUNTIME_PREFIX + 'core/tools/tkte_dispatch.py'
 PROGRAM_BANK_READER = RUNTIME_PREFIX + 'core/runtime/include/ps2/program_banks.hpp'
 HD_RUNTIME = (
     *('runtime/src/render/gpu/' + name for name in (
@@ -90,6 +94,7 @@ HD_RUNTIME = (
         'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp',
         'pcsx2_replacement_key.hpp', 'replacement_stream.hpp',
         'replacement_name.hpp', 'replacement_worker.hpp', 'replacement_digest.hpp',
+        'texture_region.hpp', 'replacement_residency.hpp',
         'native_image_binding.hpp', 'native_image_resources.hpp')),
     'core/runtime/src/render/at1_asset_input.hpp',
     *('core/engine/vulkan/shaders/' + name for name in (
@@ -105,6 +110,7 @@ _TEXTURE_LABEL_RUNTIME = (
 )
 TEXTURE_LABEL_NATIVE_SOURCES = _TEXTURE_LABEL_LOCAL + tuple(RUNTIME_PREFIX + name for name in _TEXTURE_LABEL_RUNTIME)
 RUNTIME_MODULES = (PROGRAM_BANK_READER.removeprefix(RUNTIME_PREFIX), PROGRAM_BANK_TOOL.removeprefix(RUNTIME_PREFIX),
+                    MEDIA_TOOL.removeprefix(RUNTIME_PREFIX), DISPATCH_TOOL.removeprefix(RUNTIME_PREFIX),
                     'core/tools/tkte_optimization.py', 'core/host/pad_port.hpp',
                     'core/runtime/src/async_raster_spool.hpp', 'core/runtime/src/render/ordered_pages.hpp',
                     'core/runtime/include/ps2/text_flow.hpp', 'core/runtime/include/ps2/text_flow_ru.hpp',
@@ -114,6 +120,9 @@ RUNTIME_MODULES = (PROGRAM_BANK_READER.removeprefix(RUNTIME_PREFIX), PROGRAM_BAN
                     'core/runtime/include/ps2/video_geometry.hpp', 'core/runtime/include/ps2/window_target.hpp',
                     'core/runtime/include/ps2/scripted_input.hpp', 'core/runtime/include/ps2/capture_tiles.hpp',
                     'core/cmake/desktop.cmake', 'core/host/window/display_mode.hpp',
+                    'core/host/window/display_transaction.hpp', 'core/host/input/key_snapshot.hpp',
+                    'core/runtime/include/ps2/atomic_file.hpp', 'core/runtime/include/ps2/vif_transfer.hpp',
+                    'core/runtime/src/ee/events.hpp', 'core/runtime/src/ee/execution.inl',
                     'core/runtime/src/vif.hpp', 'core/runtime/src/ee/vif_port.inl',
                     'core/runtime/include/ps2/cop2.hpp', 'core/runtime/src/ee/vu0_micro.cpp',
                     'core/runtime/src/ee/checkpoint.inl', 'core/runtime/src/replay_input.hpp',
@@ -250,6 +259,8 @@ AUDIO_RUNTIME_ADAPTERS = (*INSTALLED_DISC_SOURCES, 'runtime/include/ps2/disc.hpp
                           'core/runtime/src/iop/sif.cpp', 'core/runtime/src/iop/sif.hpp',
                           'core/runtime/src/iop/spu2.cpp', 'core/runtime/src/iop/spu2.hpp', 'runtime/src/disc.cpp')
 ADX_SOURCES = ('core/runtime/include/ps2/audio_clock.hpp',
+               'core/runtime/include/ps2/adx_cursor.hpp', 'core/runtime/include/ps2/pcm_sample.hpp',
+               'core/runtime/include/ps2/wave_pcm.hpp',
                'core/runtime/include/ps2/audio_codec.hpp', 'core/runtime/include/ps2/audio_mix.hpp',
                *AUDIO_RUNTIME_ADAPTERS,
                'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
@@ -307,6 +318,19 @@ def source_file(root: Path, name: str) -> Path:
     if not path.is_file():
         raise ValueError('canonical native/runtime source missing or not regular: ' + str(path))
     return path
+
+
+@cache
+def engine_tool(name: str) -> ModuleType:
+    """Use exactly this SOURCE tree, independent of sys.path or cached bytecode."""
+    member = RUNTIME_PREFIX + f'core/tools/{name}.py'
+    if member not in (PROGRAM_BANK_TOOL, MEDIA_TOOL, DISPATCH_TOOL):
+        raise ValueError(f'unknown runtime tool: {name}')
+    path = source_file(Path(__file__).resolve().parents[1], member)
+    module = ModuleType(name)
+    module.__file__ = str(path)
+    exec(compile(path.read_bytes(), str(path), 'exec', dont_inherit=True), vars(module))
+    return module
 
 
 def check(root: Path, runtime: Path | None = None) -> list[str]:

@@ -12,6 +12,7 @@ import stat
 import struct
 
 from asset_filesystem import file_stamp as _stamp, portable_tree
+from native_sources import engine_tool
 
 COMPONENT_PATH = 'assets/RPK.BIN'
 PHYSICAL_PATH = 'assets/rpk'
@@ -73,41 +74,22 @@ def _receipt(files):
             'members': COUNT, 'files': files}
 
 
-def _exact(data, count):
-    if len(data) != count:
-        raise ValueError('short read while verifying original RPK bytes')
-    return data
-
-
-def _copy(read, at, size, archive_hash, logical_hash, write=None):
-    digest = hashlib.sha256()
-    end = at + size
-    while at < end:
-        n = min(CHUNK_BYTES, end - at)
-        chunk = _exact(read(at, n), n)
-        digest.update(chunk)
-        archive_hash.update(chunk)
-        if logical_hash is not None:
-            logical_hash.update(chunk)
-        if write is not None:
-            write(chunk)
-        at += n
-    return digest.hexdigest()
-
-
 def plan_original(read, elf, output=None, logical_hash=None):
     """Import only files requested by name. Authenticate the original stream during extraction."""
     rows = _elf_rows(elf)
+    media = engine_tool('tkte_media')
     digest = hashlib.sha256()
+    hashes = (digest, logical_hash)
     files = []
     end = 0
     for at, size, name in rows:
-        _copy(read, end, at - end, digest, logical_hash)
+        media.copy_range(read, end, at - end, chunk_size=CHUNK_BYTES, hashes=hashes)
         with (output(name) if output is not None else nullcontext()) as dest:
-            sha = _copy(read, at, size, digest, logical_hash, None if dest is None else dest.write)
+            sha = media.sha256_range(read, at, size, chunk_size=CHUNK_BYTES, hashes=hashes,
+                                     write=None if dest is None else dest.write)
         files.append(_file_record(name, size, sha) | {'offset': at})
         end = at + size
-    _copy(read, end, ARCHIVE_BYTES - end, digest, logical_hash)
+    media.copy_range(read, end, ARCHIVE_BYTES - end, chunk_size=CHUNK_BYTES, hashes=hashes)
     if digest.hexdigest() != ARCHIVE_SHA256:
         raise ValueError('unsupported retail RPK content')
     return _receipt(files)
@@ -117,12 +99,7 @@ def scan_original(source, elf, output=None, logical_hash=None):
     """The same plan for a seekable original RPK regular-file stream."""
     if source.seek(0, os.SEEK_END) != ARCHIVE_BYTES:
         raise ValueError('unsupported retail RPK size')
-    source.seek(0)
-    def read(at, count):
-        if source.tell() != at:
-            source.seek(at)
-        return source.read(count)
-    return plan_original(read, elf, output, logical_hash)
+    return plan_original(engine_tool('tkte_media').stream_reader(source), elf, output, logical_hash)
 
 
 class InstalledRpk:
@@ -132,22 +109,21 @@ class InstalledRpk:
         self.files = {name: size for _, size, name in self.members}
 
     def verify(self, open_member, logical_hash=None):
+        media = engine_tool('tkte_media')
         digest = hashlib.sha256()
+        hashes = (digest, logical_hash)
         files = []
         end = 0
         def padding(size):
             # Retail RPK sector tails are all zero. Feed the independent source
             # hash without storing tails or exposing container reads to the game.
-            for n in range(0, size, CHUNK_BYTES):
-                zeros = bytes(min(size - n, CHUNK_BYTES))
-                digest.update(zeros)
-                if logical_hash is not None:
-                    logical_hash.update(zeros)
+            media.copy_range(lambda _, n: bytes(n), 0, size, chunk_size=CHUNK_BYTES, hashes=hashes)
         for at, size, name in self.members:
             padding(at - end)
             end = at + size
             with open_member(name, size) as member:
-                sha = _copy(lambda _, n: member.read(n), 0, size, digest, logical_hash)
+                sha = media.sha256_range(lambda _, n: member.read(n), 0, size,
+                                         chunk_size=CHUNK_BYTES, hashes=hashes)
                 if member.read(1):
                     raise ValueError(f'installed RPK member grew: {name}')
             files.append(_file_record(name, size, sha) | {'offset': at})

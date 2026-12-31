@@ -46,14 +46,38 @@ def test_exact_retail_banks_and_recovery():
     assert hashlib.sha256(parts['system/resources.at1index']).hexdigest() == (
         '75691f7ee14a3fe1ab308648c06c85c411ecb7177fa795d5d4226e679e5151b8')
     assert image.restore(lambda name, limit: parts[name]) == elf
-    # Compare every source pointer in the authored UI to its actual bank,
-    # including shared starts and names outside the largest string pool.
+    # Resolve each source pointer through the on-disk v1 map. A substring
+    # search misses misplaced duplicate labels and cannot see the costume
+    # records kept in the memory complement between two string pools.
     import json
     targets = json.loads((ROOT / 'localization/ru-campaign/ui.targets.json').read_bytes())['targets']
-    labels = parts['localization/ja/ui.at1strings']
-    for key in targets:
+    memory = parts[image.MEMORY]
+    count, = struct.unpack_from('<I', memory, 12)
+    header = 16 + count * 12
+    assert hashlib.sha256(memory[:header]).hexdigest() == (
+        '791a1ecc7cc7ae882bea51542de7462d2065f94bb3ee9f344db79ea888b7a526')
+    strings = 'localization/ja/ui.at1strings'
+    spans = []
+    cursor = {image.MEMORY: header, strings: 0}
+    previous = 0
+    for bank, offset, length in struct.iter_unpack('<III', memory[16:header]):
+        spans.append((previous, offset, image.MEMORY, cursor[image.MEMORY]))
+        cursor[image.MEMORY] += offset - previous
+        if image.PATHS[bank] == strings:
+            spans.append((offset, offset + length, strings, cursor[strings]))
+            cursor[strings] += length
+        previous = offset + length
+    for key, target in targets.items():
         start = int(key.rsplit('/', 1)[1], 16)
-        assert elf[start:elf.index(0, start)+1] in labels, key
+        end = elf.index(0, start) + 1
+        match = [(name, base + start - lo) for lo, hi, name, base in spans if lo <= start and end <= hi]
+        assert len(match) == 1, key
+        name, at = match[0]
+        if name == image.MEMORY:
+            assert 0x8bd6a8 <= start < end <= 0x8bee70, key
+        actual = parts[name][at:at + end - start]
+        assert actual == elf[start:end], key
+        assert hashlib.sha256(actual).hexdigest() == target['source_sha256'], key
 
 
 def test_reject_alternate_partition_and_bad_lengths():

@@ -65,7 +65,7 @@ COMPONENT_READERS = (STREAM_READER, RPK_READER, PROGRAM_READER, _NATIVE_SOURCES.
 # Offline importer closure, not a list of runtime data formats.
 COMPONENT_IMPORTS = ('tools/asset_filesystem.py', 'tools/at1_iso_root.py', 'tools/native_sources.py',
                      PROGRAM_TOOL, STREAM_TOOL, RPK_TOOL)
-COMPONENT_TOOLS = (COMPONENT_BUILDER, *COMPONENT_IMPORTS, _NATIVE_SOURCES.PROGRAM_BANK_TOOL)
+COMPONENT_TOOLS = (COMPONENT_BUILDER, *COMPONENT_IMPORTS, _NATIVE_SOURCES.PROGRAM_BANK_TOOL, _NATIVE_SOURCES.MEDIA_TOOL)
 COMPONENT_MAX_LOGICAL = 16 << 30
 COMPONENT_BOOT_FILES = build_helper().EMBEDDED_GAME_DATA['requires']
 RETIRED_DISC_SUFFIXES = {'.iso', '.at1pak', '.pak'}
@@ -1394,7 +1394,7 @@ def verify_component_game_data(archive, manifest, record, data_names):
             or not all(valid_positive_binding(value) for value in producers.values())):
         fail('component game-data archive producer binding mismatch')
     canonical = manifest['provenance'].get('canonical_native_sources', {})
-    for reader in (*COMPONENT_READERS, _NATIVE_SOURCES.PROGRAM_BANK_TOOL):
+    for reader in (*COMPONENT_READERS, _NATIVE_SOURCES.PROGRAM_BANK_TOOL, _NATIVE_SOURCES.MEDIA_TOOL):
         if producers[reader]['sha256'] != canonical.get(reader):
             fail('archive canonical native source binding mismatch: ' + reader)
 

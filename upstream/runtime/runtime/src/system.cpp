@@ -224,23 +224,6 @@ struct VideoHooks {
     static void publish_cadence() { at1_game_cadence::publish(hw::graphics_status()); }
 };
 
-} // namespace
-
-bool advance_cadence_wait(Cpu &c) {
-    if(!at1_game_cadence::parked(c,kernel::current_thread()))return false;
-    // The waiting EE thread still owns its runnable slot. Advance only to
-    // the same device/slice horizon that its former active loop observed.
-    const auto at=now();
-    const auto slice=c.budget>0 ? std::min<std::int64_t>(c.budget,kMaxSlice) : kMaxSlice;
-    g_base=std::max(at,std::min(g_events.next(),at+std::uint64_t(slice)));
-    g_given=0;
-    c.budget=0;
-    return true;
-}
-
-namespace {
-
-
 // This format belongs to a live, already admitted widescreen RU session.
 // It is deliberately *not* a boot/replay PS2STATE file, even at the same
 // machine version: a raw image alone cannot recover native text ownership.
@@ -635,8 +618,9 @@ struct MachineHooks {
         restart_installed_machine();
         return true;
     }
-    static bool parked(Cpu &c) {
-        return c.pc == at1_game_cadence::wait_resume && (g_state_request || advance_cadence_wait(c));
+    static bool parked(const Cpu &c, bool state_requested) {
+        return c.pc == at1_game_cadence::wait_resume &&
+               (state_requested || at1_game_cadence::parked(c, kernel::current_thread()));
     }
     static void before_dispatch(Cpu &c) {
         if (at1_effect_graph_cut::pending())
