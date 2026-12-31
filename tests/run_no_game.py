@@ -99,7 +99,10 @@ if sys.platform.startswith("linux"):
                 # Needs SDL2 development files, supplied by the source-only job.
                 "tests/rendering/presentation/test_simulation_clock.py",
                 # Inject partial writes and late edits at the POSIX fsync boundary.
-                "tests/ui/test_player_settings_atomic_io.py")
+                "tests/ui/test_player_settings_atomic_io.py",
+                # Exercise POSIX directory handles with synthetic disc images.
+                "tests/resources/test_component_data_import.py",
+                "tests/resources/test_component_data_package.py")
 
 GROUPS = {"core": CORE, "runtime": RUNTIME, "vulkan": VULKAN}
 
