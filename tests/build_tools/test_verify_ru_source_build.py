@@ -110,7 +110,8 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         elf.write_bytes(b'invented source-chain identity, not a retail executable')
         (raw / 'unit_0000.cpp').write_text('// invented input\n')
         build = runner.module(PATH.with_name('build_windows.py'), '_source_chain_build_' + name)
-        stages = build.load_tool(PATH.with_name('aot_stage.py')).NATIVE_STAGES
+        stages_api = build.load_tool(PATH.with_name('aot_stage.py'))
+        stages = stages_api.NATIVE_STAGES
         native_plan = build.load_tool(PATH.with_name('native_plan.py'))
         self.planned_modes = stages
         transform_modes = tuple(mode for mode in stages if mode not in native_plan.GENERATED_STAGES)
@@ -125,6 +126,10 @@ with pathlib.Path('observed.jsonl').open('a') as out:
                     '\nELF_SIZE = ' + str(elf.stat().st_size) + '\n')
         for dependency in PATH.parent.glob('*.py'):
             (source / 'tools' / dependency.name).write_bytes(dependency.read_bytes())
+        for dependency in stages_api.AOT_TOOL_ROOTS:
+            if not dependency.startswith('tools/'):
+                (source / dependency).parent.mkdir(parents=True, exist_ok=True)
+                (source / dependency).write_bytes((PATH.parents[1] / dependency).read_bytes())
         (source / 'tools/aot_stage.py').write_text(compiler)
         (raw / 'units.hpp').write_text('// invented declarations\n')
         translator, entries = root / 'translator', root / 'entries.txt'
