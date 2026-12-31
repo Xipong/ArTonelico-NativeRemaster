@@ -4,9 +4,9 @@ AT1TEXT1	7a79bf62c92ad0671e7d0be70da471f2635e815420635f55d8c00a49b0c32c0a
 # Для дополнительного переноса в реплике введите \n, для обратной косой черты — \\.
 # Управляющие команды и имеющиеся переносы сохраняются из opening.at1ru.
 # Удаление строки возвращает исходный перевод этой части. Изменения видны после перезапуска.
-Event/57.evd:dialogue/0	0	Я немного… устала, кажется.
-Event/57.evd:dialogue/1	0	Когда запас MP упадёт до 0, я не смогу петь дальше, так что следи за оставшимися MP.
-Event/57.evd:dialogue/2	0	Иначе песенная магия сработает самопроизвольно…
+Event/57.evd:dialogue/0	0	Я, кажется… немного устала.
+Event/57.evd:dialogue/1	0	Следи за моими MP, ладно? Если они упадут до 0, я больше не смогу петь.
+Event/57.evd:dialogue/2	0	А то песенная магия выйдет из-под контроля…
 Event/57.evd:dialogue/3	0	Пока MP не закончились, нажми кнопку
 Event/57.evd:dialogue/3	1	, а затем
 Event/57.evd:dialogue/3	2	выбери “Исполнить песню” или “Сменить песню”.
@@ -23,13 +23,13 @@ Event/42.evd:dialogue/4	0	Лайнер. Спасибо тебе за сегод�
 Event/42.evd:dialogue/5	0	Ты чего это вдруг?..
 Event/42.evd:dialogue/6	0	Да так. Вспомнил, что толком тебя не поблагодарил.
 Event/42.evd:dialogue/7	0	У тебя ведь тоже какая-то цель есть? Расскажешь, если это не слишком личное?
-Event/42.evd:dialogue/8	0	Если я чем-то могу помочь, помогу.
+Event/42.evd:dialogue/8	0	Если не против, я помогу.
 Event/42.evd:dialogue/9	0	……Да ничего тут личного нет… Я пришёл из верхнего мира.
 Event/42.evd:dialogue/10	0	Из верхнего мира? Из Платины? Значит, ты из Апостолов Элемии…
 Event/42.evd:dialogue/11	0	Д-да. Точнее, я один из тех, кого называют рыцарями Элемии.
 Event/42.evd:dialogue/12	0	Рыцарь Элемии?! Да вы же мастера боя.
-Event/42.evd:dialogue/13	0	…А ты хорошо осведомлён.
-Event/42.evd:dialogue/14	0	Ну… я же искатель приключений.
+Event/42.evd:dialogue/13	0	…А ты откуда столько знаешь?
+Event/42.evd:dialogue/14	0	Н-ну… Я же искатель приключений.
 Event/42.evd:dialogue/15	0	…Ладно, неважно.
 Event/42.evd:dialogue/16	0	Кое-что случилось, и теперь мне нужно найти драгоценный камень, который называют гимн-кристаллом.
 Event/42.evd:dialogue/17	0	Это тот самый “бесценный самоцвет”? …Ну и задачка тебе досталась.
@@ -38,9 +38,9 @@ Event/42.evd:dialogue/19	0	…Точно, у меня же кулон есть.
 Event/42.evd:dialogue/20	0	Ничего себе! …Никогда такого кулона не видел…
 Event/42.evd:dialogue/21	0	Ничего похожего по форме не встречал?
 Event/42.evd:dialogue/22	0	Нет, ничего на ум не приходит.
-Event/42.evd:dialogue/23	0	Слушай… Я помогу тебе искать этот кристалл. Надо же отплатить за еду и ночлег.
+Event/42.evd:dialogue/23	0	Слушай… Давай я тебе с поисками кристалла помогу. Я ж тебе за еду и ночлег должен.
 Event/42.evd:dialogue/24	0	Правда?! Вот спасибо.
-Event/42.evd:dialogue/25	0	Тогда давай сегодня пораньше спать. Завтра доберёмся до Немо и первым делом начнём собирать сведения.
+Event/42.evd:dialogue/25	0	Ну, раз так, давай пораньше ляжем. Завтра придём в Немо и первым делом поспрашиваем про кристалл.
 Event/42.evd:dialogue/26	0	С такой-то редкостью хлопот точно не оберёшься.
 Event/42.evd:dialogue/27	0	Гимн-кристалл… Давно я этого слова не слышал.
 Event/42.evd:dialogue/28	0	Сколько воспоминаний…
@@ -305,7 +305,7 @@ Event/15.evd:dialogue/0	0	Чего нам на улице стоять? Пойд
 Event/15.evd:dialogue/1	0	Слушай…
 Event/15.evd:dialogue/1	1	Почему ты мне
 Event/15.evd:dialogue/1	2	так помогаешь?
-Event/15.evd:dialogue/2	0	Мы ведь даже по имени друг друга не знаем…
+Event/15.evd:dialogue/2	0	Я ведь даже не знаю, как тебя зовут…
 Event/15.evd:dialogue/3	0	Ах да,
 Event/15.evd:dialogue/3	1	и правда.
 Event/15.evd:dialogue/3	2	Меня зовут Джек.
@@ -427,16 +427,16 @@ Event/14.evd:dialogue/14	0	Но в последнее время
 Event/14.evd:dialogue/14	1	у деревни туго с деньгами…
 Event/14.evd:dialogue/15	0	Платить Тэнпе сколько положено
 Event/14.evd:dialogue/15	1	мы не можем, и жители живут в страхе перед чудовищами.
-Event/14.evd:dialogue/16	0	И поэтому… вы решили
-Event/14.evd:dialogue/16	1	продать чужое имущество
-Event/14.evd:dialogue/16	2	и заработать на этом?
+Event/14.evd:dialogue/16	0	Так вы, значит…
+Event/14.evd:dialogue/16	1	чужой корабль сбыть решили,
+Event/14.evd:dialogue/16	2	чтоб деньжат раздобыть?
 Event/14.evd:dialogue/17	0	…А ты…
 Event/14.evd:dialogue/18	0	Кто здесь?!
 Event/14.evd:dialogue/19	0	Простой странник.
 Event/14.evd:dialogue/19	1	Услышал, что вы тут творите,
 Event/14.evd:dialogue/19	2	и не смог промолчать.
-Event/14.evd:dialogue/20	0	Дед, у тебя ведь тоже нет
-Event/14.evd:dialogue/20	1	доказательств, что корабль твой.
+Event/14.evd:dialogue/20	0	Дед, а ты-то сам докажешь,
+Event/14.evd:dialogue/20	1	что корабль твой?
 Event/14.evd:dialogue/21	0	Это земля деревни.
 Event/14.evd:dialogue/21	1	Если владельца установить нельзя, имущество принадлежит деревне!
 Event/14.evd:dialogue/22	0	Ну пожалуйста! Поверьте мне!
@@ -462,8 +462,8 @@ Event/14.evd:dialogue/33	1	Как покончишь с «синими звер�
 Event/14.evd:dialogue/33	2	приходи снова.
 Event/14.evd:dialogue/34	0	“Синие звери” водятся в лесу Челло. Надеюсь на тебя.
 Event/14.evd:dialogue/35	0	Слушай…
-Event/14.evd:dialogue/35	1	Стоило ли так поспешно
-Event/14.evd:dialogue/35	2	соглашаться?
+Event/14.evd:dialogue/35	1	Может, зря ты так с ходу
+Event/14.evd:dialogue/35	2	согласился?
 Event/14.evd:dialogue/36	0	Ничего не поделаешь. Этот корабль для меня слишком важен.
 Event/14.evd:dialogue/37	0	Кстати,
 Event/14.evd:dialogue/37	1	ты кто…
@@ -478,12 +478,12 @@ Event/14.evd:dialogue/41	0	Взаимно.
 Event/14.evd:dialogue/42	0	Что это за компания,
 Event/14.evd:dialogue/42	1	эта «Тэнпа»?
 Event/14.evd:dialogue/42	2	Что-то не даёт мне покоя…
-Event/14.evd:dialogue/43	0	Нечистая на руку компания: изводит рейватейль работой и дерёт с людей кучу денег за охрану.
+Event/14.evd:dialogue/43	0	Те ещё жулики. Из рейватейль все соки выжимают, а с людей за охрану три шкуры дерут.
 Event/14.evd:dialogue/44	0	А вообще, это огромная компания,
 Event/14.evd:dialogue/44	1	которая занимается всем подряд:
 Event/14.evd:dialogue/44	2	от промышленности до армии…
-Event/14.evd:dialogue/45	0	Особенно в последнее время жестокое обращение Тэнпы с рейватейль
-Event/14.evd:dialogue/45	1	у всех на слуху.
+Event/14.evd:dialogue/45	0	А в последнее время все только и говорят о том,
+Event/14.evd:dialogue/45	1	как жестоко в Тэнпе обращаются с рейватейль.
 Event/14.evd:dialogue/46	0	…Вот как…
 Event/14.evd:dialogue/46	1	Так плохо обращаться
 Event/14.evd:dialogue/46	2	с рейватейль…
@@ -494,9 +494,9 @@ Event/14.evd:dialogue/48	0	…!!
 Event/14.evd:dialogue/49	0	Слушай, Джек…
 Event/14.evd:dialogue/49	1	Откуда ты знаешь, что я из Платины?
 Event/14.evd:dialogue/50	0	…А?
-Event/14.evd:dialogue/51	0	А, ну… так ведь!
-Event/14.evd:dialogue/51	1	Ты даже о Тэнпе
-Event/14.evd:dialogue/51	2	ничего не знаешь!
+Event/14.evd:dialogue/51	0	А, да нет… Ну ты же…
+Event/14.evd:dialogue/51	1	Ты вон даже про Тэнпу
+Event/14.evd:dialogue/51	2	первый раз слышишь!
 Event/14.evd:dialogue/52	0	И глянь, корабль!
 Event/14.evd:dialogue/52	1	Таких в наших краях
 Event/14.evd:dialogue/52	2	сроду не видали! Ха-ха-ха!
@@ -635,8 +635,8 @@ Event/53.evd:choice/0/1	0	Нет
 Event/7.evd:choice/0/0	0	Да
 Event/7.evd:choice/0/1	0	Нет
 Event/58.evd:dialogue/0	0	Да… мне уже немного тяжело…
-Event/58.evd:dialogue/1	0	Если запас MP упадёт до 0, я и правда больше не смогу петь…
-Event/58.evd:dialogue/2	0	Иначе песенная магия сработает самопроизвольно…
+Event/58.evd:dialogue/1	0	Когда MP упадут до 0, я уже точно не смогу петь…
+Event/58.evd:dialogue/2	0	И тогда песенная магия выйдет из-под контроля…
 Event/58.evd:dialogue/3	0	Пока MP не закончились, нажми кнопку
 Event/58.evd:dialogue/3	1	, а затем
 Event/58.evd:dialogue/3	2	выбери “Исполнить песню” или “Сменить песню”.
@@ -1087,13 +1087,13 @@ Event/29.evd:dialogue/4	0	Джек, спасибо тебе.
 Event/29.evd:dialogue/5	0	Т-ты чего это вдруг?..
 Event/29.evd:dialogue/6	0	Благодаря тебе я наконец вижу, как двигаться дальше.
 Event/29.evd:dialogue/7	0	Да ничего я особо и не сделал.
-Event/29.evd:dialogue/8	0	Может быть… Но одному мне всё равно было бы не по себе. И в этом ты меня тоже выручил.
+Event/29.evd:dialogue/8	0	Может, и так… Только мне одному было бы не по себе. Ты уже тем меня выручил, что пошёл со мной.
 Event/29.evd:dialogue/9	0	Кстати, а ты куда
 Event/29.evd:dialogue/9	1	так торопишься?
 Event/29.evd:dialogue/10	0	…
 Event/29.evd:dialogue/10	1	А, да…
-Event/29.evd:dialogue/11	0	Если не хочешь рассказывать,
-Event/29.evd:dialogue/11	1	можешь и не рассказывать.
+Event/29.evd:dialogue/11	0	Не хочешь говорить,
+Event/29.evd:dialogue/11	1	я не настаиваю.
 Event/29.evd:dialogue/12	0	Нет…
 Event/29.evd:dialogue/12	1	Просто…
 Event/29.evd:dialogue/13	0	Что?..
@@ -1125,8 +1125,8 @@ Event/29.evd:dialogue/26	1	Интересно, в Немо найдётся
 Event/29.evd:dialogue/26	2	инженер, который его починит?..
 Event/29.evd:dialogue/27	0	Может, и найдётся…
 Event/29.evd:dialogue/27	1	Но я таких не знаю.
-Event/29.evd:dialogue/28	0	В таких технологиях Тэнпа, конечно, впереди всех. Но к Тэнпе
-Event/29.evd:dialogue/28	1	ни за что не обращайся.
+Event/29.evd:dialogue/28	0	В этом деле Тэнпе равных нет. Только к ним
+Event/29.evd:dialogue/28	1	даже не вздумай соваться.
 Event/29.evd:dialogue/29	0	…Д-да…
 Event/29.evd:dialogue/30	0	…
 Event/29.evd:dialogue/31	0	Слушай, а тогда
@@ -1134,15 +1134,15 @@ Event/29.evd:dialogue/31	1	можно по Башне наверх поднят�
 Event/29.evd:dialogue/32	0	По Башне подняться?!
 Event/29.evd:dialogue/33	0	…Всё-таки не получится, да?..
 Event/29.evd:dialogue/34	0	Нет, ну… Вообще-то можно.
-Event/29.evd:dialogue/35	0	В Башне есть ведущая до самого верха
-Event/29.evd:dialogue/35	1	лестница.
+Event/29.evd:dialogue/35	0	Внутри Башни есть лестница.
+Event/29.evd:dialogue/35	1	Идёт до самой вершины.
 Event/29.evd:dialogue/36	0	Но так просто
 Event/29.evd:dialogue/36	1	до конца не поднимешься.
 Event/29.evd:dialogue/36	2	На пути есть преграда.
 Event/29.evd:dialogue/37	0	Что за преграда?..
-Event/29.evd:dialogue/38	0	Город народа теру.
-Event/29.evd:dialogue/38	1	На полпути к вершине Башни живёт народ
-Event/29.evd:dialogue/38	2	теру.
+Event/29.evd:dialogue/38	0	Город теру.
+Event/29.evd:dialogue/38	1	Есть такой народ. Живут они
+Event/29.evd:dialogue/38	2	на полпути к вершине Башни.
 Event/29.evd:dialogue/39	0	Они людей не любят.
 Event/29.evd:dialogue/39	1	Выстроили огромные ворота и людей
 Event/29.evd:dialogue/39	2	наверх не пропускают.
@@ -1152,9 +1152,9 @@ Event/29.evd:dialogue/41	0	…
 Event/29.evd:dialogue/42	0	Но прежде чем об этом думать…
 Event/29.evd:dialogue/42	1	Надо сначала “Парджу”
 Event/29.evd:dialogue/42	2	найти…
-Event/29.evd:dialogue/43	0	Прости, но с этим
-Event/29.evd:dialogue/43	1	я тебе не помогу.
-Event/29.evd:dialogue/43	2	Придётся искать сведения в Немо.
+Event/29.evd:dialogue/43	0	Прости, тут я тебе
+Event/29.evd:dialogue/43	1	ничем не помогу.
+Event/29.evd:dialogue/43	2	Придётся в Немо поспрашивать.
 Event/29.evd:dialogue/44	0	Понятно…
 Event/29.evd:dialogue/45	0	Ладно, ночь уже на дворе.
 Event/29.evd:dialogue/45	1	Пора спать.
@@ -1166,9 +1166,9 @@ Event/29.evd:dialogue/49	0	…Нет, ничего.
 Event/29.evd:dialogue/50	0	…?
 Event/29.evd:dialogue/51	0	Лайнер Барсерт, значит… Чего только в жизни не бывает.
 Event/29.evd:dialogue/52	0	…
-Event/29.evd:dialogue/53	0	…Может, он что-то
-Event/29.evd:dialogue/53	1	и знает.
-Event/29.evd:dialogue/53	2	Попробую ненавязчиво расспросить.
+Event/29.evd:dialogue/53	0	…Может, он
+Event/29.evd:dialogue/53	1	что-нибудь да знает.
+Event/29.evd:dialogue/53	2	Спрошу как бы между прочим.
 Event/29.evd:dialogue/54	0	…Жди меня, Миша.
 Event/29.evd:dialogue/55	0	Отец!
 Event/29.evd:dialogue/55	1	Почему Аятанэ прошёл,
@@ -1284,16 +1284,16 @@ Event/50.evd:dialogue/21	0	А что мне оставалось? Сам вид�
 Event/50.evd:dialogue/22	0	…Ну и ну.
 Event/50.evd:dialogue/22	1	Теперь, что бы ни случилось,
 Event/50.evd:dialogue/22	2	я ни при чём… Ясно?
-Event/50.evd:dialogue/23	0	Благодаря тебе мы всё-таки
-Event/50.evd:dialogue/23	1	победили. Спасибо.
-Event/50.evd:dialogue/24	0	Я ведь ничего не сделала…
-Event/50.evd:dialogue/24	1	Скорее, я тебе только
-Event/50.evd:dialogue/24	2	мешала, наверное…
-Event/50.evd:dialogue/25	0	Ничего подобного.
-Event/50.evd:dialogue/25	1	Именно благодаря тебе
-Event/50.evd:dialogue/25	2	мы его и одолели.
-Event/50.evd:dialogue/26	0	Обычно мне бы с ним
-Event/50.evd:dialogue/26	1	пришлось повозиться.
+Event/50.evd:dialogue/23	0	Мы бы без тебя
+Event/50.evd:dialogue/23	1	не справились. Спасибо!
+Event/50.evd:dialogue/24	0	Да я же ничего не сделала…
+Event/50.evd:dialogue/24	1	Я тебе, наверное,
+Event/50.evd:dialogue/24	2	только мешала…
+Event/50.evd:dialogue/25	0	Что ты!
+Event/50.evd:dialogue/25	1	Мы потому его и одолели,
+Event/50.evd:dialogue/25	2	что ты была рядом.
+Event/50.evd:dialogue/26	0	Без тебя я бы с ним, пожалуй,
+Event/50.evd:dialogue/26	1	ещё долго возился.
 Event/50.evd:dialogue/26	2	Так что это твоя заслуга.
 Event/50.evd:dialogue/27	0	………
 Event/50.evd:dialogue/28	0	Благодарю вас. Вы уберегли город от опасности.
@@ -1339,10 +1339,10 @@ Event/50.evd:dialogue/54	0	Всё уже готово?
 Event/50.evd:dialogue/55	0	Да… Думаю, уже можно исполнить в любой момент.
 Event/50.evd:dialogue/56	0	Чтобы применить песенную магию, нажми кнопку
 Event/50.evd:dialogue/56	1	 и выбери “Исполнить песню”.
-Event/50.evd:dialogue/57	0	Я немного… устала, кажется.
-Event/50.evd:dialogue/58	0	Когда запас MP упадёт до 0, песня сработает самопроизвольно, так что следи за оставшимися MP.
+Event/50.evd:dialogue/57	0	Я, кажется… немного устала.
+Event/50.evd:dialogue/58	0	Следи за моими MP, ладно? Если они упадут до нуля, магия сработает сама!
 Event/50.evd:dialogue/59	0	Кажется… я уже на пределе.
-Event/50.evd:dialogue/60	0	Когда запас MP упадёт до 0, песня сработает самопроизвольно, так что следи за оставшимися MP.
+Event/50.evd:dialogue/60	0	Следи за моими MP, ладно? Если они упадут до нуля, магия сработает сама!
 Event/50.evd:dialogue/61	0	Больше… не могу…
 Event/50.evd:dialogue/62	0	В справку добавлены разделы “Гармония”,
 Event/50.evd:dialogue/62	1	“Песенная магия в бою”
@@ -1971,18 +1971,18 @@ Event/30.evd:dialogue/12	0	Эй, ты столько съел…
 Event/30.evd:dialogue/12	1	Тебе плохо не станет?
 Event/30.evd:dialogue/13	0	Всё нормально. Я же три дня ничего не ел и не пил!
 Event/30.evd:dialogue/14	0	А ты, я смотрю, хороший человек.
-Event/30.evd:dialogue/15	0	Совсем незнакомого мужика взял да накормил за свой счёт.
+Event/30.evd:dialogue/15	0	Знать меня не знаешь, а взял да обедом угостил.
 Event/30.evd:dialogue/16	0	Быть не может!
 Event/30.evd:dialogue/17	0	Дедушка! Сегодня он у нас
 Event/30.evd:dialogue/17	1	гость…
-Event/30.evd:dialogue/18	0	Хотя, конечно, обычно незнакомых людей сразу на пять порций не угощают…
+Event/30.evd:dialogue/18	0	Хотя, по правде говоря, мало кто угостит незнакомца сразу пятью порциями…
 Event/30.evd:dialogue/19	0	Ха-ха-ха! Вот именно!
 Event/30.evd:dialogue/20	0	Нет, я серьёзно: в наше время таких людей, как ты, днём с огнём не сыщешь.
 Event/30.evd:dialogue/21	0	Я Джек. А ты?
 Event/30.evd:dialogue/22	0	Я Лайнер.
 Event/30.evd:dialogue/23	0	Кстати, почему ты там лежал?
-Event/30.evd:dialogue/24	0	Купил тут одну дорогую вещь. Денег не осталось.
-Event/30.evd:dialogue/25	0	Думал, в лесу найдётся что-нибудь съедобное… Да свалился раньше, чем успел найти.
+Event/30.evd:dialogue/24	0	Да я тут на одну покупку здорово потратился. Вот и остался без гроша.
+Event/30.evd:dialogue/25	0	Думал, в лесу найду чем поживиться… А сам возьми да и свались.
 Event/30.evd:dialogue/26	0	Ну, зато у меня наконец-то
 Event/30.evd:dialogue/26	1	появилась зацепка…
 Event/30.evd:dialogue/27	0	М? Что такое?

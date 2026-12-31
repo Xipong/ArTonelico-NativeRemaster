@@ -15,6 +15,14 @@
 
 Установите собранные пакеты в слоты `text` и `ui_text` выбранного [манифеста ресурсов](../player/native-resource-selection.md). Для проверки используйте отдельную установку или явно выбранный пакет. Непереведённые записи остаются оригинальными.
 
+### Где искать сюжетный контекст
+
+В локальной рабочей папке материалы лежат в `builds/ArTonelicoNative/private/localization/` относительно `agent-work-main`, вне Git и PLAYER. Для сборки они не требуются.
+
+- `ru-campaign/context/campaign-graph.json` — карта кампании. Найдите ID реплики в `evidence`, затем проверьте узел сцены, развилку (`variants`), знания (`knowledge`) и отношения (`relations`). Граф выборочный. Подробности и перекрёстные ссылки для Event/61–975 — в соседних `event-*.md`.
+- `ru-opening/context/` — пролог, Event/0–60. Начните с `event-register.md`. Порядок событий и альтернативные редакции описаны в `temporal-graph.md`, действующие лица и связи — в `entity-graph.md` и `relationship-graph.md`. Рядом лежат одноимённые JSON, `character-voices.md` и `scope-and-epistemic-state.md`.
+- Сверяйте ссылки с японским `retail-catalog.json` по ID и хешу. Например, шутка о цвете мороженого в `Event/872.evd:dialogue/26` возвращается в `Event/877.evd:dialogue/26` уже в устах Лайнера. Ещё одна отсылка находится в UI по `SLPS_256.04:ui/cstr/008d50f0`. Это перекличка, а не доказательство порядка запуска сцен.
+
 ## Идентичность перевода
 
 - **EVD scenario workbook:** `tools/translation_workbook.py`. Only B (Russian) and C (notes) on «Перевод» are editable. IDs include a record plus `#text/<segment-index>`; indices include opaque segments. Import requires the exact `retail-catalog.json`, checks fixed cells/sheets and invokes `compile_overlay`. Do not add UI/graph sheets or edit the fixed instruction sheet. Continue the populated workbook rather than exporting blank over accepted translations.
