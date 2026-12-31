@@ -5,7 +5,7 @@ import shlex
 import subprocess
 from tempfile import TemporaryDirectory
 
-from items_list_sources import original_list_bodies, part, wrap
+from items_list_sources import bind_selector_operand, original_list_bodies, part, wrap
 
 from native_fixture_build import build_fixture, compile_objects, core_includes, SANITIZERS
 from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
@@ -104,12 +104,9 @@ auto &transport=desktop_input::pointer_bridge();
 
 
 def bind_selector_cancel(source):
-    operand = 'ld32((c.r[15].w[0] - 5584u))'
-    read = f'    set32(c.r[15], {operand});\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
-    assert source.count(read) == 1, 'Expected one cancel read before the selector mask'
     bound = ('ps2::at1_desktop_pointer::session().selector_pressed('
              'c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30),true)')
-    return source.replace(read, read.replace(operand, bound))
+    return bind_selector_operand(source, bound, cancel=True)
 
 
 def desktop_list_bodies(elf, raw, *, cancel=False):

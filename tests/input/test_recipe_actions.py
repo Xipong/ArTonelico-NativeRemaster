@@ -24,7 +24,7 @@ def test_recipe_actions(tmp_path, raw_aot):
     bodies=replace_once(bodies,'L_003132E8:\n','L_003132E8:\n'+common+'before_mapping,ram());\n')
     a,b=bodies.index('void input_native(Cpu &c,'),bodies.index('void accept_native(Cpu &c,')
     selector=original.part((raw_aot/'unit_0007.cpp').read_text(),0x11e830,0x11efbc)
-    selector=original.confirm_operand(selector,'ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))')
+    selector=original.bind_selector_operand(selector,'ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))')
     selector=bind_selector_cancel(selector)
     bodies=bodies[:a]+original.wrap('input_native',selector)+bodies[b:]
     # These raw units were fully hashed by the reused source fixture above.

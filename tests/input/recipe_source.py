@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import struct
 
-from items_list_sources import list_render_bodies, part, wrap
+from items_list_sources import bind_selector_operand, list_render_bodies, part, wrap
 
 PROJECT = Path(__file__).resolve().parents[2]
 SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
@@ -143,14 +143,6 @@ def dynamic(body, targets):
         raise AssertionError('expected one original bounded indirect dispatch')
     return result
 
-def confirm_operand(body, expression):
-    original = ('    c.r[15].sd[0] = static_cast<std::int32_t>(0x00AE0000u);\n'
-                '    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n'
-                '    c.r[15].d[0] = c.r[15].d[0] & 8192ull;\n')
-    assert body.count(original) == 1
-    return body.replace(original, original.replace('ld32((c.r[15].w[0] - 5584u))', expression))
-
-
 def retail_recipe_bodies(generated: Path, elf: Path) -> str:
     data = elf.read_bytes()
     assert hashlib.sha256(data).hexdigest() == SHA
@@ -161,7 +153,7 @@ def retail_recipe_bodies(generated: Path, elf: Path) -> str:
     a,cr,other=src['0007'],src['0084'],src['0086']
     assert struct.unpack_from('<I',data,0x970000-32496+25*4-0xff000)[0] == 0x117d6c
     assert struct.unpack_from('<8I',data,0xa60000-1596-0xff000) == (0x31377c,0x31377c,0x313710,0x313710,0x31377c,0x31377c,0x31377c,0x3136b0)
-    confirm=confirm_operand(part(a,0x11e830,0x11e934)+part(a,0x11efac,0x11efbc),'fixture_operand')
+    confirm=bind_selector_operand(part(a,0x11e830,0x11e934)+part(a,0x11efac,0x11efbc),'fixture_operand')
     ingredient=dynamic(part(cr,0x31357c,0x3138b8),[0x31377c,0x313710,0x3136b0])
     header=(PROJECT / 'tests/items_source_endpoints.hpp').read_text() + r'''
 void unit_0022(Cpu &c,unsigned e,unsigned d) {if(e==91) recipe_native(c,0,d);else if(e==340) count_native(c,0,d);else throw std::runtime_error("ingredient endpoint");}
