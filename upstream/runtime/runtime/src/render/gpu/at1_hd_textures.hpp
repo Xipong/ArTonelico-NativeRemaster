@@ -15,6 +15,8 @@
 #include "at1_resource_identity.hpp"
 #include "at1_image_data.hpp"
 #include "replacement_name.hpp"
+#include "replacement_residency.hpp"
+#include "texture_region.hpp"
 
 namespace ps2::renderer::gpu::hw::native_image { struct ImagePixels; struct Texture; }
 
@@ -67,10 +69,7 @@ using image::BlockPayload;
 struct Image : image::Data {
     OverrideSource source; // assigned by lookup, unknown for a bare parse_dds
 };
-struct TextureRect {
-    std::uint32_t x = 0, y = 0, width = 0, height = 0;
-    bool operator==(const TextureRect &) const = default;
-};
+using ps2::renderer::gpu::hw::native_image::TextureRect;
 // Immutable, owned material for native UI composition. Pixels are 0xAABBGGRR,
 // with raw GS alpha: 0x80 is unity and values above it remain representable.
 // TEXA/AEM and the selected palette have been applied exactly as by gs.wgsl;
@@ -348,7 +347,8 @@ private:
     static std::shared_ptr<Payload> matching_payload(const PayloadIndex &, const BlockPayload &, std::uint64_t digest);
     static std::shared_ptr<Payload> create_payload(PayloadIndex &, const BlockPayload &, std::uint64_t digest);
     static void attach_payload(Cached &, std::shared_ptr<Payload>, std::shared_ptr<Image>);
-    bool can_fit(std::size_t bytes, std::uint64_t used_through = ~std::uint64_t{}) const;
+    std::optional<ps2::renderer::gpu::replacement::EvictionPlan> eviction_plan(
+        std::size_t bytes, std::uint64_t used_through = ~std::uint64_t{}) const;
     bool finish_intake(Cached &, const OverrideSource &, Intake);
 };
 } // namespace at1::hd

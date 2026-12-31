@@ -37,15 +37,25 @@ def check(command, root, track, deep, code):
     return json.loads(result.stdout)
 
 
-def write_wav(filename, bits, frames=20033):
+def write_wav(filename, bits, frames=20033, rate=48000):
     samples = bytearray()
     for i in range(frames):
         for slope in (7919, 10427):
             sample = (i*slope) % (1 << bits) - (1 << (bits - 1))
             samples.extend(sample.to_bytes(bits//8, "little", signed=True))
     with wave.open(str(filename), "wb") as output:
-        output.setparams((2, bits//8, 48000, 0, "NONE", "not compressed"))
+        output.setparams((2, bits//8, rate, 0, "NONE", "not compressed"))
         output.writeframes(samples)
+
+
+def test_pack_requires_48khz_even_for_valid_stereo_pcm(check_command, tmp_path):
+    track = '0 17 "rate.wav" - - - -'
+    write_wav(tmp_path / "rate.wav", 24, frames=64, rate=44100)
+    rejected = check(check_command, tmp_path, track, False, 2)
+    assert not rejected["valid"] and not rejected["tracks"]
+    write_wav(tmp_path / "rate.wav", 24, frames=64, rate=48000)
+    accepted = check(check_command, tmp_path, track, True, 0)
+    assert accepted["tracks"][0]["verified_prefix_frames"] == 64
 
 
 @pytest.mark.parametrize("bits", [16, 24])

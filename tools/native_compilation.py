@@ -40,6 +40,16 @@ def read_translation(raw, elf):
     return raw, original, provenance, raw_proof
 
 
+def validate_boot(files, elf, expected_sha):
+    from aot_stage import plain_path
+    from native_sources import engine_tool
+    verifier = engine_tool('tkte_dispatch')
+    image = verifier.describe(plain_path(elf).read_bytes())
+    if image['sha256'] != expected_sha:
+        raise ValueError('ELF changed during native compilation')
+    verifier.check_dispatch(files, files.__getitem__, image)
+
+
 def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, run=None,
                            through=None, project=None, cache=None):
     """Compile an admitted raw inventory; transforms cannot publish intermediate products."""
@@ -82,9 +92,11 @@ def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, 
             compilation.stages[mode] = stage
         if not matches_inputs(raw, {**original, RAW_RECEIPT: raw_proof}):
             raise ValueError('generated input changed during translation')
+        validate_compilation_record(compilation.record, complete=through is None)
+        # Check the final bytes, including cached transformations, before publication.
+        validate_boot(compilation.files, elf, provenance['inputs']['elf'])
         if source_inventory(project) != compilation.sources:
             raise ValueError('native compilation source changed during translation')
-        validate_compilation_record(compilation.record, complete=through is None)
         if cache is not None:
             cache.verify()
         return compilation

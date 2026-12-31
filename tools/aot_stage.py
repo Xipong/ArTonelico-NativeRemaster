@@ -159,6 +159,7 @@ AOT_TOOL_ROOTS = (
     'tools/build_native_resources.py', 'tools/at1_lzr.py', 'tools/at1_iso_root.py',
     # Loaded by file path from the pinned engine, not a local Python import.
     'upstream/runtime/core/tools/tkte_banks.py',
+    'upstream/runtime/core/tools/tkte_dispatch.py', 'upstream/runtime/core/tools/tkte_media.py',
 )
 
 

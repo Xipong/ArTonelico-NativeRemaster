@@ -13,7 +13,7 @@ import re
 import struct
 import artonelico_resources as ar
 from game_source_bindings import ElfImage
-from native_sources import DISC_READ_RUNTIME_ADAPTERS, PROGRAM_BANK_READER, PROGRAM_BANK_TOOL
+from native_sources import DISC_READ_RUNTIME_ADAPTERS, PROGRAM_BANK_READER, PROGRAM_BANK_TOOL, MEDIA_TOOL
 
 PROFILE_FILE = 'config/native-resource-profile.json'
 PACKAGE_FILE = 'config/native-resource-package.json'
@@ -35,7 +35,7 @@ BUILD_INPUTS = (
     'tools/native_input_plan.py', 'tools/native_plan.py', 'tools/native_resource_plan.py',
     PROFILE_FILE,
 )
-DISC_INPUTS = ('tools/at1_iso_root.py', 'tools/program_image.py', PROGRAM_BANK_TOOL,
+DISC_INPUTS = ('tools/at1_iso_root.py', 'tools/program_image.py', PROGRAM_BANK_TOOL, MEDIA_TOOL,
                'tools/install_rpk_assets.py', 'tools/asset_filesystem.py')
 
 

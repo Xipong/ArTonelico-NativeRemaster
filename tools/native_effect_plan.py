@@ -1,4 +1,4 @@
-"""Bind intact authored TIM acquisition/teardown boundaries to native HSE assets."""
+"""Bind authored TIM acquisition, HSE playback and HiP attachments at EE instructions."""
 from hashlib import sha256
 from struct import unpack_from
 
@@ -22,6 +22,12 @@ ELF_WORDS = {
     0x115AE8: 0x0c0432f5, 0x115B30: 0x0c043360,
     0x40f458: 63, 0x40f45c: 0x636301, 0x40f460: 0x94bc60,
     0x49C370: 785, 0x49C374: 0x636301, 0x49C378: 0x951470,
+    # HiP attachment: prologue, Clip and Joint returns, then the original
+    # LD s0..s5,ra / JR ra / ADDIU sp,sp,224 epilogue.
+    0x1543a8: 0x27bdff20, 0x154468: 0x0040202d, 0x1546b4: 0x0040202d,
+    0x1546cc: 0xdfb000a0, 0x1546d0: 0xdfb100a8, 0x1546d4: 0xdfb200b0,
+    0x1546d8: 0xdfb300b8, 0x1546dc: 0xdfb400c0, 0x1546e0: 0xdfb500c8,
+    0x1546e4: 0xdfbf00d0, 0x1546e8: 0x03e00008, 0x1546ec: 0x27bd00e0,
 }
 
 # The source publisher owns these complete upload tails. Their original
@@ -73,8 +79,21 @@ def hse_timeline(plan, image):
     plan.after(0x12addc, 0xaeef0004, header, owner + 'publish', 'word:23')
 
 
+def hip_attachment(plan):
+    header, owner = 'at1_hip_game_pose.hpp', 'ps2::hip_pose::'
+    plan.before(0x1543a8, ELF_WORDS[0x1543a8], header, owner + 'query_attachment', 'cpu', result='return_true')
+    # Keep both guest lookups and their resumable return PCs. Save the Clip
+    # link at SP until the Joint result is available, then rejoin at LD s0.
+    plan.replace(0x154468, 0x154648, ELF_WORDS[0x154468], 'ps2/memory.hpp', 'ps2::st32',
+                 'word:29', 'word:2', result='jump:00154648')
+    plan.replace(0x1546b4, 0x1546cc, ELF_WORDS[0x1546b4], header, owner + 'bind_attachment',
+                 'cpu', result='jump:001546CC')
+    plan.before(0x1546e8, ELF_WORDS[0x1546e8], header, owner + 'charge_attachment_export', 'cpu')
+
+
 def effect_assets(plan, image, *, stages):
     hse_timeline(plan, image)
+    hip_attachment(plan)
     header, owner = 'at1_native_effect_assets.hpp', 'ps2::at1_native_effect_assets::'
     for pc, method in ((0x10a3a8, 'pre_tim'), (0x10d0b0, 'retire'),
                        (0x10d520, 'foreign_tim')):

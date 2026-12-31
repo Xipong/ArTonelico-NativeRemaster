@@ -13,7 +13,6 @@ import copy
 import unittest
 from unittest.mock import patch
 import tempfile
-import struct
 from resource_elf_fixture import fake_elf
 from test_native_resource_manifest import producer, ar, package_fixture
 
@@ -26,18 +25,24 @@ class NativeDiscResources(unittest.TestCase):
         self.elf = self.root/'boot.elf'
         self.elf.write_bytes(fake_elf([self.source]))
         self.iso = self.root/'source.iso'
-        def record(name, sector, size):
-            row = bytearray(34 + len(name))
+        def dual(value, width):
+            return value.to_bytes(width, 'little') + value.to_bytes(width, 'big')
+        def record(name, sector, size, directory=False):
+            row = bytearray((34 + len(name)) & ~1)
             row[0], row[32] = len(row), len(name)
             row[33:33 + len(name)] = name
-            struct.pack_into('<I', row, 2, sector)
-            struct.pack_into('<I', row, 10, size)
+            row[2:10] = dual(sector, 4)
+            row[10:18] = dual(size, 4)
+            row[25] = 2 if directory else 0
+            row[28:32] = dual(1, 2)
             return row
         with self.iso.open('wb') as image:
             pvd = bytearray(2048)
             pvd[:7] = b'\x01CD001\x01'
-            struct.pack_into('<I', pvd, 158, 32)
-            struct.pack_into('<I', pvd, 166, 2048)
+            pvd[80:88] = dual(10000 + (self.source.offset + len(self.pack)) // 2048, 4)
+            pvd[120:128] = dual(1, 2) * 2
+            pvd[128:132] = dual(2048, 2)
+            pvd[156:190] = record(b'\0', 32, 2048, True)
             image.seek(16 * 2048)
             image.write(pvd)
             image.seek(32 * 2048)
@@ -86,7 +91,7 @@ class NativeDiscResources(unittest.TestCase):
             root = source.read(2048)
         first_record = root[0]
         second = root_offset + first_record
-        cases = [(16*2048, b'X'), (second + 25, b'\x80'),
+        cases = [(16*2048, b'X'), (second + 25, b'\x80'), (second, b'\0'),
                  (second + 10, (0xffffffff).to_bytes(4, 'little')),
                  (second + root[first_record], root[first_record:first_record + root[first_record]])]
         for offset, damage in cases:

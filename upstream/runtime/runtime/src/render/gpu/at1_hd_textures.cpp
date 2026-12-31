@@ -14,7 +14,6 @@ static_assert(std::endian::native == std::endian::little, "native GS/BC payload 
 #include <cstdio>
 #include <cstring>
 #include <exception>
-#include <numeric>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
@@ -27,22 +26,6 @@ void require(bool yes, const char *what) { if (!yes) throw std::runtime_error(wh
 std::uint32_t u32(std::span<const std::uint8_t> b,std::size_t p) {
     require(p + 4 <= b.size(),"truncated DDS");
     return b[p] | (std::uint32_t(b[p+1])<<8) | (std::uint32_t(b[p+2])<<16) | (std::uint32_t(b[p+3])<<24);
-}
-struct SnapshotAxis {
-    std::uint32_t source, extent, pixel, count;
-};
-// Pick the smallest enclosing source rectangle whose boundaries are also DDS
-// pixel boundaries. Integer HD scales have a one-source-texel grid. For a
-// fractional scale, this retains exact density without inventing a stretched
-// crop or rounding its origin to a different source UV.
-SnapshotAxis snapshot_axis(std::uint32_t first,std::uint32_t count,std::uint32_t origin,
-                           std::uint32_t extent,std::uint32_t pixels) {
-    const auto step=extent/std::gcd(extent,pixels);
-    const auto lo=(first-origin)/step*step;
-    const auto hi=((first-origin+count+step-1)/step)*step;
-    const auto pixel=std::uint32_t(std::uint64_t(lo)*pixels/extent);
-    const auto end=std::uint32_t(std::uint64_t(hi)*pixels/extent);
-    return {origin+lo,hi-lo,pixel,end-pixel};
 }
 ArtProfile read_art_profile(const OverrideSource &source,const Image &image) {
     // The verified PLAYER bank contains only original DDS extents. Styles
@@ -835,7 +818,7 @@ std::shared_ptr<const Image> Consumer::lookup_resolved(const OverrideSource &fil
             if (entry.waiting_for_bytes) {
                 const auto used_through=background ? previous_frame_clock_ : ~std::uint64_t{};
                 if (entry.waiting_payload_revision==payload_revision_ &&
-                    !can_fit(entry.waiting_for_bytes,used_through)) {
+                    !eviction_plan(entry.waiting_for_bytes,used_through)) {
                     if (background) {
                         if (refused) *refused=false;
                         entry.retry_frame=publication_+1;
@@ -863,7 +846,7 @@ std::shared_ptr<const Image> Consumer::lookup_resolved(const OverrideSource &fil
         auto intake=Intake::read_with(file,[this](dds::File &input) {
             const auto bytes=input.layout().bytes;
             if (bytes>budget_) return BlockPayload{};
-            return can_fit(bytes) ? Intake::read_blocks(input) : Intake::share_blocks(input,payloads_);
+            return eviction_plan(bytes) ? Intake::read_blocks(input) : Intake::share_blocks(input,payloads_);
         });
         if (!finish_intake(entry,file,std::move(intake))) {
             cache_.erase(it);
@@ -921,7 +904,10 @@ bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake
     }
     std::shared_ptr<Payload> payload;
     if (intake.image) payload=matching_payload(payloads_,intake.image->blocks,intake.digest);
-    if (!intake.image || (!payload && !can_fit(n,used_through))) {
+    // An additional name for an existing payload never displaces a resident.
+    std::optional<stream::EvictionPlan> plan=stream::EvictionPlan{};
+    if (intake.image && !payload) plan=eviction_plan(n,used_through);
+    if (!intake.image || !plan) {
         entry.waiting_for_bytes=n;
         entry.waiting_payload_revision=payload_revision_;
         ++stats_.cache_pressure; ++stats_.reject;
@@ -939,9 +925,8 @@ bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake
     // and arrivals cannot displace the source frame's visible working set
     // merely because its payload has already been copied into a GPU arena.
     auto *next=oldest_;
-    while (fresh && stats_.cachebytes-locale_extra_ > budget_-n) {
-        // can_fit already proved this prefix sufficient. Visit each pinned
-        // group only once even when one large DDS displaces many small ones.
+    plan->commit([&] {
+        // Visit each pinned group only once even when one large DDS displaces many small ones.
         while (next && !next->evictable()) next=next->newer;
         require(next && next->used<=used_through,"HD cache ownership changed during admission");
         const auto victim=next->users.back()->payload;
@@ -951,14 +936,16 @@ bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake
         const auto index=std::find_if(first,last,[&](const auto &node){return node.second.lock()==victim;});
         require(index!=last,"HD payload index lost a resident group");
         payloads_.erase(index);
-        stats_.cachebytes-=victim->blocks.size()*4;
+        const auto cost=victim->blocks.size()*4;
+        stats_.cachebytes-=cost;
         while (!victim->users.empty()) {
             const auto *selected=victim->users.back()->source;
             cache_.erase(selected);
             ++stats_.evict;
         }
         ++payload_revision_;
-    }
+        return cost;
+    });
     if (fresh) { stats_.cachebytes+=n; ++payload_revision_; }
     attach_payload(entry,std::move(payload),std::move(intake.image));
     ++stats_.load;
@@ -993,35 +980,23 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot_native_region(const Re
     if (!native_shape(r,texture)) return fail(SnapshotStatus::unknown_texel);
     if (count && !texture.palette) return fail(SnapshotStatus::invalid_palette);
     const auto source_width=1u<<tw,source_height=1u<<th;
-    if (required && (!required->width || !required->height ||
-        required->x>=source_width || required->y>=source_height ||
-        required->width>source_width-required->x || required->height>source_height-required->y))
-        return fail(SnapshotStatus::invalid_region);
-    const auto ta0=texture.texa&255u,ta1=(texture.texa>>8)&255u;
+    const TextureRect source{0,0,source_width,source_height};
+    if (required && !source.contains(*required)) return fail(SnapshotStatus::invalid_region);
     try {
         bool refused=false;
         const auto replacement=lookup_native_selected(r,texture,nullptr,&refused);
         if (!replacement && refused) return fail(SnapshotStatus::replacement_unavailable);
-        TextureRect rect=required?*required:TextureRect{0,0,source_width,source_height};
+        TextureRect rect=required?*required:source;
         TextureRect pixels{};
         if (replacement) {
             const auto region=stream::source_region(r.tex0,r.clamp);
             rect={region.x,region.y,region.width?region.width:source_width,
                   region.height?region.height:source_height};
-            if (rect.x>1023 || rect.y>1023 || rect.width>1024 || rect.height>1024 ||
-                rect.x+rect.width>1024 || rect.y+rect.height>1024)
-                return fail(SnapshotStatus::invalid_region);
-            pixels={0,0,replacement->width,replacement->height};
-            if (required) {
-                if (required->x<rect.x || required->y<rect.y ||
-                    std::uint64_t(required->x)+required->width>std::uint64_t(rect.x)+rect.width ||
-                    std::uint64_t(required->y)+required->height>std::uint64_t(rect.y)+rect.height)
-                    return fail(SnapshotStatus::invalid_region);
-                const auto x=snapshot_axis(required->x,required->width,rect.x,rect.width,replacement->width);
-                const auto y=snapshot_axis(required->y,required->height,rect.y,rect.height,replacement->height);
-                rect={x.source,y.source,x.extent,y.extent};
-                pixels={x.pixel,y.pixel,x.count,y.count};
-            }
+            if (!TextureRect{0,0,1024,1024}.contains(rect)) return fail(SnapshotStatus::invalid_region);
+            const auto crop=owned_image::exact_crop(rect,required?*required:rect,replacement->width,replacement->height);
+            if (!crop) return fail(SnapshotStatus::invalid_region);
+            rect=crop->source;
+            pixels=crop->pixels;
         }
         const auto used=required?*required:rect;
         const auto width=replacement?pixels.width:rect.width;
@@ -1030,8 +1005,7 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot_native_region(const Re
             std::uint64_t(width)*height>snapshot_pixel_limit)
             return fail(SnapshotStatus::invalid_dimensions);
         const auto &image=*texture.images[0];
-        if (used.x>=image.width || used.y>=image.height ||
-            used.width>image.width-used.x || used.height>image.height-used.y)
+        if (!TextureRect{0,0,image.width,image.height}.contains(used))
             return fail(SnapshotStatus::invalid_region);
         auto result=std::make_shared<TextureSnapshot>();
         result->width=width;result->height=height;
@@ -1046,40 +1020,24 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot_native_region(const Re
             dds::decode_region({replacement->width,replacement->height,replacement->format,replacement->blocks},
                                pixels.x,pixels.y,width,height,result->pixels);
         } else {
-            // Original snapshots accept a partial palette if all sampled
-            // indices are defined within the requested crop.
-            result->pixels.reserve(std::size_t(width)*height);
-            for (unsigned y=0;y<used.height;++y) for (unsigned x=0;x<used.width;++x) {
-                auto value=image.sample(std::size_t(used.y+y)*image.width+used.x+x);
-                if (count) {
-                    const auto index=value&(count-1);
-                    if (!texture.palette->valid[index]) return fail(SnapshotStatus::unknown_palette);
-                    value=texture.palette->entries[index];
-                    if (cpsm==2 || cpsm==10) value=owned_image::expand16(value,ta0,ta1,texture.aem);
-                } else if (psm==1) {
-                    value=owned_image::expand24(value,ta0,texture.aem);
-                } else if (psm==2 || psm==10) value=owned_image::expand16(value,ta0,ta1,texture.aem);
-                result->pixels.push_back(value);
-            }
+            // Shape, format and extent were checked above. A sparse palette
+            // only fails if the requested region actually reads a missing color.
+            auto rgba=owned_image::decode(image,texture.palette.get(),native_texa(texture),texture.aem,used,cpsm);
+            if (!rgba) return fail(SnapshotStatus::unknown_palette);
+            result->pixels=std::move(*rgba);
         }
         if (status) *status=SnapshotStatus::ready;
         return result;
     } catch (const std::bad_alloc &) { return fail(SnapshotStatus::allocation_failure); }
 }
-bool Consumer::can_fit(std::size_t bytes,std::uint64_t used_through) const {
-    if (bytes>budget_) return false;
-    const auto accounted=stats_.cachebytes-locale_extra_;
-    const auto allowed=budget_-bytes;
-    if (accounted<=allowed) return true;
-    auto needed=accounted-allowed;
-    for (auto *payload=oldest_;payload && payload->used<=used_through;payload=payload->newer) {
-        if (payload->evictable()) {
-            const auto reclaimed=payload->blocks.size()*4;
-            if (reclaimed>=needed) return true;
-            needed-=reclaimed;
-        }
-    }
-    return false;
+std::optional<stream::EvictionPlan> Consumer::eviction_plan(std::size_t bytes,std::uint64_t used_through) const {
+    auto *next=oldest_;
+    return stream::plan_eviction(budget_,stats_.cachebytes-locale_extra_,bytes,[&]() -> std::optional<std::size_t> {
+        if (!next || next->used>used_through) return {};
+        const auto *payload=next;
+        next=payload->newer;
+        return payload->evictable() ? payload->blocks.size()*4 : 0;
+    });
 }
 void Consumer::report() const {
     if (!enabled_) return;

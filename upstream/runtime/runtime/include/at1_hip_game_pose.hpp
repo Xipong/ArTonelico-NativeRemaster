@@ -1781,4 +1781,11 @@ inline void bind_attachment(Cpu &c) {
     attachment.write(object,address(c.r[16].w[0]),address(c.r[18].w[0]),
         address(c.r[19].w[0]),address(c.r[20].w[0]));
 }
+
+inline void charge_attachment_export(Cpu &c) noexcept {
+    // The native binding replaces the three scale-export instructions.
+    // Charge them at JR, after the last potentially faulting stack load,
+    // alongside the decoder's seven LDs, JR and delay slot (12 in total).
+    c.budget-=3;
+}
 } // namespace ps2::hip_pose
