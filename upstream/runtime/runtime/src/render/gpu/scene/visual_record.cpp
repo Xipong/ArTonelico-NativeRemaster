@@ -1529,12 +1529,14 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         // before all depth writes, without changing either plane's values.
         // Keep the material, pipeline and ordered pass unchanged.
         bool disjoint_split=false;
-        // Each reader in this frontier sees frozen RGB and exact Z. Since
-        // these triangles also write both planes, snapshot_frontier already
+        // Start after any retained Field or World prefix so that joining
+        // cannot skip its capture or restore boundary. The live suffix
+        // still reads frozen RGB and exact Z even when the room is cached.
+        // These triangles write both planes, so snapshot_frontier already
         // proved exclusive samples. Their setup indices travel with the
         // vertices, so contiguous ranges can share the descriptor and draw.
         auto raster_bounds=draw_bounds;
-        if (i+1<copied_until && exact_depth && draw.destination && !damage.area() && !cache_prefix && !world_prefix.key &&
+        if (i>=suffix_begin && i+1<copied_until && exact_depth && draw.destination && !damage.area() &&
             !under && !sprites && !selected && !run.effect && !draw.self_source && !draw.source && !draw.material &&
             run.vertices==3 && run.shapes==1 && look.zwrite && !look.reads_fork_alpha &&
             !look.fused_afail && !look.ct24_depth_sprite && !look.ct24_sprite) {
